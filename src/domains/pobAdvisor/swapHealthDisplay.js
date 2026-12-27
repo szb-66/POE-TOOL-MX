@@ -556,8 +556,16 @@ export function formatTotemDpsBreakdown(metrics = {}, formatCompact = null) {
         if (n >= 1e4) return `${(n / 1e4).toFixed(1)} 万`
         return Math.round(n).toLocaleString()
       })
-  const expectedLinear = singleDps * count
-  const isLinear = totalDps > 0 && Math.abs(totalDps - expectedLinear) / totalDps <= 0.01
+  const hasAuthoritativeFlag =
+    typeof m.totemHasNonStackingDot === 'boolean' ||
+    typeof m.totemScalingIsLinear === 'boolean'
+  let isLinear = false
+  if (hasAuthoritativeFlag) {
+    isLinear = m.totemHasNonStackingDot !== true && m.totemScalingIsLinear !== false
+  } else {
+    const expectedLinear = singleDps * count
+    isLinear = totalDps > 0 && Math.abs(totalDps - expectedLinear) / totalDps <= 0.001
+  }
   if (isLinear) {
     return {
       isTotemScaled: true,

@@ -630,6 +630,7 @@ export class OnlinePobProvider {
   }) {
     let idempotencyKey = makeIdempotencyKey(jobType)
     let activeBuildContext = buildContext
+    let activePersistContext = persistContext
     let skillPartFallbackApplied = false
     const makeBody = () => ({
       jobType,
@@ -663,6 +664,14 @@ export class OnlinePobProvider {
           skillPartFallbackApplied = true
           const { mainSkillPart: _omitted, ...compatBuildContext } = activeBuildContext
           activeBuildContext = compatBuildContext
+          if (activePersistContext && typeof activePersistContext === 'object') {
+            activePersistContext = {
+              ...activePersistContext,
+              manualMainSkillPart: null,
+              manualMainSkillPartBinding: null,
+              skillPartUnsupportedByServer: true
+            }
+          }
           idempotencyKey = makeIdempotencyKey(jobType)
           attempt = Math.max(0, attempt - 1)
           onProgress?.({
@@ -709,7 +718,7 @@ export class OnlinePobProvider {
       taskKind,
       initialJob: created,
       batchInfo,
-      persistContext,
+      persistContext: activePersistContext,
       onProgress,
       onStageResult,
       signal

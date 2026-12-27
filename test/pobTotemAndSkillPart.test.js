@@ -139,13 +139,30 @@ test('P2-2: formatTotemDpsBreakdown distinguishes pure linear totems from mixed 
     activeDpsField: 'TotemDPS',
     primaryDps: 1581.72,
     totemDps: 809.69,
-    totemCount: 3
+    totemCount: 3,
+    totemHasNonStackingDot: true,
+    totemScalingIsLinear: false
   })
   assert.equal(mixed.isTotemScaled, true)
   assert.equal(mixed.isLinear, false)
   assert.equal(mixed.shortText, '3 图腾总计（单图腾 810，不可叠加持续伤计 1 倍）')
   assert.doesNotMatch(mixed.shortText, /×\s*3\s*图腾/)
   assert.match(mixed.tooltip, /不可叠加持续伤计 1 倍/)
+
+  // P2-4: High-hit + tiny-ignite Fireball Totem (39415.29 * 3 = 118245.87 vs 117398.52 -> 0.72% delta < 1%):
+  // Authoritative totemHasNonStackingDot/totemScalingIsLinear MUST still classify it as non-linear!
+  const tinyIgniteMixed = formatTotemDpsBreakdown({
+    activeDpsField: 'TotemDPS',
+    primaryDps: 117398.52,
+    totemDps: 39415.29,
+    totemCount: 3,
+    totemHasNonStackingDot: true,
+    totemScalingIsLinear: false
+  })
+  assert.equal(tinyIgniteMixed.isTotemScaled, true)
+  assert.equal(tinyIgniteMixed.isLinear, false)
+  assert.match(tinyIgniteMixed.shortText, /不可叠加持续伤计 1 倍/)
+  assert.doesNotMatch(tinyIgniteMixed.shortText, /×\s*3\s*图腾/)
 })
 
 test('P1-4: OnlinePobProvider omits default mainSkillPart and gracefully falls back when strict legacy server rejects explicit mainSkillPart', async () => {
@@ -193,6 +210,267 @@ test('P1-4: OnlinePobProvider omits default mainSkillPart and gracefully falls b
   assert.notEqual(receivedBodies[1].idempotencyKey, receivedBodies[2].idempotencyKey)
   assert.equal(fallbackRes.skillPartUnsupportedByServer, true)
   assert.ok(progressMsgs.some(m => /暂不支持技能形态切换/.test(m)))
+})
+
+test('Round-2 Audit Unit Regressions: P1 online skill-switch no part bleed, P2-1 recalculate group+part TDZ, P2-2 legacy 400 fallback reconnect recovery', async () => {
+  const makeOnlineXml = (skillsInner, mainSocketGroup = 1) => [
+    '<PathOfBuilding>',
+    `\t<Build level="95" targetVersion="3_0" className="Templar" ascendClassName="Hierophant" mainSocketGroup="${mainSocketGroup}"/>`,
+    '\t<Tree activeSpec="1"><Spec title="Default" treeVersion="3_30" classId="5" ascendClassId="2" nodes=""/></Tree>',
+    '\t<Items activeItemSet="1"><ItemSet id="1"/></Items>',
+    '\t<Skills activeSkillSet="1"><SkillSet id="1">',
+    skillsInner,
+    '\t</SkillSet></Skills>',
+    '\t<Config/>',
+    '</PathOfBuilding>'
+  ].join('\n')
+
+  const iceSpearXml = makeOnlineXml(
+    '<Skill enabled="true" slot="Body Armour" mainActiveSkill="1"><Gem enabled="true" level="20" quality="20" nameSpec="Ice Spear"/></Skill>',
+    1
+  )
+  const stormBurstXml = makeOnlineXml(
+    '<Skill enabled="true" slot="Body Armour" mainActiveSkill="1"><Gem enabled="true" level="20" quality="20" nameSpec="Storm Burst of Repulsion"/><Gem enabled="true" level="20" quality="20" nameSpec="Spell Totem"/></Skill>',
+    1
+  )
+  const twoGroupXml = makeOnlineXml([
+    '<Skill enabled="true" slot="Body Armour" mainActiveSkill="1"><Gem enabled="true" level="20" quality="20" nameSpec="Arc"/></Skill>',
+    '<Skill enabled="true" slot="Weapon 1" mainActiveSkill="1"><Gem enabled="true" level="20" quality="20" nameSpec="Storm Burst of Repulsion"/></Skill>'
+  ].join('\n'), 1)
+
+  const buildOnlineSnap = ({ skillName, mainSocketGroup = 1, part = 1, parts = [], skills = [] }) => ({
+    summary: {
+      level: 95,
+      className: 'Templar',
+      ascendClassName: 'Hierophant',
+      mainSocketGroup,
+      mainActiveSkill: 1,
+      mainSkillName: skillName,
+      mainSkillPart: parts.length > 1 ? part : null,
+      mainSkillPartName: parts.find(p => p.index === part)?.name || '',
+      mainSkillParts: parts
+    },
+    metrics: {
+      activeDpsField: 'CombinedDPS',
+      primaryDps: 2_000_000,
+      life: 4000,
+      energyShield: 1000,
+      mana: 1500,
+      manaUnreserved: 500,
+      manaUnreservedKnown: true,
+      fireRes: 75,
+      coldRes: 75,
+      lightningRes: 75,
+      chaosRes: 20,
+      fireResMax: 75,
+      coldResMax: 75,
+      lightningResMax: 75,
+      chaosResMax: 75,
+      ehp: 60000,
+      skillDurationProtected: skillName === 'Storm Burst of Repulsion' && part === 1
+    },
+    skills,
+    slots: [],
+    flasks: []
+  })
+
+  // --- P1 & P2-1: Online same-char skill switch + simultaneous mainSocketGroup & mainSkillPart ---
+  const tmpDir1 = fs.mkdtempSync(path.join(os.tmpdir(), 'pob-r2-p1-'))
+  try {
+    const submittedRequests = []
+    const mockOnlineClient = {
+      async createJob(body) {
+        submittedRequests.push(structuredClone(body))
+        return { jobId: `job_${submittedRequests.length}`, jobToken: 'tok_x', status: 'completed' }
+      },
+      async getJob(jobId) {
+        return this.getJobResult(jobId)
+      },
+      async getJobResult(jobId) {
+        const idx = Number(String(jobId).split('_')[1]) - 1
+        const req = submittedRequests[idx] || {}
+        const bc = req.buildContext || {}
+        const xml = String(bc.xml || '')
+        const grp = Number(bc.mainSocketGroup) || 1
+        const part = Number(bc.mainSkillPart) || 1
+        let snap
+        if (xml.includes('Arc') && xml.includes('Storm Burst of Repulsion')) {
+          const isSb = grp === 2
+          snap = buildOnlineSnap({
+            skillName: isSb ? 'Storm Burst of Repulsion' : 'Arc',
+            mainSocketGroup: grp,
+            part: isSb ? part : 1,
+            parts: isSb ? [{ index: 1, name: '1 Orb Tick' }, { index: 2, name: 'Max Duration Explode' }] : [],
+            skills: [
+              { index: 1, enabled: true, activeSkillName: 'Arc', activeSkills: [{ index: 1, name: 'Arc' }], gems: [{ gemIndex: 1, name: 'Arc', enabled: true, isSupport: false }] },
+              { index: 2, enabled: true, activeSkillName: 'Storm Burst of Repulsion', activeSkills: [{ index: 1, name: 'Storm Burst of Repulsion' }], gems: [{ gemIndex: 1, name: 'Storm Burst of Repulsion', enabled: true, isSupport: false }] }
+            ]
+          })
+        } else if (xml.includes('Storm Burst of Repulsion')) {
+          snap = buildOnlineSnap({
+            skillName: 'Storm Burst of Repulsion',
+            mainSocketGroup: 1,
+            part,
+            parts: [{ index: 1, name: '1 Orb Tick' }, { index: 2, name: 'Max Duration Explode' }],
+            skills: [
+              { index: 1, enabled: true, activeSkillName: 'Storm Burst of Repulsion', activeSkills: [{ index: 1, name: 'Storm Burst of Repulsion' }], gems: [{ gemIndex: 1, name: 'Storm Burst of Repulsion', enabled: true, isSupport: false }] }
+            ]
+          })
+        } else {
+          snap = buildOnlineSnap({
+            skillName: 'Ice Spear',
+            mainSocketGroup: 1,
+            part,
+            parts: [{ index: 1, name: 'First Form' }, { index: 2, name: 'Second Form' }],
+            skills: [
+              { index: 1, enabled: true, activeSkillName: 'Ice Spear', activeSkills: [{ index: 1, name: 'Ice Spear' }], gems: [{ gemIndex: 1, name: 'Ice Spear', enabled: true, isSupport: false }] }
+            ]
+          })
+        }
+        return {
+          jobId,
+          status: 'completed',
+          completedStages: ['load'],
+          result: { stages: { load: { snapshot: snap } } },
+          version: { pobVersion: '2.68.1' }
+        }
+      }
+    }
+
+    const onlineProvider = new OnlinePobProvider({ client: mockOnlineClient, userData: tmpDir1 })
+    const service = new PobAdvisorService({
+      onlineProvider,
+      pobLauncher: { snapshot: () => ({}), getState: async () => ({ state: {} }) },
+      userData: tmpDir1
+    })
+    service.settings = { ...service.settings, computeMode: 'online' }
+    service.settingsLoaded = true
+
+    // Step 1: Analyze Ice Spear under SameOnlineChar and switch to Part 2
+    await service.analyze({ source: 'code', code: iceSpearXml, character: 'SameOnlineChar', league: 'TestLeague' })
+    const icePart2 = await service.recalculate({ mainSkillPart: 2 })
+    assert.equal(icePart2.snapshot.summary.mainSkillPart, 2)
+    assert.equal(service.session.manualMainSkillPart, 2)
+    assert.equal(service.session.manualMainSkillPartSkill?.skillName, 'Ice Spear')
+
+    // Step 2 (P1): Re-analyze SAME character with NEW XML (Storm Burst of Repulsion) -> MUST NOT send old Part 2!
+    const reqCountBefore = submittedRequests.length
+    const sbRes = await service.analyze({ source: 'code', code: stormBurstXml, character: 'SameOnlineChar', league: 'TestLeague' })
+    const sbReq = submittedRequests[reqCountBefore]
+    assert.equal(
+      Object.prototype.hasOwnProperty.call(sbReq.buildContext || {}, 'mainSkillPart'),
+      false,
+      '同角色换新 XML 更换主技能重析时，绝不可把旧 Ice Spear 的 Part 2 串传给 Storm Burst of Repulsion'
+    )
+    assert.equal(sbRes.snapshot.summary.mainSkillPart, 1)
+    assert.equal(sbRes.snapshot.metrics.skillDurationProtected, true)
+    assert.equal(service.session.manualMainSkillPart, null)
+
+    // Step 3 (P2-1): Simultaneously pass valid mainSocketGroup=2 AND mainSkillPart=2 to recalculate -> NO TDZ crash!
+    await service.analyze({ source: 'code', code: twoGroupXml, character: 'TwoGroupChar', league: 'TestLeague' })
+    const switched = await service.recalculate({ mainSocketGroup: 2, mainSkillPart: 2 })
+    assert.equal(switched.snapshot.summary.mainSocketGroup, 2)
+    assert.equal(switched.snapshot.summary.mainSkillName, 'Storm Burst of Repulsion')
+    assert.equal(switched.snapshot.summary.mainSkillPart, 2)
+    assert.equal(service.session.manualMainSkillName, 'Storm Burst of Repulsion')
+    assert.equal(service.session.manualMainSkillPart, 2)
+    assert.equal(service.session.manualMainSkillPartSkill?.skillName, 'Storm Burst of Repulsion')
+    assert.equal(service.session.manualMainSkillPartSkill?.mainSocketGroup, 2)
+  } finally {
+    fs.rmSync(tmpDir1, { recursive: true, force: true })
+  }
+
+  // --- P2-2: Strict legacy online server HTTP 400 fallback clears persisted manualMainSkillPart for reconnect recovery ---
+  const tmpDir2 = fs.mkdtempSync(path.join(os.tmpdir(), 'pob-r2-p2-2-'))
+  try {
+    let persistedRecordSeen = null
+    const legacyClient = {
+      async createJob(body) {
+        if (Object.prototype.hasOwnProperty.call(body.buildContext || {}, 'mainSkillPart')) {
+          throw new PobAdvisorError('POB_INVALID_PAYLOAD', 'Unknown field: buildContext.mainSkillPart', {
+            status: 400,
+            field: 'buildContext.mainSkillPart'
+          })
+        }
+        return { jobId: 'job_legacy_recover', jobToken: 'tok_leg', status: 'running' }
+      },
+      async getJob() {
+        // Capture persisted active-job file mid-flight before completion clears it
+        const activeFile = legacyProvider.activeJobFilePath()
+        if (activeFile && fs.existsSync(activeFile)) {
+          persistedRecordSeen = JSON.parse(fs.readFileSync(activeFile, 'utf8'))
+        }
+        return this.getJobResult()
+      },
+      async getJobResult() {
+        return {
+          jobId: 'job_legacy_recover',
+          status: 'completed',
+          completedStages: ['load'],
+          result: {
+            stages: {
+              load: {
+                snapshot: buildOnlineSnap({
+                  skillName: 'Storm Burst of Repulsion',
+                  mainSocketGroup: 1,
+                  part: 1,
+                  parts: [{ index: 1, name: '1 Orb Tick' }, { index: 2, name: 'Max Duration Explode' }],
+                  skills: []
+                })
+              }
+            }
+          },
+          version: { pobVersion: '2.68.1' }
+        }
+      }
+    }
+
+    const legacyProvider = new OnlinePobProvider({ client: legacyClient, userData: tmpDir2, pollIntervalMs: 10 })
+    const initialCtx = {
+      effectiveXml: stormBurstXml,
+      sourceLabel: 'LegacyChar',
+      profileKey: 'TestLeague:LegacyChar',
+      sourceWarnings: [],
+      league: 'TestLeague',
+      manualMainSkillPart: 2,
+      manualMainSkillPartBinding: { skillName: 'Storm Burst of Repulsion', mainSocketGroup: 1, mainActiveSkill: 1 }
+    }
+    const res = await legacyProvider.runFullAnalysis({
+      xml: stormBurstXml,
+      mainSocketGroup: 1,
+      mainActiveSkill: 1,
+      mainSkillPart: 2,
+      persistContext: initialCtx
+    })
+    assert.equal(res.skillPartUnsupportedByServer, true)
+    assert.ok(persistedRecordSeen, '应持久化在线重连恢复上下文')
+    assert.equal(persistedRecordSeen.context.manualMainSkillPart, null, '400 降级后持久化恢复上下文必须清空 manualMainSkillPart')
+    assert.equal(persistedRecordSeen.context.skillPartUnsupportedByServer, true, '400 降级后持久化恢复上下文必须标记 skillPartUnsupportedByServer')
+
+    // Simulate reconnect recovery using the persisted context on a fresh service
+    const recoverService = new PobAdvisorService({
+      onlineProvider: legacyProvider,
+      pobLauncher: { snapshot: () => ({}), getState: async () => ({ state: {} }) },
+      userData: tmpDir2
+    })
+    recoverService.settings = { ...recoverService.settings, computeMode: 'online' }
+    recoverService.settingsLoaded = true
+    const recoveredReport = await recoverService.finishOnlineFullAnalysisFromAttach({
+      attachPromise: Promise.resolve(await legacyClient.getJobResult()),
+      ctx: persistedRecordSeen.context,
+      taskEpoch: recoverService.operationEpoch,
+      taskId: '',
+      signal: new AbortController().signal
+    })
+    assert.equal(recoverService.session.manualMainSkillPart, null, '重连恢复后会话 manualMainSkillPart 必须为 null')
+    assert.equal(recoverService.session.manualMainSkillPartSkill, null)
+    assert.ok(
+      (recoveredReport.sourceWarnings || []).some(w => /暂不支持技能形态切换/.test(w)),
+      '重连恢复后应保留旧服降级提示'
+    )
+  } finally {
+    fs.rmSync(tmpDir2, { recursive: true, force: true })
+  }
 })
 
 test('localizer: translates TotemDPS and common PoB skillPart labels cleanly', () => {
@@ -726,6 +1004,8 @@ test('Live PoB Audit Regressions: P1-1 Soul Mantle equip/unequip parity, P1-3 Ba
     const fbSnap = await runtime.call('loadBuildXml', { xml: fbTotemXml, mainSocketGroup: 1, mainActiveSkill: 1 })
     assert.equal(fbSnap.metrics.activeDpsField, 'TotemDPS')
     assert.equal(fbSnap.metrics.totemCount, 3)
+    assert.equal(fbSnap.metrics.totemHasNonStackingDot, true, '火球图腾必须导出权威标志 totemHasNonStackingDot=true')
+    assert.equal(fbSnap.metrics.totemScalingIsLinear, false, '火球图腾含不可叠加点燃必须导出 totemScalingIsLinear=false')
     assert.ok(fbSnap.metrics.primaryDps > fbSnap.metrics.totemDps, '火球图腾总伤应高于单图腾')
     assert.ok(fbSnap.metrics.primaryDps < fbSnap.metrics.totemDps * 3, '火球图腾含不可叠加点燃，总伤应严格小于单图腾 × 3')
     const fbUi = formatTotemDpsBreakdown(fbSnap.metrics)
@@ -733,21 +1013,56 @@ test('Live PoB Audit Regressions: P1-1 Soul Mantle equip/unequip parity, P1-3 Ba
     assert.equal(fbUi.isLinear, false)
     assert.match(fbUi.shortText, /不可叠加持续伤计 1 倍/)
 
-    // --- P2-3: Out-of-bounds mainSkillPart (999 / 0 / -1) MUST NOT clamp to Part 2 ---
+    // --- P2-3: Out-of-bounds mainSkillPart (999 / 0 / -1) MUST NOT clamp to Part 2 (both param AND raw XML <Gem skillPart>) ---
     const sbXml = makeBodyXml({
       bodyItemXml: `<Item id="1">\n${plainBodyRaw}\n</Item>`,
       skillsXml: [
         '<Skill enabled="true" slot="Body Armour" mainActiveSkill="1">',
         '\t<Gem enabled="true" level="20" quality="20" nameSpec="Storm Burst of Repulsion"/>',
         '\t<Gem enabled="true" level="20" quality="20" nameSpec="Spell Totem"/>',
+        '\t<Gem enabled="true" level="20" quality="20" nameSpec="Multiple Totems"/>',
         '</Skill>'
       ].join('\n')
     })
+    const sbCleanSnap = await runtime.call('loadBuildXml', { xml: sbXml, mainSocketGroup: 1, mainActiveSkill: 1 })
+    assert.equal(sbCleanSnap.metrics.activeDpsField, 'TotemDPS')
+    assert.equal(sbCleanSnap.metrics.totemHasNonStackingDot, false, '纯击中裂风雷球图腾 totemHasNonStackingDot 应为 false')
+    assert.equal(sbCleanSnap.metrics.totemScalingIsLinear, true, '纯击中裂风雷球图腾 totemScalingIsLinear 应为 true')
+
     for (const badPart of [999, 0, -1]) {
       const badSnap = await runtime.call('loadBuildXml', { xml: sbXml, mainSocketGroup: 1, mainActiveSkill: 1, mainSkillPart: badPart })
-      assert.equal(badSnap.summary.mainSkillPart, 1, `越界 skillPart=${badPart} 必须回退默认 Part 1，绝不可 clamp 到 Part 2`)
+      assert.equal(badSnap.summary.mainSkillPart, 1, `参数越界 skillPart=${badPart} 必须回退默认 Part 1，绝不可 clamp 到 Part 2`)
       assert.equal(badSnap.metrics.skillDurationProtected, true)
     }
+
+    // Raw XML <Gem skillPart="999|0|-1"> & skillPartCalcs="999|0|-1" MUST NOT crash CalcActiveSkill.lua:289 or clamp 999 to Part 2!
+    for (const rawBadPart of ['999', '0', '-1']) {
+      const badRawXml = makeBodyXml({
+        bodyItemXml: `<Item id="1">\n${plainBodyRaw}\n</Item>`,
+        skillsXml: [
+          '<Skill enabled="true" slot="Body Armour" mainActiveSkill="1">',
+          `\t<Gem enabled="true" level="20" quality="20" skillPart="${rawBadPart}" skillPartCalcs="${rawBadPart}" nameSpec="Storm Burst of Repulsion"/>`,
+          '\t<Gem enabled="true" level="20" quality="20" nameSpec="Spell Totem"/>',
+          '</Skill>'
+        ].join('\n')
+      })
+      const rawBadSnap = await runtime.call('loadBuildXml', { xml: badRawXml, mainSocketGroup: 1, mainActiveSkill: 1 })
+      assert.equal(rawBadSnap.summary.mainSkillPart, 1, `原始 XML skillPart="${rawBadPart}" 必须安全回退 Part 1，不得崩溃或被 clamp 到 Part 2`)
+      assert.equal(rawBadSnap.metrics.skillDurationProtected, true)
+    }
+    // Valid raw XML <Gem skillPart="2"> MUST still be preserved!
+    const validRawPart2Xml = makeBodyXml({
+      bodyItemXml: `<Item id="1">\n${plainBodyRaw}\n</Item>`,
+      skillsXml: [
+        '<Skill enabled="true" slot="Body Armour" mainActiveSkill="1">',
+        '\t<Gem enabled="true" level="20" quality="20" skillPart="2" skillPartCalcs="2" nameSpec="Storm Burst of Repulsion"/>',
+        '\t<Gem enabled="true" level="20" quality="20" nameSpec="Spell Totem"/>',
+        '</Skill>'
+      ].join('\n')
+    })
+    const validRawPart2Snap = await runtime.call('loadBuildXml', { xml: validRawPart2Xml, mainSocketGroup: 1, mainActiveSkill: 1 })
+    assert.equal(validRawPart2Snap.summary.mainSkillPart, 2, '合法原始 XML skillPart="2" 必须正常保留')
+    assert.equal(validRawPart2Snap.metrics.skillDurationProtected, false)
 
     // --- P2-3: Saved profile manualMainSkillPart is bound to skill identity and does NOT bleed across different skills ---
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pob-part-bind-'))

@@ -843,7 +843,19 @@ export class PobAdvisorService extends EventEmitter {
         gems
       })
     }
-    return groups.length ? { skills: groups } : null
+    const buildTagMatch = xml.match(/<Build\b([^>]*)>/i)
+    const xmlMainSocketGroup = buildTagMatch ? Math.floor(Number(readAttr(buildTagMatch[1] || '', 'mainSocketGroup'))) : 0
+    const mainGroupObj = xmlMainSocketGroup >= 1
+      ? groups.find(g => Number(g.index) === xmlMainSocketGroup)
+      : null
+    const summary = mainGroupObj
+      ? {
+          mainSocketGroup: mainGroupObj.index,
+          mainActiveSkill: mainGroupObj.mainActiveSkill || 1,
+          mainSkillName: mainGroupObj.activeSkillName || ''
+        }
+      : null
+    return groups.length ? { skills: groups, ...(summary ? { summary } : {}) } : null
   }
 
   resolveMainSocketGroupByName(skillName, snapshot = null) {
@@ -1968,12 +1980,45 @@ export class PobAdvisorService extends EventEmitter {
       ? this.toLuaMinionConfig(targetAcc.normalizedMinionConfig, ctx.mercenaryConfig)
       : null
 
-    const onlineManualSkillPart = (ctx.manualMainSkillPart && !finalPayload?.skillPartUnsupportedByServer)
+    const skillPartUnsupported = Boolean(finalPayload?.skillPartUnsupportedByServer || ctx?.skillPartUnsupportedByServer)
+    let onlineManualSkillPart = (ctx.manualMainSkillPart && !skillPartUnsupported)
       ? ctx.manualMainSkillPart
       : null
-    const onlineSkillPartWarnings = finalPayload?.skillPartUnsupportedByServer
-      ? [...(ctx.sourceWarnings || []), '当前在线 PoB 服务端暂不支持技能形态切换，已自动回退默认形态完成分析']
-      : (ctx.sourceWarnings || [])
+    if (onlineManualSkillPart && targetAcc.snapshot?.summary) {
+      const snapSummary = targetAcc.snapshot.summary
+      const snapParts = Array.isArray(snapSummary.mainSkillParts) ? snapSummary.mainSkillParts : null
+      if (snapParts && (snapParts.length <= 1 || onlineManualSkillPart > snapParts.length)) {
+        onlineManualSkillPart = null
+      }
+      if (onlineManualSkillPart && ctx.manualMainSkillPartBinding && typeof ctx.manualMainSkillPartBinding === 'object') {
+        const boundName = String(ctx.manualMainSkillPartBinding.skillName || '').trim().toLowerCase()
+        const actualName = String(snapSummary.mainSkillName || '').trim().toLowerCase()
+        const boundGroup = Number(ctx.manualMainSkillPartBinding.mainSocketGroup)
+        const boundActive = Number(ctx.manualMainSkillPartBinding.mainActiveSkill)
+        if (
+          !boundName ||
+          !actualName ||
+          boundName !== actualName ||
+          (Number.isFinite(boundGroup) && boundGroup >= 1 && Number(snapSummary.mainSocketGroup) !== boundGroup) ||
+          (Number.isFinite(boundActive) && boundActive >= 1 && Number(snapSummary.mainActiveSkill || 1) !== boundActive)
+        ) {
+          onlineManualSkillPart = null
+        }
+      }
+      if (
+        onlineManualSkillPart &&
+        Number.isInteger(Number(snapSummary.mainSkillPart)) &&
+        Number(snapSummary.mainSkillPart) >= 1 &&
+        Number(snapSummary.mainSkillPart) !== onlineManualSkillPart
+      ) {
+        onlineManualSkillPart = null
+      }
+    }
+    const skillPartFallbackWarning = '当前在线 PoB 服务端暂不支持技能形态切换，已自动回退默认形态完成分析'
+    const baseSourceWarnings = Array.isArray(ctx.sourceWarnings) ? ctx.sourceWarnings : []
+    const onlineSkillPartWarnings = (skillPartUnsupported && !baseSourceWarnings.includes(skillPartFallbackWarning))
+      ? [...baseSourceWarnings, skillPartFallbackWarning]
+      : baseSourceWarnings
 
     const followUpBuildContext = {
       xml: ctx.effectiveXml,
@@ -2136,13 +2181,21 @@ export class PobAdvisorService extends EventEmitter {
       : null
     const explicitFullDpsIndices = this.sanitizeFullDpsGroupIndices(fullDpsGroupIndices)
 
-    // Reuse active session snapshot or lightweight XML skill index for saved character gem/skill name lookups
-    const sameCharSnapshot = profileKey && profileKey === this.resolveProfileKey(this.session)
+    // Only reuse active session snapshot when analyzing the EXACT same XML;
+    // when re-analyzing the same character with a new XML (e.g. swapped main skill),
+    // always parse the new XML so stale skill names / socket groups never bleed across builds!
+    const isSameEffectiveXml = Boolean(
+      effectiveXml &&
+      this.session?.effectiveXml &&
+      effectiveXml === this.session.effectiveXml
+    )
+    const sameCharSnapshot = isSameEffectiveXml && profileKey && profileKey === this.resolveProfileKey(this.session)
       ? this.session?.snapshot
       : null
+    const parsedNewXmlSnapshot = sameCharSnapshot ? null : this.parseSkillGroupsFromXml(effectiveXml)
     const ruleLookupSnapshot = sameCharSnapshot || (
       (manualMainSkillName || Array.isArray(savedFullDpsSkillNames) || (Array.isArray(savedSkillRules) && savedSkillRules.length > 0))
-        ? this.parseSkillGroupsFromXml(effectiveXml)
+        ? parsedNewXmlSnapshot
         : null
     )
 
@@ -2174,16 +2227,25 @@ export class PobAdvisorService extends EventEmitter {
       ? Math.floor(Number(mainSkillPart))
       : null
     if (resolvedOnlineSkillPart && mainSkillPartBinding && typeof mainSkillPartBinding === 'object') {
-      // Only reuse saved profile mainSkillPart online if we can confirm the build's main skill matches the binding!
-      const lookupSnap = ruleLookupSnapshot || this.parseSkillGroupsFromXml(effectiveXml)
+      // Only reuse saved profile mainSkillPart online if we can positively verify the NEW XML's main skill matches the binding!
+      const lookupSnap = sameCharSnapshot || parsedNewXmlSnapshot
       const lookupGroup = resolvedMainGroup || lookupSnap?.summary?.mainSocketGroup || null
-      const lookupActive = resolvedMainActiveSkill || lookupSnap?.summary?.mainActiveSkill || 1
-      const grp = lookupSnap?.skills?.find(g => Number(g?.index) === Number(lookupGroup))
+      const grp = lookupGroup ? lookupSnap?.skills?.find(g => Number(g?.index) === Number(lookupGroup)) : null
+      const lookupActive = resolvedMainActiveSkill || grp?.mainActiveSkill || lookupSnap?.summary?.mainActiveSkill || 1
       const sub = grp?.activeSkills?.find(s => Number(s?.index) === Number(lookupActive))
-      const candName = String(sub?.name || grp?.activeSkillName || lookupSnap?.summary?.mainSkillName || '').trim().toLowerCase()
+      const candName = String(sub?.name || grp?.activeSkillName || '').trim().toLowerCase()
       const boundName = String(mainSkillPartBinding.skillName || '').trim().toLowerCase()
       const boundGroup = Number(mainSkillPartBinding.mainSocketGroup)
-      if (!boundName || !candName || boundName !== candName || (Number.isFinite(boundGroup) && boundGroup >= 1 && Number(lookupGroup) !== boundGroup)) {
+      const boundActive = Number(mainSkillPartBinding.mainActiveSkill)
+      if (
+        !lookupGroup ||
+        !grp ||
+        !boundName ||
+        !candName ||
+        boundName !== candName ||
+        (Number.isFinite(boundGroup) && boundGroup >= 1 && Number(lookupGroup) !== boundGroup) ||
+        (Number.isFinite(boundActive) && boundActive >= 1 && Number(lookupActive) !== boundActive)
+      ) {
         resolvedOnlineSkillPart = null
       }
     }
@@ -2207,6 +2269,7 @@ export class PobAdvisorService extends EventEmitter {
       detectedMercenarySource: detectedMercenarySource || null,
       manualMainSkillName: manualMainSkillName || '',
       manualMainSkillPart: resolvedOnlineSkillPart,
+      manualMainSkillPartBinding: resolvedOnlineSkillPart ? (mainSkillPartBinding || null) : null,
       preservedUserConfig: Boolean(preservedUserConfig)
     }
     const acc = this.createOnlineStageAccumulator(ctx)
@@ -2231,6 +2294,7 @@ export class PobAdvisorService extends EventEmitter {
       detectedMercenarySource: detectedMercenarySource || null,
       manualMainSkillName: manualMainSkillName || '',
       manualMainSkillPart: resolvedOnlineSkillPart,
+      manualMainSkillPartBinding: resolvedOnlineSkillPart ? (mainSkillPartBinding || null) : null,
       preservedUserConfig: Boolean(preservedUserConfig)
     }
 
@@ -2654,6 +2718,16 @@ export class PobAdvisorService extends EventEmitter {
         patch.mainActiveSkill !== undefined &&
         Number(nextMainActiveSkill || 1) !== Number(currentMainActive || 1)
       )
+      let nextManualMainSkillName = this.session.manualMainSkillName || ''
+      if (patch.mainSocketGroup || patch.mainActiveSkill !== undefined) {
+        const pickedGroup = (this.session.snapshot?.skills || []).find(g => g.index === nextMainGroup)
+        const pickedSub = pickedGroup && nextMainActiveSkill
+          ? (pickedGroup.activeSkills || []).find(sub => sub.index === nextMainActiveSkill)
+          : null
+        if (pickedSub?.name) nextManualMainSkillName = pickedSub.name
+        else if (pickedGroup?.activeSkillName) nextManualMainSkillName = pickedGroup.activeSkillName
+        else if (pickedGroup?.label) nextManualMainSkillName = pickedGroup.label
+      }
       const currentSkillPart = this.session.manualMainSkillPart ?? null
       const nextMainSkillPart = patch.mainSkillPart !== undefined
         ? (Number.isInteger(Number(patch.mainSkillPart)) && Number(patch.mainSkillPart) >= 1
@@ -2671,16 +2745,6 @@ export class PobAdvisorService extends EventEmitter {
             mainActiveSkill: Number(nextMainActiveSkill || 1) || 1
           }
         : null
-      let nextManualMainSkillName = this.session.manualMainSkillName || ''
-      if (patch.mainSocketGroup || patch.mainActiveSkill !== undefined) {
-        const pickedGroup = (this.session.snapshot?.skills || []).find(g => g.index === nextMainGroup)
-        const pickedSub = pickedGroup && nextMainActiveSkill
-          ? (pickedGroup.activeSkills || []).find(sub => sub.index === nextMainActiveSkill)
-          : null
-        if (pickedSub?.name) nextManualMainSkillName = pickedSub.name
-        else if (pickedGroup?.activeSkillName) nextManualMainSkillName = pickedGroup.activeSkillName
-        else if (pickedGroup?.label) nextManualMainSkillName = pickedGroup.label
-      }
       let nextSkillOverrides = [...(this.session.skillOverrides || [])]
       if (Array.isArray(patch.skillOverrides)) {
         const merged = new Map(nextSkillOverrides.map(o => [`${o.groupIndex}:${o.gemIndex}`, o]))

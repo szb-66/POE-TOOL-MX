@@ -2929,6 +2929,8 @@ local function computeTotemScalingAndDurationMeta(output, buildObj, player, dotD
 		singleDps = playerDps,
 		totalDps = playerDps,
 		effectiveDotDps = num(output and output.TotalDotDPS, 0),
+		hasNonStackingDot = false,
+		isLinear = false,
 		isTotem = isTotem,
 		rawLimit = rawLimit,
 		skillDurationMod = durMod,
@@ -2966,12 +2968,23 @@ local function computeTotemScalingAndDurationMeta(output, buildObj, player, dotD
 
 	local scaledTotalDps = playerDps
 	local scaledDotCapped = num(output.TotalDotDPS, 0)
+	local hasNonStackingDot = false
+	local isLinear = false
 	if hitDps <= 0 and impaleDps <= 0 and singleDotRaw <= 0 and combinedDps > 0 then
 		-- Edge case: showAverage hit totem skill with TotalDPS == 0 and CombinedDPS == AverageDamage
 		scaledTotalDps = combinedDps * count
 		scaledDotCapped = 0
+		hasNonStackingDot = false
+		isLinear = true
 	else
 		local scaledHit = (hitDps + impaleDps) * count
+		local nonStackingDot = (not dotCanStack and totalDot or 0)
+			+ causticGround
+			+ igniteDps
+			+ burnGround
+			+ bleedDps
+			+ cbDps
+			+ decayDps
 		local scaledDotRaw = (dotCanStack and (totalDot * count) or totalDot)
 			+ (poisonDps * count)
 			+ causticGround
@@ -2982,6 +2995,8 @@ local function computeTotemScalingAndDurationMeta(output, buildObj, player, dotD
 			+ decayDps
 		scaledDotCapped = math.min(scaledDotRaw, dotDpsCap)
 		scaledTotalDps = (scaledHit + scaledDotCapped) * tailMult
+		hasNonStackingDot = (nonStackingDot > 0)
+		isLinear = (not hasNonStackingDot) and (scaledDotRaw <= dotDpsCap)
 	end
 
 	if scaledTotalDps > playerDps + 1e-6 then
@@ -2990,6 +3005,8 @@ local function computeTotemScalingAndDurationMeta(output, buildObj, player, dotD
 		res.singleDps = playerDps
 		res.totalDps = scaledTotalDps
 		res.effectiveDotDps = scaledDotCapped
+		res.hasNonStackingDot = hasNonStackingDot
+		res.isLinear = isLinear
 	end
 	return res
 end
@@ -4462,6 +4479,8 @@ local function extractMetrics(output, buildObj, ctx)
 		totemCount = (activeDpsField == "TotemDPS") and totemScale.totemCount or 1,
 		totemDps = totemScale.singleDps,
 		totemTotalDps = (activeDpsField == "TotemDPS") and totemScale.totalDps or playerDps,
+		totemHasNonStackingDot = (activeDpsField == "TotemDPS") and (totemScale.hasNonStackingDot == true) or false,
+		totemScalingIsLinear = (activeDpsField == "TotemDPS") and (totemScale.isLinear == true) or false,
 		skillDuration = totemScale.skillDuration,
 		skillDurationMod = totemScale.skillDurationMod,
 		skillDurationProtected = totemScale.skillDurationProtected == true,
@@ -5514,12 +5533,209 @@ local function resolveMercenaryConfigParam(minionConfig, mercenaryConfig)
 	return nil
 end
 
+local function readXmlAttrValue(attrs, attrName)
+	if type(attrs) ~= "string" then return nil end
+	local v = attrs:match('%f[%w_]' .. attrName .. '="([^"]*)"')
+	if v ~= nil then return v end
+	return attrs:match("%f[%w_]" .. attrName .. "='([^']*)'")
+end
+
+local function parseRawXmlSkillParts(xmlText)
+	if type(xmlText) ~= "string" or not xmlText:find("skillPart", 1, true) then
+		return nil
+	end
+	local skillsBody = xmlText:match("<Skills[^>]*>(.-)</Skills>") or xmlText
+	local rawBySet = {}
+	local function parseSkillsBlock(block, setId)
+		rawBySet[setId] = {}
+		local gIdx = 0
+		local pos = 1
+		while true do
+			local sStart, sEnd, sAttrs, selfClose = block:find("<Skill%f[%s/>]([^>]-)(/?>)", pos)
+			if not sStart then break end
+			gIdx = gIdx + 1
+			local sPart = tonumber(readXmlAttrValue(sAttrs, "skillPart"))
+			local inner = ""
+			if selfClose == "/>" then
+				pos = sEnd + 1
+			else
+				local closeStart, closeEnd = block:find("</Skill>", sEnd + 1, true)
+				if closeStart then
+					inner = block:sub(sEnd + 1, closeStart - 1)
+					pos = closeEnd + 1
+				else
+					pos = sEnd + 1
+				end
+			end
+			local mIdx = 0
+			for gAttrs in inner:gmatch("<Gem%f[%s/>]([^>]-)/?>") do
+				mIdx = mIdx + 1
+				local gPart = tonumber(readXmlAttrValue(gAttrs, "skillPart"))
+				local gPartCalcs = tonumber(readXmlAttrValue(gAttrs, "skillPartCalcs"))
+				if mIdx == 1 and sPart ~= nil then
+					gPart = sPart
+				end
+				if gPart ~= nil or gPartCalcs ~= nil then
+					rawBySet[setId][gIdx] = rawBySet[setId][gIdx] or {}
+					rawBySet[setId][gIdx][mIdx] = { part = gPart, partCalcs = gPartCalcs }
+				end
+			end
+		end
+	end
+	local hasSkillSet = false
+	for ssAttrs, ssInner in skillsBody:gmatch("<SkillSet%f[%s>]([^>]*)>(.-)</SkillSet>") do
+		hasSkillSet = true
+		local ssId = tonumber(readXmlAttrValue(ssAttrs, "id")) or 1
+		parseSkillsBlock(ssInner, ssId)
+	end
+	if not hasSkillSet then
+		parseSkillsBlock(skillsBody, 1)
+	end
+	return rawBySet
+end
+
+local function preprocessXmlSkillParts(xmlText)
+	if type(xmlText) ~= "string" or not xmlText:find("skillPart", 1, true) then
+		return xmlText, nil
+	end
+	local rawBySet = parseRawXmlSkillParts(xmlText)
+	-- Prevent PoB CalcActiveSkill.lua:289 crash when raw XML carries skillPart="0", "-1", or non-integer values.
+	local cleanXml = xmlText:gsub('(skillPart[Cc]?[a-zA-Z]*=")([^"]*)(")', function(prefix, val, suffix)
+		if prefix ~= 'skillPart="' and prefix ~= 'skillPartCalcs="' then
+			return prefix .. val .. suffix
+		end
+		local n = tonumber(val)
+		if not n or n < 1 or n ~= math.floor(n) then
+			return prefix .. "1" .. suffix
+		end
+		return prefix .. val .. suffix
+	end)
+	cleanXml = cleanXml:gsub("(skillPart[Cc]?[a-zA-Z]*=')([^']*)(')", function(prefix, val, suffix)
+		if prefix ~= "skillPart='" and prefix ~= "skillPartCalcs='" then
+			return prefix .. val .. suffix
+		end
+		local n = tonumber(val)
+		if not n or n < 1 or n ~= math.floor(n) then
+			return prefix .. "1" .. suffix
+		end
+		return prefix .. val .. suffix
+	end)
+	return cleanXml, rawBySet
+end
+
+local function sanitizeGemSkillPartRange(srcInst, grantedEffect, secondaryGrantedEffect, rawEntry)
+	if type(srcInst) ~= "table" then return false end
+	local p1 = (type(grantedEffect) == "table" and type(grantedEffect.parts) == "table") and #grantedEffect.parts or 0
+	local p2 = (type(secondaryGrantedEffect) == "table" and type(secondaryGrantedEffect.parts) == "table") and #secondaryGrantedEffect.parts or 0
+	local maxParts = math.max(p1, p2)
+	local changed = false
+	if maxParts <= 1 then
+		if srcInst.skillPart ~= nil and (type(srcInst.skillPart) ~= "number" or srcInst.skillPart < 1 or srcInst.skillPart ~= math.floor(srcInst.skillPart) or srcInst.skillPart > 1) then
+			srcInst.skillPart = nil
+			changed = true
+		end
+		if srcInst.skillPartCalcs ~= nil and (type(srcInst.skillPartCalcs) ~= "number" or srcInst.skillPartCalcs < 1 or srcInst.skillPartCalcs ~= math.floor(srcInst.skillPartCalcs) or srcInst.skillPartCalcs > 1) then
+			srcInst.skillPartCalcs = nil
+			changed = true
+		end
+		return changed
+	end
+	local rawPart = rawEntry and rawEntry.part or nil
+	local rawPartCalcs = rawEntry and rawEntry.partCalcs or nil
+	local rawPartInvalid = (rawPart ~= nil) and (rawPart < 1 or rawPart ~= math.floor(rawPart) or rawPart > maxParts)
+	local rawPartCalcsInvalid = (rawPartCalcs ~= nil) and (rawPartCalcs < 1 or rawPartCalcs ~= math.floor(rawPartCalcs) or rawPartCalcs > maxParts)
+	if rawPartInvalid then
+		if srcInst.skillPart ~= 1 then
+			srcInst.skillPart = 1
+			changed = true
+		end
+	elseif srcInst.skillPart ~= nil then
+		local v = tonumber(srcInst.skillPart)
+		if not v or v < 1 or v ~= math.floor(v) or v > maxParts then
+			srcInst.skillPart = 1
+			changed = true
+		end
+	end
+	if rawPartCalcsInvalid then
+		if srcInst.skillPartCalcs ~= 1 then
+			srcInst.skillPartCalcs = 1
+			changed = true
+		end
+	elseif srcInst.skillPartCalcs ~= nil then
+		local v = tonumber(srcInst.skillPartCalcs)
+		if not v or v < 1 or v ~= math.floor(v) or v > maxParts then
+			srcInst.skillPartCalcs = 1
+			changed = true
+		end
+	end
+	return changed
+end
+
+local function sanitizeBuildSkillParts(b, rawBySet)
+	if not b or not b.skillsTab then return false end
+	local changed = false
+	local visitedLists = {}
+	local function scanGroupList(list, setId)
+		if type(list) ~= "table" or visitedLists[list] then return end
+		visitedLists[list] = true
+		local rawSet = rawBySet and rawBySet[setId] or nil
+		local xmlGrpIdx = 0
+		for _, grp in ipairs(list) do
+			if type(grp) == "table" then
+				local rawGrp = nil
+				if grp.source == nil then
+					xmlGrpIdx = xmlGrpIdx + 1
+					rawGrp = rawSet and rawSet[xmlGrpIdx] or nil
+				end
+				if type(grp.gemList) == "table" then
+					for mIdx, gem in ipairs(grp.gemList) do
+						local ge = (gem.gemData and gem.gemData.grantedEffect) or gem.grantedEffect
+						local sge = gem.gemData and gem.gemData.secondaryGrantedEffect
+						local rawEntry = rawGrp and rawGrp[mIdx] or nil
+						if sanitizeGemSkillPartRange(gem, ge, sge, rawEntry) then
+							changed = true
+						end
+					end
+				end
+				if type(grp.displaySkillList) == "table" then
+					for _, sk in ipairs(grp.displaySkillList) do
+						local ae = sk and sk.activeEffect
+						if ae and ae.srcInstance then
+							local ge = ae.grantedEffect or (ae.gemData and ae.gemData.grantedEffect)
+							local sge = ae.gemData and ae.gemData.secondaryGrantedEffect
+							if sanitizeGemSkillPartRange(ae.srcInstance, ge, sge, nil) then
+								changed = true
+							end
+						end
+					end
+				end
+			end
+		end
+	end
+	local activeSetId = tonumber(b.skillsTab.activeSkillSetId) or 1
+	scanGroupList(b.skillsTab.socketGroupList, activeSetId)
+	if type(b.skillsTab.skillSets) == "table" then
+		for ssId, ss in pairs(b.skillsTab.skillSets) do
+			if type(ss) == "table" then
+				scanGroupList(ss.socketGroupList, tonumber(ssId) or 1)
+			end
+		end
+	end
+	return changed
+end
+
 local function loadPlayerBuildCore(xmlText, configOverrides, mainSocketGroup, skillOverrides, minionConfig, mainActiveSkill, fullDpsGroupIndices, mercenaryConfig, mainSkillPart)
-	main:SetMode("BUILD", false, "AdvisorBuild", xmlText)
+	local cleanXml, rawBySet = preprocessXmlSkillParts(xmlText)
+	main:SetMode("BUILD", false, "AdvisorBuild", cleanXml)
 	runFrames(2)
 	local b = getBuild()
 	if not b or not b.calcsTab then
 		error("PoB failed to initialize build from XML")
+	end
+	-- Enforce raw XML out-of-bounds skillPart (e.g. 999) reset to 1 so PoB CalcActiveSkill.lua:285
+	-- cannot silently clamp 999 to the last part (e.g. Storm Burst Part 2 bypassing duration protection).
+	if sanitizeBuildSkillParts(b, rawBySet) then
+		flushBuild()
 	end
 	installMercenaryPerformHook(b)
 	if type(configOverrides) == "table" and b.configTab and b.configTab.input then
