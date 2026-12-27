@@ -88,7 +88,7 @@ const labels = new Map(Object.entries({
 }))
 for (const [canonical, aliases] of Object.entries({
   'Item Tier': ['物品阶级', '物品階級'],
-  'Atlas Drops': ['异界掉落', '異界掉落'], 'More Threads': ['更多丝线', '更多絲線'],
+  'Atlas Drops': ['异界掉落', '異界掉落', '輿圖掉落物', '舆图掉落物'], 'More Threads': ['更多丝线', '更多絲線', '更多綢帶', '更多绸带'],
   'More Maps': ['更多地图', '更多地圖'], 'More Scarabs': ['更多圣甲虫', '更多聖甲蟲'],
   'More Currency': ['更多通货', '更多通貨'], 'More Divination Cards': ['更多命运卡', '更多命運卡'],
   'Gold Found': ['获得黄金', '已找到金幣'], 'Map Drop Chance': ['地图掉落几率', '地圖掉落機率'],
@@ -1016,10 +1016,10 @@ export function createLocalizationDictionary(entries = []) {
           }
           const resolveTieredMap = value => {
             if (itemClass !== 'Maps') return null
-            const tieredMap = value.match(/^(?:(菌潮灭绝|菌潮|凋落蔓延的|凋落的)\s*)?(?:地图|地圖)[（(]\s*(\d+)\s*(?:阶|階)[）)]$/u)
+            const tieredMap = value.match(/^(?:(菌潮灭绝|菌潮滅絕|菌潮|凋落蔓延的|凋落的)\s*)?(?:地图|地圖)\s*[（(]\s*(?:(?:阶级|階級)\s*(\d+)|(\d+)\s*(?:阶|階))\s*[）)]$/u)
             if (!tieredMap) return null
-            const prefix = tieredMap[1] ? (/灭绝|蔓延/.test(tieredMap[1]) ? 'Blight-ravaged ' : 'Blighted ') : ''
-            return `${prefix}Map (Tier ${tieredMap[2]})`
+            const prefix = tieredMap[1] ? (/灭绝|滅絕|蔓延/.test(tieredMap[1]) ? 'Blight-ravaged ' : 'Blighted ') : ''
+            return `${prefix}Map (Tier ${tieredMap[2] || tieredMap[3]})`
           }
           const directTieredMap = resolveTieredMap(line)
           if (directTieredMap) return directTieredMap

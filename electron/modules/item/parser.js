@@ -214,20 +214,20 @@ export function parseItemInfo(clipboardText) {
   }
 
   let socketLine = ''
-  const isMapCategory = (category) => category === '异界地图' || category === '地图'
+  const isMapCategory = (category) => category === '异界地图' || category === '地图' || category === '異界地圖' || category === '地圖'
   const extractMapTier = (text) => {
     if (!text) return 0
 
     const tierPatterns = [
-      /地图阶级:\s*(\d+)/,
+      /(?:地图阶级|地圖階級)\s*[:：]\s*(\d+)/,
       /Map \(Tier\s+(\d+)\)/i,
-      /地图[（(]\s*(\d+)\s*阶[）)]/
+      /(?:地图|地圖)\s*[（(]\s*(?:(?:阶级|階級)\s*(\d+)|(\d+)\s*(?:阶|階))\s*[）)]/
     ]
 
     for (const pattern of tierPatterns) {
       const match = text.match(pattern)
       if (match) {
-        return parseInt(match[1])
+        return parseInt(match[1] || match[2])
       }
     }
 

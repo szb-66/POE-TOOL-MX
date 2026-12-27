@@ -518,7 +518,7 @@ def parse_item_header(text):
         raw_names = []
         canonical_names = []
         original_fields = {}
-        map_prefixes = {"菌潮": "Blighted ", "菌潮灭绝": "Blight-ravaged ",
+        map_prefixes = {"菌潮": "Blighted ", "菌潮灭绝": "Blight-ravaged ", "菌潮滅絕": "Blight-ravaged ",
                         "凋落的": "Blighted ", "凋落蔓延的": "Blight-ravaged "}
         for line in lines:
             if line == "--------":
@@ -565,12 +565,13 @@ def parse_item_header(text):
                     if category != "Maps":
                         return None
                     tiered_map = re.fullmatch(
-                        r"(菌潮灭绝|菌潮|凋落蔓延的|凋落的)?\s*(?:地图|地圖)\s*[（(]\s*([1-9][0-9]?)\s*[阶階][）)]",
+                        r"(菌潮灭绝|菌潮滅絕|菌潮|凋落蔓延的|凋落的)?\s*(?:地图|地圖)\s*[（(]\s*(?:(?:阶级|階級)\s*([1-9][0-9]?)|([1-9][0-9]?)\s*[阶階])\s*[）)]",
                         candidate)
                     if not tiered_map:
                         return None
                     prefix = map_prefixes.get(tiered_map.group(1), "")
-                    return f"{prefix}Map (Tier {tiered_map.group(2)})"
+                    tier = tiered_map.group(2) or tiered_map.group(3)
+                    return f"{prefix}Map (Tier {tier})"
                 if canonical == clean_name:
                     canonical = resolve_tiered_map(clean_name) or canonical
                 if canonical == clean_name and re.search(r"[\u3400-\u9fff]", clean_name):

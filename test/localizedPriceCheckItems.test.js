@@ -1679,3 +1679,221 @@ test('多行词缀在普通复制、详细混合块和单行中文映射多行�
   assert.ok(detailedRes.model.stats.some((s) => s.id === 'explicit.stat_2797097751'))
   assert.ok(detailedRes.model.stats.some((s) => s.id === 'explicit.stat_3299347043' && s.values[0] === 50))
 })
+
+test('繁体中文官方阶级地图（地圖（階級 16）含空格及前后缀变体）与三件真实反馈地图完整解析并查价', async () => {
+  const hash = (text) => createHash('sha256').update(text).digest('hex')
+  const statEntry = (id, variants, index, en, tw) => ({
+    kind: 'stat',
+    table: 'metadata/statdescriptions/stat_descriptions.csd',
+    id,
+    field: `variant:${index}`,
+    en,
+    tw,
+    sourceHash: hash(en),
+    stats: { ids: id.split(' '), variants }
+  })
+  const datEntry = (table, id, field, en, tw) => ({
+    kind: 'dat', table, id, field, en, tw, sourceHash: hash(en)
+  })
+  const stealChargeVariants = [
+    { condition: '1|99', handlers: '', placeholders: ['%', '{0}'] },
+    { condition: '100|#', handlers: '', placeholders: [] }
+  ]
+  const ailmentVariants = [
+    { condition: '1|99', handlers: '', placeholders: ['%', '{0}'] },
+    { condition: '100|#', handlers: '', placeholders: [] }
+  ]
+  const critExtraVariants = [
+    { condition: '1|#', handlers: '', placeholders: ['%', '{0}'] },
+    { condition: '#|-1', handlers: 'negate 1', placeholders: ['%', '{0}'] }
+  ]
+  const projVariants = [
+    { condition: '# 0', handlers: '', placeholders: ['{0}'] },
+    { condition: '0 #', handlers: '', placeholders: ['{1}'] },
+    { condition: '# #', handlers: '', placeholders: ['{0}'] }
+  ]
+  const shrineVariants = [
+    { condition: '1', handlers: '', placeholders: [] },
+    { condition: '2|#', handlers: '', placeholders: ['{0}'] }
+  ]
+  // 故意不提供 MapKeyTier16 / ItemDisplayMapDropScalingBonus / ItemDisplayMapScarabDropBonus，
+  // 验证 resolveTieredMap 与静态标签可直接覆盖繁中官方写法（地圖（階級 16）、輿圖掉落物、更多 綢帶）。
+  const entries = [
+    datEntry('clientstrings', 'QualityItem', 'Text', 'Superior {0}', '精良的 {0}'),
+    datEntry('clientstrings', 'ItemDescriptionMap', 'Text',
+      'Travel to a Map of this tier or lower by using this in a personal Map Device. Maps can only be used once. ',
+      '透過個人的地圖裝置來使用這張地圖以前往這個階級或更低的該地圖。每張地圖只能被使用一次。'),
+    datEntry('remindertext', 'ReminderTextCurseEnfeeble', 'Text',
+      "(Enfeeble is a Hex which reduces the targets' Accuracy Rating by 10% and Damage by 15%, or 9% on Rare or Unique targets. It lasts 8 seconds)",
+      '（衰弱為咒術，減少 10% 目標命中率和 15% 傷害，或 9% 對稀有或傳奇目標。衰弱持續 8 秒）'),
+    statEntry('map_zana_influence', [{ condition: '#', handlers: '', placeholders: [] }], 0,
+      "Area is Influenced by the Originator's Memories", '區域受到開創者的記憶影響'),
+    statEntry('map_monsters_base_block_%', [{ condition: '#', handlers: '', placeholders: ['%', '{0:+d}'] }], 0,
+      'Monsters have {0:+d}% Chance to Block Attack Damage', '怪物 {0:+d}% 攻擊傷害格擋率'),
+    statEntry('map_monsters_%_chance_to_inflict_status_ailments', ailmentVariants, 0,
+      'Monsters have a {0}% chance to Ignite, Freeze and Shock on Hit', '擊中時，怪物有 {0}% 機率點燃、冰凍和感電'),
+    statEntry('map_monsters_additional_physical_damage_reduction', [{ condition: '#', handlers: '', placeholders: ['%', '{0}'] }], 0,
+      '+{0}% Monster Physical Damage Reduction', '+{0}% 怪物物理傷害減免'),
+    statEntry('map_monsters_additional_chaos_resistance', [{ condition: '#', handlers: '', placeholders: ['%', '{0}'] }], 0,
+      '+{0}% Monster Chaos Resistance', '+{0}% 怪物的混沌抗性'),
+    statEntry('map_monsters_additional_elemental_resistance', [{ condition: '#', handlers: '', placeholders: ['%', '{0}'] }], 0,
+      '+{0}% Monster Elemental Resistances', '+{0}% 怪物的元素抗性'),
+    statEntry('map_player_periodically_affected_by_random_marks', [{ condition: '#', handlers: '', placeholders: [] }], 0,
+      'Area contains patches of moving Marked Ground, inflicting random Marks', '區域內含有數片會施加隨機印記的移動印記地面'),
+    statEntry('map_monsters_base_self_critical_strike_multiplier_-%', critExtraVariants, 0,
+      'Monsters take {0}% reduced Extra Damage from Critical Strikes', '減少 {0}% 怪物承受的暴擊傷害'),
+    statEntry('map_monsters_steal_charges', stealChargeVariants, 0,
+      'Monsters have {0}% chance to steal Power, Frenzy and Endurance charges on Hit',
+      '怪物擊中時有 {0}% 機率偷取暴擊、狂怒和耐力球'),
+    statEntry('map_monsters_steal_charges', stealChargeVariants, 1,
+      'Monsters steal Power, Frenzy and Endurance charges on Hit',
+      '怪物擊中時偷取暴擊、狂怒和耐力球'),
+    statEntry('map_monsters_life_+%_final', [{ condition: '1|#', handlers: '', placeholders: ['%', '{0}'] }], 0,
+      '{0}% more Monster Life', '{0}% 更多怪物生命'),
+    statEntry('map_monsters_%_physical_damage_to_add_as_fire', [{ condition: '#', handlers: '', placeholders: ['%', '{0}'] }], 0,
+      'Monsters deal {0}% extra Physical Damage as Fire', '怪物造成 {0}% 額外物理傷害視為火焰'),
+    statEntry('map_monsters_area_of_effect_+%', [{ condition: '#', handlers: '', placeholders: ['%', '{0}'] }], 0,
+      'Monsters have {0}% increased Area of Effect', '增加怪物 {0}% 範圍效果'),
+    statEntry('map_monsters_additional_number_of_projecitles map_players_additional_number_of_projectiles', projVariants, 0,
+      'Monsters fire {0} additional Projectiles', '怪物發射 {0} 額外投射物'),
+    statEntry('map_unique_monsters_have_X_shrine_effects', shrineVariants, 0,
+      'Unique Monsters have a random Shrine Buff', '傳奇怪物有 1 個隨機神殿效果'),
+    statEntry('map_supporter_maven_follower', [{ condition: '#', handlers: '', placeholders: [] }], 0,
+      'The Maven interferes with Players', '釋界干擾玩家'),
+    statEntry('map_player_has_level_X_enfeeble', [{ condition: '#', handlers: 'reminderstring ReminderTextCurseEnfeeble', placeholders: [] }], 0,
+      'Players are Cursed with Enfeeble', '玩家被衰弱詛咒')
+  ]
+
+  // 样例 1：普通 T16 繁中地图（FB-20261227-8264C46C）
+  const normalTwMap = `物品種類: 地圖
+稀有度: 普通
+地圖（階級 16）
+--------
+物品等級: 84
+--------
+怪物等級：83
+--------
+{ 固定詞綴 }
+區域受到開創者的記憶影響 — 無法使用的值
+--------
+透過個人的地圖裝置來使用這張地圖以前往這個階級或更低的該地圖。每張地圖只能被使用一次。`
+
+  // 样例 2：稀有 T16 繁中地图（FB-20261227-34085AA5）
+  const rareTwMapWithThreads = `物品種類: 地圖
+稀有度: 稀有
+勝利方位角
+地圖（階級 16）
+--------
+輿圖掉落物: +75% (augmented)
+物品稀有度: +66% (augmented)
+怪物群大小: +29% (augmented)
+更多地圖: +35% (augmented)
+更多 綢帶: +36% (augmented)
+更多通貨: +47% (augmented)
+--------
+物品等級: 84
+--------
+怪物等級：83
+--------
+{ 固定詞綴 }
+區域受到開創者的記憶影響 — 無法使用的值
+--------
+{ 前綴 "堅定的"(階層：1) }
+怪物 +50% 攻擊傷害格擋率
+{ 前綴 "重權的"— 元素,火焰,冰冷,閃電,異常狀態 }
+擊中時，怪物有 20% 機率點燃、冰凍和感電
+{ 前綴 "受保護的"(階層：1) }
++50% 怪物物理傷害減免
++35% 怪物的混沌抗性
++55% 怪物的元素抗性
+{ 後綴 "印記之"(階層：1) }
+區域內含有數片會施加隨機印記的移動印記地面
+{ 後綴 "堅韌之"(階層：1) }
+減少 41(35-45)% 怪物承受的暴擊傷害
+{ 後綴 "削弱之" }
+怪物擊中時偷取暴擊、狂怒和耐力球
+--------
+透過個人的地圖裝置來使用這張地圖以前往這個階級或更低的該地圖。每張地圖只能被使用一次。`
+
+  // 样例 3：稀有 T16 繁中地图（FB-20261227-6F4DC90A）
+  const rareTwMapWithEnfeeble = `物品種類: 地圖
+稀有度: 稀有
+災病雕刻
+地圖（階級 16）
+--------
+輿圖掉落物: +87% (augmented)
+物品稀有度: +97% (augmented)
+怪物群大小: +48% (augmented)
+更多地圖: +35% (augmented)
+更多通貨: +47% (augmented)
+--------
+物品等級: 84
+--------
+怪物等級：83
+--------
+{ 固定詞綴 }
+區域受到開創者的記憶影響 — 無法使用的值
+--------
+{ 前綴 "豐饒的"(階層：1) }
+91(90-100)% 更多怪物生命
+{ 前綴 "燃燒"— 傷害,物理,元素,火焰 }
+怪物造成 95(90-110)% 額外物理傷害視為火焰
+{ 前綴 "放大的"(階層：1) }
+增加怪物 100% 範圍效果
+怪物發射 2 額外投射物
+{ 後綴 "支配之"(階層：1) }
+傳奇怪物有 1 個隨機神殿效果
+{ 後綴 "珍藏之"(階層：1) }
+釋界干擾玩家
+{ 後綴 "衰弱之"— 法術,詛咒 }
+玩家被衰弱詛咒
+（衰弱為咒術，減少 10% 目標命中率和 15% 傷害，或 9% 對稀有或傳奇目標。衰弱持續 8 秒）
+--------
+透過個人的地圖裝置來使用這張地圖以前往這個階級或更低的該地圖。每張地圖只能被使用一次。`
+
+  const { service, requests } = createIntlFixture(entries, catalog, 'tw-tiered-map')
+
+  const res1 = await service.check({ text: normalTwMap, league: 'Covens', options: { initialSelection: 'all' } })
+  assert.deepEqual(res1.model.unknownStats, [])
+  assert.equal(res1.model.item.baseType, 'Map')
+  assert.equal(res1.model.item.mapTier, 16)
+  assert.deepEqual(requests[0].query.query.filters.map_filters.filters.map_tier, { min: 16, max: 16 })
+
+  const res2 = await service.check({ text: rareTwMapWithThreads, league: 'Covens', options: { initialSelection: 'all' } })
+  assert.deepEqual(res2.model.unknownStats, [])
+  assert.equal(res2.model.item.baseType, 'Map')
+  assert.equal(res2.model.item.mapTier, 16)
+  assert.equal(res2.model.item.atlasDrops, 75)
+  assert.ok(res2.model.stats.some((s) => s.id === 'implicit.stat_2696470877'))
+  assert.ok(res2.model.stats.some((s) => s.id === 'pseudo.pseudo_map_more_map_drops' && s.values[0] === 35))
+  assert.ok(res2.model.stats.some((s) => s.id === 'pseudo.pseudo_map_more_currency_drops' && s.values[0] === 47))
+  assert.ok(res2.model.information.some((info) => info.id === 'moreThreads' && info.value === 36))
+
+  const res3 = await service.check({ text: rareTwMapWithEnfeeble, league: 'Covens', options: { initialSelection: 'all' } })
+  assert.deepEqual(res3.model.unknownStats, [])
+  assert.equal(res3.model.item.baseType, 'Map')
+  assert.equal(res3.model.item.mapTier, 16)
+  assert.equal(res3.model.item.atlasDrops, 87)
+  assert.ok(res3.model.stats.some((s) => s.id === 'implicit.stat_2696470877'))
+
+  // 覆盖各类繁简阶级地图变体与前缀组合
+  const dict = createLocalizationDictionary(entries)
+  for (const [rawLine, expected] of [
+    ['地圖（階級 16）', 'Map (Tier 16)'],
+    ['地圖（階級16）', 'Map (Tier 16)'],
+    ['地圖(階級 16)', 'Map (Tier 16)'],
+    ['地图（阶级 16）', 'Map (Tier 16)'],
+    ['凋落的 地圖（階級 16）', 'Blighted Map (Tier 16)'],
+    ['凋落蔓延的 地圖（階級 16）', 'Blight-ravaged Map (Tier 16)'],
+    ['菌潮滅絕 地圖（階級 16）', 'Blight-ravaged Map (Tier 16)'],
+    ['精良的 地圖（階級 16）', 'Superior Map (Tier 16)']
+  ]) {
+    const sample = `物品種類: 地圖\n稀有度: 普通\n${rawLine}\n--------\n物品等級: 84`
+    const translated = dict.resolve(sample, { catalog }).text
+    assert.ok(translated.split(/\r?\n/).includes(expected), `${rawLine} 应还原为 ${expected}，实际：\n${translated}`)
+  }
+
+  // 直接解析繁中地图文本也能提取 mapTier
+  const parsedDirect = parseItemInfo(normalTwMap)
+  assert.equal(parsedDirect.mapTier, 16)
+})
