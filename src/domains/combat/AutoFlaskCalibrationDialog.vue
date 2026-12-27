@@ -1,0 +1,441 @@
+<template>
+  <el-dialog
+    :model-value="modelValue"
+    append-to-body
+    align-center
+    width="min(680px, 92vw)"
+    title="自动喝药 · 对齐预览 / 校准"
+    :close-on-click-modal="false"
+    :close-on-press-escape="!busy"
+    :show-close="!busy"
+    @update:model-value="emit('update:modelValue', $event)"
+  >
+    <div class="flask-calibration-dialog">
+      <div class="flask-calibration-top">
+        <div class="flask-calibration-meta">
+          <div class="flask-calibration-tags">
+            <el-tag size="small" :type="hasCustomCalibration ? 'success' : 'info'">
+              {{ hasCustomCalibration ? '已使用自定义校准' : `${serverLabel}默认自动定位` }}
+            </el-tag>
+            <el-tag v-if="clientSizeText" size="small" type="info">{{ clientSizeText }}</el-tag>
+          </div>
+          <p class="flask-calibration-desc">
+            绿色实线框对应已启用槽位的进度条核心检测区；若与游戏内黄色进度条有偏差，可点击下方「框选校准药剂栏」重新对齐。
+          </p>
+        </div>
+        <CalibrationVisualExample
+          guide-key="combat.auto-flask.bar"
+          variant="thumb"
+          class="flask-calibration-example"
+        />
+      </div>
+
+      <el-alert
+        v-if="errorMessage"
+        type="warning"
+        :title="errorMessage"
+        show-icon
+        :closable="false"
+      />
+
+      <div v-if="preview" class="flask-preview-panel">
+        <div class="flask-preview-head">
+          <span>当前游戏实机画面 · 5 槽进度条检测框叠加</span>
+          <span class="flask-preview-legend">
+            <i class="legend-dot is-enabled" />已启用槽位
+            <i class="legend-dot is-disabled" />未启用槽位
+          </span>
+        </div>
+        <div class="flask-preview-stage">
+          <img :src="preview.previewUrl" alt="游戏内 5 槽药剂栏对齐预览" />
+          <span
+            v-for="slot in overlaySlots"
+            :key="slot.index"
+            class="flask-slot-box"
+            :class="{ 'is-enabled': slot.enabled }"
+            :style="slot.slotStyle"
+          >
+            <span class="flask-slot-core" :style="slot.coreStyle" />
+            <span class="flask-slot-badge">{{ slot.index + 1 }}</span>
+          </span>
+        </div>
+      </div>
+
+      <div v-else-if="loadingPreview" class="flask-preview-placeholder">
+        正在截取当前游戏药剂栏画面…
+      </div>
+
+      <div v-else class="flask-preview-placeholder">
+        启动《流放之路 1》并进入游戏画面后，点击「刷新预览」即可查看 5 槽检测框对齐效果。
+      </div>
+    </div>
+
+    <template #footer>
+      <div class="flask-dialog-footer">
+        <div class="flask-dialog-footer__left">
+          <el-button :loading="loadingPreview" :disabled="pickingRegion" @click="capturePreview">
+            刷新预览
+          </el-button>
+          <el-button
+            v-if="hasCustomCalibration"
+            :disabled="busy"
+            @click="resetCalibration"
+          >
+            恢复默认
+          </el-button>
+        </div>
+        <div class="flask-dialog-footer__right">
+          <el-button :disabled="busy" @click="emit('update:modelValue', false)">关闭</el-button>
+          <el-button
+            type="primary"
+            :loading="pickingRegion"
+            :disabled="loadingPreview"
+            @click="pickFlaskBarRegion"
+          >
+            框选校准药剂栏
+          </el-button>
+        </div>
+      </div>
+    </template>
+  </el-dialog>
+</template>
+
+<script setup>
+import { computed, ref, watch } from 'vue'
+import { ElMessage } from 'element-plus'
+import { electronApi } from '@/api/electron'
+import { currentServer } from '@/utils/serverContext.js'
+import CalibrationVisualExample from '@/components/configuration/CalibrationVisualExample.vue'
+import {
+  calibrateFlaskBarFromPickedRegion,
+  estimateFlaskBarGeometry,
+  normalizeFlaskBarCalibration
+} from '../../../shared/poeHudGeometry.js'
+
+const props = defineProps({
+  modelValue: { type: Boolean, default: false },
+  calibration: { type: Object, default: null },
+  slots: { type: Array, default: () => [] }
+})
+
+const emit = defineEmits(['update:modelValue', 'update:calibration'])
+
+const loadingPreview = ref(false)
+const pickingRegion = ref(false)
+const errorMessage = ref('')
+const preview = ref(null)
+
+const busy = computed(() => loadingPreview.value || pickingRegion.value)
+const serverId = computed(() => (currentServer.id === 'international' ? 'international' : 'cn'))
+const serverLabel = computed(() => (serverId.value === 'international' ? '国际服' : '国服'))
+const hasCustomCalibration = computed(() => Boolean(normalizeFlaskBarCalibration(props.calibration)))
+
+const clientSizeText = computed(() => {
+  const rect = preview.value?.clientRect
+  if (!rect) return ''
+  return `${rect.width}×${rect.height}`
+})
+
+const overlaySlots = computed(() => {
+  const shot = preview.value
+  if (!shot?.geometry || !shot?.captureRegion) return []
+  const cap = shot.captureRegion
+  const capW = Math.max(1, cap.right - cap.left)
+  const capH = Math.max(1, cap.bottom - cap.top)
+  return shot.geometry.slots.map(slot => {
+    const slotCfg = props.slots.find(item => Number(item?.index) === slot.index) || props.slots[slot.index]
+    const sr = slot.slotRegion
+    const cr = slot.sampleRegion
+    const slotW = Math.max(1, sr.right - sr.left)
+    const slotH = Math.max(1, sr.bottom - sr.top)
+    return {
+      index: slot.index,
+      enabled: Boolean(slotCfg?.enabled),
+      slotStyle: {
+        left: `${((sr.left - cap.left) / capW) * 100}%`,
+        top: `${((sr.top - cap.top) / capH) * 100}%`,
+        width: `${(slotW / capW) * 100}%`,
+        height: `${(slotH / capH) * 100}%`
+      },
+      coreStyle: {
+        left: `${((cr.left - sr.left) / slotW) * 100}%`,
+        top: '0%',
+        width: `${(Math.max(1, cr.right - cr.left) / slotW) * 100}%`,
+        height: '100%'
+      }
+    }
+  })
+})
+
+watch(() => props.modelValue, (open) => {
+  if (open) {
+    void capturePreview()
+  }
+})
+
+async function capturePreview(overrideCalibration = undefined) {
+  if (loadingPreview.value) return
+  loadingPreview.value = true
+  errorMessage.value = ''
+  try {
+    const bounds = await electronApi.window.getGameClientBounds?.()
+    if (!bounds?.success || !bounds.clientRect) {
+      preview.value = null
+      errorMessage.value = bounds?.error?.message || bounds?.error || '未检测到《流放之路 1》游戏窗口，请先打开游戏并进入画面后再试'
+      return
+    }
+    const activeCalibration = overrideCalibration === undefined ? props.calibration : overrideCalibration
+    const geometry = estimateFlaskBarGeometry(bounds.clientRect, {
+      serverId: serverId.value,
+      calibration: activeCalibration
+    })
+    if (!geometry) {
+      preview.value = null
+      errorMessage.value = '当前游戏窗口尺寸异常，无法计算药剂栏对齐框'
+      return
+    }
+    const shot = await electronApi.window.captureRegionPreview?.({
+      region: geometry.frameRegion,
+      padding: 24,
+      activateGame: true,
+      lowVarianceMessage: '截取画面信息过少，请确认游戏已进入角色画面且未被其他窗口遮挡'
+    })
+    if (!shot?.success || !shot.previewUrl || !shot.captureRegion) {
+      preview.value = null
+      errorMessage.value = shot?.error?.message || shot?.error || '截取药剂栏实机画面失败，请确认游戏窗口可见后重试'
+      return
+    }
+    preview.value = {
+      previewUrl: shot.previewUrl,
+      captureRegion: shot.captureRegion,
+      clientRect: bounds.clientRect,
+      geometry
+    }
+  } catch (error) {
+    preview.value = null
+    errorMessage.value = error?.message || '获取药剂栏预览失败，请重试'
+  } finally {
+    loadingPreview.value = false
+  }
+}
+
+async function pickFlaskBarRegion() {
+  if (busy.value) return
+  pickingRegion.value = true
+  errorMessage.value = ''
+  try {
+    const bounds = await electronApi.window.getGameClientBounds?.()
+    if (!bounds?.success || !bounds.clientRect) {
+      errorMessage.value = bounds?.error?.message || bounds?.error || '请先启动《流放之路 1》并置于桌面可见状态后再框选'
+      return
+    }
+    const picked = await electronApi.window.pickScreenRegion?.({
+      title: '框选 1~5 号药剂栏外框或底部进度条带'
+    })
+    if (!picked || picked.canceled) return
+    if (picked.success === false) {
+      throw new Error(picked.error?.message || picked.error || '框选药剂栏失败')
+    }
+    const region = picked.region || picked
+    const calibrated = calibrateFlaskBarFromPickedRegion(region, bounds.clientRect)
+    if (!calibrated.valid || !calibrated.calibration) {
+      errorMessage.value = calibrated.error || '框选区域不符合药剂栏比例，请重新框选 1~5 号药剂栏'
+      return
+    }
+    emit('update:calibration', calibrated.calibration)
+    ElMessage.success('药剂栏对齐比例已保存，换分辨率或移动窗口仍会自动跟随')
+    pickingRegion.value = false
+    await capturePreview(calibrated.calibration)
+  } catch (error) {
+    errorMessage.value = error?.message || '框选校准失败，请重试'
+  } finally {
+    pickingRegion.value = false
+  }
+}
+
+async function resetCalibration() {
+  if (busy.value) return
+  emit('update:calibration', null)
+  ElMessage.success(`已恢复${serverLabel.value}默认药剂栏对齐比例`)
+  await capturePreview(null)
+}
+</script>
+
+<style scoped lang="less">
+.flask-calibration-dialog {
+  display: grid;
+  gap: 14px;
+}
+
+.flask-calibration-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 12px 14px;
+  border-radius: 8px;
+  border: 1px solid var(--border-base);
+  background: var(--bg-secondary);
+}
+
+.flask-calibration-meta {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: grid;
+  gap: 6px;
+}
+
+.flask-calibration-tags {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.flask-calibration-desc {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--text-secondary);
+}
+
+.flask-calibration-example {
+  flex: 0 0 auto;
+}
+
+.flask-preview-panel {
+  display: grid;
+  gap: 8px;
+  padding: 12px;
+  border-radius: 8px;
+  border: 1px solid var(--border-base);
+  background: var(--bg-secondary);
+}
+
+.flask-preview-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--text-primary);
+}
+
+.flask-preview-legend {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.legend-dot {
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  border-radius: 2px;
+  vertical-align: middle;
+
+  &.is-enabled {
+    border: 1.5px solid #22c55e;
+    background: rgba(34, 197, 94, 0.28);
+  }
+
+  &.is-disabled {
+    border: 1.5px dashed #94a3b8;
+    background: rgba(148, 163, 184, 0.14);
+  }
+}
+
+.flask-preview-stage {
+  position: relative;
+  width: 100%;
+  overflow: hidden;
+  border-radius: 6px;
+  border: 1px solid var(--border-base);
+  background: #0b0d10;
+
+  img {
+    display: block;
+    width: 100%;
+    height: auto;
+  }
+}
+
+.flask-slot-box {
+  position: absolute;
+  box-sizing: border-box;
+  border: 1.5px dashed rgba(148, 163, 184, 0.85);
+  border-radius: 2px;
+  pointer-events: none;
+
+  &.is-enabled {
+    border: 1.5px solid #22c55e;
+    box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.72);
+  }
+}
+
+.flask-slot-core {
+  position: absolute;
+  box-sizing: border-box;
+  background: rgba(148, 163, 184, 0.18);
+
+  .flask-slot-box.is-enabled & {
+    background: rgba(34, 197, 94, 0.36);
+  }
+}
+
+.flask-slot-badge {
+  position: absolute;
+  left: 50%;
+  bottom: calc(100% + 4px);
+  transform: translateX(-50%);
+  padding: 0 5px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 16px;
+  color: #f8fafc;
+  background: rgba(15, 23, 42, 0.86);
+  border: 1px solid rgba(148, 163, 184, 0.65);
+
+  .flask-slot-box.is-enabled & {
+    background: rgba(21, 128, 61, 0.92);
+    border-color: #4ade80;
+  }
+}
+
+.flask-preview-placeholder {
+  padding: 28px 16px;
+  text-align: center;
+  font-size: 13px;
+  color: var(--text-secondary);
+  border-radius: 8px;
+  border: 1px dashed var(--border-base);
+  background: var(--bg-secondary);
+}
+
+.flask-dialog-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  width: 100%;
+}
+
+.flask-dialog-footer__left,
+.flask-dialog-footer__right {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+@media (max-width: 560px) {
+  .flask-calibration-top {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+}
+</style>

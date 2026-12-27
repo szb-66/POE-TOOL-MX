@@ -1,6 +1,10 @@
 import { classifyArea } from './mapTrackerAreaCatalog.js'
+import { normalizeFlaskBarCalibration } from './poeHudGeometry.js'
 
 export const COMBAT_POTION_RESPONSE_VERSION = 2
+export const AUTO_FLASK_SLOT_COUNT = 5
+export const AUTO_FLASK_DEFAULT_KEYS = Object.freeze(['1', '2', '3', '4', '5'])
+export const AUTO_FLASK_GROUPS = Object.freeze(['independent', 'A', 'B'])
 
 const LEGACY_POTION_DEFAULTS = Object.freeze({
   scanIntervalMs: 100,
@@ -22,6 +26,23 @@ const DEFAULT_RESOURCE = {
 
 const COMBAT_OVERRIDE_AREA_IDS = new Set(['Menagerie'])
 const SAFE_ZONE_AREA_IDS = new Set(['SanctumFoyer'])
+
+export function createDefaultAutoFlaskSlots() {
+  return AUTO_FLASK_DEFAULT_KEYS.map((key, index) => ({
+    index,
+    enabled: false,
+    key,
+    group: 'independent'
+  }))
+}
+
+export function createDefaultAutoFlask() {
+  return {
+    scanIntervalMs: 25,
+    calibration: null,
+    slots: createDefaultAutoFlaskSlots()
+  }
+}
 
 export function createDefaultCombatAssist() {
   return {
@@ -45,6 +66,7 @@ export function createDefaultCombatAssist() {
         recoveryCooldownMs: 2000
       }
     },
+    autoFlask: createDefaultAutoFlask(),
     portal: {
       openKey: '',
       clickPoint: { x: 0, y: 0 },
@@ -66,6 +88,39 @@ function isConfiguredPoint(point) {
   const x = Number(point?.x)
   const y = Number(point?.y)
   return Number.isFinite(x) && Number.isFinite(y) && (x !== 0 || y !== 0)
+}
+
+function normalizeAutoFlaskGroup(value) {
+  if (value === 'A' || value === 'B') return value
+  return 'independent'
+}
+
+function normalizeAutoFlask(raw) {
+  const defaults = createDefaultAutoFlask()
+  const rawSlots = Array.isArray(raw?.slots) ? raw.slots : []
+  const byIndex = new Map()
+  rawSlots.forEach((entry, position) => {
+    if (!entry || typeof entry !== 'object') return
+    const idx = Number.isInteger(Number(entry.index)) ? Number(entry.index) : position
+    if (idx >= 0 && idx < AUTO_FLASK_SLOT_COUNT && !byIndex.has(idx)) {
+      byIndex.set(idx, entry)
+    }
+  })
+  const slots = defaults.slots.map((fallbackSlot, index) => {
+    const source = byIndex.get(index) || rawSlots[index]
+    const rawKey = source?.key === undefined ? fallbackSlot.key : String(source.key || '').trim()
+    return {
+      index,
+      enabled: source?.enabled === undefined ? false : Boolean(source.enabled),
+      key: rawKey,
+      group: normalizeAutoFlaskGroup(source?.group)
+    }
+  })
+  return {
+    scanIntervalMs: positiveNumber(raw?.scanIntervalMs, defaults.scanIntervalMs, 15),
+    calibration: normalizeFlaskBarCalibration(raw?.calibration),
+    slots
+  }
 }
 
 function normalizeResource(raw, defaults) {
@@ -104,6 +159,7 @@ export function normalizeCombatAssist(raw = {}) {
       health: normalizeResource(raw.potion?.health, defaults.potion.health),
       mana: normalizeResource(raw.potion?.mana, defaults.potion.mana)
     },
+    autoFlask: normalizeAutoFlask(raw.autoFlask),
     portal: {
       openKey: String(raw.portal?.openKey || defaults.portal.openKey).trim(),
       clickPoint: {
@@ -168,8 +224,41 @@ export function hasEnabledPotionResource(config = {}) {
   return Boolean(config?.potion?.health?.enabled || config?.potion?.mana?.enabled)
 }
 
+export function hasEnabledAutoFlaskSlot(config = {}) {
+  return (config?.autoFlask?.slots || []).some(slot => Boolean(slot?.enabled))
+}
+
+export function hasEnabledPotionEngineTask(config = {}) {
+  return hasEnabledPotionResource(config) || hasEnabledAutoFlaskSlot(config)
+}
+
 export function hasEnabledLoopItem(config = {}) {
   return (config?.loop?.items || []).some(item => Boolean(item?.enabled && String(item?.key || '').trim()))
+}
+
+export function findAutoFlaskLoopKeyConflicts(config = {}) {
+  const autoKeys = new Map()
+  for (const slot of config?.autoFlask?.slots || []) {
+    if (!slot?.enabled) continue
+    const rawKey = String(slot?.key || '').trim()
+    if (!rawKey) continue
+    const norm = rawKey.toLowerCase()
+    if (!autoKeys.has(norm)) autoKeys.set(norm, rawKey)
+  }
+  if (!autoKeys.size) return []
+  const conflicts = []
+  const seen = new Set()
+  for (const item of config?.loop?.items || []) {
+    if (!item?.enabled) continue
+    const rawKey = String(item?.key || '').trim()
+    if (!rawKey) continue
+    const norm = rawKey.toLowerCase()
+    if (autoKeys.has(norm) && !seen.has(norm)) {
+      seen.add(norm)
+      conflicts.push(autoKeys.get(norm))
+    }
+  }
+  return conflicts
 }
 
 export function isCombatSafeZoneArea(areaId) {
@@ -196,8 +285,20 @@ export function evaluateCombatAreaGate({
   enabled = true,
   clientState = 'stopped',
   gameState = 'unknown',
-  areaId = ''
+  gameStateReason = '',
+  areaId = '',
+  playerDead = false
 } = {}) {
+  if (playerDead) {
+    const area = areaId ? classifyArea(areaId) : null
+    return {
+      paused: true,
+      reason: 'player-dead',
+      areaName: area?.areaName || '',
+      areaId: area?.areaId || String(areaId || '').trim(),
+      warning: ''
+    }
+  }
   if (!enabled) {
     return createDefaultCombatAreaGate()
   }
@@ -211,9 +312,10 @@ export function evaluateCombatAreaGate({
     }
   }
   if (gameState === 'disconnected') {
+    const isLogout = gameStateReason === 'logout'
     return {
       paused: true,
-      reason: 'disconnected',
+      reason: isLogout ? 'logout' : 'disconnected',
       areaName: '',
       areaId: '',
       warning: ''
@@ -259,12 +361,45 @@ export function evaluateCombatAreaGate({
 
 export function formatCombatAreaGateStatus(areaGate = {}) {
   if (!areaGate?.paused) return ''
+  if (areaGate.reason === 'player-dead') return '角色已死亡（复活后自动恢复）'
   if (areaGate.reason === 'safe-zone') {
     return areaGate.areaName ? `安全区暂停（${areaGate.areaName}）` : '安全区暂停'
   }
   if (areaGate.reason === 'loading') return '过图加载中'
+  if (areaGate.reason === 'logout') return '已退回登录/选角'
   if (areaGate.reason === 'disconnected') return '游戏已断开'
   return '已暂停'
+}
+
+export function validateAutoFlaskAssist(config = {}) {
+  const errors = []
+  const enabledSlots = (config.autoFlask?.slots || []).filter(slot => slot?.enabled)
+  if (!enabledSlots.length) {
+    errors.push('请至少启用一个自动喝药槽位')
+  } else {
+    const blankSlot = enabledSlots.find(slot => !String(slot?.key || '').trim())
+    if (blankSlot) {
+      errors.push(`自动喝药槽位 ${Number(blankSlot.index) + 1} 按键未配置`)
+    }
+  }
+  return { isValid: errors.length === 0, errors }
+}
+
+export function validatePotionEngineConfig(config = {}) {
+  const errors = []
+  const passiveEnabled = hasEnabledPotionResource(config)
+  const autoFlaskEnabled = hasEnabledAutoFlaskSlot(config)
+  if (!passiveEnabled && !autoFlaskEnabled) {
+    errors.push('请至少启用一项被动喝药或自动喝药槽位')
+    return { isValid: false, errors }
+  }
+  if (passiveEnabled) {
+    errors.push(...validatePotionAssist(config).errors)
+  }
+  if (autoFlaskEnabled) {
+    errors.push(...validateAutoFlaskAssist(config).errors)
+  }
+  return { isValid: errors.length === 0, errors }
 }
 
 export function validatePotionAssist(config = {}) {
@@ -311,11 +446,12 @@ export function validatePortalAssist(config = {}) {
 export function validateCombatAssist(config = {}) {
   const errors = []
   const potionEnabled = hasEnabledPotionResource(config)
+  const autoFlaskEnabled = hasEnabledAutoFlaskSlot(config)
   const enabledLoopItems = (config.loop?.items || []).filter(item => item.enabled)
   const loopEnabled = enabledLoopItems.length > 0
 
-  if (!potionEnabled && !loopEnabled) {
-    errors.push('请至少开启一项生命/魔力药剂或循环按键')
+  if (!potionEnabled && !autoFlaskEnabled && !loopEnabled) {
+    errors.push('请至少开启一项被动喝药、自动喝药或主动触发')
     return { isValid: false, errors }
   }
 
@@ -324,9 +460,14 @@ export function validateCombatAssist(config = {}) {
     errors.push(...potionValidation.errors)
   }
 
+  if (autoFlaskEnabled) {
+    const autoFlaskValidation = validateAutoFlaskAssist(config)
+    errors.push(...autoFlaskValidation.errors)
+  }
+
   if (loopEnabled) {
     if (enabledLoopItems.some(item => !String(item.key || '').trim())) {
-      errors.push('存在已启用但未设置按键的循环项')
+      errors.push('存在已启用但未设置按键的主动触发项')
     }
   }
 

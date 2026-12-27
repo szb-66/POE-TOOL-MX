@@ -190,8 +190,16 @@ export function evaluateCombatStatus(input = {}) {
   const loopRunning = Boolean(input.loopRunning)
   const running = potionRunning || loopRunning
   const parts = []
-  if (potionRunning) parts.push(input.protectedMode ? '被动喝药 · 频率保护' : '被动喝药')
-  if (loopRunning) parts.push('主动循环')
+  if (potionRunning) {
+    const hasPassiveFlag = input.passiveEnabled !== undefined
+    const hasAutoFlag = input.autoFlaskEnabled !== undefined
+    const showPassive = hasPassiveFlag ? Boolean(input.passiveEnabled) : !hasAutoFlag
+    const showAuto = hasAutoFlag ? Boolean(input.autoFlaskEnabled) : false
+    if (showPassive) parts.push(input.protectedMode ? '被动喝药 · 频率保护' : '被动喝药')
+    if (showAuto) parts.push('自动喝药')
+    if (!showPassive && !showAuto) parts.push(input.protectedMode ? '被动喝药 · 频率保护' : '被动喝药')
+  }
+  if (loopRunning) parts.push('主动触发')
   const focusOk = potionRunning && loopRunning
     ? Boolean(input.focused && input.loopFocused)
     : potionRunning
@@ -202,20 +210,24 @@ export function evaluateCombatStatus(input = {}) {
   const runningText = parts.length
     ? `${parts.join(' + ')} · ${runtimeStateText}`
     : ''
+  const metrics = [
+    { label: '被动喝药', value: Number(input.healthTriggers) + Number(input.manaTriggers) || 0 },
+    ...(Number(input.autoFlaskTriggers) > 0 || input.autoFlaskEnabled
+      ? [{ label: '自动喝药', value: Number(input.autoFlaskTriggers) || 0 }]
+      : []),
+    { label: '主动触发', value: Number(input.loopTriggers) || 0 }
+  ]
   return createModuleStatus({
     id: 'combat',
     title: '战斗辅助',
     route: '/combat',
-    description: '监测生命魔力自动喝药，并按间隔循环发送指定按键。',
+    description: '支持被动血蓝药、进度条视觉自动喝药与定时主动触发。',
     error: input.lastError || input.loopLastError,
     running,
     issues: input.validation?.errors,
     readyText: '配置完整，可启动',
     runningText,
-    metrics: [
-      { label: '被动触发', value: Number(input.healthTriggers) + Number(input.manaTriggers) || 0 },
-      { label: '循环触发', value: Number(input.loopTriggers) || 0 }
-    ]
+    metrics
   })
 }
 

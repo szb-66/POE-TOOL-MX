@@ -239,7 +239,7 @@ test('globalActivity: 运行任务聚合覆盖主要自动化与伴随模块', (
       'sanctum'
     ]
   )
-  assert.equal(tasks.find(t => t.id === 'combat').detail, '自动喝药 + 主动循环')
+  assert.equal(tasks.find(t => t.id === 'combat').detail, '自动喝药 + 主动触发')
   assert.equal(tasks.find(t => t.id === 'map-tracker').label, '地图追踪')
   assert.match(tasks.find(t => t.id === 'map-tracker').detail, /猩红神殿.*T16/)
   assert.equal(tasks.find(t => t.id === 'faustus').detail, '进度 3/10')

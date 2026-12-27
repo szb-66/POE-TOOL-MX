@@ -11,7 +11,7 @@ export const QUICK_SESSION_CATALOG = Object.freeze([
     id: 'combat',
     featureId: 'combat',
     label: '战斗喝药',
-    description: '自动喝血蓝药剂与主动循环按键',
+    description: '被动血蓝药、自动喝药与主动触发按键',
     route: '/combat'
   }),
   Object.freeze({

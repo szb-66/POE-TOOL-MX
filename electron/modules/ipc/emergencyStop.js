@@ -60,7 +60,7 @@ export function createEmergencyStopCoordinator({
     managerAction('faustus', '浮士德市集改价', faustus, ['preparing', 'running']),
     managerAction('chaos-recipe', '混沌配方取件', chaosRecipe?.automation, ['running', 'paused']),
     { id: 'potion', label: '自动喝药', stop: stopPotionAutomation },
-    { id: 'combat-loop', label: '主动循环', stop: stopLoopAutomation },
+    { id: 'combat-loop', label: '主动触发', stop: stopLoopAutomation },
     { id: 'portal', label: '一键回城', stop: stopPortalAutomation },
     { id: 'mechanic-roller', label: '玩法洗词', stop: stopMechanicRollerAutomation },
     { id: 'puzzle', label: '海图自动化', stop: reason => puzzle?.emergencyStop?.(reason) || { success: true, stopped: false } },

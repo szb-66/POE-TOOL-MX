@@ -199,7 +199,16 @@
           <span>毫秒</span>
           <el-button text type="danger" @click="removeLoopItem(index)">删除</el-button>
         </div>
-        <el-button type="primary" plain @click="addLoopItem">添加循环按键</el-button>
+        <el-button type="primary" plain @click="addLoopItem">添加主动触发按键</el-button>
+      </template>
+
+      <template v-if="issue.editorId === 'combat.auto-flask' || issue.editorId.startsWith('combat.auto-flask.')">
+        <el-alert
+          type="info"
+          show-icon
+          :closable="false"
+          title="请前往「刷图 → 喝药 → 自动喝药」为已启用的药剂槽位补齐触发按键"
+        />
       </template>
 
       <template v-if="issue.editorId.startsWith('combat.portal')">

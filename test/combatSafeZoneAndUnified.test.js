@@ -12,15 +12,19 @@ import {
   createDefaultCombatAreaGate,
   evaluateCombatAreaGate,
   formatCombatAreaGateStatus,
+  hasEnabledAutoFlaskSlot,
   hasEnabledLoopItem,
+  hasEnabledPotionEngineTask,
   hasEnabledPotionResource,
   isCombatSafeZoneArea,
   migrateLegacyCombatAssist,
   normalizeCombatAssist,
+  validateAutoFlaskAssist,
   validateCombatAssist,
   validateLoopAssist,
   validatePortalAssist,
-  validatePotionAssist
+  validatePotionAssist,
+  validatePotionEngineConfig
 } from '../shared/combatAssist.js'
 import { normalizeAutomationTiming, pythonAutomationTiming } from '../shared/operationDelay.js'
 import { createEventLineParser, createTailBuffer } from '../electron/modules/python/pythonEventProcess.js'
@@ -165,14 +169,14 @@ test('仪表盘战斗辅助状态正确展示安全区暂停、过图加载与�
     loopRunning: true,
     loopFocused: true,
     areaGate: { paused: true, reason: 'safe-zone', areaName: '苍翠藏身处' }
-  }).statusText, '被动喝药 + 主动循环 · 安全区暂停（苍翠藏身处）')
+  }).statusText, '被动喝药 + 主动触发 · 安全区暂停（苍翠藏身处）')
 
   assert.equal(evaluateCombatStatus({
     validation: { errors: [] },
     loopRunning: true,
     loopFocused: true,
     areaGate: { paused: true, reason: 'loading', areaName: '' }
-  }).statusText, '主动循环 · 过图加载中')
+  }).statusText, '主动触发 · 过图加载中')
 
   assert.equal(evaluateCombatStatus({
     validation: { errors: [] },
@@ -250,9 +254,11 @@ test('combatService 统一启停按子项开关启停并支持运行中热切换
     useSettingsStore: () => settingsStore,
     useCombatStore: () => combatStore,
     hasEnabledLoopItem,
+    hasEnabledPotionEngineTask,
     hasEnabledPotionResource,
     validateCombatAssist,
     validatePotionAssist,
+    validatePotionEngineConfig,
     validateLoopAssist,
     reportDiagnosticFailure() {},
     reportDiagnosticRecovery() {},
@@ -555,7 +561,8 @@ test('CombatView 与 useDashboard 已整合为单一启停按钮并包含安全�
   assert.doesNotMatch(portalSectionMatch[0], /module-action/)
 
   assert.match(combatView, /data-module="passive-potion"[\s\S]*?<strong>被动喝药<\/strong>/)
-  assert.match(combatView, /data-module="active-potion"[\s\S]*?<strong>主动喝药<\/strong>/)
+  assert.match(combatView, /data-module="auto-flask"[\s\S]*?<strong>自动喝药<\/strong>/)
+  assert.match(combatView, /data-module="active-potion"[\s\S]*?<strong>主动触发<\/strong>/)
   assert.match(combatView, /data-module="portal"[\s\S]*?<strong>一键回城<\/strong>/)
   assert.match(combatView, /saveShortcut\('portal', \$event\)/)
 
@@ -790,6 +797,7 @@ test('combat-start-loop 异步等待期间并发更新不被旧配置反写，�
     validateLoopAssist,
     validatePortalAssist,
     validatePotionAssist,
+    validatePotionEngineConfig,
     normalizeAutomationTiming,
     pythonAutomationTiming,
     getElevatedAutomation: () => null,
@@ -1006,6 +1014,7 @@ test('一键回城在安全区静默跳过零动作，进图正常触发、切�
     validateLoopAssist,
     validatePortalAssist,
     validatePotionAssist,
+    validatePotionEngineConfig,
     normalizeAutomationTiming,
     pythonAutomationTiming,
     getElevatedAutomation: () => null,
@@ -1283,9 +1292,11 @@ test('combatService.executePortalAssist 在安全区静默跳过时不弹报错�
     useSettingsStore: () => settingsStore,
     useCombatStore: () => combatStore,
     hasEnabledLoopItem,
+    hasEnabledPotionEngineTask,
     hasEnabledPotionResource,
     validateCombatAssist,
     validatePotionAssist,
+    validatePotionEngineConfig,
     validateLoopAssist,
     reportDiagnosticFailure: (...args) => failures.push(args),
     reportDiagnosticRecovery() {},

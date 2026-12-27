@@ -86,6 +86,33 @@ export const POE_HUD_FAUSTUS_OVERLAY_BOX = Object.freeze({
   centerY: 839
 })
 
+// 底部 5 槽药剂栏进度条左锚定 HUD 基准几何（1920×1080 等效像素，随 clientHeight / 1080 等比缩放）：
+// - 国服（cn）生命球右侧多出一列功能菜单/快捷按钮，药剂栏相对国际服右移 ~58·s
+// - 5 槽内槽相对总跨度占比由实机截图精确标定：slotStart = i * 0.215，slotWidth = 0.140（4*0.215 + 0.140 = 1.000）
+// - 单槽采样区取左半段 [12%, 58%] 核心区，避开最左金属框并在黄条将尽前保持稳定命中
+export const POE_HUD_FLASK_SLOT_COUNT = 5
+export const POE_HUD_FLASK_SLOT_START_RATIOS = Object.freeze([0, 0.215, 0.43, 0.645, 0.86])
+export const POE_HUD_FLASK_SLOT_WIDTH_RATIO = 0.14
+export const POE_HUD_FLASK_CORE_X_RANGE = Object.freeze([0.12, 0.58])
+export const POE_HUD_FLASK_BAR_DEFAULTS = Object.freeze({
+  cn: Object.freeze({
+    barLeft: 308,
+    barWidth: 216,
+    barTopFromBottom: 11.5,
+    barBottomFromBottom: 4.5,
+    frameTopFromBottom: 108,
+    frameBottomFromBottom: 4
+  }),
+  international: Object.freeze({
+    barLeft: 250,
+    barWidth: 216,
+    barTopFromBottom: 11.5,
+    barBottomFromBottom: 4.5,
+    frameTopFromBottom: 108,
+    frameBottomFromBottom: 4
+  })
+})
+
 function finite(value) {
   const n = Number(value)
   return Number.isFinite(n) ? n : Number.NaN
@@ -376,4 +403,209 @@ export function estimateFaustusOverlayAnchor(clientRect) {
     centerY: Math.round(client.top + POE_HUD_FAUSTUS_OVERLAY_BOX.centerY * scale),
     scale
   }
+}
+
+function round2(value) {
+  return Math.round(Number(value) * 100) / 100
+}
+
+/**
+ * 规范化自动喝药药剂栏 1080p 归一化校准参数；未配置或非法时返回 null（回退区服默认几何）。
+ */
+export function normalizeFlaskBarCalibration(raw) {
+  if (!raw || typeof raw !== 'object') return null
+  const barLeft = finite(raw.barLeft)
+  const barWidth = finite(raw.barWidth)
+  const barTopFromBottom = finite(raw.barTopFromBottom)
+  const barBottomFromBottom = finite(raw.barBottomFromBottom)
+  if (![barLeft, barWidth, barTopFromBottom, barBottomFromBottom].every(Number.isFinite)) return null
+  if (barLeft < 40 || barLeft > 1200) return null
+  if (barWidth < 80 || barWidth > 650) return null
+  if (barBottomFromBottom < 0 || barBottomFromBottom > 220) return null
+  const barHeight = barTopFromBottom - barBottomFromBottom
+  if (barHeight < 3 || barHeight > 45 || barTopFromBottom > 260) return null
+  return {
+    barLeft: round2(barLeft),
+    barWidth: round2(barWidth),
+    barTopFromBottom: round2(barTopFromBottom),
+    barBottomFromBottom: round2(barBottomFromBottom)
+  }
+}
+
+/**
+ * 推算《流放之路 1》底部 5 槽药剂栏进度条带、单槽采样区、视觉外框与单次截取窄条 ROI。
+ * 支持按区服（cn / international）零配置默认定位，或叠加与分辨率无关的归一化自定义校准。
+ */
+export function estimateFlaskBarGeometry(clientRect, { serverId = 'cn', calibration = null } = {}) {
+  const client = normalizeGameClientRect(clientRect)
+  if (!client) return null
+  const scale = client.height / POE_HUD_REFERENCE_HEIGHT
+  const serverKey = serverId === 'international' ? 'international' : 'cn'
+  const defaults = POE_HUD_FLASK_BAR_DEFAULTS[serverKey]
+  const custom = normalizeFlaskBarCalibration(calibration)
+  const active = custom || defaults
+
+  const barRegion = clampRegionToClient({
+    left: client.left + active.barLeft * scale,
+    top: client.bottom - active.barTopFromBottom * scale,
+    right: client.left + (active.barLeft + active.barWidth) * scale,
+    bottom: client.bottom - active.barBottomFromBottom * scale
+  }, client)
+
+  const frameHeightPx = Math.max(48, Math.round((defaults.frameTopFromBottom - defaults.frameBottomFromBottom) * scale))
+  const frameBottomPx = Math.min(client.bottom, Math.round(barRegion.bottom + Math.max(1, scale)))
+  const frameRegion = clampRegionToClient({
+    left: barRegion.left - Math.round(6 * scale),
+    top: frameBottomPx - frameHeightPx,
+    right: barRegion.right + Math.round(6 * scale),
+    bottom: frameBottomPx
+  }, client)
+
+  const refBandHeightPx = Math.max(12, Math.round(22 * scale))
+  const refGapPx = Math.max(2, Math.round(3 * scale))
+  const captureRegion = clampRegionToClient({
+    left: barRegion.left,
+    top: barRegion.top - refBandHeightPx,
+    right: barRegion.right,
+    bottom: Math.min(client.bottom, barRegion.bottom + Math.max(3, Math.round(5 * scale)))
+  }, client)
+
+  const hudRefRegion = clampRegionToClient({
+    left: captureRegion.left,
+    top: captureRegion.top,
+    right: captureRegion.right,
+    bottom: Math.max(captureRegion.top + 4, barRegion.top - refGapPx)
+  }, client)
+
+  const barW = Math.max(1, barRegion.right - barRegion.left)
+  const [coreStartRatio, coreEndRatio] = POE_HUD_FLASK_CORE_X_RANGE
+  const slots = POE_HUD_FLASK_SLOT_START_RATIOS.map((startRatio, index) => {
+    const slotLeft = barRegion.left + barW * startRatio
+    const slotRight = barRegion.left + barW * (startRatio + POE_HUD_FLASK_SLOT_WIDTH_RATIO)
+    const slotRegion = clampRegionToClient({
+      left: slotLeft,
+      top: barRegion.top,
+      right: slotRight,
+      bottom: barRegion.bottom
+    }, client)
+    const slotW = Math.max(1, slotRegion.right - slotRegion.left)
+    const sampleRegion = clampRegionToClient({
+      left: slotRegion.left + slotW * coreStartRatio,
+      top: slotRegion.top,
+      right: slotRegion.left + slotW * coreEndRatio,
+      bottom: slotRegion.bottom
+    }, client)
+    return {
+      index,
+      slotRegion: {
+        ...slotRegion,
+        width: slotRegion.right - slotRegion.left,
+        height: slotRegion.bottom - slotRegion.top
+      },
+      sampleRegion: {
+        ...sampleRegion,
+        width: sampleRegion.right - sampleRegion.left,
+        height: sampleRegion.bottom - sampleRegion.top
+      }
+    }
+  })
+
+  return {
+    source: custom ? 'custom' : 'default',
+    serverId: serverKey,
+    scale,
+    normalized: {
+      barLeft: active.barLeft,
+      barWidth: active.barWidth,
+      barTopFromBottom: active.barTopFromBottom,
+      barBottomFromBottom: active.barBottomFromBottom
+    },
+    barRegion: {
+      ...barRegion,
+      width: barRegion.right - barRegion.left,
+      height: barRegion.bottom - barRegion.top
+    },
+    frameRegion: {
+      ...frameRegion,
+      width: frameRegion.right - frameRegion.left,
+      height: frameRegion.bottom - frameRegion.top
+    },
+    captureRegion: {
+      ...captureRegion,
+      width: captureRegion.right - captureRegion.left,
+      height: captureRegion.bottom - captureRegion.top
+    },
+    hudRefRegion: {
+      ...hudRefRegion,
+      width: hudRefRegion.right - hudRefRegion.left,
+      height: hudRefRegion.bottom - hudRefRegion.top
+    },
+    slots
+  }
+}
+
+/**
+ * 将用户框选的药剂栏外框或底部进度条带反算为相对 client.height / 1080 的归一化校准参数。
+ */
+export function calibrateFlaskBarFromPickedRegion(pickedRegion, clientRect) {
+  const client = normalizeGameClientRect(clientRect)
+  if (!client) return { valid: false, error: '游戏窗口尺寸无效，请确认游戏未最小化' }
+  if (!pickedRegion || typeof pickedRegion !== 'object') {
+    return { valid: false, error: '框选区域无效，请重新框选药剂栏' }
+  }
+  const left = finite(pickedRegion.left ?? pickedRegion.x)
+  const top = finite(pickedRegion.top ?? pickedRegion.y)
+  const right = pickedRegion.right !== undefined ? finite(pickedRegion.right) : left + finite(pickedRegion.width)
+  const bottom = pickedRegion.bottom !== undefined ? finite(pickedRegion.bottom) : top + finite(pickedRegion.height)
+  if (![left, top, right, bottom].every(Number.isFinite) || right <= left || bottom <= top) {
+    return { valid: false, error: '框选区域无效，请从左上角拖向右下角框选' }
+  }
+  const scale = client.height / POE_HUD_REFERENCE_HEIGHT
+  const clamped = clampRegionToClient({ left, top, right, bottom }, client)
+  const widthPx = clamped.right - clamped.left
+  const heightPx = clamped.bottom - clamped.top
+  const normWidth = widthPx / scale
+  const normHeight = heightPx / scale
+
+  if (normWidth < 80 || normWidth > 650) {
+    return { valid: false, error: '框选宽度不符合 5 槽药剂栏比例，请仅框选 1~5 号药剂栏范围' }
+  }
+  if (heightPx < 3 || normHeight > 280) {
+    return { valid: false, error: '框选高度异常，请框选 5 槽药剂栏外框或底部黄色进度条带' }
+  }
+
+  const barLeft = (clamped.left - client.left) / scale
+  const aspectRatio = heightPx / Math.max(1, widthPx)
+  const mode = aspectRatio <= 0.16 ? 'bar' : 'frame'
+
+  let barBottomFromBottom
+  let barTopFromBottom
+  if (mode === 'bar') {
+    const rawBottom = (client.bottom - clamped.bottom) / scale
+    const rawTop = (client.bottom - clamped.top) / scale
+    const rawHeight = rawTop - rawBottom
+    if (rawHeight < 5) {
+      const mid = (rawTop + rawBottom) / 2
+      barBottomFromBottom = Math.max(0, mid - 3.5)
+      barTopFromBottom = barBottomFromBottom + 7
+    } else {
+      barBottomFromBottom = Math.max(0, rawBottom)
+      barTopFromBottom = Math.min(260, rawTop)
+    }
+  } else {
+    const rawBottom = Math.max(0, (client.bottom - clamped.bottom) / scale)
+    barBottomFromBottom = rawBottom <= 5 ? Math.max(3.5, rawBottom + 0.5) : rawBottom
+    barTopFromBottom = barBottomFromBottom + 7.5
+  }
+
+  const calibration = normalizeFlaskBarCalibration({
+    barLeft,
+    barWidth: normWidth,
+    barTopFromBottom,
+    barBottomFromBottom
+  })
+  if (!calibration) {
+    return { valid: false, error: '框选位置超出药剂栏合理范围，请框选游戏左下角 1~5 号药剂栏' }
+  }
+  return { valid: true, mode, calibration }
 }

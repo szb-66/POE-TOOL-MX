@@ -4,10 +4,12 @@ import { useSettingsStore } from '@/domains/settings/settingsStore'
 import { useCombatStore } from '@/stores/combat'
 import {
   hasEnabledLoopItem,
+  hasEnabledPotionEngineTask,
   hasEnabledPotionResource,
   validateCombatAssist,
   validateLoopAssist,
-  validatePotionAssist
+  validatePotionAssist,
+  validatePotionEngineConfig
 } from './combatConfig.js'
 import { reportDiagnosticFailure, reportDiagnosticRecovery } from './diagnostics.js'
 import { recordFeatureUsage } from './featureUsage.js'
@@ -116,7 +118,8 @@ export async function startPotionAssist({ configurationGuideBypass = false, sile
       })
     }
   }
-  const validation = validatePotionAssist(settings.combatAssist)
+  const validateEngine = typeof validatePotionEngineConfig === 'function' ? validatePotionEngineConfig : validatePotionAssist
+  const validation = validateEngine(settings.combatAssist)
   if (!validation.isValid) {
     if (!silent) ElMessage.warning(validation.errors[0])
     return false
@@ -174,7 +177,7 @@ export async function startLoopAssist({ configurationGuideBypass = false, silent
       return runWithConfigurationGuide({
         moduleId: CONFIGURATION_MODULES.combat,
         actionId: CONFIGURATION_ACTIONS.loop,
-        title: '完成主动循环配置',
+        title: '完成主动触发配置',
         actionLabel: '开始',
         collect: () => collectCombatConfiguration(CONFIGURATION_ACTIONS.loop),
         execute: () => startLoopAssist({ configurationGuideBypass: true })
@@ -199,18 +202,18 @@ export async function startLoopAssist({ configurationGuideBypass = false, silent
       running: false,
       origin: 'loop',
       event: 'error',
-      error: result?.error || '启动主动循环失败',
+      error: result?.error || '启动主动触发失败',
       failureCode: result?.failureCode || '',
       configurationIssueId: result?.configurationIssueId || ''
     })
-    if (!silent) ElMessage.error(result?.error || '启动主动循环失败')
+    if (!silent) ElMessage.error(result?.error || '启动主动触发失败')
     void reportDiagnosticFailure('combat', 'script_start', result, 'process_start_failed')
     return false
   }
   store.applyStatus({ running: true, origin: 'loop', processId: result.processId, event: 'starting', areaGate: result.areaGate })
   saveCombatRuntimeState({ loopRunning: true })
   if (!silent && !result.alreadyRunning) {
-    ElMessage.success('主动循环已启动')
+    ElMessage.success('主动触发已启动')
     trackCombatPotionUsage()
   }
   void reportDiagnosticRecovery('combat', 'script_start')
@@ -221,12 +224,12 @@ export async function stopLoopAssist({ persist = true, silent = false } = {}) {
   const store = useCombatStore()
   const result = await electronApi.combat.stopLoop()
   if (!result?.success) {
-    if (!silent) ElMessage.error(result?.error || '停止主动循环失败')
+    if (!silent) ElMessage.error(result?.error || '停止主动触发失败')
     return false
   }
   store.applyStatus({ running: false, origin: 'loop', event: 'stopped' })
   if (persist) saveCombatRuntimeState({ loopRunning: false })
-  if (!silent && !result.alreadyStopped) ElMessage.success('主动循环已停止')
+  if (!silent && !result.alreadyStopped) ElMessage.success('主动触发已停止')
   return true
 }
 
@@ -253,7 +256,9 @@ export async function startCombatAssist({ configurationGuideBypass = false, sile
     return false
   }
 
-  const needPotion = hasEnabledPotionResource(settings.combatAssist)
+  const needPotion = typeof hasEnabledPotionEngineTask === 'function'
+    ? hasEnabledPotionEngineTask(settings.combatAssist)
+    : hasEnabledPotionResource(settings.combatAssist)
   const needLoop = hasEnabledLoopItem(settings.combatAssist)
   const hadPotionRunning = Boolean(store.running)
 
@@ -307,7 +312,9 @@ export async function syncRunningCombatAssist({ silent = false } = {}) {
   if (!store.running && !store.loopRunning) return { ok: true, stopped: false }
   const settings = useSettingsStore()
   const config = settings.combatAssist
-  const needPotion = hasEnabledPotionResource(config)
+  const needPotion = typeof hasEnabledPotionEngineTask === 'function'
+    ? hasEnabledPotionEngineTask(config)
+    : hasEnabledPotionResource(config)
   const needLoop = hasEnabledLoopItem(config)
 
   if (!needPotion && !needLoop) {
@@ -329,7 +336,7 @@ export async function syncRunningCombatAssist({ silent = false } = {}) {
   if (needLoop && !store.loopRunning) {
     const started = await startLoopAssist({ configurationGuideBypass: true, silent: true })
     if (!started) {
-      if (!silent) ElMessage.error(store.loopLastError || '启动主动循环失败')
+      if (!silent) ElMessage.error(store.loopLastError || '启动主动触发失败')
       return { ok: false, stopped: false }
     }
   } else if (!needLoop && store.loopRunning) {

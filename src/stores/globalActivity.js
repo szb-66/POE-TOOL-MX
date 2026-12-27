@@ -178,7 +178,7 @@ export function collectActiveTasks(sources = {}) {
   if (combat?.running || combat?.loopRunning) {
     const parts = []
     if (combat.running) parts.push('自动喝药')
-    if (combat.loopRunning) parts.push('主动循环')
+    if (combat.loopRunning) parts.push('主动触发')
     tasks.push({
       id: 'combat',
       label: '刷图喝药',

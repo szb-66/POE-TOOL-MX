@@ -20,9 +20,11 @@ from poe_runtime_common import (  # noqa: E402
     GAME_WINDOW_PROCESS_NAMES,
     GAME_WINDOW_TITLES,
     ParentWatchdog,
+    Win32SrcCopyCapturer,
     emit,
     enable_per_monitor_dpi_awareness,
     ensure_utf8_stdio,
+    foreground_game_client_state,
     game_window_process_names,
     game_window_title_priority,
     game_window_titles,
@@ -34,6 +36,9 @@ from poe_runtime_common import (  # noqa: E402
     window_matches_game,
     window_process_name,
 )
+
+_DEFAULT_IS_GAME_FOREGROUND = is_game_foreground
+_DEFAULT_FOREGROUND_CLIENT_STATE = foreground_game_client_state
 
 ensure_utf8_stdio()
 enable_per_monitor_dpi_awareness()
@@ -565,7 +570,11 @@ class RuntimeConfig:
             candidate = load_config(self.path)
             if not isinstance(candidate, dict):
                 raise ValueError("invalid combat runtime config")
-            if not (isinstance(candidate.get("potion"), dict) or isinstance(candidate.get("loop"), dict)):
+            if not (
+                isinstance(candidate.get("potion"), dict)
+                or isinstance(candidate.get("autoFlask"), dict)
+                or isinstance(candidate.get("loop"), dict)
+            ):
                 raise ValueError("invalid combat runtime config")
             candidate_revision = self._extract_revision(candidate)
             if (
@@ -592,6 +601,542 @@ def _sleep_remaining(loop_started, interval_ms):
         time.sleep(remaining)
 
 
+# --- 药剂进度条视觉自动喝药（5 槽归一化几何、暖黄检测、HUD 守卫、聊天防误触、A/B 编组轮换与空按退避） ---
+
+POE_HUD_REFERENCE_HEIGHT = 1080.0
+MIN_GAME_CLIENT_WIDTH = 640
+MIN_GAME_CLIENT_HEIGHT = 360
+FLASK_SLOT_COUNT = 5
+FLASK_SLOT_START_RATIOS = (0.0, 0.215, 0.43, 0.645, 0.86)
+FLASK_SLOT_WIDTH_RATIO = 0.14
+FLASK_CORE_X_RANGE = (0.12, 0.58)
+FLASK_BAR_DEFAULTS = {
+    "cn": {
+        "barLeft": 308.0,
+        "barWidth": 216.0,
+        "barTopFromBottom": 11.5,
+        "barBottomFromBottom": 4.5,
+    },
+    "international": {
+        "barLeft": 250.0,
+        "barWidth": 216.0,
+        "barTopFromBottom": 11.5,
+        "barBottomFromBottom": 4.5,
+    },
+}
+
+_CHAT_TYPING_VKS = tuple(
+    [0x08, 0x20]
+    + list(range(0x30, 0x3A))
+    + list(range(0x41, 0x5B))
+    + list(range(0xBA, 0xC1))
+    + list(range(0xDB, 0xE0))
+)
+
+
+def normalize_flask_bar_calibration(raw):
+    if not isinstance(raw, dict):
+        return None
+    try:
+        bar_left = float(raw.get("barLeft"))
+        bar_width = float(raw.get("barWidth"))
+        bar_top = float(raw.get("barTopFromBottom"))
+        bar_bottom = float(raw.get("barBottomFromBottom"))
+    except (TypeError, ValueError):
+        return None
+    if bar_left < 40.0 or bar_left > 1200.0:
+        return None
+    if bar_width < 80.0 or bar_width > 650.0:
+        return None
+    if bar_bottom < 0.0 or bar_bottom > 220.0:
+        return None
+    bar_height = bar_top - bar_bottom
+    if bar_height < 3.0 or bar_height > 45.0 or bar_top > 260.0:
+        return None
+    return {
+        "barLeft": round(bar_left, 2),
+        "barWidth": round(bar_width, 2),
+        "barTopFromBottom": round(bar_top, 2),
+        "barBottomFromBottom": round(bar_bottom, 2),
+    }
+
+
+def _clamp_box(left, top, right, bottom, client_left, client_top, client_right, client_bottom):
+    l_val = max(client_left, min(client_right - 1, int(round(left))))
+    t_val = max(client_top, min(client_bottom - 1, int(round(top))))
+    r_val = max(l_val + 1, min(client_right, int(round(right))))
+    b_val = max(t_val + 1, min(client_bottom, int(round(bottom))))
+    return l_val, t_val, r_val, b_val
+
+
+def compute_flask_bar_layout(client_bounds, server_id="cn", calibration=None):
+    if not isinstance(client_bounds, dict):
+        return None
+    try:
+        c_left = int(round(float(client_bounds.get("left", client_bounds.get("x", 0)))))
+        c_top = int(round(float(client_bounds.get("top", client_bounds.get("y", 0)))))
+        if "right" in client_bounds:
+            c_right = int(round(float(client_bounds["right"])))
+        else:
+            c_right = c_left + int(round(float(client_bounds.get("width", 0))))
+        if "bottom" in client_bounds:
+            c_bottom = int(round(float(client_bounds["bottom"])))
+        else:
+            c_bottom = c_top + int(round(float(client_bounds.get("height", 0))))
+    except (TypeError, ValueError):
+        return None
+    c_width = c_right - c_left
+    c_height = c_bottom - c_top
+    if c_width < MIN_GAME_CLIENT_WIDTH or c_height < MIN_GAME_CLIENT_HEIGHT:
+        return None
+
+    scale = c_height / POE_HUD_REFERENCE_HEIGHT
+    server_key = "international" if str(server_id or "").strip().lower() == "international" else "cn"
+    custom = normalize_flask_bar_calibration(calibration)
+    active = custom or FLASK_BAR_DEFAULTS[server_key]
+
+    bar_l, bar_t, bar_r, bar_b = _clamp_box(
+        c_left + active["barLeft"] * scale,
+        c_bottom - active["barTopFromBottom"] * scale,
+        c_left + (active["barLeft"] + active["barWidth"]) * scale,
+        c_bottom - active["barBottomFromBottom"] * scale,
+        c_left, c_top, c_right, c_bottom,
+    )
+
+    ref_band_h = max(12, int(round(22.0 * scale)))
+    ref_gap = max(2, int(round(3.0 * scale)))
+    cap_l, cap_t, cap_r, cap_b = _clamp_box(
+        bar_l,
+        bar_t - ref_band_h,
+        bar_r,
+        min(c_bottom, bar_b + max(3, int(round(5.0 * scale)))),
+        c_left, c_top, c_right, c_bottom,
+    )
+    cap_w = max(1, cap_r - cap_l)
+    cap_h = max(1, cap_b - cap_t)
+
+    ref_rel_b = max(4, min(cap_h, (bar_t - ref_gap) - cap_t))
+    hud_ref_box = (0, 0, cap_w, ref_rel_b)
+
+    bar_w = max(1, bar_r - bar_l)
+    core_start, core_end = FLASK_CORE_X_RANGE
+    slot_boxes = []
+    core_boxes = []
+    for start_ratio in FLASK_SLOT_START_RATIOS:
+        sl = int(round(bar_l + bar_w * start_ratio)) - cap_l
+        sr = int(round(bar_l + bar_w * (start_ratio + FLASK_SLOT_WIDTH_RATIO))) - cap_l
+        sl = max(0, min(cap_w - 1, sl))
+        sr = max(sl + 1, min(cap_w, sr))
+        st = max(0, min(cap_h - 1, bar_t - cap_t))
+        sb = max(st + 1, min(cap_h, bar_b - cap_t))
+        slot_boxes.append((sl, st, sr, sb))
+
+        sw = max(1, sr - sl)
+        cl = max(sl, min(sr - 1, int(round(sl + sw * core_start))))
+        cr = max(cl + 1, min(sr, int(round(sl + sw * core_end))))
+        core_boxes.append((cl, st, cr, sb))
+
+    return {
+        "server_id": server_key,
+        "scale": scale,
+        "capture_region": {
+            "left": cap_l,
+            "top": cap_t,
+            "right": cap_r,
+            "bottom": cap_b,
+            "width": cap_w,
+            "height": cap_h,
+        },
+        "hud_ref_box": hud_ref_box,
+        "slot_boxes": slot_boxes,
+        "core_boxes": core_boxes,
+    }
+
+
+def detect_warm_yellow_bar(bgr_patch):
+    """检测药剂槽左半段核心区是否存在暖黄高亮持续进度条（兼容 #F9D799 及抗锯齿/Gamma 偏差）。"""
+    import numpy as np
+
+    if bgr_patch is None or getattr(bgr_patch, "size", 0) == 0:
+        return False, {"pixel_ratio": 0.0, "max_run_ratio": 0.0}
+    if bgr_patch.ndim != 3 or bgr_patch.shape[2] < 3:
+        return False, {"pixel_ratio": 0.0, "max_run_ratio": 0.0}
+
+    b = bgr_patch[:, :, 0].astype(np.int16)
+    g = bgr_patch[:, :, 1].astype(np.int16)
+    r = bgr_patch[:, :, 2].astype(np.int16)
+
+    # 暖黄高亮判定（覆盖 #F9D799 RGB(249,215,153) 与抗锯齿/压缩容差）：
+    # - 高亮度暖黄 R>=165, G>=135, B in [55, 215]
+    # - 严格单调 R > G > B 且 R - B >= 45（排除白色数字与灰色高光）
+    # - 色相角落在暖金/米黄区间：R - G <= 68 且 2*(G - B) >= (R - G)（排除纯红与偏绿）
+    mask = (
+        (r >= 165)
+        & (g >= 135)
+        & (b >= 55)
+        & (b <= 215)
+        & (r > g)
+        & (g > b)
+        & ((r - b) >= 45)
+        & ((r - g) <= 68)
+        & (((g - b) * 2) >= (r - g))
+    )
+
+    pixel_ratio = float(mask.mean())
+    col_hits = mask.mean(axis=0) >= 0.30
+    max_run = 0
+    cur_run = 0
+    for hit in col_hits:
+        if bool(hit):
+            cur_run += 1
+            if cur_run > max_run:
+                max_run = cur_run
+        else:
+            cur_run = 0
+    max_run_ratio = float(max_run) / float(max(1, len(col_hits)))
+    active = bool(pixel_ratio >= 0.20 or max_run_ratio >= 0.32)
+    return active, {"pixel_ratio": pixel_ratio, "max_run_ratio": max_run_ratio}
+
+
+def is_flask_hud_visible(bgr_roi, layout, slot_actives=None):
+    """HUD 存在性守卫：过滤纯黑加载屏、ESC 压暗遮罩与全屏天赋树/舆图，防止误判“5 瓶全灭”。"""
+    import numpy as np
+
+    if slot_actives and any(bool(flag) for flag in slot_actives):
+        return True
+    if bgr_roi is None or getattr(bgr_roi, "size", 0) == 0 or not isinstance(layout, dict):
+        return False
+    h, w = bgr_roi.shape[:2]
+    if h < 8 or w < 20:
+        return False
+
+    rx0, ry0, rx1, ry1 = layout.get("hud_ref_box", (0, 0, w, max(4, h // 2)))
+    rx0, ry0 = max(0, min(w - 1, rx0)), max(0, min(h - 1, ry0))
+    rx1, ry1 = max(rx0 + 1, min(w, rx1)), max(ry0 + 1, min(h, ry1))
+    ref_patch = bgr_roi[ry0:ry1, rx0:rx1]
+    if ref_patch.size == 0:
+        return False
+
+    ref_gray = (
+        0.114 * ref_patch[:, :, 0].astype(np.float32)
+        + 0.587 * ref_patch[:, :, 1].astype(np.float32)
+        + 0.299 * ref_patch[:, :, 2].astype(np.float32)
+    )
+    ref_p5 = float(np.percentile(ref_gray, 5))
+    ref_p95 = float(np.percentile(ref_gray, 95))
+    ref_std = float(ref_gray.std())
+    if ref_p95 < 52.0 or (ref_p95 - ref_p5) < 24.0 or ref_std < 12.0:
+        return False
+
+    # 校验底部 5 槽处于正常暗槽态且与上方金属底座/键位数字存在明显结构反差
+    trough_samples = []
+    for sx0, sy0, sx1, sy1 in layout.get("slot_boxes", []):
+        sx0, sy0 = max(0, min(w - 1, sx0)), max(0, min(h - 1, sy0))
+        sx1, sy1 = max(sx0 + 1, min(w, sx1)), max(sy0 + 1, min(h, sy1))
+        patch = bgr_roi[sy0:sy1, sx0:sx1]
+        if patch.size > 0:
+            gray = (
+                0.114 * patch[:, :, 0].astype(np.float32)
+                + 0.587 * patch[:, :, 1].astype(np.float32)
+                + 0.299 * patch[:, :, 2].astype(np.float32)
+            )
+            trough_samples.append(gray.reshape(-1))
+    if not trough_samples:
+        return False
+    trough_all = np.concatenate(trough_samples)
+    trough_p50 = float(np.percentile(trough_all, 50))
+    if trough_p50 > 90.0:
+        return False
+    if (ref_p95 - trough_p50) < 26.0:
+        return False
+    return True
+
+
+def inspect_flask_bar_frame(bgr_roi, layout):
+    """单帧解析 5 槽黄色进度条激活态及 HUD 可见性。"""
+    if bgr_roi is None or not isinstance(layout, dict):
+        return False, [False] * FLASK_SLOT_COUNT
+    h, w = bgr_roi.shape[:2]
+    actives = []
+    for cx0, cy0, cx1, cy1 in layout.get("core_boxes", []):
+        cx0 = max(0, min(w - 1, cx0))
+        cy0 = max(0, min(h - 1, cy0))
+        cx1 = max(cx0 + 1, min(w, cx1))
+        cy1 = max(cy0 + 1, min(h, cy1))
+        active, _metrics = detect_warm_yellow_bar(bgr_roi[cy0:cy1, cx0:cx1])
+        actives.append(active)
+    while len(actives) < FLASK_SLOT_COUNT:
+        actives.append(False)
+    visible = is_flask_hud_visible(bgr_roi, layout, slot_actives=actives)
+    return visible, actives[:FLASK_SLOT_COUNT]
+
+
+class ChatInputGuard:
+    """聊天框打字防误触守卫：Enter 边沿切换，Esc/鼠标点击/失焦/超时自动自恢复，杜绝永久锁死。"""
+
+    def __init__(self, *, idle_timeout_ms=3500, max_duration_ms=15000):
+        self.idle_timeout_ms = max(500, int(idle_timeout_ms))
+        self.max_duration_ms = max(self.idle_timeout_ms, int(max_duration_ms))
+        self.chat_active = False
+        self.entered_ms = 0
+        self.last_activity_ms = 0
+        self._prev_enter_down = False
+        self._prev_esc_down = False
+
+    def reset(self):
+        self.chat_active = False
+        self.entered_ms = 0
+        self.last_activity_ms = 0
+        self._prev_enter_down = False
+        self._prev_esc_down = False
+
+    @staticmethod
+    def _default_key_reader():
+        if sys.platform != "win32":
+            return None
+        user32 = ctypes.windll.user32
+        user32.GetAsyncKeyState.argtypes = [ctypes.c_int]
+        user32.GetAsyncKeyState.restype = ctypes.c_short
+        return user32.GetAsyncKeyState
+
+    def update(self, now_ms, *, focused=True, paused=False, key_state_reader=None):
+        if not focused or paused:
+            self.reset()
+            return False
+
+        reader = key_state_reader if key_state_reader is not None else self._default_key_reader()
+        if reader is None:
+            return self.chat_active
+
+        try:
+            enter_down = bool(reader(0x0D) & 0x8000)
+            esc_down = bool(reader(0x1B) & 0x8000)
+            mouse_clicked = bool((reader(0x01) & 0x8000) or (reader(0x02) & 0x8000))
+        except Exception:
+            return self.chat_active
+
+        enter_edge = enter_down and not self._prev_enter_down
+        esc_edge = esc_down and not self._prev_esc_down
+        self._prev_enter_down = enter_down
+        self._prev_esc_down = esc_down
+
+        if enter_edge:
+            if self.chat_active:
+                self.chat_active = False
+                self.entered_ms = 0
+                self.last_activity_ms = 0
+            else:
+                self.chat_active = True
+                self.entered_ms = now_ms
+                self.last_activity_ms = now_ms
+            return self.chat_active
+
+        if not self.chat_active:
+            return False
+
+        if esc_edge or mouse_clicked:
+            self.chat_active = False
+            self.entered_ms = 0
+            self.last_activity_ms = 0
+            return False
+
+        try:
+            if any(bool(reader(vk) & 0x8000) for vk in _CHAT_TYPING_VKS):
+                self.last_activity_ms = now_ms
+        except Exception:
+            pass
+
+        if (now_ms - self.last_activity_ms >= self.idle_timeout_ms) or (
+            now_ms - self.entered_ms >= self.max_duration_ms
+        ):
+            self.chat_active = False
+            self.entered_ms = 0
+            self.last_activity_ms = 0
+            return False
+
+        return True
+
+
+class _AutoFlaskSlotState:
+    def __init__(self):
+        self.inactive_frames = 0
+        self.last_trigger_ms = 0
+        self.pending_verify_deadline = 0
+        self.consecutive_unverified = 0
+        self.backoff_active = False
+
+
+class AutoFlaskController:
+    """5 槽视觉自动喝药状态机：连续帧消失防抖、A/B 编组无缝轮换、组内防连发与充能耗尽退避。"""
+
+    def __init__(
+        self,
+        *,
+        debounce_frames=3,
+        base_cooldown_ms=800,
+        backoff_cooldown_ms=2000,
+        verify_window_ms=1000,
+        unverified_threshold=2,
+        group_guard_ms=700,
+    ):
+        self.debounce_frames = max(1, int(debounce_frames))
+        self.base_cooldown_ms = max(100, int(base_cooldown_ms))
+        self.backoff_cooldown_ms = max(self.base_cooldown_ms, int(backoff_cooldown_ms))
+        self.verify_window_ms = max(200, int(verify_window_ms))
+        self.unverified_threshold = max(1, int(unverified_threshold))
+        self.group_guard_ms = max(100, int(group_guard_ms))
+        self.slots = [_AutoFlaskSlotState() for _ in range(FLASK_SLOT_COUNT)]
+        self.group_cursor = {"A": 0, "B": 0}
+        self.group_last_trigger_ms = {"A": 0, "B": 0}
+
+    def reset_debounce(self):
+        for state in self.slots:
+            state.inactive_frames = 0
+
+    def _effective_cooldown_ms(self, state):
+        return self.backoff_cooldown_ms if state.backoff_active else self.base_cooldown_ms
+
+    def _slot_ready(self, state, now_ms):
+        if state.last_trigger_ms <= 0:
+            return True
+        return (now_ms - state.last_trigger_ms) >= self._effective_cooldown_ms(state)
+
+    def _normalize_slots(self, slot_configs):
+        normalized = []
+        raw_list = slot_configs if isinstance(slot_configs, list) else []
+        by_index = {}
+        for pos, item in enumerate(raw_list):
+            if not isinstance(item, dict):
+                continue
+            try:
+                idx = int(item.get("index", pos))
+            except (TypeError, ValueError):
+                idx = pos
+            if 0 <= idx < FLASK_SLOT_COUNT and idx not in by_index:
+                by_index[idx] = item
+        for idx in range(FLASK_SLOT_COUNT):
+            item = by_index.get(idx) or {}
+            group = item.get("group", "independent")
+            if group not in ("A", "B"):
+                group = "independent"
+            normalized.append({
+                "index": idx,
+                "enabled": bool(item.get("enabled", False)),
+                "key": str(item.get("key", "")).strip(),
+                "group": group,
+            })
+        return normalized
+
+    def evaluate(self, slot_configs, slot_actives, now_ms):
+        configs = self._normalize_slots(slot_configs)
+        actives = [bool(slot_actives[i]) if i < len(slot_actives) else False for i in range(FLASK_SLOT_COUNT)]
+
+        # 1. 更新每个槽位的观察态、消失帧计数与空按验证结果
+        for idx in range(FLASK_SLOT_COUNT):
+            state = self.slots[idx]
+            if actives[idx]:
+                state.inactive_frames = 0
+                state.pending_verify_deadline = 0
+                state.consecutive_unverified = 0
+                state.backoff_active = False
+            else:
+                state.inactive_frames += 1
+                if state.pending_verify_deadline > 0 and now_ms >= state.pending_verify_deadline:
+                    state.pending_verify_deadline = 0
+                    state.consecutive_unverified += 1
+                    if state.consecutive_unverified >= self.unverified_threshold:
+                        state.backoff_active = True
+
+        triggers = []
+
+        # 2. 独立续杯槽位：独立判定，互不干扰
+        for cfg in configs:
+            if not cfg["enabled"] or not cfg["key"] or cfg["group"] != "independent":
+                continue
+            idx = cfg["index"]
+            state = self.slots[idx]
+            if state.inactive_frames < self.debounce_frames:
+                continue
+            if not self._slot_ready(state, now_ms):
+                continue
+            triggers.append((idx, cfg["key"], "independent"))
+
+        # 3. A/B 编组轮换：组内任一已启用槽位活跃或未确认消失、或仍在组保护窗内，均不触发；
+        #    仅当整组均已确认消失且组保护窗已过，按游标顺次挑选下一个可用槽位触发 1 瓶。
+        for group_name in ("A", "B"):
+            members = [c for c in configs if c["enabled"] and c["key"] and c["group"] == group_name]
+            if not members:
+                continue
+            last_group_ms = self.group_last_trigger_ms[group_name]
+            if last_group_ms > 0 and (now_ms - last_group_ms) < self.group_guard_ms:
+                continue
+            if any(actives[m["index"]] or self.slots[m["index"]].inactive_frames < self.debounce_frames for m in members):
+                continue
+            count = len(members)
+            cursor = self.group_cursor[group_name] % count
+            for offset in range(count):
+                member = members[(cursor + offset) % count]
+                idx = member["index"]
+                if self._slot_ready(self.slots[idx], now_ms):
+                    triggers.append((idx, member["key"], group_name))
+                    break
+
+        return triggers
+
+    def record_triggered(self, slot_index, group_name, triggered_ms, slot_configs=None):
+        if not (0 <= slot_index < FLASK_SLOT_COUNT):
+            return
+        state = self.slots[slot_index]
+        # 若上一次触发尚在等待黄条验证期内就再次触发（例如冷却 800ms < 验证窗 1000ms 且一直未亮），
+        # 结算上一次为空按未验证，确保连续 2 次空按后可靠进入 2000ms 退避。
+        if state.pending_verify_deadline > 0:
+            state.consecutive_unverified += 1
+            if state.consecutive_unverified >= self.unverified_threshold:
+                state.backoff_active = True
+        state.last_trigger_ms = triggered_ms
+        state.pending_verify_deadline = triggered_ms + self.verify_window_ms
+        state.inactive_frames = 0
+
+        if group_name in ("A", "B"):
+            self.group_last_trigger_ms[group_name] = triggered_ms
+            if slot_configs is not None:
+                configs = self._normalize_slots(slot_configs)
+                members = [c for c in configs if c["enabled"] and c["key"] and c["group"] == group_name]
+                if members:
+                    member_indices = [m["index"] for m in members]
+                    if slot_index in member_indices:
+                        pos = member_indices.index(slot_index)
+                        self.group_cursor[group_name] = (pos + 1) % len(members)
+                    else:
+                        self.group_cursor[group_name] = (self.group_cursor[group_name] + 1) % len(members)
+            else:
+                self.group_cursor[group_name] = self.group_cursor[group_name] + 1
+
+
+def _create_flask_capturer():
+    if sys.platform != "win32":
+        return None
+    return Win32SrcCopyCapturer()
+
+
+def _has_enabled_auto_flask(config):
+    auto_flask = config.get("autoFlask") if isinstance(config, dict) else None
+    if not isinstance(auto_flask, dict):
+        return False
+    slots = auto_flask.get("slots")
+    if not isinstance(slots, list):
+        return False
+    return any(bool(s.get("enabled")) and str(s.get("key", "")).strip() for s in slots if isinstance(s, dict))
+
+
+def _resolve_foreground_state():
+    """读取前台游戏状态与物理客户区矩形，同时兼容旧单测仅 monkeypatch is_game_foreground。"""
+    if is_game_foreground is not _DEFAULT_IS_GAME_FOREGROUND and foreground_game_client_state is _DEFAULT_FOREGROUND_CLIENT_STATE:
+        return bool(is_game_foreground()), None
+    matched, _title, _reason, _proc, bounds, _gen = foreground_game_client_state()
+    return bool(matched), bounds
+
+
 def run_potion(config, config_path=None):
     global running
     running = True
@@ -603,7 +1148,8 @@ def run_potion(config, config_path=None):
     potion = runtime_config.load().get("potion", {})
     max_triggers = potion.get("maxTriggersPerSecond", 10)
     protection_cooldown = potion.get("protectionCooldownMs", 300)
-    # 生命与魔力各自独立限流，避免高频喝蓝触发频率保护并锁死救命血药。
+    # 生命与魔力各自独立限流，避免高频喝蓝触发频率保护并锁死救命血药；
+    # 自动喝药（药剂进度条视觉检测）独立运行，绝不与被动喝药共享限流器。
     limiters = {
         "health": RateLimiter(max_triggers, protection_cooldown),
         "mana": RateLimiter(max_triggers, protection_cooldown),
@@ -612,6 +1158,10 @@ def run_potion(config, config_path=None):
     last_focus = None
     last_area_paused = None
     pixel_reader = _FastPixelReader() if (sys.platform == "win32" and read_pixel is _DEFAULT_READ_PIXEL) else None
+    flask_capturer = None
+    auto_flask_controller = AutoFlaskController()
+    chat_guard = ChatInputGuard()
+    last_death_probe_ms = 0
     emit("started")
 
     try:
@@ -621,26 +1171,75 @@ def run_potion(config, config_path=None):
                 config = runtime_config.load()
                 apply_input_timing(config)
                 potion = config.get("potion", {})
-                scan_interval = max(10, int(potion.get("scanIntervalMs", 20)))
+                auto_flask_cfg = config.get("autoFlask", {}) if isinstance(config.get("autoFlask"), dict) else {}
+                auto_flask_enabled = _has_enabled_auto_flask(config)
+                passive_enabled = bool(
+                    potion.get("health", {}).get("enabled", False)
+                    or potion.get("mana", {}).get("enabled", False)
+                )
+                passive_interval = max(10, int(potion.get("scanIntervalMs", 20)))
+                auto_interval = max(15, int(auto_flask_cfg.get("scanIntervalMs", 25)))
+                if passive_enabled and auto_flask_enabled:
+                    scan_interval = min(passive_interval, auto_interval)
+                elif auto_flask_enabled:
+                    scan_interval = auto_interval
+                else:
+                    scan_interval = passive_interval
                 max_triggers = potion.get("maxTriggersPerSecond", 10)
                 protection_cooldown = potion.get("protectionCooldownMs", 300)
                 for limiter in limiters.values():
                     limiter.configure(max_triggers, protection_cooldown)
                 paused_by_area = bool(config.get("paused_by_area", False))
+                paused_by_death = bool(config.get("paused_by_death", False))
                 if paused_by_area != last_area_paused:
                     emit("area_pause", paused=paused_by_area)
                     last_area_paused = paused_by_area
-                focused = is_game_foreground()
+
+                focused, client_bounds = _resolve_foreground_state()
                 if focused != last_focus:
                     emit("focus", active=focused)
                     last_focus = focused
-                if paused_by_area or not focused:
+
+                now_ms = int(time.monotonic() * 1000)
+
+                if not focused:
+                    auto_flask_controller.reset_debounce()
+                    chat_guard.reset()
                     _sleep_remaining(loop_started, min(scan_interval, 50))
                     continue
+
+                if paused_by_area:
+                    auto_flask_controller.reset_debounce()
+                    chat_guard.reset()
+                    # 仅因角色死亡暂停时，低频只读扫描药剂栏；复活后一旦任意进度条重新亮起即上报恢复
+                    if paused_by_death and client_bounds and (now_ms - last_death_probe_ms >= 120):
+                        last_death_probe_ms = now_ms
+                        layout = compute_flask_bar_layout(
+                            client_bounds,
+                            server_id=config.get("server_id", "cn"),
+                            calibration=auto_flask_cfg.get("calibration"),
+                        )
+                        if layout:
+                            try:
+                                if flask_capturer is None:
+                                    flask_capturer = _create_flask_capturer()
+                                if flask_capturer is not None:
+                                    roi = flask_capturer.grab_bgr(layout["capture_region"])
+                                    _vis, actives = inspect_flask_bar_frame(roi, layout)
+                                    for idx, is_active in enumerate(actives):
+                                        if is_active:
+                                            emit("flask_bar_active", slot=idx)
+                                            break
+                            except Exception:
+                                pass
+                    _sleep_remaining(loop_started, min(scan_interval, 50))
+                    continue
+
                 if is_blocking_modifier_pressed():
                     _sleep_remaining(loop_started, min(scan_interval, 15))
                     continue
 
+                # 1. 被动喝药（血/蓝球像素检测，独立限流，优先级最高，绝不因自动喝药或聊天守卫阻塞救命血药）
                 use_fast_reader = pixel_reader is not None and read_pixel is _DEFAULT_READ_PIXEL
                 for name, component in (("health", "r"), ("mana", "b")):
                     resource = potion.get(name, {})
@@ -705,11 +1304,78 @@ def run_potion(config, config_path=None):
                             return 2
                         break
 
+                # 2. 自动喝药（药剂进度条视觉检测，单次 SRCCOPY 窄条 ROI，与被动喝药限流完全独立）
+                if auto_flask_enabled and client_bounds:
+                    now_ms = int(time.monotonic() * 1000)
+                    if chat_guard.update(now_ms, focused=True, paused=False):
+                        auto_flask_controller.reset_debounce()
+                    elif not is_blocking_modifier_pressed():
+                        layout = compute_flask_bar_layout(
+                            client_bounds,
+                            server_id=config.get("server_id", "cn"),
+                            calibration=auto_flask_cfg.get("calibration"),
+                        )
+                        if layout:
+                            try:
+                                if flask_capturer is None:
+                                    flask_capturer = _create_flask_capturer()
+                                roi = flask_capturer.grab_bgr(layout["capture_region"]) if flask_capturer is not None else None
+                            except Exception:
+                                roi = None
+                            if roi is not None:
+                                hud_visible, slot_actives = inspect_flask_bar_frame(roi, layout)
+                                if not hud_visible:
+                                    auto_flask_controller.reset_debounce()
+                                else:
+                                    slot_configs = auto_flask_cfg.get("slots", [])
+                                    pending_triggers = auto_flask_controller.evaluate(slot_configs, slot_actives, now_ms)
+                                    for slot_idx, key, group_name in pending_triggers:
+                                        if is_blocking_modifier_pressed():
+                                            break
+                                        if chat_guard.update(int(time.monotonic() * 1000), focused=True, paused=False):
+                                            auto_flask_controller.reset_debounce()
+                                            break
+                                        if not is_game_foreground():
+                                            if last_focus is not False:
+                                                emit("focus", active=False)
+                                                last_focus = False
+                                            break
+                                        abort_state = {}
+                                        sent_count = send_sequence([key], abort_state=abort_state)
+                                        if sent_count == 1:
+                                            triggered_ms = int(time.monotonic() * 1000)
+                                            auto_flask_controller.record_triggered(
+                                                slot_idx,
+                                                group_name,
+                                                triggered_ms,
+                                                slot_configs=slot_configs,
+                                            )
+                                            emit(
+                                                "triggered",
+                                                resource="auto_flask",
+                                                slot=slot_idx,
+                                                key=key,
+                                                group=group_name,
+                                                keysSent=1,
+                                            )
+                                        elif abort_state.get("reason") == "modifier" or is_blocking_modifier_pressed():
+                                            break
+                                        else:
+                                            if last_focus is not False:
+                                                emit("focus", active=False)
+                                                last_focus = False
+                                            break
+
                 _sleep_remaining(loop_started, scan_interval)
     finally:
         watchdog.stop()
         if pixel_reader is not None:
             pixel_reader.close()
+        if flask_capturer is not None:
+            try:
+                flask_capturer.close()
+            except Exception:
+                pass
 
     emit("stopped")
     return 0

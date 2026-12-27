@@ -15,7 +15,17 @@ export function parseClientLogLine(line) {
   const timestamp = logTime(text)
   // Anchor to the system message body: player chat may quote these exact words.
   const system = text.match(/^\d{4}\/\d{2}\/\d{2} \d{2}:\d{2}:\d{2} .*?\[(?:INFO|DEBUG) Client(?: \d+)?\]\s+(.*)$/)?.[1]
-  if (system?.startsWith('Abnormal disconnect:')) return { type: 'game-state', logTime: timestamp, state: 'disconnected', reason: 'disconnect' }
+  if (system?.startsWith('Abnormal disconnect:') || /^Disconnected from server\b/.test(system || '')) {
+    return { type: 'game-state', logTime: timestamp, state: 'disconnected', reason: 'disconnect' }
+  }
+  // 主动退回登录或选角界面（严格锚定引擎系统行首，严禁匹配正常切图的 Got Instance Details from login server 等行）
+  if (
+    /^(?:Connecting to login server|Async connecting to)\b/.test(system || '') ||
+    /^\[SCENE\] Set Source \[(?:Login|SelectCharacter|CharacterSelect)\]$/.test(system || '') ||
+    /^(?:PreGameState|LoginState|SelectCharacterState)(?:\b|:)/.test(system || '')
+  ) {
+    return { type: 'game-state', logTime: timestamp, state: 'disconnected', reason: 'logout' }
+  }
   if (system?.startsWith('Connecting to instance server at ')) return { type: 'game-state', logTime: timestamp, state: 'loading', reason: 'area-loading' }
   if (/^\[LOADING SCREEN\] \([^\r\n]+\) Duration = \d+(?:\.\d+)? seconds$/.test(system || '')) return { type: 'game-state', logTime: timestamp, state: 'in-game', reason: 'area-ready' }
   if (/^:\s*(?:你已进入[：:]|你已進入[：:]|You have entered\b)/.test(system || '')) return { type: 'game-state', logTime: timestamp, state: 'in-game', reason: 'area-ready' }

@@ -21,7 +21,7 @@
             <div class="module-header">
               <div class="module-title">
                 <strong>喝药配置</strong>
-                <el-tooltip content="统一启停已打开的被动喝药与主动喝药子项，并配置安全区自动暂停。" placement="top">
+                <el-tooltip content="统一启停已开启的被动喝药、自动喝药与主动触发子项，并配置安全区自动暂停。" placement="top">
                   <el-icon class="module-help" tabindex="0" aria-label="查看喝药配置说明"><QuestionFilled /></el-icon>
                 </el-tooltip>
                 <el-tag :type="combatStatusTagType">{{ combatStatusLabel }}</el-tag>
@@ -208,13 +208,82 @@
           </el-collapse>
         </el-card>
 
+        <el-card shadow="never" class="section-card combat-module" data-module="auto-flask">
+          <template #header>
+            <div class="module-header">
+              <div class="module-title">
+                <strong>自动喝药</strong>
+                <el-tooltip
+                  content="适用带黄色持续条的药剂；瞬回血药请用被动喝药，魔血常驻位与酊剂请保持关闭。通过药剂栏黄色进度条自动续杯，支持 A/B 组交替轮换，与被动喝药限流相互独立。"
+                  placement="top"
+                >
+                  <el-icon class="module-help" tabindex="0" aria-label="查看自动喝药说明"><QuestionFilled /></el-icon>
+                </el-tooltip>
+                <el-tag v-if="enabledAutoFlaskCount > 0" size="small" type="success">
+                  已开 {{ enabledAutoFlaskCount }} 槽
+                </el-tag>
+                <el-tag v-if="hasAutoFlaskCustomCalibration" size="small" type="info">
+                  已校准
+                </el-tag>
+              </div>
+              <div class="module-action">
+                <el-button plain @click="calibrationDialogOpen = true">对齐预览 / 校准</el-button>
+              </div>
+            </div>
+          </template>
+
+          <div v-if="autoFlaskLoopConflicts.length > 0" class="module-error">
+            <el-alert
+              type="warning"
+              show-icon
+              :closable="false"
+              :title="`按键 ${autoFlaskLoopConflicts.join(' / ')} 同时在「自动喝药」与「主动触发」中启用，可能产生重复按键，建议按需保留其一`"
+            />
+          </div>
+
+          <div class="auto-flask-list">
+            <div
+              v-for="slot in config.autoFlask.slots"
+              :key="slot.index"
+              class="auto-flask-row"
+              :class="{ 'is-enabled': slot.enabled }"
+            >
+              <span class="auto-flask-slot-label">槽位 {{ slot.index + 1 }}</span>
+              <el-switch v-model="slot.enabled" />
+              <KeyCaptureInput
+                v-model="slot.key"
+                mode="action"
+                placeholder="选择按键"
+                class="auto-flask-key"
+              />
+              <el-select
+                v-if="slot.enabled"
+                v-model="slot.group"
+                class="auto-flask-group"
+                aria-label="药剂续杯策略"
+              >
+                <el-option value="independent" label="独立续杯" />
+                <el-option value="A" label="A 组轮换" />
+                <el-option value="B" label="B 组轮换" />
+              </el-select>
+            </div>
+          </div>
+
+          <AutoFlaskCalibrationDialog
+            v-model="calibrationDialogOpen"
+            :calibration="config.autoFlask.calibration"
+            :slots="config.autoFlask.slots"
+            @update:calibration="updateAutoFlaskCalibration"
+          />
+        </el-card>
+
         <el-card shadow="never" class="section-card combat-module" data-module="active-potion">
           <template #header>
             <div class="module-header">
               <div class="module-title">
-                <strong>主动喝药</strong>
+                <strong>主动触发</strong>
                 <el-tooltip content="开启对应按键开关并启动上方喝药配置后，按各自间隔循环发送按键；仅在游戏窗口位于前台时发送，按住 Alt/Ctrl/Win 时自动暂缓发键以避免误触组合快捷键。" placement="top">
-                  <el-icon class="module-help" tabindex="0" aria-label="查看主动喝药说明"><QuestionFilled /></el-icon>
+                  <el-icon class="module-help" tabindex="0" aria-label="查看主动触发说明"><QuestionFilled /></el-icon>
                 </el-tooltip>
               </div>
             </div>
@@ -323,11 +392,15 @@ import { useMapMechanicRollerStore } from '@/stores/mapMechanicRoller'
 import { electronApi } from '@/api/electron'
 import { stopMapMechanicRoller } from '@/utils/mapMechanicRollerService'
 import MapMechanicRollerTab from './MapMechanicRollerTab.vue'
+import AutoFlaskCalibrationDialog from './AutoFlaskCalibrationDialog.vue'
 import { canUseGameInput } from '@/utils/serverContext.js'
 import { commitGlobalShortcut } from '@/utils/scriptService'
 import {
+  findAutoFlaskLoopKeyConflicts,
   formatCombatAreaGateStatus,
+  hasEnabledAutoFlaskSlot,
   hasEnabledPotionResource,
+  validateAutoFlaskAssist,
   validatePotionAssist
 } from '@/utils/combatConfig.js'
 import KeyCaptureInput from '@/components/common/KeyCaptureInput.vue'
@@ -374,6 +447,10 @@ onActivated(() => {
 })
 
 const config = reactive(JSON.parse(JSON.stringify(settingsStore.combatAssist)))
+const calibrationDialogOpen = ref(false)
+const enabledAutoFlaskCount = computed(() => (config.autoFlask?.slots || []).filter(slot => slot?.enabled).length)
+const hasAutoFlaskCustomCalibration = computed(() => Boolean(config.autoFlask?.calibration))
+const autoFlaskLoopConflicts = computed(() => findAutoFlaskLoopKeyConflicts(config))
 const passiveAdvancedPanels = ref([])
 const passiveFrequencySummary = computed(() => (
   `${config.potion.scanIntervalMs}ms · ${config.potion.maxTriggersPerSecond}次/秒 · 冷却${config.potion.protectionCooldownMs}ms`
@@ -401,9 +478,11 @@ const combatStatusTagType = computed(() => {
 
 const areaGateBadgeText = computed(() => {
   const gate = combatStore.areaGate || {}
+  if (gate.reason === 'player-dead') return '当前：角色已死亡'
   if (gate.reason === 'safe-zone') return gate.areaName ? `当前：安全区（${gate.areaName}）` : '当前：安全区'
   if (gate.reason === 'combat-area') return gate.areaName ? `当前：战斗区（${gate.areaName}）` : '当前：战斗区'
   if (gate.reason === 'loading') return '当前：过图加载中'
+  if (gate.reason === 'logout') return '当前：已退回登录/选角'
   if (gate.reason === 'disconnected') return '当前：游戏已断开'
   if (gate.reason === 'log-unavailable') return 'Client.txt 未就绪（保持运行）'
   if (gate.reason === 'area-unknown') return '等待识别区域（保持运行）'
@@ -412,7 +491,7 @@ const areaGateBadgeText = computed(() => {
 
 const areaGateBadgeType = computed(() => {
   const reason = combatStore.areaGate?.reason
-  if (reason === 'safe-zone' || reason === 'loading' || reason === 'disconnected') return 'warning'
+  if (reason === 'player-dead' || reason === 'safe-zone' || reason === 'loading' || reason === 'logout' || reason === 'disconnected') return 'warning'
   if (reason === 'combat-area') return 'success'
   return 'info'
 })
@@ -533,9 +612,18 @@ function validateHotToggleCandidate(candidate) {
     const potionCheck = validatePotionAssist(candidate)
     if (!potionCheck.isValid) return potionCheck.errors[0]
   }
+  if (hasEnabledAutoFlaskSlot(candidate)) {
+    const autoFlaskCheck = validateAutoFlaskAssist(candidate)
+    if (!autoFlaskCheck.isValid) return autoFlaskCheck.errors[0]
+  }
   const hasEnabledBlankLoop = (candidate.loop?.items || []).some(item => item.enabled && !String(item.key || '').trim())
-  if (hasEnabledBlankLoop) return '请先选择循环按键'
+  if (hasEnabledBlankLoop) return '请先选择主动触发按键'
   return ''
+}
+
+function updateAutoFlaskCalibration(nextCalibration) {
+  if (!config.autoFlask) return
+  config.autoFlask.calibration = nextCalibration ? { ...nextCalibration } : null
 }
 
 function saveCombatConfig() {
@@ -827,6 +915,44 @@ async function saveShortcut(key, value) {
 .frequency-form :deep(.el-form-item) { margin: 0; display: block; }
 .frequency-form :deep(.el-form-item__label) { height: auto; line-height: 1.5; margin-bottom: 4px; }
 .frequency-form :deep(.el-input-number) { width: min(150px, 75%); }
+.auto-flask-list {
+  display: grid;
+  gap: 8px;
+}
+
+.auto-flask-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px 12px;
+  padding: 6px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--border-lighter);
+  background: var(--bg-secondary);
+  transition: border-color 0.16s ease, background-color 0.16s ease;
+
+  &.is-enabled {
+    border-color: var(--border-base);
+    background: var(--bg-primary);
+  }
+}
+
+.auto-flask-slot-label {
+  min-width: 48px;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text-primary);
+  font-variant-numeric: tabular-nums;
+}
+
+.auto-flask-key {
+  width: 112px;
+}
+
+.auto-flask-group {
+  width: 128px;
+}
+
 .loop-list { display: grid; gap: 10px; }
 .loop-row { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }
 .loop-add-row { display: flex; justify-content: flex-start; align-items: center; flex-wrap: wrap; gap: 8px; }

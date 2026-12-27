@@ -370,14 +370,14 @@ test('背包、战斗和剧情覆盖配置、运行与异常状态', () => {
     validation: { errors: [] },
     loopRunning: true,
     loopFocused: true
-  }).statusText, '主动循环 · 游戏窗口前台')
+  }).statusText, '主动触发 · 游戏窗口前台')
   assert.equal(evaluateCombatStatus({
     validation: { errors: [] },
     running: true,
     focused: true,
     loopRunning: true,
     loopFocused: true
-  }).statusText, '被动喝药 + 主动循环 · 游戏窗口前台')
+  }).statusText, '被动喝药 + 主动触发 · 游戏窗口前台')
   assert.equal(evaluateCombatStatus({
     validation: { errors: [] },
     lastError: '后台失败'
@@ -1022,7 +1022,7 @@ test('moduleHelpTopicsById 返回稳定有序的新手主题集合', () => {
     items: ['物品预设', '词缀组合', '通货坐标'],
     bag: ['背包安全入库', '物品黑名单', '君锋镇取出高亮', '商店配方', '混沌', '仓库快照', '全局紧急停止'],
     map: ['异界地图', '航海海图', '黑名单词缀', '符合条件存仓'],
-    combat: ['检测间隔', '被动喝药', '主动喝药', '一键回城'],
+    combat: ['检测间隔', '被动喝药', '自动喝药', '主动触发', '一键回城'],
     story: ['剧情预设', '技能预设', '剧情浮窗'],
     regex: ['商城正则', '地图正则', '复制正则'],
     crafting: ['分类', '底材', '制作历史', '撤销', '重做'],

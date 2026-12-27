@@ -10,6 +10,7 @@ export const useCombatStore = defineStore('combat', () => {
   const processId = ref(null)
   const healthTriggers = ref(0)
   const manaTriggers = ref(0)
+  const autoFlaskTriggers = ref(0)
   const lastError = ref('')
   const lastFailure = ref({ failureCode: '', configurationIssueId: '' })
   const loopRunning = ref(false)
@@ -69,11 +70,12 @@ export const useCombatStore = defineStore('combat', () => {
         protectedMode.value = false
         if (status.resource === 'health') healthTriggers.value += 1
         if (status.resource === 'mana') manaTriggers.value += 1
+        if (status.resource === 'auto_flask') autoFlaskTriggers.value += 1
       }
     }
     if (status.event === 'error') {
       if (isLoop) {
-        loopLastError.value = status.error || '主动循环发生错误'
+        loopLastError.value = status.error || '主动触发发生错误'
         loopLastFailure.value = {
           failureCode: status.failureCode || status.code || '',
           configurationIssueId: status.configurationIssueId || ''
@@ -109,7 +111,7 @@ export const useCombatStore = defineStore('combat', () => {
   }
 
   return {
-    running, focused, protectedMode, processId, healthTriggers, manaTriggers, lastError, lastFailure,
+    running, focused, protectedMode, processId, healthTriggers, manaTriggers, autoFlaskTriggers, lastError, lastFailure,
     loopRunning, loopFocused, loopTriggers, loopProcessId, loopLastError, loopLastFailure,
     portalLastError, portalLastFailure, areaGate, active, anyFocused, applyStatus, applyPortalFailure
   }

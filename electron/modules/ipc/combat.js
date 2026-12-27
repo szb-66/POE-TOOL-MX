@@ -10,7 +10,8 @@ import {
   normalizeCombatAssist,
   validateLoopAssist,
   validatePortalAssist,
-  validatePotionAssist
+  validatePotionAssist,
+  validatePotionEngineConfig
 } from '../../../shared/combatAssist.js'
 import { normalizeAutomationTiming, pythonAutomationTiming } from '../../../shared/operationDelay.js'
 import { sharedAutomationSpeedProfileService } from '../automation/speedProfileService.js'
@@ -36,7 +37,10 @@ let upgradingLoop = false
 let processTools = null
 let clientEventsService = null
 let unsubscribeClientEvents = null
+let unsubscribeClientEventStream = null
 let disposeElevatedConnected = null
+let combatServerProvider = null
+let playerDeadPaused = false
 const retiredCombatProcesses = new WeakSet()
 let potionConfigPath = ''
 let potionConfigRevision = 0
@@ -91,6 +95,17 @@ function areaGatesEqual(left, right) {
     String(left?.warning || '') === String(right?.warning || '')
 }
 
+function resolveServerId() {
+  try {
+    const ctx = typeof combatServerProvider?.getContext === 'function'
+      ? combatServerProvider.getContext()
+      : (combatServerProvider?.context || combatServerProvider)
+    return ctx?.id === 'international' ? 'international' : 'cn'
+  } catch {
+    return 'cn'
+  }
+}
+
 function readAreaGate(enabled = autoPauseInSafeZone) {
   const snapshot = clientEventsService?.snapshot?.() || null
   const context = clientEventsService?.currentContext?.() || null
@@ -98,12 +113,23 @@ function readAreaGate(enabled = autoPauseInSafeZone) {
     enabled,
     clientState: snapshot?.state || 'stopped',
     gameState: snapshot?.gameState || 'unknown',
-    areaId: context?.areaId || ''
+    gameStateReason: snapshot?.gameStateReason || '',
+    areaId: context?.areaId || '',
+    playerDead: playerDeadPaused
   })
 }
 
 function readPortalSafeZoneGate() {
-  const areaGate = readAreaGate(true)
+  const snapshot = clientEventsService?.snapshot?.() || null
+  const context = clientEventsService?.currentContext?.() || null
+  const areaGate = evaluateCombatAreaGate({
+    enabled: true,
+    clientState: snapshot?.state || 'stopped',
+    gameState: snapshot?.gameState || 'unknown',
+    gameStateReason: snapshot?.gameStateReason || '',
+    areaId: context?.areaId || '',
+    playerDead: false
+  })
   const blocked = areaGate.reason === 'safe-zone'
   return {
     blocked,
@@ -182,9 +208,11 @@ function combatRuntimeConfig(config, timing = latestAutomationTiming, areaGate =
   return {
     ...config,
     ...timing,
+    server_id: resolveServerId(),
     environment_key: speedSnapshot.environmentKey,
     ...(speedSnapshot.profile ? { adaptive_profile: speedSnapshot.profile } : {}),
     paused_by_area: Boolean(areaGate?.paused),
+    paused_by_death: areaGate?.reason === 'player-dead',
     _revision: runtimeWriteSequence
   }
 }
@@ -201,6 +229,41 @@ function writeActiveConfigsWithAreaGate(nextGate) {
       // 单次配置同步失败不中断主进程监听
     }
   }
+}
+
+function clearPlayerDeadPause({ emitIfChanged = true } = {}) {
+  if (!playerDeadPaused) return false
+  playerDeadPaused = false
+  if (emitIfChanged) syncAreaGate({ forceEmit: true })
+  return true
+}
+
+function handleClientLogEvent(event) {
+  if (!event || typeof event !== 'object') return
+  if (event.type === 'player-death') {
+    if (event.recovered === true) return
+    const hasCombatActive = isAlive(potionProcess) || isAlive(loopProcess) || Boolean(startingPotion) || Boolean(startingLoop)
+    if (!hasCombatActive) return
+    if (!playerDeadPaused) {
+      playerDeadPaused = true
+      syncAreaGate({ forceEmit: true })
+    }
+    return
+  }
+  if (event.type === 'area-entered') {
+    clearPlayerDeadPause({ emitIfChanged: true })
+    return
+  }
+  if (event.type === 'game-state' && (event.state === 'disconnected' || event.state === 'loading')) {
+    clearPlayerDeadPause({ emitIfChanged: true })
+  }
+}
+
+function handlePotionRuntimeStatus(window, status) {
+  if (status?.event === 'flask_bar_active' && playerDeadPaused) {
+    clearPlayerDeadPause({ emitIfChanged: true })
+  }
+  sendStatus(window, status)
 }
 
 function syncAreaGate({ forceEmit = false, rewriteConfigs = true } = {}) {
@@ -293,7 +356,7 @@ async function hotUpgradeCombatProcess({
       suffix,
       origin,
       forceElevated: true,
-      onStatus: status => sendStatus(window, status),
+      onStatus: status => (mode === 'potion' ? handlePotionRuntimeStatus(window, status) : sendStatus(window, status)),
       onFailed: (error, proc) => {
         if (getProcess() !== proc) return
         setProcess(null)
@@ -395,6 +458,7 @@ async function stopCombatProcess(processRef, clear, statusPayload, errorMessage)
 }
 
 export function stopPotionAutomation() {
+  clearPlayerDeadPause({ emitIfChanged: false })
   if (startingPotion && !isAlive(potionProcess)) {
     startingPotion.cancelled = true
     return Promise.resolve({ success: true, stopped: true })
@@ -403,12 +467,15 @@ export function stopPotionAutomation() {
   return stopCombatProcess(
     potionProcess,
     target => { if (!target || potionProcess === target) potionProcess = null },
-    { running: false, event: 'stopped' },
+    { running: false, event: 'stopped', areaGate: syncAreaGate({ rewriteConfigs: false }) },
     '停止自动喝药进程失败'
   )
 }
 
 export function stopLoopAutomation() {
+  if (!isAlive(potionProcess) && !startingPotion) {
+    clearPlayerDeadPause({ emitIfChanged: false })
+  }
   if (startingLoop && !isAlive(loopProcess)) {
     startingLoop.cancelled = true
     return Promise.resolve({ success: true, stopped: true })
@@ -417,8 +484,8 @@ export function stopLoopAutomation() {
   return stopCombatProcess(
     loopProcess,
     target => { if (!target || loopProcess === target) loopProcess = null },
-    { running: false, origin: 'loop', event: 'stopped' },
-    '停止主动循环进程失败'
+    { running: false, origin: 'loop', event: 'stopped', areaGate: syncAreaGate({ rewriteConfigs: false }) },
+    '停止主动触发进程失败'
   )
 }
 
@@ -503,7 +570,8 @@ export function updateCombatAutomationTiming(value = {}) {
 
 function normalizeValidPotionConfig(value) {
   const config = normalizeCombatAssist(value)
-  const validation = validatePotionAssist(config)
+  const validate = typeof validatePotionEngineConfig === 'function' ? validatePotionEngineConfig : validatePotionAssist
+  const validation = validate(config)
   if (!validation.isValid) throw new Error(validation.errors[0] || '战斗辅助配置无效')
   return config
 }
@@ -589,10 +657,16 @@ function runOnce(pythonPath, scriptPath, mode, configPath, { timeoutMs = RUN_ONC
 export function registerCombatHandlers(python, window, fileWatcher, { clientEvents = null, automationLock = null, mechanicFeedbackOverlay = null, elevatedAutomation = null, featureUsage = null, onboardingTelemetry = null, affixPatch = null, server = null, canUseFeature = null } = {}) {
   processTools = { python, window, fileWatcher }
   combatFeatureUsage = featureUsage || null
+  combatServerProvider = server || null
+  playerDeadPaused = false
   unsubscribeClientEvents?.()
+  unsubscribeClientEventStream?.()
   clientEventsService = clientEvents || null
   unsubscribeClientEvents = clientEventsService?.onSnapshot?.(() => {
     syncAreaGate()
+  }) || null
+  unsubscribeClientEventStream = clientEventsService?.onEvent?.(event => {
+    handleClientLogEvent(event)
   }) || null
   bindElevatedBrokerHotUpgrade(elevatedAutomation)
   latestAreaGate = readAreaGate(autoPauseInSafeZone)
@@ -657,6 +731,7 @@ export function registerCombatHandlers(python, window, fileWatcher, { clientEven
     const startToken = { cancelled: false }
     startingPotion = startToken
     try {
+      playerDeadPaused = false
       const initialConfig = normalizeValidPotionConfig(payload.config)
       const startRevision = potionConfigRevision
       latestAutomationTiming = pythonAutomationTiming(payload.automationTiming)
@@ -678,7 +753,7 @@ export function registerCombatHandlers(python, window, fileWatcher, { clientEven
         mode: 'potion',
         config: combatRuntimeConfig(config, latestAutomationTiming, areaGate),
         suffix: 'potion',
-        onStatus: status => sendStatus(window, status),
+        onStatus: status => handlePotionRuntimeStatus(window, status),
         onFailed: (error, proc) => {
           if (potionProcess !== proc) return
           potionProcess = null
@@ -765,6 +840,7 @@ export function registerCombatHandlers(python, window, fileWatcher, { clientEven
     const startToken = { cancelled: false }
     startingLoop = startToken
     try {
+      playerDeadPaused = false
       const initialConfig = normalizeValidLoopConfig(payload.config)
       const startRevision = loopConfigRevision
       latestAutomationTiming = pythonAutomationTiming(payload.automationTiming)
@@ -989,9 +1065,13 @@ export function registerCombatHandlers(python, window, fileWatcher, { clientEven
 export async function cleanupCombatProcesses() {
   unsubscribeClientEvents?.()
   unsubscribeClientEvents = null
+  unsubscribeClientEventStream?.()
+  unsubscribeClientEventStream = null
   disposeElevatedConnected?.()
   disposeElevatedConnected = null
   combatFeatureUsage = null
+  combatServerProvider = null
+  playerDeadPaused = false
   const tasks = []
   if (mechanicRollerManager) {
     const target = mechanicRollerManager

@@ -184,6 +184,15 @@ export const CALIBRATION_GUIDE_ITEMS = Object.freeze({
     dontLabel: '勿点：外圈装饰框与顶部高光反光区',
     supportsAutoLocate: true
   }),
+  'combat.auto-flask.bar': Object.freeze({
+    id: 'combat.auto-flask.bar',
+    diagram: 'flask-bar',
+    title: '5 槽药剂栏校准示意图',
+    why: '默认已按当前区服与游戏窗口分辨率自动定位；若实机预览中 5 个进度条检测框有偏差，只需框选 1~5 号药剂栏外框（或底部 5 槽黄色进度条带），助手会自动按窗口高度归一化保存。',
+    doLabel: '正确：框选 1~5 号药剂栏外框或底部进度条带',
+    dontLabel: '勿框：左侧生命球/功能菜单按钮列与右侧经验条',
+    supportsAutoLocate: true
+  }),
   'combat.portal.position': Object.freeze({
     id: 'combat.portal.position',
     diagram: 'portal-center',

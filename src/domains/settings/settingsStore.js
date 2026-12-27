@@ -406,7 +406,7 @@ export const useSettingsStore = defineStore('settings', () => {
           await electronApi.combat.updatePotionConfig(combatAssist.value)?.catch(rollbackError => {
             console.warn('[settingsStore] 回滚战斗药剂配置失败:', rollbackError)
           })
-          throw new Error(loopResult?.error?.message || loopResult?.error || '主动循环配置同步失败')
+          throw new Error(loopResult?.error?.message || loopResult?.error || '主动触发配置同步失败')
         }
         const revision = Number(potionResult.revision) || 0
         if (revision >= combatConfigRevision) {

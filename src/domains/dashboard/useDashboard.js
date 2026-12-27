@@ -246,6 +246,9 @@ export function useDashboard({ openHelp = () => {} } = {}) {
         focused: combatStore.focused,
         protectedMode: combatStore.protectedMode,
         lastError: combatStore.lastError,
+        passiveEnabled: Boolean(settingsStore.combatAssist.potion?.health?.enabled || settingsStore.combatAssist.potion?.mana?.enabled),
+        autoFlaskEnabled: (settingsStore.combatAssist.autoFlask?.slots || []).some(slot => slot?.enabled),
+        autoFlaskTriggers: combatStore.autoFlaskTriggers,
         loopRunning: combatStore.loopRunning,
         loopFocused: combatStore.loopFocused,
         loopTriggers: combatStore.loopTriggers,
@@ -1078,7 +1081,7 @@ export function useDashboard({ openHelp = () => {} } = {}) {
         const loopStatus = loopResult.value || {}
         combatStore.applyStatus({ ...loopStatus, origin: 'loop', event: loopStatus?.running ? 'running' : 'stopped' })
       } else {
-        combatStore.applyStatus({ running: false, origin: 'loop', event: 'error', error: loopResult.reason?.message || '主动循环状态读取失败' })
+        combatStore.applyStatus({ running: false, origin: 'loop', event: 'error', error: loopResult.reason?.message || '主动触发状态读取失败' })
       }
 
       if (mechanicResult.status === 'fulfilled' && mechanicResult.value) {

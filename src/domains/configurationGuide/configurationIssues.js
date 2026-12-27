@@ -430,21 +430,48 @@ export function collectCombatConfigurationIssues(context = {}) {
 
   if (actionId === CONFIGURATION_ACTIONS.start) {
     const enabledPotions = collectEnabledPotionIssues()
+    const enabledAutoFlasks = (config.autoFlask?.slots || []).filter(slot => slot?.enabled)
+    const missingAutoFlaskSlot = enabledAutoFlasks.find(slot => !text(slot?.key))
     const enabledLoop = (config.loop?.items || []).filter(item => item.enabled)
     const missingLoopKey = enabledLoop.some(item => !text(item.key))
-    if (!enabledPotions.length && !enabledLoop.length) {
-      issues.push(issue(moduleId, actionId, 'combat.items', 'selection', '战斗辅助项目', '请至少开启一项自动喝药或技能循环按键', 'combat.items'))
-    } else if (missingLoopKey) {
-      issues.push(issue(moduleId, actionId, 'combat.loop.items', 'key', '循环按键', '有已开启的循环项还未设置触发按键', 'combat.loop'))
+    if (!enabledPotions.length && !enabledAutoFlasks.length && !enabledLoop.length) {
+      issues.push(issue(moduleId, actionId, 'combat.items', 'selection', '战斗辅助项目', '请至少开启一项被动喝药、自动喝药或主动触发', 'combat.items'))
+    } else {
+      if (missingAutoFlaskSlot) {
+        issues.push(issue(
+          moduleId,
+          actionId,
+          'combat.auto-flask.slots',
+          'key',
+          '自动喝药按键',
+          `自动喝药槽位 ${Number(missingAutoFlaskSlot.index) + 1} 还未设置触发按键`,
+          'combat.auto-flask'
+        ))
+      }
+      if (missingLoopKey) {
+        issues.push(issue(moduleId, actionId, 'combat.loop.items', 'key', '主动触发按键', '有已开启的主动触发项还未设置触发按键', 'combat.loop'))
+      }
     }
   } else if (actionId === CONFIGURATION_ACTIONS.potion) {
     const enabled = collectEnabledPotionIssues()
-    if (!enabled.length) {
-      issues.push(issue(moduleId, actionId, 'combat.potion.resources', 'selection', '药剂检测项目', '请至少开启生命或魔力药剂检测', 'combat.potion'))
+    const enabledAutoFlasks = (config.autoFlask?.slots || []).filter(slot => slot?.enabled)
+    const missingAutoFlaskSlot = enabledAutoFlasks.find(slot => !text(slot?.key))
+    if (!enabled.length && !enabledAutoFlasks.length) {
+      issues.push(issue(moduleId, actionId, 'combat.potion.resources', 'selection', '药剂检测项目', '请至少开启被动喝药或自动喝药槽位', 'combat.potion'))
+    } else if (missingAutoFlaskSlot) {
+      issues.push(issue(
+        moduleId,
+        actionId,
+        'combat.auto-flask.slots',
+        'key',
+        '自动喝药按键',
+        `自动喝药槽位 ${Number(missingAutoFlaskSlot.index) + 1} 还未设置触发按键`,
+        'combat.auto-flask'
+      ))
     }
   } else if (actionId === CONFIGURATION_ACTIONS.loop) {
     const enabled = (config.loop?.items || []).filter(item => item.enabled && text(item.key))
-    if (!enabled.length) issues.push(issue(moduleId, actionId, 'combat.loop.items', 'key', '循环按键', '请至少开启一个并设置好按键的循环项', 'combat.loop'))
+    if (!enabled.length) issues.push(issue(moduleId, actionId, 'combat.loop.items', 'key', '主动触发按键', '请至少开启一个并设置好按键的主动触发项', 'combat.loop'))
   } else if (actionId === CONFIGURATION_ACTIONS.portal) {
     if (!text(config.portal?.openKey)) issues.push(issue(moduleId, actionId, 'combat.portal.key', 'key', '回城按键', '还未设置打开回城卷轴的按键', 'combat.portal.key'))
     if (!isConfiguredPoint(config.portal?.clickPoint)) issues.push(issue(moduleId, actionId, 'combat.portal.position', 'coordinate', '回城点击位置', '还未标记点击传送门的位置', 'combat.portal.position'))

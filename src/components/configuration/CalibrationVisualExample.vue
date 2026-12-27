@@ -235,6 +235,7 @@ import bestiaryBookmarkTitleExample from '@/assets/images/title-calibration/best
 import bestiaryClickPointExample from '@/assets/images/title-calibration/bestiary-click-point-example.webp'
 import orbHealthExample from '@/assets/images/title-calibration/orb-health-example.webp'
 import orbManaExample from '@/assets/images/title-calibration/orb-mana-example.webp'
+import flaskBarExample from '@/assets/images/title-calibration/flask-bar-example.webp'
 import portalCenterExample from '@/assets/images/title-calibration/portal-center-example.webp'
 import harvestWorkbenchExample from '@/assets/images/title-calibration/harvest-workbench-example.webp'
 
@@ -396,6 +397,15 @@ const REAL_VISUALS = Object.freeze({
     dontBox: { left: '56.03%', top: '28.97%', width: '17.24%', height: '15.02%' },
     point: { left: '65.52%', top: '60.09%' },
     caption: '中文实机示例 · 魔力球内侧纯蓝液面采样点（避开护盾反光与装饰框）'
+  },
+  'flask-bar': {
+    src: flaskBarExample,
+    alt: '流放之路 1 底部 5 槽药剂栏与黄色进度条实机示例',
+    shape: 'wide',
+    wide: true,
+    doBox: { left: '22.76%', top: '28.68%', width: '68.78%', height: '68.38%' },
+    dontBox: { left: '0.81%', top: '12.87%', width: '18.21%', height: '83.46%' },
+    caption: '实机示例 · 绿框为 1~5 号药剂栏范围（亦可直接框选底部 5 槽黄色进度条带），勿框左侧按钮列'
   },
   'portal-center': {
     src: portalCenterExample,
