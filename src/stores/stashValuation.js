@@ -32,6 +32,9 @@ function unwrap(response) {
   throw error
 }
 
+const CN_ORDERBOOK_SORT_KEYS = new Set(['riskPriority', 'totalChaos', 'spreadPct', 'name'])
+const INTL_PAIR_SORT_KEYS = new Set(['totalChaos', 'extraChaos', 'spreadPct', 'name'])
+
 function emptyPreferences() {
   return {
     selectedTabIds: [],
@@ -365,8 +368,15 @@ export const useStashValuationStore = defineStore('stashValuation', () => {
         liveQueryingKeys.value = {}
         sellCompareWarnings.value = []
         sellCompareStatusFilter.value = 'all'
-        sellCompareSortBy.value = sellComparisonMode.value === 'cn_orderbook' ? 'riskPriority' : 'totalChaos'
-        sellCompareSortOrder.value = 'desc'
+        if (sellComparisonMode.value === 'cn_orderbook') {
+          if (!CN_ORDERBOOK_SORT_KEYS.has(sellCompareSortBy.value)) {
+            sellCompareSortBy.value = 'riskPriority'
+            sellCompareSortOrder.value = 'desc'
+          }
+        } else if (!INTL_PAIR_SORT_KEYS.has(sellCompareSortBy.value)) {
+          sellCompareSortBy.value = 'totalChaos'
+          sellCompareSortOrder.value = 'desc'
+        }
         selectedSellKeys.value = []
         loadingState.value = false
         loadingTabs.value = false

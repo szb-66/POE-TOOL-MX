@@ -318,6 +318,7 @@
             <el-option label="盘口偏薄" value="thin_depth" />
             <el-option label="无买单（仅可挂单）" value="ask_only" />
             <el-option label="盘口正常" value="normal" />
+            <el-option label="暂无盘口" value="no_data" />
           </template>
           <template v-else>
             <el-option label="立即可多赚（卖 D / 卖 C）" value="actionable" />

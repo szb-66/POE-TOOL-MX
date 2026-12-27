@@ -760,7 +760,7 @@ test('国服浮士德盘口风险：5 类异常盘口、正常中性不推荐挂
   assert.equal(bidOnlyNormal.hasSpread, false)
   assert.equal(bidOnlyNormal.rawSpreadPct, null)
 
-  // 2. 盘口偏薄（thin_depth：depthScore < 2 或缺失深度字段）
+  // 2. 盘口偏薄（thin_depth：仅当显式有限深度 depthScore < 2 时触发；深度未知 null/undefined 不误报）
   const thinDepth = evaluateCnOrderbookSellItem({
     valuationKey: 'exact:慈父之爱',
     name: '慈父之爱',
@@ -778,9 +778,25 @@ test('国服浮士德盘口风险：5 类异常盘口、正常中性不推荐挂
   assert.equal(thinDepth.badgeLabel, '盘口偏薄')
   assert.match(thinDepth.riskHint, /深度 1\/5/)
 
-  const unknownDepth = evaluateCnOrderbookSellItem({
-    valuationKey: 'exact:unknown-depth',
-    name: '无深度字段通货',
+  const zeroDepthTwoSided = evaluateCnOrderbookSellItem({
+    valuationKey: 'exact:zero-depth-two-sided',
+    name: '零深度双边通货',
+    source: 'cn-price-db:currency',
+    stackSize: 2,
+    effectiveTotalChaos: 200,
+    unitChaos: 100,
+    bidChaos: 95,
+    askChaos: 105,
+    depthScore: 0
+  }, { chaosPerDivine: rate })
+  assert.equal(zeroDepthTwoSided.status, 'thin_depth')
+  assert.equal(zeroDepthTwoSided.isRisk, true)
+  assert.match(zeroDepthTwoSided.riskHint, /深度 0\/5/)
+
+  // 深度未知（null / undefined）且双边价格正常（同价或正常价差）：判为 normal，严禁误报 thin_depth
+  const unknownDepthNormalSpread = evaluateCnOrderbookSellItem({
+    valuationKey: 'exact:unknown-depth-normal',
+    name: '无深度字段正常通货',
     source: 'cn-price-db:currency',
     stackSize: 2,
     effectiveTotalChaos: 220,
@@ -788,9 +804,25 @@ test('国服浮士德盘口风险：5 类异常盘口、正常中性不推荐挂
     bidChaos: 100,
     askChaos: 120
   }, { chaosPerDivine: rate })
-  assert.equal(unknownDepth.status, 'thin_depth')
-  assert.equal(unknownDepth.isRisk, true)
-  assert.match(unknownDepth.riskHint, /深度未知/)
+  assert.equal(unknownDepthNormalSpread.status, 'normal')
+  assert.equal(unknownDepthNormalSpread.isRisk, false)
+  assert.equal(unknownDepthNormalSpread.depthScore, null)
+  assert.doesNotMatch(unknownDepthNormalSpread.reasonText, /null\/5/)
+
+  const unknownDepthSamePrice = evaluateCnOrderbookSellItem({
+    valuationKey: 'exact:unknown-depth-same',
+    name: '无深度字段同价通货',
+    source: 'cn-price-db:currency',
+    stackSize: 2,
+    effectiveTotalChaos: 200,
+    unitChaos: 100,
+    bidChaos: 100,
+    askChaos: 100,
+    depthScore: null
+  }, { chaosPerDivine: rate })
+  assert.equal(unknownDepthSamePrice.status, 'normal')
+  assert.equal(unknownDepthSamePrice.isRisk, false)
+  assert.doesNotMatch(unknownDepthSamePrice.reasonText, /null\/5/)
 
   // 3. 卖单虚高（ask_inflated）与手动改价不干扰锚点判定
   const askInflated = evaluateCnOrderbookSellItem({
@@ -842,7 +874,7 @@ test('国服浮士德盘口风险：5 类异常盘口、正常中性不推荐挂
   assert.match(bidDepressed.riskHint, /勿直接秒卖/)
   assert.doesNotMatch(bidDepressed.badgeLabel, /推荐挂单/)
 
-  // 5. 仅可挂单（ask_only：无买单）与无盘口（no_data）
+  // 5. 仅可挂单（ask_only：无买单，含 depthScore=0 / null 不得被 thin_depth 抢先）与无盘口（no_data）
   const askOnly = evaluateCnOrderbookSellItem({
     valuationKey: 'exact:ask-only',
     name: '仅卖单通货',
@@ -859,6 +891,34 @@ test('国服浮士德盘口风险：5 类异常盘口、正常中性不推荐挂
   assert.equal(askOnly.badgeLabel, '仅可挂单')
   assert.equal(askOnly.hasSpread, false)
   assert.equal(askOnly.rawSpreadPct, null)
+
+  const askOnlyZeroDepth = evaluateCnOrderbookSellItem({
+    valuationKey: 'exact:ask-only-zero-depth',
+    name: '无买单零深度通货',
+    source: 'cn-price-db:currency',
+    stackSize: 2,
+    effectiveTotalChaos: 100,
+    unitChaos: 50,
+    bidChaos: 0,
+    askChaos: 50,
+    depthScore: 0
+  }, { chaosPerDivine: rate })
+  assert.equal(askOnlyZeroDepth.status, 'ask_only')
+  assert.equal(askOnlyZeroDepth.isRisk, true)
+
+  const askOnlyNullDepth = evaluateCnOrderbookSellItem({
+    valuationKey: 'exact:ask-only-null-depth',
+    name: '无买单未知深度通货',
+    source: 'cn-price-db:currency',
+    stackSize: 2,
+    effectiveTotalChaos: 100,
+    unitChaos: 50,
+    bidChaos: 0,
+    askChaos: 50,
+    depthScore: null
+  }, { chaosPerDivine: rate })
+  assert.equal(askOnlyNullDepth.status, 'ask_only')
+  assert.equal(askOnlyNullDepth.isRisk, true)
 
   const noData = evaluateCnOrderbookSellItem({
     valuationKey: 'exact:manual-only',
@@ -897,21 +957,23 @@ test('国服浮士德盘口风险：5 类异常盘口、正常中性不推荐挂
     { valuationKey: 'exact:ask-inf', name: '宝石工艺之符文嵌板', category: 'seasonal', source: 'cn-price-db:currency', stackSize: 2, effectiveTotalChaos: 604, unitChaos: 302, bidChaos: 302, askChaos: 2200, depthScore: 5 },
     { valuationKey: 'exact:inv', name: '倒挂测试通货', category: 'currency', source: 'cn-price-db:currency', stackSize: 2, effectiveTotalChaos: 220, unitChaos: 110, bidChaos: 140, askChaos: 100, depthScore: 5 },
     { valuationKey: 'exact:thin', name: '慈父之爱', category: 'divination', source: 'cn-price-db:currency', stackSize: 1, effectiveTotalChaos: 23432, unitChaos: 23432, bidChaos: 23432, askChaos: 77507, depthScore: 1 },
-    { valuationKey: 'exact:ask-only', name: '仅卖单通货', category: 'currency', source: 'cn-price-db:currency', stackSize: 3, effectiveTotalChaos: 150, unitChaos: 50, bidChaos: null, askChaos: 50, depthScore: 3 },
+    { valuationKey: 'exact:ask-only', name: '仅卖单通货', category: 'currency', source: 'cn-price-db:currency', stackSize: 3, effectiveTotalChaos: 150, unitChaos: 50, bidChaos: 0, askChaos: 50, depthScore: 0 },
+    { valuationKey: 'exact:no-data', name: '无盘口通货', category: 'currency', source: 'cn-price-db:currency', stackSize: 2, effectiveTotalChaos: 80, unitChaos: 40 },
     { valuationKey: 'exact:dust', name: '低价杂物', category: 'currency', source: 'cn-price-db:currency', stackSize: 1, effectiveTotalChaos: 5, unitChaos: 5, bidChaos: 4, askChaos: 5, depthScore: 4 }
   ]
 
-  // 默认按风险优先：inverted > bid_depressed > ask_inflated > thin_depth > ask_only > normal（总价降序）
+  // 默认按风险优先：inverted > bid_depressed > ask_inflated > thin_depth > ask_only > normal（总价降序） > no_data
   const rows = buildCnOrderbookSellRows(mixItems, { chaosPerDivine: rate, minTotalChaos: 20 })
-  assert.equal(rows.length, 7) // dust 被 20 C 门槛过滤
+  assert.equal(rows.length, 8) // dust 被 20 C 门槛过滤
   assert.deepEqual(
     rows.map((r) => r.status),
-    ['inverted', 'bid_depressed', 'ask_inflated', 'thin_depth', 'ask_only', 'normal', 'normal']
+    ['inverted', 'bid_depressed', 'ask_inflated', 'thin_depth', 'ask_only', 'normal', 'normal', 'no_data']
   )
   assert.equal(rows[5].valuationKey, 'exact:normal-big')
   assert.equal(rows[6].valuationKey, 'exact:normal-mid')
+  assert.equal(rows[7].valuationKey, 'exact:no-data')
 
-  // 各类状态筛选
+  // 各类状态筛选（含 bid=0/depth=0 归入 ask_only 与 no_data 筛选）
   assert.equal(buildCnOrderbookSellRows(mixItems, { chaosPerDivine: rate, minTotalChaos: 20, statusFilter: 'risk_only' }).length, 5)
   assert.equal(buildCnOrderbookSellRows(mixItems, { chaosPerDivine: rate, minTotalChaos: 20, statusFilter: 'bid_depressed' }).length, 1)
   assert.equal(buildCnOrderbookSellRows(mixItems, { chaosPerDivine: rate, minTotalChaos: 20, statusFilter: 'ask_inflated' }).length, 1)
@@ -919,24 +981,26 @@ test('国服浮士德盘口风险：5 类异常盘口、正常中性不推荐挂
   assert.equal(buildCnOrderbookSellRows(mixItems, { chaosPerDivine: rate, minTotalChaos: 20, statusFilter: 'thin_depth' }).length, 1)
   assert.equal(buildCnOrderbookSellRows(mixItems, { chaosPerDivine: rate, minTotalChaos: 20, statusFilter: 'ask_only' }).length, 1)
   assert.equal(buildCnOrderbookSellRows(mixItems, { chaosPerDivine: rate, minTotalChaos: 20, statusFilter: 'normal' }).length, 2)
+  assert.equal(buildCnOrderbookSellRows(mixItems, { chaosPerDivine: rate, minTotalChaos: 20, statusFilter: 'no_data' }).length, 1)
 
   // 按总价降序排序
   const byTotal = buildCnOrderbookSellRows(mixItems, { chaosPerDivine: rate, minTotalChaos: 20, sortBy: 'totalChaos', sortOrder: 'desc' })
   assert.equal(byTotal[0].valuationKey, 'exact:normal-big')
   assert.equal(byTotal[1].valuationKey, 'exact:normal-mid')
 
-  // 按价差比例排序：无双边价差项（ask_only）无论升降序均沉底
+  // 按价差比例排序：无双边价差项（ask_only / no_data）无论升降序均沉底
   const bySpreadDesc = buildCnOrderbookSellRows(mixItems, { chaosPerDivine: rate, minTotalChaos: 20, sortBy: 'spreadPct', sortOrder: 'desc' })
   assert.equal(bySpreadDesc[0].valuationKey, 'exact:ask-inf')
-  assert.equal(bySpreadDesc.at(-1).valuationKey, 'exact:ask-only')
+  assert.deepEqual(bySpreadDesc.slice(-2).map((r) => r.valuationKey), ['exact:ask-only', 'exact:no-data'])
   const bySpreadAsc = buildCnOrderbookSellRows(mixItems, { chaosPerDivine: rate, minTotalChaos: 20, sortBy: 'spreadPct', sortOrder: 'asc' })
   assert.equal(bySpreadAsc[0].valuationKey, 'exact:inv')
-  assert.equal(bySpreadAsc.at(-1).valuationKey, 'exact:ask-only')
+  assert.deepEqual(bySpreadAsc.slice(-2).map((r) => r.valuationKey), ['exact:ask-only', 'exact:no-data'])
 
   // 汇总统计：仅统计异常盘口数量与涉及资产总值，绝无「推荐挂单 / 多赚」指标
   const summary = computeCnOrderbookSellSummary(rows, { chaosPerDivine: rate })
-  assert.equal(summary.comparableCount, 7)
+  assert.equal(summary.comparableCount, 8)
   assert.equal(summary.fetchedCount, 7)
+  assert.equal(summary.noDataCount, 1)
   assert.equal(summary.riskCount, 5)
   assert.equal(summary.normalCount, 2)
   assert.equal(summary.bidDepressedCount, 1)
@@ -1132,6 +1196,8 @@ test('资产 UI 契约：走势图正圆 1:1 坐标系（无 preserveAspectRatio
   assert.match(storeSrc, /supportsSellComparison\s*=\s*computed\(\(\)\s*=>\s*true\)/, '双服均应开放入口')
   assert.match(storeSrc, /cn_orderbook/, '国服应接入浮士德盘口风险模式')
   assert.match(storeSrc, /sellCompareStatusFilter\.value\s*=\s*'all'/, '切换赛季时应重置筛选状态')
+  assert.match(storeSrc, /CN_ORDERBOOK_SORT_KEYS/, 'store 应按模式校验国服排序键合法性')
+  assert.match(storeSrc, /INTL_PAIR_SORT_KEYS/, 'store 应按模式校验国际服排序键，切赛季时不强行重置国际服合法排序')
   assert.match(storeSrc, /riskPriority/, '国服默认排序应为风险优先')
   assert.doesNotMatch(storeSrc, /sell_ask/, 'store 不得残留国服推荐挂单 sell_ask 语义')
   assert.match(storeSrc, /liveQueryingKeys\.value\s*=\s*\{\}/, '切换赛季时应清理查实价进行态')
@@ -1152,6 +1218,7 @@ test('资产 UI 契约：走势图正圆 1:1 坐标系（无 preserveAspectRatio
   assert.match(sellPanel, /inverted/, '国服面板应支持盘口倒挂风险态')
   assert.match(sellPanel, /thin_depth/, '国服面板应支持盘口偏薄风险态')
   assert.match(sellPanel, /ask_only/, '国服面板应支持仅可挂单（无买单）风险态')
+  assert.match(sellPanel, /<el-option\s+label="暂无盘口"\s+value="no_data"/, '国服状态筛选下拉应保留暂无盘口选项')
   assert.match(sellPanel, /riskPriority/, '国服面板应提供风险优先排序')
   assert.doesNotMatch(sellPanel, /推荐挂单|勾选全部推荐挂单项|相比直接秒卖多赚|挂单可多赚差价/, '国服面板严禁残留推荐挂单与多赚差价文案')
 })

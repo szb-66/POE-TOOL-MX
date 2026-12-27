@@ -673,7 +673,13 @@ export function evaluateCnOrderbookSellItem(item, {
   const bidChaos = positiveFinite(item?.bidChaos)
   const askChaos = positiveFinite(item?.askChaos)
   const rawDepth = item?.depthScore
-  const depthScore = rawDepth !== null && rawDepth !== undefined && rawDepth !== '' && Number.isFinite(Number(rawDepth))
+  const depthScore = (
+    rawDepth !== null &&
+    rawDepth !== undefined &&
+    rawDepth !== '' &&
+    typeof rawDepth !== 'boolean' &&
+    Number.isFinite(Number(rawDepth))
+  )
     ? Math.max(0, Math.min(5, Math.round(Number(rawDepth))))
     : null
 
@@ -758,26 +764,26 @@ export function evaluateCnOrderbookSellItem(item, {
     shortLabel = '盘口倒挂'
     riskHint = '盘口倒挂 · 慎交易'
     reasonText = `买一（${formatCompactNumber(bidChaos)} C）高于卖一（${formatCompactNumber(askChaos)} C），浮士德买卖价异常倒挂，请先在游戏内核对实时挂单`
-  } else if (depthScore === null || depthScore < minDepthScore) {
-    status = 'thin_depth'
-    badgeLabel = '盘口偏薄'
-    shortLabel = '盘口偏薄'
-    riskHint = depthScore === null ? '深度未知 · 核对挂单' : `盘口偏薄 · 深度 ${depthScore}/5`
-    reasonText = depthScore === null
-      ? '该条目缺失浮士德盘口深度信息，建议在游戏内核对实时挂单后再交易'
-      : `浮士德盘口深度仅 ${depthScore}/5（低于 ${minDepthScore}/5 风控线），深度不足、滑点风险较高`
   } else if (askChaos && !bidChaos) {
     status = 'ask_only'
     badgeLabel = '仅可挂单'
     shortLabel = '无买单'
     riskHint = '无买单'
     reasonText = `当前浮士德仅有卖单（卖一 ${formatCompactNumber(askChaos)} C），无即时买单，无法直接秒卖`
+  } else if (Number.isFinite(depthScore) && depthScore < minDepthScore) {
+    status = 'thin_depth'
+    badgeLabel = '盘口偏薄'
+    shortLabel = '盘口偏薄'
+    riskHint = `盘口偏薄 · 深度 ${depthScore}/5`
+    reasonText = `浮士德盘口深度仅 ${depthScore}/5（低于 ${minDepthScore}/5 风控线），深度不足、滑点风险较高`
   } else if (bidChaos && !askChaos) {
     status = 'normal'
     badgeLabel = '正常'
     shortLabel = '正常'
     riskHint = ''
-    reasonText = `当前浮士德仅有买单（买一 ${formatCompactNumber(bidChaos)} C，深度 ${depthScore}/5），可直接吃买单成交`
+    reasonText = Number.isFinite(depthScore)
+      ? `当前浮士德仅有买单（买一 ${formatCompactNumber(bidChaos)} C，深度 ${depthScore}/5），可直接吃买单成交`
+      : `当前浮士德仅有买单（买一 ${formatCompactNumber(bidChaos)} C），可直接吃买单成交`
   } else if (rawSpreadPct > maxReasonableSpreadPct) {
     // 优先使用价格库原始清洗单价作为方向锚点，避免用户手动改价干扰异常方向判定
     const anchor = rawUnitChaos ?? (effectiveUnitChaos > 0 ? effectiveUnitChaos : bidChaos)
@@ -801,7 +807,9 @@ export function evaluateCnOrderbookSellItem(item, {
     badgeLabel = '正常'
     shortLabel = '正常'
     riskHint = ''
-    reasonText = `浮士德买卖价差 +${rawSpreadPct.toFixed(1)}%，盘口深度 ${depthScore}/5，处于正常价差区间`
+    reasonText = Number.isFinite(depthScore)
+      ? `浮士德买卖价差 +${rawSpreadPct.toFixed(1)}%，盘口深度 ${depthScore}/5，处于正常价差区间`
+      : `浮士德买卖价差 +${rawSpreadPct.toFixed(1)}%，处于正常价差区间`
   }
 
   const isRisk = CN_ORDERBOOK_RISK_STATUS_SET.has(status)

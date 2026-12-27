@@ -217,6 +217,36 @@ test('stashValuation.js: 偏好更新串行队列与 dispose 释放监听', asyn
   await Promise.all([p1, p2])
   assert.deepEqual(seq, ['start:1', 'end:1', 'start:2', 'end:2'])
   assert.equal(typeof store.dispose, 'function')
+
+  // 切赛季时应重置筛选状态，保留合法排序、仅修正非法排序键
+  const origGetState = electronApi.stashValuation.getState
+  const origSetLeague = electronApi.poeAccount.setLeague
+  electronApi.stashValuation.getState = async () => ({
+    success: true,
+    data: { tabs: [], preferences: {}, latestSnapshot: null, snapshots: [], priceStatus: null, pairQuotes: {} }
+  })
+  electronApi.poeAccount.setLeague = async (l) => ({ success: true, data: { league: l } })
+  t.after(() => {
+    electronApi.stashValuation.getState = origGetState
+    electronApi.poeAccount.setLeague = origSetLeague
+  })
+
+  const accountStore = usePoeAccountStore()
+  await store.init()
+  store.sellCompareStatusFilter = 'bid_depressed'
+  store.sellCompareSortBy = 'totalChaos'
+  store.sellCompareSortOrder = 'asc'
+  await accountStore.setLeague('LeagueB')
+  assert.equal(store.sellCompareStatusFilter, 'all')
+  assert.equal(store.sellCompareSortBy, 'totalChaos', '切赛季不应重置当前模式的合法排序')
+  assert.equal(store.sellCompareSortOrder, 'asc')
+
+  // 非法排序键（如国服下出现国际服专属 extraChaos）切赛季应自动修正为默认排序
+  store.sellCompareSortBy = 'extraChaos'
+  await accountStore.setLeague('LeagueC')
+  assert.equal(store.sellCompareSortBy, 'riskPriority')
+  assert.equal(store.sellCompareSortOrder, 'desc')
+
   store.dispose()
   assert.equal(store.initialized, false)
 })
