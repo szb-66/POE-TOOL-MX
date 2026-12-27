@@ -199,6 +199,51 @@
       "zh": "叛教者之祸",
       "en": "Bane of the Apostate",
       "source": "https://poedb.tw/cn/Bane_of_the_Apostate；market-localization/catalog.json 叛教者之祸 审判长杖；PoB 2.68.1 Data/Uniques/staff.lua"
+    },
+    {
+      "zh": "贪婪火焰",
+      "en": "Voracious Flame",
+      "source": "国服交易目录 official-explicit-explicit-stat-2422708892-63903（逃脱不能核心天赋名）；PoB 2.68.1 keystone nodeId 63903"
+    },
+    {
+      "zh": "噬焰",
+      "en": "Voracious Flame",
+      "source": "国服交易目录 official-explicit-explicit-stat-3458351769；PoeCharm statDescriptions.csv；PoB 2.68.1 keystone nodeId 63903"
+    },
+    {
+      "zh": "贪婪恶火",
+      "en": "Voracious Flame",
+      "source": "国服交易目录 official-explicit-explicit-stat-3458351769 繁转简匹配名；PoB 2.68.1 keystone nodeId 63903"
+    },
+    {
+      "zh": "翻涌雷暴",
+      "en": "Roiling Tempest",
+      "source": "国服交易目录 official-explicit-explicit-stat-2422708892-40351（逃脱不能核心天赋名）；PoB 2.68.1 keystone nodeId 40351"
+    },
+    {
+      "zh": "翻腾风暴",
+      "en": "Roiling Tempest",
+      "source": "国服交易目录 official-explicit-explicit-stat-2903189090；PoeCharm statDescriptions.csv；PoB 2.68.1 keystone nodeId 40351"
+    },
+    {
+      "zh": "苦寒之霜",
+      "en": "Bitter Frost",
+      "source": "国服交易目录 official-explicit-explicit-stat-2422708892-12128（逃脱不能核心天赋名）；PoB 2.68.1 keystone nodeId 12128"
+    },
+    {
+      "zh": "苦寒",
+      "en": "Bitter Frost",
+      "source": "国服交易目录 official-explicit-explicit-stat-3898949460；market-localization/catalog.json；PoeCharm statDescriptions.csv；PoB 2.68.1 keystone nodeId 12128"
+    },
+    {
+      "zh": "灵能神盾",
+      "en": "Necromantic Aegis",
+      "source": "国服交易目录 official-explicit-explicit-stat-2422708892-45175 繁转简匹配名；PoB 2.68.1 keystone nodeId 45175"
+    },
+    {
+      "zh": "崇拜凋落之心",
+      "en": "Worship the Blightheart",
+      "source": "国服交易目录 official-enchant-enchant-stat-2954116742-27781 繁转简匹配名；PoB 2.68.1 keystone nodeId 27781"
     }
   ],
   "properties": [
@@ -321,6 +366,26 @@
     {
       "zh": "用 {0} 枚金币纪念 卡斯皮罗 范围内的天赋被 永恒帝国 抑制",
       "en": "Commissioned {0} coins to commemorate Caspiro\nPassives in radius are Conquered by the Eternal Empire"
+    },
+    {
+      "zh": "灵能护盾",
+      "en": "Necromantic Aegis"
+    },
+    {
+      "zh": "灵能神盾",
+      "en": "Necromantic Aegis"
+    },
+    {
+      "zh": "贪婪火焰",
+      "en": "Voracious Flame"
+    },
+    {
+      "zh": "翻涌雷暴",
+      "en": "Roiling Tempest"
+    },
+    {
+      "zh": "苦寒之霜",
+      "en": "Bitter Frost"
     }
   ],
   "extraUniques": [

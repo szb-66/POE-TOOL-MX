@@ -1,6 +1,24 @@
 {
   "schemaVersion": 1,
-  "addOrReplaceData": {},
-  "stats": [],
+  "addOrReplaceData": {
+    "keystones": [
+      { "zh": "贪婪火焰", "en": "Voracious Flame" },
+      { "zh": "噬焰", "en": "Voracious Flame" },
+      { "zh": "贪婪恶火", "en": "Voracious Flame" },
+      { "zh": "翻涌雷暴", "en": "Roiling Tempest" },
+      { "zh": "翻腾风暴", "en": "Roiling Tempest" },
+      { "zh": "苦寒之霜", "en": "Bitter Frost" },
+      { "zh": "苦寒", "en": "Bitter Frost" },
+      { "zh": "灵能神盾", "en": "Necromantic Aegis" },
+      { "zh": "崇拜凋落之心", "en": "Worship the Blightheart" }
+    ]
+  },
+  "stats": [
+    { "zh": "灵能护盾", "en": "Necromantic Aegis" },
+    { "zh": "灵能神盾", "en": "Necromantic Aegis" },
+    { "zh": "贪婪火焰", "en": "Voracious Flame" },
+    { "zh": "翻涌雷暴", "en": "Roiling Tempest" },
+    { "zh": "苦寒之霜", "en": "Bitter Frost" }
+  ],
   "textReplacements": []
 }

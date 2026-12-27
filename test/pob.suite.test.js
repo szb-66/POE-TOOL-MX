@@ -557,6 +557,91 @@ test('旧赛季嫁接栏位与闪回传奇稀有度保留，未支持的血肉�
   assert.throws(() => convertBuild(f), e => e.details.warnings.some(w => w.includes('血肉嫁接')))
 })
 
+test('关键天赋客户端引用标记（如 [necromantic_aegis1175|灵能护盾]）与 3.29/3.30 新关键天赋全量零警告转换', () => {
+  const f = buildFixture()
+  // 复现逃脱不能 [necromantic_aegis1175|灵能护盾] 及 3.29/3.30 三项新关键天赋国服名（贪婪火焰/翻涌雷暴/苦寒之霜）
+  f.passiveSkills.items = [
+    {
+      ...f.passiveSkills.items[0],
+      id: 'ie-necromantic-aegis',
+      explicitMods: [
+        '[necromantic_aegis1175|灵能护盾]范围内的核心天赋技能可以在\n未连结至天赋树的情况下配置\n通途',
+        '[voracious_flame63903|贪婪火焰]范围内的核心天赋技能可以在\n未连结至天赋树的情况下配置\n通途',
+        '[roiling_tempest40351|翻涌雷暴]范围内的核心天赋技能可以在\n未连结至天赋树的情况下配置\n通途',
+        '[bitter_frost12128|苦寒之霜]范围内的核心天赋技能可以在\n未连结至天赋树的情况下配置\n通途',
+        '禁断之火上有匹配的词缀则配置 [profane_bloom|秽言亡语]'
+      ]
+    }
+  ]
+  f.items.items.push({
+    id: 'skin-of-the-lords',
+    frameType: 3,
+    name: '君主之肤',
+    baseType: '简易之袍',
+    typeLine: '简易之袍',
+    ilvl: 85,
+    inventoryId: 'BodyArmour',
+    explicitMods: [
+      '[necromantic_aegis1175|灵能护盾]',
+      '贪婪火焰',
+      '翻涌雷暴',
+      '苦寒之霜'
+    ]
+  })
+  f.items.items[0].explicitMods.push('所有 [fireball|火球] 宝石等级 +1')
+  f.passiveSkills.skill_overrides = {
+    45175: { name: '[necromantic_aegis1175|灵能护盾]', isKeystone: true },
+    63903: { name: '贪婪火焰', isKeystone: true },
+    40351: { name: '翻涌雷暴', isKeystone: true },
+    12128: { name: '苦寒之霜', isKeystone: true }
+  }
+  const result = convertBuild(f)
+  assert.deepEqual(result.warnings, [])
+  const $ = xml(result)
+  const allItemText = $('Item').toArray().map(el => $(el).text()).join('\n---\n')
+  assert.match(allItemText, /Passive Skills in Radius of Necromantic Aegis can be Allocated\nwithout being connected to your tree\nPassage/)
+  assert.match(allItemText, /Passive Skills in Radius of Voracious Flame can be Allocated\nwithout being connected to your tree\nPassage/)
+  assert.match(allItemText, /Passive Skills in Radius of Roiling Tempest can be Allocated\nwithout being connected to your tree\nPassage/)
+  assert.match(allItemText, /Passive Skills in Radius of Bitter Frost can be Allocated\nwithout being connected to your tree\nPassage/)
+  assert.match(allItemText, /Allocates Profane Bloom if you have the matching modifier on Forbidden Flame/)
+  assert.match(allItemText, /Skin of the Lords\nSimple Robe/)
+  assert.match(allItemText, /\nNecromantic Aegis\nVoracious Flame\nRoiling Tempest\nBitter Frost/)
+  assert.match(allItemText, /\+1 to Level of all Fireball Gems/)
+  const overrideNames = $('Override').toArray().map(el => $(el).attr('dn')).sort()
+  assert.deepEqual(overrideNames, ['Bitter Frost', 'Necromantic Aegis', 'Roiling Tempest', 'Voracious Flame'])
+})
+
+test('国服目录全部 48 项逃脱不能关键天赋在客户端引用标记下均零警告完整翻译，重名涂油引用仍被拦截', () => {
+  const catalog = JSON.parse(readFileSync(new URL('../electron/modules/priceCheck/catalog.json', import.meta.url), 'utf8'))
+  const iePairs = []
+  for (const stat of catalog.stats) {
+    const enMatch = stat.refs?.[0]?.match(/^Passive Skills in Radius of (.+?) can be Allocated/)
+    const zhMatch = stat.label?.match(/^(.+?)范围内的核心天赋技能可以在/)
+    if (enMatch && zhMatch) iePairs.push([zhMatch[1].trim(), enMatch[1].trim()])
+  }
+  assert.equal(iePairs.length, 48)
+  const f = buildFixture()
+  f.passiveSkills.items[0].explicitMods = iePairs.map(
+    ([zh], idx) => `[keystone_ref_${idx}|${zh}]范围内的核心天赋技能可以在\n未连结至天赋树的情况下配置\n通途`
+  )
+  const result = convertBuild(f)
+  assert.deepEqual(result.warnings, [])
+  const jewelText = xml(result)('Item').last().text()
+  for (const [, en] of iePairs) {
+    assert.ok(
+      jewelText.includes(`Passive Skills in Radius of ${en} can be Allocated\nwithout being connected to your tree\nPassage`),
+      `missing translated keystone: ${en}`
+    )
+  }
+
+  // 重名涂油即使包裹客户端引用标记，也不得静默误译
+  const conflictFixture = buildFixture()
+  conflictFixture.items.items[0].enchantMods = ['配置 [conflict_notable|英勇]']
+  const conflictResult = convertBuild(conflictFixture)
+  assert.match(xml(conflictResult)('Item').first().text(), /配置 \[conflict_notable\|英勇\]/)
+  assert.ok(conflictResult.warnings.some(w => w.includes('可能影响 PoB 计算')))
+})
+
 test('天赋引用重名不能静默选取错误身份', () => {
   const f = buildFixture()
   f.items.items[0].enchantMods = ['配置 英勇']

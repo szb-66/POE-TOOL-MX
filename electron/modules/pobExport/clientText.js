@@ -8,18 +8,48 @@ const REFERENCE = /\[[^[\]|]*\|([^[\]]*)\]/gu
 
 export const stripClientReferences = value => typeof value === 'string' ? value.replace(REFERENCE, '$1') : value
 
+export const cleanClientMarkup = value => typeof value === 'string'
+  ? stripClientReferences(value)
+    .replace(/<[^>]+>\{([^}]+)\}/gu, '$1')
+    .replace(/\[([^[\]|]+)\]/gu, '$1')
+    .trim()
+  : value
+
+export function withPassiveNameVariants(translate, ambiguous = null) {
+  return name => {
+    if (typeof name !== 'string') return undefined
+    const cleaned = cleanClientMarkup(name)
+    if (ambiguous && (ambiguous.has(name) || ambiguous.has(cleaned))) return undefined
+    const direct = translate(name)
+    if (direct) return direct
+    return cleaned && cleaned !== name ? translate(cleaned) : undefined
+  }
+}
+
 export function withGemNameVariants(translate) {
   return name => {
     if (typeof name !== 'string') return undefined
     const direct = translate(name)
     if (direct) return direct
-    const halfWidth = name.replaceAll('（', '(').replaceAll('）', ')')
-    if (halfWidth !== name) {
-      const result = translate(halfWidth)
-      if (result) return result
+    const cleaned = cleanClientMarkup(name)
+    const candidates = cleaned && cleaned !== name ? [cleaned, name] : [name]
+    for (const candidate of candidates) {
+      if (candidate !== name) {
+        const cleanedHit = translate(candidate)
+        if (cleanedHit) return cleanedHit
+      }
+      const halfWidth = candidate.replaceAll('（', '(').replaceAll('）', ')')
+      if (halfWidth !== candidate) {
+        const result = translate(halfWidth)
+        if (result) return result
+      }
+      const fullWidth = candidate.replaceAll('(', '（').replaceAll(')', '）')
+      if (fullWidth !== candidate) {
+        const result = translate(fullWidth)
+        if (result) return result
+      }
     }
-    const fullWidth = name.replaceAll('(', '（').replaceAll(')', '）')
-    return fullWidth === name ? undefined : translate(fullWidth)
+    return undefined
   }
 }
 
@@ -44,10 +74,7 @@ export function withSupportNameVariants(translate) {
     if (typeof name !== 'string') return undefined
     const direct = translate(name)
     if (direct) return direct
-    const cleaned = stripClientReferences(name)
-      .replace(/<[^>]+>\{([^}]+)\}/gu, '$1')
-      .replace(/\[([^[\]|]+)\]/gu, '$1')
-      .trim()
+    const cleaned = cleanClientMarkup(name)
     if (cleaned !== name) {
       const result = translate(cleaned)
       if (result) return result

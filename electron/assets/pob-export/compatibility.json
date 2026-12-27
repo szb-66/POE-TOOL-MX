@@ -316,7 +316,7 @@
     },
     {
       "path": "scripts/data/pob-export/overrides.json",
-      "sha256": "416ee8a282b38639aacfc0ff60abb1b092914de0698a8b8926096d7efc9ad46b"
+      "sha256": "e2e0c07daae7f2280719a534d58c50a272cf3a0009c407999321fa0955df0407"
     }
   ],
   "data": {
@@ -10224,6 +10224,14 @@
         "en": "Bitter Frost"
       },
       {
+        "zh": "苦寒",
+        "en": "Bitter Frost"
+      },
+      {
+        "zh": "苦寒之霜",
+        "en": "Bitter Frost"
+      },
+      {
         "zh": "血魔法",
         "en": "Blood Magic"
       },
@@ -10240,16 +10248,44 @@
         "en": "Iron Will"
       },
       {
+        "zh": "灵能神盾",
+        "en": "Necromantic Aegis"
+      },
+      {
         "zh": "零点射击（辅）",
         "en": "Point Blank"
+      },
+      {
+        "zh": "翻涌雷暴",
+        "en": "Roiling Tempest"
       },
       {
         "zh": "翻腾狂雷",
         "en": "Roiling Tempest"
       },
       {
+        "zh": "翻腾风暴",
+        "en": "Roiling Tempest"
+      },
+      {
         "zh": "元素洁癖",
         "en": "Voracious Flame"
+      },
+      {
+        "zh": "噬焰",
+        "en": "Voracious Flame"
+      },
+      {
+        "zh": "贪婪恶火",
+        "en": "Voracious Flame"
+      },
+      {
+        "zh": "贪婪火焰",
+        "en": "Voracious Flame"
+      },
+      {
+        "zh": "崇拜凋落之心",
+        "en": "Worship the Blightheart"
       }
     ],
     "ascendant": [
@@ -125863,8 +125899,16 @@
         "en": "Passive Skills in Radius of Ghost Reaver can be Allocated without being connected to your tree Passage"
       },
       {
+        "zh": "灵能护盾",
+        "en": "Necromantic Aegis"
+      },
+      {
         "zh": "灵能护盾范围内的核心天赋技能可以在 未连结至天赋树的情况下配置 通途",
         "en": "Passive Skills in Radius of Necromantic Aegis can be Allocated without being connected to your tree Passage"
+      },
+      {
+        "zh": "灵能神盾",
+        "en": "Necromantic Aegis"
       },
       {
         "zh": "灵魂奉献使召唤生物的暴击率提高{0}%",
@@ -135723,6 +135767,10 @@
         "en": "Jade Amulets"
       },
       {
+        "zh": "翻涌雷暴",
+        "en": "Roiling Tempest"
+      },
+      {
         "zh": "翻涌雷暴范围内的核心天赋技能可以在 未连结至天赋树的情况下配置 通途",
         "en": "Passive Skills in Radius of Roiling Tempest can be Allocated without being connected to your tree Passage"
       },
@@ -144892,6 +144940,10 @@
       },
       {
         "zh": "苦寒",
+        "en": "Bitter Frost"
+      },
+      {
+        "zh": "苦寒之霜",
         "en": "Bitter Frost"
       },
       {
@@ -167356,6 +167408,10 @@
       },
       {
         "zh": "贪婪恶火",
+        "en": "Voracious Flame"
+      },
+      {
+        "zh": "贪婪火焰",
         "en": "Voracious Flame"
       },
       {

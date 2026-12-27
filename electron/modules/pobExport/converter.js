@@ -7,7 +7,7 @@ import { transform } from 'cn-poe-utils/building'
 import { PobExportError } from './errors.js'
 import { buildBaseIndex, resolveItemIdentity, normalizeAndInspect, checkTranslatedGem, preserveExtraMods, inspectBuilding, hasChinese, isEquipment } from './integrity.js'
 import { guardStatTemplates } from './templateSafety.js'
-import { withGemNameVariants, withReferenceFallback, withSupportNameVariants, clientModFallback, stripClientReferences } from './clientText.js'
+import { cleanClientMarkup, withGemNameVariants, withPassiveNameVariants, withReferenceFallback, withSupportNameVariants, clientModFallback, stripClientReferences } from './clientText.js'
 import { computePobExportPatchFingerprint } from '../../../shared/pobExportPatchRules.js'
 
 let activeRuntime = null
@@ -20,8 +20,7 @@ function createConverterRuntime(rawPatch, fingerprint) {
   guardStatTemplates(basic)
   for (const [category, method] of [['anointed', 'transAnointed'], ['ascendant', 'transAscendant'], ['keystones', 'transKeystone']]) {
     const ambiguous = new Set(pobIdentities.passiveConflicts[category])
-    const original = basic[method].bind(basic)
-    basic[method] = name => ambiguous.has(name) ? undefined : original(name)
+    basic[method] = withPassiveNameVariants(basic[method].bind(basic), ambiguous)
   }
   // The client writes support gems with full-width parentheses while the fixed
   // data mostly uses half-width ones; retry the name in both forms.
@@ -42,7 +41,7 @@ function createConverterRuntime(rawPatch, fingerprint) {
     // Some upstream allocation templates embed the passive name literally, so
     // they bypass transAnointed and require the same ambiguity check here.
     const allocation = text.match(/^(?:配置|分配)\s*(.+)$/u)
-    if (allocation && pobIdentities.passiveConflicts.anointed.includes(allocation[1])) return undefined
+    if (allocation && pobIdentities.passiveConflicts.anointed.includes(cleanClientMarkup(allocation[1]))) return undefined
     return translateMod(text)
   })
   const textReplacements = patch.textReplacements || []

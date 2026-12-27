@@ -28,6 +28,7 @@ import { convertInWorker, getWorkerRuntimeMeta } from '../electron/modules/pobEx
 import { buildFixture as buildPobFixture } from './fixtures/pobExport.js'
 import { inflateSync } from 'node:zlib'
 import { getServer } from '../shared/serverMode.js'
+import { getPobExportPatchSnapshot as getBuiltinPobExportPatchSnapshot } from '../electron/modules/analysisRules/engineEntry.js'
 import { bundleAnalysisEngine } from '../scripts/rules/packAndSign.js'
 
 const pythonExe = pythonPath
@@ -291,9 +292,11 @@ test('双向兼容性：新规则包保持 ENGINE_API_VERSION=1 及 28 个必需
     assert.equal(pyRules.decoration.stripPrivateUseArea, true)
 
     const pobPatch = manager.getPobExportPatchSnapshot()
+    const builtinPobPatch = getBuiltinPobExportPatchSnapshot()
     assert.equal(pobPatch.schemaVersion, 1)
-    assert.deepEqual(pobPatch.addOrReplaceData, {})
-    assert.deepEqual(pobPatch.stats, [])
+    assert.deepEqual(pobPatch.addOrReplaceData, builtinPobPatch.addOrReplaceData)
+    assert.deepEqual(pobPatch.stats, builtinPobPatch.stats)
+    assert.deepEqual(pobPatch.textReplacements, builtinPobPatch.textReplacements)
 
     // 仍维持 cloud 状态，未触发熔断
     assert.equal(manager.getStatus().source, 'cloud')
