@@ -24,7 +24,7 @@ export function registerLocalizationHandlers(service, getMainWindow, runtime = n
       }
       const game = service.resolveDirectoryForOpen(value)
       const directory = game.gameDirectory
-      if (pathApi && fsApi) {
+      if (pathApi && fsApi && game.clientKind === 'standalone') {
         const packCheck = pathApi.join(directory, 'PackCheck.exe')
         try {
           if (fsApi.existsSync(packCheck) && !fsApi.lstatSync(packCheck).isSymbolicLink() && fsApi.statSync(packCheck).isFile()) {
@@ -97,7 +97,9 @@ export function registerLocalizationHandlers(service, getMainWindow, runtime = n
         ? '选择官网独立客户端安装目录'
         : input?.clientKind === 'steam'
           ? '选择 Steam 国际服游戏安装目录'
-          : '选择国际服游戏安装目录（Steam 或官网独立客户端）'
+          : input?.clientKind === 'epic'
+            ? '选择 Epic 国际服游戏安装目录'
+            : '选择国际服游戏安装目录（Steam、Epic 或官网独立客户端）'
       const result = await dialog.showOpenDialog(owner, { title, properties: ['openDirectory'] })
       return { success: true, canceled: result.canceled, gameDirectory: result.filePaths[0] || '' }
     } catch (error) { return { success: false, error: { message: error.message } } }

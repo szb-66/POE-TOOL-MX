@@ -55,19 +55,31 @@ function readBoundedJson(filename, maxBytes) {
   }
 }
 
+function buildIdClientKind(record) {
+  if (!record || typeof record !== 'object' || typeof record.buildId !== 'string' || !record.buildId) return null
+  if (record.buildId.startsWith('ggpk-')) return 'standalone'
+  if (record.buildId.startsWith('epic-')) return 'epic'
+  return 'steam'
+}
+
 function inferRecordClientKind(record) {
   if (!record || typeof record !== 'object') return null
-  if (record.clientKind === 'standalone' || record.clientKind === 'steam') return record.clientKind
-  if (typeof record.buildId === 'string' && record.buildId.startsWith('ggpk-')) return 'standalone'
-  if (typeof record.buildId === 'string' && record.buildId.length > 0) return 'steam'
-  return null
+  if (['standalone', 'steam', 'epic'].includes(record.clientKind)) return record.clientKind
+  return buildIdClientKind(record)
 }
 
 function isLegacySteamRecord(record) {
   if (!record || typeof record !== 'object') return false
   if (record.clientKind === 'steam') return true
   if (record.clientKind) return false
-  return !(typeof record.buildId === 'string' && record.buildId.startsWith('ggpk-'))
+  return !buildIdClientKind(record) || buildIdClientKind(record) === 'steam'
+}
+
+function isSteamRecord(record) {
+  if (!record || typeof record !== 'object') return false
+  if (record.clientKind === 'steam') return true
+  if (record.clientKind) return false
+  return !buildIdClientKind(record) || buildIdClientKind(record) === 'steam'
 }
 
 function isStandaloneRecord(record) {
@@ -75,6 +87,13 @@ function isStandaloneRecord(record) {
   if (record.clientKind === 'standalone') return true
   if (record.clientKind) return false
   return typeof record.buildId === 'string' && record.buildId.startsWith('ggpk-')
+}
+
+function isEpicRecord(record) {
+  if (!record || typeof record !== 'object') return false
+  if (record.clientKind === 'epic') return true
+  if (record.clientKind) return false
+  return typeof record.buildId === 'string' && record.buildId.startsWith('epic-')
 }
 
 function readLegacyDirectory(storageRoot, legacyKind = null) {
@@ -87,6 +106,7 @@ function readLegacyDirectory(storageRoot, legacyKind = null) {
   }
   if (legacyKind === 'steam') return absoluteDirectory(settings.gameDirectories.steam)
   if (legacyKind === 'standalone') return absoluteDirectory(settings.gameDirectories.standalone)
+  if (legacyKind === 'epic') return absoluteDirectory(settings.gameDirectories.epic)
   return absoluteDirectory(settings.gameDirectories.steam) || absoluteDirectory(settings.gameDirectory)
 }
 
@@ -115,10 +135,19 @@ export function resolveInstalledLocalizationRoot(storageRoot, gameDirectory) {
   const standaloneGgpk = path.join(gameDirectory, 'Content.ggpk')
   const dirIsSteam = fs.existsSync(steamIndex)
   const dirIsStandalone = !dirIsSteam && fs.existsSync(standaloneGgpk)
+  const dirHasEgsExe = fs.existsSync(path.join(gameDirectory, 'PathOfExileEGS.exe'))
+    || fs.existsSync(path.join(gameDirectory, 'PathOfExile_x64EGS.exe'))
+  const dirIsEpic = dirHasEgsExe && (dirIsSteam || dirIsStandalone)
   if (dirIsStandalone && presentRecords.length > 0 && presentRecords.every(isLegacySteamRecord)) {
     return scoped
   }
   if (dirIsSteam && presentRecords.length > 0 && presentRecords.every(isStandaloneRecord)) {
+    return scoped
+  }
+  if (dirIsEpic && presentRecords.length > 0 && presentRecords.every(record => !isEpicRecord(record))) {
+    return scoped
+  }
+  if (!dirIsEpic && presentRecords.length > 0 && presentRecords.every(isEpicRecord)) {
     return scoped
   }
   if (rootActive || rootJournal) {
@@ -139,7 +168,7 @@ export function resolveInstalledLocalizationRoot(storageRoot, gameDirectory) {
   if (configured) {
     return directoryKey(configured) === directoryKey(gameDirectory) ? storageRoot : scoped
   }
-  if (dirIsStandalone) return scoped
+  if (dirIsStandalone || dirIsEpic) return scoped
   return storageRoot
 }
 
@@ -178,8 +207,8 @@ export function createInstalledLocalizationVerifier({ inspect = inspectGameClien
         if (memo?.signature === signature) return memo.result
         const rawActive = hasActiveFile ? JSON.parse(fs.readFileSync(activeFile, 'utf8')) : null
         const rawBaseline = hasBaselineFile ? JSON.parse(fs.readFileSync(baselineFile, 'utf8')) : null
-        const active = rawActive && !isLegacySteamRecord(rawActive) ? rawActive : null
-        const baseline = rawBaseline && !isLegacySteamRecord(rawBaseline) ? rawBaseline : null
+        const active = rawActive && isStandaloneRecord(rawActive) ? rawActive : null
+        const baseline = rawBaseline && isStandaloneRecord(rawBaseline) ? rawBaseline : null
         const { indexHash: currentIndexHash, location } = hashGgpkIndex(game.ggpkPath)
         const hasPoeHelperDir = Boolean(location?.hasPoeHelperDir)
         let result
@@ -230,7 +259,63 @@ export function createInstalledLocalizationVerifier({ inspect = inspectGameClien
         memo = { signature, result }
         return result
       }
-      if (!hasActiveFile) return unavailable('无法核实当前国际服游戏与汉化事务记录，中文物品查价暂不可用；请切换游戏语言', { installed: false })
+      if (clientKind === 'epic') {
+        if (!hasActiveFile) return unavailable('无法核实当前国际服游戏与汉化事务记录，中文物品查价暂不可用；请切换游戏语言', { installed: false, clientKind: 'epic' })
+        const usesGgpk = Boolean(game.ggpkPath) && !game.indexPath
+        const resourcePath = usesGgpk ? game.ggpkPath : game.indexPath
+        if (!resourcePath) return unavailable('无法核实当前国际服游戏与汉化事务记录，中文物品查价暂不可用；请切换游戏语言', { installed: false, clientKind: 'epic' })
+        const trackedFiles = [activeFile, hasBaselineFile ? baselineFile : null, resourcePath, game.executablePath].filter(Boolean)
+        for (const filename of trackedFiles) ordinaryPath(filename)
+        const before = trackedFiles.map(identity).join('|')
+        const layout = usesGgpk ? 'ggpk' : 'bundles2'
+        const signature = `epic|${layout}|${game.gameDirectory}|${installationRoot}|${releaseId || ''}|${allowTraditional}|${before}`
+        if (memo?.signature === signature) return memo.result
+        const rawActive = JSON.parse(fs.readFileSync(activeFile, 'utf8'))
+        const rawBaseline = hasBaselineFile ? JSON.parse(fs.readFileSync(baselineFile, 'utf8')) : null
+        const active = isEpicRecord(rawActive) ? rawActive : null
+        const baseline = rawBaseline && isEpicRecord(rawBaseline) ? rawBaseline : null
+        const mode = active?.mode === undefined ? 'simplified' : active?.mode
+        let result
+        if (!active) {
+          result = unavailable('无法核实当前国际服游戏与汉化事务记录，中文物品查价暂不可用；请切换游戏语言', { installed: false, clientKind: 'epic' })
+        } else if (active.version !== 1 || (active.clientKind && active.clientKind !== 'epic') || !['simplified', 'traditional'].includes(mode) || !/^[a-zA-Z0-9._-]{1,120}$/.test(active.releaseId || '') || (active.releaseId !== releaseId && !(allowTraditional && mode === 'traditional')) || !/^[a-f0-9]{64}$/.test(active.outputHash || '')) {
+          result = unavailable('已应用汉化与词库版本不匹配，中文物品查价暂不可用；请重新切简体', { installed: true, clientKind: 'epic', hasActiveRecord: true })
+        } else {
+          let currentIndexHash
+          if (usesGgpk) {
+            currentIndexHash = hashGgpkIndex(game.ggpkPath).indexHash
+          } else {
+            currentIndexHash = hashFile(game.indexPath)
+          }
+          if (currentIndexHash === active.outputHash) {
+            result = { ready: true, installed: true, hasActiveRecord: true, clientKind: 'epic', buildId: active.buildId || '', indexHash: active.outputHash, resourceVersion: active.releaseId, mode }
+          } else {
+            const sameVersionRevert = baseline?.version === 1
+              && baseline.indexHash === currentIndexHash
+              && (!active.buildId || !baseline.buildId || active.buildId === baseline.buildId)
+            result = sameVersionRevert
+              ? unavailable('检测到 Epic 版游戏资源已被修复或还原为原版，汉化未生效且旧中文映射已停用；可重新切换游戏语言，或点击「恢复原版」清理语言配置。', {
+                  installed: true,
+                  clientKind: 'epic',
+                  hasActiveRecord: true,
+                  externalRevertDetected: true,
+                  externalRevertCode: 'epic_external_restored'
+                })
+              : unavailable('Epic 游戏版本或资源索引已改变，旧中文映射已停用；请重新切换游戏语言', {
+                  installed: true,
+                  clientKind: 'epic',
+                  hasActiveRecord: true
+                })
+          }
+        }
+        const after = trackedFiles.map(identity).join('|')
+        if (before !== after || fs.existsSync(journalFile) || resolveInstalledLocalizationRoot(storageRoot, gameDirectory) !== installationRoot) {
+          return unavailable('核对期间游戏资源发生变化，中文物品查价暂不可用；请稍后重试切换游戏语言', { installed: true })
+        }
+        memo = { signature, result }
+        return result
+      }
+      if (!hasActiveFile) return unavailable('无法核实当前国际服游戏与汉化事务记录，中文物品查价暂不可用；请切换游戏语言', { installed: false, clientKind: 'steam' })
       for (const filename of [game.manifestPath, game.indexPath]) ordinaryPath(filename)
       if (game.stateFlags !== 4) return unavailable('Steam 安装或更新状态不明确，中文物品查价暂不可用', { installed: true })
       const before = [identity(activeFile), identity(game.manifestPath), identity(game.indexPath)].join('|')
@@ -239,7 +324,7 @@ export function createInstalledLocalizationVerifier({ inspect = inspectGameClien
       const active = JSON.parse(fs.readFileSync(activeFile, 'utf8'))
       const mode = active.mode === undefined ? 'simplified' : active.mode
       let result
-      if (isStandaloneRecord(active)) result = unavailable('无法核实当前国际服游戏与汉化事务记录，中文物品查价暂不可用；请切换游戏语言', { installed: false, clientKind: 'steam' })
+      if (!isSteamRecord(active)) result = unavailable('无法核实当前国际服游戏与汉化事务记录，中文物品查价暂不可用；请切换游戏语言', { installed: false, clientKind: 'steam' })
       else if (active.version !== 1 || (active.clientKind && active.clientKind !== 'steam') || !['simplified', 'traditional'].includes(mode) || !/^[a-zA-Z0-9._-]{1,120}$/.test(active.releaseId || '') || (active.releaseId !== releaseId && !(allowTraditional && mode === 'traditional')) || !/^[a-f0-9]{64}$/.test(active.outputHash || '')) result = unavailable('已应用汉化与词库版本不匹配，中文物品查价暂不可用；请重新切简体', { installed: true, clientKind: 'steam', hasActiveRecord: true })
       else if (active.buildId !== game.buildId) result = unavailable('Steam 游戏版本已改变，旧中文映射已停用；请重新切换游戏语言', { installed: true, clientKind: 'steam', hasActiveRecord: true })
       else if (hashFile(game.indexPath) !== active.outputHash) result = unavailable('游戏资源索引已改变，旧中文映射已停用；请重新切换游戏语言', { installed: true, clientKind: 'steam', hasActiveRecord: true })

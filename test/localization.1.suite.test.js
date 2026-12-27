@@ -163,7 +163,7 @@ test('切简体允许自动检测目录，单次提交完整任务并展示进�
   await flush()
   assert.deepEqual(view.buttons(), ['选择目录', '切简体', '切繁体', '恢复原版', '重置为英文原版'])
   assert.equal(view.button('切简体').props.disabled, false)
-  assert.match(view.text(view.root), /支持 Steam 与官网独立客户端本体简繁汉化；市集翻译目前仅支持 Steam 版/)
+  assert.match(view.text(view.root), /支持 Steam、Epic 与官网独立客户端本体简繁汉化；市集翻译目前仅支持 Steam 版/)
   assert.match(view.text(view.root), /等待检测/)
   assert.doesNotMatch(view.text(view.root), /一键汉化|预览匹配|检测并扫描|下载变化资源|完整性验证|已下载词库/)
   const request = view.button('切简体').props.onClick()
@@ -793,10 +793,10 @@ test('客户端国服服务拒绝执行，独立国际服设置不读写另一�
   assert.deepEqual(JSON.parse(fs.readFileSync(path.join(internationalRoot, 'settings.json'), 'utf8')), {
     gameDirectory: 'chosen-steam',
     clientKind: 'steam',
-    gameDirectories: { standalone: '', steam: 'chosen-steam' },
+    gameDirectories: { standalone: '', steam: 'chosen-steam', epic: '' },
     legacyGameDirectory: '',
     preferredMode: null,
-    preferredModes: { standalone: null, steam: null }
+    preferredModes: { standalone: null, steam: null, epic: null }
   })
   assert.equal(cn.getStatus().gameDirectory, '')
 })

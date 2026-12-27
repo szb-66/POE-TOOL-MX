@@ -2,7 +2,7 @@
   <section class="game-localization">
     <header class="localization-heading">
       <strong>国际服游戏汉化</strong>
-      <span>支持 Steam 与官网独立客户端本体简繁汉化；市集翻译目前仅支持 Steam 版</span>
+      <span>支持 Steam、Epic 与官网独立客户端本体简繁汉化；市集翻译目前仅支持 Steam 版</span>
     </header>
     <el-alert v-if="!desktop" title="请在流放助手桌面版中使用游戏汉化" type="info" :closable="false" />
     <el-alert v-if="activeState.error || error" :title="activeState.error || error" type="error" :closable="false" />
@@ -59,6 +59,7 @@
         </ul>
         <div class="residual-actions">
           <el-button v-if="isStandalone" type="primary" size="small" :disabled="busy || switchingClient || !desktop || !gameDirectory.trim()" @click="openGameDirectory">打开游戏目录（运行 PackCheck.exe）</el-button>
+          <el-button v-else-if="isEpic" type="primary" size="small" :disabled="busy || switchingClient || !desktop || !gameDirectory.trim()" @click="openGameDirectory">打开游戏目录（通过 Epic Games Launcher 验证）</el-button>
           <el-button v-else type="primary" size="small" :disabled="busy || switchingClient || !desktop" @click="openSteamValidate">Steam 验证游戏完整性</el-button>
           <el-button size="small" :loading="busy && pendingOperation === 'scan'" :disabled="busy || switchingClient || !desktop || !state.helperAvailable" @click="recheckDiagnostic">重新检测</el-button>
         </div>
@@ -66,8 +67,9 @@
       </div>
       <div class="market-translation-row">
         <span>市集翻译</span>
-        <el-switch :model-value="marketState.autoEnabled" :disabled="busy || switchingClient || marketBusy || !desktop || marketState.closing || (isStandalone && !marketState.autoEnabled)" :loading="marketWaiting" aria-label="市集翻译" @change="value => runMarket(value ? 'enable' : 'disable')" />
+        <el-switch :model-value="marketState.autoEnabled" :disabled="busy || switchingClient || marketBusy || !desktop || marketState.closing || ((isStandalone || isEpic) && !marketState.autoEnabled)" :loading="marketWaiting" aria-label="市集翻译" @change="value => runMarket(value ? 'enable' : 'disable')" />
         <span v-if="isStandalone" class="market-standalone-hint">官网独立客户端暂不支持市集翻译（仅支持 Steam 版）</span>
+        <span v-else-if="isEpic" class="market-standalone-hint">Epic 客户端暂不支持市集翻译（仅支持 Steam 版）</span>
       </div>
       <p v-if="marketNotice" class="market-notice" role="status" aria-live="polite">{{ marketNotice }}</p>
       <p v-if="busy" role="status" aria-live="polite">{{ phaseLabel }}<span v-if="state.progress?.total">：{{ state.progress.completed }} / {{ state.progress.total }}</span></p>
@@ -91,7 +93,7 @@
           <dt>简体 / 繁体 / 英文</dt><dd>{{ counts.simplified }} / {{ counts.traditional ?? 0 }} / {{ counts.english ?? 0 }}</dd>
         </template>
       </dl>
-      <p>应用前自动备份并保留语言选择。游戏更新后，重新点击语言按钮即可复用兼容词库。简体未匹配内容保留繁体或英文。官网版若因异常中断或官方修复需还原，可运行游戏目录内的 PackCheck.exe 并重启一次官网启动器后重试。</p>
+      <p>应用前自动备份并保留语言选择。游戏更新后，重新点击语言按钮即可复用兼容词库。简体未匹配内容保留繁体或英文。官网版若因异常中断或官方修复需还原，可运行游戏目录内的 PackCheck.exe 并重启一次官网启动器后重试；Steam / Epic 版请在对应启动器中验证游戏文件完整性后重试。</p>
     </el-card>
     <el-dialog
       v-if="resetConfirmVisible"
@@ -104,7 +106,7 @@
       <div class="reset-confirm-body">
         <p class="reset-confirm-lead">执行重置将按以下安全边界处理，请确认后再继续：</p>
         <ol class="reset-confirm-list">
-          <li><strong>请先完全关闭游戏</strong>（及官网更新器 / PackCheck），否则游戏退出时会把旧语言写回配置文件。</li>
+          <li><strong>请先完全关闭游戏</strong>（官网版还需退出更新器 / PackCheck），否则游戏退出时会把旧语言写回配置文件。</li>
           <li>若存在助手自身汉化，将先安全还原受管补丁；随后把 <code>production_Config.ini</code> 语言切回英文（<code>en</code>）并归档清理本地异常状态缓存。</li>
           <li><strong>绝不修改或覆写第三方补丁（如 A 大补丁）改动过的游戏本体文件</strong>；重置后若仍检出残留，将引导您使用官方修复工具。</li>
         </ol>
@@ -129,9 +131,11 @@
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { electronApi } from '../../api/electron.js'
 
+const CLIENT_KINDS = ['standalone', 'steam', 'epic']
 const clientKindOptions = [
   { label: '官网版', value: 'standalone' },
-  { label: 'Steam 版', value: 'steam' }
+  { label: 'Steam 版', value: 'steam' },
+  { label: 'Epic 版', value: 'epic' }
 ]
 const THIRD_PARTY_SIGNAL_LABELS = {
   libggpk3_reference: '游戏资源索引仍包含 LibGGPK3/ 第三方补丁引用',
@@ -150,7 +154,7 @@ const switchingClient = ref(false)
 const pendingMode = ref(null)
 const pendingOperation = ref('')
 const selectedClientKind = ref('steam')
-const rememberedDirectories = ref({ standalone: '', steam: '' })
+const rememberedDirectories = ref({ standalone: '', steam: '', epic: '' })
 const gameDirectory = ref('')
 const directoryDirty = ref(false)
 const marketState = ref({ state: 'disabled', autoEnabled: false, enabled: false, busy: false, helperAvailable: false })
@@ -164,16 +168,23 @@ let selectionRequestId = 0
 let preserveSwitchError = false
 let pendingCommit = null
 
+function normalizedClientKind(value) {
+  return CLIENT_KINDS.includes(value) ? value : null
+}
+
 function inferKindFromState(snapshot) {
-  if (snapshot?.clientKind === 'standalone' || snapshot?.clientKind === 'steam') return snapshot.clientKind
+  const explicit = normalizedClientKind(snapshot?.clientKind)
+  if (explicit) return explicit
   const current = String(snapshot?.gameDirectory || '').trim().toLowerCase()
   const matched = Array.isArray(snapshot?.games)
     ? snapshot.games.find(item => String(item?.gameDirectory || '').trim().toLowerCase() === current)
     : null
-  if (matched?.clientKind === 'standalone' || matched?.clientKind === 'steam') return matched.clientKind
-  if (snapshot?.scan?.clientKind === 'standalone' || snapshot?.scan?.clientKind === 'steam') return snapshot.scan.clientKind
-  if (snapshot?.gameDirectories?.standalone && !snapshot?.gameDirectories?.steam) return 'standalone'
-  if (snapshot?.gameDirectories?.steam && !snapshot?.gameDirectories?.standalone) return 'steam'
+  const matchedKind = normalizedClientKind(matched?.clientKind)
+  if (matchedKind) return matchedKind
+  const scanKind = normalizedClientKind(snapshot?.scan?.clientKind)
+  if (scanKind) return scanKind
+  const configured = CLIENT_KINDS.filter(kind => snapshot?.gameDirectories?.[kind])
+  if (configured.length === 1) return configured[0]
   return null
 }
 
@@ -207,10 +218,17 @@ const activeState = computed(() => (stateMatchesSelection.value
       error: ''
     }))
 const isStandalone = computed(() => selectedClientKind.value === 'standalone')
-const clientKindLabel = computed(() => selectedClientKind.value === 'standalone' ? '官网独立客户端（Content.ggpk）' : 'Steam 国际服')
+const isEpic = computed(() => selectedClientKind.value === 'epic')
+const clientKindLabel = computed(() => selectedClientKind.value === 'standalone'
+  ? '官网独立客户端（Content.ggpk）'
+  : selectedClientKind.value === 'epic'
+    ? 'Epic 国际服（Bundles2）'
+    : 'Steam 国际服')
 const directoryPlaceholder = computed(() => selectedClientKind.value === 'standalone'
   ? '留空自动检测，或选择官网独立客户端安装目录（含 Content.ggpk）'
-  : '留空自动检测，或选择 Steam 库中的 Path of Exile 文件夹')
+  : selectedClientKind.value === 'epic'
+    ? '留空自动检测，或选择 Epic Games 中的 Path of Exile 文件夹'
+    : '留空自动检测，或选择 Steam 库中的 Path of Exile 文件夹')
 const busy = computed(() => waiting.value || state.value.busy || state.value.closing)
 const targetMode = computed(() => state.value.targetMode || pendingMode.value)
 const applied = computed(() => Boolean((activeState.value.mode || activeState.value.resourceVersion || activeState.value.scan?.applied) && activeState.value.mappingState !== 'unavailable' && !activeState.value.scan?.externalRevertDetected))
@@ -281,7 +299,9 @@ const otherActiveClientLabel = computed(() => activeState.value.otherActiveClien
   ? '官网独立客户端'
   : activeState.value.otherActiveClientKind === 'steam'
     ? 'Steam 国际服'
-    : '另一国际服客户端')
+    : activeState.value.otherActiveClientKind === 'epic'
+      ? 'Epic 国际服'
+      : '另一国际服客户端')
 const dualClientResetWarning = computed(() => `检测到${otherActiveClientLabel.value}当前正启用助手汉化；两客户端共享同一份 production_Config.ini，继续重置会同步将其语言切回英文。`)
 const localizationStatus = computed(() => activeState.value.scan?.externalRevertDetected ? '已被官方修复还原（未生效）' : activeState.value.mappingState === 'unavailable' ? '需要重新切换语言' : applied.value ? appliedMode.value === 'traditional' ? '已切换繁体' : '已切换简体' : activeState.value.preferredMode ? '已保留语言选择，等待重新应用' : activeState.value.scan ? '尚未切换' : '等待检测')
 const phaseLabel = computed(() => ({ scan: '正在检测游戏版本', check: '正在检查汉化资源更新', download: '正在下载汉化资源', apply: targetMode.value === 'traditional' ? '正在切换繁体' : '正在切换简体', restore: '正在恢复原版', reset: '正在重置为英文原版' })[state.value.phase] || (state.value.closing ? '正在退出或重启' : '正在准备'))
@@ -292,15 +312,16 @@ let disposed = false
 function updateRememberedDirectories(next, nextKind) {
   const nextDirectories = { ...rememberedDirectories.value }
   if (next.gameDirectories && typeof next.gameDirectories === 'object') {
-    nextDirectories.standalone = String(next.gameDirectories.standalone || '')
-    nextDirectories.steam = String(next.gameDirectories.steam || '')
+    for (const kind of CLIENT_KINDS) {
+      nextDirectories[kind] = String(next.gameDirectories[kind] || '')
+    }
   } else {
     if (nextKind && next.gameDirectory) {
       nextDirectories[nextKind] = String(next.gameDirectory)
     } else if (!nextKind && next.gameDirectory) {
       nextDirectories[selectedClientKind.value] = String(next.gameDirectory)
     }
-    for (const kind of ['standalone', 'steam']) {
+    for (const kind of CLIENT_KINDS) {
       if (!nextDirectories[kind]) {
         const detected = detectedDirectoryForKind(next, kind)
         if (detected) nextDirectories[kind] = detected
@@ -405,7 +426,7 @@ async function commitDirectory() {
 }
 
 async function handleClientKindChange(nextKind) {
-  if (!['standalone', 'steam'].includes(nextKind) || busy.value) return
+  if (!CLIENT_KINDS.includes(nextKind) || busy.value) return
   const prevKind = lastSelectedKind
   const prevDirty = directoryDirty.value
   const prevDraft = String(gameDirectory.value || '').trim()
@@ -491,7 +512,7 @@ async function recheckDiagnostic() {
 }
 
 async function openSteamValidate() {
-  if (!desktop || typeof electronApi.localization.openSteamValidate !== 'function') return
+  if (!desktop || selectedClientKind.value !== 'steam' || typeof electronApi.localization.openSteamValidate !== 'function') return
   guideActionNotice.value = ''
   try {
     const response = await electronApi.localization.openSteamValidate()
@@ -505,14 +526,21 @@ async function openSteamValidate() {
 async function openGameDirectory() {
   if (!desktop || typeof electronApi.localization.openGameDirectory !== 'function') return
   guideActionNotice.value = ''
+  const kind = selectedClientKind.value
   try {
     const response = await electronApi.localization.openGameDirectory(input())
     if (!response?.success) throw new Error(response?.error?.message || '无法打开游戏目录')
-    guideActionNotice.value = response.data?.highlightedPackCheck
-      ? '已定位目录中的 PackCheck.exe，请退出游戏后运行它修复，完成后点击「重新检测」。'
-      : '已打开游戏安装目录，请运行目录内的 PackCheck.exe 修复，完成后点击「重新检测」。'
+    if (kind === 'epic') {
+      guideActionNotice.value = '已打开游戏安装目录，请在 Epic Games Launcher 中右键 Path of Exile → 管理 → 验证文件完整性，完成后点击「重新检测」。'
+    } else {
+      guideActionNotice.value = response.data?.highlightedPackCheck
+        ? '已定位目录中的 PackCheck.exe，请退出游戏后运行它修复，完成后点击「重新检测」。'
+        : '已打开游戏安装目录，请运行目录内的 PackCheck.exe 修复，完成后点击「重新检测」。'
+    }
   } catch (reason) {
-    guideActionNotice.value = reason?.message || '无法打开游戏目录，请手动前往安装目录运行 PackCheck.exe。'
+    guideActionNotice.value = reason?.message || (kind === 'epic'
+      ? '无法打开游戏目录，请手动在 Epic Games Launcher 中验证游戏文件完整性。'
+      : '无法打开游戏目录，请手动前往安装目录运行 PackCheck.exe。')
   }
 }
 

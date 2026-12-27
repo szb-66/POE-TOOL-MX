@@ -37,7 +37,7 @@ function matchesServerDirectory(directory, serverId, exists) {
   }
   return {
     gameDirectory: directory,
-    clientKind: clientKind === 'standalone' ? 'standalone' : 'steam'
+    clientKind: clientKind === 'standalone' ? 'standalone' : clientKind === 'epic' ? 'epic' : 'steam'
   }
 }
 
@@ -114,7 +114,8 @@ export async function resolveGameDirectoryForAffixCheck({
     const savedCandidates = [
       locStatus?.gameDirectory,
       locStatus?.gameDirectories?.steam,
-      locStatus?.gameDirectories?.standalone
+      locStatus?.gameDirectories?.standalone,
+      locStatus?.gameDirectories?.epic
     ]
     for (const candidate of savedCandidates) {
       const matched = matchesServerDirectory(normalizeDir(candidate), 'international', exists)
@@ -122,7 +123,7 @@ export async function resolveGameDirectoryForAffixCheck({
     }
   } catch { /* 汉化状态不可读时继续自动发现 */ }
 
-  // 3. Steam / 官网独立版注册表自动发现目录
+  // 3. Steam / Epic / 官网独立版注册表与清单自动发现目录
   try {
     const intlGames = await discoverIntl({ exists })
     if (Array.isArray(intlGames)) {

@@ -248,6 +248,7 @@ export function createGameLogVersionReader({ fsImpl = fsp } = {}) {
  * - 缺少 logMtimeMs 但存在有效二进制/非受管归档时间戳时无法证明日志新鲜，返回 null。
  * - Steam：PathOfExileSteam.exe 比日志新 > 60s，或非受管 _.index.bin 比日志新 > 60s -> 返回 null。
  * - Standalone：exe 比日志新 > 60s，或非受管 Content.ggpk 比日志新 > 60s -> 返回 null。
+ * - Epic：EGS exe 比日志新 > 60s，或非受管 _.index.bin / Content.ggpk 比日志新 > 60s -> 返回 null。
  */
 export function resolveFreshDetectedGameVersion({
   clientKind,
@@ -265,6 +266,7 @@ export function resolveFreshDetectedGameVersion({
   const hasFreshnessAnchor = Number.isFinite(executableMtimeMs)
     || (clientKind === 'steam' && !isActiveManagedIndex && Number.isFinite(indexMtimeMs))
     || (clientKind === 'standalone' && !isActiveManagedIndex && Number.isFinite(ggpkMtimeMs))
+    || (clientKind === 'epic' && !isActiveManagedIndex && (Number.isFinite(indexMtimeMs) || Number.isFinite(ggpkMtimeMs)))
 
   if (!Number.isFinite(logMtimeMs)) {
     return hasFreshnessAnchor ? null : normalized
@@ -286,6 +288,16 @@ export function resolveFreshDetectedGameVersion({
   }
 
   if (clientKind === 'standalone') {
+    if (!isActiveManagedIndex && Number.isFinite(ggpkMtimeMs) && (ggpkMtimeMs - logMtimeMs) > threshold) {
+      return null
+    }
+    return normalized
+  }
+
+  if (clientKind === 'epic') {
+    if (!isActiveManagedIndex && Number.isFinite(indexMtimeMs) && (indexMtimeMs - logMtimeMs) > threshold) {
+      return null
+    }
     if (!isActiveManagedIndex && Number.isFinite(ggpkMtimeMs) && (ggpkMtimeMs - logMtimeMs) > threshold) {
       return null
     }

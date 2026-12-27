@@ -10,7 +10,7 @@ using Microsoft.Win32.SafeHandles;
 
 namespace LocalizationHelper;
 
-/// <summary>Owns Steam loose Bundles2 or standalone Content.ggpk transactions and the shared language setting.</summary>
+/// <summary>Owns international PoE1 loose Bundles2 / Content.ggpk transactions and the shared language setting.</summary>
 public sealed partial class GameTransaction {
     public sealed record BaselineStatus(bool Ready, string Reason);
     public sealed record Snapshot(string BuildId, string GameVersion, string IndexHash, BaselineStatus Baseline,
@@ -31,6 +31,9 @@ public sealed partial class GameTransaction {
     private const string StandaloneExternalRestoreCode = "standalone_external_restored";
     private const string StandaloneExternalRestoreMessage =
         "检测到官网版 Content.ggpk 索引已被官方修复或还原为原版，汉化未生效；可重新点击语言按钮切换，或点击「恢复原版」清理语言配置。";
+    private const string EpicExternalRestoreCode = "epic_external_restored";
+    private const string EpicExternalRestoreMessage =
+        "检测到 Epic 版游戏资源已被修复或还原为原版，汉化未生效；可重新点击语言按钮切换，或点击「恢复原版」清理语言配置。";
     private sealed record Active(int Version, string BuildId, string OutputHash, string ReleaseId, string Generation, string Mode = "simplified",
         string? IndexFile = null, Dictionary<string, string>? OriginalHashes = null,
         string ClientKind = "steam", long? GgpkLength = null, long? OrigGgpkLength = null, long? RootBundles2EntryOffset = null,
@@ -49,6 +52,9 @@ public sealed partial class GameTransaction {
     private string storage;
     internal string ClientKind { get; }
     private bool IsStandalone => ClientKind == "standalone";
+    private bool IsEpic => ClientKind == "epic";
+    private bool IsSteam => ClientKind == "steam";
+    internal bool UsesGgpk => Program.UsesGgpkLayout(game);
     private string baselineFile => Path.Combine(storage, "baseline.json");
     private string activeFile => Path.Combine(storage, "transaction-active.json");
     private string journalFile => Path.Combine(storage, "transaction.json");
@@ -72,7 +78,7 @@ public sealed partial class GameTransaction {
         if (ClientKind == "wegame_cn") throw new UserError("所选目录为国服客户端，游戏汉化仅支持国际服客户端", "cn_client_unsupported");
         ggpkPath = Path.Combine(game, "Content.ggpk");
         index = Path.Combine(game, "Bundles2", "_.index.bin");
-        if (!IsStandalone) {
+        if (IsSteam) {
             steamapps = Directory.GetParent(game)?.Parent?.FullName ?? throw new UserError("请选择有效的 Steam 或官网国际服游戏安装目录");
             manifest = Path.Combine(steamapps, "appmanifest_238960.acf");
         }
@@ -211,13 +217,23 @@ public sealed partial class GameTransaction {
         RequireOrdinaryPath(game);
         RequireOrdinaryPath(ggpkPath);
     }
-    private string StandaloneBuildId(string currentIndexHash, Baseline? baseline, Active? active) {
+    private void ValidateEpic() {
+        if (Program.IsPoe2EpicDirectory(game) ||
+            File.Exists(Path.Combine(game, "PathOfExileTencent.exe")) || File.Exists(Path.Combine(game, "PathOfExile_x64Tencent.exe")) ||
+            !(File.Exists(Path.Combine(game, "PathOfExileEGS.exe")) || File.Exists(Path.Combine(game, "PathOfExile_x64EGS.exe"))) ||
+            (!File.Exists(index) && !File.Exists(ggpkPath)))
+            throw new UserError("目录不是有效的国际服 Epic 客户端");
+        RequireOrdinaryPath(game);
+        if (UsesGgpk) RequireOrdinaryPath(ggpkPath); else RequireOrdinaryPath(index);
+    }
+    private string LocalBuildId(string currentIndexHash, Baseline? baseline, Active? active) {
         if (active is { Version: 1, Mode: "simplified" or "traditional" } && active.OutputHash == currentIndexHash && !string.IsNullOrEmpty(active.BuildId))
             return active.BuildId;
         if (baseline is { Version: 1 } && (currentIndexHash == baseline.IndexHash || currentIndexHash == baseline.PendingIndexHash) && !string.IsNullOrEmpty(baseline.BuildId))
             return baseline.BuildId;
-        return "ggpk-" + currentIndexHash[..16];
+        return (IsEpic ? "epic-" : "ggpk-") + currentIndexHash[..16];
     }
+    private string LocalBuildPrefix => IsEpic ? "epic-" : "ggpk-";
     private string GameVersion() {
         string version = Program.GameVersion(game);
         return version == "unverified" ? "unknown" : version;
@@ -258,19 +274,32 @@ public sealed partial class GameTransaction {
         string build, hash;
         if (IsStandalone) {
             ValidateStandalone();
-            byte[] indexBytes = GgpkArchive.ReadIndexBytes(ggpkPath, validateBundleIndex: false);
-            hash = Program.Hash(indexBytes);
-            build = StandaloneBuildId(hash, baseline, active);
+            if (UsesGgpk) {
+                byte[] indexBytes = GgpkArchive.ReadIndexBytes(ggpkPath, validateBundleIndex: false);
+                hash = Program.Hash(indexBytes);
+            } else {
+                hash = Hash(index);
+            }
+            build = LocalBuildId(hash, baseline, active);
+        } else if (IsEpic) {
+            ValidateEpic();
+            if (UsesGgpk) {
+                byte[] indexBytes = GgpkArchive.ReadIndexBytes(ggpkPath, validateBundleIndex: false);
+                hash = Program.Hash(indexBytes);
+            } else {
+                hash = Hash(index);
+            }
+            build = LocalBuildId(hash, baseline, active);
         } else {
             build = Value(Manifest(), "buildid");
             hash = Hash(index);
         }
         bool applied = active is { Version: 1, Mode: "simplified" or "traditional" } && active.BuildId == build && active.OutputHash == hash;
         bool ready = ValidBaseline(baseline, build) && (hash == baseline!.IndexHash || applied || hash == baseline.PendingIndexHash);
-        bool externalRestored = IsStandalone && !applied && ValidBaseline(baseline, build) && hash == baseline!.IndexHash &&
-            active is { Version: 1 } && (active.ClientKind == null || active.ClientKind == "standalone") && active.BuildId == baseline.BuildId;
-        string? revertCode = externalRestored ? StandaloneExternalRestoreCode : null;
-        string? revertMessage = externalRestored ? StandaloneExternalRestoreMessage : null;
+        bool externalRestored = (IsStandalone || IsEpic) && !applied && ValidBaseline(baseline, build) && hash == baseline!.IndexHash &&
+            active is { Version: 1 } && (active.ClientKind == null || active.ClientKind == ClientKind) && active.BuildId == baseline.BuildId;
+        string? revertCode = externalRestored ? (IsEpic ? EpicExternalRestoreCode : StandaloneExternalRestoreCode) : null;
+        string? revertMessage = externalRestored ? (IsEpic ? EpicExternalRestoreMessage : StandaloneExternalRestoreMessage) : null;
         return new(build, GameVersion(), hash, new(ready, ready ? "" : "应用汉化时将自动检查并备份游戏资源"),
             applied, applied ? active!.ReleaseId : null, File.Exists(journalFile), applied ? active!.Mode : null, ClientKind,
             externalRestored, revertCode, revertMessage);
@@ -282,7 +311,7 @@ public sealed partial class GameTransaction {
     /// Strictly read-only on Content.ggpk and production_Config.ini; never takes over unknown or third-party patches.
     /// </summary>
     public ReconcileOutcome TryReconcileStandalonePrototype(JsonArray? candidateEntries, string? candidateReleaseId, bool persist = true) {
-        if (!IsStandalone) return new(false, false, "not_standalone", Inspect());
+        if (!IsStandalone || !UsesGgpk) return new(false, false, "not_standalone", Inspect());
         ValidateStandalone();
         if (File.Exists(journalFile)) return new(false, false, "journal_pending", Inspect());
         var baseline = Read<Baseline>(baselineFile);
@@ -405,6 +434,8 @@ public sealed partial class GameTransaction {
     public void RequireWritable() {
         if (IsStandalone) {
             ValidateStandalone();
+        } else if (IsEpic) {
+            ValidateEpic();
         } else {
             var text = Manifest();
             if (Value(text, "StateFlags") != "4" || (Value(text, "UpdateResult") is var result && result.Length > 0 && result != "0"))
@@ -418,8 +449,10 @@ public sealed partial class GameTransaction {
         }
         bool stopped;
         try { stopped = gameStopped(); } catch { throw new UserError("无法确认游戏进程状态，未替换任何游戏文件"); }
-        if (!stopped) throw new UserError("请先退出流放之路（及官网更新器/PackCheck），再应用或恢复汉化");
-        if (IsStandalone) GgpkArchive.ProbeExclusiveAccess(ggpkPath);
+        if (!stopped) throw new UserError(IsStandalone
+            ? "请先退出流放之路（及官网更新器/PackCheck），再应用或恢复汉化"
+            : "请先退出流放之路，再应用或恢复汉化");
+        if (UsesGgpk) GgpkArchive.ProbeExclusiveAccess(ggpkPath);
         RequireOrdinaryPath(cacheRoot); RequireOrdinaryPath(storage); RequireOrdinaryPath(config);
     }
     private FileStream Lock() {
@@ -578,7 +611,11 @@ public sealed partial class GameTransaction {
         using var guard = Lock(); RequireWritable(); PrepareStorage();
         return EstablishBaselineInternal();
     }
-    private string RepairHint => IsStandalone ? "运行游戏目录内的 PackCheck.exe 修复后重试" : "使用 Steam 验证游戏文件完整性，再切换语言";
+    private string RepairHint => IsStandalone
+        ? "运行游戏目录内的 PackCheck.exe 修复后重试"
+        : IsEpic
+            ? "在 Epic Games Launcher 中验证游戏文件完整性，再切换语言"
+            : "使用 Steam 验证游戏文件完整性，再切换语言";
 
     private Snapshot EstablishBaselineInternal() {
         RequireWritable();
@@ -588,7 +625,7 @@ public sealed partial class GameTransaction {
         if (previousBaseline?.BuildId == snapshot.BuildId)
             throw new UserError("游戏索引或应用前备份已发生外部变化，未覆盖原备份；请恢复修改或修复游戏文件后重试");
         byte[] currentIndexBytes;
-        if (IsStandalone) {
+        if (UsesGgpk) {
             currentIndexBytes = GgpkArchive.ReadIndexBytes(ggpkPath, validateBundleIndex: true);
         } else {
             currentIndexBytes = NativeBundleValidation.ReadIndex(index);
@@ -610,7 +647,7 @@ public sealed partial class GameTransaction {
                     throw new UserError($"旧汉化补丁记录缺失或损坏，请先{RepairHint}");
                 recordedBytes = currentIndexBytes;
             }
-            Func<string, Stream> openBundle = IsStandalone
+            Func<string, Stream> openBundle = UsesGgpk
                 ? relative => GgpkArchive.OpenBundleStream(ggpkPath, relative)
                 : relative => NativeBundleValidation.OpenRead(NativeBundleValidation.Resolve(Path.Combine(game, "Bundles2"), relative));
             baselineBytes = ManagedPatchIndex.RebaseBytes(
@@ -626,15 +663,15 @@ public sealed partial class GameTransaction {
             baselineBytes = currentIndexBytes;
         }
         string baselineHash = Program.Hash(baselineBytes);
-        string effectiveBuildId = IsStandalone ? "ggpk-" + baselineHash[..16] : snapshot.BuildId;
+        string effectiveBuildId = IsStandalone || IsEpic ? LocalBuildPrefix + baselineHash[..16] : snapshot.BuildId;
         var relative = Path.Combine("baselines", effectiveBuildId, baselineHash + ".index.bin");
         DurableWrite(Stored(relative), baselineBytes);
         RequireWritable();
-        if (IsStandalone) {
+        if (UsesGgpk) {
             byte[] verifyBytes = GgpkArchive.ReadIndexBytes(ggpkPath, validateBundleIndex: false);
             if (Program.Hash(verifyBytes) != snapshot.IndexHash || Hash(Stored(relative)) != baselineHash)
                 throw new UserError("建立备份时游戏版本或索引发生变化，未建立备份");
-        } else if (Value(Manifest(), "buildid") != snapshot.BuildId || Hash(index) != snapshot.IndexHash || Hash(Stored(relative)) != baselineHash) {
+        } else if ((IsSteam && Value(Manifest(), "buildid") != snapshot.BuildId) || Hash(index) != snapshot.IndexHash || Hash(Stored(relative)) != baselineHash) {
             throw new UserError("建立备份时游戏版本或索引发生变化，未建立备份");
         }
         var originalLanguage = Language();
@@ -699,9 +736,9 @@ public sealed partial class GameTransaction {
         var baseline = Read<Baseline>(baselineFile)!;
         var allFiles = CandidateFiles(bundles).ToArray();
         if (allFiles.Length == 0 || allFiles.Any(file => !file.EndsWith(".bundle.bin", StringComparison.OrdinalIgnoreCase))) throw new UserError("补丁候选包含无效资源文件");
-        long required = new FileInfo(candidate).Length + (IsStandalone ? 32 * 1024 * 1024 : new FileInfo(index).Length);
+        long required = new FileInfo(candidate).Length + (UsesGgpk ? 32 * 1024 * 1024 : new FileInfo(index).Length);
         foreach (var file in allFiles) { RequireOrdinaryPath(file); required = checked(required + new FileInfo(file).Length); }
-        string driveTarget = IsStandalone ? ggpkPath : index;
+        string driveTarget = UsesGgpk ? ggpkPath : index;
         long availableFreeSpace;
         try {
             availableFreeSpace = new DriveInfo(Path.GetPathRoot(driveTarget)!).AvailableFreeSpace;
@@ -712,7 +749,7 @@ public sealed partial class GameTransaction {
 
         var outputHash = Hash(candidate);
         var previousActive = Read<Active>(activeFile);
-        if (IsStandalone) {
+        if (UsesGgpk) {
             return CommitStandalone(snapshot, baseline, previousActive, candidate, bundles, allFiles, releaseId, generation, mode, outputHash, originalHashes, expectedOutputs);
         }
 
@@ -723,8 +760,8 @@ public sealed partial class GameTransaction {
         DurableWrite(Stored(before), File.ReadAllBytes(index));
         var recorded = Path.Combine("transactions", Guid.NewGuid().ToString("N") + ".applied.index.bin");
         DurableWrite(Stored(recorded), File.ReadAllBytes(candidate));
-        var after = new Active(1, snapshot.BuildId, outputHash, releaseId, generation, mode, recorded, originalHashes, "steam");
-        var journal = new Journal(1, "apply", snapshot.BuildId, snapshot.IndexHash, outputHash, before, Language(), generation, previousActive, after, "steam");
+        var after = new Active(1, snapshot.BuildId, outputHash, releaseId, generation, mode, recorded, originalHashes, ClientKind);
+        var journal = new Journal(1, "apply", snapshot.BuildId, snapshot.IndexHash, outputHash, before, Language(), generation, previousActive, after, ClientKind);
         Save(journalFile, journal);
         try {
             Directory.CreateDirectory(destination);
@@ -735,7 +772,7 @@ public sealed partial class GameTransaction {
                 if (Hash(file) != Hash(target)) throw new UserError("补丁资源复制校验失败");
             }
             RequireWritable();
-            if (Value(Manifest(), "buildid") != snapshot.BuildId || Hash(index) != snapshot.IndexHash || Hash(candidate) != outputHash) throw new UserError("生成补丁期间游戏资源发生变化，未提交索引");
+            if ((IsSteam && Value(Manifest(), "buildid") != snapshot.BuildId) || Hash(index) != snapshot.IndexHash || Hash(candidate) != outputHash) throw new UserError("生成补丁期间游戏资源发生变化，未提交索引");
             AtomicIndex(candidate, index, snapshot.IndexHash);
             SetLanguage("fr"); Save(activeFile, after); File.Delete(journalFile);
             return Inspect();
@@ -782,10 +819,10 @@ public sealed partial class GameTransaction {
             liveBeforeActive?.Generation);
         var finalActive = new Active(
             1, snapshot.BuildId, outputHash, releaseId, generation, mode, recorded, originalHashes,
-            "standalone", WriterEngine: "libggpk3");
+            ClientKind, WriterEngine: "libggpk3");
         var journal = new Journal(
             1, "apply", snapshot.BuildId, snapshot.IndexHash, outputHash, before, Language(), generation, liveBeforeActive, finalActive,
-            "standalone", WriterEngine: "libggpk3");
+            ClientKind, WriterEngine: "libggpk3");
         Save(journalFile, journal);
         try {
             RequireWritable();
@@ -826,12 +863,16 @@ public sealed partial class GameTransaction {
             baseline = Read<Baseline>(baselineFile);
         }
         if (!ValidBaseline(baseline, snapshot.BuildId))
-            throw new UserError(IsStandalone ? "备份与当前官网客户端版本不同，禁止恢复旧版完整索引" : "备份与当前 Steam 版本不同，禁止恢复旧版完整索引");
+            throw new UserError(IsStandalone
+                ? "备份与当前官网客户端版本不同，禁止恢复旧版完整索引"
+                : IsEpic
+                    ? "备份与当前 Epic 客户端版本不同，禁止恢复旧版完整索引"
+                    : "备份与当前 Steam 版本不同，禁止恢复旧版完整索引");
         if (!snapshot.Baseline.Ready) throw new UserError("游戏索引与受管状态不一致，禁止覆盖第三方修改");
         if (!snapshot.Applied && snapshot.IndexHash == baseline!.IndexHash) {
-            // Steam validation, standalone official repair, or PackCheck may already have restored the index;
+            // Steam/Epic validation, standalone official repair, or PackCheck may already have restored the index;
             // undo our remaining language setting safely without touching Content.ggpk or unmanaged data.
-            if (IsStandalone && (baseline.RevertedIndexHash != null || baseline.OrigGgpkLength != null)) {
+            if ((IsStandalone || IsEpic) && (baseline.RevertedIndexHash != null || baseline.OrigGgpkLength != null || baseline.OrigBundles2Offset != null || baseline.RootBundles2EntryOffset != null)) {
                 Save(baselineFile, baseline with {
                     OrigGgpkLength = null,
                     OrigBundles2Offset = null,
@@ -845,15 +886,16 @@ public sealed partial class GameTransaction {
             if (File.Exists(activeFile)) File.Delete(activeFile);
             return Inspect();
         }
-        if (IsStandalone) {
+        if (UsesGgpk) {
             return RestoreStandalone(snapshot, baseline!);
         }
         var before = Path.Combine("transactions", Guid.NewGuid().ToString("N") + ".index.bin");
         DurableWrite(Stored(before), File.ReadAllBytes(index));
-        Save(journalFile, new Journal(1, "restore", snapshot.BuildId, snapshot.IndexHash, baseline!.IndexHash, before, Language(), null, Read<Active>(activeFile), null, "steam"));
+        Save(journalFile, new Journal(1, "restore", snapshot.BuildId, snapshot.IndexHash, baseline!.IndexHash, before, Language(), null, Read<Active>(activeFile), null, ClientKind));
         try {
             RequireWritable();
-            if (Value(Manifest(), "buildid") != snapshot.BuildId) throw new UserError("Steam 版本已变化，未恢复旧版索引");
+            if (IsSteam && Value(Manifest(), "buildid") != snapshot.BuildId) throw new UserError("Steam 版本已变化，未恢复旧版索引");
+            if (!IsSteam && Hash(index) != snapshot.IndexHash) throw new UserError("Epic 游戏资源索引已变化，未恢复旧版索引");
             AtomicIndex(Stored(baseline.IndexFile), index, snapshot.IndexHash);
             if (!OtherManagedLanguageBaselines().Any()) SetLanguage(baseline.OriginalLanguage);
             File.Delete(activeFile); File.Delete(journalFile);
@@ -872,7 +914,7 @@ public sealed partial class GameTransaction {
         DurableWrite(Stored(before), beforeIndexBytes);
         Save(journalFile, new Journal(
             1, "restore", snapshot.BuildId, snapshot.IndexHash, baseline.IndexHash, before, Language(), active?.Generation, active, null,
-            "standalone", WriterEngine: "libggpk3"));
+            ClientKind, WriterEngine: "libggpk3"));
         try {
             RequireWritable();
             var generationsToRemove = CollectUnreferencedGenerationsToRemove(
@@ -895,10 +937,12 @@ public sealed partial class GameTransaction {
         bool stopped;
         try { stopped = gameStopped(); }
         catch { throw new UserError("无法确认游戏进程状态，未修改任何配置或游戏文件", "process_probe_failed"); }
-        if (!stopped) throw new UserError("请先完全关闭游戏（及官网更新器/PackCheck），否则游戏退出时会把旧语言写回配置文件", "game_running");
-        if (IsStandalone) {
-            ValidateStandalone();
-            GgpkArchive.ProbeExclusiveAccess(ggpkPath);
+        if (!stopped) throw new UserError(IsStandalone
+            ? "请先完全关闭游戏（及官网更新器/PackCheck），否则游戏退出时会把旧语言写回配置文件"
+            : "请先完全关闭游戏，否则游戏退出时会把旧语言写回配置文件", "game_running");
+        if (IsStandalone || IsEpic) {
+            if (IsStandalone) ValidateStandalone(); else ValidateEpic();
+            if (UsesGgpk) GgpkArchive.ProbeExclusiveAccess(ggpkPath);
         } else {
             var text = Manifest();
             if (Value(text, "StateFlags") != "4" || (Value(text, "UpdateResult") is var result && result.Length > 0 && result != "0"))
@@ -915,7 +959,7 @@ public sealed partial class GameTransaction {
     }
 
     private void RestoreManagedIndexForReset(Snapshot snapshot, Baseline baseline, string previousConfigLanguage) {
-        if (IsStandalone) {
+        if (UsesGgpk) {
             var active = Read<Active>(activeFile);
             byte[] beforeIndexBytes = GgpkArchive.ReadIndexBytes(ggpkPath, validateBundleIndex: false);
             if (Program.Hash(beforeIndexBytes) != snapshot.IndexHash) throw new UserError("恢复前 Content.ggpk 索引发生变化，未执行恢复");
@@ -925,7 +969,7 @@ public sealed partial class GameTransaction {
             DurableWrite(Stored(before), beforeIndexBytes);
             Save(journalFile, new Journal(
                 1, "restore", snapshot.BuildId, snapshot.IndexHash, baseline.IndexHash, before, previousConfigLanguage, active?.Generation, active, null,
-                "standalone", WriterEngine: "libggpk3"));
+                ClientKind, WriterEngine: "libggpk3"));
             try {
                 RequireResetWritable();
                 var generationsToRemove = CollectUnreferencedGenerationsToRemove(beforeIndexBytes, baselineBytes, active?.Generation);
@@ -939,12 +983,13 @@ public sealed partial class GameTransaction {
             }
             return;
         }
-        var beforeSteam = Path.Combine("transactions", Guid.NewGuid().ToString("N") + ".index.bin");
-        DurableWrite(Stored(beforeSteam), File.ReadAllBytes(index));
-        Save(journalFile, new Journal(1, "restore", snapshot.BuildId, snapshot.IndexHash, baseline.IndexHash, beforeSteam, previousConfigLanguage, null, Read<Active>(activeFile), null, "steam"));
+        var beforeLoose = Path.Combine("transactions", Guid.NewGuid().ToString("N") + ".index.bin");
+        DurableWrite(Stored(beforeLoose), File.ReadAllBytes(index));
+        Save(journalFile, new Journal(1, "restore", snapshot.BuildId, snapshot.IndexHash, baseline.IndexHash, beforeLoose, previousConfigLanguage, null, Read<Active>(activeFile), null, ClientKind));
         try {
             RequireResetWritable();
-            if (Value(Manifest(), "buildid") != snapshot.BuildId) throw new UserError("Steam 版本已变化，未恢复旧版索引");
+            if (IsSteam && Value(Manifest(), "buildid") != snapshot.BuildId) throw new UserError("Steam 版本已变化，未恢复旧版索引");
+            if (!IsSteam && Hash(index) != snapshot.IndexHash) throw new UserError("Epic 游戏资源索引已变化，未恢复旧版索引");
             AtomicIndex(Stored(baseline.IndexFile), index, snapshot.IndexHash);
             if (File.Exists(activeFile)) File.Delete(activeFile);
             File.Delete(journalFile);
@@ -978,7 +1023,7 @@ public sealed partial class GameTransaction {
         if (File.Exists(journalFile)) {
             bool hasPoEHelperInCurrent = false;
             try {
-                byte[] idxBytes = IsStandalone
+                byte[] idxBytes = UsesGgpk
                     ? GgpkArchive.ReadIndexBytes(ggpkPath, validateBundleIndex: false)
                     : NativeBundleValidation.ReadIndex(index);
                 hasPoEHelperInCurrent = ManagedPatchIndex.HasPoEHelperReferences(idxBytes);
@@ -1005,7 +1050,7 @@ public sealed partial class GameTransaction {
             snapshot.Baseline.Ready && (snapshot.Applied || snapshot.IndexHash != baseline.IndexHash)) {
             bool hasThirdParty = false;
             try {
-                byte[] currentIndexBytes = IsStandalone
+                byte[] currentIndexBytes = UsesGgpk
                     ? GgpkArchive.ReadIndexBytes(ggpkPath, validateBundleIndex: false)
                     : NativeBundleValidation.ReadIndex(index);
                 hasThirdParty = ManagedPatchIndex.HasThirdPartyPatchReferences(currentIndexBytes);
@@ -1034,12 +1079,20 @@ public sealed partial class GameTransaction {
         var journal = Read<Journal>(journalFile); if (journal == null) return;
         RequireWritable();
         if (journal.Version != 1) throw new UserError("本机汉化事务记录损坏，请保留诊断并修复");
-        if (IsStandalone) {
+        if (UsesGgpk) {
             RecoverStandaloneInternal(journal);
             return;
         }
-        var build = Value(Manifest(), "buildid");
         var current = Hash(index);
+        string build;
+        if (IsSteam) {
+            build = Value(Manifest(), "buildid");
+        } else if (current == journal.BeforeHash || current == journal.AfterHash) {
+            // Epic pseudo build IDs are derived from the official baseline index; keep the journal's build for pending rollback.
+            build = journal.BuildId;
+        } else {
+            build = LocalBuildId(current, Read<Baseline>(baselineFile), Read<Active>(activeFile));
+        }
         if (journal.BuildId != build) {
             RetireVerifiedJournal(journal, build, current);
             return;
@@ -1124,7 +1177,7 @@ public sealed partial class GameTransaction {
             }
             // Mode-switch or post-rebase rollback when the prior generation was already removed after commit: roll back cleanly to pristine baseline.
             if (baseline == null || !ValidBaseline(baseline, journal.BuildId)) {
-                throw new UserError("原始基线缺失或损坏，无法回滚未完成事务；请运行 PackCheck.exe 修复");
+                throw new UserError($"原始基线缺失或损坏，无法回滚未完成事务；请{RepairHint}");
             }
             byte[] baselineBytes = File.ReadAllBytes(Stored(baseline.IndexFile));
             var gens = new[] { journal.Generation, journal.BeforeActive?.Generation }
@@ -1141,11 +1194,11 @@ public sealed partial class GameTransaction {
         }
 
         // Case 3: External modification (official launcher update or PackCheck repair) occurred while journal was pending.
-        RetireVerifiedJournal(journal, StandaloneBuildId(currentHash, baseline, Read<Active>(activeFile)), currentHash, currentBytes);
+        RetireVerifiedJournal(journal, LocalBuildId(currentHash, baseline, Read<Active>(activeFile)), currentHash, currentBytes);
     }
 
     private void RetireVerifiedJournal(Journal journal, string build, string current, byte[]? currentIndexBytes = null) {
-        // Steam or the standalone patcher/PackCheck can replace the patched index while a transaction is pending.
+        // Steam, Epic verification or the standalone patcher/PackCheck can replace the patched index while a transaction is pending.
         // Keep the journal and its backups as evidence, and never replay its old index.
         var baseline = Read<Baseline>(baselineFile);
         bool hasManaged = currentIndexBytes != null
@@ -1156,19 +1209,21 @@ public sealed partial class GameTransaction {
             hasManaged)
             throw new UserError(IsStandalone
                 ? "当前 Content.ggpk 索引仍含受管补丁或无法核实旧事务，请先运行游戏目录内的 PackCheck.exe 修复"
-                : "当前游戏索引仍含受管补丁或无法核实旧事务，请先使用 Steam 验证游戏文件完整性");
+                : IsEpic
+                    ? "当前游戏索引仍含受管补丁或无法核实旧事务，请先在 Epic Games Launcher 中验证游戏文件完整性后重试"
+                    : "当前游戏索引仍含受管补丁或无法核实旧事务，请先使用 Steam 验证游戏文件完整性");
         var archived = Path.Combine(storage, "transactions", "interrupted-" + Guid.NewGuid().ToString("N") + ".json");
         Directory.CreateDirectory(Path.GetDirectoryName(archived)!);
         RequireOrdinaryPath(archived);
         RequireWritable();
-        if (IsStandalone) {
+        if (UsesGgpk) {
             byte[] verifyBytes = GgpkArchive.ReadIndexBytes(ggpkPath, validateBundleIndex: false);
             if (Program.Hash(verifyBytes) != current)
                 throw new UserError("Content.ggpk 索引已变化，请等待更新完成后重试");
-        } else if (Value(Manifest(), "buildid") != build || Hash(index) != current) {
-            throw new UserError("Steam 版本或索引已变化，请等待更新完成后重试");
+        } else if ((IsSteam && Value(Manifest(), "buildid") != build) || Hash(index) != current) {
+            throw new UserError(IsEpic ? "Epic 版本或索引已变化，请等待更新完成后重试" : "Steam 版本或索引已变化，请等待更新完成后重试");
         }
-        if (!IsStandalone) {
+        if (!UsesGgpk) {
             var temporary = index + ".poehelper-next";
             if (File.Exists(temporary)) { RequireOrdinaryPath(temporary); File.Delete(temporary); }
         }
@@ -1252,8 +1307,9 @@ public sealed partial class GameTransaction {
         int recoveryCases = RecoverySelfTest(Path.Combine(root, "recovery"));
         int standaloneCases = StandaloneGgpkSelfTest(Path.Combine(root, "standalone"));
         int resetCases = ResetToEnglishSelfTest(Path.Combine(root, "reset-to-english"));
-        return new { passed = true, cases = 18 + WorkflowSelfTest(Path.Combine(root, "workflow")) + installationCases + recoveryCases + standaloneCases + resetCases,
-            installationCases, recoveryCases, standaloneCases, resetCases };
+        int epicCases = EpicBundles2SelfTest(Path.Combine(root, "epic-bundles2"));
+        return new { passed = true, cases = 18 + WorkflowSelfTest(Path.Combine(root, "workflow")) + installationCases + recoveryCases + standaloneCases + resetCases + epicCases,
+            installationCases, recoveryCases, standaloneCases, resetCases, epicCases };
         } finally {
             if (Directory.Exists(root) && Within(Path.GetFullPath(directory), root) && Path.GetFileName(root).StartsWith("transaction-fixture-", StringComparison.Ordinal)) {
                 if (OperatingSystem.IsWindows()) Microsoft.VisualBasic.FileIO.FileSystem.DeleteDirectory(root, Microsoft.VisualBasic.FileIO.UIOption.OnlyErrorDialogs, Microsoft.VisualBasic.FileIO.RecycleOption.SendToRecycleBin);
@@ -1893,6 +1949,57 @@ public sealed partial class GameTransaction {
             throw new InvalidDataException("Restoring final standalone client did not restore original language=en");
 
         return 14;
+    }
+
+    private static int EpicBundles2SelfTest(string root) {
+        var game = Path.Combine(root, "Epic Games", "PathOfExile");
+        var store = Path.Combine(root, "epic-cache");
+        var ini = Path.Combine(root, "Documents", "My Games", "Path of Exile", "production_Config.ini");
+        Directory.CreateDirectory(Path.Combine(game, "Bundles2"));
+        Directory.CreateDirectory(Path.GetDirectoryName(ini)!);
+        File.WriteAllBytes(Path.Combine(game, "PathOfExile_x64EGS.exe"), []);
+        var targetIndex = Path.Combine(game, "Bundles2", "_.index.bin");
+        var original = FixtureIndex();
+        File.WriteAllBytes(targetIndex, original);
+        File.WriteAllText(ini, "[LANGUAGE]\r\nlanguage=en\r\nchat_language=en\r\n[OTHER]\r\nkeep=true\r\n");
+
+        var tx = new GameTransaction(game, store, ini, () => true);
+        if (tx.ClientKind != "epic" || tx.UsesGgpk)
+            throw new InvalidDataException("Epic loose Bundles2 client was not detected");
+        var baselineSnapshot = tx.EstablishBaseline();
+        var baseline = Read<Baseline>(tx.baselineFile)!;
+        if (!baselineSnapshot.Baseline.Ready || baseline.ClientKind != "epic" || !baseline.BuildId.StartsWith("epic-", StringComparison.Ordinal))
+            throw new InvalidDataException("Epic baseline creation/metadata failed without a Steam manifest");
+
+        var stage = Path.Combine(tx.StagingRoot, "epic-g1");
+        Directory.CreateDirectory(stage);
+        var candidate = Path.Combine(stage, "candidate.index.bin");
+        File.WriteAllText(candidate, "epic-patched-index");
+        var bundle = Path.Combine(stage, "bundles");
+        Directory.CreateDirectory(bundle);
+        File.WriteAllText(Path.Combine(bundle, "0.bundle.bin"), "bundle");
+        tx.Commit(candidate, bundle, "epic-v1", "epic1");
+        var active = Read<Active>(tx.activeFile)!;
+        if (!tx.Inspect().Applied || tx.Inspect().ClientKind != "epic" || active.ClientKind != "epic" || !File.ReadAllText(ini).Contains("language=fr"))
+            throw new InvalidDataException("Epic loose Bundles2 commit did not record an epic active transaction");
+
+        tx.Restore();
+        if (!File.ReadAllBytes(targetIndex).AsSpan().SequenceEqual(original) || !File.ReadAllText(ini).Contains("language=en") || File.Exists(tx.activeFile))
+            throw new InvalidDataException("Epic restore failed");
+
+        tx.Commit(candidate, bundle, "epic-v1", "epic2");
+        File.WriteAllBytes(targetIndex, original);
+        var reverted = tx.Inspect();
+        if (reverted.Applied || !reverted.ExternalRevertDetected || reverted.ExternalRevertCode != EpicExternalRestoreCode)
+            throw new InvalidDataException("Epic external verification revert was not detected");
+        tx.Restore();
+        if (!File.ReadAllBytes(targetIndex).AsSpan().SequenceEqual(original) || !File.ReadAllText(ini).Contains("language=en"))
+            throw new InvalidDataException("Epic restore after external verification modified game files or failed to restore language");
+
+        bool blocked = false;
+        try { new GameTransaction(game, store, ini, () => false).RequireWritable(); } catch (UserError) { blocked = true; }
+        if (!blocked) throw new InvalidDataException("Epic running process was not blocked");
+        return 7;
     }
 
     private static int ResetToEnglishSelfTest(string root) {
