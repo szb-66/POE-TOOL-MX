@@ -1509,7 +1509,7 @@ export class BagRuntimeController {
     return true
   }
 
-  async captureBagTemplate(window, shared, type) {
+  async captureBagTemplate(window, shared, type, python = null, getBounds = getGameClientPhysicalBounds) {
     try {
       if (this.stashProcess || this.stashWorkerRunActive || this.stashWorker?.hasActiveRun?.()) {
         throw new Error('入库进行中，暂时不能替换模板')
@@ -1532,10 +1532,35 @@ export class BagRuntimeController {
       if (result?.canceled) return { success: false, canceled: true, error: result.error || '' }
       if (result?.success === false) return { success: false, error: result.error?.message || '框选失败' }
       this.pendingTitle = null
+      let gameBounds = this.latestDetectionState?.gameBounds || null
+      const effectivePython = python || this.activePython
+      if (!gameBounds && effectivePython && typeof getBounds === 'function') {
+        try {
+          const boundsResult = await getBounds({
+            pythonPath: effectivePython?.detectPythonPath?.(),
+            gameWindowTitles: shared?.gameWindowTitles?.getTitles?.(),
+            gameWindowProcessNames: shared?.gameWindowTitles?.getProcessNames?.(),
+            currentServerId: shared?.server?.id || shared?.server?.mode || ''
+          })
+          const probed = normalizeOptionalGameBounds(boundsResult?.success ? boundsResult.clientRect : null)
+          if (probed) {
+            const selected = result?.selectedRegion
+            const withinProbed = !selected || (
+              Number(selected.left) >= probed.left - 24 &&
+              Number(selected.top) >= probed.top - 24 &&
+              Number(selected.right) <= probed.right + 24 &&
+              Number(selected.bottom) <= probed.bottom + 24
+            )
+            if (withinProbed) gameBounds = probed
+          }
+        } catch {
+          // 探测游戏客户区失败时静默降级，不阻断手动框选保存
+        }
+      }
       return await this.saveTitleCapture(shared, {
         type,
         item: result,
-        gameBounds: this.latestDetectionState?.gameBounds || null,
+        gameBounds,
         time: Date.now()
       })
     } catch (error) {

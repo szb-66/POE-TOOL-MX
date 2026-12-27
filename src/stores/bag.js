@@ -38,6 +38,8 @@ export const useBagStore = defineStore('bag', () => {
   const inventoryLayout = ref(defaults.inventoryLayout)
   const isDetecting = ref(false)
   const isMatched = ref(false)
+  const isGameForeground = ref(false)
+  const isInventoryMatched = ref(false)
   const isStashMatched = ref(false)
   const isAllflameReceiverMatched = ref(false)
   const isStashing = ref(false)
@@ -112,6 +114,8 @@ export const useBagStore = defineStore('bag', () => {
   function setDetectionStatus(status) { isDetecting.value = Boolean(status) }
   function setMatchedStatus(status, detail = {}) {
     isMatched.value = Boolean(status)
+    isGameForeground.value = Boolean(detail.foreground)
+    isInventoryMatched.value = Boolean(detail.inventoryReady)
     isStashMatched.value = Boolean(detail.stashReady ?? detail.ready)
     isAllflameReceiverMatched.value = Boolean(detail.allflameReceiverReady)
   }
@@ -171,6 +175,8 @@ export const useBagStore = defineStore('bag', () => {
   function resetStates() {
     isDetecting.value = false
     isMatched.value = false
+    isGameForeground.value = false
+    isInventoryMatched.value = false
     isStashMatched.value = false
     isAllflameReceiverMatched.value = false
     isStashing.value = false
@@ -182,7 +188,7 @@ export const useBagStore = defineStore('bag', () => {
 
   return {
     moduleEnabled, allflameReceiverEnabled, forceUniqueStash, visualOccupancyEnabled, speedMode, speedProfile, templates, matchThreshold, blacklist, inventoryLayout,
-    isDetecting, isMatched, isStashMatched, isAllflameReceiverMatched, isStashing, stashProgress, stashStats, lastStopReason, lastFailure,
+    isDetecting, isMatched, isGameForeground, isInventoryMatched, isStashMatched, isAllflameReceiverMatched, isStashing, stashProgress, stashStats, lastStopReason, lastFailure,
     setModuleEnabled, setAllflameReceiverEnabled, setForceUniqueStash, setVisualOccupancyEnabled, setSpeedMode, setSpeedProfile,
     setTemplateRegion, applyTemplateCapture, clearCaptureMetadata, setMatchThreshold, setBlacklist, setInventoryLayout,
     setDetectionStatus, setMatchedStatus, setStashingStatus, setStopReason,

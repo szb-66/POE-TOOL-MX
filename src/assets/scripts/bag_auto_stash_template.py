@@ -1545,7 +1545,7 @@ class InterfaceMatcher:
         mon_h = self._containing_monitor_height(bounds)
         if mon_h > 0:
             ratio_down = float(bounds["height"]) / float(mon_h)
-            if 0.75 <= ratio_down <= 0.985:
+            if 0.40 <= ratio_down <= 0.985:
                 candidates.append(ratio_down)
             elif abs(bounds["height"] - mon_h) <= 4 and base_score >= 0.55:
                 candidates.append(1.06)

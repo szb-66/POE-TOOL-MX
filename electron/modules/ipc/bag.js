@@ -47,7 +47,7 @@ export function registerBagHandlers(python, window, fileWatcher, shared = {}) {
   ipcMain.handle('bag-speed-profile-get', async () => controller.getSpeedProfile())
   ipcMain.handle('bag-speed-profile-reset', async () => controller.resetSpeedProfile())
   ipcMain.handle('capture-bag-template', async (_event, type) => {
-    const result = await controller.captureBagTemplate(window, shared, type)
+    const result = await controller.captureBagTemplate(window, shared, type, python)
     if (result?.success) {
       try { shared?.onboardingTelemetry?.recordMilestone?.('onboarding_completed') } catch { /* ignore telemetry failure */ }
     }

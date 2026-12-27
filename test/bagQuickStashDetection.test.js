@@ -736,3 +736,149 @@ print(json.dumps({
   assert.deepEqual(payload.shape2, [6, 8])
   assert.equal(payload.val2, 22)
 })
+
+test('InterfaceMatcher 在 3440x1440 显示器切至 1600x900 窗口模式且旧模板无 capture_game_bounds 时通过缩放回退命中', { skip: !hasCv2 }, () => {
+  const payload = runPythonJson(`
+import importlib.util, json, sys
+import cv2, numpy as np
+sys.dont_write_bytecode = True
+spec = importlib.util.spec_from_file_location("bag", ${JSON.stringify(bagScriptPath)})
+module = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(module)
+module.ensure_vision_dependencies()
+
+rng = np.random.default_rng(2026)
+inv_tpl = rng.integers(25, 235, size=(56, 112), dtype=np.uint8)
+stash_tpl = rng.integers(25, 235, size=(60, 140), dtype=np.uint8)
+cv2.rectangle(inv_tpl, (6, 6), (105, 49), 250, 2)
+cv2.rectangle(stash_tpl, (6, 6), (133, 53), 245, 2)
+
+# 旧模板采集于 3440x1440 全屏，无 capture_game_bounds；当前在 3440x1440 显示器上切到 1600x900 窗口模式（ratio=0.625 < 0.75）
+live_bounds = {"left": 920, "top": 270, "right": 2520, "bottom": 1170, "width": 1600, "height": 900}
+scale = 900.0 / 1440.0
+inv_live = cv2.resize(inv_tpl, (int(round(inv_tpl.shape[1] * scale)), int(round(inv_tpl.shape[0] * scale))), interpolation=cv2.INTER_AREA)
+stash_live = cv2.resize(stash_tpl, (int(round(stash_tpl.shape[1] * scale)), int(round(stash_tpl.shape[0] * scale))), interpolation=cv2.INTER_AREA)
+
+inv_live_pos = (live_bounds["right"] - 220, live_bounds["top"] + 42)
+stash_live_pos = (live_bounds["left"] + 180, live_bounds["top"] + 40)
+
+class FakeScreen:
+    monitors = [
+        {"left": 0, "top": 0, "width": 3440, "height": 1440},
+        {"left": 0, "top": 0, "width": 3440, "height": 1440},
+    ]
+
+def fake_capture(region):
+    l, t, r, b = int(region["left"]), int(region["top"]), int(region["right"]), int(region["bottom"])
+    canvas = np.full((b - t, r - l), 14, dtype=np.uint8)
+    for (px, py), tpl in [(inv_live_pos, inv_live), (stash_live_pos, stash_live)]:
+        th, tw = tpl.shape
+        x0, y0, x1, y1 = max(l, px), max(t, py), min(r, px + tw), min(b, py + th)
+        if x1 > x0 and y1 > y0:
+            canvas[y0 - t:y1 - t, x0 - l:x1 - l] = tpl[y0 - py:y1 - py, x0 - px:x1 - px]
+    return canvas
+
+matcher = object.__new__(module.InterfaceMatcher)
+matcher.config = {
+    "active_targets": ["inventory", "stash"],
+    "match_threshold": 0.8,
+    "templates": {
+        "inventory_region": {"left": 3000, "top": 40, "right": 3180, "bottom": 120},
+        "stash_region": {"left": 300, "top": 40, "right": 500, "bottom": 120},
+    },
+}
+matcher.templates = {"inventory": inv_tpl, "stash": stash_tpl}
+matcher._active_targets = {"inventory", "stash"}
+matcher._sct = FakeScreen()
+matcher._game_bounds = None
+matcher._tracked_anchors = {}
+matcher._resized_templates = {}
+matcher._last_fallback_at = {}
+matcher._last_fallback_bounds = {}
+matcher._last_translation_hint = None
+matcher._capture = fake_capture
+matcher.set_game_bounds(live_bounds)
+
+cands = matcher._fallback_scale_candidates(live_bounds, 0.2)
+matches, scores = matcher.check_interface()
+print(json.dumps({
+    "cands": [round(c, 4) for c in cands],
+    "stashMatched": matches["stashMatched"],
+    "inventoryMatched": matches["inventoryMatched"],
+    "invScore": round(scores["inventoryScore"], 3),
+    "stashScore": round(scores["stashScore"], 3),
+}))
+`)
+  assert.deepEqual(payload.cands, [0.625], '900/1440 窗口缩放比例应进入回退候选')
+  assert.equal(payload.inventoryMatched, true)
+  assert.equal(payload.stashMatched, true)
+  assert.ok(payload.invScore >= 0.95)
+  assert.ok(payload.stashScore >= 0.95)
+})
+
+test('captureBagTemplate 在检测未启动时自动补采游戏窗口 clientRect 作为 gameBounds，且仅在框选落入游戏窗口内时写入', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bag-capture-bounds-'))
+  try {
+    const controller = new BagRuntimeController({
+      app: { isPackaged: false, getPath: () => tmpDir, getAppPath: () => repoRoot },
+      nativeImage: { createFromPath: () => ({ isEmpty: () => false, getSize: () => ({ width: 100, height: 48 }) }) },
+      screen: { getAllDisplays: () => [] }
+    })
+    const gameClientRect = { left: 200, top: 100, right: 2120, bottom: 1180, width: 1920, height: 1080 }
+    const fakePython = { detectPythonPath: () => 'python.exe' }
+    const shared = { templateDir: tmpDir }
+
+    // 1) 框选区域在游戏窗口内：应补采并持久化 gameBounds
+    const inBoundsRes = await controller.captureBagTemplate(
+      {
+        pickScreenRegion: async () => ({
+          success: true,
+          png: Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+          displayId: '1',
+          scaleFactor: 1,
+          displayPhysicalBounds: { x: 0, y: 0, width: 3440, height: 1440 },
+          templateSize: { width: 100, height: 48 },
+          selectedRegion: { left: 1700, top: 140, right: 1800, bottom: 188 }
+        })
+      },
+      shared,
+      'inventoryTitle',
+      fakePython,
+      async () => ({ success: true, clientRect: gameClientRect })
+    )
+    assert.equal(inBoundsRes.success, true)
+    assert.deepEqual(inBoundsRes.metadata.gameBounds, gameClientRect)
+
+    // 2) 框选区域不在游戏窗口内：不误挂无关的 gameBounds
+    const outOfBoundsRes = await controller.captureBagTemplate(
+      {
+        pickScreenRegion: async () => ({
+          success: true,
+          png: Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+          displayId: '1',
+          scaleFactor: 1,
+          displayPhysicalBounds: { x: 0, y: 0, width: 3440, height: 1440 },
+          templateSize: { width: 100, height: 48 },
+          selectedRegion: { left: 10, top: 10, right: 110, bottom: 58 }
+        })
+      },
+      shared,
+      'stashTitle',
+      fakePython,
+      async () => ({ success: true, clientRect: gameClientRect })
+    )
+    assert.equal(outOfBoundsRes.success, true)
+    assert.equal('gameBounds' in outOfBoundsRes.metadata, false)
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true })
+  }
+})
+
+test('BagView 与 bagStore 区分“等待切回游戏窗口”“已识别背包，等待打开仓库”与“等待仓库与背包同时打开”', () => {
+  const storeSource = fs.readFileSync(path.join(repoRoot, 'src/stores/bag.js'), 'utf8')
+  const bagViewSource = fs.readFileSync(path.join(repoRoot, 'src/domains/bag/BagView.vue'), 'utf8')
+  assert.match(storeSource, /isGameForeground\.value = Boolean\(detail\.foreground\)/)
+  assert.match(storeSource, /isInventoryMatched\.value = Boolean\(detail\.inventoryReady\)/)
+  assert.match(bagViewSource, /if \(!bagStore\.isGameForeground\) return \{ type: 'info', text: '等待切回游戏窗口' \}/)
+  assert.match(bagViewSource, /if \(bagStore\.isInventoryMatched\) return \{ type: 'warning', text: '已识别背包，等待打开仓库' \}/)
+})

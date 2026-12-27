@@ -894,7 +894,10 @@ function isAbnormalStop(reason) {
 const detectionStatus = computed(() => {
   if (!bagStore.moduleEnabled) return { type: 'info', text: '模块未启用' }
   if (bagStore.isStashMatched) return { type: 'success', text: '仓库与背包已就绪' }
-  return bagStore.isDetecting ? { type: 'warning', text: '等待仓库与背包同时打开' } : { type: 'danger', text: '检测已停止' }
+  if (!bagStore.isDetecting) return { type: 'danger', text: '检测已停止' }
+  if (!bagStore.isGameForeground) return { type: 'info', text: '等待切回游戏窗口' }
+  if (bagStore.isInventoryMatched) return { type: 'warning', text: '已识别背包，等待打开仓库' }
+  return { type: 'warning', text: '等待仓库与背包同时打开' }
 })
 const hasRunStats = computed(() => bagStore.stashStats.scannedSlots > 0)
 const speedProfileSummaryText = computed(() => {
