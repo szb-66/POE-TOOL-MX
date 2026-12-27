@@ -49,6 +49,7 @@ from poe_runtime_common import (  # noqa: E402
     foreground_game_client_state,
     foreground_game_state,
     get_cursor_pos,
+    is_process_elevated,
     resolve_adaptive_profile,
     resolve_automation_timing_mode,
     get_win32_api,
@@ -388,7 +389,10 @@ STEP_STATE_NOT_DISPATCHED = "not_dispatched"
 STEP_STATE_PRESSED = "pressed"
 STEP_STATE_RELEASED = "released"
 STEP_STATE_PARKED = "parked"
+STEP_STATE_CANCELLED = "cancelled"
 STEP_STATE_UNKNOWN = "unknown"
+MECHANIC_STEP_PROTOCOL_VERSION = 1
+_WORKER_OCR_INIT_COUNT = 0
 
 DEFAULT_FRAME_TTL_MS = 1200.0
 DEFAULT_PACER_INITIAL_BEAT_MS = 320.0
@@ -755,6 +759,50 @@ class ActionStepReceipt:
         )
 
 
+def _validate_step_request_contract(req: ActionStepRequest) -> tuple[bool, str, str]:
+    """本地与远端执行器共享的严格单步动作契约校验。"""
+    if not isinstance(req, ActionStepRequest):
+        return False, "invalid_request", "执行请求对象无效"
+    if str(req.action_type or "") not in _ALLOWED_STEP_ACTIONS:
+        return False, "invalid_action", f"不支持的动作类型：{req.action_type}"
+    if not str(req.session_id or "").strip():
+        return False, "invalid_request", "缺少会话标识 session_id"
+    if int(req.generation) < 1 or int(req.seq) < 1:
+        return False, "invalid_request", "会话代际或动作序号必须为正整数"
+    if not _is_valid_window_generation(req.window_gen):
+        return False, "invalid_window_gen", "缺少有效的窗口客户区代际信息，拒绝执行"
+    if not _point_in_client_gen(req.target_x, req.target_y, req.window_gen):
+        return False, "target_out_of_bounds", "目标坐标超出当前游戏客户区边界，拒绝执行"
+    if req.allowed_bounds is not None:
+        ax1, ay1, ax2, ay2 = (int(v) for v in req.allowed_bounds)
+        if ax1 > ax2 or ay1 > ay2:
+            return False, "target_out_of_bounds", "合法槽位边界上下界无效，拒绝执行"
+        if not (ax1 <= int(req.target_x) <= ax2 and ay1 <= int(req.target_y) <= ay2):
+            return False, "target_out_of_bounds", "目标坐标超出合法卡片/槽位范围，拒绝执行"
+    if req.park_x is not None or req.park_y is not None:
+        if req.park_x is None or req.park_y is None or not _point_in_client_gen(req.park_x, req.park_y, req.window_gen):
+            return False, "target_out_of_bounds", "停泊坐标超出当前游戏客户区边界，拒绝执行"
+    return True, "", ""
+
+
+def _clamp_bounds_to_client_gen(
+    bounds: tuple[int, int, int, int] | None,
+    win_gen: dict[str, Any],
+) -> tuple[int, int, int, int]:
+    cl = int(win_gen["clientLeft"])
+    ct = int(win_gen["clientTop"])
+    cr = cl + int(win_gen["clientWidth"])
+    cb = ct + int(win_gen["clientHeight"])
+    if bounds is None:
+        return (cl, ct, max(cl, cr - 1), max(ct, cb - 1))
+    bx1, by1, bx2, by2 = (int(v) for v in bounds)
+    x1 = max(cl, min(cr, bx1))
+    y1 = max(ct, min(cb, by1))
+    x2 = max(x1, min(cr, bx2))
+    y2 = max(y1, min(cb, by2))
+    return (x1, y1, x2, y2)
+
+
 class LocalCancellableStepExecutor:
     """受限本地单步可取消执行器：动作/坐标/代际/单会话/递增序号强校验、取消与 LEFTDOWN 同临界区串行化、已按下必释放。"""
 
@@ -824,26 +872,7 @@ class LocalCancellableStepExecutor:
         return True, "", ""
 
     def _validate_request_contract(self, req: ActionStepRequest) -> tuple[bool, str, str]:
-        if not isinstance(req, ActionStepRequest):
-            return False, "invalid_request", "执行请求对象无效"
-        if str(req.action_type or "") not in _ALLOWED_STEP_ACTIONS:
-            return False, "invalid_action", f"不支持的动作类型：{req.action_type}"
-        if not str(req.session_id or "").strip():
-            return False, "invalid_request", "缺少会话标识 session_id"
-        if int(req.generation) < 1 or int(req.seq) < 1:
-            return False, "invalid_request", "会话代际或动作序号必须为正整数"
-        if not _is_valid_window_generation(req.window_gen):
-            return False, "invalid_window_gen", "缺少有效的窗口客户区代际信息，拒绝执行"
-        if not _point_in_client_gen(req.target_x, req.target_y, req.window_gen):
-            return False, "target_out_of_bounds", "目标坐标超出当前游戏客户区边界，拒绝执行"
-        if req.allowed_bounds is not None:
-            ax1, ay1, ax2, ay2 = (int(v) for v in req.allowed_bounds)
-            if not (ax1 <= int(req.target_x) <= ax2 and ay1 <= int(req.target_y) <= ay2):
-                return False, "target_out_of_bounds", "目标坐标超出合法卡片/槽位范围，拒绝执行"
-        if req.park_x is not None or req.park_y is not None:
-            if req.park_x is None or req.park_y is None or not _point_in_client_gen(req.park_x, req.park_y, req.window_gen):
-                return False, "target_out_of_bounds", "停泊坐标超出当前游戏客户区边界，拒绝执行"
-        return True, "", ""
+        return _validate_step_request_contract(req)
 
     def execute_step(self, req: ActionStepRequest) -> ActionStepReceipt:
         valid_req, v_code, v_msg = self._validate_request_contract(req)
@@ -1092,6 +1121,489 @@ class LocalCancellableStepExecutor:
                 receipt.parked_at = time.monotonic()
 
             receipt.final_cursor = self.cursor_getter()
+            return receipt
+        finally:
+            with self._lock:
+                self._in_flight = False
+                self._receipt_cache[cache_key] = receipt
+                if len(self._receipt_cache) > 64:
+                    oldest_key = next(iter(self._receipt_cache))
+                    self._receipt_cache.pop(oldest_key, None)
+
+
+class RemoteHostStepTransport:
+    """经由 stdout/stdin JSON 桥接 Electron 主进程 <-> broker.js <-> host.py 的玩法单步传输层。"""
+
+    def __init__(self, emit_fn: Callable[..., Any], *, run_id: str = ""):
+        self._emit = emit_fn
+        self._run_id = str(run_id or "")
+        self._lock = threading.Lock()
+        self._pending_events: dict[str, threading.Event] = {}
+        self._pending_receipts: dict[str, dict[str, Any]] = {}
+        self._cancel_event = threading.Event()
+        self._disconnected = False
+        self._disconnect_reason = ""
+
+    def deliver_receipt(self, step_request_id: str, receipt: dict[str, Any]) -> bool:
+        key = str(step_request_id or "")
+        if not key or not isinstance(receipt, dict):
+            return False
+        with self._lock:
+            ev = self._pending_events.get(key)
+            if ev is None:
+                return False
+            self._pending_receipts[key] = dict(receipt)
+            ev.set()
+            return True
+
+    def mark_disconnected(self, reason: str = "高权限输入通道连接已断开") -> None:
+        with self._lock:
+            self._disconnected = True
+            self._disconnect_reason = str(reason or "高权限输入通道连接已断开")
+            for key, ev in list(self._pending_events.items()):
+                self._pending_receipts.setdefault(
+                    key,
+                    {
+                        "state": STEP_STATE_UNKNOWN,
+                        "dispatchedPress": False,
+                        "cancelled": True,
+                        "errorCode": "HOST_DISCONNECTED",
+                        "errorMessage": self._disconnect_reason,
+                    },
+                )
+                ev.set()
+
+    def cancel(self, *, session_id: str = "", generation: int | None = None, reason: str = "cancel") -> None:
+        self._cancel_event.set()
+        try:
+            payload: dict[str, Any] = {
+                "sessionId": str(session_id or ""),
+                "reason": str(reason or "cancel"),
+            }
+            if generation is not None and int(generation) >= 1:
+                payload["generation"] = int(generation)
+            if self._run_id:
+                payload["runId"] = self._run_id
+            self._emit("mechanic_step_cancel", **payload)
+        except Exception:
+            pass
+
+    def execute(
+        self,
+        step_request_id: str,
+        wire_request: dict[str, Any],
+        *,
+        timeout_sec: float = 4.0,
+        cancel_grace_sec: float = 0.45,
+    ) -> dict[str, Any]:
+        key = str(step_request_id or "")
+        ev = threading.Event()
+        with self._lock:
+            if self._disconnected:
+                return {
+                    "state": STEP_STATE_UNKNOWN,
+                    "dispatchedPress": False,
+                    "cancelled": True,
+                    "errorCode": "HOST_DISCONNECTED",
+                    "errorMessage": self._disconnect_reason or "高权限输入通道已断开",
+                }
+            self._cancel_event.clear()
+            self._pending_events[key] = ev
+        try:
+            req_fields: dict[str, Any] = {
+                "stepRequestId": key,
+                "request": wire_request,
+            }
+            if self._run_id:
+                req_fields["runId"] = self._run_id
+            self._emit("mechanic_step_request", **req_fields)
+
+            deadline = time.monotonic() + max(0.05, float(timeout_sec))
+            cancelled_sent = False
+            while True:
+                if ev.is_set():
+                    break
+                now = time.monotonic()
+                if now >= deadline:
+                    break
+                if self._cancel_event.is_set() and not cancelled_sent:
+                    cancelled_sent = True
+                    deadline = min(deadline, now + max(0.05, float(cancel_grace_sec)))
+                ev.wait(timeout=min(0.02, max(0.001, deadline - now)))
+
+            with self._lock:
+                receipt = self._pending_receipts.pop(key, None)
+            if receipt is not None:
+                return receipt
+
+            # 回执丢失或超时：发撤销通知 Host 并上报 unknown 停机，绝不静默重试！
+            self.cancel(
+                session_id=str(wire_request.get("sessionId") or ""),
+                generation=int(wire_request.get("generation") or 0) or None,
+                reason="receipt_timeout" if not cancelled_sent else "cancel_receipt_lost",
+            )
+            return {
+                "state": STEP_STATE_UNKNOWN,
+                "dispatchedPress": False,
+                "cancelled": bool(cancelled_sent),
+                "errorCode": "receipt_lost" if cancelled_sent else "receipt_timeout",
+                "errorMessage": "高权限单步回执丢失或超时，结果未知，已安全停机（禁止重试）",
+            }
+        finally:
+            with self._lock:
+                self._pending_events.pop(key, None)
+                self._pending_receipts.pop(key, None)
+
+
+class RemoteHostStepExecutor:
+    """远端高权限 Host 代理执行器：与 LocalCancellableStepExecutor 严格共享 ActionStepRequest/ActionStepReceipt 契约。
+
+    职责边界：
+    - 视觉/OCR 进程保持普通权限，绝不直接向管理员游戏发鼠标点击；
+    - 本执行器在派发前执行本地守卫、人工抢鼠基线核对与 pre_press_verifier 实时微块复验，
+      再将版本化单步请求经主进程委托给 host.py 专用串行执行线程；
+    - 仅传递相对剩余有效期 frameRemainingMs（不跨进程混减时钟），回执返回后校核 finalCursor 并交接移鼠基线；
+    - 管道断连、回执丢失、超时均上报 unknown 停机，绝不静默重试、绝不自动切回本地执行。
+    """
+
+    def __init__(
+        self,
+        *,
+        stop_event: threading.Event,
+        transport: Any,
+        cursor_getter: Callable[[], tuple[int, int] | None],
+        guard_checker: Callable[[], tuple[bool, str | None, str | None]],
+        window_gen_reader: Callable[[], dict[str, Any] | None],
+        expected_cursor_getter: Callable[[], tuple[int, int] | None],
+        expected_cursor_setter: Callable[[tuple[int, int] | None], None],
+        stop_on_mouse_move: bool = True,
+        mouse_move_threshold_px: float = 28.0,
+        receipt_timeout_margin_sec: float = 1.5,
+    ):
+        self.stop_event = stop_event
+        self.transport = transport
+        self.cursor_getter = cursor_getter
+        self.guard_checker = guard_checker
+        self.window_gen_reader = window_gen_reader
+        self.expected_cursor_getter = expected_cursor_getter
+        self.expected_cursor_setter = expected_cursor_setter
+        self.stop_on_mouse_move = bool(stop_on_mouse_move)
+        self.mouse_move_threshold_px = max(12.0, min(200.0, float(mouse_move_threshold_px)))
+        self.receipt_timeout_margin_sec = max(0.2, float(receipt_timeout_margin_sec))
+
+        self._lock = threading.Lock()
+        self._in_flight = False
+        self._cancelled = False
+        self._active_session_id: str | None = None
+        self._active_generation: int = 0
+        self._last_seq: int = 0
+        self._receipt_cache: dict[tuple[str, int, int], ActionStepReceipt] = {}
+
+    def cancel(self) -> None:
+        with self._lock:
+            self._cancelled = True
+            sid = self._active_session_id or ""
+            gen = self._active_generation if self._active_generation >= 1 else None
+        self.stop_event.set()
+        if self.transport is not None and hasattr(self.transport, "cancel"):
+            try:
+                self.transport.cancel(session_id=sid, generation=gen, reason="user_stopped")
+            except Exception:
+                pass
+
+    def is_cancelled(self) -> bool:
+        with self._lock:
+            return self._cancelled or self.stop_event.is_set()
+
+    def is_input_idle(self) -> bool:
+        with self._lock:
+            return not self._in_flight
+
+    def execute_step(self, req: ActionStepRequest) -> ActionStepReceipt:
+        valid_req, v_code, v_msg = _validate_step_request_contract(req)
+        if not valid_req:
+            return ActionStepReceipt(
+                seq=int(getattr(req, "seq", 0) or 0),
+                state=STEP_STATE_NOT_DISPATCHED,
+                error_code=v_code,
+                error_message=v_msg,
+            )
+
+        session_id = str(req.session_id).strip()
+        gen = int(req.generation)
+        seq = int(req.seq)
+        cache_key = (session_id, gen, seq)
+
+        with self._lock:
+            cached = self._receipt_cache.get(cache_key)
+            if cached is not None:
+                return ActionStepReceipt(
+                    seq=cached.seq,
+                    state=cached.state,
+                    pressed_at=cached.pressed_at,
+                    released_at=cached.released_at,
+                    parked_at=cached.parked_at,
+                    final_cursor=cached.final_cursor,
+                    error_code=cached.error_code,
+                    error_message=cached.error_message,
+                    cancelled=cached.cancelled,
+                    idempotent_replay=True,
+                )
+            if self._active_session_id is not None and self._active_session_id != session_id:
+                return ActionStepReceipt(
+                    seq=seq,
+                    state=STEP_STATE_NOT_DISPATCHED,
+                    error_code="session_mismatch",
+                    error_message="远端执行器仅允许单活跃会话，拒绝串会话请求",
+                )
+            if self._active_session_id is not None:
+                if gen < self._active_generation or (gen == self._active_generation and seq <= self._last_seq):
+                    return ActionStepReceipt(
+                        seq=seq,
+                        state=STEP_STATE_NOT_DISPATCHED,
+                        error_code="seq_out_of_order",
+                        error_message="动作代际或序号非严格递增，拒绝乱序请求",
+                    )
+            if self._in_flight:
+                return ActionStepReceipt(
+                    seq=seq,
+                    state=STEP_STATE_NOT_DISPATCHED,
+                    error_code="step_in_flight",
+                    error_message="存在未完成的远端在途动作，拒绝并发派发",
+                )
+            if self._cancelled or self.stop_event.is_set():
+                receipt = ActionStepReceipt(
+                    seq=seq,
+                    state=STEP_STATE_CANCELLED,
+                    cancelled=True,
+                    error_code="user_stopped",
+                    error_message="已手动停止",
+                )
+                self._receipt_cache[cache_key] = receipt
+                return receipt
+            self._active_session_id = session_id
+            self._active_generation = gen
+            self._last_seq = seq
+            self._in_flight = True
+
+        receipt = ActionStepReceipt(seq=seq, state=STEP_STATE_NOT_DISPATCHED)
+        try:
+            if time.monotonic() > float(req.frame_deadline_mono):
+                receipt.error_code = "frame_expired"
+                receipt.error_message = "当前帧已过期，取消派发远端动作并重新采集"
+                return receipt
+
+            live_gen = self.window_gen_reader()
+            if live_gen is not None and not _window_generations_equal(live_gen, req.window_gen):
+                receipt.error_code = "window_changed"
+                receipt.error_message = "游戏窗口位置、尺寸或 DPI 发生变化，已作废在途动作"
+                return receipt
+
+            ok_g, g_code, g_msg = self.guard_checker()
+            if not ok_g:
+                receipt.error_code = g_code or "focus_lost"
+                receipt.error_message = g_msg or "派发前安全守卫中止"
+                receipt.cancelled = receipt.error_code == "user_stopped"
+                if receipt.cancelled:
+                    receipt.state = STEP_STATE_CANCELLED
+                return receipt
+
+            # 远端派发前执行本地实时微块槽位复验（确保最新画面在位且未过期）
+            if callable(req.pre_press_verifier):
+                v_ok, pv_code, pv_msg = req.pre_press_verifier()
+                if not v_ok:
+                    receipt.error_code = pv_code or "pre_press_verify_failed"
+                    receipt.error_message = pv_msg or "派发前实时槽位复验未通过，已拒绝派发"
+                    receipt.cancelled = receipt.error_code == "user_stopped"
+                    if receipt.cancelled:
+                        receipt.state = STEP_STATE_CANCELLED
+                    return receipt
+
+            if self.is_cancelled():
+                receipt.state = STEP_STATE_CANCELLED
+                receipt.cancelled = True
+                receipt.error_code = "user_stopped"
+                receipt.error_message = "已手动停止"
+                return receipt
+
+            now = time.monotonic()
+            frame_remaining_ms = (float(req.frame_deadline_mono) - now) * 1000.0
+            if frame_remaining_ms <= 0.0:
+                receipt.error_code = "frame_expired"
+                receipt.error_message = "复验后当前帧已超硬截止期限，已拒绝派发"
+                return receipt
+
+            ok_g2, g2_code, g2_msg = self.guard_checker()
+            if not ok_g2:
+                receipt.error_code = g2_code or "focus_lost"
+                receipt.error_message = g2_msg or "复验后安全守卫中止"
+                receipt.cancelled = receipt.error_code == "user_stopped"
+                if receipt.cancelled:
+                    receipt.state = STEP_STATE_CANCELLED
+                return receipt
+
+            wgen = req.window_gen
+            hwnd = int(wgen.get("hwnd") or 0)
+            pid = int(wgen.get("pid") or 0)
+            dpi = int(wgen.get("dpi") or 0)
+            if hwnd <= 0 or pid <= 0 or dpi <= 0:
+                receipt.error_code = "invalid_window_gen"
+                receipt.error_message = "窗口代际缺少有效的 HWND/PID/DPI，拒绝派发至高权限 Host"
+                return receipt
+
+            clamped_bounds = _clamp_bounds_to_client_gen(req.allowed_bounds, wgen)
+            if not (
+                clamped_bounds[0] <= int(req.target_x) <= clamped_bounds[2]
+                and clamped_bounds[1] <= int(req.target_y) <= clamped_bounds[3]
+            ):
+                receipt.error_code = "target_out_of_bounds"
+                receipt.error_message = "目标坐标超出裁剪后的合法槽位边界，拒绝派发"
+                return receipt
+
+            hover_ms = (
+                min(MAX_CURRENCY_HOVER_SETTLE_MS, max(MIN_CURRENCY_HOVER_SETTLE_MS, float(req.hover_settle_sec) * 1000.0))
+                if req.action_type in ("click_currency", "trigger_body")
+                else 0.0
+            )
+            hold_ms = (
+                min(MAX_CURRENCY_CLICK_HOLD_MS, max(MIN_CURRENCY_CLICK_HOLD_MS, float(req.click_hold_sec) * 1000.0))
+                if req.action_type in ("click_currency", "trigger_body")
+                else 0.0
+            )
+            dwell_ms = (
+                min(MAX_CURRENCY_POST_CLICK_DWELL_MS, max(MIN_CURRENCY_POST_CLICK_DWELL_MS, float(req.post_click_dwell_sec) * 1000.0))
+                if req.action_type in ("click_currency", "trigger_body")
+                else 0.0
+            )
+
+            expected_cur = self.expected_cursor_getter()
+            raw_created = wgen.get("processCreatedAt")
+            wire_request = {
+                "protocolVersion": MECHANIC_STEP_PROTOCOL_VERSION,
+                "sessionId": session_id,
+                "generation": gen,
+                "seq": seq,
+                "action": req.action_type,
+                "currencyKey": str(req.currency_key or ""),
+                "target": {"x": int(req.target_x), "y": int(req.target_y)},
+                "park": (
+                    {"x": int(req.park_x), "y": int(req.park_y)}
+                    if (req.action_type == "click_currency" and req.park_x is not None and req.park_y is not None)
+                    else None
+                ),
+                "allowedBounds": [int(v) for v in clamped_bounds],
+                "windowGen": {
+                    "hwnd": hwnd,
+                    "pid": pid,
+                    "processCreatedAt": int(raw_created) if raw_created is not None else None,
+                    "processCreatedAtAvailable": raw_created is not None,
+                    "clientRect": {
+                        "left": int(wgen["clientLeft"]),
+                        "top": int(wgen["clientTop"]),
+                        "width": int(wgen["clientWidth"]),
+                        "height": int(wgen["clientHeight"]),
+                    },
+                    "dpi": dpi,
+                },
+                "frameRemainingMs": round(min(5000.0, frame_remaining_ms), 2),
+                "timing": {
+                    "hoverSettleMs": round(hover_ms, 2),
+                    "clickHoldMs": round(hold_ms, 2),
+                    "postClickDwellMs": round(dwell_ms, 2),
+                },
+                "stopOnMouseMove": bool(self.stop_on_mouse_move),
+                "mouseMoveThresholdPx": float(self.mouse_move_threshold_px),
+                "expectedCursor": (
+                    {"x": int(expected_cur[0]), "y": int(expected_cur[1])}
+                    if expected_cur is not None
+                    else None
+                ),
+                "nudgeHover": bool(req.nudge_hover),
+            }
+
+            dispatch_mono = time.monotonic()
+            step_req_id = str(uuid.uuid4())
+            timeout_sec = max(
+                1.0,
+                (frame_remaining_ms + hover_ms + hold_ms + dwell_ms) / 1000.0 + self.receipt_timeout_margin_sec,
+            )
+            raw_resp = self.transport.execute(step_req_id, wire_request, timeout_sec=timeout_sec)
+            if not isinstance(raw_resp, dict):
+                receipt.state = STEP_STATE_UNKNOWN
+                receipt.error_code = "result_unknown"
+                receipt.error_message = "高权限单步回执为空，结果未知，已安全停机（禁止重试）"
+                return receipt
+
+            raw_state = str(raw_resp.get("state") or STEP_STATE_UNKNOWN)
+            receipt.state = raw_state
+            receipt.cancelled = bool(raw_resp.get("cancelled"))
+            receipt.idempotent_replay = bool(raw_resp.get("idempotentReplay"))
+            receipt.error_code = str(raw_resp.get("errorCode") or "")
+            receipt.error_message = str(raw_resp.get("errorMessage") or "")
+
+            # 仅以本进程单调时钟 + Host 相对耗时换算时间戳，绝不跨进程混减绝对时间戳！
+            if isinstance(raw_resp.get("pressedOffsetMs"), (int, float)):
+                receipt.pressed_at = dispatch_mono + max(0.0, float(raw_resp["pressedOffsetMs"])) / 1000.0
+            elif raw_resp.get("dispatchedPress") or raw_state in (STEP_STATE_PRESSED, STEP_STATE_RELEASED, STEP_STATE_PARKED):
+                receipt.pressed_at = dispatch_mono
+            if isinstance(raw_resp.get("releasedOffsetMs"), (int, float)):
+                receipt.released_at = dispatch_mono + max(0.0, float(raw_resp["releasedOffsetMs"])) / 1000.0
+            if isinstance(raw_resp.get("parkedOffsetMs"), (int, float)):
+                receipt.parked_at = dispatch_mono + max(0.0, float(raw_resp["parkedOffsetMs"])) / 1000.0
+
+            raw_final_cur = raw_resp.get("finalCursor")
+            if isinstance(raw_final_cur, dict) and "x" in raw_final_cur and "y" in raw_final_cur:
+                try:
+                    receipt.final_cursor = (int(raw_final_cur["x"]), int(raw_final_cur["y"]))
+                except (TypeError, ValueError):
+                    receipt.final_cursor = None
+
+            if raw_state == STEP_STATE_UNKNOWN:
+                if not receipt.error_code:
+                    receipt.error_code = "result_unknown"
+                if not receipt.error_message:
+                    receipt.error_message = "高权限输入结果未知，已安全停机（禁止重试）"
+                return receipt
+
+            # 完成回执交接校核：校验 Host 报告的最终鼠标位置与本端实测位置，防止交接间隙抢鼠被静默吞掉！
+            if receipt.ok:
+                expected_final = (
+                    (int(req.park_x), int(req.park_y))
+                    if (receipt.state == STEP_STATE_PARKED and req.park_x is not None and req.park_y is not None)
+                    else (int(req.target_x), int(req.target_y))
+                )
+                if self.stop_on_mouse_move:
+                    if receipt.final_cursor is None:
+                        receipt.error_code = "cursor_read_failed"
+                        receipt.error_message = "高权限回执缺少最终鼠标坐标，无法完成交接校核，已安全停止"
+                        return receipt
+                    if (
+                        math.hypot(
+                            receipt.final_cursor[0] - expected_final[0],
+                            receipt.final_cursor[1] - expected_final[1],
+                        )
+                        > self.mouse_move_threshold_px
+                    ):
+                        receipt.error_code = "mouse_moved"
+                        receipt.error_message = "高权限回执最终坐标偏离预期（人工抢鼠），已自动停止"
+                        return receipt
+                    live_cur = self.cursor_getter()
+                    if live_cur is None:
+                        receipt.error_code = "cursor_read_failed"
+                        receipt.error_message = "回执交接后本端读取鼠标位置失败（GetCursorPos 失败），已安全停止"
+                        return receipt
+                    if (
+                        math.hypot(
+                            live_cur[0] - receipt.final_cursor[0],
+                            live_cur[1] - receipt.final_cursor[1],
+                        )
+                        > self.mouse_move_threshold_px
+                    ):
+                        receipt.error_code = "mouse_moved"
+                        receipt.error_message = "回执交接间隙检测到人工移动鼠标，已自动停止"
+                        return receipt
+                # 严格交接指令预期坐标为下一轮基线（绝不用偏移实测值覆写吞掉抢鼠）
+                self.expected_cursor_setter(expected_final)
             return receipt
         finally:
             with self._lock:
@@ -1775,6 +2287,9 @@ class MapMechanicRollerSession:
         frame_capturer=capture_region_bgr,
         grabber=None,
         modifier_state_reader=_any_modifier_key_pressed,
+        step_executor=None,
+        input_mode: str = "",
+        remote_step_transport=None,
     ):
         self.config = config or {}
         self.stop_event = stop_event
@@ -1917,16 +2432,36 @@ class MapMechanicRollerSession:
             initial_beat_ms=initial_beat_ms,
         )
 
-        self.step_executor = LocalCancellableStepExecutor(
-            stop_event=self.stop_event,
-            cursor_getter=self.cursor_getter,
-            cursor_setter=self.cursor_setter,
-            hover_nudger=self.hover_nudger,
-            click_sender=self.click_sender,
-            guard_checker=self._check_click_guards,
-            move_helper=self._move_cursor_step_checked,
-            window_gen_reader=lambda: self.current_window_generation,
-        )
+        self.input_mode = str(input_mode or self.config.get("inputMode") or "local").strip().lower()
+        if step_executor is not None:
+            self.step_executor = step_executor
+        elif self.input_mode == "elevated_host" and remote_step_transport is not None:
+            self.step_executor = RemoteHostStepExecutor(
+                stop_event=self.stop_event,
+                transport=remote_step_transport,
+                cursor_getter=self.cursor_getter,
+                guard_checker=self._check_click_guards,
+                window_gen_reader=lambda: self.current_window_generation,
+                expected_cursor_getter=lambda: self.expected_cursor,
+                expected_cursor_setter=self._set_expected_cursor_handover,
+                stop_on_mouse_move=self.stop_on_mouse_move,
+                mouse_move_threshold_px=self.mouse_move_threshold_px,
+            )
+        else:
+            self.step_executor = LocalCancellableStepExecutor(
+                stop_event=self.stop_event,
+                cursor_getter=self.cursor_getter,
+                cursor_setter=self.cursor_setter,
+                hover_nudger=self.hover_nudger,
+                click_sender=self.click_sender,
+                guard_checker=self._check_click_guards,
+                move_helper=self._move_cursor_step_checked,
+                window_gen_reader=lambda: self.current_window_generation,
+            )
+
+    def _set_expected_cursor_handover(self, pos: tuple[int, int] | None) -> None:
+        self._mouse_stop_grace_until = 0.0
+        self.expected_cursor = (int(pos[0]), int(pos[1])) if pos is not None else None
 
     def _save_failure_roi_snapshot(
         self,
@@ -2177,6 +2712,11 @@ class MapMechanicRollerSession:
             if not ok_env:
                 return False, env_code or "focus_lost", env_msg or "游戏窗口失去焦点，已自动停止"
         win_gen = dict(self.current_window_generation or {})
+        clamped_bounds = (
+            _clamp_bounds_to_client_gen(allowed_bounds, win_gen)
+            if (allowed_bounds is not None and _is_valid_window_generation(win_gen))
+            else allowed_bounds
+        )
         req = ActionStepRequest(
             session_id=self.session_id,
             generation=self.session_generation,
@@ -2187,7 +2727,7 @@ class MapMechanicRollerSession:
             target_y=int(click_y),
             park_x=int(park_x),
             park_y=int(park_y),
-            allowed_bounds=allowed_bounds,
+            allowed_bounds=clamped_bounds,
             window_gen=win_gen,
             frame_captured_at=cap_at,
             frame_deadline_mono=deadline,
@@ -2202,7 +2742,56 @@ class MapMechanicRollerSession:
         self._last_press_monotonic = receipt.pressed_at
         if receipt.ok:
             return True, None, None
+        if receipt.state == STEP_STATE_UNKNOWN:
+            return False, "result_unknown", receipt.error_message or "高权限输入结果未知，已安全停机（禁止重试）"
         return False, receipt.error_code or "user_stopped", receipt.error_message or "已停止"
+
+    def _execute_park_cursor(
+        self,
+        park_x: int,
+        park_y: int,
+        *,
+        frame_captured_at: float | None = None,
+        frame_ttl_ms: float = DEFAULT_FRAME_TTL_MS,
+    ) -> tuple[bool, str, str]:
+        """经由统一单步执行器移开遮挡/停泊鼠标（同时覆盖本地与高权限 Host 路径，绝不绕过执行器直写光标）。"""
+        if not self.current_window_generation:
+            ok_env, _b_env, env_code, env_msg = self._check_environment()
+            if not ok_env:
+                return False, env_code or "focus_lost", env_msg or "游戏窗口失去焦点，已自动停止"
+        win_gen = dict(self.current_window_generation or {})
+        now = time.monotonic()
+        cap_at = float(frame_captured_at) if frame_captured_at is not None else now
+        deadline = cap_at + max(0.15, float(frame_ttl_ms) / 1000.0)
+        allowed_bounds = (
+            _clamp_bounds_to_client_gen(None, win_gen)
+            if _is_valid_window_generation(win_gen)
+            else None
+        )
+        req = ActionStepRequest(
+            session_id=self.session_id,
+            generation=self.session_generation,
+            seq=self._next_step_seq(),
+            action_type="park_cursor",
+            target_x=int(park_x),
+            target_y=int(park_y),
+            park_x=None,
+            park_y=None,
+            allowed_bounds=allowed_bounds,
+            window_gen=win_gen,
+            frame_captured_at=cap_at,
+            frame_deadline_mono=deadline,
+            hover_settle_sec=0.0,
+            click_hold_sec=0.0,
+            post_click_dwell_sec=0.0,
+            nudge_hover=False,
+        )
+        receipt = self.step_executor.execute_step(req)
+        if receipt.ok:
+            return True, "", ""
+        if receipt.state == STEP_STATE_UNKNOWN:
+            return False, "result_unknown", receipt.error_message or "高权限移鼠停泊结果未知，已安全停机"
+        return False, receipt.error_code or "runtime_error", receipt.error_message or "移动鼠标至安全停泊点失败，已安全停止"
 
     def _user_moved_mouse(self) -> bool:
         if not self.stop_on_mouse_move:
@@ -2909,6 +3498,8 @@ class MapMechanicRollerSession:
         )
         receipt = self.step_executor.execute_step(req)
         self._last_click_dispatched = receipt.dispatched_press
+        if receipt.state == STEP_STATE_UNKNOWN:
+            return False, None, "result_unknown", receipt.error_message or "高权限自动开启结果未知，已安全停止"
         if not receipt.ok and not receipt.dispatched_press:
             return False, None, receipt.error_code or "runtime_error", receipt.error_message or "发送鼠标左键点击失败，未自动开启"
         point_dict = {"x": trigger_abs_x, "y": trigger_abs_y}
@@ -3347,13 +3938,7 @@ class MapMechanicRollerSession:
             return ck or nk or "default"
 
         def _move_park_or_abort(px: int, py: int) -> tuple[bool, str, str]:
-            if self._move_cursor_programmatically(px, py):
-                return True, "", ""
-            if self._cursor_read_failed:
-                return False, "cursor_read_failed", "无法读取鼠标位置（GetCursorPos 失败），已安全停止"
-            if self._user_moved_mouse():
-                return False, "mouse_moved", "检测到手动移动鼠标（抢鼠保护），已自动停止"
-            return False, "runtime_error", "移动鼠标至安全停泊点失败，已安全停止"
+            return self._execute_park_cursor(px, py)
 
         def _card_matches_locked_identity(card_obj: dict[str, Any] | None, win_w_cur: int, win_h_cur: int) -> bool:
             if locked_card_identity is None or not isinstance(card_obj, dict):
@@ -5413,6 +5998,18 @@ class MapMechanicRollerSession:
                                     return False, "card_lost", "瓦尔收尾临按下前实时槽位复验未通过，已拒绝点击"
                                 return True, "", ""
 
+                            fin_tray_reg = next_obs.get("trayRegion") or {}
+                            fin_allowed_box = None
+                            if isinstance(fin_tray_reg, dict) and int(fin_tray_reg.get("width", 0)) > 0 and int(fin_tray_reg.get("height", 0)) > 0:
+                                ftx1 = int(bounds["left"]) + int(fin_tray_reg["x"]) - 12
+                                fty1 = int(bounds["top"]) + int(fin_tray_reg["y"]) - 12
+                                fin_allowed_box = (
+                                    ftx1,
+                                    fty1,
+                                    ftx1 + int(fin_tray_reg["width"]) + 24,
+                                    fty1 + int(fin_tray_reg["height"]) + 24,
+                                )
+
                             fin_clicked_ok, fin_code, fin_msg = self._execute_currency_click(
                                 fin_x,
                                 fin_y,
@@ -5422,6 +6019,7 @@ class MapMechanicRollerSession:
                                 currency_key=next_finisher,
                                 frame_captured_at=next_frame_captured_at,
                                 pre_press_verifier=_fin_pre_press_recheck,
+                                allowed_bounds=fin_allowed_box,
                             )
                             if not fin_clicked_ok:
                                 if self._last_click_dispatched:
@@ -5591,6 +6189,7 @@ def run_worker_loop() -> int:
     worker_lock = threading.Lock()
     active_thread: threading.Thread | None = None
     active_session_ref: list[MapMechanicRollerSession | None] = [None]
+    active_transport_ref: list[RemoteHostStepTransport | None] = [None]
     language_state: dict[str, Any] = {"language": "zh"}
 
     def _cancel_active() -> None:
@@ -5653,9 +6252,15 @@ def run_worker_loop() -> int:
             if lowered_priority:
                 _set_windows_process_priority(_NORMAL_PRIORITY_CLASS)
 
+        global _WORKER_OCR_INIT_COUNT
+        _WORKER_OCR_INIT_COUNT += 1
         total_warmup_ms = round((time.monotonic() - warmup_t0) * 1000.0, 2)
+        proc_elevated = is_process_elevated(os.getpid())
         emit(
             "ready",
+            pid=os.getpid(),
+            ocrInitCount=_WORKER_OCR_INIT_COUNT,
+            processElevated=bool(proc_elevated) if proc_elevated is not None else None,
             timings={
                 "templatesMs": tpl_ms,
                 "engineInitMs": eng_ms,
@@ -5691,21 +6296,39 @@ def run_worker_loop() -> int:
                 _cancel_active()
                 shutdown_event.set()
                 break
+            if cmd == "mechanic_step_receipt":
+                transport_now = active_transport_ref[0]
+                if transport_now is not None:
+                    transport_now.deliver_receipt(
+                        str(cmd_msg.get("stepRequestId") or ""),
+                        cmd_msg.get("receipt") if isinstance(cmd_msg.get("receipt"), dict) else {},
+                    )
+                continue
+            if cmd == "host_disconnected":
+                transport_now = active_transport_ref[0]
+                if transport_now is not None:
+                    transport_now.mark_disconnected(str(cmd_msg.get("reason") or "高权限输入通道连接已断开"))
+                _cancel_active()
+                continue
             if cmd == "stop":
                 _cancel_active()
-                # 等待执行端确认不再注入且所有按键均已释放（最多 200ms），绝不把刚收到命令冒充释放确认！
+                # 等待本地执行端确认不再注入且所有按键均已释放（最多 200ms）；
+                # 远端 elevated_host 模式由主进程直接等待 Host 撤销确认，不阻塞 stdin 线程以便立即投递迟到回执。
                 input_released = True
                 sess_now = active_session_ref[0]
                 if sess_now is not None and hasattr(sess_now, "step_executor"):
-                    input_released = False
-                    ack_deadline = time.monotonic() + 0.20
-                    while time.monotonic() < ack_deadline:
-                        if sess_now.step_executor.is_input_idle():
-                            input_released = True
-                            break
-                        time.sleep(0.005)
-                    if not input_released:
+                    if isinstance(sess_now.step_executor, RemoteHostStepExecutor):
                         input_released = bool(sess_now.step_executor.is_input_idle())
+                    else:
+                        input_released = False
+                        ack_deadline = time.monotonic() + 0.20
+                        while time.monotonic() < ack_deadline:
+                            if sess_now.step_executor.is_input_idle():
+                                input_released = True
+                                break
+                            time.sleep(0.005)
+                        if not input_released:
+                            input_released = bool(sess_now.step_executor.is_input_idle())
                 emit(
                     "stop_ack",
                     requestId=req_id,
@@ -5735,23 +6358,46 @@ def run_worker_loop() -> int:
                         continue
                     current_stop_event = threading.Event()
                     local_stop = current_stop_event
-                    cfg = cmd_msg.get("config") or {}
+                    cfg = dict(cmd_msg.get("config") or {})
                     run_id = str(cmd_msg.get("runId") or req_id or "")
+                    input_mode = str(cmd_msg.get("inputMode") or cfg.get("inputMode") or "local").strip().lower()
+                    if cmd_msg.get("sessionId") and not cfg.get("sessionId"):
+                        cfg["sessionId"] = cmd_msg.get("sessionId")
+                    if cmd_msg.get("sessionGeneration") and not cfg.get("sessionGeneration"):
+                        cfg["sessionGeneration"] = cmd_msg.get("sessionGeneration")
+                    cfg["inputMode"] = input_mode
 
                     def _emit_run_event(ev_name: str, **ev_fields: Any) -> None:
                         if run_id and "runId" not in ev_fields:
                             ev_fields["runId"] = run_id
                         emit(ev_name, **ev_fields)
 
+                    remote_transport = (
+                        RemoteHostStepTransport(_emit_run_event, run_id=run_id)
+                        if input_mode == "elevated_host"
+                        else None
+                    )
+                    active_transport_ref[0] = remote_transport
+
                     def _runner():
                         try:
-                            session = MapMechanicRollerSession(
-                                cfg,
-                                stop_event=local_stop,
-                                engine=engine,
-                            )
-                            if run_id and hasattr(session, "emit"):
-                                session.emit = _emit_run_event
+                            if input_mode == "elevated_host":
+                                session = MapMechanicRollerSession(
+                                    cfg,
+                                    stop_event=local_stop,
+                                    engine=engine,
+                                    emit_fn=_emit_run_event if run_id else emit,
+                                    input_mode=input_mode,
+                                    remote_step_transport=remote_transport,
+                                )
+                            else:
+                                session = MapMechanicRollerSession(
+                                    cfg,
+                                    stop_event=local_stop,
+                                    engine=engine,
+                                )
+                                if run_id and hasattr(session, "emit"):
+                                    session.emit = _emit_run_event
                             active_session_ref[0] = session
                             if worker_grabber is not None and hasattr(session, "grabber") and session.grabber is None:
                                 session.grabber = worker_grabber
@@ -5765,6 +6411,8 @@ def run_worker_loop() -> int:
                             )
                         finally:
                             active_session_ref[0] = None
+                            if active_transport_ref[0] is remote_transport:
+                                active_transport_ref[0] = None
 
                     active_thread = threading.Thread(target=_runner, name="map-mechanic-roll", daemon=True)
                     active_thread.start()

@@ -56,9 +56,7 @@ export function registerAllIpc({ BrowserWindow, ipcMain, lifecycle, services }) 
     puzzle: services.puzzleService,
     mapTracker: services.mapTrackerService,
     sanctum: services.sanctumService,
-    includeResidentElevated: true,
-    // 汉化切换仅停止玩法洗词当前轮次并轻刷新语言数据，保活常驻 OCR Worker（其余模块维持原有清理策略）
-    preserveResidentOperationIds: ['combat.mechanic-roll']
+    includeResidentElevated: true
   })
   const syncOnboardingGameLanguage = () => {
     try {

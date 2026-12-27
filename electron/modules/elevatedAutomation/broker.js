@@ -13,13 +13,14 @@ import {
   launchElevatedHost
 } from './runAs.js'
 
+export const MECHANIC_STEP_PROTOCOL_VERSION = 1
+
 export const ELEVATED_OPERATION_IDS = Object.freeze([
   'window.activate-game',
   'price.copy-item',
   'crafting.items',
   'crafting.maps',
   'combat.assist',
-  'combat.mechanic-roll',
   'bag.auto-stash',
   'chaos-recipe.pickup',
   'stash-tabs.select',
@@ -135,6 +136,9 @@ export class ElevatedAutomationBroker extends EventEmitter {
     this.startupPromise = null
     this.active = new Map()
     this.pendingHotkeySyncs = new Map()
+    this.pendingMechanicSteps = new Map()
+    this.pendingMechanicCancels = new Map()
+    this.activeMechanicStepSession = null
     this.accepting = true
     this.currentElevatedCache = null
     this.standardGameElevationExpiresAt = 0
@@ -152,6 +156,16 @@ export class ElevatedAutomationBroker extends EventEmitter {
 
   isConnected() {
     return this.hasActiveConnection()
+  }
+
+  supportsMechanicStep() {
+    return this.hasActiveConnection()
+      && Array.isArray(this.connection?.capabilities)
+      && this.connection.capabilities.includes('mechanic-step-v1')
+  }
+
+  hasActiveMechanicStep() {
+    return this.pendingMechanicSteps.size > 0 || this.activeMechanicStepSession !== null
   }
 
   hasStandardGameElevationCache() {
@@ -362,6 +376,49 @@ export class ElevatedAutomationBroker extends EventEmitter {
         }
         return
       }
+      if (message?.type === 'mechanic-step-receipt') {
+        const pending = this.pendingMechanicSteps.get(message.requestId)
+        if (pending) {
+          this.pendingMechanicSteps.delete(message.requestId)
+          clearTimeout(pending.timer)
+          pending.resolve({
+            requestId: String(message.requestId || ''),
+            protocolVersion: Number(message.protocolVersion) || MECHANIC_STEP_PROTOCOL_VERSION,
+            sessionId: String(message.sessionId || pending.sessionId || ''),
+            generation: Number(message.generation) || pending.generation || 0,
+            seq: Number(message.seq) || pending.seq || 0,
+            state: String(message.state || 'unknown'),
+            dispatchedPress: Boolean(message.dispatchedPress),
+            cancelled: Boolean(message.cancelled),
+            idempotentReplay: Boolean(message.idempotentReplay),
+            elapsedMs: Number.isFinite(Number(message.elapsedMs)) ? Number(message.elapsedMs) : 0,
+            ...(Number.isFinite(Number(message.pressedOffsetMs)) ? { pressedOffsetMs: Number(message.pressedOffsetMs) } : {}),
+            ...(Number.isFinite(Number(message.releasedOffsetMs)) ? { releasedOffsetMs: Number(message.releasedOffsetMs) } : {}),
+            ...(Number.isFinite(Number(message.parkedOffsetMs)) ? { parkedOffsetMs: Number(message.parkedOffsetMs) } : {}),
+            ...(message.finalCursor && typeof message.finalCursor === 'object' ? { finalCursor: message.finalCursor } : {}),
+            errorCode: String(message.errorCode || ''),
+            errorMessage: String(message.errorMessage || '')
+          })
+        }
+        return
+      }
+      if (message?.type === 'mechanic-step-cancel-result') {
+        const pending = this.pendingMechanicCancels.get(message.requestId)
+        if (pending) {
+          this.pendingMechanicCancels.delete(message.requestId)
+          clearTimeout(pending.timer)
+          pending.resolve({
+            success: message.cancelled !== false,
+            connected: true,
+            cancelled: Boolean(message.cancelled),
+            hadActiveStep: Boolean(message.hadActiveStep),
+            inputReleased: Boolean(message.inputReleased),
+            ...(message.errorCode ? { errorCode: String(message.errorCode) } : {}),
+            ...(message.errorMessage ? { errorMessage: String(message.errorMessage) } : {})
+          })
+        }
+        return
+      }
       const child = this.active.get(message?.requestId)
       if (child) child.accept(message)
     })
@@ -386,10 +443,51 @@ export class ElevatedAutomationBroker extends EventEmitter {
     }
   }
 
+  _settlePendingMechanicSteps(errorCode = 'HOST_DISCONNECTED', errorMessage = '高权限自动化 Host 连接已断开') {
+    const entries = [...this.pendingMechanicSteps.values()]
+    this.pendingMechanicSteps.clear()
+    this.activeMechanicStepSession = null
+    for (const pending of entries) {
+      clearTimeout(pending.timer)
+      pending.resolve({
+        requestId: pending.requestId,
+        protocolVersion: MECHANIC_STEP_PROTOCOL_VERSION,
+        sessionId: pending.sessionId,
+        generation: pending.generation,
+        seq: pending.seq,
+        state: 'unknown',
+        dispatchedPress: false,
+        cancelled: true,
+        idempotentReplay: false,
+        elapsedMs: 0,
+        errorCode,
+        errorMessage
+      })
+    }
+  }
+
+  _settlePendingMechanicCancels(errorCode = 'HOST_DISCONNECTED') {
+    const entries = [...this.pendingMechanicCancels.values()]
+    this.pendingMechanicCancels.clear()
+    for (const pending of entries) {
+      clearTimeout(pending.timer)
+      pending.resolve({
+        success: false,
+        connected: false,
+        cancelled: true,
+        hadActiveStep: false,
+        inputReleased: false,
+        errorCode
+      })
+    }
+  }
+
   _handleConnectionLost(connection, error = null) {
     const wasCurrent = this.connection === connection
     if (wasCurrent) this.connection = null
     this._settlePendingHotkeySyncs(error?.message || 'HOST_DISCONNECTED')
+    this._settlePendingMechanicSteps('HOST_DISCONNECTED', error?.message || '高权限自动化 Host 连接已断开')
+    this._settlePendingMechanicCancels('HOST_DISCONNECTED')
     const pending = [...this.active.values()]
     this.active.clear()
     const message = error?.message || '高权限自动化 Host 连接已断开'
@@ -397,6 +495,188 @@ export class ElevatedAutomationBroker extends EventEmitter {
       child.fail('HOST_DISCONNECTED', message)
     }
     if (wasCurrent) this.emit('disconnected', error || null)
+  }
+
+  /**
+   * 玩法专用版本化单步执行通道（仅限主进程受控调用，严禁向渲染层暴露任意坐标点击接口）。
+   * 断连或回执超时一律返回 state='unknown' 停机，绝不静默重试、绝不自动切回本地执行。
+   */
+  async executeMechanicStep(stepPayload = {}, { timeoutMs = null } = {}) {
+    const connection = this.connection
+    const seq = Number(stepPayload?.seq) || 0
+    const sessionId = String(stepPayload?.sessionId || '')
+    const generation = Number(stepPayload?.generation) || 0
+    if (!usable(connection)) {
+      return {
+        requestId: '',
+        protocolVersion: MECHANIC_STEP_PROTOCOL_VERSION,
+        sessionId,
+        generation,
+        seq,
+        state: 'not_dispatched',
+        dispatchedPress: false,
+        cancelled: false,
+        idempotentReplay: false,
+        elapsedMs: 0,
+        errorCode: 'HOST_DISCONNECTED',
+        errorMessage: '高权限输入通道未连接'
+      }
+    }
+    if (!stepPayload || typeof stepPayload !== 'object' || Array.isArray(stepPayload)) {
+      return {
+        requestId: '',
+        protocolVersion: MECHANIC_STEP_PROTOCOL_VERSION,
+        sessionId: '',
+        generation: 0,
+        seq: 0,
+        state: 'not_dispatched',
+        dispatchedPress: false,
+        cancelled: false,
+        idempotentReplay: false,
+        elapsedMs: 0,
+        errorCode: 'INVALID_MECHANIC_STEP',
+        errorMessage: '玩法单步参数无效'
+      }
+    }
+
+    const requestId = this.createRequestId()
+    const computedBudgetMs = (
+      (Number(stepPayload.frameRemainingMs) || 1200)
+      + (Number(stepPayload.timing?.hoverSettleMs) || 65)
+      + (Number(stepPayload.timing?.clickHoldMs) || 30)
+      + (Number(stepPayload.timing?.postClickDwellMs) || 45)
+      + 1500
+    )
+    const effectiveTimeoutMs = Number.isFinite(Number(timeoutMs)) && Number(timeoutMs) > 0
+      ? Math.max(50, Number(timeoutMs))
+      : Math.max(1500, Math.min(8000, computedBudgetMs))
+
+    this.activeMechanicStepSession = { sessionId, generation }
+    const wireMessage = {
+      ...stepPayload,
+      type: 'mechanic-step-execute',
+      requestId,
+      protocolVersion: stepPayload.protocolVersion ?? MECHANIC_STEP_PROTOCOL_VERSION
+    }
+
+    return new Promise(resolve => {
+      const timer = setTimeout(() => {
+        if (!this.pendingMechanicSteps.delete(requestId)) return
+        // 回执超时丢失：立刻向 Host 发起撤销，并上报 unknown 停机，绝不静默重试
+        void this.cancelMechanicStep({ sessionId, generation, reason: 'receipt_timeout' }).catch(() => {})
+        resolve({
+          requestId,
+          protocolVersion: MECHANIC_STEP_PROTOCOL_VERSION,
+          sessionId,
+          generation,
+          seq,
+          state: 'unknown',
+          dispatchedPress: false,
+          cancelled: false,
+          idempotentReplay: false,
+          elapsedMs: effectiveTimeoutMs,
+          errorCode: 'receipt_timeout',
+          errorMessage: '高权限单步回执超时丢失，结果未知，已中止并禁止重试'
+        })
+      }, effectiveTimeoutMs)
+      timer.unref?.()
+
+      this.pendingMechanicSteps.set(requestId, {
+        resolve,
+        timer,
+        requestId,
+        sessionId,
+        generation,
+        seq
+      })
+
+      Promise.resolve(connection.send(wireMessage)).catch(error => {
+        if (!this.pendingMechanicSteps.delete(requestId)) return
+        clearTimeout(timer)
+        this._handleConnectionLost(connection, error)
+        resolve({
+          requestId,
+          protocolVersion: MECHANIC_STEP_PROTOCOL_VERSION,
+          sessionId,
+          generation,
+          seq,
+          state: 'unknown',
+          dispatchedPress: false,
+          cancelled: true,
+          idempotentReplay: false,
+          elapsedMs: 0,
+          errorCode: 'HOST_DISCONNECTED',
+          errorMessage: error?.message || '高权限输入管道写入失败，结果未知，已中止'
+        })
+      })
+    })
+  }
+
+  /**
+   * 立即撤销 Host 专用执行线程内的在途玩法单步（优先于队列，等待 Host 释放确认）。
+   */
+  async cancelMechanicStep({ sessionId = '', generation = null, reason = 'cancel', timeoutMs = 600 } = {}) {
+    const connection = this.connection
+    const normalizedSessionId = typeof sessionId === 'string' ? sessionId.trim() : ''
+    const hasGen = Number.isInteger(generation) && generation >= 1
+    if (!normalizedSessionId || this.activeMechanicStepSession?.sessionId === normalizedSessionId) {
+      this.activeMechanicStepSession = null
+    }
+    if (!usable(connection)) {
+      const hadPending = this.pendingMechanicSteps.size > 0
+      if (hadPending) {
+        this._settlePendingMechanicSteps('HOST_DISCONNECTED', '高权限输入通道已断开')
+      }
+      return {
+        success: true,
+        connected: false,
+        cancelled: true,
+        hadActiveStep: hadPending,
+        inputReleased: true
+      }
+    }
+
+    const requestId = this.createRequestId()
+    const payload = {
+      type: 'mechanic-step-cancel',
+      requestId,
+      protocolVersion: MECHANIC_STEP_PROTOCOL_VERSION,
+      ...(normalizedSessionId ? { sessionId: normalizedSessionId } : {}),
+      ...(hasGen ? { generation } : {}),
+      reason: String(reason || 'cancel')
+    }
+
+    return new Promise(resolve => {
+      const timer = setTimeout(() => {
+        if (!this.pendingMechanicCancels.delete(requestId)) return
+        resolve({
+          success: false,
+          connected: usable(this.connection),
+          cancelled: false,
+          hadActiveStep: this.pendingMechanicSteps.size > 0,
+          inputReleased: false,
+          errorCode: 'MECHANIC_CANCEL_TIMEOUT',
+          errorMessage: '等待高权限 Host 撤销玩法单步确认超时'
+        })
+      }, Math.max(80, Number(timeoutMs) || 600))
+      timer.unref?.()
+
+      this.pendingMechanicCancels.set(requestId, { resolve, timer })
+      Promise.resolve(connection.send(payload)).catch(error => {
+        if (!this.pendingMechanicCancels.delete(requestId)) return
+        clearTimeout(timer)
+        this._handleConnectionLost(connection, error)
+        resolve({
+          success: false,
+          connected: false,
+          cancelled: true,
+          hadActiveStep: false,
+          inputReleased: false,
+          errorCode: 'HOST_DISCONNECTED',
+          errorMessage: error?.message || '高权限输入管道断连'
+        })
+      })
+    })
   }
 
   /**
@@ -715,6 +995,30 @@ export class ElevatedAutomationBroker extends EventEmitter {
       }
     }
     const connection = this.connection || await this.startupPromise?.catch(() => null)
+    const hasMechanicActivity = this.hasActiveMechanicStep()
+    const supportsMechanicStep = Boolean(
+      usable(connection)
+      && Array.isArray(connection.capabilities)
+      && connection.capabilities.includes('mechanic-step-v1')
+    )
+    let cancelledMechanicStep = false
+    let mechanicCancelError = ''
+    if (usable(connection) && (hasMechanicActivity || (targets.length === 0 && supportsMechanicStep))) {
+      const cancelRes = await this.cancelMechanicStep({ reason: 'stop_all' }).catch(error => ({
+        success: false,
+        connected: usable(this.connection),
+        inputReleased: false,
+        errorMessage: error?.message || '取消高权限玩法单步失败'
+      }))
+      if (cancelRes?.hadActiveStep) {
+        cancelledMechanicStep = true
+      }
+      if (cancelRes && cancelRes.success === false && cancelRes.connected === true && cancelRes.inputReleased === false) {
+        mechanicCancelError = cancelRes.errorMessage || '未能确认高权限 Host 撤销在途玩法单步'
+      }
+    } else if (!usable(connection) && hasMechanicActivity) {
+      this._settlePendingMechanicSteps('HOST_DISCONNECTED', '高权限输入通道未连接')
+    }
     if (!usable(connection)) {
       if (killErrors.length > 0) {
         return {
@@ -725,10 +1029,13 @@ export class ElevatedAutomationBroker extends EventEmitter {
           failedOperations: killErrors
         }
       }
-      return { success: true, stopped: targets.length > 0 }
+      return { success: true, stopped: targets.length > 0 || cancelledMechanicStep }
     }
     if (targets.length === 0) {
-      return { success: true, stopped: false }
+      if (mechanicCancelError) {
+        return { success: false, stopped: false, error: mechanicCancelError }
+      }
+      return { success: true, stopped: cancelledMechanicStep }
     }
     try {
       // 当存在需要保活的常驻 operationId（如汉化切换时保活 combat.mechanic-roll 常驻 OCR Worker）时，
@@ -770,6 +1077,8 @@ export class ElevatedAutomationBroker extends EventEmitter {
     const connection = this.connection || await this.startupPromise?.catch(() => null)
     const hadActive = usable(this.connection)
     this._settlePendingHotkeySyncs('HOST_SHUTDOWN')
+    this._settlePendingMechanicSteps('HOST_SHUTDOWN', '应用正在退出')
+    this._settlePendingMechanicCancels('HOST_SHUTDOWN')
     if (usable(connection)) {
       try {
         await connection.send({ type: 'shutdown' })

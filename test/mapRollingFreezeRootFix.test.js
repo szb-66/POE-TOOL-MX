@@ -539,8 +539,9 @@ assert all(flags & 0x0002 for _, _, flags in fake_u32.events)
 # 1.5 OperationSpec 权限划分：仅键鼠输入型操作开启 releases_modifiers_on_stop
 for ro_op in ("window.activate-game", "stash-tabs.select", "puzzle.analyze", "puzzle.chart-mods", "sanctum.native"):
     assert host.OPERATION_SPECS[ro_op].releases_modifiers_on_stop is False, f"{ro_op} 不应开启修饰键释放"
-for input_op in ("crafting.items", "crafting.maps", "bag.auto-stash", "combat.assist", "combat.mechanic-roll", "puzzle.auto-place", "faustus.repricing", "price.copy-item"):
+for input_op in ("crafting.items", "crafting.maps", "bag.auto-stash", "combat.assist", "puzzle.auto-place", "faustus.repricing", "price.copy-item"):
     assert host.OPERATION_SPECS[input_op].releases_modifiers_on_stop is True, f"{input_op} 应开启修饰键释放"
+assert "combat.mechanic-roll" not in host.OPERATION_SPECS, "第二批解耦后 host.py 不再保留旧高权玩法 OCR 入口"
 
 # 1.6 ManagedWorker 去重与只读跳过验证
 release_calls = []
@@ -780,7 +781,8 @@ test('红队回归：[P2-1] stdin EPIPE 防护、[P1-1] 未启动常驻探针时
   delete process.env.MKL_NUM_THREADS
   delete process.env.NUMEXPR_NUM_THREADS
   try {
-    await mgr.ensureWorker({ readOnlyFallback: true, requireInputAccess: false })
+    mgr.syncRuntimeConfig({ enabled: true, config: { enabled: true } })
+    await mgr.ensureWorker()
     assert.equal(capturedReadOnlyEnv.OPENBLAS_NUM_THREADS, '1')
     assert.equal(capturedReadOnlyEnv.OMP_NUM_THREADS, '1')
     assert.equal(capturedReadOnlyEnv.MKL_NUM_THREADS, '1')

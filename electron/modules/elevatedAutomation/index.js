@@ -8,6 +8,7 @@ export {
   ELEVATED_OPERATION_IDS,
   ElevatedAutomationBroker,
   ElevatedAutomationError,
+  MECHANIC_STEP_PROTOCOL_VERSION,
   READ_ONLY_OPERATION_IDS,
   createWindowsElevatedAutomation
 } from './broker.js'

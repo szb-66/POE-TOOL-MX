@@ -1,4 +1,4 @@
-/** 地图内特殊玩法自动洗词条主进程管理器：常驻 RapidOCR worker + 全局互斥锁 + UAC 提权代理 + 急停。 */
+/** 地图内特殊玩法自动洗词条主进程管理器：单一本地常驻 RapidOCR 视觉进程 + 解耦输入通道（本地直行 / 提权 Host 单步代理） + 全局互斥锁 + 双路急停。 */
 
 import { spawn as defaultSpawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
@@ -16,8 +16,7 @@ import {
 } from '../../../shared/operationDelay.js'
 import { sharedAutomationSpeedProfileService } from '../automation/speedProfileService.js'
 import {
-  getElevatedAutomation as defaultGetElevatedAutomation,
-  spawnOperationProcess as defaultSpawnOperation
+  getElevatedAutomation as defaultGetElevatedAutomation
 } from '../elevatedAutomation/index.js'
 import { stopPythonProcess as defaultStopPythonProcess } from '../python/process.js'
 import { withDefaultNativeThreadEnv } from '../python/launcher.js'
@@ -89,8 +88,9 @@ export class MapMechanicRollerManager {
     platform = process.platform,
     onStatus = () => {},
     resolveScriptPath = resolveMechanicRollerScriptPath,
-    spawnOperation = defaultSpawnOperation,
-    fallbackSpawn = defaultSpawn,
+    spawnWorker = null,
+    spawnOperation = null,
+    fallbackSpawn = undefined,
     stopProcess = defaultStopPythonProcess,
     diagnosticLogPath = '',
     autoRewarmDelayMs = DEFAULT_AUTO_REWARM_DELAY_MS,
@@ -105,8 +105,10 @@ export class MapMechanicRollerManager {
     this.platform = platform
     this.onStatus = onStatus
     this.resolveScriptPath = resolveScriptPath
-    this.spawnOperation = spawnOperation
-    this.fallbackSpawn = fallbackSpawn
+    this.spawnWorker = typeof spawnWorker === 'function' ? spawnWorker : null
+    this.spawnOperation = typeof spawnOperation === 'function' ? spawnOperation : null
+    this._hasCustomFallbackSpawn = typeof fallbackSpawn === 'function'
+    this.fallbackSpawn = this._hasCustomFallbackSpawn ? fallbackSpawn : defaultSpawn
     this.stopProcess = stopProcess
     this.diagnosticLogPath = typeof diagnosticLogPath === 'string' ? diagnosticLogPath.trim() : ''
     this.autoRewarmDelayMs = Math.max(0, Number(autoRewarmDelayMs ?? DEFAULT_AUTO_REWARM_DELAY_MS))
@@ -116,24 +118,29 @@ export class MapMechanicRollerManager {
 
     this.worker = null
     this.retiredWorkers = new WeakSet()
-    this.workerElevated = false
     this.workerReady = false
     this.workerWarming = false
     this.workerReadyPromise = null
     this.resolveWorkerReady = null
     this.rejectWorkerReady = null
     this._ensureSeq = 0
+    this.visionInitCount = 0
+    this.visionProcessPrivilege = 'unknown' // standard | elevated_inherited | unknown
+    this.inputChannelMode = 'uninitialized' // local | elevated_host | uninitialized
+    this.inputChannelReady = false
     this.configGeneration = 0
     this._lastRuntimeConfigSignature = ''
     this._stopAckRequestId = ''
     this._stopAcked = false
     this._drainingSlowOcr = false
     this._activeRunId = ''
+    this._activeSessionId = ''
+    this._activeSessionGeneration = 0
     this._drainingRunId = ''
     this._pendingDrainedStops = 0
+    this._inFlightRemoteSteps = 0
     this._shuttingDown = false
     this._cleanedUp = false
-    this._pendingElevatedUpgrade = false
     this._autoRewarmTimer = null
     this._consecutiveAutoRewarms = 0
 
@@ -168,7 +175,7 @@ export class MapMechanicRollerManager {
     this.activeRollCardRegion = null
     this._boundBroker = null
     this._disposeBrokerListener = null
-    this._bindBrokerConnectedListener()
+    this._bindBrokerDisconnectedListener()
   }
 
   _isFeatureAuthorized() {
@@ -192,13 +199,21 @@ export class MapMechanicRollerManager {
   }
 
   getStatus() {
+    const alive = isAlive(this.worker)
+    const visionReady = Boolean(this.workerReady && alive)
     return {
       status: this.status,
       statusSeq: this.statusSeq,
       running: this.status === 'running' || this.status === 'starting',
-      workerReady: this.workerReady && isAlive(this.worker),
-      workerWarming: Boolean(this.workerWarming && !this.workerReady && isAlive(this.worker)),
-      processId: isAlive(this.worker) ? this.worker.pid : null,
+      workerReady: visionReady,
+      visionWorkerReady: visionReady,
+      workerWarming: Boolean(this.workerWarming && !this.workerReady && alive),
+      processId: alive ? this.worker.pid : null,
+      visionWorkerPid: alive ? this.worker.pid : null,
+      visionInitCount: this.visionInitCount,
+      visionProcessPrivilege: this.visionProcessPrivilege,
+      inputChannelMode: this.inputChannelMode,
+      inputChannelReady: this.inputChannelReady,
       operations: this.operations,
       completedRounds: this.completedRounds,
       maxOperations: this.maxOperations,
@@ -358,51 +373,40 @@ export class MapMechanicRollerManager {
     this._autoRewarmTimer?.unref?.()
   }
 
-  _flushPendingElevatedUpgrade() {
-    if (!this._pendingElevatedUpgrade) return
-    if (this._cleanedUp || this._shuttingDown || this.status !== 'idle') return
-    this._pendingElevatedUpgrade = false
-    if (!this._isRuntimeEnabled()) return
-    const broker = this._resolveElevatedBroker()
-    if (this.platform !== 'win32' || !broker || broker.currentElevatedCache === true) return
-    if (!broker.hasActiveConnection?.()) return
-    const hasAlive = isAlive(this.worker)
-    if (hasAlive && !this._isWorkerElevated(this.worker)) {
-      void this.ensureWorker({ requireInputAccess: true }).catch(() => {})
-    } else if (!hasAlive && !this.workerReadyPromise && this.runtimeConfig?.enabled === true) {
-      void this.ensureWorker({ requireInputAccess: true }).catch(() => {})
-    }
-  }
-
-  _bindBrokerConnectedListener() {
+  _bindBrokerDisconnectedListener() {
     const broker = this._resolveElevatedBroker()
     if (broker === this._boundBroker) return
     this._disposeBrokerListener?.()
     this._disposeBrokerListener = null
     this._boundBroker = broker || null
     if (!broker || typeof broker.on !== 'function') return
-    const onConnected = () => {
-      if (this.platform !== 'win32' || this._cleanedUp || this._shuttingDown) return
-      if (!this._isRuntimeEnabled()) return
-      if (broker.currentElevatedCache === true) return
-      if (this.status !== 'idle') {
-        this._pendingElevatedUpgrade = true
-        return
+    // 权限与执行彻底解耦：绝不监听 broker.connected 重拉或替换已常驻 OCR Worker！
+    // 仅监听 disconnected，以便在 elevated_host 运行期间管道意外断开时及时通知 Worker 停机（不杀健康 OCR 进程、不自动切回本地）。
+    const onDisconnected = () => {
+      if (this.inputChannelMode === 'elevated_host') {
+        this.inputChannelReady = false
       }
-      if (isAlive(this.worker)) {
-        if (this._isWorkerElevated(this.worker)) return
-        void this.ensureWorker({ requireInputAccess: true }).catch(() => {})
-        return
-      }
-      if (!this.workerReadyPromise && this.runtimeConfig?.enabled === true) {
-        this._cancelAutoRewarm()
-        void this.ensureWorker({ requireInputAccess: true }).catch(() => {})
+      if (
+        this.inputChannelMode === 'elevated_host'
+        && (this.status === 'running' || this.status === 'starting')
+        && this.rollCommandSent
+        && isAlive(this.worker)
+      ) {
+        try {
+          this._writeCommand({
+            cmd: 'host_disconnected',
+            runId: this._activeRunId,
+            reason: '高权限输入通道连接已断开，结果未知，已安全停机'
+          })
+        } catch {
+          // 忽略写入异常
+        }
       }
     }
-    broker.on('connected', onConnected)
+    broker.on('disconnected', onDisconnected)
     this._disposeBrokerListener = () => {
-      broker.removeListener?.('connected', onConnected)
-      broker.off?.('connected', onConnected)
+      broker.removeListener?.('disconnected', onDisconnected)
+      broker.off?.('disconnected', onDisconnected)
     }
   }
 
@@ -411,43 +415,11 @@ export class MapMechanicRollerManager {
     this.retiredWorkers.add(child)
     if (this.worker === child) {
       this.worker = null
-      this.workerElevated = false
     }
   }
 
   _isActiveWorker(child) {
     return Boolean(child && this.worker === child && !this.retiredWorkers.has(child))
-  }
-
-  _isWorkerElevated(child = this.worker) {
-    if (!child) return false
-    if (child.isAttachPending === true) {
-      if (typeof child.intendedElevated === 'boolean') return child.intendedElevated
-      return Boolean(this.workerElevated)
-    }
-    if (typeof child.isRemoteElevated === 'boolean') return child.isRemoteElevated
-    if (typeof child.intendedElevated === 'boolean') return child.intendedElevated
-    if (typeof child.elevated === 'boolean') return child.elevated
-    return Boolean(this.workerElevated)
-  }
-
-  _assignWorkerElevationMarker(child, elevated) {
-    if (!child || typeof child !== 'object') return
-    // SmartChildProxy 通过原型 getter 动态暴露 isRemoteElevated，避免覆盖只读属性触发 TypeError
-    let proto = child
-    while (proto) {
-      const desc = Object.getOwnPropertyDescriptor(proto, 'isRemoteElevated')
-      if (desc) {
-        if (!desc.writable && !desc.set) return
-        break
-      }
-      proto = Object.getPrototypeOf(proto)
-    }
-    try {
-      child.isRemoteElevated = Boolean(elevated)
-    } catch {
-      // 忽略不可写对象赋值异常
-    }
   }
 
   _resolveFeedbackEmergencyShortcut() {
@@ -486,10 +458,9 @@ export class MapMechanicRollerManager {
   }
 
   /**
-   * 分层零 UAC 安全预热：
+   * 零权限探测、零 UAC 常驻视觉/OCR 预热：
    * - prewarmWorker=false 时仅预挂载零鼠标钩子状态浮窗（供应用启动期使用，零 Python/ONNX CPU 与内存开销）；
-   * - prewarmWorker=true 时，若游戏需要提权且尚未建立活跃提权连接，使用零 UAC 普通权限 fallbackSpawn 启动只读常驻预热 Worker
-   *   （提前完成 RapidOCR 引擎加载）；若已有活跃提权连接或无需提权，则直接走常规通道启动。
+   * - prewarmWorker=true 时直接以本地常驻进程启动单一视觉/OCR Worker（完全退出权限探测，绝不弹 UAC、绝不因游戏提权而销毁重建）。
    */
   async prewarm(options = {}) {
     const { primeOverlay = true, prewarmWorker = true } = isPlainObject(options) ? options : {}
@@ -539,45 +510,6 @@ export class MapMechanicRollerManager {
     if (this.configGeneration !== myConfigGen || !this._isWorkerAllowedForPrewarm()) {
       return { success: false, prewarmed: false, skipped: true, reason: 'config_changed_or_disabled' }
     }
-    // await Python 运行时探测期间可能已由并发调用或 broker.on('connected') 完成预热，直接复用避免双拉进程
-    if (isAlive(this.worker) && this.workerReady) {
-      return { success: true, prewarmed: true, alreadyReady: true }
-    }
-    if (this.workerReadyPromise) {
-      return { success: true, prewarmed: true, inProgress: true }
-    }
-
-    let readOnlyFallback = false
-    this._bindBrokerConnectedListener()
-    const broker = this._resolveElevatedBroker()
-    if (this.platform === 'win32' && broker) {
-      const hasActiveHost = Boolean(broker.hasActiveConnection?.())
-      if (!hasActiveHost) {
-        if (typeof broker.shouldUseElevatedHost !== 'function') {
-          readOnlyFallback = true
-        } else {
-          let needElevated = true
-          try {
-            needElevated = await broker.shouldUseElevatedHost({ pythonPath })
-          } catch {
-            needElevated = true
-          }
-          // 探测期间若提权宿主已连上，直接走提权通道而不再降级只读预热，消除 prewarm vs connected 竞态
-          if (broker.hasActiveConnection?.()) {
-            readOnlyFallback = false
-          } else if (needElevated !== false) {
-            readOnlyFallback = true
-          }
-        }
-      }
-    }
-
-    if (this._cleanedUp || this._shuttingDown) {
-      return { success: false, prewarmed: false, skipped: true, reason: 'shutting_down' }
-    }
-    if (this.configGeneration !== myConfigGen || !this._isWorkerAllowedForPrewarm()) {
-      return { success: false, prewarmed: false, skipped: true, reason: 'config_changed_or_disabled' }
-    }
     if (isAlive(this.worker) && this.workerReady) {
       return { success: true, prewarmed: true, alreadyReady: true }
     }
@@ -586,11 +518,10 @@ export class MapMechanicRollerManager {
     }
 
     try {
-      await this.ensureWorker({ readOnlyFallback, pythonPath, expectedConfigGeneration: myConfigGen })
+      await this.ensureWorker({ pythonPath, expectedConfigGeneration: myConfigGen })
       return {
         success: true,
-        prewarmed: true,
-        ...(readOnlyFallback ? { readOnlyWatch: true } : {})
+        prewarmed: true
       }
     } catch (error) {
       return { success: false, prewarmed: false, error: error?.message || String(error) }
@@ -622,14 +553,96 @@ export class MapMechanicRollerManager {
     this.worker.stdin.write(line, 'utf8')
   }
 
+  /**
+   * 解析并就绪当前轮次的输入执行通道（与视觉/OCR 进程完全解耦，绝不触碰或重启已常驻 OCR 进程）。
+   * 返回 { inputMode: 'local' | 'elevated_host', ready: true }。
+   */
+  async _resolveInputChannelForStart({ pythonPath = '' } = {}) {
+    this._bindBrokerDisconnectedListener()
+    const broker = this._resolveElevatedBroker()
+    if (this.platform !== 'win32' || !broker) {
+      this.inputChannelMode = 'local'
+      this.inputChannelReady = true
+      return { inputMode: 'local', ready: true }
+    }
+
+    let currentElevated = null
+    if (typeof broker.isCurrentProcessElevated === 'function') {
+      try {
+        currentElevated = await broker.isCurrentProcessElevated(pythonPath)
+      } catch {
+        currentElevated = broker.currentElevatedCache ?? null
+      }
+    } else if (typeof broker.currentElevatedCache === 'boolean') {
+      currentElevated = broker.currentElevatedCache
+    }
+
+    if (currentElevated === true) {
+      // 主程序本身已以管理员权限运行（CreateProcessW 继承高权限令牌）：如实标记，不谎称普通权限
+      this.visionProcessPrivilege = 'elevated_inherited'
+      this.inputChannelMode = 'local'
+      this.inputChannelReady = true
+      return { inputMode: 'local', ready: true }
+    }
+    if (currentElevated === false && this.visionProcessPrivilege === 'unknown') {
+      this.visionProcessPrivilege = 'standard'
+    }
+
+    let needElevated = Boolean(broker.hasActiveConnection?.())
+    if (!needElevated && typeof broker.shouldUseElevatedHost === 'function') {
+      try {
+        needElevated = Boolean(await broker.shouldUseElevatedHost({ pythonPath }))
+      } catch {
+        needElevated = false
+      }
+    }
+    if (!needElevated && broker.hasActiveConnection?.()) {
+      needElevated = true
+    }
+
+    if (!needElevated) {
+      this.inputChannelMode = 'local'
+      this.inputChannelReady = true
+      return { inputMode: 'local', ready: true }
+    }
+
+    // 目标游戏需要高权限输入：仅建立/复用 host.py 提权输入连接，绝不重启或触碰已常驻视觉/OCR 进程！
+    if (!broker.hasActiveConnection?.()) {
+      if (typeof broker.ensureConnected !== 'function') {
+        this.inputChannelMode = 'elevated_host'
+        this.inputChannelReady = false
+        const err = new Error('高权限输入通道不可用，无法向管理员权限游戏发送操作')
+        err.code = 'ELEVATED_HOST_UNAVAILABLE'
+        throw err
+      }
+      await broker.ensureConnected()
+    }
+    if (typeof broker.executeMechanicStep !== 'function') {
+      this.inputChannelMode = 'elevated_host'
+      this.inputChannelReady = false
+      const err = new Error('高权限自动化通道不支持玩法单步执行协议')
+      err.code = 'MECHANIC_STEP_UNSUPPORTED'
+      throw err
+    }
+    const caps = broker.connection?.capabilities
+    if (Array.isArray(caps) && !caps.includes('mechanic-step-v1')) {
+      this.inputChannelMode = 'elevated_host'
+      this.inputChannelReady = false
+      const err = new Error('高权限自动化 Host 版本过旧，不支持 mechanic-step-v1 玩法单步协议')
+      err.code = 'MECHANIC_STEP_UNSUPPORTED'
+      throw err
+    }
+    this.inputChannelMode = 'elevated_host'
+    this.inputChannelReady = true
+    return { inputMode: 'elevated_host', ready: true }
+  }
+
   async ensureWorker({
-    requireInputAccess = false,
-    readOnlyFallback = false,
     pythonPath: preResolvedPythonPath = '',
     expectedConfigGeneration = null
   } = {}) {
     this._cancelAutoRewarm()
-    this._bindBrokerConnectedListener()
+    this._bindBrokerDisconnectedListener()
     const checkStaleConfig = () => {
       if (this._cleanedUp || this._shuttingDown) {
         throw new Error('玩法洗词正在关闭，已取消启动工作进程')
@@ -645,18 +658,19 @@ export class MapMechanicRollerManager {
       }
     }
     checkStaleConfig()
-    const broker = this._resolveElevatedBroker()
 
-    // 零毫秒热路径：常驻 Worker 已就绪且满足权限要求时直接复用，不重复探测 Python 与权限
+    // 零毫秒热路径：单一本地常驻视觉/OCR Worker 已就绪时直接复用（绝不因权限切换销毁重建）
     if (isAlive(this.worker) && this.workerReady) {
-      const elevationSatisfied = (
-        !requireInputAccess
-        || this.platform !== 'win32'
-        || !broker
-        || this._isWorkerElevated(this.worker)
-        || broker.currentElevatedCache === true
-      )
-      if (elevationSatisfied) {
+      return this.worker
+    }
+
+    if (this.workerReadyPromise) {
+      try {
+        await this.workerReadyPromise
+      } catch {
+        // 先前后台预热失败不应阻断本次重新拉起工作进程
+      }
+      if (isAlive(this.worker) && this.workerReady) {
         return this.worker
       }
     }
@@ -670,100 +684,15 @@ export class MapMechanicRollerManager {
       pythonPath = resolved.path
     }
 
-    // await 结束后若并发调用已就绪且满足权限，直接复用
     if (isAlive(this.worker) && this.workerReady) {
-      const elevationSatisfied = (
-        !requireInputAccess
-        || this.platform !== 'win32'
-        || !broker
-        || this._isWorkerElevated(this.worker)
-        || broker.currentElevatedCache === true
-      )
-      if (elevationSatisfied) {
-        return this.worker
-      }
+      return this.worker
     }
-
-    let forceElevated = false
-    let cachedNeedElevated = null
-    const checkNeedElevated = async () => {
-      if (cachedNeedElevated !== null) return cachedNeedElevated
-      if (this.platform !== 'win32' || !broker || broker.currentElevatedCache === true) {
-        cachedNeedElevated = false
-        return false
-      }
-      let needed = Boolean(broker.hasActiveConnection?.())
-      if (!needed && typeof broker.shouldUseElevatedHost === 'function') {
-        try {
-          needed = Boolean(await broker.shouldUseElevatedHost({ pythonPath }))
-        } catch {
-          needed = false
-        }
-      }
-      if (!needed && broker.hasActiveConnection?.()) {
-        needed = true
-      }
-      cachedNeedElevated = needed
-      return needed
-    }
-
-    // 若当前已有普通权限 Worker（无论已就绪或仍在后台预热）且本次需要高权限输入，直接判定是否升权，避免白等普通预热再销毁
-    if (
-      requireInputAccess
-      && this.platform === 'win32'
-      && broker
-      && isAlive(this.worker)
-      && !this._isWorkerElevated(this.worker)
-    ) {
-      if (await checkNeedElevated()) {
-        forceElevated = true
-        // 升级到高权限 Worker 需重拉进程并可能触发 UAC，主动弹出初始化反馈避免游戏内看似无响应
-        if (this.status === 'starting') {
-          this._emitStatus({ event: 'starting', coldStart: true })
-        }
-        // 干净退役普通权限旧 Worker，同时保留本次 start() 的 runGeneration / status / lockHeld
-        const staleResolve = this.resolveWorkerReady
-        await this._terminateWorker()
-        staleResolve?.(false)
-      }
-    }
-
     if (this.workerReadyPromise) {
-      try {
-        await this.workerReadyPromise
-      } catch {
-        // 先前后台预热失败不应阻断本次重新拉起工作进程
-      }
+      await this.workerReadyPromise
+      if (isAlive(this.worker) && this.workerReady) return this.worker
     }
 
-    if (isAlive(this.worker) && this.workerReady) {
-      if (requireInputAccess && this.platform === 'win32' && broker && !this._isWorkerElevated(this.worker)) {
-        if (!(await checkNeedElevated())) {
-          return this.worker
-        }
-        forceElevated = true
-        if (this.status === 'starting') {
-          this._emitStatus({ event: 'starting', coldStart: true })
-        }
-        await this._terminateWorker()
-      } else {
-        return this.worker
-      }
-    }
-
-    // 二次检查：如果刚才 await 期间另一个并发 ensureWorker 已开始启动同类/更高权限 Worker，复用其 promise
-    if (this.workerReadyPromise) {
-      const canReuse = !requireInputAccess || !isAlive(this.worker) || this._isWorkerElevated(this.worker)
-      if (canReuse) {
-        await this.workerReadyPromise
-        if (isAlive(this.worker) && this.workerReady) return this.worker
-      }
-    }
-
-    // 若为后台只读降级预热，但此时提权宿主已经建立活跃连接，直接走高权限通道
     checkStaleConfig()
-    const effectiveReadOnlyFallback = Boolean(readOnlyFallback && !broker?.hasActiveConnection?.())
-
     const scriptPath = this.resolveScriptPath(this.appInfo())
 
     this._ensureSeq += 1
@@ -781,8 +710,19 @@ export class MapMechanicRollerManager {
       OC_DISABLE_DOT_ACCESS_WARNING: '1'
     }
 
+    // 永远作为单一本地视觉/OCR 进程启动（不经提权 Host 拉起，保留线程数限制 env）
     let child
-    if (effectiveReadOnlyFallback) {
+    if (this.spawnWorker) {
+      child = this.spawnWorker({
+        pythonPath,
+        scriptPath,
+        args: ['--mode', 'worker'],
+        cwd: path.dirname(scriptPath),
+        env: spawnEnv,
+        stdin: 'pipe',
+        resident: true
+      })
+    } else if (this._hasCustomFallbackSpawn) {
       child = this.fallbackSpawn(pythonPath, [scriptPath, '--mode', 'worker'], {
         shell: false,
         windowsHide: true,
@@ -790,32 +730,24 @@ export class MapMechanicRollerManager {
         env: spawnEnv,
         stdio: ['pipe', 'pipe', 'pipe']
       })
-      this._assignWorkerElevationMarker(child, false)
-      this.workerElevated = false
-    } else {
-      const spawnResult = this.spawnOperation({
-        operationId: 'combat.mechanic-roll',
+    } else if (this.spawnOperation) {
+      child = this.spawnOperation({
         pythonPath,
         scriptPath,
         args: ['--mode', 'worker'],
         cwd: path.dirname(scriptPath),
         env: spawnEnv,
         stdin: 'pipe',
-        resident: true,
-        ...(forceElevated ? { forceElevated: true } : {}),
-        fallbackSpawn: this.fallbackSpawn
+        resident: true
       })
-      child = spawnResult
-      const inferredElevated = Boolean(
-        spawnResult?.isRemoteElevated
-        || spawnResult?.elevated
-        || forceElevated
-        || broker?.hasActiveConnection?.()
-      )
-      if (typeof spawnResult?.isRemoteElevated !== 'boolean') {
-        this._assignWorkerElevationMarker(child, inferredElevated)
-      }
-      this.workerElevated = inferredElevated
+    } else {
+      child = this.fallbackSpawn(pythonPath, [scriptPath, '--mode', 'worker'], {
+        shell: false,
+        windowsHide: true,
+        cwd: path.dirname(scriptPath),
+        env: spawnEnv,
+        stdio: ['pipe', 'pipe', 'pipe']
+      })
     }
 
     this.worker = child
@@ -944,7 +876,6 @@ export class MapMechanicRollerManager {
     this.runtimeConfig = nextRuntimeConfig
 
     if (!enabled) {
-      this._pendingElevatedUpgrade = false
       this._cancelAutoRewarm()
       // 禁用态同步置位 workerReady=false，并结算挂起中的预热 promise（绝不永远 pending），异步停止运行并回收常驻模型进程
       const hadActive = this.status !== 'idle' || isAlive(this.worker) || Boolean(this.workerReadyPromise)
@@ -1012,8 +943,11 @@ export class MapMechanicRollerManager {
     this.rejectWorkerReady = null
     this._drainingSlowOcr = false
     this._activeRunId = ''
+    this._activeSessionId = ''
+    this._activeSessionGeneration = 0
     this._drainingRunId = ''
     this._pendingDrainedStops = 0
+    this._inFlightRemoteSteps = 0
     if (rejectPending) {
       const err = settleError instanceof Error
         ? settleError
@@ -1039,6 +973,95 @@ export class MapMechanicRollerManager {
     }
   }
 
+  async _handleWorkerStepRequest(child, event = {}) {
+    if (!this._isActiveWorker(child)) return
+    const stepRequestId = String(event.stepRequestId || '')
+    const evRunId = String(event.runId || '')
+    const stepReq = isPlainObject(event.request) ? event.request : null
+    const seq = Number(stepReq?.seq) || 0
+
+    const replyToWorker = receipt => {
+      if (!this._isActiveWorker(child)) return
+      try {
+        this._writeCommand({
+          cmd: 'mechanic_step_receipt',
+          runId: evRunId,
+          stepRequestId,
+          receipt
+        })
+      } catch {
+        // Worker 已退出时忽略回写异常
+      }
+    }
+
+    if (
+      this._drainingSlowOcr
+      || this.status === 'stopping'
+      || this.status === 'idle'
+      || (this._activeRunId && evRunId && evRunId !== this._activeRunId)
+    ) {
+      replyToWorker({
+        seq,
+        state: 'cancelled',
+        dispatchedPress: false,
+        cancelled: true,
+        idempotentReplay: false,
+        elapsedMs: 0,
+        errorCode: 'user_stopped',
+        errorMessage: '已停止，拒绝派发迟到的玩法单步请求'
+      })
+      return
+    }
+
+    if (this.inputChannelMode !== 'elevated_host' || !stepReq) {
+      replyToWorker({
+        seq,
+        state: 'not_dispatched',
+        dispatchedPress: false,
+        cancelled: false,
+        idempotentReplay: false,
+        elapsedMs: 0,
+        errorCode: 'INVALID_INPUT_MODE',
+        errorMessage: '当前未处于有效高权限输入通道，拒绝派发单步请求'
+      })
+      return
+    }
+
+    const broker = this._resolveElevatedBroker()
+    if (!broker || typeof broker.executeMechanicStep !== 'function') {
+      replyToWorker({
+        seq,
+        state: 'unknown',
+        dispatchedPress: false,
+        cancelled: false,
+        idempotentReplay: false,
+        elapsedMs: 0,
+        errorCode: 'HOST_DISCONNECTED',
+        errorMessage: '高权限输入通道不可用，结果未知，已中止'
+      })
+      return
+    }
+
+    this._inFlightRemoteSteps += 1
+    try {
+      const receipt = await broker.executeMechanicStep(stepReq)
+      replyToWorker(receipt)
+    } catch (error) {
+      replyToWorker({
+        seq,
+        state: 'unknown',
+        dispatchedPress: false,
+        cancelled: false,
+        idempotentReplay: false,
+        elapsedMs: 0,
+        errorCode: String(error?.code || 'HOST_DISCONNECTED'),
+        errorMessage: error?.message || '高权限单步执行异常，结果未知，已中止'
+      })
+    } finally {
+      this._inFlightRemoteSteps = Math.max(0, this._inFlightRemoteSteps - 1)
+    }
+  }
+
   _handleWorkerEvent(child, event = {}, readyTimer = null) {
     if (!this._isActiveWorker(child)) return
     const kind = String(event.event || '')
@@ -1048,13 +1071,19 @@ export class MapMechanicRollerManager {
       if (readyTimer) clearTimeout(readyTimer)
       this.workerReady = true
       this.workerWarming = false
+      this.visionInitCount += 1
       this.lastError = ''
       this._consecutiveAutoRewarms = 0
       if (isPlainObject(event.timings)) {
         this.warmupTimings = { ...event.timings }
       }
-      if (typeof child.isRemoteElevated === 'boolean') {
-        this.workerElevated = child.isRemoteElevated
+      const broker = this._resolveElevatedBroker()
+      if (typeof event.processElevated === 'boolean') {
+        this.visionProcessPrivilege = event.processElevated ? 'elevated_inherited' : 'standard'
+      } else if (broker?.currentElevatedCache === true) {
+        this.visionProcessPrivilege = 'elevated_inherited'
+      } else if (broker?.currentElevatedCache === false) {
+        this.visionProcessPrivilege = 'standard'
       }
       this.resolveWorkerReady?.(true)
       this.resolveWorkerReady = null
@@ -1063,6 +1092,21 @@ export class MapMechanicRollerManager {
       return
     }
     if (kind === 'language_refreshed') {
+      return
+    }
+    if (kind === 'mechanic_step_request') {
+      void this._handleWorkerStepRequest(child, event)
+      return
+    }
+    if (kind === 'mechanic_step_cancel') {
+      const broker = this._resolveElevatedBroker()
+      if (broker && typeof broker.cancelMechanicStep === 'function') {
+        void broker.cancelMechanicStep({
+          sessionId: String(event.sessionId || this._activeSessionId || ''),
+          generation: Number.isInteger(Number(event.generation)) ? Number(event.generation) : (this._activeSessionGeneration || null),
+          reason: String(event.reason || 'worker_cancel')
+        }).catch(() => {})
+      }
       return
     }
     if (kind === 'stop_ack') {
@@ -1327,6 +1371,8 @@ export class MapMechanicRollerManager {
           diagnostic: event.diagnostic || null
         })
       }
+      this._activeSessionId = ''
+      this._activeSessionGeneration = 0
       this._releaseLock()
       this._resolveStopWaiters()
       this._emitStatus({
@@ -1339,7 +1385,6 @@ export class MapMechanicRollerManager {
         matchedScreenRegions: Array.isArray(event.matchedScreenRegions) ? event.matchedScreenRegions : [],
         autoTriggered: Boolean(event.autoTriggered)
       })
-      this._flushPendingElevatedUpgrade()
     }
   }
 
@@ -1662,7 +1707,9 @@ export class MapMechanicRollerManager {
     this._emitStatus({ event: 'starting', coldStart: isColdStart })
 
     try {
-      await this.ensureWorker({ requireInputAccess: true, expectedConfigGeneration: myConfigGen })
+      await this.ensureWorker({ expectedConfigGeneration: myConfigGen })
+      const resolvedRuntime = isAlive(this.worker) ? null : await this._resolvePythonRuntime()
+      const { inputMode } = await this._resolveInputChannelForStart({ pythonPath: resolvedRuntime?.path || '' })
       const disabledOrUnauthorized = !this._isFeatureAuthorized() || !this._isRuntimeEnabled() || payload.config?.enabled === false
       if (myGeneration !== this.runGeneration || this.status !== 'starting' || this.configGeneration !== myConfigGen || disabledOrUnauthorized || this._drainingSlowOcr) {
         if (disabledOrUnauthorized) {
@@ -1692,14 +1739,26 @@ export class MapMechanicRollerManager {
         this.mainLagTimer.unref?.()
       }
       const runId = randomUUID()
+      const sessionId = randomUUID()
+      const sessionGeneration = myGeneration
       this._activeRunId = runId
+      this._activeSessionId = sessionId
+      this._activeSessionGeneration = sessionGeneration
       this._writeCommand({
         cmd: 'roll',
         requestId: runId,
         runId,
-        config: pythonConfig
+        inputMode,
+        sessionId,
+        sessionGeneration,
+        config: {
+          ...pythonConfig,
+          inputMode,
+          sessionId,
+          sessionGeneration
+        }
       })
-      return { success: true, runId, status: this.getStatus() }
+      return { success: true, runId, inputMode, status: this.getStatus() }
     } catch (error) {
       this.rollCommandSent = false
       if (myGeneration !== this.runGeneration) {
@@ -1755,6 +1814,9 @@ export class MapMechanicRollerManager {
 
     this.status = 'stopping'
     const stopReqId = randomUUID()
+    const stopSessionId = this._activeSessionId
+    const stopSessionGen = this._activeSessionGeneration
+    const wasElevatedInput = this.inputChannelMode === 'elevated_host'
     this._stopAckRequestId = stopReqId
     this._stopAcked = false
     let stoppedByWorker = false
@@ -1765,32 +1827,63 @@ export class MapMechanicRollerManager {
       })
     })
 
+    // 双路并发撤销：若当前处于高权限输入模式，第一时间直接通知 Host 取消执行线程并等待释放确认；同时通知本地视觉 Worker 停止
+    const broker = this._resolveElevatedBroker()
+    const hostCancelPromise = (wasElevatedInput && broker && typeof broker.cancelMechanicStep === 'function')
+      ? broker.cancelMechanicStep({
+          sessionId: stopSessionId || '',
+          generation: stopSessionGen > 0 ? stopSessionGen : null,
+          reason
+        }).catch(error => ({
+          success: false,
+          connected: Boolean(broker.hasActiveConnection?.()),
+          inputReleased: false,
+          errorMessage: error?.message || '取消高权限玩法单步失败'
+        }))
+      : Promise.resolve({ success: true, connected: false, inputReleased: true, hadActiveStep: false })
+
     if (isAlive(this.worker)) {
       try {
         this._writeCommand({ cmd: 'stop', requestId: stopReqId })
       } catch {
-        // 管道异常则直接走强杀
+        // 管道异常则走下方兜底处理
       }
     }
 
-    const timedOut = await Promise.race([
-      stoppedPromise.then(() => false),
-      new Promise(resolve => {
-        const timer = setTimeout(() => resolve(true), this.stopGraceMs)
-        timer.unref?.()
-      })
+    const [hostCancelResult, timedOut] = await Promise.all([
+      hostCancelPromise,
+      Promise.race([
+        stoppedPromise.then(() => false),
+        new Promise(resolve => {
+          const timer = setTimeout(() => resolve(true), this.stopGraceMs)
+          timer.unref?.()
+        })
+      ])
     ])
+
+    const hostCancelConfirmed = !wasElevatedInput
+      || Boolean(hostCancelResult?.inputReleased === true || hostCancelResult?.connected === false)
+    if (wasElevatedInput && !hostCancelConfirmed) {
+      // Host 仍在线且未能确认释放输入：绝不释放互斥锁、绝不谎报 stopped=true 或允许重启会话！
+      this.suppressNextStopFeedback = false
+      const cancelErr = hostCancelResult?.errorMessage || '高权限 Host 未能确认释放玩法单步输入，已保持锁定保护'
+      this.lastError = cancelErr
+      this._emitStatus({ event: 'error', error: cancelErr, errorCode: 'HOST_CANCEL_UNCONFIRMED' })
+      return { success: false, stopped: false, error: cancelErr, errorCode: 'HOST_CANCEL_UNCONFIRMED' }
+    }
 
     let killedForFaultTimeout = false
     let preservedHealthySlowOcr = false
     if (timedOut && isAlive(this.worker)) {
-      // 区分健康慢 OCR 与失联卡死：已收到执行端明确确认「不再注入且按键均已释放」的 stop_ack 时，
-      // 保留健康常驻 OCR 进程并丢弃迟到结果，绝不误杀常驻模型！
-      if (this._stopAcked === true && !isShutdown) {
+      // 1) 高权限输入模式下视觉进程无输入权，只要 Host 已确认取消并释放按键（且主进程已冻结转发），慢 OCR 无需因急停被杀！
+      // 2) 本地输入模式下已收到执行端明确确认「不再注入且按键均已释放」的 stop_ack 时，同样保留健康常驻 OCR 进程并丢弃迟到结果！
+      if (((wasElevatedInput && hostCancelConfirmed) || this._stopAcked === true) && !isShutdown) {
         preservedHealthySlowOcr = true
         this._drainingSlowOcr = true
         this._drainingRunId = this._activeRunId
         this._activeRunId = ''
+        this._activeSessionId = ''
+        this._activeSessionGeneration = 0
         this._pendingDrainedStops += 1
       } else {
         const target = this.worker
@@ -1810,6 +1903,8 @@ export class MapMechanicRollerManager {
     }
 
     this._stopAckRequestId = ''
+    this._activeSessionId = ''
+    this._activeSessionGeneration = 0
     this.rollCommandSent = false
     if (!stoppedByWorker || this.status !== 'idle') {
       this.status = 'idle'
@@ -1828,7 +1923,6 @@ export class MapMechanicRollerManager {
     if (killedForFaultTimeout && !isShutdown) {
       this._scheduleBackgroundRewarm()
     }
-    this._flushPendingElevatedUpgrade()
     return {
       success: true,
       stopped: true,
@@ -1879,7 +1973,6 @@ export class MapMechanicRollerManager {
   /** 关闭玩法洗词功能时停止运行、隐藏浮窗并彻底终止常驻 RapidOCR worker 进程。 */
   async shutdown() {
     this._shuttingDown = true
-    this._pendingElevatedUpgrade = false
     this._cancelAutoRewarm()
     this._lastRuntimeConfigSignature = ''
     if (this.runtimeConfig) {
@@ -1904,7 +1997,6 @@ export class MapMechanicRollerManager {
   async cleanup() {
     this._cleanedUp = true
     this._shuttingDown = true
-    this._pendingElevatedUpgrade = false
     this._cancelAutoRewarm()
     this._lastRuntimeConfigSignature = ''
     this._disposeBrokerListener?.()

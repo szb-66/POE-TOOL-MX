@@ -476,10 +476,12 @@ test('刷图模块导航改造、三 Tab 兼容、热键策略、提权清单与
   assert.doesNotMatch(readRepo('electron/modules/ipc/combat.js'), /combat-mechanic-roll-probe/)
   assert.match(readRepo('electron/modules/ipc/shortcut.js'), /mechanicRollProbe/)
 
-  // 高权限操作白名单与 Host 映射
-  assert.ok(ELEVATED_OPERATION_IDS.includes('combat.mechanic-roll'))
+  // 第二批权限解耦：已移除旧高权限玩法 OCR Worker 入口，改为 host.py 版本化单步协议（其余高权入口不受影响）
+  assert.equal(ELEVATED_OPERATION_IDS.includes('combat.mechanic-roll'), false)
   const hostPy = readRepo('src/assets/elevated-automation-host/host.py')
-  assert.match(hostPy, /"combat\.mechanic-roll":\s*OperationSpec\("map_mechanic_roller\.py"/)
+  assert.doesNotMatch(hostPy, /"combat\.mechanic-roll":\s*OperationSpec/)
+  assert.match(hostPy, /"mechanic-step-execute"/)
+  assert.match(hostPy, /"mechanic-step-cancel"/)
 
   // 页面三 Tab 对齐项目统一页签布局且保持向后兼容
   const combatView = readRepo('src/domains/combat/CombatView.vue')
@@ -3352,18 +3354,18 @@ test('冷启动 starting 横幅（热启动不重复闪）、零 UAC 安全 prew
     assert.equal(spawnCount, 0, 'prewarmWorker=false 绝不能拉起 Python worker')
   }
 
-  // 3a. prewarmWorker=true 时受零 UAC 门控：需提权且未连接时绝不走提权 spawnOperation（零 UAC），
-  // 改以普通权限 fallbackSpawn 启动只读常驻预热 Worker 维持后台 watch
+  // 3a. 第二批权限解耦：prewarmWorker=true 时完全退出权限探测，直接以单一本地进程启动常驻视觉/OCR Worker（零 UAC、不走提权 spawnOperation）
   {
     spawnCount = 0
     let fallbackSpawnCount = 0
+    let probeCount = 0
     primeCount = 0
     const mgr = new MapMechanicRollerManager({
       python: { detectPythonPath: () => 'fake-python.exe' },
       feedbackOverlay: { prime: () => { primeCount += 1 }, showForStatus: () => {}, clearHighlights: () => {} },
       elevatedAutomation: {
         hasActiveConnection: () => false,
-        shouldUseElevatedHost: async () => true
+        shouldUseElevatedHost: async () => { probeCount += 1; return true }
       },
       platform: 'win32',
       resolveScriptPath: () => 'fake_script.py',
@@ -3376,11 +3378,10 @@ test('冷启动 starting 横幅（热启动不重复闪）、零 UAC 安全 prew
     const res = await mgr.prewarm({ primeOverlay: true, prewarmWorker: true })
     assert.equal(res.success, true)
     assert.equal(res.prewarmed, true)
-    assert.equal(res.readOnlyWatch, true)
-    assert.equal(primeCount, 1, '即使走只读预热也应提前 prime 状态浮窗')
-    assert.equal(spawnCount, 0, '需 UAC 提权时绝不能静默调用提权 spawnOperation 弹 UAC')
-    assert.equal(fallbackSpawnCount, 1, '应通过零 UAC fallbackSpawn 启动只读常驻 watch Worker')
-    assert.equal(mgr.worker.isRemoteElevated, false)
+    assert.equal(primeCount, 1, '预热时应提前 prime 状态浮窗')
+    assert.equal(probeCount, 0, '第二批解耦后模型预热应完全退出权限探测')
+    assert.equal(spawnCount, 0, '绝不能调用提权 spawnOperation 弹 UAC')
+    assert.equal(fallbackSpawnCount, 1, '应通过本地 fallbackSpawn 启动单一常驻视觉/OCR Worker')
     await mgr.cleanup()
   }
 
@@ -5339,18 +5340,21 @@ test('P0-2: 管理员游戏零 UAC 只读预热 Worker 及启动开洗自动退�
     return child
   }
 
+  let connectCalls = 0
   const manager = new MapMechanicRollerManager({
     python: { detectPythonPath: () => 'python' },
     automationLock: lock,
     elevatedAutomation: {
       hasActiveConnection: () => hasActiveHost,
-      shouldUseElevatedHost: async () => needElevated
+      shouldUseElevatedHost: async () => needElevated,
+      ensureConnected: async () => { connectCalls += 1; hasActiveHost = true; return { capabilities: ['mechanic-step-v1'] } },
+      executeMechanicStep: async () => ({ state: 'parked', dispatchedPress: true }),
+      cancelMechanicStep: async () => ({ success: true, inputReleased: true, hadActiveStep: false })
     },
     platform: 'win32',
     resolveScriptPath: () => 'fake_map_mechanic_roller.py',
     spawnOperation: opts => {
       spawnOpCalls.push(opts)
-      hasActiveHost = true
       return makeMockChild(61000 + spawnOpCalls.length, true)
     },
     fallbackSpawn: (...args) => {
@@ -5367,38 +5371,44 @@ test('P0-2: 管理员游戏零 UAC 只读预热 Worker 及启动开洗自动退�
   cfg.enabled = true
   manager.syncRuntimeConfig({ enabled: true, config: cfg, preset: cfg.presets[0] })
 
-  // 1. 游戏以管理员运行且尚未连接提权 Host -> prewarm 零 UAC 走 fallbackSpawn 启动只读预热 Worker
+  // 1. 游戏以管理员运行且尚未连接提权 Host -> prewarm 零 UAC 走本地启动单一常驻 OCR Worker
   const preRes = await manager.prewarm({ primeOverlay: false, prewarmWorker: true })
   assert.equal(preRes.success, true)
   assert.equal(preRes.prewarmed, true)
-  assert.equal(preRes.readOnlyWatch, true)
   assert.equal(spawnOpCalls.length, 0, '预热期绝不能触发提权 spawnOperation 弹 UAC')
   assert.equal(fallbackCalls.length, 1)
-  const readOnlyWorker = manager.worker
-  assert.equal(readOnlyWorker.isRemoteElevated, false)
+  assert.equal(connectCalls, 0, '预热期绝不能弹 UAC 建连')
+  const visionWorker = manager.worker
+  const visionPid = visionWorker.pid
+  assert.equal(manager.getStatus().visionInitCount, 1)
 
-  // 2. 启动开洗（start）-> 自动退役普通权限旧 Worker，拉起提权新 Worker 并下发 roll
+  // 2. 启动开洗（start）-> 仅建立提权 Host 输入连接，绝不杀掉或重建本地常驻 OCR Worker！
   const startRes = await manager.start({
     config: cfg,
     preset: cfg.presets[0],
     triggerSource: 'shortcut'
   })
   assert.equal(startRes.success, true)
-  assert.equal(spawnOpCalls.length, 1, '开洗需要鼠标注入权限，应升级调用 spawnOperation')
-  assert.equal(spawnOpCalls[0].forceElevated, true)
-  assert.equal(readOnlyWorker.stdin.written.some(c => c.cmd === 'shutdown'), true, '旧只读 Worker 应收到 shutdown 并退役')
-  const elevatedWorker = manager.worker
-  assert.notEqual(elevatedWorker, readOnlyWorker)
-  assert.equal(elevatedWorker.isRemoteElevated, true)
+  assert.equal(startRes.inputMode, 'elevated_host')
+  assert.equal(connectCalls, 1, '开洗时按需建立提权 Host 输入连接')
+  assert.equal(spawnOpCalls.length, 0, '绝不再经提权 Host 重拉 OCR Worker')
+  assert.equal(fallbackCalls.length, 1, '本地 OCR Worker 仅启动一次')
+  assert.equal(manager.worker, visionWorker, '必须复用同一个常驻 OCR Worker 实例')
+  assert.equal(manager.worker.pid, visionPid, 'OCR Worker PID 必须严格保持不变')
+  assert.equal(manager.getStatus().visionInitCount, 1, '模型初始化计数必须保持为 1')
+  assert.equal(visionWorker.stdin.written.some(c => c.cmd === 'shutdown'), false, '绝不能销毁已预热的 OCR Worker')
   assert.equal(manager.lockHeld, true)
-  assert.equal(elevatedWorker.stdin.written.some(c => c.cmd === 'roll'), true, '提权新 Worker 应立即执行本次 roll')
+  const firstRoll = visionWorker.stdin.written.find(c => c.cmd === 'roll')
+  assert.ok(firstRoll && firstRoll.inputMode === 'elevated_host', '应向单一视觉 Worker 下发 elevated_host 输入模式')
 
-  // 3. 已有活跃提权 Host 时再次开洗直接复用提权 Worker，不重复重建
-  elevatedWorker.stdout.write(`EVENT ${JSON.stringify({ event: 'stopped', stopCode: 'matched', reason: '达标', operations: 3 })}\n`)
+  // 3. 已有活跃提权 Host 时再次开洗直接复用 Host 连接与同一个视觉 Worker
+  visionWorker.stdout.write(`EVENT ${JSON.stringify({ event: 'stopped', stopCode: 'matched', reason: '达标', operations: 3 })}\n`)
   await new Promise(resolve => setTimeout(resolve, 15))
   const secondStart = await manager.start({ config: cfg, preset: cfg.presets[0] })
   assert.equal(secondStart.success, true)
-  assert.equal(spawnOpCalls.length, 1, '已是提权 Worker 时直接复用，不得重复拉起')
+  assert.equal(connectCalls, 1, '已连接 Host 时直接复用连接')
+  assert.equal(manager.worker.pid, visionPid)
+  assert.equal(manager.getStatus().visionInitCount, 1)
 
   await manager.cleanup()
 })
@@ -6965,26 +6975,22 @@ test('第二轮实机复现回归：未点进玩法洗词 Tab 时启动同步 aw
   }
 
   let hostConnected = false
-  let fallbackWorker = null
-  let elevatedWorker = null
+  let singleWorker = null
   const diagLogPath = path.join(os.tmpdir(), `mechanic-v2-diag-${Date.now()}-${Math.random().toString(36).slice(2)}.jsonl`)
   const mgr = new MapMechanicRollerManager({
     python: { detectPythonPath: () => 'fake-python.exe' },
     platform: 'win32',
     elevatedAutomation: () => ({
       hasActiveConnection: () => hostConnected,
-      shouldUseElevatedHost: async () => true
+      shouldUseElevatedHost: async () => true,
+      executeMechanicStep: async () => ({ state: 'parked', dispatchedPress: true }),
+      cancelMechanicStep: async () => ({ success: true, inputReleased: true, hadActiveStep: false })
     }),
     resolveScriptPath: () => 'fake_script.py',
     fallbackSpawn: () => {
-      // 模拟普通权限 RapidOCR 预热尚未完成（永不发 ready）
-      fallbackWorker = new SlowOrElevatedWorker(false, false)
-      return fallbackWorker
-    },
-    spawnOperation: opts => {
-      assert.equal(opts.forceElevated, true)
-      elevatedWorker = new SlowOrElevatedWorker(true, true)
-      return elevatedWorker
+      // 模拟单一本地 RapidOCR Worker 正在后台预热，稍后就绪
+      singleWorker = new SlowOrElevatedWorker(false, false)
+      return singleWorker
     },
     diagnosticLogPath: diagLogPath
   })
@@ -7000,20 +7006,23 @@ test('第二轮实机复现回归：未点进玩法洗词 Tab 时启动同步 aw
     emergencyStopShortcut: 'Alt+3'
   })
 
-  // 后台发起零 UAC 普通预热（仍在 warming 中，未就绪）
+  // 后台发起零 UAC 单一本地预热（仍在 warming 中，未就绪）
   const prewarmPromise = mgr.prewarm({ primeOverlay: false, prewarmWorker: true })
   await new Promise(resolve => setTimeout(resolve, 15))
-  assert.ok(fallbackWorker && mgr.workerWarming === true)
+  assert.ok(singleWorker && mgr.workerWarming === true)
 
-  // 此时喝药已建立高权限 Host 连接，用户在管理员游戏前台按 F1（经由 elevated-host 桥接回传）
+  // 此时喝药已建立高权限 Host 连接，用户在管理员游戏前台按 F1：等待单一本地 Worker 预热就绪后直接复用并走 elevated_host 输入通道
   hostConnected = true
   const trig = mgr.toggleFromHotkey({ shortcutBackend: 'elevated-host' })
   assert.equal(trig.handled, true)
   assert.equal(trig.action, 'start')
+  setTimeout(() => singleWorker.stdout.write(`EVENT ${JSON.stringify({ event: 'ready', processElevated: false })}\n`), 10)
   const startRes = await trig.promise
   assert.equal(startRes.success, true)
-  assert.ok(elevatedWorker && elevatedWorker.commands.some(c => c.cmd === 'roll'))
-  assert.equal(fallbackWorker.exitCode, 0, '普通权限慢预热 Worker 应立即被淘汰，不阻塞高权限启动')
+  assert.equal(startRes.inputMode, 'elevated_host')
+  assert.ok(singleWorker.commands.some(c => c.cmd === 'roll' && c.inputMode === 'elevated_host'))
+  assert.equal(singleWorker.exitCode, null, '第二批权限解耦后绝不淘汰已预热中的本地 OCR Worker')
+  assert.equal(mgr.getStatus().visionInitCount, 1)
   await prewarmPromise
 
   const lines = fs.readFileSync(diagLogPath, 'utf8').trim().split('\n').map(line => JSON.parse(line))
@@ -7439,14 +7448,13 @@ test('MapMechanicRollerManager 注入 BLAS/OMP 单线程、消除 prewarm/connec
   // 1. prewarm() 在 await shouldUseElevatedHost 期间 broker 连上 -> 直接拉起高权限 Worker（不降级只读），且注入 OPENBLAS/OMP=1
   const broker = new EventEmitter()
   let hostConnected = false
-  let resolveShouldUse = null
+  let probeCalls = 0
   broker.hasActiveConnection = () => hostConnected
-  broker.shouldUseElevatedHost = () => new Promise(resolve => {
-    resolveShouldUse = resolve
-  })
+  broker.shouldUseElevatedHost = async () => { probeCalls += 1; return true }
+  broker.executeMechanicStep = async () => ({ state: 'parked', dispatchedPress: true })
+  broker.cancelMechanicStep = async () => ({ success: true, inputReleased: true, hadActiveStep: false })
 
-  let fallbackSpawns = 0
-  const spawnedOps = []
+  const spawnedWorkers = []
   let resolvePythonCount = 0
   const cfg = createDefaultMechanicRollerConfig('cn')
   cfg.enabled = true
@@ -7463,32 +7471,29 @@ test('MapMechanicRollerManager 注入 BLAS/OMP 单线程、消除 prewarm/connec
     resolveScriptPath: () => 'fake_script.py',
     autoRewarmDelayMs: 25,
     fallbackSpawn: (_py, _args, opts) => {
-      fallbackSpawns += 1
-      return new MockWorker({ elevated: false, env: opts?.env })
-    },
-    spawnOperation: opts => {
-      const w = new MockWorker({ elevated: true, env: opts?.env })
-      spawnedOps.push({ opts, worker: w })
+      const w = new MockWorker({ elevated: false, env: opts?.env })
+      spawnedWorkers.push({ opts, worker: w })
       return w
     }
   })
 
   mgr.syncRuntimeConfig({ enabled: true, config: cfg, preset: cfg.presets[0], emergencyStopShortcut: 'Alt+3' })
 
-  const prewarmPromise = mgr.prewarm({ primeOverlay: false, prewarmWorker: true })
-  await new Promise(resolve => setTimeout(resolve, 10))
-  // 模拟探测期间提权宿主刚好连上（触发 connected 事件并置 hasActiveConnection=true）
-  hostConnected = true
-  resolveShouldUse(true)
-  const prewarmRes = await prewarmPromise
+  const prewarmRes = await mgr.prewarm({ primeOverlay: false, prewarmWorker: true })
   assert.equal(prewarmRes.success, true)
-  assert.equal(prewarmRes.readOnlyWatch, undefined, '探测期间提权宿主已连上，不应降级只读预热')
-  assert.equal(fallbackSpawns, 0, '不得误拉普通只读 Worker')
-  assert.equal(spawnedOps.length, 1)
-  assert.equal(spawnedOps[0].opts.env.OPENBLAS_NUM_THREADS, '1')
-  assert.equal(spawnedOps[0].opts.env.OMP_NUM_THREADS, '1')
+  assert.equal(probeCalls, 0, '模型预热完全退出权限探测')
+  assert.equal(spawnedWorkers.length, 1)
+  assert.equal(spawnedWorkers[0].opts.env.OPENBLAS_NUM_THREADS, '1')
+  assert.equal(spawnedWorkers[0].opts.env.OMP_NUM_THREADS, '1')
 
-  // 2. 热启动 0ms 快速路径：已就绪高权限 Worker 触发热键时，不重复调用 resolvePythonRuntimeAsync 且毫秒级下发 roll
+  // 提权宿主稍后建连（触发 connected 事件）：绝不重拉或替换已常驻 OCR Worker！
+  hostConnected = true
+  broker.emit('connected')
+  await new Promise(resolve => setTimeout(resolve, 15))
+  assert.equal(spawnedWorkers.length, 1, 'broker.connected 绝不能触发 OCR Worker 重建')
+  assert.equal(mgr.getStatus().visionInitCount, 1)
+
+  // 2. 热启动 0ms 快速路径：已就绪视觉 Worker 触发热键时，不重复调用 resolvePythonRuntimeAsync 且毫秒级下发 roll
   const resolveBeforeHotStart = resolvePythonCount
   const t0 = performance.now()
   const hotTrig = mgr.toggleFromHotkey({ shortcutBackend: 'elevated-host' })
@@ -7497,35 +7502,35 @@ test('MapMechanicRollerManager 注入 BLAS/OMP 单线程、消除 prewarm/connec
   const hotRes = await hotTrig.promise
   const hotElapsedMs = performance.now() - t0
   assert.equal(hotRes.success, true)
+  assert.equal(hotRes.inputMode, 'elevated_host')
   assert.equal(resolvePythonCount, resolveBeforeHotStart, '热路径不应重复探测 Python 运行时')
-  assert.equal(spawnedOps.length, 1, '热路径必须直接复用已就绪高权限 Worker')
+  assert.equal(spawnedWorkers.length, 1, '热路径必须直接复用单一本地视觉 Worker')
   assert.ok(hotElapsedMs < 50, `热路径启动耗时应 < 50ms，实测 ${hotElapsedMs.toFixed(1)}ms`)
 
-  // 3. 运行期间收到 broker connected -> 记录待升权不中断运行，停机后自动消化
+  // 3. 运行期间停机后不因历史 connected 触发重拉
   await new Promise(resolve => setTimeout(resolve, 10))
   assert.equal(mgr.status, 'running')
-  spawnedOps[0].worker.stdout.write(`EVENT ${JSON.stringify({ event: 'stopped', stopCode: 'matched', reason: '命中', operations: 1 })}\n`)
+  spawnedWorkers[0].worker.stdout.write(`EVENT ${JSON.stringify({ event: 'stopped', stopCode: 'matched', reason: '命中', operations: 1 })}\n`)
   await new Promise(resolve => setTimeout(resolve, 10))
   assert.equal(mgr.status, 'idle')
 
   // 4. 启用态下常驻 Worker 意外退出（例如外部强杀）-> 后台自动补预热新 Worker
-  spawnedOps[0].worker.crash()
+  spawnedWorkers[0].worker.crash()
   assert.equal(mgr.getStatus().workerReady, false)
   await new Promise(resolve => setTimeout(resolve, 80))
-  assert.equal(spawnedOps.length, 2, '启用态下常驻 Worker 意外退出后应自动后台补预热')
+  assert.equal(spawnedWorkers.length, 2, '启用态下常驻 Worker 意外退出后应自动后台补预热')
   assert.equal(mgr.getStatus().workerReady, true)
 
   // 5. shutdown() 关闭功能后绝不再自动补预热
   await mgr.shutdown()
   await new Promise(resolve => setTimeout(resolve, 60))
-  assert.equal(spawnedOps.length, 2, 'shutdown 关闭功能后不得自动重启 Worker')
+  assert.equal(spawnedWorkers.length, 2, 'shutdown 关闭功能后不得自动重启 Worker')
 
-  // 6. 重新启用且当前无 Worker 时，broker.on('connected') 应自动触发后台提权预热
+  // 6. 第二批解耦：broker.on('connected') 绝不再触发拉起 OCR Worker（OCR 预热完全由启用开关 prewarm 驱动）
   mgr.syncRuntimeConfig({ enabled: true, config: cfg, preset: cfg.presets[0], emergencyStopShortcut: 'Alt+3' })
   broker.emit('connected')
   await new Promise(resolve => setTimeout(resolve, 30))
-  assert.equal(spawnedOps.length, 3, '启用态无 Worker 时收到 broker connected 应主动预热高权限 Worker')
-  assert.equal(mgr.getStatus().workerReady, true)
+  assert.equal(spawnedWorkers.length, 2, 'broker connected 绝不应拉起或重启 OCR Worker')
 
   await mgr.cleanup()
 })
@@ -7660,7 +7665,7 @@ print("PY_SPEED_AND_ROI_OK")
   assert.equal(output.trim().split(/\r?\n/).at(-1), 'PY_SPEED_AND_ROI_OK')
 })
 
-test('MapMechanicRollerManager 启动常驻 Worker 时显式传入 resident: true，确保 Alt+3 急停不被 stopNonResident 误杀', async () => {
+test('MapMechanicRollerManager 单一本地常驻 Worker 与 Host 输入解耦，绝不经 combat.mechanic-roll 拉起高权 OCR 进程', async () => {
   const spawnCalls = []
   const manager = new MapMechanicRollerManager({
     python: { detectPythonPath: () => 'python' },
@@ -7669,18 +7674,19 @@ test('MapMechanicRollerManager 启动常驻 Worker 时显式传入 resident: tru
       currentElevatedCache: false,
       hasActiveConnection: () => true,
       shouldUseElevatedHost: async () => true,
+      executeMechanicStep: async () => ({ state: 'parked', dispatchedPress: true }),
+      cancelMechanicStep: async () => ({ success: true, inputReleased: true, hadActiveStep: false }),
       on: () => {},
       off: () => {},
       removeListener: () => {}
     }),
     resolveScriptPath: () => '/mock/map_mechanic_roller.py',
-    spawnOperation: options => {
+    spawnWorker: options => {
       spawnCalls.push(options)
       const child = new EventEmitter()
       child.pid = 42420
       child.killed = false
       child.exitCode = null
-      child.isRemoteElevated = true
       child.stdout = new PassThrough()
       child.stderr = new PassThrough()
       child.stdin = new PassThrough()
@@ -7691,18 +7697,19 @@ test('MapMechanicRollerManager 启动常驻 Worker 时显式传入 resident: tru
         return true
       }
       setImmediate(() => {
-        child.stdout.write('EVENT {"event":"ready"}\n')
+        child.stdout.write('EVENT {"event":"ready","processElevated":false}\n')
       })
       return child
     }
   })
 
   manager.syncRuntimeConfig({ enabled: true, config: { ...createDefaultMechanicRollerConfig('cn'), enabled: true } })
-  await manager.ensureWorker({ requireInputAccess: true })
+  await manager.ensureWorker()
   assert.equal(spawnCalls.length, 1)
-  assert.equal(spawnCalls[0].operationId, 'combat.mechanic-roll')
+  assert.equal(spawnCalls[0].operationId, undefined, '不再作为高权 operationId 启动')
   assert.equal(spawnCalls[0].stdin, 'pipe')
   assert.equal(spawnCalls[0].resident, true)
+  assert.equal(manager.getStatus().visionProcessPrivilege, 'standard')
   await manager.cleanup()
 })
 

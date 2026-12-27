@@ -125,15 +125,15 @@ test('P0-1: broker.stopNonResident 保留常驻 Worker、空闲返回 stopped=fa
   assert.deepEqual(idleRes, { success: true, stopped: false })
   assert.equal(conn.sent.filter(m => m.type === 'stop-all').length, 0)
 
-  // 2. 启动 3 个常驻 Worker（含未显式传 resident 但符合 --mode worker 推断的 combat.mechanic-roll）
+  // 2. 启动 3 个常驻 Worker（含未显式传 resident 但符合 --mode worker 推断的 faustus.repricing）
   const bagWorker = broker.spawnElevated({ operationId: 'bag.auto-stash', args: ['--mode', 'worker'], stdin: 'pipe', resident: true })
-  const mechWorker = broker.spawnElevated({ operationId: 'combat.mechanic-roll', args: ['--mode', 'worker'], stdin: 'pipe' })
+  const faustusWorker = broker.spawnElevated({ operationId: 'faustus.repricing', args: ['--mode', 'worker'], stdin: 'pipe' })
   const priceWorker = broker.spawnElevated({ operationId: 'price.copy-item', args: ['resident'], stdin: 'pipe', resident: true })
   await new Promise(resolve => setImmediate(resolve))
   assert.equal(bagWorker.isResident, true)
-  assert.equal(mechWorker.isResident, true)
+  assert.equal(faustusWorker.isResident, true)
   assert.equal(priceWorker.isResident, true)
-  assert.ok(conn.sent.some(m => m.type === 'spawn' && m.requestId === mechWorker.requestId && m.resident === true))
+  assert.ok(conn.sent.some(m => m.type === 'spawn' && m.requestId === faustusWorker.requestId && m.resident === true))
 
   // 仅常驻空闲 Worker 时调用 stopNonResident -> 不发 stop-all，返回 stopped=false
   const onlyResidentRes = await broker.stopNonResident()
