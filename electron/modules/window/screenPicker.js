@@ -26,6 +26,15 @@ const PICKER_HTML_PATH = path.join(windowDir, 'picker/screenPicker.html')
 const PICKER_PRELOAD_PATH = path.join(windowDir, 'picker/pickerPreload.cjs')
 const PICKER_HIDE_SETTLE_MS = 50
 
+function normalizeMinimumRegionSize(raw) {
+  const width = Number(raw?.width)
+  const height = Number(raw?.height)
+  return {
+    width: Number.isFinite(width) && width >= 1 ? Math.round(width) : 20,
+    height: Number.isFinite(height) && height >= 1 ? Math.round(height) : 10
+  }
+}
+
 function encodePickerContextArg(context) {
   const payload = {
     mode: context.mode,
@@ -169,7 +178,7 @@ export function createScreenPickerController({
           scaleFactor: display.scaleFactor,
           displayDipBounds: display.bounds,
           displayPhysicalBounds: physicalBounds,
-          minimumSize: session.options?.minimumSize || { width: 20, height: 10 }
+          minimumSize: normalizeMinimumRegionSize(session.options?.minimumSize)
         }
         const pickerWindow = new BrowserWindow(createOverlayWindowOptions({
           ...display.bounds,
@@ -294,8 +303,8 @@ export function createScreenPickerController({
     const convert = process.platform === 'win32' ? (point) => screen.dipToScreenPoint(point) : (point) => point
     const selectedRegion = dipRectangleToPhysical(pickerWindow.getBounds(), clientRectangle, convert)
     const selectedSize = getRectangleSize(selectedRegion)
-    const minimumSize = context.minimumSize || { width: 20, height: 10 }
-    if (!isRegionLargeEnough(selectedRegion) || selectedSize.width < minimumSize.width || selectedSize.height < minimumSize.height) return false
+    const minimumSize = normalizeMinimumRegionSize(context.minimumSize)
+    if (!isRegionLargeEnough(selectedRegion, minimumSize) || selectedSize.width < minimumSize.width || selectedSize.height < minimumSize.height) return false
 
     if (!session.captureImage) {
       settleScreenPicker({

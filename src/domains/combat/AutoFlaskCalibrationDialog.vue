@@ -230,13 +230,15 @@ async function pickFlaskBarRegion() {
       return
     }
     const picked = await electronApi.window.pickScreenRegion?.({
-      title: '框选 1~5 号药剂栏外框或底部进度条带'
+      title: '框选 1~5 号药剂栏外框或底部进度条带',
+      captureImage: false,
+      minimumSize: { width: 60, height: 3 }
     })
     if (!picked || picked.canceled) return
     if (picked.success === false) {
       throw new Error(picked.error?.message || picked.error || '框选药剂栏失败')
     }
-    const region = picked.region || picked
+    const region = picked.selectedRegion || picked.region || picked
     const calibrated = calibrateFlaskBarFromPickedRegion(region, bounds.clientRect)
     if (!calibrated.valid || !calibrated.calibration) {
       errorMessage.value = calibrated.error || '框选区域不符合药剂栏比例，请重新框选 1~5 号药剂栏'

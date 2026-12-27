@@ -34,6 +34,8 @@ import {
   estimateFlaskBarGeometry,
   normalizeFlaskBarCalibration
 } from '../shared/poeHudGeometry.js'
+import { isRegionLargeEnough } from '../electron/modules/window/coordinates.js'
+import { createScreenPickerController } from '../electron/modules/window/screenPicker.js'
 import { parseClientLogLine } from '../electron/modules/clientEvents/parser.js'
 import { normalizeAutomationTiming, pythonAutomationTiming } from '../shared/operationDelay.js'
 import { createEventLineParser, createTailBuffer } from '../electron/modules/python/pythonEventProcess.js'
@@ -516,8 +518,162 @@ test('前端页面布局顺序、命名统一、无坐标/色值输入框且未�
   assert.match(dialog, /恢复默认/)
   assert.doesNotMatch(dialog, /CoordinateConfigurationField|HEX/i)
 
+  // P0/P1 契约：框选传 captureImage: false 与 minimumSize: { width: 60, height: 3 }，并优先读取 picked.selectedRegion
+  assert.match(dialog, /pickScreenRegion\?\.\(\{[\s\S]*?captureImage:\s*false[\s\S]*?minimumSize:\s*\{\s*width:\s*60,\s*height:\s*3\s*\}/)
+  assert.match(dialog, /const region = picked\.selectedRegion \|\| picked\.region \|\| picked/)
+
   const shortcutConfig = readSource('src/utils/shortcutConfig.js')
   assert.doesNotMatch(shortcutConfig, /autoFlask|flaskBar/i, '不应新增喝药专属全局快捷键')
+})
+
+test('screenPicker 支持自定义 minimumSize 放行 1080p 7px 药剂进度条带（captureImage:false），且缺省保持 20×10 零回归', async () => {
+  const bar1080 = { left: 308, top: 1068, right: 524, bottom: 1075 }
+  const tooThin = { left: 308, top: 1070, right: 524, bottom: 1072 }
+  assert.equal(isRegionLargeEnough(bar1080, { width: 60, height: 3 }), true)
+  assert.equal(isRegionLargeEnough(tooThin, { width: 60, height: 3 }), false)
+  assert.equal(isRegionLargeEnough(bar1080), false, '未传 minimumSize 时应保持默认 20×10 零回归')
+
+  const instances = []
+  class FakeBrowserWindow extends EventEmitter {
+    constructor(options = {}) {
+      super()
+      this.options = options
+      this.bounds = { x: options.x ?? 0, y: options.y ?? 0, width: options.width ?? 1920, height: options.height ?? 1080 }
+      this.destroyed = false
+      this.webContents = Object.assign(new EventEmitter(), { id: instances.length + 1 })
+      instances.push(this)
+    }
+    static fromWebContents(sender) {
+      return instances.find(win => win.webContents === sender) || null
+    }
+    setTitle() {}
+    setAlwaysOnTop() {}
+    getBounds() { return { ...this.bounds } }
+    isDestroyed() { return this.destroyed }
+    show() {}
+    hide() {}
+    loadFile() {}
+    close() {
+      if (this.destroyed) return
+      this.destroyed = true
+      this.emit('closed')
+    }
+  }
+
+  let captureCalls = 0
+  const controller = createScreenPickerController({
+    BrowserWindow: FakeBrowserWindow,
+    screen: {
+      getAllDisplays: () => [{ id: 1, scaleFactor: 1, bounds: { x: 0, y: 0, width: 1920, height: 1080 } }],
+      dipToScreenPoint: pt => ({ x: Math.round(pt.x), y: Math.round(pt.y) })
+    },
+    desktopCapturer: {
+      getSources: async () => { captureCalls += 1; return [] }
+    },
+    installExternalLinkPolicy: () => {},
+    minimizeMainWindowForAutomation: async () => {},
+    getWindowActivation: () => ({
+      activateGame: async () => ({ success: true }),
+      activateMain: async () => ({ success: true })
+    }),
+    describeGameActivationFailure: () => ''
+  })
+
+  // 1. 传入 captureImage: false + minimumSize: { width: 60, height: 3 }
+  const pickPromise = controller.pickScreenRegion({
+    title: '框选 1~5 号药剂栏外框或底部进度条带',
+    captureImage: false,
+    minimumSize: { width: 60, height: 3 }
+  })
+  await new Promise(resolve => setTimeout(resolve, 10))
+  const win1 = instances.at(-1)
+  assert.ok(win1)
+  const ctxArg = (win1.options.webPreferences?.additionalArguments || []).find(arg => arg.startsWith('--screen-picker-context='))
+  assert.ok(ctxArg, '应通过 --screen-picker-context 透传 minimumSize 给覆盖层')
+  const parsedCtx = JSON.parse(Buffer.from(ctxArg.slice('--screen-picker-context='.length), 'base64url').toString('utf8'))
+  assert.deepEqual(parsedCtx.minimumSize, { width: 60, height: 3 })
+
+  // 过矮（2px）被拦截
+  assert.equal(await controller.submitScreenPickerRegion(win1.webContents, tooThin), false)
+  // 7px 高进度条带放行并直接返回 selectedRegion，且不触发截屏方差校验
+  assert.equal(await controller.submitScreenPickerRegion(win1.webContents, bar1080), true)
+  const pickedResult = await pickPromise
+  assert.equal(pickedResult.success, true)
+  assert.equal(pickedResult.canceled, false)
+  assert.deepEqual(pickedResult.selectedRegion, bar1080)
+  assert.equal(captureCalls, 0, 'captureImage: false 不应触发 desktopCapturer 截屏')
+
+  // 2. 缺省未传 minimumSize 的既有调用方仍维持默认 20×10 拦截 7px 高选区（零回归）
+  const defaultPromise = controller.pickScreenRegion({ captureImage: false })
+  await new Promise(resolve => setTimeout(resolve, 10))
+  const win2 = instances.at(-1)
+  assert.equal(await controller.submitScreenPickerRegion(win2.webContents, bar1080), false, '缺省调用应拒绝 <10px 高度')
+  assert.equal(await controller.submitScreenPickerRegion(win2.webContents, { left: 308, top: 1060, right: 524, bottom: 1075 }), true)
+  const defaultResult = await defaultPromise
+  assert.equal(defaultResult.success, true)
+  assert.deepEqual(defaultResult.selectedRegion, { left: 308, top: 1060, right: 524, bottom: 1075 })
+})
+
+test('AutoFlaskCalibrationDialog 真实消费 { success: true, selectedRegion } 并透传 captureImage:false 与 minimumSize', async () => {
+  const sfc = readSource('src/domains/combat/AutoFlaskCalibrationDialog.vue')
+  const scriptMatch = sfc.match(/<script setup>([\s\S]*?)<\/script>/)
+  assert.ok(scriptMatch)
+  const pickFnMatch = scriptMatch[1].match(/async function pickFlaskBarRegion\(\)[\s\S]*?\n\}/)
+  assert.ok(pickFnMatch)
+
+  const pickCalls = []
+  const emitted = []
+  const previewCalls = []
+  const messages = []
+  const busy = { value: false }
+  const pickingRegion = { value: false }
+  const errorMessage = { value: '' }
+
+  const sandbox = {
+    busy,
+    pickingRegion,
+    errorMessage,
+    electronApi: {
+      window: {
+        getGameClientBounds: async () => ({ success: true, clientRect: { left: 0, top: 0, width: 1920, height: 1080 } }),
+        pickScreenRegion: async (options) => {
+          pickCalls.push(options)
+          return {
+            success: true,
+            canceled: false,
+            displayId: '1',
+            scaleFactor: 1,
+            selectedRegion: { left: 312, top: 1068, right: 528, bottom: 1075 }
+          }
+        }
+      }
+    },
+    calibrateFlaskBarFromPickedRegion,
+    emit: (event, payload) => emitted.push([event, payload]),
+    ElMessage: { success: text => messages.push(text) },
+    capturePreview: async (cal) => { previewCalls.push(cal) }
+  }
+
+  vm.runInNewContext(`${pickFnMatch[0]}\nglobalThis.__pick = pickFlaskBarRegion`, sandbox)
+  await sandbox.__pick()
+
+  assert.equal(errorMessage.value, '', '不应出现解析失败报错')
+  assert.equal(pickCalls.length, 1)
+  assert.deepEqual(JSON.parse(JSON.stringify(pickCalls[0])), {
+    title: '框选 1~5 号药剂栏外框或底部进度条带',
+    captureImage: false,
+    minimumSize: { width: 60, height: 3 }
+  })
+  assert.equal(emitted.length, 1)
+  assert.equal(emitted[0][0], 'update:calibration')
+  assert.deepEqual(emitted[0][1], {
+    barLeft: 312,
+    barWidth: 216,
+    barTopFromBottom: 12,
+    barBottomFromBottom: 5
+  })
+  assert.deepEqual(previewCalls, [emitted[0][1]])
+  assert.equal(messages.length, 1)
 })
 
 test('Python 视觉自动喝药全链路：暖黄检测、末端残余、消失防抖、HUD 守卫、A/B 编组轮换、空按退避、聊天守卫与死亡复活探测', () => {
