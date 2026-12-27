@@ -44,11 +44,32 @@
           :model-value="selectedMainSkillKey"
           size="small"
           class="skill-select"
+          :class="{ 'skill-select--compact': mainSkillPartOptions.length > 1 }"
           :disabled="store.hasActiveTask"
           @change="onChangeMainSkill"
         >
           <el-option
             v-for="opt in mainSkillOptions"
+            :key="opt.value"
+            :label="opt.label"
+            :value="opt.value"
+          >
+            <div class="skill-opt-row">
+              <span class="skill-opt-name">{{ opt.shortLabel }}</span>
+              <span v-if="opt.meta" class="skill-opt-meta">{{ opt.meta }}</span>
+            </div>
+          </el-option>
+        </el-select>
+        <el-select
+          v-if="mainSkillPartOptions.length > 1"
+          :model-value="selectedMainSkillPart"
+          size="small"
+          class="skill-part-select"
+          :disabled="store.hasActiveTask"
+          @change="onChangeMainSkillPart"
+        >
+          <el-option
+            v-for="opt in mainSkillPartOptions"
             :key="opt.value"
             :label="opt.label"
             :value="opt.value"
@@ -231,6 +252,17 @@
               召唤物 DPS（单只）
             </template>
           </template>
+          <template v-else-if="isTotemScaledDps">
+            <el-tooltip
+              :content="`单图腾 DPS：${Math.round(singleTotemDps).toLocaleString()} × ${totemDisplayCount} 图腾 = 总 DPS ${Math.round(metrics.primaryDps || 0).toLocaleString()}`"
+              placement="bottom"
+              :show-after="150"
+            >
+              <span class="minion-dps-breakdown">
+                单图腾 {{ formatCompact(singleTotemDps) }} × {{ totemDisplayCount }} 图腾
+              </span>
+            </el-tooltip>
+          </template>
           <template v-else-if="metrics.totalDotDps > metrics.totalDps && metrics.totalDotDps > 0">
             持续伤害为主 · 命中 {{ (metrics.hitChance || 0).toFixed(1) }}%
           </template>
@@ -349,6 +381,30 @@ const selectedMainSkillKey = computed(() => {
   return sameGroup ? sameGroup.value : key
 })
 
+const mainSkillPartOptions = computed(() => {
+  const rawParts = Array.isArray(summary.value.mainSkillParts) ? summary.value.mainSkillParts : []
+  if (rawParts.length <= 1) return []
+  return rawParts.map((part, idx) => {
+    const partIndex = Number(part?.index) || (idx + 1)
+    const rawName = String(part?.name || `Part ${partIndex}`)
+    const shortLabel = String(part?.nameZh || rawName)
+    return {
+      value: partIndex,
+      label: `形态：${shortLabel}`,
+      shortLabel,
+      meta: shortLabel !== rawName ? rawName : ''
+    }
+  })
+})
+
+const selectedMainSkillPart = computed(() => {
+  const cur = Number(summary.value.mainSkillPart)
+  if (Number.isFinite(cur) && mainSkillPartOptions.value.some(opt => opt.value === cur)) {
+    return cur
+  }
+  return mainSkillPartOptions.value[0]?.value ?? 1
+})
+
 const minionDisplayCount = computed(() => {
   const count = Number(metrics.value.minionCount || metrics.value.activeMinionLimit || 1)
   return Number.isFinite(count) && count > 1 ? Math.round(count) : 1
@@ -359,6 +415,22 @@ const singleMinionDps = computed(() => {
   if (Number.isFinite(explicitSingle) && explicitSingle > 0) return explicitSingle
   const total = Number(metrics.value.primaryDps) || 0
   return minionDisplayCount.value > 0 ? total / minionDisplayCount.value : total
+})
+
+const totemDisplayCount = computed(() => {
+  const count = Number(metrics.value.totemCount || 1)
+  return Number.isFinite(count) && count > 1 ? Math.round(count) : 1
+})
+
+const isTotemScaledDps = computed(() =>
+  metrics.value.activeDpsField === 'TotemDPS' && totemDisplayCount.value > 1
+)
+
+const singleTotemDps = computed(() => {
+  const explicitSingle = Number(metrics.value.totemDps)
+  if (Number.isFinite(explicitSingle) && explicitSingle > 0) return explicitSingle
+  const total = Number(metrics.value.primaryDps) || 0
+  return totemDisplayCount.value > 0 ? total / totemDisplayCount.value : total
 })
 
 const fullDpsBreakdownItems = computed(() => {
@@ -452,6 +524,9 @@ const dpsScopeTooltip = computed(() => {
   const base = `当前按「${targetLabel}」抗性与减伤口径结合已启用战斗条件计算（可在下方战斗配置面板中切换）。poe.ninja 面板常默认刷图目标、满球或全技能 FullDPS，数值存在差异属正常现象。`
   if (isMercenaryCarryDps.value) {
     return `${mercenaryDpsBreakdownTooltip.value}。所有宝石、天赋、涂油与市集换装试算均按此佣兵有效输出联动评估。${base}`
+  }
+  if (isTotemScaledDps.value) {
+    return `单图腾 ${formatCompact(singleTotemDps.value)} × ${totemDisplayCount.value} 图腾（按图腾上限自动汇总，与天赋/换装试算同口径）。${base}`
   }
   return isMultiFullDps.value ? `${fullDpsBreakdownTooltip.value}。${base}` : base
 })
@@ -581,6 +656,12 @@ function onChangeMainSkill(selectionKey) {
   const mainActiveSkill = Number(aStr) || 1
   if (!Number.isFinite(groupIndex) || groupIndex < 1) return
   store.recalculate({ mainSocketGroup: groupIndex, mainActiveSkill })
+}
+
+function onChangeMainSkillPart(partIndex) {
+  const part = Number(partIndex)
+  if (!Number.isFinite(part) || part < 1) return
+  store.recalculate({ mainSkillPart: Math.floor(part) })
 }
 </script>
 
@@ -722,6 +803,12 @@ function onChangeMainSkill(selectionKey) {
 }
 .skill-select {
   width: 224px;
+  &.skill-select--compact {
+    width: 204px;
+  }
+}
+.skill-part-select {
+  width: 152px;
 }
 .skill-opt-row {
   display: flex;

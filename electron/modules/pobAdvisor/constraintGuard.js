@@ -811,6 +811,18 @@ export function evaluateConstraints({
     }
   }
 
+  // 8a. Hidden Skill Effect Duration scaling guard (e.g. Storm Burst / Storm Burst of Repulsion Part 1)
+  if (!isReferenceReplacement && !options?.ignoreDuration && before?.skillDurationProtected === true) {
+    const bDurMod = safeFiniteNumber(before?.skillDurationMod, 0)
+    const aDurMod = safeFiniteNumber(after?.skillDurationMod, 0)
+    if (bDurMod > 0 && aDurMod > 0 && aDurMod < bDurMod * 0.995) {
+      violations.push({
+        code: 'SKILL_DURATION_DROP',
+        message: `核心技能持续时间倍率下降（×${bDurMod.toFixed(2)} → ×${aDurMod.toFixed(2)}）：当前形态下持续时间对实际总伤存在隐性倍率缩放，禁止无视持续时间退点或换装`
+      })
+    }
+  }
+
   // 8b. Minion Survivability Anti-Death Guard (permanent/critical main + auxiliary minions)
   // Smoothly degrades to no-op when legacy online PoB omits minionSurvivalKnown / auxMinionSurvival,
   // or when minion is exempt (undamagable / Minion Instability / temporary / auto_resummon).

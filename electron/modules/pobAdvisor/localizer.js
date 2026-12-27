@@ -44,8 +44,43 @@ const DPS_FIELD_ZH = {
   FullDPS: '综合总 DPS',
   CombinedDPS: '综合 DPS',
   MinionDPS: '召唤物总 DPS',
+  TotemDPS: '图腾总 DPS',
   MercenaryDPS: '佣兵主力输出',
   TotalDPS: '击中 DPS'
+}
+
+const SKILL_PART_ZH = {
+  '1 orb tick': '单球单跳',
+  'max channelled orbs': '满层引导球数',
+  'max duration explode': '满持续引爆',
+  'first form': '第一形态',
+  'second form': '第二形态',
+  'all projectiles': '全部投射物',
+  '1 projectile': '单发投射物',
+  'one bolt': '单道闪电',
+  'all bolts in range': '范围内全部闪电',
+  'half bolts hitting': '半数闪电击中',
+  'all bolts hitting': '全部闪电击中',
+  'energy pulse': '能量脉冲',
+  'max pulse per brand': '满层烙印脉冲',
+  'average damage': '平均伤害',
+  'manual stages': '手动层数',
+  'initial impact': '初次冲击',
+  aftershock: '余震',
+  'explosion (# of fuses)': '指定引信引爆',
+  'explosion (maximum sustainable fuses)': '满层引信引爆',
+  arrow: '箭矢击中',
+  beam: '光束持续伤',
+  explosion: '引爆伤害',
+  'maximum stages': '最大层数',
+  'one wave hitting': '单波击中',
+  'average waves hitting configured size enemy': '单陷阱平均波次',
+  'all waves hitting': '单陷阱全部波次',
+  'average active traps, one wave': '平均陷阱·单波',
+  'average active traps, average waves': '平均陷阱·平均波次',
+  'average active traps, all waves': '平均陷阱·全部波次',
+  'projectile hit': '投射物击中',
+  'area hit': '范围爆炸'
 }
 
 const PLACEHOLDER_ITEM_NAME_RE = /^(?:item|new item|rare item|magic item)$/i
@@ -282,6 +317,12 @@ export class PobChineseLocalizer {
     return DPS_FIELD_ZH[field] || field || '有效输出'
   }
 
+  skillPart(en) {
+    const raw = String(en || '').trim()
+    if (!raw) return ''
+    return SKILL_PART_ZH[normalizeKey(raw)] || raw
+  }
+
   slotName(slot) {
     return slotLabel(slot)
   }
@@ -406,6 +447,16 @@ export class PobChineseLocalizer {
       localized.summary.classNameZh = this.className(localized.summary.className)
       localized.summary.ascendClassNameZh = this.className(localized.summary.ascendClassName)
       localized.summary.mainSkillNameZh = this.skill(localized.summary.mainSkillName)
+      if (localized.summary.mainSkillPartName) {
+        localized.summary.mainSkillPartNameZh = this.skillPart(localized.summary.mainSkillPartName)
+      }
+      if (Array.isArray(localized.summary.mainSkillParts)) {
+        for (const p of localized.summary.mainSkillParts) {
+          if (p && p.name) {
+            p.nameZh = this.skillPart(p.name)
+          }
+        }
+      }
     }
     if (localized.metrics) {
       localized.metrics.activeDpsFieldZh = (localized.metrics.activeDpsField === 'FullDPS' && Number(localized.metrics.fullDpsGroupCount || 0) >= 2)

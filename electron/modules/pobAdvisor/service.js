@@ -864,6 +864,7 @@ export class PobAdvisorService extends EventEmitter {
     if (profile.userConfigOverrides && Object.keys(profile.userConfigOverrides).length > 0) return true
     if (Array.isArray(profile.skillOverridesByGem) && profile.skillOverridesByGem.length > 0) return true
     if (profile.manualMainSkillName) return true
+    if (Number.isFinite(Number(profile.manualMainSkillPart)) && Number(profile.manualMainSkillPart) >= 1) return true
     if (profile.hasCustomMinionConfig) return true
     if (Array.isArray(profile.minionConfig?.spectres) && profile.minionConfig.spectres.length > 0) return true
     if (profile.minionConfig?.animateGuardian?.enabled) return true
@@ -962,6 +963,9 @@ export class PobAdvisorService extends EventEmitter {
       manualMainSkillName: session.manualMainSkillName !== undefined
         ? session.manualMainSkillName
         : (existing.manualMainSkillName || ''),
+      manualMainSkillPart: session.manualMainSkillPart !== undefined
+        ? session.manualMainSkillPart
+        : (existing.manualMainSkillPart ?? null),
       fullDpsSkillNames,
       unlockedUniqueSlots,
       retainedModsBySlot,
@@ -1422,6 +1426,7 @@ export class PobAdvisorService extends EventEmitter {
     configOverrides = {},
     mainSocketGroup = null,
     mainActiveSkill = null,
+    mainSkillPart = null,
     manualMainSkillName = '',
     skillOverrides = null,
     savedSkillRules = null,
@@ -1460,6 +1465,7 @@ export class PobAdvisorService extends EventEmitter {
       autoSelectMainSkill: !mainSocketGroup,
       mainSocketGroup,
       mainActiveSkill: mainSocketGroup ? mainActiveSkill : null,
+      ...(Number.isFinite(Number(mainSkillPart)) && Number(mainSkillPart) >= 1 ? { mainSkillPart: Math.floor(Number(mainSkillPart)) } : {}),
       skillOverrides: Array.isArray(skillOverrides) ? skillOverrides : [],
       minionConfig: luaMinionConfig,
       mercenaryConfig: luaMercenaryConfig,
@@ -1514,12 +1520,16 @@ export class PobAdvisorService extends EventEmitter {
         ? '正在用 PoB 联动计算佣兵主力输出、光环与连接传导…'
         : '正在应用战斗配置、光环与灵体/守卫/佣兵加成…'
     })
+    const resolvedMainSkillPart = Number.isFinite(Number(mainSkillPart)) && Number(mainSkillPart) >= 1
+      ? Math.floor(Number(mainSkillPart))
+      : null
     let snapshotRaw = await this.runtime.call('loadBuildXml', {
       xml: effectiveXml,
       configOverrides: smartConfig.configOverrides,
       activateUtilityFlasks: smartConfig.activateUtilityFlasks,
       mainSocketGroup: resolvedMainGroup,
       mainActiveSkill: resolvedMainActiveSkill,
+      ...(resolvedMainSkillPart ? { mainSkillPart: resolvedMainSkillPart } : {}),
       skillOverrides: effectiveSkillOverrides,
       minionConfig: luaMinionConfig,
       mercenaryConfig: luaMercenaryConfig,
@@ -1558,6 +1568,7 @@ export class PobAdvisorService extends EventEmitter {
           activateUtilityFlasks: smartConfig.activateUtilityFlasks,
           mainSocketGroup: resolvedMainGroup,
           mainActiveSkill: resolvedMainActiveSkill,
+          ...(resolvedMainSkillPart ? { mainSkillPart: resolvedMainSkillPart } : {}),
           skillOverrides: effectiveSkillOverrides,
           minionConfig: luaMinionConfig,
           mercenaryConfig: luaMercenaryConfig,
@@ -1591,6 +1602,7 @@ export class PobAdvisorService extends EventEmitter {
           activateUtilityFlasks: smartConfig.activateUtilityFlasks,
           mainSocketGroup: snapshot.summary.mainSocketGroup,
           mainActiveSkill: snapshot.summary.mainActiveSkill,
+          ...(snapshot.summary.mainSkillPart ? { mainSkillPart: snapshot.summary.mainSkillPart } : {}),
           skillOverrides: effectiveSkillOverrides,
           fullDpsGroupIndices: resolvedFullDpsIndices,
           minionConfig: luaMinionConfig,
@@ -1634,6 +1646,7 @@ export class PobAdvisorService extends EventEmitter {
       detectedMercenarySource: detectedMercenarySource || null,
       xmlHasSpectres,
       manualMainSkillName: manualMainSkillName || '',
+      manualMainSkillPart: resolvedMainSkillPart,
       smartConfig,
       snapshot,
       toggleableSkills,
@@ -1906,6 +1919,7 @@ export class PobAdvisorService extends EventEmitter {
       activateUtilityFlasks: targetAcc.smartConfig?.activateUtilityFlasks,
       mainSocketGroup: targetAcc.snapshot?.summary?.mainSocketGroup || null,
       mainActiveSkill: targetAcc.snapshot?.summary?.mainActiveSkill || null,
+      ...(targetAcc.snapshot?.summary?.mainSkillPart ? { mainSkillPart: targetAcc.snapshot.summary.mainSkillPart } : {}),
       skillOverrides: targetAcc.effectiveSkillOverrides || [],
       ...(Array.isArray(targetAcc.resolvedFullDpsIndices) ? { fullDpsGroupIndices: targetAcc.resolvedFullDpsIndices } : {}),
       minionConfig: luaMinionConfig,
@@ -1946,6 +1960,7 @@ export class PobAdvisorService extends EventEmitter {
         activateUtilityFlasks: targetAcc.smartConfig?.activateUtilityFlasks,
         mainSocketGroup: targetAcc.snapshot.summary.mainSocketGroup,
         mainActiveSkill: targetAcc.snapshot.summary.mainActiveSkill,
+        ...(targetAcc.snapshot.summary.mainSkillPart ? { mainSkillPart: targetAcc.snapshot.summary.mainSkillPart } : {}),
         skillOverrides: targetAcc.effectiveSkillOverrides || [],
         fullDpsGroupIndices: targetAcc.resolvedFullDpsIndices ?? null,
         minionConfig: luaMinionConfig,
@@ -1990,6 +2005,7 @@ export class PobAdvisorService extends EventEmitter {
       detectedMercenarySource: ctx.detectedMercenarySource || null,
       xmlHasSpectres: Boolean(targetAcc.xmlHasSpectres),
       manualMainSkillName: ctx.manualMainSkillName || '',
+      manualMainSkillPart: ctx.manualMainSkillPart ?? null,
       smartConfig: targetAcc.smartConfig,
       snapshot: targetAcc.snapshot,
       toggleableSkills: targetAcc.toggleableSkills,
@@ -2018,6 +2034,7 @@ export class PobAdvisorService extends EventEmitter {
     configOverrides = {},
     mainSocketGroup = null,
     mainActiveSkill = null,
+    mainSkillPart = null,
     manualMainSkillName = '',
     skillOverrides = null,
     savedSkillRules = null,
@@ -2083,6 +2100,10 @@ export class PobAdvisorService extends EventEmitter {
         : savedSkillRules.filter(r => r?.groupIndex && r?.gemIndex)
     }
 
+    const resolvedOnlineSkillPart = Number.isFinite(Number(mainSkillPart)) && Number(mainSkillPart) >= 1
+      ? Math.floor(Number(mainSkillPart))
+      : null
+
     const ctx = {
       effectiveXml,
       sourceLabel,
@@ -2101,6 +2122,7 @@ export class PobAdvisorService extends EventEmitter {
       hasCustomMercenaryConfig: Boolean(hasCustomMercenaryConfig),
       detectedMercenarySource: detectedMercenarySource || null,
       manualMainSkillName: manualMainSkillName || '',
+      manualMainSkillPart: resolvedOnlineSkillPart,
       preservedUserConfig: Boolean(preservedUserConfig)
     }
     const acc = this.createOnlineStageAccumulator(ctx)
@@ -2124,6 +2146,7 @@ export class PobAdvisorService extends EventEmitter {
       hasCustomMercenaryConfig: Boolean(hasCustomMercenaryConfig),
       detectedMercenarySource: detectedMercenarySource || null,
       manualMainSkillName: manualMainSkillName || '',
+      manualMainSkillPart: resolvedOnlineSkillPart,
       preservedUserConfig: Boolean(preservedUserConfig)
     }
 
@@ -2136,6 +2159,7 @@ export class PobAdvisorService extends EventEmitter {
       autoSelectMainSkill: !resolvedMainGroup,
       mainSocketGroup: resolvedMainGroup,
       mainActiveSkill: resolvedMainGroup ? resolvedMainActiveSkill : null,
+      ...(Number.isFinite(Number(mainSkillPart)) && Number(mainSkillPart) >= 1 ? { mainSkillPart: Math.floor(Number(mainSkillPart)) } : {}),
       skillOverrides: effectiveSkillOverrides,
       fullDpsGroupIndices: resolvedFullDpsIndices,
       minionConfig: luaMinionConfig,
@@ -2368,6 +2392,11 @@ export class PobAdvisorService extends EventEmitter {
       const manualMainSkillName = input.mainSocketGroup
         ? ''
         : (savedProfile?.manualMainSkillName || '')
+      const resolvedInputSkillPart = Number.isFinite(Number(input.mainSkillPart)) && Number(input.mainSkillPart) >= 1
+        ? Math.floor(Number(input.mainSkillPart))
+        : (!input.mainSocketGroup && Number.isFinite(Number(savedProfile?.manualMainSkillPart)) && Number(savedProfile.manualMainSkillPart) >= 1
+            ? Math.floor(Number(savedProfile.manualMainSkillPart))
+            : null)
       const preservedUserConfig = this.hasSavedCharacterProfile(savedProfile)
 
       if (profileKey && (input.minionConfig !== undefined || input.mercenaryConfig !== undefined || input.configOverrides !== undefined)) {
@@ -2402,6 +2431,7 @@ export class PobAdvisorService extends EventEmitter {
         configOverrides: mergedConfigOverrides,
         mainSocketGroup: input.mainSocketGroup || null,
         mainActiveSkill: input.mainActiveSkill || null,
+        mainSkillPart: resolvedInputSkillPart,
         manualMainSkillName,
         skillOverrides: Array.isArray(input.skillOverrides) ? input.skillOverrides : null,
         savedSkillRules,
@@ -2472,6 +2502,7 @@ export class PobAdvisorService extends EventEmitter {
               hasCustomMercenaryConfig: false,
               mercenaryConfig: null,
               manualMainSkillName: '',
+              manualMainSkillPart: null,
               unlockedUniqueSlots,
               retainedModsBySlot,
               updatedAt: new Date().toISOString()
@@ -2491,6 +2522,7 @@ export class PobAdvisorService extends EventEmitter {
           preferences: this.session.preferences,
           configOverrides: {},
           mainSocketGroup: null,
+          mainSkillPart: null,
           manualMainSkillName: '',
           skillOverrides: null,
           savedSkillRules: null,
@@ -2526,6 +2558,16 @@ export class PobAdvisorService extends EventEmitter {
       const nextMainActiveSkill = patch.mainActiveSkill !== undefined
         ? (Number(patch.mainActiveSkill) >= 1 ? Math.floor(Number(patch.mainActiveSkill)) : null)
         : (groupChanged ? null : currentMainActive)
+      const activeChanged = Boolean(
+        patch.mainActiveSkill !== undefined &&
+        Number(nextMainActiveSkill || 1) !== Number(currentMainActive || 1)
+      )
+      const currentSkillPart = this.session.manualMainSkillPart ?? this.session.snapshot?.summary?.mainSkillPart ?? null
+      const nextMainSkillPart = patch.mainSkillPart !== undefined
+        ? (Number.isFinite(Number(patch.mainSkillPart)) && Number(patch.mainSkillPart) >= 1
+            ? Math.floor(Number(patch.mainSkillPart))
+            : null)
+        : ((groupChanged || activeChanged) ? null : currentSkillPart)
       let nextManualMainSkillName = this.session.manualMainSkillName || ''
       if (patch.mainSocketGroup || patch.mainActiveSkill !== undefined) {
         const pickedGroup = (this.session.snapshot?.skills || []).find(g => g.index === nextMainGroup)
@@ -2572,7 +2614,8 @@ export class PobAdvisorService extends EventEmitter {
         hasCustomMinionConfig: nextHasCustomMinionConfig,
         mercenaryConfig: nextMercenaryConfig,
         hasCustomMercenaryConfig: nextHasCustomMercenaryConfig,
-        manualMainSkillName: nextManualMainSkillName
+        manualMainSkillName: nextManualMainSkillName,
+        manualMainSkillPart: nextMainSkillPart
       })
       await this.persistSession()
 
@@ -2588,6 +2631,7 @@ export class PobAdvisorService extends EventEmitter {
         configOverrides: nextOverrides,
         mainSocketGroup: nextMainGroup,
         mainActiveSkill: nextMainActiveSkill,
+        mainSkillPart: nextMainSkillPart,
         manualMainSkillName: nextManualMainSkillName,
         skillOverrides: nextSkillOverrides,
         fullDpsGroupIndices: nextFullDpsGroupIndices,
@@ -2918,6 +2962,7 @@ export class PobAdvisorService extends EventEmitter {
         activateUtilityFlasks: this.session.smartConfig.activateUtilityFlasks,
         mainSocketGroup: this.session.snapshot.summary.mainSocketGroup,
         mainActiveSkill: this.session.snapshot.summary.mainActiveSkill,
+        ...(this.session.snapshot.summary.mainSkillPart ? { mainSkillPart: this.session.snapshot.summary.mainSkillPart } : {}),
         skillOverrides: this.session.skillOverrides || [],
         ...(Array.isArray(this.session.fullDpsGroupIndices) ? { fullDpsGroupIndices: this.session.fullDpsGroupIndices } : {}),
         minionConfig: this.toLuaMinionConfig(this.session.minionConfig, this.session.mercenaryConfig),

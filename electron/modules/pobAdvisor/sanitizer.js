@@ -366,6 +366,7 @@ export function buildSanitizedOnlineBuildContext({
   autoSelectMainSkill = false,
   mainSocketGroup = null,
   mainActiveSkill = null,
+  mainSkillPart = null,
   skillOverrides = [],
   fullDpsGroupIndices = null,
   minionConfig = null,
@@ -400,6 +401,9 @@ export function buildSanitizedOnlineBuildContext({
     mainActiveSkill: Number.isFinite(Number(mainActiveSkill)) && Number(mainActiveSkill) >= 1
       ? Math.floor(Number(mainActiveSkill))
       : null,
+    ...(Number.isFinite(Number(mainSkillPart)) && Number(mainSkillPart) >= 1
+      ? { mainSkillPart: Math.floor(Number(mainSkillPart)) }
+      : {}),
     skillOverrides: sanitizeSkillOverrides(skillOverrides),
     fullDpsGroupIndices: sanitizeFullDpsIndices(fullDpsGroupIndices),
     minionConfig: sanitizeMinionConfig(minionConfig),

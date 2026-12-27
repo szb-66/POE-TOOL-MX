@@ -2733,6 +2733,234 @@ local function resolveEffectiveMinionCount(output, buildObj, player, activeMinio
 	return math.max(1, effective), math.max(0, limit)
 end
 
+-- Non-stacking / non-damage / already-totem-scaled totem skills verified against PoB Data/Skills/*.lua:
+-- - Decoy / Rejuvenation / Devouring Totem: non-damage utility totems
+-- - Searing Bond: burning beam DoT does not stack across totems
+-- - Searing Bond of Detonation: Part 1 beam does not stack; Part 2 explosion already scales via PerStat:TotemsSummoned
+-- - Explosive Arrow (Parts 1 & 2): explosiveArrowFunc in Data/Skills/act_dex.lua already multiplies fuseApplicationRate by activeTotems
+local NON_STACKING_TOTEM_SKILLS = {
+	["searing bond"] = true,
+	["searing bond of detonation"] = true,
+	["decoy totem"] = true,
+	["rejuvenation totem"] = true,
+	["vaal rejuvenation totem"] = true,
+	["devouring totem"] = true,
+	["witchhunter's pyre"] = true,
+}
+
+local function resolveMainSkillObject(buildObj, player)
+	local mainSkillObj = player and player.mainSkill or nil
+	if mainSkillObj then return mainSkillObj end
+	local mainGroupObj = buildObj and buildObj.skillsTab and buildObj.skillsTab.socketGroupList and buildObj.skillsTab.socketGroupList[buildObj.mainSocketGroup or 1] or nil
+	if mainGroupObj and type(mainGroupObj.displaySkillList) == "table" then
+		local aIdx = tonumber(mainGroupObj.mainActiveSkill) or 1
+		return mainGroupObj.displaySkillList[aIdx] or mainGroupObj.displaySkillList[1]
+	end
+	return nil
+end
+
+local function isExcludedTotemAutoScaleSkill(mainSkillObj)
+	if not mainSkillObj then return true end
+	local sf = mainSkillObj.skillFlags
+	if type(sf) == "table" and sf.minion == true then
+		return true
+	end
+	local ae = mainSkillObj.activeEffect
+	local ge = ae and ae.grantedEffect
+	local nameLower = tostring((ge and ge.name) or ""):lower():gsub("^%s+", ""):gsub("%s+$", "")
+	if nameLower == "" then return true end
+	if NON_STACKING_TOTEM_SKILLS[nameLower] then
+		return true
+	end
+	-- Explosive Arrow Part 1 & Part 2 already factor activeTotems into fuse rate and explosion speed in PoB
+	if nameLower == "explosive arrow" then
+		local part = tonumber(mainSkillObj.skillPart) or tonumber(ae and ae.srcInstance and ae.srcInstance.skillPart) or 1
+		if part ~= 3 then
+			return true
+		end
+	end
+	return false
+end
+
+local function isHiddenDurationScalingSkillPart(mainSkillObj)
+	if not mainSkillObj then return false end
+	local ae = mainSkillObj.activeEffect
+	local ge = ae and ae.grantedEffect
+	local nameLower = tostring((ge and ge.name) or ""):lower():gsub("^%s+", ""):gsub("%s+$", "")
+	if nameLower == "" then return false end
+	local part = tonumber(mainSkillObj.skillPart) or tonumber(ae and ae.srcInstance and ae.srcInstance.skillPart) or 1
+	-- Storm Burst: Part 1 ("1 Orb Tick") omits DurationMod; Parts 2 & 3 include it in preDamageFunc
+	if nameLower == "storm burst" then
+		return part == 1
+	end
+	-- Storm Burst of Repulsion: Part 1 ("1 Orb Tick") omits DurationMod; Part 2 includes it in preDamageFunc
+	if nameLower == "storm burst of repulsion" then
+		return part == 1
+	end
+	-- Seismic Trap & Lightning Spire Trap variants: Parts 1-3 omit averageActiveTraps (duration-scaled); Parts 4-6 include it
+	if nameLower == "seismic trap"
+		or nameLower == "lightning spire trap"
+		or nameLower == "lightning spire trap of zapping"
+		or nameLower == "lightning spire trap of overloading" then
+		return part >= 1 and part <= 3
+	end
+	-- Ball Lightning of Orbiting: Part 1 ("One Bolt") omits duration-scaled orbiting hits; Parts 2-3 include it
+	if nameLower == "ball lightning of orbiting" then
+		return part == 1
+	end
+	-- Wintertide Brand: Part 2 ("Manual Stages") omits duration ramp; Part 1 includes it
+	if nameLower == "wintertide brand" then
+		return part == 2
+	end
+	-- Spark family: PoB computes single projectile hit only; Skill Effect Duration scales multi-hit bounces
+	if nameLower == "spark"
+		or nameLower == "vaal spark"
+		or nameLower == "spark of the nova"
+		or nameLower == "spark of unpredictability" then
+		return true
+	end
+	return false
+end
+
+local function computeTotemScalingAndDurationMeta(output, buildObj, player, dotDpsCap, playerDps, combinedDps)
+	local mainSkillObj = resolveMainSkillObject(buildObj, player)
+	local sf = mainSkillObj and mainSkillObj.skillFlags or nil
+	local st = mainSkillObj and mainSkillObj.skillTypes or nil
+	local isTotem = (type(sf) == "table" and sf.totem == true)
+		or (type(st) == "table" and SkillType and st[SkillType.SummonsTotem] == true)
+	local rawLimit = num(output and output.ActiveTotemLimit, 0)
+	if rawLimit <= 0 and isTotem and mainSkillObj and mainSkillObj.skillModList then
+		rawLimit = num(mainSkillObj.skillModList:Sum("BASE", mainSkillObj.skillCfg, "ActiveTotemLimit", "ActiveBallistaLimit"), 0)
+	end
+	local count = math.floor(rawLimit)
+	local durMod = num(output and output.DurationMod, 0)
+	local durVal = num(output and output.Duration, 0)
+	local durProtected = isHiddenDurationScalingSkillPart(mainSkillObj)
+	local res = {
+		scaled = false,
+		totemCount = 1,
+		singleDps = playerDps,
+		totalDps = playerDps,
+		effectiveDotDps = num(output and output.TotalDotDPS, 0),
+		isTotem = isTotem,
+		rawLimit = rawLimit,
+		skillDurationMod = durMod,
+		skillDuration = durVal,
+		skillDurationProtected = durProtected,
+	}
+	if not isTotem or count <= 1 or playerDps <= 0 or isExcludedTotemAutoScaleSkill(mainSkillObj) then
+		return res
+	end
+
+	-- Mirror PoB Modules/Calcs.lua calcFullDPS component stacking rules:
+	-- Hit (TotalDPS), ImpaleDPS, TotalPoisonDPS, and DotCanStack TotalDot stack per totem;
+	-- Non-stackable Ignite/Bleed/CorruptingBlood/Ground/Decay/non-stacking DoT remain 1x;
+	-- Culling & Reservation multipliers apply to the combined total.
+	local hitDps = num(output.TotalDPS, 0)
+	local impaleDps = num(output.ImpaleDPS, 0)
+	local totalDot = num(output.TotalDot, 0)
+	local poisonDps = num(output.TotalPoisonDPS, 0)
+	local igniteDps = num(output.TotalIgniteDPS, num(output.IgniteDPS, 0))
+	local bleedDps = num(output.BleedDPS, 0)
+	local cbDps = num(output.CorruptingBloodDPS, 0)
+	local burnGround = math.max(num(output.BurningGroundDPS, 0), num(output.MirageBurningGroundDPS, 0))
+	local causticGround = math.max(num(output.CausticGroundDPS, 0), num(output.MirageCausticGroundDPS, 0))
+	local decayDps = num(output.DecayDPS, 0)
+	local dotCanStack = (type(sf) == "table" and sf.DotCanStack == true)
+	local singleDotRaw = totalDot + poisonDps + causticGround + igniteDps + burnGround + bleedDps + cbDps + decayDps
+	local singleDotCapped = math.min(singleDotRaw, dotDpsCap)
+	local singleBaseNoCull = hitDps + impaleDps + singleDotCapped
+	local tailMult = 1.0
+	if singleBaseNoCull > 0 and combinedDps > 0 then
+		local ratio = combinedDps / singleBaseNoCull
+		if ratio >= 0.5 and ratio <= 5.0 then
+			tailMult = ratio
+		end
+	end
+
+	local scaledTotalDps = playerDps
+	local scaledDotCapped = num(output.TotalDotDPS, 0)
+	if hitDps <= 0 and impaleDps <= 0 and singleDotRaw <= 0 and combinedDps > 0 then
+		-- Edge case: showAverage hit totem skill with TotalDPS == 0 and CombinedDPS == AverageDamage
+		scaledTotalDps = combinedDps * count
+		scaledDotCapped = 0
+	else
+		local scaledHit = (hitDps + impaleDps) * count
+		local scaledDotRaw = (dotCanStack and (totalDot * count) or totalDot)
+			+ (poisonDps * count)
+			+ causticGround
+			+ igniteDps
+			+ burnGround
+			+ bleedDps
+			+ cbDps
+			+ decayDps
+		scaledDotCapped = math.min(scaledDotRaw, dotDpsCap)
+		scaledTotalDps = (scaledHit + scaledDotCapped) * tailMult
+	end
+
+	if scaledTotalDps > playerDps * 1.01 then
+		res.scaled = true
+		res.totemCount = count
+		res.singleDps = playerDps
+		res.totalDps = scaledTotalDps
+		res.effectiveDotDps = scaledDotCapped
+	end
+	return res
+end
+
+local function extractMainSkillParts(buildObj, mainGroupObj, mainActiveSkill)
+	local activeSk = nil
+	if mainGroupObj and type(mainGroupObj.displaySkillList) == "table" then
+		activeSk = mainGroupObj.displaySkillList[mainActiveSkill] or mainGroupObj.displaySkillList[1]
+	end
+	if not activeSk then
+		local player = buildObj and buildObj.calcsTab and buildObj.calcsTab.mainEnv and buildObj.calcsTab.mainEnv.player or nil
+		activeSk = player and player.mainSkill or nil
+	end
+	local ae = activeSk and activeSk.activeEffect or nil
+	local ge = ae and ae.grantedEffect or nil
+	local rawParts = ge and ge.parts or nil
+	if type(rawParts) ~= "table" or #rawParts <= 1 then
+		return nil, "", {}
+	end
+	local partsList = {}
+	for i, p in ipairs(rawParts) do
+		partsList[#partsList + 1] = {
+			index = i,
+			name = tostring((type(p) == "table" and p.name) or ("Part " .. tostring(i))),
+		}
+	end
+	local curPart = tonumber(activeSk.skillPart) or tonumber(ae.srcInstance and ae.srcInstance.skillPart) or 1
+	curPart = math.max(1, math.min(#partsList, math.floor(curPart)))
+	local curPartName = (partsList[curPart] and partsList[curPart].name) or tostring(activeSk.skillPartName or "")
+	return curPart, curPartName, partsList
+end
+
+local function applyMainSkillPartToBuild(b, mainSkillPart)
+	local pIdx = tonumber(mainSkillPart)
+	if not pIdx or pIdx < 1 then return false end
+	pIdx = math.floor(pIdx)
+	local grp = b and b.skillsTab and b.skillsTab.socketGroupList and b.skillsTab.socketGroupList[b.mainSocketGroup or 1]
+	if not grp then return false end
+	local dList = grp.displaySkillList
+	if type(dList) ~= "table" or #dList == 0 then return false end
+	local aIdx = tonumber(grp.mainActiveSkill) or 1
+	local activeSk = dList[aIdx] or dList[1]
+	local ae = activeSk and activeSk.activeEffect
+	local ge = ae and ae.grantedEffect
+	local rawParts = ge and ge.parts
+	if type(rawParts) ~= "table" or #rawParts <= 1 or not ae.srcInstance then
+		return false
+	end
+	local clamped = math.max(1, math.min(#rawParts, pIdx))
+	if ae.srcInstance.skillPart ~= clamped or ae.srcInstance.skillPartCalcs ~= clamped then
+		ae.srcInstance.skillPart = clamped
+		ae.srcInstance.skillPartCalcs = clamped
+		return true
+	end
+	return false
+end
+
 local function countIncludedFullDpsGroups(buildObj)
 	local count = 0
 	if not buildObj or not buildObj.skillsTab or type(buildObj.skillsTab.socketGroupList) ~= "table" then
@@ -3573,6 +3801,8 @@ local function extractMetrics(output, buildObj, ctx)
 	local playerDps = combinedDps > 0 and combinedDps or (totalDps + totalDotDps)
 	local playerRawDps = playerDps
 	local fullDpsGroupCount = countIncludedFullDpsGroups(buildObj)
+	local dotDpsCap = num(buildObj and buildObj.data and buildObj.data.misc and buildObj.data.misc.DotDpsCap, 35791394.1)
+	local totemScale = computeTotemScalingAndDurationMeta(output, buildObj, player, dotDpsCap, playerDps, combinedDps)
 	local activeDpsField = "CombinedDPS"
 	local primaryDps = playerDps
 	if fullDps > 0 then
@@ -3581,6 +3811,9 @@ local function extractMetrics(output, buildObj, ctx)
 	elseif minionTotalDps > playerDps then
 		activeDpsField = "MinionDPS"
 		primaryDps = minionTotalDps
+	elseif totemScale.scaled then
+		activeDpsField = "TotemDPS"
+		primaryDps = totemScale.totalDps
 	end
 
 	-- Mercenary Carry override: when a carry mercenary is configured, compute real-time mercenary DPS
@@ -3639,12 +3872,13 @@ local function extractMetrics(output, buildObj, ctx)
 		auraEffectInc = num(player.modDB:Sum("INC", nil, "AuraEffect"), 0)
 	end
 	local isFullDpsMode = (activeDpsField == "FullDPS" and fullDps > 0)
-	local dotDpsCap = num(buildObj and buildObj.data and buildObj.data.misc and buildObj.data.misc.DotDpsCap, 35791394.1)
 	local effectiveDotDps = totalDotDps
 	if activeDpsField == "FullDPS" and fullDotDps > 0 then
 		effectiveDotDps = fullDotDps
 	elseif activeDpsField == "MinionDPS" and minionDotDps > 0 then
 		effectiveDotDps = math.min(minionDotDps * minionCount, dotDpsCap)
+	elseif activeDpsField == "TotemDPS" and totemScale.effectiveDotDps > 0 then
+		effectiveDotDps = totemScale.effectiveDotDps
 	end
 	local dotComponentSum = num(output.TotalDot, 0)
 		+ num(output.TotalPoisonDPS, 0)
@@ -4115,6 +4349,12 @@ local function extractMetrics(output, buildObj, ctx)
 		configuredSpectreCount = configuredSpectreCount,
 		curseLimit = curseLimit,
 		totemLimit = totemLimit,
+		totemCount = (activeDpsField == "TotemDPS") and totemScale.totemCount or 1,
+		totemDps = totemScale.singleDps,
+		totemTotalDps = (activeDpsField == "TotemDPS") and totemScale.totalDps or playerDps,
+		skillDuration = totemScale.skillDuration,
+		skillDurationMod = totemScale.skillDurationMod,
+		skillDurationProtected = totemScale.skillDurationProtected == true,
 		zombieLimit = zombieLimit,
 		skeletonLimit = skeletonLimit,
 		golemLimit = golemLimit,
@@ -4430,6 +4670,14 @@ local function isHardConstraintBroken(before, after, configuredSpectres, opts)
 	local mBroken, mCode = _minionSurv.isMinionHardConstraintBroken(before, after, opts)
 	if mBroken then
 		return true, mCode
+	end
+	-- 9. Hidden Skill Effect Duration scaling guard (e.g. Storm Burst / Storm Burst of Repulsion Part 1)
+	if not opts.ignoreDuration and before.skillDurationProtected == true then
+		local bDurMod = num(before.skillDurationMod, 0)
+		local aDurMod = num(after.skillDurationMod, 0)
+		if bDurMod > 0 and aDurMod > 0 and aDurMod < bDurMod * 0.995 then
+			return true, "SKILL_DURATION_DROP"
+		end
 	end
 	return false, nil
 end
@@ -5156,7 +5404,7 @@ local function resolveMercenaryConfigParam(minionConfig, mercenaryConfig)
 	return nil
 end
 
-local function loadPlayerBuildCore(xmlText, configOverrides, mainSocketGroup, skillOverrides, minionConfig, mainActiveSkill, fullDpsGroupIndices, mercenaryConfig)
+local function loadPlayerBuildCore(xmlText, configOverrides, mainSocketGroup, skillOverrides, minionConfig, mainActiveSkill, fullDpsGroupIndices, mercenaryConfig, mainSkillPart)
 	main:SetMode("BUILD", false, "AdvisorBuild", xmlText)
 	runFrames(2)
 	local b = getBuild()
@@ -5232,15 +5480,20 @@ local function loadPlayerBuildCore(xmlText, configOverrides, mainSocketGroup, sk
 			end
 		end
 	end
+	if mainSkillPart and tonumber(mainSkillPart) and tonumber(mainSkillPart) >= 1 then
+		if applyMainSkillPartToBuild(b, mainSkillPart) then
+			flushBuild()
+		end
+	end
 	currentBuildXml = xmlText
 	return b
 end
 
 local applyPatchToLoadedBuild
 
-local function loadXmlIntoPoB(xmlText, configOverrides, mainSocketGroup, skillOverrides, minionConfig, mainActiveSkill, fullDpsGroupIndices, mercenaryConfig, activateUtilityFlasks)
+local function loadXmlIntoPoB(xmlText, configOverrides, mainSocketGroup, skillOverrides, minionConfig, mainActiveSkill, fullDpsGroupIndices, mercenaryConfig, activateUtilityFlasks, mainSkillPart)
 	activeMercenaryCarryCtx = nil
-	local b = loadPlayerBuildCore(xmlText, configOverrides, mainSocketGroup, skillOverrides, minionConfig, mainActiveSkill, fullDpsGroupIndices, mercenaryConfig)
+	local b = loadPlayerBuildCore(xmlText, configOverrides, mainSocketGroup, skillOverrides, minionConfig, mainActiveSkill, fullDpsGroupIndices, mercenaryConfig, mainSkillPart)
 	if activateUtilityFlasks == true or activateUtilityFlasks == false then
 		applyPatchToLoadedBuild(b, { type = "toggleFlasks", utilityOnly = true, active = activateUtilityFlasks == true })
 		flushBuild()
@@ -5251,7 +5504,7 @@ local function loadXmlIntoPoB(xmlText, configOverrides, mainSocketGroup, skillOv
 		if carryCtx then
 			-- Reload player build cleanly with activeMercenaryCarryCtx attached so miscCalculator & mainOutput see live support state
 			activeMercenaryCarryCtx = carryCtx
-			b = loadPlayerBuildCore(xmlText, configOverrides, mainSocketGroup, skillOverrides, minionConfig, mainActiveSkill, fullDpsGroupIndices, mercenaryConfig)
+			b = loadPlayerBuildCore(xmlText, configOverrides, mainSocketGroup, skillOverrides, minionConfig, mainActiveSkill, fullDpsGroupIndices, mercenaryConfig, mainSkillPart)
 			if activateUtilityFlasks == true or activateUtilityFlasks == false then
 				applyPatchToLoadedBuild(b, { type = "toggleFlasks", utilityOnly = true, active = activateUtilityFlasks == true })
 				flushBuild()
@@ -5910,6 +6163,12 @@ local function findBestMainSocketGroup(b)
 					if playerDps <= 0 and totalDot > 0 then
 						playerDps = totalDot
 					end
+					local dotCap = num(b.data and b.data.misc and b.data.misc.DotDpsCap, 35791394.1)
+					local candPlayer = b.calcsTab and b.calcsTab.mainEnv and b.calcsTab.mainEnv.player or nil
+					local totemMeta = computeTotemScalingAndDurationMeta(out, b, candPlayer, dotCap, playerDps, num(out.CombinedDPS, 0))
+					if totemMeta.scaled and totemMeta.totalDps > playerDps then
+						playerDps = totemMeta.totalDps
+					end
 					local minionDps = out.Minion and num(out.Minion.CombinedDPS, num(out.Minion.TotalDPS, 0)) or 0
 					local minionMult = math.max(1, num(out.ActiveMinionLimit, 1))
 					local effectiveDps = math.max(playerDps, minionDps * minionMult)
@@ -6456,6 +6715,7 @@ local function buildSnapshot(b)
 	end
 	local charLevel = math.floor(num(b.characterLevel, 1))
 	local remainingLevelUpPoints = math.max(0, 100 - charLevel)
+	local mainSkillPart, mainSkillPartName, mainSkillParts = extractMainSkillParts(b, mainGroupObj, mainActiveSkill)
 	local metrics = extractMetrics(output, b)
 	if metrics.isFullDpsMode or (metrics.fullDpsGroupCount and metrics.fullDpsGroupCount >= 1) then
 		local fullDpsSkills, altTriggerProfile = collectFullDpsGroupBreakdown(b, metrics, skills)
@@ -6479,6 +6739,9 @@ local function buildSnapshot(b)
 			mainSocketGroup = b.mainSocketGroup or 1,
 			mainActiveSkill = mainActiveSkill,
 			mainSkillName = mainSkillName,
+			mainSkillPart = mainSkillPart,
+			mainSkillPartName = mainSkillPartName,
+			mainSkillParts = mainSkillParts,
 			allocatedNodeCount = allocatedCount,
 		},
 		metrics = metrics,
@@ -11390,7 +11653,7 @@ function handlers.loadBuildXml(params)
 	if not params or type(params.xml) ~= "string" or #params.xml < 20 then
 		error("Invalid XML payload")
 	end
-	local b = loadXmlIntoPoB(params.xml, params.configOverrides, params.mainSocketGroup, params.skillOverrides, params.minionConfig, params.mainActiveSkill, params.fullDpsGroupIndices, params.mercenaryConfig, params.activateUtilityFlasks)
+	local b = loadXmlIntoPoB(params.xml, params.configOverrides, params.mainSocketGroup, params.skillOverrides, params.minionConfig, params.mainActiveSkill, params.fullDpsGroupIndices, params.mercenaryConfig, params.activateUtilityFlasks, params.mainSkillPart)
 	if params.autoSelectMainSkill and not params.mainSocketGroup then
 		local bestIdx, bestActiveIdx = findBestMainSocketGroup(b)
 		local targetGroup = b.skillsTab and b.skillsTab.socketGroupList and b.skillsTab.socketGroupList[bestIdx]
@@ -11404,6 +11667,11 @@ function handlers.loadBuildXml(params)
 			b.mainSocketGroup = bestIdx
 			flushBuild()
 		end
+		if params.mainSkillPart and tonumber(params.mainSkillPart) and tonumber(params.mainSkillPart) >= 1 then
+			if applyMainSkillPartToBuild(b, params.mainSkillPart) then
+				flushBuild()
+			end
+		end
 	end
 	return buildSnapshot(b)
 end
@@ -11411,7 +11679,7 @@ end
 function handlers.evaluatePatches(params)
 	local xml = params.xml or currentBuildXml
 	if not xml then error("No build loaded") end
-	local b = loadXmlIntoPoB(xml, params.configOverrides, params.mainSocketGroup, params.skillOverrides, params.minionConfig, params.mainActiveSkill, params.fullDpsGroupIndices, params.mercenaryConfig, params.activateUtilityFlasks)
+	local b = loadXmlIntoPoB(xml, params.configOverrides, params.mainSocketGroup, params.skillOverrides, params.minionConfig, params.mainActiveSkill, params.fullDpsGroupIndices, params.mercenaryConfig, params.activateUtilityFlasks, params.mainSkillPart)
 	local before = extractMetrics(b.calcsTab.mainOutput, b)
 	local baseAuxList = _minionSurv.collectProtectedAuxBaseline(b, 3)
 
@@ -11447,7 +11715,7 @@ function handlers.evaluateCandidateItems(params)
 	if not b then
 		local xml = params.xml or currentBuildXml
 		if not xml then error("No build loaded") end
-		b = loadXmlIntoPoB(xml, params.configOverrides, params.mainSocketGroup, params.skillOverrides, params.minionConfig, params.mainActiveSkill, params.fullDpsGroupIndices, params.mercenaryConfig, params.activateUtilityFlasks)
+		b = loadXmlIntoPoB(xml, params.configOverrides, params.mainSocketGroup, params.skillOverrides, params.minionConfig, params.mainActiveSkill, params.fullDpsGroupIndices, params.mercenaryConfig, params.activateUtilityFlasks, params.mainSkillPart)
 	end
 	local calcFunc, calcBase = b.calcsTab:GetMiscCalculator(b)
 	local baseMetrics = extractMetrics(calcBase, b)
@@ -11653,7 +11921,7 @@ function handlers.screenSlotUniques(params)
 	params = params or {}
 	local b = getBuild()
 	if type(params.xml) == "string" and #params.xml >= 20 then
-		b = loadXmlIntoPoB(params.xml, params.configOverrides, params.mainSocketGroup, params.skillOverrides, params.minionConfig, params.mainActiveSkill, params.fullDpsGroupIndices, params.mercenaryConfig, params.activateUtilityFlasks)
+		b = loadXmlIntoPoB(params.xml, params.configOverrides, params.mainSocketGroup, params.skillOverrides, params.minionConfig, params.mainActiveSkill, params.fullDpsGroupIndices, params.mercenaryConfig, params.activateUtilityFlasks, params.mainSkillPart)
 	elseif not b or not currentBuildXml then
 		error("No build loaded")
 	end
@@ -11664,7 +11932,7 @@ function handlers.optimizeWatchersEye(params)
 	params = params or {}
 	local b = getBuild()
 	if type(params.xml) == "string" and #params.xml >= 20 then
-		b = loadXmlIntoPoB(params.xml, params.configOverrides, params.mainSocketGroup, params.skillOverrides, params.minionConfig, params.mainActiveSkill, params.fullDpsGroupIndices, params.mercenaryConfig, params.activateUtilityFlasks)
+		b = loadXmlIntoPoB(params.xml, params.configOverrides, params.mainSocketGroup, params.skillOverrides, params.minionConfig, params.mainActiveSkill, params.fullDpsGroupIndices, params.mercenaryConfig, params.activateUtilityFlasks, params.mainSkillPart)
 	elseif not b or not currentBuildXml then
 		error("No build loaded")
 	end
@@ -11675,7 +11943,7 @@ function handlers.evaluateReferenceDiffBatch(params)
 	params = params or {}
 	local b = getBuild()
 	if type(params.xml) == "string" and #params.xml >= 20 then
-		b = loadXmlIntoPoB(params.xml, params.configOverrides, params.mainSocketGroup, params.skillOverrides, params.minionConfig, params.mainActiveSkill, params.fullDpsGroupIndices, params.mercenaryConfig, params.activateUtilityFlasks)
+		b = loadXmlIntoPoB(params.xml, params.configOverrides, params.mainSocketGroup, params.skillOverrides, params.minionConfig, params.mainActiveSkill, params.fullDpsGroupIndices, params.mercenaryConfig, params.activateUtilityFlasks, params.mainSkillPart)
 	elseif not b or not currentBuildXml then
 		error("No build loaded")
 	end
@@ -11691,7 +11959,7 @@ function handlers.evaluateMultiPatchBundles(params)
 	if not b then
 		local xml = params.xml or currentBuildXml
 		if not xml then error("No build loaded") end
-		b = loadXmlIntoPoB(xml, params.configOverrides, params.mainSocketGroup, params.skillOverrides, params.minionConfig, params.mainActiveSkill, params.fullDpsGroupIndices, params.mercenaryConfig, params.activateUtilityFlasks)
+		b = loadXmlIntoPoB(xml, params.configOverrides, params.mainSocketGroup, params.skillOverrides, params.minionConfig, params.mainActiveSkill, params.fullDpsGroupIndices, params.mercenaryConfig, params.activateUtilityFlasks, params.mainSkillPart)
 	end
 	return runEvaluateMultiPatchBundles(b, params)
 end

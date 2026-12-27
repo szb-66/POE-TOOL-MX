@@ -1746,6 +1746,10 @@ export function evaluateBuildHealthV2(snapshot = {}, options = {}) {
   const mainNameLower = String(snapshot?.summary?.mainSkillName || '').toLowerCase()
   const isIntermittentSkill = /winter orb|blade vortex|brand|totem|ballista|trap|mine|raise |summon |animate |skeleton|zombie|spectre|righteous fire|death's oath|caustic arrow|essence drain|bane|vortex|tempest shield|link$/i.test(mainNameLower)
     || m.activeDpsField === 'MinionDPS'
+    || m.activeDpsField === 'TotemDPS'
+    || m.isTotemSkill === true
+    || m.isTrapSkill === true
+    || m.isMineSkill === true
   const castDutyCycle = isIntermittentSkill ? 0.38 : 1.0
   if (m.bloodMagic || mainCost <= 0) {
     resItems.push({ id: 'manaSustain', weight: 5, status: 'exempt', score01: 1 })
