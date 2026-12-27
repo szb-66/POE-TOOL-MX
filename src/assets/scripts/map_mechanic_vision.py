@@ -5471,6 +5471,10 @@ def _verify_mechanic_card_identity(
         return False, f"non_mechanic_title:{joined_title}", title_texts
 
     title_positive = bool(joined_title and _MECHANIC_TITLE_POSITIVE_RE.search(joined_title))
+    # 严格正向玩法标题已命中（如保险箱/根须/Strongbox/Harvest），且上层已完成居中通货槽与非背包网格校验：
+    # 直接放行，跳过冗余的二次正文 OCR（避免与紧随其后的 analyze_mechanic_frame 正文 OCR 重复耗时 ~50~70ms）。
+    if title_positive and not uncertain_mode:
+        return True, "mechanic_title_matched", title_texts
     # 多边开放式候选（frame_missing_sides >= 2 且未命中正向标题、也未命中非玩法标题黑名单）：
     # 允许正文做一次快速 text_rec 复核（不触发慢速 Det 回退），防止双边缺损+标题冲白的真实第二张卡被误放行，
     # 同时开放式地图词缀 HUD 已在上一步标题黑名单快拒或在正文黑名单/无正向词缀处零慢扫拦截。
@@ -5563,10 +5567,12 @@ def _verify_card_candidate_joint(
     engine: Any = None,
     verify_identity: bool = True,
     hint_icon_size: int | None = None,
+    check_uncertain: bool = False,
 ) -> tuple[str, dict[str, Any]]:
     """对单张原图候选卡片执行联合精验（标题身份与边框、正文暗底、紧贴底边居中独立槽框、合法通货组合、非背包网格、裁切检查）。
 
     返回 (verdict, enriched_card)：verdict ∈ {'qualified', 'uncertain', 'rejected'}。
+    默认 check_uncertain=False（跳过空托盘/非玩法面板的冗余二次 OCR 提速）。
     """
     ih, iw = image_bgr.shape[:2]
     cr = card["cardRegion"]
@@ -5655,10 +5661,8 @@ def _verify_card_candidate_joint(
         )
 
     if not valid_icons:
-        # 具备强完整卡片几何结构但托盘可能被战斗特效瞬遮/无法确认：绝不按屏幕位置（含右上小地图角）挖死盲区跳过歧义校验！
-        # 但必须先通过两道通用结构与身份门禁：
-        # 1) 真实四边闭合标题栏梯度（亚毫秒拒绝右上地图词缀栏/任务追踪/技能栏等开放式无框 HUD，零误伤真玩法卡片）；
-        # 2) 玩法身份核验（允许标题被特效瞬遮时由正文玩法词根兜底保安全，同时彻底拒绝地图词缀/装备 Tooltip/裂隙碎片/空白框）。
+        if not check_uncertain:
+            return "rejected", card
         if (
             float(card.get("score") or 0.0) >= 7.5
             and body_dark >= 0.42
@@ -5728,8 +5732,7 @@ def _verify_card_candidate_joint(
             image_bgr, {**card, "rarity": resolved_rarity}, full_h=full_h, engine=engine
         )
         if not id_ok:
-            # 有合法图标只证明托盘存在。无法授权点击时仍须保留疑似卡，明确的 HUD/物品直接排除。
-            if id_reason in ("no_mechanic_identity_signal", "empty_title_strokes", "empty_title_ocr", "ocr_unavailable"):
+            if check_uncertain and id_reason in ("no_mechanic_identity_signal", "empty_title_strokes", "empty_title_ocr", "ocr_unavailable"):
                 frame = _assess_card_header_frame(image_bgr, card, full_h=full_h)
                 suspect, reason, _ = _verify_mechanic_card_identity(
                     image_bgr, {**card, "rarity": resolved_rarity}, full_h=full_h, engine=engine,
@@ -5755,19 +5758,332 @@ def _verify_card_candidate_joint(
     return "qualified", enriched
 
 
+def _point_to_card_union_distance(
+    point: tuple[float, float],
+    card: dict[str, Any],
+) -> float:
+    """计算物理坐标点到卡片+通货槽联合矩形的最短欧氏距离（点落入矩形内返回 0.0）。"""
+    px, py = float(point[0]), float(point[1])
+    cr = card.get("cardRegion") or {}
+    tr = card.get("trayRegion") or cr
+    x1 = min(float(cr.get("x", 0)), float(tr.get("x", cr.get("x", 0))))
+    y1 = min(float(cr.get("y", 0)), float(tr.get("y", cr.get("y", 0))))
+    x2 = max(
+        float(cr.get("x", 0)) + float(cr.get("width", 0)),
+        float(tr.get("x", 0)) + float(tr.get("width", 0)),
+    )
+    y2 = max(
+        float(cr.get("y", 0)) + float(cr.get("height", 0)),
+        float(tr.get("y", 0)) + float(tr.get("height", 0)),
+    )
+    dx = 0.0 if x1 <= px <= x2 else (x1 - px if px < x1 else px - x2)
+    dy = 0.0 if y1 <= py <= y2 else (y1 - py if py < y1 else py - y2)
+    return float(math.hypot(dx, dy))
+
+
+def _pick_nearest_qualified_card(
+    qualified: list[dict[str, Any]],
+    ref_point: tuple[float, float] | None,
+) -> dict[str, Any]:
+    """在 >=1 张合法玩法卡中按距 ref_point 的卡片+通货槽联合矩形欧氏距离最小选卡（同距离按分数降序）。"""
+    if len(qualified) == 1 or ref_point is None:
+        return max(qualified, key=lambda item: float(item.get("score") or 0.0))
+    return min(
+        qualified,
+        key=lambda item: (
+            round(_point_to_card_union_distance(ref_point, item), 2),
+            -float(item.get("score") or 0.0),
+        ),
+    )
+
+
+def locate_mechanic_card_near_cursor(
+    image_bgr: np.ndarray,
+    cursor_point: tuple[float, float] | None,
+    *,
+    asset_dir_str: str | None = None,
+    hint_icon_size: int | None = None,
+    engine: Any = None,
+    roi_offset: tuple[int, int] = (0, 0),
+    full_frame_size: tuple[int, int] | None = None,
+) -> dict[str, Any]:
+    """L1 鼠标近邻极速定位：仅在鼠标当前物理坐标邻域 ROI 内定位并精验合法玩法卡，命中即返回（零全图扫描）。"""
+    t0 = time.perf_counter()
+    if image_bgr is None or image_bgr.size == 0 or cursor_point is None:
+        return {
+            "status": "not_found",
+            "card": None,
+            "candidates": [],
+            "metrics": {"totalMs": 0.0, "stage": "l1_cursor_roi"},
+        }
+    ih, iw = image_bgr.shape[:2]
+    ox, oy = int(roi_offset[0]), int(roi_offset[1])
+    full_w = int(full_frame_size[0]) if full_frame_size is not None else (ox + iw)
+    full_h = int(full_frame_size[1]) if full_frame_size is not None else (oy + ih)
+    cx, cy = float(cursor_point[0]), float(cursor_point[1])
+    if not (math.isfinite(cx) and math.isfinite(cy)) or cx < 0.0 or cx > float(full_w) or cy < 0.0 or cy > float(full_h):
+        return {
+            "status": "not_found",
+            "card": None,
+            "candidates": [],
+            "metrics": {"totalMs": 0.0, "stage": "l1_cursor_roi"},
+        }
+
+    # 若传入的是整窗画面，先裁出紧凑鼠标邻域 ROI（与首帧 BitBlt 邻域一致，兼顾鼠标在通货栏/卡底/卡中）
+    if full_frame_size is None and ox == 0 and oy == 0 and iw >= 960 and ih >= 600:
+        half_w = max(280, int(round(full_w * 0.24)))
+        up_h = max(320, int(round(full_h * 0.38)))
+        dn_h = max(260, int(round(full_h * 0.25)))
+        rx1 = max(0, int(round(cx - half_w)))
+        ry1 = max(0, int(round(cy - up_h)))
+        rx2 = min(iw, int(round(cx + half_w)))
+        ry2 = min(ih, int(round(cy + dn_h)))
+        sub = image_bgr[ry1:ry2, rx1:rx2]
+        sub_ox, sub_oy = rx1, ry1
+        can_expand_in_frame = True
+    else:
+        sub = image_bgr
+        sub_ox, sub_oy = ox, oy
+        can_expand_in_frame = False
+
+    if sub.size == 0 or sub.shape[0] < 64 or sub.shape[1] < 96:
+        return {
+            "status": "not_found",
+            "card": None,
+            "candidates": [],
+            "metrics": {"totalMs": round((time.perf_counter() - t0) * 1000.0, 2), "stage": "l1_cursor_roi"},
+        }
+
+    # 优先按整窗等比缩放到 540p 基准尺度在紧凑鼠标 ROI 内直接搜通货种子（暗地九头蛇与亮沙白卡均仅需 ~12~25ms！）
+    sub_h, sub_w = sub.shape[:2]
+    raw_cards: list[dict[str, Any]] = []
+    icon_est_full = int(hint_icon_size) if (hint_icon_size and int(hint_icon_size) >= 16) else max(20, int(round(full_h * 0.0355)))
+    l1_scale = min(1.0, 540.0 / float(max(1, full_h)))
+    if l1_scale < 0.999:
+        sub_small = cv2.resize(
+            sub,
+            (max(1, int(round(sub_w * l1_scale))), max(1, int(round(sub_h * l1_scale)))),
+            interpolation=cv2.INTER_AREA,
+        )
+    else:
+        sub_small = sub
+    s_h, s_w = sub_small.shape[:2]
+    inv_sx = sub_w / float(max(1, s_w))
+    inv_sy = sub_h / float(max(1, s_h))
+    icon_sz_s = max(14, int(round(float(icon_est_full) * l1_scale)))
+    if icon_sz_s < s_h - 4 and icon_sz_s < s_w - 4:
+        sub_small_gray = cv2.cvtColor(sub_small, cv2.COLOR_BGR2GRAY)
+        sub_small_gray_f = sub_small_gray.astype(np.float32)
+        avail_templates = {item[0]: item for item in load_currency_templates(asset_dir_str)}
+        seed_hits: list[tuple[float, int, int, str]] = []
+        for key in _PROPOSAL_TEMPLATE_KEYS:
+            if key not in avail_templates:
+                continue
+            try:
+                tw_s, _mask_s, tmpl_gray_s, _ = _scaled_currency_template_planes(key, icon_sz_s, asset_dir_str)
+            except Exception:
+                continue
+            if tw_s >= s_w or icon_sz_s >= s_h:
+                continue
+            res_map = cv2.matchTemplate(sub_small_gray_f, tmpl_gray_s, cv2.TM_CCOEFF_NORMED)
+            if res_map.size == 0:
+                continue
+            for _ in range(4):
+                _, peak, _, (px, py) = cv2.minMaxLoc(res_map)
+                if peak < 0.72:
+                    break
+                if _verify_540p_template_hit_color_and_slot(
+                    sub_small, sub_small_gray, key, px, py, tw_s, icon_sz_s, asset_dir_str
+                ):
+                    seed_cx = int(round((px + tw_s * 0.5) * inv_sx))
+                    seed_cy = int(round((py + icon_sz_s * 0.5) * inv_sy))
+                    seed_hits.append((float(peak), seed_cx, seed_cy, key))
+                res_map[
+                    max(0, py - icon_sz_s) : py + icon_sz_s + 1,
+                    max(0, px - tw_s) : px + tw_s + 1,
+                ] = 0.0
+        # 按距鼠标距离升序 + 分数降序聚类通货种子，直接沿种子上方精准提卡（~3ms/个）
+        seed_hits.sort(
+            key=lambda it: (
+                round(math.hypot((sub_ox + it[1]) - cx, (sub_oy + it[2]) - cy), 1),
+                -it[0],
+            )
+        )
+        visited_seeds: list[tuple[int, int]] = []
+        for _sc, sx_loc, sy_loc, _skey in seed_hits:
+            if any(abs(sx_loc - vx) <= icon_est_full * 2.2 and abs(sy_loc - vy) <= icon_est_full * 1.4 for vx, vy in visited_seeds):
+                continue
+            visited_seeds.append((sx_loc, sy_loc))
+            refined = _refine_card_above_tray_seed(
+                sub,
+                (sx_loc, sy_loc),
+                roi_offset=(0, 0),
+                full_frame_size=(full_w, full_h),
+            )
+            for rc in refined:
+                raw_cards.append(
+                    {
+                        **rc,
+                        "cardRegion": {**rc["cardRegion"], "x": int(rc["cardRegion"]["x"]) + sub_ox, "y": int(rc["cardRegion"]["y"]) + sub_oy},
+                        "titleRegion": {**rc["titleRegion"], "x": int(rc["titleRegion"]["x"]) + sub_ox, "y": int(rc["titleRegion"]["y"]) + sub_oy},
+                        "bodyRegion": {**rc["bodyRegion"], "x": int(rc["bodyRegion"]["x"]) + sub_ox, "y": int(rc["bodyRegion"]["y"]) + sub_oy},
+                        "trayRegion": {**rc["trayRegion"], "x": int(rc["trayRegion"]["x"]) + sub_ox, "y": int(rc["trayRegion"]["y"]) + sub_oy},
+                    }
+                )
+            if len(visited_seeds) >= 3:
+                break
+    if not raw_cards:
+        raw_cards = locate_mechanic_cards(
+            sub,
+            anchor=(cx, cy),
+            roi_offset=(sub_ox, sub_oy),
+            full_frame_size=(full_w, full_h),
+            max_cards=4,
+            exclude_hud=False,
+        )
+
+    # 若卡片贴近局部 ROI 边且当前持有整图，自动向该方向扩展一次避免残卡漏检
+    expanded_cards: list[dict[str, Any]] = []
+    for sc in raw_cards:
+        scr = sc["cardRegion"]
+        c_x1, c_y1 = int(scr["x"]), int(scr["y"])
+        c_x2, c_y2 = c_x1 + int(scr["width"]), c_y1 + int(scr["height"])
+        clipped_local = (
+            (sub_ox > 0 and c_x1 <= sub_ox + 12)
+            or (sub_ox + sub_w < full_w and c_x2 >= sub_ox + sub_w - 12)
+            or (sub_oy > 0 and c_y1 <= sub_oy + 12)
+            or (sub_oy + sub_h < full_h and c_y2 >= sub_oy + sub_h - 12)
+        )
+        if clipped_local and can_expand_in_frame:
+            ex1 = max(0, min(sub_ox, c_x1 - max(180, int(round(full_w * 0.14)))))
+            ex2 = min(full_w, max(sub_ox + sub_w, c_x2 + max(180, int(round(full_w * 0.14)))))
+            ey1 = max(0, min(sub_oy, c_y1 - max(120, int(round(full_h * 0.14)))))
+            ey2 = min(full_h, max(sub_oy + sub_h, c_y2 + max(120, int(round(full_h * 0.14)))))
+            if (ex1, ey1, ex2, ey2) != (sub_ox, sub_oy, sub_ox + sub_w, sub_oy + sub_h):
+                exp_sub = image_bgr[ey1:ey2, ex1:ex2]
+                expanded_cards.extend(
+                    locate_mechanic_cards(
+                        exp_sub,
+                        anchor=(cx, cy),
+                        roi_offset=(ex1, ey1),
+                        full_frame_size=(full_w, full_h),
+                        max_cards=4,
+                        exclude_hud=False,
+                    )
+                )
+                continue
+        expanded_cards.append(sc)
+
+    # 去重后按距鼠标距离升序精验：首个命中且在合理近邻内的合法玩法卡立即返回！
+    expanded_cards.sort(
+        key=lambda item: (
+            round(_point_to_card_union_distance((cx, cy), item), 2),
+            -float(item.get("score") or 0.0),
+        )
+    )
+    deduped: list[dict[str, Any]] = []
+    for card in expanded_cards:
+        cr = card["cardRegion"]
+        box = (cr["x"], cr["y"], cr["x"] + cr["width"], cr["y"] + cr["height"])
+        if any(
+            _card_boxes_overlap(
+                box,
+                (
+                    kept["cardRegion"]["x"],
+                    kept["cardRegion"]["y"],
+                    kept["cardRegion"]["x"] + kept["cardRegion"]["width"],
+                    kept["cardRegion"]["y"] + kept["cardRegion"]["height"],
+                ),
+            )
+            for kept in deduped
+        ):
+            continue
+        deduped.append(card)
+
+    # 若传入的是已裁剪的局部 ROI，将坐标临时映射回局部图做联合精验后再还原为整窗坐标
+    verify_img = image_bgr if can_expand_in_frame else sub
+    v_ox, v_oy = (0, 0) if can_expand_in_frame else (sub_ox, sub_oy)
+    qualified: list[dict[str, Any]] = []
+    for card in deduped:
+        if v_ox != 0 or v_oy != 0:
+            local_card = {
+                **card,
+                "cardRegion": {**card["cardRegion"], "x": int(card["cardRegion"]["x"]) - v_ox, "y": int(card["cardRegion"]["y"]) - v_oy},
+                "titleRegion": {**card["titleRegion"], "x": int(card["titleRegion"]["x"]) - v_ox, "y": int(card["titleRegion"]["y"]) - v_oy},
+                "bodyRegion": {**card["bodyRegion"], "x": int(card["bodyRegion"]["x"]) - v_ox, "y": int(card["bodyRegion"]["y"]) - v_oy},
+                "trayRegion": {**card["trayRegion"], "x": int(card["trayRegion"]["x"]) - v_ox, "y": int(card["trayRegion"]["y"]) - v_oy},
+            }
+        else:
+            local_card = card
+        verdict, enriched = _verify_card_candidate_joint(
+            verify_img,
+            local_card,
+            full_w=full_w,
+            full_h=full_h,
+            asset_dir_str=asset_dir_str,
+            engine=engine,
+            hint_icon_size=hint_icon_size,
+            check_uncertain=False,
+        )
+        if verdict != "qualified":
+            continue
+        if v_ox != 0 or v_oy != 0:
+            shifted_currs = []
+            for cur_it in enriched.get("currencies") or []:
+                ir = cur_it.get("region") or {}
+                ic = cur_it.get("center") or {}
+                shifted_currs.append(
+                    {
+                        **cur_it,
+                        "region": {**ir, "x": int(ir.get("x", 0)) + v_ox, "y": int(ir.get("y", 0)) + v_oy},
+                        "center": {"x": int(ic.get("x", 0)) + v_ox, "y": int(ic.get("y", 0)) + v_oy},
+                    }
+                )
+            enriched = {
+                **enriched,
+                "cardRegion": dict(card["cardRegion"]),
+                "titleRegion": dict(card["titleRegion"]),
+                "bodyRegion": dict(card["bodyRegion"]),
+                "trayRegion": dict(card["trayRegion"]),
+                "currencies": shifted_currs,
+            }
+        qualified.append(enriched)
+        # 鼠标已直接落在卡片/托盘附近（距离 <= 120px）时首个合格卡即最优，立刻短路返回
+        if _point_to_card_union_distance((cx, cy), enriched) <= 120.0:
+            break
+
+    total_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+    if not qualified:
+        return {
+            "status": "not_found",
+            "card": None,
+            "candidates": [],
+            "metrics": {"totalMs": total_ms, "stage": "l1_cursor_roi"},
+        }
+    chosen = _pick_nearest_qualified_card(qualified, (cx, cy))
+    return {
+        "status": "unique",
+        "card": chosen,
+        "candidates": qualified,
+        "uncertainCandidates": [],
+        "selectedNearest": len(qualified) >= 2,
+        "candidateCount": len(qualified),
+        "usedSlowFallback": False,
+        "metrics": {"totalMs": total_ms, "stage": "l1_cursor_roi"},
+    }
+
+
 def locate_unique_mechanic_card_full_client(
     image_bgr: np.ndarray,
     *,
     asset_dir_str: str | None = None,
     explicit_anchor: tuple[float, float] | None = None,
+    cursor_anchor: tuple[float, float] | None = None,
     hint_icon_size: int | None = None,
     max_verify_rois: int = 20,
     engine: Any = None,
 ) -> dict[str, Any]:
-    """全客户区无鼠标唯一选卡（540p 双路径提名 → 原图局部联合精验；溢出或无解自动回退无鼠标完整慢扫）。
-
-    严禁按鼠标、分数或屏幕中心默选；检出 >=2 张合格卡或 1 张合格+无法排除候选时一律返回歧义状态供上层安全停机。
-    """
+    """L2 全屏兜底定位（540p 双路径提名 → 原图局部联合精验；支持多卡同屏自动选离鼠标/锚点最近合法卡，0 张合法卡返回 not_found）。"""
     t0 = time.perf_counter()
     if image_bgr is None or image_bgr.size == 0:
         return {
@@ -5975,6 +6291,15 @@ def locate_unique_mechanic_card_full_client(
             continue
         deduped.append(card)
 
+    ref_point = explicit_anchor if explicit_anchor is not None else cursor_anchor
+    if ref_point is not None and len(deduped) > 1:
+        deduped.sort(
+            key=lambda item: (
+                round(_point_to_card_union_distance(ref_point, item), 2),
+                -float(item.get("score") or 0.0),
+            )
+        )
+
     qualified: list[dict[str, Any]] = []
     uncertain: list[dict[str, Any]] = []
     for card in deduped:
@@ -5986,18 +6311,19 @@ def locate_unique_mechanic_card_full_client(
             asset_dir_str=asset_dir_str,
             engine=engine,
             hint_icon_size=hint_icon_size,
+            check_uncertain=False,
         )
         if verdict == "qualified":
             qualified.append(enriched)
         elif verdict == "uncertain":
             uncertain.append(enriched)
 
-    # 若快速路径只找到 0 张合格卡且尚未走完整慢扫，补走一次无鼠标完整慢扫确保不漏卡
+    # 若快速路径只找到 0 张合格卡且尚未走完整慢扫，补走一次完整慢扫确保不漏卡
     if not qualified and not used_slow_fallback:
         used_slow_fallback = True
         slow_cards = locate_mechanic_cards(
             image_bgr,
-            anchor=None,
+            anchor=ref_point,
             roi_offset=(0, 0),
             full_frame_size=(full_w, full_h),
             max_cards=12,
@@ -6027,6 +6353,7 @@ def locate_unique_mechanic_card_full_client(
                 full_h=full_h,
                 asset_dir_str=asset_dir_str,
                 engine=engine,
+                check_uncertain=False,
             )
             if verdict == "qualified":
                 qualified.append(enriched)
@@ -6063,7 +6390,7 @@ def locate_unique_mechanic_card_full_client(
         "usedSlowFallback": used_slow_fallback,
     }
 
-    # 显式浮钮触发：必须在全图合格候选中唯一命中显式目标（距离显式锚点最近且唯一落在卡片/托盘包络内）
+    # 显式浮钮触发：优先选择包络包含或距显式锚点最近的合法玩法卡（支持多卡同屏，不因额外卡硬停机）
     if explicit_anchor is not None:
         ex, ey = float(explicit_anchor[0]), float(explicit_anchor[1])
         matching: list[dict[str, Any]] = []
@@ -6076,95 +6403,84 @@ def locate_unique_mechanic_card_full_client(
             y2 = int(qtr["y"]) + int(qtr["height"]) + 36
             if x1 <= ex <= x2 and y1 <= ey <= y2:
                 matching.append(qc)
-        if len(matching) == 1:
+        if matching:
+            chosen = _pick_nearest_qualified_card(matching, (ex, ey))
             return {
                 "status": "unique",
-                "card": matching[0],
+                "card": chosen,
                 "candidates": qualified,
-                "uncertainCandidates": filtered_uncertain,
+                "uncertainCandidates": [],
+                "selectedNearest": len(matching) >= 2 or len(qualified) >= 2,
+                "candidateCount": len(qualified),
                 "usedSlowFallback": used_slow_fallback,
                 "metrics": metrics,
             }
-        if len(matching) >= 2:
+        if qualified:
+            chosen = _pick_nearest_qualified_card(qualified, (ex, ey))
             return {
-                "status": "ambiguous_multiple",
-                "card": None,
-                "candidates": matching,
-                "uncertainCandidates": filtered_uncertain,
+                "status": "unique",
+                "card": chosen,
+                "candidates": qualified,
+                "uncertainCandidates": [],
+                "selectedNearest": True,
+                "candidateCount": len(qualified),
                 "usedSlowFallback": used_slow_fallback,
                 "metrics": metrics,
             }
-        if not qualified:
-            # 严禁将无合格通货槽框的面板返回 status='unique' 作为点击授权！
-            # 仅返回 empty_tray_candidate 供上层进入缺通货/遮挡复核或停机，且真实执行裁切检测绝不写死 False。
-            empty_tray_hits: list[dict[str, Any]] = []
-            for card in deduped:
-                cr_e = card.get("cardRegion") or {}
-                br_e = card.get("bodyRegion") or cr_e
-                tr_e = card.get("trayRegion") or cr_e
-                x1e = min(int(cr_e.get("x", 0)), int(tr_e.get("x", 0))) - 36
-                y1e = int(cr_e.get("y", 0)) - 36
-                x2e = max(int(cr_e.get("x", 0)) + int(cr_e.get("width", 0)), int(tr_e.get("x", 0)) + int(tr_e.get("width", 0))) + 36
-                y2e = int(tr_e.get("y", 0)) + int(tr_e.get("height", 0)) + 48
-                if not (x1e <= ex <= x2e and y1e <= ey <= y2e):
-                    continue
-                hq_e = card.get("headerQuality") or {}
-                if float(card.get("score") or 0.0) >= 8.5 and float(hq_e.get("bodyDarkRatio") or 0.0) >= 0.40:
-                    sc_flag, sc_reason = detect_card_screen_edge_clipping(
-                        image_bgr, cr_e, br_e, full_frame_size=(full_w, full_h)
-                    )
-                    empty_tray_hits.append(
-                        {
-                            **card,
-                            "currencies": [],
-                            "currencyKeys": [],
-                            "screenClipped": sc_flag,
-                            "clipReason": sc_reason,
-                        }
-                    )
-            if len(empty_tray_hits) == 1:
-                return {
-                    "status": "empty_tray_candidate",
-                    "card": empty_tray_hits[0],
-                    "candidates": [],
-                    "uncertainCandidates": [*filtered_uncertain, *empty_tray_hits],
-                    "usedSlowFallback": used_slow_fallback,
-                    "metrics": metrics,
-                }
+        # 仅在 0 张合格卡时检查空托盘候选用于缺通货提示
+        empty_tray_hits: list[dict[str, Any]] = []
+        for card in deduped:
+            cr_e = card.get("cardRegion") or {}
+            br_e = card.get("bodyRegion") or cr_e
+            tr_e = card.get("trayRegion") or cr_e
+            x1e = min(int(cr_e.get("x", 0)), int(tr_e.get("x", 0))) - 36
+            y1e = int(cr_e.get("y", 0)) - 36
+            x2e = max(int(cr_e.get("x", 0)) + int(cr_e.get("width", 0)), int(tr_e.get("x", 0)) + int(tr_e.get("width", 0))) + 36
+            y2e = int(tr_e.get("y", 0)) + int(tr_e.get("height", 0)) + 48
+            if not (x1e <= ex <= x2e and y1e <= ey <= y2e):
+                continue
+            hq_e = card.get("headerQuality") or {}
+            if float(card.get("score") or 0.0) >= 8.5 and float(hq_e.get("bodyDarkRatio") or 0.0) >= 0.40:
+                sc_flag, sc_reason = detect_card_screen_edge_clipping(
+                    image_bgr, cr_e, br_e, full_frame_size=(full_w, full_h)
+                )
+                empty_tray_hits.append(
+                    {
+                        **card,
+                        "currencies": [],
+                        "currencyKeys": [],
+                        "screenClipped": sc_flag,
+                        "clipReason": sc_reason,
+                    }
+                )
+        if len(empty_tray_hits) == 1:
+            return {
+                "status": "empty_tray_candidate",
+                "card": empty_tray_hits[0],
+                "candidates": [],
+                "uncertainCandidates": empty_tray_hits,
+                "usedSlowFallback": used_slow_fallback,
+                "metrics": metrics,
+            }
         return {
-            "status": "not_found" if not qualified else "ambiguous_uncertain",
+            "status": "not_found",
             "card": None,
-            "candidates": qualified,
+            "candidates": [],
             "uncertainCandidates": filtered_uncertain,
             "usedSlowFallback": used_slow_fallback,
             "metrics": metrics,
         }
 
-    # 普通热键启动：严格无鼠标唯一性裁决（严禁按鼠标、分数或屏幕中心默选！）
-    if len(qualified) >= 2:
-        return {
-            "status": "ambiguous_multiple",
-            "card": None,
-            "candidates": qualified,
-            "uncertainCandidates": filtered_uncertain,
-            "usedSlowFallback": used_slow_fallback,
-            "metrics": metrics,
-        }
-    if len(qualified) == 1 and len(filtered_uncertain) >= 1:
-        return {
-            "status": "ambiguous_uncertain",
-            "card": None,
-            "candidates": qualified,
-            "uncertainCandidates": filtered_uncertain,
-            "usedSlowFallback": used_slow_fallback,
-            "metrics": metrics,
-        }
-    if len(qualified) == 1:
+    # 常规全屏兜底：1 张合法卡直接选中；>=2 张合法卡选距鼠标最近（无鼠标坐标时按分数最高），绝不报多卡/疑似停机！
+    if qualified:
+        chosen = _pick_nearest_qualified_card(qualified, cursor_anchor)
         return {
             "status": "unique",
-            "card": qualified[0],
+            "card": chosen,
             "candidates": qualified,
             "uncertainCandidates": [],
+            "selectedNearest": len(qualified) >= 2,
+            "candidateCount": len(qualified),
             "usedSlowFallback": used_slow_fallback,
             "metrics": metrics,
         }
@@ -6172,7 +6488,7 @@ def locate_unique_mechanic_card_full_client(
         "status": "not_found",
         "card": None,
         "candidates": [],
-        "uncertainCandidates": filtered_uncertain,
+        "uncertainCandidates": [],
         "usedSlowFallback": used_slow_fallback,
         "metrics": metrics,
     }
@@ -8279,10 +8595,8 @@ def analyze_mechanic_frame(
                 used_healthbar_suppression = True
                 total_chars = sum(len(str(line.get("text") or "").strip()) for line in body_ocr)
                 abnormally_low_ocr = blue_px >= 400 and (len(body_ocr) == 0 or total_chars < max(6, blue_px // 260))
-                if abnormally_low_ocr or inner_red_px >= 40 or green_bar_pixels >= 40:
+                if abnormally_low_ocr:
                     raw_ocr = _ocr_region_lines(ocr_engine, work_body_bgr, frame_height=work_frame_h)
-                    if _has_occlusion_dual_read_conflict(raw_ocr, body_ocr):
-                        occlusion_conflict = True
                     body_ocr = _merge_ocr_lines(raw_ocr, body_ocr)
                 else:
                     body_ocr = _recheck_bar_damaged_lines(
@@ -8305,8 +8619,6 @@ def analyze_mechanic_frame(
                 if abnormally_low_ocr and bool(np.any(bar_mask)):
                     clean_body = _build_healthbar_suppressed_body(work_body_bgr, bar_mask)
                     clean_ocr = _ocr_region_lines(ocr_engine, clean_body, frame_height=work_frame_h)
-                    if _has_occlusion_dual_read_conflict(body_ocr, clean_ocr):
-                        occlusion_conflict = True
                     body_ocr = _merge_ocr_lines(body_ocr, clean_ocr)
                     used_healthbar_suppression = True
     ocr_ms = (time.perf_counter() - t_ocr) * 1000.0

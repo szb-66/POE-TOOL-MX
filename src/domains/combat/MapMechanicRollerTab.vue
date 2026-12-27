@@ -38,8 +38,8 @@
         <el-alert
           type="info"
           :title="store.config.stopOnMouseMove
-            ? '正在初始化玩法洗词引擎…（首次加载 OCR 模型约需 2~3 秒，启动后将自动全屏定位唯一卡片，期间请勿移动鼠标）'
-            : '正在初始化玩法洗词引擎…（首次加载 OCR 模型约需 2~3 秒，启动后将自动全屏定位唯一卡片）'"
+            ? '正在初始化玩法洗词引擎…（首次加载 OCR 模型约需 2~3 秒，启动后将优先定位鼠标附近卡片，期间请勿移动鼠标）'
+            : '正在初始化玩法洗词引擎…（首次加载 OCR 模型约需 2~3 秒，启动后将自动定位玩法卡片）'"
           show-icon
           :closable="false"
         />
@@ -67,9 +67,9 @@
         <div class="usage-strip">
           <span class="usage-step">靠近保险箱或花园根须展示卡片</span>
           <span class="usage-arrow">→</span>
-          <span class="usage-step">不限鼠标位置直接按启停热键（全屏唯一锁卡，多卡自动停机）</span>
+          <span class="usage-step">直接按启停热键（优先鼠标附近卡片，多卡自动选最近）</span>
           <span class="usage-arrow">→</span>
-          <span class="usage-step">自动鉴定并匀速洗词（<template v-if="store.config.stopOnMouseMove">移鼠或</template>按 <kbd class="inline-kbd">{{ emergencyShortcut }}</kbd> 随时急停）</span>
+          <span class="usage-step">自动鉴定并极速洗词，命中即停（<template v-if="store.config.stopOnMouseMove">移鼠或</template>按 <kbd class="inline-kbd">{{ emergencyShortcut }}</kbd> 随时急停）</span>
         </div>
 
         <el-alert
@@ -103,7 +103,7 @@
               placeholder="如 Alt+R 或 F6"
               @change="saveShortcut('mechanicRollStart', $event, '玩法洗词启停热键')"
             />
-            <span class="hint">游戏内展示玩法卡片后直接按此键即可全屏自动定位唯一卡片并启停（不限鼠标位置，<template v-if="store.config.stopOnMouseMove">移鼠或</template>按 {{ emergencyShortcut }} 随时急停）</span>
+            <span class="hint">游戏内展示玩法卡片后直接按此键即可定位开洗并启停（多卡同屏时鼠标指哪张洗哪张，命中即停，<template v-if="store.config.stopOnMouseMove">移鼠或</template>按 {{ emergencyShortcut }} 随时急停）</span>
           </div>
         </el-form-item>
       </el-form>
@@ -266,14 +266,14 @@
                   :disabled="store.running"
                   @change="store.persist()"
                 >
-                  <el-radio-button value="auto">自动匀速</el-radio-button>
+                  <el-radio-button value="auto">自动极速</el-radio-button>
                   <el-radio-button value="manual">高级手动</el-radio-button>
                 </el-radio-group>
                 <span v-if="store.config.pacingMode !== 'manual'" class="pacing-live-hint">
                   <template v-if="store.measuredBeatMs > 0">
-                    实测 {{ Math.round(store.measuredBeatMs) }}ms/拍
+                    实测 {{ Math.round(store.measuredBeatMs) }}ms/轮
                   </template>
-                  <template v-else>自适应锁拍 · 命中 0ms 立即停手</template>
+                  <template v-else>出词即点 · 命中立即停手</template>
                 </span>
               </div>
               <div v-if="store.config.pacingMode === 'manual'" class="safety-item">
@@ -647,7 +647,7 @@
             </div>
 
             <div v-if="!record.observation?.found" class="empty-echo">
-              最近一次未在游戏画面中检测到唯一地图玩法卡片（请确认卡片完整可见、未被遮挡且游戏处于前台）。
+              最近一次未在游戏画面中检测到地图玩法卡片（请确认卡片可见且游戏处于前台）。
             </div>
             <div v-else class="echo-grid">
               <div class="echo-block">

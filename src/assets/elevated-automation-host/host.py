@@ -1217,11 +1217,11 @@ MECHANIC_ALLOWED_CURRENCIES = frozenset({
     "alchemy", "scouring", "chaos", "regal", "vaal", "exalted",
     "annul", "divine", "chance",
 })
-MECHANIC_MIN_HOVER_MS = 55.0
+MECHANIC_MIN_HOVER_MS = 18.0
 MECHANIC_MAX_HOVER_MS = 1000.0
-MECHANIC_MIN_HOLD_MS = 30.0
+MECHANIC_MIN_HOLD_MS = 12.0
 MECHANIC_MAX_HOLD_MS = 300.0
-MECHANIC_MIN_DWELL_MS = 45.0
+MECHANIC_MIN_DWELL_MS = 15.0
 MECHANIC_MAX_DWELL_MS = 500.0
 MECHANIC_MAX_FRAME_REMAINING_MS = 5000.0
 MECHANIC_MIN_LEASE_MS = 200.0
@@ -1230,7 +1230,7 @@ MECHANIC_MIN_MOUSE_THRESHOLD_PX = 12.0
 MECHANIC_MAX_MOUSE_THRESHOLD_PX = 200.0
 MECHANIC_RECEIPT_CACHE_MAX = 128
 MECHANIC_RETIRED_SESSIONS_MAX = 128
-MECHANIC_POLL_SLICE_SEC = 0.015
+MECHANIC_POLL_SLICE_SEC = 0.008
 
 _DEFAULT_POE1_TITLES = ("流放之路", "Path of Exile", "流亡黯道")
 _DEFAULT_POE1_PROCESS_NAMES = frozenset({
@@ -2435,7 +2435,7 @@ class MechanicStepExecutor:
         if not ok_w:
             return _finish("not_dispatched", code=w_code, msg=w_msg)
 
-        # 交接前核对 Worker 移交的鼠标基线（防止派发间隙发生人工抢鼠或 GetCursorPos 失败）
+        # 交接前核对 Worker 移交的鼠标基线（仅在提供了 expectedCursor 时校验，防止派发间隙发生人工抢鼠）
         if req["stopOnMouseMove"]:
             ok_pre_c, pc_code, pc_msg = self._check_cursor_guard(
                 api, req["expectedCursor"],
@@ -2445,7 +2445,9 @@ class MechanicStepExecutor:
             if not ok_pre_c:
                 return _finish("not_dispatched", code=pc_code, msg=pc_msg)
 
-        # 移入目标坐标并验证未发生抢鼠
+        # 移入目标坐标：程序自身移鼠绝不因异步 SendInput/SetCursorPos 滞后或 4K DPI 细微落点偏差误报 mouse_moved；
+        # 落稳后立即以实际落点刷新后续等待基准，仅检测移鼠外的人工抢鼠。
+        pre_move_cur = api.get_cursor_pos()
         if not api.set_cursor_pos(tx, ty):
             return _finish("not_dispatched", code="runtime_error", msg="Host 移动鼠标失败，已安全中止")
         if req["nudgeHover"]:
@@ -2453,25 +2455,41 @@ class MechanicStepExecutor:
                 api.nudge_mouse_hover(tx, ty)
             except Exception:
                 pass
-        ok_mv, mv_code, mv_msg = self._check_cursor_guard(
-            api, (tx, ty),
-            stop_on_move=req["stopOnMouseMove"],
-            threshold_px=req["mouseMoveThresholdPx"],
-        )
-        if not ok_mv:
-            return _finish("not_dispatched", final_cur=api.get_cursor_pos(), code=mv_code, msg=mv_msg)
+        landed_target = api.get_cursor_pos()
+        if req["stopOnMouseMove"]:
+            if landed_target is None:
+                return _finish("not_dispatched", code="cursor_read_failed", msg="Host 移动后读取鼠标坐标失败，已安全中止")
+            dist_to_target = math.hypot(int(landed_target[0]) - tx, int(landed_target[1]) - ty)
+            if dist_to_target > float(req["mouseMoveThresholdPx"]):
+                # 若 OS 队列滞后导致坐标仍停留在移鼠前原位，先微等 2ms 复读，仍未到位再补发一次 SetCursorPos 校准，避免自移鼠误报
+                if pre_move_cur is not None and math.hypot(int(landed_target[0]) - int(pre_move_cur[0]), int(landed_target[1]) - int(pre_move_cur[1])) <= 4.0:
+                    self._cancel_event.wait(0.002)
+                    landed_target = api.get_cursor_pos()
+                    if landed_target is None:
+                        return _finish("not_dispatched", code="cursor_read_failed", msg="Host 校准移动后读取鼠标失败，已安全中止")
+                    dist_to_target = math.hypot(int(landed_target[0]) - tx, int(landed_target[1]) - ty)
+                    if dist_to_target > float(req["mouseMoveThresholdPx"]) and math.hypot(int(landed_target[0]) - int(pre_move_cur[0]), int(landed_target[1]) - int(pre_move_cur[1])) <= 4.0:
+                        api.set_cursor_pos(tx, ty)
+                        self._cancel_event.wait(0.002)
+                        landed_target = api.get_cursor_pos()
+                        if landed_target is None:
+                            return _finish("not_dispatched", code="cursor_read_failed", msg="Host 校准移动后读取鼠标失败，已安全中止")
+                        dist_to_target = math.hypot(int(landed_target[0]) - tx, int(landed_target[1]) - ty)
+                if dist_to_target > float(req["mouseMoveThresholdPx"]):
+                    return _finish("not_dispatched", final_cur=landed_target, code="mouse_moved", msg="Host 检测到人工移动鼠标（抢鼠保护），已自动中止")
+        target_anchor = landed_target if landed_target is not None else (tx, ty)
 
         if action == "park_cursor":
             parked_mono = self._clock()
-            final_cur = api.get_cursor_pos()
+            final_cur = landed_target if landed_target is not None else api.get_cursor_pos()
             if req["stopOnMouseMove"] and final_cur is None:
                 return _finish("not_dispatched", code="cursor_read_failed", msg="Host 停泊后读取鼠标失败")
             return _finish("parked", parked=parked_mono, final_cur=final_cur)
 
-        # 悬停落稳分段监控（随时响应急停/移鼠/失焦/超时）
+        # 悬停落稳分段监控（以实际落点 target_anchor 为基准，随时响应急停/真人工移鼠/失焦/超时）
         hover_sec = float(req["timing"]["hoverSettleMs"]) / 1000.0
         ok_h, h_code, h_msg, h_cancelled = self._sleep_guarded_phase(
-            api, req, hover_sec, (tx, ty),
+            api, req, hover_sec, target_anchor,
             check_frame_deadline=frame_deadline,
             lease_deadline=lease_deadline,
         )
@@ -2489,7 +2507,7 @@ class MechanicStepExecutor:
         if not ok_w2:
             return _finish("not_dispatched", final_cur=api.get_cursor_pos(), code=w2_code, msg=w2_msg)
         ok_c2, c2_code, c2_msg = self._check_cursor_guard(
-            api, (tx, ty),
+            api, target_anchor,
             stop_on_move=req["stopOnMouseMove"],
             threshold_px=req["mouseMoveThresholdPx"],
         )
@@ -2542,10 +2560,10 @@ class MechanicStepExecutor:
                 msg="已手动停止（左键已安全释放）",
             )
 
-        # 释放后驻留（保护 PoE1 UI Hit-Test 结算）
+        # 释放后驻留（以实际落点 target_anchor 为基准，保护 PoE1 UI Hit-Test 结算）
         dwell_sec = float(req["timing"]["postClickDwellMs"]) / 1000.0
         ok_d, d_code, d_msg, d_cancelled = self._sleep_guarded_phase(
-            api, req, dwell_sec, (tx, ty),
+            api, req, dwell_sec, target_anchor,
             check_frame_deadline=None,
             lease_deadline=lease_deadline,
         )
@@ -2561,7 +2579,7 @@ class MechanicStepExecutor:
                 msg=d_msg,
             )
 
-        # 若带停泊点且未取消，移回安全停泊点并回传实际坐标供 Worker 交接校核
+        # 若带停泊点且未取消，移回安全停泊点并回传实际落点供 Worker 刷新最新基准
         park = req["park"]
         if park is not None:
             px, py = int(park["x"]), int(park["y"])
@@ -2576,6 +2594,7 @@ class MechanicStepExecutor:
                     code="user_stopped",
                     msg="已手动停止",
                 )
+            pre_park_cur = api.get_cursor_pos()
             if not api.set_cursor_pos(px, py):
                 return _finish(
                     "released",
@@ -2591,22 +2610,49 @@ class MechanicStepExecutor:
                     api.nudge_mouse_hover(px, py)
                 except Exception:
                     pass
-            ok_pk, pk_code, pk_msg = self._check_cursor_guard(
-                api, (px, py),
-                stop_on_move=req["stopOnMouseMove"],
-                threshold_px=req["mouseMoveThresholdPx"],
-            )
             final_cur = api.get_cursor_pos()
-            if not ok_pk:
-                return _finish(
-                    "released",
-                    dispatched=True,
-                    pressed=pressed_mono,
-                    released=released_mono,
-                    final_cur=final_cur,
-                    code=pk_code,
-                    msg=pk_msg,
-                )
+            if req["stopOnMouseMove"]:
+                if final_cur is None:
+                    return _finish(
+                        "released",
+                        dispatched=True,
+                        pressed=pressed_mono,
+                        released=released_mono,
+                        code="cursor_read_failed",
+                        msg="Host 停泊后读取鼠标坐标失败",
+                    )
+                dist_pk = math.hypot(int(final_cur[0]) - px, int(final_cur[1]) - py)
+                if dist_pk > float(req["mouseMoveThresholdPx"]):
+                    if pre_park_cur is not None and math.hypot(int(final_cur[0]) - int(pre_park_cur[0]), int(final_cur[1]) - int(pre_park_cur[1])) <= 4.0:
+                        self._cancel_event.wait(0.002)
+                        final_cur = api.get_cursor_pos()
+                        if final_cur is not None:
+                            dist_pk = math.hypot(int(final_cur[0]) - px, int(final_cur[1]) - py)
+                        if final_cur is not None and dist_pk > float(req["mouseMoveThresholdPx"]) and math.hypot(int(final_cur[0]) - int(pre_park_cur[0]), int(final_cur[1]) - int(pre_park_cur[1])) <= 4.0:
+                            api.set_cursor_pos(px, py)
+                            self._cancel_event.wait(0.002)
+                            final_cur = api.get_cursor_pos()
+                            if final_cur is not None:
+                                dist_pk = math.hypot(int(final_cur[0]) - px, int(final_cur[1]) - py)
+                    if final_cur is None:
+                        return _finish(
+                            "released",
+                            dispatched=True,
+                            pressed=pressed_mono,
+                            released=released_mono,
+                            code="cursor_read_failed",
+                            msg="Host 停泊校准后读取鼠标失败",
+                        )
+                    if dist_pk > float(req["mouseMoveThresholdPx"]):
+                        return _finish(
+                            "released",
+                            dispatched=True,
+                            pressed=pressed_mono,
+                            released=released_mono,
+                            final_cur=final_cur,
+                            code="mouse_moved",
+                            msg="Host 检测到人工移动鼠标（抢鼠保护），已自动中止",
+                        )
             return _finish(
                 "parked",
                 dispatched=True,
@@ -3434,6 +3480,15 @@ def run_host(encoded_descriptor, *, api=None):
 
 
 def main(argv=None):
+    # 进程级尽早启用 Per-Monitor V2，确保所有线程（含热键与单步执行）统一在真实物理像素坐标系运行
+    try:
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
+        if hasattr(user32, "SetProcessDpiAwarenessContext"):
+            user32.SetProcessDpiAwarenessContext.argtypes = [ctypes.c_void_p]
+            user32.SetProcessDpiAwarenessContext.restype = wintypes.BOOL
+            user32.SetProcessDpiAwarenessContext(_DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2)
+    except Exception:
+        pass
     for stream in (sys.stdout, sys.stderr):
         try:
             if stream is not None and hasattr(stream, "reconfigure"):

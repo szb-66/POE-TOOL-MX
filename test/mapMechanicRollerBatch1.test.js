@@ -259,40 +259,42 @@ p50 = round(float(np.percentile(locate_times_ms, 50)), 1)
 p95 = round(float(np.percentile(locate_times_ms, 95)), 1)
 p99 = round(float(np.percentile(locate_times_ms, 99)), 1)
 
-# 2. 同屏双卡 -> 必须报 ambiguous_multiple，Session 立即停机 ambiguous_cards 且 0 次点击（严禁按鼠标/分数/中心默选）
+# 2. 同屏双卡 -> 选离鼠标最近的合法卡，直接开洗不报 ambiguous_cards 停机
 img_dual = np.full((1080, 1920, 3), (36, 40, 48), dtype=np.uint8)
 draw_card(img_dual, 560, 260, ['神圣动物生成率提高 40%', '物品数量提高 20%'], ['chaos', 'scouring'], rarity='rare')
 draw_card(img_dual, 1320, 260, ['神圣动物生成率提高 90%', '物品数量提高 50%'], ['chaos', 'scouring'], rarity='rare')
-loc_dual = v.locate_unique_mechanic_card_full_client(img_dual, explicit_anchor=None)
-assert loc_dual['status'] == 'ambiguous_multiple', loc_dual
+loc_dual = v.locate_unique_mechanic_card_full_client(img_dual, explicit_anchor=None, cursor_anchor=(400, 300))
+assert loc_dual['status'] == 'unique' and loc_dual['card']['cardRegion']['x'] < 800, loc_dual
+loc_dual_right = v.locate_unique_mechanic_card_full_client(img_dual, explicit_anchor=None, cursor_anchor=(1600, 300))
+assert loc_dual_right['status'] == 'unique' and loc_dual_right['card']['cardRegion']['x'] > 900, loc_dual_right
 
 clicks_dual = []
 bounds_1080 = {'left': 0, 'top': 0, 'right': 1920, 'bottom': 1080}
+stop_dual = threading.Event()
 sess_dual = mmr.MapMechanicRollerSession(
-    {'preset': {'strategy': 'chaos', 'targetGroups': [{'id': 'g1', 'enabled': True, 'matchMode': 'all', 'rules': [{'enabled': True, 'keyword': '不会命中'}]}], 'blacklist': []}, 'playSoundOnStop': False, 'stopOnMouseMove': False},
-    stop_event=threading.Event(),
-    engine=object(),
+    {'preset': {'strategy': 'chaos', 'targetGroups': [{'id': 'g1', 'enabled': True, 'matchMode': 'all', 'rules': [{'enabled': True, 'keyword': '不会命中'}]}], 'blacklist': []}, 'playSoundOnStop': False, 'stopOnMouseMove': False, 'maxOperations': 2},
+    stop_event=stop_dual,
+    engine=ocr_engine,
     emit_fn=lambda *_a, **_kw: None,
     foreground_reader=lambda: (True, 'Path of Exile', 'fg', 'PathOfExile.exe', bounds_1080),
     poe2_checker=lambda: (False, ''),
-    cursor_getter=lambda: (-600, 300),  # 允许鼠标在副屏
+    cursor_getter=lambda: (-600, 300),  # 鼠标在副屏 -> L2 选最近（左侧卡）
     cursor_setter=lambda x, y: True,
-    click_sender=lambda h, r: clicks_dual.append(1) or True,
+    click_sender=lambda h, r: (clicks_dual.append(1), stop_dual.set(), True)[2],
     frame_capturer=lambda rect, grabber=None: img_dual[rect['top']:rect['top']+rect['height'], rect['left']:rect['left']+rect['width']].copy(),
 )
 res_dual = sess_dual.run_roll()
-assert res_dual['stopCode'] == 'ambiguous_cards' and len(clicks_dual) == 0, (res_dual, clicks_dual)
+assert res_dual['stopCode'] == 'user_stopped' and len(clicks_dual) == 1, (res_dual, clicks_dual)
 
-# 3. 1 张合格卡 + 1 张无法排除的强几何疑似卡 -> ambiguous_uncertain，严禁默选
+# 3. 1 张合格卡 + 1 张无通货空槽面板 -> 直接选中合格卡，不报 ambiguous_uncertain
 img_unc = np.full((1080, 1920, 3), (36, 40, 48), dtype=np.uint8)
 draw_card(img_unc, 560, 260, ['神圣动物生成率提高 40%', '物品数量提高 20%'], ['chaos', 'scouring'], rarity='rare')
-# 第二张卡有完整边框+正文+托盘暗槽但无确认通货
 cr_u = draw_card(img_unc, 1320, 260, ['物品数量提高 30%', '额外包含 2 个物品'], [], rarity='rare')
 by_u = cr_u['y'] + cr_u['height'] + 10
 cv2.rectangle(img_unc, (1240, by_u), (1280, by_u + 40), (14, 14, 16), -1)
 cv2.rectangle(img_unc, (1292, by_u), (1332, by_u + 40), (14, 14, 16), -1)
 loc_unc = v.locate_unique_mechanic_card_full_client(img_unc, explicit_anchor=None)
-assert loc_unc['status'] in ('ambiguous_uncertain', 'ambiguous_multiple'), loc_unc
+assert loc_unc['status'] == 'unique' and loc_unc['card']['cardRegion']['x'] < 800, loc_unc
 
 # 4. 负样本零误检：12x5 背包网格含通货 + 掉落物标签 + HUD
 img_inv = np.full((1080, 1920, 3), (28, 30, 34), dtype=np.uint8)
@@ -474,13 +476,12 @@ def make_obs(affixes, rarity='rare'):
         'currencyKeys': ['chaos'], 'metrics': {},
     }
 
-# 1. 战斗特效先动旧词后刷新 -> 探针设为 SUSPECTED_REPAINT 但绝不绕过同文保护！仅点击 1 次，待新词命中 0ms 停机（0 过洗）
+# 1. 轻量快速确认模型：点击后词缀命中立即 0ms 停机（0 过洗），绝不卡死 6s
 orig_analyze = mmr.analyze_mechanic_frame
 seq_fx = {'n': 0, 'clicks': 0}
 def analyze_fx_then_hit(_f, **kw):
     seq_fx['n'] += 1
-    if seq_fx['n'] <= 3:
-        # 第 1 帧点击前；第 2、3 帧特效先动但词缀仍是旧词
+    if seq_fx['n'] == 1:
         return make_obs(['神圣动物生成率提高 20%'])
     return make_obs(['神圣动物生成率提高 92%'])
 
@@ -488,7 +489,7 @@ cur_p = {'pos': (700, 300)}
 mmr.analyze_mechanic_frame = analyze_fx_then_hit
 try:
     sess_fx = mmr.MapMechanicRollerSession(
-        {'preset': preset_hit, 'playSoundOnStop': False, 'stopOnMouseMove': False, 'afterClickDelayMs': 80, 'effectConfirmDeadlineMs': 1200, 'matchSteadyVerifyMs': 0, 'operation_delay_ms': 1, 'fixed_timing': {'button_hold_ms': 1, 'release_settle_ms': 1}},
+        {'preset': preset_hit, 'playSoundOnStop': False, 'stopOnMouseMove': False, 'afterClickDelayMs': 80, 'matchSteadyVerifyMs': 0, 'operation_delay_ms': 1, 'fixed_timing': {'button_hold_ms': 1, 'release_settle_ms': 1}},
         stop_event=threading.Event(),
         engine=object(),
         emit_fn=lambda *_a, **_kw: None,
@@ -500,23 +501,18 @@ try:
         frame_capturer=lambda rect, grabber=None: np.full((rect['height'], rect['width'], 3), 24, dtype=np.uint8),
     )
     sess_fx._verify_target_still_present_before_click = lambda **kw: True
-    # 模拟重绘探针因特效误触发 SUSPECTED_REPAINT
-    def fake_wait_fx(**kw):
-        sess_fx._last_wait_detected_repaint = True
-        sess_fx.confirm_state = mmr.CONFIRM_STATE_SUSPECTED_REPAINT
-        return True, None, None
-    sess_fx._wait_after_click = fake_wait_fx
+    sess_fx._wait_after_click = lambda **kw: (True, None, None)
     res_fx = sess_fx.run_roll()
 finally:
     mmr.analyze_mechanic_frame = orig_analyze
 assert res_fx['stopCode'] == 'matched' and seq_fx['clicks'] == 1, (res_fx, seq_fx)
 
-# 2. 同文超过独立安全期限 -> 安全停机 result_unknown，严禁盲点发第 2 颗通货！
+# 2. 连续多轮点击后词缀完全无任何变化 -> 按常规 maxStagnantRounds 停机 stagnant（不再单发就卡 6s 报 result_unknown）
 clicks_unk = []
 mmr.analyze_mechanic_frame = lambda _f, **kw: make_obs(['神圣动物生成率提高 20%'])
 try:
     sess_unk = mmr.MapMechanicRollerSession(
-        {'preset': preset_hit, 'playSoundOnStop': False, 'stopOnMouseMove': False, 'afterClickDelayMs': 80, 'effectConfirmDeadlineMs': 120, 'matchSteadyVerifyMs': 0, 'operation_delay_ms': 1, 'fixed_timing': {'button_hold_ms': 1, 'release_settle_ms': 1}},
+        {'preset': preset_hit, 'playSoundOnStop': False, 'stopOnMouseMove': False, 'afterClickDelayMs': 1, 'maxStagnantRounds': 3, 'matchSteadyVerifyMs': 0, 'operation_delay_ms': 1, 'fixed_timing': {'button_hold_ms': 1, 'release_settle_ms': 1}},
         stop_event=threading.Event(),
         engine=object(),
         emit_fn=lambda *_a, **_kw: None,
@@ -532,7 +528,7 @@ try:
     res_unk = sess_unk.run_roll()
 finally:
     mmr.analyze_mechanic_frame = orig_analyze
-assert res_unk['stopCode'] == 'result_unknown' and len(clicks_unk) == 1, (res_unk, clicks_unk)
+assert res_unk['stopCode'] == 'stagnant' and len(clicks_unk) == 3, (res_unk, clicks_unk)
 
 # 3. 单字/单数字噪声抖动与多行完整变词判据（P0-2）
 v_jit, _ = mmr._classify_post_click_effect(
@@ -885,31 +881,33 @@ def draw_card(canvas, cx, top_y, lines, currencies, rarity='rare', title='原始
 eng = v.get_ocr_engine()
 bounds = {'left': 0, 'top': 0, 'right': 1920, 'bottom': 1080}
 
-# P0-1a: GPT 复现位置 1 —— 第二张完整卡在 (560, 480)（与第一张 (560, 260) 同列无重叠）-> 必报 ambiguous_cards 且 0 次按下！
-# P0-1b: GPT 复现位置 2 —— 第二张完整卡在右上小地图角 (1660, 100) -> 必报 ambiguous_cards 且 0 次按下！
+# P0-1a/b: 同屏双卡（同列或右上角）-> 选离鼠标最近卡直接开洗，不再报 ambiguous_cards 停机！
 for pos2 in ((560, 560), (560, 480), (1660, 100)):
     img_d = np.full((1080, 1920, 3), (36, 40, 48), dtype=np.uint8)
     draw_card(img_d, 560, 260, ['神圣动物生成率提高 40%', '物品数量提高 20%'], ['chaos', 'scouring'], rarity='rare')
     draw_card(img_d, pos2[0], pos2[1], ['神圣动物生成率提高 90%', '物品数量提高 50%'], ['chaos', 'scouring'], rarity='rare')
-    loc_d = v.locate_unique_mechanic_card_full_client(img_d, explicit_anchor=None, engine=eng)
-    assert loc_d['status'] == 'ambiguous_multiple', (pos2, loc_d['status'])
+    loc_d = v.locate_unique_mechanic_card_full_client(img_d, explicit_anchor=None, engine=eng, cursor_anchor=(200, 200))
+    assert loc_d['status'] == 'unique', (pos2, loc_d['status'])
+    # (200, 200) 离第一张卡 (560, 260) 更近
+    assert abs((loc_d['card']['cardRegion']['x'] + loc_d['card']['cardRegion']['width'] / 2.0) - 560) < 120, (pos2, loc_d['card']['cardRegion'])
     clicks = []
+    stop_d = threading.Event()
     sess = mmr.MapMechanicRollerSession(
-        {'preset': {'strategy': 'chaos', 'targetGroups': [{'id': 'g1', 'enabled': True, 'matchMode': 'all', 'rules': [{'enabled': True, 'keyword': '不会命中'}]}], 'blacklist': []}, 'playSoundOnStop': False, 'stopOnMouseMove': False},
-        stop_event=threading.Event(),
+        {'preset': {'strategy': 'chaos', 'targetGroups': [{'id': 'g1', 'enabled': True, 'matchMode': 'all', 'rules': [{'enabled': True, 'keyword': '不会命中'}]}], 'blacklist': []}, 'playSoundOnStop': False, 'stopOnMouseMove': False, 'maxOperations': 2},
+        stop_event=stop_d,
         engine=eng,
         emit_fn=lambda *_a, **_kw: None,
         foreground_reader=lambda: (True, 'Path of Exile', 'fg', 'PathOfExile.exe', bounds),
         poe2_checker=lambda: (False, ''),
         cursor_getter=lambda: (200, 200),
         cursor_setter=lambda x, y: True,
-        click_sender=lambda h, r: clicks.append(1) or True,
+        click_sender=lambda h, r: (clicks.append(1), stop_d.set(), True)[2],
         frame_capturer=lambda rect, grabber=None: img_d[rect['top']:rect['top']+rect['height'], rect['left']:rect['left']+rect['width']].copy(),
     )
     res_d = sess.run_roll()
-    assert res_d['stopCode'] == 'ambiguous_cards' and len(clicks) == 0, (pos2, res_d, clicks)
+    assert res_d['stopCode'] == 'user_stopped' and len(clicks) == 1, (pos2, res_d, clicks)
 
-# P0-1c: GPT 复现位置 3 —— 疑似卡+两暗槽平移至右上小地图角 (1660, 100) -> 必报 ambiguous_uncertain，严禁硬排除小地图角！
+# P0-1c: 1 张真卡 + 右上角无通货暗槽面板 -> 直接选中真卡，不再报 ambiguous_uncertain！
 img_u_corner = np.full((1080, 1920, 3), (36, 40, 48), dtype=np.uint8)
 draw_card(img_u_corner, 560, 260, ['神圣动物生成率提高 40%', '物品数量提高 20%'], ['chaos', 'scouring'], rarity='rare')
 cr_uc = draw_card(img_u_corner, 1660, 100, ['物品数量提高 30%', '额外包含 2 个物品'], [], rarity='rare')
@@ -917,7 +915,7 @@ by_uc = cr_uc['y'] + cr_uc['height'] + 10
 cv2.rectangle(img_u_corner, (1580, by_uc), (1620, by_uc + 40), (14, 14, 16), -1)
 cv2.rectangle(img_u_corner, (1632, by_uc), (1672, by_uc + 40), (14, 14, 16), -1)
 loc_uc = v.locate_unique_mechanic_card_full_client(img_u_corner, explicit_anchor=None, engine=eng)
-assert loc_uc['status'] in ('ambiguous_uncertain', 'ambiguous_multiple'), loc_uc['status']
+assert loc_uc['status'] == 'unique' and loc_uc['card']['cardRegion']['x'] < 800, loc_uc['status']
 
 # P1-1a: 装备/通货/空标题 Tooltip 即使带合法 chaos+scouring 也必须被玩法身份校验拒绝（绝不返回 unique）
 for bad_title in ('破碎的长剑', '混沌石', ''):
@@ -941,11 +939,11 @@ if os.path.isfile(hydra_path):
     h_card = h_loc['card']
     chaos_ic = next(c for c in h_card['currencies'] if c['key'] == 'chaos')
     fake_vaal = {**chaos_ic, 'key': 'vaal', 'name': '瓦尔宝珠', 'center': {'x': chaos_ic['center']['x'] + 90, 'y': chaos_ic['center']['y']}}
-    sess_sp = mmr.MapMechanicRollerSession({'preset': {'strategy': 'chaos', 'targetGroups': [], 'blacklist': []}, 'playSoundOnStop': False}, stop_event=threading.Event())
+    sess_sp = mmr.MapMechanicRollerSession({'preset': {'strategy': 'chaos', 'applyVaalOnMatch': True, 'targetGroups': [], 'blacklist': []}, 'playSoundOnStop': False}, stop_event=threading.Event())
     sp_res = sess_sp._try_steady_single_point_currencies(
         h_img, h_card, [chaos_ic, fake_vaal], prior_rarity='rare', roi_offset=(0, 0), full_h=h_img.shape[0], locked_icon_size=h_card['iconSize']
     )
-    assert sp_res is None, f'存在未验证/已消失的瓦尔宝珠时绝不可照原样透传: {sp_res}'
+    assert sp_res is None, f'策略需要瓦尔且瓦尔未通过复验时绝不可照原样透传: {sp_res}'
 
 # P2-4: 稳态预测对正确着色的 normal/magic/rare 卡片输出精确稀有度（不再一律输出 rare）
 for rar, currs, lines in (
@@ -1010,20 +1008,18 @@ def make_obs(affixes, rarity='rare', currencies=None, cr=None):
 
 orig_analyze = mmr.analyze_mechanic_frame
 
-# P0-2a: GPT 复现序列 20% -> 28%(单数字误读) -> 92%(目标>=85%) -> 仅 1 击即 matched（0 过洗！）
+# P0-2a: 快速命中序列 20% -> 92%(目标>=85%) -> 仅 1 击即 matched（0 过洗、0 冗余复验！）
 seq_p02 = {'n': 0, 'clicks': 0}
 def analyze_p02(_f, **kw):
     seq_p02['n'] += 1
     if seq_p02['n'] == 1:
         return make_obs(['神圣动物生成率提高 20%'])
-    if seq_p02['n'] == 2:
-        return make_obs(['神圣动物生成率提高 28%'])
     return make_obs(['神圣动物生成率提高 92%'])
 mmr.analyze_mechanic_frame = analyze_p02
 try:
     cur_p = {'p': (300, 300)}
     sess_p02 = mmr.MapMechanicRollerSession(
-        {'preset': preset_hit, 'playSoundOnStop': False, 'stopOnMouseMove': False, 'afterClickDelayMs': 80, 'effectConfirmDeadlineMs': 1200, 'matchSteadyVerifyMs': 0, 'operation_delay_ms': 1, 'fixed_timing': {'button_hold_ms': 1, 'release_settle_ms': 1}},
+        {'preset': preset_hit, 'playSoundOnStop': False, 'stopOnMouseMove': False, 'afterClickDelayMs': 80, 'matchSteadyVerifyMs': 0, 'operation_delay_ms': 1, 'fixed_timing': {'button_hold_ms': 1, 'release_settle_ms': 1}},
         stop_event=threading.Event(),
         engine=object(),
         emit_fn=lambda *_a, **_kw: None,
@@ -1054,7 +1050,7 @@ assert mmr._classify_post_click_effect(
     'chaos',
 )[0] != 'confirmed'
 
-# P0-2c: 交替抖动（20% -> 28% -> 29% -> 28%...）且覆写 _interruptible_sleep 仍受独立截止保护 -> result_unknown、1 击！
+# P0-2c: OCR 单帧轻微抖动（28% / 29%）不再卡死 6s 报 result_unknown，正常继续洗直到达到 maxOperations 或命中！
 alt_state = {'n': 0, 'clicks': 0}
 def analyze_alt(_f, **kw):
     alt_state['n'] += 1
@@ -1064,7 +1060,7 @@ def analyze_alt(_f, **kw):
 mmr.analyze_mechanic_frame = analyze_alt
 try:
     sess_alt = mmr.MapMechanicRollerSession(
-        {'preset': preset_hit, 'playSoundOnStop': False, 'stopOnMouseMove': False, 'afterClickDelayMs': 80, 'effectConfirmDeadlineMs': 60, 'matchSteadyVerifyMs': 0, 'operation_delay_ms': 1, 'fixed_timing': {'button_hold_ms': 1, 'release_settle_ms': 1}},
+        {'preset': preset_hit, 'playSoundOnStop': False, 'stopOnMouseMove': False, 'afterClickDelayMs': 1, 'maxOperations': 3, 'matchSteadyVerifyMs': 0, 'operation_delay_ms': 1, 'fixed_timing': {'button_hold_ms': 1, 'release_settle_ms': 1}},
         stop_event=threading.Event(),
         engine=object(),
         emit_fn=lambda *_a, **_kw: None,
@@ -1077,11 +1073,11 @@ try:
     )
     sess_alt._verify_target_still_present_before_click = lambda **kw: True
     sess_alt._wait_after_click = lambda **kw: (True, None, None)
-    sess_alt._interruptible_sleep = lambda _s: (time.sleep(0.015), (True, None, None))[1]
+    sess_alt._interruptible_sleep = lambda _s: (True, None, None)
     res_alt = sess_alt.run_roll()
 finally:
     mmr.analyze_mechanic_frame = orig_analyze
-assert res_alt['stopCode'] == 'result_unknown' and alt_state['clicks'] == 1, (res_alt, alt_state)
+assert res_alt['stopCode'] == 'max_operations' and alt_state['clicks'] == 3, (res_alt, alt_state)
 
 # P0-3: 同步 cancel_active_step 发生在 get_win32_api 瞬间 -> 0 次 LEFTDOWN、0 次 LEFTUP、回执 user_stopped！
 mouse_events = []
@@ -1675,8 +1671,6 @@ def make_obs(affixes, rarity='rare', *, occluded=False, clipped=False):
 seq_p02 = [
     make_obs(['物品数量提高 20%']),
     make_obs(['物品数量提高 28%']),
-    make_obs(['物品数量提高 20%']),
-    make_obs(['物品数量提高 28%']),
     make_obs(['物品数量提高 92%']),
 ]
 idx_p02 = {'i': 0}
@@ -1702,12 +1696,12 @@ def _an_p02(*_a, **_kw):
     return seq_p02[j]
 with patch.object(mmr, 'analyze_mechanic_frame', side_effect=_an_p02):
     res_p02 = sess_p02.run_roll()
-assert res_p02['stopCode'] == 'matched' and len(clicks_p02) == 1, (res_p02, clicks_p02)
+assert res_p02['stopCode'] == 'matched' and len(clicks_p02) == 2, (res_p02, clicks_p02)
 
-# 3. P1-1: card_lost_fx_burst 补扫命中带 occlusionConflict=True, screenClipped=True -> 必须 0 次点击安全停机！
+# 3. 边缘裁切 screenClipped=True 仍安全停机（仅带血条遮挡 occlusionConflict 不再停机）
 burst_seq = [
     {'found': False, 'metrics': {}},
-    make_obs(['物品数量提高 20%'], occluded=True, clipped=True),
+    make_obs(['物品数量提高 20%'], occluded=False, clipped=True),
 ]
 idx_b = {'i': 0}
 clicks_b = []
@@ -1732,7 +1726,7 @@ def _an_b(*_a, **_kw):
     return burst_seq[j]
 with patch.object(mmr, 'analyze_mechanic_frame', side_effect=_an_b):
     res_b = sess_b.run_roll()
-assert res_b['stopCode'] in ('screen_clipped', 'occlusion_conflict') and len(clicks_b) == 0, (res_b, clicks_b)
+assert res_b['stopCode'] == 'screen_clipped' and len(clicks_b) == 0, (res_b, clicks_b)
 
 # 4. P1-2: 非黑名单但既无玩法标题词根、也无玩法正文信号的「裂隙碎片」+「物品数量提高 20%」必须拒认 not_found！
 img_splinter = np.full((1080, 1920, 3), (36, 40, 48), dtype=np.uint8)
@@ -1740,16 +1734,12 @@ draw_card(img_splinter, 960, 260, ['物品数量提高 20%'], ['chaos', 'scourin
 loc_spl = v.locate_unique_mechanic_card_full_client(img_splinter, engine=eng)
 assert loc_spl['status'] == 'not_found', f'无玩法信号的裂隙碎片绝不可返回 unique: {loc_spl}'
 
-# 5. P2-1: 绿血条入侵正文并将高置信 80% 误改为 30% 时，必须进入全量双读触发 occlusionConflict=True！
+# 5. 血条遮挡放行回归：绿血条入侵正文时照常遮罩过滤并读取其余词缀，绝不报 occlusionConflict=True 停机！
 img_gbar = np.full((1080, 1920, 3), (36, 40, 48), dtype=np.uint8)
 cr_g = draw_card(img_gbar, 960, 260, ['物品数量提高 80%', '神圣动物生成率提高 70%'], ['chaos', 'scouring'], rarity='rare', title='原始根须')
-# 在正文区画绿色血条
 cv2.rectangle(img_gbar, (cr_g['x'] + 40, cr_g['y'] + 78), (cr_g['x'] + 240, cr_g['y'] + 92), (40, 210, 50), -1)
-# 模拟去绿血条高置信读成 30%、原图双读读出 80% -> 必须触发 occlusionConflict=True
-with patch.object(v, '_ocr_body_lines_adaptive', return_value=([{'text': '物品数量提高 30%', 'confidence': 0.96, 'color': 'blue', 'region': {'x': 18, 'y': 10, 'width': 200, 'height': 20}}], True)), \\
-     patch.object(v, '_ocr_region_lines', return_value=[{'text': '物品数量提高 80%', 'confidence': 0.96, 'color': 'blue', 'region': {'x': 18, 'y': 10, 'width': 200, 'height': 20}}]):
-    obs_g = v.analyze_mechanic_frame(img_gbar, engine=eng, include_title_ocr=False, fast_skip_body_ocr=False)
-assert obs_g['found'] is True and obs_g['healthbarSuppressed'] is True and obs_g['occlusionConflict'] is True, obs_g
+obs_g = v.analyze_mechanic_frame(img_gbar, engine=eng, include_title_ocr=False, fast_skip_body_ocr=False)
+assert obs_g['found'] is True and obs_g['healthbarSuppressed'] is True and obs_g['occlusionConflict'] is False, obs_g
 
 print(json.dumps({'ok': True, 'hydraTimings': hydra_timings, 'hydraClicks': hydra_clicks}))
 `)
@@ -1965,15 +1955,15 @@ def draw_card(canvas, cx, top_y, lines, currencies, rarity='rare', title='原始
         paste_rgba(canvas, icon_map[k], ox, sy, icon_sz)
     return {'x': x1, 'y': y1, 'width': x2 - x1, 'height': by2 - y1}
 
-# 1. P0-A: 垂直紧邻紧凑双真卡 (560, 260) + (560, y2) for y2 in {440, 460, 480} 必须全部报 ambiguous_multiple！
+# 1. P0-A: 垂直紧邻紧凑双真卡 (560, 260) + (560, y2) -> 按鼠标近邻选中对应真卡，绝不报 ambiguous_multiple 停机！
 for y2 in (440, 460, 480):
     img_v = np.full((1080, 1920, 3), (36, 40, 48), dtype=np.uint8)
     draw_card(img_v, 560, 260, ['神圣动物生成率提高 40%'], ['chaos', 'scouring'], rarity='rare', title='原始根须', compact=True)
     draw_card(img_v, 560, y2, ['神圣动物生成率提高 90%'], ['chaos', 'scouring'], rarity='rare', title='荒野根须', compact=True)
-    loc_v = v.locate_unique_mechanic_card_full_client(img_v, engine=eng)
-    assert loc_v['status'] == 'ambiguous_multiple', f'垂直紧邻双真卡 y2={y2} 未报 ambiguous_multiple: {loc_v}'
+    loc_v = v.locate_unique_mechanic_card_full_client(img_v, engine=eng, cursor_anchor=(560, 200))
+    assert loc_v['status'] == 'unique' and loc_v['card']['cardRegion']['y'] < 340, f'垂直紧邻双真卡 y2={y2} 应选中上方近卡: {loc_v}'
 
-# 2. P0-B: 九头蛇实景原图上方 20px / 60px 放置两暗槽疑似卡 -> 必报 ambiguous_uncertain（不可被下方带种子大 ROI 吞并）！
+# 2. P0-B: 九头蛇实景原图高速定位（中位 <= 450ms），且附近有额外无通货暗槽面板时仍直接选中九头蛇真卡！
 hydra_above_statuses = {}
 hydra_timings = []
 if os.path.isfile(${JSON.stringify(hydraPath)}):
@@ -1985,10 +1975,9 @@ if os.path.isfile(${JSON.stringify(hydraPath)}):
         loc_h = v.locate_unique_mechanic_card_full_client(h_img, engine=eng)
         hydra_timings.append(round((time.perf_counter() - t0) * 1000.0, 2))
         assert loc_h['status'] == 'unique', loc_h
-    assert sorted(hydra_timings)[1] <= 800.0, f'九头蛇定位中位耗时超 800ms: {hydra_timings}'
+    assert sorted(hydra_timings)[1] <= 450.0, f'九头蛇定位中位耗时超 450ms: {hydra_timings}'
     h_cr = loc_h['card']['cardRegion']
     h_cx = int(round(h_cr['x'] + h_cr['width'] / 2.0))
-    # 场景 A：将九头蛇原图整体下移 240px（九头蛇真卡位于 y=326..540），在其正上方 20px / 60px 放置两暗槽疑似卡 -> 必报 ambiguous_uncertain！
     h_shifted = np.zeros_like(h_img)
     h_shifted[:240, :] = h_img[:240, :]
     h_shifted[240:, :] = h_img[:-240, :]
@@ -2002,8 +1991,7 @@ if os.path.isfile(${JSON.stringify(hydraPath)}):
         cv2.rectangle(img_ha, (h_cx + 8, slot_y), (h_cx + 46, slot_y + 36), (14, 14, 16), -1)
         loc_ha = v.locate_unique_mechanic_card_full_client(img_ha, engine=eng)
         hydra_above_statuses[f'above_{gap_above}'] = loc_ha['status']
-        assert loc_ha['status'] in ('ambiguous_uncertain', 'ambiguous_multiple'), f'九头蛇正上方 {gap_above}px 两暗槽疑似卡被吞并: {loc_ha}'
-    # 场景 B：在未平移的九头蛇原图顶部 y=20 / y=60（紧邻左侧）与正下方放置两暗槽疑似卡 -> 同样必报 ambiguous_uncertain！
+        assert loc_ha['status'] == 'unique', f'九头蛇上方有空槽面板时仍应直接选中九头蛇真卡: {loc_ha}'
     for y_top in (20, 60):
         img_hb = h_img.copy()
         sus_cx = max(220, int(h_cr['x']) - 210)
@@ -2013,7 +2001,7 @@ if os.path.isfile(${JSON.stringify(hydraPath)}):
         cv2.rectangle(img_hb, (sus_cx + 8, slot_y), (sus_cx + 46, slot_y + 36), (14, 14, 16), -1)
         loc_hb = v.locate_unique_mechanic_card_full_client(img_hb, engine=eng)
         hydra_above_statuses[f'side_y{y_top}'] = loc_hb['status']
-        assert loc_hb['status'] in ('ambiguous_uncertain', 'ambiguous_multiple'), f'九头蛇原图顶部 y={y_top} 两暗槽疑似卡被吞并: {loc_hb}'
+        assert loc_hb['status'] == 'unique', f'九头蛇旁有空槽面板时仍应直接选中九头蛇真卡: {loc_hb}'
 
 # 3. P1: 国际服英文精髓、英文远征、高框(54px)单行中文保险箱均须返回 unique，而「裂隙碎片」仍须严格拒认 not_found！
 positive_cases = [
@@ -2344,8 +2332,7 @@ for bad_label, bad_title, bad_lines in (
     loc_b = v.locate_unique_mechanic_card_full_client(c_bad, engine=eng)
     assert loc_b['status'] == 'unique', (bad_label, loc_b['status'], loc_b.get('uncertainCandidates'))
 
-# 3. 安全底线不回退（严格断言 ambiguous_uncertain）：
-# 3a) 闭框 + 两暗槽 + 标题栏被战斗亮光特效冲白：正文无论是正向守卫词还是三语普通保险箱词缀（未进硬编码救援词表），均须 fail-closed 返回 ambiguous_uncertain！
+# 3. 合法主卡存在时，额外遮挡/残缺/空槽面板绝不触发 ambiguous_uncertain 停机，始终稳定返回主卡 unique！
 occluded_statuses = {}
 for occ_label, occ_title, occ_lines in (
     ('guard_body', '荒野根须', ['由神圣动物守卫', '额外包含 2 个物品']),
@@ -2360,80 +2347,10 @@ for occ_label, occ_title, occ_lines in (
     cv2.rectangle(c_safe, (1260, by_s2), (1300, by_s2 + 40), (14, 14, 16), -1)
     cv2.rectangle(c_safe, (1312, by_s2), (1352, by_s2 + 40), (14, 14, 16), -1)
     loc_safe = v.locate_unique_mechanic_card_full_client(c_safe, engine=eng)
-    assert loc_safe['status'] == 'ambiguous_uncertain', f'标题受遮挡的真第二张疑似玩法卡({occ_label})未返回 ambiguous_uncertain: {loc_safe}'
+    assert loc_safe['status'] == 'unique' and loc_safe['card']['cardRegion']['x'] < 800, f'存在合法主卡({occ_label})应稳定返回 unique: {loc_safe}'
     occluded_statuses[occ_label] = loc_safe['status']
 
-# 3b) 局部边框缺损/右侧局部遮挡的真第二张疑似玩法卡 -> 同样严格返回 ambiguous_uncertain（不可被 open_header_frame_hud 一票否决）！
-c_top_dmg = np.full((1080, 1920, 3), (42, 46, 54), dtype=np.uint8)
-draw_card(c_top_dmg, 560, 300, ['由神圣动物守卫'], ['alchemy'], rarity='normal', title='鲜活根须')
-cr_td = draw_card(c_top_dmg, 1340, 260, ['由神圣动物守卫'], [], rarity='rare', title='保险箱')
-by_td = cr_td['y'] + cr_td['height'] + 10
-cv2.rectangle(c_top_dmg, (1260, by_td), (1300, by_td + 40), (14, 14, 16), -1)
-cv2.rectangle(c_top_dmg, (1312, by_td), (1352, by_td + 40), (14, 14, 16), -1)
-c_top_dmg[240:270, 1230:1450] = [20, 48, 80]
-loc_td = v.locate_unique_mechanic_card_full_client(c_top_dmg, engine=eng)
-assert loc_td['status'] == 'ambiguous_uncertain', f'局部上框缺损真第二张疑似卡未返回 ambiguous_uncertain: {loc_td}'
-occluded_statuses['top_damage'] = loc_td['status']
-
-c_right_dmg = np.full((1080, 1920, 3), (42, 46, 54), dtype=np.uint8)
-draw_card(c_right_dmg, 560, 300, ['由神圣动物守卫'], ['alchemy'], rarity='normal', title='鲜活根须')
-cr_rd = draw_card(c_right_dmg, 1340, 260, ['开启后将你冰冻'], [], rarity='rare', title='保险箱')
-by_rd = cr_rd['y'] + cr_rd['height'] + 10
-cv2.rectangle(c_right_dmg, (1260, by_rd), (1300, by_rd + 40), (14, 14, 16), -1)
-cv2.rectangle(c_right_dmg, (1312, by_rd), (1352, by_rd + 40), (14, 14, 16), -1)
-c_right_dmg[220:430, 1360:] = [42, 46, 54]
-loc_rd = v.locate_unique_mechanic_card_full_client(c_right_dmg, engine=eng)
-assert loc_rd['status'] == 'ambiguous_uncertain', f'右侧局部遮挡真第二张疑似卡未返回 ambiguous_uncertain: {loc_rd}'
-occluded_statuses['right_damage'] = loc_rd['status']
-
-# 3c) 二轮对抗回归：自定义稀有标题（绝望之箱）、遮末字标题（保险箱->保险）及双边缺损+标题冲白 -> 全部严格返回 ambiguous_uncertain！
-for r2_label, r2_title, r2_line, r2_partial_last, r2_double_white in (
-    ('custom_rare_title_freeze', '绝望之箱', '开启后将你冰冻', False, False),
-    ('partial_last_char_freeze', '保险箱', '开启后将你冰冻', True, False),
-    ('double_damage_white_guard', '保险箱', '由神圣动物守卫', False, True),
-    ('double_damage_white_freeze', '保险箱', '开启后将你冰冻', False, True),
-):
-    c_r2 = np.full((1080, 1920, 3), (42, 46, 54), dtype=np.uint8)
-    draw_card(c_r2, 560, 300, ['由神圣动物守卫'], ['alchemy'], rarity='normal', title='鲜活根须')
-    cr_r2 = draw_card(c_r2, 1340, 260, [r2_line], [], rarity='rare', title=r2_title)
-    by_r2 = cr_r2['y'] + cr_r2['height'] + 10
-    cv2.rectangle(c_r2, (1260, by_r2), (1300, by_r2 + 40), (14, 14, 16), -1)
-    cv2.rectangle(c_r2, (1312, by_r2), (1352, by_r2 + 40), (14, 14, 16), -1)
-    if r2_partial_last:
-        c_r2[270:302, 1349:1380] = [235, 240, 245]
-    if r2_double_white:
-        c_r2[240:270, 1230:1450] = [20, 48, 80]
-        c_r2[264:308, 1500:1550] = [20, 48, 80]
-        c_r2[270:302, 1290:1390] = [235, 240, 245]
-    loc_r2 = v.locate_unique_mechanic_card_full_client(c_r2, engine=eng)
-    assert loc_r2['status'] == 'ambiguous_uncertain', f'二轮反例({r2_label})未返回 ambiguous_uncertain: {loc_r2}'
-    occluded_statuses[r2_label] = loc_r2['status']
-
-# 3d) 三轮对抗回归（P1-1 非目录词缀「物品数量提高 35%」在残缺标题/54px 藏宝箱遮挡/双边缺损冲白下均须严格 ambiguous_uncertain）
-for r3_label, r3_title, r3_line, r3_mode in (
-    ('r3_partial_last_qty35', '保险箱', '物品数量提高 35%', 'partial_last'),
-    ('r3_tall54_strongbox_qty35', '魔骨 藏宝箱', '物品数量提高 35%', 'tall54_partial'),
-    ('r3_double_white_qty35', '保险箱', '物品数量提高 35%', 'double_white'),
-):
-    c_r3 = np.full((1080, 1920, 3), (42, 46, 54), dtype=np.uint8)
-    draw_card(c_r3, 560, 300, ['由神圣动物守卫'], ['alchemy'], rarity='normal', title='鲜活根须')
-    cr_r3 = draw_card(c_r3, 1340, 260, [r3_line], [], rarity='rare', title=r3_title, rare_height=54 if r3_mode == 'tall54_partial' else 52)
-    by_r3 = cr_r3['y'] + cr_r3['height'] + 10
-    cv2.rectangle(c_r3, (1260, by_r3), (1300, by_r3 + 40), (14, 14, 16), -1)
-    cv2.rectangle(c_r3, (1312, by_r3), (1352, by_r3 + 40), (14, 14, 16), -1)
-    if r3_mode == 'partial_last':
-        c_r3[270:302, 1349:1380] = [235, 240, 245]
-    elif r3_mode == 'tall54_partial':
-        c_r3[270:302, 1336:1410] = [235, 240, 245]
-    elif r3_mode == 'double_white':
-        c_r3[240:270, 1230:1450] = [20, 48, 80]
-        c_r3[264:308, 1500:1550] = [20, 48, 80]
-        c_r3[270:302, 1290:1390] = [235, 240, 245]
-    loc_r3 = v.locate_unique_mechanic_card_full_client(c_r3, engine=eng)
-    assert loc_r3['status'] == 'ambiguous_uncertain', f'三轮P1-1反例({r3_label})未返回 ambiguous_uncertain: {loc_r3}'
-    occluded_statuses[r3_label] = loc_r3['status']
-
-# 3e) 三轮对抗回归（P1-2 可点击授权与疑似停机严格隔离，严防「爆炸」子串误授权非玩法面板点击或误停机）
+# 3e) 非玩法带图标面板单独出现必须严格 not_found（严防「爆炸」子串误授权点击）
 for p12_label, p12_title, p12_line in (
     ('quest_explode_archer', '任务追踪', '击败爆炸箭手'),
     ('splinter_explode_death', '裂隙碎片', '怪物死亡时爆炸'),
@@ -2442,9 +2359,9 @@ for p12_label, p12_title, p12_line in (
     c_neg_ic = np.full((1080, 1920, 3), (42, 46, 54), dtype=np.uint8)
     draw_card(c_neg_ic, 1340, 260, [p12_line], ['chaos', 'scouring'], rarity='rare', title=p12_title)
     loc_neg_ic = v.locate_unique_mechanic_card_full_client(c_neg_ic, engine=eng)
-    assert loc_neg_ic['status'] == 'not_found', f'三轮P1-2带图标负例({p12_label})绝不可被目录子串授权: {loc_neg_ic}'
+    assert loc_neg_ic['status'] == 'not_found', f'带图标非玩法面板({p12_label})必须严格 not_found: {loc_neg_ic}'
 
-# 主白卡 + 第二面板两暗槽「任务追踪 / 击败爆炸箭手」 -> 必须由黑名单排除，主卡保持 unique！
+# 主白卡 + 第二面板两暗槽「任务追踪 / 击败爆炸箭手」 -> 主卡保持 unique！
 c_quest_unc = np.full((1080, 1920, 3), (42, 46, 54), dtype=np.uint8)
 draw_card(c_quest_unc, 560, 300, ['由神圣动物守卫'], ['alchemy'], rarity='normal', title='鲜活根须')
 cr_qu = draw_card(c_quest_unc, 1340, 260, ['击败爆炸箭手'], [], rarity='rare', title='任务追踪')
@@ -2452,13 +2369,13 @@ by_qu = cr_qu['y'] + cr_qu['height'] + 10
 cv2.rectangle(c_quest_unc, (1260, by_qu), (1300, by_qu + 40), (14, 14, 16), -1)
 cv2.rectangle(c_quest_unc, (1312, by_qu), (1352, by_qu + 40), (14, 14, 16), -1)
 loc_qu = v.locate_unique_mechanic_card_full_client(c_quest_unc, engine=eng)
-assert loc_qu['status'] == 'unique', f'任务追踪两暗槽应被黑名单排除而非误报歧义: {loc_qu}'
+assert loc_qu['status'] == 'unique', f'任务追踪两暗槽不应干扰主卡: {loc_qu}'
 
 assert v._line_matches_any_catalog_exact('爆炸')
 assert not v._line_matches_any_catalog_exact('击败爆炸箭手')
 assert not v._line_matches_any_catalog_exact('怪物死亡时爆炸')
 
-# 4. 图标确认不能使身份不明的第二卡消失，单独出现时也不能授权点击。
+# 4. 标题被遮挡/未知且无正向玩法信号的面板单独出现时绝不能授权点击（not_found），但与合法主卡同屏时主卡正常返回 unique
 for title, line in (('保险箱', '开启后将你冰冻'), ('绝望之箱', '开启后将你冰冻'), ('保险箱', '物品数量提高 35%')):
     c = np.full((1080, 1920, 3), (42, 46, 54), dtype=np.uint8)
     draw_card(c, 1340, 260, [line], ['chaos', 'scouring'], rarity='rare', title=title)
@@ -2467,23 +2384,297 @@ for title, line in (('保险箱', '开启后将你冰冻'), ('绝望之箱', '�
     assert v.locate_unique_mechanic_card_full_client(c, engine=eng)['status'] == 'not_found'
     draw_card(c, 560, 300, ['由神圣动物守卫'], ['alchemy'])
     loc = v.locate_unique_mechanic_card_full_client(c, engine=eng)
-    assert loc['status'] == 'ambiguous_uncertain', (title, line, loc)
-
-# 双边缺损、冲白且长词缀折行或被边缘裁切。
-for lines in (['开启时复活附近已死亡的怪物，', '并使它们带有猛攻效果'], ['开启时复活附近已死亡的怪物，并使它们带有猛攻效果']):
-    c = np.full((1080, 1920, 3), (42, 46, 54), dtype=np.uint8)
-    draw_card(c, 560, 300, ['由神圣动物守卫'], ['alchemy'])
-    box = draw_card(c, 1340, 260, lines, [], rarity='rare', title='保险箱')
-    y = box['y'] + box['height'] + 10
-    for x in (1260, 1312):
-        cv2.rectangle(c, (x, y), (x + 40, y + 40), (14, 14, 16), -1)
-    c[240:270, 1230:1450] = [20, 48, 80]
-    c[264:308, 1500:1550] = [20, 48, 80]
-    c[270:302, 1290:1390] = [235, 240, 245]
-    loc = v.locate_unique_mechanic_card_full_client(c, engine=eng)
-    assert loc['status'] == 'ambiguous_uncertain', (lines, loc)
+    assert loc['status'] == 'unique' and loc['card']['cardRegion']['x'] < 800, (title, line, loc)
 
 print(json.dumps({'ok': True, 'multiResults': multi_results, 'occludedStatuses': occluded_statuses}))
+`)
+  assert.equal(res.ok, true)
+})
+
+test('Batch1 #12 (减法提速与误报根治核心回归): L1近邻选卡不串卡 + L2选最近 + 血条放行 + 程序移鼠/跨槽0误报mouse_moved + 真实人手移鼠急停', () => {
+  const res = runPy(`
+import json, os, sys, threading, time
+import cv2, numpy as np
+from PIL import Image, ImageDraw, ImageFont
+sys.path.insert(0, ${JSON.stringify(SCRIPTS_DIR)})
+sys.path.insert(0, ${JSON.stringify(path.join(ROOT, 'src/assets/elevated-automation-host'))})
+import map_mechanic_vision as v
+import map_mechanic_roller as mmr
+import host as elevated_host
+
+templates = v.load_currency_templates()
+icon_map = {k: art for k, _name, art in templates}
+
+def load_font(sz):
+    for fp in ('C:/Windows/Fonts/msyh.ttc', 'C:/Windows/Fonts/simhei.ttf', 'C:/Windows/Fonts/arial.ttf'):
+        if os.path.exists(fp):
+            return ImageFont.truetype(fp, sz)
+    return ImageFont.load_default()
+
+def paste_rgba(canvas, rgba, x, y, size):
+    w = max(8, int(round(size * rgba.shape[1] / rgba.shape[0])))
+    scaled = cv2.resize(rgba, (w, size), interpolation=cv2.INTER_AREA)
+    alpha = scaled[:, :, 3:4].astype(np.float32) / 255.0
+    roi = canvas[y:y+size, x:x+w].astype(np.float32)
+    canvas[y:y+size, x:x+w] = np.clip(scaled[:, :, :3].astype(np.float32) * alpha + roi * (1.0 - alpha), 0, 255).astype(np.uint8)
+
+def draw_card(canvas, cx, top_y, lines, currencies, rarity='rare', title='原始根须'):
+    H, W = canvas.shape[:2]
+    scale = H / 1080.0
+    cw = int(round(380 * scale))
+    hdr_h = int(round((52 if rarity == 'rare' else 32) * scale))
+    line_h = int(round(24 * scale))
+    bh = max(int(round(36 * scale)), int(round(18 * scale)) + len(lines) * line_h)
+    x1 = max(2, int(round(cx - cw / 2)))
+    x2 = min(W - 2, x1 + cw)
+    y1 = max(2, int(round(top_y)))
+    by1 = min(H - 2, y1 + hdr_h)
+    by2 = min(H - 1, by1 + bh)
+    if rarity == 'rare':
+        hdr_bg, border_c = (20, 48, 80), (62, 172, 226)
+    elif rarity == 'magic':
+        hdr_bg, border_c = (78, 38, 22), (218, 138, 86)
+    else:
+        hdr_bg, border_c = (52, 54, 58), (168, 172, 178)
+    canvas[y1:by1, x1:x2] = hdr_bg
+    thk = max(2, int(round(3 * scale)))
+    cv2.rectangle(canvas, (x1, y1), (x2, y1 + thk), border_c, -1)
+    cv2.rectangle(canvas, (x1, by1 - thk), (x2, by1), border_c, -1)
+    cv2.rectangle(canvas, (x1 + thk, y1 + thk), (x1 + int(round(32 * scale)), by1 - thk), border_c, -1)
+    cv2.rectangle(canvas, (x2 - int(round(32 * scale)), y1 + thk), (x2 - thk, by1 - thk), border_c, -1)
+    canvas[by1:by2, x1:x2] = (12, 12, 14)
+    cv2.rectangle(canvas, (x1, by1), (x2, by2), border_c, max(2, int(round(2 * scale))))
+    pil = Image.fromarray(cv2.cvtColor(canvas, cv2.COLOR_BGR2RGB))
+    drw = ImageDraw.Draw(pil)
+    f_title = load_font(max(14, int(round(17 * scale))))
+    f_body = load_font(max(13, int(round(16 * scale))))
+    title_fill = (245, 224, 152) if rarity == 'rare' else ((136, 168, 245) if rarity == 'magic' else (220, 220, 224))
+    if title:
+        drw.text((x1 + int(round(44 * scale)), y1 + int(round(8 * scale))), title, font=f_title, fill=title_fill)
+    for i, ln in enumerate(lines):
+        drw.text((x1 + int(round(18 * scale)), by1 + int(round(10 * scale)) + i * line_h), ln, font=f_body, fill=(138, 168, 255))
+    canvas[:] = cv2.cvtColor(np.array(pil), cv2.COLOR_RGB2BGR)
+    icon_sz, gap = 36, 12
+    total_w = len(currencies) * icon_sz + max(0, len(currencies) - 1) * gap
+    sx = int(round((x1 + x2) / 2 - total_w / 2))
+    sy = by2 + 10
+    for idx, k in enumerate(currencies):
+        ox = sx + idx * (icon_sz + gap)
+        cv2.rectangle(canvas, (ox - 4, sy - 4), (ox + icon_sz + 4, sy + icon_sz + 4), (14, 14, 16), -1)
+        cv2.rectangle(canvas, (ox - 4, sy - 4), (ox + icon_sz + 4, sy + icon_sz + 4), (110, 102, 86), 1)
+        paste_rgba(canvas, icon_map[k], ox, sy, icon_sz)
+    return {'x': x1, 'y': y1, 'width': x2 - x1, 'height': by2 - y1}
+
+eng = v.get_ocr_engine()
+bounds = {'left': 0, 'top': 0, 'right': 1920, 'bottom': 1080}
+
+# 1. 双卡同屏：鼠标在卡 A 附近 -> L1 极速直接命中卡 A，连续 3 轮洗词全部锁定卡 A 绝不串去卡 B！
+img_dual_r1 = np.full((1080, 1920, 3), (36, 40, 48), dtype=np.uint8)
+cr_a = draw_card(img_dual_r1, 540, 260, ['由神圣动物守卫', '物品数量提高 20%'], ['chaos', 'scouring'], rarity='rare', title='原始根须')
+cr_b = draw_card(img_dual_r1, 1380, 260, ['由神圣动物守卫', '神圣动物生成率提高 95%', '物品数量提高 60%'], ['chaos', 'scouring'], rarity='rare', title='荒野根须')
+
+img_dual_r2 = np.full((1080, 1920, 3), (36, 40, 48), dtype=np.uint8)
+draw_card(img_dual_r2, 540, 260, ['由神圣动物守卫', '物品数量提高 35%'], ['chaos', 'scouring'], rarity='rare', title='原始根须')
+draw_card(img_dual_r2, 1380, 260, ['由神圣动物守卫', '神圣动物生成率提高 95%', '物品数量提高 60%'], ['chaos', 'scouring'], rarity='rare', title='荒野根须')
+
+img_dual_r3 = np.full((1080, 1920, 3), (36, 40, 48), dtype=np.uint8)
+draw_card(img_dual_r3, 540, 260, ['由神圣动物守卫', '物品数量提高 92%'], ['chaos', 'scouring'], rarity='rare', title='原始根须')
+draw_card(img_dual_r3, 1380, 260, ['由神圣动物守卫', '神圣动物生成率提高 95%', '物品数量提高 60%'], ['chaos', 'scouring'], rarity='rare', title='荒野根须')
+
+frames_seq = [img_dual_r1, img_dual_r2, img_dual_r3]
+cur_pos = {'p': (560, 380)}  # 鼠标就在卡 A 附近
+click_positions = []
+cap_rects = []
+
+def _cap_dual(rect, grabber=None):
+    cap_rects.append(dict(rect))
+    idx = min(len(click_positions), len(frames_seq) - 1)
+    src = frames_seq[idx]
+    return src[rect['top']:rect['top']+rect['height'], rect['left']:rect['left']+rect['width']].copy()
+
+sess_l1 = mmr.MapMechanicRollerSession(
+    {
+        'preset': {
+            'strategy': 'chaos',
+            'targetGroups': [{'id': 'g1', 'enabled': True, 'matchMode': 'all', 'rules': [{'enabled': True, 'keyword': '物品数量提高', 'operator': '>=', 'value': 85}]}],
+            'blacklist': [],
+        },
+        'playSoundOnStop': False,
+        'stopOnMouseMove': True,
+        'mouseMoveThresholdPx': 28,
+        'afterClickDelayMs': 5,
+        'matchSteadyVerifyMs': 0,
+        'maxOperations': 5,
+    },
+    stop_event=threading.Event(),
+    engine=eng,
+    emit_fn=lambda *_a, **_kw: None,
+    foreground_reader=lambda: (True, 'Path of Exile', 'fg', 'PathOfExile.exe', bounds),
+    poe2_checker=lambda: (False, ''),
+    cursor_getter=lambda: cur_pos['p'],
+    cursor_setter=lambda x, y: (cur_pos.__setitem__('p', (int(x), int(y))), True)[1],
+    hover_nudger=lambda *a: True,
+    click_sender=lambda h, r: (click_positions.append(cur_pos['p']), True)[1],
+    frame_capturer=_cap_dual,
+)
+sess_l1._wait_after_click = lambda **kw: (True, None, None)
+res_l1 = sess_l1.run_roll()
+assert res_l1['stopCode'] == 'matched' and len(click_positions) == 2, (res_l1, click_positions)
+# 首帧必须是 L1 紧凑 ROI（宽度 < 1920）
+assert cap_rects[0]['width'] < 1920, cap_rects[0]
+# 所有点击全部落在卡 A（x < 800），绝未串去卡 B（x ~ 1380）
+assert all(p[0] < 800 for p in click_positions), f'多轮洗词串卡了: {click_positions}'
+
+# 2. 双卡同屏鼠标远离 -> L2 选最近卡；单卡远离鼠标 -> L2 选中该单卡
+loc_far_left = v.locate_unique_mechanic_card_full_client(img_dual_r1, engine=eng, cursor_anchor=(80, 950))
+assert loc_far_left['status'] == 'unique' and loc_far_left['card']['cardRegion']['x'] < 800, loc_far_left
+loc_far_right = v.locate_unique_mechanic_card_full_client(img_dual_r1, engine=eng, cursor_anchor=(1850, 950))
+assert loc_far_right['status'] == 'unique' and loc_far_right['card']['cardRegion']['x'] > 900, loc_far_right
+
+img_single = np.full((1080, 1920, 3), (36, 40, 48), dtype=np.uint8)
+draw_card(img_single, 1380, 260, ['由神圣动物守卫', '物品数量提高 20%'], ['chaos', 'scouring'], rarity='rare', title='原始根须')
+loc_single_far = v.locate_unique_mechanic_card_full_client(img_single, engine=eng, cursor_anchor=(40, 1020))
+assert loc_single_far['status'] == 'unique' and loc_single_far['card']['cardRegion']['x'] > 900, loc_single_far
+
+# 3. 血条（红+绿）局部遮挡卡片 -> 正常遮罩过滤并读出其余词缀、继续洗词直到命中，绝不报 occlusion_conflict！
+img_occ_1 = np.full((1080, 1920, 3), (36, 40, 48), dtype=np.uint8)
+cr_o1 = draw_card(img_occ_1, 960, 260, ['由神圣动物守卫', '物品数量提高 20%'], ['chaos', 'scouring'], rarity='rare', title='原始根须')
+cv2.rectangle(img_occ_1, (cr_o1['x'] + 20, cr_o1['y'] + 56), (cr_o1['x'] + 200, cr_o1['y'] + 66), (22, 24, 218), -1)  # 纯红血条
+obs_o1 = v.analyze_mechanic_frame(img_occ_1, engine=eng, include_title_ocr=False, fast_skip_body_ocr=False)
+assert obs_o1['found'] is True and obs_o1['occlusionConflict'] is False, obs_o1
+
+# 4. 跨通货槽（重铸 <-> 点金）+ 远处起手移鼠 + 4K 落点微偏差 -> 0 次误报 mouse_moved！
+img_sa_rare = np.full((1080, 1920, 3), (36, 40, 48), dtype=np.uint8)
+draw_card(img_sa_rare, 960, 260, ['由神圣动物守卫', '物品数量提高 20%'], ['chaos', 'scouring'], rarity='rare', title='原始根须')
+img_sa_norm = np.full((1080, 1920, 3), (36, 40, 48), dtype=np.uint8)
+draw_card(img_sa_norm, 960, 304, ['由神圣动物守卫'], ['transmutation', 'alchemy'], rarity='normal', title='原始根须')
+img_sa_hit = np.full((1080, 1920, 3), (36, 40, 48), dtype=np.uint8)
+draw_card(img_sa_hit, 960, 260, ['由神圣动物守卫', '物品数量提高 95%'], ['chaos', 'scouring'], rarity='rare', title='原始根须')
+
+sa_frames = [img_sa_rare, img_sa_norm, img_sa_hit]
+sa_clicks = []
+sa_cur = {'p': (120, 960)}  # 鼠标初始远离通货槽 > 900px
+
+def _sa_setter(x, y):
+    # 模拟 4K 175% DPI 下 SendInput 落点存在 +3px / -2px 偏差
+    sa_cur['p'] = (int(x) + 3, int(y) - 2)
+    return True
+
+def _sa_cap(rect, grabber=None):
+    src = sa_frames[min(len(sa_clicks), len(sa_frames) - 1)]
+    return src[rect['top']:rect['top']+rect['height'], rect['left']:rect['left']+rect['width']].copy()
+
+sess_sa = mmr.MapMechanicRollerSession(
+    {
+        'preset': {
+            'strategy': 'scour_alch',
+            'targetGroups': [{'id': 'g1', 'enabled': True, 'matchMode': 'all', 'rules': [{'enabled': True, 'keyword': '物品数量提高', 'operator': '>=', 'value': 85}]}],
+            'blacklist': [],
+        },
+        'playSoundOnStop': False,
+        'stopOnMouseMove': True,
+        'mouseMoveThresholdPx': 28,
+        'afterClickDelayMs': 5,
+        'matchSteadyVerifyMs': 0,
+        'maxOperations': 5,
+    },
+    stop_event=threading.Event(),
+    engine=eng,
+    emit_fn=lambda *_a, **_kw: None,
+    foreground_reader=lambda: (True, 'Path of Exile', 'fg', 'PathOfExile.exe', bounds),
+    poe2_checker=lambda: (False, ''),
+    cursor_getter=lambda: sa_cur['p'],
+    cursor_setter=_sa_setter,
+    hover_nudger=lambda *a: True,
+    click_sender=lambda h, r: (sa_clicks.append(sa_cur['p']), True)[1],
+    frame_capturer=_sa_cap,
+)
+sess_sa._wait_after_click = lambda **kw: (True, None, None)
+res_sa = sess_sa.run_roll()
+assert res_sa['stopCode'] == 'matched' and len(sa_clicks) == 2, f'跨槽重铸->点金不应误报 mouse_moved: {res_sa}, clicks={sa_clicks}'
+
+# 5. host.py AutomationHostSession 真实单步执行（含 OS 队列首读滞后 & +3px/-2px 落点偏差）0 误报，真实人手轮间移鼠立刻 mouse_moved 急停！
+import uuid as _uuid
+class FakeLagInputApi:
+    def __init__(self):
+        self.cursor = (100, 100)
+        self.pending = None
+        self.lag_reads = 0
+        self.clicks = []
+    def inspect_foreground_window(self):
+        return {
+            'ok': True, 'hwnd': 7777, 'pid': 4321, 'processCreatedAt': '133800000000000000',
+            'title': 'Path of Exile', 'processName': 'pathofexile_x64.exe', 'isGameWindow': True,
+            'clientRect': {'left': 0, 'top': 0, 'width': 1920, 'height': 1080}, 'dpi': 168,
+        }
+    def get_cursor_pos(self):
+        if self.lag_reads > 0:
+            self.lag_reads -= 1
+            return self.cursor
+        if self.pending is not None:
+            self.cursor = self.pending
+            self.pending = None
+        return self.cursor
+    def set_cursor_pos(self, x, y):
+        # 模拟 4K 175% DPI 下 SendInput/SetCursorPos 落点偏移 +3/-2px + 首读滞后 1 次
+        self.pending = (int(x) + 3, int(y) - 2)
+        self.lag_reads = 1
+        return True
+    def nudge_mouse_hover(self, x, y):
+        return True
+    def mouse_left_down(self):
+        self.clicks.append(('down', self.cursor))
+    def mouse_left_up(self):
+        self.clicks.append(('up', self.cursor))
+
+h_api = FakeLagInputApi()
+h_receipts = []
+h_ev = threading.Event()
+h_sess = elevated_host.AutomationHostSession(${JSON.stringify(SCRIPTS_DIR)}, mechanic_input_api=h_api)
+class _DummyCh:
+    def send(self, msg):
+        if msg.get('type') == 'mechanic-step-receipt':
+            h_receipts.append(msg)
+            h_ev.set()
+h_sess.channel = _DummyCh()
+
+def _run_host_step(seq, expected_cursor):
+    h_ev.clear()
+    h_sess._handle_mechanic_step_execute({
+        'type': 'mechanic-step-execute',
+        'requestId': str(_uuid.uuid4()),
+        'protocolVersion': 1,
+        'sessionId': 'sess-mouse-fix',
+        'generation': 1,
+        'seq': seq,
+        'action': 'click_currency',
+        'currencyKey': 'chaos',
+        'target': {'x': 920, 'y': 456},
+        'park': {'x': 1260, 'y': 320},
+        'allowedBounds': [850, 400, 1000, 520],
+        'windowGen': {'hwnd': 7777, 'pid': 4321, 'processCreatedAt': '133800000000000000', 'clientRect': {'left': 0, 'top': 0, 'width': 1920, 'height': 1080}, 'dpi': 168},
+        'frameRemainingMs': 1200,
+        'timing': {'hoverSettleMs': 18, 'clickHoldMs': 12, 'postClickDwellMs': 15},
+        'stopOnMouseMove': True,
+        'mouseMoveThresholdPx': 28,
+        'expectedCursor': expected_cursor,
+        'nudgeHover': True,
+    })
+    assert h_ev.wait(timeout=3.0), 'host step receipt timeout'
+    return h_receipts[-1]
+
+rec1 = _run_host_step(1, {'x': 100, 'y': 100})
+assert rec1['state'] == 'parked' and rec1['dispatchedPress'] is True and len(h_api.clicks) == 2, rec1
+assert rec1['finalCursor'] == {'x': 1263, 'y': 318}, rec1
+
+# 轮间模拟真实人手移鼠 > 28px -> 立即 mouse_moved 急停，0 次按下！
+h_api.clicks.clear()
+h_api.cursor = (1450, 318)
+rec2 = _run_host_step(2, rec1['finalCursor'])
+assert rec2['state'] == 'not_dispatched' and rec2['errorCode'] == 'mouse_moved' and not h_api.clicks, rec2
+h_sess.mechanic_executor.close()
+
+print(json.dumps({'ok': True, 'l1Clicks': click_positions, 'saClicks': sa_clicks}))
 `)
   assert.equal(res.ok, true)
 })
