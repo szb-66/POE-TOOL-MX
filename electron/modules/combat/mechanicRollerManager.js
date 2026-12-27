@@ -128,6 +128,9 @@ export class MapMechanicRollerManager {
     this._stopAckRequestId = ''
     this._stopAcked = false
     this._drainingSlowOcr = false
+    this._activeRunId = ''
+    this._drainingRunId = ''
+    this._pendingDrainedStops = 0
     this._shuttingDown = false
     this._cleanedUp = false
     this._pendingElevatedUpgrade = false
@@ -177,10 +180,14 @@ export class MapMechanicRollerManager {
     }
   }
 
+  _isRuntimeEnabled() {
+    return Boolean(this.runtimeConfig && this.runtimeConfig.enabled === true)
+  }
+
   _isWorkerAllowedForPrewarm() {
     if (this._cleanedUp || this._shuttingDown) return false
     if (!this._isFeatureAuthorized()) return false
-    if (this.runtimeConfig && this.runtimeConfig.enabled === false) return false
+    if (!this._isRuntimeEnabled()) return false
     return true
   }
 
@@ -355,7 +362,7 @@ export class MapMechanicRollerManager {
     if (!this._pendingElevatedUpgrade) return
     if (this._cleanedUp || this._shuttingDown || this.status !== 'idle') return
     this._pendingElevatedUpgrade = false
-    if (this.runtimeConfig && this.runtimeConfig.enabled === false) return
+    if (!this._isRuntimeEnabled()) return
     const broker = this._resolveElevatedBroker()
     if (this.platform !== 'win32' || !broker || broker.currentElevatedCache === true) return
     if (!broker.hasActiveConnection?.()) return
@@ -376,7 +383,7 @@ export class MapMechanicRollerManager {
     if (!broker || typeof broker.on !== 'function') return
     const onConnected = () => {
       if (this.platform !== 'win32' || this._cleanedUp || this._shuttingDown) return
-      if (this.runtimeConfig && this.runtimeConfig.enabled === false) return
+      if (!this._isRuntimeEnabled()) return
       if (broker.currentElevatedCache === true) return
       if (this.status !== 'idle') {
         this._pendingElevatedUpgrade = true
@@ -504,7 +511,7 @@ export class MapMechanicRollerManager {
     if (!this._isFeatureAuthorized()) {
       return { success: false, prewarmed: false, skipped: true, reason: 'unauthorized' }
     }
-    if (this.runtimeConfig && this.runtimeConfig.enabled === false) {
+    if (!this._isRuntimeEnabled()) {
       return { success: false, prewarmed: false, skipped: true, reason: 'disabled' }
     }
     const myConfigGen = this.configGeneration
@@ -633,8 +640,8 @@ export class MapMechanicRollerManager {
       if (expectedConfigGeneration !== null && this.configGeneration !== expectedConfigGeneration) {
         throw new Error('配置代际已变更，已取消过期的启动或预热请求')
       }
-      if (this.runtimeConfig && this.runtimeConfig.enabled === false) {
-        throw new Error('玩法洗词已关闭，已取消启动或预热')
+      if (!this._isRuntimeEnabled()) {
+        throw new Error('玩法洗词未启用或尚未同步启用配置，已取消启动或预热')
       }
     }
     checkStaleConfig()
@@ -861,7 +868,7 @@ export class MapMechanicRollerManager {
         || this._shuttingDown
         || !this._isFeatureAuthorized()
         || (expectedConfigGeneration !== null && this.configGeneration !== expectedConfigGeneration)
-        || (this.runtimeConfig && this.runtimeConfig.enabled === false)
+        || !this._isRuntimeEnabled()
       ) {
         if (this.worker === child) {
           await this._terminateWorker()
@@ -1004,6 +1011,9 @@ export class MapMechanicRollerManager {
     this.resolveWorkerReady = null
     this.rejectWorkerReady = null
     this._drainingSlowOcr = false
+    this._activeRunId = ''
+    this._drainingRunId = ''
+    this._pendingDrainedStops = 0
     if (rejectPending) {
       const err = settleError instanceof Error
         ? settleError
@@ -1223,13 +1233,46 @@ export class MapMechanicRollerManager {
       return
     }
     if (kind === 'stopped') {
-      // 忽略已过期轮次或闲置期的迟到 stopped 事件（保留健康常驻 OCR 进程，只丢弃过期轮次）
+      const eventRunId = String(event.runId || event.requestId || '')
+      // 1. 排空期旧轮次迟到 stopped：消费排空态后静默返回，绝不打断/污染当前或后续新轮次状态！
+      if (
+        this._drainingSlowOcr
+        && (
+          !this.rollCommandSent
+          || (eventRunId && this._drainingRunId && eventRunId === this._drainingRunId)
+          || (eventRunId && this._activeRunId && eventRunId !== this._activeRunId)
+        )
+      ) {
+        this._pendingDrainedStops = Math.max(0, this._pendingDrainedStops - 1)
+        if (this._pendingDrainedStops === 0) {
+          this._drainingSlowOcr = false
+          this._drainingRunId = ''
+        }
+        return
+      }
+      // 2. 当前已有新活跃轮次，若该 stopped 携带的 runId 不匹配当前活跃轮次（或有未消费的旧排空计数），静默丢弃！
+      if (this._activeRunId && eventRunId && eventRunId !== this._activeRunId) {
+        if (this._pendingDrainedStops > 0) {
+          this._pendingDrainedStops = Math.max(0, this._pendingDrainedStops - 1)
+          if (this._pendingDrainedStops === 0) {
+            this._drainingSlowOcr = false
+            this._drainingRunId = ''
+          }
+        }
+        return
+      }
+      // 3. 闲置期迟到 stopped：忽略
       const wasActiveRun = this.rollCommandSent || this.status === 'running' || this.status === 'stopping'
       if (!wasActiveRun) {
         this._drainingSlowOcr = false
+        this._drainingRunId = ''
+        this._pendingDrainedStops = 0
         return
       }
       this._drainingSlowOcr = false
+      this._drainingRunId = ''
+      this._pendingDrainedStops = 0
+      this._activeRunId = ''
       this.rollCommandSent = false
       this.status = 'idle'
       if (Number.isFinite(Number(event.operations))) this.operations = Number(event.operations)
@@ -1510,7 +1553,7 @@ export class MapMechanicRollerManager {
       })
       return { success: false, error: message, errorCode: 'UNAUTHORIZED' }
     }
-    if (this.runtimeConfig && this.runtimeConfig.enabled === false) {
+    if (!this._isRuntimeEnabled() || payload.config?.enabled === false) {
       const message = '请先开启玩法洗词功能'
       this._reportStartRejection({
         reasonCode: 'disabled',
@@ -1520,6 +1563,17 @@ export class MapMechanicRollerManager {
         emitStatus: this.status === 'idle'
       })
       return { success: false, error: message, errorCode: 'DISABLED' }
+    }
+    if (this._drainingSlowOcr) {
+      const message = '上一轮识别正在收尾排空，请稍候重试'
+      this._reportStartRejection({
+        reasonCode: 'draining_previous_run',
+        error: message,
+        triggerSource: payload.triggerSource,
+        emergencyStopShortcut: payload.emergencyStopShortcut,
+        emitStatus: false
+      })
+      return { success: false, busy: true, error: message, errorCode: 'DRAINING_PREVIOUS_RUN' }
     }
     if (this.status === 'running' || this.status === 'starting') {
       return { success: false, busy: true, error: '玩法洗词已在运行中' }
@@ -1593,8 +1647,8 @@ export class MapMechanicRollerManager {
 
     try {
       await this.ensureWorker({ requireInputAccess: true, expectedConfigGeneration: myConfigGen })
-      const disabledOrUnauthorized = !this._isFeatureAuthorized() || (this.runtimeConfig && this.runtimeConfig.enabled === false)
-      if (myGeneration !== this.runGeneration || this.status !== 'starting' || this.configGeneration !== myConfigGen || disabledOrUnauthorized) {
+      const disabledOrUnauthorized = !this._isFeatureAuthorized() || !this._isRuntimeEnabled() || payload.config?.enabled === false
+      if (myGeneration !== this.runGeneration || this.status !== 'starting' || this.configGeneration !== myConfigGen || disabledOrUnauthorized || this._drainingSlowOcr) {
         if (disabledOrUnauthorized) {
           await this._terminateWorker(new Error('玩法洗词已关闭，启动已取消'))
         }
@@ -1621,12 +1675,15 @@ export class MapMechanicRollerManager {
         }, 100)
         this.mainLagTimer.unref?.()
       }
+      const runId = randomUUID()
+      this._activeRunId = runId
       this._writeCommand({
         cmd: 'roll',
-        requestId: randomUUID(),
+        requestId: runId,
+        runId,
         config: pythonConfig
       })
-      return { success: true, status: this.getStatus() }
+      return { success: true, runId, status: this.getStatus() }
     } catch (error) {
       this.rollCommandSent = false
       if (myGeneration !== this.runGeneration) {
@@ -1716,6 +1773,9 @@ export class MapMechanicRollerManager {
       if (this._stopAcked === true && !isShutdown) {
         preservedHealthySlowOcr = true
         this._drainingSlowOcr = true
+        this._drainingRunId = this._activeRunId
+        this._activeRunId = ''
+        this._pendingDrainedStops += 1
       } else {
         const target = this.worker
         const killOk = await this._killWorker(target)

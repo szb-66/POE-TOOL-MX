@@ -411,9 +411,12 @@ test('MapMechanicRollerManager 接入全局互斥锁、常驻 worker 复用与�
     }
   })
 
+  const enabledCfg = { ...createDefaultMechanicRollerConfig(), enabled: true }
+  manager.syncRuntimeConfig({ enabled: true, config: enabledCfg })
+
   // 1. 互斥锁被其他模块占用时拒绝启动
   lock.acquire('bag-stash')
-  const blocked = await manager.start({ config: createDefaultMechanicRollerConfig() })
+  const blocked = await manager.start({ config: enabledCfg })
   assert.equal(blocked.success, false)
   assert.equal(blocked.busy, true)
   lock.release('bag-stash')
@@ -425,7 +428,7 @@ test('MapMechanicRollerManager 接入全局互斥锁、常驻 worker 复用与�
   assert.equal(spawnCount, 1)
 
   // 3. 启动洗词直接复用已预热 worker（spawnCount 仍为 1），并持有互斥锁
-  const started = await manager.start({ config: createDefaultMechanicRollerConfig() })
+  const started = await manager.start({ config: enabledCfg })
   assert.equal(started.success, true)
   assert.equal(spawnCount, 1)
   assert.equal(lock.getState().owner, 'map-mechanic-roller')
@@ -2423,7 +2426,9 @@ test('MechanicFeedbackOverlayManager 无焦点穿透浮窗、MapMechanicRollerMa
     stopProcess: async () => { child.killed = true; child.exitCode = 0; return true }
   })
 
-  const startRes = await manager.start({ config: createDefaultMechanicRollerConfig('cn') })
+  const enabledCnCfg = { ...createDefaultMechanicRollerConfig('cn'), enabled: true }
+  manager.syncRuntimeConfig({ enabled: true, config: enabledCnCfg })
+  const startRes = await manager.start({ config: enabledCnCfg })
   assert.equal(startRes.success, true)
   assert.ok(startRes.status.statusSeq >= 1)
 
@@ -2682,7 +2687,9 @@ test('P1 #3: 冷启动 ensureWorker 期间触发 stop() 不下发 roll 且释放
       stopProcess: async () => { child.kill(); return true }
     })
 
-    const startPromise = manager.start({ config: createDefaultMechanicRollerConfig('cn') })
+    const enabledCfgA = { ...createDefaultMechanicRollerConfig('cn'), enabled: true }
+    manager.syncRuntimeConfig({ enabled: true, config: enabledCfgA })
+    const startPromise = manager.start({ config: enabledCfgA })
     assert.equal(manager.getStatus().status, 'starting')
     assert.equal(lock.getState().locked, true)
 
@@ -2739,7 +2746,9 @@ test('P1 #3: 冷启动 ensureWorker 期间触发 stop() 不下发 roll 且释放
       stopProcess: async () => { child.kill(); return true }
     })
 
-    const started = await manager.start({ config: createDefaultMechanicRollerConfig('cn') })
+    const enabledCfgB = { ...createDefaultMechanicRollerConfig('cn'), enabled: true }
+    manager.syncRuntimeConfig({ enabled: true, config: enabledCfgB })
+    const started = await manager.start({ config: enabledCfgB })
     assert.equal(started.success, true)
     await new Promise(resolve => setTimeout(resolve, 15))
     assert.equal(manager.getStatus().status, 'running')
@@ -2747,7 +2756,7 @@ test('P1 #3: 冷启动 ensureWorker 期间触发 stop() 不下发 roll 且释放
     const stopPromise = manager.stop('user')
     assert.equal(manager.getStatus().status, 'stopping')
 
-    const reenterStart = await manager.start({ config: createDefaultMechanicRollerConfig('cn') })
+    const reenterStart = await manager.start({ config: enabledCfgB })
     assert.equal(reenterStart.success, false)
     assert.equal(reenterStart.busy, true)
     assert.match(reenterStart.error, /正在停止/)
@@ -3362,6 +3371,8 @@ test('冷启动 starting 横幅（热启动不重复闪）、零 UAC 安全 prew
       fallbackSpawn: () => { fallbackSpawnCount += 1; return makeFakeChild() },
       stopProcess: async () => true
     })
+    mgr.syncRuntimeConfig({ enabled: true, config: { ...createDefaultMechanicRollerConfig('cn'), enabled: true } })
+    primeCount = 0
     const res = await mgr.prewarm({ primeOverlay: true, prewarmWorker: true })
     assert.equal(res.success, true)
     assert.equal(res.prewarmed, true)
@@ -3405,6 +3416,8 @@ test('冷启动 starting 横幅（热启动不重复闪）、零 UAC 安全 prew
       stopProcess: async () => { fakeChild.kill(); return true }
     })
 
+    const warmCfg = { ...createDefaultMechanicRollerConfig('cn'), enabled: true }
+    mgr.syncRuntimeConfig({ enabled: true, config: warmCfg })
     const preRes = await mgr.prewarm({ primeOverlay: true, prewarmWorker: true })
     assert.equal(preRes.success, true)
     assert.equal(preRes.prewarmed, true)
@@ -3412,7 +3425,7 @@ test('冷启动 starting 横幅（热启动不重复闪）、零 UAC 安全 prew
     assert.equal(mgr.getStatus().workerReady, true)
 
     // 热启动：worker 已就绪 -> 不向浮窗发送 starting 横幅（避免闪两下），但清理旧高亮框，随后直接发 started
-    const warmStart = await mgr.start({ config: createDefaultMechanicRollerConfig('cn') })
+    const warmStart = await mgr.start({ config: warmCfg })
     assert.equal(warmStart.success, true)
     assert.equal(clearHighlightsCount, 1)
     assert.equal(overlayPayloads.some(p => p.event === 'starting'), false, '热启动不应闪 starting 横幅')
@@ -3467,7 +3480,9 @@ test('冷启动 starting 横幅（热启动不重复闪）、零 UAC 安全 prew
       stopProcess: async () => { coldChild.kill(); return true }
     })
 
-    const startPromise = mgr.start({ config: createDefaultMechanicRollerConfig('cn'), emergencyStopShortcut: 'Alt+9' })
+    const coldCfg = { ...createDefaultMechanicRollerConfig('cn'), enabled: true }
+    mgr.syncRuntimeConfig({ enabled: true, config: coldCfg })
+    const startPromise = mgr.start({ config: coldCfg, emergencyStopShortcut: 'Alt+9' })
     assert.equal(overlayPayloads.length, 1)
     assert.equal(overlayPayloads[0].event, 'starting')
     assert.equal(overlayPayloads[0].coldStart, true)
@@ -3837,6 +3852,7 @@ test('玩法洗词 enabled 默认关闭与向后兼容、常驻开启/关闭销�
       }
     })
 
+    manager.syncRuntimeConfig({ enabled: true, config: { ...createDefaultMechanicRollerConfig('cn'), enabled: true } })
     const prewarmRes = await manager.prewarm({ primeOverlay: true, prewarmWorker: true })
     assert.equal(prewarmRes.success, true)
     assert.equal(prewarmRes.prewarmed, true)
@@ -3880,6 +3896,7 @@ test('玩法洗词 enabled 默认关闭与向后兼容、常驻开启/关闭销�
         return child
       }
     })
+    manager.syncRuntimeConfig({ enabled: true, config: { ...createDefaultMechanicRollerConfig('cn'), enabled: true } })
     await manager.prewarm({ primeOverlay: false, prewarmWorker: true })
     assert.equal(manager.getStatus().workerReady, true)
     childRef.exitCode = 1
@@ -6001,6 +6018,7 @@ print(json.dumps({'ok': True}))
       return child
     }
   })
+  manager.syncRuntimeConfig({ enabled: true, config: { ...createDefaultMechanicRollerConfig('cn'), enabled: true } })
   try {
     await manager.ensureWorker()
     manager.status = 'running'
@@ -6501,6 +6519,7 @@ test('玩法洗词 Python 运行时解析强校验 cv2/OCR 依赖，缺失时不
       throw new Error('should not spawn')
     }
   })
+  missingMgr.syncRuntimeConfig({ enabled: true, config: { ...createDefaultMechanicRollerConfig('cn'), enabled: true } })
 
   const prewarmMissing = await missingMgr.prewarm({ primeOverlay: false, prewarmWorker: true })
   assert.equal(prewarmMissing.success, false)
@@ -6533,6 +6552,7 @@ test('玩法洗词 Python 运行时解析强校验 cv2/OCR 依赖，缺失时不
     },
     elevatedAutomation: null
   })
+  syncMissingMgr.syncRuntimeConfig({ enabled: true, config: { ...createDefaultMechanicRollerConfig('cn'), enabled: true } })
   await assert.rejects(
     () => syncMissingMgr.ensureWorker(),
     /cv2.*rapidocr|未找到具备/
@@ -6573,6 +6593,7 @@ test('玩法洗词 Python 运行时解析强校验 cv2/OCR 依赖，缺失时不
       return child
     }
   })
+  okMgr.syncRuntimeConfig({ enabled: true, config: { ...createDefaultMechanicRollerConfig('cn'), enabled: true } })
   okMgr.lastError = 'stale startup error'
   await okMgr.ensureWorker()
   assert.deepEqual(spawnedPythons, ['C:\\runtime\\python.exe'])
@@ -6597,6 +6618,7 @@ test('真实内置 python-runtime 端到端验证：解析到含 cv2 运行时�
     python: pythonDetector,
     elevatedAutomation: null
   })
+  mgr.syncRuntimeConfig({ enabled: true, config: { ...createDefaultMechanicRollerConfig('cn'), enabled: true } })
   try {
     const prewarmRes = await mgr.prewarm({ primeOverlay: false, prewarmWorker: true })
     assert.equal(prewarmRes.success, true, `预期 worker 预热成功，实际: ${JSON.stringify(prewarmRes)}`)
@@ -7121,7 +7143,8 @@ test('常驻防截屏稳定性：玩法洗词浮窗创建时一次性开启 setC
     stopProcess: async () => { child.killed = true; child.exitCode = 0; return true }
   })
 
-  const cfg = createDefaultMechanicRollerConfig('cn')
+  const cfg = { ...createDefaultMechanicRollerConfig('cn'), enabled: true }
+  manager.syncRuntimeConfig({ enabled: true, config: cfg })
   const coldStartPromise = manager.start({ config: cfg })
   assert.equal(overlay.snapshot?.tone, 'starting')
   assert.deepEqual(win.contentProtectionCalls, [true], 'starting 阶段严禁动态翻转 setContentProtection')
@@ -7674,6 +7697,7 @@ test('MapMechanicRollerManager 启动常驻 Worker 时显式传入 resident: tru
     }
   })
 
+  manager.syncRuntimeConfig({ enabled: true, config: { ...createDefaultMechanicRollerConfig('cn'), enabled: true } })
   await manager.ensureWorker({ requireInputAccess: true })
   assert.equal(spawnCalls.length, 1)
   assert.equal(spawnCalls[0].operationId, 'combat.mechanic-roll')
@@ -8484,10 +8508,11 @@ test('主进程与前端 Store 联测：match_preview 秒弹浮窗且零动态�
     }
   })
 
+  const cfg = { ...createDefaultMechanicRollerConfig('cn'), enabled: true }
+  mgr.syncRuntimeConfig({ enabled: true, config: cfg })
   await mgr.ensureWorker()
 
-  const cfg = createDefaultMechanicRollerConfig('cn')
-  await mgr.start({ config: { ...cfg, enabled: true }, preset: cfg.presets[0] })
+  await mgr.start({ config: cfg, preset: cfg.presets[0] })
 
   // 1. 命中瞬间收到 match_preview：立即弹出浮窗且不触发任何动态 setContentProtection / captureLock 翻转，同时主界面正文立刻同步
   const previewObs = { found: true, rarity: 'rare', affixLines: ['神圣动物掉落的命能数量提高 112%'] }

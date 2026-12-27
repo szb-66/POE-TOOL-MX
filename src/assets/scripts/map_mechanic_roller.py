@@ -2986,12 +2986,14 @@ class MapMechanicRollerSession:
                 post_frame = prefetched_post["frame"]
                 post_offset = prefetched_post["roiOffset"]
                 post_full_size = prefetched_post["fullSize"]
+                post_captured_at = float(prefetched_post.get("capturedAt") or time.monotonic())
                 used_roi = True
             else:
                 use_roi_region = tracked_card_region if attempt == 0 else None
                 post_frame, post_offset, post_full_size, used_roi = self._capture_tracked_or_full(
                     post_bounds, use_roi_region, grabber=grabber
                 )
+                post_captured_at = time.monotonic()
             post_obs = _call_analyze_frame(
                 post_frame,
                 anchor=anchor if attempt == 0 else None,
@@ -3005,6 +3007,7 @@ class MapMechanicRollerSession:
             )
             if not post_obs.get("found") and used_roi:
                 post_frame = self._capture_window_frame(post_bounds, grabber=grabber)
+                post_captured_at = time.monotonic()
                 post_obs = _call_analyze_frame(
                     post_frame,
                     anchor=anchor,
@@ -3039,6 +3042,10 @@ class MapMechanicRollerSession:
                     "stopReason": None,
                     "found": True,
                     "satisfied": satisfied,
+                    "screenClipped": bool(post_obs.get("screenClipped")),
+                    "clipReason": str(post_obs.get("clipReason") or ""),
+                    "occlusionConflict": bool(post_obs.get("occlusionConflict")),
+                    "capturedAt": post_captured_at,
                     "regions": regions,
                     "cardScreen": card_screen,
                     "bounds": dict(post_bounds),
@@ -3051,6 +3058,10 @@ class MapMechanicRollerSession:
             "stopReason": None,
             "found": False,
             "satisfied": False,
+            "screenClipped": False,
+            "clipReason": "",
+            "occlusionConflict": False,
+            "capturedAt": None,
             "regions": [],
             "cardScreen": None,
             "bounds": last_bounds,
@@ -3314,6 +3325,7 @@ class MapMechanicRollerSession:
         match_already_previewed = False
         match_timing = {}
         invalid_click_guard_streak = 0
+        frame_expired_retry_streak = 0
         green_mask_empty_streak = 0
         green_patch_hint_emitted = False
         matched_screen_regions: list[dict[str, Any]] = []
@@ -3824,6 +3836,7 @@ class MapMechanicRollerSession:
                                         burst_frame,
                                         explicit_anchor=explicit_rel_anchor if (from_card_overlay and locked_card_identity is None) else None,
                                         hint_icon_size=None,
+                                        engine=engine,
                                     )
                                     b_status = str(b_loc.get("status") or "not_found")
                                     if b_status in ("ambiguous_multiple", "ambiguous_uncertain"):
@@ -3833,6 +3846,14 @@ class MapMechanicRollerSession:
                                         break
                                     if b_status == "unique" and isinstance(b_loc.get("card"), dict):
                                         b_card = b_loc["card"]
+                                        if b_card.get("screenClipped"):
+                                            stop_code = "screen_clipped"
+                                            stop_reason = (
+                                                f"卡片贴近屏幕边界导致文字裁切（{b_card.get('clipReason') or 'clipped'}），"
+                                                "为防止漏读词条已安全停止"
+                                            )
+                                            burst_aborted = True
+                                            break
                                         if locked_card_identity is not None:
                                             bcr = b_card["cardRegion"]
                                             b_cx = float(bcr["x"]) + float(bcr["width"]) / 2.0
@@ -3880,6 +3901,18 @@ class MapMechanicRollerSession:
                                         fallback_stage = "card_lost_fx_burst"
                                         break
                             if burst_aborted:
+                                break
+                            # 补扫命中后必须复查 screenClipped 与 occlusionConflict，绝不允许绕过停机直发点击！
+                            if obs.get("found") and obs.get("screenClipped"):
+                                stop_code = "screen_clipped"
+                                stop_reason = (
+                                    f"卡片贴近屏幕边界导致文字裁切（{obs.get('clipReason') or 'clipped'}），"
+                                    "为防止漏读词条已安全停止"
+                                )
+                                break
+                            if obs.get("found") and obs.get("occlusionConflict"):
+                                stop_code = "occlusion_conflict"
+                                stop_reason = "检测到卡片疑似被血条或特效遮挡且原图双读冲突，为防止漏判词条已安全停止"
                                 break
 
                     if not obs.get("found"):
@@ -4550,6 +4583,8 @@ class MapMechanicRollerSession:
                                     had_backoff=had_backoff_this_cycle,
                                 )
                         else:
+                            # 读回旧词（unchanged）必须立即清空 pending_jitter_key，严禁不连续的偶发单字误读凑成“连续两次复读”！
+                            pending_jitter_key = None
                             if (
                                 self.effect_confirm_deadline_ms > 0
                                 and last_clicked_currency
@@ -4957,6 +4992,15 @@ class MapMechanicRollerSession:
                             self.operations += 1
                             stop_code, stop_reason = click_code or "user_stopped", click_msg or "已停止"
                             break
+                        if click_code == "frame_expired":
+                            # 尚未按下且帧因首帧冷定位等原因超过硬截止：允许有限次（<=2）丢弃旧帧重新采集新鲜帧重试
+                            frame_expired_retry_streak += 1
+                            tracked_card_region = None
+                            self._prefetched_roi_frame = None
+                            if frame_expired_retry_streak <= 2:
+                                continue
+                            stop_code, stop_reason = click_code, click_msg or "连续多帧超过有效期限，已安全停止"
+                            break
                         if click_code == "card_lost":
                             invalid_click_guard_streak += 1
                             tracked_card_region = None
@@ -4976,6 +5020,7 @@ class MapMechanicRollerSession:
                         break
 
                     invalid_click_guard_streak = 0
+                    frame_expired_retry_streak = 0
                     # 锁定通过实时复验并成功点击的跨帧刚性几何基准（底边、通货栏固定 Y 与各槽位固定坐标，防单帧边界波动污染基准）
                     if (
                         not target_item.get("fxMatched")
@@ -5112,6 +5157,14 @@ class MapMechanicRollerSession:
                                 matched_screen_regions = []
                                 stop_reason = f"{base_done_reason}（未定位到卡片正文，未自动开启）"
                                 return
+                            if refresh.get("screenClipped"):
+                                matched_screen_regions = []
+                                stop_reason = f"{base_done_reason}（检测到卡片边界裁切，未自动开启）"
+                                return
+                            if refresh.get("occlusionConflict"):
+                                matched_screen_regions = []
+                                stop_reason = f"{base_done_reason}（检测到血条或特效遮挡冲突，未自动开启）"
+                                return
                             if not refresh["satisfied"]:
                                 matched_screen_regions = []
                                 if used_vaal:
@@ -5123,7 +5176,7 @@ class MapMechanicRollerSession:
                             ok_trig, trig_pt, _abort_code, abort_msg = self._execute_auto_trigger_body(
                                 refresh["rawObs"],
                                 last_window_bounds,
-                                frame_captured_at=time.monotonic(),
+                                frame_captured_at=refresh.get("capturedAt"),
                                 frame_window_gen=dict(self.current_window_generation or cur_win_gen),
                             )
                             if ok_trig:
@@ -5683,6 +5736,12 @@ def run_worker_loop() -> int:
                     current_stop_event = threading.Event()
                     local_stop = current_stop_event
                     cfg = cmd_msg.get("config") or {}
+                    run_id = str(cmd_msg.get("runId") or req_id or "")
+
+                    def _emit_run_event(ev_name: str, **ev_fields: Any) -> None:
+                        if run_id and "runId" not in ev_fields:
+                            ev_fields["runId"] = run_id
+                        emit(ev_name, **ev_fields)
 
                     def _runner():
                         try:
@@ -5691,12 +5750,14 @@ def run_worker_loop() -> int:
                                 stop_event=local_stop,
                                 engine=engine,
                             )
+                            if run_id and hasattr(session, "emit"):
+                                session.emit = _emit_run_event
                             active_session_ref[0] = session
                             if worker_grabber is not None and hasattr(session, "grabber") and session.grabber is None:
                                 session.grabber = worker_grabber
                             session.run_roll()
                         except Exception as exc:
-                            emit(
+                            _emit_run_event(
                                 "stopped",
                                 stopCode="runtime_error",
                                 reason=f"自动洗词异常退出：{exc}",
