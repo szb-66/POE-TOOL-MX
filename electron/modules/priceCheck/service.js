@@ -70,6 +70,15 @@ function createSentinelCaptureError() {
 const QUICK_PREVIEW_CLASS_RE = /^(?:物品类别|物品種類|物品种类|物品類別|Item Class)\s*[:：]\s*(.+)$/i
 const QUICK_PREVIEW_RARITY_RE = /^(?:稀\s*有\s*度|Rarity)\s*[:：]\s*(.+)$/i
 const QUICK_PREVIEW_FIELD_RE = /^[^:：]{1,24}[:：]/
+const ITEM_NOTE_LINE_RE = /^(?:Note|备注|備註|说明|說明)\s*[:：]/i
+const CJK_TEXT_RE = /[\u3400-\u9fff]/u
+
+export function needsPriceCheckLocalizationDictionary(rawText) {
+  const text = String(rawText || '').trim()
+  if (!text || !CJK_TEXT_RE.test(text)) return false
+  const lines = text.split(/\r?\n/).map(line => line.trim()).filter(Boolean)
+  return lines.some(line => !ITEM_NOTE_LINE_RE.test(line) && CJK_TEXT_RE.test(line))
+}
 
 export function extractQuickItemPreview(rawText) {
   const text = String(rawText || '').trim()
@@ -1173,6 +1182,7 @@ export class PriceCheckService {
     localizationProvider = () => [],
     localizationRevisionProvider = () => '',
     localizationStatusProvider = null,
+    ensurePriceCheckLocalization = null,
     mercenaryReferenceCatalog = null,
     appVersion = '',
     errorLog = null,
@@ -1214,6 +1224,7 @@ export class PriceCheckService {
     this.localizationProvider = localizationProvider
     this.localizationRevisionProvider = localizationRevisionProvider
     this.localizationStatusProvider = localizationStatusProvider
+    this.ensurePriceCheckLocalization = typeof ensurePriceCheckLocalization === 'function' ? ensurePriceCheckLocalization : null
     this.mercenaryReferenceCatalog = mercenaryReferenceCatalog
     this.appVersion = String(appVersion || '')
     this.errorLog = errorLog || createPriceCheckErrorLog()
@@ -2737,7 +2748,7 @@ export class PriceCheckService {
               ? this.localizationStatusProvider()
               : this.localizationStatusProvider
             if (status && typeof status === 'object') {
-              throw formatMissingLocalizationError(error, status)
+              throw formatMissingLocalizationError(error, status, { usage: 'priceCheck' })
             }
           }
           throw error
@@ -2879,7 +2890,7 @@ export class PriceCheckService {
     }
   }
 
-  syncLocalizationRevision() {
+  syncLocalizationRevision({ resetActiveSession = true } = {}) {
     if (this.client.server?.id !== 'international') return
     const revision = String(this.localizationRevisionProvider() || '')
     if (revision === this.localizationRevision) return
@@ -2888,7 +2899,9 @@ export class PriceCheckService {
     this.listingLocalizer = null
     this.mercenaryResolver = null
     this.localizedCurrencyCache.clear()
-    this.clear()
+    if (resetActiveSession) {
+      this.clear()
+    }
   }
 
   getListingLocalizer() {
@@ -2937,7 +2950,7 @@ export class PriceCheckService {
   async check({ text, league, model, options = {}, reposition = true, execute = true, queryImmediately = true, source = 'capture' }) {
     this.assertEnabled()
     this.syncLocalizationRevision()
-    const localizationRevision = this.localizationRevision
+    let localizationRevision = this.localizationRevision
     options = this.sanitizeOptions(options)
     queryImmediately = queryImmediately === true
     const rawItemText = typeof text === 'string' ? recoverGbkSignedCharMojibake(text) : ''
@@ -2982,6 +2995,48 @@ export class PriceCheckService {
     let currentModel
     const trustedModel = model ? this.rerunTrustedModels.get(model) || null : null
     if (trustedModel) this.rerunTrustedModels.delete(model)
+    if (
+      !model
+      && this.client.server?.id === 'international'
+      && typeof this.ensurePriceCheckLocalization === 'function'
+      && rawItemText
+      && !isClipboardCaptureSentinel(rawItemText)
+      && !detectPoe2ItemText(rawItemText)
+      && needsPriceCheckLocalizationDictionary(rawItemText)
+      && !this.localizationRevision
+      && !(this.localizationProvider?.()?.length)
+    ) {
+      try {
+        await this.ensurePriceCheckLocalization()
+      } catch (error) {
+        if (controller.signal.aborted || requestSequence !== this.requestSequence) {
+          throw new DOMException('查询已取消', 'AbortError')
+        }
+        if (!error?.priceCheckErrorLogged) {
+          this.recordFailure('parse', error, { league, options, itemText, model, source })
+        }
+        this.createOverlay({
+          status: 'error',
+          error: {
+            code: error?.code || 'LOCALIZATION_UNAVAILABLE',
+            message: error?.message || '自动拉取国际服只读查价词库失败，请检查网络连接后重试'
+          },
+          errorEntryId: error?.priceCheckErrorEntryId || '',
+          failureReason: error?.priceCheckFailureReason || '',
+          failureStage: error?.priceCheckFailureStage || '',
+          catalog: this.catalogStatus,
+          auth: this.auth.getStatus(),
+          league
+        }, { reposition })
+        try { error.priceCheckOverlayShown = true } catch { /* 冻结错误对象不影响抛出 */ }
+        throw error
+      }
+      if (controller.signal.aborted || requestSequence !== this.requestSequence) {
+        throw new DOMException('查询已取消', 'AbortError')
+      }
+      this.syncLocalizationRevision({ resetActiveSession: false })
+      localizationRevision = this.localizationRevision
+    }
     try {
       currentModel = model
         ? this.callRule(

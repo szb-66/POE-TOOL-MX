@@ -109,21 +109,26 @@ function formatThirdPartyRepairGuidance(status) {
   return '请先在 Steam 验证游戏文件完整性（或官网版运行游戏目录内的 PackCheck.exe），再回到「游戏汉化」页面重置为英文原版或切简体'
 }
 
-export function formatMissingLocalizationError(error, status) {
+export function formatMissingLocalizationError(error, status, { usage = 'automation' } = {}) {
+  const isPriceCheck = usage === 'priceCheck'
   let message = '当前为国际服模式且未启用流放助手内置汉化，无法解析中文文本（不支持第三方汉化包）；请先在「游戏汉化」页面应用助手简体汉化，或恢复英文原版客户端后再试'
   if (status?.mappingState === 'unavailable') {
     message = status.mappingWarning
       ? `国际服汉化映射已失效：${status.mappingWarning}`
       : '国际服汉化映射已失效，请先在「游戏汉化」页面重新切简体后再试'
   } else if (status?.mode === 'traditional') {
-    message = '当前游戏为繁体中文且未加载简体映射词库，国际服自动处理暂不支持繁体文本；请在「游戏汉化」页面切换为简体或恢复英文原版后再试'
+    message = isPriceCheck
+      ? '当前游戏为繁体中文，尚未加载本地只读查价词库（查价原生支持繁体中文，无需修改游戏文件）；请保持网络畅通后重试查价以自动下载只读词库'
+      : '当前游戏为繁体中文且未加载简体映射词库，自动洗图与自动做装流程暂不支持繁体文本（查价功能不受影响）；如需使用自动洗图/做装，请在「游戏汉化」页面切换为简体或恢复英文原版后再试'
   } else {
     const signals = resolveStatusThirdPartySignals(status)
     const configLanguage = resolveStatusConfigLanguage(status)
     if (signals.length > 0) {
       message = `当前国际服客户端检测到第三方汉化补丁文件残留，助手不支持第三方汉化包；${formatThirdPartyRepairGuidance(status)}`
     } else if (configLanguage && configLanguage !== 'en' && configLanguage !== 'missing') {
-      if (configLanguage === 'fr') {
+      if (isPriceCheck && configLanguage === 'zh-TW') {
+        message = '当前国际服游戏为官方繁体中文（zh-TW），尚未加载本地只读查价词库（查价原生支持繁体中文，无需修改游戏文件）；请保持网络畅通后重试查价以自动下载只读词库'
+      } else if (configLanguage === 'fr') {
         message = '当前国际服游戏配置语言仍停留在法语汉化槽位（fr）且未启用助手内置汉化；请前往「游戏汉化」点击「重置为英文原版」（或在游戏设置中切回 English），或重新启用助手内置简体汉化后再试'
       } else if (configLanguage === 'duplicate') {
         message = '当前国际服游戏配置文件存在重复的语言项且未启用助手内置汉化；请前往「游戏汉化」点击「重置为英文原版」，或启用助手内置简体汉化后再试'

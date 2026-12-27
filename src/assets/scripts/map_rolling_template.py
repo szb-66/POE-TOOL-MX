@@ -1170,15 +1170,15 @@ def rolling_target_label():
 def item_matches_rolling_target(item_data):
     category = str((item_data or {}).get("category") or (item_data or {}).get("itemClass") or "")
     if map_config.get("targetKind") == "heist":
-        return category in ("契约", "蓝图")
+        return category in ("契约", "蓝图", "契約", "契約書", "藍圖")
     if map_config.get("targetKind") == "chart":
-        return category == "海图"
-    if category not in ("异界地图", "地图", "裂隙之石"):
+        return category in ("海图", "海圖")
+    if category not in ("异界地图", "地图", "裂隙之石", "異界地圖", "地圖", "裂痕石"):
         category = globals().get("localization_snapshot", {}).get("structureAliases", {}).get(category, category)
-    return category in ("异界地图", "地图", "裂隙之石", "Maps", "Maps (Low)", "Maps (Mid)", "Maps (Top)", "Maps (Uber)") and not (item_data or {}).get("isQuestItem")
+    return category in ("异界地图", "地图", "裂隙之石", "異界地圖", "地圖", "裂痕石", "Maps", "Maps (Low)", "Maps (Mid)", "Maps (Top)", "Maps (Uber)") and not (item_data or {}).get("isQuestItem")
 
 def rolling_item_level_label(item_data):
-    if ((item_data or {}).get("category") or (item_data or {}).get("itemClass")) == "裂隙之石":
+    if ((item_data or {}).get("category") or (item_data or {}).get("itemClass")) in ("裂隙之石", "裂痕石"):
         return f"物品等级 {int((item_data or {}).get('level', 0))}"
     if map_config.get("targetKind") in ("chart", "heist"):
         return f"区域等级 {int((item_data or {}).get('areaLevel', 0))}"
@@ -2392,31 +2392,31 @@ def get_stat_value(item_data, key):
         val = int(item_data.get('moreMaps', 0))
         if val == 0:
             for mod in item_data.get('implicitMods', []) + item_data.get('explicitMods', []):
-                if '地图' in mod and '掉落' in mod:
+                if ('地图' in mod or '地圖' in mod) and '掉落' in mod:
                     val = max(val, extract_number(mod))
     elif key == 'moreScarabs':
         val = int(item_data.get('moreScarabs', 0))
         if val == 0:
             for mod in item_data.get('implicitMods', []) + item_data.get('explicitMods', []):
-                if '圣甲虫' in mod:
+                if '圣甲虫' in mod or '聖甲蟲' in mod:
                     val = max(val, extract_number(mod))
     elif key == 'moreThreads':
         val = int(item_data.get('moreThreads', 0))
         if val == 0:
             for mod in item_data.get('implicitMods', []) + item_data.get('explicitMods', []):
-                if '丝线' in mod:
+                if '丝线' in mod or '絲線' in mod or '綢帶' in mod or '绸带' in mod:
                     val = max(val, extract_number(mod))
     elif key == 'atlasDrops':
         val = int(item_data.get('atlasDrops', 0))
         if val == 0:
             for mod in item_data.get('implicitMods', []) + item_data.get('explicitMods', []):
-                if '异界掉落' in mod or '异界图鉴掉落' in mod:
+                if '异界掉落' in mod or '异界图鉴掉落' in mod or '異界掉落' in mod or '輿圖掉落' in mod:
                     val = max(val, extract_number(mod))
     elif key == 'moreCurrency':
         val = int(item_data.get('moreCurrency', 0))
         if val == 0:
             for mod in item_data.get('implicitMods', []) + item_data.get('explicitMods', []):
-                if '通货' in mod:
+                if '通货' in mod or '通貨' in mod:
                     val = max(val, extract_number(mod))
                 
     return val

@@ -651,23 +651,29 @@ def parse_item_header(text):
     is_unmodifiable = False
     is_unidentified = False
     for line in lines:
-        tier_match = re.fullmatch(r"(?:Item Tier|物品阶级)[：:]\s*([0-9]+)\s*", line)
+        plain_line = re.sub(r"^##\s+", "", line)
+        tier_match = re.fullmatch(r"(?:Item Tier|物品阶级|物品階級)\s*[：:]\s*([0-9]+)\s*", plain_line)
         if tier_match:
             value = int(tier_match.group(1))
             if 0 < value <= 9007199254740991:
                 item_tier = value
-        if line.startswith("物品等级:") or line.startswith("Item Level:"):
+        level_match = re.match(r"^(?:Item Level|物品等级|物品等級)\s*[：:]\s*([0-9]+)\b", plain_line)
+        if level_match:
             try:
-                item_level = int(line.split(":", 1)[1].strip())
+                item_level = int(level_match.group(1))
             except (TypeError, ValueError):
                 item_level = 0
-        elif line in ("已腐化", "Corrupted"):
+        elif plain_line in ("已腐化", "已汙染", "已污染", "二次腐化", "二次汙染", "二次污染", "Corrupted", "Twice Corrupted"):
             is_corrupted = True
-        elif line in ("已复制", "已複製", "Mirrored"):
+        elif plain_line in ("已复制", "已複製", "镜像复制", "鏡像複製", "Mirrored"):
             is_mirrored = True
-        elif line in ("不可修改", "Unmodifiable"):
+        elif plain_line in ("不可修改", "不可改变", "不可改變", "無法改變", "不可調整的", "不可调整的", "Unmodifiable", "Cannot be modified"):
             is_unmodifiable = True
-        elif line in ("未鉴定", "未鑑定", "Unidentified"):
+        elif plain_line in ("未鉴定", "未鑑定", "Unidentified") or re.fullmatch(
+            r"(?:未鉴定|未鑑定|Unidentified)\s*[（(]\s*(?:(?:Tier|阶级|階級|等阶|等階|位阶|位階|階層|T)\s*[:：]?\s*[1-9]\d{0,2}|[1-9]\d{0,2}\s*[阶階])\s*[）)]",
+            plain_line,
+            re.IGNORECASE,
+        ):
             is_unidentified = True
     return {
         "category": category,

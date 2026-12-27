@@ -117,7 +117,7 @@ function mapLocalizationDiagnosticStage(phase) {
 }
 
 export class LocalizationService extends EventEmitter {
-  constructor({ storageRoot, executable, configPath, serverId = 'cn', downloader, helper, discover = discoverGameClients, inspect = inspectGameClient, assertWritable = assertGameClientWritable, verifyInstalled = createInstalledLocalizationVerifier(), diagnosticEvents = null, onVersionEvent = null, logger = null, featureUsage = null, onClientKindDetected = null, affixPatchService = null, now = () => new Date(), ...options } = {}) {
+  constructor({ storageRoot, executable, configPath, serverId = 'cn', downloader, helper, discover = discoverGameClients, inspect = inspectGameClient, assertWritable = assertGameClientWritable, verifyInstalled = createInstalledLocalizationVerifier(), diagnosticEvents = null, onVersionEvent = null, logger = null, featureUsage = null, onClientKindDetected = null, affixPatchService = null, now = () => new Date(), priceCheckFetchCooldownMs = 60 * 1000, ...options } = {}) {
     super()
     this.storageRoot = storageRoot
     this.serverId = serverId
@@ -147,6 +147,10 @@ export class LocalizationService extends EventEmitter {
     this.clearedClients = new Set()
     this.reconcileAttempted = new Set()
     this.reconcilePending = null
+    this.priceCheckFetchPending = null
+    this.priceCheckFetchFailedAt = 0
+    this.priceCheckFetchLastError = null
+    this.priceCheckFetchCooldownMs = Math.max(0, Number(priceCheckFetchCooldownMs) || 0)
     this.discoveredOnce = false
     this.selectionSeq = 0
     this.state = {
@@ -430,6 +434,153 @@ export class LocalizationService extends EventEmitter {
     this.refreshActiveValidation()
     return this.priceCheckFallbackBundle()?.manifest.releaseId || ''
   }
+  nowMs() {
+    const current = this.now()
+    if (current instanceof Date) return current.getTime()
+    const value = Number(current)
+    return Number.isFinite(value) ? value : Date.now()
+  }
+  /**
+   * 国际服查价专用：当本地尚无任何已验证词库包时，静默按需拉取并验签官方词库包到只读缓存 ready.json。
+   * 绝对不探测、不读取、不写入游戏客户端目录，也不启用游戏本体汉化补丁。
+   */
+  ensurePriceCheckDictionary({ force = false } = {}) {
+    if (this.serverId !== 'international') {
+      return Promise.resolve({ ready: false, skipped: true, reason: 'non_international', revision: '', entryCount: 0 })
+    }
+    if (this.state.closing) {
+      return Promise.reject(Object.assign(new Error('助手正在退出或重启，暂不拉取只读查价词库'), {
+        code: 'LOCALIZATION_UNAVAILABLE',
+        reasonCode: 'service_closing',
+        priceCheckDictionaryFetchFailed: true
+      }))
+    }
+    this.refreshActiveValidation()
+    const existing = this.priceCheckFallbackBundle()
+    if (existing?.entries?.length) {
+      this.priceCheckFetchFailedAt = 0
+      this.priceCheckFetchLastError = null
+      return Promise.resolve({
+        ready: true,
+        source: 'cache',
+        revision: existing.manifest?.releaseId || '',
+        gameVersion: existing.manifest?.gameVersion || '',
+        entryCount: existing.entries.length
+      })
+    }
+    if (this.priceCheckFetchPending) {
+      return this.priceCheckFetchPending
+    }
+    const nowMs = this.nowMs()
+    if (!force && this.priceCheckFetchFailedAt > 0 && this.priceCheckFetchCooldownMs > 0) {
+      const elapsed = nowMs - this.priceCheckFetchFailedAt
+      if (elapsed >= 0 && elapsed < this.priceCheckFetchCooldownMs) {
+        const retryAfterMs = this.priceCheckFetchCooldownMs - elapsed
+        const waitSeconds = Math.max(1, Math.ceil(retryAfterMs / 1000))
+        return Promise.reject(Object.assign(
+          new Error(`自动拉取国际服只读查价词库刚刚失败，正在短暂冷却中（约 ${waitSeconds} 秒后自动重试）；此过程不会修改游戏文件，请检查网络连接后重试查价`),
+          {
+            code: 'LOCALIZATION_UNAVAILABLE',
+            reasonCode: 'price_check_dictionary_cooldown',
+            cooldownActive: true,
+            retryAfterMs,
+            priceCheckDictionaryFetchFailed: true,
+            cause: this.priceCheckFetchLastError || undefined
+          }
+        ))
+      }
+    }
+    if (typeof this.downloader?.check !== 'function' || typeof this.downloader?.download !== 'function') {
+      return Promise.reject(Object.assign(
+        new Error('当前环境未配置国际服只读查价词库下载器，无法解析中文物品'),
+        {
+          code: 'LOCALIZATION_UNAVAILABLE',
+          reasonCode: 'downloader_unavailable',
+          priceCheckDictionaryFetchFailed: true
+        }
+      ))
+    }
+
+    const task = (async () => {
+      try {
+        if (this.pending) {
+          await this.pending.catch(() => { /* 前序任务异常由原调用方处理 */ })
+        }
+        if (this.state.closing) {
+          throw Object.assign(new Error('助手正在退出或重启，暂不拉取只读查价词库'), {
+            code: 'LOCALIZATION_UNAVAILABLE',
+            reasonCode: 'service_closing',
+            priceCheckDictionaryFetchFailed: true
+          })
+        }
+        this.refreshActiveValidation()
+        const afterWait = this.priceCheckFallbackBundle()
+        if (afterWait?.entries?.length) {
+          this.priceCheckFetchFailedAt = 0
+          this.priceCheckFetchLastError = null
+          return {
+            ready: true,
+            source: 'cache',
+            revision: afterWait.manifest?.releaseId || '',
+            gameVersion: afterWait.manifest?.gameVersion || '',
+            entryCount: afterWait.entries.length
+          }
+        }
+        const update = await this.downloader.check()
+        await this.downloader.download(() => {})
+        const loaded = typeof this.downloader.loadAsync === 'function'
+          ? await this.downloader.loadAsync('ready.json')
+          : this.downloader.load?.('ready.json')
+        if (!loaded?.entries?.length || (update?.releaseId && loaded.manifest?.releaseId !== update.releaseId)) {
+          throw Object.assign(
+            new Error('自动拉取的国际服只读查价词库校验未通过，未修改游戏文件；请稍后重试查价'),
+            {
+              code: 'LOCALIZATION_UNAVAILABLE',
+              reasonCode: 'data_invalid',
+              priceCheckDictionaryFetchFailed: true
+            }
+          )
+        }
+        this.ready = loaded
+        this.priceCheckHistoryBundle = undefined
+        this.priceCheckFetchFailedAt = 0
+        this.priceCheckFetchLastError = null
+        return {
+          ready: true,
+          source: 'downloaded',
+          revision: loaded.manifest?.releaseId || '',
+          gameVersion: loaded.manifest?.gameVersion || '',
+          entryCount: loaded.entries.length
+        }
+      } catch (error) {
+        this.priceCheckFetchFailedAt = this.nowMs()
+        this.priceCheckFetchLastError = error
+        try {
+          this.logger?.warn?.('localization', `[price-check-readonly-dict] failed: ${error?.code || 'ERROR'} ${error?.message || ''}`)
+        } catch { /* 日志写入失败不影响错误返回 */ }
+        if (error?.priceCheckDictionaryFetchFailed && error?.code === 'LOCALIZATION_UNAVAILABLE') {
+          throw error
+        }
+        const detail = error?.code === 'LOCALIZATION_RESOURCE_UNAVAILABLE'
+          ? '无法连接翻译资源服务，请检查网络连接'
+          : (error?.message ? String(error.message) : '资源拉取或校验异常')
+        throw Object.assign(
+          new Error(`当前为国际服中文物品，自动拉取只读查价词库失败（${detail}）；此过程不会修改游戏文件，请检查网络连接后稍后重试查价`),
+          {
+            code: 'LOCALIZATION_UNAVAILABLE',
+            reasonCode: safeDiagnosticToken(error?.reasonCode) || inferLocalizationReasonCode(error?.code),
+            priceCheckDictionaryFetchFailed: true,
+            cause: error
+          }
+        )
+      } finally {
+        if (this.priceCheckFetchPending === task) this.priceCheckFetchPending = null
+      }
+    })()
+
+    this.priceCheckFetchPending = task
+    return task
+  }
   getOtherActiveClientInfo() {
     const currentKind = normalizeClientKind(this.state.clientKind)
     const otherKind = otherClientKind(currentKind)
@@ -567,6 +718,7 @@ export class LocalizationService extends EventEmitter {
     this.publish({ closing: true })
     // Finish native commit and signed-dictionary activation before closing its pipes.
     await this.reconcilePending?.catch(() => { /* 只读核验收尾 */ })
+    await this.priceCheckFetchPending?.catch(() => { /* 只读查价词库拉取收尾 */ })
     await this.pending?.catch(() => { /* 等待前序任务收尾，原异常已由触发方处理 */ })
     await this.helper.waitForIdle?.()
   }
