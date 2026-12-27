@@ -4862,13 +4862,20 @@ def propose_card_rois_540p(
             union = max(1, area_cur + area_kept - inter)
             iou = inter / float(union)
             cur_cover = inter / float(area_cur)
-            # 无种子碎片提名（text_dark_540p 等）允许与已保留的同区提名或高覆盖带种子提名合理归并，
-            # 防止单张卡片裂出 9+ 个重叠碎片拖垮精验；而不同独立 seedPoint 永远不合并！
+            # 无种子碎片提名（text_dark_540p 等）仅允许：
+            # 1) 与另一无种子提名（kept_seed is None）按 IoU >= 0.30 互并；
+            # 2) 若 kept 带独立种子（kept_seed is not None），仅当无种子中心紧贴 kept_seed 对应同一张卡时才归并，
+            #    严禁向上/向下 432px 的大 ROI 吞并位于上方 20px/60px 的独立疑似卡！
             is_unseeded_overlap = (
                 item_seed is None
                 and (
                     (iou >= 0.30 and kept_seed is None)
-                    or (cur_cover >= 0.52 and kx1 <= cx <= kx2 and ky1 <= cy <= ky2)
+                    or (
+                        kept_seed is not None
+                        and cur_cover >= 0.52
+                        and abs(cx - float(kept_seed[0])) <= float(full_w) * 0.08
+                        and 0.0 <= (float(kept_seed[1]) - cy) <= float(full_h) * 0.16
+                    )
                 )
             )
             if (
@@ -4942,8 +4949,37 @@ def _refine_card_above_tray_seed(
         or int(cv2.countNonZero(wide_dark)) < min_seed_dark_px
     ):
         return []
+    def _filter_cards_for_seed(raw_cards: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        out: list[dict[str, Any]] = []
+        for card in raw_cards:
+            cr = card["cardRegion"]
+            c_bot = int(cr["y"]) + int(cr["height"])
+            c_cx = int(cr["x"]) + int(cr["width"]) / 2.0
+            gap_y = int(seed_point[1]) - c_bot
+            if -int(icon_est * 0.4) <= gap_y <= max(80, int(round(full_h * 0.09))) and abs(c_cx - seed_point[0]) <= max(
+                135.0, float(cr["width"]) * 0.52
+            ):
+                tray_pad_x = max(36, int(round(int(cr["width"]) * 0.14)))
+                tx1 = max(0, int(cr["x"]) - tray_pad_x)
+                tx2 = min(full_w, int(cr["x"]) + int(cr["width"]) + tray_pad_x)
+                ty1 = max(0, c_bot - max(4, int(round(full_h * 0.005))))
+                ty2 = min(full_h, c_bot + max(56, int(round(full_h * 0.092))))
+                out.append(
+                    {
+                        **card,
+                        "trayRegion": {
+                            "x": tx1,
+                            "y": ty1,
+                            "width": max(1, tx2 - tx1),
+                            "height": max(1, ty2 - ty1),
+                        },
+                    }
+                )
+        return out
+
     # 优先用种子正上方锚点走极速直达路径（~8ms，跳过重型全 ROI 4 套形态学聚类；每个独立托盘种子均有独立 seed_point，
-    # 同屏多卡各自命中互不干扰）；未命中时无缝回退 max_cards=4 完整局部定位。
+    # 同屏多卡各自命中互不干扰）；先按 gap_y 与水平对齐过滤出 matched，若 matched 为空（例如垂直紧邻双卡中
+    # fast_anchor 命中了上方卡片被 gap_y 过滤），无缝回退 max_cards=4 完整局部定位再过滤！
     fast_anchor = (
         float(seed_point[0]),
         float(max(oy + sub_y1 + 12, int(seed_point[1]) - max(42, int(round(full_h * 0.085))))),
@@ -4956,7 +4992,8 @@ def _refine_card_above_tray_seed(
         max_cards=1,
         exclude_hud=False,
     )
-    if not cards:
+    matched = _filter_cards_for_seed(cards)
+    if not matched:
         cards = locate_mechanic_cards(
             sub,
             anchor=None,
@@ -4965,33 +5002,7 @@ def _refine_card_above_tray_seed(
             max_cards=4,
             exclude_hud=False,
         )
-    if not cards:
-        return []
-    matched: list[dict[str, Any]] = []
-    for card in cards:
-        cr = card["cardRegion"]
-        c_bot = int(cr["y"]) + int(cr["height"])
-        c_cx = int(cr["x"]) + int(cr["width"]) / 2.0
-        gap_y = int(seed_point[1]) - c_bot
-        if -int(icon_est * 0.4) <= gap_y <= max(80, int(round(full_h * 0.09))) and abs(c_cx - seed_point[0]) <= max(
-            135.0, float(cr["width"]) * 0.52
-        ):
-            tray_pad_x = max(36, int(round(int(cr["width"]) * 0.14)))
-            tx1 = max(0, int(cr["x"]) - tray_pad_x)
-            tx2 = min(full_w, int(cr["x"]) + int(cr["width"]) + tray_pad_x)
-            ty1 = max(0, c_bot - max(4, int(round(full_h * 0.005))))
-            ty2 = min(full_h, c_bot + max(56, int(round(full_h * 0.092))))
-            matched.append(
-                {
-                    **card,
-                    "trayRegion": {
-                        "x": tx1,
-                        "y": ty1,
-                        "width": max(1, tx2 - tx1),
-                        "height": max(1, ty2 - ty1),
-                    },
-                }
-            )
+        matched = _filter_cards_for_seed(cards)
     return matched
 
 
@@ -5018,7 +5029,7 @@ _MECHANIC_TITLE_POSITIVE_RE = re.compile(
     r"扭曲|植株|枯萎|凋零|[远遠]征|庄园|莊園|奥术|奧術|制图|製圖|珠宝|珠寶|命运|命運|"
     r"strongbox|chest|cache|coffer|vault|roots?|primal|vivid|wild|brambles?|harvest|plot|seed|pod|bulb|"
     r"grain|maw|vine|crop|grove|essence|shrine|altar|relic|lockbox|arcanist|artisan|cartographer|diviner|"
-    r"gemcutter|jeweller|ornate|armourer|blacksmith)",
+    r"gemcutter|jeweller|ornate|armourer|blacksmith|remnant|runic|monolith)",
     re.IGNORECASE,
 )
 
@@ -5075,11 +5086,19 @@ _MECHANIC_BODY_POSITIVE_KEYWORDS = (
     "detonates",
     "freezes",
     "wildwoodwisp",
+    "essence",
+    "imprisoned",
+    "remnant",
+    "expedition",
+    "containeditems",
+    "quantityofcontained",
+    "rarityofcontained",
+    "additionalitems",
 )
 
 
 def _fast_ocr_title_texts(ocr_engine: Any, title_bgr: np.ndarray, *, frame_height: int) -> list[str] | None:
-    """标题栏极速切行 text_rec 直认（单行 1 块 / 双行稀有上下等分 2 块，~25ms 替代 80ms 完整 Det+Rec）。"""
+    """标题栏极速切行 text_rec 直认（高标题框按水平亮度投影谷底切双行，无明确双行谷底时保持单行整块直认不腰斩）。"""
     text_rec = getattr(ocr_engine, "text_rec", None)
     if not callable(text_rec) or title_bgr is None or title_bgr.size == 0:
         return None
@@ -5097,13 +5116,43 @@ def _fast_ocr_title_texts(ocr_engine: Any, title_bgr: np.ndarray, *, frame_heigh
     if ih_in < 8 or iw_in < 20:
         return None
 
-    is_double = ih_in >= max(34, int(round(frame_height * 0.036)))
     raw_strips: list[np.ndarray] = []
-    if is_double:
-        mid = ih_in // 2
-        ov = max(2, int(round(ih_in * 0.05)))
-        raw_strips.append(inner[: min(ih_in, mid + ov), :])
-        raw_strips.append(inner[max(0, mid - ov) :, :])
+    split_y: int | None = None
+    if ih_in >= max(34, int(round(frame_height * 0.036))):
+        # 使用通道最大值亮度投影（兼容金/黄/蓝/白各稀有度标题字色），过滤中亮度饰条横线并抗单行尖峰：
+        # 仅在中部存在明确双行暗谷时沿谷底切 2 行，避免盲目 mid = ih_in // 2 腰斩高框单行标题（如 54px 高框内的单行中文保险箱名）
+        lum = np.max(inner, axis=2).astype(np.float32)
+        bg_base = float(np.percentile(lum, 30))
+        hi_ref = float(np.percentile(lum, 94))
+        stroke_thr = max(118.0, bg_base + 42.0, min(176.0, hi_ref * 0.74))
+        row_proj = np.count_nonzero(lum >= stroke_thr, axis=1).astype(np.float32)
+        y_lo = max(4, int(round(ih_in * 0.28)))
+        y_hi = min(ih_in - 4, int(round(ih_in * 0.72)))
+        if y_hi > y_lo:
+            mid_slice = row_proj[y_lo:y_hi]
+            min_val = float(np.min(mid_slice))
+            valley_idxs = np.where(mid_slice <= min_val + 1.0)[0]
+            cand_y = int(y_lo + int(valley_idxs[len(valley_idxs) // 2])) if valley_idxs.size > 0 else (y_lo + int(np.argmin(mid_slice)))
+            top_slice = row_proj[:cand_y]
+            bot_slice = row_proj[cand_y + 1 :]
+            # 用 85 分位代表文字行峰高（避免单像素水平装饰线抬高峰值导致真文字行被低估）
+            top_peak = float(np.percentile(top_slice, 85)) if top_slice.size > 0 else 0.0
+            bot_peak = float(np.percentile(bot_slice, 85)) if bot_slice.size > 0 else 0.0
+            min_peak = min(top_peak, bot_peak)
+            top_active = int(np.count_nonzero(top_slice >= max(4.0, top_peak * 0.35))) if top_peak > 0 else 0
+            bot_active = int(np.count_nonzero(bot_slice >= max(4.0, bot_peak * 0.35))) if bot_peak > 0 else 0
+            if (
+                min_peak >= 8.0
+                and top_active >= 4
+                and bot_active >= 4
+                and (min_val <= 3.0 or min_val <= min_peak * 0.22)
+            ):
+                split_y = cand_y
+
+    if split_y is not None:
+        ov = max(1, min(3, int(round(ih_in * 0.04))))
+        raw_strips.append(inner[: min(ih_in, split_y + ov), :])
+        raw_strips.append(inner[max(0, split_y - ov) :, :])
     else:
         raw_strips.append(inner)
 
@@ -5214,7 +5263,27 @@ def _verify_mechanic_card_identity(
             t_frame_h = max(1, int(round(full_h * sc)))
         fast_t = _fast_ocr_title_texts(ocr_engine, work_title, frame_height=t_frame_h)
         if fast_t:
-            title_texts = fast_t
+            title_texts = list(fast_t)
+            fast_joined = " ".join(title_texts).strip()
+            # 若快路径标题既未命中黑名单也未命中正向玩法词根，回退一次 _ocr_region_lines 复核标题
+            # （对九头蛇等已命中正向标题的热路径 0ms 额外开销）
+            if (
+                fast_joined
+                and not _NON_MECHANIC_TITLE_BLACKLIST_RE.search(fast_joined)
+                and not _MECHANIC_TITLE_POSITIVE_RE.search(fast_joined)
+            ):
+                t_lines = _ocr_region_lines(ocr_engine, work_title, frame_height=t_frame_h, min_confidence=0.35)
+                fallback_texts = [
+                    str(item.get("text") or "").strip() for item in t_lines if str(item.get("text") or "").strip()
+                ]
+                if fallback_texts:
+                    fb_joined = " ".join(fallback_texts).strip()
+                    if (
+                        _NON_MECHANIC_TITLE_BLACKLIST_RE.search(fb_joined)
+                        or _MECHANIC_TITLE_POSITIVE_RE.search(fb_joined)
+                        or len(fb_joined) > len(fast_joined)
+                    ):
+                        title_texts = fallback_texts
         else:
             t_lines = _ocr_region_lines(ocr_engine, work_title, frame_height=t_frame_h, min_confidence=0.35)
             title_texts = [str(item.get("text") or "").strip() for item in t_lines if str(item.get("text") or "").strip()]

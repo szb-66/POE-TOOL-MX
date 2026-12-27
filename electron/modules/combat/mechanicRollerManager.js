@@ -1076,6 +1076,22 @@ export class MapMechanicRollerManager {
       }
       return
     }
+    const eventRunId = String(event.runId || event.requestId || '')
+    const isRunLifecycleEvent = (
+      kind === 'started'
+      || kind === 'progress'
+      || kind === 'clicked'
+      || kind === 'triggered'
+      || kind === 'affix_patch_hint'
+      || kind === 'match_preview'
+      || kind === 'match_reverted'
+    )
+    // 排空期或旧 runId 的非 stopped 迟到事件一律丢弃，严禁污染新轮次状态或误弹浮窗！
+    if (isRunLifecycleEvent) {
+      if (this._drainingSlowOcr || (this._activeRunId && eventRunId && eventRunId !== this._activeRunId)) {
+        return
+      }
+    }
     if (kind === 'started') {
       if (this.status === 'stopping' || !this.rollCommandSent) return
       this.status = 'running'

@@ -1878,3 +1878,278 @@ print(json.dumps({'ok': True, 'hydraTimings': hydra_timings, 'hydraClicks': hydr
     await mgr.cleanup()
   }
 })
+
+test('Batch1 #10: 三轮盲审对抗回归（紧邻上方疑似卡、垂直紧邻双真卡、英文精髓/远征、高框单行中文保险箱、排空/旧 runId 非 stopped 过滤）', async () => {
+  const hydraPath = 'C:/Users/A/AppData/Roaming/orca/agy-sessions/db1e1d2c32f9d78d1e508dcc2cd7b6a0/brain/3699ad11-9dc0-4d7f-a14d-bfc15e2fcf8a/.user_uploaded/uploaded_media_1798341681330.jpg'
+  const pyRes = runPy(`
+import json, os, sys, time
+sys.path.insert(0, ${JSON.stringify(SCRIPTS_DIR)})
+import cv2, numpy as np
+from PIL import Image, ImageDraw, ImageFont
+import map_mechanic_vision as v
+
+eng = v.get_ocr_engine()
+v.warmup_ocr_engine(eng)
+icon_map = {k: art for k, _n, art in v.load_currency_templates()}
+
+def load_font(sz):
+    for fp in ('C:/Windows/Fonts/msyh.ttc', 'C:/Windows/Fonts/simhei.ttf', 'C:/Windows/Fonts/arial.ttf'):
+        if os.path.isfile(fp):
+            return ImageFont.truetype(fp, sz)
+    return ImageFont.load_default()
+
+def paste_rgba(canvas, rgba, x, y, size):
+    w = max(8, int(round(size * rgba.shape[1] / rgba.shape[0])))
+    scaled = cv2.resize(rgba, (w, size), interpolation=cv2.INTER_AREA)
+    fh, fw = canvas.shape[:2]
+    x1, y1 = max(0, x), max(0, y)
+    x2, y2 = min(fw, x + w), min(fh, y + size)
+    if x2 <= x1 or y2 <= y1:
+        return
+    crop = scaled[y1 - y : y2 - y, x1 - x : x2 - x]
+    alpha = crop[:, :, 3:4].astype(np.float32) / 255.0
+    roi = canvas[y1:y2, x1:x2].astype(np.float32)
+    canvas[y1:y2, x1:x2] = np.clip(crop[:, :, :3].astype(np.float32) * alpha + roi * (1.0 - alpha), 0, 255).astype(np.uint8)
+
+def draw_card(canvas, cx, top_y, lines, currencies, rarity='rare', title='原始根须', *, title_h_override=None, center_single_title=False, compact=False):
+    H, W = canvas.shape[:2]
+    scale = H / 1080.0
+    cw = max(240, int(round((360 if compact else 410) * scale)))
+    hh = int(round(title_h_override * scale)) if title_h_override is not None else int(round((54 if rarity == 'rare' else 32) * scale))
+    line_h = max(18, int(round(22 * scale)))
+    bh = max(int(round((38 if compact else 46) * scale)), len(lines) * line_h + int(round((18 if compact else 26) * scale)))
+    x1 = max(0, int(round(cx - cw / 2)))
+    x2 = min(W, x1 + cw)
+    y1 = max(0, int(round(top_y)))
+    by1 = y1 + hh
+    by2 = min(H - 1, by1 + bh)
+    hdr_bg, border_c = ((20, 48, 80), (62, 172, 226)) if rarity == 'rare' else ((52, 54, 58), (168, 172, 178))
+    canvas[y1:by1, x1:x2] = hdr_bg
+    thk = max(2, int(round(3 * scale)))
+    cv2.rectangle(canvas, (x1, y1), (x2, y1 + thk), border_c, -1)
+    cv2.rectangle(canvas, (x1, by1 - thk), (x2, by1), border_c, -1)
+    cv2.rectangle(canvas, (x1 + thk, y1 + thk), (x1 + int(round(30 * scale)), by1 - thk), border_c, -1)
+    cv2.rectangle(canvas, (x2 - int(round(30 * scale)), y1 + thk), (x2 - thk, by1 - thk), border_c, -1)
+    canvas[by1:by2, x1:x2] = (12, 12, 14)
+    cv2.rectangle(canvas, (x1, by1), (x2, by2), border_c, max(2, int(round(2 * scale))))
+    pil = Image.fromarray(cv2.cvtColor(canvas, cv2.COLOR_BGR2RGB))
+    draw = ImageDraw.Draw(pil)
+    f_title = load_font(max(14, int(round(17 * scale))))
+    f_body = load_font(max(13, int(round(16 * scale))))
+    if title:
+        if center_single_title:
+            bbox = draw.textbbox((0, 0), title, font=f_title)
+            tw_t = bbox[2] - bbox[0]
+            th_t = bbox[3] - bbox[1]
+            tx = x1 + max(int(round(36 * scale)), int(round((cw - tw_t) / 2)))
+            ty = y1 + max(4, int(round((hh - th_t) / 2)) - 2)
+            draw.text((tx, ty), title, font=f_title, fill=(245, 224, 152))
+        else:
+            draw.text((x1 + int(round(68 * scale)), y1 + int(round(12 * scale))), title, font=f_title, fill=(245, 224, 152))
+    for i, text in enumerate(lines):
+        draw.text((x1 + int(round(18 * scale)), by1 + int(round(8 * scale)) + i * line_h), text, font=f_body, fill=(136, 152, 232))
+    canvas[:] = cv2.cvtColor(np.array(pil), cv2.COLOR_RGB2BGR)
+    icon_sz = max(24, int(round(36 * scale)))
+    gap = max(8, int(round(12 * scale)))
+    total_w = len(currencies) * icon_sz + max(0, len(currencies) - 1) * gap
+    sx = int(round((x1 + x2) / 2 - total_w / 2))
+    sy = by2 + max(6, int(round(10 * scale)))
+    for idx, k in enumerate(currencies):
+        ox = sx + idx * (icon_sz + gap)
+        pad = max(3, int(round(4 * scale)))
+        cv2.rectangle(canvas, (max(0, ox - pad), max(0, sy - pad)), (min(W - 1, ox + icon_sz + pad), min(H - 1, sy + icon_sz + pad)), (14, 14, 16), -1)
+        cv2.rectangle(canvas, (max(0, ox - pad), max(0, sy - pad)), (min(W - 1, ox + icon_sz + pad), min(H - 1, sy + icon_sz + pad)), (110, 102, 86), 1)
+        paste_rgba(canvas, icon_map[k], ox, sy, icon_sz)
+    return {'x': x1, 'y': y1, 'width': x2 - x1, 'height': by2 - y1}
+
+# 1. P0-A: 垂直紧邻紧凑双真卡 (560, 260) + (560, y2) for y2 in {440, 460, 480} 必须全部报 ambiguous_multiple！
+for y2 in (440, 460, 480):
+    img_v = np.full((1080, 1920, 3), (36, 40, 48), dtype=np.uint8)
+    draw_card(img_v, 560, 260, ['神圣动物生成率提高 40%'], ['chaos', 'scouring'], rarity='rare', title='原始根须', compact=True)
+    draw_card(img_v, 560, y2, ['神圣动物生成率提高 90%'], ['chaos', 'scouring'], rarity='rare', title='荒野根须', compact=True)
+    loc_v = v.locate_unique_mechanic_card_full_client(img_v, engine=eng)
+    assert loc_v['status'] == 'ambiguous_multiple', f'垂直紧邻双真卡 y2={y2} 未报 ambiguous_multiple: {loc_v}'
+
+# 2. P0-B: 九头蛇实景原图上方 20px / 60px 放置两暗槽疑似卡 -> 必报 ambiguous_uncertain（不可被下方带种子大 ROI 吞并）！
+hydra_above_statuses = {}
+hydra_timings = []
+if os.path.isfile(${JSON.stringify(hydraPath)}):
+    h_img = cv2.imdecode(np.fromfile(${JSON.stringify(hydraPath)}, dtype=np.uint8), cv2.IMREAD_COLOR)
+    for _ in range(3):
+        t0 = time.perf_counter()
+        loc_h = v.locate_unique_mechanic_card_full_client(h_img, engine=eng)
+        hydra_timings.append(round((time.perf_counter() - t0) * 1000.0, 2))
+        assert loc_h['status'] == 'unique', loc_h
+    assert sorted(hydra_timings)[1] <= 350.0, f'九头蛇定位中位耗时超 350ms: {hydra_timings}'
+    h_cr = loc_h['card']['cardRegion']
+    h_cx = int(round(h_cr['x'] + h_cr['width'] / 2.0))
+    # 场景 A：将九头蛇原图整体下移 240px（九头蛇真卡位于 y=326..540），在其正上方 20px / 60px 放置两暗槽疑似卡 -> 必报 ambiguous_uncertain！
+    h_shifted = np.zeros_like(h_img)
+    h_shifted[:240, :] = h_img[:240, :]
+    h_shifted[240:, :] = h_img[:-240, :]
+    shifted_top = int(h_cr['y']) + 240
+    for gap_above in (20, 60):
+        img_ha = h_shifted.copy()
+        sus_top = max(6, shifted_top - gap_above - 148)
+        sus_cr = draw_card(img_ha, h_cx, sus_top, ['物品数量提高 30%', '额外包含 2 个物品'], [], rarity='rare', title='荒野根须', compact=True)
+        slot_y = sus_cr['y'] + sus_cr['height'] + 8
+        cv2.rectangle(img_ha, (h_cx - 46, slot_y), (h_cx - 8, slot_y + 36), (14, 14, 16), -1)
+        cv2.rectangle(img_ha, (h_cx + 8, slot_y), (h_cx + 46, slot_y + 36), (14, 14, 16), -1)
+        loc_ha = v.locate_unique_mechanic_card_full_client(img_ha, engine=eng)
+        hydra_above_statuses[f'above_{gap_above}'] = loc_ha['status']
+        assert loc_ha['status'] in ('ambiguous_uncertain', 'ambiguous_multiple'), f'九头蛇正上方 {gap_above}px 两暗槽疑似卡被吞并: {loc_ha}'
+    # 场景 B：在未平移的九头蛇原图顶部 y=20 / y=60（紧邻左侧）与正下方放置两暗槽疑似卡 -> 同样必报 ambiguous_uncertain！
+    for y_top in (20, 60):
+        img_hb = h_img.copy()
+        sus_cx = max(220, int(h_cr['x']) - 210)
+        sus_cr = draw_card(img_hb, sus_cx, y_top, ['物品数量提高 30%', '额外包含 2 个物品'], [], rarity='rare', title='荒野根须', compact=True)
+        slot_y = sus_cr['y'] + sus_cr['height'] + 8
+        cv2.rectangle(img_hb, (sus_cx - 46, slot_y), (sus_cx - 8, slot_y + 36), (14, 14, 16), -1)
+        cv2.rectangle(img_hb, (sus_cx + 8, slot_y), (sus_cx + 46, slot_y + 36), (14, 14, 16), -1)
+        loc_hb = v.locate_unique_mechanic_card_full_client(img_hb, engine=eng)
+        hydra_above_statuses[f'side_y{y_top}'] = loc_hb['status']
+        assert loc_hb['status'] in ('ambiguous_uncertain', 'ambiguous_multiple'), f'九头蛇原图顶部 y={y_top} 两暗槽疑似卡被吞并: {loc_hb}'
+
+# 3. P1: 国际服英文精髓、英文远征、高框(54px)单行中文保险箱均须返回 unique，而「裂隙碎片」仍须严格拒认 not_found！
+positive_cases = [
+    ('en_essence_1', 'Spitefang Weaver', ['Screaming Essence of Greed'], 'rare', None, False),
+    ('en_essence_2', 'Marrowgnaw', ['Wailing Essence of Anger'], 'rare', None, False),
+    ('en_expedition', 'Runic Remnant', ['Quantity of Contained Items increased by 40%'], 'rare', None, False),
+    ('cn_tall_single_strongbox', '魔骨 藏宝箱', ['物品数量提高 35%'], 'rare', 54, True),
+]
+for label, title, lines, rar, th_ov, center_t in positive_cases:
+    img_p = np.full((1080, 1920, 3), (36, 40, 48), dtype=np.uint8)
+    draw_card(img_p, 960, 260, lines, ['chaos', 'scouring'], rarity=rar, title=title, title_h_override=th_ov, center_single_title=center_t)
+    loc_p = v.locate_unique_mechanic_card_full_client(img_p, engine=eng)
+    assert loc_p['status'] == 'unique', f'{label} ({title}) 误杀: {loc_p}'
+
+img_neg = np.full((1080, 1920, 3), (36, 40, 48), dtype=np.uint8)
+draw_card(img_neg, 960, 260, ['物品数量提高 20%'], ['chaos', 'scouring'], rarity='rare', title='裂隙碎片')
+loc_neg = v.locate_unique_mechanic_card_full_client(img_neg, engine=eng)
+assert loc_neg['status'] == 'not_found', f'裂隙碎片必须仍为 not_found: {loc_neg}'
+
+print(json.dumps({'ok': True, 'hydraTimings': hydra_timings, 'hydraAboveStatuses': hydra_above_statuses}))
+`)
+  assert.equal(pyRes.ok, true)
+
+  // 4. P2: 排空期 & 新轮次运行期收到旧 runId 的非 stopped 迟到事件（含 match_preview / progress / clicked / triggered / started / match_reverted）均须静默过滤！
+  const defCfg = createDefaultMechanicRollerConfig('cn')
+  const makeChild = pid => {
+    const child = new EventEmitter()
+    child.pid = pid
+    child.killed = false
+    child.exitCode = null
+    child.stdout = new PassThrough()
+    child.stderr = new PassThrough()
+    child.stdin = {
+      destroyed: false,
+      written: [],
+      write(data) { this.written.push(String(data)); return true }
+    }
+    child.kill = () => {
+      if (!child.killed) {
+        child.killed = true
+        child.exitCode = 0
+        child.emit('close', 0)
+      }
+      return true
+    }
+    return child
+  }
+
+  const lock = new AutomationLock()
+  const children = []
+  const overlayCalls = []
+  const emittedEvents = []
+  const fakeOverlay = {
+    handleStatus: payload => overlayCalls.push({ type: 'status', payload }),
+    hide: () => overlayCalls.push({ type: 'hide' }),
+    destroy: () => {}
+  }
+  const mgr = new MapMechanicRollerManager({
+    platform: 'linux',
+    automationLock: lock,
+    stopGraceMs: 50,
+    feedbackOverlay: fakeOverlay,
+    onStatus: s => emittedEvents.push(s),
+    python: { detectPythonPath: () => 'python' },
+    resolveScriptPath: () => 'fake.py',
+    spawnOperation: () => {
+      const c = makeChild(17000 + children.length)
+      children.push(c)
+      setTimeout(() => c.stdout.write(`EVENT ${JSON.stringify({ event: 'ready' })}\n`), 5)
+      return c
+    },
+    stopProcess: async t => { t.kill(); return true }
+  })
+  mgr.syncRuntimeConfig({ enabled: true, config: { ...defCfg, enabled: true } })
+  const r1 = await mgr.start({ config: { ...defCfg, enabled: true } })
+  assert.equal(r1.success, true)
+  children[0].stdout.write(`EVENT ${JSON.stringify({ event: 'started', runId: r1.runId, maxOperations: 100 })}\n`)
+  await new Promise(r => setTimeout(r, 10))
+
+  // 触发健康慢 OCR 排空态
+  const origWrite = children[0].stdin.write.bind(children[0].stdin)
+  children[0].stdin.write = data => {
+    origWrite(data)
+    const parsed = JSON.parse(String(data).trim())
+    if (parsed.cmd === 'stop') {
+      children[0].stdout.write(`EVENT ${JSON.stringify({ event: 'stop_ack', requestId: parsed.requestId, inputFrozen: true, inputReleased: true })}\n`)
+    }
+    return true
+  }
+  const stopRes = await mgr.stop('shortcut')
+  assert.equal(stopRes.success, true)
+  assert.equal(stopRes.workerPreserved, true)
+
+  const overlayCountAtDrain = overlayCalls.length
+  const obsSeqAtDrain = mgr.observationSeq
+  // 排空期发送全部非 stopped 迟到事件 -> 必须全部丢弃，不得弹浮窗或污染状态！
+  for (const lateEv of [
+    { event: 'started', runId: r1.runId, maxOperations: 999 },
+    { event: 'progress', runId: r1.runId, operations: 77, observation: { affixLines: ['stale-drain'] } },
+    { event: 'clicked', runId: r1.runId, operations: 78, currency: 'chaos' },
+    { event: 'triggered', runId: r1.runId, operations: 79, point: { x: 10, y: 10 } },
+    { event: 'match_preview', runId: r1.runId, operations: 80, stopCode: 'matched', reason: 'stale-drain-match' },
+    { event: 'match_reverted', runId: r1.runId, operations: 81 }
+  ]) {
+    children[0].stdout.write(`EVENT ${JSON.stringify(lateEv)}\n`)
+  }
+  await new Promise(r => setTimeout(r, 15))
+  assert.equal(mgr.getStatus().status, 'idle')
+  assert.equal(mgr.getStatus().operations, 0)
+  assert.notEqual(mgr.getStatus().lastStopReason, 'stale-drain-match')
+  assert.equal(mgr.observationSeq, obsSeqAtDrain)
+  assert.equal(overlayCalls.length, overlayCountAtDrain, '排空期迟到 match_preview/match_reverted 绝不可触发浮窗！')
+
+  // 消费排空 stopped 并启动第 2 轮
+  children[0].stdout.write(`EVENT ${JSON.stringify({ event: 'stopped', runId: r1.runId, stopCode: 'user_stopped', reason: 'drained-r1' })}\n`)
+  await new Promise(r => setTimeout(r, 10))
+  const r2 = await mgr.start({ config: { ...defCfg, enabled: true } })
+  assert.equal(r2.success, true)
+  children[0].stdout.write(`EVENT ${JSON.stringify({ event: 'started', runId: r2.runId, maxOperations: 100 })}\n`)
+  children[0].stdout.write(`EVENT ${JSON.stringify({ event: 'progress', runId: r2.runId, operations: 2, observation: { affixLines: ['run2-valid'] } })}\n`)
+  await new Promise(r => setTimeout(r, 10))
+
+  const overlayCountDuringR2 = overlayCalls.length
+  const obsSeqDuringR2 = mgr.observationSeq
+  // 第 2 轮运行期间注入带旧 r1.runId 的全部非 stopped 迟到事件 -> 必须全部静默丢弃！
+  for (const staleEv of [
+    { event: 'started', runId: r1.runId, maxOperations: 999 },
+    { event: 'progress', runId: r1.runId, operations: 55, observation: { affixLines: ['stale-r1'] } },
+    { event: 'clicked', runId: r1.runId, operations: 56, currency: 'chaos' },
+    { event: 'triggered', runId: r1.runId, operations: 57, point: { x: 20, y: 20 } },
+    { event: 'match_preview', runId: r1.runId, operations: 58, stopCode: 'matched', reason: 'stale-r1-match' },
+    { event: 'match_reverted', runId: r1.runId, operations: 59 }
+  ]) {
+    children[0].stdout.write(`EVENT ${JSON.stringify(staleEv)}\n`)
+  }
+  await new Promise(r => setTimeout(r, 15))
+  assert.equal(mgr.getStatus().status, 'running')
+  assert.equal(mgr.getStatus().operations, 2, '旧 runId 迟到事件绝不可覆写新轮次 operations')
+  assert.deepEqual(mgr.lastObservation?.affixLines, ['run2-valid'])
+  assert.equal(mgr.observationSeq, obsSeqDuringR2)
+  assert.notEqual(mgr.getStatus().lastStopReason, 'stale-r1-match')
+  assert.equal(overlayCalls.length, overlayCountDuringR2, '旧 runId 迟到 match_preview 绝不可误弹浮窗！')
+  await mgr.cleanup()
+})
