@@ -2344,17 +2344,49 @@ for bad_label, bad_title, bad_lines in (
     loc_b = v.locate_unique_mechanic_card_full_client(c_bad, engine=eng)
     assert loc_b['status'] == 'unique', (bad_label, loc_b['status'], loc_b.get('uncertainCandidates'))
 
-# 3. 安全底线不回退：同屏第二张真玩法疑似卡（即使标题栏被战斗亮光特效遮挡，仅正文留「由神圣动物守卫」+两暗槽）仍必须报 ambiguous_uncertain！
-c_safe = np.full((1080, 1920, 3), (42, 46, 54), dtype=np.uint8)
-draw_card(c_safe, 560, 300, ['由神圣动物守卫'], ['alchemy'], rarity='normal', title='鲜活根须')
-cr_s2 = draw_card(c_safe, 1340, 260, ['由神圣动物守卫', '额外包含 2 个物品'], [], rarity='rare', title='荒野根须', occlude_title=True)
-by_s2 = cr_s2['y'] + cr_s2['height'] + 10
-cv2.rectangle(c_safe, (1260, by_s2), (1300, by_s2 + 40), (14, 14, 16), -1)
-cv2.rectangle(c_safe, (1312, by_s2), (1352, by_s2 + 40), (14, 14, 16), -1)
-loc_safe = v.locate_unique_mechanic_card_full_client(c_safe, engine=eng)
-assert loc_safe['status'] in ('ambiguous_uncertain', 'ambiguous_multiple'), f'标题受遮挡的真第二张疑似玩法卡被漏放: {loc_safe}'
+# 3. 安全底线不回退（严格断言 ambiguous_uncertain）：
+# 3a) 闭框 + 两暗槽 + 标题栏被战斗亮光特效冲白：正文无论是正向守卫词还是三语普通保险箱词缀（未进硬编码救援词表），均须 fail-closed 返回 ambiguous_uncertain！
+occluded_statuses = {}
+for occ_label, occ_title, occ_lines in (
+    ('guard_body', '荒野根须', ['由神圣动物守卫', '额外包含 2 个物品']),
+    ('cn_freeze', '保险箱', ['开启后将你冰冻']),
+    ('tw_freeze', '保險箱', ['開啟後將你冰凍']),
+    ('en_support_gems', 'Strongbox', ['Only contains Support Gems']),
+):
+    c_safe = np.full((1080, 1920, 3), (42, 46, 54), dtype=np.uint8)
+    draw_card(c_safe, 560, 300, ['由神圣动物守卫'], ['alchemy'], rarity='normal', title='鲜活根须')
+    cr_s2 = draw_card(c_safe, 1340, 260, occ_lines, [], rarity='rare', title=occ_title, occlude_title=True)
+    by_s2 = cr_s2['y'] + cr_s2['height'] + 10
+    cv2.rectangle(c_safe, (1260, by_s2), (1300, by_s2 + 40), (14, 14, 16), -1)
+    cv2.rectangle(c_safe, (1312, by_s2), (1352, by_s2 + 40), (14, 14, 16), -1)
+    loc_safe = v.locate_unique_mechanic_card_full_client(c_safe, engine=eng)
+    assert loc_safe['status'] == 'ambiguous_uncertain', f'标题受遮挡的真第二张疑似玩法卡({occ_label})未返回 ambiguous_uncertain: {loc_safe}'
+    occluded_statuses[occ_label] = loc_safe['status']
 
-print(json.dumps({'ok': True, 'multiResults': multi_results, 'occludedSecondStatus': loc_safe['status']}))
+# 3b) 局部边框缺损/右侧局部遮挡的真第二张疑似玩法卡 -> 同样严格返回 ambiguous_uncertain（不可被 open_header_frame_hud 一票否决）！
+c_top_dmg = np.full((1080, 1920, 3), (42, 46, 54), dtype=np.uint8)
+draw_card(c_top_dmg, 560, 300, ['由神圣动物守卫'], ['alchemy'], rarity='normal', title='鲜活根须')
+cr_td = draw_card(c_top_dmg, 1340, 260, ['由神圣动物守卫'], [], rarity='rare', title='保险箱')
+by_td = cr_td['y'] + cr_td['height'] + 10
+cv2.rectangle(c_top_dmg, (1260, by_td), (1300, by_td + 40), (14, 14, 16), -1)
+cv2.rectangle(c_top_dmg, (1312, by_td), (1352, by_td + 40), (14, 14, 16), -1)
+c_top_dmg[240:270, 1230:1450] = [20, 48, 80]
+loc_td = v.locate_unique_mechanic_card_full_client(c_top_dmg, engine=eng)
+assert loc_td['status'] == 'ambiguous_uncertain', f'局部上框缺损真第二张疑似卡未返回 ambiguous_uncertain: {loc_td}'
+occluded_statuses['top_damage'] = loc_td['status']
+
+c_right_dmg = np.full((1080, 1920, 3), (42, 46, 54), dtype=np.uint8)
+draw_card(c_right_dmg, 560, 300, ['由神圣动物守卫'], ['alchemy'], rarity='normal', title='鲜活根须')
+cr_rd = draw_card(c_right_dmg, 1340, 260, ['开启后将你冰冻'], [], rarity='rare', title='保险箱')
+by_rd = cr_rd['y'] + cr_rd['height'] + 10
+cv2.rectangle(c_right_dmg, (1260, by_rd), (1300, by_rd + 40), (14, 14, 16), -1)
+cv2.rectangle(c_right_dmg, (1312, by_rd), (1352, by_rd + 40), (14, 14, 16), -1)
+c_right_dmg[220:430, 1360:] = [42, 46, 54]
+loc_rd = v.locate_unique_mechanic_card_full_client(c_right_dmg, engine=eng)
+assert loc_rd['status'] == 'ambiguous_uncertain', f'右侧局部遮挡真第二张疑似卡未返回 ambiguous_uncertain: {loc_rd}'
+occluded_statuses['right_damage'] = loc_rd['status']
+
+print(json.dumps({'ok': True, 'multiResults': multi_results, 'occludedStatuses': occluded_statuses}))
 `)
   assert.equal(res.ok, true)
 })

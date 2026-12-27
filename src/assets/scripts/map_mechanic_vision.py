@@ -4929,13 +4929,14 @@ def _compute_card_body_wide_dark_mask(
     return cv2.morphologyEx(bridged, cv2.MORPH_OPEN, open_k)
 
 
-def _has_closed_card_header_frame(
+def _assess_card_header_frame(
     image_bgr: np.ndarray,
     card: dict[str, Any],
     *,
     full_h: int,
-) -> bool:
-    """结构校验候选卡片标题栏具备真实四边闭合矩形边框梯度（非单横线开放式 HUD 如右上地图词缀栏/任务追踪）。"""
+) -> dict[str, Any]:
+    """结构评估候选卡片标题栏四边梯度完整度（区分完整闭框、单边局部缺损/遮挡真卡与多边开放式无框 HUD）。"""
+    empty = {"closed": False, "botOk": False, "missingSides": 4}
     ih, iw = image_bgr.shape[:2]
     tr = card.get("titleRegion") or {}
     br = card.get("bodyRegion") or {}
@@ -4946,13 +4947,13 @@ def _has_closed_card_header_frame(
     tx2 = min(iw, tx1 + tw)
     ty2 = min(ih, ty1 + th)
     if tx2 - tx1 < 40 or ty2 - ty1 < 12:
-        return False
+        return empty
 
     band = max(3, int(round(full_h * 0.004)))
     pad = band + 2
     body_top_y = int(br.get("y", ty2)) if isinstance(br, dict) and br.get("y") is not None else ty2
     # 若定位阶段仅取了单行标题高度（例如双行稀有卡标题受特效冲白降级为 normal），额外探查标准双行标题顶边，
-    # 避免误杀真实双行卡；开放式 HUD（如地图词缀栏）在单/双行高度均无四边闭合边框。
+    # 避免误杀真实双行卡；开放式 HUD（如地图词缀栏）在单/双行高度均缺失顶边与左侧竖边。
     cand_tops: list[int] = [ty1]
     if (ty2 - ty1) < max(42, int(round(full_h * 0.046))):
         dbl_h = max(44, int(round(full_h * 0.050)))
@@ -4967,7 +4968,7 @@ def _has_closed_card_header_frame(
     py2 = min(ih, ty2 + pad)
     patch = image_bgr[py1:py2, px1:px2]
     if patch.size == 0 or patch.shape[0] < 8 or patch.shape[1] < 20:
-        return False
+        return empty
 
     gray = cv2.cvtColor(patch, cv2.COLOR_BGR2GRAY)
     gy = np.abs(cv2.Sobel(gray, cv2.CV_32F, 0, 1, ksize=3))
@@ -4978,30 +4979,38 @@ def _has_closed_card_header_frame(
     rel_rx = tx2 - px1
     bot_band = gy[max(0, rel_bot - band - 2) : min(gy.shape[0], rel_bot + band + 1), rel_lx:rel_rx]
     if bot_band.size == 0:
-        return False
+        return empty
     bot_cov = float(np.mean(np.max(bot_band, axis=0) >= 26.0))
-    if bot_cov < 0.68:
-        return False
+    bot_ok = bot_cov >= 0.68
 
+    best_missing = 4
     for c_top in cand_tops:
         rel_top = c_top - py1
         top_span = band + (4 if c_top != ty1 else 1)
         top_band = gy[max(0, rel_top - top_span) : min(gy.shape[0], rel_top + top_span + 1), rel_lx:rel_rx]
-        if top_band.size == 0:
-            continue
-        top_cov = float(np.mean(np.max(top_band, axis=0) >= 26.0))
-        if top_cov < 0.68:
-            continue
+        top_ok = bool(top_band.size > 0 and float(np.mean(np.max(top_band, axis=0) >= 26.0)) >= 0.68)
         left_band = gx[rel_top:rel_bot, max(0, rel_lx - band) : min(gx.shape[1], rel_lx + band + 2)]
         right_band = gx[rel_top:rel_bot, max(0, rel_rx - band - 2) : min(gx.shape[1], rel_rx + band + 1)]
-        side_covs: list[float] = []
-        if tx1 > 3 and left_band.size > 0:
-            side_covs.append(float(np.mean(np.max(left_band, axis=1) >= 26.0)))
-        if tx2 < iw - 3 and right_band.size > 0:
-            side_covs.append(float(np.mean(np.max(right_band, axis=1) >= 26.0)))
-        if not side_covs or min(side_covs) >= 0.55:
-            return True
-    return False
+        left_ok = True if tx1 <= 3 else bool(left_band.size > 0 and float(np.mean(np.max(left_band, axis=1) >= 26.0)) >= 0.55)
+        right_ok = True if tx2 >= iw - 3 else bool(right_band.size > 0 and float(np.mean(np.max(right_band, axis=1) >= 26.0)) >= 0.55)
+        missing = (0 if bot_ok else 1) + (0 if top_ok else 1) + (0 if left_ok else 1) + (0 if right_ok else 1)
+        if missing < best_missing:
+            best_missing = missing
+    return {
+        "closed": best_missing == 0,
+        "botOk": bot_ok,
+        "missingSides": best_missing,
+    }
+
+
+def _has_closed_card_header_frame(
+    image_bgr: np.ndarray,
+    card: dict[str, Any],
+    *,
+    full_h: int,
+) -> bool:
+    """兼容封装：判断候选卡片标题栏是否四边完整闭合。"""
+    return bool(_assess_card_header_frame(image_bgr, card, full_h=full_h)["closed"])
 
 
 def _refine_card_above_tray_seed(
@@ -5328,15 +5337,42 @@ def _has_nonempty_title_strokes(title_bgr: np.ndarray) -> bool:
     return bright_px >= max(14, int(round((y2 - y1) * 0.75)))
 
 
+def _has_meaningful_ocr_text(
+    texts: list[str],
+    *,
+    min_cjk: int = 2,
+    min_latin: int = 4,
+) -> bool:
+    """判断 OCR 文本中是否包含有效中/英文可读文字（排除空白、纯数字计数如 1/4 及单字反光噪点）。"""
+    combined = "".join(str(t or "") for t in texts)
+    if not combined:
+        return False
+    cjk_n = sum(1 for ch in combined if "\u3400" <= ch <= "\u9fff")
+    latin_n = sum(1 for ch in combined if ("a" <= ch <= "z") or ("A" <= ch <= "Z"))
+    return cjk_n >= min_cjk or latin_n >= min_latin
+
+
 def _verify_mechanic_card_identity(
     image_bgr: np.ndarray,
     card: dict[str, Any],
     *,
     full_h: int,
     engine: Any = None,
-    allow_body_rescue_on_empty_title: bool = False,
+    uncertain_mode: bool = False,
+    frame_missing_sides: int = 0,
 ) -> tuple[bool, str, list[str]]:
-    """核验候选面板确为玩法卡片而非普通装备/通货 Tooltip 或空标题面板。"""
+    """核验候选面板确为玩法卡片而非普通装备/通货 Tooltip 或空标题面板。
+
+    - 常规模式（uncertain_mode=False，用于 qualified 点击授权）：严要求标题或正文具备正向玩法证据。
+    - 疑似歧义模式（uncertain_mode=True，用于 ambiguous_uncertain 安全停机，fail-closed）：
+      1) 命中明确非玩法黑名单（地图词缀 HUD、装备/通货 Tooltip、任务/宝石/金币）一律拒绝；
+      2) 标题或正文命中正向玩法证据一律保留；
+      3) 对多边缺失的开放式 HUD（frame_missing_sides >= 2），仅当标题明确读出正向玩法命名时才保留；
+      4) 对完整闭框或单边局部缺损/遮挡候选（frame_missing_sides <= 1）：
+         - 若标题被特效冲白/遮挡/裁切未读出清晰完整标题，只要正文含有效可读非黑名单文字（无需硬编码进小词表），
+           一律 fail-closed 保留为 uncertain；
+         - 若标题完整可读但无任何玩法信号（如「裂隙碎片」），或标题与正文均无可读文字（空白噪声框），则拒绝。
+    """
     ih, iw = image_bgr.shape[:2]
     tr = card.get("titleRegion") or {}
     br = card.get("bodyRegion") or {}
@@ -5353,7 +5389,7 @@ def _verify_mechanic_card_identity(
         ty2 = max(ty2, min(ih, body_top_y))
     title_bgr = image_bgr[ty1:ty2, tx1:tx2]
     has_title_strokes = _has_nonempty_title_strokes(title_bgr)
-    if not has_title_strokes and not allow_body_rescue_on_empty_title:
+    if not has_title_strokes and not uncertain_mode:
         return False, "empty_title_strokes", []
 
     ocr_engine = engine
@@ -5365,6 +5401,8 @@ def _verify_mechanic_card_identity(
         except Exception:
             ocr_engine = None
     if ocr_engine is None:
+        if uncertain_mode:
+            return (True, "ocr_unavailable_uncertain", []) if frame_missing_sides <= 1 else (False, "open_header_frame_hud", [])
         return (True, "pixel_title_ok", []) if has_title_strokes else (False, "empty_title_strokes", [])
 
     # 1. 轻量标题行 OCR（优先 text_rec 单/双行快路径 ~15ms，失败回退 _ocr_region_lines）
@@ -5381,13 +5419,15 @@ def _verify_mechanic_card_identity(
             )
             t_frame_h = max(1, int(round(full_h * sc)))
         fast_t = _fast_ocr_title_texts(ocr_engine, work_title, frame_height=t_frame_h)
+        allow_det_title_fallback = not (uncertain_mode and frame_missing_sides >= 2)
         if fast_t:
             title_texts = list(fast_t)
             fast_joined = " ".join(title_texts).strip()
             # 若快路径标题既未命中黑名单也未命中正向玩法词根，回退一次 _ocr_region_lines 复核标题
-            # （对九头蛇等已命中正向标题的热路径 0ms 额外开销）
+            # （对九头蛇等已命中正向标题的热路径与多边开放式 HUD 0ms 额外开销）
             if (
-                fast_joined
+                allow_det_title_fallback
+                and fast_joined
                 and not _NON_MECHANIC_TITLE_BLACKLIST_RE.search(fast_joined)
                 and not _NON_MECHANIC_HUD_TITLE_RE.search(fast_joined)
                 and not _MECHANIC_TITLE_POSITIVE_RE.search(fast_joined)
@@ -5405,14 +5445,14 @@ def _verify_mechanic_card_identity(
                         or len(fb_joined) > len(fast_joined)
                     ):
                         title_texts = fallback_texts
-        else:
+        elif allow_det_title_fallback:
             t_lines = _ocr_region_lines(ocr_engine, work_title, frame_height=t_frame_h, min_confidence=0.35)
             title_texts = [str(item.get("text") or "").strip() for item in t_lines if str(item.get("text") or "").strip()]
     except Exception:
         title_texts = []
 
     joined_title = " ".join(title_texts).strip()
-    if not joined_title and not allow_body_rescue_on_empty_title:
+    if not joined_title and not uncertain_mode:
         return False, "empty_title_ocr", []
     if joined_title and (
         _NON_MECHANIC_TITLE_BLACKLIST_RE.search(joined_title)
@@ -5421,9 +5461,11 @@ def _verify_mechanic_card_identity(
         return False, f"non_mechanic_title:{joined_title}", title_texts
 
     title_positive = bool(joined_title and _MECHANIC_TITLE_POSITIVE_RE.search(joined_title))
+    # 多边开放式无框 HUD（如地图词缀栏缺顶边+左竖边）在未命中正向玩法标题时直接快拒，零多余正文 OCR 开销
+    if uncertain_mode and frame_missing_sides >= 2 and not title_positive:
+        return False, "open_header_frame_hud", title_texts
 
-    # 2. 轻量正文检查：拦截装备/通货说明专属字段（如“物品等级 84”“堆叠数量”“Item Level”等），
-    #    并提取玩法正文正向信号。当标题已命中玩法词根时仅走快路径 text_rec 拦截装备字段，绝不拖慢定位。
+    # 2. 轻量正文检查：拦截装备/通货说明与地图 HUD 专属字段，并提取正文文本与玩法正向信号。
     bx1 = max(0, int(br.get("x", 0)))
     by1 = max(0, int(br.get("y", 0)))
     bx2 = min(iw, bx1 + int(br.get("width", 0)))
@@ -5459,8 +5501,7 @@ def _verify_mechanic_card_identity(
         if _NON_MECHANIC_ITEM_TOOLTIP_BODY_RE.search(b_line) or _NON_MECHANIC_HUD_BODY_RE.search(b_line):
             return False, f"item_tooltip_body:{b_line}", title_texts
 
-    # 3. 玩法身份正向证据（强要求：标题命中玩法命名 OR 正文存在玩法守卫/状态/玩法专属词根，
-    #    绝不对“非黑名单但既无玩法标题词根、又无任何玩法正文信号”的通用面板如“裂隙碎片”放行！）
+    # 3. 玩法身份正向证据
     if title_positive:
         return True, "mechanic_title_matched", title_texts
     for b_line in body_texts:
@@ -5472,6 +5513,22 @@ def _verify_mechanic_card_identity(
             or any(kw in folded for kw in _MECHANIC_BODY_POSITIVE_KEYWORDS)
         ):
             return True, "mechanic_body_matched", title_texts
+
+    # 4. 疑似歧义 fail-closed 兜底（不依赖硬编码正向词表）：
+    #    强结构/单边局部缺损候选卡若标题受特效冲白或侧边裁切未读出清晰完整标题，
+    #    只要正文含有效可读文字且无任何非玩法黑名单证据，一律保守保留为 uncertain 安全停机！
+    if uncertain_mode and frame_missing_sides <= 1:
+        has_clear_title = _has_meaningful_ocr_text(
+            [joined_title],
+            min_cjk=3 if frame_missing_sides == 1 else 2,
+            min_latin=5 if frame_missing_sides == 1 else 4,
+        )
+        has_readable_body = _has_meaningful_ocr_text(body_texts, min_cjk=2, min_latin=4)
+        if not has_clear_title and has_readable_body:
+            return True, "uncertain_occluded_title_readable_body", title_texts
+        if not has_clear_title and not has_readable_body:
+            return False, "empty_title_and_body_ocr", []
+
     if not joined_title:
         return False, "empty_title_ocr", []
     return False, "no_mechanic_identity_signal", title_texts
@@ -5527,10 +5584,11 @@ def _verify_card_candidate_joint(
         hint_icon_size=fast_hint_sz,
         fx_fallback=True,
     )
-    closed_hdr: bool | None = None
+    frame_info: dict[str, Any] | None = None
     if not raw_icons:
-        closed_hdr = _has_closed_card_header_frame(image_bgr, card, full_h=full_h)
-        if closed_hdr:
+        frame_info = _assess_card_header_frame(image_bgr, card, full_h=full_h)
+        # 完整闭框或仅单边局部缺损/遮挡的卡片均允许回退全尺度通货扫描；仅多边缺失的开放式 HUD 跳过多余慢扫
+        if frame_info["botOk"] and frame_info["missingSides"] <= 1:
             raw_icons = detect_currency_icons_in_tray(
                 tray_bgr,
                 frame_height=full_h,
@@ -5593,9 +5651,9 @@ def _verify_card_candidate_joint(
             med_gray = float(np.median(tray_gray))
             rel_slot_ratio = float(np.mean(tray_gray <= max(24.0, med_gray - 12.0)))
             if 0.04 <= deep_slot_ratio <= 0.65 or 0.04 <= rel_slot_ratio <= 0.65:
-                if closed_hdr is None:
-                    closed_hdr = _has_closed_card_header_frame(image_bgr, card, full_h=full_h)
-                if not closed_hdr:
+                if frame_info is None:
+                    frame_info = _assess_card_header_frame(image_bgr, card, full_h=full_h)
+                if not frame_info["botOk"] and frame_info["missingSides"] >= 2:
                     return "rejected", {**card, "rejectedReason": "open_header_frame_hud"}
                 if verify_identity:
                     u_id_ok, u_id_reason, _ = _verify_mechanic_card_identity(
@@ -5603,10 +5661,13 @@ def _verify_card_candidate_joint(
                         card,
                         full_h=full_h,
                         engine=engine,
-                        allow_body_rescue_on_empty_title=True,
+                        uncertain_mode=True,
+                        frame_missing_sides=int(frame_info["missingSides"]),
                     )
                     if not u_id_ok:
                         return "rejected", {**card, "rejectedReason": f"uncertain_{u_id_reason}"}
+                elif frame_info["missingSides"] >= 2:
+                    return "rejected", {**card, "rejectedReason": "open_header_frame_hud"}
                 return "uncertain", {**card, "uncertainReason": "card_like_without_confirmed_currency"}
         return "rejected", card
 
