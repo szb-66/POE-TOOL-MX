@@ -2705,7 +2705,8 @@ export class PriceCheckService {
     this.syncLocalizationRevision()
     this.lastUnresolvedLines = []
     this.lastParseUsedLocalization = false
-    let input = recoverGbkSignedCharMojibake(String(text || ''))
+    const recoveredInput = recoverGbkSignedCharMojibake(String(text || ''))
+    let input = recoveredInput
     if (isClipboardCaptureSentinel(input)) {
       throw createSentinelCaptureError()
     }
@@ -2791,13 +2792,13 @@ export class PriceCheckService {
       }
       this.callRule('applyOriginalModifierText', model, lineMappings)
       if (ambiguousLines.length) this.attachAmbiguousCandidates(model, ambiguousLines)
-      const runtimePatchHint = this.detectRuntimeAffixPatchHint({ itemText: text, item, model })
+      const runtimePatchHint = this.detectRuntimeAffixPatchHint({ itemText: recoveredInput, item, model })
       if (runtimePatchHint) {
         model.affixPatchHint = runtimePatchHint
       }
       return this.client.server?.id === 'international'
         ? this.callRule('applyGameTextPresentation', model, {
-            source: text,
+            source: recoveredInput,
             lineMappings,
             resolver: this.localizationResolver,
             catalog: this.catalog,
@@ -2807,7 +2808,7 @@ export class PriceCheckService {
         : model
     } catch (error) {
       const wrapped = new ChaosRecipeError(CHAOS_ERROR_CODES.INVALID_REQUEST, error.message || '剪贴板物品无法用于查价')
-      const runtimePatchHint = this.detectRuntimeAffixPatchHint({ itemText: text, item, error: wrapped })
+      const runtimePatchHint = this.detectRuntimeAffixPatchHint({ itemText: recoveredInput, item, error: wrapped })
       if (runtimePatchHint) wrapped.affixPatchHint = runtimePatchHint
       throw wrapped
     }
@@ -3929,7 +3930,7 @@ export class PriceCheckService {
   }
 
   _parseHeadless(rawText, options = {}) {
-    const inputRaw = String(rawText || '').trim()
+    const inputRaw = recoverGbkSignedCharMojibake(String(rawText || '')).trim()
     if (!inputRaw || isClipboardCaptureSentinel(inputRaw)) {
       throw new ChaosRecipeError(CHAOS_ERROR_CODES.INVALID_REQUEST, '缺少可识别的装备文本')
     }

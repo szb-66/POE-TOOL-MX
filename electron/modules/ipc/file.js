@@ -10,6 +10,7 @@
 import { ipcMain } from 'electron'
 import fs from 'fs'
 import { parseItemInfo } from '../item/parser.js'
+import { recoverGbkSignedCharMojibake } from '../../../shared/gbkMojibake.js'
 import { assertSupportedPoe1ItemText } from '../../../shared/poe2ItemDetection.js'
 import { buildCraftingAffixPayload } from '../item/craftingAffixPayload.js'
 import { evaluateAlterationPlan, matchAffixes, matchEldritchImplicits, matchSockets, matchMapRequirements } from '../item/matcher.js'
@@ -65,11 +66,12 @@ export function registerFileHandlers(fileWatcher, itemParser, itemMatcher, windo
   fileWatcher.on('fileChanged', (clipboardText, config, requestId) => {
     const writeCurrentParseResult = (result) => writeParseResult(attachParseRequestId(result, requestId))
     try {
-      assertSupportedPoe1ItemText(clipboardText)
+      const normalizedClipboardText = recoverGbkSignedCharMojibake(String(clipboardText ?? ''))
+      assertSupportedPoe1ItemText(normalizedClipboardText)
       // 解析物品信息
       const itemInfo = localizationRuntime
-        ? localizationRuntime.parseItem(clipboardText, config?.localizationRevision)
-        : runRule('parseItemInfo', parseItemInfo)(clipboardText)
+        ? localizationRuntime.parseItem(normalizedClipboardText, config?.localizationRevision)
+        : runRule('parseItemInfo', parseItemInfo)(normalizedClipboardText)
       
       if (!itemInfo) {
         writeCurrentParseResult({
@@ -145,7 +147,7 @@ export function registerFileHandlers(fileWatcher, itemParser, itemMatcher, windo
             resolveAffixType,
             matchResult: affixMatchResult,
             dataset: smartContext.dataset ?? null,
-            clipboardText,
+            clipboardText: normalizedClipboardText,
             ...(!Array.isArray(config.moduleTwo.affixGroups) ? {
               selectedAffixes: config.moduleTwo.selectedAffixes || [],
               selectedCount: config.moduleTwo.selectedCount || 1

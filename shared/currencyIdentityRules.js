@@ -11,6 +11,7 @@ import {
   stripItemNameDecorations,
   unwrapPoeRichTextTags
 } from './itemNameDecoration.js'
+import { recoverGbkSignedCharMojibake } from './gbkMojibake.js'
 
 const STACK_SIZE_RE = /(?:堆叠数量|堆疊數量|Stack Size)\s*[:：]\s*([\d,]+)/
 const SEPARATOR_RE = /^-{4,}$/
@@ -61,7 +62,7 @@ export const DEFAULT_FAUSTUS_CURRENCY_ALIASES = Object.freeze({
 
 export function extractCopiedItemHeader(text) {
   const lines = []
-  const normalized = String(text || '').replace(/\r\n/g, '\n').replace(/\r/g, '\n')
+  const normalized = recoverGbkSignedCharMojibake(String(text || '')).replace(/\r\n/g, '\n').replace(/\r/g, '\n')
   for (const rawLine of normalized.split('\n')) {
     const line = rawLine.trim()
     if (SEPARATOR_RE.test(line)) break
@@ -83,7 +84,7 @@ export function extractDetectedItemName(headerLines) {
 
 export function parseCurrencyStackSize(clipboardText) {
   if (!clipboardText) return null
-  const match = STACK_SIZE_RE.exec(String(clipboardText))
+  const match = STACK_SIZE_RE.exec(recoverGbkSignedCharMojibake(String(clipboardText)))
   if (!match) return null
   const parsed = Number.parseInt(match[1].replace(/,/g, ''), 10)
   return Number.isFinite(parsed) && parsed >= 0 ? parsed : null

@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto'
 import { createLocalizationDictionary, localizationStructureAliases, visibleText } from './text.js'
 import { toSimplifiedChinese } from './opencc.js'
 import { parseItemInfo } from '../item/parser.js'
+import { recoverGbkSignedCharMojibake } from '../../../shared/gbkMojibake.js'
 import { applyCraftingDisplay } from '../item/craftingDisplay.js'
 import { DEFAULT_VISCERA_NAME_TEMPLATES, visceraNameTemplates } from './viscera.js'
 import { itemNamePrefixTemplates } from './itemNamePrefixes.js'
@@ -417,7 +418,7 @@ export class LocalizationRuntime {
 
   parseItem(source, revision) {
     this.assertRevision(revision)
-    const originalText = String(source || '')
+    const originalText = recoverGbkSignedCharMojibake(String(source || ''))
     assertSupportedPoe1ItemText(originalText)
     const activeCatalog = typeof this.catalogProvider === 'function' ? this.catalogProvider() : this.catalogProvider
     const resolveStatAmbiguity = activeCatalog

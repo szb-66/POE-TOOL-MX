@@ -1,4 +1,5 @@
 import { canonicalAtlasMapClass } from './mapItemClasses.js'
+import { recoverGbkSignedCharMojibake } from './gbkMojibake.js'
 
 const classes = Object.freeze({
   'Body Armours': '胸甲', Helmets: '头部', Gloves: '手套', Boots: '鞋子', Shields: '盾牌',
@@ -86,7 +87,8 @@ export function isUnidentifiedStateLine(line) {
 
 // 只转换已知结构字段，保留名称和完整词缀原文，不做字形或机器翻译身份推断。
 export function normalizeItemTextLanguage(text) {
-  const source = String(text || '').split(/\r?\n/).map(line => {
+  const recovered = recoverGbkSignedCharMojibake(String(text || ''))
+  const source = recovered.split(/\r?\n/).map(line => {
     const field = line.match(/^(Item Class|物品类别|物品种类|物品種類|物品類別)\s*[:：]\s*(.*)$/)
     if (!field || !canonicalAtlasMapClass(field[2])) return line
     return field[1] === 'Item Class' ? 'Item Class: Maps' : '物品类别: 异界地图'

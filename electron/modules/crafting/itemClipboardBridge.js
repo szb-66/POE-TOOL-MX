@@ -1,4 +1,5 @@
 import { parseItemInfo } from '../item/parser.js'
+import { recoverGbkSignedCharMojibake } from '../../../shared/gbkMojibake.js'
 import { assertSupportedPoe1ItemText } from '../../../shared/poe2ItemDetection.js'
 import { isItemNoteLine, isUnidentifiedStateLine } from '../../../shared/itemTextLanguage.js'
 import { stripItemNameBasePrefixes } from '../../../shared/itemNamePrefixes.js'
@@ -1657,8 +1658,9 @@ function restoreBaseDefences(base, parsed, quality, initialRng) {
 }
 
 export function parseClipboardToManualSession(dataset, rawText, options = {}) {
-  assertSupportedPoe1ItemText(rawText)
-  const { normalizedText, pobHints } = preprocessClipboardText(rawText)
+  const sourceText = recoverGbkSignedCharMojibake(String(rawText ?? ''))
+  assertSupportedPoe1ItemText(sourceText)
+  const { normalizedText, pobHints } = preprocessClipboardText(sourceText)
   const parsed = parseItemInfo(normalizedText)
   if (!parsed) {
     throw new Error('无法解析剪贴板文本：请粘贴完整的流放之路装备 Ctrl+C 文本或 PoB 物品文本')
@@ -1698,7 +1700,7 @@ export function parseClipboardToManualSession(dataset, rawText, options = {}) {
 
   const classicInfluences = [...new Set((parsed.influences ?? []).filter((inf) => CLASSIC_INFLUENCES.has(inf)))].slice(0, 2)
   const isSynthesised = (parsed.influences ?? []).includes('synthesised')
-    || /^(?:Synthesised\s|忆境\s|追憶之\s)/i.test(String(rawText || ''))
+    || /^(?:Synthesised\s|忆境\s|追憶之\s)/i.test(sourceText)
   const targetLang = dataset?.manifest?.locale || 'zh-CN'
 
   const hasStructuredHeaders = (parsed.modifiers ?? []).some((mod) =>

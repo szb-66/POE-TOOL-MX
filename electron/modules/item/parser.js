@@ -1,4 +1,5 @@
 import { isItemNoteLine, isUnidentifiedStateLine, normalizeItemTextLanguage } from '../../../shared/itemTextLanguage.js'
+import { recoverGbkSignedCharMojibake } from '../../../shared/gbkMojibake.js'
 import { stripItemNameBasePrefixesWithMeta } from '../../../shared/itemNamePrefixes.js'
 import { stripItemNameDecorations } from '../../../shared/itemNameDecoration.js'
 import { enrichMapItemModTextAliases } from '../../../shared/mapAffixCnAliases.js'
@@ -45,7 +46,7 @@ function mercenaryVoucherName(header) {
 }
 
 export function isMercenaryWarrantText(text) {
-  const lines = String(text || '').split(/\r?\n/).map(line => line.trim())
+  const lines = recoverGbkSignedCharMojibake(String(text || '')).split(/\r?\n/).map(line => line.trim())
   const separator = lines.findIndex(line => /^-{3,}$/.test(line))
   return separator > 0 && Boolean(mercenaryVoucherName(lines.slice(0, separator)))
 }
@@ -130,8 +131,9 @@ function parseMercenaryVoucher(lines) {
  */
 
 export function parseItemInfo(clipboardText) {
-  const itemTextLanguage = /^Item Class:/m.test(String(clipboardText || '')) ? 'en' : 'zh-CN'
-  clipboardText = normalizeItemTextLanguage(clipboardText)
+  const recoveredText = recoverGbkSignedCharMojibake(String(clipboardText || ''))
+  const itemTextLanguage = /^Item Class:/m.test(recoveredText) ? 'en' : 'zh-CN'
+  clipboardText = normalizeItemTextLanguage(recoveredText)
   if (!clipboardText) {
     return null
   }

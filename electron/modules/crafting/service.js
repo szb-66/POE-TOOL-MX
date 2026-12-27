@@ -15,6 +15,7 @@ import {
   translateResourceName
 } from './manualLocalization.js'
 import { getServer } from '../../../shared/serverMode.js'
+import { recoverGbkSignedCharMojibake } from '../../../shared/gbkMojibake.js'
 import { applyManualBeastcraft, applyManualBenchCraft, applyManualCurrency, applyManualEdit, applyManualEldritchCraft, applyManualEssence, applyManualFossils, applyManualHarvestCraft, applyManualInfluenceCraft, applyManualVeiledCraft, clearManualAwakenerDonor, configureManualAwakenerDonor, createManualSession, inspectManualCurrencies, listManualAwakenerDonorCandidates, listManualBeastcrafts, listManualBenchCrafts, listManualEldritchCrafts, listManualEssences, listManualFossils, listManualHarvestCrafts, listManualInfluenceCrafts, listManualVeiledCrafts, openManualVeiledUnveil, previewManualAction, previewManualCurrency, redoManualAction, resetManualSession, selectManualSplitResult, selectManualVeiledOption, switchManualMirrorSource, undoManualAction } from './manualCrafting.js'
 import { evaluateSmartExaltedPlan } from './exaltedAdvisor.js'
 
@@ -181,7 +182,7 @@ export class CraftingService {
   }
 
   _resolveInternationalClipboardText(rawText) {
-    let sourceText = String(rawText ?? '')
+    let sourceText = recoverGbkSignedCharMojibake(String(rawText ?? ''))
     if (this.repository.server?.id === 'international' && /[\u3400-\u9fff]/u.test(sourceText)) {
       this.repository.refreshLocalization()
       const dictionary = this.repository.getDictionary()
