@@ -1032,3 +1032,184 @@ test('原生 Alt 词缀元信息行三语格式（cn/tw/en）：词缀名、等�
   ])
   assert.doesNotMatch(enHeaders.join('\n'), /[\u3400-\u9fff]/u)
 })
+
+test('复合多行词缀合并唯一词缀头：覆盖地图前后缀复合词缀、跨行标签并集、旧版 extended.hashes 共享索引且保持前缀在前后缀在后', () => {
+  // 1. 复现截图中的 16 阶稀有地图「凶险的轴承」：
+  //    前缀 "坚定不移的" (T1) 含 2 行，后缀 "生锈之" (T1) 含 2 行，且故意打乱输入顺序验证前后缀排序 + 合并头
+  const mapEntry = {
+    id: 'map-compound-affix-cn',
+    item: {
+      frameType: 2,
+      name: '凶险的轴承',
+      typeLine: '地图 (16阶)',
+      baseType: '地图',
+      ilvl: 85,
+      corrupted: true,
+      implicitMods: [
+        {
+          description: '该区域内的传奇怪物掉落腐化物品',
+          domain: 'implicit',
+          hash: 'stat.implicit.stat_map_boss_corrupt',
+          mods: [{ level: 1, magnitudes: [] }]
+        }
+      ],
+      explicitMods: [
+        {
+          description: '玩家的护甲总降 30%',
+          domain: 'explicit',
+          hash: 'stat.explicit.stat_less_armour',
+          mods: [{ name: '生锈之', tier: 'S1', level: 1, magnitudes: [{ min: '30', max: '30' }] }]
+        },
+        {
+          description: '怪物生命总增 26%',
+          domain: 'explicit',
+          hash: 'stat.explicit.stat_monster_life',
+          mods: [{ name: '坚定不移的', tier: 'P1', level: 1, magnitudes: [{ min: '25', max: '30' }] }]
+        },
+        {
+          description: '玩家的格挡几率降低 40%',
+          domain: 'explicit',
+          hash: 'stat.explicit.stat_less_block',
+          mods: [{ name: '生锈之', tier: 'S1', level: 1, magnitudes: [{ min: '40', max: '40' }] }]
+        },
+        {
+          description: '怪物免疫晕眩',
+          domain: 'explicit',
+          hash: 'stat.explicit.stat_monster_stun_immune',
+          mods: [{ name: '坚定不移的', tier: 'P1', level: 1, magnitudes: [{ min: '1', max: '1' }] }]
+        },
+        {
+          description: '怪物造成的 102% 额外物理伤害视为火焰伤害',
+          domain: 'explicit',
+          hash: 'stat.explicit.stat_phys_as_fire',
+          mods: [{ name: '燃烧的', tier: 'P1', level: 1, magnitudes: [{ min: '90', max: '110' }] }]
+        },
+        {
+          description: '玩家受到元素要害诅咒',
+          domain: 'explicit',
+          hash: 'stat.explicit.stat_ele_weakness',
+          mods: [{ name: '元素要害之', tier: 'S1', level: 1, magnitudes: [] }]
+        }
+      ]
+    }
+  }
+
+  const mapPreview = buildListingItemPreview(mapEntry, { serverMode: 'cn', language: 'cn' })
+  const explicitMods = mapPreview.modGroups.find((g) => g.type === 'explicit').mods
+  assert.deepEqual(
+    explicitMods.map((m) => ({
+      text: m.text,
+      affixType: m.affixType,
+      metaHeader: m.metaHeader ?? null,
+      cont: Boolean(m.compoundContinuation),
+      compoundKey: m.compoundKey
+    })),
+    [
+      {
+        text: '怪物生命总增 26%',
+        affixType: 'prefix',
+        metaHeader: '前缀属性 "坚定不移的" (等阶: 1)',
+        cont: false,
+        compoundKey: 'sig:explicit:坚定不移的|P1|1'
+      },
+      {
+        text: '怪物免疫晕眩',
+        affixType: 'prefix',
+        metaHeader: null,
+        cont: true,
+        compoundKey: 'sig:explicit:坚定不移的|P1|1'
+      },
+      {
+        text: '怪物造成的 102% 额外物理伤害视为火焰伤害',
+        affixType: 'prefix',
+        metaHeader: '前缀属性 "燃烧的" (等阶: 1)',
+        cont: false,
+        compoundKey: 'sig:explicit:燃烧的|P1|1'
+      },
+      {
+        text: '玩家的护甲总降 30%',
+        affixType: 'suffix',
+        metaHeader: '后缀属性 "生锈之" (等阶: 1)',
+        cont: false,
+        compoundKey: 'sig:explicit:生锈之|S1|1'
+      },
+      {
+        text: '玩家的格挡几率降低 40%',
+        affixType: 'suffix',
+        metaHeader: null,
+        cont: true,
+        compoundKey: 'sig:explicit:生锈之|S1|1'
+      },
+      {
+        text: '玩家受到元素要害诅咒',
+        affixType: 'suffix',
+        metaHeader: '后缀属性 "元素要害之" (等阶: 1)',
+        cont: false,
+        compoundKey: 'sig:explicit:元素要害之|S1|1'
+      }
+    ]
+  )
+
+  // 2. 复合词缀首行无标签、次行带标签时，合并后的唯一词缀头应并集包含全部标签
+  const hybridTagsEntry = {
+    id: 'hybrid-tags-union',
+    item: {
+      frameType: 2,
+      name: '混沌 圣甲',
+      typeLine: '夜纹之袍',
+      ilvl: 86,
+      explicitMods: [
+        {
+          description: '晕眩和格挡回复提高 16%',
+          domain: 'explicit',
+          hash: 'stat.explicit.stat_hybrid_stun',
+          mods: [{ name: '炽天使的', tier: 'P2', level: 60, tags: [], magnitudes: [{ min: '14', max: '17' }] }]
+        },
+        {
+          description: '该装备的能量护盾提高 38%',
+          domain: 'explicit',
+          hash: 'stat.explicit.stat_hybrid_es',
+          mods: [{ name: '炽天使的', tier: 'P2', level: 60, tags: ['defences', 'energy_shield'], magnitudes: [{ min: '33', max: '42' }] }]
+        }
+      ]
+    }
+  }
+  const hybridPreview = buildListingItemPreview(hybridTagsEntry, { serverMode: 'cn', language: 'cn' })
+  const hybridMods = hybridPreview.modGroups[0].mods
+  assert.equal(hybridMods[0].metaHeader, '前缀属性 "炽天使的" (等阶: 2) — 防御, 能量护盾')
+  assert.equal(hybridMods[1].metaHeader, undefined)
+  assert.equal(hybridMods[1].compoundContinuation, true)
+
+  // 3. 旧版 extended.mods + extended.hashes 共享同一 mod 索引（包括非显式基底/传奇复合词缀）也只保留一次词缀头
+  const legacyCompound = {
+    id: 'legacy-shared-index',
+    item: {
+      frameType: 2,
+      name: '旧式 地图',
+      typeLine: '地图',
+      ilvl: 84,
+      explicitMods: ['怪物生命总增 28%', '怪物免疫晕眩', '玩家受到元素要害诅咒'],
+      extended: {
+        mods: {
+          explicit: [
+            { name: '坚定不移的', tier: 'P1', magnitudes: [{ hash: 'explicit.stat_life', min: '25', max: '30' }] },
+            { name: '元素要害之', tier: 'S1', magnitudes: [] }
+          ]
+        },
+        hashes: {
+          explicit: [
+            ['explicit.stat_life', [0]],
+            ['explicit.stat_stun', [0]],
+            ['explicit.stat_ew', [1]]
+          ]
+        }
+      }
+    }
+  }
+  const legacyPreview = buildListingItemPreview(legacyCompound, { serverMode: 'cn', language: 'cn' })
+  const legacyMods = legacyPreview.modGroups[0].mods
+  assert.equal(legacyMods[0].metaHeader, '前缀属性 "坚定不移的" (等阶: 1)')
+  assert.equal(legacyMods[1].metaHeader, undefined)
+  assert.equal(legacyMods[1].compoundContinuation, true)
+  assert.equal(legacyMods[2].metaHeader, '后缀属性 "元素要害之" (等阶: 1)')
+})

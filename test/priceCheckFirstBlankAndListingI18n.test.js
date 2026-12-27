@@ -897,6 +897,97 @@ test('挂单详情原生 Alt 样式渲染验收：augmented 蓝值 vs 普通白�
     ])
     assert.equal($('.lpc-mod-row').eq(0).hasClass('mod-type-fractured'), true)
     assert.equal($('.lpc-mod-row').eq(0).hasClass('is-matched'), true)
+
+    // 复合多行词缀（如地图前缀「坚定不移的」、后缀「生锈之」）仅渲染一次词缀头，下方连续列出全部行
+    const mapPreview = buildListingItemPreview({
+      item: {
+        frameType: 2,
+        name: '凶险的轴承',
+        typeLine: '地图 (16阶)',
+        baseType: '地图',
+        ilvl: 85,
+        corrupted: true,
+        implicitMods: ['该区域内的传奇怪物掉落腐化物品'],
+        explicitMods: [
+          {
+            description: '玩家的护甲总降 30%',
+            domain: 'explicit',
+            hash: 'stat.explicit.stat_less_armour',
+            mods: [{ name: '生锈之', tier: 'S1', level: 1, magnitudes: [{ min: '30', max: '30' }] }]
+          },
+          {
+            description: '怪物生命总增 26%',
+            domain: 'explicit',
+            hash: 'stat.explicit.stat_monster_life',
+            mods: [{ name: '坚定不移的', tier: 'P1', level: 1, magnitudes: [{ min: '25', max: '30' }] }]
+          },
+          {
+            description: '怪物免疫晕眩',
+            domain: 'explicit',
+            hash: 'stat.explicit.stat_monster_stun',
+            mods: [{ name: '坚定不移的', tier: 'P1', level: 1, magnitudes: [{ min: '1', max: '1' }] }]
+          },
+          {
+            description: '怪物造成的 102% 额外物理伤害视为火焰伤害',
+            domain: 'explicit',
+            hash: 'stat.explicit.stat_phys_fire',
+            mods: [{ name: '燃烧的', tier: 'P1', level: 1, magnitudes: [{ min: '90', max: '110' }] }]
+          },
+          {
+            description: '玩家的格挡几率降低 40%',
+            domain: 'explicit',
+            hash: 'stat.explicit.stat_less_block',
+            mods: [{ name: '生锈之', tier: 'S1', level: 1, magnitudes: [{ min: '40', max: '40' }] }]
+          }
+        ]
+      }
+    }, { serverMode: 'cn', language: 'cn' })
+
+    const $map = load(await renderToString(createSSRApp(ListingItemPreviewCard, {
+      preview: mapPreview,
+      language: 'cn'
+    })))
+    const mapMetas = $map('.lpc-mod-meta').map((_, el) => $map(el).text().trim()).get()
+    assert.deepEqual(mapMetas, [
+      '基底属性',
+      '前缀属性 "坚定不移的" (等阶: 1)',
+      '前缀属性 "燃烧的" (等阶: 1)',
+      '后缀属性 "生锈之" (等阶: 1)'
+    ])
+    const explicitRows = $map('.lpc-mods-section').eq(1).find('.lpc-mod-row')
+    assert.equal(explicitRows.length, 3, '3 条独立词缀（含 2 条双行复合词缀）应渲染为 3 个词缀块')
+    assert.deepEqual(
+      explicitRows.eq(0).find('.lpc-mod-text').map((_, el) => $map(el).text().trim()).get(),
+      ['怪物生命总增 26(25-30)%', '怪物免疫晕眩']
+    )
+    assert.deepEqual(
+      explicitRows.eq(2).find('.lpc-mod-text').map((_, el) => $map(el).text().trim()).get(),
+      ['玩家的护甲总降 30%', '玩家的格挡几率降低 40%']
+    )
+
+    // 兼容未携带 compoundKey 的旧结构预览数据：连续同词缀名+同阶数仍只渲染一次词缀头
+    const $legacyCard = load(await renderToString(createSSRApp(ListingItemPreviewCard, {
+      language: 'cn',
+      preview: {
+        rarity: 'rare',
+        name: '凶险的轴承',
+        typeLine: '地图 (16阶)',
+        modGroups: [
+          {
+            type: 'explicit',
+            mods: [
+              { text: '怪物生命总增 26%', affixNames: ['坚定不移的'], tier: 'P1', affixType: 'prefix', metaHeader: '前缀属性 "坚定不移的" (等阶: 1)' },
+              { text: '怪物免疫晕眩', affixNames: ['坚定不移的'], tier: 'P1', affixType: 'prefix', metaHeader: '前缀属性 "坚定不移的" (等阶: 1)' }
+            ]
+          }
+        ]
+      }
+    })))
+    assert.deepEqual(
+      $legacyCard('.lpc-mod-meta').map((_, el) => $legacyCard(el).text().trim()).get(),
+      ['前缀属性 "坚定不移的" (等阶: 1)']
+    )
+    assert.equal($legacyCard('.lpc-mod-text').length, 2)
   } finally {
     await server.close()
   }

@@ -59,30 +59,37 @@
         :class="`mod-type-${group.type}`"
       >
         <div
-          v-for="(mod, mIdx) in group.mods"
-          :key="`${group.type}-${gIdx}-${mIdx}`"
+          v-for="(entry, eIdx) in group.entries"
+          :key="`${group.type}-${gIdx}-${eIdx}`"
           class="lpc-mod-row"
-          :class="[mod.modType ? `mod-type-${mod.modType}` : '', { 'is-matched': isMatchedMod(mod) }]"
+          :class="[entry.modType ? `mod-type-${entry.modType}` : '', { 'is-matched': entry.mods.some(isMatchedMod) }]"
         >
           <div
-            v-if="resolveModMetaHeader(group.type, mod)"
+            v-if="entry.metaHeader"
             class="lpc-mod-meta"
-            :class="[tierToneClass(mod), mod.affixType ? `affix-${mod.affixType}` : '']"
+            :class="[tierToneClass(entry.head), entry.head.affixType ? `affix-${entry.head.affixType}` : '']"
           >
-            {{ resolveModMetaHeader(group.type, mod) }}
+            {{ entry.metaHeader }}
           </div>
-          <span class="lpc-mod-text">
-            <template v-for="(seg, sIdx) in modSegments(mod)" :key="sIdx">
-              <span
-                v-if="seg.isRange"
-                class="lpc-inline-range"
-                :class="rollToneClass(seg.rollPercent ?? mod.rollPercent)"
-                :title="rangeTitle(seg.rollPercent)"
-              >{{ seg.text }}</span>
-              <template v-else>{{ seg.text }}</template>
-            </template>
-          </span>
-          <div v-for="(note, idx) in mod.reminders" :key="idx" class="lpc-reminder">{{ note }}</div>
+          <div
+            v-for="(mod, mIdx) in entry.mods"
+            :key="`${group.type}-${gIdx}-${eIdx}-${mIdx}`"
+            class="lpc-mod-line"
+            :class="{ 'is-matched': isMatchedMod(mod) }"
+          >
+            <span class="lpc-mod-text">
+              <template v-for="(seg, sIdx) in modSegments(mod)" :key="sIdx">
+                <span
+                  v-if="seg.isRange"
+                  class="lpc-inline-range"
+                  :class="rollToneClass(seg.rollPercent ?? mod.rollPercent)"
+                  :title="rangeTitle(seg.rollPercent)"
+                >{{ seg.text }}</span>
+                <template v-else>{{ seg.text }}</template>
+              </template>
+            </span>
+            <div v-for="(note, idx) in mod.reminders" :key="idx" class="lpc-reminder">{{ note }}</div>
+          </div>
         </div>
       </div>
     </section>
@@ -254,9 +261,54 @@ const dustTooltip = computed(() => {
   return `${dustTitle.value}：${currentVal}${q20Part}${ratioPart}`
 })
 
+function isSameCompoundAffix(groupType, prevMod, mod) {
+  if (!prevMod || !mod) return false
+  if (prevMod.compoundKey && mod.compoundKey) {
+    return prevMod.compoundKey === mod.compoundKey
+  }
+  if (mod.compoundContinuation === true) return true
+  const prevType = prevMod.modType || groupType
+  const curType = mod.modType || groupType
+  if (prevType !== curType) return false
+  const prevNames = Array.isArray(prevMod.affixNames) ? prevMod.affixNames.filter(Boolean) : []
+  const curNames = Array.isArray(mod.affixNames) ? mod.affixNames.filter(Boolean) : []
+  const prevTier = String(prevMod.tier || '').trim().toUpperCase()
+  const curTier = String(mod.tier || '').trim().toUpperCase()
+  if (!prevNames.length || !curNames.length || !prevTier || !curTier) return false
+  const prevSide = inferFallbackAffixSide(prevMod) || ''
+  const curSide = inferFallbackAffixSide(mod) || ''
+  return prevSide === curSide
+    && prevTier === curTier
+    && prevNames.join('\u0000') === curNames.join('\u0000')
+}
+
+function buildVisualModEntries(group) {
+  const mods = Array.isArray(group?.mods) ? group.mods : []
+  const entries = []
+  for (const mod of mods) {
+    const last = entries[entries.length - 1]
+    if (last && isSameCompoundAffix(group.type, last.mods[last.mods.length - 1], mod)) {
+      last.mods.push(mod)
+      continue
+    }
+    entries.push({
+      modType: mod.modType || group.type,
+      head: mod,
+      metaHeader: resolveModMetaHeader(group.type, mod),
+      mods: [mod]
+    })
+  }
+  return entries
+}
+
 // 数据源按来源拆分词缀。相邻的外延、工艺、破裂等同属一块，沿用已排好序的顺序。
 const modifierBlocks = computed(() => {
-  const groups = (props.preview?.modGroups || []).filter(group => group.mods?.length)
+  const groups = (props.preview?.modGroups || [])
+    .filter(group => group.mods?.length)
+    .map(group => ({
+      ...group,
+      entries: buildVisualModEntries(group)
+    }))
   const baseTypes = new Set(['implicit', 'enchant'])
   return [
     { key: 'base', groups: groups.filter(group => baseTypes.has(group.type)) },
@@ -517,6 +569,9 @@ function formatNumber(value) {
 }
 .lpc-mod-row {
   margin: 6px 4px;
+}
+.lpc-mod-line + .lpc-mod-line {
+  margin-top: 1px;
 }
 .lpc-mods-section > .lpc-mod-group:first-child > .lpc-mod-row:first-child {
   margin-top: 2px;

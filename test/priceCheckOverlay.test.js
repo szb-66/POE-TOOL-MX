@@ -691,6 +691,50 @@ test('查价浮窗非传奇勾选框显示底材名、随机名移入元数据�
   assert.equal(statRows.eq(1).find('.filter-name small').length, 1)
   assert.equal(statRows.eq(1).find('.filter-name .equivalence-hint').text().trim(), '已合并多个官方同文案过滤项')
   assert.doesNotMatch(statRows.eq(1).find('.filter-name').text(), /生命、防御/)
+
+  // 9. 词缀筛选区不重复渲染，且状态过滤缺失字段（如旧规则包缺少 vestigial「退化」）默认回退为 'any' 而非 undefined/Select
+  const stateSelectModels = {}
+  const compatApp = createSSRApp(PriceCheckOverlayView, {
+    previewMode: true,
+    previewState: {
+      status: 'ready-to-query',
+      league: 'S31赛季',
+      model: {
+        item: { rarity: '稀有', category: '地图', name: '刺骨渐进', baseType: '地图' },
+        identity: { name: '', type: '地图', category: 'map', categoryLabel: '地图', nameEnabled: true },
+        // 故意省略 vestigial（模拟旧云端规则包返回的 stateFilters）
+        stateFilters: { identified: 'any', corrupted: 'any' },
+        properties: [],
+        stats: [
+          { key: 'explicit:hexproof', id: 'explicit.stat_hexproof', type: 'explicit', text: '怪物免疫诅咒', tier: 1, enabled: false },
+          { key: 'explicit:twinned', id: 'explicit.stat_twinned', type: 'explicit', text: '区域内有两个传奇首领', tier: 1, enabled: false },
+          { key: 'explicit:dmg', id: 'explicit.stat_dmg', type: 'explicit', text: '怪物伤害提高 24%', tier: 1, enabled: false }
+        ],
+        unknownStats: [
+          { key: 'explicit:0:unmapped-1', type: 'explicit', text: '怪物的攻击击中施加缓速', tier: 1, reason: '官方交易目录没有对应过滤项' },
+          { key: 'explicit:1:unmapped-2', type: 'explicit', text: '怪物的法术击中施加缓速', tier: 1, reason: '官方交易目录没有对应过滤项' }
+        ]
+      }
+    }
+  }).use(createPinia())
+  compatApp.component('el-icon', { render() { return h('div', this.$slots.default?.()) } })
+  compatApp.component('el-option', { render() { return h('div', this.$slots.default?.()) } })
+  compatApp.component('el-input-number', { render() { return h('div', this.$slots.default?.()) } })
+  compatApp.component('el-select', {
+    props: ['modelValue'],
+    render() {
+      return h('div', { class: 'mock-select', 'data-value': String(this.modelValue) }, this.$slots.default?.())
+    }
+  })
+  const $compat = load(await renderToString(compatApp))
+  $compat('.state-filter-grid label').each((_, el) => {
+    const label = $compat(el).find('.state-filter-label-text').text().trim()
+    stateSelectModels[label] = $compat(el).find('.mock-select').attr('data-value')
+  })
+  assert.equal(stateSelectModels['退化'], 'any', '旧规则包缺失 vestigial 时退化下拉框应默认绑定 any（任意），不得为空/Select')
+  assert.equal(Object.values(stateSelectModels).every((v) => v && v !== 'undefined'), true)
+  assert.equal($compat('.filter-row.stat-row').length, 3, '已识别词缀应精确渲染 3 行，不重复')
+  assert.equal($compat('.filter-row.unknown').length, 2, '未映射词缀应独立渲染 2 行')
 })
 
 test('查价浮窗 5 项界面精修：藏身处悬浮保留红底提亮、原生下拉弹窗严格隔离、目录行留白、底部暗纹与隐藏词缀属性标签', () => {

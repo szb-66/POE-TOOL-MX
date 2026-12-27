@@ -682,7 +682,23 @@ function clonePreviewInput(value) {
   return value == null ? value : structuredClone(toRaw(value))
 }
 
+function normalizeSnapshotStateFilters(snapshot) {
+  const model = snapshot?.model
+  if (!model || typeof model !== 'object') return snapshot
+  const existing = model.stateFilters && typeof model.stateFilters === 'object' ? model.stateFilters : {}
+  const normalized = { ...existing }
+  for (const { key } of PRICE_CHECK_STATE_FILTERS) {
+    const value = normalized[key]
+    if (value !== 'any' && value !== 'true' && value !== 'false') {
+      normalized[key] = 'any'
+    }
+  }
+  model.stateFilters = normalized
+  return snapshot
+}
+
 const state = ref(props.previewMode ? clonePreviewInput(props.previewState) : null)
+normalizeSnapshotStateFilters(state.value)
 const gameText = value => state.value?.model?.presentation?.texts?.[value] || value
 const mapRewardIds = new Set([
   'pseudo.pseudo_map_more_map_drops',
@@ -1282,7 +1298,7 @@ async function applySnapshot(snapshot, presentation = null, { fromLoad = false }
   if (Number.isSafeInteger(displayGeneration) && displayGeneration !== activeDisplayGeneration) {
     distributionController.reset()
   }
-  state.value = snapshot
+  state.value = normalizeSnapshotStateFilters(snapshot)
   if (!snapshot || snapshot.status === 'idle') {
     expandedListingIds.value = new Set()
     clearHoverPreviewImmediately()
@@ -2471,6 +2487,33 @@ button:disabled { opacity: .45; cursor: default; }
 }
 .stat-row .stat-source { font-size: var(--overlay-font-size); font-style: italic; white-space: normal; max-width: 5em; }
 .stat-row .filter-name { font-size: calc(13px * var(--overlay-font-scale)); }
+.overlay-shell .filter-row.unknown {
+  position: relative;
+  padding-left: 26px;
+  border-radius: 0;
+  background: rgba(18, 16, 14, 0.72);
+  border-color: #2c241b;
+  --row-text: #8c8273;
+  opacity: 0.78;
+}
+.overlay-shell .filter-row.unknown :is(.filter-name, .stat-source, .tier, .filter-name small) {
+  color: var(--row-text);
+  background: none;
+  border: none;
+}
+.overlay-shell .filter-row.unknown .stat-source {
+  font-size: var(--overlay-font-size);
+  font-style: italic;
+  white-space: normal;
+  max-width: 5em;
+}
+.overlay-shell .filter-row.unknown .filter-name {
+  font-size: calc(13px * var(--overlay-font-scale));
+}
+.overlay-shell .unknown-block {
+  padding-bottom: 0;
+  border-bottom: none;
+}
 .filter-name { white-space: normal; overflow-wrap: anywhere; }
 .result-heading { flex-wrap: wrap; }
 .listing-head { background: #261e16; }

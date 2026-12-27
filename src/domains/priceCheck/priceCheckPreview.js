@@ -47,6 +47,7 @@ const PREVIEW_STATE = {
       fractured: true,
       split: false,
       mutated: false,
+      vestigial: false,
       synthesised: false,
       searing: false,
       tangled: false,

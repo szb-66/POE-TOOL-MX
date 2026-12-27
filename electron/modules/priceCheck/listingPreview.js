@@ -980,6 +980,88 @@ function buildCompoundModKey(specType, modObjects = [], hashModIndices = null) {
   return `sig:${specType}:${sigs.join('+')}`
 }
 
+function mergeOrderedUniqueStrings(lists = []) {
+  const merged = []
+  const seen = new Set()
+  for (const list of lists) {
+    if (!Array.isArray(list)) continue
+    for (const item of list) {
+      const value = String(item || '').trim()
+      if (!value) continue
+      const key = value.toLowerCase()
+      if (seen.has(key)) continue
+      seen.add(key)
+      merged.push(value)
+    }
+  }
+  return merged
+}
+
+function groupRecordsByCompoundAnchor(records = []) {
+  if (records.length <= 1) return records
+  const groupAnchor = new Map()
+  for (const rec of records) {
+    if (!rec.compoundKey) continue
+    if (!groupAnchor.has(rec.compoundKey) || rec.rawOrder < groupAnchor.get(rec.compoundKey)) {
+      groupAnchor.set(rec.compoundKey, rec.rawOrder)
+    }
+  }
+  if (!groupAnchor.size) return records
+  return [...records].sort((a, b) => {
+    const anchorA = a.compoundKey ? groupAnchor.get(a.compoundKey) : a.rawOrder
+    const anchorB = b.compoundKey ? groupAnchor.get(b.compoundKey) : b.rawOrder
+    if (anchorA !== anchorB) return anchorA - anchorB
+    return a.rawOrder - b.rawOrder
+  })
+}
+
+function finalizeCompoundGroupMods(records = []) {
+  const mods = []
+  let idx = 0
+  while (idx < records.length) {
+    const headRec = records[idx]
+    const compoundKey = headRec.compoundKey
+    let end = idx + 1
+    if (compoundKey) {
+      while (end < records.length && records[end].compoundKey === compoundKey) {
+        end += 1
+      }
+    }
+
+    if (end - idx >= 2) {
+      const run = records.slice(idx, end)
+      const mergedTags = mergeOrderedUniqueStrings(run.map((rec) => rec.mod.tags))
+      const headMod = headRec.mod
+      const prevTags = Array.isArray(headMod.tags) ? headMod.tags : []
+      if (mergedTags.length && (mergedTags.length !== prevTags.length || mergedTags.some((tag, i) => tag !== prevTags[i]))) {
+        headMod.tags = mergedTags
+        if (headRec.headerCtx) {
+          const rebuiltHeader = buildNativeModMetaHeader({
+            ...headRec.headerCtx,
+            tags: mergedTags
+          })
+          if (rebuiltHeader) {
+            headMod.metaHeader = rebuiltHeader
+            headMod.metaHeaderLang = headRec.headerCtx.lang
+          }
+        }
+      }
+      mods.push(headMod)
+      for (let i = 1; i < run.length; i += 1) {
+        const contMod = run[i].mod
+        contMod.compoundContinuation = true
+        delete contMod.metaHeader
+        delete contMod.metaHeaderLang
+        mods.push(contMod)
+      }
+    } else {
+      mods.push(headRec.mod)
+    }
+    idx = end
+  }
+  return mods
+}
+
 function resolveAffixSideRank(record) {
   const side = record.mod.affixType || record.mod.craftedAffix || record.veiledAffix || null
   if (side === 'prefix') return 0
@@ -1014,12 +1096,15 @@ function sortAndGroupAffixRecords(records = []) {
   for (const rec of ordered) {
     const last = grouped[grouped.length - 1]
     if (last && last.type === rec.type) {
-      last.mods.push(rec.mod)
+      last.records.push(rec)
     } else {
-      grouped.push({ type: rec.type, mods: [rec.mod] })
+      grouped.push({ type: rec.type, records: [rec] })
     }
   }
-  return grouped
+  return grouped.map((group) => ({
+    type: group.type,
+    mods: finalizeCompoundGroupMods(group.records)
+  }))
 }
 
 function extractTierMeta(modObjects = [], groupType = 'explicit', lang = 'cn') {
@@ -1513,7 +1598,7 @@ function buildModGroups(item, { localize = false, language = 'cn', rarity = 'nor
         : []
       const corruptedImplicit = isCorruptedImplicitEntry(item, spec, entry, modObjects)
       const veiledAffix = spec.type === 'veiled' ? inferVeiledAffix(entry.rawText, displayText, modObjects) : null
-      const metaHeader = buildNativeModMetaHeader({
+      const headerCtx = {
         groupType: spec.type,
         rarity,
         affixNames: visibleNames,
@@ -1521,7 +1606,9 @@ function buildModGroups(item, { localize = false, language = 'cn', rarity = 'nor
         tags,
         corruptedImplicit,
         lang: language
-      })
+      }
+      const metaHeader = buildNativeModMetaHeader(headerCtx)
+      const compoundKey = buildCompoundModKey(spec.type, modObjects, hashModIndices)
 
       const mod = {
         text: displayText,
@@ -1529,6 +1616,7 @@ function buildModGroups(item, { localize = false, language = 'cn', rarity = 'nor
         ...(visibleNames.length ? { affixNames: visibleNames } : {}),
         ...(tags.length ? { tags } : {}),
         ...(metaHeader ? { metaHeader, metaHeaderLang: language } : {}),
+        ...(compoundKey ? { compoundKey } : {}),
         ...(reminders.length ? { reminders } : {}),
         ...(corruptedImplicit ? { corruptedImplicit: true } : {}),
         inlineText: inline.inlineText,
@@ -1549,18 +1637,25 @@ function buildModGroups(item, { localize = false, language = 'cn', rarity = 'nor
       return {
         type: spec.type,
         mod,
+        headerCtx,
         veiledAffix,
         rawOrder: entry.rawOrder ?? index,
-        compoundKey: buildCompoundModKey(spec.type, modObjects, hashModIndices)
+        compoundKey
       }
     })
 
     if (isAffixOrdered) {
       affixRecords.push(...builtRecords)
     } else if (!seenAffixSection) {
-      preGroups.push({ type: spec.type, mods: builtRecords.map((r) => r.mod) })
+      preGroups.push({
+        type: spec.type,
+        mods: finalizeCompoundGroupMods(groupRecordsByCompoundAnchor(builtRecords))
+      })
     } else {
-      postGroups.push({ type: spec.type, mods: builtRecords.map((r) => r.mod) })
+      postGroups.push({
+        type: spec.type,
+        mods: finalizeCompoundGroupMods(groupRecordsByCompoundAnchor(builtRecords))
+      })
     }
   }
 
