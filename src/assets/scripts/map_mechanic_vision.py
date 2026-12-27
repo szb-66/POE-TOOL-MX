@@ -5568,6 +5568,7 @@ def _verify_card_candidate_joint(
     verify_identity: bool = True,
     hint_icon_size: int | None = None,
     check_uncertain: bool = False,
+    roi_offset: tuple[int, int] = (0, 0),
 ) -> tuple[str, dict[str, Any]]:
     """对单张原图候选卡片执行联合精验（标题身份与边框、正文暗底、紧贴底边居中独立槽框、合法通货组合、非背包网格、裁切检查）。
 
@@ -5742,8 +5743,11 @@ def _verify_card_candidate_joint(
                     return "uncertain", {**card, "uncertainReason": reason}
             return "rejected", {**card, "rejectedReason": id_reason}
 
+    ox, oy = int(roi_offset[0]), int(roi_offset[1])
+    clip_cr = {**cr, "x": int(cr["x"]) + ox, "y": int(cr["y"]) + oy} if (ox or oy) else cr
+    clip_br = {**br, "x": int(br["x"]) + ox, "y": int(br["y"]) + oy} if (ox or oy) else br
     screen_clipped, clip_reason = detect_card_screen_edge_clipping(
-        image_bgr, cr, br, full_frame_size=(full_w, full_h)
+        image_bgr, clip_cr, clip_br, full_frame_size=(full_w, full_h), roi_offset=(ox, oy)
     )
     enriched = {
         **card,
@@ -5954,23 +5958,27 @@ def locate_mechanic_card_near_cursor(
             or (sub_oy > 0 and c_y1 <= sub_oy + 12)
             or (sub_oy + sub_h < full_h and c_y2 >= sub_oy + sub_h - 12)
         )
-        if clipped_local and can_expand_in_frame:
-            ex1 = max(0, min(sub_ox, c_x1 - max(180, int(round(full_w * 0.14)))))
-            ex2 = min(full_w, max(sub_ox + sub_w, c_x2 + max(180, int(round(full_w * 0.14)))))
-            ey1 = max(0, min(sub_oy, c_y1 - max(120, int(round(full_h * 0.14)))))
-            ey2 = min(full_h, max(sub_oy + sub_h, c_y2 + max(120, int(round(full_h * 0.14)))))
-            if (ex1, ey1, ex2, ey2) != (sub_ox, sub_oy, sub_ox + sub_w, sub_oy + sub_h):
-                exp_sub = image_bgr[ey1:ey2, ex1:ex2]
-                expanded_cards.extend(
-                    locate_mechanic_cards(
-                        exp_sub,
-                        anchor=(cx, cy),
-                        roi_offset=(ex1, ey1),
-                        full_frame_size=(full_w, full_h),
-                        max_cards=4,
-                        exclude_hud=False,
+        if clipped_local:
+            if can_expand_in_frame:
+                ex1 = max(0, min(sub_ox, c_x1 - max(180, int(round(full_w * 0.14)))))
+                ex2 = min(full_w, max(sub_ox + sub_w, c_x2 + max(180, int(round(full_w * 0.14)))))
+                ey1 = max(0, min(sub_oy, c_y1 - max(120, int(round(full_h * 0.14)))))
+                ey2 = min(full_h, max(sub_oy + sub_h, c_y2 + max(120, int(round(full_h * 0.14)))))
+                if (ex1, ey1, ex2, ey2) != (sub_ox, sub_oy, sub_ox + sub_w, sub_oy + sub_h):
+                    exp_sub = image_bgr[ey1:ey2, ex1:ex2]
+                    expanded_cards.extend(
+                        locate_mechanic_cards(
+                            exp_sub,
+                            anchor=(cx, cy),
+                            roi_offset=(ex1, ey1),
+                            full_frame_size=(full_w, full_h),
+                            max_cards=4,
+                            exclude_hud=False,
+                        )
                     )
-                )
+                    continue
+            else:
+                # 预裁剪局部 ROI 无法在当前帧内扩图：丢弃贴边或被局部截断的残卡候选，由上层无缝回退 L2 全屏定位
                 continue
         expanded_cards.append(sc)
 
@@ -6024,6 +6032,7 @@ def locate_mechanic_card_near_cursor(
             engine=engine,
             hint_icon_size=hint_icon_size,
             check_uncertain=False,
+            roi_offset=(v_ox, v_oy),
         )
         if verdict != "qualified":
             continue

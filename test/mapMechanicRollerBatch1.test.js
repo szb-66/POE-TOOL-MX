@@ -2674,6 +2674,89 @@ rec2 = _run_host_step(2, rec1['finalCursor'])
 assert rec2['state'] == 'not_dispatched' and rec2['errorCode'] == 'mouse_moved' and not h_api.clicks, rec2
 h_sess.mechanic_executor.close()
 
+# 6. P1-1 预裁剪局部 ROI 边界回归（Case B 顶边贴紧中央卡不误报 screen_clipped；Case C 右缘截断残卡丢弃并回退 L2 全屏）
+img_center = np.full((1080, 1920, 3), (36, 40, 48), dtype=np.uint8)
+# 在屏幕正中央绘制宽 560px、高 ~240px 的正常稀有卡片（x=680..1240, y=360..600）
+def draw_wide_center_card(canvas):
+    x1, x2, y1, by1, by2 = 680, 1240, 360, 412, 600
+    hdr_bg, border_c = (20, 48, 80), (62, 172, 226)
+    canvas[y1:by1, x1:x2] = hdr_bg
+    cv2.rectangle(canvas, (x1, y1), (x2, y1 + 3), border_c, -1)
+    cv2.rectangle(canvas, (x1, by1 - 3), (x2, by1), border_c, -1)
+    cv2.rectangle(canvas, (x1 + 3, y1 + 3), (x1 + 32, by1 - 3), border_c, -1)
+    cv2.rectangle(canvas, (x2 - 32, y1 + 3), (x2 - 3, by1 - 3), border_c, -1)
+    canvas[by1:by2, x1:x2] = (12, 12, 14)
+    cv2.rectangle(canvas, (x1, by1), (x2, by2), border_c, 2)
+    pil = Image.fromarray(cv2.cvtColor(canvas, cv2.COLOR_BGR2RGB))
+    drw = ImageDraw.Draw(pil)
+    drw.text((x1 + 48, y1 + 10), '原始根须', font=load_font(18), fill=(245, 224, 152))
+    for idx_l, txt in enumerate(['由神圣动物守卫', '物品数量提高 35%', '神圣动物生成率提高 60%', '额外包含 2 个通货物品', '区域怪物伤害提高 25%']):
+        drw.text((x1 + 24, by1 + 14 + idx_l * 32), txt, font=load_font(17), fill=(138, 168, 255))
+    canvas[:] = cv2.cvtColor(np.array(pil), cv2.COLOR_RGB2BGR)
+    sx, sy, icon_sz, gap = 918, by2 + 12, 36, 12
+    for idx_c, k in enumerate(('chaos', 'scouring')):
+        ox = sx + idx_c * (icon_sz + gap)
+        cv2.rectangle(canvas, (ox - 4, sy - 4), (ox + icon_sz + 4, sy + icon_sz + 4), (14, 14, 16), -1)
+        cv2.rectangle(canvas, (ox - 4, sy - 4), (ox + icon_sz + 4, sy + icon_sz + 4), (110, 102, 86), 1)
+        paste_rgba(canvas, icon_map[k], ox, sy, icon_sz)
+
+draw_wide_center_card(img_center)
+full_center_loc = v.locate_unique_mechanic_card_full_client(img_center, engine=eng)
+assert full_center_loc['status'] == 'unique' and full_center_loc['card']['cardRegion']['width'] >= 540, full_center_loc
+
+# Case B: 预裁剪局部 ROI 顶边紧贴屏幕中央卡 (roi_offset=(516, 360), w=888, h=692) -> 绝不误报 screen_clipped，且 _verify_card_candidate_joint 透传 roi_offset 返回 screenClipped=False
+roi_b = img_center[360:360 + 692, 516:516 + 888].copy()
+loc_b = v.locate_mechanic_card_near_cursor(
+    roi_b, (960, 770), engine=eng, roi_offset=(516, 360), full_frame_size=(1920, 1080)
+)
+assert loc_b['status'] == 'not_found' or (loc_b['card'] and not loc_b['card'].get('screenClipped')), f'Case B 屏幕中央卡绝不可在局部 ROI 误报 screen_clipped: {loc_b}'
+# 直接校验 _verify_card_candidate_joint 透传 roi_offset=(516, 360) 时不将 local_y1=0 误判为整屏顶边裁切
+fc = full_center_loc['card']
+local_fc = {
+    **fc,
+    'cardRegion': {**fc['cardRegion'], 'x': fc['cardRegion']['x'] - 516, 'y': fc['cardRegion']['y'] - 360},
+    'titleRegion': {**fc['titleRegion'], 'x': fc['titleRegion']['x'] - 516, 'y': fc['titleRegion']['y'] - 360},
+    'bodyRegion': {**fc['bodyRegion'], 'x': fc['bodyRegion']['x'] - 516, 'y': fc['bodyRegion']['y'] - 360},
+    'trayRegion': {**fc['trayRegion'], 'x': fc['trayRegion']['x'] - 516, 'y': fc['trayRegion']['y'] - 360},
+}
+v_b, en_b = v._verify_card_candidate_joint(roi_b, local_fc, full_w=1920, full_h=1080, engine=eng, roi_offset=(516, 360))
+assert v_b == 'qualified' and en_b['screenClipped'] is False and not en_b['clipReason'], (v_b, en_b)
+
+# Case C: 预裁剪局部 ROI 右边缘切掉卡片右侧 56px (roi_offset=(296, 88), w=888, h=696, 右缘 1184 < 1240) -> L1 必须丢弃局部截断残卡并返回 not_found 以回退 L2 全屏！
+roi_c = img_center[88:88 + 696, 296:296 + 888].copy()
+loc_c = v.locate_mechanic_card_near_cursor(
+    roi_c, (740, 500), engine=eng, roi_offset=(296, 88), full_frame_size=(1920, 1080)
+)
+assert loc_c['status'] == 'not_found', f'Case C 局部 ROI 截断右缘时必须丢弃残卡返回 not_found 回退 L2: {loc_c}'
+
+# 端到端验证：Case B 与 Case C 鼠标起点在 MapMechanicRollerSession 中均无缝回退 L2 全屏、选中完整宽卡(>=540px)并完成首击，0 次误停 screen_clipped！
+for p1_label, p1_cursor in (('case_b_top_touch', (960, 770)), ('case_c_right_clip', (740, 500))):
+    p1_stop = threading.Event()
+    p1_clicks = []
+    p1_cap_rects = []
+    p1_cur = {'p': p1_cursor}
+    sess_p1 = mmr.MapMechanicRollerSession(
+        {
+            'preset': {'strategy': 'chaos', 'targetGroups': [{'id': 'g1', 'enabled': True, 'matchMode': 'all', 'rules': [{'enabled': True, 'keyword': '永不命中'}]}], 'blacklist': []},
+            'playSoundOnStop': False, 'stopOnMouseMove': False, 'maxOperations': 2, 'matchSteadyVerifyMs': 0,
+        },
+        stop_event=p1_stop,
+        engine=eng,
+        emit_fn=lambda *_a, **_kw: None,
+        foreground_reader=lambda: (True, 'Path of Exile', 'fg', 'PathOfExile.exe', bounds),
+        poe2_checker=lambda: (False, ''),
+        cursor_getter=lambda: p1_cur['p'],
+        cursor_setter=lambda x, y: (p1_cur.__setitem__('p', (int(x), int(y))), True)[1],
+        hover_nudger=lambda *a: True,
+        click_sender=lambda h, r: (p1_clicks.append(p1_cur['p']), p1_stop.set(), True)[2],
+        frame_capturer=lambda rect, grabber=None: (p1_cap_rects.append(dict(rect)), img_center[rect['top']:rect['top']+rect['height'], rect['left']:rect['left']+rect['width']].copy())[1],
+    )
+    res_p1 = sess_p1.run_roll()
+    assert res_p1['stopCode'] == 'user_stopped' and len(p1_clicks) == 1, (p1_label, res_p1, p1_clicks)
+    if p1_label == 'case_c_right_clip':
+        assert any(r['width'] == 1920 and r['height'] == 1080 for r in p1_cap_rects), (p1_label, p1_cap_rects)
+    assert res_p1['observation']['cardRegion']['width'] >= 540, (p1_label, res_p1['observation']['cardRegion'])
+
 print(json.dumps({'ok': True, 'l1Clicks': click_positions, 'saClicks': sa_clicks}))
 `)
   assert.equal(res.ok, true)
