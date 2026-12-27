@@ -123,7 +123,7 @@ function emptyDetectionState() {
     ready: false,
     stashReady: false,
     allflameReceiverReady: false,
-    foreground: false
+    foreground: null
   }
 }
 
@@ -675,10 +675,11 @@ export class BagRuntimeController {
 
   applyDetectionState(state = {}) {
     const wasReady = Boolean(this.session.ready && this.session.foreground)
-    this.latestDetectionState = structuredClone(state)
-    this.session.setReady(this.effectiveDetectionReady(state), state.foreground)
+    const knownForeground = typeof state.foreground === 'boolean' ? state.foreground : null
+    this.latestDetectionState = structuredClone({ ...state, foreground: knownForeground })
+    this.session.setReady(this.effectiveDetectionReady(state), knownForeground === true)
     const nowReady = Boolean(this.session.ready && this.session.foreground)
-    this.send('bag-detection-match', { matched: nowReady, ...state })
+    this.send('bag-detection-match', { matched: nowReady, ...state, foreground: knownForeground })
     this.syncBagOverlay()
     if (nowReady && this.moduleRunning && this.activePython) {
       if (!this.stashWorker?.isReady?.()) {

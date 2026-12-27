@@ -185,7 +185,7 @@ export class InterfaceDetectionCoordinator {
       bestiaryDetected: false,
       bestiaryInventoryReady: false,
       faustusDetected: false,
-      foreground: false,
+      foreground: null,
       gameBounds: null,
       reason: '',
       exitCode: null,
@@ -614,7 +614,7 @@ export class InterfaceDetectionCoordinator {
           bestiaryDetected: Boolean(event.bestiaryDetected),
           bestiaryInventoryReady: Boolean(event.bestiaryInventoryReady),
           faustusDetected: Boolean(event.faustusDetected),
-          foreground: Boolean(event.foreground),
+          foreground: typeof event.foreground === 'boolean' ? event.foreground : null,
           gameBounds: event.gameBounds || null,
           interfaces: event.interfaces || {}, receivedAt: Date.now(),
           titleIssues: event.titleIssues || {},
@@ -719,7 +719,7 @@ export class InterfaceDetectionCoordinator {
         bestiaryDetected: false,
         bestiaryInventoryReady: false,
         faustusDetected: false,
-        foreground: false,
+        foreground: null,
         reason,
         exitCode: Number.isFinite(code) ? code : null,
         failureCode: '',
@@ -741,7 +741,7 @@ export class InterfaceDetectionCoordinator {
       diagnostic.stop('startup_failed')
       this.draining = stopChild(child)
       await this.draining
-      this.publish({ running: false, reloading: false, ready: false, inventoryReady: false, stashReady: false, allflameReceiverReady: false, rewardDetected: false, junfengReady: false, bestiaryDetected: false, bestiaryInventoryReady: false, faustusDetected: false, foreground: false, reason: error.message })
+      this.publish({ running: false, reloading: false, ready: false, inventoryReady: false, stashReady: false, allflameReceiverReady: false, rewardDetected: false, junfengReady: false, bestiaryDetected: false, bestiaryInventoryReady: false, faustusDetected: false, foreground: null, reason: error.message })
       throw error
     } finally {
       if (this.startingChild === child) this.startingChild = null
@@ -753,7 +753,7 @@ export class InterfaceDetectionCoordinator {
     this.child = null
     if (previous) this.childDiagnostics.get(previous)?.stop('config_restart')
     this.draining = stopChild(previous)
-    this.publish({ running: false, reloading: true, ready: false, inventoryReady: false, stashReady: false, allflameReceiverReady: false, rewardDetected: false, junfengReady: false, bestiaryDetected: false, bestiaryInventoryReady: false, faustusDetected: false, foreground: false, reason: '', exitCode: null, failureCode: '', configurationIssueId: '' })
+    this.publish({ running: false, reloading: true, ready: false, inventoryReady: false, stashReady: false, allflameReceiverReady: false, rewardDetected: false, junfengReady: false, bestiaryDetected: false, bestiaryInventoryReady: false, faustusDetected: false, foreground: null, reason: '', exitCode: null, failureCode: '', configurationIssueId: '' })
     await this.draining
     return this.start()
   }
@@ -771,7 +771,7 @@ export class InterfaceDetectionCoordinator {
     this.child = null
     if (child) this.childDiagnostics.get(child)?.stop(reason)
     if (child) this.draining = stopChild(child)
-    this.publish({ running: false, reloading: false, ready: false, inventoryReady: false, stashReady: false, allflameReceiverReady: false, rewardDetected: false, junfengReady: false, bestiaryDetected: false, bestiaryInventoryReady: false, faustusDetected: false, foreground: false, gameBounds: null, reason: '', exitCode: null, failureCode: '', configurationIssueId: '' })
+    this.publish({ running: false, reloading: false, ready: false, inventoryReady: false, stashReady: false, allflameReceiverReady: false, rewardDetected: false, junfengReady: false, bestiaryDetected: false, bestiaryInventoryReady: false, faustusDetected: false, foreground: null, gameBounds: null, reason: '', exitCode: null, failureCode: '', configurationIssueId: '' })
   }
 
   cleanup() {

@@ -1069,3 +1069,118 @@ test('resolveBagDetectionStatus 与 bagStore 仅在非重载、未就绪且显�
   assert.match(bagViewSource, /resolveBagDetectionStatus\(/)
   assert.match(receiverTabSource, /resolveBagDetectionStatus\(/)
 })
+
+test('端到端回归：InterfaceDetectionCoordinator 收到缺失 foreground 的 EVENT 经 sessionController 传至 bagStore/resolveBagDetectionStatus 不误报等待切回游戏窗口', async (t) => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bag-e2e-fg-null-'))
+  const fakeScriptPath = path.join(tmpDir, 'fake_detector.cjs')
+  const stashPng = path.join(tmpDir, 'stash.png')
+  const invPng = path.join(tmpDir, 'inv.png')
+  fs.writeFileSync(stashPng, Buffer.from([0x89, 0x50, 0x4e, 0x47]))
+  fs.writeFileSync(invPng, Buffer.from([0x89, 0x50, 0x4e, 0x47]))
+  fs.writeFileSync(fakeScriptPath, [
+    'const emit = (payload) => process.stdout.write("EVENT " + JSON.stringify(payload) + "\\n")',
+    '// 1) 缺 foreground 字段的 detection-state',
+    'emit({ event: "detection-state", ready: false, stashReady: false, inventoryReady: false })',
+    '// 2) 显式 foreground=false 且未识别背包',
+    'setTimeout(() => emit({ event: "detection-state", ready: false, stashReady: false, inventoryReady: false, foreground: false }), 60)',
+    '// 3) 显式 foreground=true 且仅识别背包',
+    'setTimeout(() => emit({ event: "detection-state", ready: false, stashReady: false, inventoryReady: true, foreground: true }), 120)',
+    'setInterval(() => {}, 1000)'
+  ].join('\n'), 'utf8')
+
+  const coord = new InterfaceDetectionCoordinator({
+    python: { detectPythonPath: () => process.execPath },
+    fileWatcher: { getFilePaths: () => ({ tempDir: tmpDir }) },
+    titleRegistryPath: path.join(tmpDir, 'interface-titles.json')
+  })
+  coord.scriptPath = () => fakeScriptPath
+
+  const sentEvents = []
+  const fakeMainWindow = {
+    isDestroyed: () => false,
+    webContents: {
+      send: (channel, payload) => {
+        if (channel === 'bag-detection-match') sentEvents.push(structuredClone(payload))
+      }
+    }
+  }
+  const fakeOverlayApi = {
+    getMainWindow: () => fakeMainWindow,
+    createBagStashOverlayWindow: () => {},
+    updateBagStashOverlay: () => {},
+    closeBagStashOverlayWindow: () => {}
+  }
+
+  const controller = new BagRuntimeController({
+    app: { isPackaged: false, getPath: () => tmpDir, getAppPath: () => repoRoot },
+    nativeImage: { createFromPath: () => ({ isEmpty: () => false, getSize: () => ({ width: 80, height: 40 }) }) },
+    screen: { getAllDisplays: () => [] }
+  })
+  controller.bindDependencies({
+    window: fakeOverlayApi,
+    shared: { interfaceDetection: coord, templateDir: tmpDir }
+  })
+
+  t.after(async () => {
+    await controller.cleanupBagProcesses()
+    coord.cleanup()
+    await coord.draining
+    fs.rmSync(tmpDir, { recursive: true, force: true })
+  })
+
+  const startRes = await controller.startDetection({ detectPythonPath: () => '' }, {
+    moduleEnabled: true,
+    templates: {
+      stashTitle: stashPng,
+      inventoryTitle: invPng,
+      stashRegion: { left: 100, top: 40, right: 300, bottom: 120 },
+      inventoryRegion: { left: 1400, top: 40, right: 1600, bottom: 120 }
+    },
+    inventory: { startPos: { x: 1200, y: 600 }, slotSize: { w: 50, h: 50 } }
+  })
+  assert.equal(startRes.success, true)
+
+  const waitUntil = async (predicate, timeoutMs = 3000) => {
+    const deadline = Date.now() + timeoutMs
+    while (Date.now() < deadline) {
+      if (predicate()) return
+      await new Promise(resolve => setTimeout(resolve, 20))
+    }
+    throw new Error('等待 detection-state 端到端事件超时')
+  }
+
+  await waitUntil(() => sentEvents.some(e => e.inventoryReady === true))
+
+  // 模拟 bagStore.setMatchedStatus -> resolveBagDetectionStatus 的完整转换
+  const toStatus = (payload) => resolveBagDetectionStatus({
+    enabled: true,
+    matched: Boolean(payload.stashReady ?? payload.ready),
+    detecting: true,
+    reloading: Boolean(payload.reloading),
+    gameForeground: typeof payload.foreground === 'boolean' ? payload.foreground : null,
+    inventoryMatched: Boolean(payload.inventoryReady),
+    targetLabel: '仓库'
+  })
+
+  const missingFgEvent = sentEvents.find(e => e.running === true && e.foreground === null && !e.inventoryReady)
+  assert.ok(missingFgEvent, `应保留缺 foreground 时的 null 未知态，实际收到: ${JSON.stringify(sentEvents)}`)
+  assert.deepEqual(
+    toStatus(missingFgEvent),
+    { type: 'warning', text: '等待仓库与背包同时打开' },
+    '上游缺失 foreground 时绝不得误报等待切回游戏窗口'
+  )
+
+  const explicitBgEvent = sentEvents.find(e => e.foreground === false && !e.inventoryReady)
+  assert.ok(explicitBgEvent, '应透传显式 foreground=false')
+  assert.deepEqual(
+    toStatus(explicitBgEvent),
+    { type: 'info', text: '等待切回游戏窗口' }
+  )
+
+  const invOnlyEvent = sentEvents.find(e => e.inventoryReady === true && !e.stashReady)
+  assert.ok(invOnlyEvent, '应透传 inventoryReady=true')
+  assert.deepEqual(
+    toStatus(invOnlyEvent),
+    { type: 'warning', text: '已识别背包，等待打开仓库' }
+  )
+})
