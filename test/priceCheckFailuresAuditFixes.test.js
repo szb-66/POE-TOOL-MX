@@ -72,13 +72,14 @@ test('A-1: evaluatePatchInspection 对纯 PoE 富文本价格标签补丁不再�
   assert.equal(priceTagOnlyResult.status, 'ready')
   assert.equal(priceTagOnlyResult.issueFlags.includes('base_name_rewritten'), false)
 
-  // 真正的第三方词缀改字与不支持词缀头仍正常检出
+  // 真正的第三方词缀改字、未闭合畸形标记与不支持词缀头仍正常检出
   const affixRewriteResult = evaluatePatchInspection({
     clientKind: 'wegame_cn',
     gameVersion: '3.30.0',
     colorTags: [],
     headerSamples: [
-      { id: 'ModDescriptionLineImplicit', en: 'Implicit Modifier', cn: '<currencyitem>{<size:35>{基底词缀}}' }
+      { id: 'ModDescriptionLineImplicit', en: 'Implicit Modifier', cn: '<currencyitem>{<size:35>{基底词缀}' },
+      { id: 'ModDescriptionLinePrefix', en: 'Prefix Modifier "{0}"', cn: '上级词条 "{0}"' }
     ],
     csdSuspicious: [
       {
@@ -89,11 +90,11 @@ test('A-1: evaluatePatchInspection 对纯 PoE 富文本价格标签补丁不再�
       }
     ],
     csdSamples: [
-      { file: 'map_stat_descriptions.csd', statIds: ['fake_rewrite_1'], en: 'Mod 1', cn: '自定义改字词缀甲 {0}%' },
-      { file: 'map_stat_descriptions.csd', statIds: ['fake_rewrite_2'], en: 'Mod 2', cn: '自定义改字词缀乙 {0}%' },
-      { file: 'map_stat_descriptions.csd', statIds: ['fake_rewrite_3'], en: 'Mod 3', cn: '自定义改字词缀丙 {0}%' },
-      { file: 'map_stat_descriptions.csd', statIds: ['fake_rewrite_4'], en: 'Mod 4', cn: '自定义改字词缀丁 {0}%' },
-      { file: 'map_stat_descriptions.csd', statIds: ['fake_rewrite_5'], en: 'Mod 5', cn: '自定义改字词缀戊 {0}%' }
+      { file: 'stat_descriptions.csd', statIds: ['base_maximum_life'], en: '{0:+d} to maximum Life', cn: '自定义改字词缀甲 {0}%' },
+      { file: 'stat_descriptions.csd', statIds: ['base_fire_damage_resistance_%'], en: '{0:+d}% to Fire Resistance', cn: '自定义改字词缀乙 {0}%' },
+      { file: 'stat_descriptions.csd', statIds: ['base_cold_damage_resistance_%'], en: '{0:+d}% to Cold Resistance', cn: '自定义改字词缀丙 {0}%' },
+      { file: 'stat_descriptions.csd', statIds: ['base_lightning_damage_resistance_%'], en: '{0:+d}% to Lightning Resistance', cn: '自定义改字词缀丁 {0}%' },
+      { file: 'map_stat_descriptions.csd', statIds: ['map_monsters_reflect_%_elemental_damage'], en: 'Monsters reflect {0}% of Elemental Damage', cn: '自定义改字词缀戊 {0}%' }
     ],
     baseItemSamples: []
   }, { serverMode: 'cn', catalog: patchedCatalog })

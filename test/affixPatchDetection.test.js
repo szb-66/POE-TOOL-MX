@@ -19,7 +19,9 @@ import { resolveGameDirectoryForAffixCheck } from '../electron/modules/affixPatc
 import {
   computePatchSignatureHash,
   evaluatePatchInspection,
-  isGreenMaskColorTag
+  isGreenMaskColorTag,
+  renderCsdTemplateToText,
+  unwrapPoeRichTextMarkup
 } from '../electron/modules/affixPatch/evaluator.js'
 import {
   AffixPatchTelemetryReporter,
@@ -921,4 +923,190 @@ test('审查修复项：P1 空 category 兜底 unknown、P2 超时/IO 状态收�
   } finally {
     await fsp.rm(tempRoot, { recursive: true, force: true })
   }
+})
+
+test('P1-2: 合法 PoE 富文本标签解包与畸形标记严格区分（覆盖线上 ClientStrings / .csd 双三花括号样本）', async () => {
+  const { catalog } = await loadTradeCatalog()
+  const mapMechanicCatalog = JSON.parse(
+    fs.readFileSync(path.resolve('shared/mapMechanicAffixCatalog.json'), 'utf8')
+  )
+  const prescriptiveRe = /还原指引|建议还原|更换兼容补丁|建议关闭|检查规则更新|请还原|停用|建议/
+
+  // 1) 解包工具直接断言：合法嵌套、rgb/rgba/hex/size/命名/冒号样式、双三花括号均无损还原；未闭合或裸标签保持原样
+  assert.equal(unwrapPoeRichTextMarkup('<currencyitem>{<size:35>{基底词缀}}'), '基底词缀')
+  assert.equal(unwrapPoeRichTextMarkup('<currencyitem>{<size:35>{前缀词缀 "{0}"}}'), '前缀词缀 "{0}"')
+  assert.equal(unwrapPoeRichTextMarkup('<rgba(255, 180, 0, 255)>{<#ffaa00>{后缀词缀 "{0}"}}'), '后缀词缀 "{0}"')
+  assert.equal(renderCsdTemplateToText('<green>{{{0:+d}}} 全属性'), '+10 全属性')
+  assert.equal(renderCsdTemplateToText('<EF3>{{{0:+d}}} 力量'), '+10 力量')
+  assert.equal(renderCsdTemplateToText('<rgb(255,0,0)>{{{0:+d} 最大生命}}'), '+10 最大生命')
+  assert.equal(renderCsdTemplateToText('<rgb(255,0,0)>{{<size:30>{{{0:+d}}}}} 全属性'), '+10 全属性')
+  assert.equal(renderCsdTemplateToText('<White>{{有 {0}% 几率掉落一个额外的<AT1>{{【【【<unmet>{{★★神圣石}}】】】}}}}'), '有 10% 几率掉落一个额外的【【【★★神圣石】】】')
+  // 未闭合/畸形标签不会被静默吞掉
+  assert.equal(unwrapPoeRichTextMarkup('<currencyitem>{<size:35>{基底词缀}'), '<currencyitem>{基底词缀')
+  assert.equal(unwrapPoeRichTextMarkup('<size:35>基底词缀'), '<size:35>基底词缀')
+  assert.equal(renderCsdTemplateToText('<rgb(255,0,0)>{最大生命 +{0}'), '<rgb(255,0,0)>{最大生命 +10')
+  assert.equal(renderCsdTemplateToText('<green>{{{0:+d}} 全属性'), '<green>{{+10} 全属性')
+
+  // 2) 第 3 关线上真实样本：<currencyitem>{<size:35>{基底词缀}} 等合法嵌套样式词缀头零误报
+  const styledHeadersOnly = evaluatePatchInspection({
+    clientKind: 'wegame_cn',
+    gameVersion: '3.30.0e',
+    managed: { hasPoEHelper: false, hasLibGgpk3: false, targetFilesInPoEHelper: 0 },
+    colorTags: [],
+    headerSamples: [
+      { id: 'ModDescriptionLineImplicit', en: 'Implicit Modifier', cn: '<currencyitem>{<size:35>{基底词缀}}' },
+      { id: 'ModDescriptionLinePrefix', en: 'Prefix Modifier "{0}"', cn: '<rgb(255,200,0)>{<size:30>{前缀词缀 "{0}"}}' },
+      { id: 'ModDescriptionLineSuffix', en: 'Suffix Modifier "{0}"', cn: '<#00aaff>{后缀词缀 "{0}"}' },
+      { id: 'ModDescriptionLineRank', en: '(Tier: {0})', cn: '<size:28>{(等阶：{0})}' }
+    ],
+    csdSuspicious: [],
+    csdSamples: [],
+    baseItemSamples: []
+  }, { serverMode: 'cn', catalog, mapMechanicCatalog })
+
+  assert.equal(styledHeadersOnly.status, 'ready')
+  assert.equal(styledHeadersOnly.compatibility, 'compatible_patch')
+  assert.deepEqual(styledHeadersOnly.issueFlags, [])
+
+  // 3) 第 4 关线上真实样本：仅带合法颜色/字号标签的 .csd 词缀不误报 csd_text_rewritten / raw_markup_leaked，
+  //    同时完整保留独立视觉维度（green_color_mask / non_blue_color / font_size_tag）且仅归因到「玩法洗词」
+  const styledCsdOnly = evaluatePatchInspection({
+    clientKind: 'wegame_cn',
+    gameVersion: '3.30.0e',
+    managed: { hasPoEHelper: false, hasLibGgpk3: false, targetFilesInPoEHelper: 0 },
+    colorTags: [
+      { file: 'stat_descriptions.csd', tag: '<green>', count: 25, sampleCn: '<green>{{{0:+d}}} 全属性' },
+      { file: 'stat_descriptions.csd', tag: '<EF3>', count: 18, sampleCn: '<EF3>{{{0:+d}}} 力量' },
+      { file: 'stat_descriptions.csd', tag: '<size:32>', count: 12, sampleCn: '<size:32>{{{0:+d} 最大生命}}' }
+    ],
+    headerSamples: [
+      { id: 'ModDescriptionLineImplicit', en: 'Implicit Modifier', cn: '<currencyitem>{<size:35>{基底词缀}}' }
+    ],
+    csdSuspicious: [
+      { file: 'stat_descriptions.csd', statIds: ['base_maximum_life'], en: '{0:+d} to maximum Life', cn: '<rgb(255,0,0)>{{{0:+d} 最大生命}}', extraNewline: false }
+    ],
+    csdSamples: [
+      { file: 'stat_descriptions.csd', statIds: ['additional_all_attributes'], en: '{0:+d} to all Attributes', cn: '<green>{{{0:+d}}} 全属性' },
+      { file: 'stat_descriptions.csd', statIds: ['additional_strength'], en: '{0:+d} to Strength', cn: '<EF3>{{{0:+d}}} 力量' },
+      { file: 'stat_descriptions.csd', statIds: ['base_maximum_life'], en: '{0:+d} to maximum Life', cn: '<rgb(255,0,0)>{{{0:+d} 最大生命}}' },
+      { file: 'stat_descriptions.csd', statIds: ['base_fire_damage_resistance_%'], en: '{0:+d}% to Fire Resistance', cn: '<rgba(255,120,0,255)>{{{0:+d}% 火焰抗性}}' },
+      { file: 'stat_descriptions.csd', statIds: ['base_cold_damage_resistance_%'], en: '{0:+d}% to Cold Resistance', cn: '<#00aaff>{{{0:+d}% 冰霜抗性}}' },
+      { file: 'stat_descriptions.csd', statIds: ['base_lightning_damage_resistance_%'], en: '{0:+d}% to Lightning Resistance', cn: '<size:32>{{{0:+d}% 闪电抗性}}' }
+    ],
+    baseItemSamples: []
+  }, { serverMode: 'cn', catalog, mapMechanicCatalog })
+
+  assert.equal(styledCsdOnly.status, 'attention')
+  assert.ok(styledCsdOnly.issueFlags.includes('green_color_mask'))
+  assert.ok(styledCsdOnly.issueFlags.includes('non_blue_color'))
+  assert.ok(styledCsdOnly.issueFlags.includes('font_size_tag'))
+  assert.equal(styledCsdOnly.issueFlags.includes('raw_markup_leaked'), false)
+  assert.equal(styledCsdOnly.issueFlags.includes('unsupported_header'), false)
+  assert.equal(styledCsdOnly.issueFlags.includes('unstripped_decoration'), false)
+  assert.equal(styledCsdOnly.issueFlags.includes('csd_text_rewritten'), false)
+  assert.deepEqual(styledCsdOnly.affectedModules, ['玩法洗词'])
+  assert.doesNotMatch(styledCsdOnly.text, prescriptiveRe)
+
+  // 4) 第 3/4 关真实畸形/未闭合标签与无法识别词缀头仍精准捕获
+  const malformedHeader = evaluatePatchInspection({
+    clientKind: 'wegame_cn',
+    gameVersion: '3.30.0e',
+    managed: { hasPoEHelper: false, hasLibGgpk3: false, targetFilesInPoEHelper: 0 },
+    colorTags: [],
+    headerSamples: [
+      { id: 'ModDescriptionLineImplicit', en: 'Implicit Modifier', cn: '<currencyitem>{<size:35>{基底词缀}' }
+    ],
+    csdSuspicious: [
+      { file: 'stat_descriptions.csd', statIds: ['base_maximum_life'], en: '{0:+d} to maximum Life', cn: '<rgb(255,0,0)>{最大生命 +{0}', extraNewline: false }
+    ],
+    csdSamples: [],
+    baseItemSamples: []
+  }, { serverMode: 'cn', catalog, mapMechanicCatalog })
+
+  assert.equal(malformedHeader.status, 'attention')
+  assert.ok(malformedHeader.issueFlags.includes('raw_markup_leaked'))
+  assert.ok(malformedHeader.issueFlags.includes('unsupported_header'))
+  assert.doesNotMatch(malformedHeader.text, prescriptiveRe)
+
+  // 合法闭合标签但解包后纯文本仍不可解析 -> 仅报 unsupported_header，不误报 raw_markup_leaked
+  const unsupportedUnwrappedHeader = evaluatePatchInspection({
+    clientKind: 'wegame_cn',
+    gameVersion: '3.30.0e',
+    managed: { hasPoEHelper: false, hasLibGgpk3: false, targetFilesInPoEHelper: 0 },
+    colorTags: [],
+    headerSamples: [
+      { id: 'ModDescriptionLinePrefix', en: 'Prefix Modifier "{0}"', cn: '<size:35>{上级词条 "{0}"}' }
+    ],
+    csdSuspicious: [],
+    csdSamples: [],
+    baseItemSamples: []
+  }, { serverMode: 'cn', catalog, mapMechanicCatalog })
+
+  assert.equal(unsupportedUnwrappedHeader.status, 'attention')
+  assert.ok(unsupportedUnwrappedHeader.issueFlags.includes('unsupported_header'))
+  assert.equal(unsupportedUnwrappedHeader.issueFlags.includes('raw_markup_leaked'), false)
+})
+
+test('P1-2: 原版 stat_descriptions.csd 非装备/非交易目录词缀零误报，真正改写常规装备词缀正文仍准确检出', async () => {
+  const { catalog } = await loadTradeCatalog()
+  const mapMechanicCatalog = JSON.parse(
+    fs.readFileSync(path.resolve('shared/mapMechanicAffixCatalog.json'), 'utf8')
+  )
+
+  // 1) 复现线上 SIG 4750e95c89f0：stat_descriptions.csd 中的原版宝箱/伊恩哈尔/机制词缀全部零误报
+  const vanillaNonCatalogStats = evaluatePatchInspection({
+    clientKind: 'wegame_cn',
+    gameVersion: '3.30.0e',
+    managed: { hasPoEHelper: false, hasLibGgpk3: false, targetFilesInPoEHelper: 0 },
+    colorTags: [],
+    headerSamples: [
+      { id: 'ModDescriptionLinePrefix', en: 'Prefix Modifier "{0}"', cn: '前缀属性 "{0}"' }
+    ],
+    csdSuspicious: [],
+    csdSamples: [
+      { file: 'stat_descriptions.csd', statIds: ['chest_item_quantity_+%'], en: '{0}% increased Quantity of Items Found from Chests', cn: '箱子掉落物品数量提高 {0}%' },
+      { file: 'stat_descriptions.csd', statIds: ['chest_item_rarity_+%'], en: '{0}% increased Rarity of Items Found from Chests', cn: '箱子掉落物品稀有度提高 {0}%' },
+      { file: 'stat_descriptions.csd', statIds: ['map_einhar_missions_contain_black_morrigan'], en: 'Einhar Missions in Area contain The Black Morrigan', cn: '区域内的伊恩哈尔任务会包含黑羽之莫丽根' },
+      { file: 'stat_descriptions.csd', statIds: ['chest_dropped_items_are_identified'], en: 'Contained Items are Identified', cn: '内含的物品已鉴定' },
+      { file: 'stat_descriptions.csd', statIds: ['chest_dropped_items_are_corrupted'], en: 'Contained Items are Corrupted', cn: '内含的物品已腐化' },
+      { file: 'stat_descriptions.csd', statIds: ['chest_spawn_additional_magic_monster_packs'], en: 'Guarded by {0} additional packs of Magic Monsters', cn: '由 {0} 群额外魔法怪物守卫' },
+      // stat_descriptions.csd 中与 mapMechanicCatalog 重合的宝箱词缀也应直接命中 mechanicPatterns
+      { file: 'stat_descriptions.csd', statIds: ['chest_item_quantity_+%'], en: '{0}% increased Quantity of Contained Items', cn: '内含物品的数量提高 {0}%' },
+      // 常规装备词缀正常命中
+      { file: 'stat_descriptions.csd', statIds: ['base_maximum_life'], en: '{0:+d} to maximum Life', cn: '{0:+d} 最大生命' },
+      { file: 'stat_descriptions.csd', statIds: ['additional_all_attributes'], en: '{0:+d} to all Attributes', cn: '{0:+d} 全属性' }
+    ],
+    baseItemSamples: []
+  }, { serverMode: 'cn', catalog, mapMechanicCatalog })
+
+  assert.equal(vanillaNonCatalogStats.status, 'ready')
+  assert.equal(vanillaNonCatalogStats.compatibility, 'vanilla')
+  assert.equal(vanillaNonCatalogStats.issueFlags.includes('csd_text_rewritten'), false)
+  assert.equal(vanillaNonCatalogStats.samples.csdMismatches.length, 0)
+
+  // 2) 真正改写常规装备/地图词缀正文的第三方补丁（即使套了合法富文本壳）仍精准报 csd_text_rewritten
+  const realRewritePatch = evaluatePatchInspection({
+    clientKind: 'wegame_cn',
+    gameVersion: '3.30.0e',
+    managed: { hasPoEHelper: false, hasLibGgpk3: false, targetFilesInPoEHelper: 0 },
+    colorTags: [],
+    headerSamples: [],
+    csdSuspicious: [],
+    csdSamples: [
+      { file: 'stat_descriptions.csd', statIds: ['base_maximum_life'], en: '{0:+d} to maximum Life', cn: '<green>{{血量上限 {0:+d}}}' },
+      { file: 'stat_descriptions.csd', statIds: ['base_fire_damage_resistance_%'], en: '{0:+d}% to Fire Resistance', cn: '<EF3>{{火抗 {0:+d}%}}' },
+      { file: 'stat_descriptions.csd', statIds: ['base_cold_damage_resistance_%'], en: '{0:+d}% to Cold Resistance', cn: '冰抗 {0:+d}%' },
+      { file: 'stat_descriptions.csd', statIds: ['base_lightning_damage_resistance_%'], en: '{0:+d}% to Lightning Resistance', cn: '电抗 {0:+d}%' },
+      { file: 'stat_descriptions.csd', statIds: ['base_chaos_damage_resistance_%'], en: '{0:+d}% to Chaos Resistance', cn: '混抗 {0:+d}%' },
+      { file: 'map_stat_descriptions.csd', statIds: ['map_monsters_reflect_%_elemental_damage'], en: 'Monsters reflect {0}% of Elemental Damage', cn: '元反 {0}%' }
+    ],
+    baseItemSamples: []
+  }, { serverMode: 'cn', catalog, mapMechanicCatalog })
+
+  assert.equal(realRewritePatch.status, 'attention')
+  assert.ok(realRewritePatch.issueFlags.includes('csd_text_rewritten'))
+  assert.equal(realRewritePatch.issueFlags.includes('raw_markup_leaked'), false)
+  assert.ok(realRewritePatch.samples.csdMismatches.length >= 5)
+  assert.ok(realRewritePatch.affectedModules.includes('查价'))
+  assert.ok(realRewritePatch.affectedModules.includes('玩法洗词'))
 })

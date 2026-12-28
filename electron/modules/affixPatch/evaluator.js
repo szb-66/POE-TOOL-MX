@@ -3,7 +3,7 @@ import { parseItemInfo } from '../item/parser.js'
 import { resolveCatalogStat } from '../priceCheck/catalogCore.js'
 import { stripItemNameDecorations } from '../../../shared/itemNameDecoration.js'
 
-export const AFFIX_PATCH_DETECTOR_VERSION = 2
+export const AFFIX_PATCH_DETECTOR_VERSION = 3
 
 export const ALLOWED_ISSUE_FLAGS = Object.freeze([
   'green_color_mask',
@@ -79,6 +79,11 @@ const WRAPPER_HEADER_IDS = new Set([
 ])
 
 const RAW_MARKUP_RE = /<(?:rgba?\(|size:|#[0-9a-f]{3,8})/i
+const VALID_POE_RICH_TAG_NAME_RE = /^(?:rgba?\(\s*\d{1,3}\s*,\s*\d{1,3}\s*,\s*\d{1,3}(?:\s*,\s*(?:\d{1,3}(?:\.\d+)?|\.\d+))?\s*\)|size\s*:\s*\d{1,3}|#[0-9a-f]{3,8}|(?!size\s*:)[A-Za-z][A-Za-z0-9_:-]{0,47})$/i
+const LEAKED_MARKUP_RE = /(?:<(?:rgba?\(|size\s*:|#[0-9a-f]{3,8}|[A-Za-z][A-Za-z0-9_:-]{0,47}[>{])|\brgba?\(\s*\d|\bsize\s*:\s*\d)/i
+const SINGLE_PLACEHOLDER_RE = /^\{\d+(?::[^}]+)?\}$/
+const NON_EQUIPMENT_STAT_ID_RE = /^(?:chest_|monster_|einhar_|map_einhar_|atlas_|scarab_|master_|delve_biome_|heist_contract_)/i
+const CATALOG_VERIFY_STAT_TYPES = Object.freeze(['explicit', 'implicit', 'enchant', 'crafted', 'fractured'])
 const RGB_TAG_RE = /^<rgba?\(\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*(\d{1,3})(?:\s*,\s*[\d.]+)?\s*\)>$/i
 const HEX_TAG_RE = /^<#([0-9a-f]{6}|[0-9a-f]{8}|[0-9a-f]{3})>$/i
 const SIZE_TAG_RE = /^<size\s*:\s*(\d{1,3})>$/i
@@ -131,7 +136,74 @@ export function isFontSizeTag(tag) {
   return SIZE_TAG_RE.test(String(tag || '').trim())
 }
 
-function renderCsdTemplateToText(template) {
+function findMatchingCloseBrace(str, openIdx) {
+  let depth = 0
+  for (let i = openIdx; i < str.length; i += 1) {
+    const ch = str[i]
+    if (ch === '{') {
+      depth += 1
+    } else if (ch === '}') {
+      depth -= 1
+      if (depth === 0) return i
+    }
+  }
+  return -1
+}
+
+function hasSingleOuterBracePair(str) {
+  return str.length >= 2
+    && str[0] === '{'
+    && str[str.length - 1] === '}'
+    && findMatchingCloseBrace(str, 0) === str.length - 1
+}
+
+/**
+ * 无损解包合法闭合的 PoE 富文本标签（支持嵌套 <tag>{...}、<size:N>{...}、<rgb(...)>{...}、
+ * <rgba(...)>{...}、<#hex>{...} 及 .csd 中转义后的双/三花括号如 <green>{{{0:+d}}} / <green>{{+10}}）。
+ * 未闭合或语法畸形的标签保持原样，供后续残余标记检测捕获 raw_markup_leaked。
+ */
+export function unwrapPoeRichTextMarkup(value, { allowDoubleBraces = false } = {}) {
+  const str = String(value || '')
+  if (!str || !str.includes('<') || !str.includes('{')) return str
+
+  const unwrapRecursive = (input, depth) => {
+    if (depth >= 12 || !input.includes('<') || !input.includes('{')) return input
+    let out = ''
+    let i = 0
+    while (i < input.length) {
+      if (input[i] === '<') {
+        const gtIdx = input.indexOf('>', i + 1)
+        if (gtIdx > i + 1 && gtIdx + 1 < input.length && input[gtIdx + 1] === '{') {
+          const tagInner = input.slice(i + 1, gtIdx).trim()
+          if (VALID_POE_RICH_TAG_NAME_RE.test(tagInner)) {
+            const openBraceIdx = gtIdx + 1
+            const closeBraceIdx = findMatchingCloseBrace(input, openBraceIdx)
+            if (closeBraceIdx > openBraceIdx) {
+              let inner = input.slice(openBraceIdx + 1, closeBraceIdx)
+              if (allowDoubleBraces && hasSingleOuterBracePair(inner) && !SINGLE_PLACEHOLDER_RE.test(inner)) {
+                inner = inner.slice(1, -1)
+              }
+              out += unwrapRecursive(inner, depth + 1)
+              i = closeBraceIdx + 1
+              continue
+            }
+          }
+        }
+      }
+      out += input[i]
+      i += 1
+    }
+    return out
+  }
+
+  return unwrapRecursive(str, 0)
+}
+
+function hasLeakedMarkup(value) {
+  return LEAKED_MARKUP_RE.test(String(value || ''))
+}
+
+export function renderCsdTemplateToText(template) {
   let text = String(template || '')
     .replace(/\\n/g, '\n')
     .replace(/\\"/g, '"')
@@ -140,10 +212,10 @@ function renderCsdTemplateToText(template) {
     prev = text
     text = text.replace(/\[[^\[\]|]+\|([^\[\]]*)\]/g, '$1')
   } while (text !== prev)
-  return text
-    .replace(/\{\d+:\+d\}/g, '+10')
+  text = text
+    .replace(/\{\d+:\+[^}]*\}/g, '+10')
     .replace(/\{\d+(?::[^}]+)?\}/g, '10')
-    .trim()
+  return unwrapPoeRichTextMarkup(text, { allowDoubleBraces: true }).trim()
 }
 
 function cleanLineViaParser(rawLine, parseFn) {
@@ -226,7 +298,7 @@ function matchesCatalogOrMechanic(cleanedLine, file, catalog, resolveStatFn, mec
   if (cleanedLine.includes('+10')) candidates.push(cleanedLine.replace(/\+10/g, '10'))
   if (cleanedLine.includes('10%')) candidates.push(cleanedLine.replace(/10%/g, '+10%'))
 
-  if (file === 'chest_stat_descriptions.csd' && mechanicPatterns) {
+  if (mechanicPatterns) {
     for (const cand of candidates) {
       const norm = normalizeForMechanicPattern(cand)
       if (mechanicPatterns.exact.has(norm)) return true
@@ -237,7 +309,7 @@ function matchesCatalogOrMechanic(cleanedLine, file, catalog, resolveStatFn, mec
 
   if (catalog) {
     for (const cand of candidates) {
-      for (const statType of ['explicit', 'implicit', 'enchant']) {
+      for (const statType of CATALOG_VERIFY_STAT_TYPES) {
         try {
           const res = resolveStatFn(catalog, cand, statType)
           if (res?.match || (Array.isArray(res?.candidates) && res.candidates.length > 0)) {
@@ -248,6 +320,28 @@ function matchesCatalogOrMechanic(cleanedLine, file, catalog, resolveStatFn, mec
     }
   }
   return false
+}
+
+/**
+ * 判断一条 .csd 抽样词缀是否属于交易目录或机制目录覆盖的可校验基线：
+ * 若同一 description 块的官方英文原文 en 本身既不在交易目录也不在机制目录内
+ * （如 stat_descriptions.csd 中的宝箱/伊恩哈尔/怪物等非装备词缀），
+ * 则不将其视为正文改写错配，避免对原版非交易目录词缀误报 csd_text_rewritten。
+ */
+function isVerifiableInCatalogOrMechanic({ en, file, statIds, catalog, resolveStatFn, mechanicPatterns }) {
+  const renderedEn = en ? renderCsdTemplateToText(en).replace(/#/g, '10').trim() : ''
+  if (/[A-Za-z]{2,}/.test(renderedEn)) {
+    return matchesCatalogOrMechanic(renderedEn, file, catalog, resolveStatFn, mechanicPatterns)
+  }
+  if (
+    file === 'stat_descriptions.csd'
+    && Array.isArray(statIds)
+    && statIds.length > 0
+    && statIds.every(id => NON_EQUIPMENT_STAT_ID_RE.test(String(id || '')))
+  ) {
+    return false
+  }
+  return true
 }
 
 function buildCatalogBaseNameSet(catalog) {
@@ -539,14 +633,16 @@ export function evaluatePatchInspection(raw, {
       }
     }
 
-    // 第三关：ClientStrings 词缀头试跑（复用 parser.js / 活跃 analysisRules）
+    // 第三关：ClientStrings 词缀头试跑（先无损解包合法 PoE 富文本标签，再复用 parser.js / 活跃 analysisRules）
     for (const header of rawHeaders) {
       const id = trunc(String(header?.id || '').trim(), 80)
       const en = trunc(String(header?.en || '').trim(), 160)
       const cn = trunc(String(header?.cn || '').trim(), 160)
       if (!id || !cn) continue
 
-      if (RAW_MARKUP_RE.test(cn)) {
+      const unwrappedCn = unwrapPoeRichTextMarkup(cn, { allowDoubleBraces: true }).trim()
+
+      if (hasLeakedMarkup(unwrappedCn)) {
         issueFlags.add('raw_markup_leaked')
         issueFlags.add('unsupported_header')
         if (samples.headers.length < 10) samples.headers.push({ id, en, cn })
@@ -555,7 +651,7 @@ export function evaluatePatchInspection(raw, {
 
       if (!PRIMARY_HEADER_IDS.has(id)) continue
 
-      const syntheticItem = buildSyntheticHeaderItem(id, cn)
+      const syntheticItem = buildSyntheticHeaderItem(id, unwrappedCn)
       let parsed = null
       try {
         parsed = parseFn(syntheticItem)
@@ -569,7 +665,10 @@ export function evaluatePatchInspection(raw, {
         if (samples.headers.length < 10) {
           samples.headers.push({ id, en, cn })
         }
-      } else if (/[▲▽★☆✿◆]|词缀/.test(cn) && id === 'ModDescriptionLinePrefix') {
+      } else if (
+        (/[▲▽★☆✿◆]|词缀/.test(unwrappedCn) && id === 'ModDescriptionLinePrefix')
+        || (unwrappedCn !== cn && RAW_MARKUP_RE.test(cn))
+      ) {
         hasCompatibleTextPatch = true
       }
     }
@@ -591,15 +690,14 @@ export function evaluatePatchInspection(raw, {
       const extraNewline = Boolean(susp?.extraNewline)
       if (!cnRaw) continue
 
-      if (RAW_MARKUP_RE.test(cnRaw)) {
-        if (!/<(?:rgba?\([^)]+\)|size:\d+|#[0-9a-f]{3,8})>/i.test(cnRaw)) {
-          issueFlags.add('raw_markup_leaked')
-        }
-      }
-
       const renderedCn = renderCsdTemplateToText(cnRaw)
       const firstLine = renderedCn.split('\n')[0] || ''
       const cnCleaned = trunc(cleanLineViaParser(firstLine, parseFn), 240)
+
+      if (hasLeakedMarkup(renderedCn)) {
+        issueFlags.add('raw_markup_leaked')
+        addCsdMismatch({ file, statIds, en, cnRaw, cnCleaned })
+      }
 
       const hadStrippableDecoration = firstLine !== cnCleaned
       const stillHasSymbol = UNSTRIPPED_CSD_DECORATION_RE.test(cnCleaned)
@@ -636,11 +734,24 @@ export function evaluatePatchInspection(raw, {
         const cnCleaned = trunc(cleanLineViaParser(renderedCn, parseFn), 240)
         if (!cnCleaned || !/[\u4e00-\u9fff]/.test(cnCleaned)) continue
 
-        checkedCount += 1
-        const matched = matchesCatalogOrMechanic(cnCleaned, file, catalog, resolveStatFn, mechanicPatterns)
-        if (!matched) {
-          rewriteMismatches.push({ file, statIds, en, cnRaw, cnCleaned })
+        if (hasLeakedMarkup(renderedCn)) {
+          issueFlags.add('raw_markup_leaked')
+          addCsdMismatch({ file, statIds, en, cnRaw, cnCleaned })
+          continue
         }
+
+        const matched = matchesCatalogOrMechanic(cnCleaned, file, catalog, resolveStatFn, mechanicPatterns)
+        if (matched) {
+          checkedCount += 1
+          continue
+        }
+
+        if (!isVerifiableInCatalogOrMechanic({ en, file, statIds, catalog, resolveStatFn, mechanicPatterns })) {
+          continue
+        }
+
+        checkedCount += 1
+        rewriteMismatches.push({ file, statIds, en, cnRaw, cnCleaned })
       }
 
       const mismatchRatio = checkedCount > 0 ? rewriteMismatches.length / checkedCount : 0
