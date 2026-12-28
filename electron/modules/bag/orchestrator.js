@@ -1,4 +1,5 @@
 import { createEventLineParser } from '../python/pythonEventProcess.js'
+import { hasEnabledBagBlacklistRules } from '../../../shared/bagConfig.js'
 
 export { createEventLineParser }
 
@@ -134,10 +135,7 @@ export const waitForDetectionStartup = (
 }
 
 
-export const hasEnabledBlacklistRules = (blacklist = []) => {
-  if (!Array.isArray(blacklist)) return false
-  return blacklist.some((rule) => rule && rule.enabled !== false && String(rule.keyword || '').trim().length > 0)
-}
+export const hasEnabledBlacklistRules = (blacklist = []) => hasEnabledBagBlacklistRules(blacklist)
 
 export const canUseDirectClickStash = ({
   speedMode = 'adaptive',

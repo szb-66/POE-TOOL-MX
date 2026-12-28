@@ -650,12 +650,8 @@ export class MapTrackerService {
       ...this.settings.enhancements,
       ...(patch.enhancements || {})
     }
-    let nextLootInitialized = this.settings.lootInitialized || Boolean(explicitLoot)
-    // 首次启用地图追踪且用户从未显式关闭入库统计时，默认联动开启入库收益统计
-    if (enabling && !this.settings.lootInitialized && !explicitLoot) {
-      nextEnhancements.loot = true
-      nextLootInitialized = true
-    }
+    // 自动入库收益统计默认关闭，需由用户显式开启，避免开启地图追踪时静默拖慢极速直点入库
+    const nextLootInitialized = this.settings.lootInitialized || Boolean(explicitLoot)
 
     const nextValuation = patch.valuation
       ? {

@@ -143,9 +143,8 @@ export function normalizeMapTrackerSettings(value = {}) {
 
 /**
  * 平滑迁移存量老配置到单一真相源（schemaVersion 3）：
- * 1. 清除历史残留的 paused: true 或废弃计时开关字段（如 timerEnabled），杜绝“地图追踪开着但计时/掉落全停”；
- * 2. 若旧版已开启地图追踪但从未初始化入库掉落记录（lootInitialized !== true && enhancements.loot !== true），
- *    自动联动开启入库掉落统计，避免老用户升级后依然漏记掉落（若用户曾显式关闭则尊重选择）。
+ * 1. 清除历史残留的 paused: true 或废弃计时开关字段（如 timerEnabled），杜绝“地图追踪开着但计时停”；
+ * 2. 尊重用户已有的 enhancements.loot 配置（老用户已开启保持开启，未开启保持关闭，不静默打开）。
  */
 export function migrateLegacyMapTrackerSettings(raw = null) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
@@ -154,19 +153,11 @@ export function migrateLegacyMapTrackerSettings(raw = null) {
   const normalized = normalizeMapTrackerSettings(raw)
   const hadLegacyPaused = raw.paused === true
   const hadLegacyTimerKey = Object.hasOwn(raw, 'timerEnabled')
-  const needsLegacyLootAlign = normalized.enabled === true
-    && raw.lootInitialized !== true
-    && normalized.enhancements.loot !== true
   const needsSchemaBump = Number(raw.schemaVersion) !== MAP_TRACKER_SETTINGS_SCHEMA_VERSION
-
-  if (needsLegacyLootAlign) {
-    normalized.enhancements.loot = true
-    normalized.lootInitialized = true
-  }
 
   return {
     settings: normalized,
-    migrated: Boolean(hadLegacyPaused || hadLegacyTimerKey || needsLegacyLootAlign || needsSchemaBump)
+    migrated: Boolean(hadLegacyPaused || hadLegacyTimerKey || needsSchemaBump)
   }
 }
 

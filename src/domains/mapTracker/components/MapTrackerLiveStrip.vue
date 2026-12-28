@@ -51,7 +51,7 @@
         <div class="live-main">
           <span>等待进入异界地图</span>
           <span class="live-meta">
-            {{ lootEnabled ? '已联动自动入库归属与收益统计' : '当前未开启入库记录（可在刷图设置开启）' }}
+            {{ lootEnabled ? '已开启自动入库收益统计' : '未开启自动入库收益统计' }}
           </span>
         </div>
         <div class="live-right mono-num">

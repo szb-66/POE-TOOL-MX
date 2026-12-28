@@ -397,3 +397,53 @@ export function resolveBagDetectionStatus({
   if (!reloading && gameForeground === false) return { type: 'info', text: '等待切回游戏窗口' }
   return { type: 'warning', text: `等待${targetLabel}与背包同时打开` }
 }
+
+export function hasEnabledBagBlacklistRules(blacklist = []) {
+  if (!Array.isArray(blacklist)) return false
+  return blacklist.some((rule) => rule && rule.enabled !== false && String(rule.keyword || '').trim().length > 0)
+}
+
+export function resolveBagStashChannelStatus({
+  speedMode = 'adaptive',
+  visualOccupancyEnabled = false,
+  forceUniqueStash = false,
+  blacklist = [],
+  statisticsCollectionActive = false,
+  emptySlotModelAvailable = true
+} = {}) {
+  const normalizedSpeedMode = normalizeBagSpeedMode(speedMode)
+  const reasons = []
+  if (normalizedSpeedMode !== 'adaptive' && !visualOccupancyEnabled) {
+    reasons.push('固定时序')
+  }
+  if (!emptySlotModelAvailable) {
+    reasons.push('空格识别模型未就绪')
+  }
+  if (statisticsCollectionActive) {
+    reasons.push('自动入库收益统计')
+  }
+  if (hasEnabledBagBlacklistRules(blacklist)) {
+    reasons.push('文字黑名单')
+  }
+  if (forceUniqueStash) {
+    reasons.push('传奇强制入库')
+  }
+
+  if (reasons.length === 0) {
+    return {
+      mode: 'direct-click',
+      directClick: true,
+      reasons: [],
+      tagType: 'success',
+      label: '当前通道：极速直点'
+    }
+  }
+
+  return {
+    mode: 'clipboard',
+    directClick: false,
+    reasons,
+    tagType: 'info',
+    label: `当前通道：剪贴板识别（触发项：${reasons.join(' / ')}）`
+  }
+}

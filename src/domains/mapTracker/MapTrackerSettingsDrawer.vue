@@ -35,11 +35,11 @@
         <el-switch
           :model-value="Boolean(store.snapshot.settings?.enhancements?.loot)"
           :disabled="store.busy"
-          active-text="自动记录入库物品并归属到当前/上一张图"
-          @change="value => act(() => store.setEnhancement('loot', value))"
+          active-text="自动入库收益统计"
+          @change="onToggleLootTracking"
         />
         <p>
-          开启地图追踪后默认联动记录。刷图中途回城或打完图 15 分钟内一键自动入库，物品会自动归属到对应地图并实时计算收益。
+          默认关闭。开启后，刷图中途回城或打完图 15 分钟内一键自动入库会逐格读取物品信息并归属对应地图，入库速度会变慢。
         </p>
 
         <div class="form-row">
@@ -185,6 +185,7 @@ import { computed, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { electronApi } from '@/api/electron.js'
 import { useMapTrackerStore } from '@/stores/mapTracker.js'
+import { toggleMapTrackerLootTracking } from './lootTrackingToggle.js'
 import { formatDateTime } from './formatters.js'
 
 defineProps({ modelValue: Boolean })
@@ -240,6 +241,10 @@ async function act(operation, successText = '') {
   } catch (error) {
     ElMessage.error(error.message)
   }
+}
+
+async function onToggleLootTracking(value) {
+  await act(() => toggleMapTrackerLootTracking(store, value))
 }
 
 async function load() {

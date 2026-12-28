@@ -127,6 +127,16 @@
                     </el-button>
                   </div>
                 </el-form-item>
+                <el-form-item label="入库通道" class="module-summary-detail">
+                  <el-tag
+                    :type="stashChannelStatus.tagType"
+                    effect="plain"
+                    class="stash-channel-tag"
+                    data-testid="bag-stash-channel"
+                  >
+                    {{ stashChannelStatus.label }}
+                  </el-tag>
+                </el-form-item>
                 <el-form-item v-if="bagStore.isStashing" label="扫描进度" class="module-summary-detail">
                   <el-progress :percentage="bagStore.stashProgress" :text-inside="true" :stroke-width="20" />
                 </el-form-item>
@@ -634,6 +644,7 @@ import { useJunfengStore } from '@/stores/junfeng'
 import { useBestiaryStore } from '@/stores/bestiary'
 import { useChaosRecipeStore } from '@/stores/chaosRecipe'
 import { useInterfaceDetectionStore } from '@/stores/interfaceDetection'
+import { useMapTrackerStore } from '@/stores/mapTracker'
 import { useSettingsStore } from '@/domains/settings/settingsStore.js'
 import ChaosRecipePanel from '@/domains/shop/ChaosRecipePanel.vue'
 import HighlightGridPreview from '@/components/highlight/HighlightGridPreview.vue'
@@ -661,7 +672,8 @@ import {
   BAG_SPEED_MODES,
   BAG_SPEED_MODE_LABELS,
   INVENTORY_LAYOUT,
-  resolveBagDetectionStatus
+  resolveBagDetectionStatus,
+  resolveBagStashChannelStatus
 } from '../../../shared/bagConfig.js'
 import {
   collectBagConfigurationIssues,
@@ -693,6 +705,7 @@ const chaosRecipeStore = useChaosRecipeStore()
 const isChaosRecipeActive = computed(() => ['running', 'paused'].includes(chaosRecipeStore.automation.status))
 const pickingBestiaryPoint = ref(false)
 const interfaceStore = useInterfaceDetectionStore()
+const mapTrackerStore = useMapTrackerStore()
 const settingsStore = useSettingsStore()
 const STORAGE_TAB_STORAGE_KEY = 'storage.activeTab'
 const BAG_TABS = [
@@ -1192,6 +1205,13 @@ function setVisualOccupancyEnabled(visualOccupancyEnabled) {
 }
 
 const effectiveBagSpeedMode = computed(() => (settingsStore.timingMode === 'manual' ? 'fixed' : 'adaptive'))
+const stashChannelStatus = computed(() => resolveBagStashChannelStatus({
+  speedMode: effectiveBagSpeedMode.value,
+  visualOccupancyEnabled: bagStore.visualOccupancyEnabled,
+  forceUniqueStash: bagStore.forceUniqueStash,
+  blacklist: bagStore.blacklist,
+  statisticsCollectionActive: mapTrackerStore.stashCollectionActive
+}))
 
 function setSpeedMode(speedMode) {
   return applyBagRuntimePatch({
@@ -1346,6 +1366,7 @@ async function handleStopStash() {
 .stats-row, .rule-editor { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
 .speed-profile-row, .inventory-grid-row { display: flex; align-items: center; gap: 8px 12px; flex-wrap: wrap; }
 .speed-profile-text, .inventory-grid-text { color: var(--text-secondary); font-size: 13px; }
+.stash-channel-tag { height: auto; min-height: 24px; padding: 3px 9px; line-height: 1.5; white-space: normal; }
 .inventory-grid-text.is-unconfigured { color: var(--warning-color, var(--el-color-warning)); }
 @media (max-width: 820px) {
   .module-summary-grid { grid-template-columns: 1fr; }

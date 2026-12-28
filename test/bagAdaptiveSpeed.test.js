@@ -9,7 +9,8 @@ import {
   buildBagRuntimeConfig,
   createDefaultBagSettings,
   normalizeBagSettings,
-  normalizeBagSpeedMode
+  normalizeBagSpeedMode,
+  resolveBagStashChannelStatus
 } from '../shared/bagConfig.js'
 import {
   buildStashRunSnapshot,
@@ -20,7 +21,14 @@ import {
   BagSpeedProfileStore,
   buildBagEnvironmentKey
 } from '../electron/modules/bag/speedProfileStore.js'
+import { MapTrackerRepository } from '../electron/modules/mapTracker/repository.js'
 import { MapTrackerService } from '../electron/modules/mapTracker/service.js'
+import {
+  LOOT_TRACKING_CONFIRM_MESSAGE,
+  LOOT_TRACKING_CONFIRM_OPTIONS,
+  LOOT_TRACKING_CONFIRM_TITLE,
+  toggleMapTrackerLootTracking
+} from '../src/domains/mapTracker/lootTrackingToggle.js'
 
 test('速度模式规范化默认 adaptive、支持 fixed 并拒绝非法值', () => {
   assert.deepEqual(BAG_SPEED_MODES, ['adaptive', 'fixed'])
@@ -1252,4 +1260,130 @@ test('sessionController 各入口完整透传 inventory.region 并规范化 {x,y
   } finally {
     fs.rmSync(tempDir, { recursive: true, force: true })
   }
+})
+
+test('自动入库收益统计默认关闭保护极速直点、确认弹窗门禁与入库页中性事实通道说明', async (t) => {
+  // 1. 首次开启地图追踪不静默打开收益统计，极速直点保持生效
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'bag-loot-switch-'))
+  const repository = new MapTrackerRepository(root)
+  const tracker = new MapTrackerService({ repository, activePersistIntervalMs: 0 })
+  t.after(async () => {
+    await tracker.shutdown({ normal: false })
+    fs.rmSync(root, { recursive: true, force: true })
+  })
+  await tracker.initialize()
+  await tracker.updateSettings({ enabled: true })
+  assert.equal(tracker.snapshot().settings.enhancements.loot, false)
+  assert.equal(tracker.isStashCollectionActive(), false)
+  assert.equal(canUseDirectClickStash({
+    speedMode: 'adaptive',
+    visualOccupancyEnabled: false,
+    forceUniqueStash: false,
+    blacklist: [],
+    statisticsCollectionActive: tracker.isStashCollectionActive(),
+    emptySlotModelAvailable: true
+  }), true)
+
+  // 2. 通过开关确认门禁：取消不变更，确认后启用并切换 canUseDirectClickStash，关闭后立刻恢复直点
+  const uiStore = {
+    get snapshot() { return tracker.snapshot() },
+    async setEnhancement(key, value) {
+      await tracker.updateSettings({ enhancements: { [key]: value } })
+    }
+  }
+  const confirmCalls = []
+  const canceled = await toggleMapTrackerLootTracking(uiStore, true, {
+    confirm: async (message, title, options) => {
+      confirmCalls.push({ message, title, options })
+      throw 'cancel'
+    }
+  })
+  assert.deepEqual(canceled, { changed: false, canceled: true, enabled: false })
+  assert.equal(confirmCalls.length, 1)
+  assert.equal(confirmCalls[0].title, LOOT_TRACKING_CONFIRM_TITLE)
+  assert.equal(confirmCalls[0].message, LOOT_TRACKING_CONFIRM_MESSAGE)
+  assert.match(confirmCalls[0].message, /逐格读取物品信息/)
+  assert.match(confirmCalls[0].message, /入库速度会变慢/)
+  assert.deepEqual(confirmCalls[0].options, LOOT_TRACKING_CONFIRM_OPTIONS)
+  assert.equal(tracker.isStashCollectionActive(), false)
+  assert.equal(canUseDirectClickStash({
+    speedMode: 'adaptive',
+    statisticsCollectionActive: tracker.isStashCollectionActive(),
+    emptySlotModelAvailable: true
+  }), true)
+
+  const confirmed = await toggleMapTrackerLootTracking(uiStore, true, {
+    confirm: async (message, title, options) => {
+      confirmCalls.push({ message, title, options })
+    }
+  })
+  assert.deepEqual(confirmed, { changed: true, canceled: false, enabled: true })
+  assert.equal(tracker.isStashCollectionActive(), true)
+  assert.equal(canUseDirectClickStash({
+    speedMode: 'adaptive',
+    statisticsCollectionActive: tracker.isStashCollectionActive(),
+    emptySlotModelAvailable: true
+  }), false)
+
+  // 关闭统计开关不弹窗，且极速直点立刻恢复
+  const disabled = await toggleMapTrackerLootTracking(uiStore, false, {
+    confirm: async () => { throw new Error('关闭时不应弹出确认框') }
+  })
+  assert.deepEqual(disabled, { changed: true, canceled: false, enabled: false })
+  assert.equal(tracker.isStashCollectionActive(), false)
+  assert.equal(canUseDirectClickStash({
+    speedMode: 'adaptive',
+    statisticsCollectionActive: tracker.isStashCollectionActive(),
+    emptySlotModelAvailable: true
+  }), true)
+
+  // 3. 入库页降级原因精确反映命中触发条件，与 canUseDirectClickStash 完全一致，且不含任何操作建议词
+  const forbiddenAdvicePattern = /建议|请关闭|推荐|改用|提速|恢复极速|关闭以|可关闭/
+  const cases = [
+    {
+      input: { speedMode: 'adaptive', visualOccupancyEnabled: false, forceUniqueStash: false, blacklist: [], statisticsCollectionActive: false, emptySlotModelAvailable: true },
+      expectedDirect: true,
+      expectedReasons: [],
+      expectedLabel: '当前通道：极速直点'
+    },
+    {
+      input: { speedMode: 'fixed', visualOccupancyEnabled: true, forceUniqueStash: false, blacklist: [{ field: 'name', keyword: '神圣石', enabled: false }], statisticsCollectionActive: false, emptySlotModelAvailable: true },
+      expectedDirect: true,
+      expectedReasons: [],
+      expectedLabel: '当前通道：极速直点'
+    },
+    {
+      input: { speedMode: 'adaptive', visualOccupancyEnabled: false, forceUniqueStash: false, blacklist: [], statisticsCollectionActive: true, emptySlotModelAvailable: true },
+      expectedDirect: false,
+      expectedReasons: ['自动入库收益统计'],
+      expectedLabel: '当前通道：剪贴板识别（触发项：自动入库收益统计）'
+    },
+    {
+      input: { speedMode: 'adaptive', visualOccupancyEnabled: false, forceUniqueStash: true, blacklist: [{ field: 'name', keyword: '神圣石', enabled: true }], statisticsCollectionActive: true, emptySlotModelAvailable: true },
+      expectedDirect: false,
+      expectedReasons: ['自动入库收益统计', '文字黑名单', '传奇强制入库'],
+      expectedLabel: '当前通道：剪贴板识别（触发项：自动入库收益统计 / 文字黑名单 / 传奇强制入库）'
+    },
+    {
+      input: { speedMode: 'fixed', visualOccupancyEnabled: false, forceUniqueStash: false, blacklist: [], statisticsCollectionActive: false, emptySlotModelAvailable: true },
+      expectedDirect: false,
+      expectedReasons: ['固定时序'],
+      expectedLabel: '当前通道：剪贴板识别（触发项：固定时序）'
+    }
+  ]
+  for (const item of cases) {
+    const status = resolveBagStashChannelStatus(item.input)
+    assert.equal(status.directClick, canUseDirectClickStash(item.input))
+    assert.equal(status.directClick, item.expectedDirect)
+    assert.deepEqual(status.reasons, item.expectedReasons)
+    assert.equal(status.label, item.expectedLabel)
+    assert.doesNotMatch(status.label, forbiddenAdvicePattern, '通道说明不得包含任何操作建议词')
+  }
+
+  // 4. BagView.vue 契约：展示中性通道状态且不重复堆叠自动入库收益统计开关
+  const bagViewSource = fs.readFileSync(new URL('../src/domains/bag/BagView.vue', import.meta.url), 'utf8')
+  assert.match(bagViewSource, /resolveBagStashChannelStatus/)
+  assert.match(bagViewSource, /data-testid="bag-stash-channel"/)
+  assert.match(bagViewSource, /stashChannelStatus\.label/)
+  assert.doesNotMatch(bagViewSource, /自动入库收益统计/)
 })

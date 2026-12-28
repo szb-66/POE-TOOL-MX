@@ -1706,7 +1706,7 @@ await (async () => {
   const Vue = _m11_Vue
   const mapLabel = _m11_mapLabel
   const buildDashboardSummary = _m11_buildDashboardSummary
-function mountDashboard(store) {
+function mountDashboard(store, { confirm = async () => {} } = {}) {
   const formatters = {
     formatClockTime: value => value == null ? '' : new Date(value).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' }),
     formatDateTime: value => value ? new Date(value).toISOString().slice(5, 16) : '—',
@@ -1729,7 +1729,26 @@ function mountDashboard(store) {
       Vue,
       useMapTrackerStore: () => store,
       ElMessage: { error() {}, success() {}, warning() {} },
-      ElMessageBox: { confirm: async () => {}, prompt: async () => ({ value: '' }) },
+      ElMessageBox: { confirm, prompt: async () => ({ value: '' }) },
+      toggleMapTrackerLootTracking: async (targetStore, nextEnabled) => {
+        const target = nextEnabled === true
+        const current = targetStore?.snapshot?.settings?.enhancements?.loot === true
+        if (target === current) return { changed: false, canceled: false, enabled: current }
+        if (target) {
+          try {
+            await confirm(
+              '开启自动入库收益统计后，一键入库需要逐格读取物品信息，入库速度会变慢。确认开启吗？',
+              '开启自动入库收益统计',
+              { type: 'warning', confirmButtonText: '确认开启', cancelButtonText: '取消' }
+            )
+          } catch (error) {
+            if (error === 'cancel' || error === 'close') return { changed: false, canceled: true, enabled: false }
+            throw error
+          }
+        }
+        await targetStore.setEnhancement('loot', target)
+        return { changed: true, canceled: false, enabled: target }
+      },
       Refresh: {},
       QuestionFilled: {},
       mapLabel,
@@ -1870,6 +1889,58 @@ test('关闭追踪收起统计并保留设置和历史入口，重开恢复统�
   assert.match(view.text(view.root), /刷图设置/); assert.match(view.text(view.root), /历史战绩/)
   store.enabled = true; await Vue.nextTick()
   assert.ok(view.find(target => target.props['aria-label'] === '核心刷图指标'))
+})
+
+test('今日刷图内自动入库收益统计开关开启前弹窗提示速度变慢，取消不变更、确认后开启、关闭直接生效', async t => {
+  const calls = []
+  let confirmMode = 'cancel'
+  const store = Vue.reactive({
+    snapshot: { settings: { enabled: true, enhancements: { loot: false } }, summary: {} },
+    enabled: true, paused: false, busy: false, activeRun: null,
+    isInternational: false, refreshingPrices: false, displayUnit: 'chaos', chaosPerDivine: 0,
+    valuation: { league: '', defaultMapCostChaos: 0 }, priceStatus: { reason: '' }, error: '',
+    async setEnhancement(key, value) {
+      calls.push([key, value])
+      store.snapshot.settings.enhancements[key] = value
+    }
+  })
+  const prompts = []
+  const view = mountDashboard(store, {
+    confirm: async (message, title, options) => {
+      prompts.push({ message, title, options })
+      if (confirmMode === 'cancel') throw 'cancel'
+    }
+  })
+  t.after(() => view.app.unmount())
+
+  const lootSwitch = view.find(target => target.props['data-testid'] === 'map-tracker-loot-switch')
+  assert.ok(lootSwitch, '今日刷图模块应展示自动入库收益统计开关')
+  assert.equal(lootSwitch.props['active-text'], '自动入库收益统计')
+  assert.equal(lootSwitch.props['model-value'], false)
+
+  // 点击开启但取消 -> 保持关闭
+  await lootSwitch.props.onChange(true)
+  await Vue.nextTick()
+  assert.equal(prompts.length, 1)
+  assert.match(prompts[0].message, /逐格读取物品信息/)
+  assert.match(prompts[0].message, /入库速度会变慢/)
+  assert.equal(calls.length, 0)
+  assert.equal(store.snapshot.settings.enhancements.loot, false)
+
+  // 点击开启并确认 -> 正式开启
+  confirmMode = 'confirm'
+  await lootSwitch.props.onChange(true)
+  await Vue.nextTick()
+  assert.equal(prompts.length, 2)
+  assert.deepEqual(calls, [['loot', true]])
+  assert.equal(store.snapshot.settings.enhancements.loot, true)
+
+  // 关闭时直接关闭，不重复弹窗
+  await lootSwitch.props.onChange(false)
+  await Vue.nextTick()
+  assert.equal(prompts.length, 2)
+  assert.deepEqual(calls, [['loot', true], ['loot', false]])
+  assert.equal(store.snapshot.settings.enhancements.loot, false)
 })
 })()
 
