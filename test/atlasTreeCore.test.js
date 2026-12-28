@@ -234,12 +234,28 @@ test("官方 URL 双向编解码（空树 / 普通树 / 3.30 变体 / 国服国�
   assert.ok(legacyDec.warnings.length >= 2);
 });
 
-test("全量 19 套主玩法策略在 65 / 95 / 125 / 150 四档预算下的连通性、预算与性能 (<50ms)", () => {
+test("全量 20 套主玩法策略在 65 / 95 / 125 / 150 四档预算下的连通性、预算、Keystone 安全与性能 (<50ms)", () => {
+  assert.equal(MAIN_STRATEGIES.length, 20);
   assert.equal(BUDGET_PRESETS.length, 4);
   const budgets = BUDGET_PRESETS.map((p) => p.points);
   assert.deepEqual(budgets, [65, 95, 125, 150]);
 
+  const secondaryById = new Map(SECONDARY_MODULES.map((m) => [m.id, m]));
+
   for (const strategy of MAIN_STRATEGIES) {
+    const allowedKeystones = new Set([
+      ...strategy.coreNodeIds,
+      ...(strategy.recommendedNodeIds || []),
+      ...(strategy.optionalNodeIds || []),
+    ]);
+    for (const modId of strategy.defaultSecondaryIds || []) {
+      const mod = secondaryById.get(modId);
+      if (!mod) continue;
+      for (const nid of [...mod.coreNodeIds, ...(mod.optionalNodeIds || [])]) {
+        allowedKeystones.add(nid);
+      }
+    }
+
     for (const budget of budgets) {
       const plan = solveAtlasPlan(graph, {
         budget,
@@ -265,9 +281,15 @@ test("全量 19 套主玩法策略在 65 / 95 / 125 / 150 四档预算下的连�
         "输出节点列表不应包含不耗点的起点 29045"
       );
 
-      // 所有已点亮的变体大点都必须自动分配有效子项
+      // 不得包含未选 Keystone，且所有已点亮的变体大点都必须自动分配有效子项
       for (const id of plan.allocatedNodeIds) {
         const node = graph.getNode(id);
+        if (node.isKeystone) {
+          assert.ok(
+            allowedKeystones.has(id),
+            `${strategy.id} @ ${budget}: 不应无意点亮未选基石 ${id} (${node.name})`
+          );
+        }
         if (node.isVariant) {
           const eff = plan.variants[id];
           assert.ok(
@@ -496,4 +518,214 @@ test("核心属性汇总器与 BD 风险扫描器命中 / 未命中测试", () =
   assert.deepEqual(analyzeAtlasRisks([], {}, graph, "zh"), []);
   const safeNodes = ensureConnectedAdd(graph, new Set(), "24609").allocated;
   assert.deepEqual(analyzeAtlasRisks([...safeNodes], {}, graph, "zh"), []);
+});
+
+test("静态一致性断言：全部主策略与副模块 defaultVariants 节点均须收录于其目标节点列表且 effect 有效", () => {
+  for (const strategy of MAIN_STRATEGIES) {
+    const allDeclared = new Set([
+      ...strategy.coreNodeIds,
+      ...(strategy.recommendedNodeIds || []),
+      ...(strategy.optionalNodeIds || []),
+    ]);
+    for (const [nodeId, effectId] of Object.entries(strategy.defaultVariants || {})) {
+      assert.ok(
+        allDeclared.has(nodeId),
+        `主策略 ${strategy.id} 的 defaultVariants 包含 ${nodeId}，但漏加入 core/recommended/optionalNodeIds`
+      );
+      const node = graph.getNode(nodeId);
+      assert.ok(node && node.isVariant, `主策略 ${strategy.id} 的 defaultVariants 节点 ${nodeId} 必须是变体大点`);
+      assert.ok(
+        node.variantEffects.some((ef) => ef.effect === Number(effectId)),
+        `主策略 ${strategy.id} 的变体 ${nodeId} 默认 effect ${effectId} 无效`
+      );
+    }
+  }
+
+  for (const mod of SECONDARY_MODULES) {
+    const allDeclared = new Set([...mod.coreNodeIds, ...(mod.optionalNodeIds || [])]);
+    for (const [nodeId, effectId] of Object.entries(mod.defaultVariants || {})) {
+      assert.ok(
+        allDeclared.has(nodeId),
+        `副模块 ${mod.id} 的 defaultVariants 包含 ${nodeId}，但漏加入 core/optionalNodeIds`
+      );
+      const node = graph.getNode(nodeId);
+      assert.ok(node && node.isVariant, `副模块 ${mod.id} 的 defaultVariants 节点 ${nodeId} 必须是变体大点`);
+      assert.ok(
+        node.variantEffects.some((ef) => ef.effect === Number(effectId)),
+        `副模块 ${mod.id} 的变体 ${nodeId} 默认 effect ${effectId} 无效`
+      );
+    }
+  }
+});
+
+test("阶段 3 策略正收益小点补满 & 排除大点/小点解耦回归（庄园 57163 / 精华工厂 150 点 / 紧张预算 / 外延词缀白名单）", () => {
+  // 1. 庄园 150 点排除 57163（古灵庄园之心）：57163 严格未点，而 g_154 下方 5 个庄园小点全部点亮且全盘连通
+  const g154SmallIds = ["9449", "16510", "59622", "16132", "53027"];
+  const harvestExcluded = solveAtlasPlan(graph, {
+    budget: 150,
+    mainStrategyId: "sacred_flora",
+    secondaryModuleIds: ["explicit_mod_effect", "eater_of_worlds"],
+    excludedNodeIds: ["57163"],
+  });
+  assert.equal(harvestExcluded.allocatedNodeIds.includes("57163"), false, "被排除的 57163 绝不能点亮");
+  for (const sid of g154SmallIds) {
+    assert.ok(
+      harvestExcluded.allocatedNodeIds.includes(sid),
+      `排除大点 57163 后不得连坐同圈庄园小点 ${sid}`
+    );
+  }
+  assert.equal(isConnectedToStart(graph, harvestExcluded.allocatedNodeIds), true);
+  assert.ok(harvestExcluded.usedPoints <= 150 && harvestExcluded.solveMs < 50);
+
+  // 进一步验证：右键排除单个小点 16510，仅排除该小点，不影响同圈其余 4 个庄园小点
+  const harvestExcludeSingleSmall = solveAtlasPlan(graph, {
+    budget: 150,
+    mainStrategyId: "sacred_flora",
+    secondaryModuleIds: ["explicit_mod_effect", "eater_of_worlds"],
+    excludedNodeIds: ["57163", "16510"],
+  });
+  assert.equal(harvestExcludeSingleSmall.allocatedNodeIds.includes("57163"), false);
+  assert.equal(harvestExcludeSingleSmall.allocatedNodeIds.includes("16510"), false);
+  for (const sid of ["9449", "59622", "16132", "53027"]) {
+    assert.ok(
+      harvestExcludeSingleSmall.allocatedNodeIds.includes(sid),
+      `排除单个小点 16510 后其余同圈小点 ${sid} 仍应正常点亮`
+    );
+  }
+  assert.equal(isConnectedToStart(graph, harvestExcludeSingleSmall.allocatedNodeIds), true);
+
+  // 2. 精华工厂 150 点：点满 g_92 右侧 2 小点、g_138 下方 2 小点、g_59 下半弧 3 小点及补齐变体大点 42092 / 56429
+  const essenceTargets = [
+    "58711",
+    "3280",
+    "52648",
+    "34811",
+    "42092",
+    "56429",
+    "55173",
+    "25778",
+    "51458",
+  ];
+  for (const secondaryModuleIds of [
+    ["map_sustain", "explicit_mod_effect"],
+    ["map_sustain", "shrines_utility"],
+  ]) {
+    const essPlan = solveAtlasPlan(graph, {
+      budget: 150,
+      mainStrategyId: "essence",
+      secondaryModuleIds,
+    });
+    assert.equal(isConnectedToStart(graph, essPlan.allocatedNodeIds), true);
+    assert.ok(essPlan.usedPoints <= 150 && essPlan.solveMs < 50);
+    for (const id of essenceTargets) {
+      assert.ok(
+        essPlan.allocatedNodeIds.includes(id),
+        `精华工厂 (${secondaryModuleIds.join("+")}) @ 150 应点亮节点 ${id}`
+      );
+    }
+    assert.equal(essPlan.variants["42092"], 2272, "42092 恶劣情绪应分配默认变体 2272 (忌妒)");
+    assert.equal(essPlan.variants["56429"], 52262, "56429 失格情感应分配默认变体 52262 (贪婪)");
+  }
+
+  // 3. 65 / 95 紧张预算下，阶段 3 补小点绝不挤占主/副玩法核心大点
+  for (const strategyId of ["essence", "sacred_flora", "strongboxes", "destructive_boss", "map_progression"]) {
+    const strategy = MAIN_STRATEGIES.find((s) => s.id === strategyId);
+    const plan65 = solveAtlasPlan(graph, {
+      budget: 65,
+      mainStrategyId: strategy.id,
+      secondaryModuleIds: strategy.defaultSecondaryIds,
+    });
+    assert.equal(isConnectedToStart(graph, plan65.allocatedNodeIds), true);
+    assert.ok(plan65.usedPoints <= 65);
+    for (const coreId of strategy.coreNodeIds) {
+      assert.ok(
+        plan65.allocatedNodeIds.includes(coreId),
+        `${strategy.id} @ 65 不得因阶段 3 小点挤占主玩法核心大点 ${coreId}`
+      );
+    }
+
+    const plan95 = solveAtlasPlan(graph, {
+      budget: 95,
+      mainStrategyId: strategy.id,
+      secondaryModuleIds: strategy.defaultSecondaryIds,
+    });
+    assert.equal(isConnectedToStart(graph, plan95.allocatedNodeIds), true);
+    assert.ok(plan95.usedPoints <= 95);
+    for (const coreId of [...strategy.coreNodeIds, ...(strategy.recommendedNodeIds || [])]) {
+      assert.ok(
+        plan95.allocatedNodeIds.includes(coreId),
+        `${strategy.id} @ 95 不得因阶段 3 小点挤占主玩法核心/推荐大点 ${coreId}`
+      );
+    }
+    const secMod = SECONDARY_MODULES.find((m) => m.id === strategy.defaultSecondaryIds[0]);
+    for (const secCoreId of secMod.coreNodeIds) {
+      assert.ok(
+        plan95.allocatedNodeIds.includes(secCoreId),
+        `${strategy.id} @ 95 不得因阶段 3 小点挤占首副玩法核心大点 ${secCoreId}`
+      );
+    }
+  }
+
+  // 4. 外延词缀 +2% 无 mastery 中环小点白名单隔离：未勾选 explicit_mod_effect 绝不误点，勾选且预算充裕正常补点
+  const explicitModSmallIds = ["2929", "3939", "29605", "31171", "50686", "50896", "57123", "58023"];
+  for (const [mainStrategyId, secondaryModuleIds] of [
+    ["essence", ["map_sustain", "shrines_utility"]],
+    ["blight", ["map_sustain", "shrines_utility"]],
+    ["settlers", ["map_sustain", "shrines_utility"]],
+  ]) {
+    const planNoExplicit = solveAtlasPlan(graph, {
+      budget: 150,
+      mainStrategyId,
+      secondaryModuleIds,
+    });
+    const accidental = explicitModSmallIds.filter((id) => planNoExplicit.allocatedNodeIds.includes(id));
+    assert.deepEqual(
+      accidental,
+      [],
+      `${mainStrategyId} 未勾选 explicit_mod_effect 时绝不误点外延词缀 +2% 小点: ${accidental.join(",")}`
+    );
+  }
+
+  const planWithExplicit = solveAtlasPlan(graph, {
+    budget: 150,
+    mainStrategyId: "essence",
+    secondaryModuleIds: ["map_sustain", "explicit_mod_effect"],
+  });
+  const matchedExplicit = explicitModSmallIds.filter((id) => planWithExplicit.allocatedNodeIds.includes(id));
+  assert.ok(
+    matchedExplicit.length >= 4,
+    `勾选 explicit_mod_effect 且 150 点预算充裕时应正常补点中环外延词缀 +2% 小点，实际仅命中 ${matchedExplicit.length}`
+  );
+
+  // 5. 红王 9 个无 mastery 小点与贤主 6 个无 mastery 小点精准按需纳入
+  const exarchNoMasteryIds = [
+    ...graph.clusters.get("g_3").smallIds,
+    ...graph.clusters.get("g_12").smallIds,
+  ];
+  const exarchPlan = solveAtlasPlan(graph, {
+    budget: 150,
+    mainStrategyId: "legion",
+    secondaryModuleIds: ["searing_exarch"],
+  });
+  for (const id of exarchNoMasteryIds) {
+    assert.ok(exarchPlan.allocatedNodeIds.includes(id), `勾选红王时应补满无 mastery 红王小点 ${id}`);
+  }
+
+  const mavenSmallIds = graph.clusters.get("g_308").smallIds;
+  const bossPlan = solveAtlasPlan(graph, {
+    budget: 150,
+    mainStrategyId: "destructive_boss",
+    secondaryModuleIds: ["map_sustain"],
+  });
+  for (const id of mavenSmallIds) {
+    assert.ok(bossPlan.allocatedNodeIds.includes(id), `毁灭游戏主策略应补满贤主小点 ${id}`);
+  }
+  const mapProgPlan = solveAtlasPlan(graph, {
+    budget: 150,
+    mainStrategyId: "map_progression",
+    secondaryModuleIds: ["shrines_utility"],
+  });
+  for (const id of mavenSmallIds) {
+    assert.equal(mapProgPlan.allocatedNodeIds.includes(id), false, `开荒保图未选贤主时不应误点贤主小点 ${id}`);
+  }
 });

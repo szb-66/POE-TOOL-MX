@@ -49,7 +49,7 @@ export const MAIN_STRATEGIES = [
     tags: ["开荒", "掉图", "稳健"],
     coreNodeIds: ["24609", "35608", "61358", "43903"], // 塑造山脉(207)、塑造天空、塑造世界、塑造山脉(239)
     recommendedNodeIds: ["64222", "34393", "25273"], // 现实浮现、众词归一、侵略之敌
-    optionalNodeIds: ["6530", "30266", "12651", "18476"], // 塑造深谷、倍增词缀、往日遗骸、征服征服者
+    optionalNodeIds: ["6530", "30266", "28477", "12651", "18476"], // 塑造深谷、倍增词缀、恶性词缀、往日遗骸、征服征服者
     defaultSecondaryIds: ["shrines_utility", "essence_utility"],
     defaultVariants: {
       "28477": 49076, // 恶性词缀 -> 前缀效果+25%
@@ -64,7 +64,7 @@ export const MAIN_STRATEGIES = [
     tags: ["稳定收益", "开荒友好", "单体"],
     coreNodeIds: ["9419", "26310", "55696"], // 高产精华、水晶格、增幅活力
     recommendedNodeIds: ["11021", "17158", "12887"], // 再度结晶、等量腐化、融合现实(精华+50%)
-    optionalNodeIds: ["58439", "57336", "41332", "50917"], // 超自然起源、水晶共振、压抑情感、埋藏情感
+    optionalNodeIds: ["58439", "57336", "41332", "50917", "42092", "56429"], // 超自然起源、水晶共振、压抑情感、埋藏情感、恶劣情绪、失格情感
     defaultSecondaryIds: ["map_sustain", "shrines_utility"],
     defaultVariants: {
       "12887": 33096, // 融合现实 -> 精华溢出几率 +50%
@@ -614,7 +614,7 @@ export const SECONDARY_MODULES = [
     categoryIds: ["torment"],
     summary: "低成本补充罪魂出现率与 5 只稀有怪附身，顺路拉高稀有怪掉落品质。",
     coreNodeIds: ["9345", "5239"], // 神秘集会、降灵
-    optionalNodeIds: ["30484"], // 无情折磨
+    optionalNodeIds: ["30484", "12887"], // 无情折磨、融合现实(罪魂+50%)
     defaultVariants: {
       "12887": 57448, // 融合现实 -> 罪魂溢出几率 +50%
     },

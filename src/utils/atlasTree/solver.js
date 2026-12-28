@@ -63,14 +63,56 @@ function getFastGraph(graph) {
   }
   const adjFlat = new Int32Array(totalEdges);
   const isKeystone = new Uint8Array(n);
+  const isSmallNode = new Uint8Array(n);
+  const clusterHasMastery = new Uint8Array(n);
+  const nodeClusterId = new Array(n);
+  const nodeCategoryId = new Array(n);
   const travelBonus = new Int16Array(n);
+  const clusterSmallIndices = new Map();
+  const explicitModEffectSmallList = [];
+  const mavenSmallList = [];
+  const searingExarchNoMasterySmallList = [];
 
   let cursor = 0;
   for (let i = 0; i < n; i += 1) {
     adjOffsets[i] = cursor;
     const node = graph.nodes.get(ids[i]);
+    const cluster = graph.clusters.get(node.clusterId);
+    const hasMastery = Boolean(cluster?.masteryNodeId);
+    const isSmall =
+      !node.isStart &&
+      !node.isNotable &&
+      !node.isKeystone &&
+      !node.isVariant &&
+      !node.isWormhole;
+
     isKeystone[i] = node.isKeystone ? 1 : 0;
+    isSmallNode[i] = isSmall ? 1 : 0;
+    clusterHasMastery[i] = hasMastery ? 1 : 0;
+    nodeClusterId[i] = node.clusterId;
+    nodeCategoryId[i] = node.categoryId;
     travelBonus[i] = computeTravelBonus(node);
+
+    if (isSmall) {
+      if (!clusterSmallIndices.has(node.clusterId)) {
+        clusterSmallIndices.set(node.clusterId, []);
+      }
+      clusterSmallIndices.get(node.clusterId).push(i);
+
+      if (!hasMastery) {
+        if (node.categoryId === "maps") {
+          const statText = node.cleanStats.join(" ");
+          if (/你地图上外延词缀的效果提高/.test(statText)) {
+            explicitModEffectSmallList.push(i);
+          } else if (/贤主/.test(statText)) {
+            mavenSmallList.push(i);
+          }
+        } else if (node.categoryId === "searing_exarch") {
+          searingExarchNoMasterySmallList.push(i);
+        }
+      }
+    }
+
     const neighbors = graph.adjacency.get(ids[i]) || [];
     for (let j = 0; j < neighbors.length; j += 1) {
       adjFlat[cursor++] = idToIdx.get(neighbors[j]);
@@ -94,6 +136,14 @@ function getFastGraph(graph) {
     adjOffsets,
     adjFlat,
     isKeystone,
+    isSmallNode,
+    clusterHasMastery,
+    nodeClusterId,
+    nodeCategoryId,
+    clusterSmallIndices,
+    explicitModEffectSmallIndices: Int32Array.from(explicitModEffectSmallList),
+    mavenSmallIndices: Int32Array.from(mavenSmallList),
+    searingExarchNoMasterySmallIndices: Int32Array.from(searingExarchNoMasterySmallList),
     travelBonus,
     dist,
     score,
@@ -425,6 +475,403 @@ function fastOptimizeSteinerTree(fast, baseTreeMask, terminalIndices, excludedMa
   return { treeMask: bestMask, size: bestSize };
 }
 
+const MIN_SMALL_CLUSTER_EFFICIENCY = 0.5;
+
+/**
+ * 构建阶段 3 策略专属正收益小点两级白名单候选池：
+ * - Pool A：主玩法专属机制星团小点（排除某大点绝不连坐其星团小点；maps 类主玩法仅限已选大点星团 + 贤主 6 小点）；
+ * - Pool B：按顺序为每个已选副模块收集对应专属星团小点（8 个外延词缀 +2% 中环点仅勾选 explicit_mod_effect 时纳入）。
+ */
+function buildStrategySmallNodePools(
+  graph,
+  fast,
+  { mainStrategy, resolvedSecondaryIds, chosenSet, excludedMask }
+) {
+  const {
+    n,
+    idToIdx,
+    isSmallNode,
+    clusterHasMastery,
+    nodeCategoryId,
+    clusterSmallIndices,
+    explicitModEffectSmallIndices,
+    mavenSmallIndices,
+    searingExarchNoMasterySmallIndices,
+  } = fast;
+
+  const claimedMask = new Uint8Array(n);
+  const pools = [];
+
+  const pushSmall = (bucket, idx) => {
+    if (idx === undefined || idx < 0 || idx >= n) return;
+    if (!isSmallNode[idx] || excludedMask[idx] || claimedMask[idx]) return;
+    claimedMask[idx] = 1;
+    bucket.push(idx);
+  };
+
+  const pushClusterSmalls = (bucket, clusterId, requireMastery = true) => {
+    const cluster = graph.clusters.get(clusterId);
+    if (!cluster) return;
+    if (requireMastery && !cluster.masteryNodeId) return;
+    const smalls = clusterSmallIndices.get(clusterId);
+    if (!smalls) return;
+    for (let i = 0; i < smalls.length; i += 1) {
+      pushSmall(bucket, smalls[i]);
+    }
+  };
+
+  // Pool A：主玩法专属小点
+  if (mainStrategy) {
+    const poolA = [];
+    if (mainStrategy.categoryId === "maps") {
+      // map_progression / destructive_boss：只收录当前已选目标大点所在星团的小点，不乱吸 78 个主干过路点
+      const mainTargetIds = [
+        ...mainStrategy.coreNodeIds,
+        ...(mainStrategy.recommendedNodeIds || []),
+        ...(mainStrategy.optionalNodeIds || []),
+      ];
+      const visitedClusters = new Set();
+      for (const rawId of mainTargetIds) {
+        const idx = idToIdx.get(String(rawId));
+        if (idx === undefined || !chosenSet.has(idx)) continue;
+        const node = graph.nodes.get(String(rawId));
+        if (!node || visitedClusters.has(node.clusterId)) continue;
+        visitedClusters.add(node.clusterId);
+        pushClusterSmalls(poolA, node.clusterId, true);
+      }
+      if (mainStrategy.id === "destructive_boss") {
+        for (let i = 0; i < mavenSmallIndices.length; i += 1) {
+          pushSmall(poolA, mavenSmallIndices[i]);
+        }
+      }
+    } else {
+      const targetCat = mainStrategy.categoryId;
+      for (let i = 0; i < n; i += 1) {
+        if (!isSmallNode[i] || excludedMask[i] || nodeCategoryId[i] !== targetCat) continue;
+        if (clusterHasMastery[i] || targetCat === "searing_exarch") {
+          pushSmall(poolA, i);
+        }
+      }
+    }
+    if (poolA.length > 0) {
+      pools.push({ role: "main", sourceId: mainStrategy.id, indices: poolA });
+    }
+  }
+
+  // Pool B：按 resolvedSecondaryIds 顺序收集各已选副模块专属小点
+  for (const modId of resolvedSecondaryIds || []) {
+    const mod = SECONDARY_BY_ID.get(modId);
+    if (!mod) continue;
+    const poolB = [];
+    const modTargetIds = [...mod.coreNodeIds, ...(mod.optionalNodeIds || [])];
+    const visitedClusters = new Set();
+
+    for (const rawId of modTargetIds) {
+      const node = graph.nodes.get(String(rawId));
+      if (!node || visitedClusters.has(node.clusterId)) continue;
+      visitedClusters.add(node.clusterId);
+      pushClusterSmalls(poolB, node.clusterId, true);
+    }
+
+    if (mod.id === "maven_witness") {
+      for (let i = 0; i < mavenSmallIndices.length; i += 1) {
+        pushSmall(poolB, mavenSmallIndices[i]);
+      }
+    } else if (mod.id === "searing_exarch") {
+      for (let i = 0; i < searingExarchNoMasterySmallIndices.length; i += 1) {
+        pushSmall(poolB, searingExarchNoMasterySmallIndices[i]);
+      }
+    } else if (mod.id === "explicit_mod_effect") {
+      for (let i = 0; i < explicitModEffectSmallIndices.length; i += 1) {
+        pushSmall(poolB, explicitModEffectSmallIndices[i]);
+      }
+    }
+
+    if (poolB.length > 0) {
+      pools.push({ role: "secondary", sourceId: mod.id, indices: poolB });
+    }
+  }
+
+  return pools;
+}
+
+/**
+ * 阶段 3 单池补点：
+ * 1) 一步直连贪心（addedCost === 1，零过路损耗），持续吸收与当前树直接相邻的所有候选小点；
+ * 2) 未连通同机制星团整簇接入（按连通子分量计算 benefitCount / totalAddedCost >= 0.5，
+ *    整簇超预算时支持至少 2 点且性价比 >= 0.5 的连通子集吸收）。
+ */
+function fillStrategySmallNodePool(
+  fast,
+  currentMask,
+  currentSize,
+  budget,
+  poolIndices,
+  excludedMask,
+  chosenSet,
+  chosenList,
+  terminalMask
+) {
+  if (currentSize - 1 >= budget || !poolIndices.length) return currentSize;
+
+  const { n, ids, adjOffsets, adjFlat, nodeClusterId, travelBonus } = fast;
+  const candidateMask = new Uint8Array(n);
+  let remainingCandidates = 0;
+
+  for (let i = 0; i < poolIndices.length; i += 1) {
+    const idx = poolIndices[i];
+    if (!currentMask[idx] && !excludedMask[idx]) {
+      candidateMask[idx] = 1;
+      remainingCandidates += 1;
+    }
+  }
+  if (remainingCandidates === 0) return currentSize;
+
+  const allocateNode = (idx, markTerminal) => {
+    if (!currentMask[idx]) {
+      currentMask[idx] = 1;
+      currentSize += 1;
+    }
+    if (candidateMask[idx]) {
+      candidateMask[idx] = 0;
+      remainingCandidates -= 1;
+    }
+    if (markTerminal) {
+      if (!chosenSet.has(idx)) {
+        chosenSet.add(idx);
+        chosenList.push(idx);
+      }
+      terminalMask[idx] = 1;
+    }
+  };
+
+  // 子步骤 1：一步直连贪心（addedCost === 1）
+  const absorbDirectAdjacent = () => {
+    while (currentSize - 1 < budget && remainingCandidates > 0) {
+      const frontier = [];
+      for (let i = 0; i < poolIndices.length; i += 1) {
+        const idx = poolIndices[i];
+        if (!candidateMask[idx] || currentMask[idx]) continue;
+        let adjacentToTree = false;
+        for (let e = adjOffsets[idx]; e < adjOffsets[idx + 1]; e += 1) {
+          if (currentMask[adjFlat[e]]) {
+            adjacentToTree = true;
+            break;
+          }
+        }
+        if (adjacentToTree) {
+          frontier.push(idx);
+        }
+      }
+      if (frontier.length === 0) break;
+
+      frontier.sort(
+        (a, b) =>
+          travelBonus[b] - travelBonus[a] || Number(ids[a]) - Number(ids[b])
+      );
+
+      for (let i = 0; i < frontier.length; i += 1) {
+        if (currentSize - 1 >= budget) break;
+        const idx = frontier[i];
+        if (!candidateMask[idx] || currentMask[idx]) continue;
+        allocateNode(idx, true);
+      }
+    }
+  };
+
+  // 将剩余候选小点按星团内连通分量分组（确保被排除节点隔断的不可达小点不强行合并）
+  const buildRemainingSubClusters = () => {
+    const byCluster = new Map();
+    for (let i = 0; i < poolIndices.length; i += 1) {
+      const idx = poolIndices[i];
+      if (!candidateMask[idx] || currentMask[idx]) continue;
+      const cid = nodeClusterId[idx];
+      if (!byCluster.has(cid)) byCluster.set(cid, []);
+      byCluster.get(cid).push(idx);
+    }
+
+    const subClusters = [];
+    for (const [clusterId, members] of byCluster.entries()) {
+      const memberSet = new Set(members);
+      const visited = new Set();
+      for (const seed of members) {
+        if (visited.has(seed)) continue;
+        const comp = [];
+        const q = [seed];
+        visited.add(seed);
+        let head = 0;
+        while (head < q.length) {
+          const cur = q[head++];
+          comp.push(cur);
+          for (let e = adjOffsets[cur]; e < adjOffsets[cur + 1]; e += 1) {
+            const nxt = adjFlat[e];
+            if (memberSet.has(nxt) && !visited.has(nxt)) {
+              visited.add(nxt);
+              q.push(nxt);
+            }
+          }
+        }
+        comp.sort((a, b) => Number(ids[a]) - Number(ids[b]));
+        subClusters.push({
+          clusterId,
+          members: comp,
+          memberSet: new Set(comp),
+          minId: Number(ids[comp[0]]),
+        });
+      }
+    }
+    return subClusters;
+  };
+
+  // 先吃满所有一步直连的候选小点
+  absorbDirectAdjacent();
+
+  // 子步骤 2：按星团性价比从高到低整簇（或高收益子集）接入未连通星团
+  const targetMask = new Uint8Array(n);
+  while (currentSize - 1 < budget && remainingCandidates > 0) {
+    const remainingBudget = budget - (currentSize - 1);
+    const subClusters = buildRemainingSubClusters();
+    if (subClusters.length === 0) break;
+
+    let bestFull = null;
+    let bestPartial = null;
+
+    const isBetterOption = (cand, best) => {
+      if (!best) return true;
+      if (Math.abs(cand.efficiency - best.efficiency) > 1e-9) {
+        return cand.efficiency > best.efficiency;
+      }
+      if (cand.benefitCount !== best.benefitCount) {
+        return cand.benefitCount > best.benefitCount;
+      }
+      if (cand.totalAddedCost !== best.totalAddedCost) {
+        return cand.totalAddedCost < best.totalAddedCost;
+      }
+      return cand.minId < best.minId;
+    };
+
+    for (const sc of subClusters) {
+      targetMask.fill(0);
+      for (let i = 0; i < sc.members.length; i += 1) {
+        targetMask[sc.members[i]] = 1;
+      }
+
+      const hit = fastFindNearestTarget(
+        fast,
+        currentMask,
+        targetMask,
+        excludedMask,
+        terminalMask
+      );
+      if (!hit) continue;
+
+      let travelCost = 0;
+      let extraPathBenefits = 0;
+      for (let i = 0; i < hit.path.length; i += 1) {
+        const pIdx = hit.path[i];
+        if (!sc.memberSet.has(pIdx)) {
+          travelCost += 1;
+          if (candidateMask[pIdx]) extraPathBenefits += 1;
+        }
+      }
+
+      const fullCost = travelCost + sc.members.length;
+      const fullBenefit = sc.members.length + extraPathBenefits;
+      const fullEfficiency = fullCost > 0 ? fullBenefit / fullCost : 0;
+
+      if (
+        fullCost <= remainingBudget &&
+        fullEfficiency + 1e-9 >= MIN_SMALL_CLUSTER_EFFICIENCY
+      ) {
+        const option = {
+          sc,
+          hit,
+          fitMembers: sc.members.length,
+          benefitCount: fullBenefit,
+          totalAddedCost: fullCost,
+          efficiency: fullEfficiency,
+          minId: sc.minId,
+        };
+        if (isBetterOption(option, bestFull)) {
+          bestFull = option;
+        }
+      } else if (fullCost > remainingBudget && remainingBudget > travelCost) {
+        const fitMembers = Math.min(sc.members.length, remainingBudget - travelCost);
+        if (fitMembers >= 2) {
+          const subCost = travelCost + fitMembers;
+          const subBenefit = fitMembers + extraPathBenefits;
+          const subEfficiency = subCost > 0 ? subBenefit / subCost : 0;
+          if (subEfficiency + 1e-9 >= MIN_SMALL_CLUSTER_EFFICIENCY) {
+            const option = {
+              sc,
+              hit,
+              fitMembers,
+              benefitCount: subBenefit,
+              totalAddedCost: subCost,
+              efficiency: subEfficiency,
+              minId: sc.minId,
+            };
+            if (isBetterOption(option, bestPartial)) {
+              bestPartial = option;
+            }
+          }
+        }
+      }
+    }
+
+    const chosen = bestFull || bestPartial;
+    if (!chosen) break;
+
+    // 1. 先点亮通往入口的最短合法路径
+    let addedInCluster = 0;
+    for (let i = 0; i < chosen.hit.path.length; i += 1) {
+      if (currentSize - 1 >= budget) break;
+      const pIdx = chosen.hit.path[i];
+      const isCand = Boolean(candidateMask[pIdx]);
+      const isMember = chosen.sc.memberSet.has(pIdx);
+      allocateNode(pIdx, isCand || isMember);
+      if (isMember) addedInCluster += 1;
+    }
+
+    // 2. 从入口节点在星团连通分量内部 BFS 逐步点亮可达小点（保证严格连通与预算不超）
+    const bfsQueue = [chosen.hit.targetIdx];
+    const bfsVisited = new Set([chosen.hit.targetIdx]);
+    let head = 0;
+    while (
+      head < bfsQueue.length &&
+      addedInCluster < chosen.fitMembers &&
+      currentSize - 1 < budget
+    ) {
+      const cur = bfsQueue[head++];
+      const nextNeighbors = [];
+      for (let e = adjOffsets[cur]; e < adjOffsets[cur + 1]; e += 1) {
+        const nxt = adjFlat[e];
+        if (chosen.sc.memberSet.has(nxt) && !bfsVisited.has(nxt)) {
+          nextNeighbors.push(nxt);
+        }
+      }
+      nextNeighbors.sort(
+        (a, b) =>
+          travelBonus[b] - travelBonus[a] || Number(ids[a]) - Number(ids[b])
+      );
+      for (let i = 0; i < nextNeighbors.length; i += 1) {
+        const nxt = nextNeighbors[i];
+        bfsVisited.add(nxt);
+        bfsQueue.push(nxt);
+        if (!currentMask[nxt] && addedInCluster < chosen.fitMembers && currentSize - 1 < budget) {
+          allocateNode(nxt, true);
+          addedInCluster += 1;
+        }
+      }
+    }
+
+    // 3. 新路径/新星团接入后，再顺手吸收周边新解锁的一步直连候选小点
+    absorbDirectAdjacent();
+  }
+
+  return currentSize;
+}
+
 /**
  * 解析并消解主玩法与副模块之间的互斥冲突。
  */
@@ -713,6 +1160,30 @@ export function solveAtlasPlan(graph, options = {}) {
           terminalMask[item.idx] = 1;
         }
       }
+    }
+  }
+
+  // 阶段 3：大点装入与 1-opt 紧缩完成后，若仍有剩余预算则按 Pool A（主玩法）-> Pool B（副玩法）补满专属正收益小点
+  if (currentSize - 1 < budget) {
+    const smallNodePools = buildStrategySmallNodePools(graph, fast, {
+      mainStrategy,
+      resolvedSecondaryIds,
+      chosenSet,
+      excludedMask,
+    });
+    for (const pool of smallNodePools) {
+      if (currentSize - 1 >= budget) break;
+      currentSize = fillStrategySmallNodePool(
+        fast,
+        currentMask,
+        currentSize,
+        budget,
+        pool.indices,
+        excludedMask,
+        chosenSet,
+        chosenList,
+        terminalMask
+      );
     }
   }
 
