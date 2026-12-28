@@ -89,6 +89,12 @@ test('1. 「只显示当前步骤」设置默认值、规范化、UI 位置与�
   assert.match(settingsStore, /storyOverlayCurrentStepOnly: storyOverlayCurrentStepOnly\.value/)
   assert.match(settingsStore, /storyOverlayCurrentStepOnly\.value = normalizeStoryOverlayCurrentStepOnly\(data\.storyOverlayCurrentStepOnly\)/)
   assert.match(settingsStore, /storyOverlayCurrentStepOnly\.value = DEFAULT_STORY_OVERLAY_CURRENT_STEP_ONLY/)
+
+  const overlayPreload = readRepo('electron/overlayPreload.cjs')
+  assert.match(
+    overlayPreload,
+    /toggleStoryOverlayCurrentStepOnly:\s*\(enabled\)\s*=>\s*ipcRenderer\.send\('story-overlay-toggle-current-step-only',\s*Boolean\(enabled\)\)/
+  )
 })
 
 test('2. storyStepTokens 正确解析 **强调**（不显示星号）及地点/Boss/天赋点任务且无损', () => {
