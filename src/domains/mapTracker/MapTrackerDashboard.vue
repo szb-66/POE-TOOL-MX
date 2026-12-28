@@ -50,7 +50,6 @@
             刷新行情
           </el-button>
         </div>
-        <p v-else class="collapsed-hint">开启后自动监听游戏日志并记录每张图耗时，可按需开启自动入库收益统计。</p>
       </div>
 
       <div class="header-actions">
@@ -89,6 +88,10 @@
         <el-button size="small" @click="$emit('history')">历史战绩</el-button>
       </div>
     </header>
+
+    <p v-if="!store.enabled" class="collapsed-hint">
+      开启后自动监听游戏日志并记录每张图耗时，可按需开启自动入库收益统计。
+    </p>
 
     <div v-if="store.error || store.snapshot.errors?.length" class="tracker-error">
       <el-alert :title="store.error || store.snapshot.errors.join('；')" type="error" :closable="false" show-icon />
@@ -344,16 +347,11 @@ async function toggleLootExcluded(row) {
   grid-template-columns: minmax(0, 1fr);
   gap: 16px;
   min-width: 0;
-
-  &.collapsed {
-    padding: 12px 16px;
-    gap: 10px;
-  }
 }
 
 .dashboard-header {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   justify-content: space-between;
   flex-wrap: wrap;
   gap: 12px 16px;
@@ -362,15 +360,19 @@ async function toggleLootExcluded(row) {
 
 .header-title {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   flex-wrap: wrap;
   gap: 10px 16px;
   min-width: 0;
 
   h2 {
     margin: 0;
+    display: inline-flex;
+    align-items: center;
+    min-height: 30px;
     font-size: 20px;
     font-weight: 700;
+    line-height: 1.3;
     letter-spacing: 0.01em;
     white-space: nowrap;
   }
@@ -378,7 +380,7 @@ async function toggleLootExcluded(row) {
 
 .header-switches {
   display: inline-flex;
-  align-items: center;
+  align-items: flex-start;
   flex-wrap: wrap;
   gap: 8px 12px;
   min-width: 0;
@@ -388,6 +390,7 @@ async function toggleLootExcluded(row) {
   display: inline-flex;
   align-items: center;
   gap: 8px;
+  min-height: 30px;
   padding: 4px 10px 4px 12px;
   border-radius: 999px;
   border: 1px solid var(--border-base);
@@ -401,17 +404,14 @@ async function toggleLootExcluded(row) {
   transition: border-color .15s ease, background-color .15s ease, color .15s ease;
 
   :deep(.el-switch) {
-    height: auto;
+    height: 20px;
+    line-height: 20px;
     flex-shrink: 0;
   }
 
   &.is-active {
     border-color: color-mix(in srgb, var(--brand-color) 28%, var(--border-base));
     color: var(--text-primary);
-
-    .header-switch-pill__label {
-      font-weight: 500;
-    }
   }
 
   &:not(.is-disabled):hover {
@@ -427,6 +427,7 @@ async function toggleLootExcluded(row) {
 }
 
 .header-switch-pill__label {
+  font-weight: 500;
   line-height: 1.2;
 }
 
@@ -434,17 +435,15 @@ async function toggleLootExcluded(row) {
   display: inline-flex;
   align-items: center;
   flex-wrap: wrap;
+  min-height: 30px;
   gap: 6px 8px;
   min-width: 0;
-}
-
-.collapsed .header-title h2 {
-  font-size: 18px;
 }
 
 .collapsed-hint {
   margin: 0;
   font-size: 12.5px;
+  line-height: 1.5;
   color: var(--text-secondary);
 }
 
@@ -483,6 +482,7 @@ async function toggleLootExcluded(row) {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
+  min-height: 30px;
   gap: 8px;
   min-width: 0;
 

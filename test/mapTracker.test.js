@@ -725,3 +725,22 @@ test('前端 UI 与命名收口：移除独立暂停/继续计时按钮并统一
   assert.doesNotMatch(mapStore, /\bsetPaused\b/)
   assert.match(settingsDrawer, /关闭浮窗不影响后台地图追踪计时与掉落记录/)
 })
+
+test('今日刷图开启与关闭态切换防跳动回归守卫：保持卡片盒模型、标题字号、胶囊字重与顶栏锚点恒定', () => {
+  const dashboard = source('src/domains/mapTracker/MapTrackerDashboard.vue')
+  const styleBlock = dashboard.slice(dashboard.indexOf('<style'))
+  const templateBlock = dashboard.slice(0, dashboard.indexOf('<script'))
+
+  assert.doesNotMatch(styleBlock, /&\.collapsed\s*\{/, '不应在 .collapsed 态覆写卡片 padding 或 gap')
+  assert.doesNotMatch(styleBlock, /\.collapsed\s+\.header-title\s+h2\b/, '不应在 .collapsed 态缩小标题字号')
+  const activeBlockMatch = styleBlock.match(/&\.is-active\s*\{[^}]*\}/)
+  assert.ok(activeBlockMatch, '应保留 .header-switch-pill.is-active 状态配色规则')
+  assert.doesNotMatch(activeBlockMatch[0], /font-weight\s*:/, '开关激活态不应动态切换字重，以免引起胶囊宽度抖动')
+  assert.match(styleBlock, /\.header-switch-pill__label\s*\{[\s\S]*?font-weight:\s*500;/, '开关胶囊文案应固定恒定字重')
+  assert.match(styleBlock, /\.dashboard-header\s*\{[\s\S]*?align-items:\s*flex-start;/, '顶栏应使用 flex-start 锚定首行顶边，避免折行时垂直居中跳动')
+  assert.match(styleBlock, /\.header-title\s*\{[\s\S]*?align-items:\s*flex-start;/, '标题组应使用 flex-start 锚定首行顶边')
+
+  const headerEndIdx = templateBlock.indexOf('</header>')
+  const hintIdx = templateBlock.indexOf('class="collapsed-hint"')
+  assert.ok(headerEndIdx > 0 && hintIdx > headerEndIdx, '关闭态提示文案应位于 </header> 下方正文区，避免在顶栏同排挤压或撑高')
+})

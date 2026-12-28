@@ -1452,11 +1452,16 @@ test('关闭追踪收起统计并保留设置和历史入口，重开恢复统�
   })
   const view = mountDashboard(store); t.after(() => view.app.unmount())
   assert.ok(view.find(target => target.props['aria-label'] === '核心刷图指标'))
+  assert.equal(view.find(target => target.props.class === 'collapsed-hint'), undefined)
   store.enabled = false; await Vue.nextTick()
   assert.equal(view.find(target => target.props['aria-label'] === '核心刷图指标'), undefined)
+  const hintNode = view.find(target => target.props.class === 'collapsed-hint')
+  assert.ok(hintNode, '关闭态应展示收起提示文案')
+  assert.equal(hintNode.parent?.type, 'section', '关闭态提示文案应直接挂载在卡片顶栏下方，而非顶栏同排')
   assert.match(view.text(view.root), /刷图设置/); assert.match(view.text(view.root), /历史战绩/)
   store.enabled = true; await Vue.nextTick()
   assert.ok(view.find(target => target.props['aria-label'] === '核心刷图指标'))
+  assert.equal(view.find(target => target.props.class === 'collapsed-hint'), undefined)
 })
 
 test('今日刷图内自动入库收益统计开关开启前弹窗提示速度变慢，取消不变更、确认后开启、关闭直接生效', async t => {
