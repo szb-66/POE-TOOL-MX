@@ -3,6 +3,11 @@
 本文件随源码和 Windows Release 一同发布。构建所用的精确版本、下载地址和 SHA-256 记录在
 [`scripts/runtime/manifest.json`](scripts/runtime/manifest.json) 中；内置运行时也保留各组件随包提供的许可证文本。
 
+## 本项目许可证与进程隔离边界
+
+- **主应用（流放助手主程序与源码）**：适用 **PolyForm Noncommercial License 1.0.0**（SPDX：`PolyForm-Noncommercial-1.0.0`），完整官方原文见根目录 [`LICENSE.md`](LICENSE.md)。非约束性中文概要：源码公开可见，允许个人免费非商业自用与学习，禁止一切商业用途与收费分发（如需商用须另获作者书面授权）。
+- **国际服汉化独立子进程组件（`electron/native/localization-helper/`）**：该组件作为独立子进程 CLI 工具（`LocalizationHelper.exe`）运行，通过标准输入输出与本地管道与主应用进程隔离，不与主程序二进制链接。因链接 `LibBundle3` / `LibGGPK3` / `LibBundledGGPK3` 与 `ooz`，该组件目录及产物继续独立适用 **GNU AGPL-3.0-or-later** / **GNU GPL-3.0-or-later**，详见 [`electron/native/localization-helper/LICENSE.md`](electron/native/localization-helper/LICENSE.md) 及随包附带的 `LibBundle3-LICENSE.txt`、`LibGGPK3-LICENSE.txt`、`ooz-LICENSE.txt`。
+
 ## 国际服汉化原生组件（Steam 与官网独立版）
 
 汉化 helper 源码位于 `electron/native/localization-helper`，构建入口为
@@ -59,15 +64,11 @@ CPython 的 `LICENSE.txt` 和各 wheel 的 `*.dist-info` 元数据、许可证�
 - 用途：国服 PoE 1 装备和技能翻译、PoB 构筑转换；在本机执行。
 - 额外游戏文本中英映射来自 PoeCharm（Chuanhsing/PoeCharm）；固定提交及文件摘要保存在 `electron/assets/pob-export/compatibility.json`，由 `scripts/generatePobCompatibilityData.py` 提取。转换逻辑仍使用 cn-poe-utils，保留上游消歧规则。
 
-## ChaosRecipeEnhancer
+## ChaosRecipeEnhancer（设计思路参考与致谢）
 
 - 项目地址：https://github.com/ChaosRecipeEnhancer/ChaosRecipeEnhancer
 - 上游许可证：GNU General Public License version 3
-- 用途：本项目的“混沌配方”功能参考了上游项目的仓库物品分类、配方组装和适合背包装载的取件排序思路，并针对 Electron/Vue 与国服接口进行了 JavaScript/Python 重写。
-
-Copyright (c) ChaosRecipeEnhancer contributors.
-
-本项目保留上述来源和版权说明。完整 GPL 许可证见 [LICENSE.md](LICENSE.md)。
+- 说明：本项目的“商店配方（含混沌配方）”功能在仓库物品分类、配方组装与背包装载取件排序的设计思路上参考并致谢上游项目。本仓库相关模块为面向 Electron/Vue 与国服/国际服接口的独立 JavaScript/Python 实现，未复制或嵌入上游 C#/WPF 源代码。
 
 ## Awakened PoE Trade / Simplified Chinese fork
 

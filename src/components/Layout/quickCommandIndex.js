@@ -156,7 +156,7 @@ export const SETTINGS_QUICK_TARGETS = Object.freeze([
   settingTarget({
     id: 'settings:about',
     title: '关于流放助手',
-    subtitle: '查看当前版本、开源许可与说明信息',
+    subtitle: '查看当前版本、许可协议与说明信息',
     tab: 'about',
     section: 'about',
     keywords: Object.freeze(['guanyu', 'gy', '关于', '版本', 'about'])

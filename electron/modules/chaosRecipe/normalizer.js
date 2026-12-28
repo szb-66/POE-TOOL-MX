@@ -1,7 +1,7 @@
 /**
  * 国服仓库响应归一化。
- * ChaosRecipeEnhancer-inspired item-class discovery, reimplemented for the
- * Electron application and distributed under GPL-3.0-or-later.
+ * Inspired by ChaosRecipeEnhancer's item-class discovery design,
+ * independently implemented in JavaScript for this Electron application.
  */
 
 import { itemFootprintRegistry } from '../items/footprintRegistry.js'

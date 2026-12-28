@@ -357,12 +357,21 @@ test('商店配方面板和控制浮窗为满包暂停提供明确续取提示',
   assert.match(control, /inventoryFull[\s\S]*背包空间不足，请清空背包后继续/)
 })
 
-test('打包配置包含取件脚本、GPL 许可证和第三方归属', () => {
+test('打包配置包含取件脚本、PolyForm-NC 许可证、子进程隔离许可和第三方归属', () => {
   const packageConfig = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
-  assert.equal(packageConfig.license, 'GPL-3.0-or-later')
+  assert.equal(packageConfig.license, 'PolyForm-Noncommercial-1.0.0')
   assert.ok(packageConfig.build.extraResources.some((entry) => entry.to === 'chaos_recipe_pick_template.py'))
   assert.ok(packageConfig.build.files.includes('LICENSE.md'))
   assert.ok(packageConfig.build.files.includes('THIRD_PARTY_NOTICES.md'))
+
+  const rootLicenseUrl = new URL('../LICENSE.md', import.meta.url)
+  const helperLicenseUrl = new URL('../electron/native/localization-helper/LICENSE.md', import.meta.url)
+  assert.equal(_m1_existsSync(rootLicenseUrl), true)
+  assert.equal(_m1_existsSync(helperLicenseUrl), true)
+  assert.match(readFileSync(rootLicenseUrl, 'utf8'), /^# PolyForm Noncommercial License 1\.0\.0/m)
+  const helperLicenseText = readFileSync(helperLicenseUrl, 'utf8')
+  assert.match(helperLicenseText, /AGPL-3\.0-or-later/)
+  assert.match(helperLicenseText, /GPL-3\.0-or-later/)
 })
 })()
 
