@@ -107,10 +107,10 @@ export const CALIBRATION_GUIDE_ITEMS = Object.freeze({
     id: 'faustus.grid',
     diagram: 'faustus-grid',
     title: '浮士德市集 12×12 网格参考',
-    why: '请先在游戏内打开浮士德市集界面（异步交易/商人页），紧贴左侧 12×12 完整市集格子总外框框选；该区域独立保存，不复用普通仓库坐标。',
+    why: '请先在游戏内打开浮士德市集界面（异步交易/商人页），支持按游戏窗口比例一键自动定位或手动紧贴 12×12 市集格子总外框框选；保存后可随窗口移动与分辨率变化自动换算。',
     doLabel: '正确：紧贴浮士德市集 12×12 格子总外框',
     dontLabel: '勿框：上方页签栏与下方搜索/按钮区',
-    supportsAutoLocate: false
+    supportsAutoLocate: true
   }),
   'sanctum.map-group': Object.freeze({
     id: 'sanctum.map-group',

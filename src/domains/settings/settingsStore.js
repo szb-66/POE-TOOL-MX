@@ -83,12 +83,25 @@ import {
   WINDOW_CLOSE_BEHAVIOR_EXIT,
   normalizeWindowCloseBehavior
 } from '../../../shared/windowCloseBehavior.js'
+import { normalizeHudRelativeMeta } from '../../../shared/poeHudGeometry.js'
 
 const VALID_CURRENCY_POSITION_KEYS = new Set(CURRENCY_POSITION_KEYS)
 
+function normalizeStoredPosition(position = {}) {
+  const normalized = {
+    x: Number(position?.x) || 0,
+    y: Number(position?.y) || 0
+  }
+  const relative = normalizeHudRelativeMeta(position?.relative)
+  if (relative) normalized.relative = relative
+  return normalized
+}
+
 function sanitizeCurrencyPositions(positions = {}) {
   return Object.fromEntries(
-    Object.entries(positions || {}).filter(([key]) => VALID_CURRENCY_POSITION_KEYS.has(key))
+    Object.entries(positions || {})
+      .filter(([key]) => VALID_CURRENCY_POSITION_KEYS.has(key))
+      .map(([key, value]) => [key, normalizeStoredPosition(value)])
   )
 }
 
@@ -200,7 +213,7 @@ export const useSettingsStore = defineStore('settings', () => {
   }
 
   function updateCurrencyPosition(currency, position) {
-    currencyPositions.value[currency] = { ...position }
+    currencyPositions.value[currency] = normalizeStoredPosition(position)
     saveSettings()
   }
 
@@ -434,7 +447,7 @@ export const useSettingsStore = defineStore('settings', () => {
   }
 
   function updateItemPosition(position) {
-    itemPosition.value = { ...position }
+    itemPosition.value = normalizeStoredPosition(position)
     saveSettings()
   }
 
@@ -671,17 +684,17 @@ export const useSettingsStore = defineStore('settings', () => {
   }
 
   function updateEssenceItemPosition(position) {
-    essenceItemPosition.value = { ...position }
+    essenceItemPosition.value = normalizeStoredPosition(position)
     saveSettings()
   }
 
   function updateHarvestItemPosition(position) {
-    harvestItemPosition.value = { ...position }
+    harvestItemPosition.value = normalizeStoredPosition(position)
     saveSettings()
   }
 
   function updateHarvestCraftButtonPosition(position) {
-    harvestCraftButtonPosition.value = { ...position }
+    harvestCraftButtonPosition.value = normalizeStoredPosition(position)
     saveSettings()
   }
 
@@ -799,11 +812,11 @@ export const useSettingsStore = defineStore('settings', () => {
           inventory.value = loadedInventory
         }
         if (data.itemPosition) {
-          itemPosition.value = { ...data.itemPosition }
+          itemPosition.value = normalizeStoredPosition(data.itemPosition)
         }
-        if (data.essenceItemPosition) essenceItemPosition.value = { ...data.essenceItemPosition }
-        if (data.harvestItemPosition) harvestItemPosition.value = { ...data.harvestItemPosition }
-        if (data.harvestCraftButtonPosition) harvestCraftButtonPosition.value = { ...data.harvestCraftButtonPosition }
+        if (data.essenceItemPosition) essenceItemPosition.value = normalizeStoredPosition(data.essenceItemPosition)
+        if (data.harvestItemPosition) harvestItemPosition.value = normalizeStoredPosition(data.harvestItemPosition)
+        if (data.harvestCraftButtonPosition) harvestCraftButtonPosition.value = normalizeStoredPosition(data.harvestCraftButtonPosition)
         const storedWindowDefaultsVersion = Number(data.gameWindowDefaultsVersion) || 0
         const mergedWindowTitles = mergeBuiltinGameWindowTitles(
           normalizeGameWindowTitles(data.gameWindowTitles || currentServer.windowTitles),

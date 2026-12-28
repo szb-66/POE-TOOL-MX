@@ -15,6 +15,8 @@ import { validateInventoryGridRegion } from './inventorySettings.js'
 export const POE_HUD_REFERENCE_HEIGHT = 1080
 export const MIN_GAME_CLIENT_WIDTH = 640
 export const MIN_GAME_CLIENT_HEIGHT = 360
+export const POE_HUD_SIDE_PANEL_ANCHOR_BAND = 680
+export const HUD_RELATIVE_ANCHORS = Object.freeze(['left', 'right', 'center'])
 
 // 1080p 基准下的悬浮控制按钮组参考锚点（按游戏客户区高度 s = height / 1080 等比缩放）：
 // - 左侧仓库底部工具条：左缘对齐仓库面板左侧（12·s），顶缘紧贴文件夹仓库网格底缘（790·s）下方横条处（796·s），底缘位于搜索框（~890·s）上方
@@ -84,6 +86,11 @@ export const POE_HUD_FAUSTUS_OVERLAY_BOX = Object.freeze({
   bottom: 866,
   centerX: 563.5,
   centerY: 839
+})
+export const POE_HUD_FAUSTUS_GRID = Object.freeze({
+  left: 16,
+  top: 171,
+  size: 632
 })
 
 // 底部 5 槽药剂栏进度条左锚定 HUD 基准几何（1920×1080 等效像素，随 clientHeight / 1080 等比缩放）：
@@ -408,6 +415,278 @@ export function estimateFaustusOverlayAnchor(clientRect) {
 
 function round2(value) {
   return Math.round(Number(value) * 100) / 100
+}
+
+function round4(value) {
+  return Math.round(Number(value) * 10000) / 10000
+}
+
+function normalizeRegionInput(region) {
+  if (!region || typeof region !== 'object') return null
+  const rawLeft = finite(region.left ?? region.x)
+  const rawTop = finite(region.top ?? region.y)
+  const rawRight = region.right !== undefined ? finite(region.right) : rawLeft + finite(region.width)
+  const rawBottom = region.bottom !== undefined ? finite(region.bottom) : rawTop + finite(region.height)
+  if (![rawLeft, rawTop, rawRight, rawBottom].every(Number.isFinite)) return null
+  const left = Math.round(rawLeft)
+  const top = Math.round(rawTop)
+  const right = Math.round(rawRight)
+  const bottom = Math.round(rawBottom)
+  if (right <= left || bottom <= top) return null
+  return { left, top, right, bottom, width: right - left, height: bottom - top }
+}
+
+function inferHudAnchor(pointX, client, anchorHint = 'auto') {
+  if (HUD_RELATIVE_ANCHORS.includes(anchorHint)) return anchorHint
+  const scale = client.height / POE_HUD_REFERENCE_HEIGHT
+  const distLeft = pointX - client.left
+  const distRight = client.right - pointX
+  if (distLeft / scale <= POE_HUD_SIDE_PANEL_ANCHOR_BAND && distLeft <= distRight) return 'left'
+  if (distRight / scale <= POE_HUD_SIDE_PANEL_ANCHOR_BAND && distRight < distLeft) return 'right'
+  return 'center'
+}
+
+/**
+ * 校验并规范化相对游戏客户区的 HUD 归一化锚点元数据；非法时返回 null。
+ */
+export function normalizeHudRelativeMeta(raw, { requireSize = false } = {}) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
+  const anchor = String(raw.anchor || '').trim()
+  if (!HUD_RELATIVE_ANCHORS.includes(anchor)) return null
+  const normX = finite(raw.normX)
+  const normY = finite(raw.normY)
+  const baseClientHeight = Math.round(finite(raw.baseClientHeight))
+  const baseClientWidth = Math.round(finite(raw.baseClientWidth))
+  if (![normX, normY, baseClientHeight, baseClientWidth].every(Number.isFinite)) return null
+  if (baseClientHeight < MIN_GAME_CLIENT_HEIGHT || baseClientWidth < MIN_GAME_CLIENT_WIDTH) return null
+  if (normY < -200 || normY > 1400 || Math.abs(normX) > 4000) return null
+
+  const hasSize = raw.normWidth !== undefined || raw.normHeight !== undefined
+  if (requireSize || hasSize) {
+    const normWidth = finite(raw.normWidth)
+    const normHeight = finite(raw.normHeight)
+    if (!Number.isFinite(normWidth) || !Number.isFinite(normHeight) || normWidth <= 0 || normHeight <= 0) return null
+    if (normWidth > 4000 || normHeight > 1400) return null
+    return {
+      anchor,
+      normX: round4(normX),
+      normY: round4(normY),
+      normWidth: round4(normWidth),
+      normHeight: round4(normHeight),
+      baseClientHeight,
+      baseClientWidth
+    }
+  }
+
+  return {
+    anchor,
+    normX: round4(normX),
+    normY: round4(normY),
+    baseClientHeight,
+    baseClientWidth
+  }
+}
+
+/**
+ * 将屏幕物理坐标点结合当前游戏客户区矩形，计算并附带保存跨分辨率/跨宽高比/可移动窗口的相对锚点元数据。
+ * 保留原始物理 { x, y } 字段，无法获取有效客户区或点位在客户区外时自动退化为纯绝对坐标。
+ */
+export function captureHudRelativePoint(point, clientBounds, anchorHint = 'auto') {
+  if (!point || typeof point !== 'object') return null
+  const rawX = finite(point.x)
+  const rawY = finite(point.y)
+  if (!Number.isFinite(rawX) || !Number.isFinite(rawY)) return null
+  const x = Math.round(rawX)
+  const y = Math.round(rawY)
+  const client = normalizeGameClientRect(clientBounds)
+  if (!client) return { x, y }
+  if (x < client.left - 1 || x > client.right + 1 || y < client.top - 1 || y > client.bottom + 1) {
+    return { x, y }
+  }
+  const scale = client.height / POE_HUD_REFERENCE_HEIGHT
+  const anchor = inferHudAnchor(x, client, anchorHint)
+  let normX
+  if (anchor === 'left') {
+    normX = (x - client.left) / scale
+  } else if (anchor === 'right') {
+    normX = (client.right - x) / scale
+  } else {
+    normX = (x - (client.left + client.width / 2)) / scale
+  }
+  const normY = (y - client.top) / scale
+  return {
+    x,
+    y,
+    relative: {
+      anchor,
+      normX: round4(normX),
+      normY: round4(normY),
+      baseClientHeight: client.height,
+      baseClientWidth: client.width
+    }
+  }
+}
+
+/**
+ * 按当前实时游戏客户区矩形将保存的坐标点还原为当前物理屏幕坐标。
+ * 若老配置无 relative 元数据或未提供有效客户区，无缝回退使用原有物理坐标。
+ */
+export function resolveHudRelativePoint(storedPoint, currentClientBounds) {
+  if (!storedPoint || typeof storedPoint !== 'object') return null
+  const rel = normalizeHudRelativeMeta(storedPoint.relative)
+  const client = normalizeGameClientRect(currentClientBounds)
+  if (rel && client) {
+    const scale = client.height / POE_HUD_REFERENCE_HEIGHT
+    let rawX
+    if (rel.anchor === 'left') {
+      rawX = client.left + rel.normX * scale
+    } else if (rel.anchor === 'right') {
+      rawX = client.right - rel.normX * scale
+    } else {
+      rawX = client.left + client.width / 2 + rel.normX * scale
+    }
+    const rawY = client.top + rel.normY * scale
+    return {
+      x: Math.max(client.left, Math.min(client.right - 1, Math.round(rawX))),
+      y: Math.max(client.top, Math.min(client.bottom - 1, Math.round(rawY))),
+      source: 'relative',
+      anchor: rel.anchor
+    }
+  }
+  const rawX = finite(storedPoint.x)
+  const rawY = finite(storedPoint.y)
+  if (!Number.isFinite(rawX) || !Number.isFinite(rawY)) return null
+  return {
+    x: Math.round(rawX),
+    y: Math.round(rawY),
+    source: 'absolute'
+  }
+}
+
+/**
+ * 将屏幕物理矩形区域结合当前游戏客户区矩形，计算并附带相对锚点元数据。
+ * 兼容 { left, top, right, bottom } 与 { x, y, width, height } 输入。
+ */
+export function captureHudRelativeRegion(region, clientBounds, anchorHint = 'auto') {
+  const rect = normalizeRegionInput(region)
+  if (!rect) return null
+  const base = { ...rect, x: rect.left, y: rect.top }
+  const client = normalizeGameClientRect(clientBounds)
+  if (!client) return base
+  const cx = (rect.left + rect.right) / 2
+  const cy = (rect.top + rect.bottom) / 2
+  if (cx < client.left || cx > client.right || cy < client.top || cy > client.bottom) {
+    return base
+  }
+  const scale = client.height / POE_HUD_REFERENCE_HEIGHT
+  const anchor = inferHudAnchor(cx, client, anchorHint)
+  let normX
+  if (anchor === 'left') {
+    normX = (rect.left - client.left) / scale
+  } else if (anchor === 'right') {
+    normX = (client.right - rect.right) / scale
+  } else {
+    normX = (cx - (client.left + client.width / 2)) / scale
+  }
+  const normY = (rect.top - client.top) / scale
+  const normWidth = rect.width / scale
+  const normHeight = rect.height / scale
+  return {
+    ...base,
+    relative: {
+      anchor,
+      normX: round4(normX),
+      normY: round4(normY),
+      normWidth: round4(normWidth),
+      normHeight: round4(normHeight),
+      baseClientHeight: client.height,
+      baseClientWidth: client.width
+    }
+  }
+}
+
+/**
+ * 按当前实时游戏客户区矩形将保存的区域还原为当前物理屏幕矩形。
+ * 若老配置无 relative 元数据或未提供有效客户区，无缝回退使用原有物理坐标。
+ */
+export function resolveHudRelativeRegion(storedRegion, currentClientBounds) {
+  if (!storedRegion || typeof storedRegion !== 'object') return null
+  const rel = normalizeHudRelativeMeta(storedRegion.relative, { requireSize: true })
+  const client = normalizeGameClientRect(currentClientBounds)
+  if (rel && client) {
+    const scale = client.height / POE_HUD_REFERENCE_HEIGHT
+    const width = rel.normWidth * scale
+    const height = rel.normHeight * scale
+    let left
+    let right
+    if (rel.anchor === 'left') {
+      left = client.left + rel.normX * scale
+      right = left + width
+    } else if (rel.anchor === 'right') {
+      right = client.right - rel.normX * scale
+      left = right - width
+    } else {
+      const centerX = client.left + client.width / 2 + rel.normX * scale
+      left = centerX - width / 2
+      right = centerX + width / 2
+    }
+    const top = client.top + rel.normY * scale
+    const bottom = top + height
+    const clamped = clampRegionToClient({ left, top, right, bottom }, client)
+    return {
+      ...clamped,
+      x: clamped.left,
+      y: clamped.top,
+      width: clamped.right - clamped.left,
+      height: clamped.bottom - clamped.top,
+      source: 'relative',
+      anchor: rel.anchor
+    }
+  }
+  const rect = normalizeRegionInput(storedRegion)
+  if (!rect) return null
+  return {
+    ...rect,
+    x: rect.left,
+    y: rect.top,
+    source: 'absolute'
+  }
+}
+
+/**
+ * 推算浮士德商人面板左侧 12×12 市集网格区域（复用左侧仓库 632×632·s 网格比例并对齐商人页签高度）。
+ * 返回物理像素区域并附带无累积误差的左锚定 relative 元数据。
+ */
+export function estimateFaustusGridRegion(clientRect) {
+  const client = normalizeGameClientRect(clientRect)
+  if (!client) return null
+  const scale = client.height / POE_HUD_REFERENCE_HEIGHT
+  const leftOffset = POE_HUD_FAUSTUS_GRID.left * scale
+  const topOffset = POE_HUD_FAUSTUS_GRID.top * scale
+  const size = POE_HUD_FAUSTUS_GRID.size * scale
+  const region = clampRegionToClient({
+    left: client.left + leftOffset,
+    top: client.top + topOffset,
+    right: client.left + leftOffset + size,
+    bottom: client.top + topOffset + size
+  }, client)
+  return {
+    ...region,
+    x: region.left,
+    y: region.top,
+    width: region.right - region.left,
+    height: region.bottom - region.top,
+    scale,
+    relative: {
+      anchor: 'left',
+      normX: POE_HUD_FAUSTUS_GRID.left,
+      normY: POE_HUD_FAUSTUS_GRID.top,
+      normWidth: POE_HUD_FAUSTUS_GRID.size,
+      normHeight: POE_HUD_FAUSTUS_GRID.size,
+      baseClientHeight: client.height,
+      baseClientWidth: client.width
+    }
+  }
 }
 
 /**

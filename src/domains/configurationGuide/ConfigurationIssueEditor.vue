@@ -463,7 +463,9 @@ async function pickPoint(type) {
     const result = await electronApi.window.pickScreenCoordinate()
     if (!result || result.canceled) return
     if (result.success === false) throw new Error(result.error?.message || '坐标选取失败')
-    const point = { x: result.x, y: result.y }
+    const point = result.relative
+      ? { x: result.x, y: result.y, relative: result.relative }
+      : { x: result.x, y: result.y }
     if (type === 'currency') saveCurrency(point)
     else if (type === 'essence-item') saveEssenceItemPosition(point)
     else if (type === 'essence-action') saveEssenceActionPosition(point)

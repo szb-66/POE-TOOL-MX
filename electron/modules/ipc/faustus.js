@@ -1,5 +1,6 @@
 import { ipcMain } from 'electron'
 import { normalizeFaustusDcRateRequest, normalizeFaustusStartRequest } from '../faustus/schema.js'
+import { captureHudRelativeRegion } from '../../../shared/poeHudGeometry.js'
 
 const ok = data => ({ success: true, data })
 
@@ -36,11 +37,22 @@ export function registerFaustusHandlers(manager, window, getMainWindow) {
     if (result?.canceled) return result
     if (result?.success === false) throw Object.assign(new Error(result.error?.message || '框选失败'), { code: result.error?.code })
     const region = result.selectedRegion || result.region
+    let relative = null
+    try {
+      const bounds = await manager?.resolveGameClientBounds?.()
+      if (bounds?.clientRect) {
+        const captured = captureHudRelativeRegion(region, bounds.clientRect, 'left')
+        if (captured?.relative) relative = captured.relative
+      }
+    } catch {
+      // 获取客户区失败时保留纯物理坐标
+    }
     return {
       canceled: false,
       left: Number(region?.left), top: Number(region?.top), right: Number(region?.right), bottom: Number(region?.bottom),
       displayId: String(result.displayId || ''), scaleFactor: Number(result.scaleFactor),
-      displayPhysicalBounds: result.displayPhysicalBounds || null, capturedAt: new Date().toISOString()
+      displayPhysicalBounds: result.displayPhysicalBounds || null, capturedAt: new Date().toISOString(),
+      ...(relative ? { relative } : {})
     }
   }))
   ipcMain.handle('faustus-start', invoke(getMainWindow, async request => {

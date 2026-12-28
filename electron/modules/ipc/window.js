@@ -15,6 +15,7 @@ import { batchRecoveryStore } from '../crafting/batchRecovery.js'
 import { getGameClientPhysicalBounds } from '../system/gameDpi.js'
 import { overlayFontScaleState } from '../window/overlayFontScaleState.js'
 import { resolveOverlayFontScaleFactor } from '../../../shared/overlayFontScale.js'
+import { captureHudRelativePoint } from '../../../shared/poeHudGeometry.js'
 
 export function registerWindowHandlers(window, { windowActivation, windowClose, exitDiagnostics, python, gameWindowTitles, server, mapTrackerOverlay } = {}) {
   const { getMainWindow, getOverlayWindow, closeOverlayWindow, armOverlayOutsideClickClose, disarmOverlayOutsideClickClose } = window
@@ -126,8 +127,26 @@ export function registerWindowHandlers(window, { windowActivation, windowClose, 
     return { visible: window.getDevToolsVisible() }
   })
 
-  ipcMain.handle('pick-screen-coordinate', () => {
-    return window.pickScreenCoordinate()
+  ipcMain.handle('pick-screen-coordinate', async () => {
+    const result = await window.pickScreenCoordinate()
+    if (!result || result.canceled || result.success === false) return result
+    try {
+      const bounds = await getGameClientPhysicalBounds({
+        pythonPath: python?.detectPythonPath?.(),
+        gameWindowTitles: gameWindowTitles?.getTitles?.(),
+        gameWindowProcessNames: gameWindowTitles?.getProcessNames?.(),
+        currentServerId: server?.id || server?.mode || ''
+      })
+      if (bounds?.success && bounds.clientRect) {
+        const captured = captureHudRelativePoint({ x: result.x, y: result.y }, bounds.clientRect)
+        if (captured?.relative) {
+          return { ...result, relative: captured.relative }
+        }
+      }
+    } catch {
+      // 获取游戏客户区失败时安全退化为纯物理坐标
+    }
+    return result
   })
 
   ipcMain.handle('screen-picker-region', (_event, options) => {

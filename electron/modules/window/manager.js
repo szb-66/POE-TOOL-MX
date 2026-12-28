@@ -382,6 +382,8 @@ export async function captureRegionPreview(options = {}) {
       widthPct: ((right - left) / padW) * 100,
       heightPct: ((bottom - top) / padH) * 100
     },
+    displayId: item.displayId || '',
+    displayPhysicalBounds: item.displayPhysicalBounds || null,
     scaleFactor: item.scaleFactor || 1,
     capturedAt: new Date().toISOString()
   }

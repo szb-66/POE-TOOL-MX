@@ -4,6 +4,11 @@ import {
 } from './operationDelay.js'
 import { normalizeEmptySlotThreshold, normalizeInventoryRegion } from './inventorySettings.js'
 import {
+  normalizeHudRelativeMeta,
+  resolveHudRelativePoint,
+  resolveHudRelativeRegion
+} from './poeHudGeometry.js'
+import {
   buildCraftingCurrencyPreflight,
   buildMapCurrencyPreflight,
   currencyExpectedNames
@@ -129,19 +134,44 @@ export function normalizeStopShortcut(globalShortcuts) {
   }
 }
 
-function normalizeCurrencyPositions(currencyPositions) {
+function resolveStoredPointForRuntime(point, gameClientRect = null) {
+  if (!point || typeof point !== 'object') return { x: 0, y: 0 }
+  const resolved = resolveHudRelativePoint(point, gameClientRect)
+  if (resolved) {
+    return {
+      x: Math.floor(resolved.x),
+      y: Math.floor(resolved.y)
+    }
+  }
+  return {
+    x: Math.floor(Number(point.x) || 0),
+    y: Math.floor(Number(point.y) || 0)
+  }
+}
+
+function normalizeCurrencyPositions(currencyPositions, gameClientRect = null) {
   const safeCurrencyPositions = {}
   if (currencyPositions && typeof currencyPositions === 'object') {
     for (const [key, val] of Object.entries(currencyPositions)) {
       if (val && typeof val === 'object') {
-        safeCurrencyPositions[key] = {
-          x: Math.floor(Number(val.x) || 0),
-          y: Math.floor(Number(val.y) || 0)
-        }
+        safeCurrencyPositions[key] = resolveStoredPointForRuntime(val, gameClientRect)
       }
     }
   }
   return safeCurrencyPositions
+}
+
+export function hasRelativeCraftingPositions(config = {}) {
+  if (!config || typeof config !== 'object') return false
+  if (normalizeHudRelativeMeta(config.itemPosition?.relative)) return true
+  if (normalizeHudRelativeMeta(config.actionPosition?.relative)) return true
+  if (normalizeHudRelativeMeta(config.inventory?.region?.relative, { requireSize: true })) return true
+  if (config.currencyPositions && typeof config.currencyPositions === 'object') {
+    for (const val of Object.values(config.currencyPositions)) {
+      if (normalizeHudRelativeMeta(val?.relative)) return true
+    }
+  }
+  return false
 }
 
 function normalizeDpiScaleFactor(dpiScale) {
@@ -228,7 +258,8 @@ export function buildCraftingRuntimeConfig(config = {}) {
     dpiScale = 1.0,
     localizationSnapshot = null,
     pythonRules = null,
-    expandMapAffixTerm = null
+    expandMapAffixTerm = null,
+    gameClientRect = null
   } = config
 
   getServer(serverId)
@@ -245,15 +276,9 @@ export function buildCraftingRuntimeConfig(config = {}) {
     ...(adaptiveProfile && typeof adaptiveProfile === 'object' ? { adaptive_profile: structuredClone(adaptiveProfile) } : {})
   }
   const shortcuts = normalizeStopShortcut(globalShortcuts)
-  const safeCurrencyPositions = normalizeCurrencyPositions(currencyPositions)
-  const safeItemPosition = {
-    x: Math.floor(Number(itemPosition?.x) || 0),
-    y: Math.floor(Number(itemPosition?.y) || 0)
-  }
-  const safeActionPosition = {
-    x: Math.floor(Number(actionPosition?.x) || 0),
-    y: Math.floor(Number(actionPosition?.y) || 0)
-  }
+  const safeCurrencyPositions = normalizeCurrencyPositions(currencyPositions, gameClientRect)
+  const safeItemPosition = resolveStoredPointForRuntime(itemPosition, gameClientRect)
+  const safeActionPosition = resolveStoredPointForRuntime(actionPosition, gameClientRect)
 
   const moduleTwo = preset?.moduleTwo || {}
   const affixMode = ['alteration', 'chaos', 'alchemy'].includes(moduleTwo.mode) ? moduleTwo.mode : 'alteration'
@@ -368,7 +393,8 @@ export function buildMapRollingRuntimeConfig(config = {}) {
     dpiScale = 1.0,
     localizationSnapshot = null,
     pythonRules = null,
-    expandMapAffixTerm = null
+    expandMapAffixTerm = null,
+    gameClientRect = null
   } = config
 
   getServer(serverId)
@@ -384,17 +410,32 @@ export function buildMapRollingRuntimeConfig(config = {}) {
     ...(adaptiveProfile && typeof adaptiveProfile === 'object' ? { adaptive_profile: structuredClone(adaptiveProfile) } : {})
   }
   const shortcuts = normalizeStopShortcut(globalShortcuts)
-  const safeCurrencyPositions = normalizeCurrencyPositions(currencyPositions)
+  const safeCurrencyPositions = normalizeCurrencyPositions(currencyPositions, gameClientRect)
 
   const grid = mapConfig.grid || {}
-  const inventoryRegion = normalizeInventoryRegion(inventory?.region)
+  const resolvedInventoryRegion = inventory?.region?.relative && gameClientRect
+    ? resolveHudRelativeRegion(inventory.region, gameClientRect)
+    : null
+  const inventoryRegion = normalizeInventoryRegion(resolvedInventoryRegion || inventory?.region)
+  const gridCols = grid.cols || 12
+  const gridRows = grid.rows || 5
+  const resolvedSlotW = resolvedInventoryRegion?.source === 'relative'
+    ? Math.round((inventoryRegion.right - inventoryRegion.left) / gridCols)
+    : (inventory?.slotSize?.w || 0)
+  const resolvedSlotH = resolvedInventoryRegion?.source === 'relative'
+    ? Math.round((inventoryRegion.bottom - inventoryRegion.top) / gridRows)
+    : (inventory?.slotSize?.h || 0)
   const finalGridConfig = {
-    rows: grid.rows || 5,
-    cols: grid.cols || 12,
-    startX: inventory?.startPos?.x || 0,
-    startY: inventory?.startPos?.y || 0,
-    offsetX: inventory?.slotSize?.w || 0,
-    offsetY: inventory?.slotSize?.h || 0,
+    rows: gridRows,
+    cols: gridCols,
+    startX: resolvedInventoryRegion?.source === 'relative'
+      ? Math.round(inventoryRegion.left + (inventoryRegion.right - inventoryRegion.left) / (gridCols * 2))
+      : (inventory?.startPos?.x || 0),
+    startY: resolvedInventoryRegion?.source === 'relative'
+      ? Math.round(inventoryRegion.top + (inventoryRegion.bottom - inventoryRegion.top) / (gridRows * 2))
+      : (inventory?.startPos?.y || 0),
+    offsetX: resolvedSlotW,
+    offsetY: resolvedSlotH,
     ...(inventoryRegion ? { region: inventoryRegion } : {}),
     emptySlotThreshold: normalizeEmptySlotThreshold(inventory?.emptySlotThreshold)
   }

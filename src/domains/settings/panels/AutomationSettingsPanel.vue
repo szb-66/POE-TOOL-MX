@@ -338,17 +338,15 @@ function getCurrencyName(key) {
 }
 
 function updateCurrencyPosition(currency, point) {
-  settingsStore.updateCurrencyPosition(currency, {
-    x: point?.x,
-    y: point?.y
-  })
+  settingsStore.updateCurrencyPosition(currency, point?.relative
+    ? { x: point?.x, y: point?.y, relative: point.relative }
+    : { x: point?.x, y: point?.y })
 }
 
 function updateItemPosition(point) {
-  settingsStore.updateItemPosition({
-    x: point?.x,
-    y: point?.y
-  })
+  settingsStore.updateItemPosition(point?.relative
+    ? { x: point?.x, y: point?.y, relative: point.relative }
+    : { x: point?.x, y: point?.y })
 }
 
 async function handlePickItemCoordinate() {
@@ -358,7 +356,9 @@ async function handlePickItemCoordinate() {
     const result = await electronApi.window.pickScreenCoordinate()
     if (!result || result.canceled) return
     if (result.success === false) throw new Error(result.error?.message || '坐标选取失败')
-    const point = { x: result.x, y: result.y }
+    const point = result.relative
+      ? { x: result.x, y: result.y, relative: result.relative }
+      : { x: result.x, y: result.y }
     updateItemPosition(point)
     ElMessage.success(`已标记物品位置 (${point.x}, ${point.y})`)
   } catch (error) {
@@ -382,7 +382,9 @@ async function handlePickCurrencyCoordinate(currency) {
     const result = await electronApi.window.pickScreenCoordinate()
     if (!result || result.canceled) return
     if (result.success === false) throw new Error(result.error?.message || '坐标选取失败')
-    const point = { x: result.x, y: result.y }
+    const point = result.relative
+      ? { x: result.x, y: result.y, relative: result.relative }
+      : { x: result.x, y: result.y }
     updateCurrencyPosition(currency, point)
     ElMessage.success(`已选取坐标 (${point.x}, ${point.y})`)
   } catch (error) {

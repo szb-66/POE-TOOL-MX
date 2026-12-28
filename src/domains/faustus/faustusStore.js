@@ -339,6 +339,25 @@ export const useFaustusStore = defineStore('faustus', () => {
     } finally { busy.value = false }
   }
 
+  function saveAutoLocatedGrid({ estimated, scaleFactor = 1, displayId = '' } = {}) {
+    if (!estimated || typeof estimated !== 'object') {
+      throw Object.assign(new Error('无效的浮士德网格推算结果'), { code: 'INVALID_GRID_ESTIMATE' })
+    }
+    const safeScale = Number(scaleFactor) > 0 ? Number(scaleFactor) : 1
+    const calibration = {
+      left: Number(estimated.left),
+      top: Number(estimated.top),
+      right: Number(estimated.right),
+      bottom: Number(estimated.bottom),
+      displayId: String(displayId || 'auto'),
+      scaleFactor: safeScale,
+      capturedAt: new Date().toISOString(),
+      ...(estimated.relative ? { relative: estimated.relative } : {})
+    }
+    updateConfig({ gridCalibration: calibration }, { sortBands: false })
+    return config.value.gridCalibration
+  }
+
   async function start() {
     const snapshot = createFaustusRunSnapshot(config.value)
     if (!snapshot.gridCalibration) throw Object.assign(new Error('请先校准市集网格'), { code: 'MISSING_GRID_CALIBRATION' })
@@ -412,6 +431,6 @@ export const useFaustusStore = defineStore('faustus', () => {
     updateBand, addBand, removeBand,
     checkOverlayDetection, persistOverlay, syncRuntime, setOverlayEnabled, setOverlayDetectionMode,
     resetOverlayPosition, initializeRuntime,
-    calibrateGrid, start, stop, listen, connect, disconnect
+    calibrateGrid, saveAutoLocatedGrid, start, stop, listen, connect, disconnect
   }
 })

@@ -72,7 +72,8 @@ export function registerIpcHandlers(dependencies) {
     crafting,
     shortcut,
     analysisRules,
-    automationLock
+    automationLock,
+    gameWindowTitles
   })
   registerStashTabHandlers(python, window, fileWatcher, { onboardingTelemetry })
   registerFileHandlers(fileWatcher, itemParser, itemMatcher, window, crafting, dependencies.localizationRuntime, analysisRules, onboardingTelemetry)

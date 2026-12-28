@@ -1,3 +1,5 @@
+import { normalizeHudRelativeMeta } from './poeHudGeometry.js'
+
 export const FAUSTUS_CONFIG_VERSION = 2
 export const FAUSTUS_CURRENCY = Object.freeze({ chaos: 'chaos', divine: 'divine' })
 export const FAUSTUS_CURRENCY_LABELS = Object.freeze({ chaos: '混沌石', divine: '神圣石' })
@@ -336,11 +338,13 @@ function normalizeGridCalibration(value) {
   const [left, top, right, bottom] = ['left', 'top', 'right', 'bottom'].map(key => Number(value?.[key]))
   if (![left, top, right, bottom].every(Number.isFinite) || right <= left || bottom <= top) return null
   const scaleFactor = Number(value?.scaleFactor)
+  const relative = normalizeHudRelativeMeta(value?.relative, { requireSize: true })
   return {
     left, top, right, bottom,
     displayId: String(value?.displayId || ''),
     scaleFactor: Number.isFinite(scaleFactor) ? scaleFactor : 0,
-    capturedAt: String(value?.capturedAt || '')
+    capturedAt: String(value?.capturedAt || ''),
+    ...(relative ? { relative } : {})
   }
 }
 

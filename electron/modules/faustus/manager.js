@@ -16,6 +16,11 @@ import { resolveSlotHighlightWeightsPath } from '../stashPickup/slotHighlightWei
 import { createFaustusRuntimeLanguage } from './runtimeLanguage.js'
 import { createEventLineParser, stopManagedChild } from '../python/pythonEventProcess.js'
 import { writeTempJsonSync } from '../watcher/tempJsonFile.js'
+import {
+  normalizeGameClientRect,
+  normalizeHudRelativeMeta,
+  resolveHudRelativeRegion
+} from '../../../shared/poeHudGeometry.js'
 
 const moduleDir = path.dirname(fileURLToPath(import.meta.url))
 
@@ -117,7 +122,8 @@ export class FaustusManager {
     feedbackOverlay = null, resolveDisplayBounds = null, server = getServer(),
     localizationProvider = () => [], localizationRevisionProvider = () => '',
     workerIdleTimeoutMs = DEFAULT_WORKER_IDLE_TIMEOUT_MS, dcRateService = null,
-    analysisRules = null, interfaceDetection = null, onStatusChange = null
+    analysisRules = null, interfaceDetection = null, onStatusChange = null,
+    getGameClientBounds = null
   } = {}) {
     this.python = python
     this.fileWatcher = fileWatcher
@@ -141,6 +147,7 @@ export class FaustusManager {
     this.analysisRules = analysisRules
     this.interfaceDetection = interfaceDetection
     this.onStatusChange = typeof onStatusChange === 'function' ? onStatusChange : null
+    this.getGameClientBounds = typeof getGameClientBounds === 'function' ? getGameClientBounds : null
     this.overlayRuntime = {
       ...normalizeFaustusOverlaySettings(),
       templates: {},
@@ -323,6 +330,50 @@ export class FaustusManager {
     if (!state.gameForeground) throw new Error('游戏不在前台')
   }
 
+  async resolveGameClientBounds() {
+    if (this.getGameClientBounds) {
+      try {
+        const result = await this.getGameClientBounds()
+        if (result?.success && result.clientRect) {
+          const clientRect = normalizeGameClientRect(result.clientRect)
+          if (clientRect) {
+            return {
+              clientRect,
+              scaleFactor: Number(result.scaleFactor) > 0 ? Number(result.scaleFactor) : 0
+            }
+          }
+        }
+      } catch {
+        // 实时探测失败时尝试回退界面检测快照
+      }
+    }
+    const fallbackRect = normalizeGameClientRect(this.interfaceDetection?.getState?.()?.gameBounds)
+    if (fallbackRect) {
+      return { clientRect: fallbackRect, scaleFactor: 0 }
+    }
+    return null
+  }
+
+  resolveRuntimeGridCalibration(gridCalibration, clientBounds = null) {
+    if (!gridCalibration || typeof gridCalibration !== 'object') return gridCalibration
+    const rel = normalizeHudRelativeMeta(gridCalibration.relative, { requireSize: true })
+    const clientRect = normalizeGameClientRect(clientBounds?.clientRect || clientBounds)
+    if (!rel || !clientRect) return gridCalibration
+    const resolved = resolveHudRelativeRegion(gridCalibration, clientRect)
+    if (!resolved || resolved.source !== 'relative') return gridCalibration
+    const liveScaleFactor = Number(clientBounds?.scaleFactor)
+    return {
+      ...gridCalibration,
+      left: resolved.left,
+      top: resolved.top,
+      right: resolved.right,
+      bottom: resolved.bottom,
+      scaleFactor: Number.isFinite(liveScaleFactor) && liveScaleFactor > 0
+        ? liveScaleFactor
+        : gridCalibration.scaleFactor
+    }
+  }
+
   async ensureStaticReady(config) {
     this.assertGridCalibration(config?.gridCalibration)
     const pythonPath = await this.pythonPath()
@@ -491,11 +542,20 @@ export class FaustusManager {
       const activation = await this.windowActivation?.activateGame({ source: 'faustus-start' })
       if (this.startAttempt !== attempt) return this.getStatus()
       if (!activation?.success) throw new Error(this.windowActivation?.gameFailureMessage?.(activation?.code) || `无法激活游戏窗口（${activation?.code || 'activation-unavailable'}）`)
+      let effectiveConfig = config
+      if (normalizeHudRelativeMeta(config?.gridCalibration?.relative, { requireSize: true })) {
+        const clientBounds = await this.resolveGameClientBounds()
+        if (this.startAttempt !== attempt) return this.getStatus()
+        const resolvedGrid = this.resolveRuntimeGridCalibration(config.gridCalibration, clientBounds)
+        if (resolvedGrid && resolvedGrid !== config.gridCalibration) {
+          effectiveConfig = { ...config, gridCalibration: resolvedGrid }
+        }
+      }
       const reuseWorker = this.hasAliveIdleWorker()
       this.status = { ...this.status, status: 'running', stage: reuseWorker ? 'preflight' : 'loading' }
       this.setStage(reuseWorker ? 'preflight' : 'loading')
       this.beginFeedback(
-        config.gridCalibration,
+        effectiveConfig.gridCalibration,
         reuseWorker ? '正在检查市集页面和网格' : '正在加载浮士德市集识别组件',
         () => {
           if (this.startAttempt === attempt) {
@@ -507,13 +567,13 @@ export class FaustusManager {
       this.activeRun = true
       if (reuseWorker) {
         this.clearWorkerIdleTimer()
-        const configPath = this.writeConfig(config)
+        const configPath = this.writeConfig(effectiveConfig)
         this.child = this.worker
         this.sendWorkerRun(this.worker, configPath)
       } else {
         this.disposeWorker(false)
         const mode = this.workerIdleTimeoutMs > 0 ? 'worker' : 'run'
-        const { child, configPath } = this.spawnMode(mode, config, event => this.handleEvent(child, event), runtime)
+        const { child, configPath } = this.spawnMode(mode, effectiveConfig, event => this.handleEvent(child, event), runtime)
         this.child = child
         const supportsWorker = mode === 'worker' && typeof child.stdin?.write === 'function'
         if (supportsWorker) {

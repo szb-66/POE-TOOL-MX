@@ -1,4 +1,5 @@
 import { createDefaultAffixGroup, normalizeAffixGroup } from '../../shared/affixConfig.js'
+import { normalizeHudRelativeMeta } from '../../shared/poeHudGeometry.js'
 
 export const ITEM_CRAFTING_KINDS = Object.freeze(['general', 'essence', 'harvest'])
 
@@ -7,10 +8,13 @@ export function normalizeItemCraftingKind(value) {
 }
 
 function point(value = {}) {
-  return {
+  const normalized = {
     x: Math.trunc(Number(value?.x) || 0),
     y: Math.trunc(Number(value?.y) || 0)
   }
+  const relative = normalizeHudRelativeMeta(value?.relative)
+  if (relative) normalized.relative = relative
+  return normalized
 }
 
 export function normalizeSpecializedAffixGroups(groups) {

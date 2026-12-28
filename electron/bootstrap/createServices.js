@@ -100,7 +100,7 @@ import { installExternalLinkPolicy } from '../modules/window/externalLinks.js'
 import { RecognitionFeedbackOverlayManager } from '../modules/window/recognitionFeedbackOverlay.js'
 import { getDisplayPhysicalBounds } from '../modules/window/coordinates.js'
 import { GameWindowTitleRegistry } from '../modules/system/gameWindowTitles.js'
-import { detectGameDpi } from '../modules/system/gameDpi.js'
+import { detectGameDpi, getGameClientPhysicalBounds } from '../modules/system/gameDpi.js'
 import { WindowActivationService } from '../modules/window/activation.js'
 import { DiagnosticEventStore } from '../modules/system/diagnosticEventStore.js'
 import { createPythonLogBuffer, setSharedPythonLogBuffer } from '../modules/system/diagnosticCollectors.js'
@@ -760,6 +760,12 @@ export async function createServices({
     foregroundState: () => shortcutManager.getScopeState(),
     automationLock: container.automationLock,
     interfaceDetection: container.interfaceDetection,
+    getGameClientBounds: () => getGameClientPhysicalBounds({
+      pythonPath: pythonDetector.detectPythonPath?.(),
+      gameWindowTitles: container.gameWindowTitles?.getTitles?.(),
+      gameWindowProcessNames: container.gameWindowTitles?.getProcessNames?.(),
+      currentServerId: serverMode.server?.id || ''
+    }),
     onStatusChange: () => container.faustusControlOverlay?.sync(),
     feedbackOverlay: faustusFeedbackOverlay,
     resolveDisplayBounds: calibration => {

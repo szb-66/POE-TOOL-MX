@@ -21,6 +21,12 @@ import { sharedAutomationSpeedProfileService } from '../automation/speedProfileS
 import { handlePipeParseRequest, normalizeMapStatsSnapshot } from '../python/parsePipe.js'
 import { getElevatedAutomation } from '../elevatedAutomation/index.js'
 import { isSmartExaltedEnabled } from '../../../shared/affixConfig.js'
+import {
+  buildCraftingRuntimeConfig,
+  buildMapRollingRuntimeConfig,
+  hasRelativeCraftingPositions
+} from '../../../shared/craftingRuntimeConfig.js'
+import { getGameClientPhysicalBounds } from '../system/gameDpi.js'
 
 const MAX_OUTPUT_TAIL_CHARS = 64 * 1024
 const MAX_STDOUT_LINE_BUFFER_CHARS = 1024 * 1024
@@ -53,7 +59,7 @@ export function stopCurrentScript() {
   return stopScriptHandler()
 }
 
-export function registerPythonHandlers(python, window, fileWatcher, { server, localizationRuntime, crafting = null, shortcut = null, analysisRules = null, automationLock = null } = {}) {
+export function registerPythonHandlers(python, window, fileWatcher, { server, localizationRuntime, crafting = null, shortcut = null, analysisRules = null, automationLock = null, gameWindowTitles = null, getGameClientBounds = null } = {}) {
   const {
     detectPythonPath,
     resolvePythonRuntime,
@@ -381,6 +387,32 @@ export function registerPythonHandlers(python, window, fileWatcher, { server, lo
         }
       }
 
+      // 游戏窗口激活到前台后，若有带 relative 锚点的坐标则按当前实时客户区重算物理点击点
+      let effectiveRuntimeConfig = runtimeConfig
+      if (hasRelativeCraftingPositions(trusted.generationConfig)) {
+        try {
+          const bounds = typeof getGameClientBounds === 'function'
+            ? await getGameClientBounds()
+            : await getGameClientPhysicalBounds({
+                pythonPath: pythonPath || python?.detectPythonPath?.(),
+                gameWindowTitles: gameWindowTitles?.getTitles?.(),
+                gameWindowProcessNames: gameWindowTitles?.getProcessNames?.(),
+                currentServerId: server?.id || server?.mode || ''
+              })
+          if (bounds?.success && bounds.clientRect) {
+            const refreshedGenerationConfig = {
+              ...trusted.generationConfig,
+              gameClientRect: bounds.clientRect
+            }
+            effectiveRuntimeConfig = mode === 'items'
+              ? buildCraftingRuntimeConfig(refreshedGenerationConfig)
+              : buildMapRollingRuntimeConfig(refreshedGenerationConfig)
+          }
+        } catch {
+          // 实时客户区获取失败时无缝回退已保存的物理坐标
+        }
+      }
+
       const usageSnapshot = currencyUsageLedger.begin({
         mode,
         usageSessionId: config?.usageSessionId,
@@ -472,7 +504,7 @@ export function registerPythonHandlers(python, window, fileWatcher, { server, lo
           operationId: templateId,
           stdin: 'pipe',
           env: { ...withDefaultNativeThreadEnv(process.env), POE_PARSE_TRANSPORT: 'pipe', ...pynputFallbackEnv },
-          config: runtimeConfig
+          config: effectiveRuntimeConfig
         })
         const started = new Promise((resolve, reject) => {
           const onSpawn = () => {
@@ -489,7 +521,7 @@ export function registerPythonHandlers(python, window, fileWatcher, { server, lo
         launch = { process: remoteChild, started }
       } else {
         await fs.promises.mkdir(path.dirname(configPath), { recursive: true })
-        await fs.promises.writeFile(configPath, JSON.stringify(runtimeConfig), 'utf8')
+        await fs.promises.writeFile(configPath, JSON.stringify(effectiveRuntimeConfig), 'utf8')
         localConfigPathToCleanup = configPath
         launch = createPythonProcess({
           pythonPath,

@@ -111,15 +111,58 @@
                     </div>
                     <div class="faustus-grid-row">
                       <div class="faustus-grid-main">
-                        <p class="muted">请先在游戏中打开浮士德市集界面，框选完整的 12×12 市集网格区域。该区域独立保存，不复用普通仓库坐标。</p>
+                        <p class="muted">请先在游戏中打开浮士德市集界面。支持按游戏窗口比例一键自动定位 12×12 网格，也可手动框选微调；保存后换分辨率或移动窗口会自动适配。</p>
                         <div class="calibration-actions">
-                          <el-button type="primary" :loading="store.busy" :disabled="store.running" @click="runAction(store.calibrateGrid)">
-                            {{ store.config.gridCalibration ? '重新框选网格区域' : '选择网格区域' }}
+                          <el-button
+                            type="primary"
+                            :loading="capturingGridPreview"
+                            :disabled="store.running || store.busy"
+                            @click="openAutoLocateGridDialog"
+                          >
+                            {{ store.config.gridCalibration ? '一键重新定位…' : '一键自动定位…' }}
+                          </el-button>
+                          <el-button
+                            plain
+                            :loading="store.busy"
+                            :disabled="store.running || capturingGridPreview"
+                            @click="runAction(store.calibrateGrid)"
+                          >
+                            {{ store.config.gridCalibration ? '重新框选网格区域' : '手动框选网格' }}
+                          </el-button>
+                          <el-button
+                            v-if="store.config.gridCalibration"
+                            plain
+                            :loading="capturingGridPreview"
+                            :disabled="store.running || store.busy"
+                            @click="captureSavedGridPreview"
+                          >
+                            画面网格预览
                           </el-button>
                         </div>
                       </div>
                       <CalibrationVisualExample guide-key="faustus.grid" variant="thumb" />
                     </div>
+                    <div v-if="store.config.gridCalibration && savedGridPreview" class="grid-inline-preview">
+                      <div class="grid-inline-preview__head">
+                        <span>当前 12×12 市集网格实机画面预览</span>
+                        <div class="grid-inline-preview__actions">
+                          <el-button text size="small" :loading="capturingGridPreview" @click="captureSavedGridPreview">刷新画面</el-button>
+                          <el-button text size="small" @click="savedGridPreview = null">收起</el-button>
+                        </div>
+                      </div>
+                      <div class="grid-preview-stage">
+                        <img :src="savedGridPreview.previewUrl" alt="已保存 12×12 市集网格画面预览" />
+                        <span class="grid-preview-overlay" :style="buildGridOverlayStyle(savedGridPreview.gridBox)" aria-hidden="true" />
+                      </div>
+                    </div>
+                    <el-alert
+                      v-if="inlineGridPreviewError"
+                      class="grid-inline-error"
+                      type="warning"
+                      :closable="true"
+                      :title="inlineGridPreviewError"
+                      @close="inlineGridPreviewError = ''"
+                    />
                   </div>
                 </section>
 
@@ -422,6 +465,57 @@
             </el-card>
           </el-col>
         </el-row>
+    <el-dialog
+      v-model="autoLocateDialogOpen"
+      append-to-body
+      title="一键自动定位浮士德 12×12 市集网格"
+      width="min(540px, 92vw)"
+      align-center
+      :close-on-click-modal="false"
+      :close-on-press-escape="!capturingGridPreview"
+      :show-close="!capturingGridPreview"
+      @close="resetAutoLocateDialog"
+    >
+      <div class="grid-review">
+        <strong>请先在游戏中打开浮士德“商人”市集页，确保左侧 12×12 网格完整可见。</strong>
+        <div v-if="!autoLocateCandidate" class="grid-review__reference">
+          <div class="grid-review__reference-head">
+            <span>目标区域参考 · 浮士德 12×12 市集网格</span>
+            <small>中文实机示例；绿框仅贴格子外框，红框为页签禁区</small>
+          </div>
+          <div class="grid-review__reference-frame">
+            <img :src="faustusGridExample" alt="浮士德市集 12×12 网格中文实机参考示例" />
+            <span class="grid-review__reference-dont" aria-hidden="true" />
+            <span class="grid-review__reference-do" aria-hidden="true" />
+          </div>
+          <p>点击下方按钮后，助手会按当前游戏窗口高度比例推算 12×12 市集网格并截取真实画面叠加绿线预览，确认对齐后再保存。</p>
+        </div>
+        <template v-else>
+          <div class="grid-review__capture">
+            <div class="grid-review__capture-head">
+              <span>本次实际截取 · 叠加 12×12 绿网格预览（尚未保存）</span>
+              <small>{{ autoLocateCandidate.estimated.width }} × {{ autoLocateCandidate.estimated.height }} · 自动适配窗口变化</small>
+            </div>
+            <div class="grid-preview-stage">
+              <img :src="autoLocateCandidate.previewUrl" alt="自动定位 12×12 浮士德市集网格画面预览" />
+              <span class="grid-preview-overlay" :style="buildGridOverlayStyle(autoLocateCandidate.gridBox)" aria-hidden="true" />
+            </div>
+          </div>
+          <p>请核对绿色 12×12 网格线是否紧贴市集格子外框。若存在轻微偏差，可改用手动框选微调兜底。</p>
+        </template>
+        <el-alert v-if="autoLocateDialogError" type="warning" :closable="false" :title="autoLocateDialogError" />
+      </div>
+      <template #footer>
+        <el-button :disabled="capturingGridPreview" @click="autoLocateDialogOpen = false">取消</el-button>
+        <el-button :disabled="capturingGridPreview" @click="switchToManualGridPick">改用手动框选</el-button>
+        <el-button :type="autoLocateCandidate ? 'default' : 'primary'" :loading="capturingGridPreview" @click="captureAutoLocateGridPreview">
+          {{ autoLocateCandidate || autoLocateDialogError ? '重新截取' : '已打开市集页，截取并预览' }}
+        </el-button>
+        <el-button v-if="autoLocateCandidate" type="primary" :disabled="capturingGridPreview" @click="confirmAutoLocateGrid">
+          {{ store.config.gridCalibration ? '确认覆盖' : '确认保存' }}
+        </el-button>
+      </template>
+    </el-dialog>
   </PrimaryPageShell>
 </template>
 
@@ -432,6 +526,9 @@ import { ElMessage } from 'element-plus'
 import PrimaryPageShell from '@/components/Layout/PrimaryPageShell.vue'
 import CalibrationVisualExample from '@/components/configuration/CalibrationVisualExample.vue'
 import TemplateCaptureConfigurationField from '@/components/configuration/TemplateCaptureConfigurationField.vue'
+import faustusGridExample from '@/assets/images/title-calibration/faustus-grid-example.webp'
+import { electronApi } from '@/api/electron.js'
+import { estimateFaustusGridRegion, resolveHudRelativeRegion } from '../../../shared/poeHudGeometry.js'
 import { useFaustusStore } from './faustusStore.js'
 import { FAUSTUS_STAGE_LABELS } from '../../../shared/faustusStages.js'
 import { useSettingsStore } from '@/domains/settings/settingsStore.js'
@@ -465,6 +562,12 @@ const currencyOptions = Object.entries(FAUSTUS_CURRENCY_LABELS).map(([value, lab
 const withdrawItemTypeOptions = FAUSTUS_WITHDRAW_ITEM_TYPES
 const logFilterOptions = FAUSTUS_LOG_FILTER_OPTIONS
 const logFilter = ref('all')
+const autoLocateDialogOpen = ref(false)
+const capturingGridPreview = ref(false)
+const autoLocateCandidate = ref(null)
+const autoLocateDialogError = ref('')
+const savedGridPreview = ref(null)
+const inlineGridPreviewError = ref('')
 const logSummary = computed(() => summarizeFaustusLogs(store.logs))
 const filteredLogs = computed(() => filterFaustusLogs(store.logs, logFilter.value))
 const logEmptyText = computed(() => (
@@ -577,6 +680,123 @@ async function runAction(action) {
   try { await action() } catch (error) { ElMessage.error(error?.message || '操作失败') }
 }
 
+function buildGridOverlayStyle(box = {}) {
+  return {
+    left: `${box.leftPct ?? 0}%`,
+    top: `${box.topPct ?? 0}%`,
+    width: `${box.widthPct ?? 100}%`,
+    height: `${box.heightPct ?? 100}%`,
+    backgroundSize: `${100 / 12}% ${100 / 12}%`
+  }
+}
+
+function openAutoLocateGridDialog() {
+  autoLocateDialogError.value = ''
+  autoLocateCandidate.value = null
+  autoLocateDialogOpen.value = true
+}
+
+function resetAutoLocateDialog() {
+  autoLocateDialogError.value = ''
+  autoLocateCandidate.value = null
+}
+
+function switchToManualGridPick() {
+  autoLocateDialogOpen.value = false
+  void runAction(store.calibrateGrid)
+}
+
+async function captureAutoLocateGridPreview() {
+  if (capturingGridPreview.value) return
+  capturingGridPreview.value = true
+  autoLocateDialogError.value = ''
+  try {
+    const bounds = await electronApi.window.getGameClientBounds?.()
+    if (!bounds?.success || !bounds.clientRect) {
+      throw new Error(bounds?.error?.message || bounds?.error || '请先启动《流放之路 1》并打开浮士德市集界面后再试')
+    }
+    const estimated = estimateFaustusGridRegion(bounds.clientRect)
+    if (!estimated) {
+      throw new Error('游戏窗口尺寸异常，无法推算浮士德 12×12 网格，请改用手动框选')
+    }
+    const shot = await electronApi.window.captureRegionPreview?.({
+      region: estimated,
+      padding: 28,
+      activateGame: true,
+      lowVarianceMessage: '截取画面信息过少，请确认游戏中已打开浮士德市集界面且未被遮挡'
+    })
+    if (!shot?.success || !shot.previewUrl) {
+      throw new Error(shot?.error?.message || shot?.error || '截取浮士德市集画面失败，请重试或改用手动框选')
+    }
+    autoLocateCandidate.value = {
+      estimated,
+      displayId: shot.displayId || 'auto',
+      scaleFactor: bounds.scaleFactor || shot.scaleFactor || 1,
+      previewUrl: shot.previewUrl,
+      gridBox: shot.gridBox
+    }
+  } catch (error) {
+    autoLocateDialogError.value = error?.message || '自动定位预览失败，请重试或改用手动框选'
+  } finally {
+    capturingGridPreview.value = false
+  }
+}
+
+function confirmAutoLocateGrid() {
+  if (!autoLocateCandidate.value) return
+  const confirmed = autoLocateCandidate.value
+  try {
+    store.saveAutoLocatedGrid({
+      estimated: confirmed.estimated,
+      scaleFactor: confirmed.scaleFactor,
+      displayId: confirmed.displayId
+    })
+    savedGridPreview.value = {
+      previewUrl: confirmed.previewUrl,
+      gridBox: confirmed.gridBox
+    }
+    autoLocateDialogOpen.value = false
+    ElMessage.success('已保存浮士德 12×12 市集网格（已启用窗口自适应）')
+  } catch (error) {
+    autoLocateDialogError.value = error?.message || '保存浮士德市集网格失败'
+  }
+}
+
+async function captureSavedGridPreview() {
+  if (capturingGridPreview.value || !store.config.gridCalibration) return
+  capturingGridPreview.value = true
+  inlineGridPreviewError.value = ''
+  try {
+    let targetRegion = store.config.gridCalibration
+    if (targetRegion?.relative) {
+      try {
+        const bounds = await electronApi.window.getGameClientBounds?.()
+        if (bounds?.success && bounds.clientRect) {
+          const resolved = resolveHudRelativeRegion(targetRegion, bounds.clientRect)
+          if (resolved) targetRegion = resolved
+        }
+      } catch { /* 回退已保存物理坐标 */ }
+    }
+    const shot = await electronApi.window.captureRegionPreview?.({
+      region: targetRegion,
+      padding: 28,
+      activateGame: true,
+      lowVarianceMessage: '截取画面信息过少，请确认游戏中已打开浮士德市集界面且未被遮挡'
+    })
+    if (!shot?.success || !shot.previewUrl) {
+      throw new Error(shot?.error?.message || shot?.error || '无法截取当前市集网格画面')
+    }
+    savedGridPreview.value = {
+      previewUrl: shot.previewUrl,
+      gridBox: shot.gridBox
+    }
+  } catch (error) {
+    inlineGridPreviewError.value = error?.message || '画面网格预览失败'
+  } finally {
+    capturingGridPreview.value = false
+  }
+}
+
 onMounted(() => {
   store.connect()
   if (store.isInternational || !isCnIsolatedLeague.value) {
@@ -641,6 +861,21 @@ onUnmounted(() => {
 .faustus-grid-main .muted { margin-top: 0; }
 .calibration-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
 .calibration-actions .el-button { margin-left: 0; }
+.grid-inline-error { margin-top: 10px; }
+.grid-inline-preview { display: grid; gap: 8px; margin-top: 10px; padding: 10px 12px; border: 1px solid var(--border-base); border-radius: 8px; background: color-mix(in srgb, var(--surface-2, var(--bg-secondary)) 56%, var(--surface-1, var(--bg-primary))); }
+.grid-inline-preview__head, .grid-review__reference-head, .grid-review__capture-head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 4px 10px; font-size: 12px; color: var(--text-primary); }
+.grid-inline-preview__head small, .grid-review__reference-head small, .grid-review__capture-head small { font-size: 11px; color: var(--text-secondary); }
+.grid-inline-preview__actions { display: inline-flex; align-items: center; gap: 4px; }
+.grid-preview-stage { position: relative; width: 100%; overflow: hidden; border-radius: 6px; border: 1px solid var(--border-base); background: #0b0d10; }
+.grid-preview-stage img { display: block; width: 100%; height: auto; max-height: 36vh; object-fit: contain; }
+.grid-preview-overlay { position: absolute; box-sizing: border-box; border: 2px solid var(--success-color, #22c55e); background-color: color-mix(in srgb, var(--success-color, #22c55e) 10%, transparent); background-image: linear-gradient(to right, rgba(34, 197, 94, 0.85) 1px, transparent 1px), linear-gradient(to bottom, rgba(34, 197, 94, 0.85) 1px, transparent 1px); box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.65); pointer-events: none; }
+.grid-review { display: grid; gap: 12px; line-height: 1.6; }
+.grid-review p { margin: 0; color: var(--el-text-color-regular); }
+.grid-review__reference, .grid-review__capture { display: grid; gap: 8px; padding: 10px 12px; border: 1px solid var(--border-base); border-radius: 8px; background: var(--el-fill-color-light); }
+.grid-review__reference-frame { position: relative; width: 100%; max-width: 280px; margin: 0 auto; overflow: hidden; border-radius: 6px; border: 1px solid var(--border-base); background: #0b0d10; }
+.grid-review__reference-frame img { display: block; width: 100%; height: auto; }
+.grid-review__reference-dont { position: absolute; left: 1.59%; top: 0.79%; width: 96.83%; height: 10.00%; box-sizing: border-box; border: 1.5px dashed #ef4444; border-radius: 3px; background: rgba(239, 68, 68, 0.16); }
+.grid-review__reference-do { position: absolute; left: 2.30%; top: 11.43%; width: 95.40%; height: 85.86%; box-sizing: border-box; border: 2px solid #22c55e; border-radius: 3px; background-color: rgba(34, 197, 94, 0.08); background-size: calc(100% / 12) calc(100% / 12); background-image: linear-gradient(to right, rgba(34, 197, 94, 0.78) 1px, transparent 1px), linear-gradient(to bottom, rgba(34, 197, 94, 0.78) 1px, transparent 1px); box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.55); }
 .band-guide { margin: 0 0 12px; color: var(--text-secondary); font-size: 12px; line-height: 1.55; }
 .band-guide strong { color: var(--text-primary); font-weight: 600; }
 .overlap-alert { margin-bottom: 12px; }
