@@ -738,9 +738,21 @@ test('今日刷图开启与关闭态切换防跳动回归守卫：保持卡片�
   assert.doesNotMatch(activeBlockMatch[0], /font-weight\s*:/, '开关激活态不应动态切换字重，以免引起胶囊宽度抖动')
   assert.match(styleBlock, /\.header-switch-pill__label\s*\{[\s\S]*?font-weight:\s*500;/, '开关胶囊文案应固定恒定字重')
   assert.match(styleBlock, /\.dashboard-header\s*\{[\s\S]*?align-items:\s*flex-start;/, '顶栏应使用 flex-start 锚定首行顶边，避免折行时垂直居中跳动')
-  assert.match(styleBlock, /\.header-title\s*\{[\s\S]*?align-items:\s*flex-start;/, '标题组应使用 flex-start 锚定首行顶边')
+  assert.match(styleBlock, /\.header-title\s*\{[\s\S]*?align-items:\s*flex-start;[\s\S]*?flex:\s*1\s+1\s+auto;[\s\S]*?min-width:\s*0;/, '标题组应使用 flex-start 锚定并允许弹性收缩')
+  assert.match(styleBlock, /\.header-actions\s*\{[\s\S]*?flex-shrink:\s*0;/, '右侧操作按钮区不应被同排提示语挤压变形')
+  assert.match(
+    styleBlock,
+    /\.collapsed-hint\s*\{[\s\S]*?flex:\s*1\s+1\s+0;[\s\S]*?min-width:\s*0;[\s\S]*?line-height:\s*30px;[\s\S]*?white-space:\s*nowrap;[\s\S]*?overflow:\s*hidden;[\s\S]*?text-overflow:\s*ellipsis;/,
+    '关闭态提示语应单行弹性截断且与顶栏 30px 齐平，不撑高不挤压'
+  )
 
+  const headerStartIdx = templateBlock.indexOf('<header class="dashboard-header">')
   const headerEndIdx = templateBlock.indexOf('</header>')
+  const switchesEndIdx = templateBlock.indexOf('</div>', templateBlock.indexOf('class="header-switches"'))
   const hintIdx = templateBlock.indexOf('class="collapsed-hint"')
-  assert.ok(headerEndIdx > 0 && hintIdx > headerEndIdx, '关闭态提示文案应位于 </header> 下方正文区，避免在顶栏同排挤压或撑高')
+  assert.ok(
+    headerStartIdx >= 0 && switchesEndIdx > headerStartIdx && hintIdx > switchesEndIdx && hintIdx < headerEndIdx,
+    '关闭态提示文案应位于顶栏第一行开关胶囊右侧同排紧凑排布'
+  )
+  assert.match(templateBlock, /class="collapsed-hint"[\s\S]*?title="开启后自动监听游戏日志并记录每张图耗时，可按需开启自动入库收益统计。"/, '截断提示语应提供 title 悬停查看完整文本')
 })

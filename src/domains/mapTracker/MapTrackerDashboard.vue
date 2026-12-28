@@ -50,6 +50,13 @@
             刷新行情
           </el-button>
         </div>
+        <p
+          v-else
+          class="collapsed-hint"
+          title="开启后自动监听游戏日志并记录每张图耗时，可按需开启自动入库收益统计。"
+        >
+          开启后自动监听游戏日志并记录每张图耗时，可按需开启自动入库收益统计。
+        </p>
       </div>
 
       <div class="header-actions">
@@ -88,10 +95,6 @@
         <el-button size="small" @click="$emit('history')">历史战绩</el-button>
       </div>
     </header>
-
-    <p v-if="!store.enabled" class="collapsed-hint">
-      开启后自动监听游戏日志并记录每张图耗时，可按需开启自动入库收益统计。
-    </p>
 
     <div v-if="store.error || store.snapshot.errors?.length" class="tracker-error">
       <el-alert :title="store.error || store.snapshot.errors.join('；')" type="error" :closable="false" show-icon />
@@ -361,6 +364,7 @@ async function toggleLootExcluded(row) {
 .header-title {
   display: flex;
   align-items: flex-start;
+  flex: 1 1 auto;
   flex-wrap: wrap;
   gap: 10px 16px;
   min-width: 0;
@@ -369,6 +373,7 @@ async function toggleLootExcluded(row) {
     margin: 0;
     display: inline-flex;
     align-items: center;
+    flex-shrink: 0;
     min-height: 30px;
     font-size: 20px;
     font-weight: 700;
@@ -378,12 +383,19 @@ async function toggleLootExcluded(row) {
   }
 }
 
+.mapping-dashboard.collapsed .header-title {
+  flex: 1 1 220px;
+  flex-wrap: nowrap;
+}
+
 .header-switches {
   display: inline-flex;
   align-items: flex-start;
   flex-wrap: wrap;
+  flex-shrink: 0;
   gap: 8px 12px;
   min-width: 0;
+  max-width: 100%;
 }
 
 .header-switch-pill {
@@ -441,10 +453,15 @@ async function toggleLootExcluded(row) {
 }
 
 .collapsed-hint {
+  flex: 1 1 0;
+  min-width: 0;
   margin: 0;
   font-size: 12.5px;
-  line-height: 1.5;
+  line-height: 30px;
   color: var(--text-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .rate-pill {
@@ -482,9 +499,11 @@ async function toggleLootExcluded(row) {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
+  flex-shrink: 0;
   min-height: 30px;
   gap: 8px;
   min-width: 0;
+  max-width: 100%;
 
   :deep(.el-button + .el-button) {
     margin-left: 0;
