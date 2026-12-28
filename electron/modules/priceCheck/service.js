@@ -20,6 +20,7 @@ import { resolveCatalogStat, warmTradeCatalogIndexes } from './catalog.js'
 import { createMercenaryWarrantResolver } from './mercenary.js'
 import { createPriceCheckErrorLog } from './errorLog.js'
 import { isClipboardCaptureSentinel, recoverGbkSignedCharMojibake } from './clipboardCapture.js'
+import { isIrreversibleClipboardMojibake } from '../../../shared/gbkMojibake.js'
 import { createRuntimeErrorFeedbackCounter } from '../../../shared/errorFeedbackPolicy.js'
 import { classifyPriceCheckFailure } from '../../../shared/priceCheckFailure.js'
 import { unwrapPoeRichTextTags } from '../../../shared/itemNameDecoration.js'
@@ -43,6 +44,8 @@ import {
 import { appendStatCountGroupsToTradeQuery, statToQuery } from './awakenedTrade.js'
 
 const DISTRIBUTION_REQUEST_INTERVAL_MS = 1000
+const DISTRIBUTION_HIGH_WATERMARK_DELAY_MS = 3000
+const IRREVERSIBLE_CLIPBOARD_MOJIBAKE_MESSAGE = '游戏复制出的物品文本编码已损坏，请重试复制；如反复出现可切换输入法或重启游戏客户端'
 const HOTKEY_CAPTURE_TTL_MS = 3000
 const HOTKEY_CAPTURE_DEBOUNCE_MS = 150
 const DC_RATE_SUCCESS_TTL_MS = 15 * 60 * 1000
@@ -67,6 +70,14 @@ function createSentinelCaptureError() {
   return error
 }
 
+function createIrreversibleMojibakeError() {
+  return new ChaosRecipeError(
+    CHAOS_ERROR_CODES.INVALID_REQUEST,
+    IRREVERSIBLE_CLIPBOARD_MOJIBAKE_MESSAGE,
+    { clipboardMojibake: true }
+  )
+}
+
 const QUICK_PREVIEW_CLASS_RE = /^(?:物品类别|物品種類|物品种类|物品類別|Item Class)\s*[:：]\s*(.+)$/i
 const QUICK_PREVIEW_RARITY_RE = /^(?:稀\s*有\s*度|Rarity)\s*[:：]\s*(.+)$/i
 const QUICK_PREVIEW_FIELD_RE = /^[^:：]{1,24}[:：]/
@@ -82,7 +93,7 @@ export function needsPriceCheckLocalizationDictionary(rawText) {
 
 export function extractQuickItemPreview(rawText) {
   const text = String(rawText || '').trim()
-  if (!text || isClipboardCaptureSentinel(text)) return null
+  if (!text || isClipboardCaptureSentinel(text) || isIrreversibleClipboardMojibake(text)) return null
   const lines = text.split(/\r?\n/)
   const headerLines = []
   let hasSeparator = false
@@ -1588,7 +1599,9 @@ export class PriceCheckService {
       } else if (code === 'LOCALIZATION_UNRESOLVED' || code === 'LOCALIZATION_HEADER_UNRESOLVED') {
         this.onTelemetryError?.('LOCALIZATION_UNRESOLVED')
       } else if (code === CHAOS_ERROR_CODES.RATE_LIMITED) {
-        this.onTelemetryError?.('RATE_LIMITED')
+        if (!error?.details?.localCooldown) {
+          this.onTelemetryError?.('RATE_LIMITED')
+        }
       } else {
         this.onTelemetryError?.('PRICE_CHECK_FAILED')
         if (this.onPriceCheckFailure) {
@@ -2710,6 +2723,9 @@ export class PriceCheckService {
     if (isClipboardCaptureSentinel(input)) {
       throw createSentinelCaptureError()
     }
+    if (isIrreversibleClipboardMojibake(input)) {
+      throw createIrreversibleMojibakeError()
+    }
     const poe2Match = detectPoe2ItemText(input)
     if (poe2Match) {
       throw new ChaosRecipeError(UNSUPPORTED_POE2_ITEM_CODE, UNSUPPORTED_POE2_ITEM_MESSAGE, {
@@ -2816,6 +2832,9 @@ export class PriceCheckService {
 
   detectRuntimeAffixPatchHint({ itemText = '', item = null, model = null, error = null } = {}) {
     try {
+      if (error?.details?.clipboardMojibake === true || isIrreversibleClipboardMojibake(itemText)) {
+        return null
+      }
       if (this.affixPatchService && typeof this.affixPatchService.analyzeRuntimeClipboard === 'function') {
         const detected = this.affixPatchService.analyzeRuntimeClipboard({ itemText, item, model, error })
         if (detected?.message) {
@@ -3011,6 +3030,7 @@ export class PriceCheckService {
       && typeof this.ensurePriceCheckLocalization === 'function'
       && rawItemText
       && !isClipboardCaptureSentinel(rawItemText)
+      && !isIrreversibleClipboardMojibake(rawItemText)
       && !detectPoe2ItemText(rawItemText)
       && needsPriceCheckLocalizationDictionary(rawItemText)
       && !this.localizationRevision
@@ -3753,12 +3773,46 @@ export class PriceCheckService {
         throw new DOMException('查询已取消', 'AbortError')
       }
     }
+    const stopForFetchRateLimit = (recommendedDelay, fetchRateLimited) => {
+      const retryAfter = recommendedDelay > 0 ? Math.max(1, Math.ceil(recommendedDelay / 1000)) : null
+      const serverLabel = this.client.server?.label || '国服'
+      const rateLimitError = new ChaosRecipeError(
+        CHAOS_ERROR_CODES.RATE_LIMITED,
+        retryAfter != null
+          ? `${serverLabel}交易接口已限制请求频率，请在 ${retryAfter} 秒后重试`
+          : `${serverLabel}交易接口已限制请求频率，请稍后重试`,
+        {
+          ...(retryAfter != null ? { retryAfter, retryAt: this.now() + recommendedDelay } : {}),
+          localCooldown: true,
+          ...(fetchRateLimited ? {} : { highWatermark: true })
+        }
+      )
+      this.refreshLatestResult(latest)
+      latest.rateLimit = errorSnapshot(rateLimitError, CHAOS_ERROR_CODES.RATE_LIMITED)
+      latest.updatedAt = new Date().toISOString()
+      this.updateOverlay({ status: 'ready', ...latest, dcRate: this.currentDcRate(latest.league) })
+      return structuredClone(latest)
+    }
     const task = (async () => {
       while (latest.remainingResultIds.length && latest.rawEntries.length < 100) {
+        const recommendedDelay = Number(this.client.getRecommendedDelayMs?.('fetch') || 0)
+        const fetchRateLimited = Boolean(this.client.isRateLimited?.('fetch'))
+        if (fetchRateLimited || recommendedDelay > DISTRIBUTION_HIGH_WATERMARK_DELAY_MS) {
+          return stopForFetchRateLimit(recommendedDelay, fetchRateLimited)
+        }
+        const batchIntervalMs = Math.max(DISTRIBUTION_REQUEST_INTERVAL_MS, recommendedDelay)
         if (previousRequestStartedAt != null) {
-          const wait = Math.max(0, previousRequestStartedAt + DISTRIBUTION_REQUEST_INTERVAL_MS - this.now())
+          const wait = Math.max(0, previousRequestStartedAt + batchIntervalMs - this.now())
           if (wait > 0) await this.distributionWait(wait, signal)
           assertCurrent()
+        } else if (recommendedDelay > DISTRIBUTION_REQUEST_INTERVAL_MS) {
+          await this.distributionWait(recommendedDelay, signal)
+          assertCurrent()
+        }
+        const postWaitDelay = Number(this.client.getRecommendedDelayMs?.('fetch') || 0)
+        const postWaitRateLimited = Boolean(this.client.isRateLimited?.('fetch'))
+        if (postWaitRateLimited || postWaitDelay > DISTRIBUTION_HIGH_WATERMARK_DELAY_MS) {
+          return stopForFetchRateLimit(postWaitDelay, postWaitRateLimited)
         }
         previousRequestStartedAt = this.now()
         const ids = latest.remainingResultIds.splice(0, 10)
@@ -3774,7 +3828,9 @@ export class PriceCheckService {
             })
             throw error
           }
-          try { this.onTelemetryError?.('RATE_LIMITED') } catch { /* ignore telemetry failure */ }
+          if (!error?.details?.localCooldown) {
+            try { this.onTelemetryError?.('RATE_LIMITED') } catch { /* ignore telemetry failure */ }
+          }
           this.refreshLatestResult(latest)
           latest.rateLimit = errorSnapshot(error, CHAOS_ERROR_CODES.RATE_LIMITED)
           latest.updatedAt = new Date().toISOString()
@@ -3933,6 +3989,9 @@ export class PriceCheckService {
     const inputRaw = recoverGbkSignedCharMojibake(String(rawText || '')).trim()
     if (!inputRaw || isClipboardCaptureSentinel(inputRaw)) {
       throw new ChaosRecipeError(CHAOS_ERROR_CODES.INVALID_REQUEST, '缺少可识别的装备文本')
+    }
+    if (isIrreversibleClipboardMojibake(inputRaw)) {
+      throw createIrreversibleMojibakeError()
     }
     const poe2Match = detectPoe2ItemText(inputRaw)
     if (poe2Match) {

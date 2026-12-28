@@ -4,6 +4,7 @@ import fs from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { loadTradeCatalog } from '../electron/modules/priceCheck/catalog.js'
+import { PoeCnTradeClient } from '../electron/modules/priceCheck/client.js'
 import { PriceCheckService } from '../electron/modules/priceCheck/service.js'
 import {
   DEFAULT_PRICE_CHECK_SETTINGS,
@@ -310,4 +311,182 @@ test('查价设置页提供价格分布自动抓取开关，浮窗实时同步�
   assert.match(overlay, /canLoadMoreDistribution[\s\S]*loadDistributionManually/)
   assert.match(overlay, /加载全部样本/)
   assert.match(overlay, /继续抓取/)
+})
+
+test('P1-1: loadDistribution 遵循 getRecommendedDelayMs(fetch) 动态节流，并在高水位或冷却期优雅停止以保护主查价', async () => {
+  const { catalog, status } = await loadTradeCatalog(catalogPath)
+  const ids = Array.from({ length: 40 }, (_, index) => `paced-${index}`)
+  const makeEntry = (id) => ({
+    id,
+    listing: { account: { name: id }, price: { amount: 2, currency: 'chaos' } }
+  })
+
+  // 1) 推荐延迟 2200ms (> 1000ms 且 <= 3000ms)：首批与后续批均按 2200ms 退避，且不触发误报限流
+  let clock = 0
+  let track = false
+  const waits = []
+  const starts = []
+  const telemetry = []
+  const pacedService = new PriceCheckService({
+    auth: { getStatus: () => ({ authenticated: true, accountName: 'me' }), registerCacheClearer: () => {} },
+    client: {
+      server: { id: 'cn', label: '国服' },
+      clearCache() {},
+      getRecommendedDelayMs: (group) => (group === 'fetch' ? 2200 : 0),
+      isRateLimited: () => false,
+      search: async () => ({ id: 'q-paced', total: ids.length, result: ids }),
+      fetch: async (_queryId, batch) => {
+        if (track) starts.push(clock)
+        return { result: batch.map(makeEntry) }
+      }
+    },
+    catalog,
+    catalogStatus: status,
+    now: () => clock,
+    distributionWait: async (ms) => { waits.push(ms); clock += ms },
+    onTelemetryError: (code) => telemetry.push(code)
+  })
+  pacedService.updateRuntime({ enabled: true })
+  await pacedService.check({ league: 'S30', text: '物品类别: 通货\n稀 有 度: 普通\n混沌石' })
+  track = true
+  const pacedResult = await pacedService.loadDistribution()
+  assert.deepEqual(waits, [2200, 2200, 2200])
+  assert.deepEqual(starts, [2200, 4400, 6600])
+  assert.equal(pacedResult.result.distribution.complete, true)
+  assert.deepEqual(telemetry, [])
+
+  // 2) 中途触发高水位（fetch 推荐延迟 > 3000ms）：首批完成后优雅停止，保留已有样本且不记 RATE_LIMITED
+  let highWatermarkFetchCalls = 0
+  let currentFetchDelay = 1200
+  const hwTelemetry = []
+  const hwUpdates = []
+  const hwService = new PriceCheckService({
+    auth: { getStatus: () => ({ authenticated: true, accountName: 'me' }), registerCacheClearer: () => {} },
+    client: {
+      server: { id: 'cn', label: '国服' },
+      clearCache() {},
+      getRecommendedDelayMs: (group) => (group === 'fetch' ? currentFetchDelay : 0),
+      isRateLimited: () => false,
+      search: async () => ({ id: 'q-hw', total: ids.length, result: ids }),
+      fetch: async (_queryId, batch) => {
+        highWatermarkFetchCalls += 1
+        if (highWatermarkFetchCalls === 2) {
+          // 分布第 1 批返回后 fetch 桶打到高水位
+          currentFetchDelay = 4500
+        }
+        return { result: batch.map(makeEntry) }
+      }
+    },
+    catalog,
+    catalogStatus: status,
+    now: () => 10_000,
+    distributionWait: async () => {},
+    overlay: { create() {}, update: (snap) => hwUpdates.push(structuredClone(snap)) },
+    onTelemetryError: (code) => hwTelemetry.push(code)
+  })
+  hwService.updateRuntime({ enabled: true })
+  await hwService.check({ league: 'S30', text: '物品类别: 通货\n稀 有 度: 普通\n混沌石' })
+  assert.equal(highWatermarkFetchCalls, 1)
+  const hwResult = await hwService.loadDistribution()
+  assert.equal(highWatermarkFetchCalls, 2)
+  assert.equal(hwResult.rawEntries.length, 20)
+  assert.equal(hwResult.remainingResultIds.length, 20)
+  assert.equal(hwResult.result.distribution.complete, false)
+  assert.equal(hwResult.rateLimit?.code, 'RATE_LIMITED')
+  assert.equal(hwResult.rateLimit?.details?.localCooldown, true)
+  assert.equal(hwResult.rateLimit?.details?.highWatermark, true)
+  assert.equal(hwResult.rateLimit?.details?.retryAfter, 5)
+  assert.equal(hwUpdates.at(-1)?.status, 'ready')
+  assert.deepEqual(hwTelemetry, [])
+})
+
+test('P1-1: 真实服务端 429 准确记 1 次 RATE_LIMITED，惩罚期内本地冷却拦截不重复放大遥测', async () => {
+  const { catalog, status } = await loadTradeCatalog(catalogPath)
+  const ids = Array.from({ length: 30 }, (_, index) => `rl${index}`)
+  let clock = 100_000
+  let sessionFetchCalls = 0
+  let fetchEndpointCalls = 0
+  const telemetryErrors = []
+  const failureEvents = []
+
+  const jsonResp = (payload, httpStatus = 200, headers = {}) => ({
+    ok: httpStatus >= 200 && httpStatus < 300,
+    status: httpStatus,
+    headers: new Headers({ 'content-type': 'application/json', ...headers }),
+    text: async () => JSON.stringify(payload)
+  })
+
+  const client = new PoeCnTradeClient({
+    now: () => clock,
+    maxRetries: 0,
+    session: {
+      fetch: async (url) => {
+        sessionFetchCalls += 1
+        if (String(url).includes('/api/trade/search/')) {
+          return jsonResp({ id: 'qrl1', total: ids.length, result: ids })
+        }
+        fetchEndpointCalls += 1
+        if (fetchEndpointCalls === 1) {
+          return jsonResp({
+            result: ids.slice(0, 10).map((id) => ({
+              id,
+              listing: { account: { name: id }, price: { amount: 1, currency: 'chaos' } }
+            }))
+          })
+        }
+        // 第 2 次 /fetch/ 触发真实服务端 429，冷却 60 秒；冷却到期后的第 3 次再次 429
+        return jsonResp({ error: { message: 'Rate limit exceeded' } }, 429, { 'retry-after': '60' })
+      }
+    }
+  })
+
+  const service = new PriceCheckService({
+    auth: { getStatus: () => ({ authenticated: true, accountName: 'me' }), registerCacheClearer: () => {} },
+    client,
+    catalog,
+    catalogStatus: status,
+    now: () => clock,
+    distributionWait: async () => {},
+    onTelemetryError: (code) => telemetryErrors.push(code),
+    onPriceCheckFailure: (evt) => failureEvents.push(evt)
+  })
+  service.updateRuntime({ enabled: true })
+
+  // 主查价成功拿到前 10 条
+  await service.check({ league: 'S30', text: '物品类别: 通货\n稀 有 度: 普通\n混沌石' })
+  assert.equal(client.isRateLimited('fetch'), false)
+  assert.deepEqual(telemetryErrors, [])
+
+  // 第 1 次 loadDistribution 触发真实服务端 429 -> 必须准确记 1 次 RATE_LIMITED，且 client 进入本地冷却
+  const firstDist = await service.loadDistribution()
+  assert.equal(firstDist.rawEntries.length, 10)
+  assert.equal(client.isRateLimited('fetch'), true)
+  assert.deepEqual(telemetryErrors, ['RATE_LIMITED'])
+  assert.deepEqual(failureEvents, [])
+
+  // 惩罚期内连续发起 loadMore / check / loadDistribution：全部本地冷却拦截，不得打网也不得重复记 RATE_LIMITED 或 PRICE_CHECK_FAILED
+  const callsBeforeCooldown = sessionFetchCalls
+  await assert.rejects(
+    () => service.loadMore(),
+    (error) => error?.code === 'RATE_LIMITED' && error?.details?.localCooldown === true && error?.details?.retryAfter === 60
+  )
+  await assert.rejects(
+    () => service.loadMore(),
+    (error) => error?.code === 'RATE_LIMITED' && error?.details?.localCooldown === true
+  )
+  const cooldownDist = await service.loadDistribution()
+  assert.equal(cooldownDist.rawEntries.length, 10)
+  assert.equal(cooldownDist.rateLimit?.details?.localCooldown, true)
+  assert.equal(sessionFetchCalls, callsBeforeCooldown, '本地冷却期不应继续发出真实网络请求')
+  assert.deepEqual(telemetryErrors, ['RATE_LIMITED'], '本地冷却拦截不得放大 RATE_LIMITED 遥测计数')
+  assert.deepEqual(failureEvents, [], '本地冷却拦截不得误归入 PRICE_CHECK_FAILED')
+
+  // 60 秒冷却期满后恢复：再次遇到真实服务端 429 仍准确记第 2 次 RATE_LIMITED
+  clock += 60_000
+  assert.equal(client.isRateLimited('fetch'), false)
+  await assert.rejects(
+    () => service.loadMore(),
+    (error) => error?.code === 'RATE_LIMITED' && !error?.details?.localCooldown
+  )
+  assert.deepEqual(telemetryErrors, ['RATE_LIMITED', 'RATE_LIMITED'])
 })

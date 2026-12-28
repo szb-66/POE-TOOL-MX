@@ -382,6 +382,16 @@ export class PoeCnTradeClient {
     return Math.max(0, Math.round(recommended))
   }
 
+  isRateLimited(group = 'search') {
+    const retryAt = this.blockedUntil.get(group) || 0
+    const now = this.now()
+    if (retryAt <= now) {
+      if (retryAt > 0) this.blockedUntil.delete(group)
+      return false
+    }
+    return true
+  }
+
   assertNotRateLimited(group) {
     const retryAt = this.blockedUntil.get(group) || 0
     const now = this.now()
@@ -393,7 +403,7 @@ export class PoeCnTradeClient {
     throw new ChaosRecipeError(
       CHAOS_ERROR_CODES.RATE_LIMITED,
       `${this.server.label}交易接口已限制请求频率，请在 ${retryAfter} 秒后重试`,
-      { retryAfter, retryAt }
+      { retryAfter, retryAt, localCooldown: true }
     )
   }
 

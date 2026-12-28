@@ -280,7 +280,19 @@ test('价格补丁尾缀与价格括号在 JS 与 Python 双端清洗一致且�
     ['<efarmVeryLucky>{[升]悲痛之尖啸精华}', true, '悲痛之尖啸精华'],
     ['<efarmDangerous>{[瓦]忌惮之破空精华}', true, '忌惮之破空精华'],
     ['卡兰德的魔镜<fire>{<gradient:rare>{[2140d]}}', true, '卡兰德的魔镜'],
-    ['神恩之贤主钉<prophecy>{[112c]}', true, '神恩之贤主钉']
+    ['神恩之贤主钉<prophecy>{[112c]}', true, '神恩之贤主钉'],
+    // 直角引号价格标注（含线上实测样本：★★神圣石「   380C    」、崇高石「   1.31C    」、改造石「   0.1111C    」）
+    ['★★神圣石「   380C    」', true, '神圣石'],
+    ['崇高石「   1.31C    」', true, '崇高石'],
+    ['改造石「   0.1111C    」', true, '改造石'],
+    ['★★神圣石『   380C    』', true, '神圣石'],
+    ['「   380C    」★★神圣石', true, '神圣石'],
+    ['『 1.5D 』神圣石', true, '神圣石'],
+    ['知识卷轴「 <1C 」', true, '知识卷轴'],
+    ['神圣石「1~2D」', true, '神圣石'],
+    ['重铸石『0.06C/个』', true, '重铸石'],
+    ['Divine Orb「 150c 」', true, 'Divine Orb'],
+    ['猎首【仿品】「20D」', false, '猎首【仿品】']
   ]
 
   const preserveCases = [
@@ -295,10 +307,21 @@ test('价格补丁尾缀与价格括号在 JS 与 Python 双端清洗一致且�
     ['【双眼】异味格林', false, '【双眼】异味格林'],
     ['点金石碎片=0.01C', true, '点金石碎片'],
     ['点金石碎片=<1C', true, '点金石碎片'],
+    ['点金石碎片「0.01C」', true, '点金石碎片'],
     ['加密混沌石=5C', true, '加密混沌石'],
     ['加密混沌石=<5C', true, '加密混沌石'],
+    ['加密混沌石「5C」', true, '加密混沌石'],
     ['混沌石碎片(0.05C)', true, '混沌石碎片'],
     ['混沌石碎片(<1C)', true, '混沌石碎片'],
+    ['神圣石「收藏」', true, '神圣石「收藏」'],
+    ['「异界」神圣石', true, '「异界」神圣石'],
+    ['『深渊』珠宝', false, '『深渊』珠宝'],
+    ['地图「16阶」', false, '地图「16阶」'],
+    ['「神の祝福」', false, '「神の祝福」'],
+    ['神圣石「   」', true, '神圣石「   」'],
+    ['「   380C    」', true, '「   380C    」'],
+    ['神圣石「380C』', true, '神圣石「380C』'],
+    ['神圣石「380C)', true, '神圣石「380C)'],
     ['=0.06C', true, '=0.06C'],
     ['=<1C', true, '=<1C'],
     ['<1C', true, '<1C'],
@@ -318,13 +341,27 @@ test('价格补丁尾缀与价格括号在 JS 与 Python 双端清洗一致且�
     )
   }
 
-  // 可通过规则开关显式关闭价格尾缀清洗
+  // 可通过规则开关显式关闭价格尾缀与直角引号价格标注清洗
   assert.equal(
     stripItemNameDecorations('重铸石=0.06C', {
       stripFullwidthBrackets: true,
       rules: { stripPriceAnnotations: false }
     }),
     '重铸石=0.06C'
+  )
+  assert.equal(
+    stripItemNameDecorations('崇高石「   1.31C    」', {
+      stripFullwidthBrackets: true,
+      rules: { stripPriceAnnotations: false }
+    }),
+    '崇高石「   1.31C    」'
+  )
+  assert.equal(
+    stripItemNameDecorations('崇高石『   1.31C    』', {
+      stripFullwidthBrackets: true,
+      rules: { stripPriceAnnotations: false }
+    }),
+    '崇高石『   1.31C    』'
   )
 
   // JS 通货身份校验 + 物品解析 + 查价模型 + 国际服汉化还原
@@ -508,7 +545,11 @@ test('价格比较符尾缀（如知识卷轴=<1C）在通货校验、纯价格�
     `知识卷轴=<=1${spaces}X`,
     `知识卷轴=<$1-${spaces}X`,
     `知识卷轴(<1${spaces}X`,
-    `(<1${spaces}X`
+    `(<1${spaces}X`,
+    `崇高石「${spaces}X」`,
+    `「${spaces}X」崇高石`,
+    `崇高石『${spaces}X』`,
+    `崇高石「<1${spaces}X`
   ]
   for (const sample of pathologicalInputs) {
     const jsStart = performance.now()

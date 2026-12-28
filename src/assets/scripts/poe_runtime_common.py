@@ -159,6 +159,14 @@ _TRAILING_PRICE_PAREN_RE = re.compile(
     r"[（(]\s*(?!\s)" + _PAREN_PRICE_PREFIX_PATTERN + _PRICE_BODY_PATTERN + r"\s*(?!\s)[）)]$",
     re.IGNORECASE,
 )
+_LEADING_SINGLE_CORNER_RE = re.compile(r"^「([^「」]*)」\s*")
+_TRAILING_SINGLE_CORNER_RE = re.compile(r"「([^「」]*)」$")
+_LEADING_DOUBLE_CORNER_RE = re.compile(r"^『([^『』]*)』\s*")
+_TRAILING_DOUBLE_CORNER_RE = re.compile(r"『([^『』]*)』$")
+_PRICE_ANNOTATION_CONTENT_RE = re.compile(
+    r"^" + _PAREN_PRICE_PREFIX_PATTERN + _PRICE_BODY_PATTERN + r"$",
+    re.IGNORECASE,
+)
 _EXTRA_DECORATION_CHARS = frozenset("*※•·‧・")
 _EDGE_VARIATION_CHARS = frozenset("\ufe0e\ufe0f")
 _POE_RICH_TEXT_TAG_RE = re.compile(r"<[A-Za-z][A-Za-z0-9_:-]{0,31}>\{([^{}]*)\}")
@@ -1877,6 +1885,18 @@ def normalized_copied_item_name(actual, strip_fullwidth_brackets=False, decorati
         if strip_price:
             next_val = _LEADING_PRICE_PAREN_RE.sub("", next_val)
             next_val = _TRAILING_PRICE_PAREN_RE.sub("", next_val).rstrip()
+            lead_single = _LEADING_SINGLE_CORNER_RE.match(next_val)
+            if lead_single and _PRICE_ANNOTATION_CONTENT_RE.match(lead_single.group(1).strip()):
+                next_val = next_val[lead_single.end():]
+            lead_double = _LEADING_DOUBLE_CORNER_RE.match(next_val)
+            if lead_double and _PRICE_ANNOTATION_CONTENT_RE.match(lead_double.group(1).strip()):
+                next_val = next_val[lead_double.end():]
+            trail_single = _TRAILING_SINGLE_CORNER_RE.search(next_val)
+            if trail_single and _PRICE_ANNOTATION_CONTENT_RE.match(trail_single.group(1).strip()):
+                next_val = next_val[:trail_single.start()].rstrip()
+            trail_double = _TRAILING_DOUBLE_CORNER_RE.search(next_val)
+            if trail_double and _PRICE_ANNOTATION_CONTENT_RE.match(trail_double.group(1).strip()):
+                next_val = next_val[:trail_double.start()].rstrip()
             next_val = _TRAILING_DELIMITED_PRICE_RE.sub("", next_val).rstrip()
         for literal in leading_literals:
             if next_val.startswith(literal):

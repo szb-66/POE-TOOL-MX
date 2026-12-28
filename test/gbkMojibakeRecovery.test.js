@@ -3,14 +3,18 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { decodeGbkBytesStrict, recoverGbkSignedCharMojibake } from '../shared/gbkMojibake.js'
+import {
+  decodeGbkBytesStrict,
+  isIrreversibleClipboardMojibake,
+  recoverGbkSignedCharMojibake
+} from '../shared/gbkMojibake.js'
+import { extractQuickItemPreview, PriceCheckService } from '../electron/modules/priceCheck/service.js'
 import { evaluateCurrencyIdentity } from '../shared/currencyIdentityRules.js'
 import { parseItemInfo, isMercenaryWarrantText } from '../electron/modules/item/parser.js'
 import { evaluateClipboardItem } from '../electron/modules/item/evaluateClipboardItem.js'
 import { parseItemInfo as parseFrontendItemInfo } from '../src/utils/clipboard.js'
 import { createPriceCheckModel } from '../electron/modules/priceCheck/query/modelBuilder.js'
 import { buildOfficialTradeQuery } from '../electron/modules/priceCheck/query/tradeQuery.js'
-import { PriceCheckService } from '../electron/modules/priceCheck/service.js'
 import { loadSandboxedAnalysisEngine } from '../electron/modules/analysisRules/sandbox.js'
 import { bundleAnalysisEngine } from '../scripts/rules/packAndSign.js'
 
@@ -236,4 +240,137 @@ test('零误伤守卫：简中、繁中、英文、日文、韩文与边界输�
   assert.equal(recoverGbkSignedCharMojibake(null), null)
   assert.equal(recoverGbkSignedCharMojibake(undefined), undefined)
   assert.equal(recoverGbkSignedCharMojibake(12345), 12345)
+})
+
+test('P2-2: isIrreversibleClipboardMojibake 精准识别不可逆有损乱码且对正常多语言及可还原乱码零误伤', () => {
+  const onlineHeaderOnly = '{ ????ﾗ ??, ??, ???? }'
+  const onlineFullItem = [
+    '????: ??',
+    '? ? ?: ??',
+    '????',
+    '????',
+    '--------',
+    '????: 84',
+    '--------',
+    '{ ????ﾗ ??, ??, ???? }',
+    '+89 ????'
+  ].join('\n')
+  const pureQuestionMarkItem = [
+    '????: ??',
+    '? ? ?: ??',
+    '????',
+    '--------',
+    '????: 85',
+    '--------',
+    '+50 ????'
+  ].join('\n')
+  const replacementCharItem = [
+    '\uFFFD\uFFFD\uFFFD\uFFFD: \uFFFD\uFFFD',
+    '--------',
+    '\uFFFD\uFFFD\uFFFD\uFFFD: 84'
+  ].join('\n')
+
+  assert.equal(isIrreversibleClipboardMojibake(onlineHeaderOnly), true)
+  assert.equal(isIrreversibleClipboardMojibake(onlineFullItem), true)
+  assert.equal(isIrreversibleClipboardMojibake(pureQuestionMarkItem), true)
+  assert.equal(isIrreversibleClipboardMojibake(replacementCharItem), true)
+
+  // 可无损还原的 0xFF80..0xFFFF 乱码绝不能被判为不可逆乱码
+  assert.equal(isIrreversibleClipboardMojibake(TICKET_792FE155_GARBLED), false)
+
+  // 正常简/繁/英/日/韩物品文本、含问号备注以及非 PoE 普通文本零误伤
+  const safeSamples = [
+    '',
+    null,
+    undefined,
+    12345,
+    '????',
+    'hello ????',
+    'https://example.com?a=1&b=2',
+    TICKET_792FE155_EXPECTED,
+    `${TICKET_792FE155_EXPECTED}\n--------\nNote: ????????????????????????`,
+    '物品種類: 聖物\n稀有度: 魔法\n增強的照明之香爐聖物\n--------\n物品等級: 83',
+    'Item Class: Rings\nRarity: Rare\nStorm Circle\nCoral Ring\n--------\nItem Level: 84\n--------\n{ Prefix Modifier "Vivid" (Tier: 1) — Life }\n+89 to maximum Life\n--------\nNote: ????',
+    'アイテムクラス: カレンシー\nレアリティ: カレンシー\n混沌のオーブ\n--------\nスタックサイズ: 10 / 20',
+    'ｱｲｳｴｵｶｷｸｹｺｻｼｽｾｿﾀﾁﾂﾃﾄ',
+    'ﾀﾁﾂﾃﾄﾅﾆﾇﾈﾉﾊﾋﾌﾍﾎﾏﾐﾑﾒﾓ',
+    '아이템 종류: 반지\n희귀도: 희귀\n폭풍 고리\n--------\n아이템 레벨: 84'
+  ]
+  for (const sample of safeSamples) {
+    assert.equal(isIrreversibleClipboardMojibake(sample), false, `不应误判为不可逆乱码: ${String(sample).slice(0, 40)}`)
+  }
+})
+
+test('P2-2: 不可逆有损乱码跳过 affixPatchHint 归因与补丁样本上报，并返回清晰中性提示', async () => {
+  const onlineHeaderOnly = '{ ????ﾗ ??, ??, ???? }'
+  const onlineFullItem = [
+    '????: ??',
+    '? ? ?: ??',
+    '????',
+    '????',
+    '--------',
+    '????: 84',
+    '--------',
+    '{ ????ﾗ ??, ??, ???? }',
+    '+89 ????'
+  ].join('\n')
+
+  assert.equal(extractQuickItemPreview(onlineFullItem), null)
+
+  let runtimeAffixAnalyzeCalls = 0
+  const overlays = []
+  const failureEvents = []
+  const service = new PriceCheckService({
+    catalog: cnCatalog,
+    auth: { getStatus: () => ({ authenticated: true, accountName: 'me' }), registerCacheClearer: () => {} },
+    client: { server: { id: 'cn', label: '国服' }, clearCache() {} },
+    overlay: { create: (snap) => overlays.push(structuredClone(snap)), update() {} },
+    onPriceCheckFailure: (evt) => failureEvents.push(evt),
+    affixPatchService: {
+      analyzeRuntimeClipboard() {
+        runtimeAffixAnalyzeCalls += 1
+        return {
+          message: '检测到未适配的词缀格式修改',
+          issueFlags: ['unsupported_header'],
+          source: 'runtime_clipboard'
+        }
+      }
+    }
+  })
+  service.updateRuntime({ enabled: true, league: 'S30' })
+
+  for (const corrupted of [onlineHeaderOnly, onlineFullItem]) {
+    assert.equal(service.detectRuntimeAffixPatchHint({ itemText: corrupted }), null)
+    assert.throws(
+      () => service.parse(corrupted),
+      (error) => error?.code === 'INVALID_REQUEST'
+        && error?.details?.clipboardMojibake === true
+        && /编码已损坏/.test(error?.message)
+        && !error?.affixPatchHint
+    )
+    assert.throws(
+      () => service._parseHeadless(corrupted),
+      (error) => error?.code === 'INVALID_REQUEST'
+        && error?.details?.clipboardMojibake === true
+        && /编码已损坏/.test(error?.message)
+    )
+    await assert.rejects(
+      () => service.check({ league: 'S30', text: corrupted }),
+      (error) => error?.code === 'INVALID_REQUEST'
+        && error?.details?.clipboardMojibake === true
+        && /编码已损坏/.test(error?.message)
+        && !error?.affixPatchHint
+    )
+    const lastOverlay = overlays.at(-1)
+    assert.equal(lastOverlay?.status, 'error')
+    assert.equal(lastOverlay?.affixPatchHint, undefined)
+    assert.equal(lastOverlay?.failureReason, 'parse_failed')
+    assert.match(lastOverlay?.error?.message || '', /编码已损坏/)
+  }
+
+  assert.equal(runtimeAffixAnalyzeCalls, 0, '不可逆剪贴板乱码绝不能触发 affixPatchService.analyzeRuntimeClipboard')
+  assert.deepEqual(failureEvents, [
+    { serverMode: 'cn', stage: 'parse', reason: 'parse_failed' },
+    { serverMode: 'cn', stage: 'parse', reason: 'parse_failed' }
+  ])
 })

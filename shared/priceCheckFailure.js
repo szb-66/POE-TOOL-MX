@@ -125,6 +125,9 @@ export function classifyPriceCheckFailure(error, context = {}) {
   }
 
   // 4. 非原生词缀补丁与解析/建模失败
+  if (details.clipboardMojibake === true) {
+    return { stage: stage === 'unknown' ? 'parse' : stage, reason: 'parse_failed' }
+  }
   if (
     affixPatchFlag
     || (['parse', 'model', 'resolve', 'unknown'].includes(stage) && hasSuspectedAffixPatchText(itemText))

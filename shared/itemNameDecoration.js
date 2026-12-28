@@ -15,6 +15,11 @@ const TRAILING_FULLWIDTH_TAG_RE = /【[^【】]*】$/u
 const TRAILING_DELIMITED_PRICE_RE = /(?:[=＝≈~～]\s*(?!\s)(?:(?:约|約)\s*(?!\s)(?:(?:<=|>=|＜＝|＞＝|[<>＜＞≤≥])\s*(?!\s))?|(?:<=|>=|＜＝|＞＝|[<>＜＞≤≥])\s*(?!\s)(?:(?:约|約)\s*(?!\s))?)?|(?:<=|>=|＜＝|＞＝|[<>＜＞≤≥])\s*(?!\s)(?:(?:约|約)\s*(?!\s))?)(?:[¥￥$]\s*(?!\s)\d+(?:\.\d+)?(?:\s*(?!\s)[-~～]\s*(?!\s)(?:[¥￥$]\s*(?!\s))?\d+(?:\.\d+)?)?(?:\s*(?!\s)(?:元|块|塊|rmb|r))?|\d+(?:\.\d+)?[kKwW万萬]?(?:(?:\s*(?!\s)(?:divine|exalted|mirror|chaos|fusing|chisel|regret|chrom|scour|regal|alch|fuse|vaal|alt|alc|div|gcp|jew|mir|rmb|ex|[cdemr]|混沌|神圣|神聖|崇高|魔镜|魔鏡|镜|鏡|瓦尔|瓦爾|点金|點金|改造|链结|鏈結|元|块|塊))?\s*(?!\s)[-~～]\s*(?!\s)\d+(?:\.\d+)?[kKwW万萬]?)?\s*(?!\s)(?:divine|exalted|mirror|chaos|fusing|chisel|regret|chrom|scour|regal|alch|fuse|vaal|alt|alc|div|gcp|jew|mir|rmb|ex|[cdemr]|混沌|神圣|神聖|崇高|魔镜|魔鏡|镜|鏡|瓦尔|瓦爾|点金|點金|改造|链结|鏈結|元|块|塊))(?:\s*(?!\s)[/／]\s*(?!\s)(?:个|個|颗|顆|组|組|张|張|把|件|瓶|枚|each|stack|ea))?$/iu
 const LEADING_PRICE_PAREN_RE = /^[（(]\s*(?!\s)(?:[=＝≈~～]\s*(?!\s)(?:(?:约|約)\s*(?!\s)(?:(?:<=|>=|＜＝|＞＝|[<>＜＞≤≥])\s*(?!\s))?|(?:<=|>=|＜＝|＞＝|[<>＜＞≤≥])\s*(?!\s)(?:(?:约|約)\s*(?!\s))?)?|(?:<=|>=|＜＝|＞＝|[<>＜＞≤≥])\s*(?!\s)(?:(?:约|約)\s*(?!\s))?|(?:约|約)\s*(?!\s)(?:(?:<=|>=|＜＝|＞＝|[<>＜＞≤≥])\s*(?!\s))?)?(?:[¥￥$]\s*(?!\s)\d+(?:\.\d+)?(?:\s*(?!\s)[-~～]\s*(?!\s)(?:[¥￥$]\s*(?!\s))?\d+(?:\.\d+)?)?(?:\s*(?!\s)(?:元|块|塊|rmb|r))?|\d+(?:\.\d+)?[kKwW万萬]?(?:(?:\s*(?!\s)(?:divine|exalted|mirror|chaos|fusing|chisel|regret|chrom|scour|regal|alch|fuse|vaal|alt|alc|div|gcp|jew|mir|rmb|ex|[cdemr]|混沌|神圣|神聖|崇高|魔镜|魔鏡|镜|鏡|瓦尔|瓦爾|点金|點金|改造|链结|鏈結|元|块|塊))?\s*(?!\s)[-~～]\s*(?!\s)\d+(?:\.\d+)?[kKwW万萬]?)?\s*(?!\s)(?:divine|exalted|mirror|chaos|fusing|chisel|regret|chrom|scour|regal|alch|fuse|vaal|alt|alc|div|gcp|jew|mir|rmb|ex|[cdemr]|混沌|神圣|神聖|崇高|魔镜|魔鏡|镜|鏡|瓦尔|瓦爾|点金|點金|改造|链结|鏈結|元|块|塊))(?:\s*(?!\s)[/／]\s*(?!\s)(?:个|個|颗|顆|组|組|张|張|把|件|瓶|枚|each|stack|ea))?\s*(?!\s)[）)]\s*/iu
 const TRAILING_PRICE_PAREN_RE = /[（(]\s*(?!\s)(?:[=＝≈~～]\s*(?!\s)(?:(?:约|約)\s*(?!\s)(?:(?:<=|>=|＜＝|＞＝|[<>＜＞≤≥])\s*(?!\s))?|(?:<=|>=|＜＝|＞＝|[<>＜＞≤≥])\s*(?!\s)(?:(?:约|約)\s*(?!\s))?)?|(?:<=|>=|＜＝|＞＝|[<>＜＞≤≥])\s*(?!\s)(?:(?:约|約)\s*(?!\s))?|(?:约|約)\s*(?!\s)(?:(?:<=|>=|＜＝|＞＝|[<>＜＞≤≥])\s*(?!\s))?)?(?:[¥￥$]\s*(?!\s)\d+(?:\.\d+)?(?:\s*(?!\s)[-~～]\s*(?!\s)(?:[¥￥$]\s*(?!\s))?\d+(?:\.\d+)?)?(?:\s*(?!\s)(?:元|块|塊|rmb|r))?|\d+(?:\.\d+)?[kKwW万萬]?(?:(?:\s*(?!\s)(?:divine|exalted|mirror|chaos|fusing|chisel|regret|chrom|scour|regal|alch|fuse|vaal|alt|alc|div|gcp|jew|mir|rmb|ex|[cdemr]|混沌|神圣|神聖|崇高|魔镜|魔鏡|镜|鏡|瓦尔|瓦爾|点金|點金|改造|链结|鏈結|元|块|塊))?\s*(?!\s)[-~～]\s*(?!\s)\d+(?:\.\d+)?[kKwW万萬]?)?\s*(?!\s)(?:divine|exalted|mirror|chaos|fusing|chisel|regret|chrom|scour|regal|alch|fuse|vaal|alt|alc|div|gcp|jew|mir|rmb|ex|[cdemr]|混沌|神圣|神聖|崇高|魔镜|魔鏡|镜|鏡|瓦尔|瓦爾|点金|點金|改造|链结|鏈結|元|块|塊))(?:\s*(?!\s)[/／]\s*(?!\s)(?:个|個|颗|顆|组|組|张|張|把|件|瓶|枚|each|stack|ea))?\s*(?!\s)[）)]$/iu
+const LEADING_SINGLE_CORNER_RE = /^「([^「」]*)」\s*/u
+const TRAILING_SINGLE_CORNER_RE = /「([^「」]*)」$/u
+const LEADING_DOUBLE_CORNER_RE = /^『([^『』]*)』\s*/u
+const TRAILING_DOUBLE_CORNER_RE = /『([^『』]*)』$/u
+const PRICE_ANNOTATION_CONTENT_RE = /^(?:[=＝≈~～]\s*(?!\s)(?:(?:约|約)\s*(?!\s)(?:(?:<=|>=|＜＝|＞＝|[<>＜＞≤≥])\s*(?!\s))?|(?:<=|>=|＜＝|＞＝|[<>＜＞≤≥])\s*(?!\s)(?:(?:约|約)\s*(?!\s))?)?|(?:<=|>=|＜＝|＞＝|[<>＜＞≤≥])\s*(?!\s)(?:(?:约|約)\s*(?!\s))?|(?:约|約)\s*(?!\s)(?:(?:<=|>=|＜＝|＞＝|[<>＜＞≤≥])\s*(?!\s))?)?(?:[¥￥$]\s*(?!\s)\d+(?:\.\d+)?(?:\s*(?!\s)[-~～]\s*(?!\s)(?:[¥￥$]\s*(?!\s))?\d+(?:\.\d+)?)?(?:\s*(?!\s)(?:元|块|塊|rmb|r))?|\d+(?:\.\d+)?[kKwW万萬]?(?:(?:\s*(?!\s)(?:divine|exalted|mirror|chaos|fusing|chisel|regret|chrom|scour|regal|alch|fuse|vaal|alt|alc|div|gcp|jew|mir|rmb|ex|[cdemr]|混沌|神圣|神聖|崇高|魔镜|魔鏡|镜|鏡|瓦尔|瓦爾|点金|點金|改造|链结|鏈結|元|块|塊))?\s*(?!\s)[-~～]\s*(?!\s)\d+(?:\.\d+)?[kKwW万萬]?)?\s*(?!\s)(?:divine|exalted|mirror|chaos|fusing|chisel|regret|chrom|scour|regal|alch|fuse|vaal|alt|alc|div|gcp|jew|mir|rmb|ex|[cdemr]|混沌|神圣|神聖|崇高|魔镜|魔鏡|镜|鏡|瓦尔|瓦爾|点金|點金|改造|链结|鏈結|元|块|塊))(?:\s*(?!\s)[/／]\s*(?!\s)(?:个|個|颗|顆|组|組|张|張|把|件|瓶|枚|each|stack|ea))?$/iu
 const SYMBOL_CHAR_RE = /^\p{S}$/u
 const PUA_CHAR_RE = /^\p{Co}$/u
 const SPACE_CHAR_RE = /^\s$/u
@@ -107,6 +112,27 @@ function hasDecorationSymbol(text, extraSet, stripPrivateUseArea) {
   return false
 }
 
+function stripPriceCornerBrackets(text) {
+  let out = text
+  const leadSingle = LEADING_SINGLE_CORNER_RE.exec(out)
+  if (leadSingle && PRICE_ANNOTATION_CONTENT_RE.test(leadSingle[1].trim())) {
+    out = out.slice(leadSingle[0].length)
+  }
+  const leadDouble = LEADING_DOUBLE_CORNER_RE.exec(out)
+  if (leadDouble && PRICE_ANNOTATION_CONTENT_RE.test(leadDouble[1].trim())) {
+    out = out.slice(leadDouble[0].length)
+  }
+  const trailSingle = TRAILING_SINGLE_CORNER_RE.exec(out)
+  if (trailSingle && PRICE_ANNOTATION_CONTENT_RE.test(trailSingle[1].trim())) {
+    out = out.slice(0, trailSingle.index).trimEnd()
+  }
+  const trailDouble = TRAILING_DOUBLE_CORNER_RE.exec(out)
+  if (trailDouble && PRICE_ANNOTATION_CONTENT_RE.test(trailDouble[1].trim())) {
+    out = out.slice(0, trailDouble.index).trimEnd()
+  }
+  return out
+}
+
 export function unwrapPoeRichTextTags(value) {
   if (typeof value !== 'string' || !value) return ''
   let current = value
@@ -153,10 +179,12 @@ export function stripItemNameDecorations(value, { stripFullwidthBrackets = false
         .trimEnd()
     }
     if (effectiveRules.stripPriceAnnotations) {
-      next = next
-        .replace(LEADING_PRICE_PAREN_RE, '')
-        .replace(TRAILING_PRICE_PAREN_RE, '')
-        .trimEnd()
+      next = stripPriceCornerBrackets(
+        next
+          .replace(LEADING_PRICE_PAREN_RE, '')
+          .replace(TRAILING_PRICE_PAREN_RE, '')
+          .trimEnd()
+      )
         .replace(TRAILING_DELIMITED_PRICE_RE, '')
         .trimEnd()
     }
