@@ -7,6 +7,7 @@ import { detectClientProcessSessions } from '../clientEvents/processDetection.js
 const runFile = promisify(execFile)
 export const STEAM_POE_APP_ID = '238960'
 const TASKLIST_NO_TASKS_RE = /^(?:INFO|INFORMATION|INFORMACIÓN|信息|資訊|情報|정보)\s*[:：]/i
+const UTF8_STRICT_DECODER = new TextDecoder('utf-8', { fatal: true })
 
 export function parseValveKeyValues(text) {
   const tokens = String(text).match(/"(?:\\.|[^"\\])*"|[{}]/g) || []
@@ -95,10 +96,46 @@ function extractGamePidsFromSessions(sessions) {
   return pids
 }
 
-export function parseTasklistGameProcesses(stdout) {
-  const text = String(stdout ?? '').trim()
-  if (!text) return []
-  const lines = text.split(/\r?\n/).map(line => line.trim()).filter(Boolean)
+function decodeWithEncoding(bytes, encoding) {
+  try {
+    return new TextDecoder(encoding, { fatal: false }).decode(bytes)
+  } catch {
+    return null
+  }
+}
+
+export function decodeTasklistStdout(stdout) {
+  if (typeof stdout === 'string') return stdout
+  if (!stdout || !(Buffer.isBuffer(stdout) || stdout instanceof Uint8Array)) {
+    return String(stdout ?? '')
+  }
+  const bytes = Buffer.isBuffer(stdout)
+    ? stdout
+    : Buffer.from(stdout.buffer, stdout.byteOffset, stdout.byteLength)
+  try {
+    return UTF8_STRICT_DECODER.decode(bytes)
+  } catch {
+    const gbText = decodeWithEncoding(bytes, 'gb18030')
+    if (gbText !== null) {
+      const firstLine = gbText.trim().split(/\r?\n/)[0]?.trim() || ''
+      if (!firstLine || firstLine.startsWith('"') || TASKLIST_NO_TASKS_RE.test(firstLine)) {
+        return gbText
+      }
+      const big5Text = decodeWithEncoding(bytes, 'big5')
+      if (big5Text !== null) {
+        const big5First = big5Text.trim().split(/\r?\n/)[0]?.trim() || ''
+        if (TASKLIST_NO_TASKS_RE.test(big5First)) return big5Text
+      }
+      return gbText
+    }
+    return decodeWithEncoding(bytes, 'big5') ?? bytes.toString('utf8')
+  }
+}
+
+function parseTasklistText(text) {
+  const trimmed = String(text ?? '').trim()
+  if (!trimmed) return []
+  const lines = trimmed.split(/\r?\n/).map(line => line.trim()).filter(Boolean)
   if (!lines.length) return []
   if (lines.length === 1 && !lines[0].startsWith('"')) {
     return TASKLIST_NO_TASKS_RE.test(lines[0]) ? [] : null
@@ -119,6 +156,26 @@ export function parseTasklistGameProcesses(stdout) {
     }
   }
   return pids
+}
+
+export function parseTasklistGameProcesses(stdout) {
+  const primary = parseTasklistText(decodeTasklistStdout(stdout))
+  if (primary !== null) return primary
+  if (Buffer.isBuffer(stdout) || stdout instanceof Uint8Array) {
+    const bytes = Buffer.isBuffer(stdout)
+      ? stdout
+      : Buffer.from(stdout.buffer, stdout.byteOffset, stdout.byteLength)
+    if (bytes.some(byte => byte >= 0x80)) {
+      for (const encoding of ['gb18030', 'big5']) {
+        const decoded = decodeWithEncoding(bytes, encoding)
+        if (decoded !== null) {
+          const parsed = parseTasklistText(decoded)
+          if (parsed !== null) return parsed
+        }
+      }
+    }
+  }
+  return null
 }
 
 export async function probeGameProcesses({
@@ -146,13 +203,13 @@ export async function probeGameProcesses({
       if (pids) return pids
     } catch { /* Python 不可用时降级至轻量原生 tasklist 兜底 */ }
   }
-  // 3. 原生 tasklist.exe 轻量兜底（零 PowerShell、零 .NET CLR 启动）
+  // 3. 原生 tasklist.exe 轻量兜底（零 PowerShell、零 .NET CLR 启动；buffer 读取兼容 CP936/GBK 与 UTF-8）
   try {
     const run = execFileImpl || runFile
     const { stdout } = await run(
       'tasklist.exe',
       ['/FO', 'CSV', '/NH', '/FI', 'IMAGENAME eq PathOfExile*'],
-      { windowsHide: true, timeout: 5000 }
+      { windowsHide: true, timeout: 5000, encoding: 'buffer' }
     )
     return parseTasklistGameProcesses(stdout)
   } catch { return null }

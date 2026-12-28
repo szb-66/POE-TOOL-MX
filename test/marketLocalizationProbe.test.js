@@ -10,7 +10,11 @@ import {
   DEFAULT_IDLE_POLL_MIN_MS,
   DEFAULT_IDLE_POLL_MAX_MS
 } from '../electron/modules/marketLocalization/service.js'
-import { probeGameProcesses, parseTasklistGameProcesses } from '../electron/modules/localization/steam.js'
+import {
+  probeGameProcesses,
+  parseTasklistGameProcesses,
+  decodeTasklistStdout
+} from '../electron/modules/localization/steam.js'
 import {
   createClientProcessProbeClient,
   resolveClientProcessProbeScriptPath
@@ -339,4 +343,95 @@ test('probeGameProcesses 降级链路与内置 client_process_probe.py 实测：
   assert.ok(Array.isArray(r1) && Array.isArray(r2) && Array.isArray(r3))
   const stats = client.getStats()
   assert.equal(stats.spawnCount, 1, '连续 3 次探测必须复用同一个常驻轻量 worker，spawnCount === 1')
+})
+
+test('[P1-1] tasklist.exe fallback 使用 buffer 解码兼容 CP936/GBK 字节流与真实中文 Windows 输出', async () => {
+  // 真实中文 Windows CP936/GBK 字节流："信息: 没有运行的任务匹配指定标准。\r\n"
+  const gbkNoTasksBuffer = Buffer.from(
+    'd0c5cfa23a20c3bbd3d0d4cbd0d0b5c4c8cecef1c6a5c5e4d6b8b6a8b1ead7bca1a30d0a',
+    'hex'
+  )
+  assert.match(decodeTasklistStdout(gbkNoTasksBuffer), /^信息: 没有运行的任务匹配指定标准。/)
+
+  let capturedOptions = null
+  const noTasksResult = await probeGameProcesses({
+    platform: 'win32',
+    execFileImpl: async (file, args, options) => {
+      assert.equal(file, 'tasklist.exe')
+      assert.deepEqual(args, ['/FO', 'CSV', '/NH', '/FI', 'IMAGENAME eq PathOfExile*'])
+      capturedOptions = options
+      return { stdout: gbkNoTasksBuffer }
+    }
+  })
+  assert.equal(capturedOptions?.encoding, 'buffer', 'tasklist.exe 必须按 buffer 读取以避免 CP936 乱码')
+  assert.deepEqual(noTasksResult, [], 'CP936/GBK 无进程提示应稳定返回空数组 []')
+
+  // 含非 UTF-8 GBK 字节（如本地化会话名）的进程 CSV 列表 + 排除 PoE2 + 去重
+  const gbkSessionName = Buffer.from('bfd8d6c6cca8', 'hex') // GBK "控制台"
+  const gbkProcessCsv = Buffer.concat([
+    Buffer.from('"PathOfExileSteam.exe","24680","', 'ascii'),
+    gbkSessionName,
+    Buffer.from('","1","1,234,567 K"\r\n"PathOfExile2Steam.exe","99999","', 'ascii'),
+    gbkSessionName,
+    Buffer.from('","1","2,000,000 K"\r\n"PathOfExile_x64.exe","13579","', 'ascii'),
+    gbkSessionName,
+    Buffer.from('","1","987,654 K"\r\n', 'ascii')
+  ])
+  const parsedPids = await probeGameProcesses({
+    platform: 'win32',
+    execFileImpl: async () => ({ stdout: gbkProcessCsv })
+  })
+  assert.deepEqual(parsedPids, [24680, 13579])
+
+  // GBK 错误输出："错误: 拒绝访问\r\n" 必须严格返回 null，不可误判为空进程列表
+  const gbkErrorBuffer = Buffer.from('b4edcef33a20bedcbeb8b7c3ceca0d0a', 'hex')
+  assert.match(decodeTasklistStdout(gbkErrorBuffer), /^错误:/)
+  assert.equal(parseTasklistGameProcesses(gbkErrorBuffer), null)
+
+  // 本机真实 Windows tasklist.exe fallback 端到端实跑（强制 probeClient 失败落到真实 tasklist.exe）
+  if (process.platform === 'win32') {
+    const liveFallback = await probeGameProcesses({
+      platform: 'win32',
+      probeClient: {
+        async detectSessions() {
+          throw new Error('force real tasklist fallback')
+        }
+      }
+    })
+    assert.ok(Array.isArray(liveFallback), '真实 Windows tasklist.exe fallback 必须返回数组而非 null')
+    assert.ok(liveFallback.every(pid => Number.isSafeInteger(pid) && pid > 0))
+  }
+})
+
+test('[P1-2] 从 error 态重新 enable() 会先清理旧 generation 定时器，后台轮询继续触发并恢复附着', async t => {
+  const f = createMarketFixture(t)
+  await f.service.enable()
+  assert.equal(f.service.getStatus().state, 'waiting')
+  assert.equal(f.timers.size, 1)
+
+  // 制造一次探测失败，使服务进入 error 态（enabled=false, autoEnabled=true）并挂载旧 generation 的退避定时器
+  f.processes = null
+  await f.fireNextTimer()
+  assert.equal(f.service.getStatus().state, 'error')
+  assert.equal(f.service.getStatus().enabled, false)
+  assert.equal(f.service.getStatus().autoEnabled, true)
+  assert.equal(f.timers.size, 1)
+  const staleTimer = [...f.timers][0]
+
+  // 探测恢复正常后手动重新 enable()
+  f.processes = []
+  await f.service.enable()
+  assert.equal(f.service.getStatus().state, 'waiting')
+  assert.equal(f.service.getStatus().enabled, true)
+  assert.equal(f.timers.size, 1, 're-enable 后必须挂载新 generation 的轮询定时器')
+  const freshTimer = [...f.timers][0]
+  assert.notEqual(freshTimer, staleTimer, '旧 generation 的残留定时器必须被清除而非阻塞新调度')
+
+  // 新游戏进程启动，触发新定时器后后台轮询必须正常附着 MarketHostClient
+  f.processes = [7070]
+  f.snapshot = { state: 'active', pid: 7070, mode: 'simplified' }
+  await f.fireNextTimer()
+  assert.equal(f.service.getStatus().state, 'active')
+  assert.equal(f.service.getStatus().pid, 7070)
+  assert.deepEqual(f.calls.map(call => call[0]), ['enable'])
 })

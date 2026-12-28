@@ -246,6 +246,7 @@ export class MarketLocalizationService extends EventEmitter {
     this.host = null
     this.timer = null
     this.timerDueAt = 0
+    this.timerGeneration = 0
     this.pollTask = null
     this.stopping = null
     this.enabling = null
@@ -288,6 +289,7 @@ export class MarketLocalizationService extends EventEmitter {
       this.timer = null
     }
     this.timerDueAt = 0
+    this.timerGeneration = 0
   }
   notifyGameActivity(event = {}) {
     if (!this.state.autoEnabled || this.state.closing || this.stopping || this.enabling || this.host) return false
@@ -458,6 +460,8 @@ export class MarketLocalizationService extends EventEmitter {
     this.requireInternational()
     if (this.state.closing || this.stopping) throw unavailable('市集翻译正在停止或助手正在退出')
     const generation = ++this.generation
+    this.clearScheduledTimer()
+    this.pendingActivityTrigger = false
     this.baselinePending = true
     this.publish({ busy: true, reason: '' })
     this.enabling = (async () => {
@@ -503,15 +507,21 @@ export class MarketLocalizationService extends EventEmitter {
     this.ensureEventSubscription()
     const nextDelay = Math.max(0, delayMs === null ? this.nextPollDelayMs() : delayMs)
     if (this.timer) {
-      if (!forceReschedule) return
-      const nextDueAt = this.now() + nextDelay
-      if (this.timerDueAt > 0 && nextDueAt >= this.timerDueAt) return
-      this.clearScheduledTimer()
+      if (this.timerGeneration !== generation) {
+        this.clearScheduledTimer()
+      } else {
+        if (!forceReschedule) return
+        const nextDueAt = this.now() + nextDelay
+        if (this.timerDueAt > 0 && nextDueAt >= this.timerDueAt) return
+        this.clearScheduledTimer()
+      }
     }
+    this.timerGeneration = generation
     this.timerDueAt = this.now() + nextDelay
     this.timer = this.setTimeoutFn(() => {
       this.timer = null
       this.timerDueAt = 0
+      this.timerGeneration = 0
       this.pendingActivityTrigger = false
       const task = this.tick(generation)
       this.pollTask = task
