@@ -573,6 +573,67 @@
   }
 
   const config = window.POETOOL_SITE_CONFIG || {};
+  const i18n = window.POETOOL_I18N || null;
+  let currentLang = i18n
+    ? i18n.resolveInitialLang({
+        search: window.location ? window.location.search : "",
+        navigator: window.navigator
+      })
+    : "zh-CN";
+  let rerenderShowcase = null;
+  let resetCopyButtonLabel = null;
+
+  function t(key, fallback) {
+    if (i18n && typeof i18n.getText === "function") {
+      const value = i18n.getText(currentLang, key);
+      if (value) return value;
+    }
+    return fallback || "";
+  }
+
+  function setLanguage(nextLang, options) {
+    const opts = options || {};
+    const normalized = i18n && typeof i18n.normalizeLang === "function"
+      ? i18n.normalizeLang(nextLang) || i18n.DEFAULT_LANG
+      : nextLang === "en"
+        ? "en"
+        : "zh-CN";
+    currentLang = normalized;
+    if (i18n && typeof i18n.applyTranslationsToDocument === "function") {
+      i18n.applyTranslationsToDocument(currentLang, document);
+    }
+    if (typeof rerenderShowcase === "function") {
+      rerenderShowcase();
+    }
+    if (typeof resetCopyButtonLabel === "function") {
+      resetCopyButtonLabel();
+    }
+    if (opts.syncUrl && i18n && typeof i18n.syncLangToUrl === "function") {
+      i18n.syncLangToUrl(currentLang, {
+        location: window.location,
+        history: window.history
+      });
+    }
+    return currentLang;
+  }
+
+  function initLanguageSwitcher() {
+    if (!i18n) return;
+    setLanguage(currentLang, { syncUrl: false });
+    document.querySelectorAll("[data-lang-option]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const targetLang = btn.getAttribute("data-lang-option");
+        setLanguage(targetLang, { syncUrl: true });
+      });
+    });
+  }
+
+  window.__POE_SET_LANGUAGE = function (lang, syncUrl) {
+    return setLanguage(lang, { syncUrl: Boolean(syncUrl) });
+  };
+  window.__POE_GET_LANGUAGE = function () {
+    return currentLang;
+  };
   const reducedMotionQuery = window.matchMedia("(prefers-reduced-motion: reduce)");
   const coarsePointerQuery = window.matchMedia("(pointer: coarse)");
   let isReducedMotion = reducedMotionQuery.matches;
@@ -999,13 +1060,14 @@
     panels.forEach((panel) => {
       const points = panel.querySelectorAll("[data-shot]");
       const img = panel.querySelector("img");
-      const caption = panel.querySelector(".preview-label span");
+      const caption = panel.querySelector(".preview-label [data-preview-caption]") || panel.querySelector(".preview-label span");
       points.forEach((point) => {
         function select() {
           if (point.getAttribute("aria-pressed") === "true") return;
           points.forEach((other) => other.setAttribute("aria-pressed", String(point === other)));
           img.src = point.dataset.shot;
-          img.alt = caption.textContent = point.dataset.caption;
+          const nextCaption = point.getAttribute("data-caption") || point.dataset.caption || "";
+          img.alt = caption.textContent = nextCaption;
           if (!isReducedMotion) img.animate([{opacity: 0}, {opacity: 1}], 320);
         }
         bindSelection(point, select);
@@ -1090,9 +1152,20 @@
     const rowsEl = document.getElementById("showcaseRows");
     if (!cards.length || !tooltip || !tooltipInner) return;
 
+    let activeKey = "mageblood";
+
+    function getActiveShowcaseMap() {
+      if (i18n && typeof i18n.getShowcaseData === "function") {
+        return i18n.getShowcaseData(currentLang);
+      }
+      return SHOWCASE_DATA;
+    }
+
     function render(key, animateSweep) {
-      const item = SHOWCASE_DATA[key];
+      const dataMap = getActiveShowcaseMap();
+      const item = dataMap[key];
       if (!item) return;
+      activeKey = key;
 
       cards.forEach((c) => c.classList.toggle("is-active", c.getAttribute("data-showcase") === key));
       tooltip.setAttribute("data-rarity", item.rarity);
@@ -1141,6 +1214,8 @@
       }
     }
 
+    rerenderShowcase = () => render(activeKey, false);
+
     cards.forEach((card) => {
       const key = card.getAttribute("data-showcase");
       card.addEventListener("mouseenter", () => render(key, true));
@@ -1172,19 +1247,30 @@
     }
 
     const copyBtn = document.getElementById("copyChecksumBtn");
+    let copyResetTimer = null;
     if (copyBtn) {
+      resetCopyButtonLabel = () => {
+        if (copyResetTimer !== null) {
+          window.clearTimeout(copyResetTimer);
+          copyResetTimer = null;
+        }
+        copyBtn.textContent = t("download.copyBtn", "复制 SHA-256 校验命令");
+      };
       copyBtn.addEventListener("click", async () => {
         const cmd = copyBtn.getAttribute("data-copy") || "";
         try {
           if (navigator.clipboard && navigator.clipboard.writeText) {
             await navigator.clipboard.writeText(cmd);
           }
-          const orig = copyBtn.textContent;
-          copyBtn.textContent = "已复制";
-          showToast("SHA-256 校验命令已复制");
-          window.setTimeout(() => { copyBtn.textContent = orig; }, 1800);
+          copyBtn.textContent = t("download.copiedBtn", "已复制");
+          showToast(t("download.copiedToast", "SHA-256 校验命令已复制"));
+          window.clearTimeout(copyResetTimer);
+          copyResetTimer = window.setTimeout(() => {
+            copyResetTimer = null;
+            copyBtn.textContent = t("download.copyBtn", "复制 SHA-256 校验命令");
+          }, 1800);
         } catch (_e) {
-          showToast("请手动选中命令行复制");
+          showToast(t("download.copyFallbackToast", "请手动选中命令行复制"));
         }
       });
     }
@@ -1215,6 +1301,7 @@
   }
 
   applySiteConfig();
+  initLanguageSwitcher();
   let siteAnalytics = null;
   try {
     siteAnalytics = createSiteAnalyticsTracker({

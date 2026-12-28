@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>流放助手 · 自用工具站（poetool.cn）— 《流放之路》暗黑效率工具箱</title>
-  <meta name="description" content="流放助手（自用工具站，poetool.cn）是面向《流放之路》国服与国际服的免费开源桌面效率工具，支持悬停查价、PoB 构筑诊断、自动洗图与玩法洗词、装备打造模拟、剧情浮窗与 Steam 国际服汉化。">
+  <meta name="description" content="流放助手（自用工具站，poetool.cn）是面向《流放之路》国服与国际服的源码可用桌面效率工具（PolyForm-NC-1.0，个人免费、禁止商用），支持悬停查价、PoB 构筑诊断、自动洗图与玩法洗词、装备打造模拟、剧情浮窗与 Steam 国际服汉化。">
   <meta name="theme-color" content="#070709">
   <link rel="icon" type="image/png" href="assets/logo.png">
 
@@ -31,37 +31,41 @@
   <!-- 顶部导航 -->
   <header class="site-header" id="siteHeader">
     <div class="container header-inner">
-      <a class="brand" href="#top" aria-label="流放助手 poetool.cn">
+      <a class="brand" href="#top" aria-label="流放助手 poetool.cn" data-i18n-aria-label="brand.aria">
         <span class="brand-crest">
-          <img class="brand-logo" src="assets/logo.png" width="36" height="36" alt="流放助手 Logo">
+          <img class="brand-logo" src="assets/logo.png" width="36" height="36" alt="流放助手 Logo" data-i18n-alt="brand.logoAlt">
         </span>
         <span class="brand-text">
-          <span class="brand-title">流放助手</span>
+          <span class="brand-title" data-i18n="brand.title">流放助手</span>
           <span class="brand-sub">POETOOL.CN</span>
         </span>
       </a>
 
-      <nav class="main-nav" id="mainNav" aria-label="主导航">
-        <a class="nav-link" href="#features">核心功能</a>
-        <a class="nav-link" href="#showcase">视觉演示</a>
-        <a class="nav-link" href="#changelog">更新历程</a>
-        <a class="nav-link" href="#faq">常见问题</a>
-        <a class="nav-link" href="#download">下载上手</a>
+      <nav class="main-nav" id="mainNav" aria-label="主导航" data-i18n-aria-label="nav.aria">
+        <a class="nav-link" href="#features" data-i18n="nav.features">核心功能</a>
+        <a class="nav-link" href="#showcase" data-i18n="nav.showcase">视觉演示</a>
+        <a class="nav-link" href="#changelog" data-i18n="nav.changelog">更新历程</a>
+        <a class="nav-link" href="#faq" data-i18n="nav.faq">常见问题</a>
+        <a class="nav-link" href="#download" data-i18n="nav.download">下载上手</a>
         <a class="nav-link nav-link--external" data-bilibili-link data-site-action="click_bilibili_header" href="https://space.bilibili.com/268636758" target="_blank" rel="noopener noreferrer">
           <svg class="icon-bilibili" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <path d="M8 4.2 10.8 7M16 4.2 13.2 7"/>
             <rect x="3.5" y="7" width="17" height="12.5" rx="3"/>
             <path d="M9 11.8v2.2M15 11.8v2.2"/>
           </svg>
-          <span>B站主页</span>
+          <span data-i18n="nav.bilibili">B站主页</span>
         </a>
       </nav>
 
       <div class="header-actions">
+        <div class="lang-switch" id="langSwitch" role="group" aria-label="切换语言" data-i18n-aria-label="lang.switchAria">
+          <button class="lang-switch-btn is-active" type="button" data-lang-option="zh-CN" aria-pressed="true">中文</button>
+          <button class="lang-switch-btn" type="button" data-lang-option="en" aria-pressed="false">EN</button>
+        </div>
         <a class="btn btn-forged btn-sm" data-cnb-download-link data-site-action="download_cnb_header" href="https://cnb.cool/Auto-Tool-MX/POE-TOOL-MX/-/releases/download/v2.9.1/PoE-CN-Helper-2.9.1-win-x64-setup.exe">
-          立即下载
+          <span data-i18n="nav.downloadNow">立即下载</span>
         </a>
-        <button class="nav-toggle" id="navToggle" type="button" aria-label="展开导航菜单" aria-expanded="false" aria-controls="mainNav">
+        <button class="nav-toggle" id="navToggle" type="button" aria-label="展开导航菜单" data-i18n-aria-label="nav.toggleAria" aria-expanded="false" aria-controls="mainNav">
           <span></span>
           <span></span>
           <span></span>
@@ -122,19 +126,19 @@
         <div class="hero-copy">
           <!-- 徽章发光脉冲组件 -->
           <div class="hero-emblem-wrap hero-anim hero-anim-1" id="heroEmblemWrap">
-            <div class="emblem-medallion" title="流放助手">
-              <img id="layerEmblem" src="assets/layers-processed/emblem.webp" alt="流放助手纹章">
+            <div class="emblem-medallion" title="流放助手" data-i18n-title="hero.emblemTitle">
+              <img id="layerEmblem" src="assets/layers-processed/emblem.webp" alt="流放助手纹章" data-i18n-alt="hero.emblemAlt">
             </div>
             <p class="hero-kicker">PATH OF EXILE COMPANION · <span data-config-version>v2.9.1</span></p>
           </div>
 
           <h1 class="hero-title hero-anim hero-anim-2">
-            繁琐交给助手<br>
-            <span class="hero-title-accent">乐趣留给自己</span>
+            <span data-i18n="hero.titleLine1">繁琐交给助手</span><br>
+            <span class="hero-title-accent" data-i18n="hero.titleLine2">乐趣留给自己</span>
           </h1>
 
-          <p class="hero-subtitle hero-anim hero-anim-3">
-            为《流放之路》玩家打造的免费开源工具箱，支持国服与国际服。
+          <p class="hero-subtitle hero-anim hero-anim-3" data-i18n="hero.subtitle">
+            为《流放之路》玩家打造的桌面效率工具箱，源码可用、个人免费、禁止商用，支持国服与国际服。
           </p>
 
           <div class="hero-actions hero-anim hero-anim-4">
@@ -142,19 +146,19 @@
               <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true">
                 <path d="M12 3v12m0 0l-4.5-4.5M12 15l4.5-4.5M4 17v2a2 2 0 002 2h12a2 2 0 002-2v-2"/>
               </svg>
-              立即下载
+              <span data-i18n="hero.ctaDownload">立即下载</span>
             </a>
             <a class="btn btn-iron btn-lg" data-github-repo-link data-site-action="click_github_repo" href="https://github.com/szb-66/POE-TOOL-MX" target="_blank" rel="noopener noreferrer">
               <svg class="icon" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
                 <path fill-rule="evenodd" clip-rule="evenodd" d="M12 2C6.477 2 2 6.484 2 12.017c0 4.425 2.865 8.18 6.839 9.504.5.092.682-.217.682-.483 0-.237-.008-.868-.013-1.703-2.782.605-3.369-1.343-3.369-1.343-.454-1.158-1.11-1.466-1.11-1.466-.908-.62.069-.608.069-.608 1.003.07 1.53 1.032 1.53 1.032.892 1.53 2.341 1.088 2.91.832.092-.647.35-1.088.636-1.338-2.22-.253-4.555-1.113-4.555-4.951 0-1.093.39-1.988 1.029-2.688-.103-.253-.446-1.272.098-2.65 0 0 .84-.27 2.75 1.026A9.564 9.564 0 0112 6.844c.85.004 1.705.115 2.504.337 1.909-1.296 2.747-1.027 2.747-1.027.546 1.379.202 2.398.1 2.651.64.7 1.028 1.595 1.028 2.688 0 3.848-2.339 4.695-4.566 4.943.359.309.678.92.678 1.855 0 1.338-.012 2.419-.012 2.747 0 .268.18.58.688.482A10.019 10.019 0 0022 12.017C22 6.484 17.522 2 12 2z"/>
               </svg>
-              GitHub 源码
+              <span data-i18n="hero.ctaGithub">GitHub 源码</span>
             </a>
           </div>
         </div>
       </div>
 
-      <a class="scroll-cue" href="#features" aria-label="向下探索核心功能">
+      <a class="scroll-cue" href="#features" aria-label="向下探索核心功能" data-i18n-aria-label="hero.scrollCueAria">
         <span></span>
       </a>
     </section>
@@ -168,225 +172,225 @@
       </div>
 
       <div class="container">
-        <div class="tri-stats reveal-cinematic" data-reveal aria-label="核心特性概览">
+        <div class="tri-stats reveal-cinematic" data-reveal aria-label="核心特性概览" data-i18n-aria-label="stats.aria">
           <div class="tri-stat">
-            <span class="tri-num">8 类</span>
-            <span class="tri-label">核心功能</span>
+            <span class="tri-num" data-i18n="stats.modulesNum">8 类</span>
+            <span class="tri-label" data-i18n="stats.modulesLabel">核心功能</span>
           </div>
           <div class="tri-stat">
-            <span class="tri-num">双服</span>
-            <span class="tri-label">国服与国际服</span>
+            <span class="tri-num" data-i18n="stats.realmsNum">双服</span>
+            <span class="tri-label" data-i18n="stats.realmsLabel">国服与国际服</span>
           </div>
           <div class="tri-stat">
-            <span class="tri-num">GPL-3.0</span>
-            <span class="tri-label">完全开源免费</span>
+            <span class="tri-num" data-i18n="stats.licenseNum">PolyForm-NC-1.0</span>
+            <span class="tri-label" data-i18n="stats.licenseLabel">源码可用 · 个人免费 · 禁止商用</span>
           </div>
         </div>
 
         <div class="section-head reveal-cinematic" data-reveal>
           <div class="gothic-divider" aria-hidden="true"><span class="gothic-diamond"></span></div>
-          <p class="section-kicker">CORE MODULES</p>
-          <h2 class="section-title">一站式瓦尔克拉斯效率工具箱</h2>
-          <p class="section-desc">切换分类，选择带边框的功能查看界面。</p>
+          <p class="section-kicker" data-i18n="features.kicker">CORE MODULES</p>
+          <h2 class="section-title" data-i18n="features.title">一站式瓦尔克拉斯效率工具箱</h2>
+          <p class="section-desc" data-i18n="features.desc">切换分类，选择带边框的功能查看界面。</p>
         </div>
 
-        <div class="feature-tabs reveal-cinematic reveal-delay-1" role="tablist" aria-label="核心功能切换" data-reveal>
+        <div class="feature-tabs reveal-cinematic reveal-delay-1" role="tablist" aria-label="核心功能切换" data-i18n-aria-label="features.tablistAria" data-reveal>
           <button class="feature-tab is-active" id="tab-trade" role="tab" aria-controls="panel-trade" aria-selected="true" tabindex="0">
             <svg class="feature-tab-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.55" aria-hidden="true"><path d="M18 10a8 8 0 1 1-16 0 8 8 0 1 1 16 0M16 16l6 6M7 10h6m-3-3v6"/></svg>
-            <span class="feature-tab-label">市集与查价</span>
+            <span class="feature-tab-label" data-i18n="features.tab.trade">市集与查价</span>
           </button>
           <button class="feature-tab" id="tab-build" role="tab" aria-controls="panel-build" aria-selected="false" tabindex="-1">
             <svg class="feature-tab-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.55" aria-hidden="true"><path d="M12 2l9 6-3 11-6 3-6-3L3 8zM3 8l9 6 9-6M12 14v8M12 2v6"/></svg>
-            <span class="feature-tab-label">PoB 构筑</span>
+            <span class="feature-tab-label" data-i18n="features.tab.build">PoB 构筑</span>
           </button>
           <button class="feature-tab" id="tab-rolling" role="tab" aria-controls="panel-rolling" aria-selected="false" tabindex="-1">
             <svg class="feature-tab-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.55" aria-hidden="true"><path d="M3 16L16 3l5 5L8 21zM12 7l5 5M3 4h5M5.5 1.5v5M16 19h6m-3-3v6"/></svg>
-            <span class="feature-tab-label">自动洗词</span>
+            <span class="feature-tab-label" data-i18n="features.tab.rolling">自动洗词</span>
           </button>
           <button class="feature-tab" id="tab-craft" role="tab" aria-controls="panel-craft" aria-selected="false" tabindex="-1">
             <svg class="feature-tab-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.55" aria-hidden="true"><path d="M2 7h20l-4 5h-4v5l4 3H6l4-3v-5H7zM5 4h10"/></svg>
-            <span class="feature-tab-label">装备打造</span>
+            <span class="feature-tab-label" data-i18n="features.tab.craft">装备打造</span>
           </button>
           <button class="feature-tab" id="tab-runs" role="tab" aria-controls="panel-runs" aria-selected="false" tabindex="-1">
             <svg class="feature-tab-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.55" aria-hidden="true"><path d="M3 3v18h18M6 15l5-6 4 3 6-8m-6 0h6v6"/></svg>
-            <span class="feature-tab-label">刷图与收益</span>
+            <span class="feature-tab-label" data-i18n="features.tab.runs">刷图与收益</span>
           </button>
           <button class="feature-tab" id="tab-combat" role="tab" aria-controls="panel-combat" aria-selected="false" tabindex="-1">
             <svg class="feature-tab-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.55" aria-hidden="true"><path d="M12 2l9 4v6q-1 6-9 10-8-4-9-10V6zM7 11l4 4 6-7"/></svg>
-            <span class="feature-tab-label">存取与战斗</span>
+            <span class="feature-tab-label" data-i18n="features.tab.combat">存取与战斗</span>
           </button>
           <button class="feature-tab" id="tab-story" role="tab" aria-controls="panel-story" aria-selected="false" tabindex="-1">
             <svg class="feature-tab-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.55" aria-hidden="true"><path d="M12 6Q7 2 2 4v15q5-2 10 2 5-4 10-2V4Q17 2 12 6v15"/></svg>
-            <span class="feature-tab-label">剧情与玩法</span>
+            <span class="feature-tab-label" data-i18n="features.tab.story">剧情与玩法</span>
           </button>
           <button class="feature-tab" id="tab-tools" role="tab" aria-controls="panel-tools" aria-selected="false" tabindex="-1">
             <svg class="feature-tab-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.55" aria-hidden="true"><path d="M12 2a10 10 0 1 0 .01 0M2 12h20M12 2q-10 10 0 20 10-10 0-20"/></svg>
-            <span class="feature-tab-label">汉化与工具</span>
+            <span class="feature-tab-label" data-i18n="features.tab.tools">汉化与工具</span>
           </button>
         </div>
         <div class="feature-stage gothic-frame reveal-cinematic" data-reveal>
           <article class="feature-panel is-active" id="panel-trade" role="tabpanel" aria-labelledby="tab-trade">
             <div class="feature-points">
-              <button class="feature-point" data-shot="assets/screenshots/price-check.png" data-caption="查价设置与选词习惯" aria-pressed="true">
+              <button class="feature-point" data-shot="assets/screenshots/price-check.png" data-caption="查价设置与选词习惯" data-i18n-caption="features.trade.p1Caption" aria-pressed="true">
                 <svg class="feature-tab-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.55" aria-hidden="true"><path d="M18 10a8 8 0 1 1-16 0 8 8 0 1 1 16 0M16 16l6 6M7 10h6m-3-3v6"/></svg>
-                <span><strong>悬停查价</strong>指向物品按快捷键，查询本服官方挂单。可固定词缀，也能自动学习选词习惯。</span>
+                <span><strong data-i18n="features.trade.p1Title">悬停查价</strong><span data-i18n="features.trade.p1Desc">指向物品按快捷键，查询本服官方挂单。可固定词缀，也能自动学习选词习惯。</span></span>
               </button>
               <div class="feature-point">
                 <svg class="feature-tab-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.55" aria-hidden="true"><path d="M3 4h18v16H3zM3 10h18M12 10v10M7 7h10"/></svg>
-                <span><strong>资产与底材</strong>国际服仓库估价支持历史对比。双服均可查高价底材、估算改造成本并在本服核价。</span>
+                <span><strong data-i18n="features.trade.p2Title">资产与底材</strong><span data-i18n="features.trade.p2Desc">国际服仓库估价支持历史对比。双服均可查高价底材、估算改造成本并在本服核价。</span></span>
               </div>
-              <button class="feature-point" data-shot="assets/screenshots/faustus.png" data-caption="浮士德分段改价" aria-pressed="false">
+              <button class="feature-point" data-shot="assets/screenshots/faustus.png" data-caption="浮士德分段改价" data-i18n-caption="features.trade.p3Caption" aria-pressed="false">
                 <svg class="feature-tab-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.55" aria-hidden="true"><path d="M3 7h17l-4-4M21 17H4l4 4"/></svg>
-                <span><strong>浮士德市集</strong>按价格区间分段改价，低于设定阈值时自动取出。</span>
+                <span><strong data-i18n="features.trade.p3Title">浮士德市集</strong><span data-i18n="features.trade.p3Desc">按价格区间分段改价，低于设定阈值时自动取出。</span></span>
               </button>
             </div>
             <button class="preview" data-tilt="press" aria-haspopup="dialog">
               <span class="preview-frame"><img loading="lazy" src="assets/screenshots/price-check.png" alt="查价设置与选词习惯"></span>
-              <span class="preview-label"><span>查价设置与选词习惯</span>查看大图 ↗</span>
+              <span class="preview-label"><span data-preview-caption>查价设置与选词习惯</span><span class="preview-zoom" data-i18n="features.viewFull">查看大图 ↗</span></span>
             </button>
           </article>
           <article class="feature-panel" id="panel-build" role="tabpanel" aria-labelledby="tab-build">
             <div class="feature-points">
-              <button class="feature-point" data-shot="assets/screenshots/pob-export.png" data-caption="PoB 安装与角色导出" aria-pressed="true">
+              <button class="feature-point" data-shot="assets/screenshots/pob-export.png" data-caption="PoB 安装与角色导出" data-i18n-caption="features.build.p1Caption" aria-pressed="true">
                 <svg class="feature-tab-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.55" aria-hidden="true"><path d="M12 2l9 6-3 11-6 3-6-3L3 8zM3 8l9 6 9-6M12 14v8M12 2v6"/></svg>
-                <span><strong>安装与导入</strong>安装、更新并启动 PoeCharm 与 PoB，读取官网角色，导出 PoB 代码。</span>
+                <span><strong data-i18n="features.build.p1Title">安装与导入</strong><span data-i18n="features.build.p1Desc">安装、更新并启动 PoeCharm 与 PoB，读取官网角色，导出 PoB 代码。</span></span>
               </button>
               <div class="feature-point">
                 <svg class="feature-tab-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.55" aria-hidden="true"><path d="M12 3v18M4 6h16M5 6l-3 8h6zM19 6l-3 8h6zM7 21h10"/></svg>
-                <span><strong>构筑对比</strong>导入参考构筑，对比输出与防御，检查抗性、光环和战斗配置。</span>
+                <span><strong data-i18n="features.build.p2Title">构筑对比</strong><span data-i18n="features.build.p2Desc">导入参考构筑，对比输出与防御，检查抗性、光环和战斗配置。</span></span>
               </div>
               <div class="feature-point">
                 <svg class="feature-tab-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.55" aria-hidden="true"><path d="M4 3h16v18H4zM8 7h8M8 13h3m-1.5-1.5v3M14 13h3M8 17h9"/></svg>
-                <span><strong>换装试算</strong>从市集挑选候选装备，试算换装后的提升，再决定是否入手。</span>
+                <span><strong data-i18n="features.build.p3Title">换装试算</strong><span data-i18n="features.build.p3Desc">从市集挑选候选装备，试算换装后的提升，再决定是否入手。</span></span>
               </div>
             </div>
             <button class="preview" data-tilt="press" aria-haspopup="dialog">
               <span class="preview-frame"><img loading="lazy" src="assets/screenshots/pob-export.png" alt="PoB 安装与角色导出"></span>
-              <span class="preview-label"><span>PoB 安装与角色导出</span>查看大图 ↗</span>
+              <span class="preview-label"><span data-preview-caption>PoB 安装与角色导出</span><span class="preview-zoom" data-i18n="features.viewFull">查看大图 ↗</span></span>
             </button>
           </article>
           <article class="feature-panel" id="panel-rolling" role="tabpanel" aria-labelledby="tab-rolling">
             <div class="feature-points">
-              <button class="feature-point" data-shot="assets/screenshots/map.png" data-caption="地图洗词条件" aria-pressed="true">
+              <button class="feature-point" data-shot="assets/screenshots/map.png" data-caption="地图洗词条件" data-i18n-caption="features.rolling.p1Caption" aria-pressed="true">
                 <svg class="feature-tab-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.55" aria-hidden="true"><path d="M3 16L16 3l5 5L8 21zM12 7l5 5M3 4h5M5.5 1.5v5M16 19h6m-3-3v6"/></svg>
-                <span><strong>异界地图</strong>设置地图基底、掉落和怪物群大小等条件，用黑白名单筛选词缀。</span>
+                <span><strong data-i18n="features.rolling.p1Title">异界地图</strong><span data-i18n="features.rolling.p1Desc">设置地图基底、掉落和怪物群大小等条件，用黑白名单筛选词缀。</span></span>
               </button>
-              <button class="feature-point" data-shot="assets/screenshots/contract.png" data-caption="契约蓝图预设" aria-pressed="false">
+              <button class="feature-point" data-shot="assets/screenshots/contract.png" data-caption="契约蓝图预设" data-i18n-caption="features.rolling.p2Caption" aria-pressed="false">
                 <svg class="feature-tab-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.55" aria-hidden="true"><path d="M5 2h10l4 4v16H5zM14 2v5h5M8 11h8M8 15h8M8 19h4"/></svg>
-                <span><strong>契约与蓝图</strong>保存独立预设，按目标条件批量洗词，快捷键启动或全局停止。</span>
+                <span><strong data-i18n="features.rolling.p2Title">契约与蓝图</strong><span data-i18n="features.rolling.p2Desc">保存独立预设，按目标条件批量洗词，快捷键启动或全局停止。</span></span>
               </button>
-              <button class="feature-point" data-shot="assets/screenshots/roll.png" data-caption="玩法洗词设置" aria-pressed="false">
+              <button class="feature-point" data-shot="assets/screenshots/roll.png" data-caption="玩法洗词设置" data-i18n-caption="features.rolling.p3Caption" aria-pressed="false">
                 <svg class="feature-tab-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.55" aria-hidden="true"><path d="M3 7h18v13H3zM3 12h18M10 11h4v4h-4zM5 7l3-4h8l3 4"/></svg>
-                <span><strong>玩法洗词</strong>悬停保险箱或花园根须启动洗词，命中后原位高亮，缺通货或已腐化时停止。</span>
+                <span><strong data-i18n="features.rolling.p3Title">玩法洗词</strong><span data-i18n="features.rolling.p3Desc">悬停保险箱或花园根须启动洗词，命中后原位高亮，缺通货或已腐化时停止。</span></span>
               </button>
             </div>
             <button class="preview" data-tilt="press" aria-haspopup="dialog">
               <span class="preview-frame"><img loading="lazy" src="assets/screenshots/map.png" alt="地图洗词条件"></span>
-              <span class="preview-label"><span>地图洗词条件</span>查看大图 ↗</span>
+              <span class="preview-label"><span data-preview-caption>地图洗词条件</span><span class="preview-zoom" data-i18n="features.viewFull">查看大图 ↗</span></span>
             </button>
           </article>
           <article class="feature-panel" id="panel-craft" role="tabpanel" aria-labelledby="tab-craft">
             <div class="feature-points">
-              <button class="feature-point" data-shot="assets/screenshots/items.png" data-caption="物品制作条件" aria-pressed="true">
+              <button class="feature-point" data-shot="assets/screenshots/items.png" data-caption="物品制作条件" data-i18n-caption="features.craft.p1Caption" aria-pressed="true">
                 <svg class="feature-tab-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.55" aria-hidden="true"><path d="M2 7h20l-4 5h-4v5l4 3H6l4-3v-5H7zM5 4h10"/></svg>
-                <span><strong>词缀与插槽</strong>单件或背包批量制作，设置焚界者、灭界者词缀，以及孔数、连孔与孔色。</span>
+                <span><strong data-i18n="features.craft.p1Title">词缀与插槽</strong><span data-i18n="features.craft.p1Desc">单件或背包批量制作，设置焚界者、灭界者词缀，以及孔数、连孔与孔色。</span></span>
               </button>
-              <button class="feature-point" data-shot="assets/screenshots/harvest.png" data-caption="花园工艺预设" aria-pressed="false">
+              <button class="feature-point" data-shot="assets/screenshots/harvest.png" data-caption="花园工艺预设" data-i18n-caption="features.craft.p2Caption" aria-pressed="false">
                 <svg class="feature-tab-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.55" aria-hidden="true"><path d="M3 21L16 8M6 18C0 6 15 6 21 3c-1 12-5 18-15 15"/></svg>
-                <span><strong>精华与花园</strong>按目标词缀配置精华和花园工艺，保存预设以便重复使用。</span>
+                <span><strong data-i18n="features.craft.p2Title">精华与花园</strong><span data-i18n="features.craft.p2Desc">按目标词缀配置精华和花园工艺，保存预设以便重复使用。</span></span>
               </button>
-              <button class="feature-point" data-shot="assets/screenshots/craft-planner.png" data-caption="离线模拟器起手底材" aria-pressed="false">
+              <button class="feature-point" data-shot="assets/screenshots/craft-planner.png" data-caption="离线模拟器起手底材" data-i18n-caption="features.craft.p3Caption" aria-pressed="false">
                 <svg class="feature-tab-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.55" aria-hidden="true"><path d="M2 4h20v13H2zM12 17v4M7 21h10M10 8l5 3-5 3z"/></svg>
-                <span><strong>双服离线模拟</strong>从游戏复制装备导入，模拟工艺并查看属性与 DPS，导出 PoB 或游戏格式文本。</span>
+                <span><strong data-i18n="features.craft.p3Title">双服离线模拟</strong><span data-i18n="features.craft.p3Desc">从游戏复制装备导入，模拟工艺并查看属性与 DPS，导出 PoB 或游戏格式文本。</span></span>
               </button>
             </div>
             <button class="preview" data-tilt="press" aria-haspopup="dialog">
               <span class="preview-frame"><img loading="lazy" src="assets/screenshots/items.png" alt="物品制作条件"></span>
-              <span class="preview-label"><span>物品制作条件</span>查看大图 ↗</span>
+              <span class="preview-label"><span data-preview-caption>物品制作条件</span><span class="preview-zoom" data-i18n="features.viewFull">查看大图 ↗</span></span>
             </button>
           </article>
           <article class="feature-panel" id="panel-runs" role="tabpanel" aria-labelledby="tab-runs">
             <div class="feature-points">
-              <button class="feature-point" data-shot="assets/screenshots/dashboard.png" data-caption="流放主页与一键开刷" aria-pressed="true">
+              <button class="feature-point" data-shot="assets/screenshots/dashboard.png" data-caption="流放主页与一键开刷" data-i18n-caption="features.runs.p1Caption" aria-pressed="true">
                 <svg class="feature-tab-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.55" aria-hidden="true"><path d="M3 3v18h18M6 15l5-6 4 3 6-8m-6 0h6v6"/></svg>
-                <span><strong>一键开刷</strong>把入库、喝药、查价与计时组合起来，从主页一起启动。</span>
+                <span><strong data-i18n="features.runs.p1Title">一键开刷</strong><span data-i18n="features.runs.p1Desc">把入库、喝药、查价与计时组合起来，从主页一起启动。</span></span>
               </button>
-              <button class="feature-point" data-shot="assets/screenshots/cost.png" data-caption="刷图追踪与成本设置" aria-pressed="false">
+              <button class="feature-point" data-shot="assets/screenshots/cost.png" data-caption="刷图追踪与成本设置" data-i18n-caption="features.runs.p2Caption" aria-pressed="false">
                 <svg class="feature-tab-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.55" aria-hidden="true"><path d="M2 5l7-3 6 3 7-3v17l-7 3-6-3-7 3zM9 2v17M15 5v17"/></svg>
-                <span><strong>地图追踪</strong>按图计时，记录死亡和传送门使用次数。设置单图成本，入库时归集掉落。</span>
+                <span><strong data-i18n="features.runs.p2Title">地图追踪</strong><span data-i18n="features.runs.p2Desc">按图计时，记录死亡和传送门使用次数。设置单图成本，入库时归集掉落。</span></span>
               </button>
-              <button class="feature-point" data-shot="assets/screenshots/track.png" data-caption="历史战绩筛选与导出" aria-pressed="false">
+              <button class="feature-point" data-shot="assets/screenshots/track.png" data-caption="历史战绩筛选与导出" data-i18n-caption="features.runs.p3Caption" aria-pressed="false">
                 <svg class="feature-tab-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.55" aria-hidden="true"><path d="M2 20h20M5 16v-4M12 16V8M19 16V3"/></svg>
-                <span><strong>收益复盘</strong>比较毛收益、净收益与时薪，按地图和日期筛选历史战绩，导出 CSV。</span>
+                <span><strong data-i18n="features.runs.p3Title">收益复盘</strong><span data-i18n="features.runs.p3Desc">比较毛收益、净收益与时薪，按地图和日期筛选历史战绩，导出 CSV。</span></span>
               </button>
             </div>
             <button class="preview" data-tilt="press" aria-haspopup="dialog">
               <span class="preview-frame"><img loading="lazy" src="assets/screenshots/dashboard.png" alt="流放主页与一键开刷"></span>
-              <span class="preview-label"><span>流放主页与一键开刷</span>查看大图 ↗</span>
+              <span class="preview-label"><span data-preview-caption>流放主页与一键开刷</span><span class="preview-zoom" data-i18n="features.viewFull">查看大图 ↗</span></span>
             </button>
           </article>
           <article class="feature-panel" id="panel-combat" role="tabpanel" aria-labelledby="tab-combat">
             <div class="feature-points">
-              <button class="feature-point" data-shot="assets/screenshots/bag.png" data-caption="入库格子与黑名单" aria-pressed="true">
+              <button class="feature-point" data-shot="assets/screenshots/bag.png" data-caption="入库格子与黑名单" data-i18n-caption="features.combat.p1Caption" aria-pressed="true">
                 <svg class="feature-tab-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.55" aria-hidden="true"><path d="M4 21V9a8 7 0 0 1 16 0v12zM7 21v-8h10v8M9 8h6"/></svg>
-                <span><strong>背包入库</strong>划定保留格，设置物品黑名单，按背包布局一键入库。</span>
+                <span><strong data-i18n="features.combat.p1Title">背包入库</strong><span data-i18n="features.combat.p1Desc">划定保留格，设置物品黑名单，按背包布局一键入库。</span></span>
               </button>
-              <button class="feature-point" data-shot="assets/screenshots/pickup.png" data-caption="仓库与君锋镇取件" aria-pressed="false">
+              <button class="feature-point" data-shot="assets/screenshots/pickup.png" data-caption="仓库与君锋镇取件" data-i18n-caption="features.combat.p2Caption" aria-pressed="false">
                 <svg class="feature-tab-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.55" aria-hidden="true"><path d="M3 20V8l9-6 9 6v12zM7 20V10h10v10M7 14h10"/></svg>
-                <span><strong>仓库与君锋镇</strong>按搜索结果取出仓库高亮物品，也能从君锋镇奖励格取件。</span>
+                <span><strong data-i18n="features.combat.p2Title">仓库与君锋镇</strong><span data-i18n="features.combat.p2Desc">按搜索结果取出仓库高亮物品，也能从君锋镇奖励格取件。</span></span>
               </button>
-              <button class="feature-point" data-shot="assets/screenshots/combat.png" data-caption="喝药与安全区保护" aria-pressed="false">
+              <button class="feature-point" data-shot="assets/screenshots/combat.png" data-caption="喝药与安全区保护" data-i18n-caption="features.combat.p3Caption" aria-pressed="false">
                 <svg class="feature-tab-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.55" aria-hidden="true"><path d="M12 2l9 4v6q-1 6-9 10-8-4-9-10V6zM8 11h8M12 7v8"/></svg>
-                <span><strong>战斗辅助</strong>配置喝药、自动按键与一键回城，进入安全区自动暂停喝药。</span>
+                <span><strong data-i18n="features.combat.p3Title">战斗辅助</strong><span data-i18n="features.combat.p3Desc">配置喝药、自动按键与一键回城，进入安全区自动暂停喝药。</span></span>
               </button>
             </div>
             <button class="preview" data-tilt="press" aria-haspopup="dialog">
               <span class="preview-frame"><img loading="lazy" src="assets/screenshots/bag.png" alt="入库格子与黑名单"></span>
-              <span class="preview-label"><span>入库格子与黑名单</span>查看大图 ↗</span>
+              <span class="preview-label"><span data-preview-caption>入库格子与黑名单</span><span class="preview-zoom" data-i18n="features.viewFull">查看大图 ↗</span></span>
             </button>
           </article>
           <article class="feature-panel" id="panel-story" role="tabpanel" aria-labelledby="tab-story">
             <div class="feature-points">
-              <button class="feature-point" data-shot="assets/screenshots/story.png" data-caption="剧情路线与技能预设" aria-pressed="true">
+              <button class="feature-point" data-shot="assets/screenshots/story.png" data-caption="剧情路线与技能预设" data-i18n-caption="features.story.p1Caption" aria-pressed="true">
                 <svg class="feature-tab-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.55" aria-hidden="true"><path d="M12 6Q7 2 2 4v15q5-2 10 2 5-4 10-2V4Q17 2 12 6v15"/></svg>
-                <span><strong>十章开荒</strong>剧情浮窗随进图自动跳步，分段计时，独立切换路线与技能预设。</span>
+                <span><strong data-i18n="features.story.p1Title">十章开荒</strong><span data-i18n="features.story.p1Desc">剧情浮窗随进图自动跳步，分段计时，独立切换路线与技能预设。</span></span>
               </button>
               <div class="feature-point">
                 <svg class="feature-tab-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.55" aria-hidden="true"><path d="M3 21h18M5 21V9l7-7 7 7v12M9 21v-7a3 3 0 1 1 6 0v7"/></svg>
-                <span><strong>圣所路线</strong>识别房间与楼层地图，根据当前策略规划路线。</span>
+                <span><strong data-i18n="features.story.p2Title">圣所路线</strong><span data-i18n="features.story.p2Desc">识别房间与楼层地图，根据当前策略规划路线。</span></span>
               </div>
-              <button class="feature-point" data-shot="assets/screenshots/recipe.png" data-caption="商店配方设置" aria-pressed="false">
+              <button class="feature-point" data-shot="assets/screenshots/recipe.png" data-caption="商店配方设置" data-i18n-caption="features.story.p3Caption" aria-pressed="false">
                 <svg class="feature-tab-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.55" aria-hidden="true"><path d="M3 5h18v14H3zM3 10h18M9 13h6"/></svg>
-                <span><strong>仓库配方</strong>从仓库取出混沌配方所需物品。</span>
+                <span><strong data-i18n="features.story.p3Title">仓库配方</strong><span data-i18n="features.story.p3Desc">从仓库取出混沌配方所需物品。</span></span>
               </button>
-              <button class="feature-point" data-shot="assets/screenshots/regex.png" data-caption="商店搜索正则" aria-pressed="false">
+              <button class="feature-point" data-shot="assets/screenshots/regex.png" data-caption="商店搜索正则" data-i18n-caption="features.story.p4Caption" aria-pressed="false">
                 <svg class="feature-tab-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.55" aria-hidden="true"><path d="M7 4H3v16h4M17 4h4v16h-4M12 7v10M8 10l8 4M8 14l8-4"/></svg>
-                <span><strong>搜索正则</strong>生成商店、地图和野兽搜索正则。</span>
+                <span><strong data-i18n="features.story.p4Title">搜索正则</strong><span data-i18n="features.story.p4Desc">生成商店、地图和野兽搜索正则。</span></span>
               </button>
             </div>
             <button class="preview" data-tilt="press" aria-haspopup="dialog">
               <span class="preview-frame"><img loading="lazy" src="assets/screenshots/story.png" alt="剧情路线与技能预设"></span>
-              <span class="preview-label"><span>剧情路线与技能预设</span>查看大图 ↗</span>
+              <span class="preview-label"><span data-preview-caption>剧情路线与技能预设</span><span class="preview-zoom" data-i18n="features.viewFull">查看大图 ↗</span></span>
             </button>
           </article>
           <article class="feature-panel" id="panel-tools" role="tabpanel" aria-labelledby="tab-tools">
             <div class="feature-points">
-              <button class="feature-point" data-shot="assets/screenshots/localization.png" data-caption="Steam 国际服游戏汉化" aria-pressed="true">
+              <button class="feature-point" data-shot="assets/screenshots/localization.png" data-caption="Steam 国际服游戏汉化" data-i18n-caption="features.tools.p1Caption" aria-pressed="true">
                 <svg class="feature-tab-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.55" aria-hidden="true"><path d="M12 2a10 10 0 1 0 .01 0M2 12h20M12 2q-10 10 0 20 10-10 0-20"/></svg>
-                <span><strong>Steam 国际服汉化</strong>切换简繁中文，备份或还原游戏文件，开启游戏内市集翻译。</span>
+                <span><strong data-i18n="features.tools.p1Title">Steam 国际服汉化</strong><span data-i18n="features.tools.p1Desc">切换简繁中文，备份或还原游戏文件，开启游戏内市集翻译。</span></span>
               </button>
-              <button class="feature-point" data-shot="assets/screenshots/tools.png" data-caption="工具站目录" aria-pressed="false">
+              <button class="feature-point" data-shot="assets/screenshots/tools.png" data-caption="工具站目录" data-i18n-caption="features.tools.p2Caption" aria-pressed="false">
                 <svg class="feature-tab-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.55" aria-hidden="true"><path d="M3 3h18v14H3zM7 21h10M12 17v4M3 7h18"/></svg>
-                <span><strong>双服与工具站</strong>按服管理账号与赛季，收藏、排序常用攻略和交易站点。</span>
+                <span><strong data-i18n="features.tools.p2Title">双服与工具站</strong><span data-i18n="features.tools.p2Desc">按服管理账号与赛季，收藏、排序常用攻略和交易站点。</span></span>
               </button>
-              <button class="feature-point" data-shot="assets/screenshots/quick.png" data-caption="速搜与快捷动作" aria-pressed="false">
+              <button class="feature-point" data-shot="assets/screenshots/quick.png" data-caption="速搜与快捷动作" data-i18n-caption="features.tools.p3Caption" aria-pressed="false">
                 <svg class="feature-tab-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.55" aria-hidden="true"><path d="M18 10a8 8 0 1 1-16 0 8 8 0 1 1 16 0M16 16l6 6M7 10h6"/></svg>
-                <span><strong>速搜与配置</strong>按 Ctrl+K 跳转功能、查找设置或重开向导，配置快捷键与侧栏模块。</span>
+                <span><strong data-i18n="features.tools.p3Title">速搜与配置</strong><span data-i18n="features.tools.p3Desc">按 Ctrl+K 跳转功能、查找设置或重开向导，配置快捷键与侧栏模块。</span></span>
               </button>
             </div>
             <button class="preview" data-tilt="press" aria-haspopup="dialog">
               <span class="preview-frame"><img loading="lazy" src="assets/screenshots/localization.png" alt="Steam 国际服游戏汉化"></span>
-              <span class="preview-label"><span>Steam 国际服游戏汉化</span>查看大图 ↗</span>
+              <span class="preview-label"><span data-preview-caption>Steam 国际服游戏汉化</span><span class="preview-zoom" data-i18n="features.viewFull">查看大图 ↗</span></span>
             </button>
           </article>
         </div>
@@ -400,34 +404,34 @@
       <div class="container">
         <div class="section-head reveal-cinematic" data-reveal>
           <div class="gothic-divider" aria-hidden="true"><span class="gothic-diamond"></span></div>
-          <p class="section-kicker">IN-GAME OVERLAY SHOWCASE</p>
-          <h2 class="section-title">悬停即显，毫秒洞悉市集行情</h2>
-          <p class="section-desc">鼠标划过下方经典装备，预览游戏内浮窗联动效果。</p>
+          <p class="section-kicker" data-i18n="showcase.kicker">IN-GAME OVERLAY SHOWCASE</p>
+          <h2 class="section-title" data-i18n="showcase.title">悬停即显，毫秒洞悉市集行情</h2>
+          <p class="section-desc" data-i18n="showcase.desc">鼠标划过下方经典装备，预览游戏内浮窗联动效果。</p>
         </div>
 
         <div class="showcase-stage gothic-frame reveal-mask" data-reveal>
-          <div class="showcase-relics" role="tablist" aria-label="切换展示物品">
+          <div class="showcase-relics" role="tablist" aria-label="切换展示物品" data-i18n-aria-label="showcase.tablistAria">
             <button class="relic-card is-active" type="button" data-showcase="mageblood" data-rarity="unique">
-              <span class="relic-icon"><img src="assets/items/mageblood.png" alt="魔血"></span>
+              <span class="relic-icon"><img src="assets/items/mageblood.png" alt="魔血" data-i18n-alt="showcase.card.magebloodName"></span>
               <span class="relic-info">
-                <strong class="rarity-unique">魔血</strong>
-                <span>重革腰带 · 传奇</span>
+                <strong class="rarity-unique" data-i18n="showcase.card.magebloodName">魔血</strong>
+                <span data-i18n="showcase.card.magebloodSub">重革腰带 · 传奇</span>
               </span>
             </button>
 
             <button class="relic-card" type="button" data-showcase="spinebow" data-rarity="rare">
-              <span class="relic-icon"><img src="assets/items/spine-bow.png" alt="灾厄断弦"></span>
+              <span class="relic-icon"><img src="assets/items/spine-bow.png" alt="灾厄断弦" data-i18n-alt="showcase.card.spinebowName"></span>
               <span class="relic-info">
-                <strong class="rarity-rare">灾厄断弦</strong>
-                <span>脊弓 · 破裂三 T1</span>
+                <strong class="rarity-rare" data-i18n="showcase.card.spinebowName">灾厄断弦</strong>
+                <span data-i18n="showcase.card.spinebowSub">脊弓 · 破裂三 T1</span>
               </span>
             </button>
 
             <button class="relic-card" type="button" data-showcase="awakened" data-rarity="gem">
-              <span class="relic-icon"><img src="assets/items/awakened-multistrike.png" alt="觉醒：多重打击"></span>
+              <span class="relic-icon"><img src="assets/items/awakened-multistrike.png" alt="觉醒：多重打击" data-i18n-alt="showcase.card.awakenedName"></span>
               <span class="relic-info">
-                <strong class="rarity-gem">觉醒：多重打击</strong>
-                <span>5 级 / 20% 品质</span>
+                <strong class="rarity-gem" data-i18n="showcase.card.awakenedName">觉醒：多重打击</strong>
+                <span data-i18n="showcase.card.awakenedSub">5 级 / 20% 品质</span>
               </span>
             </button>
           </div>
@@ -446,7 +450,7 @@
               <div class="po-head">
                 <span class="po-head-title">
                   <img src="assets/logo.png" width="18" height="18" alt="">
-                  流放助手 · 悬停查价浮窗
+                  <span data-i18n="showcase.overlayTitle">流放助手 · 悬停查价浮窗</span>
                 </span>
                 <span class="po-rate-pill">
                   <img src="assets/currency/divine-orb.png" alt="">
@@ -473,9 +477,9 @@
       <div class="container">
         <div class="section-head reveal-cinematic" data-reveal>
           <div class="gothic-divider" aria-hidden="true"><span class="gothic-diamond"></span></div>
-          <p class="section-kicker">RELEASE CHRONICLES</p>
-          <h2 class="section-title">版本更新历程</h2>
-          <p class="section-desc">整理自仓库真实发布日志，点击版本展开详情。</p>
+          <p class="section-kicker" data-i18n="changelog.kicker">RELEASE CHRONICLES</p>
+          <h2 class="section-title" data-i18n="changelog.title">版本更新历程</h2>
+          <p class="section-desc" data-i18n="changelog.desc">整理自仓库真实发布日志，点击版本展开详情。</p>
         </div>
 
         <div class="timeline reveal-cinematic reveal-delay-1" data-reveal>
@@ -485,16 +489,16 @@
               <button class="timeline-toggle" type="button" aria-expanded="true">
                 <span class="timeline-head-left">
                   <span class="ver-pill ver-pill--latest">v2.9.1</span>
-                  <span class="timeline-summary">玩法洗词高分屏防误触与多地形识别提速修复、地图追踪计时统一收口及国服 3.30 地图双文案兼容</span>
+                  <span class="timeline-summary" data-i18n="changelog.v291.summary">玩法洗词高分屏防误触与多地形识别提速修复、地图追踪计时统一收口及国服 3.30 地图双文案兼容</span>
                 </span>
                 <svg class="timeline-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
               </button>
               <div class="timeline-body">
                 <ul class="timeline-list">
-                  <li><span class="change-kind fixed">修复</span>玩法洗词加固高分屏与自动延迟下的通货点击及悬停唤起时序，修复点击过快误触角色移动，并强化急停与失焦防卡键保护。</li>
-                  <li><span class="change-kind fixed">修复</span>修复玩法洗词在暗色调地图下的粘连丢卡、反复全图回退与识别超时问题，显著提升启动及连续洗词速度；同步修复亮白雪地与暗树根背景下的魔法/未鉴定/稀有卡片截断、粘连误判与假字符干扰。</li>
-                  <li><span class="change-kind improved">优化</span>取消单独的刷图计时暂停开关，统一由「地图追踪」控制计时与掉落记录；全局急停不再误暂停计时，隐藏浮窗不影响后台统计，老配置升级后自动平滑恢复。</li>
-                  <li><span class="change-kind fixed">修复</span>补齐国服 3.30 官方地图词缀 4 组双文案兼容（含「怪物生命总增 / 怪物的生命总增」等）并优化对应仓库过滤正则，杜绝洗图黑白名单漏判。</li>
+                  <li><span class="change-kind fixed" data-i18n="changelog.kind.fixed">修复</span><span data-i18n="changelog.v291.i1">玩法洗词加固高分屏与自动延迟下的通货点击及悬停唤起时序，修复点击过快误触角色移动，并强化急停与失焦防卡键保护。</span></li>
+                  <li><span class="change-kind fixed" data-i18n="changelog.kind.fixed">修复</span><span data-i18n="changelog.v291.i2">修复玩法洗词在暗色调地图下的粘连丢卡、反复全图回退与识别超时问题，显著提升启动及连续洗词速度；同步修复亮白雪地与暗树根背景下的魔法/未鉴定/稀有卡片截断、粘连误判与假字符干扰。</span></li>
+                  <li><span class="change-kind improved" data-i18n="changelog.kind.improved">优化</span><span data-i18n="changelog.v291.i3">取消单独的刷图计时暂停开关，统一由「地图追踪」控制计时与掉落记录；全局急停不再误暂停计时，隐藏浮窗不影响后台统计，老配置升级后自动平滑恢复。</span></li>
+                  <li><span class="change-kind fixed" data-i18n="changelog.kind.fixed">修复</span><span data-i18n="changelog.v291.i4">补齐国服 3.30 官方地图词缀 4 组双文案兼容（含「怪物生命总增 / 怪物的生命总增」等）并优化对应仓库过滤正则，杜绝洗图黑白名单漏判。</span></li>
                 </ul>
               </div>
             </div>
@@ -506,16 +510,16 @@
               <button class="timeline-toggle" type="button" aria-expanded="false">
                 <span class="timeline-head-left">
                   <span class="ver-pill">v2.9.0</span>
-                  <span class="timeline-summary">查价浮窗原生风格重塑、魔物园自动取件、浮士德改价浮窗、做装性价比模式与全自动自适应时序</span>
+                  <span class="timeline-summary" data-i18n="changelog.v290.summary">查价浮窗原生风格重塑、魔物园自动取件、浮士德改价浮窗、做装性价比模式与全自动自适应时序</span>
                 </span>
                 <svg class="timeline-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
               </button>
               <div class="timeline-body" inert>
                 <ul class="timeline-list">
-                  <li><span class="change-kind improved">升级</span>市集查价浮窗全面重塑为游戏原生风格，价格与奇术之尘改用图标展示、挂单详情分组并还原原生 Alt 样式；支持全局及四大核心浮窗自定义字号倍率，独立操作悬浮按钮同步换装原生风格。</li>
-                  <li><span class="change-kind added">新增</span>新增魔物园猎魔笔记自动封印取件、浮士德商人面板识别与游戏内改价浮窗、改造/点金智能崇高石选项、国际服一键重置英文原版与第三方补丁残留精准诊断。</li>
-                  <li><span class="change-kind improved">升级</span>做装规划器新增性价比模式、低物等底材断点比价与预设持久化，并补齐重铸台独占垫词、花园同类倾向、抗性互换与野兽真实价源；PoB 构筑诊断新增召唤物生存体检；全自动操作全面接入自适应时序。</li>
-                  <li><span class="change-kind improved">优化</span>商店配方合入存取取件、侧边栏取消分区并支持拖拽排序、界面模板入口全局统一、国服资产出售建议与剧情浮窗聚焦优化；修复守望之眼寻优偏差、3.30 灌注负面辅助导出、未鉴定带前缀装备占位、仓库多格取件跳过与玩法洗词误中止等问题。</li>
+                  <li><span class="change-kind improved" data-i18n="changelog.kind.upgraded">升级</span><span data-i18n="changelog.v290.i1">市集查价浮窗全面重塑为游戏原生风格，价格与奇术之尘改用图标展示、挂单详情分组并还原原生 Alt 样式；支持全局及四大核心浮窗自定义字号倍率，独立操作悬浮按钮同步换装原生风格。</span></li>
+                  <li><span class="change-kind added" data-i18n="changelog.kind.added">新增</span><span data-i18n="changelog.v290.i2">新增魔物园猎魔笔记自动封印取件、浮士德商人面板识别与游戏内改价浮窗、改造/点金智能崇高石选项、国际服一键重置英文原版与第三方补丁残留精准诊断。</span></li>
+                  <li><span class="change-kind improved" data-i18n="changelog.kind.upgraded">升级</span><span data-i18n="changelog.v290.i3">做装规划器新增性价比模式、低物等底材断点比价与预设持久化，并补齐重铸台独占垫词、花园同类倾向、抗性互换与野兽真实价源；PoB 构筑诊断新增召唤物生存体检；全自动操作全面接入自适应时序。</span></li>
+                  <li><span class="change-kind improved" data-i18n="changelog.kind.improved">优化</span><span data-i18n="changelog.v290.i4">商店配方合入存取取件、侧边栏取消分区并支持拖拽排序、界面模板入口全局统一、国服资产出售建议与剧情浮窗聚焦优化；修复守望之眼寻优偏差、3.30 灌注负面辅助导出、未鉴定带前缀装备占位、仓库多格取件跳过与玩法洗词误中止等问题。</span></li>
                 </ul>
               </div>
             </div>
@@ -527,16 +531,16 @@
               <button class="timeline-toggle" type="button" aria-expanded="false">
                 <span class="timeline-head-left">
                   <span class="ver-pill">v2.8.0</span>
-                  <span class="timeline-summary">3.30 做装最优路径与君锋镇重铸台、视觉判空一键入库、Win32 常驻探针去卡顿与多模块体验修复</span>
+                  <span class="timeline-summary" data-i18n="changelog.v280.summary">3.30 做装最优路径与君锋镇重铸台、视觉判空一键入库、Win32 常驻探针去卡顿与多模块体验修复</span>
                 </span>
                 <svg class="timeline-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
               </button>
               <div class="timeline-body" inert>
                 <ul class="timeline-list">
-                  <li><span class="change-kind improved">升级</span>做装规划器全面升级 3.30 精确最优路径试算，新增君锋镇重铸台双模式、目标词缀匹配池与官方市集联动估价（AND + COUNT）及耗材覆盖价偏离提醒。</li>
-                  <li><span class="change-kind added">新增</span>一键入库新增视觉判空模式并支持 3.30「内脏」2×2 占位；首页新增词缀与画面修改兼容性只读检测；支持国际服新版本兼容探测、首次启动区服确认与热键一键切换安全键。</li>
-                  <li><span class="change-kind improved">优化</span>游戏进程与 Client.txt 探测迁入轻量常驻 Win32 探针并移除浮窗全局鼠标钩子，彻底消除长时间运行卡顿；细分 14 类查价异常引导、地图 18 条跨阶词缀双档展示、仓库 OCR 提速与 PoB 永恒珠宝预解压 LUT 加速。</li>
-                  <li><span class="change-kind fixed">修复</span>修复 PoB 永恒珠宝抄作业重算偏差与 27 个转化基石黑名单、国际服同名底材多维消歧、价格补丁比较符尾缀（如 =&lt;1C）、玩法洗词透底漏检、刷图记录原子落盘及做装规划器多项边界问题。</li>
+                  <li><span class="change-kind improved" data-i18n="changelog.kind.upgraded">升级</span><span data-i18n="changelog.v280.i1">做装规划器全面升级 3.30 精确最优路径试算，新增君锋镇重铸台双模式、目标词缀匹配池与官方市集联动估价（AND + COUNT）及耗材覆盖价偏离提醒。</span></li>
+                  <li><span class="change-kind added" data-i18n="changelog.kind.added">新增</span><span data-i18n="changelog.v280.i2">一键入库新增视觉判空模式并支持 3.30「内脏」2×2 占位；首页新增词缀与画面修改兼容性只读检测；支持国际服新版本兼容探测、首次启动区服确认与热键一键切换安全键。</span></li>
+                  <li><span class="change-kind improved" data-i18n="changelog.kind.improved">优化</span><span data-i18n="changelog.v280.i3">游戏进程与 Client.txt 探测迁入轻量常驻 Win32 探针并移除浮窗全局鼠标钩子，彻底消除长时间运行卡顿；细分 14 类查价异常引导、地图 18 条跨阶词缀双档展示、仓库 OCR 提速与 PoB 永恒珠宝预解压 LUT 加速。</span></li>
+                  <li><span class="change-kind fixed" data-i18n="changelog.kind.fixed">修复</span><span data-i18n="changelog.v280.i4">修复 PoB 永恒珠宝抄作业重算偏差与 27 个转化基石黑名单、国际服同名底材多维消歧、价格补丁比较符尾缀（如 =&lt;1C）、玩法洗词透底漏检、刷图记录原子落盘及做装规划器多项边界问题。</span></li>
                 </ul>
               </div>
             </div>
@@ -548,16 +552,16 @@
               <button class="timeline-toggle" type="button" aria-expanded="false">
                 <span class="timeline-head-left">
                   <span class="ver-pill">v2.7.0</span>
-                  <span class="timeline-summary">PoB 在线云端计算与 3.30 佣兵 BD、国际服官网版内置汉化、极速查价浮窗与高权限热键加固</span>
+                  <span class="timeline-summary" data-i18n="changelog.v270.summary">PoB 在线云端计算与 3.30 佣兵 BD、国际服官网版内置汉化、极速查价浮窗与高权限热键加固</span>
                 </span>
                 <svg class="timeline-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
               </button>
               <div class="timeline-body" inert>
                 <ul class="timeline-list">
-                  <li><span class="change-kind improved">升级</span>PoB 构筑顾问新增在线云端计算模式（无需安装本机 PoB），全链路适配 3.30 佣兵主力输出 BD，并接入构筑健康评分、换装风险提示与市集排序免重扫。</li>
-                  <li><span class="change-kind added">新增</span>正式支持国际服官网独立版内置汉化与一键还原，目录支持官网版 / Steam 版切换与独立记忆（市集翻译暂仅支持 Steam 版）。</li>
-                  <li><span class="change-kind improved">升级</span>悬停查价重构为按键即刻弹窗并支持随时切查，新增挂单词缀悬停预览、传奇奇术之尘估算与一键进藏身处，接入国服价格库快照并优化高价改造词缀三列排序。</li>
-                  <li><span class="change-kind improved">优化</span>接入高权限原生热键桥接、急停直连与一键入库后台预热；补齐 3.30 地图「仅限稀有」等详细词缀头解析并修复做装续做通货回滚；优化玩法洗词 4K 悬浮体验与实用工具站 QQ 群入口。</li>
+                  <li><span class="change-kind improved" data-i18n="changelog.kind.upgraded">升级</span><span data-i18n="changelog.v270.i1">PoB 构筑顾问新增在线云端计算模式（无需安装本机 PoB），全链路适配 3.30 佣兵主力输出 BD，并接入构筑健康评分、换装风险提示与市集排序免重扫。</span></li>
+                  <li><span class="change-kind added" data-i18n="changelog.kind.added">新增</span><span data-i18n="changelog.v270.i2">正式支持国际服官网独立版内置汉化与一键还原，目录支持官网版 / Steam 版切换与独立记忆（市集翻译暂仅支持 Steam 版）。</span></li>
+                  <li><span class="change-kind improved" data-i18n="changelog.kind.upgraded">升级</span><span data-i18n="changelog.v270.i3">悬停查价重构为按键即刻弹窗并支持随时切查，新增挂单词缀悬停预览、传奇奇术之尘估算与一键进藏身处，接入国服价格库快照并优化高价改造词缀三列排序。</span></li>
+                  <li><span class="change-kind improved" data-i18n="changelog.kind.improved">优化</span><span data-i18n="changelog.v270.i4">接入高权限原生热键桥接、急停直连与一键入库后台预热；补齐 3.30 地图「仅限稀有」等详细词缀头解析并修复做装续做通货回滚；优化玩法洗词 4K 悬浮体验与实用工具站 QQ 群入口。</span></li>
                 </ul>
               </div>
             </div>
@@ -569,15 +573,15 @@
               <button class="timeline-toggle" type="button" aria-expanded="false">
                 <span class="timeline-head-left">
                   <span class="ver-pill">v2.6.4</span>
-                  <span class="timeline-summary">国服自动价格库与全自动 D:C 汇率、免重登内置市集窗口与全站交互精简</span>
+                  <span class="timeline-summary" data-i18n="changelog.v264.summary">国服自动价格库与全自动 D:C 汇率、免重登内置市集窗口与全站交互精简</span>
                 </span>
                 <svg class="timeline-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
               </button>
               <div class="timeline-body" inert>
                 <ul class="timeline-list">
-                  <li><span class="change-kind added">新增</span>接入统一国服价格库与全自动 D:C 汇率获取，打通查价、刷图收益、仓库资产、做装模拟、浮士德、高价底材与 PoB 成本估算，并为国服开放仓库资产统计与一键查实价。</li>
-                  <li><span class="change-kind fixed">修复</span>修复高价底材国服核价无挂单问题并新增共享登录态内置官方市集窗口（点击直达不再跳登录页）；修复国服地图与蓝图词缀英文残留并支持存量自动自愈；修复主窗口圆角裁剪、深浅色底色与最大化/全屏态同步。</li>
-                  <li><span class="change-kind improved">优化</span>玩法洗词升级保留最近 10 次识别回显；制作页重构必选/挑选词缀双栏面板；存取页新增快捷重校准背包网格入口；全站接入 14 处高清中文实机校准示例与灯箱大图并精简多处冗余按钮与弹窗。</li>
+                  <li><span class="change-kind added" data-i18n="changelog.kind.added">新增</span><span data-i18n="changelog.v264.i1">接入统一国服价格库与全自动 D:C 汇率获取，打通查价、刷图收益、仓库资产、做装模拟、浮士德、高价底材与 PoB 成本估算，并为国服开放仓库资产统计与一键查实价。</span></li>
+                  <li><span class="change-kind fixed" data-i18n="changelog.kind.fixed">修复</span><span data-i18n="changelog.v264.i2">修复高价底材国服核价无挂单问题并新增共享登录态内置官方市集窗口（点击直达不再跳登录页）；修复国服地图与蓝图词缀英文残留并支持存量自动自愈；修复主窗口圆角裁剪、深浅色底色与最大化/全屏态同步。</span></li>
+                  <li><span class="change-kind improved" data-i18n="changelog.kind.improved">优化</span><span data-i18n="changelog.v264.i3">玩法洗词升级保留最近 10 次识别回显；制作页重构必选/挑选词缀双栏面板；存取页新增快捷重校准背包网格入口；全站接入 14 处高清中文实机校准示例与灯箱大图并精简多处冗余按钮与弹窗。</span></li>
                 </ul>
               </div>
             </div>
@@ -589,14 +593,14 @@
               <button class="timeline-toggle" type="button" aria-expanded="false">
                 <span class="timeline-head-left">
                   <span class="ver-pill">v2.6.3</span>
-                  <span class="timeline-summary">修复正式安装包开启国际服市集翻译误报错与发版冒烟校验加固</span>
+                  <span class="timeline-summary" data-i18n="changelog.v263.summary">修复正式安装包开启国际服市集翻译误报错与发版冒烟校验加固</span>
                 </span>
                 <svg class="timeline-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
               </button>
               <div class="timeline-body" inert>
                 <ul class="timeline-list">
-                  <li><span class="change-kind fixed">修复</span>修正正式安装包下内置市集词库完整性校验逻辑，彻底解决 Steam 国际服开启「市集翻译」必报「校验期间市集组件或词库发生变化，请重新启用」且开关回退的问题。</li>
-                  <li><span class="change-kind improved">加固</span>实机确认 Steam 国际服 3.30.0f 兼容匹配，并将安装版市集翻译启用校验纳入发版冒烟门禁。</li>
+                  <li><span class="change-kind fixed" data-i18n="changelog.kind.fixed">修复</span><span data-i18n="changelog.v263.i1">修正正式安装包下内置市集词库完整性校验逻辑，彻底解决 Steam 国际服开启「市集翻译」必报「校验期间市集组件或词库发生变化，请重新启用」且开关回退的问题。</span></li>
+                  <li><span class="change-kind improved" data-i18n="changelog.kind.hardened">加固</span><span data-i18n="changelog.v263.i2">实机确认 Steam 国际服 3.30.0f 兼容匹配，并将安装版市集翻译启用校验纳入发版冒烟门禁。</span></li>
                 </ul>
               </div>
             </div>
@@ -608,16 +612,16 @@
               <button class="timeline-toggle" type="button" aria-expanded="false">
                 <span class="timeline-head-left">
                   <span class="ver-pill">v2.6.2</span>
-                  <span class="timeline-summary">PoB 构筑诊断与抄作业路线升级、13 页界面焕新与运行期静默版本检测</span>
+                  <span class="timeline-summary" data-i18n="changelog.v262.summary">PoB 构筑诊断与抄作业路线升级、13 页界面焕新与运行期静默版本检测</span>
                 </span>
                 <svg class="timeline-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
               </button>
               <div class="timeline-body" inert>
                 <ul class="timeline-list">
-                  <li><span class="change-kind improved">升级</span>全面重构 PoB 构筑诊断与换装优化：支持 poe.ninja / pobb.in 等链接直导与 3.30 适配、多技能联合输出与高阶体检、每 D 性价比排序与低成本自改、守望之眼三相与珠宝市集试算，以及参考 PoB 三步走抄作业路线。</li>
-                  <li><span class="change-kind improved">优化</span>统一全站骨架并打磨 13 个核心页面布局与操作动线，补齐 175 个做装材料真实图标；首次启动精简为单步区服确认，支持游戏窗口比例自动定位与可视化框选示意。</li>
-                  <li><span class="change-kind added">新增</span>运行期静默版本检测：定时及切回窗口时后台检测更新，仅在顶栏轻量提示，绝不偷跑下载或抢占游戏焦点。</li>
-                  <li><span class="change-kind fixed">修复</span>修复传奇已捕获野兽查价、价格补丁尾缀导致洗图通货预检误拦、查价悬浮窗焦点恢复与刷图战绩分页越界，加固玩法洗词校验并细化云电脑/虚拟盘汉化诊断。</li>
+                  <li><span class="change-kind improved" data-i18n="changelog.kind.upgraded">升级</span><span data-i18n="changelog.v262.i1">全面重构 PoB 构筑诊断与换装优化：支持 poe.ninja / pobb.in 等链接直导与 3.30 适配、多技能联合输出与高阶体检、每 D 性价比排序与低成本自改、守望之眼三相与珠宝市集试算，以及参考 PoB 三步走抄作业路线。</span></li>
+                  <li><span class="change-kind improved" data-i18n="changelog.kind.improved">优化</span><span data-i18n="changelog.v262.i2">统一全站骨架并打磨 13 个核心页面布局与操作动线，补齐 175 个做装材料真实图标；首次启动精简为单步区服确认，支持游戏窗口比例自动定位与可视化框选示意。</span></li>
+                  <li><span class="change-kind added" data-i18n="changelog.kind.added">新增</span><span data-i18n="changelog.v262.i3">运行期静默版本检测：定时及切回窗口时后台检测更新，仅在顶栏轻量提示，绝不偷跑下载或抢占游戏焦点。</span></li>
+                  <li><span class="change-kind fixed" data-i18n="changelog.kind.fixed">修复</span><span data-i18n="changelog.v262.i4">修复传奇已捕获野兽查价、价格补丁尾缀导致洗图通货预检误拦、查价悬浮窗焦点恢复与刷图战绩分页越界，加固玩法洗词校验并细化云电脑/虚拟盘汉化诊断。</span></li>
                 </ul>
               </div>
             </div>
@@ -629,15 +633,15 @@
               <button class="timeline-toggle" type="button" aria-expanded="false">
                 <span class="timeline-head-left">
                   <span class="ver-pill">v2.6.1</span>
-                  <span class="timeline-summary">窗口检测加固、全局热键自愈与冲突管理、词缀联想与一键入库修复</span>
+                  <span class="timeline-summary" data-i18n="changelog.v261.summary">窗口检测加固、全局热键自愈与冲突管理、词缀联想与一键入库修复</span>
                 </span>
                 <svg class="timeline-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
               </button>
               <div class="timeline-body" inert>
                 <ul class="timeline-list">
-                  <li><span class="change-kind added">新增</span>等待游戏连接时每 8 秒自动检测。快捷键设置会高亮冲突，支持一键清空。</li>
-                  <li><span class="change-kind improved">优化</span>切屏或休眠唤醒后自动重试注册热键。改进窗口检测、区服错配提示与一键入库的网格对齐和光标停靠。</li>
-                  <li><span class="change-kind fixed">修复</span>解决先开助手再开游戏时的窗口缓存问题，以及国际服汉化环境下做装模拟词缀联想卡死或崩溃的问题。</li>
+                  <li><span class="change-kind added" data-i18n="changelog.kind.added">新增</span><span data-i18n="changelog.v261.i1">等待游戏连接时每 8 秒自动检测。快捷键设置会高亮冲突，支持一键清空。</span></li>
+                  <li><span class="change-kind improved" data-i18n="changelog.kind.improved">优化</span><span data-i18n="changelog.v261.i2">切屏或休眠唤醒后自动重试注册热键。改进窗口检测、区服错配提示与一键入库的网格对齐和光标停靠。</span></li>
+                  <li><span class="change-kind fixed" data-i18n="changelog.kind.fixed">修复</span><span data-i18n="changelog.v261.i3">解决先开助手再开游戏时的窗口缓存问题，以及国际服汉化环境下做装模拟词缀联想卡死或崩溃的问题。</span></li>
                 </ul>
               </div>
             </div>
@@ -649,16 +653,16 @@
               <button class="timeline-toggle" type="button" aria-expanded="false">
                 <span class="timeline-head-left">
                   <span class="ver-pill">v2.6.0</span>
-                  <span class="timeline-summary">十章开荒攻略与自动跳步、玩法洗词提速与 PoB 光环配置</span>
+                  <span class="timeline-summary" data-i18n="changelog.v260.summary">十章开荒攻略与自动跳步、玩法洗词提速与 PoB 光环配置</span>
                 </span>
                 <svg class="timeline-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
               </button>
               <div class="timeline-body" inert>
                 <ul class="timeline-list">
-                  <li><span class="change-kind improved">优化</span>全面升级开荒剧情助手：内置默认十章攻略与三套开荒技能预设，支持 Client.txt 进图自动跳步、十章分段计时与浮窗语义高亮。</li>
-                  <li><span class="change-kind improved">优化</span>玩法洗词精简交互并大幅提速：取消常驻悬浮按钮与后台全屏监控、消除光标闪动，增强战斗光影抗干扰、多帧缺通货复核与失败留证。</li>
-                  <li><span class="change-kind added">新增</span>PoB 构筑诊断加入独立光环与战斗配置面板。</li>
-                  <li><span class="change-kind improved">优化</span>移除强辅技能石推荐，完善自动洗图网格防错预览、国服永久区 D:C 比与双服市集词缀匹配。</li>
+                  <li><span class="change-kind improved" data-i18n="changelog.kind.improved">优化</span><span data-i18n="changelog.v260.i1">全面升级开荒剧情助手：内置默认十章攻略与三套开荒技能预设，支持 Client.txt 进图自动跳步、十章分段计时与浮窗语义高亮。</span></li>
+                  <li><span class="change-kind improved" data-i18n="changelog.kind.improved">优化</span><span data-i18n="changelog.v260.i2">玩法洗词精简交互并大幅提速：取消常驻悬浮按钮与后台全屏监控、消除光标闪动，增强战斗光影抗干扰、多帧缺通货复核与失败留证。</span></li>
+                  <li><span class="change-kind added" data-i18n="changelog.kind.added">新增</span><span data-i18n="changelog.v260.i3">PoB 构筑诊断加入独立光环与战斗配置面板。</span></li>
+                  <li><span class="change-kind improved" data-i18n="changelog.kind.improved">优化</span><span data-i18n="changelog.v260.i4">移除强辅技能石推荐，完善自动洗图网格防错预览、国服永久区 D:C 比与双服市集词缀匹配。</span></li>
                 </ul>
               </div>
             </div>
@@ -670,15 +674,15 @@
               <button class="timeline-toggle" type="button" aria-expanded="false">
                 <span class="timeline-head-left">
                   <span class="ver-pill">v2.5.0</span>
-                  <span class="timeline-summary">地图玩法自动洗词、高价底材榜与 PoB 诊断改版</span>
+                  <span class="timeline-summary" data-i18n="changelog.v250.summary">地图玩法自动洗词、高价底材榜与 PoB 诊断改版</span>
                 </span>
                 <svg class="timeline-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
               </button>
               <div class="timeline-body" inert>
                 <ul class="timeline-list">
-                  <li><span class="change-kind added">新增</span>保险箱与花园根须全屏识别卡片、悬浮一键洗词及命中词缀原位高亮。</li>
-                  <li><span class="change-kind added">新增</span>双服高价装备底材与改造词缀速查，方便刷图拾取与做装选材。</li>
-                  <li><span class="change-kind improved">优化</span>改版 PoB 构筑诊断并联动市集寻装，优化一键入库启动速度与查价稳定性。</li>
+                  <li><span class="change-kind added" data-i18n="changelog.kind.added">新增</span><span data-i18n="changelog.v250.i1">保险箱与花园根须全屏识别卡片、悬浮一键洗词及命中词缀原位高亮。</span></li>
+                  <li><span class="change-kind added" data-i18n="changelog.kind.added">新增</span><span data-i18n="changelog.v250.i2">双服高价装备底材与改造词缀速查，方便刷图拾取与做装选材。</span></li>
+                  <li><span class="change-kind improved" data-i18n="changelog.kind.improved">优化</span><span data-i18n="changelog.v250.i3">改版 PoB 构筑诊断并联动市集寻装，优化一键入库启动速度与查价稳定性。</span></li>
                 </ul>
               </div>
             </div>
@@ -690,15 +694,15 @@
               <button class="timeline-toggle" type="button" aria-expanded="false">
                 <span class="timeline-head-left">
                   <span class="ver-pill">v2.4.0</span>
-                  <span class="timeline-summary">手动作装模拟器全面重塑与云端规则热更升级</span>
+                  <span class="timeline-summary" data-i18n="changelog.v240.summary">手动作装模拟器全面重塑与云端规则热更升级</span>
                 </span>
                 <svg class="timeline-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
               </button>
               <div class="timeline-body" inert>
                 <ul class="timeline-list">
-                  <li><span class="change-kind added">新增</span>手动作装模拟器支持游戏内 Ctrl+C 双向导入、实时属性与 DPS 计算及完整工艺还原。</li>
-                  <li><span class="change-kind improved">优化</span>兼容词缀补丁装饰符清洗，常用识别规则接入云端零重启热更新。</li>
-                  <li><span class="change-kind improved">优化</span>增强国际服汉化查价的忆境底材与重名传奇识别准确度。</li>
+                  <li><span class="change-kind added" data-i18n="changelog.kind.added">新增</span><span data-i18n="changelog.v240.i1">手动作装模拟器支持游戏内 Ctrl+C 双向导入、实时属性与 DPS 计算及完整工艺还原。</span></li>
+                  <li><span class="change-kind improved" data-i18n="changelog.kind.improved">优化</span><span data-i18n="changelog.v240.i2">兼容词缀补丁装饰符清洗，常用识别规则接入云端零重启热更新。</span></li>
+                  <li><span class="change-kind improved" data-i18n="changelog.kind.improved">优化</span><span data-i18n="changelog.v240.i3">增强国际服汉化查价的忆境底材与重名传奇识别准确度。</span></li>
                 </ul>
               </div>
             </div>
@@ -710,15 +714,15 @@
               <button class="timeline-toggle" type="button" aria-expanded="false">
                 <span class="timeline-head-left">
                   <span class="ver-pill">v2.3.0</span>
-                  <span class="timeline-summary">本地 PoB 构筑提升顾问、规则热更新与一键开刷</span>
+                  <span class="timeline-summary" data-i18n="changelog.v230.summary">本地 PoB 构筑提升顾问、规则热更新与一键开刷</span>
                 </span>
                 <svg class="timeline-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
               </button>
               <div class="timeline-body" inert>
                 <ul class="timeline-list">
-                  <li><span class="change-kind added">新增</span>本地 PoB 构筑提升顾问，支持宝石、涂油、天赋与市集换装性价比推荐。</li>
-                  <li><span class="change-kind added">新增</span>推出云端分析规则热更新与查价选词习惯自动学习。</li>
-                  <li><span class="change-kind added">新增</span>首页一键开刷启动台、全局快捷命令面板与 3 步新手向导。</li>
+                  <li><span class="change-kind added" data-i18n="changelog.kind.added">新增</span><span data-i18n="changelog.v230.i1">本地 PoB 构筑提升顾问，支持宝石、涂油、天赋与市集换装性价比推荐。</span></li>
+                  <li><span class="change-kind added" data-i18n="changelog.kind.added">新增</span><span data-i18n="changelog.v230.i2">推出云端分析规则热更新与查价选词习惯自动学习。</span></li>
+                  <li><span class="change-kind added" data-i18n="changelog.kind.added">新增</span><span data-i18n="changelog.v230.i3">首页一键开刷启动台、全局快捷命令面板与 3 步新手向导。</span></li>
                 </ul>
               </div>
             </div>
@@ -730,15 +734,15 @@
               <button class="timeline-toggle" type="button" aria-expanded="false">
                 <span class="timeline-head-left">
                   <span class="ver-pill">v2.2.0</span>
-                  <span class="timeline-summary">国际服仓库资产统计与浮士德低价自动取出</span>
+                  <span class="timeline-summary" data-i18n="changelog.v220.summary">国际服仓库资产统计与浮士德低价自动取出</span>
                 </span>
                 <svg class="timeline-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
               </button>
               <div class="timeline-body" inert>
                 <ul class="timeline-list">
-                  <li><span class="change-kind added">新增</span>国际服接入 poe.ninja 行情一键盘点仓库资产，支持 D/C 切换与历史对比。</li>
-                  <li><span class="change-kind added">新增</span>浮士德改价新增低价阈值自动取出与连续无缝分段降价。</li>
-                  <li><span class="change-kind improved">优化</span>大幅精简安装包体积并升级本地配置容错保护。</li>
+                  <li><span class="change-kind added" data-i18n="changelog.kind.added">新增</span><span data-i18n="changelog.v220.i1">国际服接入 poe.ninja 行情一键盘点仓库资产，支持 D/C 切换与历史对比。</span></li>
+                  <li><span class="change-kind added" data-i18n="changelog.kind.added">新增</span><span data-i18n="changelog.v220.i2">浮士德改价新增低价阈值自动取出与连续无缝分段降价。</span></li>
+                  <li><span class="change-kind improved" data-i18n="changelog.kind.improved">优化</span><span data-i18n="changelog.v220.i3">大幅精简安装包体积并升级本地配置容错保护。</span></li>
                 </ul>
               </div>
             </div>
@@ -750,15 +754,15 @@
               <button class="timeline-toggle" type="button" aria-expanded="false">
                 <span class="timeline-head-left">
                   <span class="ver-pill">v2.0.0</span>
-                  <span class="timeline-summary">双服切换、Steam 国际服汉化与安全区暂停</span>
+                  <span class="timeline-summary" data-i18n="changelog.v200.summary">双服切换、Steam 国际服汉化与安全区暂停</span>
                 </span>
                 <svg class="timeline-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
               </button>
               <div class="timeline-body" inert>
                 <ul class="timeline-list">
-                  <li><span class="change-kind added">新增</span>正式引入国服 / 国际服双服切换，账号与赛季按服保存。</li>
-                  <li><span class="change-kind added">新增</span>支持 Steam 国际服一键简繁汉化、自动备份还原与游戏内市集翻译。</li>
-                  <li><span class="change-kind added">新增</span>默认普通权限运行，战斗辅助新增城镇与藏身处安全区自动暂停。</li>
+                  <li><span class="change-kind added" data-i18n="changelog.kind.added">新增</span><span data-i18n="changelog.v200.i1">正式引入国服 / 国际服双服切换，账号与赛季按服保存。</span></li>
+                  <li><span class="change-kind added" data-i18n="changelog.kind.added">新增</span><span data-i18n="changelog.v200.i2">支持 Steam 国际服一键简繁汉化、自动备份还原与游戏内市集翻译。</span></li>
+                  <li><span class="change-kind added" data-i18n="changelog.kind.added">新增</span><span data-i18n="changelog.v200.i3">默认普通权限运行，战斗辅助新增城镇与藏身处安全区自动暂停。</span></li>
                 </ul>
               </div>
             </div>
@@ -774,50 +778,50 @@
       <div class="container">
         <div class="section-head reveal-cinematic" data-reveal>
           <div class="gothic-divider" aria-hidden="true"><span class="gothic-diamond"></span></div>
-          <p class="section-kicker">FAQ</p>
-          <h2 class="section-title">常见问题</h2>
-          <p class="section-desc">关于安装放行、双服边界与隐私安全的解答。</p>
+          <p class="section-kicker" data-i18n="faq.kicker">FAQ</p>
+          <h2 class="section-title" data-i18n="faq.title">常见问题</h2>
+          <p class="section-desc" data-i18n="faq.desc">关于安装放行、双服边界与隐私安全的解答。</p>
         </div>
 
         <div class="faq-grid reveal-cinematic reveal-delay-1" data-reveal>
           <details class="faq-item" id="faq-smartscreen">
-            <summary>为什么首次安装会弹出 Windows SmartScreen 蓝色提示？</summary>
-            <div class="faq-answer">
-              本软件为个人开源免费项目（GPL-3.0-or-later），尚未购买商业签名证书。请仅从 CNB 官方镜像或 GitHub Releases 下载，并配合同目录 <code>SHA256SUMS.txt</code> 校验哈希后，点击「更多信息 → 仍要运行」继续安装。
+            <summary data-i18n="faq.q1">为什么首次安装会弹出 Windows SmartScreen 蓝色提示？</summary>
+            <div class="faq-answer" data-i18n-rich="faq.a1">
+              本软件为源码可用、个人免费的非商用项目（PolyForm-NC-1.0，商业用途须另获授权），尚未购买商业签名证书。请仅从 CNB 官方镜像或 GitHub Releases 下载，并配合同目录 <code>SHA256SUMS.txt</code> 校验哈希后，点击「更多信息 → 仍要运行」继续安装。
             </div>
           </details>
 
           <details class="faq-item">
-            <summary>国际服支持哪些功能？游戏汉化支持非 Steam 客户端吗？</summary>
-            <div class="faq-answer">
+            <summary data-i18n="faq.q2">国际服支持哪些功能？游戏汉化支持非 Steam 客户端吗？</summary>
+            <div class="faq-answer" data-i18n-rich="faq.a2">
               双服均支持查价、装备打造与离线做装模拟。国际服模拟可导入英文原版和助手汉化后的装备文本。仓库资产估价仅支持国际服，过期赛季功能仅支持国服。<strong>游戏汉化与游戏内市集翻译仅支持 Steam 国际服。</strong>
             </div>
           </details>
 
           <details class="faq-item">
-            <summary>切换国服和国际服后，哪些配置会保留？</summary>
-            <div class="faq-answer">
+            <summary data-i18n="faq.q3">切换国服和国际服后，哪些配置会保留？</summary>
+            <div class="faq-answer" data-i18n-rich="faq.a3">
               账号、赛季、剧情进度与当前选中的预设按服保存。全局快捷键、战斗配置（含坐标）以及制作、地图、剧情和正则的预设库跨服共享。
             </div>
           </details>
 
           <details class="faq-item">
-            <summary>换屏、改分辨率或调缩放后点歪了怎么办？</summary>
-            <div class="faq-answer">
+            <summary data-i18n="faq.q4">换屏、改分辨率或调缩放后点歪了怎么办？</summary>
+            <div class="faq-answer" data-i18n-rich="faq.a4">
               请先确认游戏处于<strong>窗口化</strong>或<strong>无边框窗口</strong>（暂不支持独占全屏），再到「设置 → 自动操作 / 界面识别」重新框选校准对应区域即可。
             </div>
           </details>
 
           <details class="faq-item">
-            <summary>账号凭证会上传吗？查价会代发私聊或代买吗？</summary>
-            <div class="faq-answer">
+            <summary data-i18n="faq.q5">账号凭证会上传吗？查价会代发私聊或代买吗？</summary>
+            <div class="faq-answer" data-i18n-rich="faq.a5">
               不会。登录态与配置仅保存在本机 <code>%APPDATA%\流放助手</code>，导出诊断包也会自动脱敏敏感字段；悬停查价仅展示官方挂单与复制私聊文本，绝不代发私聊或代买，且随时可按 <code>Alt+3</code> 全局急停。
             </div>
           </details>
 
           <details class="faq-item">
-            <summary>游戏小更新后需要重装软件吗？</summary>
-            <div class="faq-answer">
+            <summary data-i18n="faq.q6">游戏小更新后需要重装软件吗？</summary>
+            <div class="faq-answer" data-i18n-rich="faq.a6">
               多数词缀与底材变动无需重装。流放助手支持分析规则云端热更新（经 Ed25519 离线验签并在隔离沙箱运行，异常自动回退内置规则），在软件内点击「检查规则更新」即可零重启生效。
             </div>
           </details>
@@ -832,35 +836,35 @@
       <div class="container">
         <div class="section-head reveal-cinematic" data-reveal>
           <div class="gothic-divider" aria-hidden="true"><span class="gothic-diamond"></span></div>
-          <p class="section-kicker">DOWNLOAD &amp; QUICK START</p>
-          <h2 class="section-title">繁琐交给助手，乐趣留给自己</h2>
-          <p class="section-desc">Windows 10/11 64 位单包内置运行环境，支持窗口化与无边框窗口。</p>
+          <p class="section-kicker" data-i18n="download.kicker">DOWNLOAD &amp; QUICK START</p>
+          <h2 class="section-title" data-i18n="download.title">繁琐交给助手，乐趣留给自己</h2>
+          <p class="section-desc" data-i18n="download.desc">Windows 10/11 64 位单包内置运行环境，支持窗口化与无边框窗口。</p>
         </div>
 
         <div class="steps-strip reveal-cinematic reveal-delay-1" data-reveal>
           <div class="step-card tilt-card" data-tilt>
             <div class="tilt-glare" aria-hidden="true"></div>
             <span class="step-rune">I</span>
-            <strong>下载安装</strong>
-            <p>内置全部依赖，无需额外装环境</p>
+            <strong data-i18n="download.step1Title">下载安装</strong>
+            <p data-i18n="download.step1Desc">内置全部依赖，无需额外装环境</p>
           </div>
           <div class="step-card tilt-card" data-tilt>
             <div class="tilt-glare" aria-hidden="true"></div>
             <span class="step-rune">II</span>
-            <strong>窗口化游戏</strong>
-            <p>支持 1080p–4K、多屏与系统缩放</p>
+            <strong data-i18n="download.step2Title">窗口化游戏</strong>
+            <p data-i18n="download.step2Desc">支持 1080p–4K、多屏与系统缩放</p>
           </div>
           <div class="step-card tilt-card" data-tilt>
             <div class="tilt-glare" aria-hidden="true"></div>
             <span class="step-rune">III</span>
-            <strong>选择区服</strong>
-            <p>账号与赛季按服保存，急停 Alt+3</p>
+            <strong data-i18n="download.step3Title">选择区服</strong>
+            <p data-i18n="download.step3Desc">账号与赛季按服保存，急停 Alt+3</p>
           </div>
           <div class="step-card tilt-card" data-tilt>
             <div class="tilt-glare" aria-hidden="true"></div>
             <span class="step-rune">IV</span>
-            <strong>按需校准</strong>
-            <p>用到哪个模块再引导框选对应区域</p>
+            <strong data-i18n="download.step4Title">按需校准</strong>
+            <p data-i18n="download.step4Desc">用到哪个模块再引导框选对应区域</p>
           </div>
         </div>
 
@@ -868,19 +872,19 @@
           <div class="vault-main">
             <div>
               <div class="vault-title-row">
-                <h3>流放助手 <span data-config-version>v2.9.1</span></h3>
+                <h3><span data-i18n="download.vaultAppName">流放助手</span> <span data-config-version>v2.9.1</span></h3>
                 <code id="installerFileName">PoE-CN-Helper-2.9.1-win-x64-setup.exe</code>
               </div>
               <p class="vault-note">
-                首次运行若遇 Windows SmartScreen 蓝色提示，请核对校验值后点击「更多信息 → 仍要运行」。
-                <a href="#faq-smartscreen" id="smartscreenGuideLink">查看说明 →</a>
+                <span data-i18n="download.vaultNote">首次运行若遇 Windows SmartScreen 蓝色提示，请核对校验值后点击「更多信息 → 仍要运行」。</span>
+                <a href="#faq-smartscreen" id="smartscreenGuideLink" data-i18n="download.vaultGuide">查看说明 →</a>
               </p>
             </div>
             <div class="vault-actions">
-              <a class="btn btn-forged" data-cnb-download-link data-site-action="download_cnb_vault" href="https://cnb.cool/Auto-Tool-MX/POE-TOOL-MX/-/releases/download/v2.9.1/PoE-CN-Helper-2.9.1-win-x64-setup.exe">
+              <a class="btn btn-forged" data-cnb-download-link data-site-action="download_cnb_vault" data-i18n="download.cnbBtn" href="https://cnb.cool/Auto-Tool-MX/POE-TOOL-MX/-/releases/download/v2.9.1/PoE-CN-Helper-2.9.1-win-x64-setup.exe">
                 国内直连下载（CNB）
               </a>
-              <a class="btn btn-iron" data-github-release-link data-site-action="download_github_release" href="https://github.com/szb-66/POE-TOOL-MX/releases/latest" target="_blank" rel="noopener noreferrer">
+              <a class="btn btn-iron" data-github-release-link data-site-action="download_github_release" data-i18n="download.githubBtn" href="https://github.com/szb-66/POE-TOOL-MX/releases/latest" target="_blank" rel="noopener noreferrer">
                 GitHub Releases
               </a>
             </div>
@@ -888,7 +892,7 @@
 
           <div class="checksum-bar">
             <pre><code id="checksumCode">Get-FileHash .\PoE-CN-Helper-2.9.1-win-x64-setup.exe -Algorithm SHA256</code></pre>
-            <button class="copy-cmd-btn" id="copyChecksumBtn" type="button" data-site-action="copy_sha256" data-copy="Get-FileHash .\PoE-CN-Helper-2.9.1-win-x64-setup.exe -Algorithm SHA256">
+            <button class="copy-cmd-btn" id="copyChecksumBtn" type="button" data-site-action="copy_sha256" data-i18n="download.copyBtn" data-copy="Get-FileHash .\PoE-CN-Helper-2.9.1-win-x64-setup.exe -Algorithm SHA256">
               复制 SHA-256 校验命令
             </button>
           </div>
@@ -902,24 +906,24 @@
   <footer class="site-footer">
     <div class="container">
       <div class="footer-links">
-        <a data-github-repo-link data-site-action="click_github_repo" href="https://github.com/szb-66/POE-TOOL-MX" target="_blank" rel="noopener noreferrer">GitHub 源码</a>
-        <a data-cnb-link data-site-action="open_cnb_releases_page" href="https://cnb.cool/Auto-Tool-MX/POE-TOOL-MX/-/releases" target="_blank" rel="noopener noreferrer">CNB 镜像发布页</a>
+        <a data-github-repo-link data-site-action="click_github_repo" data-i18n="footer.github" href="https://github.com/szb-66/POE-TOOL-MX" target="_blank" rel="noopener noreferrer">GitHub 源码</a>
+        <a data-cnb-link data-site-action="open_cnb_releases_page" data-i18n="footer.cnb" href="https://cnb.cool/Auto-Tool-MX/POE-TOOL-MX/-/releases" target="_blank" rel="noopener noreferrer">CNB 镜像发布页</a>
         <a class="footer-bilibili-link" data-bilibili-link data-site-action="click_bilibili_footer" href="https://space.bilibili.com/268636758" target="_blank" rel="noopener noreferrer">
           <svg class="icon-bilibili" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <path d="M8 4.2 10.8 7M16 4.2 13.2 7"/>
             <rect x="3.5" y="7" width="17" height="12.5" rx="3"/>
             <path d="M9 11.8v2.2M15 11.8v2.2"/>
           </svg>
-          <span>B站主页 · 视频教程</span>
+          <span data-i18n="footer.bilibili">B站主页 · 视频教程</span>
         </a>
-        <a data-license-link href="https://github.com/szb-66/POE-TOOL-MX/blob/master/LICENSE.md" target="_blank" rel="noopener noreferrer">GPL-3.0 协议</a>
+        <a data-license-link data-i18n="footer.license" href="https://github.com/szb-66/POE-TOOL-MX/blob/master/LICENSE.md" target="_blank" rel="noopener noreferrer">PolyForm-NC-1.0 协议</a>
       </div>
 
-      <p class="footer-disclaimer">
-        © 2026 流放助手 · 自用工具站（poetool.cn）· 个人免费开源社区工具，本网站为纯静态个人非交互式工具介绍页，与 Grinding Gear Games、腾讯及《流放之路》官方运营方无隶属关系。部分效率功能涉及键鼠交互，请自行遵守对应游戏服务条款。
+      <p class="footer-disclaimer" data-i18n="footer.disclaimer">
+        © 2026 流放助手 · 自用工具站（poetool.cn）· 源码可用 · 个人免费 · 禁止商用（PolyForm-NC-1.0，商业用途须另获授权）。本网站为纯静态个人非交互式工具介绍页，与 Grinding Gear Games、腾讯及《流放之路》官方运营方无隶属关系。部分效率功能涉及键鼠交互，请自行遵守对应游戏服务条款。
       </p>
 
-      <div class="footer-filing" aria-label="网站备案信息">
+      <div class="footer-filing" aria-label="网站备案信息" data-i18n-aria-label="footer.filingAria">
         <a class="filing-link" id="icpLink" href="https://beian.miit.gov.cn/" target="_blank" rel="noopener noreferrer">
           闽ICP备2026048714号-1
         </a>
@@ -933,19 +937,19 @@
   </footer>
 
   <!-- 实机截图大图灯箱 -->
-  <dialog class="lightbox" id="lightbox" aria-label="界面大图预览">
+  <dialog class="lightbox" id="lightbox" aria-label="界面大图预览" data-i18n-aria-label="lightbox.aria">
     <div class="lightbox-backdrop" id="lightboxBackdrop"></div>
     <div class="lightbox-dialog">
-      <button class="lightbox-close" id="lightboxClose" type="button" aria-label="关闭大图预览">×</button>
+      <button class="lightbox-close" id="lightboxClose" type="button" aria-label="关闭大图预览" data-i18n-aria-label="lightbox.closeAria">×</button>
       <div class="lightbox-scroll">
-        <button class="lightbox-scale" aria-label="原始尺寸" aria-pressed="false"><img id="lightboxImg" alt=""></button>
+        <button class="lightbox-scale" aria-label="原始尺寸" data-i18n-aria-label="lightbox.scaleAria" aria-pressed="false"><img id="lightboxImg" alt=""></button>
       </div>
       <p class="lightbox-caption" id="lightboxCaption"></p>
     </div>
   </dialog>
 
   <!-- 返回顶部 -->
-  <button class="back-to-top" id="backToTop" type="button" aria-label="返回顶部">
+  <button class="back-to-top" id="backToTop" type="button" aria-label="返回顶部" data-i18n-aria-label="backToTop.aria">
     <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true">
       <path d="M18 15l-6-6-6 6"/>
     </svg>
@@ -954,6 +958,7 @@
   <div class="toast-banner" id="toastBanner" role="status" aria-live="polite"></div>
 
   <script src="site-config.js" defer></script>
+  <script src="i18n.js" defer></script>
   <script src="app.js" defer></script>
 </body>
 </html>

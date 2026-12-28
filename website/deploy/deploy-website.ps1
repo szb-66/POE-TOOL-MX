@@ -17,6 +17,7 @@ try {
     Copy-Item (Join-Path $websiteDir "index.html") $stageDir
     Copy-Item (Join-Path $websiteDir "styles.css") $stageDir
     Copy-Item (Join-Path $websiteDir "site-config.js") $stageDir
+    Copy-Item (Join-Path $websiteDir "i18n.js") $stageDir
     Copy-Item (Join-Path $websiteDir "app.js") $stageDir
     Copy-Item (Join-Path $websiteDir "assets") (Join-Path $stageDir "assets") -Recurse
 
