@@ -1,6 +1,13 @@
 <template>
   <div class="overlay-root">
     <div class="tracker" :class="state.status">
+      <img
+        v-if="activeRecipeIcon"
+        class="tracker-orb"
+        :src="activeRecipeIcon"
+        alt=""
+        aria-hidden="true"
+      />
       <strong>{{ state.tabName || '商店配方' }} · {{ state.recipeLabel || '混沌石' }}</strong>
       <span>{{ state.message || `${state.items?.length || 0} 件待取` }}</span>
     </div>
@@ -17,8 +24,14 @@
 </template>
 
 <script setup>
-import { onMounted, onUnmounted, reactive } from 'vue'
+import { computed, onMounted, onUnmounted, reactive } from 'vue'
 import { electronApi } from '../../api/electron.js'
+import chaosOrbIcon from '../../assets/images/crafting-currency/chaos.png'
+import regalOrbIcon from '../../assets/images/crafting-currency/regal.png'
+import exaltedOrbIcon from '../../assets/images/crafting-currency/exalted.png'
+import chromaticOrbIcon from '../../assets/images/crafting-currency/chromic.png'
+import jewellerOrbIcon from '../../assets/images/crafting-currency/jewellers.png'
+import fusingOrbIcon from '../../assets/images/crafting-currency/fusing.png'
 
 const state = reactive({ tabName: '', columns: 12, items: [], status: 'preview', message: '' })
 let removeListener = null
@@ -34,7 +47,16 @@ const labels = {
   ring: '戒'
 }
 const recipeLabels = { chance: '机', chaos: '混', regal: '富', exalted: '崇', chromatic: '幻', jeweller: '孔', fusing: '连' }
+const recipeOrbIcons = {
+  chaos: chaosOrbIcon,
+  regal: regalOrbIcon,
+  exalted: exaltedOrbIcon,
+  chromatic: chromaticOrbIcon,
+  jeweller: jewellerOrbIcon,
+  fusing: fusingOrbIcon
+}
 
+const activeRecipeIcon = computed(() => recipeOrbIcons[state.recipeId || 'chaos'] || '')
 const slotLabel = (item) => recipeLabels[item.recipeId] || labels[item.itemClass] || ''
 const boxStyle = (item) => {
   const columns = Number(state.columns || 12)
@@ -55,43 +77,99 @@ onUnmounted(() => removeListener?.())
 </script>
 
 <style scoped>
-.overlay-root { position: fixed; inset: 0; overflow: hidden; background: transparent; }
+.overlay-root {
+  position: fixed;
+  inset: 0;
+  overflow: hidden;
+  background: transparent;
+  font-family: "Microsoft YaHei UI", "Segoe UI", sans-serif;
+}
 .tracker {
   position: absolute;
   z-index: 3;
   top: 6px;
   left: 50%;
   transform: translateX(-50%);
-  display: flex;
-  gap: var(--overlay-space-3);
-  padding: var(--overlay-space-1) var(--overlay-space-3);
-  color: var(--text-primary);
-  background: var(--overlay-surface);
-  border: 1px solid var(--brand-color);
-  border-radius: var(--overlay-radius-md);
-  box-shadow: var(--overlay-shadow);
-  font-size: var(--overlay-font-size);
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  padding: 4px 14px;
+  color: #fff1cc;
+  background: url('../priceCheck/art/group.png') center / 100% 100% no-repeat;
+  border: 1px solid #846037;
+  border-radius: 0;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.82), inset 0 0 0 1px rgba(255, 220, 132, 0.1);
+  font-size: 12px;
+  font-weight: 700;
+  text-shadow: 1px 1px 2px #000;
   white-space: nowrap;
 }
-.tracker.running { border-color: var(--success-color); }
-.tracker.stopped { border-color: var(--danger-color); }
+.tracker strong {
+  color: #fff1cc;
+  font-weight: 700;
+}
+.tracker span {
+  color: #a7dca6;
+  font-weight: 600;
+}
+.tracker-orb {
+  width: 14px;
+  height: 14px;
+  object-fit: contain;
+  display: block;
+  filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.85));
+}
+.tracker.running {
+  border-color: #5ea878;
+}
+.tracker.stopped {
+  border-color: #a63d3d;
+}
+.tracker.stopped span {
+  color: #ffb4ae;
+}
 .item-box {
   position: absolute;
   box-sizing: border-box;
   display: flex;
   align-items: center;
   justify-content: center;
-  color: #fff;
-  font-weight: 700;
-  text-shadow: 0 1px 2px #000;
-  background: rgba(230, 162, 60, .2);
-  border: 3px solid #ffd04b;
-  box-shadow: inset 0 0 12px rgba(255, 208, 75, .4), 0 0 8px rgba(255, 208, 75, .8);
+  color: #fff6de;
+  font-size: 12px;
+  font-weight: 800;
+  text-shadow: 0 1px 3px #000;
+  background: rgba(230, 162, 60, .24);
+  border: 2.5px solid #ffd04b;
+  box-shadow: inset 0 0 10px rgba(255, 208, 75, .35), 0 0 8px rgba(255, 208, 75, .55);
 }
-.recipe-chance { border-color: #d6c47a; }
-.recipe-regal { border-color: #c6a6ff; }
-.recipe-exalted { border-color: #f4d35e; background: rgba(244, 211, 94, .24); }
-.recipe-chromatic { border-color: #ff7f7f; background: rgba(90, 190, 130, .24); }
-.recipe-jeweller { border-color: #8fd3ff; background: rgba(80, 150, 220, .24); }
-.recipe-fusing { border-color: #ff9f43; background: rgba(255, 159, 67, .24); }
+.recipe-chance {
+  border-color: #d6c47a;
+  background: rgba(214, 196, 122, .2);
+  box-shadow: inset 0 0 10px rgba(214, 196, 122, .3);
+}
+.recipe-regal {
+  border-color: #c6a6ff;
+  background: rgba(154, 110, 232, .22);
+  box-shadow: inset 0 0 10px rgba(198, 166, 255, .3);
+}
+.recipe-exalted {
+  border-color: #f4d35e;
+  background: rgba(244, 211, 94, .24);
+  box-shadow: inset 0 0 10px rgba(244, 211, 94, .34);
+}
+.recipe-chromatic {
+  border-color: #8be8b3;
+  background: rgba(84, 186, 126, .22);
+  box-shadow: inset 0 0 10px rgba(139, 232, 179, .3);
+}
+.recipe-jeweller {
+  border-color: #8fd3ff;
+  background: rgba(80, 150, 220, .24);
+  box-shadow: inset 0 0 10px rgba(143, 211, 255, .3);
+}
+.recipe-fusing {
+  border-color: #ff9f43;
+  background: rgba(255, 159, 67, .24);
+  box-shadow: inset 0 0 10px rgba(255, 159, 67, .3);
+}
 </style>

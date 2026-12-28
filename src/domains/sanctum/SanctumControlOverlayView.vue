@@ -7,13 +7,33 @@
   >
     <div class="drag-handle" :class="{ 'is-visible': isInteractive }" title="拖动圣所采集按钮" @pointerdown="drag.pointerDown" @pointermove="drag.pointerMove" @pointerup="drag.pointerUp" @pointercancel="drag.pointerUp"><span></span><span></span><span></span></div>
     <button
+      type="button"
       class="poe-overlay-btn poe-overlay-btn--sanctum"
-      :class="{ 'is-running': state.running || starting }"
+      :class="{
+        'is-running': state.running || starting,
+        danger: Boolean(error) && !state.disabled && !state.running && !starting
+      }"
       :disabled="state.disabled || starting"
       :aria-label="buttonLabel"
       @pointerdown.stop.prevent="start"
       @click="keyboardStart"
-    ><span v-if="state.running || starting" class="busy-spinner" aria-hidden="true"></span><span role="status" aria-live="polite">{{ buttonLabel }}</span></button>
+    >
+      <span v-if="state.running || starting" class="status-icon running-dot" aria-hidden="true"></span>
+      <svg v-else-if="error && !state.disabled" class="status-icon error-icon" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+        <path d="M8 3.2L13.6 13H2.4L8 3.2Z" stroke="currentColor" stroke-width="1.45" stroke-linejoin="round" />
+        <path d="M8 6.8v2.8" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
+        <circle cx="8" cy="11.3" r="0.8" fill="currentColor" />
+      </svg>
+      <svg v-else-if="!state.disabled" class="status-icon ready-icon" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+        <circle cx="8" cy="8" r="5" stroke="currentColor" stroke-width="1.45" />
+        <circle cx="8" cy="8" r="1.8" fill="currentColor" />
+      </svg>
+      <svg v-else class="status-icon waiting-icon" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+        <rect x="2.5" y="3.5" width="11" height="9" rx="1.6" stroke="currentColor" stroke-width="1.4" />
+        <path d="M2.5 6.8h11" stroke="currentColor" stroke-width="1.3" />
+      </svg>
+      <span role="status" aria-live="polite">{{ buttonLabel }}</span>
+    </button>
   </div>
 </template>
 <script setup>
@@ -186,8 +206,37 @@ button.is-running:disabled {
   cursor: default;
   animation: sanctum-running-breathe 1.8s ease-in-out infinite;
 }
-.busy-spinner { width: 12px; height: 12px; flex: 0 0 12px; border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%; animation: sanctum-spin .8s linear infinite; }
-@keyframes sanctum-spin { to { transform: rotate(360deg); } }
+.status-icon {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: calc(var(--overlay-font-size, 12px) * 1.25);
+  height: calc(var(--overlay-font-size, 12px) * 1.25);
+}
+.ready-icon,
+.waiting-icon,
+.error-icon {
+  width: calc(var(--overlay-font-size, 12px) * 1.25);
+  height: calc(var(--overlay-font-size, 12px) * 1.25);
+}
+.ready-icon { color: #f4cc8a; }
+.waiting-icon { color: #b7ad9f; }
+.error-icon { color: #ffd6c4; }
+.running-dot::before {
+  content: '';
+  display: block;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #72d99a;
+  box-shadow: 0 0 6px rgba(114, 217, 154, 0.8);
+  animation: sanctum-dot-pulse 1.4s ease-in-out infinite;
+}
+@keyframes sanctum-dot-pulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: .4; transform: scale(.8); }
+}
 @keyframes sanctum-running-breathe {
   0%, 100% { filter: drop-shadow(0 0 5px rgba(236, 174, 78, 0.55)); }
   50% { filter: drop-shadow(0 0 2px rgba(236, 174, 78, 0.2)); }

@@ -1,6 +1,9 @@
 <template>
   <div class="puzzle-progress-overlay" :class="regionType">
-    <div class="progress-label">海图 {{ completed }}/{{ total }}</div>
+    <div class="progress-label">
+      {{ regionType === 'inventory' ? '背包海图' : '海图进度' }}
+      <span>{{ completed }} / {{ total }}</span>
+    </div>
     <div v-if="regionType === 'inventory'" class="grid inventory-grid">
       <div
         v-for="cell in inventoryCells" :key="cell.index" class="cell"
@@ -44,16 +47,100 @@ onUnmounted(() => removeListener?.())
 </script>
 
 <style scoped>
-.puzzle-progress-overlay { position: fixed; inset: 0; box-sizing: border-box; color: var(--text-primary); background: color-mix(in srgb, var(--app-bg) 8%, transparent); font-family: var(--font-ui); }
-.grid { display: grid; width: 100%; height: 100%; }
-.inventory-grid { grid-template-columns: repeat(6, 1fr); grid-template-rows: repeat(10, 1fr); }
-.atlas-grid { grid-template-columns: repeat(3, 1fr); grid-template-rows: repeat(3, 1fr); }
-.cell { position: relative; box-sizing: border-box; display: grid; place-items: center; border: 1px solid color-mix(in srgb, var(--brand-color) 72%, transparent); color: color-mix(in srgb, var(--brand-color) 84%, white); background: color-mix(in srgb, var(--surface-1) 6%, transparent); }
-.cell :deep(svg) { width: 46%; height: 46%; }
-.cell span, .cell b { position: absolute; right: 3px; bottom: 2px; padding: 1px 3px; border-radius: var(--overlay-radius-sm); background: color-mix(in srgb, var(--surface-1) 78%, transparent); font-size: clamp(8px, 1.4vw, var(--overlay-font-size)); }
-.cell.source, .cell.current { border: 3px solid #fbbf24; background: rgba(251, 191, 36, .2); color: #fde68a; }
-.cell.completed { background: rgba(34, 197, 94, .25); color: #86efac; }
-.cell.failed { border-color: #ef4444; background: rgba(239, 68, 68, .3); color: #fecaca; }
-.cell.uncertain { border-color: #fb923c; }
-.progress-label { position: fixed; z-index: 2; top: var(--overlay-space-1); left: 50%; transform: translateX(-50%); padding: 3px var(--overlay-space-3); border: 1px solid var(--overlay-border); border-radius: var(--overlay-radius-sm); background: var(--overlay-surface); font-size: var(--overlay-font-size-small); font-weight: 700; }
+.puzzle-progress-overlay {
+  position: fixed;
+  inset: 0;
+  box-sizing: border-box;
+  color: #e4d6b9;
+  background: rgba(8, 8, 9, 0.14);
+  font-family: "Microsoft YaHei UI", "Segoe UI", sans-serif;
+}
+.grid {
+  display: grid;
+  width: 100%;
+  height: 100%;
+}
+.inventory-grid {
+  grid-template-columns: repeat(6, 1fr);
+  grid-template-rows: repeat(10, 1fr);
+}
+.atlas-grid {
+  grid-template-columns: repeat(3, 1fr);
+  grid-template-rows: repeat(3, 1fr);
+}
+.cell {
+  position: relative;
+  box-sizing: border-box;
+  display: grid;
+  place-items: center;
+  border: 1px solid rgba(132, 96, 55, 0.65);
+  color: #cbb990;
+  background: rgba(18, 16, 14, 0.24);
+}
+.cell :deep(svg) {
+  width: 46%;
+  height: 46%;
+}
+.cell span,
+.cell b {
+  position: absolute;
+  right: 3px;
+  bottom: 2px;
+  padding: 0 4px;
+  border: 1px solid rgba(132, 96, 55, 0.42);
+  border-radius: 0;
+  background: rgba(7, 8, 9, 0.86);
+  color: #e4d6b9;
+  font-family: var(--font-numeric, "Cascadia Mono", "Consolas", monospace);
+  font-size: clamp(8px, 1.4vw, 11px);
+  font-weight: 700;
+  line-height: 1.35;
+}
+.cell.source,
+.cell.current {
+  border: 2px solid #ffdc84;
+  background: rgba(214, 160, 56, 0.24);
+  color: #fff1cc;
+  box-shadow: inset 0 0 10px rgba(255, 220, 132, 0.3);
+}
+.cell.completed {
+  border-color: #54b87d;
+  background: rgba(44, 118, 72, 0.28);
+  color: #8be8b3;
+}
+.cell.failed {
+  border-color: #d9534f;
+  background: rgba(180, 48, 44, 0.32);
+  color: #ffb4ae;
+}
+.cell.uncertain {
+  border-color: #e69545;
+  border-style: dashed;
+  color: #ffd099;
+}
+.progress-label {
+  position: fixed;
+  z-index: 2;
+  top: 4px;
+  left: 50%;
+  transform: translateX(-50%);
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 14px;
+  border: 1px solid #846037;
+  border-radius: 0;
+  background: url('../priceCheck/art/group.png') center / 100% 100% no-repeat;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.8), inset 0 0 0 1px rgba(255, 220, 132, 0.1);
+  color: #fff1cc;
+  font-size: 12px;
+  font-weight: 700;
+  text-shadow: 1px 1px 2px #000;
+  white-space: nowrap;
+}
+.progress-label span {
+  color: #a7dca6;
+  font-family: var(--font-numeric, "Cascadia Mono", "Consolas", monospace);
+  font-weight: 700;
+}
 </style>

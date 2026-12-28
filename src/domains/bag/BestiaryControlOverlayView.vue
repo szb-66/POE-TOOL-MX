@@ -330,8 +330,8 @@ button.poe-overlay-btn--bestiary.is-running {
   width: 7px;
   height: 7px;
   border-radius: 50%;
-  background: var(--success-color, #67c23a);
-  box-shadow: 0 0 6px color-mix(in srgb, var(--success-color, #67c23a) 75%, transparent);
+  background: #72d99a;
+  box-shadow: 0 0 6px rgba(114, 217, 154, 0.8);
   animation: bestiary-pulse 1.4s ease-in-out infinite;
 }
 .starting-dot {

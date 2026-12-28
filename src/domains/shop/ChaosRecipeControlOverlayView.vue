@@ -29,7 +29,16 @@
           :disabled="!state.canRun || busy !== ''"
           :title="state.actionReason || state.message || state.actionLabel"
           @pointerdown.stop.prevent="runFromPointer('action', $event)"
-        >{{ busy === 'action' ? '处理中…' : state.actionLabel }}</button>
+        >
+          <img
+            v-if="state.automation?.status !== 'running' && activeRecipeIcon"
+            class="orb-mini"
+            :src="activeRecipeIcon"
+            alt=""
+            aria-hidden="true"
+          />
+          <span>{{ busy === 'action' ? '处理中…' : state.actionLabel }}</span>
+        </button>
         <button
           v-if="state.stashPickupEnabled"
           v-show="!state.rewardDetected"
@@ -39,15 +48,22 @@
           :title="stashPickupTitle"
           :aria-label="stashPickupTitle"
           @pointerdown.stop.prevent="runFromPointer('stash', $event)"
-        >{{ stashPickupButtonText }}</button>
+        >
+          <span v-if="isStashPickupRunning || busy === 'stash'" class="run-dot" aria-hidden="true"></span>
+          <span>{{ stashPickupButtonText }}</span>
+        </button>
         <button
           v-if="state.junfengEnabled && state.rewardDetected"
           class="poe-overlay-btn primary"
+          :class="{ 'is-running': state.junfengRunning || busy === 'junfeng' }"
           :disabled="state.junfengRunning || !state.canJunfeng || Boolean(busy)"
           :title="state.junfengReason || junfengButtonText"
           :aria-label="state.junfengReason || junfengButtonText"
           @pointerdown.stop.prevent="runFromPointer('junfeng', $event)"
-        >{{ junfengButtonText }}</button>
+        >
+          <span v-if="state.junfengRunning || busy === 'junfeng'" class="run-dot" aria-hidden="true"></span>
+          <span>{{ junfengButtonText }}</span>
+        </button>
       </div>
       <div v-if="!state.rewardDetected && state.recipeEnabled" class="utility-row" :class="{ 'is-menu-open': recipeMenuOpen }">
         <div class="utility-buttons">
@@ -81,7 +97,16 @@
                 :class="{ active: option.value === state.activeRecipeId }"
                 :disabled="busy !== ''"
                 @pointerdown.stop.prevent="selectControlRecipe(option.value, $event)"
-              >{{ option.label }}</button>
+              >
+                <img
+                  v-if="recipeOrbIcon(option.value)"
+                  class="orb-mini"
+                  :src="recipeOrbIcon(option.value)"
+                  alt=""
+                  aria-hidden="true"
+                />
+                <span>{{ option.label }}</span>
+              </button>
             </div>
           </div>
         </div>
@@ -99,6 +124,25 @@ import { electronApi } from '@/api/electron'
 import { useOverlayFontScale } from '@/composables/useOverlayFontScale'
 import { collectVisibleInteractiveRects, serializeInteractiveRects } from '@/utils/overlayInteractiveRects'
 import { createOverlayDrag } from '@/utils/useOverlayDrag'
+import chaosOrbIcon from '@/assets/images/crafting-currency/chaos.png'
+import regalOrbIcon from '@/assets/images/crafting-currency/regal.png'
+import exaltedOrbIcon from '@/assets/images/crafting-currency/exalted.png'
+import chromaticOrbIcon from '@/assets/images/crafting-currency/chromic.png'
+import jewellerOrbIcon from '@/assets/images/crafting-currency/jewellers.png'
+import fusingOrbIcon from '@/assets/images/crafting-currency/fusing.png'
+
+const RECIPE_ORB_ICONS = Object.freeze({
+  chaos: chaosOrbIcon,
+  regal: regalOrbIcon,
+  exalted: exaltedOrbIcon,
+  chromatic: chromaticOrbIcon,
+  jeweller: jewellerOrbIcon,
+  fusing: fusingOrbIcon
+})
+
+function recipeOrbIcon(recipeId) {
+  return RECIPE_ORB_ICONS[recipeId] || ''
+}
 
 const state = reactive({
   visible: false,
@@ -135,6 +179,7 @@ const recipeMenuOpen = ref(false)
 const activeRecipeOption = computed(() =>
   state.recipeOptions.find((option) => option.value === state.activeRecipeId)
 )
+const activeRecipeIcon = computed(() => recipeOrbIcon(state.activeRecipeId))
 const isStashPickupRunning = computed(() => Boolean(
   state.stashPickupRunning || state.stashPickupAutomation?.status === 'running'
 ))
@@ -487,8 +532,27 @@ onUnmounted(() => {
   display: grid;
   grid-template-columns: repeat(7, max-content);
   gap: 4px;
-  padding: 0;
-  background: transparent;
+  padding: 4px;
+  border: 1px solid #6b4e2c;
+  background: rgba(8, 8, 9, 0.94);
+  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.82), inset 0 0 0 1px rgba(255, 220, 132, 0.08);
+}
+.orb-mini {
+  flex: none;
+  width: calc(var(--poe-btn-font-size, 12px) * 1.15);
+  height: calc(var(--poe-btn-font-size, 12px) * 1.15);
+  object-fit: contain;
+  display: block;
+  filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.85));
+}
+.run-dot {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #72d99a;
+  box-shadow: 0 0 6px rgba(114, 217, 154, 0.8);
+  animation: stash-dot-pulse 1.4s ease-in-out infinite;
 }
 .recipe-menu button {
   --poe-btn-font-size: var(--overlay-font-size-small, 11px);
@@ -524,10 +588,13 @@ button:disabled {
   min-width: 0;
   max-width: calc(220px * var(--overlay-font-scale, 1));
   overflow: hidden;
-  padding: 2px 8px;
-  border: 1px solid rgba(197, 164, 109, .26);
-  border-radius: 3px;
-  background: rgba(12, 10, 8, .78);
+  padding: 3px 10px;
+  border: 1px solid rgba(132, 96, 55, 0.56);
+  border-radius: 0;
+  background:
+    linear-gradient(90deg, rgba(18, 14, 10, 0.86) 0%, rgba(10, 10, 11, 0.9) 100%),
+    url('../priceCheck/art/row.png') center / 100% 100% no-repeat;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.65);
   color: #eac78b;
   font-size: var(--overlay-font-size-small);
   line-height: 1.45;
@@ -535,7 +602,14 @@ button:disabled {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.status-message.ready { color: #a7dca6; }
+.status-message.ready {
+  border-color: rgba(114, 188, 130, 0.48);
+  color: #a7dca6;
+}
+@keyframes stash-dot-pulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: .4; transform: scale(.8); }
+}
 @keyframes stash-running-breathe {
   0%, 100% { filter: drop-shadow(0 0 5px rgba(236, 174, 78, 0.55)); }
   50% { filter: drop-shadow(0 0 2px rgba(236, 174, 78, 0.2)); }

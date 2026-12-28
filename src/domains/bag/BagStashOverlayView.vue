@@ -332,9 +332,16 @@ button.is-stashing:disabled {
   width: calc(var(--overlay-font-size, 12px) * 1.25);
   height: calc(var(--overlay-font-size, 12px) * 1.25);
 }
+.ready-icon {
+  color: #f4cc8a;
+}
+.waiting-icon {
+  color: #b7ad9f;
+}
 .starting-dot {
   font-size: 15px;
   line-height: 1;
+  color: #f4cc8a;
 }
 .stashing-dot::before {
   content: '';
@@ -342,8 +349,8 @@ button.is-stashing:disabled {
   width: 7px;
   height: 7px;
   border-radius: 50%;
-  background: var(--success-color);
-  box-shadow: 0 0 6px color-mix(in srgb, var(--success-color) 75%, transparent);
+  background: #72d99a;
+  box-shadow: 0 0 6px rgba(114, 217, 154, 0.8);
   animation: bag-dot-pulse 1.4s ease-in-out infinite;
 }
 @keyframes bag-dot-pulse {

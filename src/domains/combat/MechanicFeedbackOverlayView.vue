@@ -347,9 +347,9 @@ html.mechanic-feedback-overlay-root #app {
   left: 330px;
   top: 196px;
   width: 380px;
-  border: 2px solid #b58d3d;
+  border: 1px solid #9e7a34;
   background: rgba(8, 8, 10, 0.96);
-  box-shadow: 0 18px 46px rgba(0, 0, 0, 0.72);
+  box-shadow: 0 18px 46px rgba(0, 0, 0, 0.8);
   font-family: "Microsoft YaHei UI", "Segoe UI", sans-serif;
 }
 
@@ -358,10 +358,12 @@ html.mechanic-feedback-overlay-root #app {
   display: flex;
   align-items: center;
   justify-content: center;
+  padding: 0 26px;
   font-size: 18px;
   font-weight: 700;
   color: #ffff77;
-  background: linear-gradient(180deg, #3f3116 0%, #241b0c 100%);
+  text-shadow: 1px 1px 2px #000;
+  border-image: url('../priceCheck/art/rare.png') 0 58 fill / 0 26px stretch;
   border-bottom: 1px solid #9e7a34;
 }
 
@@ -396,16 +398,18 @@ html.mechanic-feedback-overlay-root #app {
   box-sizing: border-box;
   display: flex;
   align-items: center;
-  gap: 14px;
-  padding: 13px 18px 15px 20px;
+  gap: 12px;
+  padding: 10px 16px 12px 14px;
   overflow: hidden;
   pointer-events: none;
   user-select: none;
-  color: #f8fafc;
-  border-radius: 13px;
-  border: 1px solid rgba(148, 163, 184, 0.42);
-  background: linear-gradient(135deg, rgba(15, 21, 35, 0.96) 0%, rgba(19, 27, 44, 0.94) 100%);
-  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.55), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  color: #e4d6b9;
+  border-radius: 0;
+  border: 1px solid #846037;
+  background:
+    linear-gradient(90deg, rgba(24, 18, 12, 0.96) 0%, rgba(10, 10, 11, 0.95) 100%),
+    url('../priceCheck/art/row.png') center / 100% 100% no-repeat;
+  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.78), inset 0 0 0 1px rgba(255, 220, 132, 0.1);
   font-family: "Microsoft YaHei UI", "Segoe UI", sans-serif;
   animation: banner-in 0.18s cubic-bezier(0.22, 1, 0.36, 1) both;
   transition: opacity 0.26s ease, transform 0.26s ease;
@@ -426,23 +430,25 @@ html.mechanic-feedback-overlay-root #app {
   left: 0;
   top: 0;
   bottom: 0;
-  width: 5px;
-  background: #94a3b8;
+  width: 3px;
+  background: linear-gradient(180deg, #ffdc84, #846037);
 }
 
 .icon-badge {
-  flex: 0 0 38px;
-  width: 38px;
-  height: 38px;
-  border-radius: 11px;
+  position: relative;
+  flex: 0 0 42px;
+  width: 42px;
+  height: 42px;
+  border-radius: 0;
   display: grid;
   place-items: center;
-  background: rgba(148, 163, 184, 0.16);
-  color: #e2e8f0;
+  background: url('../../assets/images/poe-native/banner-crest-frame.png') center / contain no-repeat;
+  color: #ffe581;
+  filter: drop-shadow(0 2px 4px rgba(0, 0, 0, 0.72));
 
   svg {
-    width: 22px;
-    height: 22px;
+    width: 19px;
+    height: 19px;
   }
 }
 
@@ -463,11 +469,12 @@ html.mechanic-feedback-overlay-root #app {
 }
 
 .title-text {
-  font-size: 15px;
+  font-size: 14px;
   font-weight: 700;
   line-height: 1.3;
   letter-spacing: 0.2px;
-  color: #f8fafc;
+  color: #ffe581;
+  text-shadow: 0 1px 2px #000;
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
@@ -475,20 +482,23 @@ html.mechanic-feedback-overlay-root #app {
 
 .status-pill {
   flex: 0 0 auto;
-  padding: 2px 8px;
-  border-radius: 999px;
+  padding: 1px 7px;
+  border-radius: 0;
+  border: 1px solid rgba(132, 96, 55, 0.72);
   font-size: 11px;
   font-weight: 700;
   letter-spacing: 0.3px;
-  background: rgba(148, 163, 184, 0.22);
-  color: #e2e8f0;
+  background: rgba(18, 14, 10, 0.92);
+  color: #ffdc84;
+  text-shadow: 0 1px 1px #000;
 }
 
 .detail-text {
-  margin: 4px 0 0;
-  font-size: 12.5px;
+  margin: 3px 0 0;
+  font-size: 12px;
   line-height: 1.35;
-  color: #cbd5e1;
+  color: #cbb990;
+  text-shadow: 0 1px 1px rgba(0, 0, 0, 0.85);
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
@@ -496,12 +506,12 @@ html.mechanic-feedback-overlay-root #app {
 
 .countdown-track {
   position: absolute;
-  left: 5px;
+  left: 0;
   right: 0;
   bottom: 0;
   height: 3px;
   overflow: hidden;
-  background: rgba(148, 163, 184, 0.14);
+  background: rgba(132, 96, 55, 0.22);
 }
 
 .countdown-fill {
@@ -509,7 +519,7 @@ html.mechanic-feedback-overlay-root #app {
   height: 100%;
   width: 100%;
   transform-origin: left center;
-  background: rgba(148, 163, 184, 0.7);
+  background: linear-gradient(90deg, #9a6c2f, #ffdc84);
   animation-name: banner-countdown;
   animation-timing-function: linear;
   animation-fill-mode: forwards;
@@ -519,69 +529,90 @@ html.mechanic-feedback-overlay-root #app {
   display: block;
   height: 100%;
   width: 38%;
-  border-radius: 999px;
-  background: linear-gradient(90deg, transparent, #38bdf8 30%, #818cf8 70%, transparent);
+  border-radius: 0;
+  background: linear-gradient(90deg, transparent, #9a6c2f 25%, #ffdc84 65%, transparent);
   animation: banner-indeterminate 1.25s ease-in-out infinite;
 }
 
 .tone-starting {
-  border-color: rgba(99, 102, 241, 0.78);
-  background: linear-gradient(135deg, rgba(13, 21, 42, 0.96) 0%, rgba(20, 27, 54, 0.95) 100%);
-  .accent-bar { background: linear-gradient(180deg, #38bdf8, #818cf8); }
-  .icon-badge { background: rgba(99, 102, 241, 0.22); color: #93c5fd; }
-  .status-pill { background: rgba(99, 102, 241, 0.26); color: #c7d2fe; }
-  .detail-text { color: #dbeafe; }
+  border-color: #9e753e;
+  background:
+    linear-gradient(90deg, rgba(28, 22, 14, 0.96) 0%, rgba(11, 10, 10, 0.95) 100%),
+    url('../priceCheck/art/row.png') center / 100% 100% no-repeat;
+  .accent-bar { background: linear-gradient(180deg, #ffdc84, #846037); }
+  .icon-badge { color: #ffdc84; }
+  .title-text { color: #ffe581; }
+  .status-pill { border-color: rgba(197, 152, 82, 0.7); color: #ffdc84; }
+  .detail-text { color: #d6c5a1; }
 }
 
 .tone-matched {
-  border-color: rgba(34, 197, 94, 0.72);
-  background: linear-gradient(135deg, rgba(12, 29, 24, 0.96) 0%, rgba(16, 33, 28, 0.95) 100%);
-  .accent-bar { background: linear-gradient(180deg, #4ade80, #16a34a); }
-  .icon-badge { background: rgba(34, 197, 94, 0.2); color: #86efac; }
-  .status-pill { background: rgba(34, 197, 94, 0.22); color: #86efac; }
-  .countdown-fill { background: linear-gradient(90deg, #22c55e, #86efac); }
+  border-color: #5ea878;
+  background:
+    linear-gradient(90deg, rgba(16, 32, 22, 0.96) 0%, rgba(10, 14, 12, 0.95) 100%),
+    url('../priceCheck/art/row.png') center / 100% 100% no-repeat;
+  .accent-bar { background: linear-gradient(180deg, #8be8b3, #2d8f59); }
+  .icon-badge { color: #8be8b3; }
+  .title-text { color: #c7f7d8; }
+  .status-pill { border-color: rgba(139, 232, 179, 0.6); background: rgba(12, 28, 18, 0.92); color: #8be8b3; }
+  .detail-text { color: #c7e0cf; }
+  .countdown-fill { background: linear-gradient(90deg, #2d8f59, #8be8b3); }
 }
 
 .tone-alert {
-  border-color: rgba(249, 115, 22, 0.82);
-  background: linear-gradient(135deg, rgba(36, 17, 14, 0.96) 0%, rgba(42, 20, 14, 0.95) 100%);
-  .accent-bar { background: linear-gradient(180deg, #fb923c, #ef4444); }
-  .icon-badge { background: rgba(249, 115, 22, 0.22); color: #fdba74; }
-  .status-pill { background: rgba(239, 68, 68, 0.28); color: #fed7aa; }
-  .detail-text { color: #ffedd5; }
-  .countdown-fill { background: linear-gradient(90deg, #ef4444, #fb923c); }
+  border-color: #b56532;
+  background:
+    linear-gradient(90deg, rgba(40, 20, 12, 0.96) 0%, rgba(16, 10, 9, 0.95) 100%),
+    url('../priceCheck/art/row.png') center / 100% 100% no-repeat;
+  .accent-bar { background: linear-gradient(180deg, #ffba70, #b85324); }
+  .icon-badge { color: #ffb46b; }
+  .title-text { color: #ffd4a3; }
+  .status-pill { border-color: rgba(255, 180, 107, 0.6); background: rgba(34, 16, 10, 0.92); color: #ffb46b; }
+  .detail-text { color: #e2c5a6; }
+  .countdown-fill { background: linear-gradient(90deg, #b85324, #ffba70); }
 }
 
 .tone-warning {
-  border-color: rgba(245, 158, 11, 0.76);
-  background: linear-gradient(135deg, rgba(34, 24, 12, 0.96) 0%, rgba(40, 28, 14, 0.95) 100%);
-  .accent-bar { background: linear-gradient(180deg, #fbbf24, #d97706); }
-  .icon-badge { background: rgba(245, 158, 11, 0.2); color: #fde68a; }
-  .status-pill { background: rgba(245, 158, 11, 0.24); color: #fde68a; }
-  .countdown-fill { background: linear-gradient(90deg, #f59e0b, #fde68a); }
+  border-color: #b57e32;
+  background:
+    linear-gradient(90deg, rgba(36, 25, 12, 0.96) 0%, rgba(15, 12, 9, 0.95) 100%),
+    url('../priceCheck/art/row.png') center / 100% 100% no-repeat;
+  .accent-bar { background: linear-gradient(180deg, #ffdc84, #a86b24); }
+  .icon-badge { color: #ffdc84; }
+  .title-text { color: #ffe8b3; }
+  .status-pill { border-color: rgba(255, 220, 132, 0.58); background: rgba(30, 21, 10, 0.92); color: #ffdc84; }
+  .detail-text { color: #dfd0ae; }
+  .countdown-fill { background: linear-gradient(90deg, #a86b24, #ffdc84); }
 }
 
 .tone-error {
-  border-color: rgba(239, 68, 68, 0.8);
-  background: linear-gradient(135deg, rgba(36, 14, 18, 0.96) 0%, rgba(42, 16, 22, 0.95) 100%);
-  .accent-bar { background: linear-gradient(180deg, #f87171, #dc2626); }
-  .icon-badge { background: rgba(239, 68, 68, 0.22); color: #fca5a5; }
-  .status-pill { background: rgba(239, 68, 68, 0.26); color: #fecaca; }
-  .countdown-fill { background: linear-gradient(90deg, #dc2626, #f87171); }
+  border-color: #a63d3d;
+  background:
+    linear-gradient(90deg, rgba(44, 14, 16, 0.96) 0%, rgba(16, 9, 10, 0.95) 100%),
+    url('../priceCheck/art/row.png') center / 100% 100% no-repeat;
+  .accent-bar { background: linear-gradient(180deg, #ff8e88, #9e2e2e); }
+  .icon-badge { color: #ff8e88; }
+  .title-text { color: #ffc2bd; }
+  .status-pill { border-color: rgba(255, 142, 136, 0.58); background: rgba(36, 12, 14, 0.92); color: #ff8e88; }
+  .detail-text { color: #e0bdbc; }
+  .countdown-fill { background: linear-gradient(90deg, #9e2e2e, #ff8e88); }
 }
 
 .tone-started {
-  border-color: rgba(56, 189, 248, 0.72);
-  background: linear-gradient(135deg, rgba(12, 24, 38, 0.96) 0%, rgba(16, 30, 48, 0.95) 100%);
-  .accent-bar { background: linear-gradient(180deg, #38bdf8, #0284c7); }
-  .icon-badge { background: rgba(56, 189, 248, 0.2); color: #7dd3fc; }
-  .status-pill { background: rgba(56, 189, 248, 0.22); color: #bae6fd; }
-  .countdown-fill { background: linear-gradient(90deg, #0284c7, #7dd3fc); }
+  border-color: #846037;
+  background:
+    linear-gradient(90deg, rgba(24, 18, 12, 0.96) 0%, rgba(10, 10, 11, 0.95) 100%),
+    url('../priceCheck/art/row.png') center / 100% 100% no-repeat;
+  .accent-bar { background: linear-gradient(180deg, #ffdc84, #846037); }
+  .icon-badge { color: #ffe581; }
+  .title-text { color: #ffe581; }
+  .status-pill { border-color: rgba(132, 96, 55, 0.72); color: #ffdc84; }
+  .countdown-fill { background: linear-gradient(90deg, #9a6c2f, #ffdc84); }
 }
 
 .tone-info {
-  border-color: rgba(148, 163, 184, 0.52);
-  .accent-bar { background: #94a3b8; }
+  border-color: #846037;
+  .accent-bar { background: linear-gradient(180deg, #cbb990, #6b4e2c); }
 }
 
 /* 命中词缀屏幕原位高亮框选 */
@@ -594,13 +625,13 @@ html.mechanic-feedback-overlay-root #app {
 .affix-highlight-box {
   position: absolute;
   box-sizing: border-box;
-  border-radius: 6px;
-  border: 2px solid rgba(52, 211, 153, 0.96);
-  background: rgba(16, 185, 129, 0.09);
+  border-radius: 0;
+  border: 1.5px solid #8be8b3;
+  background: rgba(68, 186, 124, 0.14);
   box-shadow:
-    0 0 0 1px rgba(6, 78, 59, 0.62),
-    0 0 16px rgba(52, 211, 153, 0.54),
-    inset 0 0 8px rgba(52, 211, 153, 0.16);
+    0 0 0 1px rgba(9, 26, 18, 0.72),
+    0 0 12px rgba(139, 232, 179, 0.34),
+    inset 0 0 8px rgba(139, 232, 179, 0.2);
   animation: highlight-pop 0.18s cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
@@ -608,7 +639,7 @@ html.mechanic-feedback-overlay-root #app {
   position: absolute;
   width: 7px;
   height: 7px;
-  border-color: #a7f3d0;
+  border-color: #c7f7d8;
   border-style: solid;
   pointer-events: none;
 }
@@ -617,38 +648,34 @@ html.mechanic-feedback-overlay-root #app {
   top: -2px;
   left: -2px;
   border-width: 2px 0 0 2px;
-  border-top-left-radius: 4px;
 }
 
 .hl-tr {
   top: -2px;
   right: -2px;
   border-width: 2px 2px 0 0;
-  border-top-right-radius: 4px;
 }
 
 .hl-bl {
   bottom: -2px;
   left: -2px;
   border-width: 0 0 2px 2px;
-  border-bottom-left-radius: 4px;
 }
 
 .hl-br {
   bottom: -2px;
   right: -2px;
   border-width: 0 2px 2px 0;
-  border-bottom-right-radius: 4px;
 }
 
 .hl-badge.is-left {
   left: auto;
-  right: calc(100% + 7px);
+  right: calc(100% + 8px);
 }
 
 .hl-badge {
   position: absolute;
-  left: calc(100% + 7px);
+  left: calc(100% + 8px);
   top: 50%;
   transform: translateY(-50%);
   display: inline-flex;
@@ -656,11 +683,11 @@ html.mechanic-feedback-overlay-root #app {
   gap: 3px;
   height: 20px;
   padding: 0 7px 0 5px;
-  border-radius: 999px;
-  border: 1px solid rgba(52, 211, 153, 0.82);
-  background: rgba(6, 28, 22, 0.92);
-  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.55);
-  color: #6ee7b7;
+  border-radius: 0;
+  border: 1px solid #8be8b3;
+  background: rgba(9, 26, 18, 0.95);
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.65);
+  color: #8be8b3;
   font-family: "Microsoft YaHei UI", "Segoe UI", sans-serif;
   font-size: 11px;
   font-weight: 700;

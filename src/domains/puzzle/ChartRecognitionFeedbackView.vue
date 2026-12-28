@@ -68,31 +68,151 @@ onUnmounted(() => removeListener?.())
   box-sizing: border-box;
   display: flex;
   align-items: center;
-  gap: 12px;
-  padding: 12px 18px;
+  gap: 11px;
+  padding: 10px 14px;
   overflow: hidden;
-  color: #f8fafc;
-  border: 1px solid rgba(148, 163, 184, .5);
-  border-radius: 12px;
-  background: rgba(15, 23, 42, .94);
-  box-shadow: 0 12px 32px rgba(0, 0, 0, .4);
-  font-family: "Microsoft YaHei UI", sans-serif;
+  color: #e4d6b9;
+  border: 1px solid #846037;
+  border-radius: 0;
+  background:
+    linear-gradient(90deg, rgba(22, 17, 12, 0.95) 0%, rgba(9, 9, 10, 0.94) 100%),
+    url('../priceCheck/art/row.png') center / 100% 100% no-repeat;
+  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.78), inset 0 0 0 1px rgba(255, 220, 132, 0.08);
+  font-family: "Microsoft YaHei UI", "Segoe UI", sans-serif;
 }
 
-.running { display: block; }
-.status-row { display: flex; align-items: center; gap: 9px; font-size: 15px; }
-.progress-count { margin-left: auto; color: #cbd5e1; font-variant-numeric: tabular-nums; }
-.progress-track { height: 4px; margin-top: 8px; overflow: hidden; border-radius: 999px; background: rgba(148, 163, 184, .25); }
-.progress-track span { display: block; height: 100%; border-radius: inherit; background: #38bdf8; transition: width .18s ease-out; }
-.recognition-feedback p { margin: 5px 0 0; color: #cbd5e1; font-size: 12px; }
-.spinner { width: 13px; height: 13px; border: 2px solid rgba(56, 189, 248, .35); border-top-color: #38bdf8; border-radius: 50%; animation: spin .8s linear infinite; }
-.result-icon { display: grid; place-items: center; flex: 0 0 34px; width: 34px; height: 34px; border-radius: 50%; font-size: 22px; font-weight: 800; background: rgba(148, 163, 184, .18); }
-.result-copy { min-width: 0; }
-.result-copy strong { font-size: 15px; }
-.result-copy p { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-.success { border-color: rgba(34, 197, 94, .7); .result-icon { color: #86efac; background: rgba(34, 197, 94, .2); } }
-.partial { border-color: rgba(234, 179, 8, .75); .result-icon { color: #fde047; background: rgba(234, 179, 8, .2); } }
-.failure { border-color: rgba(239, 68, 68, .75); .result-icon { color: #fca5a5; background: rgba(239, 68, 68, .2); } }
-.stopped { border-color: rgba(148, 163, 184, .6); .result-icon { color: #cbd5e1; } }
-@keyframes spin { to { transform: rotate(360deg); } }
+.running {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  align-items: stretch;
+  gap: 6px;
+}
+
+.status-row {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  font-size: 13.5px;
+
+  strong {
+    color: #ffdc84;
+    font-weight: 700;
+    text-shadow: 0 1px 2px #000;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+  }
+}
+
+.progress-count {
+  margin-left: auto;
+  color: #ffdc84;
+  font-family: var(--font-numeric, "Cascadia Mono", "Consolas", monospace);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.progress-track {
+  height: 5px;
+  overflow: hidden;
+  border-radius: 0;
+  border: 1px solid #51402c;
+  background: #1a1714;
+}
+
+.progress-track span {
+  display: block;
+  height: 100%;
+  background: linear-gradient(90deg, #9a6c2f, #ffdc84);
+  transition: width 0.18s ease-out;
+}
+
+.recognition-feedback p {
+  margin: 0;
+  color: #a69885;
+  font-size: 11.5px;
+  line-height: 1.35;
+}
+
+.spinner {
+  flex: none;
+  width: 15px;
+  height: 15px;
+  box-sizing: border-box;
+  border: 2px solid rgba(255, 220, 132, 0.25);
+  border-top-color: #ffdc84;
+  border-radius: 50%;
+  animation: spin 0.8s linear infinite;
+}
+
+.result-icon {
+  display: grid;
+  place-items: center;
+  flex: 0 0 36px;
+  width: 36px;
+  height: 36px;
+  border-radius: 0;
+  font-size: 15px;
+  font-weight: 800;
+  color: #ffdc84;
+  background: url('../../assets/images/poe-native/banner-crest-frame.png') center / contain no-repeat;
+  text-shadow: 0 1px 2px #000;
+}
+
+.result-copy {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.result-copy strong {
+  font-size: 13.5px;
+  color: #ffe581;
+  text-shadow: 0 1px 2px #000;
+}
+
+.result-copy p {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.success {
+  border-color: #5ea878;
+  background:
+    linear-gradient(90deg, rgba(16, 30, 21, 0.95) 0%, rgba(9, 13, 11, 0.94) 100%),
+    url('../priceCheck/art/row.png') center / 100% 100% no-repeat;
+  .result-icon { color: #8be8b3; }
+  .result-copy strong { color: #c7f7d8; }
+}
+
+.partial {
+  border-color: #b57e32;
+  background:
+    linear-gradient(90deg, rgba(34, 24, 12, 0.95) 0%, rgba(14, 11, 9, 0.94) 100%),
+    url('../priceCheck/art/row.png') center / 100% 100% no-repeat;
+  .result-icon { color: #ffdc84; }
+  .result-copy strong { color: #ffe8b3; }
+}
+
+.failure {
+  border-color: #a63d3d;
+  background:
+    linear-gradient(90deg, rgba(40, 14, 16, 0.95) 0%, rgba(15, 9, 10, 0.94) 100%),
+    url('../priceCheck/art/row.png') center / 100% 100% no-repeat;
+  .result-icon { color: #ff8e88; }
+  .result-copy strong { color: #ffc2bd; }
+}
+
+.stopped {
+  border-color: #846037;
+  .result-icon { color: #cbb990; }
+  .result-copy strong { color: #e4d6b9; }
+}
+
+@keyframes spin {
+  to { transform: rotate(360deg); }
+}
 </style>
