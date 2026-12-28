@@ -667,9 +667,10 @@ const fallbackEntries = [
   statEntry('+{0}% to Lightning Resistance', '+{0}% 闪电抗性')
 ]
 
-function localizationFixture({ active = null, activeCandidate = null, ready = null, history = null } = {}) {
+function localizationFixture({ serverId = 'international', active = null, activeCandidate = null, ready = null, history = null } = {}) {
   const service = Object.create(LocalizationService.prototype)
   Object.assign(service, {
+    serverId,
     active,
     activeCandidate,
     ready,

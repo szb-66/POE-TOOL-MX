@@ -50,7 +50,7 @@ test('craftingRuntimeConfig 构建 items/map 结构化配置并拒绝非法注�
   assert.equal(itemCfg.mode, 'items')
   assert.equal(itemCfg.dpiScaleFactor, 3)
   assert.equal(itemCfg.shortcuts.pynputStop, '<f12>')
-  assert.deepEqual(itemCfg.positions.currencies.alteration, { x: 10, y: 20 })
+  assert.deepEqual(itemCfg.positions.currencies.alteration, { x: 11, y: 20 })
   assert.equal(itemCfg.crafting.checkInitialItem, false)
   assert.equal(itemCfg.crafting.affix.enableAugmentation, true)
   assert.equal(itemCfg.crafting.socket.color.blue, 2)

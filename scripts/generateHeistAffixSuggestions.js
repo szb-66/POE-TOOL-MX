@@ -2,9 +2,76 @@
 import { writeFile } from 'node:fs/promises'
 import { pathToFileURL } from 'node:url'
 import { load } from 'cheerio'
-import { buildChartAffixSuggestions } from '../src/utils/mapAffixSuggestions.js'
 
 export const SOURCE_URLS = ['https://poedb.tw/cn/Contracts', 'https://poedb.tw/cn/Blueprints']
+
+const VARIABLE_NUMBER = /[+-]?\(?[+-]?\d+(?:[\u2014-][+-]?\d+)?\)?%?/g
+const EDGE_PUNCTUATION = /^[\s+()\uff08\uff09,%\u2014\-\uff0c\u3002:：]+|[\s+()\uff08\uff09,%\u2014\-\uff0c\u3002:：]+$/g
+
+function shapeVariableNumbers(text) {
+  return String(text || '').replace(VARIABLE_NUMBER, '#').replace(/\s+/g, ' ').trim()
+}
+
+function stableSegment(pattern) {
+  return pattern
+    .split('#')
+    .map(part => part.replace(EDGE_PUNCTUATION, '').trim())
+    .filter(part => part.length >= 4 && !/\d/.test(part))
+    .sort((left, right) => right.length - left.length || left.localeCompare(right, 'zh-CN'))[0] || ''
+}
+
+// 提取连续非数值稳定片段并按档位合并，绝不拼接数字两侧文本。
+export function buildHeistAffixSuggestions(mods) {
+  const groups = new Map()
+  for (const mod of Array.isArray(mods) ? mods : []) {
+    if (!['prefix', 'suffix'].includes(mod?.affixType)) continue
+    for (const line of mod?.lines || []) {
+      if (!line) continue
+      const pattern = shapeVariableNumbers(line)
+      const value = stableSegment(pattern)
+      if (!value || !line.includes(value)) continue
+      const groupKey = `${mod.affixType}\u0000${pattern}`
+      const group = groups.get(groupKey) || {
+        value,
+        example: line,
+        affixType: mod.affixType,
+        tags: new Set(),
+        variants: new Set()
+      }
+      for (const tag of mod.tags || []) if (tag) group.tags.add(tag)
+      group.variants.add(line)
+      groups.set(groupKey, group)
+    }
+  }
+
+  const byValue = new Map()
+  const ambiguousValues = new Set()
+  for (const group of groups.values()) {
+    if (![...group.variants].every(line => line.includes(group.value))) continue
+    const candidate = {
+      value: group.value,
+      example: group.example,
+      affixType: group.affixType,
+      tags: [...group.tags].sort((a, b) => a.localeCompare(b, 'zh-CN')),
+      variants: [...group.variants]
+    }
+    if (ambiguousValues.has(candidate.value)) continue
+    const existing = byValue.get(candidate.value)
+    if (!existing) {
+      byValue.set(candidate.value, candidate)
+      continue
+    }
+    if (existing.affixType !== candidate.affixType) {
+      byValue.delete(candidate.value)
+      ambiguousValues.add(candidate.value)
+      continue
+    }
+    existing.tags = [...new Set([...existing.tags, ...candidate.tags])].sort((a, b) => a.localeCompare(b, 'zh-CN'))
+    existing.variants = [...new Set([...existing.variants, ...candidate.variants])]
+  }
+
+  return [...byValue.values()].sort((left, right) => left.value.localeCompare(right.value, 'zh-CN'))
+}
 
 export function parseHeistAffixes(html) {
   const raw = html.match(/new ModsView\((\{[^\n]+\})\)/)?.[1]
@@ -33,8 +100,7 @@ async function main() {
     if (!mods.length) throw new Error(`${url}: 可洗词缀为空`)
     return { url, mods }
   }))
-  // 复用连续非数值片段提取和档位合并，绝不拼接数字两侧文本。
-  const entries = buildChartAffixSuggestions(sources.flatMap(source => source.mods))
+  const entries = buildHeistAffixSuggestions(sources.flatMap(source => source.mods))
   if (!entries.length || entries.some(entry => !entry.variants.every(line => line.includes(entry.value)))) {
     throw new Error('联想目录不满足稳定子串约束')
   }

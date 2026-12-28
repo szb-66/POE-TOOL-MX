@@ -17,9 +17,10 @@ import { prepareTrustedScriptRequest as _m2_prepareTrustedScriptRequest } from '
 import { getServer as _m2_getServer } from '../shared/serverMode.js'
 import { createBatchRecoveryStore as _m2_createBatchRecoveryStore } from '../electron/modules/crafting/batchRecovery.js'
 import { CraftingCurrencyUsageLedger as _m2_CraftingCurrencyUsageLedger } from '../electron/modules/python/currencyUsageLedger.js'
-import { resolveCraftingPython as _m2_resolveCraftingPython, resolveCraftingPythonAsync as _m2_resolveCraftingPythonAsync } from '../electron/modules/python/launcher.js'
+import { resolveCraftingPython as _m2_resolveCraftingPython, resolveCraftingPythonAsync as _m2_resolveCraftingPythonAsync, withDefaultNativeThreadEnv as _m2_withDefaultNativeThreadEnv } from '../electron/modules/python/launcher.js'
 import { handlePipeParseRequest as _m2_handlePipeParseRequest, normalizeMapStatsSnapshot as _m2_normalizeMapStatsSnapshot } from '../electron/modules/python/parsePipe.js'
 import { isSmartExaltedEnabled as _m2_isSmartExaltedEnabled } from '../shared/affixConfig.js'
+import { buildCraftingRuntimeConfig as _m2_buildCraftingRuntimeConfig, buildMapRollingRuntimeConfig as _m2_buildMapRollingRuntimeConfig, hasRelativeCraftingPositions as _m2_hasRelativeCraftingPositions } from '../shared/craftingRuntimeConfig.js'
 
 // === Merged from startupPerformance.test.js ===
 await (async () => {
@@ -305,9 +306,15 @@ function handlerHarness(t, { active = false, pythonAvailable = true, activateGam
     ipcMain: { handle: (name, callback) => handlers.set(name, callback) },
     prepareTrustedScriptRequest, CraftingCurrencyUsageLedger, resolveCraftingPython,
     resolveCraftingPythonAsync: _m2_resolveCraftingPythonAsync,
+    withDefaultNativeThreadEnv: _m2_withDefaultNativeThreadEnv,
     handlePipeParseRequest: _m2_handlePipeParseRequest,
     normalizeMapStatsSnapshot: _m2_normalizeMapStatsSnapshot,
     isSmartExaltedEnabled: _m2_isSmartExaltedEnabled,
+    buildCraftingRuntimeConfig: _m2_buildCraftingRuntimeConfig,
+    buildMapRollingRuntimeConfig: _m2_buildMapRollingRuntimeConfig,
+    hasRelativeCraftingPositions: _m2_hasRelativeCraftingPositions,
+    getGameClientPhysicalBounds: async () => null,
+    sharedAutomationSpeedProfileService: { getSnapshot: () => ({ environmentKey: 'default', profile: null }), record: () => null },
     batchRecoveryStore: createBatchRecoveryStore(),
     prepareCraftingOverlay: async () => {},
     getElevatedAutomation: () => null,

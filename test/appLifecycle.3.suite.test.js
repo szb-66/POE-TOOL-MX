@@ -26,11 +26,12 @@ import _m4_path from 'node:path'
 import { injectReleaseNotes as _m4_injectReleaseNotes, injectReleaseNotesText as _m4_injectReleaseNotesText } from '../scripts/release/injectReleaseNotes.js'
 import _m5_test from 'node:test'
 import _m5_assert from 'node:assert/strict'
+import { existsSync as _m5_existsSync } from 'node:fs'
 import { mkdtemp as _m5_mkdtemp, readFile as _m5_readFile, rm as _m5_rm } from 'node:fs/promises'
 import _m5_os from 'node:os'
 import _m5_path from 'node:path'
 import { fileURLToPath as _m5_fileURLToPath } from 'node:url'
-import { configurePythonRuntime as _m5_configurePythonRuntime, detectPythonPath as _m5_detectPythonPath, detectPythonPathWithModules as _m5_detectPythonPathWithModules, resolvePythonRuntime as _m5_resolvePythonRuntime, resolvePythonRuntimeAsync as _m5_resolvePythonRuntimeAsync } from '../electron/modules/python/detector.js'
+import { configurePythonRuntime as _m5_configurePythonRuntime, detectPythonPath as _m5_detectPythonPath, detectPythonPathWithModules as _m5_detectPythonPathWithModules, resolvePythonRuntime as _m5_resolvePythonRuntime, resolvePythonRuntimeAsync as _m5_resolvePythonRuntimeAsync, resolveWorktreePreparedRuntimePath as _m5_resolveWorktreePreparedRuntimePath } from '../electron/modules/python/detector.js'
 import _m6_test from 'node:test'
 import _m6_assert from 'node:assert/strict'
 import { readFile as _m6_readFile, mkdtemp as _m6_mkdtemp, mkdir as _m6_mkdir, writeFile as _m6_writeFile, rm as _m6_rm } from 'node:fs/promises'
@@ -693,6 +694,7 @@ test('文件注入成功后 latest.yml 包含非空说明', async t => {
 await (async () => {
   const test = _m5_test
   const assert = _m5_assert
+  const existsSync = _m5_existsSync
   const mkdtemp = _m5_mkdtemp
   const readFile = _m5_readFile
   const rm = _m5_rm
@@ -704,8 +706,15 @@ await (async () => {
   const detectPythonPathWithModules = _m5_detectPythonPathWithModules
   const resolvePythonRuntime = _m5_resolvePythonRuntime
   const resolvePythonRuntimeAsync = _m5_resolvePythonRuntimeAsync
+  const resolveWorktreePreparedRuntimePath = _m5_resolveWorktreePreparedRuntimePath
 const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
-const generatedRoot = path.join(projectRoot, '.runtime')
+const localGeneratedRoot = path.join(projectRoot, '.runtime')
+const worktreePreparedPython = resolveWorktreePreparedRuntimePath(projectRoot)
+const generatedRoot = existsSync(path.join(localGeneratedRoot, 'python-runtime', 'python.exe'))
+  ? localGeneratedRoot
+  : (worktreePreparedPython && existsSync(worktreePreparedPython)
+      ? path.dirname(path.dirname(worktreePreparedPython))
+      : localGeneratedRoot)
 
 test('开发环境优先使用已准备且满足模块要求的内置运行时', () => {
   configurePythonRuntime({ isPackaged: false, resourcesPath: '', env: {} })

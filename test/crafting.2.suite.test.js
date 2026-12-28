@@ -478,8 +478,8 @@ test('操作日志默认收起且按需展开，新会话和重置会恢复收�
   assert.match(content, /:expanded="operationLogExpanded"/)
   assert.match(content, /v-if="expanded"[\s\S]*class="operation-log-list"/)
   assert.match(content, /expanded \? '收起' : '展开'/)
-  assert.match(content, /\.overlay-content \{[\s\S]*padding-bottom: calc\(var\(--overlay-log-collapsed-height, 30px\) \+ 8px\)/)
-  assert.match(content, /\.operation-log-expanded \.overlay-content \{[\s\S]*padding-bottom: calc\(var\(--overlay-log-expanded-height, 156px\) \+ 14px\)/)
+  assert.match(content, /\.overlay-content \{[^}]*padding-bottom: calc\(var\(--overlay-log-collapsed-height, 30px\) \+ 4px\)/)
+  assert.match(content, /\.operation-log-expanded :deep\(\.overlay-content\),\s*\.operation-log-expanded \.overlay-content \{[^}]*padding-bottom: calc\(var\(--overlay-log-expanded-height, 156px\) \+ 8px\)/)
 })
 
 test('装备与地图脚本会产生同一会话下的操作日志事件', async () => {

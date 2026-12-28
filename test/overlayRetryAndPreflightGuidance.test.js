@@ -22,6 +22,12 @@ import { CraftingCurrencyUsageLedger } from '../electron/modules/python/currency
 import { batchRecoveryStore } from '../electron/modules/crafting/batchRecovery.js'
 import { prepareTrustedScriptRequest } from '../electron/modules/python/trustedScript.js'
 import { isSmartExaltedEnabled } from '../shared/affixConfig.js'
+import {
+  buildCraftingRuntimeConfig,
+  buildMapRollingRuntimeConfig,
+  hasRelativeCraftingPositions
+} from '../shared/craftingRuntimeConfig.js'
+import { withDefaultNativeThreadEnv } from '../electron/modules/python/launcher.js'
 import { getServer } from '../shared/serverMode.js'
 
 const readSource = (relativePath) => fs.readFileSync(new URL(relativePath, import.meta.url), 'utf8')
@@ -71,6 +77,12 @@ function createPythonIpcHarness(t) {
     batchRecoveryStore,
     prepareTrustedScriptRequest,
     isSmartExaltedEnabled,
+    buildCraftingRuntimeConfig,
+    buildMapRollingRuntimeConfig,
+    hasRelativeCraftingPositions,
+    withDefaultNativeThreadEnv,
+    getGameClientPhysicalBounds: async () => null,
+    sharedAutomationSpeedProfileService: { getSnapshot: () => ({ environmentKey: 'default', profile: null }), record: () => null },
     handlePipeParseRequest: () => false,
     normalizeMapStatsSnapshot: (value) => value,
     getElevatedAutomation: () => null,

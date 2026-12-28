@@ -45,9 +45,9 @@ import {
   CONFIGURATION_ACTIONS
 } from '../src/domains/configurationGuide/configurationIssues.js'
 import { evaluateCombatStatus } from '../src/domains/dashboard/dashboardStatus.js'
+import { pythonPath as PYTHON_EXE } from './helpers/python.js'
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
-const PYTHON_EXE = process.env.POE_TEST_PYTHON || 'python'
 const readSource = relativePath => fs.readFileSync(path.join(ROOT, relativePath), 'utf8')
 
 test('autoFlask schema 默认值、旧配置平滑迁移与 A/B 编组规范化', () => {
