@@ -630,7 +630,7 @@
           </template>
         </el-table-column>
 
-        <el-table-column label="单次耗时" width="96" align="center">
+        <el-table-column label="单次耗时" width="108" align="center">
           <template #default="{ row }">
             <el-input
               :model-value="durationDrafts[row.id] ?? formatDurationCompact(row.durationSeconds)"
@@ -1250,6 +1250,10 @@ async function checkSingleItem(item) {
     if (entry) {
       priceMap[item.itemKey] = entry
       delete priceDrafts[item.itemKey]
+      if (Object.hasOwn(overrides.itemPrices, item.itemKey)) {
+        delete overrides.itemPrices[item.itemKey]
+        persistOverrides()
+      }
       ElMessage.success(`${item.nameCn} 本服实价：${formatPriceCell(entry.chaosValue)}`)
     } else {
       const err = data.errors?.[item.itemKey]
@@ -1514,7 +1518,7 @@ onUnmounted(() => {
 
 .bp-metrics-grid {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr)) minmax(136px, 1.45fr);
+  grid-template-columns: repeat(4, minmax(0, 1fr)) minmax(154px, 1.55fr);
   gap: 8px;
 }
 
@@ -1567,11 +1571,15 @@ onUnmounted(() => {
 }
 
 .bp-duration-input {
-  width: 54px;
+  width: 68px;
   flex: 0 0 auto;
 
+  :deep(.el-input__wrapper) {
+    padding: 0 6px;
+  }
+
   :deep(.el-input__inner) {
-    padding: 0 4px;
+    padding: 0 2px;
     text-align: center;
     font-variant-numeric: tabular-nums;
   }

@@ -148,7 +148,7 @@ export const BOSS_PROFIT_CATALOG = Object.freeze([
           drop('exact:orb-of-dominance', '统御宝珠', 'Orb of Dominance', 4, 'catalog_exact', { highValue: true, rateApprox: '~' }),
           drop('unique:dying-sun', '逝日', 'Dying Sun', 20, 'catalog_unique', { baseTypeCn: '红玉药剂', baseTypeEn: 'Ruby Flask', highValue: true }),
           drop('unique:echoes-of-creation', '创造回声', 'Echoes of Creation', 14, 'catalog_unique', { baseTypeCn: '皇室坚盔', baseTypeEn: 'Royal Burgonet' }),
-          drop('unique:entropic-devastation', '熵能毁灭', 'Entropic Devastation', 14, 'catalog_unique', { baseTypeCn: '暗影护手', baseTypeEn: 'Assassin Mitts' }),
+          drop('unique:entropic-devastation', '熵能毁灭', 'Entropic Devastation', 14, 'catalog_unique', { baseTypeCn: '刺客护手', baseTypeEn: "Assassin's Mitts" }),
           drop('unique:shapers-touch', '塑界之触', "Shaper's Touch", 40, 'catalog_unique', { baseTypeCn: '圣战手套', baseTypeEn: 'Crusader Gloves' }),
           drop('unique:starforge', '塑星者', 'Starforge', 2.5, 'catalog_unique', { baseTypeCn: '狱炎重剑', baseTypeEn: 'Infernal Sword', highValue: true, rateApprox: '~' })
         ]
@@ -189,7 +189,7 @@ export const BOSS_PROFIT_CATALOG = Object.freeze([
           drop('exact:orb-of-dominance', '统御宝珠', 'Orb of Dominance', 2, 'catalog_exact', { highValue: true, rateApprox: '~' }),
           drop('unique:impresence', '隐逝', 'Impresence', 20, 'catalog_unique', { baseTypeCn: '黑曜护身符', baseTypeEn: 'Onyx Amulet' }),
           drop('unique:cyclopean-coil', '巨岩指套', 'Cyclopean Coil', 22, 'catalog_unique', { baseTypeCn: '皮革腰带', baseTypeEn: 'Leather Belt' }),
-          drop('unique:blasphemers-grasp', '亵渎者之握', "Blasphemer's Grasp", 20, 'catalog_unique', { baseTypeCn: '暗影护手', baseTypeEn: 'Assassin Mitts' }),
+          drop('unique:blasphemers-grasp', '亵渎者之握', "Blasphemer's Grasp", 20, 'catalog_unique', { baseTypeCn: '刺客护手', baseTypeEn: "Assassin's Mitts" }),
           drop('unique:shimmeron', '低伏暗光', 'Shimmeron', 8, 'catalog_unique', { baseTypeCn: '狂风法杖', baseTypeEn: 'Tornado Wand' }),
           drop('unique:nebuloch', '尼布洛克', 'Nebuloch', 8, 'catalog_unique', { baseTypeCn: '梦魇之锤', baseTypeEn: 'Nightmare Mace' })
         ]
@@ -337,7 +337,7 @@ export const BOSS_PROFIT_CATALOG = Object.freeze([
           drop('gem1:awakened-enhance-support', '增幅（强辅）', 'Awakened Enhance Support', 1.2, 'catalog_gem_lv1', { highValue: true, rateApprox: '~', priceNote: '仅按 1 级未腐化强辅计价' }),
           drop('gem1:awakened-multistrike-support', '多重打击（强辅）', 'Awakened Multistrike Support', 1.5, 'catalog_gem_lv1', { highValue: true, rateApprox: '~', priceNote: '仅按 1 级未腐化强辅计价' }),
           drop('gem1:awakened-spell-echo-support', '施法回响（强辅）', 'Awakened Spell Echo Support', 1.5, 'catalog_gem_lv1', { highValue: true, rateApprox: '~', priceNote: '仅按 1 级未腐化强辅计价' }),
-          drop('gem1:awakened-gmp-support', '高等多重投射（强辅）', 'Awakened Greater Multiple Projectiles Support', 1.5, 'catalog_gem_lv1', { highValue: true, rateApprox: '~', priceNote: '仅按 1 级未腐化强辅计价' }),
+          drop('gem1:awakened-gmp-support', '高阶多重投射（强辅）', 'Awakened Greater Multiple Projectiles Support', 1.5, 'catalog_gem_lv1', { highValue: true, rateApprox: '~', priceNote: '仅按 1 级未腐化强辅计价' }),
           drop('exact:orb-of-conflict', '冲突石', 'Orb of Conflict', 40, 'catalog_exact', { highValue: true }),
           drop('exact:orb-of-dominance', '统御宝珠', 'Orb of Dominance', 30, 'catalog_exact', { highValue: true }),
           drop('unique:legacy-of-fury', '愤恨遗产', 'Legacy of Fury', 25, 'catalog_unique', { baseTypeCn: '地蝮鳞长靴', baseTypeEn: 'Wyrmscale Boots' })
@@ -559,8 +559,8 @@ export const BOSS_PROFIT_CATALOG = Object.freeze([
         defaultDurationSec: 120,
         tickets: [
           ticket('unique_map:cortex', '脑层', 'Cortex', 1, 'catalog_exact', {
-            baseTypeCn: '合成地图',
-            baseTypeEn: 'Synthesised Map',
+            baseTypeCn: '地图',
+            baseTypeEn: 'Map',
             tradeFilter: { kind: 'unique_map' }
           })
         ],
@@ -568,7 +568,7 @@ export const BOSS_PROFIT_CATALOG = Object.freeze([
           drop('unique:bottled-faith', '瓶中信仰', 'Bottled Faith', 6, 'catalog_unique', { baseTypeCn: '硫磺药剂', baseTypeEn: 'Sulphur Flask', highValue: true }),
           drop('unique:rational-doctrine', '理性主义', 'Rational Doctrine', 6, 'catalog_unique', { baseTypeCn: '钴蓝珠宝', baseTypeEn: 'Cobalt Jewel', highValue: true }),
           drop('unique:nebulis', '内布利斯', 'Nebulis', 25, 'catalog_unique', { baseTypeCn: '虚影短杖', baseTypeEn: 'Void Sceptre' }),
-          drop('unique:garb-of-the-ephemeral', '无常法袍', 'Garb of the Ephemeral', 22, 'catalog_unique', { baseTypeCn: '智者之袍', baseTypeEn: 'Savant Robe' }),
+          drop('unique:garb-of-the-ephemeral', '无常法袍', 'Garb of the Ephemeral', 22, 'catalog_unique', { baseTypeCn: '智者之袍', baseTypeEn: "Savant's Robe" }),
           drop('unique:offering-to-the-serpent', '暴君之握', 'Offering to the Serpent', 22, 'catalog_unique', { baseTypeCn: '军团手套', baseTypeEn: 'Legion Gloves' })
         ]
       }),
@@ -587,7 +587,7 @@ export const BOSS_PROFIT_CATALOG = Object.freeze([
           drop('unique:bottled-faith', '瓶中信仰', 'Bottled Faith', 10, 'catalog_unique', { baseTypeCn: '硫磺药剂', baseTypeEn: 'Sulphur Flask', highValue: true }),
           drop('unique:rational-doctrine', '理性主义', 'Rational Doctrine', 14, 'catalog_unique', { baseTypeCn: '钴蓝珠宝', baseTypeEn: 'Cobalt Jewel', highValue: true }),
           drop('unique:nebulis', '内布利斯', 'Nebulis', 25, 'catalog_unique', { baseTypeCn: '虚影短杖', baseTypeEn: 'Void Sceptre' }),
-          drop('unique:garb-of-the-ephemeral', '无常法袍', 'Garb of the Ephemeral', 22, 'catalog_unique', { baseTypeCn: '智者之袍', baseTypeEn: 'Savant Robe' }),
+          drop('unique:garb-of-the-ephemeral', '无常法袍', 'Garb of the Ephemeral', 22, 'catalog_unique', { baseTypeCn: '智者之袍', baseTypeEn: "Savant's Robe" }),
           drop('unique:offering-to-the-serpent', '暴君之握', 'Offering to the Serpent', 20, 'catalog_unique', { baseTypeCn: '军团手套', baseTypeEn: 'Legion Gloves' }),
           drop('exact:orb-of-dominance', '统御宝珠', 'Orb of Dominance', 4, 'catalog_exact', { highValue: true, rateApprox: '~' })
         ]
@@ -613,8 +613,10 @@ export const BOSS_PROFIT_CATALOG = Object.freeze([
         note: '仅统计首领保底碎片与首领专属暗金，不含小怪清图收益',
         tickets: [
           ticket('map:ziggurat', '灵祭塔庙', 'Ziggurat Map', 1, 'catalog_exact', {
-            aliasesCn: ['灵祭塔庙地图', '灵祭塔庙（梦魇）'],
-            aliasesEn: ['Ziggurat Nightmare Map'],
+            baseTypeCn: '梦魇地图',
+            baseTypeEn: 'Nightmare Map',
+            aliasesCn: ['灵祭塔庙地图', '灵祭塔庙（梦魇）', '梦魇地图'],
+            aliasesEn: ['Ziggurat Nightmare Map', 'Nightmare Map'],
             tradeFilter: { kind: 'map_t17' }
           })
         ],
@@ -645,8 +647,10 @@ export const BOSS_PROFIT_CATALOG = Object.freeze([
         note: '仅统计首领保底碎片与首领专属暗金，不含小怪清图收益',
         tickets: [
           ticket('map:abomination', '憎恨之地', 'Abomination Map', 1, 'catalog_exact', {
-            aliasesCn: ['憎恨之地地图', '憎恨之地（梦魇）'],
-            aliasesEn: ['Abomination Nightmare Map'],
+            baseTypeCn: '梦魇地图',
+            baseTypeEn: 'Nightmare Map',
+            aliasesCn: ['憎恨之地地图', '憎恨之地（梦魇）', '梦魇地图'],
+            aliasesEn: ['Abomination Nightmare Map', 'Nightmare Map'],
             tradeFilter: { kind: 'map_t17' }
           })
         ],
@@ -676,8 +680,10 @@ export const BOSS_PROFIT_CATALOG = Object.freeze([
         note: '仅统计首领保底碎片与首领专属暗金，不含小怪清图收益',
         tickets: [
           ticket('map:citadel', '幽闭城塞', 'Citadel Map', 1, 'catalog_exact', {
-            aliasesCn: ['幽闭城塞地图', '幽闭城塞（梦魇）'],
-            aliasesEn: ['Citadel Nightmare Map'],
+            baseTypeCn: '梦魇地图',
+            baseTypeEn: 'Nightmare Map',
+            aliasesCn: ['幽闭城塞地图', '幽闭城塞（梦魇）', '梦魇地图'],
+            aliasesEn: ['Citadel Nightmare Map', 'Nightmare Map'],
             tradeFilter: { kind: 'map_t17' }
           })
         ],
@@ -707,8 +713,10 @@ export const BOSS_PROFIT_CATALOG = Object.freeze([
         note: '仅统计首领保底碎片与首领专属暗金，不含小怪清图收益',
         tickets: [
           ticket('map:sanctuary', '没落圣所', 'Sanctuary Map', 1, 'catalog_exact', {
-            aliasesCn: ['没落圣所地图', '没落圣所（梦魇）'],
-            aliasesEn: ['Sanctuary Nightmare Map'],
+            baseTypeCn: '梦魇地图',
+            baseTypeEn: 'Nightmare Map',
+            aliasesCn: ['没落圣所地图', '没落圣所（梦魇）', '梦魇地图'],
+            aliasesEn: ['Sanctuary Nightmare Map', 'Nightmare Map'],
             tradeFilter: { kind: 'map_t17' }
           })
         ],
@@ -739,8 +747,10 @@ export const BOSS_PROFIT_CATALOG = Object.freeze([
         note: '仅统计首领保底碎片与首领专属暗金，不含小怪清图收益',
         tickets: [
           ticket('map:fortress', '上古堡垒', 'Fortress Map', 1, 'catalog_exact', {
-            aliasesCn: ['上古堡垒地图', '上古堡垒（梦魇）'],
-            aliasesEn: ['Fortress Nightmare Map'],
+            baseTypeCn: '梦魇地图',
+            baseTypeEn: 'Nightmare Map',
+            aliasesCn: ['上古堡垒地图', '上古堡垒（梦魇）', '梦魇地图'],
+            aliasesEn: ['Fortress Nightmare Map', 'Nightmare Map'],
             tradeFilter: { kind: 'map_t17' }
           })
         ],
@@ -935,17 +945,19 @@ export const BOSS_PROFIT_CATALOG = Object.freeze([
         defaultDurationSec: 120,
         note: '3.30 地心系终局 Boss；若新赛季价格库暂未收录，请使用「核查本服实价」或手动填价',
         tickets: [
-          ticket('exact:eye-of-zorath-inevitable', '必然之佐拉斯之眼', 'Inevitable Eye of Zorath', 1, 'catalog_exact'),
-          ticket('exact:eye-of-zorath-ominous', '不祥之佐拉斯之眼', 'Ominous Eye of Zorath', 1, 'catalog_exact'),
-          ticket('exact:eye-of-zorath-grasping', '贪婪之佐拉斯之眼', 'Grasping Eye of Zorath', 1, 'catalog_exact'),
-          ticket('exact:eye-of-zorath-endless', '无尽之佐拉斯之眼', 'Endless Eye of Zorath', 1, 'catalog_exact')
+          ticket('exact:eye-of-zorath-inevitable', '必然之佐拉斯之眼', "Zorath's Eye of the Inevitable", 1, 'catalog_exact'),
+          ticket('exact:eye-of-zorath-ominous', '恶意之佐拉斯之眼', "Zorath's Eye of Malevolence", 1, 'catalog_exact'),
+          ticket('exact:eye-of-zorath-grasping', '威权之佐拉斯之眼', "Zorath's Eye of Authority", 1, 'catalog_exact'),
+          ticket('exact:eye-of-zorath-endless', '无尽之佐拉斯之眼', "Zorath's Eye of the Endless", 1, 'catalog_exact')
         ],
         drops: [
           drop('exact:orb-of-dominance', '统御宝珠', 'Orb of Dominance', 10, 'catalog_exact', { highValue: true, rateApprox: '~' }),
-          drop('unid:zorath-chase-jewel', '佐拉斯专属未鉴定传奇', 'Zorath Boss Unique', 15, 'trade_unidentified', {
+          drop('unid:reclaimed-malevolence', '再造恶意', 'Reclaimed Malevolence', 15, 'trade_unidentified', {
+            baseTypeCn: '聚合之凝珠宝',
+            baseTypeEn: 'Assembled Eye Jewel',
             highValue: true,
             rateApprox: '~',
-            priceNote: '新赛季高方差掉落，建议按本服实时行情手动填写期望价值'
+            priceNote: '3.30 佐拉斯专属聚合之凝珠宝，数值与深渊天赋种子方差极大，必须按未鉴定盲盒核价'
           })
         ]
       })
@@ -1137,8 +1149,8 @@ export const BOSS_PROFIT_CATALOG = Object.freeze([
         category: 'mechanic',
         defaultDurationSec: 150,
         tickets: [
-          ticket('exact:chayulas-flawless-breachstone', '无瑕夏乌拉裂隙石', "Chayula's Flawless Breachstone", 1, 'catalog_exact', {
-            aliasesCn: ['夏乌拉的无瑕裂隙石']
+          ticket('exact:chayulas-flawless-breachstone', '夏乌拉的无暇裂隙石', "Chayula's Flawless Breachstone", 1, 'catalog_exact', {
+            aliasesCn: ['无瑕夏乌拉裂隙石', '夏乌拉的无瑕裂隙石']
           })
         ],
         drops: [
@@ -1173,10 +1185,10 @@ export const BOSS_PROFIT_CATALOG = Object.freeze([
         category: 'mechanic',
         defaultDurationSec: 45,
         tickets: [
-          ticket('exact:polaric-invitation', '极地邀请', 'Polaric Invitation', 1, 'catalog_exact', { aliasesCn: ['极地的邀请'] })
+          ticket('exact:polaric-invitation', '极星的邀请', 'Polaric Invitation', 1, 'catalog_exact', { aliasesCn: ['极地邀请', '极地的邀请'] })
         ],
         drops: [
-          drop('unique:polaric-devastation', '极地毁灭', 'Polaric Devastation', 20, 'catalog_unique', { baseTypeCn: '蛋白石戒指', baseTypeEn: 'Opal Ring', highValue: true }),
+          drop('unique:polaric-devastation', '毁灭激波', 'Polaric Devastation', 20, 'catalog_unique', { baseTypeCn: '蛋白石戒指', baseTypeEn: 'Opal Ring', aliasesCn: ['极地毁灭'], highValue: true }),
           drop('exact:grand-eldritch-ember', '上级古灵余烬', 'Grand Eldritch Ember', 60, 'catalog_exact'),
           drop('exact:orb-of-conflict', '冲突石', 'Orb of Conflict', 12, 'catalog_exact')
         ]
@@ -1199,10 +1211,10 @@ export const BOSS_PROFIT_CATALOG = Object.freeze([
         category: 'mechanic',
         defaultDurationSec: 45,
         tickets: [
-          ticket('exact:writhing-invitation', '扭曲邀请', 'Writhing Invitation', 1, 'catalog_exact', { aliasesCn: ['扭曲的邀请'] })
+          ticket('exact:writhing-invitation', '蠕动的邀请', 'Writhing Invitation', 1, 'catalog_exact', { aliasesCn: ['扭曲邀请', '扭曲的邀请'] })
         ],
         drops: [
-          drop('unique:ceaseless-feast', '无尽盛宴', 'Ceaseless Feast', 25, 'catalog_unique', { baseTypeCn: '尖刺手套', baseTypeEn: 'Spiked Gloves' }),
+          drop('unique:ceaseless-feast', '无尽盛宴', 'Ceaseless Feast', 25, 'catalog_unique', { baseTypeCn: '扣钉手套', baseTypeEn: 'Spiked Gloves' }),
           drop('exact:grand-eldritch-ichor', '上级古灵溶液', 'Grand Eldritch Ichor', 60, 'catalog_exact'),
           drop('exact:orb-of-conflict', '冲突石', 'Orb of Conflict', 12, 'catalog_exact')
         ]

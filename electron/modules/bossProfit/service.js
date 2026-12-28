@@ -270,7 +270,7 @@ export function buildBossItemTradeQuery(item, { serverId = 'cn' } = {}) {
     query.name = queryName
     filters.type_filters = { filters: { rarity: { option: 'unique' } } }
   } else if (item.tradeFilter?.kind === 'map_t17') {
-    query.type = queryName
+    query.type = queryBaseType || queryName
     filters.map_filters = { filters: { map_tier: { min: 17, max: 17 } } }
   } else {
     query.type = queryName
@@ -436,12 +436,12 @@ export class BossProfitService {
       }
       try {
         let catalog = null
-        if (!forceRefresh) {
+        if (typeof this.cnPriceDbProvider.fetchLeaguePrices === 'function') {
+          catalog = await this.cnPriceDbProvider.fetchLeaguePrices({ league, force: Boolean(forceRefresh) })
+        } else {
           catalog = this.cnPriceDbProvider.getCachedCatalogSync?.(league)
             || (await this.cnPriceDbProvider.loadCachedCatalog?.(league))
-        }
-        if (!catalog || forceRefresh) {
-          catalog = await this.cnPriceDbProvider.fetchLeaguePrices({ league, force: Boolean(forceRefresh) })
+            || null
         }
         return {
           catalog,
@@ -459,12 +459,12 @@ export class BossProfitService {
     }
     try {
       let catalog = null
-      if (!forceRefresh) {
+      if (typeof this.poeNinjaPriceProvider.fetchLeaguePrices === 'function') {
+        catalog = await this.poeNinjaPriceProvider.fetchLeaguePrices({ league, force: Boolean(forceRefresh) })
+      } else {
         catalog = this.poeNinjaPriceProvider.getCachedCatalogSync?.(league)
           || (await this.poeNinjaPriceProvider.loadCachedCatalog?.(league))
-      }
-      if (!catalog || forceRefresh) {
-        catalog = await this.poeNinjaPriceProvider.fetchLeaguePrices({ league, force: Boolean(forceRefresh) })
+          || null
       }
       return {
         catalog,
@@ -840,22 +840,26 @@ export class BossProfitService {
         const strictStats = computeObservationPriceStats(rawEntries, { accountName, dcRate, league })
         if (strictStats) {
           const cleanName = stripDisplayQualifier(item.nameCn || item.nameEn)
+          const isT17Map = item.tradeFilter?.kind === 'map_t17'
           const kind = item.pricingPolicy === 'catalog_gem_lv1'
             ? 'gem'
             : (item.pricingPolicy === 'catalog_unique'
                 ? 'unique'
-                : (item.tradeFilter?.kind === 'unique_map' ? 'unique_map' : 'exact'))
+                : (item.tradeFilter?.kind === 'unique_map'
+                    ? 'unique_map'
+                    : (isT17Map ? 'map' : 'exact')))
+          const obsName = isT17Map ? (item.baseTypeCn || cleanName) : cleanName
           const candidate = {
             league,
             kind,
-            category: kind === 'gem' ? 'gem' : (kind === 'unique' ? 'unique' : 'fragment'),
-            name: cleanName,
+            category: kind === 'gem' ? 'gem' : (kind === 'unique' ? 'unique' : (isT17Map ? 'map' : 'fragment')),
+            name: obsName,
             baseType: item.baseTypeCn || cleanName,
             links: 0,
             gemLevel: kind === 'gem' ? 1 : null,
             gemQuality: kind === 'gem' ? 0 : null,
             corrupted: false,
-            mapTier: item.tradeFilter?.kind === 'map_t17' ? 17 : null,
+            mapTier: isT17Map ? 17 : null,
             blightType: null,
             lowConfidence: kind === 'unique' ? isHighVarianceUnique(cleanName, item.baseTypeCn || cleanName) : false
           }

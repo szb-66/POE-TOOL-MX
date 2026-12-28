@@ -417,3 +417,160 @@ test('IPC / Preload / electronApi 对称性、双服门禁、导航更名与零�
     )
   }
 })
+
+test('静态防漂移：全量 Boss 物品在 3.30 双服官方交易目录中 100% 真实存在（含 name / baseType / T17 梦魇底材）', () => {
+  const cnCatalog = JSON.parse(readFileSync(new URL('../electron/modules/priceCheck/catalog.json', import.meta.url), 'utf8'))
+  const intlCatalog = JSON.parse(readFileSync(new URL('../electron/modules/priceCheck/catalog.international.json', import.meta.url), 'utf8'))
+
+  const buildLookup = (cat) => {
+    const baseTypes = new Set()
+    const names = new Set()
+    const nameAndBasePairs = new Set()
+    const currencyLabels = new Set(Object.values(cat.currencyLabels || {}))
+    for (const entry of cat.items || []) {
+      if (entry.baseType) baseTypes.add(entry.baseType)
+      if (entry.name) names.add(entry.name)
+      if (entry.name && entry.baseType) nameAndBasePairs.add(`${entry.name}::${entry.baseType}`)
+    }
+    return { baseTypes, names, nameAndBasePairs, currencyLabels }
+  }
+
+  const cnLookup = buildLookup(cnCatalog)
+  const intlLookup = buildLookup(intlCatalog)
+  const variants = flattenBossVariants(BOSS_PROFIT_CATALOG)
+
+  const failures = []
+  for (const variant of variants) {
+    for (const item of [...variant.tickets, ...variant.drops]) {
+      if (item.baseTypeCn && !cnLookup.baseTypes.has(item.baseTypeCn)) {
+        failures.push(`[CN baseType] ${variant.id} / ${item.itemKey}: "${item.baseTypeCn}" 不在国服 catalog.json`)
+      }
+      if (item.baseTypeEn && !intlLookup.baseTypes.has(item.baseTypeEn)) {
+        failures.push(`[INTL baseType] ${variant.id} / ${item.itemKey}: "${item.baseTypeEn}" 不在国际服 catalog.international.json`)
+      }
+
+      for (const [label, serverId, lookup] of [
+        ['CN', 'cn', cnLookup],
+        ['INTL', 'international', intlLookup]
+      ]) {
+        const { query } = buildBossItemTradeQuery(item, { serverId })
+        if (query.name && query.type) {
+          if (!lookup.nameAndBasePairs.has(`${query.name}::${query.type}`)) {
+            failures.push(`[${label} name+type] ${variant.id} / ${item.itemKey}: name="${query.name}" type="${query.type}" 组合不在官方目录`)
+          }
+        } else if (query.name) {
+          if (!lookup.names.has(query.name)) {
+            failures.push(`[${label} name] ${variant.id} / ${item.itemKey}: name="${query.name}" 不在官方目录`)
+          }
+        } else if (query.type) {
+          const validType = lookup.baseTypes.has(query.type) || lookup.currencyLabels.has(query.type)
+          if (!validType) {
+            failures.push(`[${label} type] ${variant.id} / ${item.itemKey}: type="${query.type}" 不在官方目录`)
+          }
+        } else {
+          failures.push(`[${label} empty] ${variant.id} / ${item.itemKey}: 既无 query.name 也无 query.type`)
+        }
+      }
+    }
+  }
+
+  assert.deepEqual(failures, [], `存在名称/底材漂移项：\n${failures.join('\n')}`)
+
+  // 专项校验 5 张 T17 梦魇地图：双服 Trade 查询统一为 3.30 底材 + map_tier=17，且 L1 价格库可命中梦魇地图
+  const itemsByKey = new Map(collectCatalogPricingItems().map((i) => [i.itemKey, i]))
+  const intlNightmareCatalog = buildPriceCatalog({
+    league: 'Covens',
+    provider: 'poe.ninja',
+    chaosPerDivine: 200,
+    stashEntries: [
+      { kind: 'map', name: 'Nightmare Map', baseType: 'Nightmare Map', mapTier: 17, chaosValue: 135, listingCount: 99, corrupted: false }
+    ]
+  })
+  const cnNightmareCatalog = buildCnPriceCatalogFromSnapshot({
+    schemaVersion: 1,
+    generatedAt: '2026-12-28T10:00:00.000Z',
+    currency: {
+      scope: 'current_challenge',
+      divineChaosRate: 300,
+      items: [
+        { name: '神圣石', engname: 'Divine Orb', chaos: 300 },
+        { name: '梦魇地图', engname: 'Nightmare Map', chaos: 180 }
+      ]
+    },
+    itemsByLeague: {}
+  }, { league: 'S31赛季' })
+
+  for (const key of ['map:ziggurat', 'map:abomination', 'map:citadel', 'map:sanctuary', 'map:fortress']) {
+    const item = itemsByKey.get(key)
+    assert.ok(item, `缺少 T17 条目 ${key}`)
+    const cnQ = buildBossItemTradeQuery(item, { serverId: 'cn' }).query
+    const intlQ = buildBossItemTradeQuery(item, { serverId: 'international' }).query
+    assert.equal(cnQ.type, '梦魇地图', `${key} 国服 query.type 应为梦魇地图`)
+    assert.equal(intlQ.type, 'Nightmare Map', `${key} 国际服 query.type 应为 Nightmare Map`)
+    assert.deepEqual(cnQ.filters.map_filters.filters.map_tier, { min: 17, max: 17 })
+    assert.deepEqual(intlQ.filters.map_filters.filters.map_tier, { min: 17, max: 17 })
+    assert.equal(matchCatalogPriceForItem(item, intlNightmareCatalog, { serverId: 'international' })?.chaosValue, 135)
+    assert.equal(matchCatalogPriceForItem(item, cnNightmareCatalog, { serverId: 'cn' })?.chaosValue, 180)
+  }
+
+  // 专项校验佐拉斯专属盲盒珠宝（再造恶意 / Reclaimed Malevolence）
+  const zorathJewel = itemsByKey.get('unid:reclaimed-malevolence')
+  assert.ok(zorathJewel, '应包含佐拉斯真实 3.30 掉落 unid:reclaimed-malevolence')
+  const zorathCnQ = buildBossItemTradeQuery(zorathJewel, { serverId: 'cn' }).query
+  const zorathIntlQ = buildBossItemTradeQuery(zorathJewel, { serverId: 'international' }).query
+  assert.equal(zorathCnQ.name, '再造恶意')
+  assert.equal(zorathCnQ.type, '聚合之凝珠宝')
+  assert.equal(zorathIntlQ.name, 'Reclaimed Malevolence')
+  assert.equal(zorathIntlQ.type, 'Assembled Eye Jewel')
+  assert.equal(zorathIntlQ.filters.misc_filters.filters.identified.option, 'false')
+})
+
+test('loadPriceCatalog 非强制刷新优先复用 Provider 15 分钟 TTL 与离线兜底，而非绕过 TTL 读永不过期旧缓存', async () => {
+  const freshCatalog = buildPriceCatalog({
+    league: 'Covens',
+    provider: 'poe.ninja',
+    chaosPerDivine: 210,
+    exchangeEntries: [{ name: 'Reality Fragment', category: 'fragment', chaosValue: 165 }]
+  })
+  const calls = []
+  let syncReadCount = 0
+
+  const intlService = new BossProfitService({
+    server: { id: 'international' },
+    poeNinjaPriceProvider: {
+      getCachedCatalogSync: () => {
+        syncReadCount += 1
+        return { ...freshCatalog, chaosPerDivine: 99, fromCache: false }
+      },
+      fetchLeaguePrices: async ({ league, force }) => {
+        calls.push({ league, force })
+        return { ...freshCatalog, fromCache: true }
+      }
+    },
+    getLeague: () => 'Covens'
+  })
+
+  const snap = await intlService.getSnapshot({ forceRefresh: false })
+  assert.equal(syncReadCount, 0, '非强制刷新不应绕过 fetchLeaguePrices 直接读不校验 TTL 的旧缓存')
+  assert.deepEqual(calls, [{ league: 'Covens', force: false }])
+  assert.equal(snap.chaosPerDivine, 210)
+  assert.equal(snap.fromCache, true)
+
+  const cnCalls = []
+  const cnService = new BossProfitService({
+    server: { id: 'cn' },
+    cnPriceDbProvider: {
+      getCachedCatalogSync: () => {
+        throw new Error('不应绕过 fetchLeaguePrices')
+      },
+      fetchLeaguePrices: async ({ league, force }) => {
+        cnCalls.push({ league, force })
+        return { ...freshCatalog, provider: 'cn-price-db', fromCache: true }
+      }
+    },
+    getLeague: () => 'S31赛季'
+  })
+  const cnSnap = await cnService.getSnapshot({ forceRefresh: false })
+  assert.deepEqual(cnCalls, [{ league: 'S31赛季', force: false }])
+  assert.equal(cnSnap.fromCache, true)
+})
