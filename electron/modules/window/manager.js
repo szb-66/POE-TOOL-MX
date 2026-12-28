@@ -204,6 +204,13 @@ export async function capturePhysicalRegions(regionsByKey = {}, { activateGame =
     if (restoredMain) return
     restoredMain = true
     try { await windowActivation?.activateMain({ source: 'auto-region-capture' }) } catch { /* ignore */ }
+    const win = mainWindowController.getMainWindow?.()
+    if (win && !win.isDestroyed?.() && win.isMinimized?.()) {
+      try {
+        win.restore()
+        win.show()
+      } catch { /* ignore */ }
+    }
   }
 
   try {

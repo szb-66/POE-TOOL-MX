@@ -521,6 +521,9 @@ test('前端页面布局顺序、命名统一、无坐标/色值输入框且未�
 
   const dialog = readSource('src/domains/combat/AutoFlaskCalibrationDialog.vue')
   assert.match(dialog, /CalibrationVisualExample[\s\S]*?guide-key="combat\.auto-flask\.bar"[\s\S]*?variant="thumb"/)
+  assert.match(dialog, /进入《流放之路 1》游戏画面.*5 个药瓶.*可见/)
+  assert.match(dialog, /截取对齐预览/)
+  assert.match(dialog, /重新截取预览/)
   assert.match(dialog, /框选校准药剂栏/)
   assert.match(dialog, /恢复默认/)
   assert.doesNotMatch(dialog, /CoordinateConfigurationField|HEX/i)
@@ -681,6 +684,138 @@ test('AutoFlaskCalibrationDialog 真实消费 { success: true, selectedRegion } 
   })
   assert.deepEqual(previewCalls, [emitted[0][1]])
   assert.equal(messages.length, 1)
+})
+
+test('AutoFlaskCalibrationDialog 打开与重开不自动截屏/框选，仅主动点击触发且恢复默认原地重算叠加框', async () => {
+  const sfc = readSource('src/domains/combat/AutoFlaskCalibrationDialog.vue')
+  const scriptMatch = sfc.match(/<script setup>([\s\S]*?)<\/script>/)
+  assert.ok(scriptMatch)
+
+  const scriptBody = scriptMatch[1]
+    .replace(/^import\s+[\s\S]*?\sfrom\s+['"][^'"]+['"]\r?\n/gm, '')
+
+  const customCalibration = {
+    barLeft: 320,
+    barWidth: 220,
+    barTopFromBottom: 12,
+    barBottomFromBottom: 5
+  }
+  const propsState = {
+    modelValue: false,
+    calibration: { ...customCalibration },
+    slots: [
+      { index: 0, enabled: false, key: '1', group: 'independent' },
+      { index: 1, enabled: true, key: '2', group: 'A' },
+      { index: 2, enabled: true, key: '3', group: 'A' },
+      { index: 3, enabled: false, key: '4', group: 'independent' },
+      { index: 4, enabled: false, key: '5', group: 'independent' }
+    ]
+  }
+  const watchers = []
+  const emitted = []
+  const messages = []
+  const calls = { bounds: 0, capture: [], pick: [] }
+  const currentServer = { id: 'cn' }
+
+  const sandbox = {
+    ref: value => ({ value }),
+    computed: getter => ({ get value() { return getter() } }),
+    watch: (source, cb) => { watchers.push({ source, cb }) },
+    defineProps: () => propsState,
+    defineEmits: () => (event, payload) => {
+      emitted.push([event, payload])
+      if (event === 'update:calibration') propsState.calibration = payload
+    },
+    ElMessage: { success: text => messages.push(text) },
+    currentServer,
+    CalibrationVisualExample: {},
+    calibrateFlaskBarFromPickedRegion,
+    estimateFlaskBarGeometry,
+    normalizeFlaskBarCalibration,
+    electronApi: {
+      window: {
+        getGameClientBounds: async () => {
+          calls.bounds += 1
+          return { success: true, clientRect: { left: 0, top: 0, width: 1920, height: 1080 } }
+        },
+        captureRegionPreview: async (options) => {
+          calls.capture.push(options)
+          return {
+            success: true,
+            previewUrl: 'data:image/png;base64,iVBORw0KGgo=',
+            captureRegion: {
+              left: options.region.left - 24,
+              top: options.region.top - 24,
+              right: options.region.right + 24,
+              bottom: options.region.bottom + 24
+            }
+          }
+        },
+        pickScreenRegion: async (options) => {
+          calls.pick.push(options)
+          return {
+            success: true,
+            canceled: false,
+            selectedRegion: { left: 314, top: 1068, right: 530, bottom: 1075 }
+          }
+        }
+      }
+    }
+  }
+
+  vm.runInNewContext(
+    `${scriptBody}\nglobalThis.__api = { capturePreview, pickFlaskBarRegion, resetCalibration, preview, errorMessage, overlaySlots }`,
+    sandbox
+  )
+
+  const triggerModelValue = (open) => {
+    const prev = propsState.modelValue
+    propsState.modelValue = open
+    for (const w of watchers) {
+      const val = typeof w.source === 'function' ? w.source() : w.source?.value
+      if (val === open && prev !== open) w.cb(open, prev)
+    }
+  }
+
+  // 1. 已校准状态下首次打开弹窗：严禁自动调用任何截屏或框选，仅清空残留错误
+  sandbox.__api.errorMessage.value = '上次失败残留'
+  triggerModelValue(true)
+  assert.equal(calls.bounds, 0, '打开弹窗时不得自动探测游戏窗口')
+  assert.equal(calls.capture.length, 0, '打开弹窗时严禁自动调用 captureRegionPreview')
+  assert.equal(calls.pick.length, 0, '打开弹窗时严禁自动调用 pickScreenRegion')
+  assert.equal(sandbox.__api.errorMessage.value, '', '打开弹窗时应清理上次残留报错')
+  assert.equal(sandbox.__api.preview.value, null)
+
+  // 2. 关闭后再次打开弹窗：同样零截屏、零隐藏界面
+  triggerModelValue(false)
+  triggerModelValue(true)
+  assert.equal(calls.capture.length, 0)
+  assert.equal(calls.pick.length, 0)
+
+  // 3. 用户主动点击「截取对齐预览」（即使意外收到 DOM 事件对象也不应覆盖已有校准）
+  await sandbox.__api.capturePreview({ type: 'click', target: {} })
+  assert.equal(calls.capture.length, 1, '仅在主动点击时调用一次 captureRegionPreview')
+  assert.equal(sandbox.__api.preview.value?.geometry?.source, 'custom', '主动预览应保留已保存自定义校准')
+  assert.equal(sandbox.__api.overlaySlots.value.length, 5)
+
+  // 4. 截取过静态预览后关闭再重开：保留静态图且绝不重新自动截屏
+  triggerModelValue(false)
+  triggerModelValue(true)
+  assert.equal(calls.capture.length, 1, '重开弹窗时不得重新自动触发截屏')
+  assert.ok(sandbox.__api.preview.value?.previewUrl)
+
+  // 5. 点击「恢复默认」：不调用 captureRegionPreview，原地按默认参数重算叠加框
+  sandbox.__api.resetCalibration()
+  assert.equal(calls.capture.length, 1, '恢复默认不应触发多余的切屏重截')
+  assert.equal(emitted.at(-1)?.[0], 'update:calibration')
+  assert.equal(emitted.at(-1)?.[1], null)
+  assert.equal(sandbox.__api.preview.value?.geometry?.source, 'default', '已有静态预览图时应原地按默认参数更新叠加框')
+
+  // 6. 点击「框选校准药剂栏」：触发框选并在保存成功后截取最新预览
+  await sandbox.__api.pickFlaskBarRegion()
+  assert.equal(calls.pick.length, 1)
+  assert.equal(calls.capture.length, 2, '框选成功后自动截取一次预览展示最新对齐效果')
+  assert.equal(sandbox.__api.preview.value?.geometry?.source, 'custom')
 })
 
 test('Python 视觉自动喝药全链路：暖黄检测、末端残余、消失防抖、HUD 守卫、A/B 编组轮换、空按退避、聊天守卫与死亡复活探测', () => {

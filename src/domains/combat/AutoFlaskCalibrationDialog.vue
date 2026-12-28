@@ -61,20 +61,26 @@
         </div>
       </div>
 
-      <div v-else-if="loadingPreview" class="flask-preview-placeholder">
-        正在截取当前游戏药剂栏画面…
+      <div v-else-if="loadingPreview" class="flask-preview-placeholder is-loading">
+        <p class="flask-preview-placeholder__title">正在切到游戏窗口并截取当前药剂栏画面…</p>
+        <p class="flask-preview-placeholder__sub">截取完成后将自动返回本界面。</p>
       </div>
 
-      <div v-else class="flask-preview-placeholder">
-        启动《流放之路 1》并进入游戏画面后，点击「刷新预览」即可查看 5 槽检测框对齐效果。
+      <div v-else class="flask-preview-placeholder is-ready">
+        <p class="flask-preview-placeholder__title">
+          请先进入《流放之路 1》游戏画面，并保持左下角 5 个药瓶完整可见
+        </p>
+        <p class="flask-preview-placeholder__sub">
+          就绪后点击下方「截取对齐预览」核对 5 槽检测框，或点击「框选校准药剂栏」重新对齐；打开本弹窗不会自动切屏或隐藏界面。
+        </p>
       </div>
     </div>
 
     <template #footer>
       <div class="flask-dialog-footer">
         <div class="flask-dialog-footer__left">
-          <el-button :loading="loadingPreview" :disabled="pickingRegion" @click="capturePreview">
-            刷新预览
+          <el-button :loading="loadingPreview" :disabled="pickingRegion" @click="capturePreview()">
+            {{ preview ? '重新截取预览' : '截取对齐预览' }}
           </el-button>
           <el-button
             v-if="hasCustomCalibration"
@@ -167,11 +173,25 @@ const overlaySlots = computed(() => {
   })
 })
 
+// 打开弹窗时不自动截屏或框选，避免切走/隐藏主窗口；仅清理上次残留报错并保留静态引导或已有截图。
 watch(() => props.modelValue, (open) => {
   if (open) {
-    void capturePreview()
+    errorMessage.value = ''
   }
 })
+
+watch(serverId, () => {
+  preview.value = null
+  errorMessage.value = ''
+})
+
+function resolveOverrideCalibration(overrideCalibration) {
+  if (overrideCalibration === null) return null
+  if (overrideCalibration && typeof overrideCalibration === 'object' && 'barLeft' in overrideCalibration) {
+    return overrideCalibration
+  }
+  return undefined
+}
 
 async function capturePreview(overrideCalibration = undefined) {
   if (loadingPreview.value) return
@@ -184,7 +204,8 @@ async function capturePreview(overrideCalibration = undefined) {
       errorMessage.value = bounds?.error?.message || bounds?.error || '未检测到《流放之路 1》游戏窗口，请先打开游戏并进入画面后再试'
       return
     }
-    const activeCalibration = overrideCalibration === undefined ? props.calibration : overrideCalibration
+    const resolvedOverride = resolveOverrideCalibration(overrideCalibration)
+    const activeCalibration = resolvedOverride === undefined ? props.calibration : resolvedOverride
     const geometry = estimateFlaskBarGeometry(bounds.clientRect, {
       serverId: serverId.value,
       calibration: activeCalibration
@@ -255,11 +276,29 @@ async function pickFlaskBarRegion() {
   }
 }
 
-async function resetCalibration() {
+function resetCalibration() {
   if (busy.value) return
+  errorMessage.value = ''
   emit('update:calibration', null)
+  if (preview.value?.clientRect) {
+    const geometry = estimateFlaskBarGeometry(preview.value.clientRect, {
+      serverId: serverId.value,
+      calibration: null
+    })
+    const cap = preview.value.captureRegion
+    const overlapsCapture = Boolean(
+      geometry
+      && cap
+      && geometry.barRegion.right > cap.left
+      && geometry.barRegion.left < cap.right
+      && geometry.barRegion.bottom > cap.top
+      && geometry.barRegion.top < cap.bottom
+    )
+    preview.value = overlapsCapture
+      ? { ...preview.value, geometry }
+      : null
+  }
   ElMessage.success(`已恢复${serverLabel.value}默认药剂栏对齐比例`)
-  await capturePreview(null)
 }
 </script>
 
@@ -409,13 +448,28 @@ async function resetCalibration() {
 }
 
 .flask-preview-placeholder {
-  padding: 28px 16px;
+  display: grid;
+  gap: 6px;
+  padding: 26px 20px;
   text-align: center;
-  font-size: 13px;
-  color: var(--text-secondary);
   border-radius: 8px;
   border: 1px dashed var(--border-base);
   background: var(--bg-secondary);
+}
+
+.flask-preview-placeholder__title {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.5;
+  color: var(--text-primary);
+}
+
+.flask-preview-placeholder__sub {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.6;
+  color: var(--text-secondary);
 }
 
 .flask-dialog-footer {
