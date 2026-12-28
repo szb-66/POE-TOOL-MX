@@ -1481,9 +1481,21 @@ test('今日刷图内自动入库收益统计开关开启前弹窗提示速度�
   })
   t.after(() => view.app.unmount())
 
+  const enabledSwitch = view.find(target => target.props['data-testid'] === 'map-tracker-enabled-switch')
+  assert.ok(enabledSwitch, '今日刷图模块应展示地图追踪开关')
+  assert.equal(enabledSwitch.props['aria-label'], '地图追踪')
+  assert.equal(enabledSwitch.props['active-text'], undefined)
+  assert.equal(enabledSwitch.parent?.type, 'label')
+  assert.match(view.text(enabledSwitch.parent), /地图追踪/)
+  assert.ok(enabledSwitch.parent.children.indexOf(enabledSwitch) > 0, '地图追踪文案应位于开关左侧')
+
   const lootSwitch = view.find(target => target.props['data-testid'] === 'map-tracker-loot-switch')
   assert.ok(lootSwitch, '今日刷图模块应展示自动入库收益统计开关')
-  assert.equal(lootSwitch.props['active-text'], '自动入库收益统计')
+  assert.equal(lootSwitch.props['aria-label'], '自动入库收益统计')
+  assert.equal(lootSwitch.props['active-text'], undefined)
+  assert.equal(lootSwitch.parent?.type, 'label')
+  assert.match(view.text(lootSwitch.parent), /自动入库收益统计/)
+  assert.ok(lootSwitch.parent.children.indexOf(lootSwitch) > 0, '自动入库收益统计文案应位于开关左侧')
   assert.equal(lootSwitch.props['model-value'], false)
 
   // 点击开启但取消 -> 保持关闭

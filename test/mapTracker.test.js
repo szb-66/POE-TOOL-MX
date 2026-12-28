@@ -710,8 +710,9 @@ test('前端 UI 与命名收口：移除独立暂停/继续计时按钮并统一
   const mapStore = source('src/stores/mapTracker.js')
 
   assert.doesNotMatch(dashboard, /继续计时|togglePause|store\.paused/)
-  assert.match(dashboard, /active-text="地图追踪"/)
-  assert.match(dashboard, /active-text="自动入库收益统计"/)
+  assert.match(dashboard, /<span class="header-switch-pill__label">地图追踪<\/span>[\s\S]*?<el-switch[\s\S]*?aria-label="地图追踪"/)
+  assert.match(dashboard, /<span class="header-switch-pill__label">自动入库收益统计<\/span>[\s\S]*?<el-switch[\s\S]*?aria-label="自动入库收益统计"/)
+  assert.doesNotMatch(dashboard, /active-text="(?:地图追踪|自动入库收益统计)"/)
   assert.match(dashboard, /toggleMapTrackerLootTracking/)
   assert.match(settingsDrawer, /active-text="自动入库收益统计"/)
   assert.match(settingsDrawer, /toggleMapTrackerLootTracking/)

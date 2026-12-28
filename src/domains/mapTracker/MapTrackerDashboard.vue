@@ -3,20 +3,36 @@
     <header class="dashboard-header">
       <div class="header-title">
         <h2>今日刷图</h2>
-        <el-switch
-          :model-value="store.enabled"
-          :disabled="store.busy"
-          active-text="地图追踪"
-          @change="enable"
-        />
-        <template v-if="store.enabled">
-          <el-switch
-            :model-value="lootEnabled"
-            :disabled="store.busy"
-            active-text="自动入库收益统计"
-            data-testid="map-tracker-loot-switch"
-            @change="onToggleLootTracking"
-          />
+        <div class="header-switches" role="group" aria-label="刷图追踪开关">
+          <label
+            class="header-switch-pill"
+            :class="{ 'is-active': store.enabled, 'is-disabled': store.busy }"
+          >
+            <span class="header-switch-pill__label">地图追踪</span>
+            <el-switch
+              :model-value="store.enabled"
+              :disabled="store.busy"
+              aria-label="地图追踪"
+              data-testid="map-tracker-enabled-switch"
+              @change="enable"
+            />
+          </label>
+          <label
+            v-if="store.enabled"
+            class="header-switch-pill"
+            :class="{ 'is-active': lootEnabled, 'is-disabled': store.busy }"
+          >
+            <span class="header-switch-pill__label">自动入库收益统计</span>
+            <el-switch
+              :model-value="lootEnabled"
+              :disabled="store.busy"
+              aria-label="自动入库收益统计"
+              data-testid="map-tracker-loot-switch"
+              @change="onToggleLootTracking"
+            />
+          </label>
+        </div>
+        <div v-if="store.enabled" class="header-market-meta">
           <span v-if="store.chaosPerDivine > 0" class="rate-pill mono-num" :title="rateTooltip">
             1 D ≈ {{ Math.round(store.chaosPerDivine) }} C
             <small v-if="priceUpdatedAge">· {{ priceUpdatedAge }}</small>
@@ -33,7 +49,7 @@
           >
             刷新行情
           </el-button>
-        </template>
+        </div>
         <p v-else class="collapsed-hint">开启后自动监听游戏日志并记录每张图耗时，可按需开启自动入库收益统计。</p>
       </div>
 
@@ -348,7 +364,7 @@ async function toggleLootExcluded(row) {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 10px;
+  gap: 10px 16px;
   min-width: 0;
 
   h2 {
@@ -356,7 +372,70 @@ async function toggleLootExcluded(row) {
     font-size: 20px;
     font-weight: 700;
     letter-spacing: 0.01em;
+    white-space: nowrap;
   }
+}
+
+.header-switches {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  min-width: 0;
+}
+
+.header-switch-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 10px 4px 12px;
+  border-radius: 999px;
+  border: 1px solid var(--border-base);
+  background: var(--surface-2, var(--el-fill-color-light));
+  color: var(--text-regular);
+  font-size: 13px;
+  line-height: 1.2;
+  white-space: nowrap;
+  cursor: pointer;
+  user-select: none;
+  transition: border-color .15s ease, background-color .15s ease, color .15s ease;
+
+  :deep(.el-switch) {
+    height: auto;
+    flex-shrink: 0;
+  }
+
+  &.is-active {
+    border-color: color-mix(in srgb, var(--brand-color) 28%, var(--border-base));
+    color: var(--text-primary);
+
+    .header-switch-pill__label {
+      font-weight: 500;
+    }
+  }
+
+  &:not(.is-disabled):hover {
+    border-color: var(--control-hover-border, var(--text-secondary));
+    background: var(--surface-hover, var(--el-fill-color));
+    color: var(--text-primary);
+  }
+
+  &.is-disabled {
+    cursor: not-allowed;
+    color: var(--text-secondary);
+  }
+}
+
+.header-switch-pill__label {
+  line-height: 1.2;
+}
+
+.header-market-meta {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 8px;
+  min-width: 0;
 }
 
 .collapsed .header-title h2 {
@@ -373,9 +452,11 @@ async function toggleLootExcluded(row) {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  padding: 2px 9px;
+  padding: 4px 10px;
   border-radius: 999px;
   font-size: 12px;
+  line-height: 1.35;
+  white-space: nowrap;
   border: 1px solid rgba(176, 139, 76, 0.42);
   background: rgba(176, 139, 76, 0.12);
   color: var(--text-primary);
