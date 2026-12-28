@@ -33,7 +33,7 @@ import {
 import { SHARED_SETTINGS_FIELDS, serverContext } from '../shared/serverMode.js'
 import { serverChannelFailure } from '../electron/modules/app/serverIpcPolicy.js'
 import { createOverlayFontScaleState } from '../electron/modules/window/overlayFontScaleState.js'
-import { getFixedOverlayDragBounds } from '../electron/modules/window/overlayDrag.js'
+import { getFixedOverlayDragBounds, isPointInLeftOverlayDragHandle } from '../electron/modules/window/overlayDrag.js'
 import {
   WINDOW_TITLES,
   createOverlayWindowOptions,
@@ -180,12 +180,13 @@ test('四大窗口尺寸与热区高度随字号倍率温和联动且 1.0 以下
   assert.equal(resolveStoryTimerColumnWidth(1.0), 120)
   assert.ok(resolveStoryTimerColumnWidth(1.5) > 120 && resolveStoryTimerColumnWidth(1.5) <= 180)
   assert.equal(resolveStoryTimerOnlyWidth(1.0), BASE_STORY_TIMER_ONLY_WIDTH)
-  assert.ok(resolveStoryTimerOnlyWidth(1.5) > 160 && resolveStoryTimerOnlyWidth(1.5) <= 240)
+  assert.ok(resolveStoryTimerOnlyWidth(1.5) > 220 && resolveStoryTimerOnlyWidth(1.5) <= 320)
 
-  assert.equal(getStoryOverlayRequestedWidth({ timer: { enabled: true } }, 460, 1.0), 580)
+  assert.equal(getStoryOverlayRequestedWidth({ timer: { enabled: true } }, 860, 1.0), 860)
+  assert.ok(getStoryOverlayRequestedWidth({ timer: { enabled: true } }, 860, 1.5) > 860)
   assert.equal(
-    getStoryOverlayRequestedWidth({ timer: { enabled: true } }, 460, 1.5),
-    460 + resolveStoryTimerColumnWidth(1.5)
+    getStoryOverlayRequestedWidth({ modules: { story: false, skills: false }, timer: { enabled: true } }, 860, 1.5),
+    resolveStoryTimerOnlyWidth(1.5)
   )
 
   assert.deepEqual(resolveCraftingOverlaySize(0.9), BASE_CRAFTING_OVERLAY_SIZE)
@@ -201,6 +202,19 @@ test('四大窗口尺寸与热区高度随字号倍率温和联动且 1.0 以下
 
   // 验证制作浮窗热区高度与 150% 字号精准匹配
   const bounds150 = { x: 100, y: 50, width: craft150.width, height: craft150.height }
+  assert.equal(
+    isPointInCraftingOverlayInteractiveArea({ x: 112, y: 60 }, bounds150, { operationLogExpanded: false }, 1.5),
+    true,
+    '方案 B 暗石古铜顶栏左侧抓手应命中交互热区'
+  )
+  assert.equal(
+    isPointInCraftingOverlayInteractiveArea({ x: bounds150.x + bounds150.width - 10, y: 60 }, bounds150, { operationLogExpanded: false }, 1.5),
+    true,
+    '方案 B 暗石古铜顶栏右侧关闭区应命中交互热区'
+  )
+  const timerBounds = { x: 100, y: 50, width: 228, height: 36 }
+  assert.equal(isPointInLeftOverlayDragHandle({ x: 108, y: 68 }, timerBounds), true)
+  assert.equal(isPointInLeftOverlayDragHandle({ x: 180, y: 68 }, timerBounds), false)
   const collapsedTop = bounds150.y + bounds150.height - log150.collapsed
   assert.equal(
     isPointInCraftingOverlayInteractiveArea({ x: 150, y: collapsedTop + 1 }, bounds150, { operationLogExpanded: false }, 1.5),
@@ -217,10 +231,10 @@ test('四大窗口尺寸与热区高度随字号倍率温和联动且 1.0 以下
   )
 
   assert.deepEqual(resolveMapTrackerOverlaySize(0.9), BASE_MAP_TRACKER_OVERLAY_SIZE)
-  assert.deepEqual(resolveMapTrackerOverlaySize(1.0), { width: 240, height: 88 })
+  assert.deepEqual(resolveMapTrackerOverlaySize(1.0), { width: 228, height: 36 })
   const map150 = resolveMapTrackerOverlaySize(1.5)
-  assert.ok(map150.width >= 310 && map150.width <= 360)
-  assert.ok(map150.height >= 118 && map150.height <= 140)
+  assert.ok(map150.width >= 290 && map150.width <= 340)
+  assert.ok(map150.height >= 44 && map150.height <= 56)
 })
 
 test('主进程剧情浮窗与制作浮窗控制器响应字号倍率实时调整窗口尺寸且零 forward:true', () => {
@@ -243,10 +257,12 @@ test('主进程剧情浮窗与制作浮窗控制器响应字号倍率实时调�
       saveWindowState: () => {},
       installExternalLinkPolicy: () => {}
     })
-    story.createStoryOverlayWindow({ modules: { story: true, skills: true }, timer: { enabled: true } }, { width: 460, opacity: 100, fontScale: 1 })
-    assert.equal(instances[0].getBounds().width, 580)
+    story.createStoryOverlayWindow({ modules: { story: true, skills: true }, timer: { enabled: true } }, { width: 860, opacity: 100, fontScale: 1 })
+    assert.equal(instances[0].getBounds().width, 860)
+    story.resizeStoryOverlay(68)
+    assert.equal(instances[0].getBounds().height, 68, '只显示当前步骤超薄横幅态高度应精准贴合至 68px')
     story.setStoryOverlayFontScale(1.5)
-    assert.equal(instances[0].getBounds().width, 460 + resolveStoryTimerColumnWidth(1.5))
+    assert.equal(instances[0].getBounds().width, getStoryOverlayRequestedWidth({ modules: { story: true, skills: true }, timer: { enabled: true } }, 860, 1.5))
     story.closeStoryOverlayWindow()
   }
 
@@ -499,10 +515,10 @@ test('红队回归 [P1-1]：剧情浮窗与刷图追踪浮窗关闭态调大字�
     story.setStoryOverlayFontScale(1.5)
     story.createStoryOverlayWindow(
       { modules: { story: true, skills: true }, timer: { enabled: true } },
-      { width: 460, opacity: 100 }
+      { width: 860, opacity: 100 }
     )
     const bounds = instances[0].getBounds()
-    const expectedWidth = 460 + resolveStoryTimerColumnWidth(1.5)
+    const expectedWidth = getStoryOverlayRequestedWidth({ modules: { story: true, skills: true }, timer: { enabled: true } }, 860, 1.5)
     assert.equal(bounds.width, expectedWidth)
     assert.ok(bounds.x + bounds.width <= display.workArea.width, `右侧不得越界: x=${bounds.x}, width=${bounds.width}`)
     assert.ok(bounds.y + bounds.height <= display.workArea.height, `底部不得越界: y=${bounds.y}, height=${bounds.height}`)
@@ -532,7 +548,7 @@ test('红队回归 [P1-1]：剧情浮窗与刷图追踪浮窗关闭态调大字�
       BASE_MAP_TRACKER_OVERLAY_SIZE,
       clampOverlayFontScaleFactor,
       resolveMapTrackerOverlaySize,
-      isPointInCenteredOverlayDragHandle: () => false,
+      isPointInLeftOverlayDragHandle: () => false,
       WINDOW_TITLES,
       createOverlayWindowOptions,
       lockWindowTitle

@@ -1,37 +1,39 @@
 <template>
   <div class="overlay-content">
-    <div class="item-header">
-      <span>{{ rollingTargetLabel }}概览</span>
-    </div>
-
-    <div class="map-stats-container">
-      <div class="stat-item">
-        <span class="stat-label">已处理{{ rollingTargetLabel }}数量：</span>
-        <span class="stat-value">{{ mapStats?.processedCount || 0 }}</span>
-      </div>
-      <div class="stat-item">
-        <span class="stat-label">符合条件数量：</span>
-        <span class="stat-value">{{ mapStats?.qualifiedCount || 0 }}</span>
+    <div class="poe-map-box">
+      <div class="item-header">
+        <span>{{ rollingTargetLabel }}概览</span>
       </div>
 
-      <div v-if="mapStats?.blacklistStats && Object.keys(mapStats.blacklistStats).length > 0" class="stat-section">
-        <div class="stat-section-title">黑名单词缀拦截：</div>
-        <div v-for="(count, affix) in mapStats.blacklistStats" :key="'black-' + affix" class="stat-affix-item">
-          <span class="affix-name">{{ affix }}</span>
-          <span class="affix-count">{{ count }}次</span>
+      <div class="map-stats-container">
+        <div class="stat-item">
+          <span class="stat-label">已处理{{ rollingTargetLabel }}数量：</span>
+          <span class="stat-value neutral">{{ mapStats?.processedCount || 0 }}</span>
+        </div>
+        <div class="stat-item">
+          <span class="stat-label">符合条件数量：</span>
+          <span class="stat-value">{{ mapStats?.qualifiedCount || 0 }}</span>
+        </div>
+
+        <div v-if="mapStats?.blacklistStats && Object.keys(mapStats.blacklistStats).length > 0" class="stat-section">
+          <div class="stat-section-title">黑名单词缀拦截：</div>
+          <div v-for="(count, affix) in mapStats.blacklistStats" :key="'black-' + affix" class="stat-affix-item">
+            <span class="affix-name">{{ affix }}</span>
+            <span class="affix-count is-ban">{{ count }}次</span>
+          </div>
+        </div>
+
+        <div v-if="mapStats?.whitelistStats && Object.keys(mapStats.whitelistStats).length > 0" class="stat-section">
+          <div class="stat-section-title">白名单词缀通过：</div>
+          <div v-for="(count, affix) in mapStats.whitelistStats" :key="'white-' + affix" class="stat-affix-item">
+            <span class="affix-name">{{ affix }}</span>
+            <span class="affix-count is-pass">{{ count }}次</span>
+          </div>
         </div>
       </div>
-
-      <div v-if="mapStats?.whitelistStats && Object.keys(mapStats.whitelistStats).length > 0" class="stat-section">
-        <div class="stat-section-title">白名单词缀通过：</div>
-        <div v-for="(count, affix) in mapStats.whitelistStats" :key="'white-' + affix" class="stat-affix-item">
-          <span class="affix-name">{{ affix }}</span>
-          <span class="affix-count">{{ count }}次</span>
-        </div>
-      </div>
     </div>
 
-    <div class="status-footer">
+    <div class="status-footer" :class="{ done: isCompleted, stopped: isStopped && !isCompleted }">
       <span v-if="isCompleted" class="match-success">已完成</span>
       <span v-else-if="isStopped" class="match-stopped">已停止</span>
       <span v-else class="match-pending">
@@ -73,18 +75,29 @@ defineEmits(['confirm', 'close'])
   flex: 1;
   min-height: 0;
   flex-direction: column;
-  gap: var(--overlay-space-2);
-  padding-bottom: calc(var(--overlay-log-collapsed-height, 30px) + 8px);
+  gap: 6px;
+  padding-bottom: calc(var(--overlay-log-collapsed-height, 30px) + 4px);
+}
+
+.poe-map-box {
+  display: flex;
+  flex: 0 1 auto;
+  min-height: 0;
+  flex-direction: column;
+  border: 1px solid var(--border-base);
+  background: rgba(8, 8, 9, 0.92);
 }
 
 .item-header {
   display: flex;
-  flex-direction: column;
   align-items: center;
-  font-weight: bold;
+  justify-content: space-between;
+  min-height: 23px;
+  padding: 2px 8px;
+  background: url('../../priceCheck/art/group.png') center / 100% 100% no-repeat;
+  font-weight: 700;
   color: var(--text-primary);
-  border-bottom: 1px solid var(--border-base);
-  padding-bottom: 4px;
+  text-shadow: 1px 1px 1px #000;
 }
 
 .map-stats-container {
@@ -92,10 +105,9 @@ defineEmits(['confirm', 'close'])
   flex: 0 1 auto;
   min-height: 0;
   flex-direction: column;
-  gap: 6px;
-  padding: 6px 0;
   overflow-y: auto;
   scrollbar-width: thin;
+  scrollbar-color: #785736 #0c0c0c;
 }
 
 .stat-item {
@@ -103,12 +115,13 @@ defineEmits(['confirm', 'close'])
   justify-content: space-between;
   align-items: center;
   gap: 8px;
-  padding: 4px 0;
-  border-bottom: 1px solid var(--border-lighter);
+  padding: 4px 8px;
+  background: url('../../priceCheck/art/row.png') center / 100% 100% no-repeat;
+  border-bottom: 1px solid #2b2319;
 
   .stat-label {
     color: var(--text-primary);
-    font-size: var(--overlay-font-size-md);
+    font-size: var(--overlay-font-size);
   }
 
   .stat-value {
@@ -116,28 +129,32 @@ defineEmits(['confirm', 'close'])
     font-family: var(--font-numeric);
     font-variant-numeric: tabular-nums;
     font-weight: 700;
-    font-size: var(--overlay-font-size-lg);
+    font-size: var(--overlay-font-size-md);
+    &.neutral { color: var(--brand-color); }
   }
 }
 
 .stat-section {
-  margin-top: 8px;
-  padding-top: 8px;
-  border-top: 1px solid var(--border-base);
+  display: flex;
+  flex-direction: column;
 
   .stat-section-title {
-    color: var(--text-primary);
+    padding: 2px 8px;
+    background: url('../../priceCheck/art/group.png') center / 100% 100% no-repeat;
+    color: #f5dfb7;
     font-weight: 700;
-    font-size: var(--overlay-font-size-md);
-    margin-bottom: 6px;
+    font-size: var(--overlay-font-size-xs);
+    text-shadow: 1px 1px 1px #000;
   }
 
   .stat-affix-item {
     display: flex;
     justify-content: space-between;
     align-items: center;
-    padding: 3px 0;
-    font-size: var(--overlay-font-size);
+    padding: 3px 8px;
+    background: url('../../priceCheck/art/row.png') center / 100% 100% no-repeat;
+    border-bottom: 1px solid #2b2319;
+    font-size: var(--overlay-font-size-xs);
 
     .affix-name {
       color: var(--text-regular);
@@ -150,14 +167,25 @@ defineEmits(['confirm', 'close'])
       font-variant-numeric: tabular-nums;
       font-weight: 700;
       margin-left: 8px;
+      &.is-ban { color: #f49b91; }
+      &.is-pass { color: var(--success-color); }
     }
   }
 }
 
 .status-footer {
-  margin-top: 4px;
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 4px 7px;
+  border: 1px solid var(--border-base);
+  background: rgba(14, 12, 10, 0.92);
   text-align: center;
   font-weight: 700;
+
+  &.done { border-color: rgba(139, 232, 179, 0.45); }
+  &.stopped { border-color: #7c352f; }
 
   .match-success { color: var(--success-color); }
   .match-stopped { color: var(--danger-color); }
@@ -167,13 +195,9 @@ defineEmits(['confirm', 'close'])
     align-items: center;
     justify-content: center;
     gap: 6px;
-    padding: 3px 8px;
-    border: 1px solid var(--overlay-border);
-    border-radius: var(--overlay-radius-sm);
-    background: var(--overlay-hint-bg);
     color: var(--brand-color);
     font-size: var(--overlay-font-size-small);
-    font-weight: 600;
+    font-weight: 700;
   }
 }
 
@@ -183,7 +207,7 @@ defineEmits(['confirm', 'close'])
   flex: none;
   border-radius: 50%;
   background: var(--brand-color);
-  box-shadow: 0 0 6px color-mix(in srgb, var(--brand-color) 70%, transparent);
+  box-shadow: 0 0 6px rgba(255, 220, 132, 0.85);
   animation: overlay-pulse 1.6s ease-in-out infinite;
 }
 
@@ -191,14 +215,13 @@ defineEmits(['confirm', 'close'])
   display: inline-block;
   padding: 0 4px;
   margin: 0 1px;
-  border: 1px solid var(--overlay-kbd-border);
-  border-radius: 3px;
-  background: var(--overlay-kbd-bg);
-  color: var(--text-primary);
+  border: 1px solid #846037;
+  background: #070708;
+  color: #ffe89e;
   font-family: var(--font-numeric);
   font-size: var(--overlay-font-size-2xs);
   font-weight: 700;
-  line-height: 1.45;
+  line-height: 1.4;
 }
 
 @keyframes overlay-pulse {
@@ -211,15 +234,31 @@ defineEmits(['confirm', 'close'])
   flex-wrap: wrap;
   justify-content: center;
   align-items: center;
-  gap: var(--overlay-space-2);
+  gap: 7px;
   max-width: 100%;
   box-sizing: border-box;
-  margin-top: 8px;
+  margin-top: 2px;
   pointer-events: auto;
 
   :deep(.el-button) {
     margin-left: 0;
     max-width: 100%;
+    min-height: 27px;
+    padding: 3px 13px;
+    border: 0 solid transparent;
+    border-width: 0;
+    border-radius: 0;
+    background: transparent !important;
+    border-image: url('../../priceCheck/art/amber.png') 0 42 fill / 0 12px stretch !important;
+    color: #ffe9ad !important;
+    font-weight: 700;
+    text-shadow: 1px 1px #000;
+    filter: brightness(1.16);
+    transition: filter 0.12s ease;
+
+    &:hover:not(:disabled) { background: transparent !important; filter: brightness(1.42); }
+    &:active:not(:disabled) { filter: brightness(0.92); }
+    &.el-button--danger { color: #ffd4c4 !important; filter: hue-rotate(-14deg) saturate(1.32) brightness(0.96); &:hover:not(:disabled) { filter: hue-rotate(-14deg) saturate(1.38) brightness(1.25); } }
   }
 }
 </style>

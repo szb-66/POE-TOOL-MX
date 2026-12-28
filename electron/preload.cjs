@@ -775,6 +775,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   updateStoryOverlayLayout: (layout) => ipcRenderer.invoke('update-story-overlay-layout', layout),
   syncStoryOverlayInteractiveRects: (rects) => ipcRenderer.send('story-overlay-interactive-rects', rects),
   toggleStoryOverlaySkillPurchased: (payload) => ipcRenderer.send('story-overlay-toggle-skill-purchased', payload),
+  toggleStoryOverlayCurrentStepOnly: (enabled) => ipcRenderer.send('story-overlay-toggle-current-step-only', Boolean(enabled)),
   moveStoryOverlay: (drag) => ipcRenderer.send('story-overlay-move', drag),
   moveStoryOverlayDivider: (drag) => ipcRenderer.send('story-overlay-divider-drag', drag),
   onStoryOverlayState: (callback) => {
@@ -791,6 +792,11 @@ contextBridge.exposeInMainWorld('electronAPI', {
     const listener = (_event, payload) => callback(payload)
     ipcRenderer.on('story-overlay-skill-purchased-toggled', listener)
     return () => ipcRenderer.removeListener('story-overlay-skill-purchased-toggled', listener)
+  },
+  onStoryOverlayCurrentStepOnlyToggled: (callback) => {
+    const listener = (_event, enabled) => callback(Boolean(enabled))
+    ipcRenderer.on('story-overlay-current-step-only-toggled', listener)
+    return () => ipcRenderer.removeListener('story-overlay-current-step-only-toggled', listener)
   },
   // 系统默认浏览器安全打开外部链接（主进程严格校验仅放行 http/https）
   openExternal: (url) => ipcRenderer.invoke('system-open-external', url),

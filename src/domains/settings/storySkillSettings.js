@@ -1,11 +1,11 @@
 export const DEFAULT_STORY_SHOW_SKILL_REQUIRED_LEVEL = true
 export const DEFAULT_STORY_OVERLAY_CURRENT_STEP_ONLY = false
 export const DEFAULT_STORY_OVERLAY_OPACITY = 100
-export const DEFAULT_STORY_OVERLAY_WIDTH = 460
+export const DEFAULT_STORY_OVERLAY_WIDTH = 860
 export const MIN_STORY_OVERLAY_WIDTH = 320
 export const MAX_STORY_OVERLAY_WIDTH = 1200
-export const STORY_OVERLAY_LAYOUT_VERSION = 1
-const LEGACY_STORY_OVERLAY_WIDTH = 560
+export const STORY_OVERLAY_LAYOUT_VERSION = 2
+const LEGACY_STORY_OVERLAY_WIDTHS = new Set([560, 460])
 
 export function normalizeStoryShowSkillRequiredLevel(value) {
   return typeof value === 'boolean' ? value : DEFAULT_STORY_SHOW_SKILL_REQUIRED_LEVEL
@@ -35,7 +35,7 @@ export function migrateStoryOverlayLayout({ width, layoutVersion } = {}) {
     return { width: normalizedWidth, layoutVersion: STORY_OVERLAY_LAYOUT_VERSION, migrated: false }
   }
   return {
-    width: Number(width) === LEGACY_STORY_OVERLAY_WIDTH ? DEFAULT_STORY_OVERLAY_WIDTH : normalizedWidth,
+    width: LEGACY_STORY_OVERLAY_WIDTHS.has(Number(width)) ? DEFAULT_STORY_OVERLAY_WIDTH : normalizedWidth,
     layoutVersion: STORY_OVERLAY_LAYOUT_VERSION,
     migrated: true
   }

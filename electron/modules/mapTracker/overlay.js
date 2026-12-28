@@ -2,7 +2,7 @@ import { BrowserWindow, screen } from 'electron'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { defaultMapTrackerOverlayBounds, shouldShowMapTrackerOverlay } from './overlayPolicy.js'
-import { OverlayDragPassthroughController, OverlayDragSession, getFixedOverlayDragBounds, isPointInCenteredOverlayDragHandle } from '../window/overlayDrag.js'
+import { OverlayDragPassthroughController, OverlayDragSession, getFixedOverlayDragBounds, isPointInLeftOverlayDragHandle } from '../window/overlayDrag.js'
 import { WINDOW_TITLES, createOverlayWindowOptions, lockWindowTitle } from '../window/createAppWindow.js'
 import { BASE_MAP_TRACKER_OVERLAY_SIZE, clampOverlayFontScaleFactor, resolveMapTrackerOverlaySize } from '../../../shared/overlayFontScale.js'
 
@@ -40,7 +40,7 @@ export class MapTrackerOverlayManager {
     this.dragPassthrough = new OverlayDragPassthroughController({
       getWindow: () => this.window,
       getCursorPoint: () => screen.getCursorScreenPoint(),
-      isPointInHandle: (point, bounds, win) => Boolean(win?.isVisible()) && this.shouldShow() && isPointInCenteredOverlayDragHandle(point, bounds)
+      isPointInHandle: (point, bounds, win) => Boolean(win?.isVisible()) && this.shouldShow() && isPointInLeftOverlayDragHandle(point, bounds)
     })
     this.window.webContents.on('did-finish-load', () => { this.loaded = true; this.send() })
     this.window.on('moved', () => { if (this.dragSession.active) return; if (!this.window || this.window.isDestroyed()) return; const [x, y] = this.window.getPosition(); void this.service.updateSettings({ overlay: { ...this.snapshot.settings.overlay, x, y } }) })

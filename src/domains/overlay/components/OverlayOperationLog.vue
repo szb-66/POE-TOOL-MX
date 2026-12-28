@@ -69,46 +69,54 @@ watch(() => props.logs.length, async () => {
   left: 0;
   width: 100%;
   height: var(--overlay-log-collapsed-height, 30px);
-  padding: 4px 8px;
   box-sizing: border-box;
   display: flex;
   flex-direction: column;
   pointer-events: auto;
-  background: rgba(4, 6, 8, 0.92);
-  border-top: 1px solid rgba(221, 184, 92, 0.45);
+  background: rgba(5, 6, 8, 0.96);
+  border-top: 1px solid #75562d;
   z-index: 90;
 
   &.expanded {
     height: var(--overlay-log-expanded-height, 156px);
-    padding-top: 6px;
   }
 }
 
 .operation-log-header {
   display: flex;
+  flex: none;
   width: 100%;
+  min-height: calc(var(--overlay-log-collapsed-height, 30px) - 1px);
   border: 0;
-  padding: 0 0 4px;
+  padding: 0 9px;
   justify-content: space-between;
   align-items: center;
-  background: transparent;
-  color: #e7cf8e;
+  background: url('../../priceCheck/art/group.png') center / 100% 100% no-repeat;
+  color: #ffdc84;
   font-size: var(--overlay-font-size-xs);
   font-weight: 700;
+  text-shadow: 1px 1px 1px #000;
   cursor: pointer;
   pointer-events: auto;
+  transition: filter 0.12s ease;
+
+  &:hover { filter: brightness(1.24); }
+  &:active { filter: brightness(0.92); }
 }
 
 .operation-log-count {
-  color: #999;
+  color: #a69885;
+  font-family: var(--font-numeric);
   font-weight: 400;
 }
 
 .operation-log-list {
   flex: 1;
   min-height: 0;
+  padding: 4px 8px 6px;
   overflow-y: auto;
   scrollbar-width: thin;
+  scrollbar-color: #785736 #0c0c0c;
 }
 
 .operation-log-line {
@@ -116,8 +124,9 @@ watch(() => props.logs.length, async () => {
   grid-template-columns: minmax(4.8em, auto) minmax(2.8em, auto) minmax(0, 1fr) auto;
   gap: 4px;
   align-items: baseline;
+  font-family: var(--font-numeric);
   font-size: var(--overlay-font-size-2xs);
-  color: #aaaaaa;
+  color: #a8a298;
   text-shadow: 1px 1px 1px #000;
   line-height: var(--overlay-line-height-relaxed);
 }
@@ -136,16 +145,16 @@ watch(() => props.logs.length, async () => {
 
 .operation-log-code,
 .operation-failed {
-  color: #e56b6b;
+  color: #f49b91;
 }
 
 .operation-confirmed,
 .operation-success {
-  color: #8fcf75;
+  color: #8be8b3;
 }
 
 .operation-log-empty {
-  color: #777;
+  color: #8a8070;
   font-size: var(--overlay-font-size-2xs);
   padding-top: 6px;
 }

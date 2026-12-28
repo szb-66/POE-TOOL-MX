@@ -978,11 +978,13 @@ const mockApi = {
     updateLayout: () => Promise.resolve({ success: true }),
     syncInteractiveRects: () => {},
     toggleSkillPurchased: () => {},
+    toggleCurrentStepOnly: () => {},
     move: () => {},
     moveDivider: () => {},
     onState: () => () => {},
     onDividerRatio: () => () => {},
-    onSkillPurchasedToggled: () => () => {}
+    onSkillPurchasedToggled: () => () => {},
+    onCurrentStepOnlyToggled: () => () => {}
   },
   crafting: {
     getStatus: () => Promise.resolve({ source: 'builtin', manifest: null }),
@@ -1553,11 +1555,13 @@ export const electronApi = isElectron ? {
     updateLayout: (layout) => window.electronAPI.updateStoryOverlayLayout?.(layout),
     syncInteractiveRects: (rects) => window.electronAPI.syncStoryOverlayInteractiveRects?.(craftingIpcPayload(rects)),
     toggleSkillPurchased: (payload) => window.electronAPI.toggleStoryOverlaySkillPurchased?.(craftingIpcPayload(payload)),
+    toggleCurrentStepOnly: (enabled) => window.electronAPI.toggleStoryOverlayCurrentStepOnly?.(Boolean(enabled)),
     move: (drag) => window.electronAPI.moveStoryOverlay?.(craftingIpcPayload(drag)),
     moveDivider: (drag) => window.electronAPI.moveStoryOverlayDivider?.(craftingIpcPayload(drag)),
     onState: (callback) => window.electronAPI.onStoryOverlayState?.(callback) || (() => {}),
     onDividerRatio: (callback) => window.electronAPI.onStoryOverlayDividerRatio?.(callback) || (() => {}),
-    onSkillPurchasedToggled: (callback) => window.electronAPI.onStoryOverlaySkillPurchasedToggled?.(callback) || (() => {})
+    onSkillPurchasedToggled: (callback) => window.electronAPI.onStoryOverlaySkillPurchasedToggled?.(callback) || (() => {}),
+    onCurrentStepOnlyToggled: (callback) => window.electronAPI.onStoryOverlayCurrentStepOnlyToggled?.(callback) || (() => {})
   },
 
   crafting: {

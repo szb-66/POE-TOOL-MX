@@ -1,6 +1,7 @@
 export const OVERLAY_DRAG_HIT_WIDTH = 72
 export const OVERLAY_DRAG_HIT_HEIGHT = 24
 export const STORY_OVERLAY_DRAG_HIT_TOP = 4
+export const MAP_TRACKER_DRAG_HIT_WIDTH = 22
 
 function finitePoint(point) {
   const screenX = Number(point?.screenX)
@@ -15,6 +16,12 @@ export function isPointInCenteredOverlayDragHandle(point, bounds, topOffset = 0)
   const top = bounds.y + topOffset
   return point.x >= left && point.x < left + OVERLAY_DRAG_HIT_WIDTH &&
     point.y >= top && point.y < top + OVERLAY_DRAG_HIT_HEIGHT
+}
+
+export function isPointInLeftOverlayDragHandle(point, bounds, hitWidth = MAP_TRACKER_DRAG_HIT_WIDTH) {
+  if (!point || !bounds) return false
+  return point.x >= bounds.x && point.x < bounds.x + hitWidth &&
+    point.y >= bounds.y && point.y < bounds.y + bounds.height
 }
 
 export function normalizeInteractiveRects(rects, limit = 32) {

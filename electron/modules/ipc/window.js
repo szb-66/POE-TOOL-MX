@@ -341,6 +341,15 @@ export function registerWindowHandlers(window, { windowActivation, windowClose, 
     }
   })
 
+  ipcMain.on('story-overlay-toggle-current-step-only', (event, enabled) => {
+    const overlay = window.getStoryOverlayWindow?.()
+    if (!overlay || overlay.isDestroyed() || overlay.webContents !== event.sender) return
+    const mainWindow = getMainWindow()
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('story-overlay-current-step-only-toggled', Boolean(enabled))
+    }
+  })
+
   // 调试覆盖层控制
   const { createDebugWindow, closeDebugWindow, getDebugWindow } = window
 

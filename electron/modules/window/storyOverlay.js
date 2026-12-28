@@ -39,8 +39,8 @@ export function createStoryOverlayController({
 }) {
   let storyOverlayWindow = null
   let storyOverlaySnapshot = null
-  let storyOverlaySize = { width: 460, height: 220 }
-  let storyOverlayContentWidth = 460
+  let storyOverlaySize = { width: 860, height: 152 }
+  let storyOverlayContentWidth = 860
   let storyOverlayLayout = null
   let storyOverlayInteractiveRects = []
   let storyOverlayDividerRatio = DEFAULT_STORY_DIVIDER_RATIO
@@ -66,22 +66,26 @@ export function createStoryOverlayController({
     })
     if (matchedDisplay) {
       const area = matchedDisplay.workArea
-      const maxX = Math.max(area.x, area.x + area.width - width)
-      const maxY = Math.max(area.y, area.y + area.height - height)
+      const clampedWidth = Math.min(width, area.width)
+      const clampedHeight = Math.min(height, area.height)
+      const maxX = Math.max(area.x, area.x + area.width - clampedWidth)
+      const maxY = Math.max(area.y, area.y + area.height - clampedHeight)
       return {
         x: Math.max(area.x, Math.min(maxX, Math.round(saved.x))),
         y: Math.max(area.y, Math.min(maxY, Math.round(saved.y))),
-        width,
-        height
+        width: clampedWidth,
+        height: clampedHeight
       }
     }
     const primary = screen.getPrimaryDisplay().workArea
-    const maxX = Math.max(primary.x, primary.x + primary.width - width)
+    const clampedWidth = Math.min(width, primary.width)
+    const clampedHeight = Math.min(height, primary.height)
+    const maxX = Math.max(primary.x, primary.x + primary.width - clampedWidth)
     return {
-      x: Math.max(primary.x, Math.min(maxX, Math.round(primary.x + (primary.width - width) / 2))),
+      x: Math.max(primary.x, Math.min(maxX, Math.round(primary.x + (primary.width - clampedWidth) / 2))),
       y: primary.y + 20,
-      width,
-      height
+      width: clampedWidth,
+      height: clampedHeight
     }
   }
 
@@ -124,9 +128,9 @@ export function createStoryOverlayController({
     const requestedWidth = typeof size === 'object' ? size?.width : null
     const nextHeight = requestedHeight == null
       ? storyOverlaySize.height
-      : Math.max(150, Math.min(maxHeight, Math.round(Number(requestedHeight) || 220)))
+      : Math.max(52, Math.min(maxHeight, Math.round(Number(requestedHeight) || 152)))
     if (requestedWidth != null) {
-      storyOverlayContentWidth = Math.max(320, Math.min(1200, Math.round(Number(requestedWidth) || 460)))
+      storyOverlayContentWidth = Math.max(320, Math.min(1200, Math.round(Number(requestedWidth) || 860)))
     }
     const minTimerOnlyWidth = resolveStoryTimerOnlyWidth(storyOverlayFontScale)
     const maxWidth = Math.max(minTimerOnlyWidth, display.workArea.width)
@@ -134,8 +138,10 @@ export function createStoryOverlayController({
     const nextWidth = Math.max(minTimerOnlyWidth, Math.min(maxWidth, desiredWidth))
     storyOverlaySize = { width: nextWidth, height: nextHeight }
     const maxX = display.workArea.x + display.workArea.width - nextWidth
+    const maxY = display.workArea.y + display.workArea.height - nextHeight
     const nextX = Math.max(display.workArea.x, Math.min(maxX, bounds.x))
-    const nextBounds = { ...bounds, x: nextX, width: nextWidth, height: nextHeight }
+    const nextY = Math.max(display.workArea.y, Math.min(maxY, bounds.y))
+    const nextBounds = { ...bounds, x: nextX, y: nextY, width: nextWidth, height: nextHeight }
     if (storyOverlayBoundsEqual(bounds, nextBounds)) return true
     storyOverlayWindow.setBounds(nextBounds)
     storyOverlayDragPassthrough.sync()
@@ -163,7 +169,7 @@ export function createStoryOverlayController({
       storyOverlayOpacity = Number.isFinite(number) ? Math.max(0, Math.min(100, Math.round(number))) : 100
     }
     storyOverlayDividerRatio = normalizeStoryDividerRatio(loadWindowState().storyOverlayDividerRatio)
-    storyOverlayContentWidth = Math.max(320, Math.min(1200, Math.round(Number(configuredWidth) || storyOverlayContentWidth || 460)))
+    storyOverlayContentWidth = Math.max(320, Math.min(1200, Math.round(Number(configuredWidth) || storyOverlayContentWidth || 860)))
     if (initialSnapshot) storyOverlaySnapshot = initialSnapshot
     if (storyOverlayWindow && !storyOverlayWindow.isDestroyed()) {
       resizeStoryOverlay({ width: configuredWidth })
@@ -182,10 +188,11 @@ export function createStoryOverlayController({
     }
 
     const width = getStoryOverlayRequestedWidth(storyOverlaySnapshot, storyOverlayContentWidth, storyOverlayFontScale)
-    const height = 220
-    storyOverlaySize = { width, height }
+    const height = 152
+    const initialBounds = getStoryOverlayBounds(width, height)
+    storyOverlaySize = { width: initialBounds.width, height: initialBounds.height }
     storyOverlayWindow = new BrowserWindow(createOverlayWindowOptions({
-      ...getStoryOverlayBounds(width, height),
+      ...initialBounds,
       frame: false,
       transparent: true,
       backgroundColor: '#00000000',

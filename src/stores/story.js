@@ -40,6 +40,7 @@ export const useStoryStore = defineStore('story', () => {
   let unsubscribeClientEvents = null
   let clientEventsDisposer = null
   let unsubscribeOverlaySkillToggle = null
+  let unsubscribeOverlayCurrentStepOnly = null
   let overlayEventsDisposer = null
   let clientSnapshotEpoch = 0
 
@@ -485,10 +486,15 @@ export const useStoryStore = defineStore('story', () => {
     unsubscribeOverlaySkillToggle = electronApi.storyOverlay.onSkillPurchasedToggled?.(payload => {
       toggleSkillPurchased(payload)
     }) || null
+    unsubscribeOverlayCurrentStepOnly = electronApi.storyOverlay.onCurrentStepOnlyToggled?.(enabled => {
+      settings.updateStoryOverlayCurrentStepOnly(Boolean(enabled))
+    }) || null
     const dispose = () => {
       if (overlayEventsDisposer !== dispose) return
       unsubscribeOverlaySkillToggle?.()
       unsubscribeOverlaySkillToggle = null
+      unsubscribeOverlayCurrentStepOnly?.()
+      unsubscribeOverlayCurrentStepOnly = null
       overlayEventsDisposer = null
     }
     overlayEventsDisposer = dispose

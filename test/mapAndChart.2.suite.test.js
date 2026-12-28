@@ -64,7 +64,7 @@ test('浮窗启用后在游戏前台常显，包括等待地图与暂停状态',
 })
 
 test('浮窗默认位置遵循显示器工作区并保留 DPI 后坐标', () => {
-  assert.deepEqual(defaultMapTrackerOverlayBounds({ x: 100, y: 50, width: 1600, height: 900 }), { x: 1436, y: 74, width: 240, height: 88 })
+  assert.deepEqual(defaultMapTrackerOverlayBounds({ x: 100, y: 50, width: 1600, height: 900 }), { x: 1448, y: 74, width: 228, height: 36 })
 })
 
 test('浮窗管理器默认点击穿透并持久化移动位置', () => {
@@ -76,7 +76,7 @@ test('浮窗管理器默认点击穿透并持久化移动位置', () => {
 test('浮窗拖动抓手仅在显示时解除穿透且拖拽中不逐帧持久化', () => {
   const code = readFileSync(new URL('../electron/modules/mapTracker/overlay.js', import.meta.url), 'utf8')
   assert.match(code, /OverlayDragPassthroughController/); assert.match(code, /OverlayDragSession/)
-  assert.match(code, /isPointInCenteredOverlayDragHandle\(point, bounds\)/)
+  assert.match(code, /isPointInLeftOverlayDragHandle\(point, bounds\)/)
   assert.match(code, /win\?\.isVisible\(\)\) && this\.shouldShow\(\)/)
   assert.match(code, /if \(this\.dragSession\.active\) return/)
   assert.match(code, /focusable: false/)

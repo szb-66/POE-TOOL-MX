@@ -32,10 +32,10 @@ export const OVERLAY_FONT_SCALE_ROUTE_MAP = Object.freeze({
 })
 
 export const BASE_STORY_TIMER_COLUMN_WIDTH = 120
-export const BASE_STORY_TIMER_ONLY_WIDTH = 160
+export const BASE_STORY_TIMER_ONLY_WIDTH = 220
 export const BASE_CRAFTING_OVERLAY_SIZE = Object.freeze({ width: 300, height: 400 })
 export const BASE_CRAFTING_LOG_HEIGHTS = Object.freeze({ collapsed: 30, expanded: 156 })
-export const BASE_MAP_TRACKER_OVERLAY_SIZE = Object.freeze({ width: 240, height: 88 })
+export const BASE_MAP_TRACKER_OVERLAY_SIZE = Object.freeze({ width: 228, height: 36 })
 
 export function isOverlayFontScaleTarget(target) {
   return typeof target === 'string' && OVERLAY_FONT_SCALE_TARGETS.includes(target)
@@ -149,6 +149,6 @@ export function resolveMapTrackerOverlaySize(scaleFactor = 1) {
   if (factor <= 1) return { ...BASE_MAP_TRACKER_OVERLAY_SIZE }
   return {
     width: Math.round(BASE_MAP_TRACKER_OVERLAY_SIZE.width * (1 + (factor - 1) * 0.75)),
-    height: Math.round(BASE_MAP_TRACKER_OVERLAY_SIZE.height * (1 + (factor - 1) * 0.85))
+    height: Math.round(BASE_MAP_TRACKER_OVERLAY_SIZE.height * (1 + (factor - 1) * 0.7))
   }
 }

@@ -69,20 +69,19 @@ const currencyHintText = computed(() => (
 .failure-reason {
   position: relative;
   z-index: 95;
+  flex: none;
   box-sizing: border-box;
   max-width: 100%;
-  margin: 18px 0 var(--overlay-space-3);
-  padding: var(--overlay-space-3);
-  border: 1px solid var(--danger-color);
-  border-radius: var(--overlay-radius-md);
-  background: color-mix(in srgb, var(--danger-color) 28%, var(--surface-1));
+  padding: 8px;
+  border: 1px solid #9e3d34;
+  background: linear-gradient(180deg, rgba(64, 21, 18, 0.92), rgba(24, 11, 10, 0.95));
   box-shadow: var(--overlay-shadow);
-  color: color-mix(in srgb, var(--danger-color) 20%, var(--text-primary));
+  color: #f2ded8;
   pointer-events: none;
 
   .failure-title {
     margin-bottom: 4px;
-    color: color-mix(in srgb, var(--danger-color) 76%, var(--text-primary));
+    color: #ffaaa0;
     font-weight: 700;
   }
 
@@ -94,18 +93,18 @@ const currencyHintText = computed(() => (
   .failure-detail {
     display: flex;
     flex-wrap: wrap;
-    gap: 4px 12px;
-    margin-top: 6px;
-    color: color-mix(in srgb, var(--warning-color) 72%, var(--text-primary));
+    gap: 4px 10px;
+    margin-top: 5px;
+    color: #f4c675;
     font-family: var(--font-numeric);
-    font-size: var(--overlay-font-size-small);
+    font-size: var(--overlay-font-size-xs);
     word-break: break-word;
   }
 
   .failure-hint {
     margin-top: 4px;
-    color: var(--text-regular);
-    font-size: var(--overlay-font-size-small);
+    color: #a69885;
+    font-size: var(--overlay-font-size-xs);
     line-height: 1.4;
     word-break: break-word;
   }
@@ -115,16 +114,44 @@ const currencyHintText = computed(() => (
     flex-wrap: wrap;
     justify-content: flex-end;
     align-items: center;
-    gap: var(--overlay-space-2);
+    gap: 6px;
     max-width: 100%;
     box-sizing: border-box;
-    margin-top: var(--overlay-space-2);
+    margin-top: 6px;
     pointer-events: auto;
 
     :deep(.el-button) {
       margin-left: 0;
       max-width: 100%;
-      padding: 5px 10px;
+      min-height: 24px;
+      padding: 2px 10px;
+      border: 0 solid transparent;
+      border-width: 0;
+      border-radius: 0;
+      background: transparent !important;
+      border-image: url('../../priceCheck/art/amber.png') 0 42 fill / 0 10px stretch !important;
+      color: #ffca80 !important;
+      font-size: var(--overlay-font-size-xs);
+      font-weight: 700;
+      text-shadow: 1px 1px #000;
+      transition: filter 0.12s ease;
+
+      &:hover:not(:disabled) {
+        background: transparent !important;
+        color: #ffe9ad !important;
+        filter: brightness(1.36);
+      }
+      &:active:not(:disabled) { filter: brightness(0.92); }
+      &.el-button--primary {
+        color: #ffe9ad !important;
+        filter: brightness(1.18);
+        &:hover:not(:disabled) { filter: brightness(1.42); }
+      }
+      &.el-button--danger {
+        color: #ffd4c4 !important;
+        filter: hue-rotate(-14deg) saturate(1.32) brightness(0.96);
+        &:hover:not(:disabled) { filter: hue-rotate(-14deg) saturate(1.38) brightness(1.25); }
+      }
     }
   }
 }

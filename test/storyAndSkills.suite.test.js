@@ -433,7 +433,7 @@ test('位置抓手复用自动入库的固定起点拖动且始终恢复规范�
   const preload = source('../electron/preload.cjs')
   const ipc = source('../electron/modules/ipc/window.js')
   const storyWindow = manager.slice(manager.indexOf('function createStoryOverlayWindow'), manager.indexOf('function setStoryOverlayDragging'))
-  assert.match(manager, /let storyOverlaySize = \{ width: 460, height: 220 \}/)
+  assert.match(manager, /let storyOverlaySize = \{ width: 860, height: 152 \}/)
   assert.doesNotMatch(storyWindow, /setPosition|window-move|getStoryOverlayPositionFromGrip/)
   assert.doesNotMatch(manager, /storyOverlayGripWindow/)
   assert.match(manager, /requestedHeight == null\s*\?\s*storyOverlaySize\.height/)
@@ -563,15 +563,15 @@ test('浏览章节与步骤进度选择器解耦且快照使用进度技能', ()
   assert.match(store, /buildStorySnapshot\([\s\S]*currentSkillGroups\.value/)
 })
 
-test('剧情浮窗使用紧凑默认尺寸和共享紧凑正文字号', () => {
+test('剧情浮窗使用宽幅矮布局默认尺寸和共享紧凑正文字号', () => {
   const manager = source('../electron/modules/window/storyOverlay.js')
   const overlay = source('../src/domains/story/StoryOverlayView.vue')
   const view = source('../src/domains/story/StoryView.vue')
   assert.match(manager, /Math\.max\(320, Math\.min\(1200/)
-  assert.match(manager, /Math\.max\(150, Math\.min\(maxHeight/)
+  assert.match(manager, /Math\.max\(52, Math\.min\(maxHeight/)
   assert.match(view, /:min="320"/)
   assert.match(overlay, /\.step\.current \{[^}]*font-size: var\(--overlay-font-size\);/)
-  assert.match(overlay, /@media \(max-width: 380px\)/)
+  assert.match(overlay, /@media \(max-width: 440px\)/)
 })
 
 test('剧情技能编辑器使用离线联想并将等级设置同步到浮层', () => {
@@ -660,9 +660,9 @@ test('内联分割抓手显示左右光标并在分割线两侧保留对称间�
   assert.match(overlay, /\.overlay-body \{[^}]*gap: 0;/)
   assert.match(overlay, /\.story-divider-grip \{[^}]*cursor: ew-resize;/)
   assert.match(overlay, /@pointerdown="dividerDrag\.pointerDown"/)
-  assert.match(overlay, /\.steps \{[^}]*padding-right: var\(--overlay-space-2\);/)
-  assert.match(overlay, /\.skills-section \{[^}]*padding: 5px var\(--overlay-space-2\) 1px;/)
-  assert.match(overlay, /\.skills-section \{[^}]*border-left: 1px solid/)
+  assert.match(overlay, /\.steps \{[^}]*padding:\s*6px 9px 6px 8px;/)
+  assert.match(overlay, /\.skills-section \{[^}]*padding:\s*6px 8px 6px 9px;/)
+  assert.match(overlay, /\.story-divider-grip \{[\s\S]*#846037/)
   assert.doesNotMatch(overlay, /skills-title|本章技能/)
   assert.match(manager, /getStoryDividerRatioFromGrip/)
   assert.match(preload, /updateStoryOverlayLayout/)
@@ -753,24 +753,27 @@ test('剧情浮层透明度使用 0 到 100 的整数范围', () => {
   assert.equal(normalizeStoryOverlayOpacity(200), 100)
 })
 
-test('剧情浮窗宽度使用紧凑默认值并限制有效边界', () => {
-  assert.equal(DEFAULT_STORY_OVERLAY_WIDTH, 460)
+test('剧情浮窗宽度使用宽幅矮布局默认值并限制有效边界', () => {
+  assert.equal(DEFAULT_STORY_OVERLAY_WIDTH, 860)
   assert.equal(MIN_STORY_OVERLAY_WIDTH, 320)
   assert.equal(MAX_STORY_OVERLAY_WIDTH, 1200)
-  assert.equal(normalizeStoryOverlayWidth(undefined), 460)
+  assert.equal(normalizeStoryOverlayWidth(undefined), 860)
   assert.equal(normalizeStoryOverlayWidth(100), 320)
   assert.equal(normalizeStoryOverlayWidth(1500), 1200)
 })
 
 test('旧默认浮窗宽度只迁移一次且保留自定义宽度', () => {
   assert.deepEqual(migrateStoryOverlayLayout({ width: 560 }), {
-    width: 460, layoutVersion: 1, migrated: true
+    width: 860, layoutVersion: 2, migrated: true
+  })
+  assert.deepEqual(migrateStoryOverlayLayout({ width: 460, layoutVersion: 1 }), {
+    width: 860, layoutVersion: 2, migrated: true
   })
   assert.deepEqual(migrateStoryOverlayLayout({ width: 680 }), {
-    width: 680, layoutVersion: 1, migrated: true
+    width: 680, layoutVersion: 2, migrated: true
   })
-  assert.deepEqual(migrateStoryOverlayLayout({ width: 560, layoutVersion: 1 }), {
-    width: 560, layoutVersion: 1, migrated: false
+  assert.deepEqual(migrateStoryOverlayLayout({ width: 560, layoutVersion: 2 }), {
+    width: 560, layoutVersion: 2, migrated: false
   })
 })
 
@@ -867,10 +870,10 @@ test('页面按钮在后台排队开始，再次点击可取消等待', () => {
 })
 
 test('浮窗宽度按启用模块组合计算', () => {
-  assert.equal(getStoryOverlayRequestedWidth({}, 460), 460)
-  assert.equal(getStoryOverlayRequestedWidth({ timer: { enabled: true } }, 460), 580)
-  assert.equal(getStoryOverlayRequestedWidth({ modules: { story: false, skills: true } }, 460), 460)
-  assert.equal(getStoryOverlayRequestedWidth({ modules: { story: false, skills: false }, timer: { enabled: true } }, 460), 160)
+  assert.equal(getStoryOverlayRequestedWidth({}, 860), 860)
+  assert.equal(getStoryOverlayRequestedWidth({ timer: { enabled: true } }, 860), 860)
+  assert.equal(getStoryOverlayRequestedWidth({ modules: { story: false, skills: true } }, 860), 860)
+  assert.equal(getStoryOverlayRequestedWidth({ modules: { story: false, skills: false }, timer: { enabled: true } }, 860), 220)
 })
 
 test('页面和状态源包含模块开关、后台提示及仅逐条删除历史', () => {

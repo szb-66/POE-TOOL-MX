@@ -570,7 +570,7 @@ test('MapTrackerOverlayManager.update() 仅在窗口未显示时调用 showInact
     path,
     process: { ...process, env: {} },
     structuredClone,
-    defaultMapTrackerOverlayBounds: () => ({ x: 100, y: 100, width: 240, height: 88 }),
+    defaultMapTrackerOverlayBounds: () => ({ x: 100, y: 100, width: 228, height: 36 }),
     shouldShowMapTrackerOverlay: (snapshot) => Boolean(snapshot?.show),
     OverlayDragPassthroughController: class {
       start() {}
@@ -581,10 +581,10 @@ test('MapTrackerOverlayManager.update() 仅在窗口未显示时调用 showInact
       constructor() { this.active = false }
     },
     getFixedOverlayDragBounds: (point, _area, size) => ({ x: point.x, y: point.y, ...size }),
-    BASE_MAP_TRACKER_OVERLAY_SIZE: Object.freeze({ width: 240, height: 88 }),
+    BASE_MAP_TRACKER_OVERLAY_SIZE: Object.freeze({ width: 228, height: 36 }),
     clampOverlayFontScaleFactor: (factor) => Number.isFinite(Number(factor)) ? Math.max(0.9, Math.min(1.5, Number(factor))) : 1,
-    resolveMapTrackerOverlaySize: () => ({ width: 240, height: 88 }),
-    isPointInCenteredOverlayDragHandle: () => false,
+    resolveMapTrackerOverlaySize: () => ({ width: 228, height: 36 }),
+    isPointInLeftOverlayDragHandle: () => false,
     WINDOW_TITLES,
     createOverlayWindowOptions,
     lockWindowTitle

@@ -48,6 +48,15 @@ export function isPointInCraftingOverlayInteractiveArea(point, bounds, interacti
   if (!point || !bounds) return false
   if (isPointInCenteredOverlayDragHandle(point, bounds)) return true
 
+  // 方案 B 暗石古铜顶栏（全宽可拖动与关闭按钮热区）
+  const headerHeight = Math.round(30 * Math.max(1, clampOverlayFontScaleFactor(fontScaleFactor)))
+  if (
+    point.x >= bounds.x && point.x < bounds.x + bounds.width &&
+    point.y >= bounds.y && point.y < bounds.y + headerHeight
+  ) {
+    return true
+  }
+
   // 底部操作日志栏（随字号倍率温和联动，与前端 CSS 变量保持单一真相源）始终允许鼠标移入点击与滚动
   const logHeights = resolveCraftingOverlayLogHeights(fontScaleFactor)
   const logHeight = interactiveState?.operationLogExpanded
