@@ -51,9 +51,9 @@ const resultIcon = computed(() => resultIcons[snapshot.value.status] || '•')
 let removeListener = null
 
 onMounted(() => {
-  removeListener = electronApi.overlay.onRecognitionFeedbackUpdated(data => {
+  removeListener = electronApi.overlay?.onRecognitionFeedbackUpdated?.(data => {
     snapshot.value = { ...snapshot.value, ...data }
-  })
+  }) || null
 })
 onUnmounted(() => removeListener?.())
 </script>

@@ -1,7 +1,13 @@
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { physicalRectangleToDipBounds } from './coordinates.js'
-import { WINDOW_TITLES, createOverlayWindowOptions, lockWindowTitle } from './createAppWindow.js'
+import {
+  OVERLAY_PRELOAD_PATH,
+  WINDOW_TITLES,
+  createBaseWebPreferences,
+  createOverlayWindowOptions,
+  lockWindowTitle
+} from './createAppWindow.js'
 
 const moduleDir = path.dirname(fileURLToPath(import.meta.url))
 const OVERLAY_WIDTH = 520
@@ -78,12 +84,9 @@ export class RecognitionFeedbackOverlayManager {
       hasShadow: false,
       useContentSize: true,
       show: false,
-      webPreferences: {
-        preload: path.resolve(moduleDir, '../../preload.cjs'),
-        nodeIntegration: false,
-        contextIsolation: true,
+      webPreferences: createBaseWebPreferences(OVERLAY_PRELOAD_PATH, {
         backgroundThrottling: false
-      }
+      })
     }, { title: this.title }))
     lockWindowTitle(window, this.title)
     window.setAlwaysOnTop(true, 'screen-saver')
@@ -99,6 +102,15 @@ export class RecognitionFeedbackOverlayManager {
       void window.loadFile(path.resolve(moduleDir, '../../../dist/index.html'), { hash: '/recognition-feedback-overlay' })
     }
     window.webContents.on('did-finish-load', () => this.publishCurrent())
+    window.webContents.on?.('did-fail-load', (_event, errorCode, _errorDescription, _validatedURL, isMainFrame) => {
+      if (isMainFrame !== false && errorCode !== -3 && this.window === window) {
+        this.window = null
+        if (!window.isDestroyed?.()) {
+          if (typeof window.destroy === 'function') window.destroy()
+          else window.close?.()
+        }
+      }
+    })
     window.on('closed', () => {
       if (this.window === window) this.window = null
     })

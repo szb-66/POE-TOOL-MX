@@ -17,8 +17,9 @@
       const standalonePaths = new Set([
         '/sanctum-overlay', '/sanctum-control-overlay',
         '/loading-feedback-overlay', '/recognition-feedback-overlay', '/mechanic-feedback-overlay', '/overlay',
-        '/story-overlay', '/bag-stash-overlay', '/chaos-recipe-overlay', '/chaos-recipe-control-overlay',
-        '/price-check-overlay', '/map-tracker-overlay', '/debug-overlay', '/coordinate-picker'
+        '/story-overlay', '/bag-stash-overlay', '/bestiary-control-overlay', '/faustus-reprice-overlay',
+        '/chaos-recipe-overlay', '/chaos-recipe-control-overlay',
+        '/price-check-overlay', '/map-tracker-overlay', '/atlas-tree-overlay', '/debug-overlay', '/coordinate-picker'
       ])
       const startupPath = location.hash.slice(1).split('?')[0] || '/'
       document.documentElement.dataset.startupWindow = standalonePaths.has(startupPath) ? 'standalone' : 'main'

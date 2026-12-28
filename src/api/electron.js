@@ -702,9 +702,6 @@ const mockApi = {
     getGameClientBounds: () => Promise.resolve({ success: false, code: 'ELECTRON_REQUIRED', error: '请先启动《流放之路 1》并置于桌面可见状态' }),
     moveOverlay: () => { },
   },
-  overlay: {
-    onRecognitionFeedbackUpdated: () => () => {}
-  },
   events: {
     onPythonOutput: () => () => { },
     onUpdateOverlay: () => () => { },
@@ -718,6 +715,7 @@ const mockApi = {
     onUpdateDebugOverlay: () => () => { },
   },
   overlay: {
+    onRecognitionFeedbackUpdated: () => () => {},
     updateSettings: () => Promise.resolve({ success: true }),
     selectBackground: () => Promise.resolve({ success: false, canceled: true }),
     importBackground: () => Promise.resolve({ success: false, error: { code: 'ELECTRON_REQUIRED', message: '背景导入仅支持 Electron 客户端' } }),
@@ -1270,9 +1268,6 @@ export const electronApi = isElectron ? {
     moveOverlay: (drag) => window.electronAPI.moveCraftingOverlay?.(craftingIpcPayload(drag)),
     syncOverlayInteractiveState: (state) => window.electronAPI.syncCraftingOverlayInteractiveState?.(state)
   },
-  overlay: {
-    onRecognitionFeedbackUpdated: (callback) => window.electronAPI.onRecognitionFeedbackUpdated?.(callback) || (() => {})
-  },
   setIgnoreMouseEvents: (ignore, options) => window.electronAPI.setIgnoreMouseEvents(ignore, options),
 
   events: {
@@ -1289,6 +1284,7 @@ export const electronApi = isElectron ? {
   },
 
   overlay: {
+    onRecognitionFeedbackUpdated: (callback) => window.electronAPI.onRecognitionFeedbackUpdated?.(callback) || (() => {}),
     updateSettings: (settings) => window.electronAPI.updateOverlaySettings(settings),
     selectBackground: () => window.electronAPI.selectOverlayBackground(),
     importBackground: (sourcePath) => window.electronAPI.importOverlayBackground(sourcePath),

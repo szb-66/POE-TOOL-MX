@@ -37,6 +37,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
   onScriptStopped: (callback) => subscribe('script-stopped', (_event, data) => callback(data)),
   onPythonScriptOutput: (callback) => subscribe('python-script-output', (_event, data) => callback(data)),
 
+  // 识别反馈顶部浮窗（浮士德改价等，与 preload.cjs 严格对称）
+  onRecognitionFeedbackUpdated: (callback) => subscribe('recognition-feedback-updated', (_event, data) => callback(data)),
+
   // 调试覆盖层
   onUpdateDebugOverlay: (callback) => subscribe('update-debug-overlay', (_event, data) => callback(data)),
 

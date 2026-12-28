@@ -5,7 +5,10 @@ import { EventEmitter } from 'node:events'
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { fileURLToPath } from 'node:url'
+import vm from 'node:vm'
+import { fileURLToPath, pathToFileURL } from 'node:url'
+import * as Vue from 'vue'
+import { parse as parseSfc, compileScript, compileTemplate } from '@vue/compiler-sfc'
 
 import {
   POE_HUD_FAUSTUS_INFO_ICON,
@@ -39,6 +42,10 @@ import {
   resolveFaustusBuiltinInfoTemplatePath,
   resolveFaustusBuiltinLogTemplatePath
 } from '../electron/modules/faustus/manager.js'
+import {
+  RECOGNITION_FEEDBACK_CHANNEL,
+  RecognitionFeedbackOverlayManager
+} from '../electron/modules/window/recognitionFeedbackOverlay.js'
 import { serverChannelFailure } from '../electron/modules/app/serverIpcPolicy.js'
 import { serverContext } from '../shared/serverMode.js'
 
@@ -616,4 +623,213 @@ test('浮士德浮窗规范静态护栏：原生按钮样式、无快捷键提�
   assert.equal(serverChannelFailure(intl, 'faustus-overlay-state', false), null)
   assert.equal(serverChannelFailure(intl, 'faustus-runtime-update', true, [{ enabled: false }]), null)
   assert.equal(serverChannelFailure(intl, 'faustus-overlay-stop', true), null)
+})
+
+test('浮士德顶部识别反馈浮窗全链路闭环（Item 604 回归）：路由/standalonePaths/Preload/electronApi/组件真实挂载零报错', async (t) => {
+  // 1. 路由一致性：recognitionFeedbackOverlay.js、src/router/index.js、index.html standalonePaths、mainWindowTheme.js 四处一致
+  const overlayMgrSrc = readRepo('electron/modules/window/recognitionFeedbackOverlay.js')
+  const routerSrc = readRepo('src/router/index.js')
+  const indexHtml = readRepo('index.html')
+  const themeSrc = readRepo('src/theme/mainWindowTheme.js')
+
+  assert.match(overlayMgrSrc, /loadURL\(`\$\{devServerUrl\}#\/recognition-feedback-overlay`\)/)
+  assert.match(overlayMgrSrc, /hash:\s*'\/recognition-feedback-overlay'/)
+  assert.match(routerSrc, /path:\s*'\/recognition-feedback-overlay'[\s\S]*?RecognitionFeedbackOverlayView\.vue/)
+  const standaloneBlock = indexHtml.match(/const standalonePaths = new Set\(\[([\s\S]*?)\]\)/)?.[1] || ''
+  assert.match(standaloneBlock, /'\/recognition-feedback-overlay'/)
+  assert.match(standaloneBlock, /'\/faustus-reprice-overlay'/)
+  assert.match(themeSrc, /'\/recognition-feedback-overlay'/)
+
+  // 2. 运行时校验 preload.cjs 与 overlayPreload.cjs 对称暴露 onRecognitionFeedbackUpdated，且通道名严格等于 RECOGNITION_FEEDBACK_CHANNEL
+  function loadPreloadApi(relPath) {
+    const listeners = new Map()
+    let exposedName = ''
+    let exposedApi = null
+    const ipcRenderer = {
+      on(channel, fn) {
+        if (!listeners.has(channel)) listeners.set(channel, new Set())
+        listeners.get(channel).add(fn)
+      },
+      removeListener(channel, fn) {
+        listeners.get(channel)?.delete(fn)
+      },
+      invoke: () => Promise.resolve(null),
+      send: () => {},
+      sendSync: () => ({ id: 'cn', label: '国服', capabilities: {} })
+    }
+    const sandbox = {
+      require: (id) => {
+        if (id === 'electron') {
+          return {
+            contextBridge: {
+              exposeInMainWorld(name, api) {
+                exposedName = name
+                exposedApi = api
+              }
+            },
+            ipcRenderer,
+            webUtils: { getPathForFile: () => '' }
+          }
+        }
+        throw new Error(`unexpected require: ${id}`)
+      }
+    }
+    vm.runInNewContext(readRepo(relPath), sandbox)
+    return { exposedName, exposedApi, listeners }
+  }
+
+  const mainPreload = loadPreloadApi('electron/preload.cjs')
+  const overlayPreload = loadPreloadApi('electron/overlayPreload.cjs')
+  assert.equal(mainPreload.exposedName, 'electronAPI')
+  assert.equal(overlayPreload.exposedName, 'electronAPI')
+  assert.equal(typeof mainPreload.exposedApi.onRecognitionFeedbackUpdated, 'function')
+  assert.equal(typeof overlayPreload.exposedApi.onRecognitionFeedbackUpdated, 'function')
+
+  // 校验 RecognitionFeedbackOverlayManager 实际加载 overlayPreload.cjs 且发送通道一致
+  const createdWindows = []
+  class FakeBrowserWindow extends EventEmitter {
+    constructor(opts) {
+      super()
+      this.options = opts
+      this.webContents = Object.assign(new EventEmitter(), {
+        isLoadingMainFrame: () => false,
+        send: (channel, payload) => this.sent.push({ channel, payload })
+      })
+      this.sent = []
+      this.loaded = []
+      createdWindows.push(this)
+    }
+    isDestroyed() { return false }
+    setTitle() {}
+    setAlwaysOnTop() {}
+    setFocusable() {}
+    setIgnoreMouseEvents() {}
+    setContentProtection() {}
+    setBounds() {}
+    showInactive() {}
+    hide() {}
+    close() { this.emit('closed') }
+    destroy() { this.emit('closed') }
+    loadURL(url) { this.loaded.push(['url', url]); return Promise.resolve() }
+    loadFile(file, opts) { this.loaded.push(['file', file, opts]); return Promise.resolve() }
+  }
+  const manager = new RecognitionFeedbackOverlayManager({
+    BrowserWindowClass: FakeBrowserWindow,
+    screenApi: { screenToDipRect: (_w, rect) => rect }
+  })
+  manager.showRunning({
+    scope: 'faustus',
+    displayBounds: { x: 0, y: 0, width: 1920, height: 1080 },
+    label: '正在加载浮士德市集识别组件'
+  })
+  assert.equal(createdWindows.length, 1)
+  assert.match(createdWindows[0].options.webPreferences.preload.replace(/\\/g, '/'), /electron\/overlayPreload\.cjs$/)
+  assert.equal(createdWindows[0].loaded[0][2]?.hash, '/recognition-feedback-overlay')
+  assert.equal(createdWindows[0].sent[0].channel, RECOGNITION_FEEDBACK_CHANNEL)
+  manager.close()
+
+  // 3. 模拟 overlayPreload.cjs 注入的 window.electronAPI，导入真实 src/api/electron.js 并挂载 RecognitionFeedbackOverlayView.vue
+  const prevWindow = globalThis.window
+  t.after(() => {
+    if (prevWindow === undefined) delete globalThis.window
+    else globalThis.window = prevWindow
+  })
+  globalThis.window = { electronAPI: overlayPreload.exposedApi }
+  const electronModuleUrl = `${pathToFileURL(path.join(projectRoot, 'src/api/electron.js')).href}?test=${Date.now()}`
+  const { electronApi } = await import(electronModuleUrl)
+  assert.equal(typeof electronApi.overlay?.onRecognitionFeedbackUpdated, 'function')
+  assert.equal(typeof electronApi.overlay?.updateSettings, 'function')
+
+  const sfcSource = readRepo('src/domains/overlay/RecognitionFeedbackOverlayView.vue')
+  const { descriptor } = parseSfc(sfcSource, { filename: 'RecognitionFeedbackOverlayView.vue' })
+  const compiledScript = compileScript(descriptor, { id: 'recognition-feedback-test', inlineTemplate: false })
+  const compiledTemplate = compileTemplate({
+    source: descriptor.template.content,
+    filename: 'RecognitionFeedbackOverlayView.vue',
+    id: 'recognition-feedback-test',
+    compilerOptions: { bindingMetadata: compiledScript.bindings }
+  })
+
+  const toVueDestructure = (specifiers) => specifiers.replace(/\s+as\s+/g, ': ')
+  const setupCode = compiledScript.content
+    .replace(/import\s*\{([^}]+)\}\s*from\s*['"]vue['"]/, (_m, spec) => `const {${toVueDestructure(spec)}} = Vue`)
+    .replace(/import\s*\{\s*electronApi\s*\}\s*from\s*['"][^'"]+['"]/, '')
+    .replace(/export\s+default\s+/, 'return ')
+  const renderCode = compiledTemplate.code
+    .replace(/import\s*\{([^}]+)\}\s*from\s*['"]vue['"]/, (_m, spec) => `const {${toVueDestructure(spec)}} = Vue`)
+    .replace(/export\s+function\s+render/, 'return function render')
+
+  const compDef = new Function('Vue', 'electronApi', setupCode)(Vue, electronApi)
+  compDef.render = new Function('Vue', renderCode)(Vue)
+
+  const node = (type, text = '') => ({ type, text, props: {}, children: [], parent: null })
+  const renderer = Vue.createRenderer({
+    createElement: (type) => node(type),
+    createText: (text) => node('text', text),
+    createComment: () => node('comment'),
+    setText: (target, text) => { target.text = text },
+    setElementText: (target, text) => { target.text = text; target.children = [] },
+    patchProp: (target, key, _prev, value) => { target.props[key] = value },
+    insert(target, parent, anchor) {
+      if (target.parent) target.parent.children.splice(target.parent.children.indexOf(target), 1)
+      target.parent = parent
+      const idx = anchor ? parent.children.indexOf(anchor) : -1
+      parent.children.splice(idx < 0 ? parent.children.length : idx, 0, target)
+    },
+    remove(target) {
+      if (target.parent) target.parent.children.splice(target.parent.children.indexOf(target), 1)
+    },
+    parentNode: (target) => target.parent,
+    nextSibling: (target) => target.parent?.children[target.parent.children.indexOf(target) + 1]
+  })
+  const collectText = (el) => {
+    if (!el) return ''
+    if (el.type === 'text') return String(el.text || '')
+    return String(el.text || '') + (el.children || []).map(collectText).join('')
+  }
+
+  const mountErrors = []
+  const root = node('root')
+  const app = renderer.createApp(compDef)
+  app.config.errorHandler = (err) => mountErrors.push(err)
+  app.mount(root)
+
+  assert.deepEqual(mountErrors, [], '组件挂载不得抛出任何异常')
+  const channelListeners = overlayPreload.listeners.get(RECOGNITION_FEEDBACK_CHANNEL)
+  assert.equal(channelListeners?.size, 1, '挂载后必须注册 recognition-feedback-updated 监听')
+
+  // 模拟主进程推送浮士德改价进度
+  for (const listener of channelListeners) {
+    listener({}, {
+      kind: 'running',
+      scope: 'faustus',
+      stage: 'grid',
+      current: 5,
+      total: 12,
+      label: '正在扫描并处理市集物品',
+      detail: '改价正在游戏内执行，请勿操作鼠标和键盘'
+    })
+  }
+  await Vue.nextTick()
+  const runningText = collectText(root)
+  assert.match(runningText, /正在扫描并处理市集物品/)
+  assert.match(runningText, /5\/12/)
+  assert.match(runningText, /改价正在游戏内执行，请勿操作鼠标和键盘/)
+
+  // 模拟主进程推送结果态
+  for (const listener of channelListeners) {
+    listener({}, {
+      kind: 'result',
+      scope: 'faustus',
+      status: 'success',
+      message: '已处理 12 件物品'
+    })
+  }
+  await Vue.nextTick()
+  const resultText = collectText(root)
+  assert.match(resultText, /价格识别完成/)
+  assert.match(resultText, /已处理 12 件物品/)
+
+  app.unmount()
+  assert.equal(overlayPreload.listeners.get(RECOGNITION_FEEDBACK_CHANNEL)?.size, 0, '卸载后必须清理 IPC 监听')
 })

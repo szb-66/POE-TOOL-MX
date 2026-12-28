@@ -155,4 +155,30 @@ test('老用户停留在已移除的 /puzzle 路由或旧 chart 预设时安全�
     assert.equal(ctx.capabilities['price-check']?.available, true)
     assert.equal(ctx.capabilities.sanctum?.available, true)
   }
+
+  // 5. src/api/electron.js 中 mockApi / electronApi 无重复顶层键（防止迁徙后重复 overlay 键覆盖 onRecognitionFeedbackUpdated）
+  const electronApiSrc = readRepo('src/api/electron.js')
+  const lines = electronApiSrc.split(/\r?\n/)
+  const seenKeys = { mock: new Set(), real: new Set() }
+  let section = null
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i]
+    if (/^const mockApi = \{/.test(line)) { section = 'mock'; continue }
+    if (/^export const electronApi = isElectron \? \{/.test(line)) { section = 'real'; continue }
+    if (/^\}$/.test(line) || /^\} : mockApi/.test(line)) { section = null; continue }
+    if (!section) continue
+    const match = line.match(/^  ([A-Za-z0-9_$]+)\s*:/)
+    if (!match) continue
+    const key = match[1]
+    assert.equal(seenKeys[section].has(key), false, `src/api/electron.js (${section}) 存在重复顶层键 ${key}（第 ${i + 1} 行）`)
+    seenKeys[section].add(key)
+  }
+  assert.match(electronApiSrc, /overlay:\s*\{[\s\S]*?onRecognitionFeedbackUpdated:[\s\S]*?updateSettings:/)
+
+  // 6. preload.cjs 与 overlayPreload.cjs 对称暴露 onRecognitionFeedbackUpdated 且无旧海图通道残留
+  for (const rel of ['electron/preload.cjs', 'electron/overlayPreload.cjs']) {
+    const preloadSrc = readRepo(rel)
+    assert.match(preloadSrc, /onRecognitionFeedbackUpdated[\s\S]{0,160}'recognition-feedback-updated'/, `${rel} 必须暴露 onRecognitionFeedbackUpdated`)
+    assert.doesNotMatch(preloadSrc, /onChartRecognitionFeedbackUpdated|chart-recognition-feedback-updated/, `${rel} 不得残留旧海图反馈通道`)
+  }
 })

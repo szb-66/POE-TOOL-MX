@@ -618,3 +618,45 @@ test('MapTrackerOverlayManager.update() 仅在窗口未显示时调用 showInact
 
   manager.destroy()
 })
+
+test('index.html standalonePaths 覆盖全部 noLayout 独立浮窗路由，且 RecognitionFeedbackOverlayManager 使用最小化 overlayPreload 并在加载失败时自动重建', () => {
+  const routerSrc = readFileSync(path.join(repoRoot, 'src/router/index.js'), 'utf8')
+  const indexHtml = readFileSync(path.join(repoRoot, 'index.html'), 'utf8')
+  const noLayoutPaths = [...routerSrc.matchAll(/path:\s*'([^']+)'[\s\S]{0,200}?noLayout:\s*true/g)].map(m => m[1])
+  const standaloneBlock = indexHtml.match(/const standalonePaths = new Set\(\[([\s\S]*?)\]\)/)?.[1] || ''
+  const standalonePaths = new Set([...standaloneBlock.matchAll(/'([^']+)'/g)].map(m => m[1]))
+
+  assert.ok(noLayoutPaths.length >= 15)
+  for (const routePath of noLayoutPaths) {
+    assert.equal(standalonePaths.has(routePath), true, `index.html standalonePaths 缺少独立浮窗路由 ${routePath}`)
+  }
+
+  const { FakeBrowserWindow, instances } = createFakeBrowserWindowClass()
+  const display = { id: 1, bounds: { x: 0, y: 0, width: 1920, height: 1080 }, workArea: { x: 0, y: 0, width: 1920, height: 1040 }, scaleFactor: 1 }
+  const screen = {
+    getAllDisplays: () => [display],
+    getPrimaryDisplay: () => display,
+    screenToDipRect: (_w, rect) => rect
+  }
+  const mgr = new RecognitionFeedbackOverlayManager({
+    BrowserWindowClass: FakeBrowserWindow,
+    screenApi: screen
+  })
+  mgr.prime()
+  assert.equal(instances.length, 1)
+  const firstWin = instances[0]
+  assert.match(firstWin.options.webPreferences.preload.replace(/\\/g, '/'), /electron\/overlayPreload\.cjs$/)
+
+  // 忽略正常导航取消 (-3)，真实主框架加载失败 (-2) 时销毁坏窗口并允许下次 prime 重建
+  firstWin.webContents.emit('did-fail-load', {}, -3, 'ERR_ABORTED', '', true)
+  assert.equal(firstWin.isDestroyed(), false)
+  assert.equal(mgr.window, firstWin)
+
+  firstWin.webContents.emit('did-fail-load', {}, -2, 'ERR_FAILED', '', true)
+  assert.equal(firstWin.isDestroyed(), true)
+  assert.equal(mgr.window, null)
+
+  mgr.prime()
+  assert.equal(instances.length, 2)
+  mgr.close()
+})
