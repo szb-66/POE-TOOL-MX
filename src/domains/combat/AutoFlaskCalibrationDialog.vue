@@ -20,7 +20,7 @@
             <el-tag v-if="clientSizeText" size="small" type="info">{{ clientSizeText }}</el-tag>
           </div>
           <p class="flask-calibration-desc">
-            外框对齐各药剂底部黑色进度槽（绿色实线为已启用槽位，左半段高亮为核心检测区）；若与实机槽位有偏差，可点击下方「框选校准药剂栏」重新对齐。
+            外框对齐各药剂底部黑色进度槽（绿色实线为已启用槽位，左半段高亮为核心检测区）；优先点击下方「自动对齐」，若与实机槽位有偏差再点「手动对齐」。
           </p>
         </div>
         <CalibrationVisualExample
@@ -71,7 +71,7 @@
           请先进入《流放之路 1》游戏画面，并保持左下角 5 个药瓶完整可见
         </p>
         <p class="flask-preview-placeholder__sub">
-          就绪后点击下方「截取对齐预览」核对 5 槽检测框，或点击「框选校准药剂栏」重新对齐；打开本弹窗不会自动切屏或隐藏界面。
+          就绪后优先点击「自动对齐」核对 5 槽检测框，若有偏差再点「手动对齐」框选校准；打开本弹窗不会自动切屏或隐藏界面。
         </p>
       </div>
     </div>
@@ -79,8 +79,12 @@
     <template #footer>
       <div class="flask-dialog-footer">
         <div class="flask-dialog-footer__left">
-          <el-button :loading="loadingPreview" :disabled="pickingRegion" @click="capturePreview()">
-            {{ preview ? '重新截取预览' : '截取对齐预览' }}
+          <el-button
+            :loading="pickingRegion"
+            :disabled="loadingPreview"
+            @click="pickFlaskBarRegion"
+          >
+            手动对齐
           </el-button>
           <el-button
             v-if="hasCustomCalibration"
@@ -94,11 +98,11 @@
           <el-button :disabled="busy" @click="emit('update:modelValue', false)">关闭</el-button>
           <el-button
             type="primary"
-            :loading="pickingRegion"
-            :disabled="loadingPreview"
-            @click="pickFlaskBarRegion"
+            :loading="loadingPreview"
+            :disabled="pickingRegion"
+            @click="capturePreview()"
           >
-            框选校准药剂栏
+            {{ preview ? '重新自动对齐' : '自动对齐' }}
           </el-button>
         </div>
       </div>

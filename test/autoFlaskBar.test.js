@@ -522,10 +522,15 @@ test('前端页面布局顺序、命名统一、无坐标/色值输入框且未�
   const dialog = readSource('src/domains/combat/AutoFlaskCalibrationDialog.vue')
   assert.match(dialog, /CalibrationVisualExample[\s\S]*?guide-key="combat\.auto-flask\.bar"[\s\S]*?variant="thumb"/)
   assert.match(dialog, /进入《流放之路 1》游戏画面.*5 个药瓶.*可见/)
-  assert.match(dialog, /截取对齐预览/)
-  assert.match(dialog, /重新截取预览/)
-  assert.match(dialog, /框选校准药剂栏/)
-  assert.match(dialog, /恢复默认/)
+  const footerMatch = dialog.match(/<template #footer>([\s\S]*?)<\/template>/)
+  assert.ok(footerMatch, '校准弹窗应包含 footer 按钮区')
+  const footerHtml = footerMatch[1]
+  assert.match(footerHtml, /<el-button\b[^>]*type="primary"[^>]*@click="capturePreview\(\)"[^>]*>[\s\S]*?自动对齐[\s\S]*?<\/el-button>/, '自动对齐应作为主要按钮 (type="primary")')
+  assert.match(footerHtml, /重新自动对齐/)
+  const manualBtnMatch = footerHtml.match(/<el-button\b[^>]*@click="pickFlaskBarRegion"[^>]*>[\s\S]*?手动对齐[\s\S]*?<\/el-button>/)
+  assert.ok(manualBtnMatch, '手动对齐应作为备选按钮保留')
+  assert.doesNotMatch(manualBtnMatch[0], /type="primary"/, '手动对齐不得作为 primary 主按钮')
+  assert.match(footerHtml, /恢复默认/)
   assert.doesNotMatch(dialog, /CoordinateConfigurationField|HEX/i)
 
   // P0/P1 契约：框选传 captureImage: false 与 minimumSize: { width: 60, height: 3 }，并优先读取 picked.selectedRegion
@@ -792,7 +797,7 @@ test('AutoFlaskCalibrationDialog 打开与重开不自动截屏/框选，仅主�
   assert.equal(calls.capture.length, 0)
   assert.equal(calls.pick.length, 0)
 
-  // 3. 用户主动点击「截取对齐预览」（即使意外收到 DOM 事件对象也不应覆盖已有校准）
+  // 3. 用户主动点击「自动对齐」（即使意外收到 DOM 事件对象也不应覆盖已有校准）
   await sandbox.__api.capturePreview({ type: 'click', target: {} })
   assert.equal(calls.capture.length, 1, '仅在主动点击时调用一次 captureRegionPreview')
   assert.equal(sandbox.__api.preview.value?.geometry?.source, 'custom', '主动预览应保留已保存自定义校准')
@@ -811,7 +816,7 @@ test('AutoFlaskCalibrationDialog 打开与重开不自动截屏/框选，仅主�
   assert.equal(emitted.at(-1)?.[1], null)
   assert.equal(sandbox.__api.preview.value?.geometry?.source, 'default', '已有静态预览图时应原地按默认参数更新叠加框')
 
-  // 6. 点击「框选校准药剂栏」：触发框选并在保存成功后截取最新预览
+  // 6. 点击「手动对齐」：触发框选并在保存成功后截取最新预览
   await sandbox.__api.pickFlaskBarRegion()
   assert.equal(calls.pick.length, 1)
   assert.equal(calls.capture.length, 2, '框选成功后自动截取一次预览展示最新对齐效果')
