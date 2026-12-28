@@ -14,6 +14,24 @@ const unavailable = message => Object.assign(new Error(message), { code: 'MARKET
 const REQUIRED_RUNTIME_FILES = ['MarketLocalizationHook.dll', 'market-dependencies.json', 'market-compatibility.json']
 const require = createRequire(import.meta.url)
 
+export const DEFAULT_ACTIVE_POLL_MS = 1000
+export const DEFAULT_IDLE_POLL_MIN_MS = 5000
+export const DEFAULT_IDLE_POLL_MAX_MS = 10000
+export const DEFAULT_EVENT_TRIGGER_MIN_INTERVAL_MS = 1000
+
+function isTargetPoe1ProcessName(processName) {
+  const folded = String(processName || '').trim().toLowerCase()
+  if (!folded) return true
+  if (!folded.startsWith('pathofexile')) return false
+  if (folded.startsWith('pathofexile2') || folded.includes('pathofexile_2')) return false
+  return true
+}
+
+function formatPidSignature(processes) {
+  if (!Array.isArray(processes) || processes.length === 0) return ''
+  return [...processes].sort((a, b) => a - b).join(',')
+}
+
 function loadOriginalFsPromises() {
   try {
     return require('original-fs')?.promises || null
@@ -180,12 +198,39 @@ export class MarketHostClient {
 
 export class MarketLocalizationService extends EventEmitter {
   constructor({ executable, catalogPath, sourceProfilePath = null, storageRoot, localization, serverId = 'cn', platform = process.platform,
-    processProbe = probeGameProcesses, hostFactory = () => new MarketHostClient({ executable }),
+    processProbe = null, probeClient = null, subscribeGameEvents = null, hostFactory = () => new MarketHostClient({ executable }),
     statFn = fsp.stat, archiveStatFn = null, featureUsage = null, onVersionCheck = null,
     versionCheckCooldownMs = 60_000, now = () => Date.now(),
-    setTimeoutFn = setTimeout, clearTimeoutFn = clearTimeout, pollMs = 1000 } = {}) {
+    setTimeoutFn = setTimeout, clearTimeoutFn = clearTimeout,
+    pollMs = DEFAULT_ACTIVE_POLL_MS,
+    idlePollMinMs = DEFAULT_IDLE_POLL_MIN_MS,
+    idlePollMaxMs = DEFAULT_IDLE_POLL_MAX_MS,
+    eventTriggerMinIntervalMs = DEFAULT_EVENT_TRIGGER_MIN_INTERVAL_MS } = {}) {
     super()
-    Object.assign(this, { executable, catalogPath, sourceProfilePath, storageRoot, localization, serverId, platform, processProbe, hostFactory, statFn, archiveStatFn, featureUsage, setTimeoutFn, clearTimeoutFn, pollMs })
+    Object.assign(this, { executable, catalogPath, sourceProfilePath, storageRoot, localization, serverId, platform, hostFactory, statFn, archiveStatFn, featureUsage, setTimeoutFn, clearTimeoutFn })
+    this.probeClient = probeClient || null
+    this.customProcessProbe = typeof processProbe === 'function' ? processProbe : null
+    this.processProbe = () => (
+      this.customProcessProbe
+        ? this.customProcessProbe()
+        : probeGameProcesses({ platform: this.platform, probeClient: this.probeClient })
+    )
+    this.subscribeGameEvents = typeof subscribeGameEvents === 'function' ? subscribeGameEvents : null
+    this.unsubscribeGameEvents = null
+    const parsedPollMs = Number(pollMs)
+    this.pollMs = Number.isFinite(parsedPollMs) && parsedPollMs > 0 ? parsedPollMs : DEFAULT_ACTIVE_POLL_MS
+    const parsedIdleMin = Number(idlePollMinMs)
+    this.idlePollMinMs = Number.isFinite(parsedIdleMin) && parsedIdleMin > 0
+      ? parsedIdleMin
+      : Math.max(this.pollMs, DEFAULT_IDLE_POLL_MIN_MS)
+    const parsedIdleMax = Number(idlePollMaxMs)
+    this.idlePollMaxMs = Number.isFinite(parsedIdleMax) && parsedIdleMax >= this.idlePollMinMs
+      ? parsedIdleMax
+      : Math.max(this.idlePollMinMs, DEFAULT_IDLE_POLL_MAX_MS)
+    const parsedEventInterval = Number(eventTriggerMinIntervalMs)
+    this.eventTriggerMinIntervalMs = Number.isFinite(parsedEventInterval) && parsedEventInterval >= 0
+      ? parsedEventInterval
+      : DEFAULT_EVENT_TRIGGER_MIN_INTERVAL_MS
     this.onVersionCheck = typeof onVersionCheck === 'function' ? onVersionCheck : null
     this.versionCheckCooldownMs = Math.max(0, Number(versionCheckCooldownMs) || 0)
     this.now = typeof now === 'function' ? now : () => Date.now()
@@ -200,10 +245,68 @@ export class MarketLocalizationService extends EventEmitter {
     this.generation = 0
     this.host = null
     this.timer = null
+    this.timerDueAt = 0
     this.pollTask = null
     this.stopping = null
     this.enabling = null
     this.initializing = null
+    this.idlePollStreak = 0
+    this.lastProbeAt = 0
+    this.lastObservedPidSignature = ''
+    this.pendingActivityTrigger = false
+  }
+  setProbeClient(probeClient) {
+    this.probeClient = probeClient || null
+  }
+  setGameEventSubscriber(subscribeGameEvents) {
+    this.disposeEventSubscription()
+    this.subscribeGameEvents = typeof subscribeGameEvents === 'function' ? subscribeGameEvents : null
+    if (this.state.autoEnabled && !this.state.closing && !this.stopping) {
+      this.ensureEventSubscription()
+    }
+  }
+  ensureEventSubscription() {
+    if (this.unsubscribeGameEvents || !this.subscribeGameEvents) return
+    if (!this.state.autoEnabled || this.state.closing || this.stopping) return
+    try {
+      const unsubscribe = this.subscribeGameEvents(event => this.notifyGameActivity(event))
+      if (typeof unsubscribe === 'function') {
+        this.unsubscribeGameEvents = unsubscribe
+      }
+    } catch { /* 事件订阅失败不影响温和退避兜底轮询 */ }
+  }
+  disposeEventSubscription() {
+    const unsubscribe = this.unsubscribeGameEvents
+    this.unsubscribeGameEvents = null
+    if (typeof unsubscribe === 'function') {
+      try { unsubscribe() } catch { /* 忽略清理期回调异常 */ }
+    }
+  }
+  clearScheduledTimer() {
+    if (this.timer) {
+      this.clearTimeoutFn(this.timer)
+      this.timer = null
+    }
+    this.timerDueAt = 0
+  }
+  notifyGameActivity(event = {}) {
+    if (!this.state.autoEnabled || this.state.closing || this.stopping || this.enabling || this.host) return false
+    if (event?.game === false) return false
+    if (!isTargetPoe1ProcessName(event?.processName)) return false
+    const rawPid = Number(event?.pid)
+    const pid = Number.isSafeInteger(rawPid) && rawPid > 0 ? rawPid : 0
+    if (pid > 0 && this.blockedPids.has(pid) && !this.resumePids.has(pid)) return false
+    this.idlePollStreak = 0
+    if (this.pollTask) {
+      this.pendingActivityTrigger = true
+      return true
+    }
+    const elapsed = this.lastProbeAt > 0
+      ? Math.max(0, this.now() - this.lastProbeAt)
+      : this.eventTriggerMinIntervalMs
+    const delayMs = Math.max(0, this.eventTriggerMinIntervalMs - elapsed)
+    this.schedule(this.generation, { delayMs, forceReschedule: true })
+    return true
   }
   requireInternational() {
     if (this.serverId !== 'international' || this.platform !== 'win32') throw unavailable('市集翻译仅支持 Windows Steam 国际服')
@@ -360,11 +463,14 @@ export class MarketLocalizationService extends EventEmitter {
     this.enabling = (async () => {
       try {
         const processes = await this.processProbe()
+        this.lastProbeAt = this.now()
         if (generation !== this.generation) return this.getStatus()
         if (!Array.isArray(processes)) throw unavailable('无法确认游戏进程状态，请重试')
         this.blockedPids = new Set(processes)
         this.resumePids = new Set(processes)
         this.baselinePending = false
+        this.idlePollStreak = 0
+        this.lastObservedPidSignature = formatPidSignature(processes)
         await this.prepareConfiguration()
         if (generation !== this.generation) return this.getStatus()
         if (persist) await writeJsonAtomicAsync(this.settingsPath, { autoEnabled: true })
@@ -378,14 +484,39 @@ export class MarketLocalizationService extends EventEmitter {
     })().finally(() => { this.enabling = null; this.schedule(generation) })
     return this.enabling
   }
-  schedule(generation) {
-    if (!this.state.autoEnabled || this.state.closing || generation !== this.generation || this.timer) return
+  nextPollDelayMs() {
+    if (this.host) return this.pollMs
+    if (this.pendingActivityTrigger) {
+      const elapsed = this.lastProbeAt > 0
+        ? Math.max(0, this.now() - this.lastProbeAt)
+        : this.eventTriggerMinIntervalMs
+      return Math.max(0, this.eventTriggerMinIntervalMs - elapsed)
+    }
+    if (this.resumePids.size > 0) {
+      return Math.min(this.pollMs, this.idlePollMinMs)
+    }
+    const factor = Math.pow(1.5, Math.min(this.idlePollStreak, 4))
+    return Math.min(this.idlePollMaxMs, Math.round(this.idlePollMinMs * factor))
+  }
+  schedule(generation, { delayMs = null, forceReschedule = false } = {}) {
+    if (!this.state.autoEnabled || this.state.closing || generation !== this.generation) return
+    this.ensureEventSubscription()
+    const nextDelay = Math.max(0, delayMs === null ? this.nextPollDelayMs() : delayMs)
+    if (this.timer) {
+      if (!forceReschedule) return
+      const nextDueAt = this.now() + nextDelay
+      if (this.timerDueAt > 0 && nextDueAt >= this.timerDueAt) return
+      this.clearScheduledTimer()
+    }
+    this.timerDueAt = this.now() + nextDelay
     this.timer = this.setTimeoutFn(() => {
       this.timer = null
+      this.timerDueAt = 0
+      this.pendingActivityTrigger = false
       const task = this.tick(generation)
       this.pollTask = task
       void task.finally(() => { if (this.pollTask === task) this.pollTask = null })
-    }, this.pollMs)
+    }, nextDelay)
     this.timer?.unref?.()
   }
   notifyVersionCheck(payload) {
@@ -416,8 +547,19 @@ export class MarketLocalizationService extends EventEmitter {
       if (!this.state.autoEnabled || this.state.closing || generation !== this.generation) return
       if (!this.host) {
         processes = await this.processProbe()
+        this.lastProbeAt = this.now()
         if (!this.state.autoEnabled || generation !== this.generation) return
-        if (!Array.isArray(processes)) throw unavailable('无法确认游戏进程状态，市集翻译已停止')
+        if (!Array.isArray(processes)) {
+          this.idlePollStreak = Math.min(this.idlePollStreak + 1, 10)
+          throw unavailable('无法确认游戏进程状态，市集翻译已停止')
+        }
+        const pidSignature = formatPidSignature(processes)
+        if (pidSignature !== this.lastObservedPidSignature) {
+          this.idlePollStreak = 0
+          this.lastObservedPidSignature = pidSignature
+        } else {
+          this.idlePollStreak = Math.min(this.idlePollStreak + 1, 10)
+        }
         if (this.baselinePending) {
           this.blockedPids = new Set(processes); this.resumePids = new Set(processes); this.baselinePending = false
         }
@@ -444,8 +586,12 @@ export class MarketLocalizationService extends EventEmitter {
       if (!this.state.autoEnabled || generation !== this.generation) return
       if (snapshot.state === 'disabled') {
         await this.host.close(); this.host = null
+        this.idlePollStreak = 0
+        this.lastObservedPidSignature = ''
         this.publish({ state: 'waiting', enabled: true, busy: false, pid: null, reason: '', restartRequired: false })
       } else if (snapshot.state === 'active' && snapshot.mode === this.managed.mode && Number.isInteger(snapshot.pid) && snapshot.pid > 0) {
+        this.idlePollStreak = 0
+        this.pendingActivityTrigger = false
         if (!this.recordedActivePids.has(snapshot.pid)) {
           this.recordedActivePids.add(snapshot.pid)
           try { this.featureUsage?.record?.({ featureId: 'market_localization' }) } catch { /* ignore telemetry failure */ }
@@ -485,8 +631,10 @@ export class MarketLocalizationService extends EventEmitter {
       this.state.autoEnabled = false
     }
     ++this.generation
-    if (this.timer) this.clearTimeoutFn(this.timer)
-    this.timer = null
+    this.clearScheduledTimer()
+    this.disposeEventSubscription()
+    this.pendingActivityTrigger = false
+    this.idlePollStreak = 0
     this.publish({ enabled: false, busy: true })
     this.stopping = (async () => {
       if (persist) await writeJsonAtomicAsync(this.settingsPath, { autoEnabled: false })

@@ -641,21 +641,45 @@ test('Steam清单验证appid与目录；写入时游戏进程或更新不明确�
   assert.equal(await probeGameProcesses({ execFileImpl: async () => ({ stdout: 'invalid' }) }), null)
 })
 
-test('游戏进程查询直接读取进程名和PID，不等待CIM；查询失败或结果异常保持未知', async () => {
-  const probe = stdout => probeGameProcesses({ execFileImpl: async (executable, args, options) => {
-    assert.equal(executable, 'powershell.exe')
-    const command = args.at(-1)
-    assert.match(command, /Get-Process -Name 'PathOfExile\*'/)
-    assert.doesNotMatch(command, /Get-CimInstance/)
-    assert.equal(options.windowsHide, true)
-    return { stdout }
-  } })
-  assert.deepEqual(await probe('[]'), [])
-  assert.deepEqual(await probe(JSON.stringify([{ Name: 'PathOfExileSteam.exe', ProcessId: 123 }, { Name: 'PathOfExile_x64.exe', ProcessId: 456 } ])), [123, 456])
-  for (const stdout of ['invalid', '{}', 'null', '[{"Name":"other.exe","ProcessId":123}]', '[{"Name":"PathOfExileSteam.exe","ProcessId":"123"}]']) {
+test('游戏进程查询优先复用常驻轻量探针且彻底移除powershell，结果异常或查询失败保持未知', async () => {
+  const probeClientCalls = []
+  const fromClient = await probeGameProcesses({
+    platform: 'win32',
+    probeClient: {
+      detectSessions: async () => {
+        probeClientCalls.push('sessions')
+        return [{ id: 123, startedAt: null }, { id: 456, startedAt: null }, { id: 123, startedAt: null }]
+      }
+    }
+  })
+  assert.deepEqual(fromClient, [123, 456])
+  assert.equal(probeClientCalls.length, 1)
+
+  const probe = stdout => probeGameProcesses({
+    platform: 'win32',
+    execFileImpl: async (executable, args, options) => {
+      assert.equal(executable, 'tasklist.exe')
+      assert.doesNotMatch(executable, /powershell/i)
+      assert.deepEqual(args, ['/FO', 'CSV', '/NH', '/FI', 'IMAGENAME eq PathOfExile*'])
+      assert.equal(options.windowsHide, true)
+      return { stdout }
+    }
+  })
+  assert.deepEqual(await probe(''), [])
+  assert.deepEqual(await probe('INFO: No tasks are running which match the specified criteria.\r\n'), [])
+  assert.deepEqual(await probe('信息: 没有运行的任务匹配指定标准。\r\n'), [])
+  assert.deepEqual(
+    await probe(
+      '"PathOfExileSteam.exe","123","Console","1","1,200,000 K"\r\n'
+      + '"PathOfExile2Steam.exe","999","Console","1","2,000,000 K"\r\n'
+      + '"PathOfExile_x64.exe","456","Console","1","1,100,000 K"\r\n'
+    ),
+    [123, 456]
+  )
+  for (const stdout of ['invalid', '{}', 'null', '"other.exe","123","Console","1","1,000 K"', '"PathOfExileSteam.exe","abc","Console","1","1,000 K"']) {
     assert.equal(await probe(stdout), null)
   }
-  assert.equal(await probeGameProcesses({ execFileImpl: async () => { throw new Error('query failed') } }), null)
+  assert.equal(await probeGameProcesses({ platform: 'win32', execFileImpl: async () => { throw new Error('query failed') } }), null)
 })
 
 test('构造和查询状态不联网，不自动扫描；仅手动应用成功后切换查价词库', async t => {

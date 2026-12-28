@@ -462,6 +462,7 @@ export function schedulePostWindowServices({
         services.mapTrackerService?.setForeground(game)
         services.sanctumService?.setForeground(game)
         services.mechanicFeedbackOverlay?.setGameForeground?.(game)
+        services.marketLocalization?.notifyGameActivity?.({ source: 'foreground', game, processName, pid })
         services.syncLoadingFeedbackForeground()
         const normalizedTitle = String(title || '').toLocaleLowerCase()
         if (game === true) {

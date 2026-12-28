@@ -2,9 +2,11 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
+import { detectClientProcessSessions } from '../clientEvents/processDetection.js'
 
 const runFile = promisify(execFile)
 export const STEAM_POE_APP_ID = '238960'
+const TASKLIST_NO_TASKS_RE = /^(?:INFO|INFORMATION|INFORMACIÓN|信息|資訊|情報|정보)\s*[:：]/i
 
 export function parseValveKeyValues(text) {
   const tokens = String(text).match(/"(?:\\.|[^"\\])*"|[{}]/g) || []
@@ -71,13 +73,88 @@ export async function discoverSteamGames({ platform = process.platform, execFile
   return [...new Map(games.map(game => [game.gameDirectory.toLowerCase(), game])).values()]
 }
 
-export async function probeGameProcesses({ execFileImpl = runFile } = {}) {
+function isTargetPoe1ExecutableName(name) {
+  const folded = String(name || '').trim().toLowerCase()
+  if (!/^pathofexile.*\.exe$/i.test(folded)) return false
+  if (folded.startsWith('pathofexile2') || folded.includes('pathofexile_2')) return false
+  return true
+}
+
+function extractGamePidsFromSessions(sessions) {
+  if (!Array.isArray(sessions)) return null
+  const pids = []
+  const seen = new Set()
+  for (const entry of sessions) {
+    const pid = typeof entry === 'number' ? entry : entry?.id
+    if (!Number.isSafeInteger(pid) || pid <= 0) return null
+    if (!seen.has(pid)) {
+      seen.add(pid)
+      pids.push(pid)
+    }
+  }
+  return pids
+}
+
+export function parseTasklistGameProcesses(stdout) {
+  const text = String(stdout ?? '').trim()
+  if (!text) return []
+  const lines = text.split(/\r?\n/).map(line => line.trim()).filter(Boolean)
+  if (!lines.length) return []
+  if (lines.length === 1 && !lines[0].startsWith('"')) {
+    return TASKLIST_NO_TASKS_RE.test(lines[0]) ? [] : null
+  }
+  const pids = []
+  const seen = new Set()
+  for (const line of lines) {
+    const match = line.match(/^"([^"]+\.exe)","(\d+)"(?:,|$)/i)
+    if (!match) return null
+    const exeName = match[1]
+    if (!/^PathOfExile.*\.exe$/i.test(exeName)) return null
+    if (!isTargetPoe1ExecutableName(exeName)) continue
+    const pid = Number(match[2])
+    if (!Number.isSafeInteger(pid) || pid <= 0) return null
+    if (!seen.has(pid)) {
+      seen.add(pid)
+      pids.push(pid)
+    }
+  }
+  return pids
+}
+
+export async function probeGameProcesses({
+  platform = process.platform,
+  probeClient = null,
+  detectSessionsImpl = null,
+  execFileImpl = null,
+  pythonPath = '',
+  scriptPath = ''
+} = {}) {
+  if (platform !== 'win32') return null
+  // 1. 优先复用常驻轻量 Win32 进程探针（CreateToolhelp32Snapshot，零子进程创建、零 PowerShell）
+  if (probeClient && typeof probeClient.detectSessions === 'function') {
+    try {
+      const pids = extractGamePidsFromSessions(await probeClient.detectSessions())
+      if (pids) return pids
+    } catch { /* 常驻探针暂不可用时降级至下方轻量原生 tasklist 兜底 */ }
+  } else if (typeof detectSessionsImpl === 'function' || !execFileImpl) {
+    // 2. 无常驻探针时优先尝试轻量单次 Python Win32 探针（零 PowerShell）
+    try {
+      const sessions = typeof detectSessionsImpl === 'function'
+        ? await detectSessionsImpl()
+        : await detectClientProcessSessions({ platform, pythonPath, scriptPath })
+      const pids = extractGamePidsFromSessions(sessions)
+      if (pids) return pids
+    } catch { /* Python 不可用时降级至轻量原生 tasklist 兜底 */ }
+  }
+  // 3. 原生 tasklist.exe 轻量兜底（零 PowerShell、零 .NET CLR 启动）
   try {
-    const command = "$ErrorActionPreference='Stop'; [Console]::OutputEncoding=[System.Text.Encoding]::UTF8; $items=@(Get-Process -Name 'PathOfExile*' | Select-Object @{Name='Name';Expression={$_.ProcessName+'.exe'}},@{Name='ProcessId';Expression={$_.Id}}); ConvertTo-Json -InputObject $items -Compress"
-    const { stdout } = await execFileImpl('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', command], { windowsHide: true, timeout: 10000 })
-    const items = JSON.parse(stdout)
-    if (!Array.isArray(items) || items.some(item => !Number.isInteger(item?.ProcessId) || !/^PathOfExile.*\.exe$/i.test(item?.Name || ''))) return null
-    return items.map(item => item.ProcessId)
+    const run = execFileImpl || runFile
+    const { stdout } = await run(
+      'tasklist.exe',
+      ['/FO', 'CSV', '/NH', '/FI', 'IMAGENAME eq PathOfExile*'],
+      { windowsHide: true, timeout: 5000 }
+    )
+    return parseTasklistGameProcesses(stdout)
   } catch { return null }
 }
 
