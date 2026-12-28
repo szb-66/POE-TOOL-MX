@@ -275,6 +275,7 @@ test('AtlasTreeOverlayController: 独立标题、透明度、点击穿透顶栏�
   assert.equal(win.options.title, WINDOW_TITLES.ATLAS_TREE_OVERLAY)
   assert.equal(win.getTitle(), WINDOW_TITLES.ATLAS_TREE_OVERLAY)
   assert.equal(win.options.resizable, true)
+  assert.equal(win.options.maximizable, false, '迷你悬浮参考窗必须禁用双击最大化')
   if (process.platform === 'win32') {
     assert.equal(win.options.type, 'toolbar')
   }
@@ -330,10 +331,15 @@ test('地图页新 Tab 注册、懒加载隔离与纯只读悬浮参考窗契约
 
   const overlayView = readRepo('src/domains/map/AtlasTreeOverlayView.vue')
   assert.match(overlayView, /:readonly="true"/, '迷你悬浮参考窗必须以 readonly=true 复用 AtlasTreeCanvas')
+  assert.doesNotMatch(overlayView, /-webkit-app-region:\s*drag\b/, '迷你悬浮窗顶栏不得使用 -webkit-app-region: drag，避免拦截 createOverlayDrag 的 pointerdown')
+  assert.match(overlayView, /\.atlas-overlay__header\s*\{[\s\S]*?touch-action:\s*none;[\s\S]*?-webkit-app-region:\s*no-drag;/, '迷你悬浮窗顶栏必须声明 touch-action: none 与 -webkit-app-region: no-drag')
   assert.doesNotMatch(overlayView, /generateAndExecuteScript|startMapRolling|sendKeys|mouseClick|autoClick/i, '迷你悬浮窗严禁包含任何自动点击或键鼠模拟调用')
   assert.doesNotMatch(overlayView, /overflow-y:\s*auto|overflow:\s*scroll/i, '迷你悬浮参考窗必须零滚动条')
   assert.match(overlayView, /setClickThrough/, '迷你悬浮窗必须支持点击穿透切换')
   assert.match(overlayView, /setOpacity/, '迷你悬浮窗必须支持透明度调节')
+
+  const overlayCtrlSrc = readRepo('electron/modules/window/atlasTreeOverlay.js')
+  assert.match(overlayCtrlSrc, /maximizable:\s*false/, 'atlasTreeOverlay.js 创建窗口时必须显式设置 maximizable: false')
 
   const routerSrc = readRepo('src/router/index.js')
   assert.match(routerSrc, /path:\s*'\/atlas-tree-overlay'/, '路由必须注册 /atlas-tree-overlay')
@@ -350,4 +356,72 @@ test('地图页新 Tab 注册、懒加载隔离与纯只读悬浮参考窗契约
   ]) {
     assert.doesNotMatch(readRepo(rel), /https?:\/\/.*poecdn/i, `${rel} 严禁引用任何外部 CDN`)
   }
+})
+
+test('AtlasTree Store 撤销一致性回归: 切换主玩法/预算/互斥副模块后 undo 完整回滚且切方案与重载不丢状态', async () => {
+  const storage = createMemoryStorage()
+  setActivePinia(createPinia())
+  const store = useAtlasTreeStore()
+  await store.ensureLoaded({ graphOverride: GRAPH, storageOverride: storage })
+
+  // 记录初始「保险箱暴富」完整基线
+  const origPlanId = store.activePlanId
+  const origStrategy = store.mainStrategyId
+  const origSecondaries = [...store.secondaryModuleIds]
+  const origBudget = store.budget
+  const origNodes = [...store.allocatedNodeIds]
+  const origHash = store.encodedLink.hash
+
+  // 1. 切换主玩法 -> undo：mainStrategyId / secondaryModuleIds / allocatedNodeIds 全部回滚
+  store.selectMainStrategy('essence')
+  assert.equal(store.mainStrategyId, 'essence')
+  assert.notDeepEqual(store.allocatedNodeIds, origNodes)
+
+  assert.equal(store.undo(), true)
+  assert.equal(store.mainStrategyId, origStrategy, 'undo 后主玩法必须回滚')
+  assert.deepEqual(store.secondaryModuleIds, origSecondaries, 'undo 后副模块必须回滚')
+  assert.deepEqual(store.allocatedNodeIds, origNodes, 'undo 后盘面节点必须回滚')
+  assert.equal(store.encodedLink.hash, origHash)
+
+  // 2. 切换其他方案再切回：必须仍保持撤销后的原方案，不得被静默覆盖为 essence
+  const secondPlan = store.createPlan('临时方案')
+  store.selectMainStrategy('blight')
+  assert.equal(store.mainStrategyId, 'blight')
+
+  assert.equal(store.selectPlan(origPlanId), true)
+  assert.equal(store.mainStrategyId, origStrategy)
+  assert.deepEqual(store.secondaryModuleIds, origSecondaries)
+  assert.deepEqual(store.allocatedNodeIds, origNodes)
+  assert.equal(store.deletePlan(secondPlan.id), true)
+
+  // 3. 切换预算 -> undo：预算与盘面均完整回滚
+  store.setBudget(65)
+  assert.equal(store.budget, 65)
+  assert.ok(store.usedPoints <= 65)
+  assert.equal(store.undo(), true)
+  assert.equal(store.budget, origBudget)
+  assert.deepEqual(store.allocatedNodeIds, origNodes)
+
+  // 4. 切换互斥副模块（蓝王 -> 红王）-> undo：必须回到仅蓝王、绝无互斥双亮
+  assert.ok(store.secondaryModuleIds.includes('eater_of_worlds'))
+  assert.equal(store.secondaryModuleIds.includes('searing_exarch'), false)
+
+  store.toggleSecondaryModule('searing_exarch')
+  assert.ok(store.secondaryModuleIds.includes('searing_exarch'))
+  assert.equal(store.secondaryModuleIds.includes('eater_of_worlds'), false)
+
+  assert.equal(store.undo(), true)
+  assert.ok(store.secondaryModuleIds.includes('eater_of_worlds'), 'undo 后应恢复原蓝王副模块')
+  assert.equal(store.secondaryModuleIds.includes('searing_exarch'), false, 'undo 后不得残留红王导致互斥双亮')
+  assert.deepEqual(store.allocatedNodeIds, origNodes)
+
+  // 5. 模拟应用重启从 localStorage 重载：撤销后的状态必须 100% 持久化保留
+  setActivePinia(createPinia())
+  const reloaded = useAtlasTreeStore()
+  await reloaded.ensureLoaded({ graphOverride: GRAPH, storageOverride: storage })
+  assert.equal(reloaded.mainStrategyId, origStrategy)
+  assert.deepEqual(reloaded.secondaryModuleIds, origSecondaries)
+  assert.equal(reloaded.budget, origBudget)
+  assert.deepEqual(reloaded.allocatedNodeIds, origNodes)
+  assert.equal(reloaded.encodedLink.hash, origHash)
 })

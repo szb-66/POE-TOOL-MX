@@ -219,6 +219,7 @@ export function createAtlasTreeOverlayController({
       skipTaskbar: true,
       focusable: true,
       resizable: true,
+      maximizable: false,
       show: false,
       webPreferences: createBaseWebPreferences(OVERLAY_PRELOAD_PATH)
     }, { title: WINDOW_TITLES.ATLAS_TREE_OVERLAY }))

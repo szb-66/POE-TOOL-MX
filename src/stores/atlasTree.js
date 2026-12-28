@@ -456,9 +456,12 @@ export const useAtlasTreeStore = defineStore('atlasTree', () => {
   function setBudget(points) {
     const next = Math.max(20, Math.min(maxTotalPoints.value, Math.round(Number(points) || DEFAULT_BUDGET)))
     if (next === budget.value && mode.value === 'guided') return
+    if (next !== budget.value) {
+      pushUndoSnapshot()
+    }
     budget.value = next
     if (mode.value === 'guided') {
-      runGuidedSolve()
+      runGuidedSolve({ preserveUndo: false })
     } else {
       syncActivePlanRecord()
       syncOverlayIfOpen()
@@ -467,16 +470,18 @@ export const useAtlasTreeStore = defineStore('atlasTree', () => {
 
   function selectMainStrategy(strategyId, { applyDefaultSecondaries = true } = {}) {
     if (!STRATEGY_BY_ID.has(strategyId)) return
+    pushUndoSnapshot()
     const strategy = STRATEGY_BY_ID.get(strategyId)
     mainStrategyId.value = strategyId
     if (applyDefaultSecondaries && Array.isArray(strategy.defaultSecondaryIds)) {
       secondaryModuleIds.value = [...strategy.defaultSecondaryIds]
     }
-    runGuidedSolve({ preserveUndo: true })
+    runGuidedSolve({ preserveUndo: false })
   }
 
   function toggleSecondaryModule(moduleId) {
     if (!SECONDARY_BY_ID.has(moduleId)) return
+    pushUndoSnapshot()
     const exists = secondaryModuleIds.value.includes(moduleId)
     if (exists) {
       secondaryModuleIds.value = secondaryModuleIds.value.filter((id) => id !== moduleId)
@@ -484,7 +489,7 @@ export const useAtlasTreeStore = defineStore('atlasTree', () => {
       // 新点选的副模块置前，确保互斥消解时优先保留用户最新点选的势力/模块
       secondaryModuleIds.value = [moduleId, ...secondaryModuleIds.value]
     }
-    runGuidedSolve({ preserveUndo: true })
+    runGuidedSolve({ preserveUndo: false })
   }
 
   function switchToManualMode() {
@@ -493,7 +498,8 @@ export const useAtlasTreeStore = defineStore('atlasTree', () => {
   }
 
   function reapplyGuidedStrategy() {
-    runGuidedSolve({ preserveUndo: true })
+    pushUndoSnapshot()
+    runGuidedSolve({ preserveUndo: false })
   }
 
   function toggleNode(nodeId) {

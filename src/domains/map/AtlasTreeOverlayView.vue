@@ -242,7 +242,8 @@ onBeforeUnmount(() => {
     url('../priceCheck/art/group.png') center / 100% 100% no-repeat;
   border-bottom: 1px solid #6b4e2c;
   cursor: grab;
-  -webkit-app-region: drag;
+  touch-action: none;
+  -webkit-app-region: no-drag;
 
   &:active {
     cursor: grabbing;
