@@ -7,6 +7,8 @@
  * - 同时支持主界面完整交互模式与迷你参考窗只读高亮模式（压暗未点节点、加粗提亮已点路径）。
  */
 
+import { getNodeSelectedVariantShortLabel } from './graph.js'
+
 const WORLD_PADDING = 1150
 const CACHE_MAX_DIM = 2048
 
@@ -235,6 +237,8 @@ export function renderAtlasTreeFrame(ctx, state) {
     backdropCache,
     camera,
     allocatedSet,
+    excludedSet = null,
+    variants = null,
     hoverPath = [],
     hoveredNodeId = null,
     searchMatchSet = null,
@@ -440,7 +444,8 @@ export function renderAtlasTreeFrame(ctx, state) {
 
   const drawSingleNode = (node) => {
     const active = allocatedSet.has(node.id)
-    const canAlloc = canAllocateSet.has(node.id)
+    const isExcluded = Boolean(!readonly && excludedSet?.has(node.id))
+    const canAlloc = !isExcluded && canAllocateSet.has(node.id)
     const inPreview = hoverPathSet.has(node.id)
     const isHovered = hoveredNodeId === node.id
     const isSearchHit = Boolean(searchMatchSet?.has(node.id))
@@ -448,9 +453,11 @@ export function renderAtlasTreeFrame(ctx, state) {
 
     const alpha = active
       ? 1
-      : (inPreview || isHovered || isSearchHit || isFocused)
-        ? 0.96
-        : (readonly ? 0.24 : 0.78)
+      : isExcluded
+        ? (isHovered ? 0.92 : 0.5)
+        : (inPreview || isHovered || isSearchHit || isFocused)
+          ? 0.96
+          : (readonly ? 0.24 : 0.78)
 
     ctx.save()
     ctx.globalAlpha = alpha
@@ -584,6 +591,30 @@ export function renderAtlasTreeFrame(ctx, state) {
 
     ctx.restore()
 
+    // 5c-ex. 右键排除节点红色禁用圈 + 斜杠标记（仅交互主大盘）
+    if (isExcluded) {
+      const exR = Math.max(46, getNodeHitRadius(node) * 0.78)
+      const slash = exR * 0.707
+      ctx.save()
+      ctx.fillStyle = 'rgba(34, 8, 10, 0.68)'
+      ctx.beginPath()
+      ctx.arc(node.x, node.y, exR, 0, Math.PI * 2)
+      ctx.fill()
+
+      ctx.strokeStyle = '#ff5c5c'
+      ctx.lineWidth = Math.max(12, 2.2 / scale)
+      ctx.lineCap = 'round'
+      ctx.beginPath()
+      ctx.arc(node.x, node.y, exR, 0, Math.PI * 2)
+      ctx.stroke()
+
+      ctx.beginPath()
+      ctx.moveTo(node.x - slash, node.y - slash)
+      ctx.lineTo(node.x + slash, node.y + slash)
+      ctx.stroke()
+      ctx.restore()
+    }
+
     // 5d. 搜索命中 / 聚焦 / 悬停 / 预览外环
     if (isFocused) {
       ctx.save()
@@ -622,8 +653,8 @@ export function renderAtlasTreeFrame(ctx, state) {
   for (const node of layer2) drawSingleNode(node)
   for (const node of layer3) drawSingleNode(node)
 
-  // 6. 缩放可读标签：放大到可读比例时，为已点基石/核心大点绘制清晰双语短标签
-  const showLabels = (!readonly && scale >= 0.095) || (readonly && scale >= 0.145)
+  // 6. 缩放可读标签：放大到可读比例时，为已点基石/核心大点绘制清晰双语短标签（多选变体自动附带已选变体名）
+  const showLabels = scale >= 0.095
   if (showLabels) {
     ctx.save()
     const fontSizeWorld = Math.max(54, Math.min(110, 12 / scale))
@@ -632,8 +663,10 @@ export function renderAtlasTreeFrame(ctx, state) {
     ctx.textBaseline = 'top'
 
     for (const node of layer3) {
-      const label = lang === 'en' ? (node.nameEn || node.name) : (node.name || node.nameEn)
-      if (!label) continue
+      const baseLabel = lang === 'en' ? (node.nameEn || node.name) : (node.name || node.nameEn)
+      if (!baseLabel) continue
+      const variantShort = node.isVariant ? getNodeSelectedVariantShortLabel(node, variants, lang) : ''
+      const label = variantShort ? `${baseLabel} · ${variantShort}` : baseLabel
       const yOffset = node.isKeystone ? 116 : node.isWormhole ? 124 : 88
       const metrics = ctx.measureText(label)
       const padX = fontSizeWorld * 0.42
@@ -641,13 +674,13 @@ export function renderAtlasTreeFrame(ctx, state) {
       const boxW = metrics.width + padX * 2
       const boxH = fontSizeWorld + padY * 2
 
-      ctx.fillStyle = 'rgba(9, 11, 15, 0.82)'
+      ctx.fillStyle = 'rgba(9, 11, 15, 0.86)'
       ctx.fillRect(node.x - boxW / 2, node.y + yOffset - padY * 0.5, boxW, boxH)
-      ctx.strokeStyle = node.isVariant ? 'rgba(82, 214, 244, 0.6)' : 'rgba(197, 164, 109, 0.55)'
+      ctx.strokeStyle = node.isVariant ? 'rgba(82, 214, 244, 0.72)' : 'rgba(197, 164, 109, 0.55)'
       ctx.lineWidth = Math.max(4, 0.8 / scale)
       ctx.strokeRect(node.x - boxW / 2, node.y + yOffset - padY * 0.5, boxW, boxH)
 
-      ctx.fillStyle = node.isKeystone ? '#ffe496' : '#f4e8cd'
+      ctx.fillStyle = node.isKeystone ? '#ffe496' : (variantShort ? '#9cecff' : '#f4e8cd')
       ctx.fillText(label, node.x, node.y + yOffset)
     }
     ctx.restore()

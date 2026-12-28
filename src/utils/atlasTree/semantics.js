@@ -333,10 +333,27 @@ export const MAIN_STRATEGIES = [
       "16487": 64303, // 特拉特斯政策 -> 降低力量倾向
     },
   },
+  {
+    id: "torment",
+    name: "苦痛罪魂附身",
+    nameEn: "Torment Spirits",
+    categoryId: "torment",
+    summary: "拉满罪魂出现率、稀有怪与首领附身、击杀释放掘出额外稀有怪及特定高价值罪魂定向。",
+    tags: ["稀有度增幅", "打宝", "高回报"],
+    coreNodeIds: ["9345", "5239", "30484"], // 神秘集会、降灵、无情折磨
+    recommendedNodeIds: ["39402", "55213", "12887"], // 惊扰亡者、宿命相遇、融合现实(罪魂)
+    optionalNodeIds: ["875", "63533"], // 灵魂迁徙、现实束缚
+    defaultSecondaryIds: ["map_sustain", "shrines_utility"],
+    defaultVariants: {
+      "55213": 59843, // 宿命相遇 -> 罪魂：盗用者
+      "63533": 42022, // 现实束缚 -> 罪魂伤害免疫
+      "12887": 57448, // 融合现实 -> 罪魂溢出几率 +50%
+    },
+  },
 ];
 
 /**
- * 3.30 副玩法与通用增益模块（可与任意主玩法自由组合）。
+ * 3.30 副玩法与通用增益模块（覆盖全量 38 个官方机制，可与任意主玩法自由组合）。
  */
 export const SECONDARY_MODULES = [
   {
@@ -344,6 +361,7 @@ export const SECONDARY_MODULES = [
     name: "掉图与地图升阶",
     nameEn: "Map Sustain & Tier Upgrade",
     group: "utility",
+    categoryIds: ["maps"],
     summary: "补足 1-15 阶地图升阶与地图掉落数量，保证刷图永不断图。",
     coreNodeIds: ["24609", "35608", "61358"], // 塑造山脉(207)、塑造天空、塑造世界
     optionalNodeIds: ["43903"], // 塑造山脉(239)
@@ -354,6 +372,7 @@ export const SECONDARY_MODULES = [
     name: "地图外延词缀效果",
     nameEn: "Map Explicit Modifier Effect",
     group: "utility",
+    categoryIds: ["maps"],
     summary: "堆叠地图词缀效果放大数量、稀有度与怪物群规模（注意反伤/减抗等高危词缀也会放大）。",
     coreNodeIds: ["34393", "25273", "28477"], // 众词归一、侵略之敌、恶性词缀
     optionalNodeIds: ["30266", "6530"], // 倍增词缀、塑造深谷
@@ -366,6 +385,7 @@ export const SECONDARY_MODULES = [
     name: "丝线掉落与复用",
     nameEn: "Threads Drop & Sustain",
     group: "utility",
+    categoryIds: ["threads"],
     summary: "提升 3.30 丝线掉落几率、首领额外丝线与地图装置 20% 不消耗丝线。",
     coreNodeIds: ["64462", "53876", "27792"], // 增幅神器、啾鸣勇士、微操
     optionalNodeIds: ["34352", "54685", "61484"], // 宏伟珍宝库、右旋丝线、左旋丝线
@@ -379,9 +399,54 @@ export const SECONDARY_MODULES = [
     name: "异界异象与塑造",
     nameEn: "Atlas Anomalies",
     group: "utility",
+    categoryIds: ["atlas_anomalies"],
     summary: "提高异界图鉴异象显现几率，可选虚幻异常切换为完成塑造之域目标触发。",
     coreNodeIds: ["64222"], // 现实浮现
     optionalNodeIds: ["30545"], // 虚幻异常
+    defaultVariants: {},
+  },
+  {
+    id: "divination_cards",
+    name: "命运卡与窥视宝珠",
+    nameEn: "Divination Cards",
+    group: "utility",
+    categoryIds: ["divination"],
+    summary: "额外 4 组命运眷顾魔法怪群与 T14+ 窥视宝珠掉落。",
+    coreNodeIds: ["7791", "13390"], // 内脏占卜、逆转预言
+    optionalNodeIds: ["33837"], // 预定命运
+    defaultVariants: {},
+  },
+  {
+    id: "gold_unwavering",
+    name: "金币与坚决凝望",
+    nameEn: "Gold & Unwavering Vision",
+    group: "utility",
+    categoryIds: ["gold"],
+    summary: "传奇怪物双倍金币 + 坚决凝望（75% 丝线转金币且单一丝线额外 +2），适合君锋镇缺金币玩家。",
+    coreNodeIds: ["64052", "28505"], // 鎏金护甲、脑满肠肥
+    optionalNodeIds: ["65225"], // 坚决凝望
+    defaultVariants: {},
+  },
+  {
+    id: "monster_pack_boost",
+    name: "怪群增益（稀/魔/传）",
+    nameEn: "Rare/Magic/Unique Packs",
+    group: "utility",
+    categoryIds: ["rare_monsters", "magic_monsters", "unique_monsters"],
+    summary: "复制地图稀有怪、追加镜像稀有群、提升魔法怪群规模并强化传奇怪词缀与经验。",
+    coreNodeIds: ["39380", "16298", "59989"], // 成双成对、残缺倒影、深厚血脉
+    optionalNodeIds: ["8247", "13833", "44946", "17584"], // 团结一心、无序、恐惧之巅、真实恐惧
+    defaultVariants: {},
+  },
+  {
+    id: "guardian_boss_maps",
+    name: "守卫与虚空忆境图",
+    nameEn: "Guardians & Synthesis Maps",
+    group: "utility",
+    categoryIds: ["shaper_elder", "conquerors", "synthesis"],
+    summary: "让地图最终首领额外掉落塑界/裂界守卫图、征服者地图与虚空忆境地图，适配任意策略顺路摸图。",
+    coreNodeIds: ["12651", "18476", "121"], // 往日遗骸、征服征服者、生动回忆
+    optionalNodeIds: [],
     defaultVariants: {},
   },
   {
@@ -389,6 +454,7 @@ export const SECONDARY_MODULES = [
     name: "红王祭坛（焚界者）",
     nameEn: "The Searing Exarch Altars",
     group: "influence",
+    categoryIds: ["searing_exarch"],
     summary: "焚界者初次出现 50% 立即刷祭坛、余烬复制与双倍进度（适合稳健收混沌石/六分仪类通货）。",
     coreNodeIds: ["55003", "37197"], // 黎明之光、总督御令
     optionalNodeIds: ["54499", "27261", "48336"], // 火焰洗礼、星界降临、宇宙之怒
@@ -401,6 +467,7 @@ export const SECONDARY_MODULES = [
     name: "蓝王祭坛（灭界者）",
     nameEn: "The Eater of Worlds Altars",
     group: "influence",
+    categoryIds: ["eater_of_worlds"],
     summary: "提高灭界者祭坛几率、溶液复制与古神凝视 50% 正面增幅（冲神圣石祭坛与数量加成）。",
     coreNodeIds: ["41053", "28157"], // 猎人之影、野蛮生长
     optionalNodeIds: ["8182", "27261", "33008"], // 酸蚀、星界降临、古神凝视
@@ -413,9 +480,97 @@ export const SECONDARY_MODULES = [
     name: "贤主见证（多Boss）",
     nameEn: "Maven Witness & Destructive Play",
     group: "influence",
+    categoryIds: ["maps", "shaper_elder", "conquerors", "synthesis"],
     summary: "贤主见证额外召唤 1~3 首领 + 10% 额外见证进度 + 守卫图掉落（需关闭红/蓝王影响）。",
     coreNodeIds: ["34384", "18900"], // 毁灭游戏、大玩具
     optionalNodeIds: ["12651", "18476", "121"], // 往日遗骸、征服征服者、生动回忆
+    defaultVariants: {},
+  },
+  {
+    id: "mirage",
+    name: "沙海幻境",
+    nameEn: "Mirage",
+    group: "special",
+    categoryIds: ["mirage"],
+    summary: "拉满地图出现沙海幻境的几率（海市蜃楼 + 时光之沙，并自动将外来实体偏向沙海幻境）。",
+    coreNodeIds: ["20929", "14203"], // 海市蜃楼、时光之沙
+    optionalNodeIds: ["712"], // 外来实体 -> 沙海幻境 +40%
+    defaultVariants: {
+      "712": 8618, // 外来实体 -> 沙海幻境 +40%
+    },
+  },
+  {
+    id: "delirium",
+    name: "惊悸迷雾",
+    nameEn: "Delirium",
+    group: "special",
+    categoryIds: ["delirium"],
+    summary: "大幅提高地图出现惊悸迷雾之镜的几率（毕生所求 + 坠入疯狂 + 外来实体迷雾偏向）。",
+    coreNodeIds: ["42605", "15324"], // 毕生所求、坠入疯狂
+    optionalNodeIds: ["712"], // 外来实体 -> 惊悸迷雾之镜 +40%
+    defaultVariants: {
+      "712": 17864, // 外来实体 -> 惊悸迷雾之镜 +40%
+    },
+  },
+  {
+    id: "viridian_wildwood",
+    name: "翠绿荒林",
+    nameEn: "Viridian Wildwood",
+    group: "special",
+    categoryIds: ["viridian_wildwood"],
+    summary: "拉满维里迪安荒林出现率（神秘森林 + 暮光幽谷 + 外来实体荒林偏向），高收益鬼灵增幅。",
+    coreNodeIds: ["3814", "15434"], // 神秘森林、暮光幽谷
+    optionalNodeIds: ["712"], // 外来实体 -> 维里迪安荒林 +40%
+    defaultVariants: {
+      "712": 61631, // 外来实体 -> 维里迪安荒林 +40%
+    },
+  },
+  {
+    id: "beyond",
+    name: "超越恶魔",
+    nameEn: "Beyond",
+    group: "special",
+    categoryIds: ["beyond"],
+    summary: "拉满恶魔唤魂者出现率（血之香 + 帷幕破碎 + 外来实体超越偏向），叠满怪物密度与污秽通货。",
+    coreNodeIds: ["43055", "11966"], // 血之香、帷幕破碎
+    optionalNodeIds: ["712"], // 外来实体 -> 恶魔唤魂者 +40%
+    defaultVariants: {
+      "712": 40579, // 外来实体 -> 恶魔唤魂者 +40%
+    },
+  },
+  {
+    id: "sentinels",
+    name: "近卫护卫",
+    nameEn: "Sentinels",
+    group: "special",
+    categoryIds: ["sentinels"],
+    summary: "拉满埋藏护卫出现率（远古科技 + 出土构造体 + 外来实体埋藏护卫偏向）。",
+    coreNodeIds: ["40045", "40046"], // 远古科技、出土构造体
+    optionalNodeIds: ["712"], // 外来实体 -> 埋藏护卫 +40%
+    defaultVariants: {
+      "712": 50999, // 外来实体 -> 埋藏护卫 +40%
+    },
+  },
+  {
+    id: "atlas_memories",
+    name: "异界回忆",
+    nameEn: "Atlas Memories",
+    group: "special",
+    categoryIds: ["atlas_memories"],
+    summary: "装备回忆束丝数量 50% 特别幸运，并可搭配化形定向压低不需要的回忆轨迹。",
+    coreNodeIds: ["42908"], // 往昔之握
+    optionalNodeIds: ["5723", "40503", "58502"], // 文明出身、创伤经历、不忘的和蔼
+    defaultVariants: {},
+  },
+  {
+    id: "labyrinth",
+    name: "试炼迷宫",
+    nameEn: "Labyrinth Trials",
+    group: "special",
+    categoryIds: ["labyrinth"],
+    summary: "提升升华试炼出现几率并有 25% 产出改良的女神祭品（适合开荒摸升华/刷高级女神祭品）。",
+    coreNodeIds: ["39180"], // 荣耀试炼
+    optionalNodeIds: [],
     defaultVariants: {},
   },
   {
@@ -423,6 +578,7 @@ export const SECONDARY_MODULES = [
     name: "神龛增怪补强",
     nameEn: "Shrines Utility",
     group: "mechanic",
+    categoryIds: ["shrines"],
     summary: "少量点数换取神龛出现率、双神龛 Buff 与守卫怪物群，显著提升移速与生存。",
     coreNodeIds: ["20503", "24679"], // 祈求、汇聚
     optionalNodeIds: ["1928"], // 力量沉溺
@@ -433,6 +589,7 @@ export const SECONDARY_MODULES = [
     name: "保险箱顺手摸",
     nameEn: "Strongboxes Utility",
     group: "mechanic",
+    categoryIds: ["strongboxes"],
     summary: "低成本补齐保险箱出现率与稀有/再开，顺路摸箱子提升惊喜掉落。",
     coreNodeIds: ["60117", "22597"], // 双重诱惑、保险措施
     optionalNodeIds: ["63738"], // 秘密暗格
@@ -443,30 +600,24 @@ export const SECONDARY_MODULES = [
     name: "精华顺手摸",
     nameEn: "Essence Utility",
     group: "mechanic",
+    categoryIds: ["essence"],
     summary: "顺路点出高产精华与最高阶保底，刷其他策略时顺手收高阶精华。",
     coreNodeIds: ["9419", "55696"], // 高产精华、增幅活力
     optionalNodeIds: ["26310"], // 水晶格
     defaultVariants: {},
   },
   {
-    id: "divination_cards",
-    name: "命运卡与窥视宝珠",
-    nameEn: "Divination Cards",
-    group: "utility",
-    summary: "额外 4 组命运眷顾魔法怪群与 T14+ 窥视宝珠掉落。",
-    coreNodeIds: ["7791", "13390"], // 内脏占卜、逆转预言
-    optionalNodeIds: ["33837"], // 预定命运
-    defaultVariants: {},
-  },
-  {
-    id: "gold_unwavering",
-    name: "金币与坚决凝望",
-    nameEn: "Gold & Unwavering Vision",
-    group: "utility",
-    summary: "传奇怪物双倍金币 + 坚决凝望（75% 丝线转金币且单一丝线额外 +2），适合君锋镇缺金币玩家。",
-    coreNodeIds: ["64052", "28505"], // 鎏金护甲、脑满肠肥
-    optionalNodeIds: ["65225"], // 坚决凝望
-    defaultVariants: {},
+    id: "torment_utility",
+    name: "罪魂顺手摸",
+    nameEn: "Torment Utility",
+    group: "mechanic",
+    categoryIds: ["torment"],
+    summary: "低成本补充罪魂出现率与 5 只稀有怪附身，顺路拉高稀有怪掉落品质。",
+    coreNodeIds: ["9345", "5239"], // 神秘集会、降灵
+    optionalNodeIds: ["30484"], // 无情折磨
+    defaultVariants: {
+      "12887": 57448, // 融合现实 -> 罪魂溢出几率 +50%
+    },
   },
 ];
 
@@ -535,8 +686,9 @@ export function resolveVariantSelections(
   const strategy = mainStrategyId ? STRATEGY_BY_ID.get(mainStrategyId) : null;
   const mergedDefaults = {};
 
-  for (const modId of secondaryModuleIds || []) {
-    const mod = SECONDARY_BY_ID.get(modId);
+  const secondaryList = Array.isArray(secondaryModuleIds) ? secondaryModuleIds : [];
+  for (let i = secondaryList.length - 1; i >= 0; i -= 1) {
+    const mod = SECONDARY_BY_ID.get(secondaryList[i]);
     if (mod?.defaultVariants) {
       Object.assign(mergedDefaults, mod.defaultVariants);
     }
@@ -835,6 +987,33 @@ const STAT_AGGREGATION_RULES = [
     category: "mirage",
     priority: 56,
     re: /地图中包含沙海幻境的几率提高\s*(\d+)%/,
+  },
+  {
+    key: "wildwood_chance",
+    label: "维里迪安荒林出现几率",
+    labelEn: "Viridian Wildwood Chance",
+    unit: "%",
+    category: "viridian_wildwood",
+    priority: 55,
+    re: /地图中包含维里迪安荒林的几率提高\s*(\d+)%/,
+  },
+  {
+    key: "beyond_chance",
+    label: "超越（恶魔唤魂者）几率",
+    labelEn: "Beyond (Demonic Evocator) Chance",
+    unit: "%",
+    category: "beyond",
+    priority: 54,
+    re: /地图中包含恶魔唤魂者的几率提高\s*(\d+)%/,
+  },
+  {
+    key: "sentinels_chance",
+    label: "近卫（埋藏护卫）几率",
+    labelEn: "Buried Sentinel Chance",
+    unit: "%",
+    category: "sentinels",
+    priority: 53,
+    re: /地图中包含埋藏护卫的几率提高\s*(\d+)%/,
   },
 ];
 

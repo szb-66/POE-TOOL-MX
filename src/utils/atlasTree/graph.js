@@ -154,6 +154,92 @@ export function getNodeDisplayText(node, lang = "zh", selectedEffectId = null) {
   };
 }
 
+function normalizeInlineStat(text) {
+  return cleanRichText(String(text || ""))
+    .replace(/\s*\n\s*/g, " ")
+    .replace(/\s{2,}/g, " ")
+    .trim();
+}
+
+function compactVariantCanvasLabel(line, lang = "zh") {
+  const clean = normalizeInlineStat(line);
+  if (!clean) return "";
+  const isEn = lang === "en";
+  const maxLen = isEn ? 22 : 11;
+  if (clean.length <= maxLen) return clean;
+
+  if (!isEn) {
+    const expeditionMatch = clean.match(/由(.+?)领导/);
+    if (expeditionMatch) return expeditionMatch[1];
+    const legionMatch = clean.match(/有一支(.+?)军队/);
+    if (legionMatch) return legionMatch[1];
+    const simplified = clean
+      .replace(/^在你地图内/, "")
+      .replace(/^在地图内的/, "")
+      .replace(/^你地图中先祖秘藏/, "")
+      .replace(/^你地图中找到的/, "")
+      .replace(/^你地图中/, "")
+      .replace(/^地图中找到的/, "")
+      .replace(/^地图中的/, "")
+      .replace(/^地图内的/, "")
+      .replace(/^地图内有/, "")
+      .replace(/^地图上有/, "")
+      .replace(/^地图上的/, "")
+      .replace(/^地图中有\s*/, "")
+      .replace(/^地图中包含/, "")
+      .replace(/的几率提高\s*/, "+")
+      .replace(/的几率\s*/, "")
+      .trim();
+    if (simplified.length <= maxLen) return simplified;
+    return `${simplified.slice(0, maxLen - 1)}…`;
+  }
+
+  const simplifiedEn = clean
+    .replace(/^Your Maps have\s+/i, "")
+    .replace(/^Expeditions in your Maps have\s+\d+%\s+increased chance to be led by\s+/i, "")
+    .replace(/^Legion Encounters in your Maps have\s+\d+%\s+increased chance to include a\s+/i, "")
+    .trim();
+  if (simplifiedEn.length <= maxLen) return simplifiedEn;
+  return `${simplifiedEn.slice(0, maxLen - 1)}…`;
+}
+
+/**
+ * 解析多选变体大点当前所选变体的结构化展示文本（供迷你参考窗 Tooltip 与画布缩放短标签共用）。
+ */
+export function getVariantEffectSummary(node, selectedEffectId, lang = "zh") {
+  if (!node || !node.isVariant || !node.variantEffects?.length || selectedEffectId == null) {
+    return null;
+  }
+  const effNum = Number(selectedEffectId);
+  if (!Number.isFinite(effNum)) return null;
+  const found = node.variantEffects.find((ef) => ef.effect === effNum);
+  if (!found) return null;
+  const isEn = lang === "en";
+  const rawLines = isEn
+    ? (found.cleanStatsEn?.length ? found.cleanStatsEn : found.statsEn?.length ? found.statsEn : found.cleanStats || found.stats || [])
+    : (found.cleanStats?.length ? found.cleanStats : found.stats || []);
+  const stats = rawLines.map(normalizeInlineStat).filter(Boolean);
+  const label = stats[0] || "";
+  return {
+    effect: found.effect,
+    label,
+    shortLabel: compactVariantCanvasLabel(label, lang),
+    detailLines: stats.slice(1),
+    stats,
+  };
+}
+
+/**
+ * 读取节点在给定 variants 映射下的紧凑画布短标签文本（未选或非变体返回空串）。
+ */
+export function getNodeSelectedVariantShortLabel(node, variants, lang = "zh") {
+  if (!node || !node.isVariant || !variants || typeof variants !== "object") return "";
+  const raw = variants[node.id] ?? variants[String(node.id)] ?? variants[Number(node.id)];
+  if (raw == null) return "";
+  const summary = getVariantEffectSummary(node, raw, lang);
+  return summary?.shortLabel || "";
+}
+
 /**
  * 根据官方 Mastery 图标文件名生成稳定、可读的机制类目 ID。
  */

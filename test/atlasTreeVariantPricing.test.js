@@ -285,6 +285,17 @@ test('Store 自动优选 + 手动改选/导入链接不被覆盖 + 一键恢复�
   assert.equal(store.variants['12826'], 10181)
   store.applyVariantMarketSnapshot(primalBest)
   assert.equal(store.variants['12826'], 10181, '导入官方链接的显式变体不得被行情自动覆盖')
+
+  // 未点亮变体 12826 时点击「按当前最高价选」：自动最短路径点亮并采用当前最高价(13897)，一次 undo 回滚
+  store.clearBoard()
+  assert.equal(store.allocatedSet.has('12826'), false)
+  assert.equal(store.applyMarketRecommendedVariant('12826'), true)
+  assert.equal(store.allocatedSet.has('12826'), true)
+  assert.equal(store.variants['12826'], 13897)
+  assert.equal(store.overlaySnapshot.variants['12826'], 13897)
+  assert.equal(store.undo(), true)
+  assert.equal(store.allocatedSet.has('12826'), false)
+  assert.equal(store.usedPoints, 0)
 })
 
 test('无价格数据 / 部分缺失 / 异常值时优雅降级零报错且无 NaN', () => {

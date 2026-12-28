@@ -599,13 +599,23 @@ export function solveAtlasPlan(graph, options = {}) {
     const candPoints = cand.size - 1;
 
     if (candPoints <= budget) {
+      const unreachableInGroup = [];
       for (const idx of fresh) {
-        chosenSet.add(idx);
-        chosenList.push(idx);
-        terminalMask[idx] = 1;
+        if (cand.treeMask[idx]) {
+          chosenSet.add(idx);
+          chosenList.push(idx);
+          terminalMask[idx] = 1;
+        } else {
+          unreachableInGroup.push(idx);
+        }
       }
       currentMask = cand.treeMask;
       currentSize = cand.size;
+      if (unreachableInGroup.length > 0 && (group.tier === 0 || group.tier === 1)) {
+        conflictNotes.push(
+          `已严格避开排除节点，${group.sourceName} 中有 ${unreachableInGroup.length} 个被阻断的目标节点已自动跳过。`
+        );
+      }
       continue;
     }
 
@@ -687,7 +697,7 @@ export function solveAtlasPlan(graph, options = {}) {
         }
       }
       for (const item of droppedHighPriority) {
-        if (chosenSet.has(item.idx)) continue;
+        if (chosenSet.has(item.idx) || excludedMask[item.idx]) continue;
         const singleMask = new Uint8Array(n);
         singleMask[item.idx] = 1;
         const hit = fastFindNearestTarget(fast, currentMask, singleMask, excludedMask, extTermMask);

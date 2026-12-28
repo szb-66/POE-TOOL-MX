@@ -298,9 +298,19 @@ test('AtlasTreeOverlayController: 独立标题、透明度、点击穿透顶栏�
   assert.equal(win.opacity, 0.75)
   assert.equal(saved.atlasTreeOverlayOpacity, 75)
 
-  // 推送新快照至悬浮窗
-  ctrl.updateAtlasTreeOverlay({ ...snapshot, usedPoints: 130 })
-  assert.ok(win.sentMessages.some((m) => m.channel === 'atlas-tree-overlay:state' && m.payload.snapshot?.usedPoints === 130))
+  // 推送新快照至悬浮窗（含完整 variants 映射）
+  const variantSnapshot = {
+    ...snapshot,
+    usedPoints: 130,
+    allocatedNodeIds: ['8132', '12826'],
+    variants: { '12826': 13897 }
+  }
+  ctrl.updateAtlasTreeOverlay(variantSnapshot)
+  const sentVariantMsg = win.sentMessages.find(
+    (m) => m.channel === 'atlas-tree-overlay:state' && m.payload.snapshot?.usedPoints === 130
+  )
+  assert.ok(sentVariantMsg, '浮窗应收到更新后的状态快照')
+  assert.deepEqual(sentVariantMsg.payload.snapshot.variants, { '12826': 13897 }, '推送给浮窗的 variants 必须完整无损到达')
 
   // 关闭穿透恢复画布交互
   cursorPoint = { x: bounds.x + 120, y: bounds.y + 180 }
@@ -328,6 +338,29 @@ test('地图页新 Tab 注册、懒加载隔离与纯只读悬浮参考窗契约
   assert.match(wizardSrc, /<el-slider\b/, '点数微调必须使用 el-slider')
   assert.match(wizardSrc, /<el-select\b/, '方案选择必须使用 el-select')
   assert.doesNotMatch(wizardSrc, /startMapRolling|mapTracker|priceCheck|stashValuation/i, '异界天赋页须完全独立，不得耦合洗图/地图追踪/市价库')
+
+  // 主操作 CTA 断言：游戏内参考窗作为独立暖金主操作展示，且不重复出现在小按钮排中
+  assert.match(wizardSrc, /class="overlay-primary-cta"/, '必须提供独立醒目的游戏内参考窗主按钮 CTA')
+  assert.match(wizardSrc, /打开游戏内参考窗/, '主按钮文案应清晰提示打开游戏内参考窗')
+  assert.match(wizardSrc, /<Monitor \/>/, '主按钮应带清晰显示器图标')
+  const toolbarSection = wizardSrc.match(/<div class="toolbar-actions">[\s\S]*?<\/div>/)?.[0] || ''
+  assert.doesNotMatch(toolbarSection, /迷你参考窗|参考窗|handleToggleOverlay/, '小按钮排不得再保留重复的低权重迷你参考窗入口')
+
+  // 画布多选变体防误选、只读悬浮窗已选变体渲染与右键排除契约
+  const canvasSrc = readRepo('src/domains/map/components/AtlasTreeCanvas.vue')
+  const variantClickBlock = canvasSrc.match(/if \(hit\.isVariant\) \{[\s\S]*?return\s*\}/)?.[0] || ''
+  assert.ok(variantClickBlock.includes('openVariantPopoverForNode(hit.id)'), '点击变体节点应打开变体浮层')
+  assert.doesNotMatch(variantClickBlock, /emit\('toggle-node'/, '点击未点亮变体大点绝不得提前点亮节点')
+  assert.match(canvasSrc, /activeVariantSelectedEffectId\s*===\s*opt\.effect/, '变体选项选中态必须基于已点亮节点的已选变体判定，未点亮时全部呈未选中态')
+  assert.match(canvasSrc, /v-if="activeVariantIsAllocated"[\s\S]*?取消此节点/, '未点亮变体预览浮层不得显示取消此节点按钮')
+  assert.match(canvasSrc, /event\.key === 'Escape'/, '变体浮层应支持按 Esc 关闭')
+  assert.match(canvasSrc, /@contextmenu\.prevent="handleContextMenu"/, '画布应拦截右键菜单并处理节点排除')
+  assert.match(canvasSrc, /v-if="readonly && hoveredTooltip\.isVariant"[\s\S]*?selectedVariantSummary\.label/, '只读迷你参考窗悬停多选变体节点必须展示具体已选变体名')
+  assert.match(canvasSrc, /variants:\s*props\.variants/, 'drawFrame 必须将 variants 传递给 canvasRenderer')
+
+  const rendererSrc = readRepo('src/utils/atlasTree/canvasRenderer.js')
+  assert.match(rendererSrc, /getNodeSelectedVariantShortLabel/, '缩放短标签必须为多选变体大点附带具体已选变体名')
+  assert.match(rendererSrc, /isExcluded/, '渲染引擎必须绘制右键排除节点的红色禁用标记')
 
   const overlayView = readRepo('src/domains/map/AtlasTreeOverlayView.vue')
   assert.match(overlayView, /:readonly="true"/, '迷你悬浮参考窗必须以 readonly=true 复用 AtlasTreeCanvas')
@@ -424,4 +457,76 @@ test('AtlasTree Store 撤销一致性回归: 切换主玩法/预算/互斥副模
   assert.equal(reloaded.budget, origBudget)
   assert.deepEqual(reloaded.allocatedNodeIds, origNodes)
   assert.equal(reloaded.encodedLink.hash, origHash)
+})
+
+test('AtlasTree Store: 未点亮多选变体明确选择后才点亮 + 右键排除避让/撤销/多方案持久化', async () => {
+  const storage = createMemoryStorage()
+  setActivePinia(createPinia())
+  const store = useAtlasTreeStore()
+  await store.ensureLoaded({ graphOverride: GRAPH, storageOverride: storage, skipAutoMarketLoad: true })
+
+  // 1. 未点亮变体 12826（树木栽培）：清空盘面后直接明确选择「原始根须」(13897) 才一次性点亮并应用
+  store.clearBoard()
+  assert.equal(store.allocatedSet.has('12826'), false)
+  assert.equal(store.variants['12826'], undefined)
+
+  assert.equal(store.setVariantEffect('12826', 13897), true)
+  assert.equal(store.allocatedSet.has('12826'), true, '明确选中具体变体后应自动最短路径点亮节点')
+  assert.equal(store.variants['12826'], 13897)
+  assert.equal(store.overlaySnapshot.variants['12826'], 13897)
+
+  // 一次撤销即完整回到未点亮空盘面（单步原子回滚）
+  assert.equal(store.undo(), true)
+  assert.equal(store.allocatedSet.has('12826'), false)
+  assert.equal(store.usedPoints, 0)
+
+  // 2. 右键排除已点亮核心大点：同步取消点亮、重算/切预算/切副玩法严格绕开
+  store.selectMainStrategy('strongboxes')
+  assert.ok(store.allocatedSet.has('60117'), '保险箱主玩法默认应包含双重诱惑(60117)')
+
+  const exRes = store.toggleExcludeNode('60117')
+  assert.equal(exRes.changed, true)
+  assert.equal(exRes.action, 'exclude')
+  assert.ok(store.excludedSet.has('60117'))
+  assert.equal(store.allocatedSet.has('60117'), false, '右键排除已点亮节点后应立即取消点亮')
+
+  // 点击重算、切换预算、切换副玩法均必须严格避开 60117
+  store.reapplyGuidedStrategy()
+  assert.equal(store.allocatedSet.has('60117'), false, 'reapplyGuidedStrategy 重算不得再点亮已排除节点')
+  store.setBudget(150)
+  assert.equal(store.allocatedSet.has('60117'), false, '切换预算重算不得再点亮已排除节点')
+  store.toggleSecondaryModule('mirage')
+  assert.equal(store.allocatedSet.has('60117'), false, '切换副玩法重算不得再点亮已排除节点')
+  assert.ok(store.allocatedSet.has('20929'), '勾选沙海幻境副模块应点亮海市蜃楼(20929)')
+
+  // 3. 方案切换与重载持久化保留 excludedNodeIds
+  const planAId = store.activePlanId
+  const planB = store.createPlan('排除测试方案B')
+  store.clearExcludedNodes()
+  assert.equal(store.excludedNodeIds.length, 0)
+
+  assert.equal(store.selectPlan(planAId), true)
+  assert.ok(store.excludedSet.has('60117'), '切回原方案应保留其排除节点列表')
+
+  setActivePinia(createPinia())
+  const reloaded = useAtlasTreeStore()
+  await reloaded.ensureLoaded({ graphOverride: GRAPH, storageOverride: storage, skipAutoMarketLoad: true })
+  assert.ok(reloaded.excludedSet.has('60117'), '重载后应完整恢复排除节点列表')
+
+  // 4. 再次右键解除排除，并验证左键点击已排除节点自动解除排除后正常点亮，以及撤销回滚
+  const unexRes = reloaded.toggleExcludeNode('60117')
+  assert.equal(unexRes.action, 'unexclude')
+  assert.equal(reloaded.excludedSet.has('60117'), false)
+
+  // 撤销恢复排除状态，再左键主动点击 60117 -> 自动解除排除并点亮
+  assert.equal(reloaded.undo(), true)
+  assert.ok(reloaded.excludedSet.has('60117'))
+  const leftClickRes = reloaded.toggleNode('60117')
+  assert.equal(leftClickRes.changed, true)
+  assert.equal(reloaded.excludedSet.has('60117'), false, '左键点击已排除节点应自动解除排除')
+  assert.equal(reloaded.allocatedSet.has('60117'), true)
+
+  // 起点 29045 不可排除
+  assert.equal(reloaded.toggleExcludeNode('29045').changed, false)
+  assert.equal(reloaded.deletePlan(planB.id), true)
 })

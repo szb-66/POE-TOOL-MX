@@ -105,6 +105,18 @@ function handleHeaderPointerDown(event) {
   drag.pointerDown(event)
 }
 
+function normalizeOverlayVariants(rawVariants) {
+  const clean = {}
+  if (!rawVariants || typeof rawVariants !== 'object') return clean
+  for (const [nodeId, rawEffect] of Object.entries(rawVariants)) {
+    const eff = Number(rawEffect)
+    if (Number.isInteger(eff) && eff > 0) {
+      clean[String(nodeId)] = eff
+    }
+  }
+  return clean
+}
+
 function applyOverlayState(payload) {
   if (!payload || typeof payload !== 'object') return
   if (Number.isFinite(Number(payload.opacity))) {
@@ -119,7 +131,7 @@ function applyOverlayState(payload) {
     lang.value = snap.lang === 'en' ? 'en' : 'zh'
     maxPoints.value = Number(snap.maxPoints) || 150
     allocatedNodeIds.value = Array.isArray(snap.allocatedNodeIds) ? snap.allocatedNodeIds.map(String) : []
-    variants.value = snap.variants && typeof snap.variants === 'object' ? { ...snap.variants } : {}
+    variants.value = normalizeOverlayVariants(snap.variants)
   }
 }
 

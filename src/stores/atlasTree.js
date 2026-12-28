@@ -156,6 +156,7 @@ export const useAtlasTreeStore = defineStore('atlasTree', () => {
   const preferredVariants = ref({})
 
   const allocatedNodeIds = ref([])
+  const excludedNodeIds = ref([])
   const variants = ref({})
   const undoStack = ref([])
 
@@ -196,6 +197,7 @@ export const useAtlasTreeStore = defineStore('atlasTree', () => {
   let lastAccountLeague = ''
 
   const allocatedSet = computed(() => new Set(allocatedNodeIds.value))
+  const excludedSet = computed(() => new Set(excludedNodeIds.value))
   const usedPoints = computed(() => allocatedNodeIds.value.length)
   const maxTotalPoints = computed(() => graph.value?.totalPoints || 150)
   const remainingPoints = computed(() => Math.max(0, budget.value - usedPoints.value))
@@ -252,6 +254,7 @@ export const useAtlasTreeStore = defineStore('atlasTree', () => {
       mainStrategyId: mainStrategyId.value,
       secondaryModuleIds: [...secondaryModuleIds.value],
       allocatedNodeIds: [...allocatedNodeIds.value],
+      excludedNodeIds: [...excludedNodeIds.value],
       variants: { ...variants.value },
       preferredVariants: { ...preferredVariants.value }
     })
@@ -309,6 +312,7 @@ export const useAtlasTreeStore = defineStore('atlasTree', () => {
       secondaryModuleIds: [...secondaryModuleIds.value],
       preferredVariants: { ...preferredVariants.value },
       allocatedNodeIds: [...allocatedNodeIds.value],
+      excludedNodeIds: [...excludedNodeIds.value],
       variants: { ...variants.value },
       updatedAt: new Date().toISOString()
     }
@@ -323,6 +327,7 @@ export const useAtlasTreeStore = defineStore('atlasTree', () => {
       budget: budget.value,
       mainStrategyId: mainStrategyId.value,
       secondaryModuleIds: secondaryModuleIds.value,
+      excludedNodeIds: excludedNodeIds.value,
       preferredVariants: preferredVariants.value,
       marketRecommendedVariants: marketRecommendedVariants.value,
       lang: lang.value
@@ -439,6 +444,7 @@ export const useAtlasTreeStore = defineStore('atlasTree', () => {
     mainStrategyId.value = STRATEGY_BY_ID.has(plan.mainStrategyId) ? plan.mainStrategyId : DEFAULT_STRATEGY_ID
     secondaryModuleIds.value = (plan.secondaryModuleIds || []).filter((id) => SECONDARY_BY_ID.has(id))
     preferredVariants.value = { ...(plan.preferredVariants || {}) }
+    excludedNodeIds.value = sanitizeNodeIdList(plan.excludedNodeIds || [], graph.value)
 
     if (mode.value === 'manual' && plan.hash) {
       const decoded = decodeAtlasTreeUrl(plan.hash, graph.value)
@@ -513,6 +519,7 @@ export const useAtlasTreeStore = defineStore('atlasTree', () => {
             : [],
           preferredVariants: p.preferredVariants && typeof p.preferredVariants === 'object' ? { ...p.preferredVariants } : {},
           allocatedNodeIds: Array.isArray(p.allocatedNodeIds) ? [...p.allocatedNodeIds] : [],
+          excludedNodeIds: Array.isArray(p.excludedNodeIds) ? [...p.excludedNodeIds] : [],
           variants: p.variants && typeof p.variants === 'object' ? { ...p.variants } : {},
           updatedAt: p.updatedAt || new Date().toISOString()
         }))
@@ -535,6 +542,7 @@ export const useAtlasTreeStore = defineStore('atlasTree', () => {
       secondaryModuleIds: [...(STRATEGY_BY_ID.get(DEFAULT_STRATEGY_ID)?.defaultSecondaryIds || [])],
       preferredVariants: {},
       allocatedNodeIds: [],
+      excludedNodeIds: [],
       variants: {},
       updatedAt: new Date().toISOString()
     }
@@ -627,13 +635,22 @@ export const useAtlasTreeStore = defineStore('atlasTree', () => {
 
   function toggleNode(nodeId) {
     if (!graph.value) return { changed: false, action: 'unloaded' }
-    const result = toggleAtlasNode(graph.value, allocatedSet.value, nodeId, {
-      maxPoints: maxTotalPoints.value
+    const id = String(nodeId)
+    const wasExcluded = excludedSet.value.has(id)
+    const nextExcluded = wasExcluded
+      ? excludedNodeIds.value.filter((exId) => exId !== id)
+      : excludedNodeIds.value
+    const result = toggleAtlasNode(graph.value, allocatedSet.value, id, {
+      maxPoints: maxTotalPoints.value,
+      excludedNodeIds: nextExcluded
     })
     if (!result.changed) return result
 
     pushUndoSnapshot()
     mode.value = 'manual'
+    if (wasExcluded) {
+      excludedNodeIds.value = nextExcluded
+    }
     allocatedNodeIds.value = result.allocated
     variants.value = resolveVariantSelections(graph.value, result.allocated, {
       mainStrategyId: mainStrategyId.value,
@@ -647,6 +664,57 @@ export const useAtlasTreeStore = defineStore('atlasTree', () => {
     return result
   }
 
+  function toggleExcludeNode(nodeId) {
+    if (!graph.value) return { changed: false, action: 'unloaded' }
+    const id = String(nodeId)
+    if (id === graph.value.startNodeId || !graph.value.allocatableSet.has(id)) {
+      return { changed: false, action: 'noop' }
+    }
+
+    if (excludedSet.value.has(id)) {
+      pushUndoSnapshot()
+      excludedNodeIds.value = excludedNodeIds.value.filter((exId) => exId !== id)
+      syncActivePlanRecord()
+      syncOverlayIfOpen()
+      return { changed: true, action: 'unexclude', nodeId: id }
+    }
+
+    pushUndoSnapshot()
+    excludedNodeIds.value = sanitizeNodeIdList([...excludedNodeIds.value, id], graph.value)
+
+    let removed = []
+    if (allocatedSet.value.has(id)) {
+      const removeRes = toggleAtlasNode(graph.value, allocatedSet.value, id, {
+        maxPoints: maxTotalPoints.value
+      })
+      if (removeRes.changed) {
+        mode.value = 'manual'
+        allocatedNodeIds.value = removeRes.allocated
+        removed = removeRes.removed
+        variants.value = resolveVariantSelections(graph.value, removeRes.allocated, {
+          mainStrategyId: mainStrategyId.value,
+          secondaryModuleIds: secondaryModuleIds.value,
+          preferredVariants: { ...preferredVariants.value, ...variants.value },
+          marketRecommendedVariants: marketRecommendedVariants.value
+        })
+        conflictNotes.value = []
+      }
+    }
+
+    syncActivePlanRecord()
+    syncOverlayIfOpen()
+    return { changed: true, action: 'exclude', nodeId: id, removed }
+  }
+
+  function clearExcludedNodes() {
+    if (excludedNodeIds.value.length === 0) return false
+    pushUndoSnapshot()
+    excludedNodeIds.value = []
+    syncActivePlanRecord()
+    syncOverlayIfOpen()
+    return true
+  }
+
   function setVariantEffect(nodeId, effectId) {
     if (!graph.value) return false
     const id = String(nodeId)
@@ -655,11 +723,37 @@ export const useAtlasTreeStore = defineStore('atlasTree', () => {
     if (!node || !node.isVariant) return false
     if (!node.variantEffects.some((ef) => ef.effect === eff)) return false
 
+    if (!allocatedSet.value.has(id)) {
+      const wasExcluded = excludedSet.value.has(id)
+      const nextExcluded = wasExcluded
+        ? excludedNodeIds.value.filter((exId) => exId !== id)
+        : excludedNodeIds.value
+      const addRes = toggleAtlasNode(graph.value, allocatedSet.value, id, {
+        maxPoints: maxTotalPoints.value,
+        excludedNodeIds: nextExcluded
+      })
+      if (!addRes.changed) return false
+
+      pushUndoSnapshot()
+      mode.value = 'manual'
+      if (wasExcluded) excludedNodeIds.value = nextExcluded
+      allocatedNodeIds.value = addRes.allocated
+      preferredVariants.value = { ...preferredVariants.value, [id]: eff }
+      variants.value = resolveVariantSelections(graph.value, addRes.allocated, {
+        mainStrategyId: mainStrategyId.value,
+        secondaryModuleIds: secondaryModuleIds.value,
+        preferredVariants: { ...preferredVariants.value, ...variants.value, [id]: eff },
+        marketRecommendedVariants: marketRecommendedVariants.value
+      })
+      conflictNotes.value = []
+      syncActivePlanRecord()
+      syncOverlayIfOpen()
+      return true
+    }
+
     pushUndoSnapshot()
     preferredVariants.value = { ...preferredVariants.value, [id]: eff }
-    if (allocatedSet.value.has(id)) {
-      variants.value = { ...variants.value, [id]: eff }
-    }
+    variants.value = { ...variants.value, [id]: eff }
     syncActivePlanRecord()
     syncOverlayIfOpen()
     return true
@@ -667,6 +761,7 @@ export const useAtlasTreeStore = defineStore('atlasTree', () => {
 
   /**
    * 解除某变体大点的手动改选锁定，并立即按当前服实时行情推荐项（最高价 / 屏蔽最低价）选中。
+   * 若该节点尚未点亮，则同步按最短路径点亮并应用行情推荐项。
    */
   function applyMarketRecommendedVariant(nodeId) {
     if (!graph.value) return false
@@ -677,15 +772,45 @@ export const useAtlasTreeStore = defineStore('atlasTree', () => {
     if (!Number.isInteger(recEff) || recEff <= 0) return false
     if (!node.variantEffects.some((ef) => ef.effect === recEff)) return false
 
+    if (!allocatedSet.value.has(id)) {
+      const wasExcluded = excludedSet.value.has(id)
+      const nextExcluded = wasExcluded
+        ? excludedNodeIds.value.filter((exId) => exId !== id)
+        : excludedNodeIds.value
+      const addRes = toggleAtlasNode(graph.value, allocatedSet.value, id, {
+        maxPoints: maxTotalPoints.value,
+        excludedNodeIds: nextExcluded
+      })
+      if (!addRes.changed) return false
+
+      pushUndoSnapshot()
+      mode.value = 'manual'
+      if (wasExcluded) excludedNodeIds.value = nextExcluded
+      allocatedNodeIds.value = addRes.allocated
+      const nextPreferred = { ...preferredVariants.value }
+      delete nextPreferred[id]
+      preferredVariants.value = nextPreferred
+      const resolved = resolveVariantSelections(graph.value, addRes.allocated, {
+        mainStrategyId: mainStrategyId.value,
+        secondaryModuleIds: secondaryModuleIds.value,
+        preferredVariants: { ...nextPreferred, ...variants.value },
+        marketRecommendedVariants: marketRecommendedVariants.value
+      })
+      resolved[id] = recEff
+      variants.value = resolved
+      conflictNotes.value = []
+      syncActivePlanRecord()
+      syncOverlayIfOpen()
+      return true
+    }
+
     pushUndoSnapshot()
     if (Object.prototype.hasOwnProperty.call(preferredVariants.value, id)) {
       const nextPreferred = { ...preferredVariants.value }
       delete nextPreferred[id]
       preferredVariants.value = nextPreferred
     }
-    if (allocatedSet.value.has(id)) {
-      variants.value = { ...variants.value, [id]: recEff }
-    }
+    variants.value = { ...variants.value, [id]: recEff }
     syncActivePlanRecord()
     syncOverlayIfOpen()
     return true
@@ -699,6 +824,7 @@ export const useAtlasTreeStore = defineStore('atlasTree', () => {
     mainStrategyId.value = prev.mainStrategyId
     secondaryModuleIds.value = [...prev.secondaryModuleIds]
     allocatedNodeIds.value = [...prev.allocatedNodeIds]
+    excludedNodeIds.value = Array.isArray(prev.excludedNodeIds) ? [...prev.excludedNodeIds] : []
     variants.value = { ...prev.variants }
     preferredVariants.value = { ...prev.preferredVariants }
     conflictNotes.value = []
@@ -731,7 +857,11 @@ export const useAtlasTreeStore = defineStore('atlasTree', () => {
     pushUndoSnapshot()
     mode.value = 'manual'
     const nextIds = sanitizeNodeIdList(decoded.connectedNodeIds || decoded.allocatedNodeIds, graph.value)
+    const nextIdSet = new Set(nextIds)
     allocatedNodeIds.value = nextIds
+    if (excludedNodeIds.value.length > 0) {
+      excludedNodeIds.value = excludedNodeIds.value.filter((id) => !nextIdSet.has(id))
+    }
     const resolvedVariants = resolveVariantSelections(graph.value, nextIds, {
       preferredVariants: decoded.variants
     })
@@ -773,6 +903,7 @@ export const useAtlasTreeStore = defineStore('atlasTree', () => {
       secondaryModuleIds: [...secondaryModuleIds.value],
       preferredVariants: { ...preferredVariants.value },
       allocatedNodeIds: [...allocatedNodeIds.value],
+      excludedNodeIds: [...excludedNodeIds.value],
       variants: { ...variants.value },
       updatedAt: new Date().toISOString()
     }
@@ -892,6 +1023,8 @@ export const useAtlasTreeStore = defineStore('atlasTree', () => {
     preferredVariants,
     allocatedNodeIds,
     allocatedSet,
+    excludedNodeIds,
+    excludedSet,
     variants,
     undoStack,
     conflictNotes,
@@ -931,6 +1064,8 @@ export const useAtlasTreeStore = defineStore('atlasTree', () => {
     switchToManualMode,
     reapplyGuidedStrategy,
     toggleNode,
+    toggleExcludeNode,
+    clearExcludedNodes,
     setVariantEffect,
     applyMarketRecommendedVariant,
     undo,

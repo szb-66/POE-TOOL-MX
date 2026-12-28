@@ -20,7 +20,9 @@ import {
   findShortestPath,
   getAllVariantNodes,
   getNodeDisplayText,
+  getNodeSelectedVariantShortLabel,
   getOrbitAngle,
+  getVariantEffectSummary,
   isConnectedToStart,
   pruneDisconnectedNodes,
   searchAtlasNodes,
@@ -132,6 +134,15 @@ test("富文本清洗、双语展示文本与搜索功能校验", () => {
   for (const v of allVariants) {
     assert.ok(v.options.length >= 2, `变体 ${v.nodeId} 应至少有 2 个可选子项`);
   }
+
+  // 多选变体摘要与画布短标签：树木栽培(12826) -> 原始根须(13897) & 卡古兰情谊(7788) -> 图金(131)
+  const harvestNode = graph.getNode("12826");
+  const harvestSummaryZh = getVariantEffectSummary(harvestNode, 13897, "zh");
+  assert.equal(harvestSummaryZh.label, "原始根须");
+  assert.equal(harvestSummaryZh.shortLabel, "原始根须");
+  assert.equal(getNodeSelectedVariantShortLabel(harvestNode, { "12826": 13897 }, "zh"), "原始根须");
+  assert.equal(getNodeSelectedVariantShortLabel(harvestNode, { "12826": 13897 }, "en"), "Primal Roots");
+  assert.equal(getNodeSelectedVariantShortLabel(variantNode, { "7788": 131 }, "zh"), "图金");
 });
 
 test("官方 URL 双向编解码（空树 / 普通树 / 3.30 变体 / 国服国际服容错 / 旧版节点忽略）", () => {
@@ -268,7 +279,7 @@ test("全量 19 套主玩法策略在 65 / 95 / 125 / 150 四档预算下的连�
     }
   }
 
-  // 全部 12 个副模块单独求解也必须 100% 连通且不超预算
+  // 全部副模块（含沙海幻境、惊悸迷雾、翠绿荒林、超越、近卫、试炼迷宫、异界回忆等）单独求解也必须 100% 连通且不超预算
   for (const mod of SECONDARY_MODULES) {
     const plan = solveAtlasPlan(graph, {
       budget: 95,
@@ -278,6 +289,86 @@ test("全量 19 套主玩法策略在 65 / 95 / 125 / 150 四档预算下的连�
     assert.equal(isConnectedToStart(graph, plan.allocatedNodeIds), true);
     assert.ok(plan.solveMs < 50);
   }
+
+  // 3.30 全量 38 个官方机制类目 100% 无遗漏映射到主玩法或副模块，且所有引用节点真实有效
+  const coveredCategories = new Set();
+  for (const s of MAIN_STRATEGIES) {
+    if (s.categoryId) coveredCategories.add(s.categoryId);
+    for (const id of [...s.coreNodeIds, ...(s.recommendedNodeIds || []), ...(s.optionalNodeIds || [])]) {
+      const n = graph.getNode(id);
+      assert.ok(n && n.isAllocatable, `主策略 ${s.id} 引用无效节点 ${id}`);
+    }
+  }
+  for (const m of SECONDARY_MODULES) {
+    for (const cid of m.categoryIds || []) coveredCategories.add(cid);
+    for (const id of [...m.coreNodeIds, ...(m.optionalNodeIds || [])]) {
+      const n = graph.getNode(id);
+      assert.ok(n && n.isAllocatable, `副模块 ${m.id} 引用无效节点 ${id}`);
+    }
+  }
+  const missingCategories = [...graph.categories.keys()].filter((cid) => !coveredCategories.has(cid));
+  assert.deepEqual(missingCategories, [], `存在未映射的 3.30 官方机制类目: ${missingCategories.join(", ")}`);
+
+  // 沙海幻境 / 惊悸迷雾 / 翠绿荒林 / 超越 / 近卫 勾选时自动配置外来实体(712)对应偏向变体
+  const specialExpected712 = [
+    ["mirage", 8618, ["20929", "14203"]],
+    ["delirium", 17864, ["42605", "15324"]],
+    ["viridian_wildwood", 61631, ["3814", "15434"]],
+    ["beyond", 40579, ["43055", "11966"]],
+    ["sentinels", 50999, ["40045", "40046"]],
+  ];
+  for (const [modId, expectedEff, coreIds] of specialExpected712) {
+    const plan = solveAtlasPlan(graph, {
+      budget: 125,
+      mainStrategyId: "map_progression",
+      secondaryModuleIds: [modId],
+    });
+    for (const cid of coreIds) {
+      assert.ok(plan.allocatedNodeIds.includes(cid), `勾选 ${modId} 应包含核心节点 ${cid}`);
+    }
+    if (plan.allocatedNodeIds.includes("712")) {
+      assert.equal(plan.variants["712"], expectedEff, `勾选 ${modId} 时外来实体(712)应偏向 ${expectedEff}`);
+    }
+  }
+});
+
+test("右键排除节点在求解器全链路严格绕开（含核心大点与关键过路节点）", () => {
+  const baseline = solveAtlasPlan(graph, {
+    budget: 125,
+    mainStrategyId: "strongboxes",
+    secondaryModuleIds: ["explicit_mod_effect", "eater_of_worlds"],
+  });
+  assert.ok(baseline.allocatedNodeIds.includes("60117")); // 双重诱惑
+
+  // 排除主玩法核心大点 60117（双重诱惑）与一个必经过路节点
+  const travelNode = baseline.allocatedNodeIds.find((id) => {
+    const n = graph.getNode(id);
+    return n && !n.isMajor && !n.isStart;
+  });
+  assert.ok(travelNode);
+  const excluded = ["60117", travelNode];
+
+  const rerouted = solveAtlasPlan(graph, {
+    budget: 125,
+    mainStrategyId: "strongboxes",
+    secondaryModuleIds: ["explicit_mod_effect", "eater_of_worlds"],
+    excludedNodeIds: excluded,
+  });
+
+  assert.equal(rerouted.allocatedNodeIds.includes("60117"), false, "重算绝不能包含已排除的核心大点");
+  assert.equal(rerouted.allocatedNodeIds.includes(travelNode), false, "重算绝不能踩过已排除的过路节点");
+  assert.equal(isConnectedToStart(graph, rerouted.allocatedNodeIds), true, "避开排除节点后盘面必须 100% 连通起点");
+  assert.ok(rerouted.usedPoints > 0 && rerouted.usedPoints <= 125);
+
+  // 即使将某个孤立簇入口封死导致部分目标不可达，也不得强行踩过排除节点且仍保持连通
+  const lockedEntry = graph.getNeighbors("39180")[0];
+  const blockedPlan = solveAtlasPlan(graph, {
+    budget: 95,
+    secondaryModuleIds: ["labyrinth", "map_sustain"],
+    excludedNodeIds: [lockedEntry],
+  });
+  assert.equal(blockedPlan.allocatedNodeIds.includes(lockedEntry), false);
+  assert.equal(isConnectedToStart(graph, blockedPlan.allocatedNodeIds), true);
 });
 
 test("跳跃点（Wormhole）快捷通道省点验证与互斥规则校验", () => {

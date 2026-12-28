@@ -44,6 +44,46 @@
         </el-dropdown>
       </div>
 
+      <!-- 主功能入口：游戏内悬浮参考窗（独立暖金主操作 CTA，首屏一眼可见） -->
+      <div class="overlay-cta-block" :class="{ 'is-open': store.overlayOpen }">
+        <el-button
+          type="primary"
+          class="overlay-primary-cta"
+          @click="handleToggleOverlay"
+        >
+          <el-icon class="overlay-primary-cta__icon"><Monitor /></el-icon>
+          <span class="overlay-primary-cta__label">
+            {{ store.overlayOpen
+              ? (isEn ? 'Close In-Game Reference Overlay' : '关闭游戏内参考窗')
+              : (isEn ? 'Open In-Game Reference Overlay' : '打开游戏内参考窗') }}
+          </span>
+          <span class="overlay-primary-cta__badge">
+            {{ store.overlayOpen
+              ? (store.overlayClickThrough ? (isEn ? 'Pass-Through' : '穿透中') : (isEn ? 'Pinned' : '已置顶'))
+              : (isEn ? 'Always on Top' : '游戏内对照') }}
+          </span>
+        </el-button>
+
+        <!-- 浮窗已开启时的就近状态提示与防锁死解除穿透入口 -->
+        <div v-if="store.overlayOpen" class="overlay-quick-bar">
+          <span class="overlay-quick-bar__status">
+            {{ store.overlayClickThrough
+              ? (isEn ? 'Click-through locked' : '已开启点击穿透 · 移至浮窗顶栏也可操作')
+              : (isEn ? 'Pinned above game window' : '已置顶显示 · 悬停大点可查看已选变体') }}
+          </span>
+          <div v-if="store.overlayClickThrough" class="overlay-quick-bar__btns">
+            <el-button
+              size="small"
+              type="warning"
+              plain
+              @click="store.setOverlayClickThrough(false)"
+            >
+              {{ isEn ? 'Unlock' : '解除穿透' }}
+            </el-button>
+          </div>
+        </div>
+      </div>
+
       <div class="toolbar-actions">
         <el-button size="small" @click="openImportDialog">
           {{ isEn ? 'Import URL' : '导入链接' }}
@@ -59,36 +99,6 @@
         >
           {{ isEn ? 'EN' : '简中' }}
         </el-button>
-        <el-button
-          size="small"
-          :type="store.overlayOpen ? 'primary' : 'default'"
-          @click="handleToggleOverlay"
-        >
-          {{ store.overlayOpen ? (isEn ? 'Overlay On' : '参考窗已开') : (isEn ? 'Mini Overlay' : '迷你参考窗') }}
-        </el-button>
-      </div>
-
-      <!-- 浮窗已开启时的主窗口防锁死快捷控制条 -->
-      <div v-if="store.overlayOpen" class="overlay-quick-bar">
-        <span class="overlay-quick-bar__status">
-          {{ store.overlayClickThrough
-            ? (isEn ? 'Click-through active' : '悬浮窗已开启点击穿透')
-            : (isEn ? 'Mini overlay active' : '迷你悬浮窗已置顶显示') }}
-        </span>
-        <div class="overlay-quick-bar__btns">
-          <el-button
-            v-if="store.overlayClickThrough"
-            size="small"
-            type="warning"
-            plain
-            @click="store.setOverlayClickThrough(false)"
-          >
-            {{ isEn ? 'Unlock' : '取消穿透' }}
-          </el-button>
-          <el-button size="small" text @click="store.closeOverlay()">
-            {{ isEn ? 'Close' : '关闭' }}
-          </el-button>
-        </div>
       </div>
     </section>
 
@@ -319,7 +329,7 @@
 <script setup>
 import { computed, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { MoreFilled, QuestionFilled } from '@element-plus/icons-vue'
+import { Monitor, MoreFilled, QuestionFilled } from '@element-plus/icons-vue'
 import { BUDGET_PRESETS } from '@/utils/atlasTree/semantics.js'
 import { useAtlasTreeStore } from '@/stores/atlasTree.js'
 import { electronApi } from '@/api/electron.js'
@@ -353,9 +363,15 @@ const secondaryGroups = computed(() => [
     items: store.secondaryModules.filter((m) => m.group === 'influence')
   },
   {
+    key: 'special',
+    label: '特色玩法与补充机制',
+    labelEn: 'Special Encounters',
+    items: store.secondaryModules.filter((m) => m.group === 'special')
+  },
+  {
     key: 'mechanic',
     label: '顺手机制',
-    labelEn: 'Extra Mechanics',
+    labelEn: 'Quick-Splash Mechanics',
     items: store.secondaryModules.filter((m) => m.group === 'mechanic')
   }
 ])
@@ -535,15 +551,57 @@ function handleFocusRisk(warn) {
   color: var(--text-secondary);
 }
 
+.overlay-cta-block {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.overlay-primary-cta {
+  width: 100%;
+  height: 36px;
+  padding: 0 12px;
+  font-weight: 600;
+  justify-content: flex-start;
+
+  :deep(> span) {
+    width: 100%;
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+  }
+}
+
+.overlay-primary-cta__icon {
+  font-size: 16px;
+  flex-shrink: 0;
+}
+
+.overlay-primary-cta__label {
+  font-size: 13px;
+  letter-spacing: 0.01em;
+}
+
+.overlay-primary-cta__badge {
+  margin-left: auto;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 600;
+  background: rgba(0, 0, 0, 0.22);
+  color: inherit;
+  white-space: nowrap;
+}
+
 .toolbar-actions {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 5px;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
 
   :deep(.el-button) {
     margin-left: 0;
-    padding-left: 6px;
-    padding-right: 6px;
+    padding-left: 8px;
+    padding-right: 8px;
   }
 }
 

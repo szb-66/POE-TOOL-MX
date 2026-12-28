@@ -13,6 +13,7 @@
       @pointerup="handlePointerUp"
       @pointercancel="handlePointerCancel"
       @pointerleave="handlePointerLeave"
+      @contextmenu.prevent="handleContextMenu"
     />
 
     <!-- 仅交互模式显示的顶部极简搜索与操作浮条 -->
@@ -41,22 +42,38 @@
         <span v-else-if="searchQuery.trim()" class="search-empty">0</span>
       </div>
 
-      <div class="canvas-controls-group">
-        <el-button size="small" @click="zoomBy(1.25)" title="放大">
-          <el-icon><ZoomIn /></el-icon>
-        </el-button>
-        <el-button size="small" @click="zoomBy(0.8)" title="缩小">
-          <el-icon><ZoomOut /></el-icon>
-        </el-button>
-        <el-button size="small" @click="fitToView" title="适配居中">
-          <el-icon><FullScreen /></el-icon>
-        </el-button>
-        <el-button size="small" :disabled="!canUndo" @click="emit('undo')" title="撤销上一步">
-          <el-icon><RefreshLeft /></el-icon>
-        </el-button>
-        <el-button size="small" :disabled="allocatedNodeIds.length === 0" @click="emit('clear')" title="清空盘面（保留起点）">
-          <el-icon><Delete /></el-icon>
-        </el-button>
+      <div class="canvas-hud-right">
+        <div v-if="excludedNodeIds.length > 0" class="canvas-excluded-chip">
+          <span class="canvas-excluded-chip__dot" aria-hidden="true" />
+          <span class="canvas-excluded-chip__text">
+            {{ lang === 'en' ? `Excluded ${excludedNodeIds.length}` : `已排除 ${excludedNodeIds.length} 点` }}
+          </span>
+          <button
+            type="button"
+            class="canvas-excluded-chip__clear"
+            @click="emit('clear-excluded')"
+          >
+            {{ lang === 'en' ? 'Clear' : '清空' }}
+          </button>
+        </div>
+
+        <div class="canvas-controls-group">
+          <el-button size="small" @click="zoomBy(1.25)" title="放大">
+            <el-icon><ZoomIn /></el-icon>
+          </el-button>
+          <el-button size="small" @click="zoomBy(0.8)" title="缩小">
+            <el-icon><ZoomOut /></el-icon>
+          </el-button>
+          <el-button size="small" @click="fitToView" title="适配居中">
+            <el-icon><FullScreen /></el-icon>
+          </el-button>
+          <el-button size="small" :disabled="!canUndo" @click="emit('undo')" title="撤销上一步">
+            <el-icon><RefreshLeft /></el-icon>
+          </el-button>
+          <el-button size="small" :disabled="allocatedNodeIds.length === 0" @click="emit('clear')" title="清空盘面（保留起点）">
+            <el-icon><Delete /></el-icon>
+          </el-button>
+        </div>
       </div>
     </div>
 
@@ -64,7 +81,10 @@
     <div
       v-if="hoveredTooltip && !activeVariantNode"
       class="node-tooltip"
-      :class="{ 'is-readonly-tip': readonly }"
+      :class="{
+        'is-readonly-tip': readonly,
+        'has-readonly-variant': readonly && hoveredTooltip.isVariant
+      }"
       :style="tooltipStyle"
     >
       <div class="node-tooltip__header">
@@ -73,10 +93,37 @@
           {{ hoveredTooltip.kindLabel }}
         </span>
       </div>
+
+      <!-- 迷你参考窗只读模式：多选变体大点直接醒目展示当前方案已选具体变体 -->
+      <div v-if="readonly && hoveredTooltip.isVariant" class="node-tooltip__readonly-variant">
+        <template v-if="hoveredTooltip.selectedVariantSummary">
+          <div class="node-tooltip__readonly-selected">
+            <span class="node-tooltip__readonly-label">{{ lang === 'en' ? 'Selected:' : '已选：' }}</span>
+            <strong class="node-tooltip__readonly-value">{{ hoveredTooltip.selectedVariantSummary.label }}</strong>
+          </div>
+          <div
+            v-if="hoveredTooltip.selectedVariantSummary.detailLines.length"
+            class="node-tooltip__readonly-detail"
+          >
+            <div v-for="(line, idx) in hoveredTooltip.selectedVariantSummary.detailLines" :key="idx">{{ line }}</div>
+          </div>
+        </template>
+        <div v-else class="node-tooltip__readonly-unselected">
+          {{ lang === 'en'
+            ? `Unallocated (${hoveredTooltip.variantCount} options)`
+            : `未点亮（共 ${hoveredTooltip.variantCount} 项可选变体）` }}
+        </div>
+      </div>
+
       <div v-if="!readonly && hoveredTooltip.secondaryName" class="node-tooltip__sub">
         {{ hoveredTooltip.secondaryName }} · {{ hoveredTooltip.categoryName }}
       </div>
       <template v-if="!readonly">
+        <div v-if="hoveredTooltip.isExcluded" class="node-tooltip__excluded-banner">
+          {{ lang === 'en'
+            ? 'Excluded (avoided on re-solve · Right-click to clear)'
+            : '已排除（重算时避开 · 右键取消排除）' }}
+        </div>
         <ul v-if="hoveredTooltip.stats.length" class="node-tooltip__stats">
           <li v-for="(line, idx) in hoveredTooltip.stats" :key="idx">{{ line }}</li>
         </ul>
@@ -105,7 +152,9 @@
         </div>
         <div v-else-if="hoveredTooltip.isVariant" class="node-tooltip__variant-hint">
           <div>
-            {{ lang === 'en' ? `Multi-choice variant (${hoveredTooltip.variantCount} options) · click to select` : `多选变体大点（共 ${hoveredTooltip.variantCount} 项）· 点亮后点击可切换` }}
+            {{ lang === 'en'
+              ? `Multi-choice variant (${hoveredTooltip.variantCount} options) · Click to preview & pick`
+              : `多选变体大点（共 ${hoveredTooltip.variantCount} 项）· 左键预览并选择变体` }}
           </div>
           <div v-if="hoveredTooltip.recommendedHint" class="node-tooltip__market-hint">
             {{ hoveredTooltip.recommendedHint }}
@@ -116,23 +165,48 @@
         </div>
         <div class="node-tooltip__footer">
           <span v-if="hoveredTooltip.isStart">{{ lang === 'en' ? 'Atlas Start Point' : '异界天赋起点（固定）' }}</span>
+          <span v-else-if="hoveredTooltip.isExcluded" class="is-excluded">
+            {{ hoveredTooltip.isVariant
+              ? (lang === 'en'
+                ? 'Click to preview variants · Right-click to unexclude'
+                : '左键预览变体（选中即解除排除并点亮）· 右键取消排除')
+              : hoverPath.length > 0
+                ? (lang === 'en'
+                  ? `Click to unexclude & allocate (+${hoverPath.length} pts) · Right-click to unexclude`
+                  : `左键解除排除并点亮（+${hoverPath.length} 点）· 右键取消排除`)
+                : (lang === 'en'
+                  ? 'Blocked by other excluded nodes · Right-click to unexclude'
+                  : '路径被其他排除节点阻断 · 右键取消排除') }}
+          </span>
           <span v-else-if="hoveredTooltip.isAllocated">
             {{ hoveredTooltip.isVariant
-              ? (lang === 'en' ? 'Allocated · Click to switch variant or unallocate' : '已点亮 · 点击切换变体或取消')
-              : (lang === 'en' ? 'Allocated · Click to unallocate' : '已点亮 · 左键取消（自动清理断连分支）') }}
+              ? (lang === 'en' ? 'Allocated · Click to switch/unallocate · Right-click to exclude' : '已点亮 · 左键切换变体或取消 · 右键排除')
+              : (lang === 'en' ? 'Allocated · Click to unallocate · Right-click to exclude' : '已点亮 · 左键取消（自动清理断连分支）· 右键排除') }}
           </span>
           <span v-else-if="hoverPath.length > 0" class="is-preview">
-            {{ lang === 'en' ? `Click to allocate (+${hoverPath.length} pts)` : `左键自动补齐路径点亮（+${hoverPath.length} 点）` }}
+            {{ hoveredTooltip.isVariant
+              ? (lang === 'en'
+                ? `Click to preview variants (allocate +${hoverPath.length} pts on pick) · Right-click to exclude`
+                : `左键查看变体（选中后点亮 +${hoverPath.length} 点）· 右键排除`)
+              : (lang === 'en'
+                ? `Click to allocate (+${hoverPath.length} pts) · Right-click to exclude`
+                : `左键自动补齐路径点亮（+${hoverPath.length} 点）· 右键排除`) }}
+          </span>
+          <span v-else-if="hoveredTooltip.isUnreachable" class="is-excluded">
+            {{ lang === 'en' ? 'Unreachable (blocked by excluded nodes)' : '路径被已排除节点阻断，无法连通' }}
           </span>
         </div>
       </template>
     </div>
 
-    <!-- 33 变体大点紧凑子选项面板（仅交互模式） -->
+    <!-- 33 变体大点紧凑子选项面板（仅交互模式；未点亮时纯预览零误选） -->
     <div
       v-if="!readonly && activeVariantNode"
       class="variant-popover"
-      :class="{ 'is-priced': Boolean(activeVariantMarket) }"
+      :class="{
+        'is-priced': Boolean(activeVariantMarket),
+        'is-preview': !activeVariantIsAllocated
+      }"
       :style="variantPopoverStyle"
       @pointerdown.stop
       @wheel.stop
@@ -140,7 +214,11 @@
       <div class="variant-popover__header">
         <div class="variant-popover__title">
           <strong>{{ activeVariantDisplay.name }}</strong>
-          <span class="variant-popover__tag">{{ lang === 'en' ? 'Variant' : '变体选择' }}</span>
+          <span class="variant-popover__tag" :class="{ 'is-preview': !activeVariantIsAllocated }">
+            {{ activeVariantIsAllocated
+              ? (lang === 'en' ? 'Variant' : '变体选择')
+              : (lang === 'en' ? 'Preview' : '未点亮 · 预览') }}
+          </span>
         </div>
         <button type="button" class="variant-popover__close" aria-label="关闭变体面板" @click="closeVariantPopover">×</button>
       </div>
@@ -166,8 +244,9 @@
           :key="opt.effect"
           type="button"
           class="variant-option-btn"
+          :disabled="!activeVariantIsAllocated && activeVariantPathCost === null"
           :class="{
-            'is-selected': Number(variants[activeVariantNode.id]) === opt.effect,
+            'is-selected': activeVariantSelectedEffectId === opt.effect,
             'is-recommended': opt.isRecommended
           }"
           @click="selectVariantOption(opt.effect)"
@@ -187,12 +266,23 @@
         </button>
       </div>
       <div class="variant-popover__actions">
-        <el-button size="small" type="danger" plain @click="unallocateActiveVariant">
+        <el-button
+          v-if="activeVariantIsAllocated"
+          size="small"
+          type="danger"
+          plain
+          @click="unallocateActiveVariant"
+        >
           {{ lang === 'en' ? 'Unallocate Node' : '取消此节点' }}
         </el-button>
+        <span v-else class="variant-popover__preview-hint">
+          {{ activeVariantPathCost !== null
+            ? (lang === 'en' ? `Pick one to allocate (+${activeVariantPathCost} pts)` : `点击选项即点亮（+${activeVariantPathCost} 点）`)
+            : (lang === 'en' ? 'Blocked by excluded nodes' : '被其他排除节点阻断，无法点亮') }}
+        </span>
         <div class="variant-popover__actions-right">
           <el-button
-            v-if="canRestoreMarketRecommended"
+            v-if="canRestoreMarketRecommended && (activeVariantIsAllocated || activeVariantPathCost !== null)"
             size="small"
             type="warning"
             plain
@@ -203,7 +293,9 @@
               : (lang === 'en' ? 'Pick Highest' : '按当前最高价选') }}
           </el-button>
           <el-button size="small" @click="closeVariantPopover">
-            {{ lang === 'en' ? 'Done' : '完成' }}
+            {{ activeVariantIsAllocated
+              ? (lang === 'en' ? 'Done' : '完成')
+              : (lang === 'en' ? 'Close' : '关闭') }}
           </el-button>
         </div>
       </div>
@@ -219,7 +311,12 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, reactive, ref, shallowRef, watch } from 'vue'
 import { ArrowDown, ArrowUp, Delete, FullScreen, RefreshLeft, Search, ZoomIn, ZoomOut } from '@element-plus/icons-vue'
-import { findShortestPath, getNodeDisplayText, searchAtlasNodes } from '@/utils/atlasTree/graph.js'
+import {
+  findShortestPath,
+  getNodeDisplayText,
+  getVariantEffectSummary,
+  searchAtlasNodes
+} from '@/utils/atlasTree/graph.js'
 import { isPriceableVariantNode } from '@/utils/atlasTree/variantPricing.js'
 import { loadAtlasSpritesAsync } from '@/utils/atlasTree/loader.js'
 import {
@@ -235,6 +332,7 @@ const MAX_SCALE = 0.56
 const props = defineProps({
   graph: { type: Object, default: null },
   allocatedNodeIds: { type: Array, default: () => [] },
+  excludedNodeIds: { type: Array, default: () => [] },
   variants: { type: Object, default: () => ({}) },
   preferredVariants: { type: Object, default: () => ({}) },
   variantMarket: { type: Object, default: null },
@@ -246,6 +344,8 @@ const props = defineProps({
 
 const emit = defineEmits([
   'toggle-node',
+  'toggle-exclude-node',
+  'clear-excluded',
   'select-variant',
   'apply-market-variant',
   'refresh-market',
@@ -281,6 +381,15 @@ let resizeObserver = null
 let unmounted = false
 
 const allocatedSet = computed(() => new Set((props.allocatedNodeIds || []).map(String)))
+const excludedSet = computed(() => new Set((props.excludedNodeIds || []).map(String)))
+
+function getEffectiveExcludedForTarget(targetId) {
+  if (excludedSet.value.size === 0) return null
+  if (!excludedSet.value.has(targetId)) return excludedSet.value
+  const next = new Set(excludedSet.value)
+  next.delete(targetId)
+  return next.size > 0 ? next : null
+}
 
 const searchResults = computed(() => {
   if (props.readonly || !props.graph || !searchQuery.value.trim()) return []
@@ -296,7 +405,7 @@ const hoverPath = computed(() => {
   if (props.readonly || !props.graph || !hoveredNodeId.value) return []
   const id = hoveredNodeId.value
   if (id === props.graph.startNodeId || allocatedSet.value.has(id)) return []
-  return findShortestPath(props.graph, allocatedSet.value, id) || []
+  return findShortestPath(props.graph, allocatedSet.value, id, getEffectiveExcludedForTarget(id)) || []
 })
 
 const KIND_LABELS = {
@@ -332,8 +441,13 @@ const hoveredTooltip = computed(() => {
   if (!node) return null
   const isEn = props.lang === 'en'
   const isAllocated = node.isStart || allocatedSet.value.has(node.id)
-  const selectedEffectId = isAllocated ? props.variants?.[node.id] : null
+  const isExcluded = !props.readonly && excludedSet.value.has(node.id)
+  const rawVariantEffect = props.variants?.[node.id] ?? props.variants?.[String(node.id)] ?? props.variants?.[Number(node.id)]
+  const selectedEffectId = isAllocated && rawVariantEffect != null ? rawVariantEffect : null
   const display = getNodeDisplayText(node, props.lang, selectedEffectId)
+  const selectedVariantSummary = selectedEffectId != null
+    ? getVariantEffectSummary(node, selectedEffectId, props.lang)
+    : null
   const secondaryName = isEn ? node.name : node.nameEn
   const categoryName = isEn ? node.categoryNameEn : node.categoryName
   const kindMap = KIND_LABELS[isEn ? 'en' : 'zh']
@@ -382,6 +496,7 @@ const hoveredTooltip = computed(() => {
     stats: display.stats,
     reminderText: display.reminderText,
     selectedEffect: display.selectedEffect,
+    selectedVariantSummary,
     selectedPriceText,
     selectedIsRecommended,
     selectionMode,
@@ -390,13 +505,16 @@ const hoveredTooltip = computed(() => {
     isVariant: node.isVariant,
     variantCount: node.variantEffects?.length || 0,
     isStart: node.isStart,
-    isAllocated
+    isAllocated,
+    isExcluded,
+    isUnreachable: !props.readonly && !isAllocated && !node.isStart && hoverPath.value.length === 0
   }
 })
 
 const tooltipStyle = computed(() => {
-  const tipW = props.readonly ? 190 : 300
-  const tipH = props.readonly ? 46 : 210
+  const isReadonlyVariant = Boolean(props.readonly && hoveredTooltip.value?.isVariant)
+  const tipW = props.readonly ? (isReadonlyVariant ? 268 : 190) : 300
+  const tipH = props.readonly ? (isReadonlyVariant ? 88 : 46) : 228
   const pad = 14
   let left = hoverPointer.x + 16
   let top = hoverPointer.y + 16
@@ -412,9 +530,30 @@ const activeVariantNode = computed(() => {
   return node
 })
 
+const activeVariantIsAllocated = computed(() => (
+  Boolean(activeVariantNode.value && allocatedSet.value.has(activeVariantNode.value.id))
+))
+
+const activeVariantSelectedEffectId = computed(() => {
+  if (!activeVariantNode.value || !activeVariantIsAllocated.value) return null
+  const raw = props.variants?.[activeVariantNode.value.id]
+  return raw != null ? Number(raw) : null
+})
+
+const activeVariantPathCost = computed(() => {
+  if (!activeVariantNode.value || activeVariantIsAllocated.value || !props.graph) return 0
+  const path = findShortestPath(
+    props.graph,
+    allocatedSet.value,
+    activeVariantNode.value.id,
+    getEffectiveExcludedForTarget(activeVariantNode.value.id)
+  )
+  return path ? path.length : null
+})
+
 const activeVariantDisplay = computed(() => {
   if (!activeVariantNode.value) return { name: '', stats: [] }
-  return getNodeDisplayText(activeVariantNode.value, props.lang, props.variants?.[activeVariantNode.value.id])
+  return getNodeDisplayText(activeVariantNode.value, props.lang, activeVariantSelectedEffectId.value)
 })
 
 const activeVariantIsPriceable = computed(() => (
@@ -453,7 +592,8 @@ const canRestoreMarketRecommended = computed(() => {
   const node = activeVariantNode.value
   const market = activeVariantMarket.value
   if (!node || !market?.recommendedEffectId) return false
-  return Number(props.variants?.[node.id]) !== Number(market.recommendedEffectId)
+  if (!activeVariantIsAllocated.value) return true
+  return activeVariantSelectedEffectId.value !== Number(market.recommendedEffectId)
 })
 
 const activeVariantOptions = computed(() => {
@@ -529,6 +669,8 @@ function drawFrame() {
     backdropCache: backdropCacheRef.value,
     camera,
     allocatedSet: allocatedSet.value,
+    excludedSet: excludedSet.value,
+    variants: props.variants,
     hoverPath: hoverPath.value,
     hoveredNodeId: hoveredNodeId.value,
     searchMatchSet: searchMatchSet.value,
@@ -754,18 +896,35 @@ function handlePointerUp(event) {
 
   if (hit.isStart) return
 
-  // 33 个变体大点：已点亮时点击弹出变体选择面板；未点亮时先自动补齐点亮再弹出面板
+  // 33 个变体大点：无论已点亮还是未点亮，点击均仅打开变体选择/预览浮层，绝不提前误点亮节点
   if (hit.isVariant) {
-    const alreadyAllocated = allocatedSet.value.has(hit.id)
-    if (!alreadyAllocated) {
-      emit('toggle-node', hit.id)
-    }
     openVariantPopoverForNode(hit.id)
     return
   }
 
   if (activeVariantNodeId.value) activeVariantNodeId.value = null
   emit('toggle-node', hit.id)
+}
+
+function handleContextMenu(event) {
+  if (props.readonly || !props.graph) return
+  const rect = canvasRef.value?.getBoundingClientRect()
+  if (!rect) return
+  const localX = event.clientX - rect.left
+  const localY = event.clientY - rect.top
+  const worldPt = screenToWorld(localX, localY)
+  const hit = hitTestAtlasNode(props.graph, worldPt.x, worldPt.y, camera.scale < 0.08 ? 1.35 : 1.08)
+  if (!hit || hit.isStart) return
+  if (activeVariantNodeId.value === hit.id) {
+    activeVariantNodeId.value = null
+  }
+  emit('toggle-exclude-node', hit.id)
+}
+
+function handleKeyDown(event) {
+  if (event.key === 'Escape' && activeVariantNodeId.value) {
+    closeVariantPopover()
+  }
 }
 
 function handlePointerCancel(event) {
@@ -840,10 +999,14 @@ watch(() => props.graph, (nextGraph) => {
 })
 
 watch(
-  [() => props.allocatedNodeIds, () => props.variants, () => props.lang],
-  () => {
-    if (activeVariantNodeId.value && !allocatedSet.value.has(activeVariantNodeId.value)) {
-      activeVariantNodeId.value = null
+  [() => props.allocatedNodeIds, () => props.excludedNodeIds, () => props.variants, () => props.lang],
+  ([_nextAllocated], [prevAllocated]) => {
+    if (activeVariantNodeId.value) {
+      const wasAllocated = Array.isArray(prevAllocated) && prevAllocated.includes(activeVariantNodeId.value)
+      const isNowAllocated = allocatedSet.value.has(activeVariantNodeId.value)
+      if (wasAllocated && !isNowAllocated) {
+        activeVariantNodeId.value = null
+      }
     }
     scheduleRender()
   },
@@ -852,6 +1015,9 @@ watch(
 
 onMounted(async () => {
   unmounted = false
+  if (typeof window !== 'undefined') {
+    window.addEventListener('keydown', handleKeyDown)
+  }
   syncCanvasSize()
   if (typeof ResizeObserver === 'function' && containerRef.value) {
     resizeObserver = new ResizeObserver(syncCanvasSize)
@@ -877,6 +1043,9 @@ onMounted(async () => {
 
 onBeforeUnmount(() => {
   unmounted = true
+  if (typeof window !== 'undefined') {
+    window.removeEventListener('keydown', handleKeyDown)
+  }
   resizeObserver?.disconnect()
   resizeObserver = null
   if (rafId != null) cancelAnimationFrame(rafId)
@@ -888,6 +1057,7 @@ defineExpose({
   fitToAllocated,
   focusNode,
   openVariantPopoverForNode,
+  closeVariantPopover,
   zoomBy
 })
 </script>
@@ -967,6 +1137,56 @@ defineExpose({
   color: #8b939e;
 }
 
+.canvas-hud-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  pointer-events: none;
+}
+
+.canvas-excluded-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 10px;
+  border-radius: var(--border-radius-sm);
+  border: 1px solid rgba(239, 83, 80, 0.56);
+  background: rgba(34, 12, 14, 0.9);
+  color: #ffc2c0;
+  font-size: 12px;
+  font-weight: 600;
+  backdrop-filter: blur(6px);
+  pointer-events: auto;
+  white-space: nowrap;
+}
+
+.canvas-excluded-chip__dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #ff5c5c;
+  box-shadow: 0 0 6px rgba(255, 92, 92, 0.7);
+  flex-shrink: 0;
+}
+
+.canvas-excluded-chip__clear {
+  border: 0;
+  padding: 1px 6px;
+  border-radius: 3px;
+  background: rgba(239, 83, 80, 0.22);
+  color: #ffe2e0;
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color 0.14s ease;
+
+  &:hover {
+    background: rgba(239, 83, 80, 0.38);
+  }
+}
+
 .canvas-controls-group {
   display: inline-flex;
   align-items: center;
@@ -994,6 +1214,22 @@ defineExpose({
   color: var(--text-primary);
 }
 
+:global(html.app-light-theme .atlas-canvas-shell .canvas-excluded-chip) {
+  background: rgba(254, 242, 242, 0.96);
+  border-color: rgba(220, 38, 38, 0.42);
+  color: #991b1b;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.16);
+}
+
+:global(html.app-light-theme .atlas-canvas-shell .canvas-excluded-chip__clear) {
+  background: rgba(220, 38, 38, 0.12);
+  color: #991b1b;
+
+  &:hover {
+    background: rgba(220, 38, 38, 0.22);
+  }
+}
+
 :global(html.app-light-theme .atlas-canvas-shell .search-empty) {
   color: var(--text-secondary);
 }
@@ -1015,12 +1251,68 @@ defineExpose({
 
   &.is-readonly-tip {
     width: auto;
-    max-width: 220px;
-    padding: 4px 8px;
+    max-width: 240px;
+    padding: 5px 9px;
     border-radius: 0;
     border-color: #846037;
-    background: rgba(10, 9, 8, 0.94);
+    background: rgba(10, 9, 8, 0.96);
+
+    &.has-readonly-variant {
+      min-width: 170px;
+      max-width: 268px;
+      padding: 6px 10px;
+    }
   }
+}
+
+.node-tooltip__readonly-variant {
+  margin-top: 5px;
+  padding-top: 5px;
+  border-top: 1px solid rgba(132, 96, 55, 0.48);
+}
+
+.node-tooltip__readonly-selected {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 4px;
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.node-tooltip__readonly-label {
+  color: #a8c7d8;
+  font-size: 11px;
+  font-weight: 600;
+  flex-shrink: 0;
+}
+
+.node-tooltip__readonly-value {
+  color: #8cecff;
+  font-weight: 700;
+}
+
+.node-tooltip__readonly-detail {
+  margin-top: 2px;
+  font-size: 11px;
+  color: #d6cbb2;
+  line-height: 1.38;
+}
+
+.node-tooltip__readonly-unselected {
+  font-size: 11px;
+  color: #a69c88;
+}
+
+.node-tooltip__excluded-banner {
+  margin-top: 6px;
+  padding: 4px 7px;
+  border-radius: 4px;
+  background: rgba(239, 83, 80, 0.18);
+  border: 1px solid rgba(239, 83, 80, 0.48);
+  color: #ff9c9a;
+  font-size: 11px;
+  font-weight: 600;
 }
 
 .node-tooltip__header {
@@ -1167,6 +1459,11 @@ defineExpose({
     color: #7ee4fb;
     font-weight: 600;
   }
+
+  .is-excluded {
+    color: #ff9c9a;
+    font-weight: 600;
+  }
 }
 
 .variant-popover {
@@ -1211,6 +1508,12 @@ defineExpose({
   font-weight: 600;
   background: var(--el-color-primary-light-9);
   color: var(--brand-color);
+
+  &.is-preview {
+    background: var(--surface-2);
+    color: var(--text-secondary);
+    border: 1px solid var(--border-base);
+  }
 }
 
 .variant-popover__close {
@@ -1302,9 +1605,14 @@ defineExpose({
   cursor: pointer;
   transition: border-color 0.14s ease, background-color 0.14s ease;
 
-  &:hover {
+  &:hover:not(:disabled) {
     border-color: var(--brand-color);
     background: var(--surface-hover);
+  }
+
+  &:disabled {
+    opacity: 0.55;
+    cursor: not-allowed;
   }
 
   &.is-selected {
@@ -1394,6 +1702,12 @@ defineExpose({
   margin-top: 10px;
   padding-top: 8px;
   border-top: 1px solid var(--border-lighter);
+}
+
+.variant-popover__preview-hint {
+  font-size: 11.5px;
+  color: var(--text-secondary);
+  min-width: 0;
 }
 
 .variant-popover__actions-right {

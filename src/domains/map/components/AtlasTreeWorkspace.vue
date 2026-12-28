@@ -13,6 +13,7 @@
           ref="canvasRef"
           :graph="store.graph"
           :allocated-node-ids="store.allocatedNodeIds"
+          :excluded-node-ids="store.excludedNodeIds"
           :variants="store.variants"
           :preferred-variants="store.preferredVariants"
           :variant-market="store.variantMarket"
@@ -20,6 +21,8 @@
           :lang="store.lang"
           :can-undo="store.undoStack.length > 0"
           @toggle-node="handleToggleNode"
+          @toggle-exclude-node="handleToggleExcludeNode"
+          @clear-excluded="handleClearExcluded"
           @select-variant="handleSelectVariant"
           @apply-market-variant="handleApplyMarketVariant"
           @refresh-market="handleRefreshMarket"
@@ -42,6 +45,14 @@ const canvasRef = ref(null)
 
 function handleToggleNode(nodeId) {
   store.toggleNode(nodeId)
+}
+
+function handleToggleExcludeNode(nodeId) {
+  store.toggleExcludeNode(nodeId)
+}
+
+function handleClearExcluded() {
+  store.clearExcludedNodes()
 }
 
 function handleSelectVariant(nodeId, effectId) {
