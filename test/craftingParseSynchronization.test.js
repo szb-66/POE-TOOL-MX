@@ -1823,3 +1823,201 @@ print(json.dumps({
   assert.equal(result.craft_moved, true)
   assert.deepEqual(result.craft_nudge_calls, [[320, 440]])
 })
+
+test('Item 621 盲审 P1 真实链路回归（不 mock detect_depleted_currency）：全局复制故障不误报耗尽且不清零库存，单格真实耗尽准确报 CURRENCY_DEPLETED', () => {
+  const result = runPython(`
+import json
+import map_rolling_template as map_mod
+import poe_runtime_common as common
+
+def run_real_chain(scenario):
+    # 恢复真实函数，绝不 mock detect_depleted_currency / verify_currency_available / send_copy_command / wait_for_clipboard_change
+    map_mod.is_running = True
+    map_mod.fatal_error_reason = None
+    map_mod.last_currency_error = None
+    map_mod.use_windows_api = True
+    map_mod._adaptive_hover_controller = None
+    map_mod.mouse_move_delay = 0.0
+    map_mod.MODIFIER_SETTLE_SECONDS = 0.0
+    map_mod.KEY_HOLD_SECONDS = 0.0
+    map_mod.BUTTON_HOLD_SECONDS = 0.0
+    map_mod.RELEASE_SETTLE_SECONDS = 0.0
+    map_mod.CLIPBOARD_RESPONSE_MIN_SECONDS = 0.01
+    map_mod.map_config = {"targetKind": "atlas", "method": "chaos" if scenario == "single_candidate_probe" else "alchemy"}
+    map_mod.required_currency_types = ["scouring", "alchemy"] if scenario != "single_candidate_probe" else ["chaos", "alchemy"]
+    map_mod.currency_positions = {
+        "scouring": {"x": 110, "y": 210},
+        "alchemy": {"x": 120, "y": 220},
+        "chaos": {"x": 130, "y": 230},
+    }
+    map_mod.currency_remaining_counts = {"scouring": 500, "alchemy": 500, "chaos": 500}
+    map_mod.currency_expected_names = {
+        "scouring": ["重铸石"],
+        "alchemy": ["点金石"],
+        "chaos": ["混沌石"],
+    }
+    map_mod.verified_currency_types = {"scouring", "alchemy", "chaos"}
+
+    cursor = [500, 600]
+    clock = {"t": 0.0}
+    seq = {"n": 10}
+    clipboard_state = {"text": "OLD"}
+
+    class DummyKey:
+        ctrl = "ctrl"
+        shift = "shift"
+        alt = "alt"
+        shift_l = "shift_l"
+        shift_r = "shift_r"
+        ctrl_l = "ctrl_l"
+        ctrl_r = "ctrl_r"
+        alt_l = "alt_l"
+        alt_r = "alt_r"
+
+    class DummyKeyboard:
+        def press(self, key):
+            if key == "c":
+                pos = tuple(cursor)
+                if scenario == "global_openclipboard_error":
+                    # 序列号变化但系统剪贴板持续锁死
+                    seq["n"] += 1
+                elif scenario == "global_seq_unchanged":
+                    # 游戏卡顿/遮挡导致序列号完全不变化
+                    pass
+                elif scenario == "single_depleted_other_alive":
+                    # 地图格 (500,600) 与重铸格 (110,210) 为空，点金格 (120,220) 正常读出文本
+                    if pos == (120, 220):
+                        seq["n"] += 1
+                        clipboard_state["text"] = "物品类别: 可堆叠通货\\n点金石\\n堆叠数量: 120/5000"
+                elif scenario == "single_candidate_probe":
+                    # 仅校验 chaos (130,230) 为空，但额外探针点金格 (120,220) 正常读出文本证明剪贴板存活
+                    if pos == (120, 220):
+                        seq["n"] += 1
+                        clipboard_state["text"] = "物品类别: 可堆叠通货\\n点金石\\n堆叠数量: 88/5000"
+        def release(self, _key):
+            pass
+
+    class FakePyperclip:
+        @staticmethod
+        def paste():
+            if scenario == "global_openclipboard_error":
+                raise OSError("OpenClipboard failed")
+            return clipboard_state["text"]
+
+    orig_sleep = map_mod.time.sleep
+    orig_monotonic = map_mod.time.monotonic
+    orig_seq = map_mod.GetClipboardSequenceNumber
+    orig_clip = map_mod.pyperclip
+    orig_kb = map_mod.keyboard_controller
+    orig_key = map_mod.Key
+    orig_fg = map_mod.require_game_foreground
+    orig_get_pos = map_mod.get_cursor_pos_windows_api
+    orig_set_pos = map_mod.set_cursor_pos_windows_api
+    orig_nudge = map_mod.nudge_mouse_hover
+    orig_eval = map_mod.evaluate_currency_clipboard
+    orig_wait_seq = map_mod.wait_for_clipboard_sequence_change
+
+    try:
+        map_mod.time.sleep = lambda s: clock.__setitem__("t", clock["t"] + max(0.0, float(s)))
+        map_mod.time.monotonic = lambda: clock["t"]
+        map_mod.GetClipboardSequenceNumber = lambda: seq["n"]
+        map_mod.pyperclip = FakePyperclip
+        map_mod.keyboard_controller = DummyKeyboard()
+        map_mod.Key = DummyKey
+        map_mod.require_game_foreground = lambda: True
+        map_mod.get_cursor_pos_windows_api = lambda: tuple(cursor)
+        def fake_set(x, y):
+            cursor[0], cursor[1] = x, y
+            return True
+        map_mod.set_cursor_pos_windows_api = fake_set
+        map_mod.nudge_mouse_hover = lambda _x=None, _y=None: True
+        map_mod.evaluate_currency_clipboard = lambda cur, txt: common.evaluate_currency_identity_local(
+            txt, cur, currency_expected_names=map_mod.currency_expected_names, currency_names=map_mod.CURRENCY_NAMES
+        )
+        map_mod.wait_for_clipboard_sequence_change = lambda *a, **kw: common.wait_for_clipboard_sequence_change(
+            *a, **{**kw, "sleep_fn": map_mod.time.sleep, "clock_fn": map_mod.time.monotonic}
+        )
+
+        target_currencies = ("chaos",) if scenario == "single_candidate_probe" else ("scouring", "alchemy")
+        outcome = map_mod.read_current_rolling_target(500, 600, attempts=3, currencies_to_verify=target_currencies)
+        return {
+            "outcome": outcome,
+            "counts": dict(map_mod.currency_remaining_counts),
+            "last_currency_error": map_mod.last_currency_error,
+        }
+    finally:
+        map_mod.time.sleep = orig_sleep
+        map_mod.time.monotonic = orig_monotonic
+        map_mod.GetClipboardSequenceNumber = orig_seq
+        map_mod.pyperclip = orig_clip
+        map_mod.keyboard_controller = orig_kb
+        map_mod.Key = orig_key
+        map_mod.require_game_foreground = orig_fg
+        map_mod.get_cursor_pos_windows_api = orig_get_pos
+        map_mod.set_cursor_pos_windows_api = orig_set_pos
+        map_mod.nudge_mouse_hover = orig_nudge
+        map_mod.evaluate_currency_clipboard = orig_eval
+        map_mod.wait_for_clipboard_sequence_change = orig_wait_seq
+
+# 额外验证 verify_currency_available 在 send_copy_command 返回 None（复制指令异常）时不判耗尽、不清零库存
+map_mod.is_running = True
+map_mod.currency_positions = {"scouring": {"x": 110, "y": 210}}
+map_mod.currency_remaining_counts = {"scouring": 321}
+orig_move = map_mod.move_mouse
+orig_seq_fn = map_mod.GetClipboardSequenceNumber
+orig_clip_mod = map_mod.pyperclip
+orig_send_copy = map_mod.send_copy_command
+try:
+    map_mod.move_mouse = lambda _x, _y: True
+    map_mod.GetClipboardSequenceNumber = lambda: 77
+    map_mod.pyperclip = type("C", (), {"paste": staticmethod(lambda: "OLD")})
+    map_mod.send_copy_command = lambda *_a, **_kw: None
+    copy_error_status = map_mod.verify_currency_available("scouring")
+    copy_error_counts = dict(map_mod.currency_remaining_counts)
+finally:
+    map_mod.move_mouse = orig_move
+    map_mod.GetClipboardSequenceNumber = orig_seq_fn
+    map_mod.pyperclip = orig_clip_mod
+    map_mod.send_copy_command = orig_send_copy
+
+print(json.dumps({
+    "openclip": run_real_chain("global_openclipboard_error"),
+    "seq_unchanged": run_real_chain("global_seq_unchanged"),
+    "single_depleted": run_real_chain("single_depleted_other_alive"),
+    "single_candidate_probe": run_real_chain("single_candidate_probe"),
+    "copy_error_status": copy_error_status,
+    "copy_error_counts": copy_error_counts,
+}, ensure_ascii=False))
+`)
+
+  // 1. 全局 OpenClipboard 异常：必须忠实报“复制当前目标失败”，不得误报 CURRENCY_DEPLETED，不得清零库存
+  assert.equal(result.openclip.outcome.error, '复制当前目标失败')
+  assert.equal(result.openclip.outcome.errorCode, undefined)
+  assert.deepEqual(result.openclip.counts, { scouring: 500, alchemy: 500, chaos: 500 })
+  assert.equal(result.openclip.last_currency_error, null)
+
+  // 2. 全局序列号不变化：必须忠实报“复制当前目标失败”，不得误报 CURRENCY_DEPLETED，不得清零库存
+  assert.equal(result.seq_unchanged.outcome.error, '复制当前目标失败')
+  assert.equal(result.seq_unchanged.outcome.errorCode, undefined)
+  assert.deepEqual(result.seq_unchanged.counts, { scouring: 500, alchemy: 500, chaos: 500 })
+  assert.equal(result.seq_unchanged.last_currency_error, null)
+
+  // 3. 单格真实耗尽 + 另一格正常读出文本：准确确认重铸石耗尽，清零重铸石并同步点金石库存
+  assert.equal(result.single_depleted.outcome.errorCode, 'CURRENCY_DEPLETED')
+  assert.equal(result.single_depleted.outcome.currency, 'scouring')
+  assert.match(result.single_depleted.outcome.error, /重铸石已用完/)
+  assert.equal(result.single_depleted.counts.scouring, 0)
+  assert.equal(result.single_depleted.counts.alchemy, 120)
+
+  // 4. 仅 1 种候选通货（chaos）空复制 + 额外存活探针（alchemy）正常读出文本：准确确认混沌石耗尽
+  assert.equal(result.single_candidate_probe.outcome.errorCode, 'CURRENCY_DEPLETED')
+  assert.equal(result.single_candidate_probe.outcome.currency, 'chaos')
+  assert.match(result.single_candidate_probe.outcome.error, /混沌石已用完/)
+  assert.equal(result.single_candidate_probe.counts.chaos, 0)
+  assert.equal(result.single_candidate_probe.counts.alchemy, 88)
+
+  // 5. verify_currency_available 遇到 clipboard_text is None（复制指令异常）：返回 uncertain=True 且不清零库存
+  assert.equal(result.copy_error_status.uncertain, true)
+  assert.equal(result.copy_error_status.depleted, false)
+  assert.deepEqual(result.copy_error_counts, { scouring: 321 })
+})

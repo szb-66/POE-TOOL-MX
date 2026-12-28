@@ -355,7 +355,7 @@ def record_currency_stack_size(currency, clipboard_text):
         currency_remaining_counts[currency] = count
     return count
 
-def verify_currency_available(currency):
+def verify_currency_available(currency, update_counts=True):
     """按需实时核验通货坐标下是否仍有可用目标通货；有剩余时同步刷新库存计数。"""
     if not currency or GetClipboardSequenceNumber is None:
         return {"available": True, "depleted": False, "uncertain": True}
@@ -375,13 +375,17 @@ def verify_currency_available(currency):
     clipboard_text = send_copy_command(sequence_before, before_text, allow_unchanged_text=True)
     if not is_running:
         return {"available": True, "depleted": False, "uncertain": True}
+    if clipboard_text is None:
+        return {"available": True, "depleted": False, "uncertain": True, "copyError": True}
     if not clipboard_text:
-        currency_remaining_counts[currency] = 0
-        return {"available": False, "depleted": True, "remaining": 0}
+        if update_counts:
+            currency_remaining_counts[currency] = 0
+        return {"available": False, "depleted": True, "remaining": 0, "clipboardAlive": False, "emptyCopy": True}
     try:
         if GetClipboardSequenceNumber() == sequence_before:
-            currency_remaining_counts[currency] = 0
-            return {"available": False, "depleted": True, "remaining": 0}
+            if update_counts:
+                currency_remaining_counts[currency] = 0
+            return {"available": False, "depleted": True, "remaining": 0, "clipboardAlive": False, "emptyCopy": True}
     except Exception:
         return {"available": True, "depleted": False, "uncertain": True}
     evaluator = globals().get("evaluate_currency_clipboard")
@@ -395,15 +399,17 @@ def verify_currency_available(currency):
         matched = currency_identity_matches(currency, actual)
         remaining = None
     if not matched:
-        currency_remaining_counts[currency] = 0
-        return {"available": False, "depleted": True, "remaining": 0, "actual": actual}
+        if update_counts:
+            currency_remaining_counts[currency] = 0
+        return {"available": False, "depleted": True, "remaining": 0, "actual": actual, "clipboardAlive": True, "mismatched": True}
     if remaining is None:
         remaining = parse_currency_stack_size(clipboard_text)
     if remaining is not None:
-        currency_remaining_counts[currency] = remaining
+        if update_counts:
+            currency_remaining_counts[currency] = remaining
         if remaining <= 0:
-            return {"available": False, "depleted": True, "remaining": 0}
-    return {"available": True, "depleted": False, "remaining": remaining}
+            return {"available": False, "depleted": True, "remaining": 0, "clipboardAlive": True}
+    return {"available": True, "depleted": False, "remaining": remaining, "clipboardAlive": True}
 
 def ensure_currency_available(currency):
     """第一层拦截：仅在内存追踪库存归零时实时复核通货格，正常有库存时 O(1) 零开销放行。"""
@@ -429,25 +435,131 @@ def ensure_currency_available(currency):
         return False
     return True
 
-def detect_depleted_currency(currencies):
-    """第二层兜底：当通货使用后物品无变化时，按顺序实时核验涉及的通货格是否已耗尽。"""
+def detect_depleted_currency(currencies, require_clipboard_liveness=False):
+    """第二层兜底：当通货使用后物品无变化或连续复制失败时，核验涉及的通货格是否已耗尽。
+
+    require_clipboard_liveness=True 用于目标格连续复制失败（not copied_any）场景：
+    先在不修改库存的前提下探查候选通货；仅当存在明确剪贴板存活证据（至少一格读出有效文本，
+    或明确读出 mismatched / remaining <= 0）时才确认空复制格为 CURRENCY_DEPLETED 并清零对应库存；
+    若目标格与所有被探查通货格均为空复制/超时/异常，则视为全局复制链路故障，返回 None 且不污染库存。
+    """
     global last_currency_error
     verifier = globals().get("verify_currency_available")
     if not callable(verifier):
         return None
+
+    def _emit_depleted(currency):
+        global last_currency_error
+        cname = CURRENCY_NAMES.get(currency, currency) if "CURRENCY_NAMES" in globals() else currency
+        reason = f"{cname}已用完，已自动停止地图制作"
+        last_currency_error = {"code": "CURRENCY_DEPLETED", "reason": reason, "currency": currency}
+        emit_fn = globals().get("emit_crafting_operation")
+        if callable(emit_fn):
+            emit_fn("input", currency, "failed", "CURRENCY_DEPLETED", reason)
+        print(f"  > [停止] {reason}")
+        return {"error": reason, "errorCode": "CURRENCY_DEPLETED", "currency": currency}
+
+    if not require_clipboard_liveness:
+        for currency in currencies:
+            if not currency:
+                continue
+            status = verifier(currency)
+            if isinstance(status, dict) and status.get("depleted"):
+                return _emit_depleted(currency)
+        return None
+
+    def _probe_readonly(currency):
+        try:
+            return verifier(currency, update_counts=False)
+        except TypeError:
+            return verifier(currency)
+
+    ordered_candidates = []
     for currency in currencies:
-        if not currency:
+        if currency and currency not in ordered_candidates:
+            ordered_candidates.append(currency)
+    if not ordered_candidates:
+        return None
+
+    probed = set()
+    clipboard_alive = False
+    confirmed_depleted = []
+    empty_depleted = []
+    observed_remaining = {}
+
+    for currency in ordered_candidates:
+        if not is_running:
+            return None
+        probed.add(currency)
+        status = _probe_readonly(currency)
+        if not isinstance(status, dict) or status.get("uncertain"):
             continue
-        status = verifier(currency)
-        if isinstance(status, dict) and status.get("depleted"):
-            cname = CURRENCY_NAMES.get(currency, currency) if "CURRENCY_NAMES" in globals() else currency
-            reason = f"{cname}已用完，已自动停止地图制作"
-            last_currency_error = {"code": "CURRENCY_DEPLETED", "reason": reason, "currency": currency}
-            emit_fn = globals().get("emit_crafting_operation")
-            if callable(emit_fn):
-                emit_fn("input", currency, "failed", "CURRENCY_DEPLETED", reason)
-            print(f"  > [停止] {reason}")
-            return {"error": reason, "errorCode": "CURRENCY_DEPLETED", "currency": currency}
+        if status.get("depleted"):
+            if status.get("clipboardAlive") is True or status.get("mismatched"):
+                clipboard_alive = True
+                confirmed_depleted.append(currency)
+                break
+            empty_depleted.append(currency)
+        else:
+            clipboard_alive = True
+            rem = status.get("remaining")
+            if rem is not None:
+                observed_remaining[currency] = rem
+
+    if not is_running:
+        return None
+
+    # 若候选均为空复制且尚无剪贴板存活证据（如混沌模式仅 1 种候选通货），借用 1 个其他已定位且预计有库存的通货格做存活探针
+    if not confirmed_depleted and empty_depleted and not clipboard_alive:
+        positions = globals().get("currency_positions") or {}
+        counts = globals().get("currency_remaining_counts") or {}
+        extra_pool = []
+        for source in (
+            globals().get("required_currency_types") or (),
+            globals().get("verified_currency_types") or (),
+            positions.keys(),
+        ):
+            for other in source:
+                if not other or other in probed or other in extra_pool:
+                    continue
+                pos = positions.get(other)
+                if not isinstance(pos, dict) or (int(pos.get("x", 0)) == 0 and int(pos.get("y", 0)) == 0):
+                    continue
+                if counts.get(other) == 0:
+                    continue
+                extra_pool.append(other)
+
+        for probe_currency in extra_pool:
+            if not is_running:
+                return None
+            probed.add(probe_currency)
+            probe_status = _probe_readonly(probe_currency)
+            if not isinstance(probe_status, dict) or probe_status.get("uncertain"):
+                continue
+            if probe_status.get("clipboardAlive") is True or probe_status.get("mismatched") or not probe_status.get("depleted"):
+                clipboard_alive = True
+                rem = probe_status.get("remaining")
+                if not probe_status.get("depleted") and rem is not None:
+                    observed_remaining[probe_currency] = rem
+            # 完成 1 次有效（非 uncertain）探针即停止，避免全局故障时逐格遍历拖慢停止
+            break
+
+    counts_map = globals().get("currency_remaining_counts")
+    if isinstance(counts_map, dict):
+        for cur, rem in observed_remaining.items():
+            counts_map[cur] = rem
+
+    depleted_currency = None
+    if confirmed_depleted:
+        depleted_currency = confirmed_depleted[0]
+    elif empty_depleted and clipboard_alive:
+        depleted_currency = empty_depleted[0]
+
+    if depleted_currency:
+        if isinstance(counts_map, dict):
+            counts_map[depleted_currency] = 0
+        return _emit_depleted(depleted_currency)
+
     return None
 
 def _quick_probe_currency_at_position(currency):
@@ -1347,7 +1459,10 @@ def read_current_rolling_target(x, y, attempts=3, allow_unchanged_text=False, em
                         ordered.append(cur)
                 candidate_currencies = tuple(ordered)
             if candidate_currencies:
-                depleted = detector(candidate_currencies)
+                try:
+                    depleted = detector(candidate_currencies, require_clipboard_liveness=True)
+                except TypeError:
+                    depleted = detector(candidate_currencies)
                 if isinstance(depleted, dict) and depleted.get("error"):
                     if operation_logger:
                         operation_logger(
