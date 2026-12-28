@@ -20,7 +20,7 @@
             <el-tag v-if="clientSizeText" size="small" type="info">{{ clientSizeText }}</el-tag>
           </div>
           <p class="flask-calibration-desc">
-            绿色实线框对应已启用槽位的进度条核心检测区；若与游戏内黄色进度条有偏差，可点击下方「框选校准药剂栏」重新对齐。
+            外框对齐各药剂底部黑色进度槽（绿色实线为已启用槽位，左半段高亮为核心检测区）；若与实机槽位有偏差，可点击下方「框选校准药剂栏」重新对齐。
           </p>
         </div>
         <CalibrationVisualExample

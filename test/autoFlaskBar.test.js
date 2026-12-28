@@ -688,6 +688,35 @@ test('Python 视觉自动喝药全链路：暖黄检测、末端残余、消失�
   const cfgPath = path.join(tempDir, 'potion_auto_flask.json')
   try {
     const exampleWebp = path.join(ROOT, 'src/assets/images/title-calibration/flask-bar-example.webp')
+    const parityCases = [
+      ['cn', { left: 0, top: 0, width: 1920, height: 1080 }],
+      ['international', { left: 0, top: 0, width: 1920, height: 1080 }],
+      ['cn', { left: 0, top: 0, width: 2560, height: 1440 }],
+      ['international', { left: 0, top: 0, width: 2560, height: 1440 }],
+      ['cn', { left: 0, top: 0, width: 3840, height: 2036 }],
+      ['cn', { left: 0, top: 0, width: 3840, height: 2160 }],
+      ['international', { left: 0, top: 0, width: 3840, height: 2160 }]
+    ].map(([serverId, rect]) => {
+      const geo = estimateFlaskBarGeometry(rect, { serverId })
+      const cap = geo.captureRegion
+      return {
+        serverId,
+        rect,
+        captureRegion: [cap.left, cap.top, cap.right, cap.bottom],
+        slotBoxes: geo.slots.map(s => [
+          s.slotRegion.left - cap.left,
+          s.slotRegion.top - cap.top,
+          s.slotRegion.right - cap.left,
+          s.slotRegion.bottom - cap.top
+        ]),
+        coreBoxes: geo.slots.map(s => [
+          s.sampleRegion.left - cap.left,
+          s.sampleRegion.top - cap.top,
+          s.sampleRegion.right - cap.left,
+          s.sampleRegion.bottom - cap.top
+        ])
+      }
+    })
     const pythonCheck = `
 import copy, importlib.util, json, threading, time
 import numpy as np
@@ -696,6 +725,14 @@ from PIL import Image
 spec = importlib.util.spec_from_file_location("combat_assist", r"${path.join(ROOT, 'src/assets/scripts/combat_assist_template.py')}")
 mod = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(mod)
+
+# 0. JS 与 Python 两端在 1080p / 1440p / 2036p / 4K 跨区服 0px 严格一致
+for case in json.loads(r'''${JSON.stringify(parityCases)}'''):
+    lay = mod.compute_flask_bar_layout(case["rect"], server_id=case["serverId"])
+    cap = lay["capture_region"]
+    assert [cap["left"], cap["top"], cap["right"], cap["bottom"]] == case["captureRegion"], (case, cap)
+    assert [list(b) for b in lay["slot_boxes"]] == case["slotBoxes"], (case, lay["slot_boxes"])
+    assert [list(b) for b in lay["core_boxes"]] == case["coreBoxes"], (case, lay["core_boxes"])
 
 def wait_until(predicate, timeout=3.0, step=0.01, desc="condition"):
     deadline = time.monotonic() + timeout
@@ -722,14 +759,20 @@ assert mod.detect_warm_yellow_bar(make_patch(bar_cols=24, bar_bgr=(40, 45, 210))
 
 # 2. 实机示例图 flask-bar-example.webp 精准检测（槽 2 亮起，其余 4 槽熄灭）与 HUD 守卫
 img_bgr = np.array(Image.open(r"${exampleWebp}").convert("RGB"))[:, :, ::-1].copy()
-# flask-bar-example.webp 裁自 2036p 实机图 (x=45..660, y=60..332)，槽 1 左缘在 crop 内 x=148
+# flask-bar-example.webp 裁自 2036p 实机图 (x=45..660, y=60..332)，槽 1 黑色槽左缘在 crop 内 x=148，客户区底边在 crop 内 y=268
 layout = mod.compute_flask_bar_layout({"left": 0, "top": 0, "right": 3840, "bottom": 2036}, server_id="cn")
 cap = layout["capture_region"]
-offset_x = int(round(308 * (2036 / 1080))) - 148
-offset_y = 2036 - 272
+offset_x = int(round(mod.FLASK_BAR_DEFAULTS["cn"]["barLeft"] * (2036 / 1080))) - 148
+offset_y = 2036 - 268
 roi_real = img_bgr[cap["top"] - offset_y:cap["bottom"] - offset_y, cap["left"] - offset_x:cap["right"] - offset_x].copy()
 vis_real, actives_real = mod.inspect_flask_bar_frame(roi_real, layout)
 assert vis_real is True and actives_real == [False, True, False, False, False], (vis_real, actives_real)
+for idx, (cx0, cy0, cx1, cy1) in enumerate(layout["core_boxes"]):
+    act_i, metrics_i = mod.detect_warm_yellow_bar(roi_real[cy0:cy1, cx0:cx1])
+    if idx == 1:
+        assert act_i is True and metrics_i["max_run_ratio"] == 1.0, (idx, act_i, metrics_i)
+    else:
+        assert act_i is False and metrics_i["max_run_ratio"] == 0.0, (idx, act_i, metrics_i)
 
 roi_all_off = roi_real.copy()
 sl, st, sr, sb = layout["slot_boxes"][1]

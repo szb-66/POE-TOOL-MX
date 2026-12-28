@@ -87,25 +87,26 @@ export const POE_HUD_FAUSTUS_OVERLAY_BOX = Object.freeze({
 })
 
 // 底部 5 槽药剂栏进度条左锚定 HUD 基准几何（1920×1080 等效像素，随 clientHeight / 1080 等比缩放）：
-// - 国服（cn）生命球右侧多出一列功能菜单/快捷按钮，药剂栏相对国际服右移 ~58·s
-// - 5 槽内槽相对总跨度占比由实机截图精确标定：slotStart = i * 0.215，slotWidth = 0.140（4*0.215 + 0.140 = 1.000）
-// - 单槽采样区取左半段 [12%, 58%] 核心区，避开最左金属框并在黄条将尽前保持稳定命中
+// - 国服（cn）生命球右侧多出一列功能菜单/快捷按钮，药剂栏相对国际服右移 ~58·s（实测 58.36·s）
+// - 以药剂底部 5 个完整黑色进度槽的纯客户区物理像素实测标定：
+//   单槽宽 ~31.7·s、槽节距 ~46.3·s、5 槽总跨度 217·s，slotStart = i * 0.2135，slotWidth = 0.146（4*0.2135 + 0.146 = 1.000）
+// - 单槽采样区取左半段 [8%, 56%] 安全核心区，避开左侧石柱并在黄条缩至最左端尽头前持续命中
 export const POE_HUD_FLASK_SLOT_COUNT = 5
-export const POE_HUD_FLASK_SLOT_START_RATIOS = Object.freeze([0, 0.215, 0.43, 0.645, 0.86])
-export const POE_HUD_FLASK_SLOT_WIDTH_RATIO = 0.14
-export const POE_HUD_FLASK_CORE_X_RANGE = Object.freeze([0.12, 0.58])
+export const POE_HUD_FLASK_SLOT_START_RATIOS = Object.freeze([0, 0.2135, 0.427, 0.6405, 0.854])
+export const POE_HUD_FLASK_SLOT_WIDTH_RATIO = 0.146
+export const POE_HUD_FLASK_CORE_X_RANGE = Object.freeze([0.08, 0.56])
 export const POE_HUD_FLASK_BAR_DEFAULTS = Object.freeze({
   cn: Object.freeze({
-    barLeft: 308,
-    barWidth: 216,
+    barLeft: 313,
+    barWidth: 217,
     barTopFromBottom: 11.5,
     barBottomFromBottom: 4.5,
     frameTopFromBottom: 108,
     frameBottomFromBottom: 4
   }),
   international: Object.freeze({
-    barLeft: 250,
-    barWidth: 216,
+    barLeft: 255,
+    barWidth: 217,
     barTopFromBottom: 11.5,
     barBottomFromBottom: 4.5,
     frameTopFromBottom: 108,

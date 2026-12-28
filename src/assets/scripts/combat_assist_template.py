@@ -5,6 +5,7 @@ from contextlib import contextmanager
 import ctypes
 from ctypes import wintypes
 import json
+import math
 import os
 from pathlib import Path
 import signal
@@ -607,19 +608,19 @@ POE_HUD_REFERENCE_HEIGHT = 1080.0
 MIN_GAME_CLIENT_WIDTH = 640
 MIN_GAME_CLIENT_HEIGHT = 360
 FLASK_SLOT_COUNT = 5
-FLASK_SLOT_START_RATIOS = (0.0, 0.215, 0.43, 0.645, 0.86)
-FLASK_SLOT_WIDTH_RATIO = 0.14
-FLASK_CORE_X_RANGE = (0.12, 0.58)
+FLASK_SLOT_START_RATIOS = (0.0, 0.2135, 0.427, 0.6405, 0.854)
+FLASK_SLOT_WIDTH_RATIO = 0.146
+FLASK_CORE_X_RANGE = (0.08, 0.56)
 FLASK_BAR_DEFAULTS = {
     "cn": {
-        "barLeft": 308.0,
-        "barWidth": 216.0,
+        "barLeft": 313.0,
+        "barWidth": 217.0,
         "barTopFromBottom": 11.5,
         "barBottomFromBottom": 4.5,
     },
     "international": {
-        "barLeft": 250.0,
-        "barWidth": 216.0,
+        "barLeft": 255.0,
+        "barWidth": 217.0,
         "barTopFromBottom": 11.5,
         "barBottomFromBottom": 4.5,
     },
@@ -661,11 +662,15 @@ def normalize_flask_bar_calibration(raw):
     }
 
 
+def _round_js(value):
+    return int(math.floor(float(value) + 0.5))
+
+
 def _clamp_box(left, top, right, bottom, client_left, client_top, client_right, client_bottom):
-    l_val = max(client_left, min(client_right - 1, int(round(left))))
-    t_val = max(client_top, min(client_bottom - 1, int(round(top))))
-    r_val = max(l_val + 1, min(client_right, int(round(right))))
-    b_val = max(t_val + 1, min(client_bottom, int(round(bottom))))
+    l_val = max(client_left, min(client_right - 1, _round_js(left)))
+    t_val = max(client_top, min(client_bottom - 1, _round_js(top)))
+    r_val = max(l_val + 1, min(client_right, _round_js(right)))
+    b_val = max(t_val + 1, min(client_bottom, _round_js(bottom)))
     return l_val, t_val, r_val, b_val
 
 
@@ -703,13 +708,13 @@ def compute_flask_bar_layout(client_bounds, server_id="cn", calibration=None):
         c_left, c_top, c_right, c_bottom,
     )
 
-    ref_band_h = max(12, int(round(22.0 * scale)))
-    ref_gap = max(2, int(round(3.0 * scale)))
+    ref_band_h = max(12, _round_js(22.0 * scale))
+    ref_gap = max(2, _round_js(3.0 * scale))
     cap_l, cap_t, cap_r, cap_b = _clamp_box(
         bar_l,
         bar_t - ref_band_h,
         bar_r,
-        min(c_bottom, bar_b + max(3, int(round(5.0 * scale)))),
+        min(c_bottom, bar_b + max(3, _round_js(5.0 * scale))),
         c_left, c_top, c_right, c_bottom,
     )
     cap_w = max(1, cap_r - cap_l)
@@ -723,8 +728,8 @@ def compute_flask_bar_layout(client_bounds, server_id="cn", calibration=None):
     slot_boxes = []
     core_boxes = []
     for start_ratio in FLASK_SLOT_START_RATIOS:
-        sl = int(round(bar_l + bar_w * start_ratio)) - cap_l
-        sr = int(round(bar_l + bar_w * (start_ratio + FLASK_SLOT_WIDTH_RATIO))) - cap_l
+        sl = _round_js(bar_l + bar_w * start_ratio) - cap_l
+        sr = _round_js(bar_l + bar_w * (start_ratio + FLASK_SLOT_WIDTH_RATIO)) - cap_l
         sl = max(0, min(cap_w - 1, sl))
         sr = max(sl + 1, min(cap_w, sr))
         st = max(0, min(cap_h - 1, bar_t - cap_t))
@@ -732,8 +737,8 @@ def compute_flask_bar_layout(client_bounds, server_id="cn", calibration=None):
         slot_boxes.append((sl, st, sr, sb))
 
         sw = max(1, sr - sl)
-        cl = max(sl, min(sr - 1, int(round(sl + sw * core_start))))
-        cr = max(cl + 1, min(sr, int(round(sl + sw * core_end))))
+        cl = max(sl, min(sr - 1, _round_js(sl + sw * core_start)))
+        cr = max(cl + 1, min(sr, _round_js(sl + sw * core_end)))
         core_boxes.append((cl, st, cr, sb))
 
     return {

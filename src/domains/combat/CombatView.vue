@@ -214,7 +214,7 @@
               <div class="module-title">
                 <strong>自动喝药</strong>
                 <el-tooltip
-                  content="适用带黄色持续条的药剂；瞬回血药请用被动喝药，魔血常驻位与酊剂请保持关闭。通过药剂栏黄色进度条自动续杯，支持 A/B 组交替轮换，与被动喝药限流相互独立。"
+                  content="适用所有带持续时间（底部有黄色进度条）的药剂；瞬回血药请用被动喝药，法师之血常驻位与酊剂请保持关闭。通过药剂栏黄色进度条自动续杯，支持 A/B 组交替轮换，与被动喝药限流相互独立。"
                   placement="top"
                 >
                   <el-icon class="module-help" tabindex="0" aria-label="查看自动喝药说明"><QuestionFilled /></el-icon>
