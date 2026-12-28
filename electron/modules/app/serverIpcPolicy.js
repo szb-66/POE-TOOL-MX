@@ -62,9 +62,9 @@ export function serverChannelFailure(context, channel, switching = false, args =
       ? null
       : { code: 'SERVER_FEATURE_UNAVAILABLE', message: '仓库资产统计未在当前服务器开放' }
   }
-  if (channel.startsWith('valuable-bases:')) {
+  if (channel.startsWith('valuable-bases:') || channel.startsWith('boss-profit:')) {
     if (channel === 'valuable-bases:cancel-batch-check') return null
-    if (switching) return { code: 'SERVER_SWITCHING', message: '正在切换服务器，暂不接受高价底材操作' }
+    if (switching) return { code: 'SERVER_SWITCHING', message: '正在切换服务器，暂不接受行情收益操作' }
     return context.capabilities?.['valuable-bases']?.available === true
       ? null
       : { code: 'SERVER_FEATURE_UNAVAILABLE', message: '此功能未在当前服务器开放' }

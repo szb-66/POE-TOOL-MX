@@ -1,0 +1,1727 @@
+<template>
+  <div class="boss-profit-panel">
+    <!-- 顶部状态与筛选工具栏 -->
+    <el-card shadow="never" class="bp-toolbar-card">
+      <div class="bp-status-row">
+        <div class="bp-status-row__left">
+          <span class="bp-label">
+            {{ isInternational ? '国际服价格库' : '国服价格库' }}
+            <template v-if="effectiveLeague"> · {{ effectiveLeague }}</template>
+          </span>
+          <span v-if="snapshotMeta.updatedAt" class="bp-muted">
+            更新：{{ formatTime(snapshotMeta.updatedAt) }}
+            <template v-if="snapshotMeta.fromCache">（缓存）</template>
+          </span>
+          <div class="bp-rate-editor" title="支持临时覆盖本页 D:C 汇率，按区服本地保存">
+            <span class="bp-label">1 D =</span>
+            <el-input
+              v-model="dcRateInput"
+              size="small"
+              class="bp-rate-input"
+              :class="{ 'is-overridden': hasDcRateOverride }"
+              :placeholder="catalogChaosPerDivine > 0 ? String(Math.round(catalogChaosPerDivine)) : '汇率'"
+              @blur="commitDcRateInput"
+              @keydown.enter.prevent="commitDcRateInput"
+            />
+            <span class="bp-label">C</span>
+            <el-button
+              v-if="hasDcRateOverride"
+              link
+              type="primary"
+              size="small"
+              @click="clearDcRateOverride"
+            >
+              恢复
+            </el-button>
+          </div>
+          <el-tag size="small" effect="plain" type="info" class="mono-num">
+            共 {{ filteredRows.length }} / {{ allRows.length }} 个 Boss
+          </el-tag>
+        </div>
+        <div class="bp-status-row__right">
+          <el-radio-group v-model="viewMode" size="small">
+            <el-radio-button value="detail">详情排行</el-radio-button>
+            <el-radio-button value="compare">全 Boss D/h 对比</el-radio-button>
+          </el-radio-group>
+          <el-button
+            size="small"
+            type="primary"
+            plain
+            :loading="loadingSnapshot"
+            :disabled="refreshCooldown > 0"
+            @click="loadSnapshot({ forceRefresh: true })"
+          >
+            {{ refreshCooldown > 0 ? `冷却 (${refreshCooldown}s)` : '刷新行情' }}
+          </el-button>
+        </div>
+      </div>
+
+      <el-alert
+        v-if="snapshotError"
+        type="error"
+        :title="snapshotError"
+        show-icon
+        closable
+        class="bp-compact-alert"
+        @close="snapshotError = ''"
+      />
+      <el-alert
+        v-else-if="snapshotMeta.warnings.length"
+        type="warning"
+        :title="snapshotMeta.warnings.join('；')"
+        :closable="false"
+        show-icon
+        class="bp-compact-alert"
+      />
+
+      <div class="bp-filter-row">
+        <el-radio-group v-model="difficultyFilter" size="small">
+          <el-radio-button value="all">全部</el-radio-button>
+          <el-radio-button value="normal">普通</el-radio-button>
+          <el-radio-button value="uber">终极</el-radio-button>
+        </el-radio-group>
+
+        <el-select v-model="categoryFilter" size="small" class="bp-cat-select">
+          <el-option value="all" label="全部分类" />
+          <el-option
+            v-for="cat in BOSS_CATEGORIES"
+            :key="cat.id"
+            :value="cat.id"
+            :label="cat.label"
+          />
+        </el-select>
+
+        <el-input
+          v-model="searchQuery"
+          size="small"
+          clearable
+          placeholder="搜索中/英文 Boss、门票或掉落…"
+          class="bp-search-input"
+        >
+          <template #prefix><el-icon><Search /></el-icon></template>
+        </el-input>
+
+        <div class="bp-filter-group">
+          <span class="bp-label">剔除低价</span>
+          <el-radio-group v-model="minDropChaos" size="small" @change="persistOverrides">
+            <el-radio-button :value="0">不过滤</el-radio-button>
+            <el-radio-button :value="5">≥5C</el-radio-button>
+            <el-radio-button :value="10">≥10C</el-radio-button>
+            <el-radio-button :value="20">≥20C</el-radio-button>
+          </el-radio-group>
+        </div>
+      </div>
+    </el-card>
+
+    <!-- 视图一：主从双栏 详情排行 -->
+    <div v-if="viewMode === 'detail'" class="bp-split-layout">
+      <!-- 左侧排行表 -->
+      <el-card shadow="never" class="bp-list-card">
+        <el-table
+          v-loading="loadingSnapshot"
+          :data="sortedRows"
+          row-key="id"
+          size="small"
+          highlight-current-row
+          :current-row-key="selectedId"
+          class="bp-table bp-rank-table"
+          empty-text="当前筛选条件下无匹配 Boss"
+          @row-click="selectBoss"
+          @sort-change="onRankSortChange"
+        >
+          <el-table-column label="Boss" min-width="142">
+            <template #default="{ row }">
+              <div class="bp-boss-cell">
+                <div class="bp-boss-cell__top">
+                  <span class="bp-boss-cell__name">{{ row.bossNameCn }}</span>
+                  <el-tag
+                    size="small"
+                    effect="plain"
+                    :type="row.difficulty === 'uber' ? 'warning' : 'info'"
+                    class="bp-diff-tag"
+                  >
+                    {{ row.variantLabelCn }}
+                  </el-tag>
+                  <el-tooltip
+                    v-if="row.unpricedHighValueCount > 0"
+                    :content="`含 ${row.unpricedHighValueCount} 项未核价高价值/盲盒掉落（当前按 0 计入）`"
+                    placement="top"
+                  >
+                    <span class="bp-unpriced-dot" aria-label="含未核价高价值掉落" />
+                  </el-tooltip>
+                </div>
+                <span class="bp-boss-cell__sub">{{ row.bossNameEn }}</span>
+              </div>
+            </template>
+          </el-table-column>
+
+          <el-table-column
+            prop="ticketCostChaos"
+            label="门票"
+            width="76"
+            align="right"
+            sortable="custom"
+            :sort-orders="['descending', 'ascending', null]"
+          >
+            <template #default="{ row }">
+              <span class="mono-num">{{ formatPriceCell(row.ticketCostChaos) }}</span>
+            </template>
+          </el-table-column>
+
+          <el-table-column
+            prop="expectedValueChaos"
+            label="期望产出"
+            width="80"
+            align="right"
+            sortable="custom"
+            :sort-orders="['descending', 'ascending', null]"
+          >
+            <template #default="{ row }">
+              <span class="mono-num">{{ formatPriceCell(row.expectedValueChaos) }}</span>
+            </template>
+          </el-table-column>
+
+          <el-table-column
+            prop="profitChaos"
+            label="净利润"
+            width="84"
+            align="right"
+            sortable="custom"
+            :sort-orders="['descending', 'ascending', null]"
+          >
+            <template #default="{ row }">
+              <strong class="mono-num" :class="profitClass(row.profitChaos)">
+                {{ formatSignedPriceDiff(row.profitChaos, activeChaosPerDivine, priceUnit) }}
+              </strong>
+            </template>
+          </el-table-column>
+
+          <el-table-column
+            prop="roiPct"
+            label="ROI"
+            width="74"
+            align="right"
+            sortable="custom"
+            :sort-orders="['descending', 'ascending', null]"
+          >
+            <template #default="{ row }">
+              <span class="mono-num bp-nowrap" :class="profitClass(row.roiPct)">
+                {{ formatRoi(row.roiPct) }}
+              </span>
+            </template>
+          </el-table-column>
+        </el-table>
+      </el-card>
+
+      <!-- 右侧详情面板 -->
+      <el-card v-if="selectedBoss" shadow="never" class="bp-detail-card">
+        <div class="bp-detail-head">
+          <div class="bp-detail-head__title">
+            <div class="bp-detail-head__name-row">
+              <strong class="bp-detail-name">{{ selectedBoss.bossNameCn }}</strong>
+              <el-tag
+                size="small"
+                effect="plain"
+                :type="selectedBoss.difficulty === 'uber' ? 'warning' : 'info'"
+              >
+                {{ selectedBoss.variantLabelCn }}
+              </el-tag>
+              <span class="bp-detail-en">{{ selectedBoss.bossNameEn }}</span>
+            </div>
+            <div v-if="selectedBoss.note" class="bp-detail-note">{{ selectedBoss.note }}</div>
+          </div>
+
+          <div class="bp-detail-head__actions">
+            <el-button
+              v-if="selectedBoss.hasManualOverrides"
+              size="small"
+              plain
+              @click="resetBossOverrides(selectedBoss)"
+            >
+              重置修改
+            </el-button>
+            <el-button
+              size="small"
+              type="primary"
+              :loading="checkingVariantId === selectedBoss.id"
+              :disabled="Boolean(checkingVariantId) || checkingItemKeys.size > 0"
+              @click="checkBossMarketPrices(selectedBoss)"
+            >
+              核查本服实价
+            </el-button>
+          </div>
+        </div>
+
+        <!-- 汇总指标条 -->
+        <div class="bp-metrics-grid">
+          <div class="bp-metric-box">
+            <span class="bp-metric-box__label">门票成本</span>
+            <strong class="bp-metric-box__val mono-num">{{ formatPriceCell(selectedBoss.ticketCostChaos) }}</strong>
+            <span class="bp-metric-box__sub mono-num">
+              <template v-if="selectedBoss.unpricedTicketCount > 0">
+                含 {{ selectedBoss.unpricedTicketCount }} 项待核价
+              </template>
+              <template v-else>
+                {{ formatSubPrice(selectedBoss.ticketCostChaos) || `${selectedBoss.tickets.length} 项门票` }}
+              </template>
+            </span>
+          </div>
+
+          <div class="bp-metric-box">
+            <span class="bp-metric-box__label">期望产出</span>
+            <strong class="bp-metric-box__val mono-num">{{ formatPriceCell(selectedBoss.expectedValueChaos) }}</strong>
+            <span class="bp-metric-box__sub mono-num">
+              <template v-if="selectedBoss.ignoredDropCount > 0">
+                已忽略 {{ selectedBoss.ignoredDropCount }} 项低价
+              </template>
+              <template v-else>
+                {{ formatSubPrice(selectedBoss.expectedValueChaos) || `${selectedBoss.drops.length} 项掉落` }}
+              </template>
+            </span>
+          </div>
+
+          <div class="bp-metric-box">
+            <span class="bp-metric-box__label">单次净利润</span>
+            <strong class="bp-metric-box__val mono-num" :class="profitClass(selectedBoss.profitChaos)">
+              {{ formatSignedPriceDiff(selectedBoss.profitChaos, activeChaosPerDivine, priceUnit) }}
+            </strong>
+            <span class="bp-metric-box__sub mono-num">
+              {{ formatSubSignedPrice(selectedBoss.profitChaos) || '期望 - 门票' }}
+            </span>
+          </div>
+
+          <div class="bp-metric-box">
+            <span class="bp-metric-box__label">投资回报 ROI</span>
+            <strong class="bp-metric-box__val mono-num" :class="profitClass(selectedBoss.roiPct)">
+              {{ formatRoi(selectedBoss.roiPct) }}
+            </strong>
+            <span class="bp-metric-box__sub">单次利润 / 门票</span>
+          </div>
+
+          <div class="bp-metric-box bp-metric-box--duration">
+            <span class="bp-metric-box__label">耗时 &amp; 小时收益</span>
+            <div class="bp-duration-inline">
+              <el-input
+                :model-value="durationDrafts[selectedBoss.id] ?? formatDurationCompact(selectedBoss.durationSeconds)"
+                size="small"
+                class="bp-duration-input"
+                :class="{ 'is-overridden': selectedBoss.isManualDuration }"
+                placeholder="90s"
+                @update:model-value="(val) => { durationDrafts[selectedBoss.id] = val }"
+                @blur="commitDuration(selectedBoss.id)"
+                @keydown.enter.prevent="commitDuration(selectedBoss.id)"
+              />
+              <strong class="bp-dph-val mono-num" :class="profitClass(selectedBoss.divinesPerHour)">
+                {{ formatDph(selectedBoss) }}
+              </strong>
+            </div>
+            <span class="bp-metric-box__sub">支持 90s / 1.5m / 1m30s</span>
+          </div>
+        </div>
+
+        <!-- 未核价高价值盲盒提示条 -->
+        <div v-if="selectedBoss.unpricedHighValueCount > 0" class="bp-unpriced-banner">
+          <span>
+            含 <strong>{{ selectedBoss.unpricedHighValueCount }}</strong> 项未核价高价值/盲盒掉落（已按 0 计入，不套用已鉴定地板价）
+          </span>
+          <el-button
+            v-if="!canMarketCheck"
+            link
+            type="primary"
+            size="small"
+            @click="emit('go-account-settings')"
+          >
+            前往账号设置 →
+          </el-button>
+        </div>
+
+        <!-- 核价错误反馈 -->
+        <el-alert
+          v-if="lastCheckMessage"
+          :type="lastCheckMessage.type"
+          :title="lastCheckMessage.text"
+          show-icon
+          closable
+          class="bp-compact-alert"
+          @close="lastCheckMessage = null"
+        />
+
+        <!-- 掉落明细 / 门票明细 切换 -->
+        <div class="bp-detail-tabs-bar">
+          <el-radio-group v-model="detailSubTab" size="small">
+            <el-radio-button value="drops">掉落明细 ({{ selectedBoss.drops.length }})</el-radio-button>
+            <el-radio-button value="tickets">门票明细 ({{ selectedBoss.tickets.length }})</el-radio-button>
+          </el-radio-group>
+          <span class="bp-muted">单价支持输入如 300 或 2.5d，失焦生效并按区服自动保存</span>
+        </div>
+
+        <!-- 掉落明细表 -->
+        <el-table
+          v-if="detailSubTab === 'drops'"
+          :data="selectedBoss.drops"
+          row-key="itemKey"
+          size="small"
+          stripe
+          class="bp-table bp-items-table"
+        >
+          <el-table-column label="掉落物品" min-width="148">
+            <template #default="{ row }">
+              <div class="bp-item-cell" :class="{ 'is-ignored': row.ignoredByThreshold }">
+                <div class="bp-item-cell__head">
+                  <span class="bp-item-cell__name">{{ row.nameCn }}</span>
+                  <el-tooltip v-if="row.priceNote" :content="row.priceNote" placement="top">
+                    <el-icon class="bp-note-icon"><InfoFilled /></el-icon>
+                  </el-tooltip>
+                  <el-tag v-if="row.ignoredByThreshold" size="small" effect="plain" type="info" class="bp-mini-tag">
+                    已忽略
+                  </el-tag>
+                </div>
+                <span class="bp-item-cell__sub">{{ row.nameEn }}</span>
+              </div>
+            </template>
+          </el-table-column>
+
+          <el-table-column label="掉率" width="84" align="right" class-name="bp-action-col">
+            <template #default="{ row }">
+              <div class="bp-inline-edit">
+                <el-input
+                  :model-value="dropRateDraft(selectedBoss.id, row)"
+                  size="small"
+                  class="bp-num-input bp-rate-pct-input"
+                  :class="{ 'is-overridden': row.isManualRate }"
+                  @update:model-value="(val) => { dropRateDrafts[overrideEntryKey(selectedBoss.id, row.itemKey)] = val }"
+                  @blur="commitDropRate(selectedBoss.id, row)"
+                  @keydown.enter.prevent="commitDropRate(selectedBoss.id, row)"
+                />
+                <span class="bp-unit-suffix">%</span>
+              </div>
+            </template>
+          </el-table-column>
+
+          <el-table-column label="单价 (C/D)" width="102" align="right">
+            <template #default="{ row }">
+              <el-input
+                :model-value="priceDraft(row)"
+                size="small"
+                class="bp-num-input bp-price-input"
+                :class="{ 'is-overridden': row.isManualPrice, 'is-unpriced': !row.isPriced }"
+                placeholder="待核价"
+                @update:model-value="(val) => { priceDrafts[row.itemKey] = val }"
+                @blur="commitItemPrice(row)"
+                @keydown.enter.prevent="commitItemPrice(row)"
+              />
+            </template>
+          </el-table-column>
+
+          <el-table-column label="单次期望" width="78" align="right">
+            <template #default="{ row }">
+              <span class="mono-num" :class="{ 'bp-muted': row.ignoredByThreshold || !row.isPriced }">
+                {{ row.ignoredByThreshold ? '0 C' : (row.isPriced ? formatPriceCell(row.expectedChaos) : '--') }}
+              </span>
+            </template>
+          </el-table-column>
+
+          <el-table-column label="来源 / 核价" width="112" align="right" class-name="bp-action-col">
+            <template #default="{ row }">
+              <div class="bp-source-actions">
+                <el-tag
+                  size="small"
+                  effect="plain"
+                  :type="priceSourceTagType(row.priceSource)"
+                  class="bp-source-tag"
+                >
+                  {{ priceSourceLabel(row.priceSource) }}
+                </el-tag>
+                <el-button
+                  link
+                  type="primary"
+                  size="small"
+                  :loading="checkingItemKeys.has(row.itemKey)"
+                  :disabled="Boolean(checkingVariantId)"
+                  @click="checkSingleItem(row)"
+                >
+                  核价
+                </el-button>
+              </div>
+            </template>
+          </el-table-column>
+        </el-table>
+
+        <!-- 门票明细表 -->
+        <el-table
+          v-else
+          :data="selectedBoss.tickets"
+          row-key="itemKey"
+          size="small"
+          stripe
+          class="bp-table bp-items-table"
+        >
+          <el-table-column label="门票物品" min-width="148">
+            <template #default="{ row }">
+              <div class="bp-item-cell">
+                <div class="bp-item-cell__head">
+                  <span class="bp-item-cell__name">{{ row.nameCn }}</span>
+                </div>
+                <span class="bp-item-cell__sub">{{ row.nameEn }}</span>
+              </div>
+            </template>
+          </el-table-column>
+
+          <el-table-column label="数量" width="70" align="right">
+            <template #default="{ row }">
+              <el-input
+                :model-value="ticketAmountDraft(selectedBoss.id, row)"
+                size="small"
+                class="bp-num-input bp-amt-input"
+                :class="{ 'is-overridden': row.isManualAmount }"
+                @update:model-value="(val) => { ticketAmountDrafts[overrideEntryKey(selectedBoss.id, row.itemKey)] = val }"
+                @blur="commitTicketAmount(selectedBoss.id, row)"
+                @keydown.enter.prevent="commitTicketAmount(selectedBoss.id, row)"
+              />
+            </template>
+          </el-table-column>
+
+          <el-table-column label="单价 (C/D)" width="102" align="right">
+            <template #default="{ row }">
+              <el-input
+                :model-value="priceDraft(row)"
+                size="small"
+                class="bp-num-input bp-price-input"
+                :class="{ 'is-overridden': row.isManualPrice, 'is-unpriced': !row.isPriced }"
+                placeholder="待核价"
+                @update:model-value="(val) => { priceDrafts[row.itemKey] = val }"
+                @blur="commitItemPrice(row)"
+                @keydown.enter.prevent="commitItemPrice(row)"
+              />
+            </template>
+          </el-table-column>
+
+          <el-table-column label="小计" width="78" align="right">
+            <template #default="{ row }">
+              <span class="mono-num">{{ row.isPriced ? formatPriceCell(row.totalChaos) : '--' }}</span>
+            </template>
+          </el-table-column>
+
+          <el-table-column label="来源 / 核价" width="112" align="right" class-name="bp-action-col">
+            <template #default="{ row }">
+              <div class="bp-source-actions">
+                <el-tag
+                  size="small"
+                  effect="plain"
+                  :type="priceSourceTagType(row.priceSource)"
+                  class="bp-source-tag"
+                >
+                  {{ priceSourceLabel(row.priceSource) }}
+                </el-tag>
+                <el-button
+                  link
+                  type="primary"
+                  size="small"
+                  :loading="checkingItemKeys.has(row.itemKey)"
+                  :disabled="Boolean(checkingVariantId)"
+                  @click="checkSingleItem(row)"
+                >
+                  核价
+                </el-button>
+              </div>
+            </template>
+          </el-table-column>
+        </el-table>
+      </el-card>
+    </div>
+
+    <!-- 视图二：全 Boss D/h 横向对比表 -->
+    <el-card v-else shadow="never" class="bp-compare-card">
+      <el-table
+        v-loading="loadingSnapshot"
+        :data="sortedCompareRows"
+        row-key="id"
+        size="small"
+        stripe
+        class="bp-table bp-compare-table"
+        empty-text="当前筛选条件下无匹配 Boss"
+        @sort-change="onCompareSortChange"
+      >
+        <el-table-column label="Boss" min-width="160">
+          <template #default="{ row }">
+            <div class="bp-boss-cell">
+              <div class="bp-boss-cell__top">
+                <span class="bp-boss-cell__name">{{ row.bossNameCn }}</span>
+                <el-tag
+                  size="small"
+                  effect="plain"
+                  :type="row.difficulty === 'uber' ? 'warning' : 'info'"
+                  class="bp-diff-tag"
+                >
+                  {{ row.variantLabelCn }}
+                </el-tag>
+                <el-tooltip
+                  v-if="row.unpricedHighValueCount > 0"
+                  :content="`含 ${row.unpricedHighValueCount} 项未核价高价值掉落`"
+                  placement="top"
+                >
+                  <span class="bp-unpriced-dot" />
+                </el-tooltip>
+              </div>
+              <span class="bp-boss-cell__sub">{{ row.bossNameEn }}</span>
+            </div>
+          </template>
+        </el-table-column>
+
+        <el-table-column label="分类" width="94">
+          <template #default="{ row }">
+            <span class="bp-muted">{{ categoryLabel(row.category) }}</span>
+          </template>
+        </el-table-column>
+
+        <el-table-column
+          prop="ticketCostChaos"
+          label="门票成本"
+          width="90"
+          align="right"
+          sortable="custom"
+          :sort-orders="['descending', 'ascending', null]"
+        >
+          <template #default="{ row }">
+            <span class="mono-num">{{ formatPriceCell(row.ticketCostChaos) }}</span>
+          </template>
+        </el-table-column>
+
+        <el-table-column
+          prop="expectedValueChaos"
+          label="期望产出"
+          width="90"
+          align="right"
+          sortable="custom"
+          :sort-orders="['descending', 'ascending', null]"
+        >
+          <template #default="{ row }">
+            <span class="mono-num">{{ formatPriceCell(row.expectedValueChaos) }}</span>
+          </template>
+        </el-table-column>
+
+        <el-table-column
+          prop="profitChaos"
+          label="单次净利润"
+          width="96"
+          align="right"
+          sortable="custom"
+          :sort-orders="['descending', 'ascending', null]"
+        >
+          <template #default="{ row }">
+            <strong class="mono-num" :class="profitClass(row.profitChaos)">
+              {{ formatSignedPriceDiff(row.profitChaos, activeChaosPerDivine, priceUnit) }}
+            </strong>
+          </template>
+        </el-table-column>
+
+        <el-table-column
+          prop="roiPct"
+          label="ROI"
+          width="74"
+          align="right"
+          sortable="custom"
+          :sort-orders="['descending', 'ascending', null]"
+        >
+          <template #default="{ row }">
+            <span class="mono-num" :class="profitClass(row.roiPct)">
+              {{ formatRoi(row.roiPct) }}
+            </span>
+          </template>
+        </el-table-column>
+
+        <el-table-column label="单次耗时" width="96" align="center">
+          <template #default="{ row }">
+            <el-input
+              :model-value="durationDrafts[row.id] ?? formatDurationCompact(row.durationSeconds)"
+              size="small"
+              class="bp-duration-input"
+              :class="{ 'is-overridden': row.isManualDuration }"
+              placeholder="90s"
+              @update:model-value="(val) => { durationDrafts[row.id] = val }"
+              @blur="commitDuration(row.id)"
+              @keydown.enter.prevent="commitDuration(row.id)"
+            />
+          </template>
+        </el-table-column>
+
+        <el-table-column
+          prop="divinesPerHour"
+          label="小时收益 (D/h)"
+          width="112"
+          align="right"
+          sortable="custom"
+          :sort-orders="['descending', 'ascending', null]"
+        >
+          <template #default="{ row }">
+            <strong class="mono-num" :class="profitClass(row.divinesPerHour)">
+              {{ formatDph(row) }}
+            </strong>
+          </template>
+        </el-table-column>
+
+        <el-table-column label="操作" width="84" align="right" class-name="bp-action-col">
+          <template #default="{ row }">
+            <el-button link type="primary" size="small" @click="inspectBossFromCompare(row)">
+              查看明细
+            </el-button>
+          </template>
+        </el-table-column>
+      </el-table>
+    </el-card>
+  </div>
+</template>
+
+<script setup>
+import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
+import { ElMessage } from 'element-plus'
+import { InfoFilled, Search } from '@element-plus/icons-vue'
+import { electronApi } from '@/api/electron.js'
+import { serverStorage } from '../../../shared/serverStorage.js'
+import { BOSS_CATEGORIES, BOSS_PROFIT_CATALOG } from '../../../shared/bossProfitCatalog.js'
+import {
+  calculateAllBossProfits,
+  formatDurationCompact,
+  overrideEntryKey,
+  parseDurationToSeconds,
+  parsePriceInputToChaos
+} from '../../../shared/bossProfitCalculator.js'
+import {
+  classifyMarketQuoteError,
+  formatPrimaryPrice,
+  formatSecondaryPrice,
+  formatSignedPriceDiff
+} from './formatting.js'
+
+const STORAGE_KEY = 'bossProfitOverrides:v1'
+
+const props = defineProps({
+  serverId: { type: String, default: 'cn' },
+  serverLabel: { type: String, default: '国服' },
+  authLeague: { type: String, default: '' },
+  canMarketCheck: { type: Boolean, default: false },
+  priceUnit: { type: String, default: 'auto' }
+})
+
+const emit = defineEmits(['rate-change', 'go-account-settings'])
+
+const loadingSnapshot = ref(false)
+const snapshotError = ref('')
+const refreshCooldown = ref(0)
+let cooldownTimer = null
+
+const snapshotMeta = reactive({
+  league: '',
+  chaosPerDivine: 0,
+  dcRateSource: '',
+  updatedAt: '',
+  fromCache: false,
+  warnings: []
+})
+const priceMap = reactive({})
+
+// 筛选与视图状态
+const viewMode = ref('detail')
+const difficultyFilter = ref('all')
+const categoryFilter = ref('all')
+const searchQuery = ref('')
+const minDropChaos = ref(0)
+const selectedId = ref('')
+const userSelectedBoss = ref(false)
+const detailSubTab = ref('drops')
+
+const rankSort = reactive({ prop: 'profitChaos', order: 'descending' })
+const compareSort = reactive({ prop: 'divinesPerHour', order: 'descending' })
+
+// 按区服持久化的手动覆盖项
+const overrides = reactive({
+  itemPrices: {},
+  dropRates: {},
+  ticketAmounts: {},
+  durations: {},
+  chaosPerDivine: null
+})
+
+// 输入框草稿态（失焦或回车提交，避免输入中途跳动）
+const dcRateInput = ref('')
+const priceDrafts = reactive({})
+const dropRateDrafts = reactive({})
+const ticketAmountDrafts = reactive({})
+const durationDrafts = reactive({})
+
+// 按需本服核价状态
+const checkingVariantId = ref('')
+const checkingItemKeys = ref(new Set())
+const lastCheckMessage = ref(null)
+
+const isInternational = computed(() => props.serverId === 'international')
+const effectiveLeague = computed(() => props.authLeague || snapshotMeta.league || '')
+const catalogChaosPerDivine = computed(() => Number(snapshotMeta.chaosPerDivine) || 0)
+const hasDcRateOverride = computed(() => Number(overrides.chaosPerDivine) > 0)
+const activeChaosPerDivine = computed(() =>
+  hasDcRateOverride.value ? Number(overrides.chaosPerDivine) : catalogChaosPerDivine.value
+)
+
+const categoryLabelMap = Object.fromEntries(BOSS_CATEGORIES.map((c) => [c.id, c.label]))
+function categoryLabel(id) {
+  return categoryLabelMap[id] || id
+}
+
+function loadStoredOverrides() {
+  try {
+    const raw = serverStorage.getItem(STORAGE_KEY)
+    if (!raw) return
+    const parsed = JSON.parse(raw)
+    if (!parsed || typeof parsed !== 'object') return
+    if (parsed.itemPrices && typeof parsed.itemPrices === 'object') {
+      Object.assign(overrides.itemPrices, parsed.itemPrices)
+    }
+    if (parsed.dropRates && typeof parsed.dropRates === 'object') {
+      Object.assign(overrides.dropRates, parsed.dropRates)
+    }
+    if (parsed.ticketAmounts && typeof parsed.ticketAmounts === 'object') {
+      Object.assign(overrides.ticketAmounts, parsed.ticketAmounts)
+    }
+    if (parsed.durations && typeof parsed.durations === 'object') {
+      Object.assign(overrides.durations, parsed.durations)
+    }
+    if (Number(parsed.chaosPerDivine) > 0) {
+      overrides.chaosPerDivine = Number(parsed.chaosPerDivine)
+      dcRateInput.value = String(overrides.chaosPerDivine)
+    }
+    if ([0, 5, 10, 20].includes(Number(parsed.minDropChaos))) {
+      minDropChaos.value = Number(parsed.minDropChaos)
+    }
+  } catch {
+    // 忽略损坏的本地覆盖数据
+  }
+}
+
+function persistOverrides() {
+  try {
+    serverStorage.setItem(STORAGE_KEY, JSON.stringify({
+      version: 1,
+      itemPrices: { ...overrides.itemPrices },
+      dropRates: { ...overrides.dropRates },
+      ticketAmounts: { ...overrides.ticketAmounts },
+      durations: { ...overrides.durations },
+      chaosPerDivine: overrides.chaosPerDivine,
+      minDropChaos: minDropChaos.value
+    }))
+  } catch {
+    // 忽略存储配额异常
+  }
+}
+
+const allRows = computed(() => calculateAllBossProfits(BOSS_PROFIT_CATALOG, {
+  priceMap,
+  overrides,
+  chaosPerDivine: activeChaosPerDivine.value,
+  minDropChaos: minDropChaos.value
+}))
+
+const filteredRows = computed(() => {
+  const q = searchQuery.value.trim().toLowerCase()
+  return allRows.value.filter((row) => {
+    if (difficultyFilter.value !== 'all' && row.difficulty !== difficultyFilter.value) return false
+    if (categoryFilter.value !== 'all' && row.category !== categoryFilter.value) return false
+    if (!q) return true
+    const hay = [
+      row.bossNameCn,
+      row.bossNameEn,
+      row.variantLabelCn,
+      row.variantLabelEn,
+      ...row.tickets.flatMap((t) => [t.nameCn, t.nameEn]),
+      ...row.drops.flatMap((d) => [d.nameCn, d.nameEn])
+    ].filter(Boolean).join(' ').toLowerCase()
+    return q.split(/\s+/).filter(Boolean).every((tok) => hay.includes(tok))
+  })
+})
+
+function sortBossRows(rows, prop, order) {
+  const list = [...rows]
+  if (!prop || (order !== 'ascending' && order !== 'descending')) return list
+  list.sort((a, b) => {
+    const av = a[prop]
+    const bv = b[prop]
+    const aNull = av === null || av === undefined || !Number.isFinite(Number(av))
+    const bNull = bv === null || bv === undefined || !Number.isFinite(Number(bv))
+    if (aNull && bNull) return 0
+    if (aNull) return 1
+    if (bNull) return -1
+    return order === 'ascending' ? Number(av) - Number(bv) : Number(bv) - Number(av)
+  })
+  return list
+}
+
+const sortedRows = computed(() => sortBossRows(filteredRows.value, rankSort.prop, rankSort.order))
+const sortedCompareRows = computed(() => sortBossRows(filteredRows.value, compareSort.prop, compareSort.order))
+
+const selectedBoss = computed(() => {
+  if (!sortedRows.value.length) return null
+  return sortedRows.value.find((r) => r.id === selectedId.value) || sortedRows.value[0]
+})
+
+watch(sortedRows, (rows) => {
+  if (!rows.length) {
+    selectedId.value = ''
+    return
+  }
+  if (!selectedId.value || !rows.some((r) => r.id === selectedId.value)) {
+    selectedId.value = rows[0].id
+  }
+}, { immediate: true })
+
+watch([activeChaosPerDivine, effectiveLeague], ([rate, league]) => {
+  emit('rate-change', { chaosPerDivine: rate, league })
+}, { immediate: true })
+
+watch(() => props.authLeague, (next, prev) => {
+  if (next && next !== prev) {
+    void loadSnapshot({ forceRefresh: false })
+  }
+})
+
+function onRankSortChange({ prop, order } = {}) {
+  rankSort.prop = order ? String(prop || 'profitChaos') : 'profitChaos'
+  rankSort.order = order || 'descending'
+}
+
+function onCompareSortChange({ prop, order } = {}) {
+  compareSort.prop = order ? String(prop || 'divinesPerHour') : 'divinesPerHour'
+  compareSort.order = order || 'descending'
+}
+
+function selectBoss(row) {
+  if (!row?.id) return
+  selectedId.value = row.id
+  userSelectedBoss.value = true
+  lastCheckMessage.value = null
+}
+
+function inspectBossFromCompare(row) {
+  selectedId.value = row.id
+  userSelectedBoss.value = true
+  viewMode.value = 'detail'
+  lastCheckMessage.value = null
+}
+
+function formatTime(iso) {
+  if (!iso) return ''
+  const d = new Date(iso)
+  if (Number.isNaN(d.getTime())) return String(iso)
+  return d.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', second: '2-digit' })
+}
+
+function formatPriceCell(chaos) {
+  const num = Number(chaos)
+  if (!Number.isFinite(num)) return '--'
+  if (num === 0) return '0 C'
+  return formatPrimaryPrice(num, activeChaosPerDivine.value, props.priceUnit)
+}
+
+function formatSubPrice(chaos) {
+  return formatSecondaryPrice(chaos, activeChaosPerDivine.value, props.priceUnit)
+}
+
+function formatSubSignedPrice(diffChaos) {
+  const num = Number(diffChaos)
+  if (!Number.isFinite(num) || num === 0) return ''
+  const sub = formatSecondaryPrice(Math.abs(num), activeChaosPerDivine.value, props.priceUnit)
+  return sub ? `${num > 0 ? '+' : '-'}${sub}` : ''
+}
+
+function formatRoi(roiPct) {
+  const num = Number(roiPct)
+  if (roiPct === null || roiPct === undefined || !Number.isFinite(num)) return '--'
+  return `${num > 0 ? '+' : ''}${num.toFixed(1)}%`
+}
+
+function formatDph(row) {
+  if (row.divinesPerHour !== null && row.divinesPerHour !== undefined && Number.isFinite(row.divinesPerHour)) {
+    const val = row.divinesPerHour
+    return `${val > 0 ? '+' : ''}${val.toFixed(1)} D/h`
+  }
+  if (row.chaosPerHour !== null && row.chaosPerHour !== undefined && Number.isFinite(row.chaosPerHour)) {
+    const val = row.chaosPerHour
+    return `${val > 0 ? '+' : ''}${Math.round(val)} C/h`
+  }
+  return '--'
+}
+
+function profitClass(value) {
+  const num = Number(value)
+  if (value === null || value === undefined || !Number.isFinite(num) || num === 0) return 'bp-muted'
+  return num > 0 ? 'bp-profit' : 'bp-loss'
+}
+
+function priceSourceLabel(source) {
+  if (source === 'manual') return '已手改'
+  if (source === 'trade') return '本服实价'
+  if (source === 'catalog') return '价格库'
+  return '待核价'
+}
+
+function priceSourceTagType(source) {
+  if (source === 'manual') return 'primary'
+  if (source === 'trade') return 'success'
+  if (source === 'catalog') return 'info'
+  return 'warning'
+}
+
+// ---------- 原地编辑逻辑 ----------
+function commitDcRateInput() {
+  const raw = dcRateInput.value.trim()
+  if (!raw) {
+    clearDcRateOverride()
+    return
+  }
+  const num = Number(raw)
+  if (Number.isFinite(num) && num > 0) {
+    overrides.chaosPerDivine = Number(num.toFixed(2))
+    dcRateInput.value = String(overrides.chaosPerDivine)
+    persistOverrides()
+  } else {
+    dcRateInput.value = hasDcRateOverride.value ? String(overrides.chaosPerDivine) : ''
+  }
+}
+
+function clearDcRateOverride() {
+  overrides.chaosPerDivine = null
+  dcRateInput.value = ''
+  persistOverrides()
+}
+
+function formatEditablePrice(chaos) {
+  if (chaos === null || chaos === undefined || !Number.isFinite(Number(chaos))) return ''
+  const num = Number(chaos)
+  if (num === 0) return '0'
+  if (props.priceUnit === 'divine' && activeChaosPerDivine.value > 0) {
+    return `${Number((num / activeChaosPerDivine.value).toFixed(2))}d`
+  }
+  if (props.priceUnit === 'auto' && activeChaosPerDivine.value > 0 && num >= activeChaosPerDivine.value * 2) {
+    return `${Number((num / activeChaosPerDivine.value).toFixed(2))}d`
+  }
+  return num >= 100 ? String(Math.round(num)) : String(Number(num.toFixed(2)))
+}
+
+function priceDraft(row) {
+  if (Object.hasOwn(priceDrafts, row.itemKey)) return priceDrafts[row.itemKey]
+  return row.isPriced ? formatEditablePrice(row.unitChaos) : ''
+}
+
+function commitItemPrice(row) {
+  if (!Object.hasOwn(priceDrafts, row.itemKey)) return
+  const raw = String(priceDrafts[row.itemKey] || '').trim()
+  delete priceDrafts[row.itemKey]
+  if (!raw) {
+    if (Object.hasOwn(overrides.itemPrices, row.itemKey)) {
+      delete overrides.itemPrices[row.itemKey]
+      persistOverrides()
+    }
+    return
+  }
+  const parsed = parsePriceInputToChaos(raw, activeChaosPerDivine.value)
+  if (parsed === null) {
+    ElMessage.warning('价格格式无效，请输入数字如 300 或 2.5d（需先有有效 D:C 汇率）')
+    return
+  }
+  overrides.itemPrices[row.itemKey] = parsed
+  persistOverrides()
+}
+
+function dropRateDraft(variantId, row) {
+  const key = overrideEntryKey(variantId, row.itemKey)
+  if (Object.hasOwn(dropRateDrafts, key)) return dropRateDrafts[key]
+  return String(row.effectiveDropRatePct)
+}
+
+function commitDropRate(variantId, row) {
+  const key = overrideEntryKey(variantId, row.itemKey)
+  if (!Object.hasOwn(dropRateDrafts, key)) return
+  const raw = String(dropRateDrafts[key] || '').trim().replace(/%$/, '')
+  delete dropRateDrafts[key]
+  if (!raw) {
+    delete overrides.dropRates[key]
+    persistOverrides()
+    return
+  }
+  const num = Number(raw)
+  if (!Number.isFinite(num) || num < 0 || num > 1000) {
+    ElMessage.warning('掉率请输入 0 ~ 1000 之间的数字')
+    return
+  }
+  if (Math.abs(num - row.defaultDropRatePct) < 1e-6) {
+    delete overrides.dropRates[key]
+  } else {
+    overrides.dropRates[key] = Number(num.toFixed(3))
+  }
+  persistOverrides()
+}
+
+function ticketAmountDraft(variantId, row) {
+  const key = overrideEntryKey(variantId, row.itemKey)
+  if (Object.hasOwn(ticketAmountDrafts, key)) return ticketAmountDrafts[key]
+  return String(row.amount)
+}
+
+function commitTicketAmount(variantId, row) {
+  const key = overrideEntryKey(variantId, row.itemKey)
+  if (!Object.hasOwn(ticketAmountDrafts, key)) return
+  const raw = String(ticketAmountDrafts[key] || '').trim()
+  delete ticketAmountDrafts[key]
+  if (!raw) {
+    delete overrides.ticketAmounts[key]
+    persistOverrides()
+    return
+  }
+  const num = Number(raw)
+  if (!Number.isFinite(num) || num < 0 || num > 999) {
+    ElMessage.warning('门票数量请输入有效非负数字')
+    return
+  }
+  if (Math.abs(num - row.defaultAmount) < 1e-6) {
+    delete overrides.ticketAmounts[key]
+  } else {
+    overrides.ticketAmounts[key] = Number(num.toFixed(2))
+  }
+  persistOverrides()
+}
+
+function commitDuration(variantId) {
+  if (!Object.hasOwn(durationDrafts, variantId)) return
+  const raw = String(durationDrafts[variantId] || '').trim()
+  delete durationDrafts[variantId]
+  if (!raw) {
+    delete overrides.durations[variantId]
+    persistOverrides()
+    return
+  }
+  const sec = parseDurationToSeconds(raw)
+  if (!sec) {
+    ElMessage.warning('耗时格式无效，请输入如 90s、1.5m 或 1m30s')
+    return
+  }
+  overrides.durations[variantId] = sec
+  persistOverrides()
+}
+
+function resetBossOverrides(boss) {
+  if (!boss) return
+  for (const t of boss.tickets || []) {
+    delete overrides.itemPrices[t.itemKey]
+    delete overrides.ticketAmounts[overrideEntryKey(boss.id, t.itemKey)]
+    delete priceDrafts[t.itemKey]
+    delete ticketAmountDrafts[overrideEntryKey(boss.id, t.itemKey)]
+  }
+  for (const d of boss.drops || []) {
+    delete overrides.itemPrices[d.itemKey]
+    delete overrides.dropRates[overrideEntryKey(boss.id, d.itemKey)]
+    delete priceDrafts[d.itemKey]
+    delete dropRateDrafts[overrideEntryKey(boss.id, d.itemKey)]
+  }
+  delete overrides.durations[boss.id]
+  delete durationDrafts[boss.id]
+  persistOverrides()
+  ElMessage.success(`已重置「${boss.bossNameCn}」的本地修改`)
+}
+
+// ---------- 行情快照 & 本服市集按需核价 ----------
+function startCooldown(seconds) {
+  refreshCooldown.value = Math.max(0, Math.trunc(seconds))
+  if (cooldownTimer) clearInterval(cooldownTimer)
+  if (refreshCooldown.value <= 0) return
+  cooldownTimer = setInterval(() => {
+    refreshCooldown.value -= 1
+    if (refreshCooldown.value <= 0) {
+      clearInterval(cooldownTimer)
+      cooldownTimer = null
+    }
+  }, 1000)
+}
+
+async function loadSnapshot({ forceRefresh = false } = {}) {
+  loadingSnapshot.value = true
+  snapshotError.value = ''
+  try {
+    const res = await electronApi.bossProfit.getSnapshot({
+      league: props.authLeague || '',
+      forceRefresh
+    })
+    if (!res?.success) {
+      snapshotError.value = String(res?.error?.message || '获取 Boss 行情快照失败')
+      return
+    }
+    const data = res.data || {}
+    snapshotMeta.league = String(data.league || '')
+    snapshotMeta.chaosPerDivine = Number(data.chaosPerDivine) || 0
+    snapshotMeta.dcRateSource = String(data.dcRateSource || '')
+    snapshotMeta.updatedAt = String(data.updatedAt || '')
+    snapshotMeta.fromCache = Boolean(data.fromCache)
+    snapshotMeta.warnings = Array.isArray(data.warnings) ? data.warnings : []
+
+    for (const k of Object.keys(priceMap)) delete priceMap[k]
+    for (const [k, v] of Object.entries(data.priceMap || {})) {
+      priceMap[k] = v
+    }
+
+    if (!userSelectedBoss.value && sortedRows.value.length) {
+      selectedId.value = sortedRows.value[0].id
+    }
+
+    if (forceRefresh) {
+      startCooldown(30)
+    }
+  } catch (error) {
+    snapshotError.value = String(error?.message || '获取 Boss 行情快照失败')
+  } finally {
+    loadingSnapshot.value = false
+  }
+}
+
+async function checkBossMarketPrices(boss) {
+  if (!boss?.id || checkingVariantId.value) return
+  checkingVariantId.value = boss.id
+  lastCheckMessage.value = null
+  try {
+    const res = await electronApi.bossProfit.checkMarketPrices({
+      variantId: boss.id,
+      league: effectiveLeague.value,
+      chaosPerDivine: activeChaosPerDivine.value
+    })
+    if (!res?.success) {
+      const classified = classifyMarketQuoteError(res?.error, '核查本服实价失败')
+      lastCheckMessage.value = { type: classified.kind === 'rate-limit' ? 'warning' : 'error', text: classified.message }
+      return
+    }
+    const data = res.data || {}
+    const updatedPrices = data.prices || {}
+    for (const [key, entry] of Object.entries(updatedPrices)) {
+      priceMap[key] = entry
+      delete priceDrafts[key]
+    }
+    const okCount = Object.keys(updatedPrices).length
+    const failCount = Object.keys(data.errors || {}).length
+    const firstErr = Object.values(data.errors || {})[0]
+    if (okCount > 0 && failCount === 0) {
+      lastCheckMessage.value = {
+        type: 'success',
+        text: `已更新 ${okCount} 项本服实价${data.cachedCount ? `（其中 ${data.cachedCount} 项命中 30 分钟缓存）` : ''}`
+      }
+    } else if (okCount > 0 && failCount > 0) {
+      lastCheckMessage.value = {
+        type: 'warning',
+        text: `已更新 ${okCount} 项实价，另有 ${failCount} 项未查到有效挂单（${firstErr?.message || '可手动填价'}）`
+      }
+    } else {
+      lastCheckMessage.value = {
+        type: 'warning',
+        text: firstErr?.message || '本服市集暂未查到有效挂单，可直接在单价列手动填价'
+      }
+    }
+  } catch (error) {
+    const classified = classifyMarketQuoteError(error, '核查本服实价失败')
+    lastCheckMessage.value = { type: 'error', text: classified.message }
+  } finally {
+    checkingVariantId.value = ''
+  }
+}
+
+async function checkSingleItem(item) {
+  if (!item?.itemKey || checkingItemKeys.value.has(item.itemKey)) return
+  const next = new Set(checkingItemKeys.value)
+  next.add(item.itemKey)
+  checkingItemKeys.value = next
+  lastCheckMessage.value = null
+  try {
+    const res = await electronApi.bossProfit.checkMarketPrices({
+      itemKeys: [item.itemKey],
+      league: effectiveLeague.value,
+      force: true,
+      chaosPerDivine: activeChaosPerDivine.value
+    })
+    if (!res?.success) {
+      const classified = classifyMarketQuoteError(res?.error, '单行核价失败')
+      lastCheckMessage.value = { type: classified.kind === 'rate-limit' ? 'warning' : 'error', text: classified.message }
+      return
+    }
+    const data = res.data || {}
+    const entry = data.prices?.[item.itemKey]
+    if (entry) {
+      priceMap[item.itemKey] = entry
+      delete priceDrafts[item.itemKey]
+      ElMessage.success(`${item.nameCn} 本服实价：${formatPriceCell(entry.chaosValue)}`)
+    } else {
+      const err = data.errors?.[item.itemKey]
+      lastCheckMessage.value = {
+        type: 'warning',
+        text: `${item.nameCn}：${err?.message || '暂未查到有效挂单'}`
+      }
+    }
+  } catch (error) {
+    const classified = classifyMarketQuoteError(error, '单行核价失败')
+    lastCheckMessage.value = { type: 'error', text: classified.message }
+  } finally {
+    const after = new Set(checkingItemKeys.value)
+    after.delete(item.itemKey)
+    checkingItemKeys.value = after
+  }
+}
+
+onMounted(() => {
+  loadStoredOverrides()
+  void loadSnapshot({ forceRefresh: false })
+})
+
+onUnmounted(() => {
+  if (cooldownTimer) clearInterval(cooldownTimer)
+})
+</script>
+
+<style scoped lang="less">
+.boss-profit-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.bp-toolbar-card,
+.bp-list-card,
+.bp-detail-card,
+.bp-compare-card {
+  border-color: var(--border-base);
+  background: var(--bg-primary);
+}
+
+.bp-toolbar-card {
+  :deep(.el-card__body) {
+    padding: 12px 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+}
+
+.bp-status-row,
+.bp-filter-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 14px;
+  flex-wrap: wrap;
+}
+
+.bp-filter-row {
+  justify-content: flex-start;
+  padding-top: 8px;
+  border-top: 1px solid var(--border-lighter, var(--border-base));
+}
+
+.bp-status-row__left,
+.bp-status-row__right,
+.bp-filter-group,
+.bp-rate-editor {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.bp-label {
+  font-size: 12px;
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+
+.bp-muted {
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.bp-rate-input {
+  width: 68px;
+
+  :deep(.el-input__inner) {
+    text-align: right;
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+.bp-cat-select {
+  width: 118px;
+}
+
+.bp-search-input {
+  width: 210px;
+}
+
+.bp-compact-alert {
+  padding: 6px 10px;
+}
+
+.bp-split-layout {
+  display: grid;
+  grid-template-columns: minmax(436px, 1.04fr) minmax(460px, 1.26fr);
+  gap: 12px;
+  align-items: start;
+}
+
+@media (max-width: 1080px) {
+  .bp-split-layout {
+    grid-template-columns: 1fr;
+  }
+}
+
+.bp-list-card,
+.bp-compare-card {
+  :deep(.el-card__body) {
+    padding: 0;
+  }
+}
+
+.bp-detail-card {
+  :deep(.el-card__body) {
+    padding: 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+}
+
+.bp-table {
+  width: 100%;
+
+  :deep(.el-table__cell) {
+    padding: 7px 0;
+  }
+
+  :deep(.cell) {
+    padding-left: 8px;
+    padding-right: 8px;
+  }
+
+  :deep(.bp-action-col .cell) {
+    overflow: visible;
+    text-overflow: clip;
+  }
+
+  :deep(th.is-sortable .cell) {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    white-space: nowrap;
+  }
+
+  :deep(th.is-sortable.is-right .cell) {
+    justify-content: flex-end;
+    width: 100%;
+  }
+}
+
+.bp-rank-table {
+  :deep(.el-table__row) {
+    cursor: pointer;
+  }
+
+  :deep(.el-table__row.current-row > td.el-table__cell) {
+    background: color-mix(in srgb, var(--brand-color) 11%, var(--bg-primary));
+  }
+}
+
+.bp-boss-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.bp-boss-cell__top {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.bp-boss-cell__name {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.bp-boss-cell__sub {
+  font-size: 11px;
+  color: var(--text-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.bp-diff-tag {
+  flex: 0 0 auto;
+  height: 18px;
+  padding: 0 5px;
+  line-height: 16px;
+}
+
+.bp-unpriced-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex: 0 0 auto;
+  background: var(--warning-color);
+}
+
+.bp-detail-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.bp-detail-head__name-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.bp-detail-name {
+  font-size: 15px;
+  color: var(--text-primary);
+}
+
+.bp-detail-en {
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.bp-detail-note {
+  margin-top: 3px;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.bp-detail-head__actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.bp-metrics-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr)) minmax(136px, 1.45fr);
+  gap: 8px;
+}
+
+@media (max-width: 1280px) {
+  .bp-metrics-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+.bp-metric-box {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 8px 10px;
+  border-radius: var(--border-radius-sm);
+  border: 1px solid var(--border-lighter, var(--border-base));
+  background: var(--surface-2, var(--bg-secondary));
+  min-width: 0;
+}
+
+.bp-metric-box--duration {
+  grid-column: span 1;
+}
+
+.bp-metric-box__label {
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
+.bp-metric-box__val {
+  font-size: 14px;
+  color: var(--text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.bp-metric-box__sub {
+  font-size: 11px;
+  color: var(--text-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.bp-duration-inline {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.bp-duration-input {
+  width: 54px;
+  flex: 0 0 auto;
+
+  :deep(.el-input__inner) {
+    padding: 0 4px;
+    text-align: center;
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+.bp-nowrap {
+  white-space: nowrap;
+}
+
+.bp-dph-val {
+  font-size: 13px;
+  white-space: nowrap;
+}
+
+.bp-unpriced-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 7px 10px;
+  border-radius: var(--border-radius-sm);
+  border: 1px solid color-mix(in srgb, var(--warning-color) 36%, var(--border-base));
+  background: color-mix(in srgb, var(--warning-color) 10%, var(--bg-primary));
+  font-size: 12px;
+  color: var(--text-regular);
+}
+
+.bp-detail-tabs-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.bp-items-table {
+  border: 1px solid var(--border-lighter, var(--border-base));
+  border-radius: var(--border-radius-sm);
+  overflow: hidden;
+}
+
+.bp-item-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+
+  &.is-ignored {
+    opacity: 0.56;
+  }
+}
+
+.bp-item-cell__head {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+
+.bp-item-cell__name {
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--text-primary);
+}
+
+.bp-item-cell__sub {
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
+.bp-note-icon {
+  font-size: 13px;
+  color: var(--text-secondary);
+  cursor: help;
+}
+
+.bp-mini-tag {
+  height: 17px;
+  padding: 0 4px;
+  line-height: 15px;
+}
+
+.bp-inline-edit {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.bp-unit-suffix {
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
+.bp-num-input {
+  :deep(.el-input__wrapper) {
+    padding: 0 6px;
+  }
+
+  :deep(.el-input__inner) {
+    text-align: right;
+    font-size: 12px;
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+.bp-rate-pct-input {
+  width: 50px;
+}
+
+.bp-amt-input {
+  width: 50px;
+}
+
+.bp-price-input {
+  width: 82px;
+}
+
+.is-overridden {
+  :deep(.el-input__wrapper) {
+    box-shadow: 0 0 0 1px var(--brand-color) inset;
+    background: color-mix(in srgb, var(--brand-color) 9%, var(--bg-primary));
+  }
+}
+
+.is-unpriced {
+  :deep(.el-input__wrapper) {
+    box-shadow: 0 0 0 1px color-mix(in srgb, var(--warning-color) 55%, var(--border-base)) inset;
+  }
+}
+
+.bp-source-actions {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+.bp-source-tag {
+  height: 20px;
+  padding: 0 5px;
+}
+
+.bp-profit {
+  color: var(--success-color);
+}
+
+.bp-loss {
+  color: var(--danger-color);
+}
+
+.mono-num {
+  font-variant-numeric: tabular-nums;
+}
+</style>

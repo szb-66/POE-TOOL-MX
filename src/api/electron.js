@@ -41,6 +41,106 @@ const mockApi = {
     queryItemMarketPrice: () => Promise.resolve({ success: false, error: { code: 'ELECTRON_REQUIRED', message: '仅 Electron 桌面版支持按需查实价' } }),
     onProgress: () => () => {}
   },
+  bossProfit: {
+    getSnapshot: () => Promise.resolve({
+      success: true,
+      data: {
+        serverId: 'cn',
+        serverLabel: '国服',
+        league: 'S31赛季',
+        chaosPerDivine: 210,
+        dcRateSource: 'cn-price-db',
+        updatedAt: new Date().toISOString(),
+        catalogUpdatedAt: new Date().toISOString(),
+        fromCache: true,
+        warnings: ['当前为浏览器预览模式，展示示例行情；桌面版自动对接本服共享价格库与官方市集核价'],
+        tradeCacheTtlMs: 30 * 60 * 1000,
+        auth: { authenticated: false, league: 'S31赛季', accountName: '' },
+        priceMap: {
+          'exact:fragment-of-the-phoenix': { chaosValue: 18, source: 'catalog' },
+          'exact:fragment-of-the-hydra': { chaosValue: 17, source: 'catalog' },
+          'exact:fragment-of-the-minotaur': { chaosValue: 18, source: 'catalog' },
+          'exact:fragment-of-the-chimera': { chaosValue: 17, source: 'catalog' },
+          'exact:fragment-of-knowledge': { chaosValue: 92, source: 'catalog' },
+          'exact:fragment-of-shape': { chaosValue: 96, source: 'catalog' },
+          'exact:fragment-of-terror': { chaosValue: 84, source: 'catalog' },
+          'exact:fragment-of-emptiness': { chaosValue: 88, source: 'catalog' },
+          'exact:fragment-of-constriction': { chaosValue: 16, source: 'catalog' },
+          'exact:fragment-of-enslavement': { chaosValue: 15, source: 'catalog' },
+          'exact:fragment-of-eradication': { chaosValue: 16, source: 'catalog' },
+          'exact:fragment-of-purification': { chaosValue: 15, source: 'catalog' },
+          'exact:cosmic-fragment': { chaosValue: 120, source: 'catalog' },
+          'exact:reality-fragment': { chaosValue: 148, source: 'catalog' },
+          'exact:awakening-fragment': { chaosValue: 85, source: 'catalog' },
+          'exact:devouring-fragment': { chaosValue: 155, source: 'catalog' },
+          'exact:blazing-fragment': { chaosValue: 112, source: 'catalog' },
+          'exact:synthesising-fragment': { chaosValue: 95, source: 'catalog' },
+          'exact:decaying-fragment': { chaosValue: 110, source: 'catalog' },
+          'exact:reverent-fragment': { chaosValue: 90, source: 'catalog' },
+          'exact:lonely-fragment': { chaosValue: 78, source: 'catalog' },
+          'exact:traumatic-fragment': { chaosValue: 82, source: 'catalog' },
+          'exact:the-mavens-writ': { chaosValue: 115, source: 'catalog' },
+          'exact:screaming-invitation': { chaosValue: 135, source: 'catalog' },
+          'exact:incandescent-invitation': { chaosValue: 125, source: 'catalog' },
+          'exact:orb-of-dominance': { chaosValue: 320, source: 'catalog' },
+          'exact:orb-of-conflict': { chaosValue: 95, source: 'catalog' },
+          'exact:awakeners-orb': { chaosValue: 410, source: 'catalog' },
+          'exact:eldritch-chaos-orb': { chaosValue: 38, source: 'catalog' },
+          'exact:eldritch-orb-of-annulment': { chaosValue: 42, source: 'catalog' },
+          'exact:eldritch-exalted-orb': { chaosValue: 24, source: 'catalog' },
+          'exact:exceptional-eldritch-ichor': { chaosValue: 64, source: 'catalog' },
+          'exact:exceptional-eldritch-ember': { chaosValue: 58, source: 'catalog' },
+          'exact:sacred-blossom': { chaosValue: 185, source: 'catalog' },
+          'exact:sacred-crystallised-lifeforce': { chaosValue: 235, source: 'catalog' },
+          'exact:an-audience-with-the-king': { chaosValue: 260, source: 'catalog' },
+          'exact:al-hezmins-crest': { chaosValue: 24, source: 'catalog' },
+          'exact:barans-crest': { chaosValue: 25, source: 'catalog' },
+          'exact:droxs-crest': { chaosValue: 24, source: 'catalog' },
+          'exact:veritanias-crest': { chaosValue: 24, source: 'catalog' },
+          'exact:echo-of-reverence': { chaosValue: 145, source: 'catalog' },
+          'exact:echo-of-loneliness': { chaosValue: 130, source: 'catalog' },
+          'exact:echo-of-trauma': { chaosValue: 138, source: 'catalog' },
+          'map:ziggurat': { chaosValue: 135, source: 'catalog' },
+          'map:abomination': { chaosValue: 118, source: 'catalog' },
+          'map:citadel': { chaosValue: 105, source: 'catalog' },
+          'map:sanctuary': { chaosValue: 98, source: 'catalog' },
+          'map:fortress': { chaosValue: 128, source: 'catalog' },
+          'unique_map:cortex': { chaosValue: 190, source: 'catalog' },
+          'unique:nimis': { chaosValue: 28500, source: 'catalog' },
+          'unique:progenesis': { chaosValue: 24800, source: 'catalog' },
+          'unique:ashes-of-the-stars': { chaosValue: 3800, source: 'catalog' },
+          'unique:crystallised-omniscience': { chaosValue: 4100, source: 'catalog' },
+          'unique:bottled-faith': { chaosValue: 1650, source: 'catalog' },
+          'unique:rational-doctrine': { chaosValue: 1850, source: 'catalog' },
+          'unique:dying-sun': { chaosValue: 165, source: 'catalog' },
+          'unique:starforge': { chaosValue: 1250, source: 'catalog' },
+          'unique:voidforge': { chaosValue: 4600, source: 'catalog' },
+          'unique:oriaths-end': { chaosValue: 2900, source: 'catalog' },
+          'unique:melding-of-the-flesh': { chaosValue: 420, source: 'catalog' },
+          'unique:legacy-of-fury': { chaosValue: 14, source: 'catalog' },
+          'unique:shapers-touch': { chaosValue: 3, source: 'catalog' },
+          'unique:voidwalker': { chaosValue: 2, source: 'catalog' },
+          'unique:yoke-of-suffering': { chaosValue: 680, source: 'catalog' },
+          'unique:wine-of-the-prophet': { chaosValue: 9800, source: 'catalog' },
+          'unique:whispers-of-infinity': { chaosValue: 1450, source: 'catalog' },
+          'unique:coiling-whisper': { chaosValue: 1180, source: 'catalog' },
+          'unique:enmitys-embrace': { chaosValue: 1320, source: 'catalog' },
+          'gem1:awakened-empower-support': { chaosValue: 32500, source: 'catalog' },
+          'gem1:awakened-enlighten-support': { chaosValue: 29400, source: 'catalog' },
+          'gem1:awakened-enhance-support': { chaosValue: 6400, source: 'catalog' },
+          'gem1:awakened-multistrike-support': { chaosValue: 11200, source: 'catalog' },
+          'gem1:awakened-spell-echo-support': { chaosValue: 4200, source: 'catalog' },
+          'gem1:awakened-gmp-support': { chaosValue: 3600, source: 'catalog' },
+          'unid:forbidden-flesh': { chaosValue: 4200, source: 'trade', listingCount: 8, totalListings: 34, updatedAt: new Date().toISOString() },
+          'unid:forbidden-flame': { chaosValue: 3980, source: 'trade', listingCount: 7, totalListings: 29, updatedAt: new Date().toISOString() }
+        }
+      }
+    }),
+    checkMarketPrices: () => Promise.resolve({
+      success: false,
+      error: { code: 'ELECTRON_REQUIRED', message: '请在桌面端中登录账号后核查本服市集实价' }
+    })
+  },
   valuableBases: {
     getState: () => Promise.resolve({
       success: true,
@@ -1704,6 +1804,24 @@ export const electronApi = isElectron ? {
       openBaseTrade: (payload) => invoke('openBaseTrade', craftingIpcPayload(payload)),
       openAltComboTrade: (payload) => invoke('openAltComboTrade', craftingIpcPayload(payload)),
       onBatchProgress: (callback) => window.electronAPI.onValuableBasesBatchProgress?.(callback) || (() => {})
+    }
+  })(),
+
+  bossProfit: (() => {
+    const unavailable = () => Promise.resolve({
+      success: false,
+      error: {
+        code: 'IPC_UNAVAILABLE',
+        message: '桌面端主进程尚未加载「Boss 利润」服务，请完全重启客户端后重试'
+      }
+    })
+    const invoke = (method, ...args) => {
+      const fn = window.electronAPI.bossProfit?.[method]
+      return typeof fn === 'function' ? fn(...args) : unavailable()
+    }
+    return {
+      getSnapshot: (payload) => invoke('getSnapshot', craftingIpcPayload(payload)),
+      checkMarketPrices: (payload) => invoke('checkMarketPrices', craftingIpcPayload(payload))
     }
   })(),
 

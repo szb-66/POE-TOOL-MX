@@ -94,6 +94,7 @@ import { StashValuationClient } from '../modules/stashValuation/stashClient.js'
 import { StashValuationRepository } from '../modules/stashValuation/repository.js'
 import { StashValuationService } from '../modules/stashValuation/service.js'
 import { ValuableBasesService, resolveValuableBasesPaths } from '../modules/valuableBases/service.js'
+import { BossProfitService, resolveBossProfitCacheFile } from '../modules/bossProfit/service.js'
 import { AtlasTreeVariantMarketService } from '../modules/atlasTree/variantMarketService.js'
 import { WINDOW_TITLES, resolveAppIcon } from '../modules/window/createAppWindow.js'
 import { TradeBrowserWindowManager } from '../modules/window/tradeBrowserWindow.js'
@@ -196,6 +197,7 @@ export async function createServices({
     mapTrackerOverlay: null,
     stashValuationService: null,
     valuableBasesService: null,
+    bossProfitService: null,
     atlasTreeVariantMarketService: null,
     sanctumService: null,
     sanctumOverlay: null,
@@ -1216,6 +1218,27 @@ export async function createServices({
   })
   app.once('will-quit', () => {
     container.valuableBasesService?.cancelBatchCheck?.()
+  })
+
+  container.bossProfitService = new BossProfitService({
+    server: serverMode.server,
+    cacheFile: resolveBossProfitCacheFile(serverMode.dataPath()),
+    cnPriceDbProvider: sharedCnPriceDbProvider,
+    poeNinjaPriceProvider: sharedPoeNinjaPriceProvider,
+    tradeClient: priceCheckClient,
+    auth: chaosAuth,
+    priceCheckService: container.priceCheckService,
+    observationReporter: sharedCnPriceObservationReporter,
+    getLeague: (realm = serverMode.server.id) => {
+      if (realm && realm !== serverMode.server.id) return ''
+      const league = String(container.accountLeague || '').trim()
+      return league || String(container.priceCheckService?.getStatus?.()?.league || '').trim()
+    },
+    getDefaultIntlLeague: async () => {
+      if (serverMode.mode !== 'international') return ''
+      const state = await container.valuableBasesService?.getState?.().catch(() => null)
+      return String(state?.defaultNinjaLeague || '').trim()
+    }
   })
 
   container.pobExport = new PobExportService({

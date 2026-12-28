@@ -31,7 +31,7 @@ export const PLAYSTYLE_PACKS = Object.freeze([
     id: 'trade-and-mechanics',
     title: '交易与特色玩法',
     badge: '搬砖/玩法',
-    description: '浮士德通货市集、高价底材、仓库资产盘点、圣所与开荒剧情',
+    description: '浮士德通货市集、行情收益（底材与 Boss 利润）、仓库资产盘点、圣所与开荒剧情',
     defaultSelected: false,
     featureIds: Object.freeze(['faustus', 'valuable-bases', 'stash-valuation', 'sanctum', 'story'])
   })

@@ -1,0 +1,294 @@
+/**
+ * Boss 利润纯计算模块（前后端共享，无任何 DOM / Electron / src 依赖）。
+ */
+
+import { BOSS_PROFIT_CATALOG, flattenBossVariants } from './bossProfitCatalog.js'
+
+const STRICT_TRADE_ONLY_POLICIES = new Set(['trade_unidentified', 'trade_special'])
+
+function round(value, digits = 2) {
+  const num = Number(value)
+  if (!Number.isFinite(num)) return 0
+  const factor = 10 ** digits
+  const sign = num < 0 ? -1 : 1
+  return (sign * Math.round(Math.abs(num) * factor + 1e-9)) / factor
+}
+
+export function overrideEntryKey(variantId, itemKey) {
+  return `${String(variantId || '').trim()}::${String(itemKey || '').trim()}`
+}
+
+/**
+ * 解析用户输入的价格文本为混沌石数值：
+ * 支持 "300"、"300c"、"2.5d"、"1.5 div"、"1.5神圣" 等格式。
+ */
+export function parsePriceInputToChaos(raw, chaosPerDivine = 0) {
+  if (raw === null || raw === undefined) return null
+  if (typeof raw === 'number') {
+    return Number.isFinite(raw) && raw >= 0 ? round(raw, 4) : null
+  }
+  const text = String(raw).trim().toLowerCase().replace(/,/g, '')
+  if (!text) return null
+  const match = text.match(/^([0-9]+(?:\.[0-9]+)?)\s*(d|div|divine|神圣|c|chaos|混沌)?$/)
+  if (!match) return null
+  const amount = Number(match[1])
+  if (!Number.isFinite(amount) || amount < 0) return null
+  const unit = match[2] || 'c'
+  if (unit === 'd' || unit === 'div' || unit === 'divine' || unit === '神圣') {
+    const rate = Number(chaosPerDivine)
+    if (!Number.isFinite(rate) || rate <= 0) return null
+    return round(amount * rate, 4)
+  }
+  return round(amount, 4)
+}
+
+/**
+ * 解析单次耗时文本为秒数：
+ * 支持 "90"（秒）、"90s"、"1.5m"、"1m30s"、"2分30秒"、"1:30"。
+ */
+export function parseDurationToSeconds(raw) {
+  if (raw === null || raw === undefined) return null
+  if (typeof raw === 'number') {
+    return Number.isFinite(raw) && raw > 0 ? round(raw, 2) : null
+  }
+  const text = String(raw).trim().toLowerCase()
+  if (!text) return null
+
+  const colonMatch = text.match(/^(\d+):(\d{1,2})$/)
+  if (colonMatch) {
+    const mins = Number(colonMatch[1])
+    const secs = Number(colonMatch[2])
+    const total = mins * 60 + secs
+    return total > 0 ? total : null
+  }
+
+  const compoundMatch = text.match(/^(?:(\d+(?:\.\d+)?)\s*(?:m|min|分|分钟))?\s*(?:(\d+(?:\.\d+)?)\s*(?:s|sec|秒))?$/)
+  if (compoundMatch && (compoundMatch[1] !== undefined || compoundMatch[2] !== undefined)) {
+    const mins = compoundMatch[1] ? Number(compoundMatch[1]) : 0
+    const secs = compoundMatch[2] ? Number(compoundMatch[2]) : 0
+    const total = mins * 60 + secs
+    return Number.isFinite(total) && total > 0 ? round(total, 2) : null
+  }
+
+  const plainNum = Number(text)
+  if (Number.isFinite(plainNum) && plainNum > 0) {
+    return round(plainNum, 2)
+  }
+  return null
+}
+
+export function formatDurationCompact(seconds) {
+  const sec = Number(seconds)
+  if (!Number.isFinite(sec) || sec <= 0) return ''
+  const rounded = Math.round(sec)
+  if (rounded < 60) return `${rounded}s`
+  const mins = Math.floor(rounded / 60)
+  const rem = rounded % 60
+  return rem > 0 ? `${mins}m${rem}s` : `${mins}m`
+}
+
+/**
+ * 解析单件物品的最终生效单价与来源标签：
+ * 优先级：manual（本地手改） > trade（本服实价缓存） > catalog（共享价格库，盲盒/特例禁用） > unpriced（待核价）。
+ */
+export function resolveItemEffectivePrice(item, { priceMap = {}, itemPrices = {} } = {}) {
+  const itemKey = String(item?.itemKey || '')
+  const policy = String(item?.pricingPolicy || 'catalog_exact')
+  const manualVal = itemPrices && Object.hasOwn(itemPrices, itemKey) ? Number(itemPrices[itemKey]) : NaN
+  const quote = priceMap?.[itemKey] || null
+
+  if (Number.isFinite(manualVal) && manualVal >= 0) {
+    return {
+      unitChaos: round(manualVal, 4),
+      priceSource: 'manual',
+      isManualPrice: true,
+      isPriced: true,
+      listingCount: quote?.listingCount ?? null,
+      totalListings: quote?.totalListings ?? null,
+      updatedAt: quote?.updatedAt || '',
+      tradeUrl: quote?.tradeUrl || '',
+      icon: quote?.icon || ''
+    }
+  }
+
+  if (quote && typeof quote === 'object') {
+    const rawVal = Number(quote.chaosValue)
+    const src = String(quote.source || '')
+    const allowedByPolicy = !STRICT_TRADE_ONLY_POLICIES.has(policy) || src === 'trade'
+    if (allowedByPolicy && Number.isFinite(rawVal) && rawVal > 0 && (src === 'trade' || src === 'catalog')) {
+      return {
+        unitChaos: round(rawVal, 4),
+        priceSource: src,
+        isManualPrice: false,
+        isPriced: true,
+        listingCount: quote.listingCount ?? null,
+        totalListings: quote.totalListings ?? null,
+        updatedAt: quote.updatedAt || '',
+        tradeUrl: quote.tradeUrl || '',
+        icon: quote.icon || ''
+      }
+    }
+  }
+
+  return {
+    unitChaos: null,
+    priceSource: 'unpriced',
+    isManualPrice: false,
+    isPriced: false,
+    listingCount: quote?.listingCount ?? null,
+    totalListings: quote?.totalListings ?? null,
+    updatedAt: quote?.updatedAt || '',
+    tradeUrl: quote?.tradeUrl || '',
+    icon: quote?.icon || ''
+  }
+}
+
+export function calculateBossVariantProfit(variant, {
+  priceMap = {},
+  overrides = {},
+  chaosPerDivine = 0,
+  minDropChaos = 0
+} = {}) {
+  const itemPrices = overrides?.itemPrices || {}
+  const dropRates = overrides?.dropRates || {}
+  const ticketAmounts = overrides?.ticketAmounts || {}
+  const durations = overrides?.durations || {}
+
+  const effectiveRate = Number(overrides?.chaosPerDivine) > 0
+    ? Number(overrides.chaosPerDivine)
+    : (Number(chaosPerDivine) > 0 ? Number(chaosPerDivine) : 0)
+  const threshold = Math.max(0, Number(minDropChaos) || 0)
+
+  let ticketCostChaos = 0
+  let unpricedTicketCount = 0
+  let hasManualOverrides = false
+
+  const tickets = (variant.tickets || []).map((t) => {
+    const amountKey = overrideEntryKey(variant.id, t.itemKey)
+    const customAmount = Object.hasOwn(ticketAmounts, amountKey) ? Number(ticketAmounts[amountKey]) : NaN
+    const isManualAmount = Number.isFinite(customAmount) && customAmount >= 0
+    const amount = isManualAmount ? customAmount : Number(t.amount || 0)
+    const resolved = resolveItemEffectivePrice(t, { priceMap, itemPrices })
+    const totalChaos = resolved.isPriced ? round(resolved.unitChaos * amount, 4) : 0
+
+    if (!resolved.isPriced && amount > 0) unpricedTicketCount += 1
+    if (resolved.isManualPrice || isManualAmount) hasManualOverrides = true
+    ticketCostChaos += totalChaos
+
+    return {
+      ...t,
+      amount,
+      defaultAmount: Number(t.amount || 0),
+      isManualAmount,
+      unitChaos: resolved.unitChaos,
+      totalChaos,
+      priceSource: resolved.priceSource,
+      isManualPrice: resolved.isManualPrice,
+      isPriced: resolved.isPriced,
+      listingCount: resolved.listingCount,
+      totalListings: resolved.totalListings,
+      updatedAt: resolved.updatedAt,
+      tradeUrl: resolved.tradeUrl,
+      icon: resolved.icon
+    }
+  })
+
+  let expectedValueChaos = 0
+  let unpricedCount = 0
+  let unpricedHighValueCount = 0
+  let ignoredDropCount = 0
+
+  const drops = (variant.drops || []).map((d) => {
+    const rateKey = overrideEntryKey(variant.id, d.itemKey)
+    const customRate = Object.hasOwn(dropRates, rateKey) ? Number(dropRates[rateKey]) : NaN
+    const isManualRate = Number.isFinite(customRate) && customRate >= 0
+    const effectiveDropRatePct = isManualRate ? customRate : Number(d.dropRatePct || 0)
+    const resolved = resolveItemEffectivePrice(d, { priceMap, itemPrices })
+    const ignoredByThreshold = Boolean(threshold > 0 && resolved.isPriced && resolved.unitChaos < threshold)
+
+    if (resolved.isManualPrice || isManualRate) hasManualOverrides = true
+    if (!resolved.isPriced) {
+      unpricedCount += 1
+      if (d.highValue || STRICT_TRADE_ONLY_POLICIES.has(d.pricingPolicy)) {
+        unpricedHighValueCount += 1
+      }
+    }
+    if (ignoredByThreshold) {
+      ignoredDropCount += 1
+    }
+
+    const expectedChaos = (!resolved.isPriced || ignoredByThreshold)
+      ? 0
+      : round(resolved.unitChaos * (effectiveDropRatePct / 100), 4)
+    expectedValueChaos += expectedChaos
+
+    return {
+      ...d,
+      effectiveDropRatePct,
+      defaultDropRatePct: Number(d.dropRatePct || 0),
+      isManualRate,
+      unitChaos: resolved.unitChaos,
+      expectedChaos,
+      ignoredByThreshold,
+      priceSource: resolved.priceSource,
+      isManualPrice: resolved.isManualPrice,
+      isPriced: resolved.isPriced,
+      listingCount: resolved.listingCount,
+      totalListings: resolved.totalListings,
+      updatedAt: resolved.updatedAt,
+      tradeUrl: resolved.tradeUrl,
+      icon: resolved.icon
+    }
+  })
+
+  ticketCostChaos = round(ticketCostChaos, 2)
+  expectedValueChaos = round(expectedValueChaos, 2)
+  const profitChaos = round(expectedValueChaos - ticketCostChaos, 2)
+  const roiPct = ticketCostChaos > 0 ? round((profitChaos / ticketCostChaos) * 100, 1) : null
+
+  const customDuration = Object.hasOwn(durations, variant.id) ? Number(durations[variant.id]) : NaN
+  const isManualDuration = Number.isFinite(customDuration) && customDuration > 0
+  if (isManualDuration) hasManualOverrides = true
+  const durationSeconds = isManualDuration ? round(customDuration, 2) : (Number(variant.defaultDurationSec) || 90)
+
+  const chaosPerHour = durationSeconds > 0 ? round(profitChaos * (3600 / durationSeconds), 2) : null
+  const divinesPerHour = (effectiveRate > 0 && durationSeconds > 0)
+    ? round((profitChaos / effectiveRate) * (3600 / durationSeconds), 2)
+    : null
+
+  return {
+    id: variant.id,
+    bossKey: variant.bossKey,
+    bossNameCn: variant.bossNameCn,
+    bossNameEn: variant.bossNameEn,
+    variantLabelCn: variant.variantLabelCn,
+    variantLabelEn: variant.variantLabelEn,
+    difficulty: variant.difficulty,
+    category: variant.category,
+    note: variant.note || '',
+    tickets,
+    drops,
+    ticketCostChaos,
+    expectedValueChaos,
+    profitChaos,
+    roiPct,
+    durationSeconds,
+    defaultDurationSec: Number(variant.defaultDurationSec) || 90,
+    isManualDuration,
+    chaosPerHour,
+    divinesPerHour,
+    chaosPerDivine: effectiveRate,
+    unpricedTicketCount,
+    unpricedCount,
+    unpricedHighValueCount,
+    ignoredDropCount,
+    hasManualOverrides
+  }
+}
+
+export function calculateAllBossProfits(catalog = BOSS_PROFIT_CATALOG, options = {}) {
+  const variants = flattenBossVariants(catalog)
+  return variants
+    .map((v) => calculateBossVariantProfit(v, options))
+    .sort((a, b) => (b.profitChaos - a.profitChaos) || a.id.localeCompare(b.id))
+}

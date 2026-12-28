@@ -21,7 +21,7 @@
       </div>
     </template>
 
-        <div class="source-notice__body">
+        <div v-if="activeTab !== 'boss-profit'" class="source-notice__body">
           <span>poe.ninja 提供国际服参考价，实际售价请用「本服核价」查询。</span>
           <el-button
             v-if="!canMarketCheck"
@@ -382,7 +382,7 @@
         </template>
 
         <!-- Tab 2：高价改造词缀组合 -->
-        <template v-else>
+        <template v-else-if="activeTab === 'alt-combos'">
             <el-card shadow="never" class="toolbar-card">
               <div class="alt-toolbar">
                 <div class="alt-toolbar__left">
@@ -650,6 +650,18 @@
             </el-card>
         </template>
 
+        <!-- Tab 3：Boss 利润 -->
+        <BossProfitPanel
+          v-else
+          :server-id="serverState.serverId || currentServer.id"
+          :server-label="serverLabel"
+          :auth-league="authLeague"
+          :can-market-check="canMarketCheck"
+          :price-unit="priceUnit"
+          @rate-change="onBossProfitRateChange"
+          @go-account-settings="goAccountSettings"
+        />
+
         <CustomAltComboDialog
           v-model="customDialogVisible"
           :chaos-per-divine="altChaosPerDivine"
@@ -660,7 +672,7 @@
 
 <script setup>
 import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
-import { useRouter } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { InfoFilled, Plus, Search, WarningFilled } from '@element-plus/icons-vue'
 import PrimaryPageShell from '@/components/Layout/PrimaryPageShell.vue'
@@ -670,6 +682,7 @@ import { recordFeatureUsage } from '@/utils/featureUsage.js'
 import { usePresetStore } from '@/stores/preset.js'
 import { useFeatureModulesStore } from '@/stores/featureModules.js'
 import { usePoeAccountStore } from '@/stores/poeAccount.js'
+import BossProfitPanel from './BossProfitPanel.vue'
 import CustomAltComboDialog from './CustomAltComboDialog.vue'
 import { applyAltComboToPresetStore } from './craftTransfer.js'
 import {
@@ -691,6 +704,7 @@ import {
   sortAltComboRows
 } from './formatting.js'
 
+const route = useRoute()
 const router = useRouter()
 const presetStore = usePresetStore()
 const featureModulesStore = useFeatureModulesStore()
@@ -698,9 +712,13 @@ const poeAccountStore = usePoeAccountStore()
 
 const VALUABLE_BASES_TABS = [
   { name: 'bases', label: '高价底材榜' },
-  { name: 'alt-combos', label: '高价改造词缀组合' }
+  { name: 'alt-combos', label: '高价改造词缀组合' },
+  { name: 'boss-profit', label: 'Boss 利润' }
 ]
-const activeTab = ref('bases')
+const VALID_TAB_NAMES = new Set(VALUABLE_BASES_TABS.map((t) => t.name))
+const initialRouteTab = String(route.query?.tab || '').trim()
+const activeTab = ref(VALID_TAB_NAMES.has(initialRouteTab) ? initialRouteTab : 'bases')
+const bossProfitChaosPerDivine = ref(0)
 const priceUnit = ref('auto')
 const pageError = ref('')
 
@@ -814,11 +832,25 @@ const altChaosPerDivine = computed(() =>
   })
 )
 
-const headerChaosPerDivine = computed(() =>
-  activeTab.value === 'alt-combos'
+const headerChaosPerDivine = computed(() => {
+  if (activeTab.value === 'boss-profit') {
+    return bossProfitChaosPerDivine.value || altChaosPerDivine.value || marketChaosPerDivine.value
+  }
+  return activeTab.value === 'alt-combos'
     ? altChaosPerDivine.value
     : (marketChaosPerDivine.value || altChaosPerDivine.value)
-)
+})
+
+function onBossProfitRateChange(payload) {
+  bossProfitChaosPerDivine.value = Number(payload?.chaosPerDivine) || 0
+}
+
+watch(() => route.query?.tab, (tab) => {
+  const normalized = String(tab || '').trim()
+  if (VALID_TAB_NAMES.has(normalized) && activeTab.value !== normalized) {
+    activeTab.value = normalized
+  }
+})
 
 const filteredBaseItems = computed(() => filterBaseMarketItems(baseItems.value, filters))
 const pagedBaseItems = computed(() => {

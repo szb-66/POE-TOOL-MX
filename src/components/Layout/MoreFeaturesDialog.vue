@@ -66,7 +66,7 @@
           </span>
           <el-button class="feature-toggle" circle text type="danger" :loading="pendingId === feature.id" :aria-label="`取消添加${feature.label}`" :title="`取消添加${feature.label}`" @click.stop="removeFeature(feature)"><el-icon><Minus /></el-icon></el-button>
           <el-icon class="feature-icon"><component :is="featureIcons[feature.icon]" /></el-icon>
-          <span class="feature-name">{{ feature.label }}</span>
+          <span class="feature-name">{{ feature.fullLabel || feature.label }}</span>
           <small v-if="feature.tagline" class="feature-tagline">{{ feature.tagline }}</small>
         </article>
       </TransitionGroup>
@@ -88,7 +88,7 @@
         >
           <el-button class="feature-toggle" circle text type="primary" :loading="pendingId === feature.id" :aria-label="`添加${feature.label}`" :title="`添加${feature.label}`" @click.stop="addFeature(feature)"><el-icon><Plus /></el-icon></el-button>
           <el-icon class="feature-icon"><component :is="featureIcons[feature.icon]" /></el-icon>
-          <span class="feature-name">{{ feature.label }}</span>
+          <span class="feature-name">{{ feature.fullLabel || feature.label }}</span>
           <small v-if="feature.tagline" class="feature-tagline">{{ feature.tagline }}</small>
         </article>
       </div>
@@ -102,7 +102,7 @@
       <div class="feature-grid">
         <article v-for="feature in filteredUnsupportedFeatures" :key="feature.id" class="feature-card is-unsupported" aria-disabled="true" :aria-label="`${feature.label}，当前服务器未适配`" :title="feature.unavailableReason">
           <el-icon class="feature-icon"><component :is="featureIcons[feature.icon]" /></el-icon>
-          <span class="feature-name">{{ feature.label }}</span>
+          <span class="feature-name">{{ feature.fullLabel || feature.label }}</span>
           <small class="feature-tagline">当前服务器未适配</small>
         </article>
       </div>
@@ -116,7 +116,7 @@
         aria-hidden="true"
       >
         <el-icon class="feature-icon"><component :is="featureIcons[dragState.sourceFeature.icon]" /></el-icon>
-        <span class="feature-name">{{ dragState.sourceFeature.label }}</span>
+        <span class="feature-name">{{ dragState.sourceFeature.fullLabel || dragState.sourceFeature.label }}</span>
         <small v-if="dragState.sourceFeature.tagline" class="feature-tagline">{{ dragState.sourceFeature.tagline }}</small>
       </div>
     </Teleport>

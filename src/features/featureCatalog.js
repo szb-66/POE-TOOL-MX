@@ -130,12 +130,17 @@ export const FEATURE_CATALOG = Object.freeze([
   }),
   feature({
     id: 'valuable-bases',
-    label: '高价底材',
+    label: '行情',
+    fullLabel: '行情收益',
     route: '/valuable-bases',
     icon: 'DataLine',
     group: 'trade',
-    tagline: '刷图高价底材榜与改造词缀期望成本发现',
-    keywords: Object.freeze(['gaojiadicai', 'gjdc', 'dicai', '底材', '高价底材', '星团', '改造', '词缀', 'base', 'cluster', 'alteration']),
+    tagline: '高价底材榜、改造词缀组合与 Boss 利润计算',
+    keywords: Object.freeze([
+      'hangqing', 'hq', 'hangqingshouyi', 'hqsy', '行情', '行情收益',
+      'gaojiadicai', 'gjdc', 'dicai', '底材', '高价底材', '星团', '改造', '词缀', 'base', 'cluster', 'alteration',
+      'boss', 'boss利润', 'boss收益', '门票', '掉率', 't17', 'ubers', '终极boss'
+    ]),
     relatedRoutes: Object.freeze(['/valuable-bases'])
   }),
   feature({

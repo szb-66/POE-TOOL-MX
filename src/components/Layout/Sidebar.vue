@@ -74,7 +74,8 @@ const featureIcons = { Box, Coin, Connection, DataAnalysis, DataLine, DocumentCh
 const navigationFeatures = computed(() => featureStore.enabledNavigationFeatures)
 
 function featureTooltip(feature) {
-  return feature.tagline ? `${feature.label} · ${feature.tagline}` : feature.label
+  const title = feature.fullLabel || feature.label
+  return feature.tagline ? `${title} · ${feature.tagline}` : title
 }
 
 function warmRoute(path) { void preloadPage(path) }

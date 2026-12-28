@@ -201,8 +201,8 @@ export function buildQuickCommandIndex({
       id: `feature:${feature.id}`,
       category: 'feature',
       categoryLabel: CATEGORY_LABEL_MAP.feature,
-      title: feature.label,
-      subtitle: feature.tagline || `打开${feature.label}页面`,
+      title: feature.fullLabel || feature.label,
+      subtitle: feature.tagline || `打开${feature.fullLabel || feature.label}页面`,
       badge: disabled ? '点击添加并打开' : '',
       route: feature.route,
       featureId: feature.id,
@@ -212,6 +212,28 @@ export function buildQuickCommandIndex({
       keywords: [feature.id, ...(feature.keywords || [])],
       priority: disabled ? 26 : 10,
       disabledFeature: disabled
+    })
+  }
+
+  const valuableBasesFeature = catalog.find(item => item.id === 'valuable-bases')
+  if (valuableBasesFeature && isFeatureSupported(valuableBasesFeature, capabilities)) {
+    const vbDisabled = disabledSet.has('valuable-bases')
+    const bossProfitRoute = '/valuable-bases?tab=boss-profit'
+    commands.push({
+      id: 'feature:boss-profit',
+      category: 'feature',
+      categoryLabel: CATEGORY_LABEL_MAP.feature,
+      title: 'Boss 利润',
+      subtitle: '行情收益 → Boss 利润 · 终局 Boss 门票成本、掉落期望、ROI 与 D/h 计算',
+      badge: vbDisabled ? '点击添加并打开' : '行情收益 → Boss 利润',
+      route: bossProfitRoute,
+      featureId: 'valuable-bases',
+      action: vbDisabled
+        ? { type: 'enable-and-navigate', featureId: 'valuable-bases', path: bossProfitRoute }
+        : { type: 'navigate', path: bossProfitRoute },
+      keywords: ['boss', 'boss利润', 'boss收益', '门票', '掉率', '终局boss', 't17', 'ubers', 'profit'],
+      priority: vbDisabled ? 25 : 9,
+      disabledFeature: vbDisabled
     })
   }
 

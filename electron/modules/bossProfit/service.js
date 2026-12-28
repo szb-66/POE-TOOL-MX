@@ -1,0 +1,904 @@
+import fs from 'node:fs/promises'
+import path from 'node:path'
+import { randomUUID } from 'node:crypto'
+import { getServer } from '../../../shared/serverMode.js'
+import { isChallengeCurrencyIsolatedLeague } from '../../../shared/leagueScope.js'
+import {
+  BOSS_PROFIT_CATALOG,
+  collectCatalogPricingItems,
+  findBossVariantById
+} from '../../../shared/bossProfitCatalog.js'
+import { CHAOS_ERROR_CODES, ChaosRecipeError } from '../chaosRecipe/errors.js'
+import { normalizeNameKey } from '../stashValuation/priceProvider.js'
+import {
+  resolveTradeStatusOption,
+  summarizeMarketListings,
+  waitWithAbort
+} from '../valuableBases/marketPricing.js'
+import { encodeTradeQueryId } from '../priceCheck/queryId.js'
+import {
+  buildStandardItemKey,
+  computeObservationPriceStats,
+  isHighVarianceUnique
+} from '../cnPriceDb/observationReporter.js'
+
+export const BOSS_PROFIT_TRADE_CACHE_TTL_MS = 30 * 60 * 1000
+const THREAD_OF_HOPE_RING_STAT_ID = 'explicit.stat_3642528642'
+const THREAD_OF_HOPE_MASSIVE_OPTION = 5
+const STRICT_TRADE_ONLY_POLICIES = new Set(['trade_unidentified', 'trade_special'])
+
+export function stripDisplayQualifier(name = '') {
+  return String(name || '')
+    .replace(/[（(][^）)]*(?:词|圈|普通|巨大|Massive|Lv\d+)[^）)]*[）)]/gi, '')
+    .trim()
+}
+
+function positiveNumber(val) {
+  const n = Number(val)
+  return Number.isFinite(n) && n > 0 ? n : null
+}
+
+function buildLookupNameCandidates(item) {
+  const names = []
+  const push = (val) => {
+    const clean = String(val || '').trim()
+    if (!clean) return
+    const key = normalizeNameKey(clean)
+    if (key && !names.includes(key)) names.push(key)
+    const stripped = normalizeNameKey(stripDisplayQualifier(clean))
+    if (stripped && !names.includes(stripped)) names.push(stripped)
+  }
+  push(item?.nameEn)
+  push(item?.nameCn)
+  for (const alias of item?.aliasesEn || []) push(alias)
+  for (const alias of item?.aliasesCn || []) push(alias)
+  return names
+}
+
+function pickIconFromCatalog(item, catalog) {
+  if (!catalog?.indexes) return ''
+  const candidates = buildLookupNameCandidates(item)
+  const { exactByName = {}, uniques = {}, gems = {}, maps = {}, uniqueMaps = {} } = catalog.indexes
+  for (const key of candidates) {
+    if (exactByName[key]?.icon) return exactByName[key].icon
+    if (Array.isArray(uniques[key]) && uniques[key][0]?.icon) return uniques[key][0].icon
+    if (Array.isArray(gems[key]) && gems[key][0]?.icon) return gems[key][0].icon
+    if (Array.isArray(uniqueMaps[key]) && uniqueMaps[key][0]?.icon) return uniqueMaps[key][0].icon
+    if (Array.isArray(maps[key]) && maps[key][0]?.icon) return maps[key][0].icon
+  }
+  return ''
+}
+
+/**
+ * 从 L1 共享价格库匹配单件 Boss 物品价格：
+ * - `trade_unidentified` / `trade_special` 严禁返回 poe.ninja / 众包已鉴定低价；
+ * - `catalog_gem_lv1` 严格按 `gemLevel === 1 && !corrupted` 过滤，绝不混入 Lv5 腐化价；
+ * - `catalog_unique` 排除腐化与 5/6 连高价变体。
+ */
+export function matchCatalogPriceForItem(item, catalog, { serverId = 'cn' } = {}) {
+  if (!item || !catalog?.indexes) return null
+  const policy = String(item.pricingPolicy || 'catalog_exact')
+  if (STRICT_TRADE_ONLY_POLICIES.has(policy)) {
+    return null
+  }
+
+  const candidates = buildLookupNameCandidates(item)
+  const {
+    exactByName = {},
+    uniques = {},
+    uniqueMaps = {},
+    gems = {},
+    maps = {}
+  } = catalog.indexes
+
+  const formatHit = (entry) => {
+    const val = positiveNumber(entry?.chaosValue)
+    if (!val) return null
+    return {
+      chaosValue: Number(val.toFixed(4)),
+      source: 'catalog',
+      provider: String(catalog.provider || entry.source || (serverId === 'cn' ? 'cn-price-db' : 'poe.ninja')),
+      icon: String(entry.icon || ''),
+      listingCount: entry.listingCount ?? null,
+      updatedAt: String(catalog.updatedAt || '')
+    }
+  }
+
+  if (policy === 'catalog_exact') {
+    for (const key of candidates) {
+      if (exactByName[key]) {
+        const hit = formatHit(exactByName[key])
+        if (hit) return hit
+      }
+    }
+    if (item.tradeFilter?.kind === 'unique_map') {
+      for (const key of candidates) {
+        const list = uniqueMaps[key]
+        if (Array.isArray(list) && list.length) {
+          const clean = list.filter((e) => !e.corrupted)
+          const picked = (clean.length ? clean : list).slice().sort((a, b) => (a.chaosValue || 0) - (b.chaosValue || 0))[0]
+          const hit = formatHit(picked)
+          if (hit) return hit
+        }
+      }
+    }
+    if (item.tradeFilter?.kind === 'map_t17') {
+      for (const key of candidates) {
+        const list = maps[key]
+        if (Array.isArray(list) && list.length) {
+          const t17 = list.filter((e) => Number(e.mapTier) === 17 && !e.corrupted)
+          const pool = t17.length ? t17 : list.filter((e) => !e.corrupted)
+          const picked = (pool.length ? pool : list).slice().sort((a, b) => (b.listingCount || 0) - (a.listingCount || 0))[0]
+          const hit = formatHit(picked)
+          if (hit) return hit
+        }
+      }
+    }
+    return null
+  }
+
+  if (policy === 'catalog_unique') {
+    const baseCandidates = [normalizeNameKey(item.baseTypeEn), normalizeNameKey(item.baseTypeCn)].filter(Boolean)
+    const compositeKeys = []
+    for (const nk of candidates) {
+      for (const bk of baseCandidates) {
+        compositeKeys.push(`${nk}::${bk}`)
+      }
+    }
+    for (const key of [...compositeKeys, ...candidates]) {
+      const list = uniques[key]
+      if (!Array.isArray(list) || !list.length) continue
+      const uncorruptedLowLinks = list.filter((e) => !e.corrupted && (Number(e.links) || 0) < 5)
+      const pool = uncorruptedLowLinks.length
+        ? uncorruptedLowLinks
+        : list.filter((e) => (Number(e.links) || 0) < 5)
+      if (!pool.length) continue
+      const picked = pool.slice().sort((a, b) => (a.chaosValue || 0) - (b.chaosValue || 0))[0]
+      const hit = formatHit(picked)
+      if (hit) return hit
+    }
+    return null
+  }
+
+  if (policy === 'catalog_gem_lv1') {
+    for (const key of candidates) {
+      const list = gems[key]
+      if (!Array.isArray(list) || !list.length) continue
+      // 严格限定 Lv1 且未腐化，绝不混入 Lv5 或腐化强辅价格
+      const strictLv1 = list.filter((e) => Number(e.gemLevel) === 1 && !e.corrupted)
+      if (!strictLv1.length) continue
+      const zeroQual = strictLv1.filter((e) => e.gemQuality == null || Number(e.gemQuality) === 0)
+      const pool = zeroQual.length ? zeroQual : strictLv1
+      const picked = pool.slice().sort((a, b) => (a.chaosValue || 0) - (b.chaosValue || 0))[0]
+      const hit = formatHit(picked)
+      if (hit) return hit
+    }
+    return null
+  }
+
+  return null
+}
+
+/**
+ * 构造本服官方 Trade API 查询载荷：
+ * - `trade_unidentified`: `identified: false`, `corrupted: false`（守望之眼附带 ilvl 过滤）
+ * - `catalog_gem_lv1`: `gem_level: { min: 1, max: 1 }`, `corrupted: false`
+ * - `trade_special`: 希望之线区分 Massive Ring（option: 5）与非 Massive Ring（not 组）
+ */
+export function buildBossItemTradeQuery(item, { serverId = 'cn' } = {}) {
+  if (!item || typeof item !== 'object') {
+    throw new ChaosRecipeError(CHAOS_ERROR_CODES.INVALID_REQUEST, '缺少有效的 Boss 物品定义')
+  }
+
+  const isCn = serverId === 'cn'
+  const queryName = stripDisplayQualifier(isCn ? (item.nameCn || item.nameEn) : (item.nameEn || item.nameCn))
+  const queryBaseType = String(isCn ? (item.baseTypeCn || '') : (item.baseTypeEn || '')).trim()
+  if (!queryName) {
+    throw new ChaosRecipeError(CHAOS_ERROR_CODES.INVALID_REQUEST, '物品名称无效，无法构造市集查询')
+  }
+
+  const policy = String(item.pricingPolicy || 'catalog_exact')
+  const filters = {}
+  const stats = [{ type: 'and', filters: [] }]
+  const query = {
+    status: { option: resolveTradeStatusOption(serverId) },
+    stats
+  }
+
+  if (policy === 'trade_unidentified') {
+    query.name = queryName
+    if (queryBaseType) query.type = queryBaseType
+    filters.type_filters = { filters: { rarity: { option: 'unique' } } }
+    const misc = {
+      identified: { option: 'false' },
+      corrupted: { option: 'false' }
+    }
+    if (Number(item.tradeFilter?.ilvlMin) > 0 || Number(item.tradeFilter?.ilvlMax) > 0) {
+      misc.ilvl = {
+        ...(Number(item.tradeFilter?.ilvlMin) > 0 ? { min: Number(item.tradeFilter.ilvlMin) } : {}),
+        ...(Number(item.tradeFilter?.ilvlMax) > 0 ? { max: Number(item.tradeFilter.ilvlMax) } : {})
+      }
+    }
+    filters.misc_filters = { filters: misc }
+  } else if (policy === 'catalog_gem_lv1') {
+    query.type = queryName
+    filters.misc_filters = {
+      filters: {
+        gem_level: { min: 1, max: 1 },
+        corrupted: { option: 'false' }
+      }
+    }
+  } else if (policy === 'trade_special') {
+    query.name = queryName
+    if (queryBaseType) query.type = queryBaseType
+    filters.type_filters = { filters: { rarity: { option: 'unique' } } }
+    filters.misc_filters = {
+      filters: {
+        identified: { option: 'true' },
+        corrupted: { option: 'false' }
+      }
+    }
+    const kind = String(item.tradeFilter?.kind || '')
+    if (kind === 'thread_of_hope_massive') {
+      query.stats = [{
+        type: 'and',
+        filters: [{
+          id: THREAD_OF_HOPE_RING_STAT_ID,
+          value: { option: THREAD_OF_HOPE_MASSIVE_OPTION },
+          disabled: false
+        }]
+      }]
+    } else if (kind === 'thread_of_hope_non_massive') {
+      query.stats = [
+        { type: 'and', filters: [] },
+        {
+          type: 'not',
+          filters: [{
+            id: THREAD_OF_HOPE_RING_STAT_ID,
+            value: { option: THREAD_OF_HOPE_MASSIVE_OPTION },
+            disabled: false
+          }]
+        }
+      ]
+    }
+  } else if (policy === 'catalog_unique') {
+    query.name = queryName
+    if (queryBaseType) query.type = queryBaseType
+    filters.type_filters = { filters: { rarity: { option: 'unique' } } }
+    filters.misc_filters = { filters: { corrupted: { option: 'false' } } }
+  } else if (item.tradeFilter?.kind === 'unique_map') {
+    query.name = queryName
+    filters.type_filters = { filters: { rarity: { option: 'unique' } } }
+  } else if (item.tradeFilter?.kind === 'map_t17') {
+    query.type = queryName
+    filters.map_filters = { filters: { map_tier: { min: 17, max: 17 } } }
+  } else {
+    query.type = queryName
+  }
+
+  if (Object.keys(filters).length > 0) {
+    query.filters = filters
+  }
+
+  return { query, sort: { price: 'asc' } }
+}
+
+export class BossProfitService {
+  constructor({
+    server = getServer('cn'),
+    cacheFile = '',
+    cnPriceDbProvider = null,
+    poeNinjaPriceProvider = null,
+    tradeClient = null,
+    auth = null,
+    priceCheckService = null,
+    getLeague = null,
+    getDefaultIntlLeague = null,
+    observationReporter = null,
+    tradeCacheTtlMs = BOSS_PROFIT_TRADE_CACHE_TTL_MS,
+    waitImpl = waitWithAbort,
+    now = () => Date.now()
+  } = {}) {
+    this.server = getServer(server?.id || 'cn')
+    this.cacheFile = String(cacheFile || '')
+    this.cnPriceDbProvider = cnPriceDbProvider
+    this.poeNinjaPriceProvider = poeNinjaPriceProvider
+    this.tradeClient = tradeClient
+    this.auth = auth
+    this.priceCheckService = priceCheckService
+    this.getLeague = typeof getLeague === 'function' ? getLeague : null
+    this.getDefaultIntlLeague = typeof getDefaultIntlLeague === 'function' ? getDefaultIntlLeague : null
+    this.observationReporter = observationReporter
+    this.tradeCacheTtlMs = tradeCacheTtlMs
+    this.waitImpl = waitImpl
+    this.now = now
+
+    this.catalogItemsByKey = new Map(
+      collectCatalogPricingItems(BOSS_PROFIT_CATALOG).map((item) => [item.itemKey, item])
+    )
+    this.tradeCacheLoaded = false
+    this.tradeCache = {} // { `${serverId}::${league}`: { [itemKey]: entry } }
+    this.tradeQueue = Promise.resolve()
+    this.inFlightChecks = new Map()
+  }
+
+  cacheBucketKey(league) {
+    return `${this.server.id}::${String(league || '').trim() || 'default'}`
+  }
+
+  async ensureTradeCacheLoaded() {
+    if (this.tradeCacheLoaded) return
+    this.tradeCacheLoaded = true
+    if (!this.cacheFile) return
+    try {
+      const parsed = JSON.parse(await fs.readFile(this.cacheFile, 'utf8'))
+      if (parsed && parsed.version === 1 && parsed.buckets && typeof parsed.buckets === 'object') {
+        this.tradeCache = parsed.buckets
+      }
+    } catch {
+      this.tradeCache = {}
+    }
+  }
+
+  async persistTradeCache() {
+    if (!this.cacheFile) return
+    const tempPath = `${this.cacheFile}.tmp-${process.pid}-${randomUUID()}`
+    try {
+      await fs.mkdir(path.dirname(this.cacheFile), { recursive: true })
+      await fs.writeFile(
+        tempPath,
+        JSON.stringify({ version: 1, updatedAt: new Date(this.now()).toISOString(), buckets: this.tradeCache }),
+        'utf8'
+      )
+      await fs.rename(tempPath, this.cacheFile)
+    } catch {
+      await fs.rm(tempPath, { force: true }).catch(() => {})
+    }
+  }
+
+  getFreshTradeCacheMap(league) {
+    const bucket = this.tradeCache[this.cacheBucketKey(league)]
+    if (!bucket || typeof bucket !== 'object') return {}
+    const nowMs = this.now()
+    const fresh = {}
+    for (const [itemKey, entry] of Object.entries(bucket)) {
+      if (!entry || typeof entry !== 'object') continue
+      const age = nowMs - Number(entry.checkedAtMs || 0)
+      if (age >= 0 && age < this.tradeCacheTtlMs && positiveNumber(entry.chaosValue)) {
+        fresh[itemKey] = entry
+      }
+    }
+    return fresh
+  }
+
+  setTradeCacheEntries(league, entriesObj) {
+    const key = this.cacheBucketKey(league)
+    const current = { ...(this.tradeCache[key] || {}) }
+    const nowMs = this.now()
+    for (const [itemKey, entry] of Object.entries(entriesObj || {})) {
+      if (entry && typeof entry === 'object' && positiveNumber(entry.chaosValue)) {
+        current[itemKey] = {
+          ...entry,
+          checkedAtMs: Number(entry.checkedAtMs) || nowMs
+        }
+      }
+    }
+    // 清理严重过期条目（超过 2 倍 TTL）
+    for (const [itemKey, entry] of Object.entries(current)) {
+      const age = nowMs - Number(entry?.checkedAtMs || 0)
+      if (!(age >= 0 && age < this.tradeCacheTtlMs * 2)) {
+        delete current[itemKey]
+      }
+    }
+    this.tradeCache[key] = current
+  }
+
+  resolveAuthStatus() {
+    const raw = this.auth?.getStatus?.() || {}
+    return {
+      authenticated: Boolean(raw.authenticated),
+      league: String(raw.league || '').trim(),
+      accountName: String(raw.accountName || '').trim()
+    }
+  }
+
+  async resolveEffectiveLeague(explicitLeague = '') {
+    const explicit = String(explicitLeague || '').trim()
+    if (explicit) return explicit
+    if (this.getLeague) {
+      const injected = String(this.getLeague(this.server.id) || '').trim()
+      if (injected) return injected
+    }
+    const pcLeague = String(this.priceCheckService?.getStatus?.()?.league || '').trim()
+    if (pcLeague) return pcLeague
+    const authLeague = this.resolveAuthStatus().league
+    if (authLeague) return authLeague
+    if (this.server.id === 'international') {
+      if (this.getDefaultIntlLeague) {
+        try {
+          const def = String((await this.getDefaultIntlLeague()) || '').trim()
+          if (def) return def
+        } catch {
+          // 回退 Standard
+        }
+      }
+      return 'Standard'
+    }
+    const cnLeagues = this.cnPriceDbProvider?.listSnapshotLeagues?.() || []
+    return String(cnLeagues[0]?.id || '').trim()
+  }
+
+  async loadPriceCatalog({ league = '', forceRefresh = false } = {}) {
+    const warnings = []
+    if (this.server.id === 'cn') {
+      if (!this.cnPriceDbProvider) {
+        return { catalog: null, fromCache: true, warnings: ['国服共享价格库未就绪'] }
+      }
+      try {
+        let catalog = null
+        if (!forceRefresh) {
+          catalog = this.cnPriceDbProvider.getCachedCatalogSync?.(league)
+            || (await this.cnPriceDbProvider.loadCachedCatalog?.(league))
+        }
+        if (!catalog || forceRefresh) {
+          catalog = await this.cnPriceDbProvider.fetchLeaguePrices({ league, force: Boolean(forceRefresh) })
+        }
+        return {
+          catalog,
+          fromCache: Boolean(catalog?.fromCache),
+          warnings: Array.isArray(catalog?.warnings) ? [...catalog.warnings] : []
+        }
+      } catch (error) {
+        warnings.push(`国服价格库加载失败：${error?.message || '网络异常'}`)
+        return { catalog: null, fromCache: true, warnings }
+      }
+    }
+
+    if (!this.poeNinjaPriceProvider) {
+      return { catalog: null, fromCache: true, warnings: ['国际服 poe.ninja 价格库未就绪'] }
+    }
+    try {
+      let catalog = null
+      if (!forceRefresh) {
+        catalog = this.poeNinjaPriceProvider.getCachedCatalogSync?.(league)
+          || (await this.poeNinjaPriceProvider.loadCachedCatalog?.(league))
+      }
+      if (!catalog || forceRefresh) {
+        catalog = await this.poeNinjaPriceProvider.fetchLeaguePrices({ league, force: Boolean(forceRefresh) })
+      }
+      return {
+        catalog,
+        fromCache: Boolean(catalog?.fromCache),
+        warnings: Array.isArray(catalog?.warnings) ? [...catalog.warnings] : []
+      }
+    } catch (error) {
+      warnings.push(`poe.ninja 行情加载失败：${error?.message || '网络异常'}`)
+      return { catalog: null, fromCache: true, warnings }
+    }
+  }
+
+  resolveChaosPerDivine({ league = '', catalog = null, explicitRate = 0 } = {}) {
+    const explicit = positiveNumber(explicitRate)
+    if (explicit) return { chaosPerDivine: explicit, source: 'override' }
+
+    const isolatedLeague = this.server.id === 'cn' && isChallengeCurrencyIsolatedLeague(league)
+    const fromCatalog = !isolatedLeague ? positiveNumber(catalog?.chaosPerDivine) : null
+    if (fromCatalog) {
+      return {
+        chaosPerDivine: Number(fromCatalog.toFixed(2)),
+        source: String(catalog?.provider || (this.server.id === 'cn' ? 'cn-price-db' : 'poe.ninja'))
+      }
+    }
+
+    const dcInfo = this.priceCheckService?.currentDcRate?.(league) || null
+    const dcValue = positiveNumber(dcInfo?.value)
+    const dcSource = String(dcInfo?.source || '')
+    const allowedForLeague = !isolatedLeague || dcSource === 'trade-sample' || dcSource === 'manual'
+    if (dcValue && allowedForLeague) {
+      return { chaosPerDivine: Number(dcValue.toFixed(2)), source: dcSource || 'trade-sample' }
+    }
+
+    return { chaosPerDivine: 0, source: 'unavailable' }
+  }
+
+  async getSnapshot({ league = '', forceRefresh = false } = {}) {
+    await this.ensureTradeCacheLoaded()
+    const resolvedLeague = await this.resolveEffectiveLeague(league)
+    const { catalog, fromCache, warnings } = await this.loadPriceCatalog({
+      league: resolvedLeague,
+      forceRefresh: Boolean(forceRefresh)
+    })
+    const { chaosPerDivine, source: dcRateSource } = this.resolveChaosPerDivine({
+      league: resolvedLeague,
+      catalog
+    })
+    const tradeCacheMap = this.getFreshTradeCacheMap(resolvedLeague)
+
+    const priceMap = {}
+    for (const [itemKey, item] of this.catalogItemsByKey.entries()) {
+      const cachedTrade = tradeCacheMap[itemKey]
+      const icon = pickIconFromCatalog(item, catalog)
+      if (cachedTrade) {
+        priceMap[itemKey] = {
+          chaosValue: Number(cachedTrade.chaosValue),
+          source: 'trade',
+          provider: `${this.server.id}-trade`,
+          icon: cachedTrade.icon || icon,
+          listingCount: cachedTrade.listingCount ?? null,
+          totalListings: cachedTrade.totalListings ?? null,
+          tradeUrl: cachedTrade.tradeUrl || '',
+          updatedAt: cachedTrade.updatedAt || ''
+        }
+        continue
+      }
+
+      const matched = matchCatalogPriceForItem(item, catalog, { serverId: this.server.id })
+      if (matched) {
+        priceMap[itemKey] = {
+          ...matched,
+          icon: matched.icon || icon
+        }
+      } else if (icon) {
+        priceMap[itemKey] = {
+          chaosValue: null,
+          source: 'unpriced',
+          provider: '',
+          icon,
+          listingCount: null,
+          totalListings: null,
+          tradeUrl: '',
+          updatedAt: ''
+        }
+      }
+    }
+
+    return {
+      serverId: this.server.id,
+      serverLabel: this.server.label,
+      league: resolvedLeague,
+      chaosPerDivine,
+      dcRateSource,
+      updatedAt: new Date(this.now()).toISOString(),
+      catalogUpdatedAt: String(catalog?.updatedAt || ''),
+      fromCache: Boolean(fromCache),
+      warnings,
+      tradeCacheTtlMs: this.tradeCacheTtlMs,
+      auth: this.resolveAuthStatus(),
+      priceMap
+    }
+  }
+
+  async checkMarketPrices({
+    variantId = '',
+    itemKeys = [],
+    league = '',
+    force = false,
+    chaosPerDivine = 0
+  } = {}) {
+    await this.ensureTradeCacheLoaded()
+    if (!this.tradeClient || typeof this.tradeClient.search !== 'function' || typeof this.tradeClient.fetch !== 'function') {
+      throw new ChaosRecipeError(CHAOS_ERROR_CODES.INVALID_REQUEST, '当前环境不支持本服市集核价')
+    }
+
+    const auth = this.resolveAuthStatus()
+    const resolvedLeague = await this.resolveEffectiveLeague(league)
+    if (!resolvedLeague) {
+      throw new ChaosRecipeError(
+        CHAOS_ERROR_CODES.INVALID_REQUEST,
+        `请先在「设置 → 账号与赛季」中选择${this.server.label}赛季后再核查本服实价`
+      )
+    }
+    if (this.server.id === 'cn' && !auth.authenticated) {
+      throw new ChaosRecipeError(
+        CHAOS_ERROR_CODES.SESSION_EXPIRED,
+        '国服本服市集核价需要先登录国服账号，请前往「设置 → 账号与赛季」完成登录'
+      )
+    }
+
+    const targetItems = this._resolveCheckTargetItems({ variantId, itemKeys })
+    if (!targetItems.length) {
+      return {
+        league: resolvedLeague,
+        checkedCount: 0,
+        cachedCount: 0,
+        failedCount: 0,
+        prices: {},
+        errors: {}
+      }
+    }
+
+    const { catalog } = await this.loadPriceCatalog({ league: resolvedLeague, forceRefresh: false })
+    const { chaosPerDivine: effectiveRate } = this.resolveChaosPerDivine({
+      league: resolvedLeague,
+      catalog,
+      explicitRate: chaosPerDivine
+    })
+
+    const freshCache = this.getFreshTradeCacheMap(resolvedLeague)
+    const prices = {}
+    const errors = {}
+    const toQuery = []
+    let cachedCount = 0
+
+    for (const item of targetItems) {
+      const cached = freshCache[item.itemKey]
+      if (!force && cached) {
+        prices[item.itemKey] = {
+          chaosValue: Number(cached.chaosValue),
+          source: 'trade',
+          provider: `${this.server.id}-trade`,
+          icon: cached.icon || pickIconFromCatalog(item, catalog),
+          listingCount: cached.listingCount ?? null,
+          totalListings: cached.totalListings ?? null,
+          tradeUrl: cached.tradeUrl || '',
+          updatedAt: cached.updatedAt || '',
+          fromCache: true
+        }
+        cachedCount += 1
+      } else {
+        toQuery.push(item)
+      }
+    }
+
+    if (toQuery.length > 0) {
+      const flightKey = `${this.server.id}::${resolvedLeague}::${toQuery.map((i) => i.itemKey).sort().join(',')}`
+      const runBatch = () => this._runSerialTradeQueries({
+        items: toQuery,
+        league: resolvedLeague,
+        accountName: auth.accountName,
+        chaosPerDivine: effectiveRate,
+        catalog
+      })
+
+      let task = this.inFlightChecks.get(flightKey)
+      if (!task) {
+        task = this.tradeQueue.then(runBatch, runBatch)
+        this.tradeQueue = task.then(() => {}, () => {})
+        this.inFlightChecks.set(flightKey, task)
+        task.finally(() => {
+          if (this.inFlightChecks.get(flightKey) === task) {
+            this.inFlightChecks.delete(flightKey)
+          }
+        })
+      }
+
+      const batchResult = await task
+      Object.assign(prices, batchResult.prices)
+      Object.assign(errors, batchResult.errors)
+
+      if (Object.keys(batchResult.cacheEntries).length > 0) {
+        this.setTradeCacheEntries(resolvedLeague, batchResult.cacheEntries)
+        await this.persistTradeCache()
+      }
+    }
+
+    return {
+      league: resolvedLeague,
+      chaosPerDivine: effectiveRate,
+      checkedCount: Object.values(prices).filter((p) => !p.fromCache).length,
+      cachedCount,
+      failedCount: Object.keys(errors).length,
+      prices,
+      errors
+    }
+  }
+
+  _resolveCheckTargetItems({ variantId = '', itemKeys = [] } = {}) {
+    const requestedKeys = Array.isArray(itemKeys) ? itemKeys.map((k) => String(k || '').trim()).filter(Boolean) : []
+    if (requestedKeys.length > 0) {
+      const seen = new Set()
+      const list = []
+      for (const key of requestedKeys) {
+        if (seen.has(key)) continue
+        const item = this.catalogItemsByKey.get(key)
+        if (item) {
+          seen.add(key)
+          list.push(item)
+        }
+      }
+      return list
+    }
+
+    const variant = findBossVariantById(variantId, BOSS_PROFIT_CATALOG)
+    if (!variant) {
+      throw new ChaosRecipeError(CHAOS_ERROR_CODES.INVALID_REQUEST, '未找到对应的 Boss 配置')
+    }
+
+    // 按需整 Boss 核价：优先核查所有盲盒/特例项、未计价门票、以及国服高价值/强辅掉落（避免单次请求过多触发 429）
+    const seen = new Set()
+    const prioritized = []
+    const pushIfNew = (item) => {
+      if (!item?.itemKey || seen.has(item.itemKey)) return
+      seen.add(item.itemKey)
+      prioritized.push(item)
+    }
+
+    for (const d of variant.drops || []) {
+      if (STRICT_TRADE_ONLY_POLICIES.has(d.pricingPolicy)) {
+        pushIfNew(d)
+      }
+    }
+    for (const d of variant.drops || []) {
+      if (d.highValue || d.pricingPolicy === 'catalog_gem_lv1') {
+        pushIfNew(d)
+      }
+    }
+    for (const t of variant.tickets || []) {
+      pushIfNew(t)
+    }
+    if (this.server.id === 'cn') {
+      for (const d of variant.drops || []) {
+        pushIfNew(d)
+      }
+    }
+    return prioritized
+  }
+
+  async _runSerialTradeQueries({ items, league, accountName, chaosPerDivine, catalog }) {
+    const prices = {}
+    const errors = {}
+    const cacheEntries = {}
+
+    for (let i = 0; i < items.length; i += 1) {
+      const item = items[i]
+      if (i > 0) {
+        const delayMs = Math.max(900, this.tradeClient.getRecommendedDelayMs?.('search') || 900)
+        await this.waitImpl(delayMs)
+      }
+
+      try {
+        const result = await this._querySingleItem({
+          item,
+          league,
+          accountName,
+          chaosPerDivine,
+          catalog
+        })
+        prices[item.itemKey] = result.priceEntry
+        cacheEntries[item.itemKey] = result.cacheEntry
+      } catch (error) {
+        errors[item.itemKey] = {
+          code: String(error?.code || 'CHECK_FAILED'),
+          message: String(error?.message || '市集核价失败'),
+          details: error?.details || {}
+        }
+        // 登录失效或限流严重时立刻停止队列，避免刷爆 429
+        if (error?.code === CHAOS_ERROR_CODES.SESSION_EXPIRED || error?.code === CHAOS_ERROR_CODES.UNAUTHENTICATED) {
+          break
+        }
+        if (error?.code === CHAOS_ERROR_CODES.RATE_LIMITED) {
+          const retryAfter = Number(error?.details?.retryAfter) || 0
+          if (retryAfter > 0 && retryAfter <= 12) {
+            await this.waitImpl(retryAfter * 1000 + 300)
+          } else {
+            break
+          }
+        }
+      }
+    }
+
+    return { prices, errors, cacheEntries }
+  }
+
+  async _querySingleItem({ item, league, accountName, chaosPerDivine, catalog }) {
+    const queryPayload = buildBossItemTradeQuery(item, { serverId: this.server.id })
+    const searchWait = this.tradeClient.getRecommendedDelayMs?.('search') || 0
+    if (searchWait > 900) {
+      await this.waitImpl(searchWait)
+    }
+
+    const searchResult = await this.tradeClient.search(league, queryPayload)
+    if (!searchResult || typeof searchResult !== 'object') {
+      throw new ChaosRecipeError(CHAOS_ERROR_CODES.API_INCOMPATIBLE, `${this.server.label}市集搜索返回无效`)
+    }
+    const queryId = encodeTradeQueryId(searchResult.id)
+    const tradeUrl = `${this.server.origin}/trade/search/${encodeURIComponent(league)}/${queryId}`
+    const rawIds = Array.isArray(searchResult.result)
+      ? searchResult.result
+      : (searchResult.result && typeof searchResult.result === 'object' ? Object.keys(searchResult.result) : [])
+    const ids = rawIds.slice(0, 10)
+    if (!ids.length) {
+      throw new ChaosRecipeError(CHAOS_ERROR_CODES.INVALID_REQUEST, `当前「${league}」暂无在售挂单`)
+    }
+
+    const fetchWait = this.tradeClient.getRecommendedDelayMs?.('fetch') || 0
+    if (fetchWait > 400) {
+      await this.waitImpl(fetchWait)
+    }
+    const fetched = await this.tradeClient.fetch(searchResult.id, ids)
+    const rawEntries = (fetched?.result || []).filter(Boolean)
+
+    const summary = summarizeMarketListings(rawEntries, {
+      accountName,
+      chaosPerDivine,
+      total: Number(searchResult.total) || rawIds.length,
+      tradeUrl
+    })
+
+    const chaosValue = positiveNumber(summary.medianChaos)
+      ?? (positiveNumber(summary.medianDivine) && chaosPerDivine > 0
+        ? Number((summary.medianDivine * chaosPerDivine).toFixed(2))
+        : null)
+
+    if (!chaosValue) {
+      throw new ChaosRecipeError(
+        CHAOS_ERROR_CODES.INVALID_REQUEST,
+        chaosPerDivine > 0
+          ? '市集前 10 条挂单中未能换算出有效混沌石价格'
+          : '挂单以神圣石标价，但当前缺少有效 D:C 汇率'
+      )
+    }
+
+    // 国服纯净标准品顺带向众包价格库贡献匿名观测（严格排除未鉴定盲盒与特殊圈过滤项）
+    if (
+      this.server.id === 'cn' &&
+      this.observationReporter &&
+      !STRICT_TRADE_ONLY_POLICIES.has(item.pricingPolicy)
+    ) {
+      try {
+        const dcRate = chaosPerDivine > 0 ? { value: chaosPerDivine, source: 'cn-price-db' } : null
+        const strictStats = computeObservationPriceStats(rawEntries, { accountName, dcRate, league })
+        if (strictStats) {
+          const cleanName = stripDisplayQualifier(item.nameCn || item.nameEn)
+          const kind = item.pricingPolicy === 'catalog_gem_lv1'
+            ? 'gem'
+            : (item.pricingPolicy === 'catalog_unique'
+                ? 'unique'
+                : (item.tradeFilter?.kind === 'unique_map' ? 'unique_map' : 'exact'))
+          const candidate = {
+            league,
+            kind,
+            category: kind === 'gem' ? 'gem' : (kind === 'unique' ? 'unique' : 'fragment'),
+            name: cleanName,
+            baseType: item.baseTypeCn || cleanName,
+            links: 0,
+            gemLevel: kind === 'gem' ? 1 : null,
+            gemQuality: kind === 'gem' ? 0 : null,
+            corrupted: false,
+            mapTier: item.tradeFilter?.kind === 'map_t17' ? 17 : null,
+            blightType: null,
+            lowConfidence: kind === 'unique' ? isHighVarianceUnique(cleanName, item.baseTypeCn || cleanName) : false
+          }
+          candidate.itemKey = buildStandardItemKey(candidate)
+          this.observationReporter.recordDirectObservation({
+            serverMode: this.server.id,
+            league,
+            queryId: searchResult.id,
+            candidate,
+            rawEntries,
+            total: Number(searchResult.total) || rawIds.length,
+            accountName,
+            dcRate
+          })
+        }
+      } catch {
+        // 众包上报异常不影响核价主流程
+      }
+    }
+
+    const nowMs = this.now()
+    const updatedAt = new Date(nowMs).toISOString()
+    const icon = pickIconFromCatalog(item, catalog)
+
+    const cacheEntry = {
+      chaosValue: Number(chaosValue.toFixed(2)),
+      listingCount: summary.sampleCount,
+      totalListings: summary.totalListings,
+      tradeUrl,
+      icon,
+      updatedAt,
+      checkedAtMs: nowMs
+    }
+    const priceEntry = {
+      ...cacheEntry,
+      source: 'trade',
+      provider: `${this.server.id}-trade`,
+      fromCache: false
+    }
+    return { priceEntry, cacheEntry }
+  }
+}
+
+export function resolveBossProfitCacheFile(dataRoot) {
+  return path.join(dataRoot, 'boss-profit', 'trade-price-cache.json')
+}
