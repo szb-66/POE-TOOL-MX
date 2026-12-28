@@ -11,6 +11,25 @@
   const SAFE_CNB_DOWNLOAD_PATH_RE =
     /^\/[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+\/-\/releases\/download\/v\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?\/PoE-CN-Helper-[0-9A-Za-z._-]+-setup\.exe$/;
   const SAFE_BILIBILI_HOSTS = new Set(["space.bilibili.com", "www.bilibili.com", "bilibili.com"]);
+  const SITE_PING_URL = "/v1/site-ping";
+  const SITE_ANALYTICS_ALLOWED_HOSTS = Object.freeze(["poetool.cn", "www.poetool.cn"]);
+  const SITE_ANALYTICS_ALLOWED_HOST_SET = new Set(SITE_ANALYTICS_ALLOWED_HOSTS);
+  const SITE_ANALYTICS_ACTION_KEYS = Object.freeze([
+    "download_cnb_header",
+    "download_cnb_hero",
+    "download_cnb_vault",
+    "download_github_release",
+    "open_cnb_releases_page",
+    "copy_sha256",
+    "click_bilibili_header",
+    "click_bilibili_footer",
+    "click_github_repo"
+  ]);
+  const SITE_ANALYTICS_ACTION_KEY_SET = new Set(SITE_ANALYTICS_ACTION_KEYS);
+  const SITE_ANALYTICS_THROTTLE_MS = 1500;
+  const MAX_PAGE_PATH_LENGTH = 200;
+  const MAX_REFERRER_LENGTH = 512;
+  const MAX_UTM_LENGTH = 100;
 
   function stripMatchingQuotes(raw) {
     const trimmed = String(raw || "").trim();
@@ -253,6 +272,268 @@
     }
   }
 
+  function sanitizeAnalyticsText(raw, maxLen) {
+    if (typeof raw !== "string") return "";
+    const cleaned = raw.replace(/[\u0000-\u001f\u007f]/g, "").trim();
+    if (!cleaned) return "";
+    return cleaned.length > maxLen ? cleaned.slice(0, maxLen) : cleaned;
+  }
+
+  function normalizeAppVersion(rawVersion) {
+    const plain = String(rawVersion || "").trim().replace(/^v/i, "");
+    return isSafeVersion(plain) ? plain : "";
+  }
+
+  function normalizePagePath(rawPath) {
+    const cleaned = sanitizeAnalyticsText(rawPath, MAX_PAGE_PATH_LENGTH);
+    if (!cleaned) return "/";
+    return cleaned.startsWith("/") ? cleaned : `/${cleaned}`;
+  }
+
+  function parseUtmParams(search) {
+    const result = { utmSource: "", utmMedium: "", utmCampaign: "" };
+    if (typeof search !== "string" || !search) return result;
+    try {
+      let params = null;
+      if (typeof URLSearchParams === "function") {
+        params = new URLSearchParams(search.startsWith("?") ? search.slice(1) : search);
+      } else if (typeof URL === "function") {
+        params = new URL(`https://poetool.cn/${search.startsWith("?") ? search : `?${search}`}`).searchParams;
+      }
+      if (params) {
+        result.utmSource = sanitizeAnalyticsText(params.get("utm_source"), MAX_UTM_LENGTH);
+        result.utmMedium = sanitizeAnalyticsText(params.get("utm_medium"), MAX_UTM_LENGTH);
+        result.utmCampaign = sanitizeAnalyticsText(params.get("utm_campaign"), MAX_UTM_LENGTH);
+      }
+    } catch (_e) {
+      // ignore malformed query strings
+    }
+    return result;
+  }
+
+  function isAnalyticsEnabled(options) {
+    try {
+      const opts = options || {};
+      const loc = opts.location;
+      const nav = opts.navigator;
+      if (!loc || typeof loc.hostname !== "string") return false;
+      const host = loc.hostname.trim().toLowerCase();
+      if (!SITE_ANALYTICS_ALLOWED_HOST_SET.has(host)) return false;
+      if (nav && nav.webdriver === true) return false;
+      return true;
+    } catch (_e) {
+      return false;
+    }
+  }
+
+  function buildAnalyticsPayload(options) {
+    const opts = options || {};
+    const type = opts.type;
+    if (type !== "pageview" && type !== "action") return null;
+
+    const utm = parseUtmParams(opts.search || "");
+    const payload = {
+      type,
+      pagePath: normalizePagePath(opts.pagePath),
+      appVersion: normalizeAppVersion(opts.appVersion),
+      referrer: sanitizeAnalyticsText(opts.referrer, MAX_REFERRER_LENGTH),
+      utmSource: utm.utmSource,
+      utmMedium: utm.utmMedium,
+      utmCampaign: utm.utmCampaign
+    };
+
+    if (type === "action") {
+      if (typeof opts.actionKey !== "string" || !SITE_ANALYTICS_ACTION_KEY_SET.has(opts.actionKey)) {
+        return null;
+      }
+      payload.actionKey = opts.actionKey;
+    }
+
+    return payload;
+  }
+
+  function sendAnalyticsPayload(payload, options) {
+    if (!payload) return false;
+    const opts = options || {};
+    const endpoint = typeof opts.endpoint === "string" && opts.endpoint ? opts.endpoint : SITE_PING_URL;
+    const nav = opts.navigator;
+    const fetchImpl = opts.fetchImpl;
+    const BlobCtor =
+      typeof opts.BlobCtor === "function"
+        ? opts.BlobCtor
+        : typeof Blob === "function"
+          ? Blob
+          : null;
+
+    let body = "";
+    try {
+      body = JSON.stringify(payload);
+    } catch (_e) {
+      return false;
+    }
+
+    if (nav && typeof nav.sendBeacon === "function" && typeof BlobCtor === "function") {
+      try {
+        const blob = new BlobCtor([body], { type: "application/json" });
+        if (nav.sendBeacon(endpoint, blob) === true) {
+          return true;
+        }
+      } catch (_e) {
+        // fallback to fetch below
+      }
+    }
+
+    if (typeof fetchImpl === "function") {
+      try {
+        const pending = fetchImpl(endpoint, {
+          method: "POST",
+          keepalive: true,
+          headers: { "Content-Type": "application/json" },
+          body
+        });
+        if (pending && typeof pending.catch === "function") {
+          pending.catch(() => {});
+        }
+        return true;
+      } catch (_e) {
+        return false;
+      }
+    }
+
+    return false;
+  }
+
+  function createSiteAnalyticsTracker(options) {
+    const opts = options || {};
+    const siteConfig = opts.siteConfig || {};
+    const loc = opts.location || null;
+    const nav = opts.navigator || null;
+    const doc = opts.doc || null;
+    const fetchImpl = opts.fetchImpl || null;
+    const BlobCtor = opts.BlobCtor;
+    const endpoint = typeof opts.endpoint === "string" && opts.endpoint ? opts.endpoint : SITE_PING_URL;
+    const throttleMs =
+      typeof opts.throttleMs === "number" && opts.throttleMs >= 0
+        ? opts.throttleMs
+        : SITE_ANALYTICS_THROTTLE_MS;
+    const now = typeof opts.now === "function" ? opts.now : () => Date.now();
+
+    let currentAppVersion = normalizeAppVersion(siteConfig.version);
+    let pageviewSent = false;
+    const lastActionSentAt = new Map();
+    const boundElements = typeof WeakSet === "function" ? new WeakSet() : null;
+
+    function getAppVersion() {
+      return currentAppVersion;
+    }
+
+    function setAppVersion(nextVersion) {
+      const normalized = normalizeAppVersion(nextVersion);
+      if (normalized) {
+        currentAppVersion = normalized;
+      }
+      return currentAppVersion;
+    }
+
+    function isEnabled() {
+      return isAnalyticsEnabled({ location: loc, navigator: nav });
+    }
+
+    function getContext() {
+      return {
+        pagePath: loc ? loc.pathname : "/",
+        search: loc ? loc.search : "",
+        referrer: doc ? doc.referrer : "",
+        appVersion: currentAppVersion
+      };
+    }
+
+    function trackPageview() {
+      if (pageviewSent || !isEnabled()) return false;
+      const payload = buildAnalyticsPayload({
+        type: "pageview",
+        ...getContext()
+      });
+      if (!payload) return false;
+      pageviewSent = true;
+      return sendAnalyticsPayload(payload, {
+        endpoint,
+        navigator: nav,
+        fetchImpl,
+        BlobCtor
+      });
+    }
+
+    function trackAction(actionKey) {
+      if (!isEnabled()) return false;
+      if (typeof actionKey !== "string" || !SITE_ANALYTICS_ACTION_KEY_SET.has(actionKey)) {
+        return false;
+      }
+
+      const ts = now();
+      const prevTs = lastActionSentAt.get(actionKey);
+      if (typeof prevTs === "number" && ts - prevTs < throttleMs) {
+        return false;
+      }
+
+      const payload = buildAnalyticsPayload({
+        type: "action",
+        actionKey,
+        ...getContext()
+      });
+      if (!payload) return false;
+
+      lastActionSentAt.set(actionKey, ts);
+      return sendAnalyticsPayload(payload, {
+        endpoint,
+        navigator: nav,
+        fetchImpl,
+        BlobCtor
+      });
+    }
+
+    function bindDocument(targetDoc) {
+      const activeDoc = targetDoc || doc;
+      if (!activeDoc || typeof activeDoc.querySelectorAll !== "function") return 0;
+      const elements = activeDoc.querySelectorAll("[data-site-action]");
+      let boundCount = 0;
+
+      elements.forEach((el) => {
+        if (!el || typeof el.getAttribute !== "function" || typeof el.addEventListener !== "function") {
+          return;
+        }
+        const actionKey = el.getAttribute("data-site-action");
+        if (!SITE_ANALYTICS_ACTION_KEY_SET.has(actionKey)) return;
+        if (boundElements && boundElements.has(el)) return;
+        if (boundElements) boundElements.add(el);
+
+        el.addEventListener(
+          "click",
+          () => {
+            try {
+              trackAction(actionKey);
+            } catch (_e) {
+              // never interrupt download, navigation, or copy interactions
+            }
+          },
+          { passive: true }
+        );
+        boundCount += 1;
+      });
+
+      return boundCount;
+    }
+
+    return {
+      isEnabled,
+      getAppVersion,
+      setAppVersion,
+      trackPageview,
+      trackAction,
+      bindDocument
+    };
+  }
+
   const releaseUtils = Object.freeze({
     SAFE_VERSION_RE,
     SAFE_INSTALLER_PATH_RE,
@@ -268,8 +549,23 @@
     syncLatestRelease
   });
 
+  const analyticsUtils = Object.freeze({
+    SITE_PING_URL,
+    SITE_ANALYTICS_ALLOWED_HOSTS,
+    SITE_ANALYTICS_ACTION_KEYS,
+    SITE_ANALYTICS_THROTTLE_MS,
+    normalizeAppVersion,
+    normalizePagePath,
+    parseUtmParams,
+    isAnalyticsEnabled,
+    buildAnalyticsPayload,
+    sendAnalyticsPayload,
+    createSiteAnalyticsTracker
+  });
+
   if (typeof globalThis !== "undefined") {
     globalThis.__POE_WEBSITE_RELEASE_UTILS = releaseUtils;
+    globalThis.__POE_WEBSITE_ANALYTICS_UTILS = analyticsUtils;
   }
 
   if (typeof window === "undefined" || typeof document === "undefined") {
@@ -919,7 +1215,31 @@
   }
 
   applySiteConfig();
-  window.__POE_LATEST_SYNC_PROMISE = syncLatestRelease({ siteConfig: config, doc: document });
+  let siteAnalytics = null;
+  try {
+    siteAnalytics = createSiteAnalyticsTracker({
+      siteConfig: config,
+      doc: document,
+      location: window.location,
+      navigator: window.navigator,
+      fetchImpl: typeof window.fetch === "function" ? window.fetch.bind(window) : undefined,
+      BlobCtor: typeof window.Blob === "function" ? window.Blob : undefined
+    });
+    siteAnalytics.bindDocument(document);
+    siteAnalytics.trackPageview();
+  } catch (_e) {
+    siteAnalytics = null;
+  }
+  window.__POE_LATEST_SYNC_PROMISE = syncLatestRelease({ siteConfig: config, doc: document }).then((nextRelease) => {
+    try {
+      if (siteAnalytics && nextRelease && nextRelease.version) {
+        siteAnalytics.setAppVersion(nextRelease.version);
+      }
+    } catch (_e) {
+      // ignore analytics version update errors
+    }
+    return nextRelease;
+  });
   initCinematicEngine();
   initTiltCards();
   initScrollAndNav();

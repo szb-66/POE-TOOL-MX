@@ -143,9 +143,13 @@ test('website 静态直链保底、发布页入口、时间线隔离与备案信
   assert.equal(siteConfig.cnbDirectDownloadUrl, expectedDirectUrl)
   assert.equal(siteConfig.cnbLatestYmlUrl, '/latest.yml')
 
-  // 3 处主下载按钮默认直链 .exe 且不带 target="_blank"
+  // 3 处主下载按钮默认直链 .exe 且不带 target="_blank"，并具备对应埋点 actionKey
   const downloadBtns = extractAnchorsWithAttr(html, 'data-cnb-download-link')
   assert.equal(downloadBtns.length, 3)
+  assert.deepEqual(
+    downloadBtns.map((btn) => btn.attrs['data-site-action']),
+    ['download_cnb_header', 'download_cnb_hero', 'download_cnb_vault']
+  )
   for (const btn of downloadBtns) {
     assert.equal(btn.attrs.href, expectedDirectUrl)
     assert.equal(btn.attrs.target, undefined)
@@ -154,6 +158,7 @@ test('website 静态直链保底、发布页入口、时间线隔离与备案信
   // 页脚保留发布列表页入口并带 target="_blank" rel="noopener noreferrer"
   const releasePageLinks = extractAnchorsWithAttr(html, 'data-cnb-link')
   assert.equal(releasePageLinks.length, 1)
+  assert.equal(releasePageLinks[0].attrs['data-site-action'], 'open_cnb_releases_page')
   assert.equal(releasePageLinks[0].attrs.href, 'https://cnb.cool/Auto-Tool-MX/POE-TOOL-MX/-/releases')
   assert.equal(releasePageLinks[0].attrs.target, '_blank')
   assert.equal(releasePageLinks[0].attrs.rel, 'noopener noreferrer')
@@ -163,6 +168,10 @@ test('website 静态直链保底、发布页入口、时间线隔离与备案信
   assert.equal(siteConfig.bilibiliUrl, 'https://space.bilibili.com/268636758')
   const bilibiliLinks = extractAnchorsWithAttr(html, 'data-bilibili-link')
   assert.equal(bilibiliLinks.length, 2)
+  assert.deepEqual(
+    bilibiliLinks.map((link) => link.attrs['data-site-action']),
+    ['click_bilibili_header', 'click_bilibili_footer']
+  )
   for (const link of bilibiliLinks) {
     assert.equal(link.attrs.href, 'https://space.bilibili.com/268636758')
     assert.equal(link.attrs.target, '_blank')
@@ -435,6 +444,11 @@ test('Nginx 配置收紧 CSP 为 connect-src self，并具备防 SSRF 白名单�
   for (const loc of ssrfLocations) {
     assert.equal(redirectWhitelistRe.test(loc), false, `SSRF Location 不应被放行: ${loc}`)
   }
+
+  // 同源匿名埋点反代 /v1/site-ping 与独立限流区，不放宽 CSP
+  assert.match(nginxConf, /limit_req_zone\s+\$binary_remote_addr\s+zone=poe_site_ping:10m\s+rate=5r\/s;/)
+  assert.match(nginxConf, /location\s*=\s*\/v1\/site-ping\s*\{/)
+  assert.match(nginxConf, /proxy_pass\s+http:\/\/127\.0\.0\.1:4317\/api\/site\/v1\/ingest;/)
 
   // 部署脚本同步创建缓存目录并部署 nginx 配置
   assert.match(deployPs1, /\/var\/cache\/nginx\/poe_website_latest/)
