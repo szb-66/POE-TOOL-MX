@@ -442,13 +442,21 @@ export function createLocalizationDictionary(entries = []) {
   }
   const statGroups = new Map()
   const abstractRows = new Map()
+  const primaryItemStatEntries = []
   for (const entry of displayed) {
-    const group = `${entry.table}\0${entry.id}`
-    if (!statGroups.has(group)) statGroups.set(group, [])
-    statGroups.get(group).push(entry)
+    if (entry.kind === 'stat') {
+      const group = `${entry.table}\0${entry.id}`
+      if (!statGroups.has(group)) statGroups.set(group, [])
+      statGroups.get(group).push(entry)
+      if (!entry.fragmentOf && entry.sourceHash && isPrimaryItemStatEntry(entry)) {
+        primaryItemStatEntries.push(entry)
+      }
+    }
     const shape = abstractTemplate(entry.en)
-    if (!abstractRows.has(shape)) abstractRows.set(shape, [])
-    abstractRows.get(shape).push(entry)
+    if (shape) {
+      if (!abstractRows.has(shape)) abstractRows.set(shape, [])
+      abstractRows.get(shape).push(entry)
+    }
   }
   for (const entry of displayed) {
     const en = entry.en
@@ -574,14 +582,16 @@ export function createLocalizationDictionary(entries = []) {
     return statVariantApplies(parent, captured) !== false
   }
   const APPROXIMATE_RESOLVE_BUDGET_MS = 80
-  let approximateIndex = null
   const approximateMatches = new Set()
-  const approximateStats = () => approximateIndex ||= createApproximateStatIndex({
-    entries: displayed.filter(entry => !entry.fragmentOf && entry.sourceHash),
+  // 在词典构建阶段（HEAVY_ENGINE_EXPORTS 15s 超时保护、后台预热执行）预建近似索引，
+  // 避免首次在 1.5s 超时限制的 resolve() 中同步建索引导致慢核 CPU 超时死循环。
+  const approximateIndex = createApproximateStatIndex({
+    entries: primaryItemStatEntries,
     simplify,
     template,
     isItemStat: isPrimaryItemStatEntry
   })
+  const approximateStats = () => approximateIndex
   function translate(value, tables = null, identities = null, selectCandidate = null, allowEntry = () => true, context = null, { preferItemStats = false, approximate = false, approximateBudget = null } = {}) {
     const text = compact(displayText(value))
     const applicable = entry => fragmentApplies(entry, context) && allowEntry(entry) && (!tables || tables.includes(String(entry.table).replace(/^.*[/\\]/, '').replace(/\.[^.]+$/, '').toLowerCase())) && statVariantApplies(entry) !== false
@@ -617,9 +627,9 @@ export function createLocalizationDictionary(entries = []) {
       const remainingBudget = approximateBudget ? approximateBudget.remainingMs : APPROXIMATE_RESOLVE_BUDGET_MS
       if (remainingBudget > 0) {
         // 精确与繁简转换均未命中时，按词缀骨架近似匹配唯一词缀组（客户端文本与资源轻微漂移）。
-        const approxIndex = approximateStats()
         const startedAt = Date.now()
         const deadline = startedAt + remainingBudget
+        const approxIndex = approximateStats()
         const matched = approxIndex.match(text, { deadline })
         if (approximateBudget) {
           const spent = Math.max(0, Date.now() - startedAt)
@@ -666,6 +676,9 @@ export function createLocalizationDictionary(entries = []) {
       const suffix = unit.match(/\s*\((implicit|crafted|enchant|fractured)\)$/i)
       const body = suffix ? unit.slice(0, suffix.index) : unit
       const bodyText = compact(body)
+      if (!bodyText || /^-{3,}$/.test(bodyText) || (bodyText.startsWith('{') && bodyText.endsWith('}')) || cjk.test(bodyText)) {
+        return null
+      }
       const effectiveType = suffix?.[1]?.toLowerCase() || lineType
       const cached = catalog && tradeMatcherCache.get(catalog)
       if (cached && !cached.has(effectiveType)) cached.set(effectiveType, new Set((catalog.stats || []).filter(entry => entry.ids?.[effectiveType]).flatMap(entry => entry.matchers || []).map(abstractTemplate)))
@@ -674,7 +687,7 @@ export function createLocalizationDictionary(entries = []) {
       const presenceCandidates = new Set()
       if (matchers && !matchers.has(bodyText)) {
         for (const literal of abstractRows.get(bodyText) || []) {
-          if (!literal.sourceHash) continue
+          if (literal.fragmentOf || !literal.sourceHash || literal.kind !== 'stat') continue
           for (const sibling of statGroups.get(`${literal.table}\0${literal.id}`) || []) {
             if (sibling.sourceHash && matchers.has(abstractTemplate(sibling.en)) && sameGuaranteedChanceFamily(literal, sibling)) {
               candidates.add(compact(render(sibling.en, new Map([[0, '100']]))))

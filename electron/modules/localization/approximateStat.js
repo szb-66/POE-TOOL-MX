@@ -135,6 +135,12 @@ function extractTemplateTokensFast(value) {
   return { tokens }
 }
 
+function tokenKeySignature(tokens) {
+  if (!tokens.length) return ''
+  if (tokens.length === 1) return String(tokens[0].key)
+  return [...new Set(tokens.map(token => token.key))].sort().join(',')
+}
+
 /**
  * @param {object} options
  * @param {Array} options.entries 已校验的展示词条（kind === 'stat'）
@@ -162,23 +168,19 @@ export function createApproximateStatIndex({ entries, simplify, template, isItem
   for (const entry of entries) {
     if (entry?.kind !== 'stat' || !entry.en || !isItemStat(entry)) continue
     const target = parseTokens(entry.en)
-    const targetKeys = target ? [...new Set(target.tokens.map(token => token.key))].sort().join(',') : ''
+    const targetKeys = target ? tokenKeySignature(target.tokens) : ''
     const rawCn = entry.cn || ''
     const rawTw = entry.tw || ''
-    const simplifiedAliases = new Set()
-    if (rawCn && !rawCn.includes('\n')) {
-      simplifiedAliases.add(rawCn)
-      const sc = fastSimplify(rawCn)
-      if (sc && sc !== rawCn) simplifiedAliases.add(sc)
-    }
-    if (rawTw && rawTw !== rawCn && !rawTw.includes('\n')) {
-      const st = fastSimplify(rawTw)
-      if (st) simplifiedAliases.add(st)
-    }
-    for (const alias of simplifiedAliases) {
+    const aliasCn = rawCn && !rawCn.includes('\n') ? rawCn : ''
+    const aliasTw = rawTw && rawTw !== rawCn && !rawTw.includes('\n') ? fastSimplify(rawTw) : ''
+    const simplifiedAliases = aliasCn && aliasTw && aliasTw !== aliasCn
+      ? [aliasCn, aliasTw]
+      : (aliasCn ? [aliasCn] : (aliasTw ? [aliasTw] : []))
+    for (let aIdx = 0; aIdx < simplifiedAliases.length; aIdx += 1) {
+      const alias = simplifiedAliases[aIdx]
       const localized = parseTokens(alias)
       if (Boolean(localized) !== Boolean(target)) continue
-      if (localized && [...new Set(localized.tokens.map(token => token.key))].sort().join(',') !== targetKeys) continue
+      if (localized && tokenKeySignature(localized.tokens) !== targetKeys) continue
       const skeleton = statSkeleton(alias)
       const identity = `${skeleton}\0${entry.en}`
       if (seen.has(identity)) continue
@@ -198,7 +200,7 @@ export function createApproximateStatIndex({ entries, simplify, template, isItem
         skeleton,
         chars,
         length,
-        charFreq: buildCharFrequency(chars),
+        charFreq: null,
         tokens,
         en: entry.en,
         entry,
@@ -211,17 +213,15 @@ export function createApproximateStatIndex({ entries, simplify, template, isItem
         bucket.byLength.set(length, lenRows)
       }
       lenRows.push(row)
-      const rowBigrams = new Set()
+      // rowId 严格单调递增，检查队尾元素即可零分配去重同行的重复 2-gram。
       for (let i = 0; i < length - 1; i += 1) {
         const gram = chars[i] + chars[i + 1]
-        if (rowBigrams.has(gram)) continue
-        rowBigrams.add(gram)
         let posting = bucket.bigrams.get(gram)
         if (!posting) {
-          posting = []
-          bucket.bigrams.set(gram, posting)
+          bucket.bigrams.set(gram, [rowId])
+        } else if (posting[posting.length - 1] !== rowId) {
+          posting.push(rowId)
         }
-        posting.push(rowId)
       }
     }
   }
@@ -289,7 +289,8 @@ export function createApproximateStatIndex({ entries, simplify, template, isItem
             if (Math.abs(rowLength - length) > limit) continue
             const requiredHits = (rowLength > length ? rowLength : length) - 1 - 2 * limit
             if (hitCount < requiredHits) continue
-            if (charMultisetLowerBound(queryFreq, length, row.charFreq, rowLength) > limit) continue
+            const rowFreq = row.charFreq ||= buildCharFrequency(row.chars)
+            if (charMultisetLowerBound(queryFreq, length, rowFreq, rowLength) > limit) continue
             const distance = editDistanceChars(queryChars, row.chars, limit, rowBuffers)
             if (distance > limit) continue
             scored.push({ row, score: 1 - distance / Math.max(length, rowLength) })
@@ -312,7 +313,8 @@ export function createApproximateStatIndex({ entries, simplify, template, isItem
               break outer
             }
             const row = lenRows[i]
-            if (charMultisetLowerBound(queryFreq, length, row.charFreq, row.length) > limit) continue
+            const rowFreq = row.charFreq ||= buildCharFrequency(row.chars)
+            if (charMultisetLowerBound(queryFreq, length, rowFreq, row.length) > limit) continue
             const distance = editDistanceChars(queryChars, row.chars, limit, rowBuffers)
             if (distance > limit) continue
             scored.push({ row, score: 1 - distance / Math.max(length, row.length) })
