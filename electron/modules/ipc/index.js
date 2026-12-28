@@ -47,6 +47,7 @@ import { registerMapTrackerHandlers } from './mapTracker.js'
 import { registerSanctumHandlers } from './sanctum.js'
 import { registerStashValuationHandlers } from './stashValuation.js'
 import { registerValuableBasesHandlers } from './valuableBases.js'
+import { registerAtlasTreeHandlers } from './atlasTree.js'
 
 export function registerIpcHandlers(dependencies) {
   const {
@@ -187,5 +188,6 @@ export function registerIpcHandlers(dependencies) {
   if (bestiary) registerBestiaryHandlers(bestiary, bestiaryOverlay, { interfaceDetection, featureUsage })
   if (dependencies.stashValuation) registerStashValuationHandlers(dependencies.stashValuation, { getMainWindow, featureUsage, onboardingTelemetry })
   if (dependencies.valuableBases) registerValuableBasesHandlers(dependencies.valuableBases, { getMainWindow, onboardingTelemetry })
+  if (dependencies.atlasTreeVariantMarket) registerAtlasTreeHandlers(dependencies.atlasTreeVariantMarket, { getMainWindow })
   return { system }
 }

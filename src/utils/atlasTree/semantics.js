@@ -520,12 +520,17 @@ export function getAllVariantNodes(graph, lang = "zh") {
 }
 
 /**
- * 为已点亮的变体大点解析默认子项映射（优先级：用户显式指定 > 主策略推荐 > 副模块推荐 > 首个可用子项）。
+ * 为已点亮的变体大点解析默认子项映射（优先级：用户显式指定 > 当前服实时行情最优 > 主策略推荐 > 副模块推荐 > 首个可用子项）。
  */
 export function resolveVariantSelections(
   graph,
   allocatedNodeIds,
-  { mainStrategyId = null, secondaryModuleIds = [], preferredVariants = {} } = {}
+  {
+    mainStrategyId = null,
+    secondaryModuleIds = [],
+    preferredVariants = {},
+    marketRecommendedVariants = {}
+  } = {}
 ) {
   const strategy = mainStrategyId ? STRATEGY_BY_ID.get(mainStrategyId) : null;
   const mergedDefaults = {};
@@ -548,10 +553,14 @@ export function resolveVariantSelections(
 
     const validEffectIds = new Set(node.variantEffects.map((ef) => ef.effect));
     const userPref = preferredVariants?.[id] != null ? Number(preferredVariants[id]) : null;
+    const marketPref =
+      marketRecommendedVariants?.[id] != null ? Number(marketRecommendedVariants[id]) : null;
     const defaultPref = mergedDefaults[id] != null ? Number(mergedDefaults[id]) : null;
 
     if (userPref && validEffectIds.has(userPref)) {
       result[id] = userPref;
+    } else if (marketPref && validEffectIds.has(marketPref)) {
+      result[id] = marketPref;
     } else if (defaultPref && validEffectIds.has(defaultPref)) {
       result[id] = defaultPref;
     } else {

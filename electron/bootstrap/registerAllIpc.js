@@ -126,6 +126,7 @@ export function registerAllIpc({ BrowserWindow, ipcMain, lifecycle, services }) 
     localizationRuntime: services.localizationRuntime,
     stashValuation: services.stashValuationService,
     valuableBases: services.valuableBasesService,
+    atlasTreeVariantMarket: services.atlasTreeVariantMarketService,
     window: windowManager,
     python: { ...pythonManager, ...pythonDetector },
     fileWatcher,

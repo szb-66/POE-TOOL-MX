@@ -964,6 +964,36 @@ const mockApi = {
     onSkillPurchasedToggled: () => () => {},
     onCurrentStepOnlyToggled: () => () => {}
   },
+  atlasTree: {
+    getVariantMarketPrices: () => {
+      try {
+        const raw = typeof localStorage !== 'undefined'
+          ? localStorage.getItem('poe_atlas_variant_market_preview_v1')
+          : null
+        if (raw) {
+          const parsed = JSON.parse(raw)
+          if (parsed && typeof parsed === 'object' && parsed.nodes && typeof parsed.nodes === 'object') {
+            return Promise.resolve(parsed)
+          }
+        }
+      } catch {
+        // ignore preview parse errors
+      }
+      return Promise.resolve({
+        ready: false,
+        serverId: 'cn',
+        league: '',
+        provider: '',
+        updatedAt: '',
+        fetchedAt: 0,
+        fromCache: false,
+        refreshing: false,
+        pricedNodeCount: 0,
+        nodes: {}
+      })
+    },
+    onVariantMarketUpdated: () => () => {}
+  },
   atlasTreeOverlay: {
     open: () => Promise.resolve({ success: true, open: true, opacity: 92, clickThrough: false }),
     close: () => Promise.resolve({ success: true, open: false, opacity: 92, clickThrough: false }),
@@ -1533,6 +1563,22 @@ export const electronApi = isElectron ? {
     onDividerRatio: (callback) => window.electronAPI.onStoryOverlayDividerRatio?.(callback) || (() => {}),
     onSkillPurchasedToggled: (callback) => window.electronAPI.onStoryOverlaySkillPurchasedToggled?.(callback) || (() => {}),
     onCurrentStepOnlyToggled: (callback) => window.electronAPI.onStoryOverlayCurrentStepOnlyToggled?.(callback) || (() => {})
+  },
+
+  atlasTree: {
+    getVariantMarketPrices: (options = {}) => window.electronAPI.atlasTree?.getVariantMarketPrices?.(craftingIpcPayload(options)) ?? Promise.resolve({
+      ready: false,
+      serverId: 'cn',
+      league: '',
+      provider: '',
+      updatedAt: '',
+      fetchedAt: 0,
+      fromCache: false,
+      refreshing: false,
+      pricedNodeCount: 0,
+      nodes: {}
+    }),
+    onVariantMarketUpdated: (callback) => window.electronAPI.atlasTree?.onVariantMarketUpdated?.(callback) || (() => {})
   },
 
   atlasTreeOverlay: {

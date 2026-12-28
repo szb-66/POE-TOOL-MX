@@ -81,15 +81,35 @@
           <li v-for="(line, idx) in hoveredTooltip.stats" :key="idx">{{ line }}</li>
         </ul>
         <div v-if="hoveredTooltip.selectedEffect" class="node-tooltip__variant">
-          <div class="node-tooltip__variant-title">
-            {{ lang === 'en' ? 'Selected Variant' : '当前已选变体' }}
+          <div class="node-tooltip__variant-head">
+            <span class="node-tooltip__variant-title">
+              {{ lang === 'en' ? 'Selected Variant' : '当前已选变体' }}
+            </span>
+            <span v-if="hoveredTooltip.selectedPriceText" class="node-tooltip__variant-price">
+              <span>{{ hoveredTooltip.selectedPriceText }}</span>
+              <span
+                v-if="hoveredTooltip.selectedIsRecommended"
+                class="node-tooltip__best-tag"
+                :class="{ 'is-block': hoveredTooltip.selectionMode === 'min' }"
+              >
+                {{ hoveredTooltip.recommendedBadgeLabel }}
+              </span>
+            </span>
           </div>
           <div v-for="(line, idx) in hoveredTooltip.selectedEffect.stats" :key="idx" class="node-tooltip__variant-line">
             {{ line }}
           </div>
+          <div v-if="hoveredTooltip.recommendedHint" class="node-tooltip__market-hint">
+            {{ hoveredTooltip.recommendedHint }}
+          </div>
         </div>
         <div v-else-if="hoveredTooltip.isVariant" class="node-tooltip__variant-hint">
-          {{ lang === 'en' ? `Multi-choice variant (${hoveredTooltip.variantCount} options) · click to select` : `多选变体大点（共 ${hoveredTooltip.variantCount} 项）· 点亮后点击可切换` }}
+          <div>
+            {{ lang === 'en' ? `Multi-choice variant (${hoveredTooltip.variantCount} options) · click to select` : `多选变体大点（共 ${hoveredTooltip.variantCount} 项）· 点亮后点击可切换` }}
+          </div>
+          <div v-if="hoveredTooltip.recommendedHint" class="node-tooltip__market-hint">
+            {{ hoveredTooltip.recommendedHint }}
+          </div>
         </div>
         <div v-if="hoveredTooltip.reminderText.length" class="node-tooltip__reminder">
           {{ hoveredTooltip.reminderText.join(' ') }}
@@ -112,6 +132,7 @@
     <div
       v-if="!readonly && activeVariantNode"
       class="variant-popover"
+      :class="{ 'is-priced': Boolean(activeVariantMarket) }"
       :style="variantPopoverStyle"
       @pointerdown.stop
       @wheel.stop
@@ -126,26 +147,65 @@
       <div v-if="activeVariantDisplay.stats.length" class="variant-popover__base">
         <div v-for="(line, idx) in activeVariantDisplay.stats" :key="idx">{{ line }}</div>
       </div>
+      <div v-if="showActiveMarketBar" class="variant-popover__market-bar">
+        <span class="variant-popover__market-meta">{{ activeVariantMarketMetaText }}</span>
+        <button
+          type="button"
+          class="variant-popover__refresh-btn"
+          :disabled="isMarketRefreshing"
+          @click="emit('refresh-market')"
+        >
+          {{ isMarketRefreshing
+            ? (lang === 'en' ? 'Updating...' : '刷新中...')
+            : (lang === 'en' ? 'Refresh' : '刷新行情') }}
+        </button>
+      </div>
       <div class="variant-popover__list">
         <button
           v-for="opt in activeVariantOptions"
           :key="opt.effect"
           type="button"
           class="variant-option-btn"
-          :class="{ 'is-selected': Number(variants[activeVariantNode.id]) === opt.effect }"
+          :class="{
+            'is-selected': Number(variants[activeVariantNode.id]) === opt.effect,
+            'is-recommended': opt.isRecommended
+          }"
           @click="selectVariantOption(opt.effect)"
         >
           <span class="variant-option-btn__dot" />
           <span class="variant-option-btn__text">{{ opt.stats.join('；') }}</span>
+          <span v-if="opt.priceText" class="variant-option-btn__market" :title="opt.priceTooltip">
+            <span class="variant-option-btn__price">{{ opt.priceText }}</span>
+            <span
+              v-if="opt.isRecommended"
+              class="variant-option-btn__best"
+              :class="{ 'is-block': activeVariantMarket?.selectionMode === 'min' }"
+            >
+              {{ opt.recommendedLabel }}
+            </span>
+          </span>
         </button>
       </div>
       <div class="variant-popover__actions">
         <el-button size="small" type="danger" plain @click="unallocateActiveVariant">
           {{ lang === 'en' ? 'Unallocate Node' : '取消此节点' }}
         </el-button>
-        <el-button size="small" @click="closeVariantPopover">
-          {{ lang === 'en' ? 'Done' : '完成' }}
-        </el-button>
+        <div class="variant-popover__actions-right">
+          <el-button
+            v-if="canRestoreMarketRecommended"
+            size="small"
+            type="warning"
+            plain
+            @click="applyMarketRecommended"
+          >
+            {{ activeVariantMarket?.selectionMode === 'min'
+              ? (lang === 'en' ? 'Block Lowest' : '按最低价屏蔽')
+              : (lang === 'en' ? 'Pick Highest' : '按当前最高价选') }}
+          </el-button>
+          <el-button size="small" @click="closeVariantPopover">
+            {{ lang === 'en' ? 'Done' : '完成' }}
+          </el-button>
+        </div>
       </div>
     </div>
 
@@ -160,6 +220,7 @@
 import { computed, onBeforeUnmount, onMounted, reactive, ref, shallowRef, watch } from 'vue'
 import { ArrowDown, ArrowUp, Delete, FullScreen, RefreshLeft, Search, ZoomIn, ZoomOut } from '@element-plus/icons-vue'
 import { findShortestPath, getNodeDisplayText, searchAtlasNodes } from '@/utils/atlasTree/graph.js'
+import { isPriceableVariantNode } from '@/utils/atlasTree/variantPricing.js'
 import { loadAtlasSpritesAsync } from '@/utils/atlasTree/loader.js'
 import {
   createStaticBackdropCache,
@@ -175,12 +236,22 @@ const props = defineProps({
   graph: { type: Object, default: null },
   allocatedNodeIds: { type: Array, default: () => [] },
   variants: { type: Object, default: () => ({}) },
+  preferredVariants: { type: Object, default: () => ({}) },
+  variantMarket: { type: Object, default: null },
+  variantMarketLoading: { type: Boolean, default: false },
   lang: { type: String, default: 'zh' },
   readonly: { type: Boolean, default: false },
   canUndo: { type: Boolean, default: false }
 })
 
-const emit = defineEmits(['toggle-node', 'select-variant', 'undo', 'clear'])
+const emit = defineEmits([
+  'toggle-node',
+  'select-variant',
+  'apply-market-variant',
+  'refresh-market',
+  'undo',
+  'clear'
+])
 
 const containerRef = ref(null)
 const canvasRef = ref(null)
@@ -233,27 +304,89 @@ const KIND_LABELS = {
   en: { start: 'Start', keystone: 'Keystone', notable: 'Notable', wormhole: 'Wormhole', normal: 'Small' }
 }
 
+function buildOptionPriceTooltip(optMarket, isEn) {
+  if (!optMarket) return ''
+  const parts = []
+  const firstSample = optMarket.sampleItems?.[0]
+  if (firstSample) {
+    const sampleName = isEn ? (firstSample.nameEn || firstSample.name) : firstSample.name
+    if (sampleName) parts.push(sampleName)
+  }
+  const unitText = isEn ? optMarket.unitDisplayTextEn : optMarket.unitDisplayText
+  if (unitText) parts.push(unitText)
+  const basis = isEn ? optMarket.basisLabelEn : optMarket.basisLabel
+  if (basis && !parts.length) parts.push(basis)
+  return parts.join(' · ')
+}
+
+function getRecommendedBadgeLabel(selectionMode, isEn) {
+  if (selectionMode === 'min') {
+    return isEn ? 'Block' : '推荐屏蔽'
+  }
+  return isEn ? 'Top' : '当前最高'
+}
+
 const hoveredTooltip = computed(() => {
   if (!props.graph || !hoveredNodeId.value) return null
   const node = props.graph.getNode(hoveredNodeId.value)
   if (!node) return null
+  const isEn = props.lang === 'en'
   const isAllocated = node.isStart || allocatedSet.value.has(node.id)
-  const display = getNodeDisplayText(node, props.lang, isAllocated ? props.variants?.[node.id] : null)
-  const secondaryName = props.lang === 'en' ? node.name : node.nameEn
-  const categoryName = props.lang === 'en' ? node.categoryNameEn : node.categoryName
-  const kindMap = KIND_LABELS[props.lang === 'en' ? 'en' : 'zh']
+  const selectedEffectId = isAllocated ? props.variants?.[node.id] : null
+  const display = getNodeDisplayText(node, props.lang, selectedEffectId)
+  const secondaryName = isEn ? node.name : node.nameEn
+  const categoryName = isEn ? node.categoryNameEn : node.categoryName
+  const kindMap = KIND_LABELS[isEn ? 'en' : 'zh']
+
+  const nodeMarket = node.isVariant ? (props.variantMarket?.nodes?.[node.id] || null) : null
+  const selectedOptMarket = nodeMarket && selectedEffectId != null
+    ? (nodeMarket.options?.[String(selectedEffectId)] || null)
+    : null
+  const selectedPriceText = selectedOptMarket
+    ? (isEn ? selectedOptMarket.displayTextEn : selectedOptMarket.displayText)
+    : ''
+  const selectedIsRecommended = Boolean(selectedOptMarket?.isRecommended)
+  const selectionMode = nodeMarket?.selectionMode || 'max'
+  const recommendedBadgeLabel = getRecommendedBadgeLabel(selectionMode, isEn)
+
+  let recommendedHint = ''
+  if (nodeMarket?.recommendedEffectId && (!isAllocated || Number(selectedEffectId) !== Number(nodeMarket.recommendedEffectId))) {
+    const recEff = node.variantEffects?.find((ef) => ef.effect === Number(nodeMarket.recommendedEffectId))
+    const recMarket = nodeMarket.options?.[String(nodeMarket.recommendedEffectId)]
+    const recPrice = recMarket ? (isEn ? recMarket.displayTextEn : recMarket.displayText) : ''
+    const recLabel = recEff
+      ? (isEn ? (recEff.cleanStatsEn?.length ? recEff.cleanStatsEn : recEff.cleanStats) : recEff.cleanStats).join(' / ')
+      : ''
+    if (recLabel && recPrice) {
+      if (selectionMode === 'min') {
+        recommendedHint = isEn
+          ? `Lowest (Block): ${recLabel} (${recPrice})`
+          : `推荐屏蔽：${recLabel} (${recPrice})`
+      } else {
+        recommendedHint = isEn
+          ? `Highest Market: ${recLabel} (${recPrice})`
+          : `当前最高参考：${recLabel} (${recPrice})`
+      }
+    }
+  }
+
   return {
     id: node.id,
-    name: display.name || (node.isStart ? (props.lang === 'en' ? 'Atlas Start' : '异界起点') : node.id),
+    name: display.name || (node.isStart ? (isEn ? 'Atlas Start' : '异界起点') : node.id),
     secondaryName: secondaryName && secondaryName !== display.name ? secondaryName : '',
     categoryName,
     kind: node.isVariant ? 'variant' : node.kind,
     kindLabel: node.isVariant
-      ? (props.lang === 'en' ? 'Variant Notable' : '多选变体')
+      ? (isEn ? 'Variant Notable' : '多选变体')
       : (kindMap[node.kind] || ''),
     stats: display.stats,
     reminderText: display.reminderText,
     selectedEffect: display.selectedEffect,
+    selectedPriceText,
+    selectedIsRecommended,
+    selectionMode,
+    recommendedBadgeLabel,
+    recommendedHint,
     isVariant: node.isVariant,
     variantCount: node.variantEffects?.length || 0,
     isStart: node.isStart,
@@ -284,19 +417,72 @@ const activeVariantDisplay = computed(() => {
   return getNodeDisplayText(activeVariantNode.value, props.lang, props.variants?.[activeVariantNode.value.id])
 })
 
+const activeVariantIsPriceable = computed(() => (
+  activeVariantNode.value ? isPriceableVariantNode(activeVariantNode.value.id) : false
+))
+
+const activeVariantMarket = computed(() => {
+  if (!activeVariantNode.value) return null
+  return props.variantMarket?.nodes?.[activeVariantNode.value.id] || null
+})
+
+const isMarketRefreshing = computed(() => (
+  Boolean(props.variantMarketLoading || props.variantMarket?.refreshing)
+))
+
+const showActiveMarketBar = computed(() => (
+  activeVariantIsPriceable.value && Boolean(activeVariantMarket.value || isMarketRefreshing.value)
+))
+
+const activeVariantMarketMetaText = computed(() => {
+  const isEn = props.lang === 'en'
+  const market = activeVariantMarket.value
+  const serverLabel = props.variantMarket?.serverId === 'international'
+    ? (isEn ? 'Intl' : '国际服')
+    : (isEn ? 'CN' : '国服')
+  if (!market) {
+    return isEn ? `Loading ${serverLabel} market prices...` : `正在拉取${serverLabel}行情...`
+  }
+  const basis = isEn ? (market.basisLabelEn || market.basisLabel) : market.basisLabel
+  const league = String(props.variantMarket?.league || '').trim()
+  const scope = league ? `${serverLabel}·${league}` : serverLabel
+  return basis ? `${scope} · ${basis}` : (isEn ? `${scope} Market` : `${scope}参考价`)
+})
+
+const canRestoreMarketRecommended = computed(() => {
+  const node = activeVariantNode.value
+  const market = activeVariantMarket.value
+  if (!node || !market?.recommendedEffectId) return false
+  return Number(props.variants?.[node.id]) !== Number(market.recommendedEffectId)
+})
+
 const activeVariantOptions = computed(() => {
   const node = activeVariantNode.value
   if (!node) return []
   const isEn = props.lang === 'en'
-  return (node.variantEffects || []).map((ef) => ({
-    effect: ef.effect,
-    stats: isEn ? (ef.cleanStatsEn?.length ? ef.cleanStatsEn : ef.cleanStats) : ef.cleanStats
-  }))
+  const market = activeVariantMarket.value
+  const selectionMode = market?.selectionMode || 'max'
+  const recommendedLabel = getRecommendedBadgeLabel(selectionMode, isEn)
+  return (node.variantEffects || []).map((ef) => {
+    const optMarket = market?.options?.[String(ef.effect)] || null
+    const priceText = optMarket
+      ? (isEn ? optMarket.displayTextEn : optMarket.displayText)
+      : ''
+    return {
+      effect: ef.effect,
+      stats: isEn ? (ef.cleanStatsEn?.length ? ef.cleanStatsEn : ef.cleanStats) : ef.cleanStats,
+      priceText,
+      priceTooltip: buildOptionPriceTooltip(optMarket, isEn),
+      isRecommended: Boolean(optMarket?.isRecommended),
+      recommendedLabel
+    }
+  })
 })
 
 const variantPopoverStyle = computed(() => {
-  const popW = 320
-  const popH = 310
+  const hasMarket = Boolean(activeVariantMarket.value)
+  const popW = hasMarket ? 376 : 320
+  const popH = hasMarket ? 356 : 310
   const pad = 12
   let left = variantAnchor.x + 16
   let top = variantAnchor.y - 24
@@ -438,6 +624,12 @@ function closeVariantPopover() {
 function selectVariantOption(effectId) {
   if (!activeVariantNodeId.value) return
   emit('select-variant', activeVariantNodeId.value, effectId)
+  scheduleRender()
+}
+
+function applyMarketRecommended() {
+  if (!activeVariantNodeId.value) return
+  emit('apply-market-variant', activeVariantNodeId.value)
   scheduleRender()
 }
 
@@ -898,15 +1090,57 @@ defineExpose({
   border: 1px solid rgba(82, 214, 244, 0.35);
 }
 
+.node-tooltip__variant-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 2px;
+}
+
 .node-tooltip__variant-title {
   font-size: 11px;
   font-weight: 600;
   color: #86e6fa;
-  margin-bottom: 2px;
+}
+
+.node-tooltip__variant-price {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-family: var(--font-numeric);
+  font-variant-numeric: tabular-nums;
+  font-size: 11px;
+  font-weight: 600;
+  color: #ffd982;
+  white-space: nowrap;
+}
+
+.node-tooltip__best-tag {
+  padding: 0 5px;
+  border-radius: 3px;
+  font-family: inherit;
+  font-size: 10px;
+  font-weight: 600;
+  background: rgba(82, 196, 126, 0.22);
+  color: #8bf0b0;
+  border: 1px solid rgba(82, 196, 126, 0.45);
+
+  &.is-block {
+    background: rgba(235, 179, 77, 0.2);
+    color: #ffd582;
+    border-color: rgba(235, 179, 77, 0.45);
+  }
 }
 
 .node-tooltip__variant-line {
   color: #e6f6fb;
+}
+
+.node-tooltip__market-hint {
+  margin-top: 4px;
+  font-size: 11px;
+  color: #ffd982;
 }
 
 .node-tooltip__variant-hint {
@@ -949,6 +1183,10 @@ defineExpose({
   background: var(--surface-1);
   color: var(--text-primary);
   box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
+
+  &.is-priced {
+    width: 376px;
+  }
 }
 
 .variant-popover__header {
@@ -999,12 +1237,51 @@ defineExpose({
   line-height: 1.4;
 }
 
+.variant-popover__market-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 7px;
+  padding: 0 2px;
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
+.variant-popover__market-meta {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.variant-popover__refresh-btn {
+  flex-shrink: 0;
+  border: 0;
+  padding: 1px 4px;
+  border-radius: 3px;
+  background: transparent;
+  color: var(--brand-color);
+  font-family: inherit;
+  font-size: 11px;
+  cursor: pointer;
+
+  &:hover:not(:disabled) {
+    text-decoration: underline;
+  }
+
+  &:disabled {
+    opacity: 0.55;
+    cursor: default;
+  }
+}
+
 .variant-popover__list {
   display: flex;
   flex-direction: column;
   gap: 6px;
   overflow-y: auto;
-  max-height: 210px;
+  max-height: 236px;
   padding-right: 2px;
 }
 
@@ -1051,16 +1328,83 @@ defineExpose({
 }
 
 .variant-option-btn__text {
+  flex: 1 1 auto;
   min-width: 0;
+}
+
+.variant-option-btn__market {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin-left: auto;
+  padding-left: 6px;
+  white-space: nowrap;
+}
+
+.variant-option-btn__price {
+  font-family: var(--font-numeric);
+  font-variant-numeric: tabular-nums;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.variant-option-btn.is-recommended .variant-option-btn__price,
+.variant-option-btn.is-selected .variant-option-btn__price {
+  color: var(--text-primary);
+}
+
+.variant-option-btn__best {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 4px;
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1.35;
+  background: rgba(52, 199, 89, 0.16);
+  color: #4cd97b;
+  border: 1px solid rgba(52, 199, 89, 0.36);
+
+  &.is-block {
+    background: rgba(230, 162, 60, 0.16);
+    color: #e6a23c;
+    border-color: rgba(230, 162, 60, 0.38);
+  }
+}
+
+:global(html.app-light-theme .variant-option-btn__best) {
+  background: rgba(26, 143, 74, 0.12);
+  color: #167a3e;
+  border-color: rgba(26, 143, 74, 0.34);
+}
+
+:global(html.app-light-theme .variant-option-btn__best.is-block) {
+  background: rgba(184, 110, 0, 0.12);
+  color: #9e5c00;
+  border-color: rgba(184, 110, 0, 0.34);
 }
 
 .variant-popover__actions {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 8px;
   margin-top: 10px;
   padding-top: 8px;
   border-top: 1px solid var(--border-lighter);
+}
+
+.variant-popover__actions-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+
+  :deep(.el-button + .el-button) {
+    margin-left: 0;
+  }
 }
 
 .canvas-loading-badge {

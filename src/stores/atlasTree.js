@@ -17,6 +17,7 @@ import {
   analyzeAtlasRisks,
   decodeAtlasTreeUrl,
   encodeAtlasTreeUrl,
+  extractRecommendedVariantMap,
   resolveVariantSelections,
   solveAtlasPlan,
   summarizeAtlasStats,
@@ -172,8 +173,27 @@ export const useAtlasTreeStore = defineStore('atlasTree', () => {
   const overlayOpacity = ref(92)
   const overlayClickThrough = ref(false)
 
+  // 当前服实时变体行情（只读复用主进程价格库，绝不阻塞打开）
+  const variantMarket = ref({
+    ready: false,
+    serverId: resolveDefaultServerId() === 'intl' ? 'international' : 'cn',
+    league: '',
+    provider: '',
+    updatedAt: '',
+    fetchedAt: 0,
+    fromCache: false,
+    refreshing: false,
+    pricedNodeCount: 0,
+    nodes: {}
+  })
+  const variantMarketLoading = ref(false)
+  const marketRecommendedVariants = computed(() => extractRecommendedVariantMap(variantMarket.value))
+
   let customStorageRef = null
   let overlayStatusUnsubscribe = null
+  let variantMarketUnsubscribe = null
+  let accountStatusUnsubscribe = null
+  let lastAccountLeague = ''
 
   const allocatedSet = computed(() => new Set(allocatedNodeIds.value))
   const usedPoints = computed(() => allocatedNodeIds.value.length)
@@ -304,6 +324,7 @@ export const useAtlasTreeStore = defineStore('atlasTree', () => {
       mainStrategyId: mainStrategyId.value,
       secondaryModuleIds: secondaryModuleIds.value,
       preferredVariants: preferredVariants.value,
+      marketRecommendedVariants: marketRecommendedVariants.value,
       lang: lang.value
     })
     allocatedNodeIds.value = result.allocatedNodeIds
@@ -328,6 +349,88 @@ export const useAtlasTreeStore = defineStore('atlasTree', () => {
     return result
   }
 
+  function applyMarketVariantsToCurrentBoard() {
+    if (!graph.value || allocatedNodeIds.value.length === 0) return false
+    const marketRecs = marketRecommendedVariants.value
+    if (!marketRecs || Object.keys(marketRecs).length === 0) return false
+
+    const nextVariants = { ...variants.value }
+    let changed = false
+    for (const id of allocatedNodeIds.value) {
+      const node = graph.value.getNode(id)
+      if (!node || !node.isVariant || !node.variantEffects?.length) continue
+      // 严格尊重用户手动改选或导入链接锁定的变体，绝不悄悄覆盖
+      if (Object.prototype.hasOwnProperty.call(preferredVariants.value, id)) continue
+      const marketEff = Number(marketRecs[id])
+      if (!Number.isInteger(marketEff) || marketEff <= 0) continue
+      if (!node.variantEffects.some((ef) => ef.effect === marketEff)) continue
+      if (Number(nextVariants[id]) !== marketEff) {
+        nextVariants[id] = marketEff
+        changed = true
+      }
+    }
+
+    if (changed) {
+      variants.value = nextVariants
+      syncActivePlanRecord()
+      syncOverlayIfOpen()
+    }
+    return changed
+  }
+
+  function applyVariantMarketSnapshot(payload) {
+    if (!payload || typeof payload !== 'object') return false
+    variantMarket.value = {
+      ready: Boolean(payload.ready),
+      serverId: payload.serverId === 'international' ? 'international' : 'cn',
+      league: String(payload.league || ''),
+      provider: String(payload.provider || ''),
+      updatedAt: String(payload.updatedAt || ''),
+      fetchedAt: Number(payload.fetchedAt) || 0,
+      fromCache: Boolean(payload.fromCache),
+      refreshing: Boolean(payload.refreshing),
+      pricedNodeCount: Number(payload.pricedNodeCount) || 0,
+      nodes: payload.nodes && typeof payload.nodes === 'object' ? payload.nodes : {}
+    }
+    return applyMarketVariantsToCurrentBoard()
+  }
+
+  async function loadVariantMarketPrices({ force = false, fetcherOverride = null } = {}) {
+    const fetcher = typeof fetcherOverride === 'function'
+      ? fetcherOverride
+      : electronApi.atlasTree?.getVariantMarketPrices
+    if (typeof fetcher !== 'function') return variantMarket.value
+    if (force) variantMarketLoading.value = true
+    try {
+      const data = await fetcher({ force: Boolean(force) })
+      if (data && typeof data === 'object') {
+        applyVariantMarketSnapshot(data)
+      }
+    } catch {
+      // 离线或价格库不可用时静默回退静态默认推荐，绝不抛出报错
+    } finally {
+      if (force) variantMarketLoading.value = false
+    }
+    return variantMarket.value
+  }
+
+  function bindMarketListeners() {
+    if (!variantMarketUnsubscribe && typeof electronApi.atlasTree?.onVariantMarketUpdated === 'function') {
+      variantMarketUnsubscribe = electronApi.atlasTree.onVariantMarketUpdated((payload) => {
+        applyVariantMarketSnapshot(payload)
+      })
+    }
+    if (!accountStatusUnsubscribe && typeof electronApi.poeCnAccount?.onStatusChanged === 'function') {
+      accountStatusUnsubscribe = electronApi.poeCnAccount.onStatusChanged((status) => {
+        const nextLeague = String(status?.league || '').trim()
+        if (nextLeague && nextLeague !== lastAccountLeague) {
+          lastAccountLeague = nextLeague
+          void loadVariantMarketPrices({ force: false })
+        }
+      })
+    }
+  }
+
   function hydratePlanIntoWorkspace(plan) {
     if (!plan || !graph.value) return
     undoStack.value = []
@@ -341,10 +444,13 @@ export const useAtlasTreeStore = defineStore('atlasTree', () => {
       const decoded = decodeAtlasTreeUrl(plan.hash, graph.value)
       if (decoded.ok) {
         allocatedNodeIds.value = sanitizeNodeIdList(decoded.connectedNodeIds || decoded.allocatedNodeIds, graph.value)
+        const lockedManualVariants = { ...preferredVariants.value, ...decoded.variants }
+        preferredVariants.value = lockedManualVariants
         variants.value = resolveVariantSelections(graph.value, allocatedNodeIds.value, {
           mainStrategyId: mainStrategyId.value,
           secondaryModuleIds: secondaryModuleIds.value,
-          preferredVariants: { ...preferredVariants.value, ...decoded.variants }
+          preferredVariants: lockedManualVariants,
+          marketRecommendedVariants: marketRecommendedVariants.value
         })
         conflictNotes.value = decoded.warnings || []
         activeModules.value = []
@@ -356,10 +462,13 @@ export const useAtlasTreeStore = defineStore('atlasTree', () => {
 
     if (mode.value === 'manual' && Array.isArray(plan.allocatedNodeIds)) {
       allocatedNodeIds.value = sanitizeNodeIdList(plan.allocatedNodeIds, graph.value)
+      const lockedManualVariants = { ...preferredVariants.value, ...(plan.variants || {}) }
+      preferredVariants.value = lockedManualVariants
       variants.value = resolveVariantSelections(graph.value, allocatedNodeIds.value, {
         mainStrategyId: mainStrategyId.value,
         secondaryModuleIds: secondaryModuleIds.value,
-        preferredVariants: { ...preferredVariants.value, ...(plan.variants || {}) }
+        preferredVariants: lockedManualVariants,
+        marketRecommendedVariants: marketRecommendedVariants.value
       })
       conflictNotes.value = []
       activeModules.value = []
@@ -434,9 +543,19 @@ export const useAtlasTreeStore = defineStore('atlasTree', () => {
     hydratePlanIntoWorkspace(defaultPlan)
   }
 
-  async function ensureLoaded({ graphOverride = null, storageOverride = null } = {}) {
+  async function ensureLoaded({
+    graphOverride = null,
+    storageOverride = null,
+    marketFetcherOverride = null,
+    skipAutoMarketLoad = false
+  } = {}) {
     if (storageOverride) customStorageRef = storageOverride
-    if (loaded.value && graph.value) return graph.value
+    if (loaded.value && graph.value) {
+      if (!skipAutoMarketLoad) {
+        void loadVariantMarketPrices({ force: false, fetcherOverride: marketFetcherOverride })
+      }
+      return graph.value
+    }
     loading.value = true
     loadError.value = ''
     try {
@@ -444,6 +563,10 @@ export const useAtlasTreeStore = defineStore('atlasTree', () => {
       restorePersistedPlans()
       loaded.value = true
       bindOverlayListeners()
+      bindMarketListeners()
+      if (!skipAutoMarketLoad) {
+        void loadVariantMarketPrices({ force: false, fetcherOverride: marketFetcherOverride })
+      }
       return graph.value
     } catch (err) {
       loadError.value = err?.message || '加载 3.30 异界天赋数据失败'
@@ -515,7 +638,8 @@ export const useAtlasTreeStore = defineStore('atlasTree', () => {
     variants.value = resolveVariantSelections(graph.value, result.allocated, {
       mainStrategyId: mainStrategyId.value,
       secondaryModuleIds: secondaryModuleIds.value,
-      preferredVariants: { ...preferredVariants.value, ...variants.value }
+      preferredVariants: { ...preferredVariants.value, ...variants.value },
+      marketRecommendedVariants: marketRecommendedVariants.value
     })
     conflictNotes.value = []
     syncActivePlanRecord()
@@ -535,6 +659,32 @@ export const useAtlasTreeStore = defineStore('atlasTree', () => {
     preferredVariants.value = { ...preferredVariants.value, [id]: eff }
     if (allocatedSet.value.has(id)) {
       variants.value = { ...variants.value, [id]: eff }
+    }
+    syncActivePlanRecord()
+    syncOverlayIfOpen()
+    return true
+  }
+
+  /**
+   * 解除某变体大点的手动改选锁定，并立即按当前服实时行情推荐项（最高价 / 屏蔽最低价）选中。
+   */
+  function applyMarketRecommendedVariant(nodeId) {
+    if (!graph.value) return false
+    const id = String(nodeId)
+    const node = graph.value.getNode(id)
+    if (!node || !node.isVariant) return false
+    const recEff = Number(marketRecommendedVariants.value?.[id])
+    if (!Number.isInteger(recEff) || recEff <= 0) return false
+    if (!node.variantEffects.some((ef) => ef.effect === recEff)) return false
+
+    pushUndoSnapshot()
+    if (Object.prototype.hasOwnProperty.call(preferredVariants.value, id)) {
+      const nextPreferred = { ...preferredVariants.value }
+      delete nextPreferred[id]
+      preferredVariants.value = nextPreferred
+    }
+    if (allocatedSet.value.has(id)) {
+      variants.value = { ...variants.value, [id]: recEff }
     }
     syncActivePlanRecord()
     syncOverlayIfOpen()
@@ -767,9 +917,14 @@ export const useAtlasTreeStore = defineStore('atlasTree', () => {
     overlayOpen,
     overlayOpacity,
     overlayClickThrough,
+    variantMarket,
+    variantMarketLoading,
+    marketRecommendedVariants,
     mainStrategies: MAIN_STRATEGIES,
     secondaryModules: SECONDARY_MODULES,
     ensureLoaded,
+    loadVariantMarketPrices,
+    applyVariantMarketSnapshot,
     setBudget,
     selectMainStrategy,
     toggleSecondaryModule,
@@ -777,6 +932,7 @@ export const useAtlasTreeStore = defineStore('atlasTree', () => {
     reapplyGuidedStrategy,
     toggleNode,
     setVariantEffect,
+    applyMarketRecommendedVariant,
     undo,
     clearBoard,
     importOfficialUrl,

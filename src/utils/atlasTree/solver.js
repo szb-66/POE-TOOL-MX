@@ -717,11 +717,12 @@ export function solveAtlasPlan(graph, options = {}) {
   const allocatedSet = new Set(allocatedNodeIds);
   const usedPoints = allocatedNodeIds.length;
 
-  // 解析 33 变体大点默认子项
+  // 解析 33 变体大点默认子项（用户显式指定 > 当前服实时行情最优 > 策略静态默认）
   const variants = resolveVariantSelections(graph, allocatedNodeIds, {
     mainStrategyId,
     secondaryModuleIds: resolvedSecondaryIds,
     preferredVariants: options.preferredVariants || {},
+    marketRecommendedVariants: options.marketRecommendedVariants || {},
   });
 
   // 识别被目标大点激活的星团群组（同星团的前置小点属于功能核心点，而非纯过路通道点）

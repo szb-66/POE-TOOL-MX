@@ -770,6 +770,15 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ipcRenderer.on('story-overlay-current-step-only-toggled', listener)
     return () => ipcRenderer.removeListener('story-overlay-current-step-only-toggled', listener)
   },
+  // 异界天赋盘可计价变体实时行情（只读复用当前服价格库）
+  atlasTree: {
+    getVariantMarketPrices: (options) => ipcRenderer.invoke('atlas-tree:get-variant-market-prices', options),
+    onVariantMarketUpdated: (callback) => {
+      const listener = (_event, payload) => callback(payload)
+      ipcRenderer.on('atlas-tree:variant-market-updated', listener)
+      return () => ipcRenderer.removeListener('atlas-tree:variant-market-updated', listener)
+    }
+  },
   // 异界天赋盘纯只读迷你悬浮参考窗
   atlasTreeOverlay: {
     open: (snapshot, options) => ipcRenderer.invoke('atlas-tree-overlay:open', snapshot, options),

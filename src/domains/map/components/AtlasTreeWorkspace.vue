@@ -14,10 +14,15 @@
           :graph="store.graph"
           :allocated-node-ids="store.allocatedNodeIds"
           :variants="store.variants"
+          :preferred-variants="store.preferredVariants"
+          :variant-market="store.variantMarket"
+          :variant-market-loading="store.variantMarketLoading"
           :lang="store.lang"
           :can-undo="store.undoStack.length > 0"
           @toggle-node="handleToggleNode"
           @select-variant="handleSelectVariant"
+          @apply-market-variant="handleApplyMarketVariant"
+          @refresh-market="handleRefreshMarket"
           @undo="store.undo()"
           @clear="store.clearBoard()"
         />
@@ -41,6 +46,14 @@ function handleToggleNode(nodeId) {
 
 function handleSelectVariant(nodeId, effectId) {
   store.setVariantEffect(nodeId, effectId)
+}
+
+function handleApplyMarketVariant(nodeId) {
+  store.applyMarketRecommendedVariant(nodeId)
+}
+
+function handleRefreshMarket() {
+  void store.loadVariantMarketPrices({ force: true })
 }
 
 function handleFocusNode(nodeId) {

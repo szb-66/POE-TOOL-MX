@@ -94,6 +94,7 @@ import { StashValuationClient } from '../modules/stashValuation/stashClient.js'
 import { StashValuationRepository } from '../modules/stashValuation/repository.js'
 import { StashValuationService } from '../modules/stashValuation/service.js'
 import { ValuableBasesService, resolveValuableBasesPaths } from '../modules/valuableBases/service.js'
+import { AtlasTreeVariantMarketService } from '../modules/atlasTree/variantMarketService.js'
 import { WINDOW_TITLES, resolveAppIcon } from '../modules/window/createAppWindow.js'
 import { TradeBrowserWindowManager } from '../modules/window/tradeBrowserWindow.js'
 import { installExternalLinkPolicy } from '../modules/window/externalLinks.js'
@@ -195,6 +196,7 @@ export async function createServices({
     mapTrackerOverlay: null,
     stashValuationService: null,
     valuableBasesService: null,
+    atlasTreeVariantMarketService: null,
     sanctumService: null,
     sanctumOverlay: null,
     sanctumControlOverlay: null,
@@ -1035,6 +1037,18 @@ export async function createServices({
   const sharedPoeNinjaPriceProvider = serverMode.mode === 'international'
     ? new PoeNinjaPriceProvider({ cacheDir: serverMode.dataPath('stash-valuation/price-cache') })
     : null
+  container.poeNinjaPriceProvider = sharedPoeNinjaPriceProvider
+  container.atlasTreeVariantMarketService = new AtlasTreeVariantMarketService({
+    server: serverMode.server,
+    cnPriceDbProvider: sharedCnPriceDbProvider,
+    poeNinjaPriceProvider: sharedPoeNinjaPriceProvider,
+    fetchImpl: electronNetFetch,
+    getLeague: () => (
+      String(container.accountLeague || '').trim()
+      || String(container.priceCheckService?.getStatus?.()?.league || '').trim()
+      || String(container.stashValuationService?.getState?.()?.league || '').trim()
+    )
+  })
   if (sharedPoeNinjaPriceProvider) {
     container.priceCheckService?.setLocalPriceProvider?.({
       catalogReader: (league = '') => sharedPoeNinjaPriceProvider.getCachedCatalogSync?.(league) || null,

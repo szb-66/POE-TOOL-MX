@@ -6,3 +6,4 @@ export * from "./graph.js";
 export * from "./urlCodec.js";
 export * from "./semantics.js";
 export * from "./solver.js";
+export * from "./variantPricing.js";
