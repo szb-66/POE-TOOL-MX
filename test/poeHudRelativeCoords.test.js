@@ -9,11 +9,13 @@ import {
   POE_HUD_FAUSTUS_GRID,
   POE_HUD_NATIVE_INVENTORY_GRID,
   POE_HUD_REFERENCE_HEIGHT,
+  POE_HUD_STASH_GRID,
   attachRelativeToPickedPoint,
   captureHudRelativePoint,
   captureHudRelativeRegion,
   estimateFaustusGridRegion,
   estimateNativeInventoryGrid,
+  estimateStashGridRegion,
   normalizeHudRelativeMeta,
   resolveHudRelativePoint,
   resolveHudRelativeRegion,
@@ -586,4 +588,27 @@ test('P1-2: pick-screen-coordinate 支持可选 anchorHint，消除 16:10 与 21
   assert.match(ipcWinSrc, /ipcMain\.handle\('pick-screen-coordinate',\s*async\s*\(_event,\s*options\s*=\s*null\)/)
   assert.match(specializedSrc, /pickScreenCoordinate\(\{\s*anchorHint\s*\}\)/)
   assert.match(specializedSrc, /props\.kind === 'harvest'[\s\S]*?'left'/)
+})
+
+test('poeHudRelativeCoords: 4K 窗口化普通仓库 12×12 推算与跨分辨率相对映射闭环误差 <= 1px', () => {
+  const rect4kWindowed = { left: 0, top: 40, width: 3840, height: 2037 }
+  const stash4k = estimateStashGridRegion(rect4kWindowed, 'root')
+  assert.equal(stash4k.width, 1200)
+  assert.equal(stash4k.height, 1200)
+
+  const captured = captureHudRelativeRegion(stash4k, rect4kWindowed, 'left')
+  assert.equal(captured.relative.anchor, 'left')
+  assert.ok(Math.abs(captured.relative.normX - POE_HUD_STASH_GRID.left) <= 0.6)
+  assert.ok(Math.abs(captured.relative.normY - POE_HUD_STASH_GRID.rootTop) <= 0.6)
+  assert.ok(Math.abs(captured.relative.normWidth - POE_HUD_STASH_GRID.size) <= 0.6)
+  assert.ok(Math.abs(captured.relative.normHeight - POE_HUD_STASH_GRID.size) <= 0.6)
+
+  for (const { label, rect } of [{ label: '1080p', rect: BASE_1080P }, ...TARGET_VIEWPORTS]) {
+    const resolved = resolveHudRelativeRegion(captured, rect)
+    const direct = estimateStashGridRegion(rect, 'root')
+    assert.ok(Math.abs(resolved.left - direct.left) <= 1, `${label} 仓库 left 映射超差`)
+    assert.ok(Math.abs(resolved.top - direct.top) <= 1, `${label} 仓库 top 映射超差`)
+    assert.ok(Math.abs(resolved.width - direct.width) <= 2, `${label} 仓库 width 映射超差`)
+    assert.ok(Math.abs(resolved.height - direct.height) <= 2, `${label} 仓库 height 映射超差`)
+  }
 })

@@ -5,6 +5,7 @@ import os from 'node:os'
 import { existsSync, readFileSync } from 'node:fs'
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import {
+  POE_HUD_STASH_GRID,
   estimateNativeInventoryGrid,
   estimateOrbSamplePoints,
   estimatePanelTitleRegions,
@@ -79,6 +80,35 @@ test('poeHudGeometry: 仓库网格、标题区、血蓝球采样点与传送门�
     assert.equal(portal.x, Math.round(client.left + client.width / 2), `${label} 传送门 X 应居中`)
     assert.equal(portal.y, Math.round(client.top + client.height * 0.45), `${label} 传送门 Y 应在 45% 处`)
   }
+})
+
+test('poeHudGeometry: 4K 窗口化实机客户区与 1080p/4K 普通仓库 12×12 几何精确对齐 53·s 单格且不切进页签栏', () => {
+  assert.equal(POE_HUD_STASH_GRID.left, 16)
+  assert.equal(POE_HUD_STASH_GRID.rootTop, 131.5)
+  assert.equal(POE_HUD_STASH_GRID.size, 636)
+
+  // 1080p 基准：12×12 单格 53px -> 636×636
+  const fhd = estimateStashGridRegion({ left: 0, top: 0, width: 1920, height: 1080 }, 'root')
+  assert.equal(fhd.left, 16)
+  assert.equal(fhd.top, 132)
+  assert.equal(fhd.width, 636)
+  assert.equal(fhd.height, 636)
+
+  // 4K 窗口化实机客户区（3840×2037，顶部标题栏 40px）：单格 100px -> 1200×1200
+  const win4k = estimateStashGridRegion({ left: 0, top: 40, width: 3840, height: 2037 }, 'root')
+  assert.equal(win4k.left, 30)
+  assert.equal(win4k.top, 288)
+  assert.equal(win4k.right, 1230)
+  assert.equal(win4k.bottom, 1488)
+  assert.equal(win4k.width, 1200)
+  assert.equal(win4k.height, 1200)
+
+  // 4K 无边框全屏（3840×2160）：1272×1272
+  const full4k = estimateStashGridRegion({ left: 0, top: 0, width: 3840, height: 2160 }, 'root')
+  assert.equal(full4k.left, 32)
+  assert.equal(full4k.top, 263)
+  assert.equal(full4k.width, 1272)
+  assert.equal(full4k.height, 1272)
 })
 
 test('previewCalibrationOverlay 扩展模式（12×12 仓库网格与标点）严禁 forward:true 且自动销毁', async () => {

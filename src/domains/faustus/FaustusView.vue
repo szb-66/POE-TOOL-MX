@@ -150,9 +150,15 @@
                           <el-button text size="small" @click="savedGridPreview = null">收起</el-button>
                         </div>
                       </div>
-                      <div class="grid-preview-stage">
-                        <img :src="savedGridPreview.previewUrl" alt="已保存 12×12 市集网格画面预览" />
-                        <span class="grid-preview-overlay" :style="buildGridOverlayStyle(savedGridPreview.gridBox)" aria-hidden="true" />
+                      <div class="grid-preview-viewport">
+                        <div class="grid-preview-stage" :style="buildGridPreviewStageStyle(savedGridPreview.aspectRatio)">
+                          <img
+                            :src="savedGridPreview.previewUrl"
+                            alt="已保存 12×12 市集网格画面预览"
+                            @load="event => syncPreviewImageAspectRatio(savedGridPreview, event)"
+                          />
+                          <span class="grid-preview-overlay" :style="buildGridOverlayStyle(savedGridPreview.gridBox)" aria-hidden="true" />
+                        </div>
                       </div>
                     </div>
                     <el-alert
@@ -496,9 +502,15 @@
               <span>本次实际截取 · 叠加 12×12 绿网格预览（尚未保存）</span>
               <small>{{ autoLocateCandidate.estimated.width }} × {{ autoLocateCandidate.estimated.height }} · 自动适配窗口变化</small>
             </div>
-            <div class="grid-preview-stage">
-              <img :src="autoLocateCandidate.previewUrl" alt="自动定位 12×12 浮士德市集网格画面预览" />
-              <span class="grid-preview-overlay" :style="buildGridOverlayStyle(autoLocateCandidate.gridBox)" aria-hidden="true" />
+            <div class="grid-preview-viewport">
+              <div class="grid-preview-stage" :style="buildGridPreviewStageStyle(autoLocateCandidate.aspectRatio)">
+                <img
+                  :src="autoLocateCandidate.previewUrl"
+                  alt="自动定位 12×12 浮士德市集网格画面预览"
+                  @load="event => syncPreviewImageAspectRatio(autoLocateCandidate, event)"
+                />
+                <span class="grid-preview-overlay" :style="buildGridOverlayStyle(autoLocateCandidate.gridBox)" aria-hidden="true" />
+              </div>
             </div>
           </div>
           <p>请核对绿色 12×12 网格线是否紧贴市集格子外框。若存在轻微偏差，可改用手动框选微调兜底。</p>
@@ -520,12 +532,18 @@
 </template>
 
 <script setup>
-import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { Plus } from '@element-plus/icons-vue'
 import { ElMessage } from 'element-plus'
 import PrimaryPageShell from '@/components/Layout/PrimaryPageShell.vue'
 import CalibrationVisualExample from '@/components/configuration/CalibrationVisualExample.vue'
 import TemplateCaptureConfigurationField from '@/components/configuration/TemplateCaptureConfigurationField.vue'
+import {
+  buildGridPreviewStageStyle,
+  buildRegionSignature,
+  computePreviewAspectRatio,
+  shouldAutoRefreshSavedPreview
+} from '@/components/configuration/gridPreviewStage.js'
 import faustusGridExample from '@/assets/images/title-calibration/faustus-grid-example.webp'
 import { electronApi } from '@/api/electron.js'
 import { estimateFaustusGridRegion, resolveHudRelativeRegion } from '../../../shared/poeHudGeometry.js'
@@ -568,6 +586,32 @@ const autoLocateCandidate = ref(null)
 const autoLocateDialogError = ref('')
 const savedGridPreview = ref(null)
 const inlineGridPreviewError = ref('')
+let savedGridPreviewRequestSeq = 0
+const faustusGridSignature = computed(() => buildRegionSignature(store.config.gridCalibration))
+
+function syncPreviewImageAspectRatio(target, event) {
+  const img = event?.target
+  if (!target || !img) return
+  const naturalWidth = Number(img.naturalWidth)
+  const naturalHeight = Number(img.naturalHeight)
+  if (naturalWidth > 0 && naturalHeight > 0) {
+    target.aspectRatio = Number((naturalWidth / naturalHeight).toFixed(6))
+  }
+}
+
+watch(faustusGridSignature, (nextSignature) => {
+  inlineGridPreviewError.value = ''
+  const action = shouldAutoRefreshSavedPreview({
+    hasPreview: Boolean(savedGridPreview.value),
+    previewRegionSignature: savedGridPreview.value?.regionSignature || '',
+    nextRegionSignature: nextSignature
+  })
+  if (action === 'clear') {
+    savedGridPreview.value = null
+  } else if (action === 'refresh') {
+    void captureSavedGridPreview({ clearOnFailure: true })
+  }
+})
 const logSummary = computed(() => summarizeFaustusLogs(store.logs))
 const filteredLogs = computed(() => filterFaustusLogs(store.logs, logFilter.value))
 const logEmptyText = computed(() => (
@@ -733,7 +777,9 @@ async function captureAutoLocateGridPreview() {
       displayId: shot.displayId || 'auto',
       scaleFactor: bounds.scaleFactor || shot.scaleFactor || 1,
       previewUrl: shot.previewUrl,
-      gridBox: shot.gridBox
+      gridBox: shot.gridBox,
+      aspectRatio: computePreviewAspectRatio(shot.captureRegion, 1),
+      regionSignature: buildRegionSignature(estimated)
     }
   } catch (error) {
     autoLocateDialogError.value = error?.message || '自动定位预览失败，请重试或改用手动框选'
@@ -753,7 +799,9 @@ function confirmAutoLocateGrid() {
     })
     savedGridPreview.value = {
       previewUrl: confirmed.previewUrl,
-      gridBox: confirmed.gridBox
+      gridBox: confirmed.gridBox,
+      aspectRatio: confirmed.aspectRatio || 1,
+      regionSignature: confirmed.regionSignature || buildRegionSignature(confirmed.estimated)
     }
     autoLocateDialogOpen.value = false
     ElMessage.success('已保存浮士德 12×12 市集网格（已启用窗口自适应）')
@@ -762,12 +810,15 @@ function confirmAutoLocateGrid() {
   }
 }
 
-async function captureSavedGridPreview() {
-  if (capturingGridPreview.value || !store.config.gridCalibration) return
+async function captureSavedGridPreview({ clearOnFailure = false } = {}) {
+  if (!store.config.gridCalibration) return
+  if (capturingGridPreview.value && !clearOnFailure) return
+  const requestSeq = ++savedGridPreviewRequestSeq
   capturingGridPreview.value = true
   inlineGridPreviewError.value = ''
   try {
-    let targetRegion = store.config.gridCalibration
+    const rawCalibration = store.config.gridCalibration
+    let targetRegion = rawCalibration
     if (targetRegion?.relative) {
       try {
         const bounds = await electronApi.window.getGameClientBounds?.()
@@ -783,17 +834,22 @@ async function captureSavedGridPreview() {
       activateGame: true,
       lowVarianceMessage: '截取画面信息过少，请确认游戏中已打开浮士德市集界面且未被遮挡'
     })
+    if (requestSeq !== savedGridPreviewRequestSeq) return
     if (!shot?.success || !shot.previewUrl) {
       throw new Error(shot?.error?.message || shot?.error || '无法截取当前市集网格画面')
     }
     savedGridPreview.value = {
       previewUrl: shot.previewUrl,
-      gridBox: shot.gridBox
+      gridBox: shot.gridBox,
+      aspectRatio: computePreviewAspectRatio(shot.captureRegion, 1),
+      regionSignature: buildRegionSignature(rawCalibration)
     }
   } catch (error) {
+    if (requestSeq !== savedGridPreviewRequestSeq) return
+    if (clearOnFailure) savedGridPreview.value = null
     inlineGridPreviewError.value = error?.message || '画面网格预览失败'
   } finally {
-    capturingGridPreview.value = false
+    if (requestSeq === savedGridPreviewRequestSeq) capturingGridPreview.value = false
   }
 }
 
@@ -866,8 +922,9 @@ onUnmounted(() => {
 .grid-inline-preview__head, .grid-review__reference-head, .grid-review__capture-head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 4px 10px; font-size: 12px; color: var(--text-primary); }
 .grid-inline-preview__head small, .grid-review__reference-head small, .grid-review__capture-head small { font-size: 11px; color: var(--text-secondary); }
 .grid-inline-preview__actions { display: inline-flex; align-items: center; gap: 4px; }
-.grid-preview-stage { position: relative; width: 100%; overflow: hidden; border-radius: 6px; border: 1px solid var(--border-base); background: #0b0d10; }
-.grid-preview-stage img { display: block; width: 100%; height: auto; max-height: 36vh; object-fit: contain; }
+.grid-preview-viewport { display: flex; justify-content: center; align-items: center; width: 100%; overflow: hidden; border-radius: 6px; border: 1px solid var(--border-base); background: #0b0d10; }
+.grid-preview-stage { position: relative; display: block; max-width: 100%; line-height: 0; overflow: hidden; }
+.grid-preview-stage img { display: block; width: 100%; height: 100%; }
 .grid-preview-overlay { position: absolute; box-sizing: border-box; border: 2px solid var(--success-color, #22c55e); background-color: color-mix(in srgb, var(--success-color, #22c55e) 10%, transparent); background-image: linear-gradient(to right, rgba(34, 197, 94, 0.85) 1px, transparent 1px), linear-gradient(to bottom, rgba(34, 197, 94, 0.85) 1px, transparent 1px); box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.65); pointer-events: none; }
 .grid-review { display: grid; gap: 12px; line-height: 1.6; }
 .grid-review p { margin: 0; color: var(--el-text-color-regular); }

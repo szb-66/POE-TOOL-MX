@@ -61,9 +61,15 @@
           <el-button text size="small" @click="savedPreview = null">收起</el-button>
         </div>
       </div>
-      <div class="grid-preview-stage">
-        <img :src="savedPreview.previewUrl" alt="已保存 12×5 背包网格画面预览" />
-        <span class="grid-preview-overlay" :style="buildGridOverlayStyle(savedPreview.gridBox)" aria-hidden="true" />
+      <div class="grid-preview-viewport">
+        <div class="grid-preview-stage" :style="buildGridPreviewStageStyle(savedPreview.aspectRatio)">
+          <img
+            :src="savedPreview.previewUrl"
+            alt="已保存 12×5 背包网格画面预览"
+            @load="event => syncPreviewImageAspectRatio(savedPreview, event)"
+          />
+          <span class="grid-preview-overlay" :style="buildGridOverlayStyle(savedPreview.gridBox)" aria-hidden="true" />
+        </div>
       </div>
     </div>
 
@@ -109,9 +115,15 @@
               <span>本次实际截取 · 叠加 12×5 绿网格预览（尚未保存）</span>
               <small>首格 ({{ candidate.grid.startPos.x }}, {{ candidate.grid.startPos.y }}) · 单格 {{ candidate.grid.slotSize.w }}×{{ candidate.grid.slotSize.h }}</small>
             </div>
-            <div class="grid-preview-stage">
-              <img :src="candidate.previewUrl" alt="自动定位 12×5 背包画面预览" />
-              <span class="grid-preview-overlay" :style="buildGridOverlayStyle(candidate.gridBox)" aria-hidden="true" />
+            <div class="grid-preview-viewport">
+              <div class="grid-preview-stage" :style="buildGridPreviewStageStyle(candidate.aspectRatio)">
+                <img
+                  :src="candidate.previewUrl"
+                  alt="自动定位 12×5 背包画面预览"
+                  @load="event => syncPreviewImageAspectRatio(candidate, event)"
+                />
+                <span class="grid-preview-overlay" :style="buildGridOverlayStyle(candidate.gridBox)" aria-hidden="true" />
+              </div>
             </div>
           </div>
           <p>请核对绿色 12×5 网格线是否紧贴游戏内背包每一格。若偏移或未打开背包，请重新截取，或改用手动框选调整。</p>
@@ -152,6 +164,12 @@ import { estimateNativeInventoryGrid, resolveHudRelativeRegion } from '../../../
 import { resolveInventoryPreviewRegion } from '../../../shared/inventorySettings.js'
 import CalibrationVisualExample from './CalibrationVisualExample.vue'
 import inventoryGridExample from '@/assets/images/title-calibration/inventory-grid-example.webp'
+import {
+  buildGridPreviewStageStyle,
+  buildRegionSignature,
+  computePreviewAspectRatio,
+  shouldAutoRefreshSavedPreview
+} from './gridPreviewStage.js'
 
 const props = defineProps({
   inventory: { type: Object, default: () => ({}) },
@@ -170,6 +188,8 @@ const candidate = ref(null)
 const dialogError = ref('')
 const savedPreview = ref(null)
 const inlinePreviewError = ref('')
+let savedPreviewRequestSeq = 0
+const INVENTORY_DEFAULT_ASPECT_RATIO = 12 / 5
 
 const configured = computed(() => (
   (Number(props.inventory?.startPos?.x) !== 0 || Number(props.inventory?.startPos?.y) !== 0) &&
@@ -180,8 +200,30 @@ const summary = computed(() => configured.value
   ? `首格 (${props.inventory.startPos.x}, ${props.inventory.startPos.y}) · 单格 ${props.inventory.slotSize.w}×${props.inventory.slotSize.h}`
   : '尚未框选')
 
-watch(() => [props.inventory?.startPos?.x, props.inventory?.startPos?.y, props.inventory?.slotSize?.w, props.inventory?.slotSize?.h], () => {
+const inventoryRegionSignature = computed(() => buildRegionSignature(resolveInventoryPreviewRegion(props.inventory)))
+
+function syncPreviewImageAspectRatio(target, event) {
+  const img = event?.target
+  if (!target || !img) return
+  const naturalWidth = Number(img.naturalWidth)
+  const naturalHeight = Number(img.naturalHeight)
+  if (naturalWidth > 0 && naturalHeight > 0) {
+    target.aspectRatio = Number((naturalWidth / naturalHeight).toFixed(6))
+  }
+}
+
+watch(inventoryRegionSignature, (nextSignature) => {
   inlinePreviewError.value = ''
+  const action = shouldAutoRefreshSavedPreview({
+    hasPreview: Boolean(savedPreview.value),
+    previewRegionSignature: savedPreview.value?.regionSignature || '',
+    nextRegionSignature: nextSignature
+  })
+  if (action === 'clear') {
+    savedPreview.value = null
+  } else if (action === 'refresh') {
+    void captureSavedGridPreview({ clearOnFailure: true })
+  }
 })
 
 function buildGridOverlayStyle(box = {}) {
@@ -235,7 +277,9 @@ async function captureAutoLocatePreview() {
     candidate.value = {
       grid,
       previewUrl: shot.previewUrl,
-      gridBox: shot.gridBox
+      gridBox: shot.gridBox,
+      aspectRatio: computePreviewAspectRatio(shot.captureRegion, INVENTORY_DEFAULT_ASPECT_RATIO),
+      regionSignature: buildRegionSignature(grid.region)
     }
   } catch (error) {
     dialogError.value = error?.message || '自动定位预览失败，请重试或改用手动框选'
@@ -249,19 +293,24 @@ function confirmAutoLocate() {
   const confirmed = candidate.value
   savedPreview.value = {
     previewUrl: confirmed.previewUrl,
-    gridBox: confirmed.gridBox
+    gridBox: confirmed.gridBox,
+    aspectRatio: confirmed.aspectRatio || INVENTORY_DEFAULT_ASPECT_RATIO,
+    regionSignature: confirmed.regionSignature || buildRegionSignature(confirmed.grid?.region)
   }
   dialogOpen.value = false
   emit('commit-auto-locate', confirmed.grid)
   emit('auto-locate', confirmed.grid)
 }
 
-async function captureSavedGridPreview() {
-  if (capturingPreview.value || !configured.value) return
+async function captureSavedGridPreview({ clearOnFailure = false } = {}) {
+  if (!configured.value) return
+  if (capturingPreview.value && !clearOnFailure) return
+  const requestSeq = ++savedPreviewRequestSeq
   capturingPreview.value = true
   inlinePreviewError.value = ''
   try {
-    let region = resolveInventoryPreviewRegion(props.inventory)
+    const rawRegion = resolveInventoryPreviewRegion(props.inventory)
+    let region = rawRegion
     if (region?.relative) {
       try {
         const bounds = await electronApi.window.getGameClientBounds?.()
@@ -278,17 +327,22 @@ async function captureSavedGridPreview() {
       activateGame: true,
       lowVarianceMessage: '截取画面信息过少，请确认游戏中已打开背包界面（默认按 I）且未被遮挡'
     })
+    if (requestSeq !== savedPreviewRequestSeq) return
     if (!shot?.success || !shot.previewUrl) {
       throw new Error(shot?.error?.message || shot?.error || '无法截取当前背包网格画面')
     }
     savedPreview.value = {
       previewUrl: shot.previewUrl,
-      gridBox: shot.gridBox
+      gridBox: shot.gridBox,
+      aspectRatio: computePreviewAspectRatio(shot.captureRegion, INVENTORY_DEFAULT_ASPECT_RATIO),
+      regionSignature: buildRegionSignature(rawRegion || region)
     }
   } catch (error) {
+    if (requestSeq !== savedPreviewRequestSeq) return
+    if (clearOnFailure) savedPreview.value = null
     inlinePreviewError.value = error?.message || '画面网格预览失败'
   } finally {
-    capturingPreview.value = false
+    if (requestSeq === savedPreviewRequestSeq) capturingPreview.value = false
   }
 }
 </script>
@@ -409,20 +463,28 @@ async function captureSavedGridPreview() {
   gap: 4px;
 }
 
-.grid-preview-stage {
-  position: relative;
+.grid-preview-viewport {
+  display: flex;
+  justify-content: center;
+  align-items: center;
   width: 100%;
   overflow: hidden;
   border-radius: 6px;
   border: 1px solid var(--border-base);
   background: #0b0d10;
+}
+
+.grid-preview-stage {
+  position: relative;
+  display: block;
+  max-width: 100%;
+  line-height: 0;
+  overflow: hidden;
 
   img {
     display: block;
     width: 100%;
-    height: auto;
-    max-height: 36vh;
-    object-fit: contain;
+    height: 100%;
   }
 }
 

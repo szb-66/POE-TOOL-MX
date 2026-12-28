@@ -29,6 +29,12 @@ import { useConfigurationGuideStore } from '../src/domains/configurationGuide/co
 import { createInventoryGridPreviewController } from '../electron/modules/window/inventoryGridPreviewOverlay.js'
 import { serverChannelFailure } from '../electron/modules/app/serverIpcPolicy.js'
 import { serverContext } from '../shared/serverMode.js'
+import {
+  buildGridPreviewStageStyle,
+  buildRegionSignature,
+  computePreviewAspectRatio,
+  shouldAutoRefreshSavedPreview
+} from '../src/components/configuration/gridPreviewStage.js'
 
 const mapTemplatePath = fileURLToPath(new URL('../src/assets/scripts/map_rolling_template.py', import.meta.url))
 
@@ -493,4 +499,44 @@ test('存取入库页背包网格重校准入口仅收集 inventory.grid 且支�
   assert.match(fieldSrc, /手动重新框选/)
   assert.match(fieldSrc, /画面网格预览/)
   assert.doesNotMatch(fieldSrc, /游戏内闪框预览/)
+})
+
+test('gridPreviewStage: 预览网格舞台锁定截图自然宽高比杜绝横向拉伸，且手动框选更新后自动刷新已展开预览', () => {
+  // 1) 正方形 12×12 仓库截图（含 28px padding -> 1256×1256）严格锁定 1:1
+  const squareRatio = computePreviewAspectRatio({ left: 2, top: 260, right: 1258, bottom: 1516 }, 1)
+  assert.equal(squareRatio, 1)
+  assert.deepEqual(buildGridPreviewStageStyle(squareRatio), {
+    aspectRatio: '1',
+    width: 'min(100%, calc(36vh * 1))'
+  })
+
+  // 2) 君锋镇 12×11 奖励网格（1262×1158）与 12×5 原生背包（1256×556）按实际裁剪框锁定比例
+  const junfengRatio = computePreviewAspectRatio({ left: 0, top: 0, right: 1262, bottom: 1158 }, 12 / 11)
+  assert.ok(Math.abs(junfengRatio - 1262 / 1158) < 1e-5)
+  const invRatio = computePreviewAspectRatio({ left: 0, top: 0, right: 1256, bottom: 556 }, 12 / 5)
+  assert.ok(Math.abs(invRatio - 1256 / 556) < 1e-5)
+  assert.equal(computePreviewAspectRatio(null, 12 / 5), 12 / 5)
+
+  // 3) 区域签名与自动刷新状态机：手动框选更新 region -> refresh；一键定位同区确认 -> keep；清空 -> clear；未展开 -> none
+  const autoSig = buildRegionSignature({ left: 30, top: 288, right: 1230, bottom: 1488 })
+  const manualSig = buildRegionSignature({ left: 32, top: 294, right: 1219, bottom: 1484 })
+  assert.equal(autoSig, '30,288,1230,1488')
+  assert.notEqual(autoSig, manualSig)
+  assert.equal(shouldAutoRefreshSavedPreview({ hasPreview: false, previewRegionSignature: autoSig, nextRegionSignature: manualSig }), 'none')
+  assert.equal(shouldAutoRefreshSavedPreview({ hasPreview: true, previewRegionSignature: autoSig, nextRegionSignature: autoSig }), 'keep')
+  assert.equal(shouldAutoRefreshSavedPreview({ hasPreview: true, previewRegionSignature: autoSig, nextRegionSignature: manualSig }), 'refresh')
+  assert.equal(shouldAutoRefreshSavedPreview({ hasPreview: true, previewRegionSignature: autoSig, nextRegionSignature: '' }), 'clear')
+
+  // 4) 全项目三大网格预览组件契约护栏：严禁再使用 object-fit: contain 导致黑边错位，必须接入自动刷新
+  for (const rel of [
+    '../src/components/configuration/StashGridConfigurationField.vue',
+    '../src/components/configuration/InventoryGridConfigurationField.vue',
+    '../src/domains/faustus/FaustusView.vue'
+  ]) {
+    const src = readFileSync(new URL(rel, import.meta.url), 'utf8')
+    assert.match(src, /class="grid-preview-viewport"/, `${rel} 应包裹 .grid-preview-viewport 居中黑底视口`)
+    assert.match(src, /buildGridPreviewStageStyle/, `${rel} 应通过 buildGridPreviewStageStyle 锁定舞台宽高比`)
+    assert.match(src, /shouldAutoRefreshSavedPreview/, `${rel} 应在已保存区域变更时自动刷新已展开预览`)
+    assert.doesNotMatch(src, /\.grid-preview-stage[\s\S]{0,180}object-fit:\s*contain/, `${rel} 禁止在 .grid-preview-stage 内使用 object-fit: contain`)
+  }
 })

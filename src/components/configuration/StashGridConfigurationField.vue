@@ -55,9 +55,15 @@
           <el-button text size="small" @click="savedPreview = null">收起</el-button>
         </div>
       </div>
-      <div class="grid-preview-stage">
-        <img :src="savedPreview.previewUrl" :alt="`已保存 ${label} 画面预览`" />
-        <span class="grid-preview-overlay" :style="buildGridOverlayStyle(savedPreview.gridBox)" aria-hidden="true" />
+      <div class="grid-preview-viewport">
+        <div class="grid-preview-stage" :style="buildGridPreviewStageStyle(savedPreview.aspectRatio)">
+          <img
+            :src="savedPreview.previewUrl"
+            :alt="`已保存 ${label} 画面预览`"
+            @load="event => syncPreviewImageAspectRatio(savedPreview, event)"
+          />
+          <span class="grid-preview-overlay" :style="buildGridOverlayStyle(savedPreview.gridBox)" aria-hidden="true" />
+        </div>
       </div>
     </div>
 
@@ -101,9 +107,15 @@
               <span>本次实际截取 · 叠加 12×12 绿网格预览（尚未保存）</span>
               <small>{{ candidate.estimated.width }} × {{ candidate.estimated.height }}</small>
             </div>
-            <div class="grid-preview-stage">
-              <img :src="candidate.previewUrl" :alt="`自动定位 ${label} 画面预览`" />
-              <span class="grid-preview-overlay" :style="buildGridOverlayStyle(candidate.gridBox)" aria-hidden="true" />
+            <div class="grid-preview-viewport">
+              <div class="grid-preview-stage" :style="buildGridPreviewStageStyle(candidate.aspectRatio)">
+                <img
+                  :src="candidate.previewUrl"
+                  :alt="`自动定位 ${label} 画面预览`"
+                  @load="event => syncPreviewImageAspectRatio(candidate, event)"
+                />
+                <span class="grid-preview-overlay" :style="buildGridOverlayStyle(candidate.gridBox)" aria-hidden="true" />
+              </div>
             </div>
           </div>
           <p>请核对绿色网格线是否紧贴仓库内格子外框。若与当前仓库页偏移（例如普通页/文件夹页不匹配），请切页后重新截取，或改用手动框选调整。</p>
@@ -125,10 +137,17 @@
 </template>
 
 <script setup>
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { electronApi } from '@/api/electron'
 import { estimateStashGridRegion } from '../../../shared/poeHudGeometry.js'
 import CalibrationVisualExample from './CalibrationVisualExample.vue'
+import {
+  buildGridPreviewStageStyle,
+  buildRegionSignature,
+  computePreviewAspectRatio,
+  normalizePreviewRegion,
+  shouldAutoRefreshSavedPreview
+} from './gridPreviewStage.js'
 import stashGridRootExample from '@/assets/images/title-calibration/stash-grid-root-example.webp'
 import stashGridFolderExample from '@/assets/images/title-calibration/stash-grid-folder-example.webp'
 
@@ -166,6 +185,7 @@ const candidate = ref(null)
 const dialogError = ref('')
 const savedPreview = ref(null)
 const inlinePreviewError = ref('')
+let savedPreviewRequestSeq = 0
 
 const guideKey = computed(() => {
   if (props.kind === 'junfeng') return 'junfeng.grid'
@@ -174,6 +194,8 @@ const guideKey = computed(() => {
 const canAutoLocate = computed(() => props.showAutoLocate && props.kind !== 'junfeng')
 const referenceVisual = computed(() => (props.kind === 'folder' ? STASH_GRID_REFERENCE.folder : STASH_GRID_REFERENCE.root))
 const gridSpec = computed(() => props.kind === 'junfeng' ? { cols: 12, rows: 11 } : { cols: 12, rows: 12 })
+const defaultAspectRatio = computed(() => gridSpec.value.cols / gridSpec.value.rows)
+const calibrationSignature = computed(() => buildRegionSignature(props.calibration))
 const openTip = computed(() => {
   if (props.kind === 'junfeng') {
     return '请先在游戏内打开“君锋镇异界冒险的地图物品收获面板”，再框选下方完整的 12×11 物品收获网格（共 132 格）。'
@@ -203,16 +225,33 @@ function buildGridOverlayStyle(box = {}) {
   }
 }
 
-function calibrationRegion(value) {
-  if (!value || typeof value !== 'object') return null
-  const r = value.region && typeof value.region === 'object' ? value.region : value
-  const left = Number(r.left ?? r.x)
-  const top = Number(r.top ?? r.y)
-  const right = r.right !== undefined ? Number(r.right) : left + Number(r.width)
-  const bottom = r.bottom !== undefined ? Number(r.bottom) : top + Number(r.height)
-  if (![left, top, right, bottom].every(Number.isFinite) || right <= left || bottom <= top) return null
-  return { left: Math.round(left), top: Math.round(top), right: Math.round(right), bottom: Math.round(bottom) }
+function syncPreviewImageAspectRatio(target, event) {
+  const img = event?.target
+  if (!target || !img) return
+  const naturalWidth = Number(img.naturalWidth)
+  const naturalHeight = Number(img.naturalHeight)
+  if (naturalWidth > 0 && naturalHeight > 0) {
+    target.aspectRatio = Number((naturalWidth / naturalHeight).toFixed(6))
+  }
 }
+
+function calibrationRegion(value) {
+  return normalizePreviewRegion(value)
+}
+
+watch(calibrationSignature, (nextSignature) => {
+  inlinePreviewError.value = ''
+  const action = shouldAutoRefreshSavedPreview({
+    hasPreview: Boolean(savedPreview.value),
+    previewRegionSignature: savedPreview.value?.regionSignature || '',
+    nextRegionSignature: nextSignature
+  })
+  if (action === 'clear') {
+    savedPreview.value = null
+  } else if (action === 'refresh') {
+    void captureSavedGridPreview({ clearOnFailure: true })
+  }
+})
 
 function openAutoLocateDialog() {
   dialogError.value = ''
@@ -254,7 +293,9 @@ async function captureAutoLocatePreview() {
       estimated,
       scaleFactor: bounds.scaleFactor || 1,
       previewUrl: shot.previewUrl,
-      gridBox: shot.gridBox
+      gridBox: shot.gridBox,
+      aspectRatio: computePreviewAspectRatio(shot.captureRegion, defaultAspectRatio.value),
+      regionSignature: buildRegionSignature(estimated)
     }
   } catch (error) {
     dialogError.value = error?.message || '自动定位预览失败，请重试或改用手动框选'
@@ -268,15 +309,19 @@ function confirmAutoLocate() {
   const confirmed = candidate.value
   savedPreview.value = {
     previewUrl: confirmed.previewUrl,
-    gridBox: confirmed.gridBox
+    gridBox: confirmed.gridBox,
+    aspectRatio: confirmed.aspectRatio || defaultAspectRatio.value,
+    regionSignature: confirmed.regionSignature || buildRegionSignature(confirmed.estimated)
   }
   dialogOpen.value = false
   emit('commit-auto-locate', { estimated: confirmed.estimated, scaleFactor: confirmed.scaleFactor })
   emit('auto-locate', { estimated: confirmed.estimated, scaleFactor: confirmed.scaleFactor })
 }
 
-async function captureSavedGridPreview() {
-  if (capturingPreview.value || !configured.value) return
+async function captureSavedGridPreview({ clearOnFailure = false } = {}) {
+  if (!configured.value) return
+  if (capturingPreview.value && !clearOnFailure) return
+  const requestSeq = ++savedPreviewRequestSeq
   capturingPreview.value = true
   inlinePreviewError.value = ''
   try {
@@ -290,17 +335,22 @@ async function captureSavedGridPreview() {
         ? '截取画面信息过少，请确认游戏中已打开君锋镇异界冒险的地图物品收获面板'
         : '截取画面信息过少，请确认游戏中已打开对应仓库页且未被遮挡'
     })
+    if (requestSeq !== savedPreviewRequestSeq) return
     if (!shot?.success || !shot.previewUrl) {
       throw new Error(shot?.error?.message || shot?.error || '无法截取当前网格画面')
     }
     savedPreview.value = {
       previewUrl: shot.previewUrl,
-      gridBox: shot.gridBox
+      gridBox: shot.gridBox,
+      aspectRatio: computePreviewAspectRatio(shot.captureRegion, defaultAspectRatio.value),
+      regionSignature: buildRegionSignature(region)
     }
   } catch (error) {
+    if (requestSeq !== savedPreviewRequestSeq) return
+    if (clearOnFailure) savedPreview.value = null
     inlinePreviewError.value = error?.message || '画面网格预览失败'
   } finally {
-    capturingPreview.value = false
+    if (requestSeq === savedPreviewRequestSeq) capturingPreview.value = false
   }
 }
 </script>
@@ -374,14 +424,23 @@ async function captureSavedGridPreview() {
   small { font-size: 11px; color: var(--text-secondary); }
 }
 .grid-inline-preview__actions { display: inline-flex; align-items: center; gap: 4px; }
-.grid-preview-stage {
-  position: relative;
+.grid-preview-viewport {
+  display: flex;
+  justify-content: center;
+  align-items: center;
   width: 100%;
   overflow: hidden;
   border-radius: 6px;
   border: 1px solid var(--border-base);
   background: #0b0d10;
-  img { display: block; width: 100%; height: auto; max-height: 36vh; object-fit: contain; }
+}
+.grid-preview-stage {
+  position: relative;
+  display: block;
+  max-width: 100%;
+  line-height: 0;
+  overflow: hidden;
+  img { display: block; width: 100%; height: 100%; }
 }
 .grid-preview-overlay {
   position: absolute;
