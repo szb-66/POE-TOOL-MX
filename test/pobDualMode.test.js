@@ -224,6 +224,33 @@ test('共享布局解析器兼容 4 种目录结构并解析 manifest.xml 版本
   assert.equal(splitLayout.pob.manifestVersion, 'v2.69.6')
   assert.equal(splitLayout.pob.updatable, false)
 
+  // 4c. 用户直接关联官方安装版分离数据目录（仅含 Launch.lua + manifest.xml，exe/dll 位于安装目录）
+  const splitDataLayout = resolvePobLayout(splitDataDir, { env: splitEnv, homedir: fakeEnv.USERPROFILE })
+  assert.equal(splitDataLayout.layoutKind, 'pob-installed')
+  assert.equal(splitDataLayout.pob.installKind, 'installed')
+  assert.equal(splitDataLayout.pob.launchable, true)
+  assert.equal(splitDataLayout.pob.headlessReady, true)
+  assert.equal(splitDataLayout.pob.exeDir, splitExeDir)
+  assert.equal(splitDataLayout.pob.exePath, path.join(splitExeDir, 'Path of Building.exe'))
+  assert.equal(splitDataLayout.pob.dataDir, splitDataDir)
+  assert.equal(splitDataLayout.pob.runtimeDir, splitExeDir)
+  assert.equal(splitDataLayout.pob.manifestVersion, 'v2.69.6')
+  assert.equal(splitDataLayout.pob.updatable, false)
+
+  // 无 exe/无 dll/无 Launch.lua 的空目录及非官方残缺目录仍正确判定为空
+  const emptyDir = path.join(temp, 'truly-empty')
+  await fs.mkdir(emptyDir, { recursive: true })
+  const emptyLayout = resolvePobLayout(emptyDir, { env: splitEnv, homedir: fakeEnv.USERPROFILE })
+  assert.equal(emptyLayout.layoutKind, 'empty')
+  assert.equal(emptyLayout.pob.installed, false)
+  assert.equal(emptyLayout.pob.installKind, 'none')
+
+  const strayLaunchDir = path.join(temp, 'stray-launch-only')
+  await writeFile(strayLaunchDir, 'Launch.lua', '-- stray')
+  const strayLayout = resolvePobLayout(strayLaunchDir, { env: splitEnv, homedir: fakeEnv.USERPROFILE })
+  assert.equal(strayLayout.layoutKind, 'empty')
+  assert.equal(strayLayout.pob.installed, false)
+
   // manifest.xml 独立读取与版本号等价比较
   assert.equal(readManifestVersionSync(splitDataDir), 'v2.69.6')
   assert.equal(samePobVersion('2.69.6', 'v2.69.6'), true)
@@ -511,6 +538,80 @@ test('PobAdvisorService 与 PobLauncherService 共享目录真相源，纯英文
 
   const loadedXml = await advisor.resolveSourceXml({ source: 'localBuild', localBuildPath: 'OfficialBuild.xml' }, statusOfficial)
   assert.match(loadedXml.xml, /level="98"/)
+})
+
+test('用户直接关联官方安装版分离数据目录（仅含 Launch.lua + manifest.xml）可正常启动、本地诊断且严禁便携版覆盖', async t => {
+  const temp = await makeTempDir(t)
+  const splitEnv = {
+    APPDATA: path.join(temp, 'AppData', 'Roaming'),
+    PROGRAMFILES: path.join(temp, 'Program Files'),
+    PROGRAMDATA: path.join(temp, 'ProgramData'),
+    USERPROFILE: path.join(temp, 'UserHome')
+  }
+  const layoutOptions = { env: splitEnv, homedir: splitEnv.USERPROFILE }
+
+  const splitExeDir = path.join(splitEnv.PROGRAMFILES, 'Path of Building Community')
+  const splitDataDir = path.join(splitEnv.PROGRAMDATA, 'Path of Building')
+  await seedPobRuntime(splitExeDir, { withExe: true, withLaunch: false, withDll: true })
+  await seedPobRuntime(splitDataDir, { version: '2.69.9', withExe: false, withLaunch: true, withDll: false })
+  await writeFile(
+    path.join(splitEnv.USERPROFILE, 'Documents', 'Path of Building', 'Builds'),
+    'SplitDataBuild.xml',
+    '<PathOfBuilding><Build level="97" className="Ranger"/></PathOfBuilding>'
+  )
+
+  const { service: launcher, calls, launches } = createFakeLauncherFixture(temp, { layoutOptions })
+  const linked = await launcher.setDirectory(splitDataDir)
+  assert.equal(linked.success, true, linked.error)
+  assert.equal(linked.state.layoutKind, 'pob-installed')
+  assert.equal(linked.state.pob.installed, true)
+  assert.equal(linked.state.pob.headlessReady, true)
+  assert.equal(linked.state.pob.installKind, 'installed')
+  assert.equal(linked.state.pob.updatable, false)
+  assert.equal(linked.state.pob.version, 'v2.69.9')
+
+  // 启动命中真实安装目录下的 Path of Building.exe
+  const started = await launcher.start()
+  assert.equal(started.success, true, started.error)
+  assert.equal(launches.length, 1)
+  assert.equal(launches[0].target, 'pob')
+  assert.equal(launches[0].executable, path.join(splitExeDir, 'Path of Building.exe'))
+  assert.equal(launches[0].cwd, splitExeDir)
+
+  // 严禁 Portable zip 覆盖更新或安装
+  const blockedUpdate = await launcher.install('update')
+  assert.equal(blockedUpdate.success, false)
+  assert.match(blockedUpdate.error, /官方安装版请使用 PoB 内置更新/)
+  const blockedInstall = await launcher.install('install')
+  assert.equal(blockedInstall.success, false)
+  assert.match(blockedInstall.error, /官方安装版/)
+  assert.equal(calls.length, 0)
+
+  // 构筑诊断本地引擎与文档目录存档均立即可用
+  const runtime = new HeadlessPobRuntime({
+    getPobLauncherState: () => advisor.resolveLauncherState(),
+    resolvePython: async () => 'python.exe',
+    layoutOptions
+  })
+  const advisor = new PobAdvisorService({
+    pobExport: null,
+    pobLauncher: launcher,
+    tradeClient: null,
+    priceCheckService: null,
+    auth: null,
+    userData: path.join(temp, 'userData'),
+    runtime
+  })
+  const status = await advisor.getStatus({ checkOnline: false })
+  assert.equal(status.pobInstalled, true)
+  assert.equal(status.ready, true)
+  assert.equal(status.pobInstallKind, 'installed')
+  assert.equal(status.pobDir, splitDataDir)
+  assert.equal(status.pobRuntimeDir, splitExeDir)
+  assert.equal(status.pobVersion, 'v2.69.9')
+  assert.deepEqual(status.localBuilds.map(b => b.relativePath), ['SplitDataBuild.xml'])
+  const xml = await advisor.resolveSourceXml({ source: 'localBuild', localBuildPath: 'SplitDataBuild.xml' }, status)
+  assert.match(xml.xml, /level="97"/)
 })
 
 test('PobLauncherPanel 根据 5 种目录状态正确切换文案、双启动与官方版更新保护', async t => {

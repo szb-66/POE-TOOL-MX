@@ -173,7 +173,7 @@ function probeCandidateDir(dirPath, options) {
   const hasLaunch = isRegularFileSync(path.join(dirPath, POB_LAUNCH_LUA))
   const hasDll = isRegularFileSync(path.join(dirPath, POB_LUA51_DLL))
 
-  if (!hasExe && !(hasLaunch && hasDll)) return null
+  if (!hasExe && !hasLaunch) return null
 
   let dataDir = hasLaunch ? dirPath : ''
   let runtimeDir = hasDll ? dirPath : ''
@@ -195,10 +195,10 @@ function probeCandidateDir(dirPath, options) {
     }
   }
 
-  // Conversely, if user selected the data directory (has Launch.lua) without Path of Building.exe,
+  // Conversely, if user selected an official split data directory (has Launch.lua) without Path of Building.exe,
   // try locating the matching executable directory if available.
   let exeDir = hasExe ? dirPath : ''
-  if (!hasExe && hasLaunch) {
+  if (!hasExe && hasLaunch && isInsideOfficialInstallLocation(dirPath, options)) {
     for (const candidate of getOfficialInstallCandidates(options)) {
       if (normalizePathKey(candidate) === normalizePathKey(dirPath)) continue
       if (isRegularFileSync(path.join(candidate, POB_EXE))) {
