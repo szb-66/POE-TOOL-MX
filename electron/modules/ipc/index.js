@@ -30,7 +30,6 @@ import { registerPobLauncherHandlers } from './pobLauncher.js'
 import { registerPobAdvisorHandlers } from './pobAdvisor.js'
 import { registerStashPickupHandlers } from './stashPickup.js'
 import { registerStashTabHandlers } from './stashTabs.js'
-import { registerPuzzleHandlers } from './puzzle.js'
 import { registerApplicationUpdateHandlers } from './update.js'
 import { registerJunfengHandlers } from './junfeng.js'
 import { registerBestiaryHandlers } from './bestiary.js'
@@ -53,8 +52,8 @@ export function registerIpcHandlers(dependencies) {
   const {
     window, python, fileWatcher, itemParser, itemMatcher, shortcut, crafting, chaosRecipe, priceCheck,
     poeCnAccount, stashPickup, junfeng, bestiary, bestiaryOverlay, faustus, faustusOverlay, sanctum, analysisRules,
-    interfaceDetection, automationLock, puzzle, gameWindowTitles, diagnostics, startupDiagnostics, exitDiagnostics,
-    applicationUpdate, feedback, featureUsage, onboardingTelemetry, failureEvidence, windowActivation, windowClose, loadingFeedback, mechanicFeedbackOverlay, clientEvents, mapTracker, mapTrackerOverlay, getMainWindow
+    interfaceDetection, automationLock, gameWindowTitles, diagnostics, startupDiagnostics, exitDiagnostics,
+    applicationUpdate, feedback, featureUsage, onboardingTelemetry, windowActivation, windowClose, loadingFeedback, mechanicFeedbackOverlay, clientEvents, mapTracker, mapTrackerOverlay, getMainWindow
   } = dependencies
 
   registerWindowHandlers(window, {
@@ -77,7 +76,7 @@ export function registerIpcHandlers(dependencies) {
   })
   registerStashTabHandlers(python, window, fileWatcher, { onboardingTelemetry })
   registerFileHandlers(fileWatcher, itemParser, itemMatcher, window, crafting, dependencies.localizationRuntime, analysisRules, onboardingTelemetry)
-  const emergencyStop = registerEmergencyStopHandlers({ chaosRecipe, stashPickup, junfeng, bestiary, faustus, puzzle, mapTracker, sanctum, getMainWindow })
+  const emergencyStop = registerEmergencyStopHandlers({ chaosRecipe, stashPickup, junfeng, bestiary, faustus, mapTracker, sanctum, getMainWindow })
   registerShortcutHandlers(shortcut, window, {
     onboardingTelemetry,
     shortcutFailureTracker: dependencies.shortcutFailureTracker || null,
@@ -151,7 +150,7 @@ export function registerIpcHandlers(dependencies) {
   sharedAutomationSpeedProfileService.bind({ appApi: app, screenApi: screen, interfaceDetection, getMainWindow })
   registerAutomationTimingHandlers({ stashPickup, junfeng, bestiary, chaosRecipe, updateCombatTiming: updateCombatAutomationTiming, speedProfileService: sharedAutomationSpeedProfileService })
   registerClipboardHandlers()
-  const system = registerSystemHandlers(python, gameWindowTitles, diagnostics, startupDiagnostics, failureEvidence, {
+  const system = registerSystemHandlers(python, gameWindowTitles, diagnostics, startupDiagnostics, null, {
     server: dependencies.server,
     isServerConfirmed: dependencies.isServerConfirmed,
     getMainWindow,
@@ -185,7 +184,6 @@ export function registerIpcHandlers(dependencies) {
   if (stashPickup) registerStashPickupHandlers(stashPickup, window, { interfaceDetection, featureUsage })
   if (junfeng) registerJunfengHandlers(junfeng, window, { interfaceDetection, featureUsage })
   if (bestiary) registerBestiaryHandlers(bestiary, bestiaryOverlay, { interfaceDetection, featureUsage })
-  if (puzzle) registerPuzzleHandlers(puzzle, { featureUsage, onboardingTelemetry })
   if (dependencies.stashValuation) registerStashValuationHandlers(dependencies.stashValuation, { getMainWindow, featureUsage, onboardingTelemetry })
   if (dependencies.valuableBases) registerValuableBasesHandlers(dependencies.valuableBases, { getMainWindow, onboardingTelemetry })
   return { system }

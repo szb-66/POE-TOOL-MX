@@ -1,5 +1,5 @@
 /**
- * Purpose: 匿名功能使用统计的 27 项标准核心子功能目录与校验工具（前后端严格对齐）。
+ * Purpose: 匿名功能使用统计的 26 项标准核心子功能目录与校验工具（前后端严格对齐）。
  */
 
 export const FEATURE_USAGE_GROUPS = Object.freeze(['farming', 'crafting', 'trade', 'utility'])
@@ -26,13 +26,12 @@ export const FEATURE_USAGE_CATALOG = Object.freeze([
   Object.freeze({ featureId: 'craft_planner', label: '做装模拟', group: 'crafting' }),
   Object.freeze({ featureId: 'regex_generator', label: '正则生成', group: 'crafting' }),
 
-  // trade (7)
+  // trade (6)
   Object.freeze({ featureId: 'chaos_recipe', label: '混沌配方', group: 'trade' }),
   Object.freeze({ featureId: 'stash_valuation', label: '仓库资产估价', group: 'trade' }),
   Object.freeze({ featureId: 'valuable_bases', label: '高价底材榜', group: 'trade' }),
   Object.freeze({ featureId: 'faustus_helper', label: '浮士德交易', group: 'trade' }),
   Object.freeze({ featureId: 'sanctum_helper', label: '禁忌圣所', group: 'trade' }),
-  Object.freeze({ featureId: 'legacy_league', label: '过期赛季辅助', group: 'trade' }),
   Object.freeze({ featureId: 'market_localization', label: '市集翻译', group: 'trade' }),
 
   // utility (5)

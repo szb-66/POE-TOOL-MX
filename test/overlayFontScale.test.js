@@ -373,7 +373,6 @@ test('架构红线审计：禁止 setZoomFactor、T3 像素叠层零缩放、令
   // T3 像素对齐叠层与 MechanicFeedbackOverlayView 严禁接入 useOverlayFontScale
   for (const rel of [
     '../src/domains/shop/ChaosRecipeOverlayView.vue',
-    '../src/domains/puzzle/PuzzleOverlayView.vue',
     '../src/domains/sanctum/SanctumOverlayView.vue',
     '../src/domains/combat/MechanicFeedbackOverlayView.vue',
     '../src/domains/overlay/DebugOverlay.vue'

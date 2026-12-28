@@ -22,11 +22,9 @@ import {
   sanitizeAttachmentName,
   validateDiagnosticCaptureInput,
   validateFeedbackInput,
-  validateFeedbackReply,
-  validatePuzzleEvidenceReferenceInput
+  validateFeedbackReply
 } from './validation.js'
 import { isFeedbackConfigured } from './config.js'
-import { assemblePuzzleEvidenceAttachments } from './evidenceAttachments.js'
 import { hasActiveFeedbackConversation } from './eventStream.js'
 
 const SELECTION_TTL_MS = 30 * 60 * 1000
@@ -147,7 +145,6 @@ export class FeedbackService {
     locale = Intl.DateTimeFormat().resolvedOptions().locale,
     logger = console,
     fileSystem = { lstat, readFile },
-    failureEvidence = null,
     eventStream = null,
     buildDiagnostics = null
   }) {
@@ -158,7 +155,6 @@ export class FeedbackService {
     this.locale = locale
     this.logger = logger
     this.fileSystem = fileSystem
-    this.failureEvidence = failureEvidence
     this.eventStream = eventStream
     this.buildDiagnostics = typeof buildDiagnostics === 'function' ? buildDiagnostics : null
     this.selections = new Map()
@@ -203,15 +199,6 @@ export class FeedbackService {
 
   status() {
     return { available: isFeedbackConfigured(this.config) }
-  }
-
-  async getPuzzleEvidenceSummary() {
-    return this.failureEvidence?.getSummary?.() || { success: true, evidence: null }
-  }
-
-  async discardPuzzleEvidence(referenceId) {
-    if (!this.failureEvidence?.clear) return { success: true, cleared: false }
-    return this.failureEvidence.clear(referenceId)
   }
 
   purgeExpiredSelections() {
@@ -437,16 +424,6 @@ export class FeedbackService {
     }
   }
 
-  async cleanupSubmittedEvidence(puzzleFailureEvidenceId) {
-    if (!puzzleFailureEvidenceId) return
-    try {
-      const cleanup = await this.failureEvidence.clear(puzzleFailureEvidenceId)
-      if (!cleanup?.success) this.logger.warn?.('puzzle evidence cleanup after feedback failed', { reasonCode: cleanup?.errorCode || 'EVIDENCE_CLEAR_FAILED' })
-    } catch (error) {
-      this.logger.warn?.('puzzle evidence cleanup after feedback failed', { reasonCode: String(error?.code || 'EVIDENCE_CLEAR_FAILED') })
-    }
-  }
-
   async reconcileIndeterminateReply({ error, feedbackId, clientMessageId, uploaded }) {
     if (!isIndeterminateNetworkError(error) || typeof this.cloud.listMessages !== 'function') {
       return { state: 'not-applicable' }
@@ -528,7 +505,6 @@ export class FeedbackService {
       const form = validateFeedbackInput(input)
       const diagnosticCaptureId = validateDiagnosticCaptureInput(input)
       const diagnosticTier = resolveSubmitDiagnosticTier(input)
-      const puzzleFailureEvidenceId = validatePuzzleEvidenceReferenceInput(input)
       const rendererContext = sanitizeRendererContext(input.rendererContext)
       await this.reconcilePendingSubmits()
       const attachments = await this.resolveAttachments(input.attachmentTokens || [])
@@ -536,7 +512,7 @@ export class FeedbackService {
         .map(normalizeExtraSystemAttachment)
 
       const hasDiagnosticsBuilder = typeof buildDiagnostics === 'function' || typeof this.buildDiagnostics === 'function'
-      const requireDiagnostics = hasDiagnosticsBuilder || diagnosticTier === 'detailed' || input.includeDiagnostics === true || Boolean(diagnosticCaptureId) || Boolean(puzzleFailureEvidenceId)
+      const requireDiagnostics = hasDiagnosticsBuilder || diagnosticTier === 'detailed' || input.includeDiagnostics === true || Boolean(diagnosticCaptureId)
       let diagnostics = null
       if (requireDiagnostics) {
         diagnostics = await this.buildDiagnosticsAttachment({
@@ -547,24 +523,7 @@ export class FeedbackService {
         })
       }
 
-      let systemAttachments = diagnostics ? [diagnostics] : []
-      if (puzzleFailureEvidenceId) {
-        if (!diagnostics || !this.failureEvidence?.readEvidence) {
-          throw new FeedbackValidationError('FEEDBACK_EVIDENCE_UNAVAILABLE', '海图识别失败证据已失效，请重新复现或取消勾选海图证据')
-        }
-        try {
-          const evidence = await this.failureEvidence.readEvidence(puzzleFailureEvidenceId)
-          systemAttachments = assemblePuzzleEvidenceAttachments({
-            diagnostics,
-            evidence,
-            manualBytes: attachments.reduce((sum, item) => sum + item.size, 0) +
-              normalizedExtraSystem.reduce((sum, item) => sum + item.size, 0)
-          })
-        } catch (error) {
-          if (error instanceof FeedbackValidationError) throw error
-          throw new FeedbackValidationError('FEEDBACK_EVIDENCE_UNAVAILABLE', '海图识别失败证据已失效，请重新复现或取消勾选海图证据')
-        }
-      }
+      const systemAttachments = diagnostics ? [diagnostics] : []
       const uploadItems = [...attachments, ...normalizedExtraSystem, ...systemAttachments]
       const totalBytes = uploadItems.reduce((sum, item) => sum + item.size, 0)
       if (totalBytes > MAX_TOTAL_BYTES) throw new FeedbackValidationError('FEEDBACK_ATTACHMENT_TOTAL', '附件合计不能超过 30MB')
@@ -619,7 +578,6 @@ export class FeedbackService {
         if (reconciliation.state === 'saved') {
           uploaded.length = 0
           for (const token of input.attachmentTokens || []) this.selections.delete(String(token))
-          await this.cleanupSubmittedEvidence(puzzleFailureEvidenceId)
           this.syncEventStream(true)
           onProgress({ phase: 'complete', feedbackId })
           return { success: true, id: feedbackRecordId, feedbackId, diagnosticsTier: effectiveTier, reconciled: true }
@@ -633,7 +591,6 @@ export class FeedbackService {
         throw error
       }
       for (const token of input.attachmentTokens || []) this.selections.delete(String(token))
-      await this.cleanupSubmittedEvidence(puzzleFailureEvidenceId)
       this.syncEventStream(true)
       onProgress({ phase: 'complete', feedbackId })
       return { success: true, id: feedbackRecordId, feedbackId, diagnosticsTier: effectiveTier }

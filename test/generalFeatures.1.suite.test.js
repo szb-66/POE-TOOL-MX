@@ -35,7 +35,7 @@ import { useConfigurationGuideStore as _m7_useConfigurationGuideStore } from '..
 import { createConfigurationCheck as _m7_createConfigurationCheck, createConfigurationIssue as _m7_createConfigurationIssue } from '../src/domains/configurationGuide/configurationIssues.js'
 import _m8_test from 'node:test'
 import _m8_assert from 'node:assert/strict'
-import { CONFIGURATION_ACTIONS as _m8_CONFIGURATION_ACTIONS, collectAllflameReceiverConfigurationIssues as _m8_collectAllflameReceiverConfigurationIssues, collectBagConfigurationIssues as _m8_collectBagConfigurationIssues, collectCombatConfigurationIssues as _m8_collectCombatConfigurationIssues, collectCraftingConfigurationIssues as _m8_collectCraftingConfigurationIssues, collectJunfengConfigurationIssues as _m8_collectJunfengConfigurationIssues, collectMapConfigurationIssues as _m8_collectMapConfigurationIssues, collectPriceCheckConfigurationIssues as _m8_collectPriceCheckConfigurationIssues, collectPuzzleConfigurationIssues as _m8_collectPuzzleConfigurationIssues, collectShopConfigurationIssues as _m8_collectShopConfigurationIssues, collectStashPickupConfigurationIssues as _m8_collectStashPickupConfigurationIssues, createConfigurationCheck as _m8_createConfigurationCheck, createConfigurationIssue as _m8_createConfigurationIssue, suspectedCurrencyIssue as _m8_suspectedCurrencyIssue } from '../src/domains/configurationGuide/configurationIssues.js'
+import { CONFIGURATION_ACTIONS as _m8_CONFIGURATION_ACTIONS, collectBagConfigurationIssues as _m8_collectBagConfigurationIssues, collectCombatConfigurationIssues as _m8_collectCombatConfigurationIssues, collectCraftingConfigurationIssues as _m8_collectCraftingConfigurationIssues, collectJunfengConfigurationIssues as _m8_collectJunfengConfigurationIssues, collectMapConfigurationIssues as _m8_collectMapConfigurationIssues, collectPriceCheckConfigurationIssues as _m8_collectPriceCheckConfigurationIssues, collectShopConfigurationIssues as _m8_collectShopConfigurationIssues, collectStashPickupConfigurationIssues as _m8_collectStashPickupConfigurationIssues, createConfigurationCheck as _m8_createConfigurationCheck, createConfigurationIssue as _m8_createConfigurationIssue, suspectedCurrencyIssue as _m8_suspectedCurrencyIssue } from '../src/domains/configurationGuide/configurationIssues.js'
 import _m9_test from 'node:test'
 import _m9_assert from 'node:assert/strict'
 import { SHARED_PRESET_STORAGE_KEYS as _m9_SHARED_PRESET_STORAGE_KEYS, SHARED_SETTINGS_FIELDS as _m9_SHARED_SETTINGS_FIELDS, serverStorageKey as _m9_serverStorageKey } from '../shared/serverMode.js'
@@ -743,18 +743,13 @@ test('通货缺失与类型不匹配映射到稳定的 suspect 配置项', () =>
 
 test('区域与模板的结构化错误可纠正，临时环境错误不会触发引导', () => {
   assert.equal(configurationIssueFromFailure({
-    moduleId: 'puzzle',
-    actionId: 'auto-place',
-    failureCode: 'TARGET_MISMATCH'
-  }).id, 'puzzle.atlas-region')
-  assert.equal(configurationIssueFromFailure({
     moduleId: 'bag',
     actionId: 'start',
     failureCode: 'TEMPLATE_MATCH_FAILED',
     configurationIssueId: 'template.stash-title'
   }).id, 'template.stash-title')
   for (const failureCode of ['GAME_NOT_FOREGROUND', 'NETWORK_UNAVAILABLE', 'CLIPBOARD_UNAVAILABLE', 'SERVICE_BUSY', 'SOURCE_NOT_FOUND']) {
-    assert.equal(configurationIssueFromFailure({ moduleId: 'puzzle', actionId: 'analyze', failureCode }), null)
+    assert.equal(configurationIssueFromFailure({ moduleId: 'bag', actionId: 'start', failureCode }), null)
   }
 })
 
@@ -775,7 +770,7 @@ test('结构化失败问题必须属于当前模块与操作', () => {
     moduleId: 'story',
     actionId: 'start',
     failureCode: 'REGION_INVALID',
-    configurationIssueId: 'puzzle.inventory-region'
+    configurationIssueId: 'junfeng.grid'
   }), null)
 })
 
@@ -966,14 +961,12 @@ await (async () => {
   const test = _m8_test
   const assert = _m8_assert
   const CONFIGURATION_ACTIONS = _m8_CONFIGURATION_ACTIONS
-  const collectAllflameReceiverConfigurationIssues = _m8_collectAllflameReceiverConfigurationIssues
   const collectBagConfigurationIssues = _m8_collectBagConfigurationIssues
   const collectCombatConfigurationIssues = _m8_collectCombatConfigurationIssues
   const collectCraftingConfigurationIssues = _m8_collectCraftingConfigurationIssues
   const collectJunfengConfigurationIssues = _m8_collectJunfengConfigurationIssues
   const collectMapConfigurationIssues = _m8_collectMapConfigurationIssues
   const collectPriceCheckConfigurationIssues = _m8_collectPriceCheckConfigurationIssues
-  const collectPuzzleConfigurationIssues = _m8_collectPuzzleConfigurationIssues
   const collectShopConfigurationIssues = _m8_collectShopConfigurationIssues
   const collectStashPickupConfigurationIssues = _m8_collectStashPickupConfigurationIssues
   const createConfigurationCheck = _m8_createConfigurationCheck
@@ -983,8 +976,8 @@ const point = { x: 100, y: 200 }
 const region = { left: 10, top: 10, right: 110, bottom: 110 }
 const grid = { startPos: point, slotSize: { w: 40, h: 40 } }
 const templates = {
-  stashTitle: 'stash.png', inventoryTitle: 'inventory.png', junfengRewardTitle: 'reward.png', allflameReceiverTitle: 'receiver.png',
-  stashRegion: region, inventoryRegion: region, junfengRewardRegion: region, allflameReceiverRegion: region
+  stashTitle: 'stash.png', inventoryTitle: 'inventory.png', junfengRewardTitle: 'reward.png',
+  stashRegion: region, inventoryRegion: region, junfengRewardRegion: region
 }
 
 function ids(result) { return result.issues.map(issue => issue.id) }
@@ -1078,10 +1071,6 @@ test('背包、仓库拾取与君锋按各自真实配置列出问题', () => {
   assert.deepEqual(ids(collectBagConfigurationIssues({ templates: {}, inventory: {} })), [
     'template.stash-title', 'template.inventory-title', 'inventory.grid'
   ])
-  assert.deepEqual(ids(collectAllflameReceiverConfigurationIssues({ templates: {}, inventory: {} })), [
-    'template.allflame-receiver-title', 'template.inventory-title', 'inventory.grid'
-  ])
-  assert.equal(collectAllflameReceiverConfigurationIssues({ templates, inventory: grid }).ok, true)
   assert.deepEqual(ids(collectStashPickupConfigurationIssues({ templates, calibration: {} })), ['stash-grid.any'])
   assert.deepEqual(ids(collectJunfengConfigurationIssues({ templates, gridRegion: null })), ['junfeng.grid'])
   assert.equal(collectBagConfigurationIssues({ templates, inventory: grid }).ok, true)
@@ -1118,23 +1107,6 @@ test('商店要求账号赛季仓库页模板与选中页校准，开启查价�
   assert.deepEqual(ids(collectPriceCheckConfigurationIssues({ authenticated: true, league: 'S1', shortcut: '' })), ['shortcut.price-check'])
   assert.equal(collectPriceCheckConfigurationIssues({ authenticated: true, league: 'S1', shortcut: 'Ctrl+D' }).ok, true)
   assert.equal(collectPriceCheckConfigurationIssues({ actionId: CONFIGURATION_ACTIONS.capture, authenticated: true, league: 'S1', shortcut: '' }).ok, true)
-})
-
-test('拼图只把当前动作需要的区域和页签当作配置问题', () => {
-  const metadata = {
-    displayId: '1', scaleFactor: 1,
-    displayPhysicalBounds: { x: 0, y: 0, width: 1920, height: 1080 },
-    selectedRegion: { left: 100, top: 200, right: 700, bottom: 1000 }
-  }
-  assert.deepEqual(ids(collectPuzzleConfigurationIssues({ actionId: CONFIGURATION_ACTIONS.analyze })), ['puzzle.inventory-region'])
-  assert.deepEqual(ids(collectPuzzleConfigurationIssues({ actionId: CONFIGURATION_ACTIONS.border })), ['puzzle.atlas-region'])
-  const auto = collectPuzzleConfigurationIssues({
-    actionId: CONFIGURATION_ACTIONS.autoPlace,
-    inventoryRegionMetadata: metadata,
-    atlasRegionMetadata: { ...metadata, selectedRegion: { left: 800, top: 300, right: 1100, bottom: 600 } },
-    sourcePages: [1, 2], inventoryTabPoints: {}
-  })
-  assert.deepEqual(ids(auto), ['puzzle.tab.1', 'puzzle.tab.2'])
 })
 })()
 

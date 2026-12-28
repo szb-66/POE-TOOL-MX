@@ -12,7 +12,6 @@ export const FEATURE_VIEW_COMPONENT_NAMES = Object.freeze({
   'price-check': 'PriceCheckView',
   'stash-valuation': 'StashValuationView',
   faustus: 'FaustusView',
-  puzzle: 'PuzzleView',
   tools: 'ToolsView',
   'pob-export': 'PobExportView'
 })

@@ -28,12 +28,19 @@ test('package.json 依赖与打包瘦身规则保持一致', () => {
   for (const script of [
     'poe_runtime_common.py',
     'foreground_watcher.py',
-    'chart_mods_probe.py',
     'combat_assist_template.py',
     'crafting_template.py',
     'map_rolling_template.py'
   ]) {
     assert.ok(extraResourceTargets.has(script), `extraResources 应包含 ${script}`)
+  }
+  for (const removed of [
+    'puzzle_analyzer.py',
+    'puzzle_auto_place.py',
+    'chart_mods_probe.py',
+    'puzzle_templates.json'
+  ]) {
+    assert.ok(!extraResourceTargets.has(removed), `extraResources 不应再包含已移除的过期赛季资源 ${removed}`)
   }
   for (const script of [
     'combat_assist_template.py',
@@ -45,11 +52,12 @@ test('package.json 依赖与打包瘦身规则保持一致', () => {
   for (const shared of [
     'src/assets/scripts/interface_titles.py',
     'src/assets/scripts/foreground_watcher.py',
-    'src/assets/scripts/chart_mods_probe.py',
     'src/assets/scripts/poe_runtime_common.py'
   ]) {
     assert.ok(files.includes(shared) && pkg.build.asarUnpack.includes(shared), `sanctum 依赖 ${shared} 应在 asarUnpack 中`)
   }
+  assert.ok(!files.includes('src/assets/scripts/chart_mods_probe.py'))
+  assert.ok(!pkg.build.asarUnpack.includes('src/assets/scripts/chart_mods_probe.py'))
 
   assert.ok(manifest.requiredScripts.includes('src/assets/scripts/poe_runtime_common.py'))
 

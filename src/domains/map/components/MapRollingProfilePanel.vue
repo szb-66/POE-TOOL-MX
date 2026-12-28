@@ -242,7 +242,7 @@ const props = defineProps({
   statKeys: { type: Object, required: true },
   title: { type: String, required: true },
   tooltip: { type: String, required: true },
-  targetKind: { type: String, required: true, validator: value => ['atlas', 'chart', 'heist'].includes(value) }
+  targetKind: { type: String, required: true, validator: value => ['atlas', 'heist'].includes(value) }
 })
 
 const emit = defineEmits(['update:profile'])
@@ -250,7 +250,7 @@ const emit = defineEmits(['update:profile'])
 const statCount = computed(() => Object.keys(props.statKeys).length)
 const activeServerId = computed(() => getActiveServerContext().id)
 const suggestionTexts = activeServerId.value === 'international'
-  ? ['atlas', 'chart', 'heist'].flatMap(kind => affixSuggestionsForKind(kind, 'en')
+  ? ['atlas', 'heist'].flatMap(kind => affixSuggestionsForKind(kind, 'en')
     .flatMap(entry => [entry.value, entry.pattern, entry.example, ...(entry.variants || [])]).filter(Boolean))
   : []
 const localizedCatalog = useLocalizedCatalog([...new Set(suggestionTexts)])

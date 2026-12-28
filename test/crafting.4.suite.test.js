@@ -28,9 +28,8 @@ import { readFileSync as _m5_readFileSync } from 'node:fs'
 import { ATLAS_MAP_AFFIX_CATALOG_META as _m5_ATLAS_MAP_AFFIX_CATALOG_META, ATLAS_MAP_AFFIX_SUGGESTIONS as _m5_ATLAS_MAP_AFFIX_SUGGESTIONS } from '../src/data/mapAffixSuggestionsData.js'
 import _m5_internationalMapData from '../src/data/internationalMapData.js'
 import _m5_crossServerMapAffixData from '../shared/crossServerMapAffixData.js'
-import { FRAGMENT_CHART_MODS as _m5_FRAGMENT_CHART_MODS } from '../shared/chartModsData.js'
 import { matchMapRequirements as _m5_matchMapRequirements } from '../electron/modules/item/matcher.js'
-import { CHART_AFFIX_SUGGESTIONS as _m5_CHART_AFFIX_SUGGESTIONS, affixSuggestionsForKind as _m5_affixSuggestionsForKind, buildChartAffixSuggestions as _m5_buildChartAffixSuggestions, extractMapAffixValueSummary as _m5_extractMapAffixValueSummary, formatMapAffixTierDisplay as _m5_formatMapAffixTierDisplay, searchMapAffixSuggestions as _m5_searchMapAffixSuggestions } from '../src/utils/mapAffixSuggestions.js'
+import { affixSuggestionsForKind as _m5_affixSuggestionsForKind, extractMapAffixValueSummary as _m5_extractMapAffixValueSummary, formatMapAffixTierDisplay as _m5_formatMapAffixTierDisplay, searchMapAffixSuggestions as _m5_searchMapAffixSuggestions } from '../src/utils/mapAffixSuggestions.js'
 import { buildCnCatalog as _m5_buildCnCatalog, compareVariantMagnitude as _m5_compareVariantMagnitude } from '../scripts/generateCn330MapData.js'
 import { buildInternationalSuggestions as _m5_buildInternationalSuggestions } from '../scripts/generateInternationalMapData.js'
 import _m6_test from 'node:test'
@@ -1241,11 +1240,8 @@ await (async () => {
   const readFileSync = _m5_readFileSync
   const ATLAS_MAP_AFFIX_CATALOG_META = _m5_ATLAS_MAP_AFFIX_CATALOG_META
   const ATLAS_MAP_AFFIX_SUGGESTIONS = _m5_ATLAS_MAP_AFFIX_SUGGESTIONS
-  const FRAGMENT_CHART_MODS = _m5_FRAGMENT_CHART_MODS
   const matchMapRequirements = _m5_matchMapRequirements
-  const CHART_AFFIX_SUGGESTIONS = _m5_CHART_AFFIX_SUGGESTIONS
   const affixSuggestionsForKind = _m5_affixSuggestionsForKind
-  const buildChartAffixSuggestions = _m5_buildChartAffixSuggestions
   const searchMapAffixSuggestions = _m5_searchMapAffixSuggestions
 function assertCatalogContract(kind, catalog) {
   assert.ok(catalog.length > 0, `${kind} 候选不应为空`)
@@ -1261,7 +1257,7 @@ function assertCatalogContract(kind, catalog) {
   }
 }
 
-test('异界地图与航海海图候选满足稳定子串契约', () => {
+test('异界地图候选满足稳定子串契约', () => {
   assert.equal(ATLAS_MAP_AFFIX_CATALOG_META.game, 'poe1')
   assert.equal(ATLAS_MAP_AFFIX_CATALOG_META.gameVersion, '3.30.0')
   assert.equal(ATLAS_MAP_AFFIX_CATALOG_META.locale, 'zh-CN')
@@ -1274,9 +1270,6 @@ test('异界地图与航海海图候选满足稳定子串契约', () => {
   ])
   assert.equal(ATLAS_MAP_AFFIX_SUGGESTIONS.length, 131, '3.30.0 低、中、高阶及 Uber 地图快照应覆盖 131 个稳定语义行')
   assertCatalogContract('atlas', ATLAS_MAP_AFFIX_SUGGESTIONS)
-  assertCatalogContract('chart', CHART_AFFIX_SUGGESTIONS)
-  assert.equal(CHART_AFFIX_SUGGESTIONS.length, 45)
-  assert.ok(CHART_AFFIX_SUGGESTIONS.every(entry => ['prefix', 'suffix'].includes(entry.affixType)))
 
   const physicalThorns = ATLAS_MAP_AFFIX_SUGGESTIONS.find(entry => entry.value === '稀有怪物带有物理荆棘')
   assert.deepEqual(physicalThorns?.variants, [
@@ -1315,66 +1308,17 @@ test('Uber 地图专属词缀完整并入异界地图候选', () => {
   ))))
 })
 
-test('海图构建器合并数值档位并排除奖励行、传奇和未揭示说明', () => {
-  const suggestions = buildChartAffixSuggestions([
-    {
-      affixType: 'prefix', tags: ['伤害'],
-      lines: ['怪物伤害提高 10%', '相邻区域中找到的亡者硫磺提高 30%']
-    },
-    {
-      affixType: 'prefix', tags: ['伤害'],
-      lines: ['怪物伤害提高 30%', '相邻区域中找到的亡者硫磺提高 45%']
-    },
-    { affixType: 'legendary', tags: [], lines: ['传奇边框词缀'] },
-    { affixType: '', tags: [], lines: ['空标签词缀'] },
-    { affixType: 'unknown', tags: [], lines: ['未知标签词缀'] },
-    { affixType: 'prefix', tags: [], lines: ['航行词缀将在完成测绘后揭示'] }
-  ])
-
-  assert.equal(suggestions.length, 1)
-  assert.equal(suggestions[0].value, '怪物伤害提高')
-  assert.deepEqual(suggestions[0].variants, ['怪物伤害提高 10%', '怪物伤害提高 30%'])
-  assert.ok(CHART_AFFIX_SUGGESTIONS.every(entry => entry.affixType !== 'legendary'))
-  assert.ok(CHART_AFFIX_SUGGESTIONS.every(entry => entry.value !== '航行词缀将在完成测绘后揭示'))
-  assert.ok(CHART_AFFIX_SUGGESTIONS.every(entry => !entry.value.startsWith('相邻区域中找到的亡者硫磺提高')))
-})
-
-test('海图快照保留来源空标签，联想仅接受明确前后缀', () => {
-  const legendaryIndex = FRAGMENT_CHART_MODS.findIndex(entry => entry.affixType === 'legendary')
-  assert.equal(legendaryIndex, 81)
-  assert.deepEqual(
-    FRAGMENT_CHART_MODS.slice(0, legendaryIndex).reduce((counts, entry) => {
-      counts[entry.affixType] = (counts[entry.affixType] || 0) + 1
-      return counts
-    }, {}),
-    { suffix: 32, prefix: 49 }
-  )
-  assert.equal(FRAGMENT_CHART_MODS.slice(legendaryIndex + 1).length, 68)
-  assert.ok(FRAGMENT_CHART_MODS.slice(legendaryIndex + 1).every(entry => entry.affixType === ''))
-
-  const ambiguous = buildChartAffixSuggestions([
-    { affixType: 'prefix', tags: [], lines: ['相同稳定词缀 10%'] },
-    { affixType: 'suffix', tags: [], lines: ['相同稳定词缀 20%'] }
-  ])
-  assert.deepEqual(ambiguous, [], '跨前后缀的相同稳定文本不应生成 mixed 候选')
-  assert.deepEqual(searchMapAffixSuggestions('chart', '额外被囚禁的怪物'), [])
-  assert.deepEqual(searchMapAffixSuggestions('chart', '友善水母'), [])
-})
-
-test('联想搜索严格隔离地图与海图，支持关键词、示例和标签', () => {
+test('联想搜索支持关键词、示例和标签，并忽略已下线海图类型', () => {
   assert.equal(affixSuggestionsForKind('atlas'), ATLAS_MAP_AFFIX_SUGGESTIONS)
-  assert.equal(affixSuggestionsForKind('chart'), CHART_AFFIX_SUGGESTIONS)
+  assert.deepEqual(affixSuggestionsForKind('chart'), [])
   assert.deepEqual(affixSuggestionsForKind('unknown'), [])
 
   assert.ok(searchMapAffixSuggestions('atlas', '物理荆棘').some(entry => entry.value === '稀有怪物带有物理荆棘'))
   assert.equal(searchMapAffixSuggestions('chart', '物理荆棘').length, 0)
-  assert.ok(searchMapAffixSuggestions('chart', '80% 的几率避免元素异常状态').some(entry => entry.value.includes('避免元素异常状态')))
-  assert.equal(searchMapAffixSuggestions('atlas', '80% 的几率避免元素异常状态').length, 0)
   assert.ok(searchMapAffixSuggestions('atlas', '稀有怪物').length > 0, '应可按标签搜索')
   assert.ok(searchMapAffixSuggestions('atlas', '转化为额外能量护盾').length > 0, '应可按示例文本搜索')
   assert.deepEqual(searchMapAffixSuggestions('atlas', '  '), [])
   assert.deepEqual(searchMapAffixSuggestions('unknown', '伤害'), [])
-  assert.equal(searchMapAffixSuggestions('chart', '怪物', 2).length, 2)
 })
 
 test('国际服使用回退词库时地图联想保存并匹配用户看到的中文', () => {

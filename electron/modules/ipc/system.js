@@ -245,7 +245,6 @@ export function registerSystemHandlers(
     const [
       environment,
       device,
-      evidenceResult,
       subsystems,
       elevatedAutomation,
       updateStatus,
@@ -257,7 +256,6 @@ export function registerSystemHandlers(
     ] = await Promise.all([
       collectEnvironment(),
       collectDeviceInfoAsync(),
-      failureEvidence?.getSummary ? failureEvidence.getSummary() : Promise.resolve({ success: true, evidence: null }),
       collectSubsystemStatuses(providers),
       collectElevatedAutomationStatus(providers.elevatedAutomation),
       collectUpdateStatus(providers.applicationUpdate),
@@ -330,11 +328,7 @@ export function registerSystemHandlers(
         : null,
       priceCheckErrors: tier === 'detailed' ? priceCheckErrors : [],
       networkProbes: tier === 'detailed' ? networkResult.probes : [],
-      settingsSnapshot: tier === 'detailed' ? settingsSnapshot : null,
-      puzzleFailureEvidence: {
-        ...evidenceResult,
-        integrity: failureEvidence?.integrityStatus?.() || { status: evidenceResult.success === false ? 'unavailable' : 'ready', reasons: [] }
-      }
+      settingsSnapshot: tier === 'detailed' ? settingsSnapshot : null
     })
   }
 

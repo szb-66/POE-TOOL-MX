@@ -18,7 +18,7 @@ import { createBagOverlayController } from '../electron/modules/window/bagOverla
 import { createDebugOverlayController } from '../electron/modules/window/debugOverlay.js'
 import { createScreenPickerController } from '../electron/modules/window/screenPicker.js'
 import { LoadingFeedbackOverlayManager } from '../electron/modules/loadingFeedback/overlay.js'
-import { RecognitionFeedbackOverlayManager } from '../electron/modules/puzzle/recognitionFeedbackOverlay.js'
+import { RecognitionFeedbackOverlayManager } from '../electron/modules/window/recognitionFeedbackOverlay.js'
 import { MechanicFeedbackOverlayManager } from '../electron/modules/combat/mechanicFeedbackOverlay.js'
 import { SanctumOverlay } from '../electron/modules/sanctum/overlay.js'
 import { SanctumControlOverlay } from '../electron/modules/sanctum/controlOverlay.js'
@@ -169,7 +169,7 @@ test('全仓 BrowserWindow 审计：除主窗口外全部具备独立标题并�
       windowCreationFiles.push({ rel, content })
     }
   }
-  assert.ok(windowCreationFiles.length >= 16, `应扫描到全部窗口创建点，实际 ${windowCreationFiles.length}`)
+  assert.ok(windowCreationFiles.length >= 15, `应扫描到全部窗口创建点，实际 ${windowCreationFiles.length}`)
 
   for (const { rel, content } of windowCreationFiles) {
     if (rel === 'electron/modules/window/mainWindow.js') {
@@ -544,8 +544,7 @@ test('纯展示浮窗使用 forward:false 鼠标穿透，避免额外挂载全�
     'electron/modules/window/craftingOverlay.js',
     'electron/modules/window/storyOverlay.js',
     'electron/modules/mapTracker/overlay.js',
-    'electron/modules/chaosRecipe/overlay.js',
-    'electron/modules/puzzle/overlay.js'
+    'electron/modules/chaosRecipe/overlay.js'
   ]) {
     const content = readFileSync(path.join(repoRoot, rel), 'utf8')
     assert.doesNotMatch(content, /setIgnoreMouseEvents\([^)]*forward:\s*true/, `${rel} 不应使用 { forward: true }`)

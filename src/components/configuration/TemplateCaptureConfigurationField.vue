@@ -138,7 +138,6 @@ const GUIDE_KEY_MAP = Object.freeze({
   stashTitle: 'template.stash-title',
   inventoryTitle: 'template.inventory-title',
   junfengRewardTitle: 'template.junfeng-reward-title',
-  allflameReceiverTitle: 'template.allflame-receiver-title',
   bestiaryBookmarkTitle: 'template.bestiary-bookmark',
   faustusMerchantTitle: 'template.faustus-merchant-title'
 })
@@ -146,7 +145,6 @@ const PANEL_OPEN_TIPS = Object.freeze({
   stashTitle: '请先在游戏中打开仓库界面，再截取或框选左侧顶部“仓库”（国际服英文为 STASH）标题牌。',
   inventoryTitle: '请先在游戏中打开背包界面（默认按 I），再截取或框选右侧顶部“道具”（国际服英文为 INVENTORY）标题牌。',
   junfengRewardTitle: '请先在游戏内打开“君锋镇异界冒险的地图物品收获面板”（勿停留在普通仓库、异界冒险排图圆盘或镇子界面），再手动框选顶部“奖励”标题区域。',
-  allflameReceiverTitle: '请先在游戏内打开“永火接收舱”界面，再手动框选接收舱顶部的固定标题文字。',
   bestiaryBookmarkTitle: '请先在游戏内打开猎魔笔记“已捕获的魔物”页签，再手动框选右侧底部亮起的橙色兽骨书签图标区域。',
   faustusMerchantTitle: '请先在游戏内打开浮士德“商人”面板，再手动框选顶部固定标题元素（如“商人 / MERCHANT”横幅或“商店/收益”固定栏，勿与普通仓库雷同）。'
 })
@@ -155,7 +153,6 @@ const CAPTURE_KEYS = Object.freeze({
   stashTitle: 'stashCapture',
   inventoryTitle: 'inventoryCapture',
   junfengRewardTitle: 'junfengRewardCapture',
-  allflameReceiverTitle: 'allflameReceiverCapture',
   bestiaryBookmarkTitle: 'bestiaryBookmarkCapture',
   faustusMerchantTitle: 'faustusMerchantCapture'
 })
@@ -186,7 +183,7 @@ watch(previewUrl, () => {
   previewLoadFailed.value = false
 })
 
-const BAG_TEMPLATE_TYPES = new Set(['stashTitle', 'inventoryTitle', 'allflameReceiverTitle'])
+const BAG_TEMPLATE_TYPES = new Set(['stashTitle', 'inventoryTitle'])
 
 function syncBagDetectionAfterTemplateChange() {
   if (!BAG_TEMPLATE_TYPES.has(props.type)) return

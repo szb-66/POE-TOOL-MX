@@ -20,8 +20,6 @@ const dragStart = ref(null)
 const selection = ref(null)
 
 const REGION_GRIDS = {
-  'puzzle-inventory': { columns: 6, rows: 10 },
-  'puzzle-atlas': { columns: 3, rows: 3 },
   'bag-inventory': { columns: 12, rows: 5 },
   'faustus-grid': { columns: 12, rows: 12 },
   'junfeng-grid': { columns: 12, rows: 11 }
@@ -70,8 +68,6 @@ const selectionStyle = computed(() => {
 const pickerTitle = computed(() => {
   if (context.mode !== 'region') return '点击选取坐标'
   if (context.title) return context.title
-  if (context.purpose === 'puzzle-inventory') return '框选完整的 6×10 碎片仓库'
-  if (context.purpose === 'puzzle-atlas') return '框选完整的 3×3 海图区'
   if (context.purpose === 'bag-inventory') return '框选右侧原生 12×5（60 格）背包'
   if (context.purpose === 'faustus-grid') return '框选完整的 12×12 浮士德市集网格'
   if (context.purpose === 'junfeng-grid') return '框选完整的 12×11 君锋镇奖励网格'
@@ -87,17 +83,13 @@ const regionHint = computed(() => {
     }
     return `${physicalSize.value.width} × ${physicalSize.value.height} 物理像素${selectionValid.value ? '，按 Enter 或点击确认' : `，最小 ${context.minimumSize.width} × ${context.minimumSize.height}`}`
   }
-  return context.hint || (context.purpose === 'puzzle-inventory'
-    ? '贴近仓库网格外边框，从左上角拖到右下角，包含全部 60 格'
-    : context.purpose === 'puzzle-atlas'
-      ? '贴近海图网格外边框，从左上角拖到右下角，包含完整九格'
-      : context.purpose === 'bag-inventory'
-        ? '请先打开游戏背包界面（默认按 I），仅框选右侧原生 12×5（60 格）背包外框，请勿包含国服左侧额外小背包或上方装备栏；窗口化移动游戏窗口后需重新框选，按 Esc 取消'
-        : context.purpose === 'faustus-grid'
-          ? '请先打开浮士德市集界面，贴近 12×12 网格外边框从左上角拖到右下角，包含全部 144 格，按 Esc 取消'
-          : context.purpose === 'junfeng-grid'
-            ? '请先打开君锋镇异界冒险的地图物品收获面板，贴近 12×11 收获网格外边框从左上角拖到右下角，包含全部 132 格，按 Esc 取消'
-            : '拖动框选目标区域，按 Esc 取消')
+  return context.hint || (context.purpose === 'bag-inventory'
+    ? '请先打开游戏背包界面（默认按 I），仅框选右侧原生 12×5（60 格）背包外框，请勿包含国服左侧额外小背包或上方装备栏；窗口化移动游戏窗口后需重新框选，按 Esc 取消'
+    : context.purpose === 'faustus-grid'
+      ? '请先打开浮士德市集界面，贴近 12×12 网格外边框从左上角拖到右下角，包含全部 144 格，按 Esc 取消'
+      : context.purpose === 'junfeng-grid'
+        ? '请先打开君锋镇异界冒险的地图物品收获面板，贴近 12×11 收获网格外边框从左上角拖到右下角，包含全部 132 格，按 Esc 取消'
+        : '拖动框选目标区域，按 Esc 取消')
 })
 
 const handlePick = (event) => {

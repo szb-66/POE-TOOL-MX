@@ -824,44 +824,16 @@ def fake_wait_stop(*a, **kw):
 chaos.wait_for_clipboard_sequence_change = fake_wait_stop
 stop_ok, stop_err = chaos.transfer_item(ctrl_stop)
 
-# 2. 海图放置：copy_hovered_fragment_text 过滤 CLIPBOARD_TEXT_UNCHANGED 并触发异常退避；fail 上报 speedProfileSummary
-puzzle = load("puzzle_p22", "src/assets/scripts/puzzle_auto_place.py")
-puzzle.time.sleep = lambda _s: None
-puzzle.move_physical = lambda _x, _y: None
-puzzle.is_game_foreground = lambda: True
-puzzle.get_clipboard_sequence_number = lambda: 5
-puzzle._environment_key = "env-puzzle"
-puzzle._adaptive_hover_controller = common.AdaptiveHoverController(operation_delay_ms=40, min_move_delay_ms=10.0)
-puzzle.wait_for_clipboard_sequence_change = lambda *a, **kw: common.CLIPBOARD_TEXT_UNCHANGED
-class FakePuzzleClip:
-    def copy(self, _v): pass
-    def paste(self): return ""
-puzzle.pyperclip = FakePuzzleClip()
-puzzle._clipboard_api = lambda: FakePuzzleClip()
-copied_unchanged = puzzle.copy_hovered_fragment_text((100, 100), 100, 20, copy_sender=lambda: None)
-puzzle_anomalies = puzzle._adaptive_hover_controller.anomaly_count
-
-captured = []
-puzzle.event = lambda name, **payload: captured.append({"event": name, **payload})
-puzzle.fail("SOURCE_TYPE_COPY_FAILED", "test fail")
-fail_has_summary = bool(captured and captured[-1].get("speedProfileSummary", {}).get("operationType") == "puzzle")
-
 print(json.dumps({
     "fg_raised": fg_raised,
     "stop_ok": stop_ok,
     "stop_code": stop_err[0] if isinstance(stop_err, tuple) else None,
-    "copied_unchanged": copied_unchanged,
-    "puzzle_anomalies": puzzle_anomalies,
-    "fail_has_summary": fail_has_summary,
 }))
 `)
 
   assert.equal(result.fg_raised, true, '混沌配方确认期失焦必须抛 GameNotForegroundError 暂停而非误判成功')
   assert.equal(result.stop_ok, false, '混沌配方确认期急停不得误判取件成功')
   assert.equal(result.stop_code, 'USER_STOPPED')
-  assert.equal(result.copied_unchanged, '')
-  assert.equal(result.puzzle_anomalies, 1)
-  assert.equal(result.fail_has_summary, true)
 })
 
 test('P1-4 与操作类型隔离：多显示器副屏环境键一致、不同操作类型速度画像互不污染、设置页汇总与全量重置生效', () => {
@@ -1096,21 +1068,6 @@ bag_mod.time.sleep = b_fast_sleep
 bag_fast_status, bag_fast_text = bag_ctrl._copy_item_text_once(slot_expected_non_empty=True)
 bag_fast_ms = round(b_fast_state["t"] * 1000.0, 2)
 
-# 5. 海图放置 puzzle_auto_place.py manual 模式：timeout_ms=10 时 45ms 写入必成功
-puzzle_mod = load("puzzle_manual_poll", "src/assets/scripts/puzzle_auto_place.py")
-puzzle_mod._adaptive_hover_controller = None
-puzzle_mod.move_physical = lambda x, y: None
-puzzle_mod.is_game_foreground = lambda: True
-p_state, p_clock, p_sleep, p_seq, PClip = make_timed_seq_and_clip(0.045, "Item Class: Deepwater Chart\\nShape: L", base_seq=120, initial_text="")
-puzzle_mod._clipboard_api = lambda: PClip
-puzzle_mod.get_clipboard_sequence_number = p_seq
-puzzle_mod.time.sleep = lambda s: None
-puzzle_mod.wait_for_clipboard_sequence_change = lambda *a, **kw: common.wait_for_clipboard_sequence_change(
-    *a, **{**kw, "clock_fn": p_clock, "sleep_fn": p_sleep}
-)
-puzzle_slow_text = puzzle_mod.copy_hovered_fragment_text((100, 100), timeout_ms=10, settle_ms=0, copy_sender=lambda: None)
-puzzle_slow_ms = round(p_state["t"] * 1000.0, 2)
-
 print(json.dumps({
     "map_slow_ok": isinstance(map_slow_text, str) and "map-slow" in map_slow_text,
     "map_slow_ms": map_slow_ms,
@@ -1131,8 +1088,6 @@ print(json.dumps({
     "bag_slow_ms": bag_slow_ms,
     "bag_fast_ok": bag_fast_status == "copied" and "Divine Orb" in bag_fast_text,
     "bag_fast_ms": bag_fast_ms,
-    "puzzle_slow_ok": "Shape: L" in puzzle_slow_text,
-    "puzzle_slow_ms": puzzle_slow_ms,
 }))
 `)
 
@@ -1155,8 +1110,6 @@ print(json.dumps({
   assert.equal(result.bag_slow_ok, true, '一键入库/仓库取件共享控制器 manual 模式下 45ms 写入必须成功读取')
   assert.equal(result.bag_fast_ok, true)
   assert.ok(result.bag_fast_ms < 15, `背包控制器快机应秒返，实际 ${result.bag_fast_ms}ms`)
-
-  assert.equal(result.puzzle_slow_ok, true, '海图放置 manual 模式下 45ms 写入必须成功读取')
 })
 
 test('Item 521 盲审回归(F1 & F4)：bag manual 轮询不受 55ms 物理按键耗时侵蚀 + 混沌配方 transfer_item 首读享 120ms 非空下限', () => {

@@ -198,26 +198,6 @@
                 :title="`${captureStatusText}（已自动开启详细诊断）`"
               />
 
-              <div v-if="puzzleEvidence" class="puzzle-evidence-card">
-                <div class="puzzle-evidence-head">
-                  <el-checkbox v-model="form.includePuzzleEvidence" :disabled="submitting">
-                    附带海图识别失败证据
-                  </el-checkbox>
-                  <el-button
-                    link
-                    type="danger"
-                    size="small"
-                    :loading="puzzleEvidenceLoading"
-                    :disabled="submitting"
-                    @click="discardPuzzleEvidence"
-                  >取消并删除本地证据</el-button>
-                </div>
-                <p class="puzzle-evidence-meta">
-                  {{ formatDate(puzzleEvidence.occurredAt) }} · {{ puzzleEvidence.attemptCount }} 次尝试 · 预计 {{ formatSize(puzzleEvidence.estimatedBytes) }}。勾选后将上传完整游戏客户端窗口、仓库画面、实际识别裁剪图和逐次网格指标，不含窗口外桌面内容。
-                </p>
-              </div>
-              <el-alert v-else-if="puzzleEvidenceError" class="puzzle-evidence-alert" type="error" :closable="false" :title="puzzleEvidenceError" />
-
               <div class="diagnostic-actions">
                 <el-button
                   :icon="Download"
@@ -698,7 +678,6 @@ const captureAreas = computed(() => {
     { value: 'shop', label: '混沌配方' },
     { value: 'stashPickup', label: '仓库取件' },
     { value: 'junfeng', label: '君锋镇取件' },
-    { value: 'puzzle', label: '海图拼图' },
     { value: 'clientEvents', label: '日志事件中心' },
     { value: 'shortcuts', label: '快捷键' },
     { value: 'update', label: '应用更新' },
@@ -725,8 +704,7 @@ const form = reactive({
   title: '',
   description: '',
   contact: '',
-  includeDetailedDiagnostics: false,
-  includePuzzleEvidence: false
+  includeDetailedDiagnostics: false
 })
 const errors = reactive({ category: '', title: '', description: '', contact: '' })
 const attachments = ref([])
@@ -752,9 +730,6 @@ const replyClientMessageId = ref('')
 const captureDialogVisible = ref(false)
 const captureArea = ref('')
 const captureSymptom = ref('')
-const puzzleEvidence = ref(null)
-const puzzleEvidenceLoading = ref(false)
-const puzzleEvidenceError = ref('')
 const prefillContext = ref(null)
 
 // 诊断预览弹窗状态
@@ -968,7 +943,6 @@ function attachmentKindLabel(kind) {
   const value = String(kind || '')
   if (value === 'diagnostics') return '诊断报告'
   if (value === 'price-check-error') return '查价上下文'
-  if (value.startsWith('puzzle-evidence')) return '海图证据'
   return ''
 }
 
@@ -1361,47 +1335,12 @@ async function cancelCapture() {
   form.includeDetailedDiagnostics = false
 }
 
-async function loadPuzzleEvidenceSummary() {
-  puzzleEvidenceLoading.value = true
-  puzzleEvidenceError.value = ''
-  try {
-    const result = await electronApi.feedback.getPuzzleEvidenceSummary()
-    if (!result?.success) throw new Error('最近海图识别失败证据暂时无法读取')
-    puzzleEvidence.value = result.evidence || null
-    if (!puzzleEvidence.value) form.includePuzzleEvidence = false
-  } catch (error) {
-    puzzleEvidence.value = null
-    form.includePuzzleEvidence = false
-    puzzleEvidenceError.value = error?.message || '最近海图识别失败证据暂时无法读取'
-  } finally {
-    puzzleEvidenceLoading.value = false
-  }
-}
-
-async function discardPuzzleEvidence() {
-  const referenceId = puzzleEvidence.value?.referenceId
-  if (!referenceId || puzzleEvidenceLoading.value) return
-  puzzleEvidenceLoading.value = true
-  puzzleEvidenceError.value = ''
-  try {
-    const result = await electronApi.feedback.discardPuzzleEvidence(referenceId)
-    if (!result?.success) throw new Error('本地失败证据删除失败，请稍后重试')
-    puzzleEvidence.value = null
-    form.includePuzzleEvidence = false
-  } catch (error) {
-    puzzleEvidenceError.value = error?.message || '本地失败证据删除失败，请稍后重试'
-  } finally {
-    puzzleEvidenceLoading.value = false
-  }
-}
-
 function resetForm() {
   form.category = ''
   form.title = ''
   form.description = ''
   form.contact = ''
   form.includeDetailedDiagnostics = false
-  form.includePuzzleEvidence = false
   attachments.value = []
   prefillContext.value = null
 }
@@ -1478,7 +1417,6 @@ async function submitFeedback() {
     }
     progress.value = { phase: 'authenticating' }
     const diagnosticTier = (Boolean(prepared.captureId) || form.includeDetailedDiagnostics) ? 'detailed' : 'basic'
-    const includePuzzleEvidence = Boolean(form.includePuzzleEvidence && puzzleEvidence.value?.referenceId)
     const result = await electronApi.feedback.submit({
       category: form.category,
       title: form.title,
@@ -1486,23 +1424,16 @@ async function submitFeedback() {
       contact: form.contact,
       diagnosticTier,
       ...(prepared.captureId ? { diagnosticCaptureId: prepared.captureId } : {}),
-      includePuzzleEvidence,
-      ...(includePuzzleEvidence ? { puzzleFailureEvidenceId: puzzleEvidence.value.referenceId } : {}),
       attachmentTokens: attachments.value.map(item => item.token),
       rendererContext: getRendererDiagnosticContext()
     })
     if (!result?.success) {
       submitError.value = result?.error || '反馈提交失败，请稍后重试'
-      if (result?.errorCode === 'FEEDBACK_EVIDENCE_UNAVAILABLE') {
-        await loadPuzzleEvidenceSummary()
-        puzzleEvidenceError.value = '海图识别失败证据已失效。表单和其他附件已保留；请取消勾选海图证据或重新复现后再提交。'
-      }
       return
     }
     successId.value = result.feedbackId
     feedbackRepliesStore.registerSubmitted(result.id)
     clearSubmittedDiagnosticCapture(prepared.captureId)
-    puzzleEvidence.value = null
     resetForm()
     activeView.value = 'mine'
     await loadConversations()
@@ -1685,7 +1616,6 @@ onMounted(() => {
   removeProgressListener = electronApi.feedback.onProgress(value => { progress.value = value })
   removeReplyProgressListener = electronApi.feedback.onReplyProgress(value => { replyProgress.value = value })
   loadConversations()
-  loadPuzzleEvidenceSummary()
 })
 
 watch(() => route.query.feedbackId, (id) => {
@@ -1843,28 +1773,6 @@ onBeforeUnmount(() => {
   .diagnostic-heading-row strong { color: var(--text-primary); }
   .diagnostic-description { margin: 8px 0 0; color: var(--text-secondary); font-size: 12px; line-height: 1.6; }
   .diagnostic-capture-alert { margin-top: 12px; }
-
-  .puzzle-evidence-card {
-    margin-top: 12px;
-    padding: 10px 12px;
-    border-radius: 8px;
-    border: 1px solid color-mix(in srgb, var(--el-color-warning) 40%, var(--border-base));
-    background: color-mix(in srgb, var(--el-color-warning) 8%, var(--surface-2));
-  }
-  .puzzle-evidence-head {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 8px;
-    flex-wrap: wrap;
-  }
-  .puzzle-evidence-meta {
-    margin: 6px 0 0;
-    color: var(--text-secondary);
-    font-size: 12px;
-    line-height: 1.55;
-  }
-  .puzzle-evidence-alert { margin-top: 12px; }
 
   .submit-row { justify-content: flex-end; min-height: 32px; margin-top: 12px; }
   .progress-text { color: var(--text-secondary); font-size: 13px; margin-right: auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

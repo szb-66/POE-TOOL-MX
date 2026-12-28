@@ -193,7 +193,6 @@ export function useDashboard({ openHelp = () => {} } = {}) {
   }))
   const bagValidationError = computed(() => validateBagRuntimeConfig(buildBagRuntimeConfig({
     moduleEnabled: bagStore.moduleEnabled,
-    allflameReceiverEnabled: false,
     forceUniqueStash: bagStore.forceUniqueStash,
     visualOccupancyEnabled: bagStore.visualOccupancyEnabled,
     templates: bagStore.templates,

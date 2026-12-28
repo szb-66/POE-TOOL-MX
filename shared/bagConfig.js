@@ -80,7 +80,6 @@ export function normalizeInventoryLayout(layout = {}) {
 export function createDefaultBagSettings() {
   return {
     moduleEnabled: false,
-    allflameReceiverEnabled: false,
     forceUniqueStash: false,
     visualOccupancyEnabled: false,
     speedMode: 'adaptive',
@@ -88,19 +87,16 @@ export function createDefaultBagSettings() {
       stashTitle: '',
       inventoryTitle: '',
       junfengRewardTitle: '',
-      allflameReceiverTitle: '',
       bestiaryBookmarkTitle: '',
       faustusMerchantTitle: '',
       stashRegion: { ...DEFAULT_REGION },
       inventoryRegion: { ...DEFAULT_REGION },
       junfengRewardRegion: { ...DEFAULT_REGION },
-      allflameReceiverRegion: { ...DEFAULT_REGION },
       bestiaryBookmarkRegion: { ...DEFAULT_REGION },
       faustusMerchantRegion: { ...DEFAULT_REGION },
       stashCapture: null,
       inventoryCapture: null,
       junfengRewardCapture: null,
-      allflameReceiverCapture: null,
       bestiaryBookmarkCapture: null,
       faustusMerchantCapture: null
     },
@@ -176,7 +172,6 @@ export function normalizeBagSettings(raw = {}) {
   const threshold = Number(raw.matchThreshold)
   return {
     moduleEnabled: Boolean(raw.moduleEnabled),
-    allflameReceiverEnabled: Boolean(raw.allflameReceiverEnabled),
     forceUniqueStash: Boolean(raw.forceUniqueStash),
     visualOccupancyEnabled: Boolean(raw.visualOccupancyEnabled),
     speedMode: normalizeBagSpeedMode(raw.speedMode),
@@ -184,19 +179,16 @@ export function normalizeBagSettings(raw = {}) {
       stashTitle: String(raw.templates?.stashTitle || ''),
       inventoryTitle: String(raw.templates?.inventoryTitle || ''),
       junfengRewardTitle: String(raw.templates?.junfengRewardTitle || ''),
-      allflameReceiverTitle: String(raw.templates?.allflameReceiverTitle || ''),
       bestiaryBookmarkTitle: String(raw.templates?.bestiaryBookmarkTitle || ''),
       faustusMerchantTitle: String(raw.templates?.faustusMerchantTitle || ''),
       stashRegion: normalizeRegion(raw.templates?.stashRegion),
       inventoryRegion: normalizeRegion(raw.templates?.inventoryRegion),
       junfengRewardRegion: normalizeRegion(raw.templates?.junfengRewardRegion),
-      allflameReceiverRegion: normalizeRegion(raw.templates?.allflameReceiverRegion),
       bestiaryBookmarkRegion: normalizeRegion(raw.templates?.bestiaryBookmarkRegion),
       faustusMerchantRegion: normalizeRegion(raw.templates?.faustusMerchantRegion),
       stashCapture: normalizeCaptureMetadata(raw.templates?.stashCapture),
       inventoryCapture: normalizeCaptureMetadata(raw.templates?.inventoryCapture),
       junfengRewardCapture: normalizeCaptureMetadata(raw.templates?.junfengRewardCapture),
-      allflameReceiverCapture: normalizeCaptureMetadata(raw.templates?.allflameReceiverCapture),
       bestiaryBookmarkCapture: normalizeCaptureMetadata(raw.templates?.bestiaryBookmarkCapture),
       faustusMerchantCapture: normalizeCaptureMetadata(raw.templates?.faustusMerchantCapture)
     },
@@ -247,7 +239,6 @@ export function buildBagRuntimeConfig(bagSettings, settings) {
   const bag = normalizeBagSettings(bagSettings)
   return {
     moduleEnabled: bag.moduleEnabled,
-    allflameReceiverEnabled: bag.allflameReceiverEnabled,
     forceUniqueStash: bag.forceUniqueStash,
     visualOccupancyEnabled: bag.visualOccupancyEnabled,
     speedMode: bag.speedMode,
@@ -274,15 +265,9 @@ export function buildBagRuntimeConfig(bagSettings, settings) {
 }
 
 export function validateBagRuntimeConfig(config) {
-  const normalEnabled = Boolean(config.moduleEnabled)
-  const receiverEnabled = Boolean(config.allflameReceiverEnabled)
-  const validateNormal = normalEnabled || (!normalEnabled && !receiverEnabled)
   if (!config.templates.inventoryTitle) return '请先配置背包标题模板'
-  if (validateNormal && !config.templates.stashTitle) return '请先配置仓库标题模板'
-  if (receiverEnabled && !config.templates.allflameReceiverTitle) return '请先配置永火接收舱标题模板'
-  const regions = [config.templates.inventoryRegion]
-  if (validateNormal) regions.push(config.templates.stashRegion)
-  if (receiverEnabled) regions.push(config.templates.allflameReceiverRegion)
+  if (!config.templates.stashTitle) return '请先配置仓库标题模板'
+  const regions = [config.templates.inventoryRegion, config.templates.stashRegion]
   if (regions.some((region) => region.right <= region.left || region.bottom <= region.top)) return '模板匹配区域无效'
   const gridValues = [config.inventory.startPos.x, config.inventory.startPos.y, config.inventory.slotSize.w, config.inventory.slotSize.h]
   if (gridValues.some((value) => !Number.isFinite(value))) return '背包网格配置无效'
@@ -296,7 +281,6 @@ export function captureKeyForTemplate(type) {
   if (type === 'stashTitle') return 'stashCapture'
   if (type === 'inventoryTitle') return 'inventoryCapture'
   if (type === 'junfengRewardTitle') return 'junfengRewardCapture'
-  if (type === 'allflameReceiverTitle') return 'allflameReceiverCapture'
   if (type === 'bestiaryBookmarkTitle') return 'bestiaryBookmarkCapture'
   if (type === 'faustusMerchantTitle') return 'faustusMerchantCapture'
   throw new Error('不支持的模板目标')

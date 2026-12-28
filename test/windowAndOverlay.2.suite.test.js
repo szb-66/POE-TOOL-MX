@@ -59,7 +59,6 @@ test('主窗口恢复业务不直接调用 focus，辅助窗口保持独立策�
     'electron/main.js',
     'electron/modules/window/manager.js',
     'electron/modules/faustus/manager.js',
-    'electron/modules/puzzle/service.js',
     'electron/modules/ipc/window.js',
     'electron/modules/ipc/configurationGuide.js'
   ]) assert.doesNotMatch(source(file), /(?:main|mainWindow|existingWindow|window)\.focus\(\)/, file)
@@ -77,7 +76,6 @@ test('所有创建自动化进程的主入口先调用公共游戏激活', () =>
     ['electron/modules/chaosRecipe/automation.js', 'windowActivation?.activateGame'],
     ['electron/modules/stashPickup/manager.js', 'windowActivation?.activateGame'],
     ['electron/modules/junfeng/manager.js', 'windowActivation?.activateGame'],
-    ['electron/modules/puzzle/service.js', 'windowActivation?.activateGame'],
     ['electron/modules/faustus/manager.js', 'windowActivation?.activateGame']
   ])
   for (const [file, token] of expectations) assert.ok(source(file).includes(token), file)
@@ -89,7 +87,6 @@ test('所有创建自动化进程的主入口先调用公共游戏激活', () =>
     ['electron/modules/chaosRecipe/automation.js', /activateGame\(\{ source: 'chaos-recipe-pickup' \}\)[\s\S]*this\.plan =/],
     ['electron/modules/stashPickup/manager.js', /activateGame\(\{ source: 'stash-pickup-start' \}\)[\s\S]*this\.writeConfig\(\)/],
     ['electron/modules/junfeng/manager.js', /activateGame\(\{ source: 'junfeng-pickup-start' \}\)[\s\S]*this\.writeConfig\(\)/],
-    ['electron/modules/puzzle/service.js', /activateGame\(\{ source: 'puzzle-auto-placement' \}\)[\s\S]*fs\.writeFileSync\(configPath/],
     ['electron/modules/faustus/manager.js', /activateGame\(\{ source: 'faustus-start' \}\)[\s\S]*this\.spawnMode\(/]
   ]
   for (const [file, pattern] of ordered) assert.match(source(file), pattern, file)

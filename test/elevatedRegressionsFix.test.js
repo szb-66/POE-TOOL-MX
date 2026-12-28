@@ -19,7 +19,7 @@ import { BagRuntimeController } from '../electron/modules/bag/sessionController.
 import { setWindowVisibilityImmediately } from '../electron/modules/window/transitions.js'
 import { prepareCraftingOverlay } from '../electron/modules/window/craftingOverlayLifecycle.js'
 import { LoadingFeedbackOverlayManager } from '../electron/modules/loadingFeedback/overlay.js'
-import { RecognitionFeedbackOverlayManager } from '../electron/modules/puzzle/recognitionFeedbackOverlay.js'
+import { RecognitionFeedbackOverlayManager } from '../electron/modules/window/recognitionFeedbackOverlay.js'
 import { createStoryOverlayController } from '../electron/modules/window/storyOverlay.js'
 import { pythonPath } from './helpers/python.js'
 
@@ -358,7 +358,7 @@ test('P1-3: 8 处复用型浮窗在 showInactive() 前均重申 screen-saver 置
   assert.equal(loadingMgr.publishCurrent(), true)
   assert.deepEqual(calls3, [['top', true, 'screen-saver'], ['show']])
 
-  // 4. puzzle/recognitionFeedbackOverlay.js
+  // 4. window/recognitionFeedbackOverlay.js
   const calls4 = []
   const recMgr = new RecognitionFeedbackOverlayManager({ screenApi: {} })
   recMgr.window = {
@@ -372,9 +372,8 @@ test('P1-3: 8 处复用型浮窗在 showInactive() 前均重申 screen-saver 置
   assert.equal(recMgr.publishCurrent(), true)
   assert.deepEqual(calls4, [['top', true, 'screen-saver'], ['show']])
 
-  // 5. 其余 4 个浮窗模块源码契约核验（puzzle/overlay, storyOverlay, mapTracker/overlay, chaosRecipe/overlay）
+  // 5. 其余 3 个浮窗模块源码契约核验（storyOverlay, mapTracker/overlay, chaosRecipe/overlay）
   for (const rel of [
-    'electron/modules/puzzle/overlay.js',
     'electron/modules/window/storyOverlay.js',
     'electron/modules/mapTracker/overlay.js',
     'electron/modules/chaosRecipe/overlay.js'

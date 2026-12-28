@@ -107,9 +107,6 @@ test('高权限操作与只读操作清单互斥且覆盖全部核心输入能�
     'stash-tabs.select',
     'stash-pickup.run',
     'junfeng.pickup',
-    'puzzle.analyze',
-    'puzzle.chart-mods',
-    'puzzle.auto-place',
     'faustus.repricing',
     'sanctum.native'
   ]) {

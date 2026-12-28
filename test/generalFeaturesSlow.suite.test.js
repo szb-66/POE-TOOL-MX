@@ -595,9 +595,6 @@ test('安装布局完整时隔离 Python 检查通过；删除任一目录依赖
     assertScriptDistribution(root, layout, python)
     await unlink(path.join(root, 'interface_titles.py'))
     assert.throws(() => assertScriptDistribution(root, layout, python), /bag_auto_stash_template\.py:\d+: interface_titles -> interface_titles\.py missing/)
-    // The intact unpacked copy must not hide the resources failure above.
-    await unlink(path.join(root, 'app.asar.unpacked/src/assets/scripts/chart_mods_probe.py'))
-    assert.throws(() => assertScriptDistribution(root, layout, python), /sanctum_ocr\.py:\d+: chart_mods_probe/)
   })
 })
 
@@ -612,9 +609,9 @@ test('旧配置漏分发依赖也会失败，而不只是检测配置已声明�
 
 test('AST 检查函数内 import 和 from 导入，不执行脚本', async () => {
   await withStagedScripts(projectRoot, layout, async root => {
-    await writeFile(path.join(root, 'puzzle_auto_place.py'), 'raise RuntimeError("must not execute")\ndef lazy():\n    import sanctum_ocr\n    from sanctum_frames import FramePool\n')
-    assert.throws(() => assertScriptDistribution(root, layout, python), /puzzle_auto_place\.py:3: sanctum_ocr/)
-    assert.throws(() => assertScriptDistribution(root, layout, python), /puzzle_auto_place\.py:4: sanctum_frames/)
+    await writeFile(path.join(root, 'bag_auto_stash_template.py'), 'raise RuntimeError("must not execute")\ndef lazy():\n    import sanctum_ocr\n    from sanctum_frames import FramePool\n')
+    assert.throws(() => assertScriptDistribution(root, layout, python), /bag_auto_stash_template\.py:3: sanctum_ocr/)
+    assert.throws(() => assertScriptDistribution(root, layout, python), /bag_auto_stash_template\.py:4: sanctum_frames/)
   })
 })
 
@@ -755,9 +752,7 @@ test('设置与运行时协议不再持久化或传递已废弃的旧自适应�
     '../src/utils/chaosRecipeService.js',
     '../src/utils/combatService.js',
     '../src/utils/scriptService.js',
-    '../src/domains/puzzle/PuzzleView.vue',
-    '../electron/modules/ipc/chaosRecipe.js',
-    '../electron/modules/puzzle/service.js'
+    '../electron/modules/ipc/chaosRecipe.js'
   ]) {
     const content = source(relativePath)
     assert.doesNotMatch(content, /adaptiveTiming|adaptiveTimeoutMs/, relativePath)
@@ -841,7 +836,6 @@ test('所有游戏输入链路把完整协议送到实际 Python 脚本', () => 
     ['electron/modules/stashPickup/manager.js', /pythonAutomationTiming\(this\.runtime\)/],
     ['electron/modules/junfeng/manager.js', /pythonAutomationTiming\(this\.runtime\)/],
     ['electron/modules/chaosRecipe/automation.js', /pythonAutomationTiming\(this\.config\)/],
-    ['electron/modules/puzzle/service.js', /pythonAutomationTiming\(\{ timingMode, operationDelayMs, fixedTiming \}\)/],
     ['electron/modules/ipc/combat.js', /pythonAutomationTiming\(payload\.automationTiming\)/],
     ['shared/craftingRuntimeConfig.js', /pythonAutomationTiming\(normalizedTiming\)/]
   ]
@@ -852,7 +846,6 @@ test('所有游戏输入链路把完整协议送到实际 Python 脚本', () => 
     'src/assets/scripts/chaos_recipe_pick_template.py',
     'src/assets/scripts/junfeng_highlight_pickup.py',
     'src/assets/scripts/stash_tab_selector.py',
-    'src/assets/scripts/puzzle_auto_place.py',
     'src/assets/scripts/combat_assist_template.py'
   ]) {
     const content = source(file)
@@ -883,7 +876,6 @@ print(json.dumps(values))
 
 test('动作边界禁止重新引入裸数字等待或旧字段', () => {
   const forbiddenByFile = new Map([
-    ['src/assets/scripts/puzzle_auto_place.py', [/POINTER_SETTLE_MIN_SECONDS/, /BUTTON_HOLD_MIN_SECONDS/, /operationDelayMs/, /max\(delay,\s*0\./]],
     ['src/assets/scripts/stash_pickup_template.py', [/operationDelayMs/, /max\(0\.02/, /max\(0\.08/]],
     ['src/assets/scripts/chaos_recipe_pick_template.py', [/self\.delay\s*=\s*max\(0\.02/, /self\.delay\s*\*\s*4/]],
     ['src/assets/scripts/stash_tab_selector.py', [/SCROLL_DELAY_SECONDS/, /mouse\.click\(/]],

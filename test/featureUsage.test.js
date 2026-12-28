@@ -63,7 +63,7 @@ function createFakeScheduler() {
   }
 }
 
-test('FEATURE_USAGE_CATALOG 完整包含前后端严格对齐的 27 项核心子功能', () => {
+test('FEATURE_USAGE_CATALOG 完整包含前后端严格对齐的 26 项核心子功能', () => {
   const expectedIds = [
     'bag_auto_stash',
     'stash_pickup',
@@ -85,7 +85,6 @@ test('FEATURE_USAGE_CATALOG 完整包含前后端严格对齐的 27 项核心子
     'valuable_bases',
     'faustus_helper',
     'sanctum_helper',
-    'legacy_league',
     'market_localization',
     'story_guide',
     'pob_export',
@@ -94,8 +93,8 @@ test('FEATURE_USAGE_CATALOG 完整包含前后端严格对齐的 27 项核心子
     'game_localization'
   ]
 
-  assert.equal(FEATURE_USAGE_CATALOG.length, 27)
-  assert.equal(ALLOWED_FEATURE_IDS.size, 27)
+  assert.equal(FEATURE_USAGE_CATALOG.length, 26)
+  assert.equal(ALLOWED_FEATURE_IDS.size, 26)
   assert.deepEqual(
     FEATURE_USAGE_CATALOG.map(item => item.featureId),
     expectedIds
@@ -591,7 +590,7 @@ test('FeatureUsageService 单批最多发送 50 条并在一轮 flush 内自动�
     }
   })
 
-  // 制造 3 天 × 27 功能 = 81 条脏记录
+  // 制造 3 天 × 26 功能 = 78 条脏记录
   for (let day = 0; day < 3; day += 1) {
     currentNow = Date.parse('2026-12-15T04:00:00.000Z') + day * 86_400_000
     for (const item of FEATURE_USAGE_CATALOG) {
@@ -601,11 +600,11 @@ test('FeatureUsageService 单批最多发送 50 条并在一轮 flush 内自动�
   assert.equal(await service.flush(), true)
   assert.equal(batches.length, 2)
   assert.equal(batches[0].length, 50)
-  assert.equal(batches[1].length, 31)
+  assert.equal(batches[1].length, 28)
   assert.equal(service.getDirtyEntries().length, 0)
 })
 
-test('27 项核心子功能在 electron/ 与 src/ 中全部具备真实埋点接线', () => {
+test('26 项核心子功能在 electron/ 与 src/ 中全部具备真实埋点接线', () => {
   const walk = (dir, acc = []) => {
     for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
       const full = path.join(dir, entry.name)

@@ -300,24 +300,6 @@
       />
     </div>
 
-    <template v-else-if="issue.editorId === 'puzzle.inventory-region' || issue.editorId === 'puzzle.atlas-region'">
-      <div class="configuration-issue-editor__row">
-        <el-button type="primary" :loading="picking === issue.editorId" @click="pickPuzzleRegion">
-          {{ issue.editorId === 'puzzle.atlas-region' ? '框选 3×3 海图区' : '框选 6×10 碎片仓库区域' }}
-        </el-button>
-      </div>
-      <CalibrationVisualExample :guide-key="issue.editorId === 'puzzle.atlas-region' ? 'puzzle.atlas' : 'puzzle.inventory'" variant="strip" />
-    </template>
-
-    <template v-else-if="issue.editorId.startsWith('puzzle.tab.')">
-      <div class="configuration-issue-editor__row">
-        <el-button type="primary" :loading="picking === issue.editorId" @click="pickPuzzleTab">
-          抓取第 {{ puzzlePage }} 页仓库页签坐标
-        </el-button>
-      </div>
-      <CalibrationVisualExample guide-key="puzzle.inventory" variant="strip" />
-    </template>
-
     <el-alert v-else title="该配置项暂时无法在此处编辑，请关闭引导后前往对应功能页配置。" type="warning" :closable="false" />
   </div>
 </template>
@@ -330,7 +312,6 @@ import { useInterfaceDetectionStore } from '@/stores/interfaceDetection'
 import { useChaosRecipeStore } from '@/stores/chaosRecipe'
 import { useStashPickupStore } from '@/stores/stashPickup'
 import { useJunfengStore } from '@/stores/junfeng'
-import { usePuzzleStore } from '@/stores/puzzle'
 import { usePresetStore } from '@/stores/preset'
 import { useBatchCraftingStore } from '@/stores/batchCrafting'
 import { useMapTrackerStore } from '@/stores/mapTracker'
@@ -369,7 +350,6 @@ const interfaceStore = useInterfaceDetectionStore()
 const chaos = useChaosRecipeStore()
 const stashPickup = useStashPickupStore()
 const junfeng = useJunfengStore()
-const puzzle = usePuzzleStore()
 const presets = usePresetStore()
 const batchCrafting = useBatchCraftingStore()
 const mapTracker = useMapTrackerStore()
@@ -408,7 +388,6 @@ const templateDefinitions = {
   'template.stash-title': { type: 'stashTitle', regionKey: 'stashRegion', label: '仓库标题模板' },
   'template.inventory-title': { type: 'inventoryTitle', regionKey: 'inventoryRegion', label: '背包标题模板' },
   'template.junfeng-reward-title': { type: 'junfengRewardTitle', regionKey: 'junfengRewardRegion', label: '君锋镇奖励标题模板' },
-  'template.allflame-receiver-title': { type: 'allflameReceiverTitle', regionKey: 'allflameReceiverRegion', label: '永火接收舱标题模板' },
   'template.bestiary-bookmark': { type: 'bestiaryBookmarkTitle', regionKey: 'bestiaryBookmarkRegion', label: '猎魔笔记识别模板' },
   'template.faustus-merchant-title': { type: 'faustusMerchantTitle', regionKey: 'faustusMerchantRegion', label: '商人面板识别模板' }
 }
@@ -424,7 +403,6 @@ const visibleStashCalibrations = computed(() => {
   ]
   return requested === 'any' ? entries : entries.filter(entry => entry.key === requested)
 })
-const puzzlePage = computed(() => Number(props.issue.editorId.split('.').at(-1)))
 const mapKind = computed({
   get: () => presets.mapRollingKind === 'heist' ? 'heist' : 'atlas',
   set: value => presets.setMapRollingKind(value)
@@ -823,38 +801,12 @@ async function pickCombatPoint(target) {
   }
 }
 
-async function pickPuzzleRegion() {
-  if (picking.value) return
-  picking.value = props.issue.editorId
-  try {
-    const result = props.issue.editorId === 'puzzle.atlas-region'
-      ? await puzzle.pickAtlasRegion()
-      : await puzzle.pickInventoryRegion()
-    if (result?.success) configured()
-    else if (!result?.canceled) ElMessage.error(result?.error?.message || '框选区域失败')
-  } finally {
-    picking.value = ''
-  }
-}
-
-async function pickPuzzleTab() {
-  if (picking.value) return
-  picking.value = props.issue.editorId
-  try {
-    const result = await puzzle.pickInventoryTabPoint(puzzlePage.value)
-    if (result?.success) configured()
-    else if (!result?.canceled) ElMessage.error(result?.error?.message || '抓取页签坐标失败')
-  } finally {
-    picking.value = ''
-  }
-}
-
 watch(() => settings.combatAssist, value => {
   combatDraft.value = JSON.parse(JSON.stringify(value))
 }, { deep: true })
 
 watch(
-  [() => presets.currentItemPreset, () => presets.currentMapPreset, () => presets.currentChartPreset],
+  [() => presets.currentItemPreset, () => presets.currentMapPreset, () => presets.currentHeistPreset],
   () => {
     presets.savePresets()
     configured()

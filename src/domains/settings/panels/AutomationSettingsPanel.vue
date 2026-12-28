@@ -271,7 +271,6 @@ const OPERATION_PROFILE_LABELS = {
   'chaos-recipe': '混沌配方',
   crafting: '装备制作',
   map: '自动洗图',
-  puzzle: '海图放置',
   combat: '战斗辅助',
   mechanic: '玩法洗词'
 }

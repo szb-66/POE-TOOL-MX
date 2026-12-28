@@ -40,15 +40,6 @@ export const CALIBRATION_GUIDE_ITEMS = Object.freeze({
     dontLabel: '勿框：下方 -1- 页签、12×11 物品格或排图圆盘',
     supportsAutoLocate: false
   }),
-  'template.allflame-receiver-title': Object.freeze({
-    id: 'template.allflame-receiver-title',
-    diagram: 'allflame-receiver-title',
-    title: '永火接收舱顶部标题示意',
-    why: '请先在游戏内打开“永火接收舱”界面，再仅框选接收舱顶部的固定标题文字，不要框入下方可变化格子或背景。',
-    doLabel: '正确：永火接收舱顶部固定标题文字',
-    dontLabel: '勿框：下方物品格或普通仓库面板',
-    supportsAutoLocate: false
-  }),
   'template.faustus-merchant-title': Object.freeze({
     id: 'template.faustus-merchant-title',
     diagram: 'faustus-merchant-title',
@@ -146,24 +137,6 @@ export const CALIBRATION_GUIDE_ITEMS = Object.freeze({
     why: '请在圣所场景内关闭禁域地图，露出独立状态栏与“禁域地图”入口文字后再逐项框选。',
     doLabel: '正确：关闭地图后的完整独立状态栏与入口文字',
     dontLabel: '勿框：开启地图时的内嵌状态栏位置',
-    supportsAutoLocate: false
-  }),
-  'puzzle.inventory': Object.freeze({
-    id: 'puzzle.inventory',
-    diagram: 'puzzle-inventory',
-    title: '6×10 碎片仓库网格示意',
-    why: '请先打开对应的 6×10 碎片仓库界面，紧贴全部 60 格的外边框从左上角拖到右下角，再按需标定第 1/2 页页签点。',
-    doLabel: '正确：紧贴 6×10 碎片格子总外框',
-    dontLabel: '勿框：上方页签标题与外围装饰边框',
-    supportsAutoLocate: false
-  }),
-  'puzzle.atlas': Object.freeze({
-    id: 'puzzle.atlas',
-    diagram: 'puzzle-atlas',
-    title: '3×3 海图区网格示意',
-    why: '请先打开海图拼图界面，紧贴中央完整 3×3 九格的外边框从左上角拖到右下角。',
-    doLabel: '正确：紧贴完整 3×3 九格总外框',
-    dontLabel: '勿框：外围按钮区或相邻碎片格',
     supportsAutoLocate: false
   }),
   'combat.potion.health': Object.freeze({

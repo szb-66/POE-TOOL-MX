@@ -53,7 +53,6 @@ export function registerAllIpc({ BrowserWindow, ipcMain, lifecycle, services }) 
     junfeng: services.junfengHighlight,
     bestiary: services.bestiaryWithdraw,
     faustus: services.faustusManager,
-    puzzle: services.puzzleService,
     mapTracker: services.mapTrackerService,
     sanctum: services.sanctumService,
     includeResidentElevated: true
@@ -166,7 +165,6 @@ export function registerAllIpc({ BrowserWindow, ipcMain, lifecycle, services }) 
     faustusOverlay: services.faustusControlOverlay,
     interfaceDetection: services.interfaceDetection,
     automationLock: services.automationLock,
-    puzzle: services.puzzleService,
     gameWindowTitles: services.gameWindowTitles,
     diagnostics: services.diagnosticEvents,
     diagnosticProviders: {
@@ -192,7 +190,6 @@ export function registerAllIpc({ BrowserWindow, ipcMain, lifecycle, services }) 
     feedback: services.feedbackService,
     featureUsage: services.featureUsageService,
     onboardingTelemetry: services.onboardingTelemetryService,
-    failureEvidence: services.puzzleFailureEvidence,
     windowActivation: services.windowActivation,
     windowClose: services.applicationTray,
     exitDiagnostics,
@@ -376,9 +373,6 @@ export function schedulePostWindowServices({
 
   setImmediate(() => {
     if (isShuttingDown()) return
-    void startupTrace.measure('evidence-cleanup', () => services.puzzleFailureEvidence.cleanup()).catch(error => {
-      startupLog.warn('evidence-cleanup', '历史诊断文件清理失败', error)
-    })
     if (services.analysisRules) {
       void startupTrace.measure('analysis-rules-check', () =>
         services.analysisRules.checkForUpdates({ manual: false })

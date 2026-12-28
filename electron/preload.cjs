@@ -145,8 +145,6 @@ contextBridge.exposeInMainWorld('electronAPI', {
   addFeedbackTextAttachment: (payload) => ipcRenderer.invoke('feedback:add-text-attachment', payload),
   previewFeedbackAttachment: (payload) => ipcRenderer.invoke('feedback:preview-attachment', payload),
   submitFeedback: (input) => ipcRenderer.invoke('feedback:submit', input),
-  getPuzzleFailureEvidenceSummary: () => ipcRenderer.invoke('feedback:puzzle-evidence-summary'),
-  discardPuzzleFailureEvidence: (referenceId) => ipcRenderer.invoke('feedback:puzzle-evidence-discard', referenceId),
   listFeedbackConversations: () => ipcRenderer.invoke('feedback:list'),
   getFeedbackConversation: (feedbackId) => ipcRenderer.invoke('feedback:conversation', feedbackId),
   pickFeedbackReplyAttachments: () => ipcRenderer.invoke('feedback:reply-pick-attachments'),
@@ -301,36 +299,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
   closeCalibrationPreview: () => ipcRenderer.invoke('window-close-calibration-preview'),
   captureRegionPreview: (options) => ipcRenderer.invoke('window-capture-region-preview', options),
   getGameClientBounds: () => ipcRenderer.invoke('window-get-game-client-bounds'),
-  pickPuzzleInventoryRegion: () => ipcRenderer.invoke('puzzle-pick-inventory-region'),
-  pickPuzzleAtlasRegion: () => ipcRenderer.invoke('puzzle-pick-atlas-region'),
-  pickPuzzleInventoryTabPoint: (page) => ipcRenderer.invoke('puzzle-pick-inventory-tab-point', page),
-  clearPuzzleRegion: (type) => ipcRenderer.invoke('puzzle-clear-region', type),
-  getPuzzleConfiguration: (request) => ipcRenderer.invoke('puzzle-configuration', request),
-  listPuzzleCalibration: () => ipcRenderer.invoke('puzzle-calibration-list'),
-  savePuzzleCalibration: (items) => ipcRenderer.invoke('puzzle-calibration-save', items),
-  removePuzzleCalibration: (id) => ipcRenderer.invoke('puzzle-calibration-remove', id),
-  resetPuzzleCalibration: () => ipcRenderer.invoke('puzzle-calibration-reset'),
-  analyzePuzzle: (request) => ipcRenderer.invoke('puzzle-analyze', request),
-  probePuzzleBorderMods: (request) => ipcRenderer.invoke('puzzle-probe-border-mods', request),
-  startPuzzleAutoPlacement: (request) => ipcRenderer.invoke('puzzle-auto-placement-start', request),
-  stopPuzzleAutoPlacement: (reason) => ipcRenderer.invoke('puzzle-auto-placement-stop', reason),
-  stopPuzzleAll: (reason) => ipcRenderer.invoke('puzzle-stop-all', reason),
-  getPuzzleAutoPlacementStatus: () => ipcRenderer.invoke('puzzle-auto-placement-status'),
-  completePuzzleChart: () => ipcRenderer.invoke('puzzle-complete-chart'),
-  onPuzzleAnalysisUpdated: (callback) => {
+  onRecognitionFeedbackUpdated: (callback) => {
     const listener = (_event, data) => callback(data)
-    ipcRenderer.on('puzzle-analysis-updated', listener)
-    return () => ipcRenderer.removeListener('puzzle-analysis-updated', listener)
-  },
-  onPuzzleAutoPlacementUpdated: (callback) => {
-    const listener = (_event, data) => callback(data)
-    ipcRenderer.on('puzzle-auto-placement-updated', listener)
-    return () => ipcRenderer.removeListener('puzzle-auto-placement-updated', listener)
-  },
-  onChartRecognitionFeedbackUpdated: (callback) => {
-    const listener = (_event, data) => callback(data)
-    ipcRenderer.on('chart-recognition-feedback-updated', listener)
-    return () => ipcRenderer.removeListener('chart-recognition-feedback-updated', listener)
+    ipcRenderer.on('recognition-feedback-updated', listener)
+    return () => ipcRenderer.removeListener('recognition-feedback-updated', listener)
   },
   setIgnoreMouseEvents: (ignore, options) => ipcRenderer.send('set-ignore-mouse-events', ignore, options),
   syncCraftingOverlayInteractiveState: (state) => ipcRenderer.send('crafting-overlay-interactive-state', state),

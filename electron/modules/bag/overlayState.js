@@ -1,10 +1,8 @@
 export function createBagOverlaySnapshot({
   moduleEnabled = false,
   normalEnabled = moduleEnabled,
-  allflameReceiverEnabled = false,
   ready = false,
   stashReady = ready,
-  allflameReceiverReady = false,
   foreground = false,
   stashing = false
 } = {}) {
@@ -18,9 +16,7 @@ export function createBagOverlaySnapshot({
   return {
     visible,
     normalEnabled: Boolean(normalEnabled),
-    allflameReceiverEnabled: Boolean(allflameReceiverEnabled),
     stashReady: Boolean(stashReady),
-    allflameReceiverReady: Boolean(allflameReceiverReady),
     ready: Boolean(ready),
     foreground: Boolean(foreground),
     stashing: Boolean(stashing),

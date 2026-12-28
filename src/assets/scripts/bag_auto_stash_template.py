@@ -1164,7 +1164,6 @@ class InterfaceMatcher:
         "stash": "stash",
         "inventory": "inventory",
         "reward": "junfeng_reward",
-        "allflame_receiver": "allflame_receiver",
         "bestiary": "bestiary_bookmark",
         "faustus": "faustus_merchant",
     }
@@ -1220,7 +1219,6 @@ class InterfaceMatcher:
             "stash": templates_cfg.get("stash_title", ""),
             "inventory": templates_cfg.get("inventory_title", ""),
             "reward": templates_cfg.get("junfeng_reward_title", ""),
-            "allflame_receiver": templates_cfg.get("allflame_receiver_title", ""),
         }
         bestiary_use_builtin = bool(templates_cfg.get("bestiary_use_builtin"))
         bestiary_custom_path = str(templates_cfg.get("bestiary_bookmark_title", "") or "")
@@ -1286,7 +1284,7 @@ class InterfaceMatcher:
                 "inventory" in self.templates
                 and (
                     self.config.get("inventory_only") is True
-                    or any(name in self.templates for name in ("stash", "reward", "allflame_receiver"))
+                    or any(name in self.templates for name in ("stash", "reward"))
                 )
             )
         )
@@ -1908,14 +1906,11 @@ class InterfaceMatcher:
     def check_interface(self):
         templates = self.config.get("templates", {})
         inventory_ok, inventory_score = self._match("inventory", templates.get("inventory_region", {}))
-        # 仓库与永火接收舱入库均要求背包同时打开；背包未打开时直接短路跳过对应截屏。
+        # 仓库入库要求背包同时打开；背包未打开时直接短路跳过对应截屏。
         if inventory_ok:
             stash_ok, stash_score = self._match("stash", templates.get("stash_region", {}))
-            allflame_receiver_ok, allflame_receiver_score = self._match(
-                "allflame_receiver", templates.get("allflame_receiver_region", {}))
         else:
             stash_ok, stash_score = False, 0.0
-            allflame_receiver_ok, allflame_receiver_score = False, 0.0
         # 君锋镇奖励标题与猎魔笔记兽骨书签需要独立信号以控制浮窗显隐，不随背包短路。
         reward_ok, reward_score = self._match("reward", templates.get("junfeng_reward_region", {}))
         if getattr(self, "_bestiary_builtin_active", False):
@@ -1940,7 +1935,6 @@ class InterfaceMatcher:
             "stashMatched": stash_ok and inventory_ok,
             "rewardMatched": reward_ok,
             "inventoryMatched": inventory_ok,
-            "allflameReceiverMatched": allflame_receiver_ok and inventory_ok,
             "bestiaryMatched": bestiary_ok,
             "bestiaryInventoryMatched": bestiary_inv_ok,
             "faustusMatched": faustus_ok,
@@ -1948,7 +1942,6 @@ class InterfaceMatcher:
             "stashScore": stash_score,
             "inventoryScore": inventory_score,
             "rewardScore": reward_score,
-            "allflameReceiverScore": allflame_receiver_score,
             "bestiaryScore": bestiary_score,
             "bestiaryInventoryScore": bestiary_inv_score,
             "faustusScore": faustus_score,
@@ -2776,8 +2769,6 @@ def run_detection(config):
             issue_id = "template.inventory-title"
         elif templates.get("stash_title") and "stash" not in matcher.templates:
             issue_id = "template.stash-title"
-        elif templates.get("allflame_receiver_title") and "allflame_receiver" not in matcher.templates:
-            issue_id = "template.allflame-receiver-title"
         elif templates.get("faustus_merchant_title") and "faustus" not in matcher.templates:
             issue_id = "template.faustus-merchant-title"
         else:
@@ -2788,7 +2779,6 @@ def run_detection(config):
             matcher.close()
         return 2
     stash_ready = False
-    allflame_receiver_ready = False
     reward_detected = False
     bestiary_detected = False
     bestiary_inventory_ready = False
@@ -2798,13 +2788,12 @@ def run_detection(config):
     last_bg_bounds_check = time.monotonic()
     last_inventory_matched = False
     stash_matched_count = stash_missed_count = 0
-    allflame_receiver_matched_count = allflame_receiver_missed_count = 0
     reward_matched_count = reward_missed_count = 0
     bestiary_matched_count = bestiary_missed_count = 0
     bestiary_inv_matched_count = bestiary_inv_missed_count = 0
     faustus_matched_count = faustus_missed_count = 0
     emit("detection-state", ready=False, inventoryReady=False, stashReady=False, rewardDetected=False,
-         junfengReady=False, allflameReceiverReady=False, bestiaryDetected=False, bestiaryInventoryReady=False,
+         junfengReady=False, bestiaryDetected=False, bestiaryInventoryReady=False,
          faustusDetected=False, foreground=last_foreground, gameBounds=last_game_bounds)
     try:
         while is_running:
@@ -2817,10 +2806,9 @@ def run_detection(config):
                         last_bg_bounds_check = now
                     else:
                         game_bounds = last_game_bounds
-                    changed = stash_ready or allflame_receiver_ready or reward_detected or bestiary_detected or bestiary_inventory_ready or faustus_detected or foreground != last_foreground or game_bounds != last_game_bounds
-                    stash_ready = allflame_receiver_ready = reward_detected = bestiary_detected = bestiary_inventory_ready = faustus_detected = False
+                    changed = stash_ready or reward_detected or bestiary_detected or bestiary_inventory_ready or faustus_detected or foreground != last_foreground or game_bounds != last_game_bounds
+                    stash_ready = reward_detected = bestiary_detected = bestiary_inventory_ready = faustus_detected = False
                     stash_matched_count = stash_missed_count = 0
-                    allflame_receiver_matched_count = allflame_receiver_missed_count = 0
                     reward_matched_count = reward_missed_count = 0
                     bestiary_matched_count = bestiary_missed_count = 0
                     bestiary_inv_matched_count = bestiary_inv_missed_count = 0
@@ -2828,7 +2816,7 @@ def run_detection(config):
                     last_inventory_matched = False
                     if changed:
                         emit("detection-state", ready=False, inventoryReady=False, stashReady=False, rewardDetected=False,
-                             junfengReady=False, allflameReceiverReady=False, bestiaryDetected=False, bestiaryInventoryReady=False,
+                             junfengReady=False, bestiaryDetected=False, bestiaryInventoryReady=False,
                              faustusDetected=False, foreground=False, gameBounds=game_bounds)
                     last_foreground = foreground
                     last_game_bounds = game_bounds
@@ -2841,16 +2829,13 @@ def run_detection(config):
                 matches, scores = matcher.check_interface()
                 if isinstance(matches, bool):
                     matches = {"stashMatched": matches, "rewardMatched": False,
-                               "inventoryMatched": matches, "allflameReceiverMatched": False,
+                               "inventoryMatched": matches,
                                "bestiaryMatched": False, "bestiaryInventoryMatched": False,
                                "faustusMatched": False}
                 stash_ready, stash_matched_count, stash_missed_count, stash_changed = advance_detection_state(
                     stash_ready, stash_matched_count, stash_missed_count, matches["stashMatched"])
                 reward_detected, reward_matched_count, reward_missed_count, reward_changed = advance_detection_state(
                     reward_detected, reward_matched_count, reward_missed_count, matches["rewardMatched"])
-                allflame_receiver_ready, allflame_receiver_matched_count, allflame_receiver_missed_count, allflame_receiver_changed = advance_detection_state(
-                    allflame_receiver_ready, allflame_receiver_matched_count, allflame_receiver_missed_count,
-                    matches.get("allflameReceiverMatched", False))
                 bestiary_detected, bestiary_matched_count, bestiary_missed_count, bestiary_changed = advance_detection_state(
                     bestiary_detected, bestiary_matched_count, bestiary_missed_count,
                     matches.get("bestiaryMatched", False))
@@ -2863,10 +2848,9 @@ def run_detection(config):
                 junfeng_ready = reward_detected and matches["inventoryMatched"]
                 inventory_changed = matches["inventoryMatched"] != last_inventory_matched
                 interfaces = matcher.check_titles(game_bounds) if config.get("interface_titles") else {}
-                if config.get("interface_titles") or stash_changed or reward_changed or allflame_receiver_changed or bestiary_changed or bestiary_inv_changed or faustus_changed or inventory_changed or foreground != last_foreground or game_bounds != last_game_bounds:
+                if config.get("interface_titles") or stash_changed or reward_changed or bestiary_changed or bestiary_inv_changed or faustus_changed or inventory_changed or foreground != last_foreground or game_bounds != last_game_bounds:
                     emit("detection-state", ready=stash_ready, inventoryReady=matches["inventoryMatched"], stashReady=stash_ready,
                          rewardDetected=reward_detected, junfengReady=junfeng_ready,
-                         allflameReceiverReady=allflame_receiver_ready,
                          bestiaryDetected=bestiary_detected,
                          bestiaryInventoryReady=bestiary_inventory_ready,
                          faustusDetected=faustus_detected,
@@ -2878,8 +2862,8 @@ def run_detection(config):
                 last_inventory_matched = matches["inventoryMatched"]
                 time.sleep(compute_detection_poll_interval(
                     foreground,
-                    ready_states=(stash_ready, reward_detected, allflame_receiver_ready, bestiary_detected, bestiary_inventory_ready, faustus_detected),
-                    pending_match_counts=(stash_matched_count, reward_matched_count, allflame_receiver_matched_count, bestiary_matched_count, bestiary_inv_matched_count, faustus_matched_count),
+                    ready_states=(stash_ready, reward_detected, bestiary_detected, bestiary_inventory_ready, faustus_detected),
+                    pending_match_counts=(stash_matched_count, reward_matched_count, bestiary_matched_count, bestiary_inv_matched_count, faustus_matched_count),
                     active_interfaces=interfaces,
                 ))
             except Exception as exc:

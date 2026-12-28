@@ -87,9 +87,6 @@ export function registerFeedbackHandlers(feedback, { buildDiagnostics, diagnosti
     })
   }))
 
-  ipcMain.handle('feedback:puzzle-evidence-summary', guarded(async () => feedback.getPuzzleEvidenceSummary()))
-  ipcMain.handle('feedback:puzzle-evidence-discard', guarded(async (_event, referenceId) => feedback.discardPuzzleEvidence(referenceId)))
-
   ipcMain.handle('feedback:list', guarded(async () => feedback.listConversations()))
   ipcMain.handle('feedback:conversation', guarded(async (_event, feedbackId) => feedback.conversation(feedbackId)))
   ipcMain.handle('feedback:reply-pick-attachments', guarded(async (event) => {

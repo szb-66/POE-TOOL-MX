@@ -249,7 +249,7 @@ test('P1-2 回归：老用户禁用 recipe 且启用 bag 时，一次性迁移�
   assert.deepEqual(persistedIntl.selectedTabIds, ['intl-tab-1'])
 
   const persistedModules = JSON.parse(map.get('featureModules:v1'))
-  assert.deepEqual(persistedModules.disabledFeatureIds, ['puzzle'])
+  assert.deepEqual(persistedModules.disabledFeatureIds, [])
   assert.deepEqual(persistedModules.featureOrder, ['bag', 'items'])
   assert.equal(featureStore.isEnabled('bag'), true)
 

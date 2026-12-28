@@ -149,16 +149,6 @@ export const FEATURE_CATALOG = Object.freeze([
     relatedRoutes: Object.freeze(['/faustus'])
   }),
   feature({
-    id: 'puzzle',
-    label: '过期赛季',
-    route: '/puzzle',
-    icon: 'Guide',
-    group: 'trade',
-    tagline: '往期赛季玩法辅助与历史预设',
-    keywords: Object.freeze(['guoqisaiji', 'gqsj', '过期赛季', '海图', '永火', 'puzzle']),
-    relatedRoutes: Object.freeze(['/puzzle'])
-  }),
-  feature({
     id: 'sanctum',
     label: '圣所',
     route: '/sanctum',

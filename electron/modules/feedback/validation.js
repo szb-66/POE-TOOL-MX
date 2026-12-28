@@ -241,16 +241,6 @@ export function createObjectKey({ uid, feedbackId, fileName, id = randomBytes(8)
   return `${safeSegment(uid, 'anonymous')}/${safeSegment(feedbackId, 'feedback')}/${safeSegment(id, 'file')}-${sanitizeAttachmentName(fileName)}`
 }
 
-export function validatePuzzleEvidenceReferenceInput(input = {}) {
-  if (input?.includePuzzleEvidence !== true) return null
-  const referenceId = input?.puzzleFailureEvidenceId
-  if (referenceId === undefined || referenceId === null || referenceId === '') return null
-  if (typeof referenceId !== 'string' || !UUID_PATTERN.test(referenceId)) {
-    throw new FeedbackValidationError('FEEDBACK_EVIDENCE_UNAVAILABLE', '海图识别失败证据已失效，请重新复现或取消勾选海图证据')
-  }
-  return referenceId.toLowerCase()
-}
-
 export function createMessageObjectKey({ uid, feedbackId, clientMessageId, fileName, id = randomBytes(8).toString('hex') }) {
   return `${safeSegment(uid, 'anonymous')}/${safeSegment(feedbackId, 'feedback')}/messages/${safeSegment(clientMessageId, 'message')}/${safeSegment(id, 'file')}-${sanitizeAttachmentName(fileName)}`
 }

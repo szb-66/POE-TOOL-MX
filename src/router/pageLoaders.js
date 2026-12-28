@@ -14,7 +14,6 @@ export const pageLoaders = Object.freeze({
   '/stash-valuation': () => import('../domains/stashValuation/StashValuationView.vue'),
   '/valuable-bases': () => import('../domains/valuableBases/ValuableBasesView.vue'),
   '/faustus': () => import('../domains/faustus/FaustusView.vue'),
-  '/puzzle': () => import('../domains/puzzle/PuzzleView.vue'),
   '/tools': () => import('../domains/tools/ToolsView.vue'),
   '/pob-export': () => import('../domains/pobExport/PobExportView.vue'),
   '/localization': () => import('../domains/localization/GameLocalizationView.vue'),

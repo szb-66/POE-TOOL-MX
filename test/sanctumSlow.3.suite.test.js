@@ -504,7 +504,7 @@ import sys,json,numpy as np
 sys.path.insert(0,'src/assets/scripts')
 from sanctum_recognition import load_image
 from sanctum_tooltip import locate_tooltip
-from chart_mods_probe import create_rapidocr_engine,ordered_texts
+from sanctum_ocr import create_rapidocr_engine,ordered_texts
 im=load_image('test/fixtures/sanctum/archives-live-tooltip.png')
 # Actual no-tooltip map crop, aligned by the unchanged lower-left map texture.
 # Alignment offset was verified with 0.9999998 normalized correlation.

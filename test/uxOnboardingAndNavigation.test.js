@@ -144,15 +144,14 @@ test('onboardingModel 状态读写、规范化与损坏数据回退', () => {
   assert.ok(crossServerStorage.getItem(`server:international:${ONBOARDING_STORAGE_KEY}`))
 })
 
-test('onboardingModel 默认开放完整侧边栏，仅将过期赛季（puzzle）收纳在「更多」中', () => {
+test('onboardingModel 默认开放完整侧边栏，不再预设收纳已下线的过期赛季', () => {
   const catalog = availableFeatureCatalog()
-  assert.deepEqual(DEFAULT_COLLAPSED_FEATURE_IDS, ['puzzle'])
+  assert.deepEqual(DEFAULT_COLLAPSED_FEATURE_IDS, [])
 
-  // 国服：仅 puzzle 默认收纳在「更多」中，其余常规功能全部开放展示
+  // 国服与国际服：默认禁用列表均为空，所有支持功能全部开放
   const cnCapabilities = serverContext('cn').capabilities
-  assert.deepEqual(computeDefaultDisabledFeatureIds(catalog, { capabilities: cnCapabilities }), ['puzzle'])
+  assert.deepEqual(computeDefaultDisabledFeatureIds(catalog, { capabilities: cnCapabilities }), [])
 
-  // 国际服：puzzle 本身不支持，默认禁用列表应为空，所有支持功能全部开放
   const intlCapabilities = serverContext('international').capabilities
   assert.deepEqual(computeDefaultDisabledFeatureIds(catalog, { capabilities: intlCapabilities }), [])
 })
@@ -162,7 +161,7 @@ test('onboardingModel 玩法包转禁用功能计算与跨服不支持功能过�
   assert.deepEqual(DEFAULT_PLAYSTYLE_PACK_IDS, ['daily-farming'])
   assert.equal(PLAYSTYLE_PACKS.length, 3)
 
-  // 国服：stash-valuation 已支持（仅选日常刷图包时应进入 disabledFeatureIds）；puzzle 默认不在任何包中，应进入 disabledFeatureIds
+  // 国服：stash-valuation 已支持（仅选日常刷图包时应进入 disabledFeatureIds）
   const cnCapabilities = serverContext('cn').capabilities
   const cnDisabled = computeDisabledFeatureIdsForPacks(['daily-farming'], catalog, { capabilities: cnCapabilities })
   assert.equal(cnDisabled.includes('price-check'), false)
@@ -173,10 +172,10 @@ test('onboardingModel 玩法包转禁用功能计算与跨服不支持功能过�
   assert.equal(cnDisabled.includes('tools'), false)
   assert.equal(cnDisabled.includes('pob-export'), false)
   assert.equal(cnDisabled.includes('items'), true)
-  assert.equal(cnDisabled.includes('puzzle'), true)
+  assert.equal(cnDisabled.includes('puzzle'), false)
   assert.equal(cnDisabled.includes('stash-valuation'), true, '国服已支持 stash-valuation，未选市集玩法包时应进入禁用列表')
 
-  // 国际服：craft-planner 已支持（选装备打造包时启用，仅选日常刷图包时禁用）；puzzle 不支持应自动过滤；stash-valuation 支持但未选交易包时应禁用
+  // 国际服：craft-planner 已支持（选装备打造包时启用，仅选日常刷图包时禁用）；stash-valuation 支持但未选交易包时应禁用
   const intlCapabilities = serverContext('international').capabilities
   assert.equal(intlCapabilities['craft-planner'].available, true)
   assert.equal(intlCapabilities['craft-planner'].gameInputAvailable, false)
@@ -184,7 +183,7 @@ test('onboardingModel 玩法包转禁用功能计算与跨服不支持功能过�
   assert.equal(intlDisabled.includes('items'), false)
   assert.equal(intlDisabled.includes('regex'), false)
   assert.equal(intlDisabled.includes('craft-planner'), false)
-  assert.equal(intlDisabled.includes('puzzle'), false, '国际服不支持 puzzle，应自动过滤')
+  assert.equal(intlDisabled.includes('puzzle'), false)
   assert.equal(intlDisabled.includes('stash-valuation'), true)
   const intlFarmingOnlyDisabled = computeDisabledFeatureIdsForPacks(['daily-farming'], catalog, { capabilities: intlCapabilities })
   assert.equal(intlFarmingOnlyDisabled.includes('craft-planner'), true, '未选择装备打造包时应禁用 craft-planner')
@@ -360,7 +359,7 @@ test('跨模块事件契约、按键录制防干扰、侧边栏动态分组与 A
   assert.match(appVue, /evaluateStartupPrompt/)
 })
 
-test('onboardingStore 运行时行为：openManual 步数钳制为 0，切服预落盘双服完成状态与默认收纳过期赛季防二次弹窗', async t => {
+test('onboardingStore 运行时行为：openManual 步数钳制为 0，切服预落盘双服完成状态防二次弹窗', async t => {
   const storage = createMemoryStorage()
   const originalLocalStorage = globalThis.localStorage
   globalThis.localStorage = storage
@@ -385,7 +384,7 @@ test('onboardingStore 运行时行为：openManual 步数钳制为 0，切服预
   assert.equal(store.manualOpen, true)
   store.manualOpen = false
 
-  // 3. 首次启动在国服选择切换到国际服并重启：先落盘双服已完成 + 默认仅收纳 puzzle
+  // 3. 首次启动在国服选择切换到国际服并重启：先落盘双服已完成 + 默认全部开放
   const prep = await store.prepareServerSwitch({
     currentServerId: 'cn',
     targetServerId: 'international',
@@ -398,7 +397,7 @@ test('onboardingStore 运行时行为：openManual 步数钳制为 0，切服预
   assert.equal(store.completed, true)
   assert.equal(readOnboardingState(storage, { serverId: 'cn' }).completed, true)
   assert.equal(readOnboardingState(storage, { serverId: 'international' }).completed, true)
-  assert.deepEqual(readFeatureModuleState(storage).disabledFeatureIds, ['puzzle'])
+  assert.deepEqual(readFeatureModuleState(storage).disabledFeatureIds, [])
 
   // 4. 模拟切服重启进入国际服：evaluateStartupPrompt 直接跳过，绝不二次弹窗
   setActivePinia(createPinia())
@@ -407,7 +406,7 @@ test('onboardingStore 运行时行为：openManual 步数钳制为 0，切服预
   assert.deepEqual(secondPrompt, { shouldShow: false, reason: 'already-completed' })
   assert.equal(restartedStore.visible, false)
 
-  // 5. 反向测试：全新用户若从国际服切换到国服，也会在 featureModules:v1 中预收纳目标国服的 puzzle
+  // 5. 反向测试：全新用户若从国际服切换到国服，同样落盘双服完成状态且默认不禁用任何功能
   const reverseStorage = createMemoryStorage()
   globalThis.localStorage = reverseStorage
   setActivePinia(createPinia())
@@ -430,7 +429,7 @@ test('onboardingStore 运行时行为：openManual 步数钳制为 0，切服预
   })
   assert.equal(readOnboardingState(reverseStorage, { serverId: 'cn' }).completed, true)
   assert.equal(readOnboardingState(reverseStorage, { serverId: 'international' }).completed, true)
-  assert.deepEqual(readFeatureModuleState(reverseStorage).disabledFeatureIds, ['puzzle'])
+  assert.deepEqual(readFeatureModuleState(reverseStorage).disabledFeatureIds, [])
 })
 
 test('featureOrder 纯函数：默认顺序、拖拽重排、残缺搜索集拦截与新增/已删模块兼容', () => {
@@ -448,74 +447,74 @@ test('featureOrder 纯函数：默认顺序、拖拽重排、残缺搜索集拦�
   assert.deepEqual(moveFeatureId(['a', 'b'], 'a', 'a'), ['a', 'b'])
   assert.deepEqual(moveFeatureId(['a', 'b'], 'missing', 'b'), ['a', 'b'])
 
-  // resolveOrderedFeatureCatalog：保留自定义顺序，过滤已删/未知项，并补全未来新增项
-  const resolved = resolveOrderedFeatureCatalog(catalog, ['pob-export', 'removed-legacy-id', 'price-check', 'pob-export'])
+  // resolveOrderedFeatureCatalog：保留自定义顺序，过滤已删/未知项（含历史 puzzle），并补全未来新增项
+  const resolved = resolveOrderedFeatureCatalog(catalog, ['pob-export', 'puzzle', 'removed-legacy-id', 'price-check', 'pob-export'])
   assert.equal(resolved[0].id, 'pob-export')
   assert.equal(resolved[1].id, 'price-check')
   assert.equal(resolved.length, catalog.length)
-  assert.equal(resolved.some(item => item.id === 'removed-legacy-id'), false)
+  assert.equal(resolved.some(item => item.id === 'removed-legacy-id' || item.id === 'puzzle'), false)
 
   // mergeReorderedEnabledIds：拒绝搜索筛选残缺子集，防止污染完整顺序
-  const allIds = defaultOrder.filter(id => id !== 'puzzle')
+  const allIds = defaultOrder.filter(id => id !== 'sanctum')
   assert.equal(
     mergeReorderedEnabledIds({
       catalog,
       currentOrder: [],
       currentEnabledIds: allIds,
       nextEnabledIds: ['price-check', 'bag'],
-      disabledIds: ['puzzle']
+      disabledIds: ['sanctum']
     }),
     null
   )
 
-  // 跨服场景：国际服未展示的 puzzle 若原在自定义顺序中，重排其余项时仍保留在末尾
+  // 跨服场景：某模块未在当前已展示列表时若原在自定义顺序中，重排其余项时仍保留在末尾
   const mergedCrossServer = mergeReorderedEnabledIds({
     catalog,
-    currentOrder: [...allIds, 'puzzle'],
+    currentOrder: [...allIds, 'sanctum'],
     currentEnabledIds: allIds,
     nextEnabledIds: moveFeatureId(allIds, 'pob-export', allIds[0]),
     disabledIds: []
   })
   assert.equal(mergedCrossServer[0], 'pob-export')
-  assert.equal(mergedCrossServer[mergedCrossServer.length - 1], 'puzzle')
+  assert.equal(mergedCrossServer[mergedCrossServer.length - 1], 'sanctum')
 
   // appendEnabledFeatureToOrder：新添加功能追加到当前已添加功能末尾
   const appended = appendEnabledFeatureToOrder({
     catalog,
     currentOrder: ['pob-export', 'bag'],
     currentEnabledIds: ['pob-export', 'bag', 'combat'],
-    addedId: 'puzzle',
-    disabledIds: ['puzzle']
+    addedId: 'sanctum',
+    disabledIds: ['sanctum']
   })
-  assert.deepEqual(appended.slice(0, 4), ['pob-export', 'bag', 'combat', 'puzzle'])
+  assert.deepEqual(appended.slice(0, 4), ['pob-export', 'bag', 'combat', 'sanctum'])
 })
 
-test('featureModuleRepository 老配置平滑兼容迁移与自定义排序持久化', () => {
-  // 老版本仅含 disabledFeatureIds：无 featureOrder 字段，迁移不丢失任何设置
-  const legacyRaw = JSON.stringify({ version: 1, disabledFeatureIds: ['puzzle', 'tools'] })
+test('featureModuleRepository 老配置平滑兼容迁移（静默忽略已下线 puzzle）与自定义排序持久化', () => {
+  // 老版本含已下线 puzzle 与常规禁用项 tools：读取时静默过滤 puzzle，保留 tools
+  const legacyRaw = JSON.stringify({ version: 1, disabledFeatureIds: ['puzzle', 'legacy_league', 'tools'] })
   const legacyStorage = createMemoryStorage({ [FEATURE_MODULE_STORAGE_KEY]: legacyRaw })
   assert.deepEqual(readFeatureModuleState(legacyStorage), {
     version: 1,
-    disabledFeatureIds: ['puzzle', 'tools']
+    disabledFeatureIds: ['tools']
   })
 
-  // 损坏的 featureOrder 字段不影响已保存的 disabledFeatureIds
+  // 损坏的 featureOrder 字段不影响已保存的合法 disabledFeatureIds
   const damagedOrder = normalizeFeatureModuleState({
     version: 1,
-    disabledFeatureIds: ['puzzle'],
-    featureOrder: ['unknown-id', 123, null]
+    disabledFeatureIds: ['puzzle', 'sanctum'],
+    featureOrder: ['unknown-id', 'puzzle', 123, null]
   })
-  assert.deepEqual(damagedOrder, { version: 1, disabledFeatureIds: ['puzzle'] })
+  assert.deepEqual(damagedOrder, { version: 1, disabledFeatureIds: ['sanctum'] })
 
-  // 合法自定义顺序自动去重、过滤未知 ID 并可完整往返读写
+  // 合法自定义顺序自动去重、过滤未知/已删 ID 并可完整往返读写
   const custom = normalizeFeatureModuleState({
     version: 1,
-    disabledFeatureIds: ['puzzle'],
-    featureOrder: ['  pob-export ', 'price-check', 'removed-feature', 'pob-export']
+    disabledFeatureIds: ['sanctum'],
+    featureOrder: ['  pob-export ', 'price-check', 'puzzle', 'removed-feature', 'pob-export']
   })
   assert.deepEqual(custom, {
     version: 1,
-    disabledFeatureIds: ['puzzle'],
+    disabledFeatureIds: ['sanctum'],
     featureOrder: ['pob-export', 'price-check']
   })
   const storage = createMemoryStorage()
@@ -529,8 +528,8 @@ test('featureModuleRepository 老配置平滑兼容迁移与自定义排序持�
 
 test('useFeatureModulesStore 排序严格同步侧边栏、重启持久化、新增追加与恢复默认重置顺序', async t => {
   const storage = createMemoryStorage({
-    // 模拟老用户历史存储（无 featureOrder）
-    [FEATURE_MODULE_STORAGE_KEY]: JSON.stringify({ version: 1, disabledFeatureIds: ['puzzle'] })
+    // 模拟老用户历史存储（含已下线 puzzle 与常规禁用项 sanctum，无 featureOrder）
+    [FEATURE_MODULE_STORAGE_KEY]: JSON.stringify({ version: 1, disabledFeatureIds: ['puzzle', 'sanctum'] })
   })
   const originalLocalStorage = globalThis.localStorage
   globalThis.localStorage = storage
@@ -544,8 +543,9 @@ test('useFeatureModulesStore 排序严格同步侧边栏、重启持久化、新
   const defaultEnabledIds = store.enabledFeatures.map(item => item.id)
   const defaultNavIds = store.enabledNavigationFeatures.map(item => item.id)
 
-  // 老用户禁用项保留，且侧边栏与「已添加功能」顺序完全一致（仅过滤非导航的 map-tracker）
-  assert.equal(store.isEnabled('puzzle'), false)
+  // 老用户禁用项保留，已删 puzzle 被静默过滤，侧边栏与「已添加功能」顺序完全一致（仅过滤非导航的 map-tracker）
+  assert.equal(store.isEnabled('sanctum'), false)
+  assert.equal(defaultEnabledIds.includes('puzzle'), false)
   assert.equal(defaultEnabledIds.includes('map-tracker'), true)
   assert.equal(defaultNavIds.includes('map-tracker'), false)
   assert.deepEqual(
@@ -571,33 +571,34 @@ test('useFeatureModulesStore 排序严格同步侧边栏、重启持久化、新
   // 3. 模拟重启（新建 Pinia 实例重新读取 localStorage）：顺序与禁用状态完整保留
   setActivePinia(createPinia())
   const restartedStore = useFeatureModulesStore()
-  assert.equal(restartedStore.isEnabled('puzzle'), false)
+  assert.equal(restartedStore.isEnabled('sanctum'), false)
   assert.deepEqual(restartedStore.enabledFeatures.map(item => item.id), customIds)
   assert.deepEqual(
     restartedStore.enabledNavigationFeatures.map(item => item.id),
     customIds.filter(id => id !== 'map-tracker')
   )
 
-  // 4. 从「未添加功能」新增 puzzle 时追加至末尾，且新增后可继续拖动到第一位
-  assert.equal(restartedStore.enable('puzzle', { appendToEnd: true }), true)
+  // 4. 从「未添加功能」新增 sanctum 时追加至末尾，且新增后可继续拖动到第一位
+  assert.equal(restartedStore.enable('sanctum', { appendToEnd: true }), true)
   const afterAddIds = restartedStore.enabledFeatures.map(item => item.id)
-  assert.equal(afterAddIds[afterAddIds.length - 1], 'puzzle')
-  const movedPuzzleFirst = moveFeatureId(afterAddIds, 'puzzle', afterAddIds[0])
-  assert.equal(restartedStore.reorderEnabledFeatures(movedPuzzleFirst), true)
-  assert.equal(restartedStore.enabledNavigationFeatures[0].id, 'puzzle')
+  assert.equal(afterAddIds[afterAddIds.length - 1], 'sanctum')
+  const movedSanctumFirst = moveFeatureId(afterAddIds, 'sanctum', afterAddIds[0])
+  assert.equal(restartedStore.reorderEnabledFeatures(movedSanctumFirst), true)
+  assert.equal(restartedStore.enabledNavigationFeatures[0].id, 'sanctum')
 
   // 5. 移除一个功能后，其余自定义顺序不乱
   assert.equal(restartedStore.disable('tools'), true)
-  assert.equal(restartedStore.enabledNavigationFeatures[0].id, 'puzzle')
+  assert.equal(restartedStore.enabledNavigationFeatures[0].id, 'sanctum')
   assert.equal(restartedStore.enabledNavigationFeatures[1].id, 'pob-export')
 
-  // 6. 「恢复默认侧边栏」同时恢复默认显示项（仅收纳 puzzle）与默认顺序
+  // 6. 「恢复默认侧边栏」同时恢复默认显示项（全部支持项开放）与默认顺序
   const restoreResult = await applyDefaultFeatureLayout({ featureStore: restartedStore })
   assert.deepEqual(restoreResult.warnings, [])
-  assert.equal(restartedStore.isEnabled('puzzle'), false)
+  assert.equal(restartedStore.isEnabled('sanctum'), true)
   assert.equal(restartedStore.isEnabled('tools'), true)
   assert.deepEqual(restartedStore.featureOrder, [])
-  assert.deepEqual(restartedStore.enabledFeatures.map(item => item.id), defaultEnabledIds)
-  assert.deepEqual(restartedStore.enabledNavigationFeatures.map(item => item.id), defaultNavIds)
+  const fullDefaultOrder = computeDefaultFeatureOrder(availableFeatureCatalog())
+  assert.deepEqual(restartedStore.enabledFeatures.map(item => item.id), fullDefaultOrder)
+  assert.deepEqual(restartedStore.enabledNavigationFeatures.map(item => item.id), fullDefaultOrder.filter(id => id !== 'map-tracker'))
   assert.equal('featureOrder' in readFeatureModuleState(storage), false)
 })

@@ -3,7 +3,6 @@ import { CURRENCY_NAMES } from '../../utils/constants.js'
 import { hasEffectiveAffixGroups } from '../../../shared/affixConfig.js'
 import { hasEffectiveEldritchTargets, normalizeEldritchModule } from '../../../shared/eldritchConfig.js'
 import { validateStashTabSelection } from '../../../shared/stashTabSelection.js'
-import { normalizePuzzleRegionMetadata, validatePuzzleTabPoint } from '../../../shared/puzzleConfig.js'
 import { currentServer } from '../../utils/serverContext.js'
 
 export const CONFIGURATION_MODULES = Object.freeze({
@@ -16,7 +15,6 @@ export const CONFIGURATION_MODULES = Object.freeze({
   mechanicRoller: 'mechanic-roller',
   shop: 'shop',
   priceCheck: 'price-check',
-  puzzle: 'puzzle',
   mapTracker: 'map-tracker'
 })
 
@@ -27,9 +25,6 @@ export const CONFIGURATION_ACTIONS = Object.freeze({
   loop: 'loop',
   portal: 'portal',
   capture: 'capture',
-  analyze: 'analyze',
-  border: 'border',
-  autoPlace: 'auto-place',
   mapTrackerEnable: 'enable'
 })
 
@@ -181,8 +176,7 @@ function inventoryGridIssue(moduleId, actionId, inventory, state = 'missing') {
 const TEMPLATE_OPEN_PANELS = Object.freeze({
   'stash-title': '仓库界面',
   'inventory-title': '背包界面（默认按 I）',
-  'junfeng-reward-title': '君锋镇异界冒险的地图物品收获面板',
-  'allflame-receiver-title': '永火接收舱界面'
+  'junfeng-reward-title': '君锋镇异界冒险的地图物品收获面板'
 })
 
 function templateIssues(moduleId, actionId, templates = {}, definitions = []) {
@@ -294,7 +288,7 @@ export function collectMapConfigurationIssues(context = {}) {
   const issues = []
   const mapConfig = context.mapConfig
   if (!mapConfig || !['alchemy', 'chaos'].includes(mapConfig.method || 'alchemy')) {
-    issues.push(issue(moduleId, actionId, 'preset.map', 'preset', '地图或海图预设', '请选择有效的洗图方式（点金石或混沌石）', 'preset.map', 'invalid'))
+    issues.push(issue(moduleId, actionId, 'preset.map', 'preset', '地图或契约蓝图预设', '请选择有效的洗图方式（点金石或混沌石）', 'preset.map', 'invalid'))
     return createConfigurationCheck(issues, context)
   }
   const targetKind = mapConfig.targetKind === 'heist' ? 'heist' : mapConfig.targetKind === 'chart' ? 'chart' : 'atlas'
@@ -367,19 +361,6 @@ export function collectInventoryGridConfigurationIssues(context = {}) {
   const issues = isConfiguredGrid(context.inventory)
     ? []
     : [inventoryGridIssue(moduleId, actionId, context.inventory)]
-  return createConfigurationCheck(issues, context)
-}
-
-export function collectAllflameReceiverConfigurationIssues(context = {}) {
-  const moduleId = CONFIGURATION_MODULES.puzzle
-  const actionId = context.actionId || CONFIGURATION_ACTIONS.enable
-  const issues = templateIssues(moduleId, actionId, context.templates, [
-    { id: 'allflame-receiver-title', label: '永火接收舱标题模板', template: 'allflameReceiverTitle', region: 'allflameReceiverRegion' },
-    { id: 'inventory-title', label: '背包标题模板', template: 'inventoryTitle', region: 'inventoryRegion' }
-  ])
-  if (!isConfiguredGrid(context.inventory)) {
-    issues.push(inventoryGridIssue(moduleId, actionId, context.inventory))
-  }
   return createConfigurationCheck(issues, context)
 }
 
@@ -544,31 +525,6 @@ export function collectMechanicRollerConfigurationIssues(context = {}) {
   return createConfigurationCheck(issues, context)
 }
 
-export function collectPuzzleConfigurationIssues(context = {}) {
-  const moduleId = CONFIGURATION_MODULES.puzzle
-  const actionId = context.actionId || CONFIGURATION_ACTIONS.analyze
-  const issues = []
-  const inventory = normalizePuzzleRegionMetadata(context.inventoryRegionMetadata)
-  const atlas = normalizePuzzleRegionMetadata(context.atlasRegionMetadata)
-  if ([CONFIGURATION_ACTIONS.analyze, CONFIGURATION_ACTIONS.autoPlace].includes(actionId) && !inventory) {
-    issues.push(issue(moduleId, actionId, 'puzzle.inventory-region', 'region', '碎片仓库区域', '还未框选 6×10 碎片仓库区域', 'puzzle.inventory-region'))
-  }
-  if ([CONFIGURATION_ACTIONS.border, CONFIGURATION_ACTIONS.autoPlace].includes(actionId) && !atlas) {
-    issues.push(issue(moduleId, actionId, 'puzzle.atlas-region', 'region', '海图区', '还未框选 3×3 海图区域', 'puzzle.atlas-region'))
-  }
-  if ([CONFIGURATION_ACTIONS.analyze, CONFIGURATION_ACTIONS.autoPlace].includes(actionId) && inventory) {
-    const pages = [...new Set((context.sourcePages || []).map(Number).filter(page => [1, 2].includes(page)))]
-    for (const page of pages) {
-      const otherPage = page === 1 ? 2 : 1
-      const validation = validatePuzzleTabPoint(context.inventoryTabPoints?.[page], inventory, page, context.inventoryTabPoints?.[otherPage])
-      if (!validation.valid) {
-        issues.push(issue(moduleId, actionId, `puzzle.tab.${page}`, 'coordinate', `第 ${page} 页仓库页签`, validation.message, `puzzle.tab.${page}`, 'invalid'))
-      }
-    }
-  }
-  return createConfigurationCheck(issues, context)
-}
-
 export function collectConfigurationIssues(moduleId, actionId, context = {}) {
   const scoped = { ...context, actionId }
   if (moduleId === CONFIGURATION_MODULES.items) return collectCraftingConfigurationIssues(scoped)
@@ -580,7 +536,6 @@ export function collectConfigurationIssues(moduleId, actionId, context = {}) {
   if (moduleId === CONFIGURATION_MODULES.mechanicRoller) return collectMechanicRollerConfigurationIssues(scoped)
   if (moduleId === CONFIGURATION_MODULES.shop) return collectShopConfigurationIssues(scoped)
   if (moduleId === CONFIGURATION_MODULES.priceCheck) return collectPriceCheckConfigurationIssues(scoped)
-  if (moduleId === CONFIGURATION_MODULES.puzzle) return collectPuzzleConfigurationIssues(scoped)
   return createConfigurationCheck([])
 }
 

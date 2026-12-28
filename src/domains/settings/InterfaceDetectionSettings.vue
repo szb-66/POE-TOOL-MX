@@ -293,19 +293,14 @@ const resettingAll = ref(false)
 const archivedPanels = ref([])
 const sanctumPendingKey = ref('')
 
-const puzzleAvailable = computed(() => currentServer.capabilities?.puzzle?.available !== false)
 const activeGroups = computed(() =>
   INTERFACE_DETECTION_SETTINGS_GROUPS.filter(group => !group.archived)
 )
 const archivedGroups = computed(() =>
-  INTERFACE_DETECTION_SETTINGS_GROUPS.filter(group => {
-    if (!group.archived) return false
-    if (group.id === 'legacy-season' && !puzzleAvailable.value) return false
-    return true
-  })
+  INTERFACE_DETECTION_SETTINGS_GROUPS.filter(group => group.archived)
 )
 const visibleTemplateDefinitions = computed(() =>
-  INTERFACE_TEMPLATE_DEFINITIONS.filter(def => !def.archived || puzzleAvailable.value)
+  INTERFACE_TEMPLATE_DEFINITIONS.filter(def => !def.archived)
 )
 const sanctumTitles = SANCTUM_PUBLIC_TITLE_DEFINITIONS
 const sanctumEnabled = computed(() => Boolean(sanctumStore.state?.enabled))

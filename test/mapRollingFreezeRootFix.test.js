@@ -420,10 +420,9 @@ test('三、全链路默认注入 4 项原生线程限制变量且保留调用�
   assert.equal(capturedSanctumEnv.MKL_NUM_THREADS, '1')
   assert.equal(capturedSanctumEnv.NUMEXPR_NUM_THREADS, '1')
 
-  // 3. 源码核验 stashTabs / puzzle / ipc/python / poe_runtime_common / host.py / vision / selector
+  // 3. 源码核验 stashTabs / ipc/python / poe_runtime_common / host.py / vision / selector
   for (const rel of [
     'electron/modules/stashTabs/service.js',
-    'electron/modules/puzzle/service.js',
     'electron/modules/ipc/python.js'
   ]) {
     const text = fs.readFileSync(path.join(repoRoot, rel), 'utf8')
@@ -537,9 +536,9 @@ assert len(fake_u32.events) == 2
 assert all(flags & 0x0002 for _, _, flags in fake_u32.events)
 
 # 1.5 OperationSpec 权限划分：仅键鼠输入型操作开启 releases_modifiers_on_stop
-for ro_op in ("window.activate-game", "stash-tabs.select", "puzzle.analyze", "puzzle.chart-mods", "sanctum.native"):
+for ro_op in ("window.activate-game", "stash-tabs.select", "sanctum.native"):
     assert host.OPERATION_SPECS[ro_op].releases_modifiers_on_stop is False, f"{ro_op} 不应开启修饰键释放"
-for input_op in ("crafting.items", "crafting.maps", "bag.auto-stash", "combat.assist", "puzzle.auto-place", "faustus.repricing", "price.copy-item"):
+for input_op in ("crafting.items", "crafting.maps", "bag.auto-stash", "combat.assist", "faustus.repricing", "price.copy-item"):
     assert host.OPERATION_SPECS[input_op].releases_modifiers_on_stop is True, f"{input_op} 应开启修饰键释放"
 assert "combat.mechanic-roll" not in host.OPERATION_SPECS, "第二批解耦后 host.py 不再保留旧高权玩法 OCR 入口"
 

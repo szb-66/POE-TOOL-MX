@@ -8,14 +8,12 @@ import { useFeatureModulesStore } from '@/stores/featureModules.js'
 import { useJunfengStore } from '@/stores/junfeng.js'
 import { useBestiaryStore } from '@/stores/bestiary.js'
 import { usePriceCheckStore } from '@/stores/priceCheck.js'
-import { usePuzzleStore } from '@/stores/puzzle.js'
 import { useScriptStore } from '@/stores/script.js'
 import { useStashPickupStore } from '@/stores/stashPickup.js'
 import { useStoryStore } from '@/stores/story.js'
 import { useFaustusStore } from '@/domains/faustus/faustusStore.js'
 import { useMapTrackerStore } from '@/stores/mapTracker.js'
 import { disposeBagAutomation, initBagAutomation, suspendNormalBagRuntime } from '@/utils/bagService.js'
-import { initAllflameReceiverAutomation, suspendAllflameReceiver } from '@/domains/puzzle/allflameReceiverService.js'
 import { disposeCombatAssist, initCombatAssist, stopCombatAssist } from '@/utils/combatService.js'
 import { disposeMapMechanicRoller, initMapMechanicRoller, shutdownMapMechanicRoller } from '@/utils/mapMechanicRollerService.js'
 import { updateShortcuts } from '@/utils/scriptService.js'
@@ -45,7 +43,6 @@ export function installFeatureRuntime({ router }) {
   const storyStore = useStoryStore()
   const chaosStore = useChaosRecipeStore()
   const priceStore = usePriceCheckStore()
-  const puzzleStore = usePuzzleStore()
   const faustusStore = useFaustusStore()
   const mapTrackerStore = useMapTrackerStore()
   const featureDisposers = new Map()
@@ -146,15 +143,6 @@ export function installFeatureRuntime({ router }) {
     try { await priceStore.syncRuntime({ enabled: priceStore.settings.enabled }); return { success: true } }
     catch (error) { try { await priceStore.refreshStatus() } catch {}; return { success: false, error: error.message } }
   }
-  async function attachPuzzle() {
-    if (!featureDisposers.has('puzzle')) {
-      setFeatureDisposer('puzzle', puzzleStore.listen(() => {
-        if (featureEnabled('puzzle')) void router.push('/puzzle')
-      }))
-      useBagListener('puzzle')
-    }
-    return initAllflameReceiverAutomation({ restoreEnabled: true })
-  }
   async function attachFaustus() {
     if (!featureDisposers.has('faustus')) {
       setFeatureDisposer('faustus', faustusStore.listen())
@@ -238,18 +226,6 @@ export function installFeatureRuntime({ router }) {
         return result
       },
       resume: attachFaustus
-    },
-    puzzle: {
-      isBusy: () => puzzleStore.executing || puzzleStore.analyzing || puzzleStore.probingBorder || (bagStore.isStashing && bagStore.allflameReceiverEnabled && !bagStore.moduleEnabled),
-      suspend: async () => {
-        const result = await collectResults([
-          () => electronApi.puzzle.stopAll('module-disabled'),
-          () => suspendAllflameReceiver()
-        ])
-        if (result.success) { releaseBagListener('puzzle'); disposeFeature('puzzle') }
-        return result
-      },
-      resume: attachPuzzle
     }
   }
 

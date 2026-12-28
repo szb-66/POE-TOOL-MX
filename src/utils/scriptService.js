@@ -30,12 +30,10 @@ import { isSuccessfulScriptStart } from './scriptStartResult.js'
 import { usePriceCheckStore } from '../stores/priceCheck'
 import { useMapMechanicRollerStore } from '../stores/mapMechanicRoller'
 import { validateStashTabSelection } from '../../shared/stashTabSelection.js'
-import { usePuzzleStore } from '../stores/puzzle.js'
 import { reportDiagnosticFailure, reportDiagnosticRecovery } from './diagnostics.js'
 import { recordFeatureUsage } from './featureUsage.js'
 import { recordOnboardingCompleted } from './onboardingTelemetry.js'
 import { getActiveMapRollingConfig } from './mapPresetMigration.js'
-import { isEmergencyCancellation } from './emergencyStopResult.js'
 import { validateMapRecovery } from './craftingRecovery.js'
 import { createItemCraftingRunPreset } from './itemPreset.js'
 import { normalizeItemCraftingKind, specializedPresetToExecutionPreset } from './specializedCraftingPreset.js'
@@ -256,13 +254,6 @@ export async function startPriceCheck({ triggeredByHotkey = false } = {}) {
       })
     }
   }
-}
-
-export async function startPuzzleAnalysis() {
-  const result = await usePuzzleStore().analyze()
-  if (isEmergencyCancellation(result)) return result
-  if (!result?.success && result?.error) ElMessage.error(result.error.message)
-  return result
 }
 
 export function emergencyStopAll() {
@@ -786,57 +777,27 @@ export async function startMapRolling({
   }
 
   // 获取当前预设和配置（优先使用显式传入或恢复点携带的目标类型，避免与地图页 tab 互相覆盖）
-  const explicitTargetKind = ['atlas', 'chart', 'heist'].includes(requestedTargetKind)
+  const explicitTargetKind = ['atlas', 'heist'].includes(requestedTargetKind)
     ? requestedTargetKind
-    : ['atlas', 'chart', 'heist'].includes(recovery?.targetKind)
+    : ['atlas', 'heist'].includes(recovery?.targetKind)
       ? recovery.targetKind
       : null
-  const targetKind = explicitTargetKind || presetStore.mapRollingKind
-  if (currentServer.id === 'international' && targetKind === 'chart') {
-    const error = '国际服本赛季不适配海图制作，请选择异界地图或契约蓝图；已有预设保留'
-    ElMessage.warning(error)
-    if (triggeredByHotkey) {
-      void notifyGameShortcutFeedback({
-        tone: 'warning',
-        badge: '暂未开放',
-        title: '地图制作暂不可用',
-        detail: error,
-        durationMs: 2800
-      })
-    }
-    return { success: false, error }
-  }
-  const currentPreset = targetKind === 'heist' ? presetStore.currentHeistPreset : targetKind === 'chart'
-    ? presetStore.currentChartPreset
-    : presetStore.currentMapPreset
-  const storedMapConfig = targetKind === 'heist' ? currentPreset.heist : targetKind === 'chart'
-    ? currentPreset.chart
-    : currentPreset.map
+  const targetKind = explicitTargetKind || (presetStore.mapRollingKind === 'heist' ? 'heist' : 'atlas')
+  const currentPreset = targetKind === 'heist' ? presetStore.currentHeistPreset : presetStore.currentMapPreset
+  const storedMapConfig = targetKind === 'heist' ? currentPreset.heist : currentPreset.map
 
   const mapConfig = storedMapConfig
-    ? getActiveMapRollingConfig(
-      targetKind === 'chart' ? {} : storedMapConfig,
-      targetKind === 'chart' ? storedMapConfig : null,
-      targetKind,
-      currentServer.id
-    )
+    ? getActiveMapRollingConfig(storedMapConfig, null, targetKind, currentServer.id)
     : null
 
   const collectConfiguration = () => {
     const latestPresets = usePresetStore()
     const latestSettings = useSettingsStore()
-    const latestKind = explicitTargetKind || latestPresets.mapRollingKind
-    const latestPreset = latestKind === 'heist' ? latestPresets.currentHeistPreset : latestKind === 'chart'
-      ? latestPresets.currentChartPreset
-      : latestPresets.currentMapPreset
-    const latestStored = latestKind === 'heist' ? latestPreset.heist : latestKind === 'chart' ? latestPreset.chart : latestPreset.map
+    const latestKind = explicitTargetKind || (latestPresets.mapRollingKind === 'heist' ? 'heist' : 'atlas')
+    const latestPreset = latestKind === 'heist' ? latestPresets.currentHeistPreset : latestPresets.currentMapPreset
+    const latestStored = latestKind === 'heist' ? latestPreset.heist : latestPreset.map
     const latestMapConfig = latestStored
-      ? getActiveMapRollingConfig(
-        latestKind === 'chart' ? {} : latestStored,
-        latestKind === 'chart' ? latestStored : null,
-        latestKind,
-        currentServer.id
-      )
+      ? getActiveMapRollingConfig(latestStored, null, latestKind, currentServer.id)
       : null
     return collectMapConfigurationIssues({
       inventory: latestSettings.inventory,
@@ -859,7 +820,7 @@ export async function startMapRolling({
     return runWithConfigurationGuide({
       moduleId: CONFIGURATION_MODULES.map,
       actionId: CONFIGURATION_ACTIONS.start,
-      title: targetKind === 'heist' ? '完成契约蓝图配置' : targetKind === 'chart' ? '完成航海海图配置' : '完成地图制作配置',
+      title: targetKind === 'heist' ? '完成契约蓝图配置' : '完成地图制作配置',
       continueLabel: '完成',
       completeSubtitle: '配置已完成，点击“完成”关闭弹窗，回到游戏准备好背包与通货页后再开始制作。',
       closeOnly: true,
@@ -979,11 +940,7 @@ export async function startMapRolling({
 
     if (isSuccessfulScriptStart(result)) {
       scriptStore.applyStatus({ status: 'running', ...result })
-      const featureId = targetKind === 'heist'
-        ? 'map_roll_heist'
-        : targetKind === 'chart'
-          ? 'legacy_league'
-          : 'map_roll_atlas'
+      const featureId = targetKind === 'heist' ? 'map_roll_heist' : 'map_roll_atlas'
       recordFeatureUsage(featureId)
       ElMessage.success('地图洗练脚本执行成功')
       void reportDiagnosticRecovery('map', 'script_start')
@@ -1036,10 +993,6 @@ export async function stopCrafting() {
   const scriptStore = useScriptStore()
 
   try {
-    const atlasStatus = await electronApi.puzzle.getAutoPlacementStatus?.()
-    if (['validating', 'running'].includes(atlasStatus?.status)) {
-      await electronApi.puzzle.stopAutoPlacement('shortcut')
-    }
     const result = await electronApi.script.stop()
     if (result.success) {
       scriptStore.reset()

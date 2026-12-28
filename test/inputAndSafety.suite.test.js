@@ -189,7 +189,7 @@ test('end 快捷键接入全自动化停止并保留前台作用域配置', () =
   assert.doesNotMatch(scriptService, /end:\s*stopCrafting/)
   assert.doesNotMatch(scriptService, /chaosRecipeStart:|chaosRecipePause:|chaosRecipeStop:/)
   assert.match(emergencyIpc, /managerAction\('chaos-recipe', '混沌配方取件', chaosRecipe\?\.automation, \['running', 'paused'\]\)/)
-  for (const id of ['script', 'batch-inventory-scan', 'bag-stash', 'stash-pickup', 'junfeng', 'faustus', 'chaos-recipe', 'potion', 'combat-loop', 'portal', 'puzzle']) {
+  for (const id of ['script', 'batch-inventory-scan', 'bag-stash', 'stash-pickup', 'junfeng', 'faustus', 'chaos-recipe', 'potion', 'combat-loop', 'portal']) {
     assert.match(emergencyIpc, new RegExp(`['"]${id}['"]`))
   }
   assert.match(preload, /emergencyStopAll:\s*\(\) => ipcRenderer\.invoke\('emergency-stop-all'\)/)
@@ -203,15 +203,6 @@ test('全局紧急停止 IPC 只接受主窗口调用', () => {
   assert.match(emergencyIpc, /event\.sender !== mainWindow\.webContents/)
   assert.match(emergencyIpc, /ipcMain\.handle\('emergency-stop-all', \(event\)/)
   assert.match(ipcIndex, /registerEmergencyStopHandlers\(\{[^}]*getMainWindow/s)
-})
-
-test('海图紧急停止同时覆盖识别、词缀探测与自动放入', () => {
-  const puzzle = source('electron/modules/puzzle/service.js')
-  assert.match(puzzle, /emergencyStop\(reason = 'shortcut'\)/)
-  assert.match(puzzle, /terminate\(this\.child, this\.pendingStops\)/)
-  assert.match(puzzle, /terminate\(this\.modProbeChild, this\.pendingStops\)/)
-  assert.match(puzzle, /this\.stopAutoPlacement\(reason\)/)
-  assert.match(puzzle, /code: canceled \? 'EMERGENCY_STOPPED'/)
 })
 
 test('制作进程仅在确认退出后才汇报停止成功', async () => {
@@ -244,31 +235,10 @@ test('制作进程仅在确认退出后才汇报停止成功', async () => {
   assert.match(pythonIpc, /currentScriptProcess\.exitCode !== null \|\| currentScriptProcess\.signalCode !== null/)
 })
 
-test('海图取消代次在每个新输入阶段前门禁且迟到关闭不覆盖新进程', () => {
-  const puzzle = source('electron/modules/puzzle/service.js')
-  assert.match(puzzle, /for \(const \[pageIndex, currentPage\] of requestedPages\.entries\(\)\) \{\s*this\.assertCurrentGeneration\(stopGeneration, '海图识别已紧急停止'\)[\s\S]*?const result = await this\.runAnalyzer/)
-  assert.match(puzzle, /this\.assertCurrentGeneration\(stopGeneration, '海图识别已紧急停止'\)\s*const mods = probeMods/)
-  assert.match(puzzle, /if \(this\.modProbeChild === child\) this\.modProbeChild = null/)
-  const stopBody = puzzle.match(/emergencyStop\(reason = 'shortcut'\) \{([\s\S]*?)\n  \}/)?.[1] || ''
-  assert.doesNotMatch(stopBody, /this\.modProbeChild = null/)
-  assert.doesNotMatch(stopBody, /release\(MOD_PROBE_OWNER\)/)
-})
-
 test('紧急取消只由统一停止入口汇总提示', () => {
   assert.equal(isEmergencyCancellation({ canceled: true }), true)
   assert.equal(isEmergencyCancellation({ error: { code: 'EMERGENCY_STOPPED' } }), true)
-  assert.equal(isEmergencyCancellation({ error: { code: 'PUZZLE_ANALYSIS_FAILED' } }), false)
-
-  const scriptService = source('src/utils/scriptService.js')
-  const puzzleStore = source('src/stores/puzzle.js')
-  const puzzleView = [
-    source('src/domains/puzzle/PuzzleView.vue'),
-    source('src/domains/puzzle/components/PuzzleInventoryCard.vue'),
-    source('src/domains/puzzle/components/PuzzleSolutionCard.vue')
-  ].join('\n')
-  assert.match(scriptService, /if \(isEmergencyCancellation\(result\)\) return result/)
-  assert.match(puzzleStore, /if \(isEmergencyCancellation\(response\)\) return response/)
-  assert.match(puzzleView, /if \(isEmergencyCancellation\(response\)\) return/)
+  assert.equal(isEmergencyCancellation({ error: { code: 'SCRIPT_EXECUTION_FAILED' } }), false)
 })
 })()
 

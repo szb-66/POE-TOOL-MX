@@ -846,7 +846,6 @@ test('IPC 与全部 Python 窗口识别脚本接入同一热更新契约', () =>
     'bag_auto_stash_template.py',
     'chaos_recipe_pick_template.py',
     'stash_pickup_template.py',
-    'puzzle_analyzer.py',
     'stash_tab_selector.py',
     'foreground_watcher.py',
     'faustus_market_repricing.py'
@@ -1599,7 +1598,7 @@ test('模板文件名按运行模式隔离：安装版固定名，开发版追�
   assert.equal(resolveTemplateFileName('stash_title.png', false), 'stash_title.dev.png')
   assert.equal(assertBagTemplateTarget('inventoryTitle', false), 'inventory_title.dev.png')
   assert.equal(assertBagTemplateTarget('junfengRewardTitle', false), 'junfeng_reward_title.dev.png')
-  assert.equal(assertBagTemplateTarget('allflameReceiverTitle', false), 'allflame_receiver_title.dev.png')
+  assert.throws(() => assertBagTemplateTarget('allflameReceiverTitle', false), /不支持的模板目标/)
   assert.throws(() => assertBagTemplateTarget('../../evil', false), /不支持的模板目标/)
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'bag-template-mode-'))
   try {

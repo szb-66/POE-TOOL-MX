@@ -8,8 +8,7 @@ export const BUSINESS_OVERLAY_THEME_CLASS = 'business-overlay-theme'
 export const BUSINESS_OVERLAY_ROUTES = Object.freeze([
   '/sanctum-overlay', '/sanctum-control-overlay',
   '/loading-feedback-overlay',
-  '/puzzle-overlay',
-  '/chart-recognition-feedback',
+  '/recognition-feedback-overlay',
   '/mechanic-feedback-overlay',
   '/overlay',
   '/story-overlay',

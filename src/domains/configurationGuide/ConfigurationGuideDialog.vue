@@ -159,24 +159,11 @@ function collectOverlayConfiguration(moduleId) {
       preset: presets.currentItemPreset
     })
   }
-  const kind = presets.mapRollingKind
-  const preset = kind === 'chart'
-    ? presets.currentChartPreset
-    : kind === 'heist'
-      ? presets.currentHeistPreset
-      : presets.currentMapPreset
-  const stored = kind === 'chart'
-    ? preset?.chart
-    : kind === 'heist'
-      ? preset?.heist
-      : preset?.map
+  const kind = presets.mapRollingKind === 'heist' ? 'heist' : 'atlas'
+  const preset = kind === 'heist' ? presets.currentHeistPreset : presets.currentMapPreset
+  const stored = kind === 'heist' ? preset?.heist : preset?.map
   const mapConfig = stored
-    ? getActiveMapRollingConfig(
-      kind === 'chart' ? {} : stored,
-      kind === 'chart' ? stored : null,
-      kind,
-      getActiveServerContext().id
-    )
+    ? getActiveMapRollingConfig(stored, null, kind, getActiveServerContext().id)
     : null
   return collectMapConfigurationIssues({
     inventory: settings.inventory,

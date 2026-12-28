@@ -11,8 +11,6 @@ import {
 import { useInterfaceDetectionStore } from './interfaceDetection.js'
 import { reportDiagnosticFailure, reportDiagnosticRecovery } from '@/utils/diagnostics.js'
 
-const ALLFLAME_LEGACY_MIGRATION_KEY = 'allflameReceiverLegacyMigrated:v1'
-
 const emptyStats = () => ({
   scannedSlots: 0,
   stashedSlots: 0,
@@ -27,7 +25,6 @@ export const useBagStore = defineStore('bag', () => {
   const defaults = createDefaultBagSettings()
   const interfaceDetectionStore = useInterfaceDetectionStore()
   const moduleEnabled = ref(defaults.moduleEnabled)
-  const allflameReceiverEnabled = ref(defaults.allflameReceiverEnabled)
   const forceUniqueStash = ref(defaults.forceUniqueStash)
   const visualOccupancyEnabled = ref(defaults.visualOccupancyEnabled)
   const speedMode = ref(defaults.speedMode)
@@ -42,7 +39,6 @@ export const useBagStore = defineStore('bag', () => {
   const isGameForeground = ref(null)
   const isInventoryMatched = ref(false)
   const isStashMatched = ref(false)
-  const isAllflameReceiverMatched = ref(false)
   const isStashing = ref(false)
   const stashProgress = ref(0)
   const stashStats = ref(emptyStats())
@@ -53,7 +49,6 @@ export const useBagStore = defineStore('bag', () => {
     try {
       localStorage.setItem('bagSettings', JSON.stringify({
         moduleEnabled: moduleEnabled.value,
-        allflameReceiverEnabled: allflameReceiverEnabled.value,
         forceUniqueStash: forceUniqueStash.value,
         visualOccupancyEnabled: visualOccupancyEnabled.value,
         speedMode: speedMode.value,
@@ -68,7 +63,6 @@ export const useBagStore = defineStore('bag', () => {
   function applySettings(raw) {
     const normalized = normalizeBagSettings(raw)
     moduleEnabled.value = normalized.moduleEnabled
-    allflameReceiverEnabled.value = normalized.allflameReceiverEnabled
     forceUniqueStash.value = normalized.forceUniqueStash
     visualOccupancyEnabled.value = normalized.visualOccupancyEnabled
     speedMode.value = normalized.speedMode
@@ -80,13 +74,6 @@ export const useBagStore = defineStore('bag', () => {
     try {
       const raw = JSON.parse(localStorage.getItem('bagSettings') || '{}')
       applySettings(raw)
-      // 永火接收舱已迁入过期赛季统一管理：首次升级默认关闭开关，保留已有模板配置。
-      if (!localStorage.getItem(ALLFLAME_LEGACY_MIGRATION_KEY)) {
-        if (allflameReceiverEnabled.value) {
-          allflameReceiverEnabled.value = false
-        }
-        localStorage.setItem(ALLFLAME_LEGACY_MIGRATION_KEY, '1')
-      }
     } catch (error) {
       applySettings({})
       console.error('加载背包设置失败:', error)
@@ -94,7 +81,6 @@ export const useBagStore = defineStore('bag', () => {
   }
 
   function setModuleEnabled(enabled) { moduleEnabled.value = Boolean(enabled); saveSettings() }
-  function setAllflameReceiverEnabled(enabled) { allflameReceiverEnabled.value = Boolean(enabled); saveSettings() }
   function setForceUniqueStash(enabled) { forceUniqueStash.value = Boolean(enabled); saveSettings() }
   function setVisualOccupancyEnabled(enabled) { visualOccupancyEnabled.value = Boolean(enabled); saveSettings() }
   function setSpeedMode(mode) { speedMode.value = normalizeBagSpeedMode(mode); saveSettings() }
@@ -119,7 +105,6 @@ export const useBagStore = defineStore('bag', () => {
     isGameForeground.value = typeof detail.foreground === 'boolean' ? detail.foreground : null
     isInventoryMatched.value = Boolean(detail.inventoryReady)
     isStashMatched.value = Boolean(detail.stashReady ?? detail.ready)
-    isAllflameReceiverMatched.value = Boolean(detail.allflameReceiverReady)
   }
   function setStashingStatus(status, payload = {}) {
     isStashing.value = Boolean(status)
@@ -181,7 +166,6 @@ export const useBagStore = defineStore('bag', () => {
     isGameForeground.value = null
     isInventoryMatched.value = false
     isStashMatched.value = false
-    isAllflameReceiverMatched.value = false
     isStashing.value = false
     resetRunStats()
   }
@@ -190,9 +174,9 @@ export const useBagStore = defineStore('bag', () => {
   loadSettings()
 
   return {
-    moduleEnabled, allflameReceiverEnabled, forceUniqueStash, visualOccupancyEnabled, speedMode, speedProfile, templates, matchThreshold, blacklist, inventoryLayout,
-    isDetecting, isReloading, isMatched, isGameForeground, isInventoryMatched, isStashMatched, isAllflameReceiverMatched, isStashing, stashProgress, stashStats, lastStopReason, lastFailure,
-    setModuleEnabled, setAllflameReceiverEnabled, setForceUniqueStash, setVisualOccupancyEnabled, setSpeedMode, setSpeedProfile,
+    moduleEnabled, forceUniqueStash, visualOccupancyEnabled, speedMode, speedProfile, templates, matchThreshold, blacklist, inventoryLayout,
+    isDetecting, isReloading, isMatched, isGameForeground, isInventoryMatched, isStashMatched, isStashing, stashProgress, stashStats, lastStopReason, lastFailure,
+    setModuleEnabled, setForceUniqueStash, setVisualOccupancyEnabled, setSpeedMode, setSpeedProfile,
     setTemplateRegion, applyTemplateCapture, clearCaptureMetadata, setMatchThreshold, setBlacklist, setInventoryLayout,
     setDetectionStatus, setMatchedStatus, setStashingStatus, setStopReason,
     resetRunStats, resetStates, saveSettings, loadSettings, resetSettings

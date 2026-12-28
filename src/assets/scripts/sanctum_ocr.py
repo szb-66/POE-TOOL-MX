@@ -1,9 +1,73 @@
 """Room OCR evidence and frozen-image OCR. No window or input operations."""
 import base64
 import math
+from pathlib import Path
 import cv2
 import numpy as np
-from chart_mods_probe import prepare_ocr_image, unpack_ocr_output
+
+
+def create_rapidocr_engine():
+    import rapidocr
+    from rapidocr import RapidOCR
+    model_root = str(Path(rapidocr.__file__).resolve().parent / "models")
+    return RapidOCR(params={"Global.model_root_dir": model_root})
+
+
+def unpack_ocr_output(output):
+    if output is None:
+        return [], [], []
+    boxes = getattr(output, "boxes", None)
+    texts = getattr(output, "txts", None)
+    if texts is None:
+        texts = getattr(output, "texts", None)
+    scores = getattr(output, "scores", None)
+    if boxes is not None and texts is not None:
+        score_values = [1] * len(texts) if scores is None else scores
+        return list(boxes), [str(x) for x in texts], [float(x) for x in score_values]
+    if isinstance(output, (list, tuple)) and len(output) >= 1:
+        rows = output[0] if len(output) == 2 and isinstance(output[0], list) else output
+        parsed = [row for row in rows if isinstance(row, (list, tuple)) and len(row) >= 3]
+        return [row[0] for row in parsed], [str(row[1]) for row in parsed], [float(row[2]) for row in parsed]
+    return [], [], []
+
+
+def prepare_ocr_image(image):
+    return cv2.cvtColor(image, cv2.COLOR_BGR2RGB) if image.shape[2] == 3 else image
+
+
+def ordered_texts(engine, image, min_confidence):
+    """按阅读顺序返回 OCR 文本: 先按行(y)再按水平位置(x)排序。"""
+    output = engine(prepare_ocr_image(image))
+    boxes, ocr_texts, scores = unpack_ocr_output(output)
+    rows = [
+        (box, str(text).strip(), float(score))
+        for box, text, score in zip(boxes, ocr_texts, scores)
+        if float(score) >= min_confidence and str(text).strip()
+    ]
+    if not rows:
+        return []
+
+    def geometry(row):
+        box = row[0]
+        return (
+            (float(box[0][1]) + float(box[2][1])) / 2,
+            max(1.0, float(box[2][1]) - float(box[0][1])),
+        )
+
+    lines = []
+    for row in sorted(rows, key=lambda item: geometry(item)[0]):
+        center, height = geometry(row)
+        if lines:
+            line_centers = [geometry(item)[0] for item in lines[-1]]
+            line_heights = [geometry(item)[1] for item in lines[-1]]
+            if abs(center - sum(line_centers) / len(line_centers)) <= min(height, max(line_heights)) * 0.5:
+                lines[-1].append(row)
+                continue
+        lines.append([row])
+    return [
+        "".join(text for _box, text, _score in sorted(line, key=lambda item: float(item[0][0][0])))
+        for line in lines
+    ]
 
 
 def room_body_region(image):

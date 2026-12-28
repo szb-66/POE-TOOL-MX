@@ -102,7 +102,7 @@ test('背包设置只输出当前格式字段并补齐默认黑名单', () => {
     templates: { stashTitle: 'stash.png', inventoryTitle: 'inventory.png' }
   })
   assert.equal(settings.moduleEnabled, true)
-  assert.equal(settings.allflameReceiverEnabled, false)
+  assert.equal('allflameReceiverEnabled' in settings, false)
   assert.equal(settings.forceUniqueStash, false)
   assert.equal('immediateStash' in settings, false)
   assert.equal('showStashButtonOnlyWhenReady' in settings, false)
@@ -110,7 +110,7 @@ test('背包设置只输出当前格式字段并补齐默认黑名单', () => {
   assert.deepEqual(settings.blacklist, [])
   assert.equal('buttonPosition' in settings, false)
   assert.equal(settings.templates.stashTitle, 'stash.png')
-  assert.equal(settings.templates.allflameReceiverTitle, '')
+  assert.equal('allflameReceiverTitle' in settings.templates, false)
   assert.deepEqual(settings.inventoryLayout, {
     extraEnabled: false,
     extraColumns: 6,
@@ -227,7 +227,7 @@ test('运行配置包含模板区域、网格、黑名单和全局自动操作�
   assert.equal(config.operationDelayMs, 180)
   assert.equal(config.forceUniqueStash, true)
   assert.equal(config.moduleEnabled, false)
-  assert.equal(config.allflameReceiverEnabled, false)
+  assert.equal('allflameReceiverEnabled' in config, false)
   assert.equal('immediateStash' in config, false)
   assert.equal('showStashButtonOnlyWhenReady' in config, false)
   assert.equal('delays' in config, false)
@@ -269,10 +269,8 @@ test('背包页面提供额外背包与逐格禁用布局，并在模块启用�
   assert.match(source, /matchMode: draftRule\.value\.matchMode,[\s\S]*enabled: true/)
 })
 
-test('存取页面仅保留普通仓库入库并将永火接收舱收纳至过期赛季页', () => {
+test('存取页面仅保留普通仓库入库，无已下线永火接收舱引用', () => {
   const source = readFileSync(new URL('../src/domains/bag/BagView.vue', import.meta.url), 'utf8')
-  const puzzleView = readFileSync(new URL('../src/domains/puzzle/PuzzleView.vue', import.meta.url), 'utf8')
-  const allflameTab = readFileSync(new URL('../src/domains/puzzle/AllflameReceiverTab.vue', import.meta.url), 'utf8')
   assert.match(source, /传奇强入/)
   assert.match(source, /bagStore\.forceUniqueStash/)
   assert.match(source, /setForceUniqueStash\(forceUniqueStash\)[\s\S]*applyBagRuntimePatch\(\{ forceUniqueStash \}\)/)
@@ -289,14 +287,6 @@ test('存取页面仅保留普通仓库入库并将永火接收舱收纳至过�
   assert.match(source, /content="命中任一规则的物品会留在背包；统计按扫描格数计算。"/)
   assert.match(source, /aria-label="物品黑名单说明"/)
   assert.doesNotMatch(source, /运行中修改从下一轮入库生效|新规则从下一轮入库生效|识别模板已移动/)
-  assert.match(puzzleView, /过期赛季/)
-  assert.match(puzzleView, /S30 海图/)
-  assert.match(puzzleView, /S30 永火接收舱/)
-  assert.match(puzzleView, /AllflameReceiverTab/)
-  assert.match(allflameTab, /永火接收舱一键入库/)
-  assert.match(allflameTab, /bagStore\.allflameReceiverEnabled/)
-  assert.match(allflameTab, /type="allflameReceiverTitle"/)
-  assert.match(allflameTab, /region-key="allflameReceiverRegion"/)
 })
 
 test('Python 黑名单支持精确匹配、旧规则迁移和单项启停', () => {
@@ -809,69 +799,27 @@ print(json.dumps({
   assert.deepEqual(outcome.empty_no_seq, ['empty', ''])
 })
 
-test('Python 永火接收舱与背包连续两次匹配后独立就绪', () => {
-  const code = `
-import importlib.util, json, sys
-sys.dont_write_bytecode = True
-spec = importlib.util.spec_from_file_location("bag", ${JSON.stringify(scriptPath)})
-module = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(module)
-events = []
-class Matcher:
-    valid = True
-    checks = 0
-    def __init__(self, config): pass
-    def check_interface(self):
-        Matcher.checks += 1
-        return {
-            "stashMatched": False,
-            "rewardMatched": False,
-            "inventoryMatched": True,
-            "allflameReceiverMatched": True
-        }, {"stashScore": 0, "inventoryScore": 1, "rewardScore": 0, "allflameReceiverScore": 1}
-module.InterfaceMatcher = Matcher
-module.is_game_foreground = lambda: True
-module.get_game_client_bounds = lambda: {"left": 1}
-module.emit = lambda event, **payload: events.append({"event": event, **payload})
-def sleep(_delay):
-    if Matcher.checks >= 2:
-        module.is_running = False
-module.time.sleep = sleep
-result = module.run_detection({})
-print(json.dumps({"result": result, "events": events}))
-`
-  const result = spawnSync(runtimePython, ['-c', code], { encoding: 'utf8', env: { ...process.env, PYTHONUTF8: '1', PYTHONIOENCODING: 'utf-8' } })
-  assert.equal(result.status, 0, result.stderr)
-  const values = JSON.parse(result.stdout)
-  assert.equal(values.result, 0)
-  assert.equal(values.events[1].allflameReceiverReady, false)
-  assert.equal(values.events.at(-1).ready, false)
-  assert.equal(values.events.at(-1).stashReady, false)
-  assert.equal(values.events.at(-1).allflameReceiverReady, true)
-})
-
-test('永火接收舱设置独立迁移并按已启用目标校验模板', () => {
+test('老配置中的永火接收舱字段在规范化时静默忽略，普通仓库模板校验不受影响', () => {
   const settings = normalizeBagSettings({
+    moduleEnabled: true,
     allflameReceiverEnabled: true,
     templates: {
+      stashTitle: 'stash.png',
       inventoryTitle: 'inventory.png',
       allflameReceiverTitle: 'receiver.png',
+      stashRegion: { left: 1, top: 1, right: 10, bottom: 10 },
       inventoryRegion: { left: 1, top: 1, right: 10, bottom: 10 },
       allflameReceiverRegion: { left: 2, top: 2, right: 12, bottom: 12 }
     }
   })
-  assert.equal(settings.moduleEnabled, false)
-  assert.equal(settings.allflameReceiverEnabled, true)
-  assert.equal(settings.templates.allflameReceiverCapture, null)
+  assert.equal(settings.moduleEnabled, true)
+  assert.equal('allflameReceiverEnabled' in settings, false)
+  assert.equal('allflameReceiverTitle' in settings.templates, false)
 
   const config = buildBagRuntimeConfig(settings, {
     inventory: { startPos: { x: 10, y: 20 }, slotSize: { w: 30, h: 40 } }
   })
   assert.equal(validateBagRuntimeConfig(config), '')
-  assert.equal(validateBagRuntimeConfig({
-    ...config,
-    templates: { ...config.templates, allflameReceiverTitle: '' }
-  }), '请先配置永火接收舱标题模板')
 })
 
 test('Python Ctrl+C 无响应一次即判空格，不再重复确认', () => {
@@ -1882,18 +1830,15 @@ test('扫描控制只聚焦和读取既有页面，不发送背包快捷键或�
   assert.doesNotMatch(scanBody, /select_currency_stash_tab|ctrl_click|keyboard\.press|keyboard\.send|open_inventory|open_stash/)
 })
 
-test('普通入库与永火接收舱共用单一检测消费者和执行接口并由各自模块托管启停', () => {
+test('普通入库使用单一检测消费者和执行接口并由 bag 模块托管启停', () => {
   const ipcSource = readFileSync(new URL('../electron/modules/ipc/bag.js', import.meta.url), 'utf8')
   const controllerSource = readFileSync(new URL('../electron/modules/bag/sessionController.js', import.meta.url), 'utf8')
   const serviceSource = readFileSync(new URL('../src/utils/bagService.js', import.meta.url), 'utf8')
   const action = readFileSync(scriptUrl, 'utf8').slice(readFileSync(scriptUrl, 'utf8').indexOf('def run_stash'))
   assert.match(controllerSource, /config\?\.module_enabled && \(state\?\.stashReady \?\? state\?\.ready\)/)
-  assert.match(controllerSource, /config\?\.allflame_receiver_enabled && state\?\.allflameReceiverReady/)
   assert.match(controllerSource, /applyDetectionState\(state\)/)
   assert.match(serviceSource, /suspendNormalBagRuntime/)
-  assert.match(serviceSource, /suspendAllflameReceiverRuntime/)
-  assert.match(serviceSource, /currentConfig\(\{ moduleEnabled: false \}\)/)
-  assert.match(serviceSource, /currentConfig\(\{ allflameReceiverEnabled: false \}\)/)
+  assert.match(serviceSource, /await electronApi\.bag\.stopDetection\(\)/)
   assert.equal((ipcSource.match(/ipcMain\.handle\('start-bag-stash'/g) || []).length, 1)
   assert.doesNotMatch(action, /allflame|receiver|InterfaceMatcher|check_interface/)
 })

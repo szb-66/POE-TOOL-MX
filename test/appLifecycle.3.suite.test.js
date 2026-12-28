@@ -100,7 +100,7 @@ const source = file => readFileSync(new URL(`../${file}`, import.meta.url), 'utf
 test('真实模块启动链路在国服与国际服均按保存配置恢复四类存取与配方任务且不改持久开关', async () => {
   for (const serverId of ['international', 'cn']) {
     const disk = new Map([
-      ['bag', JSON.stringify({ moduleEnabled: true, allflameReceiverEnabled: true })],
+      ['bag', JSON.stringify({ moduleEnabled: true })],
       ['stash', JSON.stringify({ enabled: true })],
       ['junfeng', JSON.stringify({ enabled: true })],
       ['bestiary', JSON.stringify({ enabled: true })],
@@ -154,14 +154,13 @@ test('真实模块启动链路在国服与国际服均按保存配置恢复四�
       useBagStore: () => bagStore, useStashPickupStore: () => stores.stash, useJunfengStore: () => stores.junfeng, useBestiaryStore: () => stores.bestiary, useChaosRecipeStore: () => stores.chaos,
       useFeatureModulesStore: () => ({ enabledFeatures: [{ id: 'bag' }], isEnabled: () => true }),
       registerFeatureRuntimeAdapter: () => () => {}, setFeatureShortcutSynchronizer() {}, reportFeatureStartupEvent() {},
-      ...Object.fromEntries(['useBatchCraftingStore', 'useCombatStore', 'useMapMechanicRollerStore', 'usePriceCheckStore', 'usePuzzleStore', 'useScriptStore', 'useStoryStore', 'useFaustusStore', 'useMapTrackerStore'].map(name => [name, () => ({})]))
+      ...Object.fromEntries(['useBatchCraftingStore', 'useCombatStore', 'useMapMechanicRollerStore', 'usePriceCheckStore', 'useScriptStore', 'useStoryStore', 'useFaustusStore', 'useMapTrackerStore'].map(name => [name, () => ({})]))
     }
     const installText = source('src/features/installFeatureRuntime.js').replace(/^import\s+[\s\S]*?\sfrom\s+['"][^'"]+['"]\r?\n/gm, '').replace('export function installFeatureRuntime', 'function installFeatureRuntime')
     vm.runInNewContext(`${installText}\nglobalThis.install = installFeatureRuntime`, scope)
     const warnings = await scope.install({ router: {} }).initialize()
     assert.equal(warnings.length, 0, serverId)
     assert.equal(bagStore.moduleEnabled, true)
-    assert.equal(bagStore.allflameReceiverEnabled, true)
     assert.equal(starts, 1)
     assert.deepEqual(runtime, [['stash', true], ['junfeng', true], ['bestiary', true], ['chaos', true]])
     assert.equal(writes, 0)
@@ -277,13 +276,12 @@ test('国际服启动监听背包状态但不恢复入库检测或写入持久�
   const start = text.indexOf('export function ensureBagAutomationListeners(')
   const declaration = text.slice(start, text.indexOf('\nexport function disposeBagAutomation', start)).replaceAll('export ', '')
   let starts = 0, saves = 0
-  const store = { moduleEnabled: true, allflameReceiverEnabled: true, saveSettings: () => saves++ }
+  const store = { moduleEnabled: true, saveSettings: () => saves++ }
   const api = { events: new Proxy({}, { get: () => () => () => {} }) }
   const init = new Function('useBagStore', 'electronApi', 'startBagDetection', `let initialized = false; let disposers = []; ${declaration}; return initBagAutomation`)(
     () => store, api, async () => { starts++ })
   await init({ restoreEnabled: false })
   assert.equal(store.moduleEnabled, false)
-  assert.equal(store.allflameReceiverEnabled, false)
   assert.equal(starts, 0)
   assert.equal(saves, 0)
 })
@@ -1112,7 +1110,7 @@ test('已有国服配置保留，五大模块预设与战斗配置共享，坐�
 
 test('国际服直接 IPC 和浮窗不能绕过门禁，切换时国服也拒绝新任务，停止始终可用', async () => {
   assert.equal(serverChannelFailure(serverContext(), 'execute-python'), null)
-  for (const channel of ['execute-python', 'generate-and-execute-script', 'puzzle-analyze']) {
+  for (const channel of ['execute-python', 'generate-and-execute-script']) {
     assert.equal(serverChannelFailure(serverContext('international'), channel).code, 'SERVER_FEATURE_UNAVAILABLE')
   }
   for (const channel of ['crafting-create-manual-session', 'crafting-create-manual-session-v2', 'crafting-import-clipboard-session', 'crafting-apply-manual-action']) {

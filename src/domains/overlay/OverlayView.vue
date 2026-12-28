@@ -88,7 +88,7 @@ const batchRecoveryChecked = ref(false)
 let outputLineBuffer = ''
 let overlayRunResetCount = 0
 let overlayFailureEventCount = 0
-const isMapCategory = (category) => category === '异界地图' || category === '地图' || ['海图', '契约', '蓝图'].includes(category)
+const isMapCategory = (category) => category === '异界地图' || category === '地图' || ['契约', '蓝图'].includes(category)
 const isAutoScanBatch = computed(() => activeBatchMode.value === 'auto-scan' || batchProgress.value?.mode === 'auto-scan')
 const isSnapshotBatch = computed(() => Boolean(batchRecoveryCheckpoint.value) || activeBatchMode.value === 'snapshot' || (Boolean(batchProgress.value) && !isAutoScanBatch.value))
 const canResumeBatch = computed(() => isStopped.value && !isCompleted.value && stopTermination.value === 'abnormal' && Boolean(batchRecoveryCheckpoint.value?.recoverable))

@@ -543,7 +543,7 @@ export function registerPythonHandlers(python, window, fileWatcher, { server, lo
           if (scriptEvent?.event === 'map-stats-updated') {
             latestMapStats = normalizeMapStatsSnapshot(scriptEvent)
             overlayDispatcher.send('update-overlay', {
-              category: trusted.preset?.map?.targetKind === 'heist' ? '契约' : trusted.preset?.map?.targetKind === 'chart' ? '海图' : '地图',
+              category: trusted.preset?.map?.targetKind === 'heist' ? '契约' : '地图',
               rollingTarget: trusted.preset?.map?.targetKind || 'atlas',
               mapStats: latestMapStats
             })

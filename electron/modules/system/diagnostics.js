@@ -19,7 +19,7 @@ export const DIAGNOSTIC_TIERS = new Set(['basic', 'detailed'])
 
 export const DIAGNOSTIC_AREAS = new Set([
   'system', 'shortcuts', 'items', 'bag', 'map', 'combat', 'story', 'shop',
-  'priceCheck', 'crafting', 'stashPickup', 'puzzle', 'junfeng',
+  'priceCheck', 'crafting', 'stashPickup', 'junfeng',
   'localization', 'marketLocalization', 'sanctum', 'mapTracker', 'faustus',
   'pobExport', 'pobAdvisor', 'stashValuation', 'pobLauncher', 'analysisRules',
   'clientEvents', 'update'
@@ -65,7 +65,7 @@ export const DIAGNOSTIC_CAPTURE_STATUSES = new Set([
 
 export const MODULE_IDS = new Set([
   'items', 'bag', 'map', 'combat', 'story', 'shop', 'priceCheck', 'crafting',
-  'stashPickup', 'puzzle', 'junfeng',
+  'stashPickup', 'junfeng',
   'localization', 'marketLocalization', 'sanctum', 'mapTracker', 'faustus',
   'pobExport', 'pobAdvisor', 'stashValuation', 'pobLauncher', 'analysisRules',
   'clientEvents', 'update'
@@ -964,32 +964,6 @@ export function extractDiagnosticsSummary(snapshot = {}) {
   }
 }
 
-export function sanitizePuzzleFailureEvidenceSummary(value = null) {
-  const evidence = value?.evidence
-  const occurredAt = safeIsoTimestamp(evidence?.occurredAt)
-  const referenceId = /^[a-f0-9-]{36}$/i.test(String(evidence?.referenceId || '')) ? String(evidence.referenceId).toLowerCase() : null
-  const integrity = ['ready', 'complete', 'partial', 'unavailable'].includes(value?.integrity?.status)
-    ? value.integrity.status
-    : value?.success === false ? 'unavailable' : 'ready'
-  return {
-    available: Boolean(referenceId && occurredAt),
-    integrity: {
-      status: integrity,
-      reasons: (Array.isArray(value?.integrity?.reasons) ? value.integrity.reasons : [])
-        .map(String).filter(item => /^[A-Z][A-Z0-9_]{1,80}$/.test(item)).slice(0, 64)
-    },
-    ...(referenceId && occurredAt ? {
-      referenceId,
-      occurredAt,
-      attemptCount: Math.max(0, Math.floor(Number(evidence.attemptCount) || 0)),
-      estimatedBytes: Math.max(0, Math.floor(Number(evidence.estimatedBytes) || 0)),
-      completeness: evidence.completeness === 'complete' ? 'complete' : 'partial',
-      completenessReasons: (Array.isArray(evidence.completenessReasons) ? evidence.completenessReasons : [])
-        .map(String).filter(item => /^[A-Z][A-Z0-9_]{1,80}$/.test(item)).slice(0, 64)
-    } : {})
-  }
-}
-
 export function createDiagnosticsSnapshot({
   tier = 'basic',
   diagnosticId = randomUUID(),
@@ -1019,7 +993,6 @@ export function createDiagnosticsSnapshot({
   context = { mode: 'snapshot' },
   device = {},
   deviceAvailability = {},
-  puzzleFailureEvidence = null,
   logs = null,
   priceCheckErrors = [],
   networkProbes = [],
@@ -1109,7 +1082,6 @@ export function createDiagnosticsSnapshot({
     findings,
     recentEventSummary,
     ...detailedFields,
-    puzzleRecognitionFailureEvidence: sanitizePuzzleFailureEvidenceSummary(puzzleFailureEvidence),
     coverage: {
       schemaVersion: DIAGNOSTICS_SCHEMA_VERSION,
       tier: safeTier,

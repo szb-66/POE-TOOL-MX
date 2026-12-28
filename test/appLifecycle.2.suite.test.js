@@ -1034,12 +1034,12 @@ test('诊断会话关联事件、15 分钟超时且不关联后续事件', async
   const { store } = await temporaryStore(t, {
     appVersion: '1.0.4', sessionId: '11111111-1111-4111-8111-111111111111', now: () => now
   })
-  const started = await store.startCapture({ area: 'puzzle', symptom: 'wrong_result' })
+  const started = await store.startCapture({ area: 'map', symptom: 'wrong_result' })
   assert.equal(started.success, true)
-  await store.record({ area: 'puzzle', operation: 'analysis', outcome: 'failed',
+  await store.record({ area: 'map', operation: 'analysis', outcome: 'failed',
     reasonCode: 'ocr_failed', stageCode: 'recognition' })
   now += 15 * 60 * 1000 + 1
-  await store.record({ area: 'puzzle', operation: 'analysis', outcome: 'failed', reasonCode: 'ocr_failed' })
+  await store.record({ area: 'map', operation: 'analysis', outcome: 'failed', reasonCode: 'ocr_failed' })
   const result = await store.read()
   assert.equal(result.lastCapture.status, 'timed_out')
   assert.equal(result.events[0].captureId, started.capture.captureId)
@@ -1051,10 +1051,10 @@ test('诊断会话不会与开始前一分钟内的同类故障合并', async (t
   const { store } = await temporaryStore(t, {
     appVersion: '1.0.4', sessionId: '11111111-1111-4111-8111-111111111111', now: () => now
   })
-  const failure = { area: 'puzzle', operation: 'analysis', outcome: 'failed', reasonCode: 'ocr_failed', stageCode: 'recognition' }
+  const failure = { area: 'map', operation: 'analysis', outcome: 'failed', reasonCode: 'ocr_failed', stageCode: 'recognition' }
   await store.record(failure)
   now += 1000
-  const started = await store.startCapture({ area: 'puzzle', symptom: 'wrong_result' })
+  const started = await store.startCapture({ area: 'map', symptom: 'wrong_result' })
   await store.record(failure)
   const events = (await store.read()).events
   assert.equal(events.length, 2)
@@ -1137,7 +1137,7 @@ test('设备信息只保留兼容性字段且探测失败安全降级', () => {
   const snapshot = createDiagnosticsSnapshot({
     tier: 'detailed',
     device: result.device, deviceAvailability: result.availability,
-    context: { mode: 'capture', captureId: '33333333-3333-4333-8333-333333333333', area: 'puzzle',
+    context: { mode: 'capture', captureId: '33333333-3333-4333-8333-333333333333', area: 'map',
       symptom: 'wrong_result', status: 'completed', startedAt: '2026-08-14T00:00:00.000Z',
       endedAt: '2026-08-14T00:01:00.000Z' }
   })
@@ -1171,12 +1171,12 @@ test('诊断结论只聚合当前会话并优先未恢复的直接证据', () =>
   const captureId = '33333333-3333-4333-8333-333333333333'
   const common = { sessionId: '22222222-2222-4222-8222-222222222222', appVersion: '1.0.4' }
   const snapshot = createDiagnosticsSnapshot({
-    context: { mode: 'capture', captureId, area: 'puzzle', symptom: 'wrong_result', status: 'completed',
+    context: { mode: 'capture', captureId, area: 'map', symptom: 'wrong_result', status: 'completed',
       startedAt: '2026-08-14T00:00:00.000Z', endedAt: '2026-08-14T00:01:00.000Z' },
     recentEvents: [
-      { ...common, timestamp: '2026-08-13T00:00:00.000Z', area: 'puzzle', operation: 'analysis',
+      { ...common, timestamp: '2026-08-13T00:00:00.000Z', area: 'map', operation: 'analysis',
         outcome: 'failed', reasonCode: 'unknown_failure' },
-      { ...common, captureId, timestamp: '2026-08-14T00:00:10.000Z', area: 'puzzle', operation: 'analysis',
+      { ...common, captureId, timestamp: '2026-08-14T00:00:10.000Z', area: 'map', operation: 'analysis',
         outcome: 'failed', reasonCode: 'ocr_failed', stageCode: 'recognition', repeatCount: 2 }
     ]
   })
@@ -1190,7 +1190,7 @@ test('屏幕捕获诊断仅保留非敏感计数', () => {
   const event = sanitizeDiagnosticEvent({
     timestamp: '2026-08-14T00:00:00.000Z',
     sessionId: '11111111-1111-4111-8111-111111111111',
-    appVersion: '1.0.4', area: 'puzzle', operation: 'region_capture', outcome: 'failed',
+    appVersion: '1.0.4', area: 'map', operation: 'region_capture', outcome: 'failed',
     reasonCode: 'capture_source_not_found',
     metadata: { displayCount: 1, sourceCount: 1, usableSourceCount: 0, matchedDisplayCount: 0, displayId: 2020828493 }
   })
@@ -1245,34 +1245,6 @@ test('管理员状态探测异步执行并在进程内复用同一任务', async
   assert.equal(await first, true)
   assert.equal(await detect(), true)
   assert.equal(calls, 1)
-})
-
-test('诊断快照只暴露最近海图识别失败证据摘要和结构化完整性', () => {
-  const snapshot = createDiagnosticsSnapshot({
-    puzzleFailureEvidence: {
-      success: true,
-      evidence: {
-        referenceId: '11111111-1111-4111-8111-111111111111',
-        occurredAt: '2026-08-26T01:02:03Z',
-        attemptCount: 3,
-        estimatedBytes: 123456,
-        completeness: 'partial',
-        completenessReasons: ['IMAGE_ENCODING_FAILED', 'C:\\Users\\Private\\secret']
-      },
-      integrity: { status: 'partial', reasons: ['IMAGE_ENCODING_FAILED', 'POESESSID=secret'] }
-    }
-  })
-  assert.deepEqual(snapshot.puzzleRecognitionFailureEvidence, {
-    available: true,
-    integrity: { status: 'partial', reasons: ['IMAGE_ENCODING_FAILED'] },
-    referenceId: '11111111-1111-4111-8111-111111111111',
-    occurredAt: '2026-08-26T01:02:03.000Z',
-    attemptCount: 3,
-    estimatedBytes: 123456,
-    completeness: 'partial',
-    completenessReasons: ['IMAGE_ENCODING_FAILED']
-  })
-  assert.doesNotMatch(JSON.stringify(snapshot), /Private|POESESSID|secret/)
 })
 
 test('模块和健康状态只接受公开白名单且诊断文件名稳定', () => {

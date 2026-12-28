@@ -501,9 +501,7 @@ test('P1-4: 默认白名单补齐 Tencent/KG/Garena/TW 与繁体流亡黯道，�
     'src/assets/scripts/poe_runtime_common.py',
     'src/assets/scripts/bag_auto_stash_template.py',
     'src/assets/scripts/chaos_recipe_pick_template.py',
-    'src/assets/scripts/chart_mods_probe.py',
     'src/assets/scripts/faustus_market_repricing.py',
-    'src/assets/scripts/puzzle_analyzer.py',
     'src/assets/scripts/stash_tab_selector.py'
   ]) {
     const text = readRepo(relative).toLowerCase()

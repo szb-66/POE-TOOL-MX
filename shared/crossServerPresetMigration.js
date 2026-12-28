@@ -75,7 +75,6 @@ function isPresetBlank(key, preset) {
     return !hasAnyAffixCondition(preset.affixGroups)
   }
   if (key === 'mapPresets') return isMapProfileBlank(preset.map)
-  if (key === 'chartPresets') return isMapProfileBlank(preset.chart)
   if (key === 'heistPresets') return isMapProfileBlank(preset.heist)
   if (key === 'vendorRegexPresets') {
     return Object.values(preset.vendor || {}).every(group => !Array.isArray(group?.selectedIds) || group.selectedIds.length === 0)
@@ -108,7 +107,6 @@ const PRESET_LIST_SPECS = Object.freeze([
   { key: 'essencePresets', currentKey: 'currentEssencePresetId', defaultPrefix: 'essence_intl', defaultName: '默认预设（国际服）' },
   { key: 'harvestPresets', currentKey: 'currentHarvestPresetId', defaultPrefix: 'harvest_intl', defaultName: '默认预设（国际服）' },
   { key: 'mapPresets', currentKey: 'currentMapPresetId', defaultPrefix: 'map_intl', defaultName: '默认预设（国际服）' },
-  { key: 'chartPresets', currentKey: 'currentChartPresetId', defaultPrefix: 'chart_intl', defaultName: '默认预设（国际服）' },
   { key: 'heistPresets', currentKey: 'currentHeistPresetId', defaultPrefix: 'heist_intl', defaultName: '默认预设（国际服）' },
   { key: 'vendorRegexPresets', currentKey: 'currentVendorRegexPresetId', defaultPrefix: 'vendor_regex_intl', defaultName: '默认预设（国际服）' },
   { key: 'mapRegexPresets', currentKey: 'currentMapRegexPresetId', defaultPrefix: 'map_regex_intl', defaultName: '默认预设（国际服）' },

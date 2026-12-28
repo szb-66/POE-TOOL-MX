@@ -29,13 +29,7 @@ export function collectRunningModulesForTemplates(types = []) {
 
   const bagStore = useBagStore()
   if (bagStore.isStashing) {
-    if (targets.has('stashTitle')) add('背包安全入库')
-    if (targets.has('allflameReceiverTitle')) add('永火接收舱入库')
-    if (targets.has('inventoryTitle')) {
-      if (bagStore.moduleEnabled) add('背包安全入库')
-      if (bagStore.allflameReceiverEnabled) add('永火接收舱入库')
-      if (!bagStore.moduleEnabled && !bagStore.allflameReceiverEnabled) add('背包安全入库')
-    }
+    if (targets.has('stashTitle') || targets.has('inventoryTitle')) add('背包安全入库')
   }
 
   if (targets.has('stashTitle') || targets.has('inventoryTitle')) {
@@ -93,24 +87,20 @@ export async function reconcileModulesForClearedTemplates(clearedTypes = []) {
 
   const disabledModules = []
 
-  // 1. 背包安全入库 + 过期赛季永火接收舱（共享 bag 检测进程，合并处理防止中间态校验冲突）
+  // 1. 背包安全入库
   const bagStore = useBagStore()
   const disableNormalBag = Boolean(bagStore.moduleEnabled) && (cleared.has('stashTitle') || cleared.has('inventoryTitle'))
-  const disableAllflame = Boolean(bagStore.allflameReceiverEnabled) && (cleared.has('allflameReceiverTitle') || cleared.has('inventoryTitle'))
-  if (disableNormalBag || disableAllflame) {
+  if (disableNormalBag) {
     try {
       await suspendBagTargetsRuntime({
-        disableNormal: disableNormalBag,
-        disableAllflame,
+        disableNormal: true,
         persistDisable: true
       })
     } catch {
-      if (disableNormalBag) bagStore.setModuleEnabled(false)
-      if (disableAllflame) bagStore.setAllflameReceiverEnabled(false)
+      bagStore.setModuleEnabled(false)
       bagStore.resetStates()
     }
-    if (disableNormalBag) disabledModules.push('背包安全入库')
-    if (disableAllflame) disabledModules.push('永火接收舱入库')
+    disabledModules.push('背包安全入库')
   }
 
   // 2. 仓库自动取件

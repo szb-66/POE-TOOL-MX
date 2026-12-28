@@ -255,15 +255,13 @@ defineEmits(['confirm', 'restart', 'retry', 'resume-batch', 'rescan', 'relocate'
 const drag = createOverlayDrag((message) => electronApi.window.moveOverlay(message))
 
 const isMapMode = computed(() => (
-  ['异界地图', '地图', '海图', '契约', '蓝图'].includes(props.itemInfo?.category) || props.mapStats !== null
+  ['异界地图', '地图', '契约', '蓝图'].includes(props.itemInfo?.category) || props.mapStats !== null
 ))
 
 const rollingTargetLabel = computed(() => (
   props.itemInfo?.rollingTarget === 'heist' || ['契约', '蓝图'].includes(props.itemInfo?.category)
     ? '契约蓝图'
-    : props.itemInfo?.rollingTarget === 'chart' || props.itemInfo?.category === '海图'
-      ? '航海海图'
-      : '地图'
+    : '地图'
 ))
 
 const currencyUsageEntries = computed(() => {

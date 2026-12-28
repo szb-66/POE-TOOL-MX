@@ -25,11 +25,8 @@
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { electronApi } from '../../api/electron.js'
 
-const snapshot = ref({ kind: 'running', stage: 'shape', current: 0, total: 0, status: '' })
+const snapshot = ref({ kind: 'running', stage: 'starting', current: 0, total: 0, status: '' })
 const stageLabels = Object.freeze({
-  shape: '正在识别碎片形状',
-  copy: '正在读取碎片词缀',
-  border: '正在识别边缘词缀',
   starting: '正在加载识别组件',
   grid: '正在扫描市集格子'
 })
@@ -54,7 +51,7 @@ const resultIcon = computed(() => resultIcons[snapshot.value.status] || '•')
 let removeListener = null
 
 onMounted(() => {
-  removeListener = electronApi.puzzle.onRecognitionFeedbackUpdated(data => {
+  removeListener = electronApi.overlay.onRecognitionFeedbackUpdated(data => {
     snapshot.value = { ...snapshot.value, ...data }
   })
 })

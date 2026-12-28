@@ -34,7 +34,7 @@ export const INTERFACE_TEMPLATE_DEFINITIONS = Object.freeze([
     archived: false,
     debugColor: 'blue',
     debugLabel: '背包标题区域',
-    modules: Object.freeze(['bag-inbound', 'stash-pickup', 'junfeng', 'chaos-recipe', 'allflame-receiver'])
+    modules: Object.freeze(['bag-inbound', 'stash-pickup', 'junfeng', 'chaos-recipe'])
   }),
   Object.freeze({
     type: 'junfengRewardTitle',
@@ -84,21 +84,6 @@ export const INTERFACE_TEMPLATE_DEFINITIONS = Object.freeze([
     debugColor: '#10b981',
     debugLabel: '商人面板识别区域',
     modules: Object.freeze(['faustus'])
-  }),
-  Object.freeze({
-    type: 'allflameReceiverTitle',
-    regionKey: 'allflameReceiverRegion',
-    captureKey: 'allflameReceiverCapture',
-    label: '永火接收舱标题模板',
-    shortLabel: '永火接收舱标题',
-    guideKey: 'template.allflame-receiver-title',
-    groupId: 'legacy-season',
-    supportsAutoCapture: false,
-    supportsBuiltinMode: false,
-    archived: true,
-    debugColor: '#a855f7',
-    debugLabel: '永火接收舱标题区域',
-    modules: Object.freeze(['allflame-receiver'])
   })
 ])
 
@@ -135,7 +120,7 @@ export const INTERFACE_DETECTION_SETTINGS_GROUPS = Object.freeze([
   Object.freeze({
     id: 'storage-core',
     title: '存取与配方（核心共享）',
-    description: '背包安全入库、仓库自动取件、商店配方共用；君锋镇与永火接收舱共用背包标题。',
+    description: '背包安全入库、仓库自动取件、商店配方共用；君锋镇共用背包标题。',
     route: '/bag?tab=inbound',
     routeLabel: '前往入库',
     templateTypes: Object.freeze(['stashTitle', 'inventoryTitle']),
@@ -179,15 +164,6 @@ export const INTERFACE_DETECTION_SETTINGS_GROUPS = Object.freeze([
     templateTypes: Object.freeze([]),
     sanctumTitleKeys: Object.freeze(SANCTUM_PUBLIC_TITLE_DEFINITIONS.map(item => item.key)),
     archived: false
-  }),
-  Object.freeze({
-    id: 'legacy-season',
-    title: '过期赛季（S30 永火接收舱）',
-    description: '往期 S30 永火接收舱一键入库标题模板，仅国服过期赛季功能使用。',
-    route: '/puzzle?tab=s30-allflame',
-    routeLabel: '前往过期赛季',
-    templateTypes: Object.freeze(['allflameReceiverTitle']),
-    archived: true
   })
 ])
 
@@ -221,11 +197,6 @@ export const INTERFACE_DETECTION_MODULE_REQUIREMENTS = Object.freeze({
     label: '浮士德批量改价',
     file: 'src/domains/faustus/FaustusView.vue',
     templates: Object.freeze(['faustusMerchantTitle'])
-  }),
-  'allflame-receiver': Object.freeze({
-    label: '过期赛季 → S30 永火接收舱',
-    file: 'src/domains/puzzle/AllflameReceiverTab.vue',
-    templates: Object.freeze(['allflameReceiverTitle', 'inventoryTitle'])
   }),
   'sanctum': Object.freeze({
     label: '圣所 → 识别校准',

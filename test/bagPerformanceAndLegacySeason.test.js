@@ -5,6 +5,7 @@ import fs, { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { normalizeBagSettings } from '../shared/bagConfig.js'
 import { FEATURE_CATALOG, featureById } from '../src/features/featureCatalog.js'
 import { serverChannelFailure } from '../electron/modules/app/serverIpcPolicy.js'
 import { serverContext } from '../shared/serverMode.js'
@@ -17,49 +18,32 @@ const runtimePython = existsSync(bundledPython) ? bundledPython : 'python'
 
 const source = rel => readFileSync(path.join(projectRoot, rel), 'utf8')
 
-test('过期赛季统一收纳 S30 海图与 S30 永火接收舱并从存取与设置页剥离', () => {
-  const puzzleFeature = featureById('puzzle')
-  assert.equal(puzzleFeature.label, '过期赛季')
-  assert.equal(puzzleFeature.route, '/puzzle')
-  assert.equal(FEATURE_CATALOG.filter(item => item.id === 'puzzle').length, 1)
+test('过期赛季（S30 海图与 S30 永火接收舱）已彻底迁出主包且老配置字段静默忽略', () => {
+  assert.equal(featureById('puzzle'), null)
+  assert.equal(FEATURE_CATALOG.some(item => item.id === 'puzzle'), false)
 
   const bagView = source('src/domains/bag/BagView.vue')
   const settingsView = source('src/domains/settings/InterfaceDetectionSettings.vue')
-  const puzzleView = source('src/domains/puzzle/PuzzleView.vue')
-  const allflameTab = source('src/domains/puzzle/AllflameReceiverTab.vue')
-  const allflameService = source('src/domains/puzzle/allflameReceiverService.js')
-
   assert.doesNotMatch(bagView, /永火接收舱|allflameReceiverEnabled|allflameReceiverTitle/)
   assert.doesNotMatch(settingsView, /永火接收舱|allflameReceiverTitle|allflameReceiverRegion/)
-  assert.match(puzzleView, /过期赛季/)
-  assert.match(puzzleView, /S30 海图/)
-  assert.match(puzzleView, /S30 永火接收舱/)
-  assert.match(puzzleView, /AllflameReceiverTab/)
-  assert.match(allflameTab, /TemplateCaptureConfigurationField[\s\S]*allflameReceiverTitle/)
-  assert.match(allflameService, /isAllflameReceiverAvailable/)
-  assert.match(allflameService, /suspendAllflameReceiverRuntime/)
+
+  // 老用户持久化配置中的永火接收舱字段在规范化时静默忽略，不抛异常、不影响普通仓库入库
+  const normalized = normalizeBagSettings({
+    moduleEnabled: true,
+    allflameReceiverEnabled: true,
+    allflameReceiverTitle: { x: 1, y: 2 },
+    allflameReceiverRegion: { left: 10, top: 20, right: 30, bottom: 40 }
+  })
+  assert.equal(normalized.moduleEnabled, true)
+  assert.equal('allflameReceiverEnabled' in normalized, false)
+  assert.equal('allflameReceiverTitle' in normalized, false)
 })
 
-test('国际服 IPC 门禁拒绝启用过期赛季永火接收舱但允许普通仓库入库', () => {
+test('国服与国际服普通仓库入库均正常放行', () => {
   const intl = serverContext('international')
   const cn = serverContext('cn')
-
-  const blockedStart = serverChannelFailure(intl, 'start-bag-detection', false, [{ moduleEnabled: false, allflameReceiverEnabled: true }])
-  assert.equal(blockedStart?.code, 'SERVER_FEATURE_UNAVAILABLE')
-
-  const blockedUpdate = serverChannelFailure(intl, 'update-bag-runtime-config', false, [{ moduleEnabled: true, allflameReceiverEnabled: true }])
-  assert.equal(blockedUpdate?.code, 'SERVER_FEATURE_UNAVAILABLE')
-
-  assert.equal(serverChannelFailure(intl, 'start-bag-detection', false, [{ moduleEnabled: true, allflameReceiverEnabled: false }]), null)
-  assert.equal(serverChannelFailure(cn, 'start-bag-detection', false, [{ moduleEnabled: false, allflameReceiverEnabled: true }]), null)
-})
-
-test('永火接收舱老配置一次性迁移将开关默认关闭并保留模板与后续手动开启', () => {
-  const bagStoreSource = source('src/stores/bag.js')
-  assert.match(bagStoreSource, /ALLFLAME_LEGACY_MIGRATION_KEY = 'allflameReceiverLegacyMigrated:v1'/)
-  assert.match(bagStoreSource, /if \(!localStorage\.getItem\(ALLFLAME_LEGACY_MIGRATION_KEY\)\)/)
-  assert.match(bagStoreSource, /allflameReceiverEnabled\.value = false/)
-  assert.match(bagStoreSource, /localStorage\.setItem\(ALLFLAME_LEGACY_MIGRATION_KEY, '1'\)/)
+  assert.equal(serverChannelFailure(intl, 'start-bag-detection', false, [{ moduleEnabled: true }]), null)
+  assert.equal(serverChannelFailure(cn, 'start-bag-detection', false, [{ moduleEnabled: true }]), null)
 })
 
 test('启动速度优化：界面检测 store 不在启动时群发 IPC，君锋镇精简启动无训练或校准加载', () => {
@@ -97,12 +81,11 @@ matcher.config = {
         "inventory_region": {"left": 0, "top": 0, "right": 10, "bottom": 10},
         "stash_region": {"left": 0, "top": 0, "right": 10, "bottom": 10},
         "junfeng_reward_region": {"left": 0, "top": 0, "right": 10, "bottom": 10},
-        "allflame_receiver_region": {"left": 0, "top": 0, "right": 10, "bottom": 10},
     },
     "match_threshold": 0.8,
 }
 matcher._active_targets = {"inventory", "stash"}
-matcher.templates = {"inventory": object(), "stash": object(), "reward": object(), "allflame_receiver": object()}
+matcher.templates = {"inventory": object(), "stash": object(), "reward": object()}
 matcher._sct = None
 
 inventory_open = [False]
@@ -128,18 +111,16 @@ print(json.dumps({
     "capturedWhenOpen": captured_when_open,
     "closedStash": closed_matches["stashMatched"],
     "openStash": open_matches["stashMatched"],
-    "openAllflame": open_matches["allflameReceiverMatched"],
 }))
 `
   const result = spawnSync(runtimePython, ['-c', code], { encoding: 'utf8', env: { ...process.env, PYTHONUTF8: '1', PYTHONIOENCODING: 'utf-8' } })
   assert.equal(result.status, 0, result.stderr)
   const payload = JSON.parse(result.stdout.trim())
   assert.deepEqual(payload.loadedOnImport, [], '仅导入模块不应加载任何重型视觉或输入库')
-  assert.deepEqual(payload.capturedWhenClosed, ['inventory'], '背包未开时应短路跳过 stash 截屏，且不检测未启用的 reward/allflame')
+  assert.deepEqual(payload.capturedWhenClosed, ['inventory'], '背包未开时应短路跳过 stash 截屏，且不检测未启用的 reward')
   assert.deepEqual(payload.capturedWhenOpen, ['inventory', 'stash'], '背包打开后仅匹配活跃目标 inventory 与 stash')
   assert.equal(payload.closedStash, false)
   assert.equal(payload.openStash, true)
-  assert.equal(payload.openAllflame, false)
 })
 
 test('junfeng_highlight_pickup.py 零 cv2/ONNX 依赖、不生成逐格 tileDataUrl/embedding，且主进程零常驻 Worker', { skip: !existsSync(bundledPython) }, () => {

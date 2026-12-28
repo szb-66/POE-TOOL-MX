@@ -81,8 +81,11 @@ const routes = [
   },
   {
     path: '/puzzle',
-    name: 'Puzzle',
-    component: pageLoaders['/puzzle']
+    redirect: { path: '/', replace: true }
+  },
+  {
+    path: '/puzzle/:pathMatch(.*)*',
+    redirect: { path: '/', replace: true }
   },
   {
     path: '/tools',
@@ -98,15 +101,9 @@ const routes = [
     meta: { noLayout: true }
   },
   {
-    path: '/puzzle-overlay',
-    name: 'PuzzleOverlay',
-    component: () => import('../domains/puzzle/PuzzleOverlayView.vue'),
-    meta: { noLayout: true }
-  },
-  {
-    path: '/chart-recognition-feedback',
-    name: 'ChartRecognitionFeedback',
-    component: () => import('../domains/puzzle/ChartRecognitionFeedbackView.vue'),
+    path: '/recognition-feedback-overlay',
+    name: 'RecognitionFeedbackOverlay',
+    component: () => import('../domains/overlay/RecognitionFeedbackOverlayView.vue'),
     meta: { noLayout: true }
   },
   {
@@ -222,6 +219,7 @@ const router = createRouter({
 const navigationTokens = new WeakMap()
 
 router.beforeEach((to, from) => {
+  if (to.path === '/puzzle' || to.path.startsWith('/puzzle/')) return { path: '/', replace: true }
   if (to.path === '/settings' && to.query.tab === 'localization') return { path: '/localization', replace: true }
   if (to.path === '/localization' && currentServer.id !== 'international') return { path: '/settings', replace: true }
   const capability = currentServer.capabilities[to.path.split('/')[1]]

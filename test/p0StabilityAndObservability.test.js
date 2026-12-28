@@ -517,9 +517,9 @@ test('createElevatedHotkeyEnsurer 仅在真实拦截/不可用时上报 onElevat
   assert.deepEqual(blocked, ['av_blocked'])
 })
 
-test('27 项功能目录含 game_localization 与 market_localization，detectGameClientKind 准确区分客户端形态', () => {
-  assert.equal(FEATURE_USAGE_CATALOG.length, 27)
-  assert.equal(ALLOWED_FEATURE_IDS.size, 27)
+test('26 项功能目录含 game_localization 与 market_localization，detectGameClientKind 准确区分客户端形态', () => {
+  assert.equal(FEATURE_USAGE_CATALOG.length, 26)
+  assert.equal(ALLOWED_FEATURE_IDS.size, 26)
   assert.deepEqual(FEATURE_USAGE_BY_ID.game_localization, {
     featureId: 'game_localization',
     label: '游戏汉化',

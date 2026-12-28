@@ -138,7 +138,6 @@ export function createApplicationLifecycle({
       () => services?.sanctumControlOverlay?.destroy(),
       () => services?.mapTrackerService?.shutdown({ normal: true }),
       () => services?.clientEventsService?.stop(),
-      () => services?.puzzleService?.cleanup(),
       () => services?.interfaceDetection?.cleanup(),
       () => services?.craftingService?.cleanup(),
       () => services?.pobAdvisor?.dispose(),
@@ -213,7 +212,6 @@ export function createApplicationLifecycle({
         junfeng: services?.junfengHighlight,
         bestiary: services?.bestiaryWithdraw,
         faustus: services?.faustusManager,
-        puzzle: services?.puzzleService,
         mapTracker: services?.mapTrackerService,
         sanctum: services?.sanctumService
       }).stopAll('server-switch')

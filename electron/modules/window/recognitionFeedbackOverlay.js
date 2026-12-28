@@ -1,13 +1,13 @@
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { physicalRectangleToDipBounds } from '../window/coordinates.js'
-import { WINDOW_TITLES, createOverlayWindowOptions, lockWindowTitle } from '../window/createAppWindow.js'
+import { physicalRectangleToDipBounds } from './coordinates.js'
+import { WINDOW_TITLES, createOverlayWindowOptions, lockWindowTitle } from './createAppWindow.js'
 
 const moduleDir = path.dirname(fileURLToPath(import.meta.url))
 const OVERLAY_WIDTH = 520
 const OVERLAY_HEIGHT = 76
 const OVERLAY_TOP_MARGIN = 24
-export const RECOGNITION_FEEDBACK_CHANNEL = 'chart-recognition-feedback-updated'
+export const RECOGNITION_FEEDBACK_CHANNEL = 'recognition-feedback-updated'
 export const RECOGNITION_RESULT_DURATION = Object.freeze({
   success: 4000,
   partial: 6000,
@@ -94,9 +94,9 @@ export class RecognitionFeedbackOverlayManager {
     this.window = window
     const devServerUrl = process.env.VITE_DEV_SERVER_URL
     if (process.env.NODE_ENV === 'development' && devServerUrl) {
-      void window.loadURL(`${devServerUrl}#/chart-recognition-feedback`)
+      void window.loadURL(`${devServerUrl}#/recognition-feedback-overlay`)
     } else {
-      void window.loadFile(path.resolve(moduleDir, '../../../dist/index.html'), { hash: '/chart-recognition-feedback' })
+      void window.loadFile(path.resolve(moduleDir, '../../../dist/index.html'), { hash: '/recognition-feedback-overlay' })
     }
     window.webContents.on('did-finish-load', () => this.publishCurrent())
     window.on('closed', () => {
@@ -121,7 +121,7 @@ export class RecognitionFeedbackOverlayManager {
     if (this.visibleCallback?.sessionId === snapshot.sessionId) {
       const callback = this.visibleCallback.callback
       this.visibleCallback = null
-      try { callback() } catch {}
+      try { callback() } catch { /* 可见回调异常不阻断浮窗展示 */ }
     }
     return true
   }
@@ -134,7 +134,7 @@ export class RecognitionFeedbackOverlayManager {
     this.snapshot = {
       sessionId,
       kind: 'running',
-      stage: 'shape',
+      stage: 'starting',
       current: 0,
       total: 0,
       ...structuredClone(snapshot),

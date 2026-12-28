@@ -78,8 +78,8 @@ export function prepareTrustedScriptRequest({ event, config, mainWindow, overlay
   const craftingKind = config.mode === 'items' ? config.craftingKind || 'general' : null
   const preset = structuredClone(config.preset)
   preset.localizationRevision = selectedServer.id === 'international' ? localizationSnapshot?.revision || '' : ''
-  if (selectedServer.id === 'international' && config.mode === 'map' && (preset.map.targetKind === 'chart' || preset.map.activeKind === 'chart')) {
-    throw failure('国际服本赛季不适配海图制作，已有预设保留')
+  if (config.mode === 'map' && (preset.map.targetKind === 'chart' || preset.map.activeKind === 'chart')) {
+    throw failure('S30 海图制作已下线，请选择异界地图或契约蓝图')
   }
   const generationConfig = {
     ...structuredClone(config.generationConfig),

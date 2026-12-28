@@ -1060,14 +1060,12 @@ test('resolveBagDetectionStatus 与 bagStore 仅在非重载、未就绪且显�
     resolveBagDetectionStatus({ enabled: true, detecting: true, reloading: false, gameForeground: false, inventoryMatched: true, targetLabel: '接收舱' }),
     { type: 'warning', text: '已识别背包，等待打开接收舱' }
   )
-  // 5) 源码接线核对：bagStore 保持三态 isGameForeground 与 isReloading，两视图复用 resolveBagDetectionStatus
+  // 5) 源码接线核对：bagStore 保持三态 isGameForeground 与 isReloading，视图复用 resolveBagDetectionStatus
   const storeSource = fs.readFileSync(path.join(repoRoot, 'src/stores/bag.js'), 'utf8')
   const bagViewSource = fs.readFileSync(path.join(repoRoot, 'src/domains/bag/BagView.vue'), 'utf8')
-  const receiverTabSource = fs.readFileSync(path.join(repoRoot, 'src/domains/puzzle/AllflameReceiverTab.vue'), 'utf8')
   assert.match(storeSource, /isGameForeground\.value = typeof detail\.foreground === 'boolean' \? detail\.foreground : null/)
   assert.match(storeSource, /isReloading\.value = Boolean\(detail\.reloading\)/)
   assert.match(bagViewSource, /resolveBagDetectionStatus\(/)
-  assert.match(receiverTabSource, /resolveBagDetectionStatus\(/)
 })
 
 test('端到端回归：InterfaceDetectionCoordinator 收到缺失 foreground 的 EVENT 经 sessionController 传至 bagStore/resolveBagDetectionStatus 不误报等待切回游戏窗口', async (t) => {

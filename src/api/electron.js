@@ -570,8 +570,6 @@ const mockApi = {
     addTextAttachment: () => Promise.resolve({ success: false, error: '仅 Electron 客户端支持文本附件', errorCode: 'FEEDBACK_SERVICE_UNAVAILABLE' }),
     previewAttachment: () => Promise.resolve({ success: false, dataUrl: '', error: '仅 Electron 客户端支持附件预览', errorCode: 'FEEDBACK_SERVICE_UNAVAILABLE' }),
     submit: () => Promise.resolve({ success: false, error: '仅 Electron 客户端支持问题反馈', errorCode: 'FEEDBACK_SERVICE_UNAVAILABLE' }),
-    getPuzzleEvidenceSummary: () => Promise.resolve({ success: true, evidence: null }),
-    discardPuzzleEvidence: () => Promise.resolve({ success: true, cleared: false }),
     list: () => Promise.resolve({ success: false, items: [], error: '仅 Electron 客户端支持问题反馈', errorCode: 'FEEDBACK_SERVICE_UNAVAILABLE' }),
     conversation: () => Promise.resolve({ success: false, error: '仅 Electron 客户端支持问题反馈', errorCode: 'FEEDBACK_SERVICE_UNAVAILABLE' }),
     pickReplyAttachments: () => Promise.resolve({ success: false, canceled: false, attachments: [], error: '仅 Electron 客户端支持问题反馈', errorCode: 'FEEDBACK_SERVICE_UNAVAILABLE' }),
@@ -704,28 +702,8 @@ const mockApi = {
     getGameClientBounds: () => Promise.resolve({ success: false, code: 'ELECTRON_REQUIRED', error: '请先启动《流放之路 1》并置于桌面可见状态' }),
     moveOverlay: () => { },
   },
-  puzzle: {
-    pickInventoryRegion: () => Promise.resolve({ canceled: true }),
-    pickAtlasRegion: () => Promise.resolve({ canceled: true }),
-    pickInventoryTabPoint: () => Promise.resolve({ canceled: true }),
-    clearRegion: () => Promise.resolve({ success: true }),
-    getConfiguration: () => Promise.resolve({ previews: { inventory: '', atlas: '' }, states: {} }),
-    listCalibration: () => Promise.resolve([]),
-    saveCalibration: () => Promise.resolve([]),
-    removeCalibration: () => Promise.resolve([]),
-    resetCalibration: () => Promise.resolve([]),
-    analyze: () => Promise.resolve({
-      success: false,
-      error: { code: 'ELECTRON_REQUIRED', message: '海图识别仅支持 Electron 客户端' }
-    }),
-    startAutoPlacement: () => Promise.resolve({ success: false, error: { code: 'ELECTRON_REQUIRED', message: '海图自动放置仅支持 Electron 客户端' } }),
-    stopAutoPlacement: () => Promise.resolve({ success: true, status: 'stopped' }),
-    stopAll: () => Promise.resolve({ success: true, stopped: [] }),
-    getAutoPlacementStatus: () => Promise.resolve({ status: 'idle' }),
-    completeChart: () => Promise.resolve({ success: true }),
-    probeBorderMods: () => Promise.resolve({ success: false, error: { code: 'ELECTRON_REQUIRED', message: '边缘词缀识别仅支持 Electron 客户端' } }),
-    onAnalysisUpdated: () => () => {},
-    onAutoPlacementUpdated: () => () => {}
+  overlay: {
+    onRecognitionFeedbackUpdated: () => () => {}
   },
   events: {
     onPythonOutput: () => () => { },
@@ -1165,8 +1143,6 @@ export const electronApi = isElectron ? {
     addTextAttachment: (input) => window.electronAPI.addFeedbackTextAttachment?.(craftingIpcPayload(input)),
     previewAttachment: (input) => window.electronAPI.previewFeedbackAttachment?.(craftingIpcPayload(input)),
     submit: (input) => window.electronAPI.submitFeedback?.(craftingIpcPayload(input)),
-    getPuzzleEvidenceSummary: () => window.electronAPI.getPuzzleFailureEvidenceSummary?.(),
-    discardPuzzleEvidence: (referenceId) => window.electronAPI.discardPuzzleFailureEvidence?.(String(referenceId || '')),
     list: () => window.electronAPI.listFeedbackConversations?.(),
     conversation: (feedbackId) => window.electronAPI.getFeedbackConversation?.(String(feedbackId || '')),
     pickReplyAttachments: () => window.electronAPI.pickFeedbackReplyAttachments?.(),
@@ -1262,26 +1238,8 @@ export const electronApi = isElectron ? {
     moveOverlay: (drag) => window.electronAPI.moveCraftingOverlay?.(craftingIpcPayload(drag)),
     syncOverlayInteractiveState: (state) => window.electronAPI.syncCraftingOverlayInteractiveState?.(state)
   },
-  puzzle: {
-    pickInventoryRegion: () => window.electronAPI.pickPuzzleInventoryRegion?.(),
-    pickAtlasRegion: () => window.electronAPI.pickPuzzleAtlasRegion?.(),
-    pickInventoryTabPoint: (page) => window.electronAPI.pickPuzzleInventoryTabPoint?.(page),
-    clearRegion: (type) => window.electronAPI.clearPuzzleRegion?.(type),
-    getConfiguration: (request) => window.electronAPI.getPuzzleConfiguration?.(craftingIpcPayload(request)),
-    listCalibration: () => window.electronAPI.listPuzzleCalibration?.(),
-    saveCalibration: (items) => window.electronAPI.savePuzzleCalibration?.(craftingIpcPayload(items)),
-    removeCalibration: (id) => window.electronAPI.removePuzzleCalibration?.(id),
-    resetCalibration: () => window.electronAPI.resetPuzzleCalibration?.(),
-    analyze: (request) => window.electronAPI.analyzePuzzle?.(craftingIpcPayload(request)),
-    startAutoPlacement: (request) => window.electronAPI.startPuzzleAutoPlacement?.(craftingIpcPayload(request)),
-    stopAutoPlacement: (reason) => window.electronAPI.stopPuzzleAutoPlacement?.(reason),
-    stopAll: (reason) => window.electronAPI.stopPuzzleAll?.(reason),
-    getAutoPlacementStatus: () => window.electronAPI.getPuzzleAutoPlacementStatus?.(),
-    completeChart: () => window.electronAPI.completePuzzleChart?.(),
-    probeBorderMods: (request) => window.electronAPI.probePuzzleBorderMods?.(craftingIpcPayload(request)),
-    onAnalysisUpdated: (callback) => window.electronAPI.onPuzzleAnalysisUpdated?.(callback) || (() => {}),
-    onAutoPlacementUpdated: (callback) => window.electronAPI.onPuzzleAutoPlacementUpdated?.(callback) || (() => {}),
-    onRecognitionFeedbackUpdated: (callback) => window.electronAPI.onChartRecognitionFeedbackUpdated?.(callback) || (() => {})
+  overlay: {
+    onRecognitionFeedbackUpdated: (callback) => window.electronAPI.onRecognitionFeedbackUpdated?.(callback) || (() => {})
   },
   setIgnoreMouseEvents: (ignore, options) => window.electronAPI.setIgnoreMouseEvents(ignore, options),
 

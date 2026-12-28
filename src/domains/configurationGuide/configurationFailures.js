@@ -14,7 +14,6 @@ const TEMPORARY_FAILURE_CODES = new Set([
   'SERVICE_BUSY',
   'AUTOMATION_LOCKED',
   'ANALYSIS_BUSY',
-  'PUZZLE_BUSY',
   'SOURCE_NOT_FOUND',
   'USER_STOPPED',
   'PROCESS_EXITED'
@@ -26,7 +25,6 @@ const ISSUE_DEFINITIONS = Object.freeze({
   'template.stash-title': ['template', '仓库标题模板', 'template.stash-title'],
   'template.inventory-title': ['template', '背包标题模板', 'template.inventory-title'],
   'template.junfeng-reward-title': ['template', '君锋镇奖励标题模板', 'template.junfeng-reward-title'],
-  'template.allflame-receiver-title': ['template', '永火接收舱标题模板', 'template.allflame-receiver-title'],
   'stash-grid.any': ['region', '仓库网格校准', 'stash-grid.any'],
   'stash-grid.root': ['region', '文件夹外仓库网格', 'stash-grid.root'],
   'stash-grid.folder': ['region', '文件夹内仓库网格', 'stash-grid.folder'],
@@ -41,9 +39,7 @@ const ISSUE_DEFINITIONS = Object.freeze({
   'combat.potion.mana.keys': ['key', '魔力药剂按键序列', 'combat.potion.mana.keys'],
   'combat.loop.items': ['key', '循环按键', 'combat.loop'],
   'combat.portal.key': ['key', '回城按键', 'combat.portal.key'],
-  'combat.portal.position': ['coordinate', '回城点击位置', 'combat.portal.position'],
-  'puzzle.inventory-region': ['region', '碎片仓库区域', 'puzzle.inventory-region'],
-  'puzzle.atlas-region': ['region', '海图区', 'puzzle.atlas-region']
+  'combat.portal.position': ['coordinate', '回城点击位置', 'combat.portal.position']
 })
 
 const DEFAULT_ISSUE_BY_FAILURE = Object.freeze({
@@ -56,10 +52,6 @@ const DEFAULT_ISSUE_BY_FAILURE = Object.freeze({
   CALIBRATION_REQUIRED: 'stash-grid.any',
   UNSUPPORTED_TAB: 'shop.stash-tabs',
   STASH_TAB_INVALID: 'shop.stash-tabs',
-  TARGET_MISMATCH: 'puzzle.atlas-region',
-  FINAL_VERIFICATION_FAILED: 'puzzle.atlas-region',
-  REGION_GEOMETRY_CHANGED: 'puzzle.inventory-region',
-  REGION_INVALID: 'puzzle.inventory-region',
   TEMPLATE_MATCH_FAILED: 'template.inventory-title',
   MAP_PARSE_FAILED: 'inventory.grid',
   MAP_NOT_FOUND_IN_INVENTORY: 'inventory.grid'
@@ -73,8 +65,7 @@ const ACTIONS_BY_MODULE = Object.freeze({
   junfeng: new Set(['enable', 'start', 'capture']),
   combat: new Set(['potion', 'loop', 'portal']),
   shop: new Set(['enable', 'start']),
-  'price-check': new Set(['enable', 'capture']),
-  puzzle: new Set(['start', 'analyze', 'border', 'auto-place'])
+  'price-check': new Set(['enable', 'capture'])
 })
 
 function issueBelongsToAction(moduleId, actionId, issueId) {
@@ -85,7 +76,7 @@ function issueBelongsToAction(moduleId, actionId, issueId) {
   if (moduleId === 'map') {
     return issueId === 'inventory.grid' || issueId.startsWith('currency.') || issueId === 'preset.map' || issueId === 'stash-tab.currency'
   }
-  if (moduleId === 'bag') return ['template.stash-title', 'template.inventory-title', 'template.allflame-receiver-title', 'inventory.grid'].includes(issueId)
+  if (moduleId === 'bag') return ['template.stash-title', 'template.inventory-title', 'inventory.grid'].includes(issueId)
   if (moduleId === 'stash-pickup') {
     return ['template.stash-title', 'template.inventory-title', 'stash-grid.any', 'stash-grid.root', 'stash-grid.folder'].includes(issueId)
   }
@@ -95,12 +86,6 @@ function issueBelongsToAction(moduleId, actionId, issueId) {
     return ['account.poe-cn', 'account.league', 'template.stash-title', 'template.inventory-title', 'shop.stash-tabs', 'stash-grid.any', 'stash-grid.root', 'stash-grid.folder'].includes(issueId)
   }
   if (moduleId === 'price-check') return ['account.poe-cn', 'account.league'].includes(issueId)
-  if (moduleId === 'puzzle') {
-    if (actionId === 'start') return ['template.allflame-receiver-title', 'template.inventory-title', 'inventory.grid'].includes(issueId)
-    if (actionId === 'border') return issueId === 'puzzle.atlas-region'
-    if (actionId === 'analyze') return issueId === 'puzzle.inventory-region' || /^puzzle\.tab\.(1|2)$/.test(issueId)
-    return issueId === 'puzzle.inventory-region' || issueId === 'puzzle.atlas-region' || /^puzzle\.tab\.(1|2)$/.test(issueId)
-  }
   return false
 }
 
@@ -109,11 +94,6 @@ function currencyDefinition(issueId) {
   const key = issueId.slice('currency.'.length)
   const currency = CRAFTING_CURRENCY_BY_KEY.get(key)
   return currency ? ['coordinate', `${currency.name}坐标`, issueId] : null
-}
-
-function puzzleTabDefinition(issueId) {
-  const match = /^puzzle\.tab\.(1|2)$/.exec(issueId)
-  return match ? ['coordinate', `第 ${match[1]} 页仓库页签`, issueId] : null
 }
 
 export function configurationIssueFromFailure({
@@ -127,7 +107,7 @@ export function configurationIssueFromFailure({
   if (!code || TEMPORARY_FAILURE_CODES.has(code)) return null
   const issueId = String(configurationIssueId || DEFAULT_ISSUE_BY_FAILURE[code] || '')
   if (!issueBelongsToAction(String(moduleId || ''), String(actionId || ''), issueId)) return null
-  const definition = ISSUE_DEFINITIONS[issueId] || currencyDefinition(issueId) || puzzleTabDefinition(issueId)
+  const definition = ISSUE_DEFINITIONS[issueId] || currencyDefinition(issueId)
   if (!definition) return null
   const [kind, label, editorId] = definition
   const title = issueId.startsWith('account.') ? `${currentServer.label}${label}` : label

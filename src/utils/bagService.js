@@ -10,7 +10,6 @@ import { useInterfaceDetectionStore } from '@/stores/interfaceDetection'
 import { runWithConfigurationGuide } from '@/domains/configurationGuide/configurationGuideStore.js'
 import {
   collectBagConfigurationIssues,
-  collectAllflameReceiverConfigurationIssues,
   CONFIGURATION_ACTIONS,
   CONFIGURATION_MODULES
 } from '@/domains/configurationGuide/configurationIssues.js'
@@ -25,13 +24,6 @@ function isFeatureEnabledSafe(id) {
   } catch {
     return true
   }
-}
-
-function effectiveAllflameReceiverEnabled(bagStore, overrides = {}) {
-  if ('allflameReceiverEnabled' in overrides) {
-    return Boolean(overrides.allflameReceiverEnabled) && isFeatureEnabledSafe('puzzle')
-  }
-  return Boolean(bagStore.allflameReceiverEnabled) && isFeatureEnabledSafe('puzzle')
 }
 
 function effectiveNormalBagEnabled(bagStore, overrides = {}) {
@@ -59,8 +51,7 @@ function currentConfig(overrides = {}) {
     inventoryLayout: bagStore.inventoryLayout,
     ...bagOverrides,
     speedMode: effectiveSpeedMode,
-    moduleEnabled: effectiveNormalBagEnabled(bagStore, bagOverrides),
-    allflameReceiverEnabled: effectiveAllflameReceiverEnabled(bagStore, bagOverrides)
+    moduleEnabled: effectiveNormalBagEnabled(bagStore, bagOverrides)
   }, {
     inventory: inventory || settingsStore.inventory,
     timingMode: effectiveTimingMode,
@@ -75,7 +66,7 @@ export function updateBagRuntimeConfig(patch = {}) {
   const bagStore = useBagStore()
   const commit = async () => {
     const candidate = currentConfig(patch)
-    if (candidate.moduleEnabled || candidate.allflameReceiverEnabled) {
+    if (candidate.moduleEnabled) {
       const error = validateBagRuntimeConfig(candidate)
       if (error) return { success: false, error }
       const result = await electronApi.bag.updateRuntimeConfig(candidate)
@@ -101,7 +92,6 @@ export function updateBagRuntimeConfig(patch = {}) {
       bagStore.setSpeedMode(nextTimingMode === 'manual' ? 'fixed' : 'adaptive')
     }
     if ('moduleEnabled' in patch) bagStore.setModuleEnabled(patch.moduleEnabled)
-    if ('allflameReceiverEnabled' in patch) bagStore.setAllflameReceiverEnabled(patch.allflameReceiverEnabled)
     if ('inventory' in patch) settingsStore.updateInventorySettings(patch.inventory)
     return { success: true }
   }
@@ -134,111 +124,52 @@ export async function startBagDetection({ silent = false, overrides = {} } = {})
 
 export async function retryBagDetectionAfterTemplateChange() {
   const bagStore = useBagStore()
-  const shouldRun = effectiveNormalBagEnabled(bagStore) || effectiveAllflameReceiverEnabled(bagStore)
+  const shouldRun = effectiveNormalBagEnabled(bagStore)
   if (!shouldRun || bagStore.isDetecting) return { success: true, skipped: true }
   ensureBagAutomationListeners()
   return startBagDetection({ silent: true })
 }
 
-function collectBagConfiguration(actionId = CONFIGURATION_ACTIONS.enable, target = 'stash') {
+function collectBagConfiguration(actionId = CONFIGURATION_ACTIONS.enable) {
   const interfaceStore = useInterfaceDetectionStore()
   const settingsStore = useSettingsStore()
-  const collect = target === 'allflameReceiver'
-    ? collectAllflameReceiverConfigurationIssues
-    : collectBagConfigurationIssues
-  return collect({
+  return collectBagConfigurationIssues({
     actionId,
     templates: interfaceStore.templates,
     inventory: settingsStore.inventory
   })
 }
 
-export async function suspendBagTargetsRuntime({ disableNormal = false, disableAllflame = false, persistDisable = true } = {}) {
+export async function suspendBagTargetsRuntime({ disableNormal = false, persistDisable = true } = {}) {
   const bagStore = useBagStore()
   const nextNormal = disableNormal ? false : effectiveNormalBagEnabled(bagStore)
-  const nextAllflame = disableAllflame ? false : effectiveAllflameReceiverEnabled(bagStore)
-  if (nextNormal || nextAllflame) {
-    const candidate = currentConfig({
-      moduleEnabled: nextNormal,
-      allflameReceiverEnabled: nextAllflame
-    })
+  if (nextNormal) {
+    const candidate = currentConfig({ moduleEnabled: nextNormal })
     const result = await electronApi.bag.updateRuntimeConfig(candidate)
-    if (persistDisable) {
-      if (disableNormal) bagStore.setModuleEnabled(false)
-      if (disableAllflame) bagStore.setAllflameReceiverEnabled(false)
-    }
+    if (persistDisable && disableNormal) bagStore.setModuleEnabled(false)
     if (result?.success) {
-      bagStore.setMatchedStatus(
-        (nextNormal && bagStore.isStashMatched) || (nextAllflame && bagStore.isAllflameReceiverMatched),
-        {
-          stashReady: nextNormal && bagStore.isStashMatched,
-          ready: nextNormal && bagStore.isStashMatched,
-          allflameReceiverReady: nextAllflame && bagStore.isAllflameReceiverMatched,
-          foreground: bagStore.isGameForeground,
-          inventoryReady: bagStore.isInventoryMatched,
-          reloading: bagStore.isReloading
-        }
-      )
+      bagStore.setMatchedStatus(nextNormal && bagStore.isStashMatched, {
+        stashReady: nextNormal && bagStore.isStashMatched,
+        ready: nextNormal && bagStore.isStashMatched,
+        foreground: bagStore.isGameForeground,
+        inventoryReady: bagStore.isInventoryMatched,
+        reloading: bagStore.isReloading
+      })
       return { success: true }
     }
-    // 若剩余目标同样缺失配置导致更新失败，则彻底停止检测避免留下坏状态。
   }
   await electronApi.bag.stopStash()?.catch?.(() => {})
   await electronApi.bag.stopDetection()?.catch?.(() => {})
-  if (persistDisable) {
-    if (disableNormal) bagStore.setModuleEnabled(false)
-    if (disableAllflame) bagStore.setAllflameReceiverEnabled(false)
-  }
+  if (persistDisable && disableNormal) bagStore.setModuleEnabled(false)
   bagStore.resetStates()
   return { success: true }
 }
 
 export async function suspendNormalBagRuntime({ persistDisable = false } = {}) {
   const bagStore = useBagStore()
-  const keepAllflame = effectiveAllflameReceiverEnabled(bagStore)
-  if (keepAllflame) {
-    const candidate = currentConfig({ moduleEnabled: false })
-    const result = await electronApi.bag.updateRuntimeConfig(candidate)
-    if (!result?.success) return { success: false, error: result?.error || '更新入库检测状态失败' }
-    if (persistDisable) bagStore.setModuleEnabled(false)
-    bagStore.setMatchedStatus(bagStore.isAllflameReceiverMatched, {
-      stashReady: false,
-      ready: false,
-      allflameReceiverReady: bagStore.isAllflameReceiverMatched,
-      foreground: bagStore.isGameForeground,
-      inventoryReady: bagStore.isInventoryMatched,
-      reloading: bagStore.isReloading
-    })
-    return { success: true }
-  }
   await electronApi.bag.stopStash()
   await electronApi.bag.stopDetection()
   if (persistDisable) bagStore.setModuleEnabled(false)
-  bagStore.resetStates()
-  return { success: true }
-}
-
-export async function suspendAllflameReceiverRuntime({ persistDisable = false } = {}) {
-  const bagStore = useBagStore()
-  const keepNormal = effectiveNormalBagEnabled(bagStore)
-  if (keepNormal) {
-    const candidate = currentConfig({ allflameReceiverEnabled: false })
-    const result = await electronApi.bag.updateRuntimeConfig(candidate)
-    if (!result?.success) return { success: false, error: result?.error || '更新永火接收舱检测状态失败' }
-    if (persistDisable) bagStore.setAllflameReceiverEnabled(false)
-    bagStore.setMatchedStatus(bagStore.isStashMatched, {
-      stashReady: bagStore.isStashMatched,
-      ready: bagStore.isStashMatched,
-      allflameReceiverReady: false,
-      foreground: bagStore.isGameForeground,
-      inventoryReady: bagStore.isInventoryMatched,
-      reloading: bagStore.isReloading
-    })
-    return { success: true }
-  }
-  await electronApi.bag.stopStash()
-  await electronApi.bag.stopDetection()
-  if (persistDisable) bagStore.setAllflameReceiverEnabled(false)
   bagStore.resetStates()
   return { success: true }
 }
@@ -272,56 +203,20 @@ export async function setBagModuleEnabled(enabled, { configurationGuideBypass = 
   return true
 }
 
-export async function setAllflameReceiverEnabled(enabled, { configurationGuideBypass = false } = {}) {
-  const bagStore = useBagStore()
-  if (enabled) {
-    if (!isFeatureEnabledSafe('puzzle')) {
-      ElMessage.warning('过期赛季模块未启用或当前服务器未适配')
-      return false
-    }
-    if (!configurationGuideBypass) {
-      const check = collectBagConfiguration(CONFIGURATION_ACTIONS.enable, 'allflameReceiver')
-      if (!check.ok) {
-        return runWithConfigurationGuide({
-          moduleId: CONFIGURATION_MODULES.puzzle,
-          actionId: CONFIGURATION_ACTIONS.enable,
-          title: '完成永火接收舱一键入库配置',
-          actionLabel: '启用',
-          collect: () => collectBagConfiguration(CONFIGURATION_ACTIONS.enable, 'allflameReceiver'),
-          execute: () => setAllflameReceiverEnabled(true, { configurationGuideBypass: true })
-        })
-      }
-    }
-    ensureBagAutomationListeners()
-    const result = await startBagDetection({ overrides: { allflameReceiverEnabled: true } })
-    if (!result?.success) return false
-    bagStore.setAllflameReceiverEnabled(true)
-    ElMessage.success('永火接收舱一键入库已启用')
-    return true
-  }
-  const result = await suspendAllflameReceiverRuntime({ persistDisable: true })
-  if (!result.success) return false
-  ElMessage.success('永火接收舱一键入库已关闭')
-  return true
-}
-
 export async function startBagStash({ configurationGuideBypass = false } = {}) {
   const bagStore = useBagStore()
   if (bagStore.isStashing) return { success: false, error: '入库正在进行中' }
   if (!configurationGuideBypass) {
-    const target = effectiveAllflameReceiverEnabled(bagStore) && bagStore.isAllflameReceiverMatched && !bagStore.isStashMatched
-      ? 'allflameReceiver'
-      : 'stash'
-    const check = collectBagConfiguration(CONFIGURATION_ACTIONS.start, target)
+    const check = collectBagConfiguration(CONFIGURATION_ACTIONS.start)
     if (!check.ok) {
       return runWithConfigurationGuide({
-        moduleId: target === 'allflameReceiver' ? CONFIGURATION_MODULES.puzzle : CONFIGURATION_MODULES.bag,
+        moduleId: CONFIGURATION_MODULES.bag,
         actionId: CONFIGURATION_ACTIONS.start,
         title: '完成背包入库配置',
         continueLabel: '完成',
         completeSubtitle: '配置已完成，点击“完成”关闭弹窗，回到游戏打开仓库与背包后再触发入库。',
         closeOnly: true,
-        collect: () => collectBagConfiguration(CONFIGURATION_ACTIONS.start, target)
+        collect: () => collectBagConfiguration(CONFIGURATION_ACTIONS.start)
       })
     }
   }
@@ -417,7 +312,6 @@ export async function initBagAutomation({ restoreEnabled = true } = {}) {
   if (!restoreEnabled) {
     // 国际服每次启动须由用户手动启用；不重写保存的配置。
     bagStore.moduleEnabled = false
-    bagStore.allflameReceiverEnabled = false
     return { success: true }
   }
 

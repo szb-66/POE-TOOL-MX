@@ -13,9 +13,7 @@ import { ref, computed } from 'vue'
 import {
   cleanMigratedHeistConfig,
   createDefaultHeistConfig,
-  cleanMigratedChartConfig,
   cleanMigratedMapConfig,
-  createDefaultChartConfig,
   createDefaultMapConfig,
   restoreMapProfileAffixesForServer
 } from '../utils/mapPresetMigration.js'
@@ -55,15 +53,6 @@ export const usePresetStore = defineStore('preset', () => {
     }
   ])
 
-  // 航海海图预设与异界地图预设完全独立
-  const chartPresets = ref([
-    {
-      id: 'default',
-      name: '默认预设',
-      chart: createDefaultChartConfig()
-    }
-  ])
-
   const heistPresets = ref([
     {
       id: 'default',
@@ -78,7 +67,6 @@ export const usePresetStore = defineStore('preset', () => {
   const itemCraftingKind = ref('general')
   const craftingInitialChecks = ref(normalizeCraftingInitialChecks())
   const currentMapPresetId = ref('default')
-  const currentChartPresetId = ref('default')
   const currentHeistPresetId = ref('default')
   const mapRollingKind = ref('atlas')
 
@@ -90,10 +78,6 @@ export const usePresetStore = defineStore('preset', () => {
 
   const currentMapPreset = computed(() => {
     return mapPresets.value.find(p => p.id === currentMapPresetId.value) || mapPresets.value[0]
-  })
-
-  const currentChartPreset = computed(() => {
-    return chartPresets.value.find(p => p.id === currentChartPresetId.value) || chartPresets.value[0]
   })
 
   const currentHeistPreset = computed(() => {
@@ -141,18 +125,6 @@ export const usePresetStore = defineStore('preset', () => {
     mapPresets.value.push(newPreset)
     currentMapPresetId.value = newPreset.id
     savePresets('map')
-    return newPreset
-  }
-
-  function addChartPreset(name) {
-    const newPreset = {
-      id: `chart_preset_${Date.now()}`,
-      name: name || `预设${chartPresets.value.length}`,
-      chart: createDefaultChartConfig()
-    }
-    chartPresets.value.push(newPreset)
-    currentChartPresetId.value = newPreset.id
-    savePresets('chart')
     return newPreset
   }
 
@@ -211,18 +183,6 @@ export const usePresetStore = defineStore('preset', () => {
     return false
   }
 
-  function deleteChartPreset(id) {
-    if (id === 'default') return false
-    const index = chartPresets.value.findIndex(p => p.id === id)
-    if (index > -1) {
-      chartPresets.value.splice(index, 1)
-      if (currentChartPresetId.value === id) currentChartPresetId.value = 'default'
-      savePresets('chart')
-      return true
-    }
-    return false
-  }
-
   function deleteHeistPreset(id) {
     if (id === 'default') return false
     const index = heistPresets.value.findIndex(p => p.id === id)
@@ -273,16 +233,6 @@ export const usePresetStore = defineStore('preset', () => {
     if (preset) {
       currentMapPresetId.value = id
       savePresets('map')
-      return true
-    }
-    return false
-  }
-
-  function switchChartPreset(id) {
-    const preset = chartPresets.value.find(p => p.id === id)
-    if (preset) {
-      currentChartPresetId.value = id
-      savePresets('chart')
       return true
     }
     return false
@@ -350,14 +300,6 @@ export const usePresetStore = defineStore('preset', () => {
     }
   }
 
-  function updateCurrentChartPreset(data) {
-    const preset = currentChartPreset.value
-    if (preset) {
-      Object.assign(preset, data)
-      savePresets('chart')
-    }
-  }
-
   function updateCurrentHeistPreset(data) {
     const preset = currentHeistPreset.value
     if (preset) {
@@ -419,10 +361,6 @@ export const usePresetStore = defineStore('preset', () => {
     map: () => {
       safeWriteItem('mapPresets', JSON.stringify(mapPresets.value))
       safeWriteItem('currentMapPresetId', currentMapPresetId.value)
-    },
-    chart: () => {
-      safeWriteItem('chartPresets', JSON.stringify(chartPresets.value))
-      safeWriteItem('currentChartPresetId', currentChartPresetId.value)
     },
     heist: () => {
       safeWriteItem('heistPresets', JSON.stringify(heistPresets.value))
@@ -588,34 +526,6 @@ export const usePresetStore = defineStore('preset', () => {
       currentMapPresetId.value = mapPresets.value[0].id
     }
 
-    const savedChartPresets = safeReadJson('chartPresets', { expectArray: true })
-    const savedCurrentChartId = safeReadRaw('currentChartPresetId')
-    if (savedChartPresets.ok) {
-      chartPresets.value = savedChartPresets.value.map(preset => ({
-        ...preset,
-        chart: cleanMigratedChartConfig(preset?.chart || {})
-      }))
-    } else if (!savedChartPresets.present && loadedMapPresets?.some(preset => preset?.map?.chart)) {
-      chartPresets.value = loadedMapPresets.map(preset => ({
-        id: preset.id,
-        name: preset.name,
-        chart: cleanMigratedChartConfig(preset.map?.chart || {}, preset.map?.grid || {})
-      }))
-      migratedDomains.add('chart')
-    } else {
-      chartPresets.value = [{ id: 'default', name: '默认预设', chart: createDefaultChartConfig() }]
-    }
-    if (!chartPresets.value.length) {
-      chartPresets.value = [{ id: 'default', name: '默认预设', chart: createDefaultChartConfig() }]
-    }
-    if (savedCurrentChartId && chartPresets.value.some(preset => preset.id === savedCurrentChartId)) {
-      currentChartPresetId.value = savedCurrentChartId
-    } else if (!savedChartPresets.present && chartPresets.value.some(preset => preset.id === currentMapPresetId.value)) {
-      currentChartPresetId.value = currentMapPresetId.value
-    } else {
-      currentChartPresetId.value = chartPresets.value[0].id
-    }
-
     const savedHeist = safeReadJson('heistPresets', { expectArray: true })
     const loadedHeist = savedHeist.ok ? savedHeist.value : []
     let heistAffixesRestored = false
@@ -639,7 +549,7 @@ export const usePresetStore = defineStore('preset', () => {
     )
     if (heistMigrated) migratedDomains.add('heist')
 
-    // 航海海图制作已迁入“过期赛季”独立管理；地图制作页仅保留异界地图与契约蓝图，旧 chart 状态自动回退为 atlas。
+    // 地图制作页仅保留异界地图与契约蓝图，旧 chart 状态自动回退为 atlas。
     const savedMapRollingKind = safeReadRaw('mapRollingKind')
     mapRollingKind.value = savedMapRollingKind === 'heist' ? 'heist' : 'atlas'
     if (savedMapRollingKind === 'chart') migratedDomains.add('mapRollingKind')
@@ -657,7 +567,6 @@ export const usePresetStore = defineStore('preset', () => {
     essencePresets,
     harvestPresets,
     mapPresets,
-    chartPresets,
     heistPresets,
     currentItemPresetId,
     currentEssencePresetId,
@@ -665,14 +574,12 @@ export const usePresetStore = defineStore('preset', () => {
     itemCraftingKind,
     craftingInitialChecks,
     currentMapPresetId,
-    currentChartPresetId,
     currentHeistPresetId,
     mapRollingKind,
     currentItemPreset,
     currentEssencePreset,
     currentHarvestPreset,
     currentMapPreset,
-    currentChartPreset,
     currentHeistPreset,
     // 兼容旧代码的别名，逐步替换
     presets: itemPresets,
@@ -688,13 +595,11 @@ export const usePresetStore = defineStore('preset', () => {
     addEssencePreset,
     addHarvestPreset,
     addMapPreset,
-    addChartPreset,
     addHeistPreset,
     deleteItemPreset,
     deleteEssencePreset,
     deleteHarvestPreset,
     deleteMapPreset,
-    deleteChartPreset,
     deleteHeistPreset,
     switchItemPreset,
     switchEssencePreset,
@@ -702,14 +607,12 @@ export const usePresetStore = defineStore('preset', () => {
     setItemCraftingKind,
     updateCraftingInitialCheck,
     switchMapPreset,
-    switchChartPreset,
     switchHeistPreset,
     setMapRollingKind,
     updateCurrentItemPreset,
     updateCurrentEssencePreset,
     updateCurrentHarvestPreset,
     updateCurrentMapPreset,
-    updateCurrentChartPreset,
     updateCurrentHeistPreset,
     importBuiltinPresets,
     savePresets,

@@ -260,7 +260,7 @@ test('首页快捷配置使用真实制作方式和回复模式枚举', () => {
   ])
 })
 
-test('首页切换物品、地图和航海海图配置只修改各自当前预设并持久化', t => {
+test('首页切换物品和地图配置只修改各自当前预设并持久化，旧海图类型安全回退到异界地图', t => {
   const prevLocalStorage = globalThis.localStorage
   t.after(() => { if (prevLocalStorage === undefined) delete globalThis.localStorage; else globalThis.localStorage = prevLocalStorage })
   const values = new Map()
@@ -273,7 +273,6 @@ test('首页切换物品、地图和航海海图配置只修改各自当前预�
   const store = usePresetStore()
   const itemPreset = store.addItemPreset('点金装备')
   const mapPreset = store.addMapPreset('混沌地图')
-  const chartPreset = store.addChartPreset('混沌海图')
 
   store.switchItemPreset(itemPreset.id)
   store.updateCurrentItemPreset({
@@ -283,10 +282,6 @@ test('首页切换物品、地图和航海海图配置只修改各自当前预�
   store.updateCurrentMapPreset({
     map: { ...store.currentMapPreset.map, method: 'chaos' }
   })
-  store.switchChartPreset(chartPreset.id)
-  store.updateCurrentChartPreset({
-    chart: { ...store.currentChartPreset.chart, method: 'chaos' }
-  })
   store.setMapRollingKind('chart')
   assert.equal(store.mapRollingKind, 'atlas')
   store.setMapRollingKind('heist')
@@ -295,11 +290,7 @@ test('首页切换物品、地图和航海海图配置只修改各自当前预�
   assert.equal(store.itemPresets.find(preset => preset.id === 'default').moduleTwo.mode, 'alteration')
   assert.equal(store.currentMapPreset.map.method, 'chaos')
   assert.equal(store.mapPresets.find(preset => preset.id === 'default').map.method, 'alchemy')
-  assert.equal(store.currentChartPreset.chart.method, 'chaos')
-  assert.equal(store.chartPresets.find(preset => preset.id === 'default').chart.method, 'alchemy')
   assert.equal(store.mapRollingKind, 'heist')
-  assert.equal(store.mapPresets.some(preset => preset.id === chartPreset.id), false)
-  assert.equal(store.chartPresets.some(preset => preset.id === mapPreset.id), false)
 
   setActivePinia(createPinia())
   const restored = usePresetStore()
@@ -307,12 +298,10 @@ test('首页切换物品、地图和航海海图配置只修改各自当前预�
   assert.equal(restored.currentItemPreset.moduleTwo.mode, 'alchemy')
   assert.equal(restored.currentMapPresetId, mapPreset.id)
   assert.equal(restored.currentMapPreset.map.method, 'chaos')
-  assert.equal(restored.currentChartPresetId, chartPreset.id)
-  assert.equal(restored.currentChartPreset.chart.method, 'chaos')
   assert.equal(restored.mapRollingKind, 'heist')
 })
 
-test('过渡版本嵌套海图配置拆分为独立预设并清理地图预设', t => {
+test('过渡版本嵌套海图配置在加载时安全清理地图预设并回退至异界地图', t => {
   const prevLocalStorage = globalThis.localStorage
   t.after(() => { if (prevLocalStorage === undefined) delete globalThis.localStorage; else globalThis.localStorage = prevLocalStorage })
   const values = new Map([
@@ -336,16 +325,11 @@ test('过渡版本嵌套海图配置拆分为独立预设并清理地图预设',
   const store = usePresetStore()
 
   assert.equal(store.mapRollingKind, 'atlas')
-  assert.equal(store.currentChartPreset.name, '旧默认')
-  assert.equal(store.currentChartPreset.chart.method, 'chaos')
-  assert.deepEqual(store.currentChartPreset.chart.match.blacklist, ['中毒'])
   assert.equal('chart' in store.currentMapPreset.map, false)
   assert.equal('activeKind' in store.currentMapPreset.map, false)
 
   const savedMaps = JSON.parse(values.get('mapPresets'))
-  const savedCharts = JSON.parse(values.get('chartPresets'))
   assert.equal('chart' in savedMaps[0].map, false)
-  assert.equal(savedCharts[0].chart.method, 'chaos')
 })
 
 test('背包、战斗和剧情覆盖配置、运行与异常状态', () => {
@@ -501,7 +485,7 @@ test('首页路由、侧栏入口和脚本生命周期桥接已接入', () => {
   assert.match(sidebar, /featureStore\.enabledNavigationFeatures/)
   assert.match(catalog, /id: 'bag'[\s\S]*route: '\/bag'[\s\S]*icon: 'SuitcaseLine'/)
   assert.match(catalog, /id: 'craft-planner'[\s\S]*route: '\/craft-planner'[\s\S]*icon: 'SetUp'/)
-  assert.match(catalog, /id: 'puzzle'[\s\S]*route: '\/puzzle'[\s\S]*icon: 'Guide'/)
+  assert.doesNotMatch(catalog, /id: 'puzzle'/)
   assert.match(preload, /onScriptStatusChanged/)
   assert.match(ipc, /script-status-changed/)
   assert.match(ipc, /status: 'running'/)
@@ -730,7 +714,7 @@ test('功能目录保持正式顺序且开发与正式版均不保留模型训�
   assert.equal(development.some(item => item.id === 'highlight-model-training'), false)
   assert.deepEqual(production.map(item => item.route), [
     '/items', '/bag', '/map', null, '/combat', '/story', '/regex',
-    '/craft-planner', '/price-check', '/stash-valuation', '/valuable-bases', '/faustus', '/puzzle', '/sanctum', '/tools', '/pob-export'
+    '/craft-planner', '/price-check', '/stash-valuation', '/valuable-bases', '/faustus', '/sanctum', '/tools', '/pob-export'
   ])
   assert.equal(production.some(item => item.id === 'recipe'), false)
   assert.equal(production.find(item => item.id === 'map-tracker')?.navigation, false)
@@ -781,28 +765,14 @@ await (async () => {
   const enableFeatureModule = _m3_enableFeatureModule
   const registerFeatureRuntimeAdapter = _m3_registerFeatureRuntimeAdapter
   const setFeatureShortcutSynchronizer = _m3_setFeatureShortcutSynchronizer
-test('国际服未适配模块仅出现在未适配列表，不能启用或恢复后台任务', async t => {
+test('国际服与国服均无未适配模块且支持启停与重复添加幂等', async t => {
   const originalServer = { ...currentServer }
   Object.assign(currentServer, serverContext('international'))
   t.after(() => { Object.assign(currentServer, originalServer); setFeatureShortcutSynchronizer(null) })
   const store = useFeatureModulesStore(createPinia())
-  assert.deepEqual(store.unsupportedFeatures.map(item => item.id), ['puzzle'])
-  for (const id of ['puzzle']) {
-    assert.equal(store.enabledFeatures.some(item => item.id === id), false)
-    assert.equal(store.enabledNavigationFeatures.some(item => item.id === id), false)
-    assert.equal(store.disabledFeatures.some(item => item.id === id), false)
-    assert.equal(store.isEnabled(id), false)
-    assert.equal(store.enable(id), false)
-    store.disable(id)
-    const disabledBefore = [...store.disabledFeatureIds]
-    const calls = []
-    const remove = registerFeatureRuntimeAdapter(id, { resume: () => calls.push('resume') })
-    t.after(remove)
-    setFeatureShortcutSynchronizer(() => calls.push('shortcuts'))
-    assert.equal((await enableFeatureModule(id, { store })).success, false)
-    assert.deepEqual(calls, [])
-    assert.deepEqual(store.disabledFeatureIds, disabledBefore)
-  }
+  assert.deepEqual(store.unsupportedFeatures.map(item => item.id), [])
+  assert.equal(store.isEnabled('puzzle'), false)
+  assert.equal(store.enable('puzzle'), false)
   store.disable('items')
   assert.equal(store.disabledFeatures.some(item => item.id === 'items'), true)
   assert.equal((await enableFeatureModule('items', { store })).success, true)
@@ -812,7 +782,8 @@ test('国际服未适配模块仅出现在未适配列表，不能启用或恢�
   Object.assign(currentServer, serverContext('cn'))
   const cnStore = useFeatureModulesStore(createPinia())
   assert.deepEqual(cnStore.unsupportedFeatures.map(item => item.id), [])
-  for (const id of ['craft-planner', 'puzzle', 'stash-valuation']) assert.equal(cnStore.isEnabled(id), true)
+  for (const id of ['craft-planner', 'stash-valuation']) assert.equal(cnStore.isEnabled(id), true)
+  assert.equal(cnStore.isEnabled('puzzle'), false)
 })
 })()
 
@@ -995,7 +966,7 @@ test('帮助专题使用唯一稳定 ID 并保留标题摘要', () => {
 test('模块指南覆盖全部侧栏业务路由', () => {
   assert.deepEqual(
     MODULE_TOPICS.map(topic => topic.route),
-    ['/', '/items', '/bag', '/map', '/combat', '/story', '/regex', '/craft-planner', '/price-check', '/puzzle', '/tools', '/settings']
+    ['/', '/items', '/bag', '/map', '/combat', '/story', '/regex', '/craft-planner', '/price-check', '/tools', '/settings']
   )
   for (const topic of MODULE_TOPICS) {
     assert.ok(topic.module.purpose)
@@ -1004,8 +975,9 @@ test('模块指南覆盖全部侧栏业务路由', () => {
     assert.ok(topic.module.steps.every(step => typeof step === 'string' && step.trim()), `${topic.id} 步骤不能为空`)
     assert.ok(topic.module.risk)
   }
-  assert.equal(MODULE_TOPICS.length, 12)
+  assert.equal(MODULE_TOPICS.length, 11)
   assert.equal(moduleTopicById('recipe'), null)
+  assert.equal(moduleTopicById('puzzle'), null)
 })
 
 test('moduleTopicById 按 id 返回模块主题', () => {
@@ -1021,13 +993,12 @@ test('moduleHelpTopicsById 返回稳定有序的新手主题集合', () => {
     dashboard: ['需要关注', '模块卡片', '全局紧急停止'],
     items: ['物品预设', '词缀组合', '通货坐标'],
     bag: ['背包安全入库', '物品黑名单', '君锋镇取出高亮', '商店配方', '混沌', '仓库快照', '全局紧急停止'],
-    map: ['异界地图', '航海海图', '黑名单词缀', '符合条件存仓'],
+    map: ['异界地图', '黑名单词缀', '符合条件存仓'],
     combat: ['检测间隔', '被动喝药', '自动喝药', '主动触发', '一键回城'],
     story: ['剧情预设', '技能预设', '剧情浮窗'],
     regex: ['商城正则', '地图正则', '复制正则'],
     crafting: ['分类', '底材', '制作历史', '撤销', '重做'],
     'price-check': ['国服账号', '全局赛季', '国服查价', '公开挂单'],
-    puzzle: ['本机校准', '锁定', '相对收益', '自动放置'],
     tools: ['添加站点', '拖动排序', '图片地址', '永久移除'],
     settings: ['通用', '自动操作', '界面识别', '覆盖层', '系统', '问题反馈', '关于']
   }
@@ -1084,7 +1055,6 @@ test('帮助内容就近分配到对应一级页面', () => {
     ['src/domains/combat/CombatView.vue', 'combat'],
     ['src/domains/story/StoryView.vue', 'story'],
     ['src/domains/regex/RegexView.vue', 'regex'],
-    ['src/domains/puzzle/PuzzleView.vue', 'puzzle'],
     ['src/domains/tools/ToolsView.vue', 'tools']
   ]
   const shell = source('src/components/Layout/PrimaryPageShell.vue')
@@ -1102,7 +1072,7 @@ test('帮助内容就近分配到对应一级页面', () => {
 test('开发页和独立浮窗不接入帮助抽屉', () => {
   for (const path of [
     'src/domains/overlay/OverlayView.vue',
-    'src/domains/puzzle/PuzzleOverlayView.vue',
+    'src/domains/overlay/RecognitionFeedbackOverlayView.vue',
     'src/domains/priceCheck/PriceCheckOverlayView.vue',
     'src/domains/story/StoryOverlayView.vue'
   ]) assert.doesNotMatch(source(path), /PageHelpDrawer/)
@@ -1174,7 +1144,7 @@ test('国际服默认开放离线适配模块，旧验收参数不再决定可�
     assert.equal(context.capabilities[id].state, 'ready', id)
   }
   assert.deepEqual(serverContext('international', { verificationFeatures: ['items'] }), context)
-  assert.equal(context.capabilities.puzzle.available, false)
+  assert.equal('puzzle' in context.capabilities, false)
   assert.equal(context.capabilities['craft-planner'].available, true)
   assert.equal(context.capabilities['craft-planner'].gameInputAvailable, false)
 })
@@ -1183,7 +1153,7 @@ test('具名业务 IPC 和快捷键开放，任意 Python 与未适配模块继�
   const context = serverContext('international')
   for (const mode of ['items', 'map']) assert.equal(serverChannelFailure(context, 'generate-and-execute-script', false, [{ mode }]), null)
   for (const config of [null, {}, { mode: 'other' }]) assert.equal(serverChannelFailure(context, 'generate-and-execute-script', false, [config]).code, 'SERVER_FEATURE_UNAVAILABLE')
-  for (const channel of ['execute-python', 'puzzle-analyze', 'unregistered-channel']) assert.equal(serverChannelFailure(context, channel).code, 'SERVER_FEATURE_UNAVAILABLE', channel)
+  for (const channel of ['execute-python', 'unregistered-channel']) assert.equal(serverChannelFailure(context, channel).code, 'SERVER_FEATURE_UNAVAILABLE', channel)
   for (const channel of ['junfeng-start', 'combat-start-loop', 'chaos-recipe-control-action', 'chaos-recipe-pick-grid-region', 'chaos-recipe-runtime-update', 'chaos-recipe-control-state', 'price-check-capture', 'price-check-runtime-update', 'price-check-overlay-rendered', 'map-tracker:settings', 'map-tracker:overlay', 'client-events-settings-update', 'open-story-overlay', 'stash-pickup-start', 'faustus-start', 'sanctum:start', 'crafting-search-affix-suggestions', 'crafting-create-manual-session', 'crafting-create-manual-session-v2', 'crafting-apply-manual-action']) assert.equal(serverChannelFailure(context, channel), null, channel)
   for (const key of ['itemStart', 'storyNext', 'mapStart', 'priceCheck']) {
     assert.equal(serverShortcutAllowed(context, key), true, key)
@@ -1216,14 +1186,17 @@ test('切服仍拒绝新任务，停止和关闭运行态始终可用', () => {
   assert.equal(serverChannelFailure(context, 'generate-and-execute-script', true, [{ mode: 'items' }]).code, 'SERVER_SWITCHING')
 })
 
-test('国际服海图目标在实际预设和生成配置均拒绝，普通地图与契约保持开放', () => {
+test('双服海图目标在实际预设和生成配置均拒绝，普通地图与契约保持开放', () => {
   for (const field of ['targetKind', 'activeKind']) for (const location of ['preset', 'generation']) {
     const config = { mode: 'map', preset: { map: {} }, generationConfig: { mapConfig: {} } }
     config[location === 'preset' ? 'preset' : 'generationConfig'][location === 'preset' ? 'map' : 'mapConfig'][field] = 'chart'
     assert.match(serverChannelFailure(serverContext('international'), 'generate-and-execute-script', false, [config]).message, /海图/)
-    assert.equal(serverChannelFailure(serverContext('cn'), 'generate-and-execute-script', false, [config]), null)
+    assert.match(serverChannelFailure(serverContext('cn'), 'generate-and-execute-script', false, [config]).message, /海图/)
   }
-  for (const targetKind of ['atlas', 'heist']) assert.equal(serverChannelFailure(serverContext('international'), 'generate-and-execute-script', false, [{ mode: 'map', preset: { map: { targetKind } } }]), null)
+  for (const targetKind of ['atlas', 'heist']) {
+    assert.equal(serverChannelFailure(serverContext('international'), 'generate-and-execute-script', false, [{ mode: 'map', preset: { map: { targetKind } } }]), null)
+    assert.equal(serverChannelFailure(serverContext('cn'), 'generate-and-execute-script', false, [{ mode: 'map', preset: { map: { targetKind } } }]), null)
+  }
 })
 })()
 

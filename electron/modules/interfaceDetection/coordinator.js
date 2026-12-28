@@ -15,12 +15,11 @@ import { getSharedPythonLogBuffer } from '../system/diagnosticCollectors.js'
 import { writeTempJsonSync } from '../watcher/tempJsonFile.js'
 
 const moduleDir = path.dirname(fileURLToPath(import.meta.url))
-const KNOWN_TARGETS = Object.freeze(['inventory', 'stash', 'reward', 'allflame_receiver', 'bestiary', 'faustus'])
+const KNOWN_TARGETS = Object.freeze(['inventory', 'stash', 'reward', 'bestiary', 'faustus'])
 const TARGET_TEMPLATE_KEYS = Object.freeze({
   inventory: ['inventory_title', 'inventory_region', 'inventory_capture_game_bounds'],
   stash: ['stash_title', 'stash_region', 'stash_capture_game_bounds'],
   reward: ['junfeng_reward_title', 'junfeng_reward_region', 'junfeng_reward_capture_game_bounds'],
-  allflame_receiver: ['allflame_receiver_title', 'allflame_receiver_region', 'allflame_receiver_capture_game_bounds'],
   bestiary: [
     'bestiary_bookmark_title',
     'bestiary_bookmark_region',
@@ -68,14 +67,12 @@ function normalizeTemplates(templates = {}) {
   const stashCaptureBounds = normalizeOptionalGameBounds(templates.stash_capture_game_bounds)
   const inventoryCaptureBounds = normalizeOptionalGameBounds(templates.inventory_capture_game_bounds)
   const junfengCaptureBounds = normalizeOptionalGameBounds(templates.junfeng_reward_capture_game_bounds)
-  const allflameCaptureBounds = normalizeOptionalGameBounds(templates.allflame_receiver_capture_game_bounds)
   const bestiaryCaptureBounds = normalizeOptionalGameBounds(templates.bestiary_bookmark_capture_game_bounds)
   const faustusCaptureBounds = normalizeOptionalGameBounds(templates.faustus_merchant_capture_game_bounds)
   return {
     stash_title: String(templates.stash_title || ''),
     inventory_title: String(templates.inventory_title || ''),
     junfeng_reward_title: String(templates.junfeng_reward_title || ''),
-    allflame_receiver_title: String(templates.allflame_receiver_title || ''),
     bestiary_bookmark_title: String(templates.bestiary_bookmark_title || ''),
     bestiary_use_builtin: Boolean(templates.bestiary_use_builtin),
     bestiary_builtin_template: String(templates.bestiary_builtin_template || ''),
@@ -87,13 +84,11 @@ function normalizeTemplates(templates = {}) {
     stash_region: templates.stash_region || {},
     inventory_region: templates.inventory_region || {},
     junfeng_reward_region: templates.junfeng_reward_region || {},
-    allflame_receiver_region: templates.allflame_receiver_region || {},
     bestiary_bookmark_region: templates.bestiary_bookmark_region || {},
     faustus_merchant_region: templates.faustus_merchant_region || {},
     ...(stashCaptureBounds ? { stash_capture_game_bounds: stashCaptureBounds } : {}),
     ...(inventoryCaptureBounds ? { inventory_capture_game_bounds: inventoryCaptureBounds } : {}),
     ...(junfengCaptureBounds ? { junfeng_reward_capture_game_bounds: junfengCaptureBounds } : {}),
-    ...(allflameCaptureBounds ? { allflame_receiver_capture_game_bounds: allflameCaptureBounds } : {}),
     ...(bestiaryCaptureBounds ? { bestiary_bookmark_capture_game_bounds: bestiaryCaptureBounds } : {}),
     ...(faustusCaptureBounds ? { faustus_merchant_capture_game_bounds: faustusCaptureBounds } : {})
   }
@@ -110,11 +105,10 @@ function inferConsumerTargets(consumerId, config = {}) {
   if (consumerId === 'faustus-overlay') return ['faustus']
   if (consumerId === 'sanctum-control') return []
   if (consumerId === 'bag') {
-    const hasExplicitFlags = Object.hasOwn(config, 'module_enabled') || Object.hasOwn(config, 'allflame_receiver_enabled')
+    const hasExplicitFlags = Object.hasOwn(config, 'module_enabled')
     if (hasExplicitFlags) {
       const targets = ['inventory']
       if (config.module_enabled) targets.push('stash')
-      if (config.allflame_receiver_enabled) targets.push('allflame_receiver')
       return targets
     }
   }
@@ -123,7 +117,6 @@ function inferConsumerTargets(consumerId, config = {}) {
   if (templates.inventory_title) inferred.push('inventory')
   if (templates.stash_title) inferred.push('stash')
   if (templates.junfeng_reward_title) inferred.push('reward')
-  if (templates.allflame_receiver_title) inferred.push('allflame_receiver')
   return inferred
 }
 
@@ -179,7 +172,6 @@ export class InterfaceDetectionCoordinator {
       ready: false,
       inventoryReady: false,
       stashReady: false,
-      allflameReceiverReady: false,
       rewardDetected: false,
       junfengReady: false,
       bestiaryDetected: false,
@@ -324,12 +316,6 @@ export class InterfaceDetectionCoordinator {
         const bounds = normalizeOptionalGameBounds(templates.junfeng_reward_capture_game_bounds)
         if (bounds) mergedTemplates.junfeng_reward_capture_game_bounds = bounds
       }
-      if (templates.allflame_receiver_title && !mergedTemplates.allflame_receiver_title) {
-        mergedTemplates.allflame_receiver_title = String(templates.allflame_receiver_title)
-        mergedTemplates.allflame_receiver_region = templates.allflame_receiver_region || {}
-        const bounds = normalizeOptionalGameBounds(templates.allflame_receiver_capture_game_bounds)
-        if (bounds) mergedTemplates.allflame_receiver_capture_game_bounds = bounds
-      }
       if (consumerId === 'bestiary-withdraw') {
         mergedTemplates.bestiary_use_builtin = Boolean(templates.bestiary_use_builtin)
         if (templates.bestiary_builtin_template) {
@@ -424,7 +410,6 @@ export class InterfaceDetectionCoordinator {
       ['stash_title', 'stash_region', 'stash_capture_game_bounds'],
       ['inventory_title', 'inventory_region', 'inventory_capture_game_bounds'],
       ['junfeng_reward_title', 'junfeng_reward_region', 'junfeng_reward_capture_game_bounds'],
-      ['allflame_receiver_title', 'allflame_receiver_region', 'allflame_receiver_capture_game_bounds'],
       ['bestiary_bookmark_title', 'bestiary_bookmark_region', 'bestiary_bookmark_capture_game_bounds'],
       ['faustus_merchant_title', 'faustus_merchant_region', 'faustus_merchant_capture_game_bounds']
     ]) {
@@ -536,7 +521,6 @@ export class InterfaceDetectionCoordinator {
       // 全局更新（如用户修改了模板或阈值）时保留各消费者自身声明的 active_targets，同时更新共享模板与阈值。
       const nextTemplates = normalizeTemplates(cloned.templates || {})
       const hasAnyExplicitTargets = Object.hasOwn(cloned, 'module_enabled') ||
-        Object.hasOwn(cloned, 'allflame_receiver_enabled') ||
         Array.isArray(cloned.active_targets)
       if (hasAnyExplicitTargets && this.consumers.has('bag')) {
         this.consumerConfigs.set('bag', cloned)
@@ -608,7 +592,6 @@ export class InterfaceDetectionCoordinator {
           ready: Boolean(event.ready),
           inventoryReady: Boolean(event.inventoryReady),
           stashReady: Boolean(event.stashReady ?? event.ready),
-          allflameReceiverReady: Boolean(event.allflameReceiverReady),
           rewardDetected: Boolean(event.rewardDetected),
           junfengReady: Boolean(event.junfengReady),
           bestiaryDetected: Boolean(event.bestiaryDetected),
@@ -713,7 +696,6 @@ export class InterfaceDetectionCoordinator {
         ready: false,
         inventoryReady: false,
         stashReady: false,
-        allflameReceiverReady: false,
         rewardDetected: false,
         junfengReady: false,
         bestiaryDetected: false,
@@ -741,7 +723,7 @@ export class InterfaceDetectionCoordinator {
       diagnostic.stop('startup_failed')
       this.draining = stopChild(child)
       await this.draining
-      this.publish({ running: false, reloading: false, ready: false, inventoryReady: false, stashReady: false, allflameReceiverReady: false, rewardDetected: false, junfengReady: false, bestiaryDetected: false, bestiaryInventoryReady: false, faustusDetected: false, foreground: null, reason: error.message })
+      this.publish({ running: false, reloading: false, ready: false, inventoryReady: false, stashReady: false, rewardDetected: false, junfengReady: false, bestiaryDetected: false, bestiaryInventoryReady: false, faustusDetected: false, foreground: null, reason: error.message })
       throw error
     } finally {
       if (this.startingChild === child) this.startingChild = null
@@ -753,7 +735,7 @@ export class InterfaceDetectionCoordinator {
     this.child = null
     if (previous) this.childDiagnostics.get(previous)?.stop('config_restart')
     this.draining = stopChild(previous)
-    this.publish({ running: false, reloading: true, ready: false, inventoryReady: false, stashReady: false, allflameReceiverReady: false, rewardDetected: false, junfengReady: false, bestiaryDetected: false, bestiaryInventoryReady: false, faustusDetected: false, foreground: null, reason: '', exitCode: null, failureCode: '', configurationIssueId: '' })
+    this.publish({ running: false, reloading: true, ready: false, inventoryReady: false, stashReady: false, rewardDetected: false, junfengReady: false, bestiaryDetected: false, bestiaryInventoryReady: false, faustusDetected: false, foreground: null, reason: '', exitCode: null, failureCode: '', configurationIssueId: '' })
     await this.draining
     return this.start()
   }
@@ -771,7 +753,7 @@ export class InterfaceDetectionCoordinator {
     this.child = null
     if (child) this.childDiagnostics.get(child)?.stop(reason)
     if (child) this.draining = stopChild(child)
-    this.publish({ running: false, reloading: false, ready: false, inventoryReady: false, stashReady: false, allflameReceiverReady: false, rewardDetected: false, junfengReady: false, bestiaryDetected: false, bestiaryInventoryReady: false, faustusDetected: false, foreground: null, gameBounds: null, reason: '', exitCode: null, failureCode: '', configurationIssueId: '' })
+    this.publish({ running: false, reloading: false, ready: false, inventoryReady: false, stashReady: false, rewardDetected: false, junfengReady: false, bestiaryDetected: false, bestiaryInventoryReady: false, faustusDetected: false, foreground: null, gameBounds: null, reason: '', exitCode: null, failureCode: '', configurationIssueId: '' })
   }
 
   cleanup() {

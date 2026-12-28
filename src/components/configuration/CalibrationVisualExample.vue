@@ -158,36 +158,7 @@
             </span>
           </div>
 
-          <!-- 2. 过期赛季：永火接收舱标题（矢量示意） -->
-          <svg v-else-if="meta.diagram === 'allflame-receiver-title'" viewBox="0 0 240 132" class="calibration-svg is-large">
-            <rect x="12" y="4" width="216" height="124" rx="6" class="svg-panel" />
-            <rect x="44" y="10" width="152" height="26" rx="4" class="svg-zone-do" />
-            <text x="120" y="27" text-anchor="middle" class="svg-title-text">✓ 永火接收舱顶部标题</text>
-            <rect x="22" y="44" width="196" height="76" rx="4" class="svg-zone-dont" />
-            <g class="svg-grid-muted">
-              <line v-for="c in 7" :key="`ar-c-${c}`" :x1="28 + (184 * c) / 8" y1="50" :x2="28 + (184 * c) / 8" y2="114" />
-              <line v-for="r in 3" :key="`ar-r-${r}`" x1="28" :y1="50 + (64 * r) / 4" x2="212" :y2="50 + (64 * r) / 4" />
-            </g>
-            <text x="120" y="88" text-anchor="middle" class="svg-label-dont">✕ 勿框下方物品格与背景</text>
-          </svg>
-
-          <!-- 3. 过期赛季：6×10 碎片仓 / 3×3 海图（矢量示意） -->
-          <svg v-else-if="meta.diagram === 'puzzle-inventory' || meta.diagram === 'puzzle-atlas'" viewBox="0 0 240 132" class="calibration-svg is-large">
-            <rect x="20" y="4" width="200" height="124" rx="6" class="svg-panel" />
-            <rect x="28" y="10" width="184" height="18" rx="3" class="svg-zone-dont" />
-            <text x="120" y="22" text-anchor="middle" class="svg-label-dont-sm">✕ 顶部页签与外围装饰边框</text>
-            <rect x="28" y="34" width="184" height="84" rx="3" class="svg-zone-do" />
-            <g class="svg-grid-do">
-              <line v-for="c in (meta.diagram === 'puzzle-atlas' ? 2 : 5)" :key="`pg-c-${c}`" :x1="28 + (184 * c) / (meta.diagram === 'puzzle-atlas' ? 3 : 6)" y1="34" :x2="28 + (184 * c) / (meta.diagram === 'puzzle-atlas' ? 3 : 6)" y2="118" />
-              <line v-for="r in (meta.diagram === 'puzzle-atlas' ? 2 : 4)" :key="`pg-r-${r}`" x1="28" :y1="34 + (84 * r) / (meta.diagram === 'puzzle-atlas' ? 3 : 5)" x2="212" :y2="34 + (84 * r) / (meta.diagram === 'puzzle-atlas' ? 3 : 5)" />
-            </g>
-            <rect x="52" y="66" width="136" height="20" rx="10" class="svg-pill-do" />
-            <text x="120" y="79" text-anchor="middle" class="svg-pill-text">
-              {{ meta.diagram === 'puzzle-inventory' ? '✓ 6×10 碎片仓外框' : '✓ 3×3 海图九格外框' }}
-            </text>
-          </svg>
-
-          <!-- 4. 圣所地图/状态栏校准（矢量示意） -->
+          <!-- 2. 圣所地图/状态栏校准（矢量示意） -->
           <svg v-else viewBox="0 0 240 132" class="calibration-svg is-large">
             <rect x="8" y="4" width="224" height="124" rx="6" class="svg-panel" />
             <rect v-if="meta.diagram === 'sanctum-map-group'" x="20" y="12" width="200" height="104" rx="4" class="svg-zone-do" />

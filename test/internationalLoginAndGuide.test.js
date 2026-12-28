@@ -399,7 +399,6 @@ test('全仓依赖鼠标悬停或游戏前景的配置弹窗均仅保存关闭�
     ['src/stores/stashPickup.js', /actionLabel:\s*'(?:运行预览|开始取件)'/],
     ['src/stores/junfeng.js', /actionLabel:\s*'(?:运行预览|开始拾取)'/],
     ['src/stores/chaosRecipe.js', /actionLabel:\s*'开始取件'/],
-    ['src/stores/puzzle.js', /actionLabel:\s*'(?:开始识别|开始摆放)'/],
     ['src/utils/scriptService.js', /actionLabel:\s*'(?:开始制作|开始批量制作)'/],
     ['src/domains/dashboard/useDashboard.js', /actionLabel:\s*'(?:开始制作|开始洗练)'/]
   ]) {

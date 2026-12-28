@@ -9,14 +9,11 @@ import _m1_path from 'node:path'
 import { FeedbackService as _m1_FeedbackService } from '../electron/modules/feedback/service.js'
 import _m2_test from 'node:test'
 import _m2_assert from 'node:assert/strict'
-import { FeedbackValidationError as _m2_FeedbackValidationError, MAX_ATTACHMENT_BYTES as _m2_MAX_ATTACHMENT_BYTES, attachmentMimeType as _m2_attachmentMimeType, assertAttachmentCollection as _m2_assertAttachmentCollection, assertSafeFileHeader as _m2_assertSafeFileHeader, createFeedbackId as _m2_createFeedbackId, createObjectKey as _m2_createObjectKey, sanitizeAttachmentName as _m2_sanitizeAttachmentName, validateDiagnosticCaptureInput as _m2_validateDiagnosticCaptureInput, validateFeedbackInput as _m2_validateFeedbackInput, validatePuzzleEvidenceReferenceInput as _m2_validatePuzzleEvidenceReferenceInput } from '../electron/modules/feedback/validation.js'
-import _m3_test from 'node:test'
-import _m3_assert from 'node:assert/strict'
-import { borderRecognitionResult as _m3_borderRecognitionResult, fragmentRecognitionResult as _m3_fragmentRecognitionResult, recognitionFailureResult as _m3_recognitionFailureResult, sanitizeRecognitionFeedbackReason as _m3_sanitizeRecognitionFeedbackReason } from '../electron/modules/puzzle/recognitionFeedback.js'
+import { FeedbackValidationError as _m2_FeedbackValidationError, MAX_ATTACHMENT_BYTES as _m2_MAX_ATTACHMENT_BYTES, attachmentMimeType as _m2_attachmentMimeType, assertAttachmentCollection as _m2_assertAttachmentCollection, assertSafeFileHeader as _m2_assertSafeFileHeader, createFeedbackId as _m2_createFeedbackId, createObjectKey as _m2_createObjectKey, sanitizeAttachmentName as _m2_sanitizeAttachmentName, validateDiagnosticCaptureInput as _m2_validateDiagnosticCaptureInput, validateFeedbackInput as _m2_validateFeedbackInput } from '../electron/modules/feedback/validation.js'
 import _m4_test from 'node:test'
 import _m4_assert from 'node:assert/strict'
 import { EventEmitter as _m4_EventEmitter } from 'node:events'
-import { RECOGNITION_FEEDBACK_CHANNEL as _m4_RECOGNITION_FEEDBACK_CHANNEL, RecognitionFeedbackOverlayManager as _m4_RecognitionFeedbackOverlayManager, recognitionFeedbackBounds as _m4_recognitionFeedbackBounds } from '../electron/modules/puzzle/recognitionFeedbackOverlay.js'
+import { RECOGNITION_FEEDBACK_CHANNEL as _m4_RECOGNITION_FEEDBACK_CHANNEL, RecognitionFeedbackOverlayManager as _m4_RecognitionFeedbackOverlayManager, recognitionFeedbackBounds as _m4_recognitionFeedbackBounds } from '../electron/modules/window/recognitionFeedbackOverlay.js'
 import { LoadingFeedbackOverlayManager as _m4_LoadingFeedbackOverlayManager } from '../electron/modules/loadingFeedback/overlay.js'
 
 // === Merged from feedbackIpc.test.js ===
@@ -34,8 +31,6 @@ const conversationsSpec = readFileSync(new URL('../openspec/specs/feedback-conve
 test('反馈IPC只暴露选择、提交和进度能力且不返回本地路径', () => {
   assert.match(preload, /feedback:pick-attachments/)
   assert.match(preload, /feedback:submit/)
-  assert.match(preload, /feedback:puzzle-evidence-summary/)
-  assert.match(preload, /feedback:puzzle-evidence-discard/)
   assert.match(preload, /feedback:progress/)
   assert.match(preload, /feedback:list/)
   assert.match(preload, /feedback:conversation/)
@@ -47,24 +42,11 @@ test('反馈IPC只暴露选择、提交和进度能力且不返回本地路径',
   assert.match(ipc, /event\.sender !== mainWindow\.webContents/)
   assert.match(ipc, /feedback:pick-attachments[\s\S]*guarded\(/)
   assert.match(ipc, /feedback:submit[\s\S]*guarded\(/)
-  assert.match(ipc, /feedback:puzzle-evidence-summary[\s\S]*guarded\(/)
-  assert.match(ipc, /feedback:puzzle-evidence-discard[\s\S]*guarded\(/)
   assert.match(ipc, /feedback:list[\s\S]*guarded\(/)
   assert.match(ipc, /feedback:conversation[\s\S]*guarded\(/)
   assert.match(ipc, /feedback:reply[\s\S]*guarded\(/)
   assert.match(ipc, /submitFeedbackWithDiagnostics/)
   assert.match(api, /feedback:\s*\{[\s\S]*pickAttachments[\s\S]*submit[\s\S]*onProgress/)
-})
-
-test('反馈页独立披露最近海图失败证据且未显式勾选时不提交引用', () => {
-  assert.match(component, /完整游戏客户端窗口、仓库画面、实际识别裁剪图和逐次网格指标/)
-  assert.match(component, /puzzleEvidence\.attemptCount/)
-  assert.match(component, /puzzleEvidence\.estimatedBytes/)
-  assert.match(component, /puzzleFailureEvidenceId/)
-  assert.match(component, /includePuzzleEvidence = Boolean\(form\.includePuzzleEvidence && puzzleEvidence\.value\?\.referenceId\)/)
-  assert.match(component, /FEEDBACK_EVIDENCE_UNAVAILABLE[\s\S]*表单和其他附件已保留/)
-  assert.match(component, /取消并删除本地证据/)
-  assert.doesNotMatch(component, /puzzleEvidence\.(?:path|directory)|完整本地路径/)
 })
 
 test('反馈会话界面支持手动刷新、状态展示、连续回复与追问附带诊断', () => {
@@ -290,85 +272,6 @@ test('附件读取失败不向渲染进程泄露本地路径', async () => {
   assert.equal(result.errorCode, 'FEEDBACK_ATTACHMENT_MISSING')
   assert.doesNotMatch(result.error, /PrivateUser|secret\.txt/)
 })
-
-function puzzleEvidenceFixture(referenceId) {
-  const crop = { attempt: 1, page: 1, kind: 'crop', fileName: 'page-1-attempt-1-crop.png', encoding: 'png', width: 600, height: 1000, bytes: 3, sha256: 'a'.repeat(64), status: 'complete', body: Buffer.from('png') }
-  const window = { attempt: 1, page: 1, kind: 'window', fileName: 'page-1-attempt-1-window.jpg', encoding: 'jpeg', width: 1920, height: 1080, bytes: 4, sha256: 'b'.repeat(64), status: 'complete', body: Buffer.from('jpeg') }
-  return {
-    referenceId,
-    files: [crop, window],
-    manifest: {
-      schemaVersion: 1, evidenceId: referenceId, occurredAt: '2026-08-26T01:02:03Z',
-      completeness: { status: 'complete', reasons: [] }, attempts: [{ attempt: 1, page: 1 }],
-      files: [crop, window].map(({ body, ...metadata }) => metadata), omittedFiles: []
-    }
-  }
-}
-
-test('显式勾选海图证据时读取系统证据并在云端保存成功后清理对应引用', async () => {
-  const referenceId = '11111111-1111-4111-8111-111111111111'
-  const uploaded = []
-  let document
-  const cleared = []
-  const service = createService({
-    uploadObject: async item => { uploaded.push(item) }, deleteObject: async () => {}, createFeedback: async value => { document = value }
-  }, {
-    failureEvidence: {
-      readEvidence: async id => { assert.equal(id, referenceId); return puzzleEvidenceFixture(referenceId) },
-      clear: async id => { cleared.push(id); return { success: true, cleared: true } }
-    }
-  })
-  const result = await service.submit({ ...validInput, diagnosticTier: 'detailed', includePuzzleEvidence: true, puzzleFailureEvidenceId: referenceId }, {
-    buildDiagnostics: async () => ({ schemaVersion: 4, safe: true })
-  })
-  assert.equal(result.success, true)
-  assert.deepEqual(document.attachments.map(item => item.kind), [
-    'puzzle-evidence-crop', 'puzzle-evidence-window', 'puzzle-evidence-manifest', 'diagnostics'
-  ])
-  assert.equal(uploaded.length, 4)
-  assert.deepEqual(cleared, [referenceId])
-})
-
-test('证据读取、上传或保存失败时保留同一引用供重试', async () => {
-  const referenceId = '11111111-1111-4111-8111-111111111111'
-  let cleared = 0
-  const unavailable = createService({ uploadObject: async () => {}, deleteObject: async () => {}, createFeedback: async () => {} }, {
-    failureEvidence: {
-      readEvidence: async () => { throw new Error('C:\\Users\\Private\\missing') },
-      clear: async () => { cleared += 1; return { success: true } }
-    }
-  })
-  const unavailableResult = await unavailable.submit({ ...validInput, diagnosticTier: 'detailed', includePuzzleEvidence: true, puzzleFailureEvidenceId: referenceId }, { buildDiagnostics: async () => ({ safe: true }) })
-  assert.equal(unavailableResult.errorCode, 'FEEDBACK_EVIDENCE_UNAVAILABLE')
-  assert.doesNotMatch(unavailableResult.error, /Private|missing/)
-
-  const saveFailed = createService({
-    uploadObject: async () => {}, deleteObject: async () => {}, createFeedback: async () => { throw new Error('save') }
-  }, {
-    failureEvidence: {
-      readEvidence: async () => puzzleEvidenceFixture(referenceId),
-      clear: async () => { cleared += 1; return { success: true } }
-    }
-  })
-  const failedResult = await saveFailed.submit({ ...validInput, diagnosticTier: 'detailed', includePuzzleEvidence: true, puzzleFailureEvidenceId: referenceId }, { buildDiagnostics: async () => ({ safe: true }) })
-  assert.equal(failedResult.success, false)
-  assert.equal(cleared, 0)
-})
-
-test('云端已保存后本地证据清理故障不反转成功结果', async () => {
-  const referenceId = '11111111-1111-4111-8111-111111111111'
-  const warnings = []
-  const service = createService({ uploadObject: async () => {}, deleteObject: async () => {}, createFeedback: async () => {} }, {
-    logger: { warn: (...items) => warnings.push(items) },
-    failureEvidence: {
-      readEvidence: async () => puzzleEvidenceFixture(referenceId),
-      clear: async () => { throw Object.assign(new Error('clear failed'), { code: 'EACCES' }) }
-    }
-  })
-  const result = await service.submit({ ...validInput, diagnosticTier: 'detailed', includePuzzleEvidence: true, puzzleFailureEvidenceId: referenceId }, { buildDiagnostics: async () => ({ safe: true }) })
-  assert.equal(result.success, true)
-  assert.equal(warnings.length, 1)
-})
 })()
 
 // === Merged from feedbackValidation.test.js ===
@@ -385,7 +288,6 @@ await (async () => {
   const sanitizeAttachmentName = _m2_sanitizeAttachmentName
   const validateDiagnosticCaptureInput = _m2_validateDiagnosticCaptureInput
   const validateFeedbackInput = _m2_validateFeedbackInput
-  const validatePuzzleEvidenceReferenceInput = _m2_validatePuzzleEvidenceReferenceInput
 test('反馈标题和内容取消最低字数限制但保留必填与最大长度校验', () => {
   assert.deepEqual(validateFeedbackInput({ category: 'bug', title: '题', description: '文' }), {
     category: 'bug', title: '题', description: '文', contact: null
@@ -416,15 +318,6 @@ test('诊断会话标识要求明确授权且只接受 UUID', () => {
   )
 })
 
-test('海图失败证据引用要求显式勾选且只接受 UUID', () => {
-  const id = '11111111-1111-4111-8111-111111111111'
-  assert.equal(validatePuzzleEvidenceReferenceInput({ includePuzzleEvidence: true, puzzleFailureEvidenceId: id }), id)
-  assert.equal(validatePuzzleEvidenceReferenceInput({ includePuzzleEvidence: true }), null)
-  assert.equal(validatePuzzleEvidenceReferenceInput({ diagnosticTier: 'detailed', puzzleFailureEvidenceId: id }), null)
-  assert.equal(validatePuzzleEvidenceReferenceInput({ includePuzzleEvidence: false, puzzleFailureEvidenceId: id }), null)
-  assert.throws(() => validatePuzzleEvidenceReferenceInput({ includePuzzleEvidence: true, puzzleFailureEvidenceId: 'bad' }), /已失效/)
-})
-
 test('附件类型、数量、大小和伪装执行文件被拒绝', () => {
   assert.equal(attachmentMimeType('image.JPEG'), 'image/jpeg')
   assert.equal(attachmentMimeType('report.docx'), 'application/vnd.openxmlformats-officedocument.wordprocessingml.document')
@@ -443,49 +336,6 @@ test('文件名净化、反馈编号和对象路径稳定且不含父目录', ()
     createObjectKey({ uid: 'uid/../x', feedbackId: 'FB-1', fileName: '../a b.txt', id: 'fixed' }),
     'uidx/FB-1/fixed-a-b.txt'
   )
-})
-})()
-
-// === Merged from recognitionFeedback.test.js ===
-await (async () => {
-  const test = _m3_test
-  const assert = _m3_assert
-  const borderRecognitionResult = _m3_borderRecognitionResult
-  const fragmentRecognitionResult = _m3_fragmentRecognitionResult
-  const recognitionFailureResult = _m3_recognitionFailureResult
-  const sanitizeRecognitionFeedbackReason = _m3_sanitizeRecognitionFeedbackReason
-test('碎片识别结果按完整、未揭示、未知和跳过统计分级', () => {
-  assert.deepEqual(
-    fragmentRecognitionResult({ attempted: 5, matched: 5, unveiled: 0, unknown: 0, skipped: false }, 5),
-    { status: 'success', message: '碎片识别完成，共 5 个' }
-  )
-  assert.deepEqual(
-    fragmentRecognitionResult({ attempted: 5, matched: 3, unveiled: 1, unknown: 1, skipped: false }, 5),
-    { status: 'partial', message: '已识别 4/5 个词缀，词缀未知 1 个' }
-  )
-  assert.equal(fragmentRecognitionResult({ attempted: 5, matched: 5, skipped: true }, 5).status, 'partial')
-})
-
-test('边缘识别以 attempted 和 matched 判定完整或部分成功', () => {
-  assert.deepEqual(
-    borderRecognitionResult({ attempted: 12, matched: 12, unknown: 0, skipped: false }),
-    { status: 'success', message: '边缘词缀识别完成，共 12 段' }
-  )
-  assert.deepEqual(
-    borderRecognitionResult({ attempted: 12, matched: 9, unknown: 3, skipped: false }),
-    { status: 'partial', message: '已识别 9/12 段，未知 3 段' }
-  )
-})
-
-test('失败原因单行脱敏截断，紧急停止使用独立中性文案', () => {
-  const sanitized = sanitizeRecognitionFeedbackReason(`读取失败\nC:\\Users\\Example\\secret.txt ${'x'.repeat(120)}`)
-  assert.doesNotMatch(sanitized, /Users|secret\.txt|\n/)
-  assert.ok(sanitized.length <= 80)
-  assert.deepEqual(
-    recognitionFailureResult({ code: 'EMERGENCY_STOPPED', message: 'ignored' }),
-    { status: 'stopped', message: '本次识别已停止，未完成结果未保存' }
-  )
-  assert.equal(recognitionFailureResult({ code: 'PROCESS_EXITED', message: '子进程退出' }).status, 'failure')
 })
 })()
 

@@ -96,7 +96,6 @@
       "src/assets/scripts/interface_titles.py",
       "src/assets/scripts/foreground_watcher.py",
       "src/assets/scripts/client_process_probe.py",
-      "src/assets/scripts/chart_mods_probe.py",
       "src/assets/scripts/poe_runtime_common.py",
       "src/assets/images/sanctum-calibration/**/*",
       "electron/assets/map-mechanic-currency/**/*"
@@ -181,18 +180,6 @@
         "to": "faustus-merchant-log-template.png"
       },
       {
-        "from": "src/assets/scripts/puzzle_analyzer.py",
-        "to": "puzzle_analyzer.py"
-      },
-      {
-        "from": "src/assets/scripts/puzzle_auto_place.py",
-        "to": "puzzle_auto_place.py"
-      },
-      {
-        "from": "src/assets/scripts/chart_mods_probe.py",
-        "to": "chart_mods_probe.py"
-      },
-      {
         "from": "src/assets/scripts/foreground_watcher.py",
         "to": "foreground_watcher.py"
       },
@@ -233,10 +220,6 @@
         "to": "elevated-automation-host"
       },
       {
-        "from": "electron/assets/puzzle/templates.json",
-        "to": "puzzle_templates.json"
-      },
-      {
         "from": ".runtime/python-runtime",
         "to": "python-runtime",
         "filter": [
@@ -274,7 +257,6 @@
       "src/assets/scripts/interface_titles.py",
       "src/assets/scripts/foreground_watcher.py",
       "src/assets/scripts/client_process_probe.py",
-      "src/assets/scripts/chart_mods_probe.py",
       "src/assets/scripts/poe_runtime_common.py",
       "src/assets/images/sanctum-calibration/**/*",
       "electron/assets/sanctum/currency/**/*",

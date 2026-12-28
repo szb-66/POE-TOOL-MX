@@ -39,7 +39,6 @@ const PRIMARY_ROUTE_VIEWS = [
   'src/domains/valuableBases/ValuableBasesView.vue',
   'src/domains/faustus/FaustusView.vue',
   'src/domains/pobExport/PobExportView.vue',
-  'src/domains/puzzle/PuzzleView.vue',
   'src/domains/tools/ToolsView.vue',
   'src/domains/localization/GameLocalizationView.vue',
   'src/domains/settings/SettingsView.vue'
@@ -82,7 +81,7 @@ test('PresetBar: 完整编译并被 4 套业务预设栏统一复用', async (t)
   }
 })
 
-test('页面框架统一性: 全部 18 个一级主窗口路由页均接入 PrimaryPageShell 且移除重复页面大标题', () => {
+test('页面框架统一性: 全部 17 个一级主窗口路由页均接入 PrimaryPageShell 且移除重复页面大标题', () => {
   for (const relPath of PRIMARY_ROUTE_VIEWS) {
     const content = readRepo(relPath)
     assert.match(content, /<PrimaryPageShell\b/, `${relPath} 必须使用 PrimaryPageShell 作为统一页面骨架`)
@@ -98,7 +97,6 @@ test('页面框架统一性: 全部 18 个一级主窗口路由页均接入 Prim
     'src/domains/combat/CombatView.vue',
     'src/domains/regex/RegexView.vue',
     'src/domains/valuableBases/ValuableBasesView.vue',
-    'src/domains/puzzle/PuzzleView.vue',
     'src/domains/pobExport/PobExportView.vue',
     'src/domains/settings/SettingsView.vue'
   ]
@@ -331,7 +329,6 @@ test('全站手动框选与拾取坐标统一规范: 必须配可点击放大的
     ['stashTitle', 'template.stash-title', 'stash-title'],
     ['inventoryTitle', 'template.inventory-title', 'inventory-title'],
     ['junfengRewardTitle', 'template.junfeng-reward-title', 'junfeng-reward-title'],
-    ['allflameReceiverTitle', 'template.allflame-receiver-title', null],
     ['bestiaryBookmarkTitle', 'template.bestiary-bookmark', 'bestiary-bookmark-title'],
     ['faustusMerchantTitle', 'template.faustus-merchant-title', 'faustus-merchant-title']
   ]

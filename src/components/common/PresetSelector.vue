@@ -79,15 +79,6 @@ const presetAccess = computed(() => ({
     remove: presetStore.deleteHeistPreset,
     switchTo: presetStore.switchHeistPreset,
     update: presetStore.updateCurrentHeistPreset
-  },
-  chart: {
-    presets: presetStore.chartPresets,
-    currentId: presetStore.currentChartPresetId,
-    current: presetStore.currentChartPreset,
-    add: presetStore.addChartPreset,
-    remove: presetStore.deleteChartPreset,
-    switchTo: presetStore.switchChartPreset,
-    update: presetStore.updateCurrentChartPreset
   }
 })[props.type])
 

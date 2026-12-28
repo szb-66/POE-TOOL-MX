@@ -144,8 +144,8 @@ export const SLOW_TEST_MANIFEST = Object.freeze([
   {
     file: 'mapAndChartSlow.suite.test.js',
     category: 'vision-e2e',
-    reason: '地图与异界图 Python 探针重型套件（本地实测 ~27s）',
-    modules: ['electron/modules/item', 'src/assets/scripts/chart_mods_probe.py', 'src/assets/scripts/map_rolling_template.py']
+    reason: '地图洗练 Python 重型套件',
+    modules: ['electron/modules/item', 'src/assets/scripts/map_rolling_template.py']
   },
   {
     file: 'craftingSlow.1.suite.test.js',
@@ -158,12 +158,6 @@ export const SLOW_TEST_MANIFEST = Object.freeze([
     category: 'vision-e2e',
     reason: '做装 Python/Vite 端到端重型套件 2（本地实测 ~13s）',
     modules: ['electron/modules/crafting', 'src/assets/scripts/crafting_template.py']
-  },
-  {
-    file: 'puzzleSlow.suite.test.js',
-    category: 'vision-e2e',
-    reason: '拼图视觉分析与自动摆放 Python 重型套件（本地实测 ~25s）',
-    modules: ['electron/modules/puzzle', 'src/domains/puzzle', 'src/assets/scripts/puzzle_analyzer.py', 'src/assets/scripts/puzzle_auto_place.py']
   },
   {
     file: 'priceCheckSlow.suite.test.js',

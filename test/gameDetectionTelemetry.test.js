@@ -76,7 +76,7 @@ test('普通及提权代理的未检测结果异步记录来源，等待探针�
 test('触发功能仅映射已知入口，未识别来源不原样上传', () => {
   const cases = {
     'chaos-recipe-resume': 'chaos_recipe', 'stash-pickup-start': 'stash', 'junfeng-preview': 'kingsmarch',
-    'faustus-start': 'faustus', 'puzzle-border-probe': 'puzzle', 'sanctum-calibration': 'sanctum',
+    'faustus-start': 'faustus', 'sanctum-calibration': 'sanctum',
     'bag-auto-stash': 'deposit', 'batch-inventory-scan': 'batch_scan', 'combat-portal': 'combat',
     'generated-automation': 'script', 'screen-picker': 'selection', private: 'other', unknown: 'unknown'
   }

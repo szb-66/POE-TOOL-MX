@@ -441,8 +441,6 @@ test('Wave 2A: 前端巨型组件/Store 拆分、Shadow State 消除、死代码
   const lineCount = rel => readFileSync(new URL(rel, import.meta.url), 'utf8').split(/\r?\n/).length
 
   assert.ok(lineCount('../src/domains/settings/SettingsView.vue') <= 350, 'SettingsView.vue 应保持精简 Tab 外壳')
-  assert.ok(lineCount('../src/domains/puzzle/PuzzleView.vue') <= 200, 'PuzzleView.vue 应保持精简外壳')
-  assert.ok(lineCount('../src/stores/puzzle.js') <= 950, 'src/stores/puzzle.js 应已拆分核心子模块')
   assert.ok(lineCount('../src/domains/crafting/CraftPlannerView.vue') <= 300, 'CraftPlannerView.vue 应已格式化并拆分为子组件')
   assert.ok(lineCount('../src/domains/mapTracker/MapTrackerDashboard.vue') <= 600, 'MapTrackerDashboard.vue 应已拆分展示子组件')
   assert.ok(lineCount('../src/domains/overlay/components/OverlayContent.vue') <= 600, 'OverlayContent.vue 应已拆分展示子组件')
@@ -452,13 +450,6 @@ test('Wave 2A: 前端巨型组件/Store 拆分、Shadow State 消除、死代码
     '../src/domains/settings/panels/AutomationSettingsPanel.vue',
     '../src/domains/settings/panels/SystemSettingsPanel.vue',
     '../src/domains/settings/panels/OverlaySettingsPanel.vue',
-    '../src/domains/puzzle/components/PuzzleRegionPanel.vue',
-    '../src/domains/puzzle/components/PuzzleInventoryCard.vue',
-    '../src/domains/puzzle/components/PuzzleSolutionCard.vue',
-    '../src/domains/puzzle/components/PuzzleDialogs.vue',
-    '../src/stores/puzzle/stateNormalizers.js',
-    '../src/stores/puzzle/solverController.js',
-    '../src/stores/puzzle/calibrationActions.js',
     '../src/domains/crafting/components/craftLabels.js',
     '../src/domains/crafting/components/CraftItemPreviewCard.vue',
     '../src/domains/crafting/components/CraftHistoryCard.vue',
@@ -490,7 +481,6 @@ test('Wave 2A: 前端巨型组件/Store 拆分、Shadow State 消除、死代码
   for (const rel of [
     '../src/stores/preset.js',
     '../src/domains/settings/settingsStore.js',
-    '../src/stores/puzzle.js',
     '../src/domains/crafting/CraftPlannerView.vue'
   ]) {
     const src = readFileSync(new URL(rel, import.meta.url), 'utf8')

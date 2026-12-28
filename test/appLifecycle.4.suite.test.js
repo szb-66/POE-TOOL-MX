@@ -284,7 +284,7 @@ test('国际服可信生成只接收主进程汉化版本，保留海图预设�
     const before = structuredClone(config)
     assert.throws(() => create('international'), /海图/)
     assert.deepEqual(config, before)
-    assert.doesNotThrow(() => create('cn'))
+    assert.throws(() => create('cn'), /S30 海图制作已下线/)
   }
 })
 

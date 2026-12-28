@@ -6,11 +6,6 @@ import { parseItemInfo as _m0_parseItemInfo } from '../electron/modules/item/par
 import { matchMapRequirements as _m0_matchMapRequirements } from '../electron/modules/item/matcher.js'
 import { rareInvitation as _m0_rareInvitation, normalInvitation as _m0_normalInvitation } from './fixtures/breachstoneInvitations.js'
 import { pythonPath as _m0_pythonPath } from './helpers/python.js'
-import _m1_test from 'node:test'
-import _m1_assert from 'node:assert/strict'
-import { existsSync as _m1_existsSync, readFileSync as _m1_readFileSync } from 'node:fs'
-import _m1_path from 'node:path'
-import { spawnSync as _m1_spawnSync } from 'node:child_process'
 import { fileURLToPath as _m1_fileURLToPath } from 'node:url'
 import _m2_test from 'node:test'
 import _m2_assert from 'node:assert/strict'
@@ -175,54 +170,6 @@ print(json.dumps({
 })
 })()
 
-// === Merged from chartModsProbe.test.js ===
-await (async () => {
-  const test = _m1_test
-  const assert = _m1_assert
-  const existsSync = _m1_existsSync
-  const readFileSync = _m1_readFileSync
-  const path = _m1_path
-  const spawnSync = _m1_spawnSync
-  const fileURLToPath = _m1_fileURLToPath
-const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
-
-test('chart_mods_probe.py 纯逻辑静态检查', { timeout: 120000 }, (t) => {
-  const pythonPath = path.join(projectRoot, '.runtime', 'python-runtime', 'python.exe')
-  if (!existsSync(pythonPath)) return t.skip('尚未准备内置 Python 运行时')
-  const check = spawnSync(pythonPath, [
-    path.join(projectRoot, 'test', 'python', 'chart_mods_probe_checks.py'),
-    path.join(projectRoot, 'src', 'assets', 'scripts', 'chart_mods_probe.py'),
-    path.join(projectRoot, 'test', 'fixtures', 'puzzle', 'border-mod-hover-150.png'),
-    path.join(projectRoot, 'test', 'fixtures', 'puzzle', 'border-mod-e0-sea-beast-150.png'),
-    path.join(projectRoot, 'test', 'fixtures', 'puzzle', 'border-mod-e2-pack-size-150.png'),
-    path.join(projectRoot, 'test', 'fixtures', 'puzzle', 'border-mod-w0-mod-value-150.png')
-  ], {
-    encoding: 'utf8', timeout: 110000,
-    env: { ...process.env, PYTHONUTF8: '1', PYTHONIOENCODING: 'utf-8' }
-  })
-  assert.equal(check.status, 0, `${check.stdout}\n${check.stderr}`)
-  const report = JSON.parse(check.stdout.trim().split(/\r?\n/).at(-1))
-  assert.equal(report.ok, true)
-})
-
-test('chart_mods_probe.py 语法可解析且模式齐全', () => {
-  const source = readFileSync(path.join(projectRoot, 'src/assets/scripts/chart_mods_probe.py'), 'utf8')
-  assert.match(source, /def copy_fragment_texts/)
-  assert.match(source, /def scan_border_texts/)
-  assert.match(source, /mode == "copy"/)
-  assert.match(source, /mode == "border"/)
-  assert.match(source, /is_game_foreground/)
-  assert.doesNotMatch(source, /focus_game_window/)
-  assert.match(source, /def target_text_roi/)
-  assert.match(source, /TEXT_GLYPH_HEIGHT_LOGICAL/)
-  assert.match(source, /glyph_h = max/)
-  assert.match(source, /def ordered_texts/)
-  assert.match(source, /def border_edge_texts/)
-  assert.doesNotMatch(source, /frame_signature|advance_hover_stability|sample_target_frames/)
-  assert.match(source, /RESULT /)
-})
-})()
-
 // === Merged from heistRolling.test.js ===
 await (async () => {
   const test = _m2_test
@@ -336,14 +283,14 @@ test('独立预设默认值、规范化和恢复隔离', () => {
   assert.equal(validateMapRecovery(checkpoint, { targetKind: 'atlas', rows: 5, cols: 12 }).valid, false)
 })
 
-test('预设增删改及重启持久化不会修改地图海图', () => {
+test('预设增删改及重启持久化不会修改异界地图预设', () => {
   const data = new Map()
   const previous = globalThis.localStorage
   globalThis.localStorage = { getItem: key => data.get(key) ?? null, setItem: (key, value) => data.set(key, String(value)) }
   try {
     setActivePinia(createPinia())
     let store = usePresetStore()
-    const maps = JSON.stringify([store.mapPresets, store.chartPresets])
+    const maps = JSON.stringify(store.mapPresets)
     const preset = store.addHeistPreset('测试契约')
     store.setMapRollingKind('heist')
     store.currentHeistPreset.heist.match.mandatoryStats.rarity = { enabled: true, value: 50 }
@@ -353,7 +300,7 @@ test('预设增删改及重启持久化不会修改地图海图', () => {
     assert.equal(store.mapRollingKind, 'heist')
     assert.equal(store.currentHeistPreset.name, '重命名')
     assert.equal(store.currentHeistPreset.heist.match.mandatoryStats.rarity.value, 50)
-    assert.equal(JSON.stringify([store.mapPresets, store.chartPresets]), maps)
+    assert.equal(JSON.stringify(store.mapPresets), maps)
     assert.equal(store.deleteHeistPreset(preset.id), true)
     assert.equal(store.currentHeistPresetId, 'default')
     assert.equal(store.deleteHeistPreset('default'), false)

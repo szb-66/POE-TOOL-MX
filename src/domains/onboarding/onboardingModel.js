@@ -4,10 +4,9 @@ export const ONBOARDING_STORAGE_KEY = 'onboarding:v1'
 export const ONBOARDING_STORAGE_VERSION = 1
 
 /**
- * 全新安装默认仅将过期赛季收纳在侧边栏「更多」中，
- * 其余当前区服支持的常规功能模块均默认在侧边栏展示。
+ * 全新安装时默认所有当前区服支持的常规功能模块均在侧边栏展示。
  */
-export const DEFAULT_COLLAPSED_FEATURE_IDS = Object.freeze(['puzzle'])
+export const DEFAULT_COLLAPSED_FEATURE_IDS = Object.freeze([])
 
 const DEFAULT_COLLAPSED_SET = new Set(DEFAULT_COLLAPSED_FEATURE_IDS)
 

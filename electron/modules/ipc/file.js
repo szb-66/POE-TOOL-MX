@@ -27,12 +27,10 @@ export function registerFileHandlers(fileWatcher, itemParser, itemMatcher, windo
       : builtinFn(...args)
   )
   const isMapCategory = (category) => category === '异界地图' || category === '地图'
-  const isRollingCategory = (category) => isMapCategory(category) || ['海图', '契约', '蓝图'].includes(category)
+  const isRollingCategory = (category) => isMapCategory(category) || ['契约', '蓝图'].includes(category)
   const activeMapConfig = (map = {}) => {
-    if (['chart', 'atlas', 'heist'].includes(map.targetKind)) return map
-    return map.activeKind === 'chart'
-      ? { ...(map.chart || {}), targetKind: 'chart' }
-      : { ...map, targetKind: 'atlas' }
+    if (['atlas', 'heist'].includes(map.targetKind)) return map
+    return { ...map, targetKind: 'atlas' }
   }
   const rollingTarget = (config) => activeMapConfig(config?.map || {}).targetKind
   const sendItemResult = (result, config) => {
@@ -334,7 +332,7 @@ export function registerFileHandlers(fileWatcher, itemParser, itemMatcher, windo
         }
         // 确保 category 存在，以便前端正确识别为地图模式
         if (!result.category) {
-          result.category = rollingTarget(config) === 'heist' ? '契约' : rollingTarget(config) === 'chart' ? '海图' : '地图'
+          result.category = rollingTarget(config) === 'heist' ? '契约' : '地图'
         }
         result.rollingTarget = rollingTarget(config)
       }

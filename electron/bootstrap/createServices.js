@@ -94,14 +94,10 @@ import { StashValuationClient } from '../modules/stashValuation/stashClient.js'
 import { StashValuationRepository } from '../modules/stashValuation/repository.js'
 import { StashValuationService } from '../modules/stashValuation/service.js'
 import { ValuableBasesService, resolveValuableBasesPaths } from '../modules/valuableBases/service.js'
-import { PuzzleAnalysisService } from '../modules/puzzle/service.js'
-import { PuzzleCalibrationRepository } from '../modules/puzzle/calibrationRepository.js'
-import { PuzzleFailureEvidenceRepository } from '../modules/puzzle/failureEvidenceRepository.js'
-import { PuzzleOverlayManager } from '../modules/puzzle/overlay.js'
 import { WINDOW_TITLES, resolveAppIcon } from '../modules/window/createAppWindow.js'
 import { TradeBrowserWindowManager } from '../modules/window/tradeBrowserWindow.js'
 import { installExternalLinkPolicy } from '../modules/window/externalLinks.js'
-import { RecognitionFeedbackOverlayManager } from '../modules/puzzle/recognitionFeedbackOverlay.js'
+import { RecognitionFeedbackOverlayManager } from '../modules/window/recognitionFeedbackOverlay.js'
 import { getDisplayPhysicalBounds } from '../modules/window/coordinates.js'
 import { GameWindowTitleRegistry } from '../modules/system/gameWindowTitles.js'
 import { detectGameDpi } from '../modules/system/gameDpi.js'
@@ -209,8 +205,6 @@ export async function createServices({
     elevatedAutomation: null,
     faustusManager: null,
     faustusControlOverlay: null,
-    puzzleService: null,
-    puzzleFailureEvidence: null,
     gameWindowTitles: null,
     windowActivation: null,
     applicationTray: null,
@@ -347,7 +341,6 @@ export async function createServices({
         junfeng: container.junfengHighlight,
         bestiary: container.bestiaryWithdraw,
         faustus: container.faustusManager,
-        puzzle: container.puzzleService,
         mapTracker: container.mapTrackerService,
         sanctum: container.sanctumService
       })
@@ -421,10 +414,6 @@ export async function createServices({
     config: FEEDBACK_CONFIG,
     userDataPath: app.getPath('userData')
   })
-  const puzzleFailureEvidence = new PuzzleFailureEvidenceRepository({
-    root: path.join(app.getPath('userData'), 'diagnostic-evidence', 'puzzle-recognition')
-  })
-  container.puzzleFailureEvidence = puzzleFailureEvidence
   container.feedbackEventStream = new FeedbackEventStreamClient({
     config: FEEDBACK_CONFIG,
     auth: feedbackAuth,
@@ -443,7 +432,6 @@ export async function createServices({
     config: FEEDBACK_CONFIG,
     auth: feedbackAuth,
     cloud: feedbackCloud,
-    failureEvidence: puzzleFailureEvidence,
     eventStream: container.feedbackEventStream,
     appVersion: app.getVersion(),
     locale: app.getLocale()
@@ -615,8 +603,6 @@ export async function createServices({
   registerLocalMediaProtocol({ protocol, net, userDataPath: app.getPath('userData') })
 
   const chaosOverlay = new ChaosRecipeOverlayManager()
-  const puzzleOverlay = new PuzzleOverlayManager()
-  const recognitionFeedbackOverlay = new RecognitionFeedbackOverlayManager({ BrowserWindowClass: BrowserWindow, screenApi: screen })
   const faustusFeedbackOverlay = new RecognitionFeedbackOverlayManager({
     BrowserWindowClass: BrowserWindow,
     screenApi: screen,
@@ -786,19 +772,6 @@ export async function createServices({
     resourcesPath: process.resourcesPath
   })
   container.faustusControlOverlay.attachManager(container.faustusManager)
-  container.puzzleService = new PuzzleAnalysisService({
-    python: { ...pythonManager, ...pythonDetector },
-    window: windowManager,
-    fileWatcher,
-    getMainWindow,
-    windowActivation: container.windowActivation,
-    loadingFeedback: container.loadingFeedback,
-    automationLock: container.automationLock,
-    overlay: puzzleOverlay,
-    feedbackOverlay: recognitionFeedbackOverlay,
-    failureEvidence: puzzleFailureEvidence,
-    calibration: new PuzzleCalibrationRepository(serverMode.dataPath('puzzle-calibration'))
-  })
   container.chaosControlOverlay.attachStashPickup?.(container.stashPickup)
   container.chaosControlOverlay.attachJunfeng?.(container.junfengHighlight)
   container.chaosControlOverlay.attachService(container.chaosRecipeService)

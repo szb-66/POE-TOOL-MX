@@ -326,7 +326,7 @@ test('Batch2 #2: 禁用态零模型不预热拒发 roll、旧高权 combat.mecha
   for (const preserved of [
     'window.activate-game', 'price.copy-item', 'crafting.items', 'crafting.maps',
     'combat.assist', 'bag.auto-stash', 'chaos-recipe.pickup', 'stash-tabs.select',
-    'stash-pickup.run', 'junfeng.pickup', 'bestiary.pickup', 'puzzle.auto-place',
+    'stash-pickup.run', 'junfeng.pickup', 'bestiary.pickup',
     'faustus.repricing', 'sanctum.native'
   ]) {
     assert.equal(ELEVATED_OPERATION_IDS.includes(preserved), true, `不得误伤 ${preserved}`)

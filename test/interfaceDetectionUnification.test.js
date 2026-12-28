@@ -142,10 +142,10 @@ test('全应用界面识别模板清单一致性：统一目录、后端目标�
     assert.ok(guideMeta && guideMeta.title && guideMeta.doLabel && guideMeta.dontLabel, `模板 ${def.type} 缺少视觉示例元数据 ${def.guideKey}`)
   }
 
-  // 设置页分组必须覆盖全部 6 个模板与全部 3 个圣所公共标题，且无重复
+  // 设置页分组必须覆盖全部 5 个模板与全部 3 个圣所公共标题，且无重复
   const groupedTemplates = INTERFACE_DETECTION_SETTINGS_GROUPS.flatMap(group => group.templateTypes || [])
   assert.equal(new Set(groupedTemplates).size, groupedTemplates.length, '设置页分组不应重复声明模板')
-  assert.deepEqual([...groupedTemplates].sort(), catalogTypes, '设置页分组必须覆盖全部 6 个界面识别模板')
+  assert.deepEqual([...groupedTemplates].sort(), catalogTypes, '设置页分组必须覆盖全部 5 个界面识别模板')
 
   const sanctumKeys = SANCTUM_PUBLIC_TITLE_DEFINITIONS.map(item => item.key)
   for (const key of sanctumKeys) {
@@ -155,16 +155,13 @@ test('全应用界面识别模板清单一致性：统一目录、后端目标�
   assert.ok(sanctumGroup, '设置页必须包含圣所分组')
   assert.deepEqual(sanctumGroup.sanctumTitleKeys, sanctumKeys)
 
-  const legacyGroup = INTERFACE_DETECTION_SETTINGS_GROUPS.find(g => g.id === 'legacy-season')
-  assert.ok(legacyGroup?.archived, 'S30 永火接收舱应归档默认折叠')
-  assert.deepEqual(legacyGroup.templateTypes, ['allflameReceiverTitle'])
+  assert.equal(INTERFACE_DETECTION_SETTINGS_GROUPS.some(g => g.id === 'legacy-season'), false, '已下线过期赛季分组应移除')
 })
 
 test('模块内入口与设置统一管理一致性：每个依赖模块页均提供模板入口且遵守视觉示例规范', () => {
   const bagView = readRepo('src/domains/bag/BagView.vue')
   const chaosPanel = readRepo('src/domains/shop/ChaosRecipePanel.vue')
   const faustusView = readRepo('src/domains/faustus/FaustusView.vue')
-  const allflameTab = readRepo('src/domains/puzzle/AllflameReceiverTab.vue')
   const sanctumCalib = readRepo('src/domains/sanctum/SanctumLiveCalibration.vue')
   const settingsPanel = readRepo('src/domains/settings/InterfaceDetectionSettings.vue')
   const collapsible = readRepo('src/components/configuration/ModuleInterfaceTemplatesCollapsible.vue')
@@ -188,19 +185,15 @@ test('模块内入口与设置统一管理一致性：每个依赖模块页均�
   // 4. 浮士德：商人面板模板
   assert.match(faustusView, /type="faustusMerchantTitle"[\s\S]*?show-guide/, '浮士德必须提供商人面板模板入口')
 
-  // 5. 过期赛季 S30 永火接收舱：永火接收舱标题 + 背包标题
-  assert.match(allflameTab, /type="allflameReceiverTitle"[\s\S]*?show-guide/)
-  assert.match(allflameTab, /ModuleInterfaceTemplatesCollapsible[\s\S]*?'inventoryTitle'/)
-
-  // 6. 圣所：3 个公共标题
+  // 5. 圣所：3 个公共标题
   for (const key of INTERFACE_DETECTION_MODULE_REQUIREMENTS.sanctum.sanctumTitles) {
     assert.ok(sanctumCalib.includes(`'${key}'`), `SanctumLiveCalibration 应包含 ${key}`)
   }
 
-  // 7. 复用组件强制开启 show-guide 与 show-reset
+  // 6. 复用组件强制开启 show-guide 与 show-reset
   assert.match(collapsible, /<TemplateCaptureConfigurationField[\s\S]*?show-guide[\s\S]*?:show-reset="showReset"/)
 
-  // 8. 设置 → 界面识别统一消费目录并支持模式切换、圣所标题、全部重置
+  // 7. 设置 → 界面识别统一消费目录并支持模式切换、圣所标题、全部重置
   assert.match(settingsPanel, /INTERFACE_DETECTION_SETTINGS_GROUPS/)
   assert.match(settingsPanel, /SANCTUM_PUBLIC_TITLE_DEFINITIONS/)
   assert.match(settingsPanel, /useBestiaryStore/)
@@ -210,23 +203,19 @@ test('模块内入口与设置统一管理一致性：每个依赖模块页均�
   assert.match(settingsPanel, /onActivated\(syncSanctumState\)/)
   assert.match(settingsPanel, /watch\(\(\) => props\.active/)
   assert.match(settingsPanel, /sanctumStore\.ensureSubscribed\(\)/)
-  assert.match(settingsPanel, /currentServer\.capabilities\?\.puzzle\?\.available/)
   assert.match(settingsPanel, /保留共享仓库网格校准、匹配阈值以及禁忌圣所公共标题/)
   assert.match(settingsPanel, /<CalibrationVisualExample\b/)
   assert.match(settingsPanel, /<TemplateCaptureConfigurationField[\s\S]*?show-guide[\s\S]*?show-reset/)
 
-  // 9. P2-1 子页签深链与视图响应
+  // 8. P2-1 子页签深链与视图响应
   const settingsView = readRepo('src/domains/settings/SettingsView.vue')
   const sanctumView = readRepo('src/domains/sanctum/SanctumView.vue')
-  const puzzleView = readRepo('src/domains/puzzle/PuzzleView.vue')
   assert.match(settingsView, /<InterfaceDetectionSettings :active="activeTab === 'detection'" \/>/)
   assert.match(bagView, /route\.query\.tab/)
   assert.match(sanctumView, /route\.query\.tab/)
-  assert.match(puzzleView, /route\.query\.tab/)
   assert.equal(INTERFACE_DETECTION_SETTINGS_GROUPS.find(g => g.id === 'junfeng')?.route, '/bag?tab=pickup')
   assert.equal(INTERFACE_DETECTION_SETTINGS_GROUPS.find(g => g.id === 'bestiary')?.route, '/bag?tab=pickup')
   assert.equal(INTERFACE_DETECTION_SETTINGS_GROUPS.find(g => g.id === 'sanctum')?.route, '/sanctum?tab=calibration')
-  assert.equal(INTERFACE_DETECTION_SETTINGS_GROUPS.find(g => g.id === 'legacy-season')?.route, '/puzzle?tab=s30-allflame')
 })
 
 test('单一数据源双向同步、跨服隔离、重启持久化与 P2 清空模板跨模块状态一致化', async (t) => {
@@ -296,21 +285,17 @@ test('单一数据源双向同步、跨服隔离、重启持久化与 P2 清空�
             stashTitle: 's.png',
             inventoryTitle: 'i.png',
             junfengRewardTitle: 'j.png',
-            allflameReceiverTitle: 'a.png',
             bestiaryBookmarkTitle: 'b.png',
             faustusMerchantTitle: 'f.png',
             stashRegion: region,
             inventoryRegion: region,
             junfengRewardRegion: region,
-            allflameReceiverRegion: region,
             bestiaryBookmarkRegion: region,
             faustusMerchantRegion: region
           },
           matchThreshold: 0.8
         }),
-        allflameReceiverLegacyMigrated: '1',
-        'allflameReceiverLegacyMigrated:v1': '1',
-        bagSettings: JSON.stringify({ moduleEnabled: true, allflameReceiverEnabled: true }),
+        bagSettings: JSON.stringify({ moduleEnabled: true }),
         stashPickupSettings: JSON.stringify({ enabled: true }),
         chaosRecipeSettings: JSON.stringify({ enabled: true }),
         junfengHighlightSettings: JSON.stringify({ enabled: true }),
@@ -351,19 +336,17 @@ test('单一数据源双向同步、跨服隔离、重启持久化与 P2 清空�
     assert.deepEqual(resFaustusCustom.disabledModules, ['浮士德悬浮按钮'])
     assert.equal(faustusStore.overlaySettings.enabled, false)
 
-    // 3. 清空仓库标题模板 -> 自动停用背包安全入库、仓库取件、商店配方；永火与君锋镇保持启用
+    // 3. 清空仓库标题模板 -> 自动停用背包安全入库、仓库取件、商店配方；君锋镇保持启用
     const resStash = await clearInterfaceTemplateAndReconcile('stashTitle')
     assert.deepEqual(resStash.disabledModules, ['背包安全入库', '仓库自动取件', '商店配方'])
     assert.equal(bagStore.moduleEnabled, false)
-    assert.equal(bagStore.allflameReceiverEnabled, true)
     assert.equal(stashPickupStore.settings.enabled, false)
     assert.equal(chaosStore.settings.enabled, false)
     assert.equal(junfengStore.settings.enabled, true)
 
-    // 4. 清空背包标题模板 -> 同步停用永火接收舱与君锋镇
+    // 4. 清空背包标题模板 -> 同步停用君锋镇
     const resInventory = await clearInterfaceTemplateAndReconcile('inventoryTitle')
-    assert.deepEqual(resInventory.disabledModules, ['永火接收舱入库', '君锋镇取出高亮'])
-    assert.equal(bagStore.allflameReceiverEnabled, false)
+    assert.deepEqual(resInventory.disabledModules, ['君锋镇取出高亮'])
     assert.equal(junfengStore.settings.enabled, false)
     assert.ok(calls.bagStopDetection >= 1)
 
@@ -398,20 +381,17 @@ test('P0-1 回归：自动化任务运行期间严格拦截清空/重置模板�
         stashTitle: 's.png',
         inventoryTitle: 'i.png',
         junfengRewardTitle: 'j.png',
-        allflameReceiverTitle: 'a.png',
         bestiaryBookmarkTitle: 'b.png',
         faustusMerchantTitle: 'f.png',
         stashRegion: region,
         inventoryRegion: region,
         junfengRewardRegion: region,
-        allflameReceiverRegion: region,
         bestiaryBookmarkRegion: region,
         faustusMerchantRegion: region
       },
       matchThreshold: 0.75
     }),
-    'allflameReceiverLegacyMigrated:v1': '1',
-    bagSettings: JSON.stringify({ moduleEnabled: true, allflameReceiverEnabled: true }),
+    bagSettings: JSON.stringify({ moduleEnabled: true }),
     stashPickupSettings: JSON.stringify({ enabled: true }),
     chaosRecipeSettings: JSON.stringify({ enabled: true }),
     junfengHighlightSettings: JSON.stringify({ enabled: true }),
@@ -833,7 +813,6 @@ test('界面识别相关 Vue 组件均可正常通过 Vite 编译转换', async 
     '/src/domains/settings/InterfaceDetectionSettings.vue',
     '/src/domains/bag/BagView.vue',
     '/src/domains/shop/ChaosRecipePanel.vue',
-    '/src/domains/puzzle/AllflameReceiverTab.vue',
     '/src/domains/faustus/FaustusView.vue'
   ]
   for (const rel of files) {
