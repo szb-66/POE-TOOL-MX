@@ -9,12 +9,12 @@
       class="mode-notice-banner"
     >
       <template #title>
-        {{ store.statusError ? '本地 PoB 状态检测受限' : '当前为本地 PoB 模式，但尚未检测到本地 Path of Building（Portable）' }}
+        {{ store.statusError ? '本地 PoB 状态检测受限' : '当前为本地 PoB 模式，但尚未检测到可用的本地 Path of Building' }}
       </template>
       <div class="mode-notice-body">
         <p v-if="store.statusError">{{ store.statusError }}</p>
         <p v-else>
-          系统不会自动切换或上传构筑数据。你可以手动切换至「在线 PoB」免装即用，或前往「角色导出与启动」安装本地 PoB。
+          系统不会自动切换或上传构筑数据。你可以手动切换至「在线 PoB」免装即用，或前往「角色导出与启动」安装或关联本地 PoB。
         </p>
         <div class="mode-notice-actions">
           <el-button type="primary" size="small" @click="switchToOnlineDirectly">
@@ -112,10 +112,18 @@ onMounted(() => {
   store.refreshStatus()
   stopLauncherState = electronApi.pobLauncher.onState(launcherState => {
     if (!launcherState || launcherState.busy) return
-    const signature = `${launcherState.directory || ''}|${Boolean(launcherState.pob?.installed)}`
+    const pobReady = Boolean(launcherState.pob?.headlessReady ?? launcherState.pob?.installed)
+    const signature = [
+      launcherState.directory || '',
+      Boolean(launcherState.pob?.installed),
+      pobReady,
+      launcherState.pob?.installKind || '',
+      launcherState.pob?.version || '',
+      Boolean(launcherState.charm?.installed)
+    ].join('|')
     if (lastLauncherSignature === null) {
       lastLauncherSignature = signature
-      if (!store.status.pobInstalled && launcherState.pob?.installed) {
+      if (store.status.directory !== (launcherState.directory || '') || Boolean(store.status.pobInstalled) !== pobReady) {
         store.refreshStatus()
       }
       return

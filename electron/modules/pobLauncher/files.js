@@ -23,9 +23,23 @@ export function relativePath(value) {
   }
   return value
 }
+export function joinRelativePrefix(prefix = '', relative = '') {
+  const cleanFile = relativePath(relative)
+  if (!prefix) return cleanFile
+  const trimmed = String(prefix).replace(/\/+$/, '')
+  if (!trimmed) return cleanFile
+  return `${relativePath(trimmed)}/${cleanFile}`
+}
 // Reject junctions/symlinks at every existing ancestor, including the selected root.
 export async function safePath(root, relative = '') {
-  const result = relative ? path.join(root, relativePath(relative)) : path.resolve(root)
+  const resolvedRoot = path.resolve(root)
+  const result = relative ? path.resolve(resolvedRoot, relativePath(relative)) : resolvedRoot
+  if (relative) {
+    const rel = path.relative(resolvedRoot, result)
+    if (!rel || rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) {
+      throw new Error('归档或管理记录包含非法路径')
+    }
+  }
   let current = path.parse(result).root
   for (const segment of result.slice(current.length).split(path.sep).filter(Boolean)) {
     current = path.join(current, segment)

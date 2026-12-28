@@ -5,14 +5,31 @@ import { promisify } from 'node:util'
 import { EventEmitter } from 'node:events'
 import { randomUUID } from 'node:crypto'
 import { PHASES, errorMessage, diagnostic } from './errors.js'
-import { MANAGEMENT, stat, readJson, writeJson, safePath, listFiles, isUserFile, recover, commitFiles } from './files.js'
+import { MANAGEMENT, stat, readJson, writeJson, safePath, joinRelativePrefix, listFiles, isUserFile, recover, commitFiles } from './files.js'
 import { resolveRelease, download, extractArchive, createElectronNetFetch } from './download.js'
+import {
+  STANDARD_PORTABLE_DIR,
+  createEmptyPobLayout,
+  detectDefaultPobInstall,
+  resolvePobLayout,
+  samePobVersion
+} from './layout.js'
 
 export { createElectronNetFetch }
 
-export const PROGRAMS = { charm: 'PoeCharm3.exe', pob: 'PathOfBuildingCommunity-Portable/Path of Building.exe' }
+export const PROGRAMS = { charm: 'PoeCharm3.exe', pob: `${STANDARD_PORTABLE_DIR}/Path of Building.exe` }
 const exec = promisify(execFile)
-export async function isRunning(root) {
+
+function isPathInsideAnyDir(file, dirs) {
+  const normalizedFile = file.toLowerCase()
+  return dirs.some(dir => {
+    if (!dir) return false
+    const relative = path.relative(dir.toLowerCase(), normalizedFile)
+    return relative && relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative)
+  })
+}
+
+export async function isRunning(root, { layout = null } = {}) {
   if (process.platform !== 'win32') throw new Error('PoB 启动助手仅支持 Windows')
   let output
   try {
@@ -21,24 +38,53 @@ export async function isRunning(root) {
     { windowsHide: true, timeout: 15000 })
   } catch { throw new Error('无法检查 PoB 运行状态，请稍后重试') }
   const paths = output.stdout.trim() ? JSON.parse(output.stdout) : []
+  const watchDirs = [...new Set([root, layout?.pob?.exeDir, layout?.pob?.dataDir].filter(Boolean))]
   return (Array.isArray(paths) ? paths : [paths]).some(processInfo => {
     const file = processInfo?.ExecutablePath
     if (!file) throw new Error('无法确认进程路径，请关闭 PoB 后重试')
-    const relative = path.relative(root.toLowerCase(), file.toLowerCase())
-    return relative && relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative)
+    return isPathInsideAnyDir(file, watchDirs)
   })
 }
-export function launchProgram(root) {
+
+export function launchProgram(root, { target = 'charm', executable = '', cwd = '' } = {}) {
+  const exePath = executable || path.join(root, target === 'pob' ? PROGRAMS.pob : PROGRAMS.charm)
+  const workDir = cwd || (target === 'pob' ? path.dirname(exePath) : root)
+  const label = target === 'pob' ? 'Path of Building' : 'PoeCharm'
   return new Promise((resolve, reject) => {
-    const child = spawn(path.join(root, PROGRAMS.charm), [], { cwd: root, detached: true, stdio: 'ignore', shell: false })
-    child.once('error', error => reject(new Error(`PoeCharm 启动失败（${error.code || '未知错误'}）`)))
+    const child = spawn(exePath, [], { cwd: workDir, detached: true, stdio: 'ignore', shell: false })
+    child.once('error', error => reject(new Error(`${label} 启动失败（${error.code || '未知错误'}）`)))
     child.once('spawn', () => { child.unref(); resolve() })
   })
 }
 
+function normalizeStartTarget(input) {
+  if (input == null || input === '') return 'auto'
+  const raw = typeof input === 'string'
+    ? input
+    : (typeof input === 'object' ? input.target : '')
+  const normalized = String(raw || 'auto').trim().toLowerCase()
+  if (!['auto', 'charm', 'pob'].includes(normalized)) {
+    throw new Error('不支持的启动目标')
+  }
+  return normalized
+}
+
+function normalizeInstallTarget(options) {
+  if (options == null || options === '') return 'bundle'
+  const raw = typeof options === 'string'
+    ? options
+    : (typeof options === 'object' ? options.target : '')
+  const normalized = String(raw || 'bundle').trim().toLowerCase()
+  if (!['bundle', 'pob', 'charm'].includes(normalized)) {
+    throw new Error('不支持的安装目标')
+  }
+  return normalized
+}
+
 export class PobLauncherService extends EventEmitter {
   constructor({ userData, fetchImpl, resolve, fetchArchive, extract = extractArchive,
-    running = isRunning, launch = launchProgram, beforeWrite } = {}) {
+    running = isRunning, launch = launchProgram, beforeWrite,
+    layoutOptions = undefined, detectDefaultInstall = detectDefaultPobInstall } = {}) {
     super()
     this.configFile = path.join(userData, 'pob-launcher.json')
     this.logFile = path.join(userData, 'logs', 'pob-launcher.log')
@@ -54,14 +100,42 @@ export class PobLauncherService extends EventEmitter {
       extract,
       running,
       launch,
-      beforeWrite
+      beforeWrite,
+      layoutOptions,
+      detectDefaultInstall
     })
-    this.state = { directory: '', charm: { installed: false, version: '' }, pob: { installed: false, version: '' },
-      busy: false, phase: 'idle', progress: null, message: '', error: '', warning: '', operationId: '', operation: '',
-      revision: 0, stopping: false, cancellable: false, supported: process.platform === 'win32' }
+    this._layout = createEmptyPobLayout('')
+    this.directoryCleared = false
+    this.state = {
+      directory: '',
+      detectedOfficialDirectory: '',
+      layoutKind: 'empty',
+      charm: { installed: false, version: '' },
+      pob: {
+        installed: false,
+        version: '',
+        headlessReady: false,
+        installKind: 'none',
+        updatable: false,
+        relativePrefix: null
+      },
+      busy: false,
+      phase: 'idle',
+      progress: null,
+      message: '',
+      error: '',
+      warning: '',
+      operationId: '',
+      operation: '',
+      revision: 0,
+      stopping: false,
+      cancellable: false,
+      supported: process.platform === 'win32'
+    }
     this.loaded = false
   }
   snapshot() { return structuredClone(this.state) }
+  getLayout() { return structuredClone(this._layout) }
   report(error, event = 'failure') {
     const record = diagnostic(error, { event, operationId: this.state.operationId, phase: this.state.phase })
     this.logPending = this.logPending.then(async () => {
@@ -86,22 +160,60 @@ export class PobLauncherService extends EventEmitter {
     }
     return { success: true, state: this.snapshot() }
   }
+  async probeDefaultOfficialDirectory() {
+    if (typeof this.detectDefaultInstall !== 'function') return ''
+    try {
+      const detected = this.detectDefaultInstall(this.layoutOptions)
+      if (!detected?.root) return ''
+      return await safePath(detected.root)
+    } catch {
+      return ''
+    }
+  }
   async load() {
     if (this.loaded) return
-    const config = await readJson(this.configFile, {})
-    this.state.directory = typeof config.directory === 'string' ? config.directory : ''
+    const config = await readJson(this.configFile, null)
+    const hasConfiguredDirectory = Boolean(config && typeof config.directory === 'string' && config.directory.trim())
+    this.directoryCleared = Boolean(
+      config && (
+        config.cleared === true ||
+        (Object.prototype.hasOwnProperty.call(config, 'directory') && !hasConfiguredDirectory)
+      )
+    )
+    if (hasConfiguredDirectory) {
+      this.state.directory = config.directory.trim()
+    } else if (!this.directoryCleared) {
+      const detected = await this.probeDefaultOfficialDirectory()
+      if (detected) {
+        this.state.directory = detected
+      }
+    }
     this.loaded = true
   }
   async detect() {
     const root = this.state.directory
     let versions = {}
+    let layout = createEmptyPobLayout('')
     if (root) {
       await safePath(root)
       versions = await readJson(await safePath(root, `${MANAGEMENT}/versions.json`), {})
+      layout = resolvePobLayout(root, this.layoutOptions)
     }
-    for (const component of ['charm', 'pob']) {
-      const installed = Boolean(root && (await stat(await safePath(root, PROGRAMS[component])))?.isFile())
-      this.state[component] = { installed, version: installed && typeof versions[component] === 'string' ? versions[component] : '' }
+    this._layout = layout
+    const charmVersion = layout.charm.installed && typeof versions.charm === 'string' ? versions.charm : ''
+    const savedPobVersion = typeof versions.pob === 'string' ? versions.pob.trim() : ''
+    const pobVersion = layout.pob.installed ? (savedPobVersion || layout.pob.manifestVersion || '') : ''
+    const detectedOfficialDirectory = root ? '' : await this.probeDefaultOfficialDirectory()
+    this.state.layoutKind = layout.layoutKind
+    this.state.detectedOfficialDirectory = detectedOfficialDirectory
+    this.state.charm = { installed: layout.charm.installed, version: charmVersion }
+    this.state.pob = {
+      installed: layout.pob.installed,
+      version: pobVersion,
+      headlessReady: layout.pob.headlessReady,
+      installKind: layout.pob.installKind,
+      updatable: layout.pob.updatable,
+      relativePrefix: layout.pob.relativePrefix
     }
     return this.snapshot()
   }
@@ -152,7 +264,8 @@ export class PobLauncherService extends EventEmitter {
     const directory = input ? await safePath(path.resolve(input)) : ''
     if (directory && !(await stat(directory))?.isDirectory()) throw new Error('目录不存在，请先创建目录或通过选择目录新建')
     this.state.directory = directory
-    await writeJson(this.configFile, { directory })
+    this.directoryCleared = !directory
+    await writeJson(this.configFile, { directory, cleared: !directory })
     this.patch({ message: directory ? '已关联目录' : '已清空关联，安装文件保留' })
     await this.recoverIfNeeded()
     await this.detect()
@@ -164,21 +277,45 @@ export class PobLauncherService extends EventEmitter {
     })
   }
   async assertStopped() {
-    if (await this.running(this.state.directory)) throw new Error('请先关闭此目录中的 PoeCharm、PoB 和更新程序，再重试')
+    if (await this.running(this.state.directory, { layout: this._layout })) {
+      throw new Error('请先关闭此目录中的 PoeCharm、PoB 和更新程序，再重试')
+    }
   }
-  async start() {
+  async start(targetInput = 'auto') {
     return this.run(async () => {
+      const requestedTarget = normalizeStartTarget(targetInput)
       await this.recoverIfNeeded()
       await this.detect()
-      if (!this.state.charm.installed || !this.state.pob.installed) throw new Error('请先安装或补齐 PoeCharm 与 PoB Portable')
-      if (await this.running(this.state.directory)) { this.patch({ message: '此目录中的 PoB 已在运行' }); return }
-      await this.launch(this.state.directory)
-      this.patch({ message: '已启动 PoeCharm' })
+      let effectiveTarget = requestedTarget
+      if (effectiveTarget === 'auto') {
+        if (this.state.charm.installed && this.state.pob.installed) effectiveTarget = 'charm'
+        else if (this.state.pob.installed) effectiveTarget = 'pob'
+        else if (this.state.charm.installed) throw new Error('缺少 PoB 组件，请先点击「补装 PoB」')
+        else throw new Error('请先安装或关联 PoB / PoeCharm 目录')
+      } else if (effectiveTarget === 'charm') {
+        if (!this.state.charm.installed) throw new Error('当前目录未安装 PoeCharm，请先安装中文版或启动英文原版 PoB')
+        if (!this.state.pob.installed) throw new Error('缺少 PoB 组件，请先点击「补装 PoB」')
+      } else if (effectiveTarget === 'pob') {
+        if (!this.state.pob.installed) throw new Error('当前目录未安装 Path of Building，请先安装或关联目录')
+      }
+      if (await this.running(this.state.directory, { layout: this._layout, target: effectiveTarget })) {
+        this.patch({ message: '此目录中的 PoB 已在运行' })
+        return
+      }
+      const executable = effectiveTarget === 'pob'
+        ? (this._layout.pob.exePath || path.join(this.state.directory, PROGRAMS.pob))
+        : (this._layout.charm.exePath || path.join(this.state.directory, PROGRAMS.charm))
+      const cwd = effectiveTarget === 'pob'
+        ? (this._layout.pob.exeDir || path.dirname(executable))
+        : this.state.directory
+      await this.launch(this.state.directory, { target: effectiveTarget, executable, cwd, layout: this._layout })
+      this.patch({ message: effectiveTarget === 'pob' ? '已启动 Path of Building（英文原版）' : '已启动 PoeCharm' })
     })
   }
-  async install(mode = 'install', picker) {
+  async install(mode = 'install', picker, options = {}) {
     return this.run(async signal => {
       if (!['install', 'update'].includes(mode)) throw new Error('不支持的操作')
+      const target = mode === 'install' ? normalizeInstallTarget(options) : 'bundle'
       if (!this.state.directory && mode === 'install' && picker) {
         const selected = await picker()
         signal.throwIfAborted()
@@ -189,25 +326,91 @@ export class PobLauncherService extends EventEmitter {
       if (!root) throw new Error('请先选择安装目录')
       await this.recoverIfNeeded()
       await this.detect()
-      if (mode === 'update' && (!this.state.charm.installed || !this.state.pob.installed)) throw new Error('请先点击安装补齐组件')
+
+      if (this.state.pob.installKind === 'installed') {
+        throw new Error(
+          mode === 'update'
+            ? '官方安装版请使用 PoB 内置更新，暂不支持用便携版覆盖更新'
+            : '当前目录为官方安装版 PoB，请勿使用便携版覆盖；如需中文版请另选空目录'
+        )
+      }
+
+      let components = []
+      let pobPrefix = `${STANDARD_PORTABLE_DIR}/`
+
+      if (mode === 'update') {
+        if (!this.state.pob.installed) {
+          throw new Error(this.state.charm.installed ? '请先点击补装 PoB 补齐组件' : '请先点击安装补齐组件')
+        }
+        if (!this.state.pob.updatable) {
+          throw new Error('官方安装版请使用 PoB 内置更新，暂不支持用便携版覆盖更新')
+        }
+        components = this.state.charm.installed ? ['charm', 'pob'] : ['pob']
+        pobPrefix = this.state.pob.relativePrefix ?? `${STANDARD_PORTABLE_DIR}/`
+      } else if (target === 'pob') {
+        if (this.state.pob.installed) {
+          this.patch({ message: 'PoB Portable 已安装，可直接启动' })
+          return
+        }
+        components = ['pob']
+        pobPrefix = this.state.charm.installed ? `${STANDARD_PORTABLE_DIR}/` : ''
+      } else if (target === 'charm') {
+        if (this.state.charm.installed) {
+          this.patch({ message: 'PoeCharm 已安装' })
+          return
+        }
+        if (this.state.pob.installed && this.state.pob.relativePrefix === '') {
+          throw new Error('当前目录为纯英文 PoB 根目录，如需中文版请另选空目录安装')
+        }
+        components = ['charm']
+        pobPrefix = this.state.pob.relativePrefix ?? `${STANDARD_PORTABLE_DIR}/`
+      } else {
+        if (this.state.charm.installed && this.state.pob.installed) {
+          this.patch({ message: '两个组件已安装，可直接启动' })
+          return
+        }
+        if (!this.state.charm.installed && this.state.pob.installed) {
+          if (this.state.pob.relativePrefix === '') {
+            this.patch({ message: '英文原版 PoB Portable 已安装，可直接启动或更新' })
+            return
+          }
+          components = ['charm']
+          pobPrefix = this.state.pob.relativePrefix ?? `${STANDARD_PORTABLE_DIR}/`
+        } else if (this.state.charm.installed && !this.state.pob.installed) {
+          components = ['pob']
+          pobPrefix = `${STANDARD_PORTABLE_DIR}/`
+        } else {
+          components = ['charm', 'pob']
+          pobPrefix = `${STANDARD_PORTABLE_DIR}/`
+        }
+      }
+
       await this.assertStopped()
-      const components = ['charm', 'pob'].filter(key => mode === 'update' || !this.state[key].installed)
       this.patch({ phase: 'checking', message: '正在查询官方版本' })
       const releases = []
       for (const component of components) {
         signal.throwIfAborted()
         const release = await this.resolve(component, { signal })
         signal.throwIfAborted()
-        if (this.state[component].version !== release.version) releases.push({ component, ...release })
+        if (!this.state[component].installed || !samePobVersion(this.state[component].version, release.version)) {
+          releases.push({ component, ...release })
+        }
       }
-      if (!releases.length) { this.patch({ message: mode === 'update' ? '两个组件均已是最新版本' : '两个组件已安装，可直接启动' }); return }
+      if (!releases.length) {
+        const upToDateMsg = mode === 'update'
+          ? (components.length === 1 && components[0] === 'pob' ? 'PoB Portable 已是最新版本' : '两个组件均已是最新版本')
+          : '两个组件已安装，可直接启动'
+        this.patch({ message: upToDateMsg })
+        return
+      }
       const base = await safePath(root, MANAGEMENT)
       await fs.mkdir(base, { recursive: true })
       const stage = await fs.mkdtemp(path.join(base, 'stage-'))
       let committed = false
       try {
-        const entries = []
+        const entryMap = new Map()
         const versions = { charm: this.state.charm.version, pob: this.state.pob.version }
+        const pobTopDir = pobPrefix ? pobPrefix.split('/')[0].toLowerCase() : ''
         for (const release of releases) {
           const { component } = release
           const label = component === 'charm' ? 'PoeCharm' : 'PoB Portable'
@@ -250,16 +453,20 @@ export class PobLauncherService extends EventEmitter {
           } finally { await executableHeader.close() }
           for (const file of await listFiles(source, '', signal)) {
             signal.throwIfAborted()
-            if (file.split('/')[0].toLowerCase() === MANAGEMENT) continue
+            const topSegment = file.split('/')[0].toLowerCase()
+            if (topSegment === MANAGEMENT) continue
             // PoeCharm's archive must not overwrite the separately managed PoB tree.
-            if (component === 'charm' && file.split('/')[0].toLowerCase() === 'pathofbuildingcommunity-portable') continue
-            const relative = component === 'charm' ? file : `PathOfBuildingCommunity-Portable/${file}`
+            if (component === 'charm' && (topSegment === STANDARD_PORTABLE_DIR.toLowerCase() || (pobTopDir && topSegment === pobTopDir))) continue
+            const relative = component === 'charm'
+              ? joinRelativePrefix('', file)
+              : joinRelativePrefix(pobPrefix, file)
             // Seed shipped defaults on a new installation; never replace existing user data.
             if (isUserFile(file) && await stat(await safePath(root, relative))) continue
-            entries.push({ relative, source: path.join(source, file) })
+            entryMap.set(relative.toLowerCase(), { relative, source: path.join(source, file) })
           }
           versions[component] = release.version
         }
+        const entries = [...entryMap.values()]
         await writeJson(path.join(stage, 'versions.json'), versions)
         entries.push({ relative: `${MANAGEMENT}/versions.json`, source: path.join(stage, 'versions.json') })
         await this.assertStopped()
@@ -276,7 +483,13 @@ export class PobLauncherService extends EventEmitter {
             }
           } })
         try { await this.detect() } catch (error) { this.report(error, 'detect'); this.patch({ warning: '程序已更新，但状态检测失败，请重新检测' }) }
-        this.patch({ message: `${mode === 'update' ? '更新' : '安装'}完成，可启动 PoeCharm；备份保存在所选目录的 ${MANAGEMENT}/backups` })
+        let doneMessage = `${mode === 'update' ? '更新' : '安装'}完成，可启动 PoeCharm；备份保存在所选目录的 ${MANAGEMENT}/backups`
+        if (mode === 'install' && this.state.charm.installed && this.state.pob.installed && components.length === 1 && components[0] === 'pob') {
+          doneMessage = `PoB Portable 补装完成，可启动 PoeCharm 或英文原版 PoB；备份保存在所选目录的 ${MANAGEMENT}/backups`
+        } else if (!this.state.charm.installed && this.state.pob.installed) {
+          doneMessage = `${mode === 'update' ? '更新' : '安装'}完成，可启动 Path of Building（英文原版）；备份保存在所选目录的 ${MANAGEMENT}/backups`
+        }
+        this.patch({ message: doneMessage })
       } finally {
         // stage is generated beneath the verified management directory, never a caller-provided deletion target.
         if (path.dirname(stage) === base && path.basename(stage).startsWith('stage-')) {

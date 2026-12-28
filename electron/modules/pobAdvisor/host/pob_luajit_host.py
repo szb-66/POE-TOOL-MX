@@ -14,23 +14,31 @@ LUA_GLOBALSINDEX = -10002
 
 def main():
     if len(sys.argv) < 3:
-        sys.stderr.write("Usage: pob_luajit_host.py <pob_dir> <bridge_lua_path>\n")
+        sys.stderr.write("Usage: pob_luajit_host.py <pob_dir> <bridge_lua_path> [runtime_dir]\n")
         return 2
 
     pob_dir = os.path.abspath(sys.argv[1])
     bridge_lua = os.path.abspath(sys.argv[2])
-    lua51_path = os.path.join(pob_dir, "lua51.dll")
+    runtime_dir = os.path.abspath(sys.argv[3]) if len(sys.argv) >= 4 and sys.argv[3].strip() else pob_dir
+    lua51_path = os.path.join(runtime_dir, "lua51.dll")
+    if not os.path.isfile(lua51_path) and runtime_dir != pob_dir:
+        fallback_lua51 = os.path.join(pob_dir, "lua51.dll")
+        if os.path.isfile(fallback_lua51):
+            runtime_dir = pob_dir
+            lua51_path = fallback_lua51
     if not os.path.isfile(lua51_path):
-        sys.stderr.write(f"Missing lua51.dll in {pob_dir}\n")
+        sys.stderr.write(f"Missing lua51.dll in {runtime_dir}\n")
         return 3
     if not os.path.isfile(bridge_lua):
         sys.stderr.write(f"Missing bridge script: {bridge_lua}\n")
         return 4
 
     os.chdir(pob_dir)
-    if hasattr(os, "add_dll_directory"):
-        os.add_dll_directory(pob_dir)
-    os.environ["PATH"] = pob_dir + os.pathsep + os.environ.get("PATH", "")
+    dll_dirs = [runtime_dir] if runtime_dir == pob_dir else [runtime_dir, pob_dir]
+    for dll_dir in dll_dirs:
+        if hasattr(os, "add_dll_directory"):
+            os.add_dll_directory(dll_dir)
+    os.environ["PATH"] = os.pathsep.join(dll_dirs) + os.pathsep + os.environ.get("PATH", "")
 
     dll = ctypes.CDLL(lua51_path)
     c_void_p = ctypes.c_void_p
@@ -59,6 +67,10 @@ def main():
     pob_dir_bytes = pob_dir.encode("utf-8")
     dll.lua_pushlstring(L, pob_dir_bytes, len(pob_dir_bytes))
     dll.lua_setfield(L, LUA_GLOBALSINDEX, b"__HOST_POB_DIR")
+
+    runtime_dir_bytes = runtime_dir.encode("utf-8")
+    dll.lua_pushlstring(L, runtime_dir_bytes, len(runtime_dir_bytes))
+    dll.lua_setfield(L, LUA_GLOBALSINDEX, b"__HOST_POB_RUNTIME_DIR")
 
     lut_cache_dir = os.environ.get("POB_LUT_CACHE_DIR", "").strip()
     if lut_cache_dir:

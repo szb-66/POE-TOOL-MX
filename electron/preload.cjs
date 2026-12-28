@@ -45,9 +45,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
   getPobLauncherState: () => ipcRenderer.invoke('pob-launcher:state'),
   setPobLauncherDirectory: directory => ipcRenderer.invoke('pob-launcher:directory', directory),
   pickPobLauncherDirectory: () => ipcRenderer.invoke('pob-launcher:pick'),
-  installPobLauncher: () => ipcRenderer.invoke('pob-launcher:install'),
+  installPobLauncher: options => options === undefined ? ipcRenderer.invoke('pob-launcher:install') : ipcRenderer.invoke('pob-launcher:install', options),
   updatePobLauncher: () => ipcRenderer.invoke('pob-launcher:update'),
-  startPobLauncher: () => ipcRenderer.invoke('pob-launcher:start'),
+  startPobLauncher: target => target === undefined ? ipcRenderer.invoke('pob-launcher:start') : ipcRenderer.invoke('pob-launcher:start', target),
   stopPobLauncher: operationId => ipcRenderer.invoke('pob-launcher:stop', operationId),
   onPobLauncherState: callback => {
     const listener = (_event, state) => callback(state)

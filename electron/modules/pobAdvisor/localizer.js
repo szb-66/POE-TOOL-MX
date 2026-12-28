@@ -283,13 +283,49 @@ export class PobChineseLocalizer {
     return true
   }
 
-  attachPoeCharmDir(pobDir) {
-    if (!pobDir) return
-    const charmRoot = path.dirname(pobDir)
-    if (charmRoot === this.charmLoadedRoot) return
-    const zhDir = path.join(charmRoot, 'Data', 'Translate', 'zh-rCN')
-    if (!fs.existsSync(zhDir)) return
-    this.charmLoadedRoot = charmRoot
+  attachPoeCharmDir(pobDirOrLayout) {
+    if (!pobDirOrLayout) return
+    const candidates = []
+    if (typeof pobDirOrLayout === 'object') {
+      if (pobDirOrLayout.charmTranslateDir) candidates.push(pobDirOrLayout.charmTranslateDir)
+      if (pobDirOrLayout.directory) candidates.push(path.join(pobDirOrLayout.directory, 'Data', 'Translate', 'zh-rCN'))
+      if (pobDirOrLayout.pobDir) {
+        candidates.push(path.join(pobDirOrLayout.pobDir, 'Data', 'Translate', 'zh-rCN'))
+        candidates.push(path.join(path.dirname(pobDirOrLayout.pobDir), 'Data', 'Translate', 'zh-rCN'))
+      }
+    } else if (typeof pobDirOrLayout === 'string') {
+      const trimmed = pobDirOrLayout.trim()
+      if (!trimmed) return
+      candidates.push(path.join(trimmed, 'Data', 'Translate', 'zh-rCN'))
+      candidates.push(path.join(path.dirname(trimmed), 'Data', 'Translate', 'zh-rCN'))
+    }
+
+    let zhDir = ''
+    for (const candidate of candidates) {
+      if (!candidate) continue
+      try {
+        if (fs.existsSync(candidate) && fs.statSync(candidate).isDirectory()) {
+          zhDir = path.resolve(candidate)
+          break
+        }
+      } catch {
+        /* ignore inaccessible candidate */
+      }
+    }
+
+    if (!zhDir) {
+      if (this.charmLoadedRoot) {
+        this.charmLoadedRoot = ''
+        this.charmPassives.clear()
+        this.charmStats.clear()
+        this.charmItems.clear()
+        this.charmSkills.clear()
+        this.modLineCache.clear()
+      }
+      return
+    }
+    if (zhDir === this.charmLoadedRoot) return
+    this.charmLoadedRoot = zhDir
     this.charmPassives.clear()
     this.charmStats.clear()
     this.charmItems.clear()

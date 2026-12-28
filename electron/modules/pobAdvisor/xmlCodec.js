@@ -2,6 +2,7 @@ import fs from 'node:fs/promises'
 import path from 'node:path'
 import { deflateSync, inflateSync } from 'node:zlib'
 import { ADVISOR_ERROR_CODES } from '../../../shared/pobAdvisor.js'
+import { resolvePobLayout } from '../pobLauncher/layout.js'
 import { PobAdvisorError } from './runtime.js'
 
 export function decodePobCode(input) {
@@ -112,10 +113,48 @@ export function mergeBuildWithSavedConfig(freshXml, savedXml) {
   return merged
 }
 
-export async function listLocalBuilds(pobDir) {
-  if (!pobDir) return []
-  const buildsRoot = path.join(pobDir, 'Builds')
+function resolveBuildsRoots(pobDirOrLayout, options = {}) {
+  const candidates = []
+  if (Array.isArray(options?.buildsDirs) && options.buildsDirs.length > 0) {
+    candidates.push(...options.buildsDirs)
+  } else if (pobDirOrLayout && typeof pobDirOrLayout === 'object') {
+    if (Array.isArray(pobDirOrLayout.pobBuildsDirs) && pobDirOrLayout.pobBuildsDirs.length > 0) {
+      candidates.push(...pobDirOrLayout.pobBuildsDirs)
+    } else if (Array.isArray(pobDirOrLayout.buildsDirs) && pobDirOrLayout.buildsDirs.length > 0) {
+      candidates.push(...pobDirOrLayout.buildsDirs)
+    } else if (typeof pobDirOrLayout.pobDir === 'string' && pobDirOrLayout.pobDir.trim()) {
+      const layout = resolvePobLayout(pobDirOrLayout.directory || pobDirOrLayout.pobDir, options)
+      if (layout.pob.buildsDirs.length > 0) candidates.push(...layout.pob.buildsDirs)
+      else candidates.push(path.join(pobDirOrLayout.pobDir, 'Builds'))
+    }
+  } else if (typeof pobDirOrLayout === 'string' && pobDirOrLayout.trim()) {
+    const layout = resolvePobLayout(pobDirOrLayout, options)
+    if (layout.pob.buildsDirs.length > 0) {
+      candidates.push(...layout.pob.buildsDirs)
+    } else {
+      candidates.push(path.join(pobDirOrLayout, 'Builds'))
+    }
+  }
+
+  const seen = new Set()
+  const unique = []
+  for (const dir of candidates) {
+    const trimmed = String(dir || '').trim()
+    if (!trimmed) continue
+    const resolved = path.resolve(trimmed)
+    const key = process.platform === 'win32' ? resolved.toLowerCase() : resolved
+    if (seen.has(key)) continue
+    seen.add(key)
+    unique.push(resolved)
+  }
+  return unique
+}
+
+export async function listLocalBuilds(pobDirOrLayout, options = {}) {
+  const buildsRoots = resolveBuildsRoots(pobDirOrLayout, options)
+  if (!buildsRoots.length) return []
   const entries = []
+  const seenRelPaths = new Set()
   async function walk(currentDir, prefix = '') {
     let dirEntries
     try {
@@ -130,8 +169,11 @@ export async function listLocalBuilds(pobDir) {
       if (entry.isDirectory()) {
         if (prefix.split('/').length < 4) await walk(abs, rel)
       } else if (entry.isFile() && entry.name.toLowerCase().endsWith('.xml')) {
+        const dedupeKey = process.platform === 'win32' ? rel.toLowerCase() : rel
+        if (seenRelPaths.has(dedupeKey)) continue
         try {
           const info = await fs.stat(abs)
+          seenRelPaths.add(dedupeKey)
           entries.push({
             id: rel,
             name: rel.replace(/\.xml$/i, ''),
@@ -145,28 +187,56 @@ export async function listLocalBuilds(pobDir) {
       }
     }
   }
-  await walk(buildsRoot)
+  for (const buildsRoot of buildsRoots) {
+    await walk(buildsRoot)
+  }
   entries.sort((a, b) => b.modifiedAt.localeCompare(a.modifiedAt))
   return entries
 }
 
-export async function readLocalBuild(pobDir, relativePath) {
+export async function readLocalBuild(pobDirOrLayout, relativePath, options = {}) {
   const safeRel = String(relativePath || '').replace(/\\/g, '/').trim()
-  if (!pobDir || !safeRel || safeRel.startsWith('/') || safeRel.includes('..') || !safeRel.toLowerCase().endsWith('.xml')) {
+  const buildsRoots = resolveBuildsRoots(pobDirOrLayout, options)
+  if (!buildsRoots.length || !safeRel || safeRel.startsWith('/') || safeRel.includes('..') || !safeRel.toLowerCase().endsWith('.xml')) {
     throw new PobAdvisorError(ADVISOR_ERROR_CODES.XML_INVALID, '本地 PoB 存档路径无效')
   }
-  const buildsRoot = path.resolve(pobDir, 'Builds')
-  const target = path.resolve(buildsRoot, safeRel)
-  if (!target.startsWith(`${buildsRoot}${path.sep}`)) {
-    throw new PobAdvisorError(ADVISOR_ERROR_CODES.XML_INVALID, '禁止读取 Builds 目录之外的文件')
+
+  for (const buildsRoot of buildsRoots) {
+    const resolvedRoot = path.resolve(buildsRoot)
+    const target = path.resolve(resolvedRoot, safeRel)
+    const relCheck = path.relative(resolvedRoot, target)
+    if (!relCheck || relCheck === '..' || relCheck.startsWith(`..${path.sep}`) || path.isAbsolute(relCheck)) {
+      throw new PobAdvisorError(ADVISOR_ERROR_CODES.XML_INVALID, '禁止读取 Builds 目录之外的文件')
+    }
+    let current = resolvedRoot
+    let blockedBySymlink = false
+    for (const seg of relCheck.split(path.sep).filter(Boolean)) {
+      current = path.join(current, seg)
+      const segStat = await fs.lstat(current).catch(() => null)
+      if (!segStat) {
+        current = ''
+        break
+      }
+      if (segStat.isSymbolicLink()) {
+        blockedBySymlink = true
+        break
+      }
+    }
+    if (blockedBySymlink) {
+      throw new PobAdvisorError(ADVISOR_ERROR_CODES.XML_INVALID, '禁止读取符号链接指向的存档文件')
+    }
+    if (!current) continue
+    const stat = await fs.lstat(target).catch(() => null)
+    if (!stat) continue
+    if (!stat.isFile() || stat.isSymbolicLink()) {
+      throw new PobAdvisorError(ADVISOR_ERROR_CODES.XML_INVALID, '本地 PoB 存档不存在')
+    }
+    const xml = await fs.readFile(target, 'utf8')
+    if (!/<PathOfBuilding[\s>]/i.test(xml)) {
+      throw new PobAdvisorError(ADVISOR_ERROR_CODES.XML_INVALID, '该文件不是有效的 PoB 构筑 XML')
+    }
+    return xml
   }
-  const stat = await fs.lstat(target).catch(() => null)
-  if (!stat || !stat.isFile() || stat.isSymbolicLink()) {
-    throw new PobAdvisorError(ADVISOR_ERROR_CODES.XML_INVALID, '本地 PoB 存档不存在')
-  }
-  const xml = await fs.readFile(target, 'utf8')
-  if (!/<PathOfBuilding[\s>]/i.test(xml)) {
-    throw new PobAdvisorError(ADVISOR_ERROR_CODES.XML_INVALID, '该文件不是有效的 PoB 构筑 XML')
-  }
-  return xml
+
+  throw new PobAdvisorError(ADVISOR_ERROR_CODES.XML_INVALID, '本地 PoB 存档不存在')
 }

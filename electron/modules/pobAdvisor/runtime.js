@@ -4,6 +4,7 @@ import path from 'node:path'
 import readline from 'node:readline'
 import { fileURLToPath } from 'node:url'
 import { ADVISOR_ERROR_CODES } from '../../../shared/pobAdvisor.js'
+import { resolvePobLayout } from '../pobLauncher/layout.js'
 import { resolvePythonRuntimeAsync } from '../python/detector.js'
 
 const moduleDir = path.dirname(fileURLToPath(import.meta.url))
@@ -36,17 +37,16 @@ export function serializeAdvisorError(error) {
   }
 }
 
-export function resolvePobPortableDir(pobLauncherState) {
-  const root = String(pobLauncherState?.directory || '').trim()
-  if (!root) return ''
-  const portable = path.join(root, 'PathOfBuildingCommunity-Portable')
-  if (fs.existsSync(path.join(portable, 'Launch.lua')) && fs.existsSync(path.join(portable, 'lua51.dll'))) {
-    return portable
-  }
-  if (fs.existsSync(path.join(root, 'Launch.lua')) && fs.existsSync(path.join(root, 'lua51.dll'))) {
-    return root
-  }
-  return ''
+export function resolvePobRuntimeLayout(pobLauncherState, options = undefined) {
+  const root = typeof pobLauncherState === 'string'
+    ? pobLauncherState.trim()
+    : String(pobLauncherState?.directory || '').trim()
+  return resolvePobLayout(root, options)
+}
+
+export function resolvePobPortableDir(pobLauncherState, options = undefined) {
+  const layout = resolvePobRuntimeLayout(pobLauncherState, options)
+  return layout.pob.headlessReady ? layout.pob.dataDir : ''
 }
 
 export class HeadlessPobRuntime {
@@ -54,6 +54,7 @@ export class HeadlessPobRuntime {
     getPobLauncherState,
     resolvePython = null,
     lutCacheDir = '',
+    layoutOptions = undefined,
     hostScriptPath = unpackAsarPath(path.join(moduleDir, 'host', 'pob_luajit_host.py')),
     bridgeLuaPath = unpackAsarPath(path.join(moduleDir, 'lua', 'advisor_bridge.lua')),
     idleTimeoutMs = IDLE_TIMEOUT_MS
@@ -61,6 +62,7 @@ export class HeadlessPobRuntime {
     this.getPobLauncherState = getPobLauncherState
     this.resolvePython = resolvePython
     this.lutCacheDir = String(lutCacheDir || '').trim()
+    this.layoutOptions = layoutOptions
     this.hostScriptPath = hostScriptPath
     this.bridgeLuaPath = bridgeLuaPath
     this.idleTimeoutMs = idleTimeoutMs
@@ -68,6 +70,7 @@ export class HeadlessPobRuntime {
     this.proc = null
     this.rl = null
     this.activePobDir = ''
+    this.activePobRuntimeDir = ''
     this.pobVersion = ''
     this.readyPromise = null
     this.queue = Promise.resolve()
@@ -92,7 +95,9 @@ export class HeadlessPobRuntime {
   async inspectEnvironment() {
     const launcherResult = await this.getPobLauncherState()
     const state = launcherResult?.state || launcherResult || {}
-    const pobDir = resolvePobPortableDir(state)
+    const layout = resolvePobRuntimeLayout(state, this.layoutOptions)
+    const pobDir = layout.pob.headlessReady ? layout.pob.dataDir : ''
+    const pobRuntimeDir = layout.pob.headlessReady ? layout.pob.runtimeDir : ''
     let pythonPath = ''
     let pythonOk = false
     try {
@@ -104,9 +109,14 @@ export class HeadlessPobRuntime {
     return {
       pobInstalled: Boolean(pobDir),
       pobDir,
-      pobVersion: this.pobVersion || state?.pob?.version || '',
+      pobRuntimeDir,
+      pobInstallKind: layout.pob.installKind,
+      pobBuildsDirs: layout.pob.buildsDirs,
+      charmTranslateDir: layout.charm.translateDir,
+      layoutKind: layout.layoutKind,
+      pobVersion: this.pobVersion || state?.pob?.version || layout.pob.manifestVersion || '',
       pythonReady: pythonOk,
-      ready: Boolean(pobDir && pythonOk && fs.existsSync(this.hostScriptPath) && fs.existsSync(this.bridgeLuaPath)),
+      ready: Boolean(pobDir && pobRuntimeDir && pythonOk && fs.existsSync(this.hostScriptPath) && fs.existsSync(this.bridgeLuaPath)),
       directory: state?.directory || ''
     }
   }
@@ -134,13 +144,20 @@ export class HeadlessPobRuntime {
     if (!env.pobInstalled) {
       throw new PobAdvisorError(
         ADVISOR_ERROR_CODES.POB_NOT_INSTALLED,
-        '尚未安装本地 Path of Building（Portable），请先在「角色导出与启动」中一键安装或关联目录'
+        '尚未检测到可用的本地 Path of Building，请先在「角色导出与启动」中安装或关联目录'
       )
     }
     if (!env.pythonReady) {
       throw new PobAdvisorError(ADVISOR_ERROR_CODES.ENGINE_UNAVAILABLE, '内置运行时不可用，无法启动 PoB 计算引擎')
     }
-    if (this.proc && !this.proc.killed && this.activePobDir === env.pobDir && this.readyPromise) {
+    const targetRuntimeDir = env.pobRuntimeDir || env.pobDir
+    if (
+      this.proc &&
+      !this.proc.killed &&
+      this.activePobDir === env.pobDir &&
+      this.activePobRuntimeDir === targetRuntimeDir &&
+      this.readyPromise
+    ) {
       return await this.readyPromise
     }
     if (this.proc) {
@@ -149,6 +166,7 @@ export class HeadlessPobRuntime {
 
     const pythonExe = await this.resolvePythonExecutable()
     this.activePobDir = env.pobDir
+    this.activePobRuntimeDir = targetRuntimeDir
     this.stderrTail = []
     this.syncedRulePatchFingerprint = ''
 
@@ -157,7 +175,11 @@ export class HeadlessPobRuntime {
     if (resolvedLutCacheDir) {
       childEnv.POB_LUT_CACHE_DIR = resolvedLutCacheDir
     }
-    const child = spawn(pythonExe, ['-u', this.hostScriptPath, env.pobDir, this.bridgeLuaPath], {
+    const hostArgs = ['-u', this.hostScriptPath, env.pobDir, this.bridgeLuaPath]
+    if (targetRuntimeDir && targetRuntimeDir !== env.pobDir) {
+      hostArgs.push(targetRuntimeDir)
+    }
+    const child = spawn(pythonExe, hostArgs, {
       cwd: env.pobDir,
       env: childEnv,
       windowsHide: true,

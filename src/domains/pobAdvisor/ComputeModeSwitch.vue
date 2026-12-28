@@ -109,12 +109,13 @@ const engineStatusTooltip = computed(() => {
   }
   if (store.status.pobInstalled) {
     const localVer = formatVersionTag(store.status.pobVersion)
+    const kindSuffix = store.status.pobInstallKind === 'installed' ? '（官方安装版）' : ''
     const onlineVer = formatVersionTag(store.status.online?.pobVersion)
     return onlineVer
-      ? `本地 PoB ${localVer} 就绪（在线服务当前版本 PoB ${onlineVer}）`.replace(/\s+/g, ' ')
-      : `本地 PoB ${localVer} 后台就绪`.replace(/\s+/g, ' ')
+      ? `本地 PoB${kindSuffix} ${localVer} 就绪（在线服务当前版本 PoB ${onlineVer}）`.replace(/\s+/g, ' ')
+      : `本地 PoB${kindSuffix} ${localVer} 后台就绪`.replace(/\s+/g, ' ')
   }
-  return '未检测到本地 PoB Portable，可点击「在线 PoB」免装使用，或在「角色导出与启动」安装本地 PoB'
+  return '未检测到本地 PoB，可点击「在线 PoB」免装使用，或在「角色导出与启动」安装或关联本地 PoB'
 })
 
 async function handleComputeModeChange(nextMode) {

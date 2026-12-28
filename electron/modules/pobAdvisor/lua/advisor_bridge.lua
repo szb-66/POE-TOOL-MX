@@ -5,12 +5,18 @@
 io.stdout:setvbuf("no")
 io.stderr:setvbuf("no")
 
-package.path = "./?.lua;./lua/?.lua;./lua/?/init.lua;" .. package.path
-package.cpath = "./?.dll;" .. package.cpath
+local pobDir = __HOST_POB_DIR or "."
+local pobRuntimeDir = (__HOST_POB_RUNTIME_DIR and __HOST_POB_RUNTIME_DIR ~= "" and __HOST_POB_RUNTIME_DIR) or pobDir
+if pobRuntimeDir ~= pobDir then
+	package.path = "./?.lua;./lua/?.lua;./lua/?/init.lua;" .. pobRuntimeDir .. "/?.lua;" .. pobRuntimeDir .. "/lua/?.lua;" .. pobRuntimeDir .. "/lua/?/init.lua;" .. package.path
+	package.cpath = "./?.dll;" .. pobRuntimeDir .. "/?.dll;" .. package.cpath
+else
+	package.path = "./?.lua;./lua/?.lua;./lua/?/init.lua;" .. package.path
+	package.cpath = "./?.dll;" .. package.cpath
+end
 
 local dkjson = require("dkjson")
 local ffi = require("ffi")
-local pobDir = __HOST_POB_DIR or "."
 local logBuffer = {}
 local _timeless = {
 	lutCacheDir = "",
@@ -717,7 +723,7 @@ function ConPrintTable() end
 function SetMainObject(obj) mainObject = obj end
 function RenderInit() end
 function GetScriptPath() return pobDir end
-function GetRuntimePath() return pobDir end
+function GetRuntimePath() return pobRuntimeDir end
 function GetUserPath() return pobDir end
 function MakeDir() end
 function SetDrawLayer() end

@@ -155,7 +155,7 @@
               v-model="localBuildPath"
               filterable
               class="char-select"
-              placeholder="选择本地 PoB Builds 目录下的存档"
+              placeholder="选择本地 PoB 存档"
             >
               <el-option
                 v-for="item in store.status.localBuilds"
@@ -207,7 +207,7 @@
           <el-button link size="small" :type="sourceMode === 'self' ? 'primary' : ''" @click="switchSource('self')">我的角色</el-button>
           <el-tooltip
             :disabled="store.hasLocalBuilds"
-            :content="!store.status.pobInstalled ? '需安装并关联本地 PoB 后可用' : '本地 PoB Builds 目录暂无存档'"
+            :content="!store.status.pobInstalled ? '需安装并关联本地 PoB 后可用' : '本地 PoB 存档目录暂无存档'"
             placement="top"
           >
             <span>

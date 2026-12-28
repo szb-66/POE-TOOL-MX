@@ -53,6 +53,8 @@ export class LocalPobProvider {
       available: Boolean(env.ready),
       pobInstalled: Boolean(env.pobInstalled),
       pobDir: env.pobDir || '',
+      pobRuntimeDir: env.pobRuntimeDir || env.pobDir || '',
+      pobInstallKind: env.pobInstallKind || 'none',
       pobVersion: env.pobVersion || '',
       pythonReady: Boolean(env.pythonReady),
       ready: Boolean(env.ready),

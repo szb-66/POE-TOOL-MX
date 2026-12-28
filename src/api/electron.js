@@ -506,7 +506,7 @@ const mockApi = {
     onState: () => () => {}
   },
   pobLauncher: {
-    getState: () => Promise.resolve({ success: true, state: { directory: '', charm: { installed: false, version: '' }, pob: { installed: false, version: '' }, supported: false, busy: false } }),
+    getState: () => Promise.resolve({ success: true, state: { directory: '', detectedOfficialDirectory: '', layoutKind: 'empty', charm: { installed: false, version: '' }, pob: { installed: false, version: '', headlessReady: false, installKind: 'none', updatable: false, relativePrefix: null }, supported: false, busy: false } }),
     setDirectory: () => Promise.resolve({ success: false, error: '请在桌面开发版中使用 PoB 启动助手' }),
     pickDirectory: () => Promise.resolve({ success: false, error: '请在桌面开发版中使用 PoB 启动助手' }),
     install: () => Promise.resolve({ success: false, error: '请在桌面开发版中使用 PoB 启动助手' }),
@@ -1091,9 +1091,9 @@ export const electronApi = isElectron ? {
     getState: () => window.electronAPI.getPobLauncherState(),
     setDirectory: directory => window.electronAPI.setPobLauncherDirectory(directory),
     pickDirectory: () => window.electronAPI.pickPobLauncherDirectory(),
-    install: () => window.electronAPI.installPobLauncher(),
+    install: options => window.electronAPI.installPobLauncher(options === undefined ? undefined : craftingIpcPayload(options)),
     update: () => window.electronAPI.updatePobLauncher(),
-    start: () => window.electronAPI.startPobLauncher(),
+    start: target => window.electronAPI.startPobLauncher(target === undefined ? undefined : craftingIpcPayload(target)),
     stop: operationId => window.electronAPI.stopPobLauncher(operationId),
     onState: callback => window.electronAPI.onPobLauncherState(callback)
   },

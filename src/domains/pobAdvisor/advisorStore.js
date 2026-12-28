@@ -341,6 +341,7 @@ export const usePobAdvisorStore = defineStore('pobAdvisor', {
       loaded: false,
       pobInstalled: false,
       pobDir: '',
+      pobInstallKind: 'none',
       pobVersion: '',
       pythonReady: false,
       ready: false,

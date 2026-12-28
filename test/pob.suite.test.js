@@ -1289,6 +1289,7 @@ async function fixture(t, options = {}) {
   await fs.mkdir(root)
   const calls = []
   const defaults = { userData: path.join(temp, 'config'), running: async () => false,
+    detectDefaultInstall: () => null,
     resolve: async component => ({ component, version: `${component}-v1` }),
     fetchArchive: async release => { calls.push(release.component) },
     extract: async (archive, destination) => {
@@ -2086,7 +2087,7 @@ test('真实卡片更新切换停止，其他操作禁用，阶段进度及过�
     message: 'PoeCharm · 解压', progress: { percent: 62, received: 62, total: 100, unit: 'bytes' } }))
   await flush()
   assert.equal(button('停止').props.disabled, false)
-  for (const label of ['安装', '启动', '选择目录', '清空']) assert.equal(button(label).props.disabled, true)
+  for (const label of ['安装', '启动中文版', '启动英文原版', '选择目录', '清空']) assert.equal(button(label).props.disabled, true)
   assert.match(view.text(view.root), /PoeCharm · 解压.*62 B \/ 100 B/)
   receive(snapshot({ busy: true, cancellable: true, operation: 'update', operationId: 'one', revision: 4,
     message: 'PoeCharm · 下载', progress: { percent: 42, received: 15 * 1024 ** 2, total: 0, unit: 'bytes', speed: 2 * 1024 ** 2 } }))
@@ -2179,7 +2180,7 @@ function mountPanel(api) {
     parentNode: target => target.parent, nextSibling: target => target.parent?.children[target.parent.children.indexOf(target) + 1]
   })
   const root = node('root'); const app = renderer.createApp(component)
-  for (const name of ['el-alert', 'el-button', 'el-input', 'el-tag', 'el-progress']) {
+  for (const name of ['el-alert', 'el-button', 'el-input', 'el-tag', 'el-progress', 'el-tooltip']) {
     app.component(name, { setup: (_, { attrs, slots }) => () => Vue.h(name === 'el-button' ? 'button' : 'div', attrs, slots.default?.()) })
   }
   app.mount(root)

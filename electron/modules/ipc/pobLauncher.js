@@ -3,16 +3,32 @@ import { errorMessage } from '../pobLauncher/errors.js'
 
 export function registerPobLauncherHandlers(service, getMainWindow, { featureUsage = null } = {}) {
   const pick = async () => {
-    const result = await dialog.showOpenDialog(getMainWindow(), { title: '选择 PoeCharm 安装目录', properties: ['openDirectory', 'createDirectory'] })
+    const result = await dialog.showOpenDialog(getMainWindow(), { title: '选择 PoB / PoeCharm 安装目录', properties: ['openDirectory', 'createDirectory'] })
     return result.canceled ? null : result.filePaths[0]
+  }
+  const parseInstallOptions = input => {
+    const rawTarget = typeof input === 'string' ? input : (input && typeof input === 'object' ? input.target : '')
+    const target = typeof rawTarget === 'string' ? rawTarget.trim().toLowerCase() : ''
+    return ['bundle', 'pob', 'charm'].includes(target) ? { target } : null
+  }
+  const parseStartTarget = input => {
+    const rawTarget = typeof input === 'string' ? input : (input && typeof input === 'object' ? input.target : '')
+    const target = typeof rawTarget === 'string' ? rawTarget.trim().toLowerCase() : ''
+    return ['auto', 'charm', 'pob'].includes(target) ? target : null
   }
   const operations = {
     state: () => service.getState(),
     directory: value => service.setDirectory(value),
     pick: () => service.pickDirectory(pick),
-    install: () => service.install('install', pick),
+    install: input => {
+      const options = parseInstallOptions(input)
+      return options ? service.install('install', pick, options) : service.install('install', pick)
+    },
     update: () => service.install('update'),
-    start: () => service.start(),
+    start: input => {
+      const target = parseStartTarget(input)
+      return target ? service.start(target) : service.start()
+    },
     stop: operationId => service.stop(operationId)
   }
   for (const [name, operation] of Object.entries(operations)) {

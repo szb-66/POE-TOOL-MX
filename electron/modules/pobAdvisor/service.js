@@ -100,7 +100,8 @@ export class PobAdvisorService extends EventEmitter {
     this.analysisRules = analysisRules
     this.runtime = runtime || new HeadlessPobRuntime({
       getPobLauncherState: () => this.resolveLauncherState(),
-      lutCacheDir: userData ? path.join(userData, 'pob-lut-cache') : ''
+      lutCacheDir: userData ? path.join(userData, 'pob-lut-cache') : '',
+      ...(pobLauncher?.layoutOptions ? { layoutOptions: pobLauncher.layoutOptions } : {})
     })
     this.localProvider = new LocalPobProvider({ runtime: this.runtime })
     const resolvedOnlineClient = onlineClient || (feedbackAuth
@@ -332,11 +333,11 @@ export class PobAdvisorService extends EventEmitter {
       if (!localEnv?.pobInstalled) {
         throw new PobAdvisorError(
           ADVISOR_ERROR_CODES.POB_NOT_INSTALLED,
-          '尚未安装本地 Path of Building（Portable），请先在「角色导出与启动」中一键安装或关联目录，或手动切换至在线 PoB 模式'
+          '尚未检测到可用的本地 Path of Building，请先在「角色导出与启动」中安装或关联目录，或手动切换至在线 PoB 模式'
         )
       }
-      if (localEnv.pobDir) {
-        pobLocalizer.attachPoeCharmDir(localEnv.pobDir)
+      if (localEnv.pobDir || localEnv.directory || localEnv.charmTranslateDir) {
+        pobLocalizer.attachPoeCharmDir(localEnv)
       }
       return
     }
@@ -655,6 +656,11 @@ export class PobAdvisorService extends EventEmitter {
   async resolveLauncherState() {
     // Pure read-only: NEVER call pobLauncher.getState() here, as getState() toggles
     // busy=true/false and emits state-changed events that cause PobLauncherPanel to flicker.
+    if (typeof this.pobLauncher?.load === 'function' && !this.pobLauncher.loaded) {
+      try {
+        await this.pobLauncher.load()
+      } catch { /* ignore read-only load failure */ }
+    }
     const snap = typeof this.pobLauncher?.snapshot === 'function'
       ? this.pobLauncher.snapshot()
       : (this.pobLauncher?.state || {})
@@ -1184,11 +1190,11 @@ export class PobAdvisorService extends EventEmitter {
   async getStatus({ checkOnline = true } = {}) {
     await this.loadSettingsIfNeeded()
     const env = await this.inspectLocalEnvironment()
-    if (env.pobInstalled && env.pobDir) {
-      pobLocalizer.attachPoeCharmDir(env.pobDir)
+    if (env.pobInstalled && (env.pobDir || env.directory || env.charmTranslateDir)) {
+      pobLocalizer.attachPoeCharmDir(env)
     }
     await this.restorePersistedSessionIfNeeded()
-    const localBuilds = env.pobInstalled ? await listLocalBuilds(env.pobDir) : []
+    const localBuilds = env.pobInstalled ? await listLocalBuilds(env) : []
     const aiConfig = await this.aiExplainer.getPublicConfig()
     const effectiveMode = this.resolveEffectiveComputeMode()
     const online = checkOnline && this.onlineProvider
@@ -2445,13 +2451,13 @@ export class PobAdvisorService extends EventEmitter {
           ? '正在从官网获取角色最新装备、技能与天赋…'
           : (isLinkImport ? '正在从构筑链接获取角色与 PoB 数据…' : '正在解析构筑数据…')
       })
-      const primary = await this.resolveSourceXml(input, env.pobDir, { signal })
+      const primary = await this.resolveSourceXml(input, env, { signal })
       if (signal.aborted) {
         throw new PobAdvisorError(ADVISOR_ERROR_CODES.CANCELLED, '分析已取消')
       }
       task.label = primary.label || task.label
-      const configSourceXml = await this.resolveOptionalXml(input.preserveConfigSource, env.pobDir, { signal })
-      const referenceXml = await this.resolveOptionalXml(input.referenceSource, env.pobDir, { signal })
+      const configSourceXml = await this.resolveOptionalXml(input.preserveConfigSource, env, { signal })
+      const referenceXml = await this.resolveOptionalXml(input.referenceSource, env, { signal })
 
       let effectiveXml = primary.xml
       let hasSavedConfig = hasNonEmptyConfig(effectiveXml)
