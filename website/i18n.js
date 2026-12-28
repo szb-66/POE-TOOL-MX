@@ -238,6 +238,13 @@
       "changelog.kind.fixed": "修复",
       "changelog.kind.hardened": "加固",
 
+      "changelog.v2100.summary": "3.30 异界天赋盘与实时丝线配套、Boss 利润计算器、5 槽视觉自动喝药与全量 PoE 原生浮窗升级",
+      "changelog.v2100.i1": "新增 3.30 异界天赋规划向导与高清画布，覆盖全部 38 项机制与 23 套主流及终局策略，支持自动求最短路径、联动本服实时行情择优变体掉落、生成刷图配套卡片（实时丝线推荐与单图成本）及游戏内只读原生浮窗对照点盘。",
+      "changelog.v2100.i2": "「高价底材」升级为「行情」页并新增 Boss 利润计算器（覆盖 24 组 / 36 个终局与 T17 变体实时测算、D/h 对比与盲盒一键核价）；新增 5 槽药剂进度条视觉自动喝药（支持一键自动对齐）与安全区静默跳过回城。",
+      "changelog.v2100.i3": "完成刷图计时、剧情攻略、制作状态及 8 组信息反馈与悬浮按钮在内的全量游戏内浮窗 PoE 原生风格改造；悬停查价新增 0ms 本地参考价、负值词缀筛选与繁体中文全链路支持。",
+      "changelog.v2100.i4": "窗口相对坐标自适应推广至做装、洗图、浮士德与背包全链路并校准 12×12 仓库网格；做装词缀 T 级与物等对齐编年史；玩法洗词大幅提速并增强多卡同屏选卡；PoB 支持双模式单目录兼容、大包停滞超时修复与多图腾/分阶段诊断。",
+      "changelog.v2100.i5": "国际服市集翻译彻底消除周期性 PowerShell 轮询降耗；修复一键入库自适应速度棘轮漂移与多项查价/PoB 边界问题；精简首页与今日刷图顶栏，平滑下线过期 S30 海图模块，主应用协议切换为 PolyForm-NC-1.0。",
+
       "changelog.v291.summary": "玩法洗词高分屏防误触与多地形识别提速修复、地图追踪计时统一收口及国服 3.30 地图双文案兼容",
       "changelog.v291.i1": "玩法洗词加固高分屏与自动延迟下的通货点击及悬停唤起时序，修复点击过快误触角色移动，并强化急停与失焦防卡键保护。",
       "changelog.v291.i2": "修复玩法洗词在暗色调地图下的粘连丢卡、反复全图回退与识别超时问题，显著提升启动及连续洗词速度；同步修复亮白雪地与暗树根背景下的魔法/未鉴定/稀有卡片截断、粘连误判与假字符干扰。",
@@ -534,6 +541,13 @@
       "changelog.kind.upgraded": "Upgraded",
       "changelog.kind.fixed": "Fixed",
       "changelog.kind.hardened": "Hardened",
+
+      "changelog.v2100.summary": "3.30 Atlas Tree planner with live Thread setups, Boss Profit Calculator, 5-slot visual auto-flask, and full native PoE overlays",
+      "changelog.v2100.i1": "Added the 3.30 Atlas Passive Tree wizard and interactive canvas covering all 38 mechanics and 23 endgame strategies, with shortest-path solving, live-market variant drop selection, compact mapping setup cards (live Thread recommendations and per-map cost), and a read-only in-game overlay.",
+      "changelog.v2100.i2": "Upgraded High-Value Bases into the Market Hub with a Boss Profit Calculator covering 24 boss groups (36 variants including T17 Nightmare) with D/h comparison and one-click live trade verification; added 5-slot visual flask-bar auto-flask with one-click alignment and safe-zone portal skip.",
+      "changelog.v2100.i3": "Completed the native Path of Exile visual redesign and adaptive sizing across all remaining overlays (Map Tracker, Campaign, Crafting status, and 8 feedback/action button overlays); added 0ms local price quotes, negative stat filters, and full Traditional Chinese Price Check parity.",
+      "changelog.v2100.i4": "Rolled out window-relative coordinate scaling across Crafting, Map Rolling, Faustus, and Inventory workflows with recalibrated 12x12 stash grids; aligned crafting tiers/iLvls with PoEDB; accelerated multi-card Mechanic Rolling; added dual-mode PoB compatibility, stall-aware downloads, and multi-totem/Skill Part diagnostics.",
+      "changelog.v2100.i5": "Eliminated periodic PowerShell polling in Global Trade Translation, fixed Inventory Dumping adaptive speed ratchet drift and Price Check/PoB edge cases, streamlined the Home and Map Tracker headers, cleanly retired the expired S30 puzzle module, and switched the main app license to PolyForm-NC-1.0.",
 
       "changelog.v291.summary": "HiDPI mechanic-rolling safeguards, multi-terrain OCR speedup, unified Map Tracker timing, and CN 3.30 map mod parity",
       "changelog.v291.i1": "Hardened currency click and hover trigger timing under HiDPI scaling and auto-delay in Mechanic Rolling, preventing accidental character movement from rapid clicks and strengthening emergency-stop and focus-loss key-release guards.",
