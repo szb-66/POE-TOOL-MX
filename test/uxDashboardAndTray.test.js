@@ -21,6 +21,11 @@ import {
 } from '../src/stores/globalActivity.js'
 import { DASHBOARD_MODULE_GROUPS, groupDashboardModules } from '../src/domains/dashboard/dashboardGroups.js'
 import { evaluateMechanicRollerStatus } from '../src/domains/dashboard/dashboardStatus.js'
+import {
+  GAME_NOT_RUNNING_HEALTH_ITEM,
+  collapseAttentionHealthItems,
+  healthActionForItem
+} from '../src/domains/dashboard/healthActions.js'
 import { createApplicationTrayController } from '../electron/modules/lifecycle/tray.js'
 import { WINDOW_CLOSE_BEHAVIOR_TRAY } from '../shared/windowCloseBehavior.js'
 
@@ -470,4 +475,156 @@ test('dashboard: 首页刷图伴随新增玩法洗词卡片、状态评估与线
   assert.match(useDashboard, /关闭洗词/)
   assert.match(useDashboard, /setMapMechanicRollerEnabled/)
   assert.match(useDashboard, /getMechanicRollerStatus\(\)/)
+})
+
+test('dashboard health: 未开启游戏时合并 DPI 与显示模式告警为单条「未开启游戏」，已运行与独立异常按需展示', () => {
+  const readyBase = [
+    { id: 'python', label: 'Python', status: 'ready', text: '内置运行时 · 3.13.14', action: null },
+    { id: 'shortcuts', label: '快捷键', status: 'ready', text: '快捷键已就绪（切回游戏后生效）', action: null }
+  ]
+
+  // 1. 游戏未开启：DPI 与游戏显示模式两条合并为单条「未开启游戏」，仅保留重新检测（action: null）
+  const notRunningItems = [
+    ...readyBase,
+    {
+      id: 'dpi',
+      label: '游戏窗口 / DPI',
+      status: 'attention',
+      text: '未检测到运行中的《流放之路 1》客户端，请先启动游戏进入画面后再试',
+      action: healthActionForItem({ id: 'dpi', status: 'attention' })
+    },
+    {
+      id: 'gameDisplayMode',
+      label: '游戏显示模式',
+      status: 'attention',
+      text: '未检测到游戏窗口，无法判断显示模式',
+      action: null
+    }
+  ]
+  const collapsedNotRunning = collapseAttentionHealthItems(notRunningItems, {
+    gameDiagnosticReason: 'not-running',
+    hasSpecificDiagnostic: false,
+    serverMismatch: false,
+    gameDisplayMode: null
+  })
+  assert.deepEqual(collapsedNotRunning, [{ ...GAME_NOT_RUNNING_HEALTH_ITEM }])
+  assert.equal(collapsedNotRunning.length, 1)
+  assert.equal(collapsedNotRunning[0].label, '未开启游戏')
+  assert.equal(collapsedNotRunning[0].text, '未检测到运行中的《流放之路 1》客户端')
+  assert.equal(collapsedNotRunning[0].action, null)
+
+  // 1b. 手动 DPI 模式下仅显示模式报未检测到游戏窗口时，同样收拢为单条「未开启游戏」
+  const manualDpiNotRunning = collapseAttentionHealthItems([
+    ...readyBase,
+    { id: 'dpi', label: '游戏窗口 / DPI', status: 'ready', text: '手动倍率 1.25', action: null },
+    {
+      id: 'gameDisplayMode',
+      label: '游戏显示模式',
+      status: 'attention',
+      text: '未检测到游戏窗口，无法判断显示模式',
+      action: null
+    }
+  ], { gameDiagnosticReason: 'not-running' })
+  assert.deepEqual(manualDpiNotRunning, [{ ...GAME_NOT_RUNNING_HEALTH_ITEM }])
+
+  // 2. 游戏未开启但同时存在其他独立异常时，独立异常原样保留，仅合并未开启游戏条目
+  const mixedItems = [
+    {
+      id: 'python',
+      label: 'Python',
+      status: 'error',
+      text: '未找到可用的 Python 3',
+      action: healthActionForItem({ id: 'python', status: 'error' })
+    },
+    ...notRunningItems.slice(2),
+    {
+      id: 'displays',
+      label: '显示器',
+      status: 'attention',
+      text: '1 台 · 110% · 建议重新校准非标准缩放',
+      action: healthActionForItem({ id: 'displays', status: 'attention' })
+    },
+    {
+      id: 'affixPatch',
+      label: '客户端词缀/画面补丁',
+      status: 'attention',
+      text: '检测到词缀补丁',
+      action: null
+    }
+  ]
+  const collapsedMixed = collapseAttentionHealthItems(mixedItems, {
+    gameDiagnosticReason: 'not-running'
+  })
+  assert.deepEqual(collapsedMixed.map(item => item.id), ['python', 'gameNotRunning', 'displays', 'affixPatch'])
+  assert.equal(collapsedMixed[0].action?.label, '查看排障')
+  assert.equal(collapsedMixed[1].action, null)
+  assert.equal(collapsedMixed[2].action?.label, '查看排障')
+
+  // 3. 游戏已运行且存在真实显示模式异常（独占全屏）时，按需展示「游戏显示模式」
+  const exclusiveRunning = collapseAttentionHealthItems([
+    ...readyBase,
+    { id: 'dpi', label: '游戏窗口 / DPI', status: 'ready', text: '已识别游戏窗口 · 1.25', action: null },
+    {
+      id: 'gameDisplayMode',
+      label: '游戏显示模式',
+      status: 'attention',
+      text: '独占全屏 · 浮窗可能被游戏遮挡，建议在游戏中改为无边框全屏或窗口模式',
+      action: null
+    }
+  ], { gameDisplayMode: 'exclusive' })
+  assert.deepEqual(exclusiveRunning.map(item => item.id), ['gameDisplayMode'])
+  assert.equal(exclusiveRunning[0].label, '游戏显示模式')
+
+  // 4. 游戏已运行但无法读取 DPI 时，保留「游戏窗口 / DPI」与「调整 DPI」按钮，不误合并为未开启游戏
+  const dpiReadFailed = collapseAttentionHealthItems([
+    ...readyBase,
+    {
+      id: 'dpi',
+      label: '游戏窗口 / DPI',
+      status: 'attention',
+      text: '无法读取游戏窗口 DPI',
+      action: healthActionForItem({ id: 'dpi', status: 'attention' })
+    },
+    {
+      id: 'gameDisplayMode',
+      label: '游戏显示模式',
+      status: 'attention',
+      text: '未检测到游戏窗口，无法判断显示模式',
+      action: null
+    }
+  ], { gameDiagnosticReason: '', gameDisplayMode: null })
+  assert.deepEqual(dpiReadFailed.map(item => item.id), ['dpi', 'gameDisplayMode'])
+  assert.equal(dpiReadFailed[0].action?.label, '调整 DPI')
+
+  // 5. PoE2 / 区服错配等特定诊断不被误归为「未开启游戏」
+  const poe2Diagnostic = collapseAttentionHealthItems([
+    ...readyBase,
+    {
+      id: 'dpi',
+      label: '游戏窗口 / DPI',
+      status: 'attention',
+      text: '检测到正在运行《流放之路 2 / 降临》，当前流放助手仅支持《流放之路 1》',
+      action: healthActionForItem({ id: 'dpi', status: 'attention' })
+    },
+    {
+      id: 'gameDisplayMode',
+      label: '游戏显示模式',
+      status: 'attention',
+      text: '检测到正在运行《流放之路 2 / 降临》，当前流放助手仅支持《流放之路 1》',
+      action: null
+    }
+  ], { gameDiagnosticReason: 'poe2-unsupported', hasSpecificDiagnostic: true })
+  assert.deepEqual(poe2Diagnostic.map(item => item.id), ['dpi', 'gameDisplayMode'])
+
+  // 6. 游戏已运行且一切正常时不显示任何告警
+  const allReady = collapseAttentionHealthItems([
+    ...readyBase,
+    { id: 'dpi', label: '游戏窗口 / DPI', status: 'ready', text: '已识别游戏窗口 · 1', action: null },
+    { id: 'gameDisplayMode', label: '游戏显示模式', status: 'ready', text: '无边框窗口 · 浮窗可正常显示', action: null }
+  ], { gameDisplayMode: 'borderless' })
+  assert.deepEqual(allReady, [])
+
+  // 7. useDashboard 接入契约
+  const useDashboard = readRepo('src/domains/dashboard/useDashboard.js')
+  assert.match(useDashboard, /collapseAttentionHealthItems\(healthItems\.value/)
 })

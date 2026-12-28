@@ -47,7 +47,7 @@ import { VENDOR_RECIPE_CATALOG } from '../../../electron/modules/chaosRecipe/eng
 import { buildVendorRecipeOptions } from './vendorRecipeOptions.js'
 import { setRendererDiagnosticContext } from '@/utils/diagnosticContext'
 import { settingsRoute } from '@/router/settingsNavigation'
-import { healthActionForItem } from './healthActions.js'
+import { collapseAttentionHealthItems, healthActionForItem } from './healthActions.js'
 import { describeGameDisplayMode } from '../../../shared/gameDisplayMode.js'
 import {
   evaluateBagStatus,
@@ -337,12 +337,13 @@ export function useDashboard({ openHelp = () => {} } = {}) {
   const enabledModules = computed(() => modules.value.filter(module => !module.featureDisabled))
   const disabledModules = computed(() => modules.value.filter(module => module.featureDisabled))
   const summary = computed(() => summarizeModules(modules.value))
+  const hasSpecificGameDiagnostic = computed(() => Boolean(
+    settingsStore.poe2Detected
+    || ['poe2-unsupported', 'cloud-game-unsupported', 'process-not-whitelisted'].includes(settingsStore.gameDiagnosticReason)
+  ))
   const healthItems = computed(() => {
     const shortcut = settingsStore.shortcutHealth
-    const hasSpecificDiagnostic = Boolean(
-      settingsStore.poe2Detected
-      || ['poe2-unsupported', 'cloud-game-unsupported', 'process-not-whitelisted'].includes(settingsStore.gameDiagnosticReason)
-    )
+    const hasSpecificDiagnostic = hasSpecificGameDiagnostic.value
     const dpiStatus = serverMismatchStore.mismatch
       ? { status: 'attention', text: serverMismatchStore.message }
       : hasSpecificDiagnostic
@@ -387,7 +388,12 @@ export function useDashboard({ openHelp = () => {} } = {}) {
       ...(resolvedAffixPatch ? [resolvedAffixPatch] : [])
     ].map(item => ({ ...item, action: healthActionForItem(item) }))
   })
-  const attentionHealthItems = computed(() => healthItems.value.filter(item => item.status === 'attention' || item.status === 'error'))
+  const attentionHealthItems = computed(() => collapseAttentionHealthItems(healthItems.value, {
+    gameDiagnosticReason: settingsStore.gameDiagnosticReason,
+    hasSpecificDiagnostic: hasSpecificGameDiagnostic.value,
+    serverMismatch: serverMismatchStore.mismatch,
+    gameDisplayMode: settingsStore.gameDisplayMode
+  }))
   const healthHasIssues = computed(() => attentionHealthItems.value.length > 0)
 
   watch(
