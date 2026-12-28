@@ -416,7 +416,7 @@
         </section>
       </template>
 
-      <section v-if="state.status !== 'parsing' || state.model" class="action-row">
+      <section v-if="state.model || state.result" class="action-row">
         <button class="primary" :disabled="props.previewMode || busy || !state.model || state.status === 'identity-required' || (state.model?.identityPrecision?.requiresConsent && !state.model.identityPrecision.allowNameOnly)" :title="props.previewMode ? '预览模式不会发起查询' : '按当前条件搜索'" @click="rerun">搜索</button>
         <button class="secondary" @click="filtersCollapsed = !filtersCollapsed">{{ filtersCollapsed ? '展开过滤器' : '折叠过滤器' }}</button>
         <button class="secondary" :disabled="props.previewMode || state.status !== 'ready' || openingOfficial" :title="props.previewMode ? '预览模式不会打开网页' : '打开官方网页市集'" @click="openOfficial">网页市集</button>
@@ -2780,6 +2780,65 @@ button:disabled { opacity: .45; cursor: default; }
 .action-row button:focus-visible:not(:disabled) { background: transparent; border-color: transparent; filter: brightness(1.32); }
 .action-row button:active:not(:disabled) { background: transparent; border-color: transparent; filter: brightness(0.92); }
 .action-row button:disabled { background: transparent; border-color: transparent; filter: grayscale(.65); }
+.overlay-shell .error-state-card {
+  border-color: #594127;
+  border-radius: 0;
+  background: linear-gradient(180deg, #171411, #10100f);
+}
+.overlay-shell .error-primary-btn,
+.overlay-shell .error-secondary-btn,
+.overlay-shell .report-error-btn:not(.report-error-btn--subtle):not(.reported) {
+  min-height: 36px;
+  padding: 6px 20px;
+  border: 0;
+  border-image: url('./art/amber.png') 0 42 fill / 0 16px stretch;
+  border-radius: 0;
+  background: transparent;
+  color: #ffca80;
+  font-size: var(--overlay-font-size-md);
+  font-weight: bold;
+  text-shadow: 1px 1px black;
+  box-shadow: none;
+}
+.overlay-shell .error-primary-btn,
+.overlay-shell .report-error-btn:not(.report-error-btn--subtle):not(.reported) {
+  filter: brightness(1.18);
+}
+.overlay-shell .error-secondary-btn {
+  filter: brightness(0.98);
+}
+.overlay-shell .error-primary-btn:hover:not(:disabled),
+.overlay-shell .error-secondary-btn:hover:not(:disabled),
+.overlay-shell .report-error-btn:not(.report-error-btn--subtle):not(.reported):hover:not(:disabled) {
+  background: transparent;
+  border-color: transparent;
+  color: #ffca80;
+  filter: brightness(1.4);
+}
+.overlay-shell .error-primary-btn:focus-visible:not(:disabled),
+.overlay-shell .error-secondary-btn:focus-visible:not(:disabled),
+.overlay-shell .report-error-btn:not(.report-error-btn--subtle):not(.reported):focus-visible:not(:disabled) {
+  background: transparent;
+  border-color: transparent;
+  color: #ffca80;
+  filter: brightness(1.32);
+}
+.overlay-shell .error-primary-btn:active:not(:disabled),
+.overlay-shell .error-secondary-btn:active:not(:disabled),
+.overlay-shell .report-error-btn:not(.report-error-btn--subtle):not(.reported):active:not(:disabled) {
+  background: transparent;
+  border-color: transparent;
+  color: #ffca80;
+  filter: brightness(0.92);
+  transform: none;
+}
+.overlay-shell .error-primary-btn:disabled,
+.overlay-shell .error-secondary-btn:disabled,
+.overlay-shell .report-error-btn:not(.report-error-btn--subtle):not(.reported):disabled {
+  background: transparent;
+  border-color: transparent;
+  filter: grayscale(.65);
+}
 .panel.local-price-bar {
   display: flex;
   flex-direction: column;

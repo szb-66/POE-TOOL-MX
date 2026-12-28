@@ -569,4 +569,14 @@ test('PriceCheckOverlayView 词缀范围输入框已移除 :min="0" 限制且严
   assert.match(vueSource, /local-price-bar/, '应包含 0ms 本地参考价条')
   assert.match(vueSource, /local-price-confidence/, '应包含置信度标签')
   assert.match(vueSource, /查官方挂单/, '应包含手动按需查官方挂单按钮')
+  assert.match(
+    vueSource,
+    /\.overlay-shell \.error-primary-btn,[\s\S]*?border-image:\s*url\('\.\/art\/amber\.png'\)/,
+    '报错按钮应沿用游戏原生 amber.png 纹路风格，不得回退为纯色块原型按钮'
+  )
+  assert.match(
+    vueSource,
+    /<section v-if="state\.model \|\| state\.result" class="action-row">/,
+    '无物品模型（如未读取到物品）时应隐藏无用的搜索/折叠过滤器/网页市集操作行'
+  )
 })
