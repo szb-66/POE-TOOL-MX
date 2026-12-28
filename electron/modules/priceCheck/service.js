@@ -28,6 +28,7 @@ import { sanitizeForegroundDiagnostic } from '../../../shared/foregroundDiagnost
 import { syncModelHabitMetadata } from './autoSelect.js'
 import { PriceCheckSelectionHabitStore } from './selectionHabits.js'
 import { computeUniqueDustForModel } from './disenchantDust.js'
+import { resolveLocalPriceQuote } from './localPriceQuote.js'
 import { createListingLocalizer } from './listingLocalizer.js'
 import { buildListingItemPreview, cleanTradeDisplayText } from './listingPreview.js'
 import { toSimplifiedChinese } from '../localization/opencc.js'
@@ -1189,6 +1190,8 @@ export class PriceCheckService {
     disposeClipboardCapture = null,
     dcRateProvider = null,
     cachedDcRateReader = null,
+    localPriceCatalogReader = null,
+    warmLocalPriceCache = null,
     catalogRefresher = null,
     localizationProvider = () => [],
     localizationRevisionProvider = () => '',
@@ -1231,6 +1234,8 @@ export class PriceCheckService {
     this.disposeClipboardCapture = disposeClipboardCapture
     this.dcRateProvider = dcRateProvider
     this.cachedDcRateReader = typeof cachedDcRateReader === 'function' ? cachedDcRateReader : null
+    this.localPriceCatalogReader = typeof localPriceCatalogReader === 'function' ? localPriceCatalogReader : null
+    this.warmLocalPriceCache = typeof warmLocalPriceCache === 'function' ? warmLocalPriceCache : null
     this.catalogRefresher = catalogRefresher
     this.localizationProvider = localizationProvider
     this.localizationRevisionProvider = localizationRevisionProvider
@@ -1300,6 +1305,30 @@ export class PriceCheckService {
     }
     this.overlay?.setOnClose?.(() => this.cancelActiveRequest())
     this.auth.registerCacheClearer?.(() => this.clear())
+  }
+
+  setLocalPriceProvider({ catalogReader = null, warmCache = null } = {}) {
+    if (typeof catalogReader === 'function') this.localPriceCatalogReader = catalogReader
+    if (typeof warmCache === 'function') this.warmLocalPriceCache = warmCache
+  }
+
+  resolveLocalPrice(model, { rawItemText = '', league = '', dcRate = null } = {}) {
+    if (!model || typeof this.localPriceCatalogReader !== 'function') return null
+    const targetLeague = String(league || this.runtime.league || '').trim()
+    try {
+      const catalog = this.localPriceCatalogReader(targetLeague)
+      if (!catalog || typeof catalog !== 'object') return null
+      return resolveLocalPriceQuote({
+        model,
+        rawItemText,
+        catalog,
+        serverMode: this.serverMode(),
+        dcRate: dcRate || this.currentDcRate(targetLeague),
+        now: this.now()
+      })
+    } catch {
+      return null
+    }
   }
 
   sanitizeOptions(value = {}) {
@@ -1837,6 +1866,9 @@ export class PriceCheckService {
       try {
         this.callRule('warmTradeCatalogIndexes', this.catalog)
       } catch { /* 目录未就绪时不阻断预热 */ }
+      if (this.warmLocalPriceCache) {
+        void Promise.resolve(this.warmLocalPriceCache(this.runtime.league)).catch(() => {})
+      }
       if (this.client?.server?.id === 'international' && (!this.localizationResolver || !this.listingLocalizer)) {
         this.scheduleLocalizationWarmUp(this.localizationWarmUpDelayMs)
       }
@@ -1933,7 +1965,14 @@ export class PriceCheckService {
     const id = ++this.hotkeyCaptureSequence
     let promise
     try {
-      promise = Promise.resolve(this.captureClipboard())
+      if (this.overlay?.needsFocusRestoreBeforeCapture?.()) {
+        promise = Promise.resolve(this.overlay.ensureGameFocusBeforeCapture())
+          .catch(() => false)
+          .then(() => this.captureClipboard())
+      } else {
+        this.overlay?.prepareForRecapture?.()
+        promise = Promise.resolve(this.captureClipboard())
+      }
     } catch (error) {
       promise = Promise.reject(error)
     }
@@ -1983,6 +2022,9 @@ export class PriceCheckService {
     const nextLeague = this.runtime.league
     if (nextLeague) {
       this.maybeTriggerBackgroundDcRefresh(nextLeague)
+      if (this.warmLocalPriceCache) {
+        void Promise.resolve(this.warmLocalPriceCache(nextLeague)).catch(() => {})
+      }
     }
     return this.getStatus()
   }
@@ -2033,6 +2075,13 @@ export class PriceCheckService {
     let capturedText = ''
     try {
       try {
+        if (!preCapture) {
+          if (this.overlay?.needsFocusRestoreBeforeCapture?.()) {
+            await this.overlay.ensureGameFocusBeforeCapture()
+          } else {
+            this.overlay?.prepareForRecapture?.()
+          }
+        }
         capturedText = await (preCapture ? preCapture.promise : this.captureClipboard())
       } finally {
         // 仅在剪贴板捕获阶段占锁，进入解析与网络查询后立即释放，允许玩家随时切查新物品并中止旧请求
@@ -3180,11 +3229,21 @@ export class PriceCheckService {
       void this.refreshDcRate(league, { allowTradeSampleFallback: false })
       return structuredClone(this.latest)
     }
+    const rawLocalPrice = this.resolveLocalPrice(currentModel, {
+      rawItemText: itemText,
+      league,
+      dcRate: this.currentDcRate(league)
+    })
+    const localPrice = rawLocalPrice
+      ? (source === 'rerun' ? { ...rawLocalPrice, autoSkippedOfficialQuery: false } : rawLocalPrice)
+      : null
     if (execute === false || (currentModel.identityPrecision?.requiresConsent && !currentModel.identityPrecision.allowNameOnly)) {
       this.latest = {
         league,
         model: currentModel,
+        usedLocalization: requestUsedLocalization,
         queryImmediately,
+        localPrice,
         options: structuredClone(options),
         result: null,
         rawEntries: [],
@@ -3202,6 +3261,31 @@ export class PriceCheckService {
       void this.refreshDcRate(league, { allowTradeSampleFallback: false })
       return structuredClone(this.latest)
     }
+    if (source !== 'rerun' && localPrice?.autoSkippedOfficialQuery === true) {
+      this.latest = {
+        league,
+        model: currentModel,
+        usedLocalization: requestUsedLocalization,
+        queryImmediately,
+        localPrice,
+        options: structuredClone(options),
+        result: null,
+        rawEntries: [],
+        remainingResultIds: [],
+        updatedAt: new Date().toISOString()
+      }
+      this.createOverlay({
+        status: 'ready-to-query',
+        ...this.latest,
+        settingsRevision: this.settingsRevision,
+        dcRate: this.currentDcRate(league),
+        catalog: this.catalogStatus,
+        auth: this.auth.getStatus()
+      }, { reposition })
+      void this.refreshDcRate(league, { allowTradeSampleFallback: false })
+      return structuredClone(this.latest)
+    }
+    const activeLocalPrice = localPrice ? { ...localPrice, autoSkippedOfficialQuery: false } : null
     let query
     try {
       query = this.callRule('buildOfficialTradeQuery', currentModel, options)
@@ -3241,6 +3325,7 @@ export class PriceCheckService {
     }
     this.createOverlay({
       status: 'loading', league, model: currentModel, options,
+      localPrice: activeLocalPrice,
       settingsRevision: this.settingsRevision, dcRate: this.currentDcRate(league),
       catalog: this.catalogStatus, auth: this.auth.getStatus(), query,
       loadingProgress: stage1Progress
@@ -3350,6 +3435,7 @@ export class PriceCheckService {
         model: currentModel,
         usedLocalization: requestUsedLocalization,
         queryImmediately,
+        localPrice: activeLocalPrice,
         query: effectiveQuery,
         degradedWithoutBaseType,
         options: structuredClone(options),
@@ -3388,7 +3474,7 @@ export class PriceCheckService {
       if (requestSequence === this.requestSequence && !controller.signal.aborted && this.auth.getStatus().authenticated) {
         // Keep the current model for retrying a failed search or identity choice.
         this.latest = {
-          league, model: currentModel, queryImmediately, options: structuredClone(options),
+          league, model: currentModel, queryImmediately, localPrice: activeLocalPrice, options: structuredClone(options),
           result: null, rawEntries: [], remainingResultIds: [], updatedAt: new Date().toISOString()
         }
       }

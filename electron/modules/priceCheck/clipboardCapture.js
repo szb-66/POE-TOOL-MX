@@ -426,6 +426,91 @@ export async function sendWindowsCopy(pythonPath, options = {}) {
   return requestWindowsClipboardAction(pythonPath, 'copy', '无法向游戏发送复制按键', options)
 }
 
+export async function diagnoseWindowsClipboardEmpty(pythonPath) {
+  if (process.platform !== 'win32' || !pythonPath) return null
+  try {
+    await requestWindowsClipboardAction(pythonPath, 'check', '无法检测游戏前景窗口', { stage: 'empty_diagnose' })
+    return {
+      emptyCause: 'item_not_hovered',
+      foregroundWindowKind: 'game',
+      foregroundBranch: 'matched',
+      privilegeMismatch: false
+    }
+  } catch (error) {
+    if (isElevationRequiredError(error) || error?.code === 'ELEVATION_BLOCKED_BY_AV' || error?.details?.originalCode === 'ELEVATION_CANCELLED') {
+      return {
+        emptyCause: 'privilege_mismatch',
+        foregroundWindowKind: 'game',
+        foregroundBranch: 'elevation_required',
+        privilegeMismatch: true
+      }
+    }
+    if (error?.code === CHAOS_ERROR_CODES.GAME_NOT_FOREGROUND || Number(error?.details?.exitCode) === 23) {
+      const safeDiag = sanitizeForegroundDiagnostic(error?.details, { fallbackStage: 'empty_diagnose' })
+      const isHelperOverlay = safeDiag.foregroundWindowKind === 'helper_overlay'
+      return {
+        emptyCause: isHelperOverlay ? 'helper_overlay_focused' : 'game_focus_lost',
+        foregroundWindowKind: safeDiag.foregroundWindowKind,
+        foregroundBranch: safeDiag.foregroundBranch,
+        privilegeMismatch: false
+      }
+    }
+    return null
+  }
+}
+
+function buildClipboardEmptyAttribution(diagnosis) {
+  if (!diagnosis || typeof diagnosis !== 'object') {
+    return {
+      message: '没有从游戏捕获到物品，请确认鼠标正悬停在物品上',
+      details: {}
+    }
+  }
+  const emptyCause = String(diagnosis.emptyCause || '').trim()
+  const details = {}
+  if (emptyCause) details.emptyCause = emptyCause
+  if (diagnosis.foregroundWindowKind) details.foregroundWindowKind = diagnosis.foregroundWindowKind
+  if (diagnosis.foregroundBranch) details.foregroundBranch = diagnosis.foregroundBranch
+  if (diagnosis.privilegeMismatch === true) details.privilegeMismatch = true
+
+  if (emptyCause === 'privilege_mismatch') {
+    return {
+      message: '未捕获到物品：检测到游戏以管理员权限运行而助手未提权，复制按键被系统拦截，请批准管理员授权或以管理员身份运行流放助手',
+      details
+    }
+  }
+  if (emptyCause === 'helper_overlay_focused') {
+    return {
+      message: '未捕获到物品：查价或助手悬浮窗当前占用了焦点，请关闭浮窗切回游戏后将鼠标悬停在物品上重试',
+      details
+    }
+  }
+  if (emptyCause === 'game_focus_lost') {
+    return {
+      message: '未捕获到物品：检测到游戏窗口已失去焦点（当前前台非游戏窗口），请切回游戏并将鼠标悬停在物品上重试',
+      details
+    }
+  }
+  return {
+    message: '没有从游戏捕获到物品，请确认鼠标正悬停在物品上',
+    details
+  }
+}
+
+function normalizeRetryDelaysMs({ retryCopyDelaysMs, retryCopyAfterMs, timeoutMs }) {
+  if (Array.isArray(retryCopyDelaysMs) && retryCopyDelaysMs.length > 0) {
+    return [...new Set(
+      retryCopyDelaysMs
+        .map((value) => Math.round(Number(value)))
+        .filter((value) => Number.isFinite(value) && value > 0 && value < timeoutMs)
+    )].sort((a, b) => a - b)
+  }
+  if (retryCopyAfterMs > 0 && retryCopyAfterMs < timeoutMs) {
+    return [Math.round(retryCopyAfterMs)]
+  }
+  return []
+}
+
 function readCopyChannel(result) {
   const value = typeof result === 'string' ? result : result?.channel
   if (['local-resident', 'local-oneshot', 'elevated-resident', 'elevated-oneshot'].includes(value)) {
@@ -437,10 +522,12 @@ function readCopyChannel(result) {
 export async function captureFreshClipboardText({
   clipboard,
   sendCopy,
+  diagnoseEmpty = null,
   timeoutMs = 800,
   pollMs = 10,
   releaseDelayMs = 0,
   retryCopyAfterMs = 0,
+  retryCopyDelaysMs = null,
   copyHoldMs = DEFAULT_COPY_HOLD_MS,
   retryCopyHoldMs = RETRY_COPY_HOLD_MS
 }) {
@@ -505,13 +592,18 @@ export async function captureFreshClipboardText({
     let copyChannel = readCopyChannel(firstCopyResult)
     const startedAt = Date.now()
     const deadline = startedAt + timeoutMs
-    const shouldRetryCopy = retryCopyAfterMs > 0 && retryCopyAfterMs < timeoutMs
-    let retried = false
+    const retryDelays = normalizeRetryDelaysMs({ retryCopyDelaysMs, retryCopyAfterMs, timeoutMs })
+    let retryCount = 0
     const performRetryCopy = async () => {
-      retried = true
+      retryCount += 1
+      const effectiveRetryHoldMs = retryCount >= 2 ? Math.max(retryCopyHoldMs, 24) : retryCopyHoldMs
       let retryCopyResult
       try {
-        retryCopyResult = await sendCopy({ attempt: 2, retry: true, holdMs: retryCopyHoldMs })
+        retryCopyResult = await sendCopy({
+          attempt: retryCount + 1,
+          retry: true,
+          holdMs: effectiveRetryHoldMs
+        })
       } catch (error) {
         throw attachForegroundStage(error, 'copy_retry')
       }
@@ -532,7 +624,7 @@ export async function captureFreshClipboardText({
         restorePreviousIfOwned(current)
         return recoverGbkSignedCharMojibake(current)
       }
-      if (!retried && shouldRetryCopy && Date.now() - startedAt >= retryCopyAfterMs) {
+      if (retryCount < retryDelays.length && Date.now() - startedAt >= retryDelays[retryCount]) {
         const retryText = await performRetryCopy()
         if (retryText !== null) return retryText
       }
@@ -544,11 +636,11 @@ export async function captureFreshClipboardText({
       restorePreviousIfOwned(finalText)
       return recoverGbkSignedCharMojibake(finalText)
     }
-    // 防止单次事件循环抖动导致尚未补发重试即直接越过 deadline 丢掉唯一一次重试机会
-    if (!retried && shouldRetryCopy) {
+    // 防止单次事件循环抖动导致尚未补发重试即直接越过 deadline 丢掉兜底重试机会
+    if (retryCount === 0 && retryDelays.length > 0) {
       const retryText = await performRetryCopy()
       if (retryText !== null) return retryText
-      const graceMs = Math.min(Math.max(pollMs * 2, 20), Math.max(20, timeoutMs - retryCopyAfterMs))
+      const graceMs = Math.min(Math.max(pollMs * 2, 20), Math.max(20, timeoutMs - retryDelays[0]))
       const graceDeadline = Date.now() + graceMs
       while (Date.now() < graceDeadline) {
         await wait(pollMs)
@@ -561,15 +653,26 @@ export async function captureFreshClipboardText({
       }
     }
     const clipboardState = (finalText === sentinel || isClipboardCaptureSentinel(finalText)) ? 'sentinel' : 'empty'
+    let diagnosis = null
+    if (typeof diagnoseEmpty === 'function') {
+      try {
+        diagnosis = await diagnoseEmpty()
+      } catch {
+        diagnosis = null
+      }
+      assertActive()
+    }
+    const attribution = buildClipboardEmptyAttribution(diagnosis)
     throw new ChaosRecipeError(
       CHAOS_ERROR_CODES.CLIPBOARD_CAPTURE_EMPTY,
-      '没有从游戏捕获到物品，请确认鼠标正悬停在物品上',
+      attribution.message,
       {
         elapsedMs: Math.max(0, Date.now() - startedAt),
         timeoutMs,
-        retryCount: retried ? 1 : 0,
+        retryCount,
         clipboardState,
-        ...(copyChannel ? { copyChannel } : {})
+        ...(copyChannel ? { copyChannel } : {}),
+        ...attribution.details
       }
     )
   } catch (error) {

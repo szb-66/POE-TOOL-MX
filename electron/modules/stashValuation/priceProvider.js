@@ -665,6 +665,12 @@ export class PoeNinjaPriceProvider extends PriceProvider {
     }
   }
 
+  getCachedCatalogSync(league) {
+    const key = String(league || '').trim()
+    if (!key) return null
+    return this.memoryCache.get(key) || null
+  }
+
   async loadCachedCatalog(league) {
     const key = String(league || '').trim()
     if (!key) return null

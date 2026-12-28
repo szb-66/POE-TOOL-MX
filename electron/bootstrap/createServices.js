@@ -43,6 +43,7 @@ import { PriceCheckSelectionHabitStore } from '../modules/priceCheck/selectionHa
 import { PriceCheckOverlayManager } from '../modules/priceCheck/overlay.js'
 import {
   capturePoeItemText,
+  diagnoseWindowsClipboardEmpty,
   disposeWindowsClipboardHelper,
   sendWindowsCopy,
   warmWindowsClipboardHelper
@@ -950,6 +951,18 @@ export async function createServices({
         stale: Boolean(summary.isStale)
       }
     },
+    localPriceCatalogReader: (league = '') => {
+      if (serverMode.mode === 'cn' && sharedCnPriceDbProvider) {
+        return sharedCnPriceDbProvider.getCachedCatalogSync?.(league) || null
+      }
+      return null
+    },
+    warmLocalPriceCache: () => {
+      if (serverMode.mode === 'cn' && sharedCnPriceDbProvider) {
+        return sharedCnPriceDbProvider.ensureDiskLoaded?.()
+      }
+      return null
+    },
     catalogRefresher: async () => {
       if (serverMode.mode === 'international') {
         const { generateServerTradeCatalog, writeServerTradeCatalog } = await import('../modules/priceCheck/catalogGenerator.js')
@@ -988,13 +1001,15 @@ export async function createServices({
         pollMs: 5,
         releaseDelayMs: 0,
         retryCopyAfterMs: 80,
+        retryCopyDelaysMs: [80, 220],
         // price_copy_helper.py 的 copy 动作在发送 Ctrl+C 前原子校验游戏前台与权限边界（返回 23/24），
         // 合并 check+copy 两次跨进程往返为单次调用，失败时立即还原原剪贴板。
         sendCopy: (meta) => sendWindowsCopy(pythonDetector.detectPythonPath(), {
           holdMs: meta?.holdMs,
           stage: meta?.stage || (meta?.retry ? 'copy_retry' : 'copy'),
           onElevationBlocked: reason => container.onboardingTelemetryService?.recordElevationBlocked?.('clipboardCapture', reason)
-        })
+        }),
+        diagnoseEmpty: () => diagnoseWindowsClipboardEmpty(pythonDetector.detectPythonPath())
       })
     }
   })
@@ -1041,6 +1056,15 @@ export async function createServices({
   const sharedPoeNinjaPriceProvider = serverMode.mode === 'international'
     ? new PoeNinjaPriceProvider({ cacheDir: serverMode.dataPath('stash-valuation/price-cache') })
     : null
+  if (sharedPoeNinjaPriceProvider) {
+    container.priceCheckService?.setLocalPriceProvider?.({
+      catalogReader: (league = '') => sharedPoeNinjaPriceProvider.getCachedCatalogSync?.(league) || null,
+      warmCache: (league = '') => {
+        const targetLeague = String(league || '').trim()
+        return targetLeague ? sharedPoeNinjaPriceProvider.loadCachedCatalog?.(targetLeague) : null
+      }
+    })
+  }
   container.craftingService?.setMarketQuoteDependencies?.({
     priceCheckService: container.priceCheckService,
     poeNinjaPriceProvider: sharedPoeNinjaPriceProvider

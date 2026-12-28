@@ -200,8 +200,8 @@ export function sanitizePriceCheckModel(value, catalog = null, trustedFacts = nu
       enabled: Boolean(stat.enabled),
       values,
       valueMultiplier,
-      min: isLogbookStat(stat) ? undefined : safeDisplayBoundary(stat.min),
-      max: isLogbookStat(stat) ? undefined : safeDisplayBoundary(stat.max),
+      min: isLogbookStat(stat) ? undefined : safeDisplayBoundary(stat.min, valueMultiplier),
+      max: isLogbookStat(stat) ? undefined : safeDisplayBoundary(stat.max, valueMultiplier),
       sources: Array.isArray(stat.sources)
         ? stat.sources.slice(0, 48).map((source) => {
             const sourceId = safeText(source.id, 80)

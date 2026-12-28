@@ -46,14 +46,23 @@ export function buildPriceCheckErrorGuide({
   const rawMessage = String(error?.message || '').trim()
 
   switch (reason) {
-    case 'clipboard_empty':
+    case 'clipboard_empty': {
+      const emptyCause = String(error?.details?.emptyCause || '').trim()
+      const message = emptyCause === 'privilege_mismatch'
+        ? '未读取到物品：检测到游戏以管理员权限运行而助手未提权，复制按键被系统拦截，请批准管理员授权或以管理员身份运行流放助手'
+        : emptyCause === 'helper_overlay_focused'
+          ? '未读取到物品：查价或助手悬浮窗当前占用了焦点，请关闭浮窗切回游戏并将鼠标悬停在物品上重试'
+          : emptyCause === 'game_focus_lost'
+            ? '未读取到物品：检测到游戏窗口已失去焦点，请切回游戏并将鼠标停留在物品上重试'
+            : '未读取到物品文本，请将鼠标停留在游戏内物品上重试'
       return {
         reason,
-        message: '未读取到物品文本，请将鼠标停留在游戏内物品上重试',
+        message,
         primaryAction: { type: 'close-return-game', label: '关闭并返回游戏' },
         secondaryAction: null,
         preferReport: false
       }
+    }
     case 'game_not_foreground':
       return {
         reason,

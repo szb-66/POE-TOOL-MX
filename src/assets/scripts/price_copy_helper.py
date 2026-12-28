@@ -132,7 +132,7 @@ def inspect_foreground_status(
             return 23, {"branch": "process_name_mismatch", "windowKind": "other"}
 
     target_elevated = (check_elevated or is_process_elevated)(pid)
-    if current_elevated is False and target_elevated is True:
+    if current_elevated is False and target_elevated is not False:
         return 24, {"branch": "elevation_required", "windowKind": "game" if proc_name else "unknown"}
 
     if not proc_name:

@@ -78,6 +78,7 @@ export class PriceCheckOverlayManager {
     this.snapshotVersion = 0
     this.presentation = null
     this.restoreGameFocus = restoreGameFocus
+    this.pendingFocusRestore = null
     this.focusSession = focusSession || new PriceCheckOverlayFocusSession()
     this.statePublisher = createLoadAwarePublisher()
     this.sizeController = sizeController || new PriceCheckOverlaySizeController({
@@ -318,6 +319,64 @@ export class PriceCheckOverlayManager {
     )
   }
 
+  needsFocusRestoreBeforeCapture() {
+    return Boolean(
+      this.presentation?.isInteractive?.()
+      || this.pendingFocusRestore
+    )
+  }
+
+  prepareForRecapture() {
+    const wasInteractive = Boolean(this.presentation?.isInteractive?.())
+    const wasVisible = Boolean(this.presentation?.isVisible?.())
+    const hadPendingShow = Boolean(this.pendingShowCursor)
+    if (!wasInteractive && !wasVisible && !hadPendingShow) {
+      return { hidOverlay: false, wasInteractive: false }
+    }
+    this.focusSession.reset()
+    this.clearRenderWatchdog()
+    this.renderRecoveryAttempts = 0
+    this.stopCursorMonitor()
+    this.statePublisher.dispose()
+    this.contentRendered = false
+    this.immediateRevealPending = false
+    this.pendingShowCursor = null
+    if (this.isWindowHealthy(this.window)) {
+      this.presentation?.park?.()
+      this.displayGeneration = this.presentation?.generation || this.displayGeneration + 1
+    }
+    return { hidOverlay: wasInteractive || wasVisible, wasInteractive }
+  }
+
+  async ensureGameFocusBeforeCapture({ timeoutMs = 250 } = {}) {
+    const { wasInteractive } = this.prepareForRecapture()
+    let restoreTask = this.pendingFocusRestore
+    if (wasInteractive && !restoreTask && typeof this.restoreGameFocus === 'function') {
+      const task = Promise.resolve()
+        .then(() => this.restoreGameFocus())
+        .catch(() => false)
+      this.pendingFocusRestore = task
+      void task.finally(() => {
+        if (this.pendingFocusRestore === task) this.pendingFocusRestore = null
+      })
+      restoreTask = task
+    }
+    if (!restoreTask) return false
+    const safeTimeoutMs = Math.max(20, Number(timeoutMs) || 250)
+    let timer = null
+    try {
+      return Boolean(await Promise.race([
+        restoreTask,
+        new Promise((resolve) => {
+          timer = safeSetTimeout(() => resolve(false), safeTimeoutMs)
+          timer?.unref?.()
+        })
+      ]))
+    } finally {
+      safeClearTimeout(timer)
+    }
+  }
+
   create(snapshot, { reposition = true, immediateReveal = false } = {}) {
     if (!this.recoveringRender) this.renderRecoveryAttempts = 0
     this.clearRenderWatchdog()
@@ -500,9 +559,13 @@ export class PriceCheckOverlayManager {
     this.snapshot = null
     try { this.onClose?.(reason) } catch { /* 关闭回调异常不影响浮窗回收 */ }
     if (restoreFocus) {
-      void Promise.resolve()
+      const task = Promise.resolve()
         .then(() => round === this.focusSession.round && this.restoreGameFocus())
         .catch(() => false)
+      this.pendingFocusRestore = task
+      void task.finally(() => {
+        if (this.pendingFocusRestore === task) this.pendingFocusRestore = null
+      })
     }
   }
 

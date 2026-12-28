@@ -97,6 +97,60 @@
         </div>
       </section>
 
+      <section v-if="localPriceCard" class="panel local-price-bar" :class="`local-price-bar--${localPriceCard.confidenceLevel}`" aria-live="polite">
+        <div class="local-price-main">
+          <div class="local-price-values">
+            <span class="local-price-kicker">参考价</span>
+            <strong class="local-price-unit" :title="localPriceCard.unitTooltip">
+              <template v-if="localPriceCard.primaryPrice.hasIcon">
+                <span class="local-price-num">{{ localPriceCard.primaryPrice.amountText }}</span>
+                <span class="local-price-times" aria-hidden="true">×</span>
+                <img
+                  class="listing-currency-icon local-price-icon"
+                  :src="localPriceCard.primaryPrice.iconSrc"
+                  :alt="localPriceCard.primaryPrice.currencyName"
+                  decoding="async"
+                  @error="handleCurrencyIconError(localPriceCard.primaryPrice.iconSrc)"
+                >
+              </template>
+              <template v-else>{{ localPriceCard.primaryPrice.fallbackText }}</template>
+            </strong>
+            <span v-if="localPriceCard.secondaryText" class="local-price-secondary">{{ localPriceCard.secondaryText }}</span>
+            <span v-if="localPriceCard.stackTotalText" class="local-price-stack" :title="localPriceCard.stackTooltip">
+              {{ localPriceCard.stackTotalText }}
+            </span>
+            <span
+              v-if="localPriceCard.change7dText"
+              class="local-price-trend"
+              :class="`is-${localPriceCard.change7dTone}`"
+              :title="`近 7 日价格变化：${localPriceCard.change7dText}`"
+            >{{ localPriceCard.change7dText }}</span>
+          </div>
+          <div class="local-price-right">
+            <span
+              class="local-price-confidence"
+              :class="`is-${localPriceCard.confidenceLevel}`"
+              :title="localPriceCard.confidenceReason"
+            >
+              <span class="local-price-confidence-dot" aria-hidden="true"></span>
+              <span>{{ localPriceCard.confidenceLabel }}</span>
+            </span>
+            <button
+              v-if="localPriceCard.showOfficialQueryButton"
+              type="button"
+              class="local-price-query-btn"
+              :disabled="props.previewMode || busy"
+              :title="props.previewMode ? '预览模式不会发起查询' : '按需发起官方市集实时挂单查询'"
+              @click="rerun"
+            >查官方挂单</button>
+          </div>
+        </div>
+        <div class="local-price-meta">
+          <span>{{ localPriceCard.sourceMetaText }}</span>
+          <span v-if="localPriceCard.hintText" class="local-price-hint">{{ localPriceCard.hintText }}</span>
+        </div>
+      </section>
+
       <div v-if="affixPatchHintText" class="affix-patch-hint" role="note" aria-live="polite">
         <span class="affix-patch-hint-badge">补丁提示</span>
         <span class="affix-patch-hint-text">{{ affixPatchHintText }}</span>
@@ -319,8 +373,8 @@
               {{ stat.displayText || gameText(stat.text) }}
               <small v-if="stat.queryVariants?.length > 1" class="equivalence-hint">已合并多个官方同文案过滤项</small>
             </span>
-            <el-input-number v-if="!stat.id?.startsWith('pseudo.pseudo_logbook_')" :model-value="stat.min" class="number" size="small" :min="0" :controls="false" placeholder="最小" @update:model-value="setNumericField(stat, 'min', $event)" @click.stop @keydown.stop />
-            <el-input-number v-if="!stat.id?.startsWith('pseudo.pseudo_logbook_')" :model-value="stat.max" class="number" size="small" :min="0" :controls="false" placeholder="最大" @update:model-value="setNumericField(stat, 'max', $event)" @click.stop @keydown.stop />
+            <el-input-number v-if="!stat.id?.startsWith('pseudo.pseudo_logbook_')" :model-value="stat.min" class="number" size="small" :controls="false" placeholder="最小" @update:model-value="setNumericField(stat, 'min', $event)" @click.stop @keydown.stop />
+            <el-input-number v-if="!stat.id?.startsWith('pseudo.pseudo_logbook_')" :model-value="stat.max" class="number" size="small" :controls="false" placeholder="最大" @update:model-value="setNumericField(stat, 'max', $event)" @click.stop @keydown.stop />
             <span v-else class="stat-spacer"></span>
             <span v-if="stat.id?.startsWith('pseudo.pseudo_logbook_')" class="stat-spacer"></span>
             <button
@@ -804,6 +858,112 @@ const currentItemDust = computed(() => {
 const affixPatchHintText = computed(() => (
   String(state.value?.affixPatchHint?.message || state.value?.model?.affixPatchHint?.message || '').trim()
 ))
+function formatCompactPriceNumber(value) {
+  const num = Number(value)
+  if (!Number.isFinite(num) || num <= 0) return '0'
+  if (num >= 1000) return Math.round(num).toLocaleString('en-US')
+  if (num >= 100) return String(Number(num.toFixed(1)))
+  if (num >= 10) return String(Number(num.toFixed(1)))
+  if (num >= 1) return String(Number(num.toFixed(2)))
+  return String(Number(num.toFixed(2)))
+}
+const localPriceCard = computed(() => {
+  const quote = state.value?.localPrice
+  if (!quote || !quote.matched || !(Number(quote.unitChaos) > 0)) return null
+  const failed = failedCurrencyIconSrcs.value
+  const unitChaos = Number(quote.unitChaos)
+  const unitDivine = Number(quote.unitDivine)
+  const useDivinePrimary = Number.isFinite(unitDivine) && unitDivine >= 1
+  const primaryAmount = useDivinePrimary ? Number(unitDivine.toFixed(2)) : Number(unitChaos.toFixed(unitChaos >= 10 ? 1 : 2))
+  const primaryCurrency = useDivinePrimary ? 'divine' : 'chaos'
+  const primaryPrice = resolvePriceDisplay({
+    amount: primaryAmount,
+    currency: primaryCurrency,
+    currencyLabel: '',
+    resolvedLabel: currencyLabel(primaryCurrency),
+    failedIconSrcs: failed
+  })
+  const secondaryText = useDivinePrimary
+    ? `≈ ${formatCompactPriceNumber(unitChaos)} C`
+    : (Number.isFinite(unitDivine) && unitDivine >= 0.1 ? `≈ ${formatCompactPriceNumber(unitDivine)} D` : '')
+
+  const stackSize = Math.max(1, Math.floor(Number(quote.stackSize) || 1))
+  let stackTotalText = ''
+  let stackTooltip = ''
+  if (stackSize > 1) {
+    const totalChaos = Number(quote.totalChaos) || unitChaos * stackSize
+    const totalDivine = Number(quote.totalDivine)
+    if (Number.isFinite(totalDivine) && totalDivine >= 1) {
+      stackTotalText = `×${stackSize} = ${formatCompactPriceNumber(totalDivine)} D`
+      stackTooltip = `当前堆叠 ${stackSize} 个，总计约 ${formatCompactPriceNumber(totalChaos)} C（${formatCompactPriceNumber(totalDivine)} D）`
+    } else {
+      stackTotalText = `×${stackSize} = ${formatCompactPriceNumber(totalChaos)} C`
+      stackTooltip = `当前堆叠 ${stackSize} 个，总计约 ${formatCompactPriceNumber(totalChaos)} C`
+    }
+  }
+
+  const rawChange7d = quote.change7d
+  let change7dText = ''
+  let change7dTone = 'flat'
+  if (rawChange7d !== null && rawChange7d !== undefined && Number.isFinite(Number(rawChange7d))) {
+    const num = Number(rawChange7d)
+    const formatted = Math.abs(num) >= 10 ? Math.round(num) : Number(num.toFixed(1))
+    if (num > 0) {
+      change7dText = `+${formatted}%`
+      change7dTone = 'up'
+    } else if (num < 0) {
+      change7dText = `${formatted}%`
+      change7dTone = 'down'
+    } else {
+      change7dText = '0%'
+      change7dTone = 'flat'
+    }
+  }
+
+  const confidenceLevel = ['high', 'medium', 'low'].includes(quote.confidence?.level)
+    ? quote.confidence.level
+    : 'medium'
+  const confidenceLabel = String(
+    quote.confidence?.label
+    || (confidenceLevel === 'high' ? '高置信' : (confidenceLevel === 'low' ? '低置信' : '中置信'))
+  )
+  const confidenceReason = String(quote.confidence?.reason || confidenceLabel)
+
+  const updatedPart = quote.updatedAt ? `更新于 ${relativeTime(quote.updatedAt)}` : ''
+  const sourceMetaText = [
+    `来源：${quote.sourceLabel || (quote.source === 'poe.ninja' ? 'poe.ninja' : '国服价格库')}`,
+    updatedPart
+  ].filter(Boolean).join(' · ')
+
+  const hintParts = []
+  if (quote.volatilityHint) hintParts.push(quote.volatilityHint)
+  else if (quote.isStale) hintParts.push('行情缓存待刷新')
+  else if (quote.autoSkippedOfficialQuery && !state.value?.result && state.value?.status !== 'loading') {
+    hintParts.push('0ms 本地参考价 · 未消耗官方市集频次')
+  }
+
+  const showOfficialQueryButton = Boolean(
+    quote.autoSkippedOfficialQuery
+    && !state.value?.result
+    && state.value?.status !== 'loading'
+  )
+
+  return {
+    primaryPrice,
+    secondaryText,
+    stackTotalText,
+    stackTooltip,
+    change7dText,
+    change7dTone,
+    confidenceLevel,
+    confidenceLabel,
+    confidenceReason,
+    sourceMetaText,
+    hintText: hintParts.join(' · '),
+    showOfficialQueryButton,
+    unitTooltip: `${primaryPrice.title}${secondaryText ? `（${secondaryText}）` : ''}`
+  }
+})
 const currentItemDustTooltip = computed(() => {
   const dust = currentItemDust.value
   if (!dust) return ''
@@ -1305,9 +1465,18 @@ async function applySnapshot(snapshot, presentation = null, { fromLoad = false }
     return
   }
   if (!Number.isSafeInteger(displayGeneration)) return
+  const isNewDisplayGeneration = displayGeneration !== activeDisplayGeneration
   if (displayGeneration !== activeDisplayGeneration) {
     activeDisplayGeneration = displayGeneration
     stateFiltersCollapsed.value = false
+  }
+  if (
+    isNewDisplayGeneration
+    && snapshot?.localPrice?.autoSkippedOfficialQuery
+    && !(snapshot?.model?.stats?.length)
+    && !(snapshot?.model?.properties?.length)
+  ) {
+    stateFiltersCollapsed.value = true
   }
   const renderId = ++renderGeneration
   await nextTick()
@@ -2611,6 +2780,144 @@ button:disabled { opacity: .45; cursor: default; }
 .action-row button:focus-visible:not(:disabled) { background: transparent; border-color: transparent; filter: brightness(1.32); }
 .action-row button:active:not(:disabled) { background: transparent; border-color: transparent; filter: brightness(0.92); }
 .action-row button:disabled { background: transparent; border-color: transparent; filter: grayscale(.65); }
+.panel.local-price-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 6px 9px;
+  background: linear-gradient(110deg, #211912, #121110 72%);
+  border: 1px solid #6b5030;
+  box-shadow: inset 0 1px 0 rgba(255, 224, 152, 0.08);
+}
+.local-price-main {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 10px;
+}
+.local-price-values {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 7px;
+  min-width: 0;
+}
+.local-price-kicker {
+  padding: 1px 5px;
+  border: 1px solid #6b5030;
+  background: rgba(132, 96, 55, 0.18);
+  color: #d8be90;
+  font-size: var(--overlay-font-size-2xs);
+  line-height: 1.35;
+}
+.local-price-unit {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  color: #ffe581;
+  font-family: var(--font-numeric);
+  font-size: calc(var(--overlay-font-size-md) + 1px);
+  font-weight: 700;
+  line-height: 1.2;
+}
+.local-price-num { font-variant-numeric: tabular-nums; }
+.local-price-times { color: #b79c6d; font-size: var(--overlay-font-size-xs); font-weight: 500; }
+.local-price-icon {
+  width: calc(17px * var(--overlay-font-scale, 1));
+  height: calc(17px * var(--overlay-font-scale, 1));
+}
+.local-price-secondary {
+  color: #cbb990;
+  font-family: var(--font-numeric);
+  font-size: var(--overlay-font-size-xs);
+}
+.local-price-stack {
+  padding: 1px 6px;
+  border: 1px solid rgba(154, 114, 62, 0.55);
+  background: rgba(68, 48, 24, 0.42);
+  color: #f3dba4;
+  font-family: var(--font-numeric);
+  font-size: var(--overlay-font-size-xs);
+  font-weight: 600;
+}
+.local-price-trend {
+  font-family: var(--font-numeric);
+  font-size: var(--overlay-font-size-xs);
+  font-weight: 600;
+}
+.local-price-trend.is-up { color: #84cf8e; }
+.local-price-trend.is-down { color: #df8275; }
+.local-price-trend.is-flat { color: var(--text-secondary); }
+.local-price-right {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+}
+.local-price-confidence {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 6px;
+  border: 1px solid #59442a;
+  background: rgba(20, 17, 14, 0.85);
+  color: #d6c5a3;
+  font-size: var(--overlay-font-size-2xs);
+  line-height: 1.4;
+  white-space: nowrap;
+}
+.local-price-confidence-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex: 0 0 auto;
+}
+.local-price-confidence.is-high {
+  border-color: rgba(114, 186, 126, 0.46);
+  color: #c9e6cd;
+}
+.local-price-confidence.is-high .local-price-confidence-dot { background: #6cc97f; }
+.local-price-confidence.is-medium {
+  border-color: rgba(212, 164, 82, 0.5);
+  color: #ebd3a2;
+}
+.local-price-confidence.is-medium .local-price-confidence-dot { background: #e3b35c; }
+.local-price-confidence.is-low {
+  border-color: rgba(208, 114, 102, 0.5);
+  color: #eab9b2;
+}
+.local-price-confidence.is-low .local-price-confidence-dot { background: #d9776c; }
+.local-price-query-btn {
+  min-height: calc(23px + (var(--overlay-font-scale, 1) - 1) * 6px);
+  padding: 2px 9px;
+  border: 1px solid #8c6738;
+  border-radius: 1px;
+  background: linear-gradient(180deg, #3c2a16, #24190d);
+  color: #ffd78d;
+  font-size: var(--overlay-font-size-xs);
+  font-weight: 600;
+  white-space: nowrap;
+}
+.local-price-query-btn:hover:not(:disabled) {
+  background: linear-gradient(180deg, #4b351c, #2f2111);
+  border-color: #b7894c;
+  color: #ffeaaf;
+  filter: brightness(1.12);
+}
+.local-price-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 3px 8px;
+  color: var(--text-secondary);
+  font-size: var(--overlay-font-size-2xs);
+  line-height: 1.35;
+}
+.local-price-hint {
+  color: #c2ab84;
+}
 </style>
 
 <style>

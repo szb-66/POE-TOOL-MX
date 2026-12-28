@@ -98,10 +98,11 @@ export const safeNumber = (value) => {
   return Number.isFinite(number) ? Math.max(-1_000_000_000, Math.min(1_000_000_000, number)) : undefined
 }
 
-export const safeDisplayBoundary = (value) => {
+export const safeDisplayBoundary = (value, valueMultiplier = 1) => {
   if (value == null || value === '' || typeof value === 'boolean') return undefined
   const number = safeNumber(value)
-  return number === undefined ? undefined : Math.abs(number)
+  if (number === undefined) return undefined
+  return normalizeValueMultiplier(valueMultiplier) === -1 ? Math.abs(number) : number
 }
 
 export function discriminatorForCategory(officialCategory) {
