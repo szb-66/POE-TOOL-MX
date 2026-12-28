@@ -17,20 +17,6 @@
               @change="enable"
             />
           </label>
-          <label
-            v-if="store.enabled"
-            class="header-switch-pill"
-            :class="{ 'is-active': lootEnabled, 'is-disabled': store.busy }"
-          >
-            <span class="header-switch-pill__label">自动入库收益统计</span>
-            <el-switch
-              :model-value="lootEnabled"
-              :disabled="store.busy"
-              aria-label="自动入库收益统计"
-              data-testid="map-tracker-loot-switch"
-              @change="onToggleLootTracking"
-            />
-          </label>
         </div>
         <div v-if="store.enabled" class="header-market-meta">
           <span v-if="store.chaosPerDivine > 0" class="rate-pill mono-num" :title="rateTooltip">
@@ -53,9 +39,9 @@
         <p
           v-else
           class="collapsed-hint"
-          title="开启后自动监听游戏日志并记录每张图耗时，可按需开启自动入库收益统计。"
+          title="开启后自动监听游戏日志并记录每张图耗时与入库收益。"
         >
-          开启后自动监听游戏日志并记录每张图耗时，可按需开启自动入库收益统计。
+          开启后自动监听游戏日志并记录每张图耗时与入库收益。
         </p>
       </div>
 
@@ -106,7 +92,6 @@
         :panel="panel"
         :active-run-summary="activeRunSummary"
         :recent-run-summary="recentRunSummary"
-        :loot-enabled="lootEnabled"
         :has-any-cost="hasAnyCost"
         :range-prefix="rangePrefix"
         :range-subtitle="rangeRangeSubtitle"
@@ -163,7 +148,6 @@ import { computed, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Refresh } from '@element-plus/icons-vue'
 import { useMapTrackerStore } from '@/stores/mapTracker.js'
-import { toggleMapTrackerLootTracking } from './lootTrackingToggle.js'
 import MapTrackerLiveStrip from './components/MapTrackerLiveStrip.vue'
 import MapTrackerRunsTable from './components/MapTrackerRunsTable.vue'
 import MapTrackerLootTrendPanel from './components/MapTrackerLootTrendPanel.vue'
@@ -191,7 +175,6 @@ const activeTab = ref('runs')
 const expandedRunIds = ref([])
 
 const summary = computed(() => store.snapshot.summary || {})
-const lootEnabled = computed(() => store.snapshot.settings?.enhancements?.loot === true)
 const emptyPanel = () => ({
   start: null,
   end: null,
@@ -259,14 +242,6 @@ async function enable(value) {
     await store.setEnabled(value)
   } catch (error) {
     ElMessage.error(error.message)
-  }
-}
-
-async function onToggleLootTracking(value) {
-  try {
-    await toggleMapTrackerLootTracking(store, value)
-  } catch (error) {
-    ElMessage.error(error?.message || '操作失败')
   }
 }
 

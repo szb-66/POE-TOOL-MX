@@ -15,6 +15,8 @@ const MOVE_DELAY_MAX_MS = 120
 const COPY_MS_MIN = 2
 const COPY_MS_MAX = 150
 const EMA_ALPHA = 0.35
+const FAST_RECOVERY_EMA_ALPHA = 0.55
+const FAST_RECOVERY_DELTA_MS = 4.0
 
 function clamp(value, min, max) {
   return Math.min(max, Math.max(min, value))
@@ -43,12 +45,15 @@ function normalizeProfileEntry(environmentKey, entry = {}) {
   if (stableMoveDelayMs === null) return null
   const emaCopyMs = finiteNumber(entry?.emaCopyMs)
   const sampleRuns = Math.max(1, Math.trunc(Number(entry?.sampleRuns) || 1))
+  const lastRunHadAnomaly = Boolean(entry?.lastRunHadAnomaly)
   return {
     environmentKey: String(environmentKey || entry?.environmentKey || 'default'),
     stableMoveDelayMs: Math.round(clamp(stableMoveDelayMs, MOVE_DELAY_MIN_MS, MOVE_DELAY_MAX_MS) * 10) / 10,
     emaCopyMs: emaCopyMs === null ? null : Math.round(clamp(emaCopyMs, COPY_MS_MIN, COPY_MS_MAX) * 10) / 10,
     sampleRuns,
-    directClickUsed: Boolean(entry?.directClickUsed),
+    lastRunHadAnomaly,
+    // 兼容历史 bag-speed-profiles.json 中残留的 directClickUsed 字段，避免旧文件加载报错
+    ...(Object.hasOwn(entry || {}, 'directClickUsed') ? { directClickUsed: Boolean(entry.directClickUsed) } : {}),
     updatedAt: String(entry?.updatedAt || '')
   }
 }
@@ -123,15 +128,20 @@ export class BagSpeedProfileStore {
 
     const slotCount = Math.max(0, Math.trunc(Number(summary?.slotCount) || 0))
     const tailRetries = Math.max(0, Math.trunc(Number(summary?.tailRetries) || 0))
+    const anomalyCount = Math.max(0, Math.trunc(Number(summary?.anomalyCount) || 0))
+    const hadAnomaly = Boolean(summary?.hadAnomaly) || anomalyCount > 0 || tailRetries > 0
     const observedMove = clamp(converged, MOVE_DELAY_MIN_MS, MOVE_DELAY_MAX_MS)
     const observedCopy = finiteNumber(summary?.p95CopyMs)
     const previous = this._profiles.get(key)
 
     let nextMove = observedMove
     if (previous) {
-      // 存在尾帧大比例残留时允许较快上浮基线，否则平滑 EMA 融合，避免单件受限物品永久拖慢画像。
+      // 存在尾帧大比例残留时允许较快上浮基线；零异常且本轮显著收敛更快时加速回落，帮助历史高延迟老档案快速回到最优区。
       const residualRatio = slotCount > 0 ? tailRetries / slotCount : 0
-      const alpha = residualRatio >= 0.25 ? 0.5 : EMA_ALPHA
+      const fastRecovery = !hadAnomaly && (previous.stableMoveDelayMs - observedMove) >= FAST_RECOVERY_DELTA_MS
+      const alpha = residualRatio >= 0.25
+        ? 0.5
+        : (fastRecovery ? FAST_RECOVERY_EMA_ALPHA : EMA_ALPHA)
       nextMove = previous.stableMoveDelayMs * (1 - alpha) + observedMove * alpha
     }
 
@@ -146,7 +156,7 @@ export class BagSpeedProfileStore {
       stableMoveDelayMs: nextMove,
       emaCopyMs: nextCopy,
       sampleRuns: (previous?.sampleRuns || 0) + 1,
-      directClickUsed: Boolean(summary?.directClickUsed ?? previous?.directClickUsed),
+      lastRunHadAnomaly: hadAnomaly,
       updatedAt: this.now()
     })
     if (!updated) return this.get(key)

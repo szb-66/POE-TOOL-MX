@@ -51,7 +51,7 @@
         <div class="live-main">
           <span>等待进入异界地图</span>
           <span class="live-meta">
-            {{ lootEnabled ? '已开启自动入库收益统计' : '未开启自动入库收益统计' }}
+            已联动自动入库归属与收益统计
           </span>
         </div>
         <div class="live-right mono-num">
@@ -167,7 +167,6 @@ const props = defineProps({
   panel: { type: Object, required: true },
   activeRunSummary: { type: Object, default: null },
   recentRunSummary: { type: Object, default: null },
-  lootEnabled: { type: Boolean, default: false },
   hasAnyCost: { type: Boolean, default: false },
   rangePrefix: { type: String, default: '今日' },
   rangeSubtitle: { type: String, default: '' },

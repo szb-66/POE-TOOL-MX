@@ -11,8 +11,8 @@ const initial = () => ({
   settings: {
     enabled: false,
     paused: false,
-    lootInitialized: false,
-    enhancements: { loot: false },
+    lootInitialized: true,
+    enhancements: { loot: true },
     overlay: { enabled: false, x: null, y: null },
     valuation: {
       league: '',
@@ -72,8 +72,8 @@ export const useMapTrackerStore = defineStore('mapTracker', () => {
   const isInternational = computed(() => currentServer.id === 'international')
   const activeRun = computed(() => snapshot.value.activeRun)
   const enabled = computed(() => snapshot.value.settings?.enabled === true)
-  const lootTrackingEnabled = computed(() => snapshot.value.settings?.enhancements?.loot === true)
-  const stashCollectionActive = computed(() => enabled.value && lootTrackingEnabled.value)
+  const lootTrackingEnabled = computed(() => enabled.value)
+  const stashCollectionActive = computed(() => enabled.value)
   const valuation = computed(() => snapshot.value.settings?.valuation || initial().settings.valuation)
   const priceStatus = computed(() => snapshot.value.priceStatus || initial().priceStatus)
   const displayUnit = computed(() => valuation.value.displayUnit === 'chaos' ? 'chaos' : 'divine')

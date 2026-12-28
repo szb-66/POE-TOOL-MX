@@ -40,7 +40,7 @@ test('地图跟踪设置默认关闭且增强项独立归一化', () => {
   })
   assert.equal(settings.enabled, true)
   assert.equal('kills' in settings.enhancements, false)
-  assert.equal(settings.enhancements.loot, false)
+  assert.equal(settings.enhancements.loot, true)
   assert.equal('league' in settings, false)
   assert.equal('characterName' in settings, false)
   assert.equal('buildName' in settings, false)
@@ -194,7 +194,7 @@ test('国际服 poe.ninja 适配器估价与国服预留适配器自定义单价
   assert.equal(summary.windows.today.grossDivine, 2)
 })
 
-test('服务支持默认关闭入库统计、显式开启后自动归属、单图成本、手动补记、新轮次与写盘节流', async (t) => {
+test('服务支持开启地图追踪即默认自动归属入库收益、单图成本、手动补记、新轮次与写盘节流', async (t) => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'map-tracker-opt-'))
   let now = Date.parse('2026-09-07T10:00:00.000Z')
   const repository = new MapTrackerRepository(root)
@@ -209,13 +209,8 @@ test('服务支持默认关闭入库统计、显式开启后自动归属、单�
   })
   await service.initialize()
 
-  // 首次启用地图追踪默认不静默开启自动入库收益统计，避免拖慢极速直点入库
+  // 开启地图追踪即默认自动激活入库收益统计（回归地图追踪单一真相源）
   await service.updateSettings({ enabled: true, valuation: { defaultMapCostChaos: 15, manualChaosPerDivine: 150 } })
-  assert.equal(service.snapshot().settings.enhancements.loot, false)
-  assert.equal(service.isStashCollectionActive(), false)
-
-  // 用户显式开启自动入库收益统计后才激活采集
-  await service.updateSettings({ enhancements: { loot: true } })
   assert.equal(service.snapshot().settings.enhancements.loot, true)
   assert.equal(service.isStashCollectionActive(), true)
   service.setForeground(true)
@@ -597,18 +592,13 @@ test('地图追踪统一单一真相源：开启即自动计时与记掉落，�
   })
   await service.initialize()
 
-  // 1. 仅开启地图追踪（且游戏内浮窗显式关闭）——自动开始计时，且默认不静默开启入库收益统计
+  // 1. 仅开启地图追踪（且游戏内浮窗显式关闭）——自动开始计时且默认开启入库收益统计
   await service.updateSettings({ enabled: true, overlay: { enabled: false } })
   assert.equal(service.snapshot().settings.enabled, true)
   assert.equal(service.snapshot().settings.paused, false)
-  assert.equal(service.snapshot().settings.enhancements.loot, false)
-  assert.equal(service.isStashCollectionActive(), false)
-  assert.equal(service.snapshot().settings.overlay.enabled, false)
-
-  // 显式开启入库收益统计后再校验全流程记录
-  await service.updateSettings({ enhancements: { loot: true } })
   assert.equal(service.snapshot().settings.enhancements.loot, true)
   assert.equal(service.isStashCollectionActive(), true)
+  assert.equal(service.snapshot().settings.overlay.enabled, false)
 
   // 2. IPC 补丁传入已废弃的 paused: true 被丢弃，无法制造“地图追踪开但计时停”割裂态
   const sanitized = sanitizeMapTrackerPatch({ enabled: true, paused: true, timerEnabled: false })
@@ -641,7 +631,7 @@ test('地图追踪统一单一真相源：开启即自动计时与记掉落，�
   assert.equal(today.runs[0].grossChaos, 25)
 })
 
-test('老配置平滑迁移：清除历史 paused=true 且平滑兼容已有 enhancements.loot 配置，不静默打开未开启的收益统计', async (t) => {
+test('老配置平滑迁移：清除历史 paused=true 并恢复历史 enhancements.loot=false 为默认开启', async (t) => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'map-tracker-migrate-'))
   t.after(() => rm(root, { recursive: true, force: true }))
 
@@ -684,11 +674,11 @@ test('老配置平滑迁移：清除历史 paused=true 且平滑兼容已有 enh
   assert.equal(await serviceA.recordStashedItem({ name: 'Chaos Orb', baseType: 'Chaos Orb', quantity: 18 }, 'mig:1'), true)
   assert.equal(serviceA.snapshot().summary.windows.today.runs[0].lootCount, 18)
 
-  // 场景 B：老用户未开启入库统计（enhancements.loot: false，无论是否初始化过），迁移只清除 paused=true，绝不静默打开收益统计
+  // 场景 B：老配置曾写过 enhancements.loot: false，迁移后自动恢复为单一真相源（地图追踪开即默认统计收益）
   const repoB = new MapTrackerRepository(path.join(root, 'case-b'))
   await mkdir(repoB.root, { recursive: true })
   await writeFile(repoB.settingsPath, JSON.stringify({
-    schemaVersion: 2,
+    schemaVersion: 3,
     enabled: true,
     paused: true,
     enhancements: { loot: false }
@@ -697,29 +687,27 @@ test('老配置平滑迁移：清除历史 paused=true 且平滑兼容已有 enh
   t.after(() => serviceB.shutdown({ normal: false }))
   await serviceB.initialize()
   assert.equal(serviceB.snapshot().settings.paused, false, '应自动清除历史 paused=true')
-  assert.equal(serviceB.snapshot().settings.enhancements.loot, false, '未开启入库收益统计的老配置迁移后应继续保持关闭')
-  assert.equal(serviceB.isStashCollectionActive(), false)
+  assert.equal(serviceB.snapshot().settings.enhancements.loot, true, '历史 enhancements.loot=false 应平滑恢复为默认开启')
+  assert.equal(serviceB.isStashCollectionActive(), true)
+  const persistedB = JSON.parse(await readFile(repoB.settingsPath, 'utf8'))
+  assert.equal(persistedB.enhancements.loot, true)
 })
 
-test('前端 UI 与命名收口：移除独立暂停/继续计时按钮并统一自动入库收益统计确认逻辑', () => {
+test('前端 UI 与命名收口：仅保留简洁地图追踪开关，无独立自动入库收益统计开关与确认弹窗', () => {
   const dashboard = source('src/domains/mapTracker/MapTrackerDashboard.vue')
   const liveStrip = source('src/domains/mapTracker/components/MapTrackerLiveStrip.vue')
   const settingsDrawer = source('src/domains/mapTracker/MapTrackerSettingsDrawer.vue')
-  const toggleHelper = source('src/domains/mapTracker/lootTrackingToggle.js')
   const overlayView = source('src/domains/mapTracker/MapTrackerOverlayView.vue')
   const mapStore = source('src/stores/mapTracker.js')
 
   assert.doesNotMatch(dashboard, /继续计时|togglePause|store\.paused/)
   assert.match(dashboard, /<span class="header-switch-pill__label">地图追踪<\/span>[\s\S]*?<el-switch[\s\S]*?aria-label="地图追踪"/)
-  assert.match(dashboard, /<span class="header-switch-pill__label">自动入库收益统计<\/span>[\s\S]*?<el-switch[\s\S]*?aria-label="自动入库收益统计"/)
-  assert.doesNotMatch(dashboard, /active-text="(?:地图追踪|自动入库收益统计)"/)
-  assert.match(dashboard, /toggleMapTrackerLootTracking/)
-  assert.match(settingsDrawer, /active-text="自动入库收益统计"/)
-  assert.match(settingsDrawer, /toggleMapTrackerLootTracking/)
-  assert.match(toggleHelper, /逐格读取物品信息/)
-  assert.match(toggleHelper, /入库速度会变慢/)
-  assert.match(toggleHelper, /confirmButtonText:\s*'确认开启'/)
-  assert.match(toggleHelper, /cancelButtonText:\s*'取消'/)
+  assert.doesNotMatch(dashboard, /自动入库收益统计|map-tracker-loot-switch|toggleMapTrackerLootTracking|lootTrackingToggle/)
+  assert.doesNotMatch(dashboard, /active-text="地图追踪"/)
+  assert.match(dashboard, /开启后自动监听游戏日志并记录每张图耗时与入库收益。/)
+  assert.doesNotMatch(settingsDrawer, /自动入库收益统计|toggleMapTrackerLootTracking|lootTrackingToggle/)
+  assert.match(liveStrip, /已联动自动入库归属与收益统计/)
+  assert.doesNotMatch(liveStrip, /未开启自动入库收益统计/)
   assert.doesNotMatch(liveStrip, /已暂停|\bpaused\b/)
   assert.doesNotMatch(overlayView, /is-paused|isPaused/)
   assert.doesNotMatch(mapStore, /\bsetPaused\b/)
@@ -754,5 +742,5 @@ test('今日刷图开启与关闭态切换防跳动回归守卫：保持卡片�
     headerStartIdx >= 0 && switchesEndIdx > headerStartIdx && hintIdx > switchesEndIdx && hintIdx < headerEndIdx,
     '关闭态提示文案应位于顶栏第一行开关胶囊右侧同排紧凑排布'
   )
-  assert.match(templateBlock, /class="collapsed-hint"[\s\S]*?title="开启后自动监听游戏日志并记录每张图耗时，可按需开启自动入库收益统计。"/, '截断提示语应提供 title 悬停查看完整文本')
+  assert.match(templateBlock, /class="collapsed-hint"[\s\S]*?title="开启后自动监听游戏日志并记录每张图耗时与入库收益。"/, '截断提示语应提供 title 悬停查看完整文本')
 })

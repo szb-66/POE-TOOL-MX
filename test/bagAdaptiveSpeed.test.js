@@ -9,12 +9,12 @@ import {
   buildBagRuntimeConfig,
   createDefaultBagSettings,
   normalizeBagSettings,
-  normalizeBagSpeedMode,
-  resolveBagStashChannelStatus
+  normalizeBagSpeedMode
 } from '../shared/bagConfig.js'
+import * as bagConfigModule from '../shared/bagConfig.js'
+import * as orchestratorModule from '../electron/modules/bag/orchestrator.js'
 import {
   buildStashRunSnapshot,
-  canUseDirectClickStash,
   hasEnabledBlacklistRules
 } from '../electron/modules/bag/orchestrator.js'
 import {
@@ -23,12 +23,6 @@ import {
 } from '../electron/modules/bag/speedProfileStore.js'
 import { MapTrackerRepository } from '../electron/modules/mapTracker/repository.js'
 import { MapTrackerService } from '../electron/modules/mapTracker/service.js'
-import {
-  LOOT_TRACKING_CONFIRM_MESSAGE,
-  LOOT_TRACKING_CONFIRM_OPTIONS,
-  LOOT_TRACKING_CONFIRM_TITLE,
-  toggleMapTrackerLootTracking
-} from '../src/domains/mapTracker/lootTrackingToggle.js'
 
 test('速度模式规范化默认 adaptive、支持 fixed 并拒绝非法值', () => {
   assert.deepEqual(BAG_SPEED_MODES, ['adaptive', 'fixed'])
@@ -71,36 +65,64 @@ test('本机速度画像按显示与窗口环境隔离持久化、EMA 合并、�
     })
     assert.equal(store.get(keyA), null)
 
-    const first = store.record(keyA, { convergedMoveDelayMs: 12, p95CopyMs: 6, directClickUsed: true, slotCount: 40, tailRetries: 0 })
+    const first = store.record(keyA, { convergedMoveDelayMs: 12, p95CopyMs: 6, slotCount: 40, anomalyCount: 0 })
     assert.equal(first.stableMoveDelayMs, 12)
     assert.equal(first.emaCopyMs, 6)
     assert.equal(first.sampleRuns, 1)
-    assert.equal(first.directClickUsed, true)
+    assert.equal(first.lastRunHadAnomaly, false)
 
-    const second = store.record(keyA, { convergedMoveDelayMs: 22, p95CopyMs: 16, directClickUsed: false, slotCount: 40, tailRetries: 0 })
+    const second = store.record(keyA, { convergedMoveDelayMs: 22, p95CopyMs: 16, slotCount: 40, anomalyCount: 1 })
     assert.equal(second.sampleRuns, 2)
+    assert.equal(second.lastRunHadAnomaly, true)
     assert.ok(second.stableMoveDelayMs > 12 && second.stableMoveDelayMs < 22)
     assert.ok(second.emaCopyMs > 6 && second.emaCopyMs < 16)
 
     // 另一环境隔离读取
     assert.equal(store.get(keyB), null)
-    store.record(keyB, { convergedMoveDelayMs: 36, p95CopyMs: 28, slotCount: 20, tailRetries: 0 })
+    store.record(keyB, { convergedMoveDelayMs: 36, p95CopyMs: 28, slotCount: 20, anomalyCount: 0 })
 
     // 重新从磁盘加载
     const reloaded = new BagSpeedProfileStore({ filePath })
     assert.equal(reloaded.get(keyA).sampleRuns, 2)
+    assert.equal(reloaded.get(keyA).lastRunHadAnomaly, true)
     assert.equal(reloaded.get(keyB).stableMoveDelayMs, 36)
+
+    // 兼容加载含历史 directClickUsed 字段的旧 bag-speed-profiles.json（不报错且正确归一化）
+    fs.writeFileSync(filePath, JSON.stringify({
+      schemaVersion: 1,
+      profiles: {
+        legacyEnv: {
+          environmentKey: 'legacyEnv',
+          stableMoveDelayMs: 18.5,
+          emaCopyMs: 9.2,
+          sampleRuns: 5,
+          directClickUsed: true,
+          updatedAt: '2026-12-01T00:00:00Z'
+        }
+      }
+    }), 'utf8')
+    const legacyStore = new BagSpeedProfileStore({ filePath })
+    const legacyEntry = legacyStore.get('legacyEnv')
+    assert.equal(legacyEntry.stableMoveDelayMs, 18.5)
+    assert.equal(legacyEntry.emaCopyMs, 9.2)
+    assert.equal(legacyEntry.directClickUsed, true)
+    assert.equal(legacyEntry.lastRunHadAnomaly, false)
+
+    // 恢复主测试环境数据以验证后续重置逻辑
+    store.record(keyA, { convergedMoveDelayMs: 14, p95CopyMs: 8, slotCount: 20, anomalyCount: 0 })
+    store.record(keyB, { convergedMoveDelayMs: 36, p95CopyMs: 28, slotCount: 20, anomalyCount: 0 })
+    const refreshed = new BagSpeedProfileStore({ filePath })
 
     // 持久化文件中不得包含本地路径或敏感信息
     const raw = fs.readFileSync(filePath, 'utf8')
     assert.doesNotMatch(raw, /Users|AppData|POESESSID/i)
 
     // 单环境与全局重置
-    reloaded.reset(keyA)
-    assert.equal(reloaded.get(keyA), null)
-    assert.ok(reloaded.get(keyB))
-    reloaded.reset()
-    assert.equal(reloaded.get(keyB), null)
+    refreshed.reset(keyA)
+    assert.equal(refreshed.get(keyA), null)
+    assert.ok(refreshed.get(keyB))
+    refreshed.reset()
+    assert.equal(refreshed.get(keyB), null)
 
     // 坏文件安全恢复
     fs.writeFileSync(filePath, '{corrupted json', 'utf8')
@@ -112,63 +134,21 @@ test('本机速度画像按显示与窗口环境隔离持久化、EMA 合并、�
   }
 })
 
-test('直点资格严格校验黑名单、传奇强入、入库统计与模型状态，且 MapTrackerService 暴露只读采集活跃状态', () => {
+test('已彻底移除直点资格与通道降级状态函数，MapTrackerService 以地图追踪为单一真相源控制入库收益统计', () => {
+  assert.equal('canUseDirectClickStash' in orchestratorModule, false)
+  assert.equal('resolveBagStashChannelStatus' in bagConfigModule, false)
+
   assert.equal(hasEnabledBlacklistRules([]), false)
   assert.equal(hasEnabledBlacklistRules([{ field: 'name', keyword: '神圣石', enabled: false }]), false)
   assert.equal(hasEnabledBlacklistRules([{ field: 'name', keyword: '神圣石', enabled: true }]), true)
-
-  assert.equal(canUseDirectClickStash({
-    speedMode: 'adaptive',
-    forceUniqueStash: false,
-    blacklist: [{ field: 'name', keyword: '神圣石', enabled: false }],
-    statisticsCollectionActive: false,
-    emptySlotModelAvailable: true
-  }), true)
-
-  assert.equal(canUseDirectClickStash({
-    speedMode: 'fixed',
-    forceUniqueStash: false,
-    blacklist: [],
-    statisticsCollectionActive: false,
-    emptySlotModelAvailable: true
-  }), false)
-  assert.equal(canUseDirectClickStash({
-    speedMode: 'adaptive',
-    forceUniqueStash: true,
-    blacklist: [],
-    statisticsCollectionActive: false,
-    emptySlotModelAvailable: true
-  }), false)
-  assert.equal(canUseDirectClickStash({
-    speedMode: 'adaptive',
-    forceUniqueStash: false,
-    blacklist: [{ field: 'name', keyword: '神圣石', enabled: true }],
-    statisticsCollectionActive: false,
-    emptySlotModelAvailable: true
-  }), false)
-  assert.equal(canUseDirectClickStash({
-    speedMode: 'adaptive',
-    forceUniqueStash: false,
-    blacklist: [],
-    statisticsCollectionActive: true,
-    emptySlotModelAvailable: true
-  }), false)
-  assert.equal(canUseDirectClickStash({
-    speedMode: 'adaptive',
-    forceUniqueStash: false,
-    blacklist: [],
-    statisticsCollectionActive: false,
-    emptySlotModelAvailable: false
-  }), false)
 
   const tracker = new MapTrackerService()
   tracker.settings = { enabled: false, enhancements: { loot: true } }
   assert.equal(tracker.isStashCollectionActive(), false)
   tracker.settings = { enabled: true, paused: true, enhancements: { loot: true } }
   assert.equal(tracker.isStashCollectionActive(), true)
+  // 单一真相源：即使历史内存配置含 enhancements.loot=false，只要地图追踪开启就默认统计入库收益
   tracker.settings = { enabled: true, enhancements: { loot: false } }
-  assert.equal(tracker.isStashCollectionActive(), false)
-  tracker.settings = { enabled: true, enhancements: { loot: true } }
   assert.equal(tracker.isStashCollectionActive(), true)
   tracker.stopping = true
   assert.equal(tracker.isStashCollectionActive(), false)
@@ -179,14 +159,14 @@ test('直点资格严格校验黑名单、传奇强入、入库统计与模型�
       emptySlotWeightsPath: '/weights.npz',
       statisticsCollectionActive: true,
       environmentKey: 'env123',
-      adaptiveProfile: { stableMoveDelayMs: 14, emaCopyMs: 6 }
+      adaptiveProfile: { stableMoveDelayMs: 14, emaCopyMs: 6, lastRunHadAnomaly: false }
     }
   )
   assert.equal(snapshot.speed_mode, 'adaptive')
   assert.equal(snapshot.statistics_collection_active, true)
   assert.equal(snapshot.environment_key, 'env123')
   assert.deepEqual(snapshot.emptySlotModel, { weightsPath: '/weights.npz', threshold: 0.98, tailThreshold: 0.85 })
-  assert.deepEqual(snapshot.adaptive_profile, { stableMoveDelayMs: 14, emaCopyMs: 6 })
+  assert.deepEqual(snapshot.adaptive_profile, { stableMoveDelayMs: 14, emaCopyMs: 6, lastRunHadAnomaly: false })
 })
 
 import { fileURLToPath } from 'node:url'
@@ -299,7 +279,7 @@ print(json.dumps({
   assert.equal(result.leftOnCtrlFail, 0, 'Ctrl 未生效时绝不得发送左键')
 })
 
-test('Python AIMD 自适应调速与 TransferRateLimiter 防踢线限流按规范收敛和中断', () => {
+test('Python AIMD 自适应调速零异常无 x1.15 棘轮漂移、异常后叠加安全裕度、高延迟老档案快速回落且 TransferRateLimiter 限流正常', () => {
   const result = runPython(`
 import importlib.util, json, sys
 sys.dont_write_bytecode = True
@@ -307,20 +287,39 @@ spec = importlib.util.spec_from_file_location("bag", ${JSON.stringify(bagScriptP
 module = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(module)
 
-# 1. 有本机画像时从 1.15x 起跑，连续稳定 8 次加法下探，遇到异常乘法抬升
-ctrl = module.AdaptiveSpeedController(
+# 1. 零异常稳定画像直接按 stableMoveDelayMs (1.0x) 起跑，连续稳定 6 次加法下探，遇到异常乘法抬升
+ctrl_stable = module.AdaptiveSpeedController(
     operation_delay_ms=40,
     clipboard_confirm_ms=10,
-    adaptive_profile={"stableMoveDelayMs": 12.0, "emaCopyMs": 6.0},
+    adaptive_profile={"stableMoveDelayMs": 12.0, "emaCopyMs": 6.0, "lastRunHadAnomaly": False},
 )
-start_delay = round(ctrl.move_delay_ms, 2)
-for _ in range(8):
-    ctrl.record_copy_success(5.0)
-after_probe = round(ctrl.move_delay_ms, 2)
-after_anomaly = round(ctrl.record_anomaly("prescreened-copy-miss"), 2)
-summary = ctrl.summary("env-a", slot_count=10, direct_click_used=False, tail_retries=0)
+stable_start = round(ctrl_stable.move_delay_ms, 2)
+for _ in range(6):
+    ctrl_stable.record_copy_success(5.0)
+after_probe = round(ctrl_stable.move_delay_ms, 2)
+after_anomaly = round(ctrl_stable.record_anomaly("prescreened-copy-miss"), 2)
+summary = ctrl_stable.summary("env-a", slot_count=10)
 
-# 2. TransferRateLimiter 验证突发、持续速率限流与失焦即时中断
+# 2. 上一轮发生异常时，才在开局叠加 1.15x 安全裕度
+ctrl_after_anomaly = module.AdaptiveSpeedController(
+    operation_delay_ms=40,
+    clipboard_confirm_ms=10,
+    adaptive_profile={"stableMoveDelayMs": 12.0, "emaCopyMs": 6.0, "lastRunHadAnomaly": True},
+)
+anomaly_start = round(ctrl_after_anomaly.move_delay_ms, 2)
+
+# 3. 高延迟老档案 (45ms) 在单轮稳定入库 30 次后显著快速下降（高位步长 4ms）
+ctrl_high = module.AdaptiveSpeedController(
+    operation_delay_ms=40,
+    clipboard_confirm_ms=10,
+    adaptive_profile={"stableMoveDelayMs": 45.0, "emaCopyMs": 8.0, "lastRunHadAnomaly": False},
+)
+high_start = round(ctrl_high.move_delay_ms, 2)
+for _ in range(30):
+    ctrl_high.record_copy_success(6.0)
+high_after_30 = round(ctrl_high.move_delay_ms, 2)
+
+# 4. TransferRateLimiter 验证突发、持续速率限流与失焦即时中断
 now = [0.0]
 def sleep(sec):
     now[0] += float(sec)
@@ -334,29 +333,110 @@ fg = [False]
 aborted = limiter.acquire(lambda: True, lambda: fg[0])
 
 print(json.dumps({
-    "startDelay": start_delay,
+    "stableStart": stable_start,
     "afterProbe": after_probe,
     "afterAnomaly": after_anomaly,
+    "anomalyStart": anomaly_start,
+    "hadAnomaly": summary["hadAnomaly"],
     "p95CopyMs": summary["p95CopyMs"],
+    "highStart": high_start,
+    "highAfter30": high_after_30,
     "total60s": total_60_s,
     "abortedOnUnfocus": aborted is False,
 }))
 `)
-  assert.equal(result.startDelay, 13.8)
-  assert.equal(result.afterProbe, 11.8)
+  assert.equal(result.stableStart, 12.0, '零异常稳定画像应直接按已收敛基线起步，不再乘 1.15')
+  assert.equal(result.afterProbe, 10.0, '连续 6 次低延迟稳定复制应下探 2ms')
   assert.ok(result.afterAnomaly > result.afterProbe + 5, `异常后应显著乘法退避: ${result.afterAnomaly}`)
+  assert.equal(result.anomalyStart, 13.8, '上一轮确实发生异常时下一轮才叠加 1.15x 安全裕度')
+  assert.equal(result.hadAnomaly, true)
   assert.equal(result.p95CopyMs, 5.0)
+  assert.equal(result.highStart, 45.0)
+  assert.ok(result.highAfter30 <= 26.0, `历史 45ms 老档案单轮稳定 30 次应显著下降，实际: ${result.highAfter30}`)
   assert.ok(result.total60s >= 1.6 && result.total60s <= 2.6, `60 次满包限流耗时应在防踢线安全区间: ${result.total60s}s`)
   assert.equal(result.abortedOnUnfocus, true)
+
+  // 闭环验证：15 轮小批次（每次仅 3 件，不足下降步长）零异常运行绝不发生 x1.15 棘轮漂移；45ms 老档案 5 轮稳定运行快速回落到 6~12ms
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bag-anti-ratchet-'))
+  try {
+    const profileStore = new BagSpeedProfileStore({ filePath: path.join(dir, 'bag-speed-profiles.json') })
+    profileStore.record('env-small', { convergedMoveDelayMs: 12.0, p95CopyMs: 6.0, slotCount: 3, anomalyCount: 0 })
+    const loopResult = runPython(`
+import importlib.util, json, sys
+sys.dont_write_bytecode = True
+spec = importlib.util.spec_from_file_location("bag", ${JSON.stringify(bagScriptPath)})
+module = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(module)
+
+def sim_step(profile, items_per_run):
+    ctrl = module.AdaptiveSpeedController(operation_delay_ms=40, clipboard_confirm_ms=10, adaptive_profile=profile)
+    for _ in range(items_per_run):
+        ctrl.record_copy_success(6.0)
+    return ctrl.summary("sim", slot_count=items_per_run)
+
+print(json.dumps({
+    "probe12": sim_step({"stableMoveDelayMs": 12.0, "emaCopyMs": 6.0, "lastRunHadAnomaly": False}, 3),
+}))
+`)
+    assert.equal(loopResult.probe12.convergedMoveDelayMs, 12.0)
+
+    for (let i = 0; i < 15; i += 1) {
+      const current = profileStore.get('env-small')
+      const summary = runPython(`
+import importlib.util, json, sys
+sys.dont_write_bytecode = True
+spec = importlib.util.spec_from_file_location("bag", ${JSON.stringify(bagScriptPath)})
+module = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(module)
+ctrl = module.AdaptiveSpeedController(operation_delay_ms=40, clipboard_confirm_ms=10, adaptive_profile=json.loads(${JSON.stringify(JSON.stringify(current))}))
+for _ in range(3):
+    ctrl.record_copy_success(6.0)
+print(json.dumps(ctrl.summary("env-small", slot_count=3)))
+`)
+      profileStore.record('env-small', summary)
+    }
+    assert.equal(profileStore.get('env-small').stableMoveDelayMs, 12.0, '连续 15 轮小批次零异常入库不得把 12ms 棘轮推高')
+
+    // 历史被棘轮推高到 45ms 的老档案：连续 5 轮 30 件稳定入库快速回落至 <= 12ms
+    profileStore.record('env-legacy-45', { convergedMoveDelayMs: 45.0, p95CopyMs: 8.0, slotCount: 30, anomalyCount: 0 })
+    for (let i = 0; i < 5; i += 1) {
+      const current = profileStore.get('env-legacy-45')
+      const summary = runPython(`
+import importlib.util, json, sys
+sys.dont_write_bytecode = True
+spec = importlib.util.spec_from_file_location("bag", ${JSON.stringify(bagScriptPath)})
+module = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(module)
+ctrl = module.AdaptiveSpeedController(operation_delay_ms=40, clipboard_confirm_ms=10, adaptive_profile=json.loads(${JSON.stringify(JSON.stringify(current))}))
+for _ in range(30):
+    ctrl.record_copy_success(6.0)
+print(json.dumps(ctrl.summary("env-legacy-45", slot_count=30)))
+`)
+      profileStore.record('env-legacy-45', summary)
+    }
+    const recoveredDelay = profileStore.get('env-legacy-45').stableMoveDelayMs
+    assert.ok(recoveredDelay >= 6.0 && recoveredDelay <= 12.0, `45ms 老档案 5 轮稳定运行后应回落到 6~12ms，实际: ${recoveredDelay}`)
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
 })
 
-test('Python 极速直点跳过 Ctrl+C 并执行单次尾帧复核补点，存在黑名单/统计/传奇强入时自动回退复制路径', () => {
+test('Python 一键入库统一走剪贴板通道、移除直点死代码并完整保留预筛空格、多格占位跳格与入库收益上报', () => {
   const result = runPython(`
 import importlib.util, json, sys, types
 sys.dont_write_bytecode = True
 spec = importlib.util.spec_from_file_location("bag", ${JSON.stringify(bagScriptPath)})
 module = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(module)
+
+has_direct_dead_code = any(
+    hasattr(module, name)
+    for name in (
+        "can_use_direct_click",
+        "_run_visual_direct_click_all_phases",
+        "_run_direct_click_native_phase",
+    )
+)
 
 clock = [0.0]
 module.time.sleep = lambda s: clock.__setitem__(0, clock[0] + float(s))
@@ -371,92 +451,103 @@ class FakeKey:
 class FakeButton:
     left = "Button.left"
 
-def run_case(extra_config, initial_non_empty, tail_non_empty):
-    events = []
-    emitted = []
-    clicked_coords = []
-    c_presses = [0]
-    class Keyboard:
-        def press(self, key):
-            events.append(("key-down", str(key)))
-            if key == "c":
-                c_presses[0] += 1
-        def release(self, key): events.append(("key-up", str(key)))
-    class Mouse:
-        def __init__(self): self.position = (0, 0)
-        def press(self, button):
-            events.append(("mouse-down", str(button)))
-            clicked_coords.append(self.position)
-        def release(self, button): events.append(("mouse-up", str(button)))
+START_X, START_Y, SLOT_W, SLOT_H = 100, 100, 40, 40
+# (0,0)-(1,2) 放置 2x3 胸甲，(2,0) 放置 1x1 混沌石
+chest_text = "Item Class: Body Armours\\nRarity: Rare\\nTest Armour\\nVaal Regalia\\n--------"
+chaos_text = "Item Class: Currency\\nRarity: Currency\\nChaos Orb\\nStack Size: 10/20\\n--------"
+slot_items = {
+    **{(c, r): chest_text for c in (0, 1) for r in (0, 1, 2)},
+    (2, 0): chaos_text,
+}
+c_presses = [0]
+clicked_slots = []
+emitted = []
+transferred = []
+seq = [1]
+clip = [""]
 
-    module.Key = FakeKey
-    module.Button = FakeButton
-    module.keyboard = types.SimpleNamespace(Controller=Keyboard)
-    module.mouse = types.SimpleNamespace(Controller=Mouse)
-    module.emit = lambda event, **payload: emitted.append({"event": event, **payload})
-    module.is_running = True
-    seq = [1]
-    module.clipboard_sequence_number = lambda: seq[0]
-    module.pyperclip = types.SimpleNamespace(paste=lambda: "", copy=lambda _v: None)
+class Keyboard:
+    def press(self, key):
+        if key == "c":
+            c_presses[0] += 1
+            col = int(round((mouse_inst.position[0] - START_X) / float(SLOT_W)))
+            row = int(round((mouse_inst.position[1] - START_Y) / float(SLOT_H)))
+            text = slot_items.get((col, row), "")
+            if text:
+                clip[0] = text
+                seq[0] += 1
+    def release(self, _key): pass
 
-    all_slots = {(c, r) for c in range(12) for r in range(5)}
-    captures = [0]
-    def fake_classify(_cfg):
-        captures[0] += 1
-        non_empty = initial_non_empty if captures[0] == 1 else tail_non_empty
-        return all_slots - non_empty, {"mode": "model", "skippedModelEmpty": len(all_slots - non_empty), "fallbackReason": ""}
-    module.classify_inventory_empty_slots = fake_classify
+class Mouse:
+    def __init__(self): self.position = (0, 0)
+    def press(self, _button):
+        col = int(round((self.position[0] - START_X) / float(SLOT_W)))
+        row = int(round((self.position[1] - START_Y) / float(SLOT_H)))
+        clicked_slots.append([col, row])
+    def release(self, _button): pass
 
-    cfg = {
-        "speed_mode": "adaptive",
-        "operation_delay_ms": 40,
-        "force_unique_stash": False,
-        "statistics_collection_active": False,
-        "blacklist": [],
-        "emptySlotModel": {"weightsPath": "fake.npz", "threshold": 0.98},
-        "inventory": {"startPos": {"x": 100, "y": 100}, "slotSize": {"w": 10, "h": 10}, "emptySlotThreshold": 60},
-        **extra_config,
-    }
-    code = module.run_stash(cfg)
-    completed = next((e for e in emitted if e["event"] == "stash-completed"), {})
-    return {
-        "code": code,
-        "cPresses": c_presses[0],
-        "clickedCount": len(clicked_coords),
-        "captures": captures[0],
-        "summary": completed.get("speedProfileSummary", {}),
-        "stashedSlots": completed.get("stashedSlots", 0),
-    }
+mouse_inst = Mouse()
+module.Key = FakeKey
+module.Button = FakeButton
+module.keyboard = types.SimpleNamespace(Controller=Keyboard)
+module.mouse = types.SimpleNamespace(Controller=lambda: mouse_inst)
+module.clipboard_sequence_number = lambda: seq[0]
+module.pyperclip = types.SimpleNamespace(paste=lambda: clip[0], copy=lambda v: clip.__setitem__(0, v))
+module.emit = lambda event, **payload: (
+    emitted.append({"event": event, **payload}),
+    transferred.append(payload["item"]["name"]) if event == "stash-item-transferred" else None,
+)
+module.is_running = True
 
-# Case 1: 全部前置条件满足，3 个非空格，尾帧发现 1 个残余格 -> 首轮点 3 次 + 尾帧补点 1 次 = 4 次，0 次 Ctrl+C
-direct = run_case({}, {(0, 0), (0, 1), (0, 2)}, {(0, 1)})
-# Case 2: 统计活跃 -> 禁止直点，必须走 Ctrl+C
-with_stats = run_case({"statistics_collection_active": True}, {(0, 0)}, set())
-# Case 3: 黑名单启用 -> 禁止直点，必须走 Ctrl+C
-with_blacklist = run_case({"blacklist": [{"field": "name", "keyword": "神圣石", "enabled": True}]}, {(0, 0)}, set())
-# Case 4: 传奇强入开启 -> 禁止直点
-with_unique = run_case({"force_unique_stash": True}, {(0, 0)}, set())
+all_slots = {(c, r) for c in range(12) for r in range(5)}
+non_empty = set(slot_items.keys())
+captures = [0]
+def fake_classify(_cfg):
+    captures[0] += 1
+    return all_slots - non_empty, {"mode": "model", "skippedModelEmpty": len(all_slots - non_empty), "fallbackReason": ""}
+module.classify_inventory_empty_slots = fake_classify
 
+code = module.run_stash({
+    "speed_mode": "adaptive",
+    "operation_delay_ms": 40,
+    "force_unique_stash": False,
+    "statistics_collection_active": False,
+    "blacklist": [],
+    "emptySlotModel": {"weightsPath": "fake.npz", "threshold": 0.98},
+    "inventory": {
+        "startPos": {"x": START_X, "y": START_Y},
+        "slotSize": {"w": SLOT_W, "h": SLOT_H},
+        "emptySlotThreshold": 60,
+        "itemFootprints": {
+            "schemaVersion": 1,
+            "items": {
+                module.footprint_key("Body Armours", "Vaal Regalia"): {"width": 2, "height": 3},
+            },
+        },
+    },
+})
+completed = next((e for e in emitted if e["event"] == "stash-completed"), {})
 print(json.dumps({
-    "direct": direct,
-    "withStats": with_stats,
-    "withBlacklist": with_blacklist,
-    "withUnique": with_unique,
+    "hasDirectDeadCode": has_direct_dead_code,
+    "code": code,
+    "captures": captures[0],
+    "cPresses": c_presses[0],
+    "clickedSlots": clicked_slots,
+    "transferred": transferred,
+    "skippedOccupiedSlots": completed.get("skippedOccupiedSlots", 0),
+    "stashedSlots": completed.get("stashedSlots", 0),
+    "hasDirectClickUsedKey": "directClickUsed" in (completed.get("speedProfileSummary") or {}),
 }))
 `)
-  assert.equal(result.direct.code, 0)
-  assert.equal(result.direct.cPresses, 0, '极速直点不得触发 Ctrl+C')
-  assert.equal(result.direct.captures, 2, '极速直点应执行开局与尾帧两次截屏分类')
-  assert.equal(result.direct.clickedCount, 4, '3 个非空格 + 1 个残余格至多补点一次 = 4 次点击')
-  assert.equal(result.direct.summary.directClickUsed, true)
-  assert.equal(result.direct.summary.tailRetries, 1)
-
-  assert.equal(result.withStats.summary.directClickUsed, false)
-  assert.ok(result.withStats.cPresses >= 1, '入库统计活跃时必须走复制识别路径')
-  assert.equal(result.withBlacklist.summary.directClickUsed, false)
-  assert.ok(result.withBlacklist.cPresses >= 1, '黑名单启用时必须走复制识别路径')
-  assert.equal(result.withUnique.summary.directClickUsed, false)
-  assert.ok(result.withUnique.cPresses >= 1, '传奇强入开启时必须走复制识别路径')
+  assert.equal(result.hasDirectDeadCode, false, 'Python 脚本中不得残留直点分支死代码')
+  assert.equal(result.code, 0)
+  assert.equal(result.captures, 1, '仅执行开局单次空格预筛，无直点尾帧二次截屏')
+  assert.equal(result.cPresses, 2, '2x3 胸甲按占位跳过其余 5 格，仅对胸甲首格和混沌石发 2 次 Ctrl+C')
+  assert.deepEqual(result.clickedSlots, [[0, 0], [2, 0]])
+  assert.deepEqual(result.transferred, ['Test Armour', 'Chaos Orb'])
+  assert.equal(result.skippedOccupiedSlots, 5)
+  assert.equal(result.stashedSlots, 2)
+  assert.equal(result.hasDirectClickUsedKey, false)
 })
 
 import { EventEmitter } from 'node:events'
@@ -710,7 +801,7 @@ test('国服与国际服 IPC 策略均放行背包速度画像读取与重置通
   assert.equal(serverChannelFailure(serverContext('international'), 'bag-speed-profile-reset'), null)
 })
 
-test('背包直点尾帧失焦不误报完成、脏悬停重试失败不误入库、预筛空格归入空格统计且左侧副屏停靠不越界', () => {
+test('背包入库途中失焦不误报完成、预筛空格归入空格统计且左侧副屏停靠不越界', () => {
   const result = runPython(`
 import importlib.util, json, sys, types
 sys.dont_write_bytecode = True
@@ -718,17 +809,11 @@ spec = importlib.util.spec_from_file_location("bag", ${JSON.stringify(bagScriptP
 module = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(module)
 
-# 1. 尾帧等待期间失焦，必须中止而非返回 stash-completed
+# 1. 入库扫描过程中失焦，必须中止而非返回 stash-completed
 emitted = []
 fg_calls = [0]
 module.emit = lambda event, **payload: emitted.append({"event": event, **payload})
-def fg_drop_on_tail():
-    fg_calls[0] += 1
-    return fg_calls[0] <= 6
-module.is_game_foreground = fg_drop_on_tail
 module.is_ctrl_pressed = lambda: True
-module.time.sleep = lambda _s: None
-module.classify_inventory_empty_slots = lambda _cfg: (set(), {"mode": "model", "emptyCount": 0})
 module.sys = types.SimpleNamespace(platform="test", stderr=sys.stderr, stdout=sys.stdout)
 class FakeKey:
     ctrl = "Key.ctrl"
@@ -746,24 +831,24 @@ module.Key = FakeKey
 module.Button = FakeButton
 module.keyboard = types.SimpleNamespace(Controller=Keyboard)
 module.mouse = types.SimpleNamespace(Controller=Mouse)
+module.clipboard_sequence_number = lambda: 1
+module.pyperclip = types.SimpleNamespace(paste=lambda: "", copy=lambda _v: None)
 
-# 只留 1 个非空格（0,0），其余全部为空格并触发尾帧复核，在尾帧前失焦
 all_except_first = {(c, r) for c in range(12) for r in range(5) if not (c == 0 and r == 0)}
 module.classify_inventory_empty_slots = lambda _cfg: (all_except_first, {"mode": "model", "emptyCount": len(all_except_first)})
 module.is_running = True
-fg_calls[0] = 0
-def drop_during_tail_sleep(_s):
+def drop_during_scan(_s):
     if fg_calls[0] >= 2:
         module.is_game_foreground = lambda: False
-module.time.sleep = drop_during_tail_sleep
+module.time.sleep = drop_during_scan
 module.is_game_foreground = lambda: (fg_calls.__setitem__(0, fg_calls[0] + 1) or True)
-tail_code = module.run_stash({
+abort_code = module.run_stash({
     "speed_mode": "adaptive",
     "operation_delay_ms": 40,
     "emptySlotModel": {"weightsPath": "fake.npz"},
     "inventory": {"startPos": {"x": 100, "y": 100}, "slotSize": {"w": 40, "h": 40}, "emptySlotThreshold": 100}
 })
-tail_events = [e["event"] for e in emitted]
+abort_events = [e["event"] for e in emitted]
 
 # 2. 预筛高置信空格遇物品中断后应计入 emptySlots 而非 unreadableSlots
 emitted.clear()
@@ -801,17 +886,17 @@ class TrackController:
 module._park_cursor_outside_inventory(-1200, 300, 40, 40, TrackController())
 
 print(json.dumps({
-    "tailCode": tail_code,
-    "tailEvents": tail_events,
+    "abortCode": abort_code,
+    "abortEvents": abort_events,
     "prescreenCode": prescreen_code,
     "prescreenEmpty": prescreen_done["emptySlots"],
     "prescreenUnreadable": prescreen_done["unreadableSlots"],
     "parked": moved[-1] if moved else None
 }))
 `)
-  assert.equal(result.tailCode, 1)
-  assert.ok(result.tailEvents.includes('stash-aborted'))
-  assert.equal(result.tailEvents.includes('stash-completed'), false)
+  assert.equal(result.abortCode, 1)
+  assert.ok(result.abortEvents.includes('stash-aborted'))
+  assert.equal(result.abortEvents.includes('stash-completed'), false)
   assert.equal(result.prescreenCode, 0)
   assert.ok(result.prescreenEmpty >= 3, '预筛高置信空格与末尾连续空格都应计入 emptySlots')
   assert.equal(result.prescreenUnreadable, 0, '预筛高置信空格不得混入 unreadableSlots')
@@ -853,7 +938,7 @@ module._capture_inventory_grid(311, 171, 54, 55, region={"left": 284, "top": 139
 module._capture_inventory_grid(311, 171, 54, 55, region={"x": 284, "y": 139, "width": 634, "height": 265})
 module._capture_inventory_grid(311, 171, 54, 55, region=None)
 
-# 2. 直点入库首轮 + 尾帧补点均按 region 浮点插值计算中心点（消除 12 列整数步长漂移）
+# 2. 统一剪贴板入库按 region 浮点插值计算中心点（消除 12 列整数步长漂移）
 clock = [0.0]
 module.time.sleep = lambda s: clock.__setitem__(0, clock[0] + float(s))
 module.time.monotonic = lambda: clock[0]
@@ -867,10 +952,22 @@ class FakeKey:
 class FakeButton:
     left = "Button.left"
 
-def run_direct_for_inventory(inv_cfg, target_slots, residual_slots):
+def run_clipboard_for_inventory(inv_cfg, target_slots):
     clicked = []
+    seq = [1]
+    clip = [""]
+    items = [
+        "Item Class: Currency\\nRarity: Currency\\nChaos Orb\\nStack Size: 1/20\\n--------",
+        "Item Class: Currency\\nRarity: Currency\\nDivine Orb\\nStack Size: 1/20\\n--------",
+    ]
+    idx = [-1]
     class Keyboard:
-        def press(self, _k): pass
+        def press(self, key):
+            if key == "c":
+                idx[0] += 1
+                if idx[0] < len(items):
+                    clip[0] = items[idx[0]]
+                    seq[0] += 1
         def release(self, _k): pass
     class Mouse:
         def __init__(self): self.position = (0, 0)
@@ -880,34 +977,32 @@ def run_direct_for_inventory(inv_cfg, target_slots, residual_slots):
     module.Button = FakeButton
     module.keyboard = types.SimpleNamespace(Controller=Keyboard)
     module.mouse = types.SimpleNamespace(Controller=Mouse)
+    module.clipboard_sequence_number = lambda: seq[0]
+    module.pyperclip = types.SimpleNamespace(paste=lambda: clip[0], copy=lambda v: clip.__setitem__(0, v))
     module.emit = lambda event, **payload: None
     module.is_running = True
     all_slots = {(c, r) for c in range(12) for r in range(5)}
-    calls = [0]
-    def fake_classify(_cfg):
-        calls[0] += 1
-        non_empty = target_slots if calls[0] == 1 else residual_slots
-        return all_slots - non_empty, {"mode": "model", "skippedModelEmpty": len(all_slots - non_empty), "fallbackReason": ""}
-    module.classify_inventory_empty_slots = fake_classify
+    module.classify_inventory_empty_slots = lambda _cfg: (
+        all_slots - target_slots,
+        {"mode": "model", "skippedModelEmpty": len(all_slots - target_slots), "fallbackReason": ""},
+    )
     code = module.run_stash({
         "speed_mode": "adaptive",
         "operation_delay_ms": 40,
-        "emptySlotModel": {"weightsPath": "fake.npz", "threshold": 0.98, "tailThreshold": 0.85},
+        "emptySlotModel": {"weightsPath": "fake.npz", "threshold": 0.98},
         "inventory": {**inv_cfg, "emptySlotThreshold": 60},
     })
     return code, clicked
 
 # 使用 report 中的真实内框 (284, 139)-(918, 404)，故意传入偏移后的 startPos/slotSize (311,171,54x55)
-code_region, clicked_region = run_direct_for_inventory(
+code_region, clicked_region = run_clipboard_for_inventory(
     {"startPos": {"x": 311, "y": 171}, "slotSize": {"w": 54, "h": 55}, "region": {"left": 284, "top": 139, "right": 918, "bottom": 404}},
     {(0, 0), (11, 4)},
-    {(11, 4)},
 )
 # 无 region 时回退旧 startPos + col * slotSize
-code_legacy, clicked_legacy = run_direct_for_inventory(
+code_legacy, clicked_legacy = run_clipboard_for_inventory(
     {"startPos": {"x": 311, "y": 171}, "slotSize": {"w": 54, "h": 55}},
     {(0, 0), (11, 4)},
-    {(11, 4)},
 )
 
 # 3. run_inventory_scan 与国服左侧额外列 (-1) 均使用 region 浮点插值
@@ -950,11 +1045,11 @@ print(json.dumps({
   assert.equal(result.codeRegion, 0)
   // (0,0): round(284 + 0.5*634/12)=310, round(139 + 0.5*265/5)=166
   // (11,4): round(284 + 11.5*634/12)=892, round(139 + 4.5*265/5)=378
-  assert.deepEqual(result.clickedRegion, [[310, 166], [892, 378], [892, 378]])
+  assert.deepEqual(result.clickedRegion, [[310, 166], [892, 378]])
 
   assert.equal(result.codeLegacy, 0)
   // 无 region 回退：311 + 11*54 = 905, 171 + 4*55 = 391
-  assert.deepEqual(result.clickedLegacy, [[311, 171], [905, 391], [905, 391]])
+  assert.deepEqual(result.clickedLegacy, [[311, 171], [905, 391]])
 
   assert.equal(result.scanCode, 0)
   assert.deepEqual(result.scanMoves, [[310, 166], [892, 378]])
@@ -962,7 +1057,7 @@ print(json.dumps({
   assert.deepEqual(result.extraColCenter, [258, 166])
 })
 
-test('首轮空格预筛保持 0.98 高阈值，第二轮尾帧复核独立采用 0.85 阈值避免空格误补点与 AIMD 误降速且不漏检真实物品', () => {
+test('首轮空格预筛保持 0.98 严格高阈值跳过确定空格，未达阈值的格子经统一剪贴板确认不漏存真实物品', () => {
   const result = runPython(`
 import importlib.util, json, os, sys, tempfile, types
 sys.dont_write_bytecode = True
@@ -989,23 +1084,16 @@ try:
         left = "Button.left"
 
     seen_thresholds = []
-    call_index = [0]
     class FakeClassifier:
         version = "test-v2"
         def predict_proba(self, images):
-            call_index[0] += 1
             probs = module.np.zeros((len(images), 3), dtype=module.np.float32)
             probs[:, 2] = 0.995
             probs[:, 1] = 0.004
             probs[:, 0] = 0.001
-            if call_index[0] == 1:
-                probs[0] = [0.998, 0.001, 0.001]  # (0,0) 物品
-                probs[1] = [0.02, 0.07, 0.91]     # (0,1) 轻度抖动空格（<0.98，首轮不跳过）
-                probs[2] = [0.998, 0.001, 0.001]  # (0,2) 物品
-            else:
-                probs[0] = [0.03, 0.07, 0.90]     # (0,0) 已清空微偏空格（>=0.85，尾帧判空）
-                probs[1] = [0.02, 0.07, 0.91]     # (0,1) 空格（>=0.85，尾帧判空）
-                probs[2] = [0.998, 0.001, 0.001]  # (0,2) 真实残留物品（必须补点）
+            probs[0] = [0.998, 0.001, 0.001]  # (0,0) 物品
+            probs[1] = [0.02, 0.07, 0.91]     # (0,1) 轻度抖动空格（<0.98，走剪贴板确认不盲跳）
+            probs[2] = [0.998, 0.001, 0.001]  # (0,2) 物品
             return probs
 
     orig_classify = module.classify_inventory_empty_slots
@@ -1018,93 +1106,56 @@ try:
         )
     module.classify_inventory_empty_slots = wrapped_classify
 
+    slot_texts = {
+        (100, 100): "Item Class: Currency\\nRarity: Currency\\nChaos Orb\\nStack Size: 1/20\\n--------",
+        (100, 180): "Item Class: Currency\\nRarity: Currency\\nDivine Orb\\nStack Size: 1/20\\n--------",
+    }
     clicked = []
     emitted = []
+    seq = [1]
+    clip = [""]
     class Keyboard:
-        def press(self, _k): pass
+        def press(self, k):
+            if k == "c":
+                text = slot_texts.get(tuple(mouse_inst.position), "")
+                if text:
+                    clip[0] = text
+                    seq[0] += 1
         def release(self, _k): pass
     class Mouse:
         def __init__(self): self.position = (0, 0)
         def press(self, _b): clicked.append(tuple(self.position))
         def release(self, _b): pass
+    mouse_inst = Mouse()
     module.Key = FakeKey
     module.Button = FakeButton
     module.keyboard = types.SimpleNamespace(Controller=Keyboard)
-    module.mouse = types.SimpleNamespace(Controller=Mouse)
+    module.mouse = types.SimpleNamespace(Controller=lambda: mouse_inst)
+    module.clipboard_sequence_number = lambda: seq[0]
+    module.pyperclip = types.SimpleNamespace(paste=lambda: clip[0], copy=lambda v: clip.__setitem__(0, v))
     module.emit = lambda event, **payload: emitted.append({"event": event, **payload})
     module.is_running = True
 
     code = module.run_stash({
         "speed_mode": "adaptive",
         "operation_delay_ms": 40,
-        "emptySlotModel": {"weightsPath": weights_file.name, "threshold": 0.98, "tailThreshold": 0.85},
-        "inventory": {"startPos": {"x": 100, "y": 100}, "slotSize": {"w": 40, "h": 40}, "emptySlotThreshold": 60},
-    })
-    completed = next(e for e in emitted if e["event"] == "stash-completed")
-
-    # 全部尾帧均已清空（p_empty 介于 0.86~0.92），未显式传 tailThreshold 时默认 0.85 -> 0 补点、0 AIMD 退避
-    call_index[0] = 0
-    seen_thresholds_clean = []
-    class CleanTailClassifier:
-        version = "test-v2"
-        def predict_proba(self, images):
-            call_index[0] += 1
-            probs = module.np.zeros((len(images), 3), dtype=module.np.float32)
-            probs[:, 2] = 0.995
-            if call_index[0] == 1:
-                probs[0] = [0.998, 0.001, 0.001]
-                probs[1] = [0.02, 0.07, 0.91]
-            else:
-                probs[0] = [0.04, 0.10, 0.86]
-                probs[1] = [0.02, 0.06, 0.92]
-            return probs
-    module.classify_inventory_empty_slots = lambda cfg: (
-        seen_thresholds_clean.append((cfg.get("emptySlotModel") or {}).get("threshold"))
-        or orig_classify(
-            cfg,
-            capture_image=lambda *args, **kwargs: module.np.zeros((265, 634, 3), dtype=module.np.uint8),
-            classifier_factory=lambda _p: CleanTailClassifier(),
-        )
-    )
-    clicked_clean = []
-    emitted_clean = []
-    class Mouse2:
-        def __init__(self): self.position = (0, 0)
-        def press(self, _b): clicked_clean.append(tuple(self.position))
-        def release(self, _b): pass
-    module.mouse = types.SimpleNamespace(Controller=Mouse2)
-    module.emit = lambda event, **payload: emitted_clean.append({"event": event, **payload})
-    module.is_running = True
-    code_clean = module.run_stash({
-        "speed_mode": "adaptive",
-        "operation_delay_ms": 40,
         "emptySlotModel": {"weightsPath": weights_file.name, "threshold": 0.98},
         "inventory": {"startPos": {"x": 100, "y": 100}, "slotSize": {"w": 40, "h": 40}, "emptySlotThreshold": 60},
     })
-    completed_clean = next(e for e in emitted_clean if e["event"] == "stash-completed")
-
+    completed = next(e for e in emitted if e["event"] == "stash-completed")
     print(json.dumps({
         "code": code,
         "seenThresholds": seen_thresholds,
         "clicked": clicked,
-        "tailRetries": completed.get("speedProfileSummary", {}).get("tailRetries"),
-        "codeClean": code_clean,
-        "seenThresholdsClean": seen_thresholds_clean,
-        "clickedClean": clicked_clean,
-        "tailRetriesClean": completed_clean.get("speedProfileSummary", {}).get("tailRetries"),
+        "stashedSlots": completed.get("stashedSlots"),
     }))
 finally:
     os.unlink(weights_file.name)
 `)
   assert.equal(result.code, 0)
-  assert.deepEqual(result.seenThresholds, [0.98, 0.85])
-  assert.deepEqual(result.clicked, [[100, 100], [100, 140], [100, 180], [100, 180]])
-  assert.equal(result.tailRetries, 1)
-
-  assert.equal(result.codeClean, 0)
-  assert.deepEqual(result.seenThresholdsClean, [0.98, 0.85])
-  assert.deepEqual(result.clickedClean, [[100, 100], [100, 140]])
-  assert.equal(result.tailRetriesClean, 0)
+  assert.deepEqual(result.seenThresholds, [0.98])
+  assert.deepEqual(result.clicked, [[100, 100], [100, 180]])
+  assert.equal(result.stashedSlots, 2)
 })
 
 test('光标安全停靠优先停在原生背包上方偏右安全区，避开左侧扩充背包与原生背包，并在上方空间不足时安全回退', () => {
@@ -1262,9 +1313,8 @@ test('sessionController 各入口完整透传 inventory.region 并规范化 {x,y
   }
 })
 
-test('自动入库收益统计默认关闭保护极速直点、确认弹窗门禁与入库页中性事实通道说明', async (t) => {
-  // 1. 首次开启地图追踪不静默打开收益统计，极速直点保持生效
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'bag-loot-switch-'))
+test('回归简洁初始状态：开启地图追踪即默认自动统计收益，入库页无通道降级条且删除 lootTrackingToggle', async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'bag-loot-default-'))
   const repository = new MapTrackerRepository(root)
   const tracker = new MapTrackerService({ repository, activePersistIntervalMs: 0 })
   t.after(async () => {
@@ -1273,117 +1323,15 @@ test('自动入库收益统计默认关闭保护极速直点、确认弹窗门�
   })
   await tracker.initialize()
   await tracker.updateSettings({ enabled: true })
-  assert.equal(tracker.snapshot().settings.enhancements.loot, false)
-  assert.equal(tracker.isStashCollectionActive(), false)
-  assert.equal(canUseDirectClickStash({
-    speedMode: 'adaptive',
-    visualOccupancyEnabled: false,
-    forceUniqueStash: false,
-    blacklist: [],
-    statisticsCollectionActive: tracker.isStashCollectionActive(),
-    emptySlotModelAvailable: true
-  }), true)
-
-  // 2. 通过开关确认门禁：取消不变更，确认后启用并切换 canUseDirectClickStash，关闭后立刻恢复直点
-  const uiStore = {
-    get snapshot() { return tracker.snapshot() },
-    async setEnhancement(key, value) {
-      await tracker.updateSettings({ enhancements: { [key]: value } })
-    }
-  }
-  const confirmCalls = []
-  const canceled = await toggleMapTrackerLootTracking(uiStore, true, {
-    confirm: async (message, title, options) => {
-      confirmCalls.push({ message, title, options })
-      throw 'cancel'
-    }
-  })
-  assert.deepEqual(canceled, { changed: false, canceled: true, enabled: false })
-  assert.equal(confirmCalls.length, 1)
-  assert.equal(confirmCalls[0].title, LOOT_TRACKING_CONFIRM_TITLE)
-  assert.equal(confirmCalls[0].message, LOOT_TRACKING_CONFIRM_MESSAGE)
-  assert.match(confirmCalls[0].message, /逐格读取物品信息/)
-  assert.match(confirmCalls[0].message, /入库速度会变慢/)
-  assert.deepEqual(confirmCalls[0].options, LOOT_TRACKING_CONFIRM_OPTIONS)
-  assert.equal(tracker.isStashCollectionActive(), false)
-  assert.equal(canUseDirectClickStash({
-    speedMode: 'adaptive',
-    statisticsCollectionActive: tracker.isStashCollectionActive(),
-    emptySlotModelAvailable: true
-  }), true)
-
-  const confirmed = await toggleMapTrackerLootTracking(uiStore, true, {
-    confirm: async (message, title, options) => {
-      confirmCalls.push({ message, title, options })
-    }
-  })
-  assert.deepEqual(confirmed, { changed: true, canceled: false, enabled: true })
+  assert.equal(tracker.snapshot().settings.enhancements.loot, true)
   assert.equal(tracker.isStashCollectionActive(), true)
-  assert.equal(canUseDirectClickStash({
-    speedMode: 'adaptive',
-    statisticsCollectionActive: tracker.isStashCollectionActive(),
-    emptySlotModelAvailable: true
-  }), false)
 
-  // 关闭统计开关不弹窗，且极速直点立刻恢复
-  const disabled = await toggleMapTrackerLootTracking(uiStore, false, {
-    confirm: async () => { throw new Error('关闭时不应弹出确认框') }
-  })
-  assert.deepEqual(disabled, { changed: true, canceled: false, enabled: false })
+  // 关闭地图追踪后自动停止收益采集
+  await tracker.updateSettings({ enabled: false })
   assert.equal(tracker.isStashCollectionActive(), false)
-  assert.equal(canUseDirectClickStash({
-    speedMode: 'adaptive',
-    statisticsCollectionActive: tracker.isStashCollectionActive(),
-    emptySlotModelAvailable: true
-  }), true)
 
-  // 3. 入库页降级原因精确反映命中触发条件，与 canUseDirectClickStash 完全一致，且不含任何操作建议词
-  const forbiddenAdvicePattern = /建议|请关闭|推荐|改用|提速|恢复极速|关闭以|可关闭/
-  const cases = [
-    {
-      input: { speedMode: 'adaptive', visualOccupancyEnabled: false, forceUniqueStash: false, blacklist: [], statisticsCollectionActive: false, emptySlotModelAvailable: true },
-      expectedDirect: true,
-      expectedReasons: [],
-      expectedLabel: '当前通道：极速直点'
-    },
-    {
-      input: { speedMode: 'fixed', visualOccupancyEnabled: true, forceUniqueStash: false, blacklist: [{ field: 'name', keyword: '神圣石', enabled: false }], statisticsCollectionActive: false, emptySlotModelAvailable: true },
-      expectedDirect: true,
-      expectedReasons: [],
-      expectedLabel: '当前通道：极速直点'
-    },
-    {
-      input: { speedMode: 'adaptive', visualOccupancyEnabled: false, forceUniqueStash: false, blacklist: [], statisticsCollectionActive: true, emptySlotModelAvailable: true },
-      expectedDirect: false,
-      expectedReasons: ['自动入库收益统计'],
-      expectedLabel: '当前通道：剪贴板识别（触发项：自动入库收益统计）'
-    },
-    {
-      input: { speedMode: 'adaptive', visualOccupancyEnabled: false, forceUniqueStash: true, blacklist: [{ field: 'name', keyword: '神圣石', enabled: true }], statisticsCollectionActive: true, emptySlotModelAvailable: true },
-      expectedDirect: false,
-      expectedReasons: ['自动入库收益统计', '文字黑名单', '传奇强制入库'],
-      expectedLabel: '当前通道：剪贴板识别（触发项：自动入库收益统计 / 文字黑名单 / 传奇强制入库）'
-    },
-    {
-      input: { speedMode: 'fixed', visualOccupancyEnabled: false, forceUniqueStash: false, blacklist: [], statisticsCollectionActive: false, emptySlotModelAvailable: true },
-      expectedDirect: false,
-      expectedReasons: ['固定时序'],
-      expectedLabel: '当前通道：剪贴板识别（触发项：固定时序）'
-    }
-  ]
-  for (const item of cases) {
-    const status = resolveBagStashChannelStatus(item.input)
-    assert.equal(status.directClick, canUseDirectClickStash(item.input))
-    assert.equal(status.directClick, item.expectedDirect)
-    assert.deepEqual(status.reasons, item.expectedReasons)
-    assert.equal(status.label, item.expectedLabel)
-    assert.doesNotMatch(status.label, forbiddenAdvicePattern, '通道说明不得包含任何操作建议词')
-  }
-
-  // 4. BagView.vue 契约：展示中性通道状态且不重复堆叠自动入库收益统计开关
+  // BagView.vue 契约：不展示入库通道降级条，也不包含自动入库收益统计或直点相关文案
   const bagViewSource = fs.readFileSync(new URL('../src/domains/bag/BagView.vue', import.meta.url), 'utf8')
-  assert.match(bagViewSource, /resolveBagStashChannelStatus/)
-  assert.match(bagViewSource, /data-testid="bag-stash-channel"/)
-  assert.match(bagViewSource, /stashChannelStatus\.label/)
-  assert.doesNotMatch(bagViewSource, /自动入库收益统计/)
+  assert.doesNotMatch(bagViewSource, /resolveBagStashChannelStatus|data-testid="bag-stash-channel"|stashChannelStatus|极速直点|剪贴板识别|自动入库收益统计/)
+  assert.equal(fs.existsSync(new URL('../src/domains/mapTracker/lootTrackingToggle.js', import.meta.url)), false)
 })

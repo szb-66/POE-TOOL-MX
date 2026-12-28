@@ -173,17 +173,15 @@ VK_C = 0x43
 EXTRA_INVENTORY_MAX_COLUMNS = 6
 ADAPTIVE_MIN_MOVE_DELAY_MS = 6.0
 ADAPTIVE_DEFAULT_START_MOVE_DELAY_MS = 24.0
-ADAPTIVE_STABLE_STREAK_STEP = 8
-ADAPTIVE_DIRECT_STABLE_STREAK_STEP = 10
+ADAPTIVE_STABLE_STREAK_STEP = 6
 ADAPTIVE_ADDITIVE_DECREASE_MS = 2.0
-ADAPTIVE_DIRECT_ADDITIVE_DECREASE_MS = 1.5
+ADAPTIVE_HIGH_DELAY_DECREASE_MS = 4.0
 ADAPTIVE_BACKOFF_FACTOR = 1.35
 ADAPTIVE_BACKOFF_OFFSET_MS = 4.0
 CLIPBOARD_POLL_INTERVAL_SECONDS = 0.0015
 RATE_LIMIT_MIN_INTERVAL_MS = 28.0
 RATE_LIMIT_BURST_CAPACITY = 18.0
 RATE_LIMIT_REFILL_PER_SEC = 26.0
-DIRECT_CLICK_TAIL_SETTLE_MIN_SECONDS = 0.055
 MULTISLOT_RESCAN_SETTLE_SECONDS = 0.015
 CURSOR_PARK_SETTLE_SECONDS = 0.02
 FOCUS_ACTIVATION_MIN_SECONDS = 0.2
@@ -2122,8 +2120,21 @@ class AdaptiveSpeedController:
         profile = adaptive_profile if isinstance(adaptive_profile, dict) else {}
         profile_move = profile.get("stableMoveDelayMs")
         profile_copy = profile.get("emaCopyMs")
+        prev_had_anomaly = bool(
+            profile.get("lastRunHadAnomaly")
+            or (
+                isinstance(profile.get("anomalyCount"), (int, float))
+                and profile.get("anomalyCount") > 0
+            )
+            or (
+                isinstance(profile.get("tailRetries"), (int, float))
+                and profile.get("tailRetries") > 0
+            )
+        )
         if isinstance(profile_move, (int, float)) and math.isfinite(profile_move):
-            start_move = _clamp(float(profile_move) * 1.15, self.min_move_delay_ms, self.max_move_delay_ms)
+            # 仅在上一轮确实发生异常/退避时才叠加 1.15x 安全裕度；零异常稳定轮次直接按已收敛基线起步，杜绝小批次棘轮越存越慢。
+            margin_factor = 1.15 if prev_had_anomaly else 1.0
+            start_move = _clamp(float(profile_move) * margin_factor, self.min_move_delay_ms, self.max_move_delay_ms)
         else:
             start_move = _clamp(min(op_delay, ADAPTIVE_DEFAULT_START_MOVE_DELAY_MS), self.min_move_delay_ms, self.max_move_delay_ms)
         self.move_delay_ms = float(start_move)
@@ -2162,13 +2173,12 @@ class AdaptiveSpeedController:
             return
         self.success_streak += 1
         if self.success_streak >= ADAPTIVE_STABLE_STREAK_STEP:
-            self.move_delay_ms = max(self.min_move_delay_ms, self.move_delay_ms - ADAPTIVE_ADDITIVE_DECREASE_MS)
-            self.success_streak = 0
-
-    def record_direct_click_success(self):
-        self.success_streak += 1
-        if self.success_streak >= ADAPTIVE_DIRECT_STABLE_STREAK_STEP:
-            self.move_delay_ms = max(self.min_move_delay_ms, self.move_delay_ms - ADAPTIVE_DIRECT_ADDITIVE_DECREASE_MS)
+            step_ms = (
+                ADAPTIVE_HIGH_DELAY_DECREASE_MS
+                if self.move_delay_ms > ADAPTIVE_DEFAULT_START_MOVE_DELAY_MS
+                else ADAPTIVE_ADDITIVE_DECREASE_MS
+            )
+            self.move_delay_ms = max(self.min_move_delay_ms, self.move_delay_ms - step_ms)
             self.success_streak = 0
 
     def record_anomaly(self, _reason=""):
@@ -2180,20 +2190,21 @@ class AdaptiveSpeedController:
         )
         return self.move_delay_ms
 
-    def summary(self, environment_key="default", slot_count=0, direct_click_used=False, tail_retries=0):
+    def summary(self, environment_key="default", slot_count=0, tail_retries=0):
         p95_copy_ms = None
         if self.copy_samples:
             ordered = sorted(self.copy_samples)
             idx = min(len(ordered) - 1, int(math.ceil(len(ordered) * 0.95)) - 1)
             p95_copy_ms = round(float(ordered[idx]), 1)
+        had_anomaly = bool(self.anomaly_count > 0 or int(tail_retries) > 0)
         return {
             "environmentKey": str(environment_key or "default"),
             "convergedMoveDelayMs": round(float(self.move_delay_ms), 1),
             "p95CopyMs": p95_copy_ms,
-            "directClickUsed": bool(direct_click_used),
             "tailRetries": int(tail_retries),
             "slotCount": int(slot_count),
             "anomalyCount": int(self.anomaly_count),
+            "hadAnomaly": had_anomaly,
         }
 
 
@@ -2881,10 +2892,6 @@ def abort(reason, stats):
     return 1
 
 
-def _has_enabled_blacklist_rules(rules):
-    return any(rule["enabled"] for rule in normalize_blacklist(rules))
-
-
 def _is_visual_occupancy_enabled(config):
     if not isinstance(config, dict):
         return False
@@ -2915,32 +2922,9 @@ def resolve_bag_speed_mode(config):
     return "fixed"
 
 
-def can_use_direct_click(config, pre_screen_summary):
-    if not isinstance(config, dict) or not isinstance(pre_screen_summary, dict):
-        return False
-    visual_occupancy = _is_visual_occupancy_enabled(config)
-    mode = pre_screen_summary.get("mode")
-    if visual_occupancy:
-        if mode not in ("model", "heuristic"):
-            return False
-    else:
-        if resolve_bag_speed_mode(config) != "adaptive":
-            return False
-        if mode != "model":
-            return False
-    if bool(config.get("force_unique_stash", False)):
-        return False
-    if bool(config.get("statistics_collection_active", False)):
-        return False
-    if _has_enabled_blacklist_rules(config.get("blacklist", [])):
-        return False
-    return True
-
-
 NATIVE_INVENTORY_COLUMNS = 12
 NATIVE_INVENTORY_ROWS = 5
 DEFAULT_EMPTY_SLOT_THRESHOLD = 0.98
-DEFAULT_TAIL_EMPTY_SLOT_THRESHOLD = 0.85
 # 12×5 背包判空格芯内缩比例（14%）：避开行间金属格线与顶/底厚金属外框入侵，同时在 12,791 个真实物品样本上零额外漏存。
 INVENTORY_EMPTY_MARGIN_RATIO = 0.14
 
@@ -3078,19 +3062,6 @@ def _resolve_strict_empty_threshold(config):
         except (TypeError, ValueError):
             pass
     return DEFAULT_EMPTY_SLOT_THRESHOLD
-
-
-def _resolve_tail_empty_threshold(config):
-    model_config = config.get("emptySlotModel", {}) if isinstance(config, dict) else {}
-    raw = model_config.get("tailThreshold", model_config.get("tail_threshold"))
-    if raw is not None:
-        try:
-            value = float(raw)
-            if math.isfinite(value) and 0.0 < value <= 1.0:
-                return value
-        except (TypeError, ValueError):
-            pass
-    return DEFAULT_TAIL_EMPTY_SLOT_THRESHOLD
 
 
 def compute_inventory_park_position(start_x, start_y, width, height, region=None):
@@ -3401,284 +3372,6 @@ def _is_extra_slot_out_of_bounds(column, phase_index, pre_screen_summary):
     return column < -int(classified_extra)
 
 
-def _run_visual_direct_click_all_phases(
-    config,
-    controller,
-    scan_phases,
-    start_x,
-    start_y,
-    width,
-    height,
-    empty_slots,
-    pre_screen_summary,
-    total_slots,
-    stats,
-    adaptive,
-    region=None,
-    requested_extra=0,
-):
-    grid = {
-        "start_x": start_x,
-        "start_y": start_y,
-        "slot_w": width,
-        "slot_h": height,
-        "region": _normalize_inventory_region(region),
-    }
-    clicked_slots = []
-    skipped_by_rescan_slots = []
-    tail_retries = 0
-    for phase_index, phase in enumerate(scan_phases):
-        if not phase:
-            continue
-        phase_col_min = min(entry["column"] for entry in phase)
-        phase_col_max = max(entry["column"] for entry in phase)
-        excluded_set = {(entry["column"], entry["row"]) for entry in phase if entry["excluded"]}
-        phase_targets = []
-        skipped_empty_in_phase = 0
-        skipped_oob_in_phase = 0
-        for target in phase:
-            if target["excluded"]:
-                continue
-            column, row = target["column"], target["row"]
-            if _is_extra_slot_out_of_bounds(column, phase_index, pre_screen_summary):
-                skipped_oob_in_phase += 1
-                continue
-            if (column, row) in empty_slots:
-                skipped_empty_in_phase += 1
-                continue
-            phase_targets.append((column, row))
-        if skipped_empty_in_phase > 0 or skipped_oob_in_phase > 0:
-            stats["emptySlots"] += skipped_empty_in_phase
-            stats["scannedSlots"] += skipped_empty_in_phase + skipped_oob_in_phase
-            emit_progress(stats, total_slots)
-
-        remaining_targets = set(phase_targets)
-        visited_or_skipped = set()
-        for column, row in phase_targets:
-            if (column, row) in visited_or_skipped:
-                continue
-            if not is_running:
-                return False, runtime_stop_reason or "user-stopped", tail_retries
-            if not is_game_foreground():
-                return False, "game-not-foreground", tail_retries
-            visited_or_skipped.add((column, row))
-            remaining_targets.discard((column, row))
-            x, y = _compute_inventory_slot_center(grid, column, row)
-            if not _move_slot(controller, x, y):
-                if not is_running:
-                    return False, runtime_stop_reason or "user-stopped", tail_retries
-                stats["unreadableSlots"] += 1
-                stats["scannedSlots"] += 1
-                emit_progress(stats, total_slots)
-                continue
-            click_fn = controller.click_with_ctrl if (getattr(controller, "ctrl_session_held", False) and hasattr(controller, "click_with_ctrl")) else controller.ctrl_click
-            if not click_fn():
-                stats["scannedSlots"] += 1
-                emit_progress(stats, total_slots)
-                return False, runtime_stop_reason or "transfer-unconfirmed", tail_retries
-            if adaptive is None:
-                time.sleep(STASH_SETTLE_SECONDS)
-            clicked_slots.append((column, row))
-            stats["stashedSlots"] += 1
-            stats["scannedSlots"] += 1
-            if adaptive is not None:
-                adaptive.record_direct_click_success()
-            emit_progress(stats, total_slots)
-
-            if remaining_targets:
-                cleared = _rescan_cleared_multislot_neighbors(
-                    config,
-                    (column, row),
-                    remaining_targets,
-                    phase_col_min,
-                    phase_col_max,
-                    excluded_slots=excluded_set,
-                    empty_slots=empty_slots,
-                    aligned_bounds=pre_screen_summary.get("alignedBounds") if isinstance(pre_screen_summary, dict) else None,
-                )
-                if cleared:
-                    for cleared_slot in sorted(cleared):
-                        visited_or_skipped.add(cleared_slot)
-                        remaining_targets.discard(cleared_slot)
-                        skipped_by_rescan_slots.append(cleared_slot)
-                    stats["skippedOccupiedSlots"] += len(cleared)
-                    stats["scannedSlots"] += len(cleared)
-                    emit_progress(stats, total_slots)
-
-    # 尾帧 1 轮无遮挡兜底复核（覆盖已点击格与主循环因局部复扫跳过的格子，确保 0% 漏存）
-    tail_check_slots = list(dict.fromkeys(clicked_slots + skipped_by_rescan_slots))
-    skipped_by_rescan_set = set(skipped_by_rescan_slots)
-    if tail_check_slots:
-        if not is_running:
-            return False, runtime_stop_reason or "user-stopped", tail_retries
-        if not is_game_foreground():
-            return False, "game-not-foreground", tail_retries
-        _park_cursor_outside_inventory(
-            start_x, start_y, width, height, controller,
-            region=grid["region"], extra_columns=requested_extra,
-        )
-        time.sleep(max(DIRECT_CLICK_TAIL_SETTLE_MIN_SECONDS, STASH_SETTLE_SECONDS * 3.0))
-        if not is_running:
-            return False, runtime_stop_reason or "user-stopped", tail_retries
-        if not is_game_foreground():
-            return False, "game-not-foreground", tail_retries
-        tail_threshold = _resolve_tail_empty_threshold(config)
-        tail_model_config = dict(config.get("emptySlotModel") or {})
-        tail_model_config["threshold"] = tail_threshold
-        prescan_aligned = pre_screen_summary.get("alignedBounds") if isinstance(pre_screen_summary, dict) else None
-        if prescan_aligned is not None:
-            tail_inventory = dict(config.get("inventory") or {})
-            tail_inventory["_prescanAlignedBounds"] = prescan_aligned
-            tail_config = {**config, "emptySlotModel": tail_model_config, "inventory": tail_inventory}
-        else:
-            tail_config = {**config, "emptySlotModel": tail_model_config}
-        tail_empty, tail_summary = classify_inventory_empty_slots(tail_config)
-        if tail_summary.get("mode") in ("model", "heuristic"):
-            residual = [slot for slot in tail_check_slots if slot not in tail_empty]
-            if residual:
-                if adaptive is not None:
-                    adaptive.record_anomaly("tail-residual")
-                retry_delay = adaptive.move_delay_seconds() if adaptive is not None else None
-                tail_retries = len(residual)
-                for column, row in residual:
-                    if not is_running:
-                        return False, runtime_stop_reason or "user-stopped", tail_retries
-                    if not is_game_foreground():
-                        return False, "game-not-foreground", tail_retries
-                    x, y = _compute_inventory_slot_center(grid, column, row)
-                    if not _move_slot(controller, x, y, delay_seconds=retry_delay):
-                        if not is_running:
-                            return False, runtime_stop_reason or "user-stopped", tail_retries
-                        continue
-                    click_fn = controller.click_with_ctrl if (getattr(controller, "ctrl_session_held", False) and hasattr(controller, "click_with_ctrl")) else controller.ctrl_click
-                    if not click_fn():
-                        return False, runtime_stop_reason or "transfer-unconfirmed", tail_retries
-                    if (column, row) in skipped_by_rescan_set:
-                        stats["stashedSlots"] += 1
-                        stats["skippedOccupiedSlots"] = max(0, stats["skippedOccupiedSlots"] - 1)
-                    if adaptive is None:
-                        time.sleep(STASH_SETTLE_SECONDS)
-    return True, "", tail_retries
-
-
-def _run_direct_click_native_phase(
-    config,
-    controller,
-    phase,
-    start_x,
-    start_y,
-    width,
-    height,
-    empty_slots,
-    empty_slot_threshold,
-    total_slots,
-    stats,
-    adaptive,
-    region=None,
-    pre_screen_summary=None,
-):
-    grid = {
-        "start_x": start_x,
-        "start_y": start_y,
-        "slot_w": width,
-        "slot_h": height,
-        "region": _normalize_inventory_region(region),
-    }
-    clicked_slots = []
-    consecutive_empty_slots = 0
-    early_stopped = False
-    tail_retries = 0
-    for target in phase:
-        if target["excluded"]:
-            stats["emptySlots"] += consecutive_empty_slots
-            consecutive_empty_slots = 0
-            continue
-        if not is_running:
-            return False, runtime_stop_reason or "user-stopped", early_stopped, tail_retries, consecutive_empty_slots
-        if not is_game_foreground():
-            return False, "game-not-foreground", early_stopped, tail_retries, consecutive_empty_slots
-        column, row = target["column"], target["row"]
-        if (column, row) in empty_slots:
-            consecutive_empty_slots += 1
-            stats["scannedSlots"] += 1
-            if consecutive_empty_slots >= empty_slot_threshold:
-                stats["emptySlots"] += consecutive_empty_slots
-                consecutive_empty_slots = 0
-                early_stopped = True
-                emit_progress(stats, total_slots)
-                break
-            emit_progress(stats, total_slots)
-            continue
-        stats["emptySlots"] += consecutive_empty_slots
-        consecutive_empty_slots = 0
-        x, y = _compute_inventory_slot_center(grid, column, row)
-        if not _move_slot(controller, x, y):
-            if not is_running:
-                return False, runtime_stop_reason or "user-stopped", early_stopped, tail_retries, consecutive_empty_slots
-            stats["unreadableSlots"] += 1
-            stats["scannedSlots"] += 1
-            emit_progress(stats, total_slots)
-            continue
-        click_fn = controller.click_with_ctrl if (getattr(controller, "ctrl_session_held", False) and hasattr(controller, "click_with_ctrl")) else controller.ctrl_click
-        if not click_fn():
-            stats["scannedSlots"] += 1
-            emit_progress(stats, total_slots)
-            return False, runtime_stop_reason or "transfer-unconfirmed", early_stopped, tail_retries, consecutive_empty_slots
-        clicked_slots.append((column, row))
-        stats["stashedSlots"] += 1
-        stats["scannedSlots"] += 1
-        if adaptive is not None:
-            adaptive.record_direct_click_success()
-        emit_progress(stats, total_slots)
-
-    # 尾帧截屏复核：采用独立容错阈值（默认 0.85 且 argmax == empty），如发现此前应被点走的格子仍有残留，触发 AIMD 退避并至多补点 1 轮。
-    if clicked_slots:
-        if not is_running:
-            return False, runtime_stop_reason or "user-stopped", early_stopped, tail_retries, consecutive_empty_slots
-        if not is_game_foreground():
-            return False, "game-not-foreground", early_stopped, tail_retries, consecutive_empty_slots
-        _park_cursor_outside_inventory(start_x, start_y, width, height, controller, region=grid["region"])
-        time.sleep(max(DIRECT_CLICK_TAIL_SETTLE_MIN_SECONDS, STASH_SETTLE_SECONDS * 3.0))
-        if not is_running:
-            return False, runtime_stop_reason or "user-stopped", early_stopped, tail_retries, consecutive_empty_slots
-        if not is_game_foreground():
-            return False, "game-not-foreground", early_stopped, tail_retries, consecutive_empty_slots
-        tail_threshold = _resolve_tail_empty_threshold(config)
-        tail_model_config = dict(config.get("emptySlotModel") or {})
-        tail_model_config["threshold"] = tail_threshold
-        prescan_aligned = pre_screen_summary.get("alignedBounds") if isinstance(pre_screen_summary, dict) else None
-        if prescan_aligned is not None:
-            tail_inventory = dict(config.get("inventory") or {})
-            tail_inventory["_prescanAlignedBounds"] = prescan_aligned
-            tail_config = {**config, "emptySlotModel": tail_model_config, "inventory": tail_inventory}
-        else:
-            tail_config = {**config, "emptySlotModel": tail_model_config}
-        tail_empty, tail_summary = classify_inventory_empty_slots(tail_config)
-        if tail_summary.get("mode") == "model":
-            residual = [slot for slot in clicked_slots if slot not in tail_empty]
-            if residual:
-                if adaptive is not None:
-                    adaptive.record_anomaly("tail-residual")
-                retry_delay = adaptive.move_delay_seconds() if adaptive is not None else None
-                tail_retries = len(residual)
-                for column, row in residual:
-                    if not is_running:
-                        return False, runtime_stop_reason or "user-stopped", early_stopped, tail_retries, consecutive_empty_slots
-                    if not is_game_foreground():
-                        return False, "game-not-foreground", early_stopped, tail_retries, consecutive_empty_slots
-                    x, y = _compute_inventory_slot_center(grid, column, row)
-                    if not _move_slot(controller, x, y, delay_seconds=retry_delay):
-                        if not is_running:
-                            return False, runtime_stop_reason or "user-stopped", early_stopped, tail_retries, consecutive_empty_slots
-                        continue
-                    click_fn = controller.click_with_ctrl if (getattr(controller, "ctrl_session_held", False) and hasattr(controller, "click_with_ctrl")) else controller.ctrl_click
-                    if not click_fn():
-                        return False, runtime_stop_reason or "transfer-unconfirmed", early_stopped, tail_retries, consecutive_empty_slots
-    stats["emptySlots"] += consecutive_empty_slots
-    consecutive_empty_slots = 0
-    return True, "", early_stopped, tail_retries, consecutive_empty_slots
-
-
 def run_stash(config):
     apply_runtime_localization_snapshot(config)
     global runtime_stop_reason
@@ -3711,8 +3404,6 @@ def run_stash(config):
     total_slots = sum(1 for phase in scan_phases for target in phase if not target["excluded"])
     empty_slot_threshold = max(1, min(60, int(inventory.get("emptySlotThreshold", 5))))
     consecutive_empty_slots = 0
-    direct_click_used = False
-    tail_retries = 0
     model_empty_slots = set()
     pre_screen_summary = {"mode": "fallback"}
     try:
@@ -3731,7 +3422,6 @@ def run_stash(config):
             model_empty_slots, pre_screen_summary = classify_inventory_empty_slots(config)
 
         visual_prescreen_ok = pre_screen_summary.get("mode") in ("model", "heuristic")
-        use_direct_click = can_use_direct_click(config, pre_screen_summary)
 
         # 视觉判空开启且全盘识别为 0 个非保护有物品格：无需按 Ctrl 或移动点击，直接快速结束本轮入库。
         if visual_occupancy_enabled and visual_prescreen_ok:
@@ -3761,20 +3451,6 @@ def run_stash(config):
             if not controller.hold_ctrl_session():
                 return abort(runtime_stop_reason or "transfer-unconfirmed", stats)
 
-        if visual_occupancy_enabled and use_direct_click:
-            direct_click_used = True
-            ok, reason, tail_retries = _run_visual_direct_click_all_phases(
-                config, controller, scan_phases, start_x, start_y, width, height,
-                model_empty_slots, pre_screen_summary, total_slots, stats, adaptive,
-                region=grid["region"], requested_extra=requested_extra,
-            )
-            if not ok:
-                return abort(reason, stats)
-            stats["progress"] = 100
-            extra = {"speedProfileSummary": adaptive.summary(config.get("environment_key"), stats["scannedSlots"], direct_click_used=True, tail_retries=tail_retries)} if adaptive is not None else {}
-            emit("stash-completed", **stats, **extra)
-            return 0
-
         last_copied_text = ""
 
         prescreened_empty_streak = 0
@@ -3791,22 +3467,6 @@ def run_stash(config):
             consecutive_empty_slots = 0
 
         for phase_index, phase in enumerate(scan_phases):
-            if phase_index == 0 and use_direct_click:
-                direct_click_used = True
-                ok, reason, early_stopped, tail_retries, consecutive_empty_slots = _run_direct_click_native_phase(
-                    config, controller, phase, start_x, start_y, width, height,
-                    model_empty_slots, empty_slot_threshold, total_slots, stats, adaptive,
-                    region=grid["region"],
-                    pre_screen_summary=pre_screen_summary,
-                )
-                if not ok:
-                    return abort(reason, stats)
-                if early_stopped:
-                    extra = {"speedProfileSummary": adaptive.summary(config.get("environment_key"), stats["scannedSlots"], direct_click_used=True, tail_retries=tail_retries)} if adaptive is not None else {}
-                    emit("stash-completed", reason="consecutive-empty-threshold", **stats, **extra)
-                    return 0
-                continue
-
             resolved_slots = set()
             ambiguous_slots = {
                 (entry["column"], entry["row"]) for entry in phase if entry["excluded"]
@@ -3865,7 +3525,7 @@ def run_stash(config):
                         copy_empty_streak = 0
                         consecutive_empty_slots = 0
                         emit_progress(stats, total_slots)
-                        extra = {"speedProfileSummary": adaptive.summary(config.get("environment_key"), stats["scannedSlots"], direct_click_used=direct_click_used, tail_retries=tail_retries)} if adaptive is not None else {}
+                        extra = {"speedProfileSummary": adaptive.summary(config.get("environment_key"), stats["scannedSlots"])} if adaptive is not None else {}
                         emit("stash-completed", reason="consecutive-empty-threshold", **stats, **extra)
                         return 0
                     emit_progress(stats, total_slots)
@@ -4020,13 +3680,13 @@ def run_stash(config):
                     copy_empty_streak = 0
                     consecutive_empty_slots = 0
                     emit_progress(stats, total_slots)
-                    extra = {"speedProfileSummary": adaptive.summary(config.get("environment_key"), stats["scannedSlots"], direct_click_used=direct_click_used, tail_retries=tail_retries)} if adaptive is not None else {}
+                    extra = {"speedProfileSummary": adaptive.summary(config.get("environment_key"), stats["scannedSlots"])} if adaptive is not None else {}
                     emit("stash-completed", reason="consecutive-empty-threshold", **stats, **extra)
                     return 0
                 emit_progress(stats, total_slots)
         stats["emptySlots"] += consecutive_empty_slots
         stats["progress"] = 100
-        extra = {"speedProfileSummary": adaptive.summary(config.get("environment_key"), stats["scannedSlots"], direct_click_used=direct_click_used, tail_retries=tail_retries)} if adaptive is not None else {}
+        extra = {"speedProfileSummary": adaptive.summary(config.get("environment_key"), stats["scannedSlots"])} if adaptive is not None else {}
         emit("stash-completed", **stats, **extra)
         return 0
     except Exception as exc:

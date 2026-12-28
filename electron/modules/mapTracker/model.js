@@ -17,8 +17,8 @@ export const DEFAULT_MAP_TRACKER_SETTINGS = Object.freeze({
   schemaVersion: MAP_TRACKER_SETTINGS_SCHEMA_VERSION,
   enabled: false,
   paused: false,
-  lootInitialized: false,
-  enhancements: Object.freeze({ loot: false }),
+  lootInitialized: true,
+  enhancements: Object.freeze({ loot: true }),
   overlay: Object.freeze({ enabled: false, x: null, y: null }),
   valuation: DEFAULT_MAP_TRACKER_VALUATION,
   sessionStartedAt: null
@@ -118,9 +118,9 @@ export function normalizeMapTrackerSettings(value = {}) {
   return {
     schemaVersion: MAP_TRACKER_SETTINGS_SCHEMA_VERSION,
     enabled: input.enabled === true,
-    // 地图追踪与刷图计时统一为单一 enabled 真相源，废弃旧版独立 paused 暂停态
+    // 地图追踪与入库收益统计统一为单一 enabled 真相源，废弃旧版独立 paused 暂停态与独立收益开关
     paused: false,
-    lootInitialized: input.lootInitialized === true,
+    lootInitialized: true,
     selectedCharacter: input.selectedCharacter && typeof input.selectedCharacter === 'object' ? {
       name: cleanText(input.selectedCharacter.name),
       accountName: cleanText(input.selectedCharacter.accountName),
@@ -129,7 +129,7 @@ export function normalizeMapTrackerSettings(value = {}) {
       level: Number.isInteger(input.selectedCharacter.level) ? input.selectedCharacter.level : null
     } : null,
     enhancements: Object.fromEntries(
-      Object.keys(DEFAULT_MAP_TRACKER_SETTINGS.enhancements).map((key) => [key, enhancements[key] === true])
+      Object.keys(DEFAULT_MAP_TRACKER_SETTINGS.enhancements).map((key) => [key, key === 'loot' ? true : enhancements[key] === true])
     ),
     overlay: {
       enabled: overlay.enabled === true,
@@ -144,7 +144,7 @@ export function normalizeMapTrackerSettings(value = {}) {
 /**
  * 平滑迁移存量老配置到单一真相源（schemaVersion 3）：
  * 1. 清除历史残留的 paused: true 或废弃计时开关字段（如 timerEnabled），杜绝“地图追踪开着但计时停”；
- * 2. 尊重用户已有的 enhancements.loot 配置（老用户已开启保持开启，未开启保持关闭，不静默打开）。
+ * 2. 恢复历史 enhancements.loot: false 为 true，回归“开启地图追踪即默认自动统计入库收益”的单一真相源。
  */
 export function migrateLegacyMapTrackerSettings(raw = null) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
@@ -153,11 +153,12 @@ export function migrateLegacyMapTrackerSettings(raw = null) {
   const normalized = normalizeMapTrackerSettings(raw)
   const hadLegacyPaused = raw.paused === true
   const hadLegacyTimerKey = Object.hasOwn(raw, 'timerEnabled')
+  const hadDisabledLoot = raw.enhancements?.loot !== true
   const needsSchemaBump = Number(raw.schemaVersion) !== MAP_TRACKER_SETTINGS_SCHEMA_VERSION
 
   return {
     settings: normalized,
-    migrated: Boolean(hadLegacyPaused || hadLegacyTimerKey || needsSchemaBump)
+    migrated: Boolean(hadLegacyPaused || hadLegacyTimerKey || hadDisabledLoot || needsSchemaBump)
   }
 }
 

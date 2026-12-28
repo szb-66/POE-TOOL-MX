@@ -1458,31 +1458,24 @@ test('关闭追踪收起统计并保留设置和历史入口，重开恢复统�
   const hintNode = view.find(target => target.props.class === 'collapsed-hint')
   assert.ok(hintNode, '关闭态应展示收起提示文案')
   assert.equal(hintNode.parent?.props?.class, 'header-title', '关闭态提示文案应挂载在顶栏 header-title 内与地图追踪开关同排')
-  assert.equal(hintNode.props.title, '开启后自动监听游戏日志并记录每张图耗时，可按需开启自动入库收益统计。', '关闭态提示文案应带 title 悬停显示完整文本')
+  assert.equal(hintNode.props.title, '开启后自动监听游戏日志并记录每张图耗时与入库收益。', '关闭态提示文案应带 title 悬停显示完整文本')
   assert.match(view.text(view.root), /刷图设置/); assert.match(view.text(view.root), /历史战绩/)
   store.enabled = true; await Vue.nextTick()
   assert.ok(view.find(target => target.props['aria-label'] === '核心刷图指标'))
   assert.equal(view.find(target => target.props.class === 'collapsed-hint'), undefined)
 })
 
-test('今日刷图内自动入库收益统计开关开启前弹窗提示速度变慢，取消不变更、确认后开启、关闭直接生效', async t => {
-  const calls = []
-  let confirmMode = 'cancel'
+test('今日刷图顶栏仅保留左文右开的地图追踪开关，不再展示独立的自动入库收益统计开关', async t => {
   const store = Vue.reactive({
-    snapshot: { settings: { enabled: true, enhancements: { loot: false } }, summary: {} },
+    snapshot: { settings: { enabled: true, enhancements: { loot: true } }, summary: {} },
     enabled: true, paused: false, busy: false, activeRun: null,
     isInternational: false, refreshingPrices: false, displayUnit: 'chaos', chaosPerDivine: 0,
-    valuation: { league: '', defaultMapCostChaos: 0 }, priceStatus: { reason: '' }, error: '',
-    async setEnhancement(key, value) {
-      calls.push([key, value])
-      store.snapshot.settings.enhancements[key] = value
-    }
+    valuation: { league: '', defaultMapCostChaos: 0 }, priceStatus: { reason: '' }, error: ''
   })
   const prompts = []
   const view = mountDashboard(store, {
     confirm: async (message, title, options) => {
       prompts.push({ message, title, options })
-      if (confirmMode === 'cancel') throw 'cancel'
     }
   })
   t.after(() => view.app.unmount())
@@ -1496,37 +1489,8 @@ test('今日刷图内自动入库收益统计开关开启前弹窗提示速度�
   assert.ok(enabledSwitch.parent.children.indexOf(enabledSwitch) > 0, '地图追踪文案应位于开关左侧')
 
   const lootSwitch = view.find(target => target.props['data-testid'] === 'map-tracker-loot-switch')
-  assert.ok(lootSwitch, '今日刷图模块应展示自动入库收益统计开关')
-  assert.equal(lootSwitch.props['aria-label'], '自动入库收益统计')
-  assert.equal(lootSwitch.props['active-text'], undefined)
-  assert.equal(lootSwitch.parent?.type, 'label')
-  assert.match(view.text(lootSwitch.parent), /自动入库收益统计/)
-  assert.ok(lootSwitch.parent.children.indexOf(lootSwitch) > 0, '自动入库收益统计文案应位于开关左侧')
-  assert.equal(lootSwitch.props['model-value'], false)
-
-  // 点击开启但取消 -> 保持关闭
-  await lootSwitch.props.onChange(true)
-  await Vue.nextTick()
-  assert.equal(prompts.length, 1)
-  assert.match(prompts[0].message, /逐格读取物品信息/)
-  assert.match(prompts[0].message, /入库速度会变慢/)
-  assert.equal(calls.length, 0)
-  assert.equal(store.snapshot.settings.enhancements.loot, false)
-
-  // 点击开启并确认 -> 正式开启
-  confirmMode = 'confirm'
-  await lootSwitch.props.onChange(true)
-  await Vue.nextTick()
-  assert.equal(prompts.length, 2)
-  assert.deepEqual(calls, [['loot', true]])
-  assert.equal(store.snapshot.settings.enhancements.loot, true)
-
-  // 关闭时直接关闭，不重复弹窗
-  await lootSwitch.props.onChange(false)
-  await Vue.nextTick()
-  assert.equal(prompts.length, 2)
-  assert.deepEqual(calls, [['loot', true], ['loot', false]])
-  assert.equal(store.snapshot.settings.enhancements.loot, false)
+  assert.equal(lootSwitch, undefined, '今日刷图模块不应再展示独立的自动入库收益统计开关')
+  assert.equal(prompts.length, 0)
 })
 })()
 

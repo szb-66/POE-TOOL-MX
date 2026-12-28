@@ -11,8 +11,7 @@ import {
   normalizeBagSettings
 } from '../shared/bagConfig.js'
 import {
-  buildStashRunSnapshot,
-  canUseDirectClickStash
+  buildStashRunSnapshot
 } from '../electron/modules/bag/orchestrator.js'
 import {
   buildBagRuntimeConfigPayload,
@@ -100,25 +99,7 @@ test('配置归一化、Pinia bagStore 持久化、sessionController 与 orchest
   assert.equal(snapshot.visual_occupancy_enabled, true)
   assert.equal(snapshot.speed_mode, 'fixed')
 
-  // 4. 直点资格在 visualOccupancyEnabled 开启时与 speedMode 解耦
-  assert.equal(canUseDirectClickStash({
-    speedMode: 'fixed',
-    visualOccupancyEnabled: false,
-    emptySlotModelAvailable: true
-  }), false)
-  assert.equal(canUseDirectClickStash({
-    speedMode: 'fixed',
-    visualOccupancyEnabled: true,
-    emptySlotModelAvailable: true
-  }), true)
-  assert.equal(canUseDirectClickStash({
-    speedMode: 'fixed',
-    visualOccupancyEnabled: true,
-    statisticsCollectionActive: true,
-    emptySlotModelAvailable: true
-  }), false)
-
-  // 5. BagRuntimeController.updateRuntimeConfig 热更新透传 visualOccupancyEnabled
+  // 4. BagRuntimeController.updateRuntimeConfig 热更新透传 visualOccupancyEnabled
   const controller = new BagRuntimeController({
     app: { isPackaged: false, getPath: () => '', getAppPath: () => process.cwd() },
     nativeImage: { createFromPath: () => ({ isEmpty: () => true }) },
@@ -284,17 +265,19 @@ print(json.dumps(out))
 `)
 
   const expectedSlots = [[9, 1], [10, 4], [11, 3]]
-  // 1. 视觉判空 + adaptive + 无统计 -> 极速直点，跳过前段全部空格与保护格 (10,2)，0 次 Ctrl+C
+  // 1. 视觉判空 + adaptive -> 统一走剪贴板通道，跳过前段全部空格与保护格 (10,2)，仅对 3 个有物品格发 Ctrl+C
   assert.equal(result.visualAdaptiveDirect.code, 0)
   assert.deepEqual(result.visualAdaptiveDirect.clickedSlots, expectedSlots)
-  assert.equal(result.visualAdaptiveDirect.cPresses, 0)
+  assert.equal(result.visualAdaptiveDirect.cPresses, 3)
+  assert.deepEqual(result.visualAdaptiveDirect.transferredNames, ['Chaos Orb', 'Divine Orb', 'Exalted Orb'])
   assert.equal(result.visualAdaptiveDirect.stashedSlots, 3)
   assert.notEqual(result.visualAdaptiveDirect.reason, 'consecutive-empty-threshold')
 
-  // 2. 视觉判空 + fixed + 无统计 -> 同样与速度模式解耦，极速直点存入第 9~11 列，跳过保护格
+  // 2. 视觉判空 + fixed -> 同样与速度模式解耦，统一走剪贴板通道存入第 9~11 列并跳过保护格
   assert.equal(result.visualFixedDirect.code, 0)
   assert.deepEqual(result.visualFixedDirect.clickedSlots, expectedSlots)
-  assert.equal(result.visualFixedDirect.cPresses, 0)
+  assert.equal(result.visualFixedDirect.cPresses, 3)
+  assert.deepEqual(result.visualFixedDirect.transferredNames, ['Chaos Orb', 'Divine Orb', 'Exalted Orb'])
   assert.equal(result.visualFixedDirect.stashedSlots, 3)
   assert.notEqual(result.visualFixedDirect.reason, 'consecutive-empty-threshold')
 
@@ -440,15 +423,15 @@ print(json.dumps({
 }))
 `)
 
-  // 1. 极速直点模式：点 (2,0) 后局部复扫跳过剩余 5 格，仅再点下方邻格 (2,3) -> 总点击 2 次！
+  // 1. 统一剪贴板通道（无静态 footprint 时）：点击 (2,0) 后局部复扫跳过剩余 5 格，仅再复制并点击下方邻格 (2,3) -> 总点击 2 次
   assert.equal(result.directDedup.code, 0)
   assert.deepEqual(result.directDedup.clicked, [[2, 0], [2, 3]])
-  assert.equal(result.directDedup.cPresses, 0)
+  assert.equal(result.directDedup.cPresses, 2)
   assert.equal(result.directDedup.skippedOccupiedSlots, 5)
   assert.equal(result.directDedup.subgridCalls, 1)
   assert.deepEqual(result.directDedup.subgridThresholds, [0.98], '局部复扫必须使用严格阈值 0.98 而非 0.85')
 
-  // 2. 刷图收益复制模式（无静态 footprint 时）：同样仅复制并点击 (2,0) 和 (2,3)，跳过胸甲其余 5 格不空读剪贴板
+  // 2. 刷图收益开启时（无静态 footprint）：同样仅复制并点击 (2,0) 和 (2,3)，跳过胸甲其余 5 格不空读剪贴板
   assert.equal(result.copyDedup.code, 0)
   assert.deepEqual(result.copyDedup.clicked, [[2, 0], [2, 3]])
   assert.equal(result.copyDedup.cPresses, 2)
@@ -456,9 +439,9 @@ print(json.dumps({
   assert.equal(result.copyDedup.subgridCalls, 1)
   assert.deepEqual(result.copyDedup.subgridThresholds, [0.98])
 
-  // 3. 仓库满格存不进去时：7 个候选格首轮各最多点 1 次 + 尾帧 1 轮复核 = 14 次，绝不死循环
+  // 3. 仓库满格存不进去时：7 个候选格各最多复制点击 1 次 = 7 次，绝不死循环
   assert.equal(result.stashFullNoLoop.code, 0)
-  assert.equal(result.stashFullNoLoop.clicked.length, 14)
+  assert.equal(result.stashFullNoLoop.clicked.length, 7)
   assert.equal(result.stashFullNoLoop.stashedSlots, 7)
 })
 
@@ -608,66 +591,10 @@ def run_tooltip_occlusion_case(stats_active):
         "divineStashed": [3, 0] in clicked,
     }
 
-p0_direct = run_tooltip_occlusion_case(stats_active=False)
 p0_copy = run_tooltip_occlusion_case(stats_active=True)
 
-# ---------- 2. [P0-②] 尾帧无遮挡兜底覆盖被局部复扫跳过的格子 ----------
-tail_recovery_clicked = []
-emitted_tail = []
-clock_t = [0.0]
-module.time.sleep = lambda s: clock_t.__setitem__(0, clock_t[0] + float(s))
-module.time.monotonic = lambda: clock_t[0]
-module.is_game_foreground = lambda: True
-module.is_ctrl_pressed = lambda: True
-module.is_running = True
-module.emit = lambda event, **payload: emitted_tail.append({"event": event, **payload})
-
-class FakeKeyT:
-    ctrl = "Key.ctrl"
-    shift = "Key.shift"
-class FakeButtonT:
-    left = "Button.left"
-class KeyboardT:
-    def press(self, _k): pass
-    def release(self, _k): pass
-class MouseT:
-    def __init__(self): self.position = (0, 0)
-    def press(self, _b):
-        col = int(round((self.position[0] - REG["left"]) / float(CELL_W) - 0.5))
-        row = int(round((self.position[1] - REG["top"]) / float(CELL_H) - 0.5))
-        tail_recovery_clicked.append([col, row])
-    def release(self, _b): pass
-
-module.Key = FakeKeyT
-module.Button = FakeButtonT
-module.keyboard = types.SimpleNamespace(Controller=KeyboardT)
-module.mouse = types.SimpleNamespace(Controller=MouseT)
-
+# ---------- 2. [P1] 2×4 连通性收窄：孤立 1×1 与跨空格独立物品零局部复扫 ----------
 all_native = {(c, r) for c in range(12) for r in range(5)}
-classify_calls = [0]
-def fake_classify_tail_safety(_cfg):
-    classify_calls[0] += 1
-    if classify_calls[0] == 1:
-        # 开局：(2,0) 和 (3,0) 均有物品
-        return all_native - {(2, 0), (3, 0)}, {"mode": "model", "skippedModelEmpty": 58, "fallbackReason": ""}
-    # 尾帧（光标已移出背包零遮挡）：发现此前被局部复扫误跳的 (3,0) 仍有神圣石残留！
-    return all_native - {(3, 0)}, {"mode": "model", "skippedModelEmpty": 59, "fallbackReason": ""}
-
-# 模拟极端异常帧撕裂：局部复扫把 (2,0) 和 (3,0) 都误报为空，导致主循环跳过 (3,0)
-module.classify_inventory_empty_slots = fake_classify_tail_safety
-module.classify_inventory_subgrid_empty_slots = lambda _cfg, slots, threshold_override=None: (set(slots), {"mode": "model"})
-
-tail_code = module.run_stash({
-    "speed_mode": "adaptive",
-    "visual_occupancy_enabled": True,
-    "operation_delay_ms": 20,
-    "emptySlotModel": {"weightsPath": "fake.npz", "threshold": 0.98, "tailThreshold": 0.85},
-    "inventory": {"region": REG, "emptySlotThreshold": 5},
-})
-tail_done = next(e for e in emitted_tail if e["event"] == "stash-completed")
-tail_recovery_snapshot = list(tail_recovery_clicked)
-
-# ---------- 3. [P1] 2×4 连通性收窄：孤立 1×1 与跨空格独立物品零局部复扫 ----------
 isolated_neighbors = module._find_potential_multislot_neighbors(
     0, 0, {(0, 2), (1, 1), (1, 3)}, 0, 11, excluded_slots=set(), empty_slots=set()
 )
@@ -697,7 +624,7 @@ iso_code = module.run_stash({
     "inventory": {"region": REG, "emptySlotThreshold": 5},
 })
 
-# ---------- 4. [P2-1] 0 物品快速结束不上报 speedProfileSummary ----------
+# ---------- 3. [P2-1] 0 物品快速结束不上报 speedProfileSummary ----------
 emitted_zero = []
 module.emit = lambda event, **payload: emitted_zero.append({"event": event, **payload})
 module.classify_inventory_empty_slots = lambda _cfg: (all_native, {"mode": "model", "skippedModelEmpty": 60, "fallbackReason": ""})
@@ -713,7 +640,7 @@ zero_adaptive_code = module.run_stash({
 })
 zero_completed = next(e for e in emitted_zero if e["event"] == "stash-completed")
 
-# ---------- 5. [P2-2] 额外背包左扩展仅校验左边界 cand_left < v_left ----------
+# ---------- 4. [P2-2] 额外背包左扩展仅校验左边界 cand_left < v_left ----------
 # 原生背包右缘/底缘轻微越出屏幕 2px (right=1922 > 1920, bottom=1082 > 1080)，左侧额外列完全在屏内 (>=0)
 edge_bounds, edge_valid_extra = module._resolve_inventory_capture_bounds(
     1347, 855, 50, 50,
@@ -723,12 +650,7 @@ edge_bounds, edge_valid_extra = module._resolve_inventory_capture_bounds(
 )
 
 print(json.dumps({
-    "p0Direct": p0_direct,
     "p0Copy": p0_copy,
-    "tailCode": tail_code,
-    "tailRecoveryClicked": tail_recovery_snapshot,
-    "tailStashedSlots": tail_done.get("stashedSlots"),
-    "tailSkippedOccupied": tail_done.get("skippedOccupiedSlots"),
     "isolatedNeighbors": isolated_neighbors,
     "gapNeighbors": gap_neighbors,
     "chestNeighbors": chest_neighbors,
@@ -742,20 +664,11 @@ print(json.dumps({
 `)
 
   // [P0] 真实 weights.npz 下暗色 Tooltip 确有高判空概率，但原格变空硬门控拦截了误跳，神圣石 (3,0) 100% 入库！
-  assert.equal(result.p0Direct.code, 0)
-  assert.ok(result.p0Direct.pEmptyTooltip >= 0.85, `暗色 Tooltip 应确实被模型高概率判空以复现红队场景: ${result.p0Direct.pEmptyTooltip}`)
-  assert.ok(result.p0Direct.pEmptyOrigin < 0.5, `原格物品仍在时不得被判空: ${result.p0Direct.pEmptyOrigin}`)
-  assert.equal(result.p0Direct.divineStashed, true, '直点模式下满仓/高延迟 Tooltip 遮挡绝不得漏存神圣石')
-
   assert.equal(result.p0Copy.code, 0)
-  assert.equal(result.p0Copy.divineStashed, true, '刷图收益复制模式下 Tooltip 遮挡绝不得漏存神圣石')
+  assert.ok(result.p0Copy.pEmptyTooltip >= 0.85, `暗色 Tooltip 应确实被模型高概率判空以复现红队场景: ${result.p0Copy.pEmptyTooltip}`)
+  assert.ok(result.p0Copy.pEmptyOrigin < 0.5, `原格物品仍在时不得被判空: ${result.p0Copy.pEmptyOrigin}`)
+  assert.equal(result.p0Copy.divineStashed, true, '统一剪贴板模式下 Tooltip 遮挡绝不得漏存神圣石')
   assert.equal(result.p0Copy.cPresses, 2)
-
-  // [P0-②] 尾帧兜底找回主循环被局部复扫误跳的 (3,0)
-  assert.equal(result.tailCode, 0)
-  assert.deepEqual(result.tailRecoveryClicked, [[2, 0], [3, 0]])
-  assert.equal(result.tailStashedSlots, 2)
-  assert.equal(result.tailSkippedOccupied, 0)
 
   // [P1] 2×4 连通性收窄
   assert.deepEqual(result.isolatedNeighbors, [], '孤立 1×1（无紧邻右侧或下方占用格）直接返回空')
@@ -880,8 +793,17 @@ def run_extra_case(occupied_slots, extra_cols=2, classified_extra=2):
     clicked = []
     key_downs = []
     emitted = []
+    seq = [1]
+    clip = [""]
     class Keyboard:
-        def press(self, key): key_downs.append(str(key))
+        def press(self, key):
+            key_downs.append(str(key))
+            if key == "c":
+                col = int(round((mouse_inst.position[0] - 1200) / 50.0 - 0.5))
+                row = int(round((mouse_inst.position[1] - 200) / 50.0 - 0.5))
+                if (col, row) in occupied_slots:
+                    clip[0] = "Item Class: Currency\\nRarity: Currency\\nChaos Orb\\nStack Size: 1/20\\n--------"
+                    seq[0] += 1
         def release(self, _k): pass
     class Mouse:
         def __init__(self): self.position = (0, 0)
@@ -891,10 +813,13 @@ def run_extra_case(occupied_slots, extra_cols=2, classified_extra=2):
             clicked.append([col, row])
             occupied_slots.discard((col, row))
         def release(self, _b): pass
+    mouse_inst = Mouse()
     module.Key = FakeKey
     module.Button = FakeButton
     module.keyboard = types.SimpleNamespace(Controller=Keyboard)
-    module.mouse = types.SimpleNamespace(Controller=Mouse)
+    module.mouse = types.SimpleNamespace(Controller=lambda: mouse_inst)
+    module.clipboard_sequence_number = lambda: seq[0]
+    module.pyperclip = types.SimpleNamespace(paste=lambda: clip[0], copy=lambda v: clip.__setitem__(0, v))
     module.emit = lambda event, **payload: emitted.append({"event": event, **payload})
     module.is_running = True
     all_slots = {(c, r) for c in range(-classified_extra, 12) for r in range(5)}

@@ -518,14 +518,6 @@ except TypeError:
 # 4. 校验 P1-3：bag speed_mode 单一真源（automation_timing_mode 优先于遗留 speed_mode）
 mode_auto_overrides_fixed = bag.resolve_bag_speed_mode({"speed_mode": "fixed", "automation_timing_mode": "auto"})
 mode_manual_overrides_adaptive = bag.resolve_bag_speed_mode({"speed_mode": "adaptive", "automation_timing_mode": "manual"})
-direct_click_auto = bag.can_use_direct_click(
-    {"speed_mode": "fixed", "automation_timing_mode": "auto", "visual_occupancy_enabled": False},
-    {"mode": "model"},
-)
-direct_click_manual = bag.can_use_direct_click(
-    {"speed_mode": "adaptive", "automation_timing_mode": "manual", "visual_occupancy_enabled": False},
-    {"mode": "model"},
-)
 
 print(json.dumps({
     "status_before": status_before,
@@ -536,8 +528,6 @@ print(json.dumps({
     "transfer_propagated": transfer_propagated,
     "mode_auto_overrides_fixed": mode_auto_overrides_fixed,
     "mode_manual_overrides_adaptive": mode_manual_overrides_adaptive,
-    "direct_click_auto": direct_click_auto,
-    "direct_click_manual": direct_click_manual,
 }))
 `)
 
@@ -549,8 +539,6 @@ print(json.dumps({
   assert.equal(result.transfer_propagated, true, 'transfer_pickup_item 内 TypeError 不得被吞成 transfer-unconfirmed')
   assert.equal(result.mode_auto_overrides_fixed, 'adaptive')
   assert.equal(result.mode_manual_overrides_adaptive, 'fixed')
-  assert.equal(result.direct_click_auto, true)
-  assert.equal(result.direct_click_manual, false)
 })
 
 test('P1-1 与 P1-2 回归：洗图重铸+点金动态计算 travel_overlap；制作空格扫描不污染画像；洗图非空格超时触发退避', () => {

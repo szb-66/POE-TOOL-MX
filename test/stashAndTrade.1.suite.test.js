@@ -112,8 +112,9 @@ test('收到事件时冻结资格与数据，关闭开关不撤销已接收事�
   item.quantity = 999
   service.settings.enabled = false
   assert.equal(await service.recordStashedItem(item, 'disabled:1'), false)
-  service.settings.enabled = true; service.settings.enhancements.loot = false
-  assert.equal(await service.recordStashedItem(item, 'off:1'), false)
+  service.settings.enabled = true; service.stopping = true
+  assert.equal(await service.recordStashedItem(item, 'stopping:1'), false)
+  service.stopping = false
   release(); await accepted
   assert.equal(service.snapshot().summary.todayLoot, 5)
 })

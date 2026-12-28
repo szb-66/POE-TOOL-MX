@@ -137,21 +137,6 @@ export const waitForDetectionStartup = (
 
 export const hasEnabledBlacklistRules = (blacklist = []) => hasEnabledBagBlacklistRules(blacklist)
 
-export const canUseDirectClickStash = ({
-  speedMode = 'adaptive',
-  visualOccupancyEnabled = false,
-  forceUniqueStash = false,
-  blacklist = [],
-  statisticsCollectionActive = false,
-  emptySlotModelAvailable = false
-} = {}) => (
-  (speedMode === 'adaptive' || Boolean(visualOccupancyEnabled)) &&
-  Boolean(emptySlotModelAvailable) &&
-  !forceUniqueStash &&
-  !statisticsCollectionActive &&
-  !hasEnabledBlacklistRules(blacklist)
-)
-
 export const DEFAULT_EMPTY_SLOT_THRESHOLD = 0.98
 export const DEFAULT_TAIL_EMPTY_SLOT_THRESHOLD = 0.85
 

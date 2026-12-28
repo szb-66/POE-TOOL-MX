@@ -645,13 +645,13 @@ export class MapTrackerService {
       await this.persistCurrentTransition({ forceActiveWrite: true })
     }
 
-    const explicitLoot = patch.enhancements && Object.hasOwn(patch.enhancements, 'loot')
+    // 回归地图追踪单一真相源：只要开启地图追踪即默认自动统计入库收益
     const nextEnhancements = {
       ...this.settings.enhancements,
-      ...(patch.enhancements || {})
+      ...(patch.enhancements || {}),
+      loot: true
     }
-    // 自动入库收益统计默认关闭，需由用户显式开启，避免开启地图追踪时静默拖慢极速直点入库
-    const nextLootInitialized = this.settings.lootInitialized || Boolean(explicitLoot)
+    const nextLootInitialized = true
 
     const nextValuation = patch.valuation
       ? {
@@ -700,7 +700,7 @@ export class MapTrackerService {
   }
 
   isStashCollectionActive() {
-    return Boolean(!this.stopping && this.settings?.enabled && this.settings?.enhancements?.loot)
+    return Boolean(!this.stopping && this.settings?.enabled)
   }
 
   /**
