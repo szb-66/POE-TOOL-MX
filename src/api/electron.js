@@ -1227,7 +1227,9 @@ export const electronApi = isElectron ? {
     setDevToolsVisible: (visible) => window.electronAPI.setDevToolsVisible?.(visible),
     getDevToolsVisible: () => window.electronAPI.getDevToolsVisible?.(),
     onDevToolsVisibilityChanged: (callback) => window.electronAPI.onDevToolsVisibilityChanged?.(callback) || (() => {}),
-    pickScreenCoordinate: () => window.electronAPI.pickScreenCoordinate?.(),
+    pickScreenCoordinate: (options) => window.electronAPI.pickScreenCoordinate?.(
+      options ? craftingIpcPayload(options) : undefined
+    ),
     pickScreenRegion: (options) => window.electronAPI.pickScreenRegion?.(craftingIpcPayload(options)),
     previewCalibration: (options) => window.electronAPI.previewCalibration?.(craftingIpcPayload(options)),
     closeCalibrationPreview: () => window.electronAPI.closeCalibrationPreview?.(),

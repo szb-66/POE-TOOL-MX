@@ -8,6 +8,7 @@ import {
 } from '../../../shared/craftingRuntimeConfig.js'
 import { normalizeBatchRecoveryCheckpoint } from '../crafting/batchRecovery.js'
 import { itemFootprintRegistry } from '../items/footprintRegistry.js'
+import { normalizeInventoryRegion } from '../../../shared/inventorySettings.js'
 
 const TEMPLATE_FILES = Object.freeze({
   items: 'crafting_template.py',
@@ -49,6 +50,7 @@ function validateAutoScanBatchConfig(batchConfig) {
   const validGrid = [inventory?.startPos?.x, inventory?.startPos?.y, inventory?.slotSize?.w, inventory?.slotSize?.h]
     .every(value => Number.isFinite(Number(value)) && Number(value) > 0)
   if (!validGrid) throw failure('自动扫包批量制作需要完整的背包网格配置')
+  const region = normalizeInventoryRegion(inventory?.region)
   return {
     enabled: true,
     mode: 'auto-scan',
@@ -56,7 +58,8 @@ function validateAutoScanBatchConfig(batchConfig) {
     categoryIds,
     inventory: {
       startPos: { x: Math.round(Number(inventory.startPos.x)), y: Math.round(Number(inventory.startPos.y)) },
-      slotSize: { w: Math.round(Number(inventory.slotSize.w)), h: Math.round(Number(inventory.slotSize.h)) }
+      slotSize: { w: Math.round(Number(inventory.slotSize.w)), h: Math.round(Number(inventory.slotSize.h)) },
+      ...(region ? { region } : {})
     },
     itemFootprints: itemFootprintRegistry.snapshot()
   }

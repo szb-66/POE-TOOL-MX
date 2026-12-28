@@ -293,7 +293,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ipcRenderer.on('devtools-visibility-changed', listener)
     return () => ipcRenderer.removeListener('devtools-visibility-changed', listener)
   },
-  pickScreenCoordinate: () => ipcRenderer.invoke('pick-screen-coordinate'),
+  pickScreenCoordinate: (options) => ipcRenderer.invoke('pick-screen-coordinate', options),
   pickScreenRegion: (options) => ipcRenderer.invoke('screen-picker-region', options),
   previewCalibration: (options) => ipcRenderer.invoke('window-preview-calibration', options),
   closeCalibrationPreview: () => ipcRenderer.invoke('window-close-calibration-preview'),

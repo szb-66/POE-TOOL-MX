@@ -7,14 +7,22 @@ import { fileURLToPath } from 'node:url'
 
 import {
   POE_HUD_FAUSTUS_GRID,
+  POE_HUD_NATIVE_INVENTORY_GRID,
   POE_HUD_REFERENCE_HEIGHT,
+  attachRelativeToPickedPoint,
   captureHudRelativePoint,
   captureHudRelativeRegion,
   estimateFaustusGridRegion,
+  estimateNativeInventoryGrid,
   normalizeHudRelativeMeta,
   resolveHudRelativePoint,
-  resolveHudRelativeRegion
+  resolveHudRelativeRegion,
+  resolvePickAnchorHint
 } from '../shared/poeHudGeometry.js'
+import {
+  normalizeInventoryRegion,
+  validateInventoryGridRegion
+} from '../shared/inventorySettings.js'
 import {
   buildCraftingRuntimeConfig,
   buildMapRollingRuntimeConfig,
@@ -23,7 +31,11 @@ import {
 import { createFaustusRunSnapshot } from '../shared/faustusConfig.js'
 import { normalizeFaustusConfig } from '../shared/faustusPricing.js'
 import { FaustusManager } from '../electron/modules/faustus/manager.js'
+import { prepareTrustedScriptRequest } from '../electron/modules/python/trustedScript.js'
+import { buildAutoScanBatchConfiguration } from '../src/domains/items/batchCrafting.js'
 import { normalizeSpecializedPreset } from '../src/utils/specializedCraftingPreset.js'
+import { createPinia, setActivePinia } from 'pinia'
+import { createServer } from 'vite'
 
 const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const readRepo = (rel) => readFileSync(path.join(projectRoot, rel), 'utf8')
@@ -381,4 +393,197 @@ test('浮士德 UI 规范护栏：一键自动定位弹窗打开不隐藏主窗�
   assert.doesNotMatch(openFn[0], /minimize|hide|activateGame|captureRegionPreview/i)
   // 浮士德页面严禁引入手工输入坐标数字框
   assert.doesNotMatch(view, /el-input-number|CoordinateConfigurationField/i)
+})
+
+test('P1-1: 背包 12×5 相对区域全链路（estimateNativeInventoryGrid -> normalizeInventoryRegion -> settingsStore -> 洗图 & auto-scan 批量做装）', async () => {
+  // 1) estimateNativeInventoryGrid 附带无累积误差右锚定 relative，normalizeInventoryRegion 完整保留且不污染老数据
+  const est1080 = estimateNativeInventoryGrid(BASE_1080P)
+  assert.ok(est1080?.region?.relative, '一键推算背包网格应附带 relative 元数据')
+  assert.equal(est1080.region.relative.anchor, 'right')
+  assert.equal(est1080.region.relative.normX, POE_HUD_NATIVE_INVENTORY_GRID.rightMargin)
+  assert.equal(est1080.region.relative.normY, POE_HUD_NATIVE_INVENTORY_GRID.top)
+  assert.equal(est1080.region.relative.normWidth, POE_HUD_NATIVE_INVENTORY_GRID.width)
+  assert.equal(est1080.region.relative.normHeight, POE_HUD_NATIVE_INVENTORY_GRID.height)
+
+  const normalizedWithRel = normalizeInventoryRegion(est1080.region)
+  assert.deepEqual(normalizedWithRel.relative, est1080.region.relative)
+
+  const normalizedLegacy = normalizeInventoryRegion({ left: 1272, top: 588, right: 1902, bottom: 851 })
+  assert.deepEqual(normalizedLegacy, { left: 1272, top: 588, right: 1902, bottom: 851 })
+  assert.equal('relative' in normalizedLegacy, false, '老用户无 relative 配置不应多出字段')
+
+  // 2) settingsStore 写入 -> 持久化 -> 重载完整保留 inventory.region.relative
+  const storageMap = new Map()
+  const prevLocalStorage = globalThis.localStorage
+  globalThis.localStorage = {
+    getItem: key => (storageMap.has(key) ? storageMap.get(key) : null),
+    setItem: (key, val) => storageMap.set(key, String(val)),
+    removeItem: key => storageMap.delete(key),
+    clear: () => storageMap.clear(),
+    key: i => [...storageMap.keys()][i] ?? null,
+    get length() { return storageMap.size }
+  }
+  const viteServer = await createServer({ server: { middlewareMode: true }, appType: 'custom', logLevel: 'silent' })
+  try {
+    setActivePinia(createPinia())
+    const { useSettingsStore } = await viteServer.ssrLoadModule('/src/domains/settings/settingsStore.js')
+    const store1 = useSettingsStore()
+    store1.updateInventorySettings({
+      startPos: est1080.startPos,
+      slotSize: est1080.slotSize,
+      region: est1080.region
+    })
+    assert.deepEqual(store1.inventory.region.relative, est1080.region.relative)
+
+    // 模拟重启重新加载 settingsStore
+    setActivePinia(createPinia())
+    const store2 = useSettingsStore()
+    assert.deepEqual(store2.inventory.region.relative, est1080.region.relative)
+
+    // 3) 洗图运行期：按 2K / 16:10 / 4K / 21:9 / 移窗实时重算背包网格，误差 <= 1px
+    for (const { label, rect } of TARGET_VIEWPORTS) {
+      const expected = estimateNativeInventoryGrid(rect)
+      const mapCfg = buildMapRollingRuntimeConfig({
+        serverId: 'cn',
+        globalShortcuts: { end: 'Alt+3' },
+        currencyPositions: {},
+        inventory: store2.inventory,
+        mapConfig: { targetKind: 'atlas', method: 'alchemy', match: {} },
+        filePaths: {},
+        gameClientRect: rect
+      })
+      assert.ok(Math.abs(mapCfg.gridConfig.startX - expected.startPos.x) <= 1, `${label} 洗图 startX 超差`)
+      assert.ok(Math.abs(mapCfg.gridConfig.startY - expected.startPos.y) <= 1, `${label} 洗图 startY 超差`)
+      assert.ok(Math.abs(mapCfg.gridConfig.offsetX - expected.slotSize.w) <= 1, `${label} 洗图 offsetX 超差`)
+      assert.ok(Math.abs(mapCfg.gridConfig.offsetY - expected.slotSize.h) <= 1, `${label} 洗图 offsetY 超差`)
+      assert.ok(Math.abs(mapCfg.gridConfig.region.left - expected.region.left) <= 1, `${label} 洗图 region.left 超差`)
+      assert.ok(Math.abs(mapCfg.gridConfig.region.right - expected.region.right) <= 1, `${label} 洗图 region.right 超差`)
+      assert.equal('relative' in mapCfg.gridConfig.region, false, '下发给 Python 的 region 保持纯净扁平物理坐标')
+    }
+
+    // 4) 批量做装 auto-scan：手动框选背包 -> buildAutoScanBatchConfiguration -> prepareTrustedScriptRequest -> 实时重算
+    const manualPicked = validateInventoryGridRegion({ left: 1272, top: 588, right: 1902, bottom: 851 })
+    assert.equal(manualPicked.valid, true)
+    const manualWithRel = captureHudRelativeRegion(manualPicked.grid.region, BASE_1080P, 'right')
+    const manualInventory = {
+      startPos: manualPicked.grid.startPos,
+      slotSize: manualPicked.grid.slotSize,
+      region: { ...manualPicked.grid.region, relative: manualWithRel.relative }
+    }
+    const preset = { moduleTwo: { enabled: true, mode: 'chaos', affixGroups: [] }, moduleThree: {}, moduleEldritch: {} }
+    const batchBuilt = buildAutoScanBatchConfiguration({
+      categoryIds: ['ring'],
+      preset,
+      inventory: manualInventory
+    })
+    assert.equal(batchBuilt.valid, true)
+    assert.deepEqual(batchBuilt.config.inventory.region.relative, manualWithRel.relative)
+    assert.equal(hasRelativeCraftingPositions({ batchConfig: batchBuilt.config }), true)
+
+    const fakeSender = {}
+    const fakeWin = { isDestroyed: () => false, webContents: fakeSender }
+    const rectUwShifted = { left: 160, top: 90, width: 3440, height: 1440 }
+    const expectedUw = estimateNativeInventoryGrid(rectUwShifted)
+    const trusted = prepareTrustedScriptRequest({
+      event: { sender: fakeSender },
+      mainWindow: fakeWin,
+      filePaths: { tempDir: process.cwd(), itemInfoFile: 'temp/a.txt', itemInfoResultFile: 'temp/b.json' },
+      gameClientRect: rectUwShifted,
+      config: {
+        mode: 'items',
+        preset,
+        generationConfig: {
+          globalShortcuts: { end: 'Alt+3' },
+          currencyPositions: {},
+          itemPosition: manualInventory.startPos,
+          batchConfig: batchBuilt.config
+        }
+      }
+    })
+    assert.ok(trusted.generationConfig.batchConfig.inventory.region.relative, 'validateAutoScanBatchConfig 必须保留 inventory.region.relative')
+    const runtimeInv = trusted.runtimeConfig.batchConfig.inventory
+    assert.ok(Math.abs(runtimeInv.startPos.x - expectedUw.startPos.x) <= 1, 'auto-scan 21:9+移窗 startPos.x 超差')
+    assert.ok(Math.abs(runtimeInv.startPos.y - expectedUw.startPos.y) <= 1, 'auto-scan 21:9+移窗 startPos.y 超差')
+    assert.ok(Math.abs(runtimeInv.slotSize.w - expectedUw.slotSize.w) <= 1, 'auto-scan 21:9+移窗 slotSize.w 超差')
+    assert.ok(Math.abs(runtimeInv.slotSize.h - expectedUw.slotSize.h) <= 1, 'auto-scan 21:9+移窗 slotSize.h 超差')
+    assert.ok(Math.abs(runtimeInv.region.left - expectedUw.region.left) <= 1, 'auto-scan 21:9+移窗 region.left 超差')
+    assert.ok(Math.abs(trusted.runtimeConfig.positions.item.x - expectedUw.startPos.x) <= 1, 'auto-scan 首格 item 坐标应同步重算')
+    assert.equal('relative' in runtimeInv.region, false)
+
+    // 无实时客户区时无缝回退原物理坐标
+    const fallbackCraft = buildCraftingRuntimeConfig({
+      serverId: 'cn',
+      globalShortcuts: { end: 'Alt+3' },
+      currencyPositions: {},
+      itemPosition: manualInventory.startPos,
+      preset,
+      batchConfig: batchBuilt.config,
+      filePaths: {},
+      gameClientRect: null
+    })
+    assert.deepEqual(fallbackCraft.batchConfig.inventory.startPos, manualInventory.startPos)
+    assert.deepEqual(fallbackCraft.batchConfig.inventory.slotSize, manualInventory.slotSize)
+    assert.deepEqual(fallbackCraft.batchConfig.inventory.region, { left: 1272, top: 588, right: 1902, bottom: 851 })
+  } finally {
+    await viteServer.close()
+    if (prevLocalStorage === undefined) delete globalThis.localStorage
+    else globalThis.localStorage = prevLocalStorage
+  }
+})
+
+test('P1-2: pick-screen-coordinate 支持可选 anchorHint，消除 16:10 与 21:9 切换下花园工艺台偏右槽位/按钮 680 边带误判', () => {
+  // 真实 PoE 1 花园工艺台为左锚定超宽面板：装备槽与「工艺(非绑定)」按钮中心落在 ~745·s（> 680·s 边带）
+  const rect1610 = { left: 0, top: 0, width: 2560, height: 1600 } // s = 1600 / 1080 ≈ 1.4815
+  const rect219 = { left: 0, top: 0, width: 3440, height: 1440 }  // s = 1440 / 1080 ≈ 1.3333
+  const s1610 = rect1610.height / POE_HUD_REFERENCE_HEIGHT
+  const s219 = rect219.height / POE_HUD_REFERENCE_HEIGHT
+
+  // 16:10 下采集花园工艺台装备槽 (745·s, 492·s) 与「工艺(非绑定)」按钮 (745·s, 732·s)
+  const slot1610 = { x: Math.round(745 * s1610), y: Math.round(492 * s1610) }
+  const btn1610 = { x: Math.round(745 * s1610), y: Math.round(732 * s1610) }
+
+  // 对比证明：不传 anchorHint（走 auto 680 边带）会被误判为 center，切到 21:9 时漂移 > 400px！
+  const blindAuto = captureHudRelativePoint(btn1610, rect1610)
+  assert.equal(blindAuto.relative.anchor, 'center', '745·s 超过 680 边带，盲判会落入 center')
+  const blindOn219 = resolveHudRelativePoint(blindAuto, rect219)
+  assert.ok(Math.abs(blindOn219.x - Math.round(745 * s219)) > 300, '盲判为 center 在 16:10 -> 21:9 会严重漂移')
+
+  // 显式透传 anchorHint: 'left' 后，16:10 <-> 21:9 双向换算误差均 <= 1px
+  const slotLeft = captureHudRelativePoint(slot1610, rect1610, 'left')
+  const btnLeft = captureHudRelativePoint(btn1610, rect1610, 'left')
+  assert.equal(slotLeft.relative.anchor, 'left')
+  assert.equal(btnLeft.relative.anchor, 'left')
+
+  const slotOn219 = resolveHudRelativePoint(slotLeft, rect219)
+  const btnOn219 = resolveHudRelativePoint(btnLeft, rect219)
+  assert.ok(Math.abs(slotOn219.x - Math.round(745 * s219)) <= 1, `16:10 -> 21:9 花园装备槽 X 超差: ${slotOn219.x}`)
+  assert.ok(Math.abs(slotOn219.y - Math.round(492 * s219)) <= 1, `16:10 -> 21:9 花园装备槽 Y 超差: ${slotOn219.y}`)
+  assert.ok(Math.abs(btnOn219.x - Math.round(745 * s219)) <= 1, `16:10 -> 21:9 花园工艺按钮 X 超差: ${btnOn219.x}`)
+  assert.ok(Math.abs(btnOn219.y - Math.round(732 * s219)) <= 1, `16:10 -> 21:9 花园工艺按钮 Y 超差: ${btnOn219.y}`)
+
+  // 21:9 再次采集（显式 left）逆映射回 16:10 误差 <= 1px
+  const btnBack1610 = resolveHudRelativePoint(captureHudRelativePoint(btnOn219, rect219, 'left'), rect1610)
+  assert.ok(Math.abs(btnBack1610.x - btn1610.x) <= 1 && Math.abs(btnBack1610.y - btn1610.y) <= 1, '21:9 -> 16:10 逆映射超差')
+
+  // IPC 辅助直接测试：resolvePickAnchorHint 与 attachRelativeToPickedPoint 完整透传 anchorHint 并兼容无参/非法值
+  assert.equal(resolvePickAnchorHint(undefined), 'auto')
+  assert.equal(resolvePickAnchorHint({ anchorHint: 'left' }), 'left')
+  assert.equal(resolvePickAnchorHint({ anchorHint: 'invalid' }), 'auto')
+  const enrichedLeft = attachRelativeToPickedPoint({ success: true, canceled: false, x: btn1610.x, y: btn1610.y }, rect1610, { anchorHint: 'left' })
+  assert.equal(enrichedLeft.relative.anchor, 'left')
+  const enrichedAuto = attachRelativeToPickedPoint({ success: true, canceled: false, x: btn1610.x, y: btn1610.y }, rect1610)
+  assert.equal(enrichedAuto.relative.anchor, 'center')
+  const enrichedCanceled = attachRelativeToPickedPoint({ canceled: true }, rect1610, { anchorHint: 'left' })
+  assert.deepEqual(enrichedCanceled, { canceled: true })
+
+  // 静态接线护栏：preload / electronApi / ipc/window / SpecializedCraftingPanel 完整透传 anchorHint
+  const preloadSrc = readRepo('electron/preload.cjs')
+  const apiSrc = readRepo('src/api/electron.js')
+  const ipcWinSrc = readRepo('electron/modules/ipc/window.js')
+  const specializedSrc = readRepo('src/domains/items/components/SpecializedCraftingPanel.vue')
+  assert.match(preloadSrc, /pickScreenCoordinate:\s*\(options\)\s*=>\s*ipcRenderer\.invoke\('pick-screen-coordinate',\s*options\)/)
+  assert.match(apiSrc, /pickScreenCoordinate:\s*\(options\)\s*=>\s*window\.electronAPI\.pickScreenCoordinate\?\./)
+  assert.match(ipcWinSrc, /ipcMain\.handle\('pick-screen-coordinate',\s*async\s*\(_event,\s*options\s*=\s*null\)/)
+  assert.match(specializedSrc, /pickScreenCoordinate\(\{\s*anchorHint\s*\}\)/)
+  assert.match(specializedSrc, /props\.kind === 'harvest'[\s\S]*?'left'/)
 })

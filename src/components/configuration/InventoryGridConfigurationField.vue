@@ -148,7 +148,7 @@
 <script setup>
 import { computed, ref, watch } from 'vue'
 import { electronApi } from '@/api/electron'
-import { estimateNativeInventoryGrid } from '../../../shared/poeHudGeometry.js'
+import { estimateNativeInventoryGrid, resolveHudRelativeRegion } from '../../../shared/poeHudGeometry.js'
 import { resolveInventoryPreviewRegion } from '../../../shared/inventorySettings.js'
 import CalibrationVisualExample from './CalibrationVisualExample.vue'
 import inventoryGridExample from '@/assets/images/title-calibration/inventory-grid-example.webp'
@@ -261,7 +261,16 @@ async function captureSavedGridPreview() {
   capturingPreview.value = true
   inlinePreviewError.value = ''
   try {
-    const region = resolveInventoryPreviewRegion(props.inventory)
+    let region = resolveInventoryPreviewRegion(props.inventory)
+    if (region?.relative) {
+      try {
+        const bounds = await electronApi.window.getGameClientBounds?.()
+        if (bounds?.success && bounds.clientRect) {
+          const resolved = resolveHudRelativeRegion(region, bounds.clientRect)
+          if (resolved) region = resolved
+        }
+      } catch { /* 回退已保存物理坐标 */ }
+    }
     if (!region) throw new Error('当前背包网格坐标无效，请重新框选')
     const shot = await electronApi.window.captureRegionPreview?.({
       region,

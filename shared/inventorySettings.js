@@ -1,3 +1,5 @@
+import { normalizeHudRelativeMeta } from './hudRelativeMeta.js'
+
 export const EMPTY_SLOT_THRESHOLD = Object.freeze({
   min: 1,
   max: 60,
@@ -38,7 +40,14 @@ export function normalizeInventoryRegion(region) {
   const right = Math.round(Math.max(rawLeft, rawRight))
   const bottom = Math.round(Math.max(rawTop, rawBottom))
   if (right <= left || bottom <= top) return null
-  return { left, top, right, bottom }
+  const relative = normalizeHudRelativeMeta(region.relative, { requireSize: true })
+  return {
+    left,
+    top,
+    right,
+    bottom,
+    ...(relative ? { relative } : {})
+  }
 }
 
 export function validateInventoryGridRegion(region) {

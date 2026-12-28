@@ -11,12 +11,28 @@
  */
 
 import { validateInventoryGridRegion } from './inventorySettings.js'
+import {
+  HUD_RELATIVE_ANCHORS,
+  MIN_GAME_CLIENT_HEIGHT,
+  MIN_GAME_CLIENT_WIDTH,
+  POE_HUD_REFERENCE_HEIGHT,
+  normalizeHudRelativeMeta
+} from './hudRelativeMeta.js'
 
-export const POE_HUD_REFERENCE_HEIGHT = 1080
-export const MIN_GAME_CLIENT_WIDTH = 640
-export const MIN_GAME_CLIENT_HEIGHT = 360
+export {
+  HUD_RELATIVE_ANCHORS,
+  MIN_GAME_CLIENT_HEIGHT,
+  MIN_GAME_CLIENT_WIDTH,
+  POE_HUD_REFERENCE_HEIGHT,
+  normalizeHudRelativeMeta
+}
 export const POE_HUD_SIDE_PANEL_ANCHOR_BAND = 680
-export const HUD_RELATIVE_ANCHORS = Object.freeze(['left', 'right', 'center'])
+export const POE_HUD_NATIVE_INVENTORY_GRID = Object.freeze({
+  rightMargin: 18,
+  top: 588,
+  width: 630,
+  height: 262.5
+})
 
 // 1080p 基准下的悬浮控制按钮组参考锚点（按游戏客户区高度 s = height / 1080 等比缩放）：
 // - 左侧仓库底部工具条：左缘对齐仓库面板左侧（12·s），顶缘紧贴文件夹仓库网格底缘（790·s）下方横条处（796·s），底缘位于搜索框（~890·s）上方
@@ -167,10 +183,10 @@ export function estimateNativeInventoryGrid(clientRect) {
   const client = normalizeGameClientRect(clientRect)
   if (!client) return null
   const scale = client.height / POE_HUD_REFERENCE_HEIGHT
-  const gridWidth = 630 * scale
-  const gridHeight = 262.5 * scale
-  const rightMargin = 18 * scale
-  const topOffset = 588 * scale
+  const gridWidth = POE_HUD_NATIVE_INVENTORY_GRID.width * scale
+  const gridHeight = POE_HUD_NATIVE_INVENTORY_GRID.height * scale
+  const rightMargin = POE_HUD_NATIVE_INVENTORY_GRID.rightMargin * scale
+  const topOffset = POE_HUD_NATIVE_INVENTORY_GRID.top * scale
 
   const rawRegion = clampRegionToClient({
     left: client.right - rightMargin - gridWidth,
@@ -181,8 +197,21 @@ export function estimateNativeInventoryGrid(clientRect) {
 
   const validation = validateInventoryGridRegion(rawRegion)
   if (!validation.valid || !validation.grid) return null
+  const relative = {
+    anchor: 'right',
+    normX: POE_HUD_NATIVE_INVENTORY_GRID.rightMargin,
+    normY: POE_HUD_NATIVE_INVENTORY_GRID.top,
+    normWidth: POE_HUD_NATIVE_INVENTORY_GRID.width,
+    normHeight: POE_HUD_NATIVE_INVENTORY_GRID.height,
+    baseClientHeight: client.height,
+    baseClientWidth: client.width
+  }
   return {
     ...validation.grid,
+    region: {
+      ...validation.grid.region,
+      relative
+    },
     ratio: validation.ratio,
     scale
   }
@@ -447,47 +476,6 @@ function inferHudAnchor(pointX, client, anchorHint = 'auto') {
 }
 
 /**
- * 校验并规范化相对游戏客户区的 HUD 归一化锚点元数据；非法时返回 null。
- */
-export function normalizeHudRelativeMeta(raw, { requireSize = false } = {}) {
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
-  const anchor = String(raw.anchor || '').trim()
-  if (!HUD_RELATIVE_ANCHORS.includes(anchor)) return null
-  const normX = finite(raw.normX)
-  const normY = finite(raw.normY)
-  const baseClientHeight = Math.round(finite(raw.baseClientHeight))
-  const baseClientWidth = Math.round(finite(raw.baseClientWidth))
-  if (![normX, normY, baseClientHeight, baseClientWidth].every(Number.isFinite)) return null
-  if (baseClientHeight < MIN_GAME_CLIENT_HEIGHT || baseClientWidth < MIN_GAME_CLIENT_WIDTH) return null
-  if (normY < -200 || normY > 1400 || Math.abs(normX) > 4000) return null
-
-  const hasSize = raw.normWidth !== undefined || raw.normHeight !== undefined
-  if (requireSize || hasSize) {
-    const normWidth = finite(raw.normWidth)
-    const normHeight = finite(raw.normHeight)
-    if (!Number.isFinite(normWidth) || !Number.isFinite(normHeight) || normWidth <= 0 || normHeight <= 0) return null
-    if (normWidth > 4000 || normHeight > 1400) return null
-    return {
-      anchor,
-      normX: round4(normX),
-      normY: round4(normY),
-      normWidth: round4(normWidth),
-      normHeight: round4(normHeight),
-      baseClientHeight,
-      baseClientWidth
-    }
-  }
-
-  return {
-    anchor,
-    normX: round4(normX),
-    normY: round4(normY),
-    baseClientHeight,
-    baseClientWidth
-  }
-}
-
-/**
  * 将屏幕物理坐标点结合当前游戏客户区矩形，计算并附带保存跨分辨率/跨宽高比/可移动窗口的相对锚点元数据。
  * 保留原始物理 { x, y } 字段，无法获取有效客户区或点位在客户区外时自动退化为纯绝对坐标。
  */
@@ -525,6 +513,24 @@ export function captureHudRelativePoint(point, clientBounds, anchorHint = 'auto'
       baseClientWidth: client.width
     }
   }
+}
+
+export function resolvePickAnchorHint(options = null) {
+  const hint = typeof options === 'string'
+    ? options.trim()
+    : String(options?.anchorHint || '').trim()
+  return HUD_RELATIVE_ANCHORS.includes(hint) ? hint : 'auto'
+}
+
+export function attachRelativeToPickedPoint(result, clientBounds, options = null) {
+  if (!result || result.canceled || result.success === false) return result
+  if (!clientBounds) return result
+  const anchorHint = resolvePickAnchorHint(options)
+  const captured = captureHudRelativePoint({ x: result.x, y: result.y }, clientBounds, anchorHint)
+  if (captured?.relative) {
+    return { ...result, relative: captured.relative }
+  }
+  return result
 }
 
 /**

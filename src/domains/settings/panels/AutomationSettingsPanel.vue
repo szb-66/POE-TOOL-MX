@@ -253,6 +253,7 @@ import {
   TIMING_MODE_LABELS
 } from '../../../../shared/operationDelay.js'
 import { EMPTY_SLOT_THRESHOLD, validateInventoryGridRegion } from '../../../../shared/inventorySettings.js'
+import { captureHudRelativeRegion } from '../../../../shared/poeHudGeometry.js'
 import { electronApi } from '@/api/electron'
 import { updateBagRuntimeConfig } from '@/utils/bagService'
 
@@ -411,11 +412,19 @@ async function handlePickBagGrid() {
       return
     }
     const { grid } = validation
+    let regionWithRelative = { ...grid.region }
+    try {
+      const bounds = await electronApi.window.getGameClientBounds?.()
+      if (bounds?.success && bounds.clientRect) {
+        const captured = captureHudRelativeRegion(grid.region, bounds.clientRect, 'right')
+        if (captured?.relative) regionWithRelative = { ...grid.region, relative: captured.relative }
+      }
+    } catch { /* 获取客户区失败时保留纯物理区域 */ }
     const candidate = {
       ...settingsStore.inventory,
       startPos: { ...grid.startPos },
       slotSize: { ...grid.slotSize },
-      region: { ...grid.region }
+      region: regionWithRelative
     }
     const commitResult = await updateBagRuntimeConfig({ inventory: candidate })
     if (!commitResult.success) {

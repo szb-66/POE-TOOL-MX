@@ -166,6 +166,7 @@ export function hasRelativeCraftingPositions(config = {}) {
   if (normalizeHudRelativeMeta(config.itemPosition?.relative)) return true
   if (normalizeHudRelativeMeta(config.actionPosition?.relative)) return true
   if (normalizeHudRelativeMeta(config.inventory?.region?.relative, { requireSize: true })) return true
+  if (normalizeHudRelativeMeta(config.batchConfig?.inventory?.region?.relative, { requireSize: true })) return true
   if (config.currencyPositions && typeof config.currencyPositions === 'object') {
     for (const val of Object.values(config.currencyPositions)) {
       if (normalizeHudRelativeMeta(val?.relative)) return true
@@ -174,61 +175,109 @@ export function hasRelativeCraftingPositions(config = {}) {
   return false
 }
 
+function resolveRuntimeInventoryGrid(inventory = {}, { cols = 12, rows = 5, gameClientRect = null } = {}) {
+  const safeCols = Math.max(1, Math.trunc(Number(cols) || 12))
+  const safeRows = Math.max(1, Math.trunc(Number(rows) || 5))
+  const storedRegion = normalizeInventoryRegion(inventory?.region)
+  const resolved = storedRegion?.relative && gameClientRect
+    ? resolveHudRelativeRegion(storedRegion, gameClientRect)
+    : null
+  if (resolved?.source === 'relative') {
+    const region = {
+      left: resolved.left,
+      top: resolved.top,
+      right: resolved.right,
+      bottom: resolved.bottom
+    }
+    const width = region.right - region.left
+    const height = region.bottom - region.top
+    return {
+      resolvedFromRelative: true,
+      startPos: {
+        x: Math.round(region.left + width / (safeCols * 2)),
+        y: Math.round(region.top + height / (safeRows * 2))
+      },
+      slotSize: {
+        w: Math.round(width / safeCols),
+        h: Math.round(height / safeRows)
+      },
+      region
+    }
+  }
+  const plainRegion = storedRegion
+    ? { left: storedRegion.left, top: storedRegion.top, right: storedRegion.right, bottom: storedRegion.bottom }
+    : null
+  return {
+    resolvedFromRelative: false,
+    startPos: {
+      x: Math.floor(Number(inventory?.startPos?.x) || 0),
+      y: Math.floor(Number(inventory?.startPos?.y) || 0)
+    },
+    slotSize: {
+      w: Math.floor(Number(inventory?.slotSize?.w) || 0),
+      h: Math.floor(Number(inventory?.slotSize?.h) || 0)
+    },
+    region: plainRegion
+  }
+}
+
 function normalizeDpiScaleFactor(dpiScale) {
   return Math.min(3, Math.max(1, Number(dpiScale) || 1))
 }
 
-function normalizeBatchConfig(batchConfig, affixItemLevelRequirements) {
-  const safeBatchConfig = batchConfig?.enabled ? (
-    batchConfig.mode === 'auto-scan'
-      ? {
-          enabled: true,
-          mode: 'auto-scan',
-          batchId: String(batchConfig.batchId || ''),
-          categoryIds: [...new Set((batchConfig.categoryIds || []).map(String).filter(Boolean))],
-          completedIds: [],
-          skippedIds: [],
-          targets: [],
-          inventory: {
-            startPos: {
-              x: Math.floor(Number(batchConfig.inventory?.startPos?.x) || 0),
-              y: Math.floor(Number(batchConfig.inventory?.startPos?.y) || 0)
-            },
-            slotSize: {
-              w: Math.floor(Number(batchConfig.inventory?.slotSize?.w) || 0),
-              h: Math.floor(Number(batchConfig.inventory?.slotSize?.h) || 0)
-            },
-            ...(normalizeInventoryRegion(batchConfig.inventory?.region)
-              ? { region: normalizeInventoryRegion(batchConfig.inventory.region) }
-              : {})
+function normalizeBatchConfig(batchConfig, affixItemLevelRequirements, gameClientRect = null) {
+  let safeBatchConfig
+  if (batchConfig?.enabled) {
+    if (batchConfig.mode === 'auto-scan') {
+      const resolvedInventory = resolveRuntimeInventoryGrid(batchConfig.inventory, {
+        cols: 12,
+        rows: 5,
+        gameClientRect
+      })
+      safeBatchConfig = {
+        enabled: true,
+        mode: 'auto-scan',
+        batchId: String(batchConfig.batchId || ''),
+        categoryIds: [...new Set((batchConfig.categoryIds || []).map(String).filter(Boolean))],
+        completedIds: [],
+        skippedIds: [],
+        targets: [],
+        inventory: {
+          startPos: resolvedInventory.startPos,
+          slotSize: resolvedInventory.slotSize,
+          ...(resolvedInventory.region ? { region: resolvedInventory.region } : {})
+        }
+      }
+    } else {
+      safeBatchConfig = {
+        enabled: true,
+        mode: 'snapshot',
+        batchId: String(batchConfig.batchId || ''),
+        scanId: String(batchConfig.scanId || ''),
+        snapshotFingerprint: String(batchConfig.snapshotFingerprint || ''),
+        recovering: Boolean(batchConfig.recovering),
+        completedIds: (batchConfig.completedIds || []).map(String),
+        skippedIds: (batchConfig.skippedIds || []).map(String),
+        targets: (batchConfig.targets || []).map((target) => ({
+          id: String(target.id || ''),
+          categoryId: String(target.categoryId || ''),
+          baseType: String(target.baseType || ''),
+          displayName: String(target.displayName || target.baseType || ''),
+          x: Number(target.x),
+          y: Number(target.y),
+          width: Number(target.width),
+          height: Number(target.height),
+          footprintSource: String(target.footprintSource || ''),
+          position: {
+            x: Math.floor(Number(target.position?.x) || 0),
+            y: Math.floor(Number(target.position?.y) || 0)
           }
-        }
-      : {
-          enabled: true,
-          mode: 'snapshot',
-          batchId: String(batchConfig.batchId || ''),
-          scanId: String(batchConfig.scanId || ''),
-          snapshotFingerprint: String(batchConfig.snapshotFingerprint || ''),
-          recovering: Boolean(batchConfig.recovering),
-          completedIds: (batchConfig.completedIds || []).map(String),
-          skippedIds: (batchConfig.skippedIds || []).map(String),
-          targets: (batchConfig.targets || []).map((target) => ({
-            id: String(target.id || ''),
-            categoryId: String(target.categoryId || ''),
-            baseType: String(target.baseType || ''),
-            displayName: String(target.displayName || target.baseType || ''),
-            x: Number(target.x),
-            y: Number(target.y),
-            width: Number(target.width),
-            height: Number(target.height),
-            footprintSource: String(target.footprintSource || ''),
-            position: {
-              x: Math.floor(Number(target.position?.x) || 0),
-              y: Math.floor(Number(target.position?.y) || 0)
-            }
-          }))
-        }
-  ) : { enabled: false, mode: 'snapshot', targets: [] }
+        }))
+      }
+    }
+  } else {
+    safeBatchConfig = { enabled: false, mode: 'snapshot', targets: [] }
+  }
 
   safeBatchConfig.affixItemLevelRequirements = affixItemLevelRequirements
   return safeBatchConfig
@@ -323,6 +372,10 @@ export function buildCraftingRuntimeConfig(config = {}) {
     : []
 
   const resolvedPythonRules = sanitizePythonRulesSnapshot(pythonRules || localizationSnapshot?.pythonRules || null)
+  const normalizedBatch = normalizeBatchConfig(batchConfig, affixItemLevelRequirements, gameClientRect)
+  const effectiveItemPosition = normalizedBatch.enabled && normalizedBatch.mode === 'auto-scan' && !normalizeHudRelativeMeta(itemPosition?.relative)
+    ? normalizedBatch.inventory.startPos
+    : safeItemPosition
 
   return {
     schemaVersion: 1,
@@ -344,7 +397,7 @@ export function buildCraftingRuntimeConfig(config = {}) {
     shortcuts,
     positions: {
       currencies: safeCurrencyPositions,
-      item: safeItemPosition,
+      item: effectiveItemPosition,
       action: safeActionPosition
     },
     requiredCurrencyTypes: buildCraftingCurrencyPreflight(preset),
@@ -353,7 +406,7 @@ export function buildCraftingRuntimeConfig(config = {}) {
     pythonRules: resolvedPythonRules,
     stashTabSelection: normalizedStashTabSelection,
     craftingKind,
-    batchConfig: normalizeBatchConfig(batchConfig, affixItemLevelRequirements),
+    batchConfig: normalizedBatch,
     crafting: {
       checkInitialItem: preset?.checkInitialItem !== false,
       affix: {
@@ -413,30 +466,21 @@ export function buildMapRollingRuntimeConfig(config = {}) {
   const safeCurrencyPositions = normalizeCurrencyPositions(currencyPositions, gameClientRect)
 
   const grid = mapConfig.grid || {}
-  const resolvedInventoryRegion = inventory?.region?.relative && gameClientRect
-    ? resolveHudRelativeRegion(inventory.region, gameClientRect)
-    : null
-  const inventoryRegion = normalizeInventoryRegion(resolvedInventoryRegion || inventory?.region)
   const gridCols = grid.cols || 12
   const gridRows = grid.rows || 5
-  const resolvedSlotW = resolvedInventoryRegion?.source === 'relative'
-    ? Math.round((inventoryRegion.right - inventoryRegion.left) / gridCols)
-    : (inventory?.slotSize?.w || 0)
-  const resolvedSlotH = resolvedInventoryRegion?.source === 'relative'
-    ? Math.round((inventoryRegion.bottom - inventoryRegion.top) / gridRows)
-    : (inventory?.slotSize?.h || 0)
+  const resolvedInventory = resolveRuntimeInventoryGrid(inventory, {
+    cols: gridCols,
+    rows: gridRows,
+    gameClientRect
+  })
   const finalGridConfig = {
     rows: gridRows,
     cols: gridCols,
-    startX: resolvedInventoryRegion?.source === 'relative'
-      ? Math.round(inventoryRegion.left + (inventoryRegion.right - inventoryRegion.left) / (gridCols * 2))
-      : (inventory?.startPos?.x || 0),
-    startY: resolvedInventoryRegion?.source === 'relative'
-      ? Math.round(inventoryRegion.top + (inventoryRegion.bottom - inventoryRegion.top) / (gridRows * 2))
-      : (inventory?.startPos?.y || 0),
-    offsetX: resolvedSlotW,
-    offsetY: resolvedSlotH,
-    ...(inventoryRegion ? { region: inventoryRegion } : {}),
+    startX: resolvedInventory.startPos.x,
+    startY: resolvedInventory.startPos.y,
+    offsetX: resolvedInventory.slotSize.w,
+    offsetY: resolvedInventory.slotSize.h,
+    ...(resolvedInventory.region ? { region: resolvedInventory.region } : {}),
     emptySlotThreshold: normalizeEmptySlotThreshold(inventory?.emptySlotThreshold)
   }
 

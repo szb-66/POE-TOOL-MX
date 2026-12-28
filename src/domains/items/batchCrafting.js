@@ -1,4 +1,5 @@
 import { enabledAffixGroupItemLevelRequirements } from '../../../shared/affixConfig.js'
+import { normalizeInventoryRegion } from '../../../shared/inventorySettings.js'
 
 export const BATCH_CRAFTING_CATEGORIES = Object.freeze([
   { id: 'helmet', label: '头盔' },
@@ -98,6 +99,7 @@ export function buildAutoScanBatchConfiguration({ categoryIds, preset, inventory
   if (!compatibility.valid) return compatibility
   const layoutCheck = validateBatchInventoryLayout([], inventory)
   if (!layoutCheck.valid) return layoutCheck
+  const region = normalizeInventoryRegion(inventory?.region)
   return {
     valid: true,
     config: {
@@ -107,7 +109,8 @@ export function buildAutoScanBatchConfiguration({ categoryIds, preset, inventory
       categoryIds: selected,
       inventory: {
         startPos: { x: Math.round(Number(inventory.startPos.x)), y: Math.round(Number(inventory.startPos.y)) },
-        slotSize: { w: Math.round(Number(inventory.slotSize.w)), h: Math.round(Number(inventory.slotSize.h)) }
+        slotSize: { w: Math.round(Number(inventory.slotSize.w)), h: Math.round(Number(inventory.slotSize.h)) },
+        ...(region ? { region } : {})
       },
       completedIds: [],
       skippedIds: [],

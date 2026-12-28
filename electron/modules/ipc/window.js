@@ -15,7 +15,9 @@ import { batchRecoveryStore } from '../crafting/batchRecovery.js'
 import { getGameClientPhysicalBounds } from '../system/gameDpi.js'
 import { overlayFontScaleState } from '../window/overlayFontScaleState.js'
 import { resolveOverlayFontScaleFactor } from '../../../shared/overlayFontScale.js'
-import { captureHudRelativePoint } from '../../../shared/poeHudGeometry.js'
+import { attachRelativeToPickedPoint, resolvePickAnchorHint } from '../../../shared/poeHudGeometry.js'
+
+export { attachRelativeToPickedPoint, resolvePickAnchorHint }
 
 export function registerWindowHandlers(window, { windowActivation, windowClose, exitDiagnostics, python, gameWindowTitles, server, mapTrackerOverlay } = {}) {
   const { getMainWindow, getOverlayWindow, closeOverlayWindow, armOverlayOutsideClickClose, disarmOverlayOutsideClickClose } = window
@@ -127,7 +129,7 @@ export function registerWindowHandlers(window, { windowActivation, windowClose, 
     return { visible: window.getDevToolsVisible() }
   })
 
-  ipcMain.handle('pick-screen-coordinate', async () => {
+  ipcMain.handle('pick-screen-coordinate', async (_event, options = null) => {
     const result = await window.pickScreenCoordinate()
     if (!result || result.canceled || result.success === false) return result
     try {
@@ -138,10 +140,7 @@ export function registerWindowHandlers(window, { windowActivation, windowClose, 
         currentServerId: server?.id || server?.mode || ''
       })
       if (bounds?.success && bounds.clientRect) {
-        const captured = captureHudRelativePoint({ x: result.x, y: result.y }, bounds.clientRect)
-        if (captured?.relative) {
-          return { ...result, relative: captured.relative }
-        }
+        return attachRelativeToPickedPoint(result, bounds.clientRect, options)
       }
     } catch {
       // 获取游戏客户区失败时安全退化为纯物理坐标

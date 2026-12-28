@@ -101,7 +101,10 @@ async function pickCoordinate(target) {
   if (picking.value) return
   picking.value = target
   try {
-    const result = await electronApi.window.pickScreenCoordinate()
+    // PoE 1 园艺工艺台整体贴左缘展开，中间装备槽与工艺按钮落在 ~730·s > 680·s，必须显式左锚定；
+    // 精华仓底部中央装备槽亦固定在左侧仓库面板内，目标精华保留 auto 以同时兼容精华仓与背包。
+    const anchorHint = props.kind === 'harvest' || target === 'item' ? 'left' : 'auto'
+    const result = await electronApi.window.pickScreenCoordinate({ anchorHint })
     if (!result || result.canceled) return
     if (result.success === false) throw new Error(result.error?.message || '坐标选取失败')
     const point = result.relative

@@ -318,6 +318,7 @@ import { useMapTrackerStore } from '@/stores/mapTracker'
 import { CURRENCY_NAMES } from '@/utils/constants'
 import { validateInventoryGridRegion } from '../../../shared/inventorySettings.js'
 import {
+  captureHudRelativeRegion,
   estimateNativeInventoryGrid,
   estimateOrbSamplePoints,
   estimatePortalClickPoint,
@@ -460,7 +461,10 @@ async function pickPoint(type) {
   if (picking.value) return
   picking.value = props.issue.editorId
   try {
-    const result = await electronApi.window.pickScreenCoordinate()
+    const pickOptions = type === 'essence-item' || type === 'harvest-item' || type === 'harvest-action'
+      ? { anchorHint: 'left' }
+      : undefined
+    const result = await electronApi.window.pickScreenCoordinate(pickOptions)
     if (!result || result.canceled) return
     if (result.success === false) throw new Error(result.error?.message || '坐标选取失败')
     const point = result.relative
@@ -494,8 +498,16 @@ async function pickInventoryGrid() {
       throw new Error(validation.error || '选区无法换算背包网格，请重新框选')
     }
     const { grid } = validation
+    let regionWithRelative = { ...grid.region }
+    try {
+      const bounds = await electronApi.window.getGameClientBounds?.()
+      if (bounds?.success && bounds.clientRect) {
+        const captured = captureHudRelativeRegion(grid.region, bounds.clientRect, 'right')
+        if (captured?.relative) regionWithRelative = { ...grid.region, relative: captured.relative }
+      }
+    } catch { /* 获取客户区失败时保留纯物理区域 */ }
     const response = await updateBagRuntimeConfig({
-      inventory: { ...settings.inventory, startPos: grid.startPos, slotSize: grid.slotSize, region: grid.region }
+      inventory: { ...settings.inventory, startPos: grid.startPos, slotSize: grid.slotSize, region: regionWithRelative }
     })
     if (!response?.success) throw new Error(response?.error || '保存背包网格失败')
     ElMessage.success(`已框选背包网格：首格 (${grid.startPos.x}, ${grid.startPos.y})，单格 ${grid.slotSize.w}×${grid.slotSize.h}`)
@@ -790,7 +802,8 @@ async function pickCombatPoint(target) {
   if (picking.value) return
   picking.value = target === 'portal' ? 'combat.portal' : `combat.${target}`
   try {
-    const result = await electronApi.window.pickScreenCoordinate()
+    const anchorHint = target === 'portal' ? 'center' : (target === 'mana' ? 'right' : 'left')
+    const result = await electronApi.window.pickScreenCoordinate({ anchorHint })
     if (!result || result.canceled) return
     if (result.success === false) throw new Error(result.error?.message || '坐标选取失败')
     const point = { x: result.x, y: result.y }
