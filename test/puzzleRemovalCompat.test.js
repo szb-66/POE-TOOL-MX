@@ -138,6 +138,15 @@ test('老用户停留在已移除的 /puzzle 路由或旧 chart 预设时安全�
   assert.equal(existsSync(new URL('../electron/modules/puzzle', import.meta.url)), false)
   assert.equal(existsSync(new URL('../shared/chartModsData.js', import.meta.url)), false)
 
+  // 4. index.html standalonePaths 已切换为 /recognition-feedback-overlay 且不再残留旧海图浮窗路径
+  const indexHtml = readRepo('index.html')
+  const standaloneMatch = indexHtml.match(/const standalonePaths = new Set\(\[([\s\S]*?)\]\)/)
+  assert.ok(standaloneMatch, 'index.html 应定义 standalonePaths')
+  const standaloneBlock = standaloneMatch[1]
+  assert.match(standaloneBlock, /'\/recognition-feedback-overlay'/)
+  assert.doesNotMatch(standaloneBlock, /'\/puzzle-overlay'/)
+  assert.doesNotMatch(standaloneBlock, /'\/chart-recognition-feedback'/)
+
   for (const serverId of ['cn', 'international']) {
     const ctx = serverContext(serverId)
     assert.equal('puzzle' in ctx.capabilities, false)
