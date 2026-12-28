@@ -5,7 +5,7 @@
  */
 import fs from 'node:fs/promises'
 import path from 'node:path'
-import { evaluateVariantMarketPrices } from '../../../src/utils/atlasTree/variantPricing.js'
+import { evaluateVariantMarketPrices } from '../../../shared/atlasTreeVariantPricing.js'
 import { parsePoeNinjaLeagues, pickDefaultInternationalLeague } from '../faustus/internationalDcRate.js'
 
 const DEFAULT_CACHE_TTL_MS = 15 * 60 * 1000
