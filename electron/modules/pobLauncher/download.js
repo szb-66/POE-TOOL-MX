@@ -61,6 +61,9 @@ const CHARM_FEED = `${GITHUB}/Chuanhsing/PoeCharm/commits/main.atom`
 const headers = { 'User-Agent': 'PoE-CN-Helper-PobLauncher', Accept: 'text/html,application/atom+xml' }
 const MAX_METADATA_BYTES = 10 * 1024 * 1024
 const MAX_REDIRECTS = 10
+const DEFAULT_DOWNLOAD_RESPONSE_TIMEOUT_MS = 60 * 1000
+const DEFAULT_DOWNLOAD_IDLE_TIMEOUT_MS = 90 * 1000
+const DEFAULT_DOWNLOAD_TOTAL_TIMEOUT_MS = 60 * 60 * 1000
 const isNetworkHttpStatus = status => status === 403 || status === 407 || status === 408 || status === 429 || (status >= 500 && status <= 526)
 
 function requestTextWithFinalUrl(net, url, { headers: reqHeaders, signal } = {}) {
@@ -231,15 +234,23 @@ export async function resolveRelease(component, { signal, fetchImpl } = {}) {
 }
 
 export async function download(release, destination, onProgress = () => {}, {
-  signal,
+  signal: parentSignal,
   fetchImpl,
-  resolveArchiveTotal = resolveGithubArchiveUncompressedTotal
+  resolveArchiveTotal = resolveGithubArchiveUncompressedTotal,
+  responseTimeoutMs = DEFAULT_DOWNLOAD_RESPONSE_TIMEOUT_MS,
+  idleTimeoutMs = DEFAULT_DOWNLOAD_IDLE_TIMEOUT_MS,
+  totalTimeoutMs = DEFAULT_DOWNLOAD_TOTAL_TIMEOUT_MS
 } = {}) {
   const activeFetch = typeof fetchImpl === 'function' ? fetchImpl : globalThis.fetch
-  signal = combinedSignal(signal, 15 * 60 * 1000)
+  const downloadController = new AbortController()
+  const signal = downloadController.signal
   const archiveRef = parseCodeloadArchiveUrl(release.url)
   const sizeController = archiveRef ? new AbortController() : null
-  const onParentAbort = () => sizeController?.abort(signal.reason)
+  const onParentAbort = () => {
+    const reason = parentSignal?.reason || new DOMException('用户已停止操作', 'AbortError')
+    if (!downloadController.signal.aborted) downloadController.abort(reason)
+    sizeController?.abort(reason)
+  }
   let resolvedUncompressedTotal = 0
   let completed = false
   let received = 0
@@ -247,10 +258,58 @@ export async function download(release, destination, onProgress = () => {}, {
   let maxPercent = -1
   let zipMeter = null
   let emitProgress = () => {}
+  let responseTimer = null
+  let idleTimer = null
+  let totalTimer = null
+  let lastActivityAt = Date.now()
+
+  const clearResponseTimer = () => {
+    if (responseTimer) {
+      clearTimeout(responseTimer)
+      responseTimer = null
+    }
+  }
+  const clearIdleTimer = () => {
+    if (idleTimer) {
+      clearTimeout(idleTimer)
+      idleTimer = null
+    }
+  }
+  const clearTotalTimer = () => {
+    if (totalTimer) {
+      clearTimeout(totalTimer)
+      totalTimer = null
+    }
+  }
+  const abortWithTimeout = message => {
+    if (!downloadController.signal.aborted) {
+      downloadController.abort(new DOMException(message, 'TimeoutError'))
+    }
+  }
+  // 单定时器自校准无数据停滞超时，避免高频 chunk 重建定时器，同时支持 600MB+ 大包慢速稳定下载。
+  const armIdleTimer = () => {
+    clearIdleTimer()
+    if (completed || signal.aborted || !(idleTimeoutMs > 0)) return
+    const remaining = idleTimeoutMs - (Date.now() - lastActivityAt)
+    if (remaining <= 0) {
+      abortWithTimeout('下载长时间无数据响应')
+      return
+    }
+    idleTimer = setTimeout(armIdleTimer, remaining)
+  }
+
+  if (parentSignal?.aborted) {
+    onParentAbort()
+  } else if (parentSignal) {
+    parentSignal.addEventListener('abort', onParentAbort, { once: true })
+  }
+
+  if (!signal.aborted && totalTimeoutMs > 0) {
+    totalTimer = setTimeout(() => abortWithTimeout('下载总时长超时'), totalTimeoutMs)
+  }
 
   if (sizeController) {
     if (signal.aborted) sizeController.abort(signal.reason)
-    else signal.addEventListener('abort', onParentAbort, { once: true })
     resolveArchiveTotal(archiveRef, { signal: sizeController.signal, fetchImpl: activeFetch }).then(uncompressedTotal => {
       if (completed || signal.aborted || total > 0 || !(uncompressedTotal > 0)) return
       resolvedUncompressedTotal = uncompressedTotal
@@ -259,11 +318,15 @@ export async function download(release, destination, onProgress = () => {}, {
   }
 
   try {
+    if (!signal.aborted && responseTimeoutMs > 0) {
+      responseTimer = setTimeout(() => abortWithTimeout('下载连接超时'), responseTimeoutMs)
+    }
     const response = await activeFetch(release.url, {
       signal,
       redirect: 'follow',
       headers: { 'User-Agent': headers['User-Agent'] }
     })
+    clearResponseTimer()
     if (!response.ok || !response.body) {
       const status = Number(response.status) || 0
       throw Object.assign(new Error(`安装包下载失败（HTTP ${status}）`), {
@@ -300,7 +363,11 @@ export async function download(release, destination, onProgress = () => {}, {
       onProgress({ received, total, unit: 'bytes', percent: computePercent(), speed: currentSpeed(now) })
     }
 
+    lastActivityAt = Date.now()
+    armIdleTimer()
+
     const meter = new Transform({ transform(chunk, _encoding, callback) {
+      if (chunk.length > 0) lastActivityAt = Date.now()
       received += chunk.length
       if (received > 2 * 1024 ** 3) return callback(new Error('安装包超过大小限制'))
       hash.update(chunk)
@@ -311,12 +378,21 @@ export async function download(release, destination, onProgress = () => {}, {
       callback(null, chunk)
     } })
     await pipeline(toNodeReadable(response.body), meter, createWriteStream(destination, { flags: 'wx' }), { signal })
+    clearIdleTimer()
     if (release.digest && release.digest !== `sha256:${hash.digest('hex')}`) throw new Error('安装包校验失败')
     completed = true
     onProgress({ received, total: total || received, unit: 'bytes', percent: 100, speed: 0 })
+  } catch (error) {
+    if (!parentSignal?.aborted && signal.aborted && signal.reason?.name === 'TimeoutError') {
+      throw signal.reason
+    }
+    throw error
   } finally {
     completed = true
-    signal.removeEventListener('abort', onParentAbort)
+    clearResponseTimer()
+    clearIdleTimer()
+    clearTotalTimer()
+    parentSignal?.removeEventListener('abort', onParentAbort)
     sizeController?.abort()
   }
 }

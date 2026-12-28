@@ -1990,6 +1990,110 @@ test('Electron net.fetch 注入链路贯通版本查询、流式下载与进度�
   assert.match(createServicesSource, /createElectronNetFetch\(net\)/)
   assert.match(createServicesSource, /new PobLauncherService\(\{[^}]*fetchImpl:\s*pobLauncherFetch/)
 })
+
+test('大包下载区分建连超时、无数据停滞超时与总时长上限，持续传输不被误掐断', async t => {
+  const { Readable } = await import('node:stream')
+  const { temp } = await fixture(t)
+  const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
+
+  // 1. 持续有数据流：总耗时超过单次 idleTimeoutMs（80ms）仍正常完成下载
+  const slowChunks = [Buffer.from('part-1-'), Buffer.from('part-2-'), Buffer.from('part-3')]
+  const expected = Buffer.concat(slowChunks)
+  const expectedDigest = `sha256:${createHash('sha256').update(expected).digest('hex')}`
+  const slowDest = path.join(temp, 'slow-ok.zip')
+  await download(
+    { version: 'v2.69.1', url: 'https://github.com/PathOfBuildingCommunity/PathOfBuilding/releases/download/v2.69.1/PathOfBuildingCommunity-Portable.zip', digest: expectedDigest },
+    slowDest,
+    () => {},
+    {
+      responseTimeoutMs: 500,
+      idleTimeoutMs: 80,
+      totalTimeoutMs: 5000,
+      fetchImpl: async () => ({
+        ok: true,
+        status: 200,
+        headers: new Headers({ 'content-length': String(expected.length) }),
+        body: Readable.from((async function * () {
+          for (const chunk of slowChunks) {
+            await sleep(35)
+            yield chunk
+          }
+        })())
+      })
+    }
+  )
+  assert.deepEqual(await fs.readFile(slowDest), expected)
+
+  // 2. 等待响应头超时迅速失败并抛出 TimeoutError
+  const headerTimeoutDest = path.join(temp, 'header-timeout.zip')
+  await assert.rejects(
+    download(
+      { version: 'v2.69.1', url: 'https://github.com/PathOfBuildingCommunity/PathOfBuilding/releases/download/v2.69.1/PathOfBuildingCommunity-Portable.zip' },
+      headerTimeoutDest,
+      () => {},
+      {
+        responseTimeoutMs: 40,
+        idleTimeoutMs: 500,
+        totalTimeoutMs: 5000,
+        fetchImpl: (_url, { signal }) => new Promise((_resolve, reject) => {
+          signal.addEventListener('abort', () => reject(signal.reason), { once: true })
+        })
+      }
+    ),
+    err => err?.name === 'TimeoutError'
+  )
+
+  // 3. 流式下载中途断流停滞超过 idleTimeoutMs 迅速失败并抛出 TimeoutError
+  const stallDest = path.join(temp, 'stall-timeout.zip')
+  await assert.rejects(
+    download(
+      { version: 'v2.69.1', url: 'https://github.com/PathOfBuildingCommunity/PathOfBuilding/releases/download/v2.69.1/PathOfBuildingCommunity-Portable.zip' },
+      stallDest,
+      () => {},
+      {
+        responseTimeoutMs: 500,
+        idleTimeoutMs: 60,
+        totalTimeoutMs: 5000,
+        fetchImpl: async () => ({
+          ok: true,
+          status: 200,
+          headers: new Headers({ 'content-length': '1024' }),
+          body: new Readable({
+            read() {
+              if (!this._sentFirst) {
+                this._sentFirst = true
+                this.push(Buffer.from('first-chunk'))
+              }
+            }
+          })
+        })
+      }
+    ),
+    err => err?.name === 'TimeoutError'
+  )
+
+  // 4. 用户主动取消仍返回 AbortError，不误报为 TimeoutError
+  const cancelController = new AbortController()
+  const cancelDest = path.join(temp, 'user-cancel.zip')
+  setTimeout(() => cancelController.abort(new DOMException('用户已停止操作', 'AbortError')), 25)
+  await assert.rejects(
+    download(
+      { version: 'v2.69.1', url: 'https://github.com/PathOfBuildingCommunity/PathOfBuilding/releases/download/v2.69.1/PathOfBuildingCommunity-Portable.zip' },
+      cancelDest,
+      () => {},
+      {
+        signal: cancelController.signal,
+        responseTimeoutMs: 500,
+        idleTimeoutMs: 500,
+        totalTimeoutMs: 5000,
+        fetchImpl: (_url, { signal }) => new Promise((_resolve, reject) => {
+          signal.addEventListener('abort', () => reject(signal.reason), { once: true })
+        })
+      }
+    ),
+    err => err?.name === 'AbortError'
+  )
+})
 })()
 
 // === Merged from pobLauncherIpc.test.js ===
@@ -2156,6 +2260,8 @@ test('正常态保持精简且不含敏感措辞，网络失败时展示精准�
   const alert = view.find(node => node.props.type === 'error')
   assert.ok(alert)
   assert.equal(alert.props.title, networkFallback)
+  assert.match(view.text(view.root), /选择目录.*在线 PoB/)
+  assert.doesNotMatch(view.text(view.root), /VPN|科学上网|梯子/i)
   assert.equal(installBtn().props.disabled, false)
 })
 function mountPanel(api) {

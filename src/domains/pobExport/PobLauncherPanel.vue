@@ -59,6 +59,9 @@
     <p v-if="!busy && state.message && !error" class="status-message" role="status">{{ state.message }}</p>
     <el-alert v-if="state.warning" :title="state.warning" type="warning" show-icon :closable="false" />
     <el-alert v-if="error" class="launcher-alert" :title="error" type="error" show-icon :closable="false" />
+    <p v-if="isGithubNetworkError" class="hint error-recovery-hint">
+      如果当前网络不便直连 GitHub，也可以先手动下载解压 PoB / PoeCharm 后点击上方「选择目录」直接关联；若仅需使用构筑诊断，可前往「构筑诊断与优化」切换免安装的「在线 PoB」模式。
+    </p>
     <el-button v-if="error" class="retry" :disabled="busy" size="small" @click="perform('getState')">重新检测</el-button>
   </section>
 </template>
@@ -83,6 +86,7 @@ const requestedOperation = ref('')
 const stopPending = ref(false)
 const error = ref('')
 const busy = computed(() => pending.value || state.value.busy)
+const isGithubNetworkError = computed(() => Boolean(error.value && /GitHub|海外下载源/i.test(error.value)))
 const isOfficialInstalled = computed(() => state.value.pob?.installKind === 'installed')
 const canDualLaunch = computed(() => Boolean(state.value.charm?.installed && state.value.pob?.installed))
 const canStartPob = computed(() => Boolean(state.value.pob?.installed))
