@@ -381,13 +381,14 @@ test('GameLocalizationSettings 使用官网版/Steam版分段切换，无重复�
   assert.ok(segmented)
   assert.deepEqual(segmented.props.options, [
     { label: '官网版', value: 'standalone' },
-    { label: 'Steam 版', value: 'steam' }
+    { label: 'Steam 版', value: 'steam' },
+    { label: 'Epic 版', value: 'epic' }
   ])
   assert.equal(segmented.props.modelValue, 'standalone')
   assert.equal(view.find(node => node.type === 'input').props['model-value'], 'E:\\POE Guojifu')
 
   const fullText = view.text(view.root)
-  assert.match(fullText, /支持 Steam 与官网独立客户端本体简繁汉化/)
+  assert.match(fullText, /支持 Steam、Epic 与官网独立客户端本体简繁汉化/)
   assert.match(fullText, /官网独立客户端（Content\.ggpk）/)
   assert.match(fullText, /官网独立客户端暂不支持市集翻译/)
   assert.match(fullText, /PackCheck\.exe/)
@@ -479,7 +480,7 @@ test('LocalizationService 双版本路径记忆、旧配置兼容、自动探测
   const initial = service.getStatus()
   assert.equal(initial.clientKind, 'standalone')
   assert.equal(initial.gameDirectory, path.resolve(standaloneDir))
-  assert.deepEqual(initial.gameDirectories, { standalone: path.resolve(standaloneDir), steam: '' })
+  assert.deepEqual(initial.gameDirectories, { standalone: path.resolve(standaloneDir), steam: '', epic: '' })
   assert.equal(initial.mode, 'simplified')
   assert.equal(initial.mappingState, 'active')
   assert.equal(helperCalls, 0)
@@ -488,7 +489,7 @@ test('LocalizationService 双版本路径记忆、旧配置兼容、自动探测
   const steamEmpty = await service.selectClient({ clientKind: 'steam' })
   assert.equal(steamEmpty.clientKind, 'steam')
   assert.equal(steamEmpty.gameDirectory, '')
-  assert.deepEqual(steamEmpty.gameDirectories, { standalone: path.resolve(standaloneDir), steam: '' })
+  assert.deepEqual(steamEmpty.gameDirectories, { standalone: path.resolve(standaloneDir), steam: '', epic: '' })
   assert.equal(steamEmpty.mode, null)
   assert.equal(steamEmpty.preferredMode, null)
   assert.equal(steamEmpty.mappingState, 'none')
@@ -503,7 +504,7 @@ test('LocalizationService 双版本路径记忆、旧配置兼容、自动探测
   // 4. 在官网版下手选 Steam 目录（或反之）应被明确拒绝且不覆盖原路径
   await assert.rejects(service.selectClient({ clientKind: 'standalone', gameDirectory: steamDir }), /所选目录为 Steam 版/)
   await assert.rejects(service.selectClient({ clientKind: 'steam', gameDirectory: standaloneDir }), /所选目录为官网独立客户端/)
-  assert.deepEqual(service.getStatus().gameDirectories, { standalone: path.resolve(standaloneDir), steam: '' })
+  assert.deepEqual(service.getStatus().gameDirectories, { standalone: path.resolve(standaloneDir), steam: '', epic: '' })
 
   // 5. 自动探测发现双装后，切换未配置 Steam 版仅填充 Steam 自身路径且不自动打补丁
   discoveredGames = [
@@ -517,7 +518,8 @@ test('LocalizationService 双版本路径记忆、旧配置兼容、自动探测
   assert.equal(steamDetected.gameDirectory, path.resolve(steamDir))
   assert.deepEqual(steamDetected.gameDirectories, {
     standalone: path.resolve(standaloneDir),
-    steam: path.resolve(steamDir)
+    steam: path.resolve(steamDir),
+    epic: ''
   })
   assert.equal(steamDetected.mode, null)
   assert.equal(steamDetected.mappingState, 'none')
@@ -932,7 +934,8 @@ test('官网版原型汉化残留只读安全核验：验证通过自动激活�
   // Legacy settings.json migrated BOTH standalone and steam paths cleanly.
   assert.deepEqual(service.gameDirectories, {
     standalone: standaloneDir,
-    steam: steamDir
+    steam: steamDir,
+    epic: ''
   })
 
   // Wait for read-only background cryptographic verification to finish.

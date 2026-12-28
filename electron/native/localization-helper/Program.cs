@@ -72,7 +72,7 @@ public static class Program {
         if (error is IOException) {
             int win32 = error.HResult & 0xFFFF;
             return win32 switch {
-                0x0020 or 0x0021 => new("LOCALIZATION_FAILED", "游戏资源文件正被其他程序占用（例如游戏、Steam 或后台更新服务），请关闭相关程序后重试", "file_locked", safePhase, errorType),
+                0x0020 or 0x0021 => new("LOCALIZATION_FAILED", "游戏资源文件正被其他程序占用（例如游戏、Steam/Epic 或后台更新服务），请关闭相关程序后重试", "file_locked", safePhase, errorType),
                 0x0013 => new("LOCALIZATION_FAILED", "游戏所在磁盘处于只读或还原保护状态，无法写入汉化文件", "read_only_filesystem", safePhase, errorType),
                 0x0027 or 0x0070 => new("LOCALIZATION_FAILED", "游戏或缓存所在磁盘空间不足，请清理空间后重试", "disk_full", safePhase, errorType),
                 _ => new("LOCALIZATION_FAILED", "读写游戏文件失败（可能被占用、处于只读保护或连接中断），请检查磁盘状态后重试", "io_error", safePhase, errorType)
@@ -81,10 +81,10 @@ public static class Program {
         if (error is InvalidDataException) {
             string msg = error.Message ?? "";
             if (msg is "DAT full-string probe mismatch" or "DAT replacement readback mismatch") {
-                return new("LOCALIZATION_FAILED", "游戏英文文本校验未通过（客户端可能已预装第三方汉化或版本异常），请先在 Steam 验证游戏文件完整性，或运行官网版目录内的 PackCheck.exe 修复后重试", "dat_probe_mismatch", safePhase, errorType);
+                return new("LOCALIZATION_FAILED", "游戏英文文本校验未通过（客户端可能已预装第三方汉化或版本异常），请先在 Steam 或 Epic Games Launcher 验证游戏文件完整性，或运行官网版目录内的 PackCheck.exe 修复后重试", "dat_probe_mismatch", safePhase, errorType);
             }
             if (msg.StartsWith("DAT ", StringComparison.Ordinal)) {
-                return new("LOCALIZATION_FAILED", "游戏文本表结构与当前汉化组件版本不匹配（游戏可能未更新或已被第三方修改），请在 Steam 验证游戏文件完整性或运行官网版 PackCheck.exe，并更新流放助手后重试", "dat_schema_mismatch", safePhase, errorType);
+                return new("LOCALIZATION_FAILED", "游戏文本表结构与当前汉化组件版本不匹配（游戏可能未更新或已被第三方修改），请在 Steam 或 Epic Games Launcher 验证游戏文件完整性或运行官网版 PackCheck.exe，并更新流放助手后重试", "dat_schema_mismatch", safePhase, errorType);
             }
             if (msg == "Candidate readback mismatch") {
                 return new("LOCALIZATION_FAILED", "汉化补丁生成后回读校验失败，未修改游戏文件；请重试或查看本机诊断", "candidate_readback_mismatch", safePhase, errorType);
@@ -93,7 +93,7 @@ public static class Program {
                 return new("LOCALIZATION_FAILED", "官网版 Content.ggpk 资源容器校验失败（文件可能损坏、版本变更或被第三方修改），请先运行游戏目录内的 PackCheck.exe 修复后重试", "ggpk_format_invalid", safePhase, errorType);
             }
             if (msg.Contains("bundle", StringComparison.OrdinalIgnoreCase) || msg.Contains("index", StringComparison.OrdinalIgnoreCase) || msg.StartsWith("Directory path", StringComparison.Ordinal)) {
-                return new("LOCALIZATION_FAILED", "游戏资源索引或资源包格式校验失败（文件可能损坏或被第三方修改），请先在 Steam 验证游戏文件完整性或运行官网版 PackCheck.exe 修复后重试", "bundle_format_invalid", safePhase, errorType);
+                return new("LOCALIZATION_FAILED", "游戏资源索引或资源包格式校验失败（文件可能损坏或被第三方修改），请先在 Steam 或 Epic Games Launcher 验证游戏文件完整性或运行官网版 PackCheck.exe 修复后重试", "bundle_format_invalid", safePhase, errorType);
             }
             return new("LOCALIZATION_FAILED", "游戏资源读取或格式校验失败，请查看本机诊断并验证游戏文件", "data_invalid", safePhase, errorType);
         }
@@ -122,10 +122,34 @@ public static class Program {
             || File.Exists(Path.Combine(full, "PathOfExile_x64.exe"))
             || File.Exists(Path.Combine(full, "PathOfExile.exe"));
     }
+    internal static bool IsPoe2EpicDirectory(string full) {
+        return File.Exists(Path.Combine(full, "PathOfExile2.exe"))
+            || File.Exists(Path.Combine(full, "PathOfExile2_x64.exe"))
+            || File.Exists(Path.Combine(full, "PathOfExile2EGS.exe"))
+            || File.Exists(Path.Combine(full, "PathOfExile2_x64EGS.exe"));
+    }
+    internal static bool IsEpicDirectoryLayout(string full) {
+        if (IsPoe2EpicDirectory(full)) return false;
+        if (File.Exists(Path.Combine(full, "PathOfExileTencent.exe")) || File.Exists(Path.Combine(full, "PathOfExile_x64Tencent.exe"))) return false;
+        bool hasExe = File.Exists(Path.Combine(full, "PathOfExileEGS.exe")) || File.Exists(Path.Combine(full, "PathOfExile_x64EGS.exe"));
+        if (!hasExe) return false;
+        return File.Exists(Path.Combine(full, "Bundles2", "_.index.bin"))
+            || File.Exists(Path.Combine(full, "Content.ggpk"));
+    }
+    /// <summary>Resolve the resource layout from actual files on disk (loose Bundles2 wins when present).</summary>
+    internal static bool UsesGgpkLayout(string gameDirectory) {
+        string full = Path.TrimEndingDirectorySeparator(Path.GetFullPath(gameDirectory));
+        bool hasLooseIndex = File.Exists(Path.Combine(full, "Bundles2", "_.index.bin"));
+        if (hasLooseIndex) return false;
+        return File.Exists(Path.Combine(full, "Content.ggpk"));
+    }
     internal static string DetectClientKind(string gameDirectory) {
         string full = Path.TrimEndingDirectorySeparator(Path.GetFullPath(gameDirectory));
         if (IsTencentCnDirectory(full)) {
             return "wegame_cn";
+        }
+        if (IsEpicDirectoryLayout(full)) {
+            return "epic";
         }
         string? parentName = Directory.GetParent(full)?.Name;
         string? steamapps = Directory.GetParent(full)?.Parent?.FullName;
@@ -143,7 +167,7 @@ public static class Program {
         return "steam";
     }
     internal static BundleIndex Open(string game, bool paths = true, string? indexPath = null, byte[]? indexBytes = null) {
-        if (DetectClientKind(game) == "standalone") {
+        if (UsesGgpkLayout(game)) {
             string ggpkPath = Path.Combine(game, "Content.ggpk");
             byte[] raw = indexBytes ?? (indexPath != null ? NativeBundleValidation.ReadIndex(indexPath) : GgpkArchive.ReadIndexBytes(ggpkPath));
             return new BundleIndex(new MemoryStream(raw), false, paths, new GgpkReadOnlyBundleFactory(ggpkPath));
@@ -233,7 +257,7 @@ public static class Program {
         }
         bool isHelperApplied = snapshot?.Applied == true;
 
-        byte[] rawIndex = clientKind == "standalone"
+        byte[] rawIndex = UsesGgpkLayout(game)
             ? GgpkArchive.ReadIndexBytes(Path.Combine(game, "Content.ggpk"))
             : NativeBundleValidation.ReadIndex(Path.Combine(game, "Bundles2", "_.index.bin"));
         string indexHash = Hash(rawIndex);
@@ -466,7 +490,7 @@ public static class Program {
         // Always rebuild from the same-version pre-apply backup, never stack patches.
         var prefix=typeof(BundleIndex).GetField("CUSTOM_BUNDLE_BASE_PATH",System.Reflection.BindingFlags.Static|System.Reflection.BindingFlags.Public) ?? throw new UserError("原生组件未包含受管bundle路径支持");
         prefix.SetValue(null,"PoEHelper/"+generation+"/");
-        IBundleFactory factory = transaction.ClientKind == "standalone"
+        IBundleFactory factory = transaction.UsesGgpk
             ? new GgpkStageBundleFactory(Path.Combine(game, "Content.ggpk"), stage, "PoEHelper/" + generation + "/")
             : new StageFactory(Path.Combine(game, "Bundles2"), stage, "PoEHelper/" + generation + "/");
         string candidate=Path.Combine(stage,"_.index.bin");

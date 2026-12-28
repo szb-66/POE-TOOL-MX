@@ -9,6 +9,12 @@ import {
   inspectSteamGame,
   probeGameProcesses
 } from './steam.js'
+import {
+  discoverEpicGames,
+  inspectEpicGame,
+  isEpicDirectoryLayout,
+  isPoe2EpicDirectory
+} from './epic.js'
 
 const runFile = promisify(execFile)
 
@@ -101,13 +107,15 @@ export function isTencentCnDirectory(gameDirectory, { exists = fs.existsSync } =
  * 识别当前运行或已定位的游戏客户端形态：
  * 同时兼容目录路径字符串 (gameDirectory, opts) 与结构化上下文对象
  * ({ serverId, executablePath, processName, gameDirectory, clientKind }, opts)，
- * 返回严格枚举 'wegame_cn' | 'steam' | 'standalone' | 'unknown'。
+ * 返回严格枚举 'wegame_cn' | 'steam' | 'standalone' | 'epic' | 'unknown'。
  */
 export function detectGameClientKind(input = {}, { exists = fs.existsSync } = {}) {
   if (typeof input === 'string') {
     if (!path.isAbsolute(input)) return 'unknown'
     const gameRoot = path.resolve(input)
     if (isTencentCnDirectory(gameRoot, { exists })) return 'wegame_cn'
+    if (isPoe2EpicDirectory(gameRoot, { exists })) return 'unknown'
+    if (isEpicDirectoryLayout(gameRoot, { exists })) return 'epic'
     if (isSteamDirectoryLayout(gameRoot, exists)) return 'steam'
     if (exists(path.join(gameRoot, 'Content.ggpk'))) return 'standalone'
     if (exists(path.join(gameRoot, 'Bundles2', '_.index.bin'))) return 'steam'
@@ -124,7 +132,7 @@ export function detectGameClientKind(input = {}, { exists = fs.existsSync } = {}
   } = input
 
   const explicit = String(clientKind || '').trim().toLowerCase()
-  if (explicit === 'wegame_cn' || explicit === 'steam' || explicit === 'standalone') {
+  if (explicit === 'wegame_cn' || explicit === 'steam' || explicit === 'standalone' || explicit === 'epic') {
     return explicit
   }
 
@@ -149,6 +157,25 @@ export function detectGameClientKind(input = {}, { exists = fs.existsSync } = {}
   }
 
   if (
+    procLower.includes('pathofexile2')
+    || exeLower.includes('pathofexile2')
+    || procLower.includes('poe2')
+  ) {
+    return 'unknown'
+  }
+
+  if (
+    procLower.includes('pathofexileegs')
+    || procLower.includes('pathofexile_x64egs')
+    || exeLower.includes('pathofexileegs')
+    || exeLower.includes('pathofexile_x64egs')
+    || exeLower.includes('\\epic games\\')
+    || dirLower.includes('\\epic games\\')
+  ) {
+    return 'epic'
+  }
+
+  if (
     procLower.includes('steam')
     || exeLower.includes('pathofexilesteam')
     || exeLower.includes('pathofexile_x64steam')
@@ -163,6 +190,12 @@ export function detectGameClientKind(input = {}, { exists = fs.existsSync } = {}
     try {
       if (isTencentCnDirectory(candidateDir, { exists })) {
         return 'wegame_cn'
+      }
+      if (isPoe2EpicDirectory(candidateDir, { exists })) {
+        return 'unknown'
+      }
+      if (isEpicDirectoryLayout(candidateDir, { exists })) {
+        return 'epic'
       }
       if (isSteamDirectoryLayout(candidateDir, exists)) {
         return 'steam'
@@ -259,8 +292,14 @@ export function inspectStandaloneGame(gameDirectory, { exists = fs.existsSync, s
   if (isTencentCnDirectory(gameRoot, { exists })) {
     throw new Error('所选目录为国服客户端，游戏汉化仅支持国际服客户端')
   }
+  if (isPoe2EpicDirectory(gameRoot, { exists })) {
+    throw new Error('所选目录为流放之路 2 客户端，游戏汉化仅支持流放之路 1 国际服客户端')
+  }
   if (isSteamDirectoryLayout(gameRoot, exists)) {
     throw new Error('所选目录为 Steam 国际服客户端，请按 Steam 模式检测')
+  }
+  if (isEpicDirectoryLayout(gameRoot, { exists })) {
+    throw new Error('所选目录为 Epic 国际服客户端，请按 Epic 版模式检测')
   }
   const ggpkPath = path.join(gameRoot, 'Content.ggpk')
   if (!exists(ggpkPath)) throw new Error('官网独立客户端目录缺少 Content.ggpk')
@@ -286,11 +325,17 @@ export function inspectStandaloneGame(gameDirectory, { exists = fs.existsSync, s
 
 export function inspectGameClient(gameDirectory, { readFile = fs.readFileSync, exists = fs.existsSync, stat = fs.statSync } = {}) {
   if (typeof gameDirectory !== 'string' || !path.isAbsolute(gameDirectory)) {
-    throw new Error('请选择有效的国际服游戏安装目录（Steam 或官网独立客户端）')
+    throw new Error('请选择有效的国际服游戏安装目录（Steam、Epic 或官网独立客户端）')
   }
   const gameRoot = path.resolve(gameDirectory)
   if (isTencentCnDirectory(gameRoot, { exists })) {
     throw new Error('所选目录为国服客户端，游戏汉化仅支持国际服客户端')
+  }
+  if (isPoe2EpicDirectory(gameRoot, { exists })) {
+    throw new Error('所选目录为流放之路 2 客户端，游戏汉化仅支持流放之路 1 国际服客户端')
+  }
+  if (isEpicDirectoryLayout(gameRoot, { exists })) {
+    return inspectEpicGame(gameRoot, { exists })
   }
   if (isSteamDirectoryLayout(gameRoot, exists)) {
     return { clientKind: 'steam', ...inspectSteamGame(gameRoot, { readFile, exists }) }
@@ -301,7 +346,7 @@ export function inspectGameClient(gameDirectory, { readFile = fs.readFileSync, e
   if (exists(path.join(gameRoot, 'Bundles2', '_.index.bin'))) {
     return { clientKind: 'steam', ...inspectSteamGame(gameRoot, { readFile, exists }) }
   }
-  throw new Error('未在所选目录找到有效的 Steam 国际服（Bundles2/_.index.bin）或官网独立客户端（Content.ggpk）')
+  throw new Error('未在所选目录找到有效的 Steam/Epic 国际服（Bundles2/_.index.bin）或官网独立客户端（Content.ggpk）')
 }
 
 export async function discoverStandaloneGames({
@@ -331,13 +376,15 @@ export async function discoverStandaloneGames({
 }
 
 export async function discoverGameClients(options = {}) {
-  const [steamGames, standaloneGames] = await Promise.all([
+  const [steamGames, standaloneGames, epicGames] = await Promise.all([
     discoverSteamGames(options),
-    discoverStandaloneGames(options)
+    discoverStandaloneGames(options),
+    discoverEpicGames(options)
   ])
   const merged = [
     ...steamGames.map(game => ({ clientKind: 'steam', ...game })),
-    ...standaloneGames
+    ...standaloneGames,
+    ...epicGames
   ]
   return [...new Map(merged.map(game => [game.gameDirectory.toLowerCase(), game])).values()]
 }
@@ -361,6 +408,12 @@ export async function assertGameClientWritable(gameDirectory, {
 } = {}) {
   if (platform !== 'win32') throw new Error('游戏汉化仅支持 Windows x64 国际服客户端')
   const game = inspect(gameDirectory)
+  if (game.clientKind === 'epic') {
+    const processes = await processProbe()
+    if (!Array.isArray(processes)) throw new Error('无法确认游戏进程状态，请重试；未修改游戏文件')
+    if (processes.length) throw new Error('请先完全退出流放之路再应用或还原汉化')
+    return game
+  }
   if (game.clientKind !== 'standalone') {
     const verified = await assertSteamWritable(game.gameDirectory, {
       platform,

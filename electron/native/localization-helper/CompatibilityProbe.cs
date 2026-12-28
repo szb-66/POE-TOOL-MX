@@ -10,7 +10,7 @@ using BundleIndex = LibBundle3.Index;
 namespace LocalizationHelper;
 
 /// <summary>
-/// Strictly read-only compatibility probe for international PoE1 installations (Steam and Standalone).
+/// Strictly read-only compatibility probe for international PoE1 installations (Steam, Epic and Standalone).
 /// Never writes any file or touches running game process memory.
 /// </summary>
 internal static class CompatibilityProbe {
@@ -99,8 +99,8 @@ internal static class CompatibilityProbe {
 
         string detectedKind = Program.DetectClientKind(game);
         string? requestedKind = request["clientKind"]?.GetValue<string>();
-        string clientKind = requestedKind is "steam" or "standalone" ? requestedKind : detectedKind;
-        if (clientKind is not ("steam" or "standalone")) {
+        string clientKind = requestedKind is "steam" or "standalone" or "epic" ? requestedKind : detectedKind;
+        if (clientKind is not ("steam" or "standalone" or "epic")) {
             throw new UserError("不支持的国际服客户端类型");
         }
 
@@ -149,7 +149,7 @@ internal static class CompatibilityProbe {
         int checkedTables = 0;
 
         try {
-            byte[] rawIndex = clientKind == "standalone"
+            byte[] rawIndex = Program.UsesGgpkLayout(game)
                 ? GgpkArchive.ReadIndexBytes(Path.Combine(game, "Content.ggpk"))
                 : NativeBundleValidation.ReadIndex(Path.Combine(game, "Bundles2", "_.index.bin"));
             currentIndexHash = Program.Hash(rawIndex);
@@ -201,7 +201,9 @@ internal static class CompatibilityProbe {
     private static string? ResolveExecutablePath(string game, string clientKind) {
         string[] candidates = clientKind == "standalone"
             ? ["PathOfExile_x64.exe", "PathOfExile.exe"]
-            : ["PathOfExileSteam.exe", "PathOfExile_x64Steam.exe"];
+            : clientKind == "epic"
+                ? ["PathOfExile_x64EGS.exe", "PathOfExileEGS.exe"]
+                : ["PathOfExileSteam.exe", "PathOfExile_x64Steam.exe"];
         foreach (string name in candidates) {
             string candidate = Path.Combine(game, name);
             if (File.Exists(candidate)) return candidate;
@@ -317,7 +319,7 @@ internal static class CompatibilityProbe {
             }
         }
 
-        using var index = clientKind == "standalone"
+        using var index = Program.UsesGgpkLayout(game)
             ? new BundleIndex(new MemoryStream(rawIndex), false, false, new GgpkReadOnlyBundleFactory(Path.Combine(game, "Content.ggpk")))
             : new BundleIndex(new MemoryStream(rawIndex), false, false, new ReadOnlyFactory(Path.Combine(game, "Bundles2")));
 
@@ -549,6 +551,31 @@ internal static class CompatibilityProbe {
         } finally {
             if (Directory.Exists(corruptRoot)) {
                 try { Directory.Delete(corruptRoot, true); } catch { }
+            }
+        }
+
+        // 5. Epic loose Bundles2 installation: detected as epic, resolves EGS executable, non-Steam market status is not_applicable.
+        string epicRoot = Path.Combine(Path.GetFullPath(tempRoot), "probe-epic-" + Guid.NewGuid().ToString("N"));
+        try {
+            string epicGame = Path.Combine(epicRoot, "Epic Games", "PathOfExile");
+            Directory.CreateDirectory(Path.Combine(epicGame, "Bundles2"));
+            File.WriteAllBytes(Path.Combine(epicGame, "PathOfExile_x64EGS.exe"), exeBytes);
+            File.WriteAllBytes(Path.Combine(epicGame, "Bundles2", "_.index.bin"), [1, 2, 3, 4, 5]);
+            Require(Program.DetectClientKind(epicGame) == "epic", "Epic loose Bundles2 directory was not detected as epic");
+            var epicProbeNode = JsonSerializer.SerializeToNode(Probe(new JsonObject {
+                ["protocolVersion"] = 1,
+                ["operation"] = "probe-compatibility",
+                ["gameDirectory"] = epicGame,
+                ["clientKind"] = "epic"
+            }), Program.Json)!.AsObject();
+            Require(epicProbeNode["clientKind"]?.GetValue<string>() == "epic", "Epic probe did not return clientKind epic");
+            Require(epicProbeNode["marketCompatibilityStatus"]?.GetValue<string>() == "not_applicable", "Epic probe market status must be not_applicable");
+            Require(epicProbeNode["executableSha256"]?.GetValue<string>() == Program.Hash(exeBytes), "Epic probe did not hash EGS executable");
+            Require(epicProbeNode["localizationSchemaStatus"]?.GetValue<string>() == "check_deferred", "Epic corrupt index must degrade to check_deferred");
+            cases++;
+        } finally {
+            if (Directory.Exists(epicRoot)) {
+                try { Directory.Delete(epicRoot, true); } catch { }
             }
         }
 

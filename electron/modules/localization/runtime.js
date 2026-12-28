@@ -107,7 +107,10 @@ function formatThirdPartyRepairGuidance(status) {
   if (kind === 'steam') {
     return '请先退出游戏并在 Steam 中验证游戏文件完整性，再回到「游戏汉化」页面重置为英文原版或切简体'
   }
-  return '请先在 Steam 验证游戏文件完整性（或官网版运行游戏目录内的 PackCheck.exe），再回到「游戏汉化」页面重置为英文原版或切简体'
+  if (kind === 'epic') {
+    return '请先退出游戏并在 Epic Games Launcher 中验证游戏文件完整性，再回到「游戏汉化」页面重置为英文原版或切简体'
+  }
+  return '请先在 Steam 或 Epic Games Launcher 验证游戏文件完整性（或官网版运行游戏目录内的 PackCheck.exe），再回到「游戏汉化」页面重置为英文原版或切简体'
 }
 
 export function formatMissingLocalizationError(error, status, { usage = 'automation' } = {}) {

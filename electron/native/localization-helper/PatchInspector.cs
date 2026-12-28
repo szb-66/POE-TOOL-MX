@@ -212,8 +212,7 @@ internal static class PatchInspector {
             ? "simplified chinese"
             : "traditional chinese";
 
-        bool useGgpk = clientKind == "standalone"
-            || (!File.Exists(Path.Combine(game, "Bundles2", "_.index.bin")) && File.Exists(Path.Combine(game, "Content.ggpk")));
+        bool useGgpk = Program.UsesGgpkLayout(game);
         string indexSource = useGgpk ? "ggpk" : "bundles2";
         string bundlesDir = Path.Combine(game, "Bundles2");
         string ggpkPath = Path.Combine(game, "Content.ggpk");

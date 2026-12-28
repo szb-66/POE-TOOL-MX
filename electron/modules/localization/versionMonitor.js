@@ -68,10 +68,12 @@ async function sha256FileAsync(filePath) {
 }
 
 function resolveExecutablePathForHash(gameDirectory, clientKind) {
-  // Standalone 严格优先 PathOfExile_x64.exe，回退 PathOfExile.exe（对齐契约 v1.0）
+  // Standalone 严格优先 PathOfExile_x64.exe，回退 PathOfExile.exe（对齐契约 v1.0）；Epic 优先 x64 EGS exe
   const candidates = clientKind === 'standalone'
     ? ['PathOfExile_x64.exe', 'PathOfExile.exe']
-    : ['PathOfExileSteam.exe', 'PathOfExile_x64Steam.exe']
+    : clientKind === 'epic'
+      ? ['PathOfExile_x64EGS.exe', 'PathOfExileEGS.exe']
+      : ['PathOfExileSteam.exe', 'PathOfExile_x64Steam.exe']
   for (const name of candidates) {
     const full = path.join(gameDirectory, name)
     if (fs.existsSync(full)) return full
@@ -88,8 +90,8 @@ function extractManifestMeta(envelopeOrManifest) {
   return { releaseId, gameVersion }
 }
 
-function isStandaloneExternalRevert(clientKind, currentIndexHash, active, baseline) {
-  if (clientKind !== 'standalone') return false
+function isClientExternalRevert(clientKind, currentIndexHash, active, baseline) {
+  if (clientKind !== 'standalone' && clientKind !== 'epic') return false
   if (!baseline || baseline.version !== 1 || typeof baseline.indexHash !== 'string') return false
   if (currentIndexHash !== baseline.indexHash) return false
   if (active && active.outputHash === currentIndexHash) return false
@@ -301,11 +303,13 @@ export class LocalizationVersionMonitor {
       : {}
     addCandidate(configuredDirs.steam, 'steam')
     addCandidate(configuredDirs.standalone, 'standalone')
+    addCandidate(configuredDirs.epic, 'epic')
     addCandidate(settings.gameDirectory, settings.clientKind || null)
     const serviceStatus = this.localizationService?.state
     if (serviceStatus?.gameDirectories) {
       addCandidate(serviceStatus.gameDirectories.steam, 'steam')
       addCandidate(serviceStatus.gameDirectories.standalone, 'standalone')
+      addCandidate(serviceStatus.gameDirectories.epic, 'epic')
     }
     addCandidate(serviceStatus?.gameDirectory, serviceStatus?.clientKind || null)
 
@@ -342,7 +346,7 @@ export class LocalizationVersionMonitor {
         continue
       }
       const kind = inspected?.clientKind
-      if (kind !== 'steam' && kind !== 'standalone') continue
+      if (kind !== 'steam' && kind !== 'standalone' && kind !== 'epic') continue
 
       let hasActiveOrBaseline = false
       try {
@@ -442,9 +446,10 @@ export class LocalizationVersionMonitor {
     }
 
     const clientKind = game.clientKind || requestedKind
-    if (clientKind !== 'steam' && clientKind !== 'standalone') {
+    if (clientKind !== 'steam' && clientKind !== 'standalone' && clientKind !== 'epic') {
       return { reported: false, reason: 'unsupported_client_kind' }
     }
+    const usesGgpk = clientKind === 'standalone' || (clientKind === 'epic' && !game.indexPath && Boolean(game.ggpkPath))
 
     // Steam 更新中防误报铁律：StateFlags 必须为 4，且无 downloading/temp 暂存目录
     if (clientKind === 'steam') {
@@ -487,8 +492,8 @@ export class LocalizationVersionMonitor {
       statFileSafe(activeFile),
       statFileSafe(baselineFile),
       statFileSafe(exePath),
-      clientKind === 'steam' ? statFileSafe(game.indexPath) : Promise.resolve(null),
-      clientKind === 'standalone' ? statFileSafe(game.ggpkPath) : Promise.resolve(null),
+      !usesGgpk ? statFileSafe(game.indexPath) : Promise.resolve(null),
+      usesGgpk ? statFileSafe(game.ggpkPath) : Promise.resolve(null),
       clientKind === 'steam' ? statFileSafe(game.manifestPath) : Promise.resolve(null),
       this._readLocalDictionaryBaseline(),
       clientKind === 'steam' ? this._readMarketProfile() : Promise.resolve(null)
@@ -539,7 +544,7 @@ export class LocalizationVersionMonitor {
     // 计算当前索引哈希与是否包含受管补丁
     let currentIndexHash = null
     let hasPoeHelperDir = false
-    if (clientKind === 'steam') {
+    if (!usesGgpk) {
       currentIndexHash = await this._hashFileCached(game.indexPath, indexStat)
     } else {
       const ggpkInfo = this._hashGgpkIndexCached(game.ggpkPath, ggpkStat)
@@ -575,9 +580,9 @@ export class LocalizationVersionMonitor {
       }
     }
 
-    // 官网独立版同版本外部还原防误报铁律
-    if (currentIndexHash && isStandaloneExternalRevert(clientKind, currentIndexHash, active, baseline)) {
-      const result = { reported: false, reason: 'standalone_external_revert' }
+    // 官网独立版/Epic 同版本外部还原防误报铁律
+    if (currentIndexHash && isClientExternalRevert(clientKind, currentIndexHash, active, baseline)) {
+      const result = { reported: false, reason: clientKind === 'epic' ? 'epic_external_revert' : 'standalone_external_revert' }
       this._rememberLimited(this.fastPassCache, dirKey, {
         binarySignature,
         signature: fastSignature,
@@ -636,7 +641,7 @@ export class LocalizationVersionMonitor {
       clientKind,
       game.buildId || '',
       exeStat?.identity || '',
-      (clientKind === 'steam' ? indexStat?.identity : ggpkStat?.identity) || '',
+      (!usesGgpk ? indexStat?.identity : ggpkStat?.identity) || '',
       marketProfile?.identity || ''
     ].join('|')
     const nowMs = this.now()
@@ -694,7 +699,7 @@ export class LocalizationVersionMonitor {
       : currentIndexHash
     const effectiveHasManaged = typeof probeData?.hasManagedPatch === 'boolean'
       ? probeData.hasManagedPatch
-      : (clientKind === 'standalone' ? hasPoeHelperDir : isActiveManagedIndex)
+      : (usesGgpk ? hasPoeHelperDir : isActiveManagedIndex)
 
     // 官方原版 indexHash：未打补丁取当前 indexHash；已打补丁且匹配 active.outputHash 取 baseline.indexHash
     let officialIndexHash = null
@@ -721,7 +726,7 @@ export class LocalizationVersionMonitor {
       if (mismatchedTables.length === 0) mismatchedTables = ['ClientStrings']
     }
 
-    let marketCompatibilityStatus = clientKind === 'standalone'
+    let marketCompatibilityStatus = clientKind !== 'steam'
       ? 'not_applicable'
       : (['compatible', 'incompatible', 'not_checked'].includes(probeData?.marketCompatibilityStatus)
           ? probeData.marketCompatibilityStatus
@@ -797,7 +802,7 @@ export class LocalizationVersionMonitor {
       }
       const exeHash12 = executableSha256 ? executableSha256.slice(0, 12) : 'noexe'
       const indexHash12 = officialIndexHash.slice(0, 12)
-      versionFingerprint = `standalone:${exeHash12}:${indexHash12}`
+      versionFingerprint = `${clientKind === 'epic' ? 'epic' : 'standalone'}:${exeHash12}:${indexHash12}`
     }
 
     const report = {

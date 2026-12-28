@@ -349,6 +349,7 @@ export class MarketLocalizationService extends EventEmitter {
       try { clientKind = inspectGameClient(state.gameDirectory).clientKind } catch { /* fall through */ }
     }
     if (clientKind === 'standalone') throw unavailable('官网独立客户端暂不支持市集翻译，仅支持 Steam 版国际服')
+    if (clientKind === 'epic') throw unavailable('Epic 客户端暂不支持市集翻译（仅支持 Steam 版）')
     if (!['simplified', 'traditional'].includes(state.mode) || state.mappingState === 'unavailable'
       || !state.gameDirectory || !path.isAbsolute(state.gameDirectory)) throw unavailable('请先完成简体或繁体游戏汉化，再启用市集翻译')
     return { gameDirectory: state.gameDirectory, mode: state.mode, resourceVersion: state.resourceVersion || '' }

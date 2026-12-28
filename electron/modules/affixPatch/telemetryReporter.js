@@ -15,7 +15,7 @@ const DEFAULT_RETRY_MAX_MS = 30 * 60 * 1000
 
 const HASH_RE = /^[0-9a-f]{64}$/
 const ALLOWED_SERVER_MODES = new Set(['cn', 'international'])
-const ALLOWED_CLIENT_KINDS = new Set(['wegame_cn', 'steam', 'standalone', 'unknown'])
+const ALLOWED_CLIENT_KINDS = new Set(['wegame_cn', 'steam', 'standalone', 'epic', 'unknown'])
 const ALLOWED_SOURCES = new Set(['static_bundle', 'static_config', 'runtime_clipboard', 'runtime_ocr'])
 const ALLOWED_ISSUE_FLAG_SET = new Set(ALLOWED_ISSUE_FLAGS)
 const ALLOWED_GRAPHICS_MOD_KIND_SET = new Set(ALLOWED_GRAPHICS_MOD_KINDS)

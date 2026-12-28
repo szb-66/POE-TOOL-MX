@@ -18,11 +18,12 @@ const BUILD_ID_RE = /^[0-9]{4,20}$/
 const FINGERPRINT_RE = /^[a-z0-9:._-]{8,80}$/
 const STEAM_FINGERPRINT_RE = /^steam:build:[0-9]{4,20}$/
 const STANDALONE_FINGERPRINT_RE = /^standalone:(?:[0-9a-f]{12}|noexe):[0-9a-f]{12}$/
+const EPIC_FINGERPRINT_RE = /^epic:(?:[0-9a-f]{12}|noexe):[0-9a-f]{12}$/
 const RELEASE_ID_RE = /^[A-Za-z0-9._-]{1,80}$/
 const TABLE_NAME_RE = /^[A-Za-z0-9_.-]{1,64}$/
 const MARKET_FAILURE_CODE_RE = /^[A-Za-z0-9:._-]{1,120}$/
 
-export const ALLOWED_CLIENT_KINDS = Object.freeze(['steam', 'standalone'])
+export const ALLOWED_CLIENT_KINDS = Object.freeze(['steam', 'standalone', 'epic'])
 export const ALLOWED_TRIGGER_REASONS = Object.freeze([
   'version_newer_than_dictionary',
   'active_localization_overwritten',
@@ -132,6 +133,8 @@ export function buildSanitizedLocalizationVersionReport(input = {}) {
     if (!STEAM_FINGERPRINT_RE.test(versionFingerprint) || versionFingerprint !== `steam:build:${rawBuildId}`) {
       return null
     }
+  } else if (clientKind === 'epic') {
+    if (!EPIC_FINGERPRINT_RE.test(versionFingerprint)) return null
   } else if (!STANDALONE_FINGERPRINT_RE.test(versionFingerprint)) {
     return null
   }
@@ -162,7 +165,7 @@ export function buildSanitizedLocalizationVersionReport(input = {}) {
       .filter(name => name && TABLE_NAME_RE.test(name) && !containsForbiddenPrivacyText(name))
   )].slice(0, 20)
 
-  const marketCompatibilityStatus = clientKind === 'standalone'
+  const marketCompatibilityStatus = clientKind !== 'steam'
     ? 'not_applicable'
     : (ALLOWED_MARKET_STATUS_SET.has(input.marketCompatibilityStatus) ? input.marketCompatibilityStatus : null)
   if (!marketCompatibilityStatus) return null
