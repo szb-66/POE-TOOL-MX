@@ -334,6 +334,7 @@ export function registerWindowHandlers(window, { windowActivation, windowClose, 
     if (mainWindow && !mainWindow.isDestroyed()) {
       mainWindow.webContents.send('story-overlay-skill-purchased-toggled', {
         skillId: payload.skillId,
+        skillName: typeof payload.skillName === 'string' ? payload.skillName : '',
         groupId: typeof payload.groupId === 'string' ? payload.groupId : '',
         chapterIndex: Number.isInteger(Number(payload.chapterIndex)) ? Number(payload.chapterIndex) : -1,
         skillPresetId: typeof payload.skillPresetId === 'string' ? payload.skillPresetId : ''

@@ -129,32 +129,115 @@ function normalizeSkillPreset(raw, index = 0) {
   }
 }
 
+export function normalizePurchasedSkillKey(input) {
+  const raw = typeof input === 'string'
+    ? input
+    : (typeof input?.name === 'string' ? input.name : (typeof input?.displayName === 'string' ? input.displayName : ''))
+  let text = String(raw || '')
+    .replace(/\u3000/g, ' ')
+    .replace(/（/g, '(')
+    .replace(/）/g, ')')
+    .replace(/\s+/g, ' ')
+    .trim()
+  if (!text) return ''
+
+  // 循环剥离尾部纯粹的等级/章节后缀，保留主动/辅助/强辅区分
+  const trailingMetaPatterns = [
+    /\s*\(\s*\d{1,3}\s*\)$/,
+    /\s*\(\s*(?:lv\.?|level|等级)\s*\d{1,3}\s*\)$/i,
+    /\s*\(\s*(?:act\s*\d+|a\d+|第?\s*[一二三四五六七八九十\d]+\s*章)\s*\)$/i,
+    /\s+(?:lv\.?|level)\s*\d{1,3}$/i
+  ]
+  let stripped = true
+  while (stripped) {
+    stripped = false
+    for (const pattern of trailingMetaPatterns) {
+      const next = text.replace(pattern, '').trim()
+      if (next && next !== text) {
+        text = next
+        stripped = true
+      }
+    }
+  }
+
+  // 统一中文辅助/强辅标记空白与写法，同时保持主动 vs 辅助 vs 强辅互不碰撞
+  text = text
+    .replace(/\s*\(\s*强辅(?:助)?\s*\)$/, '(强辅)')
+    .replace(/\s*\(\s*辅助?\s*\)$/, '(辅)')
+    .trim()
+
+  return text.toLowerCase()
+}
+
+function collectPresetSkillIndex(preset) {
+  const validKeys = new Set()
+  const skillById = new Map()
+  const skillsByChapter = new Map()
+  const chapterSkills = Array.isArray(preset?.chapterSkills) ? preset.chapterSkills : []
+  for (let chapterIndex = 0; chapterIndex < chapterSkills.length; chapterIndex += 1) {
+    const slot = chapterSkills[chapterIndex]
+    if (!slot || !Array.isArray(slot.skillGroups)) continue
+    const chapterSkillById = new Map()
+    for (const group of slot.skillGroups) {
+      for (const skill of Array.isArray(group?.skills) ? group.skills : []) {
+        if (!skill || typeof skill !== 'object') continue
+        const key = normalizePurchasedSkillKey(skill)
+        if (key) validKeys.add(key)
+        if (typeof skill.id === 'string' && skill.id) {
+          skillById.set(skill.id, skill)
+          chapterSkillById.set(skill.id, skill)
+        }
+      }
+    }
+    skillsByChapter.set(chapterIndex, chapterSkillById)
+  }
+  return { validKeys, skillById, skillsByChapter }
+}
+
 export function normalizePurchasedSkillsByPresetId(raw, skillPresets = []) {
   if (!raw || typeof raw !== 'object') return {}
   const presetById = new Map((Array.isArray(skillPresets) ? skillPresets : []).map(preset => [preset?.id, preset]))
   const result = {}
-  for (const [presetId, chapterMap] of Object.entries(raw)) {
+  for (const [presetId, entry] of Object.entries(raw)) {
     const preset = presetById.get(presetId)
-    if (!preset || !chapterMap || typeof chapterMap !== 'object') continue
-    const normalizedChapters = {}
-    for (const [chapterKey, skillIds] of Object.entries(chapterMap)) {
-      const chapterIndex = Number(chapterKey)
-      if (!Number.isInteger(chapterIndex) || chapterIndex < 0 || !Array.isArray(skillIds)) continue
-      const slot = preset.chapterSkills?.[chapterIndex]
-      if (!slot || !Array.isArray(slot.skillGroups)) continue
-      const validIds = new Set(
-        slot.skillGroups.flatMap(group => (Array.isArray(group?.skills) ? group.skills.map(skill => skill?.id) : []))
-      )
-      const deduped = []
-      const seen = new Set()
-      for (const skillId of skillIds) {
-        if (typeof skillId !== 'string' || !validIds.has(skillId) || seen.has(skillId)) continue
-        seen.add(skillId)
-        deduped.push(skillId)
-      }
-      if (deduped.length) normalizedChapters[String(chapterIndex)] = deduped
+    if (!preset || !entry || typeof entry !== 'object') continue
+    const { validKeys, skillById, skillsByChapter } = collectPresetSkillIndex(preset)
+    if (!validKeys.size) continue
+    const deduped = []
+    const seen = new Set()
+    const pushKey = (key) => {
+      if (!key || !validKeys.has(key) || seen.has(key)) return
+      seen.add(key)
+      deduped.push(key)
     }
-    if (Object.keys(normalizedChapters).length) result[presetId] = normalizedChapters
+
+    if (Array.isArray(entry)) {
+      // 新格式：按技能预设存储归一化同名技能 key 数组（同时兼容数组中混入旧 skillId）
+      for (const item of entry) {
+        if (typeof item !== 'string' || !item.trim()) continue
+        const matchedSkill = skillById.get(item)
+        pushKey(matchedSkill ? normalizePurchasedSkillKey(matchedSkill) : normalizePurchasedSkillKey(item))
+      }
+    } else {
+      // 兼容历史旧格式：{ [chapterIndex]: [skillId, ...] }，平滑迁移为同名技能 key
+      for (const [chapterKey, skillIds] of Object.entries(entry)) {
+        const chapterIndex = Number(chapterKey)
+        if (!Number.isInteger(chapterIndex) || chapterIndex < 0 || !Array.isArray(skillIds)) continue
+        const chapterSkillById = skillsByChapter.get(chapterIndex)
+        if (!chapterSkillById) continue
+        for (const item of skillIds) {
+          if (typeof item !== 'string' || !item.trim()) continue
+          const matchedSkill = chapterSkillById.get(item)
+          if (matchedSkill) {
+            pushKey(normalizePurchasedSkillKey(matchedSkill))
+          } else {
+            pushKey(normalizePurchasedSkillKey(item))
+          }
+        }
+      }
+    }
+
+    if (deduped.length) result[presetId] = deduped
   }
   return result
 }
@@ -477,6 +560,7 @@ export function buildStorySnapshot(
     serverId = null,
     aliases = null,
     purchasedSkillIds = null,
+    purchasedSkillKeys = null,
     chapterIndex = null,
     skillPresetId = null
   } = {}
@@ -490,9 +574,14 @@ export function buildStorySnapshot(
     : (currentChapter ? chapters.findIndex(chapter => chapter.id === currentChapter.id) : -1)
   const legacyGroups = currentChapter?.skillGroups
   const skillGroups = Array.isArray(currentSkillGroups) ? currentSkillGroups : (legacyGroups || [])
-  const purchasedSet = purchasedSkillIds instanceof Set
-    ? purchasedSkillIds
-    : (Array.isArray(purchasedSkillIds) ? new Set(purchasedSkillIds) : null)
+  const rawPurchasedEntries = [
+    ...(purchasedSkillIds instanceof Set ? purchasedSkillIds : (Array.isArray(purchasedSkillIds) ? purchasedSkillIds : [])),
+    ...(purchasedSkillKeys instanceof Set ? purchasedSkillKeys : (Array.isArray(purchasedSkillKeys) ? purchasedSkillKeys : []))
+  ]
+  const purchasedRawSet = rawPurchasedEntries.length ? new Set(rawPurchasedEntries) : null
+  const purchasedKeySet = rawPurchasedEntries.length
+    ? new Set(rawPurchasedEntries.map(normalizePurchasedSkillKey).filter(Boolean))
+    : null
   const serializeEntry = entry => entry ? {
     chapterId: entry.chapter.id,
     chapterName: entry.chapter.name,
@@ -516,6 +605,15 @@ export function buildStorySnapshot(
           .map(skill => {
             const resolved = serverId ? resolveSkillForServer(skill, serverId, aliases) : skill
             const displayName = resolved.displayName || resolved.name || skill.name
+            const rawKey = normalizePurchasedSkillKey(skill)
+            const resolvedKey = normalizePurchasedSkillKey(resolved)
+            const displayKey = normalizePurchasedSkillKey(displayName)
+            const isPurchased = Boolean(
+              purchasedRawSet?.has(skill.id)
+              || (rawKey && purchasedKeySet?.has(rawKey))
+              || (resolvedKey && purchasedKeySet?.has(resolvedKey))
+              || (displayKey && purchasedKeySet?.has(displayKey))
+            )
             return {
               id: skill.id,
               name: displayName,
@@ -523,7 +621,7 @@ export function buildStorySnapshot(
               ...(showRequiredLevel && (resolved.gemId || skill.gemId) && Number.isInteger(resolved.requiredLevel ?? skill.requiredLevel)
                 ? { requiredLevel: resolved.requiredLevel ?? skill.requiredLevel }
                 : {}),
-              ...(purchasedSet?.has(skill.id) ? { purchased: true } : {})
+              ...(isPurchased ? { purchased: true } : {})
             }
           })
       })).filter(group => group.skills.length)

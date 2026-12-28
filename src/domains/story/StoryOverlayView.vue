@@ -213,6 +213,7 @@ import { useOverlayFontScale } from '@/composables/useOverlayFontScale'
 import { createStoryOverlayGeometryReporter } from './storyOverlayGeometry.js'
 import { formatCompactSplitDuration, formatStoryTimerDuration } from '@/utils/storyTimer'
 import { STORY_STEP_TOKEN_TYPES, tokenizeStoryStep } from '@/utils/storyStepTokens'
+import { normalizePurchasedSkillKey } from '@/utils/storyGuide'
 import { resolveStoryTimerColumnWidth } from '../../../shared/overlayFontScale.js'
 
 const props = defineProps({
@@ -365,10 +366,22 @@ function pruneExpandedGroups() {
 function toggleSkill(group, skill) {
   if (!skill?.id) return
   const nextPurchased = !skill.purchased
-  skill.purchased = nextPurchased
+  const targetKey = normalizePurchasedSkillKey(skill)
+  if (targetKey && Array.isArray(state.chapter?.skillGroups)) {
+    for (const itemGroup of state.chapter.skillGroups) {
+      for (const itemSkill of itemGroup.skills || []) {
+        if (itemSkill.id === skill.id || normalizePurchasedSkillKey(itemSkill) === targetKey) {
+          itemSkill.purchased = nextPurchased
+        }
+      }
+    }
+  } else {
+    skill.purchased = nextPurchased
+  }
   if (!nextPurchased) pruneExpandedGroups()
   electronApi.storyOverlay.toggleSkillPurchased?.({
     skillId: skill.id,
+    skillName: skill.name,
     groupId: group.id,
     chapterIndex: state.chapter?.chapterIndex,
     skillPresetId: state.chapter?.skillPresetId
@@ -852,8 +865,9 @@ onBeforeUnmount(() => {
 .skill-tag.green { color: #aef0b5; background: rgba(32, 134, 58, 0.28); border-color: rgba(74, 198, 104, 0.52); }
 .skill-tag.blue { color: #add4ff; background: rgba(38, 96, 178, 0.3); border-color: rgba(84, 152, 236, 0.56); }
 .skill-tag.white { color: #f4f4f4; background: rgba(190, 194, 204, 0.18); border-color: rgba(230, 234, 242, 0.52); }
-.skill-tag.purchased { opacity: 0.66; border-style: dashed; color: var(--story-done-text); background: var(--story-done-bg); border-color: var(--story-done-border); text-decoration: line-through; }
-.skill-tag.purchased .skill-check-icon { color: var(--story-done-text); }
+.skill-tag.purchased { opacity: 0.58; border-style: dashed; text-decoration: line-through; }
+.skill-tag.purchased .skill-tag-text { text-decoration: line-through; }
+.skill-tag.purchased:hover { opacity: 0.82; }
 
 :global(html.app-light-theme .story-overlay .skill-tag.red) { color: #9c2b2b; background: rgba(204, 50, 50, 0.10); border-color: rgba(204, 50, 50, 0.35); }
 :global(html.app-light-theme .story-overlay .skill-tag.green) { color: #246b37; background: rgba(35, 151, 67, 0.10); border-color: rgba(35, 151, 67, 0.35); }

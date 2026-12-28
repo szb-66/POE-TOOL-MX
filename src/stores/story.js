@@ -3,7 +3,7 @@ import { defineStore } from 'pinia'
 import { electronApi } from '@/api/electron'
 import { currentServer } from '@/utils/serverContext'
 import { recordFeatureUsage } from '@/utils/featureUsage'
-import { ensureSkillCatalogsLoaded } from '@/domains/story/skillCatalog'
+import { ensureSkillCatalogsLoaded, resolveSkillForServer } from '@/domains/story/skillCatalog'
 import { useSettingsStore } from '@/domains/settings/settingsStore'
 import { useStoryTimerStore } from '@/stores/storyTimer'
 import { isKnownStoryAreaId, normalizeStoryAreaId } from '../../shared/storyAreaCatalog.js'
@@ -17,6 +17,8 @@ import {
   DEFAULT_SKILL_PRESET_ID,
   DEFAULT_STORY_PRESET_ID,
   moveStoryStep,
+  normalizePurchasedSkillKey,
+  normalizePurchasedSkillsByPresetId,
   readStoryData,
   replaceChapterSkillGroups,
   reorderItemsById,
@@ -84,18 +86,29 @@ export const useStoryStore = defineStore('story', () => {
   const viewedSkillGroups = computed(() =>
     currentSkillPreset.value?.chapterSkills?.[viewedChapterIndex.value]?.skillGroups || []
   )
+  const currentPresetPurchasedSkillKeys = computed(() => {
+    const presetId = currentSkillPreset.value?.id
+    if (!presetId) return []
+    const list = purchasedSkillsByPresetId.value?.[presetId]
+    return Array.isArray(list) ? list : []
+  })
   const currentChapterPurchasedSkillIds = computed(() => {
-    const presetId = currentSkillPreset.value?.id
-    const idx = currentChapterIndex.value
-    if (!presetId || idx < 0) return []
-    return purchasedSkillsByPresetId.value?.[presetId]?.[String(idx)] || []
+    const keySet = new Set(currentPresetPurchasedSkillKeys.value)
+    if (!keySet.size) return []
+    const ids = []
+    for (const group of currentSkillGroups.value) {
+      for (const skill of group?.skills || []) {
+        const rawKey = normalizePurchasedSkillKey(skill)
+        const resolved = resolveSkillForServer(skill, currentServer.id)
+        const resolvedKey = normalizePurchasedSkillKey(resolved)
+        if ((rawKey && keySet.has(rawKey)) || (resolvedKey && keySet.has(resolvedKey))) {
+          ids.push(skill.id)
+        }
+      }
+    }
+    return ids
   })
-  const currentSkillPresetPurchasedCount = computed(() => {
-    const presetId = currentSkillPreset.value?.id
-    const chapterMap = presetId ? purchasedSkillsByPresetId.value?.[presetId] : null
-    if (!chapterMap || typeof chapterMap !== 'object') return 0
-    return Object.values(chapterMap).reduce((sum, list) => sum + (Array.isArray(list) ? list.length : 0), 0)
-  })
+  const currentSkillPresetPurchasedCount = computed(() => currentPresetPurchasedSkillKeys.value.length)
   const contentSnapshot = computed(() => buildStorySnapshot(
     chapters.value,
     currentStepId.value,
@@ -104,7 +117,7 @@ export const useStoryStore = defineStore('story', () => {
       currentChapterId: currentChapterId.value,
       showRequiredLevel: settings.storyShowSkillRequiredLevel,
       serverId: currentServer.id,
-      purchasedSkillIds: currentChapterPurchasedSkillIds.value,
+      purchasedSkillKeys: currentPresetPurchasedSkillKeys.value,
       chapterIndex: currentChapterIndex.value,
       skillPresetId: currentSkillPreset.value?.id || null
     }
@@ -359,9 +372,8 @@ export const useStoryStore = defineStore('story', () => {
     const slot = currentSkillPreset.value?.chapterSkills?.[chapterIndex]
     const index = slot?.skillGroups.findIndex(item => item.id === groupId) ?? -1
     if (!slot || index < 0) return false
-    const removedSkillIds = new Set((slot.skillGroups[index]?.skills || []).map(skill => skill.id))
     slot.skillGroups.splice(index, 1)
-    prunePurchasedSkillIds(currentSkillPreset.value?.id, chapterIndex, removedSkillIds)
+    pruneUnusedPurchasedSkillKeys(currentSkillPreset.value?.id)
     save()
     return true
   }
@@ -390,7 +402,7 @@ export const useStoryStore = defineStore('story', () => {
     const index = group?.skills.findIndex(item => item.id === skillId) ?? -1
     if (!group || index < 0) return false
     group.skills.splice(index, 1)
-    prunePurchasedSkillIds(currentSkillPreset.value?.id, chapterIndex, new Set([skillId]))
+    pruneUnusedPurchasedSkillKeys(currentSkillPreset.value?.id)
     save()
     return true
   }
@@ -403,68 +415,89 @@ export const useStoryStore = defineStore('story', () => {
       viewedChapterIndex.value,
       targetIndex
     )
-    clearPurchasedSkillsForChapter(currentSkillPreset.value?.id, targetIndex)
+    pruneUnusedPurchasedSkillKeys(currentSkillPreset.value?.id)
     save()
     return true
   }
 
-  function prunePurchasedSkillIds(presetId, chapterIndex, removedIds) {
-    if (!presetId || !Number.isInteger(chapterIndex) || chapterIndex < 0 || !removedIds?.size) return
-    const chapterKey = String(chapterIndex)
-    const presetMap = purchasedSkillsByPresetId.value[presetId]
-    const currentList = presetMap?.[chapterKey]
-    if (!Array.isArray(currentList) || !currentList.length) return
-    const filtered = currentList.filter(id => !removedIds.has(id))
-    if (filtered.length === currentList.length) return
-    const nextPresetMap = { ...presetMap }
-    if (filtered.length) nextPresetMap[chapterKey] = filtered
-    else delete nextPresetMap[chapterKey]
+  function pruneUnusedPurchasedSkillKeys(presetId) {
+    if (!presetId || !purchasedSkillsByPresetId.value[presetId]) return
+    const normalized = normalizePurchasedSkillsByPresetId(
+      { [presetId]: purchasedSkillsByPresetId.value[presetId] },
+      skillPresets.value
+    )
     const nextRoot = { ...purchasedSkillsByPresetId.value }
-    if (Object.keys(nextPresetMap).length) nextRoot[presetId] = nextPresetMap
+    if (normalized[presetId]?.length) nextRoot[presetId] = normalized[presetId]
     else delete nextRoot[presetId]
     purchasedSkillsByPresetId.value = nextRoot
   }
 
-  function clearPurchasedSkillsForChapter(presetId, chapterIndex) {
-    if (!presetId || !Number.isInteger(chapterIndex) || chapterIndex < 0) return false
-    const chapterKey = String(chapterIndex)
-    const presetMap = purchasedSkillsByPresetId.value[presetId]
-    if (!presetMap?.[chapterKey]?.length) return false
-    const nextPresetMap = { ...presetMap }
-    delete nextPresetMap[chapterKey]
-    const nextRoot = { ...purchasedSkillsByPresetId.value }
-    if (Object.keys(nextPresetMap).length) nextRoot[presetId] = nextPresetMap
-    else delete nextRoot[presetId]
-    purchasedSkillsByPresetId.value = nextRoot
-    return true
+  function findSkillInPreset(preset, { skillId = '', skillName = '', chapterIndex = -1 } = {}) {
+    if (!preset || !Array.isArray(preset.chapterSkills)) return null
+    if (skillId && Number.isInteger(chapterIndex) && chapterIndex >= 0) {
+      const slot = preset.chapterSkills[chapterIndex]
+      for (const group of slot?.skillGroups || []) {
+        const found = group?.skills?.find(skill => skill.id === skillId)
+        if (found) return found
+      }
+    }
+    if (skillId) {
+      for (const slot of preset.chapterSkills) {
+        for (const group of slot?.skillGroups || []) {
+          const found = group?.skills?.find(skill => skill.id === skillId)
+          if (found) return found
+        }
+      }
+    }
+    const targetNameKey = normalizePurchasedSkillKey(skillName)
+    if (targetNameKey) {
+      for (const slot of preset.chapterSkills) {
+        for (const group of slot?.skillGroups || []) {
+          const found = group?.skills?.find(skill => (
+            normalizePurchasedSkillKey(skill) === targetNameKey
+            || normalizePurchasedSkillKey(resolveSkillForServer(skill, currentServer.id)) === targetNameKey
+          ))
+          if (found) return found
+        }
+      }
+    }
+    return null
   }
 
-  function toggleSkillPurchased({ skillId, chapterIndex = currentChapterIndex.value, skillPresetId = currentSkillPreset.value?.id } = {}) {
-    if (typeof skillId !== 'string' || !skillId) return false
+  function toggleSkillPurchased({
+    skillId,
+    skillName = '',
+    chapterIndex = currentChapterIndex.value,
+    skillPresetId = currentSkillPreset.value?.id
+  } = {}) {
+    if ((typeof skillId !== 'string' || !skillId) && (typeof skillName !== 'string' || !skillName.trim())) {
+      return false
+    }
     const preset = skillPresets.value.find(item => item.id === skillPresetId) || currentSkillPreset.value
     const resolvedIndex = Number.isInteger(Number(chapterIndex)) && Number(chapterIndex) >= 0
       ? Number(chapterIndex)
       : currentChapterIndex.value
-    if (!preset || resolvedIndex < 0) return false
-    const slot = preset.chapterSkills?.[resolvedIndex]
-    const exists = Boolean(slot?.skillGroups?.some(group => group.skills?.some(skill => skill.id === skillId)))
-    if (!exists) return false
+    if (!preset) return false
 
+    const targetSkill = findSkillInPreset(preset, { skillId, skillName, chapterIndex: resolvedIndex })
+    if (!targetSkill) return false
+
+    const primaryKey = normalizePurchasedSkillKey(targetSkill)
+    const resolvedKey = normalizePurchasedSkillKey(resolveSkillForServer(targetSkill, currentServer.id))
+    if (!primaryKey && !resolvedKey) return false
+
+    const candidateKeys = new Set([primaryKey, resolvedKey].filter(Boolean))
     const presetId = preset.id
-    const chapterKey = String(resolvedIndex)
-    const presetMap = purchasedSkillsByPresetId.value[presetId] || {}
-    const currentList = Array.isArray(presetMap[chapterKey]) ? presetMap[chapterKey] : []
-    const isPurchased = currentList.includes(skillId)
+    const currentList = Array.isArray(purchasedSkillsByPresetId.value[presetId])
+      ? purchasedSkillsByPresetId.value[presetId]
+      : []
+    const isPurchased = currentList.some(key => candidateKeys.has(key))
     const nextList = isPurchased
-      ? currentList.filter(id => id !== skillId)
-      : [...currentList, skillId]
-
-    const nextPresetMap = { ...presetMap }
-    if (nextList.length) nextPresetMap[chapterKey] = nextList
-    else delete nextPresetMap[chapterKey]
+      ? currentList.filter(key => !candidateKeys.has(key))
+      : [...currentList, primaryKey || resolvedKey]
 
     const nextRoot = { ...purchasedSkillsByPresetId.value }
-    if (Object.keys(nextPresetMap).length) nextRoot[presetId] = nextPresetMap
+    if (nextList.length) nextRoot[presetId] = nextList
     else delete nextRoot[presetId]
     purchasedSkillsByPresetId.value = nextRoot
     save()
@@ -669,6 +702,7 @@ export const useStoryStore = defineStore('story', () => {
     currentStoryPresetId,
     currentSkillPresetId,
     purchasedSkillsByPresetId,
+    currentPresetPurchasedSkillKeys,
     currentChapterPurchasedSkillIds,
     currentSkillPresetPurchasedCount,
     currentStoryPreset,

@@ -18,6 +18,7 @@ import {
   STORY_CONTEXT_STORAGE_KEY,
   buildStorySnapshot,
   createDefaultStoryData,
+  normalizePurchasedSkillKey,
   normalizePurchasedSkillsByPresetId,
   readStoryData,
   writeStoryData
@@ -140,65 +141,119 @@ test('2. storyStepTokens 正确解析 **强调**（不显示星号）及地点/B
   assert.equal(edgeTokens.some(t => t.type === STORY_STEP_TOKEN_TYPES.boss && t.label === '德瑞'), true)
 })
 
-test('3. 技能已购买状态按技能方案与章节持久化、裁剪无效 ID 并支持清空', () => {
+test('3. 技能已购买状态按预设同名归一化持久化、跨章节延续、兼容旧 key 并防止主辅误撞', () => {
+  // 归一化口径：剥离等级/章节后缀，保留主动/辅助/强辅区分
+  assert.equal(normalizePurchasedSkillKey('附加闪电伤害 (辅) (8)'), '附加闪电伤害(辅)')
+  assert.equal(normalizePurchasedSkillKey('附加闪电伤害（辅）'), '附加闪电伤害(辅)')
+  assert.equal(normalizePurchasedSkillKey('精准破坏 (辅助) (18)'), '精准破坏(辅)')
+  assert.equal(normalizePurchasedSkillKey('精准破坏（辅）(Act 2)'), '精准破坏(辅)')
+  assert.equal(normalizePurchasedSkillKey('电弧(12)'), '电弧')
+  assert.equal(normalizePurchasedSkillKey('电弧 (第2章)'), '电弧')
+  assert.equal(normalizePurchasedSkillKey('电弧 Lv.12'), '电弧')
+  assert.equal(normalizePurchasedSkillKey('Added Lightning Damage Support (8)'), 'added lightning damage support')
+  assert.equal(normalizePurchasedSkillKey('Added Lightning Damage Support'), 'added lightning damage support')
+
+  // 主/辅与强辅绝不误撞
+  assert.notEqual(normalizePurchasedSkillKey('穿透'), normalizePurchasedSkillKey('穿透（辅）'))
+  assert.notEqual(normalizePurchasedSkillKey('附加闪电伤害（辅）'), normalizePurchasedSkillKey('附加闪电伤害（强辅）'))
+  assert.notEqual(normalizePurchasedSkillKey('Spark'), normalizePurchasedSkillKey('Spark Support'))
+
   const storage = createMemoryStorage()
   const base = createDefaultStoryData()
   const casterPreset = base.skillPresets[0]
   const bowPreset = base.skillPresets[1]
-  const act1SkillId = casterPreset.chapterSkills[0].skillGroups[0].skills[0].id
-  const act4SkillId = casterPreset.chapterSkills[3].skillGroups[0].skills[0].id
-  const bowAct1SkillId = bowPreset.chapterSkills[0].skillGroups[0].skills[0].id
+  // Act 1 副输出第 3 个是 秘术增强（辅），Act 2 副输出也有 秘术增强（辅）（不同 skill.id）
+  const act1ArcaneSurge = casterPreset.chapterSkills[0].skillGroups[1].skills.find(s => s.gemSlug === 'Arcane_Surge_Support')
+  const act2ArcaneSurge = casterPreset.chapterSkills[1].skillGroups[1].skills.find(s => s.gemSlug === 'Arcane_Surge_Support')
+  const act4Arc = casterPreset.chapterSkills[3].skillGroups[0].skills[0]
+  const bowAct1Skill = bowPreset.chapterSkills[0].skillGroups[0].skills[0]
+  assert.ok(act1ArcaneSurge && act2ArcaneSurge && act1ArcaneSurge.id !== act2ArcaneSurge.id)
 
+  // 兼容历史旧格式 { [chapterIndex]: [skillId, ...] }：平滑迁移为按预设归一化技能名数组，裁剪无效 ID
   const saved = writeStoryData({
     ...base,
     purchasedSkillsByPresetId: {
       [casterPreset.id]: {
-        0: [act1SkillId, act1SkillId, 'non-existent-skill'],
-        3: [act4SkillId]
+        0: [act1ArcaneSurge.id, act1ArcaneSurge.id, 'non-existent-skill'],
+        3: [act4Arc.id]
       },
       [bowPreset.id]: {
-        0: [bowAct1SkillId]
+        0: [bowAct1Skill.id]
       }
     }
   }, storage)
   assert.equal(saved, true)
 
+  const expectedCasterKeys = [
+    normalizePurchasedSkillKey(act1ArcaneSurge),
+    normalizePurchasedSkillKey(act4Arc)
+  ]
+  const expectedBowKeys = [normalizePurchasedSkillKey(bowAct1Skill)]
+
   const contextRaw = JSON.parse(storage.getItem(STORY_CONTEXT_STORAGE_KEY))
   assert.deepEqual(contextRaw.purchasedSkillsByPresetId, {
-    [casterPreset.id]: { 0: [act1SkillId], 3: [act4SkillId] },
-    [bowPreset.id]: { 0: [bowAct1SkillId] }
+    [casterPreset.id]: expectedCasterKeys,
+    [bowPreset.id]: expectedBowKeys
   })
 
   const reloaded = readStoryData(storage)
   assert.deepEqual(reloaded.purchasedSkillsByPresetId, {
-    [casterPreset.id]: { 0: [act1SkillId], 3: [act4SkillId] },
-    [bowPreset.id]: { 0: [bowAct1SkillId] }
+    [casterPreset.id]: expectedCasterKeys,
+    [bowPreset.id]: expectedBowKeys
   })
 
-  const snap = buildStorySnapshot(
+  // 跨章节同名延续：Act 1 勾选的 秘术增强（辅），切到 Act 2 自动为 purchased: true（即使 skill.id 不同）
+  const act2Snap = buildStorySnapshot(
     reloaded.storyPresets[0].chapters,
-    reloaded.storyPresets[0].chapters[0].steps[0].id,
-    casterPreset.chapterSkills[0].skillGroups,
+    reloaded.storyPresets[0].chapters[1].steps[0].id,
+    casterPreset.chapterSkills[1].skillGroups,
     {
-      purchasedSkillIds: reloaded.purchasedSkillsByPresetId[casterPreset.id]['0'],
-      chapterIndex: 0,
+      purchasedSkillKeys: reloaded.purchasedSkillsByPresetId[casterPreset.id],
+      chapterIndex: 1,
       skillPresetId: casterPreset.id
     }
   )
-  assert.equal(snap.chapter.chapterIndex, 0)
-  assert.equal(snap.chapter.skillPresetId, casterPreset.id)
-  assert.equal(snap.chapter.skillGroups[0].skills[0].purchased, true)
-  assert.equal('purchased' in snap.chapter.skillGroups[0].skills[1], false)
+  assert.equal(act2Snap.chapter.chapterIndex, 1)
+  assert.equal(act2Snap.chapter.skillPresetId, casterPreset.id)
+  const act2SnapArcane = act2Snap.chapter.skillGroups[1].skills.find(s => s.id === act2ArcaneSurge.id)
+  const act2SnapOrb = act2Snap.chapter.skillGroups[1].skills.find(s => s.id !== act2ArcaneSurge.id)
+  assert.equal(act2SnapArcane?.purchased, true)
+  assert.equal('purchased' in act2SnapOrb, false)
 
-  // normalizePurchasedSkillsByPresetId 丢弃已删除方案和无效章节键
+  // 带等级后缀自由文本与主/辅不误撞的快照校验
+  const customChapters = [
+    { id: 'c1', name: '第一章', steps: [{ id: 'st1', text: '一步' }] }
+  ]
+  const customGroups = [{
+    id: 'cg1',
+    name: '自定义',
+    skills: [
+      { id: 'k1', name: '附加闪电伤害（辅）', color: 'blue' },
+      { id: 'k2', name: '穿透', color: 'green' },
+      { id: 'k3', name: '穿透 (辅) (4)', color: 'green' },
+      { id: 'k4', name: 'Spark', color: 'blue' },
+      { id: 'k5', name: 'Spark Support (1)', color: 'blue' }
+    ]
+  }]
+  const customSnap = buildStorySnapshot(customChapters, 'st1', customGroups, {
+    purchasedSkillKeys: ['附加闪电伤害 (辅) (8)', '穿透（辅）', 'Spark']
+  })
+  const byId = Object.fromEntries(customSnap.chapter.skillGroups[0].skills.map(s => [s.id, s]))
+  assert.equal(byId.k1.purchased, true, '带等级后缀的辅助技能应匹配同类无后缀辅助技能')
+  assert.equal('purchased' in byId.k2, false, '已购 穿透（辅） 不应误撞主动技能 穿透')
+  assert.equal(byId.k3.purchased, true, '穿透 (辅) (4) 应匹配 穿透（辅）')
+  assert.equal(byId.k4.purchased, true, 'Spark 应命中')
+  assert.equal('purchased' in byId.k5, false, '已购 Spark 不应误撞 Spark Support')
+
+  // normalizePurchasedSkillsByPresetId 丢弃已删除方案、非法章节键和无效项
   const normalized = normalizePurchasedSkillsByPresetId({
-    'removed-preset': { 0: [act1SkillId] },
-    [casterPreset.id]: { '-1': [act1SkillId], 99: [act1SkillId], 0: [act1SkillId] }
+    'removed-preset': { 0: [act1ArcaneSurge.id] },
+    [casterPreset.id]: { '-1': [act1ArcaneSurge.id], 99: [act1ArcaneSurge.id], 0: [act1ArcaneSurge.id] }
   }, base.skillPresets)
-  assert.deepEqual(normalized, { [casterPreset.id]: { 0: [act1SkillId] } })
+  assert.deepEqual(normalized, { [casterPreset.id]: [normalizePurchasedSkillKey(act1ArcaneSurge)] })
 })
 
-test('4. Pinia Store 集成：只显示当前步骤、浮窗点击事件持久化与编辑页一键清空', async (t) => {
+test('4. Pinia Store 集成：只显示当前步骤、跨章节同名延续与取消同步、预设隔离与一键清空', async (t) => {
   withStorage(t)
   const server = await withViteServer(t)
   const [
@@ -212,17 +267,22 @@ test('4. Pinia Store 集成：只显示当前步骤、浮窗点击事件持久�
   ])
 
   let overlaySkillListener = null
+  const syncedSnapshots = []
   const origStoryApi = { ...electronApi.storyOverlay }
   electronApi.storyOverlay.onSkillPurchasedToggled = cb => {
     overlaySkillListener = cb
     return () => { if (overlaySkillListener === cb) overlaySkillListener = null }
   }
-  electronApi.storyOverlay.update = async () => ({ success: true })
+  electronApi.storyOverlay.update = async snap => {
+    syncedSnapshots.push(snap)
+    return { success: true }
+  }
   t.after(() => Object.assign(electronApi.storyOverlay, origStoryApi))
 
   setActivePinia(createPinia())
   const settings = useSettingsStore()
   const story = useStoryStore()
+  story.overlayVisible = true
 
   // 只显示当前步骤默认关闭，开启后实时反映到 snapshot
   assert.equal(settings.storyOverlayCurrentStepOnly, false)
@@ -230,37 +290,85 @@ test('4. Pinia Store 集成：只显示当前步骤、浮窗点击事件持久�
   settings.updateStoryOverlayCurrentStepOnly(true)
   assert.equal(story.snapshot.modules.currentStepOnly, true)
 
-  // 通过浮窗回传 IPC 事件勾选技能并持久化
+  // 通过浮窗回传 IPC 事件在第一章勾选「重盾冲锋」，切到第二章自动延续已购状态
   const disposeOverlay = story.listenOverlayEvents()
-  const firstSkill = story.currentSkillGroups[0].skills[0]
+  const act1Chapter = story.chapters[0]
+  const act2Chapter = story.chapters[1]
+  const act1ShieldCharge = story.currentSkillGroups
+    .flatMap(g => g.skills)
+    .find(s => s.gemSlug === 'Shield_Charge')
+  const act2ShieldCharge = story.currentSkillPreset.chapterSkills[1].skillGroups
+    .flatMap(g => g.skills)
+    .find(s => s.gemSlug === 'Shield_Charge')
+  assert.ok(act1ShieldCharge && act2ShieldCharge && act1ShieldCharge.id !== act2ShieldCharge.id)
   assert.equal(story.currentSkillPresetPurchasedCount, 0)
+
   overlaySkillListener({
-    skillId: firstSkill.id,
-    chapterIndex: story.currentChapterIndex,
+    skillId: act1ShieldCharge.id,
+    skillName: act1ShieldCharge.name,
+    chapterIndex: 0,
     skillPresetId: story.currentSkillPresetId
   })
   assert.equal(story.currentSkillPresetPurchasedCount, 1)
-  assert.equal(story.snapshot.chapter.skillGroups[0].skills[0].purchased, true)
+  assert.equal(
+    story.snapshot.chapter.skillGroups.flatMap(g => g.skills).find(s => s.id === act1ShieldCharge.id)?.purchased,
+    true
+  )
 
-  // 再次点击取消勾选
+  // 切换到第二章：同名「重盾冲锋」自动延续已购状态
+  story.selectStep(act2Chapter.id, act2Chapter.steps[0].id)
+  assert.equal(story.currentChapterIndex, 1)
+  assert.equal(
+    story.snapshot.chapter.skillGroups.flatMap(g => g.skills).find(s => s.id === act2ShieldCharge.id)?.purchased,
+    true,
+    '切到第二章后同名技能应自动延续已购状态'
+  )
+
+  // 在第二章通过浮窗取消勾选：第二章与第一章同步取消，且触发浮窗快照同步
+  const prevSyncCount = syncedSnapshots.length
   overlaySkillListener({
-    skillId: firstSkill.id,
-    chapterIndex: story.currentChapterIndex,
+    skillId: act2ShieldCharge.id,
+    skillName: act2ShieldCharge.name,
+    chapterIndex: 1,
     skillPresetId: story.currentSkillPresetId
   })
   assert.equal(story.currentSkillPresetPurchasedCount, 0)
-  assert.equal('purchased' in story.snapshot.chapter.skillGroups[0].skills[0], false)
+  assert.equal(
+    'purchased' in story.snapshot.chapter.skillGroups.flatMap(g => g.skills).find(s => s.id === act2ShieldCharge.id),
+    false
+  )
+  assert.ok(syncedSnapshots.length > prevSyncCount, '取消勾选后应即时同步浮窗')
+  story.selectStep(act1Chapter.id, act1Chapter.steps[0].id)
+  assert.equal(
+    'purchased' in story.snapshot.chapter.skillGroups.flatMap(g => g.skills).find(s => s.id === act1ShieldCharge.id),
+    false,
+    '切回第一章后同名技能也应同步为未购'
+  )
 
-  // 跨技能方案隔离 + 一键清空仅清空当前方案
-  story.toggleSkillPurchased({ skillId: firstSkill.id })
+  // 跨技能方案隔离 + 切换预设不串态 + 一键清空仅清空当前方案
+  story.toggleSkillPurchased({ skillId: act1ShieldCharge.id })
   const secondPreset = story.skillPresets[1]
   const secondSkill = secondPreset.chapterSkills[0].skillGroups[0].skills[0]
   story.toggleSkillPurchased({ skillId: secondSkill.id, chapterIndex: 0, skillPresetId: secondPreset.id })
   assert.equal(story.currentSkillPresetPurchasedCount, 1)
 
+  // 切换到第二个预设时仅看到第二个预设的已购，不串第一个预设
+  story.switchSkillPreset(secondPreset.id)
+  assert.equal(story.currentSkillPresetPurchasedCount, 1)
+  assert.equal(
+    story.snapshot.chapter.skillGroups.flatMap(g => g.skills).some(s => s.name === act1ShieldCharge.name && s.purchased),
+    false
+  )
+  assert.equal(
+    story.snapshot.chapter.skillGroups.flatMap(g => g.skills).find(s => s.id === secondSkill.id)?.purchased,
+    true
+  )
+
+  // 切回第一个预设清空已购，第二个预设不受影响
+  story.switchSkillPreset(story.skillPresets[0].id)
   assert.equal(story.clearCurrentSkillPresetPurchased(), true)
   assert.equal(story.currentSkillPresetPurchasedCount, 0)
-  assert.deepEqual(story.purchasedSkillsByPresetId[secondPreset.id], { 0: [secondSkill.id] })
+  assert.deepEqual(story.purchasedSkillsByPresetId[secondPreset.id], [normalizePurchasedSkillKey(secondSkill)])
   disposeOverlay()
   assert.equal(overlaySkillListener, null)
 
@@ -349,12 +457,19 @@ test('5. 浮窗 SSR 渲染：只显示当前步骤、特殊文字高亮、已购
   assert.equal(htmlCurrentOnly('.steps .step.current').length, 1)
   assert.equal(htmlCurrentOnly('.steps .step.neighbor').length, 0)
 
-  // 深浅色主题变量契约检查
+  // 深浅色主题变量契约检查 + 已购技能保留红/绿/蓝/白宝石原色（不硬覆写为统一绿色）
   const overlaySrc = readRepo('src/domains/story/StoryOverlayView.vue')
   assert.match(overlaySrc, /:global\(html\.app-light-theme \.story-overlay\)/)
   assert.match(overlaySrc, /--story-token-location:/)
   assert.match(overlaySrc, /--story-token-boss:/)
   assert.match(overlaySrc, /--story-token-passive-text:/)
+  const purchasedRuleMatch = overlaySrc.match(/\.skill-tag\.purchased\s*\{([^}]*)\}/)
+  assert.ok(purchasedRuleMatch, '应存在 .skill-tag.purchased 样式规则')
+  const purchasedRuleBody = purchasedRuleMatch[1]
+  assert.match(purchasedRuleBody, /opacity:\s*0\.(?:5[5-9]|6[0-2])/)
+  assert.match(purchasedRuleBody, /text-decoration:\s*line-through/)
+  assert.doesNotMatch(purchasedRuleBody, /--story-done-|background:|border-color:|color:/, '已购技能不得硬覆盖为统一绿色，应保留原宝石色')
+  assert.doesNotMatch(overlaySrc, /\.skill-tag\.purchased\s+\.skill-check-icon\s*\{[^}]*--story-done-/, '已购勾选图标应继承原宝石色')
 })
 
 test('6. 剧情浮窗动态热区穿透与几何上报：技能标签悬停可点、移开穿透、零 forward:true', () => {
