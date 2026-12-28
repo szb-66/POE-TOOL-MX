@@ -17,6 +17,8 @@ export function classifyDiagnosticError(error, fallback = 'unknown_failure') {
   const status = Number(error?.status || error?.details?.status || error?.httpStatus)
   if (code === 'CAPTURE_SOURCE_NOT_FOUND') return 'capture_source_not_found'
   if (code === 'CLIPBOARD_CAPTURE_EMPTY') return 'clipboard_capture_empty'
+  if (code === 'CURRENCY_DEPLETED') return 'currency_depleted'
+  if (/REREAD_FAILED|TARGET_READ_FAILED|IDENTIFY_READ_FAILED|EXALTED_READ_FAILED|VAAL_READ_FAILED/.test(code)) return 'target_read_failed'
   if (code === 'PICKER_LOAD_FAILED') return 'picker_load_failed'
   if (code === 'UNSUPPORTED_POE2_ITEM') return 'invalid_configuration'
   if (FS_PERMISSION_ERROR_CODES.has(code) || /PERMISSION/.test(code)) return 'permission_denied'
@@ -48,7 +50,7 @@ export function classifyDiagnosticStage(error, operation = '') {
   const message = readDiagnosticMessage(error)
   if (code === 'UNSUPPORTED_POE2_ITEM') return 'parsing'
   if (/CONFIG|VALIDATION/.test(code)) return 'configuration'
-  if (/SCREEN|CAPTURE|PICKER/.test(code)) return 'capture'
+  if (/SCREEN|CAPTURE|PICKER|REREAD_FAILED|TARGET_READ_FAILED|IDENTIFY_READ_FAILED|EXALTED_READ_FAILED|VAAL_READ_FAILED/.test(code)) return 'capture'
   if (/OCR|TEMPLATE|IMAGE_MATCH|MATCH_THRESHOLD|DETECT|SELECTOR[-_]?TIMEOUT|TARGET[-_]?SELECTION[-_]?TIMEOUT/.test(code)) return 'recognition'
   if (/CALIBRAT|REGION|COORDINATE|CLICK|POSITION/.test(code)) return 'calibration'
   if (/AUTH|SESSION|LOGIN/.test(code) || operation === 'authentication') return 'authentication'

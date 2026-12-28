@@ -41,6 +41,7 @@ from poe_runtime_common import (  # noqa: E402
     get_win32_api,
     is_game_foreground,
     normalized_copied_item_name,
+    nudge_mouse_hover,
     parse_currency_stack_size,
     play_windows_beep,
     resolve_adaptive_profile,
@@ -266,18 +267,26 @@ def set_cursor_pos_windows_api(x, y):
         use_windows_api = False
         return False
 
-def move_mouse(x, y):
+def move_mouse(x, y, force_hover=False):
     try:
         if not require_game_foreground():
             return False
         x, y = int(x), int(y)
         if use_windows_api:
-            # 光标已在目标格（误差 <= 2px）时免除冗余移动与悬停空等，避免每步重复白等 mouse_move_delay。
-            current_pos = get_cursor_pos_windows_api()
-            if current_pos and abs(current_pos[0] - x) <= 2 and abs(current_pos[1] - y) <= 2:
-                return True
+            # 光标已在目标格（误差 <= 2px）且未要求强制刷新悬停时免除冗余移动与悬停空等，避免每步重复白等 mouse_move_delay。
+            if not force_hover:
+                current_pos = get_cursor_pos_windows_api()
+                if current_pos and abs(current_pos[0] - x) <= 2 and abs(current_pos[1] - y) <= 2:
+                    return True
             success = set_cursor_pos_windows_api(x, y)
-            if not success:
+            if success:
+                nudge_fn = globals().get("nudge_mouse_hover")
+                if callable(nudge_fn):
+                    try:
+                        nudge_fn(x, y)
+                    except Exception:
+                        pass
+            else:
                 mouse_controller.position = (int(x / dpi_scale_factor), int(y / dpi_scale_factor))
         else:
             mouse_controller.position = (int(x / dpi_scale_factor), int(y / dpi_scale_factor))
@@ -890,10 +899,14 @@ def clipboard_changed(before_seq, before_text, allow_unchanged_text=False):
 def wait_for_clipboard_change(before_seq, before_text, timeout_seconds, allow_unchanged_text=False):
     expected_non_empty = bool(globals().get("_clipboard_copy_expected_non_empty", True))
     adaptive_ctrl = globals().get("_adaptive_hover_controller")
+    effective_timeout = max(0.0, float(timeout_seconds))
+    min_timeout_override = globals().get("_clipboard_copy_min_timeout_seconds")
+    if isinstance(min_timeout_override, (int, float)) and min_timeout_override > 0:
+        effective_timeout = max(effective_timeout, float(min_timeout_override))
     if GetClipboardSequenceNumber is not None and before_seq is not None:
         if adaptive_ctrl is not None:
             dynamic_timeout = max(
-                max(0.0, float(timeout_seconds)),
+                effective_timeout,
                 adaptive_ctrl.clipboard_timeout_seconds(
                     expected_non_empty=expected_non_empty,
                     floor_ms=60.0 if expected_non_empty else 40.0,
@@ -902,7 +915,7 @@ def wait_for_clipboard_change(before_seq, before_text, timeout_seconds, allow_un
             )
         else:
             manual_floor = 0.12 if expected_non_empty else 0.06
-            dynamic_timeout = max(max(0.0, float(timeout_seconds)), manual_floor)
+            dynamic_timeout = max(effective_timeout, manual_floor)
         clipboard_text = wait_for_clipboard_sequence_change(
             before_seq,
             before_text,
@@ -1217,7 +1230,7 @@ def fail_map_runtime(reason, code="MAP_PROCESSING_FAILED", configuration_issue_i
     play_error_sound()
     return False
 
-def read_current_rolling_target(x, y, attempts=3, allow_unchanged_text=False, empty_on_copy_failure=False, verify_freshness=None):
+def read_current_rolling_target(x, y, attempts=3, allow_unchanged_text=False, empty_on_copy_failure=False, verify_freshness=None, currencies_to_verify=None):
     operation_logger = globals().get("emit_crafting_operation")
     if operation_logger:
         operation_logger("confirmation", "read-current-item", "started", summary=f"开始读取当前{rolling_target_label()}")
@@ -1228,28 +1241,61 @@ def read_current_rolling_target(x, y, attempts=3, allow_unchanged_text=False, em
     copied_any = False
     saw_unchanged = False
     last_dispatched = False
+    last_copy_failed = False
     for attempt in range(attempts):
         if not is_running:
             break
+        retry_force_hover = attempt > 0 and last_copy_failed
+        retry_timeout = None
+        if retry_force_hover and not empty_on_copy_failure:
+            retry_backoff = min(0.18, 0.06 * attempt)
+            _time_mod = globals().get("time")
+            if _time_mod is not None and retry_backoff > 0:
+                _time_mod.sleep(retry_backoff)
+                if not is_running:
+                    break
+            retry_timeout = max(0.18, 0.12 + 0.06 * attempt)
         # 同文本重发仅用于解析分发后的补发；复制未取得新文本时不得接受旧 tooltip。
         _prev_expected = globals().get("_clipboard_copy_expected_non_empty", True)
+        _prev_min_timeout = globals().get("_clipboard_copy_min_timeout_seconds")
         globals()["_clipboard_copy_expected_non_empty"] = not bool(empty_on_copy_failure)
+        if retry_timeout is not None:
+            globals()["_clipboard_copy_min_timeout_seconds"] = retry_timeout
         try:
-            request_id = read_and_parse(
-                x, y,
-                allow_unchanged_text=allow_unchanged_text or (attempt > 0 and last_dispatched),
-                verify_freshness=verify_freshness
-            )
+            allow_unchanged = allow_unchanged_text or (attempt > 0 and last_dispatched)
+            if retry_force_hover:
+                try:
+                    request_id = read_and_parse(
+                        x, y,
+                        allow_unchanged_text=allow_unchanged,
+                        verify_freshness=verify_freshness,
+                        force_hover=True,
+                    )
+                except TypeError:
+                    request_id = read_and_parse(
+                        x, y,
+                        allow_unchanged_text=allow_unchanged,
+                        verify_freshness=verify_freshness,
+                    )
+            else:
+                request_id = read_and_parse(
+                    x, y,
+                    allow_unchanged_text=allow_unchanged,
+                    verify_freshness=verify_freshness,
+                )
         finally:
             globals()["_clipboard_copy_expected_non_empty"] = _prev_expected
+            globals()["_clipboard_copy_min_timeout_seconds"] = _prev_min_timeout
         if request_id == "unchanged":
             last_dispatched = False
+            last_copy_failed = False
             saw_unchanged = True
             last_error = "剪贴板文本未变化"
             last_error_code = ""
         elif request_id:
             copied_any = True
             last_dispatched = True
+            last_copy_failed = False
             result = wait_for_parse_result(request_id)
             if not isinstance(result, dict):
                 result = {"error": "无效解析结果"}
@@ -1270,6 +1316,7 @@ def read_current_rolling_target(x, y, attempts=3, allow_unchanged_text=False, em
             last_error = result.get("error") or f"解析类别不是当前目标 {rolling_target_label()}"
         else:
             last_dispatched = False
+            last_copy_failed = True
             last_error = fatal_error_reason or "复制当前目标失败"
             last_error_code = ""
         if attempt + 1 < attempts and is_running:
@@ -1283,6 +1330,34 @@ def read_current_rolling_target(x, y, attempts=3, allow_unchanged_text=False, em
         if operation_logger:
             operation_logger("confirmation", "read-current-item", "failed", "ROLLING_TARGET_EMPTY", "当前格没有可读取目标")
         return {"empty": True}
+    if not empty_on_copy_failure and not copied_any and is_running and not fatal_error_reason:
+        detector = globals().get("detect_depleted_currency")
+        if callable(detector):
+            if currencies_to_verify:
+                candidate_currencies = tuple(c for c in currencies_to_verify if c)
+            else:
+                ordered = []
+                method = (globals().get("map_config") or {}).get("method")
+                if method == "alchemy":
+                    ordered.extend(["scouring", "alchemy"])
+                elif method == "chaos":
+                    ordered.extend(["chaos", "scouring", "alchemy"])
+                for cur in (globals().get("required_currency_types") or []):
+                    if cur and cur not in ordered:
+                        ordered.append(cur)
+                candidate_currencies = tuple(ordered)
+            if candidate_currencies:
+                depleted = detector(candidate_currencies)
+                if isinstance(depleted, dict) and depleted.get("error"):
+                    if operation_logger:
+                        operation_logger(
+                            "confirmation",
+                            "read-current-item",
+                            "failed",
+                            depleted.get("errorCode") or "CURRENCY_DEPLETED",
+                            depleted["error"],
+                        )
+                    return depleted
     if operation_logger:
         operation_logger("confirmation", "read-current-item", "failed", last_error_code or "ROLLING_TARGET_READ_FAILED", last_error)
     return {"error": last_error, **({"errorCode": last_error_code} if last_error_code else {})}
@@ -1310,7 +1385,10 @@ def apply_currency_and_read(currency_type, x, y):
         if isinstance(err, dict) and err.get("reason"):
             return {"error": err["reason"], "errorCode": err.get("code") or "MAP_CURRENCY_FAILED"}
         return {"error": f"使用{CURRENCY_NAMES.get(currency_type, currency_type)}失败"}
-    return read_current_rolling_target(x, y)
+    try:
+        return read_current_rolling_target(x, y, currencies_to_verify=(currency_type,))
+    except TypeError:
+        return read_current_rolling_target(x, y)
 
 _active_hotkey_listener = None
 
@@ -1838,7 +1916,11 @@ def process_single_map(initial_result, slot_x, slot_y):
             cname = CURRENCY_NAMES.get(target_alchemy_currency, target_alchemy_currency) if "CURRENCY_NAMES" in globals() else target_alchemy_currency
             return _currency_failure_payload(f"使用{cname}失败", "MAP_REREAD_FAILED")
         cname = CURRENCY_NAMES.get(target_alchemy_currency, target_alchemy_currency) if "CURRENCY_NAMES" in globals() else target_alchemy_currency
-        return _finalize_transition(reader_fn(slot_x, slot_y), f"重铸+{cname}", ("scouring", target_alchemy_currency), "MAP_REREAD_FAILED")
+        try:
+            read_res = reader_fn(slot_x, slot_y, currencies_to_verify=("scouring", target_alchemy_currency))
+        except TypeError:
+            read_res = reader_fn(slot_x, slot_y)
+        return _finalize_transition(read_res, f"重铸+{cname}", ("scouring", target_alchemy_currency), "MAP_REREAD_FAILED")
 
     iteration = 0
     max_iterations = 2147483647 # 解除单张地图制作次数限制
@@ -2061,9 +2143,16 @@ def process_single_map(initial_result, slot_x, slot_y):
         return failed_map_result(fatal_error_reason, "MAP_RUNTIME_STOPPED")
     return failed_map_result("单张目标达到最大洗练次数，已安全停止", "MAP_MAX_ITERATIONS")
 
-def read_and_parse(x, y, allow_unchanged_text=False, verify_freshness=None):
+def read_and_parse(x, y, allow_unchanged_text=False, verify_freshness=None, force_hover=False):
     # 辅助函数：移动鼠标，复制，等待解析
-    if not move_mouse(x, y): return False
+    if force_hover:
+        try:
+            moved = move_mouse(x, y, force_hover=True)
+        except TypeError:
+            moved = move_mouse(x, y)
+    else:
+        moved = move_mouse(x, y)
+    if not moved: return False
     if verify_freshness is None:
         verify_freshness = not allow_unchanged_text
     return read_clipboard_to_file(allow_unchanged_text, verify_freshness=verify_freshness)

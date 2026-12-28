@@ -1264,3 +1264,102 @@ print(json.dumps({
   assert.equal(result.f4_ok, true, `F4 回归：chaos transfer_item manual 首读 75ms 写入应成功，实际 err=${JSON.stringify(result.f4_err)}`)
   assert.equal(result.f4_legacy_ok, true, `仅定义 copy_item 的外部 mock 应正常回退，实际 err=${JSON.stringify(result.f4_legacy_err)}`)
 })
+
+test('Item 621 回归：AdaptiveHoverController 异常放宽剪贴板超时并平滑回落 + wait_for_clipboard_sequence_change 容忍 OpenClipboard 瞬态竞争', () => {
+  const result = runPython(`
+import json, sys
+sys.path.insert(0, "src/assets/scripts")
+import poe_runtime_common as common
+
+# 1. AdaptiveHoverController：正常稳态压到 60ms，record_anomaly 后明显放宽至 120~260ms，连续正常成功后平滑回落
+ctrl = common.AdaptiveHoverController(
+    operation_delay_ms=40,
+    clipboard_confirm_ms=10,
+    adaptive_profile={"stableMoveDelayMs": 12, "emaCopyMs": 5},
+    min_move_delay_ms=10.0,
+)
+steady_before_ms = round(ctrl.clipboard_timeout_seconds(expected_non_empty=True, floor_ms=60.0, ceiling_ms=260.0) * 1000, 1)
+ctrl.record_anomaly("clipboard-timeout")
+after_one_anomaly_ms = round(ctrl.clipboard_timeout_seconds(expected_non_empty=True, floor_ms=60.0, ceiling_ms=260.0) * 1000, 1)
+ctrl.record_anomaly("clipboard-timeout")
+after_two_anomalies_ms = round(ctrl.clipboard_timeout_seconds(expected_non_empty=True, floor_ms=60.0, ceiling_ms=260.0) * 1000, 1)
+# 连续 20 次正常低延迟复制后应平滑回落至稳态 60ms，不拖慢正常高速体验
+for _ in range(20):
+    ctrl.record_copy_success(5.0, had_retry=False)
+recovered_steady_ms = round(ctrl.clipboard_timeout_seconds(expected_non_empty=True, floor_ms=60.0, ceiling_ms=260.0) * 1000, 1)
+
+# 2. wait_for_clipboard_sequence_change：序列号变化后 paste() 前 2 次抛 OSError("OpenClipboard failed")，第 3 次成功自动恢复
+clock = {"t": 0.0}
+sleeps = []
+paste_calls = {"n": 0}
+def fake_sleep(s):
+    dt = max(0.0, float(s))
+    sleeps.append(dt)
+    clock["t"] += dt
+class FlakyOpenClipboard:
+    @staticmethod
+    def paste():
+        paste_calls["n"] += 1
+        if paste_calls["n"] <= 2:
+            raise OSError("OpenClipboard failed")
+        return "物品类别: 异界地图\\n稀有度: 稀有\\n测试地图"
+
+recovered_text = common.wait_for_clipboard_sequence_change(
+    100,
+    "OLD",
+    FlakyOpenClipboard,
+    get_seq_fn=lambda: 101,
+    timeout_seconds=0.12,
+    allow_unchanged_text=False,
+    sleep_fn=fake_sleep,
+    clock_fn=lambda: clock["t"],
+)
+
+# 3. 持续抛 OSError 耗尽重试预算后安全返回 None（不向外抛未捕获异常）
+always_fail_calls = {"n": 0}
+clock2 = {"t": 0.0}
+class AlwaysLockedClipboard:
+    @staticmethod
+    def paste():
+        always_fail_calls["n"] += 1
+        raise OSError("OpenClipboard failed")
+failed_text = common.wait_for_clipboard_sequence_change(
+    200,
+    "OLD",
+    AlwaysLockedClipboard,
+    get_seq_fn=lambda: 201,
+    timeout_seconds=0.12,
+    allow_unchanged_text=False,
+    sleep_fn=lambda s: clock2.__setitem__("t", clock2["t"] + max(0.0, float(s))),
+    clock_fn=lambda: clock2["t"],
+)
+
+print(json.dumps({
+    "steady_before_ms": steady_before_ms,
+    "after_one_anomaly_ms": after_one_anomaly_ms,
+    "after_two_anomalies_ms": after_two_anomalies_ms,
+    "recovered_steady_ms": recovered_steady_ms,
+    "paste_calls": paste_calls["n"],
+    "recovered_ok": isinstance(recovered_text, str) and "测试地图" in recovered_text,
+    "retry_sleep_count": len(sleeps),
+    "always_fail_calls": always_fail_calls["n"],
+    "failed_text": failed_text,
+}, ensure_ascii=False))
+`)
+
+  assert.equal(result.steady_before_ms, 60)
+  assert.ok(
+    result.after_one_anomaly_ms >= 120 && result.after_one_anomaly_ms <= 260,
+    `首次异常后剪贴板超时应明显放宽至 120~260ms，实际 ${result.after_one_anomaly_ms}ms`
+  )
+  assert.ok(
+    result.after_two_anomalies_ms > result.after_one_anomaly_ms && result.after_two_anomalies_ms <= 260,
+    `二次异常后剪贴板超时应继续放宽至 <=260ms，实际 ${result.after_two_anomalies_ms}ms`
+  )
+  assert.equal(result.recovered_steady_ms, 60, `连续正常成功后剪贴板超时应平滑回落至 60ms，实际 ${result.recovered_steady_ms}ms`)
+  assert.equal(result.recovered_ok, true, '前 2 次 OpenClipboard 失败、第 3 次成功时必须自动恢复返回文本')
+  assert.equal(result.paste_calls, 3)
+  assert.equal(result.retry_sleep_count, 2)
+  assert.equal(result.failed_text, null, '持续 OpenClipboard 失败耗尽预算后应安全返回 None')
+  assert.ok(result.always_fail_calls >= 4 && result.always_fail_calls <= 6, `重试总次数应在 4~6 次内受控，实际 ${result.always_fail_calls}`)
+})

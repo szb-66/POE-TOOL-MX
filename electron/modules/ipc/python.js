@@ -678,7 +678,8 @@ export function registerPythonHandlers(python, window, fileWatcher, { server, lo
             craftingKind,
             processId: pythonProcess.pid ?? null,
             exitCode: null,
-            error: runtimeError
+            error: runtimeError,
+            errorCode: runtimeErrorCode || runtimeFailureCode || null
           })
         }
         
@@ -772,7 +773,8 @@ export function registerPythonHandlers(python, window, fileWatcher, { server, lo
               craftingKind,
               processId: pythonProcess.pid ?? null,
               exitCode: code,
-              error: runtimeError || stderr.trim() || `脚本异常退出，退出代码: ${code}`
+              error: runtimeError || stderr.trim() || `脚本异常退出，退出代码: ${code}`,
+              errorCode: runtimeErrorCode || runtimeFailureCode || null
             })
           } else {
             sendScriptStatus({
@@ -893,7 +895,8 @@ export function registerPythonHandlers(python, window, fileWatcher, { server, lo
           craftingKind,
           processId: pythonProcess.pid ?? null,
           exitCode: pythonProcess.exitCode ?? null,
-          error: startupError
+          error: startupError,
+          errorCode: runtimeErrorCode || runtimeFailureCode || 'PROCESS_START_FAILED'
         })
         overlayDispatcher.send('script-stopped', {
           code: pythonProcess.exitCode ?? null,

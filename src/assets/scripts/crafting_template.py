@@ -42,6 +42,7 @@ from poe_runtime_common import (  # noqa: E402
     get_win32_api,
     is_game_foreground,
     normalized_copied_item_name,
+    nudge_mouse_hover,
     parse_currency_stack_size,
     play_windows_beep,
     resolve_adaptive_profile,
@@ -2816,7 +2817,14 @@ def move_mouse(x, y):
         # 执行移动（优先使用Windows API）
         if use_windows_api:
             success = set_cursor_pos_windows_api(x, y)
-            if not success:
+            if success:
+                nudge_fn = globals().get("nudge_mouse_hover")
+                if callable(nudge_fn):
+                    try:
+                        nudge_fn(x, y)
+                    except Exception:
+                        pass
+            else:
                 mouse_controller.position = (int(x / dpi_scale_factor), int(y / dpi_scale_factor))
         else:
             mouse_controller.position = (int(x / dpi_scale_factor), int(y / dpi_scale_factor))

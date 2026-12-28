@@ -7,6 +7,7 @@ import test from 'node:test'
 import {
   DIAGNOSTICS_SCHEMA_VERSION,
   DIAGNOSTIC_AREAS,
+  DIAGNOSTIC_REASON_CODES,
   MODULE_IDS,
   createDiagnosticsSnapshot,
   extractDiagnosticsSummary,
@@ -14,6 +15,7 @@ import {
   sanitizeDiagnosticEvent,
   sanitizeModuleStates
 } from '../electron/modules/system/diagnostics.js'
+import { classifyDiagnosticError, classifyDiagnosticStage } from '../src/utils/diagnostics.js'
 import {
   collectCrashDumpSummary,
   collectElevatedAutomationStatus,
@@ -677,4 +679,33 @@ test('createDiagnosticsSnapshot findings 正确处理失败恢复、恢复后复
   assert.equal(reversedRelapsedSnap.findings[0].firstSeen, '2026-12-24T04:42:57.000Z')
   assert.equal(reversedRelapsedSnap.findings[0].lastSeen, '2026-12-24T11:02:04.000Z')
   assert.deepEqual(reversedRelapsedSnap.findings[0].evidence, ['recentEvents[2]', 'recentEvents[0]'])
+})
+
+test('Item 621 诊断可观测性：洗图/做装运行错误码精准归因且 ipc/python 透传 errorCode', async () => {
+  assert.ok(DIAGNOSTIC_REASON_CODES.has('target_read_failed'))
+  assert.ok(DIAGNOSTIC_REASON_CODES.has('currency_depleted'))
+  assert.ok(DIAGNOSTIC_REASON_CODES.has('foreground_lost'))
+
+  assert.equal(classifyDiagnosticError({ errorCode: 'MAP_REREAD_FAILED' }, 'process_exit'), 'target_read_failed')
+  assert.equal(classifyDiagnosticError({ errorCode: 'ROLLING_TARGET_READ_FAILED' }, 'process_exit'), 'target_read_failed')
+  assert.equal(classifyDiagnosticError({ errorCode: 'CURRENCY_DEPLETED' }, 'process_exit'), 'currency_depleted')
+  assert.equal(classifyDiagnosticError({ errorCode: 'GAME_NOT_FOREGROUND' }, 'process_exit'), 'foreground_lost')
+  assert.equal(classifyDiagnosticStage({ errorCode: 'MAP_REREAD_FAILED' }, 'script_runtime'), 'capture')
+
+  const sanitized = sanitizeDiagnosticEvent({
+    timestamp: '2026-12-28T17:14:57.857Z',
+    sessionId: '6483e36f-2728-4092-b876-489813be0a11',
+    appVersion: '2.10.0',
+    area: 'map',
+    operation: 'script_runtime',
+    outcome: 'failed',
+    reasonCode: 'target_read_failed',
+    stageCode: 'capture',
+    metadata: { errorCode: 'MAP_REREAD_FAILED' }
+  })
+  assert.equal(sanitized.reasonCode, 'target_read_failed')
+  assert.deepEqual(sanitized.metadata, { errorCode: 'MAP_REREAD_FAILED' })
+
+  const pythonIpcSource = await fs.readFile(new URL('../electron/modules/ipc/python.js', import.meta.url), 'utf8')
+  assert.match(pythonIpcSource, /sendErrorStatusOnce\(\{[\s\S]*?errorCode:\s*runtimeErrorCode \|\| runtimeFailureCode \|\| null/)
 })

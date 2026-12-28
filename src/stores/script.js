@@ -128,7 +128,14 @@ export const useScriptStore = defineStore('script', () => {
     if (status.status === 'error') {
       lastError.value = status.error || '制作脚本异常退出'
       lastErrorReasonCode.value = classifyDiagnosticError(status, 'process_exit')
-      void reportDiagnosticFailure(lastMode.value || 'items', 'script_runtime', status, 'process_exit')
+      const errorCode = String(status.errorCode || status.failureCode || status.code || '').trim()
+      void reportDiagnosticFailure(
+        lastMode.value || 'items',
+        'script_runtime',
+        status,
+        'process_exit',
+        errorCode ? { errorCode } : undefined
+      )
     } else if (running || status.status === 'stopped') {
       lastError.value = ''
       lastErrorReasonCode.value = null

@@ -1333,7 +1333,7 @@ print(json.dumps({"okRetry": ok_retry, "retryClicks": len(clicks), "okFail": ok_
   assert.equal(stashRetryResult.okFail, false)
   assert.equal(stashRetryResult.failClicks, 2)
 
-  const moveBlock = block(mapTemplate, 'def move_mouse(x, y):', 'def click_mouse(')
+  const moveBlock = block(mapTemplate, 'def move_mouse(', 'def click_mouse(')
   const moveCheckResult = runPython(`
 import json, types
 ${moveBlock}
@@ -1716,4 +1716,110 @@ print(json.dumps({"status": status, "skips": skips, "failure": failures[-1] if f
   assert.equal(wisdomRun.skips.length, 0)
   assert.equal(wisdomRun.failure.code, 'CURRENCY_DEPLETED')
   assert.match(wisdomRun.failure.reason, /知识卷轴已用完/)
+})
+
+test('Item 621 回归：洗图复制超时重试禁用原地短路并触发 nudge_mouse_hover 与退避，通货耗尽时优先报 CURRENCY_DEPLETED，做装 move_mouse 同步触发悬停唤醒', () => {
+  const result = runPython(`
+import json
+import map_rolling_template as map_mod
+import crafting_template as craft_mod
+
+# 1. 洗图：光标已在 (500, 600)，第 1 次复制超时，第 2 次重试禁止原地短路并触发 nudge_mouse_hover、退避与放宽超时后成功读回
+map_mod.is_running = True
+map_mod.fatal_error_reason = None
+map_mod.use_windows_api = True
+map_mod.map_config = {"targetKind": "atlas", "method": "alchemy"}
+map_mod.required_currency_types = ["scouring", "alchemy"]
+map_mod._adaptive_hover_controller = None
+map_mod.mouse_move_delay = 0.02
+
+cursor_pos = [500, 600]
+set_cursor_calls = []
+nudge_calls = []
+sleeps = []
+observed_min_timeouts = []
+copy_attempt = {"n": 0}
+
+map_mod.require_game_foreground = lambda: True
+map_mod.get_cursor_pos_windows_api = lambda: tuple(cursor_pos)
+def fake_set_cursor(x, y):
+    set_cursor_calls.append((x, y))
+    cursor_pos[0], cursor_pos[1] = x, y
+    return True
+map_mod.set_cursor_pos_windows_api = fake_set_cursor
+map_mod.nudge_mouse_hover = lambda x=None, y=None: (nudge_calls.append((x, y)), True)[1]
+orig_sleep = map_mod.time.sleep
+map_mod.time.sleep = lambda s: sleeps.append(round(float(s), 4))
+
+def fake_read_clipboard(allow_unchanged_text=False, verify_freshness=False):
+    copy_attempt["n"] += 1
+    observed_min_timeouts.append(map_mod.__dict__.get("_clipboard_copy_min_timeout_seconds"))
+    if copy_attempt["n"] == 1:
+        return False
+    return 101
+
+map_mod.read_clipboard_to_file = fake_read_clipboard
+map_mod.wait_for_parse_result = lambda _req_id=None: {"category": "地图", "name": "剧毒林谷", "itemTier": 16}
+
+try:
+    recovered = map_mod.read_current_rolling_target(500, 600, attempts=3)
+    s1_set_cursor_calls = list(set_cursor_calls)
+    s1_nudge_calls = list(nudge_calls)
+    s1_sleeps = list(sleeps)
+
+    # 2. 连续 3 次复制失败且通货已耗尽 -> 优先返回 CURRENCY_DEPLETED（不再笼统报“复制当前目标失败”）
+    depleted_checks = []
+    map_mod.read_clipboard_to_file = lambda *_a, **_kw: False
+    def fake_detect_depleted(currencies):
+        depleted_checks.append(list(currencies))
+        return {"error": "点金石已用完，已自动停止地图制作", "errorCode": "CURRENCY_DEPLETED", "currency": "alchemy"}
+    map_mod.detect_depleted_currency = fake_detect_depleted
+    depleted_result = map_mod.read_current_rolling_target(500, 600, attempts=3, currencies_to_verify=("scouring", "alchemy"))
+
+    # 3. 连续 3 次复制失败但通货仍有库存 -> 仍返回“复制当前目标失败”
+    map_mod.detect_depleted_currency = lambda _currencies: None
+    still_copy_failed = map_mod.read_current_rolling_target(500, 600, attempts=3, currencies_to_verify=("scouring", "alchemy"))
+finally:
+    map_mod.time.sleep = orig_sleep
+
+# 4. 做装脚本 move_mouse 在 SetCursorPos 后同样触发 nudge_mouse_hover(x, y)
+craft_mod.is_running = True
+craft_mod.use_windows_api = True
+craft_mod._adaptive_hover_controller = None
+craft_mod.mouse_move_delay = 0.0
+craft_nudge_calls = []
+craft_mod.require_game_foreground = lambda: True
+craft_mod.set_cursor_pos_windows_api = lambda x, y: True
+craft_mod.get_cursor_pos_windows_api = lambda: (320, 440)
+craft_mod.nudge_mouse_hover = lambda x=None, y=None: (craft_nudge_calls.append((x, y)), True)[1]
+craft_moved = craft_mod.move_mouse(320, 440)
+
+print(json.dumps({
+    "recovered": recovered,
+    "copy_attempts": copy_attempt["n"],
+    "set_cursor_calls": s1_set_cursor_calls,
+    "nudge_calls": s1_nudge_calls,
+    "sleeps": s1_sleeps,
+    "observed_min_timeouts": observed_min_timeouts,
+    "depleted_checks": depleted_checks,
+    "depleted_result": depleted_result,
+    "still_copy_failed": still_copy_failed,
+    "craft_moved": craft_moved,
+    "craft_nudge_calls": craft_nudge_calls,
+}, ensure_ascii=False))
+`)
+
+  assert.equal(result.recovered.category, '地图')
+  assert.equal(result.copy_attempts, 2)
+  assert.deepEqual(result.set_cursor_calls, [[500, 600]], '第 1 次原地短路不重复 SetCursorPos，第 2 次重试必须禁用短路并执行 SetCursorPos')
+  assert.deepEqual(result.nudge_calls, [[500, 600]], '第 2 次复制重试必须触发 nudge_mouse_hover(500, 600) 唤醒游戏悬停')
+  assert.ok(result.sleeps.some((s) => s >= 0.059), `复制重试前必须包含 >=60ms 递增退避，实际 sleeps=${JSON.stringify(result.sleeps)}`)
+  assert.equal(result.observed_min_timeouts[0], null)
+  assert.ok(result.observed_min_timeouts[1] >= 0.18, `第 2 次重试应放宽剪贴板超时下限至 >=0.18s，实际 ${result.observed_min_timeouts[1]}`)
+  assert.deepEqual(result.depleted_checks, [['scouring', 'alchemy']])
+  assert.equal(result.depleted_result.errorCode, 'CURRENCY_DEPLETED')
+  assert.match(result.depleted_result.error, /点金石已用完/)
+  assert.equal(result.still_copy_failed.error, '复制当前目标失败')
+  assert.equal(result.craft_moved, true)
+  assert.deepEqual(result.craft_nudge_calls, [[320, 440]])
 })

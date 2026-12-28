@@ -2371,6 +2371,7 @@ class AdaptiveHoverController:
         self.success_streak = 0
         self.copy_samples = []
         self.anomaly_count = 0
+        self.clipboard_timeout_backoff_ms = 0.0
 
     def move_delay_seconds(self):
         return max(0.0, self.move_delay_ms / 1000.0)
@@ -2386,7 +2387,8 @@ class AdaptiveHoverController:
             expected_non_empty = bool(slot_expected_non_empty)
         upper = float(ceiling_ms) if ceiling_ms is not None else max(140.0, self.clipboard_confirm_ms * 4.0)
         floor = float(floor_ms) if floor_ms is not None else (55.0 if expected_non_empty else 40.0)
-        dynamic = _clamp_float(self.ema_copy_ms * 3.0 + 30.0, floor, max(floor, upper))
+        backoff = self.clipboard_timeout_backoff_ms if expected_non_empty else (self.clipboard_timeout_backoff_ms * 0.5)
+        dynamic = _clamp_float(self.ema_copy_ms * 3.0 + 30.0 + backoff, floor, max(floor, upper))
         return dynamic / 1000.0
 
     def physical_timing_seconds(
@@ -2437,6 +2439,8 @@ class AdaptiveHoverController:
         if had_retry or latency > 25.0:
             self.success_streak = 0
             return
+        if self.clipboard_timeout_backoff_ms > 0.0:
+            self.clipboard_timeout_backoff_ms = max(0.0, self.clipboard_timeout_backoff_ms - 10.0)
         self.success_streak += 1
         if self.success_streak >= self.stable_streak_step:
             self.move_delay_ms = max(self.min_move_delay_ms, self.move_delay_ms - self.additive_decrease_ms)
@@ -2448,6 +2452,10 @@ class AdaptiveHoverController:
         self.move_delay_ms = min(
             self.max_move_delay_ms,
             self.move_delay_ms * self.backoff_factor + self.backoff_offset_ms,
+        )
+        self.clipboard_timeout_backoff_ms = min(
+            200.0,
+            max(self.clipboard_timeout_backoff_ms * 1.5 + 40.0, 80.0),
         )
         return self.move_delay_ms
 
@@ -2501,6 +2509,7 @@ def wait_for_clipboard_sequence_change(
 
     started = clock_fn()
     deadline = started + timeout
+    paste_retries_left = 4
     while True:
         if is_running_fn is not None and not is_running_fn():
             return None
@@ -2513,14 +2522,24 @@ def wait_for_clipboard_sequence_change(
         except Exception:
             current_seq = None
         if current_seq is not None and current_seq != before_seq:
+            try:
+                result = check_clipboard_changed(
+                    before_seq,
+                    before_text,
+                    pyperclip_module,
+                    get_seq_fn=lambda: current_seq,
+                    allow_unchanged_text=allow_unchanged_text,
+                )
+            except (TypeError, AttributeError, NameError):
+                raise
+            except Exception:
+                remaining = deadline - clock_fn()
+                if paste_retries_left <= 0 or remaining <= 0:
+                    return None
+                paste_retries_left -= 1
+                sleep_fn(min(max(step, 0.004), remaining))
+                continue
             elapsed_ms = max(0.5, (clock_fn() - started) * 1000.0)
-            result = check_clipboard_changed(
-                before_seq,
-                before_text,
-                pyperclip_module,
-                get_seq_fn=lambda: current_seq,
-                allow_unchanged_text=allow_unchanged_text,
-            )
             if result is not None and result != CLIPBOARD_TEXT_UNCHANGED and record_sample and adaptive_controller is not None:
                 adaptive_controller.record_copy_success(elapsed_ms, had_retry=had_retry)
             return result
