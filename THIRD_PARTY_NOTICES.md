@@ -160,3 +160,10 @@ PoEDB 页面和 Path of Exile 官方交易目录仅作为开发期数据/美术�
 - MinHook 1.3.4：https://github.com/TsudaKageyu/minhook ，固定提交 `c3fcafdc10146beb5919319d0683e44e3c30d537`，BSD 2-Clause。用于已实测 Windows x64 游戏版本的原生调用挂钩，完整许可随组件提供为 `MinHook-LICENSE.txt`。
 - nlohmann/json 3.11.3：https://github.com/nlohmann/json ，MIT。用于市集目录和查询 JSON 的解析，完整许可随组件提供为 `nlohmann-json-LICENSE.txt`。
 - 游戏目录名称与词缀按项目现有中文交易目录、受管资源及官方语言数据对齐；其游戏数据权利归 Grinding Gear Games 等相应权利人。第三方市集程序仅用于研究机制，不随本项目分发，不作为运行依赖，未复制其二进制或整套词库。
+
+## 异界天赋树数据与雪碧图素材（Path of Exile 3.30）
+
+- 中文权威来源：https://poe.game.qq.com/fullscreen-atlas-skill-tree （腾讯国服官方页面）
+- 英文校验来源：https://www.pathofexile.com/fullscreen-atlas-skill-tree 及 https://github.com/grindinggear/atlastree-export （Grinding Gear Games 官方数据源）
+- 本地离线快照：`src/assets/data/atlas-tree-3.30.json` 与 `src/assets/images/atlas-tree/`（9 张 `zoom=0.5` 高清雪碧图），由开发期同步脚本 `scripts/sync-atlas-tree.mjs` 生成。
+- 权利声明：异界天赋树节点数据、双语名称/词缀文本与图标雪碧图素材版权归 Grinding Gear Games 与 Tencent 各自所有，仅用于本非商业辅助工具离线展示与策略规划，客户端运行期不外链热链官方 CDN 资源。
