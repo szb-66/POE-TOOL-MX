@@ -176,6 +176,38 @@ test('国服/国际服归一化药剂栏几何换算与框选反算（frame 与 
   // 3. 异常框选（过窄或超范围）安全拒绝
   assert.equal(calibrateFlaskBarFromPickedRegion({ left: 300, top: 1060, right: 330, bottom: 1075 }, rect1080).valid, false)
   assert.equal(normalizeFlaskBarCalibration({ barLeft: 10, barWidth: 50, barTopFromBottom: 10, barBottomFromBottom: 9 }), null)
+  assert.equal(normalizeFlaskBarCalibration({ barLeft: 313, barWidth: 420, barTopFromBottom: 10, barBottomFromBottom: 3.5 }), null)
+
+  // 4. 复现用户 1920×1111 实机含左右石柱外框手动框选（总宽 249px ≈ 242.7@1080p，中心与真实 5 槽重合）：
+  //    frame 模式应保持水平中心不变并居中收敛到标准 217@1080p，误差 < 1px，且垂直对齐新默认 3.5..10.0
+  const rect1111 = { left: 0, top: 41, width: 1920, height: 1111 }
+  const scale1111 = 1111 / 1080
+  const userOuterFrame = {
+    left: Math.round((313 - 12.82) * scale1111),
+    top: 41 + 1111 - Math.round(108 * scale1111),
+    right: Math.round((313 + 217 + 12.82) * scale1111),
+    bottom: 41 + 1111 - Math.round(3.2 * scale1111)
+  }
+  const fixedFrame = calibrateFlaskBarFromPickedRegion(userOuterFrame, rect1111)
+  assert.equal(fixedFrame.valid, true)
+  assert.equal(fixedFrame.mode, 'frame')
+  assert.equal(fixedFrame.calibration.barWidth, 217)
+  assert.ok(Math.abs(fixedFrame.calibration.barLeft - 313) < 1, `frame 去石柱后 barLeft 误差应 < 1px，实际 ${fixedFrame.calibration.barLeft}`)
+  assert.equal(fixedFrame.calibration.barBottomFromBottom, 3.5)
+  assert.equal(fixedFrame.calibration.barTopFromBottom, 10)
+
+  // 5. bar 模式略宽带入部分石柱（242@1080p）居中收敛至 217；精准 bar 框选（217/220）保持原值零回归
+  const slightlyWideBar = {
+    left: Math.round((313 - 12.5) * scale1111),
+    top: 41 + 1111 - Math.round(10 * scale1111),
+    right: Math.round((313 + 217 + 12.5) * scale1111),
+    bottom: 41 + 1111 - Math.round(3.5 * scale1111)
+  }
+  const fixedBar = calibrateFlaskBarFromPickedRegion(slightlyWideBar, rect1111)
+  assert.equal(fixedBar.valid, true)
+  assert.equal(fixedBar.mode, 'bar')
+  assert.equal(fixedBar.calibration.barWidth, 217)
+  assert.ok(Math.abs(fixedBar.calibration.barLeft - 313) < 1)
 })
 
 test('自动喝药与主动触发同键冲突温和检测（不阻断启停）', () => {
@@ -644,13 +676,17 @@ test('AutoFlaskCalibrationDialog 真实消费 { success: true, selectedRegion } 
   const pickingRegion = { value: false }
   const errorMessage = { value: '' }
 
+  const boundsCalls = []
   const sandbox = {
     busy,
     pickingRegion,
     errorMessage,
     electronApi: {
       window: {
-        getGameClientBounds: async () => ({ success: true, clientRect: { left: 0, top: 0, width: 1920, height: 1080 } }),
+        getGameClientBounds: async (opts) => {
+          boundsCalls.push(opts)
+          return { success: true, clientRect: { left: 0, top: 0, width: 1920, height: 1080 } }
+        },
         pickScreenRegion: async (options) => {
           pickCalls.push(options)
           return {
@@ -666,16 +702,19 @@ test('AutoFlaskCalibrationDialog 真实消费 { success: true, selectedRegion } 
     calibrateFlaskBarFromPickedRegion,
     emit: (event, payload) => emitted.push([event, payload]),
     ElMessage: { success: text => messages.push(text) },
-    capturePreview: async (cal) => { previewCalls.push(cal) }
+    capturePreview: async (cal, opts) => { previewCalls.push([cal, opts]) }
   }
 
   vm.runInNewContext(`${pickFnMatch[0]}\nglobalThis.__pick = pickFlaskBarRegion`, sandbox)
   await sandbox.__pick()
 
   assert.equal(errorMessage.value, '', '不应出现解析失败报错')
+  assert.equal(boundsCalls.length, 2, '框选前后应各读取一次 strictClientRect 客户区防止移动窗口漂移')
+  assert.deepEqual(JSON.parse(JSON.stringify(boundsCalls[0])), { strictClientRect: true })
+  assert.deepEqual(JSON.parse(JSON.stringify(boundsCalls[1])), { strictClientRect: true })
   assert.equal(pickCalls.length, 1)
   assert.deepEqual(JSON.parse(JSON.stringify(pickCalls[0])), {
-    title: '框选 1~5 号药剂栏外框或底部进度条带',
+    title: '紧贴 1~5 号药剂主体或底部进度条带框选',
     captureImage: false,
     minimumSize: { width: 60, height: 3 }
   })
@@ -687,7 +726,7 @@ test('AutoFlaskCalibrationDialog 真实消费 { success: true, selectedRegion } 
     barTopFromBottom: 12,
     barBottomFromBottom: 5
   })
-  assert.deepEqual(previewCalls, [emitted[0][1]])
+  assert.deepEqual(JSON.parse(JSON.stringify(previewCalls)), [[emitted[0][1], { alignMode: 'refine' }]])
   assert.equal(messages.length, 1)
 })
 
@@ -722,6 +761,13 @@ test('AutoFlaskCalibrationDialog 打开与重开不自动截屏/框选，仅主�
   const calls = { bounds: 0, capture: [], pick: [] }
   const currentServer = { id: 'cn' }
 
+  let nextFlaskAlignment = {
+    matched: true,
+    score: 0.72,
+    withinDefaultTolerance: true,
+    calibration: { barLeft: 313, barWidth: 217, barTopFromBottom: 10, barBottomFromBottom: 3.5 },
+    offsetNormalized: { dx: 0, dy: 0 }
+  }
   const sandbox = {
     ref: value => ({ value }),
     computed: getter => ({ get value() { return getter() } }),
@@ -749,11 +795,12 @@ test('AutoFlaskCalibrationDialog 打开与重开不自动截屏/框选，仅主�
             success: true,
             previewUrl: 'data:image/png;base64,iVBORw0KGgo=',
             captureRegion: {
-              left: options.region.left - 24,
-              top: options.region.top - 24,
-              right: options.region.right + 24,
-              bottom: options.region.bottom + 24
-            }
+              left: Math.max(0, options.region.left - 24),
+              top: Math.max(0, options.region.top - 24),
+              right: Math.min(1920, options.region.right + 24),
+              bottom: Math.min(1080, options.region.bottom + 24)
+            },
+            flaskAlignment: nextFlaskAlignment
           }
         },
         pickScreenRegion: async (options) => {
@@ -797,29 +844,56 @@ test('AutoFlaskCalibrationDialog 打开与重开不自动截屏/框选，仅主�
   assert.equal(calls.capture.length, 0)
   assert.equal(calls.pick.length, 0)
 
-  // 3. 用户主动点击「自动对齐」（即使意外收到 DOM 事件对象也不应覆盖已有校准）
+  // 3. 已有歪斜自定义校准时点击「重新自动对齐」（传入 DOM 事件对象）：
+  //    必须以区服默认几何为先验执行视觉对齐并传入 clampBounds，命中默认容差时自动清除旧歪斜校准
   await sandbox.__api.capturePreview({ type: 'click', target: {} })
   assert.equal(calls.capture.length, 1, '仅在主动点击时调用一次 captureRegionPreview')
-  assert.equal(sandbox.__api.preview.value?.geometry?.source, 'custom', '主动预览应保留已保存自定义校准')
+  assert.deepEqual(calls.capture[0].clampBounds, { left: 0, top: 0, width: 1920, height: 1080 }, '预览截图必须透传 clampBounds 防止底部越界白条')
+  assert.equal(calls.capture[0].flaskVisualAlign?.mode, 'auto')
+  assert.equal(calls.capture[0].flaskVisualAlign?.calibration, null, '重新自动对齐必须以默认几何为先验，不得死锁沿用旧歪斜校准')
+  assert.equal(propsState.calibration, null, '视觉匹配在默认容差内时应自动清除旧歪斜自定义校准')
+  assert.equal(sandbox.__api.preview.value?.geometry?.source, 'default')
   assert.equal(sandbox.__api.overlaySlots.value.length, 5)
 
+  // 3b. 视觉匹配检测到真实偏移（如超宽屏黑边）：自动写入精准对齐校准
+  nextFlaskAlignment = {
+    matched: true,
+    score: 0.74,
+    withinDefaultTolerance: false,
+    calibration: { barLeft: 340, barWidth: 217, barTopFromBottom: 10, barBottomFromBottom: 3.5 },
+    offsetNormalized: { dx: 27, dy: 0 }
+  }
+  await sandbox.__api.capturePreview()
+  assert.deepEqual(propsState.calibration, { barLeft: 340, barWidth: 217, barTopFromBottom: 10, barBottomFromBottom: 3.5 })
+  assert.equal(sandbox.__api.preview.value?.geometry?.source, 'custom')
+
+  // 3c. 画面被遮挡/加载屏未识别到 5 槽：给出明确提示且不乱写畸形校准
+  const prevCalibrationBeforeOccluded = propsState.calibration
+  nextFlaskAlignment = { matched: false, reason: 'not-found', score: 0 }
+  await sandbox.__api.capturePreview()
+  assert.match(sandbox.__api.errorMessage.value, /未能从当前画面清晰识别 5 个药剂进度槽/)
+  assert.deepEqual(propsState.calibration, prevCalibrationBeforeOccluded, '未识别到 5 槽时不得写入畸形校准')
+
   // 4. 截取过静态预览后关闭再重开：保留静态图且绝不重新自动截屏
+  const capturesBeforeReopen = calls.capture.length
   triggerModelValue(false)
   triggerModelValue(true)
-  assert.equal(calls.capture.length, 1, '重开弹窗时不得重新自动触发截屏')
+  assert.equal(calls.capture.length, capturesBeforeReopen, '重开弹窗时不得重新自动触发截屏')
   assert.ok(sandbox.__api.preview.value?.previewUrl)
 
   // 5. 点击「恢复默认」：不调用 captureRegionPreview，原地按默认参数重算叠加框
   sandbox.__api.resetCalibration()
-  assert.equal(calls.capture.length, 1, '恢复默认不应触发多余的切屏重截')
+  assert.equal(calls.capture.length, capturesBeforeReopen, '恢复默认不应触发多余的切屏重截')
   assert.equal(emitted.at(-1)?.[0], 'update:calibration')
   assert.equal(emitted.at(-1)?.[1], null)
   assert.equal(sandbox.__api.preview.value?.geometry?.source, 'default', '已有静态预览图时应原地按默认参数更新叠加框')
 
-  // 6. 点击「手动对齐」：触发框选并在保存成功后截取最新预览
+  // 6. 点击「手动对齐」：触发框选并在保存成功后截取最新预览（refine 模式）
+  nextFlaskAlignment = { matched: false, reason: 'not-found', score: 0 }
   await sandbox.__api.pickFlaskBarRegion()
   assert.equal(calls.pick.length, 1)
-  assert.equal(calls.capture.length, 2, '框选成功后自动截取一次预览展示最新对齐效果')
+  assert.equal(calls.capture.length, capturesBeforeReopen + 1, '框选成功后自动截取一次预览展示最新对齐效果')
+  assert.equal(calls.capture.at(-1).flaskVisualAlign?.mode, 'refine')
   assert.equal(sandbox.__api.preview.value?.geometry?.source, 'custom')
 })
 
@@ -831,8 +905,15 @@ test('Python 视觉自动喝药全链路：暖黄检测、末端残余、消失�
     const parityCases = [
       ['cn', { left: 0, top: 0, width: 1920, height: 1080 }],
       ['international', { left: 0, top: 0, width: 1920, height: 1080 }],
+      ['cn', { left: 0, top: 41, width: 1920, height: 1111 }],
+      ['international', { left: 0, top: 41, width: 1920, height: 1111 }],
+      ['cn', { left: 0, top: 0, width: 1920, height: 1200 }],
+      ['cn', { left: 0, top: 0, width: 2560, height: 1080 }],
       ['cn', { left: 0, top: 0, width: 2560, height: 1440 }],
       ['international', { left: 0, top: 0, width: 2560, height: 1440 }],
+      ['cn', { left: 0, top: 0, width: 3440, height: 1440 }],
+      ['international', { left: 0, top: 0, width: 3440, height: 1440 }],
+      ['cn', { left: 0, top: 0, width: 2880, height: 1620 }],
       ['cn', { left: 0, top: 0, width: 3840, height: 2036 }],
       ['cn', { left: 0, top: 0, width: 3840, height: 2160 }],
       ['international', { left: 0, top: 0, width: 3840, height: 2160 }]

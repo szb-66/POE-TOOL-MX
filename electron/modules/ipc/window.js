@@ -164,12 +164,13 @@ export function registerWindowHandlers(window, { windowActivation, windowClose, 
     return window.captureRegionPreview?.(options) || { success: false, error: '区域画面预览不可用' }
   })
 
-  ipcMain.handle('window-get-game-client-bounds', async () => {
+  ipcMain.handle('window-get-game-client-bounds', async (_event, options = null) => {
     return getGameClientPhysicalBounds({
       pythonPath: python?.detectPythonPath?.(),
       gameWindowTitles: gameWindowTitles?.getTitles?.(),
       gameWindowProcessNames: gameWindowTitles?.getProcessNames?.(),
-      currentServerId: server?.id || server?.mode || ''
+      currentServerId: server?.id || server?.mode || '',
+      strictClientRect: Boolean(options?.strictClientRect)
     })
   })
 

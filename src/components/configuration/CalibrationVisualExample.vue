@@ -374,9 +374,9 @@ const REAL_VISUALS = Object.freeze({
     alt: '流放之路 1 底部 5 槽药剂栏与黄色进度条实机示例',
     shape: 'wide',
     wide: true,
-    doBox: { left: '22.76%', top: '28.68%', width: '68.78%', height: '68.38%' },
+    doBox: { left: '23.90%', top: '28.68%', width: '66.67%', height: '67.65%' },
     dontBox: { left: '0.81%', top: '12.87%', width: '18.21%', height: '83.46%' },
-    caption: '实机示例 · 绿框为 1~5 号药剂栏范围（亦可直接框选底部 5 槽黄色进度条带），勿框左侧按钮列'
+    caption: '实机示例 · 绿框紧贴 1~5 号药剂槽主体（亦可直接框选底部 5 槽黄色进度条带），勿框左侧按钮列与两侧宽石柱外框'
   },
   'portal-center': {
     src: portalCenterExample,

@@ -197,44 +197,88 @@ function resolveOverrideCalibration(overrideCalibration) {
   return undefined
 }
 
-async function capturePreview(overrideCalibration = undefined) {
+async function capturePreview(overrideCalibration = undefined, options = {}) {
   if (loadingPreview.value) return
   loadingPreview.value = true
   errorMessage.value = ''
   try {
-    const bounds = await electronApi.window.getGameClientBounds?.()
+    const bounds = await electronApi.window.getGameClientBounds?.({ strictClientRect: true })
     if (!bounds?.success || !bounds.clientRect) {
       preview.value = null
       errorMessage.value = bounds?.error?.message || bounds?.error || '未检测到《流放之路 1》游戏窗口，请先打开游戏并进入画面后再试'
       return
     }
     const resolvedOverride = resolveOverrideCalibration(overrideCalibration)
-    const activeCalibration = resolvedOverride === undefined ? props.calibration : resolvedOverride
-    const geometry = estimateFlaskBarGeometry(bounds.clientRect, {
+    const isAutoAlignAction = resolvedOverride === undefined
+    const alignMode = isAutoAlignAction ? 'auto' : (options?.alignMode === 'refine' ? 'refine' : 'auto')
+    // 主动点击「自动对齐 / 重新自动对齐」时始终以当前区服默认几何为先验执行视觉对齐，绝不死锁在旧的歪斜自定义校准上
+    const priorCalibration = isAutoAlignAction ? null : resolvedOverride
+    const priorGeometry = estimateFlaskBarGeometry(bounds.clientRect, {
       serverId: serverId.value,
-      calibration: activeCalibration
+      calibration: priorCalibration
     })
-    if (!geometry) {
+    if (!priorGeometry) {
       preview.value = null
       errorMessage.value = '当前游戏窗口尺寸异常，无法计算药剂栏对齐框'
       return
     }
+    const previewPadding = Math.max(16, Math.min(48, Math.round(24 * priorGeometry.scale)))
     const shot = await electronApi.window.captureRegionPreview?.({
-      region: geometry.frameRegion,
-      padding: 24,
+      region: priorGeometry.frameRegion,
+      padding: previewPadding,
+      clampBounds: bounds.clientRect,
       activateGame: true,
-      lowVarianceMessage: '截取画面信息过少，请确认游戏已进入角色画面且未被其他窗口遮挡'
+      lowVarianceMessage: '截取画面信息过少，请确认游戏已进入角色画面且未被其他窗口遮挡',
+      flaskVisualAlign: {
+        clientRect: bounds.clientRect,
+        serverId: serverId.value,
+        calibration: priorCalibration,
+        mode: alignMode,
+        allowWideSearch: isAutoAlignAction
+      }
     })
     if (!shot?.success || !shot.previewUrl || !shot.captureRegion) {
       preview.value = null
       errorMessage.value = shot?.error?.message || shot?.error || '截取药剂栏实机画面失败，请确认游戏窗口可见后重试'
       return
     }
+
+    let finalCalibration = priorCalibration
+    const alignment = shot.flaskAlignment || null
+    if (alignment) {
+      if (alignment.matched && alignment.calibration) {
+        if (isAutoAlignAction && alignment.withinDefaultTolerance) {
+          finalCalibration = null
+          if (hasCustomCalibration.value) {
+            emit('update:calibration', null)
+            ElMessage.success(`已自动对齐 5 槽进度条并恢复${serverLabel.value}默认定位`)
+          } else {
+            ElMessage.success('已自动对齐 5 槽进度条')
+          }
+        } else {
+          finalCalibration = alignment.calibration
+          emit('update:calibration', alignment.calibration)
+          if (isAutoAlignAction) {
+            ElMessage.success('已按实机画面自动校准 5 槽进度条位置')
+          }
+        }
+      } else if (isAutoAlignAction) {
+        finalCalibration = null
+        errorMessage.value = '未能从当前画面清晰识别 5 个药剂进度槽（可能处于加载/遮挡界面），请切回游戏主画面后重试「自动对齐」或改用「手动对齐」'
+      }
+    }
+
+    const finalGeometry = estimateFlaskBarGeometry(bounds.clientRect, {
+      serverId: serverId.value,
+      calibration: finalCalibration
+    }) || priorGeometry
+
     preview.value = {
       previewUrl: shot.previewUrl,
       captureRegion: shot.captureRegion,
       clientRect: bounds.clientRect,
-      geometry
+      geometry: finalGeometry,
+      alignment
     }
   } catch (error) {
     preview.value = null
@@ -249,13 +293,13 @@ async function pickFlaskBarRegion() {
   pickingRegion.value = true
   errorMessage.value = ''
   try {
-    const bounds = await electronApi.window.getGameClientBounds?.()
-    if (!bounds?.success || !bounds.clientRect) {
-      errorMessage.value = bounds?.error?.message || bounds?.error || '请先启动《流放之路 1》并置于桌面可见状态后再框选'
+    const initialBounds = await electronApi.window.getGameClientBounds?.({ strictClientRect: true })
+    if (!initialBounds?.success || !initialBounds.clientRect) {
+      errorMessage.value = initialBounds?.error?.message || initialBounds?.error || '请先启动《流放之路 1》并置于桌面可见状态后再框选'
       return
     }
     const picked = await electronApi.window.pickScreenRegion?.({
-      title: '框选 1~5 号药剂栏外框或底部进度条带',
+      title: '紧贴 1~5 号药剂主体或底部进度条带框选',
       captureImage: false,
       minimumSize: { width: 60, height: 3 }
     })
@@ -263,8 +307,13 @@ async function pickFlaskBarRegion() {
     if (picked.success === false) {
       throw new Error(picked.error?.message || picked.error || '框选药剂栏失败')
     }
+    // 框选结束后重新读取游戏客户区，防止框选期间移动或调整窗口造成坐标漂移
+    const refreshedBounds = await electronApi.window.getGameClientBounds?.({ strictClientRect: true }).catch(() => null)
+    const activeClientRect = (refreshedBounds?.success && refreshedBounds.clientRect)
+      ? refreshedBounds.clientRect
+      : initialBounds.clientRect
     const region = picked.selectedRegion || picked.region || picked
-    const calibrated = calibrateFlaskBarFromPickedRegion(region, bounds.clientRect)
+    const calibrated = calibrateFlaskBarFromPickedRegion(region, activeClientRect)
     if (!calibrated.valid || !calibrated.calibration) {
       errorMessage.value = calibrated.error || '框选区域不符合药剂栏比例，请重新框选 1~5 号药剂栏'
       return
@@ -272,7 +321,7 @@ async function pickFlaskBarRegion() {
     emit('update:calibration', calibrated.calibration)
     ElMessage.success('药剂栏对齐比例已保存，换分辨率或移动窗口仍会自动跟随')
     pickingRegion.value = false
-    await capturePreview(calibrated.calibration)
+    await capturePreview(calibrated.calibration, { alignMode: 'refine' })
   } catch (error) {
     errorMessage.value = error?.message || '框选校准失败，请重试'
   } finally {

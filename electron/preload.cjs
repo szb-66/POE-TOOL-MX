@@ -298,7 +298,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   previewCalibration: (options) => ipcRenderer.invoke('window-preview-calibration', options),
   closeCalibrationPreview: () => ipcRenderer.invoke('window-close-calibration-preview'),
   captureRegionPreview: (options) => ipcRenderer.invoke('window-capture-region-preview', options),
-  getGameClientBounds: () => ipcRenderer.invoke('window-get-game-client-bounds'),
+  getGameClientBounds: (options) => ipcRenderer.invoke('window-get-game-client-bounds', options),
   onRecognitionFeedbackUpdated: (callback) => {
     const listener = (_event, data) => callback(data)
     ipcRenderer.on('recognition-feedback-updated', listener)

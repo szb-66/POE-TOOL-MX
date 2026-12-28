@@ -125,25 +125,26 @@ export const POE_HUD_FAUSTUS_GRID = Object.freeze({
 //   单槽宽 ~31.7·s、槽节距 ~46.3·s、5 槽总跨度 217·s，slotStart = i * 0.2135，slotWidth = 0.146（4*0.2135 + 0.146 = 1.000）
 // - 单槽采样区取左半段 [8%, 56%] 安全核心区，避开左侧石柱并在黄条缩至最左端尽头前持续命中
 export const POE_HUD_FLASK_SLOT_COUNT = 5
+export const POE_HUD_FLASK_BAR_WIDTH = 217
 export const POE_HUD_FLASK_SLOT_START_RATIOS = Object.freeze([0, 0.2135, 0.427, 0.6405, 0.854])
 export const POE_HUD_FLASK_SLOT_WIDTH_RATIO = 0.146
 export const POE_HUD_FLASK_CORE_X_RANGE = Object.freeze([0.08, 0.56])
 export const POE_HUD_FLASK_BAR_DEFAULTS = Object.freeze({
   cn: Object.freeze({
     barLeft: 313,
-    barWidth: 217,
-    barTopFromBottom: 11.5,
-    barBottomFromBottom: 4.5,
+    barWidth: POE_HUD_FLASK_BAR_WIDTH,
+    barTopFromBottom: 10,
+    barBottomFromBottom: 3.5,
     frameTopFromBottom: 108,
-    frameBottomFromBottom: 4
+    frameBottomFromBottom: 3.5
   }),
   international: Object.freeze({
     barLeft: 255,
-    barWidth: 217,
-    barTopFromBottom: 11.5,
-    barBottomFromBottom: 4.5,
+    barWidth: POE_HUD_FLASK_BAR_WIDTH,
+    barTopFromBottom: 10,
+    barBottomFromBottom: 3.5,
     frameTopFromBottom: 108,
-    frameBottomFromBottom: 4
+    frameBottomFromBottom: 3.5
   })
 })
 
@@ -716,7 +717,7 @@ export function normalizeFlaskBarCalibration(raw) {
   const barBottomFromBottom = finite(raw.barBottomFromBottom)
   if (![barLeft, barWidth, barTopFromBottom, barBottomFromBottom].every(Number.isFinite)) return null
   if (barLeft < 40 || barLeft > 1200) return null
-  if (barWidth < 80 || barWidth > 650) return null
+  if (barWidth < 150 || barWidth > 320) return null
   if (barBottomFromBottom < 0 || barBottomFromBottom > 220) return null
   const barHeight = barTopFromBottom - barBottomFromBottom
   if (barHeight < 3 || barHeight > 45 || barTopFromBottom > 260) return null
@@ -863,16 +864,30 @@ export function calibrateFlaskBarFromPickedRegion(pickedRegion, clientRect) {
   const normWidth = widthPx / scale
   const normHeight = heightPx / scale
 
-  if (normWidth < 80 || normWidth > 650) {
+  if (normWidth < 150 || normWidth > 320) {
     return { valid: false, error: '框选宽度不符合 5 槽药剂栏比例，请仅框选 1~5 号药剂栏范围' }
   }
   if (heightPx < 3 || normHeight > 280) {
     return { valid: false, error: '框选高度异常，请框选 5 槽药剂栏外框或底部黄色进度条带' }
   }
 
-  const barLeft = (clamped.left - client.left) / scale
+  const rawBarLeft = (clamped.left - client.left) / scale
+  const centerX = rawBarLeft + normWidth / 2
   const aspectRatio = heightPx / Math.max(1, widthPx)
   const mode = aspectRatio <= 0.16 ? 'bar' : 'frame'
+
+  let barLeft = rawBarLeft
+  let barWidth = normWidth
+  // PoE 1 底部 5 槽纯黑色进度槽跨度恒为 ~217@1080p：
+  // - frame 模式框选 5 槽药剂架外框时左右常带入外侧石柱（~12.8×2 @1080p，总宽 221~295），保持选区中心不变并居中收敛回标准 217 跨度；
+  // - bar 模式若略宽带入部分石柱（222~280）同样居中收敛；精准框选（<=220/222）保持原值零回归。
+  if (mode === 'frame' && normWidth > 220) {
+    barWidth = POE_HUD_FLASK_BAR_WIDTH
+    barLeft = centerX - barWidth / 2
+  } else if (mode === 'bar' && normWidth > 222 && normWidth <= 280) {
+    barWidth = POE_HUD_FLASK_BAR_WIDTH
+    barLeft = centerX - barWidth / 2
+  }
 
   let barBottomFromBottom
   let barTopFromBottom
@@ -882,21 +897,23 @@ export function calibrateFlaskBarFromPickedRegion(pickedRegion, clientRect) {
     const rawHeight = rawTop - rawBottom
     if (rawHeight < 5) {
       const mid = (rawTop + rawBottom) / 2
-      barBottomFromBottom = Math.max(0, mid - 3.5)
-      barTopFromBottom = barBottomFromBottom + 7
+      barBottomFromBottom = Math.max(0, mid - 3.25)
+      barTopFromBottom = barBottomFromBottom + 6.5
     } else {
       barBottomFromBottom = Math.max(0, rawBottom)
       barTopFromBottom = Math.min(260, rawTop)
     }
   } else {
     const rawBottom = Math.max(0, (client.bottom - clamped.bottom) / scale)
-    barBottomFromBottom = rawBottom <= 5 ? Math.max(3.5, rawBottom + 0.5) : rawBottom
-    barTopFromBottom = barBottomFromBottom + 7.5
+    const defaultBarBottom = POE_HUD_FLASK_BAR_DEFAULTS.cn.barBottomFromBottom
+    const defaultBarHeight = POE_HUD_FLASK_BAR_DEFAULTS.cn.barTopFromBottom - defaultBarBottom
+    barBottomFromBottom = rawBottom <= 12 ? defaultBarBottom : rawBottom
+    barTopFromBottom = barBottomFromBottom + defaultBarHeight
   }
 
   const calibration = normalizeFlaskBarCalibration({
     barLeft,
-    barWidth: normWidth,
+    barWidth,
     barTopFromBottom,
     barBottomFromBottom
   })

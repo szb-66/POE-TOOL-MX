@@ -128,6 +128,67 @@ export function expandSearchRegion(selectedRegion, displayPhysicalBounds, margin
   }, displayPhysicalBounds)
 }
 
+function normalizeOptionalBounds(bounds) {
+  if (!bounds || typeof bounds !== 'object') return null
+  const left = finite(bounds.left ?? bounds.x, Number.NaN)
+  const top = finite(bounds.top ?? bounds.y, Number.NaN)
+  const right = bounds.right !== undefined
+    ? finite(bounds.right, Number.NaN)
+    : left + finite(bounds.width, Number.NaN)
+  const bottom = bounds.bottom !== undefined
+    ? finite(bounds.bottom, Number.NaN)
+    : top + finite(bounds.height, Number.NaN)
+  if (![left, top, right, bottom].every(Number.isFinite)) return null
+  const normLeft = Math.round(left)
+  const normTop = Math.round(top)
+  const normRight = Math.round(right)
+  const normBottom = Math.round(bottom)
+  if (normRight <= normLeft || normBottom <= normTop) return null
+  return { left: normLeft, top: normTop, right: normRight, bottom: normBottom }
+}
+
+export function intersectPhysicalBounds(firstBounds, secondBounds) {
+  const a = normalizeOptionalBounds(firstBounds)
+  const b = normalizeOptionalBounds(secondBounds)
+  if (a && b) {
+    const left = Math.max(a.left, b.left)
+    const top = Math.max(a.top, b.top)
+    const right = Math.min(a.right, b.right)
+    const bottom = Math.min(a.bottom, b.bottom)
+    if (right > left && bottom > top) {
+      return { left, top, right, bottom }
+    }
+    return a
+  }
+  return a || b || null
+}
+
+/**
+ * 计算预览截图外扩 padding 后的物理截取区域，按显示器边界与可选游戏客户区边界（clampBounds）交集严格钳制。
+ */
+export function computeClampedPreviewCaptureRegion(region, {
+  padding = 28,
+  displayBounds = null,
+  clampBounds = null
+} = {}) {
+  const target = normalizeOptionalBounds(region)
+  if (!target) return null
+  const pad = Math.max(0, Math.min(120, Math.round(finite(padding, 28))))
+  const effectiveBounds = intersectPhysicalBounds(displayBounds, clampBounds)
+  const rawLeft = target.left - pad
+  const rawTop = target.top - pad
+  const rawRight = target.right + pad
+  const rawBottom = target.bottom + pad
+  if (!effectiveBounds) {
+    return { left: rawLeft, top: rawTop, right: rawRight, bottom: rawBottom }
+  }
+  const left = Math.max(effectiveBounds.left, Math.min(effectiveBounds.right - 1, rawLeft))
+  const top = Math.max(effectiveBounds.top, Math.min(effectiveBounds.bottom - 1, rawTop))
+  const right = Math.max(left + 1, Math.min(effectiveBounds.right, rawRight))
+  const bottom = Math.max(top + 1, Math.min(effectiveBounds.bottom, rawBottom))
+  return { left, top, right, bottom }
+}
+
 export function physicalRectangleToImageCrop(selectedRegion, displayPhysicalBounds, imageSize) {
   const displayWidth = finite(displayPhysicalBounds?.width)
   const displayHeight = finite(displayPhysicalBounds?.height)

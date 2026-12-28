@@ -615,14 +615,14 @@ FLASK_BAR_DEFAULTS = {
     "cn": {
         "barLeft": 313.0,
         "barWidth": 217.0,
-        "barTopFromBottom": 11.5,
-        "barBottomFromBottom": 4.5,
+        "barTopFromBottom": 10.0,
+        "barBottomFromBottom": 3.5,
     },
     "international": {
         "barLeft": 255.0,
         "barWidth": 217.0,
-        "barTopFromBottom": 11.5,
-        "barBottomFromBottom": 4.5,
+        "barTopFromBottom": 10.0,
+        "barBottomFromBottom": 3.5,
     },
 }
 
@@ -647,7 +647,7 @@ def normalize_flask_bar_calibration(raw):
         return None
     if bar_left < 40.0 or bar_left > 1200.0:
         return None
-    if bar_width < 80.0 or bar_width > 650.0:
+    if bar_width < 150.0 or bar_width > 320.0:
         return None
     if bar_bottom < 0.0 or bar_bottom > 220.0:
         return None

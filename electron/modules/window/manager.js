@@ -3,11 +3,15 @@
  */
 import { app, BrowserWindow, screen, nativeImage, nativeTheme, desktopCapturer } from 'electron'
 import {
+  computeClampedPreviewCaptureRegion,
   getDisplayPhysicalBounds,
   hasUsefulPixelVariance,
+  intersectPhysicalBounds,
   physicalRectangleToImageCrop,
   resolveCaptureSources
 } from './coordinates.js'
+import { estimateFlaskBarGeometry } from '../../../shared/poeHudGeometry.js'
+import { alignFlaskBarVisually, computeFlaskVisualSearchRegion } from '../../../shared/flaskBarVisualAlign.js'
 import { loadWindowState, saveWindowState } from './state.js'
 import { installExternalLinkPolicy } from './externalLinks.js'
 import { createMainWindowController } from './mainWindow.js'
@@ -215,7 +219,7 @@ export const {
 /**
  * 截取指定物理像素矩形列表对应的 PNG 图像（用于基于游戏窗口客户区一键截取标题或网格预览）。
  */
-export async function capturePhysicalRegions(regionsByKey = {}, { activateGame = true, lowVarianceMessage = '' } = {}) {
+export async function capturePhysicalRegions(regionsByKey = {}, { activateGame = true, lowVarianceMessage = '', includeRawImage = false } = {}) {
   const entries = Object.entries(regionsByKey || {}).filter(([, r]) => (
     r && Number(r.right) > Number(r.left) && Number(r.bottom) > Number(r.top)
   ))
@@ -302,7 +306,8 @@ export async function capturePhysicalRegions(regionsByKey = {}, { activateGame =
         displayPhysicalBounds: matched.physicalBounds,
         selectedRegion,
         templateSize: actualSize.width > 0 && actualSize.height > 0 ? actualSize : crop.targetSize,
-        png: template.toPNG()
+        png: template.toPNG(),
+        ...(includeRawImage ? { _displayScreenshot: screenshot } : {})
       }
     }
     return { success: true, items }
@@ -317,8 +322,22 @@ export async function capturePhysicalRegions(regionsByKey = {}, { activateGame =
   }
 }
 
+function cropDisplayScreenshotRegion(screenshot, displayPhysicalBounds, region) {
+  if (!screenshot || screenshot.isEmpty?.() || !displayPhysicalBounds || !region) return null
+  const crop = physicalRectangleToImageCrop(region, displayPhysicalBounds, screenshot.getSize())
+  let cropped = screenshot.crop({ x: crop.x, y: crop.y, width: crop.width, height: crop.height })
+  if (!cropped || cropped.isEmpty?.()) return null
+  if (crop.width !== crop.targetSize.width || crop.height !== crop.targetSize.height) {
+    cropped = cropped.resize({ ...crop.targetSize, quality: 'best' })
+  }
+  const actualSize = cropped.getSize()
+  const size = actualSize.width > 0 && actualSize.height > 0 ? actualSize : crop.targetSize
+  return { image: cropped, size }
+}
+
 /**
- * 截取指定物理区域（自动扩展少量外边距）并返回 data URL 与目标网格相对百分比位置，供界面内叠加网格线核对。
+ * 截取指定物理区域（自动扩展少量外边距，并支持按游戏客户区 clampBounds 严密钳制）并返回 data URL、
+ * 目标网格相对百分比位置及可选的 5 槽药剂栏视觉自动对齐结果。
  */
 export async function captureRegionPreview(options = {}) {
   const raw = options?.region
@@ -346,42 +365,118 @@ export async function captureRegionPreview(options = {}) {
   )) || displayMetas[0]
 
   const bounds = matched?.physicalBounds
-  const paddedRegion = bounds ? {
-    left: Math.max(bounds.x, left - padding),
-    top: Math.max(bounds.y, top - padding),
-    right: Math.min(bounds.x + bounds.width, right + padding),
-    bottom: Math.min(bounds.y + bounds.height, bottom + padding)
-  } : {
-    left: left - padding,
-    top: top - padding,
-    right: right + padding,
-    bottom: bottom + padding
+  const clampBounds = options?.clampBounds || options?.flaskVisualAlign?.clientRect || null
+  const paddedRegion = computeClampedPreviewCaptureRegion(
+    { left, top, right, bottom },
+    { padding, displayBounds: bounds, clampBounds }
+  )
+  if (!paddedRegion) {
+    return { success: false, error: '无效的预览区域坐标' }
   }
+
+  const alignCfg = options?.flaskVisualAlign && typeof options.flaskVisualAlign === 'object'
+    ? options.flaskVisualAlign
+    : null
 
   const captured = await capturePhysicalRegions(
     { preview: paddedRegion },
     {
       activateGame: options?.activateGame !== false,
-      lowVarianceMessage: String(options?.lowVarianceMessage || '').trim()
+      lowVarianceMessage: String(options?.lowVarianceMessage || '').trim(),
+      includeRawImage: Boolean(alignCfg)
     }
   )
   if (!captured?.success) return captured
   const item = captured.items?.preview
   if (!item?.png?.length) return { success: false, error: '未截取到游戏画面，请重试' }
 
-  const padW = Math.max(1, paddedRegion.right - paddedRegion.left)
-  const padH = Math.max(1, paddedRegion.bottom - paddedRegion.top)
+  let finalRegion = { left, top, right, bottom }
+  let finalCaptureRegion = paddedRegion
+  let finalPng = item.png
+  let flaskAlignment = null
+
+  if (alignCfg && item._displayScreenshot && item.displayPhysicalBounds) {
+    const alignMode = alignCfg.mode === 'refine' ? 'refine' : (alignCfg.mode === 'wide' ? 'wide' : 'auto')
+    const serverId = alignCfg.serverId === 'international' ? 'international' : 'cn'
+    const effectiveDisplayBounds = intersectPhysicalBounds(item.displayPhysicalBounds, alignCfg.clientRect)
+
+    const runAlignOnMode = (modeName) => {
+      const searchRect = computeFlaskVisualSearchRegion(alignCfg.clientRect, {
+        serverId,
+        priorCalibration: alignCfg.calibration || null,
+        mode: modeName
+      })
+      const clampedSearch = searchRect && effectiveDisplayBounds
+        ? intersectPhysicalBounds(searchRect, effectiveDisplayBounds)
+        : searchRect
+      if (!clampedSearch) return { matched: false, reason: 'invalid-search-region', score: 0 }
+      const searchCrop = cropDisplayScreenshotRegion(item._displayScreenshot, item.displayPhysicalBounds, clampedSearch)
+      if (!searchCrop) return { matched: false, reason: 'crop-failed', score: 0 }
+      const bitmap = searchCrop.image.toBitmap()
+      return alignFlaskBarVisually({
+        bitmap,
+        imageWidth: searchCrop.size.width,
+        imageHeight: searchCrop.size.height,
+        pixelFormat: 'bgra',
+        captureRegion: clampedSearch,
+        clientRect: alignCfg.clientRect,
+        serverId,
+        priorCalibration: alignCfg.calibration || null,
+        mode: modeName,
+        allowWideSearch: modeName === 'wide'
+      })
+    }
+
+    flaskAlignment = runAlignOnMode(alignMode)
+    if (!flaskAlignment?.matched && alignMode === 'auto' && alignCfg.allowWideSearch !== false) {
+      const wideResult = runAlignOnMode('wide')
+      if (wideResult?.matched) flaskAlignment = wideResult
+    }
+
+    if (flaskAlignment?.matched && flaskAlignment.calibration) {
+      const effectiveCal = (alignMode === 'auto' && flaskAlignment.withinDefaultTolerance)
+        ? null
+        : flaskAlignment.calibration
+      const alignedGeometry = estimateFlaskBarGeometry(alignCfg.clientRect, {
+        serverId,
+        calibration: effectiveCal
+      })
+      if (alignedGeometry?.frameRegion) {
+        const nextPadded = computeClampedPreviewCaptureRegion(
+          alignedGeometry.frameRegion,
+          { padding, displayBounds: item.displayPhysicalBounds, clampBounds }
+        )
+        if (nextPadded) {
+          const recropped = cropDisplayScreenshotRegion(item._displayScreenshot, item.displayPhysicalBounds, nextPadded)
+          if (recropped) {
+            finalRegion = {
+              left: alignedGeometry.frameRegion.left,
+              top: alignedGeometry.frameRegion.top,
+              right: alignedGeometry.frameRegion.right,
+              bottom: alignedGeometry.frameRegion.bottom
+            }
+            finalCaptureRegion = nextPadded
+            finalPng = recropped.image.toPNG()
+          }
+        }
+      }
+    }
+  }
+
+  const padW = Math.max(1, finalCaptureRegion.right - finalCaptureRegion.left)
+  const padH = Math.max(1, finalCaptureRegion.bottom - finalCaptureRegion.top)
   return {
     success: true,
-    previewUrl: `data:image/png;base64,${item.png.toString('base64')}`,
-    region: { left, top, right, bottom },
-    captureRegion: paddedRegion,
+    previewUrl: `data:image/png;base64,${finalPng.toString('base64')}`,
+    region: finalRegion,
+    captureRegion: finalCaptureRegion,
     gridBox: {
-      leftPct: ((left - paddedRegion.left) / padW) * 100,
-      topPct: ((top - paddedRegion.top) / padH) * 100,
-      widthPct: ((right - left) / padW) * 100,
-      heightPct: ((bottom - top) / padH) * 100
+      leftPct: ((finalRegion.left - finalCaptureRegion.left) / padW) * 100,
+      topPct: ((finalRegion.top - finalCaptureRegion.top) / padH) * 100,
+      widthPct: ((finalRegion.right - finalRegion.left) / padW) * 100,
+      heightPct: ((finalRegion.bottom - finalRegion.top) / padH) * 100
     },
+    ...(flaskAlignment ? { flaskAlignment } : {}),
     displayId: item.displayId || '',
     displayPhysicalBounds: item.displayPhysicalBounds || null,
     scaleFactor: item.scaleFactor || 1,
