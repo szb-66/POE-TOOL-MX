@@ -205,6 +205,12 @@ const routes = [
     name: 'MapTrackerOverlay',
     component: () => import('../domains/mapTracker/MapTrackerOverlayView.vue'),
     meta: { noLayout: true }
+  },
+  {
+    path: '/atlas-tree-overlay',
+    name: 'AtlasTreeOverlay',
+    component: () => import('../domains/map/AtlasTreeOverlayView.vue'),
+    meta: { noLayout: true }
   }
 ]
 

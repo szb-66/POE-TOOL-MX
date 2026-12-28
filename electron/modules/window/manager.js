@@ -14,6 +14,7 @@ import { createMainWindowController } from './mainWindow.js'
 import { createCraftingOverlayController } from './craftingOverlay.js'
 import { createBagOverlayController } from './bagOverlay.js'
 import { createStoryOverlayController } from './storyOverlay.js'
+import { createAtlasTreeOverlayController } from './atlasTreeOverlay.js'
 import { createScreenPickerController } from './screenPicker.js'
 import { createDebugOverlayController } from './debugOverlay.js'
 import { createInventoryGridPreviewController } from './inventoryGridPreviewOverlay.js'
@@ -79,6 +80,7 @@ const debugOverlay = createDebugOverlayController({
 
 let screenPicker = null
 let inventoryGridPreview = null
+let atlasTreeOverlay = null
 
 const mainWindowController = createMainWindowController({
   BrowserWindow,
@@ -92,9 +94,19 @@ const mainWindowController = createMainWindowController({
     inventoryGridPreview?.closeInventoryGridPreview()
     craftingOverlay.closeOverlayWindow()
     storyOverlay.closeStoryOverlayWindow()
+    atlasTreeOverlay?.closeAtlasTreeOverlay()
     bagOverlay.closeBagStashOverlayWindow()
     debugOverlay.closeDebugWindow()
   }
+})
+
+atlasTreeOverlay = createAtlasTreeOverlayController({
+  BrowserWindow,
+  screen,
+  loadWindowState,
+  saveWindowState,
+  installExternalLinkPolicy,
+  getMainWindow: () => mainWindowController.getMainWindow()
 })
 
 inventoryGridPreview = createInventoryGridPreviewController({
@@ -166,6 +178,18 @@ export const {
   closeStoryOverlayWindow,
   getStoryOverlayWindow
 } = storyOverlay
+
+export const {
+  openAtlasTreeOverlay,
+  closeAtlasTreeOverlay,
+  updateAtlasTreeOverlay,
+  getAtlasTreeOverlayState,
+  setAtlasTreeOverlayOpacity,
+  setAtlasTreeOverlayClickThrough,
+  setAtlasTreeOverlayDragging,
+  moveAtlasTreeOverlayTo,
+  getAtlasTreeOverlayWindow
+} = atlasTreeOverlay
 
 export const {
   pickScreenCoordinate,

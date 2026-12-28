@@ -38,7 +38,8 @@ export const WINDOW_TITLES = Object.freeze({
   FAUSTUS_FEEDBACK_OVERLAY: '流放助手 - 浮士德识别反馈悬浮窗',
   MECHANIC_ROLLER_FEEDBACK_OVERLAY: '流放助手 - 玩法洗词状态悬浮窗',
   SANCTUM_OVERLAY: '流放助手 - 圣所路线悬浮窗',
-  SANCTUM_CONTROL_OVERLAY: '流放助手 - 圣所控制悬浮窗'
+  SANCTUM_CONTROL_OVERLAY: '流放助手 - 圣所控制悬浮窗',
+  ATLAS_TREE_OVERLAY: '流放助手 - 异界天赋悬浮窗'
 })
 
 /**

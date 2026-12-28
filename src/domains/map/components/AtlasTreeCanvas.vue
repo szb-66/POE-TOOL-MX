@@ -1,0 +1,1080 @@
+<template>
+  <div
+    ref="containerRef"
+    class="atlas-canvas-shell"
+    :class="{ 'is-readonly': readonly, 'is-panning': isDragging }"
+  >
+    <canvas
+      ref="canvasRef"
+      class="atlas-canvas-el"
+      @wheel.prevent="handleWheel"
+      @pointerdown="handlePointerDown"
+      @pointermove="handlePointerMove"
+      @pointerup="handlePointerUp"
+      @pointercancel="handlePointerCancel"
+      @pointerleave="handlePointerLeave"
+    />
+
+    <!-- 仅交互模式显示的顶部极简搜索与操作浮条 -->
+    <div v-if="!readonly" class="canvas-hud-top">
+      <div class="canvas-search-box">
+        <el-input
+          v-model="searchQuery"
+          size="small"
+          clearable
+          :placeholder="lang === 'en' ? 'Search node / stat / variant...' : '搜索节点名 / 词缀 / 变体...'"
+          @keyup.enter="focusNextSearchResult"
+        >
+          <template #prefix>
+            <el-icon><Search /></el-icon>
+          </template>
+        </el-input>
+        <div v-if="searchResults.length > 0" class="canvas-search-nav">
+          <span class="search-count">{{ searchCursor + 1 }}/{{ searchResults.length }}</span>
+          <el-button size="small" text @click="focusPrevSearchResult" title="上一个匹配">
+            <el-icon><ArrowUp /></el-icon>
+          </el-button>
+          <el-button size="small" text @click="focusNextSearchResult" title="下一个匹配">
+            <el-icon><ArrowDown /></el-icon>
+          </el-button>
+        </div>
+        <span v-else-if="searchQuery.trim()" class="search-empty">0</span>
+      </div>
+
+      <div class="canvas-controls-group">
+        <el-button size="small" @click="zoomBy(1.25)" title="放大">
+          <el-icon><ZoomIn /></el-icon>
+        </el-button>
+        <el-button size="small" @click="zoomBy(0.8)" title="缩小">
+          <el-icon><ZoomOut /></el-icon>
+        </el-button>
+        <el-button size="small" @click="fitToView" title="适配居中">
+          <el-icon><FullScreen /></el-icon>
+        </el-button>
+        <el-button size="small" :disabled="!canUndo" @click="emit('undo')" title="撤销上一步">
+          <el-icon><RefreshLeft /></el-icon>
+        </el-button>
+        <el-button size="small" :disabled="allocatedNodeIds.length === 0" @click="emit('clear')" title="清空盘面（保留起点）">
+          <el-icon><Delete /></el-icon>
+        </el-button>
+      </div>
+    </div>
+
+    <!-- 节点悬停提示卡 -->
+    <div
+      v-if="hoveredTooltip && !activeVariantNode"
+      class="node-tooltip"
+      :class="{ 'is-readonly-tip': readonly }"
+      :style="tooltipStyle"
+    >
+      <div class="node-tooltip__header">
+        <span class="node-tooltip__name">{{ hoveredTooltip.name }}</span>
+        <span v-if="hoveredTooltip.kindLabel" class="node-tooltip__badge" :class="`is-${hoveredTooltip.kind}`">
+          {{ hoveredTooltip.kindLabel }}
+        </span>
+      </div>
+      <div v-if="!readonly && hoveredTooltip.secondaryName" class="node-tooltip__sub">
+        {{ hoveredTooltip.secondaryName }} · {{ hoveredTooltip.categoryName }}
+      </div>
+      <template v-if="!readonly">
+        <ul v-if="hoveredTooltip.stats.length" class="node-tooltip__stats">
+          <li v-for="(line, idx) in hoveredTooltip.stats" :key="idx">{{ line }}</li>
+        </ul>
+        <div v-if="hoveredTooltip.selectedEffect" class="node-tooltip__variant">
+          <div class="node-tooltip__variant-title">
+            {{ lang === 'en' ? 'Selected Variant' : '当前已选变体' }}
+          </div>
+          <div v-for="(line, idx) in hoveredTooltip.selectedEffect.stats" :key="idx" class="node-tooltip__variant-line">
+            {{ line }}
+          </div>
+        </div>
+        <div v-else-if="hoveredTooltip.isVariant" class="node-tooltip__variant-hint">
+          {{ lang === 'en' ? `Multi-choice variant (${hoveredTooltip.variantCount} options) · click to select` : `多选变体大点（共 ${hoveredTooltip.variantCount} 项）· 点亮后点击可切换` }}
+        </div>
+        <div v-if="hoveredTooltip.reminderText.length" class="node-tooltip__reminder">
+          {{ hoveredTooltip.reminderText.join(' ') }}
+        </div>
+        <div class="node-tooltip__footer">
+          <span v-if="hoveredTooltip.isStart">{{ lang === 'en' ? 'Atlas Start Point' : '异界天赋起点（固定）' }}</span>
+          <span v-else-if="hoveredTooltip.isAllocated">
+            {{ hoveredTooltip.isVariant
+              ? (lang === 'en' ? 'Allocated · Click to switch variant or unallocate' : '已点亮 · 点击切换变体或取消')
+              : (lang === 'en' ? 'Allocated · Click to unallocate' : '已点亮 · 左键取消（自动清理断连分支）') }}
+          </span>
+          <span v-else-if="hoverPath.length > 0" class="is-preview">
+            {{ lang === 'en' ? `Click to allocate (+${hoverPath.length} pts)` : `左键自动补齐路径点亮（+${hoverPath.length} 点）` }}
+          </span>
+        </div>
+      </template>
+    </div>
+
+    <!-- 33 变体大点紧凑子选项面板（仅交互模式） -->
+    <div
+      v-if="!readonly && activeVariantNode"
+      class="variant-popover"
+      :style="variantPopoverStyle"
+      @pointerdown.stop
+      @wheel.stop
+    >
+      <div class="variant-popover__header">
+        <div class="variant-popover__title">
+          <strong>{{ activeVariantDisplay.name }}</strong>
+          <span class="variant-popover__tag">{{ lang === 'en' ? 'Variant' : '变体选择' }}</span>
+        </div>
+        <button type="button" class="variant-popover__close" aria-label="关闭变体面板" @click="closeVariantPopover">×</button>
+      </div>
+      <div v-if="activeVariantDisplay.stats.length" class="variant-popover__base">
+        <div v-for="(line, idx) in activeVariantDisplay.stats" :key="idx">{{ line }}</div>
+      </div>
+      <div class="variant-popover__list">
+        <button
+          v-for="opt in activeVariantOptions"
+          :key="opt.effect"
+          type="button"
+          class="variant-option-btn"
+          :class="{ 'is-selected': Number(variants[activeVariantNode.id]) === opt.effect }"
+          @click="selectVariantOption(opt.effect)"
+        >
+          <span class="variant-option-btn__dot" />
+          <span class="variant-option-btn__text">{{ opt.stats.join('；') }}</span>
+        </button>
+      </div>
+      <div class="variant-popover__actions">
+        <el-button size="small" type="danger" plain @click="unallocateActiveVariant">
+          {{ lang === 'en' ? 'Unallocate Node' : '取消此节点' }}
+        </el-button>
+        <el-button size="small" @click="closeVariantPopover">
+          {{ lang === 'en' ? 'Done' : '完成' }}
+        </el-button>
+      </div>
+    </div>
+
+    <!-- 加载态遮罩 -->
+    <div v-if="loadingSprites" class="canvas-loading-badge">
+      {{ lang === 'en' ? 'Loading 3.30 Atlas sprites...' : '正在加载 3.30 异界高清贴图...' }}
+    </div>
+  </div>
+</template>
+
+<script setup>
+import { computed, onBeforeUnmount, onMounted, reactive, ref, shallowRef, watch } from 'vue'
+import { ArrowDown, ArrowUp, Delete, FullScreen, RefreshLeft, Search, ZoomIn, ZoomOut } from '@element-plus/icons-vue'
+import { findShortestPath, getNodeDisplayText, searchAtlasNodes } from '@/utils/atlasTree/graph.js'
+import { loadAtlasSpritesAsync } from '@/utils/atlasTree/loader.js'
+import {
+  createStaticBackdropCache,
+  hitTestAtlasNode,
+  renderAtlasTreeFrame
+} from '@/utils/atlasTree/canvasRenderer.js'
+
+const DRAG_THRESHOLD_PX = 6
+const MIN_SCALE = 0.025
+const MAX_SCALE = 0.56
+
+const props = defineProps({
+  graph: { type: Object, default: null },
+  allocatedNodeIds: { type: Array, default: () => [] },
+  variants: { type: Object, default: () => ({}) },
+  lang: { type: String, default: 'zh' },
+  readonly: { type: Boolean, default: false },
+  canUndo: { type: Boolean, default: false }
+})
+
+const emit = defineEmits(['toggle-node', 'select-variant', 'undo', 'clear'])
+
+const containerRef = ref(null)
+const canvasRef = ref(null)
+const spritesRef = shallowRef(null)
+const backdropCacheRef = shallowRef(null)
+const loadingSprites = ref(false)
+
+const viewport = reactive({ width: 0, height: 0, dpr: 1 })
+const camera = reactive({ scale: 0.06, offsetX: 0, offsetY: 0 })
+const hasInitializedCamera = ref(false)
+
+// 交互状态
+const isDragging = ref(false)
+const hoveredNodeId = ref(null)
+const hoverPointer = reactive({ x: 0, y: 0 })
+const activeVariantNodeId = ref(null)
+const variantAnchor = reactive({ x: 0, y: 0 })
+
+// 搜索与外部焦点状态
+const searchQuery = ref('')
+const searchCursor = ref(0)
+const focusedNodeId = ref(null)
+
+let pointerDownInfo = null
+let rafId = null
+let resizeObserver = null
+let unmounted = false
+
+const allocatedSet = computed(() => new Set((props.allocatedNodeIds || []).map(String)))
+
+const searchResults = computed(() => {
+  if (props.readonly || !props.graph || !searchQuery.value.trim()) return []
+  return searchAtlasNodes(props.graph, searchQuery.value, props.lang)
+})
+
+const searchMatchSet = computed(() => {
+  if (!searchResults.value.length) return null
+  return new Set(searchResults.value.map((r) => r.id))
+})
+
+const hoverPath = computed(() => {
+  if (props.readonly || !props.graph || !hoveredNodeId.value) return []
+  const id = hoveredNodeId.value
+  if (id === props.graph.startNodeId || allocatedSet.value.has(id)) return []
+  return findShortestPath(props.graph, allocatedSet.value, id) || []
+})
+
+const KIND_LABELS = {
+  zh: { start: '起点', keystone: '基石', notable: '核心大点', wormhole: '跳跃点', normal: '小点' },
+  en: { start: 'Start', keystone: 'Keystone', notable: 'Notable', wormhole: 'Wormhole', normal: 'Small' }
+}
+
+const hoveredTooltip = computed(() => {
+  if (!props.graph || !hoveredNodeId.value) return null
+  const node = props.graph.getNode(hoveredNodeId.value)
+  if (!node) return null
+  const isAllocated = node.isStart || allocatedSet.value.has(node.id)
+  const display = getNodeDisplayText(node, props.lang, isAllocated ? props.variants?.[node.id] : null)
+  const secondaryName = props.lang === 'en' ? node.name : node.nameEn
+  const categoryName = props.lang === 'en' ? node.categoryNameEn : node.categoryName
+  const kindMap = KIND_LABELS[props.lang === 'en' ? 'en' : 'zh']
+  return {
+    id: node.id,
+    name: display.name || (node.isStart ? (props.lang === 'en' ? 'Atlas Start' : '异界起点') : node.id),
+    secondaryName: secondaryName && secondaryName !== display.name ? secondaryName : '',
+    categoryName,
+    kind: node.isVariant ? 'variant' : node.kind,
+    kindLabel: node.isVariant
+      ? (props.lang === 'en' ? 'Variant Notable' : '多选变体')
+      : (kindMap[node.kind] || ''),
+    stats: display.stats,
+    reminderText: display.reminderText,
+    selectedEffect: display.selectedEffect,
+    isVariant: node.isVariant,
+    variantCount: node.variantEffects?.length || 0,
+    isStart: node.isStart,
+    isAllocated
+  }
+})
+
+const tooltipStyle = computed(() => {
+  const tipW = props.readonly ? 190 : 300
+  const tipH = props.readonly ? 46 : 210
+  const pad = 14
+  let left = hoverPointer.x + 16
+  let top = hoverPointer.y + 16
+  if (left + tipW > viewport.width - pad) left = Math.max(pad, hoverPointer.x - tipW - 14)
+  if (top + tipH > viewport.height - pad) top = Math.max(pad, viewport.height - tipH - pad)
+  return { left: `${Math.round(left)}px`, top: `${Math.round(top)}px` }
+})
+
+const activeVariantNode = computed(() => {
+  if (props.readonly || !props.graph || !activeVariantNodeId.value) return null
+  const node = props.graph.getNode(activeVariantNodeId.value)
+  if (!node || !node.isVariant) return null
+  return node
+})
+
+const activeVariantDisplay = computed(() => {
+  if (!activeVariantNode.value) return { name: '', stats: [] }
+  return getNodeDisplayText(activeVariantNode.value, props.lang, props.variants?.[activeVariantNode.value.id])
+})
+
+const activeVariantOptions = computed(() => {
+  const node = activeVariantNode.value
+  if (!node) return []
+  const isEn = props.lang === 'en'
+  return (node.variantEffects || []).map((ef) => ({
+    effect: ef.effect,
+    stats: isEn ? (ef.cleanStatsEn?.length ? ef.cleanStatsEn : ef.cleanStats) : ef.cleanStats
+  }))
+})
+
+const variantPopoverStyle = computed(() => {
+  const popW = 320
+  const popH = 310
+  const pad = 12
+  let left = variantAnchor.x + 16
+  let top = variantAnchor.y - 24
+  if (left + popW > viewport.width - pad) left = Math.max(pad, variantAnchor.x - popW - 16)
+  if (top + popH > viewport.height - pad) top = Math.max(pad, viewport.height - popH - pad)
+  if (top < 48) top = 48
+  return { left: `${Math.round(left)}px`, top: `${Math.round(top)}px` }
+})
+
+function screenToWorld(sx, sy) {
+  return {
+    x: (sx - camera.offsetX) / camera.scale,
+    y: (sy - camera.offsetY) / camera.scale
+  }
+}
+
+function worldToScreen(wx, wy) {
+  return {
+    x: wx * camera.scale + camera.offsetX,
+    y: wy * camera.scale + camera.offsetY
+  }
+}
+
+function scheduleRender() {
+  if (rafId != null || typeof requestAnimationFrame !== 'function') return
+  rafId = requestAnimationFrame(() => {
+    rafId = null
+    drawFrame()
+  })
+}
+
+function drawFrame() {
+  const canvas = canvasRef.value
+  if (!canvas || !props.graph || viewport.width <= 0 || viewport.height <= 0) return
+  const ctx = canvas.getContext('2d')
+  if (!ctx) return
+
+  renderAtlasTreeFrame(ctx, {
+    width: viewport.width,
+    height: viewport.height,
+    dpr: viewport.dpr,
+    graph: props.graph,
+    sprites: spritesRef.value,
+    backdropCache: backdropCacheRef.value,
+    camera,
+    allocatedSet: allocatedSet.value,
+    hoverPath: hoverPath.value,
+    hoveredNodeId: hoveredNodeId.value,
+    searchMatchSet: searchMatchSet.value,
+    focusedNodeId: focusedNodeId.value,
+    selectedVariantNodeId: activeVariantNodeId.value,
+    readonly: props.readonly,
+    lang: props.lang,
+    lineTextureReady: Boolean(spritesRef.value?.['atlas-line-4.webp'])
+  })
+}
+
+function rebuildBackdropCache() {
+  if (!props.graph || !spritesRef.value) return
+  backdropCacheRef.value = createStaticBackdropCache(props.graph, spritesRef.value, {
+    readonly: props.readonly
+  })
+  scheduleRender()
+}
+
+function fitToView() {
+  if (!props.graph || viewport.width <= 0 || viewport.height <= 0) return
+  const { minX, maxX, minY, maxY } = props.graph.bounds
+  const worldW = (maxX - minX) + 1200
+  const worldH = (maxY - minY) + 1200
+  const fitScale = Math.min(viewport.width / worldW, viewport.height / worldH) * (props.readonly ? 0.96 : 0.94)
+  camera.scale = Math.max(MIN_SCALE, Math.min(MAX_SCALE, fitScale))
+  const cx = (minX + maxX) / 2
+  const cy = (minY + maxY) / 2
+  camera.offsetX = viewport.width / 2 - cx * camera.scale
+  camera.offsetY = viewport.height / 2 - cy * camera.scale
+  hasInitializedCamera.value = true
+  scheduleRender()
+}
+
+function fitToAllocated() {
+  if (!props.graph || viewport.width <= 0 || viewport.height <= 0) return
+  const ids = props.allocatedNodeIds || []
+  if (ids.length === 0) {
+    fitToView()
+    return
+  }
+  const startNode = props.graph.getNode(props.graph.startNodeId)
+  let minX = startNode ? startNode.x : Infinity
+  let maxX = startNode ? startNode.x : -Infinity
+  let minY = startNode ? startNode.y : Infinity
+  let maxY = startNode ? startNode.y : -Infinity
+  for (const id of ids) {
+    const node = props.graph.getNode(id)
+    if (!node) continue
+    if (node.x < minX) minX = node.x
+    if (node.x > maxX) maxX = node.x
+    if (node.y < minY) minY = node.y
+    if (node.y > maxY) maxY = node.y
+  }
+  const pad = 1400
+  const worldW = Math.max(2600, (maxX - minX) + pad * 2)
+  const worldH = Math.max(2600, (maxY - minY) + pad * 2)
+  const fitScale = Math.min(viewport.width / worldW, viewport.height / worldH) * 0.94
+  camera.scale = Math.max(MIN_SCALE, Math.min(MAX_SCALE, fitScale))
+  camera.offsetX = viewport.width / 2 - ((minX + maxX) / 2) * camera.scale
+  camera.offsetY = viewport.height / 2 - ((minY + maxY) / 2) * camera.scale
+  hasInitializedCamera.value = true
+  scheduleRender()
+}
+
+function focusNode(nodeId, targetScale = 0.165) {
+  if (!props.graph || viewport.width <= 0 || viewport.height <= 0) return
+  const node = props.graph.getNode(nodeId)
+  if (!node) return
+  focusedNodeId.value = node.id
+  camera.scale = Math.max(camera.scale, Math.min(MAX_SCALE, targetScale))
+  camera.offsetX = viewport.width / 2 - node.x * camera.scale
+  camera.offsetY = viewport.height / 2 - node.y * camera.scale
+  scheduleRender()
+}
+
+function openVariantPopoverForNode(nodeId) {
+  if (props.readonly || !props.graph) return
+  const node = props.graph.getNode(nodeId)
+  if (!node || !node.isVariant) return
+  const screenPt = worldToScreen(node.x, node.y)
+  variantAnchor.x = screenPt.x
+  variantAnchor.y = screenPt.y
+  activeVariantNodeId.value = node.id
+  scheduleRender()
+}
+
+function closeVariantPopover() {
+  activeVariantNodeId.value = null
+  scheduleRender()
+}
+
+function selectVariantOption(effectId) {
+  if (!activeVariantNodeId.value) return
+  emit('select-variant', activeVariantNodeId.value, effectId)
+  scheduleRender()
+}
+
+function unallocateActiveVariant() {
+  if (!activeVariantNodeId.value) return
+  const id = activeVariantNodeId.value
+  activeVariantNodeId.value = null
+  emit('toggle-node', id)
+  scheduleRender()
+}
+
+function zoomAt(factor, cx, cy) {
+  const prevScale = camera.scale
+  const nextScale = Math.max(MIN_SCALE, Math.min(MAX_SCALE, prevScale * factor))
+  if (Math.abs(nextScale - prevScale) < 1e-6) return
+  const worldPt = screenToWorld(cx, cy)
+  camera.scale = nextScale
+  camera.offsetX = cx - worldPt.x * nextScale
+  camera.offsetY = cy - worldPt.y * nextScale
+  if (activeVariantNodeId.value) {
+    const node = props.graph?.getNode(activeVariantNodeId.value)
+    if (node) {
+      const pt = worldToScreen(node.x, node.y)
+      variantAnchor.x = pt.x
+      variantAnchor.y = pt.y
+    }
+  }
+  scheduleRender()
+}
+
+function zoomBy(factor) {
+  zoomAt(factor, viewport.width / 2, viewport.height / 2)
+}
+
+function handleWheel(event) {
+  const rect = canvasRef.value?.getBoundingClientRect()
+  if (!rect) return
+  const cx = event.clientX - rect.left
+  const cy = event.clientY - rect.top
+  const factor = event.deltaY < 0 ? 1.16 : 1 / 1.16
+  zoomAt(factor, cx, cy)
+}
+
+function handlePointerDown(event) {
+  if (event.button !== 0) return
+  const rect = canvasRef.value?.getBoundingClientRect()
+  if (!rect) return
+  pointerDownInfo = {
+    pointerId: event.pointerId,
+    startX: event.clientX,
+    startY: event.clientY,
+    lastX: event.clientX,
+    lastY: event.clientY,
+    moved: false,
+    localX: event.clientX - rect.left,
+    localY: event.clientY - rect.top
+  }
+  canvasRef.value?.setPointerCapture?.(event.pointerId)
+}
+
+function handlePointerMove(event) {
+  const rect = canvasRef.value?.getBoundingClientRect()
+  if (!rect) return
+  const localX = event.clientX - rect.left
+  const localY = event.clientY - rect.top
+  hoverPointer.x = localX
+  hoverPointer.y = localY
+
+  if (pointerDownInfo && pointerDownInfo.pointerId === event.pointerId) {
+    const totalDx = event.clientX - pointerDownInfo.startX
+    const totalDy = event.clientY - pointerDownInfo.startY
+    if (!pointerDownInfo.moved && Math.hypot(totalDx, totalDy) >= DRAG_THRESHOLD_PX) {
+      pointerDownInfo.moved = true
+      isDragging.value = true
+      if (activeVariantNodeId.value) activeVariantNodeId.value = null
+    }
+    if (pointerDownInfo.moved) {
+      camera.offsetX += event.clientX - pointerDownInfo.lastX
+      camera.offsetY += event.clientY - pointerDownInfo.lastY
+      pointerDownInfo.lastX = event.clientX
+      pointerDownInfo.lastY = event.clientY
+      hoveredNodeId.value = null
+      scheduleRender()
+      return
+    }
+  }
+
+  const worldPt = screenToWorld(localX, localY)
+  const boost = camera.scale < 0.08 ? 1.35 : 1.08
+  const hit = hitTestAtlasNode(props.graph, worldPt.x, worldPt.y, boost)
+  const nextHover = hit?.id || null
+  if (nextHover !== hoveredNodeId.value) {
+    hoveredNodeId.value = nextHover
+    scheduleRender()
+  }
+}
+
+function handlePointerUp(event) {
+  if (!pointerDownInfo || pointerDownInfo.pointerId !== event.pointerId) return
+  const info = pointerDownInfo
+  pointerDownInfo = null
+  isDragging.value = false
+  if (canvasRef.value?.hasPointerCapture?.(event.pointerId)) {
+    canvasRef.value.releasePointerCapture(event.pointerId)
+  }
+
+  if (info.moved) return
+
+  if (props.readonly) return
+
+  const rect = canvasRef.value?.getBoundingClientRect()
+  if (!rect) return
+  const localX = event.clientX - rect.left
+  const localY = event.clientY - rect.top
+  const worldPt = screenToWorld(localX, localY)
+  const hit = hitTestAtlasNode(props.graph, worldPt.x, worldPt.y, camera.scale < 0.08 ? 1.35 : 1.08)
+
+  if (!hit) {
+    if (activeVariantNodeId.value) closeVariantPopover()
+    return
+  }
+
+  if (hit.isStart) return
+
+  // 33 个变体大点：已点亮时点击弹出变体选择面板；未点亮时先自动补齐点亮再弹出面板
+  if (hit.isVariant) {
+    const alreadyAllocated = allocatedSet.value.has(hit.id)
+    if (!alreadyAllocated) {
+      emit('toggle-node', hit.id)
+    }
+    openVariantPopoverForNode(hit.id)
+    return
+  }
+
+  if (activeVariantNodeId.value) activeVariantNodeId.value = null
+  emit('toggle-node', hit.id)
+}
+
+function handlePointerCancel(event) {
+  if (pointerDownInfo && pointerDownInfo.pointerId === event.pointerId) {
+    pointerDownInfo = null
+    isDragging.value = false
+  }
+}
+
+function handlePointerLeave() {
+  if (!isDragging.value && hoveredNodeId.value !== null) {
+    hoveredNodeId.value = null
+    scheduleRender()
+  }
+}
+
+function focusNextSearchResult() {
+  if (!searchResults.value.length) return
+  searchCursor.value = (searchCursor.value + 1) % searchResults.value.length
+  focusNode(searchResults.value[searchCursor.value].id)
+}
+
+function focusPrevSearchResult() {
+  if (!searchResults.value.length) return
+  searchCursor.value = (searchCursor.value - 1 + searchResults.value.length) % searchResults.value.length
+  focusNode(searchResults.value[searchCursor.value].id)
+}
+
+function syncCanvasSize() {
+  const el = containerRef.value
+  const canvas = canvasRef.value
+  if (!el || !canvas) return
+  const rect = el.getBoundingClientRect()
+  const w = Math.max(1, Math.floor(rect.width))
+  const h = Math.max(1, Math.floor(rect.height))
+  const dpr = Math.min(2, window.devicePixelRatio || 1)
+  if (w === viewport.width && h === viewport.height && dpr === viewport.dpr) return
+  viewport.width = w
+  viewport.height = h
+  viewport.dpr = dpr
+  canvas.width = Math.round(w * dpr)
+  canvas.height = Math.round(h * dpr)
+  canvas.style.width = `${w}px`
+  canvas.style.height = `${h}px`
+  if (!hasInitializedCamera.value && props.graph) {
+    if (props.readonly && props.allocatedNodeIds.length > 0) fitToAllocated()
+    else fitToView()
+  } else {
+    scheduleRender()
+  }
+}
+
+watch(searchResults, (results) => {
+  searchCursor.value = 0
+  if (results.length > 0) {
+    focusNode(results[0].id, Math.max(camera.scale, 0.145))
+  } else {
+    focusedNodeId.value = null
+    scheduleRender()
+  }
+})
+
+watch(() => props.graph, (nextGraph) => {
+  if (!nextGraph) return
+  if (spritesRef.value) rebuildBackdropCache()
+  if (!hasInitializedCamera.value && viewport.width > 0) {
+    if (props.readonly && props.allocatedNodeIds.length > 0) fitToAllocated()
+    else fitToView()
+  } else {
+    scheduleRender()
+  }
+})
+
+watch(
+  [() => props.allocatedNodeIds, () => props.variants, () => props.lang],
+  () => {
+    if (activeVariantNodeId.value && !allocatedSet.value.has(activeVariantNodeId.value)) {
+      activeVariantNodeId.value = null
+    }
+    scheduleRender()
+  },
+  { deep: false }
+)
+
+onMounted(async () => {
+  unmounted = false
+  syncCanvasSize()
+  if (typeof ResizeObserver === 'function' && containerRef.value) {
+    resizeObserver = new ResizeObserver(syncCanvasSize)
+    resizeObserver.observe(containerRef.value)
+  }
+
+  loadingSprites.value = true
+  try {
+    const sprites = await loadAtlasSpritesAsync()
+    if (unmounted) return
+    spritesRef.value = sprites
+    if (props.graph) {
+      rebuildBackdropCache()
+      if (!hasInitializedCamera.value) {
+        if (props.readonly && props.allocatedNodeIds.length > 0) fitToAllocated()
+        else fitToView()
+      }
+    }
+  } finally {
+    if (!unmounted) loadingSprites.value = false
+  }
+})
+
+onBeforeUnmount(() => {
+  unmounted = true
+  resizeObserver?.disconnect()
+  resizeObserver = null
+  if (rafId != null) cancelAnimationFrame(rafId)
+  rafId = null
+})
+
+defineExpose({
+  fitToView,
+  fitToAllocated,
+  focusNode,
+  openVariantPopoverForNode,
+  zoomBy
+})
+</script>
+
+<style scoped lang="less">
+.atlas-canvas-shell {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  background: #080b10;
+  user-select: none;
+  cursor: grab;
+
+  &.is-panning {
+    cursor: grabbing;
+  }
+
+  &.is-readonly {
+    background: #06070a;
+  }
+}
+
+.atlas-canvas-el {
+  display: block;
+  width: 100%;
+  height: 100%;
+  touch-action: none;
+}
+
+.canvas-hud-top {
+  position: absolute;
+  top: 12px;
+  left: 12px;
+  right: 12px;
+  z-index: 6;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  pointer-events: none;
+}
+
+.canvas-search-box {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  width: 284px;
+  max-width: 52%;
+  padding: 4px 6px;
+  border-radius: var(--border-radius-sm);
+  border: 1px solid rgba(197, 164, 109, 0.34);
+  background: rgba(14, 17, 22, 0.9);
+  backdrop-filter: blur(6px);
+  pointer-events: auto;
+}
+
+.canvas-search-nav {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+}
+
+.search-count,
+.search-empty {
+  font-family: var(--font-numeric);
+  font-size: 12px;
+  color: #d8bf92;
+  padding: 0 4px;
+  white-space: nowrap;
+}
+
+.search-empty {
+  color: #8b939e;
+}
+
+.canvas-controls-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px;
+  border-radius: var(--border-radius-sm);
+  border: 1px solid rgba(197, 164, 109, 0.3);
+  background: rgba(14, 17, 22, 0.9);
+  backdrop-filter: blur(6px);
+  pointer-events: auto;
+
+  :deep(.el-button + .el-button) {
+    margin-left: 0;
+  }
+}
+
+:global(html.app-light-theme .atlas-canvas-shell .canvas-search-box),
+:global(html.app-light-theme .atlas-canvas-shell .canvas-controls-group) {
+  background: rgba(250, 249, 246, 0.95);
+  border-color: var(--border-base);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.24);
+}
+
+:global(html.app-light-theme .atlas-canvas-shell .search-count) {
+  color: var(--text-primary);
+}
+
+:global(html.app-light-theme .atlas-canvas-shell .search-empty) {
+  color: var(--text-secondary);
+}
+
+.node-tooltip {
+  position: absolute;
+  z-index: 12;
+  width: 300px;
+  max-width: calc(100% - 24px);
+  padding: 10px 12px;
+  border-radius: 6px;
+  border: 1px solid rgba(197, 164, 109, 0.56);
+  background: rgba(12, 14, 19, 0.95);
+  color: #efe7d6;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.6);
+  pointer-events: none;
+  font-size: 12px;
+  line-height: 1.45;
+
+  &.is-readonly-tip {
+    width: auto;
+    max-width: 220px;
+    padding: 4px 8px;
+    border-radius: 0;
+    border-color: #846037;
+    background: rgba(10, 9, 8, 0.94);
+  }
+}
+
+.node-tooltip__header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.node-tooltip__name {
+  font-size: 13px;
+  font-weight: 700;
+  color: #ffe59e;
+}
+
+.node-tooltip__badge {
+  flex-shrink: 0;
+  padding: 1px 6px;
+  border-radius: 3px;
+  font-size: 11px;
+  font-weight: 600;
+  background: rgba(197, 164, 109, 0.16);
+  color: #e6cb93;
+  border: 1px solid rgba(197, 164, 109, 0.4);
+
+  &.is-keystone {
+    background: rgba(213, 108, 104, 0.2);
+    color: #f4aca8;
+    border-color: rgba(213, 108, 104, 0.45);
+  }
+
+  &.is-variant {
+    background: rgba(82, 214, 244, 0.16);
+    color: #86e6fa;
+    border-color: rgba(82, 214, 244, 0.45);
+  }
+
+  &.is-wormhole {
+    background: rgba(112, 156, 198, 0.2);
+    color: #9ecdf7;
+    border-color: rgba(112, 156, 198, 0.45);
+  }
+}
+
+.node-tooltip__sub {
+  margin-top: 2px;
+  font-size: 11px;
+  color: #98a0ab;
+}
+
+.node-tooltip__stats {
+  margin: 7px 0 0;
+  padding: 0;
+  list-style: none;
+  color: #a8c7f0;
+
+  li + li {
+    margin-top: 2px;
+  }
+}
+
+.node-tooltip__variant {
+  margin-top: 7px;
+  padding: 6px 8px;
+  border-radius: 4px;
+  background: rgba(82, 214, 244, 0.1);
+  border: 1px solid rgba(82, 214, 244, 0.35);
+}
+
+.node-tooltip__variant-title {
+  font-size: 11px;
+  font-weight: 600;
+  color: #86e6fa;
+  margin-bottom: 2px;
+}
+
+.node-tooltip__variant-line {
+  color: #e6f6fb;
+}
+
+.node-tooltip__variant-hint {
+  margin-top: 6px;
+  font-size: 11px;
+  color: #86e6fa;
+}
+
+.node-tooltip__reminder {
+  margin-top: 6px;
+  font-size: 11px;
+  color: #9198a3;
+  font-style: italic;
+}
+
+.node-tooltip__footer {
+  margin-top: 7px;
+  padding-top: 5px;
+  border-top: 1px solid rgba(197, 164, 109, 0.22);
+  font-size: 11px;
+  color: #b5aa95;
+
+  .is-preview {
+    color: #7ee4fb;
+    font-weight: 600;
+  }
+}
+
+.variant-popover {
+  position: absolute;
+  z-index: 15;
+  width: 320px;
+  max-width: calc(100% - 24px);
+  max-height: calc(100% - 64px);
+  display: flex;
+  flex-direction: column;
+  padding: 12px;
+  border-radius: var(--border-radius-md);
+  border: 1px solid var(--brand-color);
+  background: var(--surface-1);
+  color: var(--text-primary);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
+}
+
+.variant-popover__header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+
+.variant-popover__title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+}
+
+.variant-popover__tag {
+  padding: 1px 6px;
+  border-radius: 4px;
+  font-size: 11px;
+  font-weight: 600;
+  background: var(--el-color-primary-light-9);
+  color: var(--brand-color);
+}
+
+.variant-popover__close {
+  border: 0;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 18px;
+  line-height: 1;
+  cursor: pointer;
+  padding: 0 4px;
+
+  &:hover {
+    color: var(--text-primary);
+  }
+}
+
+.variant-popover__base {
+  margin-bottom: 8px;
+  padding: 6px 8px;
+  border-radius: 4px;
+  background: var(--surface-2);
+  font-size: 12px;
+  color: var(--text-regular);
+  line-height: 1.4;
+}
+
+.variant-popover__list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  overflow-y: auto;
+  max-height: 210px;
+  padding-right: 2px;
+}
+
+.variant-option-btn {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  width: 100%;
+  padding: 7px 9px;
+  border-radius: var(--border-radius-sm);
+  border: 1px solid var(--border-base);
+  background: var(--surface-2);
+  color: var(--text-primary);
+  font-family: inherit;
+  font-size: 12px;
+  line-height: 1.4;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 0.14s ease, background-color 0.14s ease;
+
+  &:hover {
+    border-color: var(--brand-color);
+    background: var(--surface-hover);
+  }
+
+  &.is-selected {
+    border-color: var(--brand-color);
+    background: var(--el-color-primary-light-9);
+  }
+}
+
+.variant-option-btn__dot {
+  width: 8px;
+  height: 8px;
+  margin-top: 4px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  border: 1.5px solid var(--text-secondary);
+}
+
+.variant-option-btn.is-selected .variant-option-btn__dot {
+  border-color: var(--brand-color);
+  background: var(--brand-color);
+}
+
+.variant-option-btn__text {
+  min-width: 0;
+}
+
+.variant-popover__actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-top: 10px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border-lighter);
+}
+
+.canvas-loading-badge {
+  position: absolute;
+  left: 50%;
+  bottom: 16px;
+  transform: translateX(-50%);
+  z-index: 8;
+  padding: 5px 12px;
+  border-radius: 4px;
+  border: 1px solid rgba(197, 164, 109, 0.4);
+  background: rgba(12, 14, 19, 0.9);
+  color: #e6d8bc;
+  font-size: 12px;
+  pointer-events: none;
+}
+</style>

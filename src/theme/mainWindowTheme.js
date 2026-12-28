@@ -17,7 +17,8 @@ export const BUSINESS_OVERLAY_ROUTES = Object.freeze([
   '/chaos-recipe-overlay',
   '/chaos-recipe-control-overlay',
   '/price-check-overlay',
-  '/map-tracker-overlay'
+  '/map-tracker-overlay',
+  '/atlas-tree-overlay'
 ])
 
 export function resolveWindowTheme(route) {

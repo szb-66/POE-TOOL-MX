@@ -986,6 +986,17 @@ const mockApi = {
     onSkillPurchasedToggled: () => () => {},
     onCurrentStepOnlyToggled: () => () => {}
   },
+  atlasTreeOverlay: {
+    open: () => Promise.resolve({ success: true, open: true, opacity: 92, clickThrough: false }),
+    close: () => Promise.resolve({ success: true, open: false, opacity: 92, clickThrough: false }),
+    update: () => Promise.resolve({ success: true }),
+    getState: () => Promise.resolve({ open: false, opacity: 92, clickThrough: false, snapshot: null }),
+    setOpacity: (opacity) => Promise.resolve({ success: true, opacity: Number(opacity) || 92 }),
+    setClickThrough: (enabled) => Promise.resolve({ success: true, clickThrough: Boolean(enabled) }),
+    move: () => {},
+    onState: () => () => {},
+    onStatus: () => () => {}
+  },
   crafting: {
     getStatus: () => Promise.resolve({ source: 'builtin', manifest: null }),
     listCategories: () => Promise.resolve([]),
@@ -1562,6 +1573,18 @@ export const electronApi = isElectron ? {
     onDividerRatio: (callback) => window.electronAPI.onStoryOverlayDividerRatio?.(callback) || (() => {}),
     onSkillPurchasedToggled: (callback) => window.electronAPI.onStoryOverlaySkillPurchasedToggled?.(callback) || (() => {}),
     onCurrentStepOnlyToggled: (callback) => window.electronAPI.onStoryOverlayCurrentStepOnlyToggled?.(callback) || (() => {})
+  },
+
+  atlasTreeOverlay: {
+    open: (snapshot, options) => window.electronAPI.atlasTreeOverlay?.open?.(craftingIpcPayload(snapshot), craftingIpcPayload(options)) ?? Promise.resolve({ success: false }),
+    close: () => window.electronAPI.atlasTreeOverlay?.close?.() ?? Promise.resolve({ success: false }),
+    update: (snapshot) => window.electronAPI.atlasTreeOverlay?.update?.(craftingIpcPayload(snapshot)) ?? Promise.resolve({ success: false }),
+    getState: () => window.electronAPI.atlasTreeOverlay?.getState?.() ?? Promise.resolve({ open: false, opacity: 92, clickThrough: false, snapshot: null }),
+    setOpacity: (opacity) => window.electronAPI.atlasTreeOverlay?.setOpacity?.(opacity) ?? Promise.resolve({ success: false }),
+    setClickThrough: (enabled) => window.electronAPI.atlasTreeOverlay?.setClickThrough?.(Boolean(enabled)) ?? Promise.resolve({ success: false }),
+    move: (drag) => window.electronAPI.atlasTreeOverlay?.move?.(craftingIpcPayload(drag)),
+    onState: (callback) => window.electronAPI.atlasTreeOverlay?.onState?.(callback) || (() => {}),
+    onStatus: (callback) => window.electronAPI.atlasTreeOverlay?.onStatus?.(callback) || (() => {})
   },
 
   crafting: {

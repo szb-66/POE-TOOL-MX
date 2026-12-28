@@ -798,6 +798,26 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ipcRenderer.on('story-overlay-current-step-only-toggled', listener)
     return () => ipcRenderer.removeListener('story-overlay-current-step-only-toggled', listener)
   },
+  // 异界天赋盘纯只读迷你悬浮参考窗
+  atlasTreeOverlay: {
+    open: (snapshot, options) => ipcRenderer.invoke('atlas-tree-overlay:open', snapshot, options),
+    close: () => ipcRenderer.invoke('atlas-tree-overlay:close'),
+    update: (snapshot) => ipcRenderer.invoke('atlas-tree-overlay:update', snapshot),
+    getState: () => ipcRenderer.invoke('atlas-tree-overlay:get-state'),
+    setOpacity: (opacity) => ipcRenderer.invoke('atlas-tree-overlay:set-opacity', opacity),
+    setClickThrough: (enabled) => ipcRenderer.invoke('atlas-tree-overlay:set-click-through', Boolean(enabled)),
+    move: (drag) => ipcRenderer.send('atlas-tree-overlay:move', drag),
+    onState: (callback) => {
+      const listener = (_event, state) => callback(state)
+      ipcRenderer.on('atlas-tree-overlay:state', listener)
+      return () => ipcRenderer.removeListener('atlas-tree-overlay:state', listener)
+    },
+    onStatus: (callback) => {
+      const listener = (_event, status) => callback(status)
+      ipcRenderer.on('atlas-tree-overlay:status', listener)
+      return () => ipcRenderer.removeListener('atlas-tree-overlay:status', listener)
+    }
+  },
   // 系统默认浏览器安全打开外部链接（主进程严格校验仅放行 http/https）
   openExternal: (url) => ipcRenderer.invoke('system-open-external', url),
   // POE1 做装规划器

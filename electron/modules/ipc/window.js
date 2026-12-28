@@ -21,6 +21,7 @@ export function registerWindowHandlers(window, { windowActivation, windowClose, 
   const craftingOverlayDrag = new OverlayDragSession()
   const storyOverlayDrag = new OverlayDragSession()
   const storyOverlayDividerDrag = new OverlayDragSession()
+  const atlasTreeOverlayDrag = new OverlayDragSession()
 
   // 窗口控制 IPC
   ipcMain.handle('window-minimize', () => {
@@ -349,6 +350,56 @@ export function registerWindowHandlers(window, { windowActivation, windowClose, 
     if (mainWindow && !mainWindow.isDestroyed()) {
       mainWindow.webContents.send('story-overlay-current-step-only-toggled', Boolean(enabled))
     }
+  })
+
+  // 异界天赋盘只读迷你悬浮参考窗控制
+  ipcMain.handle('atlas-tree-overlay:open', (_event, snapshot, options) => {
+    window.openAtlasTreeOverlay?.(snapshot, options)
+    return { success: true, ...(window.getAtlasTreeOverlayState?.() || { open: true }) }
+  })
+
+  ipcMain.handle('atlas-tree-overlay:close', () => {
+    const status = window.closeAtlasTreeOverlay?.() || { open: false }
+    return { success: true, ...status }
+  })
+
+  ipcMain.handle('atlas-tree-overlay:update', (_event, snapshot) => {
+    window.updateAtlasTreeOverlay?.(snapshot)
+    return { success: true }
+  })
+
+  ipcMain.handle('atlas-tree-overlay:get-state', () => (
+    window.getAtlasTreeOverlayState?.() || { open: false, opacity: 92, clickThrough: false, snapshot: null }
+  ))
+
+  ipcMain.handle('atlas-tree-overlay:set-opacity', (_event, opacity) => ({
+    success: true,
+    ...(window.setAtlasTreeOverlayOpacity?.(opacity) || {})
+  }))
+
+  ipcMain.handle('atlas-tree-overlay:set-click-through', (_event, enabled) => ({
+    success: true,
+    ...(window.setAtlasTreeOverlayClickThrough?.(Boolean(enabled)) || {})
+  }))
+
+  ipcMain.on('atlas-tree-overlay:move', (event, point = {}) => {
+    const overlay = window.getAtlasTreeOverlayWindow?.()
+    if (!overlay || overlay.isDestroyed() || overlay.webContents !== event.sender) return
+    if (point.phase === 'start') {
+      if (atlasTreeOverlayDrag.begin(event.sender.id, point, overlay.getBounds())) {
+        window.setAtlasTreeOverlayDragging?.(true)
+      }
+      return
+    }
+    if (point.phase === 'end') {
+      if (atlasTreeOverlayDrag.end(event.sender.id)) {
+        window.setAtlasTreeOverlayDragging?.(false)
+      }
+      return
+    }
+    if (point.phase !== 'move') return
+    const requested = atlasTreeOverlayDrag.move(event.sender.id, point)
+    if (requested) window.moveAtlasTreeOverlayTo?.(requested)
   })
 
   // 调试覆盖层控制

@@ -99,5 +99,18 @@ contextBridge.exposeInMainWorld('electronAPI', {
   onFaustusOverlayHover: (callback) => subscribe('faustus-overlay-hover', (_event, active) => callback(Boolean(active))),
   moveFaustusOverlay: (drag) => ipcRenderer.send('faustus-overlay-move', drag),
   resizeFaustusOverlay: (size) => ipcRenderer.send('faustus-overlay-resize', size),
-  syncFaustusOverlayInteractiveRects: (rects) => ipcRenderer.send('faustus-overlay-interactive-rects', rects)
+  syncFaustusOverlayInteractiveRects: (rects) => ipcRenderer.send('faustus-overlay-interactive-rects', rects),
+
+  // 异界天赋盘纯只读迷你悬浮参考窗（与 preload.cjs 严格对称）
+  atlasTreeOverlay: {
+    open: (snapshot, options) => ipcRenderer.invoke('atlas-tree-overlay:open', snapshot, options),
+    close: () => ipcRenderer.invoke('atlas-tree-overlay:close'),
+    update: (snapshot) => ipcRenderer.invoke('atlas-tree-overlay:update', snapshot),
+    getState: () => ipcRenderer.invoke('atlas-tree-overlay:get-state'),
+    setOpacity: (opacity) => ipcRenderer.invoke('atlas-tree-overlay:set-opacity', opacity),
+    setClickThrough: (enabled) => ipcRenderer.invoke('atlas-tree-overlay:set-click-through', Boolean(enabled)),
+    move: (drag) => ipcRenderer.send('atlas-tree-overlay:move', drag),
+    onState: (callback) => subscribe('atlas-tree-overlay:state', (_event, state) => callback(state)),
+    onStatus: (callback) => subscribe('atlas-tree-overlay:status', (_event, status) => callback(status))
+  }
 })
