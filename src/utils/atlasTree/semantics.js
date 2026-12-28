@@ -54,6 +54,13 @@ export const MAIN_STRATEGIES = [
     defaultVariants: {
       "28477": 49076, // 恶性词缀 -> 前缀效果+25%
     },
+    mapSetup: {
+      threads: [{ kind: "cheapest", slots: 3, count: 1, whenMultiplying: true }],
+      extras: [],
+      influence: "any",
+      mapHint: "未完成图鉴优先 · 钉子点金即可",
+      mapHintEn: "Uncompleted maps first · Alch & go",
+    },
   },
   {
     id: "essence",
@@ -73,6 +80,13 @@ export const MAIN_STRATEGIES = [
       "42092": 2272,  // 恶劣情绪 -> 忌妒
       "56429": 52262, // 失格情感 -> 贪婪
     },
+    mapSetup: {
+      threads: [{ kind: "cheapest", slots: 3, count: 1, whenMultiplying: true }],
+      extras: [],
+      influence: "any",
+      mapHint: "T6-T16 白/蓝图即可 · 精华不吃数量",
+      mapHintEn: "White/Magic T6-T16 · Essences ignore IIQ",
+    },
   },
   {
     id: "strongboxes",
@@ -88,6 +102,13 @@ export const MAIN_STRATEGIES = [
     defaultVariants: {
       "44063": 20208, // 占卜宝库 -> 奥术师/工匠保险箱 +100%
       "61698": 60065, // 融合世界 -> 保险箱溢出几率 +50%
+    },
+    mapSetup: {
+      threads: [{ kind: "cheapest", slots: 3, count: 1 }],
+      extras: [],
+      influence: "eater",
+      mapHint: "T16 / T16.5 8词 · 堆数量与词缀效果",
+      mapHintEn: "8-mod T16 / T16.5 · Scale IIQ & mod effect",
     },
   },
   {
@@ -105,6 +126,13 @@ export const MAIN_STRATEGIES = [
       "12826": 10181, // 树木栽培 -> 活性根须(黄命能)
       "12887": 51599, // 融合现实 -> 神圣植物溢出几率 +30%
     },
+    mapSetup: {
+      threads: [{ kind: "cheapest", slots: 3, count: 1 }],
+      extras: [],
+      influence: "eater",
+      mapHint: "T16 8词 / T16.5 · 30%+ 群规模",
+      mapHintEn: "8-mod T16 / T16.5 · 30%+ pack size",
+    },
   },
   {
     id: "destructive_boss",
@@ -118,6 +146,13 @@ export const MAIN_STRATEGIES = [
     optionalNodeIds: ["24609", "35608", "28505", "64222"], // 塑造山脉、塑造天空、脑满肠肥、现实浮现
     defaultSecondaryIds: ["map_sustain", "essence_utility"],
     defaultVariants: {},
+    mapSetup: {
+      threads: [{ kind: "cheapest", slots: 3, count: 1, whenMultiplying: true }],
+      extras: [],
+      influence: "maven",
+      mapHint: "T14+ 守卫/征服者/忆境图 · 清至低残怪进Boss",
+      mapHintEn: "T14+ Guardian/Conqueror/Synth · Clear before boss",
+    },
   },
   {
     id: "expedition",
@@ -135,6 +170,13 @@ export const MAIN_STRATEGIES = [
       "53484": 33191, // 符文扭曲 -> 残骸不带怪物后缀（更安全）
       "36870": 8905,  // 受控引爆 -> 爆破链加速 50%
     },
+    mapSetup: {
+      threads: [{ kind: "fixed", id: "expedition", count: 8 }],
+      extras: [],
+      influence: "eater",
+      mapHint: "T16 8词高群规模 · 避开免疫残骸词缀",
+      mapHintEn: "8-mod T16 high pack size · Check immunities",
+    },
   },
   {
     id: "ritual",
@@ -148,6 +190,13 @@ export const MAIN_STRATEGIES = [
     optionalNodeIds: ["53261", "52197", "62167"], // 教条狂热、黑暗中的光、盲目效忠
     defaultSecondaryIds: ["shrines_utility", "eater_of_worlds"],
     defaultVariants: {},
+    mapSetup: {
+      threads: [{ kind: "fixed", id: "ritual", count: 8 }],
+      extras: [],
+      influence: "eater",
+      mapHint: "T16 高群规模 · 紧凑高密度布局优先",
+      mapHintEn: "T16 high pack size · Dense layouts preferred",
+    },
   },
   {
     id: "blight",
@@ -161,6 +210,16 @@ export const MAIN_STRATEGIES = [
     optionalNodeIds: ["64318", "35330", "21453"], // 圣堂奇才、免疫抑制、卡西娅之傲
     defaultSecondaryIds: ["map_sustain", "shrines_utility"],
     defaultVariants: {},
+    mapSetup: {
+      threads: [
+        { kind: "fixed", id: "blight", count: 6 },
+        { kind: "cheapest", slots: 2, count: 1, whenMultiplying: true },
+      ],
+      extras: [],
+      influence: "any",
+      mapHint: "T16 狭道图（剧毒林谷）· 塔防控场",
+      mapHintEn: "T16 narrow lanes (Toxic Sewer) · Tower control",
+    },
   },
   {
     id: "breach",
@@ -177,6 +236,13 @@ export const MAIN_STRATEGIES = [
       "48364": 56958, // 肥沃土地 -> 丰裕孕育赠礼
       "19729": 5397,  // 分而治之 -> 不稳定裂隙
     },
+    mapSetup: {
+      threads: [{ kind: "fixed", id: "breach", count: 8 }],
+      extras: [],
+      influence: "eater",
+      mapHint: "T16 开阔图（沙丘/海滩）· 高移速清图",
+      mapHintEn: "Open T16 (Dunes/Strand) · Fast clear",
+    },
   },
   {
     id: "legion",
@@ -191,6 +257,13 @@ export const MAIN_STRATEGIES = [
     defaultSecondaryIds: ["shrines_utility", "searing_exarch"],
     defaultVariants: {
       "39977": 64739, // 血仇 -> 马拉克斯军队 +60%
+    },
+    mapSetup: {
+      threads: [{ kind: "fixed", id: "legion", count: 8 }],
+      extras: [],
+      influence: "exarch",
+      mapHint: "T16 开阔图（沙丘）· 全屏范围破冰",
+      mapHintEn: "Open T16 (Dunes) · Wide AoE clear",
     },
   },
   {
@@ -207,6 +280,13 @@ export const MAIN_STRATEGIES = [
     defaultVariants: {
       "3926": 2215, // 黑暗充盈 -> 25% 腐化 5-6 词深渊珠宝
     },
+    mapSetup: {
+      threads: [{ kind: "fixed", id: "abyss", count: 8 }],
+      extras: [],
+      influence: "eater",
+      mapHint: "T16 宽阔无卡地形 · 兼顾练级与珠宝",
+      mapHintEn: "Open T16 layout · Great for XP & jewels",
+    },
   },
   {
     id: "bestiary",
@@ -221,6 +301,13 @@ export const MAIN_STRATEGIES = [
     defaultSecondaryIds: ["essence_utility", "shrines_utility"],
     defaultVariants: {
       "7018": 16876, // 狩猎场 -> 水渊（高价红兽）
+    },
+    mapSetup: {
+      threads: [{ kind: "fixed", id: "bestiary", count: 8 }],
+      extras: [],
+      influence: "any",
+      mapHint: "T1-T16 白图速冲 · 专抓水渊/荒野红兽",
+      mapHintEn: "White T1-T16 rush · Target Deep/Wilds beasts",
     },
   },
   {
@@ -237,6 +324,13 @@ export const MAIN_STRATEGIES = [
     defaultVariants: {
       "45404": 5301, // 秘密揭晓 -> 隐匿物品 4% 转为不灭之火
     },
+    mapSetup: {
+      threads: [{ kind: "fixed", id: "betrayal", count: 6 }],
+      extras: [],
+      influence: "any",
+      mapHint: "T14-T16 速刷安全屋 · 无需高词缀门槛",
+      mapHintEn: "T14-T16 safehouse rush · Low mod requirement",
+    },
   },
   {
     id: "rogue_exiles",
@@ -252,6 +346,13 @@ export const MAIN_STRATEGIES = [
     defaultVariants: {
       "61698": 11679, // 融合世界 -> 盗贼流放者溢出几率 +50%
     },
+    mapSetup: {
+      threads: [{ kind: "cheapest", slots: 3, count: 1 }],
+      extras: [],
+      influence: "any",
+      mapHint: "T16 8词高稀有度 · 需高生存防流放者秒杀",
+      mapHintEn: "8-mod T16 high IIR · High defence needed",
+    },
   },
   {
     id: "settlers",
@@ -266,6 +367,13 @@ export const MAIN_STRATEGIES = [
     defaultSecondaryIds: ["map_sustain", "shrines_utility"],
     defaultVariants: {
       "61698": 9590, // 融合世界 -> 矿脉几率 +20%
+    },
+    mapSetup: {
+      threads: [{ kind: "cheapest", slots: 3, count: 1, whenMultiplying: true }],
+      extras: [],
+      influence: "any",
+      mapHint: "T16 常规点金速刷 · 顺路采矿与失落货物",
+      mapHintEn: "T16 alch & go · Fast ore & lost shipments",
     },
   },
   {
@@ -283,6 +391,13 @@ export const MAIN_STRATEGIES = [
       "37454": 32542, // 权力斗争 -> 击败非驻留建筑师额外升一阶（极速 3 级房）
       "23538": 49708, // 时间膨胀 -> 击败时间翻倍（容错更高）
     },
+    mapSetup: {
+      threads: [{ kind: "fixed", id: "incursion", count: 8 }],
+      extras: [],
+      influence: "any",
+      mapHint: "T16 常规图速通 · 优先保 3 级双瓦/双腐房",
+      mapHintEn: "T16 fast clear · Target T3 Locus / Doryani",
+    },
   },
   {
     id: "ultimatum",
@@ -299,6 +414,13 @@ export const MAIN_STRATEGIES = [
       "5138": 27227,  // 试炼使者的恩惠 -> 通货奖励 +80%
       "42725": 14502, // 受控混沌 -> 生存挑战 +100% 且时间缩短 30%
     },
+    mapSetup: {
+      threads: [{ kind: "fixed", id: "ultimatum", count: 8 }],
+      extras: [],
+      influence: "exarch",
+      mapHint: "T16 高坦度站桩 · 过滤致命试炼词缀",
+      mapHintEn: "T16 tanky build · Filter lethal trial mods",
+    },
   },
   {
     id: "shrines",
@@ -314,6 +436,13 @@ export const MAIN_STRATEGIES = [
     defaultVariants: {
       "28029": 40883, // 敬拜之路 -> 贪婪神龛
       "12887": 20818, // 融合现实 -> 神龛溢出几率 +50%
+    },
+    mapSetup: {
+      threads: [{ kind: "cheapest", slots: 3, count: 1, whenMultiplying: true }],
+      extras: [],
+      influence: "exarch",
+      mapHint: "T16 线性图速刷 · 吃满神龛 Buff 清图",
+      mapHintEn: "Linear T16 · Chain shrine buffs for speed",
     },
   },
   {
@@ -332,6 +461,13 @@ export const MAIN_STRATEGIES = [
       "33916": 43936, // 家族霸权 -> 女巫（默认可随时画布切换）
       "16487": 64303, // 特拉特斯政策 -> 降低力量倾向
     },
+    mapSetup: {
+      threads: [{ kind: "cheapest", slots: 3, count: 1, whenMultiplying: true }],
+      extras: [],
+      influence: "any",
+      mapHint: "T16 稀有图 · 堆高恶名度冲 3 暗金掉落",
+      mapHintEn: "Rare T16 · Stack infamy for 3-unique drops",
+    },
   },
   {
     id: "torment",
@@ -348,6 +484,86 @@ export const MAIN_STRATEGIES = [
       "55213": 59843, // 宿命相遇 -> 罪魂：盗用者
       "63533": 42022, // 现实束缚 -> 罪魂伤害免疫
       "12887": 57448, // 融合现实 -> 罪魂溢出几率 +50%
+    },
+    mapSetup: {
+      threads: [{ kind: "cheapest", slots: 3, count: 1, whenMultiplying: true }],
+      extras: [],
+      influence: "any",
+      mapHint: "T16 高稀有度 · 注意罪魂附身 Boss 爆发",
+      mapHintEn: "T16 high IIR · Watch ghosted boss burst",
+    },
+  },
+  {
+    id: "rare_stacking",
+    name: "稀有怪堆叠",
+    nameEn: "Rare Monster Stacking",
+    categoryId: "rare_monsters",
+    smallPoolMode: "selected_clusters",
+    summary: "军团 + 深渊 + 怪群增益 + 倍增词缀三线满堆叠，配合蓝王最大化终局稀有怪密度与爆率（可选叠加沙海幻境）。",
+    tags: ["3.30终局", "三线堆叠", "高密度"],
+    coreNodeIds: ["10029", "50511", "29909", "57566", "30266"], // 领袖之才、指挥链、深渊大军、无尽兽群、倍增词缀
+    recommendedNodeIds: ["51572", "19675", "39380", "16298"], // 额外补给、黑暗崛起、成双成对、残缺倒影
+    optionalNodeIds: ["60491", "777", "39977", "36900", "9856", "13833"], // 持久斗争、久经战阵、血仇(变体)、地下宝藏、觉醒黑渊、无序
+    defaultSecondaryIds: ["monster_pack_boost", "explicit_mod_effect", "eater_of_worlds"],
+    defaultVariants: {
+      "39977": 64739, // 血仇 -> 马拉克斯军队 +60%
+    },
+    mapSetup: {
+      threads: [
+        { kind: "fixed", id: "legion", count: 8 },
+        { kind: "fixed", id: "abyss", count: 8 },
+        { kind: "fixed", id: "bestiary", count: 8, altIds: ["breach"] },
+      ],
+      extras: [],
+      influence: "eater",
+      mapHint: "T16.5 / T17 8词开阔图 · 30%+ 群规模",
+      mapHintEn: "8-mod open T16.5 / T17 · 30%+ pack size",
+    },
+  },
+  {
+    id: "nightmare_boss_rush",
+    name: "噩梦 / T17 速刷 Boss",
+    nameEn: "Nightmare / T17 Boss Rush",
+    categoryId: "maps",
+    summary: "现实浮现 + 倍增词缀 + 地图外延词缀 + 蓝王（不走贤主见证），3 条最便宜丝线直冲噩梦 / T17 首领与异象。",
+    tags: ["3.30终局", "T17速刷", "蓝王"],
+    coreNodeIds: ["64222", "30266", "34393", "25273"], // 现实浮现、倍增词缀、众词归一、侵略之敌
+    recommendedNodeIds: ["28477", "27792", "53876", "61358"], // 恶性词缀(变体)、微操、啾鸣勇士、塑造世界
+    optionalNodeIds: ["12651", "18476", "121", "43903", "24609", "35608", "6530"], // 往日遗骸、征服征服者、生动回忆、塑造山脉、塑造天空、塑造深谷
+    defaultSecondaryIds: ["explicit_mod_effect", "eater_of_worlds"],
+    defaultVariants: {
+      "28477": 49076, // 恶性词缀 -> 前缀效果 +25%
+    },
+    mapSetup: {
+      threads: [{ kind: "cheapest", slots: 3, count: 1 }],
+      extras: [],
+      influence: "eater",
+      mapHint: "T17 堡垒 / T16.5 速通首领 · 洗更多地图/通货",
+      mapHintEn: "T17 Fortress / T16.5 boss rush · Roll more maps/currency",
+    },
+  },
+  {
+    id: "stacked_deck",
+    name: "命运牌组（回廊余烬）",
+    nameEn: "Stacked Deck (Cloister)",
+    categoryId: "divination",
+    smallPoolMode: "selected_clusters",
+    summary: "命运卡 + 驱灵祭坛 + 怪群增益 + 倍增词缀 + 红王，搭配回廊之不灭余烬稳定量产命运牌组。",
+    tags: ["命运牌组", "稳定打金", "红王"],
+    coreNodeIds: ["7791", "58081", "12483", "30266"], // 内脏占卜、神秘奉献、血之契约、倍增词缀
+    recommendedNodeIds: ["13390", "13540", "17785", "39380"], // 逆转预言、灵活信条、丧葬仪式、成双成对
+    optionalNodeIds: ["36701", "11313", "59989", "16298", "8247"], // 严苛贡品、应献之祭、深厚血脉、残缺倒影、团结一心
+    defaultSecondaryIds: ["monster_pack_boost", "explicit_mod_effect", "searing_exarch"],
+    defaultVariants: {},
+    mapSetup: {
+      threads: [
+        { kind: "fixed", id: "ritual", count: 1 },
+        { kind: "cheapest", slots: 2, count: 1 },
+      ],
+      extras: [{ id: "allflame_cloister", count: 1 }],
+      influence: "exarch",
+      mapHint: "T16 8词高群规模 · 狭小高密度图（剧毒林谷）",
+      mapHintEn: "8-mod T16 high pack size · Dense map (Toxic Sewer)",
     },
   },
 ];
@@ -375,7 +591,8 @@ export const SECONDARY_MODULES = [
     categoryIds: ["maps"],
     summary: "堆叠地图词缀效果放大数量、稀有度与怪物群规模（注意反伤/减抗等高危词缀也会放大）。",
     coreNodeIds: ["34393", "25273", "28477"], // 众词归一、侵略之敌、恶性词缀
-    optionalNodeIds: ["30266", "6530"], // 倍增词缀、塑造深谷
+    recommendedNodeIds: ["30266"], // 倍增词缀（成型预算自然点出，不挤占 65/95 核心大点）
+    optionalNodeIds: ["6530"], // 塑造深谷
     defaultVariants: {
       "28477": 49076, // 恶性词缀 -> 前缀效果 +25%
     },

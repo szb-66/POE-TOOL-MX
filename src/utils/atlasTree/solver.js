@@ -523,8 +523,8 @@ function buildStrategySmallNodePools(
   // Pool A：主玩法专属小点
   if (mainStrategy) {
     const poolA = [];
-    if (mainStrategy.categoryId === "maps") {
-      // map_progression / destructive_boss：只收录当前已选目标大点所在星团的小点，不乱吸 78 个主干过路点
+    if (mainStrategy.categoryId === "maps" || mainStrategy.smallPoolMode === "selected_clusters") {
+      // maps 与多机制复合策略：只收录当前已选目标大点所在星团的小点，不乱吸 78 个主干过路点
       const mainTargetIds = [
         ...mainStrategy.coreNodeIds,
         ...(mainStrategy.recommendedNodeIds || []),
@@ -563,7 +563,11 @@ function buildStrategySmallNodePools(
     const mod = SECONDARY_BY_ID.get(modId);
     if (!mod) continue;
     const poolB = [];
-    const modTargetIds = [...mod.coreNodeIds, ...(mod.optionalNodeIds || [])];
+    const modTargetIds = [
+      ...mod.coreNodeIds,
+      ...(mod.recommendedNodeIds || []),
+      ...(mod.optionalNodeIds || []),
+    ];
     const visitedClusters = new Set();
 
     for (const rawId of modTargetIds) {
@@ -1006,6 +1010,16 @@ export function solveAtlasPlan(graph, options = {}) {
       indices: toValidIndices(mod.coreNodeIds),
     });
   }
+  for (const modId of resolvedSecondaryIds) {
+    const mod = SECONDARY_BY_ID.get(modId);
+    if (!mod || !mod.recommendedNodeIds?.length) continue;
+    tiers.push({
+      tier: 3.5,
+      sourceId: mod.id,
+      sourceName: mod.name,
+      indices: toValidIndices(mod.recommendedNodeIds),
+    });
+  }
   if (mainStrategy?.optionalNodeIds?.length) {
     tiers.push({
       tier: 4,
@@ -1268,7 +1282,11 @@ export function solveAtlasPlan(graph, options = {}) {
   for (const modId of resolvedSecondaryIds) {
     const mod = SECONDARY_BY_ID.get(modId);
     if (!mod) continue;
-    const allIds = [...mod.coreNodeIds, ...(mod.optionalNodeIds || [])];
+    const allIds = [
+      ...mod.coreNodeIds,
+      ...(mod.recommendedNodeIds || []),
+      ...(mod.optionalNodeIds || []),
+    ];
     const keptCount = allIds.filter((id) => allocatedSet.has(id)).length;
     const coreKept = mod.coreNodeIds.filter((id) => allocatedSet.has(id)).length;
     if (keptCount > 0) {
@@ -1303,7 +1321,10 @@ export function solveAtlasPlan(graph, options = {}) {
       role: "secondary",
       reason: "mutual_exclusion",
       keptCount: 0,
-      totalCount: mod.coreNodeIds.length + (mod.optionalNodeIds?.length || 0),
+      totalCount:
+        mod.coreNodeIds.length +
+        (mod.recommendedNodeIds?.length || 0) +
+        (mod.optionalNodeIds?.length || 0),
     });
   }
 

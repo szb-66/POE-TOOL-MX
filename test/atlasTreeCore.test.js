@@ -234,8 +234,8 @@ test("官方 URL 双向编解码（空树 / 普通树 / 3.30 变体 / 国服国�
   assert.ok(legacyDec.warnings.length >= 2);
 });
 
-test("全量 20 套主玩法策略在 65 / 95 / 125 / 150 四档预算下的连通性、预算、Keystone 安全与性能 (<50ms)", () => {
-  assert.equal(MAIN_STRATEGIES.length, 20);
+test("全量 23 套主玩法策略在 65 / 95 / 125 / 150 四档预算下的连通性、预算、Keystone 安全与性能 (<50ms)", () => {
+  assert.equal(MAIN_STRATEGIES.length, 23);
   assert.equal(BUDGET_PRESETS.length, 4);
   const budgets = BUDGET_PRESETS.map((p) => p.points);
   assert.deepEqual(budgets, [65, 95, 125, 150]);
@@ -243,6 +243,12 @@ test("全量 20 套主玩法策略在 65 / 95 / 125 / 150 四档预算下的连�
   const secondaryById = new Map(SECONDARY_MODULES.map((m) => [m.id, m]));
 
   for (const strategy of MAIN_STRATEGIES) {
+    assert.ok(strategy.mapSetup && typeof strategy.mapSetup === "object", `主策略 ${strategy.id} 必须声明 mapSetup`);
+    assert.ok(Array.isArray(strategy.mapSetup.threads), `主策略 ${strategy.id} 的 mapSetup.threads 必须为数组`);
+    assert.ok(Array.isArray(strategy.mapSetup.extras), `主策略 ${strategy.id} 的 mapSetup.extras 必须为数组`);
+    assert.ok(typeof strategy.mapSetup.influence === "string" && strategy.mapSetup.influence.length > 0);
+    assert.ok(typeof strategy.mapSetup.mapHint === "string" && strategy.mapSetup.mapHint.length > 0);
+
     const allowedKeystones = new Set([
       ...strategy.coreNodeIds,
       ...(strategy.recommendedNodeIds || []),
@@ -251,7 +257,7 @@ test("全量 20 套主玩法策略在 65 / 95 / 125 / 150 四档预算下的连�
     for (const modId of strategy.defaultSecondaryIds || []) {
       const mod = secondaryById.get(modId);
       if (!mod) continue;
-      for (const nid of [...mod.coreNodeIds, ...(mod.optionalNodeIds || [])]) {
+      for (const nid of [...mod.coreNodeIds, ...(mod.recommendedNodeIds || []), ...(mod.optionalNodeIds || [])]) {
         allowedKeystones.add(nid);
       }
     }
@@ -323,7 +329,7 @@ test("全量 20 套主玩法策略在 65 / 95 / 125 / 150 四档预算下的连�
   }
   for (const m of SECONDARY_MODULES) {
     for (const cid of m.categoryIds || []) coveredCategories.add(cid);
-    for (const id of [...m.coreNodeIds, ...(m.optionalNodeIds || [])]) {
+    for (const id of [...m.coreNodeIds, ...(m.recommendedNodeIds || []), ...(m.optionalNodeIds || [])]) {
       const n = graph.getNode(id);
       assert.ok(n && n.isAllocatable, `副模块 ${m.id} 引用无效节点 ${id}`);
     }
@@ -542,7 +548,11 @@ test("静态一致性断言：全部主策略与副模块 defaultVariants 节点
   }
 
   for (const mod of SECONDARY_MODULES) {
-    const allDeclared = new Set([...mod.coreNodeIds, ...(mod.optionalNodeIds || [])]);
+    const allDeclared = new Set([
+      ...mod.coreNodeIds,
+      ...(mod.recommendedNodeIds || []),
+      ...(mod.optionalNodeIds || []),
+    ]);
     for (const [nodeId, effectId] of Object.entries(mod.defaultVariants || {})) {
       assert.ok(
         allDeclared.has(nodeId),
@@ -727,5 +737,54 @@ test("阶段 3 策略正收益小点补满 & 排除大点/小点解耦回归（�
   });
   for (const id of mavenSmallIds) {
     assert.equal(mapProgPlan.allocatedNodeIds.includes(id), false, `开荒保图未选贤主时不应误点贤主小点 ${id}`);
+  }
+});
+
+test("3.30 新增 3 套终局策略与倍增词缀(30266)层级上调校验", () => {
+  // 1. 新增 3 套策略核心大点与默认变体在 125/150 成型盘精准生效
+  for (const sid of ["rare_stacking", "nightmare_boss_rush", "stacked_deck"]) {
+    const strategy = MAIN_STRATEGIES.find((s) => s.id === sid);
+    assert.ok(strategy, `缺少新增主策略 ${sid}`);
+    const plan125 = solveAtlasPlan(graph, {
+      budget: 125,
+      mainStrategyId: sid,
+      secondaryModuleIds: strategy.defaultSecondaryIds,
+    });
+    assert.equal(isConnectedToStart(graph, plan125.allocatedNodeIds), true);
+    assert.ok(plan125.usedPoints <= 125 && plan125.solveMs < 50);
+    for (const cid of strategy.coreNodeIds) {
+      assert.ok(plan125.allocatedNodeIds.includes(cid), `${sid} @ 125 应包含核心大点 ${cid}`);
+    }
+    assert.ok(plan125.allocatedNodeIds.includes("30266"), `${sid} @ 125 应包含倍增词缀(30266)`);
+  }
+
+  // 噩梦速刷默认走蓝王不走贤主见证
+  const nmStrategy = MAIN_STRATEGIES.find((s) => s.id === "nightmare_boss_rush");
+  const nmPlan = solveAtlasPlan(graph, {
+    budget: 125,
+    mainStrategyId: "nightmare_boss_rush",
+    secondaryModuleIds: nmStrategy.defaultSecondaryIds,
+  });
+  assert.equal(nmPlan.allocatedNodeIds.includes("34384"), false, "噩梦速刷默认不应点出毁灭游戏(34384)");
+  assert.ok(nmPlan.allocatedNodeIds.includes("41053"), "噩梦速刷默认应包含蓝王节点");
+
+  // 2. 30266 倍增词缀在 explicit_mod_effect 上调后：125/150 点自然点出，65 点不挤占主玩法核心大点
+  for (const sid of ["strongboxes", "sacred_flora"]) {
+    const strategy = MAIN_STRATEGIES.find((s) => s.id === sid);
+    const plan125 = solveAtlasPlan(graph, {
+      budget: 125,
+      mainStrategyId: sid,
+      secondaryModuleIds: strategy.defaultSecondaryIds,
+    });
+    assert.ok(plan125.allocatedNodeIds.includes("30266"), `${sid} @ 125 应自然点出 30266 倍增词缀`);
+
+    const plan65 = solveAtlasPlan(graph, {
+      budget: 65,
+      mainStrategyId: sid,
+      secondaryModuleIds: strategy.defaultSecondaryIds,
+    });
+    for (const cid of strategy.coreNodeIds) {
+      assert.ok(plan65.allocatedNodeIds.includes(cid), `${sid} @ 65 不得因 30266 挤占主玩法核心大点 ${cid}`);
+    }
   }
 });

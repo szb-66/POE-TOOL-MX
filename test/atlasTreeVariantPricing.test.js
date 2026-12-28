@@ -7,6 +7,9 @@ import { fileURLToPath } from 'node:url'
 import { createPinia, setActivePinia } from 'pinia'
 
 import {
+  ATLAS_CONSUMABLE_SPECS,
+  ATLAS_THREAD_SPECS,
+  MAIN_STRATEGIES,
   PRICEABLE_VARIANT_NODE_IDS,
   PRICEABLE_VARIANT_SPECS,
   buildAtlasGraph,
@@ -14,11 +17,16 @@ import {
   evaluateVariantMarketPrices,
   extractRecommendedVariantMap,
   isPriceableVariantNode,
+  resolveAtlasMapSetup,
   solveAtlasPlan
 } from '../src/utils/atlasTree/index.js'
 import { useAtlasTreeStore } from '../src/stores/atlasTree.js'
 import { AtlasTreeVariantMarketService } from '../electron/modules/atlasTree/variantMarketService.js'
-import { buildPriceCatalog } from '../electron/modules/stashValuation/priceProvider.js'
+import {
+  POE_NINJA_EXCHANGE_TYPES,
+  PoeNinjaPriceProvider,
+  buildPriceCatalog
+} from '../electron/modules/stashValuation/priceProvider.js'
 import { buildCnPriceCatalogFromSnapshot } from '../electron/modules/cnPriceDb/cnPriceDbProvider.js'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
@@ -426,4 +434,215 @@ test('IPC / preload.cjs / src/api/electron.js 通道完整对齐校验', async (
   const ipcAtlasSrc = readRepo('electron/modules/ipc/atlasTree.js')
   assert.match(ipcAtlasSrc, /ipcMain\.handle\('atlas-tree:get-variant-market-prices'/)
   assert.match(ipcAtlasSrc, /'atlas-tree:variant-market-updated'/)
+})
+
+test('itemPrices 覆盖全部 10 种 3.30 丝线与常用耗材，且国际服 Thread 缺失时静默兼容不报错', async () => {
+  assert.equal(ATLAS_THREAD_SPECS.length, 10)
+  assert.ok(ATLAS_CONSUMABLE_SPECS.length >= 4)
+
+  const market = evaluateVariantMarketPrices({
+    '先祖秘藏丝线': 0.5,
+    '菌潮丝线': 0.5,
+    '穿越丝线': 0.75,
+    '背叛者丝线': 0.3,
+    '猎魔丝线': 0.2,
+    '裂隙丝线': 1.0,
+    '仪式丝线': 2.0,
+    '军团丝线': 3.0,
+    '深渊丝线': 3.44,
+    '致命贪婪丝线': 30.5,
+    '回廊之不灭余烬': 30,
+    '贪婪之贤主钉': 819.5,
+    '丝线之贤主钉': 5.36,
+    '丝线的雾魇宝珠': 15.21
+  }, { serverId: 'cn', league: 'S31赛季' })
+
+  for (const spec of ATLAS_THREAD_SPECS) {
+    assert.ok(market.itemPrices[spec.id]?.chaosValue > 0, `itemPrices 应覆盖丝线 ${spec.id}`)
+  }
+  assert.equal(market.itemPrices.allflame_cloister.chaosValue, 30)
+  assert.equal(market.itemPrices.chisel_avarice.chaosValue, 819.5)
+  assert.equal(market.itemPrices.chisel_threads.chaosValue, 5.36)
+  assert.equal(market.itemPrices.threaded_delirium_orb.chaosValue, 15.21)
+
+  // 无效值/负值/0 不得入库
+  const invalidMarket = evaluateVariantMarketPrices({
+    '先祖秘藏丝线': 0,
+    '菌潮丝线': -2,
+    '穿越丝线': Number.NaN
+  })
+  assert.deepEqual(invalidMarket.itemPrices, {})
+
+  // POE_NINJA_EXCHANGE_TYPES 应包含 optional: true 的 Thread，404/500 时静默忽略不影响其他品类
+  const threadExchangeSpec = POE_NINJA_EXCHANGE_TYPES.find((s) => s.type === 'Thread')
+  assert.ok(threadExchangeSpec && threadExchangeSpec.optional === true)
+
+  const provider = new PoeNinjaPriceProvider({
+    fetchImpl: async (url) => {
+      if (url.includes('type=Thread')) {
+        return { ok: false, status: 500, json: async () => ({}) }
+      }
+      if (url.includes('type=Currency')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            core: { primary: 'chaos', rates: { divine: 0.005 }, items: [] },
+            items: [{ id: 'divine', name: 'Divine Orb', category: 'Currency' }],
+            lines: [{ id: 'divine', primaryValue: 200 }]
+          })
+        }
+      }
+      return { ok: false, status: 404, json: async () => null }
+    }
+  })
+  const catalog = await provider.fetchLeaguePrices({ league: 'Covens', force: true })
+  assert.equal(catalog.indexes.exactByName['divine orb'].chaosValue, 200)
+  assert.equal(catalog.warnings.some((w) => w.includes('Thread')), false, 'optional Thread 失败不得污染 warnings')
+})
+
+test('resolveAtlasMapSetup: 倍增最便宜 3 丝线避开扰图、坚决凝望收束、势力动态跟随与缺价静默隐藏', async () => {
+  const byId = new Map(MAIN_STRATEGIES.map((s) => [s.id, s]))
+  const itemPrices = evaluateVariantMarketPrices({
+    '猎魔丝线': 0.1,      // 扰图，即便最便宜也不应被自动凑数选中
+    '背叛者丝线': 0.2,    // 扰图，即便更便宜也不应被自动凑数选中
+    '先祖秘藏丝线': 0.5,
+    '菌潮丝线': 0.6,
+    '穿越丝线': 0.75,
+    '裂隙丝线': 1.2,
+    '仪式丝线': 2.0,
+    '军团丝线': 3.0,
+    '深渊丝线': 3.5,
+    '致命贪婪丝线': 30,
+    '回廊之不灭余烬': 30
+  }).itemPrices
+
+  // 1. 噩梦速刷 Boss：倍增词缀自动挑 3 条最便宜且不扰图丝线（避开猎魔 0.1C / 背叛者 0.2C）
+  const nightmareSetup = resolveAtlasMapSetup({
+    strategy: byId.get('nightmare_boss_rush'),
+    mode: 'guided',
+    allocatedNodeIds: ['30266', '64222', '41053'],
+    itemPrices,
+    lang: 'zh'
+  })
+  assert.deepEqual(nightmareSetup.threads.map((t) => t.id), ['expedition', 'blight', 'incursion'])
+  assert.ok(nightmareSetup.threads.every((t) => t.autoPicked && t.tooltip.includes('按市价优选')))
+  assert.equal(nightmareSetup.influenceId, 'eater')
+  assert.equal(nightmareSetup.totalChaos, 1.85)
+  assert.equal(nightmareSetup.totalPriceText, '单图约 1.85 C')
+
+  // 2. 命运牌组：仪式 ×1 + 2 条最便宜不扰图丝线 + 回廊之不灭余烬 ×1，红王势力
+  const stackedSetup = resolveAtlasMapSetup({
+    strategy: byId.get('stacked_deck'),
+    mode: 'guided',
+    allocatedNodeIds: ['30266', '58081', '55003'],
+    itemPrices,
+    lang: 'zh'
+  })
+  assert.deepEqual(stackedSetup.threads.map((t) => t.id), ['ritual', 'expedition', 'blight'])
+  assert.equal(stackedSetup.extras.length, 1)
+  assert.equal(stackedSetup.extras[0].id, 'allflame_cloister')
+  assert.equal(stackedSetup.extras[0].priceText, '30C')
+  assert.equal(stackedSetup.influenceId, 'exarch')
+  assert.equal(stackedSetup.totalChaos, 33.1)
+  assert.equal(stackedSetup.totalPriceText, '单图约 33.1 C')
+
+  // 3. 稀有怪堆叠：军团 ×8 + 深渊 ×8 + 猎魔 ×8（策略明确指定猎魔，附可换裂隙提示）
+  const rareSetup = resolveAtlasMapSetup({
+    strategy: byId.get('rare_stacking'),
+    mode: 'guided',
+    allocatedNodeIds: ['30266', '10029', '29909', '41053'],
+    itemPrices,
+    lang: 'zh'
+  })
+  assert.deepEqual(
+    rareSetup.threads.map((t) => `${t.id}:${t.count}`),
+    ['legion:8', 'abyss:8', 'bestiary:8']
+  )
+  assert.match(rareSetup.threads[2].tooltip, /裂隙丝线/)
+  assert.equal(rareSetup.totalChaos, 52.8)
+
+  // 4. 点亮 65225 坚决凝望：收束为单丝线模式并标注「坚决凝望：限 1 种 · 额外 +2」
+  const unwaveringRare = resolveAtlasMapSetup({
+    strategy: byId.get('rare_stacking'),
+    mode: 'guided',
+    allocatedNodeIds: ['65225', '30266', '41053'],
+    itemPrices,
+    lang: 'zh'
+  })
+  assert.equal(unwaveringRare.hasUnwavering, true)
+  assert.equal(unwaveringRare.unwaveringBadge, '坚决凝望：限 1 种 · 额外 +2')
+  assert.equal(unwaveringRare.threads.length, 1)
+  assert.equal(unwaveringRare.threads[0].id, 'legion')
+
+  const unwaveringBoss = resolveAtlasMapSetup({
+    strategy: byId.get('nightmare_boss_rush'),
+    mode: 'guided',
+    allocatedNodeIds: ['65225', '30266', '41053'],
+    itemPrices,
+    lang: 'zh'
+  })
+  assert.equal(unwaveringBoss.threads.length, 1)
+  assert.equal(unwaveringBoss.threads[0].id, 'expedition')
+
+  // 5. 势力动态跟随盘面（红王 / 蓝王 / 贤主 / 冲突）
+  const mavenDyn = resolveAtlasMapSetup({
+    strategy: byId.get('strongboxes'),
+    mode: 'guided',
+    allocatedNodeIds: ['34384'],
+    itemPrices
+  })
+  assert.equal(mavenDyn.influenceId, 'maven')
+
+  const conflictDyn = resolveAtlasMapSetup({
+    strategy: byId.get('strongboxes'),
+    mode: 'guided',
+    allocatedNodeIds: ['55003', '41053'],
+    itemPrices
+  })
+  assert.equal(conflictDyn.influenceId, 'conflict')
+
+  // 6. 无任何价格数据 / 部分缺价：固定不扰图顺序展示名称，静默隐藏缺价单价与合计，绝不出现 0 C
+  const noPriceSetup = resolveAtlasMapSetup({
+    strategy: byId.get('nightmare_boss_rush'),
+    mode: 'guided',
+    allocatedNodeIds: ['30266', '41053'],
+    itemPrices: {},
+    lang: 'zh'
+  })
+  assert.deepEqual(noPriceSetup.threads.map((t) => t.id), ['expedition', 'blight', 'incursion'])
+  assert.ok(noPriceSetup.threads.every((t) => t.priceText === '' && !t.autoPicked))
+  assert.equal(noPriceSetup.totalChaos, null)
+  assert.equal(noPriceSetup.totalPriceText, '')
+  assert.doesNotMatch(JSON.stringify(noPriceSetup), /0 C|0C|NaN/)
+
+  const partialMissingExtra = resolveAtlasMapSetup({
+    strategy: byId.get('stacked_deck'),
+    mode: 'guided',
+    allocatedNodeIds: ['30266', '55003'],
+    itemPrices: { expedition: { chaosValue: 0.5 }, blight: { chaosValue: 0.6 }, ritual: { chaosValue: 2 } }
+  })
+  assert.equal(partialMissingExtra.extras[0].priceText, '')
+  assert.equal(partialMissingExtra.totalChaos, null, '缺少必需耗材价格时应隐藏单图合计')
+  assert.equal(partialMissingExtra.totalPriceText, '')
+
+  // 7. Store 响应式联动：切换策略、切换势力、行情更新时 store.mapSetup 实时同步
+  setActivePinia(createPinia())
+  const store = useAtlasTreeStore()
+  await store.ensureLoaded({ graphOverride: GRAPH, storageOverride: createMemoryStorage(), skipAutoMarketLoad: true })
+  store.selectMainStrategy('stacked_deck')
+  assert.equal(store.mapSetup.influenceId, 'exarch')
+  assert.equal(store.mapSetup.extras.length, 1)
+  assert.equal(store.mapSetup.totalPriceText, '')
+
+  store.applyVariantMarketSnapshot(evaluateVariantMarketPrices({
+    '仪式丝线': 2,
+    '先祖秘藏丝线': 0.5,
+    '菌潮丝线': 0.5,
+    '回廊之不灭余烬': 30
+  }))
+  assert.equal(store.mapSetup.totalPriceText, '单图约 33 C')
+
+  store.toggleSecondaryModule('eater_of_worlds')
+  assert.equal(store.mapSetup.influenceId, 'eater')
 })

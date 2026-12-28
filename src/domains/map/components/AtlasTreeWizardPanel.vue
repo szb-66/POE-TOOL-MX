@@ -134,7 +134,7 @@
       </div>
     </section>
 
-    <!-- ② 主玩法策略（全量 19 套 3.30 真实高频主玩法） -->
+    <!-- ② 主玩法策略（全量 23 套 3.30 真实高频主玩法） -->
     <section class="wizard-section">
       <div class="section-head">
         <span class="section-title">
@@ -170,7 +170,7 @@
       </div>
     </section>
 
-    <!-- ③ 副玩法与通用增益（全量 12 套模块，按类别分组 + 互斥自动消解轻提示） -->
+    <!-- ③ 副玩法与通用增益（全量 22 套模块，按类别分组 + 互斥自动消解轻提示） -->
     <section class="wizard-section">
       <div class="section-head">
         <span class="section-title">
@@ -205,6 +205,82 @@
       <div v-if="store.conflictNotes.length" class="conflict-strip">
         <div v-for="(note, idx) in store.conflictNotes" :key="idx" class="conflict-strip__item">
           {{ note }}
+        </div>
+      </div>
+    </section>
+
+    <!-- 刷图配套（紧凑 3 行纯只读卡片，有额外耗材时多 1 行） -->
+    <section class="wizard-section wizard-section--map-setup">
+      <div class="section-head">
+        <span class="section-title">{{ isEn ? 'Map Setup' : '刷图配套' }}</span>
+        <span v-if="store.mapSetup.totalPriceText" class="map-setup-total">
+          {{ store.mapSetup.totalPriceText }}
+        </span>
+      </div>
+
+      <div class="map-setup-rows">
+        <!-- 第 1 行：丝线（含倍增词缀最便宜自动优选与坚决凝望单丝线收束） -->
+        <div class="map-setup-row">
+          <span class="map-setup-row__label">{{ isEn ? 'Threads' : '丝线' }}</span>
+          <div class="map-setup-row__content">
+            <span v-if="store.mapSetup.unwaveringBadge" class="map-setup-badge map-setup-badge--warn">
+              {{ store.mapSetup.unwaveringBadge }}
+            </span>
+            <template v-if="store.mapSetup.threads.length">
+              <span
+                v-for="item in store.mapSetup.threads"
+                :key="item.id"
+                class="map-setup-pill"
+                :class="{ 'is-auto': item.autoPicked }"
+                :title="item.tooltip"
+              >
+                <span class="map-setup-pill__name">{{ item.shortLabel }} ×{{ item.count }}</span>
+                <span v-if="item.priceText" class="map-setup-pill__price">{{ item.priceText }}</span>
+              </span>
+            </template>
+            <span v-else class="map-setup-empty">
+              {{ store.mapSetup.emptyThreadsText }}
+            </span>
+          </div>
+        </div>
+
+        <!-- 第 2 行：势力（动态跟随盘面红王 / 蓝王 / 贤主） -->
+        <div class="map-setup-row">
+          <span class="map-setup-row__label">{{ isEn ? 'Influence' : '势力' }}</span>
+          <div class="map-setup-row__content">
+            <span
+              class="map-setup-text"
+              :class="{ 'is-conflict': store.mapSetup.influenceId === 'conflict' }"
+            >
+              {{ store.mapSetup.influenceLabel }}
+            </span>
+          </div>
+        </div>
+
+        <!-- 第 3 行：地图要点（1 句核心要点） -->
+        <div class="map-setup-row">
+          <span class="map-setup-row__label">{{ isEn ? 'Map' : '地图' }}</span>
+          <div class="map-setup-row__content">
+            <span class="map-setup-text map-setup-text--hint">{{ store.mapSetup.mapHint }}</span>
+          </div>
+        </div>
+
+        <!-- 选配第 4 行：耗材（仅策略需要余烬/贤主钉等耗材时渲染） -->
+        <div v-if="store.mapSetup.extras.length" class="map-setup-row">
+          <span class="map-setup-row__label">{{ isEn ? 'Extras' : '耗材' }}</span>
+          <div class="map-setup-row__content">
+            <span
+              v-for="extra in store.mapSetup.extras"
+              :key="extra.id"
+              class="map-setup-pill map-setup-pill--extra"
+              :title="extra.name"
+            >
+              <span class="map-setup-pill__name">
+                {{ extra.shortLabel }}<template v-if="extra.count > 1"> ×{{ extra.count }}</template>
+              </span>
+              <span v-if="extra.priceText" class="map-setup-pill__price">{{ extra.priceText }}</span>
+            </span>
+          </div>
         </div>
       </div>
     </section>
@@ -797,6 +873,121 @@ function handleFocusRisk(warn) {
   color: var(--el-color-info);
   font-size: 11px;
   font-weight: 600;
+}
+
+.wizard-section--map-setup {
+  gap: 6px;
+}
+
+.map-setup-total {
+  font-family: var(--font-numeric);
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--brand-color);
+  white-space: nowrap;
+}
+
+.map-setup-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.map-setup-row {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+  font-size: 11.5px;
+  line-height: 1.4;
+}
+
+.map-setup-row__label {
+  flex: 0 0 auto;
+  min-width: 28px;
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+
+.map-setup-row__content {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+}
+
+.map-setup-pill {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 4px;
+  max-width: 100%;
+  padding: 1px 6px;
+  border-radius: 4px;
+  border: 1px solid var(--border-base);
+  background: var(--surface-1);
+  color: var(--text-primary);
+  font-size: 11.5px;
+  line-height: 1.35;
+  cursor: default;
+  user-select: text;
+
+  &.is-auto {
+    border-style: dashed;
+  }
+}
+
+.map-setup-pill--extra {
+  border-color: var(--border-base);
+}
+
+.map-setup-pill__name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.map-setup-pill__price {
+  flex-shrink: 0;
+  font-family: var(--font-numeric);
+  font-size: 11px;
+  color: var(--brand-color);
+}
+
+.map-setup-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 4px;
+  font-size: 11px;
+  line-height: 1.35;
+  white-space: nowrap;
+}
+
+.map-setup-badge--warn {
+  background: var(--el-color-warning-light-9);
+  color: var(--el-color-warning);
+  font-weight: 600;
+}
+
+.map-setup-text {
+  color: var(--text-primary);
+  word-break: break-word;
+
+  &.is-conflict {
+    color: var(--el-color-warning);
+    font-weight: 600;
+  }
+}
+
+.map-setup-text--hint {
+  color: var(--text-regular);
+}
+
+.map-setup-empty {
+  color: var(--text-secondary);
 }
 
 .metrics-grid {

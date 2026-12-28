@@ -18,6 +18,7 @@ import {
   decodeAtlasTreeUrl,
   encodeAtlasTreeUrl,
   extractRecommendedVariantMap,
+  resolveAtlasMapSetup,
   resolveVariantSelections,
   solveAtlasPlan,
   summarizeAtlasStats,
@@ -185,7 +186,8 @@ export const useAtlasTreeStore = defineStore('atlasTree', () => {
     fromCache: false,
     refreshing: false,
     pricedNodeCount: 0,
-    nodes: {}
+    nodes: {},
+    itemPrices: {}
   })
   const variantMarketLoading = ref(false)
   const marketRecommendedVariants = computed(() => extractRecommendedVariantMap(variantMarket.value))
@@ -234,6 +236,14 @@ export const useAtlasTreeStore = defineStore('atlasTree', () => {
   const activePlan = computed(() => plans.value.find((p) => p.id === activePlanId.value) || null)
 
   const activeStrategy = computed(() => STRATEGY_BY_ID.get(mainStrategyId.value) || null)
+
+  const mapSetup = computed(() => resolveAtlasMapSetup({
+    strategy: activeStrategy.value,
+    mode: mode.value,
+    allocatedNodeIds: allocatedNodeIds.value,
+    itemPrices: variantMarket.value?.itemPrices || {},
+    lang: lang.value
+  }))
 
   const overlaySnapshot = computed(() => ({
     treeVersion: ATLAS_TREE_VERSION,
@@ -395,7 +405,8 @@ export const useAtlasTreeStore = defineStore('atlasTree', () => {
       fromCache: Boolean(payload.fromCache),
       refreshing: Boolean(payload.refreshing),
       pricedNodeCount: Number(payload.pricedNodeCount) || 0,
-      nodes: payload.nodes && typeof payload.nodes === 'object' ? payload.nodes : {}
+      nodes: payload.nodes && typeof payload.nodes === 'object' ? payload.nodes : {},
+      itemPrices: payload.itemPrices && typeof payload.itemPrices === 'object' ? payload.itemPrices : {}
     }
     return applyMarketVariantsToCurrentBoard()
   }
@@ -1035,6 +1046,7 @@ export const useAtlasTreeStore = defineStore('atlasTree', () => {
     activePlanId,
     activePlan,
     activeStrategy,
+    mapSetup,
     usedPoints,
     maxTotalPoints,
     remainingPoints,

@@ -616,6 +616,172 @@ export const PRICEABLE_VARIANT_SPECS = Object.freeze({
 
 export const PRICEABLE_VARIANT_NODE_IDS = Object.freeze(Object.keys(PRICEABLE_VARIANT_SPECS))
 
+/**
+ * 3.30 全部 10 种基础丝线规范表（按默认「不扰图优先」顺序排列，用于实时行情查询与倍增词缀最便宜丝线优选）。
+ */
+export const ATLAS_THREAD_SPECS = Object.freeze([
+  Object.freeze({
+    id: 'expedition',
+    canonicalName: '先祖秘藏丝线',
+    canonicalNameEn: 'Expedition Thread',
+    shortLabel: '先祖秘藏',
+    shortLabelEn: 'Expedition',
+    aliases: ['先祖秘藏丝线', 'Expedition Thread'],
+    disruptive: false
+  }),
+  Object.freeze({
+    id: 'blight',
+    canonicalName: '菌潮丝线',
+    canonicalNameEn: 'Blight Thread',
+    shortLabel: '菌潮',
+    shortLabelEn: 'Blight',
+    aliases: ['菌潮丝线', 'Blight Thread'],
+    disruptive: false
+  }),
+  Object.freeze({
+    id: 'incursion',
+    canonicalName: '穿越丝线',
+    canonicalNameEn: 'Incursion Thread',
+    shortLabel: '穿越',
+    shortLabelEn: 'Incursion',
+    aliases: ['穿越丝线', 'Incursion Thread'],
+    disruptive: false
+  }),
+  Object.freeze({
+    id: 'breach',
+    canonicalName: '裂隙丝线',
+    canonicalNameEn: 'Breach Thread',
+    shortLabel: '裂隙',
+    shortLabelEn: 'Breach',
+    aliases: ['裂隙丝线', 'Breach Thread'],
+    disruptive: false
+  }),
+  Object.freeze({
+    id: 'ritual',
+    canonicalName: '仪式丝线',
+    canonicalNameEn: 'Ritual Thread',
+    shortLabel: '仪式',
+    shortLabelEn: 'Ritual',
+    aliases: ['仪式丝线', '驱灵丝线', 'Ritual Thread'],
+    disruptive: false
+  }),
+  Object.freeze({
+    id: 'legion',
+    canonicalName: '军团丝线',
+    canonicalNameEn: 'Legion Thread',
+    shortLabel: '军团',
+    shortLabelEn: 'Legion',
+    aliases: ['军团丝线', 'Legion Thread'],
+    disruptive: false
+  }),
+  Object.freeze({
+    id: 'abyss',
+    canonicalName: '深渊丝线',
+    canonicalNameEn: 'Abyss Thread',
+    shortLabel: '深渊',
+    shortLabelEn: 'Abyss',
+    aliases: ['深渊丝线', 'Abyss Thread'],
+    disruptive: false
+  }),
+  Object.freeze({
+    id: 'ultimatum',
+    canonicalName: '致命贪婪丝线',
+    canonicalNameEn: 'Ultimatum Thread',
+    shortLabel: '致命贪婪',
+    shortLabelEn: 'Ultimatum',
+    aliases: ['致命贪婪丝线', 'Ultimatum Thread'],
+    disruptive: false
+  }),
+  Object.freeze({
+    id: 'bestiary',
+    canonicalName: '猎魔丝线',
+    canonicalNameEn: 'Bestiary Thread',
+    shortLabel: '猎魔',
+    shortLabelEn: 'Bestiary',
+    aliases: ['猎魔丝线', 'Bestiary Thread'],
+    disruptive: true
+  }),
+  Object.freeze({
+    id: 'betrayal',
+    canonicalName: '背叛者丝线',
+    canonicalNameEn: 'Betrayal Thread',
+    shortLabel: '背叛者',
+    shortLabelEn: 'Betrayal',
+    aliases: ['背叛者丝线', 'Betrayal Thread'],
+    disruptive: true
+  })
+])
+
+/**
+ * 3.30 常用刷图耗材规范表（不灭余烬、贤主钉、丝线雾玉等）。
+ */
+export const ATLAS_CONSUMABLE_SPECS = Object.freeze([
+  Object.freeze({
+    id: 'allflame_cloister',
+    canonicalName: '回廊之不灭余烬',
+    canonicalNameEn: 'Allflame Ember of the Cloister',
+    shortLabel: '回廊之不灭余烬',
+    shortLabelEn: 'Allflame of the Cloister',
+    aliases: ['回廊之不灭余烬', 'Allflame Ember of the Cloister']
+  }),
+  Object.freeze({
+    id: 'chisel_avarice',
+    canonicalName: '贪婪之贤主钉',
+    canonicalNameEn: "Maven's Chisel of Avarice",
+    shortLabel: '贪婪之贤主钉',
+    shortLabelEn: 'Chisel of Avarice',
+    aliases: ['贪婪之贤主钉', "Maven's Chisel of Avarice"]
+  }),
+  Object.freeze({
+    id: 'chisel_threads',
+    canonicalName: '丝线之贤主钉',
+    canonicalNameEn: "Maven's Chisel of Threads",
+    shortLabel: '丝线之贤主钉',
+    shortLabelEn: 'Chisel of Threads',
+    aliases: ['丝线之贤主钉', "Maven's Chisel of Threads"]
+  }),
+  Object.freeze({
+    id: 'chisel_divination',
+    canonicalName: '神恩之贤主钉',
+    canonicalNameEn: "Maven's Chisel of Divination",
+    shortLabel: '神恩之贤主钉',
+    shortLabelEn: 'Chisel of Divination',
+    aliases: ['神恩之贤主钉', "Maven's Chisel of Divination"]
+  }),
+  Object.freeze({
+    id: 'chisel_proliferation',
+    canonicalName: '激增之贤主钉',
+    canonicalNameEn: "Maven's Chisel of Proliferation",
+    shortLabel: '激增之贤主钉',
+    shortLabelEn: 'Chisel of Proliferation',
+    aliases: ['激增之贤主钉', "Maven's Chisel of Proliferation"]
+  }),
+  Object.freeze({
+    id: 'chisel_procurement',
+    canonicalName: '征用之贤主钉',
+    canonicalNameEn: "Maven's Chisel of Procurement",
+    shortLabel: '征用之贤主钉',
+    shortLabelEn: 'Chisel of Procurement',
+    aliases: ['征用之贤主钉', "Maven's Chisel of Procurement"]
+  }),
+  Object.freeze({
+    id: 'threaded_delirium_orb',
+    canonicalName: '丝线的雾魇宝珠',
+    canonicalNameEn: 'Threaded Delirium Orb',
+    shortLabel: '丝线雾玉',
+    shortLabelEn: 'Threaded Delirium Orb',
+    aliases: ['丝线的雾魇宝珠', '丝线雾玉', 'Threaded Delirium Orb']
+  })
+])
+
+export const ATLAS_THREAD_BY_ID = Object.freeze(
+  Object.fromEntries(ATLAS_THREAD_SPECS.map((item) => [item.id, item]))
+)
+
+export const ATLAS_CONSUMABLE_BY_ID = Object.freeze(
+  Object.fromEntries(ATLAS_CONSUMABLE_SPECS.map((item) => [item.id, item]))
+)
+
 export function isPriceableVariantNode(nodeId) {
   return Boolean(PRICEABLE_VARIANT_SPECS[String(nodeId || '')])
 }
@@ -777,7 +943,40 @@ function evaluateOptionTier(priceLookup, tierSpec, aggregation = 'first') {
 }
 
 /**
- * 基于价格目录计算全部可计价变体大点的实时参考价与推荐子项。
+ * 提取全部 10 种 3.30 丝线与常用刷图耗材的实时单价字典（仅保留有效正数价格）。
+ */
+export function evaluateStrategyItemPrices(catalogOrLookup) {
+  const lookup = catalogOrLookup instanceof Map
+    ? catalogOrLookup
+    : buildPriceLookupFromCatalog(catalogOrLookup)
+  const itemPrices = {}
+
+  const collect = (specs, kind) => {
+    for (const spec of specs) {
+      const hit = lookupSpecItem(lookup, spec)
+      if (!hit || !positiveFinite(hit.chaosValue)) continue
+      const formatted = formatVariantPriceDisplay(hit.chaosValue, { unitMode: 'unit', displayScale: 1 })
+      itemPrices[spec.id] = {
+        id: spec.id,
+        kind,
+        name: spec.canonicalName,
+        nameEn: spec.canonicalNameEn,
+        shortLabel: spec.shortLabel,
+        shortLabelEn: spec.shortLabelEn,
+        chaosValue: hit.chaosValue,
+        displayText: formatted.displayText,
+        displayTextEn: formatted.displayTextEn
+      }
+    }
+  }
+
+  collect(ATLAS_THREAD_SPECS, 'thread')
+  collect(ATLAS_CONSUMABLE_SPECS, 'consumable')
+  return itemPrices
+}
+
+/**
+ * 基于价格目录计算全部可计价变体大点的实时参考价与推荐子项，并附带丝线/耗材单价字典。
  */
 export function evaluateVariantMarketPrices(catalogOrLookup, {
   serverId = 'cn',
@@ -902,6 +1101,8 @@ export function evaluateVariantMarketPrices(catalogOrLookup, {
     }
   }
 
+  const itemPrices = evaluateStrategyItemPrices(lookup)
+
   return {
     ready: pricedNodeCount > 0,
     serverId: serverId === 'international' ? 'international' : 'cn',
@@ -912,7 +1113,8 @@ export function evaluateVariantMarketPrices(catalogOrLookup, {
     fromCache: Boolean(fromCache),
     refreshing: Boolean(refreshing),
     pricedNodeCount,
-    nodes
+    nodes,
+    itemPrices
   }
 }
 

@@ -23,7 +23,8 @@ export const POE_NINJA_EXCHANGE_TYPES = Object.freeze([
   { type: 'Runegraft', category: 'seasonal' },
   { type: 'AllflameEmber', category: 'seasonal' },
   { type: 'Artifact', category: 'seasonal' },
-  { type: 'Astrolabe', category: 'seasonal' }
+  { type: 'Astrolabe', category: 'seasonal' },
+  { type: 'Thread', category: 'seasonal', optional: true }
 ])
 
 export const POE_NINJA_STASH_ITEM_TYPES = Object.freeze([
@@ -751,7 +752,9 @@ export class PoeNinjaPriceProvider extends PriceProvider {
           }
         } catch (error) {
           if (error?.name === 'AbortError' || signal?.aborted) throw error
-          warnings.push(`poe.ninja ${job.spec.type} 拉取失败（${error?.message || '网络异常'}）`)
+          if (!job.spec.optional) {
+            warnings.push(`poe.ninja ${job.spec.type} 拉取失败（${error?.message || '网络异常'}）`)
+          }
         } finally {
           completed += 1
           onProgress?.({

@@ -346,6 +346,15 @@ test('地图页新 Tab 注册、懒加载隔离与纯只读悬浮参考窗契约
   const toolbarSection = wizardSrc.match(/<div class="toolbar-actions">[\s\S]*?<\/div>/)?.[0] || ''
   assert.doesNotMatch(toolbarSection, /迷你参考窗|参考窗|handleToggleOverlay/, '小按钮排不得再保留重复的低权重迷你参考窗入口')
 
+  // 紧凑 3 行纯只读「刷图配套」卡片契约：位于 ③ 下方、④ 上方，纯只读不绑点击复制，且不进入迷你参考窗
+  const idxSecondary = wizardSrc.indexOf('③ 副玩法与通用增益')
+  const idxMapSetup = wizardSrc.indexOf('wizard-section--map-setup')
+  const idxMetrics = wizardSrc.indexOf('④ 实时指标与汇总')
+  assert.ok(idxSecondary > 0 && idxMapSetup > idxSecondary && idxMetrics > idxMapSetup, '刷图配套卡片必须位于 ③ 副玩法下方、④ 实时指标上方')
+  const mapSetupSection = wizardSrc.match(/<section class="wizard-section wizard-section--map-setup">[\s\S]*?<\/section>/)?.[0] || ''
+  assert.ok(mapSetupSection.length > 0)
+  assert.doesNotMatch(mapSetupSection, /@click|clipboard|copy/i, '刷图配套卡片必须为纯只读展示，不得添加点击复制')
+
   // 画布多选变体防误选、只读悬浮窗已选变体渲染与右键排除契约
   const canvasSrc = readRepo('src/domains/map/components/AtlasTreeCanvas.vue')
   const variantClickBlock = canvasSrc.match(/if \(hit\.isVariant\) \{[\s\S]*?return\s*\}/)?.[0] || ''
@@ -363,6 +372,7 @@ test('地图页新 Tab 注册、懒加载隔离与纯只读悬浮参考窗契约
   assert.match(rendererSrc, /isExcluded/, '渲染引擎必须绘制右键排除节点的红色禁用标记')
 
   const overlayView = readRepo('src/domains/map/AtlasTreeOverlayView.vue')
+  assert.doesNotMatch(overlayView, /mapSetup|刷图配套/, '刷图配套不得放入迷你悬浮参考窗')
   assert.match(overlayView, /:readonly="true"/, '迷你悬浮参考窗必须以 readonly=true 复用 AtlasTreeCanvas')
   assert.doesNotMatch(overlayView, /-webkit-app-region:\s*drag\b/, '迷你悬浮窗顶栏不得使用 -webkit-app-region: drag，避免拦截 createOverlayDrag 的 pointerdown')
   assert.match(overlayView, /\.atlas-overlay__header\s*\{[\s\S]*?touch-action:\s*none;[\s\S]*?-webkit-app-region:\s*no-drag;/, '迷你悬浮窗顶栏必须声明 touch-action: none 与 -webkit-app-region: no-drag')
