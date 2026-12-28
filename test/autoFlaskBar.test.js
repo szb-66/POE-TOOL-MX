@@ -507,10 +507,17 @@ test('前端页面布局顺序、命名统一、无坐标/色值输入框且未�
 
   const autoCard = combatView.slice(idxAuto, idxActive)
   assert.match(autoCard, /对齐预览 \/ 校准/)
+  assert.match(autoCard, /class="auto-flask-grid"/)
+  assert.match(autoCard, /药剂\{\{\s*slot\.index \+ 1\s*\}\}/)
+  assert.match(autoCard, /<el-switch[\s\S]*?v-model="slot\.enabled"/)
+  assert.match(autoCard, /<el-select[\s\S]*?v-model="slot\.group"/)
   assert.match(autoCard, /独立续杯/)
   assert.match(autoCard, /A 组轮换/)
   assert.match(autoCard, /B 组轮换/)
+  assert.doesNotMatch(autoCard, /KeyCaptureInput|<el-tag\b/i, '自动喝药卡片应保持 5 列精简布局，不展示按键输入框或顶栏多余标签')
   assert.doesNotMatch(autoCard, /HEX|#[0-9a-fA-F]{6}|CoordinateConfigurationField|<select\b/i, '自动喝药卡片不得出现原生下拉框、手动坐标或 HEX 色值输入框')
+  assert.ok(autoCard.indexOf('auto-flask-conflict-alert') > autoCard.indexOf('auto-flask-grid'), '同键冲突提醒条应置于 5 列网格下方')
+  assert.match(combatView, /\.auto-flask-grid\s*\{[\s\S]*?grid-template-columns:\s*repeat\(5,\s*minmax\(0,\s*1fr\)\)/)
 
   const dialog = readSource('src/domains/combat/AutoFlaskCalibrationDialog.vue')
   assert.match(dialog, /CalibrationVisualExample[\s\S]*?guide-key="combat\.auto-flask\.bar"[\s\S]*?variant="thumb"/)

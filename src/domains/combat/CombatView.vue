@@ -219,12 +219,6 @@
                 >
                   <el-icon class="module-help" tabindex="0" aria-label="查看自动喝药说明"><QuestionFilled /></el-icon>
                 </el-tooltip>
-                <el-tag v-if="enabledAutoFlaskCount > 0" size="small" type="success">
-                  已开 {{ enabledAutoFlaskCount }} 槽
-                </el-tag>
-                <el-tag v-if="hasAutoFlaskCustomCalibration" size="small" type="info">
-                  已校准
-                </el-tag>
               </div>
               <div class="module-action">
                 <el-button plain @click="calibrationDialogOpen = true">对齐预览 / 校准</el-button>
@@ -232,41 +226,37 @@
             </div>
           </template>
 
-          <div v-if="autoFlaskLoopConflicts.length > 0" class="module-error">
-            <el-alert
-              type="warning"
-              show-icon
-              :closable="false"
-              :title="`按键 ${autoFlaskLoopConflicts.join(' / ')} 同时在「自动喝药」与「主动触发」中启用，可能产生重复按键，建议按需保留其一`"
-            />
-          </div>
-
-          <div class="auto-flask-list">
+          <div class="auto-flask-grid">
             <div
               v-for="slot in config.autoFlask.slots"
               :key="slot.index"
-              class="auto-flask-row"
+              class="auto-flask-slot"
               :class="{ 'is-enabled': slot.enabled }"
             >
-              <span class="auto-flask-slot-label">槽位 {{ slot.index + 1 }}</span>
-              <el-switch v-model="slot.enabled" />
-              <KeyCaptureInput
-                v-model="slot.key"
-                mode="action"
-                placeholder="选择按键"
-                class="auto-flask-key"
+              <span class="auto-flask-slot-title">药剂{{ slot.index + 1 }}</span>
+              <el-switch
+                v-model="slot.enabled"
+                :aria-label="`开启药剂${slot.index + 1}自动喝药`"
               />
               <el-select
-                v-if="slot.enabled"
                 v-model="slot.group"
                 class="auto-flask-group"
-                aria-label="药剂续杯策略"
+                :aria-label="`药剂${slot.index + 1}续杯策略`"
               >
                 <el-option value="independent" label="独立续杯" />
                 <el-option value="A" label="A 组轮换" />
                 <el-option value="B" label="B 组轮换" />
               </el-select>
             </div>
+          </div>
+
+          <div v-if="autoFlaskLoopConflicts.length > 0" class="auto-flask-conflict-alert">
+            <el-alert
+              type="warning"
+              show-icon
+              :closable="false"
+              :title="`按键 ${autoFlaskLoopConflicts.join(' / ')} 同时在「自动喝药」与「主动触发」中启用，可能产生重复按键，建议按需保留其一`"
+            />
           </div>
 
           <AutoFlaskCalibrationDialog
@@ -448,8 +438,6 @@ onActivated(() => {
 
 const config = reactive(JSON.parse(JSON.stringify(settingsStore.combatAssist)))
 const calibrationDialogOpen = ref(false)
-const enabledAutoFlaskCount = computed(() => (config.autoFlask?.slots || []).filter(slot => slot?.enabled).length)
-const hasAutoFlaskCustomCalibration = computed(() => Boolean(config.autoFlask?.calibration))
 const autoFlaskLoopConflicts = computed(() => findAutoFlaskLoopKeyConflicts(config))
 const passiveAdvancedPanels = ref([])
 const passiveFrequencySummary = computed(() => (
@@ -915,42 +903,60 @@ async function saveShortcut(key, value) {
 .frequency-form :deep(.el-form-item) { margin: 0; display: block; }
 .frequency-form :deep(.el-form-item__label) { height: auto; line-height: 1.5; margin-bottom: 4px; }
 .frequency-form :deep(.el-input-number) { width: min(150px, 75%); }
-.auto-flask-list {
+.auto-flask-grid {
   display: grid;
-  gap: 8px;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 12px;
 }
 
-.auto-flask-row {
+.auto-flask-slot {
+  min-width: 0;
   display: flex;
+  flex-direction: column;
   align-items: center;
-  flex-wrap: wrap;
-  gap: 10px 12px;
-  padding: 6px 10px;
-  border-radius: 6px;
+  gap: 10px;
+  padding: 12px 12px 14px;
+  border-radius: 8px;
   border: 1px solid var(--border-lighter);
   background: var(--bg-secondary);
   transition: border-color 0.16s ease, background-color 0.16s ease;
 
   &.is-enabled {
-    border-color: var(--border-base);
-    background: var(--bg-primary);
+    border-color: color-mix(in srgb, var(--brand-color) 40%, var(--border-base));
   }
 }
 
-.auto-flask-slot-label {
-  min-width: 48px;
+.auto-flask-slot-title {
   font-size: 13px;
+  line-height: 1.3;
   font-weight: 500;
   color: var(--text-primary);
+  text-align: center;
   font-variant-numeric: tabular-nums;
 }
 
-.auto-flask-key {
-  width: 112px;
+.auto-flask-group {
+  width: 100%;
+  transition: opacity 0.16s ease;
+
+  :deep(.el-select__wrapper) {
+    min-height: 30px;
+    padding: 3px 10px;
+    font-size: 13px;
+  }
 }
 
-.auto-flask-group {
-  width: 128px;
+.auto-flask-slot:not(.is-enabled) .auto-flask-group {
+  opacity: 0.62;
+
+  &:hover,
+  &:focus-within {
+    opacity: 0.92;
+  }
+}
+
+.auto-flask-conflict-alert {
+  margin-top: 10px;
 }
 
 .loop-list { display: grid; gap: 10px; }
@@ -964,6 +970,12 @@ async function saveShortcut(key, value) {
 .configuration-correction-alert :deep(.el-alert) { min-width: 0; flex: 1; }
 .short-input { max-width: 240px; }
 .hint, .unit { margin-left: 8px; color: var(--text-secondary); font-size: 12px; }
+
+@media (max-width: 820px) {
+  .auto-flask-grid {
+    grid-template-columns: repeat(auto-fit, minmax(128px, 1fr));
+  }
+}
 
 @media (max-width: 640px) {
   .module-header { flex-direction: column; align-items: flex-start; }
