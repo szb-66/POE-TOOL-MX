@@ -127,7 +127,14 @@ export function registerCraftingHandlers(service, { ipcMain: injectedIpcMain } =
   })
   ipcMain.handle('crafting-search-affix-suggestions', async (_event, input = {}) => {
     await service.initialize()
-    return await service.repository.searchAffixSuggestions({ query: safeQuery(input.query), limit: Math.min(100, Number(input.limit) || 50) })
+    const preferredProfileIds = Array.isArray(input.preferredProfileIds)
+      ? input.preferredProfileIds.slice(0, 40).map((entry) => safeOptionalId(entry)).filter(Boolean)
+      : []
+    return await service.repository.searchAffixSuggestions({
+      query: safeQuery(input.query),
+      limit: Math.min(100, Number(input.limit) || 50),
+      preferredProfileIds
+    })
   })
   ipcMain.handle('crafting-search-affix-aliases', async (_event, input = {}) => {
     const texts = Array.isArray(input.texts)
@@ -147,7 +154,7 @@ export function registerCraftingHandlers(service, { ipcMain: injectedIpcMain } =
   })
   ipcMain.handle('crafting-resolve-cross-server-conditions', async (_event, input = {}) => {
     await service.initialize()
-    return service.repository.resolveCrossServerConditions({
+    return await service.repository.resolveCrossServerConditionsWithVariants({
       affixConditions: Array.isArray(input.affixConditions) ? input.affixConditions.slice(0, 500) : [],
       eldritchTargets: Array.isArray(input.eldritchTargets) ? input.eldritchTargets.slice(0, 200) : []
     })

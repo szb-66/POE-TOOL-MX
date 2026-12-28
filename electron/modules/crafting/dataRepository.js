@@ -7,6 +7,10 @@ import { normalizeCraftingDataset } from './model.js'
 import { findBaseById } from './datasetIndex.js'
 import { craftedOptionMatchesBase, modifierMatchesBase, validateBaseVariant } from './variantRules.js'
 import { MANUAL_SOURCE_GROUPS } from './manualCrafting.js'
+import {
+  expandProfileScope,
+  remapAffixMinTierForTiers
+} from '../../../shared/affixConfig.js'
 import { getServer } from '../../../shared/serverMode.js'
 import { toSimplifiedChinese } from '../localization/opencc.js'
 import { getCachedTradeCatalog, loadSharedTradeCatalog } from '../priceCheck/catalog.js'
@@ -328,7 +332,7 @@ function clusterNotableCatalogEntries() {
   return entries
 }
 
-function selectAffixSuggestions(rows, query, limit, { fallbackChinese = false } = {}) {
+function selectAffixSuggestions(rows, query, limit, { fallbackChinese = false, preferredProfileIds = [] } = {}) {
   const needle = String(query).trim().toLocaleLowerCase('zh-CN')
   const folded = value => value.replace(/的/g, '')
   const needles = [...new Set([needle, simplifyChinese(needle).toLocaleLowerCase('zh-CN'), folded(needle), folded(simplifyChinese(needle).toLocaleLowerCase('zh-CN'))])].filter(Boolean)
@@ -344,18 +348,32 @@ function selectAffixSuggestions(rows, query, limit, { fallbackChinese = false } 
     }
     return best === Number.MAX_SAFE_INTEGER ? best : 1 + best
   }
+  const preferredScope = expandProfileScope(preferredProfileIds)
+  const preferredSet = new Set(preferredScope)
+  const rowMatchesPreferred = (row) => {
+    if (!preferredSet.size) return false
+    const rowScope = expandProfileScope(row.profileIds, row.profileId)
+    return rowScope.some((id) => preferredSet.has(id))
+  }
   const suggestions = rows.filter(row => contains(row.searchable) || contains(row.searchableFolded))
   for (const row of suggestions) {
     row.sortRank = starts(`${displayName(row)} ${row.effectPattern}`.toLocaleLowerCase('zh-CN')) ? 0 : aliasRank(row.aliasText)
+    row.matchesContext = rowMatchesPreferred(row)
   }
   suggestions.sort((a, b) => {
-    return a.sortRank - b.sortRank || displayName(a).localeCompare(displayName(b), 'zh-CN') || a.applicableLabel.localeCompare(b.applicableLabel, 'zh-CN')
+    const contextDiff = (b.matchesContext ? 1 : 0) - (a.matchesContext ? 1 : 0)
+    return contextDiff || a.sortRank - b.sortRank || displayName(a).localeCompare(displayName(b), 'zh-CN') || a.applicableLabel.localeCompare(b.applicableLabel, 'zh-CN')
   })
   const size = Math.max(1, Math.min(100, Number(limit) || 50))
-  const items = suggestions.slice(0, size).map(({ searchable, searchableFolded, aliasText, sortRank, fallbackDisplayName, ...row }) => {
+  const items = suggestions.slice(0, size).map(({ searchable, searchableFolded, aliasText, sortRank, fallbackDisplayName, matchesContext, ...row }) => {
     const localizedName = fallbackChinese && fallbackDisplayName ? fallbackDisplayName : row.displayName
     const displayPattern = fallbackChinese && fallbackDisplayName ? fallbackDisplayName : (row.displayPattern || '')
-    return { ...row, displayName: localizedName, displayPattern }
+    return {
+      ...row,
+      displayName: localizedName,
+      displayPattern,
+      ...(preferredSet.size ? { matchesContext: Boolean(matchesContext) } : {})
+    }
   })
   return { items, total: suggestions.length }
 }
@@ -1039,6 +1057,36 @@ export class CraftingDataRepository {
     })
     Object.entries(PROFILE_LABELS).forEach(([profile, label]) => profileLabels.set(profile, label))
 
+    const normalizeSuggestionTiers = (rawTiers, source) => {
+      const list = Array.isArray(rawTiers) ? rawTiers : []
+      // 过滤掉与可自然洗出阶混在一起的 weight=0 尊崇/旧版阶（例如势力尊崇 T0），
+      // 避免把真实的 T1/T2/T3 全部顺延错位 +1。工艺台/精华/无权重测试数据不受影响。
+      const hasRollableWeight = source !== 'crafted' && source !== 'essence'
+        && list.some((tier) => Number(tier?.weight) > 0)
+      const effective = hasRollableWeight
+        ? list.filter((tier) => tier?.weight == null || Number(tier.weight) > 0)
+        : list
+      const deduped = [...new Map(effective.map((tier) => [Number(tier.tier), {
+        tier: Number(tier.tier),
+        name: tier.name,
+        requiredLevel: Number(tier.requiredLevel) || 1,
+        text: tier.text
+      }])).values()].filter((tier) => tier.tier > 0).sort((a, b) => a.tier - b.tier)
+      if (source === 'essence') return deduped
+      return deduped.map((tier, index) => {
+        const nextTier = index + 1
+        const rawName = String(tier.name || '').trim()
+        const normalizedName = rawName
+          ? (/^T\d+\b/.test(rawName) ? rawName.replace(/^T\d+\b/, `T${nextTier}`) : rawName)
+          : `T${nextTier}`
+        return {
+          ...tier,
+          tier: nextTier,
+          name: normalizedName
+        }
+      })
+    }
+
     const mergedDrafts = new Map()
     const addDraft = (modifier, tiers, source, suffix = '') => {
       if (!tiers.length) return
@@ -1049,12 +1097,8 @@ export class CraftingDataRepository {
       const applicableLabel = profileLabels.get(modifier.modifierProfileId)
         || modifier.itemClasses?.map((itemClass) => ITEM_CLASS_LABELS[itemClass] || itemClass).join(' / ')
         || modifier.modifierProfileId
-      const normalizedTiers = [...new Map(tiers.map((tier) => [Number(tier.tier), {
-        tier: Number(tier.tier),
-        name: tier.name,
-        requiredLevel: Number(tier.requiredLevel) || 1,
-        text: tier.text
-      }])).values()].filter((tier) => tier.tier > 0).sort((a, b) => a.tier - b.tier)
+      const normalizedTiers = normalizeSuggestionTiers(tiers, source)
+      if (!normalizedTiers.length) return
       const tierSignature = normalizedTiers.map((tier) => `${tier.tier}:${tier.requiredLevel}:${effectPattern(tier.text)}`).join('|')
       const key = `${pattern}\u0000${modifier.affixType}\u0000${tierSignature}`
       let draft = mergedDrafts.get(key)
@@ -1064,11 +1108,12 @@ export class CraftingDataRepository {
           id: `${modifier.id}:${sourceDomain}${suffix}`,
           modifierId: modifier.id,
           effectPattern: pattern,
-          firstTierText: tiers[0]?.text || pattern,
+          firstTierText: normalizedTiers[0]?.text || tiers[0]?.text || pattern,
           affixType: modifier.affixType,
           source: sourceDomain,
           sourceLabels: new Set(),
           profileId: modifier.modifierProfileId,
+          profileIds: new Set(),
           applicableLabels: new Set(),
           tiers: normalizedTiers,
           rawTerms: new Set(),
@@ -1077,6 +1122,7 @@ export class CraftingDataRepository {
         }
         mergedDrafts.set(key, draft)
       }
+      if (modifier.modifierProfileId) draft.profileIds.add(modifier.modifierProfileId)
       for (const label of String(sourceLabel || '').split(' / ')) {
         if (label) draft.sourceLabels.add(label)
       }
@@ -1093,7 +1139,7 @@ export class CraftingDataRepository {
         if (sourceLabel && HAS_LATIN_PATTERN.test(sourceLabel)) draft.aliasLookupTerms.add(sourceLabel)
         if (applicableLabel && HAS_LATIN_PATTERN.test(applicableLabel)) draft.aliasLookupTerms.add(applicableLabel)
       }
-      for (const tier of tiers) {
+      for (const tier of normalizedTiers) {
         const tierName = tier.name ? String(tier.name) : ''
         const strippedTierName = tierName.replace(/^T\d+\s*/, '')
         if (tierName) draft.rawTerms.add(tierName)
@@ -1182,6 +1228,7 @@ export class CraftingDataRepository {
         source: draft.source,
         sourceLabel: [...draft.sourceLabels].join(' / '),
         profileId: draft.profileId,
+        profileIds: [...draft.profileIds],
         applicableLabel: [...draft.applicableLabels].join(' / '),
         tiers: draft.tiers
       })
@@ -1233,6 +1280,7 @@ export class CraftingDataRepository {
           source: 'clusterNotable',
           sourceLabel,
           profileId: 'Cluster_Jewel',
+          profileIds: ['Cluster_Jewel'],
           applicableLabel,
           tiers
         }
@@ -1242,6 +1290,7 @@ export class CraftingDataRepository {
         } else {
           const labels = new Set(`${current.applicableLabel} / ${row.applicableLabel}`.split(' / ').filter(Boolean))
           current.applicableLabel = [...labels].join(' / ')
+          current.profileIds = [...new Set([...(current.profileIds ?? []), ...(row.profileIds ?? [])])]
           current.sourceLabel = [...new Set(`${current.sourceLabel} / ${row.sourceLabel}`.split(' / ').filter(Boolean))].join(' / ')
           current.searchable = `${current.searchable} ${row.searchable}`.trim()
           current.searchableFolded = current.searchable.replace(/的/g, '')
@@ -1252,23 +1301,32 @@ export class CraftingDataRepository {
       }
     }
 
-    return [...merged.values()]
+    const rows = [...merged.values()]
+    const variantCounts = new Map()
+    for (const row of rows) {
+      const groupKey = `${row.effectPattern}\u0000${row.affixType}\u0000${row.source}`
+      variantCounts.set(groupKey, (variantCounts.get(groupKey) ?? 0) + 1)
+    }
+    for (const row of rows) {
+      const groupKey = `${row.effectPattern}\u0000${row.affixType}\u0000${row.source}`
+      row.variantCount = variantCounts.get(groupKey) ?? 1
+    }
+    return rows
   }
 
-  async searchAffixSuggestions({ query = '', limit = 50 } = {}) {
+  async _getAffixSuggestionsRows() {
     this.refreshLocalization()
     const dataset = this.getDataset()
     const dictionary = this.getDictionary()
     const locale = this.localizationLocale || null
     const localizationEnabled = Boolean(this.localizationEnabled)
-    const fallbackChinese = this.server.id === 'international' && !dictionary && AFFIX_ALIAS_PATTERN.test(String(query))
     if (
       this.affixSuggestionsCache?.dataset === dataset
       && this.affixSuggestionsCache.dictionary === dictionary
       && this.affixSuggestionsCache.locale === locale
       && this.affixSuggestionsCache.localizationEnabled === localizationEnabled
     ) {
-      return selectAffixSuggestions(this.affixSuggestionsCache.rows, query, limit, { fallbackChinese })
+      return { rows: this.affixSuggestionsCache.rows, dictionary }
     }
     let pending = this.affixSuggestionsPending
     if (
@@ -1291,7 +1349,13 @@ export class CraftingDataRepository {
       pending = entry
     }
     const rows = await pending.promise
-    return selectAffixSuggestions(rows, query, limit, { fallbackChinese })
+    return { rows, dictionary }
+  }
+
+  async searchAffixSuggestions({ query = '', limit = 50, preferredProfileIds = [] } = {}) {
+    const { rows, dictionary } = await this._getAffixSuggestionsRows()
+    const fallbackChinese = this.server.id === 'international' && !dictionary && AFFIX_ALIAS_PATTERN.test(String(query))
+    return selectAffixSuggestions(rows, query, limit, { fallbackChinese, preferredProfileIds })
   }
 
   resolveCatalogAffixType(condition) {
@@ -1540,6 +1604,124 @@ export class CraftingDataRepository {
       )
     })
     return { affixConditions: resolvedAffixConditions, eldritchTargets: resolvedEldritchTargets }
+  }
+
+  async resolveCrossServerConditionsWithVariants({ affixConditions = [], eldritchTargets = [] } = {}) {
+    const resolved = this.resolveCrossServerConditions({ affixConditions, eldritchTargets })
+    const hasCatalog = resolved.affixConditions.some((condition) => condition?.kind === 'catalog' && condition?.effectPattern)
+    if (!hasCatalog) {
+      return { ...resolved, affixTierVariants: resolved.affixConditions.map(() => []) }
+    }
+    let rows = []
+    try {
+      const loaded = await this._getAffixSuggestionsRows()
+      rows = loaded.rows || []
+    } catch {
+      return { ...resolved, affixTierVariants: resolved.affixConditions.map(() => []) }
+    }
+
+    const byPattern = new Map()
+    const registerRow = (rawPattern, row) => {
+      const key = effectPattern(rawPattern)
+      if (!key) return
+      let bucket = byPattern.get(key)
+      if (!bucket) {
+        bucket = []
+        byPattern.set(key, bucket)
+      }
+      if (!bucket.includes(row)) bucket.push(row)
+    }
+    for (const row of rows) {
+      registerRow(row.effectPattern, row)
+      if (row.displayPattern) registerRow(row.displayPattern, row)
+      if (row.canonicalPattern) registerRow(row.canonicalPattern, row)
+      if (row.displayName) registerRow(row.displayName, row)
+    }
+
+    const toVariant = (row) => ({
+      id: row.id,
+      modifierId: row.modifierId,
+      profileId: row.profileId,
+      profileIds: Array.isArray(row.profileIds) && row.profileIds.length
+        ? [...row.profileIds]
+        : (row.profileId ? [row.profileId] : []),
+      applicableLabel: row.applicableLabel,
+      source: row.source,
+      sourceLabel: row.sourceLabel,
+      tiers: (row.tiers || []).map((tier) => ({ ...tier }))
+    })
+
+    const tierSig = (tiers) => (Array.isArray(tiers) ? tiers : [])
+      .map((tier) => `${Number(tier?.tier) || 0}:${Number(tier?.requiredLevel) || 0}:${String(tier?.text || '').trim()}`)
+      .join('|')
+
+    const affixTierVariants = []
+    const hydratedConditions = resolved.affixConditions.map((condition) => {
+      if (!condition || typeof condition !== 'object' || condition.kind !== 'catalog' || condition.source === 'clusterNotable') {
+        affixTierVariants.push([])
+        return condition
+      }
+      const lookupKeys = [
+        condition.effectPattern,
+        condition.canonicalPattern,
+        condition.displayName
+      ].map(effectPattern).filter(Boolean)
+      const matchedRowsSet = new Set()
+      for (const key of lookupKeys) {
+        for (const row of byPattern.get(key) || []) matchedRowsSet.add(row)
+      }
+      let candidates = [...matchedRowsSet].filter((row) => row.source !== 'clusterNotable')
+      if (condition.affixType) {
+        const sameType = candidates.filter((row) => row.affixType === condition.affixType)
+        if (sameType.length) candidates = sameType
+      }
+      if (condition.source) {
+        const sameSource = candidates.filter((row) => row.source === condition.source)
+        if (sameSource.length) candidates = sameSource
+      }
+      const variants = candidates.map(toVariant)
+      affixTierVariants.push(variants)
+      if (!variants.length) return condition
+
+      const conditionProfiles = new Set(expandProfileScope(condition.profileIds, condition.profileId))
+      let matchedVariant = null
+      if (conditionProfiles.size) {
+        matchedVariant = variants.find((variant) => expandProfileScope(variant.profileIds, variant.profileId).some((id) => conditionProfiles.has(id))) || null
+      }
+      if (!matchedVariant && condition.applicableLabel) {
+        matchedVariant = variants.find((variant) => variant.applicableLabel === condition.applicableLabel) || null
+      }
+      if (!matchedVariant && Array.isArray(condition.tiers) && condition.tiers.length) {
+        const currentSig = tierSig(condition.tiers)
+        matchedVariant = variants.find((variant) => tierSig(variant.tiers) === currentSig) || null
+      }
+      if (!matchedVariant && variants.length === 1) {
+        matchedVariant = variants[0]
+      }
+      if (!matchedVariant) return condition
+
+      const currentTiers = Array.isArray(condition.tiers) ? condition.tiers : []
+      const shouldRefreshTiers = !currentTiers.length || tierSig(currentTiers) !== tierSig(matchedVariant.tiers)
+      const nextTiers = shouldRefreshTiers ? matchedVariant.tiers : currentTiers
+      const nextMinTier = shouldRefreshTiers
+        ? remapAffixMinTierForTiers(currentTiers, condition.minTier, nextTiers)
+        : condition.minTier
+
+      return {
+        ...condition,
+        profileId: condition.profileId || matchedVariant.profileId,
+        profileIds: matchedVariant.profileIds,
+        applicableLabel: condition.applicableLabel || matchedVariant.applicableLabel,
+        tiers: nextTiers,
+        minTier: nextMinTier
+      }
+    })
+
+    return {
+      ...resolved,
+      affixConditions: hydratedConditions,
+      affixTierVariants
+    }
   }
 
   searchModifierCatalog({ baseId, itemLevel = 100, query = '' } = {}) {

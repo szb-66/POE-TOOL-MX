@@ -15,7 +15,17 @@
           <el-button size="small" :icon="isGroupCollapsed(group.id) ? ArrowDown : ArrowUp" :aria-label="`${isGroupCollapsed(group.id) ? '展开' : '收起'}${group.name || '达标组合'}`" :aria-expanded="!isGroupCollapsed(group.id)" :aria-controls="`affix-group-${group.id}`" @click="toggleGroupCollapse(group.id)">{{ isGroupCollapsed(group.id) ? '展开' : '收起' }}</el-button>
         </div>
       </header>
-      <div v-if="!isGroupCollapsed(group.id)" :id="`affix-group-${group.id}`" class="affix-columns">
+      <div v-if="!isGroupCollapsed(group.id)" :id="`affix-group-${group.id}`" class="affix-group-body">
+        <div v-if="groupMismatches(group).length" class="group-mismatch-bar" role="status">
+          <div class="mismatch-copy">
+            <span class="mismatch-dot" aria-hidden="true" />
+            <span class="mismatch-text">{{ groupMismatchMessage(group) }}</span>
+          </div>
+          <el-button size="small" type="warning" plain @click="alignGroupMismatches(group)">
+            {{ groupMismatchActionLabel(group) }}
+          </el-button>
+        </div>
+        <div class="affix-columns">
         <div class="affix-column">
           <div class="column-header">
             <div class="column-title">
@@ -27,7 +37,20 @@
           </div>
           <div class="column-body">
             <template v-if="group.requiredAffixes.length">
-              <AffixConditionRow v-for="(condition, index) in group.requiredAffixes" :key="condition.id" :condition="condition" placeholder="搜索或输入必选词缀" :fetch-suggestions="fetchSuggestions" @update:condition="updateCondition(group, 'requiredAffixes', index, $event)" @select="selectSuggestion(group, 'requiredAffixes', index, $event)" @change="commit" @remove="removeCondition(group, 'requiredAffixes', index)" />
+              <AffixConditionRow
+                v-for="(condition, index) in group.requiredAffixes"
+                :key="condition.id"
+                :condition="condition"
+                :tier-variants="variantsForCondition(condition)"
+                :has-profile-mismatch="isConditionMismatched(group, condition)"
+                placeholder="搜索或输入必选词缀"
+                :fetch-suggestions="fetchSuggestionsForGroup(group)"
+                @update:condition="updateCondition(group, 'requiredAffixes', index, $event)"
+                @select="selectSuggestion(group, 'requiredAffixes', index, $event)"
+                @select-variant="selectVariant(group, 'requiredAffixes', index, $event)"
+                @change="commit"
+                @remove="removeCondition(group, 'requiredAffixes', index)"
+              />
             </template>
             <div v-else class="column-empty">
               {{ group.selectedAffixes.length ? '暂未添加必选词缀，仅按右侧挑选词缀判定' : '暂未添加必选词缀' }}
@@ -52,7 +75,20 @@
           </div>
           <div class="column-body">
             <template v-if="group.selectedAffixes.length">
-              <AffixConditionRow v-for="(condition, index) in group.selectedAffixes" :key="condition.id" :condition="condition" placeholder="搜索或输入挑选词缀" :fetch-suggestions="fetchSuggestions" @update:condition="updateCondition(group, 'selectedAffixes', index, $event)" @select="selectSuggestion(group, 'selectedAffixes', index, $event)" @change="commit" @remove="removeCondition(group, 'selectedAffixes', index)" />
+              <AffixConditionRow
+                v-for="(condition, index) in group.selectedAffixes"
+                :key="condition.id"
+                :condition="condition"
+                :tier-variants="variantsForCondition(condition)"
+                :has-profile-mismatch="isConditionMismatched(group, condition)"
+                placeholder="搜索或输入挑选词缀"
+                :fetch-suggestions="fetchSuggestionsForGroup(group)"
+                @update:condition="updateCondition(group, 'selectedAffixes', index, $event)"
+                @select="selectSuggestion(group, 'selectedAffixes', index, $event)"
+                @select-variant="selectVariant(group, 'selectedAffixes', index, $event)"
+                @change="commit"
+                @remove="removeCondition(group, 'selectedAffixes', index)"
+              />
             </template>
             <div v-else class="column-empty">
               {{ group.requiredAffixes.length ? '暂未添加挑选词缀，仅按左侧必选词缀判定' : '暂未添加挑选词缀' }}
@@ -61,6 +97,7 @@
           <div class="column-footer">
             <el-button class="add-condition-btn" text :icon="Plus" @click="addCondition(group, 'selectedAffixes')">添加挑选词缀</el-button>
           </div>
+        </div>
         </div>
       </div>
     </section>
@@ -73,7 +110,18 @@ import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { ArrowDown, ArrowUp, CopyDocument, Delete, Plus, QuestionFilled } from '@element-plus/icons-vue'
 import { electronApi } from '../../../api/electron.js'
 import AffixConditionRow from './AffixConditionRow.vue'
-import { affixGroupItemLevelRequirement, cloneAffixGroup, createAffixConfigId, createDefaultAffixGroup, enabledAffixConditionCount, normalizeAffixCondition, normalizeAffixGroup } from '../../../../shared/affixConfig.js'
+import {
+  affixGroupItemLevelRequirement,
+  applyAffixTierVariant,
+  cloneAffixGroup,
+  createAffixConfigId,
+  createDefaultAffixGroup,
+  detectAffixGroupProfileMismatches,
+  enabledAffixConditionCount,
+  inferAffixGroupPreferredProfiles,
+  normalizeAffixCondition,
+  normalizeAffixGroup
+} from '../../../../shared/affixConfig.js'
 
 const props = defineProps({
   modelValue: { type: Array, required: true }
@@ -82,6 +130,7 @@ const emit = defineEmits(['update:modelValue', 'change'])
 const cloneGroups = value => (Array.isArray(value) && value.length ? value : [createDefaultAffixGroup(0)]).map((group, index) => normalizeAffixGroup(group, index))
 const groups = ref(cloneGroups(props.modelValue))
 const collapsedGroupIds = ref(new Set())
+const variantsByConditionId = ref({})
 let resolveSequence = 0
 let suggestionSequence = 0
 let isUnmounted = false
@@ -102,27 +151,32 @@ async function resolveCatalogDisplay() {
       })
     }
   })
-  if (!catalogRefs.length || typeof electronApi.crafting?.resolveCrossServerConditions !== 'function') return
+  if (!catalogRefs.length || typeof electronApi.crafting?.resolveCrossServerConditions !== 'function') {
+    variantsByConditionId.value = {}
+    return
+  }
   const request = ++resolveSequence
   try {
     const result = await electronApi.crafting.resolveCrossServerConditions({
       affixConditions: catalogRefs.map(item => item.condition)
     })
-    if (request !== resolveSequence || !Array.isArray(result?.affixConditions)) return
+    if (isUnmounted || request !== resolveSequence || !Array.isArray(result?.affixConditions)) return
+    const nextVariants = {}
     let changed = false
     catalogRefs.forEach((refItem, idx) => {
       const resolved = result.affixConditions[idx]
       const current = groups.value[refItem.groupIndex]?.[refItem.key]?.[refItem.index]
       if (!resolved || current !== refItem.condition) return
-      if (
-        resolved.effectPattern !== current.effectPattern
-        || resolved.keyword !== current.keyword
-        || (resolved.canonicalPattern && resolved.canonicalPattern !== current.canonicalPattern)
-      ) {
-        groups.value[refItem.groupIndex][refItem.key][refItem.index] = normalizeAffixCondition({ ...current, ...resolved })
+      const normalizedNext = normalizeAffixCondition({ ...current, ...resolved }, current.id)
+      if (Array.isArray(result.affixTierVariants?.[idx])) {
+        nextVariants[normalizedNext.id] = result.affixTierVariants[idx]
+      }
+      if (JSON.stringify(normalizedNext) !== JSON.stringify(current)) {
+        groups.value[refItem.groupIndex][refItem.key][refItem.index] = normalizedNext
         changed = true
       }
     })
+    variantsByConditionId.value = nextVariants
     if (changed) commit()
   } catch {
     // Keep original conditions if resolution is unavailable
@@ -172,8 +226,69 @@ function updateCondition(group, key, index, nextCondition) {
   group[key][index] = nextCondition
 }
 function removeCondition(group, key, index) { group[key].splice(index, 1); if (key === 'selectedAffixes') group.selectedCount = Math.max(1, Math.min(group.selectedCount, group.selectedAffixes.length || 1)); commit() }
-function selectSuggestion(group, key, index, suggestion) { const visiblePattern = suggestion.displayPattern || suggestion.effectPattern; group[key][index] = normalizeAffixCondition({ ...suggestion, enabled: group[key][index]?.enabled !== false, id: group[key][index]?.id || createAffixConfigId('condition'), kind: 'catalog', keyword: suggestion.displayName, effectPattern: visiblePattern, minTier: null }); commit() }
-async function fetchSuggestions(query, callback) {
+function variantsForCondition(condition) {
+  if (!condition?.id) return []
+  return variantsByConditionId.value[condition.id] || []
+}
+function groupMismatches(group) {
+  return detectAffixGroupProfileMismatches(group, variantsByConditionId.value)
+}
+function isConditionMismatched(group, condition) {
+  if (!condition?.id) return false
+  return groupMismatches(group).some((entry) => entry.conditionId === condition.id)
+}
+function groupMismatchMessage(group) {
+  const mismatches = groupMismatches(group)
+  if (!mismatches.length) return ''
+  if (mismatches.length === 1) {
+    const item = mismatches[0]
+    return `「${item.condition.displayName || item.condition.keyword}」当前为${item.currentLabel}阶表（${item.currentTierCount}阶），与本组「${item.anchorLabel}」不一致`
+  }
+  return `本组有 ${mismatches.length} 条词缀的阶表范围与「${mismatches[0].anchorLabel}」不一致，可能导致 T 级与物等错配`
+}
+function groupMismatchActionLabel(group) {
+  const mismatches = groupMismatches(group)
+  if (mismatches.length === 1) {
+    const item = mismatches[0]
+    return `对齐为${item.targetLabel}（${item.targetTierCount}阶）`
+  }
+  return '一键对齐阶表'
+}
+function alignGroupMismatches(group) {
+  const mismatches = groupMismatches(group)
+  if (!mismatches.length) return
+  const byId = new Map(mismatches.map((entry) => [entry.conditionId, entry.targetVariant]))
+  for (const key of ['requiredAffixes', 'selectedAffixes']) {
+    group[key] = (group[key] || []).map((condition) => {
+      const target = byId.get(condition.id)
+      return target ? applyAffixTierVariant(condition, target) : condition
+    })
+  }
+  commit()
+}
+function selectVariant(group, key, index, variant) {
+  if (!group?.[key] || index < 0 || index >= group[key].length || !variant) return
+  group[key][index] = applyAffixTierVariant(group[key][index], variant)
+  commit()
+}
+function selectSuggestion(group, key, index, suggestion) {
+  const visiblePattern = suggestion.displayPattern || suggestion.effectPattern
+  group[key][index] = normalizeAffixCondition({
+    ...suggestion,
+    enabled: group[key][index]?.enabled !== false,
+    id: group[key][index]?.id || createAffixConfigId('condition'),
+    kind: 'catalog',
+    keyword: suggestion.displayName,
+    effectPattern: visiblePattern,
+    minTier: null
+  })
+  commit()
+  void resolveCatalogDisplay()
+}
+function fetchSuggestionsForGroup(group) {
+  return (query, callback) => fetchSuggestions(query, callback, group)
+}
+async function fetchSuggestions(query, callback, group = null) {
   const request = ++suggestionSequence
   const keyword = String(query || '').trim()
   if (!keyword) {
@@ -181,7 +296,14 @@ async function fetchSuggestions(query, callback) {
     return
   }
   try {
-    const result = await electronApi.crafting.searchAffixSuggestions({ query: keyword, limit: 50 })
+    const preferredProfileIds = group
+      ? inferAffixGroupPreferredProfiles(group, variantsByConditionId.value)
+      : []
+    const result = await electronApi.crafting.searchAffixSuggestions({
+      query: keyword,
+      limit: 50,
+      ...(preferredProfileIds.length ? { preferredProfileIds } : {})
+    })
     if (isUnmounted || request !== suggestionSequence) return
     callback((result?.items ?? []).map(item => ({ ...item, value: item.displayName })))
   } catch {
@@ -213,7 +335,39 @@ function removeGroup(index) {
 .group-name :deep(.el-input__inner) { font-weight: 600; }
 .group-item-level { flex: none; }
 .group-title :deep(.el-button + .el-button) { margin-left: 0; }
-.affix-columns { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; padding-top: var(--spacing-sm); }
+.affix-group-body { padding-top: var(--spacing-sm); }
+.group-mismatch-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+  padding: 7px 10px;
+  border: 1px solid color-mix(in srgb, var(--el-color-warning) 36%, transparent);
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--el-color-warning) 10%, transparent);
+}
+.mismatch-copy {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  color: var(--text-primary);
+  font-size: var(--font-size-xs);
+  line-height: 1.45;
+}
+.mismatch-dot {
+  flex: 0 0 auto;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--el-color-warning);
+}
+.mismatch-text {
+  min-width: 0;
+}
+.affix-columns { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
 .affix-column {
   display: flex;
   flex-direction: column;
@@ -324,6 +478,108 @@ function removeGroup(index) {
 :global(.affix-suggestion-popper .suggestion-title) { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
 :global(.affix-suggestion-popper .suggestion-option p) { margin: 3px 0; color: var(--text-primary); white-space: pre-line; }
 :global(.affix-suggestion-popper .suggestion-option small) { color: var(--text-secondary); }
-:global(.affix-tier-popper .el-select-dropdown__item) { border-left: 3px solid transparent; transition: background-color var(--el-transition-duration-fast), border-color var(--el-transition-duration-fast); }
+:global(.affix-tier-popper.el-popper) {
+  min-width: 248px;
+  max-width: min(360px, calc(100vw - 32px));
+}
+:global(.affix-tier-popper .el-select-dropdown__header) {
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--border-lighter);
+}
+:global(.affix-tier-popper .tier-popper-header) {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+:global(.affix-tier-popper .tier-popper-scope) {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  line-height: 1.3;
+  min-width: 0;
+}
+:global(.affix-tier-popper .tier-scope-caption) {
+  flex: 0 0 auto;
+  color: var(--text-secondary);
+}
+:global(.affix-tier-popper .tier-scope-name) {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-primary);
+  font-weight: 600;
+}
+:global(.affix-tier-popper .tier-variant-switcher) {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+:global(.affix-tier-popper .tier-variant-chip) {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+  padding: 2px 7px;
+  border: 1px solid var(--border-base);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--text-regular);
+  font-size: 11px;
+  line-height: 1.4;
+  cursor: pointer;
+  transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+:global(.affix-tier-popper .tier-variant-chip:hover) {
+  border-color: var(--el-color-primary);
+  color: var(--el-color-primary);
+}
+:global(.affix-tier-popper .tier-variant-chip.is-active) {
+  border-color: var(--el-color-primary);
+  background: color-mix(in srgb, var(--el-color-primary) 14%, transparent);
+  color: var(--el-color-primary);
+  font-weight: 600;
+}
+:global(.affix-tier-popper .tier-variant-chip-label) {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 170px;
+}
+:global(.affix-tier-popper .tier-variant-chip-count) {
+  flex: 0 0 auto;
+  opacity: 0.78;
+}
+:global(.affix-tier-popper .el-select-dropdown__item) {
+  padding: 0 12px;
+  border-left: 3px solid transparent;
+  transition: background-color var(--el-transition-duration-fast), border-color var(--el-transition-duration-fast);
+}
+:global(.affix-tier-popper .tier-option-row) {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
+  min-width: 0;
+}
+:global(.affix-tier-popper .tier-option-main) {
+  flex: 0 0 auto;
+  white-space: nowrap;
+}
+:global(.affix-tier-popper .tier-option-value) {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+:global(.affix-tier-popper .el-select-dropdown__item.is-selected .tier-option-value) {
+  color: var(--el-color-primary);
+  opacity: 0.9;
+}
 @media (max-width: 900px) { .affix-columns { grid-template-columns: 1fr; } .group-header { align-items: flex-start; } }
 </style>
