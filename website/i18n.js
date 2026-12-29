@@ -238,6 +238,12 @@
       "changelog.kind.fixed": "修复",
       "changelog.kind.hardened": "加固",
 
+      "changelog.v2101.summary": "取消做装与玩法洗词次数上限、自动喝药视觉自动对齐、查价解析超时与洗图读取稳定性修复",
+      "changelog.v2101.i1": "取消制作物品、自动洗图与玩法洗词的硬性操作次数上限，并补齐制作物品连续操作后文本无变化的安全停机兜底，长循环洗词不再中途被次数上限打断。",
+      "changelog.v2101.i2": "5 槽自动喝药正式接入进度条视觉自动对齐，修复校准预览底边越界与手动框选外框拉伸问题，手动框选后同步刷新窗口坐标并自动微贴合。",
+      "changelog.v2101.i3": "优化国际服汉化查价词缀近似索引预构建并跳过非词缀行无效扫描，修复部分低主频设备首次悬停查价解析超时的问题。",
+      "changelog.v2101.i4": "修复自动洗图复制当前目标失败重试短路与剪贴板瞬态竞争问题，增加剪贴板存活探针防止误报通货耗尽，并细化相关诊断错误码归因。",
+
       "changelog.v2100.summary": "3.30 异界天赋盘与实时丝线配套、Boss 利润计算器、5 槽视觉自动喝药与全量 PoE 原生浮窗升级",
       "changelog.v2100.i1": "新增 3.30 异界天赋规划向导与高清画布，覆盖全部 38 项机制与 23 套主流及终局策略，支持自动求最短路径、联动本服实时行情择优变体掉落、生成刷图配套卡片（实时丝线推荐与单图成本）及游戏内只读原生浮窗对照点盘。",
       "changelog.v2100.i2": "「高价底材」升级为「行情」页并新增 Boss 利润计算器（覆盖 24 组 / 36 个终局与 T17 变体实时测算、D/h 对比与盲盒一键核价）；新增 5 槽药剂进度条视觉自动喝药（支持一键自动对齐）与安全区静默跳过回城。",
@@ -541,6 +547,12 @@
       "changelog.kind.upgraded": "Upgraded",
       "changelog.kind.fixed": "Fixed",
       "changelog.kind.hardened": "Hardened",
+
+      "changelog.v2101.summary": "Removed crafting & mechanic-rolling iteration caps, visual auto-flask alignment, Price Check timeout fix, and Map Rolling read stability",
+      "changelog.v2101.i1": "Removed hard iteration limits across Item Crafting, Map Rolling, and Mechanic Rolling while adding a consecutive-unchanged safety stop for Item Crafting so long crafting runs finish without artificial interruption.",
+      "changelog.v2101.i2": "Connected visual auto-alignment for the 5-slot auto-flask bar, fixed calibration preview bottom clipping and manual selection box stretching, and added post-selection window refresh with fine visual snapping.",
+      "changelog.v2101.i3": "Prebuilt lightweight approximate stat indexes during dictionary warm-up and skipped non-modifier lines, resolving Price Check parse timeouts on slower CPUs in localized Global mode.",
+      "changelog.v2101.i4": "Fixed Map Rolling target-copy retry short-circuiting and transient clipboard races, added a clipboard liveness probe to prevent false currency-depleted stops, and refined diagnostic reason codes.",
 
       "changelog.v2100.summary": "3.30 Atlas Tree planner with live Thread setups, Boss Profit Calculator, 5-slot visual auto-flask, and full native PoE overlays",
       "changelog.v2100.i1": "Added the 3.30 Atlas Passive Tree wizard and interactive canvas covering all 38 mechanics and 23 endgame strategies, with shortest-path solving, live-market variant drop selection, compact mapping setup cards (live Thread recommendations and per-map cost), and a read-only in-game overlay.",

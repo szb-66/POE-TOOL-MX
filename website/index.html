@@ -62,7 +62,7 @@
           <button class="lang-switch-btn is-active" type="button" data-lang-option="zh-CN" aria-pressed="true">中文</button>
           <button class="lang-switch-btn" type="button" data-lang-option="en" aria-pressed="false">EN</button>
         </div>
-        <a class="btn btn-forged btn-sm" data-cnb-download-link data-site-action="download_cnb_header" href="https://cnb.cool/Auto-Tool-MX/POE-TOOL-MX/-/releases/download/v2.10.0/PoE-CN-Helper-2.10.0-win-x64-setup.exe">
+        <a class="btn btn-forged btn-sm" data-cnb-download-link data-site-action="download_cnb_header" href="https://cnb.cool/Auto-Tool-MX/POE-TOOL-MX/-/releases/download/v2.10.1/PoE-CN-Helper-2.10.1-win-x64-setup.exe">
           <span data-i18n="nav.downloadNow">立即下载</span>
         </a>
         <button class="nav-toggle" id="navToggle" type="button" aria-label="展开导航菜单" data-i18n-aria-label="nav.toggleAria" aria-expanded="false" aria-controls="mainNav">
@@ -129,7 +129,7 @@
             <div class="emblem-medallion" title="流放助手" data-i18n-title="hero.emblemTitle">
               <img id="layerEmblem" src="assets/layers-processed/emblem.webp" alt="流放助手纹章" data-i18n-alt="hero.emblemAlt">
             </div>
-            <p class="hero-kicker">PATH OF EXILE COMPANION · <span data-config-version>v2.10.0</span></p>
+            <p class="hero-kicker">PATH OF EXILE COMPANION · <span data-config-version>v2.10.1</span></p>
           </div>
 
           <h1 class="hero-title hero-anim hero-anim-2">
@@ -142,7 +142,7 @@
           </p>
 
           <div class="hero-actions hero-anim hero-anim-4">
-            <a class="btn btn-forged btn-lg" data-cnb-download-link data-site-action="download_cnb_hero" href="https://cnb.cool/Auto-Tool-MX/POE-TOOL-MX/-/releases/download/v2.10.0/PoE-CN-Helper-2.10.0-win-x64-setup.exe">
+            <a class="btn btn-forged btn-lg" data-cnb-download-link data-site-action="download_cnb_hero" href="https://cnb.cool/Auto-Tool-MX/POE-TOOL-MX/-/releases/download/v2.10.1/PoE-CN-Helper-2.10.1-win-x64-setup.exe">
               <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true">
                 <path d="M12 3v12m0 0l-4.5-4.5M12 15l4.5-4.5M4 17v2a2 2 0 002 2h12a2 2 0 002-2v-2"/>
               </svg>
@@ -488,12 +488,33 @@
             <div class="timeline-card is-open">
               <button class="timeline-toggle" type="button" aria-expanded="true">
                 <span class="timeline-head-left">
-                  <span class="ver-pill ver-pill--latest">v2.10.0</span>
-                  <span class="timeline-summary" data-i18n="changelog.v2100.summary">3.30 异界天赋盘与实时丝线配套、Boss 利润计算器、5 槽视觉自动喝药与全量 PoE 原生浮窗升级</span>
+                  <span class="ver-pill ver-pill--latest">v2.10.1</span>
+                  <span class="timeline-summary" data-i18n="changelog.v2101.summary">取消做装与玩法洗词次数上限、自动喝药视觉自动对齐、查价解析超时与洗图读取稳定性修复</span>
                 </span>
                 <svg class="timeline-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
               </button>
               <div class="timeline-body">
+                <ul class="timeline-list">
+                  <li><span class="change-kind improved" data-i18n="changelog.kind.improved">优化</span><span data-i18n="changelog.v2101.i1">取消制作物品、自动洗图与玩法洗词的硬性操作次数上限，并补齐制作物品连续操作后文本无变化的安全停机兜底，长循环洗词不再中途被次数上限打断。</span></li>
+                  <li><span class="change-kind fixed" data-i18n="changelog.kind.fixed">修复</span><span data-i18n="changelog.v2101.i2">5 槽自动喝药正式接入进度条视觉自动对齐，修复校准预览底边越界与手动框选外框拉伸问题，手动框选后同步刷新窗口坐标并自动微贴合。</span></li>
+                  <li><span class="change-kind fixed" data-i18n="changelog.kind.fixed">修复</span><span data-i18n="changelog.v2101.i3">优化国际服汉化查价词缀近似索引预构建并跳过非词缀行无效扫描，修复部分低主频设备首次悬停查价解析超时的问题。</span></li>
+                  <li><span class="change-kind fixed" data-i18n="changelog.kind.fixed">修复</span><span data-i18n="changelog.v2101.i4">修复自动洗图复制当前目标失败重试短路与剪贴板瞬态竞争问题，增加剪贴板存活探针防止误报通货耗尽，并细化相关诊断错误码归因。</span></li>
+                </ul>
+              </div>
+            </div>
+          </article>
+
+          <article class="timeline-item">
+            <span class="timeline-node" aria-hidden="true"></span>
+            <div class="timeline-card">
+              <button class="timeline-toggle" type="button" aria-expanded="false">
+                <span class="timeline-head-left">
+                  <span class="ver-pill">v2.10.0</span>
+                  <span class="timeline-summary" data-i18n="changelog.v2100.summary">3.30 异界天赋盘与实时丝线配套、Boss 利润计算器、5 槽视觉自动喝药与全量 PoE 原生浮窗升级</span>
+                </span>
+                <svg class="timeline-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
+              </button>
+              <div class="timeline-body" inert>
                 <ul class="timeline-list">
                   <li><span class="change-kind added" data-i18n="changelog.kind.added">新增</span><span data-i18n="changelog.v2100.i1">新增 3.30 异界天赋规划向导与高清画布，覆盖全部 38 项机制与 23 套主流及终局策略，支持自动求最短路径、联动本服实时行情择优变体掉落、生成刷图配套卡片（实时丝线推荐与单图成本）及游戏内只读原生浮窗对照点盘。</span></li>
                   <li><span class="change-kind added" data-i18n="changelog.kind.added">新增</span><span data-i18n="changelog.v2100.i2">「高价底材」升级为「行情」页并新增 Boss 利润计算器（覆盖 24 组 / 36 个终局与 T17 变体实时测算、D/h 对比与盲盒一键核价）；新增 5 槽药剂进度条视觉自动喝药（支持一键自动对齐）与安全区静默跳过回城。</span></li>
@@ -894,8 +915,8 @@
           <div class="vault-main">
             <div>
               <div class="vault-title-row">
-                <h3><span data-i18n="download.vaultAppName">流放助手</span> <span data-config-version>v2.10.0</span></h3>
-                <code id="installerFileName">PoE-CN-Helper-2.10.0-win-x64-setup.exe</code>
+                <h3><span data-i18n="download.vaultAppName">流放助手</span> <span data-config-version>v2.10.1</span></h3>
+                <code id="installerFileName">PoE-CN-Helper-2.10.1-win-x64-setup.exe</code>
               </div>
               <p class="vault-note">
                 <span data-i18n="download.vaultNote">首次运行若遇 Windows SmartScreen 蓝色提示，请核对校验值后点击「更多信息 → 仍要运行」。</span>
@@ -903,7 +924,7 @@
               </p>
             </div>
             <div class="vault-actions">
-              <a class="btn btn-forged" data-cnb-download-link data-site-action="download_cnb_vault" data-i18n="download.cnbBtn" href="https://cnb.cool/Auto-Tool-MX/POE-TOOL-MX/-/releases/download/v2.10.0/PoE-CN-Helper-2.10.0-win-x64-setup.exe">
+              <a class="btn btn-forged" data-cnb-download-link data-site-action="download_cnb_vault" data-i18n="download.cnbBtn" href="https://cnb.cool/Auto-Tool-MX/POE-TOOL-MX/-/releases/download/v2.10.1/PoE-CN-Helper-2.10.1-win-x64-setup.exe">
                 国内直连下载（CNB）
               </a>
               <a class="btn btn-iron" data-github-release-link data-site-action="download_github_release" data-i18n="download.githubBtn" href="https://github.com/szb-66/POE-TOOL-MX/releases/latest" target="_blank" rel="noopener noreferrer">
@@ -913,8 +934,8 @@
           </div>
 
           <div class="checksum-bar">
-            <pre><code id="checksumCode">Get-FileHash .\PoE-CN-Helper-2.10.0-win-x64-setup.exe -Algorithm SHA256</code></pre>
-            <button class="copy-cmd-btn" id="copyChecksumBtn" type="button" data-site-action="copy_sha256" data-i18n="download.copyBtn" data-copy="Get-FileHash .\PoE-CN-Helper-2.10.0-win-x64-setup.exe -Algorithm SHA256">
+            <pre><code id="checksumCode">Get-FileHash .\PoE-CN-Helper-2.10.1-win-x64-setup.exe -Algorithm SHA256</code></pre>
+            <button class="copy-cmd-btn" id="copyChecksumBtn" type="button" data-site-action="copy_sha256" data-i18n="download.copyBtn" data-copy="Get-FileHash .\PoE-CN-Helper-2.10.1-win-x64-setup.exe -Algorithm SHA256">
               复制 SHA-256 校验命令
             </button>
           </div>
