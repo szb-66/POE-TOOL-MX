@@ -1,5 +1,5 @@
 <template>
-  <div class="boss-profit-panel">
+  <div class="boss-profit-panel" :class="{ 'boss-profit-panel--split': viewMode === 'detail' }">
     <!-- 顶部状态与筛选工具栏 -->
     <el-card shadow="never" class="bp-toolbar-card">
       <div class="bp-status-row">
@@ -124,12 +124,13 @@
           size="small"
           highlight-current-row
           :current-row-key="selectedId"
+          :height="isWideViewport ? '100%' : undefined"
           class="bp-table bp-rank-table"
           empty-text="当前筛选条件下无匹配 Boss"
           @row-click="selectBoss"
           @sort-change="onRankSortChange"
         >
-          <el-table-column label="Boss" min-width="156">
+          <el-table-column label="Boss" min-width="148">
             <template #default="{ row }">
               <div class="bp-boss-cell">
                 <div
@@ -295,6 +296,8 @@
           </div>
         </div>
 
+        <!-- 右侧详情内部滚动区 -->
+        <div ref="detailScrollRef" class="bp-detail-scroll">
         <!-- 汇总指标条 -->
         <div class="bp-metrics-grid">
           <div class="bp-metric-box">
@@ -407,7 +410,7 @@
           stripe
           class="bp-table bp-items-table"
         >
-          <el-table-column label="掉落物品" min-width="160">
+          <el-table-column label="掉落物品" min-width="148">
             <template #default="{ row }">
               <div class="bp-item-cell" :class="{ 'is-ignored': row.ignoredByThreshold }">
                 <div
@@ -520,7 +523,7 @@
           stripe
           class="bp-table bp-items-table"
         >
-          <el-table-column label="门票物品" min-width="160">
+          <el-table-column label="门票物品" min-width="148">
             <template #default="{ row }">
               <div class="bp-item-cell">
                 <div
@@ -612,6 +615,7 @@
             </template>
           </el-table-column>
         </el-table>
+        </div>
       </el-card>
     </div>
 
@@ -817,7 +821,20 @@ const props = defineProps({
   priceUnit: { type: String, default: 'auto' }
 })
 
-const emit = defineEmits(['rate-change', 'go-account-settings'])
+const emit = defineEmits(['rate-change', 'go-account-settings', 'view-mode-change'])
+
+const WIDE_SPLIT_MEDIA_QUERY = '(min-width: 1161px)'
+const isWideViewport = ref(
+  typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+    ? window.matchMedia(WIDE_SPLIT_MEDIA_QUERY).matches
+    : true
+)
+const detailScrollRef = ref(null)
+let wideViewportMediaQuery = null
+
+function handleWideViewportChange(event) {
+  isWideViewport.value = Boolean(event?.matches)
+}
 
 const loadingSnapshot = ref(false)
 const snapshotError = ref('')
@@ -1027,6 +1044,16 @@ watch(sortedRows, (rows) => {
     selectedId.value = rows[0].id
   }
 }, { immediate: true })
+
+watch(viewMode, (mode) => {
+  emit('view-mode-change', mode)
+}, { immediate: true })
+
+watch(selectedId, () => {
+  if (detailScrollRef.value) {
+    detailScrollRef.value.scrollTop = 0
+  }
+})
 
 watch([activeChaosPerDivine, effectiveLeague], ([rate, league]) => {
   emit('rate-change', { chaosPerDivine: rate, league })
@@ -1491,12 +1518,29 @@ async function checkSingleItem(item) {
 }
 
 onMounted(() => {
+  if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
+    wideViewportMediaQuery = window.matchMedia(WIDE_SPLIT_MEDIA_QUERY)
+    isWideViewport.value = wideViewportMediaQuery.matches
+    if (typeof wideViewportMediaQuery.addEventListener === 'function') {
+      wideViewportMediaQuery.addEventListener('change', handleWideViewportChange)
+    } else if (typeof wideViewportMediaQuery.addListener === 'function') {
+      wideViewportMediaQuery.addListener(handleWideViewportChange)
+    }
+  }
   loadStoredOverrides()
   void loadSnapshot({ forceRefresh: false })
 })
 
 onUnmounted(() => {
   isUnmounted = true
+  if (wideViewportMediaQuery) {
+    if (typeof wideViewportMediaQuery.removeEventListener === 'function') {
+      wideViewportMediaQuery.removeEventListener('change', handleWideViewportChange)
+    } else if (typeof wideViewportMediaQuery.removeListener === 'function') {
+      wideViewportMediaQuery.removeListener(handleWideViewportChange)
+    }
+    wideViewportMediaQuery = null
+  }
   if (cooldownTimer) clearInterval(cooldownTimer)
 })
 </script>
@@ -1517,6 +1561,8 @@ onUnmounted(() => {
 }
 
 .bp-toolbar-card {
+  flex: 0 0 auto;
+
   :deep(.el-card__body) {
     padding: 12px 14px;
     display: flex;
@@ -1604,10 +1650,109 @@ onUnmounted(() => {
 
 .bp-detail-card {
   :deep(.el-card__body) {
-    padding: 12px;
+    padding: 0;
     display: flex;
     flex-direction: column;
-    gap: 12px;
+  }
+}
+
+.bp-detail-scroll {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 12px 14px;
+
+  > * {
+    flex: 0 0 auto;
+  }
+}
+
+@media (min-width: 1161px) {
+  .boss-profit-panel--split {
+    flex: 1;
+    min-height: 0;
+    overflow: hidden;
+
+    .bp-split-layout {
+      flex: 1;
+      min-height: 0;
+      align-items: stretch;
+      grid-template-rows: minmax(0, 1fr);
+      overflow: hidden;
+    }
+
+    .bp-list-card,
+    .bp-detail-card {
+      height: 100%;
+      min-height: 0;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+    }
+
+    .bp-list-card {
+      :deep(.el-card__body) {
+        flex: 1;
+        min-height: 0;
+        display: flex;
+        flex-direction: column;
+        overflow: hidden;
+        padding: 0;
+      }
+    }
+
+    .bp-rank-table {
+      flex: 1;
+      min-height: 0;
+      --el-scrollbar-bg-color: var(--theme-scrollbar, var(--el-text-color-secondary));
+      --el-scrollbar-hover-bg-color: var(--theme-scrollbar-hover, var(--el-text-color-regular));
+      --el-scrollbar-opacity: 0.72;
+      --el-scrollbar-hover-opacity: 0.95;
+
+      :deep(.el-table__inner-wrapper::before) {
+        display: none;
+      }
+
+      :deep(.el-table__body-wrapper .el-scrollbar__wrap) {
+        overscroll-behavior: contain;
+      }
+    }
+
+    .bp-detail-card {
+      :deep(.el-card__body) {
+        flex: 1;
+        min-height: 0;
+        overflow: hidden;
+      }
+    }
+
+    .bp-detail-scroll {
+      flex: 1;
+      min-height: 0;
+      overflow-y: auto;
+      overflow-x: hidden;
+      overscroll-behavior: contain;
+      scrollbar-width: thin;
+      scrollbar-color: var(--theme-scrollbar, rgba(144, 147, 153, 0.45)) transparent;
+
+      &::-webkit-scrollbar {
+        width: 6px;
+        height: 6px;
+      }
+
+      &::-webkit-scrollbar-thumb {
+        background: var(--theme-scrollbar, rgba(144, 147, 153, 0.45));
+        border-radius: 3px;
+
+        &:hover {
+          background: var(--theme-scrollbar-hover, rgba(144, 147, 153, 0.7));
+        }
+      }
+
+      &::-webkit-scrollbar-track {
+        background: transparent;
+      }
+    }
   }
 }
 
@@ -1734,11 +1879,14 @@ onUnmounted(() => {
 }
 
 .bp-detail-head {
+  flex: 0 0 auto;
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
   gap: 10px;
   flex-wrap: wrap;
+  padding: 12px 14px;
+  border-bottom: 1px solid var(--border-lighter, var(--border-base));
 }
 
 .bp-detail-head__title {

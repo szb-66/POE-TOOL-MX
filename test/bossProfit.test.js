@@ -1405,3 +1405,28 @@ test('T17 梦魇地图核价全链路：单次核价去掉 map_tier 并同步 5 
     assert.equal(resolveBossItemIcon(row.tickets[0]), BOSS_PROFIT_LOCAL_ICON_MAP[ticketKey])
   }
 })
+
+test('Boss 利润宽屏双栏高度填充与左右独立内部滚动布局契约', () => {
+  const appSrc = readFileSync(new URL('../src/App.vue', import.meta.url), 'utf8')
+  const mainLayoutSrc = readFileSync(new URL('../src/components/Layout/MainLayout.vue', import.meta.url), 'utf8')
+  const viewSrc = readFileSync(new URL('../src/domains/valuableBases/ValuableBasesView.vue', import.meta.url), 'utf8')
+  const panelSrc = readFileSync(new URL('../src/domains/valuableBases/BossProfitPanel.vue', import.meta.url), 'utf8')
+
+  // 1. App 壳层打通 min-height: 0 高度链路
+  assert.match(appSrc, /\.main-content-wrapper\s*\{[\s\S]*?flex:\s*1;[\s\S]*?min-height:\s*0;[\s\S]*?overflow:\s*hidden;/)
+  assert.match(mainLayoutSrc, /\.main-layout\s*\{[\s\S]*?height:\s*100%;[\s\S]*?min-height:\s*0;/)
+  assert.match(mainLayoutSrc, /\.main-content\s*\{[\s\S]*?min-height:\s*0;[\s\S]*?overflow:\s*hidden;/)
+
+  // 2. ValuableBasesView 仅在 Boss 利润 + 详情排行宽屏（> 1160px）启用视口高度填充，不影响其余页签和 D/h 对比视图
+  assert.match(viewSrc, /isBossProfitSplitMode\s*=\s*computed\(\(\)\s*=>\s*activeTab\.value === 'boss-profit' && bossProfitViewMode\.value === 'detail'\)/)
+  assert.match(viewSrc, /'valuable-bases-page--boss-split':\s*isBossProfitSplitMode/)
+  assert.match(viewSrc, /@view-mode-change="onBossProfitViewModeChange"/)
+  assert.match(viewSrc, /@media\s*\(min-width:\s*1161px\)\s*\{[\s\S]*?\.valuable-bases-page--boss-split[\s\S]*?:deep\(\.primary-page__scroll\)[\s\S]*?overflow:\s*hidden;[\s\S]*?:deep\(\.primary-page__content\)[\s\S]*?flex:\s*1;[\s\S]*?min-height:\s*0;[\s\S]*?overflow:\s*hidden;/)
+
+  // 3. BossProfitPanel 左侧吸顶固定表头独立滚动 + 右侧详情头部固定与明细区独立滚动 + 窄屏自动退回自然流
+  assert.match(panelSrc, /class="boss-profit-panel"\s*:class="\{\s*'boss-profit-panel--split':\s*viewMode === 'detail'\s*\}"/)
+  assert.match(panelSrc, /:height="isWideViewport \? '100%' : undefined"/)
+  assert.match(panelSrc, /ref="detailScrollRef"\s+class="bp-detail-scroll"/)
+  assert.match(panelSrc, /@media\s*\(min-width:\s*1161px\)\s*\{[\s\S]*?\.boss-profit-panel--split[\s\S]*?\.bp-split-layout[\s\S]*?grid-template-rows:\s*minmax\(0,\s*1fr\);[\s\S]*?\.bp-detail-scroll[\s\S]*?overflow-y:\s*auto;/)
+  assert.match(panelSrc, /@media\s*\(max-width:\s*1160px\)\s*\{[\s\S]*?\.bp-split-layout\s*\{\s*grid-template-columns:\s*1fr;\s*\}/)
+})

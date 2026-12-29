@@ -25,6 +25,7 @@ const sidebarWidth = computed(() => '76px')
 <style scoped lang="less">
 .main-layout {
   height: 100%;
+  min-height: 0;
 
   .sidebar-container {
     background-color: var(--nav-bg, var(--bg-primary));
@@ -38,6 +39,7 @@ const sidebarWidth = computed(() => '76px')
 
   .main-content {
     position: relative;
+    min-height: 0;
     padding: 0;
     overflow: hidden;
     background-color: var(--bg-secondary);

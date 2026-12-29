@@ -107,6 +107,7 @@ onUnmounted(() => {
 
 .main-content-wrapper {
   flex: 1;
+  min-height: 0;
   overflow: hidden;
   position: relative;
   /* Ensure it takes remaining space */
@@ -117,6 +118,7 @@ onUnmounted(() => {
 /* Ensure MainLayout takes full height of wrapper */
 :deep(.main-layout) {
   flex: 1;
+  min-height: 0;
   height: 100%;
 }
 </style>

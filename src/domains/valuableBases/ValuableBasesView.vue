@@ -1,7 +1,9 @@
 <template>
   <PrimaryPageShell
+    ref="pageShellRef"
     v-model:active-tab="activeTab"
     class="valuable-bases-page"
+    :class="{ 'valuable-bases-page--boss-split': isBossProfitSplitMode }"
     :tabs="VALUABLE_BASES_TABS"
   >
     <template #tabs-extra>
@@ -754,6 +756,7 @@
           :can-market-check="canMarketCheck"
           :price-unit="priceUnit"
           @rate-change="onBossProfitRateChange"
+          @view-mode-change="onBossProfitViewModeChange"
           @go-account-settings="goAccountSettings"
         />
 
@@ -820,9 +823,38 @@ const VALUABLE_BASES_TABS = [
 const VALID_TAB_NAMES = new Set(VALUABLE_BASES_TABS.map((t) => t.name))
 const initialRouteTab = String(route.query?.tab || '').trim()
 const activeTab = ref(VALID_TAB_NAMES.has(initialRouteTab) ? initialRouteTab : 'bases')
+const pageShellRef = ref(null)
+const bossProfitViewMode = ref('detail')
+const isBossProfitSplitMode = computed(() => activeTab.value === 'boss-profit' && bossProfitViewMode.value === 'detail')
 const bossProfitChaosPerDivine = ref(0)
 const priceUnit = ref('auto')
 const pageError = ref('')
+
+const BOSS_SPLIT_MEDIA_QUERY = '(min-width: 1161px)'
+let bossSplitMediaQueryList = null
+
+function onBossProfitViewModeChange(mode) {
+  bossProfitViewMode.value = mode === 'compare' ? 'compare' : 'detail'
+}
+
+function handleBossSplitMediaChange(event) {
+  if (event?.matches && isBossProfitSplitMode.value) {
+    pageShellRef.value?.setScrollTop(0)
+  }
+}
+
+watch(activeTab, (tab) => {
+  if (tab === 'boss-profit') {
+    bossProfitViewMode.value = 'detail'
+    pageShellRef.value?.setScrollTop(0)
+  }
+})
+
+watch(isBossProfitSplitMode, (locked) => {
+  if (locked) {
+    pageShellRef.value?.setScrollTop(0)
+  }
+})
 
 const serverState = ref({
   serverId: currentServer.id,
@@ -1630,6 +1662,15 @@ function onCustomComboSaved(payload) {
 }
 
 onMounted(async () => {
+  if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
+    bossSplitMediaQueryList = window.matchMedia(BOSS_SPLIT_MEDIA_QUERY)
+    if (typeof bossSplitMediaQueryList.addEventListener === 'function') {
+      bossSplitMediaQueryList.addEventListener('change', handleBossSplitMediaChange)
+    } else if (typeof bossSplitMediaQueryList.addListener === 'function') {
+      bossSplitMediaQueryList.addListener(handleBossSplitMediaChange)
+    }
+  }
+
   unsubscribeBatchProgress = electronApi.valuableBases.onBatchProgress((progress) => {
     if (!progress) return
     batchProgress.running = Boolean(progress.running)
@@ -1657,6 +1698,14 @@ onMounted(async () => {
 
 onUnmounted(() => {
   isUnmounted = true
+  if (bossSplitMediaQueryList) {
+    if (typeof bossSplitMediaQueryList.removeEventListener === 'function') {
+      bossSplitMediaQueryList.removeEventListener('change', handleBossSplitMediaChange)
+    } else if (typeof bossSplitMediaQueryList.removeListener === 'function') {
+      bossSplitMediaQueryList.removeListener(handleBossSplitMediaChange)
+    }
+    bossSplitMediaQueryList = null
+  }
   if (cooldownTimer) clearInterval(cooldownTimer)
   if (altCooldownTimer) clearInterval(altCooldownTimer)
   unsubscribeBatchProgress?.()
@@ -1664,6 +1713,31 @@ onUnmounted(() => {
 </script>
 
 <style scoped lang="less">
+@media (min-width: 1161px) {
+  .valuable-bases-page--boss-split {
+    :deep(.primary-page__scroll) {
+      display: flex;
+      flex-direction: column;
+      min-height: 0;
+      overflow: hidden;
+    }
+
+    :deep(.primary-page__content) {
+      flex: 1;
+      min-height: 0;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+      padding: 16px 20px;
+    }
+
+    :deep(.primary-page__content > .el-alert) {
+      flex: 0 0 auto;
+      margin-bottom: 10px;
+    }
+  }
+}
+
 .heading-controls {
   display: flex;
   align-items: center;
