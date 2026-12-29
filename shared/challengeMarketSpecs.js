@@ -57,7 +57,8 @@ export const CLASSIC_INFLUENCE_BY_KEY = Object.freeze(
 )
 
 /**
- * #20.4 同势力稀有全套 9 槽位（8 次槽位查询：4 防具 + 项链 + 腰带 + 戒指×2 + 1 双手武器，可选 2 单手武器兜底）。
+ * #20.4 同势力稀有全套 9 槽位（8 次槽位查询：4 防具 + 项链 + 腰带 + 戒指×2 + 1 双手近战武器 `weapon.twomelee`，可选 2 单手武器 `weapon.one` 兜底）。
+ * 注意：官方 Trade API 无 `weapon.two`，双手武器必须使用合法枚举 `weapon.twomelee`（涵双手剑/斧/锤/长杖/战杖）。
  */
 export const INFLUENCED_SET_SLOTS = Object.freeze([
   Object.freeze({ id: 'amulet', category: 'accessory.amulet', quantity: 1, stage: 'bottleneck_a', labelCn: '项链', labelEn: 'Amulet' }),
@@ -69,7 +70,7 @@ export const INFLUENCED_SET_SLOTS = Object.freeze([
   Object.freeze({ id: 'boots', category: 'armour.boots', quantity: 1, stage: 'remaining', labelCn: '鞋子', labelEn: 'Boots' }),
   Object.freeze({
     id: 'weapon',
-    category: 'weapon.two',
+    category: 'weapon.twomelee',
     fallbackCategory: 'weapon.one',
     fallbackQuantity: 2,
     quantity: 1,

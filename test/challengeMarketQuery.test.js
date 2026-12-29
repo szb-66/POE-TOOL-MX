@@ -27,6 +27,7 @@ import {
   summarizePurchaseListings
 } from '../shared/challengeMarketSpecs.js'
 import { ChallengeMarketQueryService } from '../electron/modules/challenges/marketQueryService.js'
+import { PRICE_CHECK_CATEGORIES, PRICE_CHECK_RARITY_VALUES } from '../shared/priceCheckMetadata.js'
 import { CHAOS_ERROR_CODES, ChaosRecipeError } from '../electron/modules/chaosRecipe/errors.js'
 import { serverChannelFailure } from '../electron/modules/app/serverIpcPolicy.js'
 import { serverContext } from '../shared/serverMode.js'
@@ -310,7 +311,7 @@ test('#20.4 同势力稀有套装：两阶段剪枝 Top 2（~22 次 << 48 次）
     'armour.helmet': 1,
     'armour.gloves': 1,
     'armour.boots': 1,
-    'weapon.two': 2
+    'weapon.twomelee': 2
   }
 
   const queryMeta = new Map()
@@ -425,7 +426,7 @@ test('#20.4 断点续查：429 中断保留局部且按完整度排序、继续�
     'armour.helmet': 10,
     'armour.gloves': 10,
     'armour.boots': 10,
-    'weapon.two': 4
+    'weapon.twomelee': 4
   }
 
   let shouldFailOnceAt = 17 // 查完 6 项链 + 6 饰品 + elder 的 4 件防具(共16次成功，elder 7/8，crusader 3/8)后，在第 17 次触发 429
@@ -1071,6 +1072,24 @@ test('Stage 2 UI 挂载点、动作映射与组件设计红线审计', () => {
   }
 })
 
+// 基于仓库共享 PRICE_CHECK_CATEGORIES + 官方 /api/trade/data/filters 完整 type_filters.category 枚举构建白名单
+const OFFICIAL_TRADE_CATEGORY_SUPPLEMENT = Object.freeze([
+  'weapon', 'weapon.basedagger', 'weapon.basesword', 'weapon.basemace', 'weapon.basestaff',
+  'armour', 'accessory.trinket', 'gem', 'jewel.base',
+  'monster.yellowbeast', 'monster.redbeast',
+  'heistequipment', 'heistmission',
+  'viscera.head', 'viscera.arm', 'viscera.body', 'viscera.leg',
+  'currency.fossil', 'currency.heistobjective', 'currency.omen', 'currency.tattoo',
+  'microtransaction'
+])
+
+const OFFICIAL_TRADE_CATEGORIES = new Set([
+  ...Object.values(PRICE_CHECK_CATEGORIES).map((entry) => entry.category),
+  ...OFFICIAL_TRADE_CATEGORY_SUPPLEMENT
+])
+
+const OFFICIAL_TRADE_RARITIES = new Set(PRICE_CHECK_RARITY_VALUES)
+
 function buildCatalogIndex(catalogJson) {
   const itemNames = new Set()
   const itemTypes = new Set()
@@ -1105,7 +1124,15 @@ function buildCatalogIndex(catalogJson) {
   return { itemNames, itemTypes, discriminatedTypes, visceraTypes, currencySlugs, statIds }
 }
 
-test('双服官方交易目录静态交叉校验：全部策略与单品 100% 命中双服 catalog（0 拼写漂移、0 非法 slug/discriminator）', () => {
+test('双服官方交易目录静态交叉校验：全部策略与单品 100% 命中双服 catalog（0 拼写漂移、0 非法 category/slug/discriminator）', async () => {
+  assert.equal(OFFICIAL_TRADE_CATEGORIES.has('weapon.two'), false, '官方 Trade API 不存在 weapon.two，白名单严禁误收')
+  assert.equal(OFFICIAL_TRADE_CATEGORIES.has('weapon.twomelee'), true)
+  assert.equal(OFFICIAL_TRADE_CATEGORIES.has('weapon.one'), true)
+
+  const weaponSlot = INFLUENCED_SET_SLOTS.find((s) => s.id === 'weapon')
+  assert.equal(weaponSlot?.category, 'weapon.twomelee', '#20.4 武器槽位必须使用合法官方分类 weapon.twomelee')
+  assert.equal(weaponSlot?.fallbackCategory, 'weapon.one', '#20.4 武器兜底槽位必须使用合法官方分类 weapon.one')
+
   const cnCatalog = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, 'electron/modules/priceCheck/catalog.json'), 'utf8'))
   const intlCatalog = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, 'electron/modules/priceCheck/catalog.international.json'), 'utf8'))
   const challengesDoc = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, 'src/assets/data/challenges-3.30.json'), 'utf8'))
@@ -1123,6 +1150,19 @@ test('双服官方交易目录静态交叉校验：全部策略与单品 100% �
   const checkPayload = (label, serverId, payload, { cnBossVisceraSubId = '' } = {}) => {
     const idx = indexes[serverId]
     const q = payload?.query || {}
+    const typeFilters = q.filters?.type_filters?.filters || {}
+    if (typeFilters.category?.option !== undefined) {
+      const cat = String(typeFilters.category.option)
+      if (!OFFICIAL_TRADE_CATEGORIES.has(cat)) {
+        errors.push(`[${serverId}] ${label}: type_filters.category "${cat}" 不存在于官方合法分类枚举`)
+      }
+    }
+    if (typeFilters.rarity?.option !== undefined) {
+      const rarity = String(typeFilters.rarity.option)
+      if (!OFFICIAL_TRADE_RARITIES.has(rarity)) {
+        errors.push(`[${serverId}] ${label}: type_filters.rarity "${rarity}" 不存在于官方合法稀有度枚举`)
+      }
+    }
     if (q.name !== undefined) {
       if (!idx.itemNames.has(q.name)) {
         errors.push(`[${serverId}] ${label}: query.name "${q.name}" 不存在于官方目录`)
@@ -1253,12 +1293,16 @@ test('双服官方交易目录静态交叉校验：全部策略与单品 100% �
     }
   }
 
-  // 5. #20.4 6 老势力 × 8 槽位
+  // 5. #20.4 6 老势力 × 8 槽位（含 fallbackCategory 兜底分类）
   for (const inf of CLASSIC_INFLUENCES) {
     for (const slot of INFLUENCED_SET_SLOTS) {
       for (const serverId of ['cn', 'international']) {
         const payload = buildInfluencedSlotQueryPayload({ serverId, influenceKey: inf.key, category: slot.category })
         checkPayload(`CH20_INFLUENCED_SET[${inf.key}.${slot.id}]`, serverId, payload)
+        if (slot.fallbackCategory) {
+          const fallbackPayload = buildInfluencedSlotQueryPayload({ serverId, influenceKey: inf.key, category: slot.fallbackCategory })
+          checkPayload(`CH20_INFLUENCED_SET_FALLBACK[${inf.key}.${slot.id}]`, serverId, fallbackPayload)
+        }
       }
     }
   }
@@ -1294,6 +1338,82 @@ test('双服官方交易目录静态交叉校验：全部策略与单品 100% �
       }
     }
   }
+
+  // 8. 端到端遍历 marketQueryService 全部 A 类策略实际发出的 Query Payload（含 #20.4 武器 >5C 触发 weapon.one 兜底分支）
+  const emittedCategories = new Set()
+  const mockCatalog = createMockL1Catalog()
+  for (const server of [
+    { id: 'cn', label: '国服', origin: 'https://poe.game.qq.com', league: 'S31赛季' },
+    { id: 'international', label: '国际服', origin: 'https://www.pathofexile.com', league: 'Covens' }
+  ]) {
+    const queryMeta = new Map()
+    const svcTradeClient = createMockTradeClient({
+      search({ query, seq }) {
+        const cat = query?.query?.filters?.type_filters?.filters?.category?.option
+        if (cat !== undefined) {
+          emittedCategories.add(cat)
+          if (!OFFICIAL_TRADE_CATEGORIES.has(cat)) {
+            errors.push(`[${server.id}] marketQueryService.search#${seq}: 非法 type_filters.category "${cat}"`)
+          }
+        }
+        const id = `qaudit_${server.id}_${seq}`
+        queryMeta.set(id, query)
+        return { id, total: 5, result: ['a1', 'a2', 'a3', 'a4', 'a5'] }
+      },
+      fetch({ queryId }) {
+        const q = queryMeta.get(queryId)
+        const cat = q?.query?.filters?.type_filters?.filters?.category?.option
+        // 让 weapon.twomelee 报价 8C (>5C)，主动触发 weapon.one ×2 兜底查询，验证两条分支均合法且 8/8 槽位跑通
+        const price = cat === 'weapon.twomelee' ? 8 : 2
+        return {
+          result: [1, 2, 3, 4, 5].map((n) => makeListingEntry(`a${n}`, price, 'chaos', { hideoutToken: `ht_${queryId}_${n}` }))
+        }
+      }
+    })
+    const auditService = new ChallengeMarketQueryService({
+      server,
+      tradeClient: svcTradeClient,
+      auth: { getStatus: () => ({ authenticated: true, league: server.league, accountName: '' }) },
+      cnPriceDbProvider: server.id === 'cn' ? { getCachedCatalogSync: () => mockCatalog } : null,
+      poeNinjaPriceProvider: server.id === 'international' ? { getCachedCatalogSync: () => mockCatalog } : null,
+      waitImpl: async () => {}
+    })
+
+    for (const strategyId of [
+      'ch20_unique',
+      'ch20_influence',
+      'ch20_influenced_set',
+      'ch19_25_corrupted_card',
+      'ch23_unique_maps',
+      'ch25_tainted_currency',
+      'ch28_league_boss',
+      'ch34_pinnacle_boss',
+      'ch39_uber_boss',
+      'ch22_viscera'
+    ]) {
+      const res = await auditService.runMarketQuery({ strategyId, topK: 1, forceRefresh: true })
+      assert.equal(res.ok, true, `[${server.id}] 策略 ${strategyId} 应成功执行`)
+      if (strategyId === 'ch20_influenced_set') {
+        assert.equal(res.sets.length, 2)
+        assert.equal(res.sets[0].queriedSlots, 8)
+        assert.equal(res.sets[1].queriedSlots, 8)
+        const weaponRes = res.sets[0].slots.find((s) => s.slotId === 'weapon')
+        assert.equal(weaponRes?.usedFallback, true, 'weapon.twomelee > 5C 时应自动回退 weapon.one ×2')
+        assert.equal(weaponRes?.category, 'weapon.one')
+      }
+    }
+    const singleInfRes = await auditService.runMarketQuery({
+      strategyId: 'ch20_influenced_set',
+      specificInfluence: 'shaper',
+      forceRefresh: true
+    })
+    assert.equal(singleInfRes.ok, true)
+    assert.equal(singleInfRes.sets[0].queriedSlots, 8)
+  }
+
+  assert.ok(emittedCategories.has('weapon.twomelee'), '端到端审计必须实际覆盖 weapon.twomelee')
+  assert.ok(emittedCategories.has('weapon.one'), '端到端审计必须实际覆盖 weapon.one 兜底')
+  assert.equal(emittedCategories.has('weapon.two'), false, '绝不可发出非法分类 weapon.two')
 
   assert.deepEqual(errors, [], `双服官方交易目录静态交叉校验发现漂移项：\n${errors.join('\n')}`)
 })

@@ -1111,22 +1111,23 @@ function handleClose() {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 5px;
+  gap: 4px 3px;
   padding-bottom: 6px;
   border-bottom: 1px solid var(--border-lighter);
 }
 
 .influence-bar__label {
-  font-size: 11.5px;
+  font-size: 11px;
   color: var(--text-secondary);
-  margin-right: 2px;
+  margin-right: 1px;
+  white-space: nowrap;
 }
 
 .influence-bar__btn {
   margin-left: 0 !important;
-  padding: 2px 8px;
+  padding: 1px 6px;
   height: 22px;
-  font-size: 11.5px;
+  font-size: 11px;
 }
 
 .market-progress {
