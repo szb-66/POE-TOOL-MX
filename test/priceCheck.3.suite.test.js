@@ -500,7 +500,7 @@ test('查价浮窗首个状态完成渲染后才显示以避免空壳闪烁', as
   const createBody = overlay.match(/create\(snapshot,[\s\S]*?\n  \}/)?.[0] || ''
 
   assert.match(createBody, /this\.pendingShowCursor = display\.needsReveal \? \{ \.\.\.cursor \} : null[\s\S]*this\.publish\(\)/)
-  assert.match(createBody, /if \(\(this\.loadingRendered \|\| \(this\.immediateRevealPending && this\.rendererMounted\)\) && this\.pendingShowCursor\) \{[\s\S]*this\.showPreparedWindow/)
+  assert.match(createBody, /if \(this\.loadingRendered && this\.pendingShowCursor\) \{[\s\S]*this\.showPreparedWindow/)
   assert.match(overlay, /markRendered\(contents, generation\)[\s\S]*this\.window\.webContents !== contents[\s\S]*generation !== this\.displayGeneration[\s\S]*this\.showPreparedWindow/)
   assert.match(overlay, /contentRendered = false[\s\S]*setBackgroundThrottling\(false\)[\s\S]*this\.publish\(\)/)
   assert.doesNotMatch(overlay, /setBackgroundThrottling\(true\)/)

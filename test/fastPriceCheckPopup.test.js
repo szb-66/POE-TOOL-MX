@@ -282,7 +282,7 @@ test('approximateStat: 2-gram 倒排剪枝在大词库下亚毫秒/数毫秒级�
   assert.equal(expired.timedOut, true)
 })
 
-test('overlay: immediateReveal 零握手即刻弹窗，关闭即推送干净骨架重置帧且永不启用背景节流', async (t) => {
+test('overlay: create 等待渲染握手绝不揭幕空窗，关闭与 prepareForRecapture 均推干净 idle 重置帧且永不启用背景节流', async (t) => {
   const { manager, instances } = createOverlayTestHarness()
   manager.prepare()
   const win = instances[0]
@@ -293,17 +293,16 @@ test('overlay: immediateReveal 零握手即刻弹窗，关闭即推送干净骨�
   manager.markRendered(win.webContents, null)
   assert.equal(manager.rendererMounted, true)
 
-  // 1. immediateReveal=true 立即显示浮窗（不等 markRendered 回执）
+  // 1. 即使传入 immediateReveal=true，create() 也必须等待渲染层匹配 displayGeneration 的握手回执，绝不提前亮出 idle 黑屏或旧 DOM
   manager.create({ status: 'parsing', shortcut: 'Ctrl+D', preview: { title: '猎首', subtitle: '皮革腰带' } }, { reposition: true, immediateReveal: true })
-  assert.equal(win.isVisible(), true, 'immediateReveal 应在 create() 同步阶段立刻显示浮窗')
-  assert.equal(manager.presentation.isInteractive(), false, '骨架首帧不抢焦点')
-  assert.equal(manager.focusSession.round.shown, true)
+  assert.equal(win.isVisible(), false, '未收到渲染层当前代际握手前不得同步揭幕窗口')
+  assert.equal(manager.presentation.isInteractive(), false)
 
-  // 2. 渲染回执到达后无缝升级交互态且不重复 showInactive
-  const showCountBeforeRendered = win.calls.filter(([name]) => name === 'showInactive').length
-  manager.markRendered(win.webContents, manager.displayGeneration)
+  // 2. 渲染回执到达后立即显示并升级交互态
+  assert.equal(manager.markRendered(win.webContents, manager.displayGeneration), true)
+  assert.equal(win.isVisible(), true)
   assert.equal(manager.presentation.isInteractive(), true)
-  assert.equal(win.calls.filter(([name]) => name === 'showInactive').length, showCountBeforeRendered)
+  assert.equal(manager.focusSession.round.shown, true)
 
   // 3. 关闭时立即停泊并向渲染进程发送干净 idle 重置帧，绝不切回 backgroundThrottling=true
   win.webContents.sent.length = 0
@@ -312,6 +311,7 @@ test('overlay: immediateReveal 零握手即刻弹窗，关闭即推送干净骨�
   const resetCall = win.webContents.sent.find(([channel, snap]) => channel === 'price-check-overlay-state' && snap?.status === 'idle')
   assert.ok(resetCall, 'close() 应推送干净 idle 重置帧以清除上一件装备残影')
   assert.equal(resetCall[2]?.generation, null)
+  assert.equal(resetCall[2]?.reset, true)
   assert.equal(win.throttlingCalls.includes(true), false, '查价浮窗绝不再切回 setBackgroundThrottling(true)')
   for (const [, opts] of win.ignoreMouseCalls) {
     assert.notEqual(opts?.forward, true)
@@ -351,6 +351,109 @@ test('overlay: immediateReveal 零握手即刻弹窗，关闭即推送干净骨�
 
   const idleDom = await renderState({ status: 'idle', shortcut: 'Ctrl+D' })
   assert.equal(idleDom('main.content').length, 0, 'idle 重置态应彻底清空主内容 DOM 避免残影')
+})
+
+test('overlay+service: prepareForRecapture 彻底清空旧物品快照与 DOM，阻断后台重推与 retryLastCapture 串台，且焦点恢复失败直接归因 GAME_NOT_FOREGROUND', async () => {
+  const { manager, instances } = createOverlayTestHarness()
+  const { catalog, status } = await loadTradeCatalog()
+  let restoreResult = true
+  let restoreDelayMs = 0
+  let restoreCalls = 0
+  manager.restoreGameFocus = async () => {
+    restoreCalls += 1
+    if (restoreDelayMs > 0) await new Promise((r) => setTimeout(r, restoreDelayMs))
+    return restoreResult
+  }
+
+  let captureCalls = 0
+  let nextClip = '物品类别: 项链\n稀 有 度: 传奇\n信念之砧\n琥珀护身符\n--------\n物品等级: 84'
+  let now = 10_000
+  const service = new PriceCheckService({
+    auth: { getStatus: () => ({ authenticated: true, accountName: 'Tester' }) },
+    client: {
+      server: { id: 'cn', label: '国服' },
+      clearCache() {},
+      async search() { return { id: 'q_anvil', total: 0, result: [] } },
+      async fetch() { return { result: [] } }
+    },
+    catalog,
+    catalogStatus: status,
+    now: () => now,
+    overlay: manager,
+    captureClipboard: async () => {
+      captureCalls += 1
+      return nextClip
+    }
+  })
+  service.updateRuntime({ enabled: true, league: 'S31赛季', shortcut: 'Ctrl+D', queryImmediately: false })
+
+  const win = instances[0]
+  win.emit('ready-to-show')
+  await new Promise((r) => setTimeout(r, 25))
+  manager.markRendered(win.webContents, null)
+
+  // 1. 先查「信念之砧」并完成渲染进入交互态
+  const first = service.triggerHotkeyCapture()
+  await first.promise
+  assert.equal(manager.getState()?.model?.identity?.name, '信念之砧')
+  assert.equal(manager.markRendered(win.webContents, manager.displayGeneration), true)
+  assert.equal(manager.presentation.isInteractive(), true)
+  assert.equal(win.isVisible(), true)
+
+  // 2. prepareForRecapture 必须清空 this.snapshot、递增 snapshotVersion 并立即向渲染层推送 reset idle 帧
+  const versionBefore = manager.snapshotVersion
+  win.webContents.sent.length = 0
+  const recaptureInfo = manager.prepareForRecapture()
+  assert.equal(recaptureInfo.wasInteractive, true)
+  assert.equal(win.isVisible(), false)
+  assert.equal(manager.getState(), null, 'prepareForRecapture 后 overlay.getState() 必须立即为 null')
+  assert.equal(manager.snapshotVersion, versionBefore + 1)
+  const resetFrame = win.webContents.sent.find(([ch, snap, meta]) => (
+    ch === 'price-check-overlay-state' && snap?.status === 'idle' && meta?.reset === true && meta?.generation === null
+  ))
+  assert.ok(resetFrame, 'prepareForRecapture 必须向渲染层发送 reset idle 帧清空旧 DOM')
+
+  // 3. 捕获窗口期内后台 updateOverlay({ dcRate }) 绝不再把「信念之砧」重推给渲染层
+  win.webContents.sent.length = 0
+  service.updateOverlay({ dcRate: { valid: true, value: 210, source: 'cn-price-db' } })
+  assert.equal(win.webContents.sent.length, 0, 'prepareForRecapture 清空快照后，后台局部 updateOverlay 不得重推旧物品')
+
+  // 4. 清除 service.latest 后调用 retryLastCapture() 不得从 overlay.getState() 捞回「信念之砧」重查
+  service.latest = null
+  service.lastItemText = ''
+  const retryOutcome = await service.retryLastCapture({ league: 'S31赛季' })
+  assert.equal(retryOutcome?.closed, true, '无有效新物品时 retryLastCapture 应安全关闭而非捞回旧物品')
+
+  // 5. 再次打开「信念之砧」进入交互态，随后焦点恢复超时/失败 -> 必须按 GAME_NOT_FOREGROUND 明确归因，绝不盲发 Ctrl+C
+  now += 1000
+  const second = service.triggerHotkeyCapture()
+  await second.promise
+  manager.markRendered(win.webContents, manager.displayGeneration)
+  assert.equal(manager.presentation.isInteractive(), true)
+
+  restoreResult = false
+  const capturesBeforeFailedFocus = captureCalls
+  now += 1000
+  const third = service.triggerHotkeyCapture()
+  await third.promise
+  assert.equal(captureCalls, capturesBeforeFailedFocus, '焦点恢复明确失败时严禁盲发 Ctrl+C')
+  assert.equal(manager.getState()?.status, 'error')
+  assert.equal(manager.getState()?.error?.code, CHAOS_ERROR_CODES.GAME_NOT_FOREGROUND)
+  assert.equal(manager.getState()?.error?.details?.foregroundStage, 'focus_restore')
+
+  // 6. 焦点恢复耗时 320ms（超过旧 250ms 阈值但在新 700ms 放宽范围内）且成功 -> 等待短稳态间隔后正常捕获「点金石」
+  manager.markRendered(win.webContents, manager.displayGeneration)
+  restoreResult = true
+  restoreDelayMs = 320
+  nextClip = '物品类别: 可堆叠通货\n稀 有 度: 通货\n点金石\n--------\n堆叠数量: 12/20'
+  now += 1000
+  const t0 = Date.now()
+  const fourth = service.triggerHotkeyCapture()
+  await fourth.promise
+  const elapsed = Date.now() - t0
+  assert.ok(elapsed >= 340, `焦点恢复(320ms) + 稳态等待(30ms) 应完整生效（实测 ${elapsed}ms）`)
+  assert.equal(manager.getState()?.model?.identity?.type, '点金石', '焦点恢复稳态后应准确展示点金石，零信念之砧串台')
+  assert.ok(restoreCalls >= 2)
 })
 
 test('clipboardCapture: 单次原子捕获省去重复前台校验，返回 23/24 时立刻还原原剪贴板', async () => {

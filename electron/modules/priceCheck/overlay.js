@@ -34,6 +34,8 @@ const SIDE_WING_REVEAL_FALLBACK_MS = 350
 const DEFAULT_SIDE_WING_HEIGHT = 360
 const NATIVE_PRIME_DELAY_MS = 16
 const RENDER_HANDSHAKE_TIMEOUT_MS = 1500
+const DEFAULT_FOCUS_RESTORE_TIMEOUT_MS = 700
+const FOCUS_RESTORE_SETTLE_DELAY_MS = 30
 
 function safeSetTimeout(callback, delayMs) {
   return typeof setTimeout === 'function' ? setTimeout(callback, delayMs) : null
@@ -116,12 +118,16 @@ export class PriceCheckOverlayManager {
     restoreGameFocus = async () => false,
     focusSession = null,
     onClose = null,
+    onRenderTimeout = null,
+    logger = console,
     commandLine = null,
     renderTimeoutMs = RENDER_HANDSHAKE_TIMEOUT_MS
   } = {}) {
     this.window = null
     this.snapshot = null
     this.onClose = typeof onClose === 'function' ? onClose : null
+    this.onRenderTimeout = typeof onRenderTimeout === 'function' ? onRenderTimeout : null
+    this.logger = logger || console
     this.commandLine = commandLine
     this.renderTimeoutMs = Number.isFinite(Number(renderTimeoutMs)) && Number(renderTimeoutMs) > 0
       ? Number(renderTimeoutMs)
@@ -689,6 +695,14 @@ export class PriceCheckOverlayManager {
         this.parkSideWingWindow({ resetState: true })
       }
     })
+    window.webContents?.on?.('did-start-loading', () => {
+      if (this.window === window) this.handleRendererNavigationStart(window)
+    })
+    window.webContents?.on?.('did-start-navigation', (_event, _url, isInPlace = false, isMainFrame = true) => {
+      if (this.window === window && isMainFrame !== false && !isInPlace) {
+        this.handleRendererNavigationStart(window)
+      }
+    })
     window.webContents?.on?.('render-process-gone', () => {
       if (this.window === window) this.resetWindow(window, { clearSnapshot: false })
     })
@@ -720,7 +734,7 @@ export class PriceCheckOverlayManager {
       const finishPrime = setTimeout(() => {
         if (this.window !== window || window.isDestroyed()) return
         this.ready = true
-        if ((this.contentRendered || this.loadingRendered || (this.immediateRevealPending && this.rendererMounted)) && this.pendingShowCursor) {
+        if ((this.contentRendered || this.loadingRendered) && this.pendingShowCursor) {
           this.showPreparedWindow(this.pendingShowCursor)
         } else {
           this.presentation?.finishPrime?.()
@@ -756,9 +770,48 @@ export class PriceCheckOverlayManager {
     return anchor.point
   }
 
+  handleRendererNavigationStart(window) {
+    if (this.window !== window || !this.isWindowHealthy(window)) return
+    const wasVisible = Boolean(this.presentation?.isVisible?.() || this.presentation?.isInteractive?.())
+    const hadActiveSnapshot = Boolean(this.snapshot && this.snapshot.status && this.snapshot.status !== 'idle')
+    this.rendererMounted = false
+    this.contentRendered = false
+    this.loadingRendered = false
+    this.immediateRevealPending = false
+    this.statePublisher.dispose()
+    if (wasVisible) {
+      this.stopCursorMonitor()
+      this.parkSideWingWindow({ resetState: true })
+      this.presentation?.park?.()
+      this.displayGeneration = this.presentation?.generation || this.displayGeneration + 1
+      if (hadActiveSnapshot) {
+        if (!this.pendingShowCursor) {
+          const cursor = screen.getCursorScreenPoint?.()
+          this.pendingShowCursor = cursor ? { ...cursor } : { x: 0, y: 0 }
+        }
+        this.scheduleRenderWatchdog(this.displayGeneration, { reposition: false })
+      }
+    }
+    if (hadActiveSnapshot) {
+      this.publish()
+    }
+  }
+
+  sendIdleResetFrame() {
+    this.snapshotVersion += 1
+    if (this.rendererMounted && this.isWindowHealthy(this.window)) {
+      try {
+        this.window.webContents.send(
+          'price-check-overlay-state',
+          { status: 'idle', shortcut: this.lastShortcut || '' },
+          { generation: null, version: this.snapshotVersion, sideWingSessionId: this.sideWingSessionId, reset: true }
+        )
+      } catch { /* 渲染进程已销毁时忽略重置帧发送 */ }
+    }
+  }
+
   showPreparedWindow(cursor) {
-    const canRevealImmediately = this.immediateRevealPending && this.rendererMounted
-    if (!this.isWindowHealthy(this.window) || !this.ready || (!this.contentRendered && !this.loadingRendered && !canRevealImmediately)) return
+    if (!this.isWindowHealthy(this.window) || !this.ready || (!this.contentRendered && !this.loadingRendered)) return
     const round = this.focusSession.round
     if (!this.presentation?.reveal(this.displayGeneration, { focus: this.contentRendered })) return
     if (round !== this.focusSession.round || round?.closed || !this.presentation?.isVisible()) return
@@ -794,6 +847,7 @@ export class PriceCheckOverlayManager {
     const wasInteractive = Boolean(this.presentation?.isInteractive?.())
     const wasVisible = Boolean(this.presentation?.isVisible?.())
     const hadPendingShow = Boolean(this.pendingShowCursor)
+    const hadSnapshot = Boolean(this.snapshot)
     const hasSideWingActivity = Boolean(
       this.sideWing.expanded
       || this.sideWingVisible
@@ -806,6 +860,11 @@ export class PriceCheckOverlayManager {
         this.sideWingCollapseGraceUntil = 0
         this.sideWingSessionId += 1
         this.publishOverlaySideWingState()
+      }
+      if (hadSnapshot) {
+        this.statePublisher.dispose()
+        this.snapshot = null
+        this.sendIdleResetFrame()
       }
       return { hidOverlay: false, wasInteractive: false }
     }
@@ -824,10 +883,15 @@ export class PriceCheckOverlayManager {
       this.presentation?.park?.()
       this.displayGeneration = this.presentation?.generation || this.displayGeneration + 1
     }
+    this.snapshot = null
+    this.sendIdleResetFrame()
     return { hidOverlay: wasInteractive || wasVisible, wasInteractive }
   }
 
-  async ensureGameFocusBeforeCapture({ timeoutMs = 250 } = {}) {
+  async ensureGameFocusBeforeCapture({
+    timeoutMs = DEFAULT_FOCUS_RESTORE_TIMEOUT_MS,
+    settleDelayMs = FOCUS_RESTORE_SETTLE_DELAY_MS
+  } = {}) {
     const { wasInteractive } = this.prepareForRecapture()
     let restoreTask = this.pendingFocusRestore
     if (wasInteractive && !restoreTask && typeof this.restoreGameFocus === 'function') {
@@ -841,10 +905,12 @@ export class PriceCheckOverlayManager {
       restoreTask = task
     }
     if (!restoreTask) return false
-    const safeTimeoutMs = Math.max(20, Number(timeoutMs) || 250)
+    const safeTimeoutMs = Math.max(20, Number(timeoutMs) || DEFAULT_FOCUS_RESTORE_TIMEOUT_MS)
+    const safeSettleDelayMs = Math.max(0, Number.isFinite(Number(settleDelayMs)) ? Number(settleDelayMs) : FOCUS_RESTORE_SETTLE_DELAY_MS)
     let timer = null
+    let restored = false
     try {
-      return Boolean(await Promise.race([
+      restored = Boolean(await Promise.race([
         restoreTask,
         new Promise((resolve) => {
           timer = safeSetTimeout(() => resolve(false), safeTimeoutMs)
@@ -854,6 +920,13 @@ export class PriceCheckOverlayManager {
     } finally {
       safeClearTimeout(timer)
     }
+    if (restored && wasInteractive && safeSettleDelayMs > 0) {
+      await new Promise((resolve) => {
+        const settleTimer = safeSetTimeout(resolve, safeSettleDelayMs)
+        settleTimer?.unref?.()
+      })
+    }
+    return restored
   }
 
   create(snapshot, { reposition = true, immediateReveal = false } = {}) {
@@ -917,7 +990,7 @@ export class PriceCheckOverlayManager {
     this.pendingShowCursor = display.needsReveal ? { ...cursor } : null
     if (!display.needsReveal) this.startCursorMonitor(cursor)
     this.publish()
-    if ((this.loadingRendered || (this.immediateRevealPending && this.rendererMounted)) && this.pendingShowCursor) {
+    if (this.loadingRendered && this.pendingShowCursor) {
       this.showPreparedWindow(this.pendingShowCursor)
     }
     if (this.pendingShowCursor) this.scheduleRenderWatchdog(this.displayGeneration, { reposition })
@@ -949,10 +1022,36 @@ export class PriceCheckOverlayManager {
         }
         return
       }
-      if (this.isWindowHealthy(watchedWindow) && this.ready) {
-        this.contentRendered = true
-        this.showPreparedWindow(this.pendingShowCursor)
+      // 重建后仍未收到渲染握手，严禁强行揭幕未完成渲染的纯黑空窗：安全停泊并记录诊断日志。
+      this.logger?.warn?.('[PriceCheckOverlay] render handshake timed out after recovery; parking window instead of revealing blank overlay', {
+        generation,
+        recoveryAttempts: this.renderRecoveryAttempts,
+        rendererMounted: this.rendererMounted,
+        status: this.snapshot?.status || ''
+      })
+      try {
+        this.onRenderTimeout?.({
+          generation,
+          recoveryAttempts: this.renderRecoveryAttempts,
+          rendererMounted: this.rendererMounted,
+          status: this.snapshot?.status || ''
+        })
+      } catch { /* 诊断回调异常不影响安全停泊 */ }
+      this.focusSession.reset()
+      this.stopCursorMonitor()
+      this.statePublisher.dispose()
+      this.contentRendered = false
+      this.immediateRevealPending = false
+      this.pendingShowCursor = null
+      this.parkSideWingWindow({ resetState: true })
+      this.sideWingCollapseGraceUntil = 0
+      this.sideWingSessionId += 1
+      if (this.isWindowHealthy(watchedWindow)) {
+        this.presentation?.park?.()
+        this.displayGeneration = this.presentation?.generation || this.displayGeneration + 1
       }
+      this.snapshot = null
+      this.sendIdleResetFrame()
     }, this.renderTimeoutMs)
     timer?.unref?.()
     this.renderWatchdog = timer
@@ -969,6 +1068,13 @@ export class PriceCheckOverlayManager {
     if (!this.isWindowHealthy(this.window) || this.window.webContents !== contents) return false
     this.rendererMounted = true
     this.loadingRendered = false
+    if (generation === null) {
+      // 首次挂载（或重载后重新挂载）握手到达时，若主进程存在未确认的活动快照，主动补推一次避免 did-finish-load 早于异步路由挂载丢帧。
+      if (this.snapshot && this.snapshot.status && this.snapshot.status !== 'idle' && !this.contentRendered) {
+        this.publish()
+      }
+      return false
+    }
     if (!Number.isSafeInteger(generation) || generation !== this.displayGeneration) {
       return false
     }
@@ -1167,16 +1273,7 @@ export class PriceCheckOverlayManager {
       // 隐藏停泊后立即清空为干净轻量骨架帧，杜绝下次弹窗残留上一件物品旧残影。
       this.presentation?.park()
       this.displayGeneration = this.presentation?.generation || this.displayGeneration + 1
-      this.snapshotVersion += 1
-      if (this.rendererMounted) {
-        try {
-          this.window.webContents.send(
-            'price-check-overlay-state',
-            { status: 'idle', shortcut: this.lastShortcut || '' },
-            { generation: null, version: this.snapshotVersion, sideWingSessionId: this.sideWingSessionId, reset: true }
-          )
-        } catch { /* 渲染进程已销毁时忽略重置帧发送 */ }
-      }
+      this.sendIdleResetFrame()
     } else if (this.window) {
       this.resetWindow(this.window, { clearSnapshot: false })
     }

@@ -2008,7 +2008,20 @@ export class PriceCheckService {
       if (this.overlay?.needsFocusRestoreBeforeCapture?.()) {
         promise = Promise.resolve(this.overlay.ensureGameFocusBeforeCapture())
           .catch(() => false)
-          .then(() => this.captureClipboard())
+          .then((restored) => {
+            if (!restored) {
+              throw new ChaosRecipeError(
+                CHAOS_ERROR_CODES.GAME_NOT_FOREGROUND,
+                '游戏窗口当前不在前台，请切回游戏后重试',
+                {
+                  exitCode: 23,
+                  foregroundStage: 'focus_restore',
+                  foregroundBranch: 'overlay_focus_restore_failed'
+                }
+              )
+            }
+            return this.captureClipboard()
+          })
       } else {
         this.overlay?.prepareForRecapture?.()
         promise = Promise.resolve(this.captureClipboard())
@@ -2117,7 +2130,18 @@ export class PriceCheckService {
       try {
         if (!preCapture) {
           if (this.overlay?.needsFocusRestoreBeforeCapture?.()) {
-            await this.overlay.ensureGameFocusBeforeCapture()
+            const restored = await this.overlay.ensureGameFocusBeforeCapture()
+            if (!restored) {
+              throw new ChaosRecipeError(
+                CHAOS_ERROR_CODES.GAME_NOT_FOREGROUND,
+                '游戏窗口当前不在前台，请切回游戏后重试',
+                {
+                  exitCode: 23,
+                  foregroundStage: 'focus_restore',
+                  foregroundBranch: 'overlay_focus_restore_failed'
+                }
+              )
+            }
           } else {
             this.overlay?.prepareForRecapture?.()
           }

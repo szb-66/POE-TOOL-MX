@@ -289,8 +289,12 @@ test('查价悬浮窗在 render-process-gone、isCrashed、unresponsive、did-fa
   }
 })
 
-test('查价悬浮窗渲染握手超时后自动重建一次，若重建后仍超时且已就绪则降级直接显示', () => {
+test('查价悬浮窗渲染握手超时后自动重建一次，若重建后仍超时则安全停泊并记诊断日志，绝不强行揭幕纯黑空窗', () => {
   const { manager, instances, flushTimersByDelay } = createOverlayHarness({ renderTimeoutMs: 1500 })
+  const timeoutEvents = []
+  const warnLogs = []
+  manager.onRenderTimeout = (info) => timeoutEvents.push(info)
+  manager.logger = { warn: (...args) => warnLogs.push(args) }
 
   manager.prepare()
   const win1 = instances[0]
@@ -305,15 +309,18 @@ test('查价悬浮窗渲染握手超时后自动重建一次，若重建后仍�
   assert.equal(win1.isDestroyed(), true)
   assert.equal(instances.length, 2)
 
-  // 重建窗口就绪但仍不发 markRendered -> 第二次超时降级直接显示，不再卡死隐藏态
+  // 重建窗口就绪但仍不发 markRendered -> 第二次超时严禁强行揭幕空窗，必须安全停泊并记录诊断日志
   const win2 = instances[1]
   win2.emit('ready-to-show')
   flushTimersByDelay(16)
   assert.equal(win2.isVisible(), false)
   flushTimersByDelay(1500)
-  assert.equal(win2.isVisible(), true)
-  assert.equal(manager.presentation.isInteractive(), true)
-  assert.deepEqual(win2.alwaysOnTopCalls.at(-1), [true, 'screen-saver'])
+  assert.equal(win2.isVisible(), false, '未收到渲染握手时严禁强行揭幕空窗')
+  assert.equal(manager.presentation.isInteractive(), false)
+  assert.equal(manager.getState(), null, '超时安全停泊后应清空残留快照')
+  assert.equal(timeoutEvents.length, 1)
+  assert.equal(timeoutEvents[0].recoveryAttempts, 1)
+  assert.equal(warnLogs.length, 1)
 
   manager.destroy()
 })

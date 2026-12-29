@@ -267,6 +267,75 @@ test('问题一回归：重启冷态首次直驱查价期间后台 refreshCatalo
   assert.equal(lastResetFrame?.[2]?.reset, true)
 })
 
+test('重载生命周期回归：did-start-loading/主框架非页内导航立即复位握手态、隐藏未就绪窗口，并在异步路由挂载后自动补推快照', async () => {
+  const { manager, instances } = createOverlayHarness()
+  manager.prepare()
+  const win = instances[0]
+  let loadingMainFrame = false
+  win.webContents.isLoadingMainFrame = () => loadingMainFrame
+
+  win.emit('ready-to-show')
+  await new Promise((r) => setTimeout(r, 25))
+  manager.markRendered(win.webContents, null)
+  assert.equal(manager.ready, true)
+  assert.equal(manager.rendererMounted, true)
+
+  // 1. 正常展示「信念之砧」
+  manager.create({
+    status: 'ready',
+    league: 'S31赛季',
+    model: { identity: { name: '信念之砧', type: '琥珀护身符' } }
+  }, { reposition: false })
+  assert.equal(win.isVisible(), false, '未收到渲染握手前不提前揭幕')
+  assert.equal(manager.markRendered(win.webContents, manager.displayGeneration), true)
+  assert.equal(win.isVisible(), true)
+  assert.equal(manager.presentation.isInteractive(), true)
+
+  // 2. 页内 hash 导航（isInPlace=true）和子帧导航（isMainFrame=false）不得误复位握手态
+  win.webContents.emit('did-start-navigation', {}, 'http://localhost/#other', true, true)
+  win.webContents.emit('did-start-navigation', {}, 'about:blank', false, false)
+  assert.equal(manager.rendererMounted, true)
+  assert.equal(manager.contentRendered, true)
+  assert.equal(win.isVisible(), true)
+
+  // 3. 主框架重载（Vite 热刷新）触发 did-start-loading：必须立即复位标志位并安全隐藏窗口，不把空窗留在屏幕上
+  loadingMainFrame = true
+  win.webContents.sent.length = 0
+  win.webContents.emit('did-start-loading')
+  assert.equal(manager.rendererMounted, false)
+  assert.equal(manager.contentRendered, false)
+  assert.equal(manager.loadingRendered, false)
+  assert.equal(win.isVisible(), false, '重载期间必须先安全隐藏等待新挂载')
+
+  // 4. 重载进行中用户发起新查价（带 immediateReveal: true）：绝不得揭幕正在加载的空窗
+  manager.create({
+    status: 'parsing',
+    league: 'S31赛季',
+    preview: { title: '点金石', subtitle: '可堆叠通货' }
+  }, { reposition: true, immediateReveal: true })
+  assert.equal(win.isVisible(), false, '重载未完成前即使 immediateReveal=true 也绝不揭幕空窗')
+
+  // 5. Chromium 先触发 did-finish-load（异步路由组件尚未挂载 -> 这次推送会丢失），随后新挂载组件发送 markRendered(contents, null)
+  loadingMainFrame = false
+  win.webContents.emit('did-finish-load')
+  const countAfterFinishLoad = win.webContents.sent.length
+  assert.equal(countAfterFinishLoad, 1, 'did-finish-load 触发一次推送（实际运行中懒加载路由可能尚未监听）')
+  assert.equal(win.isVisible(), false)
+
+  // 6. 新挂载 Vue 组件发送首次挂载握手 markRendered(contents, null)：主进程检测到仍有未确认活动快照，必须主动补推一次！
+  assert.equal(manager.markRendered(win.webContents, null), false)
+  assert.equal(manager.rendererMounted, true)
+  assert.equal(win.webContents.sent.length, countAfterFinishLoad + 1, '首次挂载握手到达后主进程必须主动补推活动快照')
+  assert.equal(win.webContents.sent.at(-1)?.[1]?.preview?.title, '点金石')
+  assert.equal(win.isVisible(), false, '补推后仍须等待渲染层确认当前 displayGeneration')
+
+  // 7. 渲染层渲染完成回传匹配 displayGeneration -> 窗口立刻正常显示
+  assert.equal(manager.markRendered(win.webContents, manager.displayGeneration), true)
+  assert.equal(win.isVisible(), true)
+  assert.equal(manager.presentation.isInteractive(), true)
+  manager.destroy()
+})
+
 test('问题二回归：宿主侧 listingLocalizer 覆盖禁断之火/肉、涂油、星团、技能/辅助、冲突词缀与属性汉化，且兼容旧云端规则沙箱与 loadMore', async () => {
   const entries = buildSampleDictionaryEntries()
   const localizer = createListingLocalizer(entries)
@@ -438,11 +507,14 @@ test('问题二回归：宿主侧 listingLocalizer 覆盖禁断之火/肉、涂�
   assert.equal(secondPageListing.itemPreview.modGroups[0].mods[1].text, '无法被冰冻')
 })
 
-test('前端浮窗回归：非 reset 的 idle 帧不会清空主体，且无 model/error 降级态渲染兜底占位而非黑屏', async () => {
+test('前端浮窗回归：非 reset 的 idle 帧不会清空主体，可见空屏具备自愈兜底且无 model/error 降级态渲染兜底占位而非黑屏', async () => {
   const overlayVueSource = readRepoFile('src/domains/priceCheck/PriceCheckOverlayView.vue')
   assert.match(overlayVueSource, /snapshotVersion < latestSnapshotVersion/)
   assert.match(overlayVueSource, /snapshot\?\.status === 'idle' && !isExplicitReset/)
   assert.match(overlayVueSource, /若未自动刷新，请回到游戏重新按查价快捷键重试/)
+  assert.match(overlayVueSource, /scheduleVisibleIdleSelfHeal/)
+  assert.match(overlayVueSource, /overlay-empty-fallback/)
+  assert.match(overlayVueSource, /visibilitychange/)
 
   const rootDir = fileURLToPath(new URL('..', import.meta.url))
   const server = await createServer({
