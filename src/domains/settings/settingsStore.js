@@ -408,15 +408,21 @@ export const useSettingsStore = defineStore('settings', () => {
     }
   }
 
-  function updateCombatAssist(config) {
+  function updateCombatAssist(config, { immediateLocalPersist = false } = {}) {
     const candidate = normalizeCombatAssist(config)
+    const previousSnapshot = immediateLocalPersist ? normalizeCombatAssist(combatAssist.value) : null
+    if (immediateLocalPersist) {
+      // 校准/对齐记录变更时立即同步落盘，杜绝刚对齐完即关闭或重启应用导致的异步 IPC 窗口丢配置
+      combatAssist.value = candidate
+      saveSettings()
+    }
     const commit = async () => {
       try {
         const potionResult = await electronApi.combat.updatePotionConfig(candidate)
         if (!potionResult?.success) throw new Error(potionResult?.error?.message || potionResult?.error || '战斗辅助配置同步失败')
         const loopResult = await electronApi.combat.updateLoopConfig(candidate)
         if (!loopResult?.success) {
-          await electronApi.combat.updatePotionConfig(combatAssist.value)?.catch(rollbackError => {
+          await electronApi.combat.updatePotionConfig(previousSnapshot || combatAssist.value)?.catch(rollbackError => {
             console.warn('[settingsStore] 回滚战斗药剂配置失败:', rollbackError)
           })
           throw new Error(loopResult?.error?.message || loopResult?.error || '主动触发配置同步失败')
@@ -429,6 +435,10 @@ export const useSettingsStore = defineStore('settings', () => {
         }
         return { success: true, config: JSON.parse(JSON.stringify(combatAssist.value)), revision }
       } catch (error) {
+        if (immediateLocalPersist && previousSnapshot) {
+          combatAssist.value = previousSnapshot
+          saveSettings()
+        }
         return { success: false, error: error?.message || '战斗辅助配置同步失败' }
       }
     }
@@ -868,7 +878,8 @@ export const useSettingsStore = defineStore('settings', () => {
         const combatAssistMigrated = Boolean(
           data.combatAssist && typeof data.combatAssist === 'object' && (
             !Object.hasOwn(data.combatAssist, 'autoPauseInSafeZone') ||
-            Number(data.combatAssist.potionResponseVersion) !== COMBAT_POTION_RESPONSE_VERSION
+            Number(data.combatAssist.potionResponseVersion) !== COMBAT_POTION_RESPONSE_VERSION ||
+            Boolean(data.combatAssist.autoFlask?.calibration && !data.combatAssist.autoFlask?.calibrationsByServer)
           )
         )
         combatAssist.value = migrateLegacyCombatAssist(data.combatAssist)

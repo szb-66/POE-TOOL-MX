@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url'
 import {
   createDefaultCombatAreaGate,
   evaluateCombatAreaGate,
+  getAutoFlaskServerCalibration,
   normalizeCombatAssist,
   validateLoopAssist,
   validatePortalAssist,
@@ -202,13 +203,21 @@ function writeJsonAtomically(filePath, value) {
 
 function combatRuntimeConfig(config, timing = latestAutomationTiming, areaGate = latestAreaGate) {
   runtimeWriteSequence += 1
+  const serverId = resolveServerId()
   const speedSnapshot = typeof sharedAutomationSpeedProfileService !== 'undefined'
     ? sharedAutomationSpeedProfileService.getSnapshot({ operationType: 'combat' })
     : { environmentKey: 'default', profile: null }
+  const scopedCalibration = typeof getAutoFlaskServerCalibration === 'function'
+    ? getAutoFlaskServerCalibration(config?.autoFlask, serverId)
+    : (config?.autoFlask?.calibrationsByServer?.[serverId] ?? config?.autoFlask?.calibration ?? null)
+  const runtimeAutoFlask = config?.autoFlask && typeof config.autoFlask === 'object'
+    ? { ...config.autoFlask, calibration: scopedCalibration }
+    : config?.autoFlask
   return {
     ...config,
+    ...(runtimeAutoFlask !== undefined ? { autoFlask: runtimeAutoFlask } : {}),
     ...timing,
-    server_id: resolveServerId(),
+    server_id: serverId,
     environment_key: speedSnapshot.environmentKey,
     ...(speedSnapshot.profile ? { adaptive_profile: speedSnapshot.profile } : {}),
     paused_by_area: Boolean(areaGate?.paused),

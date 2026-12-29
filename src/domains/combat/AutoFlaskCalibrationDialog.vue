@@ -14,13 +14,18 @@
       <div class="flask-calibration-top">
         <div class="flask-calibration-meta">
           <div class="flask-calibration-tags">
-            <el-tag size="small" :type="hasCustomCalibration ? 'success' : 'info'">
-              {{ hasCustomCalibration ? '已使用自定义校准' : `${serverLabel}默认自动定位` }}
+            <el-tag size="small" :type="isAligned ? 'success' : 'info'">
+              {{ statusTagText }}
             </el-tag>
-            <el-tag v-if="clientSizeText" size="small" type="info">{{ clientSizeText }}</el-tag>
+            <el-tag v-if="clientSizeText && !isAligned" size="small" type="info">{{ clientSizeText }}</el-tag>
           </div>
           <p class="flask-calibration-desc">
-            外框对齐各药剂底部黑色进度槽（绿色实线为已启用槽位，左半段高亮为核心检测区）；优先点击下方「自动对齐」，若与实机槽位有偏差再点「手动对齐」。
+            <template v-if="isAligned">
+              外框对齐各药剂底部黑色进度槽（绿色实线为已启用槽位，左半段高亮为核心检测区）；当前对齐配置已持久保存，重启后自动生效。
+            </template>
+            <template v-else>
+              外框对齐各药剂底部黑色进度槽（绿色实线为已启用槽位，左半段高亮为核心检测区）；优先点击下方「自动对齐」，若与实机槽位有偏差再点「手动对齐」。
+            </template>
           </p>
         </div>
         <CalibrationVisualExample
@@ -66,6 +71,15 @@
         <p class="flask-preview-placeholder__sub">截取完成后将自动返回本界面。</p>
       </div>
 
+      <div v-else-if="isAligned" class="flask-preview-placeholder is-aligned">
+        <p class="flask-preview-placeholder__title">
+          当前已对齐，重启后直接生效，无需重复对齐
+        </p>
+        <p class="flask-preview-placeholder__sub">
+          {{ alignedPlaceholderHint }}
+        </p>
+      </div>
+
       <div v-else class="flask-preview-placeholder is-ready">
         <p class="flask-preview-placeholder__title">
           请先进入《流放之路 1》游戏画面，并保持左下角 5 个药瓶完整可见
@@ -87,7 +101,7 @@
             手动对齐
           </el-button>
           <el-button
-            v-if="hasCustomCalibration"
+            v-if="isAligned"
             :disabled="busy"
             @click="resetCalibration"
           >
@@ -102,7 +116,7 @@
             :disabled="pickingRegion"
             @click="capturePreview()"
           >
-            {{ preview ? '重新自动对齐' : '自动对齐' }}
+            {{ preview || isAligned ? '重新自动对齐' : '自动对齐' }}
           </el-button>
         </div>
       </div>
@@ -118,17 +132,21 @@ import { currentServer } from '@/utils/serverContext.js'
 import CalibrationVisualExample from '@/components/configuration/CalibrationVisualExample.vue'
 import {
   calibrateFlaskBarFromPickedRegion,
-  estimateFlaskBarGeometry,
-  normalizeFlaskBarCalibration
+  estimateFlaskBarGeometry
 } from '../../../shared/poeHudGeometry.js'
+import {
+  formatAutoFlaskAlignmentStatus,
+  formatAutoFlaskResolution
+} from '../../../shared/combatAssist.js'
 
 const props = defineProps({
   modelValue: { type: Boolean, default: false },
   calibration: { type: Object, default: null },
+  alignmentRecord: { type: Object, default: null },
   slots: { type: Array, default: () => [] }
 })
 
-const emit = defineEmits(['update:modelValue', 'update:calibration'])
+const emit = defineEmits(['update:modelValue', 'update:calibration', 'update:alignment-record'])
 
 const loadingPreview = ref(false)
 const pickingRegion = ref(false)
@@ -138,12 +156,26 @@ const preview = ref(null)
 const busy = computed(() => loadingPreview.value || pickingRegion.value)
 const serverId = computed(() => (currentServer.id === 'international' ? 'international' : 'cn'))
 const serverLabel = computed(() => (serverId.value === 'international' ? '国际服' : '国服'))
-const hasCustomCalibration = computed(() => Boolean(normalizeFlaskBarCalibration(props.calibration)))
+const alignmentStatus = computed(() => formatAutoFlaskAlignmentStatus({
+  calibration: props.calibration,
+  alignmentRecord: props.alignmentRecord,
+  clientRect: preview.value?.clientRect || null
+}))
+const hasCustomCalibration = computed(() => alignmentStatus.value.custom)
+const isAligned = computed(() => alignmentStatus.value.aligned)
+const statusTagText = computed(() => (
+  alignmentStatus.value.aligned ? alignmentStatus.value.label : `${serverLabel.value}默认自动定位`
+))
+const alignedPlaceholderHint = computed(() => {
+  const res = alignmentStatus.value.resolution
+  const scopeText = res ? `（分辨率 ${res}）` : ''
+  return `上次对齐配置已持久保存${scopeText}，重启后直接生效，无需重复对齐；仅更换分辨率或发现偏移时再进入游戏点击重新对齐。`
+})
 
 const clientSizeText = computed(() => {
   const rect = preview.value?.clientRect
   if (!rect) return ''
-  return `${rect.width}×${rect.height}`
+  return formatAutoFlaskResolution(rect)
 })
 
 const overlaySlots = computed(() => {
@@ -195,6 +227,19 @@ function resolveOverrideCalibration(overrideCalibration) {
     return overrideCalibration
   }
   return undefined
+}
+
+function buildAlignmentRecord(mode, clientRect) {
+  return {
+    mode,
+    resolution: formatAutoFlaskResolution(clientRect),
+    verifiedAt: new Date().toISOString()
+  }
+}
+
+function commitAlignment(nextCalibration, nextRecord) {
+  emit('update:alignment-record', nextRecord ? { ...nextRecord } : null)
+  emit('update:calibration', nextCalibration ? { ...nextCalibration } : null)
 }
 
 async function capturePreview(overrideCalibration = undefined, options = {}) {
@@ -249,17 +294,21 @@ async function capturePreview(overrideCalibration = undefined, options = {}) {
       if (alignment.matched && alignment.calibration) {
         if (isAutoAlignAction && alignment.withinDefaultTolerance) {
           finalCalibration = null
-          if (hasCustomCalibration.value) {
-            emit('update:calibration', null)
+          const wasCustom = hasCustomCalibration.value
+          commitAlignment(null, buildAlignmentRecord('auto-default', bounds.clientRect))
+          if (wasCustom) {
             ElMessage.success(`已自动对齐 5 槽进度条并恢复${serverLabel.value}默认定位`)
           } else {
-            ElMessage.success('已自动对齐 5 槽进度条')
+            ElMessage.success('已自动对齐 5 槽进度条，重启后自动生效')
           }
         } else {
           finalCalibration = alignment.calibration
-          emit('update:calibration', alignment.calibration)
+          const recordMode = isAutoAlignAction
+            ? 'auto-custom'
+            : (options?.sourceMode === 'manual' ? 'manual' : 'auto-custom')
+          commitAlignment(alignment.calibration, buildAlignmentRecord(recordMode, bounds.clientRect))
           if (isAutoAlignAction) {
-            ElMessage.success('已按实机画面自动校准 5 槽进度条位置')
+            ElMessage.success('已按实机画面自动校准 5 槽进度条位置，重启后自动生效')
           }
         }
       } else if (isAutoAlignAction) {
@@ -318,10 +367,10 @@ async function pickFlaskBarRegion() {
       errorMessage.value = calibrated.error || '框选区域不符合药剂栏比例，请重新框选 1~5 号药剂栏'
       return
     }
-    emit('update:calibration', calibrated.calibration)
+    commitAlignment(calibrated.calibration, buildAlignmentRecord('manual', activeClientRect))
     ElMessage.success('药剂栏对齐比例已保存，换分辨率或移动窗口仍会自动跟随')
     pickingRegion.value = false
-    await capturePreview(calibrated.calibration, { alignMode: 'refine' })
+    await capturePreview(calibrated.calibration, { alignMode: 'refine', sourceMode: 'manual' })
   } catch (error) {
     errorMessage.value = error?.message || '框选校准失败，请重试'
   } finally {
@@ -332,7 +381,7 @@ async function pickFlaskBarRegion() {
 function resetCalibration() {
   if (busy.value) return
   errorMessage.value = ''
-  emit('update:calibration', null)
+  commitAlignment(null, null)
   if (preview.value?.clientRect) {
     const geometry = estimateFlaskBarGeometry(preview.value.clientRect, {
       serverId: serverId.value,
@@ -508,6 +557,11 @@ function resetCalibration() {
   border-radius: 8px;
   border: 1px dashed var(--border-base);
   background: var(--bg-secondary);
+
+  &.is-aligned {
+    border-style: solid;
+    border-color: color-mix(in srgb, #22c55e 35%, var(--border-base));
+  }
 }
 
 .flask-preview-placeholder__title {

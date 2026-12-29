@@ -14,13 +14,19 @@ import {
   createDefaultCombatAssist,
   evaluateCombatAreaGate,
   findAutoFlaskLoopKeyConflicts,
+  formatAutoFlaskAlignmentStatus,
+  formatAutoFlaskResolution,
   formatCombatAreaGateStatus,
+  getAutoFlaskServerAlignmentRecord,
+  getAutoFlaskServerCalibration,
   hasEnabledAutoFlaskSlot,
   hasEnabledLoopItem,
   hasEnabledPotionEngineTask,
   hasEnabledPotionResource,
   migrateLegacyCombatAssist,
+  normalizeAutoFlaskAlignmentRecord,
   normalizeCombatAssist,
+  setAutoFlaskServerAlignment,
   validateAutoFlaskAssist,
   validateCombatAssist,
   validateLoopAssist,
@@ -317,6 +323,7 @@ test('IPC 仅开启自动喝药启停透传 server_id，以及 player-death 死�
     writeJsonFileSyncSafe,
     createDefaultCombatAreaGate,
     evaluateCombatAreaGate,
+    getAutoFlaskServerCalibration,
     normalizeCombatAssist,
     validateLoopAssist,
     validatePortalAssist,
@@ -700,7 +707,12 @@ test('AutoFlaskCalibrationDialog 真实消费 { success: true, selectedRegion } 
       }
     },
     calibrateFlaskBarFromPickedRegion,
-    emit: (event, payload) => emitted.push([event, payload]),
+    formatAutoFlaskResolution,
+    buildAlignmentRecord: (mode, rect) => ({ mode, resolution: formatAutoFlaskResolution(rect), verifiedAt: '2026-12-29T09:00:00.000Z' }),
+    commitAlignment: (nextCal, nextRecord) => {
+      emitted.push(['update:alignment-record', nextRecord ? { ...nextRecord } : null])
+      emitted.push(['update:calibration', nextCal ? { ...nextCal } : null])
+    },
     ElMessage: { success: text => messages.push(text) },
     capturePreview: async (cal, opts) => { previewCalls.push([cal, opts]) }
   }
@@ -718,15 +730,21 @@ test('AutoFlaskCalibrationDialog 真实消费 { success: true, selectedRegion } 
     captureImage: false,
     minimumSize: { width: 60, height: 3 }
   })
-  assert.equal(emitted.length, 1)
-  assert.equal(emitted[0][0], 'update:calibration')
+  assert.equal(emitted.length, 2)
+  assert.equal(emitted[0][0], 'update:alignment-record')
   assert.deepEqual(emitted[0][1], {
+    mode: 'manual',
+    resolution: '1920×1080',
+    verifiedAt: '2026-12-29T09:00:00.000Z'
+  })
+  assert.equal(emitted[1][0], 'update:calibration')
+  assert.deepEqual(emitted[1][1], {
     barLeft: 312,
     barWidth: 216,
     barTopFromBottom: 12,
     barBottomFromBottom: 5
   })
-  assert.deepEqual(JSON.parse(JSON.stringify(previewCalls)), [[emitted[0][1], { alignMode: 'refine' }]])
+  assert.deepEqual(JSON.parse(JSON.stringify(previewCalls)), [[emitted[1][1], { alignMode: 'refine', sourceMode: 'manual' }]])
   assert.equal(messages.length, 1)
 })
 
@@ -747,6 +765,7 @@ test('AutoFlaskCalibrationDialog 打开与重开不自动截屏/框选，仅主�
   const propsState = {
     modelValue: false,
     calibration: { ...customCalibration },
+    alignmentRecord: { mode: 'manual', resolution: '1920×1111', verifiedAt: '2026-12-29T08:00:00.000Z' },
     slots: [
       { index: 0, enabled: false, key: '1', group: 'independent' },
       { index: 1, enabled: true, key: '2', group: 'A' },
@@ -774,15 +793,18 @@ test('AutoFlaskCalibrationDialog 打开与重开不自动截屏/框选，仅主�
     watch: (source, cb) => { watchers.push({ source, cb }) },
     defineProps: () => propsState,
     defineEmits: () => (event, payload) => {
-      emitted.push([event, payload])
-      if (event === 'update:calibration') propsState.calibration = payload
+      const cloned = payload && typeof payload === 'object' ? JSON.parse(JSON.stringify(payload)) : payload
+      emitted.push([event, cloned])
+      if (event === 'update:calibration') propsState.calibration = cloned
+      if (event === 'update:alignment-record') propsState.alignmentRecord = cloned
     },
     ElMessage: { success: text => messages.push(text) },
     currentServer,
     CalibrationVisualExample: {},
     calibrateFlaskBarFromPickedRegion,
     estimateFlaskBarGeometry,
-    normalizeFlaskBarCalibration,
+    formatAutoFlaskAlignmentStatus,
+    formatAutoFlaskResolution,
     electronApi: {
       window: {
         getGameClientBounds: async () => {
@@ -816,7 +838,7 @@ test('AutoFlaskCalibrationDialog 打开与重开不自动截屏/框选，仅主�
   }
 
   vm.runInNewContext(
-    `${scriptBody}\nglobalThis.__api = { capturePreview, pickFlaskBarRegion, resetCalibration, preview, errorMessage, overlaySlots }`,
+    `${scriptBody}\nglobalThis.__api = { capturePreview, pickFlaskBarRegion, resetCalibration, preview, errorMessage, overlaySlots, isAligned, statusTagText, alignedPlaceholderHint }`,
     sandbox
   )
 
@@ -837,6 +859,9 @@ test('AutoFlaskCalibrationDialog 打开与重开不自动截屏/框选，仅主�
   assert.equal(calls.pick.length, 0, '打开弹窗时严禁自动调用 pickScreenRegion')
   assert.equal(sandbox.__api.errorMessage.value, '', '打开弹窗时应清理上次残留报错')
   assert.equal(sandbox.__api.preview.value, null)
+  assert.equal(sandbox.__api.isAligned.value, true)
+  assert.equal(sandbox.__api.statusTagText.value, '已对齐（自定义校准 · 1920×1111）')
+  assert.match(sandbox.__api.alignedPlaceholderHint.value, /上次对齐配置已持久保存（分辨率 1920×1111），重启后直接生效，无需重复对齐/)
 
   // 2. 关闭后再次打开弹窗：同样零截屏、零隐藏界面
   triggerModelValue(false)
@@ -852,10 +877,21 @@ test('AutoFlaskCalibrationDialog 打开与重开不自动截屏/框选，仅主�
   assert.equal(calls.capture[0].flaskVisualAlign?.mode, 'auto')
   assert.equal(calls.capture[0].flaskVisualAlign?.calibration, null, '重新自动对齐必须以默认几何为先验，不得死锁沿用旧歪斜校准')
   assert.equal(propsState.calibration, null, '视觉匹配在默认容差内时应自动清除旧歪斜自定义校准')
+  assert.equal(propsState.alignmentRecord?.mode, 'auto-default', '命中默认容差时应持久化 auto-default 验证记录')
+  assert.equal(propsState.alignmentRecord?.resolution, '1920×1080')
+  assert.ok(propsState.alignmentRecord?.verifiedAt)
+  assert.equal(sandbox.__api.isAligned.value, true)
+  assert.equal(sandbox.__api.statusTagText.value, '已对齐（自动定位 · 1920×1080）')
   assert.equal(sandbox.__api.preview.value?.geometry?.source, 'default')
   assert.equal(sandbox.__api.overlaySlots.value.length, 5)
 
-  // 3b. 视觉匹配检测到真实偏移（如超宽屏黑边）：自动写入精准对齐校准
+  // 3a. 模拟重启后未截图再打开弹窗：即使 calibration=null，仍清晰回显「已对齐（自动定位 · 1920×1080）」与无需重复对齐提示
+  sandbox.__api.preview.value = null
+  assert.equal(sandbox.__api.isAligned.value, true)
+  assert.equal(sandbox.__api.statusTagText.value, '已对齐（自动定位 · 1920×1080）')
+  assert.match(sandbox.__api.alignedPlaceholderHint.value, /上次对齐配置已持久保存（分辨率 1920×1080），重启后直接生效，无需重复对齐/)
+
+  // 3b. 视觉匹配检测到真实偏移（如超宽屏黑边）：自动写入精准对齐校准并记录 auto-custom
   nextFlaskAlignment = {
     matched: true,
     score: 0.74,
@@ -865,14 +901,18 @@ test('AutoFlaskCalibrationDialog 打开与重开不自动截屏/框选，仅主�
   }
   await sandbox.__api.capturePreview()
   assert.deepEqual(propsState.calibration, { barLeft: 340, barWidth: 217, barTopFromBottom: 10, barBottomFromBottom: 3.5 })
+  assert.equal(propsState.alignmentRecord?.mode, 'auto-custom')
+  assert.equal(sandbox.__api.statusTagText.value, '已对齐（自定义校准 · 1920×1080）')
   assert.equal(sandbox.__api.preview.value?.geometry?.source, 'custom')
 
-  // 3c. 画面被遮挡/加载屏未识别到 5 槽：给出明确提示且不乱写畸形校准
+  // 3c. 画面被遮挡/加载屏未识别到 5 槽：给出明确提示且不乱写畸形校准或覆盖既有对齐记录
   const prevCalibrationBeforeOccluded = propsState.calibration
+  const prevRecordBeforeOccluded = propsState.alignmentRecord
   nextFlaskAlignment = { matched: false, reason: 'not-found', score: 0 }
   await sandbox.__api.capturePreview()
   assert.match(sandbox.__api.errorMessage.value, /未能从当前画面清晰识别 5 个药剂进度槽/)
   assert.deepEqual(propsState.calibration, prevCalibrationBeforeOccluded, '未识别到 5 槽时不得写入畸形校准')
+  assert.deepEqual(propsState.alignmentRecord, prevRecordBeforeOccluded, '未识别到 5 槽时不得覆盖既有对齐记录')
 
   // 4. 截取过静态预览后关闭再重开：保留静态图且绝不重新自动截屏
   const capturesBeforeReopen = calls.capture.length
@@ -881,11 +921,16 @@ test('AutoFlaskCalibrationDialog 打开与重开不自动截屏/框选，仅主�
   assert.equal(calls.capture.length, capturesBeforeReopen, '重开弹窗时不得重新自动触发截屏')
   assert.ok(sandbox.__api.preview.value?.previewUrl)
 
-  // 5. 点击「恢复默认」：不调用 captureRegionPreview，原地按默认参数重算叠加框
+  // 5. 点击「恢复默认」：不调用 captureRegionPreview，一并清除自定义校准与对齐记录，并原地按默认参数重算叠加框
   sandbox.__api.resetCalibration()
   assert.equal(calls.capture.length, capturesBeforeReopen, '恢复默认不应触发多余的切屏重截')
+  assert.equal(emitted.at(-2)?.[0], 'update:alignment-record')
+  assert.equal(emitted.at(-2)?.[1], null)
   assert.equal(emitted.at(-1)?.[0], 'update:calibration')
   assert.equal(emitted.at(-1)?.[1], null)
+  assert.equal(propsState.alignmentRecord, null)
+  assert.equal(sandbox.__api.isAligned.value, false)
+  assert.equal(sandbox.__api.statusTagText.value, '国服默认自动定位')
   assert.equal(sandbox.__api.preview.value?.geometry?.source, 'default', '已有静态预览图时应原地按默认参数更新叠加框')
 
   // 6. 点击「手动对齐」：触发框选并在保存成功后截取最新预览（refine 模式）
@@ -894,6 +939,7 @@ test('AutoFlaskCalibrationDialog 打开与重开不自动截屏/框选，仅主�
   assert.equal(calls.pick.length, 1)
   assert.equal(calls.capture.length, capturesBeforeReopen + 1, '框选成功后自动截取一次预览展示最新对齐效果')
   assert.equal(calls.capture.at(-1).flaskVisualAlign?.mode, 'refine')
+  assert.equal(propsState.alignmentRecord?.mode, 'manual')
   assert.equal(sandbox.__api.preview.value?.geometry?.source, 'custom')
 })
 
@@ -1149,4 +1195,163 @@ print("OK")
   } finally {
     fs.rmSync(tempDir, { recursive: true, force: true })
   }
+})
+
+test('autoFlask 按区服隔离校准与验证记录、老配置单份 calibration 自动迁移与 Python 端跨服隔离', () => {
+  // 1. 老配置仅有国服单份 calibration（barLeft >= 284）：自动迁移到 cn，绝不污染 international
+  const legacyCn = normalizeCombatAssist({
+    autoFlask: {
+      calibration: { barLeft: 318.2, barWidth: 217, barTopFromBottom: 10, barBottomFromBottom: 3.5 }
+    }
+  })
+  assert.deepEqual(getAutoFlaskServerCalibration(legacyCn.autoFlask, 'cn'), {
+    barLeft: 318.2,
+    barWidth: 217,
+    barTopFromBottom: 10,
+    barBottomFromBottom: 3.5
+  })
+  assert.equal(getAutoFlaskServerCalibration(legacyCn.autoFlask, 'international'), null)
+
+  // 2. 老配置仅有国际服单份 calibration（barLeft < 284）：自动迁移到 international，绝不污染 cn
+  const legacyIntl = normalizeCombatAssist({
+    autoFlask: {
+      calibration: { barLeft: 256.5, barWidth: 217, barTopFromBottom: 10, barBottomFromBottom: 3.5 }
+    }
+  })
+  assert.deepEqual(getAutoFlaskServerCalibration(legacyIntl.autoFlask, 'international'), {
+    barLeft: 256.5,
+    barWidth: 217,
+    barTopFromBottom: 10,
+    barBottomFromBottom: 3.5
+  })
+  assert.equal(getAutoFlaskServerCalibration(legacyIntl.autoFlask, 'cn'), null)
+
+  // 3. 国服写入 auto-default（calibration=null + alignmentRecord），国际服写入 manual 自定义校准，重启后严格隔离且均保留
+  let autoFlask = createDefaultCombatAssist().autoFlask
+  autoFlask = setAutoFlaskServerAlignment(autoFlask, 'cn', {
+    calibration: null,
+    alignmentRecord: { mode: 'auto-default', resolution: '3840x2160', verifiedAt: '2026-12-29T09:00:00.000Z' }
+  })
+  autoFlask = setAutoFlaskServerAlignment(autoFlask, 'international', {
+    calibration: { barLeft: 262, barWidth: 217, barTopFromBottom: 10, barBottomFromBottom: 3.5 },
+    alignmentRecord: { mode: 'manual', resolution: { width: 1920, height: 1111 }, verifiedAt: '2026-12-29T09:05:00.000Z' }
+  })
+
+  // 模拟落盘后重启重新 normalizeCombatAssist
+  const restored = normalizeCombatAssist(JSON.parse(JSON.stringify({ autoFlask })))
+  assert.equal(getAutoFlaskServerCalibration(restored.autoFlask, 'cn'), null)
+  assert.deepEqual(getAutoFlaskServerAlignmentRecord(restored.autoFlask, 'cn'), {
+    mode: 'auto-default',
+    resolution: '3840×2160',
+    verifiedAt: '2026-12-29T09:00:00.000Z'
+  })
+  assert.equal(
+    formatAutoFlaskAlignmentStatus({
+      calibration: getAutoFlaskServerCalibration(restored.autoFlask, 'cn'),
+      alignmentRecord: getAutoFlaskServerAlignmentRecord(restored.autoFlask, 'cn')
+    }).label,
+    '已对齐（自动定位 · 3840×2160）'
+  )
+
+  assert.deepEqual(getAutoFlaskServerCalibration(restored.autoFlask, 'international'), {
+    barLeft: 262,
+    barWidth: 217,
+    barTopFromBottom: 10,
+    barBottomFromBottom: 3.5
+  })
+  assert.deepEqual(getAutoFlaskServerAlignmentRecord(restored.autoFlask, 'international'), {
+    mode: 'manual',
+    resolution: '1920×1111',
+    verifiedAt: '2026-12-29T09:05:00.000Z'
+  })
+  assert.equal(
+    formatAutoFlaskAlignmentStatus({
+      calibration: getAutoFlaskServerCalibration(restored.autoFlask, 'international'),
+      alignmentRecord: getAutoFlaskServerAlignmentRecord(restored.autoFlask, 'international')
+    }).label,
+    '已对齐（自定义校准 · 1920×1111）'
+  )
+
+  // 4. 在国服恢复默认仅清国服，不得影响国际服已保存校准
+  const cnReset = setAutoFlaskServerAlignment(restored.autoFlask, 'cn', { calibration: null, alignmentRecord: null })
+  assert.equal(getAutoFlaskServerAlignmentRecord(cnReset, 'cn'), null)
+  assert.deepEqual(getAutoFlaskServerCalibration(cnReset, 'international'), {
+    barLeft: 262,
+    barWidth: 217,
+    barTopFromBottom: 10,
+    barBottomFromBottom: 3.5
+  })
+  assert.equal(getAutoFlaskServerAlignmentRecord(cnReset, 'international')?.mode, 'manual')
+
+  // 5. Python 端 _resolve_auto_flask_calibration 严格按 server_id 读取
+  const pyOut = execFileSync(PYTHON_EXE, ['-c', `
+import importlib.util, json
+spec = importlib.util.spec_from_file_location("combat_assist", r"${path.join(ROOT, 'src/assets/scripts/combat_assist_template.py')}")
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+cfg = json.loads(r'''${JSON.stringify(restored.autoFlask)}''')
+assert mod._resolve_auto_flask_calibration(cfg, "cn") is None
+assert mod._resolve_auto_flask_calibration(cfg, "international")["barLeft"] == 262
+print("OK")
+`], { encoding: 'utf8', timeout: 15000 })
+  assert.equal(pyOut.trim(), 'OK')
+})
+
+test('自动喝药对齐变更立即同步落盘（绕过 150ms 防抖与异步 IPC 窗口），刚对齐立刻重启不丢失', async () => {
+  // 1. 验证 CombatView.vue 对齐更新绕过 150ms 防抖并透传 immediateLocalPersist: true，且喝药页回显简洁状态
+  const combatView = readSource('src/domains/combat/CombatView.vue')
+  assert.match(combatView, /auto-flask-alignment-status/)
+  assert.match(combatView, /function flushAutoFlaskAlignmentImmediately\(\)[\s\S]*?clearTimeout\(saveTimer\)[\s\S]*?saveCombatConfig\(\{\s*immediateLocalPersist:\s*true\s*\}\)/)
+
+  // 2. 验证 settingsStore.updateCombatAssist 在 immediateLocalPersist: true 下于异步 IPC 完成前已同步写入 localStorage
+  const storeSource = readSource('src/domains/settings/settingsStore.js')
+  const fnMatch = storeSource.match(/function updateCombatAssist\(config,\s*\{\s*immediateLocalPersist = false\s*\}\s*=\s*\{\}\)\s*\{[\s\S]*?\n  \}/)
+  assert.ok(fnMatch, 'settingsStore 应实现支持 immediateLocalPersist 的 updateCombatAssist')
+
+  let resolvePotionIpc
+  const pendingPotionPromise = new Promise(resolve => { resolvePotionIpc = resolve })
+  const storageMap = new Map()
+  const combatAssist = { value: createDefaultCombatAssist() }
+  const saveCalls = []
+  const sandbox = {
+    combatAssist,
+    combatConfigRevision: 0,
+    combatCommitQueue: Promise.resolve(),
+    normalizeCombatAssist,
+    saveSettings: () => {
+      const payload = JSON.stringify({ combatAssist: combatAssist.value })
+      storageMap.set('settings', payload)
+      saveCalls.push(JSON.parse(payload))
+    },
+    electronApi: {
+      combat: {
+        updatePotionConfig: () => pendingPotionPromise,
+        updateLoopConfig: async () => ({ success: true })
+      }
+    },
+    console
+  }
+  vm.runInNewContext(`${fnMatch[0]}\nglobalThis.__update = updateCombatAssist`, sandbox)
+
+  const nextCombat = createDefaultCombatAssist()
+  nextCombat.autoFlask = setAutoFlaskServerAlignment(nextCombat.autoFlask, 'cn', {
+    calibration: null,
+    alignmentRecord: { mode: 'auto-default', resolution: '3840×2160', verifiedAt: '2026-12-29T09:10:00.000Z' }
+  })
+
+  // 发起保存但故意不 resolve 异步 IPC，模拟用户在对齐成功瞬间立刻重启应用
+  const pendingCommit = sandbox.__update(nextCombat, { immediateLocalPersist: true })
+  assert.equal(saveCalls.length, 1, 'immediateLocalPersist: true 应在等待异步 IPC 返回前立即同步落盘')
+  const persistedBeforeIpc = normalizeCombatAssist(JSON.parse(storageMap.get('settings')).combatAssist)
+  assert.deepEqual(getAutoFlaskServerAlignmentRecord(persistedBeforeIpc.autoFlask, 'cn'), {
+    mode: 'auto-default',
+    resolution: '3840×2160',
+    verifiedAt: '2026-12-29T09:10:00.000Z'
+  })
+
+  // 正常完成 IPC 后仍保持一致
+  resolvePotionIpc({ success: true, config: persistedBeforeIpc, revision: 1 })
+  const commitResult = await pendingCommit
+  assert.equal(commitResult.success, true)
+  assert.equal(getAutoFlaskServerAlignmentRecord(combatAssist.value.autoFlask, 'cn')?.mode, 'auto-default')
 })

@@ -5,6 +5,10 @@ export const COMBAT_POTION_RESPONSE_VERSION = 2
 export const AUTO_FLASK_SLOT_COUNT = 5
 export const AUTO_FLASK_DEFAULT_KEYS = Object.freeze(['1', '2', '3', '4', '5'])
 export const AUTO_FLASK_GROUPS = Object.freeze(['independent', 'A', 'B'])
+export const AUTO_FLASK_SERVER_IDS = Object.freeze(['cn', 'international'])
+export const AUTO_FLASK_ALIGNMENT_MODES = Object.freeze(['auto-default', 'auto-custom', 'manual'])
+// 国服默认 barLeft=313、国际服默认 barLeft=255，中点 284 用于旧单份自定义校准的自动区服归属迁移。
+const AUTO_FLASK_LEGACY_SERVER_SPLIT_BAR_LEFT = 284
 
 const LEGACY_POTION_DEFAULTS = Object.freeze({
   scanIntervalMs: 100,
@@ -27,6 +31,49 @@ const DEFAULT_RESOURCE = {
 const COMBAT_OVERRIDE_AREA_IDS = new Set(['Menagerie'])
 const SAFE_ZONE_AREA_IDS = new Set(['SanctumFoyer'])
 
+export function resolveAutoFlaskServerId(serverId = 'cn') {
+  return String(serverId || '').trim().toLowerCase() === 'international' ? 'international' : 'cn'
+}
+
+export function formatAutoFlaskResolution(input) {
+  if (!input) return ''
+  if (typeof input === 'object') {
+    const width = Number(input.width)
+    const height = Number(input.height)
+    if (Number.isFinite(width) && Number.isFinite(height) && width >= 100 && height >= 100) {
+      return `${Math.round(width)}×${Math.round(height)}`
+    }
+    return ''
+  }
+  const match = String(input).trim().match(/^(\d{3,5})\s*[x×X]\s*(\d{3,5})$/)
+  if (!match) return ''
+  const width = Number(match[1])
+  const height = Number(match[2])
+  if (!Number.isFinite(width) || !Number.isFinite(height) || width < 100 || height < 100) return ''
+  return `${width}×${height}`
+}
+
+export function normalizeAutoFlaskAlignmentRecord(raw) {
+  if (!raw || typeof raw !== 'object') return null
+  const mode = AUTO_FLASK_ALIGNMENT_MODES.includes(raw.mode) ? raw.mode : ''
+  if (!mode) return null
+  const resolution = formatAutoFlaskResolution(raw.resolution)
+  let verifiedAt = ''
+  if (raw.verifiedAt !== undefined && raw.verifiedAt !== null && raw.verifiedAt !== '') {
+    const parsed = typeof raw.verifiedAt === 'number'
+      ? new Date(raw.verifiedAt)
+      : new Date(String(raw.verifiedAt))
+    if (!Number.isNaN(parsed.getTime())) {
+      verifiedAt = parsed.toISOString()
+    }
+  }
+  return {
+    mode,
+    resolution,
+    verifiedAt
+  }
+}
+
 export function createDefaultAutoFlaskSlots() {
   return AUTO_FLASK_DEFAULT_KEYS.map((key, index) => ({
     index,
@@ -40,8 +87,75 @@ export function createDefaultAutoFlask() {
   return {
     scanIntervalMs: 25,
     calibration: null,
+    calibrationsByServer: {
+      cn: null,
+      international: null
+    },
+    alignmentRecordsByServer: {
+      cn: null,
+      international: null
+    },
     slots: createDefaultAutoFlaskSlots()
   }
+}
+
+export function getAutoFlaskServerCalibration(autoFlask, serverId = 'cn') {
+  if (!autoFlask || typeof autoFlask !== 'object') return null
+  const sid = resolveAutoFlaskServerId(serverId)
+  if (autoFlask.calibrationsByServer && typeof autoFlask.calibrationsByServer === 'object') {
+    return normalizeFlaskBarCalibration(autoFlask.calibrationsByServer[sid])
+  }
+  const legacy = normalizeFlaskBarCalibration(autoFlask.calibration)
+  if (!legacy) return null
+  const inferred = legacy.barLeft < AUTO_FLASK_LEGACY_SERVER_SPLIT_BAR_LEFT ? 'international' : 'cn'
+  return inferred === sid ? legacy : null
+}
+
+export function getAutoFlaskServerAlignmentRecord(autoFlask, serverId = 'cn') {
+  if (!autoFlask || typeof autoFlask !== 'object') return null
+  const sid = resolveAutoFlaskServerId(serverId)
+  if (autoFlask.alignmentRecordsByServer && typeof autoFlask.alignmentRecordsByServer === 'object') {
+    return normalizeAutoFlaskAlignmentRecord(autoFlask.alignmentRecordsByServer[sid])
+  }
+  return normalizeAutoFlaskAlignmentRecord(autoFlask.alignmentRecord)
+}
+
+export function setAutoFlaskServerAlignment(autoFlask, serverId = 'cn', {
+  calibration = undefined,
+  alignmentRecord = undefined
+} = {}) {
+  const normalized = normalizeAutoFlask(autoFlask)
+  const sid = resolveAutoFlaskServerId(serverId)
+  const nextCalibrations = { ...normalized.calibrationsByServer }
+  const nextRecords = { ...normalized.alignmentRecordsByServer }
+  if (calibration !== undefined) {
+    nextCalibrations[sid] = normalizeFlaskBarCalibration(calibration)
+  }
+  if (alignmentRecord !== undefined) {
+    nextRecords[sid] = normalizeAutoFlaskAlignmentRecord(alignmentRecord)
+  }
+  return {
+    ...normalized,
+    calibration: nextCalibrations[sid] || null,
+    calibrationsByServer: nextCalibrations,
+    alignmentRecordsByServer: nextRecords
+  }
+}
+
+export function formatAutoFlaskAlignmentStatus({ calibration = null, alignmentRecord = null, clientRect = null } = {}) {
+  const customCal = normalizeFlaskBarCalibration(calibration)
+  const record = normalizeAutoFlaskAlignmentRecord(alignmentRecord)
+  const resolution = formatAutoFlaskResolution(clientRect) || record?.resolution || ''
+  if (customCal) {
+    const label = resolution ? `已对齐（自定义校准 · ${resolution}）` : '已对齐（自定义校准）'
+    return { aligned: true, custom: true, resolution, label, mode: record?.mode || 'manual', record }
+  }
+  if (record) {
+    const modeLabel = record.mode === 'auto-default' ? '自动定位' : '自定义校准'
+    const label = resolution ? `已对齐（${modeLabel} · ${resolution}）` : `已对齐（${modeLabel}）`
+    return { aligned: true, custom: false, resolution, label, mode: record.mode, record }
+  }
+  return { aligned: false, custom: false, resolution, label: '', mode: '', record: null }
 }
 
 export function createDefaultCombatAssist() {
@@ -116,9 +230,47 @@ function normalizeAutoFlask(raw) {
       group: normalizeAutoFlaskGroup(source?.group)
     }
   })
+
+  const legacyCalibration = normalizeFlaskBarCalibration(raw?.calibration)
+  const hasScopedCalibrations = Boolean(raw?.calibrationsByServer && typeof raw.calibrationsByServer === 'object')
+  const calibrationsByServer = { cn: null, international: null }
+  if (hasScopedCalibrations) {
+    for (const sid of AUTO_FLASK_SERVER_IDS) {
+      calibrationsByServer[sid] = normalizeFlaskBarCalibration(raw.calibrationsByServer[sid])
+    }
+  } else if (legacyCalibration) {
+    // 兼容老配置单份 calibration：按国服(313)/国际服(255)中点自动归属，避免跨服互相污染。
+    const targetServer = legacyCalibration.barLeft < AUTO_FLASK_LEGACY_SERVER_SPLIT_BAR_LEFT ? 'international' : 'cn'
+    calibrationsByServer[targetServer] = legacyCalibration
+  }
+
+  const hasScopedRecords = Boolean(raw?.alignmentRecordsByServer && typeof raw.alignmentRecordsByServer === 'object')
+  const alignmentRecordsByServer = { cn: null, international: null }
+  if (hasScopedRecords) {
+    for (const sid of AUTO_FLASK_SERVER_IDS) {
+      alignmentRecordsByServer[sid] = normalizeAutoFlaskAlignmentRecord(raw.alignmentRecordsByServer[sid])
+    }
+  } else {
+    const legacyRecord = normalizeAutoFlaskAlignmentRecord(raw?.alignmentRecord)
+    if (legacyRecord) {
+      const targetServer = legacyCalibration && legacyCalibration.barLeft < AUTO_FLASK_LEGACY_SERVER_SPLIT_BAR_LEFT
+        ? 'international'
+        : 'cn'
+      alignmentRecordsByServer[targetServer] = legacyRecord
+    }
+  }
+
+  const compatCalibration = hasScopedCalibrations
+    ? (legacyCalibration && Object.values(calibrationsByServer).some(cal => cal && JSON.stringify(cal) === JSON.stringify(legacyCalibration))
+        ? legacyCalibration
+        : (calibrationsByServer.cn || calibrationsByServer.international || null))
+    : legacyCalibration
+
   return {
     scanIntervalMs: positiveNumber(raw?.scanIntervalMs, defaults.scanIntervalMs, 15),
-    calibration: normalizeFlaskBarCalibration(raw?.calibration),
+    calibration: compatCalibration,
+    calibrationsByServer,
+    alignmentRecordsByServer,
     slots
   }
 }

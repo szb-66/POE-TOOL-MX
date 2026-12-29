@@ -674,6 +674,16 @@ def _clamp_box(left, top, right, bottom, client_left, client_top, client_right, 
     return l_val, t_val, r_val, b_val
 
 
+def _resolve_auto_flask_calibration(auto_flask_cfg, server_id="cn"):
+    if not isinstance(auto_flask_cfg, dict):
+        return None
+    by_server = auto_flask_cfg.get("calibrationsByServer")
+    if isinstance(by_server, dict):
+        server_key = "international" if str(server_id or "").strip().lower() == "international" else "cn"
+        return by_server.get(server_key)
+    return auto_flask_cfg.get("calibration")
+
+
 def compute_flask_bar_layout(client_bounds, server_id="cn", calibration=None):
     if not isinstance(client_bounds, dict):
         return None
@@ -1222,7 +1232,7 @@ def run_potion(config, config_path=None):
                         layout = compute_flask_bar_layout(
                             client_bounds,
                             server_id=config.get("server_id", "cn"),
-                            calibration=auto_flask_cfg.get("calibration"),
+                            calibration=_resolve_auto_flask_calibration(auto_flask_cfg, config.get("server_id", "cn")),
                         )
                         if layout:
                             try:
@@ -1318,7 +1328,7 @@ def run_potion(config, config_path=None):
                         layout = compute_flask_bar_layout(
                             client_bounds,
                             server_id=config.get("server_id", "cn"),
-                            calibration=auto_flask_cfg.get("calibration"),
+                            calibration=_resolve_auto_flask_calibration(auto_flask_cfg, config.get("server_id", "cn")),
                         )
                         if layout:
                             try:

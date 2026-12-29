@@ -221,6 +221,9 @@
                 </el-tooltip>
               </div>
               <div class="module-action">
+                <span v-if="autoFlaskAlignmentStatus.aligned" class="auto-flask-alignment-status">
+                  <i class="auto-flask-alignment-dot" aria-hidden="true" />{{ autoFlaskAlignmentStatus.label }}
+                </span>
                 <el-button plain @click="calibrationDialogOpen = true">对齐预览 / 校准</el-button>
               </div>
             </div>
@@ -261,8 +264,10 @@
 
           <AutoFlaskCalibrationDialog
             v-model="calibrationDialogOpen"
-            :calibration="config.autoFlask.calibration"
+            :calibration="currentAutoFlaskCalibration"
+            :alignment-record="currentAutoFlaskAlignmentRecord"
             :slots="config.autoFlask.slots"
+            @update:alignment-record="updateAutoFlaskAlignmentRecord"
             @update:calibration="updateAutoFlaskCalibration"
           />
         </el-card>
@@ -383,13 +388,17 @@ import { electronApi } from '@/api/electron'
 import { stopMapMechanicRoller } from '@/utils/mapMechanicRollerService'
 import MapMechanicRollerTab from './MapMechanicRollerTab.vue'
 import AutoFlaskCalibrationDialog from './AutoFlaskCalibrationDialog.vue'
-import { canUseGameInput } from '@/utils/serverContext.js'
+import { canUseGameInput, currentServer } from '@/utils/serverContext.js'
 import { commitGlobalShortcut } from '@/utils/scriptService'
 import {
   findAutoFlaskLoopKeyConflicts,
+  formatAutoFlaskAlignmentStatus,
   formatCombatAreaGateStatus,
+  getAutoFlaskServerAlignmentRecord,
+  getAutoFlaskServerCalibration,
   hasEnabledAutoFlaskSlot,
   hasEnabledPotionResource,
+  setAutoFlaskServerAlignment,
   validateAutoFlaskAssist,
   validatePotionAssist
 } from '@/utils/combatConfig.js'
@@ -438,6 +447,13 @@ onActivated(() => {
 
 const config = reactive(JSON.parse(JSON.stringify(settingsStore.combatAssist)))
 const calibrationDialogOpen = ref(false)
+const serverId = computed(() => (currentServer.id === 'international' ? 'international' : 'cn'))
+const currentAutoFlaskCalibration = computed(() => getAutoFlaskServerCalibration(config.autoFlask, serverId.value))
+const currentAutoFlaskAlignmentRecord = computed(() => getAutoFlaskServerAlignmentRecord(config.autoFlask, serverId.value))
+const autoFlaskAlignmentStatus = computed(() => formatAutoFlaskAlignmentStatus({
+  calibration: currentAutoFlaskCalibration.value,
+  alignmentRecord: currentAutoFlaskAlignmentRecord.value
+}))
 const autoFlaskLoopConflicts = computed(() => findAutoFlaskLoopKeyConflicts(config))
 const passiveAdvancedPanels = ref([])
 const passiveFrequencySummary = computed(() => (
@@ -609,12 +625,46 @@ function validateHotToggleCandidate(candidate) {
   return ''
 }
 
-function updateAutoFlaskCalibration(nextCalibration) {
-  if (!config.autoFlask) return
-  config.autoFlask.calibration = nextCalibration ? { ...nextCalibration } : null
+let pendingAlignmentFlush = false
+
+function flushAutoFlaskAlignmentImmediately() {
+  pendingAlignmentFlush = false
+  if (saveTimer != null) {
+    clearTimeout(saveTimer)
+    saveTimer = null
+  }
+  void saveCombatConfig({ immediateLocalPersist: true })
 }
 
-function saveCombatConfig() {
+function commitAutoFlaskAlignmentPatch(patch, { flushImmediately = false } = {}) {
+  if (!config.autoFlask) return
+  suppressConfigWatch = true
+  try {
+    config.autoFlask = setAutoFlaskServerAlignment(config.autoFlask, serverId.value, patch)
+  } finally {
+    suppressConfigWatch = false
+  }
+  if (flushImmediately) {
+    flushAutoFlaskAlignmentImmediately()
+    return
+  }
+  if (!pendingAlignmentFlush) {
+    pendingAlignmentFlush = true
+    queueMicrotask(() => {
+      if (pendingAlignmentFlush) flushAutoFlaskAlignmentImmediately()
+    })
+  }
+}
+
+function updateAutoFlaskAlignmentRecord(nextRecord) {
+  commitAutoFlaskAlignmentPatch({ alignmentRecord: nextRecord }, { flushImmediately: false })
+}
+
+function updateAutoFlaskCalibration(nextCalibration) {
+  commitAutoFlaskAlignmentPatch({ calibration: nextCalibration }, { flushImmediately: true })
+}
+
+function saveCombatConfig({ immediateLocalPersist = false } = {}) {
   const run = (async () => {
     inFlightSaves += 1
     try {
@@ -627,7 +677,7 @@ function saveCombatConfig() {
           return false
         }
       }
-      const result = await settingsStore.updateCombatAssist(candidate)
+      const result = await settingsStore.updateCombatAssist(candidate, { immediateLocalPersist })
       if (!result.success) {
         replaceLocalConfig(settingsStore.combatAssist)
         ElMessage.error(result.error)
@@ -957,6 +1007,23 @@ async function saveShortcut(key, value) {
 
 .auto-flask-conflict-alert {
   margin-top: 10px;
+}
+
+.auto-flask-alignment-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+.auto-flask-alignment-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #22c55e;
+  flex: 0 0 auto;
 }
 
 .loop-list { display: grid; gap: 10px; }
