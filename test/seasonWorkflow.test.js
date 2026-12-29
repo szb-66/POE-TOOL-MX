@@ -65,6 +65,7 @@ test('错峰双服切换、重复执行、后台失败补偿与独立回退', as
   const options = { backend: 'mock', invoke: (_, manifest, phase) => {
     assert.ok(path.isAbsolute(manifest))
     calls.push(phase)
+    return { ...cn.m, phase, id: 5, active: null }
   } }
   cn.approve(await cn.run(undefined, options))
   assert.deepEqual(calls, ['plan', 'fetch', 'build', 'verify'])
@@ -81,6 +82,84 @@ test('错峰双服切换、重复执行、后台失败补偿与独立回退', as
   assert.deepEqual(snapshot(locations(root, 'international')), international)
   assert.ok((await intl.run('rollback')).ok)
   assert.equal(activeSeason('international', directory), null)
+})
+
+test('同价源只换技能时本地回退不动后台，重跑核实后台且保留原修订的回退权', async t => {
+  const { make, directory } = fixture(t)
+  const { run, approve, m, source } = make('cn')
+  const original = m.sources.skills
+  const calls = []
+  let active = false
+  const backend = { backend: 'mock', invoke(_, manifest, phase) {
+    const result = { ...read(manifest), phase }
+    if (phase === 'promote') {
+      calls.push(phase)
+      if (active) return { ...result, unchanged: true }
+      active = true
+      return { ...result, id: 5 }
+    }
+    if (phase === 'rollback') {
+      calls.push(phase)
+      active = false
+      return { ...result, active: null }
+    }
+    return result
+  } }
+  const first = await run(undefined, backend)
+  approve(first)
+  assert.equal((await run('promote', backend)).backendChanged, true)
+  const replacement = source + '.updated'
+  write(replacement, { ...read(source), generatedAt: new Date().toISOString() })
+  m.sources.skills = { path: replacement, sha256: digest(replacement) }
+  const second = await run(undefined, backend)
+  approve(second)
+  assert.notEqual(second.release, first.release)
+  assert.equal((await run('promote', backend)).backendChanged, false)
+  const rollback = await run('rollback', backend)
+  assert.equal(rollback.release, first.release)
+  assert.equal(activeSeason('cn', directory).release, first.release)
+  assert.deepEqual(calls, ['promote', 'promote'])
+  m.sources.skills = original
+  approve(first)
+  const retry = await run('promote', backend)
+  assert.equal(retry.release, first.release)
+  assert.equal(retry.backend.promote.unchanged, true)
+  assert.equal(retry.reused, true)
+  active = false // Simulate a previous client having erroneously rolled back the backend.
+  const repaired = await run('promote', backend)
+  assert.equal(repaired.release, first.release)
+  assert.equal(repaired.backendChanged, true)
+  assert.equal(active, true)
+  assert.equal((await run('rollback', backend)).ok, true)
+  assert.deepEqual(calls, ['promote', 'promote', 'promote', 'promote', 'rollback'])
+  assert.equal(active, false)
+})
+
+test('后台确认后本地事务写入失败，仅补偿确实切过后台指针的调用', async t => {
+  for (const changed of [true, false]) {
+    const { root, make } = fixture(t)
+    const { run, approve, m } = make('cn')
+    write(locations(root, 'cn').site, '// existing website')
+    const calls = []
+    const options = { backend: 'mock', invoke(_, manifest, phase) {
+      calls.push(phase)
+      const result = { ...m, phase }
+      if (phase === 'promote') {
+        // Force the final atomic rename to fail after the backend acknowledges.
+        const history = path.join(path.dirname(stage.reportFile), 'history')
+        fs.mkdirSync(path.join(history, fs.readdirSync(history)[0], 'transaction.json'))
+        return changed ? { ...result, id: 5 } : { ...result, unchanged: true }
+      }
+      return { ...result, active: null }
+    } }
+    const stage = await run(undefined, options)
+    approve(stage)
+    const before = snapshot(locations(root, 'cn'))
+    const failed = await run('promote', options)
+    assert.equal(failed.ok, false)
+    assert.deepEqual(calls.slice(4), changed ? ['promote', 'rollback'] : ['promote'])
+    assert.deepEqual(snapshot(locations(root, 'cn')), before)
+  }
 })
 
 test('缺源只补失败模块，拒绝串服、未复核、篡改及变更后的清单', async t => {

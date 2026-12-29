@@ -36,7 +36,15 @@ function validate(m) {
 function backendCommand(backend, manifest, phase) {
   if (!backend) return
   if (!process.env.npm_execpath) throw new Error('请从 npm run season 启动')
-  return runProgram(process.execPath, [process.env.npm_execpath, 'run', 'season', '--', '--manifest', manifest, '--phase', phase], backend).slice(-2000)
+  const output = runProgram(process.execPath, [process.env.npm_execpath, '--silent', 'run', 'season', '--', '--manifest', manifest, '--phase', phase], backend)
+  return JSON.parse(output.trim())
+}
+
+function backendChanged(result, phase) {
+  if (result.unchanged === true) return false
+  if (result.unchanged !== undefined && result.unchanged !== false) throw new Error('后台返回的变更标记无效')
+  if (phase === 'promote' ? !result.id : !Object.hasOwn(result, 'active')) throw new Error('后台未确认活动版本变更')
+  return true
 }
 
 function website(m) {
@@ -202,26 +210,56 @@ export async function runSeason({ root = project, manifest, phase, backend, invo
     const untouched = snapshot(other)
     report.current = activeSeason(server, path.join(root, 'electron/season'))
     report.other = untouched
-    if (phase === 'promote' && fs.existsSync(verified)) report.release = read(verified).release
     report.plan = Object.fromEntries(selected.map(name => [name, specs[name]]))
     if (!phase || ['build', 'verify', 'fetch'].includes(phase)) fs.rmSync(verified, { force: true })
     const call = step => {
       if (keyOf(read(manifest)) !== keyOf(m)) throw new Error('执行中清单发生变化')
-      if (backend) report.backend[step] = invoke(backend, manifest, step)
+      if (!backend) return
+      const result = invoke(backend, manifest, step)
+      if (result?.phase !== step || Object.keys(identity).some(k => result[k] !== identity[k])) throw new Error('后台阶段或赛季身份不符')
+      report.backend[step] = result
+      return result
+    }
+    // Compensation belongs to this invocation only. Rollback ownership survives
+    // idempotent retries of the original promotion, never a sibling revision.
+    const commit = (step, entry, reuse = false) => {
+      const promoting = step === 'promote'
+      const linked = backend && (promoting || entry.backendChanged)
+      const result = linked && call(step)
+      const changed = Boolean(linked && backendChanged(result, step))
+      report.backendChanged = changed
+      try {
+        assertSnapshot(other, untouched)
+        const next = promoting
+          ? { ...entry, backend: backend || null, backendChanged: changed || (reuse && entry.backendChanged), rolledBack: false }
+          : { ...entry, rolledBack: true }
+        if (!reuse || changed) write(record, next)
+      } catch (error) {
+        if (changed) {
+          try { call(promoting ? 'rollback' : 'promote') }
+          catch (compensation) { throw new Error(error.message + '，后台补偿失败 ' + compensation.message) }
+        }
+        throw error
+      }
     }
     const transaction = fs.existsSync(record) && read(record)
     if (phase === 'rollback') {
       if (!transaction || transaction.config !== config || transaction.backend !== (backend || null)) throw new Error('没有对应的单服回退记录')
-      if (transaction.rolledBack) assertSnapshot(paths, transaction.before)
+      if (backend && typeof transaction.backendChanged !== 'boolean') throw new Error('旧记录缺少后台切换证据，无法安全回退')
+      if (transaction.rolledBack) {
+        assertSnapshot(paths, transaction.before)
+        report.backendChanged = false
+        report.reused = true
+      }
       else {
         assertSnapshot(paths, transaction.after)
         assertSnapshot(backup, transaction.before)
-        switchFiles(paths, backup, () => { assertSnapshot(other, untouched); call('rollback') })
-        write(record, { ...transaction, rolledBack: true })
+        switchFiles(paths, backup, () => commit('rollback', transaction))
       }
     } else if (phase === 'promote' && transaction && !transaction.rolledBack && transaction.config === config &&
       report.current?.release === transaction.release) {
       assertSnapshot(paths, transaction.after)
+      commit('promote', transaction, true)
       report.reused = true
     } else {
       const existingPatch = report.current?.patch || CRAFTING_SEASON_BASELINE.patch
@@ -254,9 +292,7 @@ export async function runSeason({ root = project, manifest, phase, backend, invo
             fs.rmSync(path.join(history, 'previous'), { recursive: true, force: true })
             for (const [key, file] of Object.entries(paths)) if (fs.existsSync(file)) fs.cpSync(file, backup[key], { recursive: true })
             assertSnapshot(backup, before)
-            switchFiles(paths, candidate, () => { assertSnapshot(other, untouched); call(step) })
-            write(record, { ...proof, backend: backend || null })
-            report.release = proof.release
+            switchFiles(paths, candidate, () => commit(step, proof))
           } else {
             if (step !== 'plan') {
               if (!report.discovery && !m.offline) throw new Error('无法确认目标版本或开服状态，未执行联网生成')
@@ -282,6 +318,10 @@ export async function runSeason({ root = project, manifest, phase, backend, invo
     }
     assertSnapshot(other, untouched)
     report.after = snapshot(paths)
+    if (phase === 'promote' || phase === 'rollback') {
+      report.current = activeSeason(server, path.join(root, 'electron/season'))
+      report.release = report.current?.release ?? null
+    }
   } catch (e) { report.errors.push(e.message) }
   finally {
     report.ok = !report.errors.length
