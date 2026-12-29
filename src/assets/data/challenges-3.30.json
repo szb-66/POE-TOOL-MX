@@ -1,0 +1,2280 @@
+{
+  "patch": "3.30",
+  "leagueId": "Covens",
+  "seasonCn": "巫会",
+  "seasonEn": "Covens",
+  "source": "poedb",
+  "sources": [
+    {
+      "locale": "zh-CN",
+      "url": "https://poedb.tw/cn/Covens_challenges",
+      "sha256": "006000ff7087f18f539148d42266fe42379cac3b1eb807af6544439d6aca4854"
+    },
+    {
+      "locale": "en",
+      "url": "https://poedb.tw/us/Covens_challenges",
+      "sha256": "e3ec937733b24ad843c95071f7c31c7582d47f4eb0067a89bfeebc85befe5bcf"
+    }
+  ],
+  "generatedAt": "2026-12-29T10:34:13.793Z",
+  "challenges": [
+    {
+      "index": 1,
+      "slug": "Beginners_Basics",
+      "titleCn": "新手上路",
+      "titleEn": "Beginner's Basics",
+      "requiredCount": 4,
+      "descCn": "使用以下每种通货物品。使用工艺台选项也会计入此挑战进度。",
+      "descEn": "Use each of the following Currency items. Using Crafting Bench options also counts towards this challenge.",
+      "subItems": [
+        {
+          "id": "1.1",
+          "index": 1,
+          "textCn": "蜕变石",
+          "textEn": "Orb of Transmutation",
+          "targetCount": 1
+        },
+        {
+          "id": "1.2",
+          "index": 2,
+          "textCn": "增幅石",
+          "textEn": "Orb of Augmentation",
+          "targetCount": 1
+        },
+        {
+          "id": "1.3",
+          "index": 3,
+          "textCn": "改造石",
+          "textEn": "Orb of Alteration",
+          "targetCount": 1
+        },
+        {
+          "id": "1.4",
+          "index": 4,
+          "textCn": "点金石",
+          "textEn": "Orb of Alchemy",
+          "targetCount": 1
+        }
+      ]
+    },
+    {
+      "index": 2,
+      "slug": "Witchs_Wishes",
+      "titleCn": "巫女之愿",
+      "titleEn": "Witch's Wishes",
+      "requiredCount": 2,
+      "descCn": "完成以下所有黑影巫会遭遇战。",
+      "descEn": "Complete each of the following Covens of Umbra encounters.",
+      "subItems": [
+        {
+          "id": "2.1",
+          "index": 1,
+          "textCn": "击杀一只受到至少 1 个命运强化的传奇怪物",
+          "textEn": "Kill a Unique Monster empowered by at least 1 Fate",
+          "targetCount": 1
+        },
+        {
+          "id": "2.2",
+          "index": 2,
+          "textCn": "将 1 个内脏放入你的柳条人中",
+          "textEn": "Place a Viscera in your Wickerman",
+          "targetCount": 1
+        }
+      ]
+    },
+    {
+      "index": 3,
+      "slug": "Peddlers_Produce_I",
+      "titleCn": "小贩出品 I",
+      "titleEn": "Peddler's Produce I",
+      "requiredCount": 4,
+      "descCn": "完成商人配方以获取以下物品。 注意，商人配方是指用指定物品组合与商人兑换特定物品，并非从商人处购买。",
+      "descEn": "Complete vendor recipes to receive each of the following items. A vendor recipe is when you trade a specific combination of items to a vendor, not when you buy items from their purchase screen.",
+      "subItems": [
+        {
+          "id": "3.1",
+          "index": 1,
+          "textCn": "生命药剂",
+          "textEn": "Life Flask",
+          "targetCount": 1
+        },
+        {
+          "id": "3.2",
+          "index": 2,
+          "textCn": "魔力药剂",
+          "textEn": "Mana Flask",
+          "targetCount": 1
+        },
+        {
+          "id": "3.3",
+          "index": 3,
+          "textCn": "红玉、黄玉或蓝玉戒指",
+          "textEn": "Ruby, Topaz or Sapphire Ring",
+          "targetCount": 1
+        },
+        {
+          "id": "3.4",
+          "index": 4,
+          "textCn": "玛瑙、青玉或黄晶项链",
+          "textEn": "Agate, Turquoise or Citrine Amulet",
+          "targetCount": 1
+        }
+      ]
+    },
+    {
+      "index": 4,
+      "slug": "Act_Adversaries_I",
+      "titleCn": "棋逢对手 I",
+      "titleEn": "Act Adversaries I",
+      "requiredCount": 5,
+      "descCn": "击败以下所有章节首领。",
+      "descEn": "Defeat each of the following Act Bosses.",
+      "subItems": [
+        {
+          "id": "4.1",
+          "index": 1,
+          "textCn": "第一章：海妖莫薇儿",
+          "textEn": "Act 1: Merveil, the Twisted",
+          "targetCount": 1
+        },
+        {
+          "id": "4.2",
+          "index": 2,
+          "textCn": "第二章：瓦尔超灵",
+          "textEn": "Act 2: Vaal Oversoul",
+          "targetCount": 1
+        },
+        {
+          "id": "4.3",
+          "index": 3,
+          "textCn": "第三章：神主多米纳斯",
+          "textEn": "Act 3: Dominus, Ascendant",
+          "targetCount": 1
+        },
+        {
+          "id": "4.4",
+          "index": 4,
+          "textCn": "第四章：梦魇玛拉凯",
+          "textEn": "Act 4: Malachai, The Nightmare",
+          "targetCount": 1
+        },
+        {
+          "id": "4.5",
+          "index": 5,
+          "textCn": "第五章：黑暗之灵奇塔弗",
+          "textEn": "Act 5: Kitava, the Insatiable",
+          "targetCount": 1
+        }
+      ]
+    },
+    {
+      "index": 5,
+      "slug": "Gifted_Gods",
+      "titleCn": "神灵受福",
+      "titleEn": "Gifted Gods",
+      "requiredCount": 8,
+      "descCn": "击败以下每位万神殿神灵或其对应的地图首领，且目标至少受到 1 个命运强化。",
+      "descEn": "Defeat each of the following Pantheon Gods or their Map equivalents while they are empowered by at least 1 Fate.",
+      "subItems": [
+        {
+          "id": "5.1",
+          "index": 1,
+          "textCn": "图克哈玛",
+          "textEn": "Tukohama",
+          "targetCount": 1
+        },
+        {
+          "id": "5.2",
+          "index": 2,
+          "textCn": "艾贝拉斯",
+          "textEn": "Abberath",
+          "targetCount": 1
+        },
+        {
+          "id": "5.3",
+          "index": 3,
+          "textCn": "瑞斯拉萨",
+          "textEn": "Ryslatha",
+          "targetCount": 1
+        },
+        {
+          "id": "5.4",
+          "index": 4,
+          "textCn": "拉克斯",
+          "textEn": "Ralakesh",
+          "targetCount": 1
+        },
+        {
+          "id": "5.5",
+          "index": 5,
+          "textCn": "格鲁丝克",
+          "textEn": "Gruthkul",
+          "targetCount": 1
+        },
+        {
+          "id": "5.6",
+          "index": 6,
+          "textCn": "尤格尔",
+          "textEn": "Yugul",
+          "targetCount": 1
+        },
+        {
+          "id": "5.7",
+          "index": 7,
+          "textCn": "沙卡丽",
+          "textEn": "Shakari",
+          "targetCount": 1
+        },
+        {
+          "id": "5.8",
+          "index": 8,
+          "textCn": "格鲁坎",
+          "textEn": "Garukhan",
+          "targetCount": 1
+        }
+      ]
+    },
+    {
+      "index": 6,
+      "slug": "Equipped_Effigy",
+      "titleCn": "五脏俱全",
+      "titleEn": "Equipped Effigy",
+      "requiredCount": 1,
+      "descCn": "在你的柳条人的每个槽位中都放入一件内脏物品。",
+      "descEn": "Have a Viscera item placed in every slot on your Wickerman.",
+      "subItems": []
+    },
+    {
+      "index": 7,
+      "slug": "Act_Adversaries_II",
+      "titleCn": "棋逢对手 II",
+      "titleEn": "Act Adversaries II",
+      "requiredCount": 5,
+      "descCn": "击败以下所有章节首领。",
+      "descEn": "Defeat each of the following Act Bosses.",
+      "subItems": [
+        {
+          "id": "7.1",
+          "index": 1,
+          "textCn": "第六章：惊海之王索亚格斯",
+          "textEn": "Act 6: Tsoagoth, The Brine King",
+          "targetCount": 1
+        },
+        {
+          "id": "7.2",
+          "index": 2,
+          "textCn": "第七章：暗影女皇阿拉卡力",
+          "textEn": "Act 7: Arakaali, Spinner of Shadows",
+          "targetCount": 1
+        },
+        {
+          "id": "7.3",
+          "index": 3,
+          "textCn": "第八章：日耀女神和月影女神",
+          "textEn": "Act 8: Lunaris, Eternal Moon and Solaris, Eternal Sun",
+          "targetCount": 1
+        },
+        {
+          "id": "7.4",
+          "index": 4,
+          "textCn": "第九章：不洁三巨头",
+          "textEn": "Act 9: The Depraved Trinity",
+          "targetCount": 1
+        },
+        {
+          "id": "7.5",
+          "index": 5,
+          "textCn": "第十章：黑暗之灵奇塔弗",
+          "textEn": "Act 10: Kitava, the Insatiable",
+          "targetCount": 1
+        }
+      ]
+    },
+    {
+      "index": 8,
+      "slug": "Atlas_Additions",
+      "titleCn": "异界挑战",
+      "titleEn": "Atlas Additions",
+      "requiredCount": 5,
+      "descCn": "完成以下任意 5 种赛季机制遭遇，并达到指定次数。",
+      "descEn": "Complete any five of the following League Mechanic encounters the specified number of times.",
+      "subItems": [
+        {
+          "id": "8.1",
+          "index": 1,
+          "textCn": "完成矿脉",
+          "textEn": "Complete Ore Deposits",
+          "targetCount": 30
+        },
+        {
+          "id": "8.2",
+          "index": 2,
+          "textCn": "打开保险箱",
+          "textEn": "Open Strongboxes",
+          "targetCount": 30
+        },
+        {
+          "id": "8.3",
+          "index": 3,
+          "textCn": "击败佣兵",
+          "textEn": "Defeat Mercenaries",
+          "targetCount": 30
+        },
+        {
+          "id": "8.4",
+          "index": 4,
+          "textCn": "击败盗贼流放者",
+          "textEn": "Defeat Rogue Exiles",
+          "targetCount": 30
+        },
+        {
+          "id": "8.5",
+          "index": 5,
+          "textCn": "激活神龛",
+          "textEn": "Activate Shrines",
+          "targetCount": 30
+        },
+        {
+          "id": "8.6",
+          "index": 6,
+          "textCn": "击败带有精华的怪物",
+          "textEn": "Defeat Monsters with Essences",
+          "targetCount": 30
+        },
+        {
+          "id": "8.7",
+          "index": 7,
+          "textCn": "击败被罪魂附身的怪物",
+          "textEn": "Defeat Possessed Monsters",
+          "targetCount": 30
+        },
+        {
+          "id": "8.8",
+          "index": 8,
+          "textCn": "使神圣植物散播鬼灵",
+          "textEn": "Have Sacred Flora spread Wisps",
+          "targetCount": 30
+        }
+      ]
+    },
+    {
+      "index": 9,
+      "slug": "Atlas_Authorities",
+      "titleCn": "异界霸权",
+      "titleEn": "Atlas Authorities",
+      "requiredCount": 5,
+      "descCn": "完成以下任意 5 种赛季机制遭遇，并达到指定次数。",
+      "descEn": "Complete any five of the following League Mechanic encounters the specified number of times.",
+      "subItems": [
+        {
+          "id": "9.1",
+          "index": 1,
+          "textCn": "完成驱灵仪式",
+          "textEn": "Complete Rituals",
+          "targetCount": 50
+        },
+        {
+          "id": "9.2",
+          "index": 2,
+          "textCn": "完成致命贪婪波次",
+          "textEn": "Complete Ultimatum Waves",
+          "targetCount": 50
+        },
+        {
+          "id": "9.3",
+          "index": 3,
+          "textCn": "击败穿越建筑师",
+          "textEn": "Defeat Incursion Architects",
+          "targetCount": 50
+        },
+        {
+          "id": "9.4",
+          "index": 4,
+          "textCn": "完成先祖秘藏",
+          "textEn": "Complete Expeditions",
+          "targetCount": 30
+        },
+        {
+          "id": "9.5",
+          "index": 5,
+          "textCn": "完成不稳定裂隙或裂隙巢穴",
+          "textEn": "Complete Unstable Breaches or Hives",
+          "targetCount": 30
+        },
+        {
+          "id": "9.6",
+          "index": 6,
+          "textCn": "完成军团遭遇战",
+          "textEn": "Complete Legion Encounters",
+          "targetCount": 30
+        },
+        {
+          "id": "9.7",
+          "index": 7,
+          "textCn": "完成不朽辛迪加成员遭遇战",
+          "textEn": "Complete Immortal Syndicate Member Encounters",
+          "targetCount": 80
+        },
+        {
+          "id": "9.8",
+          "index": 8,
+          "textCn": "完成菌潮",
+          "textEn": "Complete Blights",
+          "targetCount": 30
+        },
+        {
+          "id": "9.9",
+          "index": 9,
+          "textCn": "捕获红野兽",
+          "textEn": "Capture Red Beasts",
+          "targetCount": 100
+        },
+        {
+          "id": "9.10",
+          "index": 10,
+          "textCn": "完成深渊",
+          "textEn": "Complete Abysses",
+          "targetCount": 30
+        }
+      ]
+    },
+    {
+      "index": 10,
+      "slug": "Foretold_Foes",
+      "titleCn": "预言之敌",
+      "titleEn": "Foretold Foes",
+      "requiredCount": 50,
+      "descCn": "击败 50 名受到命运强化的传奇首领。",
+      "descEn": "Defeat 50 Fate empowered Unique Bosses.",
+      "subItems": []
+    },
+    {
+      "index": 11,
+      "slug": "Intrepid_Investigator",
+      "titleCn": "无畏侦探",
+      "titleEn": "Intrepid Investigator",
+      "requiredCount": 100,
+      "descCn": "完成异界图鉴上的所有非传奇地图。",
+      "descEn": "Complete all Non-Unique Maps on the Atlas.",
+      "subItems": []
+    },
+    {
+      "index": 12,
+      "slug": "Agonising_Adversaries",
+      "titleCn": "难缠冤家",
+      "titleEn": "Agonising Adversaries",
+      "requiredCount": 5,
+      "descCn": "完成以下任意 5 种终局赛季遭遇战，并达到指定次数。",
+      "descEn": "Complete any five of the following Endgame League Encounters the specified number of times.",
+      "subItems": [
+        {
+          "id": "12.1",
+          "index": 1,
+          "textCn": "从你的异界冒险者成功完成的稀有地图中领取奖励",
+          "textEn": "Claim rewards from Rare Maps successfully completed by your Atlas Runners",
+          "targetCount": 30
+        },
+        {
+          "id": "12.2",
+          "index": 2,
+          "textCn": "打开传奇保险箱",
+          "textEn": "Open Unique Strongboxes",
+          "targetCount": 5
+        },
+        {
+          "id": "12.3",
+          "index": 3,
+          "textCn": "击败恶名佣兵",
+          "textEn": "Defeat Infamous Mercenaries",
+          "targetCount": 5
+        },
+        {
+          "id": "12.4",
+          "index": 4,
+          "textCn": "击败被罪魂附身的盗贼流放者",
+          "textEn": "Defeat Possessed Rogue Exiles",
+          "targetCount": 10
+        },
+        {
+          "id": "12.5",
+          "index": 5,
+          "textCn": "激活幽灵或进化神龛",
+          "textEn": "Activate Apparition or Evolving Shrines",
+          "targetCount": 10
+        },
+        {
+          "id": "12.6",
+          "index": 6,
+          "textCn": "击败至少拥有以下一种精华的精华怪物：浮夸精华、极恐精华、谵妄精华、错乱精华",
+          "textEn": "Defeat an Essence Monster that has at least 1 of the following Essences: Hysteria, Horror, Delirium, Insanity",
+          "targetCount": 1
+        },
+        {
+          "id": "12.7",
+          "index": 7,
+          "textCn": "击败被罪魂附身的地图首领",
+          "textEn": "Defeat Possessed Map Bosses",
+          "targetCount": 10
+        },
+        {
+          "id": "12.8",
+          "index": 8,
+          "textCn": "击败地图中由神圣植物生成的首领",
+          "textEn": "Defeat Bosses from Sacred Flora in Maps",
+          "targetCount": 3
+        }
+      ]
+    },
+    {
+      "index": 13,
+      "slug": "Fundamental_Foes",
+      "titleCn": "原初之敌",
+      "titleEn": "Fundamental Foes",
+      "requiredCount": 5,
+      "descCn": "按指定次数完成以下任意 5 种遭遇战。如条件允许，区域等级须为 81 级或更高。",
+      "descEn": "Complete any five of the following encounters while the area level is 81 or higher if possible the specified number of times.",
+      "subItems": [
+        {
+          "id": "13.1",
+          "index": 1,
+          "textCn": "在至少施加了一个浸血法器的地图中完成所有仪式",
+          "textEn": "Complete all Rituals in Maps with at least one Blood-filled Vessel applied",
+          "targetCount": 10
+        },
+        {
+          "id": "13.2",
+          "index": 2,
+          "textCn": "完成全部致命贪婪",
+          "textEn": "Fully Completed Ultimatums",
+          "targetCount": 10
+        },
+        {
+          "id": "13.3",
+          "index": 3,
+          "textCn": "在阿佐亚特神庙中击败阿兹里女王",
+          "textEn": "Defeat Queen Atziri in the Temple of Atzoatl",
+          "targetCount": 5
+        },
+        {
+          "id": "13.4",
+          "index": 4,
+          "textCn": "在至少激活 10 个残片的情况下完成日志",
+          "textEn": "Complete Logbooks with at least 10 Remnants active",
+          "targetCount": 5
+        },
+        {
+          "id": "13.5",
+          "index": 5,
+          "textCn": "完成裂隙巢穴堡垒或击败裂隙元帅",
+          "textEn": "Complete Hive Fortresses or defeat Breach Marshals",
+          "targetCount": 5
+        },
+        {
+          "id": "13.6",
+          "index": 6,
+          "textCn": "永战之域，至少击碎 25 个奖励水晶",
+          "textEn": "Domains of Timeless Conflict with at least 25 reward crystals shattered",
+          "targetCount": 3
+        },
+        {
+          "id": "13.7",
+          "index": 7,
+          "textCn": "完成辛迪加安全屋",
+          "textEn": "Complete Syndicate Safehouses",
+          "targetCount": 5
+        },
+        {
+          "id": "13.8",
+          "index": 8,
+          "textCn": "完成菌潮或菌潮灭绝地图",
+          "textEn": "Complete Blighted or Blight Ravaged Maps",
+          "targetCount": 5
+        },
+        {
+          "id": "13.9",
+          "index": 9,
+          "textCn": "击败猎魔首领",
+          "textEn": "Defeat Bestiary Bosses",
+          "targetCount": 3
+        },
+        {
+          "id": "13.10",
+          "index": 10,
+          "textCn": "完成绝望深渊",
+          "textEn": "Complete Abyssal Depths",
+          "targetCount": 5
+        }
+      ]
+    },
+    {
+      "index": 14,
+      "slug": "Sigil_Slayer",
+      "titleCn": "见印封喉",
+      "titleEn": "Sigil Slayer",
+      "requiredCount": 400,
+      "descCn": "击杀红色地图中的传奇地图首领，且这些首领身上已激活命运的阶数总和达到 400。",
+      "descEn": "Kill Unique Map Bosses in Red Tier Maps with a total number of 400 invoked Fate tiers applied to them.",
+      "subItems": []
+    },
+    {
+      "index": 15,
+      "slug": "Creative_Currencies",
+      "titleCn": "玩转通货",
+      "titleEn": "Creative Currencies",
+      "requiredCount": 12,
+      "descCn": "使用以下任意 12 种通货物品。使用工艺台选项也计入此挑战。",
+      "descEn": "Use any 12 of the following Currency items. Using Crafting Bench options also count towards this challenge.",
+      "subItems": [
+        {
+          "id": "15.1",
+          "index": 1,
+          "textCn": "机会石",
+          "textEn": "Orb of Chance",
+          "targetCount": 1
+        },
+        {
+          "id": "15.2",
+          "index": 2,
+          "textCn": "重铸石",
+          "textEn": "Orb of Scouring",
+          "targetCount": 1
+        },
+        {
+          "id": "15.3",
+          "index": 3,
+          "textCn": "链结石",
+          "textEn": "Orb of Fusing",
+          "targetCount": 1
+        },
+        {
+          "id": "15.4",
+          "index": 4,
+          "textCn": "工匠石",
+          "textEn": "Jeweller's Orb",
+          "targetCount": 1
+        },
+        {
+          "id": "15.5",
+          "index": 5,
+          "textCn": "幻色石",
+          "textEn": "Chromatic Orb",
+          "targetCount": 1
+        },
+        {
+          "id": "15.6",
+          "index": 6,
+          "textCn": "瓦尔宝珠",
+          "textEn": "Vaal Orb",
+          "targetCount": 1
+        },
+        {
+          "id": "15.7",
+          "index": 7,
+          "textCn": "剥离石",
+          "textEn": "Orb of Annulment",
+          "targetCount": 1
+        },
+        {
+          "id": "15.8",
+          "index": 8,
+          "textCn": "富豪石",
+          "textEn": "Regal Orb",
+          "targetCount": 1
+        },
+        {
+          "id": "15.9",
+          "index": 9,
+          "textCn": "混沌石",
+          "textEn": "Chaos Orb",
+          "targetCount": 1
+        },
+        {
+          "id": "15.10",
+          "index": 10,
+          "textCn": "崇高石",
+          "textEn": "Exalted Orb",
+          "targetCount": 1
+        },
+        {
+          "id": "15.11",
+          "index": 11,
+          "textCn": "祝福石",
+          "textEn": "Blessed Orb",
+          "targetCount": 1
+        },
+        {
+          "id": "15.12",
+          "index": 12,
+          "textCn": "远古石",
+          "textEn": "Ancient Orb",
+          "targetCount": 1
+        },
+        {
+          "id": "15.13",
+          "index": 13,
+          "textCn": "神圣石",
+          "textEn": "Divine Orb",
+          "targetCount": 1
+        },
+        {
+          "id": "15.14",
+          "index": 14,
+          "textCn": "破溃宝珠",
+          "textEn": "Fracturing Orb",
+          "targetCount": 1
+        },
+        {
+          "id": "15.15",
+          "index": 15,
+          "textCn": "崇神石",
+          "textEn": "Sacred Orb",
+          "targetCount": 1
+        },
+        {
+          "id": "15.16",
+          "index": 16,
+          "textCn": "辛格拉的发辫",
+          "textEn": "Hinekora's Lock",
+          "targetCount": 1
+        },
+        {
+          "id": "15.17",
+          "index": 17,
+          "textCn": "卡兰德的魔镜",
+          "textEn": "Mirror of Kalandra",
+          "targetCount": 1
+        }
+      ]
+    },
+    {
+      "index": 16,
+      "slug": "Vital_Voidstones",
+      "titleCn": "石不可缺",
+      "titleEn": "Vital Voidstones",
+      "requiredCount": 1,
+      "descCn": "将 4 枚虚空石插入你的异界图鉴。",
+      "descEn": "Socket four Voidstones into your Atlas.",
+      "subItems": []
+    },
+    {
+      "index": 17,
+      "slug": "Achieve_Ascension",
+      "titleCn": "成功升华",
+      "titleEn": "Achieve Ascension",
+      "requiredCount": 5,
+      "descCn": "完成以下所有升华任务。",
+      "descEn": "Complete each of the following Ascendancy tasks.",
+      "subItems": [
+        {
+          "id": "17.1",
+          "index": 1,
+          "textCn": "在帝王迷宫中使用升华装置",
+          "textEn": "Use the Ascendancy Device in the Labyrinth",
+          "targetCount": 1
+        },
+        {
+          "id": "17.2",
+          "index": 2,
+          "textCn": "在残酷帝王迷宫中使用升华装置",
+          "textEn": "Use the Ascendancy Device in the Cruel Labyrinth",
+          "targetCount": 1
+        },
+        {
+          "id": "17.3",
+          "index": 3,
+          "textCn": "在无情帝王迷宫中使用升华装置",
+          "textEn": "Use the Ascendancy Device in the Merciless Labyrinth",
+          "targetCount": 1
+        },
+        {
+          "id": "17.4",
+          "index": 4,
+          "textCn": "在终极帝王迷宫中使用升华装置",
+          "textEn": "Use the Ascendancy Device in the Eternal Labyrinth",
+          "targetCount": 1
+        },
+        {
+          "id": "17.5",
+          "index": 5,
+          "textCn": "获得血脉等阶",
+          "textEn": "Gain a Bloodline Class",
+          "targetCount": 1
+        }
+      ]
+    },
+    {
+      "index": 18,
+      "slug": "Promised_Profits",
+      "titleCn": "种瓜得瓜",
+      "titleEn": "Promised Profits",
+      "requiredCount": 10,
+      "descCn": "击败受到命运强化的首领，获得以下任意 10 种类型的奖励，且每种类型均达到指定次数。",
+      "descEn": "Defeat Fate Empowered Bosses to receive any ten of the following types of reward the specified number of times.",
+      "subItems": [
+        {
+          "id": "18.1",
+          "index": 1,
+          "textCn": "传奇物品",
+          "textEn": "Unique Item",
+          "targetCount": 30
+        },
+        {
+          "id": "18.2",
+          "index": 2,
+          "textCn": "宝石",
+          "textEn": "Gem",
+          "targetCount": 30
+        },
+        {
+          "id": "18.3",
+          "index": 3,
+          "textCn": "物品稀有度提高",
+          "textEn": "Increased Item Rarity",
+          "targetCount": 30
+        },
+        {
+          "id": "18.4",
+          "index": 4,
+          "textCn": "通货物品",
+          "textEn": "Currency Items",
+          "targetCount": 30
+        },
+        {
+          "id": "18.5",
+          "index": 5,
+          "textCn": "内脏物品",
+          "textEn": "Viscera Item",
+          "targetCount": 30
+        },
+        {
+          "id": "18.6",
+          "index": 6,
+          "textCn": "丝线",
+          "textEn": "Threads",
+          "targetCount": 30
+        },
+        {
+          "id": "18.7",
+          "index": 7,
+          "textCn": "未知命运卡",
+          "textEn": "Stacked Decks",
+          "targetCount": 30
+        },
+        {
+          "id": "18.8",
+          "index": 8,
+          "textCn": "金币",
+          "textEn": "Gold",
+          "targetCount": 30
+        },
+        {
+          "id": "18.9",
+          "index": 9,
+          "textCn": "地图",
+          "textEn": "Maps",
+          "targetCount": 30
+        },
+        {
+          "id": "18.10",
+          "index": 10,
+          "textCn": "命定装备",
+          "textEn": "Fated Equipment",
+          "targetCount": 60
+        },
+        {
+          "id": "18.11",
+          "index": 11,
+          "textCn": "恐惧少女的圣礼",
+          "textEn": "Dreadmaidens' Sacrament",
+          "targetCount": 1
+        },
+        {
+          "id": "18.12",
+          "index": 12,
+          "textCn": "温迪戈之皮",
+          "textEn": "Hide of the Vendigo",
+          "targetCount": 1
+        },
+        {
+          "id": "18.13",
+          "index": 13,
+          "textCn": "亡骸玫瑰",
+          "textEn": "Corpse Rose",
+          "targetCount": 1
+        },
+        {
+          "id": "18.14",
+          "index": 14,
+          "textCn": "命定秩序",
+          "textEn": "Ordered Fate",
+          "targetCount": 1
+        },
+        {
+          "id": "18.15",
+          "index": 15,
+          "textCn": "德瑞之舌",
+          "textEn": "Doedre's Tongue",
+          "targetCount": 1
+        }
+      ]
+    },
+    {
+      "index": 19,
+      "slug": "Dubious_Divination",
+      "titleCn": "可疑命运",
+      "titleEn": "Dubious Divination",
+      "requiredCount": 2,
+      "descCn": "完成以下所有命运卡任务。",
+      "descEn": "Complete each of the following Divination Card tasks.",
+      "subItems": [
+        {
+          "id": "19.1",
+          "index": 1,
+          "textCn": "打开未知命运卡",
+          "textEn": "Open Stacked Decks",
+          "targetCount": 100
+        },
+        {
+          "id": "19.2",
+          "index": 2,
+          "textCn": "兑换命运卡",
+          "textEn": "Turn in Divination Card Sets",
+          "targetCount": 50
+        }
+      ]
+    },
+    {
+      "index": 20,
+      "slug": "Peddlers_Produce_II",
+      "titleCn": "小贩出品 II",
+      "titleEn": "Peddler's Produce II",
+      "requiredCount": 4,
+      "descCn": "完成商人配方以获取以下物品。 注意，商人配方是指用指定物品组合与商人兑换特定物品，并非从商人处购买。",
+      "descEn": "Complete vendor recipes to receive each of the following items. A vendor recipe is when you trade a specific combination of items to a vendor, not when you buy items from their purchase screen.",
+      "subItems": [
+        {
+          "id": "20.1",
+          "index": 1,
+          "textCn": "16 阶地图",
+          "textEn": "Tier 16 Map",
+          "targetCount": 1
+        },
+        {
+          "id": "20.2",
+          "index": 2,
+          "textCn": "传奇物品",
+          "textEn": "Unique Item",
+          "targetCount": 1
+        },
+        {
+          "id": "20.3",
+          "index": 3,
+          "textCn": "带有势力影响的物品",
+          "textEn": "Item with Influence",
+          "targetCount": 1
+        },
+        {
+          "id": "20.4",
+          "index": 4,
+          "textCn": "崇高石",
+          "textEn": "Exalted Orb",
+          "targetCount": 1
+        }
+      ]
+    },
+    {
+      "index": 21,
+      "slug": "Mysterious_Mirages",
+      "titleCn": "神秘幻境",
+      "titleEn": "Mysterious Mirages",
+      "requiredCount": 3,
+      "descCn": "完成以下任意 3 种沙海幻境遭遇战。",
+      "descEn": "Complete any three of the following Mirage Encounters.",
+      "subItems": [
+        {
+          "id": "21.1",
+          "index": 1,
+          "textCn": "选择愿景",
+          "textEn": "Choose Wishes",
+          "targetCount": 30
+        },
+        {
+          "id": "21.2",
+          "index": 2,
+          "textCn": "使用纳薇拉印记选择愿景",
+          "textEn": "Choose Wishes with Sigils of Navira",
+          "targetCount": 10
+        },
+        {
+          "id": "21.3",
+          "index": 3,
+          "textCn": "使用鲁詹印记选择愿景",
+          "textEn": "Choose Wishes with Sigils of Ruzhan",
+          "targetCount": 10
+        },
+        {
+          "id": "21.4",
+          "index": 4,
+          "textCn": "使用凯拉里印记选择愿景",
+          "textEn": "Choose Wishes with Sigils of Kelari",
+          "targetCount": 10
+        },
+        {
+          "id": "21.5",
+          "index": 5,
+          "textCn": "在幻境区域击败地图首领",
+          "textEn": "Defeat Map Bosses in Miraged Areas",
+          "targetCount": 50
+        },
+        {
+          "id": "21.6",
+          "index": 6,
+          "textCn": "击败萨瑞斯，漆黑鸣泣",
+          "textEn": "Defeat Saresh, of the Weeping Black",
+          "targetCount": 1
+        }
+      ]
+    },
+    {
+      "index": 22,
+      "slug": "Vulgar_Viscera",
+      "titleCn": "狼心狗肺",
+      "titleEn": "Vulgar Viscera",
+      "requiredCount": 8,
+      "descCn": "将以下任意 8 种内脏放入你的柳条人。",
+      "descEn": "Place any eight of the following Viscera on your Wickerman.",
+      "subItems": [
+        {
+          "id": "22.1",
+          "index": 1,
+          "textCn": "牛头人之首",
+          "textEn": "Minotaur Head",
+          "targetCount": 1
+        },
+        {
+          "id": "22.2",
+          "index": 2,
+          "textCn": "九头蛇之首",
+          "textEn": "Hydra Head",
+          "targetCount": 1
+        },
+        {
+          "id": "22.3",
+          "index": 3,
+          "textCn": "奇美拉之首",
+          "textEn": "Chimera Head",
+          "targetCount": 1
+        },
+        {
+          "id": "22.4",
+          "index": 4,
+          "textCn": "凤凰之首",
+          "textEn": "Phoenix Head",
+          "targetCount": 1
+        },
+        {
+          "id": "22.5",
+          "index": 5,
+          "textCn": "绞杀之首",
+          "textEn": "Constrictor Head",
+          "targetCount": 1
+        },
+        {
+          "id": "22.6",
+          "index": 6,
+          "textCn": "净世之首",
+          "textEn": "Purifier Head",
+          "targetCount": 1
+        },
+        {
+          "id": "22.7",
+          "index": 7,
+          "textCn": "奴役之首",
+          "textEn": "Enslaver Head",
+          "targetCount": 1
+        },
+        {
+          "id": "22.8",
+          "index": 8,
+          "textCn": "寂灭之首",
+          "textEn": "Eradicator Head",
+          "targetCount": 1
+        },
+        {
+          "id": "22.9",
+          "index": 9,
+          "textCn": "巴兰之首",
+          "textEn": "Baran's Head",
+          "targetCount": 1
+        },
+        {
+          "id": "22.10",
+          "index": 10,
+          "textCn": "维利塔妮娅之首",
+          "textEn": "Veritania's Head",
+          "targetCount": 1
+        },
+        {
+          "id": "22.11",
+          "index": 11,
+          "textCn": "狄洛克斯之首",
+          "textEn": "Drox's Head",
+          "targetCount": 1
+        },
+        {
+          "id": "22.12",
+          "index": 12,
+          "textCn": "阿尔赫兹敏之首",
+          "textEn": "Al-Hezmin's Head",
+          "targetCount": 1
+        },
+        {
+          "id": "22.13",
+          "index": 13,
+          "textCn": "堕落之梦魇大典",
+          "textEn": "Nightmarish Book of Depravity",
+          "targetCount": 1
+        },
+        {
+          "id": "22.14",
+          "index": 14,
+          "textCn": "乌崔德之梦魇头颅",
+          "textEn": "Nightmarish Head of Uhtred",
+          "targetCount": 1
+        },
+        {
+          "id": "22.15",
+          "index": 15,
+          "textCn": "牢不可破装置之梦魇核心",
+          "textEn": "Nightmarish Core of the Unbreakable",
+          "targetCount": 1
+        },
+        {
+          "id": "22.16",
+          "index": 16,
+          "textCn": "莉西娅之梦魇羽翼",
+          "textEn": "Nightmarish Wings of Lycia",
+          "targetCount": 1
+        },
+        {
+          "id": "22.17",
+          "index": 17,
+          "textCn": "卡塔莉娜之梦魇羽翼",
+          "textEn": "Nightmarish Wings of Catarina",
+          "targetCount": 1
+        }
+      ]
+    },
+    {
+      "index": 23,
+      "slug": "Unequaled_Uniques",
+      "titleCn": "无双传奇",
+      "titleEn": "Unequaled Uniques",
+      "requiredCount": 15,
+      "descCn": "完成以下任意 15 张传奇地图。",
+      "descEn": "Complete any 15 of the following Unique Maps.",
+      "subItems": [
+        {
+          "id": "23.1",
+          "index": 1,
+          "textCn": "阿兹里的秘宝库",
+          "textEn": "Vaults of Atziri",
+          "targetCount": 1
+        },
+        {
+          "id": "23.2",
+          "index": 2,
+          "textCn": "混沌之渊",
+          "textEn": "Maelström of Chaos",
+          "targetCount": 1
+        },
+        {
+          "id": "23.3",
+          "index": 3,
+          "textCn": "懦者的试验",
+          "textEn": "The Coward's Trial",
+          "targetCount": 1
+        },
+        {
+          "id": "23.4",
+          "index": 4,
+          "textCn": "轮回的梦魇",
+          "textEn": "Acton's Nightmare",
+          "targetCount": 1
+        },
+        {
+          "id": "23.5",
+          "index": 5,
+          "textCn": "沉沦之间",
+          "textEn": "Poorjoy's Asylum",
+          "targetCount": 1
+        },
+        {
+          "id": "23.6",
+          "index": 6,
+          "textCn": "贼窝",
+          "textEn": "Mao Kun",
+          "targetCount": 1
+        },
+        {
+          "id": "23.7",
+          "index": 7,
+          "textCn": "欧霸的咒怨宝库",
+          "textEn": "Oba's Cursed Trove",
+          "targetCount": 1
+        },
+        {
+          "id": "23.8",
+          "index": 8,
+          "textCn": "远古之印",
+          "textEn": "Olmec's Sanctum",
+          "targetCount": 1
+        },
+        {
+          "id": "23.9",
+          "index": 9,
+          "textCn": "亡者之财",
+          "textEn": "Death and Taxes",
+          "targetCount": 1
+        },
+        {
+          "id": "23.10",
+          "index": 10,
+          "textCn": "禁闭祭坛",
+          "textEn": "Whakawairua Tuahu",
+          "targetCount": 1
+        },
+        {
+          "id": "23.11",
+          "index": 11,
+          "textCn": "维克塔广场",
+          "textEn": "The Vinktar Square",
+          "targetCount": 1
+        },
+        {
+          "id": "23.12",
+          "index": 12,
+          "textCn": "塞尔·布雷德狼穴",
+          "textEn": "Caer Blaidd, Wolfpack's Den",
+          "targetCount": 1
+        },
+        {
+          "id": "23.13",
+          "index": 13,
+          "textCn": "幽秘博物馆",
+          "textEn": "The Putrid Cloister",
+          "targetCount": 1
+        },
+        {
+          "id": "23.14",
+          "index": 14,
+          "textCn": "魔诅之域",
+          "textEn": "Hallowed Ground",
+          "targetCount": 1
+        },
+        {
+          "id": "23.15",
+          "index": 15,
+          "textCn": "暮光古庙",
+          "textEn": "The Twilight Temple",
+          "targetCount": 1
+        },
+        {
+          "id": "23.16",
+          "index": 16,
+          "textCn": "阿尔伦神柱",
+          "textEn": "Pillars of Arun",
+          "targetCount": 1
+        },
+        {
+          "id": "23.17",
+          "index": 17,
+          "textCn": "多里亚尼的迷城",
+          "textEn": "Doryani's Machinarium",
+          "targetCount": 1
+        },
+        {
+          "id": "23.18",
+          "index": 18,
+          "textCn": "宗师大厅",
+          "textEn": "Hall of the Grandmasters",
+          "targetCount": 1
+        }
+      ]
+    },
+    {
+      "index": 24,
+      "slug": "Tangled_Threads",
+      "titleCn": "缠结丝线",
+      "titleEn": "Tangled Threads",
+      "requiredCount": 1000,
+      "descCn": "完成总计施加 1000 个丝线的地图。每一个施加到地图上的丝线都计入此挑战。",
+      "descEn": "Complete Maps with 1000 Threads. Each Thread applied to Maps counts towards this Challenge.",
+      "subItems": []
+    },
+    {
+      "index": 25,
+      "slug": "Complicit_Corruption",
+      "titleCn": "腐化共谋",
+      "titleEn": "Complicit Corruption",
+      "requiredCount": 3,
+      "descCn": "完成以下任意 3 项腐化任务。",
+      "descEn": "Complete any three of the following Corruption tasks.",
+      "subItems": [
+        {
+          "id": "25.1",
+          "index": 1,
+          "textCn": "使用瓦尔宝珠",
+          "textEn": "Use Vaal Orbs",
+          "targetCount": 20
+        },
+        {
+          "id": "25.2",
+          "index": 2,
+          "textCn": "使用无常瓦尔宝珠",
+          "textEn": "Use Volatile Vaal Orbs",
+          "targetCount": 3
+        },
+        {
+          "id": "25.3",
+          "index": 3,
+          "textCn": "使用污秽通货",
+          "textEn": "Use Tainted Currency",
+          "targetCount": 20
+        },
+        {
+          "id": "25.4",
+          "index": 4,
+          "textCn": "二次腐化物品",
+          "textEn": "Double Corrupt Items",
+          "targetCount": 5
+        },
+        {
+          "id": "25.5",
+          "index": 5,
+          "textCn": "成功兑换奖励腐化物品的命运卡牌组",
+          "textEn": "Turn in Divination Card Sets that reward Corrupted Items",
+          "targetCount": 15
+        }
+      ]
+    },
+    {
+      "index": 26,
+      "slug": "Brilliant_Branding",
+      "titleCn": "烙印生辉",
+      "titleEn": "Brilliant Branding",
+      "requiredCount": 10,
+      "descCn": "分别在激活以下任意 10 种 3 阶命运的情况下，击败地图首领，并且地图达到 16 阶、异界掉落至少为 100%。",
+      "descEn": "Defeat Map Bosses with any ten of the following Tier 3 Fates invoked while the Map is Tier 16 with at least 100% Atlas Drops.",
+      "subItems": [
+        {
+          "id": "26.1",
+          "index": 1,
+          "textCn": "稻草人",
+          "textEn": "Crowkeeper",
+          "targetCount": 1
+        },
+        {
+          "id": "26.2",
+          "index": 2,
+          "textCn": "血魔",
+          "textEn": "Sanguine",
+          "targetCount": 1
+        },
+        {
+          "id": "26.3",
+          "index": 3,
+          "textCn": "吞火者",
+          "textEn": "Incandescent",
+          "targetCount": 1
+        },
+        {
+          "id": "26.4",
+          "index": 4,
+          "textCn": "树妖",
+          "textEn": "Dryad",
+          "targetCount": 1
+        },
+        {
+          "id": "26.5",
+          "index": 5,
+          "textCn": "死亡使者",
+          "textEn": "Deathbringer",
+          "targetCount": 1
+        },
+        {
+          "id": "26.6",
+          "index": 6,
+          "textCn": "持火者",
+          "textEn": "Torchbearer",
+          "targetCount": 1
+        },
+        {
+          "id": "26.7",
+          "index": 7,
+          "textCn": "血月",
+          "textEn": "Blood Moon",
+          "targetCount": 1
+        },
+        {
+          "id": "26.8",
+          "index": 8,
+          "textCn": "野火",
+          "textEn": "Wildfire",
+          "targetCount": 1
+        },
+        {
+          "id": "26.9",
+          "index": 9,
+          "textCn": "恶毒",
+          "textEn": "Murderous",
+          "targetCount": 1
+        },
+        {
+          "id": "26.10",
+          "index": 10,
+          "textCn": "墓行者",
+          "textEn": "Gravewalker",
+          "targetCount": 1
+        },
+        {
+          "id": "26.11",
+          "index": 11,
+          "textCn": "驯犬师",
+          "textEn": "Houndmaster",
+          "targetCount": 1
+        },
+        {
+          "id": "26.12",
+          "index": 12,
+          "textCn": "黑霜",
+          "textEn": "Black Frost",
+          "targetCount": 1
+        },
+        {
+          "id": "26.13",
+          "index": 13,
+          "textCn": "咒术师",
+          "textEn": "Conjurer",
+          "targetCount": 1
+        },
+        {
+          "id": "26.14",
+          "index": 14,
+          "textCn": "魔像师",
+          "textEn": "Golemancer",
+          "targetCount": 1
+        },
+        {
+          "id": "26.15",
+          "index": 15,
+          "textCn": "末日预言者",
+          "textEn": "Doomsayer",
+          "targetCount": 1
+        },
+        {
+          "id": "26.16",
+          "index": 16,
+          "textCn": "雪崩",
+          "textEn": "Avalanche",
+          "targetCount": 1
+        },
+        {
+          "id": "26.17",
+          "index": 17,
+          "textCn": "屠夫",
+          "textEn": "Butcher",
+          "targetCount": 1
+        },
+        {
+          "id": "26.18",
+          "index": 18,
+          "textCn": "炼金术士",
+          "textEn": "Alchemist",
+          "targetCount": 1
+        },
+        {
+          "id": "26.19",
+          "index": 19,
+          "textCn": "唤雷者",
+          "textEn": "Stormcaller",
+          "targetCount": 1
+        },
+        {
+          "id": "26.20",
+          "index": 20,
+          "textCn": "惊霆",
+          "textEn": "Tempestuous",
+          "targetCount": 1
+        }
+      ]
+    },
+    {
+      "index": 27,
+      "slug": "Cross_Contamination",
+      "titleCn": "交叉污染",
+      "titleEn": "Cross Contamination",
+      "requiredCount": 6,
+      "descCn": "完成以下任意 6 种赛季内容遭遇战。",
+      "descEn": "Complete any six of the following league content encounters.",
+      "subItems": [
+        {
+          "id": "27.1",
+          "index": 1,
+          "textCn": "击败 1 只受驱灵仪式地面滋养的稀有神圣生灵",
+          "textEn": "Defeat a Rare Sacred Fauna fertilised by Ritual ground",
+          "targetCount": 1
+        },
+        {
+          "id": "27.2",
+          "index": 2,
+          "textCn": "击败 1 名获得混沌赐福的盗贼流放者",
+          "textEn": "Defeat a Chaos-Blessed Rogue Exile",
+          "targetCount": 1
+        },
+        {
+          "id": "27.3",
+          "index": 3,
+          "textCn": "在受到风暴影响时击败 1 名建筑师",
+          "textEn": "Defeat an Architect while affected by a Tempest",
+          "targetCount": 1
+        },
+        {
+          "id": "27.4",
+          "index": 4,
+          "textCn": "击败 1 只被附身的符纹怪物",
+          "textEn": "Defeat a Possessed Runic monster",
+          "targetCount": 1
+        },
+        {
+          "id": "27.5",
+          "index": 5,
+          "textCn": "在亢奋状态下击败 1 名裂隙元帅",
+          "textEn": "Defeat a Breach Marshal while Delirious",
+          "targetCount": 1
+        },
+        {
+          "id": "27.6",
+          "index": 6,
+          "textCn": "击败 1 名被哨兵标记的军团将军",
+          "textEn": "Defeat a Legion General that has been tagged by a Sentinel",
+          "targetCount": 1
+        },
+        {
+          "id": "27.7",
+          "index": 7,
+          "textCn": "在受到神龛效果影响时击败 1 名辛迪加成员",
+          "textEn": "Defeat a Syndicate member while affected by a Shrine",
+          "targetCount": 1
+        },
+        {
+          "id": "27.8",
+          "index": 8,
+          "textCn": "打开 1 个菌潮保险箱",
+          "textEn": "Open a Blighted Strongbox",
+          "targetCount": 1
+        },
+        {
+          "id": "27.9",
+          "index": 9,
+          "textCn": "捕获 1 只携带精华的野兽",
+          "textEn": "Capture a Beast holding an Essence",
+          "targetCount": 1
+        },
+        {
+          "id": "27.10",
+          "index": 10,
+          "textCn": "击败 1 名魂井牧师",
+          "textEn": "Defeat a Chaplain of the Well",
+          "targetCount": 1
+        }
+      ]
+    },
+    {
+      "index": 28,
+      "slug": "Legacied_Lineage",
+      "titleCn": "血脉传承",
+      "titleEn": "Legacied Lineage",
+      "requiredCount": 7,
+      "descCn": "击败以下任意 7 名首领或完成任意 7 种遭遇战。",
+      "descEn": "Defeat any seven of the following Bosses or Encounters.",
+      "subItems": [
+        {
+          "id": "28.1",
+          "index": 1,
+          "textCn": "试炼使者",
+          "textEn": "The Trialmaster",
+          "targetCount": 1
+        },
+        {
+          "id": "28.2",
+          "index": 2,
+          "textCn": "迷雾之王",
+          "textEn": "The King in the Mists",
+          "targetCount": 1
+        },
+        {
+          "id": "28.3",
+          "index": 3,
+          "textCn": "欧莱娜",
+          "textEn": "Oshabi",
+          "targetCount": 1
+        },
+        {
+          "id": "28.4",
+          "index": 4,
+          "textCn": "卡塔莉娜",
+          "textEn": "Catarina",
+          "targetCount": 1
+        },
+        {
+          "id": "28.5",
+          "index": 5,
+          "textCn": "奥尔",
+          "textEn": "Aul",
+          "targetCount": 1
+        },
+        {
+          "id": "28.6",
+          "index": 6,
+          "textCn": "欧罗什",
+          "textEn": "Olroth",
+          "targetCount": 1
+        },
+        {
+          "id": "28.7",
+          "index": 7,
+          "textCn": "莉西娅",
+          "textEn": "Lycia",
+          "targetCount": 1
+        },
+        {
+          "id": "28.8",
+          "index": 8,
+          "textCn": "法瑞尔",
+          "textEn": "Farrul",
+          "targetCount": 1
+        },
+        {
+          "id": "28.9",
+          "index": 9,
+          "textCn": "梦魇拟像",
+          "textEn": "Simulacrum",
+          "targetCount": 1
+        },
+        {
+          "id": "28.10",
+          "index": 10,
+          "textCn": "秽生托沃与秽生艾许",
+          "textEn": "It That Was Tul and It That Was Esh",
+          "targetCount": 1
+        },
+        {
+          "id": "28.11",
+          "index": 11,
+          "textCn": "萨瑞斯",
+          "textEn": "Saresh",
+          "targetCount": 1
+        },
+        {
+          "id": "28.12",
+          "index": 12,
+          "textCn": "佐拉斯",
+          "textEn": "Zorath",
+          "targetCount": 1
+        }
+      ]
+    },
+    {
+      "index": 29,
+      "slug": "Adjacent_Anomalies",
+      "titleCn": "毗邻异常",
+      "titleEn": "Adjacent Anomalies",
+      "requiredCount": 30,
+      "descCn": "累计完成 30 个异界异象。",
+      "descEn": "Complete a total of 30 Atlas Anomalies.",
+      "subItems": []
+    },
+    {
+      "index": 30,
+      "slug": "Overpowering_Omens",
+      "titleCn": "凶兆压顶",
+      "titleEn": "Overpowering Omens",
+      "requiredCount": 12,
+      "descCn": "在以下任意 12 种稀有地图中击败受到 3 阶命运强化的最终地图首领，并且地图达到 16 阶、异界掉落至少为 100%。",
+      "descEn": "Defeat the final Map Bosses of any twelve of the following Rare Maps while they are Tier 16 with at least 100% Atlas Drops and empowered by a tier 3 Fate.",
+      "subItems": [
+        {
+          "id": "30.1",
+          "index": 1,
+          "textCn": "牛头人迷宫",
+          "textEn": "Maze of the Minotaur",
+          "targetCount": 1
+        },
+        {
+          "id": "30.2",
+          "index": 2,
+          "textCn": "九头蛇巢穴",
+          "textEn": "Lair of the Hydra",
+          "targetCount": 1
+        },
+        {
+          "id": "30.3",
+          "index": 3,
+          "textCn": "奇美拉领域",
+          "textEn": "Pit of the Chimera",
+          "targetCount": 1
+        },
+        {
+          "id": "30.4",
+          "index": 4,
+          "textCn": "不死鸟锻台",
+          "textEn": "Forge of the Phoenix",
+          "targetCount": 1
+        },
+        {
+          "id": "30.5",
+          "index": 5,
+          "textCn": "被裂界守卫：绞杀占领的地图",
+          "textEn": "Map occupied by the Constrictor",
+          "targetCount": 1
+        },
+        {
+          "id": "30.6",
+          "index": 6,
+          "textCn": "被裂界守卫：净世占领的地图",
+          "textEn": "Map occupied by the Purifier",
+          "targetCount": 1
+        },
+        {
+          "id": "30.7",
+          "index": 7,
+          "textCn": "被裂界守卫：奴役占领的地图",
+          "textEn": "Map occupied by the Enslaver",
+          "targetCount": 1
+        },
+        {
+          "id": "30.8",
+          "index": 8,
+          "textCn": "被裂界守卫：寂灭占领的地图",
+          "textEn": "Map occupied by the Eradicator",
+          "targetCount": 1
+        },
+        {
+          "id": "30.9",
+          "index": 9,
+          "textCn": "包含巴兰要塞的地图",
+          "textEn": "Map contains Baran's Citadel",
+          "targetCount": 1
+        },
+        {
+          "id": "30.10",
+          "index": 10,
+          "textCn": "包含维利塔妮娅要塞的地图",
+          "textEn": "Map contains Veritania's Citadel",
+          "targetCount": 1
+        },
+        {
+          "id": "30.11",
+          "index": 11,
+          "textCn": "包含狄洛克斯要塞的地图",
+          "textEn": "Map contains Drox's Citadel",
+          "targetCount": 1
+        },
+        {
+          "id": "30.12",
+          "index": 12,
+          "textCn": "包含阿尔赫兹敏要塞的地图",
+          "textEn": "Map contains Al-Hezmin's Citadel",
+          "targetCount": 1
+        },
+        {
+          "id": "30.13",
+          "index": 13,
+          "textCn": "憎恨之地",
+          "textEn": "Abomination",
+          "targetCount": 1
+        },
+        {
+          "id": "30.14",
+          "index": 14,
+          "textCn": "幽闭城塞",
+          "textEn": "Citadel",
+          "targetCount": 1
+        },
+        {
+          "id": "30.15",
+          "index": 15,
+          "textCn": "上古堡垒",
+          "textEn": "Fortress",
+          "targetCount": 1
+        },
+        {
+          "id": "30.16",
+          "index": 16,
+          "textCn": "没落圣所",
+          "textEn": "Sanctuary",
+          "targetCount": 1
+        },
+        {
+          "id": "30.17",
+          "index": 17,
+          "textCn": "灵祭塔庙",
+          "textEn": "Ziggurat",
+          "targetCount": 1
+        }
+      ]
+    },
+    {
+      "index": 31,
+      "slug": "Atlas_Adventure",
+      "titleCn": "异界冒险",
+      "titleEn": "Atlas Adventure",
+      "requiredCount": 25000,
+      "descCn": "在完成地图时累计达到 25,000% 异界掉落。",
+      "descEn": "Reach a total of 25,000% Atlas Drops completing Maps.",
+      "subItems": []
+    },
+    {
+      "index": 32,
+      "slug": "Otherworldly_Obstructions",
+      "titleCn": "异界险阻",
+      "titleEn": "Otherworldly Obstructions",
+      "requiredCount": 2,
+      "descCn": "完成以下任意 2 种古灵遭遇战，并达到指定次数。",
+      "descEn": "Complete any two the following types of Eldritch Encounters the specified number of times.",
+      "subItems": [
+        {
+          "id": "32.1",
+          "index": 1,
+          "textCn": "激活灭界者祭坛",
+          "textEn": "Activate Eater of Worlds Altars",
+          "targetCount": 250
+        },
+        {
+          "id": "32.2",
+          "index": 2,
+          "textCn": "激活焚界者祭坛",
+          "textEn": "Activate Searing Exarch Altars",
+          "targetCount": 250
+        },
+        {
+          "id": "32.3",
+          "index": 3,
+          "textCn": "击败被贤主目睹的地图首领",
+          "textEn": "Defeat Maven-Witnessed Map Bosses",
+          "targetCount": 200
+        }
+      ]
+    },
+    {
+      "index": 33,
+      "slug": "Amazingly_Accomplished_Atlas",
+      "titleCn": "异界圆满",
+      "titleEn": "Amazingly Accomplished Atlas",
+      "requiredCount": 1,
+      "descCn": "分配所有异界天赋点。",
+      "descEn": "Allocate all Atlas Passive Skill Points.",
+      "subItems": [
+        {
+          "id": "33.1",
+          "index": 1,
+          "textCn": "异界天赋树",
+          "textEn": "Atlas Passive Tree",
+          "targetCount": 150
+        }
+      ]
+    },
+    {
+      "index": 34,
+      "slug": "Astounding_Augury",
+      "titleCn": "卜可思议",
+      "titleEn": "Astounding Augury",
+      "requiredCount": 5,
+      "descCn": "激活对应的凶险命运后，击败以下任意 5 位巅峰首领。",
+      "descEn": "Defeat any five of the following Pinnacle bosses with their Grim Fates invoked.",
+      "subItems": [
+        {
+          "id": "34.1",
+          "index": 1,
+          "textCn": "希鲁斯，诸界觉者",
+          "textEn": "Sirus, Awakener of Worlds",
+          "targetCount": 1
+        },
+        {
+          "id": "34.2",
+          "index": 2,
+          "textCn": "裂界者",
+          "textEn": "The Elder",
+          "targetCount": 1
+        },
+        {
+          "id": "34.3",
+          "index": 3,
+          "textCn": "贤主",
+          "textEn": "The Maven",
+          "targetCount": 1
+        },
+        {
+          "id": "34.4",
+          "index": 4,
+          "textCn": "焚界者",
+          "textEn": "The Searing Exarch",
+          "targetCount": 1
+        },
+        {
+          "id": "34.5",
+          "index": 5,
+          "textCn": "灭界者",
+          "textEn": "The Eater of Worlds",
+          "targetCount": 1
+        },
+        {
+          "id": "34.6",
+          "index": 6,
+          "textCn": "神主维纳留斯",
+          "textEn": "High Templar Venarius",
+          "targetCount": 1
+        },
+        {
+          "id": "34.7",
+          "index": 7,
+          "textCn": "塑界者",
+          "textEn": "The Shaper",
+          "targetCount": 1
+        },
+        {
+          "id": "34.8",
+          "index": 8,
+          "textCn": "惊怖化形",
+          "textEn": "Incarnation of Dread",
+          "targetCount": 1
+        },
+        {
+          "id": "34.9",
+          "index": 9,
+          "textCn": "畏惧化形",
+          "textEn": "Incarnation of Fear",
+          "targetCount": 1
+        },
+        {
+          "id": "34.10",
+          "index": 10,
+          "textCn": "漠视化形",
+          "textEn": "Incarnation of Neglect",
+          "targetCount": 1
+        }
+      ]
+    },
+    {
+      "index": 35,
+      "slug": "Zanas_Zealotry",
+      "titleCn": "扎娜的狂热",
+      "titleEn": "Zana's Zealotry",
+      "requiredCount": 300,
+      "descCn": "在完成起源者影响地图时，累计达到 300 条外延词缀。",
+      "descEn": "Reach a total of 300 Explicit Modifers completing Originator Influenced Maps.",
+      "subItems": []
+    },
+    {
+      "index": 36,
+      "slug": "Woven_Wonders",
+      "titleCn": "编织奇观",
+      "titleEn": "Woven Wonders",
+      "requiredCount": 5,
+      "descCn": "从以下丝线类型中任选 5 种，分别完成指定次数的地图，且地图为 14 阶或更高的稀有地图、异界掉落至少为 100%，且应用了 8 个对应类型的丝线。",
+      "descEn": "Complete Tier 14 or higher Rare Maps while they have at least 100% Atlas Drops and 8 Threads of a single type applied from any five of the following types of Threads the specified number of times.",
+      "subItems": [
+        {
+          "id": "36.1",
+          "index": 1,
+          "textCn": "驱灵仪式",
+          "textEn": "Ritual",
+          "targetCount": 10
+        },
+        {
+          "id": "36.2",
+          "index": 2,
+          "textCn": "致命贪婪",
+          "textEn": "Ultimatum",
+          "targetCount": 10
+        },
+        {
+          "id": "36.3",
+          "index": 3,
+          "textCn": "穿越",
+          "textEn": "Incursion",
+          "targetCount": 10
+        },
+        {
+          "id": "36.4",
+          "index": 4,
+          "textCn": "先祖秘藏",
+          "textEn": "Expedition",
+          "targetCount": 10
+        },
+        {
+          "id": "36.5",
+          "index": 5,
+          "textCn": "裂隙",
+          "textEn": "Breach",
+          "targetCount": 10
+        },
+        {
+          "id": "36.6",
+          "index": 6,
+          "textCn": "军团",
+          "textEn": "Legion",
+          "targetCount": 10
+        },
+        {
+          "id": "36.7",
+          "index": 7,
+          "textCn": "背叛者",
+          "textEn": "Betrayal",
+          "targetCount": 10
+        },
+        {
+          "id": "36.8",
+          "index": 8,
+          "textCn": "菌潮",
+          "textEn": "Blight",
+          "targetCount": 10
+        },
+        {
+          "id": "36.9",
+          "index": 9,
+          "textCn": "猎魔",
+          "textEn": "Bestiary",
+          "targetCount": 10
+        },
+        {
+          "id": "36.10",
+          "index": 10,
+          "textCn": "深渊",
+          "textEn": "Abyss",
+          "targetCount": 10
+        }
+      ]
+    },
+    {
+      "index": 37,
+      "slug": "Nightmarish_Nests",
+      "titleCn": "梦魇巢穴",
+      "titleEn": "Nightmarish Nests",
+      "requiredCount": 3,
+      "descCn": "完成以下任意 3 种梦魇地图，并达到指定次数。",
+      "descEn": "Complete any three of the following Nightmare Maps the specified number of times.",
+      "subItems": [
+        {
+          "id": "37.1",
+          "index": 1,
+          "textCn": "憎恨之地",
+          "textEn": "Abomination",
+          "targetCount": 5
+        },
+        {
+          "id": "37.2",
+          "index": 2,
+          "textCn": "幽闭城塞",
+          "textEn": "Citadel",
+          "targetCount": 5
+        },
+        {
+          "id": "37.3",
+          "index": 3,
+          "textCn": "上古堡垒",
+          "textEn": "Fortress",
+          "targetCount": 5
+        },
+        {
+          "id": "37.4",
+          "index": 4,
+          "textCn": "没落圣所",
+          "textEn": "Sanctuary",
+          "targetCount": 5
+        },
+        {
+          "id": "37.5",
+          "index": 5,
+          "textCn": "灵祭塔庙",
+          "textEn": "Ziggurat",
+          "targetCount": 5
+        }
+      ]
+    },
+    {
+      "index": 38,
+      "slug": "Deceptive_Darktongue_Deals",
+      "titleCn": "黑舌诈约",
+      "titleEn": "Deceptive Darktongue Deals",
+      "requiredCount": 3,
+      "descCn": "以任意 3 种指定方式击败巫会女王。",
+      "descEn": "Defeat The Coven Queen in any three of the specified ways.",
+      "subItems": [
+        {
+          "id": "38.1",
+          "index": 1,
+          "textCn": "未受到超过 4 层尸腐的影响",
+          "textEn": "Without being affected by more than 4 stacks of Corpserot",
+          "targetCount": 1
+        },
+        {
+          "id": "38.2",
+          "index": 2,
+          "textCn": "未受到黑焰或黑焰龙卷的影响",
+          "textEn": "Without being affected by Blackfire or Blackfire Tornado",
+          "targetCount": 1
+        },
+        {
+          "id": "38.3",
+          "index": 3,
+          "textCn": "未被鸦暴漩涡击中",
+          "textEn": "Without being hit by Crowstorm Vortex",
+          "targetCount": 1
+        },
+        {
+          "id": "38.4",
+          "index": 4,
+          "textCn": "未被黑焰爆破击中",
+          "textEn": "Without being hit by Blackfire Detonation",
+          "targetCount": 1
+        }
+      ]
+    },
+    {
+      "index": 39,
+      "slug": "Ultimate_Undertaking",
+      "titleCn": "终极使命",
+      "titleEn": "Ultimate Undertaking",
+      "requiredCount": 3,
+      "descCn": "击败以下任意 3 种巅峰首领遭遇战中的首领，并且区域等级至少为 85 级，且激活了对应的凶险命运。",
+      "descEn": "Defeat any three of the following Pinnacle Boss Encounters while the area is level 85 and their Grim Fates are invoked.",
+      "subItems": [
+        {
+          "id": "39.1",
+          "index": 1,
+          "textCn": "希鲁斯，诸界觉者",
+          "textEn": "Sirus, Awakener of Worlds",
+          "targetCount": 1
+        },
+        {
+          "id": "39.2",
+          "index": 2,
+          "textCn": "裂界者",
+          "textEn": "The Elder",
+          "targetCount": 1
+        },
+        {
+          "id": "39.3",
+          "index": 3,
+          "textCn": "贤主",
+          "textEn": "The Maven",
+          "targetCount": 1
+        },
+        {
+          "id": "39.4",
+          "index": 4,
+          "textCn": "焚界者",
+          "textEn": "The Searing Exarch",
+          "targetCount": 1
+        },
+        {
+          "id": "39.5",
+          "index": 5,
+          "textCn": "灭界者",
+          "textEn": "The Eater of Worlds",
+          "targetCount": 1
+        },
+        {
+          "id": "39.6",
+          "index": 6,
+          "textCn": "神主维纳留斯",
+          "textEn": "High Templar Venarius",
+          "targetCount": 1
+        },
+        {
+          "id": "39.7",
+          "index": 7,
+          "textCn": "塑界者",
+          "textEn": "The Shaper",
+          "targetCount": 1
+        },
+        {
+          "id": "39.8",
+          "index": 8,
+          "textCn": "惊怖化形",
+          "textEn": "Incarnation of Dread",
+          "targetCount": 1
+        },
+        {
+          "id": "39.9",
+          "index": 9,
+          "textCn": "畏惧化形",
+          "textEn": "Incarnation of Fear",
+          "targetCount": 1
+        },
+        {
+          "id": "39.10",
+          "index": 10,
+          "textCn": "漠视化形",
+          "textEn": "Incarnation of Neglect",
+          "targetCount": 1
+        }
+      ]
+    },
+    {
+      "index": 40,
+      "slug": "Grand_Goal_Grind",
+      "titleCn": "宏大目标的拼搏",
+      "titleEn": "Grand Goal Grind",
+      "requiredCount": 4,
+      "descCn": "完成以下任意 4 种遭遇战，并达到指定次数。",
+      "descEn": "Complete any four of these encounters the specified number of times.",
+      "subItems": [
+        {
+          "id": "40.1",
+          "index": 1,
+          "textCn": "达到 100 级",
+          "textEn": "Reach level 100",
+          "targetCount": 1
+        },
+        {
+          "id": "40.2",
+          "index": 2,
+          "textCn": "使用终极帝王迷宫中的神圣之泉",
+          "textEn": "Use the Divine Font in the Endgame Labyrinth",
+          "targetCount": 50
+        },
+        {
+          "id": "40.3",
+          "index": 3,
+          "textCn": "完成至少有 100% 异界掉落的稀有塑界者、裂界者、征服者或回忆守护者地图。",
+          "textEn": "Complete Rare Shaper, Elder, Conqueror or Memory Guardian Maps with at least 100% Atlas Drops",
+          "targetCount": 50
+        },
+        {
+          "id": "40.4",
+          "index": 4,
+          "textCn": "完成应用了至少 8 个任一赛季机制丝线的 16 阶稀有地图。若地图应用了多组各含 8 个的丝线，则会多次计入此挑战进度。",
+          "textEn": "Complete Rare Tier 16 Maps with at least 8 applied Threads of any League Mechanic. Maps with multiple sets of 8 Threads will count multiple times towards this Challenge.",
+          "targetCount": 150
+        },
+        {
+          "id": "40.5",
+          "index": 5,
+          "textCn": "击败等级不低于 83 级且拥有至少 6 条词缀的稀有怪物",
+          "textEn": "Defeat Level 83 or higher Rare monsters with at least 6 modifiers",
+          "targetCount": 100
+        },
+        {
+          "id": "40.6",
+          "index": 6,
+          "textCn": "击败被 3 阶命运强化的稀有 16 阶地图中的地图首领",
+          "textEn": "Defeat Map Bosses in Rare Tier 16 Maps that have been Empowered by a Tier 3 Fate",
+          "targetCount": 100
+        }
+      ]
+    }
+  ]
+}

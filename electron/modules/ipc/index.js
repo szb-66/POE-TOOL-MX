@@ -49,6 +49,7 @@ import { registerStashValuationHandlers } from './stashValuation.js'
 import { registerValuableBasesHandlers } from './valuableBases.js'
 import { registerBossProfitHandlers } from './bossProfit.js'
 import { registerAtlasTreeHandlers } from './atlasTree.js'
+import { registerChallengeHandlers } from './challenges.js'
 
 export function registerIpcHandlers(dependencies) {
   const {
@@ -191,5 +192,6 @@ export function registerIpcHandlers(dependencies) {
   if (dependencies.valuableBases) registerValuableBasesHandlers(dependencies.valuableBases, { getMainWindow, onboardingTelemetry })
   if (dependencies.bossProfit) registerBossProfitHandlers(dependencies.bossProfit, { onboardingTelemetry })
   if (dependencies.atlasTreeVariantMarket) registerAtlasTreeHandlers(dependencies.atlasTreeVariantMarket, { getMainWindow })
+  if (dependencies.challengeSync) registerChallengeHandlers(dependencies.challengeSync)
   return { system }
 }

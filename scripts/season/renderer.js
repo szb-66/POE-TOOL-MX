@@ -15,7 +15,8 @@ export function seasonDataPlugin(root) {
         'src/domains/story/skillCatalog.international.json': ['international', 'skills'],
         'src/data/mapFeasibilityData.json': ['cn', 'maps'],
         'src/data/internationalMapFeasibilityData.json': ['international', 'maps'],
-        'src/assets/data/atlas-tree-3.30.json': [query === 'international' ? 'international' : 'cn', 'atlas']
+        'src/assets/data/atlas-tree-3.30.json': [query === 'international' ? 'international' : 'cn', 'atlas'],
+        'src/assets/data/challenges-3.30.json': [query === 'international' ? 'international' : 'cn', 'challenges']
       }[relative]
       if (!key) return null
       const source = seasonAsset(...key, null, directory)

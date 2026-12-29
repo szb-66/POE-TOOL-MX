@@ -1092,6 +1092,13 @@ const mockApi = {
     },
     onVariantMarketUpdated: () => () => {}
   },
+  challenges: {
+    sync: () => Promise.resolve({
+      ok: false,
+      code: 'ELECTRON_REQUIRED',
+      message: '仅 Electron 桌面版支持自动同步官网挑战进度，当前可手动勾选跟跑'
+    })
+  },
   atlasTreeOverlay: {
     open: () => Promise.resolve({ success: true, open: true, opacity: 92, clickThrough: false }),
     close: () => Promise.resolve({ success: true, open: false, opacity: 92, clickThrough: false }),
@@ -1680,6 +1687,13 @@ export const electronApi = isElectron ? {
       nodes: {}
     }),
     onVariantMarketUpdated: (callback) => window.electronAPI.atlasTree?.onVariantMarketUpdated?.(callback) || (() => {})
+  },
+  challenges: {
+    sync: (options = {}) => window.electronAPI.challenges?.sync?.(craftingIpcPayload(options)) ?? Promise.resolve({
+      ok: false,
+      code: 'UNAVAILABLE',
+      message: '当前版本未启用挑战自动同步通道'
+    })
   },
 
   atlasTreeOverlay: {

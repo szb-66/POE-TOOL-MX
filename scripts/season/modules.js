@@ -42,6 +42,10 @@ export function registry({ server, patch, leagueId, luaRoot, cross }) {
       args: ['generate' + variant + 'MapFeasibilityData.js', ...version]
     },
     atlas: { file: 'src/assets/data/atlas-tree-3.30.json', args: ['sync-atlas-tree.mjs'] },
+    challenges: {
+      file: 'src/assets/data/challenges-3.30.json',
+      args: ['generateChallengeCatalog.js', '--patch', patch, '--league', leagueId]
+    },
     pob: {
       file: 'electron/assets/pob-export/' + (intl ? 'international' : 'compatibility') + '.json',
       needs: intl ? [] : ['trade', 'skills', 'crafting'],
@@ -122,7 +126,7 @@ export async function inspect(name, target, m) {
   const language = getServer(m.server).language
   const minor = m.patch.split('.').slice(0, 2).join('.')
   const version = meta.patch || meta.gameVersion
-  check(version === m.patch || (['maps', 'atlas', 'pob'].includes(name) && version === minor) ||
+  check(version === m.patch || (['maps', 'atlas', 'pob', 'challenges'].includes(name) && version === minor) ||
     (name === 'market' && version === m.gameVersion && version.startsWith(m.patch)), '产物补丁不匹配 ' + version)
   for (const record of [data, meta]) {
     check(!record.server || record.server === m.server, '产物串服')
@@ -131,6 +135,16 @@ export async function inspect(name, target, m) {
   }
   if (name === 'crossMap') check(data.modifiers?.enToCn && data.bases?.sourceIdToCn, '缺少双语映射')
   if (name === 'atlas') check(data.startNodeId && data.nodes && Object.keys(data.nodes).length >= 100 && data.sprites, '异界天赋图或贴图索引不完整')
+  if (name === 'challenges') {
+    check(
+      Array.isArray(data.challenges) && data.challenges.length >= 40 &&
+      data.challenges.every(ch => ch.index && ch.slug && ch.titleCn && ch.titleEn && Number(ch.requiredCount) > 0) &&
+      data.sources?.length >= 2 &&
+      data.sources.some(s => s.url?.startsWith('https://poedb.tw/cn/') && /^[\da-f]{64}$/.test(s.sha256)) &&
+      data.sources.some(s => s.url?.startsWith('https://poedb.tw/us/') && /^[\da-f]{64}$/.test(s.sha256)),
+      '赛季挑战双语目录或 PoEDB 来源校验失败'
+    )
+  }
   if (name === 'trade') {
     validateTradeCatalog(data)
     check(data.gameVersion === m.patch && meta.server === m.server && meta.sources?.length &&
@@ -176,7 +190,7 @@ export function summarize(name, data, server) {
   const meta = data.manifest || data
   const version = meta.patch || meta.gameVersion
   const keys = { crossMap: 'eldritch', skills: 'skills', trade: 'stats', crafting: 'bases', footprints: 'items', uniques: 'items',
-    itemSource: 'items', maps: 'pools', atlas: 'nodes', sanctum: 'entries', market: 'rules', pob: server === 'cn' ? 'data' : 'bases' }
+    itemSource: 'items', maps: 'pools', atlas: 'nodes', challenges: 'challenges', sanctum: 'entries', market: 'rules', pob: server === 'cn' ? 'data' : 'bases' }
   const rows = data[keys[name]]
   const count = rows && typeof rows === 'object' ? Object.keys(rows).length : 0
   return { count, version, sources: meta.sources?.length || undefined,

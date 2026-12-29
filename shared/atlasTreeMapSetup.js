@@ -176,6 +176,7 @@ function inferManualThreadSpecs(nodeSet, hasMultiplying) {
  */
 export function resolveAtlasMapSetup({
   strategy = null,
+  customMapSetup = null,
   mode = 'guided',
   allocatedNodeIds = [],
   itemPrices = {},
@@ -194,6 +195,11 @@ export function resolveAtlasMapSetup({
   const hasEater = EATER_NODE_IDS.some((id) => nodeSet.has(id))
   const hasMaven = MAVEN_NODE_IDS.some((id) => nodeSet.has(id))
 
+  const hasCustomSetup = Boolean(customMapSetup && typeof customMapSetup === 'object')
+  const baseMapSetup = hasCustomSetup
+    ? customMapSetup
+    : (mode === 'guided' ? strategy?.mapSetup || null : null)
+
   let influenceId = 'any'
   if (hasExarch && hasEater) {
     influenceId = 'conflict'
@@ -203,14 +209,13 @@ export function resolveAtlasMapSetup({
     influenceId = 'eater'
   } else if (hasMaven) {
     influenceId = 'maven'
-  } else if (mode === 'guided' && strategy?.mapSetup?.influence && INFLUENCE_LABELS[strategy.mapSetup.influence]) {
-    influenceId = strategy.mapSetup.influence
+  } else if (baseMapSetup?.influence && INFLUENCE_LABELS[baseMapSetup.influence]) {
+    influenceId = baseMapSetup.influence
   }
 
   const influenceLabel = INFLUENCE_LABELS[influenceId]?.[isEn ? 'en' : 'zh'] || INFLUENCE_LABELS.any[isEn ? 'en' : 'zh']
 
   // 2. 丝线槽位解析
-  const baseMapSetup = mode === 'guided' ? strategy?.mapSetup || null : null
   const rawThreadSpecs = baseMapSetup
     ? (Array.isArray(baseMapSetup.threads) ? baseMapSetup.threads : [])
     : (nodeSet.size > 0 ? inferManualThreadSpecs(nodeSet, hasMultiplying) : [])

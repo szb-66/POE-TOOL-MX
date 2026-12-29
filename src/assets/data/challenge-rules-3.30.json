@@ -1,0 +1,1606 @@
+{
+  "patch": "3.30",
+  "leagueId": "Covens",
+  "schemaVersion": 1,
+  "rules": [
+    {
+      "index": 1,
+      "slug": "Beginners_Basics",
+      "phaseGroup": "quick_misc",
+      "difficulty": 1,
+      "selectableMode": "all",
+      "pickCount": 4,
+      "mechanicId": null,
+      "threadReq": null,
+      "influenceReq": null,
+      "mapFilter": null,
+      "atlasBinding": null,
+      "synergyLinks": [],
+      "tipCn": "工艺台配方同样计数，1 分钟即可点完 4 种基础通货。",
+      "tipEn": "Crafting Bench options count too; finish all 4 basic currencies in under a minute."
+    },
+    {
+      "index": 2,
+      "slug": "Witchs_Wishes",
+      "phaseGroup": "quick_misc",
+      "difficulty": 1,
+      "selectableMode": "all",
+      "pickCount": 2,
+      "mechanicId": "covens",
+      "threadReq": null,
+      "influenceReq": null,
+      "mapFilter": null,
+      "atlasBinding": null,
+      "synergyLinks": [
+        { "targetIndex": 6, "relation": "feeds", "noteCn": "放满柳条人槽位同步完成 #6", "noteEn": "Filling Wickerman slots also progresses #6" }
+      ],
+      "tipCn": "开荒遇巫会雕像激活 1 个命运击杀传奇怪，并将掉落内脏装入柳条人。",
+      "tipEn": "Invoke 1 Fate on a Unique monster and slot a dropped Viscera into your Wickerman."
+    },
+    {
+      "index": 3,
+      "slug": "Peddlers_Produce_I",
+      "phaseGroup": "quick_misc",
+      "difficulty": 1,
+      "selectableMode": "all",
+      "pickCount": 4,
+      "mechanicId": null,
+      "threadReq": null,
+      "influenceReq": null,
+      "mapFilter": null,
+      "atlasBinding": null,
+      "synergyLinks": [],
+      "tipCn": "3 瓶同级红/蓝药升级；铁戒+任意红/绿/蓝技能石换单抗戒；琥珀/翠玉/海玉项链任二+蜕变石换双属性项链。",
+      "tipEn": "Vendor 3 same-tier life/mana flasks; Iron Ring + colored gem for resist ring; 2 attribute amulets + Transmute for dual amulet."
+    },
+    {
+      "index": 4,
+      "slug": "Act_Adversaries_I",
+      "phaseGroup": "quick_misc",
+      "difficulty": 1,
+      "selectableMode": "all",
+      "pickCount": 5,
+      "mechanicId": null,
+      "threadReq": null,
+      "influenceReq": null,
+      "mapFilter": null,
+      "atlasBinding": null,
+      "synergyLinks": [],
+      "tipCn": "推进 1~5 章主线自然完成。",
+      "tipEn": "Completed naturally while clearing Acts 1-5."
+    },
+    {
+      "index": 5,
+      "slug": "Gifted_Gods",
+      "phaseGroup": "quick_misc",
+      "difficulty": 1,
+      "selectableMode": "all",
+      "pickCount": 8,
+      "mechanicId": "covens",
+      "threadReq": null,
+      "influenceReq": null,
+      "mapFilter": null,
+      "atlasBinding": null,
+      "synergyLinks": [
+        { "targetIndex": 10, "relation": "feeds", "noteCn": "每次击杀命运强化神灵同步计入 #10", "noteEn": "Each Fate-empowered Pantheon kill also counts for #10" }
+      ],
+      "tipCn": "在剧情对应章节或对应异界地图中先点至少 1 个命运再击杀 8 位次神，补漏直接回剧情 10 秒速杀。",
+      "tipEn": "Invoke at least 1 Fate before killing each of the 8 minor Pantheon gods in campaign or maps."
+    },
+    {
+      "index": 6,
+      "slug": "Equipped_Effigy",
+      "phaseGroup": "quick_misc",
+      "difficulty": 1,
+      "selectableMode": "all",
+      "pickCount": 1,
+      "mechanicId": "covens",
+      "threadReq": null,
+      "influenceReq": null,
+      "mapFilter": null,
+      "atlasBinding": null,
+      "synergyLinks": [
+        { "targetIndex": 22, "relation": "feeds", "noteCn": "后续换成守卫/梦魇内脏同步推进 #22", "noteEn": "Swapping in Guardian/Nightmare Viscera later progresses #22" }
+      ],
+      "tipCn": "将柳条人的全部槽位放满任意内脏即可立即完成。",
+      "tipEn": "Fill every Wickerman slot with any Viscera items."
+    },
+    {
+      "index": 7,
+      "slug": "Act_Adversaries_II",
+      "phaseGroup": "quick_misc",
+      "difficulty": 1,
+      "selectableMode": "all",
+      "pickCount": 5,
+      "mechanicId": null,
+      "threadReq": null,
+      "influenceReq": null,
+      "mapFilter": null,
+      "atlasBinding": null,
+      "synergyLinks": [],
+      "tipCn": "推进 6~10 章主线自然完成。",
+      "tipEn": "Completed naturally while clearing Acts 6-10."
+    },
+    {
+      "index": 8,
+      "slug": "Atlas_Additions",
+      "phaseGroup": "mapping_mechanic",
+      "difficulty": 2,
+      "selectableMode": "pick_k",
+      "pickCount": 5,
+      "mechanicId": null,
+      "threadReq": null,
+      "influenceReq": null,
+      "mapFilter": { "minTier": 1, "minAtlasDrops": 0, "mapPool": "any" },
+      "atlasBinding": null,
+      "synergyLinks": [
+        { "targetIndex": 12, "relation": "shares_mechanic", "noteCn": "与 #12 难缠冤家共享同一套 8 种无丝线机制，合刷一盘同步清空", "noteEn": "Shares the exact 8 non-thread mechanics with #12; combine in one wave" }
+      ],
+      "tipCn": "与 #12 共享 8 种无丝线机制，优先挑保险箱/精华/神龛/罪魂/流放者等单图出率高的 5 项同盘合刷。",
+      "tipEn": "Shares the 8 non-thread mechanics with #12; bundle high-yield ones like Strongboxes, Essence, Shrines, Torment, and Rogue Exiles.",
+      "subRules": [
+        {
+          "subId": "8.1",
+          "mechanicId": "settlers",
+          "difficulty": 2,
+          "threadReq": null,
+          "influenceReq": null,
+          "mapFilter": { "minTier": 1, "minAtlasDrops": 0, "mapPool": "any" },
+          "atlasBinding": { "strategyId": "settlers", "secondaryModuleIds": [], "extraNodeIds": [], "variants": {} },
+          "ratePerMap": 2,
+          "synergyLinks": [{ "targetIndex": 12, "targetSubId": "12.1", "relation": "shares_mechanic" }],
+          "tipCn": "点君锋矿脉天赋每图约 2 座矿脉，顺手为异界冒险者攒金币。",
+          "tipEn": "Settlers nodes yield ~2 ore deposits/map while funding Atlas Runners."
+        },
+        {
+          "subId": "8.2",
+          "mechanicId": "strongboxes",
+          "difficulty": 1,
+          "threadReq": null,
+          "influenceReq": null,
+          "mapFilter": { "minTier": 1, "minAtlasDrops": 0, "mapPool": "any" },
+          "atlasBinding": { "strategyId": "strongboxes", "secondaryModuleIds": ["strongboxes_utility"], "extraNodeIds": [], "variants": {} },
+          "ratePerMap": 5,
+          "synergyLinks": [
+            { "targetIndex": 12, "targetSubId": "12.2", "relation": "shares_mechanic" },
+            { "targetIndex": 27, "targetSubId": "27.8", "relation": "shares_mechanic" }
+          ],
+          "tipCn": "点保险箱天赋单图 4~6 个箱子，约 6 图即可刷满 30 个。",
+          "tipEn": "Strongbox nodes spawn 4-6 boxes/map (~6 maps for 30)."
+        },
+        {
+          "subId": "8.3",
+          "mechanicId": "mercenaries",
+          "difficulty": 3,
+          "threadReq": null,
+          "influenceReq": null,
+          "mapFilter": { "minTier": 1, "minAtlasDrops": 0, "mapPool": "any" },
+          "atlasBinding": { "strategyId": "mercenaries", "secondaryModuleIds": [], "extraNodeIds": [], "variants": {} },
+          "ratePerMap": 1,
+          "synergyLinks": [{ "targetIndex": 12, "targetSubId": "12.3", "relation": "shares_mechanic" }],
+          "tipCn": "每图至多 1 名佣兵，需约 30 图，适合顺带冲恶名佣兵 #12.3。",
+          "tipEn": "At most 1 Mercenary/map (~30 maps); pair with #12.3 Infamous Mercenaries."
+        },
+        {
+          "subId": "8.4",
+          "mechanicId": "rogue_exiles",
+          "difficulty": 2,
+          "threadReq": null,
+          "influenceReq": null,
+          "mapFilter": { "minTier": 1, "minAtlasDrops": 0, "mapPool": "any" },
+          "atlasBinding": { "strategyId": "rogue_exiles", "secondaryModuleIds": ["torment_utility"], "extraNodeIds": [], "variants": {} },
+          "ratePerMap": 4,
+          "synergyLinks": [
+            { "targetIndex": 12, "targetSubId": "12.4", "relation": "shares_mechanic" },
+            { "targetIndex": 27, "targetSubId": "27.2", "relation": "shares_mechanic" }
+          ],
+          "tipCn": "点成双成对+流放者与罪魂联刷，约 8 图同时完成 #8.4 与 #12.4。",
+          "tipEn": "Pair Rogue Exiles with Torment to finish #8.4 and #12.4 in ~8 maps."
+        },
+        {
+          "subId": "8.5",
+          "mechanicId": "shrines",
+          "difficulty": 1,
+          "threadReq": null,
+          "influenceReq": null,
+          "mapFilter": { "minTier": 1, "minAtlasDrops": 0, "mapPool": "any" },
+          "atlasBinding": { "strategyId": "shrines", "secondaryModuleIds": ["shrines_utility"], "extraNodeIds": [], "variants": {} },
+          "ratePerMap": 4,
+          "synergyLinks": [
+            { "targetIndex": 12, "targetSubId": "12.5", "relation": "shares_mechanic" },
+            { "targetIndex": 27, "targetSubId": "27.7", "relation": "shares_mechanic" }
+          ],
+          "tipCn": "神龛全盘顺手点亮即可单图 3~5 座，约 8 图刷满且极大加速清图。",
+          "tipEn": "Shrine nodes yield 3-5 shrines/map (~8 maps) while speeding up clears."
+        },
+        {
+          "subId": "8.6",
+          "mechanicId": "essence",
+          "difficulty": 1,
+          "threadReq": null,
+          "influenceReq": null,
+          "mapFilter": { "minTier": 1, "minAtlasDrops": 0, "mapPool": "any" },
+          "atlasBinding": { "strategyId": "essence", "secondaryModuleIds": ["essence_utility"], "extraNodeIds": [], "variants": {} },
+          "ratePerMap": 5,
+          "synergyLinks": [
+            { "targetIndex": 12, "targetSubId": "12.6", "relation": "shares_mechanic" },
+            { "targetIndex": 27, "targetSubId": "27.9", "relation": "shares_mechanic" }
+          ],
+          "tipCn": "白图也能开出 4~6 只精华怪，约 6 图完工并顺手瓦紫精华拿 #12.6。",
+          "tipEn": "Spawns 4-6 essence monsters/map (~6 maps); corrupt MEDS essences for #12.6."
+        },
+        {
+          "subId": "8.7",
+          "mechanicId": "torment",
+          "difficulty": 1,
+          "threadReq": null,
+          "influenceReq": null,
+          "mapFilter": { "minTier": 1, "minAtlasDrops": 0, "mapPool": "any" },
+          "atlasBinding": { "strategyId": "torment", "secondaryModuleIds": ["torment_utility"], "extraNodeIds": [], "variants": {} },
+          "ratePerMap": 5,
+          "synergyLinks": [
+            { "targetIndex": 12, "targetSubId": "12.7", "relation": "shares_mechanic" },
+            { "targetIndex": 12, "targetSubId": "12.4", "relation": "shares_mechanic" }
+          ],
+          "tipCn": "点降灵(5239)+神秘集会(9345)每图附身 5 只稀有怪及首领，6~10 图双收 #8.7 与 #12.7。",
+          "tipEn": "Seance (5239) + Unrelenting Torment ghosts 5 rares + boss per map, clearing #8.7 and #12.7."
+        },
+        {
+          "subId": "8.8",
+          "mechanicId": "sacred_flora",
+          "difficulty": 2,
+          "threadReq": null,
+          "influenceReq": null,
+          "mapFilter": { "minTier": 1, "minAtlasDrops": 0, "mapPool": "any" },
+          "atlasBinding": { "strategyId": "sacred_flora", "secondaryModuleIds": [], "extraNodeIds": [], "variants": {} },
+          "ratePerMap": 3,
+          "synergyLinks": [
+            { "targetIndex": 12, "targetSubId": "12.8", "relation": "shares_mechanic" },
+            { "targetIndex": 27, "targetSubId": "27.1", "relation": "shares_mechanic" }
+          ],
+          "tipCn": "点庄园大点后每图稳定出现多块神圣植物，约 10 图完成且可刷命能卖钱。",
+          "tipEn": "Sacred Flora nodes guarantee multiple plots/map (~10 maps) with steady Lifeforce profit."
+        }
+      ]
+    },
+    {
+      "index": 9,
+      "slug": "Atlas_Authorities",
+      "phaseGroup": "mapping_mechanic",
+      "difficulty": 2,
+      "selectableMode": "pick_k",
+      "pickCount": 5,
+      "mechanicId": null,
+      "threadReq": null,
+      "influenceReq": null,
+      "mapFilter": { "minTier": 14, "minAtlasDrops": 100, "mapPool": "t16" },
+      "atlasBinding": null,
+      "synergyLinks": [
+        { "targetIndex": 36, "relation": "shared_pool", "noteCn": "与 #36 编织奇观完全重合 10 种丝线机制，选同 5 种并打 8 丝线一图双吃", "noteEn": "100% overlaps the 10 Thread mechanics in #36; pick the same 5 with 8 Threads" },
+        { "targetIndex": 13, "relation": "shared_pool", "noteCn": "同 5 种机制可顺手产出安全屋/绝望深渊/巢穴/日志推进 #13", "noteEn": "Same 5 mechanics feed #13 encounters (Depths, Hives, Safehouses, Vessels)" },
+        { "targetIndex": 24, "relation": "feeds", "noteCn": "刷 8 丝线组合同步累计 #24 缠结丝线", "noteEn": "Running 8-Thread maps progresses #24 Tangled Threads" },
+        { "targetIndex": 40, "targetSubId": "40.4", "relation": "feeds", "noteCn": "在 T16 稀有图打 3×8 丝线每图给 #40.4 计 3 次", "noteEn": "Running 3x8 Threads in Rare T16 grants +3 per map to #40.4" }
+      ],
+      "tipCn": "务必与 #36 编织奇观选定同一批 5 种丝线机制，按 3+2 两波次在 T16 8 丝线合刷最省图。",
+      "tipEn": "Align your 5 picks with #36 Woven Wonders and pack them into 3+2 waves of 8-Thread T16 maps.",
+      "subRules": [
+        {
+          "subId": "9.1",
+          "mechanicId": "ritual",
+          "difficulty": 2,
+          "threadReq": { "id": "ritual", "minCount": 8 },
+          "influenceReq": null,
+          "mapFilter": { "minTier": 14, "minAtlasDrops": 100, "mapPool": "t16" },
+          "atlasBinding": { "strategyId": "ritual", "secondaryModuleIds": [], "extraNodeIds": ["11313"], "variants": {} },
+          "ratePerMap": 4,
+          "synergyLinks": [
+            { "targetIndex": 36, "targetSubId": "36.1", "relation": "shares_mechanic" },
+            { "targetIndex": 13, "targetSubId": "13.1", "relation": "shares_mechanic" }
+          ],
+          "tipCn": "点神秘奉献(58081)保底 4 座祭坛/图，13 图完成并顺手收浸血法器做 #13.1。",
+          "tipEn": "Occult Devotion guarantees 4 altars/map (~13 maps) while farming vessels for #13.1."
+        },
+        {
+          "subId": "9.2",
+          "mechanicId": "ultimatum",
+          "difficulty": 3,
+          "threadReq": { "id": "ultimatum", "minCount": 8 },
+          "influenceReq": null,
+          "mapFilter": { "minTier": 14, "minAtlasDrops": 100, "mapPool": "t16" },
+          "atlasBinding": { "strategyId": "ultimatum", "secondaryModuleIds": [], "extraNodeIds": ["38764"], "variants": {} },
+          "ratePerMap": 10,
+          "synergyLinks": [
+            { "targetIndex": 36, "targetSubId": "36.2", "relation": "shares_mechanic" },
+            { "targetIndex": 13, "targetSubId": "13.2", "relation": "shares_mechanic" }
+          ],
+          "tipCn": "坦度够时 10 轮/图仅需 5~10 图，同步拉满 #13.2 与 #36.2。",
+          "tipEn": "Tanky builds clear 10 waves/map (~5-10 maps), simultaneously progressing #13.2 and #36.2."
+        },
+        {
+          "subId": "9.3",
+          "mechanicId": "incursion",
+          "difficulty": 2,
+          "threadReq": { "id": "incursion", "minCount": 8 },
+          "influenceReq": null,
+          "mapFilter": { "minTier": 14, "minAtlasDrops": 100, "mapPool": "t16" },
+          "atlasBinding": { "strategyId": "incursion", "secondaryModuleIds": [], "extraNodeIds": [], "variants": {} },
+          "ratePerMap": 4,
+          "synergyLinks": [
+            { "targetIndex": 36, "targetSubId": "36.3", "relation": "shares_mechanic" },
+            { "targetIndex": 13, "targetSubId": "13.3", "relation": "shares_mechanic" }
+          ],
+          "tipCn": "点瓦尔神器(50907)固定 4 次穿越/图，约 13 图完成并可攒双瓦房或阿兹里神庙。",
+          "tipEn": "Artefacts of the Vaal locks 4 incursions/map (~13 maps) and builds temples for #13.3."
+        },
+        {
+          "subId": "9.4",
+          "mechanicId": "expedition",
+          "difficulty": 2,
+          "threadReq": { "id": "expedition", "minCount": 8 },
+          "influenceReq": null,
+          "mapFilter": { "minTier": 14, "minAtlasDrops": 100, "mapPool": "t16" },
+          "atlasBinding": { "strategyId": "expedition", "secondaryModuleIds": [], "extraNodeIds": [], "variants": {} },
+          "ratePerMap": 2,
+          "synergyLinks": [
+            { "targetIndex": 36, "targetSubId": "36.4", "relation": "shares_mechanic" },
+            { "targetIndex": 13, "targetSubId": "13.4", "relation": "shares_mechanic" }
+          ],
+          "tipCn": "8 丝线炸坟单图多次遭遇并稳定产出日志，供 #13.4 使用。",
+          "tipEn": "8-Thread Expedition spawns multiple encounters and supplies Logbooks for #13.4."
+        },
+        {
+          "subId": "9.5",
+          "mechanicId": "breach",
+          "difficulty": 2,
+          "threadReq": { "id": "breach", "minCount": 8 },
+          "influenceReq": null,
+          "mapFilter": { "minTier": 14, "minAtlasDrops": 100, "mapPool": "t16" },
+          "atlasBinding": { "strategyId": "breach", "secondaryModuleIds": [], "extraNodeIds": [], "variants": {} },
+          "ratePerMap": 4,
+          "synergyLinks": [
+            { "targetIndex": 36, "targetSubId": "36.5", "relation": "shares_mechanic" },
+            { "targetIndex": 13, "targetSubId": "13.5", "relation": "shares_mechanic" }
+          ],
+          "tipCn": "8 裂隙丝线单图出 3~5 个裂隙/虫巢，8~10 图极速完工且同步刷 #13.5 巢穴堡垒。",
+          "tipEn": "8 Breach Threads yield 3-5 breaches/hives per map (~8-10 maps) and feed #13.5."
+        },
+        {
+          "subId": "9.6",
+          "mechanicId": "legion",
+          "difficulty": 2,
+          "threadReq": { "id": "legion", "minCount": 8 },
+          "influenceReq": null,
+          "mapFilter": { "minTier": 14, "minAtlasDrops": 100, "mapPool": "t16" },
+          "atlasBinding": { "strategyId": "legion", "secondaryModuleIds": [], "extraNodeIds": [], "variants": {} },
+          "ratePerMap": 3,
+          "synergyLinks": [
+            { "targetIndex": 36, "targetSubId": "36.6", "relation": "shares_mechanic" },
+            { "targetIndex": 13, "targetSubId": "13.6", "relation": "shares_mechanic" }
+          ],
+          "tipCn": "8 军团丝线开阔图（沙丘）单图约 3 柱，10 图同步拿满 #9.6 与 #36.6。",
+          "tipEn": "8 Legion Threads on Dunes yield ~3 monoliths/map, completing #9.6 and #36.6 in 10 maps."
+        },
+        {
+          "subId": "9.7",
+          "mechanicId": "betrayal",
+          "difficulty": 2,
+          "threadReq": { "id": "betrayal", "minCount": 8 },
+          "influenceReq": null,
+          "mapFilter": { "minTier": 14, "minAtlasDrops": 100, "mapPool": "t16" },
+          "atlasBinding": { "strategyId": "betrayal", "secondaryModuleIds": [], "extraNodeIds": [], "variants": {} },
+          "ratePerMap": 6,
+          "synergyLinks": [
+            { "targetIndex": 36, "targetSubId": "36.7", "relation": "shares_mechanic" },
+            { "targetIndex": 13, "targetSubId": "13.7", "relation": "shares_mechanic" }
+          ],
+          "tipCn": "每图 3 遭遇多名成员约 6 计数，同时快速攒满 5 次安全屋拿下 #13.7。",
+          "tipEn": "Multiple Syndicate members per map (~6/map) while charging 5 Safehouses for #13.7."
+        },
+        {
+          "subId": "9.8",
+          "mechanicId": "blight",
+          "difficulty": 2,
+          "threadReq": { "id": "blight", "minCount": 8 },
+          "influenceReq": null,
+          "mapFilter": { "minTier": 14, "minAtlasDrops": 100, "mapPool": "t16" },
+          "atlasBinding": { "strategyId": "blight", "secondaryModuleIds": [], "extraNodeIds": [], "variants": {} },
+          "ratePerMap": 2.5,
+          "synergyLinks": [
+            { "targetIndex": 36, "targetSubId": "36.8", "relation": "shares_mechanic" },
+            { "targetIndex": 13, "targetSubId": "13.8", "relation": "shares_mechanic" }
+          ],
+          "tipCn": "8 菌潮丝线约 12 图完工，顺带掉落大量菌潮图供 #13.8 消耗。",
+          "tipEn": "8 Blight Threads finish in ~12 maps while dropping Blighted Maps for #13.8."
+        },
+        {
+          "subId": "9.9",
+          "mechanicId": "bestiary",
+          "difficulty": 1,
+          "threadReq": { "id": "bestiary", "minCount": 8 },
+          "influenceReq": null,
+          "mapFilter": { "minTier": 14, "minAtlasDrops": 100, "mapPool": "t16" },
+          "atlasBinding": { "strategyId": "bestiary", "secondaryModuleIds": [], "extraNodeIds": [], "variants": {} },
+          "ratePerMap": 6,
+          "synergyLinks": [
+            { "targetIndex": 36, "targetSubId": "36.9", "relation": "shares_mechanic" },
+            { "targetIndex": 13, "targetSubId": "13.9", "relation": "shares_mechanic" }
+          ],
+          "tipCn": "点从众心理+生死与共+8 猎魔丝线单图 5~8 只红兽，节奏最快且零停顿。",
+          "tipEn": "Herd Mentality + 8 Bestiary Threads capture 5-8 Red Beasts/map with zero slowdown."
+        },
+        {
+          "subId": "9.10",
+          "mechanicId": "abyss",
+          "difficulty": 2,
+          "threadReq": { "id": "abyss", "minCount": 8 },
+          "influenceReq": null,
+          "mapFilter": { "minTier": 14, "minAtlasDrops": 100, "mapPool": "t16" },
+          "atlasBinding": { "strategyId": "abyss", "secondaryModuleIds": [], "extraNodeIds": ["9856", "40846"], "variants": {} },
+          "ratePerMap": 3,
+          "synergyLinks": [
+            { "targetIndex": 36, "targetSubId": "36.10", "relation": "shares_mechanic" },
+            { "targetIndex": 13, "targetSubId": "13.10", "relation": "shares_mechanic" },
+            { "targetIndex": 27, "targetSubId": "27.10", "relation": "shares_mechanic" }
+          ],
+          "tipCn": "8 深渊丝线单图 3+ 巨坑，10 图同步清 #9.10/#36.10，点觉醒黑渊(9856)顺拿 #13.10。",
+          "tipEn": "8 Abyss Threads spawn 3+ Abysses/map (~10 maps); take Awakened Depths (9856) for #13.10."
+        }
+      ]
+    },
+    {
+      "index": 10,
+      "slug": "Foretold_Foes",
+      "phaseGroup": "atlas_progression",
+      "difficulty": 1,
+      "selectableMode": "all",
+      "pickCount": 50,
+      "mechanicId": "covens",
+      "threadReq": null,
+      "influenceReq": null,
+      "mapFilter": { "minTier": 1, "minAtlasDrops": 0, "mapPool": "any" },
+      "atlasBinding": { "strategyId": "map_progression", "secondaryModuleIds": [], "extraNodeIds": [], "variants": {} },
+      "ratePerMap": 1,
+      "synergyLinks": [
+        { "targetIndex": 14, "relation": "feeds", "noteCn": "红图命运首领同步计入 #14 见印封喉", "noteEn": "Red-map Fate bosses also count for #14" }
+      ],
+      "tipCn": "开图阶段每张图激活命运再打首领，约 50 图自然完成，无需专门单刷。",
+      "tipEn": "Invoke a Fate before each map boss during Atlas progression; finishes naturally in ~50 maps."
+    },
+    {
+      "index": 11,
+      "slug": "Intrepid_Investigator",
+      "phaseGroup": "atlas_progression",
+      "difficulty": 2,
+      "selectableMode": "all",
+      "pickCount": 100,
+      "mechanicId": "maps",
+      "threadReq": null,
+      "influenceReq": null,
+      "mapFilter": { "minTier": 1, "minAtlasDrops": 0, "mapPool": "non_unique" },
+      "atlasBinding": { "strategyId": "map_progression", "secondaryModuleIds": ["map_sustain"], "extraNodeIds": [], "variants": {} },
+      "ratePerMap": 1,
+      "synergyLinks": [
+        { "targetIndex": 33, "relation": "feeds", "noteCn": "解锁非传奇图鉴直接提供异界天赋点数推进 #33", "noteEn": "Non-unique Atlas completion grants Atlas skill points for #33" },
+        { "targetIndex": 10, "relation": "feeds", "noteCn": "开图顺手开命运击杀首领推进 #10", "noteEn": "Invoking Fates while progressing Atlas clears #10" }
+      ],
+      "tipCn": "开荒盘点满 1-15 阶升阶与掉图，配合基拉克任务与地平石最快开满 100 张非传奇图。",
+      "tipEn": "Use Map Progression nodes, Kirac missions, and Horizon Orbs to clear all 100 non-unique maps."
+    },
+    {
+      "index": 12,
+      "slug": "Agonising_Adversaries",
+      "phaseGroup": "mapping_mechanic",
+      "difficulty": 2,
+      "selectableMode": "pick_k",
+      "pickCount": 5,
+      "mechanicId": null,
+      "threadReq": null,
+      "influenceReq": null,
+      "mapFilter": { "minTier": 1, "minAtlasDrops": 0, "mapPool": "any" },
+      "atlasBinding": null,
+      "synergyLinks": [
+        { "targetIndex": 8, "relation": "shares_mechanic", "noteCn": "与 #8 异界挑战共用 8 种无丝线机制，推荐同盘合刷", "noteEn": "Shares the 8 non-thread mechanics with #8; bundle in one Atlas wave" }
+      ],
+      "tipCn": "优先挑瓦紫精华(#12.6)、罪魂首领(#12.7)、罪魂流放者(#12.4)、进化/幽灵神龛(#12.5)与冒险者收菜(#12.1)或传奇箱(#12.2)。",
+      "tipEn": "Favor corrupted MEDS Essence (#12.6), Ghosted Bosses (#12.7), Ghosted Exiles (#12.4), Special Shrines (#12.5), and Runners (#12.1) or Unique Strongboxes (#12.2).",
+      "subRules": [
+        {
+          "subId": "12.1",
+          "mechanicId": "settlers",
+          "difficulty": 1,
+          "threadReq": null,
+          "influenceReq": null,
+          "mapFilter": { "minTier": 1, "minAtlasDrops": 0, "mapPool": "any" },
+          "atlasBinding": { "strategyId": "settlers", "secondaryModuleIds": [], "extraNodeIds": [], "variants": {} },
+          "ratePerMap": 3,
+          "synergyLinks": [{ "targetIndex": 8, "targetSubId": "8.1", "relation": "shares_mechanic" }],
+          "tipCn": "君锋镇派异界冒险者跑低阶点金白图，后台挂机收 30 张零手动刷图耗时。",
+          "tipEn": "Feed Kingsmarch Atlas Runners low-tier rare maps passively for 30 completions."
+        },
+        {
+          "subId": "12.2",
+          "mechanicId": "strongboxes",
+          "difficulty": 3,
+          "threadReq": null,
+          "influenceReq": null,
+          "mapFilter": { "minTier": 1, "minAtlasDrops": 0, "mapPool": "any" },
+          "atlasBinding": { "strategyId": "strongboxes", "secondaryModuleIds": ["strongboxes_utility"], "extraNodeIds": [], "variants": {} },
+          "ratePerMap": 0.35,
+          "synergyLinks": [{ "targetIndex": 8, "targetSubId": "8.2", "relation": "shares_mechanic" }],
+          "tipCn": "点异域宝库/保险箱几率配合高箱子数量刷图，也可在秘宝库等地图碰运气。",
+          "tipEn": "Allocate Strongbox chance nodes for higher Unique Strongbox appearance."
+        },
+        {
+          "subId": "12.3",
+          "mechanicId": "mercenaries",
+          "difficulty": 3,
+          "threadReq": null,
+          "influenceReq": null,
+          "mapFilter": { "minTier": 14, "minAtlasDrops": 0, "mapPool": "red" },
+          "atlasBinding": { "strategyId": "mercenaries", "secondaryModuleIds": [], "extraNodeIds": [], "variants": {} },
+          "ratePerMap": 0.25,
+          "synergyLinks": [{ "targetIndex": 8, "targetSubId": "8.3", "relation": "shares_mechanic" }],
+          "tipCn": "点驰名战士(40595)与烧杀掳掠堆恶名度，高恶名时出恶名佣兵更快。",
+          "tipEn": "Take Mercenary infamy nodes to trigger 5 Infamous Mercenaries faster."
+        },
+        {
+          "subId": "12.4",
+          "mechanicId": "rogue_exiles",
+          "difficulty": 2,
+          "threadReq": null,
+          "influenceReq": null,
+          "mapFilter": { "minTier": 1, "minAtlasDrops": 0, "mapPool": "any" },
+          "atlasBinding": { "strategyId": "rogue_exiles", "secondaryModuleIds": ["torment_utility"], "extraNodeIds": [], "variants": {} },
+          "ratePerMap": 1.5,
+          "synergyLinks": [
+            { "targetIndex": 8, "targetSubId": "8.4", "relation": "shares_mechanic" },
+            { "targetIndex": 8, "targetSubId": "8.7", "relation": "shares_mechanic" }
+          ],
+          "tipCn": "盗贼流放者+罪魂附身同盘联刷，约 7 图即可收齐 10 名被附身流放者。",
+          "tipEn": "Combine Rogue Exiles + Torment nodes to finish 10 possessed exiles in ~7 maps."
+        },
+        {
+          "subId": "12.5",
+          "mechanicId": "shrines",
+          "difficulty": 2,
+          "threadReq": null,
+          "influenceReq": null,
+          "mapFilter": { "minTier": 1, "minAtlasDrops": 0, "mapPool": "any" },
+          "atlasBinding": { "strategyId": "shrines", "secondaryModuleIds": ["shrines_utility"], "extraNodeIds": [], "variants": {} },
+          "ratePerMap": 1,
+          "synergyLinks": [{ "targetIndex": 8, "targetSubId": "8.5", "relation": "shares_mechanic" }],
+          "tipCn": "点敬拜之路+神龛溢出几率，约 10 图集齐 10 座幽灵/进化神龛。",
+          "tipEn": "Allocate Shrine nodes to hit 10 Apparition/Evolving shrines in ~10 maps."
+        },
+        {
+          "subId": "12.6",
+          "mechanicId": "essence",
+          "difficulty": 1,
+          "threadReq": null,
+          "influenceReq": null,
+          "mapFilter": { "minTier": 1, "minAtlasDrops": 0, "mapPool": "any" },
+          "atlasBinding": { "strategyId": "essence", "secondaryModuleIds": ["essence_utility"], "extraNodeIds": [], "variants": {} },
+          "ratePerMap": 0.5,
+          "synergyLinks": [{ "targetIndex": 8, "targetSubId": "8.6", "relation": "shares_mechanic" }],
+          "tipCn": "遇到悲惨/忌惮/蔑视/嫉妒(紫精华)丢腐化遗珍即可升级为浮夸/极恐/谵妄/错乱，1~2 图搞定。",
+          "tipEn": "Use a Remnant of Corruption on Misery/Envy/Dread/Scorn essences; done in 1-2 maps."
+        },
+        {
+          "subId": "12.7",
+          "mechanicId": "torment",
+          "difficulty": 1,
+          "threadReq": null,
+          "influenceReq": null,
+          "mapFilter": { "minTier": 1, "minAtlasDrops": 0, "mapPool": "any" },
+          "atlasBinding": { "strategyId": "torment", "secondaryModuleIds": ["torment_utility"], "extraNodeIds": [], "variants": {} },
+          "ratePerMap": 1,
+          "synergyLinks": [{ "targetIndex": 8, "targetSubId": "8.7", "relation": "shares_mechanic" }],
+          "tipCn": "点神秘集会(9345)+降灵(5239)确保每图首领被罪魂附身，多首领图 5~10 图即完成。",
+          "tipEn": "Allocate Torment boss-possession nodes; multi-boss maps finish this in 5-10 maps."
+        },
+        {
+          "subId": "12.8",
+          "mechanicId": "sacred_flora",
+          "difficulty": 2,
+          "threadReq": null,
+          "influenceReq": null,
+          "mapFilter": { "minTier": 14, "minAtlasDrops": 0, "mapPool": "red" },
+          "atlasBinding": { "strategyId": "sacred_flora", "secondaryModuleIds": [], "extraNodeIds": [], "variants": {} },
+          "ratePerMap": 0.25,
+          "synergyLinks": [{ "targetIndex": 8, "targetSubId": "8.8", "relation": "shares_mechanic" }],
+          "tipCn": "点神圣植物+古灵庄园之心(57163)提高 T4 首领地块出现率。",
+          "tipEn": "Allocate Sacred Flora + Heart of the Grove (57163) to spawn 3 T4 bosses."
+        }
+      ]
+    },
+    {
+      "index": 13,
+      "slug": "Fundamental_Foes",
+      "phaseGroup": "mapping_mechanic",
+      "difficulty": 3,
+      "selectableMode": "pick_k",
+      "pickCount": 5,
+      "mechanicId": null,
+      "threadReq": null,
+      "influenceReq": null,
+      "mapFilter": { "minTier": 14, "minAtlasDrops": 0, "mapPool": "t16" },
+      "atlasBinding": null,
+      "synergyLinks": [
+        { "targetIndex": 9, "relation": "shared_pool", "noteCn": "尽量复用 #9/#36 已刷的丝线机制直接收尾，零额外改盘", "noteEn": "Reuse the Thread mechanics already farmed for #9/#36 to avoid extra respecs" }
+      ],
+      "tipCn": "须区域等级 ≥81（T14+），优先挑辛迪加安全屋、绝望深渊、裂隙堡垒、菌潮图或猎魔首领等与 #9/#36 重合的 5 项。",
+      "tipEn": "Area level >=81 (T14+) required; align 5 picks with your #9/#36 mechanics (Safehouses, Depths, Hives, Blighted Maps, Bestiary Bosses).",
+      "subRules": [
+        {
+          "subId": "13.1",
+          "mechanicId": "ritual",
+          "difficulty": 2,
+          "threadReq": { "id": "ritual", "minCount": 8 },
+          "influenceReq": null,
+          "mapFilter": { "minTier": 14, "minAtlasDrops": 100, "mapPool": "t16" },
+          "atlasBinding": { "strategyId": "ritual", "secondaryModuleIds": [], "extraNodeIds": ["11313"], "variants": {} },
+          "ratePerMap": 1,
+          "synergyLinks": [{ "targetIndex": 36, "targetSubId": "36.1", "relation": "shares_mechanic" }],
+          "tipCn": "刷 #36.1 的 10 张 8 仪式丝线图时每张顺手放 1 个浸血法器，一图双吃零浪费。",
+          "tipEn": "Slot 1 Blood-filled Vessel into each of your 10 #36.1 Ritual maps to clear both at once."
+        },
+        {
+          "subId": "13.2",
+          "mechanicId": "ultimatum",
+          "difficulty": 3,
+          "threadReq": { "id": "ultimatum", "minCount": 8 },
+          "influenceReq": null,
+          "mapFilter": { "minTier": 14, "minAtlasDrops": 100, "mapPool": "t16" },
+          "atlasBinding": { "strategyId": "ultimatum", "secondaryModuleIds": [], "extraNodeIds": [], "variants": {} },
+          "ratePerMap": 1,
+          "synergyLinks": [{ "targetIndex": 36, "targetSubId": "36.2", "relation": "shares_mechanic" }],
+          "tipCn": "刷 #36.2 的 10 张 8 贪婪丝线图全部打满 10 轮即可同步收尾。",
+          "tipEn": "Finish all 10 waves in each of your 10 #36.2 Ultimatum maps."
+        },
+        {
+          "subId": "13.3",
+          "mechanicId": "incursion",
+          "difficulty": 2,
+          "threadReq": null,
+          "influenceReq": null,
+          "mapFilter": { "minTier": 14, "minAtlasDrops": 0, "mapPool": "side_area" },
+          "atlasBinding": { "strategyId": "incursion", "secondaryModuleIds": [], "extraNodeIds": [], "variants": {} },
+          "ratePerMap": 1,
+          "synergyLinks": [{ "targetIndex": 36, "targetSubId": "36.3", "relation": "shares_mechanic" }],
+          "tipCn": "买或自刷 5 张带 3 级皇室会议厅的 81+ 编年史直接进门击杀阿兹里女王。",
+          "tipEn": "Run 5 ilvl 81+ Chronicles with Tier 3 Royal Meeting Room to kill Atziri."
+        },
+        {
+          "subId": "13.4",
+          "mechanicId": "expedition",
+          "difficulty": 2,
+          "threadReq": null,
+          "influenceReq": null,
+          "mapFilter": { "minTier": 14, "minAtlasDrops": 0, "mapPool": "side_area" },
+          "atlasBinding": { "strategyId": "expedition", "secondaryModuleIds": [], "extraNodeIds": [], "variants": {} },
+          "ratePerMap": 1,
+          "synergyLinks": [{ "targetIndex": 36, "targetSubId": "36.4", "relation": "shares_mechanic" }],
+          "tipCn": "跑 5 本 81+ 先祖秘藏日志，炸药优先串连 10 个残骸且避开免疫词缀。",
+          "tipEn": "Run 5 ilvl 81+ Logbooks chaining at least 10 Remnants (watch damage immunities)."
+        },
+        {
+          "subId": "13.5",
+          "mechanicId": "breach",
+          "difficulty": 2,
+          "threadReq": { "id": "breach", "minCount": 8 },
+          "influenceReq": null,
+          "mapFilter": { "minTier": 14, "minAtlasDrops": 100, "mapPool": "t16" },
+          "atlasBinding": { "strategyId": "breach", "secondaryModuleIds": [], "extraNodeIds": [], "variants": {} },
+          "ratePerMap": 0.6,
+          "synergyLinks": [{ "targetIndex": 36, "targetSubId": "36.5", "relation": "shares_mechanic" }],
+          "tipCn": "刷 #36.5 8 裂隙丝线图时点满虫巢/首领天赋，10 图内极易打满 5 次堡垒或元帅。",
+          "tipEn": "8 Breach Threads with Breach Atlas nodes easily yield 5 Fortresses/Marshals within 10 maps."
+        },
+        {
+          "subId": "13.6",
+          "mechanicId": "legion",
+          "difficulty": 3,
+          "threadReq": null,
+          "influenceReq": null,
+          "mapFilter": { "minTier": 14, "minAtlasDrops": 0, "mapPool": "side_area" },
+          "atlasBinding": { "strategyId": "legion", "secondaryModuleIds": [], "extraNodeIds": [], "variants": {} },
+          "ratePerMap": 1,
+          "synergyLinks": [{ "targetIndex": 36, "targetSubId": "36.6", "relation": "shares_mechanic" }],
+          "tipCn": "跑 3 次 4~5 军团永战之域（81+），清怪速率不够可蹭 5 军车顺带练级。",
+          "tipEn": "Complete 3 ilvl 81+ Domains of Timeless Conflict with >=25 reward bars (great XP too)."
+        },
+        {
+          "subId": "13.7",
+          "mechanicId": "betrayal",
+          "difficulty": 2,
+          "threadReq": { "id": "betrayal", "minCount": 8 },
+          "influenceReq": null,
+          "mapFilter": { "minTier": 14, "minAtlasDrops": 100, "mapPool": "t16" },
+          "atlasBinding": { "strategyId": "betrayal", "secondaryModuleIds": [], "extraNodeIds": [], "variants": {} },
+          "ratePerMap": 0.5,
+          "synergyLinks": [{ "targetIndex": 36, "targetSubId": "36.7", "relation": "shares_mechanic" }],
+          "tipCn": "刷 #36.7 8 背叛者丝线图时狂审讯攒情报，约 10 图轻松开出 5 座 81+ 安全屋。",
+          "tipEn": "Interrogate aggressively during #36.7 maps to open 5 ilvl 81+ Safehouses in ~10 maps."
+        },
+        {
+          "subId": "13.8",
+          "mechanicId": "blight",
+          "difficulty": 2,
+          "threadReq": null,
+          "influenceReq": null,
+          "mapFilter": { "minTier": 14, "minAtlasDrops": 0, "mapPool": "side_area" },
+          "atlasBinding": { "strategyId": "blight", "secondaryModuleIds": [], "extraNodeIds": [], "variants": {} },
+          "ratePerMap": 1,
+          "synergyLinks": [{ "targetIndex": 36, "targetSubId": "36.8", "relation": "shares_mechanic" }],
+          "tipCn": "涂 3 枚琥珀圣油降塔造价，靠冰冻+流星塔轻松通 5 张 T14+ 菌潮图。",
+          "tipEn": "Anoint 3 Amber Oils on T14+ Blighted Maps and clear safely with Freeze + Meteor towers."
+        },
+        {
+          "subId": "13.9",
+          "mechanicId": "bestiary",
+          "difficulty": 2,
+          "threadReq": null,
+          "influenceReq": null,
+          "mapFilter": { "minTier": 14, "minAtlasDrops": 0, "mapPool": "side_area" },
+          "atlasBinding": { "strategyId": "bestiary", "secondaryModuleIds": [], "extraNodeIds": [], "variants": {} },
+          "ratePerMap": 1,
+          "synergyLinks": [
+            { "targetIndex": 36, "targetSubId": "36.9", "relation": "shares_mechanic" },
+            { "targetIndex": 28, "targetSubId": "28.8", "relation": "feeds" }
+          ],
+          "tipCn": "鲜血祭坛开 3 次 81+ 苍空/深海/暗夜/大地初子（打 1 次法瑞尔顺带完成 #28.8）。",
+          "tipEn": "Run 3 ilvl 81+ Spirit Beast portals at Menagerie (Farrul also completes #28.8)."
+        },
+        {
+          "subId": "13.10",
+          "mechanicId": "abyss",
+          "difficulty": 2,
+          "threadReq": { "id": "abyss", "minCount": 8 },
+          "influenceReq": null,
+          "mapFilter": { "minTier": 14, "minAtlasDrops": 100, "mapPool": "t16" },
+          "atlasBinding": { "strategyId": "abyss", "secondaryModuleIds": [], "extraNodeIds": ["9856"], "variants": {} },
+          "ratePerMap": 0.6,
+          "synergyLinks": [{ "targetIndex": 36, "targetSubId": "36.10", "relation": "shares_mechanic" }],
+          "tipCn": "点觉醒黑渊(9856)使绝望深渊几率翻倍，刷 #36.10 10 图内基本稳出 5 个绝望深渊。",
+          "tipEn": "Awakened Depths (9856) doubles Abyssal Depths chance; completes alongside #36.10."
+        }
+      ]
+    },
+    {
+      "index": 14,
+      "slug": "Sigil_Slayer",
+      "phaseGroup": "mapping_mechanic",
+      "difficulty": 2,
+      "selectableMode": "all",
+      "pickCount": 400,
+      "mechanicId": "covens",
+      "threadReq": null,
+      "influenceReq": null,
+      "mapFilter": { "minTier": 11, "minAtlasDrops": 0, "mapPool": "red" },
+      "atlasBinding": null,
+      "ratePerMap": 3,
+      "synergyLinks": [
+        { "targetIndex": 26, "relation": "feeds", "noteCn": "T16 开 3 阶命运同步计入 #26 烙印生辉", "noteEn": "Tier 3 Fates in T16 also progress #26" },
+        { "targetIndex": 30, "relation": "feeds", "noteCn": "守卫图 3 阶命运同步计入 #30 凶兆压顶", "noteEn": "Tier 3 Fates in Guardian maps progress #30" },
+        { "targetIndex": 40, "targetSubId": "40.6", "relation": "feeds", "noteCn": "T16 3 阶命运首领同步计入 #40.6", "noteEn": "T16 Tier 3 Fate bosses count for #40.6" }
+      ],
+      "tipCn": "红图每次点 3 阶命运记 3 阶（多首领图/毁灭游戏更快），刷 #26/#30/#36/#40.6 时自然拉满。",
+      "tipEn": "Each Tier 3 Fate boss in Red maps adds 3 tiers; finishes passively while running #26/#30/#36/#40.6."
+    },
+    {
+      "index": 15,
+      "slug": "Creative_Currencies",
+      "phaseGroup": "quick_misc",
+      "difficulty": 1,
+      "selectableMode": "pick_k",
+      "pickCount": 12,
+      "mechanicId": null,
+      "threadReq": null,
+      "influenceReq": null,
+      "mapFilter": null,
+      "atlasBinding": null,
+      "synergyLinks": [
+        { "targetIndex": 25, "targetSubId": "25.1", "relation": "feeds", "noteCn": "使用瓦尔宝珠同步计入 #25.1", "noteEn": "Using Vaal Orbs also progresses #25.1" }
+      ],
+      "tipCn": "直接点前 12 种最便宜通货（机会/重铸/链结/工匠/幻色/瓦尔/剥离/富豪/混沌/崇高/祝福/远古），工艺台也算数，无需碰魔镜/发辫。",
+      "tipEn": "Use the 12 cheapest currencies (Chance through Ancient Orb); bench crafts count—skip Lock/Mirror."
+    },
+    {
+      "index": 16,
+      "slug": "Vital_Voidstones",
+      "phaseGroup": "atlas_progression",
+      "difficulty": 3,
+      "selectableMode": "all",
+      "pickCount": 1,
+      "mechanicId": "maps",
+      "threadReq": null,
+      "influenceReq": null,
+      "mapFilter": { "minTier": 16, "minAtlasDrops": 0, "mapPool": "pinnacle" },
+      "atlasBinding": null,
+      "synergyLinks": [
+        { "targetIndex": 34, "relation": "feeds", "noteCn": "拿红蓝王/贤主/终极裂界虚空石时勾选凶险命运可同步推进 #34", "noteEn": "Invoking Grim Fates on Voidstone bosses also progresses #34" }
+      ],
+      "tipCn": "击败灭界者、焚界者、贤主与终极裂界者后将 4 枚虚空石全插进图鉴（可直接蹭车拿石）。",
+      "tipEn": "Socket all 4 Voidstones (Eater, Exarch, Maven, Uber Elder) into your Atlas."
+    },
+    {
+      "index": 17,
+      "slug": "Achieve_Ascension",
+      "phaseGroup": "quick_misc",
+      "difficulty": 2,
+      "selectableMode": "all",
+      "pickCount": 5,
+      "mechanicId": "labyrinth",
+      "threadReq": null,
+      "influenceReq": null,
+      "mapFilter": { "minTier": 1, "minAtlasDrops": 0, "mapPool": "labyrinth" },
+      "atlasBinding": { "strategyId": null, "secondaryModuleIds": ["labyrinth"], "extraNodeIds": [], "variants": {} },
+      "synergyLinks": [
+        { "targetIndex": 28, "relation": "feeds", "noteCn": "获取血脉等阶可结合 #28 赛季首领一并完成", "noteEn": "Unlocking a Bloodline Class can overlap with #28 boss kills" }
+      ],
+      "tipCn": "完成 4 次帝王迷宫升华，并在对应赛季终局遭遇中解锁任意 1 个血脉等阶。",
+      "tipEn": "Complete all 4 Labyrinth ascendancies and unlock any Bloodline Class."
+    },
+    {
+      "index": 18,
+      "slug": "Promised_Profits",
+      "phaseGroup": "mapping_mechanic",
+      "difficulty": 2,
+      "selectableMode": "pick_k",
+      "pickCount": 10,
+      "mechanicId": "covens",
+      "threadReq": null,
+      "influenceReq": null,
+      "mapFilter": { "minTier": 11, "minAtlasDrops": 0, "mapPool": "red" },
+      "atlasBinding": null,
+      "ratePerMap": 2,
+      "synergyLinks": [
+        { "targetIndex": 14, "relation": "feeds", "noteCn": "持续开命运首领同时累计 #14 与 #26", "noteEn": "Running Fate bosses simultaneously progresses #14 and #26" }
+      ],
+      "tipCn": "刷图选命运优先挑前 10 种高频常规奖励（传奇/宝石/稀有度/通货/内脏/丝线/命运卡/金币/地图/命定装备），刷 #14/#30 时顺路完成。",
+      "tipEn": "Prioritize the 10 common Fate reward types (Uniques, Gems, Currency, Threads, Maps, etc.) while mapping."
+    },
+    {
+      "index": 19,
+      "slug": "Dubious_Divination",
+      "phaseGroup": "quick_misc",
+      "difficulty": 1,
+      "selectableMode": "all",
+      "pickCount": 2,
+      "mechanicId": "divination",
+      "threadReq": null,
+      "influenceReq": null,
+      "mapFilter": null,
+      "atlasBinding": null,
+      "synergyLinks": [
+        { "targetIndex": 25, "targetSubId": "25.5", "relation": "feeds", "noteCn": "兑换 15 套奖励腐化物品的廉价命运卡可一举推进 #19.2 与 #25.5", "noteEn": "Turning in 15 cheap corrupted-reward div card sets progresses both #19.2 and #25.5" }
+      ],
+      "tipCn": "买 100 张未知命运卡连点打开，再收 50 套廉价命运卡（其中 15 套选腐化奖励卡同步完成 #25.5）。",
+      "tipEn": "Open 100 Stacked Decks and turn in 50 cheap card sets (pick 15 corrupted-reward sets for #25.5)."
+    },
+    {
+      "index": 20,
+      "slug": "Peddlers_Produce_II",
+      "phaseGroup": "quick_misc",
+      "difficulty": 1,
+      "selectableMode": "all",
+      "pickCount": 4,
+      "mechanicId": null,
+      "threadReq": null,
+      "influenceReq": null,
+      "mapFilter": null,
+      "atlasBinding": null,
+      "synergyLinks": [],
+      "tipCn": "3 张同图 T15 换 T16；3 张任意传奇装备/配方换传奇；全套同势力稀有装换崇高碎片/势力物；5 件同底材同势力换势力底材。",
+      "tipEn": "Vendor 3 identical T15s for T16; 5 same-base influenced items for influenced item; unique vendor recipe; full influenced set for Exalted Shards/Orb."
+    },
+    {
+      "index": 21,
+      "slug": "Mysterious_Mirages",
+      "phaseGroup": "mapping_mechanic",
+      "difficulty": 2,
+      "selectableMode": "pick_k",
+      "pickCount": 3,
+      "mechanicId": "mirage",
+      "threadReq": null,
+      "influenceReq": null,
+      "mapFilter": { "minTier": 11, "minAtlasDrops": 0, "mapPool": "red" },
+      "atlasBinding": { "strategyId": null, "secondaryModuleIds": ["mirage"], "extraNodeIds": [], "variants": { "712": 8618 } },
+      "ratePerMap": 0.8,
+      "synergyLinks": [
+        { "targetIndex": 28, "targetSubId": "28.11", "relation": "feeds", "noteCn": "击败萨瑞斯同步完成 #21.6 与 #28.11", "noteEn": "Defeating Saresh completes both #21.6 and #28.11" }
+      ],
+      "tipCn": "异界盘勾选「沙海幻境」副模块（含外来实体 712 偏向沙海），选愿景 x30 + 单印记 x10 + 击败萨瑞斯(同步 #28.11)最快。",
+      "tipEn": "Add the Mirage secondary module (712 -> Mirage); pick Wishes x30 + one Sigil x10 + Saresh (also clears #28.11).",
+      "subRules": [
+        { "subId": "21.1", "mechanicId": "mirage", "difficulty": 2, "ratePerMap": 1, "atlasBinding": { "strategyId": null, "secondaryModuleIds": ["mirage"], "extraNodeIds": [], "variants": { "712": 8618 } } },
+        { "subId": "21.2", "mechanicId": "mirage", "difficulty": 2, "ratePerMap": 0.5, "atlasBinding": { "strategyId": null, "secondaryModuleIds": ["mirage"], "extraNodeIds": [], "variants": { "712": 8618 } } },
+        { "subId": "21.3", "mechanicId": "mirage", "difficulty": 2, "ratePerMap": 0.5, "atlasBinding": { "strategyId": null, "secondaryModuleIds": ["mirage"], "extraNodeIds": [], "variants": { "712": 8618 } } },
+        { "subId": "21.4", "mechanicId": "mirage", "difficulty": 2, "ratePerMap": 0.5, "atlasBinding": { "strategyId": null, "secondaryModuleIds": ["mirage"], "extraNodeIds": [], "variants": { "712": 8618 } } },
+        { "subId": "21.5", "mechanicId": "mirage", "difficulty": 3, "ratePerMap": 1, "atlasBinding": { "strategyId": null, "secondaryModuleIds": ["mirage"], "extraNodeIds": [], "variants": { "712": 8618 } } },
+        {
+          "subId": "21.6",
+          "mechanicId": "mirage",
+          "difficulty": 3,
+          "phaseGroup": "boss_unique",
+          "ratePerMap": 1,
+          "atlasBinding": { "strategyId": null, "secondaryModuleIds": ["mirage"], "extraNodeIds": [], "variants": { "712": 8618 } },
+          "synergyLinks": [{ "targetIndex": 28, "targetSubId": "28.11", "relation": "exact_overlap" }]
+        }
+      ]
+    },
+    {
+      "index": 22,
+      "slug": "Vulgar_Viscera",
+      "phaseGroup": "quick_misc",
+      "difficulty": 2,
+      "selectableMode": "pick_k",
+      "pickCount": 8,
+      "mechanicId": "covens",
+      "threadReq": null,
+      "influenceReq": null,
+      "mapFilter": null,
+      "atlasBinding": null,
+      "synergyLinks": [
+        { "targetIndex": 30, "relation": "fed_by", "noteCn": "刷 #30 守卫/征服者/梦魇首领会直接掉落对应内脏", "noteEn": "Guardian/Conqueror/Nightmare bosses in #30 drop these Viscera" },
+        { "targetIndex": 37, "relation": "fed_by", "noteCn": "刷 #37 梦魇图同样掉落梦魇内脏", "noteEn": "Nightmare maps in #37 also drop Nightmare Viscera" }
+      ],
+      "tipCn": "刷 #30 塑界/裂界/征服者守卫图顺手捡 8 种不同首领头颅，挨个放进柳条人即刻点亮（也可直接市集买便宜头颅）。",
+      "tipEn": "Slot 8 Guardian/Conqueror Viscera dropped while running #30 (or buy cheap ones to slot and swap)."
+    },
+    {
+      "index": 23,
+      "slug": "Unequaled_Uniques",
+      "phaseGroup": "boss_unique",
+      "difficulty": 2,
+      "selectableMode": "pick_k",
+      "pickCount": 15,
+      "mechanicId": "maps",
+      "threadReq": null,
+      "influenceReq": null,
+      "mapFilter": { "minTier": 1, "minAtlasDrops": 0, "mapPool": "unique_map" },
+      "atlasBinding": null,
+      "ratePerMap": 1,
+      "synergyLinks": [
+        { "targetIndex": 33, "relation": "feeds", "noteCn": "完成传奇图可同步补齐异界天赋点数推进 #33", "noteEn": "Clearing Unique Maps grants Atlas points towards #33" }
+      ],
+      "tipCn": "18 选 15：果断跳过昂贵/烦人的宗师大厅、多里亚尼的迷城与暮光古庙/维克塔广场，刷完最便宜的 15 张即可。",
+      "tipEn": "Skip Hall of the Grandmasters, Doryani's Machinarium, and expensive maps; run the 15 cheapest."
+    },
+    {
+      "index": 24,
+      "slug": "Tangled_Threads",
+      "phaseGroup": "mapping_mechanic",
+      "difficulty": 2,
+      "selectableMode": "all",
+      "pickCount": 1000,
+      "mechanicId": "threads",
+      "threadReq": { "id": "any", "minCount": 24 },
+      "influenceReq": null,
+      "mapFilter": { "minTier": 14, "minAtlasDrops": 100, "mapPool": "t16" },
+      "atlasBinding": { "strategyId": null, "secondaryModuleIds": ["threads_drop"], "extraNodeIds": [], "variants": {} },
+      "ratePerMap": 24,
+      "synergyLinks": [
+        { "targetIndex": 36, "relation": "fed_by", "noteCn": "完成 #36 需至少 400 丝线，采用 3×8 丝线合刷 42 图即可满 1000", "noteEn": "Running 3x8 Threads (24/map) finishes 1000 Threads in ~42 maps alongside #36/#40.4" },
+        { "targetIndex": 40, "targetSubId": "40.4", "relation": "feeds", "noteCn": "3×8 丝线每图同时推进 #24 (+24) 与 #40.4 (+3)", "noteEn": "3x8 Threads advances #24 (+24) and #40.4 (+3) per map" }
+      ],
+      "tipCn": "单图插满 3 种×8 丝线（24 根/图），仅约 42 图即达 1000，完全不需要单独刷，在 #9/#36/#40.4 波次顺带清空。",
+      "tipEn": "Socketing 3x8 Threads (24/map) hits 1000 in ~42 maps automatically during #9/#36/#40.4 waves."
+    },
+    {
+      "index": 25,
+      "slug": "Complicit_Corruption",
+      "phaseGroup": "quick_misc",
+      "difficulty": 2,
+      "selectableMode": "pick_k",
+      "pickCount": 3,
+      "mechanicId": null,
+      "threadReq": null,
+      "influenceReq": null,
+      "mapFilter": null,
+      "atlasBinding": null,
+      "synergyLinks": [
+        { "targetIndex": 19, "targetSubId": "19.2", "relation": "shares_goal", "noteCn": "兑换 15 套腐化命运卡同步推进 #19.2 兑换命运卡 x50", "noteEn": "Turning in 15 corrupted div card sets simultaneously progresses #19.2" }
+      ],
+      "tipCn": "5 选 3 最省钱组合：瓦尔宝珠 x20（洗地图即完成）+ 廉价污秽通货 x20 + 兑换 15 套廉价腐化命运卡（同步推进 #19.2）。",
+      "tipEn": "Cheapest 3 of 5: Vaal Orbs x20 (corrupting maps) + cheap Tainted Currency x20 + 15 cheap corrupted div card sets (synergizes with #19.2).",
+      "subRules": [
+        { "subId": "25.1", "mechanicId": null, "difficulty": 1, "tipCn": "瓦地图/技能石 20 次即可。" },
+        { "subId": "25.2", "mechanicId": null, "difficulty": 3, "tipCn": "需 3 颗无常瓦尔宝珠，造价较高可跳过。" },
+        { "subId": "25.3", "mechanicId": null, "difficulty": 1, "tipCn": "买 20 颗最便宜的污秽护甲片/磨刀石点在腐化装备上。" },
+        { "subId": "25.4", "mechanicId": "incursion", "difficulty": 3, "tipCn": "跑 5 次双瓦房或双腐宝石房。" },
+        {
+          "subId": "25.5",
+          "mechanicId": "divination",
+          "difficulty": 1,
+          "synergyLinks": [{ "targetIndex": 19, "targetSubId": "19.2", "relation": "feeds" }],
+          "tipCn": "换 15 套最便宜的腐化奖励命运卡，同时给 #19.2 计 15 次。"
+        }
+      ]
+    },
+    {
+      "index": 26,
+      "slug": "Brilliant_Branding",
+      "phaseGroup": "mapping_mechanic",
+      "difficulty": 3,
+      "selectableMode": "pick_k",
+      "pickCount": 10,
+      "mechanicId": "covens",
+      "threadReq": null,
+      "influenceReq": null,
+      "mapFilter": { "minTier": 16, "minAtlasDrops": 100, "mapPool": "t16" },
+      "atlasBinding": { "strategyId": null, "secondaryModuleIds": ["explicit_mod_effect"], "extraNodeIds": [], "variants": {} },
+      "ratePerMap": 1,
+      "synergyLinks": [
+        { "targetIndex": 30, "relation": "fed_by", "noteCn": "刷 #30 12 张守卫图开不同 3 阶命运直接顺带完成 #26", "noteEn": "Invoking distinct Tier 3 Fates during #30 Guardian maps clears #26 for free" },
+        { "targetIndex": 14, "relation": "feeds", "noteCn": "同步推进 #14 见印封喉", "noteEn": "Simultaneously progresses #14" },
+        { "targetIndex": 40, "targetSubId": "40.6", "relation": "feeds", "noteCn": "同步推进 #40.6 T16 3 阶命运首领", "noteEn": "Simultaneously progresses #40.6" }
+      ],
+      "tipCn": "刷 T16（≥100% 异界掉落）冲 #30/#36/#40.6 时注意每次挑选未点亮的 3 阶命运，10 张图自然完工。",
+      "tipEn": "Pick uncompleted Tier 3 Fates while running >=100% Atlas Drops T16 maps for #30/#36/#40.6."
+    },
+    {
+      "index": 27,
+      "slug": "Cross_Contamination",
+      "phaseGroup": "mapping_mechanic",
+      "difficulty": 3,
+      "selectableMode": "pick_k",
+      "pickCount": 6,
+      "mechanicId": null,
+      "threadReq": null,
+      "influenceReq": null,
+      "mapFilter": { "minTier": 14, "minAtlasDrops": 0, "mapPool": "t16" },
+      "atlasBinding": null,
+      "synergyLinks": [
+        { "targetIndex": 8, "relation": "shares_mechanic", "noteCn": "与 #8/#9/#36 机制两两混搭即可在正常刷图波次顺手触发", "noteEn": "Triggered naturally by pairing #8 and #9/#36 mechanics in combined waves" },
+        { "targetIndex": 9, "relation": "shares_mechanic", "noteCn": "刷丝线机制波次时顺手挂上对应副模块即可零额外图数拿满 6 项", "noteEn": "Slot the partner secondary module during your #9/#36 Thread waves for 0 extra maps" }
+      ],
+      "tipCn": "10 选 6 切忌单刷！直接利用 #9/#36 丝线波次顺手挂副模块（如深渊点魂井之仆 40846、猎魔+精华、菌潮+保险箱、背叛者+神龛、裂隙+迷雾、军团+近卫）一图顺带搞定。",
+      "tipEn": "Never solo-farm these! Pair partner secondary modules with your #9/#36 waves (Abyss+40846, Bestiary+Essence, Blight+Strongbox, Betrayal+Shrine, Breach+Delirium, Legion+Sentinel).",
+      "subRules": [
+        {
+          "subId": "27.1",
+          "mechanicId": "ritual",
+          "difficulty": 3,
+          "threadReq": { "id": "ritual", "minCount": 1 },
+          "atlasBinding": { "strategyId": "ritual", "secondaryModuleIds": [], "extraNodeIds": ["54874", "45664"], "variants": {} },
+          "ratePerMap": 0.5,
+          "tipCn": "仪式+神圣植物同盘，在祭坛圈内清掉神圣生灵即可触发。"
+        },
+        {
+          "subId": "27.2",
+          "mechanicId": "ultimatum",
+          "difficulty": 3,
+          "threadReq": { "id": "ultimatum", "minCount": 1 },
+          "atlasBinding": { "strategyId": "ultimatum", "secondaryModuleIds": [], "extraNodeIds": ["43976", "29452"], "variants": {} },
+          "ratePerMap": 0.5,
+          "tipCn": "致命贪婪+盗贼流放者同盘，击败获得混沌赐福的流放者。"
+        },
+        {
+          "subId": "27.3",
+          "mechanicId": "incursion",
+          "difficulty": 3,
+          "threadReq": { "id": "incursion", "minCount": 1 },
+          "atlasBinding": { "strategyId": "incursion", "secondaryModuleIds": [], "extraNodeIds": [], "variants": {} },
+          "ratePerMap": 0.5,
+          "tipCn": "穿越搭配带风暴词缀的地图或风暴房间击杀建筑师。"
+        },
+        {
+          "subId": "27.4",
+          "mechanicId": "expedition",
+          "difficulty": 2,
+          "threadReq": { "id": "expedition", "minCount": 1 },
+          "atlasBinding": { "strategyId": "expedition", "secondaryModuleIds": ["torment_utility"], "extraNodeIds": [], "variants": {} },
+          "ratePerMap": 0.8,
+          "tipCn": "先祖秘藏+罪魂副模块(降灵 5239)同盘，极易附身符纹稀有怪。"
+        },
+        {
+          "subId": "27.5",
+          "mechanicId": "breach",
+          "difficulty": 2,
+          "threadReq": { "id": "breach", "minCount": 1 },
+          "atlasBinding": { "strategyId": "breach", "secondaryModuleIds": ["delirium"], "extraNodeIds": [], "variants": { "712": 17864 } },
+          "ratePerMap": 0.7,
+          "tipCn": "裂隙+惊悸迷雾副模块（或贴 1 颗迷雾宝珠）在亢奋下击杀裂隙元帅。"
+        },
+        {
+          "subId": "27.6",
+          "mechanicId": "legion",
+          "difficulty": 2,
+          "threadReq": { "id": "legion", "minCount": 1 },
+          "atlasBinding": { "strategyId": "legion", "secondaryModuleIds": ["sentinels"], "extraNodeIds": [], "variants": { "712": 50999 } },
+          "ratePerMap": 0.7,
+          "tipCn": "军团+近卫副模块，用埋藏护卫扫过刚破冰的军团将军后击杀。"
+        },
+        {
+          "subId": "27.7",
+          "mechanicId": "betrayal",
+          "difficulty": 1,
+          "threadReq": { "id": "betrayal", "minCount": 1 },
+          "atlasBinding": { "strategyId": "betrayal", "secondaryModuleIds": ["shrines_utility"], "extraNodeIds": [], "variants": {} },
+          "ratePerMap": 1,
+          "tipCn": "背叛者+神龛副模块，吃到神龛 Buff 后再击杀辛迪加成员即可，1 图必成。"
+        },
+        {
+          "subId": "27.8",
+          "mechanicId": "blight",
+          "difficulty": 2,
+          "threadReq": { "id": "blight", "minCount": 1 },
+          "atlasBinding": { "strategyId": "blight", "secondaryModuleIds": ["strongboxes_utility"], "extraNodeIds": [], "variants": {} },
+          "ratePerMap": 0.7,
+          "tipCn": "菌潮+保险箱副模块，打开菌潮通道旁的菌潮保险箱。"
+        },
+        {
+          "subId": "27.9",
+          "mechanicId": "bestiary",
+          "difficulty": 1,
+          "threadReq": { "id": "bestiary", "minCount": 1 },
+          "atlasBinding": { "strategyId": "bestiary", "secondaryModuleIds": ["essence_utility"], "extraNodeIds": [], "variants": {} },
+          "ratePerMap": 1,
+          "tipCn": "猎魔+精华副模块，极高概率出携带精华的野兽，1~2 图搞定。"
+        },
+        {
+          "subId": "27.10",
+          "mechanicId": "abyss",
+          "difficulty": 1,
+          "threadReq": { "id": "abyss", "minCount": 1 },
+          "atlasBinding": { "strategyId": "abyss", "secondaryModuleIds": [], "extraNodeIds": ["40846"], "variants": {} },
+          "ratePerMap": 0.8,
+          "tipCn": "深渊波次顺手点 1 点「魂井之仆」(40846)，几张图内稳出魂井牧师。"
+        }
+      ]
+    },
+    {
+      "index": 28,
+      "slug": "Legacied_Lineage",
+      "phaseGroup": "boss_unique",
+      "difficulty": 3,
+      "selectableMode": "pick_k",
+      "pickCount": 7,
+      "mechanicId": null,
+      "threadReq": null,
+      "influenceReq": null,
+      "mapFilter": { "minTier": 14, "minAtlasDrops": 0, "mapPool": "side_area" },
+      "atlasBinding": null,
+      "ratePerMap": 1,
+      "synergyLinks": [
+        { "targetIndex": 13, "targetSubId": "13.9", "relation": "shares_goal", "noteCn": "打法瑞尔同步计入 #13.9 猎魔首领", "noteEn": "Farrul also counts for #13.9 Bestiary Bosses" },
+        { "targetIndex": 21, "targetSubId": "21.6", "relation": "shares_goal", "noteCn": "打萨瑞斯同步完成 #21.6", "noteEn": "Saresh also completes #21.6" }
+      ],
+      "tipCn": "12 选 7 优先选门票便宜、无需漫长前置的：法瑞尔、欧莱娜、卡塔莉娜、迷雾之王、试炼使者、萨瑞斯、欧罗什或莉西娅。",
+      "tipEn": "Pick the 7 fastest/cheapest bosses: Farrul, Oshabi, Catarina, King in the Mists, Trialmaster, Saresh, Olroth/Lycia.",
+      "subRules": [
+        { "subId": "28.1", "mechanicId": "ultimatum", "difficulty": 3, "ratePerMap": 1 },
+        { "subId": "28.2", "mechanicId": "ritual", "difficulty": 2, "ratePerMap": 1 },
+        { "subId": "28.3", "mechanicId": "sacred_flora", "difficulty": 2, "ratePerMap": 1 },
+        { "subId": "28.4", "mechanicId": "betrayal", "difficulty": 2, "ratePerMap": 1 },
+        { "subId": "28.5", "mechanicId": null, "difficulty": 4, "ratePerMap": 1 },
+        { "subId": "28.6", "mechanicId": "expedition", "difficulty": 3, "ratePerMap": 1 },
+        { "subId": "28.7", "mechanicId": null, "difficulty": 3, "ratePerMap": 1 },
+        { "subId": "28.8", "mechanicId": "bestiary", "difficulty": 2, "ratePerMap": 1, "synergyLinks": [{ "targetIndex": 13, "targetSubId": "13.9", "relation": "feeds" }] },
+        { "subId": "28.9", "mechanicId": "delirium", "difficulty": 4, "ratePerMap": 1 },
+        { "subId": "28.10", "mechanicId": "breach", "difficulty": 3, "ratePerMap": 1 },
+        { "subId": "28.11", "mechanicId": "mirage", "difficulty": 3, "ratePerMap": 1, "synergyLinks": [{ "targetIndex": 21, "targetSubId": "21.6", "relation": "exact_overlap" }] },
+        { "subId": "28.12", "mechanicId": null, "difficulty": 4, "ratePerMap": 1 }
+      ]
+    },
+    {
+      "index": 29,
+      "slug": "Adjacent_Anomalies",
+      "phaseGroup": "mapping_mechanic",
+      "difficulty": 2,
+      "selectableMode": "all",
+      "pickCount": 30,
+      "mechanicId": "atlas_anomalies",
+      "threadReq": null,
+      "influenceReq": null,
+      "mapFilter": { "minTier": 11, "minAtlasDrops": 0, "mapPool": "red" },
+      "atlasBinding": { "strategyId": null, "secondaryModuleIds": ["atlas_anomalies"], "extraNodeIds": ["64222"], "variants": {} },
+      "ratePerMap": 0.5,
+      "synergyLinks": [],
+      "tipCn": "刷图盘顺手挂 1 组「异界异象」(64222 现实浮现)，在常规刷图波次中顺路点亮 30 个异象，无需单刷。",
+      "tipEn": "Slot Atlas Anomalies (64222) into your regular mapping waves to finish 30 passively."
+    },
+    {
+      "index": 30,
+      "slug": "Overpowering_Omens",
+      "phaseGroup": "mapping_mechanic",
+      "difficulty": 3,
+      "selectableMode": "pick_k",
+      "pickCount": 12,
+      "mechanicId": "maps",
+      "threadReq": null,
+      "influenceReq": "maven",
+      "mapFilter": { "minTier": 16, "minAtlasDrops": 100, "mapPool": "guardian_conqueror" },
+      "atlasBinding": { "strategyId": "destructive_boss", "secondaryModuleIds": ["guardian_boss_maps", "explicit_mod_effect"], "extraNodeIds": [], "variants": {} },
+      "ratePerMap": 1,
+      "synergyLinks": [
+        { "targetIndex": 26, "relation": "feeds", "noteCn": "每张图挑不同 3 阶命运同步收完 #26 烙印生辉", "noteEn": "Distinct Tier 3 Fates simultaneously finish #26" },
+        { "targetIndex": 14, "relation": "feeds", "noteCn": "3 阶命运守卫同步累计 #14 见印封喉", "noteEn": "Adds Tier 3 Fate kills to #14" },
+        { "targetIndex": 22, "relation": "feeds", "noteCn": "掉落 12 种守卫头颅直接交 #22 狼心狗肺", "noteEn": "Drops 12 Guardian heads for #22" },
+        { "targetIndex": 32, "targetSubId": "32.3", "relation": "feeds", "noteCn": "开贤主毁灭游戏每图额外召 1~3 首领，极速冲 #32.3 贤主 200 首领", "noteEn": "Destructive Play summons 1-3 extra bosses/map to turbo-charge #32.3" },
+        { "targetIndex": 40, "targetSubId": "40.3", "relation": "feeds", "noteCn": "每张 ≥100% 异界掉落守卫图同步计入 #40.3", "noteEn": "Each >=100% Atlas Drops Guardian map counts for #40.3" },
+        { "targetIndex": 40, "targetSubId": "40.6", "relation": "feeds", "noteCn": "同步计入 #40.6 3 阶命运首领", "noteEn": "Counts for #40.6 Tier 3 Fate bosses" }
+      ],
+      "tipCn": "17 选 12 刚好是 4 塑界 + 4 裂界 + 4 征服者守卫！开贤主毁灭游戏 + 3 阶命运 + ≥100% 异界掉落，一图同时推进 #30/#26/#14/#22/#32.3/#40.3/#40.6 七项挑战。",
+      "tipEn": "12 of 17 = 4 Shaper + 4 Elder + 4 Conqueror Guardians! Run with Maven Destructive Play + Tier 3 Fate + >=100% Atlas Drops to hit 7 challenges at once.",
+      "subRules": [
+        { "subId": "30.1", "mechanicId": "maps", "difficulty": 2, "mapFilter": { "minTier": 16, "minAtlasDrops": 100, "mapPool": "guardian_conqueror" }, "ratePerMap": 1 },
+        { "subId": "30.2", "mechanicId": "maps", "difficulty": 2, "mapFilter": { "minTier": 16, "minAtlasDrops": 100, "mapPool": "guardian_conqueror" }, "ratePerMap": 1 },
+        { "subId": "30.3", "mechanicId": "maps", "difficulty": 2, "mapFilter": { "minTier": 16, "minAtlasDrops": 100, "mapPool": "guardian_conqueror" }, "ratePerMap": 1 },
+        { "subId": "30.4", "mechanicId": "maps", "difficulty": 2, "mapFilter": { "minTier": 16, "minAtlasDrops": 100, "mapPool": "guardian_conqueror" }, "ratePerMap": 1 },
+        { "subId": "30.5", "mechanicId": "maps", "difficulty": 2, "mapFilter": { "minTier": 16, "minAtlasDrops": 100, "mapPool": "guardian_conqueror" }, "ratePerMap": 1 },
+        { "subId": "30.6", "mechanicId": "maps", "difficulty": 2, "mapFilter": { "minTier": 16, "minAtlasDrops": 100, "mapPool": "guardian_conqueror" }, "ratePerMap": 1 },
+        { "subId": "30.7", "mechanicId": "maps", "difficulty": 2, "mapFilter": { "minTier": 16, "minAtlasDrops": 100, "mapPool": "guardian_conqueror" }, "ratePerMap": 1 },
+        { "subId": "30.8", "mechanicId": "maps", "difficulty": 2, "mapFilter": { "minTier": 16, "minAtlasDrops": 100, "mapPool": "guardian_conqueror" }, "ratePerMap": 1 },
+        { "subId": "30.9", "mechanicId": "maps", "difficulty": 2, "mapFilter": { "minTier": 16, "minAtlasDrops": 100, "mapPool": "guardian_conqueror" }, "ratePerMap": 1 },
+        { "subId": "30.10", "mechanicId": "maps", "difficulty": 2, "mapFilter": { "minTier": 16, "minAtlasDrops": 100, "mapPool": "guardian_conqueror" }, "ratePerMap": 1 },
+        { "subId": "30.11", "mechanicId": "maps", "difficulty": 2, "mapFilter": { "minTier": 16, "minAtlasDrops": 100, "mapPool": "guardian_conqueror" }, "ratePerMap": 1 },
+        { "subId": "30.12", "mechanicId": "maps", "difficulty": 2, "mapFilter": { "minTier": 16, "minAtlasDrops": 100, "mapPool": "guardian_conqueror" }, "ratePerMap": 1 },
+        { "subId": "30.13", "mechanicId": "maps", "difficulty": 4, "mapFilter": { "minTier": 17, "minAtlasDrops": 100, "mapPool": "nightmare" }, "ratePerMap": 1, "synergyLinks": [{ "targetIndex": 37, "targetSubId": "37.1", "relation": "shares_map" }] },
+        { "subId": "30.14", "mechanicId": "maps", "difficulty": 4, "mapFilter": { "minTier": 17, "minAtlasDrops": 100, "mapPool": "nightmare" }, "ratePerMap": 1, "synergyLinks": [{ "targetIndex": 37, "targetSubId": "37.2", "relation": "shares_map" }] },
+        { "subId": "30.15", "mechanicId": "maps", "difficulty": 4, "mapFilter": { "minTier": 17, "minAtlasDrops": 100, "mapPool": "nightmare" }, "ratePerMap": 1, "synergyLinks": [{ "targetIndex": 37, "targetSubId": "37.3", "relation": "shares_map" }] },
+        { "subId": "30.16", "mechanicId": "maps", "difficulty": 4, "mapFilter": { "minTier": 17, "minAtlasDrops": 100, "mapPool": "nightmare" }, "ratePerMap": 1, "synergyLinks": [{ "targetIndex": 37, "targetSubId": "37.4", "relation": "shares_map" }] },
+        { "subId": "30.17", "mechanicId": "maps", "difficulty": 4, "mapFilter": { "minTier": 17, "minAtlasDrops": 100, "mapPool": "nightmare" }, "ratePerMap": 1, "synergyLinks": [{ "targetIndex": 37, "targetSubId": "37.5", "relation": "shares_map" }] }
+      ]
+    },
+    {
+      "index": 31,
+      "slug": "Atlas_Adventure",
+      "phaseGroup": "mapping_mechanic",
+      "difficulty": 3,
+      "selectableMode": "all",
+      "pickCount": 25000,
+      "mechanicId": "maps",
+      "threadReq": null,
+      "influenceReq": null,
+      "mapFilter": { "minTier": 14, "minAtlasDrops": 100, "mapPool": "t16" },
+      "atlasBinding": { "strategyId": null, "secondaryModuleIds": ["explicit_mod_effect"], "extraNodeIds": [], "variants": {} },
+      "ratePerMap": 150,
+      "synergyLinks": [],
+      "tipCn": "所有 T16 刷图波次自动累计（点外延词缀效果单图 140%~220%），无需单刷。",
+      "tipEn": "Accumulates passively across all T16 mapping waves (~140-220% per map with explicit mod effect)."
+    },
+    {
+      "index": 32,
+      "slug": "Otherworldly_Obstructions",
+      "phaseGroup": "mapping_mechanic",
+      "difficulty": 3,
+      "selectableMode": "pick_k",
+      "pickCount": 2,
+      "mechanicId": null,
+      "threadReq": null,
+      "influenceReq": null,
+      "mapFilter": { "minTier": 14, "minAtlasDrops": 100, "mapPool": "t16" },
+      "atlasBinding": null,
+      "synergyLinks": [
+        { "targetIndex": 30, "relation": "fed_by", "noteCn": "贤主毁灭游戏刷守卫波次每图 2~4 首领，极速清 #32.3", "noteEn": "Maven Destructive Play on Guardian waves yields 2-4 witnessed bosses/map for #32.3" },
+        { "targetIndex": 36, "relation": "fed_by", "noteCn": "丝线合刷波次挂红王或蓝王祭坛同步清 #32.1 或 #32.2", "noteEn": "Attach Eater or Exarch to Thread waves to finish #32.1 or #32.2" }
+      ],
+      "tipCn": "3 选 2 最省图路线：丝线合刷波次挂蓝王(或红王)祭坛，守卫波次切贤主毁灭游戏（单图 2~4 名见证首领），两线并行零额外图。",
+      "tipEn": "Best 2 of 3: run Eater (or Exarch) on Thread waves and Maven Destructive Play (2-4 bosses/map) on Guardian waves.",
+      "subRules": [
+        {
+          "subId": "32.1",
+          "mechanicId": "eater_of_worlds",
+          "difficulty": 3,
+          "influenceReq": "eater",
+          "mapFilter": { "minTier": 14, "minAtlasDrops": 100, "mapPool": "t16" },
+          "atlasBinding": { "strategyId": null, "secondaryModuleIds": ["eater_of_worlds"], "extraNodeIds": [], "variants": {} },
+          "ratePerMap": 4,
+          "tipCn": "点满蓝王祭坛+高怪群每图约 3~5 座祭坛。"
+        },
+        {
+          "subId": "32.2",
+          "mechanicId": "searing_exarch",
+          "difficulty": 3,
+          "influenceReq": "exarch",
+          "mapFilter": { "minTier": 14, "minAtlasDrops": 100, "mapPool": "t16" },
+          "atlasBinding": { "strategyId": null, "secondaryModuleIds": ["searing_exarch"], "extraNodeIds": [], "variants": {} },
+          "ratePerMap": 4,
+          "tipCn": "点黎明之光(55003)首群 50% 立即刷红王祭坛，单图约 3~5 座。"
+        },
+        {
+          "subId": "32.3",
+          "mechanicId": "maps",
+          "difficulty": 2,
+          "influenceReq": "maven",
+          "mapFilter": { "minTier": 14, "minAtlasDrops": 100, "mapPool": "guardian_conqueror" },
+          "atlasBinding": { "strategyId": "destructive_boss", "secondaryModuleIds": ["maven_witness"], "extraNodeIds": ["34384"], "variants": {} },
+          "ratePerMap": 3.5,
+          "synergyLinks": [
+            { "targetIndex": 30, "relation": "shares_wave" },
+            { "targetIndex": 40, "targetSubId": "40.3", "relation": "shares_wave" }
+          ],
+          "tipCn": "开贤主见证+毁灭游戏(34384)在 10 轮守卫/征服者图中每图召唤 1~3 名额外首领（单图计 3~4 次），约 55~60 图即可满 200。"
+        }
+      ]
+    },
+    {
+      "index": 33,
+      "slug": "Amazingly_Accomplished_Atlas",
+      "phaseGroup": "atlas_progression",
+      "difficulty": 3,
+      "selectableMode": "all",
+      "pickCount": 1,
+      "mechanicId": "maps",
+      "threadReq": null,
+      "influenceReq": null,
+      "mapFilter": { "minTier": 1, "minAtlasDrops": 0, "mapPool": "any" },
+      "atlasBinding": { "strategyId": "map_progression", "secondaryModuleIds": ["map_sustain"], "extraNodeIds": [], "variants": {} },
+      "synergyLinks": [
+        { "targetIndex": 11, "relation": "fed_by", "noteCn": "完成全部非传奇图(#11)、传奇图(#23)与贤主邀请即可凑满 150 点", "noteEn": "Completing #11, #23, and Maven invitations unlocks all 150 points" }
+      ],
+      "tipCn": "3.30 满额 150 点：打满非传奇图鉴 + 传奇图 + 贤主各大邀请与终局首领任务即可全部分配。"
+      ,
+      "tipEn": "3.30 cap is 150 points: clear non-unique maps, unique maps, Maven invitations, and endgame questlines."
+    },
+    {
+      "index": 34,
+      "slug": "Astounding_Augury",
+      "phaseGroup": "boss_unique",
+      "difficulty": 4,
+      "selectableMode": "pick_k",
+      "pickCount": 5,
+      "mechanicId": null,
+      "threadReq": null,
+      "influenceReq": null,
+      "mapFilter": { "minTier": 16, "minAtlasDrops": 0, "mapPool": "pinnacle" },
+      "atlasBinding": null,
+      "ratePerMap": 1,
+      "synergyLinks": [
+        { "targetIndex": 39, "relation": "covered_by", "noteCn": "完成 #39 终极使命的 3 位 85 级巅峰首领会直接同步计入 #34，实际只需再补 2 位普通巅峰首领", "noteEn": "The 3 lvl-85 Uber kills for #39 also count for #34, leaving only 2 normal Pinnacles" }
+      ],
+      "tipCn": "先做或结合 #39 终极使命（3 位 85 级巅峰首领自动覆盖 #34 中 3 项），只需再补 2 位最简单的普通巅峰（如灭界者/焚界者/裂界者/塑界者）。",
+      "tipEn": "3 Uber kills for #39 automatically credit #34; only add 2 easy normal Pinnacles (Eater, Exarch, Elder, Shaper).",
+      "subRules": [
+        { "subId": "34.1", "mechanicId": null, "difficulty": 4, "ratePerMap": 1 },
+        { "subId": "34.2", "mechanicId": null, "difficulty": 3, "ratePerMap": 1 },
+        { "subId": "34.3", "mechanicId": null, "difficulty": 4, "ratePerMap": 1 },
+        { "subId": "34.4", "mechanicId": null, "difficulty": 3, "ratePerMap": 1 },
+        { "subId": "34.5", "mechanicId": null, "difficulty": 3, "ratePerMap": 1 },
+        { "subId": "34.6", "mechanicId": null, "difficulty": 3, "ratePerMap": 1 },
+        { "subId": "34.7", "mechanicId": null, "difficulty": 3, "ratePerMap": 1 },
+        { "subId": "34.8", "mechanicId": "atlas_memories", "difficulty": 4, "ratePerMap": 1 },
+        { "subId": "34.9", "mechanicId": "atlas_memories", "difficulty": 4, "ratePerMap": 1 },
+        { "subId": "34.10", "mechanicId": "atlas_memories", "difficulty": 4, "ratePerMap": 1 }
+      ]
+    },
+    {
+      "index": 35,
+      "slug": "Zanas_Zealotry",
+      "phaseGroup": "mapping_mechanic",
+      "difficulty": 3,
+      "selectableMode": "all",
+      "pickCount": 300,
+      "mechanicId": "atlas_memories",
+      "threadReq": null,
+      "influenceReq": null,
+      "mapFilter": { "minTier": 16, "minAtlasDrops": 100, "mapPool": "originator" },
+      "atlasBinding": { "strategyId": null, "secondaryModuleIds": ["atlas_memories", "explicit_mod_effect"], "extraNodeIds": [], "variants": {} },
+      "ratePerMap": 8,
+      "synergyLinks": [
+        { "targetIndex": 31, "relation": "feeds", "noteCn": "8 词起源者图高异界掉落同步推进 #31", "noteEn": "8-mod Originator maps add heavy Atlas Drops towards #31" }
+      ],
+      "tipCn": "刷起源者影响地图（T16.5）瓦成 8 词缀（单图计 8 条），约 38 图完成；顺带开丝线和势力刷 #24/#32。",
+      "tipEn": "Run 8-mod Originator-influenced maps (T16.5) for +8/map (~38 maps), paired with Threads & Eldritch influence."
+    },
+    {
+      "index": 36,
+      "slug": "Woven_Wonders",
+      "phaseGroup": "mapping_mechanic",
+      "difficulty": 3,
+      "selectableMode": "pick_k",
+      "pickCount": 5,
+      "mechanicId": "threads",
+      "threadReq": { "id": "any", "minCount": 8 },
+      "influenceReq": null,
+      "mapFilter": { "minTier": 14, "minAtlasDrops": 100, "mapPool": "t16" },
+      "atlasBinding": null,
+      "synergyLinks": [
+        { "targetIndex": 9, "relation": "shared_pool", "noteCn": "与 #9 异界霸权 10 项一一对应，同步完成", "noteEn": "1:1 match with #9 Atlas Authorities" },
+        { "targetIndex": 13, "relation": "feeds", "noteCn": "同步产出 #13 所需遭遇战", "noteEn": "Feeds #13 Fundamental Foes encounters" },
+        { "targetIndex": 24, "relation": "feeds", "noteCn": "每波 3×8 丝线每图计 24 根推进 #24", "noteEn": "3x8 Threads yields +24/map for #24" },
+        { "targetIndex": 40, "targetSubId": "40.4", "relation": "feeds", "noteCn": "切到 T16 稀有图开 3×8 丝线每图计 3 次直推 #40.4", "noteEn": "Running on Rare T16 with 3x8 Threads grants +3/map to #40.4" }
+      ],
+      "tipCn": "强烈建议直接用 T16 稀有图（≥100% 异界掉落）打包成「3 种×8 丝线 + 2 种×8 丝线」两波次合刷，仅需 20 张图清完 5 项且同时给 #24 计 400、给 #40.4 计 50！",
+      "tipEn": "Run on Rare T16 (>=100% Atlas Drops) in 2 packed waves (3x8 + 2x8 Threads): finishes 5 picks in just 20 maps while feeding #9, #13, #24, and #40.4!",
+      "subRules": [
+        { "subId": "36.1", "mechanicId": "ritual", "difficulty": 2, "threadReq": { "id": "ritual", "minCount": 8 }, "mapFilter": { "minTier": 16, "minAtlasDrops": 100, "mapPool": "t16" }, "atlasBinding": { "strategyId": "ritual", "secondaryModuleIds": [], "extraNodeIds": ["11313"], "variants": {} }, "ratePerMap": 1, "synergyLinks": [{ "targetIndex": 9, "targetSubId": "9.1", "relation": "shares_mechanic" }, { "targetIndex": 13, "targetSubId": "13.1", "relation": "shares_mechanic" }] },
+        { "subId": "36.2", "mechanicId": "ultimatum", "difficulty": 3, "threadReq": { "id": "ultimatum", "minCount": 8 }, "mapFilter": { "minTier": 16, "minAtlasDrops": 100, "mapPool": "t16" }, "atlasBinding": { "strategyId": "ultimatum", "secondaryModuleIds": [], "extraNodeIds": [], "variants": {} }, "ratePerMap": 1, "synergyLinks": [{ "targetIndex": 9, "targetSubId": "9.2", "relation": "shares_mechanic" }, { "targetIndex": 13, "targetSubId": "13.2", "relation": "shares_mechanic" }] },
+        { "subId": "36.3", "mechanicId": "incursion", "difficulty": 2, "threadReq": { "id": "incursion", "minCount": 8 }, "mapFilter": { "minTier": 16, "minAtlasDrops": 100, "mapPool": "t16" }, "atlasBinding": { "strategyId": "incursion", "secondaryModuleIds": [], "extraNodeIds": [], "variants": {} }, "ratePerMap": 1, "synergyLinks": [{ "targetIndex": 9, "targetSubId": "9.3", "relation": "shares_mechanic" }, { "targetIndex": 13, "targetSubId": "13.3", "relation": "shares_mechanic" }] },
+        { "subId": "36.4", "mechanicId": "expedition", "difficulty": 2, "threadReq": { "id": "expedition", "minCount": 8 }, "mapFilter": { "minTier": 16, "minAtlasDrops": 100, "mapPool": "t16" }, "atlasBinding": { "strategyId": "expedition", "secondaryModuleIds": [], "extraNodeIds": [], "variants": {} }, "ratePerMap": 1, "synergyLinks": [{ "targetIndex": 9, "targetSubId": "9.4", "relation": "shares_mechanic" }, { "targetIndex": 13, "targetSubId": "13.4", "relation": "shares_mechanic" }] },
+        { "subId": "36.5", "mechanicId": "breach", "difficulty": 2, "threadReq": { "id": "breach", "minCount": 8 }, "mapFilter": { "minTier": 16, "minAtlasDrops": 100, "mapPool": "t16" }, "atlasBinding": { "strategyId": "breach", "secondaryModuleIds": [], "extraNodeIds": [], "variants": {} }, "ratePerMap": 1, "synergyLinks": [{ "targetIndex": 9, "targetSubId": "9.5", "relation": "shares_mechanic" }, { "targetIndex": 13, "targetSubId": "13.5", "relation": "shares_mechanic" }] },
+        { "subId": "36.6", "mechanicId": "legion", "difficulty": 2, "threadReq": { "id": "legion", "minCount": 8 }, "mapFilter": { "minTier": 16, "minAtlasDrops": 100, "mapPool": "t16" }, "atlasBinding": { "strategyId": "legion", "secondaryModuleIds": [], "extraNodeIds": [], "variants": {} }, "ratePerMap": 1, "synergyLinks": [{ "targetIndex": 9, "targetSubId": "9.6", "relation": "shares_mechanic" }, { "targetIndex": 13, "targetSubId": "13.6", "relation": "shares_mechanic" }] },
+        { "subId": "36.7", "mechanicId": "betrayal", "difficulty": 2, "threadReq": { "id": "betrayal", "minCount": 8 }, "mapFilter": { "minTier": 16, "minAtlasDrops": 100, "mapPool": "t16" }, "atlasBinding": { "strategyId": "betrayal", "secondaryModuleIds": [], "extraNodeIds": [], "variants": {} }, "ratePerMap": 1, "synergyLinks": [{ "targetIndex": 9, "targetSubId": "9.7", "relation": "shares_mechanic" }, { "targetIndex": 13, "targetSubId": "13.7", "relation": "shares_mechanic" }] },
+        { "subId": "36.8", "mechanicId": "blight", "difficulty": 2, "threadReq": { "id": "blight", "minCount": 8 }, "mapFilter": { "minTier": 16, "minAtlasDrops": 100, "mapPool": "t16" }, "atlasBinding": { "strategyId": "blight", "secondaryModuleIds": [], "extraNodeIds": [], "variants": {} }, "ratePerMap": 1, "synergyLinks": [{ "targetIndex": 9, "targetSubId": "9.8", "relation": "shares_mechanic" }, { "targetIndex": 13, "targetSubId": "13.8", "relation": "shares_mechanic" }] },
+        { "subId": "36.9", "mechanicId": "bestiary", "difficulty": 1, "threadReq": { "id": "bestiary", "minCount": 8 }, "mapFilter": { "minTier": 16, "minAtlasDrops": 100, "mapPool": "t16" }, "atlasBinding": { "strategyId": "bestiary", "secondaryModuleIds": [], "extraNodeIds": [], "variants": {} }, "ratePerMap": 1, "synergyLinks": [{ "targetIndex": 9, "targetSubId": "9.9", "relation": "shares_mechanic" }, { "targetIndex": 13, "targetSubId": "13.9", "relation": "shares_mechanic" }] },
+        { "subId": "36.10", "mechanicId": "abyss", "difficulty": 2, "threadReq": { "id": "abyss", "minCount": 8 }, "mapFilter": { "minTier": 16, "minAtlasDrops": 100, "mapPool": "t16" }, "atlasBinding": { "strategyId": "abyss", "secondaryModuleIds": [], "extraNodeIds": ["9856", "40846"], "variants": {} }, "ratePerMap": 1, "synergyLinks": [{ "targetIndex": 9, "targetSubId": "9.10", "relation": "shares_mechanic" }, { "targetIndex": 13, "targetSubId": "13.10", "relation": "shares_mechanic" }] }
+      ]
+    },
+    {
+      "index": 37,
+      "slug": "Nightmarish_Nests",
+      "phaseGroup": "boss_unique",
+      "difficulty": 4,
+      "selectableMode": "pick_k",
+      "pickCount": 3,
+      "mechanicId": "maps",
+      "threadReq": null,
+      "influenceReq": "eater",
+      "mapFilter": { "minTier": 17, "minAtlasDrops": 100, "mapPool": "nightmare" },
+      "atlasBinding": { "strategyId": "nightmare_boss_rush", "secondaryModuleIds": ["explicit_mod_effect", "eater_of_worlds"], "extraNodeIds": [], "variants": {} },
+      "ratePerMap": 1,
+      "synergyLinks": [
+        { "targetIndex": 22, "relation": "feeds", "noteCn": "击杀梦魇首领掉落梦魇内脏推进 #22", "noteEn": "Drops Nightmare Viscera for #22" },
+        { "targetIndex": 30, "relation": "feeds", "noteCn": "开 3 阶命运时可补齐 #30 梦魇子项", "noteEn": "With Tier 3 Fate, also counts towards #30" },
+        { "targetIndex": 40, "targetSubId": "40.5", "relation": "feeds", "noteCn": "T17 高词缀稀有怪同步计入 #40.5", "noteEn": "High-mod T17 rares also progress #40.5" }
+      ],
+      "tipCn": "5 选 3 推荐上古堡垒、幽闭城塞、没落圣所（地形好、首领机制直观），各刷 5 张共 15 张。",
+      "tipEn": "Best 3 of 5: Fortress, Citadel, and Sanctuary (clean layouts & bosses), 5 runs each (15 total).",
+      "subRules": [
+        { "subId": "37.1", "mechanicId": "maps", "difficulty": 4, "ratePerMap": 1 },
+        { "subId": "37.2", "mechanicId": "maps", "difficulty": 3, "ratePerMap": 1 },
+        { "subId": "37.3", "mechanicId": "maps", "difficulty": 3, "ratePerMap": 1 },
+        { "subId": "37.4", "mechanicId": "maps", "difficulty": 3, "ratePerMap": 1 },
+        { "subId": "37.5", "mechanicId": "maps", "difficulty": 5, "ratePerMap": 1 }
+      ]
+    },
+    {
+      "index": 38,
+      "slug": "Deceptive_Darktongue_Deals",
+      "phaseGroup": "boss_unique",
+      "difficulty": 4,
+      "selectableMode": "pick_k",
+      "pickCount": 3,
+      "mechanicId": "covens",
+      "threadReq": null,
+      "influenceReq": null,
+      "mapFilter": { "minTier": 16, "minAtlasDrops": 0, "mapPool": "pinnacle" },
+      "atlasBinding": null,
+      "ratePerMap": 1,
+      "synergyLinks": [],
+      "tipCn": "4 选 3 条件击杀巫会女王：可分多次完成，高爆发秒阶段或选 3 项最容易走位躲避的条件分别打完。",
+      "tipEn": "Conditional Coven Queen kill (3 of 4): conditions can be completed across separate runs; high burst skips phases.",
+      "subRules": [
+        { "subId": "38.1", "mechanicId": "covens", "difficulty": 4, "ratePerMap": 1 },
+        { "subId": "38.2", "mechanicId": "covens", "difficulty": 4, "ratePerMap": 1 },
+        { "subId": "38.3", "mechanicId": "covens", "difficulty": 3, "ratePerMap": 1 },
+        { "subId": "38.4", "mechanicId": "covens", "difficulty": 3, "ratePerMap": 1 }
+      ]
+    },
+    {
+      "index": 39,
+      "slug": "Ultimate_Undertaking",
+      "phaseGroup": "endgame_grind",
+      "difficulty": 5,
+      "selectableMode": "pick_k",
+      "pickCount": 3,
+      "mechanicId": null,
+      "threadReq": null,
+      "influenceReq": null,
+      "mapFilter": { "minTier": 17, "minAtlasDrops": 0, "mapPool": "uber_pinnacle" },
+      "atlasBinding": null,
+      "ratePerMap": 1,
+      "synergyLinks": [
+        { "targetIndex": 34, "relation": "covers", "noteCn": "击杀 85 级带凶险命运巅峰首领将 100% 同步点亮 #34 卜可思议对应项", "noteEn": "Every lvl-85 Grim Fate Pinnacle kill simultaneously completes the matching #34 entry" }
+      ],
+      "tipCn": "10 选 3 推荐塑界者、裂界者、灭界者或神主维纳留斯（且每杀 1 位直接免费点亮 #34 对应子项，切勿先打普通再重打 85 级）。",
+      "tipEn": "Pick 3 easiest Ubers (Shaper, Elder, Eater, or Venarius)—each kill also credits #34 so never run both normal & Uber of the same boss.",
+      "subRules": [
+        { "subId": "39.1", "mechanicId": null, "difficulty": 5, "ratePerMap": 1, "synergyLinks": [{ "targetIndex": 34, "targetSubId": "34.1", "relation": "covers" }] },
+        { "subId": "39.2", "mechanicId": null, "difficulty": 4, "ratePerMap": 1, "synergyLinks": [{ "targetIndex": 34, "targetSubId": "34.2", "relation": "covers" }] },
+        { "subId": "39.3", "mechanicId": null, "difficulty": 5, "ratePerMap": 1, "synergyLinks": [{ "targetIndex": 34, "targetSubId": "34.3", "relation": "covers" }] },
+        { "subId": "39.4", "mechanicId": null, "difficulty": 5, "ratePerMap": 1, "synergyLinks": [{ "targetIndex": 34, "targetSubId": "34.4", "relation": "covers" }] },
+        { "subId": "39.5", "mechanicId": null, "difficulty": 4, "ratePerMap": 1, "synergyLinks": [{ "targetIndex": 34, "targetSubId": "34.5", "relation": "covers" }] },
+        { "subId": "39.6", "mechanicId": null, "difficulty": 4, "ratePerMap": 1, "synergyLinks": [{ "targetIndex": 34, "targetSubId": "34.6", "relation": "covers" }] },
+        { "subId": "39.7", "mechanicId": null, "difficulty": 4, "ratePerMap": 1, "synergyLinks": [{ "targetIndex": 34, "targetSubId": "34.7", "relation": "covers" }] },
+        { "subId": "39.8", "mechanicId": "atlas_memories", "difficulty": 5, "ratePerMap": 1, "synergyLinks": [{ "targetIndex": 34, "targetSubId": "34.8", "relation": "covers" }] },
+        { "subId": "39.9", "mechanicId": "atlas_memories", "difficulty": 5, "ratePerMap": 1, "synergyLinks": [{ "targetIndex": 34, "targetSubId": "34.9", "relation": "covers" }] },
+        { "subId": "39.10", "mechanicId": "atlas_memories", "difficulty": 5, "ratePerMap": 1, "synergyLinks": [{ "targetIndex": 34, "targetSubId": "34.10", "relation": "covers" }] }
+      ]
+    },
+    {
+      "index": 40,
+      "slug": "Grand_Goal_Grind",
+      "phaseGroup": "endgame_grind",
+      "difficulty": 5,
+      "selectableMode": "pick_k",
+      "pickCount": 4,
+      "mechanicId": null,
+      "threadReq": null,
+      "influenceReq": null,
+      "mapFilter": { "minTier": 16, "minAtlasDrops": 100, "mapPool": "t16" },
+      "atlasBinding": null,
+      "synergyLinks": [
+        { "targetIndex": 36, "relation": "fed_by", "noteCn": "#40.4 与 #36 编织奇观同走 T16 3×8 丝线，每图计 3 次仅需 50 图", "noteEn": "#40.4 pairs with #36 on 3x8 Thread T16s (+3/map = 50 maps)" },
+        { "targetIndex": 30, "relation": "fed_by", "noteCn": "#40.3 与 #40.6 在贤主毁灭游戏守卫图波次一图双吃", "noteEn": "#40.3 and #40.6 progress together in Maven Destructive Play Guardian waves" },
+        { "targetIndex": 24, "relation": "shares_wave", "noteCn": "3×8 丝线刷满 #40.4 刚好顺手清空 #24 缠结丝线", "noteEn": "3x8 Threads for #40.4 simultaneously finishes #24 Tangled Threads" }
+      ],
+      "tipCn": "6 选 4 黄金省图组合：#40.3 守卫图 x50 + #40.4 T16 3×8 丝线 x150（仅 50 图！）+ #40.5 6 词稀有怪 x100 + #40.6 3 阶命运首领 x100，全部在常规刷图波次中合刷清零，免冲 100 级与 50 迷宫。",
+      "tipEn": "Best 4 of 6: #40.3 Guardians x50 + #40.4 T16 3x8 Threads x150 (only 50 maps!) + #40.5 6-mod Rares x100 + #40.6 T3 Fate Bosses x100—all clearable inside mapping waves.",
+      "subRules": [
+        {
+          "subId": "40.1",
+          "mechanicId": null,
+          "difficulty": 5,
+          "phaseGroup": "endgame_grind",
+          "mapFilter": { "minTier": 16, "minAtlasDrops": 0, "mapPool": "t16" },
+          "ratePerMap": 0.01,
+          "tipCn": "冲 100 级耗时最长，除非本来就计划升满级，否则推荐跳过。"
+        },
+        {
+          "subId": "40.2",
+          "mechanicId": "labyrinth",
+          "difficulty": 4,
+          "phaseGroup": "boss_unique",
+          "mapFilter": { "minTier": 1, "minAtlasDrops": 0, "mapPool": "labyrinth" },
+          "atlasBinding": { "strategyId": null, "secondaryModuleIds": ["labyrinth"], "extraNodeIds": [], "variants": {} },
+          "ratePerMap": 1,
+          "tipCn": "需跑约 50 次终极迷宫（用暗影迷宫/女神礼遇可单次点 2 次泉），不与其他刷图挑战叠加。"
+        },
+        {
+          "subId": "40.3",
+          "mechanicId": "maps",
+          "difficulty": 3,
+          "phaseGroup": "mapping_mechanic",
+          "influenceReq": "maven",
+          "mapFilter": { "minTier": 16, "minAtlasDrops": 100, "mapPool": "guardian_conqueror" },
+          "atlasBinding": { "strategyId": "destructive_boss", "secondaryModuleIds": ["guardian_boss_maps", "explicit_mod_effect"], "extraNodeIds": [], "variants": {} },
+          "ratePerMap": 1,
+          "synergyLinks": [
+            { "targetIndex": 30, "relation": "shares_wave" },
+            { "targetIndex": 32, "targetSubId": "32.3", "relation": "shares_wave" },
+            { "targetIndex": 40, "targetSubId": "40.6", "relation": "shares_wave" }
+          ],
+          "tipCn": "在贤主毁灭游戏+3 阶命运守卫图波次中同步刷满 50 张，同时清 #30/#32.3/#40.6。"
+        },
+        {
+          "subId": "40.4",
+          "mechanicId": "threads",
+          "difficulty": 3,
+          "phaseGroup": "mapping_mechanic",
+          "threadReq": { "id": "any", "minCount": 24 },
+          "mapFilter": { "minTier": 16, "minAtlasDrops": 100, "mapPool": "t16" },
+          "atlasBinding": { "strategyId": "rare_stacking", "secondaryModuleIds": ["explicit_mod_effect"], "extraNodeIds": [], "variants": {} },
+          "ratePerMap": 3,
+          "synergyLinks": [
+            { "targetIndex": 36, "relation": "shares_wave" },
+            { "targetIndex": 24, "relation": "shares_wave" },
+            { "targetIndex": 40, "targetSubId": "40.5", "relation": "shares_wave" }
+          ],
+          "tipCn": "单图放 3 组各 8 根丝线直接计 3 次，50 张 T16 即可满 150，同时顺清 #24 与 #36。"
+        },
+        {
+          "subId": "40.5",
+          "mechanicId": "rare_monsters",
+          "difficulty": 3,
+          "phaseGroup": "mapping_mechanic",
+          "mapFilter": { "minTier": 16, "minAtlasDrops": 100, "mapPool": "t16" },
+          "atlasBinding": { "strategyId": "rare_stacking", "secondaryModuleIds": ["monster_pack_boost"], "extraNodeIds": [], "variants": {} },
+          "ratePerMap": 4,
+          "synergyLinks": [
+            { "targetIndex": 40, "targetSubId": "40.4", "relation": "shares_wave" }
+          ],
+          "tipCn": "点稀有怪堆叠/怪群增益（成双成对+残缺倒影），T16 8 丝线合刷波次中 25~30 图自然清满 100 只。"
+        },
+        {
+          "subId": "40.6",
+          "mechanicId": "covens",
+          "difficulty": 3,
+          "phaseGroup": "mapping_mechanic",
+          "mapFilter": { "minTier": 16, "minAtlasDrops": 100, "mapPool": "t16" },
+          "atlasBinding": null,
+          "ratePerMap": 1.5,
+          "synergyLinks": [
+            { "targetIndex": 14, "relation": "shares_wave" },
+            { "targetIndex": 26, "relation": "shares_wave" },
+            { "targetIndex": 30, "relation": "shares_wave" },
+            { "targetIndex": 40, "targetSubId": "40.3", "relation": "shares_wave" }
+          ],
+          "tipCn": "所有 T16 刷图波次（守卫图 + 8 丝线合刷）每次都激活 3 阶命运，全程合并完成零额外图。"
+        }
+      ]
+    }
+  ]
+}

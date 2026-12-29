@@ -89,6 +89,7 @@
       "!electron/assets/skill-raw/**/*",
       "!electron/assets/unique-items-raw/**/*",
       "src/assets/images/LOGO-dark.png",
+      "src/assets/data/challenges-3.30.json",
       "package.json",
       "LICENSE.md",
       "THIRD_PARTY_NOTICES.md",

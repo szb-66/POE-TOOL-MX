@@ -788,6 +788,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
       return () => ipcRenderer.removeListener('atlas-tree:variant-market-updated', listener)
     }
   },
+  // 赛季挑战双服官网进度自动同步
+  challenges: {
+    sync: (options) => ipcRenderer.invoke('challenges:sync', options)
+  },
   // 异界天赋盘纯只读迷你悬浮参考窗
   atlasTreeOverlay: {
     open: (snapshot, options) => ipcRenderer.invoke('atlas-tree-overlay:open', snapshot, options),

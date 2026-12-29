@@ -1,0 +1,750 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import path from 'node:path'
+import { EventEmitter } from 'node:events'
+import { fileURLToPath } from 'node:url'
+
+import {
+  START_NODE_ID,
+  STRATEGY_BY_ID,
+  SECONDARY_BY_ID,
+  buildAtlasGraph,
+  decodeAtlasTreeUrl,
+  isConnectedToStart,
+  resolveAtlasMapSetup,
+  solveWeightedAtlasPlan
+} from '../src/utils/atlasTree/index.js'
+import { ATLAS_THREAD_BY_ID } from '../shared/atlasTreeVariantPricing.js'
+import { buildChallengeGuidePlan, mergeChallengeProgress } from '../shared/challengePlanner.js'
+import {
+  extractProfileChallengesUrl,
+  isCloudflareChallengeResponse,
+  isLoginRequiredHtml,
+  parseChallengeProfileHtml,
+  selectTargetSeasonOption
+} from '../shared/challengeProfileParser.js'
+import { ChallengeSyncService } from '../electron/modules/challenges/syncService.js'
+import { inspect as inspectSeasonModule, registry as seasonRegistry, summarize as summarizeSeasonModule } from '../scripts/season/modules.js'
+import { mergeBilingualChallenges, parsePoedbChallengesHtml } from '../scripts/generateChallengeCatalog.js'
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url))
+const ROOT_DIR = path.resolve(__dirname, '..')
+
+const CATALOG_PATH = path.join(ROOT_DIR, 'src/assets/data/challenges-3.30.json')
+const RULES_PATH = path.join(ROOT_DIR, 'src/assets/data/challenge-rules-3.30.json')
+const ATLAS_SNAPSHOT_PATH = path.join(ROOT_DIR, 'src/assets/data/atlas-tree-3.30.json')
+
+const CATALOG = JSON.parse(fs.readFileSync(CATALOG_PATH, 'utf8'))
+const RULES = JSON.parse(fs.readFileSync(RULES_PATH, 'utf8'))
+const ATLAS_GRAPH = buildAtlasGraph(JSON.parse(fs.readFileSync(ATLAS_SNAPSHOT_PATH, 'utf8')))
+
+const SAMPLE_THREAD_PRICES = {
+  ritual: { chaosValue: 2 },
+  ultimatum: { chaosValue: 5 },
+  incursion: { chaosValue: 1.5 },
+  expedition: { chaosValue: 2 },
+  breach: { chaosValue: 3 },
+  legion: { chaosValue: 3 },
+  betrayal: { chaosValue: 1.5 },
+  blight: { chaosValue: 1.5 },
+  bestiary: { chaosValue: 4 },
+  abyss: { chaosValue: 2.5 },
+  allflame_cloister: { chaosValue: 12 }
+}
+
+const EXARCH_NODES = new Set(['48336', '37197', '54499', '55003'])
+const EATER_NODES = new Set(['33008', '8182', '28157', '41053'])
+const MAVEN_NODES = new Set(['34384', '18900'])
+
+function assertNoInfluenceConflict(nodeIds, context = '') {
+  const set = new Set(nodeIds)
+  const active = [
+    [...EXARCH_NODES].some((id) => set.has(id)) ? 'exarch' : null,
+    [...EATER_NODES].some((id) => set.has(id)) ? 'eater' : null,
+    [...MAVEN_NODES].some((id) => set.has(id)) ? 'maven' : null
+  ].filter(Boolean)
+  assert.ok(active.length <= 1, `${context} 存在势力互斥冲突: ${active.join(' vs ')}`)
+}
+
+test('3.30 挑战双语目录完整性、规则库静态全资产引用校验与 season 模块接入', async () => {
+  // 1. challenges-3.30.json 40/40 双语无缺项
+  assert.equal(CATALOG.patch, '3.30')
+  assert.equal(CATALOG.leagueId, 'Covens')
+  assert.equal(CATALOG.seasonCn, '巫会')
+  assert.equal(CATALOG.seasonEn, 'Covens')
+  assert.equal(CATALOG.challenges.length, 40)
+  assert.ok(Array.isArray(CATALOG.sources) && CATALOG.sources.length === 2)
+  for (const s of CATALOG.sources) {
+    assert.match(s.url, /^https:\/\/poedb\.tw\/(cn|us)\/Covens_challenges$/)
+    assert.match(s.sha256, /^[a-f0-9]{64}$/)
+  }
+
+  const seenSlugs = new Set()
+  for (let i = 0; i < 40; i += 1) {
+    const ch = CATALOG.challenges[i]
+    assert.equal(ch.index, i + 1)
+    assert.ok(ch.slug && !seenSlugs.has(ch.slug), `重复或空 slug: ${ch.slug}`)
+    seenSlugs.add(ch.slug)
+    assert.ok(ch.titleCn && ch.titleEn, `#${ch.index} 缺少双语标题`)
+    assert.ok(ch.descCn && ch.descEn, `#${ch.index} 缺少双语描述`)
+    assert.ok(Number(ch.requiredCount) >= 1, `#${ch.index} requiredCount 无效`)
+    for (let j = 0; j < ch.subItems.length; j += 1) {
+      const sub = ch.subItems[j]
+      assert.equal(sub.id, `${ch.index}.${j + 1}`)
+      assert.equal(sub.index, j + 1)
+      assert.ok(sub.textCn && sub.textEn, `${sub.id} 缺少双语子项文本`)
+      assert.ok(Number.isInteger(sub.targetCount) && sub.targetCount >= 1)
+    }
+  }
+
+  // 2. PoEDB 解析工具离线单测
+  const sampleCn = `<div class="col"><a href="/cn/Test_Slug">测试挑战</a><div class="property">数量: <span class="colourDefault">2</span></div><div class="achievementDescription">完成以下内容</div><li class="achievementItems">捕获红野兽 x100</li><li class="achievementItems">击败首领</li></div>`
+  const sampleEn = `<div class="col"><a href="/us/Test_Slug">Test Challenge</a><div class="property">Count: <span class="colourDefault">2</span></div><div class="achievementDescription">Complete these</div><li class="achievementItems">Capture Red Beasts x100</li><li class="achievementItems">Defeat Boss</li></div>`
+  const mergedSample = mergeBilingualChallenges(
+    parsePoedbChallengesHtml(sampleCn),
+    parsePoedbChallengesHtml(sampleEn)
+  )
+  assert.equal(mergedSample.length, 1)
+  assert.equal(mergedSample[0].subItems[0].textCn, '捕获红野兽')
+  assert.equal(mergedSample[0].subItems[0].targetCount, 100)
+  assert.equal(mergedSample[0].subItems[1].targetCount, 1)
+
+  // 3. scripts/season/modules.js 接入校验
+  const cnReg = seasonRegistry({ server: 'cn', patch: '3.30.0', leagueId: 'Covens' })
+  assert.ok(cnReg.challenges, 'season registry 应包含 challenges 模块')
+  assert.equal(cnReg.challenges.file, 'src/assets/data/challenges-3.30.json')
+  const inspectResult = await inspectSeasonModule('challenges', CATALOG_PATH, {
+    server: 'cn',
+    patch: '3.30.0',
+    leagueId: 'Covens'
+  })
+  assert.equal(inspectResult.count, 40)
+  assert.equal(summarizeSeasonModule('challenges', CATALOG, 'cn').count, 40)
+
+  // 4. challenge-rules-3.30.json 全量 40 项静态引用完整性校验
+  assert.equal(RULES.rules.length, 40)
+  const validPhaseGroups = new Set([
+    'quick_misc',
+    'atlas_progression',
+    'mapping_mechanic',
+    'boss_unique',
+    'endgame_grind'
+  ])
+
+  const validateBinding = (ctx, binding) => {
+    if (!binding) return
+    if (binding.strategyId) {
+      assert.ok(STRATEGY_BY_ID.has(binding.strategyId), `${ctx}: 无效 strategyId=${binding.strategyId}`)
+    }
+    for (const modId of binding.secondaryModuleIds || []) {
+      assert.ok(SECONDARY_BY_ID.has(modId), `${ctx}: 无效 secondaryModuleId=${modId}`)
+    }
+    for (const nid of binding.extraNodeIds || []) {
+      const node = ATLAS_GRAPH.getNode(nid)
+      assert.ok(node && node.isAllocatable, `${ctx}: 无效 extraNodeId=${nid}`)
+    }
+    for (const [nid, eff] of Object.entries(binding.variants || {})) {
+      const node = ATLAS_GRAPH.getNode(nid)
+      assert.ok(
+        node && node.isVariant && node.variantEffects.some((ef) => ef.effect === Number(eff)),
+        `${ctx}: 无效 variant ${nid}:${eff}`
+      )
+    }
+  }
+
+  for (let i = 0; i < 40; i += 1) {
+    const ch = CATALOG.challenges[i]
+    const rule = RULES.rules[i]
+    assert.equal(rule.index, ch.index)
+    assert.equal(rule.slug, ch.slug)
+    assert.ok(validPhaseGroups.has(rule.phaseGroup))
+    assert.ok(rule.difficulty >= 1 && rule.difficulty <= 5)
+    assert.ok(['all', 'pick_k'].includes(rule.selectableMode))
+    assert.ok(rule.tipCn && rule.tipEn)
+    validateBinding(`#${rule.index}`, rule.atlasBinding)
+    if (rule.threadReq && rule.threadReq.id !== 'any') {
+      assert.ok(ATLAS_THREAD_BY_ID[rule.threadReq.id], `#${rule.index}: 无效 threadReq.id=${rule.threadReq.id}`)
+    }
+    const subIdSet = new Set(ch.subItems.map((s) => s.id))
+    for (const sr of rule.subRules || []) {
+      assert.ok(subIdSet.has(sr.subId), `#${rule.index}: subId ${sr.subId} 不在目录中`)
+      validateBinding(`#${rule.index}/${sr.subId}`, sr.atlasBinding)
+      if (sr.threadReq && sr.threadReq.id !== 'any') {
+        assert.ok(ATLAS_THREAD_BY_ID[sr.threadReq.id], `${sr.subId}: 无效 threadReq.id=${sr.threadReq.id}`)
+      }
+    }
+  }
+})
+
+test('solveWeightedAtlasPlan: 多目标加权联合求解、三选一势力互斥、多丝线禁 65225、变体权重裁决与排除不连坐', () => {
+  // 1. 三丝线 + 势力联合配盘
+  const triplePlan = solveWeightedAtlasPlan(ATLAS_GRAPH, {
+    budget: 150,
+    multiThread: true,
+    objectives: [
+      { strategyId: 'breach', weight: 100 },
+      { strategyId: 'legion', weight: 90 },
+      { strategyId: 'abyss', weight: 80 },
+      { secondaryModuleId: 'eater_of_worlds', weight: 70 },
+      { secondaryModuleId: 'searing_exarch', weight: 40 }, // 互斥低权重，必须被移除
+      { secondaryModuleId: 'maven_witness', weight: 30 },  // 互斥低权重，必须被移除
+      { secondaryModuleId: 'gold_unwavering', weight: 50 } // 多丝线禁用 65225
+    ]
+  })
+  assert.ok(triplePlan.usedPoints > 0 && triplePlan.usedPoints <= 150)
+  assert.equal(isConnectedToStart(ATLAS_GRAPH, triplePlan.allocatedNodeIds), true)
+  assert.ok(triplePlan.solveMs < 80, `联合求解耗时过长: ${triplePlan.solveMs}ms`)
+  assert.equal(triplePlan.allocatedNodeIds.includes(START_NODE_ID), false)
+  assert.equal(triplePlan.allocatedNodeIds.includes('65225'), false, '多丝线场景绝不能点亮 65225 坚决凝望')
+  assertNoInfluenceConflict(triplePlan.allocatedNodeIds, '三丝线联合盘')
+  assert.ok(triplePlan.allocatedNodeIds.includes('41053'), '高权重蓝王应被保留')
+  assert.equal(triplePlan.allocatedNodeIds.includes('55003'), false, '低权重红王节点绝不能点亮')
+  assert.equal(triplePlan.allocatedNodeIds.includes('34384'), false, '低权重贤主节点绝不能点亮')
+  assert.ok(triplePlan.conflictNotes.length >= 2)
+
+  // 2. 变体冲突按最高权重裁决（12887 融合现实：精华 33096 vs 神圣植物 51599）
+  const variantPlanA = solveWeightedAtlasPlan(ATLAS_GRAPH, {
+    budget: 130,
+    objectives: [
+      { strategyId: 'sacred_flora', weight: 100 },
+      { strategyId: 'essence', weight: 60 }
+    ]
+  })
+  if (variantPlanA.allocatedNodeIds.includes('12887')) {
+    assert.equal(variantPlanA.variants['12887'], 51599, '高权重神圣植物应赢得 12887 变体')
+  }
+  const variantPlanB = solveWeightedAtlasPlan(ATLAS_GRAPH, {
+    budget: 130,
+    objectives: [
+      { strategyId: 'sacred_flora', weight: 60 },
+      { strategyId: 'essence', weight: 100 }
+    ]
+  })
+  if (variantPlanB.allocatedNodeIds.includes('12887')) {
+    assert.equal(variantPlanB.variants['12887'], 33096, '高权重精华应赢得 12887 变体')
+  }
+
+  // 3. 排除大点 57163 绝不连坐其下方庄园小点（g_154）
+  const excludePlan = solveWeightedAtlasPlan(ATLAS_GRAPH, {
+    budget: 150,
+    objectives: [
+      { strategyId: 'sacred_flora', weight: 100 },
+      { secondaryModuleId: 'eater_of_worlds', weight: 60 }
+    ],
+    excludedNodeIds: ['57163']
+  })
+  assert.equal(excludePlan.allocatedNodeIds.includes('57163'), false)
+  assert.equal(isConnectedToStart(ATLAS_GRAPH, excludePlan.allocatedNodeIds), true)
+  for (const sid of ['9449', '16510', '59622', '16132', '53027']) {
+    assert.ok(excludePlan.allocatedNodeIds.includes(sid), `排除大点 57163 不得连坐庄园小点 ${sid}`)
+  }
+
+  // 4. 低预算 95 点严格 <= 95 且连通
+  const lowBudgetPlan = solveWeightedAtlasPlan(ATLAS_GRAPH, {
+    budget: 95,
+    multiThread: true,
+    objectives: [
+      { strategyId: 'breach', weight: 100 },
+      { strategyId: 'legion', weight: 90 },
+      { strategyId: 'abyss', weight: 80 }
+    ]
+  })
+  assert.ok(lowBudgetPlan.usedPoints > 0 && lowBudgetPlan.usedPoints <= 95)
+  assert.equal(isConnectedToStart(ATLAS_GRAPH, lowBudgetPlan.allocatedNodeIds), true)
+})
+
+test('resolveAtlasMapSetup customMapSetup: 多组 8 丝线造价、耗材汇总、坚决凝望收束与缺价静默隐藏', () => {
+  const setup = resolveAtlasMapSetup({
+    customMapSetup: {
+      threads: [
+        { kind: 'fixed', id: 'breach', count: 8 },
+        { kind: 'fixed', id: 'legion', count: 8 },
+        { kind: 'fixed', id: 'abyss', count: 8 }
+      ],
+      extras: [{ id: 'allflame_cloister', count: 1 }],
+      influence: 'eater',
+      mapHint: 'T16 8词稀有图 ≥100% 异界掉落'
+    },
+    allocatedNodeIds: ['41053'],
+    itemPrices: SAMPLE_THREAD_PRICES,
+    lang: 'zh'
+  })
+  assert.equal(setup.threads.length, 3)
+  assert.equal(setup.influenceId, 'eater')
+  // 8*3 + 8*3 + 8*2.5 + 12 = 24 + 24 + 20 + 12 = 80
+  assert.equal(setup.totalChaos, 80)
+  assert.match(setup.totalPriceText, /80/)
+
+  // 缺价时静默隐藏总价，绝不显示 0 C
+  const unpricedSetup = resolveAtlasMapSetup({
+    customMapSetup: {
+      threads: [{ kind: 'fixed', id: 'breach', count: 8 }],
+      influence: 'exarch'
+    },
+    allocatedNodeIds: ['55003'],
+    itemPrices: {},
+    lang: 'zh'
+  })
+  assert.equal(unpricedSetup.totalChaos, null)
+  assert.equal(unpricedSetup.totalPriceText, '')
+  assert.equal(unpricedSetup.influenceId, 'exarch')
+
+  // 点亮 65225 坚决凝望时自动收束为 1 种丝线
+  const unwaveringSetup = resolveAtlasMapSetup({
+    customMapSetup: {
+      threads: [
+        { kind: 'fixed', id: 'breach', count: 8 },
+        { kind: 'fixed', id: 'legion', count: 8 }
+      ]
+    },
+    allocatedNodeIds: ['65225'],
+    itemPrices: SAMPLE_THREAD_PRICES,
+    lang: 'zh'
+  })
+  assert.equal(unwaveringSetup.threads.length, 1)
+  assert.equal(unwaveringSetup.threads[0].id, 'breach')
+})
+
+test('buildChallengeGuidePlan: 0/40、16/40 精确进度(红兽95/100+裂隙25/30+132点)、勾选波次消失、95点预算与排除玩法', () => {
+  // 场景 1: 全未完成 (0/40)
+  const fullPlan = buildChallengeGuidePlan({
+    catalog: CATALOG,
+    rules: RULES,
+    progressState: {},
+    atlasGraph: ATLAS_GRAPH,
+    itemPrices: SAMPLE_THREAD_PRICES,
+    lang: 'zh'
+  })
+  assert.equal(fullPlan.summary.completedChallenges, 0)
+  assert.equal(fullPlan.summary.remainingChallenges, 40)
+  assert.equal(fullPlan.summary.resolvedAtlasBudget, 150)
+  assert.equal(fullPlan.summary.budgetSource, 'default')
+  assert.ok(fullPlan.quickSteps.length >= 10)
+  assert.ok(fullPlan.waves.length >= 6)
+  assert.ok(
+    fullPlan.summary.estimatedTotalMaps < fullPlan.summary.estimatedSoloMaps * 0.5,
+    `合刷总图数 (${fullPlan.summary.estimatedTotalMaps}) 应显著少于逐项单刷 (${fullPlan.summary.estimatedSoloMaps})`
+  )
+
+  for (const wave of fullPlan.waves) {
+    if (wave.atlasPlan) {
+      assert.ok(wave.atlasPlan.usedPoints > 0 && wave.atlasPlan.usedPoints <= 150)
+      assert.equal(isConnectedToStart(ATLAS_GRAPH, wave.atlasPlan.allocatedNodeIds), true, `${wave.id} 必须连通起点`)
+      assertNoInfluenceConflict(wave.atlasPlan.allocatedNodeIds, wave.id)
+      const decoded = decodeAtlasTreeUrl(wave.atlasPlan.officialUrl, ATLAS_GRAPH)
+      assert.equal(decoded.ok, true, `${wave.id} 官方 v6 链接必须可解码`)
+      assert.equal(decoded.isConnected, true)
+    }
+    assert.ok(wave.mapSetup.threads.length <= 3, `${wave.id} 单波次至多 3 种丝线`)
+  }
+
+  // 场景 2: 16/40 实测样本（红兽 95/100、裂隙 25/30、#33.1 = 132/150）
+  const done16 = [1, 2, 3, 4, 5, 6, 7, 10, 11, 15, 16, 17, 19, 20, 22, 25]
+  const synced16 = {
+    challenges: Object.fromEntries(done16.map((idx) => [String(idx), { completed: true, current: 1, target: 1 }])),
+    subItems: {
+      '9.9': { completed: false, current: 95, target: 100 },
+      '9.5': { completed: false, current: 25, target: 30 },
+      '33.1': { completed: false, current: 132, target: 150 }
+    }
+  }
+  const midPlan = buildChallengeGuidePlan({
+    catalog: CATALOG,
+    rules: RULES,
+    progressState: { synced: synced16 },
+    atlasGraph: ATLAS_GRAPH,
+    itemPrices: SAMPLE_THREAD_PRICES,
+    lang: 'zh'
+  })
+  assert.equal(midPlan.summary.completedChallenges, 16)
+  assert.equal(midPlan.summary.resolvedAtlasBudget, 132)
+  assert.equal(midPlan.summary.budgetSource, 'synced_challenge_33')
+  assert.ok(midPlan.selectedChoices[9].includes('9.9'), '红兽 95/100 必须极高优先锁定')
+  assert.ok(midPlan.selectedChoices[9].includes('9.5'), '裂隙 25/30 必须极高优先锁定')
+  assert.ok(midPlan.selectedChoices[36].includes('36.9'), '#36 应与 #9 协同锁定猎魔')
+  assert.ok(midPlan.selectedChoices[36].includes('36.5'), '#36 应与 #9 协同锁定裂隙')
+  const redBeastTarget = midPlan.waves
+    .flatMap((w) => w.targets)
+    .flatMap((t) => t.subItems)
+    .find((s) => s.id === '9.9')
+  assert.ok(redBeastTarget)
+  assert.equal(redBeastTarget.current, 95)
+  assert.equal(redBeastTarget.target, 100)
+  assert.equal(redBeastTarget.remaining, 5)
+  for (const w of midPlan.waves) {
+    if (w.atlasPlan) {
+      assert.ok(w.atlasPlan.usedPoints <= 132, `${w.id} 点数不应超过 132`)
+      assert.equal(isConnectedToStart(ATLAS_GRAPH, w.atlasPlan.allocatedNodeIds), true)
+    }
+  }
+
+  // 场景 3: 手动勾选完成 #8 与 #12 后，无丝线合刷波次动态消失且总图数下降；重置覆盖后恢复
+  const afterManualCheck = buildChallengeGuidePlan({
+    catalog: CATALOG,
+    rules: RULES,
+    progressState: {
+      synced: synced16,
+      manualOverrides: {
+        challenges: { '8': true, '12': true }
+      }
+    },
+    atlasGraph: ATLAS_GRAPH,
+    itemPrices: SAMPLE_THREAD_PRICES
+  })
+  assert.equal(afterManualCheck.summary.completedChallenges, 18)
+  assert.equal(
+    afterManualCheck.waves.some((w) => w.stageType === 'non_thread_combo'),
+    false,
+    '勾选完 #8 与 #12 后无丝线合刷波次必须动态消失'
+  )
+  assert.ok(afterManualCheck.summary.estimatedTotalMaps < midPlan.summary.estimatedTotalMaps)
+
+  // 手动取消已同步完成的挑战也可逆向覆盖
+  const uncheckSynced = mergeChallengeProgress(CATALOG, {
+    synced: synced16,
+    manualOverrides: { challenges: { '1': false } }
+  })
+  assert.equal(uncheckSynced.challenges[0].completed, false)
+  assert.equal(uncheckSynced.challenges[0].source, 'manual')
+
+  // 场景 4: 低预算 95 点
+  const plan95 = buildChallengeGuidePlan({
+    catalog: CATALOG,
+    rules: RULES,
+    progressState: { synced: synced16 },
+    atlasGraph: ATLAS_GRAPH,
+    itemPrices: SAMPLE_THREAD_PRICES,
+    atlasBudget: 95
+  })
+  assert.equal(plan95.summary.resolvedAtlasBudget, 95)
+  assert.equal(plan95.summary.budgetSource, 'user')
+  for (const w of plan95.waves) {
+    if (w.atlasPlan) {
+      assert.ok(w.atlasPlan.usedPoints <= 95, `${w.id} 在 95 点预算下超点: ${w.atlasPlan.usedPoints}`)
+      assert.equal(isConnectedToStart(ATLAS_GRAPH, w.atlasPlan.allocatedNodeIds), true)
+      assertNoInfluenceConflict(w.atlasPlan.allocatedNodeIds, `${w.id}@95`)
+    }
+  }
+
+  // 场景 5: 排除玩法与锁定玩法
+  const customPrefPlan = buildChallengeGuidePlan({
+    catalog: CATALOG,
+    rules: RULES,
+    progressState: {},
+    atlasGraph: ATLAS_GRAPH,
+    itemPrices: SAMPLE_THREAD_PRICES,
+    preferredMechanics: ['blight', 'expedition'],
+    excludedMechanics: ['bestiary', 'ritual', 'ultimatum']
+  })
+  assert.ok(customPrefPlan.selectedChoices[36].includes('36.8'), '锁定菌潮应入选 #36')
+  assert.ok(customPrefPlan.selectedChoices[36].includes('36.4'), '锁定先祖秘藏应入选 #36')
+  assert.equal(customPrefPlan.selectedChoices[36].includes('36.9'), false, '排除猎魔不应入选 #36')
+  assert.equal(customPrefPlan.selectedChoices[36].includes('36.1'), false, '排除驱灵仪式不应入选 #36')
+  assert.equal(customPrefPlan.selectedChoices[36].includes('36.2'), false, '排除致命贪婪不应入选 #36')
+})
+
+function buildMockChallengesHtml({ lang = 'cn', seasonSelected = '巫会', atlasPoints = 132 } = {}) {
+  const isEn = lang === 'en'
+  const seasonOptions = isEn
+    ? `
+      <select name="season">
+        <option value="Ruthless Covens" ${seasonSelected === 'Ruthless Covens' ? 'selected' : ''}>Ruthless Covens</option>
+        <option value="Covens" ${seasonSelected === 'Covens' ? 'selected' : ''}>Covens</option>
+        <option value="Standard">Standard</option>
+      </select>`
+    : `
+      <select name="season">
+        <option value="巫会(无情)" ${seasonSelected === '巫会(无情)' ? 'selected' : ''}>巫会(无情)</option>
+        <option value="巫会" ${seasonSelected === '巫会' ? 'selected' : ''}>巫会</option>
+        <option value="标准">标准</option>
+      </select>`
+
+  const blocks = CATALOG.challenges.map((ch) => {
+    const title = isEn ? ch.titleEn : ch.titleCn
+    const finished = ch.index <= 7
+    let detail = `${finished ? ch.requiredCount : 0}/${ch.requiredCount}`
+    let subHtml = ''
+
+    if (ch.index === 9) {
+      detail = '1/5'
+      subHtml = `<div class="items"><ul>${ch.subItems.map((sub) => {
+        const label = isEn ? sub.textEn : sub.textCn
+        if (sub.id === '9.9') return `<li>${label} (95/100)</li>`
+        if (sub.id === '9.5') return `<li>${label} (25/30)</li>`
+        if (sub.id === '9.1') return `<li class="finished">${label} (50/50)</li>`
+        return `<li>${label} (0/${sub.targetCount})</li>`
+      }).join('')}</ul></div>`
+    } else if (ch.index === 33) {
+      detail = atlasPoints >= 150 ? '1/1' : '0/1'
+      const subLabel = isEn ? ch.subItems[0].textEn : ch.subItems[0].textCn
+      subHtml = `<div class="items"><ul><li class="${atlasPoints >= 150 ? 'finished' : ''}">${subLabel} (${atlasPoints}/150)</li></ul></div>`
+    } else if (ch.subItems.length > 0) {
+      subHtml = `<div class="items"><ul>${ch.subItems.map((sub) => {
+        const label = isEn ? sub.textEn : sub.textCn
+        return `<li class="${finished ? 'finished' : ''}">${label}</li>`
+      }).join('')}</ul></div>`
+    }
+
+    return `
+      <div class="achievement ${finished ? 'finished' : ''}">
+        <h2>${title} <span class="completion-detail">${detail}</span></h2>
+        ${subHtml}
+      </div>`
+  }).join('\n')
+
+  return `<!doctype html><html><body>${seasonOptions}<div class="achievement-list">${blocks}</div></body></html>`
+}
+
+test('challengeProfileParser: 国服中文与国际服英文解析、#33 异界点数提取、赛季选择与 Cloudflare/未登录识别', () => {
+  // 1. 国服 HTML 解析
+  const cnHtml = buildMockChallengesHtml({ lang: 'cn', seasonSelected: '巫会', atlasPoints: 132 })
+  const cnParsed = parseChallengeProfileHtml(cnHtml, CATALOG)
+  assert.equal(cnParsed.ok, true)
+  assert.equal(cnParsed.matchedCount, 40)
+  assert.equal(cnParsed.completedCount, 7)
+  assert.equal(cnParsed.atlasPoints, 132)
+  assert.equal(cnParsed.synced.subItems['9.9'].current, 95)
+  assert.equal(cnParsed.synced.subItems['9.9'].target, 100)
+  assert.equal(cnParsed.synced.subItems['9.5'].current, 25)
+  assert.equal(cnParsed.synced.subItems['9.5'].target, 30)
+  assert.equal(cnParsed.synced.subItems['9.1'].completed, true)
+  assert.equal(cnParsed.synced.subItems['33.1'].current, 132)
+
+  // 2. 国际服英文 HTML 解析 + 自动识别需要从 Ruthless 切换到常规 Covens
+  const enRuthlessHtml = buildMockChallengesHtml({ lang: 'en', seasonSelected: 'Ruthless Covens', atlasPoints: 145 })
+  const enParsed = parseChallengeProfileHtml(enRuthlessHtml, CATALOG)
+  assert.equal(enParsed.ok, true)
+  assert.equal(enParsed.matchedCount, 40)
+  assert.equal(enParsed.atlasPoints, 145)
+  const decision = selectTargetSeasonOption(enParsed.seasons, {
+    serverId: 'international',
+    seasonCn: '巫会',
+    seasonEn: 'Covens'
+  })
+  assert.equal(decision.matched?.value, 'Covens')
+  assert.equal(decision.needsSwitch, true)
+
+  // 3. /my-account 提取规范 challenges URL
+  const myAccountHtml = `<html><body><a href="/account/view-profile/ExileTester-1234">Profile</a><a href="/account/view-profile/ExileTester-1234/challenges">Challenges</a></body></html>`
+  assert.equal(
+    extractProfileChallengesUrl(myAccountHtml, 'https://poe.game.qq.com'),
+    'https://poe.game.qq.com/account/view-profile/ExileTester-1234/challenges'
+  )
+
+  // 4. Cloudflare 与未登录拦截识别
+  assert.equal(
+    isCloudflareChallengeResponse({ status: 403, headers: new Headers({ 'cf-mitigated': 'challenge' }), html: '' }),
+    true
+  )
+  assert.equal(
+    isCloudflareChallengeResponse({ status: 200, html: '<title>Just a moment...</title><script>window._cf_chl_opt={};</script>' }),
+    true
+  )
+  assert.equal(parseChallengeProfileHtml('<title>Just a moment...</title>').code, 'CLOUDFLARE_CHALLENGE')
+  assert.equal(isLoginRequiredHtml('<title>流放之路</title><a href="/login?redir=/my-account">需要登录</a>'), true)
+  assert.equal(parseChallengeProfileHtml('<title>Log In - Path of Exile</title>').code, 'NOT_LOGGED_IN')
+})
+
+function createMockResponse(status, text, headersObj = {}) {
+  const headers = new Headers(headersObj)
+  return {
+    status,
+    ok: status >= 200 && status < 300,
+    headers,
+    async text() {
+      return text
+    }
+  }
+}
+
+function createFakeBrowserWindowClass(behaviorFn) {
+  return class FakeBrowserWindow extends EventEmitter {
+    constructor(opts) {
+      super()
+      this.opts = opts
+      this.destroyed = false
+      this.closed = false
+      this.currentUrl = ''
+      this.webContents = new EventEmitter()
+      this.webContents.setWindowOpenHandler = () => {}
+      this.webContents.executeJavaScript = async () => behaviorFn(this)
+    }
+    removeMenu() {}
+    setTitle() {}
+    isDestroyed() {
+      return this.destroyed
+    }
+    close() {
+      if (this.destroyed) return
+      this.destroyed = true
+      this.closed = true
+      this.emit('closed')
+    }
+    async loadURL(url) {
+      this.currentUrl = url
+      setTimeout(() => {
+        if (!this.destroyed) this.webContents.emit('did-finish-load')
+      }, 10)
+    }
+  }
+}
+
+test('ChallengeSyncService: 国服直拉(含赛季切换)、未登录拦截、国际服不覆写UA与 Cloudflare 弹窗过盾/取消/超时状态机', async () => {
+  const cnRuthlessHtml = buildMockChallengesHtml({ lang: 'cn', seasonSelected: '巫会(无情)', atlasPoints: 90 })
+  const cnNormalHtml = buildMockChallengesHtml({ lang: 'cn', seasonSelected: '巫会', atlasPoints: 138 })
+  const enNormalHtml = buildMockChallengesHtml({ lang: 'en', seasonSelected: 'Covens', atlasPoints: 144 })
+
+  // 1. 未登录返回 NOT_LOGGED_IN
+  const notLoggedService = new ChallengeSyncService({
+    defaultSession: {
+      async fetch() {
+        return createMockResponse(401, 'Unauthorized')
+      }
+    },
+    catalog: CATALOG
+  })
+  const unauthRes = await notLoggedService.syncChallenges({ serverMode: 'cn' })
+  assert.equal(unauthRes.ok, false)
+  assert.equal(unauthRes.code, 'NOT_LOGGED_IN')
+
+  // 2. 国服纯后台 session.fetch 自动切换非无情赛季并解析返回
+  const cnCalls = []
+  const cnService = new ChallengeSyncService({
+    sessionApi: {
+      fromPartition(partition) {
+        assert.equal(partition, 'persist:poe-cn-auth')
+        return {
+          async fetch(url) {
+            cnCalls.push(url)
+            if (url.endsWith('/api/profile')) {
+              return createMockResponse(200, JSON.stringify({ name: 'TestExile' }))
+            }
+            if (url.endsWith('/my-account')) {
+              return createMockResponse(200, '<a href="/account/view-profile/TestExile-8888/challenges">挑战</a>')
+            }
+            if (url.includes('season=')) {
+              return createMockResponse(200, cnNormalHtml)
+            }
+            return createMockResponse(200, cnRuthlessHtml)
+          }
+        }
+      }
+    },
+    catalog: CATALOG
+  })
+  const cnRes = await cnService.syncChallenges({ serverMode: 'cn' })
+  assert.equal(cnRes.ok, true)
+  assert.equal(cnRes.source, 'background_fetch')
+  assert.equal(cnRes.accountName, 'TestExile')
+  assert.equal(cnRes.atlasPoints, 138)
+  assert.ok(cnCalls.some((u) => u.includes('season=%E5%B7%AB%E4%BC%9A')), '应自动请求常规巫会赛季')
+
+  // 3. 国际服不覆写 User-Agent；后台遇 Cloudflare 403 且 interactive=false 返回 CLOUDFLARE_CHALLENGE
+  const intlHeadersSeen = []
+  const makeIntlSession = () => ({
+    async fetch(url, init) {
+      intlHeadersSeen.push(init?.headers || {})
+      if (url.endsWith('/api/profile')) {
+        return createMockResponse(200, JSON.stringify({ name: 'IntlExile' }))
+      }
+      if (url.endsWith('/my-account')) {
+        return createMockResponse(200, '<a href="/account/view-profile/IntlExile-1234/challenges">Challenges</a>')
+      }
+      return createMockResponse(403, '<title>Just a moment...</title>', { 'cf-mitigated': 'challenge' })
+    }
+  })
+
+  const intlBgOnly = new ChallengeSyncService({
+    sessionApi: {
+      fromPartition(partition) {
+        assert.equal(partition, 'persist:poe-international-auth')
+        return makeIntlSession()
+      }
+    },
+    catalog: CATALOG
+  })
+  const cfRes = await intlBgOnly.syncChallenges({ serverMode: 'international', interactive: false })
+  assert.equal(cfRes.ok, false)
+  assert.equal(cfRes.code, 'CLOUDFLARE_CHALLENGE')
+  for (const h of intlHeadersSeen) {
+    assert.equal(h['User-Agent'], undefined, '国际服 session.fetch 绝不能覆写 Chromium User-Agent')
+  }
+
+  // 4. 国际服 interactive=true 弹可见窗口，先遇到 Cloudflare 盾，用户过盾后渲染出 .achievement 自动提取并关窗
+  let pollCount = 0
+  let createdWin = null
+  const InteractiveWin = createFakeBrowserWindowClass((win) => {
+    createdWin = win
+    pollCount += 1
+    if (pollCount === 1) {
+      return { url: win.currentUrl, count: 0, html: '<title>Just a moment...</title>' }
+    }
+    return { url: win.currentUrl, count: 40, html: enNormalHtml }
+  })
+  const intlInteractive = new ChallengeSyncService({
+    sessionApi: { fromPartition: () => makeIntlSession() },
+    BrowserWindow: InteractiveWin,
+    catalog: CATALOG,
+    pollIntervalMs: 15,
+    interactiveTimeoutMs: 2000
+  })
+  const interRes = await intlInteractive.syncChallenges({ serverMode: 'international', interactive: true })
+  assert.equal(interRes.ok, true)
+  assert.equal(interRes.source, 'interactive_window')
+  assert.equal(interRes.atlasPoints, 144)
+  assert.equal(createdWin?.closed, true, '提取完成后应自动关闭验证窗口')
+  assert.equal(createdWin?.opts?.show, true, '验证窗口必须对用户可见')
+
+  // 5. 用户手动关闭验证窗口返回 CANCELLED
+  const CancelWin = createFakeBrowserWindowClass((win) => {
+    setTimeout(() => win.close(), 15)
+    return { url: win.currentUrl, count: 0, html: '<title>Just a moment...</title>' }
+  })
+  const intlCancel = new ChallengeSyncService({
+    sessionApi: { fromPartition: () => makeIntlSession() },
+    BrowserWindow: CancelWin,
+    catalog: CATALOG,
+    pollIntervalMs: 20,
+    interactiveTimeoutMs: 2000
+  })
+  const cancelRes = await intlCancel.syncChallenges({ serverMode: 'international', interactive: true })
+  assert.equal(cancelRes.ok, false)
+  assert.equal(cancelRes.code, 'CANCELLED')
+
+  // 6. 验证超时返回 TIMEOUT 并关闭窗口
+  let timeoutWin = null
+  const TimeoutWin = createFakeBrowserWindowClass((win) => {
+    timeoutWin = win
+    return { url: win.currentUrl, count: 0, html: '<title>Just a moment...</title>' }
+  })
+  const intlTimeout = new ChallengeSyncService({
+    sessionApi: { fromPartition: () => makeIntlSession() },
+    BrowserWindow: TimeoutWin,
+    catalog: CATALOG,
+    pollIntervalMs: 15,
+    interactiveTimeoutMs: 60
+  })
+  const timeoutRes = await intlTimeout.syncChallenges({ serverMode: 'international', interactive: true })
+  assert.equal(timeoutRes.ok, false)
+  assert.equal(timeoutRes.code, 'TIMEOUT')
+  assert.equal(timeoutWin?.closed, true)
+})
+
+test('IPC / preload.cjs / src/api/electron.js 通道对齐与零敏感凭证日志审计', () => {
+  const preloadSrc = fs.readFileSync(path.join(ROOT_DIR, 'electron/preload.cjs'), 'utf8')
+  const electronApiSrc = fs.readFileSync(path.join(ROOT_DIR, 'src/api/electron.js'), 'utf8')
+  const ipcChallengesSrc = fs.readFileSync(path.join(ROOT_DIR, 'electron/modules/ipc/challenges.js'), 'utf8')
+  const syncServiceSrc = fs.readFileSync(path.join(ROOT_DIR, 'electron/modules/challenges/syncService.js'), 'utf8')
+
+  assert.match(preloadSrc, /challenges:\s*\{\s*sync:\s*\(options\)\s*=>\s*ipcRenderer\.invoke\('challenges:sync',\s*options\)/)
+  assert.match(electronApiSrc, /challenges:\s*\{[\s\S]*?window\.electronAPI\.challenges\?\.sync/)
+  assert.match(ipcChallengesSrc, /ipcMain\.handle\('challenges:sync'/)
+
+  // 严禁在同步服务与 IPC 中打印或直接读取 Cookie / POESESSID / cf_clearance
+  for (const src of [syncServiceSrc, ipcChallengesSrc]) {
+    const codeOnly = src.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '')
+    assert.doesNotMatch(codeOnly, /console\.(log|info|warn|error|debug)/, '同步模块不得随意 console 打印敏感信息')
+    assert.doesNotMatch(codeOnly, /POESESSID|cf_clearance|document\.cookie|cookies\.get/i, '同步模块代码不得直接读取或打印凭证 Cookie')
+  }
+})
