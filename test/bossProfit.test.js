@@ -3,7 +3,8 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
-import { readFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
 
 import {
   BOSS_PRICING_POLICIES,
@@ -24,8 +25,17 @@ import {
   BOSS_PROFIT_TRADE_CACHE_TTL_MS,
   BossProfitService,
   buildBossItemTradeQuery,
-  matchCatalogPriceForItem
+  buildUniqueItemIconIndex,
+  matchCatalogPriceForItem,
+  pickUniqueSnapshotIcon
 } from '../electron/modules/bossProfit/service.js'
+import {
+  BOSS_PROFIT_LOCAL_ICON_MAP,
+  BOSS_PROFIT_LOCAL_ICON_URLS,
+  resolveBossItemIcon,
+  resolveBossItemIconCandidates,
+  resolveBossProfitLocalIcon
+} from '../src/domains/valuableBases/bossProfitIcons.js'
 import { PoeNinjaPriceProvider, buildPriceCatalog } from '../electron/modules/stashValuation/priceProvider.js'
 import { CnPriceDbProvider, buildCnPriceCatalogFromSnapshot } from '../electron/modules/cnPriceDb/cnPriceDbProvider.js'
 import {
@@ -853,4 +863,208 @@ test('行情刷新过程/结果反馈文案、按钮状态与 BossProfitPanel �
   assert.match(panelSrc, /formatMarketCacheBadge/)
   assert.match(panelSrc, /ElMessage\[feedback\.type\]\(feedback\.message\)/)
   assert.doesNotMatch(panelSrc, /if\s*\(forceRefresh\)\s*\{\s*startCooldown\(30\)/, '不得在 forceRefresh 后无条件锁死 30s 冷却')
+})
+
+test('Boss 利润物品图标：全量 36 个 Boss 的门票与掉落 100% 命中真实游戏图标且本地 PNG 全部有效', async () => {
+  // 1. 校验 Boss 专属本地 PNG 全部真实存在且具备合法 PNG 文件头
+  assert.equal(BOSS_PROFIT_LOCAL_ICON_URLS.length, 63, '应同步 63 个非传奇/非基础通货 Boss 专属 PNG 图标')
+  for (const url of BOSS_PROFIT_LOCAL_ICON_URLS) {
+    assert.doesNotMatch(url, /^data:image\/svg\+xml/, `不应使用 SVG 占位图冒充真实图标：${url}`)
+    const filePath = fileURLToPath(url)
+    assert.equal(existsSync(filePath), true, `Boss 图标文件不存在：${filePath}`)
+    const header = readFileSync(filePath).subarray(0, 8).toString('hex')
+    assert.equal(header, '89504e470d0a1a0a', `应为有效 PNG 文件：${filePath}`)
+  }
+
+  // 2. 加载真实本地传奇快照并注入 BossProfitService（模拟国服无远程 icon 的离线场景）
+  const uniqueCatalog = JSON.parse(
+    readFileSync(new URL('../electron/assets/unique-items/catalog.json', import.meta.url), 'utf8')
+  )
+  const uniqueIndex = buildUniqueItemIconIndex(uniqueCatalog)
+  const service = new BossProfitService({
+    server: { id: 'cn' },
+    uniqueItemImages: { catalog: uniqueCatalog },
+    cnPriceDbProvider: {
+      fetchLeaguePrices: async () => buildCnPriceCatalogFromSnapshot({
+        schemaVersion: 1,
+        generatedAt: '2026-12-28T10:00:00.000Z',
+        currency: {
+          scope: 'current_challenge',
+          divineChaosRate: 300,
+          items: [
+            { name: '神圣石', engname: 'Divine Orb', chaos: 300 },
+            { name: '冲突石', engname: 'Orb of Conflict', chaos: 180 }
+          ]
+        },
+        itemsByLeague: {}
+      }, { league: 'S31赛季' })
+    },
+    getLeague: () => 'S31赛季'
+  })
+
+  const snap = await service.getSnapshot({ forceRefresh: false })
+  const rows = calculateAllBossProfits(BOSS_PROFIT_CATALOG, {
+    priceMap: snap.priceMap,
+    chaosPerDivine: snap.chaosPerDivine
+  })
+  assert.equal(rows.length, 36, '应覆盖全部 36 个 Boss 变体')
+
+  const missing = []
+  let ticketTotal = 0
+  let dropTotal = 0
+  let uniqueSnapshotHits = 0
+  let localStaticHits = 0
+
+  for (const variant of rows) {
+    for (const t of variant.tickets) {
+      ticketTotal += 1
+      const icon = resolveBossItemIcon(t)
+      if (!icon) missing.push(`ticket:${variant.id}:${t.itemKey}`)
+    }
+    for (const d of variant.drops) {
+      dropTotal += 1
+      const icon = resolveBossItemIcon(d)
+      if (!icon) missing.push(`drop:${variant.id}:${d.itemKey}`)
+    }
+  }
+  assert.deepEqual(missing, [], `存在缺失图标的 Boss 物品：\n${missing.join('\n')}`)
+  assert.ok(ticketTotal >= 50 && dropTotal >= 200)
+
+  // 逐一核查 173 个去重物品的图标来源及传奇快照底层文件真实存在
+  const allItems = collectCatalogPricingItems(BOSS_PROFIT_CATALOG)
+  for (const item of allItems) {
+    const snapIcon = pickUniqueSnapshotIcon(item, uniqueIndex)
+    const localIcon = resolveBossProfitLocalIcon(item)
+    assert.ok(snapIcon || localIcon, `物品缺少离线兜底图标：${item.itemKey} (${item.nameCn} / ${item.nameEn})`)
+    if (snapIcon) {
+      uniqueSnapshotHits += 1
+      assert.match(snapIcon, /^price-check-image:\/\/snapshot\/unique-[a-f0-9]{20}$/)
+      const imageId = decodeURIComponent(snapIcon.replace('price-check-image://snapshot/', ''))
+      const relFile = uniqueCatalog.images[imageId]
+      assert.ok(relFile, `unique-items/catalog.json 缺少图片索引：${imageId}`)
+      const absFile = fileURLToPath(new URL(`../electron/assets/unique-items/${relFile}`, import.meta.url))
+      assert.equal(existsSync(absFile), true, `本地传奇图片文件缺失：${absFile}`)
+    } else if (localIcon) {
+      localStaticHits += 1
+    }
+  }
+  assert.equal(uniqueSnapshotHits, 99, '99 个传奇/盲盒/脑层条目应全部命中本地传奇快照')
+  assert.equal(localStaticHits, allItems.length - 99, '其余 74 个门票/通货/T17地图/强辅应全部命中本地静态 PNG')
+})
+
+test('Boss 利润图标优先级与降级：优先价格库/市集 icon，失败时逐级回退本地备份并最终优雅占位不破图', async () => {
+  const uniqueCatalog = JSON.parse(
+    readFileSync(new URL('../electron/assets/unique-items/catalog.json', import.meta.url), 'utf8')
+  )
+  const intlCatalog = buildPriceCatalog({
+    league: 'Covens',
+    provider: 'poe.ninja',
+    chaosPerDivine: 200,
+    exchangeEntries: [
+      {
+        name: 'Reality Fragment',
+        category: 'fragment',
+        chaosValue: 150,
+        icon: 'https://web.poecdn.com/gen/image/reality-fragment.png',
+        source: 'poe.ninja:exchange'
+      }
+    ],
+    stashEntries: [
+      {
+        kind: 'unique',
+        name: 'Nimis',
+        baseType: 'Topaz Ring',
+        chaosValue: 20000,
+        links: 0,
+        corrupted: false,
+        icon: 'https://web.poecdn.com/gen/image/nimis.png'
+      },
+      {
+        kind: 'unique',
+        name: 'Forbidden Flesh',
+        baseType: 'Cobalt Jewel',
+        chaosValue: 50,
+        links: 0,
+        corrupted: false,
+        icon: 'https://web.poecdn.com/gen/image/forbidden-flesh.png'
+      }
+    ]
+  })
+
+  const service = new BossProfitService({
+    server: { id: 'international' },
+    uniqueItemImages: { catalog: uniqueCatalog },
+    poeNinjaPriceProvider: {
+      fetchLeaguePrices: async () => intlCatalog
+    },
+    tradeClient: {
+      getRecommendedDelayMs: () => 0,
+      search: async () => ({ id: 'q-icon', total: 5, result: ['id1'] }),
+      fetch: async () => ({
+        result: [{
+          id: 'id1',
+          item: { icon: 'https://web.poecdn.com/gen/image/trade-forbidden-flesh.png' },
+          listing: { price: { amount: 15, currency: 'divine' }, account: { name: 'seller1' } }
+        }]
+      })
+    },
+    auth: { getStatus: () => ({ authenticated: true, league: 'Covens', accountName: 'me' }) },
+    getLeague: () => 'Covens',
+    waitImpl: async () => {}
+  })
+
+  const snap = await service.getSnapshot()
+  const uberEater = calculateBossVariantProfit(findBossVariantById('eater:uber'), {
+    priceMap: snap.priceMap,
+    chaosPerDivine: snap.chaosPerDivine
+  })
+  const nimis = uberEater.drops.find((d) => d.itemKey === 'unique:nimis')
+  const flesh = uberEater.drops.find((d) => d.itemKey === 'unid:forbidden-flesh')
+  const uberMaven = calculateBossVariantProfit(findBossVariantById('maven:uber'), {
+    priceMap: snap.priceMap,
+    chaosPerDivine: snap.chaosPerDivine
+  })
+  const realityFrag = uberMaven.tickets.find((t) => t.itemKey === 'exact:reality-fragment')
+
+  // 1. 优先复用价格库下发的远程 icon URL，同时保留本地快照 fallbackIcon
+  assert.equal(nimis.icon, 'https://web.poecdn.com/gen/image/nimis.png')
+  assert.match(nimis.fallbackIcon, /^price-check-image:\/\/snapshot\/unique-/)
+  const nimisCandidates = resolveBossItemIconCandidates(nimis)
+  assert.equal(nimisCandidates[0], 'https://web.poecdn.com/gen/image/nimis.png')
+  assert.equal(nimisCandidates[1], nimis.fallbackIcon)
+
+  // 远程 icon 加载失败后自动降级为本地快照 icon；全部失败后返回空字符串进入占位态
+  const failed = new Set(['https://web.poecdn.com/gen/image/nimis.png'])
+  assert.equal(resolveBossItemIcon(nimis, failed), nimis.fallbackIcon)
+  failed.add(nimis.fallbackIcon)
+  assert.equal(resolveBossItemIcon(nimis, failed), '')
+
+  // 盲盒未计价条目仍然保留价格库 icon + 本地快照备份，且价格仍保持待核价
+  assert.equal(flesh.priceSource, 'unpriced')
+  assert.equal(flesh.icon, 'https://web.poecdn.com/gen/image/forbidden-flesh.png')
+  assert.match(flesh.fallbackIcon, /^price-check-image:\/\/snapshot\/unique-/)
+
+  // 门票远程 icon 失败时自动回退本地静态 PNG
+  assert.equal(realityFrag.icon, 'https://web.poecdn.com/gen/image/reality-fragment.png')
+  assert.equal(
+    resolveBossItemIcon(realityFrag, new Set([realityFrag.icon])),
+    BOSS_PROFIT_LOCAL_ICON_MAP['exact:reality-fragment']
+  )
+
+  // 2. 实时市集核价捕获 Trade API 返回的 item.icon
+  const checked = await service.checkMarketPrices({ itemKeys: ['unid:forbidden-flesh'], chaosPerDivine: 200 })
+  assert.equal(checked.prices['unid:forbidden-flesh'].icon, 'https://web.poecdn.com/gen/image/trade-forbidden-flesh.png')
+  assert.match(checked.prices['unid:forbidden-flesh'].fallbackIcon, /^price-check-image:\/\/snapshot\/unique-/)
+
+  // 3. 未知物品无图标时返回空字符串，优雅降级统一占位框不破图
+  const unknownItem = { itemKey: 'unknown:mystery-drop', nameCn: '未知测试物品', nameEn: 'Mystery Test Item', icon: '' }
+  assert.equal(resolveBossItemIcon(unknownItem), '')
+
+  // 4. 校验主进程接线与前端掉落/门票图标模板结构
+  const bootstrapSrc = readFileSync(new URL('../electron/bootstrap/createServices.js', import.meta.url), 'utf8')
+  const panelSrc = readFileSync(new URL('../src/domains/valuableBases/BossProfitPanel.vue', import.meta.url), 'utf8')
+  assert.match(bootstrapSrc, /new BossProfitService\(\{[\s\S]*?uniqueItemImages/)
+  assert.match(panelSrc, /bp-item-icon-box/)
+  assert.match(panelSrc, /bp-item-icon-placeholder/)
+  assert.match(panelSrc, /onItemIconError/)
 })

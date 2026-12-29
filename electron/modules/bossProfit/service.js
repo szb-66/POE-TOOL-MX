@@ -21,6 +21,11 @@ import {
   computeObservationPriceStats,
   isHighVarianceUnique
 } from '../cnPriceDb/observationReporter.js'
+import {
+  UNIQUE_ITEM_PLACEHOLDER_ID,
+  safeUniqueItemImageId,
+  uniqueItemImageUrl
+} from '../priceCheck/uniqueItemSnapshotCore.js'
 
 export const BOSS_PROFIT_TRADE_CACHE_TTL_MS = 30 * 60 * 1000
 const THREAD_OF_HOPE_RING_STAT_ID = 'explicit.stat_3642528642'
@@ -55,16 +60,96 @@ function buildLookupNameCandidates(item) {
   return names
 }
 
+function toUniqueEnglishSlug(value = '') {
+  return String(value || '')
+    .trim()
+    .replace(/['’]/g, '')
+    .replace(/\s+/g, '_')
+    .toLowerCase()
+}
+
+export function buildUniqueItemIconIndex(uniqueItemCatalog) {
+  const byCn = new Map()
+  const bySlug = new Map()
+  for (const entry of uniqueItemCatalog?.items || []) {
+    if (!entry || typeof entry !== 'object') continue
+    const imageId = safeUniqueItemImageId(entry.imageId)
+    if (imageId === UNIQUE_ITEM_PLACEHOLDER_ID || imageId !== entry.imageId) continue
+    const cn = String(entry.name || '').trim()
+    const slug = toUniqueEnglishSlug(entry.englishSlug || '')
+    const record = {
+      imageId,
+      baseType: String(entry.baseType || '').trim()
+    }
+    if (cn) {
+      if (!byCn.has(cn)) byCn.set(cn, [])
+      byCn.get(cn).push(record)
+    }
+    if (slug) {
+      if (!bySlug.has(slug)) bySlug.set(slug, [])
+      bySlug.get(slug).push(record)
+    }
+  }
+  return { byCn, bySlug }
+}
+
+export function pickUniqueSnapshotIcon(item, uniqueIconIndex) {
+  if (!item || !uniqueIconIndex) return ''
+  const cnCandidates = []
+  const slugCandidates = []
+  const pushCn = (val) => {
+    const clean = stripDisplayQualifier(val)
+    if (clean && !cnCandidates.includes(clean)) cnCandidates.push(clean)
+  }
+  const pushSlug = (val) => {
+    const slug = toUniqueEnglishSlug(stripDisplayQualifier(val))
+    if (slug && !slugCandidates.includes(slug)) slugCandidates.push(slug)
+  }
+
+  pushCn(item.nameCn)
+  for (const alias of item.aliasesCn || []) pushCn(alias)
+  pushSlug(item.nameEn)
+  for (const alias of item.aliasesEn || []) pushSlug(alias)
+
+  const pool = []
+  for (const cn of cnCandidates) {
+    const hits = uniqueIconIndex.byCn.get(cn)
+    if (hits?.length) pool.push(...hits)
+  }
+  for (const slug of slugCandidates) {
+    const hits = uniqueIconIndex.bySlug.get(slug)
+    if (hits?.length) pool.push(...hits)
+  }
+  if (!pool.length) return ''
+
+  const baseTypeCn = String(item.baseTypeCn || '').trim()
+  const exactBase = baseTypeCn ? pool.find((entry) => entry.baseType === baseTypeCn) : null
+  const picked = exactBase || pool[0]
+  return picked?.imageId ? uniqueItemImageUrl(picked.imageId) : ''
+}
+
 function pickIconFromCatalog(item, catalog) {
   if (!catalog?.indexes) return ''
   const candidates = buildLookupNameCandidates(item)
   const { exactByName = {}, uniques = {}, gems = {}, maps = {}, uniqueMaps = {} } = catalog.indexes
+  const baseCandidates = [normalizeNameKey(item?.baseTypeEn), normalizeNameKey(item?.baseTypeCn)].filter(Boolean)
+
   for (const key of candidates) {
-    if (exactByName[key]?.icon) return exactByName[key].icon
-    if (Array.isArray(uniques[key]) && uniques[key][0]?.icon) return uniques[key][0].icon
-    if (Array.isArray(gems[key]) && gems[key][0]?.icon) return gems[key][0].icon
-    if (Array.isArray(uniqueMaps[key]) && uniqueMaps[key][0]?.icon) return uniqueMaps[key][0].icon
-    if (Array.isArray(maps[key]) && maps[key][0]?.icon) return maps[key][0].icon
+    if (exactByName[key]?.icon) return String(exactByName[key].icon).trim()
+    for (const bk of baseCandidates) {
+      const composite = uniques[`${key}::${bk}`]
+      if (Array.isArray(composite) && composite[0]?.icon) return String(composite[0].icon).trim()
+    }
+    if (Array.isArray(uniques[key]) && uniques[key][0]?.icon) return String(uniques[key][0].icon).trim()
+    if (Array.isArray(gems[key]) && gems[key][0]?.icon) return String(gems[key][0].icon).trim()
+    if (Array.isArray(uniqueMaps[key]) && uniqueMaps[key][0]?.icon) return String(uniqueMaps[key][0].icon).trim()
+    if (Array.isArray(maps[key]) && maps[key][0]?.icon) return String(maps[key][0].icon).trim()
+  }
+  if (item?.tradeFilter?.kind === 'map_t17') {
+    for (const bk of baseCandidates) {
+      if (exactByName[bk]?.icon) return String(exactByName[bk].icon).trim()
+      if (Array.isArray(maps[bk]) && maps[bk][0]?.icon) return String(maps[bk][0].icon).trim()
+    }
   }
   return ''
 }
@@ -295,6 +380,8 @@ export class BossProfitService {
     getLeague = null,
     getDefaultIntlLeague = null,
     observationReporter = null,
+    uniqueItemImages = null,
+    uniqueItemCatalog = null,
     tradeCacheTtlMs = BOSS_PROFIT_TRADE_CACHE_TTL_MS,
     waitImpl = waitWithAbort,
     now = () => Date.now()
@@ -309,6 +396,10 @@ export class BossProfitService {
     this.getLeague = typeof getLeague === 'function' ? getLeague : null
     this.getDefaultIntlLeague = typeof getDefaultIntlLeague === 'function' ? getDefaultIntlLeague : null
     this.observationReporter = observationReporter
+    this.uniqueItemImages = uniqueItemImages
+    this.uniqueItemCatalog = uniqueItemCatalog
+    this._cachedUniqueCatalogRef = null
+    this._cachedUniqueIconIndex = null
     this.tradeCacheTtlMs = tradeCacheTtlMs
     this.waitImpl = waitImpl
     this.now = now
@@ -324,6 +415,25 @@ export class BossProfitService {
 
   cacheBucketKey(league) {
     return `${this.server.id}::${String(league || '').trim() || 'default'}`
+  }
+
+  getUniqueIconIndex() {
+    const catalog = this.uniqueItemImages?.catalog || this.uniqueItemCatalog || null
+    if (!catalog) return null
+    if (this._cachedUniqueCatalogRef !== catalog) {
+      this._cachedUniqueCatalogRef = catalog
+      this._cachedUniqueIconIndex = buildUniqueItemIconIndex(catalog)
+    }
+    return this._cachedUniqueIconIndex
+  }
+
+  resolveItemIcons(item, catalog, preferredIcon = '') {
+    const primaryRemote = String(preferredIcon || '').trim()
+    const catalogIcon = pickIconFromCatalog(item, catalog)
+    const localUniqueIcon = pickUniqueSnapshotIcon(item, this.getUniqueIconIndex())
+    const icon = primaryRemote || catalogIcon || localUniqueIcon
+    const fallbackIcon = localUniqueIcon && localUniqueIcon !== icon ? localUniqueIcon : ''
+    return { icon, fallbackIcon }
   }
 
   async ensureTradeCacheLoaded() {
@@ -585,13 +695,14 @@ export class BossProfitService {
     const priceMap = {}
     for (const [itemKey, item] of this.catalogItemsByKey.entries()) {
       const cachedTrade = tradeCacheMap[itemKey]
-      const icon = pickIconFromCatalog(item, catalog)
       if (cachedTrade) {
+        const { icon, fallbackIcon } = this.resolveItemIcons(item, catalog, cachedTrade.icon)
         priceMap[itemKey] = {
           chaosValue: Number(cachedTrade.chaosValue),
           source: 'trade',
           provider: `${this.server.id}-trade`,
-          icon: cachedTrade.icon || icon,
+          icon,
+          fallbackIcon: fallbackIcon || String(cachedTrade.fallbackIcon || ''),
           listingCount: cachedTrade.listingCount ?? null,
           totalListings: cachedTrade.totalListings ?? null,
           tradeUrl: cachedTrade.tradeUrl || '',
@@ -602,20 +713,26 @@ export class BossProfitService {
 
       const matched = matchCatalogPriceForItem(item, catalog, { serverId: this.server.id })
       if (matched) {
+        const { icon, fallbackIcon } = this.resolveItemIcons(item, catalog, matched.icon)
         priceMap[itemKey] = {
           ...matched,
-          icon: matched.icon || icon
-        }
-      } else if (icon) {
-        priceMap[itemKey] = {
-          chaosValue: null,
-          source: 'unpriced',
-          provider: '',
           icon,
-          listingCount: null,
-          totalListings: null,
-          tradeUrl: '',
-          updatedAt: ''
+          fallbackIcon
+        }
+      } else {
+        const { icon, fallbackIcon } = this.resolveItemIcons(item, catalog)
+        if (icon) {
+          priceMap[itemKey] = {
+            chaosValue: null,
+            source: 'unpriced',
+            provider: '',
+            icon,
+            fallbackIcon,
+            listingCount: null,
+            totalListings: null,
+            tradeUrl: '',
+            updatedAt: ''
+          }
         }
       }
     }
@@ -704,11 +821,13 @@ export class BossProfitService {
     for (const item of targetItems) {
       const cached = freshCache[item.itemKey]
       if (!force && cached) {
+        const { icon, fallbackIcon } = this.resolveItemIcons(item, catalog, cached.icon)
         prices[item.itemKey] = {
           chaosValue: Number(cached.chaosValue),
           source: 'trade',
           provider: `${this.server.id}-trade`,
-          icon: cached.icon || pickIconFromCatalog(item, catalog),
+          icon,
+          fallbackIcon: fallbackIcon || String(cached.fallbackIcon || ''),
           listingCount: cached.listingCount ?? null,
           totalListings: cached.totalListings ?? null,
           tradeUrl: cached.tradeUrl || '',
@@ -963,7 +1082,8 @@ export class BossProfitService {
 
     const nowMs = this.now()
     const updatedAt = new Date(nowMs).toISOString()
-    const icon = pickIconFromCatalog(item, catalog)
+    const tradeIcon = String(rawEntries.find((entry) => entry?.item?.icon)?.item?.icon || '').trim()
+    const { icon, fallbackIcon } = this.resolveItemIcons(item, catalog, tradeIcon)
 
     const cacheEntry = {
       chaosValue: Number(chaosValue.toFixed(2)),
@@ -971,6 +1091,7 @@ export class BossProfitService {
       totalListings: summary.totalListings,
       tradeUrl,
       icon,
+      fallbackIcon,
       updatedAt,
       checkedAtMs: nowMs
     }

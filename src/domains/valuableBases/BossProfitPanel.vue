@@ -364,19 +364,40 @@
           stripe
           class="bp-table bp-items-table"
         >
-          <el-table-column label="掉落物品" min-width="148">
+          <el-table-column label="掉落物品" min-width="176">
             <template #default="{ row }">
               <div class="bp-item-cell" :class="{ 'is-ignored': row.ignoredByThreshold }">
-                <div class="bp-item-cell__head">
-                  <span class="bp-item-cell__name">{{ row.nameCn }}</span>
-                  <el-tooltip v-if="row.priceNote" :content="row.priceNote" placement="top">
-                    <el-icon class="bp-note-icon"><InfoFilled /></el-icon>
-                  </el-tooltip>
-                  <el-tag v-if="row.ignoredByThreshold" size="small" effect="plain" type="info" class="bp-mini-tag">
-                    已忽略
-                  </el-tag>
+                <div
+                  class="bp-item-icon-box"
+                  :class="{ 'is-placeholder': !activeItemIcon(row) }"
+                >
+                  <img
+                    v-if="activeItemIcon(row)"
+                    :src="activeItemIcon(row)"
+                    :alt="row.nameCn || row.nameEn"
+                    class="bp-item-icon-img"
+                    loading="lazy"
+                    decoding="async"
+                    @error="onItemIconError(activeItemIcon(row))"
+                  >
+                  <span
+                    v-else
+                    class="bp-item-icon-placeholder"
+                    aria-hidden="true"
+                  />
                 </div>
-                <span class="bp-item-cell__sub">{{ row.nameEn }}</span>
+                <div class="bp-item-cell__content">
+                  <div class="bp-item-cell__head">
+                    <span class="bp-item-cell__name">{{ row.nameCn }}</span>
+                    <el-tooltip v-if="row.priceNote" :content="row.priceNote" placement="top">
+                      <el-icon class="bp-note-icon"><InfoFilled /></el-icon>
+                    </el-tooltip>
+                    <el-tag v-if="row.ignoredByThreshold" size="small" effect="plain" type="info" class="bp-mini-tag">
+                      已忽略
+                    </el-tag>
+                  </div>
+                  <span class="bp-item-cell__sub">{{ row.nameEn }}</span>
+                </div>
               </div>
             </template>
           </el-table-column>
@@ -456,13 +477,34 @@
           stripe
           class="bp-table bp-items-table"
         >
-          <el-table-column label="门票物品" min-width="148">
+          <el-table-column label="门票物品" min-width="176">
             <template #default="{ row }">
               <div class="bp-item-cell">
-                <div class="bp-item-cell__head">
-                  <span class="bp-item-cell__name">{{ row.nameCn }}</span>
+                <div
+                  class="bp-item-icon-box"
+                  :class="{ 'is-placeholder': !activeItemIcon(row) }"
+                >
+                  <img
+                    v-if="activeItemIcon(row)"
+                    :src="activeItemIcon(row)"
+                    :alt="row.nameCn || row.nameEn"
+                    class="bp-item-icon-img"
+                    loading="lazy"
+                    decoding="async"
+                    @error="onItemIconError(activeItemIcon(row))"
+                  >
+                  <span
+                    v-else
+                    class="bp-item-icon-placeholder"
+                    aria-hidden="true"
+                  />
                 </div>
-                <span class="bp-item-cell__sub">{{ row.nameEn }}</span>
+                <div class="bp-item-cell__content">
+                  <div class="bp-item-cell__head">
+                    <span class="bp-item-cell__name">{{ row.nameCn }}</span>
+                  </div>
+                  <span class="bp-item-cell__sub">{{ row.nameEn }}</span>
+                </div>
               </div>
             </template>
           </el-table-column>
@@ -696,6 +738,7 @@ import {
   formatSecondaryPrice,
   formatSignedPriceDiff
 } from './formatting.js'
+import { resolveBossItemIcon } from './bossProfitIcons.js'
 
 const STORAGE_KEY = 'bossProfitOverrides:v1'
 
@@ -760,6 +803,19 @@ const durationDrafts = reactive({})
 const checkingVariantId = ref('')
 const checkingItemKeys = ref(new Set())
 const lastCheckMessage = ref(null)
+const failedIconUrls = ref(new Set())
+
+function activeItemIcon(row) {
+  return resolveBossItemIcon(row, failedIconUrls.value)
+}
+
+function onItemIconError(url) {
+  const clean = String(url || '').trim()
+  if (!clean || failedIconUrls.value.has(clean)) return
+  const next = new Set(failedIconUrls.value)
+  next.add(clean)
+  failedIconUrls.value = next
+}
 
 const isInternational = computed(() => props.serverId === 'international')
 const effectiveLeague = computed(() => props.authLeague || snapshotMeta.league || '')
@@ -1691,30 +1747,84 @@ onUnmounted(() => {
 
 .bp-item-cell {
   display: flex;
-  flex-direction: column;
-  gap: 2px;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
 
   &.is-ignored {
     opacity: 0.56;
   }
 }
 
+.bp-item-icon-box {
+  width: 34px;
+  height: 34px;
+  flex: 0 0 34px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 3px;
+  border-radius: 6px;
+  border: 1px solid color-mix(in srgb, var(--border-base) 78%, transparent);
+  background: color-mix(in srgb, var(--bg-secondary, #0E1013) 72%, var(--surface-2, #1C2129));
+  box-sizing: border-box;
+  overflow: hidden;
+
+  &.is-placeholder {
+    border-style: dashed;
+    border-color: color-mix(in srgb, var(--border-base) 68%, transparent);
+    background: color-mix(in srgb, var(--surface-2, #1C2129) 62%, transparent);
+  }
+}
+
+.bp-item-icon-img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  display: block;
+  user-select: none;
+  pointer-events: none;
+}
+
+.bp-item-icon-placeholder {
+  width: 11px;
+  height: 11px;
+  border-radius: 2px;
+  border: 1.5px solid color-mix(in srgb, var(--text-secondary) 45%, transparent);
+  transform: rotate(45deg);
+  opacity: 0.72;
+}
+
+.bp-item-cell__content {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
 .bp-item-cell__head {
-  display: inline-flex;
+  display: flex;
   align-items: center;
   gap: 4px;
   flex-wrap: wrap;
+  min-width: 0;
 }
 
 .bp-item-cell__name {
   font-size: 12.5px;
   font-weight: 500;
   color: var(--text-primary);
+  line-height: 1.3;
 }
 
 .bp-item-cell__sub {
   font-size: 11px;
   color: var(--text-secondary);
+  line-height: 1.25;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .bp-note-icon {

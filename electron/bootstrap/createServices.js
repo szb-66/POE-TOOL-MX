@@ -1235,6 +1235,7 @@ export async function createServices({
     auth: chaosAuth,
     priceCheckService: container.priceCheckService,
     observationReporter: sharedCnPriceObservationReporter,
+    uniqueItemImages,
     getLeague: (realm = serverMode.server.id) => {
       if (realm && realm !== serverMode.server.id) return ''
       const league = String(container.accountLeague || '').trim()

@@ -107,7 +107,8 @@ export function resolveItemEffectivePrice(item, { priceMap = {}, itemPrices = {}
       totalListings: quote?.totalListings ?? null,
       updatedAt: quote?.updatedAt || '',
       tradeUrl: quote?.tradeUrl || '',
-      icon: quote?.icon || ''
+      icon: quote?.icon || '',
+      fallbackIcon: quote?.fallbackIcon || ''
     }
   }
 
@@ -125,7 +126,8 @@ export function resolveItemEffectivePrice(item, { priceMap = {}, itemPrices = {}
         totalListings: quote.totalListings ?? null,
         updatedAt: quote.updatedAt || '',
         tradeUrl: quote.tradeUrl || '',
-        icon: quote.icon || ''
+        icon: quote.icon || '',
+        fallbackIcon: quote.fallbackIcon || ''
       }
     }
   }
@@ -139,7 +141,8 @@ export function resolveItemEffectivePrice(item, { priceMap = {}, itemPrices = {}
     totalListings: quote?.totalListings ?? null,
     updatedAt: quote?.updatedAt || '',
     tradeUrl: quote?.tradeUrl || '',
-    icon: quote?.icon || ''
+    icon: quote?.icon || '',
+    fallbackIcon: quote?.fallbackIcon || ''
   }
 }
 
@@ -189,7 +192,8 @@ export function calculateBossVariantProfit(variant, {
       totalListings: resolved.totalListings,
       updatedAt: resolved.updatedAt,
       tradeUrl: resolved.tradeUrl,
-      icon: resolved.icon
+      icon: resolved.icon,
+      fallbackIcon: resolved.fallbackIcon
     }
   })
 
@@ -237,7 +241,8 @@ export function calculateBossVariantProfit(variant, {
       totalListings: resolved.totalListings,
       updatedAt: resolved.updatedAt,
       tradeUrl: resolved.tradeUrl,
-      icon: resolved.icon
+      icon: resolved.icon,
+      fallbackIcon: resolved.fallbackIcon
     }
   })
 
