@@ -18,6 +18,8 @@ import { resolveEffectiveGameLanguage } from '../shared/gameLanguage.js'
 import { runtimeCurrencyNames } from '../shared/craftingRuntimeConfig.js'
 import { evaluateCurrencyIdentity, evaluateEssenceIdentity } from '../shared/currencyIdentityRules.js'
 import { toSimplifiedChinese } from '../electron/modules/localization/opencc.js'
+import { generateMapRegex, createDefaultMapRegexConfig, mapRegexCatalog } from '../src/domains/regex/mapRegex.js'
+import { FaustusManager } from '../electron/modules/faustus/manager.js'
 
 const sha256 = (text) => createHash('sha256').update(text).digest('hex')
 const makeDat = (table, id, field, en, cn = '', tw = '') => ({
@@ -555,4 +557,180 @@ test('防损护栏回归：检测到第三方补丁残留时仍拒绝叠加写�
   assert.match(vueSource, /第三方汉化/)
   assert.match(vueSource, /绝不会强改或叠加覆写第三方补丁/)
   assert.match(vueSource, /绝不修改或覆写第三方补丁/)
+})
+
+test('P1-1 回归：纯英文国际服零回归（正则不膨胀、模拟器保英文、离线自动化不拉库阻塞、启动预热与停机门禁准确）', async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'poe-phaseA-en-'))
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }))
+
+  // 1. 纯英文国际服即使本地已存在只读词库缓存，做装模拟器也必须保持纯英文且不主动拉库
+  let repoEnsureCalls = 0
+  const enRuntime = new LocalizationRuntime({
+    serverId: 'international',
+    entries: () => READONLY_ENTRIES,
+    revision: () => 'ro-3.30',
+    status: () => ({ mode: null, mappingState: 'none', configLanguage: 'en', thirdPartyPatchSignals: [] }),
+    ensureDictionary: async () => { repoEnsureCalls += 1; return { ready: true } }
+  })
+  const enRepo = new CraftingDataRepository({
+    storageRoot: root,
+    server: { id: 'international' },
+    localizationRuntime: enRuntime
+  })
+  enRepo.refreshLocalization()
+  assert.equal(enRepo.isLocalizationActive(), false, '纯英文国际服模拟器不得被只读词库强切中文')
+  assert.equal(enRepo.getDictionary(), null)
+  assert.equal(enRepo.localizationLocale, null)
+  assert.ok(enRepo.getClipboardDictionary(), '剪贴板遇到中文文本时仍可按需使用只读词典还原')
+  assert.equal(repoEnsureCalls, 0)
+
+  // 2. 纯英文国际服离线启动自动化（ensureDictionaryIfNeeded）零网络阻塞；非纯英文态才按需拉库
+  let offlineEnsureCalls = 0
+  const offlineEnRuntime = new LocalizationRuntime({
+    serverId: 'international',
+    entries: () => [],
+    revision: () => '',
+    status: () => ({ mode: null, mappingState: 'none', configLanguage: 'en', thirdPartyPatchSignals: [] }),
+    ensureDictionary: async () => { offlineEnsureCalls += 1; throw new Error('offline') }
+  })
+  const skipped = await offlineEnRuntime.ensureDictionaryIfNeeded()
+  assert.equal(skipped.skipped, true)
+  assert.equal(offlineEnsureCalls, 0, '纯英文离线启动自动化绝不得触发网络拉库')
+
+  let thirdPartyEnsureCalls = 0
+  const thirdPartyRuntime = new LocalizationRuntime({
+    serverId: 'international',
+    entries: () => [],
+    revision: () => '',
+    status: () => ({ mode: null, mappingState: 'none', configLanguage: 'en', thirdPartyPatchSignals: ['dat_probe_mismatch'] }),
+    ensureDictionary: async () => { thirdPartyEnsureCalls += 1; return { ready: true, revision: 'ro-3.30' } }
+  })
+  const triggered = await thirdPartyRuntime.ensureDictionaryIfNeeded()
+  assert.equal(triggered.ready, true)
+  assert.equal(thirdPartyEnsureCalls, 1)
+
+  // 3. 浮士德纯英文离线启动不阻塞拉库；非纯英文态启动前自动拉库
+  let faustusEnsureCalls = 0
+  const faustusEn = new FaustusManager({
+    server: { id: 'international' },
+    localizationProvider: () => [],
+    localizationRevisionProvider: () => '',
+    localizationStatusProvider: () => ({ mode: null, mappingState: 'none', configLanguage: 'en', thirdPartyPatchSignals: [] }),
+    ensureLocalization: async () => { faustusEnsureCalls += 1 },
+    fileSystem: { existsSync: () => false }
+  })
+  await assert.rejects(() => faustusEn.start({ config: {} }), /浮士德改价配置无效|通用格子模型文件不完整/)
+  assert.equal(faustusEnsureCalls, 0, '纯英文国际服启动浮士德不应触发联网拉库')
+
+  let faustusTwEnsureCalls = 0
+  const faustusTw = new FaustusManager({
+    server: { id: 'international' },
+    localizationProvider: () => [],
+    localizationRevisionProvider: () => '',
+    localizationStatusProvider: () => ({ mode: null, mappingState: 'none', configLanguage: 'zh-TW', thirdPartyPatchSignals: [] }),
+    ensureLocalization: async () => { faustusTwEnsureCalls += 1 },
+    fileSystem: { existsSync: () => false }
+  })
+  await assert.rejects(() => faustusTw.start({ config: {} }), /浮士德改价配置无效|通用格子模型文件不完整/)
+  assert.equal(faustusTwEnsureCalls, 1, '非纯英文国际服启动浮士德应自动触发只读词库拉取')
+
+  // 4. 纯英文正则生成器：catalog 返回空 revision（aliases = null）时 6 项词缀保持紧凑纯英文正则
+  const mapCatalogEn = mapRegexCatalog('en')
+  const mapCfg = createDefaultMapRegexConfig()
+  mapCfg.excludeAffixIds = mapCatalogEn.affixes.slice(0, 6).map(item => item.id)
+  const enRegex = generateMapRegex(mapCfg, 'en', null)
+  assert.ok(enRegex.regex.length > 0 && enRegex.regex.length < 100, `纯英文正则应紧凑可用，实际长度 ${enRegex.regex.length}`)
+  assert.deepEqual(enRegex.warnings, [])
+
+  // 5. registerAllIpc.js 源码护栏：启动预热检查非纯英文信号，且仅 activeChanged 触发 emergencyStop
+  const registerSource = fs.readFileSync(new URL('../electron/bootstrap/registerAllIpc.js', import.meta.url), 'utf8')
+  assert.match(registerSource, /shouldPreloadReadOnly[\s\S]*resolveEffectiveGameLanguage[\s\S]*!== 'en'/)
+  assert.match(registerSource, /if \(activeChanged\) \{[\s\S]*localizationStop\.stopAll\('localization-changed'\)/)
+})
+
+test('P1-2 与 P2 回归：半汉化 Onslaught 不误截、忆境 Heavy Belt 保前缀、额外提高命中 more% 与 directCandidates 优先', () => {
+  const realCatalog = JSON.parse(
+    fs.readFileSync(new URL('../electron/modules/priceCheck/catalog.international.json', import.meta.url), 'utf8')
+  )
+  const prefixEntries = [
+    ...READONLY_ENTRIES,
+    makeDat('clientstrings', 'SynthesisedItem', 'Text', 'Synthesised {0}', '忆境 {0}', '追憶 {0}'),
+    makeDat('clientstrings', 'DivergentItem', 'Text', 'Vestigial {0}', '退化 {0}', '殘存 {0}'),
+    makeDat('clientstrings', 'BlightedMap', 'Text', 'Blighted {0}', '菌潮 {0}', '凋落的 {0}'),
+    makeStat('onslaught_keyword', 'Onslaught', '猛攻', '猛攻', [{ condition: '1', handlers: '', placeholders: [] }]),
+    makeStat('culling_strike_keyword', 'Culling Strike', '终结', '撲殺', [{ condition: '1', handlers: '', placeholders: [] }]),
+    makeStat('more_damage_stat', '{0}% more Damage', '伤害总增 {0}%', '更多 {0}% 傷害'),
+    makeStat('less_damage_stat', '{0}% less Damage', '伤害总降 {0}%', '更少 {0}% 傷害')
+  ]
+  const dict = createLocalizationDictionary(prefixEntries)
+
+  // 1. 半汉化词缀含英文术语（Onslaught / Rampage / Culling Strike）绝不误截为永久无条件词缀
+  const semiLocalized = dict.resolve([
+    '物品类别: 腰带',
+    '稀有度: 稀有',
+    '风暴 扣带',
+    '重革腰带',
+    '--------',
+    '物品等级: 86',
+    '--------',
+    '击败敌人时获得 4 秒 Onslaught',
+    '被击中时获得 Rampage',
+    '攻击附加 Culling Strike',
+    '击败敌人时获得 4 秒 (Onslaught)',
+    '+50 to maximum Life / +50 最大生命',
+    '+40% to Cold Resistance (+40% 冰冷抗性)'
+  ].join('\n'), { catalog: realCatalog, allowUnresolvedModifiers: true })
+  const outLines = semiLocalized.text.split('\n')
+  assert.ok(!outLines.includes('Onslaught'), '半汉化“击败敌人时获得 4 秒 Onslaught”严禁误截为永久 Onslaught')
+  assert.ok(!outLines.includes('Rampage'), '半汉化“被击中时获得 Rampage”严禁误截为永久 Rampage')
+  assert.ok(!outLines.includes('Culling Strike'), '半汉化“攻击附加 Culling Strike”严禁误截为 Culling Strike')
+  assert.ok(semiLocalized.unresolvedModifierLines.includes('击败敌人时获得 4 秒 Onslaught'))
+  assert.ok(semiLocalized.unresolvedModifierLines.includes('击败敌人时获得 4 秒 (Onslaught)'))
+  // 合法显式分隔符 / 括号双语（且数值个数一致）继续命中
+  assert.ok(outLines.includes('+50 to maximum Life'))
+  assert.ok(outLines.includes('+40% to Cold Resistance'))
+
+  // 2. 中文前缀 + 英文底材保留完整前缀，严禁被双语快通道吞掉前缀
+  const synthBelt = dict.resolve([
+    '物品类别: 腰带',
+    '稀有度: 普通',
+    '忆境 Heavy Belt',
+    '--------',
+    '物品等级: 86'
+  ].join('\n'), { catalog: realCatalog, allowUnresolvedModifiers: true })
+  assert.ok(synthBelt.text.includes('Synthesised Heavy Belt'), `应保留 Synthesised 前缀，实际输出：\n${synthBelt.text}`)
+
+  const vestigialBelt = dict.resolve([
+    '物品类别: 腰带',
+    '稀有度: 普通',
+    '退化 Heavy Belt',
+    '--------',
+    '物品等级: 86'
+  ].join('\n'), { catalog: realCatalog, allowUnresolvedModifiers: true })
+  assert.ok(vestigialBelt.text.includes('Vestigial Heavy Belt'), `应保留 Vestigial 前缀，实际输出：\n${vestigialBelt.text}`)
+
+  // 3. P2-1：canonicalOrderSkeleton 将 more% / less% 前置于 inc% / dec%
+  assert.equal(canonicalOrderSkeleton('伤害额外提高 20%'), 'more%:伤害')
+  assert.equal(canonicalOrderSkeleton('伤害额外降低 20%'), 'less%:伤害')
+  assert.equal(canonicalOrderSkeleton('额外提高 20% 伤害'), 'more%:伤害')
+  assert.equal(canonicalOrderSkeleton('额外降低 20% 伤害'), 'less%:伤害')
+
+  const approx = createApproximateStatIndex({
+    entries: prefixEntries,
+    simplify: value => toSimplifiedChinese(value, { from: 'tw', to: 'cn' }),
+    template: value => /\{\d/.test(value) ? { tokens: [{ key: 0 }] } : null
+  })
+  const moreHit = approx.match('伤害额外提高 20%')
+  assert.equal(moreHit.candidates.length, 1)
+  assert.equal(moreHit.candidates[0].entry.id, 'more_damage_stat')
+  const lessHit = approx.match('伤害额外降低 15%')
+  assert.equal(lessHit.candidates.length, 1)
+  assert.equal(lessHit.candidates[0].entry.id, 'less_damage_stat')
+
+  // 4. P2-3：translate() 优先收窄 directCandidates 再走 selectCandidate
+  const collisionDict = createLocalizationDictionary([
+    makeDat('baseitemtypes', 'Metadata/Items/Belts/BeltA', 'Name', 'Heavy Belt', '重革腰带', '重革腰帶'),
+    makeDat('baseitemtypes', 'Metadata/Items/Belts/BeltB', 'Name', 'Fake Derived Belt', '', '重革腰帶')
+  ])
+  assert.equal(collisionDict.toEnglish('重革腰带'), 'Heavy Belt')
 })

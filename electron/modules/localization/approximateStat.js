@@ -40,18 +40,18 @@ export function canonicalOrderSkeleton(value) {
     return `${kind}:${clean}`
   }
   let m
+  // 更多/总增（必须位于 inc% 之前，防止「额外提高」被「提高」抢先切分）
+  if ((m = normalized.match(/^(?:更多|额外提高|总增)#%(.+)$/u))) return wrap('more%', m[1])
+  if ((m = normalized.match(/^(.+?)(?:总增|更多|额外提高)#%$/u))) return wrap('more%', m[1])
+  // 更少/总降（必须位于 dec% 之前，防止「额外降低」被「降低」抢先切分）
+  if ((m = normalized.match(/^(?:更少|额外降低|总降)#%(.+)$/u))) return wrap('less%', m[1])
+  if ((m = normalized.match(/^(.+?)(?:总降|更少|额外降低)#%$/u))) return wrap('less%', m[1])
   // 正向百分比提高/增加/提升/加快（动词前置或主语前置）
   if ((m = normalized.match(/^(?:增加|提高|提升|加快)#%(.+)$/u))) return wrap('inc%', m[1])
   if ((m = normalized.match(/^(.+?)(?:增加|提高|提升|加快)#%$/u))) return wrap('inc%', m[1])
   // 负向百分比减少/降低/缩短
   if ((m = normalized.match(/^(?:减少|降低|缩短)#%(.+)$/u))) return wrap('dec%', m[1])
   if ((m = normalized.match(/^(.+?)(?:减少|降低|缩短)#%$/u))) return wrap('dec%', m[1])
-  // 更多/总增
-  if ((m = normalized.match(/^(?:更多|额外提高|总增)#%(.+)$/u))) return wrap('more%', m[1])
-  if ((m = normalized.match(/^(.+?)(?:总增|更多|额外提高)#%$/u))) return wrap('more%', m[1])
-  // 更少/总降
-  if ((m = normalized.match(/^(?:更少|额外降低|总降)#%(.+)$/u))) return wrap('less%', m[1])
-  if ((m = normalized.match(/^(.+?)(?:总降|更少|额外降低)#%$/u))) return wrap('less%', m[1])
   // 平加百分比或平加数值（+#% X <-> X +#%，+# X <-> X +#）
   if ((m = normalized.match(/^\+#%(.+)$/u))) return wrap('add%', m[1])
   if ((m = normalized.match(/^(.+?)\+#%$/u))) return wrap('add%', m[1])

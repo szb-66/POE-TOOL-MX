@@ -232,32 +232,51 @@ function numberValues(match, tokens) {
 
 const KNOWN_HEADER_BRACKET_RE = /[【\[]\s*((?:前[缀綴]|[后後][缀綴]|基底|[隐隱]式|固定|工[艺藝]|附魔|破碎|破裂|分裂|[传傳]奇|[隐隱]匿|影匿|加密|制[作]|製作)(?:[属屬]性|[词詞][缀綴])?|T\d+)\s*[】\]]/giu
 
-function extractBilingualEnglishCandidates(rawLine) {
+const countBilingualNumbers = value => {
+  const cleaned = stripFixedValueAnnotation(String(value || ''))
+    .replace(/[（(][+-]?\d+(?:\.\d+)?\s*[-–—]\s*[+-]?\d+(?:\.\d+)?[）)]/g, '')
+  return (cleaned.match(/[+-]?\d+(?:\.\d+)?/g) || []).length
+}
+
+function extractBilingualPairs(rawLine, { allowSpaceJuxtaposed = true } = {}) {
   const line = compact(displayText(rawLine))
   if (!line || !cjk.test(line) || !/[A-Za-z]/.test(line)) return []
-  const candidates = []
-  const push = (value) => {
-    const cleaned = compact(String(value || '').replace(/^[\s\-–—/|｜:：,，;；()（）\[\]【】]+|[\s\-–—/|｜:：,，;；]+$/g, ''))
-    if (!cleaned || cjk.test(cleaned) || !/[A-Za-z]{2,}/.test(cleaned)) return
-    if (!candidates.includes(cleaned)) candidates.push(cleaned)
-  }
-  // 1. 括号包裹型：Chaos Orb (混沌石) / 混沌石 (Chaos Orb) / 混沌石 [Chaos Orb]
-  let match = line.match(/^([+-]?\d*(?:\.\d+)?%?\s*[A-Za-z][A-Za-z0-9'’.,+%:/\-() ]*?)\s*[（(\[【][^（）()\[\]【】]*[\u3400-\u9fff][^（）()\[\]【】]*[）)\]】]$/u)
-  if (match) push(match[1])
-  match = line.match(/^[^A-Za-z]*[\u3400-\u9fff].*?[（(\[【]\s*([+-]?\d*(?:\.\d+)?%?\s*[A-Za-z][A-Za-z0-9'’.,+%:/\- ]+?)\s*[）)\]】]$/u)
-  if (match) push(match[1])
-  // 2. 显式分隔符型：+50 to maximum Life / +50 最大生命 | Headhunter | 猎首
-  if (/[\/|｜—]|\s-\s/.test(line)) {
-    for (const part of line.split(/\s*(?:\/|\||｜|—|\s-\s)\s*/)) {
-      push(part)
+  const pairs = []
+  const seen = new Set()
+  const push = (englishValue, chineseValue = '') => {
+    const cleanedEn = compact(String(englishValue || '').replace(/^[\s\-–—/|｜:：,，;；()（）\[\]【】]+|[\s\-–—/|｜:：,，;；]+$/g, ''))
+    const cleanedZh = compact(String(chineseValue || '').replace(/^[\s\-–—/|｜:：,，;；()（）\[\]【】]+|[\s\-–—/|｜:：,，;；]+$/g, ''))
+    if (!cleanedEn || cjk.test(cleanedEn) || !/[A-Za-z]{2,}/.test(cleanedEn)) return
+    if (cleanedZh && !cjk.test(cleanedZh)) return
+    const key = `${cleanedEn}\0${cleanedZh}`
+    if (!seen.has(key)) {
+      seen.add(key)
+      pairs.push({ english: cleanedEn, chinese: cleanedZh })
     }
   }
-  // 3. 首尾空格并排型：Headhunter 猎首 / Heavy Belt 重革腰带 / 猎首 Headhunter
-  match = line.match(/^((?:[+-]?\d+(?:\.\d+)?%?\s+)?[A-Za-z][A-Za-z0-9'’.,+%()\- ]*?)\s+(?:[+-]?\d+(?:\.\d+)?%?\s*)?[\u3400-\u9fff].*$/u)
-  if (match) push(match[1])
-  match = line.match(/^(?:[+-]?\d+(?:\.\d+)?%?\s*)?[\u3400-\u9fff][^\r\n]*?\s+((?:[+-]?\d+(?:\.\d+)?%?\s+)?[A-Za-z][A-Za-z0-9'’.,+%()\- ]*)$/u)
-  if (match) push(match[1])
-  return candidates
+  // 1. 括号包裹型：Chaos Orb (混沌石) / 混沌石 (Chaos Orb) / 混沌石 [Chaos Orb]
+  let match = line.match(/^([+-]?\d*(?:\.\d+)?%?\s*[A-Za-z][A-Za-z0-9'’.,+%:/\-() ]*?)\s*[（(\[【]([^（）()\[\]【】]*[\u3400-\u9fff][^（）()\[\]【】]*)[）)\]】]$/u)
+  if (match) push(match[1], match[2])
+  match = line.match(/^([^A-Za-z]*[\u3400-\u9fff].*?)[（(\[【]\s*([+-]?\d*(?:\.\d+)?%?\s*[A-Za-z][A-Za-z0-9'’.,+%:/\- ]+?)\s*[）)\]】]$/u)
+  if (match) push(match[2], match[1])
+  // 2. 显式分隔符型：+50 to maximum Life / +50 最大生命 | Headhunter | 猎首
+  if (/[\/|｜—]|\s-\s/.test(line)) {
+    const parts = line.split(/\s*(?:\/|\||｜|—|\s-\s)\s*/).map(compact).filter(Boolean)
+    const zhParts = parts.filter(part => cjk.test(part))
+    const enParts = parts.filter(part => !cjk.test(part) && /[A-Za-z]{2,}/.test(part))
+    if (zhParts.length > 0 && enParts.length > 0) {
+      const zhRemainder = zhParts.join(' ')
+      for (const enPart of enParts) push(enPart, zhRemainder)
+    }
+  }
+  // 3. 首尾空格并排型（仅限身份区，词缀区禁用防止半汉化词缀被无数字短英文词误截）
+  if (allowSpaceJuxtaposed) {
+    match = line.match(/^((?:[+-]?\d+(?:\.\d+)?%?\s+)?[A-Za-z][A-Za-z0-9'’.,+%()\- ]*?)\s+((?:[+-]?\d+(?:\.\d+)?%?\s*)?[\u3400-\u9fff].*)$/u)
+    if (match) push(match[1], match[2])
+    match = line.match(/^((?:[+-]?\d+(?:\.\d+)?%?\s*)?[\u3400-\u9fff][^\r\n]*?)\s+((?:[+-]?\d+(?:\.\d+)?%?\s+)?[A-Za-z][A-Za-z0-9'’.,+%()\- ]*)$/u)
+    if (match) push(match[2], match[1])
+  }
+  return pairs
 }
 
 function normalizeHeader(line) {
@@ -743,19 +762,15 @@ export function createLocalizationDictionary(entries = []) {
       if (known.length === 1) return known[0]
       if (known.length > 1) candidates = new Set(known)
     }
-    if (candidates.size > 1 && selectCandidate) {
-      const selected = selectCandidate([...candidates])
-      if (candidates.has(selected)) return selected
-    }
     if (candidates.size > 1 && directCandidates.size > 0) {
       const directRemaining = [...candidates].filter(candidate => directCandidates.has(candidate))
       if (directRemaining.length > 0 && directRemaining.length < candidates.size) {
         candidates = new Set(directRemaining)
-        if (candidates.size > 1 && selectCandidate) {
-          const selected = selectCandidate([...candidates])
-          if (candidates.has(selected)) return selected
-        }
       }
+    }
+    if (candidates.size > 1 && selectCandidate) {
+      const selected = selectCandidate([...candidates])
+      if (candidates.has(selected)) return selected
     }
     if (candidates.size > 1) {
       const error = failure('LOCALIZATION_AMBIGUOUS', `翻译文本存在多个国际服候选，已阻止查询：${text.slice(0, 100)}`, [text])
@@ -1161,11 +1176,12 @@ export function createLocalizationDictionary(entries = []) {
       const uniqueNameIndex = unique ? input.findIndex((line, index) => index < headerEnd && line.trim() &&
         !knownLabels.has(lookupLabel(line.match(/^([^:：]+)[:：]/)?.[1]) || line.match(/^([^:：]+)[:：]/)?.[1])) : -1
       const matchBilingualIdentity = (candidateLine, { tables = null, scopedIdentities = null, namedUnique = false } = {}) => {
-        const englishCandidates = extractBilingualEnglishCandidates(candidateLine)
-        if (!englishCandidates.length) return null
+        const pairs = extractBilingualPairs(candidateLine, { allowSpaceJuxtaposed: true })
+        if (!pairs.length) return null
         const targetIdentitySet = scopedIdentities?.size ? scopedIdentities : identities
         const hits = []
-        for (const candidate of englishCandidates) {
+        for (const { english: candidate } of pairs) {
+          if (hits.includes(candidate)) continue
           if (targetIdentitySet?.size) {
             if (targetIdentitySet.has(candidate)) hits.push(candidate)
             continue
@@ -1185,10 +1201,13 @@ export function createLocalizationDictionary(entries = []) {
         return hits.length === 1 ? hits[0] : null
       }
       const matchBilingualStat = (bodyLine, lineType) => {
-        const englishCandidates = extractBilingualEnglishCandidates(bodyLine)
-        if (!englishCandidates.length) return null
+        // 词缀区严禁使用无分隔符的空格并排规则，仅接受显式分隔符或括号包裹双语，且要求英中两侧数值个数一致。
+        const pairs = extractBilingualPairs(bodyLine, { allowSpaceJuxtaposed: false })
+        if (!pairs.length) return null
         const hits = []
-        for (const candidate of englishCandidates) {
+        for (const { english: candidate, chinese } of pairs) {
+          if (!chinese || hits.includes(candidate)) continue
+          if (countBilingualNumbers(candidate) !== countBilingualNumbers(chinese)) continue
           const cleanCandidate = stripFixedValueAnnotation(candidate)
           let verified = false
           const literalRows = abstractRows.get(abstractTemplate(cleanCandidate)) || []
@@ -1291,28 +1310,35 @@ export function createLocalizationDictionary(entries = []) {
           if (directTieredMap) return directTieredMap
           const tryTranslate = (...args) => { try { return translate(...args) } catch { return null } }
           const tryUniqueName = value => {
-            const bilingualUnique = matchBilingualIdentity(value, { tables: ['words'], namedUnique: true })
-            if (bilingualUnique) return bilingualUnique
             const direct = tryTranslate(value, ['words'], identities)
             if (direct && (direct !== value || !cjk.test(direct))) return direct
-            try { return uniqueName(value, part => translate(part, ['words'], identities)) } catch { return null }
+            try {
+              const splitUnique = uniqueName(value, part => translate(part, ['words'], identities))
+              if (splitUnique) return splitUnique
+            } catch { /* fall through to bilingual identity */ }
+            return matchBilingualIdentity(value, { tables: ['words'], namedUnique: true })
           }
           const namedUnique = unique && identityIndexes.length > 1 && index === uniqueNameIndex
           const tables = namedUnique ? ['words'] : gem ? ['baseitemtypes', 'activeskills', 'gemeffects'] : ['baseitemtypes', 'monstervarieties']
           const scopeBase = (value, rawValue = '') => {
-            const bilingualBase = matchBilingualIdentity(value, { tables: ['baseitemtypes'] })
-              || (rawValue && rawValue !== value ? matchBilingualIdentity(rawValue, { tables: ['baseitemtypes'] }) : null)
-            if (bilingualBase) return bilingualBase
             const direct = tryTranslate(value, ['baseitemtypes'], identities, selectDisambiguatedBase)
             if (direct && direct !== value && !cjk.test(direct)) return direct
-            // 底材带显示前缀（如“忆境 军团手套”）时，用内层底材限定传奇名候选。
+            // 底材带显示前缀（如“忆境 军团手套”或“忆境 Heavy Belt”）时，优先用内层底材限定传奇名候选。
             let inner = null
             resolvePrefixedItemName(value, itemNamePrefixes, part => {
+              if (!cjk.test(part)) {
+                const cleanPart = compact(part)
+                if (bases.has(cleanPart)) { inner ||= cleanPart; return cleanPart }
+                return null
+              }
               const translatedPart = tryTranslate(part, ['baseitemtypes'], identities, selectDisambiguatedBase)
               if (translatedPart && translatedPart !== part && !cjk.test(translatedPart)) { inner ||= translatedPart; return translatedPart }
               return null
             })
-            return inner || direct
+            if (inner) return inner
+            const bilingualBase = matchBilingualIdentity(value, { tables: ['baseitemtypes'] })
+              || (rawValue && rawValue !== value ? matchBilingualIdentity(rawValue, { tables: ['baseitemtypes'] }) : null)
+            return bilingualBase || direct
           }
           const baseIdx = identityIndexes.at(-1)
           const uniqueBase = namedUnique && catalog ? scopeBase(input[baseIdx], rawIdentityLines[baseIdx]) : null
@@ -1324,11 +1350,6 @@ export function createLocalizationDictionary(entries = []) {
           const scopedIdentities = uniqueBase
             ? new Set(catalog.items.filter(entry => entry.baseType === uniqueBase).map(entry => entry.name).filter(Boolean))
             : (uniqueBases?.size ? uniqueBases : identities)
-          const bilingualIdentity = matchBilingualIdentity(line, { tables, scopedIdentities, namedUnique })
-            || (rawIdentityLines[index] && rawIdentityLines[index] !== line
-              ? matchBilingualIdentity(rawIdentityLines[index], { tables, scopedIdentities, namedUnique })
-              : null)
-          if (bilingualIdentity) return bilingualIdentity
           const selectBase = namedUnique ? null : selectDisambiguatedBase
           const resolved = translate(line, tables, scopedIdentities, selectBase)
           if (!namedUnique && resolved === line && cjk.test(line)) {
@@ -1353,8 +1374,10 @@ export function createLocalizationDictionary(entries = []) {
             for (const prefix of divergentPrefixes) {
               if (!line.startsWith(prefix)) continue
               const baseName = line.slice(prefix.length).trim()
-              const translatedBase = baseName && tryTranslatePreserveAmbiguous(baseName, ['baseitemtypes'], scopedIdentities, selectBase)
-              if (translatedBase && translatedBase !== baseName && !cjk.test(translatedBase)) return `Vestigial ${translatedBase}`
+              const translatedBase = baseName && (cjk.test(baseName)
+                ? tryTranslatePreserveAmbiguous(baseName, ['baseitemtypes'], scopedIdentities, selectBase)
+                : (bases.has(compact(baseName)) ? compact(baseName) : null))
+              if (translatedBase && (!cjk.test(baseName) || translatedBase !== baseName) && !cjk.test(translatedBase)) return `Vestigial ${translatedBase}`
             }
             if (prefixAmbiguousError) throw prefixAmbiguousError
           }
@@ -1363,7 +1386,19 @@ export function createLocalizationDictionary(entries = []) {
             const name = `${translate(combination[1], tables, identities)} (${translate(combination[2], tables, identities)})`
             if (catalog?.items?.some(entry => entry.category === 'gem' && entry.text === name)) return name
           }
-          return namedUnique && resolved === line ? uniqueName(line, value => translate(value, ['words'], scopedIdentities)) || resolved : resolved
+          if (namedUnique && resolved === line) {
+            const splitUnique = uniqueName(line, value => translate(value, ['words'], scopedIdentities))
+            if (splitUnique) return splitUnique
+          }
+          // 仅在常规翻译与前缀剥离（如“忆境 Heavy Belt”/“残存 ...”）均未命中时，才启用双语并排快通道，严禁吞掉前缀。
+          if (resolved === line && cjk.test(line)) {
+            const bilingualIdentity = matchBilingualIdentity(line, { tables, scopedIdentities, namedUnique })
+              || (rawIdentityLines[index] && rawIdentityLines[index] !== line
+                ? matchBilingualIdentity(rawIdentityLines[index], { tables, scopedIdentities, namedUnique })
+                : null)
+            if (bilingualIdentity) return bilingualIdentity
+          }
+          return resolved
         }
         // Gem descriptions and granted skill effects are not trade stat filters.
         if (gem && index > headerEnd && !/^-{3,}$/.test(line) && !states.has(line) && ![...states.values()].includes(line) &&

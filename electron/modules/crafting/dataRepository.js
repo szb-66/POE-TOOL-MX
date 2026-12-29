@@ -557,8 +557,14 @@ export class CraftingDataRepository {
     return this.localizedDictionary || null
   }
 
+  getClipboardDictionary() {
+    if (this.server.id !== 'international' || !this.localizationRuntime) return null
+    const localized = this.localizationRuntime.current()
+    return localized?.revision && this.localizationRuntime.dictionary ? this.localizationRuntime.dictionary : null
+  }
+
   isLocalizationActive() {
-    return Boolean(this.server.id === 'international' && (this.localizedDictionary || this.localizationEnabled))
+    return Boolean(this.server.id === 'international' && this.localizationEnabled)
   }
 
   refreshLocalization() {
@@ -573,20 +579,25 @@ export class CraftingDataRepository {
       ? this.localizationRuntime.statusProvider()
       : (this.localizationRuntime.statusProvider || null)
     const hasDictionary = Boolean(localized?.revision && this.localizationRuntime.dictionary)
+    const hasStatus = Boolean(status && typeof status === 'object')
+    const effectiveLanguage = hasStatus
+      ? resolveEffectiveGameLanguage({
+          serverId: this.server.id,
+          localizationStatus: status
+        })
+      : (hasDictionary ? 'zh-CN' : 'en')
+    // 纯英文国际服保持模拟器纯英文展示与搜索，不主动拉取只读词库，也不因本地存在只读缓存而强切中文。
+    if (effectiveLanguage === 'en') {
+      this.localizedDictionary = null
+      this.localizationEnabled = false
+      this.localizationLocale = null
+      return null
+    }
     if (!hasDictionary && typeof this.localizationRuntime.ensureDictionary === 'function') {
       void this.localizationRuntime.ensureDictionary().catch(() => null)
     }
     this.localizedDictionary = hasDictionary ? this.localizationRuntime.dictionary : null
-    const effectiveLanguage = resolveEffectiveGameLanguage({
-      serverId: this.server.id,
-      localizationStatus: status
-    })
-    const mode = status?.mode || null
-    const mappingUnavailable = status?.mappingState === 'unavailable'
-    this.localizationEnabled = hasDictionary
-      || effectiveLanguage === 'zh-TW'
-      || effectiveLanguage === 'zh-CN'
-      || (['simplified', 'traditional'].includes(mode) && !mappingUnavailable)
+    this.localizationEnabled = true
     this.localizationLocale = effectiveLanguage === 'zh-TW' ? 'tw' : 'cn'
     return this.localizedDictionary
   }

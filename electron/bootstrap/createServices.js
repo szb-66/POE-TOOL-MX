@@ -757,6 +757,7 @@ export async function createServices({
     analysisRules: container.analysisRules,
     localizationProvider: () => container.localization?.getReadOnlyEntries() || [],
     localizationRevisionProvider: () => container.localization?.getReadOnlyRevision() || '',
+    localizationStatusProvider: () => container.localization?.getStatus?.() || null,
     ensureLocalization: (options) => container.localization?.ensureReadOnlyDictionary?.(options),
     python: { ...pythonManager, ...pythonDetector },
     fileWatcher,

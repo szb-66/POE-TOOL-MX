@@ -9,6 +9,7 @@ import { itemNamePrefixTemplates } from './itemNamePrefixes.js'
 import { DEFAULT_ITEM_NAME_PREFIX_TEMPLATES, stripItemNameBasePrefixes } from '../../../shared/itemNamePrefixes.js'
 import { getPythonRulesSnapshot, sanitizePythonRulesSnapshot } from '../../../shared/currencyIdentityRules.js'
 import { assertSupportedPoe1ItemText } from '../../../shared/poe2ItemDetection.js'
+import { resolveEffectiveGameLanguage } from '../../../shared/gameLanguage.js'
 import { resolveCatalogStat } from '../priceCheck/catalog.js'
 
 const validEntry = entry => entry?.en && (!entry.sourceHash || entry.sourceHash === createHash('sha256').update(entry.en).digest('hex'))
@@ -184,6 +185,16 @@ export class LocalizationRuntime {
     return BUILTIN_RULES[methodName](...args)
   }
 
+  shouldAutoEnsureDictionary() {
+    if (this.serverId !== 'international') return false
+    const status = typeof this.statusProvider === 'function' ? this.statusProvider() : this.statusProvider
+    if (!status || typeof status !== 'object') return false
+    return resolveEffectiveGameLanguage({
+      serverId: this.serverId,
+      localizationStatus: status
+    }) !== 'en'
+  }
+
   async ensureDictionary(options = {}) {
     if (this.serverId !== 'international') return { ready: false, skipped: true }
     if (this.revisionProvider?.()) return { ready: true, source: 'cache', revision: String(this.revisionProvider() || '') }
@@ -191,6 +202,13 @@ export class LocalizationRuntime {
     const result = await this.ensureDictionaryProvider(options)
     if (result?.ready) this.snapshotCurrent()
     return result
+  }
+
+  async ensureDictionaryIfNeeded(options = {}) {
+    if (!this.shouldAutoEnsureDictionary()) {
+      return { ready: false, skipped: true, reason: 'english_client' }
+    }
+    return this.ensureDictionary(options)
   }
 
   _buildBaseNameMappings(entries, { validateEntries = false } = {}) {

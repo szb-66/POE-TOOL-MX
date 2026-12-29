@@ -185,7 +185,7 @@ export class CraftingService {
     let sourceText = recoverGbkSignedCharMojibake(String(rawText ?? ''))
     if (this.repository.server?.id === 'international' && /[\u3400-\u9fff]/u.test(sourceText)) {
       this.repository.refreshLocalization()
-      const dictionary = this.repository.getDictionary()
+      const dictionary = this.repository.getClipboardDictionary?.() || this.repository.getDictionary()
       if (dictionary) {
         try {
           const catalogProvider = this.repository.localizationRuntime?.catalogProvider

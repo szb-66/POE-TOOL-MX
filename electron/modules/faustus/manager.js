@@ -12,6 +12,7 @@ import {
 import { itemFootprintRegistry } from '../items/footprintRegistry.js'
 import { FAUSTUS_STAGE_LABELS } from '../../../shared/faustusStages.js'
 import { getServer } from '../../../shared/serverMode.js'
+import { resolveEffectiveGameLanguage } from '../../../shared/gameLanguage.js'
 import { resolveSlotHighlightWeightsPath } from '../stashPickup/slotHighlightWeights.js'
 import { createFaustusRuntimeLanguage } from './runtimeLanguage.js'
 import { createEventLineParser, stopManagedChild } from '../python/pythonEventProcess.js'
@@ -120,7 +121,7 @@ export class FaustusManager {
     python, fileWatcher, getMainWindow, windowActivation, loadingFeedback, foregroundState, subscribeForeground, automationLock,
     processFactory, scriptPath, fileSystem = fs, isPackaged = false, resourcesPath = process.resourcesPath,
     feedbackOverlay = null, resolveDisplayBounds = null, server = getServer(),
-    localizationProvider = () => [], localizationRevisionProvider = () => '', ensureLocalization = null,
+    localizationProvider = () => [], localizationRevisionProvider = () => '', localizationStatusProvider = null, ensureLocalization = null,
     workerIdleTimeoutMs = DEFAULT_WORKER_IDLE_TIMEOUT_MS, dcRateService = null,
     analysisRules = null, interfaceDetection = null, onStatusChange = null,
     getGameClientBounds = null
@@ -140,6 +141,7 @@ export class FaustusManager {
     this.server = getServer(server.id)
     this.localizationProvider = localizationProvider
     this.localizationRevisionProvider = localizationRevisionProvider
+    this.localizationStatusProvider = typeof localizationStatusProvider === 'function' ? localizationStatusProvider : null
     this.ensureLocalization = typeof ensureLocalization === 'function' ? ensureLocalization : null
     this.workerIdleTimeoutMs = Number.isFinite(Number(workerIdleTimeoutMs)) && Number(workerIdleTimeoutMs) >= 0
       ? Number(workerIdleTimeoutMs)
@@ -525,7 +527,14 @@ export class FaustusManager {
 
   async start(request) {
     if (this.startAttempt || this.status.status === 'running' || this.activeRun) throw new Error('浮士德市集改价正在运行')
-    if (this.server.id === 'international' && !this.localizationRevisionProvider() && this.ensureLocalization) {
+    const shouldEnsureReadOnly = this.server.id === 'international'
+      && !this.localizationRevisionProvider()
+      && Boolean(this.ensureLocalization)
+      && resolveEffectiveGameLanguage({
+        serverId: this.server.id,
+        localizationStatus: this.localizationStatusProvider?.() || null
+      }) !== 'en'
+    if (shouldEnsureReadOnly) {
       await this.ensureLocalization().catch(() => null)
     }
     const config = this.internalRuntimeConfig(createFaustusRunSnapshot(request?.config))

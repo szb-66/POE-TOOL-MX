@@ -1890,18 +1890,31 @@ function mountedCatalog(api) {
   return { state, notify: value => notify(value), result, unmount: () => app.unmount() }
 }
 
-test('词库catalog IPC在mappingState为unavailable时平滑回退只读词库，不再硬抛错阻断', async () => {
+test('词库catalog IPC纯英文态零回归返回空revision，非纯英文态在mappingState为unavailable时平滑回退只读词库', async () => {
+  const { resolveEffectiveGameLanguage } = await import('../shared/gameLanguage.js')
   const handlers = new Map()
   const source = readFileSync(new URL('../electron/modules/ipc/localization.js', import.meta.url), 'utf8').replace(/^import .*$/gm, '').replace('export function registerLocalizationHandlers', 'function registerLocalizationHandlers')
   const register = vm.runInNewContext(`${source}\nregisterLocalizationHandlers`, {
     ipcMain: { handle: (name, callback) => handlers.set(name, callback) }, dialog: {},
-    localizedSearchExpression: () => ({ expression: '', mapped: false, complete: true })
+    localizedSearchExpression: () => ({ expression: '', mapped: false, complete: true }),
+    resolveEffectiveGameLanguage
   })
   let mappingState = 'unavailable'
+  let configLanguage = 'zh-TW'
   let revision = 'ro-1'
+  let ensureCalls = 0
   const webContents = { mainFrame: {}, send() {} }
-  const service = { requireInternational() {}, getStatus: () => ({ mappingState, mappingWarning: '游戏资源索引已改变' }), on() {} }
-  const runtime = { current: () => ({ revision }), dictionary: { aliasesFor: text => revision ? [text, '最大生命'] : [text], localize: text => revision ? '最大生命' : text } }
+  const service = {
+    requireInternational() {},
+    getStatus: () => ({ mappingState, configLanguage, mappingWarning: '游戏资源索引已改变' }),
+    ensureReadOnlyDictionary: async () => { ensureCalls += 1 },
+    on() {}
+  }
+  const runtime = {
+    current: () => ({ revision }),
+    ensureDictionary: async () => { ensureCalls += 1 },
+    dictionary: { aliasesFor: text => revision ? [text, '最大生命'] : [text], localize: text => revision ? '最大生命' : text }
+  }
   register(service, () => ({ isDestroyed: () => false, webContents }), runtime)
   const event = { sender: webContents, senderFrame: webContents.mainFrame }
   const fallback = await handlers.get('localization:catalog')(event, { texts: ['maximum Life'], match: 'contains' })
@@ -1910,12 +1923,16 @@ test('词库catalog IPC在mappingState为unavailable时平滑回退只读词库�
   assert.equal(fallback.data.mappingState, 'readonly')
   assert.equal(fallback.data.readOnlyFallback, true)
   assert.ok(fallback.data.aliases[0].aliases.includes('最大生命'))
-  revision = ''
+  // 纯英文国际服即使本地有只读词库 revision，catalog 也必须返回空 revision 且不拉库、不展开中文别名
   mappingState = 'none'
-  const none = await handlers.get('localization:catalog')(event, { texts: ['maximum Life'], match: 'contains' })
-  assert.equal(none.success, true)
-  assert.equal(none.data.mappingState, 'none')
-  assert.equal(none.data.revision, '')
+  configLanguage = 'en'
+  const englishOnly = await handlers.get('localization:catalog')(event, { texts: ['maximum Life'], match: 'contains' })
+  assert.equal(englishOnly.success, true)
+  assert.equal(englishOnly.data.mappingState, 'none')
+  assert.equal(englishOnly.data.revision, '')
+  assert.deepEqual([...englishOnly.data.aliases[0].aliases], ['maximum Life'])
+  assert.equal(englishOnly.data.aliases[0].displayText, 'maximum Life')
+  assert.equal(ensureCalls, 0)
 })
 
 test('真正hook首次加载失败明确提示，unavailable但响应成功返回只读词库时平滑回退，none继续生成英文', async t => {

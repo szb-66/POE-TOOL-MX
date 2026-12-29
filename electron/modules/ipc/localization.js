@@ -2,6 +2,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { ipcMain, dialog, shell } from 'electron'
 import { localizedSearchExpression } from '../localization/searchExpression.js'
+import { resolveEffectiveGameLanguage } from '../../../shared/gameLanguage.js'
 
 const STEAM_VALIDATE_POE1_URL = 'steam://validate/238960'
 
@@ -49,6 +50,24 @@ export function registerLocalizationHandlers(service, getMainWindow, runtime = n
     catalog: async input => {
       if (!Array.isArray(input?.texts) || input.texts.length > 2000 || input.texts.some(text => typeof text !== 'string' || text.length > 8192)) throw new Error('词库查询格式无效')
       if (input.match != null && !['exact', 'contains'].includes(input.match)) throw new Error('词库匹配方式无效')
+      const initialStatus = service.getStatus()
+      const effectiveLanguage = resolveEffectiveGameLanguage({
+        serverId: 'international',
+        localizationStatus: initialStatus
+      })
+      // 纯英文国际服保持零回归：不主动拉取只读词库、不向前端返回中繁双语正则别名，避免纯英文正则被撑爆或拒生。
+      if (effectiveLanguage === 'en') {
+        return {
+          revision: '',
+          mappingState: 'none',
+          aliases: input.texts.map(text => ({
+            text,
+            aliases: [text],
+            displayText: text,
+            ...(input.match === 'contains' ? { searchExpression: localizedSearchExpression(null, text) } : {})
+          }))
+        }
+      }
       if (!runtime?.current().revision) {
         try {
           if (typeof runtime?.ensureDictionary === 'function') {

@@ -967,7 +967,7 @@ export class BagRuntimeController {
 
     let prepared
     try {
-      await this.localizationRuntime?.ensureDictionary?.().catch(() => null)
+      await this.localizationRuntime?.ensureDictionaryIfNeeded?.().catch(() => null)
       const environmentKey = this.resolveCurrentEnvironmentKey()
       const profileStore = this.getSpeedProfileStore()
       const frozenConfig = buildStashRunSnapshot(this.latestConfig, {
@@ -1161,7 +1161,7 @@ export class BagRuntimeController {
       ? Number(inventory.slotSize.h)
       : Math.round((region.bottom - region.top) / 5)
 
-    await this.localizationRuntime?.ensureDictionary?.().catch(() => null)
+    await this.localizationRuntime?.ensureDictionaryIfNeeded?.().catch(() => null)
     const frozenConfig = {
       localizationSnapshot: this.localizationRuntime?.snapshot(),
       inventory: {

@@ -48,9 +48,14 @@ export function registerAllIpc({ BrowserWindow, ipcMain, lifecycle, services }) 
 
   let localizationRevision = services.localization.getReadOnlyRevision?.() || services.localization.getActiveRevision()
   let activeLocalizationRevision = services.localization.getActiveRevision()
-  if (serverMode.mode === 'international' && !localizationRevision && typeof services.localization.ensureReadOnlyDictionary === 'function') {
+  const shouldPreloadReadOnly = () => serverMode.mode === 'international'
+    && resolveEffectiveGameLanguage({
+      serverId: serverMode.mode,
+      localizationStatus: services.localization?.getStatus?.() || null
+    }) !== 'en'
+  if (shouldPreloadReadOnly() && !localizationRevision && typeof services.localization.ensureReadOnlyDictionary === 'function') {
     void services.localization.ensureReadOnlyDictionary().catch(() => {
-      /* 国际服启动后台静默预热只读词库，失败时按需在查价/自动化触发点重试 */
+      /* 非纯英文国际服启动后台静默预热只读词库，失败时按需在查价/自动化触发点重试 */
     })
   }
   const localizationStop = createEmergencyStopCoordinator({
@@ -76,22 +81,29 @@ export function registerAllIpc({ BrowserWindow, ipcMain, lifecycle, services }) 
     syncOnboardingGameLanguage()
     const nextReadOnlyRevision = services.localization.getReadOnlyRevision?.() || services.localization.getActiveRevision()
     const nextActiveRevision = services.localization.getActiveRevision()
-    if (localizationRevision === nextReadOnlyRevision && activeLocalizationRevision === nextActiveRevision) return
+    const activeChanged = activeLocalizationRevision !== nextActiveRevision
+    const readOnlyChanged = localizationRevision !== nextReadOnlyRevision
+    if (!readOnlyChanged && !activeChanged) return
     localizationRevision = nextReadOnlyRevision
     activeLocalizationRevision = nextActiveRevision
     services.priceCheckService.clear()
-    void services.affixPatchService?.checkInBackground?.({ force: false }).catch(() => {})
-    void localizationStop.stopAll('localization-changed')
-      .then(() => {
-        try {
-          const gameLanguage = resolveEffectiveGameLanguage({
-            serverId: serverMode.mode,
-            localizationStatus: services.localization?.getStatus?.() || null
-          })
-          refreshMechanicRollerLanguage({ language: gameLanguage })
-        } catch { /* ignore language refresh failure */ }
-      })
-      .catch(error => startupLog.warn('localization', '汉化变更后停止任务失败', error))
+    const refreshLanguage = () => {
+      try {
+        const gameLanguage = resolveEffectiveGameLanguage({
+          serverId: serverMode.mode,
+          localizationStatus: services.localization?.getStatus?.() || null
+        })
+        refreshMechanicRollerLanguage({ language: gameLanguage })
+      } catch { /* ignore language refresh failure */ }
+    }
+    if (activeChanged) {
+      void services.affixPatchService?.checkInBackground?.({ force: false }).catch(() => {})
+      void localizationStop.stopAll('localization-changed')
+        .then(refreshLanguage)
+        .catch(error => startupLog.warn('localization', '汉化变更后停止任务失败', error))
+    } else {
+      refreshLanguage()
+    }
     for (const window of BrowserWindow.getAllWindows()) {
       try {
         if (!window.isDestroyed()) {

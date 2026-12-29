@@ -298,7 +298,7 @@ export class JunfengHighlightManager {
     this.status = { ...this.initialStatus(), status: 'running' }
     try {
       this.loadingFeedback?.update(this.preparationToken, { stage: 'model' })
-      await this.localizationRuntime?.ensureDictionary?.().catch(() => null)
+      await this.localizationRuntime?.ensureDictionaryIfNeeded?.().catch(() => null)
       const configPath = this.writeConfig()
       const pythonExe = await this.resolvePythonPath()
       const child = this.spawn(['--config', configPath], event => this.handleEvent(child, event), pythonExe)
