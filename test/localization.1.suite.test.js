@@ -2018,7 +2018,7 @@ test('汉化目录按2000项分批并保留完整模板；跨版本响应和失�
 })
 
 test('剧情技能简繁英文搜索指向同一国际服稳定ID，自定义文字仍保留', () => {
-  const skills = [{ id: 'gem:fireball', name: 'Fireball', requiredLevel: 1, color: 'blue', kind: 'active' }]
+  const skills = [{ id: 'gem:fireball', name: 'Fireball', cnName: '火球', enName: 'Fireball', requiredLevel: 1, color: 'blue', kind: 'active' }]
   const aliases = new Map([mapping('Fireball', ['火球', '火球術'])])
   for (const query of ['FIREBALL', '火球', '火球術']) {
     const [selected] = searchSkillCatalog(skills, query, 30, aliases)
@@ -2032,6 +2032,11 @@ test('剧情技能简繁英文搜索指向同一国际服稳定ID，自定义文
     assert.equal(skill.name, '我的火球方案')
     assert.equal(skill.gemId, undefined)
   }
+  // 即使客户端词典返回纯英文回退（无 CJK），离线中文基座仍生效且可中英文检索
+  const englishOnlyAliases = new Map([['Fireball', { text: 'Fireball', aliases: ['Fireball'], displayText: 'Fireball' }]])
+  const [fallbackSelected] = searchSkillCatalog(skills, '火球', 30, englishOnlyAliases)
+  assert.equal(fallbackSelected.displayName, '火球')
+  assert.equal(fallbackSelected.value, '火球 / Fireball(1)')
   assert.deepEqual(searchSkillCatalog(skills, '未知汉化', 30, aliases), [])
 })
 

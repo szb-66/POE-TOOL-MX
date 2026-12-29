@@ -1042,9 +1042,13 @@ await (async () => {
 
             const resolvedCn = resolveSkillForServer(skill, 'cn')
             const resolvedEn = resolveSkillForServer(skill, 'international')
+            assert.equal(resolvedCn.displayName, cnGem.name)
             assert.equal(resolvedCn.name, cnGem.name)
             assert.equal(resolvedCn.requiredLevel, cnGem.requiredLevel)
-            assert.equal(resolvedEn.name, enGem.name)
+            assert.equal(resolvedEn.displayName, cnGem.name)
+            assert.equal(resolvedEn.name, cnGem.name)
+            assert.equal(resolvedEn.cnName, cnGem.name)
+            assert.equal(resolvedEn.enName, enGem.name)
             assert.equal(resolvedEn.requiredLevel, enGem.requiredLevel)
           }
         }

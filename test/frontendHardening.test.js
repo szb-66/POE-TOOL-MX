@@ -383,7 +383,10 @@ test('skillCatalog.js: 动态按服加载并支持跨服宝石映射，不再顶
   assert.ok(cn.skills.length > 0)
   assert.ok(intl.skills.length > 0)
   const resolved = resolveSkillForServer({ id: 's1', name: '刺客印记', gemId: 'gem:77922994df622b4b' }, 'international')
-  assert.equal(resolved.name, "Assassin's Mark")
+  assert.equal(resolved.displayName, '刺客印记')
+  assert.equal(resolved.name, '刺客印记')
+  assert.equal(resolved.cnName, '刺客印记')
+  assert.equal(resolved.enName, "Assassin's Mark")
 })
 
 test('监听清理、防抖刷盘、NaN 定时器防护与 WebP / exile-media 资源契约校验', () => {

@@ -169,6 +169,40 @@ export function normalizePurchasedSkillKey(input) {
   return text.toLowerCase()
 }
 
+function collectSkillMatchKeys(skill, { serverId = null, aliases = null } = {}) {
+  const keys = new Set()
+  if (!skill || typeof skill !== 'object') return keys
+  const addKey = (value) => {
+    const key = normalizePurchasedSkillKey(value)
+    if (key) keys.add(key)
+  }
+  const addSlug = (value) => {
+    if (typeof value === 'string' && value.trim()) {
+      keys.add(value.trim().toLowerCase())
+    }
+  }
+  addKey(skill)
+  addSlug(skill.gemSlug)
+  if (skill.gemId || skill.gemSlug) {
+    const resolved = serverId
+      ? resolveSkillForServer(skill, serverId, aliases)
+      : resolveSkillForServer(skill, 'cn')
+    addSlug(resolved?.gemSlug)
+    addKey(resolved?.displayName)
+    addKey(resolved?.name)
+    addKey(resolved?.cnName)
+    addKey(resolved?.enName)
+    if (!serverId) {
+      const resolvedIntl = resolveSkillForServer(skill, 'international', aliases)
+      addSlug(resolvedIntl?.gemSlug)
+      addKey(resolvedIntl?.displayName)
+      addKey(resolvedIntl?.cnName)
+      addKey(resolvedIntl?.enName)
+    }
+  }
+  return keys
+}
+
 function collectPresetSkillIndex(preset) {
   const validKeys = new Set()
   const skillById = new Map()
@@ -181,8 +215,9 @@ function collectPresetSkillIndex(preset) {
     for (const group of slot.skillGroups) {
       for (const skill of Array.isArray(group?.skills) ? group.skills : []) {
         if (!skill || typeof skill !== 'object') continue
-        const key = normalizePurchasedSkillKey(skill)
-        if (key) validKeys.add(key)
+        for (const key of collectSkillMatchKeys(skill)) {
+          validKeys.add(key)
+        }
         if (typeof skill.id === 'string' && skill.id) {
           skillById.set(skill.id, skill)
           chapterSkillById.set(skill.id, skill)
@@ -605,19 +640,31 @@ export function buildStorySnapshot(
           .map(skill => {
             const resolved = serverId ? resolveSkillForServer(skill, serverId, aliases) : skill
             const displayName = resolved.displayName || resolved.name || skill.name
+            const gemSlug = resolved.gemSlug || skill.gemSlug || ''
+            const enName = resolved.enName || ''
+            const cnName = resolved.cnName || ''
             const rawKey = normalizePurchasedSkillKey(skill)
             const resolvedKey = normalizePurchasedSkillKey(resolved)
             const displayKey = normalizePurchasedSkillKey(displayName)
+            const cnKey = normalizePurchasedSkillKey(cnName)
+            const enKey = normalizePurchasedSkillKey(enName)
+            const slugKey = gemSlug ? gemSlug.toLowerCase() : ''
             const isPurchased = Boolean(
               purchasedRawSet?.has(skill.id)
+              || (gemSlug && purchasedRawSet?.has(gemSlug))
+              || (slugKey && purchasedKeySet?.has(slugKey))
               || (rawKey && purchasedKeySet?.has(rawKey))
               || (resolvedKey && purchasedKeySet?.has(resolvedKey))
               || (displayKey && purchasedKeySet?.has(displayKey))
+              || (cnKey && purchasedKeySet?.has(cnKey))
+              || (enKey && purchasedKeySet?.has(enKey))
             )
             return {
               id: skill.id,
               name: displayName,
               color: resolved.color || skill.color,
+              ...(gemSlug ? { gemSlug } : {}),
+              ...(enName ? { enName } : {}),
               ...(showRequiredLevel && (resolved.gemId || skill.gemId) && Number.isInteger(resolved.requiredLevel ?? skill.requiredLevel)
                 ? { requiredLevel: resolved.requiredLevel ?? skill.requiredLevel }
                 : {}),

@@ -1580,9 +1580,19 @@ test('剧情技能宝石跨服自动映射且双服阅读进度各自独立', as
   await _m9_ensureSkillCatalogsLoaded()
   const cnSkill = { id: 'sk1', name: '刺客印记', color: 'blue', gemId: 'gem:77922994df622b4b', requiredLevel: 16, kind: 'active' }
   const resolvedEn = resolveSkillForServer(cnSkill, 'international')
-  assert.equal(resolvedEn.name, "Assassin's Mark")
+  assert.equal(resolvedEn.displayName, '刺客印记')
+  assert.equal(resolvedEn.name, '刺客印记')
+  assert.equal(resolvedEn.cnName, '刺客印记')
+  assert.equal(resolvedEn.enName, "Assassin's Mark")
   assert.equal(resolvedEn.gemSlug, 'Assassins_Mark')
-  const resolvedBackCn = resolveSkillForServer(resolvedEn, 'cn')
+
+  const aliases = new Map([["Assassin's Mark", { text: "Assassin's Mark", aliases: ['刺客印記'], displayText: '刺客印記' }]])
+  const resolvedIntlLocalized = resolveSkillForServer(cnSkill, 'international', aliases)
+  assert.equal(resolvedIntlLocalized.displayName, '刺客印記')
+  assert.equal(resolvedIntlLocalized.enName, "Assassin's Mark")
+
+  const resolvedBackCn = resolveSkillForServer({ ...cnSkill, name: "Assassin's Mark" }, 'cn')
+  assert.equal(resolvedBackCn.displayName, '刺客印记')
   assert.equal(resolvedBackCn.name, '刺客印记')
 
   const freeTextSkill = { id: 'sk2', name: '自定义技能备注', color: 'red' }
@@ -1594,7 +1604,9 @@ test('剧情技能宝石跨服自动映射且双服阅读进度各自独立', as
     [{ id: 'g1', name: '主技能', skills: [cnSkill, freeTextSkill] }],
     { serverId: 'international' }
   )
-  assert.equal(snapshotEn.chapter.skillGroups[0].skills[0].name, "Assassin's Mark")
+  assert.equal(snapshotEn.chapter.skillGroups[0].skills[0].name, '刺客印记')
+  assert.equal(snapshotEn.chapter.skillGroups[0].skills[0].enName, "Assassin's Mark")
+  assert.equal(snapshotEn.chapter.skillGroups[0].skills[0].gemSlug, 'Assassins_Mark')
   assert.equal(snapshotEn.chapter.skillGroups[0].skills[1].name, '自定义技能备注')
 
   // 双服共用剧情预设库，但当前进度独立

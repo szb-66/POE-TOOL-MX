@@ -41,7 +41,7 @@
       </div>
     </template>
 
-    <el-alert v-if="skillLocalization.error.value" :title="skillLocalization.error.value" type="warning" :closable="false" />
+    <el-alert v-if="story.skillLocalizationError" :title="story.skillLocalizationError" type="warning" :closable="false" />
     <el-row class="story-workspace app-grid" :gutter="16">
       <el-col :xs="24" :lg="16" class="story-left-column"><el-card class="story-guide-panel" shadow="never">
         <div ref="routePanel" class="module-title-row story-module-title">
@@ -276,7 +276,7 @@
                     :fetch-suggestions="fetchSkillSuggestions"
                     :trigger-on-focus="false"
                     clearable
-                    placeholder="输入英文或当前汉化技能名称"
+                    placeholder="输入中文或英文技能名称"
                     @input="updateSkillName(skill, $event)"
                     @select="selectSkillSuggestion(skill, $event)"
                   >
@@ -336,7 +336,7 @@
 </template>
 
 <script setup>
-import { computed, nextTick, onBeforeUnmount, onDeactivated, onMounted, ref, shallowReactive, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onDeactivated, onMounted, ref, watch } from 'vue'
 import { CopyDocument, Delete, Plus, Rank } from '@element-plus/icons-vue'
 import PrimaryPageShell from '@/components/Layout/PrimaryPageShell.vue'
 import PresetBar from '@/components/common/PresetBar.vue'
@@ -348,7 +348,6 @@ import { commitGlobalShortcut } from '@/utils/scriptService'
 import { formatCompactSplitDuration, formatStoryTimerDuration } from '@/utils/storyTimer'
 import { currentServer, canUseGameInput } from '@/utils/serverContext.js'
 import { OVERLAY_FONT_SCALE_PRESETS } from '../../../shared/overlayFontScale.js'
-import { catalogDisplayText, useLocalizedCatalog } from '@/utils/localizedCatalog.js'
 import {
   formatStoryActLabel,
   formatStoryAreaLabel,
@@ -359,7 +358,6 @@ import {
 } from '../../../shared/storyAreaCatalog.js'
 import {
   applySkillCatalogSelection,
-  loadSkillCatalog,
   resolveSkillForServer,
   searchSkillCatalog,
   SKILL_COLOR_LABELS,
@@ -369,9 +367,11 @@ import {
 } from './skillCatalog'
 
 const story = useStoryStore()
-const skillCatalog = shallowReactive({ skills: [] })
-const skillLocalization = useLocalizedCatalog(() => skillCatalog.skills.map(skill => skill.name))
-let viewUnmounted = false
+const skillCatalog = {
+  get skills() {
+    return story.skillCatalogSkills
+  }
+}
 
 onMounted(async () => {
   if (story.shouldAutoConnectClientEvents) {
@@ -380,10 +380,7 @@ onMounted(async () => {
     void story.refreshClientEventsStatus()
   }
   try {
-    const loaded = await loadSkillCatalog(currentServer.id)
-    if (viewUnmounted) return
-    skillCatalog.skills = Array.isArray(loaded?.skills) ? loaded.skills : []
-    if (currentServer.id === 'international') void skillLocalization.reload()
+    await story.ensureSkillDirectoryReady()
   } catch {
     // 技能库动态加载失败时仍允许自由文本输入
   }
@@ -513,7 +510,7 @@ async function handleConnectClientLog() {
 }
 
 function fetchSkillSuggestions(query, callback) {
-  callback(searchSkillCatalog(skillCatalog.skills, query, 30, skillLocalization.aliases.value))
+  callback(searchSkillCatalog(skillCatalog.skills, query, 30, story.skillLocalizationAliases))
 }
 
 function selectSkillSuggestion(skill, selected) {
@@ -526,7 +523,7 @@ function updateSkillName(skill, value) {
 }
 
 function skillDisplayValue(skill) {
-  const resolved = resolveSkillForServer(skill, currentServer.id, skillLocalization.aliases.value)
+  const resolved = resolveSkillForServer(skill, currentServer.id, story.skillLocalizationAliases)
   const displayName = resolved.displayName || skill.name
   if (settings.storyShowSkillRequiredLevel && (resolved.gemId || skill.gemId) && Number.isInteger(resolved.requiredLevel ?? skill.requiredLevel)) {
     return skillSuggestionLabel({ ...resolved, displayName })
@@ -715,7 +712,6 @@ function flushStorySave() {
 
 onDeactivated(flushStorySave)
 onBeforeUnmount(() => {
-  viewUnmounted = true
   flushStorySave()
 })
 

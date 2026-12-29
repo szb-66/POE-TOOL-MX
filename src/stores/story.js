@@ -1,9 +1,11 @@
-import { computed, ref, watch } from 'vue'
+import { computed, ref, shallowRef, watch } from 'vue'
 import { defineStore } from 'pinia'
 import { electronApi } from '@/api/electron'
 import { currentServer } from '@/utils/serverContext'
 import { recordFeatureUsage } from '@/utils/featureUsage'
-import { ensureSkillCatalogsLoaded, resolveSkillForServer } from '@/domains/story/skillCatalog'
+import { getLoadedSkillCatalog, loadSkillCatalog, resolveSkillForServer } from '@/domains/story/skillCatalog'
+import { loadLocalizedCatalog } from '@/utils/localizedCatalog'
+import { effectiveGameLanguage, ensureGameLanguageSubscription } from '@/utils/gameLanguageState'
 import { useSettingsStore } from '@/domains/settings/settingsStore'
 import { useStoryTimerStore } from '@/stores/storyTimer'
 import { isKnownStoryAreaId, normalizeStoryAreaId } from '../../shared/storyAreaCatalog.js'
@@ -38,13 +40,119 @@ export const useStoryStore = defineStore('story', () => {
   const purchasedSkillsByPresetId = ref(initial.purchasedSkillsByPresetId || {})
   const overlayVisible = ref(false)
   const clientEventsStatus = ref({ enabled: false, state: 'stopped', logPath: '', error: '' })
+  const skillCatalogSkills = shallowRef([])
+  const skillLocalizationAliases = shallowRef(new Map())
+  const skillLocalizationError = ref('')
   const areaEventCursor = createClientAreaEventCursor()
   let unsubscribeClientEvents = null
   let clientEventsDisposer = null
   let unsubscribeOverlaySkillToggle = null
   let unsubscribeOverlayCurrentStepOnly = null
   let overlayEventsDisposer = null
+  let unsubscribeSkillLocalization = null
+  let skillCatalogLoadPromise = null
+  let skillLocalizationSequence = 0
+  let skillLocalizationResourceKey = ''
+  let lastLoadedLocalizationSignature = ''
   let clientSnapshotEpoch = 0
+
+  function collectPurchasedCandidateKeys(skill) {
+    const keys = new Set()
+    if (!skill || typeof skill !== 'object') return keys
+    const addKey = (value) => {
+      const key = normalizePurchasedSkillKey(value)
+      if (key) keys.add(key)
+    }
+    addKey(skill)
+    if (typeof skill.gemSlug === 'string' && skill.gemSlug.trim()) {
+      keys.add(skill.gemSlug.trim().toLowerCase())
+    }
+    const aliases = currentServer.id === 'international' ? skillLocalizationAliases.value : null
+    const resolved = resolveSkillForServer(skill, currentServer.id, aliases)
+    if (resolved) {
+      if (typeof resolved.gemSlug === 'string' && resolved.gemSlug.trim()) {
+        keys.add(resolved.gemSlug.trim().toLowerCase())
+      }
+      addKey(resolved.displayName)
+      addKey(resolved.name)
+      addKey(resolved.cnName)
+      addKey(resolved.enName)
+    }
+    return keys
+  }
+
+  async function refreshSkillLocalizationAliases({ force = false } = {}) {
+    if (currentServer.id !== 'international') {
+      skillLocalizationAliases.value = new Map()
+      skillLocalizationError.value = ''
+      lastLoadedLocalizationSignature = ''
+      return skillLocalizationAliases.value
+    }
+    const lang = effectiveGameLanguage.value
+    // 纯英文客户端或未检测到汉化时不发 IPC，直接使用内置 3.30 简体中文兜底
+    if (lang === 'en') {
+      skillLocalizationSequence += 1
+      skillLocalizationAliases.value = new Map()
+      skillLocalizationError.value = ''
+      lastLoadedLocalizationSignature = 'en'
+      return skillLocalizationAliases.value
+    }
+    const sourceSkills = skillCatalogSkills.value.length
+      ? skillCatalogSkills.value
+      : (getLoadedSkillCatalog('international')?.skills || [])
+    const texts = sourceSkills.map(skill => skill?.name).filter(Boolean)
+    if (!texts.length || !electronApi.localization?.catalog) {
+      return skillLocalizationAliases.value
+    }
+    const signature = `${lang}:${skillLocalizationResourceKey}:${texts.length}`
+    if (!force && signature === lastLoadedLocalizationSignature && skillLocalizationAliases.value.size > 0) {
+      return skillLocalizationAliases.value
+    }
+    const request = ++skillLocalizationSequence
+    skillLocalizationError.value = ''
+    try {
+      const result = await loadLocalizedCatalog(texts, { api: electronApi.localization })
+      if (request !== skillLocalizationSequence) return skillLocalizationAliases.value
+      skillLocalizationAliases.value = result.aliases
+      lastLoadedLocalizationSignature = signature
+    } catch {
+      if (request !== skillLocalizationSequence) return skillLocalizationAliases.value
+      // 拉取客户端词库失败时平滑回退到内置 3.30 简体中文，不阻断编辑与浮窗展示
+      skillLocalizationAliases.value = new Map()
+      lastLoadedLocalizationSignature = ''
+    }
+    return skillLocalizationAliases.value
+  }
+
+  async function ensureSkillDirectoryReady({ forceLocalization = false } = {}) {
+    if (!skillCatalogSkills.value.length) {
+      if (!skillCatalogLoadPromise) {
+        skillCatalogLoadPromise = loadSkillCatalog(currentServer.id)
+          .then(loaded => {
+            skillCatalogSkills.value = Array.isArray(loaded?.skills) ? loaded.skills : []
+            return skillCatalogSkills.value
+          })
+          .catch(error => {
+            skillCatalogLoadPromise = null
+            throw error
+          })
+      }
+      await skillCatalogLoadPromise
+    }
+    if (currentServer.id === 'international') {
+      ensureGameLanguageSubscription()
+      if (!unsubscribeSkillLocalization && typeof electronApi.localization?.onState === 'function') {
+        unsubscribeSkillLocalization = electronApi.localization.onState(state => {
+          const nextKey = `${state?.mode || ''}:${state?.readOnlyRevision || state?.resourceVersion || ''}:${state?.mappingState || ''}`
+          if (skillLocalizationResourceKey === nextKey) return
+          skillLocalizationResourceKey = nextKey
+          void refreshSkillLocalizationAliases({ force: true })
+        }) || null
+      }
+      await refreshSkillLocalizationAliases({ force: forceLocalization })
+    }
+    return skillCatalogSkills.value
+  }
 
   const clientEventsReady = computed(() => Boolean(
     clientEventsStatus.value.enabled
@@ -98,11 +206,12 @@ export const useStoryStore = defineStore('story', () => {
     const ids = []
     for (const group of currentSkillGroups.value) {
       for (const skill of group?.skills || []) {
-        const rawKey = normalizePurchasedSkillKey(skill)
-        const resolved = resolveSkillForServer(skill, currentServer.id)
-        const resolvedKey = normalizePurchasedSkillKey(resolved)
-        if ((rawKey && keySet.has(rawKey)) || (resolvedKey && keySet.has(resolvedKey))) {
-          ids.push(skill.id)
+        const candidates = collectPurchasedCandidateKeys(skill)
+        for (const candidate of candidates) {
+          if (keySet.has(candidate)) {
+            ids.push(skill.id)
+            break
+          }
         }
       }
     }
@@ -117,6 +226,7 @@ export const useStoryStore = defineStore('story', () => {
       currentChapterId: currentChapterId.value,
       showRequiredLevel: settings.storyShowSkillRequiredLevel,
       serverId: currentServer.id,
+      aliases: currentServer.id === 'international' ? skillLocalizationAliases.value : null,
       purchasedSkillKeys: currentPresetPurchasedSkillKeys.value,
       chapterIndex: currentChapterIndex.value,
       skillPresetId: currentSkillPreset.value?.id || null
@@ -432,7 +542,7 @@ export const useStoryStore = defineStore('story', () => {
     purchasedSkillsByPresetId.value = nextRoot
   }
 
-  function findSkillInPreset(preset, { skillId = '', skillName = '', chapterIndex = -1 } = {}) {
+  function findSkillInPreset(preset, { skillId = '', skillName = '', gemSlug = '', chapterIndex = -1 } = {}) {
     if (!preset || !Array.isArray(preset.chapterSkills)) return null
     if (skillId && Number.isInteger(chapterIndex) && chapterIndex >= 0) {
       const slot = preset.chapterSkills[chapterIndex]
@@ -449,14 +559,20 @@ export const useStoryStore = defineStore('story', () => {
         }
       }
     }
+    const targetSlug = typeof gemSlug === 'string' ? gemSlug.trim().toLowerCase() : ''
+    if (targetSlug) {
+      for (const slot of preset.chapterSkills) {
+        for (const group of slot?.skillGroups || []) {
+          const found = group?.skills?.find(skill => collectPurchasedCandidateKeys(skill).has(targetSlug))
+          if (found) return found
+        }
+      }
+    }
     const targetNameKey = normalizePurchasedSkillKey(skillName)
     if (targetNameKey) {
       for (const slot of preset.chapterSkills) {
         for (const group of slot?.skillGroups || []) {
-          const found = group?.skills?.find(skill => (
-            normalizePurchasedSkillKey(skill) === targetNameKey
-            || normalizePurchasedSkillKey(resolveSkillForServer(skill, currentServer.id)) === targetNameKey
-          ))
+          const found = group?.skills?.find(skill => collectPurchasedCandidateKeys(skill).has(targetNameKey))
           if (found) return found
         }
       }
@@ -467,10 +583,11 @@ export const useStoryStore = defineStore('story', () => {
   function toggleSkillPurchased({
     skillId,
     skillName = '',
+    gemSlug = '',
     chapterIndex = currentChapterIndex.value,
     skillPresetId = currentSkillPreset.value?.id
   } = {}) {
-    if ((typeof skillId !== 'string' || !skillId) && (typeof skillName !== 'string' || !skillName.trim())) {
+    if ((typeof skillId !== 'string' || !skillId) && (typeof skillName !== 'string' || !skillName.trim()) && (typeof gemSlug !== 'string' || !gemSlug.trim())) {
       return false
     }
     const preset = skillPresets.value.find(item => item.id === skillPresetId) || currentSkillPreset.value
@@ -479,14 +596,14 @@ export const useStoryStore = defineStore('story', () => {
       : currentChapterIndex.value
     if (!preset) return false
 
-    const targetSkill = findSkillInPreset(preset, { skillId, skillName, chapterIndex: resolvedIndex })
+    const targetSkill = findSkillInPreset(preset, { skillId, skillName, gemSlug, chapterIndex: resolvedIndex })
     if (!targetSkill) return false
 
     const primaryKey = normalizePurchasedSkillKey(targetSkill)
-    const resolvedKey = normalizePurchasedSkillKey(resolveSkillForServer(targetSkill, currentServer.id))
-    if (!primaryKey && !resolvedKey) return false
+    const candidateKeys = collectPurchasedCandidateKeys(targetSkill)
+    const fallbackKey = [...candidateKeys][0] || ''
+    if (!primaryKey && !fallbackKey) return false
 
-    const candidateKeys = new Set([primaryKey, resolvedKey].filter(Boolean))
     const presetId = preset.id
     const currentList = Array.isArray(purchasedSkillsByPresetId.value[presetId])
       ? purchasedSkillsByPresetId.value[presetId]
@@ -494,7 +611,7 @@ export const useStoryStore = defineStore('story', () => {
     const isPurchased = currentList.some(key => candidateKeys.has(key))
     const nextList = isPurchased
       ? currentList.filter(key => !candidateKeys.has(key))
-      : [...currentList, primaryKey || resolvedKey]
+      : [...currentList, primaryKey || fallbackKey]
 
     const nextRoot = { ...purchasedSkillsByPresetId.value }
     if (nextList.length) nextRoot[presetId] = nextList
@@ -672,7 +789,7 @@ export const useStoryStore = defineStore('story', () => {
     if (!hasOverlayModule.value) return { success: false, error: '请至少开启一个浮窗模块' }
     listenOverlayEvents()
     if (settings.storyOverlaySkillsEnabled) {
-      await ensureSkillCatalogsLoaded().catch(() => {})
+      await ensureSkillDirectoryReady().catch(() => {})
     }
     if (shouldAutoConnectClientEvents.value) {
       void ensureClientEventsListening()
@@ -695,6 +812,11 @@ export const useStoryStore = defineStore('story', () => {
   watch(hasOverlayModule, enabled => {
     if (!enabled && overlayVisible.value) void hideOverlay()
   })
+  watch(effectiveGameLanguage, () => {
+    if (currentServer.id === 'international') {
+      void refreshSkillLocalizationAliases({ force: true })
+    }
+  })
 
   return {
     storyPresets,
@@ -702,6 +824,9 @@ export const useStoryStore = defineStore('story', () => {
     currentStoryPresetId,
     currentSkillPresetId,
     purchasedSkillsByPresetId,
+    skillCatalogSkills,
+    skillLocalizationAliases,
+    skillLocalizationError,
     currentPresetPurchasedSkillKeys,
     currentChapterPurchasedSkillIds,
     currentSkillPresetPurchasedCount,
@@ -761,6 +886,8 @@ export const useStoryStore = defineStore('story', () => {
     selectClientLogFile,
     listenClientEvents,
     listenOverlayEvents,
+    ensureSkillDirectoryReady,
+    refreshSkillLocalizationAliases,
     showOverlay,
     hideOverlay
   }

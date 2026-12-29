@@ -138,7 +138,7 @@
                 :class="[skill.color, { purchased: skill.purchased }]"
                 data-story-interactive="true"
                 :aria-pressed="skill.purchased ? 'true' : 'false'"
-                :title="skill.purchased ? '已购买，点击取消勾选' : '点击标记为已购买'"
+                :title="skillTagTitle(skill)"
                 @click="toggleSkill(group, skill)"
               >
                 <svg v-if="skill.purchased" class="skill-check-icon" viewBox="0 0 12 12" aria-hidden="true">
@@ -363,14 +363,26 @@ function pruneExpandedGroups() {
   }
 }
 
+function skillTagTitle(skill) {
+  const action = skill?.purchased ? '已购买，点击取消勾选' : '点击标记为已购买'
+  const enName = typeof skill?.enName === 'string' ? skill.enName.trim() : ''
+  if (enName && enName !== skill?.name) {
+    return `${skill.name} · ${enName}（${action}）`
+  }
+  return action
+}
+
 function toggleSkill(group, skill) {
   if (!skill?.id) return
   const nextPurchased = !skill.purchased
+  const targetSlug = typeof skill.gemSlug === 'string' ? skill.gemSlug.trim() : ''
   const targetKey = normalizePurchasedSkillKey(skill)
-  if (targetKey && Array.isArray(state.chapter?.skillGroups)) {
+  if ((targetSlug || targetKey) && Array.isArray(state.chapter?.skillGroups)) {
     for (const itemGroup of state.chapter.skillGroups) {
       for (const itemSkill of itemGroup.skills || []) {
-        if (itemSkill.id === skill.id || normalizePurchasedSkillKey(itemSkill) === targetKey) {
+        const sameSlug = Boolean(targetSlug && itemSkill.gemSlug && itemSkill.gemSlug === targetSlug)
+        const sameKey = Boolean(targetKey && normalizePurchasedSkillKey(itemSkill) === targetKey)
+        if (itemSkill.id === skill.id || sameSlug || sameKey) {
           itemSkill.purchased = nextPurchased
         }
       }
@@ -382,6 +394,7 @@ function toggleSkill(group, skill) {
   electronApi.storyOverlay.toggleSkillPurchased?.({
     skillId: skill.id,
     skillName: skill.name,
+    ...(targetSlug ? { gemSlug: targetSlug } : {}),
     groupId: group.id,
     chapterIndex: state.chapter?.chapterIndex,
     skillPresetId: state.chapter?.skillPresetId
