@@ -456,7 +456,7 @@ export function formatWikiItemSource(entry) {
           cn: String(i.cn || i.en || ''),
           amount: Number(i.amount) || 1
         })),
-        note: String(r.note || '')
+        noteCn: String(r.noteCn || '').trim()
       })).filter((r) => r.ingredients.length > 0)
     : []
   const divinationCards = Array.isArray(entry.divinationCards)
@@ -469,7 +469,7 @@ export function formatWikiItemSource(entry) {
     : []
   const rewardText = String(entry.rewardText || '').trim()
   const rewardTextCn = String(entry.rewardTextCn || '').trim()
-  const dropText = String(entry.dropText || '').trim()
+  const noteCn = String(entry.noteCn || '').trim()
 
   const firstBoss = dropBosses[0]?.cn || ''
   const firstArea = dropAreas[0]?.cn || ''
@@ -612,7 +612,7 @@ export function formatWikiItemSource(entry) {
     divinationCards,
     rewardText,
     rewardTextCn,
-    dropText,
+    noteCn,
     kindLabelCn,
     badgeLabel,
     summaryCn,

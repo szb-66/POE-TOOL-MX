@@ -22,6 +22,7 @@ import {
   buildWikiItemSourceIndex,
   evaluateBossMatchesWithProfit,
   formatBossDropRateText,
+  formatWikiItemSource,
   lookupBossProfitMatchesByNames,
   lookupWikiItemSource,
   parseBossProfitStoredOverrides,
@@ -30,9 +31,11 @@ import {
 import {
   cleanWikiMarkup,
   decodeWikiHtmlEntities,
+  extractDropNoteCn,
   loadOfficialCatalogAreaNames,
   localizeCardRewardText,
   stripWikiHoverboxDisplays,
+  translateRecipeNote,
   validateItemSourceCatalog
 } from '../scripts/generateItemSourceCatalog.js'
 import {
@@ -915,6 +918,22 @@ test('SSR 渲染验证：查价浮窗来源徽章、同窗侧翼展开（右/左
     assert.match($os('.source-pill').text(), /限定掉落 · 禁忌圣域/)
     assert.equal($os('.source-pill.is-subtle').length, 0)
     assert.match($os('.source-wing').text(), /天灾先驱利西亚/)
+    assert.match($os('.source-wing').text(), /仅在区域等级 83\+ 禁忌圣域携带「原初经书」击杀掉落/)
+    assert.doesNotMatch($os('.source-wing').text(), /Drops from|Forbidden Tome|Original Scripture/i)
+
+    // 实机反馈回归：传奇盾牌「耀日」（Helial, the Day Unending -> 恒日之女贺莉娅）零英文泄露
+    const invictusModel = createModel({ name: '耀日', queryName: 'Invictus Solaris', baseType: '威能鸢盾', category: 'armour.shield', categoryLabel: '盾' })
+    const invictusSrc = resolveItemSourceForModel(invictusModel, { wikiIndex })
+    const $sun = await render({
+      previewMode: true,
+      previewState: { status: 'ready-to-query', league: 'S31', model: invictusModel, itemSource: invictusSrc },
+      previewWingExpanded: true
+    })
+    assert.match($sun('.source-pill').text(), /限定掉落 · 恒日之女贺莉娅/)
+    assert.doesNotMatch($sun('.source-pill').text(), /Helial|Day Unending/i)
+    assert.match($sun('.source-wing').text(), /由 恒日之女贺莉娅 掉落/)
+    assert.match($sun('.source-wing').text(), /恒日之女贺莉娅/)
+    assert.doesNotMatch($sun('.source-wing').text(), /Helial|Day Unending/i)
 
     const magebloodModel = createModel({ name: '法师之血', queryName: 'Mageblood', baseType: '重革腰带', category: 'accessory.belt' })
     const magebloodSrc = resolveItemSourceForModel(magebloodModel, { wikiIndex })
@@ -946,6 +965,8 @@ test('SSR 渲染验证：查价浮窗来源徽章、同窗侧翼展开（右/左
     })
     assert.match($base('.source-pill').text(), /仪式底材/)
     assert.match($base('.source-wing').text(), /迷雾之王/)
+    assert.match($base('.source-wing').text(), /仅在 T16\+（区域等级 83\+）仪式获取/)
+    assert.doesNotMatch($base('.source-wing').text(), /Can be obtained|Rituals|King in the Mists/i)
 
     const goldrimModel = createModel({ name: '金缕帽', queryName: 'Goldrim', baseType: '皮帽', category: 'armour.helmet' })
     const goldrimSrc = resolveItemSourceForModel(goldrimModel, { wikiIndex })
@@ -1270,4 +1291,100 @@ test('国服官方地图/区域名称一致性回归：Cage -> 恶念牢笼、�
     }
   }
   assert.deepEqual(bossMismatches, [], `itemSourceCatalog.json 存在与 Boss 利润表不一致的 Boss 译名:\n${bossMismatches.join('\n')}`)
+})
+
+test('全量语言一致性回归门禁：全部 3118 条目零未翻译英文首领/区域/标签/说明句/配方/命运卡奖励泄露', () => {
+  const catalogPath = resolveItemSourceCatalogPath('cn')
+  const rawCatalog = JSON.parse(readFileSync(catalogPath, 'utf8'))
+  const wikiIndex = buildWikiItemSourceIndex(rawCatalog)
+
+  // 1. 覆盖率门禁：首领/区域/物品中文覆盖率 100%
+  assert.equal(rawCatalog.coverage?.bossesCnPct, 100, `首领中文覆盖率应为 100%，实际=${rawCatalog.coverage?.bossesCnPct}%`)
+  assert.equal(rawCatalog.coverage?.areasCnPct, 100, `区域中文覆盖率应为 100%，实际=${rawCatalog.coverage?.areasCnPct}%`)
+  assert.equal(rawCatalog.coverage?.itemsCnPct, 100, `物品中文覆盖率应为 100%，实际=${rawCatalog.coverage?.itemsCnPct}%`)
+
+  // 2. 耀日（Helial, the Day Unending -> 恒日之女贺莉娅）定向防回退
+  const invictus = resolveItemSourceForModel(
+    createModel({ name: '耀日', queryName: 'Invictus Solaris', baseType: '威能鸢盾', category: 'armour.shield', categoryLabel: '盾' }),
+    { wikiIndex }
+  )
+  assert.equal(invictus?.badgeText, '限定掉落 · 恒日之女贺莉娅')
+  assert.equal(invictus?.wikiSource?.summaryCn, '由 恒日之女贺莉娅 掉落')
+  assert.deepEqual(invictus?.wikiSource?.dropBosses, [{ en: 'Helial, the Day Unending', cn: '恒日之女贺莉娅' }])
+
+  // 3. 掉落说明提取器与配方说明翻译单元测试
+  assert.equal(
+    extractDropNoteCn('Drops from Lycia, Herald of the Scourge when The Original Scripture is applied to a Sanctum with a level 83 Forbidden Tome.'),
+    '仅在区域等级 83+ 禁忌圣域携带「原初经书」击杀掉落'
+  )
+  assert.equal(extractDropNoteCn('Cannot be chanced'), '无法使用机会石点出')
+  assert.equal(
+    extractDropNoteCn('Can be obtained from Rituals in maps with area level 83 or higher (T16+ maps). Can also drop from The King in the Mists.'),
+    '仅在 T16+（区域等级 83+）仪式获取，也可由迷雾之王掉落'
+  )
+  assert.equal(
+    extractDropNoteCn('Replicas can be obtained from Curio Displays in the final reward rooms of any Grand Heist.', { replica: true }),
+    '',
+    '仿品冗余大劫案说明应直接省略'
+  )
+  assert.equal(
+    extractDropNoteCn('Some completely unknown raw English sentence that should never leak.'),
+    '',
+    '未匹配英文原句绝不得直接透传给中文 UI'
+  )
+  assert.equal(translateRecipeNote('Corruption transformation'), '腐化转化')
+
+  // 4. 全量遍历全部条目的所有前端渲染字段，校验零英文单词泄露
+  const ALLOWED_SHORT_TOKENS = new Set(['boss', 'lv', 'roi', 'd', 'h', 'c', 'ii', 'iii', 'iv'])
+  const findLeakedEnglish = (text = '') => {
+    const matches = String(text || '').match(/[A-Za-z][A-Za-z'-]*/g) || []
+    return matches.filter((word) => {
+      const low = word.toLowerCase()
+      if (ALLOWED_SHORT_TOKENS.has(low)) return false
+      if (/^t\d+$/i.test(word)) return false
+      if (/^lv\d*$/i.test(word)) return false
+      return word.length >= 2
+    })
+  }
+
+  const leaks = []
+  for (const entry of rawCatalog.items || []) {
+    assert.equal(entry.dropText, undefined, `条目 ${entry.en} 不应再在静态索引中直接暴露原始英文 dropText`)
+    const formatted = formatWikiItemSource(entry)
+    assert.ok(formatted)
+
+    const checkField = (fieldName, value) => {
+      const bad = findLeakedEnglish(value)
+      if (bad.length > 0) {
+        leaks.push(`${entry.en}.${fieldName}: "${value}" (${bad.join(',')})`)
+      }
+    }
+
+    checkField('badgeLabel', formatted.badgeLabel)
+    checkField('summaryCn', formatted.summaryCn)
+    checkField('noteCn', formatted.noteCn)
+    for (const boss of formatted.dropBosses || []) checkField('dropBosses', boss.cn)
+    for (const area of formatted.dropAreas || []) checkField('dropAreas', area.cn)
+    for (const tag of formatted.mechanics || []) checkField('mechanics', tag)
+    for (const recipe of formatted.recipes || []) {
+      for (const ing of recipe.ingredients || []) checkField('recipes.ingredient', ing.cn)
+      checkField('recipes.noteCn', recipe.noteCn)
+    }
+    if (entry.type === 'card') {
+      if (entry.rewardText) {
+        assert.ok(formatted.rewardTextCn, `命运卡 ${entry.en} 缺少中文 rewardTextCn (原奖励: ${entry.rewardText})`)
+      }
+      checkField('rewardTextCn', formatted.rewardTextCn)
+    }
+    for (const card of formatted.divinationCards || []) {
+      checkField('divinationCards.cn', card.cn)
+      checkField('divinationCards.drop', card.drop)
+    }
+  }
+
+  assert.deepEqual(
+    leaks,
+    [],
+    `itemSourceCatalog.json 前端可渲染字段存在 ${leaks.length} 处英文泄露:\n${leaks.slice(0, 30).join('\n')}`
+  )
 })

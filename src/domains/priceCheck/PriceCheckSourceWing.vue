@@ -143,12 +143,12 @@
           {{ wikiSource.summaryCn }}
         </div>
 
-        <div v-if="wikiSource.rewardTextCn || wikiSource.rewardText" class="wiki-row">
+        <div v-if="wikiSource.rewardTextCn" class="wiki-row">
           <span class="wiki-row__label">兑换奖励</span>
           <span
             class="wiki-row__val"
             :title="wikiSource.rewardText && wikiSource.rewardText !== wikiSource.rewardTextCn ? wikiSource.rewardText : ''"
-          >{{ wikiSource.rewardTextCn || wikiSource.rewardText }}</span>
+          >{{ wikiSource.rewardTextCn }}</span>
         </div>
 
         <div v-if="wikiSource.mechanics?.length" class="wiki-section">
@@ -195,7 +195,7 @@
               <div class="wiki-recipe-parts">
                 {{ formatRecipeIngredients(recipe) }}
               </div>
-              <div v-if="recipe.note" class="wiki-recipe-note">{{ recipe.note }}</div>
+              <div v-if="recipe.noteCn" class="wiki-recipe-note">{{ recipe.noteCn }}</div>
             </div>
           </div>
         </div>
@@ -235,7 +235,7 @@
         <div class="wiki-recipe-list">
           <div v-for="(recipe, idx) in supplementalWikiRecipes" :key="idx" class="wiki-recipe-item">
             <div class="wiki-recipe-parts">{{ formatRecipeIngredients(recipe) }}</div>
-            <div v-if="recipe.note" class="wiki-recipe-note">{{ recipe.note }}</div>
+            <div v-if="recipe.noteCn" class="wiki-recipe-note">{{ recipe.noteCn }}</div>
           </div>
         </div>
       </article>
@@ -339,9 +339,7 @@ const supplementalWikiRecipes = computed(() => (wikiSource.value?.recipes || [])
 
 const displayDropNote = computed(() => {
   const src = wikiSource.value
-  if (!src?.dropText) return ''
-  // 若已有结构化 Boss / 区域 / 配方且 dropText 极短重复，避免赘述；否则保留精炼条件说明
-  const text = String(src.dropText).trim()
+  const text = String(src?.noteCn || '').trim()
   if (!text) return ''
   if (text.length > 260) return `${text.slice(0, 257)}…`
   return text
