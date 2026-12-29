@@ -149,6 +149,22 @@ test('Boss 利润倒排索引：全量 134 项独立掉落中/英文均 O(1) 命
   }))
   assert.deepEqual(awakenedEnlighten?.bossProfitMatches.map((m) => m.variantId), ['maven:normal', 'maven:uber'])
 
+  // 语义防误配：传奇近卫「启蒙」与普通辅助宝石「启蒙」绝不能误配「启蒙（强辅）」
+  assert.equal(resolveItemSourceForModel(createModel({
+    rarity: '传奇',
+    category: 'weapon.mace',
+    categoryLabel: '单手锤',
+    name: '启蒙',
+    baseType: '近卫锤'
+  })), null)
+  assert.equal(resolveItemSourceForModel(createModel({
+    rarity: '宝石',
+    category: 'gem.supportgem',
+    categoryLabel: '辅助宝石',
+    name: '启蒙',
+    type: '启蒙'
+  })), null)
+
   // 语义防误配：世界掉落暗金与普通黄装底材必须返回 null
   assert.equal(resolveItemSourceForModel(createModel({ name: '猎首', queryName: 'Headhunter', baseType: '皮革腰带' })), null)
   assert.equal(resolveItemSourceForModel(createModel({ rarity: '稀有', name: '无畏之星', baseType: '黑曜护身符' })), null)
@@ -322,6 +338,17 @@ test('BossProfitService.getCachedSnapshotSync：纯内存零网络、作用域�
   )
   assert.equal(degraded[0].cacheMissing, true)
   assert.equal(degraded[0].profitReady, false)
+
+  // 其他 Boss 存在手动改价时，不得掩盖当前 Boss 的缺缓存状态
+  const degradedWithOtherOverride = evaluateBossMatchesWithProfit(
+    lookupBossProfitMatchesByNames({ names: ['Nimis'], rarity: 'Unique' }),
+    {
+      bossProfitContext: emptyCtx,
+      overrides: { itemPrices: { 'exact:the-mavens-writ': 220 } }
+    }
+  )
+  assert.equal(degradedWithOtherOverride[0].cacheMissing, true)
+  assert.equal(degradedWithOtherOverride[0].profitReady, false)
 })
 
 test('同窗侧翼 4K/多屏左右避让与主面板宽度持久化严格隔离', () => {
@@ -411,6 +438,8 @@ test('同窗侧翼 4K/多屏左右避让与主面板宽度持久化严格隔离'
     PriceCheckOverlayFocusSession,
     PRICE_CHECK_OVERLAY_CLOSE_REASONS,
     PriceCheckOverlaySizeController,
+    loadPriceCheckOverlaySize: () => ({ width: 560 }),
+    savePriceCheckOverlaySize: () => {},
     PriceCheckOverlayPresentation,
     getPriceCheckOverlayBounds,
     getPriceCheckOverlayWingBounds,
@@ -460,6 +489,251 @@ test('同窗侧翼 4K/多屏左右避让与主面板宽度持久化严格隔离'
   assert.equal(collapsedState.expanded, false)
   assert.equal(bounds.width, 646)
   assert.equal(bounds.x, 1920 - 646)
+})
+
+test('P1-1 回归：点击侧翼 × 收起后，鼠标停在原侧翼区域 160ms 内不误关查价主窗，移入主窗后恢复正常离区监测', () => {
+  const overlaySource = readFileSync(new URL('../electron/modules/priceCheck/overlay.js', import.meta.url), 'utf8')
+    .replace(/^import[\s\S]*?from ['"][^'"]+['"]\r?\n/gm, '')
+    .replace(/^const moduleDir = .*$/m, "const moduleDir = '.'")
+    .replace('export class', 'class')
+    .replace(/^export \{[^}]+\}\s*$/gm, '')
+
+  let nowMs = 1_700_000_000_000
+  let cursor = { x: 400, y: 300 }
+  let bounds = { x: 200, y: 0, width: 560, height: 1040 }
+  let pollFn = null
+  const closeReasons = []
+
+  const fakeWindow = {
+    webContents: { send() {}, setBackgroundThrottling() {}, isDestroyed: () => false, isCrashed: () => false, on() {} },
+    isDestroyed: () => false,
+    isVisible: () => true,
+    getBounds: () => ({ ...bounds }),
+    setBounds: (next) => { bounds = { ...next } },
+    setMinimumSize() {},
+    setMaximumSize() {},
+    setOpacity() {},
+    setFocusable() {},
+    setIgnoreMouseEvents() {},
+    setAlwaysOnTop() {},
+    showInactive() {},
+    hide() {},
+    focus() {},
+    on() {},
+    once() {},
+    destroy() {}
+  }
+
+  const FakeDate = class extends Date {
+    static now() { return nowMs }
+  }
+
+  const Manager = vm.runInNewContext(`${overlaySource}\nPriceCheckOverlayManager`, {
+    Date: FakeDate,
+    structuredClone,
+    setInterval: (fn) => { pollFn = fn; return { unref() {} } },
+    clearInterval: () => { pollFn = null },
+    setTimeout: () => ({ unref() {} }),
+    clearTimeout: () => {},
+    createLoadAwarePublisher,
+    PriceCheckOverlayFocusSession,
+    PRICE_CHECK_OVERLAY_CLOSE_REASONS,
+    PriceCheckOverlaySizeController,
+    loadPriceCheckOverlaySize: () => ({ width: 560 }),
+    savePriceCheckOverlaySize: () => {},
+    PriceCheckOverlayPresentation,
+    getPriceCheckOverlayBounds,
+    getPriceCheckOverlayWingBounds,
+    PRICE_CHECK_SIDE_WING_EXTRA_WIDTH,
+    cursorInsideBounds: (point, rect) => (
+      point.x >= rect.x && point.x <= rect.x + rect.width && point.y >= rect.y && point.y <= rect.y + rect.height
+    ),
+    hasLeftPriceCheckIntent: (point, anchor, rect, entered) => {
+      if (entered) return true
+      const dx = point.x - anchor.x
+      const dy = point.y - anchor.y
+      return Math.hypot(dx, dy) > 120
+    },
+    WINDOW_TITLES,
+    createOverlayWindowOptions,
+    lockWindowTitle,
+    screen: {
+      getCursorScreenPoint: () => ({ ...cursor }),
+      getDisplayNearestPoint: () => ({ workArea: { x: 0, y: 0, width: 1920, height: 1040 } })
+    }
+  })
+
+  const manager = new Manager({
+    onClose: (reason) => closeReasons.push(reason)
+  })
+  manager.window = fakeWindow
+  manager.ready = true
+  manager.presentation = {
+    isVisible: () => true,
+    isInteractive: () => true,
+    beginDisplay: () => ({ generation: 1, needsReveal: false }),
+    park() {},
+    destroy() {}
+  }
+  manager.ensureWindow = () => false
+  manager.create({ status: 'ready', model: {} }, { reposition: false })
+
+  // 1. 鼠标先进入主窗（模拟点击来源徽章展开侧翼），再移动到右侧侧翼右上角 ×
+  cursor = { x: 420, y: 120 }
+  pollFn()
+  assert.equal(manager.cursorEnteredWindow, true)
+
+  const expanded = manager.setSideWingExpanded(true)
+  assert.equal(expanded.expanded, true)
+  assert.equal(expanded.side, 'right')
+  assert.equal(bounds.width, 560 + PRICE_CHECK_SIDE_WING_EXTRA_WIDTH)
+
+  // 鼠标位于右侧侧翼右上角 ×（新主窗收起后该点位于 bounds 外）
+  cursor = { x: 200 + 560 + 260, y: 36 }
+  pollFn()
+  assert.equal(closeReasons.length, 0)
+
+  // 2. 点击 × 收起侧翼
+  const collapsed = manager.setSideWingExpanded(false)
+  assert.equal(collapsed.expanded, false)
+  assert.equal(bounds.width, 560)
+  assert.equal(manager.cursorEnteredWindow, false)
+
+  // 3. 收起后鼠标仍停在原 × 处，推进 400ms（远超原 160ms）必须保持主窗不关闭
+  nowMs += 100; pollFn()
+  nowMs += 100; pollFn()
+  nowMs += 100; pollFn()
+  nowMs += 100; pollFn()
+  assert.deepEqual(closeReasons, [])
+
+  // 4. 即使超过 900ms 宽限期，鼠标停在原地不动看价格也不误关
+  nowMs += 700; pollFn()
+  nowMs += 200; pollFn()
+  assert.deepEqual(closeReasons, [])
+
+  // 5. 鼠标移回主窗内后，立即清零宽限并恢复正常离区监测
+  cursor = { x: 400, y: 300 }
+  pollFn()
+  assert.equal(manager.cursorEnteredWindow, true)
+  assert.equal(manager.sideWingCollapseGraceUntil, 0)
+
+  // 6. 此后再移出主窗并超过 160ms，应正常触发 POINTER_LEAVE 关闭
+  cursor = { x: 1400, y: 300 }
+  pollFn()
+  nowMs += 180
+  pollFn()
+  assert.deepEqual(closeReasons, [PRICE_CHECK_OVERLAY_CLOSE_REASONS.POINTER_LEAVE])
+})
+
+test('P1-2 回归：同次查价状态流转与重搜不递增 sideWingSessionId，且视图 watch 签名不含 state.status', () => {
+  const overlaySource = readFileSync(new URL('../electron/modules/priceCheck/overlay.js', import.meta.url), 'utf8')
+    .replace(/^import[\s\S]*?from ['"][^'"]+['"]\r?\n/gm, '')
+    .replace(/^const moduleDir = .*$/m, "const moduleDir = '.'")
+    .replace('export class', 'class')
+    .replace(/^export \{[^}]+\}\s*$/gm, '')
+
+  const sentMeta = []
+  let bounds = { x: 200, y: 0, width: 560, height: 1040 }
+  const fakeWindow = {
+    webContents: {
+      send: (_ch, _snap, meta) => sentMeta.push(meta),
+      setBackgroundThrottling() {},
+      isDestroyed: () => false,
+      isCrashed: () => false,
+      on() {}
+    },
+    isDestroyed: () => false,
+    isVisible: () => true,
+    getBounds: () => ({ ...bounds }),
+    setBounds: (next) => { bounds = { ...next } },
+    setMinimumSize() {},
+    setMaximumSize() {},
+    setOpacity() {},
+    setFocusable() {},
+    setIgnoreMouseEvents() {},
+    setAlwaysOnTop() {},
+    showInactive() {},
+    hide() {},
+    focus() {},
+    on() {},
+    once() {},
+    destroy() {}
+  }
+
+  const Manager = vm.runInNewContext(`${overlaySource}\nPriceCheckOverlayManager`, {
+    structuredClone,
+    setInterval: () => ({ unref() {} }),
+    clearInterval: () => {},
+    setTimeout: () => ({ unref() {} }),
+    clearTimeout: () => {},
+    createLoadAwarePublisher: () => ({ publish: (_wc, fn) => fn(), dispose() {} }),
+    PriceCheckOverlayFocusSession,
+    PRICE_CHECK_OVERLAY_CLOSE_REASONS,
+    PriceCheckOverlaySizeController,
+    loadPriceCheckOverlaySize: () => ({ width: 560 }),
+    savePriceCheckOverlaySize: () => {},
+    PriceCheckOverlayPresentation,
+    getPriceCheckOverlayBounds,
+    getPriceCheckOverlayWingBounds,
+    PRICE_CHECK_SIDE_WING_EXTRA_WIDTH,
+    WINDOW_TITLES,
+    createOverlayWindowOptions,
+    lockWindowTitle,
+    screen: {
+      getCursorScreenPoint: () => ({ x: 400, y: 300 }),
+      getDisplayNearestPoint: () => ({ workArea: { x: 0, y: 0, width: 1920, height: 1040 } })
+    }
+  })
+
+  const manager = new Manager()
+  manager.window = fakeWindow
+  manager.ready = true
+  manager.rendererMounted = true
+  manager.presentation = {
+    isVisible: () => true,
+    isInteractive: () => true,
+    beginDisplay: () => ({ generation: 1, needsReveal: false }),
+    park() {},
+    destroy() {}
+  }
+  manager.ensureWindow = () => false
+
+  // 新查价（reposition: true）开启会话 1
+  manager.create({ status: 'loading', model: {} }, { reposition: true })
+  const session1 = manager.getPresentation().sideWingSessionId
+  assert.ok(session1 >= 1)
+
+  // 流式更新 loading -> ready 不递增 sideWingSessionId
+  manager.update({ status: 'ready', model: {} })
+  assert.equal(manager.getPresentation().sideWingSessionId, session1)
+
+  // 同窗点击「搜索」重跑（reposition: false）不递增 sideWingSessionId
+  manager.create({ status: 'loading', model: {} }, { reposition: false })
+  assert.equal(manager.getPresentation().sideWingSessionId, session1)
+
+  // 再次热键查价新物品（reposition: true）递增到会话 2
+  manager.create({ status: 'loading', model: {} }, { reposition: true })
+  const session2 = manager.getPresentation().sideWingSessionId
+  assert.equal(session2, session1 + 1)
+
+  // 关闭复原也递增会话 ID
+  manager.close(PRICE_CHECK_OVERLAY_CLOSE_REASONS.USER)
+  assert.equal(manager.sideWingSessionId, session2 + 1)
+  assert.equal(sentMeta.at(-1)?.sideWingSessionId, session2 + 1)
+
+  // 视图代码静态核查：watch 签名不得拼入 state.value?.status，且监听 sideWingSessionId 复位
+  const viewSource = readFileSync(new URL('../src/domains/priceCheck/PriceCheckOverlayView.vue', import.meta.url), 'utf8')
+  const watchBlock = viewSource.match(/watch\(\s*\(\)\s*=>\s*\{[\s\S]*?\},\s*\(sig\)/)?.[0] || ''
+  assert.ok(watchBlock.length > 0)
+  assert.doesNotMatch(watchBlock, /state\.value\?\.status/)
+  assert.match(viewSource, /sideWingSessionId/)
+
+  // 联动静态核查：ValuableBasesView 与 BossProfitPanel 均监听 focusToken / focusSeq
+  const basesSource = readFileSync(new URL('../src/domains/valuableBases/ValuableBasesView.vue', import.meta.url), 'utf8')
+  const panelSource = readFileSync(new URL('../src/domains/valuableBases/BossProfitPanel.vue', import.meta.url), 'utf8')
+  assert.match(basesSource, /focusSeq/)
+  assert.match(basesSource, /:focus-token="bossFocusToken"/)
+  assert.match(panelSource, /focusToken/)
 })
 
 test('IPC 路由与国际服只读策略：price-check-overlay-side-wing 放行，bossProfit 跳转携带 bossId', async () => {
@@ -513,7 +787,16 @@ test('IPC 路由与国际服只读策略：price-check-overlay-side-wing 放行�
   assert.equal(activatedSource, 'price-check-boss-profit-link')
   assert.deepEqual(JSON.parse(JSON.stringify(navCalls.at(-1))), {
     ch: 'price-check:navigate-main',
-    route: { path: '/valuable-bases', query: { tab: 'boss-profit', bossId: 'eater:uber' } }
+    route: { path: '/valuable-bases', query: { tab: 'boss-profit', bossId: 'eater:uber', focusSeq: '1' } }
+  })
+
+  // P1-3 回归：连续二次点击同一 bossId 必须生成递增 focusSeq 令牌，避免 Vue Router 忽略同 URL 导航
+  const jumpRes2 = await handlers.get('price-check-open-main-route')({}, { target: 'bossProfit', bossId: 'eater:uber' })
+  assert.equal(jumpRes2.success, true)
+  assert.equal(closedCount, 2)
+  assert.deepEqual(JSON.parse(JSON.stringify(navCalls.at(-1))), {
+    ch: 'price-check:navigate-main',
+    route: { path: '/valuable-bases', query: { tab: 'boss-profit', bossId: 'eater:uber', focusSeq: '2' } }
   })
 
   // 非法 bossId 被安全过滤

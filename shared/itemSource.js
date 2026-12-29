@@ -27,7 +27,7 @@ export const BOSS_PROFIT_OVERRIDES_STORAGE_KEY = 'bossProfitOverrides:v1'
 export const SOURCE_WING_AUTO_EXPAND_STORAGE_KEY = 'priceCheckSourceWingAutoExpand:v1'
 
 const UNIQUE_ONLY_POLICIES = new Set(['catalog_unique', 'trade_unidentified', 'trade_special'])
-const DISPLAY_QUALIFIER_RE = /[（(][^）)]*(?:词|圈|普通|巨大|Massive|Lv\d+|强辅|強輔)[^）)]*[）)]/gi
+const DISPLAY_QUALIFIER_RE = /[（(][^）)]*(?:词|圈|普通|巨大|Massive|Lv\d+)[^）)]*[）)]/gi
 
 export function stripItemSourceDecorations(value = '') {
   return String(value || '')
@@ -209,7 +209,7 @@ function recordMatchesItemSemantics(record, { uniqueItem, gemItem, equipLike }) 
     return uniqueItem
   }
   if (policy === 'catalog_gem_lv1') {
-    return gemItem || !equipLike
+    return gemItem && !uniqueItem
   }
   // catalog_exact：碎片 / 通货 / 邀请 / 命能等标准掉落，不误配普通传奇装备
   if (uniqueItem && equipLike) return false
@@ -452,7 +452,6 @@ export function evaluateBossMatchesWithProfit(
     : {}
   const baseChaosPerDivine = Number(bossProfitContext?.chaosPerDivine) || 0
   const hasAnyCatalogOrTradePrice = Object.values(priceMap).some((entry) => Number(entry?.chaosValue) > 0)
-  const hasAnyManualPrice = Object.values(normalizedOverrides.itemPrices || {}).some((val) => Number(val) >= 0)
 
   return matches.map((match) => {
     const variant = findBossVariantById(match.variantId, catalog)
@@ -481,7 +480,7 @@ export function evaluateBossMatchesWithProfit(
     )
     const anyTicketPriced = profit.tickets.some((t) => t.isPriced)
     const anyDropPriced = profit.drops.some((d) => d.isPriced)
-    const cacheMissing = !anyTicketPriced && !anyDropPriced && !hasAnyCatalogOrTradePrice && !hasAnyManualPrice
+    const cacheMissing = !anyTicketPriced && !anyDropPriced && !hasAnyCatalogOrTradePrice
 
     return {
       ...match,

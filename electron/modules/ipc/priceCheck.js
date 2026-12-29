@@ -155,6 +155,7 @@ export function registerPriceCheckHandlers(
     }
     return result
   }))
+  let bossProfitFocusSeq = 0
   ipcMain.handle('price-check-open-main-route', async (_event, payload) => {
     const rawTarget = typeof payload === 'string'
       ? payload.trim()
@@ -168,7 +169,7 @@ export function registerPriceCheckHandlers(
         path: '/valuable-bases',
         query: {
           tab: 'boss-profit',
-          ...(safeBossId ? { bossId: safeBossId } : {})
+          ...(safeBossId ? { bossId: safeBossId, focusSeq: String(++bossProfitFocusSeq) } : {})
         }
       }
     }

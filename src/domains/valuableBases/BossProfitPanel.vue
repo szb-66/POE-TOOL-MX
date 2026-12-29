@@ -820,7 +820,8 @@ const props = defineProps({
   authLeague: { type: String, default: '' },
   canMarketCheck: { type: Boolean, default: false },
   priceUnit: { type: String, default: 'auto' },
-  focusedBossId: { type: String, default: '' }
+  focusedBossId: { type: String, default: '' },
+  focusToken: { type: String, default: '' }
 })
 
 const emit = defineEmits(['rate-change', 'go-account-settings', 'view-mode-change'])
@@ -1090,7 +1091,7 @@ watch(selectedId, () => {
   }
 })
 
-watch(() => props.focusedBossId, (bossId) => {
+watch(() => [props.focusedBossId, props.focusToken], ([bossId]) => {
   if (bossId) {
     focusBossVariant(bossId)
   }

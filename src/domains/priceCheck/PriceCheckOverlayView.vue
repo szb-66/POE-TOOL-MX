@@ -915,6 +915,7 @@ const autoExpandSourceWing = ref(readAutoExpandSourceWing())
 const sideWingExpanded = ref(props.previewMode ? Boolean(props.previewWingExpanded) : false)
 const sideWingSide = ref(props.previewMode && props.previewWingSide === 'left' ? 'left' : 'right')
 let lastSourceSignature = ''
+const activeSideWingSessionId = ref(0)
 let sideWingSyncSeq = 0
 
 const sideWingVisible = computed(() => Boolean(currentItemSource.value && sideWingExpanded.value))
@@ -982,7 +983,9 @@ watch(
     const src = currentItemSource.value
     if (!src) return ''
     const keys = (src.bossProfitMatches || []).map((m) => `${m.variantId}:${m.itemKey}`).join(',')
-    return `${state.value?.status || ''}|${src.itemNameEn || src.itemNameCn}|${keys}`
+    // 严禁将 state.status 拼入签名：同一次查价内的 loading -> ready / 重搜流转不得打断用户当前的展开或收起状态；
+    // 仅拼入主进程 sideWingSessionId，确保新一轮热键查价（即便同一件物品）也能按自动展开策略重置。
+    return `${activeSideWingSessionId.value}|${src.itemNameEn || src.itemNameCn || ''}|${keys}`
   },
   (sig) => {
     if (props.previewMode) return
@@ -1603,6 +1606,18 @@ async function applySnapshot(snapshot, presentation = null, { fromLoad = false }
   }
   if (Number.isSafeInteger(displayGeneration) && displayGeneration !== activeDisplayGeneration) {
     distributionController.reset()
+  }
+  const sideWingSessionId = Number(presentation?.sideWingSessionId)
+  if (
+    Number.isSafeInteger(sideWingSessionId)
+    && sideWingSessionId > 0
+    && sideWingSessionId !== activeSideWingSessionId.value
+  ) {
+    // 仅在主进程开启新一轮定位会话（新快捷键捕获/关闭重开）时复位侧翼状态，
+    // 同会话内的状态流转（loading -> ready）与重新搜索绝不重置用户当前展开/收起状态。
+    activeSideWingSessionId.value = sideWingSessionId
+    lastSourceSignature = ''
+    sideWingExpanded.value = false
   }
   state.value = normalizeSnapshotStateFilters(snapshot)
   if (!snapshot || snapshot.status === 'idle') {
@@ -2352,7 +2367,7 @@ onUnmounted(() => {
 .overlay-frame.has-side-wing { gap: 8px; }
 .overlay-frame.has-side-wing.wing-left { flex-direction: row-reverse; }
 .overlay-frame.preview { height: 640px; min-height: 0; }
-.overlay-side-wing { flex: 0 0 286px; align-self: flex-start; max-height: 100%; }
+.overlay-side-wing { flex: 0 0 286px; align-self: flex-start; height: auto; max-height: 100%; }
 .overlay-shell { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; height: 100vh; color: var(--text-primary); background: var(--app-bg); border: 1px solid var(--overlay-border); border-radius: var(--overlay-radius-md); overflow: hidden; font: var(--overlay-font-size)/1.3 var(--font-ui); animation: none; transition: none; }
 .overlay-shell.preview { height: 640px; min-height: 0; }
 .overlay-shell.preview .content { height: auto; }

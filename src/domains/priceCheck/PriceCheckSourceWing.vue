@@ -239,7 +239,8 @@ function profitToneClass(value) {
   flex-direction: column;
   width: 286px;
   min-width: 286px;
-  max-height: 100vh;
+  height: auto;
+  max-height: 100%;
   color: #e2d5bc;
   background: linear-gradient(180deg, rgba(18, 15, 11, 0.96), rgba(12, 10, 8, 0.97));
   border: 1px solid #745732;
@@ -250,6 +251,7 @@ function profitToneClass(value) {
 }
 
 .source-wing-head {
+  flex: none;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -327,6 +329,7 @@ function profitToneClass(value) {
 }
 
 .source-wing-meta {
+  flex: none;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -355,6 +358,7 @@ function profitToneClass(value) {
 }
 
 .source-wing-body {
+  flex: 0 1 auto;
   display: flex;
   flex-direction: column;
   gap: 7px;

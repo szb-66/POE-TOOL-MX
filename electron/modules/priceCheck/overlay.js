@@ -25,6 +25,7 @@ import {
 const moduleDir = path.dirname(fileURLToPath(import.meta.url))
 const CURSOR_POLL_MS = 80
 const CURSOR_LEAVE_DELAY_MS = 160
+const SIDE_WING_COLLAPSE_GRACE_MS = 900
 const NATIVE_PRIME_DELAY_MS = 16
 const RENDER_HANDSHAKE_TIMEOUT_MS = 1500
 
@@ -90,6 +91,7 @@ export class PriceCheckOverlayManager {
     this.cursorAnchor = null
     this.cursorEnteredWindow = false
     this.cursorOutsideSince = 0
+    this.sideWingCollapseGraceUntil = 0
     this.renderWatchdog = null
     this.renderRecoveryAttempts = 0
     this.recoveringRender = false
@@ -102,6 +104,7 @@ export class PriceCheckOverlayManager {
     this.pendingShowCursor = null
     this.hotkeyCursor = null
     this.displayGeneration = 0
+    this.sideWingSessionId = 0
     this.snapshotVersion = 0
     this.presentation = null
     this.restoreGameFocus = restoreGameFocus
@@ -145,6 +148,8 @@ export class PriceCheckOverlayManager {
     this.pendingShowCursor = null
     this.sideWing = { expanded: false, side: null, extraWidth: 0, mainWidth: null }
     this.programmaticResize = false
+    this.sideWingCollapseGraceUntil = 0
+    this.sideWingSessionId += 1
     if (clearSnapshot) this.snapshot = null
     try {
       if (presentation) presentation.destroy()
@@ -165,6 +170,7 @@ export class PriceCheckOverlayManager {
     this.cursorAnchor = null
     this.cursorEnteredWindow = false
     this.cursorOutsideSince = 0
+    this.sideWingCollapseGraceUntil = 0
   }
 
   startCursorMonitor(anchor) {
@@ -186,13 +192,18 @@ export class PriceCheckOverlayManager {
       if (cursorInsideBounds(cursor, bounds)) {
         this.cursorEnteredWindow = true
         this.cursorOutsideSince = 0
+        this.sideWingCollapseGraceUntil = 0
+        return
+      }
+      const now = Date.now()
+      if (this.sideWingCollapseGraceUntil > now) {
+        this.cursorOutsideSince = 0
         return
       }
       if (!hasLeftPriceCheckIntent(cursor, this.cursorAnchor, bounds, this.cursorEnteredWindow)) {
         this.cursorOutsideSince = 0
         return
       }
-      const now = Date.now()
       if (!this.cursorOutsideSince) {
         this.cursorOutsideSince = now
         return
@@ -267,6 +278,8 @@ export class PriceCheckOverlayManager {
       this.pendingShowCursor = null
       this.sideWing = { expanded: false, side: null, extraWidth: 0, mainWidth: null }
       this.programmaticResize = false
+      this.sideWingCollapseGraceUntil = 0
+      this.sideWingSessionId += 1
     })
     window.on('hide', () => {
       if (this.window === window) this.presentation?.syncHidden?.()
@@ -383,6 +396,8 @@ export class PriceCheckOverlayManager {
     this.contentRendered = false
     this.immediateRevealPending = false
     this.pendingShowCursor = null
+    this.sideWingCollapseGraceUntil = 0
+    this.sideWingSessionId += 1
     if (this.isWindowHealthy(this.window)) {
       this.presentation?.park?.()
       this.displayGeneration = this.presentation?.generation || this.displayGeneration + 1
@@ -432,6 +447,8 @@ export class PriceCheckOverlayManager {
     if (created) {
       const initialWidth = this.window?.getBounds?.()?.width || this.sizeController.resolve(area).width
       this.sideWing = { expanded: false, side: null, extraWidth: 0, mainWidth: initialWidth }
+      this.sideWingCollapseGraceUntil = 0
+      this.sideWingSessionId += 1
     } else if (reposition) {
       const currentBounds = this.window.getBounds()
       const baseWidth = this.sideWing.mainWidth
@@ -440,6 +457,8 @@ export class PriceCheckOverlayManager {
           : currentBounds.width)
       const width = Math.min(baseWidth, area.width)
       this.sideWing = { expanded: false, side: null, extraWidth: 0, mainWidth: width }
+      this.sideWingCollapseGraceUntil = 0
+      this.sideWingSessionId += 1
       this.programmaticResize = true
       try {
         lockPriceCheckOverlayHeight(this.window, area)
@@ -556,9 +575,10 @@ export class PriceCheckOverlayManager {
     const snapshot = structuredClone(this.snapshot)
     const generation = this.displayGeneration
     const version = this.snapshotVersion
+    const sideWingSessionId = this.sideWingSessionId
     this.statePublisher.publish(window.webContents, () => {
       if (this.window === window && this.isWindowHealthy(window)) {
-        window.webContents.send('price-check-overlay-state', snapshot, { generation, version })
+        window.webContents.send('price-check-overlay-state', snapshot, { generation, version, sideWingSessionId })
       }
     })
   }
@@ -609,11 +629,23 @@ export class PriceCheckOverlayManager {
     } finally {
       this.programmaticResize = false
     }
+    const wasExpanded = Boolean(this.sideWing.expanded)
     this.sideWing = {
       expanded: Boolean(expanded && next.wingExtraWidth > 0),
       side: next.wingSide,
       extraWidth: next.wingExtraWidth,
       mainWidth: next.mainWidth
+    }
+    if (wasExpanded && !this.sideWing.expanded && this.presentation?.isVisible?.()) {
+      // 点击侧翼右上角 × 收起后，鼠标仍停在原侧翼区域（现已在新主窗 bounds 外），
+      // 给予短时宽限并重置锚点，避免 160ms 内误触发 POINTER_LEAVE 关闭整个查价窗。
+      const cursor = screen.getCursorScreenPoint?.()
+      if (cursor) this.cursorAnchor = { ...cursor }
+      this.cursorEnteredWindow = false
+      this.cursorOutsideSince = 0
+      this.sideWingCollapseGraceUntil = Date.now() + SIDE_WING_COLLAPSE_GRACE_MS
+    } else if (this.sideWing.expanded) {
+      this.sideWingCollapseGraceUntil = 0
     }
     return { ...this.sideWing }
   }
@@ -621,7 +653,7 @@ export class PriceCheckOverlayManager {
   getState() { return this.snapshot ? structuredClone(this.snapshot) : null }
   getPresentation() {
     return this.snapshot && Number.isSafeInteger(this.displayGeneration)
-      ? { generation: this.displayGeneration, version: this.snapshotVersion }
+      ? { generation: this.displayGeneration, version: this.snapshotVersion, sideWingSessionId: this.sideWingSessionId }
       : null
   }
   preserveForExternalAction() {
@@ -651,6 +683,8 @@ export class PriceCheckOverlayManager {
     if (this.sideWing.expanded) {
       this.sideWing = { expanded: false, side: null, extraWidth: 0, mainWidth: this.sideWing.mainWidth }
     }
+    this.sideWingCollapseGraceUntil = 0
+    this.sideWingSessionId += 1
     if (this.isWindowHealthy(this.window)) {
       // 保持 backgroundThrottling: false（隐藏态前端零动画/零定时器，0 CPU 占用），
       // 隐藏停泊后立即清空为干净轻量骨架帧，杜绝下次弹窗残留上一件物品旧残影。
@@ -662,7 +696,7 @@ export class PriceCheckOverlayManager {
           this.window.webContents.send(
             'price-check-overlay-state',
             { status: 'idle', shortcut: this.lastShortcut || '' },
-            { generation: null, version: this.snapshotVersion, reset: true }
+            { generation: null, version: this.snapshotVersion, sideWingSessionId: this.sideWingSessionId, reset: true }
           )
         } catch { /* 渲染进程已销毁时忽略重置帧发送 */ }
       }
@@ -696,6 +730,8 @@ export class PriceCheckOverlayManager {
     this.hotkeyCursor = null
     this.sideWing = { expanded: false, side: null, extraWidth: 0, mainWidth: null }
     this.programmaticResize = false
+    this.sideWingCollapseGraceUntil = 0
+    this.sideWingSessionId += 1
     this.ready = false
     this.loadingRendered = false
     this.rendererMounted = false
