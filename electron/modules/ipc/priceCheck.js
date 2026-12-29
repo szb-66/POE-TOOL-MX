@@ -138,6 +138,7 @@ export function registerPriceCheckHandlers(
       : response
   })
   ipcMain.handle('price-check-overlay-close', invoke(() => service.closeOverlay(PRICE_CHECK_OVERLAY_CLOSE_REASONS.USER_DISMISS)))
+  ipcMain.handle('price-check-overlay-side-wing', invoke((payload) => service.setOverlaySideWing(payload || {})))
   ipcMain.handle('price-check-open-official', invoke(() => service.openOfficial()))
   ipcMain.handle('price-check-travel-to-hideout', invoke((payload) => service.travelToHideout(payload || {})))
   ipcMain.handle('price-check-retry-capture', invoke(async () => {
@@ -154,19 +155,31 @@ export function registerPriceCheckHandlers(
     }
     return result
   }))
-  ipcMain.handle('price-check-open-main-route', async (_event, target) => {
+  ipcMain.handle('price-check-open-main-route', async (_event, payload) => {
+    const rawTarget = typeof payload === 'string'
+      ? payload.trim()
+      : String(payload?.target || '').trim()
+    const rawBossId = payload && typeof payload === 'object' ? String(payload.bossId || '').trim() : ''
+    const safeBossId = /^[a-z0-9:-]{1,64}$/i.test(rawBossId) ? rawBossId : ''
     const ROUTE_MAP = {
       account: { path: '/settings', query: { tab: 'general', section: 'account' } },
-      league: { path: '/price-check' }
+      league: { path: '/price-check' },
+      bossProfit: {
+        path: '/valuable-bases',
+        query: {
+          tab: 'boss-profit',
+          ...(safeBossId ? { bossId: safeBossId } : {})
+        }
+      }
     }
-    const route = ROUTE_MAP[String(target || '').trim()]
+    const route = ROUTE_MAP[rawTarget]
     if (!route) return { success: false, error: { code: 'INVALID_ROUTE', message: '目标页面无效' } }
     try { service.closeOverlay(PRICE_CHECK_OVERLAY_CLOSE_REASONS.USER_DISMISS) } catch { /* ignore */ }
     const mainWindow = getMainWindow?.()
     if (!mainWindow || mainWindow.isDestroyed()) {
       return { success: false, error: { code: 'MAIN_UNAVAILABLE', message: '主窗口不可用' } }
     }
-    await windowActivation?.activateMain?.({ source: 'price-check-error-action' })
+    await windowActivation?.activateMain?.({ source: rawTarget === 'bossProfit' ? 'price-check-boss-profit-link' : 'price-check-error-action' })
     if (!mainWindow.isDestroyed() && !mainWindow.webContents.isDestroyed()) {
       mainWindow.webContents.send('price-check:navigate-main', route)
     }

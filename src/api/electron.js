@@ -1580,10 +1580,13 @@ export const electronApi = isElectron ? {
     removeHabit: (payload) => window.electronAPI.removePriceCheckHabit?.(craftingIpcPayload(payload)),
     resetHabits: (payload) => window.electronAPI.resetPriceCheckHabits?.(craftingIpcPayload(payload)),
     closeOverlay: () => window.electronAPI.closePriceCheckOverlay?.(),
+    setOverlaySideWing: (payload) => window.electronAPI.setPriceCheckOverlaySideWing?.(craftingIpcPayload(payload || {})),
     openOfficial: () => window.electronAPI.openPriceCheckOfficial?.(),
     travelToHideout: (payload) => window.electronAPI.travelPriceCheckToHideout?.(craftingIpcPayload(payload)),
     retryCapture: () => window.electronAPI.retryPriceCheckCapture?.(),
-    openMainRoute: (target) => window.electronAPI.openPriceCheckMainRoute?.(String(target || '')),
+    openMainRoute: (target) => window.electronAPI.openPriceCheckMainRoute?.(
+      target && typeof target === 'object' ? craftingIpcPayload(target) : String(target || '')
+    ),
     onNavigateMain: (callback) => window.electronAPI.onPriceCheckNavigateMain?.(callback) || (() => {}),
     rendered: (generation) => window.electronAPI.notifyPriceCheckOverlayRendered?.(generation),
     onOverlayState: (callback) => window.electronAPI.onPriceCheckOverlayState?.(callback) || (() => {}),

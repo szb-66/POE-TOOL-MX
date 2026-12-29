@@ -118,6 +118,7 @@
       <!-- 左侧排行表 -->
       <el-card shadow="never" class="bp-list-card">
         <el-table
+          ref="rankTableRef"
           v-loading="loadingSnapshot"
           :data="sortedRows"
           row-key="id"
@@ -784,12 +785,12 @@
 </template>
 
 <script setup>
-import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import { InfoFilled, Search } from '@element-plus/icons-vue'
 import { electronApi } from '@/api/electron.js'
 import { serverStorage } from '../../../shared/serverStorage.js'
-import { BOSS_CATEGORIES, BOSS_PROFIT_CATALOG } from '../../../shared/bossProfitCatalog.js'
+import { BOSS_CATEGORIES, BOSS_PROFIT_CATALOG, findBossVariantById } from '../../../shared/bossProfitCatalog.js'
 import {
   calculateAllBossProfits,
   evaluateBossSnapshotUpdate,
@@ -818,7 +819,8 @@ const props = defineProps({
   serverLabel: { type: String, default: '国服' },
   authLeague: { type: String, default: '' },
   canMarketCheck: { type: Boolean, default: false },
-  priceUnit: { type: String, default: 'auto' }
+  priceUnit: { type: String, default: 'auto' },
+  focusedBossId: { type: String, default: '' }
 })
 
 const emit = defineEmits(['rate-change', 'go-account-settings', 'view-mode-change'])
@@ -864,6 +866,7 @@ const minDropChaos = ref(0)
 const selectedId = ref('')
 const userSelectedBoss = ref(false)
 const detailSubTab = ref('drops')
+const rankTableRef = ref(null)
 
 const rankSort = reactive({ prop: 'profitChaos', order: 'descending' })
 const compareSort = reactive({ prop: 'divinesPerHour', order: 'descending' })
@@ -1035,9 +1038,41 @@ const selectedBoss = computed(() => {
   return sortedRows.value.find((r) => r.id === selectedId.value) || sortedRows.value[0]
 })
 
+function scrollSelectedBossRowIntoView() {
+  void nextTick(() => {
+    const tableEl = rankTableRef.value?.$el
+    if (!tableEl || typeof tableEl.querySelector !== 'function') return
+    const currentRow = tableEl.querySelector('.el-table__body-wrapper tr.current-row')
+    currentRow?.scrollIntoView?.({ block: 'nearest', behavior: 'smooth' })
+  })
+}
+
+function focusBossVariant(variantId) {
+  const target = String(variantId || '').trim()
+  if (!target || !findBossVariantById(target, BOSS_PROFIT_CATALOG)) return false
+  viewMode.value = 'detail'
+  const visibleInCurrentFilter = filteredRows.value.some((r) => r.id === target)
+  if (!visibleInCurrentFilter) {
+    difficultyFilter.value = 'all'
+    categoryFilter.value = 'all'
+    searchQuery.value = ''
+  }
+  selectedId.value = target
+  userSelectedBoss.value = true
+  lastCheckMessage.value = null
+  scrollSelectedBossRowIntoView()
+  return true
+}
+
 watch(sortedRows, (rows) => {
   if (!rows.length) {
     selectedId.value = ''
+    return
+  }
+  const focused = String(props.focusedBossId || '').trim()
+  if (focused && !userSelectedBoss.value && rows.some((r) => r.id === focused)) {
+    selectedId.value = focused
+    scrollSelectedBossRowIntoView()
     return
   }
   if (!selectedId.value || !rows.some((r) => r.id === selectedId.value)) {
@@ -1055,6 +1090,11 @@ watch(selectedId, () => {
   }
 })
 
+watch(() => props.focusedBossId, (bossId) => {
+  if (bossId) {
+    focusBossVariant(bossId)
+  }
+}, { immediate: true })
 watch([activeChaosPerDivine, effectiveLeague], ([rate, league]) => {
   emit('rate-change', { chaosPerDivine: rate, league })
 }, { immediate: true })

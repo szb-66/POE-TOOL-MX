@@ -1,4 +1,13 @@
 <template>
+  <div
+    class="overlay-frame"
+    :class="{
+      preview: props.previewMode,
+      'has-side-wing': sideWingVisible,
+      'wing-left': sideWingSide === 'left',
+      'wing-right': sideWingSide !== 'left'
+    }"
+  >
   <div ref="overlayShellRef" class="overlay-shell" :class="{ preview: props.previewMode, 'game-text-english': state?.model?.presentation?.language === 'en' }" @pointerdown="handleGlobalPointerDown">
     <div class="overlay-bottom-ornament" aria-hidden="true"></div>
     <div class="market-heading">
@@ -72,7 +81,20 @@
           <strong v-else class="identity-static-name">{{ gameText(state.model.identity?.displayName || state.model.item.name || state.model.item.baseType) }}</strong>
           <span class="identity-meta">{{ identityMetaText }}</span>
         </div>
-        <div v-if="activeFlags.length || currentItemDust" class="identity-side">
+        <div v-if="activeFlags.length || currentItemDust || currentItemSource" class="identity-side">
+          <button
+            v-if="currentItemSource"
+            type="button"
+            class="source-pill"
+            :class="{ active: sideWingVisible }"
+            :title="currentItemSource.badgeTooltip"
+            :aria-expanded="sideWingVisible"
+            @click="toggleSourceWing"
+          >
+            <span class="source-pill-dot" aria-hidden="true"></span>
+            <span class="source-pill-text">{{ currentItemSource.badgeText }}</span>
+            <span class="source-pill-arrow" aria-hidden="true">{{ sideWingVisible ? '‹' : '›' }}</span>
+          </button>
           <div
             v-if="currentItemDust"
             class="dust-pill"
@@ -703,6 +725,19 @@
       </template>
     </div>
   </div>
+  <PriceCheckSourceWing
+    v-if="sideWingVisible"
+    class="overlay-side-wing"
+    :item-source="currentItemSource"
+    :side="sideWingSide"
+    :auto-expand="autoExpandSourceWing"
+    :preview-mode="props.previewMode"
+    :overrides-override="props.previewBossProfitOverrides"
+    @close="collapseSourceWing"
+    @toggle-auto-expand="setAutoExpandSourceWing"
+    @open-boss-profit="openBossProfitFromSource"
+  />
+  </div>
 </template>
 
 <script setup>
@@ -715,6 +750,9 @@ import { useOverlayFontScale } from '@/composables/useOverlayFontScale'
 import { PRICE_CHECK_RARITY_OPTIONS, PRICE_CHECK_STATE_FILTERS, PRICE_CHECK_STAT_TYPES } from '../../../shared/priceCheckMetadata.js'
 import { shouldShowErrorFeedbackButton } from '../../../shared/errorFeedbackPolicy.js'
 import ListingItemPreviewCard from './ListingItemPreviewCard.vue'
+import PriceCheckSourceWing from './PriceCheckSourceWing.vue'
+import { serverStorage } from '../../../shared/serverStorage.js'
+import { SOURCE_WING_AUTO_EXPAND_STORAGE_KEY } from '../../../shared/itemSource.js'
 import { formatAnalysisRulesTag, normalizeAnalysisRulesInfo } from './priceCheckErrorReport.js'
 import { buildPriceCheckErrorGuide } from './priceCheckErrorGuide.js'
 import { clearSelectionForStats, formatPropertyTooltip, formatStatTooltip, priceCheckHabitUi, restoreAutoSelectionForStats } from './priceCheckAutoSelectionUi.js'
@@ -725,7 +763,10 @@ const { AUTO_LEARNABLE_STAT_TYPES, HABIT_PIN_MODES, HABIT_SOURCES, formatRarityH
 const props = defineProps({
   previewMode: { type: Boolean, default: false },
   previewState: { type: Object, default: null },
-  previewOptions: { type: Object, default: null }
+  previewOptions: { type: Object, default: null },
+  previewWingExpanded: { type: Boolean, default: false },
+  previewWingSide: { type: String, default: 'right' },
+  previewBossProfitOverrides: { type: Object, default: null }
 })
 useOverlayFontScale('priceCheck', {
   applyToRoot: !props.previewMode,
@@ -855,6 +896,111 @@ const currentItemDust = computed(() => {
   const dust = state.value?.itemDust
   return dust && Number(dust.currentDust) > 0 ? dust : null
 })
+const currentItemSource = computed(() => {
+  const source = state.value?.itemSource
+  if (!source || source.matched !== true) return null
+  if (state.value?.status === 'identity-required' || state.value?.status === 'idle') return null
+  return source
+})
+
+function readAutoExpandSourceWing() {
+  try {
+    return serverStorage.getItem(SOURCE_WING_AUTO_EXPAND_STORAGE_KEY) === '1'
+  } catch {
+    return false
+  }
+}
+
+const autoExpandSourceWing = ref(readAutoExpandSourceWing())
+const sideWingExpanded = ref(props.previewMode ? Boolean(props.previewWingExpanded) : false)
+const sideWingSide = ref(props.previewMode && props.previewWingSide === 'left' ? 'left' : 'right')
+let lastSourceSignature = ''
+let sideWingSyncSeq = 0
+
+const sideWingVisible = computed(() => Boolean(currentItemSource.value && sideWingExpanded.value))
+
+async function syncSideWing(expanded) {
+  const target = Boolean(expanded && currentItemSource.value)
+  if (props.previewMode) {
+    sideWingExpanded.value = target
+    return
+  }
+  const seq = ++sideWingSyncSeq
+  sideWingExpanded.value = target
+  try {
+    const response = await electronApi.priceCheck.setOverlaySideWing?.({ expanded: target })
+    if (seq !== sideWingSyncSeq) return
+    if (response?.success && response.data) {
+      sideWingExpanded.value = Boolean(response.data.expanded && currentItemSource.value)
+      if (response.data.side === 'left' || response.data.side === 'right') {
+        sideWingSide.value = response.data.side
+      }
+    }
+  } catch {
+    // 窗口未就绪时忽略，避免影响主查价体验
+  }
+}
+
+function toggleSourceWing() {
+  if (!currentItemSource.value) return
+  void syncSideWing(!sideWingExpanded.value)
+}
+
+function collapseSourceWing() {
+  void syncSideWing(false)
+}
+
+function setAutoExpandSourceWing(enabled) {
+  const next = Boolean(enabled)
+  autoExpandSourceWing.value = next
+  try {
+    serverStorage.setItem(SOURCE_WING_AUTO_EXPAND_STORAGE_KEY, next ? '1' : '0')
+  } catch { /* ignore storage quota failure */ }
+  if (next && currentItemSource.value && !sideWingExpanded.value) {
+    void syncSideWing(true)
+  }
+}
+
+async function openBossProfitFromSource(variantId) {
+  if (props.previewMode) return
+  actionError.value = ''
+  try {
+    const response = await electronApi.priceCheck.openMainRoute({
+      target: 'bossProfit',
+      bossId: String(variantId || '').trim()
+    })
+    if (response?.success === false) {
+      actionError.value = response?.error?.message || '打开 Boss 利润页面失败'
+    }
+  } catch (error) {
+    actionError.value = error?.message || '打开 Boss 利润页面失败'
+  }
+}
+
+watch(
+  () => {
+    const src = currentItemSource.value
+    if (!src) return ''
+    const keys = (src.bossProfitMatches || []).map((m) => `${m.variantId}:${m.itemKey}`).join(',')
+    return `${state.value?.status || ''}|${src.itemNameEn || src.itemNameCn}|${keys}`
+  },
+  (sig) => {
+    if (props.previewMode) return
+    if (!sig) {
+      lastSourceSignature = ''
+      if (sideWingExpanded.value) void syncSideWing(false)
+      return
+    }
+    if (sig !== lastSourceSignature) {
+      lastSourceSignature = sig
+      if (autoExpandSourceWing.value) {
+        void syncSideWing(true)
+      } else if (sideWingExpanded.value) {
+        void syncSideWing(false)
+      }
+    }
+  }
+)
 const affixPatchHintText = computed(() => (
   String(state.value?.affixPatchHint?.message || state.value?.model?.affixPatchHint?.message || '').trim()
 ))
@@ -1462,6 +1608,8 @@ async function applySnapshot(snapshot, presentation = null, { fromLoad = false }
   if (!snapshot || snapshot.status === 'idle') {
     expandedListingIds.value = new Set()
     clearHoverPreviewImmediately()
+    lastSourceSignature = ''
+    sideWingExpanded.value = false
     return
   }
   if (!Number.isSafeInteger(displayGeneration)) return
@@ -2200,7 +2348,12 @@ onUnmounted(() => {
 
 <style scoped>
 * { box-sizing: border-box; }
-.overlay-shell { display: flex; flex-direction: column; height: 100vh; color: var(--text-primary); background: var(--app-bg); border: 1px solid var(--overlay-border); border-radius: var(--overlay-radius-md); overflow: hidden; font: var(--overlay-font-size)/1.3 var(--font-ui); animation: none; transition: none; }
+.overlay-frame { display: flex; align-items: stretch; width: 100%; height: 100vh; background: transparent; gap: 0; }
+.overlay-frame.has-side-wing { gap: 8px; }
+.overlay-frame.has-side-wing.wing-left { flex-direction: row-reverse; }
+.overlay-frame.preview { height: 640px; min-height: 0; }
+.overlay-side-wing { flex: 0 0 286px; align-self: flex-start; max-height: 100%; }
+.overlay-shell { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; height: 100vh; color: var(--text-primary); background: var(--app-bg); border: 1px solid var(--overlay-border); border-radius: var(--overlay-radius-md); overflow: hidden; font: var(--overlay-font-size)/1.3 var(--font-ui); animation: none; transition: none; }
 .overlay-shell.preview { height: 640px; min-height: 0; }
 .overlay-shell.preview .content { height: auto; }
 .close-button { -webkit-app-region: no-drag; margin-left: 6px; padding: 0 5px; border: 0; background: transparent; font-size: calc(20px * var(--overlay-font-scale)); }
@@ -2249,7 +2402,13 @@ onUnmounted(() => {
 .identity-meta { padding-left: 6px; font-size: var(--overlay-font-size-xs); }
 .identity strong { color: color-mix(in srgb, var(--brand-color) 78%, white); font-size: var(--overlay-font-size-md); }
 .identity span, small { color: var(--text-secondary); }
-.identity-side { display: flex; min-width: 148px; max-width: 52%; flex: 0 1 auto; flex-direction: column; align-items: flex-end; gap: 4px; text-align: right; }
+.identity-side { display: flex; min-width: 148px; max-width: 56%; flex: 0 1 auto; flex-direction: column; align-items: flex-end; gap: 4px; text-align: right; }
+.source-pill { display: inline-flex; align-items: center; gap: 5px; max-width: 100%; min-height: calc(23px + (var(--overlay-font-scale, 1) - 1) * 5px); padding: 2px 8px; border: 1px solid #8c6738; border-radius: 4px; background: linear-gradient(180deg, rgba(64, 46, 24, 0.88), rgba(36, 25, 13, 0.92)); color: #f6d89c; font-size: var(--overlay-font-size-xs); font-weight: 600; line-height: 1.2; cursor: pointer; text-align: left; }
+.source-pill:hover { border-color: #c29250; background: linear-gradient(180deg, rgba(82, 58, 29, 0.92), rgba(48, 33, 17, 0.95)); color: #ffebc1; }
+.source-pill.active { border-color: #d6a45c; box-shadow: 0 0 0 1px rgba(214, 164, 92, 0.32); color: #fff0cc; }
+.source-pill-dot { flex: none; width: 6px; height: 6px; border-radius: 50%; background: #e6b15c; box-shadow: 0 0 4px rgba(230, 177, 92, 0.72); }
+.source-pill-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.source-pill-arrow { flex: none; color: #cfa25c; font-family: var(--font-numeric); font-size: 13px; line-height: 1; }
 .dust-pill { display: inline-flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 4px 6px; padding: 3px 8px; border: 1px solid rgba(176, 138, 255, 0.45); border-radius: 5px; background: linear-gradient(180deg, rgba(114, 78, 184, 0.24), rgba(68, 46, 118, 0.2)); }
 .dust-icon { flex: 0 0 auto; width: calc(17px * var(--overlay-font-scale, 1)); height: calc(17px * var(--overlay-font-scale, 1)); object-fit: contain; display: block; filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.72)); }
 .dust-pill-value { color: #efe5ff; font-family: var(--font-numeric); font-size: var(--overlay-font-size); font-weight: 700; line-height: 1.2; }

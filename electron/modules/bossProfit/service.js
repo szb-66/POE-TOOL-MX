@@ -538,6 +538,107 @@ export class BossProfitService {
     }
   }
 
+  resolveEffectiveLeagueSync(explicitLeague = '') {
+    const explicit = String(explicitLeague || '').trim()
+    if (explicit) return explicit
+    if (this.getLeague) {
+      const injected = String(this.getLeague(this.server.id) || '').trim()
+      if (injected) return injected
+    }
+    const pcLeague = String(this.priceCheckService?.getStatus?.()?.league || '').trim()
+    if (pcLeague) return pcLeague
+    const authLeague = this.resolveAuthStatus().league
+    if (authLeague) return authLeague
+    if (this.server.id === 'international') {
+      return 'Standard'
+    }
+    const cnLeagues = this.cnPriceDbProvider?.listSnapshotLeagues?.() || []
+    return String(cnLeagues[0]?.id || '').trim()
+  }
+
+  /**
+   * 纯内存只读快照（零网络 I/O、零磁盘阻塞），供查价热路径毫秒级联动 Boss 利润。
+   * 仅读取当前内存已就绪的共享价格库缓存与 30 分钟内有效本服实价缓存。
+   */
+  getCachedSnapshotSync({ league = '', variantIds = null } = {}) {
+    if (!this.tradeCacheLoaded && this.cacheFile) {
+      // 首次未预热本地 trade 缓存文件时仅后台异步预热，绝不阻塞当前同步热路径
+      void this.ensureTradeCacheLoaded().catch(() => {})
+    }
+    const resolvedLeague = this.resolveEffectiveLeagueSync(league)
+    let catalog = null
+    try {
+      if (this.server.id === 'cn') {
+        catalog = this.cnPriceDbProvider?.getCachedCatalogSync?.(resolvedLeague) || null
+      } else {
+        catalog = this.poeNinjaPriceProvider?.getCachedCatalogSync?.(resolvedLeague) || null
+      }
+    } catch {
+      catalog = null
+    }
+
+    const { chaosPerDivine, source: dcRateSource } = this.resolveChaosPerDivine({
+      league: resolvedLeague,
+      catalog
+    })
+    const tradeCacheMap = this.tradeCacheLoaded ? this.getFreshTradeCacheMap(resolvedLeague) : {}
+
+    const scopedKeys = new Set()
+    if (Array.isArray(variantIds) && variantIds.length > 0) {
+      for (const variantId of variantIds) {
+        const variant = findBossVariantById(variantId, BOSS_PROFIT_CATALOG)
+        if (!variant) continue
+        for (const item of [...(variant.tickets || []), ...(variant.drops || [])]) {
+          if (item?.itemKey) scopedKeys.add(item.itemKey)
+        }
+      }
+    }
+
+    const targetEntries = scopedKeys.size > 0
+      ? [...scopedKeys].map((key) => [key, this.catalogItemsByKey.get(key)]).filter(([, item]) => Boolean(item))
+      : [...this.catalogItemsByKey.entries()]
+
+    const priceMap = {}
+    for (const [itemKey, item] of targetEntries) {
+      const cachedTrade = tradeCacheMap[itemKey]
+      const icon = pickIconFromCatalog(item, catalog)
+      if (cachedTrade) {
+        priceMap[itemKey] = {
+          chaosValue: Number(cachedTrade.chaosValue),
+          source: 'trade',
+          provider: `${this.server.id}-trade`,
+          icon: cachedTrade.icon || icon,
+          listingCount: cachedTrade.listingCount ?? null,
+          totalListings: cachedTrade.totalListings ?? null,
+          tradeUrl: cachedTrade.tradeUrl || '',
+          updatedAt: cachedTrade.updatedAt || ''
+        }
+        continue
+      }
+      const matched = matchCatalogPriceForItem(item, catalog, { serverId: this.server.id })
+      if (matched) {
+        priceMap[itemKey] = {
+          ...matched,
+          icon: matched.icon || icon
+        }
+      }
+    }
+
+    const catalogUpdatedAt = String(catalog?.updatedAt || '')
+    return {
+      serverId: this.server.id,
+      serverLabel: this.server.label,
+      league: resolvedLeague,
+      provider: String(catalog?.provider || (this.server.id === 'cn' ? 'cn-price-db' : 'poe.ninja')),
+      chaosPerDivine,
+      dcRateSource,
+      catalogAvailable: Boolean(catalog && catalog.snapshotAvailable !== false),
+      catalogUpdatedAt,
+      catalogStale: Boolean(catalog?.stale),
+      priceMap
+    }
+  }
+
   async resolveEffectiveLeague(explicitLeague = '') {
     const explicit = String(explicitLeague || '').trim()
     if (explicit) return explicit

@@ -2,8 +2,10 @@ import { BrowserWindow, screen } from 'electron'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import {
+  PRICE_CHECK_SIDE_WING_EXTRA_WIDTH,
   cursorInsideBounds,
   getPriceCheckOverlayBounds,
+  getPriceCheckOverlayWingBounds,
   hasLeftPriceCheckIntent
 } from './overlayPosition.js'
 import { PriceCheckOverlaySizeController } from './overlaySize.js'
@@ -37,9 +39,34 @@ function safeClearTimeout(timer) {
 function lockPriceCheckOverlayHeight(window, area) {
   const width = Math.max(1, Math.round(area.width))
   const height = Math.max(1, Math.round(area.height))
-  window.setMinimumSize(1, 1)
-  window.setMaximumSize(width, height)
-  window.setMinimumSize(1, height)
+  window.setMinimumSize?.(1, 1)
+  window.setMaximumSize?.(width, height)
+  window.setMinimumSize?.(1, height)
+}
+
+function resolveOverlayWingBoundsFallback(options) {
+  if (typeof getPriceCheckOverlayWingBounds === 'function') {
+    return getPriceCheckOverlayWingBounds(options)
+  }
+  const { mainBounds = {}, workArea = {}, expanded = false } = options || {}
+  const areaX = Math.round(Number(workArea.x) || 0)
+  const areaY = Math.round(Number(workArea.y) || 0)
+  const areaWidth = Math.max(1, Math.round(Number(workArea.width) || 1920))
+  const areaHeight = Math.max(1, Math.round(Number(workArea.height) || 1040))
+  const mainWidth = Math.min(Math.max(1, Math.round(Number(mainBounds.width) || 560)), areaWidth)
+  const mainX = Math.round(Math.max(areaX, Math.min(Number(mainBounds.x) || areaX, areaX + areaWidth - mainWidth)))
+  if (!expanded) {
+    return { x: mainX, y: areaY, width: mainWidth, height: areaHeight, wingSide: null, wingExtraWidth: 0, mainWidth }
+  }
+  const extra = Math.max(0, Math.round(Number(options?.wingExtraWidth) || 294))
+  const totalWidth = Math.min(areaWidth, mainWidth + extra)
+  const effectiveExtra = Math.max(0, totalWidth - mainWidth)
+  const rightSpace = (areaX + areaWidth) - (mainX + mainWidth)
+  const leftSpace = mainX - areaX
+  const wingSide = rightSpace >= effectiveExtra ? 'right' : (leftSpace >= effectiveExtra ? 'left' : (rightSpace >= leftSpace ? 'right' : 'left'))
+  const desiredX = wingSide === 'left' ? mainX - effectiveExtra : mainX
+  const clampedX = Math.round(Math.max(areaX, Math.min(desiredX, areaX + areaWidth - totalWidth)))
+  return { x: clampedX, y: areaY, width: totalWidth, height: areaHeight, wingSide, wingExtraWidth: effectiveExtra, mainWidth }
 }
 
 export class PriceCheckOverlayManager {
@@ -85,6 +112,8 @@ export class PriceCheckOverlayManager {
       load: loadPriceCheckOverlaySize,
       save: savePriceCheckOverlaySize
     })
+    this.sideWing = { expanded: false, side: null, extraWidth: 0, mainWidth: null }
+    this.programmaticResize = false
   }
 
   clearRenderWatchdog() {
@@ -114,6 +143,8 @@ export class PriceCheckOverlayManager {
     this.rendererMounted = false
     this.immediateRevealPending = false
     this.pendingShowCursor = null
+    this.sideWing = { expanded: false, side: null, extraWidth: 0, mainWidth: null }
+    this.programmaticResize = false
     if (clearSnapshot) this.snapshot = null
     try {
       if (presentation) presentation.destroy()
@@ -208,7 +239,16 @@ export class PriceCheckOverlayManager {
     this.loadingRendered = false
     this.rendererMounted = false
     window.on('will-resize', (_event, newBounds) => {
-      if (this.window !== window) return
+      if (this.window !== window || this.programmaticResize) return
+      if (this.sideWing.expanded && this.sideWing.extraWidth > 0) {
+        const rawWidth = Number(newBounds?.width)
+        if (!Number.isFinite(rawWidth) || rawWidth <= 0) return
+        const mainWidth = Math.max(320, Math.round(rawWidth - this.sideWing.extraWidth))
+        this.sideWing.mainWidth = mainWidth
+        newBounds = { ...newBounds, width: mainWidth }
+      } else if (Number.isFinite(Number(newBounds?.width)) && Number(newBounds.width) > 0) {
+        this.sideWing.mainWidth = Math.round(Number(newBounds.width))
+      }
       this.sizeController.queueUserResize(newBounds)
     })
     window.on('closed', () => {
@@ -225,6 +265,8 @@ export class PriceCheckOverlayManager {
       this.rendererMounted = false
       this.immediateRevealPending = false
       this.pendingShowCursor = null
+      this.sideWing = { expanded: false, side: null, extraWidth: 0, mainWidth: null }
+      this.programmaticResize = false
     })
     window.on('hide', () => {
       if (this.window === window) this.presentation?.syncHidden?.()
@@ -387,15 +429,28 @@ export class PriceCheckOverlayManager {
     const positionCursor = (reposition && this.consumeHotkeyCursor()) || cursor
     const area = screen.getDisplayNearestPoint(positionCursor).workArea
     const created = this.ensureWindow(positionCursor, area)
-    if (!created && reposition) {
+    if (created) {
+      const initialWidth = this.window?.getBounds?.()?.width || this.sizeController.resolve(area).width
+      this.sideWing = { expanded: false, side: null, extraWidth: 0, mainWidth: initialWidth }
+    } else if (reposition) {
       const currentBounds = this.window.getBounds()
-      const width = Math.min(currentBounds.width, area.width)
-      lockPriceCheckOverlayHeight(this.window, area)
-      this.window.setBounds(getPriceCheckOverlayBounds(
-        positionCursor,
-        area,
-        width
-      ))
+      const baseWidth = this.sideWing.mainWidth
+        || (this.sideWing.expanded
+          ? Math.max(320, currentBounds.width - this.sideWing.extraWidth)
+          : currentBounds.width)
+      const width = Math.min(baseWidth, area.width)
+      this.sideWing = { expanded: false, side: null, extraWidth: 0, mainWidth: width }
+      this.programmaticResize = true
+      try {
+        lockPriceCheckOverlayHeight(this.window, area)
+        this.window.setBounds(getPriceCheckOverlayBounds(
+          positionCursor,
+          area,
+          width
+        ))
+      } finally {
+        this.programmaticResize = false
+      }
     }
     const display = this.presentation.beginDisplay()
     this.focusSession.begin()
@@ -508,6 +563,61 @@ export class PriceCheckOverlayManager {
     })
   }
 
+  setSideWingExpanded(expanded, { wingExtraWidth, preferredSide = '' } = {}) {
+    if (!this.isWindowHealthy(this.window)) {
+      this.sideWing = { expanded: false, side: null, extraWidth: 0, mainWidth: this.sideWing.mainWidth }
+      return { ...this.sideWing }
+    }
+    const currentBounds = this.window.getBounds?.()
+    if (!currentBounds) return { ...this.sideWing }
+    const centerPoint = {
+      x: Math.round(currentBounds.x + currentBounds.width / 2),
+      y: Math.round(currentBounds.y + currentBounds.height / 2)
+    }
+    const area = screen.getDisplayNearestPoint(centerPoint)?.workArea || {
+      x: currentBounds.x,
+      y: currentBounds.y,
+      width: currentBounds.width,
+      height: currentBounds.height
+    }
+    const currentMainWidth = this.sideWing.mainWidth
+      || (this.sideWing.expanded && this.sideWing.extraWidth > 0
+        ? Math.max(320, currentBounds.width - this.sideWing.extraWidth)
+        : currentBounds.width)
+    const currentMainX = (this.sideWing.expanded && this.sideWing.side === 'left')
+      ? currentBounds.x + this.sideWing.extraWidth
+      : currentBounds.x
+    const defaultExtra = typeof PRICE_CHECK_SIDE_WING_EXTRA_WIDTH === 'number'
+      ? PRICE_CHECK_SIDE_WING_EXTRA_WIDTH
+      : 294
+    const next = resolveOverlayWingBoundsFallback({
+      mainBounds: { x: currentMainX, width: currentMainWidth },
+      workArea: area,
+      expanded: Boolean(expanded),
+      wingExtraWidth: Number(wingExtraWidth) > 0 ? Number(wingExtraWidth) : defaultExtra,
+      preferredSide
+    })
+    this.programmaticResize = true
+    try {
+      lockPriceCheckOverlayHeight(this.window, area)
+      this.window.setBounds?.({
+        x: next.x,
+        y: next.y,
+        width: next.width,
+        height: next.height
+      })
+    } finally {
+      this.programmaticResize = false
+    }
+    this.sideWing = {
+      expanded: Boolean(expanded && next.wingExtraWidth > 0),
+      side: next.wingSide,
+      extraWidth: next.wingExtraWidth,
+      mainWidth: next.mainWidth
+    }
+    return { ...this.sideWing }
+  }
+
   getState() { return this.snapshot ? structuredClone(this.snapshot) : null }
   getPresentation() {
     return this.snapshot && Number.isSafeInteger(this.displayGeneration)
@@ -538,6 +648,9 @@ export class PriceCheckOverlayManager {
     this.immediateRevealPending = false
     this.pendingShowCursor = null
     this.hotkeyCursor = null
+    if (this.sideWing.expanded) {
+      this.sideWing = { expanded: false, side: null, extraWidth: 0, mainWidth: this.sideWing.mainWidth }
+    }
     if (this.isWindowHealthy(this.window)) {
       // 保持 backgroundThrottling: false（隐藏态前端零动画/零定时器，0 CPU 占用），
       // 隐藏停泊后立即清空为干净轻量骨架帧，杜绝下次弹窗残留上一件物品旧残影。
@@ -581,6 +694,8 @@ export class PriceCheckOverlayManager {
     this.immediateRevealPending = false
     this.pendingShowCursor = null
     this.hotkeyCursor = null
+    this.sideWing = { expanded: false, side: null, extraWidth: 0, mainWidth: null }
+    this.programmaticResize = false
     this.ready = false
     this.loadingRendered = false
     this.rendererMounted = false

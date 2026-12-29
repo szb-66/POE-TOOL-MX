@@ -1247,6 +1247,10 @@ export async function createServices({
       return String(state?.defaultNinjaLeague || '').trim()
     }
   })
+  if (container.priceCheckService) {
+    container.priceCheckService.setBossProfitService?.(container.bossProfitService)
+  }
+  void container.bossProfitService?.ensureTradeCacheLoaded?.().catch(() => {})
 
   container.pobExport = new PobExportService({
     session: poeCnSession,

@@ -28,6 +28,7 @@ import { sanitizeForegroundDiagnostic } from '../../../shared/foregroundDiagnost
 import { syncModelHabitMetadata } from './autoSelect.js'
 import { PriceCheckSelectionHabitStore } from './selectionHabits.js'
 import { computeUniqueDustForModel } from './disenchantDust.js'
+import { resolveItemSourceForModel } from '../../../shared/itemSource.js'
 import { resolveLocalPriceQuote } from './localPriceQuote.js'
 import { createListingLocalizer } from './listingLocalizer.js'
 import { buildListingItemPreview, cleanTradeDisplayText } from './listingPreview.js'
@@ -1236,6 +1237,7 @@ export class PriceCheckService {
     this.cachedDcRateReader = typeof cachedDcRateReader === 'function' ? cachedDcRateReader : null
     this.localPriceCatalogReader = typeof localPriceCatalogReader === 'function' ? localPriceCatalogReader : null
     this.warmLocalPriceCache = typeof warmLocalPriceCache === 'function' ? warmLocalPriceCache : null
+    this.bossProfitService = null
     this.catalogRefresher = catalogRefresher
     this.localizationProvider = localizationProvider
     this.localizationRevisionProvider = localizationRevisionProvider
@@ -1310,6 +1312,33 @@ export class PriceCheckService {
   setLocalPriceProvider({ catalogReader = null, warmCache = null } = {}) {
     if (typeof catalogReader === 'function') this.localPriceCatalogReader = catalogReader
     if (typeof warmCache === 'function') this.warmLocalPriceCache = warmCache
+  }
+
+  setBossProfitService(service = null) {
+    this.bossProfitService = service || null
+  }
+
+  resolveItemSource(model, { league = '' } = {}) {
+    if (!model) return null
+    try {
+      const baseSource = resolveItemSourceForModel(model)
+      if (!baseSource) return null
+      if (baseSource.bossProfitMatches?.length > 0 && typeof this.bossProfitService?.getCachedSnapshotSync === 'function') {
+        const variantIds = baseSource.bossProfitMatches.map((m) => m.variantId)
+        const targetLeague = String(league || this.latest?.league || this.runtime.league || '').trim()
+        const bossProfitContext = this.bossProfitService.getCachedSnapshotSync({
+          league: targetLeague,
+          variantIds
+        })
+        return {
+          ...baseSource,
+          bossProfitContext
+        }
+      }
+      return baseSource
+    } catch {
+      return null
+    }
   }
 
   resolveLocalPrice(model, { rawItemText = '', league = '', dcRate = null } = {}) {
@@ -1794,6 +1823,13 @@ export class PriceCheckService {
     const dustMeta = Object.prototype.hasOwnProperty.call(rest, 'model')
       ? { itemDust: rest.model ? computeUniqueDustForModel(rest.model) : null }
       : {}
+    const sourceMeta = Object.prototype.hasOwnProperty.call(rest, 'model')
+      ? {
+          itemSource: rest.model
+            ? this.resolveItemSource(rest.model, { league: rest.league || this.latest?.league || this.runtime.league })
+            : null
+        }
+      : {}
     const progressMeta = rest.status !== undefined
       && rest.status !== 'loading'
       && !Object.prototype.hasOwnProperty.call(rest, 'loadingProgress')
@@ -1802,6 +1838,7 @@ export class PriceCheckService {
     return {
       ...rest,
       ...dustMeta,
+      ...sourceMeta,
       ...errorMeta,
       ...progressMeta,
       shortcut: this.runtime.shortcut,
@@ -3614,6 +3651,16 @@ export class PriceCheckService {
     this.cancelActiveRequest()
     this.overlay?.close?.(reason)
     return { closed: true }
+  }
+
+  setOverlaySideWing(payload = {}) {
+    if (typeof this.overlay?.setSideWingExpanded !== 'function') {
+      return { expanded: false, side: null, extraWidth: 0, mainWidth: 0 }
+    }
+    return this.overlay.setSideWingExpanded(Boolean(payload?.expanded), {
+      wingExtraWidth: Number(payload?.wingExtraWidth) || undefined,
+      preferredSide: String(payload?.preferredSide || '')
+    })
   }
 
   destroyOverlay() {

@@ -618,10 +618,14 @@ contextBridge.exposeInMainWorld('electronAPI', {
   removePriceCheckHabit: (payload) => ipcRenderer.invoke('price-check-habits-remove', payload),
   resetPriceCheckHabits: (payload) => ipcRenderer.invoke('price-check-habits-reset', payload),
   closePriceCheckOverlay: () => ipcRenderer.invoke('price-check-overlay-close'),
+  setPriceCheckOverlaySideWing: (payload) => ipcRenderer.invoke('price-check-overlay-side-wing', payload),
   openPriceCheckOfficial: () => ipcRenderer.invoke('price-check-open-official'),
   travelPriceCheckToHideout: (payload) => ipcRenderer.invoke('price-check-travel-to-hideout', payload),
   retryPriceCheckCapture: () => ipcRenderer.invoke('price-check-retry-capture'),
-  openPriceCheckMainRoute: (target) => ipcRenderer.invoke('price-check-open-main-route', String(target || '')),
+  openPriceCheckMainRoute: (target) => ipcRenderer.invoke(
+    'price-check-open-main-route',
+    target && typeof target === 'object' ? target : String(target || '')
+  ),
   onPriceCheckNavigateMain: (callback) => {
     const listener = (_event, route) => callback(route)
     ipcRenderer.on('price-check:navigate-main', listener)

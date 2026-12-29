@@ -755,6 +755,7 @@
           :auth-league="authLeague"
           :can-market-check="canMarketCheck"
           :price-unit="priceUnit"
+          :focused-boss-id="focusedBossId"
           @rate-change="onBossProfitRateChange"
           @view-mode-change="onBossProfitViewModeChange"
           @go-account-settings="goAccountSettings"
@@ -822,7 +823,13 @@ const VALUABLE_BASES_TABS = [
 ]
 const VALID_TAB_NAMES = new Set(VALUABLE_BASES_TABS.map((t) => t.name))
 const initialRouteTab = String(route.query?.tab || '').trim()
-const activeTab = ref(VALID_TAB_NAMES.has(initialRouteTab) ? initialRouteTab : 'bases')
+const initialRouteBossId = String(route.query?.bossId || '').trim()
+const activeTab = ref(
+  VALID_TAB_NAMES.has(initialRouteTab)
+    ? initialRouteTab
+    : (initialRouteBossId ? 'boss-profit' : 'bases')
+)
+const focusedBossId = computed(() => String(route.query?.bossId || '').trim())
 const pageShellRef = ref(null)
 const bossProfitViewMode = ref('detail')
 const isBossProfitSplitMode = computed(() => activeTab.value === 'boss-profit' && bossProfitViewMode.value === 'detail')
@@ -1021,10 +1028,13 @@ function onBossProfitRateChange(payload) {
   bossProfitChaosPerDivine.value = Number(payload?.chaosPerDivine) || 0
 }
 
-watch(() => route.query?.tab, (tab) => {
-  const normalized = String(tab || '').trim()
-  if (VALID_TAB_NAMES.has(normalized) && activeTab.value !== normalized) {
-    activeTab.value = normalized
+watch(() => [route.query?.tab, route.query?.bossId], ([tab, bossId]) => {
+  const normalizedTab = String(tab || '').trim()
+  const normalizedBossId = String(bossId || '').trim()
+  if (VALID_TAB_NAMES.has(normalizedTab) && activeTab.value !== normalizedTab) {
+    activeTab.value = normalizedTab
+  } else if (normalizedBossId && activeTab.value !== 'boss-profit') {
+    activeTab.value = 'boss-profit'
   }
 })
 
