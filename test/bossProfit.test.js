@@ -16,7 +16,10 @@ import {
 import {
   calculateAllBossProfits,
   calculateBossVariantProfit,
+  evaluateBossSnapshotUpdate,
   formatDurationCompact,
+  hasPricedBossEntries,
+  isPricedBossQuoteEntry,
   overrideEntryKey,
   parseDurationToSeconds,
   parsePriceInputToChaos
@@ -1102,4 +1105,121 @@ test('Boss 利润图标优先级与降级：优先价格库/市集 icon，失败
     ),
     ''
   )
+})
+
+test('P1-1 回归：注入 uniqueItemImages 后刷新彻底失败不污染 priceMap、保留旧缓存且冷失败不误报沿用缓存', async () => {
+  const uniqueCatalog = JSON.parse(
+    readFileSync(new URL('../electron/assets/unique-items/catalog.json', import.meta.url), 'utf8')
+  )
+
+  let shouldFail = false
+  const cnCatalog = buildCnPriceCatalogFromSnapshot({
+    schemaVersion: 1,
+    generatedAt: '2026-12-29T09:00:00.000Z',
+    currency: {
+      scope: 'current_challenge',
+      divineChaosRate: 336,
+      items: [
+        { name: '神圣石', engname: 'Divine Orb', chaos: 336 },
+        { name: '灭界碎片', engname: 'Devouring Fragment', chaos: 155 },
+        { name: '冲突石', engname: 'Orb of Conflict', chaos: 120 }
+      ]
+    },
+    itemsByLeague: {}
+  }, { league: 'S31赛季' })
+
+  const service = new BossProfitService({
+    server: { id: 'cn' },
+    uniqueItemImages: { catalog: uniqueCatalog },
+    cnPriceDbProvider: {
+      fetchLeaguePrices: async () => {
+        if (shouldFail) throw new Error('DNS 解析失败')
+        return cnCatalog
+      }
+    },
+    getLeague: () => 'S31赛季'
+  })
+
+  // 1. 首次成功拉取：有效价格条目存在，且 iconMap 包含 99 条本地传奇快照图标
+  const okSnap = await service.getSnapshot({ forceRefresh: false })
+  assert.equal(okSnap.refreshFailed, false)
+  assert.equal(hasPricedBossEntries(okSnap.priceMap), true)
+  assert.equal(Object.keys(okSnap.iconMap || {}).length, 99)
+
+  // 2. 已有缓存后手动刷新彻底失败：priceMap 绝不混入无价图标壳，keepPreviousOnHardFail 为 true
+  shouldFail = true
+  const hardFailSnap = await service.getSnapshot({ forceRefresh: true })
+  assert.equal(hardFailSnap.refreshFailed, true)
+  assert.equal(hardFailSnap.snapshotAvailable, false)
+  assert.deepEqual(hardFailSnap.priceMap, {}, '硬失败空目录时绝不能向 priceMap 注入无价图标条目')
+  assert.equal(hasPricedBossEntries(hardFailSnap.priceMap), false)
+  assert.equal(Object.keys(hardFailSnap.iconMap || {}).length, 99, '纯图标映射应经独立 iconMap 下发')
+
+  const warmEval = evaluateBossSnapshotUpdate({
+    existingPriceMap: okSnap.priceMap,
+    incomingData: hardFailSnap
+  })
+  assert.equal(warmEval.hadExistingPrices, true)
+  assert.equal(warmEval.hasIncomingPrices, false)
+  assert.equal(warmEval.keepPreviousOnHardFail, true)
+  assert.equal(warmEval.hasCachedData, true)
+  const warmFb = buildMarketRefreshFeedback(hardFailSnap, {
+    ok: true,
+    hasCachedData: warmEval.hasCachedData,
+    sourceLabel: '国服价格库'
+  })
+  assert.match(warmFb.message, /沿用上次缓存/)
+  assert.equal(warmFb.cooldownSeconds, 0)
+
+  // 3. 冷启动无缓存时刷新彻底失败：hasCachedData 必须为 false，忠实报错不误判为沿用缓存
+  const coldEval = evaluateBossSnapshotUpdate({
+    existingPriceMap: {},
+    incomingData: hardFailSnap
+  })
+  assert.equal(coldEval.hadExistingPrices, false)
+  assert.equal(coldEval.hasIncomingPrices, false)
+  assert.equal(coldEval.keepPreviousOnHardFail, false)
+  assert.equal(coldEval.hasCachedData, false)
+  const coldFb = buildMarketRefreshFeedback(hardFailSnap, {
+    ok: true,
+    hasCachedData: coldEval.hasCachedData,
+    sourceLabel: '国服价格库'
+  })
+  assert.doesNotMatch(coldFb.message, /沿用上次缓存/, '冷启动无缓存失败绝不能误报已沿用上次缓存')
+  assert.match(coldFb.message, /DNS 解析失败/)
+  assert.equal(coldFb.cooldownSeconds, 0)
+
+  // 即使冷启动彻底失败，经由 iconMap 仍可完整渲染 36 Boss 主门票与 173 件物品图标
+  const coldRows = calculateAllBossProfits(BOSS_PROFIT_CATALOG, {
+    priceMap: hardFailSnap.priceMap,
+    iconMap: hardFailSnap.iconMap,
+    chaosPerDivine: hardFailSnap.chaosPerDivine
+  })
+  const uberEaterCold = coldRows.find((r) => r.id === 'eater:uber')
+  assert.match(resolveBossItemIcon(uberEaterCold.drops.find((d) => d.itemKey === 'unique:nimis')), /^price-check-image:\/\/snapshot\/unique-/)
+  assert.ok(resolveBossPrimaryTicketIcon(uberEaterCold))
+
+  // 4. 双重护栏：即便上游硬塞 99 条 source='unpriced' 无价壳，也不得触发清空旧缓存或误报有缓存
+  const shellOnlyMap = Object.fromEntries(
+    Object.entries(hardFailSnap.iconMap).map(([k, v]) => [k, { chaosValue: null, source: 'unpriced', ...v }])
+  )
+  assert.equal(isPricedBossQuoteEntry(Object.values(shellOnlyMap)[0]), false)
+  assert.equal(hasPricedBossEntries(shellOnlyMap), false)
+  const shellWarmEval = evaluateBossSnapshotUpdate({
+    existingPriceMap: okSnap.priceMap,
+    incomingData: { refreshFailed: true, priceMap: shellOnlyMap }
+  })
+  assert.equal(shellWarmEval.keepPreviousOnHardFail, true)
+  const shellColdEval = evaluateBossSnapshotUpdate({
+    existingPriceMap: shellOnlyMap,
+    incomingData: { refreshFailed: true, priceMap: shellOnlyMap }
+  })
+  assert.equal(shellColdEval.hadExistingPrices, false)
+  assert.equal(shellColdEval.hasCachedData, false)
+
+  // 5. BossProfitPanel.vue 源码契约：使用解耦后的有效价格判定，不再以 Object.keys(priceMap).length 误判
+  const panelSrc = readFileSync(new URL('../src/domains/valuableBases/BossProfitPanel.vue', import.meta.url), 'utf8')
+  assert.match(panelSrc, /evaluateBossSnapshotUpdate/)
+  assert.match(panelSrc, /hasPricedBossEntries\(priceMap\)/)
+  assert.doesNotMatch(panelSrc, /const hadExistingPrices = Object\.keys\(priceMap\)\.length > 0/)
 })

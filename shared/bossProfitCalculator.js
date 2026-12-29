@@ -88,14 +88,54 @@ export function formatDurationCompact(seconds) {
 }
 
 /**
+ * 判断单条报价是否为有效已计价条目（彻底排除纯图标/待核价空壳条目）。
+ */
+export function isPricedBossQuoteEntry(entry) {
+  if (!entry || typeof entry !== 'object') return false
+  const src = String(entry.source || '')
+  const val = Number(entry.chaosValue)
+  return (src === 'catalog' || src === 'trade') && Number.isFinite(val) && val > 0
+}
+
+/**
+ * 判断 priceMap 是否包含至少一条真实有效价格（用于刷新失败回退缓存判定，不受纯图标条影响）。
+ */
+export function hasPricedBossEntries(priceMap) {
+  if (!priceMap || typeof priceMap !== 'object') return false
+  return Object.values(priceMap).some((entry) => isPricedBossQuoteEntry(entry))
+}
+
+/**
+ * 解析快照更新策略：将纯图标映射补齐与「是否保留上次有效价格缓存 / 是否存在缓存数据」解耦。
+ */
+export function evaluateBossSnapshotUpdate({ existingPriceMap = {}, incomingData = {} } = {}) {
+  const hadExistingPrices = hasPricedBossEntries(existingPriceMap)
+  const incomingPriceMap = incomingData?.priceMap && typeof incomingData.priceMap === 'object'
+    ? incomingData.priceMap
+    : {}
+  const hasIncomingPrices = hasPricedBossEntries(incomingPriceMap)
+  const keepPreviousOnHardFail = Boolean(incomingData?.refreshFailed && !hasIncomingPrices && hadExistingPrices)
+  const hasCachedData = hadExistingPrices || hasIncomingPrices
+  return {
+    hadExistingPrices,
+    hasIncomingPrices,
+    keepPreviousOnHardFail,
+    hasCachedData
+  }
+}
+
+/**
  * 解析单件物品的最终生效单价与来源标签：
  * 优先级：manual（本地手改） > trade（本服实价缓存） > catalog（共享价格库，盲盒/特例禁用） > unpriced（待核价）。
  */
-export function resolveItemEffectivePrice(item, { priceMap = {}, itemPrices = {} } = {}) {
+export function resolveItemEffectivePrice(item, { priceMap = {}, itemPrices = {}, iconMap = {} } = {}) {
   const itemKey = String(item?.itemKey || '')
   const policy = String(item?.pricingPolicy || 'catalog_exact')
   const manualVal = itemPrices && Object.hasOwn(itemPrices, itemKey) ? Number(itemPrices[itemKey]) : NaN
   const quote = priceMap?.[itemKey] || null
+  const iconEntry = iconMap?.[itemKey] || null
+  const resolvedIcon = String(quote?.icon || iconEntry?.icon || '')
+  const resolvedFallbackIcon = String(quote?.fallbackIcon || iconEntry?.fallbackIcon || '')
 
   if (Number.isFinite(manualVal) && manualVal >= 0) {
     return {
@@ -107,8 +147,8 @@ export function resolveItemEffectivePrice(item, { priceMap = {}, itemPrices = {}
       totalListings: quote?.totalListings ?? null,
       updatedAt: quote?.updatedAt || '',
       tradeUrl: quote?.tradeUrl || '',
-      icon: quote?.icon || '',
-      fallbackIcon: quote?.fallbackIcon || ''
+      icon: resolvedIcon,
+      fallbackIcon: resolvedFallbackIcon
     }
   }
 
@@ -126,8 +166,8 @@ export function resolveItemEffectivePrice(item, { priceMap = {}, itemPrices = {}
         totalListings: quote.totalListings ?? null,
         updatedAt: quote.updatedAt || '',
         tradeUrl: quote.tradeUrl || '',
-        icon: quote.icon || '',
-        fallbackIcon: quote.fallbackIcon || ''
+        icon: resolvedIcon,
+        fallbackIcon: resolvedFallbackIcon
       }
     }
   }
@@ -141,13 +181,14 @@ export function resolveItemEffectivePrice(item, { priceMap = {}, itemPrices = {}
     totalListings: quote?.totalListings ?? null,
     updatedAt: quote?.updatedAt || '',
     tradeUrl: quote?.tradeUrl || '',
-    icon: quote?.icon || '',
-    fallbackIcon: quote?.fallbackIcon || ''
+    icon: resolvedIcon,
+    fallbackIcon: resolvedFallbackIcon
   }
 }
 
 export function calculateBossVariantProfit(variant, {
   priceMap = {},
+  iconMap = {},
   overrides = {},
   chaosPerDivine = 0,
   minDropChaos = 0
@@ -171,7 +212,7 @@ export function calculateBossVariantProfit(variant, {
     const customAmount = Object.hasOwn(ticketAmounts, amountKey) ? Number(ticketAmounts[amountKey]) : NaN
     const isManualAmount = Number.isFinite(customAmount) && customAmount >= 0
     const amount = isManualAmount ? customAmount : Number(t.amount || 0)
-    const resolved = resolveItemEffectivePrice(t, { priceMap, itemPrices })
+    const resolved = resolveItemEffectivePrice(t, { priceMap, itemPrices, iconMap })
     const totalChaos = resolved.isPriced ? round(resolved.unitChaos * amount, 4) : 0
 
     if (!resolved.isPriced && amount > 0) unpricedTicketCount += 1
@@ -207,7 +248,7 @@ export function calculateBossVariantProfit(variant, {
     const customRate = Object.hasOwn(dropRates, rateKey) ? Number(dropRates[rateKey]) : NaN
     const isManualRate = Number.isFinite(customRate) && customRate >= 0
     const effectiveDropRatePct = isManualRate ? customRate : Number(d.dropRatePct || 0)
-    const resolved = resolveItemEffectivePrice(d, { priceMap, itemPrices })
+    const resolved = resolveItemEffectivePrice(d, { priceMap, itemPrices, iconMap })
     const ignoredByThreshold = Boolean(threshold > 0 && resolved.isPriced && resolved.unitChaos < threshold)
 
     if (resolved.isManualPrice || isManualRate) hasManualOverrides = true

@@ -129,7 +129,7 @@
           @row-click="selectBoss"
           @sort-change="onRankSortChange"
         >
-          <el-table-column label="Boss" min-width="168">
+          <el-table-column label="Boss" min-width="156">
             <template #default="{ row }">
               <div class="bp-boss-cell">
                 <div
@@ -180,7 +180,7 @@
           <el-table-column
             prop="ticketCostChaos"
             label="门票"
-            width="76"
+            width="74"
             align="right"
             sortable="custom"
             :sort-orders="['descending', 'ascending', null]"
@@ -193,7 +193,7 @@
           <el-table-column
             prop="expectedValueChaos"
             label="期望产出"
-            width="80"
+            width="78"
             align="right"
             sortable="custom"
             :sort-orders="['descending', 'ascending', null]"
@@ -206,7 +206,7 @@
           <el-table-column
             prop="profitChaos"
             label="净利润"
-            width="84"
+            width="82"
             align="right"
             sortable="custom"
             :sort-orders="['descending', 'ascending', null]"
@@ -221,7 +221,7 @@
           <el-table-column
             prop="roiPct"
             label="ROI"
-            width="74"
+            width="72"
             align="right"
             sortable="custom"
             :sort-orders="['descending', 'ascending', null]"
@@ -407,7 +407,7 @@
           stripe
           class="bp-table bp-items-table"
         >
-          <el-table-column label="掉落物品" min-width="176">
+          <el-table-column label="掉落物品" min-width="160">
             <template #default="{ row }">
               <div class="bp-item-cell" :class="{ 'is-ignored': row.ignoredByThreshold }">
                 <div
@@ -445,7 +445,7 @@
             </template>
           </el-table-column>
 
-          <el-table-column label="掉率" width="84" align="right" class-name="bp-action-col">
+          <el-table-column label="掉率" width="78" align="right" class-name="bp-action-col">
             <template #default="{ row }">
               <div class="bp-inline-edit">
                 <el-input
@@ -462,7 +462,7 @@
             </template>
           </el-table-column>
 
-          <el-table-column label="单价 (C/D)" width="102" align="right">
+          <el-table-column label="单价 (C/D)" width="94" align="right">
             <template #default="{ row }">
               <el-input
                 :model-value="priceDraft(row)"
@@ -477,7 +477,7 @@
             </template>
           </el-table-column>
 
-          <el-table-column label="单次期望" width="78" align="right">
+          <el-table-column label="单次期望" width="74" align="right">
             <template #default="{ row }">
               <span class="mono-num" :class="{ 'bp-muted': row.ignoredByThreshold || !row.isPriced }">
                 {{ row.ignoredByThreshold ? '0 C' : (row.isPriced ? formatPriceCell(row.expectedChaos) : '--') }}
@@ -485,7 +485,7 @@
             </template>
           </el-table-column>
 
-          <el-table-column label="来源 / 核价" width="112" align="right" class-name="bp-action-col">
+          <el-table-column label="来源 / 核价" width="106" align="right" class-name="bp-action-col">
             <template #default="{ row }">
               <div class="bp-source-actions">
                 <el-tag
@@ -520,7 +520,7 @@
           stripe
           class="bp-table bp-items-table"
         >
-          <el-table-column label="门票物品" min-width="176">
+          <el-table-column label="门票物品" min-width="160">
             <template #default="{ row }">
               <div class="bp-item-cell">
                 <div
@@ -552,7 +552,7 @@
             </template>
           </el-table-column>
 
-          <el-table-column label="数量" width="70" align="right">
+          <el-table-column label="数量" width="64" align="right">
             <template #default="{ row }">
               <el-input
                 :model-value="ticketAmountDraft(selectedBoss.id, row)"
@@ -566,7 +566,7 @@
             </template>
           </el-table-column>
 
-          <el-table-column label="单价 (C/D)" width="102" align="right">
+          <el-table-column label="单价 (C/D)" width="94" align="right">
             <template #default="{ row }">
               <el-input
                 :model-value="priceDraft(row)"
@@ -581,13 +581,13 @@
             </template>
           </el-table-column>
 
-          <el-table-column label="小计" width="78" align="right">
+          <el-table-column label="小计" width="74" align="right">
             <template #default="{ row }">
               <span class="mono-num">{{ row.isPriced ? formatPriceCell(row.totalChaos) : '--' }}</span>
             </template>
           </el-table-column>
 
-          <el-table-column label="来源 / 核价" width="112" align="right" class-name="bp-action-col">
+          <el-table-column label="来源 / 核价" width="106" align="right" class-name="bp-action-col">
             <template #default="{ row }">
               <div class="bp-source-actions">
                 <el-tag
@@ -788,7 +788,9 @@ import { serverStorage } from '../../../shared/serverStorage.js'
 import { BOSS_CATEGORIES, BOSS_PROFIT_CATALOG } from '../../../shared/bossProfitCatalog.js'
 import {
   calculateAllBossProfits,
+  evaluateBossSnapshotUpdate,
   formatDurationCompact,
+  hasPricedBossEntries,
   overrideEntryKey,
   parseDurationToSeconds,
   parsePriceInputToChaos
@@ -834,6 +836,7 @@ const snapshotMeta = reactive({
   warnings: []
 })
 const priceMap = reactive({})
+const iconMap = reactive({})
 
 // 筛选与视图状态
 const viewMode = ref('detail')
@@ -967,6 +970,7 @@ function persistOverrides() {
 
 const allRows = computed(() => calculateAllBossProfits(BOSS_PROFIT_CATALOG, {
   priceMap,
+  iconMap,
   overrides,
   chaosPerDivine: activeChaosPerDivine.value,
   minDropChaos: minDropChaos.value
@@ -1295,7 +1299,7 @@ function startCooldown(seconds) {
 async function loadSnapshot({ forceRefresh = false } = {}) {
   if (forceRefresh && loadingSnapshot.value) return
   const startedAt = Date.now()
-  const hadExistingPrices = Object.keys(priceMap).length > 0
+  const hadExistingPrices = hasPricedBossEntries(priceMap)
   loadingSnapshot.value = true
   snapshotError.value = ''
   try {
@@ -1322,7 +1326,17 @@ async function loadSnapshot({ forceRefresh = false } = {}) {
     }
     const data = res.data || {}
     const incomingEntries = Object.entries(data.priceMap || {})
-    const keepPreviousOnHardFail = Boolean(data.refreshFailed && incomingEntries.length === 0 && hadExistingPrices)
+    const incomingIcons = Object.entries(data.iconMap || {})
+    const { keepPreviousOnHardFail, hasCachedData } = evaluateBossSnapshotUpdate({
+      existingPriceMap: priceMap,
+      incomingData: data
+    })
+
+    for (const [k, v] of incomingIcons) {
+      if (v && (v.icon || v.fallbackIcon)) {
+        iconMap[k] = v
+      }
+    }
 
     if (!keepPreviousOnHardFail) {
       snapshotMeta.league = String(data.league || '')
@@ -1350,7 +1364,7 @@ async function loadSnapshot({ forceRefresh = false } = {}) {
     if (forceRefresh) {
       const feedback = buildMarketRefreshFeedback(data, {
         ok: true,
-        hasCachedData: hadExistingPrices || incomingEntries.length > 0,
+        hasCachedData,
         sourceLabel: isInternational.value ? 'poe.ninja' : '国服价格库',
         timeText: formatTime(snapshotMeta.updatedAt)
       })
@@ -1566,12 +1580,12 @@ onUnmounted(() => {
 
 .bp-split-layout {
   display: grid;
-  grid-template-columns: minmax(464px, 1.08fr) minmax(468px, 1.22fr);
+  grid-template-columns: minmax(464px, 1fr) minmax(540px, 1.18fr);
   gap: 12px;
   align-items: start;
 }
 
-@media (max-width: 1080px) {
+@media (max-width: 1160px) {
   .bp-split-layout {
     grid-template-columns: 1fr;
   }
@@ -1586,7 +1600,7 @@ onUnmounted(() => {
 
 .bp-detail-card {
   :deep(.el-card__body) {
-    padding: 14px;
+    padding: 12px;
     display: flex;
     flex-direction: column;
     gap: 12px;
@@ -1601,8 +1615,8 @@ onUnmounted(() => {
   }
 
   :deep(.cell) {
-    padding-left: 8px;
-    padding-right: 8px;
+    padding-left: 6px;
+    padding-right: 6px;
   }
 
   :deep(.bp-action-col .cell) {
@@ -1636,14 +1650,14 @@ onUnmounted(() => {
 .bp-boss-cell {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 7px;
   min-width: 0;
 }
 
 .bp-boss-icon-box {
-  width: 30px;
-  height: 30px;
-  flex: 0 0 30px;
+  width: 28px;
+  height: 28px;
+  flex: 0 0 28px;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -1875,7 +1889,7 @@ onUnmounted(() => {
 .bp-item-cell {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
   min-width: 0;
 
   &.is-ignored {
@@ -1884,9 +1898,9 @@ onUnmounted(() => {
 }
 
 .bp-item-icon-box {
-  width: 34px;
-  height: 34px;
-  flex: 0 0 34px;
+  width: 32px;
+  height: 32px;
+  flex: 0 0 32px;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -1995,15 +2009,15 @@ onUnmounted(() => {
 }
 
 .bp-rate-pct-input {
-  width: 50px;
+  width: 46px;
 }
 
 .bp-amt-input {
-  width: 50px;
+  width: 46px;
 }
 
 .bp-price-input {
-  width: 82px;
+  width: 78px;
 }
 
 .is-overridden {
@@ -2023,7 +2037,7 @@ onUnmounted(() => {
   display: inline-flex;
   align-items: center;
   justify-content: flex-end;
-  gap: 6px;
+  gap: 5px;
 }
 
 .bp-source-tag {

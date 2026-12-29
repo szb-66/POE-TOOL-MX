@@ -693,16 +693,22 @@ export class BossProfitService {
     const tradeCacheMap = this.getFreshTradeCacheMap(resolvedLeague)
 
     const priceMap = {}
+    const iconMap = {}
+    const hasValidCatalog = Boolean(catalog && snapshotAvailable)
     for (const [itemKey, item] of this.catalogItemsByKey.entries()) {
       const cachedTrade = tradeCacheMap[itemKey]
       if (cachedTrade) {
         const { icon, fallbackIcon } = this.resolveItemIcons(item, catalog, cachedTrade.icon)
+        const resolvedFallback = fallbackIcon || String(cachedTrade.fallbackIcon || '')
+        if (icon || resolvedFallback) {
+          iconMap[itemKey] = { icon, fallbackIcon: resolvedFallback }
+        }
         priceMap[itemKey] = {
           chaosValue: Number(cachedTrade.chaosValue),
           source: 'trade',
           provider: `${this.server.id}-trade`,
           icon,
-          fallbackIcon: fallbackIcon || String(cachedTrade.fallbackIcon || ''),
+          fallbackIcon: resolvedFallback,
           listingCount: cachedTrade.listingCount ?? null,
           totalListings: cachedTrade.totalListings ?? null,
           tradeUrl: cachedTrade.tradeUrl || '',
@@ -714,6 +720,9 @@ export class BossProfitService {
       const matched = matchCatalogPriceForItem(item, catalog, { serverId: this.server.id })
       if (matched) {
         const { icon, fallbackIcon } = this.resolveItemIcons(item, catalog, matched.icon)
+        if (icon || fallbackIcon) {
+          iconMap[itemKey] = { icon, fallbackIcon }
+        }
         priceMap[itemKey] = {
           ...matched,
           icon,
@@ -721,17 +730,22 @@ export class BossProfitService {
         }
       } else {
         const { icon, fallbackIcon } = this.resolveItemIcons(item, catalog)
-        if (icon) {
-          priceMap[itemKey] = {
-            chaosValue: null,
-            source: 'unpriced',
-            provider: '',
-            icon,
-            fallbackIcon,
-            listingCount: null,
-            totalListings: null,
-            tradeUrl: '',
-            updatedAt: ''
+        if (icon || fallbackIcon) {
+          iconMap[itemKey] = { icon, fallbackIcon }
+          // 仅当价格目录有效且未处于刷新失败空目录态时才将无价图标条目附入 priceMap，
+          // 彻底解耦纯图标映射与有效价格目录/缓存保留判定。
+          if (hasValidCatalog && !refreshFailed) {
+            priceMap[itemKey] = {
+              chaosValue: null,
+              source: 'unpriced',
+              provider: '',
+              icon,
+              fallbackIcon,
+              listingCount: null,
+              totalListings: null,
+              tradeUrl: '',
+              updatedAt: ''
+            }
           }
         }
       }
@@ -762,7 +776,8 @@ export class BossProfitService {
       warnings,
       tradeCacheTtlMs: this.tradeCacheTtlMs,
       auth: this.resolveAuthStatus(),
-      priceMap
+      priceMap,
+      iconMap
     }
   }
 
