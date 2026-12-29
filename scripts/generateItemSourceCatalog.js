@@ -401,7 +401,7 @@ function loadMapTrackerMapNames() {
     const pairRe = /"([^"]+)"\s*:\s*"([^"]+)"/g
     let m
     while ((m = pairRe.exec(mapNamesMatch[1])) !== null) {
-      const camel = m[1]
+      const camel = m[1].replace(/_+$/, '')
       const cn = m[2]
       const spaced = camel.replace(/([a-z])([A-Z])/g, '$1 $2')
       map.set(normalizeLookupKey(camel), cn)
@@ -410,6 +410,114 @@ function loadMapTrackerMapNames() {
     }
   }
   return map
+}
+
+function extractTrailingParenName(text = '') {
+  const match = String(text || '').match(/[（(]([^）)]+)[）)]\s*$/)
+  return match ? match[1].trim() : ''
+}
+
+/**
+ * 从国服与国际服官方交易目录（catalog.json ↔ catalog.international.json）自动提取
+ * 100% 官方权威国服简体地图/区域与通货/命运卡名称映射：
+ * 1. 按数字地图 ID 精确对齐的 145 张异界地图（blighted / uberblighted / scrying_orb）；
+ * 2. 按索引精确对齐的 31 张传奇地图（category='map' && unique && discriminator='map'）；
+ * 3. currencyLabels 中按官方 ID 对齐的特殊地图/区域（如 Vaal Temple Map -> 瓦尔密殿、Simulacrum -> 梦魇拟像）。
+ */
+export function loadOfficialCatalogAreaNames({
+  cnCatalogPath = CN_CATALOG_PATH,
+  enCatalogPath = EN_CATALOG_PATH
+} = {}) {
+  const map = new Map()
+  if (!fs.existsSync(cnCatalogPath) || !fs.existsSync(enCatalogPath)) return map
+
+  const cnCatalog = JSON.parse(fs.readFileSync(cnCatalogPath, 'utf8'))
+  const enCatalog = JSON.parse(fs.readFileSync(enCatalogPath, 'utf8'))
+
+  const register = (en, cn, source) => {
+    const enVal = String(en || '').trim()
+    const cnVal = String(cn || '').trim()
+    if (!enVal || !cnVal || !/[\u3400-\u9fff]/u.test(cnVal)) return
+    const key = normalizeLookupKey(enVal)
+    if (!key || map.has(key)) return
+    map.set(key, { en: enVal, cn: cnVal, source })
+  }
+
+  // 1. 按官方数字 ID 精确对齐异界地图（菌潮地图 / 菌潮灭绝地图 / 占卜球）
+  const cnByNumericId = new Map()
+  const enByNumericId = new Map()
+  const MAP_ID_DISCRIMINATORS = new Set(['blighted', 'uberblighted', 'scrying_orb'])
+  for (const item of cnCatalog.items || []) {
+    if (!MAP_ID_DISCRIMINATORS.has(item.discriminator) || !/^\d+$/.test(String(item.name || ''))) continue
+    const cnName = extractTrailingParenName(item.text)
+    if (cnName && !cnByNumericId.has(item.name)) cnByNumericId.set(item.name, cnName)
+  }
+  for (const item of enCatalog.items || []) {
+    if (!MAP_ID_DISCRIMINATORS.has(item.discriminator) || !/^\d+$/.test(String(item.name || ''))) continue
+    const enName = extractTrailingParenName(item.text)
+    if (enName && !enByNumericId.has(item.name)) enByNumericId.set(item.name, enName)
+  }
+  for (const [id, enName] of enByNumericId.entries()) {
+    const cnName = cnByNumericId.get(id)
+    if (cnName) register(enName, cnName, `catalog.json#${id}`)
+  }
+
+  // 2. 按官方顺序对齐传奇地图（category='map' && unique && discriminator='map'）
+  const cnUniqueMaps = (cnCatalog.items || []).filter((i) => i.category === 'map' && i.unique && i.discriminator === 'map')
+  const enUniqueMaps = (enCatalog.items || []).filter((i) => i.category === 'map' && i.unique && i.discriminator === 'map')
+  if (cnUniqueMaps.length > 0 && cnUniqueMaps.length === enUniqueMaps.length) {
+    for (let i = 0; i < cnUniqueMaps.length; i += 1) {
+      const enName = String(enUniqueMaps[i].name || '').trim()
+      const cnName = String(cnUniqueMaps[i].name || '').trim()
+      if (enName && cnName) register(enName, cnName, 'catalog.json#unique-map')
+    }
+  }
+
+  // 3. 官方 currencyLabels 中的特定地图/特殊区域（如 Vaal Temple Map / Simulacrum）
+  const cnCur = cnCatalog.currencyLabels || {}
+  const enCur = enCatalog.currencyLabels || {}
+  if (enCur['vaal-temple-map'] && cnCur['vaal-temple-map']) {
+    register('Vaal Temple', String(cnCur['vaal-temple-map']).replace(/地图$/, '').trim(), 'catalog.json#currencyLabels:vaal-temple-map')
+  }
+  if (enCur.simulacrum && cnCur.simulacrum) {
+    register('Simulacrum', String(cnCur.simulacrum).trim(), 'catalog.json#currencyLabels:simulacrum')
+  }
+
+  return map
+}
+
+function loadOfficialCatalogBilingualItems({
+  cnCatalogPath = CN_CATALOG_PATH,
+  enCatalogPath = EN_CATALOG_PATH
+} = {}) {
+  const pairs = []
+  if (!fs.existsSync(cnCatalogPath) || !fs.existsSync(enCatalogPath)) return pairs
+  const cnCatalog = JSON.parse(fs.readFileSync(cnCatalogPath, 'utf8'))
+  const enCatalog = JSON.parse(fs.readFileSync(enCatalogPath, 'utf8'))
+
+  // 1. currencyLabels（通货 / 命运卡 / 圣甲虫 / 裂隙石 / 邀请 / 精华 / 化石 / 圣油等 1251 项官方 ID 对齐）
+  const cnCur = cnCatalog.currencyLabels || {}
+  const enCur = enCatalog.currencyLabels || {}
+  for (const [id, enVal] of Object.entries(enCur)) {
+    const cnVal = cnCur[id]
+    if (!enVal || !cnVal || !/[\u3400-\u9fff]/u.test(cnVal)) continue
+    pairs.push({ en: String(enVal).trim(), cn: String(cnVal).trim() })
+  }
+
+  // 2. 传奇地图官方名（31 项）
+  const cnUniqueMaps = (cnCatalog.items || []).filter((i) => i.category === 'map' && i.unique && i.discriminator === 'map')
+  const enUniqueMaps = (enCatalog.items || []).filter((i) => i.category === 'map' && i.unique && i.discriminator === 'map')
+  if (cnUniqueMaps.length > 0 && cnUniqueMaps.length === enUniqueMaps.length) {
+    for (let i = 0; i < cnUniqueMaps.length; i += 1) {
+      const enVal = String(enUniqueMaps[i].name || '').trim()
+      const cnVal = String(cnUniqueMaps[i].name || '').trim()
+      if (enVal && cnVal && /[\u3400-\u9fff]/u.test(cnVal)) {
+        pairs.push({ en: enVal, cn: cnVal })
+      }
+    }
+  }
+
+  return pairs
 }
 
 function loadTranslationSources(poedbPairs = new Map()) {
@@ -457,7 +565,7 @@ function loadTranslationSources(poedbPairs = new Map()) {
     if (priority || !areaEnToCn.has(key)) areaEnToCn.set(key, val)
   }
 
-  // 1. 最高优先级：Boss 利润目录 + 官方 uniqueDustCatalog + crafting-base-names-cn
+  // 1. 最高优先级：Boss 利润目录 + 官方交易目录（currencyLabels / 传奇地图）+ uniqueDustCatalog + crafting-base-names-cn
   for (const variant of flattenBossVariants(BOSS_PROFIT_CATALOG)) {
     registerBoss(variant.bossNameEn, variant.bossNameCn, { priority: true })
     for (const item of [...(variant.tickets || []), ...(variant.drops || [])]) {
@@ -466,6 +574,10 @@ function loadTranslationSources(poedbPairs = new Map()) {
         registerItem(item.baseTypeEn, item.baseTypeCn)
       }
     }
+  }
+
+  for (const { en, cn } of loadOfficialCatalogBilingualItems()) {
+    registerItem(en, cn, { priority: true })
   }
 
   if (fs.existsSync(UNIQUE_DUST_PATH)) {
@@ -509,27 +621,38 @@ function loadTranslationSources(poedbPairs = new Map()) {
     }
   }
 
-  // 3. 剧情与异界区域词库
+  // 3. 区域译名严格按国服官方权威优先级注册（高优先级绝不被后续来源覆盖）：
+  //    3.1 最高优先级：国服官方交易目录（catalog.json ↔ catalog.international.json）自动提取的异界/传奇地图
+  for (const { en, cn } of loadOfficialCatalogAreaNames().values()) {
+    registerArea(en, cn, { priority: true })
+    registerArea(`${en} Map`, cn, { priority: true })
+    if (/^The\s+/i.test(en)) {
+      registerArea(en.replace(/^The\s+/i, ''), cn, { priority: true })
+    }
+  }
+
+  //    3.2 次高优先级：已核准国服剧情区域目录（STORY_AREA_CATALOG，不覆盖官方异界/传奇地图）
   for (const area of STORY_AREA_CATALOG) {
-    registerArea(area.enName, area.name, { priority: true })
-    registerArea(area.id, area.name, { priority: true })
+    registerArea(area.id, area.name)
+    registerArea(area.enName, area.name)
     for (const alias of area.aliases || []) {
       if (!/[\u3400-\u9fff]/u.test(alias)) registerArea(alias, area.name)
     }
   }
+
+  //    3.3 已核准国服地图追踪目录（T17 梦魇地图与塑界守卫图等，绝不覆盖 catalog.json / STORY_AREA_CATALOG）
   for (const [enKey, cn] of loadMapTrackerMapNames().entries()) {
-    areaEnToCn.set(enKey, cn)
+    if (!areaEnToCn.has(enKey)) {
+      areaEnToCn.set(enKey, cn)
+    }
   }
 
-  // 4. 静态译表（手工核校 Boss / 区域 / 机制 / 玩家常用别名）
+  // 4. 静态译表中的机制 / Boss（已核准国服官译，不覆盖 BOSS_PROFIT_CATALOG）/ 玩家常用别名
   for (const [en, cn] of Object.entries(staticTrans.mechanics || {})) {
     mechanicEnToCn.set(normalizeLookupKey(en), cn)
   }
   for (const [en, cn] of Object.entries(staticTrans.bosses || {})) {
-    registerBoss(en, cn, { priority: true })
-  }
-  for (const [en, cn] of Object.entries(staticTrans.areas || {})) {
-    registerArea(en, cn, { priority: true })
+    registerBoss(en, cn)
   }
   for (const [en, aliases] of Object.entries(staticTrans.itemAliases || {})) {
     for (const alias of aliases || []) addAlias(en, alias)
@@ -546,6 +669,11 @@ function loadTranslationSources(poedbPairs = new Map()) {
     void key
   }
 
+  // 6. 静态区域译表（最低优先级兜底，补全未在官方目录 / 剧情目录 / PoEDB 出现的特殊区域，绝不覆盖上述国服官方源）
+  for (const [en, cn] of Object.entries(staticTrans.areas || {})) {
+    registerArea(en, cn)
+  }
+
   // 6. 校验国服官方交易目录（若存在多个别名，优先选出现在国服官方目录里的名称为主中文名）
   const cnOfficialNames = new Set()
   if (fs.existsSync(CN_CATALOG_PATH)) {
@@ -553,6 +681,9 @@ function loadTranslationSources(poedbPairs = new Map()) {
     for (const item of cnCatalog.items || []) {
       if (item.name) cnOfficialNames.add(String(item.name).trim())
       if (item.baseType) cnOfficialNames.add(String(item.baseType).trim())
+    }
+    for (const cnLabel of Object.values(cnCatalog.currencyLabels || {})) {
+      if (cnLabel) cnOfficialNames.add(String(cnLabel).trim())
     }
   }
 
@@ -564,6 +695,187 @@ function loadTranslationSources(poedbPairs = new Map()) {
     mechanicEnToCn,
     cnOfficialNames
   }
+}
+
+const CARD_REWARD_GENERIC_NOUNS = Object.freeze({
+  item: '物品',
+  weapon: '武器',
+  'body armour': '胸甲',
+  armour: '护甲',
+  helmet: '头盔',
+  gloves: '手套',
+  boots: '长靴',
+  shield: '盾牌',
+  quiver: '箭袋',
+  bow: '弓',
+  claw: '爪',
+  dagger: '匕首',
+  wand: '法杖',
+  staff: '长杖',
+  sceptre: '短杖',
+  ring: '戒指',
+  amulet: '护身符',
+  belt: '腰带',
+  jewellery: '饰品',
+  jewel: '珠宝',
+  'cluster jewel': '星团珠宝',
+  'abyss jewel': '深渊珠宝',
+  'timeless jewel': '永恒珠宝',
+  flask: '药剂',
+  'utility flask': '功能药剂',
+  'unique flask': '传奇药剂',
+  map: '地图',
+  'unique map': '传奇地图',
+  'blighted map': '菌潮地图',
+  'shaper guardian map': '塑界守卫地图',
+  'elder guardian map': '裂界守卫地图',
+  'talisman': '魔符',
+  'delirium orb': '惊悸迷雾宝珠',
+  'support gem': '辅助宝石',
+  'skill gem': '技能宝石',
+  'awakened support gem': '觉醒辅助宝石',
+  'exceptional support gem': '卓越辅助宝石',
+  'transfigured gem': '改造宝石',
+  'vaal skill gem': '瓦尔技能宝石',
+  'trap gem': '陷阱宝石',
+  'mine gem': '地雷宝石',
+  'aura gem': '光环宝石',
+  'curse gem': '诅咒宝石',
+  'guard gem': '护卫宝石',
+  'movement gem': '位移宝石',
+  'minion gem': '召唤生物宝石',
+  'golem gem': '魔像宝石',
+  'divination card': '命运卡',
+  'scarab': '圣甲虫',
+  'essence': '精华',
+  'fossil': '化石',
+  'currency': '通货',
+  'fragment': '碎片',
+  'prophecy': '预言',
+  'disabled': '已停用',
+  'delve item': '掘矿物品',
+  'bestiary item': '魔物猎人物品',
+  'synthesis item': '虚空忆境物品',
+  'experimented item': '劫盗实验底材',
+  'fishing item': '钓鱼物品',
+  'farrul item': '法瑞尔物品',
+  'doedre item': '德瑞物品',
+  'shavronne item': '薛朗物品',
+  'maligaro item': '马雷葛萝物品',
+  'atziri item': '阿兹里物品',
+  'breach item': '裂隙物品',
+  'incursion item': '穿越物品',
+  'legion item': '军团物品',
+  'heist item': '劫盗物品',
+  'harbinger item': '先驱物品',
+  'perandus item': '普兰德斯物品',
+  'beyond item': '超越物品',
+  'abyss item': '深渊物品'
+})
+
+const CARD_REWARD_MODIFIERS = Object.freeze({
+  corrupted: '已腐化',
+  'twice corrupted': '双重腐化',
+  'unidentified corrupted': '未鉴定已腐化',
+  fractured: '分裂',
+  synthesised: '忆境基底',
+  'shaper item': '塑界之物',
+  'elder item': '裂界之物',
+  'hunter item': '狩猎者之物',
+  'warlord item': '督军之物',
+  'crusader item': '圣战者之物',
+  'redeemer item': '救赎者之物',
+  'shaper + elder item': '塑界 + 裂界物品',
+  'shaper + hunter item': '塑界 + 狩猎者物品',
+  'double-influenced item': '双势力物品',
+  'influenced item': '势力物品',
+  'elevated item': '尊崇物品',
+  'double-veiled item': '双加密物品',
+  foulborn: '秽生',
+  'fully revealed': '完全揭示',
+  primordial: '起源',
+  'three-implicit': '三基底词缀',
+  'corrupted blood cannot be inflicted on you': '免疫腐化之血'
+})
+
+function lookupCardRewardItemCn(rawName, dict) {
+  const name = String(rawName || '').trim()
+  if (!name) return ''
+  const direct = translateItemName(name, dict).cn
+  if (direct) return direct
+  // 兼容 Wiki 描述省略冠词 "The " 的情况（如 Torrent's Reclamation -> The Torrent's Reclamation）
+  if (!/^the\s+/i.test(name)) {
+    const withThe = translateItemName(`The ${name}`, dict).cn
+    if (withThe) return withThe
+  }
+  // 兼容去掉末尾复数 s（如 Delirium Orbs / Fossils）
+  const generic = CARD_REWARD_GENERIC_NOUNS[normalizeLookupKey(name)]
+  if (generic) return generic
+  return ''
+}
+
+function translateCardRewardClause(clause, dict, isPrimary) {
+  const raw = String(clause || '').trim()
+  if (!raw) return ''
+  // 规范 Wiki cleanWikiMarkup 在逗号后补的空格（如 "1, 500x" -> "1,500x"）
+  const norm = raw.replace(/(\d),\s+(?=\d)/g, '$1,')
+
+  if (!isPrimary) {
+    const exactMod = CARD_REWARD_MODIFIERS[normalizeLookupKey(norm)]
+    if (exactMod) return exactMod
+    const ilvl = norm.match(/^Item Level:\s*(\d+)$/i)
+    if (ilvl) return `物品等级 ${ilvl[1]}`
+    const qual = norm.match(/^Quality:\s*(\+\d+(?:-\d+)?%)$/i)
+    if (qual) return `品质 ${qual[1]}`
+    const tier = norm.match(/^Map Tier:\s*(\d+)$/i)
+    if (tier) return `T${tier[1]} 地图`
+    const areaLvl = norm.match(/^Area Level:\s*(\d+)$/i)
+    if (areaLvl) return `区域等级 ${areaLvl[1]}`
+    const delir = norm.match(/^Delirium:\s*(\d+%)$/i)
+    if (delir) return `惊悸迷雾 ${delir[1]}`
+    const mods = norm.match(/^Modifiers:\s*(\d+)$/i)
+    if (mods) return `${mods[1]} 条词缀`
+    const impl = norm.match(/^(\d+(?:-\d+)?)\s+Implicit$/i)
+    if (impl) return `${impl[1]} 条基底词缀`
+    return norm
+  }
+
+  // 主奖励条：优先完整精确匹配
+  const direct = lookupCardRewardItemCn(norm, dict)
+  if (direct) return direct
+
+  // 数量前缀：如 "3x Exalted Orb" / "1,500x Vivid Crystallised Lifeforce"
+  const qtyMatch = norm.match(/^([\d,]+)x\s+(.+)$/i)
+  if (qtyMatch) {
+    const itemCn = lookupCardRewardItemCn(qtyMatch[2], dict)
+    if (itemCn) return `${qtyMatch[1]}× ${itemCn}`
+  }
+
+  // 宝石等级前缀：如 "Level 21 Vaal Cold Snap" / "Level 4 Exceptional Support Gem"
+  const lvlMatch = norm.match(/^Level\s+(\d+)\s+(.+)$/i)
+  if (lvlMatch) {
+    const gemCn = lookupCardRewardItemCn(lvlMatch[2], dict)
+    if (gemCn) return `${lvlMatch[1]}级 ${gemCn}`
+  }
+
+  // 六连底材前缀：如 "Six-Link Harbinger Bow"
+  const sixLinkMatch = norm.match(/^Six-Link\s+(.+)$/i)
+  if (sixLinkMatch) {
+    const baseCn = lookupCardRewardItemCn(sixLinkMatch[1], dict)
+    if (baseCn) return `六连 ${baseCn}`
+  }
+
+  return norm
+}
+
+export function localizeCardRewardText(rawRewardText = '', dict = null) {
+  const text = String(rawRewardText || '').trim()
+  if (!text || !dict) return ''
+  const parts = text.split('；').map((p) => p.trim()).filter(Boolean)
+  if (!parts.length) return ''
+  const translated = parts.map((part, idx) => translateCardRewardClause(part, dict, idx === 0))
+  const joined = translated.join(' · ')
+  return /[\u3400-\u9fff]/u.test(joined) ? joined : ''
 }
 
 function translateItemName(enName, dict) {
@@ -1093,6 +1405,7 @@ export async function generateItemSourceCatalog({
     const acquisitionTags = parseCargoList(row['acquisition tags'])
     const dropText = cleanWikiMarkup(row['drop text'] || '')
     const rewardText = entityType === 'card' ? cleanWikiMarkup(row.description || '') : ''
+    const rewardTextCn = entityType === 'card' && rewardText ? localizeCardRewardText(rewardText, dict) : ''
 
     const { ids: monsterIdList, list: dropBosses } = resolveBossesForRow(row)
     const { ids: areaIdList, list: dropAreas } = resolveAreasForRow(row)
@@ -1143,6 +1456,7 @@ export async function generateItemSourceCatalog({
       ...(dropAreas.length ? { dropAreas } : {}),
       ...(rawRecipes.length ? { recipes: rawRecipes } : {}),
       ...(rewardText ? { rewardText } : {}),
+      ...(rewardTextCn ? { rewardTextCn } : {}),
       ...(dropText ? { dropText } : {})
     }
     return entry

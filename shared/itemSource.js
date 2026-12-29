@@ -468,6 +468,7 @@ export function formatWikiItemSource(entry) {
       })).filter((c) => c.cn)
     : []
   const rewardText = String(entry.rewardText || '').trim()
+  const rewardTextCn = String(entry.rewardTextCn || '').trim()
   const dropText = String(entry.dropText || '').trim()
 
   const firstBoss = dropBosses[0]?.cn || ''
@@ -610,6 +611,7 @@ export function formatWikiItemSource(entry) {
     recipes,
     divinationCards,
     rewardText,
+    rewardTextCn,
     dropText,
     kindLabelCn,
     badgeLabel,

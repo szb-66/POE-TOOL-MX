@@ -143,9 +143,12 @@
           {{ wikiSource.summaryCn }}
         </div>
 
-        <div v-if="wikiSource.rewardText" class="wiki-row">
+        <div v-if="wikiSource.rewardTextCn || wikiSource.rewardText" class="wiki-row">
           <span class="wiki-row__label">兑换奖励</span>
-          <span class="wiki-row__val">{{ wikiSource.rewardText }}</span>
+          <span
+            class="wiki-row__val"
+            :title="wikiSource.rewardText && wikiSource.rewardText !== wikiSource.rewardTextCn ? wikiSource.rewardText : ''"
+          >{{ wikiSource.rewardTextCn || wikiSource.rewardText }}</span>
         </div>
 
         <div v-if="wikiSource.mechanics?.length" class="wiki-section">

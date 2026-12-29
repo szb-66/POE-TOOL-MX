@@ -30,6 +30,8 @@ import {
 import {
   cleanWikiMarkup,
   decodeWikiHtmlEntities,
+  loadOfficialCatalogAreaNames,
+  localizeCardRewardText,
   stripWikiHoverboxDisplays,
   validateItemSourceCatalog
 } from '../scripts/generateItemSourceCatalog.js'
@@ -912,7 +914,7 @@ test('SSR 渲染验证：查价浮窗来源徽章、同窗侧翼展开（右/左
     })
     assert.match($os('.source-pill').text(), /限定掉落 · 禁忌圣域/)
     assert.equal($os('.source-pill.is-subtle').length, 0)
-    assert.match($os('.source-wing').text(), /露西亚，灾祸使徒/)
+    assert.match($os('.source-wing').text(), /天灾先驱利西亚/)
 
     const magebloodModel = createModel({ name: '法师之血', queryName: 'Mageblood', baseType: '重革腰带', category: 'accessory.belt' })
     const magebloodSrc = resolveItemSourceForModel(magebloodModel, { wikiIndex })
@@ -923,7 +925,7 @@ test('SSR 渲染验证：查价浮窗来源徽章、同窗侧翼展开（右/左
     })
     assert.match($mb('.source-pill').text(), /世界掉落 · 含命运卡/)
     assert.match($mb('.source-wing').text(), /药剂师/)
-    assert.match($mb('.source-wing').text(), /牢笼/)
+    assert.match($mb('.source-wing').text(), /恶念牢笼/)
 
     const apothecaryModel = createModel({ rarity: '命运卡', category: 'card', categoryLabel: '命运卡', name: '药剂师', queryName: 'The Apothecary', baseType: '药剂师' })
     const apothecarySrc = resolveItemSourceForModel(apothecaryModel, { wikiIndex })
@@ -932,8 +934,8 @@ test('SSR 渲染验证：查价浮窗来源徽章、同窗侧翼展开（右/左
       previewState: { status: 'ready-to-query', league: 'S30', model: apothecaryModel, itemSource: apothecarySrc },
       previewWingExpanded: true
     })
-    assert.match($card('.source-pill').text(), /命运卡 · 牢笼/)
-    assert.match($card('.source-wing').text(), /Mageblood/)
+    assert.match($card('.source-pill').text(), /命运卡 · 恶念牢笼/)
+    assert.match($card('.source-wing').text(), /法师之血/)
 
     const blizzardModel = createModel({ rarity: '稀有', category: 'armour.helmet', categoryLabel: '头盔', name: '噩梦之冠', baseType: '暴雪之冠', queryType: 'Blizzard Crown' })
     const blizzardSrc = resolveItemSourceForModel(blizzardModel, { wikiIndex })
@@ -988,7 +990,7 @@ test('阶段 2 全量 PoE Wiki 静态索引 O(1) 查表、Boss 利润融合、�
   assert.equal(osCn?.primaryKind, ITEM_SOURCE_KINDS.MECHANIC_DROP)
   assert.equal(osCn?.autoExpandEligible, true)
   assert.equal(osCn?.badgeText, '限定掉落 · 禁忌圣域')
-  assert.ok(osCn?.wikiSource?.dropBosses?.some((b) => b.cn === '露西亚，灾祸使徒'))
+  assert.ok(osCn?.wikiSource?.dropBosses?.some((b) => b.cn === '天灾先驱利西亚'))
 
   // 社区俗称别名兼容（原始梦魇 -> Original Sin）
   const osAlias = resolveItemSourceForModel(createModel({ name: '原始梦魇', baseType: '紫晶戒指', category: 'accessory.ring' }), { wikiIndex })
@@ -1034,7 +1036,8 @@ test('阶段 2 全量 PoE Wiki 静态索引 O(1) 查表、Boss 利润融合、�
   // 4. 命运卡（双语 + 常用别名）
   const apothecary = resolveItemSourceForModel(createModel({ rarity: '命运卡', category: 'card', categoryLabel: '命运卡', name: '药剂师', baseType: '药剂师' }), { wikiIndex })
   assert.equal(apothecary?.primaryKind, ITEM_SOURCE_KINDS.DIVINATION_CARD)
-  assert.equal(apothecary?.badgeText, '命运卡 · 牢笼')
+  assert.equal(apothecary?.badgeText, '命运卡 · 恶念牢笼')
+  assert.equal(apothecary?.wikiSource?.rewardTextCn, '法师之血')
   assert.equal(apothecary?.autoExpandEligible, true)
 
   const doctorAlias = resolveItemSourceForModel(createModel({ rarity: '命运卡', category: 'card', categoryLabel: '命运卡', name: '医生', baseType: '医生' }), { wikiIndex })
@@ -1158,4 +1161,113 @@ test('阶段 2 赛季统一更新工具集成：itemSource 注册、inspect 校�
 
   const inspected = await seasonInspect('itemSource', catalogPath, { server: 'cn', patch: raw.patch })
   assert.equal(inspected.count, raw.items.length)
+})
+
+test('国服官方地图/区域名称一致性回归：Cage -> 恶念牢笼、全量交叉校验 catalog.json、命运卡中文奖励与 Boss 利润表一致', () => {
+  const officialAreas = loadOfficialCatalogAreaNames()
+  assert.ok(officialAreas.size >= 170, `应从国服官方 catalog.json 提取至少 170 项地图/区域，实际=${officialAreas.size}`)
+  assert.equal(officialAreas.get('cage')?.cn, '恶念牢笼')
+  assert.equal(officialAreas.get('crimson temple')?.cn, '玫红神殿')
+  assert.equal(officialAreas.get('defiled cathedral')?.cn, '不洁教堂')
+  assert.equal(officialAreas.get('volcano')?.cn, '火山炎域')
+  assert.equal(officialAreas.get("acton's nightmare")?.cn, '轮回的梦魇')
+  assert.equal(officialAreas.get('mao kun')?.cn, '贼窝')
+  assert.equal(officialAreas.get('vaal temple')?.cn, '瓦尔密殿')
+
+  const catalogPath = resolveItemSourceCatalogPath('cn')
+  const rawCatalog = JSON.parse(readFileSync(catalogPath, 'utf8'))
+
+  // 1. 全量交叉校验：凡出现在国服官方 catalog.json 的地图/区域，itemSourceCatalog.json 中译名必须 100% 一致
+  const areaMismatches = []
+  const seenAreaByEn = new Map()
+  for (const item of rawCatalog.items || []) {
+    for (const area of item.dropAreas || []) {
+      const en = String(area.en || '').trim()
+      const cn = String(area.cn || '').trim()
+      if (!en) continue
+      const norm = en.toLowerCase()
+      if (!seenAreaByEn.has(norm)) seenAreaByEn.set(norm, { en, cn })
+      const official = officialAreas.get(norm)
+        || officialAreas.get(norm.replace(/\s+map$/i, ''))
+        || officialAreas.get(norm.replace(/^the\s+/i, ''))
+      if (official && cn !== official.cn) {
+        areaMismatches.push(`${en}: 实际=${cn || '(空)'}, 国服官方=${official.cn} (${official.source})`)
+      }
+    }
+  }
+  assert.deepEqual(areaMismatches, [], `itemSourceCatalog.json 存在与国服官方 catalog.json 不一致的地图名:\n${areaMismatches.slice(0, 20).join('\n')}`)
+
+  // 2. 关键高频地图/T17/守卫图/特殊区域定向防回退断言
+  const expectedAreas = {
+    cage: '恶念牢笼',
+    'burial chambers': '幽闭墓领',
+    'cold river': '寒霜之河',
+    'defiled cathedral': '不洁教堂',
+    volcano: '火山炎域',
+    sanctuary: '没落圣所',
+    citadel: '幽闭城塞',
+    fortress: '上古堡垒',
+    abomination: '憎恨之地',
+    ziggurat: '灵祭塔庙',
+    'pit of the chimera': '奇美拉领域',
+    'forge of the phoenix': '不死鸟锻台',
+    'vaal temple': '瓦尔密殿',
+    "the maven's crucible": '贤主熔炉'
+  }
+  for (const [enKey, expectedCn] of Object.entries(expectedAreas)) {
+    const hit = seenAreaByEn.get(enKey)
+    assert.ok(hit, `itemSourceCatalog.json 应包含区域 ${enKey}`)
+    assert.equal(hit.cn, expectedCn, `区域 ${hit.en} 必须为国服官方名 ${expectedCn}，实际=${hit.cn}`)
+  }
+
+  // 3. 命运卡《药剂师》与《法师之血》关联掉落摘要防回退（禁止出现非官译「牢笼」与裸英文 Mageblood）
+  const apothecary = rawCatalog.items.find((i) => i.type === 'card' && i.en === 'The Apothecary')
+  assert.ok(apothecary)
+  assert.ok(apothecary.dropAreas?.some((a) => a.en === 'Cage' && a.cn === '恶念牢笼'))
+  assert.equal(apothecary.rewardTextCn, '法师之血')
+
+  const mageblood = rawCatalog.items.find((i) => i.type === 'unique' && i.en === 'Mageblood')
+  assert.ok(mageblood)
+  const linkedApoth = mageblood.divinationCards?.find((c) => c.en === 'The Apothecary')
+  assert.ok(linkedApoth?.drop?.includes('恶念牢笼'), `Mageblood 关联药剂师掉落摘要应包含「恶念牢笼」，实际=${linkedApoth?.drop}`)
+  assert.ok(!linkedApoth?.drop?.includes('、牢笼') && linkedApoth?.drop !== '牢笼')
+
+  // 4. 命运卡中文奖励格式化校验
+  const mockDict = {
+    itemEnToCn: new Map([
+      ['mageblood', '法师之血'],
+      ['exalted orb', '崇高石'],
+      ['cortex', '脑层'],
+      ['vaal cold snap', '瓦尔·霜暴']
+    ]),
+    itemAliasesByEn: new Map(),
+    cnOfficialNames: new Set(['法师之血', '崇高石', '脑层', '瓦尔·霜暴'])
+  }
+  assert.equal(localizeCardRewardText('Mageblood', mockDict), '法师之血')
+  assert.equal(localizeCardRewardText('3x Exalted Orb', mockDict), '3× 崇高石')
+  assert.equal(localizeCardRewardText('Cortex； Corrupted', mockDict), '脑层 · 已腐化')
+  assert.equal(
+    localizeCardRewardText('Level 21 Vaal Cold Snap； Quality: +20%； Twice Corrupted', mockDict),
+    '21级 瓦尔·霜暴 · 品质 +20% · 双重腐化'
+  )
+
+  // 5. Boss 利润表核心 Boss 与 Wiki 索引一致（防止静态译表覆盖 BOSS_PROFIT_CATALOG）
+  const bossProfitByEn = new Map()
+  for (const variant of flattenBossVariants(BOSS_PROFIT_CATALOG)) {
+    bossProfitByEn.set(variant.bossNameEn.toLowerCase(), variant.bossNameCn)
+  }
+  const bossMismatches = []
+  const checkedBosses = new Set()
+  for (const item of rawCatalog.items || []) {
+    for (const boss of item.dropBosses || []) {
+      const key = String(boss.en || '').trim().toLowerCase()
+      if (!key || checkedBosses.has(key)) continue
+      checkedBosses.add(key)
+      const bpCn = bossProfitByEn.get(key)
+      if (bpCn && boss.cn !== bpCn) {
+        bossMismatches.push(`${boss.en}: itemSource=${boss.cn}, BossProfit=${bpCn}`)
+      }
+    }
+  }
+  assert.deepEqual(bossMismatches, [], `itemSourceCatalog.json 存在与 Boss 利润表不一致的 Boss 译名:\n${bossMismatches.join('\n')}`)
 })
