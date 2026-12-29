@@ -27,11 +27,11 @@ import { injectReleaseNotes as _m4_injectReleaseNotes, injectReleaseNotesText as
 import _m5_test from 'node:test'
 import _m5_assert from 'node:assert/strict'
 import { existsSync as _m5_existsSync } from 'node:fs'
-import { mkdtemp as _m5_mkdtemp, readFile as _m5_readFile, rm as _m5_rm } from 'node:fs/promises'
+import { copyFile as _m5_copyFile, mkdir as _m5_mkdir, mkdtemp as _m5_mkdtemp, readFile as _m5_readFile, rm as _m5_rm, writeFile as _m5_writeFile } from 'node:fs/promises'
 import _m5_os from 'node:os'
 import _m5_path from 'node:path'
 import { fileURLToPath as _m5_fileURLToPath } from 'node:url'
-import { configurePythonRuntime as _m5_configurePythonRuntime, detectPythonPath as _m5_detectPythonPath, detectPythonPathWithModules as _m5_detectPythonPathWithModules, resolvePythonRuntime as _m5_resolvePythonRuntime, resolvePythonRuntimeAsync as _m5_resolvePythonRuntimeAsync, resolveWorktreePreparedRuntimePath as _m5_resolveWorktreePreparedRuntimePath } from '../electron/modules/python/detector.js'
+import { configurePythonRuntime as _m5_configurePythonRuntime, detectPythonPath as _m5_detectPythonPath, detectPythonPathWithModules as _m5_detectPythonPathWithModules, resolvePythonRuntime as _m5_resolvePythonRuntime, resolvePythonRuntimeAsync as _m5_resolvePythonRuntimeAsync, resolveWorktreePreparedRuntimePath as _m5_resolveWorktreePreparedRuntimePath, sitePackageModuleExists as _m5_sitePackageModuleExists } from '../electron/modules/python/detector.js'
 import _m6_test from 'node:test'
 import _m6_assert from 'node:assert/strict'
 import { readFile as _m6_readFile, mkdtemp as _m6_mkdtemp, mkdir as _m6_mkdir, writeFile as _m6_writeFile, rm as _m6_rm } from 'node:fs/promises'
@@ -695,9 +695,12 @@ await (async () => {
   const test = _m5_test
   const assert = _m5_assert
   const existsSync = _m5_existsSync
+  const copyFile = _m5_copyFile
+  const mkdir = _m5_mkdir
   const mkdtemp = _m5_mkdtemp
   const readFile = _m5_readFile
   const rm = _m5_rm
+  const writeFile = _m5_writeFile
   const os = _m5_os
   const path = _m5_path
   const fileURLToPath = _m5_fileURLToPath
@@ -707,6 +710,7 @@ await (async () => {
   const resolvePythonRuntime = _m5_resolvePythonRuntime
   const resolvePythonRuntimeAsync = _m5_resolvePythonRuntimeAsync
   const resolveWorktreePreparedRuntimePath = _m5_resolveWorktreePreparedRuntimePath
+  const sitePackageModuleExists = _m5_sitePackageModuleExists
 const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const localGeneratedRoot = path.join(projectRoot, '.runtime')
 const worktreePreparedPython = resolveWorktreePreparedRuntimePath(projectRoot)
@@ -781,6 +785,70 @@ test('正式版内置运行时缺失时返回结构化错误且不回退系统 P
     assert.match(runtime.error, /内置 Python 运行时缺失或损坏/)
   } finally {
     await rm(emptyRoot, { recursive: true, force: true })
+  }
+})
+
+test('sitePackageModuleExists 与正式版探测在 cv2.pyd 或 onnxruntime 原生扩展缺失时判未就绪', async () => {
+  const tempRoot = await mkdtemp(path.join(os.tmpdir(), 'poe-runtime-cv2-missing-'))
+  try {
+    const runtimeDir = path.join(tempRoot, 'python-runtime')
+    const sitePackages = path.join(runtimeDir, 'Lib', 'site-packages')
+    await mkdir(path.join(sitePackages, 'cv2'), { recursive: true })
+    await mkdir(path.join(sitePackages, 'onnxruntime', 'capi'), { recursive: true })
+
+    // 仅存在空壳目录和 config.py，缺少 cv2.pyd -> 必须判 false
+    await writeFile(path.join(sitePackages, 'cv2', '__init__.py'), 'raise ImportError("missing cv2.pyd")\n')
+    await writeFile(path.join(sitePackages, 'cv2', 'config.py'), 'BINARIES_PATHS = []\n')
+    assert.equal(sitePackageModuleExists(sitePackages, 'cv2'), false)
+
+    // 补齐 cv2.pyd 但删掉 config.py -> 仍判 false
+    await writeFile(path.join(sitePackages, 'cv2', 'cv2.pyd'), 'stub')
+    assert.equal(sitePackageModuleExists(sitePackages, 'cv2'), true)
+    await rm(path.join(sitePackages, 'cv2', 'config.py'))
+    assert.equal(sitePackageModuleExists(sitePackages, 'cv2'), false)
+
+    // onnxruntime 缺 capi/onnxruntime_pybind11_state.pyd 判 false，补齐后判 true
+    assert.equal(sitePackageModuleExists(sitePackages, 'onnxruntime'), false)
+    await writeFile(path.join(sitePackages, 'onnxruntime', 'capi', 'onnxruntime_pybind11_state.pyd'), 'stub')
+    assert.equal(sitePackageModuleExists(sitePackages, 'onnxruntime'), true)
+
+    // 兼容单文件 .pyd 形态（非目录）
+    const singleFileSite = path.join(tempRoot, 'single-site')
+    await mkdir(singleFileSite, { recursive: true })
+    await writeFile(path.join(singleFileSite, 'cv2.cp313-win_amd64.pyd'), 'stub')
+    assert.equal(sitePackageModuleExists(singleFileSite, 'cv2'), true)
+
+    // 端到端：构建最小可运行 bundled Python（仅复制标准解释器文件 + 空壳 cv2 目录，不含 cv2.pyd）
+    await rm(path.join(sitePackages, 'cv2', 'cv2.pyd'))
+    await writeFile(path.join(sitePackages, 'cv2', 'config.py'), 'BINARIES_PATHS = []\n')
+    const srcRuntimeDir = path.join(generatedRoot, 'python-runtime')
+    for (const fileName of ['python.exe', 'python313.dll', 'python3.dll', 'vcruntime140.dll', 'python313.zip', 'python313._pth']) {
+      if (existsSync(path.join(srcRuntimeDir, fileName))) {
+        await copyFile(path.join(srcRuntimeDir, fileName), path.join(runtimeDir, fileName))
+      }
+    }
+    await writeFile(path.join(runtimeDir, 'runtime-manifest.json'), JSON.stringify({
+      python: { version: '3.13.14' },
+      arch: 'x64',
+      packages: [{ name: 'opencv-python-headless', importName: 'cv2' }]
+    }))
+
+    configurePythonRuntime({ isPackaged: true, resourcesPath: tempRoot, env: {} })
+    // 解释器本身可运行，但请求 cv2 时不能跳过探测，必须真实探测失败并判未就绪
+    assert.equal(resolvePythonRuntime(['sys']).ready, true)
+    const syncCv2 = resolvePythonRuntime(['cv2'])
+    assert.equal(syncCv2.ready, false)
+    assert.equal(syncCv2.found, false)
+    assert.match(syncCv2.error, /内置 Python 运行时缺失或损坏/)
+
+    configurePythonRuntime({ isPackaged: true, resourcesPath: tempRoot, env: {} })
+    const asyncCv2 = await resolvePythonRuntimeAsync(['cv2'])
+    assert.equal(asyncCv2.ready, false)
+    assert.equal(asyncCv2.found, false)
+    assert.match(asyncCv2.error, /内置 Python 运行时缺失或损坏/)
+  } finally {
+    configurePythonRuntime({ isPackaged: false, resourcesPath: '', env: {} })
+    await rm(tempRoot, { recursive: true, force: true })
   }
 })
 

@@ -225,12 +225,37 @@ async function candidateListAsync() {
   return dedupeCandidates(candidates)
 }
 
-function sitePackageModuleExists(sitePackagesDir, importName) {
+const CRITICAL_NATIVE_PACKAGE_FILES = Object.freeze({
+  cv2: [['cv2.pyd'], ['config.py']],
+  onnxruntime: [['capi', 'onnxruntime_pybind11_state.pyd']]
+})
+
+function isRegularFile(filePath) {
+  try {
+    return fs.statSync(filePath).isFile()
+  } catch {
+    return false
+  }
+}
+
+export function sitePackageModuleExists(sitePackagesDir, importName) {
   const parts = String(importName || '').trim().split('.').filter(Boolean)
   if (!parts.length) return false
-  const targetDir = path.join(sitePackagesDir, ...parts)
-  if (fs.existsSync(targetDir)) return true
-  if (fs.existsSync(`${targetDir}.py`)) return true
+  const targetPath = path.join(sitePackagesDir, ...parts)
+  try {
+    const stat = fs.statSync(targetPath)
+    if (stat.isDirectory()) {
+      const requiredFiles = CRITICAL_NATIVE_PACKAGE_FILES[parts.join('.').toLowerCase()]
+      if (requiredFiles) {
+        return requiredFiles.every((relParts) => isRegularFile(path.join(targetPath, ...relParts)))
+      }
+      return true
+    }
+    if (stat.isFile()) return true
+  } catch {
+    // 目录或同名文件不存在时，继续检查单文件 .py / .pyd 形态
+  }
+  if (isRegularFile(`${targetPath}.py`)) return true
   const parentDir = parts.length > 1 ? path.join(sitePackagesDir, ...parts.slice(0, -1)) : sitePackagesDir
   const leaf = parts.at(-1).toLowerCase()
   try {

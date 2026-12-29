@@ -21,6 +21,7 @@ import {
 import { stopPythonProcess as defaultStopPythonProcess } from '../python/process.js'
 import { withDefaultNativeThreadEnv } from '../python/launcher.js'
 import { createEventLineParser } from '../python/pythonEventProcess.js'
+import { getSharedPythonLogBuffer } from '../system/diagnosticCollectors.js'
 
 const moduleDir = path.dirname(fileURLToPath(import.meta.url))
 const LOCK_OWNER = 'map-mechanic-roller'
@@ -42,6 +43,12 @@ const DIAGNOSTIC_STOP_CODES = new Set([
   'start_failed'
 ])
 const MAX_DIAGNOSTIC_LOG_BYTES = 256 * 1024
+const MAX_WORKER_STDERR_BUFFER_BYTES = 8 * 1024
+const MAX_STDERR_SUMMARY_LENGTH = 220
+const MAX_LAST_ERROR_LENGTH = 400
+const CV2_CONTEXT_RE = /\bcv2\b|site-packages[\\/]+cv2|import\s+cv2/i
+const CV2_LOAD_FAILURE_RE = /cv2[\\/]+__init__\.py|bootstrap\(\)|DLL load failed|recursion is detected|missing configuration file|ImportError|ModuleNotFoundError|PermissionError|OSError/i
+const PYTHON_EXCEPTION_LINE_RE = /^(?:[A-Za-z_][\w.]*(?:Error|Exception)\b|(?:[A-Za-z_][\w.]*\s+)?(?:Error|Exception)\s*:)/i
 export const MECHANIC_ROLLER_PYTHON_MODULES = Object.freeze([
   'cv2',
   'mss',
@@ -49,6 +56,50 @@ export const MECHANIC_ROLLER_PYTHON_MODULES = Object.freeze([
   'onnxruntime',
   'rapidocr'
 ])
+
+function truncateTailText(text, maxLength) {
+  const normalized = String(text || '').replace(/\s+/g, ' ').trim()
+  if (!normalized || normalized.length <= maxLength) return normalized
+  return `...${normalized.slice(-(maxLength - 3))}`
+}
+
+export function formatMechanicWorkerStderrError(stderrText = '') {
+  const rawLines = String(stderrText || '')
+    .split(/\r?\n/)
+    .map(line => line.trim())
+    .filter(line => line && !/^\[INFO\]/i.test(line))
+  if (!rawLines.length) return ''
+
+  const filteredText = rawLines.join('\n')
+  if (!/Traceback|Error|Exception/i.test(filteredText)) return ''
+
+  const meaningfulLines = rawLines.filter(line => !/^[~^]+$/.test(line))
+  if (!meaningfulLines.length) return ''
+
+  let exceptionStartIdx = -1
+  for (let i = meaningfulLines.length - 1; i >= 0; i -= 1) {
+    if (PYTHON_EXCEPTION_LINE_RE.test(meaningfulLines[i])) {
+      exceptionStartIdx = i
+      break
+    }
+  }
+
+  const tailRaw = exceptionStartIdx >= 0
+    ? meaningfulLines.slice(exceptionStartIdx).join(' ')
+    : meaningfulLines.slice(-3).join(' ')
+  const tailSummary = truncateTailText(tailRaw, MAX_STDERR_SUMMARY_LENGTH)
+
+  if (CV2_CONTEXT_RE.test(filteredText) && CV2_LOAD_FAILURE_RE.test(filteredText)) {
+    const base = '内置视觉组件（cv2）缺失、损坏或被安全软件拦截，请检查杀毒软件隔离区并重新安装流放助手'
+    const hasUsefulTail = Boolean(tailSummary && !/^Traceback\s*\(most recent call last\):?$/i.test(tailSummary))
+    return hasUsefulTail ? `${base}（${tailSummary}）` : base
+  }
+
+  const fallbackText = exceptionStartIdx >= 0
+    ? meaningfulLines.slice(exceptionStartIdx).join(' ')
+    : meaningfulLines.slice(-4).join(' ')
+  return truncateTailText(fallbackText, MAX_LAST_ERROR_LENGTH)
+}
 
 function buildMissingMechanicPythonError(runtime = null) {
   const detail = String(runtime?.error || '').trim()
@@ -93,6 +144,7 @@ export class MapMechanicRollerManager {
     fallbackSpawn = undefined,
     stopProcess = defaultStopPythonProcess,
     diagnosticLogPath = '',
+    pythonLogBuffer = null,
     autoRewarmDelayMs = DEFAULT_AUTO_REWARM_DELAY_MS,
     stopGraceMs = STOP_GRACE_MS,
     canUseFeature = null,
@@ -111,6 +163,7 @@ export class MapMechanicRollerManager {
     this.fallbackSpawn = this._hasCustomFallbackSpawn ? fallbackSpawn : defaultSpawn
     this.stopProcess = stopProcess
     this.diagnosticLogPath = typeof diagnosticLogPath === 'string' ? diagnosticLogPath.trim() : ''
+    this.pythonLogBuffer = pythonLogBuffer
     this.autoRewarmDelayMs = Math.max(0, Number(autoRewarmDelayMs ?? DEFAULT_AUTO_REWARM_DELAY_MS))
     this.stopGraceMs = Math.max(30, Number(stopGraceMs ?? STOP_GRACE_MS))
     this.canUseFeature = typeof canUseFeature === 'function' ? canUseFeature : null
@@ -791,13 +844,24 @@ export class MapMechanicRollerManager {
       event => this._handleWorkerEvent(child, event, readyTimer),
       () => {}
     )
+    let workerStderrBuffer = ''
     child.stdout?.on('data', parseOutput)
     child.stderr?.on('data', chunk => {
       if (!this._isActiveWorker(child)) return
-      const text = String(chunk || '').trim()
-      // 忽略 RapidOCR INFO 日志，仅记录真实异常
-      if (text && !/^\[INFO\]/m.test(text) && /Traceback|Error|Exception/i.test(text)) {
-        this.lastError = text.slice(0, 400)
+      const raw = String(chunk || '')
+      if (!raw.trim()) return
+      try {
+        ;(this.pythonLogBuffer || getSharedPythonLogBuffer())?.push?.('map-mechanic-roller', raw)
+      } catch {
+        // 诊断日志写入失败不阻断工作进程监听
+      }
+      workerStderrBuffer = `${workerStderrBuffer}${raw}`
+      if (workerStderrBuffer.length > MAX_WORKER_STDERR_BUFFER_BYTES) {
+        workerStderrBuffer = workerStderrBuffer.slice(-MAX_WORKER_STDERR_BUFFER_BYTES)
+      }
+      const formatted = formatMechanicWorkerStderrError(workerStderrBuffer)
+      if (formatted) {
+        this.lastError = formatted
       }
     })
     child.on('error', error => {

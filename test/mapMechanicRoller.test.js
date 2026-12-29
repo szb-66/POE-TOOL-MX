@@ -42,8 +42,10 @@ import {
 } from '../src/utils/gameLanguageState.js'
 import {
   MECHANIC_ROLLER_PYTHON_MODULES,
-  MapMechanicRollerManager
+  MapMechanicRollerManager,
+  formatMechanicWorkerStderrError
 } from '../electron/modules/combat/mechanicRollerManager.js'
+import { createPythonLogBuffer } from '../electron/modules/system/diagnosticCollectors.js'
 import * as pythonDetector from '../electron/modules/python/detector.js'
 import {
   MECHANIC_FEEDBACK_CHANNEL,
@@ -10512,4 +10514,131 @@ print(json.dumps({'ok': True, 'operations': res['operations']}))
   const parsed = JSON.parse(out.trim().split(/\r?\n/).at(-1))
   assert.equal(parsed.ok, true)
   assert.equal(parsed.operations, 5005)
+})
+
+test('玩法洗词 stderr 尾部异常提取、8KB 有界缓冲、共享日志写入与 cv2 加载失败友好中文映射 (FB-20261229-E3BE9C59)', async () => {
+  // 1) 纯函数：忽略纯 INFO 日志
+  assert.equal(formatMechanicWorkerStderrError('[INFO] RapidOCR initialized\n'), '')
+
+  // 2) 纯函数：非 cv2 超长多帧 Traceback 应保留末行真实异常，不从头部 400 字符截断
+  const deepFrames = Array.from({ length: 12 }, (_, idx) => (
+    `  File "C:\\Users\\Administrator\\AppData\\Local\\Programs\\poe-cn-helper\\resources\\frame_${idx}.py", line ${10 + idx}, in step_${idx}\n    run_step_${idx}()`
+  )).join('\n')
+  const nonCv2Traceback = `Traceback (most recent call last):\n${deepFrames}\nRuntimeError: OCR inference session corrupted at final stage`
+  const formattedNonCv2 = formatMechanicWorkerStderrError(nonCv2Traceback)
+  assert.match(formattedNonCv2, /RuntimeError: OCR inference session corrupted at final stage/)
+  assert.doesNotMatch(formattedNonCv2, /frame_0\.py/)
+
+  // 3) 纯函数：各类 cv2 加载失败映射为清晰中文提示并附带尾部关键报错摘要
+  for (const sample of [
+    {
+      text: 'Traceback (most recent call last):\n  File "C:\\Users\\Administrator\\AppData\\Local\\Programs\\poe-cn-helper\\resources\\python-runtime\\Lib\\site-packages\\cv2\\__init__.py", line 181, in <module>\n    bootstrap()\nImportError: ERROR: recursion is detected during loading of "cv2" binary extensions. Check OpenCV installation.',
+      expectedTail: /recursion is detected/
+    },
+    {
+      text: 'Traceback (most recent call last):\n  File "C:\\app\\site-packages\\cv2\\__init__.py", line 111, in bootstrap\n    load_first_config(["config.py"], True)\nImportError: OpenCV loader: missing configuration file: [\'config.py\'].',
+      expectedTail: /missing configuration file/
+    },
+    {
+      text: 'Traceback (most recent call last):\n  File "C:\\app\\map_mechanic_roller.py", line 37, in <module>\n    import cv2\nPermissionError: [WinError 5] 拒绝访问 cv2.pyd',
+      expectedTail: /PermissionError: \[WinError 5\] 拒绝访问 cv2\.pyd/
+    }
+  ]) {
+    const mapped = formatMechanicWorkerStderrError(sample.text)
+    assert.match(mapped, /内置视觉组件（cv2）缺失、损坏或被安全软件拦截/)
+    assert.match(mapped, /杀毒软件隔离区/)
+    assert.match(mapped, sample.expectedTail)
+  }
+
+  // 4) 端到端：分块 stderr（首块仅 Traceback 头，次块长路径 + cv2 bootstrap DLL 失败）+ 共享日志写入
+  const logBuffer = createPythonLogBuffer({ maxLines: 50, homeDirectory: 'C:\\Users\\Administrator' })
+  const child = new EventEmitter()
+  child.pid = 42424
+  child.killed = false
+  child.exitCode = null
+  child.stdout = new PassThrough()
+  child.stderr = new PassThrough()
+  child.stdin = new PassThrough()
+  child.kill = () => { child.killed = true; return true }
+
+  const statusEvents = []
+  const manager = new MapMechanicRollerManager({
+    python: {
+      resolvePythonRuntimeAsync: async () => ({ ready: true, path: 'C:\\runtime\\python.exe' })
+    },
+    resolveScriptPath: () => 'C:\\runtime\\map_mechanic_roller.py',
+    onStatus: payload => statusEvents.push(payload),
+    spawnWorker: () => {
+      setTimeout(() => {
+        child.stderr.write('Traceback (most recent call last):\r\n')
+        child.stderr.write(
+          '  File "C:\\Users\\Administrator\\AppData\\Local\\Programs\\poe-cn-helper\\resources\\map_mechanic_roller.py", line 37, in <module>\r\n'
+          + '    import cv2  # noqa: E402\r\n'
+          + '    ^^^^^^^^^^\r\n'
+          + '  File "C:\\Users\\Administrator\\AppData\\Local\\Programs\\poe-cn-helper\\resources\\python-runtime\\Lib\\site-packages\\cv2\\__init__.py", line 181, in <module>\r\n'
+          + '    bootstrap()\r\n'
+          + '    ~~~~~~~~~^^\r\n'
+          + '  File "C:\\Users\\Administrator\\AppData\\Local\\Programs\\poe-cn-helper\\resources\\python-runtime\\Lib\\site-packages\\cv2\\__init__.py", line 153, in bootstrap\r\n'
+          + '    native_module = importlib.import_module("cv2")\r\n'
+          + 'ImportError: DLL load failed while importing cv2: 找不到指定的模块。\r\n'
+        )
+        child.exitCode = 1
+        child.emit('close', 1)
+      }, 10)
+      return child
+    },
+    pythonLogBuffer: logBuffer,
+    autoRewarmDelayMs: 60000
+  })
+
+  const cfg = createDefaultMechanicRollerConfig('cn')
+  cfg.enabled = true
+  manager.syncRuntimeConfig({ enabled: true, config: cfg })
+  const prewarmRes = await manager.prewarm({ primeOverlay: false, prewarmWorker: true })
+  assert.equal(prewarmRes.success, false)
+  assert.match(prewarmRes.error, /内置视觉组件（cv2）缺失、损坏或被安全软件拦截/)
+  assert.match(prewarmRes.error, /DLL load failed while importing cv2/)
+  assert.equal(manager.lastError, prewarmRes.error)
+  assert.equal(manager.getStatus().lastError, prewarmRes.error)
+  assert.ok(statusEvents.some(ev => ev.lastError === prewarmRes.error))
+
+  const captured = logBuffer.snapshot()
+  assert.ok(captured.length >= 4, `共享日志应记录完整多行 stderr，实际 ${captured.length} 行`)
+  assert.ok(captured.every(entry => entry.source === 'map-mechanic-roller'))
+  assert.ok(captured.some(entry => /DLL load failed while importing cv2/.test(entry.line)))
+
+  // 5) 端到端：超过 8KB 的超长 stderr 仍能有界截断并提取尾部真实异常
+  const bigChild = new EventEmitter()
+  bigChild.pid = 42425
+  bigChild.killed = false
+  bigChild.exitCode = null
+  bigChild.stdout = new PassThrough()
+  bigChild.stderr = new PassThrough()
+  bigChild.stdin = new PassThrough()
+  bigChild.kill = () => { bigChild.killed = true; return true }
+
+  const bigManager = new MapMechanicRollerManager({
+    python: {
+      resolvePythonRuntimeAsync: async () => ({ ready: true, path: 'C:\\runtime\\python.exe' })
+    },
+    resolveScriptPath: () => 'C:\\runtime\\map_mechanic_roller.py',
+    spawnWorker: () => {
+      setTimeout(() => {
+        bigChild.stderr.write('[INFO] warmup noise\r\n'.repeat(600))
+        bigChild.stderr.write('Traceback (most recent call last):\r\n  File "C:\\worker.py", line 99, in main\r\nValueError: tail-error-after-12kb\r\n')
+        bigChild.exitCode = 1
+        bigChild.emit('close', 1)
+      }, 10)
+      return bigChild
+    },
+    pythonLogBuffer: createPythonLogBuffer({ maxLines: 20 }),
+    autoRewarmDelayMs: 60000
+  })
+  bigManager.syncRuntimeConfig({ enabled: true, config: cfg })
+  const bigResult = await bigManager.prewarm({ primeOverlay: false, prewarmWorker: true })
+  assert.equal(bigResult.success, false)
+  assert.match(bigResult.error, /ValueError: tail-error-after-12kb/)
+  assert.equal(bigManager.lastError, bigResult.error)
+  await manager.cleanup()
+  await bigManager.cleanup()
 })

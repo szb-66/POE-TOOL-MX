@@ -333,6 +333,21 @@ user32.EnumWindows(visit, 0)
 print(json.dumps(candidates, ensure_ascii=False))
 `
 
+function formatGameDpiProbeError(error) {
+  const details = []
+  if (error?.code !== undefined && error?.code !== null && String(error.code).trim() !== '') {
+    details.push(`code=${error.code}`)
+  }
+  if (error?.signal) {
+    details.push(`signal=${error.signal}`)
+  }
+  if (error?.killed === true) {
+    details.push('killed=true')
+  }
+  const message = String(error?.message || error || '未知错误').trim()
+  return details.length > 0 ? `[${details.join(', ')}] ${message}` : message
+}
+
 export async function detectGameDpi({
   pythonPath,
   platform = process.platform,
@@ -426,7 +441,7 @@ export async function detectGameDpi({
       ...(serverMismatch ? { serverMismatch } : {})
     }
   } catch (error) {
-    return { found: false, error: `识别游戏窗口 DPI 失败：${error.message}` }
+    return { found: false, error: `识别游戏窗口 DPI 失败：${formatGameDpiProbeError(error)}` }
   }
 }
 

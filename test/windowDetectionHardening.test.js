@@ -592,3 +592,39 @@ test('P1-6: ipc/system.js 启用 preserveKnownDisplayMode 且已知显示模式�
   assert.equal(service.updateEnv({ display_mode: 'windowed' }, { preserveKnownDisplayMode: true }), true)
   assert.equal(service.envCurrent.display_mode, 'windowed')
 })
+
+test('detectGameDpi 在 execFile 空 stderr 失败时保留 code/signal/killed 诊断摘要', async () => {
+  const crashErr = Object.assign(new Error('Command failed: python.exe -c ...'), {
+    code: 3221225477,
+    signal: 'SIGTERM',
+    killed: true
+  })
+  const crashed = await detectGameDpi({
+    pythonPath: 'python.exe',
+    platform: 'win32',
+    execFileImpl: async () => { throw crashErr }
+  })
+  assert.equal(crashed.found, false)
+  assert.match(crashed.error, /^识别游戏窗口 DPI 失败：\[code=3221225477, signal=SIGTERM, killed=true\] Command failed:/)
+
+  const codeOnlyErr = Object.assign(new Error('Command failed: python.exe -c ...'), {
+    code: 1,
+    signal: null,
+    killed: false
+  })
+  const codeOnly = await detectGameDpi({
+    pythonPath: 'python.exe',
+    platform: 'win32',
+    execFileImpl: async () => { throw codeOnlyErr }
+  })
+  assert.equal(codeOnly.found, false)
+  assert.equal(codeOnly.error, '识别游戏窗口 DPI 失败：[code=1] Command failed: python.exe -c ...')
+
+  const plain = await detectGameDpi({
+    pythonPath: 'python.exe',
+    platform: 'win32',
+    execFileImpl: async () => { throw new Error('spawn ENOENT') }
+  })
+  assert.equal(plain.found, false)
+  assert.equal(plain.error, '识别游戏窗口 DPI 失败：spawn ENOENT')
+})
