@@ -160,10 +160,10 @@ export const CALIBRATION_GUIDE_ITEMS = Object.freeze({
   'combat.auto-flask.bar': Object.freeze({
     id: 'combat.auto-flask.bar',
     diagram: 'flask-bar',
-    title: '5 槽药剂栏校准示意图',
-    why: '优先使用「自动对齐」按实机画面自动贴合 5 槽进度条；若需手动校准，请紧贴 1~5 号药剂主体（或底部 5 槽黄色进度条带）框选，勿将左侧按钮列与两侧宽石柱外框框入。',
-    doLabel: '正确：紧贴 1~5 号药剂主体或底部进度条带',
-    dontLabel: '勿框：左侧按钮列、两侧宽石柱外框与右侧经验条',
+    title: '5 槽药剂进度条校准示意图',
+    why: '优先使用「自动对齐」按实机画面自动贴合底部 5 槽进度条；若仍有偏差，点击「手动对齐」直接在弹窗放大实机图中拖动或缩放各槽进度条识别框，切勿把上方药瓶主体或左侧按钮列框入。',
+    doLabel: '正确：仅对齐各药剂底部的黄色/黑色进度条带',
+    dontLabel: '勿框：上方药瓶主体、按键数字与左侧按钮列',
     supportsAutoLocate: true
   }),
   'combat.portal.position': Object.freeze({

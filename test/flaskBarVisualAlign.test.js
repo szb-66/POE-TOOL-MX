@@ -10,6 +10,7 @@ import {
   estimateFlaskBarGeometry
 } from '../shared/poeHudGeometry.js'
 import {
+  FLASK_VISUAL_ALIGN_DEFAULT_TOLERANCE,
   alignFlaskBarVisually,
   computeFlaskVisualSearchRegion,
   isWarmYellowFlaskPixel
@@ -273,4 +274,72 @@ test('1920×1111 实机复现数据校验：修复前外框拉伸 ±12.8@1080p -
     assert.ok(Math.abs(geo.slots[i].slotRegion.left - defGeo.slots[i].slotRegion.left) <= 1)
     assert.ok(Math.abs(geo.slots[i].slotRegion.right - defGeo.slots[i].slotRegion.right) <= 1)
   }
+})
+
+test('alignFlaskBarVisually: 宽度微尺度搜索拟合非标准步距（如 214@1080p）、收紧容差不静默丢弃校正、refine 锚定底缘', () => {
+  assert.deepEqual(FLASK_VISUAL_ALIGN_DEFAULT_TOLERANCE, { dx: 0.4, dy: 0.4, dw: 0.6 })
+
+  // 合成 1920×1111 实机药剂栏位图：真实 barLeft=312.2、barWidth=214（比默认 217 略窄 3@1080p）、黄条在 [3.0..9.2]@1080p
+  const clientRect = { left: 0, top: 41, right: 1920, bottom: 1152, width: 1920, height: 1111 }
+  const scale = 1111 / 1080
+  const cap = { left: 260, top: 1030, right: 620, bottom: 1152 }
+  const w = cap.right - cap.left
+  const h = cap.bottom - cap.top
+  const bitmap = Buffer.alloc(w * h * 4)
+  // 填充中等亮度底座背景（RGB=95,88,78）确保 aboveLuma>=26 且石柱 gap 非暗
+  for (let i = 0; i < w * h; i += 1) {
+    bitmap[i * 4] = 78
+    bitmap[i * 4 + 1] = 88
+    bitmap[i * 4 + 2] = 95
+    bitmap[i * 4 + 3] = 255
+  }
+  const trueLeft1080 = 312.0
+  const trueWidth1080 = 214.0
+  const trueTop1080 = 9.2
+  const trueBot1080 = 3.0
+  const y0 = Math.round((clientRect.bottom - trueTop1080 * scale) - cap.top)
+  const y1 = Math.round((clientRect.bottom - trueBot1080 * scale) - cap.top)
+  const starts = [0, 0.2135, 0.427, 0.6405, 0.854]
+  for (const sr of starts) {
+    const sx0 = Math.round((clientRect.left + (trueLeft1080 + trueWidth1080 * sr) * scale) - cap.left)
+    const sx1 = Math.round((clientRect.left + (trueLeft1080 + trueWidth1080 * (sr + 0.146)) * scale) - cap.left)
+    for (let y = y0; y < y1; y += 1) {
+      for (let x = sx0; x < sx1; x += 1) {
+        const idx = (y * w + x) * 4
+        // 暖黄进度条 #F9D799 (BGRA)
+        bitmap[idx] = 153
+        bitmap[idx + 1] = 215
+        bitmap[idx + 2] = 249
+        bitmap[idx + 3] = 255
+      }
+    }
+  }
+
+  const autoRes = alignFlaskBarVisually({
+    bitmap,
+    imageWidth: w,
+    imageHeight: h,
+    captureRegion: cap,
+    clientRect,
+    serverId: 'cn',
+    mode: 'auto'
+  })
+  assert.equal(autoRes.matched, true)
+  assert.ok(Math.abs(autoRes.calibration.barLeft - trueLeft1080) <= 1.0, `barLeft 应拟合至 ${trueLeft1080}，实际 ${autoRes.calibration.barLeft}`)
+  assert.ok(Math.abs(autoRes.calibration.barWidth - trueWidth1080) <= 1.5, `barWidth 应微尺度拟合至 ${trueWidth1080}，实际 ${autoRes.calibration.barWidth}`)
+  assert.equal(autoRes.withinDefaultTolerance, false, '存在明显宽度/位置偏移时不得落入默认容差而被丢弃')
+
+  // refine 模式：即便先验框略偏高（barTopFromBottom=16, barBottomFromBottom=3.0），因锚定 barBottomFromBottom 仍应精准贴合
+  const refineRes = alignFlaskBarVisually({
+    bitmap,
+    imageWidth: w,
+    imageHeight: h,
+    captureRegion: cap,
+    clientRect,
+    serverId: 'cn',
+    priorCalibration: { barLeft: 313, barWidth: 217, barTopFromBottom: 16, barBottomFromBottom: 3.0 },
+    mode: 'refine'
+  })
+  assert.equal(refineRes.matched, true, 'refine 锚定底缘应精准命中底部进度条而非被偏高顶缘带偏')
+  assert.ok(Math.abs(refineRes.calibration.barBottomFromBottom - trueBot1080) <= 1.0)
 })

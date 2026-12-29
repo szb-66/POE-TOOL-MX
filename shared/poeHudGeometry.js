@@ -123,28 +123,32 @@ export const POE_HUD_FAUSTUS_GRID = Object.freeze({
 // - 国服（cn）生命球右侧多出一列功能菜单/快捷按钮，药剂栏相对国际服右移 ~58·s（实测 58.36·s）
 // - 以药剂底部 5 个完整黑色进度槽的纯客户区物理像素实测标定：
 //   单槽宽 ~31.7·s、槽节距 ~46.3·s、5 槽总跨度 217·s，slotStart = i * 0.2135，slotWidth = 0.146（4*0.2135 + 0.146 = 1.000）
-// - 单槽采样区取左半段 [8%, 56%] 安全核心区，避开左侧石柱并在黄条缩至最左端尽头前持续命中
+// - 真实暖黄进度条垂直跨度 ~[3.0, 9.2]@1080p；单槽触发检测区取最左侧末端 [2%, 20%]，在进度条缩至最后几个像素时再续喝
 export const POE_HUD_FLASK_SLOT_COUNT = 5
 export const POE_HUD_FLASK_BAR_WIDTH = 217
+export const POE_HUD_FLASK_BAR_MIN_HEIGHT = 3
+export const POE_HUD_FLASK_BAR_MAX_HEIGHT = 16
+export const POE_HUD_FLASK_SLOT_MIN_WIDTH = 14
+export const POE_HUD_FLASK_SLOT_MAX_WIDTH = 65
 export const POE_HUD_FLASK_SLOT_START_RATIOS = Object.freeze([0, 0.2135, 0.427, 0.6405, 0.854])
 export const POE_HUD_FLASK_SLOT_WIDTH_RATIO = 0.146
-export const POE_HUD_FLASK_CORE_X_RANGE = Object.freeze([0.08, 0.56])
+export const POE_HUD_FLASK_CORE_X_RANGE = Object.freeze([0.02, 0.20])
 export const POE_HUD_FLASK_BAR_DEFAULTS = Object.freeze({
   cn: Object.freeze({
     barLeft: 313,
     barWidth: POE_HUD_FLASK_BAR_WIDTH,
-    barTopFromBottom: 10,
-    barBottomFromBottom: 3.5,
+    barTopFromBottom: 9.2,
+    barBottomFromBottom: 3.0,
     frameTopFromBottom: 108,
-    frameBottomFromBottom: 3.5
+    frameBottomFromBottom: 3.0
   }),
   international: Object.freeze({
     barLeft: 255,
     barWidth: POE_HUD_FLASK_BAR_WIDTH,
-    barTopFromBottom: 10,
-    barBottomFromBottom: 3.5,
+    barTopFromBottom: 9.2,
+    barBottomFromBottom: 3.0,
     frameTopFromBottom: 108,
-    frameBottomFromBottom: 3.5
+    frameBottomFromBottom: 3.0
   })
 })
 
@@ -707,31 +711,218 @@ export function estimateFaustusGridRegion(clientRect) {
 }
 
 /**
- * 规范化自动喝药药剂栏 1080p 归一化校准参数；未配置或非法时返回 null（回退区服默认几何）。
+ * 规范化单个药剂槽的 1080p 归一化识别框；非法或超出合理进度条尺寸时返回 null。
+ */
+export function normalizeFlaskSlotRect(raw) {
+  if (!raw || typeof raw !== 'object') return null
+  const left = finite(raw.left)
+  const width = finite(raw.width)
+  const topFromBottom = finite(raw.topFromBottom)
+  const bottomFromBottom = finite(raw.bottomFromBottom)
+  if (![left, width, topFromBottom, bottomFromBottom].every(Number.isFinite)) return null
+  if (left < 40 || left > 1400) return null
+  if (width < POE_HUD_FLASK_SLOT_MIN_WIDTH || width > POE_HUD_FLASK_SLOT_MAX_WIDTH) return null
+  if (bottomFromBottom < 0 || bottomFromBottom > 220) return null
+  const height = topFromBottom - bottomFromBottom
+  if (height < POE_HUD_FLASK_BAR_MIN_HEIGHT || height > POE_HUD_FLASK_BAR_MAX_HEIGHT || topFromBottom > 260) return null
+  return {
+    left: round2(left),
+    width: round2(width),
+    topFromBottom: round2(topFromBottom),
+    bottomFromBottom: round2(bottomFromBottom)
+  }
+}
+
+/**
+ * 规范化自动喝药药剂栏 1080p 归一化校准参数；未配置、非法或高度超过 16@1080p 时返回 null（回退区服默认几何）。
+ * 向后兼容可选 slotRects[5] 单槽独立覆盖，并始终维护外包 4 字段确保老逻辑/跨服迁移 100% 兼容。
  */
 export function normalizeFlaskBarCalibration(raw) {
   if (!raw || typeof raw !== 'object') return null
-  const barLeft = finite(raw.barLeft)
-  const barWidth = finite(raw.barWidth)
-  const barTopFromBottom = finite(raw.barTopFromBottom)
-  const barBottomFromBottom = finite(raw.barBottomFromBottom)
-  if (![barLeft, barWidth, barTopFromBottom, barBottomFromBottom].every(Number.isFinite)) return null
+
+  const hasSlotRects = Array.isArray(raw.slotRects)
+  let normalizedSlotRects = null
+  let hasAnySlotOverride = false
+  if (hasSlotRects) {
+    if (raw.slotRects.length !== POE_HUD_FLASK_SLOT_COUNT) return null
+    normalizedSlotRects = []
+    for (let i = 0; i < POE_HUD_FLASK_SLOT_COUNT; i += 1) {
+      const entry = raw.slotRects[i]
+      if (entry === null || entry === undefined) {
+        normalizedSlotRects.push(null)
+      } else {
+        const normSlot = normalizeFlaskSlotRect(entry)
+        if (!normSlot) return null
+        normalizedSlotRects.push(normSlot)
+        hasAnySlotOverride = true
+      }
+    }
+  }
+
+  const allSlotsPresent = Boolean(hasAnySlotOverride && normalizedSlotRects.every(Boolean))
+  let barLeft = finite(raw.barLeft)
+  let barWidth = finite(raw.barWidth)
+  let barTopFromBottom = finite(raw.barTopFromBottom)
+  let barBottomFromBottom = finite(raw.barBottomFromBottom)
+
+  if (allSlotsPresent) {
+    const minLeft = Math.min(...normalizedSlotRects.map(s => s.left))
+    const maxRight = Math.max(...normalizedSlotRects.map(s => s.left + s.width))
+    const maxTop = Math.max(...normalizedSlotRects.map(s => s.topFromBottom))
+    const minBottom = Math.min(...normalizedSlotRects.map(s => s.bottomFromBottom))
+    barLeft = minLeft
+    barWidth = maxRight - minLeft
+    barTopFromBottom = maxTop
+    barBottomFromBottom = minBottom
+  } else {
+    if (![barLeft, barWidth, barTopFromBottom, barBottomFromBottom].every(Number.isFinite)) return null
+    const barHeight = barTopFromBottom - barBottomFromBottom
+    if (barHeight < POE_HUD_FLASK_BAR_MIN_HEIGHT || barHeight > POE_HUD_FLASK_BAR_MAX_HEIGHT || barTopFromBottom > 260) {
+      return null
+    }
+  }
+
   if (barLeft < 40 || barLeft > 1200) return null
-  if (barWidth < 150 || barWidth > 320) return null
-  if (barBottomFromBottom < 0 || barBottomFromBottom > 220) return null
-  const barHeight = barTopFromBottom - barBottomFromBottom
-  if (barHeight < 3 || barHeight > 45 || barTopFromBottom > 260) return null
-  return {
+  if (allSlotsPresent) {
+    if (barWidth < 120 || barWidth > 360) return null
+    const envHeight = barTopFromBottom - barBottomFromBottom
+    if (envHeight < POE_HUD_FLASK_BAR_MIN_HEIGHT || envHeight > 40 || barBottomFromBottom < 0 || barBottomFromBottom > 220 || barTopFromBottom > 260) {
+      return null
+    }
+  } else {
+    if (barWidth < 150 || barWidth > 320) return null
+    if (barBottomFromBottom < 0 || barBottomFromBottom > 220) return null
+  }
+
+  if (hasAnySlotOverride && !allSlotsPresent) {
+    const resolved = normalizedSlotRects.map((entry, idx) => entry || {
+      left: round2(barLeft + barWidth * POE_HUD_FLASK_SLOT_START_RATIOS[idx]),
+      width: round2(barWidth * POE_HUD_FLASK_SLOT_WIDTH_RATIO),
+      topFromBottom: round2(barTopFromBottom),
+      bottomFromBottom: round2(barBottomFromBottom)
+    })
+    const minLeft = Math.min(...resolved.map(s => s.left))
+    const maxRight = Math.max(...resolved.map(s => s.left + s.width))
+    const maxTop = Math.max(...resolved.map(s => s.topFromBottom))
+    const minBottom = Math.min(...resolved.map(s => s.bottomFromBottom))
+    barLeft = minLeft
+    barWidth = maxRight - minLeft
+    barTopFromBottom = maxTop
+    barBottomFromBottom = minBottom
+  }
+
+  const base = {
     barLeft: round2(barLeft),
     barWidth: round2(barWidth),
     barTopFromBottom: round2(barTopFromBottom),
     barBottomFromBottom: round2(barBottomFromBottom)
   }
+  if (hasAnySlotOverride) {
+    return {
+      ...base,
+      slotRects: normalizedSlotRects
+    }
+  }
+  return base
+}
+
+/**
+ * 展开校准参数或区服默认几何为 5 个独立的 1080p 归一化单槽识别框（供画布编辑与对齐复用）。
+ */
+export function buildFlaskSlotRectsFromCalibration(calibration = null, serverId = 'cn') {
+  const serverKey = serverId === 'international' ? 'international' : 'cn'
+  const defaults = POE_HUD_FLASK_BAR_DEFAULTS[serverKey]
+  const custom = normalizeFlaskBarCalibration(calibration)
+  const active = custom || defaults
+  return POE_HUD_FLASK_SLOT_START_RATIOS.map((startRatio, index) => {
+    const override = custom?.slotRects?.[index]
+    if (override) {
+      return { ...override }
+    }
+    return {
+      left: round2(active.barLeft + active.barWidth * startRatio),
+      width: round2(active.barWidth * POE_HUD_FLASK_SLOT_WIDTH_RATIO),
+      topFromBottom: round2(active.barTopFromBottom),
+      bottomFromBottom: round2(active.barBottomFromBottom)
+    }
+  })
+}
+
+/**
+ * 由 5 个单槽归一化识别框打包生成向后兼容的完整校准对象（自动同步外包 4 字段与 slotRects[5]）。
+ */
+export function buildCalibrationFromFlaskSlotRects(slotRects) {
+  if (!Array.isArray(slotRects) || slotRects.length !== POE_HUD_FLASK_SLOT_COUNT) return null
+  const normalized = slotRects.map(normalizeFlaskSlotRect)
+  if (normalized.some(item => !item)) return null
+  return normalizeFlaskBarCalibration({ slotRects: normalized })
+}
+
+/**
+ * 以某个已调准单槽的尺寸与纵向位置为基准，按 PoE 1 标准槽节距一键推算其余 4 槽。
+ */
+export function deriveAllFlaskSlotRectsFromSingleSlot(slotIndex, slotRect, { pitch = POE_HUD_FLASK_BAR_WIDTH * POE_HUD_FLASK_SLOT_START_RATIOS[1] } = {}) {
+  const idx = Number(slotIndex)
+  if (!Number.isInteger(idx) || idx < 0 || idx >= POE_HUD_FLASK_SLOT_COUNT) return null
+  const base = normalizeFlaskSlotRect(slotRect)
+  if (!base) return null
+  const step = Number.isFinite(Number(pitch)) && Number(pitch) > 20 ? Number(pitch) : POE_HUD_FLASK_BAR_WIDTH * POE_HUD_FLASK_SLOT_START_RATIOS[1]
+  const results = []
+  for (let i = 0; i < POE_HUD_FLASK_SLOT_COUNT; i += 1) {
+    const left = Math.max(40, Math.min(1400, round2(base.left + (i - idx) * step)))
+    const norm = normalizeFlaskSlotRect({
+      left,
+      width: base.width,
+      topFromBottom: base.topFromBottom,
+      bottomFromBottom: base.bottomFromBottom
+    })
+    if (!norm) return null
+    results.push(norm)
+  }
+  return results
+}
+
+/**
+ * 将弹窗预览图上的相对比例框 [0..1] 转换为 1080p 归一化单槽识别框，并温和钳制到进度条合法尺寸内。
+ */
+export function stageRectToFlaskSlotRect(stageRect, captureRegion, clientRect) {
+  const client = normalizeGameClientRect(clientRect)
+  const cap = normalizeRegionInput(captureRegion)
+  if (!client || !cap || !stageRect || typeof stageRect !== 'object') return null
+  const scale = client.height / POE_HUD_REFERENCE_HEIGHT
+  const clamp01 = v => Math.max(0, Math.min(1, Number(v) || 0))
+  const leftRatio = clamp01(stageRect.leftRatio ?? stageRect.x0 ?? 0)
+  const rightRatio = clamp01(stageRect.rightRatio ?? stageRect.x1 ?? (leftRatio + (Number(stageRect.widthRatio) || 0)))
+  const topRatio = clamp01(stageRect.topRatio ?? stageRect.y0 ?? 0)
+  const bottomRatio = clamp01(stageRect.bottomRatio ?? stageRect.y1 ?? (topRatio + (Number(stageRect.heightRatio) || 0)))
+
+  const physLeft = cap.left + Math.min(leftRatio, rightRatio) * cap.width
+  const physRight = cap.left + Math.max(leftRatio, rightRatio) * cap.width
+  const physTop = cap.top + Math.min(topRatio, bottomRatio) * cap.height
+  const physBottom = cap.top + Math.max(topRatio, bottomRatio) * cap.height
+
+  const rawLeft = (physLeft - client.left) / scale
+  const rawWidth = (physRight - physLeft) / scale
+  const rawBottom = Math.max(0, (client.bottom - physBottom) / scale)
+  const rawTop = Math.max(rawBottom, (client.bottom - physTop) / scale)
+  const clampedWidth = Math.max(POE_HUD_FLASK_SLOT_MIN_WIDTH, Math.min(POE_HUD_FLASK_SLOT_MAX_WIDTH, rawWidth))
+  const rawHeight = rawTop - rawBottom
+  const clampedHeight = Math.max(POE_HUD_FLASK_BAR_MIN_HEIGHT, Math.min(POE_HUD_FLASK_BAR_MAX_HEIGHT, rawHeight))
+  const clampedBottom = Math.max(0, Math.min(220, rawBottom))
+  const clampedTop = Math.min(260, clampedBottom + clampedHeight)
+  const clampedLeft = Math.max(40, Math.min(1400, rawLeft))
+
+  return normalizeFlaskSlotRect({
+    left: clampedLeft,
+    width: clampedWidth,
+    topFromBottom: clampedTop,
+    bottomFromBottom: clampedBottom
+  })
 }
 
 /**
  * 推算《流放之路 1》底部 5 槽药剂栏进度条带、单槽采样区、视觉外框与单次截取窄条 ROI。
- * 支持按区服（cn / international）零配置默认定位，或叠加与分辨率无关的归一化自定义校准。
+ * 支持按区服（cn / international）零配置默认定位、全局 4 字段自定义校准以及可选单槽独立 slotRects[5] 校准。
  */
 export function estimateFlaskBarGeometry(clientRect, { serverId = 'cn', calibration = null } = {}) {
   const client = normalizeGameClientRect(clientRect)
@@ -741,13 +932,62 @@ export function estimateFlaskBarGeometry(clientRect, { serverId = 'cn', calibrat
   const defaults = POE_HUD_FLASK_BAR_DEFAULTS[serverKey]
   const custom = normalizeFlaskBarCalibration(calibration)
   const active = custom || defaults
+  const hasSlotOverrides = Boolean(custom?.slotRects?.some(Boolean))
 
-  const barRegion = clampRegionToClient({
+  const baseBarRegion = clampRegionToClient({
     left: client.left + active.barLeft * scale,
     top: client.bottom - active.barTopFromBottom * scale,
     right: client.left + (active.barLeft + active.barWidth) * scale,
     bottom: client.bottom - active.barBottomFromBottom * scale
   }, client)
+
+  const baseBarW = Math.max(1, baseBarRegion.right - baseBarRegion.left)
+  const [coreStartRatio, coreEndRatio] = POE_HUD_FLASK_CORE_X_RANGE
+  const slots = POE_HUD_FLASK_SLOT_START_RATIOS.map((startRatio, index) => {
+    const override = hasSlotOverrides ? custom.slotRects[index] : null
+    const slotRegion = override
+      ? clampRegionToClient({
+          left: client.left + override.left * scale,
+          top: client.bottom - override.topFromBottom * scale,
+          right: client.left + (override.left + override.width) * scale,
+          bottom: client.bottom - override.bottomFromBottom * scale
+        }, client)
+      : clampRegionToClient({
+          left: baseBarRegion.left + baseBarW * startRatio,
+          top: baseBarRegion.top,
+          right: baseBarRegion.left + baseBarW * (startRatio + POE_HUD_FLASK_SLOT_WIDTH_RATIO),
+          bottom: baseBarRegion.bottom
+        }, client)
+    const slotW = Math.max(1, slotRegion.right - slotRegion.left)
+    const sampleRegion = clampRegionToClient({
+      left: slotRegion.left + slotW * coreStartRatio,
+      top: slotRegion.top,
+      right: slotRegion.left + slotW * coreEndRatio,
+      bottom: slotRegion.bottom
+    }, client)
+    return {
+      index,
+      slotRegion: {
+        ...slotRegion,
+        width: slotRegion.right - slotRegion.left,
+        height: slotRegion.bottom - slotRegion.top
+      },
+      sampleRegion: {
+        ...sampleRegion,
+        width: sampleRegion.right - sampleRegion.left,
+        height: sampleRegion.bottom - sampleRegion.top
+      }
+    }
+  })
+
+  const barRegion = hasSlotOverrides
+    ? clampRegionToClient({
+        left: Math.min(...slots.map(s => s.slotRegion.left)),
+        top: Math.min(...slots.map(s => s.slotRegion.top)),
+        right: Math.max(...slots.map(s => s.slotRegion.right)),
+        bottom: Math.max(...slots.map(s => s.slotRegion.bottom))
+      }, client)
+    : baseBarRegion
 
   const frameHeightPx = Math.max(48, Math.round((defaults.frameTopFromBottom - defaults.frameBottomFromBottom) * scale))
   const frameBottomPx = Math.min(client.bottom, Math.round(barRegion.bottom + Math.max(1, scale)))
@@ -774,39 +1014,6 @@ export function estimateFlaskBarGeometry(clientRect, { serverId = 'cn', calibrat
     bottom: Math.max(captureRegion.top + 4, barRegion.top - refGapPx)
   }, client)
 
-  const barW = Math.max(1, barRegion.right - barRegion.left)
-  const [coreStartRatio, coreEndRatio] = POE_HUD_FLASK_CORE_X_RANGE
-  const slots = POE_HUD_FLASK_SLOT_START_RATIOS.map((startRatio, index) => {
-    const slotLeft = barRegion.left + barW * startRatio
-    const slotRight = barRegion.left + barW * (startRatio + POE_HUD_FLASK_SLOT_WIDTH_RATIO)
-    const slotRegion = clampRegionToClient({
-      left: slotLeft,
-      top: barRegion.top,
-      right: slotRight,
-      bottom: barRegion.bottom
-    }, client)
-    const slotW = Math.max(1, slotRegion.right - slotRegion.left)
-    const sampleRegion = clampRegionToClient({
-      left: slotRegion.left + slotW * coreStartRatio,
-      top: slotRegion.top,
-      right: slotRegion.left + slotW * coreEndRatio,
-      bottom: slotRegion.bottom
-    }, client)
-    return {
-      index,
-      slotRegion: {
-        ...slotRegion,
-        width: slotRegion.right - slotRegion.left,
-        height: slotRegion.bottom - slotRegion.top
-      },
-      sampleRegion: {
-        ...sampleRegion,
-        width: sampleRegion.right - sampleRegion.left,
-        height: sampleRegion.bottom - sampleRegion.top
-      }
-    }
-  })
-
   return {
     source: custom ? 'custom' : 'default',
     serverId: serverKey,
@@ -815,7 +1022,8 @@ export function estimateFlaskBarGeometry(clientRect, { serverId = 'cn', calibrat
       barLeft: active.barLeft,
       barWidth: active.barWidth,
       barTopFromBottom: active.barTopFromBottom,
-      barBottomFromBottom: active.barBottomFromBottom
+      barBottomFromBottom: active.barBottomFromBottom,
+      ...(hasSlotOverrides ? { slotRects: custom.slotRects.map(item => (item ? { ...item } : null)) } : {})
     },
     barRegion: {
       ...barRegion,
@@ -873,8 +1081,9 @@ export function calibrateFlaskBarFromPickedRegion(pickedRegion, clientRect) {
 
   const rawBarLeft = (clamped.left - client.left) / scale
   const centerX = rawBarLeft + normWidth / 2
-  const aspectRatio = heightPx / Math.max(1, widthPx)
-  const mode = aspectRatio <= 0.16 ? 'bar' : 'frame'
+  // 仅当归一化高度 <= 14@1080p 时视作精准进度条带（bar 模式）；
+  // 高度超过 14@1080p（如带入按键数字 1~5 或半个药瓶）一律按 frame 外框模式锁定底部标准进度条高度，绝不把半瓶高当进度条。
+  const mode = normHeight <= 14 ? 'bar' : 'frame'
 
   let barLeft = rawBarLeft
   let barWidth = normWidth
@@ -889,6 +1098,8 @@ export function calibrateFlaskBarFromPickedRegion(pickedRegion, clientRect) {
     barLeft = centerX - barWidth / 2
   }
 
+  const defaultBarBottom = POE_HUD_FLASK_BAR_DEFAULTS.cn.barBottomFromBottom
+  const defaultBarHeight = POE_HUD_FLASK_BAR_DEFAULTS.cn.barTopFromBottom - defaultBarBottom
   let barBottomFromBottom
   let barTopFromBottom
   if (mode === 'bar') {
@@ -897,16 +1108,14 @@ export function calibrateFlaskBarFromPickedRegion(pickedRegion, clientRect) {
     const rawHeight = rawTop - rawBottom
     if (rawHeight < 5) {
       const mid = (rawTop + rawBottom) / 2
-      barBottomFromBottom = Math.max(0, mid - 3.25)
-      barTopFromBottom = barBottomFromBottom + 6.5
+      barBottomFromBottom = Math.max(0, mid - defaultBarHeight / 2)
+      barTopFromBottom = barBottomFromBottom + defaultBarHeight
     } else {
       barBottomFromBottom = Math.max(0, rawBottom)
       barTopFromBottom = Math.min(260, rawTop)
     }
   } else {
     const rawBottom = Math.max(0, (client.bottom - clamped.bottom) / scale)
-    const defaultBarBottom = POE_HUD_FLASK_BAR_DEFAULTS.cn.barBottomFromBottom
-    const defaultBarHeight = POE_HUD_FLASK_BAR_DEFAULTS.cn.barTopFromBottom - defaultBarBottom
     barBottomFromBottom = rawBottom <= 12 ? defaultBarBottom : rawBottom
     barTopFromBottom = barBottomFromBottom + defaultBarHeight
   }

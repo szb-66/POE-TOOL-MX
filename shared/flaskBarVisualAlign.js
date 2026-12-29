@@ -24,12 +24,19 @@ const SLOT_GAPS = Object.freeze(
 )
 
 export const FLASK_VISUAL_ALIGN_DEFAULT_TOLERANCE = Object.freeze({
-  dx: 1.5,
-  dy: 1.5
+  dx: 0.4,
+  dy: 0.4,
+  dw: 0.6
 })
+
+const FLASK_VISUAL_ALIGN_WIDTH_MIN_1080 = 210
+const FLASK_VISUAL_ALIGN_WIDTH_MAX_1080 = 224
+const FLASK_VISUAL_ALIGN_WIDTH_STEP_1080 = 1
+const FLASK_VISUAL_ALIGN_WIDTH_PRIOR_PENALTY = 0.0012
 
 const DARK_TROUGH_LUMA_MAX = 26
 const YELLOW_LIT_SHIFT_RATIO_THRESHOLD = 0.05
+const YELLOW_FULL_LIT_RATIO = 0.45
 const UNLIT_RECESS_TO_YELLOW_BAR_SHIFT_1080 = 1.8
 
 function round2(value) {
@@ -143,9 +150,11 @@ export function computeFlaskVisualSearchRegion(clientRect, {
   const serverKey = serverId === 'international' ? 'international' : 'cn'
   const defaults = POE_HUD_FLASK_BAR_DEFAULTS[serverKey]
   const prior = normalizeFlaskBarCalibration(priorCalibration) || defaults
+  const defaultBarH1080 = defaults.barTopFromBottom - defaults.barBottomFromBottom
   const priorLeft = client.left + prior.barLeft * scale
   const priorRight = client.left + (prior.barLeft + prior.barWidth) * scale
-  const priorTop = client.bottom - prior.barTopFromBottom * scale
+  // 锚定底缘反推标准条带顶缘，防止偏高先验把搜索窗抬离真实底部进度条
+  const priorTop = client.bottom - (prior.barBottomFromBottom + defaultBarH1080) * scale
 
   const isRefine = mode === 'refine'
   const isWide = mode === 'wide'
@@ -187,10 +196,13 @@ function searchWindow({
   maxY,
   minScore,
   stepX = 1,
-  stepY = 1
+  stepY = 1,
+  insetXOverride = null
 }) {
   const { iiTrough, iiYellow, iiLuma, stride } = tables
-  const insetX = barW * POE_HUD_FLASK_SLOT_WIDTH_RATIO >= 10 ? 1 : 0
+  const insetX = insetXOverride !== null
+    ? insetXOverride
+    : (barW * POE_HUD_FLASK_SLOT_WIDTH_RATIO >= 10 ? 1 : 0)
   const outerPad = Math.max(4, Math.round(8 * scale))
   const belowH = Math.max(2, Math.round(3 * scale))
   const aboveGap = Math.max(3, Math.round(4 * scale))
@@ -306,15 +318,18 @@ export function alignFlaskBarVisually({
   const scaleX = w / cap.width
   const scaleY = h / cap.height
 
-  const barW = POE_HUD_FLASK_BAR_WIDTH * scale * scaleX
   const defaultBarH1080 = defaults.barTopFromBottom - defaults.barBottomFromBottom
+  const initialBarWidth1080 = prior.barWidth || POE_HUD_FLASK_BAR_WIDTH
+  const barW = initialBarWidth1080 * scale * scaleX
   const barH = Math.max(4, defaultBarH1080 * scale * scaleY)
   if (barW >= w - 4 || barH >= h - 4) {
     return { matched: false, reason: 'capture-too-small', score: 0 }
   }
 
   const priorPhysX = client.left + prior.barLeft * scale
-  const priorPhysY = client.bottom - prior.barTopFromBottom * scale
+  // refine / auto 均以先验底缘反推标准高度顶缘作为纵向锚点，避免略高先验框把搜索带偏离底部黄条
+  const priorPhysBottom = client.bottom - prior.barBottomFromBottom * scale
+  const priorPhysY = priorPhysBottom - defaultBarH1080 * scale
   const priorLocalX = (priorPhysX - cap.left) * scaleX
   const priorLocalY = (priorPhysY - cap.top) * scaleY
 
@@ -412,17 +427,58 @@ export function alignFlaskBarVisually({
     }
   }
 
-  // 全暗空槽时，暗凹槽底缘位于灰金属斜边上方（~5.5@1080p），而真实暖黄条会下延覆盖到斜边（~3.2~8.0@1080p）。
-  // 当本帧无亮黄条时向下补偿 ~1.8@1080p，使采样框同时精准覆盖真实黄条并贴合默认垂直位置。
+  // 二阶段宽度微尺度精搜（barWidth ∈ [210..224]@1080p，关闭 1px 内缩以精确卡齐槽边界）：
+  // 消除 1920×1111 等非标准宽高比下 1%~2% 步距差异带来的从左到右累积漂移。
+  let bestWidth1080 = initialBarWidth1080
+  let bestRefined = null
+  const widthRadX = Math.max(4, Math.round(6 * scale * scaleX))
+  const widthRadY = Math.max(2, Math.round(2 * scale * scaleY))
+  for (
+    let candW1080 = FLASK_VISUAL_ALIGN_WIDTH_MIN_1080;
+    candW1080 <= FLASK_VISUAL_ALIGN_WIDTH_MAX_1080;
+    candW1080 += FLASK_VISUAL_ALIGN_WIDTH_STEP_1080
+  ) {
+    const candBarW = candW1080 * scale * scaleX
+    const candMaxX = Math.floor(w - candBarW - 2)
+    if (candBarW >= w - 4 || candMaxX < clampMinX) continue
+    const cand = searchWindow({
+      tables,
+      imageWidth: w,
+      imageHeight: h,
+      scale,
+      barW: candBarW,
+      barH,
+      priorLocalX: best.x0,
+      priorLocalY: best.y0,
+      minX: Math.max(clampMinX, Math.floor(best.x0 - widthRadX)),
+      maxX: Math.min(candMaxX, Math.ceil(best.x0 + widthRadX)),
+      minY: Math.max(clampMinY, Math.floor(best.y0 - widthRadY)),
+      maxY: Math.min(clampMaxY, Math.ceil(best.y0 + widthRadY)),
+      minScore,
+      insetXOverride: 0
+    })
+    if (!cand) continue
+    const widthRankScore = cand.rawScore - FLASK_VISUAL_ALIGN_WIDTH_PRIOR_PENALTY * Math.abs(candW1080 - POE_HUD_FLASK_BAR_WIDTH)
+    if (!bestRefined || widthRankScore > bestRefined.widthRankScore) {
+      bestRefined = { ...cand, widthRankScore }
+      bestWidth1080 = candW1080
+    }
+  }
+  if (bestRefined) {
+    best = bestRefined
+  }
+
+  // 暗凹槽底缘位于灰金属斜边上方（~5.5@1080p），而真实暖黄条会下延覆盖到斜边（~3.0~8.9@1080p）。
+  // 当多数槽位处于未点亮暗槽态时，按暗槽占比线性向下补偿至真实黄条位置，避免 0~1 瓶亮起时被暗凹槽向上拉偏。
   const physLeft = cap.left + best.x0 / scaleX
   const physTopRaw = cap.top + best.y0 / scaleY
-  const physRight = physLeft + POE_HUD_FLASK_BAR_WIDTH * scale
   const physBottomRaw = physTopRaw + defaultBarH1080 * scale
 
   const rawTopFromBottom = (client.bottom - physTopRaw) / scale
   const rawBottomFromBottom = (client.bottom - physBottomRaw) / scale
-  const unlitShift = best.yellowRatio < YELLOW_LIT_SHIFT_RATIO_THRESHOLD && rawBottomFromBottom >= 4.8
-    ? Math.min(UNLIT_RECESS_TO_YELLOW_BAR_SHIFT_1080, Math.max(0, rawBottomFromBottom - defaults.barBottomFromBottom))
+  const darkSlotFraction = Math.max(0, Math.min(1, 1 - best.yellowRatio / YELLOW_FULL_LIT_RATIO))
+  const unlitShift = darkSlotFraction > 0 && rawBottomFromBottom >= 4.0
+    ? Math.min(UNLIT_RECESS_TO_YELLOW_BAR_SHIFT_1080 * darkSlotFraction, Math.max(0, rawBottomFromBottom - defaults.barBottomFromBottom))
     : 0
 
   const barBottomFromBottom = Math.max(0, rawBottomFromBottom - unlitShift)
@@ -431,7 +487,7 @@ export function alignFlaskBarVisually({
 
   const calibration = normalizeFlaskBarCalibration({
     barLeft,
-    barWidth: POE_HUD_FLASK_BAR_WIDTH,
+    barWidth: bestWidth1080,
     barTopFromBottom,
     barBottomFromBottom
   })
@@ -448,9 +504,11 @@ export function alignFlaskBarVisually({
   const matchedMidY = (calibration.barTopFromBottom + calibration.barBottomFromBottom) / 2
   const dx = round2(calibration.barLeft - defaults.barLeft)
   const dy = round2(matchedMidY - defaultMidY)
+  const dw = round2(calibration.barWidth - defaults.barWidth)
   const withinDefaultTolerance = (
     Math.abs(dx) <= FLASK_VISUAL_ALIGN_DEFAULT_TOLERANCE.dx
     && Math.abs(dy) <= FLASK_VISUAL_ALIGN_DEFAULT_TOLERANCE.dy
+    && Math.abs(dw) <= FLASK_VISUAL_ALIGN_DEFAULT_TOLERANCE.dw
   )
 
   return {
@@ -467,7 +525,7 @@ export function alignFlaskBarVisually({
       bottom: Math.round(client.bottom - calibration.barBottomFromBottom * scale)
     },
     calibration,
-    offsetNormalized: { dx, dy },
+    offsetNormalized: { dx, dy, dw },
     withinDefaultTolerance
   }
 }

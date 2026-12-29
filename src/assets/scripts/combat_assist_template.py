@@ -608,21 +608,25 @@ POE_HUD_REFERENCE_HEIGHT = 1080.0
 MIN_GAME_CLIENT_WIDTH = 640
 MIN_GAME_CLIENT_HEIGHT = 360
 FLASK_SLOT_COUNT = 5
+FLASK_BAR_MIN_HEIGHT = 3.0
+FLASK_BAR_MAX_HEIGHT = 16.0
+FLASK_SLOT_MIN_WIDTH = 14.0
+FLASK_SLOT_MAX_WIDTH = 65.0
 FLASK_SLOT_START_RATIOS = (0.0, 0.2135, 0.427, 0.6405, 0.854)
 FLASK_SLOT_WIDTH_RATIO = 0.146
-FLASK_CORE_X_RANGE = (0.08, 0.56)
+FLASK_CORE_X_RANGE = (0.02, 0.20)
 FLASK_BAR_DEFAULTS = {
     "cn": {
         "barLeft": 313.0,
         "barWidth": 217.0,
-        "barTopFromBottom": 10.0,
-        "barBottomFromBottom": 3.5,
+        "barTopFromBottom": 9.2,
+        "barBottomFromBottom": 3.0,
     },
     "international": {
         "barLeft": 255.0,
         "barWidth": 217.0,
-        "barTopFromBottom": 10.0,
-        "barBottomFromBottom": 3.5,
+        "barTopFromBottom": 9.2,
+        "barBottomFromBottom": 3.0,
     },
 }
 
@@ -635,31 +639,116 @@ _CHAT_TYPING_VKS = tuple(
 )
 
 
-def normalize_flask_bar_calibration(raw):
+def _normalize_flask_slot_rect(raw):
     if not isinstance(raw, dict):
         return None
     try:
-        bar_left = float(raw.get("barLeft"))
-        bar_width = float(raw.get("barWidth"))
-        bar_top = float(raw.get("barTopFromBottom"))
-        bar_bottom = float(raw.get("barBottomFromBottom"))
+        left = float(raw.get("left"))
+        width = float(raw.get("width"))
+        top_from_bottom = float(raw.get("topFromBottom"))
+        bottom_from_bottom = float(raw.get("bottomFromBottom"))
     except (TypeError, ValueError):
         return None
-    if bar_left < 40.0 or bar_left > 1200.0:
+    if not all(math.isfinite(v) for v in (left, width, top_from_bottom, bottom_from_bottom)):
         return None
-    if bar_width < 150.0 or bar_width > 320.0:
+    if left < 40.0 or left > 1400.0:
         return None
-    if bar_bottom < 0.0 or bar_bottom > 220.0:
+    if width < FLASK_SLOT_MIN_WIDTH or width > FLASK_SLOT_MAX_WIDTH:
         return None
-    bar_height = bar_top - bar_bottom
-    if bar_height < 3.0 or bar_height > 45.0 or bar_top > 260.0:
+    if bottom_from_bottom < 0.0 or bottom_from_bottom > 220.0:
+        return None
+    height = top_from_bottom - bottom_from_bottom
+    if height < FLASK_BAR_MIN_HEIGHT or height > FLASK_BAR_MAX_HEIGHT or top_from_bottom > 260.0:
         return None
     return {
+        "left": round(left, 2),
+        "width": round(width, 2),
+        "topFromBottom": round(top_from_bottom, 2),
+        "bottomFromBottom": round(bottom_from_bottom, 2),
+    }
+
+
+def normalize_flask_bar_calibration(raw):
+    if not isinstance(raw, dict):
+        return None
+
+    raw_slot_rects = raw.get("slotRects")
+    normalized_slot_rects = None
+    has_any_slot_override = False
+    if raw_slot_rects is not None:
+        if not isinstance(raw_slot_rects, list) or len(raw_slot_rects) != FLASK_SLOT_COUNT:
+            return None
+        normalized_slot_rects = []
+        for entry in raw_slot_rects:
+            if entry is None:
+                normalized_slot_rects.append(None)
+            else:
+                norm_slot = _normalize_flask_slot_rect(entry)
+                if norm_slot is None:
+                    return None
+                normalized_slot_rects.append(norm_slot)
+                has_any_slot_override = True
+
+    all_slots_present = bool(has_any_slot_override and all(s is not None for s in normalized_slot_rects))
+    if all_slots_present:
+        bar_left = min(s["left"] for s in normalized_slot_rects)
+        bar_width = max(s["left"] + s["width"] for s in normalized_slot_rects) - bar_left
+        bar_top = max(s["topFromBottom"] for s in normalized_slot_rects)
+        bar_bottom = min(s["bottomFromBottom"] for s in normalized_slot_rects)
+    else:
+        try:
+            bar_left = float(raw.get("barLeft"))
+            bar_width = float(raw.get("barWidth"))
+            bar_top = float(raw.get("barTopFromBottom"))
+            bar_bottom = float(raw.get("barBottomFromBottom"))
+        except (TypeError, ValueError):
+            return None
+        if not all(math.isfinite(v) for v in (bar_left, bar_width, bar_top, bar_bottom)):
+            return None
+        bar_height = bar_top - bar_bottom
+        if bar_height < FLASK_BAR_MIN_HEIGHT or bar_height > FLASK_BAR_MAX_HEIGHT or bar_top > 260.0:
+            return None
+
+    if bar_left < 40.0 or bar_left > 1200.0:
+        return None
+    if all_slots_present:
+        if bar_width < 120.0 or bar_width > 360.0:
+            return None
+        env_height = bar_top - bar_bottom
+        if env_height < FLASK_BAR_MIN_HEIGHT or env_height > 40.0 or bar_bottom < 0.0 or bar_bottom > 220.0 or bar_top > 260.0:
+            return None
+    else:
+        if bar_width < 150.0 or bar_width > 320.0:
+            return None
+        if bar_bottom < 0.0 or bar_bottom > 220.0:
+            return None
+
+    if has_any_slot_override and not all_slots_present:
+        resolved = []
+        for idx, entry in enumerate(normalized_slot_rects):
+            if entry is not None:
+                resolved.append(entry)
+            else:
+                resolved.append({
+                    "left": round(bar_left + bar_width * FLASK_SLOT_START_RATIOS[idx], 2),
+                    "width": round(bar_width * FLASK_SLOT_WIDTH_RATIO, 2),
+                    "topFromBottom": round(bar_top, 2),
+                    "bottomFromBottom": round(bar_bottom, 2),
+                })
+        bar_left = min(s["left"] for s in resolved)
+        bar_width = max(s["left"] + s["width"] for s in resolved) - bar_left
+        bar_top = max(s["topFromBottom"] for s in resolved)
+        bar_bottom = min(s["bottomFromBottom"] for s in resolved)
+
+    result = {
         "barLeft": round(bar_left, 2),
         "barWidth": round(bar_width, 2),
         "barTopFromBottom": round(bar_top, 2),
         "barBottomFromBottom": round(bar_bottom, 2),
     }
+    if has_any_slot_override:
+        result["slotRects"] = normalized_slot_rects
+    return result
 
 
 def _round_js(value):
@@ -709,14 +798,61 @@ def compute_flask_bar_layout(client_bounds, server_id="cn", calibration=None):
     server_key = "international" if str(server_id or "").strip().lower() == "international" else "cn"
     custom = normalize_flask_bar_calibration(calibration)
     active = custom or FLASK_BAR_DEFAULTS[server_key]
+    slot_overrides = custom.get("slotRects") if isinstance(custom, dict) else None
+    has_slot_overrides = bool(slot_overrides and any(s is not None for s in slot_overrides))
 
-    bar_l, bar_t, bar_r, bar_b = _clamp_box(
+    base_bar_l, base_bar_t, base_bar_r, base_bar_b = _clamp_box(
         c_left + active["barLeft"] * scale,
         c_bottom - active["barTopFromBottom"] * scale,
         c_left + (active["barLeft"] + active["barWidth"]) * scale,
         c_bottom - active["barBottomFromBottom"] * scale,
         c_left, c_top, c_right, c_bottom,
     )
+    base_bar_w = max(1, base_bar_r - base_bar_l)
+
+    core_start, core_end = FLASK_CORE_X_RANGE
+    abs_slot_boxes = []
+    abs_core_boxes = []
+    for idx, start_ratio in enumerate(FLASK_SLOT_START_RATIOS):
+        override = slot_overrides[idx] if has_slot_overrides else None
+        if override is not None:
+            sl_abs, st_abs, sr_abs, sb_abs = _clamp_box(
+                c_left + override["left"] * scale,
+                c_bottom - override["topFromBottom"] * scale,
+                c_left + (override["left"] + override["width"]) * scale,
+                c_bottom - override["bottomFromBottom"] * scale,
+                c_left, c_top, c_right, c_bottom,
+            )
+        else:
+            sl_abs, st_abs, sr_abs, sb_abs = _clamp_box(
+                base_bar_l + base_bar_w * start_ratio,
+                base_bar_t,
+                base_bar_l + base_bar_w * (start_ratio + FLASK_SLOT_WIDTH_RATIO),
+                base_bar_b,
+                c_left, c_top, c_right, c_bottom,
+            )
+        abs_slot_boxes.append((sl_abs, st_abs, sr_abs, sb_abs))
+
+        sw_abs = max(1, sr_abs - sl_abs)
+        cl_abs, ct_abs, cr_abs, cb_abs = _clamp_box(
+            sl_abs + sw_abs * core_start,
+            st_abs,
+            sl_abs + sw_abs * core_end,
+            sb_abs,
+            c_left, c_top, c_right, c_bottom,
+        )
+        abs_core_boxes.append((cl_abs, ct_abs, cr_abs, cb_abs))
+
+    if has_slot_overrides:
+        bar_l, bar_t, bar_r, bar_b = _clamp_box(
+            min(b[0] for b in abs_slot_boxes),
+            min(b[1] for b in abs_slot_boxes),
+            max(b[2] for b in abs_slot_boxes),
+            max(b[3] for b in abs_slot_boxes),
+            c_left, c_top, c_right, c_bottom,
+        )
+    else:
+        bar_l, bar_t, bar_r, bar_b = base_bar_l, base_bar_t, base_bar_r, base_bar_b
 
     ref_band_h = max(12, _round_js(22.0 * scale))
     ref_gap = max(2, _round_js(3.0 * scale))
@@ -733,23 +869,20 @@ def compute_flask_bar_layout(client_bounds, server_id="cn", calibration=None):
     ref_rel_b = max(4, min(cap_h, (bar_t - ref_gap) - cap_t))
     hud_ref_box = (0, 0, cap_w, ref_rel_b)
 
-    bar_w = max(1, bar_r - bar_l)
-    core_start, core_end = FLASK_CORE_X_RANGE
     slot_boxes = []
     core_boxes = []
-    for start_ratio in FLASK_SLOT_START_RATIOS:
-        sl = _round_js(bar_l + bar_w * start_ratio) - cap_l
-        sr = _round_js(bar_l + bar_w * (start_ratio + FLASK_SLOT_WIDTH_RATIO)) - cap_l
-        sl = max(0, min(cap_w - 1, sl))
-        sr = max(sl + 1, min(cap_w, sr))
-        st = max(0, min(cap_h - 1, bar_t - cap_t))
-        sb = max(st + 1, min(cap_h, bar_b - cap_t))
+    for (sl_abs, st_abs, sr_abs, sb_abs), (cl_abs, ct_abs, cr_abs, cb_abs) in zip(abs_slot_boxes, abs_core_boxes):
+        sl = max(0, min(cap_w - 1, sl_abs - cap_l))
+        sr = max(sl + 1, min(cap_w, sr_abs - cap_l))
+        st = max(0, min(cap_h - 1, st_abs - cap_t))
+        sb = max(st + 1, min(cap_h, sb_abs - cap_t))
         slot_boxes.append((sl, st, sr, sb))
 
-        sw = max(1, sr - sl)
-        cl = max(sl, min(sr - 1, _round_js(sl + sw * core_start)))
-        cr = max(cl + 1, min(sr, _round_js(sl + sw * core_end)))
-        core_boxes.append((cl, st, cr, sb))
+        cl = max(sl, min(sr - 1, cl_abs - cap_l))
+        cr = max(cl + 1, min(sr, cr_abs - cap_l))
+        ct = max(st, min(sb - 1, ct_abs - cap_t))
+        cb = max(ct + 1, min(sb, cb_abs - cap_t))
+        core_boxes.append((cl, ct, cr, cb))
 
     return {
         "server_id": server_key,
@@ -768,14 +901,14 @@ def compute_flask_bar_layout(client_bounds, server_id="cn", calibration=None):
     }
 
 
-def detect_warm_yellow_bar(bgr_patch):
-    """检测药剂槽左半段核心区是否存在暖黄高亮持续进度条（兼容 #F9D799 及抗锯齿/Gamma 偏差）。"""
+def detect_warm_yellow_bar(bgr_patch, scale=1.0):
+    """检测药剂槽最左侧末端触发区是否存在暖黄高亮持续进度条（兼容 #F9D799、跨 1080p/2K/4K 与轻微盒高留白）。"""
     import numpy as np
 
     if bgr_patch is None or getattr(bgr_patch, "size", 0) == 0:
-        return False, {"pixel_ratio": 0.0, "max_run_ratio": 0.0}
+        return False, {"pixel_ratio": 0.0, "max_run_ratio": 0.0, "max_run_cols": 0, "connected_rows": 0}
     if bgr_patch.ndim != 3 or bgr_patch.shape[2] < 3:
-        return False, {"pixel_ratio": 0.0, "max_run_ratio": 0.0}
+        return False, {"pixel_ratio": 0.0, "max_run_ratio": 0.0, "max_run_cols": 0, "connected_rows": 0}
 
     b = bgr_patch[:, :, 0].astype(np.int16)
     g = bgr_patch[:, :, 1].astype(np.int16)
@@ -797,20 +930,77 @@ def detect_warm_yellow_bar(bgr_patch):
         & (((g - b) * 2) >= (r - g))
     )
 
+    h, w = mask.shape[:2]
+    eff_scale = max(0.5, float(scale or 1.0))
+    # 垂直连续暖黄像素数：1080p 需 >=2 行，2K >=3 行，4K >=4 行；整块较矮时按 45% 高度合理钳制
+    raw_min_col_rows = max(2, _round_js(2.0 * eff_scale))
+    height_cap_rows = max(1, int(math.ceil(h * 0.45))) if h >= 3 else max(1, h)
+    min_col_rows = min(h, min(raw_min_col_rows, max(2, height_cap_rows))) if h >= 2 else 1
+
+    # 末端最长连续命中列阈值：1080p 需 >=2 列（剩 <=1px 触发），4K 需 >=4 列（剩 <=3px 触发）
+    min_active_cols = min(w, max(2, _round_js(1.8 * eff_scale))) if w >= 2 else 1
+
     pixel_ratio = float(mask.mean())
-    col_hits = mask.mean(axis=0) >= 0.30
+
+    # 计算每列的最长纵向连续暖黄行数（抗上下额外留白）
+    col_best_run = np.zeros(w, dtype=np.int16)
+    col_cur_run = np.zeros(w, dtype=np.int16)
+    for y in range(h):
+        row_mask = mask[y]
+        col_cur_run = np.where(row_mask, col_cur_run + 1, 0)
+        col_best_run = np.maximum(col_best_run, col_cur_run)
+
+    col_hits = col_best_run >= min_col_rows
     max_run = 0
+    best_start = 0
+    best_end = 0
     cur_run = 0
-    for hit in col_hits:
+    cur_start = 0
+    for idx, hit in enumerate(col_hits):
         if bool(hit):
+            if cur_run == 0:
+                cur_start = idx
             cur_run += 1
             if cur_run > max_run:
                 max_run = cur_run
+                best_start = cur_start
+                best_end = idx + 1
         else:
             cur_run = 0
-    max_run_ratio = float(max_run) / float(max(1, len(col_hits)))
-    active = bool(pixel_ratio >= 0.20 or max_run_ratio >= 0.32)
-    return active, {"pixel_ratio": pixel_ratio, "max_run_ratio": max_run_ratio}
+
+    # 二维连通性抗噪校验：在最长命中列段内，必须存在至少 min_col_rows 个纵向连续行各自满足横向命中 >= min_active_cols
+    connected_rows = 0
+    if max_run >= min_active_cols and best_end > best_start:
+        sub_mask = mask[:, best_start:best_end]
+        cur_conn = 0
+        for y in range(h):
+            row = sub_mask[y]
+            row_best = 0
+            row_cur = 0
+            for val in row:
+                if bool(val):
+                    row_cur += 1
+                    if row_cur > row_best:
+                        row_best = row_cur
+                else:
+                    row_cur = 0
+            if row_best >= min_active_cols:
+                cur_conn += 1
+                if cur_conn > connected_rows:
+                    connected_rows = cur_conn
+            else:
+                cur_conn = 0
+
+    max_run_ratio = float(max_run) / float(max(1, w))
+    active = bool(max_run >= min_active_cols and connected_rows >= min_col_rows)
+    return active, {
+        "pixel_ratio": pixel_ratio,
+        "max_run_ratio": max_run_ratio,
+        "max_run_cols": int(max_run),
+        "connected_rows": int(connected_rows),
+        "min_active_cols": int(min_active_cols),
+        "min_col_rows": int(min_col_rows),
+    }
 
 
 def is_flask_hud_visible(bgr_roi, layout, slot_actives=None):
@@ -840,7 +1030,7 @@ def is_flask_hud_visible(bgr_roi, layout, slot_actives=None):
     ref_p5 = float(np.percentile(ref_gray, 5))
     ref_p95 = float(np.percentile(ref_gray, 95))
     ref_std = float(ref_gray.std())
-    if ref_p95 < 52.0 or (ref_p95 - ref_p5) < 24.0 or ref_std < 12.0:
+    if ref_p95 < 62.0 or (ref_p95 - ref_p5) < 28.0 or ref_std < 16.0:
         return False
 
     # 校验底部 5 槽处于正常暗槽态且与上方金属底座/键位数字存在明显结构反差
@@ -872,13 +1062,14 @@ def inspect_flask_bar_frame(bgr_roi, layout):
     if bgr_roi is None or not isinstance(layout, dict):
         return False, [False] * FLASK_SLOT_COUNT
     h, w = bgr_roi.shape[:2]
+    scale = float(layout.get("scale", 1.0) or 1.0)
     actives = []
     for cx0, cy0, cx1, cy1 in layout.get("core_boxes", []):
         cx0 = max(0, min(w - 1, cx0))
         cy0 = max(0, min(h - 1, cy0))
         cx1 = max(cx0 + 1, min(w, cx1))
         cy1 = max(cy0 + 1, min(h, cy1))
-        active, _metrics = detect_warm_yellow_bar(bgr_roi[cy0:cy1, cx0:cx1])
+        active, _metrics = detect_warm_yellow_bar(bgr_roi[cy0:cy1, cx0:cx1], scale=scale)
         actives.append(active)
     while len(actives) < FLASK_SLOT_COUNT:
         actives.append(False)
@@ -987,7 +1178,7 @@ class AutoFlaskController:
     def __init__(
         self,
         *,
-        debounce_frames=3,
+        debounce_frames=2,
         base_cooldown_ms=800,
         backoff_cooldown_ms=2000,
         verify_window_ms=1000,

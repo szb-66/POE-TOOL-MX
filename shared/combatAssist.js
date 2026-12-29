@@ -234,21 +234,34 @@ function normalizeAutoFlask(raw) {
   const legacyCalibration = normalizeFlaskBarCalibration(raw?.calibration)
   const hasScopedCalibrations = Boolean(raw?.calibrationsByServer && typeof raw.calibrationsByServer === 'object')
   const calibrationsByServer = { cn: null, international: null }
+  const healedInvalidServers = new Set()
   if (hasScopedCalibrations) {
     for (const sid of AUTO_FLASK_SERVER_IDS) {
-      calibrationsByServer[sid] = normalizeFlaskBarCalibration(raw.calibrationsByServer[sid])
+      const rawScoped = raw.calibrationsByServer[sid]
+      calibrationsByServer[sid] = normalizeFlaskBarCalibration(rawScoped)
+      if (rawScoped && typeof rawScoped === 'object' && !calibrationsByServer[sid]) {
+        healedInvalidServers.add(sid)
+      }
     }
   } else if (legacyCalibration) {
     // 兼容老配置单份 calibration：按国服(313)/国际服(255)中点自动归属，避免跨服互相污染。
     const targetServer = legacyCalibration.barLeft < AUTO_FLASK_LEGACY_SERVER_SPLIT_BAR_LEFT ? 'international' : 'cn'
     calibrationsByServer[targetServer] = legacyCalibration
+  } else if (raw?.calibration && typeof raw.calibration === 'object') {
+    const rawBarLeft = Number(raw.calibration.barLeft)
+    const targetServer = Number.isFinite(rawBarLeft) && rawBarLeft < AUTO_FLASK_LEGACY_SERVER_SPLIT_BAR_LEFT
+      ? 'international'
+      : 'cn'
+    healedInvalidServers.add(targetServer)
   }
 
   const hasScopedRecords = Boolean(raw?.alignmentRecordsByServer && typeof raw.alignmentRecordsByServer === 'object')
   const alignmentRecordsByServer = { cn: null, international: null }
   if (hasScopedRecords) {
     for (const sid of AUTO_FLASK_SERVER_IDS) {
-      alignmentRecordsByServer[sid] = normalizeAutoFlaskAlignmentRecord(raw.alignmentRecordsByServer[sid])
+      const rec = normalizeAutoFlaskAlignmentRecord(raw.alignmentRecordsByServer[sid])
+      // 历史超高畸形校准被自动自愈清零后，一并清除指向该失效自定义校准的旧对齐记录，避免 UI 误显示「已对齐（自定义校准）」
+      alignmentRecordsByServer[sid] = (healedInvalidServers.has(sid) && rec && rec.mode !== 'auto-default') ? null : rec
     }
   } else {
     const legacyRecord = normalizeAutoFlaskAlignmentRecord(raw?.alignmentRecord)
@@ -256,7 +269,9 @@ function normalizeAutoFlask(raw) {
       const targetServer = legacyCalibration && legacyCalibration.barLeft < AUTO_FLASK_LEGACY_SERVER_SPLIT_BAR_LEFT
         ? 'international'
         : 'cn'
-      alignmentRecordsByServer[targetServer] = legacyRecord
+      alignmentRecordsByServer[targetServer] = (healedInvalidServers.has(targetServer) && legacyRecord.mode !== 'auto-default')
+        ? null
+        : legacyRecord
     }
   }
 

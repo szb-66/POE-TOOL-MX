@@ -36,9 +36,20 @@ import {
 } from '../shared/combatAssist.js'
 import {
   POE_HUD_FLASK_BAR_DEFAULTS,
+  POE_HUD_FLASK_BAR_MAX_HEIGHT,
+  POE_HUD_FLASK_BAR_MIN_HEIGHT,
+  POE_HUD_FLASK_SLOT_MAX_WIDTH,
+  POE_HUD_FLASK_SLOT_MIN_WIDTH,
+  POE_HUD_REFERENCE_HEIGHT,
+  buildCalibrationFromFlaskSlotRects,
+  buildFlaskSlotRectsFromCalibration,
   calibrateFlaskBarFromPickedRegion,
+  deriveAllFlaskSlotRectsFromSingleSlot,
   estimateFlaskBarGeometry,
-  normalizeFlaskBarCalibration
+  normalizeFlaskBarCalibration,
+  normalizeFlaskSlotRect,
+  normalizeGameClientRect,
+  stageRectToFlaskSlotRect
 } from '../shared/poeHudGeometry.js'
 import { isRegionLargeEnough } from '../electron/modules/window/coordinates.js'
 import { createScreenPickerController } from '../electron/modules/window/screenPicker.js'
@@ -199,21 +210,74 @@ test('国服/国际服归一化药剂栏几何换算与框选反算（frame 与 
   assert.equal(fixedFrame.mode, 'frame')
   assert.equal(fixedFrame.calibration.barWidth, 217)
   assert.ok(Math.abs(fixedFrame.calibration.barLeft - 313) < 1, `frame 去石柱后 barLeft 误差应 < 1px，实际 ${fixedFrame.calibration.barLeft}`)
-  assert.equal(fixedFrame.calibration.barBottomFromBottom, 3.5)
-  assert.equal(fixedFrame.calibration.barTopFromBottom, 10)
+  assert.equal(fixedFrame.calibration.barBottomFromBottom, 3)
+  assert.equal(fixedFrame.calibration.barTopFromBottom, 9.2)
 
   // 5. bar 模式略宽带入部分石柱（242@1080p）居中收敛至 217；精准 bar 框选（217/220）保持原值零回归
   const slightlyWideBar = {
     left: Math.round((313 - 12.5) * scale1111),
-    top: 41 + 1111 - Math.round(10 * scale1111),
+    top: 41 + 1111 - Math.round(9.2 * scale1111),
     right: Math.round((313 + 217 + 12.5) * scale1111),
-    bottom: 41 + 1111 - Math.round(3.5 * scale1111)
+    bottom: 41 + 1111 - Math.round(3 * scale1111)
   }
   const fixedBar = calibrateFlaskBarFromPickedRegion(slightlyWideBar, rect1111)
   assert.equal(fixedBar.valid, true)
   assert.equal(fixedBar.mode, 'bar')
   assert.equal(fixedBar.calibration.barWidth, 217)
   assert.ok(Math.abs(fixedBar.calibration.barLeft - 313) < 1)
+
+  // 6. 复现图 2/图 3 超高宽条（高 34@1080p × 宽 230@1080p，aspectRatio=0.148 <= 0.16）：
+  //    新规则按 normHeight <= 14 判定 bar，因此 34@1080p 必须强制走 frame 模式并锁定底部 [3.0..9.2]，杜绝半瓶高绿框
+  const tallStripPicked = {
+    left: Math.round(313 * scale1111),
+    top: 41 + 1111 - Math.round(37 * scale1111),
+    right: Math.round((313 + 230) * scale1111),
+    bottom: 41 + 1111 - Math.round(3 * scale1111)
+  }
+  const fixedTallStrip = calibrateFlaskBarFromPickedRegion(tallStripPicked, rect1111)
+  assert.equal(fixedTallStrip.valid, true)
+  assert.equal(fixedTallStrip.mode, 'frame')
+  assert.equal(fixedTallStrip.calibration.barBottomFromBottom, 3)
+  assert.equal(fixedTallStrip.calibration.barTopFromBottom, 9.2)
+
+  // 7. 高度上限收紧至 16@1080p：历史落盘的 35@1080p 超高畸形校准自动自愈清零并清除对应旧 manual 记录
+  assert.equal(normalizeFlaskBarCalibration({ barLeft: 313, barWidth: 217, barTopFromBottom: 38.5, barBottomFromBottom: 3.5 }), null)
+  assert.ok(normalizeFlaskBarCalibration({ barLeft: 313, barWidth: 217, barTopFromBottom: 19, barBottomFromBottom: 3 }))
+  const healedCombat = normalizeCombatAssist({
+    autoFlask: {
+      calibrationsByServer: {
+        cn: { barLeft: 313, barWidth: 217, barTopFromBottom: 39, barBottomFromBottom: 3.2 },
+        international: { barLeft: 256, barWidth: 217, barTopFromBottom: 9.2, barBottomFromBottom: 3.0 }
+      },
+      alignmentRecordsByServer: {
+        cn: { mode: 'manual', resolution: '1920×1111', verifiedAt: '2026-12-29T08:00:00.000Z' },
+        international: { mode: 'manual', resolution: '1920×1080', verifiedAt: '2026-12-29T08:00:00.000Z' }
+      }
+    }
+  })
+  assert.equal(getAutoFlaskServerCalibration(healedCombat.autoFlask, 'cn'), null, '历史超高畸形校准应自动自愈回退默认')
+  assert.equal(getAutoFlaskServerAlignmentRecord(healedCombat.autoFlask, 'cn'), null, '自愈后应清除失效 manual 记录')
+  assert.equal(getAutoFlaskServerCalibration(healedCombat.autoFlask, 'international')?.barLeft, 256, '正常的国际服校准不应受影响')
+
+  // 8. 向后兼容可选 slotRects[5] 单槽独立校准、一键推算全 5 槽与预览图比例反算
+  const baseSlots = buildFlaskSlotRectsFromCalibration(null, 'cn')
+  assert.equal(baseSlots.length, 5)
+  baseSlots[4] = { left: 496.5, width: 32.5, topFromBottom: 9.5, bottomFromBottom: 2.8 }
+  const perSlotCal = buildCalibrationFromFlaskSlotRects(baseSlots)
+  assert.ok(perSlotCal && Array.isArray(perSlotCal.slotRects) && perSlotCal.slotRects.length === 5)
+  assert.equal(perSlotCal.barLeft, baseSlots[0].left)
+  assert.equal(perSlotCal.slotRects[4].left, 496.5)
+  const derived5 = deriveAllFlaskSlotRectsFromSingleSlot(1, { left: 358, width: 32, topFromBottom: 9.0, bottomFromBottom: 3.0 })
+  assert.equal(derived5.length, 5)
+  assert.equal(derived5[1].left, 358)
+  assert.ok(derived5[0].left < derived5[1].left && derived5[4].left > derived5[3].left)
+  const fromStage = stageRectToFlaskSlotRect(
+    { leftRatio: 0.1, rightRatio: 0.22, topRatio: 0.4, bottomRatio: 0.95 },
+    { left: 290, top: 975, right: 575, bottom: 1111 },
+    rect1111
+  )
+  assert.ok(fromStage && (fromStage.topFromBottom - fromStage.bottomFromBottom) <= POE_HUD_FLASK_BAR_MAX_HEIGHT, '预览图拉框高度应温和钳制 <= 16@1080p')
+  assert.equal(normalizeFlaskSlotRect({ left: 313, width: 32, topFromBottom: 25, bottomFromBottom: 3 }), null, '单槽高度超 16 应拒绝')
 })
 
 test('自动喝药与主动触发同键冲突温和检测（不阻断启停）', () => {
@@ -561,14 +625,19 @@ test('前端页面布局顺序、命名统一、无坐标/色值输入框且未�
   const dialog = readSource('src/domains/combat/AutoFlaskCalibrationDialog.vue')
   assert.match(dialog, /CalibrationVisualExample[\s\S]*?guide-key="combat\.auto-flask\.bar"[\s\S]*?variant="thumb"/)
   assert.match(dialog, /进入《流放之路 1》游戏画面.*5 个药瓶.*可见/)
-  const footerMatch = dialog.match(/<template #footer>([\s\S]*?)<\/template>/)
-  assert.ok(footerMatch, '校准弹窗应包含 footer 按钮区')
-  const footerHtml = footerMatch[1]
+  assert.match(dialog, /最左侧高亮为续喝触发区/)
+  assert.match(dialog, /按当前槽对齐其余 4 槽/)
+  assert.match(dialog, /画面未拍到药剂栏？全屏重选/)
+  const footerIdx = dialog.indexOf('<template #footer>')
+  const dialogEndIdx = dialog.indexOf('</el-dialog>')
+  assert.ok(footerIdx >= 0 && dialogEndIdx > footerIdx, '校准弹窗应包含 footer 按钮区')
+  const footerHtml = dialog.slice(footerIdx, dialogEndIdx)
   assert.match(footerHtml, /<el-button\b[^>]*type="primary"[^>]*@click="capturePreview\(\)"[^>]*>[\s\S]*?自动对齐[\s\S]*?<\/el-button>/, '自动对齐应作为主要按钮 (type="primary")')
   assert.match(footerHtml, /重新自动对齐/)
-  const manualBtnMatch = footerHtml.match(/<el-button\b[^>]*@click="pickFlaskBarRegion"[^>]*>[\s\S]*?手动对齐[\s\S]*?<\/el-button>/)
-  assert.ok(manualBtnMatch, '手动对齐应作为备选按钮保留')
+  const manualBtnMatch = footerHtml.match(/<el-button\b[^>]*@click="enterManualEdit"[^>]*>[\s\S]*?手动对齐[\s\S]*?<\/el-button>/)
+  assert.ok(manualBtnMatch, '手动对齐应作为备选按钮进入画布编辑态')
   assert.doesNotMatch(manualBtnMatch[0], /type="primary"/, '手动对齐不得作为 primary 主按钮')
+  assert.match(footerHtml, /保存校准/)
   assert.match(footerHtml, /恢复默认/)
   assert.doesNotMatch(dialog, /CoordinateConfigurationField|HEX/i)
 
@@ -682,12 +751,14 @@ test('AutoFlaskCalibrationDialog 真实消费 { success: true, selectedRegion } 
   const busy = { value: false }
   const pickingRegion = { value: false }
   const errorMessage = { value: '' }
+  const manualEditing = { value: false }
 
   const boundsCalls = []
   const sandbox = {
     busy,
     pickingRegion,
     errorMessage,
+    manualEditing,
     electronApi: {
       window: {
         getGameClientBounds: async (opts) => {
@@ -784,13 +855,14 @@ test('AutoFlaskCalibrationDialog 打开与重开不自动截屏/框选，仅主�
     matched: true,
     score: 0.72,
     withinDefaultTolerance: true,
-    calibration: { barLeft: 313, barWidth: 217, barTopFromBottom: 10, barBottomFromBottom: 3.5 },
-    offsetNormalized: { dx: 0, dy: 0 }
+    calibration: { barLeft: 313, barWidth: 217, barTopFromBottom: 9.2, barBottomFromBottom: 3.0 },
+    offsetNormalized: { dx: 0, dy: 0, dw: 0 }
   }
   const sandbox = {
     ref: value => ({ value }),
     computed: getter => ({ get value() { return getter() } }),
     watch: (source, cb) => { watchers.push({ source, cb }) },
+    onBeforeUnmount: () => {},
     defineProps: () => propsState,
     defineEmits: () => (event, payload) => {
       const cloned = payload && typeof payload === 'object' ? JSON.parse(JSON.stringify(payload)) : payload
@@ -801,8 +873,17 @@ test('AutoFlaskCalibrationDialog 打开与重开不自动截屏/框选，仅主�
     ElMessage: { success: text => messages.push(text) },
     currentServer,
     CalibrationVisualExample: {},
+    POE_HUD_FLASK_BAR_MAX_HEIGHT,
+    POE_HUD_FLASK_BAR_MIN_HEIGHT,
+    POE_HUD_FLASK_SLOT_MAX_WIDTH,
+    POE_HUD_FLASK_SLOT_MIN_WIDTH,
+    POE_HUD_REFERENCE_HEIGHT,
+    buildCalibrationFromFlaskSlotRects,
+    buildFlaskSlotRectsFromCalibration,
     calibrateFlaskBarFromPickedRegion,
+    deriveAllFlaskSlotRectsFromSingleSlot,
     estimateFlaskBarGeometry,
+    normalizeGameClientRect,
     formatAutoFlaskAlignmentStatus,
     formatAutoFlaskResolution,
     electronApi: {
@@ -838,7 +919,7 @@ test('AutoFlaskCalibrationDialog 打开与重开不自动截屏/框选，仅主�
   }
 
   vm.runInNewContext(
-    `${scriptBody}\nglobalThis.__api = { capturePreview, pickFlaskBarRegion, resetCalibration, preview, errorMessage, overlaySlots, isAligned, statusTagText, alignedPlaceholderHint }`,
+    `${scriptBody}\nglobalThis.__api = { capturePreview, pickFlaskBarRegion, enterManualEdit, cancelManualEdit, saveManualEdit, selectSlot, nudgeSelectedSlot, alignOtherSlotsFromSelected, resetCalibration, preview, errorMessage, overlaySlots, isAligned, statusTagText, alignedPlaceholderHint, manualEditing, selectedSlotIndex, draftSlotRects }`,
     sandbox
   )
 
@@ -933,11 +1014,29 @@ test('AutoFlaskCalibrationDialog 打开与重开不自动截屏/框选，仅主�
   assert.equal(sandbox.__api.statusTagText.value, '国服默认自动定位')
   assert.equal(sandbox.__api.preview.value?.geometry?.source, 'default', '已有静态预览图时应原地按默认参数更新叠加框')
 
-  // 6. 点击「手动对齐」：触发框选并在保存成功后截取最新预览（refine 模式）
+  // 6. 点击「手动对齐」：已有预览图时零切屏直接进入画布 5 矩形编辑态，支持单槽微调、按当前槽推算其余 4 槽并保存 slotRects
+  const capturesBeforeCanvasEdit = calls.capture.length
+  await sandbox.__api.enterManualEdit()
+  assert.equal(calls.capture.length, capturesBeforeCanvasEdit, '已有实机预览图时进入画布编辑不得重新切屏截屏')
+  assert.equal(sandbox.__api.manualEditing.value, true)
+  assert.equal(sandbox.__api.draftSlotRects.value.length, 5)
+  assert.equal(sandbox.__api.selectedSlotIndex.value, 1, '应默认选中首个已启用槽位（槽 2）')
+  const origSlot2Left = sandbox.__api.draftSlotRects.value[1].left
+  sandbox.__api.nudgeSelectedSlot(2, -1)
+  assert.equal(sandbox.__api.draftSlotRects.value[1].left, origSlot2Left + 2, '方向键应精确 1px 微调当前槽位')
+  sandbox.__api.alignOtherSlotsFromSelected()
+  assert.equal(sandbox.__api.draftSlotRects.value[1].left, origSlot2Left + 2)
+  assert.ok(sandbox.__api.draftSlotRects.value[0].left < sandbox.__api.draftSlotRects.value[1].left)
+  sandbox.__api.saveManualEdit()
+  assert.equal(sandbox.__api.manualEditing.value, false)
+  assert.equal(propsState.alignmentRecord?.mode, 'manual')
+  assert.ok(Array.isArray(propsState.calibration?.slotRects) && propsState.calibration.slotRects.length === 5, '画布保存应持久化向后兼容的 slotRects[5]')
+
+  // 7. 兜底全屏框选（pickFlaskBarRegion）：触发框选并在保存成功后截取最新预览（refine 模式）
   nextFlaskAlignment = { matched: false, reason: 'not-found', score: 0 }
   await sandbox.__api.pickFlaskBarRegion()
   assert.equal(calls.pick.length, 1)
-  assert.equal(calls.capture.length, capturesBeforeReopen + 1, '框选成功后自动截取一次预览展示最新对齐效果')
+  assert.equal(calls.capture.length, capturesBeforeCanvasEdit + 1, '全屏框选成功后自动截取一次预览展示最新对齐效果')
   assert.equal(calls.capture.at(-1).flaskVisualAlign?.mode, 'refine')
   assert.equal(propsState.alignmentRecord?.mode, 'manual')
   assert.equal(sandbox.__api.preview.value?.geometry?.source, 'custom')
@@ -948,27 +1047,38 @@ test('Python 视觉自动喝药全链路：暖黄检测、末端残余、消失�
   const cfgPath = path.join(tempDir, 'potion_auto_flask.json')
   try {
     const exampleWebp = path.join(ROOT, 'src/assets/images/title-calibration/flask-bar-example.webp')
+    const customSlotRects = buildCalibrationFromFlaskSlotRects([
+      { left: 312.5, width: 32, topFromBottom: 9.0, bottomFromBottom: 3.0 },
+      { left: 358.8, width: 32, topFromBottom: 9.4, bottomFromBottom: 3.1 },
+      { left: 405.1, width: 31.8, topFromBottom: 9.0, bottomFromBottom: 3.0 },
+      { left: 451.4, width: 32, topFromBottom: 9.2, bottomFromBottom: 2.9 },
+      { left: 497.2, width: 32.5, topFromBottom: 9.2, bottomFromBottom: 3.0 }
+    ])
     const parityCases = [
-      ['cn', { left: 0, top: 0, width: 1920, height: 1080 }],
-      ['international', { left: 0, top: 0, width: 1920, height: 1080 }],
-      ['cn', { left: 0, top: 41, width: 1920, height: 1111 }],
-      ['international', { left: 0, top: 41, width: 1920, height: 1111 }],
-      ['cn', { left: 0, top: 0, width: 1920, height: 1200 }],
-      ['cn', { left: 0, top: 0, width: 2560, height: 1080 }],
-      ['cn', { left: 0, top: 0, width: 2560, height: 1440 }],
-      ['international', { left: 0, top: 0, width: 2560, height: 1440 }],
-      ['cn', { left: 0, top: 0, width: 3440, height: 1440 }],
-      ['international', { left: 0, top: 0, width: 3440, height: 1440 }],
-      ['cn', { left: 0, top: 0, width: 2880, height: 1620 }],
-      ['cn', { left: 0, top: 0, width: 3840, height: 2036 }],
-      ['cn', { left: 0, top: 0, width: 3840, height: 2160 }],
-      ['international', { left: 0, top: 0, width: 3840, height: 2160 }]
-    ].map(([serverId, rect]) => {
-      const geo = estimateFlaskBarGeometry(rect, { serverId })
+      ['cn', { left: 0, top: 0, width: 1920, height: 1080 }, null],
+      ['international', { left: 0, top: 0, width: 1920, height: 1080 }, null],
+      ['cn', { left: 0, top: 41, width: 1920, height: 1111 }, null],
+      ['cn', { left: 0, top: 41, width: 1920, height: 1111 }, customSlotRects],
+      ['international', { left: 0, top: 41, width: 1920, height: 1111 }, null],
+      ['cn', { left: 0, top: 0, width: 1920, height: 1200 }, null],
+      ['cn', { left: 0, top: 0, width: 2560, height: 1080 }, null],
+      ['cn', { left: 0, top: 0, width: 2560, height: 1440 }, null],
+      ['cn', { left: 0, top: 0, width: 2560, height: 1440 }, customSlotRects],
+      ['international', { left: 0, top: 0, width: 2560, height: 1440 }, null],
+      ['cn', { left: 0, top: 0, width: 3440, height: 1440 }, null],
+      ['international', { left: 0, top: 0, width: 3440, height: 1440 }, null],
+      ['cn', { left: 0, top: 0, width: 2880, height: 1620 }, null],
+      ['cn', { left: 0, top: 0, width: 3840, height: 2036 }, null],
+      ['cn', { left: 0, top: 0, width: 3840, height: 2160 }, null],
+      ['cn', { left: 0, top: 0, width: 3840, height: 2160 }, customSlotRects],
+      ['international', { left: 0, top: 0, width: 3840, height: 2160 }, null]
+    ].map(([serverId, rect, calibration]) => {
+      const geo = estimateFlaskBarGeometry(rect, { serverId, calibration })
       const cap = geo.captureRegion
       return {
         serverId,
         rect,
+        calibration,
         captureRegion: [cap.left, cap.top, cap.right, cap.bottom],
         slotBoxes: geo.slots.map(s => [
           s.slotRegion.left - cap.left,
@@ -993,13 +1103,17 @@ spec = importlib.util.spec_from_file_location("combat_assist", r"${path.join(ROO
 mod = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(mod)
 
-# 0. JS 与 Python 两端在 1080p / 1440p / 2036p / 4K 跨区服 0px 严格一致
+# 0. JS 与 Python 两端在 1080p / 1111p / 1440p / 2036p / 4K（含单槽独立 slotRects）0px 严格一致
 for case in json.loads(r'''${JSON.stringify(parityCases)}'''):
-    lay = mod.compute_flask_bar_layout(case["rect"], server_id=case["serverId"])
+    lay = mod.compute_flask_bar_layout(case["rect"], server_id=case["serverId"], calibration=case.get("calibration"))
     cap = lay["capture_region"]
     assert [cap["left"], cap["top"], cap["right"], cap["bottom"]] == case["captureRegion"], (case, cap)
     assert [list(b) for b in lay["slot_boxes"]] == case["slotBoxes"], (case, lay["slot_boxes"])
     assert [list(b) for b in lay["core_boxes"]] == case["coreBoxes"], (case, lay["core_boxes"])
+
+# 0b. Python 端同步拦截历史超高畸形校准（>16@1080p 返回 None 回退默认）
+assert mod.normalize_flask_bar_calibration({"barLeft": 313, "barWidth": 217, "barTopFromBottom": 39.0, "barBottomFromBottom": 3.5}) is None
+assert mod.AutoFlaskController().debounce_frames == 2
 
 def wait_until(predicate, timeout=3.0, step=0.01, desc="condition"):
     deadline = time.monotonic() + timeout
@@ -1009,20 +1123,29 @@ def wait_until(predicate, timeout=3.0, step=0.01, desc="condition"):
         time.sleep(step)
     assert predicate(), f"等待超时 ({timeout}s): {desc}"
 
-# 1. 暖黄进度条合成检测：全亮 #F9D799、偏暗容差、末端残余、熄灭、白色数字防误判
-def make_patch(w=24, h=8, fill_bgr=(8, 8, 8), bar_cols=0, bar_bgr=(153, 215, 249)):
+# 1. 暖黄进度条最左侧末端检测：1080p 剩 <=1px / 4K 剩 <=3px 触发、抗盒高留白、抗噪连通性、白色数字防误判
+def make_patch(w=6, h=6, fill_bgr=(8, 8, 8), bar_cols=0, bar_rows=4, bar_bgr=(153, 215, 249)):
     arr = np.full((h, w, 3), fill_bgr, dtype=np.uint8)
-    if bar_cols > 0:
-        arr[1:h-1, :bar_cols] = bar_bgr
+    if bar_cols > 0 and bar_rows > 0:
+        y0 = max(0, (h - bar_rows) // 2)
+        arr[y0:y0 + bar_rows, :bar_cols] = bar_bgr
     return arr
 
-assert mod.detect_warm_yellow_bar(make_patch(bar_cols=24))[0] is True, "#F9D799 全亮应命中"
-assert mod.detect_warm_yellow_bar(make_patch(bar_cols=12, bar_bgr=(110, 178, 215)))[0] is True, "半截容差暖黄应命中"
-assert mod.detect_warm_yellow_bar(make_patch(bar_cols=9))[0] is True, "末端残余 (>=32% 核心宽) 仍应判激活避免提前乱喝"
-assert mod.detect_warm_yellow_bar(make_patch(bar_cols=2))[0] is False, "极短残噪 (<10%) 应判熄灭"
-assert mod.detect_warm_yellow_bar(make_patch(bar_cols=0))[0] is False, "全暗底槽应判熄灭"
-assert mod.detect_warm_yellow_bar(make_patch(bar_cols=24, bar_bgr=(242, 244, 246)))[0] is False, "纯白数字像素绝不可误判为黄条"
-assert mod.detect_warm_yellow_bar(make_patch(bar_cols=24, bar_bgr=(40, 45, 210)))[0] is False, "纯红色像素绝不可误判为黄条"
+assert mod.detect_warm_yellow_bar(make_patch(w=6, h=6, bar_cols=6, bar_rows=4), scale=1.0)[0] is True, "1080p #F9D799 全亮应命中"
+assert mod.detect_warm_yellow_bar(make_patch(w=6, h=6, bar_cols=3, bar_rows=4, bar_bgr=(110, 178, 215)), scale=1.0)[0] is True, "1080p 容差暖黄应命中"
+assert mod.detect_warm_yellow_bar(make_patch(w=6, h=6, bar_cols=2, bar_rows=4), scale=1.0)[0] is True, "1080p 最左剩 2px 仍维持激活"
+assert mod.detect_warm_yellow_bar(make_patch(w=6, h=6, bar_cols=1, bar_rows=4), scale=1.0)[0] is False, "1080p 最左剩 <=1px 应触发续喝"
+assert mod.detect_warm_yellow_bar(make_patch(w=6, h=14, bar_cols=3, bar_rows=5), scale=1.0)[0] is True, "略高手动微调盒(14px含5px黄条)应稳定命中"
+assert mod.detect_warm_yellow_bar(make_patch(w=12, h=12, bar_cols=4, bar_rows=8), scale=2.0)[0] is True, "4K 最左剩 4px 仍维持激活"
+assert mod.detect_warm_yellow_bar(make_patch(w=12, h=12, bar_cols=3, bar_rows=8), scale=2.0)[0] is False, "4K 最左剩 <=3px 应触发续喝"
+# 对角不连通 2px 噪点必须被二维连通校验拒收
+diag_noise = np.full((8, 6, 3), (8, 8, 8), dtype=np.uint8)
+diag_noise[0:2, 0] = (153, 215, 249)
+diag_noise[5:7, 1] = (153, 215, 249)
+assert mod.detect_warm_yellow_bar(diag_noise, scale=1.0)[0] is False, "不连通对角残噪绝不可误判激活"
+assert mod.detect_warm_yellow_bar(make_patch(bar_cols=0), scale=1.0)[0] is False, "全暗底槽应判熄灭"
+assert mod.detect_warm_yellow_bar(make_patch(bar_cols=6, bar_bgr=(242, 244, 246)), scale=1.0)[0] is False, "纯白数字像素绝不可误判为黄条"
+assert mod.detect_warm_yellow_bar(make_patch(bar_cols=6, bar_bgr=(40, 45, 210)), scale=1.0)[0] is False, "纯红色像素绝不可误判为黄条"
 
 # 2. 实机示例图 flask-bar-example.webp 精准检测（槽 2 亮起，其余 4 槽熄灭）与 HUD 守卫
 img_bgr = np.array(Image.open(r"${exampleWebp}").convert("RGB"))[:, :, ::-1].copy()
@@ -1035,7 +1158,7 @@ roi_real = img_bgr[cap["top"] - offset_y:cap["bottom"] - offset_y, cap["left"] -
 vis_real, actives_real = mod.inspect_flask_bar_frame(roi_real, layout)
 assert vis_real is True and actives_real == [False, True, False, False, False], (vis_real, actives_real)
 for idx, (cx0, cy0, cx1, cy1) in enumerate(layout["core_boxes"]):
-    act_i, metrics_i = mod.detect_warm_yellow_bar(roi_real[cy0:cy1, cx0:cx1])
+    act_i, metrics_i = mod.detect_warm_yellow_bar(roi_real[cy0:cy1, cx0:cx1], scale=layout["scale"])
     if idx == 1:
         assert act_i is True and metrics_i["max_run_ratio"] == 1.0, (idx, act_i, metrics_i)
     else:
