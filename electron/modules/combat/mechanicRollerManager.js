@@ -157,7 +157,6 @@ export class MapMechanicRollerManager {
     this.emergencyStopShortcut = ''
     this.operations = 0
     this.completedRounds = 0
-    this.maxOperations = 100
     this.rollsPerSecond = 0
     this.avgRoundMs = 0
     this.pacingMode = 'auto'
@@ -222,7 +221,6 @@ export class MapMechanicRollerManager {
       inputChannelReady: this.inputChannelReady,
       operations: this.operations,
       completedRounds: this.completedRounds,
-      maxOperations: this.maxOperations,
       rollsPerSecond: this.rollsPerSecond,
       avgRoundMs: this.avgRoundMs,
       pacingMode: this.pacingMode,
@@ -1166,7 +1164,6 @@ export class MapMechanicRollerManager {
       this.targetBeatMs = 0
       this.measuredBeatMs = 0
       if (typeof event.pacingMode === 'string' && event.pacingMode) this.pacingMode = event.pacingMode
-      if (Number.isFinite(Number(event.maxOperations))) this.maxOperations = Number(event.maxOperations)
       this.lastStopCode = ''
       this.lastStopReason = ''
       this.lastError = ''
@@ -1485,7 +1482,6 @@ export class MapMechanicRollerManager {
       : ''
     return {
       preset,
-      maxOperations: normalized.maxOperations,
       stopOnMouseMove: normalized.stopOnMouseMove,
       mouseMoveThresholdPx: normalized.mouseMoveThresholdPx,
       pacingMode: normalized.pacingMode,
@@ -1723,7 +1719,6 @@ export class MapMechanicRollerManager {
     this.suppressNextStopFeedback = false
     this._matchPreviewActive = false
     this.operations = 0
-    this.maxOperations = pythonConfig.maxOperations
     this.rollsPerSecond = 0
     this.avgRoundMs = 0
     this.lastStopCode = ''

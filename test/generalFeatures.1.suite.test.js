@@ -1450,14 +1450,14 @@ test('玩法洗词预设跨服共享且老用户 v1->v2 迁移：未改旧 3 套
       schemaVersion: 2,
       enabled: true,
       activePresetId: 'preset-harvest-roots',
-      maxOperations: 120,
+      mouseMoveThresholdPx: 36,
       presets: [legacyHarvestCn, customSameCn]
     }),
     'server:international:mapMechanicRoller:v1': JSON.stringify({
       schemaVersion: 2,
       enabled: false,
       activePresetId: 'custom-lifeforce',
-      maxOperations: 80,
+      mouseMoveThresholdPx: 48,
       presets: [legacyStrongboxEn, editedLegacyHarvest, customSameEn, customIntlOnly]
     })
   })
@@ -1485,8 +1485,8 @@ test('玩法洗词预设跨服共享且老用户 v1->v2 迁移：未改旧 3 套
   assert.equal(intlRuntime.presets, undefined)
   assert.equal(cnRuntime.enabled, true)
   assert.equal(intlRuntime.enabled, false)
-  assert.equal(cnRuntime.maxOperations, 120)
-  assert.equal(intlRuntime.maxOperations, 80)
+  assert.equal(cnRuntime.mouseMoveThresholdPx, 36)
+  assert.equal(intlRuntime.mouseMoveThresholdPx, 48)
   assert.equal(cnRuntime.activePresetId, 'preset-universal-harvest-strongbox')
   assert.equal(intlRuntime.activePresetId, renamedIntl.id)
 

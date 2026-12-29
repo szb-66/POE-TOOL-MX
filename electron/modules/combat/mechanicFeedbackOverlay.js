@@ -480,8 +480,7 @@ export function buildMechanicFeedbackBanner(payload = {}, options = {}) {
   }
 
   if (
-    stopCode === 'max_operations'
-    || stopCode === 'card_lost'
+    stopCode === 'card_lost'
     || stopCode === 'stagnant'
     || stopCode === 'screen_clipped'
     || stopCode === 'occlusion_conflict'

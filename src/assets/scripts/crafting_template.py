@@ -156,6 +156,7 @@ INTL_POST_CURRENCY_SETTLE_MAX_SECONDS = 0.32
 POST_CURRENCY_SETTLE_STEP_SECONDS = 0.03
 ACTION_RETRY_BACKOFF_SECONDS = 0.12
 MAX_CONSECUTIVE_ACTION_FAILURES = 5
+MAX_CONSECUTIVE_UNCHANGED_READS = 3
 _post_currency_settle_seconds = None
 FOCUS_ACTIVATION_MIN_SECONDS = 0.2
 FOREGROUND_POLL_INTERVAL_SECONDS = 0.05
@@ -1505,9 +1506,9 @@ def craft_affixes(initial_result=None):
             if result.get("affixMatch", False):
                 return finish_affix_match(result, 0)
 
-        max_iterations = 1000
         iteration = 0
         consecutive_action_failures = 0
+        unchanged_streak = 0
 
         def handle_action_failure(message):
             nonlocal consecutive_action_failures
@@ -1526,18 +1527,30 @@ def craft_affixes(initial_result=None):
                 retry_wait()
             return True
 
-        print(f"[开始] 制作循环 (最大 {max_iterations} 次)")
+        def handle_unchanged_read(checked_currencies, action_label):
+            nonlocal unchanged_streak
+            if not is_running:
+                return False
+            detector = globals().get("detect_depleted_currency")
+            if callable(detector) and detector(checked_currencies):
+                return False
+            unchanged_streak += 1
+            unchanged_limit = max(1, int(globals().get("MAX_CONSECUTIVE_UNCHANGED_READS", 3)))
+            if unchanged_streak >= unchanged_limit:
+                return fail_item_runtime(
+                    f"连续 {unchanged_streak} 次操作物品未发生变化，请检查通货数量、物品坐标或游戏窗口状态，已安全停止",
+                    "CRAFT_ITEM_UNCHANGED"
+                )
+            print(f"[检查] 第 {iteration} 次 - {action_label}后文本未变化 ({unchanged_streak}/{unchanged_limit})，继续...")
+            return True
+
+        print("[开始] 制作循环")
         while is_running:
             iteration += 1
             if iteration % 10 == 0 or iteration == 1:
                 print(f"[进度] 第 {iteration} 次")
             if not is_running:
                 print("[停止] 收到停止信号")
-                return False
-            if iteration > max_iterations:
-                if "fail_or_skip_item" in globals():
-                    return fail_or_skip_item(f"达到最大循环次数 ({max_iterations})，仍未命中目标词缀", "CRAFT_MAX_ITERATIONS", skippable=True)
-                print(f"[停止] 达到最大循环次数 ({max_iterations})，停止制作")
                 return False
 
             if mode == "alteration":
@@ -1556,12 +1569,10 @@ def craft_affixes(initial_result=None):
                         error_code = read_result.get("errorCode") if isinstance(read_result, dict) else None
                         return fail_item_runtime(f"读取当前物品失败：{error_msg}", error_code or "ITEM_READ_FAILED")
                     if read_result.get("unchanged"):
-                        detector = globals().get("detect_depleted_currency")
-                        if callable(detector) and detector(["alteration"]):
+                        if not handle_unchanged_read(["alteration"], "使用改造石"):
                             return False
-                        if iteration % 10 == 0:
-                            print(f"[检查] 第 {iteration} 次 - 文本未变化，继续...")
                         continue
+                    unchanged_streak = 0
                     result = read_result
                 else:
                     if current_rarity != "普通":
@@ -1579,11 +1590,10 @@ def craft_affixes(initial_result=None):
                             error_code = read_result.get("errorCode") if isinstance(read_result, dict) else None
                             return fail_item_runtime(f"重铸后读取当前物品失败：{error_msg}", error_code or "ITEM_READ_FAILED")
                         if read_result.get("unchanged"):
-                            detector = globals().get("detect_depleted_currency")
-                            if callable(detector) and detector(["scouring"]):
+                            if not handle_unchanged_read(["scouring"], "重铸"):
                                 return False
-                            print(f"[检查] 第 {iteration} 次 - 重铸后文本未变化，继续...")
                             continue
+                        unchanged_streak = 0
                         result = read_result
                         current_rarity = result.get("rarity", "").replace(" ", "")
                         if current_rarity == "稀有":
@@ -1610,11 +1620,10 @@ def craft_affixes(initial_result=None):
                             error_code = read_result.get("errorCode") if isinstance(read_result, dict) else None
                             return fail_item_runtime(f"蜕变后读取当前物品失败：{error_msg}", error_code or "ITEM_READ_FAILED")
                         if read_result.get("unchanged"):
-                            detector = globals().get("detect_depleted_currency")
-                            if callable(detector) and detector(["transmutation"]):
+                            if not handle_unchanged_read(["transmutation"], "蜕变"):
                                 return False
-                            print(f"[检查] 第 {iteration} 次 - 蜕变后文本未变化，继续...")
                             continue
+                        unchanged_streak = 0
                         result = read_result
             elif mode == "chaos":
                 print(f"[操作] 第 {iteration} 次 - 使用混沌石")
@@ -1630,12 +1639,10 @@ def craft_affixes(initial_result=None):
                     error_code = read_result.get("errorCode") if isinstance(read_result, dict) else None
                     return fail_item_runtime(f"读取当前物品失败：{error_msg}", error_code or "ITEM_READ_FAILED")
                 if read_result.get("unchanged"):
-                    detector = globals().get("detect_depleted_currency")
-                    if callable(detector) and detector(["chaos"]):
+                    if not handle_unchanged_read(["chaos"], "使用混沌石"):
                         return False
-                    if iteration % 10 == 0:
-                        print(f"[检查] 第 {iteration} 次 - 文本未变化，继续...")
                     continue
+                unchanged_streak = 0
                 result = read_result
             elif mode == "alchemy":
                 current_rarity = result.get("rarity", "").replace(" ", "")
@@ -1668,13 +1675,11 @@ def craft_affixes(initial_result=None):
                     error_code = read_result.get("errorCode") if isinstance(read_result, dict) else None
                     return fail_item_runtime(f"读取当前物品失败：{error_msg}", error_code or "ITEM_READ_FAILED")
                 if read_result.get("unchanged"):
-                    detector = globals().get("detect_depleted_currency")
                     checked_currencies = ["scouring", "alchemy"] if used_scouring else ["alchemy"]
-                    if callable(detector) and detector(checked_currencies):
+                    if not handle_unchanged_read(checked_currencies, "使用点金石"):
                         return False
-                    if iteration % 10 == 0:
-                        print(f"[检查] 第 {iteration} 次 - 文本未变化，继续...")
                     continue
+                unchanged_streak = 0
                 result = read_result
 
             if result.get("isLegendary", False):
@@ -1762,7 +1767,9 @@ def craft_specialized(initial_result=None):
     if check_initial and result.get("affixMatch", False):
         print(f"[完成] 首次识别已满足词缀目标，未执行{label}")
         return True
-    for iteration in range(1, 1001):
+    iteration = 0
+    while is_running:
+        iteration += 1
         if not is_running:
             return False
         print(f"[操作] {label}第 {iteration} 次")
@@ -1802,7 +1809,7 @@ def craft_specialized(initial_result=None):
             group_name = result.get("matchedGroupName") or "目标组合"
             print(f"[完成] {label}命中：{group_name}（第 {iteration} 次）")
             return True
-    return fail_item_runtime("达到最大循环次数 (1000)，仍未命中目标词缀", "SPECIALIZED_MAX_ITERATIONS")
+    return False
 
 
 def fail_eldritch_crafting(reason, code="ELDRITCH_CRAFTING_FAILED", skippable=False):
@@ -1853,8 +1860,9 @@ def craft_eldritch_implicits(initial_result=None):
         reset_identical = globals().get("reset_identical_read_counter")
         if callable(reset_identical):
             reset_identical()
-        max_iterations = 1000
-        for iteration in range(1, max_iterations + 1):
+        iteration = 0
+        while is_running:
+            iteration += 1
             if not is_running:
                 return False
 
@@ -1866,15 +1874,17 @@ def craft_eldritch_implicits(initial_result=None):
             result = read_current_item(allow_unchanged_text=True, verify_freshness=True)
             if result.get("error"):
                 return fail_eldritch_crafting(f"使用通货后无法读取装备：{result.get('error')}", result.get("errorCode") or "ITEM_READ_FAILED")
+            if result.get("unchanged"):
+                globals()["_consecutive_identical_item_reads"] = int(globals().get("_consecutive_identical_item_reads", 0)) + 1
             if result.get("eldritchImplicitMatch"):
                 target = result.get("matchedEldritchTargetName") or "目标隐式"
                 print(f"[成功] 古灵隐式命中：{target}（第 {iteration} 次）")
                 return True
             identical_check = globals().get("check_identical_read_depletion")
-            if callable(identical_check) and identical_check(currency):
+            if callable(identical_check) and identical_check(currency, fail_fn=fail_eldritch_crafting, unchanged_code="ELDRITCH_ITEM_UNCHANGED"):
                 return False
 
-        return fail_eldritch_crafting("达到最大循环次数 (1000)，仍未命中目标古灵隐式", "ELDRITCH_MAX_ITERATIONS", skippable=True)
+        return False
     except Exception as error:
         return fail_eldritch_crafting(f"古灵隐式制作异常：{type(error).__name__}: {error}")
 
@@ -1916,7 +1926,6 @@ def craft_socket_count(target_count):
     reset_identical = globals().get("reset_identical_read_counter")
     if callable(reset_identical):
         reset_identical()
-    max_iterations = 1000
     iteration = 0
     consecutive_action_failures = 0
 
@@ -1924,11 +1933,6 @@ def craft_socket_count(target_count):
         iteration += 1
         if not is_running:
             print("[停止] 收到停止信号")
-            return False
-        if iteration > max_iterations:
-            if "fail_or_skip_item" in globals():
-                return fail_or_skip_item(f"开孔达到最大循环次数 ({max_iterations})", "CRAFT_MAX_ITERATIONS", skippable=True)
-            print(f"[停止] 开孔达到最大循环次数 ({max_iterations})")
             return False
 
         print(f"[操作] 第 {iteration} 次 - 使用工匠石")
@@ -1961,6 +1965,8 @@ def craft_socket_count(target_count):
         result = read_current_item(allow_unchanged_text=True, verify_freshness=True)
         if result.get("error"):
             return fail_item_runtime(f"开孔后读取当前物品失败：{result.get('error')}", result.get("errorCode") or "ITEM_READ_FAILED")
+        if result.get("unchanged"):
+            globals()["_consecutive_identical_item_reads"] = int(globals().get("_consecutive_identical_item_reads", 0)) + 1
 
         current_count = result.get("socketsCount", 0)
         if current_count >= target_count:
@@ -1979,7 +1985,6 @@ def craft_links(target_links):
     reset_identical = globals().get("reset_identical_read_counter")
     if callable(reset_identical):
         reset_identical()
-    max_iterations = 1000
     iteration = 0
     consecutive_action_failures = 0
 
@@ -1987,11 +1992,6 @@ def craft_links(target_links):
         iteration += 1
         if not is_running:
             print("[停止] 收到停止信号")
-            return False
-        if iteration > max_iterations:
-            if "fail_or_skip_item" in globals():
-                return fail_or_skip_item(f"链接达到最大循环次数 ({max_iterations})", "CRAFT_MAX_ITERATIONS", skippable=True)
-            print(f"[停止] 链接达到最大循环次数 ({max_iterations})")
             return False
 
         print(f"[操作] 第 {iteration} 次 - 使用链结石")
@@ -2024,6 +2024,8 @@ def craft_links(target_links):
         result = read_current_item(allow_unchanged_text=True, verify_freshness=True)
         if result.get("error"):
             return fail_item_runtime(f"链接后读取当前物品失败：{result.get('error')}", result.get("errorCode") or "ITEM_READ_FAILED")
+        if result.get("unchanged"):
+            globals()["_consecutive_identical_item_reads"] = int(globals().get("_consecutive_identical_item_reads", 0)) + 1
 
         current_links = result.get("links", 0)
         if current_links >= target_links:
@@ -2042,7 +2044,6 @@ def craft_colors(target_red, target_green, target_blue):
     reset_identical = globals().get("reset_identical_read_counter")
     if callable(reset_identical):
         reset_identical()
-    max_iterations = 1000
     iteration = 0
     consecutive_action_failures = 0
 
@@ -2050,11 +2051,6 @@ def craft_colors(target_red, target_green, target_blue):
         iteration += 1
         if not is_running:
             print("[停止] 收到停止信号")
-            return False
-        if iteration > max_iterations:
-            if "fail_or_skip_item" in globals():
-                return fail_or_skip_item(f"颜色达到最大循环次数 ({max_iterations})", "CRAFT_MAX_ITERATIONS", skippable=True)
-            print(f"[停止] 颜色达到最大循环次数 ({max_iterations})")
             return False
 
         print(f"[操作] 第 {iteration} 次 - 使用幻色石")
@@ -2087,6 +2083,8 @@ def craft_colors(target_red, target_green, target_blue):
         result = read_current_item(allow_unchanged_text=True, verify_freshness=True)
         if result.get("error"):
             return fail_item_runtime(f"染色后读取当前物品失败：{result.get('error')}", result.get("errorCode") or "ITEM_READ_FAILED")
+        if result.get("unchanged"):
+            globals()["_consecutive_identical_item_reads"] = int(globals().get("_consecutive_identical_item_reads", 0)) + 1
 
         colors = result.get("socketsColors", {})
         current_red = colors.get("red", 0)
@@ -2275,13 +2273,26 @@ def detect_depleted_currency(currencies):
             return dict(globals().get("last_currency_error") or {"errorCode": "CURRENCY_DEPLETED", "currency": currency})
     return None
 
-def check_identical_read_depletion(currency, threshold=3):
-    """插槽/古灵等允许同文本的流程：连续多次读取到完全相同物品文本时反查通货格，真耗尽则停机，仅随机撞同则刷新库存继续。"""
+def check_identical_read_depletion(currency, threshold=None, fail_fn=None, unchanged_code="CRAFT_ITEM_UNCHANGED"):
+    """插槽/古灵流程：连续多次读取到完全相同物品文本时先反查通货格，耗尽报通货用完，未耗尽也安全停机防无限空转。"""
     global _consecutive_identical_item_reads
-    if _consecutive_identical_item_reads < max(1, int(threshold)):
+    if not is_running:
+        return True
+    limit = max(1, int(threshold if threshold is not None else globals().get("MAX_CONSECUTIVE_UNCHANGED_READS", 3)))
+    if _consecutive_identical_item_reads < limit:
         return False
     _consecutive_identical_item_reads = 0
-    return bool(detect_depleted_currency([currency]))
+    if detect_depleted_currency([currency]):
+        return True
+    if not is_running:
+        return True
+    cname = CURRENCY_NAMES.get(currency, currency) if "CURRENCY_NAMES" in globals() else str(currency or "通货")
+    handler = fail_fn if callable(fail_fn) else fail_item_runtime
+    handler(
+        f"连续 {limit} 次使用{cname}后物品未发生变化，请检查目标设置、物品坐标或游戏窗口状态，已安全停止",
+        unchanged_code
+    )
+    return True
 
 def verify_specialized_essence_available():
     """按需实时核验精华制作的目标精华格是否仍有剩余精华。"""

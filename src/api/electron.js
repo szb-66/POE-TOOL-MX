@@ -1033,7 +1033,7 @@ const mockApi = {
     executePortal: () => Promise.reject(new Error('非 Electron 环境')),
     startMechanicRoller: () => Promise.resolve({ success: false, error: '玩法洗词仅支持 Electron 桌面客户端' }),
     stopMechanicRoller: () => Promise.resolve({ success: true, stopped: false }),
-    getMechanicRollerStatus: () => Promise.resolve({ status: 'idle', running: false, workerReady: false, workerWarming: false, operations: 0, maxOperations: 100 }),
+    getMechanicRollerStatus: () => Promise.resolve({ status: 'idle', running: false, workerReady: false, workerWarming: false, operations: 0 }),
     prewarmMechanicRoller: (_options) => Promise.resolve({ success: false, prewarmed: false, skipped: true }),
     shutdownMechanicRoller: () => Promise.resolve({ success: true, status: { status: 'idle', running: false, workerReady: false, workerWarming: false, processId: null } }),
     onMechanicRollerStatus: () => () => {},

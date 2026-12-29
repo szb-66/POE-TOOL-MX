@@ -67,6 +67,7 @@ import { serverContext } from '../shared/serverMode.js'
 import { featureById, shortcutFeatureId } from '../src/features/featureCatalog.js'
 import { DEFAULT_GLOBAL_SHORTCUTS, mergeGlobalShortcutSettings, normalizeGlobalShortcutSettings } from '../src/utils/shortcutConfig.js'
 import { useMapMechanicRollerStore } from '../src/stores/mapMechanicRoller.js'
+import { collectActiveTasks } from '../src/stores/globalActivity.js'
 import {
   MAP_MECHANIC_AFFIX_CATALOG_META,
   MAP_MECHANIC_AFFIX_SUGGESTIONS
@@ -106,7 +107,7 @@ test('默认配置内置唯一 4 组合通用方案且校验规则边界与旧�
   assert.equal(cfg.presets[0].id, UNIVERSAL_MECHANIC_PRESET_ID)
   assert.equal(cfg.presets[0].strategy, 'chaos')
   assert.deepEqual(cfg.presets[0].blacklist, [])
-  assert.equal(cfg.maxOperations, 100)
+  assert.equal('maxOperations' in cfg, false)
   assert.equal(cfg.stopOnMouseMove, true)
   assert.equal(cfg.presets[0].targetGroups.length, 4)
   assert.equal(validateMechanicPreset(cfg.presets[0]).isValid, true)
@@ -181,7 +182,7 @@ test('默认配置内置唯一 4 组合通用方案且校验规则边界与旧�
       }
     ]
   })
-  assert.equal(migrated.maxOperations, 2000)
+  assert.equal('maxOperations' in migrated, false)
   assert.equal(migrated.presets.length, 2)
   assert.equal(migrated.presets[0].targetGroups.length, 1)
   assert.equal(migrated.presets[0].targetGroups[0].matchMode, 'at_least')
@@ -6213,6 +6214,10 @@ for analysis_ms in (30, 75):
             ], 0.0)
 
     stop_ev = threading.Event()
+    def _click_and_stop(hold, settle):
+        state['clicked'] += 1
+        if state['clicked'] >= 3:
+            stop_ev.set()
     session = r.MapMechanicRollerSession(
         {
             'preset': {
@@ -6221,7 +6226,6 @@ for analysis_ms in (30, 75):
                 'targetGroups': [{'id': 'g1', 'name': 't', 'minMatchCount': 1, 'rules': [{'keyword': '不会命中的词缀', 'minValue': None}]}],
                 'blacklist': [],
             },
-            'maxOperations': 3,
             'stopOnMouseMove': False,
             'afterClickDelayMs': 90,
             'maxNotFoundRounds': 3,
@@ -6235,12 +6239,12 @@ for analysis_ms in (30, 75):
         poe2_checker=lambda: (False, ''),
         cursor_getter=lambda: (bounds['left'] + rcx, bounds['top'] + anchor_local[1]),
         cursor_setter=lambda x, y: True,
-        click_sender=lambda hold, settle: state.__setitem__('clicked', state['clicked'] + 1),
+        click_sender=_click_and_stop,
         frame_capturer=_capturer,
     )
     with patch.object(r, 'time', clock), patch.object(r, '_call_analyze_frame', timed_analyze):
         res = session.run_roll()
-    assert res['stopCode'] == 'max_operations' and res['operations'] == state['clicked'] == 3, res
+    assert res['stopCode'] == 'user_stopped' and res['operations'] == state['clicked'] == 3, res
     # 取消首击与快速帧跳过复验：3 次点击前均须执行实时微块复验，且非复验抓帧仅首帧 + 3 次重绘
     assert state['guards'] == [0, 1, 2], f'每击（含首击）前必须复验通货: {state}'
     assert state['caps'] - len(state['guards']) <= 5, f'ROI 帧复用未生效，非复验抓帧过多: {state}'
@@ -10404,4 +10408,108 @@ print(json.dumps({'ok': True}))
   const out = execFileSync(PYTHON_EXE, ['-c', pyCheck], { encoding: 'utf8', timeout: 60000 })
   const parsed = JSON.parse(out.trim().split(/\r?\n/).at(-1))
   assert.equal(parsed.ok, true)
+})
+
+test('Item 623: 玩法洗词移除最大操作次数设置与硬上限，老配置静默兼容、超 5000 次不因次数停机且 UI/活动栏无分母', () => {
+  // 1. 老配置带 maxOperations 自动兼容忽略，不报错也不残留字段
+  const normalized = normalizeMechanicRollerConfig({
+    enabled: true,
+    maxOperations: 100,
+    stopOnMouseMove: true,
+    presets: createDefaultMechanicRollerConfig('cn').presets
+  })
+  assert.equal(normalized.enabled, true)
+  assert.equal('maxOperations' in normalized, false)
+
+  // 2. UI 与全局活动条仅显示“已操作 X 次”，不包含最大操作次数表单项与上限分母
+  const tabSource = fs.readFileSync(path.join(ROOT, 'src/domains/combat/MapMechanicRollerTab.vue'), 'utf8')
+  assert.doesNotMatch(tabSource, /最大操作次数/)
+  assert.doesNotMatch(tabSource, /maxOperations/)
+  assert.match(tabSource, /已操作\s*\{\{\s*store\.operations\s*\}\}\s*次/)
+
+  const tasks = collectActiveTasks({
+    mapMechanicRoller: { running: true, operations: 2345 }
+  })
+  const rollerTask = tasks.find(task => task.id === 'map-mechanic-roller')
+  assert.ok(rollerTask)
+  assert.equal(rollerTask.detail, '已操作 2345 次')
+
+  // 3. Python 侧：即便老配置传入 maxOperations=1，且连续操作超过 100/2000/5000 次（第 5005 次命中），也不触发次数上限停机
+  const pyCheck = `
+import json, sys, threading
+import numpy as np
+
+sys.path.insert(0, r'${path.join(ROOT, 'src/assets/scripts')}')
+import map_mechanic_roller as mmr
+
+bounds = {'left': 0, 'top': 0, 'right': 1920, 'bottom': 1080}
+dummy_frame = np.full((320, 480, 3), 24, dtype=np.uint8)
+cr = {'x': 760, 'y': 240, 'width': 400, 'height': 180}
+preset = {
+    'strategy': 'chaos',
+    'targetGroups': [{'id': 'g1', 'name': '目标', 'enabled': True, 'matchMode': 'all', 'rules': [{'enabled': True, 'keyword': '神圣动物生成率提高', 'operator': '>=', 'value': 5005}]}],
+    'blacklist': [],
+}
+state = {'clicks': 0}
+
+def make_obs(val):
+    return {
+        'found': True, 'rarity': 'rare', 'unidentified': False, 'corrupted': False,
+        'screenClipped': False, 'clipReason': '', 'occlusionConflict': False,
+        'affixLines': [f'神圣动物生成率提高 {val}%'], 'affixLineItems': [],
+        'cardRegion': dict(cr),
+        'bodyRegion': {'x': 760, 'y': 290, 'width': 400, 'height': 130},
+        'trayRegion': {'x': 820, 'y': 420, 'width': 280, 'height': 80},
+        'currencies': [
+            {'key': 'chaos', 'name': '混沌石', 'confidence': 0.96, 'iconSize': 36, 'center': {'x': 920, 'y': 456}, 'region': {'x': 902, 'y': 438, 'width': 36, 'height': 36}},
+            {'key': 'scouring', 'name': '重铸石', 'confidence': 0.96, 'iconSize': 36, 'center': {'x': 980, 'y': 456}, 'region': {'x': 962, 'y': 438, 'width': 36, 'height': 36}},
+        ],
+        'currencyKeys': ['chaos', 'scouring'], 'metrics': {},
+    }
+
+orig_analyze = mmr.analyze_mechanic_frame
+orig_sleep = mmr.time.sleep
+mmr.analyze_mechanic_frame = lambda _f, **kw: make_obs(state['clicks'])
+mmr.time.sleep = lambda _s: None
+events = []
+try:
+    sess = mmr.MapMechanicRollerSession(
+        {
+            'preset': preset,
+            'maxOperations': 1,
+            'playSoundOnStop': False,
+            'stopOnMouseMove': False,
+            'afterClickDelayMs': 0,
+            'matchSteadyVerifyMs': 0,
+            'inFlightRttGuardMs': 0,
+            'operation_delay_ms': 0,
+            'fixed_timing': {'button_hold_ms': 0, 'release_settle_ms': 0},
+        },
+        stop_event=threading.Event(),
+        engine=object(),
+        emit_fn=lambda ev, **kw: events.append((ev, kw)),
+        foreground_reader=lambda: (True, 'Path of Exile', 'fg', 'PathOfExile.exe', bounds),
+        poe2_checker=lambda: (False, ''),
+        cursor_getter=lambda: (300, 300),
+        cursor_setter=lambda x, y: True,
+        click_sender=lambda h, r: (state.__setitem__('clicks', state['clicks'] + 1), True)[1],
+        frame_capturer=lambda rect, grabber=None: dummy_frame[:min(rect['height'], 320), :min(rect['width'], 480)].copy(),
+    )
+    sess._verify_target_still_present_before_click = lambda **kw: True
+    sess._wait_after_click = lambda **kw: (True, None, None)
+    sess._interruptible_sleep = lambda _s: (True, None, None)
+    res = sess.run_roll()
+finally:
+    mmr.analyze_mechanic_frame = orig_analyze
+    mmr.time.sleep = orig_sleep
+
+assert not hasattr(sess, 'max_operations')
+assert res['stopCode'] == 'matched' and res['operations'] == 5005 and state['clicks'] == 5005, (res, state)
+assert all('maxOperations' not in kw for _ev, kw in events), '事件载荷不应再包含 maxOperations'
+print(json.dumps({'ok': True, 'operations': res['operations']}))
+`
+  const out = execFileSync(PYTHON_EXE, ['-c', pyCheck], { encoding: 'utf8', timeout: 60000 })
+  const parsed = JSON.parse(out.trim().split(/\r?\n/).at(-1))
+  assert.equal(parsed.ok, true)
+  assert.equal(parsed.operations, 5005)
 })

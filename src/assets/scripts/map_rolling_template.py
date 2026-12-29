@@ -1921,7 +1921,7 @@ def process_single_map(initial_result, slot_x, slot_y):
     Inputs: initial_result(解析结果 dict)、slot_x/slot_y(像素坐标)；使用全局 map_config、apply_currency、read_and_parse。
     Outputs: 返回结构化终态（合格、不合格或失败）；可能触发鼠标键盘操作与文件写入。
     Preconditions: 鼠标可定位到 slot 坐标；通货坐标正确；map_config 配置完备。
-    Edge cases: 传奇地图直接跳过；最大迭代 max_iterations 防止死循环。
+    Edge cases: 传奇地图直接跳过；通过通货耗尽与连续无变化检测防止死循环。
     """
     config_validator = globals().get("validate_map_base_selection_config")
     config_error = config_validator() if callable(config_validator) else None
@@ -2038,9 +2038,8 @@ def process_single_map(initial_result, slot_x, slot_y):
         return _finalize_transition(read_res, f"重铸+{cname}", ("scouring", target_alchemy_currency), "MAP_REREAD_FAILED")
 
     iteration = 0
-    max_iterations = 2147483647 # 解除单张地图制作次数限制
     
-    while is_running and iteration < max_iterations:
+    while is_running:
         iteration += 1
 
         if not item_matches_rolling_target(current_result):
@@ -2256,7 +2255,7 @@ def process_single_map(initial_result, slot_x, slot_y):
             
     if not is_running and fatal_error_reason:
         return failed_map_result(fatal_error_reason, "MAP_RUNTIME_STOPPED")
-    return failed_map_result("单张目标达到最大洗练次数，已安全停止", "MAP_MAX_ITERATIONS")
+    return failed_map_result("地图洗练已停止", "MAP_RUNTIME_STOPPED")
 
 def read_and_parse(x, y, allow_unchanged_text=False, verify_freshness=None, force_hover=False):
     # 辅助函数：移动鼠标，复制，等待解析

@@ -1050,17 +1050,19 @@ assert mmr._classify_post_click_effect(
     'chaos',
 )[0] != 'confirmed'
 
-# P0-2c: OCR 单帧轻微抖动（28% / 29%）不再卡死 6s 报 result_unknown，正常继续洗直到达到 maxOperations 或命中！
+# P0-2c: OCR 单帧轻微抖动（28% / 29%）不再卡死 6s 报 result_unknown，正常继续洗直到命中！
 alt_state = {'n': 0, 'clicks': 0}
 def analyze_alt(_f, **kw):
     alt_state['n'] += 1
     if alt_state['n'] == 1:
         return make_obs(['神圣动物生成率提高 20%'])
+    if alt_state['n'] >= 4:
+        return make_obs(['神圣动物生成率提高 92%'])
     return make_obs(['神圣动物生成率提高 28%'] if alt_state['n'] % 2 == 0 else ['神圣动物生成率提高 29%'])
 mmr.analyze_mechanic_frame = analyze_alt
 try:
     sess_alt = mmr.MapMechanicRollerSession(
-        {'preset': preset_hit, 'playSoundOnStop': False, 'stopOnMouseMove': False, 'afterClickDelayMs': 1, 'maxOperations': 3, 'matchSteadyVerifyMs': 0, 'operation_delay_ms': 1, 'fixed_timing': {'button_hold_ms': 1, 'release_settle_ms': 1}},
+        {'preset': preset_hit, 'playSoundOnStop': False, 'stopOnMouseMove': False, 'afterClickDelayMs': 1, 'matchSteadyVerifyMs': 0, 'operation_delay_ms': 1, 'fixed_timing': {'button_hold_ms': 1, 'release_settle_ms': 1}},
         stop_event=threading.Event(),
         engine=object(),
         emit_fn=lambda *_a, **_kw: None,
@@ -1077,7 +1079,7 @@ try:
     res_alt = sess_alt.run_roll()
 finally:
     mmr.analyze_mechanic_frame = orig_analyze
-assert res_alt['stopCode'] == 'max_operations' and alt_state['clicks'] == 3, (res_alt, alt_state)
+assert res_alt['stopCode'] == 'matched' and alt_state['clicks'] == 3, (res_alt, alt_state)
 
 # P0-3: 同步 cancel_active_step 发生在 get_win32_api 瞬间 -> 0 次 LEFTDOWN、0 次 LEFTUP、回执 user_stopped！
 mouse_events = []
@@ -1628,21 +1630,21 @@ if os.path.isfile(${JSON.stringify(hydraPath)}):
 
     clicks_h = []
     cur_h = [120, 120]
+    stop_h = threading.Event()
     sess_h = mmr.MapMechanicRollerSession(
         {
             'preset': {'strategy': 'chaos', 'targetGroups': [{'id': 'g1', 'enabled': True, 'matchMode': 'all', 'rules': [{'enabled': True, 'keyword': '绝不命中的词缀'}]}], 'blacklist': []},
-            'maxOperations': 1,
             'playSoundOnStop': False,
             'stopOnMouseMove': False,
         },
-        stop_event=threading.Event(),
+        stop_event=stop_h,
         engine=eng,
         emit_fn=lambda *_a, **_kw: None,
         foreground_reader=lambda: (True, 'Path of Exile', 'fg', 'PathOfExile.exe', h_bounds),
         poe2_checker=lambda: (False, ''),
         cursor_getter=lambda: tuple(cur_h),
         cursor_setter=lambda x, y: (cur_h.__setitem__(0, x), cur_h.__setitem__(1, y), True)[2],
-        click_sender=lambda h, r: (clicks_h.append(tuple(cur_h)), True)[1],
+        click_sender=lambda h, r: (clicks_h.append(tuple(cur_h)), stop_h.set(), True)[2],
         frame_capturer=lambda rect, grabber=None: h_img[rect['top']:rect['top']+rect['height'], rect['left']:rect['left']+rect['width']].copy(),
     )
     res_h = sess_h.run_roll()

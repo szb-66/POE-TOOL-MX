@@ -136,7 +136,7 @@ test('制作页公开三个可记忆 Tab，精华坐标随预设而花园按钮�
   assert.match(restart, /craftingKind: craftingKind \|\| presetStore\.itemCraftingKind/)
 })
 
-test('精华与花园脚本动作顺序、安全停止、首次识别和 1000 次上限正确', async () => {
+test('精华与花园脚本动作顺序、安全停止、首次识别和取消次数上限正确', async () => {
   const buildConfig = (craftingKind, checkInitialItem = true) => buildCraftingRuntimeConfig({
     globalShortcuts: { end: 'F12' },
     currencyPositions: {},
@@ -176,7 +176,8 @@ test('精华与花园脚本动作顺序、安全停止、首次识别和 1000 �
   assert.match(template, /工艺可用性/)
   assert.match(template, /if read_result\.get\("unchanged"\):/)
   assert.match(template, /SPECIALIZED_ITEM_UNCHANGED/)
-  assert.match(template, /for iteration in range\(1, 1001\):/)
+  assert.doesNotMatch(template, /for iteration in range\(1, 1001\):/)
+  assert.match(template, /while is_running:/)
   assert.match(template, /if not is_running:/)
   assert.match(template, /"event": "crafting-runtime-stopped", "mode": "items",\s*"craftingKind": globals\(\)\.get\("crafting_kind", "general"\)/)
   assert.match(template, /"event": "crafting-startup-failed", "mode": "items",\s*"craftingKind": globals\(\)\.get\("crafting_kind", "general"\)/)

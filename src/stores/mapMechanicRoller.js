@@ -139,7 +139,6 @@ export const useMapMechanicRollerStore = defineStore('mapMechanicRoller', () => 
   const workerWarming = ref(false)
   const operations = ref(0)
   const completedRounds = ref(0)
-  const maxOperations = ref(config.value.maxOperations)
   const rollsPerSecond = ref(0)
   const avgRoundMs = ref(0)
   const pacingMode = ref(config.value.pacingMode || 'auto')
@@ -188,7 +187,6 @@ export const useMapMechanicRollerStore = defineStore('mapMechanicRoller', () => 
   function updateConfig(nextConfig) {
     usingUntouchedDefaults = false
     config.value = normalizeMechanicRollerConfig(nextConfig, effectiveGameLanguage.value)
-    maxOperations.value = config.value.maxOperations
     persist()
   }
 
@@ -487,7 +485,6 @@ export const useMapMechanicRollerStore = defineStore('mapMechanicRoller', () => 
     }
     if (Number.isFinite(Number(payload.operations))) operations.value = Number(payload.operations)
     if (Number.isFinite(Number(payload.completedRounds))) completedRounds.value = Number(payload.completedRounds)
-    if (Number.isFinite(Number(payload.maxOperations))) maxOperations.value = Number(payload.maxOperations)
     if (typeof payload.pacingMode === 'string' && payload.pacingMode) {
       pacingMode.value = payload.pacingMode
     }
@@ -604,7 +601,6 @@ export const useMapMechanicRollerStore = defineStore('mapMechanicRoller', () => 
     workerWarming,
     operations,
     completedRounds,
-    maxOperations,
     rollsPerSecond,
     avgRoundMs,
     pacingMode,

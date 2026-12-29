@@ -1035,7 +1035,7 @@ export function registerCombatHandlers(python, window, fileWatcher, { clientEven
   })
 
   ipcMain.handle('combat-mechanic-roll-status', async () => {
-    if (!mechanicRollerManager) return { status: 'idle', running: false, operations: 0, maxOperations: 100 }
+    if (!mechanicRollerManager) return { status: 'idle', running: false, operations: 0 }
     return mechanicRollerManager.getStatus()
   })
 

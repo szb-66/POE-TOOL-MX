@@ -10,7 +10,6 @@ export function resolveMechanicStopToast(payload = {}) {
     stopCode === 'missing_currency'
     || stopCode === 'corrupted'
     || stopCode === 'unique_card'
-    || stopCode === 'max_operations'
     || stopCode === 'card_lost'
     || stopCode === 'stagnant'
     || stopCode === 'focus_lost'

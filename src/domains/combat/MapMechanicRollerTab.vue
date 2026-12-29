@@ -14,7 +14,7 @@
             </el-tooltip>
             <el-tag :type="statusTagType">{{ statusLabel }}</el-tag>
             <el-tag v-if="store.running || store.operations > 0" size="small" effect="plain" type="info">
-              已操作 {{ store.operations }} / {{ store.maxOperations }} 次<template v-if="store.operations >= 2 && store.rollsPerSecond > 0"> · {{ store.rollsPerSecond.toFixed(1) }} 次/秒</template><template v-if="store.config.pacingMode !== 'manual' && store.measuredBeatMs > 0"> · {{ Math.round(store.measuredBeatMs) }}ms/拍</template>
+              已操作 {{ store.operations }} 次<template v-if="store.operations >= 2 && store.rollsPerSecond > 0"> · {{ store.rollsPerSecond.toFixed(1) }} 次/秒</template><template v-if="store.config.pacingMode !== 'manual' && store.measuredBeatMs > 0"> · {{ Math.round(store.measuredBeatMs) }}ms/拍</template>
             </el-tag>
           </div>
           <div class="module-action">
@@ -221,19 +221,6 @@
 
           <el-form-item label="安全保护">
             <div class="safety-grid">
-              <div class="safety-item">
-                <span class="safety-label">最大操作次数</span>
-                <el-input-number
-                  v-model="store.config.maxOperations"
-                  :min="1"
-                  :max="2000"
-                  :step="10"
-                  size="small"
-                  :disabled="store.running"
-                  @change="store.persist()"
-                />
-                <span class="unit">次</span>
-              </div>
               <div class="safety-item switch-field">
                 <span class="switch-field__label">移动鼠标自动停止</span>
                 <el-tooltip content="自动区分程序主动点击/停泊与用户手动晃动鼠标（超过灵敏度阈值即安全停止）。" placement="top">
@@ -1222,7 +1209,6 @@ const stopBannerType = computed(() => {
     'missing_currency',
     'corrupted',
     'unique_card',
-    'max_operations',
     'stagnant',
     'card_lost',
     'poe2_blocked',

@@ -1562,14 +1562,14 @@ mod.read_current_item = lambda **_k: {"links": 2}
 ok_fusing_pre = mod.craft_links(6)
 fusing_pre_res = {"ok": ok_fusing_pre, "retries": len(retries), "clicks": len(clicks), "failure": failures[-1] if failures else None}
 
-# 2b. 链结石连续 3 次撞同文本：首次反查仍有余量(不误停，第 4 次成 6L 过关)
+# 2b. 链结石连续 2 次撞同文本：未达 3 次阈值不误停，第 3 次变化并成 6L 过关
 mod.is_running = True; mod.last_currency_error = None; failures.clear(); retries.clear(); clicks.clear()
 real_stock["fusing"] = 50
 mod.currency_remaining_counts["fusing"] = 50
 step = [0]
 def read_rng(**_k):
     step[0] += 1
-    if step[0] <= 3:
+    if step[0] <= 2:
         mod._consecutive_identical_item_reads += 1
         return {"links": 4}
     mod._consecutive_identical_item_reads = 0
@@ -1577,6 +1577,17 @@ def read_rng(**_k):
 mod.read_current_item = read_rng
 ok_fusing_rng = mod.craft_links(6)
 fusing_rng_res = {"ok": ok_fusing_rng, "clicks": len(clicks), "failures": list(failures)}
+
+# 2b2. 链结石连续 3 次撞同文本且通货未耗尽 -> 安全停机报 CRAFT_ITEM_UNCHANGED，防 4 孔底材求 6 连死循环
+mod.is_running = True; mod.last_currency_error = None; failures.clear(); retries.clear(); clicks.clear()
+real_stock["fusing"] = 50
+mod.currency_remaining_counts["fusing"] = 50
+def read_stuck(**_k):
+    mod._consecutive_identical_item_reads += 1
+    return {"links": 4}
+mod.read_current_item = read_stuck
+ok_fusing_stuck = mod.craft_links(6)
+fusing_stuck_res = {"ok": ok_fusing_stuck, "clicks": len(clicks), "failure": failures[-1] if failures else None}
 
 # 2c. 链结石中途被拿走（内存仍有库存）-> 连续 3 次同文本触发反查并立即以 CURRENCY_DEPLETED 停机
 mod.is_running = True; mod.last_currency_error = None; failures.clear(); retries.clear(); clicks.clear()
@@ -1599,6 +1610,7 @@ eldritch_res = {"ok": ok_eldritch, "failure": failures[-1] if failures else None
 print(json.dumps({
     "fusingPre": fusing_pre_res,
     "fusingRng": fusing_rng_res,
+    "fusingStuck": fusing_stuck_res,
     "fusingEmpty": fusing_empty_res,
     "eldritchPre": eldritch_res
 }, ensure_ascii=False))
@@ -1610,8 +1622,13 @@ print(json.dumps({
   assert.match(socketAndEldritchRun.fusingPre.failure.reason, /链结石已用完/)
 
   assert.equal(socketAndEldritchRun.fusingRng.ok, true)
-  assert.equal(socketAndEldritchRun.fusingRng.clicks, 4)
+  assert.equal(socketAndEldritchRun.fusingRng.clicks, 3)
   assert.equal(socketAndEldritchRun.fusingRng.failures.length, 0)
+
+  assert.equal(socketAndEldritchRun.fusingStuck.ok, false)
+  assert.equal(socketAndEldritchRun.fusingStuck.clicks, 3)
+  assert.equal(socketAndEldritchRun.fusingStuck.failure.code, 'CRAFT_ITEM_UNCHANGED')
+  assert.match(socketAndEldritchRun.fusingStuck.failure.reason, /连续 3 次使用链结石后物品未发生变化/)
 
   assert.equal(socketAndEldritchRun.fusingEmpty.ok, false)
   assert.equal(socketAndEldritchRun.fusingEmpty.clicks, 3)
@@ -2020,4 +2037,235 @@ print(json.dumps({
   assert.equal(result.copy_error_status.uncertain, true)
   assert.equal(result.copy_error_status.depleted, false)
   assert.deepEqual(result.copy_error_counts, { scouring: 321 })
+})
+
+test('Item 623: 物品制作 6 类循环超过 1000 次仍继续执行直到命中，且连续 3 次无变化（通货未耗尽）安全停机不死循环', () => {
+  const basePositions = {
+    alteration: { x: 10, y: 10 },
+    augmentation: { x: 20, y: 10 },
+    scouring: { x: 30, y: 10 },
+    transmutation: { x: 40, y: 10 },
+    alchemy: { x: 50, y: 10 },
+    chaos: { x: 60, y: 10 },
+    jewellers: { x: 70, y: 10 },
+    fusing: { x: 80, y: 10 },
+    chromic: { x: 90, y: 10 },
+    'lesser-eldritch-ember': { x: 100, y: 10 }
+  }
+  const generalCfg = buildCraftingRuntimeConfig({
+    globalShortcuts: { end: 'Alt+3' },
+    currencyPositions: basePositions,
+    itemPosition: { x: 200, y: 200 },
+    preset: {
+      moduleTwo: { enabled: true, mode: 'alteration', affixGroups: [{ enabled: true, name: 'G', affixes: [] }] },
+      moduleThree: { enabled: true, socket: { enabled: true, count: 6 }, link: { enabled: true, count: 6 }, color: { enabled: true, red: 3, green: 2, blue: 1 } },
+      moduleEldritch: { enabled: true, side: 'searing', tier: 'lesser' }
+    }
+  })
+  const harvestCfg = buildCraftingRuntimeConfig({
+    globalShortcuts: { end: 'Alt+3' },
+    currencyPositions: {},
+    itemPosition: { x: 200, y: 200 },
+    actionPosition: { x: 300, y: 300 },
+    craftingKind: 'harvest',
+    preset: { moduleTwo: { enabled: true, mode: 'chaos', affixGroups: [{ enabled: true, name: 'G', affixes: [] }] } }
+  })
+
+  const runRes = runPython(`
+import json
+import crafting_template as mod
+
+general_cfg = json.loads(${JSON.stringify(JSON.stringify(generalCfg))})
+harvest_cfg = json.loads(${JSON.stringify(JSON.stringify(harvestCfg))})
+
+def reset_env(cfg):
+    mod.apply_runtime_config(cfg)
+    mod.is_running = True
+    mod.fatal_error_reason = None
+    mod.last_currency_error = None
+    mod.currency_remaining_counts = {}
+    mod._last_accepted_item_text = None
+    mod._consecutive_identical_item_reads = 0
+    mod.release_all_keys = lambda: None
+    mod.play_error_sound = lambda: None
+    mod.play_success_sound = lambda: None
+    mod.wait_after_currency_apply = lambda: None
+    mod.wait_before_action_retry = lambda: None
+    mod.move_mouse = lambda _x, _y: True
+    mod.click_mouse = lambda _btn="left": True
+    mod.left_click_item = lambda: True
+    mod.right_click_currency = lambda _c: True
+    mod.record_currency_usage = lambda _c: None
+    mod.apply_currency = lambda _c: True
+    mod.verify_currency_available = lambda _c: {"available": True, "depleted": False, "remaining": 9999}
+    failures = []
+    def fake_fail(reason, code="ERR", **_kwargs):
+        mod.fatal_error_reason = reason
+        mod.is_running = False
+        failures.append({"reason": reason, "code": code})
+        return False
+    mod.fail_item_runtime = fake_fail
+    return failures
+
+# 1. 6 类制作循环全部在 1005 次命中（严格超过原 1000 硬上限）
+TARGET_N = 1005
+
+# 1a. craft_affixes (alteration)
+failures = reset_env(general_cfg)
+n = [0]
+def read_affix(**_k):
+    n[0] += 1
+    return {"rarity": "魔法", "affixMatch": n[0] >= TARGET_N}
+mod.read_current_item = read_affix
+ok_affix = mod.craft_affixes({"rarity": "魔法", "affixMatch": False})
+res_affix = {"ok": ok_affix, "count": n[0], "failures": list(failures)}
+
+# 1b. craft_specialized (harvest)
+failures = reset_env(harvest_cfg)
+n = [0]
+def read_spec(**_k):
+    n[0] += 1
+    return {"rarity": "稀有", "affixMatch": n[0] >= TARGET_N}
+mod.read_current_item = read_spec
+ok_spec = mod.craft_specialized({"rarity": "稀有", "affixMatch": False})
+res_spec = {"ok": ok_spec, "count": n[0], "failures": list(failures)}
+
+# 1c. craft_eldritch_implicits
+failures = reset_env(general_cfg)
+n = [0]
+def read_eld(**_k):
+    n[0] += 1
+    mod._consecutive_identical_item_reads = 0
+    return {"category": "胸甲", "eldritchImplicitMatch": n[0] >= TARGET_N}
+mod.read_current_item = read_eld
+ok_eld = mod.craft_eldritch_implicits({"category": "胸甲", "eldritchImplicitMatch": False})
+res_eld = {"ok": ok_eld, "count": n[0], "failures": list(failures)}
+
+# 1d. craft_socket_count
+failures = reset_env(general_cfg)
+n = [0]
+def read_sock(**_k):
+    n[0] += 1
+    mod._consecutive_identical_item_reads = 0
+    return {"socketsCount": 6 if n[0] >= TARGET_N else 4}
+mod.read_current_item = read_sock
+ok_sock = mod.craft_socket_count(6)
+res_sock = {"ok": ok_sock, "count": n[0], "failures": list(failures)}
+
+# 1e. craft_links
+failures = reset_env(general_cfg)
+n = [0]
+def read_link(**_k):
+    n[0] += 1
+    mod._consecutive_identical_item_reads = 0
+    return {"links": 6 if n[0] >= TARGET_N else 4}
+mod.read_current_item = read_link
+ok_link = mod.craft_links(6)
+res_link = {"ok": ok_link, "count": n[0], "failures": list(failures)}
+
+# 1f. craft_colors
+failures = reset_env(general_cfg)
+n = [0]
+def read_color(**_k):
+    n[0] += 1
+    mod._consecutive_identical_item_reads = 0
+    return {"socketsColors": {"red": 3, "green": 2, "blue": 1} if n[0] >= TARGET_N else {"red": 1, "green": 1, "blue": 1}}
+mod.read_current_item = read_color
+ok_color = mod.craft_colors(3, 2, 1)
+res_color = {"ok": ok_color, "count": n[0], "failures": list(failures)}
+
+# 2. craft_affixes 连续 3 次 unchanged 且通货未耗尽 -> 安全停机报 CRAFT_ITEM_UNCHANGED；2 次 unchanged 后变化则清零继续命中
+failures = reset_env(general_cfg)
+clicks_stuck = [0]
+mod.apply_currency = lambda _c: (clicks_stuck.__setitem__(0, clicks_stuck[0] + 1), True)[1]
+mod.read_current_item = lambda **_k: {"unchanged": True}
+ok_affix_stuck = mod.craft_affixes({"rarity": "魔法", "affixMatch": False})
+res_affix_stuck = {"ok": ok_affix_stuck, "clicks": clicks_stuck[0], "failure": failures[-1] if failures else None}
+
+failures = reset_env(general_cfg)
+seq_recover = [{"unchanged": True}, {"unchanged": True}, {"rarity": "魔法", "affixMatch": False}, {"unchanged": True}, {"unchanged": True}, {"rarity": "魔法", "affixMatch": True}]
+mod.read_current_item = lambda **_k: seq_recover.pop(0)
+ok_affix_recover = mod.craft_affixes({"rarity": "魔法", "affixMatch": False})
+res_affix_recover = {"ok": ok_affix_recover, "remaining": len(seq_recover), "failures": list(failures)}
+
+# 3. 插槽（开孔/染色）与古灵在连续 3 次相同文本且通货未耗尽时安全停机不死循环
+failures = reset_env(general_cfg)
+c_sock = [0]
+def read_sock_stuck(**_k):
+    c_sock[0] += 1
+    mod._consecutive_identical_item_reads += 1
+    return {"socketsCount": 4}
+mod.read_current_item = read_sock_stuck
+ok_sock_stuck = mod.craft_socket_count(6)
+res_sock_stuck = {"ok": ok_sock_stuck, "clicks": c_sock[0], "failure": failures[-1] if failures else None}
+
+failures = reset_env(general_cfg)
+c_col = [0]
+def read_col_stuck(**_k):
+    c_col[0] += 1
+    mod._consecutive_identical_item_reads += 1
+    return {"socketsColors": {"red": 1, "green": 0, "blue": 0}}
+mod.read_current_item = read_col_stuck
+ok_col_stuck = mod.craft_colors(3, 2, 1)
+res_col_stuck = {"ok": ok_col_stuck, "clicks": c_col[0], "failure": failures[-1] if failures else None}
+
+failures = reset_env(general_cfg)
+eld_failures = []
+orig_fail_eld = mod.fail_eldritch_crafting
+def capture_fail_eld(reason, code="ELDRITCH_CRAFTING_FAILED", skippable=False):
+    eld_failures.append({"reason": reason, "code": code, "skippable": skippable})
+    mod.is_running = False
+    return False
+mod.fail_eldritch_crafting = capture_fail_eld
+c_eld = [0]
+def read_eld_stuck(**_k):
+    c_eld[0] += 1
+    mod._consecutive_identical_item_reads += 1
+    return {"category": "胸甲", "eldritchImplicitMatch": False}
+mod.read_current_item = read_eld_stuck
+ok_eld_stuck = mod.craft_eldritch_implicits({"category": "胸甲", "eldritchImplicitMatch": False})
+mod.fail_eldritch_crafting = orig_fail_eld
+res_eld_stuck = {"ok": ok_eld_stuck, "clicks": c_eld[0], "failure": eld_failures[-1] if eld_failures else None}
+
+print(json.dumps({
+    "affix": res_affix,
+    "specialized": res_spec,
+    "eldritch": res_eld,
+    "socket": res_sock,
+    "link": res_link,
+    "color": res_color,
+    "affixStuck": res_affix_stuck,
+    "affixRecover": res_affix_recover,
+    "sockStuck": res_sock_stuck,
+    "colStuck": res_col_stuck,
+    "eldStuck": res_eld_stuck
+}, ensure_ascii=False))
+`)
+
+  for (const key of ['affix', 'specialized', 'eldritch', 'socket', 'link', 'color']) {
+    assert.equal(runRes[key].ok, true, `${key} 超过 1000 次应继续命中`)
+    assert.equal(runRes[key].count, 1005, `${key} 应执行至第 1005 次命中`)
+    assert.equal(runRes[key].failures.length, 0)
+  }
+
+  assert.equal(runRes.affixStuck.ok, false)
+  assert.equal(runRes.affixStuck.clicks, 3)
+  assert.equal(runRes.affixStuck.failure.code, 'CRAFT_ITEM_UNCHANGED')
+  assert.match(runRes.affixStuck.failure.reason, /连续 3 次操作物品未发生变化/)
+
+  assert.equal(runRes.affixRecover.ok, true)
+  assert.equal(runRes.affixRecover.remaining, 0)
+  assert.equal(runRes.affixRecover.failures.length, 0)
+
+  assert.equal(runRes.sockStuck.ok, false)
+  assert.equal(runRes.sockStuck.clicks, 3)
+  assert.equal(runRes.sockStuck.failure.code, 'CRAFT_ITEM_UNCHANGED')
+
+  assert.equal(runRes.colStuck.ok, false)
+  assert.equal(runRes.colStuck.clicks, 3)
+  assert.equal(runRes.colStuck.failure.code, 'CRAFT_ITEM_UNCHANGED')
+
+  assert.equal(runRes.eldStuck.ok, false)
+  assert.equal(runRes.eldStuck.clicks, 3)
+  assert.equal(runRes.eldStuck.failure.code, 'ELDRITCH_ITEM_UNCHANGED')
 })

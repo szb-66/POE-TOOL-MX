@@ -193,7 +193,7 @@ export function collectActiveTasks(sources = {}) {
     tasks.push({
       id: 'map-mechanic-roller',
       label: '玩法洗词',
-      detail: `已操作 ${Number(mechanicRoller.operations) || 0} / ${Number(mechanicRoller.maxOperations) || 100} 次`,
+      detail: `已操作 ${Number(mechanicRoller.operations) || 0} 次`,
       route: '/combat',
       activeInput: true
     })

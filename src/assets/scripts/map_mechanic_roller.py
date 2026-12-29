@@ -2353,7 +2353,7 @@ def _compact_observation_for_event(obs: dict[str, Any]) -> dict[str, Any]:
 
 
 class MapMechanicRollerSession:
-    """自动洗词会话，具备完整安全守卫（前台/PoE2/鼠标移动/次数上限/无变化兜底）。"""
+    """自动洗词会话，具备完整安全守卫（前台/PoE2/鼠标移动/缺通货/无变化兜底）。"""
 
     def __init__(
         self,
@@ -2396,7 +2396,6 @@ class MapMechanicRollerSession:
 
         preset = self.config.get("preset") or {}
         self.preset = preset
-        self.max_operations = max(1, min(5000, int(self.config.get("maxOperations", 100) or 100)))
         self.stop_on_mouse_move = bool(self.config.get("stopOnMouseMove", True))
         self.mouse_move_threshold_px = max(12.0, float(self.config.get("mouseMoveThresholdPx", 28) or 28))
         self.after_click_delay_ms = max(80, min(1500, int(self.config.get("afterClickDelayMs", 150) or 150)))
@@ -4028,7 +4027,6 @@ class MapMechanicRollerSession:
 
         self.emit(
             "started",
-            maxOperations=self.max_operations,
             strategy=self.preset.get("strategy", "chaos"),
             triggerSource=self.trigger_source or "hotkey",
             windowBounds=dict(bounds),
@@ -4761,7 +4759,6 @@ class MapMechanicRollerSession:
                         self.emit(
                             "progress",
                             operations=self.operations,
-                            maxOperations=self.max_operations,
                             observation={"found": False, "metrics": obs.get("metrics") or {}},
                             diagnostic=last_round_diag,
                             message=f"暂未检测到卡片（第 {not_found_streak}/{self.max_not_found_rounds} 次）",
@@ -5057,7 +5054,6 @@ class MapMechanicRollerSession:
                             self.emit(
                                 "progress",
                                 operations=self.operations,
-                                maxOperations=self.max_operations,
                                 observation=last_observation,
                                 decision=compact_decision,
                                 message=(
@@ -5087,7 +5083,6 @@ class MapMechanicRollerSession:
                         self.emit(
                             "progress",
                             operations=self.operations,
-                            maxOperations=self.max_operations,
                             observation=last_observation,
                             decision=compact_decision,
                         )
@@ -5129,7 +5124,6 @@ class MapMechanicRollerSession:
                                     stopCode="matched",
                                     reason=stop_reason,
                                     operations=self.operations,
-                                    maxOperations=self.max_operations,
                                     observation=last_observation,
                                     decision=compact_decision,
                                     windowBounds=last_window_bounds,
@@ -5288,7 +5282,6 @@ class MapMechanicRollerSession:
                                                             "emittedAt": time.time_ns() // 1_000_000,
                                                         },
                                                         operations=self.operations,
-                                                        maxOperations=self.max_operations,
                                                         observation=last_observation,
                                                         decision=last_decision,
                                                         windowBounds=dict(v_bounds),
@@ -5385,7 +5378,6 @@ class MapMechanicRollerSession:
                     self.emit(
                         "progress",
                         operations=self.operations,
-                        maxOperations=self.max_operations,
                         observation=last_observation,
                         decision=compact_decision,
                         windowBounds=dict(bounds),
@@ -5401,10 +5393,6 @@ class MapMechanicRollerSession:
                         break
 
                     is_post_match = bool(decision.get("postMatchAction"))
-                    if not is_post_match and self.operations >= self.max_operations:
-                        stop_code = "max_operations"
-                        stop_reason = f"已达到最大操作次数上限（{self.max_operations} 次），已自动停止"
-                        break
 
                     # 防点歪硬约束 #1：底部与通货坐标锚定防漂移 + 绝对几何边界校验，绝不盲点正文或下方 3D 玩法实体！
                     target_item = decision["target"]
@@ -5812,7 +5800,6 @@ class MapMechanicRollerSession:
                     self.emit(
                         "clicked",
                         operations=self.operations,
-                        maxOperations=self.max_operations,
                         currency=decision.get("currency"),
                         currencyName=decision.get("currencyName"),
                         postMatchAction=is_post_match,
@@ -6178,7 +6165,6 @@ class MapMechanicRollerSession:
                             self.emit(
                                 "clicked",
                                 operations=self.operations,
-                                maxOperations=self.max_operations,
                                 currency=next_finisher,
                                 currencyName=fin_name,
                                 postMatchAction=True,
@@ -6286,7 +6272,6 @@ class MapMechanicRollerSession:
             stopCode=stop_code,
             reason=stop_reason,
             operations=self.operations,
-            maxOperations=self.max_operations,
             observation=last_observation,
             decision=last_decision,
             windowBounds=last_window_bounds,
