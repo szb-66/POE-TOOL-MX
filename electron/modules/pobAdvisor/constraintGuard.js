@@ -7,13 +7,14 @@ import {
 import { buildPostSwapSnapshot, detectHitApplicable } from './healthModel.js'
 import { pobLocalizer } from './localizer.js'
 import { resolveResistanceGuardContext } from './resistanceMechanics.js'
+import { canonicalizeKeystoneName, resolveBuildMechanics } from './buildMechanics.js'
 
 export const SYNERGY_SCORE_THRESHOLD = 5.0
 export const SYNERGY_MECHANIC_PENALTY = 3.0
 
 export const HARD_MECHANIC_KEYSTONES = Object.freeze({
   'Chaos Inoculation': {
-    nameZh: '混沌免疫',
+    nameZh: '异灵之体（混沌免疫）',
     reason: '移除后失去混沌免疫且生命防御底层模型失效'
   },
   'Blood Magic': {
@@ -87,7 +88,7 @@ export const DISRUPTIVE_ADD_KEYSTONES = Object.freeze({
   'Unwavering Stance': { nameZh: '烈士意志', reason: '完全移除闪避能力，破坏闪避/鬼舞防线' },
   'Resolute Technique': { nameZh: '必中', reason: '完全禁止暴击，颠覆暴击与元素超载流派' },
   'Avatar of Fire': { nameZh: '火之化身', reason: '禁止造成非火焰伤害，直接废掉冰/电/混沌/物理流派' },
-  'Chaos Inoculation': { nameZh: '混沌免疫', reason: '强制将最大生命降为 1，非纯盾构筑点亮即暴毙' },
+  'Chaos Inoculation': { nameZh: '异灵之体（混沌免疫）', reason: '强制将最大生命降为 1，非纯盾构筑点亮即暴毙' },
   'Blood Magic': { nameZh: '祭血术', reason: '移除全部魔力改为耗血施法，直接破坏魔力光环体系' },
   'Eldritch Battery': { nameZh: '异能魔力', reason: '能量护盾不再保护生命，彻底改变生存与蓝耗模型' },
   'Ancestral Bond': { nameZh: '先祖魂约', reason: '角色自身技能无法造成伤害，仅适用于纯图腾流派' },
@@ -211,13 +212,17 @@ function collectKeystoneSet(metrics) {
   const set = new Set()
   if (Array.isArray(metrics?.allocatedKeystones)) {
     for (const raw of metrics.allocatedKeystones) {
-      const name = String(raw || '').trim()
-      if (name) set.add(name.toLowerCase())
+      const canon = canonicalizeKeystoneName(raw)
+      if (canon) set.add(canon.toLowerCase())
     }
   }
-  if (metrics?.chaosInoculation) set.add('chaos inoculation')
-  if (metrics?.bloodMagic) set.add('blood magic')
-  if (metrics?.eldritchBattery) set.add('eldritch battery')
+  const bm = resolveBuildMechanics(metrics)
+  for (const ks of bm.allocatedKeystones || []) {
+    if (ks) set.add(String(ks).toLowerCase())
+  }
+  if (bm.chaosInoculation) set.add('chaos inoculation')
+  if (bm.bloodMagic) set.add('blood magic')
+  if (bm.eldritchBattery) set.add('eldritch battery')
   return set
 }
 
@@ -494,10 +499,12 @@ export function evaluateConstraints({
   }
 
   // 5. Mana / Life reservation & effective cast pool guard (fixes Eldritch Battery removal loophole)
+  const beforeMech = resolveBuildMechanics(before)
+  const afterMech = resolveBuildMechanics(after)
   const beforeKeystones = collectKeystoneSet(before)
   const afterKeystones = collectKeystoneSet(after)
-  const beforeHasEB = beforeKeystones.has('eldritch battery')
-  const afterHasEB = afterKeystones.has('eldritch battery')
+  const beforeHasEB = beforeMech.eldritchBattery || beforeKeystones.has('eldritch battery')
+  const afterHasEB = afterMech.eldritchBattery || afterKeystones.has('eldritch battery')
   const removedEB = beforeHasEB && !afterHasEB
 
   const beforeCastPool = computeEffectiveCastPool(before, beforeHasEB)
@@ -553,7 +560,7 @@ export function evaluateConstraints({
     })
   }
 
-  // 6. Layer 1 Hard Mechanic Integrity Guard (CI / Blood Magic removal)
+  // 6. Layer 1 Hard Mechanic Integrity Guard (CI / Blood Magic removal, Precise Technique break)
   for (const [lowerName, canonicalName] of HARD_KEYSTONE_LOOKUP.entries()) {
     if (beforeKeystones.has(lowerName) && !afterKeystones.has(lowerName)) {
       const meta = HARD_MECHANIC_KEYSTONES[canonicalName]
@@ -561,6 +568,18 @@ export function evaluateConstraints({
         code: 'HARD_MECHANIC_BROKEN',
         keystone: canonicalName,
         message: `禁止移除核心运转基石「${meta.nameZh}（${canonicalName}）」：${meta.reason}`
+      })
+    }
+  }
+  if (beforeMech.preciseTechnique) {
+    const bAcc = safeFiniteNumber(before.accuracy, 0)
+    const bLife = safeFiniteNumber(before.life, 0)
+    const aAcc = safeFiniteNumber(after.accuracy, 0)
+    const aLife = safeFiniteNumber(after.life, 0)
+    if (bAcc > 0 && bLife > 0 && bAcc > bLife && aAcc > 0 && aLife > 0 && aAcc <= aLife) {
+      violations.push({
+        code: 'PRECISE_TECHNIQUE_BROKEN',
+        message: `精确技艺条件被破坏：改动后命中（${Math.round(aAcc)}）不再高于最大生命（${Math.round(aLife)}），将失去 40% 更多攻击伤害`
       })
     }
   }
@@ -583,11 +602,24 @@ export function evaluateConstraints({
 
   // 6c. Sustain / Recovery Floor Guard (Net Life/ES/Mana Regen & Life/ES/Mana Leech)
   // Respect explicit *Known === false flags so unknown placeholder 0 is never treated as confirmed sustain collapse.
+  // Also exempt irrelevant pool sustain regressions under The Agnostic / Divine Flesh / EB / Vaal Pact / Zealot's Oath.
   if (!isReferenceReplacement && !options?.ignoreSustain) {
+    const skipLifeRegenGuard = Boolean(
+      afterMech.chaosInoculation ||
+      afterMech.vaalPact ||
+      afterMech.zealotsOath ||
+      afterMech.noLifeRegen
+    )
+    const skipEsSustainGuard = Boolean(
+      afterMech.theAgnostic ||
+      afterMech.divineFlesh ||
+      afterMech.eldritchBattery ||
+      afterMech.allDamageBypassesEs
+    )
     const netLifeKnownBoth = before.netLifeRegenKnown !== false && after.netLifeRegenKnown !== false
     const hasNetLife = netLifeKnownBoth && before.netLifeRegen != null && after.netLifeRegen != null
     const hasLifeReg = netLifeKnownBoth && before.lifeRegen != null && after.lifeRegen != null
-    if (!after.chaosInoculation && (hasNetLife || hasLifeReg)) {
+    if (!skipLifeRegenGuard && (hasNetLife || hasLifeReg)) {
       const bNetLife = Number(hasNetLife ? before.netLifeRegen : before.lifeRegen)
       const aNetLife = Number(hasNetLife ? after.netLifeRegen : after.lifeRegen)
       const bLifeReg = Number(hasLifeReg ? before.lifeRegen : bNetLife)
@@ -638,7 +670,7 @@ export function evaluateConstraints({
     const netEsKnownBoth = before.netEsRegenKnown !== false && after.netEsRegenKnown !== false
     const hasNetEs = netEsKnownBoth && before.netEsRegen != null && after.netEsRegen != null
     const hasEsReg = netEsKnownBoth && before.esRegen != null && after.esRegen != null
-    if (hasNetEs || hasEsReg) {
+    if (!skipEsSustainGuard && (hasNetEs || hasEsReg)) {
       const bNetEs = Number(hasNetEs ? before.netEsRegen : before.esRegen)
       const aNetEs = Number(hasNetEs ? after.netEsRegen : after.esRegen)
       const bEsReg = Number(hasEsReg ? before.esRegen : bNetEs)
@@ -660,7 +692,7 @@ export function evaluateConstraints({
       }
     }
 
-    if (before.esLeechRate != null && after.esLeechRate != null) {
+    if (!skipEsSustainGuard && before.esLeechRate != null && after.esLeechRate != null) {
       const bEsL = Number(before.esLeechRate)
       const aEsL = Number(after.esLeechRate)
       if (Number.isFinite(bEsL) && Number.isFinite(aEsL) && bEsL >= 50 && (aEsL <= 1 || (aEsL < bEsL * 0.50 && (bEsL - aEsL) >= 80))) {
@@ -761,7 +793,16 @@ export function evaluateConstraints({
       warnings.push(`命中率数值下降（${bHit.toFixed(1)}% → ${aHit.toFixed(1)}%），但缺少可信技能类型信息，无法确认是否适用攻击命中，请自行核对`)
     }
   }
-  if (before.spellSuppressionChance >= 99.5 && after.spellSuppressionChance < 99.0) {
+  if (beforeMech.acrobatics || afterMech.acrobatics) {
+    const bDodge = safeFiniteNumber(before.spellDodgeChance, 0)
+    const aDodge = safeFiniteNumber(after.spellDodgeChance, 0)
+    if (bDodge >= 74.5 && aDodge < 74.0) {
+      violations.push({
+        code: 'SPELL_DODGE_UNCAP',
+        message: `移形换影法术躲避跌破 75% 上限（降至 ${Math.round(aDodge)}%）`
+      })
+    }
+  } else if (before.spellSuppressionChance >= 99.5 && after.spellSuppressionChance < 99.0) {
     violations.push({
       code: 'SUPPRESSION_UNCAP',
       message: `法术压制跌破 100%（降至 ${Math.round(after.spellSuppressionChance)}%）`

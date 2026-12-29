@@ -2,6 +2,7 @@ import { slotLabel } from '../../../shared/pobAdvisor.js'
 import { attachValueMetrics, evaluateConstraints } from './constraintGuard.js'
 import { CostEstimator } from './costEstimator.js'
 import { attachReadOnlySwapHealthImpact } from './healthModel.js'
+import { resolveBuildMechanics } from './buildMechanics.js'
 import {
   applyBenchCraft,
   BENCH_CRAFTS,
@@ -152,21 +153,29 @@ export function injectSingleEldritchImplicit(rawText, source, modText, existingS
 
 function inferBuildProfile(snapshot, resistanceProfile = null) {
   const m = snapshot?.metrics || {}
+  const mech = resolveBuildMechanics(snapshot)
   const exemptSet = new Set(resistanceProfile?.exemptElementalKeys || [])
   const fireDeficit = exemptSet.has('fire') ? 0 : Math.max(0, (Number(m.fireResMax) || 75) - (Number(m.fireRes) || 0))
   const coldDeficit = exemptSet.has('cold') ? 0 : Math.max(0, (Number(m.coldResMax) || 75) - (Number(m.coldRes) || 0))
   const lightningDeficit = exemptSet.has('lightning') ? 0 : Math.max(0, (Number(m.lightningResMax) || 75) - (Number(m.lightningRes) || 0))
-  const chaosDeficit = (m.chaosInoculation || resistanceProfile?.exemptChaos)
+  const chaosDeficit = (mech.chaosInoculation || resistanceProfile?.exemptChaos)
     ? 0
     : Math.max(0, 20 - (Number(m.chaosRes) || 0))
 
   const strDeficit = Math.max(0, (Number(m.reqStr) || 0) - (Number(m.str) || 0))
   const dexDeficit = Math.max(0, (Number(m.reqDex) || 0) - (Number(m.dex) || 0))
   const intDeficit = Math.max(0, (Number(m.reqInt) || 0) - (Number(m.int) || 0))
-  const hitDeficit = (Number(m.hitChance) || 100) < 98.5 && Number(m.hitChance) > 0
 
-  const isCiOrEs = Boolean(m.chaosInoculation) || ((Number(m.energyShield) || 0) > (Number(m.life) || 0) * 0.9)
   const isMinion = m.activeDpsField === 'MinionDPS' || (Number(m.minionDps) || 0) > (Number(m.totalDps) || 0) * 0.5 || m.isMinionSkill === true
+  const hitDeficit = !mech.resoluteTechnique &&
+    m.cannotBeEvaded !== true &&
+    m.isAttackSkill !== false &&
+    !isMinion &&
+    (Number(m.hitChance) || 100) < 98.5 &&
+    Number(m.hitChance) > 0
+
+  const esBypassed = mech.eldritchBattery || mech.theAgnostic || mech.divineFlesh || mech.allDamageBypassesEs
+  const isCiOrEs = mech.chaosInoculation || (!esBypassed && (Number(m.energyShield) || 0) > (Number(m.life) || 0) * 0.9)
   const protectedMinionList = (Array.isArray(snapshot?.minionSurvivalList) ? snapshot.minionSurvivalList : [])
     .filter(x =>
       x &&
@@ -207,10 +216,14 @@ function inferBuildProfile(snapshot, resistanceProfile = null) {
     )
   )
   const isDot = (Number(m.totalDotDps) || 0) > (Number(m.totalDps) || 0) * 0.45
-  const isCrit = (Number(m.critChance) || 0) >= 25
+  const isCrit = mech.neverCrit ? false : (mech.perfectAgony || (Number(m.critChance) || 0) >= 25)
+  const noCritMulti = Boolean(mech.noCritMultiplier && !mech.perfectAgony)
   const isTrigger = (Number(m.triggerRate) || 0) > 0
-  const needsSuppression = (Number(m.spellSuppressionChance) || 0) >= 30 && (Number(m.spellSuppressionChance) || 0) < 100
-  const hasManaIssue = !m.bloodMagic && (Number(m.manaUnreserved) || 0) < Math.max(40, (Number(m.manaCost) || 0) * 1.5)
+  const needsSuppression = !mech.acrobatics && (Number(m.spellSuppressionChance) || 0) >= 30 && (Number(m.spellSuppressionChance) || 0) < 100
+  const effCastPool = mech.eldritchBattery
+    ? (Number(m.manaUnreserved) || 0) + (Number(m.energyShield) || 0)
+    : (Number(m.manaUnreserved) || 0)
+  const hasManaIssue = !mech.bloodMagic && effCastPool < Math.max(40, (Number(m.manaCost) || 0) * 1.5)
 
   return {
     eleDeficits: [
@@ -226,14 +239,24 @@ function inferBuildProfile(snapshot, resistanceProfile = null) {
     ].filter(d => d.deficit >= 1).sort((a, b) => b.deficit - a.deficit),
     hitDeficit,
     isCiOrEs,
+    esBypassed,
     isMinion,
     minionHasEleGap,
     minionNeedsSurvival,
     isDot,
     isCrit,
+    neverCrit: mech.neverCrit,
+    noCritMulti,
+    perfectAgony: mech.perfectAgony,
+    acrobatics: mech.acrobatics,
+    vaalPact: mech.vaalPact,
+    noLifeRegen: mech.noLifeRegen,
+    avatarOfFire: mech.avatarOfFire,
+    necromanticAegis: mech.necromanticAegis,
     isTrigger,
     needsSuppression,
-    hasManaIssue
+    hasManaIssue,
+    mech
   }
 }
 
@@ -320,7 +343,15 @@ function selectSelfCraftBenchCandidates(slot, rawText, craftability, buildProfil
     !c.id.startsWith('attr_')
   )
 
+  const isNecroAegisShield = Boolean(buildProfile.necromanticAegis && isSlotShield(slot, rawText))
   const scored = eligible.map(craft => {
+    // Hard mechanic suppressions for irrelevant bench crafts
+    if (buildProfile.neverCrit && craft.id.includes('crit')) return { craft, score: -1 }
+    if (buildProfile.noCritMulti && craft.id.includes('crit_multi')) return { craft, score: -1 }
+    if (buildProfile.esBypassed && craft.id.startsWith('es_')) return { craft, score: -1 }
+    if (buildProfile.mech?.chaosInoculation && craft.id.startsWith('life_')) return { craft, score: -1 }
+    if (buildProfile.mech?.resoluteTechnique && craft.id === 'accuracy') return { craft, score: -1 }
+
     let score = 0
     for (const w of weightEntries) {
       const idStr = `${w?.id || ''} ${w?.label || ''} ${w?.labelZh || ''}`.toLowerCase()
@@ -330,15 +361,19 @@ function selectSelfCraftBenchCandidates(slot, rawText, craftability, buildProfil
       }
     }
     if (score === 0) {
-      if (craft.id === 'ms_boots') score = 0.8
+      if (isNecroAegisShield) {
+        if (craft.id.includes('minion')) score = 1.4
+        else if (craft.id.startsWith('life_') || craft.id.startsWith('es_')) score = 0.05
+        else score = 0.25
+      } else if (craft.id === 'ms_boots') score = 0.8
       else if (craft.id.startsWith('life_')) score = buildProfile.isCiOrEs ? 0.05 : (objective === 'ehp' ? 1.1 : 0.85)
       else if (craft.id.startsWith('es_')) score = buildProfile.isCiOrEs ? 1.15 : 0.35
       else if (craft.id.startsWith('phys_taken_as_')) score = objective === 'ehp' ? 1.0 : 0.75
       else if (craft.id === 'minion_res_jewellery' || craft.id === 'minion_life_shield' || craft.id === 'minion_life_ring') {
         score = buildProfile.minionNeedsSurvival ? 1.35 : (buildProfile.isMinion ? 0.65 : 0.02)
       } else if (craft.id.includes('minion')) score = buildProfile.isMinion ? 1.1 : 0.05
-      else if (craft.id.includes('dot_multi')) score = buildProfile.isDot ? 1.05 : 0.1
-      else if (craft.id.includes('crit')) score = buildProfile.isCrit ? 1.0 : 0.35
+      else if (craft.id.includes('dot_multi')) score = buildProfile.perfectAgony ? 0.05 : (buildProfile.isDot ? 1.05 : 0.1)
+      else if (craft.id.includes('crit')) score = buildProfile.perfectAgony ? 1.2 : (buildProfile.isCrit ? 1.0 : 0.35)
       else if (craft.id.includes('speed') || craft.id.includes('dmg') || craft.id.includes('edwa')) {
         score = objective === 'dps' ? 1.0 : 0.75
       } else if (craft.id === 'mana_cost_minus') {
@@ -348,7 +383,7 @@ function selectSelfCraftBenchCandidates(slot, rawText, craftability, buildProfil
       }
     }
     return { craft, score }
-  }).sort((a, b) => b.score - a.score)
+  }).filter(x => x.score >= 0).sort((a, b) => b.score - a.score)
 
   for (const { craft } of scored) {
     if (picked.length >= 4) break
@@ -367,7 +402,18 @@ function selectEldritchCandidatesForSlot(slot, rawText, craftability, buildProfi
   if (existingState.hasExarch && existingState.hasEater) return []
 
   const pickFromBoss = (source, list, maxCount = 2) => {
-    const scored = list.map(entry => {
+    const filteredList = list.filter(entry => {
+      const id = entry.id || ''
+      const prof = entry.profile || []
+      if (buildProfile.neverCrit && prof.includes('crit')) return false
+      if (buildProfile.noCritMulti && id.includes('crit_multi')) return false
+      if (buildProfile.esBypassed && prof.includes('es')) return false
+      if ((buildProfile.vaalPact || buildProfile.noLifeRegen || buildProfile.mech?.chaosInoculation) && id === 'boots_eater_life_regen') return false
+      if (buildProfile.avatarOfFire && (id === 'gloves_eater_cold_exp' || id === 'gloves_eater_light_exp')) return false
+      if (buildProfile.acrobatics && id === 'gloves_eater_supp') return false
+      return true
+    })
+    const scored = filteredList.map(entry => {
       let score = 0.3
       const prof = entry.profile || []
       if (prof.includes('all')) score += 0.35
@@ -375,8 +421,8 @@ function selectEldritchCandidatesForSlot(slot, rawText, craftability, buildProfi
       if (prof.includes('minion') && buildProfile.isMinion) score += 0.8
       if (entry.id === 'helm_exarch_minion_life' && buildProfile.minionNeedsSurvival) score += 0.6
       if (prof.includes('minion') && !buildProfile.isMinion && !buildProfile.minionNeedsSurvival) score -= 0.4
-      if (prof.includes('dot') && buildProfile.isDot) score += 0.65
-      if (prof.includes('crit') && buildProfile.isCrit) score += 0.55
+      if (prof.includes('dot') && buildProfile.isDot && !buildProfile.perfectAgony) score += 0.65
+      if (prof.includes('crit') && (buildProfile.isCrit || buildProfile.perfectAgony)) score += 0.55
       if (prof.includes('es') && buildProfile.isCiOrEs) score += 0.65
       if (prof.includes('es') && !buildProfile.isCiOrEs) score -= 0.25
       if (prof.includes('suppression') && buildProfile.needsSuppression) score += 0.7

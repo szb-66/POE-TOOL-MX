@@ -283,7 +283,7 @@
                   </span>
                   <span v-if="defenseWarnCount > 0" class="summary-chip warn">{{ defenseWarnCount }} 项待优化</span>
                   <span v-if="activeMechanics.length > 0" class="summary-chip info">
-                    {{ activeMechanics.length }} 项抗性机制已生效
+                    {{ activeMechanics.length }} 项核心机制已生效
                   </span>
                   <span v-if="defenseOkCount > 0" class="summary-chip">{{ defenseOkCount }} 项已达标</span>
                 </div>
@@ -2713,7 +2713,11 @@ const report = computed(() => store.report)
 const metrics = computed(() => report.value?.snapshot?.metrics || {})
 const diagnostics = computed(() => report.value?.diagnostics || { healthScore: 100, criticalCount: 0, warningCount: 0, findings: [] })
 const resistanceProfile = computed(() => diagnostics.value?.resistanceProfile || null)
-const activeMechanics = computed(() => resistanceProfile.value?.mechanics || diagnostics.value?.mechanics || [])
+const activeMechanics = computed(() =>
+  (diagnostics.value?.mechanics && diagnostics.value.mechanics.length)
+    ? diagnostics.value.mechanics
+    : (resistanceProfile.value?.mechanics || [])
+)
 const characterLevel = computed(() => report.value?.snapshot?.summary?.level)
 const isMaxLevel = computed(() => isMaxLevelCharacter(characterLevel.value))
 
@@ -2977,7 +2981,7 @@ const resistanceMatrixRows = computed(() => {
     { key: 'fire', nameZh: '火焰抗性', status: m.fireRes < (m.fireResMax || 75) ? 'danger' : 'ok', chipClass: m.fireRes < (m.fireResMax || 75) ? 'danger' : 'ok', badgeText: m.fireRes < (m.fireResMax || 75) ? '未满' : '已达标', valueDisplay: `${Math.round(m.fireRes || 0)}% / ${Math.round(m.fireResMax || 75)}%`, metaLines: [`溢出 +${Math.round(m.fireResOverCap || 0)}%`] },
     { key: 'cold', nameZh: '冰霜抗性', status: m.coldRes < (m.coldResMax || 75) ? 'danger' : 'ok', chipClass: m.coldRes < (m.coldResMax || 75) ? 'danger' : 'ok', badgeText: m.coldRes < (m.coldResMax || 75) ? '未满' : '已达标', valueDisplay: `${Math.round(m.coldRes || 0)}% / ${Math.round(m.coldResMax || 75)}%`, metaLines: [`溢出 +${Math.round(m.coldResOverCap || 0)}%`] },
     { key: 'lightning', nameZh: '闪电抗性', status: m.lightningRes < (m.lightningResMax || 75) ? 'danger' : 'ok', chipClass: m.lightningRes < (m.lightningResMax || 75) ? 'danger' : 'ok', badgeText: m.lightningRes < (m.lightningResMax || 75) ? '未满' : '已达标', valueDisplay: `${Math.round(m.lightningRes || 0)}% / ${Math.round(m.lightningResMax || 75)}%`, metaLines: [`溢出 +${Math.round(m.lightningResOverCap || 0)}%`] },
-    { key: 'chaos', nameZh: '混沌抗性', status: m.chaosInoculation ? 'exempt' : (m.chaosRes < 0 ? 'danger' : 'ok'), chipClass: m.chaosInoculation ? 'info' : (m.chaosRes < 0 ? 'danger' : 'ok'), badgeText: m.chaosInoculation ? 'CI 豁免' : (m.chaosRes < 0 ? '负混抗' : '达标'), valueDisplay: m.chaosInoculation ? '免疫' : `${Math.round(m.chaosRes || 0)}% / ${Math.round(m.chaosResMax || 75)}%`, metaLines: [m.chaosInoculation ? '混沌免疫（CI）已生效' : `混沌抗性 ${Math.round(m.chaosRes || 0)}%`] }
+    { key: 'chaos', nameZh: '混沌抗性', status: m.chaosInoculation ? 'exempt' : (m.chaosRes < 0 ? 'danger' : 'ok'), chipClass: m.chaosInoculation ? 'info' : (m.chaosRes < 0 ? 'danger' : 'ok'), badgeText: m.chaosInoculation ? 'CI 豁免' : (m.chaosRes < 0 ? '负混抗' : '达标'), valueDisplay: m.chaosInoculation ? '免疫' : `${Math.round(m.chaosRes || 0)}% / ${Math.round(m.chaosResMax || 75)}%`, metaLines: [m.chaosInoculation ? '异灵之体（CI）已生效' : `混沌抗性 ${Math.round(m.chaosRes || 0)}%`] }
   ]
 })
 

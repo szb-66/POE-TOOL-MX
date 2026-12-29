@@ -1,3 +1,5 @@
+import { resolveBuildMechanics } from './buildMechanics.js'
+
 const ELEMENT_META = Object.freeze({
   fire: { key: 'fire', nameZh: '火焰抗性', shortZh: '火抗', targetShort: '火', resField: 'fireRes', maxField: 'fireResMax', overField: 'fireResOverCap' },
   cold: { key: 'cold', nameZh: '冰霜抗性', shortZh: '冰抗', targetShort: '冰', resField: 'coldRes', maxField: 'coldResMax', overField: 'coldResOverCap' },
@@ -298,6 +300,7 @@ function collectConversionSourceNames(corpus) {
  */
 export function analyzeResistanceProfile(snapshot = {}) {
   const m = snapshot?.metrics || {}
+  const buildMech = resolveBuildMechanics(snapshot)
   const luaMech = m.defenseMechanics && typeof m.defenseMechanics === 'object' ? m.defenseMechanics : {}
   const corpus = collectEquipmentCorpus(snapshot)
   const modCorpusLower = corpus.modLines.join('\n').toLowerCase()
@@ -345,19 +348,10 @@ export function analyzeResistanceProfile(snapshot = {}) {
     }
   }
 
-  // Detect special mechanics flags.
-  // Explicit boolean chaosInoculation === false MUST override the legacy life === 1 heuristic
-  // unless Chaos Inoculation keystone is actually allocated; when chaosInoculation is missing
-  // (undefined), retain the legacy heuristic so missing data is not treated as confirmed non-CI.
-  const hasCiKeystone = corpus.keystones.has('chaos inoculation') || corpus.keystones.has('混沌免疫')
-  const explicitNonCi = m.chaosInoculation === false && !hasCiKeystone
-  const chaosInoculation = explicitNonCi
-    ? false
-    : Boolean(
-        m.chaosInoculation === true ||
-        hasCiKeystone ||
-        (m.chaosInoculation === undefined && m.life != null && Number(m.life) === 1 && num(m.energyShield, 0) > 0)
-      )
+  // Detect special mechanics flags via authoritative Layer 2 buildMechanics resolver.
+  // Supports EN/ZH ('异灵之体'/'混沌免疫'), item-granted CI (e.g. Skin of the Lords),
+  // and preserves explicit non-CI contract (`27bc1764` / `77909e7f`).
+  const chaosInoculation = Boolean(buildMech.chaosInoculation)
 
   const doryaniPrototype = Boolean(
     luaMech.ignoreLightningRes ||
@@ -366,12 +360,14 @@ export function analyzeResistanceProfile(snapshot = {}) {
   )
 
   const meldingOfTheFlesh = Boolean(
+    buildMech.meldingOfTheFlesh ||
     luaMech.meldingOfTheFlesh ||
     /elemental resistances are capped by your highest maximum elemental resistance instead/i.test(modCorpusLower) ||
     /melding of the flesh|梅尔丁之肉/i.test(itemCorpusLower)
   )
 
   const divineFlesh = Boolean(
+    buildMech.divineFlesh ||
     luaMech.divineFlesh ||
     corpus.keystones.has('divine flesh') ||
     corpus.keystones.has('神圣血肉') ||
@@ -382,12 +378,14 @@ export function analyzeResistanceProfile(snapshot = {}) {
 
   const temperedByWar = Boolean(
     luaMech.temperedByWar ||
+    buildMech.hasKeystone('Tempered by War') ||
     corpus.keystones.has('tempered by war') ||
     corpus.keystones.has('百战炼躯') ||
     /50% of cold and lightning damage taken as fire/i.test(modCorpusLower)
   )
 
   const transcendence = Boolean(
+    buildMech.transcendence ||
     luaMech.transcendence ||
     (num(luaMech.armourAppliesToFire, 0) > 0 && luaMech.armourDoesNotApplyToPhys) ||
     corpus.keystones.has('transcendence') ||
@@ -467,6 +465,7 @@ export function analyzeResistanceProfile(snapshot = {}) {
   )
 
   const curseImmune = Boolean(
+    buildMech.ailmentImmunities?.curse ||
     luaMech.curseImmune ||
     /unaffected by curses|immune to curses/i.test(modCorpusLower) ||
     /atziri's reflection|阿兹里的反击/i.test(itemCorpusLower) ||
@@ -610,12 +609,12 @@ export function analyzeResistanceProfile(snapshot = {}) {
   if (chaosInoculation) {
     chaosExempt = true
     chaosExemptionMode = 'immune'
-    chaosExemptionReason = '混沌免疫（CI）已生效，完全免疫混沌伤害'
+    chaosExemptionReason = '异灵之体（CI）已生效，完全免疫混沌伤害'
     chaosStatus = 'exempt'
     chaosBadge = 'CI 生效'
     chaosNote = incandescentHeart
-      ? `CI 完全免疫混沌伤害，并与燃尽之心联动减免 25% 元素击中`
-      : `混沌免疫（CI）已生效 · 当前能量护盾 ${Math.round(num(m.energyShield, 0)).toLocaleString()}`
+      ? `异灵之体（CI）完全免疫混沌伤害，并与燃尽之心联动减免 25% 元素击中`
+      : `异灵之体（CI）已生效 · 当前能量护盾 ${Math.round(num(m.energyShield, 0)).toLocaleString()}`
   } else if (overrideRes.chaos === 0) {
     chaosExempt = true
     chaosExemptionMode = 'locked_zero'
@@ -742,7 +741,7 @@ export function analyzeResistanceProfile(snapshot = {}) {
     mechanics.push({
       id: 'ci',
       tag: '伤害免疫',
-      name: '混沌免疫（CI）',
+      name: '异灵之体（CI）',
       detail: incandescentHeart ? '完全免疫混沌伤害 · 与燃尽之心联动减免 25% 元素击中' : '完全免疫混沌伤害 · 混沌抗性豁免',
       affected: ['chaos']
     })
@@ -936,30 +935,32 @@ function extractExemptFromDefenseMechanics(metrics) {
     num(hitShift.chaos?.chaos, 100) <= 0.5 &&
     num(dotShift.chaos?.chaos, 100) <= 0.5
   )
+  const bm = resolveBuildMechanics(metrics)
   return {
     exemptFire: isEleExempt('fire'),
     exemptCold: isEleExempt('cold'),
     exemptLightning: doryaniPrototype || isEleExempt('lightning'),
     exemptChaos: Boolean(
-      metrics?.chaosInoculation ||
+      bm.chaosInoculation ||
       explicitExempt.has('chaos') ||
       mech.overrideRes?.chaos === 0 ||
       mech.taintedPact ||
       chaosFullShift
     ),
     doryaniPrototype,
-    divineFlesh: Boolean(mech.divineFlesh)
+    divineFlesh: Boolean(bm.divineFlesh || mech.divineFlesh)
   }
 }
 
 function emptyGuardState(metrics) {
+  const bm = resolveBuildMechanics(metrics)
   return {
     exemptFire: false,
     exemptCold: false,
     exemptLightning: false,
-    exemptChaos: Boolean(metrics?.chaosInoculation),
+    exemptChaos: Boolean(bm.chaosInoculation),
     doryaniPrototype: false,
-    divineFlesh: false
+    divineFlesh: Boolean(bm.divineFlesh)
   }
 }
 
@@ -976,6 +977,8 @@ export function resolveResistanceGuardContext(before = {}, after = {}, options =
   const afterFromProfile = extractExemptFromProfile(options?.afterResistanceProfile || after?.resistanceProfile || null)
   const afterFromMech = extractExemptFromDefenseMechanics(after)
 
+  const beforeCi = resolveBuildMechanics(before).chaosInoculation
+  const afterCi = resolveBuildMechanics(after).chaosInoculation
   let afterState
   if (afterFromProfile) {
     afterState = afterFromProfile
@@ -985,9 +988,9 @@ export function resolveResistanceGuardContext(before = {}, after = {}, options =
     // Fallback when caller only passed before-side resistanceProfile/defenseMechanics without after.defenseMechanics
     afterState = {
       ...beforeState,
-      exemptChaos: before?.chaosInoculation && !after?.chaosInoculation
+      exemptChaos: beforeCi && !afterCi
         ? false
-        : (beforeState.exemptChaos || Boolean(after?.chaosInoculation))
+        : (beforeState.exemptChaos || Boolean(afterCi))
     }
   }
 

@@ -1,5 +1,6 @@
 import { analyzeResistanceProfile as defaultAnalyzeResistanceProfile } from './resistanceMechanics.js'
 import { detectMercenaryBuildProfile as defaultDetectMercenaryBuildProfile } from '../../../shared/pobAdvisor.js'
+import { resolveBuildMechanics } from './buildMechanics.js'
 
 // ============================================================================
 // BuildHealthModel v2.4 — Production Client Integration Module
@@ -370,20 +371,23 @@ function detectGuardSkillsEnabled(snapshot) {
   return guardNames
 }
 
-function detectSpecialRecovery(snapshot, corpus) {
-  const ks = new Set((snapshot?.metrics?.allocatedKeystones || []).map(k => String(k || '').toLowerCase()))
+function detectSpecialRecovery(snapshot, corpus, mech = null) {
+  const bm = mech || resolveBuildMechanics(snapshot)
   const hasAegis = /aegis aurora|replenishes energy shield by .* armour when you block/i.test(corpus)
   const hasRecoverOnBlock = /recover \d+% of (?:life|energy shield) when you block|the surrender/i.test(corpus)
-  const hasGhostDance = ks.has('ghost dance') || /\bghost dance\b/i.test(corpus)
-  const hasWickedWard = ks.has('wicked ward') || /\bwicked ward\b/i.test(corpus)
-  const hasEternalYouth = ks.has('eternal youth') || /\beternal youth\b/i.test(corpus)
-  const hasAgnostic = ks.has('the agnostic') || /\bthe agnostic\b/i.test(corpus)
-  const hasDissolution = /dissolution of the flesh/i.test(corpus)
+  const hasGhostDance = bm.ghostDance || /\bghost dance\b/i.test(corpus)
+  const hasWickedWard = bm.wickedWard || /\bwicked ward\b/i.test(corpus)
+  const hasEternalYouth = bm.eternalYouth || /\beternal youth\b/i.test(corpus)
+  const hasAgnostic = bm.theAgnostic || /\bthe agnostic\b/i.test(corpus)
+  const hasDissolution = bm.dissolutionOfTheFlesh || /dissolution of the flesh/i.test(corpus)
   const hasTaintedPact = Boolean(snapshot?.metrics?.defenseMechanics?.taintedPact) || /tainted pact/i.test(corpus)
   const hasRecoup = /damage taken recouped as (?:life|energy shield)/i.test(corpus)
   const hasGainOnHit = /life gained for each enemy hit|energy shield gained for each enemy hit|gain \d+ (?:life|energy shield) per enemy hit/i.test(corpus)
   const hasSelfBurn = /(?:^|\n)\s*(?:vaal\s+)?righteous fire\s*(?:$|\n)|death's oath/i.test(corpus)
   const hasOlroth = /olroth's resolve|ward does not break during effect/i.test(corpus)
+  const hasVaalPact = bm.vaalPact
+  const hasOverleechLife = bm.canLeechLifeOnFullLife
+  const hasOverleechEs = bm.canLeechEsOnFullEs
   return {
     hasAegis,
     hasRecoverOnBlock,
@@ -396,29 +400,28 @@ function detectSpecialRecovery(snapshot, corpus) {
     hasRecoup,
     hasGainOnHit,
     hasSelfBurn,
-    hasOlroth
+    hasOlroth,
+    hasVaalPact,
+    hasOverleechLife,
+    hasOverleechEs
   }
 }
 
 function fallbackAnalyzeResistanceProfile(snapshot) {
   const m = snapshot?.metrics || {}
   const dm = m.defenseMechanics || {}
+  const bm = resolveBuildMechanics(snapshot)
   const corpus = collectTextCorpus(snapshot)
-  const ks = new Set((m.allocatedKeystones || []).map(k => String(k || '').toLowerCase()))
   const exemptSet = new Set(Array.isArray(dm.exemptResists) ? dm.exemptResists : [])
 
-  const chaosInoculation = Boolean(
-    m.chaosInoculation === true ||
-    ks.has('chaos inoculation') ||
-    (m.chaosInoculation === undefined && isFiniteNum(m.life) && Number(m.life) === 1 && num(m.energyShield, 0) > 0)
-  )
+  const chaosInoculation = Boolean(bm.chaosInoculation)
   const doryaniPrototype = Boolean(dm.ignoreLightningRes || /doryani's prototype|lightning resistance does not affect lightning damage taken/i.test(corpus))
-  const divineFlesh = Boolean(dm.divineFlesh || ks.has('divine flesh') || /\bdivine flesh\b/i.test(corpus))
-  const temperedByWar = Boolean(dm.temperedByWar || ks.has('tempered by war') || /\btempered by war\b/i.test(corpus))
-  const transcendence = Boolean(dm.transcendence || ks.has('transcendence') || /\btranscendence\b/i.test(corpus))
+  const divineFlesh = Boolean(bm.divineFlesh || dm.divineFlesh || /\bdivine flesh\b/i.test(corpus))
+  const temperedByWar = Boolean(bm.hasKeystone('Tempered by War') || dm.temperedByWar || /\btempered by war\b/i.test(corpus))
+  const transcendence = Boolean(bm.transcendence || dm.transcendence || /\btranscendence\b/i.test(corpus))
   const fourthVow = Boolean((num(dm.armourAppliesToChaos, 0) > 0) || /the fourth vow|armour also applies to chaos damage/i.test(corpus))
   const taintedPact = Boolean(dm.taintedPact || /tainted pact/i.test(corpus))
-  const curseImmune = Boolean(dm.curseImmune || /unaffected by curses|immune to curses/i.test(corpus))
+  const curseImmune = Boolean(bm.ailmentImmunities?.curse || dm.curseImmune || /unaffected by curses|immune to curses/i.test(corpus))
   const chaosDoesNotBypassES = Boolean(dm.chaosDoesNotBypassES || /shavronne's wrappings|ivory tower|coruscating elixir|chaos damage does not bypass energy shield/i.test(corpus))
 
   const hasSublimeFire = /sublime vision/i.test(corpus) && /purity of fire/i.test(corpus)
@@ -619,8 +622,8 @@ export function detectHitApplicable(snapshot, corpus = null, mercProfile = null)
   if (m.activeDpsField === 'MinionDPS' || m.isMinionSkill === true) {
     return { applicable: false, status: 'na', reason: '召唤流派不考核角色攻击命中率' }
   }
-  const ks = new Set((m.allocatedKeystones || []).map(k => String(k || '').toLowerCase()))
-  const hasRT = ks.has('resolute technique')
+  const bmHit = resolveBuildMechanics(snapshot)
+  const hasRT = bmHit.resoluteTechnique
   const hitValFinite = m.hitChanceKnown !== false && isFiniteNum(m.hitChance) ? Number(m.hitChance) : null
   // Authoritative "Hits can't be Evaded" exemption:
   // 1) Respect Lua `m.cannotBeEvaded` when present (never overridden by stale text corpus).
@@ -794,9 +797,14 @@ export function evaluateBuildHealthV2(snapshot = {}, options = {}) {
   const analyzeRes = options.analyzeResistanceProfile || defaultAnalyzeResistanceProfile
   const detectMerc = options.detectMercenaryBuildProfile || defaultDetectMercenaryBuildProfile
 
+  const mech = resolveBuildMechanics(snapshot)
   let resProfile = options.resistanceProfile || analyzeRes(snapshot)
-  const ksSet = new Set((m.allocatedKeystones || []).map(k => String(k || '').toLowerCase()))
-  const explicitNonCi = m.chaosInoculation === false && !ksSet.has('chaos inoculation') && !ksSet.has('混沌免疫')
+  const hasAuthoritativeCi = Boolean(
+    m.mechanicFlags?.chaosInoculation === true ||
+    mech.hasKeystone('Chaos Inoculation') ||
+    (m.chaosMaxHitInfinite === true && isFiniteNum(m.life) && Number(m.life) <= 1)
+  )
+  const explicitNonCi = m.chaosInoculation === false && !hasAuthoritativeCi
   let productionAdapterCiOverrideApplied = false
   if (explicitNonCi && resProfile?.flags?.chaosInoculation) {
     const nextFlags = { ...resProfile.flags, chaosInoculation: false }
@@ -817,7 +825,7 @@ export function evaluateBuildHealthV2(snapshot = {}, options = {}) {
   const { elements, flags } = resProfile
   const mercProfile = detectMerc(snapshot, mercenaryConfig)
   const corpus = collectTextCorpus(snapshot)
-  const specialRec = detectSpecialRecovery(snapshot, corpus)
+  const specialRec = detectSpecialRecovery(snapshot, corpus, mech)
 
   const blockers = []
   const defects = []
@@ -855,25 +863,21 @@ export function evaluateBuildHealthV2(snapshot = {}, options = {}) {
   // =========================================================================
   const isCi = explicitNonCi
     ? false
-    : Boolean(
-        flags.chaosInoculation ||
-        m.chaosInoculation === true ||
-        ksSet.has('chaos inoculation') ||
-        ksSet.has('混沌免疫') ||
-        (m.chaosInoculation === undefined && isFiniteNum(m.life) && Number(m.life) === 1 && num(m.energyShield, 0) > 0)
-      )
+    : Boolean(flags.chaosInoculation || mech.chaosInoculation)
   // Resolve Mind over Matter actual share (0..99%) matching PoB 3.30 CalcDefence.lua:2380 (`sharedMindOverMatter`).
   // - Authoritative path: m.mindOverMatterPct from Lua output.sharedMindOverMatter
   // - Legacy / old-online fallback when mindOverMatterPct is absent:
   //   keystone Mind Over Matter (40%) + gear/jewel/flask "% of Damage is taken from Mana before Life" mods.
-  const hasEB = Boolean(m.eldritchBattery === true || ksSet.has('eldritch battery'))
+  const hasEB = Boolean(mech.eldritchBattery)
   let momPct = 0
   if (m.mindOverMatterKnown !== false && isFiniteNum(m.mindOverMatterPct)) {
     momPct = clamp(Number(m.mindOverMatterPct), 0, 99)
   } else if (m.mindOverMatterKnown === true && m.mindOverMatter === false) {
     momPct = 0
+  } else if (m.mechanicFlags && isFiniteNum(m.mechanicFlags.mindOverMatterPct) && Number(m.mechanicFlags.mindOverMatterPct) > 0) {
+    momPct = clamp(Number(m.mechanicFlags.mindOverMatterPct), 0, 99)
   } else {
-    let inferredPct = ksSet.has('mind over matter') ? 40 : 0
+    let inferredPct = mech.hasKeystone('Mind Over Matter') ? 40 : 0
     const modSources = [
       ...slots.flatMap(s => Array.isArray(s?.mods) ? s.mods : []),
       ...(snapshot?.jewels || []).flatMap(j => Array.isArray(j?.mods) ? j.mods : []),
@@ -899,11 +903,17 @@ export function evaluateBuildHealthV2(snapshot = {}, options = {}) {
   const manaUnres = manaUnresKnown ? Number(m.manaUnreserved) : 0
 
   // Defensive ES & MoM buffer pool (exact PoB CalcDefence.lua:2383 ratio, ZERO double counting):
-  //   - Without EB: ES protects Life directly -> defensiveEsPool = esVal; MoM draws ONLY from unreserved Mana.
+  //   - Without EB/Agnostic/DivineFlesh: ES protects Life directly -> defensiveEsPool = esVal; MoM draws ONLY from unreserved Mana.
   //   - With EB + MoM: ES protects Mana (defensiveEsPool = 0), so (unreserved Mana + ES) fund MoM capped by L * r / (1 - r).
   //   - With EB WITHOUT MoM (momPct = 0): ES only pays skill costs -> defensiveEsPool = 0, momBufferPool = 0.
-  const effectiveLifePool = isCi ? 0 : lifeUnres
-  const defensiveEsPool = hasEB ? 0 : esVal
+  //   - Under Petrified Blood: incorporate PoB's authoritative lifeHitPool when higher than unreserved life.
+  const esBypassedForLife = Boolean(hasEB || mech.theAgnostic || mech.allDamageBypassesEs)
+  const effectiveLifePool = isCi
+    ? 0
+    : (mech.petrifiedBlood && isFiniteNum(m.lifeHitPool) && Number(m.lifeHitPool) > lifeUnres
+        ? Number(m.lifeHitPool)
+        : lifeUnres)
+  const defensiveEsPool = esBypassedForLife ? 0 : esVal
   const availableMomResource = (manaUnresKnown ? Math.max(0, manaUnres) : 0) + (hasEB ? esVal : 0)
   const maxMomByRatio = (hasMoM && effectiveLifePool > 0)
     ? effectiveLifePool * (momRatio / (1 - momRatio))
@@ -912,7 +922,7 @@ export function evaluateBuildHealthV2(snapshot = {}, options = {}) {
   const primaryPool = effectiveLifePool + defensiveEsPool + wardVal * 1.6 + momBufferPool
 
   // Display-only archetype tag (ZERO scoring branches!)
-  const isLowLifeTag = !isCi && !hasEB && lifeVal > 0 && lifeUnres <= lifeVal * 0.45 && esVal >= 1500
+  const isLowLifeTag = !isCi && !esBypassedForLife && lifeVal > 0 && lifeUnres <= lifeVal * 0.45 && esVal >= 1500
   const primaryPoolType = isCi
     ? 'ci_es'
     : (isLowLifeTag
@@ -921,19 +931,19 @@ export function evaluateBuildHealthV2(snapshot = {}, options = {}) {
             ? 'ward'
             : (hasMoM && (manaUnres + (hasEB ? esVal : 0)) >= 800
                 ? (hasEB ? 'eb_mom' : 'mom')
-                : (!hasEB && lifeUnres >= 1500 && esVal >= 1500 ? 'hybrid' : 'life'))))
+                : (!esBypassedForLife && lifeUnres >= 1500 && esVal >= 1500 ? 'hybrid' : 'life'))))
 
-  // Unified mode-switch-free net regen & leech (respects EB without MoM & explicit Lua *Known flags!)
+  // Unified mode-switch-free net regen & leech (respects EB/Agnostic/DivineFlesh & explicit Lua *Known flags!)
   const hasNetLife = m.netLifeRegenKnown !== false && isFiniteNum(m.netLifeRegen)
   const hasNetEs = m.netEsRegenKnown !== false && isFiniteNum(m.netEsRegen)
   const unifiedNetRegen = isCi
     ? (hasNetEs ? Number(m.netEsRegen) : null)
-    : (hasEB
-        ? (hasNetLife ? Number(m.netLifeRegen) : null) // Under EB, ES degen does not kill Life
+    : (esBypassedForLife
+        ? (hasNetLife ? Number(m.netLifeRegen) : null) // Under EB/DivineFlesh/Agnostic, ES degen does not kill Life
         : (hasNetLife || hasNetEs
             ? (hasNetLife ? Number(m.netLifeRegen) : 0) + (hasNetEs ? Math.min(0, Number(m.netEsRegen)) : 0)
             : null))
-  const unifiedLeech = (isCi ? 0 : Math.max(0, num(m.lifeLeechRate, 0))) + (hasEB ? 0 : Math.max(0, num(m.esLeechRate, 0)))
+  const unifiedLeech = (isCi ? 0 : Math.max(0, num(m.lifeLeechRate, 0))) + (esBypassedForLife ? 0 : Math.max(0, num(m.esLeechRate, 0)))
 
   // =========================================================================
   // Layer 1: Viability Blockers -> Continuous Ceiling
@@ -1159,8 +1169,13 @@ export function evaluateBuildHealthV2(snapshot = {}, options = {}) {
       !mainSkillUsesProxy
     ) {
       noDpsDetail = '检测到基石「先祖魂约（Ancestral Bond：自身技能无法造成伤害）」处于生效状态，但当前主技能组未启用图腾/陷阱/地雷辅助，请核对法术图腾等辅助宝石或主技能选择。'
+    } else if (mech.avatarOfFire && !hasFireOutput) {
+      noDpsDetail = '检测到基石「火之化身（Avatar of Fire：仅能造成火焰伤害）」处于生效状态，导致非火焰伤害全部归零；请检查技能伤害类型或转火比例，或确认是否误点了火之化身。'
     } else if (ksLowerSet.has('voracious flame') && !hasFireOutput) {
       noDpsDetail = '检测到基石「吞噬烈焰（Voracious Flame：无法造成非火焰伤害）」处于生效状态，导致非火焰伤害归零；若使用好战的信仰（Militant Faith）等永恒珠宝转化该基石，请核对珠宝槽位、范围（Radius）与词缀是否被 PoB 正确解析。'
+    } else if (mech.dealNoDamage && (mech.dealNoDamage.physical || mech.dealNoDamage.fire || mech.dealNoDamage.cold || mech.dealNoDamage.lightning || mech.dealNoDamage.chaos)) {
+      const blockedTypes = Object.entries(mech.dealNoDamage).filter(([, v]) => v).map(([k]) => ({ physical: '物理', fire: '火焰', cold: '冰霜', lightning: '闪电', chaos: '混沌' }[k] || k))
+      noDpsDetail = `检测到装备/辅助存在伤害禁止限制（无法造成${blockedTypes.join('/')}伤害，如残暴辅助或专属暗金词缀），导致当前主技能伤害归零，请检查辅助宝石与装备词缀冲突。`
     }
     addFinding(blockers, {
       code: 'NO_EFFECTIVE_DPS',
@@ -1344,12 +1359,20 @@ export function evaluateBuildHealthV2(snapshot = {}, options = {}) {
 
   // 1d. Archetype Defense Substitution Layers (weight 9) — Top-3 Order Statistics
   const supp = clamp(num(m.spellSuppressionChance, 0), 0, 100)
-  const lSupp = 0.60 * (supp / 100) + 0.40 * Math.pow(supp / 100, 2)
+  const spellDodge = clamp(num(m.spellDodgeChance, 0), 0, 75)
+  const lSupp = mech.acrobatics
+    ? (0.60 * (spellDodge / 75) + 0.40 * Math.pow(spellDodge / 75, 2))
+    : (0.60 * (supp / 100) + 0.40 * Math.pow(supp / 100, 2))
 
   const atkBlk = clamp(num(m.attackBlockChance, 0), 0, 90)
   const splBlk = clamp(num(m.spellBlockChance, 0), 0, 90)
-  const blkRecoveryBoost = (specialRec.hasAegis || specialRec.hasRecoverOnBlock) ? 0.12 : 0
-  const lBlock = clamp((0.50 * clamp(atkBlk / 75, 0, 1) + 0.50 * clamp(splBlk / 75, 0, 1)) + blkRecoveryBoost * clamp((atkBlk + splBlk) / 100, 0, 1), 0, 1)
+  const hasBlkRec = specialRec.hasAegis || specialRec.hasRecoverOnBlock
+  const rawBlkScore = 0.50 * clamp(atkBlk / 75, 0, 1) + 0.50 * clamp(splBlk / 75, 0, 1)
+  const blkMitFactor = mech.glancingBlows
+    ? clamp(1 - (Number(mech.blockDamageTakenPct) || 65) / 100, 0.25, 1)
+    : 1.0
+  const blkRecoveryBoost = hasBlkRec ? (mech.glancingBlows ? 0.32 : 0.12) : 0
+  const lBlock = clamp(rawBlkScore * blkMitFactor + blkRecoveryBoost * clamp((atkBlk + splBlk) / 100, 0, 1), 0, 1)
 
   const avgMaxEle = checkedEleKeys.length > 0
     ? checkedEleKeys.reduce((acc, k) => acc + Math.max(75, elements[k].max), 0) / checkedEleKeys.length
@@ -1368,8 +1391,11 @@ export function evaluateBuildHealthV2(snapshot = {}, options = {}) {
     : clamp(0.70 * smoothRatioScore(armourVal, 10000, 30000, 60000) + 0.50 * clamp(physShiftPct / 60, 0, 1), 0, 1)
 
   const evaVal = Math.max(0, num(m.evasion, 0))
+  const evaLayerPart = mech.cannotEvade
+    ? 0
+    : smoothRatioScore(evaVal, 10000, 28000, 55000) * (specialRec.hasGhostDance && !esBypassedForLife ? 1.12 : 1.0)
   const lEvasion = clamp(
-    smoothRatioScore(evaVal, 10000, 28000, 55000) * (specialRec.hasGhostDance && !hasEB ? 1.12 : 1.0) +
+    evaLayerPart +
     (wardVal > 0 ? clamp(wardVal / 1800, 0, 1) * (specialRec.hasOlroth ? 0.95 : 0.65) : 0),
     0,
     1
@@ -1378,7 +1404,7 @@ export function evaluateBuildHealthV2(snapshot = {}, options = {}) {
   const lPool = smoothRatioScore(primaryPool, stage.poolTarget * 0.65, stage.poolTarget * 1.15, stage.poolTarget * 1.85)
 
   const layerScores = [
-    { id: 'suppression', label: '法术压制', score: lSupp },
+    { id: 'suppression', label: mech.acrobatics ? '法术躲避' : '法术压制', score: lSupp },
     { id: 'block', label: '双格挡', score: lBlock },
     { id: 'maxRes', label: '高最大抗性', score: lMaxRes },
     { id: 'armourPhys', label: '护甲/物转', score: lArmourPhys },
@@ -1398,7 +1424,16 @@ export function evaluateBuildHealthV2(snapshot = {}, options = {}) {
 
   survItems.push({ id: 'defenseLayers', weight: 9, status: 'applicable', score01: finalLayerScore })
 
-  if (supp >= 25 && supp < 100) {
+  if (mech.acrobatics) {
+    if (spellDodge < 75) {
+      addFinding(opportunities, {
+        code: 'SPELL_DODGE_INCOMPLETE',
+        pillar: 'survivability',
+        title: `移形换影法术躲避未满（${Math.round(spellDodge)}% / 75%）`,
+        detail: `距 75% 法术躲避上限还差 ${Math.ceil(75 - spellDodge)}%，建议通过堆叠更多法术压制或法术躲避补满。`
+      })
+    }
+  } else if (supp >= 25 && supp < 100) {
     const hasStrongAltSpellDef = splBlk >= 45 || avgMaxEle >= 82 || defensiveEsPool >= 8500
     if (!hasStrongAltSpellDef) {
       addFinding(opportunities, {
@@ -1610,20 +1645,24 @@ export function evaluateBuildHealthV2(snapshot = {}, options = {}) {
 
   let recoveryBreakdown = null
   if (hasAnyRecData) {
-    const leechWeight = scenario === 'pinnacle' ? 0.85 : 0.95
+    const baseLeechWeight = scenario === 'pinnacle' ? 0.85 : 0.95
+    const lifeLeechWeight = specialRec.hasOverleechLife ? Math.min(1.0, baseLeechWeight + 0.10) : baseLeechWeight
+    const esLeechWeight = specialRec.hasOverleechEs ? Math.min(1.0, baseLeechWeight + 0.10) : baseLeechWeight
     const rechargeWeight = (specialRec.hasWickedWard || specialRec.hasGhostDance) ? 0.75 : 0.45
+    const esRechargeContrib = Math.max(0, num(m.energyShieldRecharge, 0)) * rechargeWeight
 
-    const rawUncondLife = hasNetLife ? Math.max(0, Number(m.netLifeRegen)) : 0
-    const rawCondLife = Math.max(0, num(m.lifeLeechRate, 0)) * leechWeight
+    // Under Eternal Youth, ES Recharge applies to Life instead of ES!
+    const rawUncondLife = (hasNetLife ? Math.max(0, Number(m.netLifeRegen)) : 0) + (specialRec.hasEternalYouth ? esRechargeContrib : 0)
+    const rawCondLife = Math.max(0, num(m.lifeLeechRate, 0)) * lifeLeechWeight
 
-    const rawUncondEs = (hasNetEs ? Math.max(0, Number(m.netEsRegen)) : 0) + Math.max(0, num(m.energyShieldRecharge, 0)) * rechargeWeight
-    const rawCondEs = Math.max(0, num(m.esLeechRate, 0)) * leechWeight
+    const rawUncondEs = (hasNetEs ? Math.max(0, Number(m.netEsRegen)) : 0) + (specialRec.hasEternalYouth ? 0 : esRechargeContrib)
+    const rawCondEs = Math.max(0, num(m.esLeechRate, 0)) * esLeechWeight
 
     const rawUncondMana = Math.max(0, num(m.netManaRegen, 0)) * 0.55
-    const rawCondMana = Math.max(0, num(m.manaLeechRate, 0)) * leechWeight * 0.55
+    const rawCondMana = Math.max(0, num(m.manaLeechRate, 0)) * baseLeechWeight * 0.55
 
     const lifeCap = isCi ? 0 : effectiveLifePool * 0.45
-    const esCap = defensiveEsPool * 0.45 // 0 when hasEB!
+    const esCap = defensiveEsPool * 0.45 // 0 when EB / The Agnostic / Divine Flesh!
     const momCap = hasMoM ? momBufferPool * 0.45 : 0
 
     // Under EB + MoM, ES recovery replenishes the MoM buffer; under EB without MoM, ES recovery is mana-sustain only!
@@ -1645,12 +1684,12 @@ export function evaluateBuildHealthV2(snapshot = {}, options = {}) {
     if (specialRec.hasOlroth && wardVal > 0) specialUncondRate += wardVal * 0.45
 
     const blkRamp = clamp((splBlk + atkBlk) / 100, 0, 1)
-    if (specialRec.hasAegis && !hasEB) specialCondRate += stage.poolTarget * 0.14 * blkRamp
+    if (specialRec.hasAegis && !esBypassedForLife) specialCondRate += stage.poolTarget * 0.14 * blkRamp
     else if (specialRec.hasRecoverOnBlock) specialCondRate += stage.poolTarget * 0.10 * blkRamp
-    if (specialRec.hasGhostDance && !hasEB) specialCondRate += stage.poolTarget * 0.06 * clamp(evaVal / 15000, 0, 1)
+    if (specialRec.hasGhostDance && !esBypassedForLife) specialCondRate += stage.poolTarget * 0.06 * clamp(evaVal / 15000, 0, 1)
     if (specialRec.hasGainOnHit) specialCondRate += stage.poolTarget * 0.055
     if (specialRec.hasAgnostic) specialCondRate += Math.min(Math.max(0, manaUnres) * 0.20, stage.poolTarget * 0.16)
-    if (!isCi && flasks.some(isLifeFlask)) {
+    if (!isCi && !specialRec.hasVaalPact && flasks.some(isLifeFlask)) {
       specialCondRate += Math.min(stage.poolTarget * 0.045, effectiveLifePool * 0.045)
     }
 
@@ -1675,7 +1714,15 @@ export function evaluateBuildHealthV2(snapshot = {}, options = {}) {
         title: `主承伤池回复偏弱（等效约 ${Math.round(effRecoveryRate)}/秒）`,
         detail: `${stage.labelZh}建议主池等效持续回复 ≥ ${Math.round(recTarget)}/秒，建议补充秒回、偷取、格挡回复或充能手段。`
       })
-    } else if (conditionalSharePct >= 85 && unconditionalRate < recTarget * 0.15 && !specialRec.hasDissolution && !specialRec.hasTaintedPact) {
+    } else if (
+      conditionalSharePct >= 85 &&
+      unconditionalRate < recTarget * 0.15 &&
+      !specialRec.hasDissolution &&
+      !specialRec.hasTaintedPact &&
+      !specialRec.hasVaalPact &&
+      !specialRec.hasOverleechLife &&
+      !specialRec.hasOverleechEs
+    ) {
       addFinding(opportunities, {
         code: 'RECOVERY_CONDITIONAL_HEAVY',
         pillar: 'recovery',

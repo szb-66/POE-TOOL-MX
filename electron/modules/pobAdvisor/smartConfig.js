@@ -1,4 +1,5 @@
 import { ADVISOR_SCENARIOS, normalizeScenario } from '../../../shared/pobAdvisor.js'
+import { resolveBuildMechanics } from './buildMechanics.js'
 
 const DEFENSIVE_MOD_LINE_RE = /resistance|damage\s+(?:from\s+hits\s+|over\s+time\s+)?taken\s+as|reduced\s+(?:fire|cold|lightning|chaos|elemental)\s+damage\s+taken|chance\s+to\s+avoid\s+(?:being\s+)?(?:chilled|frozen|shocked|ignited|elemental\s+ailments)|cannot\s+be\s+(?:chilled|frozen|shocked|ignited)|reduced\s+effect\s+of\s+(?:chill|shock|ignite|non-damaging\s+ailments)\s+on\s+you|(?:unaffected|immune)\s+by\s+(?:chill|shock|freeze|ignite|withered)/i
 
@@ -219,15 +220,18 @@ function detectTailwindSource(c) {
   return false
 }
 
-function detectLeechSources(snapshot, c) {
+function detectLeechSources(snapshot, c, mech = null) {
   const m = snapshot?.metrics || {}
+  const bm = mech || resolveBuildMechanics(snapshot)
   const combined = `${c.modsText}\n${c.passivesText}`
   const hasLifeLeech =
+    bm.canLeechLifeOnFullLife === true ||
     m.hasLifeLeech === true ||
     Number(m.lifeLeechRate) > 0 ||
     /\blife leech(?:\s+support)?\b/i.test(c.skillsText) ||
     /leeched\s+as\s+life|\bbrutal fervour\b|\blust for carnage\b|\bvitality void\b/i.test(combined)
   const hasEsLeech =
+    bm.canLeechEsOnFullEs === true ||
     m.hasEsLeech === true ||
     Number(m.esLeechRate) > 0 ||
     /\benergy leech(?:\s+support)?\b/i.test(c.skillsText) ||
@@ -241,7 +245,9 @@ function detectLeechSources(snapshot, c) {
     hasLeech: hasLifeLeech || hasEsLeech || hasManaLeech,
     hasLifeLeech,
     hasEsLeech,
-    hasManaLeech
+    hasManaLeech,
+    overleechLife: bm.canLeechLifeOnFullLife === true,
+    overleechEs: bm.canLeechEsOnFullEs === true
   }
 }
 
@@ -287,6 +293,7 @@ function detectFrenzyChargeSource(snapshot, c) {
 export function inferSmartConfig(snapshot, { scenario = 'pinnacle', hasSavedConfig = false, userOverrides = {} } = {}) {
   const normalizedScenario = normalizeScenario(scenario)
   const scenarioInfo = ADVISOR_SCENARIOS[normalizedScenario]
+  const mech = resolveBuildMechanics(snapshot)
   const c = collectStructuredCorpus(snapshot)
   const corpus = c.generalCorpus
   const existingConfig = snapshot?.config || {}
@@ -333,7 +340,12 @@ export function inferSmartConfig(snapshot, { scenario = 'pinnacle', hasSavedConf
     {
       key: 'usePowerCharges',
       label: '满暴击球',
-      detect: () => /power charge on critical|power charge|ralakesh|forbidden power|assassin's mark|void battery|badge of the brotherhood/i.test(corpus)
+      detect: () => {
+        if (mech.neverCrit) {
+          return /ralakesh|forbidden power|void battery|badge of the brotherhood|minimum power charges|power charge on kill|gain a power charge when/i.test(corpus)
+        }
+        return /power charge on critical|power charge|ralakesh|forbidden power|assassin's mark|void battery|badge of the brotherhood/i.test(corpus)
+      }
     },
     {
       key: 'useFrenzyCharges',
@@ -379,10 +391,22 @@ export function inferSmartConfig(snapshot, { scenario = 'pinnacle', hasSavedConf
       key: 'conditionEnemyShocked',
       label: '敌人感电',
       detect: () => detectShockSource(snapshot, c)
+    },
+    {
+      key: 'conditionEnemyMoving',
+      label: '敌人移动/流血增伤',
+      detect: () => {
+        // Under Crimson Dance, moving does NOT deal extra bleed damage — do not auto-assume moving!
+        if (mech.crimsonDance) return false
+        return false
+      }
     }
   ]
 
   for (const item of detectors) {
+    if (item.key === 'conditionEnemyMoving' && !existingConfig[item.key] && userOverrides[item.key] === undefined) {
+      continue
+    }
     const detected = item.detect()
     const current = userOverrides[item.key] !== undefined
       ? Boolean(userOverrides[item.key])
@@ -403,7 +427,7 @@ export function inferSmartConfig(snapshot, { scenario = 'pinnacle', hasSavedConf
   }
 
   // 4. Leeching state (syncs generic conditionLeeching + specific Life / ES / Mana leech flags)
-  const leech = detectLeechSources(snapshot, c)
+  const leech = detectLeechSources(snapshot, c, mech)
   const existingAnyLeech = Boolean(
     existingConfig.conditionLeeching ||
     existingConfig.conditionLeechingLife ||

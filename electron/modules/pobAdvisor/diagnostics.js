@@ -1,5 +1,6 @@
 import { pobLocalizer } from './localizer.js'
 import { analyzeResistanceProfile } from './resistanceMechanics.js'
+import { resolveBuildMechanics } from './buildMechanics.js'
 import { detectHitApplicable, evaluateBuildHealth } from './healthModel.js'
 import { detectMercenaryBuildProfile, getMercenaryArchetype } from '../../../shared/pobAdvisor.js'
 import { resolveDiagnosticThresholds } from '../../../shared/pobAdvisorPatchRules.js'
@@ -311,8 +312,9 @@ function inspectMagebloodFlaskMods(flask) {
   }
 }
 
-function detectFreezeImmunity(snapshot) {
+function detectFreezeImmunity(snapshot, mech = null) {
   const m = snapshot?.metrics || {}
+  if (mech?.ailmentImmunities?.freeze === true) return true
   if (m.freezeImmune === true || Number(m.freezeAvoidChance || 0) >= 100) return true
   if (m.actionSpeedCannotBeSlowed === true || Number(m.minimumActionSpeed || 0) >= 100) return true
 
@@ -350,8 +352,9 @@ function detectFreezeImmunity(snapshot) {
   return false
 }
 
-function detectCorruptedBloodImmunity(snapshot) {
+function detectCorruptedBloodImmunity(snapshot, mech = null) {
   const m = snapshot?.metrics || {}
+  if (mech?.ailmentImmunities?.corruptedBlood === true) return true
   if (m.corruptedBloodImmune === true) return true
 
   const cbRe = /corrupted blood cannot be inflicted|immune to corrupted blood|unaffected by corrupted blood/i
@@ -394,13 +397,36 @@ function hasConstantSelfBurnSkill(snapshot) {
   return false
 }
 
-function hasSpecialSustainExemption(snapshot) {
+function hasSpecialSustainExemption(snapshot, mech = null) {
+  if (mech && (mech.theAgnostic || mech.eternalYouth || mech.dissolutionOfTheFlesh)) return true
   const ks = (snapshot?.metrics?.allocatedKeystones || []).map(k => String(k || '').toLowerCase())
-  if (ks.includes('the agnostic') || ks.includes('eternal youth')) return true
+  if (ks.includes('the agnostic') || ks.includes('eternal youth') || ks.includes('dissolution of the flesh')) return true
   const specialRe = /tainted pact|dissolution of the flesh/i
   for (const s of [...(snapshot?.slots || []), ...(snapshot?.jewels || [])]) {
     if (!s || s.equipped === false) continue
     if (specialRe.test(`${s.name || ''} ${s.raw || ''}`)) return true
+  }
+  return false
+}
+
+function hasRecoveryOnBlock(snapshot) {
+  const re = /aegis aurora|the surrender|svalinn|recover\s+\d+%?\s+of\s+(?:your\s+)?(?:life|energy shield)\s+when you block|gain\s+\d+\s+(?:life|energy shield)\s+when you block|replenishes energy shield by \d+% of armour when you block|格挡时回复/i
+  for (const s of [...(snapshot?.slots || []), ...(snapshot?.jewels || []), ...(snapshot?.allocatedPassives || []), ...(snapshot?.allocatedAscendancyPassives || [])]) {
+    if (!s || s.equipped === false) continue
+    const text = [s.name || '', s.nameZh || '', ...(s.mods || []), ...(s.stats || []), s.raw || ''].join('\n')
+    if (re.test(text)) return true
+  }
+  return false
+}
+
+function hasStunMitigationSource(snapshot, mech) {
+  if (mech?.ailmentImmunities?.stun) return true
+  if (Number(mech?.stunAvoidChance || 0) >= 80) return true
+  const re = /immutable force|valyrium|skyforth|presence of chayula|eye of chayula|cannot be stunned|stun threshold is based on .*energy shield|stun and block recovery|unwavering stance|brine king|immune to stun|无法被晕眩/i
+  for (const s of [...(snapshot?.slots || []), ...(snapshot?.jewels || []), ...(snapshot?.flasks || []), ...(snapshot?.allocatedPassives || []), ...(snapshot?.allocatedAscendancyPassives || [])]) {
+    if (!s || s.equipped === false) continue
+    const text = [s.name || '', s.nameZh || '', ...(s.mods || []), ...(s.stats || []), s.raw || ''].join('\n')
+    if (re.test(text)) return true
   }
   return false
 }
@@ -427,9 +453,34 @@ export function runDiagnostics(snapshot, options = {}) {
     })
   }
 
+  const mech = resolveBuildMechanics(snapshot)
   const resistanceProfile = analyzeResistanceProfile(snapshot)
   const { elements, flags } = resistanceProfile
   const mechanics = [...(resistanceProfile.mechanics || [])]
+  const existingMechIds = new Set(mechanics.map(x => x.id))
+  const addCoreMechanic = (id, tag, name, detail) => {
+    if (existingMechIds.has(id)) return
+    existingMechIds.add(id)
+    mechanics.push({ id, tag, name, detail })
+  }
+  if (mech.acrobatics) addCoreMechanic('acrobatics', '法术躲避', '移形换影', '法术压制转化为法术躲避（上限 75%）')
+  if (mech.eldritchBattery) addCoreMechanic('eldritch_battery', '护盾施法', '异能魔力（EB）', '能量护盾转为保护魔力，不再保护生命')
+  if (mech.theAgnostic) addCoreMechanic('the_agnostic', '魔力回血', '不可知论', '最大能量护盾归零，以魔力持续回复生命')
+  if (mech.bloodMagic) addCoreMechanic('blood_magic', '生命施法', '祭血术', '移除魔力并以生命支付技能消耗与保留')
+  if (mech.eternalYouth) addCoreMechanic('eternal_youth', '护盾充能转血', '青春永驻', '能量护盾充能改为作用于生命')
+  if (mech.zealotsOath) addCoreMechanic('zealots_oath', '秒回转盾', '狂热誓言', '生命每秒回复转为作用于能量护盾')
+  if (mech.vaalPact) addCoreMechanic('vaal_pact', '纯偷取续航', '瓦尔冥约', '禁用常规生命秒回，改为依赖生命偷取回复')
+  if (mech.dissolutionOfTheFlesh) addCoreMechanic('dissolution_of_the_flesh', '受击保留', '血肉消融', '受到伤害转为生命保留，需重点免疫持续伤害')
+  if (mech.petrifiedBlood) addCoreMechanic('petrified_blood', '低血减伤', '石化之血', '低血时分摊击中伤害为缓扣，抬高一击线')
+  if (mech.glancingBlows) addCoreMechanic('glancing_blows', '双倍格挡', '扫视一击', '格挡几率翻倍，格挡时仍承受 65% 伤害')
+  if (mech.unwaveringStance) addCoreMechanic('unwavering_stance', '免疫晕眩', '烈士意志', '免疫晕眩但无法闪避敌人攻击')
+  if (mech.necromanticAegis) addCoreMechanic('necromantic_aegis', '盾赋召唤', '灵能神盾', '盾牌全部属性转移至召唤物，自身不享盾牌防御')
+  if (mech.resoluteTechnique) addCoreMechanic('resolute_technique', '攻击必中', '必中', '攻击无法被闪避，永不造成暴击')
+  if (mech.preciseTechnique) addCoreMechanic('precise_technique', '高命增伤', '精确技艺', '命中值高于最大生命时 +40% 更多攻击伤害，永不暴击')
+  if (mech.elementalOverload) addCoreMechanic('elemental_overload', '暴击触发', '元素超载', '暴击触发 40% 更多元素伤害，不享受暴击伤害加成')
+  if (mech.perfectAgony) addCoreMechanic('perfect_agony', '暴伤转异常', '完美苦痛', '暴击伤害加成转为异常状态持续伤害加成')
+  if (mech.avatarOfFire) addCoreMechanic('avatar_of_fire', '纯火转伤', '火之化身', '仅能造成火焰伤害，其余伤害类型归零')
+
   const mercenaryConfig = options?.mercenaryConfig || null
   const mercProfile = detectMercenaryBuildProfile(snapshot, mercenaryConfig)
 
@@ -615,7 +666,7 @@ export function runDiagnostics(snapshot, options = {}) {
     add(
       'ok',
       'defense',
-      '混沌免疫（CI）已生效',
+      '异灵之体（CI）已生效',
       chaos.noteText
     )
   } else if (chaos.exemptionMode === 'tainted_pact') {
@@ -775,8 +826,21 @@ export function runDiagnostics(snapshot, options = {}) {
     }
   }
 
-  // 5. Spell Suppression
-  if (m.spellSuppressionChance >= 25 && m.spellSuppressionChance < 100) {
+  // 5. Spell Suppression / Acrobatics Spell Dodge
+  if (mech.acrobatics) {
+    const dodge = Number(mech.spellDodgeChance || m.spellDodgeChance || 0)
+    if (dodge >= 75) {
+      add('ok', 'defense', `移形换影法术躲避已满（${Math.round(dodge)}%）`, '法术压制已转为满额 75% 法术躲避，豁免法压未满提示。')
+    } else {
+      add(
+        'warning',
+        'defense',
+        `移形换影下法术躲避未满（${Math.round(dodge)}% / 75%）`,
+        `当前已点亮「移形换影（Acrobatics）」，法术压制以 50% 比例转化为法术躲避，距 75% 上限还差 ${Math.ceil(75 - dodge)}%。`,
+        '请通过堆叠更多法术压制几率（需 150% 总法压）或直接法术躲避词缀补满至 75% 上限。'
+      )
+    }
+  } else if (m.spellSuppressionChance >= 25 && m.spellSuppressionChance < 100) {
     add(
       'warning',
       'defense',
@@ -790,7 +854,7 @@ export function runDiagnostics(snapshot, options = {}) {
 
   // 6. Mana Reservation & Cost (respect manaUnreservedKnown=false so unknown placeholder 0 is never flagged as shortage!)
   const manaUnreservedKnown = m.manaUnreservedKnown !== false && m.manaUnreserved != null && m.manaUnreserved !== '' && Number.isFinite(Number(m.manaUnreserved))
-  if (manaUnreservedKnown && !m.bloodMagic && Number(m.manaUnreserved) < 0) {
+  if (manaUnreservedKnown && !mech.bloodMagic && Number(m.manaUnreserved) < 0) {
     const activeVaalAuras = []
     for (const g of skills) {
       for (const gem of g.gems || []) {
@@ -804,7 +868,7 @@ export function runDiagnostics(snapshot, options = {}) {
       ? `检测到瓦尔光环「${activeVaalAuras.join('、')}」开启了常驻保留；若仅白嫖瓦尔技能，请在上方切换为“仅用瓦尔”。也可展开魔力保留明细核对启蒙/古灵/星团保留是否生效。`
       : '可在上方「光环与战斗配置」中关闭不常驻的光环，并对照「魔力保留明细」核对启蒙、头盔古灵、星团珠宝或专精保留词缀。'
     add('critical', 'resource', `魔力保留溢出（剩余 ${Math.round(m.manaUnreserved)}）`, `当前勾选开启的光环超过了 100% 魔力上限。${effNote}`, hint, { actionType: 'auraConfig' })
-  } else if (manaUnreservedKnown && !m.bloodMagic && !m.eldritchBattery && Number(m.manaCost) > 0 && Number(m.manaUnreserved) < Number(m.manaCost)) {
+  } else if (manaUnreservedKnown && !mech.bloodMagic && !mech.eldritchBattery && Number(m.manaCost) > 0 && Number(m.manaUnreserved) < Number(m.manaCost)) {
     add('warning', 'resource', `未保留魔力低于主技能蓝耗（${Math.round(m.manaUnreserved)} < ${Math.round(m.manaCost)}）`, '实战可能出现卡蓝无法施放主技能的情况。', '通过戒指 -魔力消耗工艺台词缀、补保留或调整光环开关解决。', { actionType: 'auraConfig' })
   }
 
@@ -990,15 +1054,19 @@ export function runDiagnostics(snapshot, options = {}) {
   }
 
   // 12. Constant Net Degeneration Warning (primary health pool net regen < -20; leech-covered Blood Rage exempt)
-  const isCiBuild = flags.chaosInoculation || (m.chaosInoculation === undefined && m.life != null && Number(m.life) <= 10)
+  const isCiBuild = mech.chaosInoculation
   const lifeVal = Number(m.life || 0)
   const lifeUnresVal = Number(m.lifeUnreserved ?? lifeVal)
   const esVal = Number(m.energyShield || 0)
-  const isEsPrimaryBuild = isCiBuild ||
-    (esVal >= 2500 && esVal >= lifeVal * 2) ||
-    (lifeVal > 0 && lifeUnresVal <= lifeVal * 0.55 && esVal >= 2000)
+  const esProtectsLife = !mech.eldritchBattery && !mech.theAgnostic && !mech.allDamageBypassesEs
+  const isEsPrimaryBuild = isCiBuild || (
+    esProtectsLife && (
+      (esVal >= 2500 && esVal >= lifeVal * 2) ||
+      (lifeVal > 0 && lifeUnresVal <= lifeVal * 0.55 && esVal >= 2000)
+    )
+  )
   const hasSelfBurn = hasConstantSelfBurnSkill(snapshot)
-  const specialSustainExempt = hasSpecialSustainExemption(snapshot)
+  const specialSustainExempt = hasSpecialSustainExemption(snapshot, mech)
 
   const netEsKnown = m.netEsRegenKnown !== false && m.netEsRegen != null && m.netEsRegen !== '' && Number.isFinite(Number(m.netEsRegen))
   const netLifeKnown = m.netLifeRegenKnown !== false && m.netLifeRegen != null && m.netLifeRegen !== '' && Number.isFinite(Number(m.netLifeRegen))
@@ -1009,12 +1077,15 @@ export function runDiagnostics(snapshot, options = {}) {
       const coveredByLeech = !hasSelfBurn && (esLeech >= Math.abs(netEs) || specialSustainExempt)
       if (!coveredByLeech) {
         const sev = (hasSelfBurn && netEs < -100 && esLeech < Math.abs(netEs)) ? 'critical' : 'warning'
+        const esRegenTip = mech.zealotsOath
+          ? '已点亮狂热誓言（Zealot\'s Oath），建议提高最大对应抗性、补充基础生命秒回词缀（自动转为护盾回复）或调整自伤技能开关。'
+          : '建议提高最大对应抗性、补充能量护盾每秒回复 / 狂热誓言（Zealot\'s Oath）或调整自伤技能开关。'
         add(
           sev,
           'defense',
           `护盾常驻净秒回为负（${Math.round(netEs)} / 秒）`,
           `当前护盾承伤池处于持续净掉盾状态${hasSelfBurn ? '（检测到正火/自伤光环常驻燃烧）' : ''}，实战脱战或走位期间护盾将持续流失。`,
-          '建议提高最大对应抗性、补充能量护盾每秒回复 / 狂热誓言（Zealot\'s Oath）或调整自伤技能开关。'
+          esRegenTip
         )
       }
     }
@@ -1024,14 +1095,91 @@ export function runDiagnostics(snapshot, options = {}) {
     const coveredByLeech = !hasSelfBurn && (lifeLeech >= Math.abs(netLife) || specialSustainExempt)
     if (!coveredByLeech) {
       const sev = (hasSelfBurn && netLife < -100 && lifeLeech < Math.abs(netLife)) ? 'critical' : 'warning'
+      const lifeRegenTip = (mech.vaalPact || mech.noLifeRegen)
+        ? '当前机制已禁用常规生命秒回（如瓦尔冥约/狂热誓言），请通过拉高对应最大抗性、保障生命偷取覆盖或关闭常驻自伤技能来避免掉血。'
+        : '建议拉高最大火焰/对应抗性、补充生命每秒回复（装备/天赋/活力光环/专精）或检查自伤技能配置。'
       add(
         sev,
         'defense',
         `生命常驻净秒回为负（${Math.round(netLife)} / 秒）`,
         `当前生命池处于持续净掉血状态${hasSelfBurn ? '（检测到正火/自伤光环常驻燃烧）' : ''}，无偷取覆盖时生命将持续流失。`,
-        '建议拉高最大火焰/对应抗性、补充生命每秒回复（装备/天赋/活力光环/专精）或检查自伤技能配置。'
+        lifeRegenTip
       )
     }
+  }
+
+  // 12b. Core Keystone Mechanic Integrity & Risk Audits
+  if (mech.preciseTechnique && mech.accuracy > 0 && lifeVal > 0 && mech.accuracy <= lifeVal) {
+    add(
+      'critical',
+      'offense',
+      `精确技艺（Precise Technique）未生效（命中 ${Math.round(mech.accuracy)} ≤ 生命 ${Math.round(lifeVal)}）`,
+      `当前已点亮精确技艺但命中值未超过最大生命值（差 ${Math.ceil(lifeVal - mech.accuracy + 1)} 点命中），40% 更多攻击伤害乘区已失效，同时仍承受永不暴击惩罚。`,
+      '优先在手套/头盔/戒指补充命中值、提升精准光环等级或点出命中天赋节点，使命中值稳定高于最大生命。'
+    )
+  }
+
+  if (mech.elementalOverload) {
+    const critVal = Number(m.critChance)
+    if (mech.neverCrit) {
+      add(
+        'warning',
+        'offense',
+        '元素超载与「永不暴击」机制冲突',
+        '当前构筑已点亮元素超载（Elemental Overload），但同时存在必中/精确技艺等永不暴击限制，导致元素超载 40% 更多元素伤害永远无法触发。',
+        '请检查天赋树或武器词缀，取消互斥的必中/精确技艺，或改走其他增伤路线。'
+      )
+    } else if (m.critChance != null && Number.isFinite(critVal) && critVal >= 0 && critVal < 4) {
+      add(
+        'warning',
+        'offense',
+        `元素超载暴击率偏低（${critVal.toFixed(1)}%），触发覆盖不稳定`,
+        '元素超载需要近期造成暴击方可维持 40% 更多元素伤害，暴击率低于 4% 时在单体 Boss 战中容易断档。',
+        '建议通过装备/天赋/药剂略微提高基础或全局暴击率（至少 6%~10%），或搭配高频率击中技能保持覆盖。'
+      )
+    }
+  }
+
+  if (mech.glancingBlows && !hasRecoveryOnBlock(snapshot)) {
+    add(
+      'warning',
+      'defense',
+      '扫视一击（Glancing Blows）缺少格挡回复手段',
+      '扫视一击虽使格挡率翻倍，但格挡时仍会承受 65% 伤害，若未搭配格挡回血/回盾（如曙光盾 Aegis Aurora、格挡回复%生命/护盾盾牌）则高频承伤压力反而增大。',
+      '建议在盾牌上制作「格挡时回复 5% 生命/能量护盾」势力词缀或配备曙光盾，否则可评估是否退掉扫视一击。'
+    )
+  }
+
+  if (mech.dissolutionOfTheFlesh) {
+    const missingDots = []
+    if (!mech.ailmentImmunities.bleed && !detectCorruptedBloodImmunity(snapshot, mech)) missingDots.push('流血/腐化之血')
+    if (!mech.ailmentImmunities.ignite) missingDots.push('点燃')
+    if (!mech.ailmentImmunities.poison) missingDots.push('中毒')
+    if (missingDots.length > 0) {
+      add(
+        'info',
+        'defense',
+        '血肉消融构筑需重点防范持续伤害',
+        `血肉消融（Dissolution of the Flesh）下任何持续伤害都会反复刷新 2 秒生命保留解除计时；当前未检测到明确免疫：${missingDots.join('、')}。`,
+        '强烈建议补齐免疫流血、腐化之血、点燃与中毒（或通过万神殿/装备/药剂彻底规避持续伤）。'
+      )
+    }
+  }
+
+  if (
+    mech.requestedNodeCount != null &&
+    mech.allocatedNodeCount != null &&
+    mech.requestedNodeCount > 0 &&
+    (mech.requestedNodeCount - mech.allocatedNodeCount) >= 5
+  ) {
+    const dropped = mech.requestedNodeCount - mech.allocatedNodeCount
+    add(
+      'warning',
+      'gear',
+      `天赋树存在 ${dropped} 个节点未能成功载入（实载 ${mech.allocatedNodeCount} / 请求 ${mech.requestedNodeCount}）`,
+      'PoB 解析天赋树时发现部分请求节点与出生点断连或版本不匹配，已被引擎自动裁剪，可能导致关键天赋/基石（如异灵之体等）未生效。',
+      '请检查导出的 PoB 链接天赋树版本是否与当前赛季一致，或在 PoB 客户端中核对断连的天赋路径后重新导入。'
+    )
   }
 
   // 13. Elemental / Chaos Max Hit Check (Lv >= 80, aggregated into at most 1 finding)
@@ -1083,7 +1231,7 @@ export function runDiagnostics(snapshot, options = {}) {
     }
 
     // 14. Gentle Ailment & Corrupted Blood Immunity Advisories (Lv >= 80, info-only, 0 score penalty)
-    if (!detectFreezeImmunity(snapshot)) {
+    if (!detectFreezeImmunity(snapshot, mech)) {
       add(
         'info',
         'defense',
@@ -1092,13 +1240,22 @@ export function runDiagnostics(snapshot, options = {}) {
         '可启用升级后的「惊海之王」万神殿、鞋子工艺「无法被冰冻」、开启「极地装甲 / 元素净化」，或配置风暴笼罩 + 100% 避免感电。'
       )
     }
-    if (!detectCorruptedBloodImmunity(snapshot)) {
+    if (!detectCorruptedBloodImmunity(snapshot, mech)) {
       add(
         'info',
         'defense',
         '未检测到腐化之血（CB）免疫或解除手段',
         '当前珠宝、专精与药水栏均未检出「无法被施加腐化之血」或解流血/腐化之血药水。',
         '建议低成本挑选 1 颗带「无法被施加腐化之血」腐化基底的珠宝、点出防护专精，或在药剂后缀洗出解流血/腐化之血。'
+      )
+    }
+    if (mech.chaosInoculation && !hasStunMitigationSource(snapshot, mech)) {
+      add(
+        'info',
+        'defense',
+        '异灵之体（CI）未检测到明确免晕手段',
+        '异灵之体虽按转 CI 前基础生命计算晕眩阈值，但低血基数在高阶刷图仍较易被连续硬直（若已启用「惊海之王」万神殿可忽略）。',
+        '建议通过升级版「惊海之王」万神殿、护盾晕眩阈值专精、免晕珠宝/药剂或相关升华保障输出与走位流畅度。'
       )
     }
   }

@@ -205,13 +205,15 @@ function parseEldritchCoverages(slotGap, slotInfo, slotName) {
   return res
 }
 
-function buildGapStatFilters(slotGap, slotWeightEntry, { relaxLevel = 0, existingStatIds = new Set(), slotInfo = null } = {}) {
+function buildGapStatFilters(slotGap, slotWeightEntry, { relaxLevel = 0, existingStatIds = new Set(), slotInfo = null, mechanics = null } = {}) {
   if (!slotGap || typeof slotGap !== 'object' || relaxLevel >= 2) return []
 
   const slotName = slotWeightEntry?.slotName || ''
   const itemType = slotWeightEntry?.itemType || ''
   const eldritchCover = parseEldritchCoverages(slotGap, slotInfo, slotName)
   const filters = []
+  const isCi = Boolean(mechanics?.chaosInoculation || slotWeightEntry?.chaosInoculation)
+  const isAcrobatics = Boolean(mechanics?.acrobatics || slotWeightEntry?.acrobatics)
 
   // 1. Merge 3 elemental resistance gaps into a single total elemental resistance lower bound
   //    (Harvest res swap freely rebalances fire/cold/lightning; 1 bench craft covers ~30% headroom).
@@ -227,8 +229,8 @@ function buildGapStatFilters(slotGap, slotWeightEntry, { relaxLevel = 0, existin
     })
   }
 
-  // 2. Chaos resistance gap (deducting bench craft ~16% allowance)
-  const rawChaosGap = Number(slotGap.chaosResGap) || 0
+  // 2. Chaos resistance gap (deducting bench craft ~16% allowance; skipped for CI)
+  const rawChaosGap = isCi ? 0 : (Number(slotGap.chaosResGap) || 0)
   const chaosAllowance = relaxLevel === 0 ? 16 : 30
   const minChaos = Math.max(0, Math.floor(rawChaosGap - chaosAllowance))
   if (minChaos >= 15 && !existingStatIds.has('pseudo.pseudo_total_chaos_resistance')) {
@@ -252,8 +254,8 @@ function buildGapStatFilters(slotGap, slotWeightEntry, { relaxLevel = 0, existin
     }
   }
 
-  // 4. Spell suppression gap (deducting inheritable eldritch implicit suppression)
-  if (relaxLevel === 0 && SUPPRESSION_CAPABLE_SLOTS.has(slotName) && itemType !== 'Quiver') {
+  // 4. Spell suppression gap (deducting inheritable eldritch implicit suppression; skipped under Acrobatics)
+  if (!isAcrobatics && relaxLevel === 0 && SUPPRESSION_CAPABLE_SLOTS.has(slotName) && itemType !== 'Quiver') {
     const remainingSupp = Math.max(0, Math.floor((Number(slotGap.suppressionGap) || 0) - eldritchCover.suppression))
     if (remainingSupp >= 6 && !existingStatIds.has('explicit.stat_3680664274')) {
       filters.push({
@@ -278,7 +280,8 @@ export function buildWeightedTradeQuery({
   excludeResWeights = false,
   boostResWeight = false,
   boostMinionResWeight = false,
-  slotInfo = null
+  slotInfo = null,
+  mechanics = null
 }) {
   const category = resolveTradeCategoryForSlot(slotWeightEntry.slotName, slotWeightEntry.itemType, slotWeightEntry)
   const rawWeights = (slotWeightEntry.statWeights || [])
@@ -375,7 +378,8 @@ export function buildWeightedTradeQuery({
     const gapFilters = buildGapStatFilters(slotWeightEntry.slotGap, slotWeightEntry, {
       relaxLevel,
       existingStatIds,
-      slotInfo
+      slotInfo,
+      mechanics
     })
     for (const gf of gapFilters) {
       andFilters.push(gf)
@@ -422,6 +426,7 @@ export function buildAdaptiveTradeQueries({
   retainedMods = null,
   statusOption = 'instant',
   slotInfo = null,
+  mechanics = null,
   maxCandidates = DEFAULT_MAX_CANDIDATES
 }) {
   const budgetDivine = normalizeBudget(preferences.budgetDivine)
@@ -440,7 +445,8 @@ export function buildAdaptiveTradeQueries({
       includeGapFilters: true,
       relaxLevel: 0,
       excludeResWeights: false,
-      slotInfo
+      slotInfo,
+      mechanics
     })
   })
 
@@ -462,7 +468,8 @@ export function buildAdaptiveTradeQueries({
           includeGapFilters: true,
           relaxLevel: 0,
           excludeResWeights: true,
-          slotInfo
+          slotInfo,
+          mechanics
         })
       })
     }
@@ -480,7 +487,8 @@ export function buildRelaxedFallbackQuery({
   retainedMods = null,
   statusOption = 'instant',
   violationCounts = {},
-  slotInfo = null
+  slotInfo = null,
+  mechanics = null
 }) {
   const resBlocked = (violationCounts.RES_UNCAP || 0) + (violationCounts.RES_DROP || 0) > 0
   const minionResBlocked = (violationCounts.MINION_RES_UNCAP || 0) + (violationCounts.AUX_MINION_RES_UNCAP || 0) > 0
@@ -500,7 +508,8 @@ export function buildRelaxedFallbackQuery({
       excludeResWeights: !resBlocked,
       boostResWeight: resBlocked,
       boostMinionResWeight: minionResBlocked,
-      slotInfo
+      slotInfo,
+      mechanics
     })
   }
 }

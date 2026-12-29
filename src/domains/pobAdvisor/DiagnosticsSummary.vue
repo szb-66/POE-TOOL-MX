@@ -172,13 +172,13 @@
       </div>
     </div>
 
-    <!-- 已识别特殊防御机制条 -->
+    <!-- 已识别核心构筑机制条 -->
     <div v-if="activeMechanics.length" class="mechanics-strip">
       <span class="mechanics-strip-title">
         <el-icon><InfoFilled /></el-icon>
-        <span>已识别特殊防御机制</span>
+        <span>已识别核心机制</span>
       </span>
-      <span v-for="mech in activeMechanics" :key="mech.id" class="mech-chip">
+      <span v-for="mech in activeMechanics.slice(0, 6)" :key="mech.id" class="mech-chip">
         <span class="mech-tag">{{ mech.tag }}</span>
         <strong>{{ mech.name }}</strong>
         <em>{{ mech.detail }}</em>
@@ -334,7 +334,11 @@ const metrics = computed(() => report.value?.snapshot?.metrics || {})
 const diagnostics = computed(() => report.value?.diagnostics || { healthScore: 100, criticalCount: 0, warningCount: 0, findings: [] })
 const healthSummary = computed(() => formatHealthPillarSummary(diagnostics.value?.healthModel))
 const resistanceProfile = computed(() => diagnostics.value?.resistanceProfile || null)
-const activeMechanics = computed(() => resistanceProfile.value?.mechanics || diagnostics.value?.mechanics || [])
+const activeMechanics = computed(() =>
+  (diagnostics.value?.mechanics && diagnostics.value.mechanics.length)
+    ? diagnostics.value.mechanics
+    : (resistanceProfile.value?.mechanics || [])
+)
 const minionSurvivalBadges = computed(() => formatMinionSurvivalBadges(report.value?.snapshot))
 const topActionCount = computed(() => buildTopPriorityActions(report.value, 3).length)
 const headerVerdict = computed(() => resolveDiagnosticsHeaderVerdict(diagnostics.value, healthSummary.value))
@@ -590,15 +594,19 @@ const resistancePills = computed(() => {
       valueText: m.chaosInoculation ? '免疫' : `${chaosVal}%`,
       badgeText: m.chaosInoculation ? 'CI 生效' : (chaosVal < 0 ? '负混抗' : (chaosVal >= 75 ? '已满抗' : (chaosVal < 40 ? '偏低' : '达标'))),
       status: m.chaosInoculation ? 'exempt' : (chaosVal < 0 ? 'danger' : (chaosVal < 40 ? 'warn' : 'ok')),
-      note: m.chaosInoculation ? '混沌免疫（CI）已生效' : `混沌抗性 ${chaosVal}%`
+      note: m.chaosInoculation ? '异灵之体（CI）已生效' : `混沌抗性 ${chaosVal}%`
     }
   ]
 })
 
+const isAcrobaticsActive = computed(() => Boolean(metrics.value.mechanicFlags?.acrobatics))
+
 const defenseHighlightVal = computed(() => {
   const supp = Math.round(metrics.value.spellSuppressionChance || 0)
+  const dodge = Math.round(metrics.value.spellDodgeChance || 0)
   const atkBlk = Math.round(metrics.value.attackBlockChance || 0)
   const splBlk = Math.round(metrics.value.spellBlockChance || 0)
+  if (isAcrobaticsActive.value || (dodge >= 25 && supp < 25)) return `法躲 ${dodge}%`
   if (supp >= 25) return `法压 ${supp}%`
   if (atkBlk > 0 || splBlk > 0) return `格挡 ${atkBlk}/${splBlk}%`
   return `护甲 ${formatCompact(metrics.value.armour)}`
@@ -616,14 +624,21 @@ const hasAttrDeficit = computed(() => {
   )
 })
 
-const defenseHighlightIsDanger = computed(() =>
-  Math.round(metrics.value.spellSuppressionChance || 0) < 25 && hasAttrDeficit.value
-)
+const defenseHighlightIsDanger = computed(() => {
+  const supp = Math.round(metrics.value.spellSuppressionChance || 0)
+  const dodge = Math.round(metrics.value.spellDodgeChance || 0)
+  if (isAcrobaticsActive.value || (dodge >= 25 && supp < 25)) return false
+  return supp < 25 && hasAttrDeficit.value
+})
 
 const defenseHighlightSub = computed(() => {
   const supp = Math.round(metrics.value.spellSuppressionChance || 0)
+  const dodge = Math.round(metrics.value.spellDodgeChance || 0)
   const atkBlk = Math.round(metrics.value.attackBlockChance || 0)
   const splBlk = Math.round(metrics.value.spellBlockChance || 0)
+  if (isAcrobaticsActive.value || (dodge >= 25 && supp < 25)) {
+    return dodge < 75 ? `差 ${75 - dodge}% 满躲` : `格挡 ${atkBlk}/${splBlk}%`
+  }
   if (supp >= 25 && supp < 100) return `差 ${100 - supp}% 满压`
   if (supp >= 100) return `格挡 ${atkBlk}/${splBlk}%`
   return hasAttrDeficit.value ? '属性存在缺口' : '属性需求达标'
