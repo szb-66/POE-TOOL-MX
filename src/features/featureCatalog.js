@@ -182,6 +182,17 @@ export const FEATURE_CATALOG = Object.freeze([
     tagline: '读取官网角色并一键导出 PoB 代码',
     keywords: Object.freeze(['pob', 'juese', '角色导出', '构筑', 'build', 'export']),
     relatedRoutes: Object.freeze(['/pob-export'])
+  }),
+  feature({
+    id: 'challenges',
+    label: '挑战',
+    fullLabel: '赛季挑战',
+    route: '/challenges',
+    icon: 'Trophy',
+    group: 'utility',
+    tagline: '3.30 赛季 40 项成就跟跑、跨机制合刷波次与异界天赋联动',
+    keywords: Object.freeze(['tiaozhan', 'tz', 'chengjiu', 'cj', '挑战', '赛季挑战', '成就', '40/40', 'challenge', 'challenges', '3.30']),
+    relatedRoutes: Object.freeze(['/challenges'])
   })
 ])
 

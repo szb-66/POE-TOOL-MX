@@ -69,6 +69,15 @@ export function serverChannelFailure(context, channel, switching = false, args =
       ? null
       : { code: 'SERVER_FEATURE_UNAVAILABLE', message: '此功能未在当前服务器开放' }
   }
+  if (channel.startsWith('challenges:')) {
+    if (switching) return { code: 'SERVER_SWITCHING', message: '正在切换服务器，暂不接受挑战同步操作' }
+    return context.capabilities?.challenges?.available === true
+      ? null
+      : { code: 'SERVER_FEATURE_UNAVAILABLE', message: '此功能未在当前服务器开放' }
+  }
+  if (channel.startsWith('atlas-tree:') || channel.startsWith('atlas-tree-overlay:')) {
+    return null
+  }
   if (STOP.test(channel)) return null
   if (['sanctum:stop', 'sanctum:cancelCalibrationCollection', 'combat-mechanic-roll-shutdown'].includes(channel)) return null
   if (channel === 'combat-mechanic-roll-sync-runtime' && args[0]?.enabled === false) return null

@@ -1,0 +1,379 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { createPinia, setActivePinia } from 'pinia'
+
+import { buildAtlasGraph } from '../src/utils/atlasTree/index.js'
+import { useAtlasTreeStore } from '../src/stores/atlasTree.js'
+import {
+  CHALLENGES_STORAGE_KEY,
+  PREFERENCE_MECHANIC_GROUPS,
+  useChallengesStore
+} from '../src/stores/challenges.js'
+import {
+  CHALLENGE_CONSUMABLE_ICONS,
+  CHALLENGE_THREAD_ICONS,
+  resolveConsumableIcon,
+  resolveThreadIcon
+} from '../src/domains/challenges/threadIcons.js'
+import { FEATURE_CATALOG } from '../src/features/featureCatalog.js'
+import {
+  SERVER_FEATURES,
+  featureAvailability,
+  serverContext
+} from '../shared/serverMode.js'
+import { serverChannelFailure } from '../electron/modules/app/serverIpcPolicy.js'
+import { MODULE_TOPICS } from '../src/domains/help/helpContent.js'
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url))
+const ROOT_DIR = path.resolve(__dirname, '..')
+
+const ATLAS_SNAPSHOT = JSON.parse(
+  fs.readFileSync(path.join(ROOT_DIR, 'src/assets/data/atlas-tree-3.30.json'), 'utf8')
+)
+const ATLAS_GRAPH = buildAtlasGraph(ATLAS_SNAPSHOT)
+const CATALOG = JSON.parse(
+  fs.readFileSync(path.join(ROOT_DIR, 'src/assets/data/challenges-3.30.json'), 'utf8')
+)
+const RULES = JSON.parse(
+  fs.readFileSync(path.join(ROOT_DIR, 'src/assets/data/challenge-rules-3.30.json'), 'utf8')
+)
+
+function createMemoryStorage() {
+  const map = new Map()
+  return {
+    getItem: (key) => (map.has(key) ? map.get(key) : null),
+    setItem: (key, value) => map.set(key, String(value)),
+    removeItem: (key) => map.delete(key),
+    clear: () => map.clear(),
+    dump: () => Object.fromEntries(map.entries())
+  }
+}
+
+function createSampleSyncedPayload() {
+  const completedIds = [1, 2, 3, 4, 5, 6, 7, 10, 11, 14, 15, 16, 17, 18, 20, 21]
+  const challenges = {}
+  for (const ch of CATALOG.challenges) {
+    const done = completedIds.includes(ch.index)
+    challenges[String(ch.index)] = {
+      completed: done,
+      current: done ? ch.requiredCount : 0,
+      target: ch.requiredCount
+    }
+  }
+  challenges['9'] = { completed: false, current: 2, target: 4 }
+  challenges['33'] = { completed: false, current: 132, target: 150 }
+
+  return {
+    ok: true,
+    syncedAt: '2026-04-20T10:30:00.000Z',
+    accountName: 'TestExile#1234',
+    season: { value: '暗影女巫会', label: '暗影女巫会' },
+    completedCount: 16,
+    totalCount: 40,
+    atlasPoints: 132,
+    synced: {
+      challenges,
+      subItems: {
+        '9.9': { completed: false, current: 95, target: 100 },
+        '9.5': { completed: false, current: 25, target: 30 },
+        '9.1': { completed: true, current: 100, target: 100 },
+        '9.2': { completed: true, current: 30, target: 30 },
+        '33.1': { completed: false, current: 132, target: 150 }
+      },
+      atlasPoints: 132
+    }
+  }
+}
+
+test('导航、路由、双服门控、IPC 策略与页面帮助完整接入', () => {
+  const feature = FEATURE_CATALOG.find((f) => f.id === 'challenges')
+  assert.ok(feature, 'FEATURE_CATALOG 应包含 challenges 一级模块')
+  assert.equal(feature.route, '/challenges')
+  assert.equal(feature.label, '挑战')
+  assert.equal(feature.icon, 'Trophy')
+  assert.ok(FEATURE_CATALOG.some((f) => f.id === 'challenges'))
+
+  assert.equal(SERVER_FEATURES.challenges, '赛季挑战')
+  assert.equal(featureAvailability('cn', 'challenges').available, true)
+  assert.equal(featureAvailability('international', 'challenges').available, true)
+
+  const cnCtx = serverContext('cn')
+  const intlCtx = serverContext('international')
+  assert.equal(serverChannelFailure(cnCtx, 'challenges:sync', false), null)
+  assert.equal(serverChannelFailure(intlCtx, 'challenges:sync', false), null)
+  assert.equal(serverChannelFailure(cnCtx, 'challenges:sync', true)?.code, 'SERVER_SWITCHING')
+  assert.equal(serverChannelFailure(intlCtx, 'atlas-tree-overlay:open', false), null)
+
+  const routerCode = fs.readFileSync(path.join(ROOT_DIR, 'src/router/index.js'), 'utf8')
+  const loadersCode = fs.readFileSync(path.join(ROOT_DIR, 'src/router/pageLoaders.js'), 'utf8')
+  assert.match(routerCode, /path:\s*'\/challenges'/)
+  assert.match(loadersCode, /ChallengesView\.vue/)
+
+  const helpTopic = MODULE_TOPICS.find((t) => t.id === 'module-challenges')
+  assert.ok(helpTopic, 'helpContent 应注册 module-challenges 帮助主题')
+  assert.ok(Array.isArray(helpTopic.module?.steps) && helpTopic.module.steps.length >= 3)
+})
+
+test('离线真实丝线与耗材图标完整存在且映射有效', () => {
+  const threadIds = [
+    'expedition', 'abyss', 'breach', 'ritual', 'ultimatum',
+    'legion', 'blight', 'bestiary', 'betrayal', 'incursion'
+  ]
+  for (const id of threadIds) {
+    const href = resolveThreadIcon(id)
+    assert.ok(href.endsWith('.webp'), `丝线 ${id} 应解析为离线 webp 图标`)
+    const filePath = fileURLToPath(href)
+    assert.ok(fs.existsSync(filePath), `丝线图标文件缺失: ${filePath}`)
+    assert.ok(fs.statSync(filePath).size > 500, `丝线图标文件过小异常: ${filePath}`)
+  }
+  assert.equal(Object.keys(CHALLENGE_THREAD_ICONS).length, 10)
+  assert.ok(Object.keys(CHALLENGE_CONSUMABLE_ICONS).length >= 5)
+  for (const [id, href] of Object.entries(CHALLENGE_CONSUMABLE_ICONS)) {
+    const resolved = resolveConsumableIcon(id)
+    assert.equal(resolved, href)
+    const filePath = fileURLToPath(href)
+    assert.ok(fs.existsSync(filePath), `耗材图标文件缺失: ${filePath}`)
+  }
+})
+
+test('挑战页 Vue 组件严格遵守设计红线：无原生表单控件、使用 PrimaryPageShell 与帮助按钮', () => {
+  const challengesDir = path.join(ROOT_DIR, 'src/domains/challenges')
+  const vueFiles = [
+    path.join(challengesDir, 'ChallengesView.vue'),
+    path.join(challengesDir, 'components/ChallengePreferencePopover.vue'),
+    path.join(challengesDir, 'components/ChallengeProgressList.vue'),
+    path.join(challengesDir, 'components/ChallengeQuickStepList.vue'),
+    path.join(challengesDir, 'components/ChallengeWaveCard.vue')
+  ]
+
+  for (const file of vueFiles) {
+    const content = fs.readFileSync(file, 'utf8')
+    assert.doesNotMatch(content, /<select[\s>]/i, `${path.basename(file)} 禁止使用原生 <select>`)
+    assert.doesNotMatch(
+      content,
+      /<input[^>]+type=["']checkbox["']/i,
+      `${path.basename(file)} 禁止使用原生 checkbox`
+    )
+  }
+
+  const mainView = fs.readFileSync(path.join(challengesDir, 'ChallengesView.vue'), 'utf8')
+  assert.match(mainView, /<PrimaryPageShell/)
+  assert.match(mainView, /help-page-id="challenges"/)
+})
+
+test('AtlasTree Store applyExternalPlan：载入波次联合天赋盘与丝线配套，且撤销栈与已有方案零回归', async () => {
+  setActivePinia(createPinia())
+  const storage = createMemoryStorage()
+  const atlasStore = useAtlasTreeStore()
+  await atlasStore.ensureLoaded({
+    graphOverride: ATLAS_GRAPH,
+    storageOverride: storage,
+    skipAutoMarketLoad: true
+  })
+
+  // 注入模拟行情
+  atlasStore.variantMarket = {
+    loading: false,
+    ready: true,
+    error: '',
+    source: 'test',
+    fetchedAt: '2026-04-20T10:00:00.000Z',
+    league: '暗影女巫会',
+    divineChaos: 180,
+    itemPrices: {
+      '狩猎丝线': 1.5,
+      '裂隙丝线': 2.0,
+      '深渊丝线': 1.0
+    }
+  }
+
+  const initialPlanId = atlasStore.activePlanId
+  const initialAllocated = [...atlasStore.allocatedNodeIds]
+  const initialPlanCount = atlasStore.plans.length
+
+  const challengesStore = useChallengesStore()
+  await challengesStore.ensureLoaded({
+    catalogOverride: CATALOG,
+    rulesOverride: RULES,
+    graphOverride: ATLAS_GRAPH,
+    storageOverride: createMemoryStorage(),
+    skipAutoMarketLoad: true
+  })
+
+  const threadWave = challengesStore.waves.find((w) => w.atlasPlan?.allocatedNodeIds?.length > 10)
+  assert.ok(threadWave, '应至少存在一个带联合异界天赋盘的刷图波次')
+
+  const res = await challengesStore.loadWaveIntoAtlasTree(threadWave)
+  assert.equal(res.ok, true)
+  assert.equal(atlasStore.mode, 'manual')
+  assert.equal(atlasStore.plans.length, initialPlanCount + 1, '应新建外部挑战方案而不覆盖原有方案')
+  assert.ok(atlasStore.plans.some((p) => p.id === initialPlanId), '原有方案必须保留')
+  assert.equal(atlasStore.usedPoints, threadWave.atlasPlan.usedPoints)
+  assert.ok(atlasStore.externalPlanSource.includes('挑战跟跑'))
+
+  // mapSetup 应采用波次自定义配套
+  assert.ok(atlasStore.mapSetup, '外部方案应解析出刷图丝线配套')
+  if ((threadWave.mapSetup?.threads || []).length > 0) {
+    assert.equal(atlasStore.mapSetup.threads.length, threadWave.mapSetup.threads.length)
+  }
+
+  // 再次载入另一波次应复用外部方案槽位而非无限增殖
+  const anotherWave = challengesStore.waves.find(
+    (w) => w.id !== threadWave.id && w.atlasPlan?.allocatedNodeIds?.length > 10
+  )
+  if (anotherWave) {
+    await challengesStore.loadWaveIntoAtlasTree(anotherWave)
+    assert.equal(atlasStore.plans.length, initialPlanCount + 1)
+  }
+
+  // 撤销应能恢复先前盘面
+  assert.ok(atlasStore.undoStack.length > 0)
+  atlasStore.undo()
+  assert.ok(atlasStore.allocatedNodeIds.length > 0)
+  assert.ok(initialAllocated.length > 0)
+})
+
+test('Challenges Store：双服同步、#33 点数自动提取、手动勾选即时重算、排除玩法与持久化还原', async () => {
+  setActivePinia(createPinia())
+  const challengeStorage = createMemoryStorage()
+  const atlasStorage = createMemoryStorage()
+  const atlasStore = useAtlasTreeStore()
+  await atlasStore.ensureLoaded({
+    graphOverride: ATLAS_GRAPH,
+    storageOverride: atlasStorage,
+    skipAutoMarketLoad: true
+  })
+  atlasStore.variantMarket = {
+    loading: false,
+    ready: true,
+    error: '',
+    source: 'test',
+    fetchedAt: '2026-04-20T10:00:00.000Z',
+    league: '暗影女巫会',
+    divineChaos: 180,
+    itemPrices: {
+      '狩猎丝线': 1.5,
+      '裂隙丝线': 2.0,
+      '深渊丝线': 1.0,
+      '军团丝线': 2.5
+    }
+  }
+
+  const store = useChallengesStore()
+  await store.ensureLoaded({
+    catalogOverride: CATALOG,
+    rulesOverride: RULES,
+    graphOverride: ATLAS_GRAPH,
+    storageOverride: challengeStorage,
+    skipAutoMarketLoad: true
+  })
+
+  // 1. 初始状态：40 项未完成，默认 150 点
+  assert.equal(store.summary.totalChallenges, 40)
+  assert.equal(store.summary.completedChallenges, 0)
+  assert.equal(store.effectiveAtlasBudget, 150)
+  assert.ok(store.waves.length >= 2)
+  assert.ok(PREFERENCE_MECHANIC_GROUPS.length === 3)
+
+  // 2. 同步失败（未登录 / 用户取消 / 通用错误）状态机
+  const notLogged = await store.syncFromOfficial({
+    syncImpl: async () => ({ ok: false, code: 'NOT_LOGGED_IN', message: '请先登录官网' })
+  })
+  assert.equal(notLogged.ok, false)
+  assert.equal(store.needsLoginPrompt, true)
+  assert.match(store.syncError, /登录/)
+
+  const cancelled = await store.syncFromOfficial({
+    syncImpl: async () => ({ ok: false, code: 'CANCELLED', message: '已取消' })
+  })
+  assert.equal(cancelled.code, 'CANCELLED')
+  assert.equal(store.needsLoginPrompt, false)
+  assert.equal(store.syncError, '')
+
+  // 3. 同步成功：16/40 + #33 132 点自动生效 + 精确子项计数
+  const syncedPayload = createSampleSyncedPayload()
+  const okRes = await store.syncFromOfficial({
+    syncImpl: async () => syncedPayload
+  })
+  assert.equal(okRes.ok, true)
+  assert.equal(store.summary.completedChallenges, 16)
+  assert.equal(store.summary.remainingChallenges, 24)
+  assert.equal(store.effectiveAtlasBudget, 132)
+  assert.equal(store.summary.budgetSource, 'synced_challenge_33')
+
+  const ch9 = store.challenges.find((c) => c.index === 9)
+  const sub99 = ch9.subItems.find((s) => s.id === '9.9')
+  assert.equal(sub99.current, 95)
+  assert.equal(sub99.target, 100)
+
+  // 4. 在波次内直接勾选该波次所有涉及的未完成项 -> 波次动态缩减或消失
+  const targetWave = store.waves.find((w) => (w.targets || []).length > 0)
+  assert.ok(targetWave)
+  const beforeRemaining = store.summary.remainingChallenges
+  for (const t of targetWave.targets) {
+    store.toggleChallenge(t.challengeIndex, true)
+  }
+  assert.ok(store.summary.remainingChallenges < beforeRemaining)
+  assert.ok(store.manualOverrideCount > 0)
+
+  // 重置单个手动覆盖 & 全部重置回同步态
+  store.resetChallengeOverride(targetWave.targets[0].challengeIndex)
+  store.resetAllManualOverrides()
+  assert.equal(store.manualOverrideCount, 0)
+  assert.equal(store.summary.completedChallenges, 16)
+
+  // 5. 子项勾选 & 重置子项覆盖
+  store.toggleSubItem(9, '9.9', true)
+  assert.equal(store.challenges.find((c) => c.index === 9).subItems.find((s) => s.id === '9.9').completed, true)
+  assert.equal(store.challenges.find((c) => c.index === 9).subItems.find((s) => s.id === '9.9').hasManualOverride, true)
+  store.resetSubItemOverride('9.9')
+  assert.equal(store.challenges.find((c) => c.index === 9).subItems.find((s) => s.id === '9.9').completed, false)
+
+  // 6. 玩法偏好：排除致命贪婪与深渊，锁定裂隙 -> 即时重算且不含被排除丝线
+  store.setMechanicPreference('ultimatum', 'excluded')
+  store.setMechanicPreference('abyss', 'excluded')
+  store.setMechanicPreference('breach', 'preferred')
+  assert.equal(store.getMechanicPreference('ultimatum'), 'excluded')
+  assert.equal(store.getMechanicPreference('breach'), 'preferred')
+  assert.equal(store.preferenceCount, 3)
+  assert.ok(
+    store.waves.every((w) => !(w.mapSetup?.threads || []).some((t) => t.id === 'ultimatum')),
+    '排除致命贪婪后，推荐波次丝线不应再包含致命贪婪'
+  )
+
+  // 7. 自定义点数覆盖 & 还原
+  store.setAtlasBudget(95)
+  assert.equal(store.effectiveAtlasBudget, 95)
+  assert.equal(store.summary.budgetSource, 'user')
+  assert.ok(
+    store.waves.every((w) => !w.atlasPlan || w.atlasPlan.usedPoints <= 95),
+    '95 点预算下所有波次联合天赋盘点数不得超过 95'
+  )
+  store.resetAtlasBudget()
+  assert.equal(store.effectiveAtlasBudget, 132)
+
+  // 8. 持久化验证：新建 Pinia 实例可完整还原同步数据与玩法偏好
+  assert.ok(challengeStorage.getItem(CHALLENGES_STORAGE_KEY))
+  setActivePinia(createPinia())
+  const freshAtlas = useAtlasTreeStore()
+  await freshAtlas.ensureLoaded({
+    graphOverride: ATLAS_GRAPH,
+    storageOverride: atlasStorage,
+    skipAutoMarketLoad: true
+  })
+  const restoredStore = useChallengesStore()
+  await restoredStore.ensureLoaded({
+    catalogOverride: CATALOG,
+    rulesOverride: RULES,
+    graphOverride: ATLAS_GRAPH,
+    storageOverride: challengeStorage,
+    skipAutoMarketLoad: true
+  })
+  assert.equal(restoredStore.summary.completedChallenges, 16)
+  assert.equal(restoredStore.effectiveAtlasBudget, 132)
+  assert.equal(restoredStore.getMechanicPreference('ultimatum'), 'excluded')
+  assert.equal(restoredStore.getMechanicPreference('breach'), 'preferred')
+})

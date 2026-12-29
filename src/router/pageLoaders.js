@@ -16,6 +16,7 @@ export const pageLoaders = Object.freeze({
   '/faustus': () => import('../domains/faustus/FaustusView.vue'),
   '/tools': () => import('../domains/tools/ToolsView.vue'),
   '/pob-export': () => import('../domains/pobExport/PobExportView.vue'),
+  '/challenges': () => import('../domains/challenges/ChallengesView.vue'),
   '/localization': () => import('../domains/localization/GameLocalizationView.vue'),
   '/settings': () => import('../domains/settings/SettingsView.vue')
 })

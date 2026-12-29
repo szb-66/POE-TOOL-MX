@@ -159,6 +159,8 @@ export const useAtlasTreeStore = defineStore('atlasTree', () => {
   const allocatedNodeIds = ref([])
   const excludedNodeIds = ref([])
   const variants = ref({})
+  const customMapSetup = ref(null)
+  const externalPlanSource = ref('')
   const undoStack = ref([])
 
   const conflictNotes = ref([])
@@ -239,6 +241,7 @@ export const useAtlasTreeStore = defineStore('atlasTree', () => {
 
   const mapSetup = computed(() => resolveAtlasMapSetup({
     strategy: activeStrategy.value,
+    customMapSetup: mode.value === 'manual' ? customMapSetup.value : null,
     mode: mode.value,
     allocatedNodeIds: allocatedNodeIds.value,
     itemPrices: variantMarket.value?.itemPrices || {},
@@ -266,7 +269,9 @@ export const useAtlasTreeStore = defineStore('atlasTree', () => {
       allocatedNodeIds: [...allocatedNodeIds.value],
       excludedNodeIds: [...excludedNodeIds.value],
       variants: { ...variants.value },
-      preferredVariants: { ...preferredVariants.value }
+      preferredVariants: { ...preferredVariants.value },
+      customMapSetup: customMapSetup.value ? clonePlain(customMapSetup.value) : null,
+      externalPlanSource: externalPlanSource.value
     })
     if (undoStack.value.length > MAX_UNDO_STEPS) {
       undoStack.value.shift()
@@ -324,6 +329,8 @@ export const useAtlasTreeStore = defineStore('atlasTree', () => {
       allocatedNodeIds: [...allocatedNodeIds.value],
       excludedNodeIds: [...excludedNodeIds.value],
       variants: { ...variants.value },
+      customMapSetup: customMapSetup.value ? clonePlain(customMapSetup.value) : null,
+      sourceLabel: externalPlanSource.value || '',
       updatedAt: new Date().toISOString()
     }
     persistState()
@@ -333,6 +340,8 @@ export const useAtlasTreeStore = defineStore('atlasTree', () => {
     if (!graph.value) return null
     if (preserveUndo) pushUndoSnapshot()
     mode.value = 'guided'
+    customMapSetup.value = null
+    externalPlanSource.value = ''
     const result = solveAtlasPlan(graph.value, {
       budget: budget.value,
       mainStrategyId: mainStrategyId.value,
@@ -456,6 +465,10 @@ export const useAtlasTreeStore = defineStore('atlasTree', () => {
     secondaryModuleIds.value = (plan.secondaryModuleIds || []).filter((id) => SECONDARY_BY_ID.has(id))
     preferredVariants.value = { ...(plan.preferredVariants || {}) }
     excludedNodeIds.value = sanitizeNodeIdList(plan.excludedNodeIds || [], graph.value)
+    customMapSetup.value = plan.customMapSetup && typeof plan.customMapSetup === 'object'
+      ? clonePlain(plan.customMapSetup)
+      : null
+    externalPlanSource.value = String(plan.sourceLabel || '')
 
     if (mode.value === 'manual' && plan.hash) {
       const decoded = decodeAtlasTreeUrl(plan.hash, graph.value)
@@ -532,6 +545,8 @@ export const useAtlasTreeStore = defineStore('atlasTree', () => {
           allocatedNodeIds: Array.isArray(p.allocatedNodeIds) ? [...p.allocatedNodeIds] : [],
           excludedNodeIds: Array.isArray(p.excludedNodeIds) ? [...p.excludedNodeIds] : [],
           variants: p.variants && typeof p.variants === 'object' ? { ...p.variants } : {},
+          customMapSetup: p.customMapSetup && typeof p.customMapSetup === 'object' ? clonePlain(p.customMapSetup) : null,
+          sourceLabel: String(p.sourceLabel || ''),
           updatedAt: p.updatedAt || new Date().toISOString()
         }))
         const matched = plans.value.find((p) => p.id === restored.activePlanId) || plans.value[0]
@@ -838,6 +853,8 @@ export const useAtlasTreeStore = defineStore('atlasTree', () => {
     excludedNodeIds.value = Array.isArray(prev.excludedNodeIds) ? [...prev.excludedNodeIds] : []
     variants.value = { ...prev.variants }
     preferredVariants.value = { ...prev.preferredVariants }
+    customMapSetup.value = prev.customMapSetup ? clonePlain(prev.customMapSetup) : null
+    externalPlanSource.value = String(prev.externalPlanSource || '')
     conflictNotes.value = []
     syncActivePlanRecord()
     syncOverlayIfOpen()
@@ -851,6 +868,8 @@ export const useAtlasTreeStore = defineStore('atlasTree', () => {
     mode.value = 'manual'
     allocatedNodeIds.value = []
     variants.value = {}
+    customMapSetup.value = null
+    externalPlanSource.value = ''
     conflictNotes.value = []
     activeModules.value = []
     trimmedModules.value = []
@@ -889,6 +908,95 @@ export const useAtlasTreeStore = defineStore('atlasTree', () => {
     return decoded
   }
 
+  /**
+   * 载入外部规划方案（如「挑战」波次推荐的联合异界天赋盘与丝线配套）。
+   * 保留原有已保存方案与撤销栈，支持用户载入后继续右键排除、微调或一键打开悬浮参考窗。
+   */
+  function applyExternalPlan({
+    name = '',
+    allocatedNodeIds: nextNodeIds = [],
+    variants: nextVariants = {},
+    budget: nextBudget = null,
+    customMapSetup: nextCustomMapSetup = null,
+    sourceLabel = ''
+  } = {}) {
+    if (!graph.value) {
+      return { ok: false, error: '天赋数据尚未加载完成' }
+    }
+    const cleanIds = sanitizeNodeIdList(nextNodeIds, graph.value)
+    const cleanIdSet = new Set(cleanIds)
+    const resolvedBudget = Math.max(
+      20,
+      Math.min(
+        maxTotalPoints.value,
+        Math.round(Number(nextBudget) || Math.max(cleanIds.length, DEFAULT_BUDGET))
+      )
+    )
+    const resolvedVariants = resolveVariantSelections(graph.value, cleanIds, {
+      preferredVariants: nextVariants && typeof nextVariants === 'object' ? nextVariants : {}
+    })
+
+    pushUndoSnapshot()
+    mode.value = 'manual'
+    budget.value = resolvedBudget
+    allocatedNodeIds.value = cleanIds
+    excludedNodeIds.value = excludedNodeIds.value.filter((id) => !cleanIdSet.has(id))
+    variants.value = resolvedVariants
+    preferredVariants.value = { ...resolvedVariants }
+    customMapSetup.value = nextCustomMapSetup && typeof nextCustomMapSetup === 'object'
+      ? clonePlain(nextCustomMapSetup)
+      : null
+    externalPlanSource.value = String(sourceLabel || '').trim()
+    conflictNotes.value = []
+    activeModules.value = []
+    trimmedModules.value = []
+
+    const planName = String(name || '').trim() || externalPlanSource.value || '挑战跟跑方案'
+    const sourcePrefix = externalPlanSource.value ? externalPlanSource.value.split(' · ')[0] : ''
+    const existing = plans.value.find((p) => {
+      if (sourcePrefix && typeof p.sourceLabel === 'string' && p.sourceLabel) {
+        return p.sourceLabel.split(' · ')[0] === sourcePrefix
+      }
+      return p.name === planName
+    })
+    if (existing) {
+      existing.name = planName
+      existing.sourceLabel = externalPlanSource.value
+      activePlanId.value = existing.id
+      syncActivePlanRecord()
+    } else {
+      const plan = {
+        id: createPlanId(),
+        name: planName,
+        treeVersion: ATLAS_TREE_VERSION,
+        hash: encodedLink.value.hash,
+        mode: 'manual',
+        budget: budget.value,
+        mainStrategyId: mainStrategyId.value,
+        secondaryModuleIds: [...secondaryModuleIds.value],
+        preferredVariants: { ...preferredVariants.value },
+        allocatedNodeIds: [...allocatedNodeIds.value],
+        excludedNodeIds: [...excludedNodeIds.value],
+        variants: { ...variants.value },
+        customMapSetup: customMapSetup.value ? clonePlain(customMapSetup.value) : null,
+        sourceLabel: externalPlanSource.value,
+        updatedAt: new Date().toISOString()
+      }
+      plans.value = [plan, ...plans.value]
+      activePlanId.value = plan.id
+      persistState()
+    }
+
+    syncOverlayIfOpen()
+    return {
+      ok: true,
+      planId: activePlanId.value,
+      usedPoints: cleanIds.length,
+      budget: budget.value,
+      hash: encodedLink.value.hash
+    }
+  }
+
   function setLang(nextLang) {
     const normalized = nextLang === 'en' ? 'en' : 'zh'
     lang.value = normalized
@@ -916,6 +1024,8 @@ export const useAtlasTreeStore = defineStore('atlasTree', () => {
       allocatedNodeIds: [...allocatedNodeIds.value],
       excludedNodeIds: [...excludedNodeIds.value],
       variants: { ...variants.value },
+      customMapSetup: customMapSetup.value ? clonePlain(customMapSetup.value) : null,
+      sourceLabel: externalPlanSource.value || '',
       updatedAt: new Date().toISOString()
     }
     plans.value = [plan, ...plans.value]
@@ -1037,6 +1147,8 @@ export const useAtlasTreeStore = defineStore('atlasTree', () => {
     excludedNodeIds,
     excludedSet,
     variants,
+    customMapSetup,
+    externalPlanSource,
     undoStack,
     conflictNotes,
     activeModules,
@@ -1083,6 +1195,7 @@ export const useAtlasTreeStore = defineStore('atlasTree', () => {
     undo,
     clearBoard,
     importOfficialUrl,
+    applyExternalPlan,
     setLang,
     createPlan,
     saveCurrentPlan,

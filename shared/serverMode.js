@@ -17,7 +17,7 @@ export const SERVER_FEATURES = Object.freeze({
   items: '物品制作', map: '地图制作', bag: '背包仓库', combat: '刷图辅助', story: '剧情辅助',
   regex: '搜索正则', 'craft-planner': '做装模拟', sanctum: '圣所', faustus: '浮士德市集',
   'map-tracker': '地图追踪', 'stash-pickup': '仓库取件', junfeng: '君锋镇',
-  'stash-valuation': '仓库资产', 'valuable-bases': '高价底材'
+  'stash-valuation': '仓库资产', 'valuable-bases': '高价底材', challenges: '赛季挑战'
 })
 
 export const INTERNATIONAL_AUTOMATION_FEATURES = Object.freeze(['items', 'map', 'bag', 'stash-pickup', 'junfeng', 'combat', 'story', 'price-check', 'recipe', 'map-tracker', 'sanctum', 'faustus'])
@@ -45,7 +45,8 @@ export function featureAvailability(serverId, feature) {
     'pob-export': '支持读取官网角色并导出 PoB',
     regex: '支持英文原版与当前受管汉化的商店、地图及野兽正则',
     'craft-planner': '支持基于国际服 3.30.0 离线快照的做装模拟，兼容英文原版与受管汉化导入',
-    'valuable-bases': '支持查看 poe.ninja 高价底材行情、改造词缀期望成本与本服官方市集核价'
+    'valuable-bases': '支持查看 poe.ninja 高价底材行情、改造词缀期望成本与本服官方市集核价',
+    challenges: '支持 3.30 赛季挑战自动同步、手动勾选与跨成就合刷波次规划'
   }
   if (readOnlyReasons[feature]) return { available: true, gameInputAvailable: false, state: 'ready', reason: readOnlyReasons[feature] }
   if (INTERNATIONAL_AUTOMATION_FEATURES.includes(feature)) {

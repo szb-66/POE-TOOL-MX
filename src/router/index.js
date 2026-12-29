@@ -93,6 +93,7 @@ const routes = [
     component: pageLoaders['/tools']
   },
   { path: '/pob-export', name: 'PobExport', component: pageLoaders['/pob-export'] },
+  { path: '/challenges', name: 'Challenges', component: pageLoaders['/challenges'] },
   { path: '/localization', name: 'GameLocalization', component: pageLoaders['/localization'] },
   {
     path: '/loading-feedback-overlay',
