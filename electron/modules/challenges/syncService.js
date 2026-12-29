@@ -397,13 +397,15 @@ export class ChallengeSyncService {
       let switchedToChallenges = false
       let switchedSeason = false
 
+      let win = null
       const finish = (result, shouldCloseWindow = true) => {
         if (settled) return
         settled = true
         if (pollTimer) { clearInterval(pollTimer); pollTimer = null }
         if (timeoutTimer) { clearTimeout(timeoutTimer); timeoutTimer = null }
-        const win = this.activeSyncWindow
-        this.activeSyncWindow = null
+        if (this.activeSyncWindow === win) {
+          this.activeSyncWindow = null
+        }
         if (shouldCloseWindow && win && !win.isDestroyed?.()) {
           try { win.close() } catch { /* ignore */ }
         }
@@ -411,7 +413,7 @@ export class ChallengeSyncService {
       }
 
       const title = `流放助手 - 同步${server.label}赛季挑战进度`
-      const win = new this.BrowserWindow({
+      win = new this.BrowserWindow({
         width: 1040,
         height: 760,
         parent: this.parentWindow?.() || undefined,
@@ -491,22 +493,38 @@ export class ChallengeSyncService {
             return
           }
 
-          // 若起始落在 /my-account 且已过盾，自动跳转至 /challenges
-          if (!switchedToChallenges && /\/my-account/i.test(currentUrl)) {
-            if (isLoginRequiredHtml(html)) {
-              finish({
-                ok: false,
-                code: 'NOT_LOGGED_IN',
-                serverId: server.id,
-                accountName,
-                message: `请先登录${server.label}官网账号后再同步挑战进度`
-              })
-              return
+          // 1. 若过盾后被重定向至 /login 或返回登录拦截页，立即收尾返回 NOT_LOGGED_IN
+          const isLoginUrl = /\/login(?:[/?#]|$)/i.test(currentUrl)
+          const isChallengesPage = /\/account\/view-profile\/[^/?#]+\/challenges(?:[/?#]|$)/i.test(currentUrl)
+          const profileOverviewMatch = !isChallengesPage
+            ? currentUrl.match(/^(https?:\/\/[^/]+\/account\/view-profile\/[^/?#]+)\/?(?:[?#].*)?$/i)
+            : null
+          const isMyAccountPage = /\/my-account(?:[/?#]|$)/i.test(currentUrl)
+
+          if (isLoginUrl || (!profileOverviewMatch && isLoginRequiredHtml(html))) {
+            finish({
+              ok: false,
+              code: 'NOT_LOGGED_IN',
+              serverId: server.id,
+              accountName,
+              message: `请先登录${server.label}官网账号后再同步挑战进度`
+            })
+            return
+          }
+
+          // 2. 若起始或过盾后落在 /my-account 或 /account/view-profile/<slug> 概览页（不含 /challenges），自动跳转至 /challenges
+          if (!switchedToChallenges && (isMyAccountPage || profileOverviewMatch)) {
+            const preferredSeason = server.id === 'international'
+              ? (targetCatalog?.seasonEn || 'Covens')
+              : (targetCatalog?.seasonCn || '巫会')
+            let extracted = extractProfileChallengesUrl(html, server.origin)
+            if (!extracted && profileOverviewMatch) {
+              extracted = `${profileOverviewMatch[1]}/challenges`
             }
-            const extracted = extractProfileChallengesUrl(html, server.origin)
             if (extracted) {
               switchedToChallenges = true
-              void win.loadURL(extracted).catch(() => {})
+              const targetUrl = appendSeasonQuery(extracted, preferredSeason)
+              void win.loadURL(targetUrl).catch(() => {})
             }
           }
         } catch {

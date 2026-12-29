@@ -714,7 +714,7 @@ test('功能目录保持正式顺序且开发与正式版均不保留模型训�
   assert.equal(development.some(item => item.id === 'highlight-model-training'), false)
   assert.deepEqual(production.map(item => item.route), [
     '/items', '/bag', '/map', null, '/combat', '/story', '/regex',
-    '/craft-planner', '/price-check', '/stash-valuation', '/valuable-bases', '/faustus', '/sanctum', '/tools', '/pob-export'
+    '/craft-planner', '/price-check', '/stash-valuation', '/valuable-bases', '/faustus', '/sanctum', '/tools', '/pob-export', '/challenges'
   ])
   assert.equal(production.some(item => item.id === 'recipe'), false)
   assert.equal(production.find(item => item.id === 'map-tracker')?.navigation, false)
@@ -966,7 +966,7 @@ test('帮助专题使用唯一稳定 ID 并保留标题摘要', () => {
 test('模块指南覆盖全部侧栏业务路由', () => {
   assert.deepEqual(
     MODULE_TOPICS.map(topic => topic.route),
-    ['/', '/items', '/bag', '/map', '/combat', '/story', '/regex', '/craft-planner', '/price-check', '/tools', '/settings']
+    ['/', '/items', '/bag', '/map', '/combat', '/story', '/regex', '/craft-planner', '/price-check', '/tools', '/challenges', '/settings']
   )
   for (const topic of MODULE_TOPICS) {
     assert.ok(topic.module.purpose)
@@ -975,7 +975,7 @@ test('模块指南覆盖全部侧栏业务路由', () => {
     assert.ok(topic.module.steps.every(step => typeof step === 'string' && step.trim()), `${topic.id} 步骤不能为空`)
     assert.ok(topic.module.risk)
   }
-  assert.equal(MODULE_TOPICS.length, 11)
+  assert.equal(MODULE_TOPICS.length, 12)
   assert.equal(moduleTopicById('recipe'), null)
   assert.equal(moduleTopicById('puzzle'), null)
 })

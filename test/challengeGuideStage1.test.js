@@ -444,6 +444,131 @@ test('buildChallengeGuidePlan: 0/40、16/40 精确进度(红兽95/100+裂隙25/3
   assert.equal(customPrefPlan.selectedChoices[36].includes('36.2'), false, '排除致命贪婪不应入选 #36')
 })
 
+test('buildChallengeGuidePlan 覆盖完整性回归: 0/40 全部 40 项覆盖(含 #18) + 39/40 逐项孤儿防空白(含 #32.1/#32.2)', () => {
+  // (a) 0/40 进度下全部 40 项必须 100% 出现在 quickSteps 或 waves 中（含 #18 种瓜得瓜）
+  const fullPlan = buildChallengeGuidePlan({
+    catalog: CATALOG,
+    rules: RULES,
+    progressState: {},
+    atlasGraph: ATLAS_GRAPH,
+    itemPrices: SAMPLE_THREAD_PRICES,
+    lang: 'zh'
+  })
+  const fullCovered = new Set([
+    ...fullPlan.quickSteps.map((s) => s.challengeIndex),
+    ...fullPlan.waves.flatMap((w) => w.targets.map((t) => t.challengeIndex))
+  ])
+  for (let idx = 1; idx <= 40; idx += 1) {
+    assert.equal(fullCovered.has(idx), true, `0/40 规划中缺失挑战 #${idx}`)
+  }
+
+  // (b) 对全部 40 项逐一构造 39/40 仅剩单项场景，绝不出现右侧空白且所有生成天赋盘合法连通无互斥
+  const assertAllWavesValid = (plan, label, budget = 150) => {
+    for (const w of plan.waves) {
+      if (w.atlasPlan) {
+        assert.ok(w.atlasPlan.usedPoints > 0 && w.atlasPlan.usedPoints <= budget, `${label} ${w.id} 点数异常: ${w.atlasPlan.usedPoints}`)
+        assert.equal(isConnectedToStart(ATLAS_GRAPH, w.atlasPlan.allocatedNodeIds), true, `${label} ${w.id} 必须连通起点`)
+        assertNoInfluenceConflict(w.atlasPlan.allocatedNodeIds, `${label}:${w.id}`)
+        const decoded = decodeAtlasTreeUrl(w.atlasPlan.officialUrl, ATLAS_GRAPH)
+        assert.equal(decoded.ok, true, `${label} ${w.id} 官方链接必须可解码`)
+        assert.equal(decoded.isConnected, true)
+      }
+      assert.ok((w.mapSetup?.threads || []).length <= 3, `${label} ${w.id} 单波次至多 3 种丝线`)
+    }
+  }
+
+  for (let targetIdx = 1; targetIdx <= 40; targetIdx += 1) {
+    const syncedChallenges = {}
+    for (const ch of CATALOG.challenges) {
+      if (ch.index === targetIdx) continue
+      syncedChallenges[String(ch.index)] = {
+        completed: true,
+        current: ch.requiredCount,
+        target: ch.requiredCount
+      }
+    }
+    const plan = buildChallengeGuidePlan({
+      catalog: CATALOG,
+      rules: RULES,
+      progressState: { synced: { challenges: syncedChallenges, subItems: {} } },
+      atlasGraph: ATLAS_GRAPH,
+      itemPrices: SAMPLE_THREAD_PRICES,
+      atlasBudget: 132,
+      lang: 'zh'
+    })
+    assert.equal(plan.summary.remainingChallenges, 1, `仅剩 #${targetIdx} 时 remainingChallenges 应为 1`)
+    assert.ok(
+      plan.quickSteps.length + plan.waves.length >= 1,
+      `仅剩 #${targetIdx} 时不应出现右侧空白`
+    )
+    const covered = new Set([
+      ...plan.quickSteps.map((s) => s.challengeIndex),
+      ...plan.waves.flatMap((w) => w.targets.map((t) => t.challengeIndex))
+    ])
+    assert.equal(covered.has(targetIdx), true, `仅剩 #${targetIdx} 时目标必须被覆盖`)
+    assertAllWavesValid(plan, `only-#${targetIdx}`, 132)
+  }
+
+  // (c) 39/40 仅剩 #32 且 32.3 贤主已完成/被排除：分别验证仅剩 32.1（蓝王）与仅剩 32.2（红王）
+  const base39DoneExcept32 = {}
+  for (const ch of CATALOG.challenges) {
+    if (ch.index === 32) continue
+    base39DoneExcept32[String(ch.index)] = { completed: true, current: ch.requiredCount, target: ch.requiredCount }
+  }
+
+  const only32Eater = buildChallengeGuidePlan({
+    catalog: CATALOG,
+    rules: RULES,
+    progressState: {
+      synced: {
+        challenges: base39DoneExcept32,
+        subItems: {
+          '32.1': { completed: false, current: 80, target: 250 },
+          '32.2': { completed: true, current: 250, target: 250 },
+          '32.3': { completed: false, current: 0, target: 200 }
+        }
+      }
+    },
+    atlasGraph: ATLAS_GRAPH,
+    itemPrices: SAMPLE_THREAD_PRICES,
+    excludedMechanics: ['maven'],
+    atlasBudget: 132,
+    lang: 'zh'
+  })
+  assert.ok(only32Eater.waves.length >= 1, '仅剩 #32.1 蓝王时必须生成收尾波次')
+  assert.ok(
+    only32Eater.waves.some((w) => w.targets.some((t) => t.challengeIndex === 32 && t.subItems.some((s) => s.id === '32.1'))),
+    '应覆盖 32.1 蓝王祭坛'
+  )
+  assertAllWavesValid(only32Eater, 'only-32.1', 132)
+
+  const only32Exarch = buildChallengeGuidePlan({
+    catalog: CATALOG,
+    rules: RULES,
+    progressState: {
+      synced: {
+        challenges: base39DoneExcept32,
+        subItems: {
+          '32.1': { completed: true, current: 250, target: 250 },
+          '32.2': { completed: false, current: 120, target: 250 },
+          '32.3': { completed: false, current: 0, target: 200 }
+        }
+      }
+    },
+    atlasGraph: ATLAS_GRAPH,
+    itemPrices: SAMPLE_THREAD_PRICES,
+    excludedMechanics: ['maven'],
+    atlasBudget: 132,
+    lang: 'zh'
+  })
+  assert.ok(only32Exarch.waves.length >= 1, '仅剩 #32.2 红王时必须生成收尾波次')
+  assert.ok(
+    only32Exarch.waves.some((w) => w.targets.some((t) => t.challengeIndex === 32 && t.subItems.some((s) => s.id === '32.2'))),
+    '应覆盖 32.2 红王祭坛'
+  )
+  assertAllWavesValid(only32Exarch, 'only-32.2', 132)
+})
+
 function buildMockChallengesHtml({ lang = 'cn', seasonSelected = '巫会', atlasPoints = 132 } = {}) {
   const isEn = lang === 'en'
   const seasonOptions = isEn
@@ -729,6 +854,78 @@ test('ChallengeSyncService: 国服直拉(含赛季切换)、未登录拦截、�
   assert.equal(timeoutRes.ok, false)
   assert.equal(timeoutRes.code, 'TIMEOUT')
   assert.equal(timeoutWin?.closed, true)
+
+  // 7. 国际服 /api/profile 吃 CF 403 -> 交互窗打开 /my-account -> 过盾后 302 落到 /account/view-profile/<slug> 概览页 -> 自动跳 /challenges?season=Covens 并成功采集
+  const makeProfileCf403Session = () => ({
+    async fetch() {
+      return createMockResponse(403, '<title>Just a moment...</title>', { 'cf-mitigated': 'challenge' })
+    }
+  })
+  const profileLoadedUrls = []
+  let profileWin = null
+  let profilePollStep = 0
+  const ProfileRedirectWin = createFakeBrowserWindowClass((win) => {
+    profileWin = win
+    profilePollStep += 1
+    if (profilePollStep === 1) {
+      // 模拟过盾后重定向到了个人概览页（无 .achievement-list 且未直接提供 /challenges 链接）
+      win.currentUrl = 'https://www.pathofexile.com/account/view-profile/IntlExile-1234'
+      return {
+        url: win.currentUrl,
+        count: 0,
+        html: '<html><head><title>View Profile - Path of Exile</title></head><body><h1>IntlExile-1234</h1></body></html>'
+      }
+    }
+    if (win.currentUrl.includes('/challenges')) {
+      return { url: win.currentUrl, count: 40, html: enNormalHtml }
+    }
+    return { url: win.currentUrl, count: 0, html: '<html><body>Loading...</body></html>' }
+  })
+  const origLoadUrl = ProfileRedirectWin.prototype.loadURL
+  ProfileRedirectWin.prototype.loadURL = async function trackedLoad(url) {
+    profileLoadedUrls.push(url)
+    return origLoadUrl.call(this, url)
+  }
+
+  const intlProfileRedirect = new ChallengeSyncService({
+    sessionApi: { fromPartition: () => makeProfileCf403Session() },
+    BrowserWindow: ProfileRedirectWin,
+    catalog: CATALOG,
+    pollIntervalMs: 15,
+    interactiveTimeoutMs: 2000
+  })
+  const profileRedirectRes = await intlProfileRedirect.syncChallenges({ serverMode: 'international', interactive: true })
+  assert.equal(profileRedirectRes.ok, true)
+  assert.equal(profileRedirectRes.source, 'interactive_window')
+  assert.equal(profileRedirectRes.atlasPoints, 144)
+  assert.equal(profileWin?.closed, true)
+  assert.ok(
+    profileLoadedUrls.some((u) => u === 'https://www.pathofexile.com/account/view-profile/IntlExile-1234/challenges?season=Covens'),
+    `应由概览页自动拼接挑战页与当前赛季并跳转，实际加载: ${profileLoadedUrls.join(', ')}`
+  )
+
+  // 8. 国际服交互窗过盾后 302 落到 /login?redir=%2Fmy-account -> 立即返回 NOT_LOGGED_IN 并关窗（绝不傻等超时）
+  let loginWin = null
+  const LoginRedirectWin = createFakeBrowserWindowClass((win) => {
+    loginWin = win
+    win.currentUrl = 'https://www.pathofexile.com/login?redir=%2Fmy-account'
+    return {
+      url: win.currentUrl,
+      count: 0,
+      html: '<html><head><title>Log In - Path of Exile</title></head><body><form action="/login"></form></body></html>'
+    }
+  })
+  const intlLoginRedirect = new ChallengeSyncService({
+    sessionApi: { fromPartition: () => makeProfileCf403Session() },
+    BrowserWindow: LoginRedirectWin,
+    catalog: CATALOG,
+    pollIntervalMs: 15,
+    interactiveTimeoutMs: 2000
+  })
+  const loginRedirectRes = await intlLoginRedirect.syncChallenges({ serverMode: 'international', interactive: true })
+  assert.equal(loginRedirectRes.ok, false)
+  assert.equal(loginRedirectRes.code, 'NOT_LOGGED_IN')
+  assert.equal(loginWin?.closed, true)
 })
 
 test('IPC / preload.cjs / src/api/electron.js 通道对齐与零敏感凭证日志审计', () => {

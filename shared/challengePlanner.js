@@ -1020,6 +1020,11 @@ export function buildChallengeGuidePlan({
       if (!mergedByIndex.get(14)?.completed) {
         targets.push(buildTargetEntry(mergedByIndex.get(14), rulesIndex.byIndex.get(14), { role: 'synergy', rulesIndex, lang }))
       }
+      const ch18NonThread = mergedByIndex.get(18)
+      const sel18NonThread = selectedByChallenge.get(18) || []
+      if (ch18NonThread && !ch18NonThread.completed && sel18NonThread.length > 0) {
+        targets.push(buildTargetEntry(ch18NonThread, rulesIndex.byIndex.get(18), { subIds: sel18NonThread, role: 'synergy', rulesIndex, lang }))
+      }
       if ((needEater || needExarch) && !mergedByIndex.get(32)?.completed) {
         const infSubId = primaryEldritch === 'exarch' ? '32.2' : '32.1'
         targets.push(buildTargetEntry(mergedByIndex.get(32), rulesIndex.byIndex.get(32), { subIds: [infSubId], role: 'synergy', rulesIndex, lang }))
@@ -1246,6 +1251,11 @@ export function buildChallengeGuidePlan({
       if (!mergedByIndex.get(26)?.completed) {
         targets.push(buildTargetEntry(mergedByIndex.get(26), rulesIndex.byIndex.get(26), { role: 'synergy', rulesIndex, lang }))
       }
+      const ch18Thread = mergedByIndex.get(18)
+      const sel18Thread = selectedByChallenge.get(18) || []
+      if (ch18Thread && !ch18Thread.completed && sel18Thread.length > 0) {
+        targets.push(buildTargetEntry(ch18Thread, rulesIndex.byIndex.get(18), { subIds: sel18Thread, role: 'synergy', rulesIndex, lang }))
+      }
       if (remainingShared.ch29 > 0) {
         targets.push(buildTargetEntry(mergedByIndex.get(29), rulesIndex.byIndex.get(29), { role: 'synergy', rulesIndex, lang }))
         remainingShared.ch29 = Math.max(0, remainingShared.ch29 - Math.floor(estMaps * 0.5))
@@ -1339,6 +1349,11 @@ export function buildChallengeGuidePlan({
     }
     if (!mergedByIndex.get(14)?.completed) {
       targets.push(buildTargetEntry(mergedByIndex.get(14), rulesIndex.byIndex.get(14), { role: 'synergy', rulesIndex, lang }))
+    }
+    const ch18Guardian = mergedByIndex.get(18)
+    const sel18Guardian = selectedByChallenge.get(18) || []
+    if (ch18Guardian && !ch18Guardian.completed && sel18Guardian.length > 0) {
+      targets.push(buildTargetEntry(ch18Guardian, rulesIndex.byIndex.get(18), { subIds: sel18Guardian, role: 'synergy', rulesIndex, lang }))
     }
     if (!mergedByIndex.get(22)?.completed) {
       targets.push(buildTargetEntry(mergedByIndex.get(22), rulesIndex.byIndex.get(22), { role: 'synergy', rulesIndex, lang }))
@@ -1654,6 +1669,300 @@ export function buildChallengeGuidePlan({
       mapHintEn: 'Always invoke Grim Fates before fighting; your 3 #39 Uber kills count directly towards #34'
     })
   }
+
+  // --- Step 4: 未覆盖挑战兜底扫描（Coverage Sweep）---
+  // 确保从 0/40 到 39/40 任意单个或组合剩余挑战（含 #14/#18/#26/#29/#31/#32.1/.2/#33）100% 落位，绝不出现右侧空白。
+  const coveredIndices = new Set()
+  const coveredSubIds = new Set()
+  for (const qs of quickSteps) {
+    coveredIndices.add(qs.challengeIndex)
+    for (const s of qs.subItems || []) coveredSubIds.add(s.id)
+  }
+  for (const w of waves) {
+    for (const t of w.targets || []) {
+      coveredIndices.add(t.challengeIndex)
+      for (const s of t.subItems || []) coveredSubIds.add(s.id)
+    }
+  }
+
+  const getSelectedSubIdsForCleanup = (ch, rule) => {
+    if (!ch || !ch.subItems?.length) return null
+    if (rule?.selectableMode === 'pick_k') {
+      const picked = (selectedByChallenge.get(ch.index) || []).filter((id) => {
+        const sub = ch.subItems.find((s) => s.id === id)
+        return sub && !sub.completed
+      })
+      if (picked.length > 0) return picked
+    }
+    const undone = ch.subItems.filter((s) => !s.completed).map((s) => s.id)
+    return undone.length > 0 ? undone : null
+  }
+
+  const markCovered = (targetEntry) => {
+    if (!targetEntry) return
+    coveredIndices.add(targetEntry.challengeIndex)
+    for (const s of targetEntry.subItems || []) coveredSubIds.add(s.id)
+  }
+
+  // 4.1 仅剩 #33 异界圆满（#11/#10 已完成后）
+  if (ch33 && !ch33.completed && !coveredIndices.has(33)) {
+    const sub33 = ch33.subItems?.[0]
+    const missingPts = sub33 ? Math.max(1, sub33.remaining) : 10
+    const target33 = buildTargetEntry(ch33, rulesIndex.byIndex.get(33), {
+      subIds: sub33 ? [sub33.id] : null,
+      role: 'primary',
+      rulesIndex,
+      lang
+    })
+    markCovered(target33)
+    pushWave({
+      id: 'wave_cleanup_atlas_33',
+      stageType: 'atlas_progression',
+      difficulty: 2,
+      titleCn: '异界点数收尾：补齐图鉴与贤主邀请',
+      titleEn: 'Atlas Points Cleanup: Remaining Maps & Invitations',
+      subtitleCn: '补齐剩余异界图鉴、传奇图或贤主邀请任务以达成 150 满点',
+      subtitleEn: 'Clear remaining Atlas bonus objectives, Unique maps, and Maven invitations to hit 150 points',
+      estimatedMaps: Math.max(1, Math.ceil(missingPts / 2)),
+      targets: [target33],
+      objectives: [
+        buildAtlasObjectiveFromId('map_progression', 100),
+        buildAtlasObjectiveFromId('map_sustain', 80),
+        buildAtlasObjectiveFromId('shrines_utility', 40)
+      ].filter(Boolean),
+      threadSpecs: [],
+      influence: 'any',
+      mapFilter: { minTier: 1, minAtlasDrops: 0, mapPool: 'non_unique' },
+      mapHintCn: '检查异界图鉴缺口（非传奇图/传奇图/贤主邀请/终局首领任务）逐一补齐至 150 点',
+      mapHintEn: 'Check missing Atlas bonus objectives (maps, unique maps, Maven invitations, quest bosses) to reach 150 pts'
+    })
+  }
+
+  // 辅助函数：收集当前仍未覆盖的通用刷图收尾项（#14/#18/#26/#29/#31）
+  const collectUncoveredGeneralMapping = () => {
+    const list = []
+    for (const idx of [14, 18, 26, 29, 31]) {
+      const ch = mergedByIndex.get(idx)
+      if (!ch || ch.completed || coveredIndices.has(idx)) continue
+      const rule = rulesIndex.byIndex.get(idx)
+      const subIds = getSelectedSubIdsForCleanup(ch, rule)
+      list.push({ ch, rule, subIds })
+    }
+    return list
+  }
+
+  // 4.2 仅剩 #32.1（蓝王祭坛）或 #32.2（红王祭坛）未被任何丝线/无丝线波次覆盖时，各自生成独立古灵祭坛收尾波次（0 势力互斥）
+  const ch32 = mergedByIndex.get(32)
+  if (ch32 && !ch32.completed) {
+    const eldritchCleanupPlans = [
+      {
+        needed: needEater && !coveredSubIds.has('32.1'),
+        subId: '32.1',
+        influence: 'eater',
+        modId: 'eater_of_worlds',
+        id: 'wave_cleanup_eater_32',
+        titleCn: '蓝王祭坛收尾波次（灭界者）',
+        titleEn: 'Eater of Worlds Altar Cleanup Wave',
+        subtitleCn: '点满蓝王祭坛与高怪群速刷 T16，高效收尾 #32.1',
+        subtitleEn: 'Run high pack-size T16 maps with Eater of Worlds altars to finish #32.1',
+        hintCn: 'T16 稀有图 ≥100% 异界掉落 · 开启蓝王势力并优先触发首群祭坛',
+        hintEn: 'Rare T16 >=100% Atlas Drops · Activate Eater of Worlds influence and click all altars'
+      },
+      {
+        needed: needExarch && !coveredSubIds.has('32.2'),
+        subId: '32.2',
+        influence: 'exarch',
+        modId: 'searing_exarch',
+        id: 'wave_cleanup_exarch_32',
+        titleCn: '红王祭坛收尾波次（焚界者）',
+        titleEn: 'Searing Exarch Altar Cleanup Wave',
+        subtitleCn: '点满红王黎明之光与高怪群速刷 T16，高效收尾 #32.2',
+        subtitleEn: 'Run high pack-size T16 maps with Searing Exarch altars to finish #32.2',
+        hintCn: 'T16 稀有图 ≥100% 异界掉落 · 开启红王势力并优先触发首群祭坛',
+        hintEn: 'Rare T16 >=100% Atlas Drops · Activate Searing Exarch influence and click all altars'
+      }
+    ]
+
+    for (const cfg of eldritchCleanupPlans) {
+      if (!cfg.needed) continue
+      const sub = ch32.subItems.find((s) => s.id === cfg.subId)
+      if (!sub || sub.completed) continue
+      const targets = [
+        buildTargetEntry(ch32, rulesIndex.byIndex.get(32), { subIds: [cfg.subId], role: 'primary', rulesIndex, lang })
+      ]
+      let estMaps = estimateSubMaps(sub, rulesIndex.subById.get(cfg.subId))
+      const objectives = [
+        buildAtlasObjectiveFromId(cfg.modId, 100),
+        buildAtlasObjectiveFromId('monster_pack_boost', 80),
+        buildAtlasObjectiveFromId('explicit_mod_effect', 70),
+        buildAtlasObjectiveFromId('map_sustain', 50)
+      ].filter(Boolean)
+
+      // 顺手把未覆盖的常规命运/异象/图词缀收尾项（#14/#18/#26/#29/#31）并入同一波次减少总图数
+      for (const extra of collectUncoveredGeneralMapping()) {
+        const entry = buildTargetEntry(extra.ch, extra.rule, { subIds: extra.subIds, role: 'synergy', rulesIndex, lang })
+        targets.push(entry)
+        markCovered(entry)
+        estMaps = Math.max(estMaps, estimateChallengeMaps(extra.ch, extra.rule))
+        if (extra.ch.index === 29) {
+          const anomObj = buildAtlasObjectiveFromId('atlas_anomalies', 65, null, ['64222'])
+          if (anomObj) objectives.push(anomObj)
+        }
+      }
+
+      markCovered(targets[0])
+      pushWave({
+        id: cfg.id,
+        stageType: 'eldritch_cleanup',
+        difficulty: 3,
+        titleCn: cfg.titleCn,
+        titleEn: cfg.titleEn,
+        subtitleCn: cfg.subtitleCn,
+        subtitleEn: cfg.subtitleEn,
+        estimatedMaps: Math.max(1, estMaps),
+        targets,
+        objectives,
+        threadSpecs: [],
+        influence: cfg.influence,
+        mapFilter: { minTier: 16, minAtlasDrops: 100, mapPool: 't16' },
+        mapHintCn: cfg.hintCn,
+        mapHintEn: cfg.hintEn
+      })
+    }
+  }
+
+  // 4.3 仍未覆盖的常规刷图收尾项（#14 见印封喉 / #18 种瓜得瓜 / #26 烙印生辉 / #29 毗邻异常 / #31 异界冒险）合并为单一收尾波次
+  const remainingGeneral = collectUncoveredGeneralMapping()
+  if (remainingGeneral.length > 0) {
+    const targets = []
+    let estMaps = 1
+    const has29 = remainingGeneral.some((g) => g.ch.index === 29)
+    const has26 = remainingGeneral.some((g) => g.ch.index === 26)
+    const has31 = remainingGeneral.some((g) => g.ch.index === 31)
+    const hasFate = remainingGeneral.some((g) => [14, 18, 26].includes(g.ch.index))
+
+    for (const item of remainingGeneral) {
+      const entry = buildTargetEntry(item.ch, item.rule, { subIds: item.subIds, role: 'primary', rulesIndex, lang })
+      targets.push(entry)
+      markCovered(entry)
+      if (item.subIds && item.subIds.length > 0 && item.rule?.selectableMode === 'pick_k') {
+        estMaps = Math.max(estMaps, Math.ceil(item.subIds.length / (positiveFinite(item.rule?.ratePerMap) || 1)))
+      } else {
+        estMaps = Math.max(estMaps, estimateChallengeMaps(item.ch, item.rule))
+      }
+    }
+
+    const objectives = []
+    if (has29) {
+      const anomObj = buildAtlasObjectiveFromId('atlas_anomalies', 100, null, ['64222'])
+      if (anomObj) objectives.push(anomObj)
+    }
+    const expObj = buildAtlasObjectiveFromId('explicit_mod_effect', has31 || has26 ? 95 : 80)
+    if (expObj) objectives.push(expObj)
+    const packObj = buildAtlasObjectiveFromId('monster_pack_boost', 70)
+    if (packObj) objectives.push(packObj)
+    const sustainObj = buildAtlasObjectiveFromId('map_sustain', 60)
+    if (sustainObj) objectives.push(sustainObj)
+    const shrineObj = buildAtlasObjectiveFromId('shrines_utility', 45)
+    if (shrineObj) objectives.push(shrineObj)
+
+    const minTier = (has26 || has31) ? 16 : 14
+    const minAtlasDrops = (has26 || has31) ? 100 : 0
+    const titlePartsCn = []
+    const titlePartsEn = []
+    if (hasFate) { titlePartsCn.push('命运首领'); titlePartsEn.push('Fate Bosses') }
+    if (has29) { titlePartsCn.push('异界异象'); titlePartsEn.push('Atlas Anomalies') }
+    if (has31) { titlePartsCn.push('高词缀速刷'); titlePartsEn.push('High-Mod Mapping') }
+
+    pushWave({
+      id: 'wave_cleanup_general_mapping',
+      stageType: 'mapping_cleanup',
+      difficulty: has26 || has31 ? 3 : 2,
+      titleCn: `刷图收尾波次：${titlePartsCn.join(' + ') || '常规异界刷图'}`,
+      titleEn: `Mapping Cleanup Wave: ${titlePartsEn.join(' + ') || 'General Atlas Mapping'}`,
+      subtitleCn: '零丝线速刷收尾剩余命运、异象或高词缀刷图进度',
+      subtitleEn: 'Zero-thread fast mapping to finish remaining Fate, Anomaly, or high-mod Atlas counters',
+      estimatedMaps: Math.max(1, estMaps),
+      targets,
+      objectives,
+      threadSpecs: [],
+      influence: 'any',
+      mapFilter: { minTier, minAtlasDrops, mapPool: minTier >= 16 ? 't16' : 'red' },
+      mapHintCn: minTier >= 16
+        ? 'T16 稀有图 ≥100% 异界掉落 · 每图优先点未完成的 3 阶命运与异界异象'
+        : 'T14+ 稀有图点金速刷 · 优先挑选未完成的命运奖励并顺路清异象',
+      mapHintEn: minTier >= 16
+        ? 'Rare T16 >=100% Atlas Drops · Invoke uncompleted Tier 3 Fates & clear Atlas Anomalies'
+        : 'Alch & go T14+ maps · Pick uncompleted Fate rewards and clear Atlas Anomalies'
+    })
+  }
+
+  // 4.4 终极兜底安全网：扫描所有剩余未完成且仍未落位的挑战，按规则配置补齐落位，确保 40 项永无孤儿
+  for (const ch of mergedResult.challenges) {
+    if (ch.completed || coveredIndices.has(ch.index)) continue
+    const rule = rulesIndex.byIndex.get(ch.index)
+    const subIds = getSelectedSubIdsForCleanup(ch, rule)
+    if (rule?.phaseGroup === 'quick_misc') {
+      const step = {
+        ...buildTargetEntry(ch, rule, { subIds, role: 'primary', rulesIndex, lang }),
+        difficulty: rule.difficulty || 1,
+        phaseGroup: rule.phaseGroup,
+        synergyLinks: rule.synergyLinks || []
+      }
+      quickSteps.push(step)
+      markCovered(step)
+      continue
+    }
+
+    const target = buildTargetEntry(ch, rule, { subIds, role: 'primary', rulesIndex, lang })
+    markCovered(target)
+    const objectives = []
+    if (rule?.atlasBinding?.strategyId) {
+      const obj = buildAtlasObjectiveFromId(
+        rule.atlasBinding.strategyId,
+        100,
+        rule.atlasBinding.variants,
+        rule.atlasBinding.extraNodeIds || []
+      )
+      if (obj) objectives.push(obj)
+    }
+    for (const modId of rule?.atlasBinding?.secondaryModuleIds || []) {
+      const obj = buildAtlasObjectiveFromId(modId, 80, rule.atlasBinding.variants, rule.atlasBinding.extraNodeIds || [])
+      if (obj) objectives.push(obj)
+    }
+    if (objectives.length === 0 && !['boss_unique', 'endgame_grind'].includes(rule?.phaseGroup)) {
+      const expObj = buildAtlasObjectiveFromId('explicit_mod_effect', 80)
+      const susObj = buildAtlasObjectiveFromId('map_sustain', 60)
+      if (expObj) objectives.push(expObj)
+      if (susObj) objectives.push(susObj)
+    }
+
+    const reqThread = rule?.threadReq?.id
+      ? [{ kind: 'fixed', id: rule.threadReq.id, count: rule.threadReq.minCount || 1 }]
+      : []
+
+    pushWave({
+      id: `wave_cleanup_ch_${ch.index}`,
+      stageType: 'challenge_cleanup',
+      difficulty: rule?.difficulty || 3,
+      titleCn: `专项收尾：#${ch.index} ${ch.titleCn}`,
+      titleEn: `Dedicated Cleanup: #${ch.index} ${ch.titleEn}`,
+      subtitleCn: rule?.tipCn || '集中收尾该项剩余进度',
+      subtitleEn: rule?.tipEn || 'Focus on completing the remaining progress for this challenge',
+      estimatedMaps: Math.max(1, estimateChallengeMaps(ch, rule)),
+      targets: [target],
+      objectives,
+      threadSpecs: reqThread,
+      influence: rule?.influenceReq || 'any',
+      mapFilter: rule?.mapFilter || { minTier: 14, minAtlasDrops: 0, mapPool: 'red' },
+      mapHintCn: rule?.tipCn || '按该挑战条件针对性清完剩余次数',
+      mapHintEn: rule?.tipEn || 'Clear remaining progress for this challenge directly'
+    })
+  }
+
+  // 保证所有波次按从易到难有序且 order 连续递增
+  waves.sort((a, b) => (a.difficulty || 3) - (b.difficulty || 3))
+  waves.forEach((w, idx) => { w.order = idx + 1 })
 
   const estimatedTotalMaps = waves.reduce((sum, w) => sum + (w.estimatedMaps || 0), 0)
   const pricedWaves = waves.filter((w) => positiveFinite(w.waveEstimatedChaos) !== null)
