@@ -148,21 +148,73 @@ export function mergeChallengeProgress(catalog, progressState = {}) {
       manualChallenges[idxKey] ?? manualChallenges[ch.index] ?? manualChallenges[ch.slug]
     )
 
+    const rawSubItems = ch.subItems || []
+    const isSingleSub = rawSubItems.length === 1
+    const isAllRequired = rawSubItems.length > 0 && rawSubItems.length === Number(ch.requiredCount || 0)
+    const isSingleCounterChallenge =
+      isSingleSub &&
+      Number(ch.requiredCount || 1) === 1 &&
+      Math.max(1, Number(rawSubItems[0]?.targetCount || 1)) > 1
+
     let anySubManual = false
-    const mergedSubs = (ch.subItems || []).map((sub) => {
+    const mergedSubs = rawSubItems.map((sub) => {
       const sSync = syncedSubItems[sub.id] ?? null
       const sManual = normalizeManualEntry(manualSubItems[sub.id])
       if (sManual) anySubManual = true
 
-      const target = Math.max(1, Number(sSync?.target || sub.targetCount || 1))
-      const rawSyncCurrent = Math.max(0, Math.min(target, Number(sSync?.current || 0)))
-      const syncCompleted = Boolean(sSync?.completed) || (rawSyncCurrent >= target && Boolean(sSync))
+      let target = Math.max(1, Number(sSync?.target || sub.targetCount || 1))
+      if (isSingleSub && !sSync && Number(syncedCh?.target || 0) > 1 && target <= 1) {
+        target = Number(syncedCh.target)
+      }
+
+      let hasSyncSignal = Boolean(sSync)
+      let rawSyncCurrent = sSync
+        ? Math.max(0, Math.min(target, Number(sSync.current || 0)))
+        : 0
+      let syncCompleted = Boolean(sSync?.completed) || (Boolean(sSync) && rawSyncCurrent >= target)
+
+      // 官网无子项明细或大项已完成时，按大项进度统一回填单子项（如 #33 136/150）与全选已完成项
+      if (syncedCh) {
+        if (syncedCh.completed && (isSingleSub || (isAllRequired && !sSync))) {
+          hasSyncSignal = true
+          syncCompleted = true
+          rawSyncCurrent = target
+        } else if (isSingleSub && !sSync) {
+          hasSyncSignal = true
+          const parentSyncCurr = Math.max(0, Number(syncedCh.current || 0))
+          const parentSyncTarget = Math.max(1, Number(syncedCh.target || 1))
+          if (target > 1) {
+            if (parentSyncTarget >= target || parentSyncCurr > 1) {
+              rawSyncCurrent = Math.min(target, parentSyncCurr)
+            } else if (ch.index === 33 && syncedAtlasPoints !== null) {
+              rawSyncCurrent = Math.min(target, Math.floor(syncedAtlasPoints))
+            }
+          } else {
+            rawSyncCurrent = Math.min(target, parentSyncCurr)
+          }
+          syncCompleted = Boolean(syncedCh.completed) || rawSyncCurrent >= target
+        }
+      } else if (isSingleSub && !sSync && ch.index === 33 && syncedAtlasPoints !== null) {
+        hasSyncSignal = true
+        rawSyncCurrent = Math.min(target, Math.floor(syncedAtlasPoints))
+        syncCompleted = rawSyncCurrent >= target
+      }
 
       let completed = syncCompleted
       let current = syncCompleted ? target : rawSyncCurrent
-      let source = sSync ? 'synced' : 'default'
+      let source = hasSyncSignal ? 'synced' : 'default'
 
-      if (sManual) {
+      if (manualCh && isSingleSub) {
+        source = 'manual'
+        completed = manualCh.completed
+        if (completed) {
+          current = target
+        } else {
+          current = manualCh.current !== undefined
+            ? Math.max(0, Math.min(target - 1, Math.floor(manualCh.current)))
+            : (rawSyncCurrent >= target ? 0 : rawSyncCurrent)
+        }
+      } else if (sManual) {
         source = 'manual'
         completed = sManual.completed
         if (completed) {
@@ -175,8 +227,9 @@ export function mergeChallengeProgress(catalog, progressState = {}) {
       }
 
       if (ch.index === 33 && sub.id === '33.1' && syncedAtlasPoints === null) {
-        if (completed) syncedAtlasPoints = target
+        if (syncCompleted) syncedAtlasPoints = target
         else if (rawSyncCurrent > 0) syncedAtlasPoints = rawSyncCurrent
+        else if (completed) syncedAtlasPoints = target
       }
 
       return {
@@ -193,12 +246,19 @@ export function mergeChallengeProgress(catalog, progressState = {}) {
       }
     })
 
-    const target = Math.max(1, Number(ch.requiredCount || mergedSubs.length || 1))
+    const target = isSingleCounterChallenge
+      ? mergedSubs[0].target
+      : Math.max(1, Number(ch.requiredCount || mergedSubs.length || 1))
     let completed = false
     let current = 0
-    let source = syncedCh ? 'synced' : 'default'
+    let source = (syncedCh || mergedSubs.some((s) => s.source === 'synced')) ? 'synced' : 'default'
 
-    if (manualCh) {
+    if (isSingleCounterChallenge) {
+      const onlySub = mergedSubs[0]
+      completed = onlySub.completed
+      current = onlySub.current
+      source = onlySub.source
+    } else if (manualCh) {
       source = 'manual'
       completed = manualCh.completed
       if (completed) {
@@ -229,8 +289,9 @@ export function mergeChallengeProgress(catalog, progressState = {}) {
       current = completed ? target : Math.min(target, syncCurr)
     }
 
-    if (ch.index === 33 && syncedAtlasPoints === null && completed) {
-      syncedAtlasPoints = 150
+    if (ch.index === 33 && syncedAtlasPoints === null) {
+      if (completed) syncedAtlasPoints = target
+      else if (current > 0) syncedAtlasPoints = current
     }
 
     if (completed) completedChallenges += 1
@@ -247,7 +308,7 @@ export function mergeChallengeProgress(catalog, progressState = {}) {
       remaining: completed ? 0 : Math.max(1, target - current),
       completed,
       source,
-      hasManualOverride: Boolean(manualCh),
+      hasManualOverride: Boolean(manualCh || (isSingleSub && anySubManual)),
       subItems: mergedSubs
     })
   }
@@ -1710,7 +1771,7 @@ export function buildChallengeGuidePlan({
   // 4.1 仅剩 #33 异界圆满（#11/#10 已完成后）
   if (ch33 && !ch33.completed && !coveredIndices.has(33)) {
     const sub33 = ch33.subItems?.[0]
-    const missingPts = sub33 ? Math.max(1, sub33.remaining) : 10
+    const missingPts = Math.max(1, sub33 ? sub33.remaining : ch33.remaining)
     const target33 = buildTargetEntry(ch33, rulesIndex.byIndex.get(33), {
       subIds: sub33 ? [sub33.id] : null,
       role: 'primary',

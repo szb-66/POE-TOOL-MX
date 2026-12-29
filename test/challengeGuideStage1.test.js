@@ -717,6 +717,193 @@ test('challengeProfileParser: 国服中文与国际服英文解析、#33 异界�
   assert.equal(parseChallengeProfileHtml('<title>Log In - Path of Exile</title>').code, 'NOT_LOGGED_IN')
 })
 
+function buildOfficialIncompleteStyleHtml({ completedIndices = [], atlasPoints = 136, lang = 'cn' } = {}) {
+  const isEn = lang === 'en'
+  const doneSet = new Set(completedIndices)
+
+  const blocks = CATALOG.challenges.map((ch) => {
+    const title = isEn ? ch.titleEn : ch.titleCn
+    const done = doneSet.has(ch.index)
+    const cls = done ? 'achievement' : 'achievement incomplete'
+
+    // 真实官网中 #6 五脏俱全、#16 石不可缺无 .completion-detail 也无 .items 列表，仅靠是否带 incomplete 区分完成态
+    if (ch.index === 6 || ch.index === 16) {
+      return `
+        <div class="${cls}">
+          <h2>${title}</h2>
+          <div class="detail">${isEn ? ch.descEn : ch.descCn}</div>
+        </div>`
+    }
+
+    // 真实官网中 #33 异界圆满无 .items ul li，仅在大项显示 .completion-detail (如 136/150)
+    if (ch.index === 33) {
+      const curr = done ? 150 : atlasPoints
+      return `
+        <div class="${cls}">
+          <h2>${title} <span class="completion-detail">${curr}/150</span></h2>
+          <div class="detail">${isEn ? ch.descEn : ch.descCn}</div>
+        </div>`
+    }
+
+    const detail = `${done ? ch.requiredCount : 0}/${ch.requiredCount}`
+    let subHtml = ''
+    if (ch.subItems.length > 0) {
+      subHtml = `<div class="items"><ul>${ch.subItems.map((sub) => {
+        const label = isEn ? sub.textEn : sub.textCn
+        return `<li class="${done ? 'finished' : ''}">${label}</li>`
+      }).join('')}</ul></div>`
+    }
+
+    return `
+      <div class="${cls}">
+        <h2>${title} <span class="completion-detail">${detail}</span></h2>
+        ${subHtml}
+      </div>`
+  }).join('\n')
+
+  return `<!doctype html><html><body>
+    <select name="season"><option value="巫会" selected>巫会</option></select>
+    <div class="achievement-list">${blocks}</div>
+  </body></html>`
+}
+
+test('实机回归: 真实官网 incomplete 模式 16/40 (#6/#16无detail完成态) 与 #33 136/150 无子项列表对齐', () => {
+  // 16 项已完成（含 #6 五脏俱全、#16 石不可缺、#10、#11 及另外 12 项），#33 进度为 136/150
+  const done16 = [1, 2, 3, 4, 5, 6, 7, 10, 11, 15, 16, 17, 19, 20, 22, 25]
+  const html16 = buildOfficialIncompleteStyleHtml({ completedIndices: done16, atlasPoints: 136 })
+  const parsed = parseChallengeProfileHtml(html16, CATALOG)
+
+  assert.equal(parsed.ok, true)
+  assert.equal(parsed.matchedCount, 40)
+  assert.equal(parsed.completedCount, 16, '16/40 实机场景必须识别为 16 项完成（不能丢失 #6/#16）')
+  assert.equal(parsed.atlasPoints, 136)
+  assert.deepEqual(parsed.synced.challenges['6'], { completed: true, current: 1, target: 1 })
+  assert.deepEqual(parsed.synced.challenges['16'], { completed: true, current: 1, target: 1 })
+  assert.deepEqual(parsed.synced.challenges['33'], { completed: false, current: 136, target: 150 })
+  assert.deepEqual(parsed.synced.subItems['33.1'], { completed: false, current: 136, target: 150 })
+
+  const plan = buildChallengeGuidePlan({
+    catalog: CATALOG,
+    rules: RULES,
+    progressState: { synced: parsed.synced },
+    atlasGraph: ATLAS_GRAPH,
+    itemPrices: SAMPLE_THREAD_PRICES,
+    lang: 'zh'
+  })
+
+  assert.equal(plan.summary.completedChallenges, 16)
+  assert.equal(plan.summary.remainingChallenges, 24)
+  assert.equal(plan.summary.resolvedAtlasBudget, 136)
+  assert.equal(plan.summary.budgetSource, 'synced_challenge_33')
+
+  const ch6 = plan.challenges.find((c) => c.index === 6)
+  const ch16 = plan.challenges.find((c) => c.index === 16)
+  const ch33 = plan.challenges.find((c) => c.index === 33)
+  assert.equal(ch6.completed, true)
+  assert.equal(ch6.current, 1)
+  assert.equal(ch6.target, 1)
+  assert.equal(ch16.completed, true)
+  assert.equal(ch16.current, 1)
+  assert.equal(ch16.target, 1)
+
+  // #6 与 #16 已完成，绝不能出现在未完成速通清单或任何跟跑波次中
+  assert.equal(plan.quickSteps.some((s) => s.challengeIndex === 6 || s.challengeIndex === 16), false)
+  assert.equal(
+    plan.waves.some((w) => w.targets.some((t) => t.challengeIndex === 6 || t.challengeIndex === 16)),
+    false
+  )
+
+  // #33 大项、单子项与异界点数收尾波次全部统一消费 136/150（差 14，约 7 图而非 75 图）
+  assert.equal(ch33.completed, false)
+  assert.equal(ch33.current, 136)
+  assert.equal(ch33.target, 150)
+  assert.equal(ch33.remaining, 14)
+  assert.equal(ch33.subItems.length, 1)
+  assert.equal(ch33.subItems[0].id, '33.1')
+  assert.equal(ch33.subItems[0].current, 136)
+  assert.equal(ch33.subItems[0].target, 150)
+  assert.equal(ch33.subItems[0].remaining, 14)
+  assert.equal(ch33.subItems[0].completed, false)
+
+  const atlasCleanupWave = plan.waves.find((w) => w.id === 'wave_cleanup_atlas_33')
+  assert.ok(atlasCleanupWave, '#10/#11 已完成且 #33 为 136/150 时应生成异界点数收尾波次')
+  const target33 = atlasCleanupWave.targets.find((t) => t.challengeIndex === 33)
+  assert.ok(target33)
+  assert.equal(target33.current, 136)
+  assert.equal(target33.target, 150)
+  assert.equal(target33.remaining, 14)
+  assert.equal(target33.subItems[0].current, 136)
+  assert.equal(target33.subItems[0].target, 150)
+  assert.equal(target33.subItems[0].remaining, 14)
+  assert.equal(atlasCleanupWave.estimatedMaps, 7, '剩余 14 点应估算约 7 图而非 75 图')
+  assert.ok(atlasCleanupWave.estimatedMaps < 75)
+
+  // 兼容旧版持久化同步数据（仅 synced.challenges['33'] = 136/150 而无 synced.subItems['33.1']）
+  const legacySyncedOnly = {
+    challenges: { ...parsed.synced.challenges },
+    subItems: {},
+    atlasPoints: 136
+  }
+  const legacyPlan = buildChallengeGuidePlan({
+    catalog: CATALOG,
+    rules: RULES,
+    progressState: { synced: legacySyncedOnly },
+    atlasGraph: ATLAS_GRAPH,
+    itemPrices: SAMPLE_THREAD_PRICES,
+    lang: 'zh'
+  })
+  const legacyCh33 = legacyPlan.challenges.find((c) => c.index === 33)
+  assert.equal(legacyCh33.current, 136)
+  assert.equal(legacyCh33.target, 150)
+  assert.equal(legacyCh33.subItems[0].current, 136)
+  assert.equal(legacyCh33.subItems[0].remaining, 14)
+  assert.equal(legacyPlan.waves.find((w) => w.id === 'wave_cleanup_atlas_33')?.estimatedMaps, 7)
+
+  // 手动取消已同步完成的 #6/#16（手动覆盖优先）与重置后恢复同步态
+  const unchecked = mergeChallengeProgress(CATALOG, {
+    synced: parsed.synced,
+    manualOverrides: {
+      challenges: { '6': false, '16': false, '33': true }
+    }
+  })
+  assert.equal(unchecked.completedChallenges, 15)
+  assert.equal(unchecked.challenges.find((c) => c.index === 6).completed, false)
+  assert.equal(unchecked.challenges.find((c) => c.index === 6).current, 0)
+  assert.equal(unchecked.challenges.find((c) => c.index === 16).completed, false)
+  assert.equal(unchecked.challenges.find((c) => c.index === 33).completed, true)
+  assert.equal(unchecked.challenges.find((c) => c.index === 33).current, 150)
+  assert.equal(unchecked.challenges.find((c) => c.index === 33).subItems[0].completed, true)
+  assert.equal(unchecked.challenges.find((c) => c.index === 33).subItems[0].current, 150)
+
+  const restored = mergeChallengeProgress(CATALOG, {
+    synced: parsed.synced,
+    manualOverrides: { challenges: {}, subItems: {} }
+  })
+  assert.equal(restored.completedChallenges, 16)
+  assert.equal(restored.challenges.find((c) => c.index === 6).completed, true)
+  assert.equal(restored.challenges.find((c) => c.index === 16).completed, true)
+  assert.equal(restored.challenges.find((c) => c.index === 33).current, 136)
+
+  // 边界: 40/40 全完成（页面无 incomplete 也无 finished class）与 0/40 全未完成（均带 incomplete）
+  const html40 = buildOfficialIncompleteStyleHtml({
+    completedIndices: CATALOG.challenges.map((c) => c.index),
+    atlasPoints: 150
+  })
+  const parsed40 = parseChallengeProfileHtml(html40, CATALOG)
+  assert.equal(parsed40.completedCount, 40)
+  assert.equal(parsed40.atlasPoints, 150)
+  assert.equal(parsed40.synced.challenges['6'].completed, true)
+  assert.equal(parsed40.synced.challenges['16'].completed, true)
+  assert.equal(parsed40.synced.subItems['33.1'].completed, true)
+  assert.equal(parsed40.synced.subItems['33.1'].current, 150)
+
+  const html0 = buildOfficialIncompleteStyleHtml({ completedIndices: [], atlasPoints: 0 })
+  const parsed0 = parseChallengeProfileHtml(html0, CATALOG)
+  assert.equal(parsed0.completedCount, 0)
+  assert.equal(parsed0.synced.challenges['6'].completed, false)
+  assert.equal(parsed0.synced.challenges['16'].completed, false)
+})
+
 function createMockResponse(status, text, headersObj = {}) {
   const headers = new Headers(headersObj)
   return {

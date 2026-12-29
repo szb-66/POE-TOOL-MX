@@ -255,7 +255,7 @@ export function parseChallengeProfileHtml(html, catalog = null) {
     }
   }
 
-  const parsedNodes = []
+  const rawNodes = []
   achievementEls.each((idx, el) => {
     const $el = $(el)
     const $h2 = $el.find('h2').first().clone()
@@ -265,10 +265,16 @@ export function parseChallengeProfileHtml(html, catalog = null) {
     const detailText = normalizeWhitespace($el.find('.completion-detail').first().text())
     const detailFrac = parseFraction(detailText)
 
-    const hasFinishedClass =
+    const hasCompleteMarker =
       $el.hasClass('finished') ||
       $el.hasClass('completed') ||
-      $el.find('.completion-status.finished, .completion-complete, img[alt="Completed"]').length > 0
+      $el.hasClass('complete') ||
+      $el.find('.completion-status.finished, .completion-complete, img[alt="Completed"], img[alt="Complete"]').length > 0
+
+    const hasIncompleteMarker =
+      $el.hasClass('incomplete') ||
+      $el.hasClass('unfinished') ||
+      $el.find('.completion-status.incomplete, .completion-incomplete, img[alt="Incomplete"]').length > 0
 
     const liList = []
     const $lis = $el.find('.items ul li').length > 0 ? $el.find('.items ul li') : $el.find('ul li')
@@ -286,21 +292,59 @@ export function parseChallengeProfileHtml(html, catalog = null) {
       })
     })
 
-    const completed = Boolean(
-      hasFinishedClass ||
-      (detailFrac && detailFrac.current >= detailFrac.target)
-    )
-
-    parsedNodes.push({
+    rawNodes.push({
       domIndex: idx + 1,
       title,
       titleKey: normalizeMatchKey(title),
-      completed,
-      current: detailFrac ? detailFrac.current : (completed ? 1 : 0),
-      target: detailFrac ? detailFrac.target : (liList.length || 1),
-      hasDetailFraction: Boolean(detailFrac),
+      detailFrac,
+      hasCompleteMarker,
+      hasIncompleteMarker,
       subItems: liList
     })
+  })
+
+  // PoE 官网（国服 / 国际服）以「未完成带 .incomplete，已完成去掉 .incomplete」标识大项状态，
+  // 对 #6/#16 这类无 .completion-detail 且无 .items 的单项挑战，不能只看 .finished class。
+  const usesIncompleteClassConvention = rawNodes.some((n) => n.hasIncompleteMarker)
+  const usesFinishedClassConvention = rawNodes.some((n) => n.hasCompleteMarker)
+  const hasAnyIncompleteFraction = rawNodes.some(
+    (n) => n.detailFrac && n.detailFrac.current < n.detailFrac.target
+  )
+  const hasAnyCompleteFraction = rawNodes.some(
+    (n) => n.detailFrac && n.detailFrac.current >= n.detailFrac.target
+  )
+
+  const parsedNodes = rawNodes.map((node) => {
+    const fractionComplete = Boolean(node.detailFrac && node.detailFrac.current >= node.detailFrac.target)
+    const fractionIncomplete = Boolean(node.detailFrac && node.detailFrac.current < node.detailFrac.target)
+    const allSubItemsIncomplete =
+      node.subItems.length > 0 && node.subItems.every((li) => !li.completed)
+
+    let completed = false
+    if (node.hasIncompleteMarker || fractionIncomplete) {
+      completed = false
+    } else if (node.hasCompleteMarker || fractionComplete) {
+      completed = true
+    } else if (
+      !allSubItemsIncomplete &&
+      (
+        usesIncompleteClassConvention ||
+        (!usesFinishedClassConvention && !hasAnyIncompleteFraction && hasAnyCompleteFraction)
+      )
+    ) {
+      completed = true
+    }
+
+    return {
+      domIndex: node.domIndex,
+      title: node.title,
+      titleKey: node.titleKey,
+      completed,
+      current: node.detailFrac ? node.detailFrac.current : (completed ? 1 : 0),
+      target: node.detailFrac ? node.detailFrac.target : (node.subItems.length || 1),
+      hasDetailFraction: Boolean(node.detailFrac),
+      subItems: node.subItems
+    }
   })
 
   const catalogChallenges = Array.isArray(catalog?.challenges) ? catalog.challenges : []
@@ -338,11 +382,29 @@ export function parseChallengeProfileHtml(html, catalog = null) {
       matchedCount += 1
     }
 
-    const target = item.hasDetailFraction
+    const catSubs = matchedCatalog?.subItems || []
+    const isSingleSubCatalog = catSubs.length === 1
+    const singleSub = isSingleSubCatalog ? catSubs[0] : null
+    const singleSubTarget = singleSub ? Math.max(1, Number(singleSub.targetCount || 1)) : 1
+
+    let target = item.hasDetailFraction
       ? item.target
       : (matchedCatalog?.requiredCount || item.target || 1)
-    const completed = item.completed || (item.hasDetailFraction && item.current >= target)
-    const current = completed ? target : Math.min(target, item.current)
+    if (isSingleSubCatalog && singleSubTarget > 1) {
+      target = (item.hasDetailFraction && item.target > 1) ? item.target : singleSubTarget
+    }
+
+    const completed = item.completed || (item.hasDetailFraction && item.current >= item.target)
+    let current = 0
+    if (completed) {
+      current = target
+    } else if (item.hasDetailFraction) {
+      if (isSingleSubCatalog && singleSubTarget > 1 && item.target === 1) {
+        current = 0
+      } else {
+        current = Math.min(target, Math.max(0, item.current))
+      }
+    }
     if (completed) completedCount += 1
 
     syncedChallenges[String(chIndex)] = {
@@ -352,7 +414,6 @@ export function parseChallengeProfileHtml(html, catalog = null) {
     }
 
     // 对齐子项
-    const catSubs = matchedCatalog?.subItems || []
     const usedSubIds = new Set()
 
     for (let j = 0; j < item.subItems.length; j += 1) {
@@ -394,7 +455,7 @@ export function parseChallengeProfileHtml(html, catalog = null) {
       const subTarget = li.hasExactCount
         ? li.target
         : (matchedSub?.targetCount || li.target || 1)
-      const subCompleted = li.completed || (completed && catSubs.length === target)
+      const subCompleted = li.completed || (completed && (isSingleSubCatalog || catSubs.length === target))
       const subCurrent = subCompleted
         ? subTarget
         : Math.min(subTarget, li.hasExactCount ? li.current : (li.completed ? subTarget : 0))
@@ -405,15 +466,48 @@ export function parseChallengeProfileHtml(html, catalog = null) {
         target: subTarget
       }
 
+      if (isSingleSubCatalog && singleSub && subId === singleSub.id && singleSubTarget > 1) {
+        syncedChallenges[String(chIndex)] = {
+          completed: completed || subCompleted,
+          current: (completed || subCompleted) ? subTarget : subCurrent,
+          target: subTarget
+        }
+      }
+
       // 提取 #33 异界圆满已分配异界天赋点数
       if (chIndex === 33 && subId === '33.1') {
         atlasPoints = subCompleted ? subTarget : (subCurrent > 0 ? subCurrent : atlasPoints)
       }
     }
 
+    // 官网不输出 .items ul li 子项列表时，按大项进度回填单子项（如 #33 136/150）或已完成全选挑战的子项
+    if (item.subItems.length === 0 && catSubs.length > 0) {
+      if (isSingleSubCatalog && singleSub) {
+        const subCompleted = completed || current >= target
+        const subCurrent = subCompleted ? target : Math.min(target, Math.max(0, current))
+        syncedSubItems[singleSub.id] = {
+          completed: subCompleted,
+          current: subCurrent,
+          target
+        }
+        if (chIndex === 33 && singleSub.id === '33.1') {
+          atlasPoints = subCompleted ? target : (subCurrent > 0 ? subCurrent : atlasPoints)
+        }
+      } else if (completed && catSubs.length === Number(matchedCatalog?.requiredCount || 0)) {
+        for (const sub of catSubs) {
+          const subTarget = Math.max(1, Number(sub.targetCount || 1))
+          syncedSubItems[sub.id] = {
+            completed: true,
+            current: subTarget,
+            target: subTarget
+          }
+        }
+      }
+    }
+
     if (chIndex === 33 && atlasPoints === null) {
       if (completed) {
-        atlasPoints = 150
+        atlasPoints = target >= 100 ? target : 150
       } else if (item.hasDetailFraction && item.target >= 100 && item.current > 0) {
         atlasPoints = item.current
       }

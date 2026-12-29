@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url'
 import { createPinia, setActivePinia } from 'pinia'
 
 import { buildAtlasGraph } from '../src/utils/atlasTree/index.js'
+import { parseChallengeProfileHtml } from '../shared/challengeProfileParser.js'
 import { useAtlasTreeStore } from '../src/stores/atlasTree.js'
 import {
   CHALLENGES_STORAGE_KEY,
@@ -399,4 +400,121 @@ test('Challenges Store：双服同步、#33 点数自动提取、手动勾选即
   assert.equal(restoredStore.effectiveAtlasBudget, 132)
   assert.equal(restoredStore.getMechanicPreference('ultimatum'), 'excluded')
   assert.equal(restoredStore.getMechanicPreference('breach'), 'preferred')
+})
+
+test('Challenges Store 实机 16/40 回归: #6/#16 完成态保留、#33 136/150 对齐、手动取消与恢复同步态', async () => {
+  setActivePinia(createPinia())
+  const challengeStorage = createMemoryStorage()
+  const atlasStorage = createMemoryStorage()
+  const atlasStore = useAtlasTreeStore()
+  await atlasStore.ensureLoaded({
+    graphOverride: ATLAS_GRAPH,
+    storageOverride: atlasStorage,
+    skipAutoMarketLoad: true
+  })
+
+  const store = useChallengesStore()
+  await store.ensureLoaded({
+    catalogOverride: CATALOG,
+    rulesOverride: RULES,
+    graphOverride: ATLAS_GRAPH,
+    storageOverride: challengeStorage,
+    skipAutoMarketLoad: true
+  })
+
+  // 构造真实官网 16/40 HTML：#6/#16 无 .completion-detail、无 .items、无 incomplete；#33 为 incomplete + 136/150 + 无 .items
+  const doneSet = new Set([1, 2, 3, 4, 5, 6, 7, 10, 11, 15, 16, 17, 19, 20, 22, 25])
+  const blocks = CATALOG.challenges.map((ch) => {
+    const done = doneSet.has(ch.index)
+    const cls = done ? 'achievement' : 'achievement incomplete'
+    if (ch.index === 6 || ch.index === 16) {
+      return `<div class="${cls}"><h2>${ch.titleCn}</h2><div class="detail">${ch.descCn}</div></div>`
+    }
+    if (ch.index === 33) {
+      return `<div class="${cls}"><h2>${ch.titleCn} <span class="completion-detail">136/150</span></h2><div class="detail">${ch.descCn}</div></div>`
+    }
+    const detail = `${done ? ch.requiredCount : 0}/${ch.requiredCount}`
+    const subHtml = ch.subItems.length > 0
+      ? `<div class="items"><ul>${ch.subItems.map((s) => `<li class="${done ? 'finished' : ''}">${s.textCn}</li>`).join('')}</ul></div>`
+      : ''
+    return `<div class="${cls}"><h2>${ch.titleCn} <span class="completion-detail">${detail}</span></h2>${subHtml}</div>`
+  }).join('\n')
+  const officialHtml = `<!doctype html><html><body><select name="season"><option value="巫会" selected>巫会</option></select><div class="achievement-list">${blocks}</div></body></html>`
+
+  const parsed = parseChallengeProfileHtml(officialHtml, CATALOG)
+  const syncRes = await store.syncFromOfficial({
+    syncImpl: async () => ({
+      ...parsed,
+      syncedAt: '2026-12-29T12:00:00.000Z',
+      accountName: 'RealPlayer#0001'
+    })
+  })
+
+  assert.equal(syncRes.ok, true)
+  assert.equal(store.summary.completedChallenges, 16)
+  assert.equal(store.summary.remainingChallenges, 24)
+  assert.equal(store.effectiveAtlasBudget, 136)
+
+  // #6 与 #16 处于已完成态且不出现在未完成跟跑波次
+  const ch6 = store.challenges.find((c) => c.index === 6)
+  const ch16 = store.challenges.find((c) => c.index === 16)
+  assert.equal(ch6.completed, true)
+  assert.equal(ch6.current, 1)
+  assert.equal(ch6.target, 1)
+  assert.equal(ch16.completed, true)
+  assert.equal(ch16.current, 1)
+  assert.equal(ch16.target, 1)
+  assert.equal(store.quickSteps.some((s) => s.challengeIndex === 6 || s.challengeIndex === 16), false)
+  assert.equal(
+    store.waves.some((w) => w.targets.some((t) => t.challengeIndex === 6 || t.challengeIndex === 16)),
+    false
+  )
+
+  // #33 异界圆满大项、子项与波次卡片全部统一 136/150、差 14、预计 7 图（< 75）
+  const ch33 = store.challenges.find((c) => c.index === 33)
+  assert.equal(ch33.completed, false)
+  assert.equal(ch33.current, 136)
+  assert.equal(ch33.target, 150)
+  assert.equal(ch33.remaining, 14)
+  assert.equal(ch33.subItems[0].current, 136)
+  assert.equal(ch33.subItems[0].target, 150)
+  assert.equal(ch33.subItems[0].remaining, 14)
+
+  const atlasWave = store.waves.find((w) => w.id === 'wave_cleanup_atlas_33')
+  assert.ok(atlasWave)
+  assert.equal(atlasWave.estimatedMaps, 7)
+  assert.equal(atlasWave.targets[0].current, 136)
+  assert.equal(atlasWave.targets[0].target, 150)
+  assert.equal(atlasWave.targets[0].remaining, 14)
+  assert.equal(atlasWave.targets[0].subItems[0].current, 136)
+  assert.equal(atlasWave.targets[0].subItems[0].remaining, 14)
+
+  // 手动取消已完成的 #6/#16（手动覆盖优先）
+  store.toggleChallenge(6, false)
+  store.toggleChallenge(16, false)
+  assert.equal(store.summary.completedChallenges, 14)
+  assert.equal(store.manualOverrideCount, 2)
+  assert.equal(store.challenges.find((c) => c.index === 6).completed, false)
+  assert.equal(store.challenges.find((c) => c.index === 16).completed, false)
+  assert.equal(store.quickSteps.some((s) => s.challengeIndex === 6), true)
+
+  // 单子项 #33 手动勾选大项 / 取消子项联动一致，且一键恢复同步态后精确还原
+  store.toggleChallenge(33, true)
+  assert.equal(store.challenges.find((c) => c.index === 33).completed, true)
+  assert.equal(store.challenges.find((c) => c.index === 33).current, 150)
+  assert.equal(store.challenges.find((c) => c.index === 33).subItems[0].completed, true)
+  assert.equal(store.waves.some((w) => w.id === 'wave_cleanup_atlas_33'), false)
+
+  store.toggleSubItem(33, '33.1', false)
+  assert.equal(store.challenges.find((c) => c.index === 33).completed, false)
+  assert.equal(store.challenges.find((c) => c.index === 33).current, 136)
+  assert.equal(store.challenges.find((c) => c.index === 33).subItems[0].current, 136)
+  assert.equal(store.waves.find((w) => w.id === 'wave_cleanup_atlas_33')?.estimatedMaps, 7)
+
+  store.resetAllManualOverrides()
+  assert.equal(store.manualOverrideCount, 0)
+  assert.equal(store.summary.completedChallenges, 16)
+  assert.equal(store.challenges.find((c) => c.index === 6).completed, true)
+  assert.equal(store.challenges.find((c) => c.index === 16).completed, true)
+  assert.equal(store.challenges.find((c) => c.index === 33).current, 136)
 })

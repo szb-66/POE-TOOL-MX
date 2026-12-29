@@ -313,14 +313,25 @@ export const useChallengesStore = defineStore('challenges', () => {
     const nextChallenges = { ...manualOverrides.value.challenges }
     const nextSubItems = { ...manualOverrides.value.subItems }
 
+    // 单子项挑战（如 #33）大项与唯一子项同源，切换大项时清理子项冗余覆盖
+    const isSingleSub = (currentItem?.subItems || []).length === 1
+    if (isSingleSub) {
+      delete nextSubItems[currentItem.subItems[0].id]
+    }
+
     // 同步态下如果勾选结果刚好与同步态一致且无子项覆盖，则清理冗余覆盖保持干净
     const syncEntry = syncedData.value.challenges?.[idxKey]
+    const syncSubEntry = isSingleSub
+      ? syncedData.value.subItems?.[currentItem.subItems[0].id]
+      : null
+    const hasSyncedState = Boolean(syncEntry || syncSubEntry)
+    const syncedCompleted = Boolean(syncEntry?.completed) || Boolean(syncSubEntry?.completed)
     const hasSubOverrides = (currentItem?.subItems || []).some((s) =>
       Object.prototype.hasOwnProperty.call(nextSubItems, s.id)
     )
-    if (syncEntry && Boolean(syncEntry.completed) === targetState && !hasSubOverrides) {
+    if (hasSyncedState && syncedCompleted === targetState && !hasSubOverrides) {
       delete nextChallenges[idxKey]
-    } else if (!syncEntry && targetState === false && !hasSubOverrides) {
+    } else if (!hasSyncedState && targetState === false && !hasSubOverrides) {
       delete nextChallenges[idxKey]
     } else {
       nextChallenges[idxKey] = targetState
@@ -349,8 +360,21 @@ export const useChallengesStore = defineStore('challenges', () => {
     }
 
     const syncSub = syncedData.value.subItems?.[key]
-    const syncDone = Boolean(syncSub?.completed)
-    if ((syncSub && syncDone === targetState) || (!syncSub && targetState === false)) {
+    const syncParent = syncedData.value.challenges?.[idxKey]
+    const catalogCh = catalog.value?.challenges?.find((c) => c.index === Number(challengeIndex))
+    const isSingleSub = (parent?.subItems?.length || 0) === 1
+    const isAllRequired =
+      Boolean(catalogCh) &&
+      (catalogCh.subItems?.length || 0) > 0 &&
+      catalogCh.subItems.length === Number(catalogCh.requiredCount || 0)
+    const hasSyncedSubState = Boolean(
+      syncSub || (syncParent && (isSingleSub || (isAllRequired && syncParent.completed)))
+    )
+    const syncDone = Boolean(syncSub?.completed) || Boolean(
+      !syncSub && syncParent?.completed && (isSingleSub || isAllRequired)
+    )
+
+    if ((hasSyncedSubState && syncDone === targetState) || (!hasSyncedSubState && targetState === false)) {
       delete nextSubItems[key]
     } else {
       nextSubItems[key] = targetState

@@ -147,9 +147,6 @@ function toggleExpand(index) {
 }
 
 function formatChallengeRatio(ch) {
-  if (ch.index === 33 && ch.subItems?.[0]?.target > 1) {
-    return `${ch.subItems[0].current}/${ch.subItems[0].target}`
-  }
   return `${ch.current}/${ch.target}`
 }
 
