@@ -122,7 +122,11 @@
             </div>
 
             <div class="guide-cards">
-              <ChallengeQuickStepList :steps="store.quickSteps" />
+              <ChallengeQuickStepList
+                :steps="store.quickSteps"
+                @toggle-sub="handleToggleSub"
+                @toggle-challenge="handleToggleChallenge"
+              />
 
               <ChallengeWaveCard
                 v-for="wave in store.waves"
@@ -214,6 +218,14 @@ const budgetTooltip = computed(() => {
 function handleBudgetChange(val) {
   if (val == null) return
   store.setAtlasBudget(val)
+}
+
+function handleToggleSub(challengeIndex, subId, completed) {
+  store.toggleSubItem(challengeIndex, subId, completed)
+}
+
+function handleToggleChallenge(challengeIndex, completed) {
+  store.toggleChallenge(challengeIndex, completed)
 }
 
 async function handleSync() {

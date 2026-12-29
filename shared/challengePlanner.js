@@ -681,7 +681,10 @@ function buildTargetEntry(ch, rule, { subIds = null, role = 'primary', rulesInde
           completed: s.completed,
           ratePerMap: positiveFinite(sr?.ratePerMap) || 1,
           estimatedMaps: estimateSubMaps(s, sr),
-          mechanicId: sr?.mechanicId || rule?.mechanicId || null
+          mechanicId: sr?.mechanicId || rule?.mechanicId || null,
+          tipCn: sr?.tipCn || '',
+          tipEn: sr?.tipEn || '',
+          tip: isEn ? (sr?.tipEn || sr?.tipCn || '') : (sr?.tipCn || '')
         }
       })
   }

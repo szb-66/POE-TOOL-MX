@@ -35,7 +35,23 @@
         { "targetIndex": 6, "relation": "feeds", "noteCn": "放满柳条人槽位同步完成 #6", "noteEn": "Filling Wickerman slots also progresses #6" }
       ],
       "tipCn": "开荒遇巫会雕像激活 1 个命运击杀传奇怪，并将掉落内脏装入柳条人。",
-      "tipEn": "Invoke 1 Fate on a Unique monster and slot a dropped Viscera into your Wickerman."
+      "tipEn": "Invoke 1 Fate on a Unique monster and slot a dropped Viscera into your Wickerman.",
+      "subRules": [
+        {
+          "subId": "2.1",
+          "mechanicId": "covens",
+          "difficulty": 1,
+          "tipCn": "遇巫会雕像点亮任意 1 个命运再击杀传奇怪",
+          "tipEn": "Activate any 1 Fate at a Coven statue before killing a Unique monster"
+        },
+        {
+          "subId": "2.2",
+          "mechanicId": "covens",
+          "difficulty": 1,
+          "tipCn": "捡起掉落的内脏装入柳条人任意槽位",
+          "tipEn": "Slot any dropped Viscera into your Wickerman"
+        }
+      ]
     },
     {
       "index": 3,
@@ -51,7 +67,37 @@
       "atlasBinding": null,
       "synergyLinks": [],
       "tipCn": "3 瓶同级红/蓝药升级；铁戒+任意红/绿/蓝技能石换单抗戒；琥珀/翠玉/海玉项链任二+蜕变石换双属性项链。",
-      "tipEn": "Vendor 3 same-tier life/mana flasks; Iron Ring + colored gem for resist ring; 2 attribute amulets + Transmute for dual amulet."
+      "tipEn": "Vendor 3 same-tier life/mana flasks; Iron Ring + colored gem for resist ring; 2 attribute amulets + Transmute for dual amulet.",
+      "subRules": [
+        {
+          "subId": "3.1",
+          "mechanicId": null,
+          "difficulty": 1,
+          "tipCn": "3 瓶同级生命药剂卖商店升级",
+          "tipEn": "Vendor 3 identical-tier Life Flasks to upgrade"
+        },
+        {
+          "subId": "3.2",
+          "mechanicId": null,
+          "difficulty": 1,
+          "tipCn": "3 瓶同级魔力药剂卖商店升级",
+          "tipEn": "Vendor 3 identical-tier Mana Flasks to upgrade"
+        },
+        {
+          "subId": "3.3",
+          "mechanicId": null,
+          "difficulty": 1,
+          "tipCn": "铁戒指 + 任意红 / 绿 / 蓝技能石卖商店",
+          "tipEn": "Vendor an Iron Ring + any Red/Green/Blue skill gem"
+        },
+        {
+          "subId": "3.4",
+          "mechanicId": null,
+          "difficulty": 1,
+          "tipCn": "琥珀 / 翠玉 / 海玉项链任选其二 + 蜕变石卖商店",
+          "tipEn": "Vendor any 2 attribute amulets + Orb of Transmutation"
+        }
+      ]
     },
     {
       "index": 4,
@@ -85,7 +131,17 @@
         { "targetIndex": 10, "relation": "feeds", "noteCn": "每次击杀命运强化神灵同步计入 #10", "noteEn": "Each Fate-empowered Pantheon kill also counts for #10" }
       ],
       "tipCn": "在剧情对应章节或对应异界地图中先点至少 1 个命运再击杀 8 位次神，补漏直接回剧情 10 秒速杀。",
-      "tipEn": "Invoke at least 1 Fate before killing each of the 8 minor Pantheon gods in campaign or maps."
+      "tipEn": "Invoke at least 1 Fate before killing each of the 8 minor Pantheon gods in campaign or maps.",
+      "subRules": [
+        { "subId": "5.1", "mechanicId": "covens", "difficulty": 1, "tipCn": "第 6 章「卡鲁要塞」，先点 1 个命运再击杀", "tipEn": "Act 6: The Karui Fortress (invoke 1+ Fate first)" },
+        { "subId": "5.2", "mechanicId": "covens", "difficulty": 1, "tipCn": "第 6 章「监狱大门」，先点 1 个命运再击杀", "tipEn": "Act 6: Prisoner's Gate (invoke 1+ Fate first)" },
+        { "subId": "5.3", "mechanicId": "covens", "difficulty": 1, "tipCn": "第 6 章「湿地」，先点 1 个命运再击杀", "tipEn": "Act 6: The Wetlands (invoke 1+ Fate first)" },
+        { "subId": "5.4", "mechanicId": "covens", "difficulty": 1, "tipCn": "第 7 章「灰原」，先点 1 个命运再击杀", "tipEn": "Act 7: The Ashen Fields (invoke 1+ Fate first)" },
+        { "subId": "5.5", "mechanicId": "covens", "difficulty": 1, "tipCn": "第 7 章「惊魂树洞」，先点 1 个命运再击杀", "tipEn": "Act 7: The Dread Thicket (invoke 1+ Fate first)" },
+        { "subId": "5.6", "mechanicId": "covens", "difficulty": 1, "tipCn": "第 8 章「贵族花园」，先点 1 个命运再击杀", "tipEn": "Act 8: The High Gardens (invoke 1+ Fate first)" },
+        { "subId": "5.7", "mechanicId": "covens", "difficulty": 1, "tipCn": "第 9 章「绿洲」，先点 1 个命运再击杀", "tipEn": "Act 9: The Oasis (invoke 1+ Fate first)" },
+        { "subId": "5.8", "mechanicId": "covens", "difficulty": 1, "tipCn": "第 9 章「采石场」，先点 1 个命运再击杀", "tipEn": "Act 9: The Quarry (invoke 1+ Fate first)" }
+      ]
     },
     {
       "index": 6,
@@ -803,7 +859,26 @@
         { "targetIndex": 25, "targetSubId": "25.1", "relation": "feeds", "noteCn": "使用瓦尔宝珠同步计入 #25.1", "noteEn": "Using Vaal Orbs also progresses #25.1" }
       ],
       "tipCn": "直接点前 12 种最便宜通货（机会/重铸/链结/工匠/幻色/瓦尔/剥离/富豪/混沌/崇高/祝福/远古），工艺台也算数，无需碰魔镜/发辫。",
-      "tipEn": "Use the 12 cheapest currencies (Chance through Ancient Orb); bench crafts count—skip Lock/Mirror."
+      "tipEn": "Use the 12 cheapest currencies (Chance through Ancient Orb); bench crafts count—skip Lock/Mirror.",
+      "subRules": [
+        { "subId": "15.1", "mechanicId": null, "difficulty": 1, "tipCn": "点任意普通底材或工艺台使用", "tipEn": "Use on any normal base or via Crafting Bench" },
+        { "subId": "15.2", "mechanicId": null, "difficulty": 1, "tipCn": "洗白任意魔法 / 稀有装备或工艺台使用", "tipEn": "Scour any magic/rare item or use via Crafting Bench" },
+        { "subId": "15.3", "mechanicId": null, "difficulty": 1, "tipCn": "点任意多孔装备或工艺台使用", "tipEn": "Use on any socketed item or via Crafting Bench" },
+        { "subId": "15.4", "mechanicId": null, "difficulty": 1, "tipCn": "点任意装备或工艺台洗孔数", "tipEn": "Use on any gear or via Crafting Bench" },
+        { "subId": "15.5", "mechanicId": null, "difficulty": 1, "tipCn": "点任意装备或工艺台洗孔色", "tipEn": "Use on any gear or via Crafting Bench" },
+        { "subId": "15.6", "mechanicId": null, "difficulty": 1, "synergyLinks": [{ "targetIndex": 25, "targetSubId": "25.1", "relation": "feeds" }], "tipCn": "瓦地图 / 技能石（同步推进 #25.1）", "tipEn": "Corrupt a map or gem (progresses #25.1)" },
+        { "subId": "15.7", "mechanicId": null, "difficulty": 1, "tipCn": "点任意淘汰稀有装备剥离词缀", "tipEn": "Use on any spare rare item" },
+        { "subId": "15.8", "mechanicId": null, "difficulty": 1, "tipCn": "升级任意魔法装备或工艺台使用", "tipEn": "Upgrade any magic item or via Crafting Bench" },
+        { "subId": "15.9", "mechanicId": null, "difficulty": 1, "tipCn": "洗地图 / 装备或工艺台使用", "tipEn": "Reroll a map/item or use via Crafting Bench" },
+        { "subId": "15.10", "mechanicId": null, "difficulty": 1, "tipCn": "点不满 6 词稀有装备或工艺台使用", "tipEn": "Use on a <6-mod rare or via Crafting Bench" },
+        { "subId": "15.11", "mechanicId": null, "difficulty": 1, "tipCn": "点任意带数值基底的戒指 / 护身符", "tipEn": "Use on any ring/amulet with a rolled implicit" },
+        { "subId": "15.12", "mechanicId": null, "difficulty": 1, "tipCn": "点任意 1C 低价传奇装备", "tipEn": "Use on any cheap unique item" },
+        { "subId": "15.13", "mechanicId": null, "difficulty": 3, "tipCn": "造价偏高，优先用前 12 种替代", "tipEn": "Pricey; prefer the 12 cheaper currencies" },
+        { "subId": "15.14", "mechanicId": null, "difficulty": 4, "tipCn": "高价通货，推荐跳过", "tipEn": "Expensive currency; recommended to skip" },
+        { "subId": "15.15", "mechanicId": null, "difficulty": 3, "tipCn": "偏贵，优先用前 12 种替代", "tipEn": "Costly; prefer the 12 cheaper currencies" },
+        { "subId": "15.16", "mechanicId": null, "difficulty": 5, "tipCn": "极高价通货，直接跳过", "tipEn": "Extremely expensive; skip" },
+        { "subId": "15.17", "mechanicId": null, "difficulty": 5, "tipCn": "魔镜，直接跳过", "tipEn": "Mirror-tier cost; skip" }
+      ]
     },
     {
       "index": 16,
@@ -839,7 +914,14 @@
         { "targetIndex": 28, "relation": "feeds", "noteCn": "获取血脉等阶可结合 #28 赛季首领一并完成", "noteEn": "Unlocking a Bloodline Class can overlap with #28 boss kills" }
       ],
       "tipCn": "完成 4 次帝王迷宫升华，并在对应赛季终局遭遇中解锁任意 1 个血脉等阶。",
-      "tipEn": "Complete all 4 Labyrinth ascendancies and unlock any Bloodline Class."
+      "tipEn": "Complete all 4 Labyrinth ascendancies and unlock any Bloodline Class.",
+      "subRules": [
+        { "subId": "17.1", "mechanicId": "labyrinth", "difficulty": 1, "tipCn": "通关普通帝王迷宫并点击升华祭坛", "tipEn": "Clear Normal Labyrinth and use the Ascendancy altar" },
+        { "subId": "17.2", "mechanicId": "labyrinth", "difficulty": 1, "tipCn": "通关残酷帝王迷宫并点击升华祭坛", "tipEn": "Clear Cruel Labyrinth and use the Ascendancy altar" },
+        { "subId": "17.3", "mechanicId": "labyrinth", "difficulty": 1, "tipCn": "通关无情帝王迷宫并点击升华祭坛", "tipEn": "Clear Merciless Labyrinth and use the Ascendancy altar" },
+        { "subId": "17.4", "mechanicId": "labyrinth", "difficulty": 2, "tipCn": "放 1 枚女神祭品通关终极迷宫并点击祭坛", "tipEn": "Use an Offering to the Goddess to clear Eternal Lab" },
+        { "subId": "17.5", "mechanicId": null, "difficulty": 2, "synergyLinks": [{ "targetIndex": 28, "relation": "feeds" }], "tipCn": "击败任意血脉对应赛季首领后激活（同步推进 #28）", "tipEn": "Defeat any Bloodline league boss and activate (with #28)" }
+      ]
     },
     {
       "index": 18,
@@ -876,7 +958,24 @@
         { "targetIndex": 25, "targetSubId": "25.5", "relation": "feeds", "noteCn": "兑换 15 套奖励腐化物品的廉价命运卡可一举推进 #19.2 与 #25.5", "noteEn": "Turning in 15 cheap corrupted-reward div card sets progresses both #19.2 and #25.5" }
       ],
       "tipCn": "买 100 张未知命运卡连点打开，再收 50 套廉价命运卡（其中 15 套选腐化奖励卡同步完成 #25.5）。",
-      "tipEn": "Open 100 Stacked Decks and turn in 50 cheap card sets (pick 15 corrupted-reward sets for #25.5)."
+      "tipEn": "Open 100 Stacked Decks and turn in 50 cheap card sets (pick 15 corrupted-reward sets for #25.5).",
+      "subRules": [
+        {
+          "subId": "19.1",
+          "mechanicId": "divination",
+          "difficulty": 1,
+          "tipCn": "市集买 100 张未知命运卡连点打开",
+          "tipEn": "Buy 100 Stacked Decks and open in bulk"
+        },
+        {
+          "subId": "19.2",
+          "mechanicId": "divination",
+          "difficulty": 1,
+          "synergyLinks": [{ "targetIndex": 25, "targetSubId": "25.5", "relation": "feeds" }],
+          "tipCn": "收 50 套廉价命运卡（其中 15 套选腐化奖励卡同步完成 #25.5）",
+          "tipEn": "Turn in 50 cheap card sets (pick 15 corrupted-reward sets for #25.5)"
+        }
+      ]
     },
     {
       "index": 20,
@@ -892,7 +991,37 @@
       "atlasBinding": null,
       "synergyLinks": [],
       "tipCn": "3 张同图 T15 换 T16；3 张任意传奇装备/配方换传奇；全套同势力稀有装换崇高碎片/势力物；5 件同底材同势力换势力底材。",
-      "tipEn": "Vendor 3 identical T15s for T16; 5 same-base influenced items for influenced item; unique vendor recipe; full influenced set for Exalted Shards/Orb."
+      "tipEn": "Vendor 3 identical T15s for T16; 5 same-base influenced items for influenced item; unique vendor recipe; full influenced set for Exalted Shards/Orb.",
+      "subRules": [
+        {
+          "subId": "20.1",
+          "mechanicId": null,
+          "difficulty": 1,
+          "tipCn": "3 张同名 T15 地图卖商店换 T16",
+          "tipEn": "Vendor 3 identical T15 maps for a T16 map"
+        },
+        {
+          "subId": "20.2",
+          "mechanicId": null,
+          "difficulty": 1,
+          "tipCn": "3 件同名传奇装备卖商店换新传奇（或任意传奇配方）",
+          "tipEn": "Vendor 3 identical Uniques (or any Unique vendor recipe)"
+        },
+        {
+          "subId": "20.3",
+          "mechanicId": null,
+          "difficulty": 1,
+          "tipCn": "5 件同底材同势力稀有装备卖商店换势力底材",
+          "tipEn": "Vendor 5 rare items of the same base and influence"
+        },
+        {
+          "subId": "20.4",
+          "mechanicId": null,
+          "difficulty": 2,
+          "tipCn": "全套同势力稀有装备卖商店换崇高石 / 崇高碎片",
+          "tipEn": "Vendor a full set of same-influence rare gear"
+        }
+      ]
     },
     {
       "index": 21,
@@ -946,7 +1075,26 @@
         { "targetIndex": 37, "relation": "fed_by", "noteCn": "刷 #37 梦魇图同样掉落梦魇内脏", "noteEn": "Nightmare maps in #37 also drop Nightmare Viscera" }
       ],
       "tipCn": "刷 #30 塑界/裂界/征服者守卫图顺手捡 8 种不同首领头颅，挨个放进柳条人即刻点亮（也可直接市集买便宜头颅）。",
-      "tipEn": "Slot 8 Guardian/Conqueror Viscera dropped while running #30 (or buy cheap ones to slot and swap)."
+      "tipEn": "Slot 8 Guardian/Conqueror Viscera dropped while running #30 (or buy cheap ones to slot and swap).",
+      "subRules": [
+        { "subId": "22.1", "mechanicId": "covens", "difficulty": 1, "tipCn": "塑界守卫掉落或市集低价收（同步 #30）", "tipEn": "Shaper Guardian drop or buy cheap (with #30)" },
+        { "subId": "22.2", "mechanicId": "covens", "difficulty": 1, "tipCn": "塑界守卫掉落或市集低价收（同步 #30）", "tipEn": "Shaper Guardian drop or buy cheap (with #30)" },
+        { "subId": "22.3", "mechanicId": "covens", "difficulty": 1, "tipCn": "塑界守卫掉落或市集低价收（同步 #30）", "tipEn": "Shaper Guardian drop or buy cheap (with #30)" },
+        { "subId": "22.4", "mechanicId": "covens", "difficulty": 1, "tipCn": "塑界守卫掉落或市集低价收（同步 #30）", "tipEn": "Shaper Guardian drop or buy cheap (with #30)" },
+        { "subId": "22.5", "mechanicId": "covens", "difficulty": 1, "tipCn": "裂界守卫掉落或市集低价收（同步 #30）", "tipEn": "Elder Guardian drop or buy cheap (with #30)" },
+        { "subId": "22.6", "mechanicId": "covens", "difficulty": 1, "tipCn": "裂界守卫掉落或市集低价收（同步 #30）", "tipEn": "Elder Guardian drop or buy cheap (with #30)" },
+        { "subId": "22.7", "mechanicId": "covens", "difficulty": 1, "tipCn": "裂界守卫掉落或市集低价收（同步 #30）", "tipEn": "Elder Guardian drop or buy cheap (with #30)" },
+        { "subId": "22.8", "mechanicId": "covens", "difficulty": 1, "tipCn": "裂界守卫掉落或市集低价收（同步 #30）", "tipEn": "Elder Guardian drop or buy cheap (with #30)" },
+        { "subId": "22.9", "mechanicId": "covens", "difficulty": 1, "tipCn": "征服者掉落或市集低价收（同步 #30）", "tipEn": "Conqueror drop or buy cheap (with #30)" },
+        { "subId": "22.10", "mechanicId": "covens", "difficulty": 1, "tipCn": "征服者掉落或市集低价收（同步 #30）", "tipEn": "Conqueror drop or buy cheap (with #30)" },
+        { "subId": "22.11", "mechanicId": "covens", "difficulty": 1, "tipCn": "征服者掉落或市集低价收（同步 #30）", "tipEn": "Conqueror drop or buy cheap (with #30)" },
+        { "subId": "22.12", "mechanicId": "covens", "difficulty": 1, "tipCn": "征服者掉落或市集低价收（同步 #30）", "tipEn": "Conqueror drop or buy cheap (with #30)" },
+        { "subId": "22.13", "mechanicId": "covens", "difficulty": 3, "tipCn": "T17 梦魇首领掉落或市集购买（同步 #37）", "tipEn": "T17 Nightmare boss drop or buy (with #37)" },
+        { "subId": "22.14", "mechanicId": "covens", "difficulty": 3, "tipCn": "T17 梦魇首领掉落或市集购买（同步 #37）", "tipEn": "T17 Nightmare boss drop or buy (with #37)" },
+        { "subId": "22.15", "mechanicId": "covens", "difficulty": 3, "tipCn": "T17 梦魇首领掉落或市集购买（同步 #37）", "tipEn": "T17 Nightmare boss drop or buy (with #37)" },
+        { "subId": "22.16", "mechanicId": "covens", "difficulty": 3, "tipCn": "T17 梦魇首领掉落或市集购买（同步 #37）", "tipEn": "T17 Nightmare boss drop or buy (with #37)" },
+        { "subId": "22.17", "mechanicId": "covens", "difficulty": 3, "tipCn": "T17 梦魇首领掉落或市集购买（同步 #37）", "tipEn": "T17 Nightmare boss drop or buy (with #37)" }
+      ]
     },
     {
       "index": 23,
@@ -1005,16 +1153,17 @@
       "tipCn": "5 选 3 最省钱组合：瓦尔宝珠 x20（洗地图即完成）+ 廉价污秽通货 x20 + 兑换 15 套廉价腐化命运卡（同步推进 #19.2）。",
       "tipEn": "Cheapest 3 of 5: Vaal Orbs x20 (corrupting maps) + cheap Tainted Currency x20 + 15 cheap corrupted div card sets (synergizes with #19.2).",
       "subRules": [
-        { "subId": "25.1", "mechanicId": null, "difficulty": 1, "tipCn": "瓦地图/技能石 20 次即可。" },
-        { "subId": "25.2", "mechanicId": null, "difficulty": 3, "tipCn": "需 3 颗无常瓦尔宝珠，造价较高可跳过。" },
-        { "subId": "25.3", "mechanicId": null, "difficulty": 1, "tipCn": "买 20 颗最便宜的污秽护甲片/磨刀石点在腐化装备上。" },
-        { "subId": "25.4", "mechanicId": "incursion", "difficulty": 3, "tipCn": "跑 5 次双瓦房或双腐宝石房。" },
+        { "subId": "25.1", "mechanicId": null, "difficulty": 1, "tipCn": "瓦地图 / 技能石 20 次即可", "tipEn": "Corrupt 20 maps or gems with Vaal Orbs" },
+        { "subId": "25.2", "mechanicId": null, "difficulty": 3, "tipCn": "需 3 颗无常瓦尔宝珠，造价较高可跳过", "tipEn": "Uses 3 Volatile Vaal Orbs; pricey, skip if possible" },
+        { "subId": "25.3", "mechanicId": null, "difficulty": 1, "tipCn": "买 20 颗廉价污秽护甲片 / 磨刀石点腐化装备", "tipEn": "Spam 20 cheap Tainted Scraps/Whetstones on corrupted gear" },
+        { "subId": "25.4", "mechanicId": "incursion", "difficulty": 3, "tipCn": "跑 5 次双瓦房或双腐宝石房", "tipEn": "Use 5 Locus of Corruption or Doryani's Institute altars" },
         {
           "subId": "25.5",
           "mechanicId": "divination",
           "difficulty": 1,
           "synergyLinks": [{ "targetIndex": 19, "targetSubId": "19.2", "relation": "feeds" }],
-          "tipCn": "换 15 套最便宜的腐化奖励命运卡，同时给 #19.2 计 15 次。"
+          "tipCn": "换 15 套廉价腐化奖励命运卡（同步推进 #19.2）",
+          "tipEn": "Turn in 15 cheap corrupted-reward div card sets (progresses #19.2)"
         }
       ]
     },

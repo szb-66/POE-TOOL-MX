@@ -615,6 +615,99 @@ test('buildChallengeGuidePlan: quickSteps 与 wave.targets（含主推进与顺�
   }
 })
 
+test('buildChallengeGuidePlan: quickSteps 分子项透出(#20/#25/#15/#6)、子项双语提示与勾选实时收口', () => {
+  const progressState = {
+    synced: {
+      challenges: {
+        '20': { completed: false, current: 1, target: 4 },
+        '25': { completed: false, current: 1, target: 3 }
+      },
+      subItems: {
+        '20.2': { completed: true, current: 1, target: 1 },
+        '25.1': { completed: true, current: 20, target: 20 },
+        '25.5': { completed: false, current: 1, target: 15 }
+      }
+    }
+  }
+
+  for (const lang of ['zh', 'en']) {
+    const plan = buildChallengeGuidePlan({
+      catalog: CATALOG,
+      rules: RULES,
+      progressState,
+      atlasGraph: ATLAS_GRAPH,
+      itemPrices: SAMPLE_THREAD_PRICES,
+      lang
+    })
+
+    // 1. 全完成型 #20 小贩出品 II：1/4 已完成 -> 透出剩余 3 个未完成子项与对应子项级提示
+    const step20 = plan.quickSteps.find((s) => s.challengeIndex === 20)
+    assert.ok(step20, `${lang}: quickSteps 应包含 #20`)
+    assert.equal(step20.current, 1)
+    assert.equal(step20.target, 4)
+    assert.deepEqual(step20.subItems.map((s) => s.id), ['20.1', '20.3', '20.4'])
+    for (const sub of step20.subItems) {
+      assert.equal(sub.completed, false)
+      assert.ok(sub.text.length > 0)
+      assert.ok(sub.tip.length > 0, `${lang}: #20 子项 ${sub.id} 应透出专属简短提示`)
+      assert.equal(sub.tip, lang === 'en' ? sub.tipEn : sub.tipCn)
+    }
+
+    // 2. 多选型 #25 腐化共谋 (5 选 3)：已完成 25.1 (1/3)，25.5 有进度 (1/15) -> 优选剩余 2 项含 25.5 与 25.3
+    const step25 = plan.quickSteps.find((s) => s.challengeIndex === 25)
+    assert.ok(step25, `${lang}: quickSteps 应包含 #25`)
+    assert.equal(step25.current, 1)
+    assert.equal(step25.target, 3)
+    assert.equal(step25.subItems.length, 2)
+    assert.deepEqual(step25.subItems.map((s) => s.id), ['25.3', '25.5'])
+    const sub25_5 = step25.subItems.find((s) => s.id === '25.5')
+    assert.equal(sub25_5.current, 1)
+    assert.equal(sub25_5.target, 15)
+    assert.equal(sub25_5.remaining, 14)
+    assert.ok(sub25_5.tip.length > 0)
+
+    // 3. 多选型 #15 玩转通货 (17 选 12)：优选最便宜前 12 种，避开高价神圣/破溃/发辫/魔镜
+    const step15 = plan.quickSteps.find((s) => s.challengeIndex === 15)
+    assert.ok(step15)
+    assert.equal(step15.subItems.length, 12)
+    assert.equal(step15.subItems.some((s) => ['15.13', '15.14', '15.15', '15.16', '15.17'].includes(s.id)), false)
+
+    // 4. 无子项单次达成 #6 五脏俱全：subItems 为空数组
+    const step6 = plan.quickSteps.find((s) => s.challengeIndex === 6)
+    assert.ok(step6)
+    assert.deepEqual(step6.subItems, [])
+  }
+
+  // 5. 手动勾选 #20.1 后从 quickSteps 实时移除 20.1；全部勾完后收口整个 #20
+  const afterOneSub = buildChallengeGuidePlan({
+    catalog: CATALOG,
+    rules: RULES,
+    progressState: {
+      ...progressState,
+      manualOverrides: { subItems: { '20.1': true } }
+    },
+    atlasGraph: ATLAS_GRAPH,
+    itemPrices: SAMPLE_THREAD_PRICES,
+    lang: 'zh'
+  })
+  const step20AfterOne = afterOneSub.quickSteps.find((s) => s.challengeIndex === 20)
+  assert.equal(step20AfterOne.current, 2)
+  assert.deepEqual(step20AfterOne.subItems.map((s) => s.id), ['20.3', '20.4'])
+
+  const afterAll20 = buildChallengeGuidePlan({
+    catalog: CATALOG,
+    rules: RULES,
+    progressState: {
+      ...progressState,
+      manualOverrides: { subItems: { '20.1': true, '20.3': true, '20.4': true } }
+    },
+    atlasGraph: ATLAS_GRAPH,
+    itemPrices: SAMPLE_THREAD_PRICES,
+    lang: 'zh'
+  })
+  assert.equal(afterAll20.quickSteps.some((s) => s.challengeIndex === 20), false, '#20 子项全部勾选后应从随手速通阶段收口')
+})
+
 function buildMockChallengesHtml({ lang = 'cn', seasonSelected = '巫会', atlasPoints = 132 } = {}) {
   const isEn = lang === 'en'
   const seasonOptions = isEn

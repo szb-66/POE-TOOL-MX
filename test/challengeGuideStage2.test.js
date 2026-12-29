@@ -174,9 +174,12 @@ test('挑战页 Vue 组件严格遵守设计红线：无原生表单控件、使
   )
 
   const quickStepSrc = fs.readFileSync(path.join(challengesDir, 'components/ChallengeQuickStepList.vue'), 'utf8')
-  assert.match(quickStepSrc, /class="quick-row__desc"/, 'ChallengeQuickStepList 应渲染挑战简介')
+  assert.match(quickStepSrc, /class="quick-target-group__desc"/, 'ChallengeQuickStepList 应渲染挑战简介')
   assert.match(quickStepSrc, /\{\{\s*step\.description\s*\}\}/, 'ChallengeQuickStepList 应直接展示 step.description')
-  assert.match(quickStepSrc, /class="quick-row__tip"/, 'ChallengeQuickStepList 应保留干货提示与简介区分展示')
+  assert.match(quickStepSrc, /class="quick-subitems"/, 'ChallengeQuickStepList 应对齐波次卡片渲染分子项列表')
+  assert.match(quickStepSrc, /class="quick-subitem__tip"/, 'ChallengeQuickStepList 应独立渲染子项级提示')
+  assert.match(quickStepSrc, /emit\('toggle-sub'/, 'ChallengeQuickStepList 勾选子项应触发 toggle-sub 事件')
+  assert.match(mainView, /<ChallengeQuickStepList[\s\S]*?@toggle-sub=/, 'ChallengesView 应向 ChallengeQuickStepList 传递 toggle-sub 事件监听')
 })
 
 test('AtlasTree Store applyExternalPlan：载入波次联合天赋盘与丝线配套，且撤销栈与已有方案零回归', async () => {
@@ -517,4 +520,78 @@ test('Challenges Store 实机 16/40 回归: #6/#16 完成态保留、#33 136/150
   assert.equal(store.challenges.find((c) => c.index === 6).completed, true)
   assert.equal(store.challenges.find((c) => c.index === 16).completed, true)
   assert.equal(store.challenges.find((c) => c.index === 33).current, 136)
+})
+
+test('Challenges Store 随手速通分子项交互：#20/#25 透出未完成子项与子项级提示，勾选子项实时移除并收口大项', async () => {
+  setActivePinia(createPinia())
+  const atlasStore = useAtlasTreeStore()
+  await atlasStore.ensureLoaded({
+    graphOverride: ATLAS_GRAPH,
+    storageOverride: createMemoryStorage(),
+    skipAutoMarketLoad: true
+  })
+
+  const store = useChallengesStore()
+  await store.ensureLoaded({
+    catalogOverride: CATALOG,
+    rulesOverride: RULES,
+    graphOverride: ATLAS_GRAPH,
+    storageOverride: createMemoryStorage(),
+    skipAutoMarketLoad: true
+  })
+
+  await store.syncFromOfficial({
+    syncImpl: async () => ({
+      ok: true,
+      syncedAt: '2026-12-29T18:00:00.000Z',
+      accountName: 'QuickSubTester#0001',
+      season: { value: '巫会', label: '巫会' },
+      completedCount: 0,
+      totalCount: 40,
+      atlasPoints: 136,
+      synced: {
+        challenges: {
+          '20': { completed: false, current: 1, target: 4 },
+          '25': { completed: false, current: 1, target: 3 }
+        },
+        subItems: {
+          '20.2': { completed: true, current: 1, target: 1 },
+          '25.1': { completed: true, current: 20, target: 20 },
+          '25.5': { completed: false, current: 1, target: 15 }
+        },
+        atlasPoints: 136
+      }
+    })
+  })
+
+  const q20 = store.quickSteps.find((s) => s.challengeIndex === 20)
+  assert.ok(q20)
+  assert.equal(q20.current, 1)
+  assert.deepEqual(q20.subItems.map((s) => s.id), ['20.1', '20.3', '20.4'])
+  assert.ok(q20.subItems.every((s) => Boolean(s.tip)))
+
+  const q25 = store.quickSteps.find((s) => s.challengeIndex === 25)
+  assert.ok(q25)
+  assert.equal(q25.current, 1)
+  assert.deepEqual(q25.subItems.map((s) => s.id), ['25.3', '25.5'])
+  assert.equal(q25.subItems.find((s) => s.id === '25.5')?.remaining, 14)
+
+  // 勾选 #20.1 后实时移出该子项，进度更新为 2/4
+  store.toggleSubItem(20, '20.1', true)
+  const q20Mid = store.quickSteps.find((s) => s.challengeIndex === 20)
+  assert.equal(q20Mid.current, 2)
+  assert.deepEqual(q20Mid.subItems.map((s) => s.id), ['20.3', '20.4'])
+
+  // 勾完剩余 #20.3 与 #20.4 后，#20 大项收口并从 quickSteps 消失
+  store.toggleSubItem(20, '20.3', true)
+  store.toggleSubItem(20, '20.4', true)
+  assert.equal(store.challenges.find((c) => c.index === 20)?.completed, true)
+  assert.equal(store.quickSteps.some((s) => s.challengeIndex === 20), false)
+
+  // 勾选 #25.3 与 #25.5 后满足 3/3，#25 大项收口并从 quickSteps 消失
+  store.toggleSubItem(25, '25.3', true)
+  assert.equal(store.quickSteps.find((s) => s.challengeIndex === 25)?.subItems.map((s) => s.id).join(','), '25.5')
+  store.toggleSubItem(25, '25.5', true)
+  assert.equal(store.challenges.find((c) => c.index === 25)?.completed, true)
+  assert.equal(store.quickSteps.some((s) => s.challengeIndex === 25), false)
 })

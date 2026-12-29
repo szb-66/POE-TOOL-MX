@@ -8,23 +8,65 @@
       </div>
     </header>
 
-    <div class="quick-card__body">
-      <div v-for="step in steps" :key="step.challengeIndex" class="quick-row">
-        <el-checkbox
-          :model-value="false"
-          @update:model-value="() => store.toggleChallenge(step.challengeIndex, true)"
-        />
-        <div class="quick-row__content">
-          <div class="quick-row__line">
-            <span class="quick-row__index">#{{ step.challengeIndex }}</span>
-            <span class="quick-row__name">{{ step.title }}</span>
-            <span class="quick-row__progress">{{ step.current }}/{{ step.target }}</span>
-            <span v-if="synergyLabel(step)" class="quick-row__synergy">{{ synergyLabel(step) }}</span>
+    <div class="quick-targets">
+      <div
+        v-for="step in steps"
+        :key="step.challengeIndex"
+        class="quick-target-group"
+      >
+        <div class="quick-target-group__head">
+          <el-checkbox
+            v-if="!hasSubItems(step)"
+            size="small"
+            :model-value="false"
+            @update:model-value="() => emit('toggle-challenge', step.challengeIndex, true)"
+          />
+          <span class="quick-target-group__index">#{{ step.challengeIndex }}</span>
+          <span class="quick-target-group__name">{{ step.title }}</span>
+          <span class="quick-target-group__progress">{{ step.current }}/{{ step.target }}</span>
+          <span v-if="synergyLabel(step)" class="quick-target-group__synergy">{{ synergyLabel(step) }}</span>
+        </div>
+
+        <p
+          v-if="step.description"
+          class="quick-target-group__desc"
+          :class="{ 'is-indented': !hasSubItems(step) }"
+        >
+          {{ step.description }}
+        </p>
+
+        <p
+          v-if="shouldShowHeaderTip(step)"
+          class="quick-target-group__tip"
+          :class="{ 'is-indented': !hasSubItems(step) }"
+        >
+          <span class="quick-target-group__tip-label">{{ isEn ? 'Tip: ' : '提示：' }}</span>{{ step.tip }}
+        </p>
+
+        <div v-if="hasSubItems(step)" class="quick-subitems">
+          <div
+            v-for="sub in step.subItems"
+            :key="sub.id"
+            class="quick-subitem"
+            :class="{ 'is-completed': sub.completed }"
+          >
+            <el-checkbox
+              size="small"
+              class="quick-subitem__check"
+              :model-value="sub.completed"
+              @update:model-value="(val) => emit('toggle-sub', step.challengeIndex, sub.id, Boolean(val))"
+            />
+            <div class="quick-subitem__main">
+              <span class="quick-subitem__text">{{ sub.text }}</span>
+              <span v-if="sub.tip" class="quick-subitem__tip">{{ sub.tip }}</span>
+            </div>
+            <span v-if="sub.target > 1" class="quick-subitem__count">
+              {{ sub.current }}/{{ sub.target }}
+              <em v-if="!sub.completed && sub.current > 0" class="quick-subitem__remain">
+                {{ isEn ? `(${sub.remaining} left)` : `差 ${sub.remaining}` }}
+              </em>
+            </span>
           </div>
-          <p v-if="step.description" class="quick-row__desc">{{ step.description }}</p>
-          <p v-if="step.tip && step.tip !== step.description" class="quick-row__tip">
-            <span class="quick-row__tip-label">{{ isEn ? 'Tip: ' : '提示：' }}</span>{{ step.tip }}
-          </p>
         </div>
       </div>
     </div>
@@ -42,8 +84,23 @@ defineProps({
   }
 })
 
+const emit = defineEmits(['toggle-sub', 'toggle-challenge'])
+
 const store = useChallengesStore()
 const isEn = computed(() => store.lang === 'en')
+
+function hasSubItems(step) {
+  return Array.isArray(step?.subItems) && step.subItems.length > 0
+}
+
+function hasSubTips(step) {
+  return hasSubItems(step) && step.subItems.some((sub) => Boolean(sub?.tip))
+}
+
+function shouldShowHeaderTip(step) {
+  if (!step?.tip || step.tip === step.description) return false
+  return !hasSubTips(step)
+}
 
 function synergyLabel(step) {
   const first = step.synergyLinks?.[0]
@@ -56,17 +113,21 @@ function synergyLabel(step) {
 
 <style scoped lang="less">
 .quick-card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 14px 16px;
   background: var(--surface-1, var(--bg-primary));
   border: 1px solid var(--border-base);
   border-radius: var(--border-radius-md);
-  padding: 14px 16px;
 }
 
 .quick-card__head {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  margin-bottom: 10px;
+  gap: 12px;
+  flex-wrap: wrap;
 }
 
 .quick-card__title-wrap {
@@ -92,6 +153,7 @@ function synergyLabel(step) {
   font-size: 14px;
   font-weight: 600;
   color: var(--text-primary);
+  line-height: 1.35;
 }
 
 .quick-card__sub {
@@ -99,30 +161,29 @@ function synergyLabel(step) {
   color: var(--text-secondary);
 }
 
-.quick-card__body {
-  background: var(--surface-2, var(--el-fill-color-lighter));
+.quick-targets {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
   border-radius: var(--border-radius-sm);
-  padding: 4px 12px;
+  background: var(--surface-2, var(--el-fill-color-lighter));
 }
 
-.quick-row {
+.quick-target-group {
   display: flex;
-  align-items: flex-start;
-  gap: 10px;
-  padding: 8px 0;
+  flex-direction: column;
+  gap: 4px;
+  padding-bottom: 8px;
   border-bottom: 1px solid var(--border-lighter);
 
   &:last-child {
+    padding-bottom: 0;
     border-bottom: none;
   }
 }
 
-.quick-row__content {
-  flex: 1 1 auto;
-  min-width: 0;
-}
-
-.quick-row__line {
+.quick-target-group__head {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
@@ -130,45 +191,123 @@ function synergyLabel(step) {
   font-size: 13px;
 }
 
-.quick-row__index {
+.quick-target-group__index {
   font-family: var(--font-numeric);
   font-size: 12px;
   color: var(--text-secondary);
 }
 
-.quick-row__name {
+.quick-target-group__name {
   font-weight: 500;
   color: var(--text-primary);
 }
 
-.quick-row__progress {
+.quick-target-group__progress {
   font-family: var(--font-numeric);
   font-size: 12px;
   color: var(--text-secondary);
   font-variant-numeric: tabular-nums;
 }
 
-.quick-row__synergy {
+.quick-target-group__synergy {
   font-size: 12px;
   color: var(--brand-color);
 }
 
-.quick-row__desc {
-  margin: 3px 0 0;
+.quick-target-group__desc {
+  margin: 0;
   font-size: 12px;
   line-height: 1.5;
   color: var(--text-secondary);
   word-break: break-word;
+
+  &.is-indented {
+    padding-left: 20px;
+  }
+
+  & + .quick-subitems {
+    margin-top: 2px;
+  }
 }
 
-.quick-row__tip {
-  margin: 2px 0 0;
+.quick-target-group__tip {
+  margin: 0;
   font-size: 12px;
   line-height: 1.45;
   color: var(--text-regular);
+  word-break: break-word;
+
+  &.is-indented {
+    padding-left: 20px;
+  }
+
+  & + .quick-subitems {
+    margin-top: 2px;
+  }
 }
 
-.quick-row__tip-label {
+.quick-target-group__tip-label {
   color: var(--text-secondary);
+}
+
+.quick-subitems {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding-left: 16px;
+}
+
+.quick-subitem {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-regular);
+
+  &.is-completed {
+    color: var(--text-secondary);
+    text-decoration: line-through;
+  }
+}
+
+.quick-subitem__check {
+  flex: 0 0 auto;
+  height: 18px;
+}
+
+.quick-subitem__main {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.quick-subitem__text {
+  color: var(--text-regular);
+  word-break: break-word;
+}
+
+.quick-subitem__tip {
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--text-secondary);
+  word-break: break-word;
+}
+
+.quick-subitem__count {
+  flex: 0 0 auto;
+  font-family: var(--font-numeric);
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--text-primary);
+  font-variant-numeric: tabular-nums;
+}
+
+.quick-subitem__remain {
+  font-style: normal;
+  margin-left: 4px;
+  color: var(--brand-color);
 }
 </style>
