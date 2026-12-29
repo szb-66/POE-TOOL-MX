@@ -6,12 +6,23 @@ import { fileURLToPath } from 'node:url'
 import {
   resolveChallengeTradeStatus,
   CLASSIC_INFLUENCES,
+  INFLUENCED_SET_SLOTS,
+  CH20_UNIQUE_THREE_FOR_ONE_FALLBACKS,
+  CH20_FIXED_UNIQUE_RECIPES,
+  CH20_INFLUENCE_RECIPES,
   CH23_UNIQUE_MAPS,
   CH22_VISCERA_ITEMS,
+  CH25_TAINTED_CURRENCIES,
+  CH15_CURRENCIES,
+  CH28_LEAGUE_BOSSES,
+  CH34_PINNACLE_BOSSES,
+  CH39_UBER_BOSSES,
+  CHALLENGE_ITEM_SPECS,
   findChallengeItemSpec,
   getMarketSpecForSubItem,
   getMarketSpecForThread,
   buildTradeQueryPayload,
+  buildInfluencedSlotQueryPayload,
   buildDirectTradeUrl,
   summarizePurchaseListings
 } from '../shared/challengeMarketSpecs.js'
@@ -681,6 +692,7 @@ test('Stage 2 Store：加载零自动市集请求、点击触发分段进度流�
   })
   assert.deepEqual(store.marketQueries, {}, '加载页面绝不得自动发起市集查询')
   assert.equal(store.expandedKey, '')
+  assert.equal(store.resolveCurrentMarketLeague(), 'S31赛季', '未登录/未选赛季时国服 L0 默认赛季应回退为 S31赛季')
 
   // 勾选 #23.1 为已完成，验证后续 ch23_unique_maps 自动透传 completedSubItemIds
   store.toggleSubItem(23, '23.1', true)
@@ -836,4 +848,231 @@ test('Stage 2 UI 挂载点、动作映射与组件设计红线审计', () => {
     assert.match(src, /@open-login=/, `${path.basename(filePath)} 应透传登录官网事件`)
     assert.doesNotMatch(src, /onMounted\([\s\S]*runMarketQuery/, `${path.basename(filePath)} 严禁在挂载时自动查价`)
   }
+})
+
+function buildCatalogIndex(catalogJson) {
+  const itemNames = new Set()
+  const itemTypes = new Set()
+  const discriminatedTypes = new Set()
+  const visceraTypes = new Set()
+  for (const item of catalogJson.items || []) {
+    if (item?.name) itemNames.add(item.name)
+    if (item?.baseType) itemTypes.add(item.baseType)
+    if (item?.name) itemTypes.add(item.name)
+    if (item?.discriminator && item?.baseType) {
+      discriminatedTypes.add(`${item.discriminator}::${item.baseType}`)
+    }
+    if (item?.discriminator && item?.name) {
+      discriminatedTypes.add(`${item.discriminator}::${item.name}`)
+    }
+    if (item?.category === 'viscera') {
+      if (item.baseType) visceraTypes.add(item.baseType)
+      if (item.name) visceraTypes.add(item.name)
+    }
+  }
+  const currencySlugs = new Set()
+  for (const [slug, label] of Object.entries(catalogJson.currencyLabels || {})) {
+    currencySlugs.add(slug)
+    if (label) itemTypes.add(label)
+  }
+  const statIds = new Set()
+  for (const stat of catalogJson.stats || []) {
+    for (const id of Object.values(stat?.ids || {})) {
+      if (id) statIds.add(id)
+    }
+  }
+  return { itemNames, itemTypes, discriminatedTypes, visceraTypes, currencySlugs, statIds }
+}
+
+test('双服官方交易目录静态交叉校验：全部策略与单品 100% 命中双服 catalog（0 拼写漂移、0 非法 slug/discriminator）', () => {
+  const cnCatalog = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, 'electron/modules/priceCheck/catalog.json'), 'utf8'))
+  const intlCatalog = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, 'electron/modules/priceCheck/catalog.international.json'), 'utf8'))
+  const challengesDoc = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, 'src/assets/data/challenges-3.30.json'), 'utf8'))
+  const ch22SubMap = new Map(
+    (challengesDoc.challenges.find((c) => c.index === 22)?.subItems || []).map((s) => [s.id, s.textCn])
+  )
+  assert.equal(ch22SubMap.size, 17, '#22 应包含全部 17 种内脏官方中文名')
+
+  const indexes = {
+    cn: buildCatalogIndex(cnCatalog),
+    international: buildCatalogIndex(intlCatalog)
+  }
+  const errors = []
+
+  const checkPayload = (label, serverId, payload, { cnBossVisceraSubId = '' } = {}) => {
+    const idx = indexes[serverId]
+    const q = payload?.query || {}
+    if (q.name !== undefined) {
+      if (!idx.itemNames.has(q.name)) {
+        errors.push(`[${serverId}] ${label}: query.name "${q.name}" 不存在于官方目录`)
+      }
+    }
+    if (q.type !== undefined) {
+      if (typeof q.type === 'object' && q.type !== null) {
+        const key = `${q.type.discriminator}::${q.type.option}`
+        if (!idx.discriminatedTypes.has(key)) {
+          errors.push(`[${serverId}] ${label}: discriminated query.type "${key}" 不存在于官方目录`)
+        }
+      } else if (typeof q.type === 'string') {
+        if (!idx.itemTypes.has(q.type)) {
+          // 国服静态 catalog.json 暂未收录 3.30 17 种首领内脏，按官方挑战目录 challenges-3.30.json 精确比对
+          const isKnownCnViscera = Boolean(cnBossVisceraSubId) && serverId === 'cn' && ch22SubMap.get(cnBossVisceraSubId) === q.type
+          if (!isKnownCnViscera) {
+            errors.push(`[${serverId}] ${label}: query.type "${q.type}" 不存在于官方目录`)
+          }
+        }
+      }
+    }
+    for (const group of q.stats || []) {
+      for (const filter of group.filters || []) {
+        if (filter?.id && !idx.statIds.has(filter.id)) {
+          errors.push(`[${serverId}] ${label}: stat id "${filter.id}" 不存在于官方目录`)
+        }
+      }
+    }
+  }
+
+  const checkSlug = (label, slug) => {
+    if (!slug) return
+    for (const serverId of ['cn', 'international']) {
+      if (!indexes[serverId].currencySlugs.has(slug)) {
+        errors.push(`[${serverId}] ${label}: exchangeSlug "${slug}" 不存在于 currencyLabels`)
+      }
+    }
+  }
+
+  // 显式核验盲审 6 项 P1 定点修复（P1-1 ~ P1-5；P1-6 已在 Store 测试断言）
+  const spec138 = findChallengeItemSpec('sub:13.8')
+  for (const serverId of ['cn', 'international']) {
+    const p138 = buildTradeQueryPayload({ serverId, spec: spec138 })
+    assert.equal(p138.query.type, undefined, '#13.8 不应使用不存在的 blighted discriminator')
+    assert.equal(p138.query.filters.type_filters.filters.category.option, 'map')
+    assert.equal(p138.query.filters.map_filters.filters.map_tier.min, 14)
+    assert.equal(p138.query.filters.map_filters.filters.map_blighted.option, 'true')
+  }
+
+  const spec126 = findChallengeItemSpec('sub:12.6')
+  assert.equal(spec126.typeCn, '遗忘的腐化器皿')
+  assert.equal(spec126.exchangeSlug, undefined)
+  assert.equal(spec126.preferExchangeUrl, undefined)
+  assert.match(buildDirectTradeUrl({ serverId: 'cn', league: 'S31赛季', spec: spec126 }), /\/trade\/search\//)
+
+  assert.equal(CH15_CURRENCIES.find((c) => c.subId === '15.3')?.exchangeSlug, 'fusing')
+
+  for (const mapId of [
+    'sub:20.1',
+    'sub:30.5', 'sub:30.6', 'sub:30.7', 'sub:30.8',
+    'sub:30.9', 'sub:30.10', 'sub:30.11', 'sub:30.12',
+    'challenge:35'
+  ]) {
+    const mapSpec = findChallengeItemSpec(mapId)
+    const cnMap = buildTradeQueryPayload({ serverId: 'cn', spec: mapSpec })
+    const intlMap = buildTradeQueryPayload({ serverId: 'international', spec: mapSpec })
+    assert.deepEqual(cnMap.query.type, { discriminator: 'map', option: '地图' }, `${mapId} 国服应使用 discriminator: map`)
+    assert.deepEqual(intlMap.query.type, { discriminator: 'map', option: 'Map' }, `${mapId} 国际服应使用 discriminator: map`)
+    assert.equal(cnMap.query.filters.type_filters.filters.category.option, 'map')
+    assert.equal(intlMap.query.filters.type_filters.filters.category.option, 'map')
+  }
+
+  assert.equal(CH20_UNIQUE_THREE_FOR_ONE_FALLBACKS.find((u) => u.id === 'lochtonial_caress')?.nameCn, '意识之缘')
+  assert.equal(CH20_UNIQUE_THREE_FOR_ONE_FALLBACKS.find((u) => u.id === 'karui_ward')?.nameCn, '卡鲁的战徽')
+
+  // 1. 遍历全部 CHALLENGE_ITEM_SPECS
+  for (const spec of Object.values(CHALLENGE_ITEM_SPECS)) {
+    const isBossViscera = String(spec.id).startsWith('sub:22.')
+    for (const serverId of ['cn', 'international']) {
+      const payload = buildTradeQueryPayload({ serverId, spec })
+      checkPayload(`CHALLENGE_ITEM_SPECS[${spec.id}]`, serverId, payload, { cnBossVisceraSubId: isBossViscera ? spec.subId : '' })
+      if (isBossViscera && serverId === 'international') {
+        assert.ok(indexes.international.visceraTypes.has(payload.query.type), `国际服内脏 ${payload.query.type} 应位于 viscera 分类`)
+      }
+    }
+    checkSlug(`CHALLENGE_ITEM_SPECS[${spec.id}]`, spec.exchangeSlug)
+    for (const b of spec.bundleSlugs || []) {
+      checkSlug(`CHALLENGE_ITEM_SPECS[${spec.id}].bundle`, b.slug)
+    }
+  }
+
+  // 2. #20.2 3 合 1 静态兜底清单
+  for (const u of CH20_UNIQUE_THREE_FOR_ONE_FALLBACKS) {
+    for (const serverId of ['cn', 'international']) {
+      const payload = buildTradeQueryPayload({
+        serverId,
+        spec: {
+          nameCn: u.nameCn,
+          nameEn: u.nameEn,
+          rarity: 'unique',
+          corrupted: 'false',
+          mutated: 'false'
+        }
+      })
+      checkPayload(`CH20_UNIQUE_THREE_FOR_ONE_FALLBACKS[${u.id}]`, serverId, payload)
+      const baseType = serverId === 'cn' ? u.baseTypeCn : u.baseTypeEn
+      if (!indexes[serverId].itemTypes.has(baseType)) {
+        errors.push(`[${serverId}] CH20_UNIQUE_THREE_FOR_ONE_FALLBACKS[${u.id}]: baseType "${baseType}" 不存在于官方目录`)
+      }
+    }
+  }
+
+  // 3. #20.2 固定配方
+  for (const recipe of CH20_FIXED_UNIQUE_RECIPES) {
+    for (const part of recipe.parts || []) {
+      for (const serverId of ['cn', 'international']) {
+        const payload = buildTradeQueryPayload({ serverId, spec: part.querySpec })
+        checkPayload(`CH20_FIXED_UNIQUE_RECIPES[${recipe.id}.${part.id}]`, serverId, payload)
+      }
+    }
+  }
+
+  // 4. #20.3 势力物品配方
+  for (const recipe of CH20_INFLUENCE_RECIPES) {
+    for (const serverId of ['cn', 'international']) {
+      const payload = buildTradeQueryPayload({ serverId, spec: recipe.part.querySpec })
+      checkPayload(`CH20_INFLUENCE_RECIPES[${recipe.id}]`, serverId, payload)
+    }
+  }
+
+  // 5. #20.4 6 老势力 × 8 槽位
+  for (const inf of CLASSIC_INFLUENCES) {
+    for (const slot of INFLUENCED_SET_SLOTS) {
+      for (const serverId of ['cn', 'international']) {
+        const payload = buildInfluencedSlotQueryPayload({ serverId, influenceKey: inf.key, category: slot.category })
+        checkPayload(`CH20_INFLUENCED_SET[${inf.key}.${slot.id}]`, serverId, payload)
+      }
+    }
+  }
+
+  // 6. #25.3 污秽通货 & #15 通货
+  for (const item of [...CH25_TAINTED_CURRENCIES, ...CH15_CURRENCIES]) {
+    checkSlug(`CURRENCY[${item.id || item.subId}]`, item.exchangeSlug)
+    for (const serverId of ['cn', 'international']) {
+      const payload = buildTradeQueryPayload({
+        serverId,
+        spec: { typeCn: item.nameCn, typeEn: item.nameEn }
+      })
+      checkPayload(`CURRENCY[${item.id || item.subId}]`, serverId, payload)
+    }
+  }
+
+  // 7. #28 / #34 / #39 Boss 门票
+  for (const boss of [...CH28_LEAGUE_BOSSES, ...CH34_PINNACLE_BOSSES, ...CH39_UBER_BOSSES]) {
+    for (const ticket of boss.tickets || []) {
+      checkSlug(`BOSS[${boss.subId}.${ticket.itemKey}]`, ticket.exchangeSlug)
+      for (const serverId of ['cn', 'international']) {
+        const payload = buildTradeQueryPayload({
+          serverId,
+          spec: {
+            typeCn: ticket.baseTypeCn || ticket.nameCn,
+            typeEn: ticket.baseTypeEn || ticket.nameEn,
+            category: ticket.category,
+            areaLevelMin: ticket.areaLevelMin,
+            ilvlMin: ticket.ilvlMin
+          }
+        })
+        checkPayload(`BOSS[${boss.subId}.${ticket.itemKey}]`, serverId, payload)
+      }
+    }
+  }
+
+  assert.deepEqual(errors, [], `双服官方交易目录静态交叉校验发现漂移项：\n${errors.join('\n')}`)
 })

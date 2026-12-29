@@ -8,6 +8,7 @@
 
 import { computed, ref, shallowRef } from 'vue'
 import { defineStore } from 'pinia'
+import { CRAFTING_SEASON_BASELINE } from '../../shared/seasonBaseline.js'
 import { serverStorage } from '../../shared/serverStorage.js'
 import { buildChallengeGuidePlan } from '../../shared/challengePlanner.js'
 import {
@@ -670,7 +671,9 @@ export const useChallengesStore = defineStore('challenges', () => {
     if (fromAtlas) return fromAtlas
     const fromSynced = String(syncedSeason.value?.value || syncedSeason.value?.label || '').trim()
     if (fromSynced && !/^\d+$/.test(fromSynced)) return fromSynced
-    return serverId === 'international' ? 'Covens' : 'S30暗影女巫会赛季'
+    return serverId === 'international'
+      ? (CRAFTING_SEASON_BASELINE.league || 'Covens')
+      : `${CRAFTING_SEASON_BASELINE.season}赛季`
   }
 
   function getCompletedSubItemIds(challengeIndex) {
@@ -1000,6 +1003,7 @@ export const useChallengesStore = defineStore('challenges', () => {
     initMarketProgressListener,
     disposeMarketListeners,
     resetMarketState,
+    resolveCurrentMarketLeague,
     getCompletedSubItemIds,
     getMarketEntry,
     isMarketPanelOpen,

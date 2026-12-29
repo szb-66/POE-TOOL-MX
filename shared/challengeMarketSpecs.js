@@ -84,10 +84,10 @@ export const INFLUENCED_SET_SLOTS = Object.freeze([
  */
 export const CH20_UNIQUE_THREE_FOR_ONE_FALLBACKS = Object.freeze([
   Object.freeze({ id: 'wanderlust', nameCn: '苦行之履', nameEn: 'Wanderlust', baseTypeCn: '羊毛之鞋', baseTypeEn: 'Wool Shoes', fallbackChaos: 1 }),
-  Object.freeze({ id: 'goldrim', nameCn: '金缕帽', nameEn: 'Goldrim', baseTypeCn: '革帽', baseTypeEn: 'Leather Cap', fallbackChaos: 1 }),
-  Object.freeze({ id: 'lochtonial_caress', nameCn: '扣链手套', nameEn: 'Lochtonial Caress', baseTypeCn: '铁锻护手', baseTypeEn: 'Iron Gauntlets', fallbackChaos: 1 }),
+  Object.freeze({ id: 'goldrim', nameCn: '金缕帽', nameEn: 'Goldrim', baseTypeCn: '皮帽', baseTypeEn: 'Leather Cap', fallbackChaos: 1 }),
+  Object.freeze({ id: 'lochtonial_caress', nameCn: '意识之缘', nameEn: 'Lochtonial Caress', baseTypeCn: '铁锻护手', baseTypeEn: 'Iron Gauntlets', fallbackChaos: 1 }),
   Object.freeze({ id: 'lifesprig', nameCn: '生机之记', nameEn: 'Lifesprig', baseTypeCn: '朽木法杖', baseTypeEn: 'Driftwood Wand', fallbackChaos: 1 }),
-  Object.freeze({ id: 'karui_ward', nameCn: '卡鲁战徽', nameEn: 'Karui Ward', baseTypeCn: '翠玉护身符', baseTypeEn: 'Jade Amulet', fallbackChaos: 1 })
+  Object.freeze({ id: 'karui_ward', nameCn: '卡鲁的战徽', nameEn: 'Karui Ward', baseTypeCn: '翠玉护身符', baseTypeEn: 'Jade Amulet', fallbackChaos: 1 })
 ])
 
 /**
@@ -527,7 +527,7 @@ export const CH25_TAINTED_CURRENCIES = Object.freeze([
 export const CH15_CURRENCIES = Object.freeze([
   Object.freeze({ subId: '15.1', exchangeSlug: 'chance', nameCn: '机会石', nameEn: 'Orb of Chance' }),
   Object.freeze({ subId: '15.2', exchangeSlug: 'scour', nameCn: '重铸石', nameEn: 'Orb of Scouring' }),
-  Object.freeze({ subId: '15.3', exchangeSlug: 'fuse', nameCn: '链结石', nameEn: 'Orb of Fusing' }),
+  Object.freeze({ subId: '15.3', exchangeSlug: 'fusing', nameCn: '链结石', nameEn: 'Orb of Fusing' }),
   Object.freeze({ subId: '15.4', exchangeSlug: 'jewellers', nameCn: '工匠石', nameEn: "Jeweller's Orb" }),
   Object.freeze({ subId: '15.5', exchangeSlug: 'chrome', nameCn: '幻色石', nameEn: 'Chromatic Orb' }),
   Object.freeze({ subId: '15.6', exchangeSlug: 'vaal', nameCn: '瓦尔宝珠', nameEn: 'Vaal Orb' }),
@@ -945,18 +945,17 @@ function buildChallengeItemSpecs() {
     })
   }
 
-  // 3. #12.6 腐化遗珍
+  // 3. #12.6 遗忘的腐化器皿（腐化遗珍，双服官方 currencyLabels 均无独立 slug，走标准 search 查询与直达）
   register({
     id: 'sub:12.6',
     challengeIndex: 12,
     subId: '12.6',
     kind: 'single_item',
-    nameCn: '腐化遗珍',
+    nameCn: '遗忘的腐化器皿',
+    displayNameCn: '遗忘的腐化器皿（腐化遗珍）',
     nameEn: 'Remnant of Corruption',
-    typeCn: '腐化遗珍',
+    typeCn: '遗忘的腐化器皿',
     typeEn: 'Remnant of Corruption',
-    exchangeSlug: 'remnant-of-corruption',
-    preferExchangeUrl: true,
     quantity: 1
   })
 
@@ -1026,9 +1025,10 @@ function buildChallengeItemSpecs() {
     kind: 'single_item',
     nameCn: 'T14+ 菌潮地图（配套琥珀圣油）',
     nameEn: 'T14+ Blighted Map',
-    typeObjectCn: Object.freeze({ discriminator: 'blighted', option: '地图' }),
-    typeObjectEn: Object.freeze({ discriminator: 'blighted', option: 'Map' }),
+    category: 'map',
+    omitType: true,
     mapTierMin: 14,
+    mapBlighted: 'true',
     quantity: 1
   })
   register({
@@ -1091,7 +1091,7 @@ function buildChallengeItemSpecs() {
     quantity: 100
   })
 
-  // 7. #20.1 T15 地图 ×3
+  // 7. #20.1 T15 地图 ×3（3.30 双服普通地图使用 discriminator: 'map' + category: 'map'）
   register({
     id: 'sub:20.1',
     challengeIndex: 20,
@@ -1099,8 +1099,9 @@ function buildChallengeItemSpecs() {
     kind: 'single_item',
     nameCn: 'T15 地图（3 张同图换 T16）',
     nameEn: 'Tier 15 Map (3 identical for T16)',
-    typeCn: '地图',
-    typeEn: 'Map',
+    typeObjectCn: Object.freeze({ discriminator: 'map', option: '地图' }),
+    typeObjectEn: Object.freeze({ discriminator: 'map', option: 'Map' }),
+    category: 'map',
     mapTierMin: 15,
     mapTierMax: 15,
     quantity: 3
@@ -1237,8 +1238,9 @@ function buildChallengeItemSpecs() {
       kind: 'single_item',
       nameCn: g.nameCn,
       nameEn: g.nameEn,
-      typeCn: '地图',
-      typeEn: 'Map',
+      typeObjectCn: Object.freeze({ discriminator: 'map', option: '地图' }),
+      typeObjectEn: Object.freeze({ discriminator: 'map', option: 'Map' }),
+      category: 'map',
       statGroups: Object.freeze([
         Object.freeze({ type: 'and', filters: Object.freeze([Object.freeze({ id: g.statId })]) })
       ]),
@@ -1259,8 +1261,9 @@ function buildChallengeItemSpecs() {
       kind: 'single_item',
       nameCn: g.nameCn,
       nameEn: g.nameEn,
-      typeCn: '地图',
-      typeEn: 'Map',
+      typeObjectCn: Object.freeze({ discriminator: 'map', option: '地图' }),
+      typeObjectEn: Object.freeze({ discriminator: 'map', option: 'Map' }),
+      category: 'map',
       statGroups: Object.freeze([
         Object.freeze({ type: 'and', filters: Object.freeze([Object.freeze({ id: g.statId })]) })
       ]),
@@ -1275,8 +1278,9 @@ function buildChallengeItemSpecs() {
     kind: 'single_item',
     nameCn: '起源者影响已腐化 8 词地图',
     nameEn: 'Originator Influenced Corrupted 8-Mod Map',
-    typeCn: '地图',
-    typeEn: 'Map',
+    typeObjectCn: Object.freeze({ discriminator: 'map', option: '地图' }),
+    typeObjectEn: Object.freeze({ discriminator: 'map', option: 'Map' }),
+    category: 'map',
     corrupted: 'true',
     statGroups: Object.freeze([
       Object.freeze({ type: 'and', filters: Object.freeze([Object.freeze({ id: 'implicit.stat_2696470877' })]) })
@@ -1480,6 +1484,9 @@ export function buildTradeQueryPayload({ serverId = 'cn', spec = {}, overrides =
       ...(Number(merged.areaLevelMin) > 0 ? { min: Math.trunc(Number(merged.areaLevelMin)) } : {}),
       ...(Number(merged.areaLevelMax) > 0 ? { max: Math.trunc(Number(merged.areaLevelMax)) } : {})
     }
+  }
+  if (merged.mapBlighted === 'true' || merged.mapBlighted === 'false') {
+    mapFilters.map_blighted = { option: merged.mapBlighted }
   }
   if (Object.keys(mapFilters).length > 0) {
     filters.map_filters = { filters: mapFilters }
