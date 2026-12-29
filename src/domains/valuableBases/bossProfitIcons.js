@@ -169,3 +169,34 @@ export function resolveBossItemIcon(item, failedUrls = null) {
   }
   return ''
 }
+
+/**
+ * 解析 Boss 变体的主门票物品图标候选列表（多张碎片组成时取首张主门票）。
+ */
+export function resolveBossPrimaryTicketIconCandidates(bossRow) {
+  if (!bossRow || typeof bossRow !== 'object') return []
+  const primaryTicket = Array.isArray(bossRow.tickets) && bossRow.tickets.length > 0
+    ? bossRow.tickets[0]
+    : {
+        icon: bossRow.primaryTicketIcon || '',
+        fallbackIcon: bossRow.primaryTicketFallbackIcon || '',
+        nameCn: bossRow.primaryTicketNameCn || '',
+        nameEn: bossRow.primaryTicketNameEn || ''
+      }
+  return resolveBossItemIconCandidates(primaryTicket)
+}
+
+/**
+ * 解析 Boss 变体当前应展示的主门票图标 URL；缺失或加载失败时返回空字符串用于统一占位框。
+ */
+export function resolveBossPrimaryTicketIcon(bossRow, failedUrls = null) {
+  const candidates = resolveBossPrimaryTicketIconCandidates(bossRow)
+  if (!candidates.length) return ''
+  if (!failedUrls || typeof failedUrls.has !== 'function') {
+    return candidates[0]
+  }
+  for (const url of candidates) {
+    if (!failedUrls.has(url)) return url
+  }
+  return ''
+}

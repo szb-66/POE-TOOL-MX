@@ -129,28 +129,50 @@
           @row-click="selectBoss"
           @sort-change="onRankSortChange"
         >
-          <el-table-column label="Boss" min-width="142">
+          <el-table-column label="Boss" min-width="168">
             <template #default="{ row }">
               <div class="bp-boss-cell">
-                <div class="bp-boss-cell__top">
-                  <span class="bp-boss-cell__name">{{ row.bossNameCn }}</span>
-                  <el-tag
-                    size="small"
-                    effect="plain"
-                    :type="row.difficulty === 'uber' ? 'warning' : 'info'"
-                    class="bp-diff-tag"
+                <div
+                  class="bp-boss-icon-box"
+                  :class="{ 'is-placeholder': !activeBossTicketIcon(row) }"
+                  :title="bossTicketIconTitle(row)"
+                >
+                  <img
+                    v-if="activeBossTicketIcon(row)"
+                    :src="activeBossTicketIcon(row)"
+                    :alt="row.primaryTicketNameCn || row.bossNameCn"
+                    class="bp-item-icon-img"
+                    loading="lazy"
+                    decoding="async"
+                    @error="onItemIconError(activeBossTicketIcon(row))"
                   >
-                    {{ row.variantLabelCn }}
-                  </el-tag>
-                  <el-tooltip
-                    v-if="row.unpricedHighValueCount > 0"
-                    :content="`含 ${row.unpricedHighValueCount} 项未核价高价值/盲盒掉落（当前按 0 计入）`"
-                    placement="top"
-                  >
-                    <span class="bp-unpriced-dot" aria-label="含未核价高价值掉落" />
-                  </el-tooltip>
+                  <span
+                    v-else
+                    class="bp-item-icon-placeholder bp-item-icon-placeholder--sm"
+                    aria-hidden="true"
+                  />
                 </div>
-                <span class="bp-boss-cell__sub">{{ row.bossNameEn }}</span>
+                <div class="bp-boss-cell__content">
+                  <div class="bp-boss-cell__top">
+                    <span class="bp-boss-cell__name">{{ row.bossNameCn }}</span>
+                    <el-tag
+                      size="small"
+                      effect="plain"
+                      :type="row.difficulty === 'uber' ? 'warning' : 'info'"
+                      class="bp-diff-tag"
+                    >
+                      {{ row.variantLabelCn }}
+                    </el-tag>
+                    <el-tooltip
+                      v-if="row.unpricedHighValueCount > 0"
+                      :content="`含 ${row.unpricedHighValueCount} 项未核价高价值/盲盒掉落（当前按 0 计入）`"
+                      placement="top"
+                    >
+                      <span class="bp-unpriced-dot" aria-label="含未核价高价值掉落" />
+                    </el-tooltip>
+                  </div>
+                  <span class="bp-boss-cell__sub">{{ row.bossNameEn }}</span>
+                </div>
               </div>
             </template>
           </el-table-column>
@@ -217,18 +239,39 @@
       <el-card v-if="selectedBoss" shadow="never" class="bp-detail-card">
         <div class="bp-detail-head">
           <div class="bp-detail-head__title">
-            <div class="bp-detail-head__name-row">
-              <strong class="bp-detail-name">{{ selectedBoss.bossNameCn }}</strong>
-              <el-tag
-                size="small"
-                effect="plain"
-                :type="selectedBoss.difficulty === 'uber' ? 'warning' : 'info'"
+            <div
+              class="bp-boss-icon-box bp-boss-icon-box--detail"
+              :class="{ 'is-placeholder': !activeBossTicketIcon(selectedBoss) }"
+              :title="bossTicketIconTitle(selectedBoss)"
+            >
+              <img
+                v-if="activeBossTicketIcon(selectedBoss)"
+                :src="activeBossTicketIcon(selectedBoss)"
+                :alt="selectedBoss.primaryTicketNameCn || selectedBoss.bossNameCn"
+                class="bp-item-icon-img"
+                decoding="async"
+                @error="onItemIconError(activeBossTicketIcon(selectedBoss))"
               >
-                {{ selectedBoss.variantLabelCn }}
-              </el-tag>
-              <span class="bp-detail-en">{{ selectedBoss.bossNameEn }}</span>
+              <span
+                v-else
+                class="bp-item-icon-placeholder bp-item-icon-placeholder--sm"
+                aria-hidden="true"
+              />
             </div>
-            <div v-if="selectedBoss.note" class="bp-detail-note">{{ selectedBoss.note }}</div>
+            <div class="bp-detail-head__meta">
+              <div class="bp-detail-head__name-row">
+                <strong class="bp-detail-name">{{ selectedBoss.bossNameCn }}</strong>
+                <el-tag
+                  size="small"
+                  effect="plain"
+                  :type="selectedBoss.difficulty === 'uber' ? 'warning' : 'info'"
+                >
+                  {{ selectedBoss.variantLabelCn }}
+                </el-tag>
+                <span class="bp-detail-en">{{ selectedBoss.bossNameEn }}</span>
+              </div>
+              <div v-if="selectedBoss.note" class="bp-detail-note">{{ selectedBoss.note }}</div>
+            </div>
           </div>
 
           <div class="bp-detail-head__actions">
@@ -584,28 +627,50 @@
         empty-text="当前筛选条件下无匹配 Boss"
         @sort-change="onCompareSortChange"
       >
-        <el-table-column label="Boss" min-width="160">
+        <el-table-column label="Boss" min-width="186">
           <template #default="{ row }">
             <div class="bp-boss-cell">
-              <div class="bp-boss-cell__top">
-                <span class="bp-boss-cell__name">{{ row.bossNameCn }}</span>
-                <el-tag
-                  size="small"
-                  effect="plain"
-                  :type="row.difficulty === 'uber' ? 'warning' : 'info'"
-                  class="bp-diff-tag"
+              <div
+                class="bp-boss-icon-box"
+                :class="{ 'is-placeholder': !activeBossTicketIcon(row) }"
+                :title="bossTicketIconTitle(row)"
+              >
+                <img
+                  v-if="activeBossTicketIcon(row)"
+                  :src="activeBossTicketIcon(row)"
+                  :alt="row.primaryTicketNameCn || row.bossNameCn"
+                  class="bp-item-icon-img"
+                  loading="lazy"
+                  decoding="async"
+                  @error="onItemIconError(activeBossTicketIcon(row))"
                 >
-                  {{ row.variantLabelCn }}
-                </el-tag>
-                <el-tooltip
-                  v-if="row.unpricedHighValueCount > 0"
-                  :content="`含 ${row.unpricedHighValueCount} 项未核价高价值掉落`"
-                  placement="top"
-                >
-                  <span class="bp-unpriced-dot" />
-                </el-tooltip>
+                <span
+                  v-else
+                  class="bp-item-icon-placeholder bp-item-icon-placeholder--sm"
+                  aria-hidden="true"
+                />
               </div>
-              <span class="bp-boss-cell__sub">{{ row.bossNameEn }}</span>
+              <div class="bp-boss-cell__content">
+                <div class="bp-boss-cell__top">
+                  <span class="bp-boss-cell__name">{{ row.bossNameCn }}</span>
+                  <el-tag
+                    size="small"
+                    effect="plain"
+                    :type="row.difficulty === 'uber' ? 'warning' : 'info'"
+                    class="bp-diff-tag"
+                  >
+                    {{ row.variantLabelCn }}
+                  </el-tag>
+                  <el-tooltip
+                    v-if="row.unpricedHighValueCount > 0"
+                    :content="`含 ${row.unpricedHighValueCount} 项未核价高价值掉落`"
+                    placement="top"
+                  >
+                    <span class="bp-unpriced-dot" />
+                  </el-tooltip>
+                </div>
+                <span class="bp-boss-cell__sub">{{ row.bossNameEn }}</span>
+              </div>
             </div>
           </template>
         </el-table-column>
@@ -738,7 +803,7 @@ import {
   formatSecondaryPrice,
   formatSignedPriceDiff
 } from './formatting.js'
-import { resolveBossItemIcon } from './bossProfitIcons.js'
+import { resolveBossItemIcon, resolveBossPrimaryTicketIcon } from './bossProfitIcons.js'
 
 const STORAGE_KEY = 'bossProfitOverrides:v1'
 
@@ -807,6 +872,18 @@ const failedIconUrls = ref(new Set())
 
 function activeItemIcon(row) {
   return resolveBossItemIcon(row, failedIconUrls.value)
+}
+
+function activeBossTicketIcon(bossRow) {
+  return resolveBossPrimaryTicketIcon(bossRow, failedIconUrls.value)
+}
+
+function bossTicketIconTitle(bossRow) {
+  const first = bossRow?.tickets?.[0]
+  const name = first?.nameCn || bossRow?.primaryTicketNameCn || first?.nameEn || bossRow?.primaryTicketNameEn || ''
+  if (!name) return ''
+  const count = Array.isArray(bossRow?.tickets) ? bossRow.tickets.length : 1
+  return count > 1 ? `主门票：${name} 等 ${count} 项` : `门票：${name}`
 }
 
 function onItemIconError(url) {
@@ -1489,7 +1566,7 @@ onUnmounted(() => {
 
 .bp-split-layout {
   display: grid;
-  grid-template-columns: minmax(436px, 1.04fr) minmax(460px, 1.26fr);
+  grid-template-columns: minmax(464px, 1.08fr) minmax(468px, 1.22fr);
   gap: 12px;
   align-items: start;
 }
@@ -1558,9 +1635,45 @@ onUnmounted(() => {
 
 .bp-boss-cell {
   display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.bp-boss-icon-box {
+  width: 30px;
+  height: 30px;
+  flex: 0 0 30px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 2px;
+  border-radius: 6px;
+  border: 1px solid color-mix(in srgb, var(--border-base) 78%, transparent);
+  background: color-mix(in srgb, var(--bg-secondary, #0E1013) 72%, var(--surface-2, #1C2129));
+  box-sizing: border-box;
+  overflow: hidden;
+
+  &.is-placeholder {
+    border-style: dashed;
+    border-color: color-mix(in srgb, var(--border-base) 68%, transparent);
+    background: color-mix(in srgb, var(--surface-2, #1C2129) 62%, transparent);
+  }
+}
+
+.bp-boss-icon-box--detail {
+  width: 32px;
+  height: 32px;
+  flex: 0 0 32px;
+  padding: 3px;
+}
+
+.bp-boss-cell__content {
+  display: flex;
   flex-direction: column;
   gap: 2px;
   min-width: 0;
+  flex: 1 1 auto;
 }
 
 .bp-boss-cell__top {
@@ -1608,6 +1721,20 @@ onUnmounted(() => {
   justify-content: space-between;
   gap: 10px;
   flex-wrap: wrap;
+}
+
+.bp-detail-head__title {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.bp-detail-head__meta {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
 }
 
 .bp-detail-head__name-row {
@@ -1793,6 +1920,11 @@ onUnmounted(() => {
   border: 1.5px solid color-mix(in srgb, var(--text-secondary) 45%, transparent);
   transform: rotate(45deg);
   opacity: 0.72;
+
+  &--sm {
+    width: 9px;
+    height: 9px;
+  }
 }
 
 .bp-item-cell__content {

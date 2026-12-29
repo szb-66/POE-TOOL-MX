@@ -34,6 +34,7 @@ import {
   BOSS_PROFIT_LOCAL_ICON_URLS,
   resolveBossItemIcon,
   resolveBossItemIconCandidates,
+  resolveBossPrimaryTicketIcon,
   resolveBossProfitLocalIcon
 } from '../src/domains/valuableBases/bossProfitIcons.js'
 import { PoeNinjaPriceProvider, buildPriceCatalog } from '../electron/modules/stashValuation/priceProvider.js'
@@ -950,6 +951,24 @@ test('Boss 利润物品图标：全量 36 个 Boss 的门票与掉落 100% 命�
   }
   assert.equal(uniqueSnapshotHits, 99, '99 个传奇/盲盒/脑层条目应全部命中本地传奇快照')
   assert.equal(localStaticHits, allItems.length - 99, '其余 74 个门票/通货/T17地图/强辅应全部命中本地静态 PNG')
+
+  // 3. 校验全部 36/36 个 Boss 变体均暴露主门票名称并命中真实主门票图标
+  const missingBossTicketIcons = []
+  for (const variant of rows) {
+    assert.ok(variant.primaryTicketNameCn && variant.primaryTicketNameEn, `Boss 缺少主门票名称字段：${variant.id}`)
+    const bossIcon = resolveBossPrimaryTicketIcon(variant)
+    if (!bossIcon) missingBossTicketIcons.push(variant.id)
+  }
+  assert.deepEqual(missingBossTicketIcons, [], `存在缺失主门票图标的 Boss：${missingBossTicketIcons.join(', ')}`)
+
+  // 多碎片 Boss（塑界者/终极阿兹里）取首张主门票图标；脑层取本地传奇快照图标
+  const shaperRow = rows.find((r) => r.id === 'shaper:normal')
+  const uberAtziriRow = rows.find((r) => r.id === 'atziri:uber')
+  const cortexRow = rows.find((r) => r.id === 'venarius:normal')
+  assert.equal(resolveBossPrimaryTicketIcon(shaperRow), BOSS_PROFIT_LOCAL_ICON_MAP['exact:fragment-of-the-phoenix'])
+  assert.equal(resolveBossPrimaryTicketIcon(uberAtziriRow), BOSS_PROFIT_LOCAL_ICON_MAP['exact:mortal-grief'])
+  assert.match(resolveBossPrimaryTicketIcon(cortexRow), /^price-check-image:\/\/snapshot\/unique-[a-f0-9]{20}$/)
+  assert.equal(resolveBossPrimaryTicketIcon({ tickets: [] }), '')
 })
 
 test('Boss 利润图标优先级与降级：优先价格库/市集 icon，失败时逐级回退本地备份并最终优雅占位不破图', async () => {
@@ -1060,11 +1079,27 @@ test('Boss 利润图标优先级与降级：优先价格库/市集 icon，失败
   const unknownItem = { itemKey: 'unknown:mystery-drop', nameCn: '未知测试物品', nameEn: 'Mystery Test Item', icon: '' }
   assert.equal(resolveBossItemIcon(unknownItem), '')
 
-  // 4. 校验主进程接线与前端掉落/门票图标模板结构
+  // 4. 校验主进程接线与前端 Boss 列表/掉落/门票图标模板结构
   const bootstrapSrc = readFileSync(new URL('../electron/bootstrap/createServices.js', import.meta.url), 'utf8')
   const panelSrc = readFileSync(new URL('../src/domains/valuableBases/BossProfitPanel.vue', import.meta.url), 'utf8')
   assert.match(bootstrapSrc, /new BossProfitService\(\{[\s\S]*?uniqueItemImages/)
+  assert.match(panelSrc, /bp-boss-icon-box/)
+  assert.match(panelSrc, /activeBossTicketIcon/)
   assert.match(panelSrc, /bp-item-icon-box/)
   assert.match(panelSrc, /bp-item-icon-placeholder/)
   assert.match(panelSrc, /onItemIconError/)
+
+  // 校验主门票远程 icon 失败时自动回退本地静态 PNG，全部失败后优雅返回空字符串
+  assert.equal(resolveBossPrimaryTicketIcon(uberMaven), 'https://web.poecdn.com/gen/image/reality-fragment.png')
+  assert.equal(
+    resolveBossPrimaryTicketIcon(uberMaven, new Set(['https://web.poecdn.com/gen/image/reality-fragment.png'])),
+    BOSS_PROFIT_LOCAL_ICON_MAP['exact:reality-fragment']
+  )
+  assert.equal(
+    resolveBossPrimaryTicketIcon(
+      uberMaven,
+      new Set(['https://web.poecdn.com/gen/image/reality-fragment.png', BOSS_PROFIT_LOCAL_ICON_MAP['exact:reality-fragment']])
+    ),
+    ''
+  )
 })

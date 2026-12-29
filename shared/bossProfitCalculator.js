@@ -261,6 +261,8 @@ export function calculateBossVariantProfit(variant, {
     ? round((profitChaos / effectiveRate) * (3600 / durationSeconds), 2)
     : null
 
+  const primaryTicket = tickets[0] || null
+
   return {
     id: variant.id,
     bossKey: variant.bossKey,
@@ -271,6 +273,10 @@ export function calculateBossVariantProfit(variant, {
     difficulty: variant.difficulty,
     category: variant.category,
     note: variant.note || '',
+    primaryTicketIcon: primaryTicket?.icon || '',
+    primaryTicketFallbackIcon: primaryTicket?.fallbackIcon || '',
+    primaryTicketNameCn: primaryTicket?.nameCn || '',
+    primaryTicketNameEn: primaryTicket?.nameEn || '',
     tickets,
     drops,
     ticketCostChaos,
