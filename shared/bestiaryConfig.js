@@ -124,6 +124,25 @@ export function resolveBestiaryClickPoint({ settings = {}, gameBounds = null } =
   }
 }
 
+export const BESTIARY_SUCCESS_STOP_REASONS = Object.freeze(['inventory-full', 'list-empty', 'completed'])
+export const BESTIARY_WARNING_STOP_REASONS = Object.freeze([
+  'seal-unconfirmed',
+  'seal-failed-or-empty',
+  'place-unconfirmed',
+  'inventory-not-open',
+  'bestiary-not-open',
+  'game-not-foreground',
+  'no-empty-slots'
+])
+
+export function getBestiaryStopAlertType(status = '', reason = '') {
+  const key = String(reason || '').trim()
+  if (String(status || '').trim() === 'completed' && BESTIARY_SUCCESS_STOP_REASONS.includes(key)) {
+    return 'success'
+  }
+  return 'warning'
+}
+
 export function formatBestiaryStopReason(reason = '') {
   const key = String(reason || '').trim()
   if (!key) return ''
@@ -133,6 +152,7 @@ export function formatBestiaryStopReason(reason = '') {
     'inventory-not-open': '未检测到右侧道具背包开启，请先按 I 打开背包后再试',
     'bestiary-not-open': '未检测到猎魔笔记界面，取件已安全停止',
     'list-empty': '魔物列表已取空，已自动停止',
+    'seal-unconfirmed': '未确认魔物封印入包，已安全停止以避免掉落，请检查是否位于魔物园、网络延迟与执行坐标',
     'seal-failed-or-empty': '未检测到魔物入包，请确认已传送至魔物园、列表非空且执行坐标准确',
     'place-unconfirmed': '放入背包未确认落稳，已停止以避免粘球误点，请检查鼠标与背包后重试',
     'game-not-foreground': '游戏窗口不在前台，取件已安全停止',

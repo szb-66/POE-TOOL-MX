@@ -642,7 +642,11 @@ import CoordinateConfigurationField from '@/components/configuration/CoordinateC
 import StashGridConfigurationField from '@/components/configuration/StashGridConfigurationField.vue'
 import TemplateCaptureConfigurationField from '@/components/configuration/TemplateCaptureConfigurationField.vue'
 import ModuleInterfaceTemplatesCollapsible from '@/components/configuration/ModuleInterfaceTemplatesCollapsible.vue'
-import { formatBestiaryStopReason } from '../../../shared/bestiaryConfig.js'
+import {
+  BESTIARY_WARNING_STOP_REASONS,
+  formatBestiaryStopReason,
+  getBestiaryStopAlertType
+} from '../../../shared/bestiaryConfig.js'
 import {
   formatBagStopReason,
   refreshBagSpeedProfile,
@@ -986,12 +990,17 @@ const bestiaryStatus = computed(() => {
   if (bestiaryStore.running) return { type: 'warning', text: '正在取出魔物' }
   if (!bestiaryStore.settings.enabled) return { type: 'info', text: '功能未启用' }
   if (bestiaryStore.state.status === 'completed') return { type: 'success', text: '已完成' }
-  if (bestiaryStore.state.status === 'stopped') return { type: 'info', text: '已停止' }
+  if (bestiaryStore.state.status === 'stopped') {
+    return BESTIARY_WARNING_STOP_REASONS.includes(bestiaryStore.state.reason)
+      ? { type: 'warning', text: '异常停止' }
+      : { type: 'info', text: '已停止' }
+  }
   return { type: 'success', text: '等待猎魔笔记界面' }
 })
 const bestiaryStopReason = computed(() => formatBestiaryStopReason(bestiaryStore.state.reason))
-const bestiaryStopAlertType = computed(() => (
-  ['inventory-full', 'list-empty', 'completed'].includes(bestiaryStore.state.reason) ? 'success' : 'warning'
+const bestiaryStopAlertType = computed(() => getBestiaryStopAlertType(
+  bestiaryStore.state.status,
+  bestiaryStore.state.reason
 ))
 
 function isBestiaryNoticeStop(reason) {

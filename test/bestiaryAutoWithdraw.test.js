@@ -16,8 +16,10 @@ import {
   estimateBestiaryOverlayAnchor
 } from '../shared/poeHudGeometry.js'
 import {
+  BESTIARY_WARNING_STOP_REASONS,
   createDefaultBestiarySettings,
   formatBestiaryStopReason,
+  getBestiaryStopAlertType,
   hasCustomBestiaryTemplate,
   isInventoryCalibratedForBestiary,
   normalizeBestiaryClickPoint,
@@ -41,7 +43,8 @@ import {
 import { ELEVATED_OPERATION_IDS } from '../electron/modules/elevatedAutomation/broker.js'
 import {
   SPEED_PROFILE_OPERATION_LABELS,
-  SPEED_PROFILE_OPERATION_TYPES
+  SPEED_PROFILE_OPERATION_TYPES,
+  sharedAutomationSpeedProfileService
 } from '../electron/modules/automation/speedProfileService.js'
 import { serverChannelFailure } from '../electron/modules/app/serverIpcPolicy.js'
 import { serverContext } from '../shared/serverMode.js'
@@ -168,9 +171,20 @@ test('魔物园配置归一化、背包校准强制拦截与执行坐标解析',
   assert.equal(customPoint.y, 410)
 
   assert.match(formatBestiaryStopReason('seal-failed-or-empty'), /魔物园/)
+  assert.match(formatBestiaryStopReason('seal-unconfirmed'), /封印|掉落|魔物园/)
   assert.match(formatBestiaryStopReason('inventory-full'), /放满/)
   assert.match(formatBestiaryStopReason('bestiary-not-open'), /猎魔笔记/)
   assert.match(formatBestiaryStopReason('place-unconfirmed'), /粘球|落稳/)
+
+  // seal-unconfirmed 与 place-unconfirmed 必须按黄色 warning 展示，绝不显示绿色 success
+  assert.ok(BESTIARY_WARNING_STOP_REASONS.includes('seal-unconfirmed'))
+  assert.ok(BESTIARY_WARNING_STOP_REASONS.includes('place-unconfirmed'))
+  assert.equal(getBestiaryStopAlertType('stopped', 'seal-unconfirmed'), 'warning')
+  assert.equal(getBestiaryStopAlertType('completed', 'seal-unconfirmed'), 'warning')
+  assert.equal(getBestiaryStopAlertType('stopped', 'place-unconfirmed'), 'warning')
+  assert.equal(getBestiaryStopAlertType('stopped', 'list-empty'), 'warning')
+  assert.equal(getBestiaryStopAlertType('completed', 'list-empty'), 'success')
+  assert.equal(getBestiaryStopAlertType('completed', 'inventory-full'), 'success')
 })
 
 test('魔物园悬浮按钮默认定位、多分辨率适配、防出屏钳制与防闪烁控制', () => {
@@ -330,6 +344,9 @@ test('魔物园 UI 契约、跨服策略、提权白名单与打包清单完整�
   assert.match(bagView, /传送至魔物园/)
   assert.match(bagView, /点击获取当前位置坐标/)
   assert.match(bagView, /默认推荐（橙色兽骨书签）/)
+  assert.match(bagView, /getBestiaryStopAlertType/)
+  assert.match(bagView, /BESTIARY_WARNING_STOP_REASONS/)
+  assert.match(bagView, /异常停止/)
 
   // 悬浮按钮严格遵循无快捷键提示、无底部状态条、悬停显抓手与简洁状态文案规范
   assert.match(overlayView, /取出魔物/)
@@ -400,7 +417,7 @@ test('P1-3 & P2-2 回归：cv2 依赖声明、start/stop 异步竞态防脱缰�
     return child
   }
 
-  function createManagerHarness({ activateImpl, resolvePyImpl, initialDetection } = {}) {
+  function createManagerHarness({ activateImpl, resolvePyImpl, initialDetection, speedProfileService } = {}) {
     const requestedModules = []
     let lockOwner = ''
     let detListener = null
@@ -444,7 +461,8 @@ test('P1-3 & P2-2 回归：cv2 依赖声明、start/stop 异步竞态防脱缰�
         getState: () => ({ locked: Boolean(lockOwner), owner: lockOwner })
       },
       onStatusChange: () => {},
-      isPackaged: false
+      isPackaged: false,
+      ...(speedProfileService ? { speedProfileService } : {})
     })
     mgr.setRuntime({
       enabled: true,
@@ -534,6 +552,42 @@ test('P1-3 & P2-2 回归：cv2 依赖声明、start/stop 异步竞态防脱缰�
     await assert.rejects(() => mgr.start(), /猎魔笔记/)
     await mgr.cleanup()
   }
+
+  // 7. 速度画像保存回归：manager 必须调用 speedProfileService.record（而非不存在的 recordRun）
+  {
+    assert.equal(typeof sharedAutomationSpeedProfileService.record, 'function')
+    assert.equal(typeof sharedAutomationSpeedProfileService.recordRun, 'undefined')
+    const recorded = []
+    const spySpeedProfile = {
+      getSnapshot: () => ({ environmentKey: 'test-env::bestiary', profile: null }),
+      record: (summary, options) => {
+        recorded.push({ summary, options })
+        return { profile: summary }
+      }
+    }
+    const { mgr, spawnCalls } = createManagerHarness({ speedProfileService: spySpeedProfile })
+    await mgr.start()
+    const summaryPayload = {
+      environmentKey: 'test-env::bestiary',
+      convergedMoveDelayMs: 22.0,
+      p95CopyMs: 20.0,
+      slotCount: 4,
+      anomalyCount: 0,
+      operationType: 'bestiary'
+    }
+    spawnCalls[0].onEvent({
+      event: 'completed',
+      reason: 'inventory-full',
+      withdrawnCount: 4,
+      emptySlotsCount: 4,
+      remainingSlots: 0,
+      speedProfileSummary: summaryPayload
+    })
+    assert.equal(recorded.length, 1, 'handleEvent 必须调用 speedProfileService.record 保存测速画像')
+    assert.deepEqual(recorded[0].summary, summaryPayload)
+    assert.deepEqual(recorded[0].options, { operationType: 'bestiary' })
+    await mgr.cleanup()
+  }
 })
 
 test('Python 引擎回归：P1-1(高RTT吸附/防粘球)、P1-2(真双通道/黑屏暗地拒识)、P2(暗书签/alignedBounds/负坐标副屏) 与全流程', { skip: !runtimePython }, () => {
@@ -603,7 +657,7 @@ assert (11, 4) not in empty_slots, "已有物品的 (11,4) 不得被判为空位
 assert (0, 1) not in empty_slots, "排除/锁定格 (0,1) 不得进入目标空位"
 assert len(empty_slots) == 57, f"expected 57 empty slots, got {len(empty_slots)}"
 
-# 通用 FakeDriver 与支持 RTT 模拟、卡片切换与防粘球验证的 FakeCapturer
+# 通用 FakeDriver 与支持 RTT 模拟、卡片切换、同模型名称条、Tooltip 污染与防粘球验证的 FakeCapturer
 class FakeDriver:
     def __init__(self, clock_fn=None, capturer=None, fail_fg_on_step=None, ctrl_stuck_error=False):
         self.actions = []
@@ -619,13 +673,15 @@ class FakeDriver:
 
     def move(self, x, y, delay_seconds=0.0):
         self.last_move = (x, y)
-        self.actions.append(("move", x, y))
+        self.actions.append(("move", x, y, float(delay_seconds)))
+        if self.capturer is not None and hasattr(self.capturer, "on_move"):
+            self.capturer.on_move(self.clock_fn(), (x, y), float(delay_seconds))
         return True
 
     def ctrl_left_click(self, **kw):
         self.steps += 1
         self.ctrl_held = True
-        self.actions.append(("ctrl_left_click", self.steps, round(self.clock_fn(), 4)))
+        self.actions.append(("ctrl_left_click", self.steps, round(self.clock_fn(), 4), dict(kw)))
         if self.ctrl_stuck_error:
             raise RuntimeError("injected-click-error")
         self.ctrl_held = False
@@ -637,7 +693,7 @@ class FakeDriver:
 
     def left_click(self, **kw):
         self.left_clicks += 1
-        self.actions.append(("left_click", self.left_clicks, round(self.clock_fn(), 4)))
+        self.actions.append(("left_click", self.left_clicks, round(self.clock_fn(), 4), dict(kw)))
         if self.capturer is not None:
             self.capturer.on_left_click(self.clock_fn(), self.last_move)
         return True
@@ -656,6 +712,12 @@ class FakeCapturer:
         place_rtt_s=0.0,
         fail_first_place_clicks=0,
         never_confirm_place=False,
+        same_model_diff_name=False,
+        static_card_on_seal=False,
+        transient_place_flash_frames=0,
+        blue_highlight_only=False,
+        tooltip_until_left_move=False,
+        cursor_overlay_on_blank=False,
     ):
         self.clock_fn = clock_fn
         self.succeed_seals = succeed_seals
@@ -664,23 +726,46 @@ class FakeCapturer:
         self.place_rtt_s = float(place_rtt_s)
         self.fail_first_place_clicks = int(fail_first_place_clicks)
         self.never_confirm_place = bool(never_confirm_place)
+        self.same_model_diff_name = bool(same_model_diff_name)
+        self.static_card_on_seal = bool(static_card_on_seal)
+        self.transient_place_flash_frames = int(transient_place_flash_frames)
+        self.blue_highlight_only = bool(blue_highlight_only)
+        self.tooltip_until_left_move = bool(tooltip_until_left_move)
+        self.cursor_overlay_on_blank = bool(cursor_overlay_on_blank)
         self.card_epoch = 0
         self.pending_seal_ready_at = None
         self.sealed_count = 0
+        self.orb_on_cursor = False
+        self.dropped_on_ground = 0
         self.left_click_count = 0
         self.pending_places = {}  # (cx, cy) -> ready_at
         self.placed_centers = set()
+        self.flash_remaining = {}  # (cx, cy) -> frames
+        self.cursor_pos = (1300, 650)  # 初始偏右，测试 Tooltip 消退顺序
+
+    def on_move(self, _now, pos, _delay):
+        self.cursor_pos = pos
 
     def on_ctrl_click(self, now):
+        if self.orb_on_cursor:
+            # 模拟 PoE 真实行为：持球状态再 Ctrl+左键直接把球挤落到地上！
+            self.dropped_on_ground += 1
+            self.orb_on_cursor = False
         if self.sealed_count < self.succeed_seals:
             self.pending_seal_ready_at = now + self.seal_rtt_s
 
     def on_left_click(self, now, pos):
         self.left_click_count += 1
+        if not self.orb_on_cursor:
+            # 空手点空背包格：100% 无副作用
+            return
+        if self.transient_place_flash_frames > 0:
+            self.flash_remaining[pos] = self.transient_place_flash_frames
         if self.never_confirm_place:
             return
         if self.left_click_count <= self.fail_first_place_clicks:
             return
+        self.orb_on_cursor = False
         self.pending_places[pos] = now + self.place_rtt_s
 
     def _advance(self):
@@ -688,7 +773,9 @@ class FakeCapturer:
         if self.pending_seal_ready_at is not None and now >= self.pending_seal_ready_at:
             self.pending_seal_ready_at = None
             self.sealed_count += 1
-            self.card_epoch += 1
+            self.orb_on_cursor = True
+            if not self.static_card_on_seal:
+                self.card_epoch += 1
         for pos, ready_at in list(self.pending_places.items()):
             if now >= ready_at:
                 self.placed_centers.add(pos)
@@ -696,8 +783,26 @@ class FakeCapturer:
 
     def _render_card(self, h, w):
         if self.blank_card_after is not None and self.sealed_count >= self.blank_card_after:
-            return np.full((h, w, 4), (150, 165, 175, 255), dtype=np.uint8)
-        # 每次封印后卡片列表上移，渲染不同主色纹理以确保 card_frame_changed 明显触发
+            blank = np.full((h, w, 4), (150, 165, 175, 255), dtype=np.uint8)
+            if self.cursor_overlay_on_blank and h >= 64 and w >= 64:
+                cy, cx = h // 2, w // 2
+                blank[cy - 10:cy + 10, cx - 10:cx + 10] = (20, 20, 20, 255)
+            return blank
+        if self.same_model_diff_name:
+            # 上部 70% 魔物模型完全相同，仅底部名称条内有小块文字笔画差异（约占整卡 <1.2%，占名称条 >4%）
+            patch = np.full((h, w, 4), (45, 58, 72, 255), dtype=np.uint8)
+            patch[:int(h * 0.70):2, ::2] = (70, 95, 115, 255)
+            ny0 = int(round(h * 0.76))
+            ny1 = min(h - 2, int(round(h * 0.94)))
+            patch[ny0:ny1, int(w * 0.06):int(w * 0.94)] = (25, 28, 34, 255)
+            # 不同稀有魔物名对应的文字像素块（仅 16x16 像素左右变动）
+            shift = (self.card_epoch * 19) % max(16, int(w * 0.65))
+            tx0 = int(w * 0.12) + shift
+            tx1 = min(int(w * 0.90), tx0 + max(14, int(w * 0.12)))
+            ty0 = ny0 + 3
+            ty1 = min(ny1 - 2, ty0 + max(8, (ny1 - ny0) // 2))
+            patch[ty0:ty1, tx0:tx1] = (110, 225, 245, 255)
+            return patch
         palette = [
             ((30, 80, 210, 255), (180, 190, 200, 255)),
             ((210, 140, 40, 255), (40, 50, 70, 255)),
@@ -714,9 +819,17 @@ class FakeCapturer:
         self._advance()
         if monitor["width"] > 100:
             return self._render_card(monitor["height"], monitor["width"])
-        # 背包格中心
         cx = monitor["left"] + monitor["width"] // 2
         cy = monitor["top"] + monitor["height"] // 2
+        # 若测试模拟 Tooltip 污染且光标仍在右侧背包附近，返回亮色悬浮框遮挡
+        if self.tooltip_until_left_move and self.cursor_pos[0] > 600:
+            return np.full((monitor["height"], monitor["width"], 4), (195, 185, 165, 255), dtype=np.uint8)
+        # 1 帧瞬态持球残影 / 蓝框高亮（仅在首次截帧闪现，防抖第 2 帧消失）
+        for pos, rem in list(self.flash_remaining.items()):
+            if rem > 0 and abs(pos[0] - cx) <= 25 and abs(pos[1] - cy) <= 25:
+                self.flash_remaining[pos] = rem - 1
+                color = (110, 65, 35, 255) if self.blue_highlight_only else (40, 180, 220, 255)
+                return np.full((monitor["height"], monitor["width"], 4), color, dtype=np.uint8)
         for px, py in self.placed_centers:
             if abs(px - cx) <= 25 and abs(py - cy) <= 25:
                 return np.full((monitor["height"], monitor["width"], 4), (40, 180, 220, 255), dtype=np.uint8)
@@ -725,7 +838,17 @@ class FakeCapturer:
     def close(self):
         pass
 
-def run_case(slots, cap_factory, drv_factory=None, fg_fn=lambda: True, inv_open_fn=lambda: True, extra_cfg=None, collector_summary=None):
+def run_case(
+    slots,
+    cap_factory,
+    drv_factory=None,
+    fg_fn=lambda: True,
+    inv_open_fn=lambda: True,
+    extra_cfg=None,
+    collector_summary=None,
+    game_bounds=None,
+    slot_classifier=bw._UNSET,
+):
     events = []
     orig_emit = bw.emit
     bw.emit = lambda ev, **p: events.append({"event": ev, **p})
@@ -745,7 +868,8 @@ def run_case(slots, cap_factory, drv_factory=None, fg_fn=lambda: True, inv_open_
             foreground_check=fg_fn,
             inventory_open_check=inv_open_fn,
             empty_slots_collector=lambda _c: (list(slots), dict(collector_summary or {"mode": "heuristic"})),
-            game_bounds={"left": 0, "top": 0, "right": 1920, "bottom": 1080, "width": 1920, "height": 1080},
+            slot_classifier=slot_classifier,
+            game_bounds=game_bounds or {"left": 0, "top": 0, "right": 1920, "bottom": 1080, "width": 1920, "height": 1080},
             sleep_fn=fake_sleep,
             clock_fn=fake_clock,
         )
@@ -776,6 +900,8 @@ assert ev_retry[-1]["reason"] == "inventory-full"
 assert ev_retry[-1]["withdrawnCount"] == 2
 assert drv_retry.steps == 2, f"持球期间绝不可多点一次 ctrl_left_click，实际 {drv_retry.steps}"
 assert drv_retry.left_clicks == 3, f"首格失败补点 1 次 + 第 2 格 1 次，共 3 次 left_click，实际 {drv_retry.left_clicks}"
+retry_left_clicks = [a for a in drv_retry.actions if a[0] == "left_click"]
+assert retry_left_clicks[1][3]["hold_seconds"] >= 0.032 and retry_left_clicks[1][3]["release_settle"] >= 0.028, f"补点必须放宽脉宽: {retry_left_clicks[1]}"
 
 # 2c. P1-1c：放包始终未确认时必须以 place-unconfirmed 安全停机，且绝不再次 ctrl_left_click 猎魔笔记
 code_sticky, ev_sticky, drv_sticky, _ = run_case(
@@ -805,16 +931,196 @@ assert ev2[-1]["reason"] == "list-empty"
 assert ev2[-1]["withdrawnCount"] == 2
 assert drv2.steps == 2, f"卡片变空白羊皮纸后应在点击前直接停止，实际点击 {drv2.steps} 次"
 
-# 5. 不在魔物园导致封印失败（连续未确认吸附）立即中止（seal-failed-or-empty），绝不空点背包
-code3, ev3, drv3, _ = run_case(
+# 5. 不在魔物园导致非空白卡片封印失败：先经无害空格探测确认空手后安全重试 1 次，仍失败报 aborted: seal-unconfirmed（绝不伪报 list-empty）
+code3, ev3, drv3, cap3 = run_case(
     [(0, 0), (0, 1), (0, 2), (0, 3), (0, 4)],
     lambda clk: FakeCapturer(clk, succeed_seals=0, blank_card_after=None),
 )
 assert code3 == 2
 assert ev3[-1]["event"] == "aborted"
-assert ev3[-1]["reason"] == "seal-failed-or-empty"
-assert drv3.steps == 2, f"连续 2 次封印未变化应立即停机，实际点击 {drv3.steps} 次"
-assert drv3.left_clicks == 0, f"卡片未变化时绝不可空点背包，实际 left_click={drv3.left_clicks}"
+assert ev3[-1]["reason"] == "seal-unconfirmed", f"非空白卡封印失败应上报 seal-unconfirmed，实际 {ev3[-1]}"
+assert drv3.steps == 2, f"无害探测确认空手后安全重试 1 次应共 2 次 ctrl_left_click，实际 {drv3.steps}"
+assert drv3.left_clicks == 2, f"每次卡片未变化应做 1 次无害空格试放探测，实际 left_click={drv3.left_clicks}"
+assert cap3.dropped_on_ground == 0, "空手试放不得产生任何掉落"
+
+# 5b. 已取多只后卡片仍非空白但封印失败：严禁伪报 completed: list-empty，必须报 aborted: seal-unconfirmed
+code3b, ev3b, drv3b, cap3b = run_case(
+    [(0, 0), (0, 1), (0, 2), (0, 3)],
+    lambda clk: FakeCapturer(clk, succeed_seals=2, blank_card_after=None),
+)
+assert code3b == 2
+assert ev3b[-1]["event"] == "aborted", f"非空白卡片绝不得伪报 completed: {ev3b[-1]}"
+assert ev3b[-1]["reason"] == "seal-unconfirmed", f"已取 2 只后非空白卡失败必须报 seal-unconfirmed，实际 {ev3b[-1]}"
+assert ev3b[-1]["withdrawnCount"] == 2
+assert cap3b.dropped_on_ground == 0
+
+# 5c. 方案 A 名称条快路径：同模型不同名魔物（上部 70% 完全一致，仅底部名称条微变）走 20~80ms 快路径，无需空格试放
+code_nm, ev_nm, drv_nm, cap_nm = run_case(
+    [(0, 0), (0, 1), (0, 2)],
+    lambda clk: FakeCapturer(clk, succeed_seals=3, same_model_diff_name=True, seal_rtt_s=0.02, place_rtt_s=0.02),
+)
+assert code_nm == 0, f"同模型不同名魔物应走名称条快路径全部取出: {ev_nm}"
+assert ev_nm[-1]["reason"] == "inventory-full"
+assert ev_nm[-1]["withdrawnCount"] == 3
+assert drv_nm.steps == 3 and drv_nm.left_clicks == 3
+assert cap_nm.dropped_on_ground == 0
+assert ev_nm[-1]["speedProfileSummary"]["p95CopyMs"] <= 40.0, f"应命中快路径低延迟: {ev_nm[-1]}"
+
+# 5d. 方案 A 无害空格试放探测兜底：极端同模型同名魔物（卡片像素完全静态），严禁第二次 Ctrl+左键挤球，试放空背包格真占用确认后零掉落继续
+code_probe, ev_probe, drv_probe, cap_probe = run_case(
+    [(0, 0), (0, 1), (0, 2)],
+    lambda clk: FakeCapturer(clk, succeed_seals=3, static_card_on_seal=True, seal_rtt_s=0.02, place_rtt_s=0.02),
+)
+assert code_probe == 0, f"无害空格试放兜底应 3/3 全部安全入包: {ev_probe}"
+assert ev_probe[-1]["reason"] == "inventory-full"
+assert ev_probe[-1]["withdrawnCount"] == 3
+assert drv_probe.steps == 3 and drv_probe.left_clicks == 3, f"严禁多点 Ctrl+左键挤球: ctrl={drv_probe.steps}, left={drv_probe.left_clicks}"
+assert cap_probe.dropped_on_ground == 0, f"无害空格试放必须零掉落，实际掉落 {cap_probe.dropped_on_ground}"
+
+# 5e. 60fps 单帧边界时序下限 + 真实 AIMD 健康度（低 RTT 收敛不低于 22ms，高 RTT 绝不虚假截断 24ms 加速）
+timing_low = bw._build_timing({
+    "automation_timing_mode": "auto",
+    "operation_delay_ms": 10,
+    "fixed_timing": {"modifier_settle_ms": 8, "button_hold_ms": 8, "release_settle_ms": 5},
+    "adaptive_profile": {"stableMoveDelayMs": 10.0},
+})
+assert timing_low["modifier_settle"] >= 0.022
+assert timing_low["button_hold"] >= 0.022
+assert timing_low["release_settle"] >= 0.020
+assert timing_low["adaptive"].min_move_delay_ms == 22.0
+assert timing_low["adaptive"].move_delay_ms >= 22.0
+
+code_fast, ev_fast, drv_fast, _ = run_case(
+    [(0, r) for r in range(5)] + [(1, r) for r in range(5)],
+    lambda clk: FakeCapturer(clk, succeed_seals=10, seal_rtt_s=0.01, place_rtt_s=0.01),
+    extra_cfg={"operation_delay_ms": 40},
+)
+assert code_fast == 0
+assert ev_fast[-1]["speedProfileSummary"]["convergedMoveDelayMs"] >= 22.0, "AIMD 绝不可跌破 22ms"
+# 验证所有点击脉宽与放包离格等待均稳跨 60fps 单帧界
+for act in drv_fast.actions:
+    if act[0] == "ctrl_left_click":
+        assert act[3]["modifier_settle"] >= 0.022
+        assert act[3]["button_hold"] >= 0.022
+        assert act[3]["release_settle"] >= 0.020
+    elif act[0] == "left_click":
+        assert act[3]["hold_seconds"] >= 0.022
+        assert act[3]["release_settle"] >= 0.020
+# 放包后移回左侧 click_point 的离格等待必须 >= 22ms
+post_place_moves = [a for a in drv_fast.actions if a[0] == "move" and a[1] == 139 and a[2] == 306]
+assert all(a[3] >= 0.022 for a in post_place_moves), f"所有左侧移动与放包离格等待必须 >= 22ms: {post_place_moves}"
+
+# 高 RTT (80ms) 连续 8 轮成功：严禁因旧 L921 24ms 虚假截断而加速压低 move_delay
+code_high_rtt, ev_high_rtt, _, _ = run_case(
+    [(0, r) for r in range(5)] + [(1, 0), (1, 1), (1, 2)],
+    lambda clk: FakeCapturer(clk, succeed_seals=8, seal_rtt_s=0.08, place_rtt_s=0.08),
+    extra_cfg={"operation_delay_ms": 40},
+)
+assert code_high_rtt == 0
+sp_high = ev_high_rtt[-1]["speedProfileSummary"]
+assert sp_high["p95CopyMs"] >= 75.0, f"AIMD 必须上报真实单步确认耗时而非虚假 24ms 截断: {sp_high}"
+assert sp_high["convergedMoveDelayMs"] >= 40.0, f"80ms 高 RTT 下 AIMD 不应减速压低 move_delay: {sp_high}"
+
+# 5f. BestiaryInputDriver.move() 调用 nudge_mouse_hover，键鼠优先 SendInput 并在失败时回退 keybd_event/mouse_event
+driver_calls = []
+class FakeUser32:
+    def __init__(self, send_input_ok=True):
+        self.send_input_ok = send_input_ok
+    def SetCursorPos(self, x, y):
+        driver_calls.append(("SetCursorPos", x, y))
+        return 1
+    def MapVirtualKeyW(self, vk, _mode):
+        return 0x1D
+    def SendInput(self, count, _ptr, _size):
+        driver_calls.append(("SendInput", int(count), self.send_input_ok))
+        return 1 if self.send_input_ok else 0
+    def keybd_event(self, vk, scan, flags, _extra):
+        driver_calls.append(("keybd_event", int(vk), int(flags)))
+    def mouse_event(self, flags, *_args):
+        driver_calls.append(("mouse_event", int(flags)))
+    def GetAsyncKeyState(self, _vk):
+        return 0
+
+bw.is_running = True
+nudges = []
+real_drv = bw.BestiaryInputDriver(
+    foreground_check=lambda: True,
+    sleep_fn=lambda _s: None,
+    nudge_hover_fn=lambda x, y: nudges.append((x, y)),
+)
+real_drv._user32 = FakeUser32(send_input_ok=True)
+assert real_drv.move(182, 411, 0.022) is True
+assert ("SetCursorPos", 182, 411) in driver_calls and nudges == [(182, 411)], f"move 后必须调用 nudge_mouse_hover: {driver_calls}, {nudges}"
+assert real_drv.ctrl_left_click() is True
+assert sum(1 for c in driver_calls if c[0] == "SendInput") >= 4, f"优先使用 SendInput: {driver_calls}"
+assert not any(c[0] in ("keybd_event", "mouse_event") for c in driver_calls)
+
+driver_calls.clear()
+real_drv._user32 = FakeUser32(send_input_ok=False)
+assert real_drv.ctrl_left_click() is True
+assert any(c[0] == "keybd_event" for c in driver_calls), f"SendInput 失败应回退 keybd_event: {driver_calls}"
+assert any(c[0] == "mouse_event" for c in driver_calls), f"SendInput 失败应回退 mouse_event: {driver_calls}"
+
+# 5g. Tooltip 污染隔离 + 1 帧残影/蓝框高亮两帧防抖防假阳性 + CNN/启发式真占用确认 + 零跳格
+code_tt, ev_tt, drv_tt, cap_tt = run_case(
+    [(0, 0), (0, 1)],
+    lambda clk: FakeCapturer(clk, succeed_seals=2, tooltip_until_left_move=True, fail_first_place_clicks=1, transient_place_flash_frames=1),
+)
+assert code_tt == 0, f"Tooltip 与 1 帧残影干扰下必须不跳格且重试入包成功: {ev_tt}"
+assert ev_tt[-1]["withdrawnCount"] == 2
+assert drv_tt.steps == 2 and drv_tt.left_clicks == 3
+assert cap_tt.dropped_on_ground == 0, "1 帧残影绝不可触发假阳性导致持球回点掉地上"
+
+# 蓝框高亮空位（CNN P(empty) >= 0.25）持续闪现且未落包：绝不可假阳性跳过空格
+code_bh, ev_bh, drv_bh, cap_bh = run_case(
+    [(0, 0), (0, 1)],
+    lambda clk: FakeCapturer(clk, succeed_seals=2, never_confirm_place=True, transient_place_flash_frames=10, blue_highlight_only=True),
+)
+assert code_bh == 2
+assert ev_bh[-1]["reason"] == "place-unconfirmed"
+assert ev_bh[-1]["withdrawnCount"] == 0
+assert drv_bh.steps == 1, f"蓝框高亮假阳性必须被 CNN 真占用拦截，严禁跳过空格点下一只: ctrl={drv_bh.steps}"
+assert cap_bh.dropped_on_ground == 0
+
+# 无权重启发式回退（slot_classifier=None）：纯暗空格判 False、亮色魔物球判 True
+empty_patch = np.full((36, 36, 3), (10, 10, 10), dtype=np.uint8)
+orb_patch = np.full((36, 36, 3), (40, 180, 220), dtype=np.uint8)
+assert bw.slot_is_occupied(empty_patch, classifier=None) is False
+assert bw.slot_is_occupied(orb_patch, classifier=None) is True
+
+# 5h. 高 RTT 晚到落包（超过首轮 750ms 在 770ms 才落包）：重试补点前真占用复查命中，绝不再点第二次把球吸起
+code_late, ev_late, drv_late, cap_late = run_case(
+    [(0, 0), (0, 1)],
+    lambda clk: FakeCapturer(clk, succeed_seals=2, seal_rtt_s=0.02, place_rtt_s=0.77),
+    extra_cfg={"place_confirm_timeout_ms": 750},
+)
+assert code_late == 0, f"770ms 晚到落包应在补点前复查确认成功: {ev_late}"
+assert ev_late[-1]["withdrawnCount"] == 2
+assert drv_late.steps == 2 and drv_late.left_clicks == 2, f"晚到落包严禁再发补点把球吸起，实际 left_clicks={drv_late.left_clicks}"
+assert cap_late.dropped_on_ground == 0
+
+# 5i. custom 模式等比缩放卡片框/名称框（2K 窗口化 scale≈1.276）+ 启用空白羊皮纸检测（含中心光标遮挡兜底）
+gb_2k = {"left": 0, "top": 0, "right": 2560, "bottom": 1378, "width": 2560, "height": 1378}
+pt_2k, cb_2k = bw.compute_bestiary_click_point(
+    {"click_point_mode": "custom", "custom_click_point": {"x": 182, "y": 411}},
+    game_bounds=gb_2k,
+)
+assert pt_2k == (182, 411)
+assert (cb_2k["right"] - cb_2k["left"]) >= 210 and (cb_2k["bottom"] - cb_2k["top"]) >= 235, f"2K custom 模式卡框应随高度等比缩放而非 144x144: {cb_2k}"
+nb_2k = bw.bestiary_card_name_box(cb_2k)
+assert nb_2k is not None and nb_2k["top"] <= 480 and nb_2k["bottom"] >= 525, f"2K custom 名称框应完整覆盖底部名称条 (y≈480..525): {nb_2k}"
+
+code_custom_empty, ev_custom_empty, drv_custom_empty, _ = run_case(
+    [(0, 0), (0, 1), (0, 2), (0, 3)],
+    lambda clk: FakeCapturer(clk, succeed_seals=2, blank_card_after=2, cursor_overlay_on_blank=True),
+    extra_cfg={"click_point_mode": "custom", "custom_click_point": {"x": 182, "y": 411}},
+    game_bounds=gb_2k,
+)
+assert code_custom_empty == 0
+assert ev_custom_empty[-1]["event"] == "completed"
+assert ev_custom_empty[-1]["reason"] == "list-empty", f"custom 模式空白羊皮纸必须能正常触发 list-empty: {ev_custom_empty[-1]}"
+assert ev_custom_empty[-1]["withdrawnCount"] == 2
+assert drv_custom_empty.steps == 2
 
 # 6. 运行中游戏失焦：立即停止并在 finally 释放 Ctrl 键
 fg_state = [True]
@@ -887,15 +1193,15 @@ code_al, ev_al, drv_al, _ = run_case(
 assert code_al == 0
 move_targets = [a for a in drv_al.actions if a[0] == "move"]
 # 放包目标点应落在 (1210 + 25, 612 + 25) = (1235, 637) 而非未对齐的 (1225, 625)
-assert (1235, 637) in [(x, y) for _, x, y in move_targets], f"未消费 alignedBounds: moves={move_targets}"
+assert (1235, 637) in [(x, y) for _, x, y, *_ in move_targets], f"未消费 alignedBounds: moves={move_targets}"
 
-# 7e. P2-6：左侧负坐标副屏自定义点击点，card_box 不得被截断为无效区域
+# 7e. P2-6：左侧负坐标副屏自定义点击点，card_box 按 client_height/1080 等比缩放且不被截断为无效区域
 pt_neg, cb_neg = bw.compute_bestiary_click_point(
     {"click_point_mode": "custom", "custom_click_point": {"x": -1200, "y": 400}},
     game_bounds={"left": 0, "top": 0, "right": 1920, "bottom": 1080, "width": 1920, "height": 1080},
 )
 assert pt_neg == (-1200, 400), f"负坐标点击点异常: {pt_neg}"
-assert cb_neg["left"] < cb_neg["right"] and cb_neg["left"] == -1272 and cb_neg["right"] == -1128, f"负坐标 card_box 异常: {cb_neg}"
+assert cb_neg["left"] < cb_neg["right"] and cb_neg["left"] == -1287 and cb_neg["right"] == -1113, f"负坐标 card_box 异常: {cb_neg}"
 
 # 8. P1-2 & P2-1：真双通道（盾徽 + 12x5 格线）防外观特效页签误判、黑屏/暗色地面拒识、50% 暗化书签拒识
 bag.ensure_vision_dependencies()

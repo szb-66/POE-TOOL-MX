@@ -29,6 +29,7 @@ from poe_runtime_common import (  # noqa: E402
     create_screen_capturer,
     enable_per_monitor_dpi_awareness,
     ensure_utf8_stdio,
+    nudge_mouse_hover,
     resolve_adaptive_profile,
     resolve_automation_timing_mode,
     wait_for_frame_change_poll,
@@ -45,19 +46,82 @@ NATIVE_INVENTORY_COLUMNS = 12
 NATIVE_INVENTORY_ROWS = 5
 BESTIARY_FIRST_CARD_1080P = (52.0, 211.0, 226.0, 401.0)
 BESTIARY_FIRST_CARD_CENTER_1080P = (139.0, 306.0)
+BESTIARY_CARD_HALF_W_1080P = (BESTIARY_FIRST_CARD_1080P[2] - BESTIARY_FIRST_CARD_1080P[0]) / 2.0
+BESTIARY_CARD_HALF_H_1080P = (BESTIARY_FIRST_CARD_1080P[3] - BESTIARY_FIRST_CARD_1080P[1]) / 2.0
+BESTIARY_CARD_NAME_TOP_RATIO = 0.70
+BESTIARY_CARD_NAME_BOTTOM_RATIO = 0.98
+BESTIARY_CARD_NAME_SIDE_MARGIN_RATIO = 0.04
 INVENTORY_CREST_1080P = (368.0, 292.0, 6.0, 50.0)
 INVENTORY_CREST_MARGIN_1080P = 14.0
 INVENTORY_CREST_REF_HEIGHT = 2036.0
 INVENTORY_CREST_MATCH_THRESHOLD = 0.74
 MAX_CONSECUTIVE_UNCONFIRMED = 2
 
+# 60fps 单帧边界 (16.67ms) 安全时序下限与放包确认参数
+MIN_MODIFIER_SETTLE_SECONDS = 0.022
+MIN_BUTTON_HOLD_SECONDS = 0.022
+MIN_RELEASE_SETTLE_SECONDS = 0.020
+MIN_MOVE_DELAY_MS = 22.0
+PLACE_LEAVE_SETTLE_SECONDS = 0.022
+PLACE_DEBOUNCE_SECONDS = 0.020
+DEFAULT_PLACE_TIMEOUT_MS = 750.0
+RETRY_PLACE_TIMEOUT_SECONDS = 1.05
+SLOT_OCCUPIED_MAX_EMPTY_PROB = 0.25
+_UNSET = object()
+
 VK_CONTROL = 0x11
 VK_LCONTROL = 0xA2
 VK_RCONTROL = 0xA3
+_INPUT_MOUSE = 0
+_INPUT_KEYBOARD = 1
 _KEYEVENTF_EXTENDEDKEY = 0x0001
 _KEYEVENTF_KEYUP = 0x0002
 _MOUSEEVENTF_LEFTDOWN = 0x0002
 _MOUSEEVENTF_LEFTUP = 0x0004
+
+
+class _MOUSEINPUT(ctypes.Structure):
+    _fields_ = [
+        ("dx", wintypes.LONG),
+        ("dy", wintypes.LONG),
+        ("mouseData", wintypes.DWORD),
+        ("dwFlags", wintypes.DWORD),
+        ("time", wintypes.DWORD),
+        ("dwExtraInfo", ctypes.c_size_t),
+    ]
+
+
+class _KEYBDINPUT(ctypes.Structure):
+    _fields_ = [
+        ("wVk", wintypes.WORD),
+        ("wScan", wintypes.WORD),
+        ("dwFlags", wintypes.DWORD),
+        ("time", wintypes.DWORD),
+        ("dwExtraInfo", ctypes.c_size_t),
+    ]
+
+
+class _HARDWAREINPUT(ctypes.Structure):
+    _fields_ = [
+        ("uMsg", wintypes.DWORD),
+        ("wParamL", wintypes.WORD),
+        ("wParamH", wintypes.WORD),
+    ]
+
+
+class _INPUT_UNION(ctypes.Union):
+    _fields_ = [
+        ("mi", _MOUSEINPUT),
+        ("ki", _KEYBDINPUT),
+        ("hi", _HARDWAREINPUT),
+    ]
+
+
+class _INPUT(ctypes.Structure):
+    _fields_ = [
+        ("type", wintypes.DWORD),
+        ("union", _INPUT_UNION),
+    ]
 
 is_running = True
 stop_reason = ""
@@ -108,8 +172,10 @@ def compute_bestiary_click_point(config, game_bounds=None):
             cx = int(round(float(custom.get("x"))))
             cy = int(round(float(custom.get("y"))))
             if cx != 0 or cy != 0:
-                half = 72
-                c_left, c_top, c_right, c_bottom = cx - half, cy - half, cx + half, cy + half
+                scale = (float(norm_bounds["height"]) / 1080.0) if norm_bounds is not None else 1.0
+                half_w = max(24, int(round(BESTIARY_CARD_HALF_W_1080P * scale)))
+                half_h = max(24, int(round(BESTIARY_CARD_HALF_H_1080P * scale)))
+                c_left, c_top, c_right, c_bottom = cx - half_w, cy - half_h, cx + half_w, cy + half_h
                 if norm_bounds is not None and norm_bounds["left"] <= cx < norm_bounds["right"] and norm_bounds["top"] <= cy < norm_bounds["bottom"]:
                     c_left = max(norm_bounds["left"], c_left)
                     c_top = max(norm_bounds["top"], c_top)
@@ -192,7 +258,30 @@ def inventory_slot_center(inv_geom, col, row):
     return x, y
 
 
-def inventory_slot_box(inv_geom, col, row, margin_ratio=0.16):
+def bestiary_card_name_box(card_box):
+    """按卡片框等比推算底部魔物名称条高敏子区（用于同模型不同名魔物快速变化检测）。"""
+    if not isinstance(card_box, dict):
+        return None
+    left = int(card_box["left"])
+    top = int(card_box["top"])
+    right = int(card_box["right"])
+    bottom = int(card_box["bottom"])
+    w = right - left
+    h = bottom - top
+    if w < 16 or h < 16:
+        return None
+    mx = int(round(w * BESTIARY_CARD_NAME_SIDE_MARGIN_RATIO))
+    nt = top + int(round(h * BESTIARY_CARD_NAME_TOP_RATIO))
+    nb = top + int(round(h * BESTIARY_CARD_NAME_BOTTOM_RATIO))
+    return {
+        "left": left + mx,
+        "top": nt,
+        "right": max(left + mx + 8, right - mx),
+        "bottom": max(nt + 6, nb),
+    }
+
+
+def inventory_slot_box(inv_geom, col, row, margin_ratio=0.14):
     x1 = inv_geom["left"] + col * inv_geom["slot_w"]
     y1 = inv_geom["top"] + row * inv_geom["slot_h"]
     x2 = inv_geom["left"] + (col + 1) * inv_geom["slot_w"]
@@ -260,8 +349,132 @@ def slot_frame_changed(before_bgr, after_bgr, *, mean_diff_threshold=6.0, change
     return mean_diff >= float(mean_diff_threshold) or changed_ratio >= float(changed_ratio_threshold)
 
 
-def card_frame_changed(before_bgr, after_bgr, *, mean_diff_threshold=4.5, changed_ratio_threshold=0.05):
-    """比较 Ctrl+左键前后魔物卡片区画面，确认服务端已完成封印（魔物消失/列表上移）并吸附魔物球到光标。"""
+def _resolve_slot_classifier(config, classifier_factory=None):
+    """优先复用已缓存的 slot_highlight_classifier 轻量 CNN 分类器（单格推理 <0.5ms）；无权重或异常时返回 None。"""
+    model_config = config.get("emptySlotModel") if isinstance(config.get("emptySlotModel"), dict) else {}
+    weights_path = str(model_config.get("weightsPath") or model_config.get("modelPath") or "").strip()
+    if not weights_path:
+        try:
+            from slot_highlight_classifier import default_weights_path
+            candidate = default_weights_path()
+            if candidate and os.path.isfile(candidate):
+                weights_path = candidate
+        except Exception:
+            weights_path = ""
+    if not weights_path or not os.path.isfile(weights_path):
+        return None
+    try:
+        from slot_highlight_classifier import load_classifier
+        return (classifier_factory or load_classifier)(weights_path)
+    except Exception:
+        return None
+
+
+def slot_is_occupied(slot_bgr, classifier=None, *, empty_prob_threshold=SLOT_OCCUPIED_MAX_EMPTY_PROB):
+    """判定目标背包格是否真实被物品占用（非空）：
+    - 优先复用已缓存的 slot_highlight_classifier 轻量 CNN（P(empty) < 0.25）；
+    - 无权重或推理异常时保守回退 bag._classify_empty_slots_heuristic 取反。
+    """
+    if slot_bgr is None:
+        return False
+    arr = np.asarray(slot_bgr)
+    if arr.ndim != 3 or arr.shape[0] < 4 or arr.shape[1] < 4 or arr.shape[2] < 3:
+        return False
+    bgr = arr[:, :, :3]
+    if classifier is not None:
+        try:
+            probs = classifier.predict_proba([bgr])
+            if probs is not None and len(probs) == 1 and len(probs[0]) >= 3:
+                p_empty = float(probs[0][2])
+                return math.isfinite(p_empty) and p_empty < float(empty_prob_threshold)
+        except Exception:
+            pass
+    try:
+        empty_set = bag._classify_empty_slots_heuristic(bgr, 1, 1, margin_ratio=0.0)
+        return (0, 0) not in empty_set
+    except Exception:
+        return False
+
+
+def _check_slot_occupied_debounced(
+    screen_capturer,
+    slot_box,
+    before_slot,
+    *,
+    classifier=None,
+    debounce_seconds=PLACE_DEBOUNCE_SECONDS,
+    is_running_fn=None,
+    sleep_fn=time.sleep,
+):
+    """单次两帧防抖真占用复查（用于补点前核查高 RTT 晚到落包，避免重复点击吸起已落包魔物球）。"""
+    if is_running_fn is not None and not is_running_fn():
+        return False
+    frame1 = _grab_bgr(screen_capturer, slot_box)
+    if not (slot_is_occupied(frame1, classifier) and (before_slot is None or slot_frame_changed(before_slot, frame1))):
+        return False
+    if debounce_seconds > 0:
+        sleep_fn(float(debounce_seconds))
+    if is_running_fn is not None and not is_running_fn():
+        return False
+    frame2 = _grab_bgr(screen_capturer, slot_box)
+    return bool(slot_is_occupied(frame2, classifier) and (before_slot is None or slot_frame_changed(before_slot, frame2)))
+
+
+def confirm_slot_placed(
+    screen_capturer,
+    slot_box,
+    before_slot,
+    *,
+    classifier=None,
+    timeout_seconds=0.75,
+    poll_step_seconds=0.015,
+    initial_wait_seconds=0.0,
+    debounce_seconds=PLACE_DEBOUNCE_SECONDS,
+    is_running_fn=None,
+    sleep_fn=time.sleep,
+    clock_fn=time.monotonic,
+):
+    """事件驱动确认目标背包格已真实落入魔物球：
+    须同时满足 slot_frame_changed AND slot_is_occupied（CNN P(empty) < 0.25 或启发式非空）
+    AND 隔 18~20ms 两帧防抖复核仍非空。返回 (confirmed: bool, first_hit_ms: float | None)。
+    """
+    timeout = max(0.0, float(timeout_seconds))
+    step = max(0.005, float(poll_step_seconds))
+    debounce = max(0.0, float(debounce_seconds))
+    started = clock_fn()
+    deadline = started + timeout
+    first_wait = min(max(0.0, float(initial_wait_seconds)), timeout)
+    if first_wait > 0:
+        sleep_fn(first_wait)
+    while True:
+        if is_running_fn is not None and not is_running_fn():
+            return False, None
+        frame1 = _grab_bgr(screen_capturer, slot_box)
+        if slot_frame_changed(before_slot, frame1) and slot_is_occupied(frame1, classifier):
+            first_hit_ms = max(0.5, (clock_fn() - started) * 1000.0)
+            if debounce > 0:
+                sleep_fn(debounce)
+            if is_running_fn is not None and not is_running_fn():
+                return False, None
+            frame2 = _grab_bgr(screen_capturer, slot_box)
+            if slot_frame_changed(before_slot, frame2) and slot_is_occupied(frame2, classifier):
+                return True, first_hit_ms
+        remaining = deadline - clock_fn()
+        if remaining <= 0:
+            return False, None
+        sleep_fn(min(step, remaining))
+
+
+def card_frame_changed(
+    before_bgr,
+    after_bgr,
+    *,
+    mean_diff_threshold=4.5,
+    changed_ratio_threshold=0.05,
+    name_mean_diff_threshold=2.2,
+    name_changed_ratio_threshold=0.018,
+):
+    """比较 Ctrl+左键前后魔物卡片区与底部名称条高敏子区画面，确认服务端已完成封印。"""
     if before_bgr is None or after_bgr is None:
         return False
     a = np.asarray(before_bgr, dtype=np.float32)
@@ -272,15 +485,27 @@ def card_frame_changed(before_bgr, after_bgr, *, mean_diff_threshold=4.5, change
     mean_diff = float(diff.mean())
     pixel_max_diff = diff.max(axis=2) if diff.ndim == 3 else diff
     changed_ratio = float((pixel_max_diff >= 16.0).mean())
-    return mean_diff >= float(mean_diff_threshold) or changed_ratio >= float(changed_ratio_threshold)
+    if mean_diff >= float(mean_diff_threshold) or changed_ratio >= float(changed_ratio_threshold):
+        return True
+    # 底部名称条高敏子区：捕获同模型不同名魔物切换（20~80ms 事件驱动快路径）
+    h, w = a.shape[0], a.shape[1]
+    if h >= 24 and w >= 24:
+        y0 = int(round(h * BESTIARY_CARD_NAME_TOP_RATIO))
+        y1 = max(y0 + 4, int(round(h * BESTIARY_CARD_NAME_BOTTOM_RATIO)))
+        x0 = int(round(w * BESTIARY_CARD_NAME_SIDE_MARGIN_RATIO))
+        x1 = max(x0 + 4, w - x0)
+        name_diff = diff[y0:y1, x0:x1]
+        name_pixel_max = pixel_max_diff[y0:y1, x0:x1]
+        if name_diff.size > 0:
+            name_mean = float(name_diff.mean())
+            name_ratio = float((name_pixel_max >= 18.0).mean())
+            if name_mean >= float(name_mean_diff_threshold) or name_ratio >= float(name_changed_ratio_threshold):
+                return True
+    return False
 
 
-def is_blank_parchment_patch(patch_bgr):
-    """检测魔物卡片执行区是否已为空白羊皮纸底色（无魔物图像与名称框）。"""
-    if patch_bgr is None:
-        return False
-    arr = np.asarray(patch_bgr, dtype=np.float32)
-    if arr.ndim != 3 or arr.shape[0] < 16 or arr.shape[1] < 16 or arr.shape[2] < 3:
+def _is_uniform_parchment(arr):
+    if arr is None or arr.ndim != 3 or arr.shape[0] < 4 or arr.shape[1] < 4 or arr.shape[2] < 3:
         return False
     b, g, r = arr[:, :, 0], arr[:, :, 1], arr[:, :, 2]
     gray = 0.114 * b + 0.587 * g + 0.299 * r
@@ -289,8 +514,37 @@ def is_blank_parchment_patch(patch_bgr):
     gx = float(np.abs(np.diff(gray, axis=1)).mean()) if gray.shape[1] > 1 else 0.0
     gy = float(np.abs(np.diff(gray, axis=0)).mean()) if gray.shape[0] > 1 else 0.0
     grad = gx + gy
-    # 魔物列表空白羊皮纸均值约 130~210、标准差极低(<12)且几乎无边缘梯度(<5.0)
+    # 魔物列表空白羊皮纸均值约 130~210、标准差极低(<13)且几乎无边缘梯度(<5.5)
     return gray_mean >= 105.0 and gray_std < 13.0 and grad < 5.5
+
+
+def is_blank_parchment_patch(patch_bgr):
+    """检测魔物卡片执行区是否已为空白羊皮纸底色（无魔物图像与底部名称框）。"""
+    if patch_bgr is None:
+        return False
+    arr = np.asarray(patch_bgr, dtype=np.float32)
+    if arr.ndim != 3 or arr.shape[0] < 16 or arr.shape[1] < 16 or arr.shape[2] < 3:
+        return False
+    h, w = arr.shape[0], arr.shape[1]
+    if h >= 32 and w >= 32:
+        ny0 = int(round(h * BESTIARY_CARD_NAME_TOP_RATIO))
+        ny1 = max(ny0 + 4, int(round(h * BESTIARY_CARD_NAME_BOTTOM_RATIO)))
+        nx0 = int(round(w * BESTIARY_CARD_NAME_SIDE_MARGIN_RATIO))
+        nx1 = max(nx0 + 4, w - nx0)
+        if not _is_uniform_parchment(arr[ny0:ny1, nx0:nx1]):
+            return False
+        if _is_uniform_parchment(arr):
+            return True
+        top_y0 = int(round(h * 0.04))
+        top_y1 = max(top_y0 + 4, int(round(h * 0.28)))
+        left_x1 = max(nx0 + 4, int(round(w * 0.26)))
+        right_x0 = min(nx1 - 4, int(round(w * 0.74)))
+        return (
+            _is_uniform_parchment(arr[top_y0:top_y1, nx0:nx1])
+            and _is_uniform_parchment(arr[top_y0:ny0, nx0:left_x1])
+            and _is_uniform_parchment(arr[top_y0:ny0, right_x0:nx1])
+        )
+    return _is_uniform_parchment(arr)
 
 
 def _load_gray_template_cached(template_path, _cache={}):
@@ -422,11 +676,12 @@ def park_cursor_safely(inv_geom, card_box=None, game_bounds=None):
 
 
 class BestiaryInputDriver:
-    """魔物园专用轻量键鼠驱动：严格保证异常/中断时释放 Ctrl 与鼠标左键。"""
+    """魔物园专用轻量键鼠驱动：优先 SendInput + 悬停刷新，严格保证异常/中断时释放 Ctrl 与鼠标左键。"""
 
-    def __init__(self, *, foreground_check=None, sleep_fn=time.sleep):
+    def __init__(self, *, foreground_check=None, sleep_fn=time.sleep, nudge_hover_fn=None):
         self._foreground_check = foreground_check or bag.is_game_foreground
         self._sleep = sleep_fn
+        self._nudge_hover = nudge_hover_fn
         self._ctrl_held = False
         self._left_held = False
         self._user32 = None
@@ -436,6 +691,9 @@ class BestiaryInputDriver:
             u.SetCursorPos.restype = wintypes.BOOL
             u.MapVirtualKeyW.argtypes = [wintypes.UINT, wintypes.UINT]
             u.MapVirtualKeyW.restype = wintypes.UINT
+            if hasattr(u, "SendInput"):
+                u.SendInput.argtypes = [wintypes.UINT, ctypes.POINTER(_INPUT), ctypes.c_int]
+                u.SendInput.restype = wintypes.UINT
             u.keybd_event.argtypes = [wintypes.BYTE, wintypes.BYTE, wintypes.DWORD, ctypes.c_size_t]
             u.keybd_event.restype = None
             u.mouse_event.argtypes = [
@@ -454,27 +712,73 @@ class BestiaryInputDriver:
         except Exception:
             return 0
 
+    def _send_key(self, vk, down=True, extended=False):
+        if self._user32 is None:
+            return False
+        scan = self._scancode(vk)
+        flags = (0 if down else _KEYEVENTF_KEYUP) | (_KEYEVENTF_EXTENDEDKEY if extended else 0)
+        sent = False
+        if hasattr(self._user32, "SendInput"):
+            try:
+                event = _INPUT(type=_INPUT_KEYBOARD)
+                event.union.ki = _KEYBDINPUT(wVk=int(vk), wScan=int(scan), dwFlags=int(flags), time=0, dwExtraInfo=0)
+                sent = int(self._user32.SendInput(1, ctypes.byref(event), ctypes.sizeof(_INPUT))) == 1
+            except Exception:
+                sent = False
+        if not sent:
+            try:
+                self._user32.keybd_event(vk, scan, flags, 0)
+                sent = True
+            except Exception:
+                sent = False
+        return sent
+
+    def _send_mouse_button(self, down=True):
+        if self._user32 is None:
+            return False
+        flags = _MOUSEEVENTF_LEFTDOWN if down else _MOUSEEVENTF_LEFTUP
+        sent = False
+        if hasattr(self._user32, "SendInput"):
+            try:
+                event = _INPUT(type=_INPUT_MOUSE)
+                event.union.mi = _MOUSEINPUT(dx=0, dy=0, mouseData=0, dwFlags=int(flags), time=0, dwExtraInfo=0)
+                sent = int(self._user32.SendInput(1, ctypes.byref(event), ctypes.sizeof(_INPUT))) == 1
+            except Exception:
+                sent = False
+        if not sent:
+            try:
+                self._user32.mouse_event(flags, 0, 0, 0, 0)
+                sent = True
+            except Exception:
+                sent = False
+        return sent
+
     def move(self, x, y, delay_seconds=0.0):
         if not is_running or not self._foreground_check():
             return False
+        tx, ty = int(round(x)), int(round(y))
         if self._user32 is not None:
-            self._user32.SetCursorPos(int(round(x)), int(round(y)))
+            self._user32.SetCursorPos(tx, ty)
+            try:
+                (self._nudge_hover or nudge_mouse_hover)(tx, ty)
+            except Exception:
+                pass
         if delay_seconds > 0:
             self._sleep(float(delay_seconds))
         return is_running and bool(self._foreground_check())
 
-    def press_ctrl(self, settle_seconds=0.02):
+    def press_ctrl(self, settle_seconds=MIN_MODIFIER_SETTLE_SECONDS):
         if not is_running or not self._foreground_check():
             return False
         if not self._ctrl_held:
             if self._user32 is not None:
-                self._user32.keybd_event(VK_LCONTROL, self._scancode(VK_LCONTROL), 0, 0)
+                self._send_key(VK_LCONTROL, down=True)
             self._ctrl_held = True
         if settle_seconds > 0:
             self._sleep(float(settle_seconds))
         return is_running and bool(self._foreground_check())
 
-    def release_ctrl(self, settle_seconds=0.01):
+    def release_ctrl(self, settle_seconds=MIN_RELEASE_SETTLE_SECONDS):
         if self._user32 is not None:
             for vk in (VK_LCONTROL, VK_CONTROL, VK_RCONTROL):
                 try:
@@ -483,33 +787,35 @@ class BestiaryInputDriver:
                     pressed = self._ctrl_held
                 if not pressed:
                     continue
-                flags = _KEYEVENTF_KEYUP | (_KEYEVENTF_EXTENDEDKEY if vk == VK_RCONTROL else 0)
-                try:
-                    self._user32.keybd_event(vk, self._scancode(vk), flags, 0)
-                except Exception:
-                    pass
+                self._send_key(vk, down=False, extended=(vk == VK_RCONTROL))
         self._ctrl_held = False
         if settle_seconds > 0:
             self._sleep(float(settle_seconds))
 
-    def left_click(self, hold_seconds=0.015, release_settle=0.01):
+    def left_click(self, hold_seconds=MIN_BUTTON_HOLD_SECONDS, release_settle=MIN_RELEASE_SETTLE_SECONDS):
         if not is_running or not self._foreground_check():
             return False
         if self._user32 is not None:
-            self._user32.mouse_event(_MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0)
+            self._send_mouse_button(down=True)
         self._left_held = True
         try:
             if hold_seconds > 0:
                 self._sleep(float(hold_seconds))
         finally:
             if self._user32 is not None:
-                self._user32.mouse_event(_MOUSEEVENTF_LEFTUP, 0, 0, 0, 0)
+                self._send_mouse_button(down=False)
             self._left_held = False
         if release_settle > 0:
             self._sleep(float(release_settle))
         return is_running and bool(self._foreground_check())
 
-    def ctrl_left_click(self, *, modifier_settle=0.02, button_hold=0.015, release_settle=0.01):
+    def ctrl_left_click(
+        self,
+        *,
+        modifier_settle=MIN_MODIFIER_SETTLE_SECONDS,
+        button_hold=MIN_BUTTON_HOLD_SECONDS,
+        release_settle=MIN_RELEASE_SETTLE_SECONDS,
+    ):
         try:
             if not self.press_ctrl(modifier_settle):
                 return False
@@ -521,10 +827,7 @@ class BestiaryInputDriver:
 
     def release_all(self):
         if self._left_held and self._user32 is not None:
-            try:
-                self._user32.mouse_event(_MOUSEEVENTF_LEFTUP, 0, 0, 0, 0)
-            except Exception:
-                pass
+            self._send_mouse_button(down=False)
         self._left_held = False
         self.release_ctrl(0.0)
 
@@ -549,9 +852,9 @@ def _grab_bgr(capturer, box):
 def _build_timing(config):
     op_delay_ms = bag.normalize_operation_delay(config.get("operation_delay_ms"))
     fixed = config.get("fixed_timing") if isinstance(config.get("fixed_timing"), dict) else {}
-    modifier_settle = float(fixed.get("modifier_settle_ms", 20)) / 1000.0
-    button_hold = float(fixed.get("button_hold_ms", 15)) / 1000.0
-    release_settle = float(fixed.get("release_settle_ms", 10)) / 1000.0
+    modifier_settle = max(MIN_MODIFIER_SETTLE_SECONDS, float(fixed.get("modifier_settle_ms", 22)) / 1000.0)
+    button_hold = max(MIN_BUTTON_HOLD_SECONDS, float(fixed.get("button_hold_ms", 22)) / 1000.0)
+    release_settle = max(MIN_RELEASE_SETTLE_SECONDS, float(fixed.get("release_settle_ms", 20)) / 1000.0)
     automation_timing_mode = resolve_automation_timing_mode(config, default="auto")
     env_key, adaptive_profile = resolve_adaptive_profile(config)
     adaptive = None
@@ -560,8 +863,8 @@ def _build_timing(config):
             operation_delay_ms=op_delay_ms,
             clipboard_confirm_ms=float(fixed.get("clipboard_confirm_ms", 10)),
             adaptive_profile=adaptive_profile,
-            min_move_delay_ms=10.0,
-            default_start_move_delay_ms=max(24.0, min(op_delay_ms, 45.0)),
+            min_move_delay_ms=MIN_MOVE_DELAY_MS,
+            default_start_move_delay_ms=max(26.0, min(op_delay_ms, 45.0)),
             stable_streak_step=6,
             additive_decrease_ms=2.0,
             backoff_factor=1.35,
@@ -570,7 +873,7 @@ def _build_timing(config):
         )
     return {
         "automation_timing_mode": automation_timing_mode,
-        "op_delay_seconds": op_delay_ms / 1000.0,
+        "op_delay_seconds": max(MIN_MOVE_DELAY_MS / 1000.0, op_delay_ms / 1000.0),
         "modifier_settle": modifier_settle,
         "button_hold": button_hold,
         "release_settle": release_settle,
@@ -603,6 +906,7 @@ def run_bestiary_withdraw(
     foreground_check=None,
     inventory_open_check=None,
     empty_slots_collector=None,
+    slot_classifier=_UNSET,
     game_bounds=None,
     sleep_fn=time.sleep,
     clock_fn=time.monotonic,
@@ -697,12 +1001,24 @@ def run_bestiary_withdraw(
             emptyScanMode=scan_summary.get("mode", "") if isinstance(scan_summary, dict) else "",
         )
 
+        resolved_slot_classifier = (
+            _resolve_slot_classifier(config)
+            if slot_classifier is _UNSET
+            else slot_classifier
+        )
+
         slot_index = 0
-        consecutive_unconfirmed = 0
+        seal_unconfirmed_count = 0
+        place_retry_count = 0
         holding_orb = False
         pending_before_slot = None
+        last_seal_confirm_ms = 0.0
+        step_had_retry = False
         seal_timeout_base = max(0.45, float(config.get("seal_confirm_timeout_ms", 600)) / 1000.0)
-        place_timeout_base = max(0.55, float(config.get("place_confirm_timeout_ms", 600)) / 1000.0)
+        place_timeout_base = max(
+            DEFAULT_PLACE_TIMEOUT_MS / 1000.0,
+            float(config.get("place_confirm_timeout_ms", DEFAULT_PLACE_TIMEOUT_MS)) / 1000.0,
+        )
         while slot_index < total_empty:
             if not is_running:
                 reason = stop_reason or "user-stopped"
@@ -731,22 +1047,26 @@ def run_bestiary_withdraw(
             slot_x, slot_y = inventory_slot_center(inv_geom, col, row)
             slot_box = inventory_slot_box(inv_geom, col, row)
 
-            move_delay = adaptive.move_delay_seconds() if adaptive is not None else timing["op_delay_seconds"]
+            move_delay = max(
+                MIN_MOVE_DELAY_MS / 1000.0,
+                adaptive.move_delay_seconds() if adaptive is not None else timing["op_delay_seconds"],
+            )
             if adaptive is not None:
-                mod_settle, _kh, btn_hold, rel_settle = adaptive.physical_timing_seconds(
+                raw_mod, _kh, raw_btn, raw_rel = adaptive.physical_timing_seconds(
                     modifier_settle=timing["modifier_settle"],
                     button_hold=timing["button_hold"],
                     release_settle=timing["release_settle"],
                 )
+                mod_settle = max(MIN_MODIFIER_SETTLE_SECONDS, raw_mod)
+                btn_hold = max(MIN_BUTTON_HOLD_SECONDS, raw_btn)
+                rel_settle = max(MIN_RELEASE_SETTLE_SECONDS, raw_rel)
             else:
-                mod_settle = timing["modifier_settle"]
-                btn_hold = timing["button_hold"]
-                rel_settle = timing["release_settle"]
+                mod_settle = max(MIN_MODIFIER_SETTLE_SECONDS, timing["modifier_settle"])
+                btn_hold = max(MIN_BUTTON_HOLD_SECONDS, timing["button_hold"])
+                rel_settle = max(MIN_RELEASE_SETTLE_SECONDS, timing["release_settle"])
 
-            step_started = clock_fn()
             if not holding_orb:
-                before_slot = _grab_bgr(screen_capturer, slot_box)
-                # 1. 移至魔物执行坐标悬停稳定后截取卡片基线，再 Ctrl+左键封印并事件驱动轮询确认卡片变化（兼容国际服 150~350ms RTT）
+                # 1. 先移至魔物执行坐标并刷新悬停稳定（确保上一格右侧背包 Tooltip 已消退），再采样目标格与卡片基线
                 if not input_driver.move(click_point[0], click_point[1], move_delay):
                     reason = stop_reason or ("game-not-foreground" if not check_fg() else "user-stopped")
                     _emit_stop_or_complete(
@@ -756,11 +1076,11 @@ def run_bestiary_withdraw(
                     )
                     return 2
 
+                before_slot = _grab_bgr(screen_capturer, slot_box)
                 before_card = _grab_bgr(screen_capturer, card_box) if card_box is not None else None
                 if (
                     before_card is not None
                     and withdrawn > 0
-                    and str(config.get("click_point_mode") or "default") != "custom"
                     and is_blank_parchment_patch(before_card)
                 ):
                     _emit_stop_or_complete(
@@ -769,10 +1089,14 @@ def run_bestiary_withdraw(
                         adaptive=adaptive, env_key=timing["env_key"],
                     )
                     return 0
+
+                seal_mod = max(mod_settle, 0.028) if seal_unconfirmed_count > 0 else mod_settle
+                seal_hold = max(btn_hold, 0.030) if seal_unconfirmed_count > 0 else btn_hold
+                seal_rel = max(rel_settle, 0.026) if seal_unconfirmed_count > 0 else rel_settle
                 if not input_driver.ctrl_left_click(
-                    modifier_settle=mod_settle,
-                    button_hold=btn_hold,
-                    release_settle=rel_settle,
+                    modifier_settle=seal_mod,
+                    button_hold=seal_hold,
+                    release_settle=seal_rel,
                 ):
                     reason = stop_reason or ("game-not-foreground" if not check_fg() else "user-stopped")
                     _emit_stop_or_complete(
@@ -782,8 +1106,9 @@ def run_bestiary_withdraw(
                     )
                     return 2
 
-                # 事件驱动等待服务端回包：卡片区一变即刻放行（国服 20~50ms），国际服高 RTT 最多稳健等待 600~750ms
-                seal_timeout = seal_timeout_base * (1.25 if consecutive_unconfirmed > 0 else 1.0)
+                # 事件驱动等待服务端回包：卡片区或底部名称条一变即刻放行（20~80ms 快路径），高 RTT 稳健等待
+                seal_timeout = seal_timeout_base * (1.25 if seal_unconfirmed_count > 0 else 1.0)
+                seal_poll_started = clock_fn()
                 if before_card is not None:
                     sealed = wait_for_frame_change_poll(
                         lambda: card_frame_changed(before_card, _grab_bgr(screen_capturer, card_box)),
@@ -797,6 +1122,7 @@ def run_bestiary_withdraw(
                 else:
                     sleep_fn(max(0.06, move_delay * 1.5))
                     sealed = True
+                last_seal_confirm_ms = max(1.0, (clock_fn() - seal_poll_started) * 1000.0)
 
                 if not is_running or not check_fg():
                     reason = stop_reason or ("game-not-foreground" if not check_fg() else "user-stopped")
@@ -808,8 +1134,8 @@ def run_bestiary_withdraw(
                     return 2
 
                 if not sealed:
-                    # 卡片区未变化：说明列表已取空或不在魔物园导致封印未生效，绝不空点背包也不产生光标粘球
-                    if card_box is not None and str(config.get("click_point_mode") or "default") != "custom":
+                    # 仅当空白羊皮纸检测明确通过时才允许上报 list-empty（default 与 custom 模式均启用）
+                    if card_box is not None:
                         card_patch = _grab_bgr(screen_capturer, card_box)
                         if is_blank_parchment_patch(card_patch):
                             if withdrawn > 0:
@@ -825,20 +1151,88 @@ def run_bestiary_withdraw(
                                 adaptive=adaptive, env_key=timing["env_key"],
                             )
                             return 2
-                    consecutive_unconfirmed += 1
+
+                    # 卡片非空白却未检测到卡片变化：严禁直接发第二次 Ctrl+左键挤球！
+                    # 改为移到当前目标空背包格无害左键试放并用真占用确认：
+                    # - 若手上有球则安全落包继续（零掉落）；
+                    # - 若仍为空则确认空手后安全重试 1 次，仍失败报 aborted: seal-unconfirmed。
+                    if not input_driver.move(slot_x, slot_y, move_delay):
+                        reason = stop_reason or ("game-not-foreground" if not check_fg() else "user-stopped")
+                        _emit_stop_or_complete(
+                            "aborted", reason,
+                            withdrawn=withdrawn, total_empty=total_empty, remaining=total_empty - slot_index,
+                            adaptive=adaptive, env_key=timing["env_key"], extra=_failure_details(reason),
+                        )
+                        return 2
+                    if not input_driver.left_click(hold_seconds=btn_hold, release_settle=rel_settle):
+                        reason = stop_reason or ("game-not-foreground" if not check_fg() else "user-stopped")
+                        _emit_stop_or_complete(
+                            "aborted", reason,
+                            withdrawn=withdrawn, total_empty=total_empty, remaining=total_empty - slot_index,
+                            adaptive=adaptive, env_key=timing["env_key"], extra=_failure_details(reason),
+                        )
+                        return 2
+                    if not input_driver.move(click_point[0], click_point[1], PLACE_LEAVE_SETTLE_SECONDS):
+                        reason = stop_reason or ("game-not-foreground" if not check_fg() else "user-stopped")
+                        _emit_stop_or_complete(
+                            "aborted", reason,
+                            withdrawn=withdrawn, total_empty=total_empty, remaining=total_empty - slot_index,
+                            adaptive=adaptive, env_key=timing["env_key"], extra=_failure_details(reason),
+                        )
+                        return 2
+
+                    probe_placed, probe_hit_ms = confirm_slot_placed(
+                        screen_capturer,
+                        slot_box,
+                        before_slot,
+                        classifier=resolved_slot_classifier,
+                        timeout_seconds=place_timeout_base,
+                        poll_step_seconds=0.015,
+                        initial_wait_seconds=0.0,
+                        debounce_seconds=PLACE_DEBOUNCE_SECONDS,
+                        is_running_fn=lambda: is_running and bool(check_fg()),
+                        sleep_fn=sleep_fn,
+                        clock_fn=clock_fn,
+                    )
+                    if not is_running or not check_fg():
+                        reason = stop_reason or ("game-not-foreground" if not check_fg() else "user-stopped")
+                        _emit_stop_or_complete(
+                            "aborted", reason,
+                            withdrawn=withdrawn, total_empty=total_empty, remaining=total_empty - slot_index,
+                            adaptive=adaptive, env_key=timing["env_key"], extra=_failure_details(reason),
+                        )
+                        return 2
+
+                    if probe_placed:
+                        if adaptive is not None:
+                            adaptive.record_copy_success(
+                                max(1.0, last_seal_confirm_ms, float(probe_hit_ms or 0.0)),
+                                had_retry=True,
+                            )
+                        holding_orb = False
+                        pending_before_slot = None
+                        seal_unconfirmed_count = 0
+                        place_retry_count = 0
+                        step_had_retry = False
+                        withdrawn += 1
+                        slot_index += 1
+                        emit(
+                            "progress",
+                            withdrawnCount=withdrawn,
+                            emptySlotsCount=total_empty,
+                            remainingSlots=total_empty - slot_index,
+                            slot={"column": col, "row": row},
+                        )
+                        continue
+
+                    seal_unconfirmed_count += 1
+                    step_had_retry = True
                     if adaptive is not None:
                         adaptive.record_anomaly("bestiary-seal-unconfirmed")
-                    if consecutive_unconfirmed >= MAX_CONSECUTIVE_UNCONFIRMED:
-                        if withdrawn > 0:
-                            _emit_stop_or_complete(
-                                "completed", "list-empty",
-                                withdrawn=withdrawn, total_empty=total_empty, remaining=total_empty - slot_index,
-                                adaptive=adaptive, env_key=timing["env_key"],
-                            )
-                            return 0
+                    if seal_unconfirmed_count >= MAX_CONSECUTIVE_UNCONFIRMED:
                         _emit_stop_or_complete(
-                            "aborted", "seal-failed-or-empty",
-                            withdrawn=0, total_empty=total_empty, remaining=total_empty,
+                            "aborted", "seal-unconfirmed",
+                            withdrawn=withdrawn, total_empty=total_empty, remaining=total_empty - slot_index,
                             adaptive=adaptive, env_key=timing["env_key"],
                         )
                         return 2
@@ -847,15 +1241,44 @@ def run_bestiary_withdraw(
                 # 服务端已确认封印并将魔物球吸附到光标，进入持球状态
                 holding_orb = True
                 pending_before_slot = before_slot
+                seal_unconfirmed_count = 0
             else:
-                # 持球重试路径：先核查目标格是否已因高 RTT 延迟落包，若已落包则直接记成功（绝不重复左键把球再吸回鼠标）
+                # 持球重试路径：短暂退避后先做两帧防抖真占用复查，防止高 RTT 晚到落包后再次点击把球重新吸起
+                sleep_fn(max(0.04, move_delay))
+                if not is_running or not check_fg():
+                    reason = stop_reason or ("game-not-foreground" if not check_fg() else "user-stopped")
+                    _emit_stop_or_complete(
+                        "aborted", reason,
+                        withdrawn=withdrawn, total_empty=total_empty, remaining=total_empty - slot_index,
+                        adaptive=adaptive, env_key=timing["env_key"], extra=_failure_details(reason),
+                    )
+                    return 2
                 before_slot = pending_before_slot if pending_before_slot is not None else _grab_bgr(screen_capturer, slot_box)
-                if slot_frame_changed(before_slot, _grab_bgr(screen_capturer, slot_box)):
+                late_placed = _check_slot_occupied_debounced(
+                    screen_capturer,
+                    slot_box,
+                    before_slot,
+                    classifier=resolved_slot_classifier,
+                    debounce_seconds=PLACE_DEBOUNCE_SECONDS,
+                    is_running_fn=lambda: is_running and bool(check_fg()),
+                    sleep_fn=sleep_fn,
+                )
+                if not is_running or not check_fg():
+                    reason = stop_reason or ("game-not-foreground" if not check_fg() else "user-stopped")
+                    _emit_stop_or_complete(
+                        "aborted", reason,
+                        withdrawn=withdrawn, total_empty=total_empty, remaining=total_empty - slot_index,
+                        adaptive=adaptive, env_key=timing["env_key"], extra=_failure_details(reason),
+                    )
+                    return 2
+                if late_placed:
                     holding_orb = False
                     pending_before_slot = None
+                    place_retry_count = 0
+                    seal_unconfirmed_count = 0
+                    step_had_retry = False
                     withdrawn += 1
                     slot_index += 1
-                    consecutive_unconfirmed = 0
                     emit(
                         "progress",
                         withdrawnCount=withdrawn,
@@ -865,8 +1288,12 @@ def run_bestiary_withdraw(
                     )
                     continue
 
-            # 2. 持球状态：移至目标背包空位中心并左键单击放入背包
-            if not input_driver.move(slot_x, slot_y, move_delay):
+            # 2. 持球状态：移至目标背包空位中心并左键单击放入背包（重试时放宽脉宽与超时）
+            is_place_retry = place_retry_count > 0
+            place_move_delay = max(move_delay, 0.032) if is_place_retry else move_delay
+            place_btn_hold = max(btn_hold, 0.032) if is_place_retry else btn_hold
+            place_rel_settle = max(rel_settle, 0.028) if is_place_retry else rel_settle
+            if not input_driver.move(slot_x, slot_y, place_move_delay):
                 reason = stop_reason or ("game-not-foreground" if not check_fg() else "user-stopped")
                 _emit_stop_or_complete(
                     "aborted", reason,
@@ -875,7 +1302,7 @@ def run_bestiary_withdraw(
                 )
                 return 2
 
-            if not input_driver.left_click(hold_seconds=btn_hold, release_settle=rel_settle):
+            if not input_driver.left_click(hold_seconds=place_btn_hold, release_settle=place_rel_settle):
                 reason = stop_reason or ("game-not-foreground" if not check_fg() else "user-stopped")
                 _emit_stop_or_complete(
                     "aborted", reason,
@@ -884,8 +1311,8 @@ def run_bestiary_withdraw(
                 )
                 return 2
 
-            # 3. 移回魔物执行点（准备下一轮，同时移开光标避免遮挡目标背包格校验）
-            if not input_driver.move(click_point[0], click_point[1], 0.0):
+            # 3. 移回魔物执行点并刷新悬停，稳等 >=22ms 离格渲染后再开始截帧校验目标格
+            if not input_driver.move(click_point[0], click_point[1], PLACE_LEAVE_SETTLE_SECONDS):
                 reason = stop_reason or ("game-not-foreground" if not check_fg() else "user-stopped")
                 _emit_stop_or_complete(
                     "aborted", reason,
@@ -894,13 +1321,21 @@ def run_bestiary_withdraw(
                 )
                 return 2
 
-            # 4. 事件驱动确认目标背包格已落入魔物球（超时覆盖 600~800ms，兼顾国际服高 RTT + 渲染帧延迟）
-            place_timeout = place_timeout_base * (1.35 if consecutive_unconfirmed > 0 else 1.0)
-            placed = wait_for_frame_change_poll(
-                lambda: slot_frame_changed(before_slot, _grab_bgr(screen_capturer, slot_box)),
+            # 4. 事件驱动双条件+两帧防抖确认目标格真占用（默认 750ms，重试 1050ms）
+            place_timeout = (
+                max(RETRY_PLACE_TIMEOUT_SECONDS, place_timeout_base * 1.4)
+                if is_place_retry
+                else place_timeout_base
+            )
+            placed, place_hit_ms = confirm_slot_placed(
+                screen_capturer,
+                slot_box,
+                before_slot,
+                classifier=resolved_slot_classifier,
                 timeout_seconds=place_timeout,
                 poll_step_seconds=0.015,
-                initial_wait_seconds=0.02,
+                initial_wait_seconds=0.0,
+                debounce_seconds=PLACE_DEBOUNCE_SECONDS,
                 is_running_fn=lambda: is_running and bool(check_fg()),
                 sleep_fn=sleep_fn,
                 clock_fn=clock_fn,
@@ -916,14 +1351,19 @@ def run_bestiary_withdraw(
                 return 2
 
             if placed:
-                elapsed_ms = max(1.0, (clock_fn() - step_started) * 1000.0)
+                confirm_latency_ms = max(1.0, float(last_seal_confirm_ms), float(place_hit_ms or 0.0))
                 if adaptive is not None:
-                    adaptive.record_copy_success(min(elapsed_ms * 0.2, 24.0), had_retry=consecutive_unconfirmed > 0)
+                    adaptive.record_copy_success(
+                        confirm_latency_ms,
+                        had_retry=bool(step_had_retry or is_place_retry),
+                    )
                 holding_orb = False
                 pending_before_slot = None
+                place_retry_count = 0
+                seal_unconfirmed_count = 0
+                step_had_retry = False
                 withdrawn += 1
                 slot_index += 1
-                consecutive_unconfirmed = 0
                 emit(
                     "progress",
                     withdrawnCount=withdrawn,
@@ -933,11 +1373,12 @@ def run_bestiary_withdraw(
                 )
                 continue
 
-            # 持球放包未确认：保持 holding_orb=True（下一轮优先对同一目标空格复查/补点放包，绝不顶着粘球回点猎魔笔记）
-            consecutive_unconfirmed += 1
+            # 持球放包未确认真占用：绝不递增 slot_index、绝不清 holding_orb；补点 1 次失败则安全停机
+            place_retry_count += 1
+            step_had_retry = True
             if adaptive is not None:
                 adaptive.record_anomaly("bestiary-place-unconfirmed")
-            if consecutive_unconfirmed >= MAX_CONSECUTIVE_UNCONFIRMED:
+            if place_retry_count >= MAX_CONSECUTIVE_UNCONFIRMED:
                 _emit_stop_or_complete(
                     "aborted", "place-unconfirmed",
                     withdrawn=withdrawn, total_empty=total_empty, remaining=total_empty - slot_index,

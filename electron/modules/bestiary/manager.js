@@ -88,7 +88,8 @@ export class BestiaryWithdrawManager {
     automationLock,
     onStatusChange,
     isPackaged = null,
-    resourcesPath = null
+    resourcesPath = null,
+    speedProfileService = sharedAutomationSpeedProfileService
   }) {
     this.python = python
     this.fileWatcher = fileWatcher
@@ -100,6 +101,7 @@ export class BestiaryWithdrawManager {
     this.onStatusChange = onStatusChange
     this._isPackagedOverride = isPackaged
     this._resourcesPathOverride = resourcesPath
+    this.speedProfileService = speedProfileService || sharedAutomationSpeedProfileService
     this.runtime = {
       ...normalizeBestiarySettings(),
       templates: {},
@@ -273,7 +275,7 @@ export class BestiaryWithdrawManager {
     }
     const weights = this.weightsPath()
     const inventoryCrestPath = this.inventoryCrestTemplatePath()
-    const speedSnapshot = sharedAutomationSpeedProfileService.getSnapshot({
+    const speedSnapshot = this.speedProfileService.getSnapshot({
       operationType: 'bestiary',
       gameBounds: detection.gameBounds || null,
       point: this.runtime.clickPointMode === 'custom' ? this.runtime.customClickPoint : null
@@ -411,10 +413,7 @@ export class BestiaryWithdrawManager {
       this.finishPreparation()
       if (event.speedProfileSummary && typeof event.speedProfileSummary === 'object') {
         try {
-          sharedAutomationSpeedProfileService.recordRun({
-            ...event.speedProfileSummary,
-            operationType: 'bestiary'
-          })
+          this.speedProfileService.record(event.speedProfileSummary, { operationType: 'bestiary' })
         } catch {
           /* 测速画像保存失败不阻断取件收尾 */
         }
