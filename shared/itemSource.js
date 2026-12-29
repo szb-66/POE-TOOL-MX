@@ -28,12 +28,18 @@ export const SOURCE_WING_AUTO_EXPAND_STORAGE_KEY = 'priceCheckSourceWingAutoExpa
 
 const UNIQUE_ONLY_POLICIES = new Set(['catalog_unique', 'trade_unidentified', 'trade_special'])
 const DISPLAY_QUALIFIER_RE = /[（(][^）)]*(?:词|圈|普通|巨大|Massive|Lv\d+)[^）)]*[）)]/gi
+const FOULBORN_PREFIX_RE = /^(?:秽生|穢生|Foulborn)\s+/iu
 
 export function stripItemSourceDecorations(value = '') {
   return String(value || '')
     .replace(/[\u200b-\u200d\ufeff]/gu, '')
     .replace(/<<[^>]+>>/g, '')
-    .replace(/^(?:秽生|穢生|Foulborn)\s+/iu, '')
+    .trim()
+}
+
+export function stripFoulbornPrefix(value = '') {
+  return String(value || '')
+    .replace(FOULBORN_PREFIX_RE, '')
     .trim()
 }
 
@@ -326,24 +332,35 @@ export function lookupBossProfitMatchesByNames({
   const matched = []
   const seenVariantDrop = new Set()
 
+  const exactVariants = []
+  const fallbackVariants = []
   for (const raw of names) {
     const cleaned = stripItemSourceDecorations(raw)
-    for (const variantText of [cleaned, stripDisplayQualifierForIndex(cleaned)]) {
-      const key = normalizeItemSourceKey(variantText)
-      if (!key || seenKey.has(key)) continue
-      seenKey.add(key)
-      const hits = index?.byName?.get(key)
-      if (!Array.isArray(hits) || !hits.length) continue
-      for (const rec of hits) {
-        if (!recordMatchesItemSemantics(rec, { uniqueItem, gemItem, equipLike })) continue
-        const dedupeId = `${rec.variantId}::${rec.itemKey}`
-        if (seenVariantDrop.has(dedupeId)) continue
-        seenVariantDrop.add(dedupeId)
-        matched.push({
-          ...rec,
-          tickets: rec.tickets.map((t) => ({ ...t }))
-        })
+    if (!cleaned) continue
+    exactVariants.push(cleaned, stripDisplayQualifierForIndex(cleaned))
+    if (uniqueItem) {
+      const stripped = stripFoulbornPrefix(cleaned)
+      if (stripped && stripped !== cleaned) {
+        fallbackVariants.push(stripped, stripDisplayQualifierForIndex(stripped))
       }
+    }
+  }
+
+  for (const variantText of [...exactVariants, ...fallbackVariants]) {
+    const key = normalizeItemSourceKey(variantText)
+    if (!key || seenKey.has(key)) continue
+    seenKey.add(key)
+    const hits = index?.byName?.get(key)
+    if (!Array.isArray(hits) || !hits.length) continue
+    for (const rec of hits) {
+      if (!recordMatchesItemSemantics(rec, { uniqueItem, gemItem, equipLike })) continue
+      const dedupeId = `${rec.variantId}::${rec.itemKey}`
+      if (seenVariantDrop.has(dedupeId)) continue
+      seenVariantDrop.add(dedupeId)
+      matched.push({
+        ...rec,
+        tickets: rec.tickets.map((t) => ({ ...t }))
+      })
     }
   }
 
@@ -616,22 +633,32 @@ export function lookupWikiItemSource({
   const gemItem = isGemCategoryOrClass(category, itemClass)
   const currencyItem = isCurrencyOrFragmentCategory(category, itemClass)
 
-  const tryNames = (rawList, map, multi = false) => {
+  const tryNames = (rawList, map, { multi = false, allowFoulbornFallback = false } = {}) => {
     const seen = new Set()
+    const exactCandidates = []
+    const fallbackCandidates = []
     for (const raw of rawList) {
       const cleaned = stripItemSourceDecorations(raw)
-      for (const candidate of [cleaned, stripDisplayQualifierForIndex(cleaned)]) {
-        const key = normalizeItemSourceKey(candidate)
-        if (!key || seen.has(key)) continue
-        seen.add(key)
-        const hit = map?.get(key)
-        if (!hit) continue
-        if (multi) {
-          const picked = pickUniqueCandidateByBase(hit, baseTypes)
-          if (picked) return picked
-        } else {
-          return hit
+      if (!cleaned) continue
+      exactCandidates.push(cleaned, stripDisplayQualifierForIndex(cleaned))
+      if (allowFoulbornFallback) {
+        const stripped = stripFoulbornPrefix(cleaned)
+        if (stripped && stripped !== cleaned) {
+          fallbackCandidates.push(stripped, stripDisplayQualifierForIndex(stripped))
         }
+      }
+    }
+    for (const candidate of [...exactCandidates, ...fallbackCandidates]) {
+      const key = normalizeItemSourceKey(candidate)
+      if (!key || seen.has(key)) continue
+      seen.add(key)
+      const hit = map?.get(key)
+      if (!hit) continue
+      if (multi) {
+        const picked = pickUniqueCandidateByBase(hit, baseTypes)
+        if (picked) return picked
+      } else {
+        return hit
       }
     }
     return null
@@ -639,16 +666,17 @@ export function lookupWikiItemSource({
 
   let matched = null
   if (cardItem) {
-    matched = tryNames([...names, ...baseTypes], wikiIndex.cardByName, false)
+    matched = tryNames([...names, ...baseTypes], wikiIndex.cardByName)
   } else if (uniqueItem) {
-    matched = tryNames(names, wikiIndex.uniqueByName, true)
+    // 传奇物品优先精确匹配，再允许剥离 Foulborn / 秽生 / 穢生 前缀作为兜底
+    matched = tryNames(names, wikiIndex.uniqueByName, { multi: true, allowFoulbornFallback: true })
   } else if (gemItem) {
-    matched = tryNames([...names, ...baseTypes], wikiIndex.gemByName, false)
+    matched = tryNames([...names, ...baseTypes], wikiIndex.gemByName)
   } else if (currencyItem) {
-    matched = tryNames([...names, ...baseTypes], wikiIndex.currencyByName, false)
+    matched = tryNames([...names, ...baseTypes], wikiIndex.currencyByName)
   } else {
     // 普通/魔法/稀有装备：严格只按底材匹配特殊底材，普通底材静默返回 null
-    matched = tryNames(baseTypes, wikiIndex.specialBaseByName, false)
+    matched = tryNames(baseTypes, wikiIndex.specialBaseByName)
   }
 
   return matched ? formatWikiItemSource(matched) : null

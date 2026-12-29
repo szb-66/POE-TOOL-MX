@@ -1062,7 +1062,56 @@ test('阶段 2 全量 PoE Wiki 静态索引 O(1) 查表、Boss 利润融合、�
   assert.equal(nimis?.bossProfitMatches?.[0]?.variantId, 'eater:uber')
   assert.ok(nimis?.wikiSource?.divinationCards?.some((c) => c.en === 'Fire Of Unknown Origin'))
 
-  // 7. 遗产停产物品标注校验
+  // 7. P1 回归：建索引不剥离 Foulborn/秽生 前缀，普通国际服通货绝不误配，秽生通货精确命中，秽生传奇兜底命中原传奇
+  for (const plainCurrency of ['Exalted Orb', 'Regal Orb', 'Orb of Augmentation']) {
+    const hit = resolveItemSourceForModel(createModel({
+      rarity: 'Currency',
+      category: 'currency',
+      categoryLabel: 'Stackable Currency',
+      name: plainCurrency,
+      queryName: plainCurrency,
+      type: plainCurrency,
+      queryType: plainCurrency,
+      baseType: plainCurrency
+    }), { wikiIndex })
+    assert.equal(hit, null, `普通通货 ${plainCurrency} 不得误配为 Foulborn 限定通货`)
+  }
+
+  const foulbornExalted = resolveItemSourceForModel(createModel({
+    rarity: 'Currency',
+    category: 'currency',
+    categoryLabel: 'Stackable Currency',
+    name: 'Foulborn Exalted Orb',
+    queryName: 'Foulborn Exalted Orb',
+    type: 'Foulborn Exalted Orb',
+    queryType: 'Foulborn Exalted Orb',
+    baseType: 'Foulborn Exalted Orb'
+  }), { wikiIndex })
+  assert.ok(foulbornExalted?.matched, 'Foulborn Exalted Orb 应精确命中秽生崇高石')
+  assert.equal(foulbornExalted?.itemNameEn, 'Foulborn Exalted Orb')
+
+  const foulbornAshesCn = resolveItemSourceForModel(createModel({
+    rarity: '传奇',
+    category: 'accessory.amulet',
+    name: '秽生 群星之灰',
+    baseType: '黑曜护身符'
+  }), { wikiIndex })
+  assert.equal(foulbornAshesCn?.itemNameEn, 'Ashes of the Stars')
+  assert.deepEqual(foulbornAshesCn?.bossProfitMatches?.map((m) => m.variantId), ['eater:normal', 'eater:uber'])
+  assert.equal(foulbornAshesCn?.wikiSource?.en, 'Ashes of the Stars')
+
+  const foulbornAshesEn = resolveItemSourceForModel(createModel({
+    rarity: 'Unique',
+    category: 'accessory.amulet',
+    name: 'Foulborn Ashes of the Stars',
+    queryName: 'Foulborn Ashes of the Stars',
+    baseType: 'Onyx Amulet'
+  }), { wikiIndex })
+  assert.equal(foulbornAshesEn?.itemNameEn, 'Ashes of the Stars')
+  assert.deepEqual(foulbornAshesEn?.bossProfitMatches?.map((m) => m.variantId), ['eater:normal', 'eater:uber'])
+  assert.equal(foulbornAshesEn?.wikiSource?.en, 'Ashes of the Stars')
+
+  // 8. 遗产停产物品标注校验
   const mockLegacyIndex = buildWikiItemSourceIndex({
     patch: '3.30.0',
     items: [{
@@ -1080,7 +1129,7 @@ test('阶段 2 全量 PoE Wiki 静态索引 O(1) 查表、Boss 利润融合、�
   assert.match(legacyHit?.summaryCn || '', /遗产（当前版本不再常规掉落）/)
   assert.equal(legacyHit?.targetable, false)
 
-  // 8. O(1) 热路径性能验证（1000 次查表 < 50ms）
+  // 9. O(1) 热路径性能验证（1000 次查表 < 80ms）
   const start = performance.now()
   for (let i = 0; i < 1000; i += 1) {
     resolveItemSourceForModel(createModel({ name: '法师之血', baseType: '重革腰带', category: 'accessory.belt' }), { wikiIndex })
@@ -1096,6 +1145,10 @@ test('阶段 2 赛季统一更新工具集成：itemSource 注册、inspect 校�
   assert.ok(intlModules.itemSource)
   assert.equal(cnModules.itemSource.file, 'electron/modules/priceCheck/itemSourceCatalog.json')
   assert.deepEqual(cnModules.itemSource.args, ['generateItemSourceCatalog.js', '--patch', '3.30.0'])
+
+  const seasonModulesSource = readFileSync(new URL('../scripts/season/modules.js', import.meta.url), 'utf8')
+  assert.match(seasonModulesSource, /electron\/assets\/crafting-base-names-cn\.json/)
+  assert.match(seasonModulesSource, /electron\/assets\/unique-items\/catalog\.json/)
 
   const catalogPath = resolveItemSourceCatalogPath('cn')
   const raw = JSON.parse(readFileSync(catalogPath, 'utf8'))

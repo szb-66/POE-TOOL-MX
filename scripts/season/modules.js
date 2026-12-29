@@ -67,13 +67,24 @@ export function runProgram(command, args, cwd) {
 export function prepareWorkspace(root, work) {
   const files = runProgram('git', ['ls-files', '-z', 'scripts', 'shared', 'electron/modules', 'package.json',
     'test/fixtures/unique-items/placeholder.svg', 'test/fixtures/crafting/placeholder.svg', 'electron/assets/crafting-data/images/placeholder.svg',
-    'electron/assets/cluster-notables.json', 'electron/assets/pob-export', 'src/assets/data'], root)
+    'electron/assets/cluster-notables.json', 'electron/assets/pob-export', 'src/assets/data',
+    'electron/assets/crafting-base-names-cn.json', 'electron/assets/unique-items/catalog.json'], root)
+  const copied = new Set()
   for (const file of files.split('\0').filter(Boolean)) {
     const target = path.join(work, file)
     fs.mkdirSync(path.dirname(target), { recursive: true })
     const original = path.join(root, file)
     fs.copyFileSync(file === 'electron/modules/priceCheck/catalog.json'
       ? seasonAsset('cn', 'trade', original, path.join(root, 'electron/season')) : original, target)
+    copied.add(file)
+  }
+  for (const extra of ['electron/assets/crafting-base-names-cn.json', 'electron/assets/unique-items/catalog.json']) {
+    if (copied.has(extra)) continue
+    const original = path.join(root, extra)
+    if (!fs.existsSync(original)) continue
+    const target = path.join(work, extra)
+    fs.mkdirSync(path.dirname(target), { recursive: true })
+    fs.copyFileSync(original, target)
   }
 }
 
