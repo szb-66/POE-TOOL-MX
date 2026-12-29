@@ -184,6 +184,14 @@ test('挑战页 Vue 组件严格遵守设计红线：无原生表单控件、使
   assert.match(quickStepSrc, /class="quick-subitem__tip"/, 'ChallengeQuickStepList 应独立渲染子项级提示')
   assert.match(quickStepSrc, /emit\('toggle-sub'/, 'ChallengeQuickStepList 勾选子项应触发 toggle-sub 事件')
   assert.match(mainView, /<ChallengeQuickStepList[\s\S]*?@toggle-sub=/, 'ChallengesView 应向 ChallengeQuickStepList 传递 toggle-sub 事件监听')
+
+  const marketPanelSrc = fs.readFileSync(path.join(challengesDir, 'components/ChallengeMarketResultPanel.vue'), 'utf8')
+  assert.match(marketPanelSrc, /function handleRetryOrResume\(\)[\s\S]*?forceRefresh:\s*false/, 'ChallengeMarketResultPanel 继续/重试应传 forceRefresh: false')
+  assert.match(marketPanelSrc, /function handleRefresh\(\)[\s\S]*?forceRefresh:\s*true/, 'ChallengeMarketResultPanel 刷新按钮应传 forceRefresh: true')
+  assert.match(marketPanelSrc, /继续 \(\$\{retryCountdownSec\.value\}s\)/, 'ChallengeMarketResultPanel 限流倒计时应显示「继续 (Xs)」')
+  assert.match(marketPanelSrc, /:disabled="retryCountdownSec > 0"/, 'ChallengeMarketResultPanel 倒计时期间应禁用继续按钮')
+  assert.match(marketPanelSrc, /retryAvailableAt/, 'ChallengeMarketResultPanel 应基于 retryAvailableAt 驱动倒计时')
+  assert.match(marketPanelSrc, /clearInterval/, 'ChallengeMarketResultPanel 应正确清理倒计时定时器')
 })
 
 test('AtlasTree Store applyExternalPlan：载入波次联合天赋盘与丝线配套，且撤销栈与已有方案零回归', async () => {

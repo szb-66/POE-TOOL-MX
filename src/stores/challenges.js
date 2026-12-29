@@ -143,6 +143,44 @@ function buildBackendQueryKey({ strategyId = '', specId = '', specificInfluence 
   return specId ? `item:${specId}` : 'custom'
 }
 
+function countQueriedSetSlots(sets) {
+  if (!Array.isArray(sets)) return 0
+  return sets.reduce((sum, s) => sum + (Number(s?.queriedSlots) || 0), 0)
+}
+
+function mergePartialMarketResult(prevResult, nextPartial, { preserveProgress = false } = {}) {
+  if (!nextPartial || typeof nextPartial !== 'object') return prevResult || null
+  if (!prevResult || typeof prevResult !== 'object') {
+    return { ...nextPartial, partial: true }
+  }
+  const merged = { ...prevResult, ...nextPartial, partial: true }
+  for (const key of ['recipes', 'items', 'sets', 'screenedInfluences', 'prunedOutInfluences']) {
+    if (
+      Array.isArray(nextPartial[key]) &&
+      nextPartial[key].length === 0 &&
+      Array.isArray(prevResult[key]) &&
+      prevResult[key].length > 0
+    ) {
+      merged[key] = prevResult[key]
+    }
+  }
+  if (preserveProgress && Array.isArray(prevResult.sets) && prevResult.sets.length > 0 && Array.isArray(nextPartial.sets)) {
+    const prevSlots = countQueriedSetSlots(prevResult.sets)
+    const nextSlots = countQueriedSetSlots(nextPartial.sets)
+    if (nextSlots < prevSlots) {
+      merged.sets = prevResult.sets
+      if (
+        Array.isArray(prevResult.prunedOutInfluences) &&
+        prevResult.prunedOutInfluences.length > 0 &&
+        !(nextPartial.prunedOutInfluences?.length > 0)
+      ) {
+        merged.prunedOutInfluences = prevResult.prunedOutInfluences
+      }
+    }
+  }
+  return merged
+}
+
 export const useChallengesStore = defineStore('challenges', () => {
   const atlasTreeStore = useAtlasTreeStore()
   const accountStore = usePoeAccountStore()
@@ -610,7 +648,7 @@ export const useChallengesStore = defineStore('challenges', () => {
               partialResult: payload.partialResult || prev.progress?.partialResult || null
             },
             result: payload.partialResult
-              ? { ...(prev.result || {}), ...payload.partialResult, partial: true }
+              ? mergePartialMarketResult(prev.result, payload.partialResult, { preserveProgress: Boolean(prev.isResuming) })
               : prev.result
           }
         }
@@ -768,6 +806,12 @@ export const useChallengesStore = defineStore('challenges', () => {
       ? safeOptions.completedSubItemIds
       : (chIdx ? getCompletedSubItemIds(chIdx) : [])
 
+    const isResuming = Boolean(
+      !forceRefresh &&
+      existing?.specificInfluence === specificInfluence &&
+      existing?.result?.partial
+    )
+
     marketQueries.value = {
       ...marketQueries.value,
       [uiKey]: {
@@ -776,12 +820,15 @@ export const useChallengesStore = defineStore('challenges', () => {
         specId: resolvedSpecId,
         specificInfluence,
         backendKey,
+        isResuming,
         progress: {
           stage: 'starting',
           current: 0,
           total: 0,
-          message: lang.value === 'en' ? 'Querying official trade...' : '正在连接官方市集查价…',
-          partialResult: null
+          message: isResuming
+            ? (lang.value === 'en' ? 'Resuming cached progress...' : '正在复用已查结果，补查剩余项…')
+            : (lang.value === 'en' ? 'Querying official trade...' : '正在连接官方市集查价…'),
+          partialResult: isResuming ? (existing?.result || null) : null
         },
         result: existing?.specificInfluence === specificInfluence ? (existing?.result || null) : null,
         error: null,
@@ -818,6 +865,7 @@ export const useChallengesStore = defineStore('challenges', () => {
           [uiKey]: {
             ...latest,
             status: 'done',
+            isResuming: false,
             progress: null,
             result: res,
             error: null,
@@ -834,8 +882,14 @@ export const useChallengesStore = defineStore('challenges', () => {
           [uiKey]: {
             ...latest,
             status: partial ? 'done' : 'idle',
+            isResuming: false,
             progress: null,
-            result: partial ? { ...partial, partial: true, cancelled: true } : latest.result,
+            result: partial
+              ? {
+                  ...mergePartialMarketResult(latest.isResuming ? latest.result : null, partial, { preserveProgress: Boolean(latest.isResuming) }),
+                  cancelled: true
+                }
+              : latest.result,
             error: null
           }
         }
@@ -843,17 +897,26 @@ export const useChallengesStore = defineStore('challenges', () => {
       }
 
       const partial = res?.partialResult || latest.progress?.partialResult || null
+      const retryAfter = Number(res?.retryAfter) || null
+      const errorCode = String(res?.code || 'QUERY_FAILED')
+      const retryAvailableAt = errorCode === 'RATE_LIMITED' && retryAfter && retryAfter > 0
+        ? Date.now() + retryAfter * 1000
+        : null
       marketQueries.value = {
         ...marketQueries.value,
         [uiKey]: {
           ...latest,
           status: 'error',
+          isResuming: false,
           progress: null,
-          result: partial ? { ...partial, partial: true } : latest.result,
+          result: partial
+            ? mergePartialMarketResult(latest.isResuming ? latest.result : null, partial, { preserveProgress: Boolean(latest.isResuming) })
+            : latest.result,
           error: {
-            code: String(res?.code || 'QUERY_FAILED'),
+            code: errorCode,
             message: String(res?.message || (lang.value === 'en' ? 'Market query failed' : '市集查价失败')),
-            retryAfter: Number(res?.retryAfter) || null
+            retryAfter,
+            retryAvailableAt
           }
         }
       }
@@ -866,11 +929,13 @@ export const useChallengesStore = defineStore('challenges', () => {
           [uiKey]: {
             ...latest,
             status: 'error',
+            isResuming: false,
             progress: null,
             error: {
               code: String(error?.code || 'EXCEPTION'),
               message: String(error?.message || '市集查价失败'),
-              retryAfter: null
+              retryAfter: null,
+              retryAvailableAt: null
             }
           }
         }

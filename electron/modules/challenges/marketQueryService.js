@@ -68,6 +68,33 @@ function roundChaos(val) {
   return num !== null ? Number(num.toFixed(2)) : null
 }
 
+function stableStringify(value) {
+  if (value === null || typeof value !== 'object') {
+    return JSON.stringify(value)
+  }
+  if (Array.isArray(value)) {
+    return `[${value.map((item) => stableStringify(item)).join(',')}]`
+  }
+  const keys = Object.keys(value).sort()
+  const entries = []
+  for (const key of keys) {
+    const val = value[key]
+    if (val === undefined) continue
+    entries.push(`${JSON.stringify(key)}:${stableStringify(val)}`)
+  }
+  return `{${entries.join(',')}}`
+}
+
+function compareInfluencedSets(a, b) {
+  if (Boolean(a?.complete) !== Boolean(b?.complete)) {
+    return a?.complete ? -1 : 1
+  }
+  const qa = Number(a?.queriedSlots) || 0
+  const qb = Number(b?.queriedSlots) || 0
+  if (qa !== qb) return qb - qa
+  return (a?.totalChaos ?? Infinity) - (b?.totalChaos ?? Infinity)
+}
+
 function isAbortError(error, signal) {
   return Boolean(
     signal?.aborted ||
@@ -270,6 +297,7 @@ export class ChallengeMarketQueryService {
     this.now = now
 
     this.cache = new Map()
+    this.subQueryCache = new Map()
     this.inFlight = new Map()
     this.activeControllers = new Map()
     this.queueTail = Promise.resolve()
@@ -990,10 +1018,56 @@ export class ChallengeMarketQueryService {
     return { ok: true, cancelledCount }
   }
 
+  clearCache() {
+    this.cache.clear()
+    this.subQueryCache.clear()
+  }
+
   dispose() {
     this.cancelQuery('all')
-    this.cache.clear()
+    this.clearCache()
     this.inFlight.clear()
+  }
+
+  _buildSubQueryCacheKey(queryPayload, { serverId = '', league = '', quantity = 1, accountName = '' } = {}) {
+    const resolvedServerId = serverId || this.getServerId()
+    return JSON.stringify([
+      resolvedServerId,
+      String(league || '').trim(),
+      Math.max(1, Number(quantity) || 1),
+      String(accountName || '').trim(),
+      stableStringify(queryPayload)
+    ])
+  }
+
+  _getFreshSubQueryCache(subKey) {
+    const cached = this.subQueryCache.get(subKey)
+    if (!cached) return null
+    if (this.now() - cached.createdAt >= this.cacheTtlMs) {
+      this.subQueryCache.delete(subKey)
+      return null
+    }
+    return cached.value
+  }
+
+  _hasFreshSubQueryCache(queryPayload, { serverId = '', league = '', quantity = 1, accountName = '' } = {}) {
+    const subKey = this._buildSubQueryCacheKey(queryPayload, { serverId, league, quantity, accountName })
+    return this._getFreshSubQueryCache(subKey) !== null
+  }
+
+  _formatProgressMessage(ctx, normalMessage, resumeTargetLabel = '') {
+    const reused = Number(ctx?.resumeStats?.reusedCount) || 0
+    if (reused > 0) {
+      if (ctx?.lang === 'en') {
+        return resumeTargetLabel
+          ? `Reused ${reused} cached result(s), fetching ${resumeTargetLabel}...`
+          : `Reused ${reused} cached result(s), fetching remaining slots...`
+      }
+      return resumeTargetLabel
+        ? `已复用 ${reused} 项已查结果，正在补查 ${resumeTargetLabel}...`
+        : `已复用 ${reused} 项已查结果，正在补查剩余槽位...`
+    }
+    return normalMessage
   }
 
   _enqueue(taskFn) {
@@ -1055,7 +1129,7 @@ export class ChallengeMarketQueryService {
   }
 
   /**
-   * 执行单次官方市集 `search + fetch(<=10)` 并做自适应限流等待与防钓鱼稳健汇总。
+   * 执行单次官方市集 `search + fetch(<=10)` 并做自适应限流等待、原子子查询缓存与防钓鱼稳健汇总。
    */
   async _executeSearchAndFetch(queryPayload, {
     league,
@@ -1064,17 +1138,39 @@ export class ChallengeMarketQueryService {
     accountName = '',
     signal,
     stepIndex = 0,
+    forceRefresh = false,
+    resumeStats = null,
     onRateLimitWait = null
   } = {}) {
     if (signal?.aborted) {
       throw signal.reason || new DOMException('已取消市集查询', 'AbortError')
     }
+
+    const serverId = this.getServerId()
+    const subKey = this._buildSubQueryCacheKey(queryPayload, {
+      serverId,
+      league,
+      quantity,
+      accountName
+    })
+
+    if (!forceRefresh) {
+      const cached = this._getFreshSubQueryCache(subKey)
+      if (cached) {
+        if (resumeStats) resumeStats.reusedCount += 1
+        return structuredClone(cached)
+      }
+    } else {
+      this.subQueryCache.delete(subKey)
+    }
+
     if (!this.tradeClient || typeof this.tradeClient.search !== 'function' || typeof this.tradeClient.fetch !== 'function') {
       throw Object.assign(new Error('官方市集客户端未初始化'), { code: 'CLIENT_UNAVAILABLE' })
     }
 
+    const networkStepIndex = resumeStats ? resumeStats.fetchedCount : stepIndex
     const searchDelay = Math.max(0, Number(this.tradeClient.getRecommendedDelayMs?.('search')) || 0)
-    if (stepIndex > 0 && searchDelay > 0) {
+    if (networkStepIndex > 0 && searchDelay > 0) {
       if (searchDelay > 1200) onRateLimitWait?.(Math.ceil(searchDelay / 1000))
       await this.waitImpl(searchDelay, signal)
     } else if (searchDelay > 1200) {
@@ -1083,15 +1179,16 @@ export class ChallengeMarketQueryService {
     }
 
     const searchRes = await this.tradeClient.search(league, queryPayload, { signal })
+    if (resumeStats) resumeStats.fetchedCount += 1
     const queryId = encodeTradeQueryId(searchRes?.id)
-    const serverId = this.getServerId()
     const tradeUrl = buildDirectTradeUrl({ serverId, league, queryId })
     const ids = Array.isArray(searchRes?.result)
       ? searchRes.result.slice(0, 10)
       : (searchRes?.result && typeof searchRes.result === 'object' ? Object.keys(searchRes.result).slice(0, 10) : [])
 
+    let summary
     if (!ids.length) {
-      return summarizePurchaseListings([], {
+      summary = summarizePurchaseListings([], {
         quantity,
         accountName,
         chaosPerDivine,
@@ -1099,23 +1196,29 @@ export class ChallengeMarketQueryService {
         tradeUrl,
         queryId
       })
+    } else {
+      const fetchDelay = Math.max(0, Number(this.tradeClient.getRecommendedDelayMs?.('fetch')) || 0)
+      if (fetchDelay > 0) {
+        if (fetchDelay > 1200) onRateLimitWait?.(Math.ceil(fetchDelay / 1000))
+        await this.waitImpl(fetchDelay, signal)
+      }
+
+      const fetched = await this.tradeClient.fetch(queryId, ids, { signal, league })
+      summary = summarizePurchaseListings(fetched?.result || [], {
+        quantity,
+        accountName,
+        chaosPerDivine,
+        total: Number(searchRes?.total) || ids.length,
+        tradeUrl,
+        queryId
+      })
     }
 
-    const fetchDelay = Math.max(0, Number(this.tradeClient.getRecommendedDelayMs?.('fetch')) || 0)
-    if (fetchDelay > 0) {
-      if (fetchDelay > 1200) onRateLimitWait?.(Math.ceil(fetchDelay / 1000))
-      await this.waitImpl(fetchDelay, signal)
-    }
-
-    const fetched = await this.tradeClient.fetch(queryId, ids, { signal, league })
-    return summarizePurchaseListings(fetched?.result || [], {
-      quantity,
-      accountName,
-      chaosPerDivine,
-      total: Number(searchRes?.total) || ids.length,
-      tradeUrl,
-      queryId
+    this.subQueryCache.set(subKey, {
+      createdAt: this.now(),
+      value: structuredClone(summary)
     })
+    return summary
   }
 
   /**
@@ -1130,10 +1233,12 @@ export class ChallengeMarketQueryService {
     influence = '',
     topK = null,
     forceRefresh = false,
+    resume = false,
     league = '',
     lang = 'zh',
     onProgress = null
   } = {}) {
+    const effectiveForceRefresh = resume === true ? false : Boolean(forceRefresh)
     const resolvedInfluence = String(specificInfluence || influence || '').trim().toLowerCase()
     const sId = String(strategyId || '').trim()
     const spId = String(specId || '').trim()
@@ -1185,7 +1290,7 @@ export class ChallengeMarketQueryService {
       topK,
       league: targetLeague
     })
-    if (!forceRefresh) {
+    if (!effectiveForceRefresh) {
       const cached = this.cache.get(cacheKey)
       if (cached && this.now() - cached.createdAt < this.cacheTtlMs) {
         return {
@@ -1223,6 +1328,7 @@ export class ChallengeMarketQueryService {
       const accountName = this.resolveAccountName()
       const completedSet = new Set(Array.isArray(completedSubItemIds) ? completedSubItemIds.map(String) : [])
 
+      const resumeStats = { reusedCount: 0, fetchedCount: 0 }
       const ctx = {
         serverId,
         league: targetLeague,
@@ -1232,6 +1338,8 @@ export class ChallengeMarketQueryService {
         completedSet,
         specificInfluence: resolvedInfluence,
         topK: Number(topK) > 0 ? Math.trunc(Number(topK)) : null,
+        forceRefresh: effectiveForceRefresh,
+        resumeStats,
         lang,
         signal,
         queryKey,
@@ -1273,6 +1381,7 @@ export class ChallengeMarketQueryService {
           chaosPerDivine,
           queryKey,
           fromCache: false,
+          reusedSubQueryCount: resumeStats.reusedCount,
           checkedAt: new Date(createdAt).toISOString()
         }
         this.cache.set(cacheKey, { createdAt, value: structuredClone(finalPayload) })
@@ -1291,7 +1400,7 @@ export class ChallengeMarketQueryService {
   }
 
   async _runSingleItem(spec, ctx) {
-    const { serverId, league, chaosPerDivine, accountName, signal, emitProgress, queryKey } = ctx
+    const { serverId, league, chaosPerDivine, accountName, forceRefresh, resumeStats, signal, emitProgress, queryKey } = ctx
     const quantity = Math.max(1, Number(spec.quantity) || 1)
     const payload = buildTradeQueryPayload({ serverId, spec })
     emitProgress({ stage: 'single_item', current: 0, total: 1, message: `正在查询 ${spec.nameCn || spec.nameEn}...` })
@@ -1302,7 +1411,9 @@ export class ChallengeMarketQueryService {
         chaosPerDivine,
         accountName,
         signal,
-        stepIndex: 0
+        stepIndex: 0,
+        forceRefresh,
+        resumeStats
       })
       const item = {
         specId: spec.id || '',
@@ -1319,7 +1430,7 @@ export class ChallengeMarketQueryService {
   }
 
   async _runCh20Unique(ctx) {
-    const { serverId, league, catalog, chaosPerDivine, accountName, signal, emitProgress, queryKey, lang } = ctx
+    const { serverId, league, catalog, chaosPerDivine, accountName, forceRefresh, resumeStats, signal, emitProgress, queryKey, lang } = ctx
     const l1 = this._buildStrategyL1('ch20_unique', { serverId, league, catalog, completedSet: new Set(), lang })
     const allCandidates = l1.candidates || []
 
@@ -1338,14 +1449,12 @@ export class ChallengeMarketQueryService {
     const totalParts = selected.reduce((acc, r) => acc + r.parts.length, 0)
     let doneParts = 0
     const verifiedRecipes = []
-    const partialResult = { recipes: verifiedRecipes, l1Candidates: allCandidates }
 
     emitProgress({
       stage: 'verifying_recipes',
       current: 0,
       total: totalParts,
-      message: `正在实时核验 Top ${selected.length} 传奇配方...`,
-      partialResult
+      message: `正在实时核验 Top ${selected.length} 传奇配方...`
     })
 
     try {
@@ -1355,20 +1464,34 @@ export class ChallengeMarketQueryService {
         let allPartsAvailable = true
 
         for (const part of recipe.parts) {
-          emitProgress({
-            stage: 'verifying_recipes',
-            current: doneParts,
-            total: totalParts,
-            message: `正在核验 ${part.nameCn} (${doneParts + 1}/${totalParts})...`,
-            partialResult
+          const isCached = !forceRefresh && this._hasFreshSubQueryCache(part.queryPayload, {
+            serverId,
+            league,
+            quantity: part.quantity || 1,
+            accountName
           })
+          if (!isCached) {
+            emitProgress({
+              stage: 'verifying_recipes',
+              current: doneParts,
+              total: totalParts,
+              message: this._formatProgressMessage(
+                ctx,
+                `正在核验 ${part.nameCn} (${doneParts + 1}/${totalParts})...`,
+                `${part.nameCn} (${doneParts + 1}/${totalParts})`
+              ),
+              ...(verifiedRecipes.length ? { partialResult: { recipes: [...verifiedRecipes], l1Candidates: allCandidates } } : {})
+            })
+          }
           const summary = await this._executeSearchAndFetch(part.queryPayload, {
             league,
             quantity: part.quantity || 1,
             chaosPerDivine,
             accountName,
             signal,
-            stepIndex: doneParts
+            stepIndex: doneParts,
+            forceRefresh,
+            resumeStats
           })
           doneParts += 1
           if (summary.robustChaos != null) {
@@ -1402,7 +1525,9 @@ export class ChallengeMarketQueryService {
           stage: 'verifying_recipes',
           current: doneParts,
           total: totalParts,
-          message: `已完成 ${recipe.titleCn}`,
+          message: resumeStats.reusedCount > 0 && resumeStats.fetchedCount === 0
+            ? this._formatProgressMessage(ctx, `已完成 ${recipe.titleCn}`)
+            : `已完成 ${recipe.titleCn}`,
           partialResult: { recipes: [...verifiedRecipes], l1Candidates: allCandidates }
         })
       }
@@ -1427,7 +1552,7 @@ export class ChallengeMarketQueryService {
   }
 
   async _runCh20Influence(ctx) {
-    const { serverId, league, chaosPerDivine, accountName, signal, emitProgress, queryKey, lang } = ctx
+    const { serverId, league, chaosPerDivine, accountName, forceRefresh, resumeStats, signal, emitProgress, queryKey, lang } = ctx
     const recipes = []
     const total = CH20_INFLUENCE_RECIPES.length
     const pitfallWarning = lang === 'en' ? CH20_INFLUENCE_PITFALL_NOTE.en : CH20_INFLUENCE_PITFALL_NOTE.zh
@@ -1436,28 +1561,41 @@ export class ChallengeMarketQueryService {
       stage: 'verifying_influence',
       current: 0,
       total,
-      message: '正在查询 2 种 1 件老势力低价配方（排除古灵）...',
-      partialResult: { recipes, pitfallWarning }
+      message: '正在查询 2 种 1 件老势力低价配方（排除古灵）...'
     })
 
     try {
       for (let i = 0; i < CH20_INFLUENCE_RECIPES.length; i += 1) {
         const def = CH20_INFLUENCE_RECIPES[i]
         const payload = buildTradeQueryPayload({ serverId, spec: def.part.querySpec })
-        emitProgress({
-          stage: 'verifying_influence',
-          current: i,
-          total,
-          message: `正在查询 ${def.part.nameCn} (${i + 1}/${total})...`,
-          partialResult: { recipes: [...recipes], pitfallWarning }
+        const isCached = !forceRefresh && this._hasFreshSubQueryCache(payload, {
+          serverId,
+          league,
+          quantity: 1,
+          accountName
         })
+        if (!isCached) {
+          emitProgress({
+            stage: 'verifying_influence',
+            current: i,
+            total,
+            message: this._formatProgressMessage(
+              ctx,
+              `正在查询 ${def.part.nameCn} (${i + 1}/${total})...`,
+              `${def.part.nameCn} (${i + 1}/${total})`
+            ),
+            ...(recipes.length ? { partialResult: { recipes: [...recipes], pitfallWarning } } : {})
+          })
+        }
         const summary = await this._executeSearchAndFetch(payload, {
           league,
           quantity: 1,
           chaosPerDivine,
           accountName,
           signal,
-          stepIndex: i
+          stepIndex: i,
+          forceRefresh,
+          resumeStats
         })
         recipes.push({
           id: def.id,
@@ -1482,7 +1620,9 @@ export class ChallengeMarketQueryService {
           stage: 'verifying_influence',
           current: i + 1,
           total,
-          message: `已完成 ${def.titleCn}`,
+          message: isCached
+            ? this._formatProgressMessage(ctx, `已完成 ${def.titleCn}`)
+            : `已完成 ${def.titleCn}`,
           partialResult: { recipes: [...recipes], pitfallWarning }
         })
       }
@@ -1507,24 +1647,47 @@ export class ChallengeMarketQueryService {
    * - 默认全量对比：两阶段瓶颈饰品剪枝 Top 2（6 势力项链 -> Top 3 戒指×2+腰带 -> Top 2 其余 5 槽位，共 ~22 次 search）。
    */
   async _runCh20InfluencedSet(ctx) {
-    const { serverId, league, chaosPerDivine, accountName, specificInfluence, signal, emitProgress, queryKey } = ctx
+    const {
+      serverId,
+      league,
+      chaosPerDivine,
+      accountName,
+      specificInfluence,
+      forceRefresh,
+      resumeStats,
+      signal,
+      emitProgress,
+      queryKey
+    } = ctx
     let stepIndex = 0
 
-    const querySlot = async (infKey, slotDef) => {
+    const querySlot = async (infKey, slotDef, { onBeforeNetworkFetch = null } = {}) => {
       const payload = buildInfluencedSlotQueryPayload({
         serverId,
         influenceKey: infKey,
         category: slotDef.category
       })
+      const mainCached = !forceRefresh && this._hasFreshSubQueryCache(payload, {
+        serverId,
+        league,
+        quantity: slotDef.quantity,
+        accountName
+      })
+      if (!mainCached) {
+        onBeforeNetworkFetch?.(slotDef.labelCn)
+      }
       const summary = await this._executeSearchAndFetch(payload, {
         league,
         quantity: slotDef.quantity,
         chaosPerDivine,
         accountName,
         signal,
-        stepIndex: stepIndex++
+        stepIndex: stepIndex++,
+        forceRefresh,
+        resumeStats
       })
 
+      let fallbackCached = true
       // 双手武器断货或 > 5C 时自动补查 2 件单手武器取更便宜方案
       if (slotDef.fallbackCategory && (summary.robustChaos == null || summary.robustChaos > 5)) {
         const fallbackPayload = buildInfluencedSlotQueryPayload({
@@ -1532,33 +1695,50 @@ export class ChallengeMarketQueryService {
           influenceKey: infKey,
           category: slotDef.fallbackCategory
         })
+        fallbackCached = !forceRefresh && this._hasFreshSubQueryCache(fallbackPayload, {
+          serverId,
+          league,
+          quantity: slotDef.fallbackQuantity || 2,
+          accountName
+        })
+        if (!fallbackCached) {
+          onBeforeNetworkFetch?.('单手武器 ×2')
+        }
         const fbSummary = await this._executeSearchAndFetch(fallbackPayload, {
           league,
           quantity: slotDef.fallbackQuantity || 2,
           chaosPerDivine,
           accountName,
           signal,
-          stepIndex: stepIndex++
+          stepIndex: stepIndex++,
+          forceRefresh,
+          resumeStats
         })
         if (fbSummary.robustChaos != null && (summary.robustChaos == null || fbSummary.robustChaos < summary.robustChaos)) {
           return {
-            slotId: slotDef.id,
-            category: slotDef.fallbackCategory,
-            labelCn: '单手武器 ×2（比双手便宜）',
-            labelEn: '1H Weapon x2 (cheaper than 2H)',
-            usedFallback: true,
-            ...fbSummary
+            fromSubCache: mainCached && fallbackCached,
+            slot: {
+              slotId: slotDef.id,
+              category: slotDef.fallbackCategory,
+              labelCn: '单手武器 ×2（比双手便宜）',
+              labelEn: '1H Weapon x2 (cheaper than 2H)',
+              usedFallback: true,
+              ...fbSummary
+            }
           }
         }
       }
 
       return {
-        slotId: slotDef.id,
-        category: slotDef.category,
-        labelCn: slotDef.labelCn,
-        labelEn: slotDef.labelEn,
-        usedFallback: false,
-        ...summary
+        fromSubCache: mainCached && fallbackCached,
+        slot: {
+          slotId: slotDef.id,
+          category: slotDef.category,
+          labelCn: slotDef.labelCn,
+          labelEn: slotDef.labelEn,
+          usedFallback: false,
+          ...summary
+        }
       }
     }
 
@@ -1588,18 +1768,36 @@ export class ChallengeMarketQueryService {
         stage: 'single_influence',
         current: 0,
         total,
-        message: `正在独查「${infObj.nameCn}」全套 9 槽位...`,
-        partialResult: { mode: 'single', sets: [summarizeSet(infObj, slotMap)] }
+        message: `正在独查「${infObj.nameCn}」全套 ${total} 槽位...`
       })
       try {
         for (let i = 0; i < INFLUENCED_SET_SLOTS.length; i += 1) {
           const slotDef = INFLUENCED_SET_SLOTS[i]
-          slotMap[slotDef.id] = await querySlot(infObj.key, slotDef)
+          const { slot, fromSubCache } = await querySlot(infObj.key, slotDef, {
+            onBeforeNetworkFetch: (label) => {
+              if (resumeStats.reusedCount > 0) {
+                emitProgress({
+                  stage: 'single_influence',
+                  current: i,
+                  total,
+                  message: this._formatProgressMessage(
+                    ctx,
+                    `正在独查「${infObj.nameCn}」· ${label} (${i + 1}/${total})...`,
+                    `${infObj.nameCn} · ${label} (${i + 1}/${total})`
+                  ),
+                  partialResult: { mode: 'single', sets: [summarizeSet(infObj, slotMap)] }
+                })
+              }
+            }
+          })
+          slotMap[slotDef.id] = slot
           emitProgress({
             stage: 'single_influence',
             current: i + 1,
             total,
-            message: `「${infObj.nameCn}」已完成 ${slotDef.labelCn} (${i + 1}/${total})`,
+            message: fromSubCache
+              ? this._formatProgressMessage(ctx, `「${infObj.nameCn}」已完成 ${slotDef.labelCn} (${i + 1}/${total})`)
+              : `「${infObj.nameCn}」已完成 ${slotDef.labelCn} (${i + 1}/${total})`,
             partialResult: { mode: 'single', sets: [summarizeSet(infObj, slotMap)] }
           })
         }
@@ -1609,7 +1807,7 @@ export class ChallengeMarketQueryService {
           strategyId: 'ch20_influenced_set',
           kind: 'influenced_set_compare',
           mode: 'single',
-          searchCount: stepIndex,
+          searchCount: resumeStats.fetchedCount,
           sets: [finalSet],
           screenedInfluences: [finalSet]
         }
@@ -1629,15 +1827,25 @@ export class ChallengeMarketQueryService {
       const screened = CLASSIC_INFLUENCES
         .map((inf) => summarizeSet(inf, slotMapsByInf[inf.key]))
         .filter((s) => s.queriedSlots > 0)
-        .sort((a, b) => {
-          if (a.complete !== b.complete) return a.complete ? -1 : 1
-          return (a.totalChaos ?? Infinity) - (b.totalChaos ?? Infinity)
-        })
+        .sort(compareInfluencedSets)
       const sets = top2Keys.length
-        ? top2Keys.map((k) => summarizeSet(CLASSIC_INFLUENCE_BY_KEY[k], slotMapsByInf[k]))
-            .sort((a, b) => (a.totalChaos ?? Infinity) - (b.totalChaos ?? Infinity))
+        ? top2Keys
+          .map((k) => summarizeSet(CLASSIC_INFLUENCE_BY_KEY[k], slotMapsByInf[k]))
+          .sort(compareInfluencedSets)
         : screened
-      return { mode: 'pruned_top2', phase, sets, screenedInfluences: screened }
+      const prunedOutInfluences = top2Keys.length
+        ? CLASSIC_INFLUENCES
+          .filter((inf) => !top2Keys.includes(inf.key))
+          .map((inf) => summarizeSet(inf, slotMapsByInf[inf.key]))
+          .filter((s) => s.queriedSlots > 0)
+        : []
+      return {
+        mode: 'pruned_top2',
+        phase,
+        sets,
+        screenedInfluences: screened,
+        ...(prunedOutInfluences.length ? { prunedOutInfluences } : {})
+      }
     }
 
     const estimatedTotal = 6 + 6 + 10 // 22 searches
@@ -1650,17 +1858,35 @@ export class ChallengeMarketQueryService {
         stage: 'bottleneck_amulet',
         current: 0,
         total: estimatedTotal,
-        message: '第 1/3 阶段：对比 6 种经典老势力稀有项链底价...',
-        partialResult: buildPartial('bottleneck_amulet')
+        message: '第 1/3 阶段：对比 6 种经典老势力稀有项链底价...'
       })
       for (const inf of CLASSIC_INFLUENCES) {
-        slotMapsByInf[inf.key].amulet = await querySlot(inf.key, amuletSlot)
+        const { slot, fromSubCache } = await querySlot(inf.key, amuletSlot, {
+          onBeforeNetworkFetch: (label) => {
+            if (resumeStats.reusedCount > 0) {
+              emitProgress({
+                stage: 'bottleneck_amulet',
+                current: completedSteps,
+                total: estimatedTotal,
+                message: this._formatProgressMessage(
+                  ctx,
+                  `第 1/3 阶段：正在查询 ${inf.nameCn} ${label} (${completedSteps + 1}/6)`,
+                  `${inf.nameCn} · ${label} (${completedSteps + 1}/${estimatedTotal})`
+                ),
+                partialResult: buildPartial('bottleneck_amulet')
+              })
+            }
+          }
+        })
+        slotMapsByInf[inf.key].amulet = slot
         completedSteps += 1
         emitProgress({
           stage: 'bottleneck_amulet',
           current: completedSteps,
           total: estimatedTotal,
-          message: `第 1/3 阶段：已查 ${inf.nameCn} 项链 (${completedSteps}/6)`,
+          message: fromSubCache
+            ? this._formatProgressMessage(ctx, `第 1/3 阶段：已查 ${inf.nameCn} 项链 (${completedSteps}/6)`)
+            : `第 1/3 阶段：已查 ${inf.nameCn} 项链 (${completedSteps}/6)`,
           partialResult: buildPartial('bottleneck_amulet')
         })
       }
@@ -1674,22 +1900,61 @@ export class ChallengeMarketQueryService {
       // Stage 1B: Top 3 势力补查 戒指×2 + 腰带
       for (const infKey of top3Keys) {
         const infObj = CLASSIC_INFLUENCE_BY_KEY[infKey]
-        slotMapsByInf[infKey].ring = await querySlot(infKey, ringSlot)
+        const ringRes = await querySlot(infKey, ringSlot, {
+          onBeforeNetworkFetch: (label) => {
+            if (resumeStats.reusedCount > 0) {
+              emitProgress({
+                stage: 'bottleneck_accessories',
+                current: completedSteps,
+                total: estimatedTotal,
+                message: this._formatProgressMessage(
+                  ctx,
+                  `第 2/3 阶段：正在查询 ${infObj.nameCn} ${label} (${completedSteps + 1}/${estimatedTotal})`,
+                  `${infObj.nameCn} · ${label} (${completedSteps + 1}/${estimatedTotal})`
+                ),
+                partialResult: buildPartial('bottleneck_accessories')
+              })
+            }
+          }
+        })
+        slotMapsByInf[infKey].ring = ringRes.slot
         completedSteps += 1
         emitProgress({
           stage: 'bottleneck_accessories',
           current: completedSteps,
           total: estimatedTotal,
-          message: `第 2/3 阶段：已查 ${infObj.nameCn} 戒指 ×2 (${completedSteps}/${estimatedTotal})`,
+          message: ringRes.fromSubCache
+            ? this._formatProgressMessage(ctx, `第 2/3 阶段：已查 ${infObj.nameCn} 戒指 ×2 (${completedSteps}/${estimatedTotal})`)
+            : `第 2/3 阶段：已查 ${infObj.nameCn} 戒指 ×2 (${completedSteps}/${estimatedTotal})`,
           partialResult: buildPartial('bottleneck_accessories')
         })
-        slotMapsByInf[infKey].belt = await querySlot(infKey, beltSlot)
+
+        const beltRes = await querySlot(infKey, beltSlot, {
+          onBeforeNetworkFetch: (label) => {
+            if (resumeStats.reusedCount > 0) {
+              emitProgress({
+                stage: 'bottleneck_accessories',
+                current: completedSteps,
+                total: estimatedTotal,
+                message: this._formatProgressMessage(
+                  ctx,
+                  `第 2/3 阶段：正在查询 ${infObj.nameCn} ${label} (${completedSteps + 1}/${estimatedTotal})`,
+                  `${infObj.nameCn} · ${label} (${completedSteps + 1}/${estimatedTotal})`
+                ),
+                partialResult: buildPartial('bottleneck_accessories')
+              })
+            }
+          }
+        })
+        slotMapsByInf[infKey].belt = beltRes.slot
         completedSteps += 1
         emitProgress({
           stage: 'bottleneck_accessories',
           current: completedSteps,
           total: estimatedTotal,
-          message: `第 2/3 阶段：已查 ${infObj.nameCn} 腰带 (${completedSteps}/${estimatedTotal})`,
+          message: beltRes.fromSubCache
+            ? this._formatProgressMessage(ctx, `第 2/3 阶段：已查 ${infObj.nameCn} 腰带 (${completedSteps}/${estimatedTotal})`)
+            : `第 2/3 阶段：已查 ${infObj.nameCn} 腰带 (${completedSteps}/${estimatedTotal})`,
           partialResult: buildPartial('bottleneck_accessories')
         })
       }
@@ -1712,13 +1977,32 @@ export class ChallengeMarketQueryService {
       for (const infKey of top2Keys) {
         const infObj = CLASSIC_INFLUENCE_BY_KEY[infKey]
         for (const slotDef of remainingSlots) {
-          slotMapsByInf[infKey][slotDef.id] = await querySlot(infKey, slotDef)
+          const { slot, fromSubCache } = await querySlot(infKey, slotDef, {
+            onBeforeNetworkFetch: (label) => {
+              if (resumeStats.reusedCount > 0) {
+                emitProgress({
+                  stage: 'remaining_slots',
+                  current: completedSteps,
+                  total: estimatedTotal,
+                  message: this._formatProgressMessage(
+                    ctx,
+                    `第 3/3 阶段：正在补查 ${infObj.nameCn} · ${label} (${completedSteps + 1}/${estimatedTotal})`,
+                    `${infObj.nameCn} · ${label} (${completedSteps + 1}/${estimatedTotal})`
+                  ),
+                  partialResult: buildPartial('remaining_slots', top2Keys)
+                })
+              }
+            }
+          })
+          slotMapsByInf[infKey][slotDef.id] = slot
           completedSteps += 1
           emitProgress({
             stage: 'remaining_slots',
             current: completedSteps,
             total: estimatedTotal,
-            message: `第 3/3 阶段：${infObj.nameCn} · ${slotDef.labelCn} (${completedSteps}/${estimatedTotal})`,
+            message: fromSubCache
+              ? this._formatProgressMessage(ctx, `第 3/3 阶段：${infObj.nameCn} · ${slotDef.labelCn} (${completedSteps}/${estimatedTotal})`)
+              : `第 3/3 阶段：${infObj.nameCn} · ${slotDef.labelCn} (${completedSteps}/${estimatedTotal})`,
             partialResult: buildPartial('remaining_slots', top2Keys)
           })
         }
@@ -1738,12 +2022,10 @@ export class ChallengeMarketQueryService {
         strategyId: 'ch20_influenced_set',
         kind: 'influenced_set_compare',
         mode: 'pruned_top2',
-        searchCount: stepIndex,
+        searchCount: resumeStats.fetchedCount,
         sets: finalData.sets,
         screenedInfluences: finalData.screenedInfluences,
-        prunedOutInfluences: CLASSIC_INFLUENCES
-          .filter((inf) => !top2Keys.includes(inf.key))
-          .map((inf) => summarizeSet(inf, slotMapsByInf[inf.key]))
+        prunedOutInfluences: finalData.prunedOutInfluences || []
       }
     } catch (error) {
       return this._normalizeErrorResult(error, queryKey, buildPartial('interrupted', top2Keys))
@@ -1751,7 +2033,7 @@ export class ChallengeMarketQueryService {
   }
 
   async _runCh1925CorruptedCard(ctx) {
-    const { serverId, league, catalog, chaosPerDivine, accountName, topK, signal, emitProgress, queryKey, lang } = ctx
+    const { serverId, league, catalog, chaosPerDivine, accountName, topK, forceRefresh, resumeStats, signal, emitProgress, queryKey, lang } = ctx
     const l1 = this._buildStrategyL1('ch19_25_corrupted_card', { serverId, league, catalog, completedSet: new Set(), lang })
     const verifyCount = Math.min(topK || 4, l1.items.length)
     const targets = l1.items.slice(0, verifyCount)
@@ -1760,24 +2042,38 @@ export class ChallengeMarketQueryService {
     try {
       for (let i = 0; i < targets.length; i += 1) {
         const card = targets[i]
-        emitProgress({
-          stage: 'verifying_cards',
-          current: i,
-          total: targets.length,
-          message: `正在核验腐化命运卡：${card.nameCn} (${i + 1}/${targets.length})`,
-          partialResult: { items: [...verified], l1Items: l1.items }
-        })
         const payload = buildTradeQueryPayload({
           serverId,
           spec: { typeCn: card.nameCn, typeEn: card.nameEn }
         })
+        const isCached = !forceRefresh && this._hasFreshSubQueryCache(payload, {
+          serverId,
+          league,
+          quantity: 1,
+          accountName
+        })
+        if (!isCached) {
+          emitProgress({
+            stage: 'verifying_cards',
+            current: i,
+            total: targets.length,
+            message: this._formatProgressMessage(
+              ctx,
+              `正在核验腐化命运卡：${card.nameCn} (${i + 1}/${targets.length})`,
+              `${card.nameCn} (${i + 1}/${targets.length})`
+            ),
+            ...(verified.length ? { partialResult: { items: [...verified], l1Items: l1.items } } : {})
+          })
+        }
         const summary = await this._executeSearchAndFetch(payload, {
           league,
           quantity: 1,
           chaosPerDivine,
           accountName,
           signal,
-          stepIndex: i
+          stepIndex: i,
+          forceRefresh,
+          resumeStats
         })
         const stack = card.stackSize || 1
         const setChaos = summary.unitChaos != null ? roundChaos(summary.unitChaos * stack) : null
@@ -1811,7 +2107,7 @@ export class ChallengeMarketQueryService {
   }
 
   async _runCh23UniqueMaps(ctx) {
-    const { serverId, league, catalog, completedSet, chaosPerDivine, accountName, topK, signal, emitProgress, queryKey, lang } = ctx
+    const { serverId, league, catalog, completedSet, chaosPerDivine, accountName, topK, forceRefresh, resumeStats, signal, emitProgress, queryKey, lang } = ctx
     const l1 = this._buildStrategyL1('ch23_unique_maps', { serverId, league, catalog, completedSet, lang })
     const buyPool = l1.recommendedBuy.length ? l1.recommendedBuy : l1.items
     const verifyCount = Math.min(topK || 5, buyPool.length)
@@ -1837,22 +2133,36 @@ export class ChallengeMarketQueryService {
     try {
       for (let i = 0; i < targets.length; i += 1) {
         const mapItem = targets[i]
-        emitProgress({
-          stage: 'verifying_unique_maps',
-          current: i,
-          total: targets.length,
-          message: `正在核验传奇图：${mapItem.nameCn} (${i + 1}/${targets.length})`,
-          partialResult: { items: mergeList() }
-        })
         const spec = findChallengeItemSpec(`sub:${mapItem.subId}`)
         const payload = buildTradeQueryPayload({ serverId, spec })
+        const isCached = !forceRefresh && this._hasFreshSubQueryCache(payload, {
+          serverId,
+          league,
+          quantity: 1,
+          accountName
+        })
+        if (!isCached) {
+          emitProgress({
+            stage: 'verifying_unique_maps',
+            current: i,
+            total: targets.length,
+            message: this._formatProgressMessage(
+              ctx,
+              `正在核验传奇图：${mapItem.nameCn} (${i + 1}/${targets.length})`,
+              `${mapItem.nameCn} (${i + 1}/${targets.length})`
+            ),
+            partialResult: { items: mergeList() }
+          })
+        }
         const summary = await this._executeSearchAndFetch(payload, {
           league,
           quantity: 1,
           chaosPerDivine,
           accountName,
           signal,
-          stepIndex: i
+          stepIndex: i,
+          forceRefresh,
+          resumeStats
         })
         verifiedBySub.set(mapItem.subId, summary)
       }
@@ -1883,7 +2193,7 @@ export class ChallengeMarketQueryService {
   }
 
   async _runCh25TaintedCurrency(ctx) {
-    const { serverId, league, catalog, chaosPerDivine, accountName, topK, signal, emitProgress, queryKey, lang } = ctx
+    const { serverId, league, catalog, chaosPerDivine, accountName, topK, forceRefresh, resumeStats, signal, emitProgress, queryKey, lang } = ctx
     const l1 = this._buildStrategyL1('ch25_tainted_currency', { serverId, league, catalog, completedSet: new Set(), lang })
     const verifyCount = Math.min(topK || 3, l1.items.length)
     const targets = l1.items.slice(0, verifyCount)
@@ -1892,24 +2202,38 @@ export class ChallengeMarketQueryService {
     try {
       for (let i = 0; i < targets.length; i += 1) {
         const curr = targets[i]
-        emitProgress({
-          stage: 'verifying_tainted',
-          current: i,
-          total: targets.length,
-          message: `正在核验污秽通货：${curr.nameCn} (${i + 1}/${targets.length})`,
-          partialResult: { items: [...verified], l1Items: l1.items }
-        })
         const payload = buildTradeQueryPayload({
           serverId,
           spec: { typeCn: curr.nameCn, typeEn: curr.nameEn }
         })
+        const isCached = !forceRefresh && this._hasFreshSubQueryCache(payload, {
+          serverId,
+          league,
+          quantity: 1,
+          accountName
+        })
+        if (!isCached) {
+          emitProgress({
+            stage: 'verifying_tainted',
+            current: i,
+            total: targets.length,
+            message: this._formatProgressMessage(
+              ctx,
+              `正在核验污秽通货：${curr.nameCn} (${i + 1}/${targets.length})`,
+              `${curr.nameCn} (${i + 1}/${targets.length})`
+            ),
+            ...(verified.length ? { partialResult: { items: [...verified], l1Items: l1.items } } : {})
+          })
+        }
         const summary = await this._executeSearchAndFetch(payload, {
           league,
           quantity: 1,
           chaosPerDivine,
           accountName,
           signal,
-          stepIndex: i
+          stepIndex: i,
+          forceRefresh,
+          resumeStats
         })
         verified.push({
           ...curr,
@@ -1932,7 +2256,7 @@ export class ChallengeMarketQueryService {
   }
 
   async _runBossTicketStrategy(strategyId, ctx) {
-    const { serverId, league, catalog, completedSet, chaosPerDivine, accountName, topK, signal, emitProgress, queryKey, lang } = ctx
+    const { serverId, league, catalog, completedSet, chaosPerDivine, accountName, topK, forceRefresh, resumeStats, signal, emitProgress, queryKey, lang } = ctx
     const l1 = this._buildStrategyL1(strategyId, { serverId, league, catalog, completedSet, lang })
     const tradeableBosses = l1.items.filter((b) => b.tradeable && b.tickets.length > 0)
     const verifyCount = Math.min(topK || 3, tradeableBosses.length)
@@ -1966,20 +2290,34 @@ export class ChallengeMarketQueryService {
         for (const t of boss.tickets) {
           let summary = ticketCache.get(t.itemKey)
           if (!summary) {
-            emitProgress({
-              stage: 'verifying_boss_tickets',
-              current: doneQueries,
-              total: totalTicketQueries,
-              message: `正在核验首领门票：${t.nameCn} (${doneQueries + 1}/${totalTicketQueries})`,
-              partialResult: { items: mergeBosses() }
+            const isCached = !forceRefresh && this._hasFreshSubQueryCache(t.queryPayload, {
+              serverId,
+              league,
+              quantity: 1,
+              accountName
             })
+            if (!isCached) {
+              emitProgress({
+                stage: 'verifying_boss_tickets',
+                current: doneQueries,
+                total: totalTicketQueries,
+                message: this._formatProgressMessage(
+                  ctx,
+                  `正在核验首领门票：${t.nameCn} (${doneQueries + 1}/${totalTicketQueries})`,
+                  `${t.nameCn} (${doneQueries + 1}/${totalTicketQueries})`
+                ),
+                partialResult: { items: mergeBosses() }
+              })
+            }
             summary = await this._executeSearchAndFetch(t.queryPayload, {
               league,
               quantity: 1,
               chaosPerDivine,
               accountName,
               signal,
-              stepIndex: doneQueries
+              stepIndex: doneQueries,
+              forceRefresh,
+              resumeStats
             })
             doneQueries += 1
             ticketCache.set(t.itemKey, summary)
@@ -2021,7 +2359,7 @@ export class ChallengeMarketQueryService {
   }
 
   async _runCh22Viscera(ctx) {
-    const { serverId, league, catalog, completedSet, chaosPerDivine, accountName, topK, signal, emitProgress, queryKey, lang } = ctx
+    const { serverId, league, catalog, completedSet, chaosPerDivine, accountName, topK, forceRefresh, resumeStats, signal, emitProgress, queryKey, lang } = ctx
     const l1 = this._buildStrategyL1('ch22_viscera', { serverId, league, catalog, completedSet, lang })
     const verifyCount = Math.min(topK || 4, l1.items.length)
     const targets = l1.items.slice(0, verifyCount)
@@ -2043,22 +2381,36 @@ export class ChallengeMarketQueryService {
     try {
       for (let i = 0; i < targets.length; i += 1) {
         const viscera = targets[i]
-        emitProgress({
-          stage: 'verifying_viscera',
-          current: i,
-          total: targets.length,
-          message: `正在核验内脏：${viscera.nameCn} (${i + 1}/${targets.length})`,
-          partialResult: { items: mergeList() }
-        })
         const spec = findChallengeItemSpec(`sub:${viscera.subId}`)
         const payload = buildTradeQueryPayload({ serverId, spec })
+        const isCached = !forceRefresh && this._hasFreshSubQueryCache(payload, {
+          serverId,
+          league,
+          quantity: 1,
+          accountName
+        })
+        if (!isCached) {
+          emitProgress({
+            stage: 'verifying_viscera',
+            current: i,
+            total: targets.length,
+            message: this._formatProgressMessage(
+              ctx,
+              `正在核验内脏：${viscera.nameCn} (${i + 1}/${targets.length})`,
+              `${viscera.nameCn} (${i + 1}/${targets.length})`
+            ),
+            partialResult: { items: mergeList() }
+          })
+        }
         const summary = await this._executeSearchAndFetch(payload, {
           league,
           quantity: 1,
           chaosPerDivine,
           accountName,
           signal,
-          stepIndex: i
+          stepIndex: i,
+          forceRefresh,
+          resumeStats
         })
         verifiedBySub.set(viscera.subId, summary)
       }

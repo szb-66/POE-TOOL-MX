@@ -358,7 +358,7 @@ test('#20.4 同势力稀有套装：两阶段剪枝 Top 2（~22 次 << 48 次）
   assert.ok(progressEvents.some((e) => e.stage === 'bottleneck_accessories'))
   assert.ok(progressEvents.some((e) => e.stage === 'remaining_slots'))
 
-  // 测试 specificInfluence 单点独查（仅 8 次 search）
+  // 测试 specificInfluence 单点独查（同实例复用初筛已查的督军项链，仅需补发 7 次；forceRefresh 则重查全部 8 次）
   const beforeSingle = tradeClient.searchCalls.length
   const singleRes = await service.runMarketQuery({
     strategyId: 'ch20_influenced_set',
@@ -366,9 +366,20 @@ test('#20.4 同势力稀有套装：两阶段剪枝 Top 2（~22 次 << 48 次）
   })
   assert.equal(singleRes.ok, true)
   assert.equal(singleRes.mode, 'single')
-  assert.equal(tradeClient.searchCalls.length - beforeSingle, 8)
+  assert.equal(singleRes.reusedSubQueryCount, 1)
+  assert.equal(tradeClient.searchCalls.length - beforeSingle, 7)
   assert.equal(singleRes.sets.length, 1)
   assert.equal(singleRes.sets[0].influenceKey, 'warlord')
+
+  const beforeForcedSingle = tradeClient.searchCalls.length
+  const forcedSingleRes = await service.runMarketQuery({
+    strategyId: 'ch20_influenced_set',
+    specificInfluence: 'warlord',
+    forceRefresh: true
+  })
+  assert.equal(forcedSingleRes.ok, true)
+  assert.equal(forcedSingleRes.reusedSubQueryCount, 0)
+  assert.equal(tradeClient.searchCalls.length - beforeForcedSingle, 8)
 
   // 测试中途取消（第 3 次 search 后 cancelQuery）
   let cancelCount = 0
@@ -395,6 +406,141 @@ test('#20.4 同势力稀有套装：两阶段剪枝 Top 2（~22 次 << 48 次）
   assert.equal(cancelledRes.ok, false)
   assert.equal(cancelledRes.code, 'CANCELLED')
   assert.ok(cancelledRes.partialResult?.screenedInfluences?.length >= 1, '取消时应保留已查到的局部结果')
+})
+
+test('#20.4 断点续查：429 中断保留局部且按完整度排序、继续查询零重复发包、forceRefresh 重查与切服缓存隔离', async () => {
+  // 构造实机场景：elder 项链最便宜(10C)但后续槽位单价较高(10C)，crusader 项链(11C)且后续未查全时局部和更小
+  const amuletPrices = {
+    'pseudo.pseudo_has_shaper_influence': 40,
+    'pseudo.pseudo_has_elder_influence': 10,
+    'pseudo.pseudo_has_crusader_influence': 11,
+    'pseudo.pseudo_has_redeemer_influence': 15,
+    'pseudo.pseudo_has_hunter_influence': 50,
+    'pseudo.pseudo_has_warlord_influence': 60
+  }
+  const slotPriceByCat = {
+    'accessory.ring': 5,
+    'accessory.belt': 5,
+    'armour.chest': 10,
+    'armour.helmet': 10,
+    'armour.gloves': 10,
+    'armour.boots': 10,
+    'weapon.two': 4
+  }
+
+  let shouldFailOnceAt = 17 // 查完 6 项链 + 6 饰品 + elder 的 4 件防具(共16次成功，elder 7/8，crusader 3/8)后，在第 17 次触发 429
+  let attemptCount = 0
+  const succeededSlotCalls = new Map()
+  const queryMeta = new Map()
+  const waitCalls = []
+
+  const tradeClient = createMockTradeClient({
+    search({ query, seq }) {
+      attemptCount += 1
+      if (shouldFailOnceAt && attemptCount === shouldFailOnceAt) {
+        shouldFailOnceAt = 0
+        throw new ChaosRecipeError(CHAOS_ERROR_CODES.RATE_LIMITED, '官方市集请求限流，请在 120 秒后重试', { retryAfter: 120 })
+      }
+      const statId = query.query.stats[0].filters[0].id
+      const cat = query.query.filters.type_filters.filters.category.option
+      const slotKey = `${statId}::${cat}`
+      succeededSlotCalls.set(slotKey, (succeededSlotCalls.get(slotKey) || 0) + 1)
+      const id = `qresume_${seq}`
+      queryMeta.set(id, query)
+      return { id, total: 10, result: ['i1', 'i2', 'i3'] }
+    },
+    fetch({ queryId }) {
+      const q = queryMeta.get(queryId)
+      const statId = q.query.stats[0].filters[0].id
+      const cat = q.query.filters.type_filters.filters.category.option
+      const price = cat === 'accessory.amulet' ? (amuletPrices[statId] || 10) : (slotPriceByCat[cat] || 4)
+      return {
+        result: [1, 2, 3].map((n) => makeListingEntry(`i${n}`, price, 'chaos', { hideoutToken: `ht_${queryId}_${n}` }))
+      }
+    }
+  })
+  tradeClient.getRecommendedDelayMs = () => 150
+
+  let currentServerObj = { id: 'cn', label: '国服', origin: 'https://poe.game.qq.com' }
+  const service = new ChallengeMarketQueryService({
+    server: currentServerObj,
+    tradeClient,
+    auth: { getStatus: () => ({ authenticated: true, league: 'S30巫会赛季', accountName: '' }) },
+    waitImpl: async (ms) => { waitCalls.push(ms) }
+  })
+
+  // 1. 首次查询在第 17 次请求时触发 429
+  const firstRes = await service.runMarketQuery({ strategyId: 'ch20_influenced_set' })
+  assert.equal(firstRes.ok, false)
+  assert.equal(firstRes.code, 'RATE_LIMITED')
+  assert.equal(firstRes.retryAfter, 120)
+  assert.equal(service.subQueryCache.size, 16, '前 16 次成功的原子子查询必须立即写入 subQueryCache')
+
+  // 校验局部结果排序：elder 查了 7/8（局部和 65C），crusader 查了 3/8（局部和 26C），必须把完整度更高的 7/8 排在第 1 位
+  assert.equal(firstRes.partialResult.sets.length, 2)
+  assert.equal(firstRes.partialResult.sets[0].influenceKey, 'elder')
+  assert.equal(firstRes.partialResult.sets[0].queriedSlots, 7)
+  assert.equal(firstRes.partialResult.sets[1].influenceKey, 'crusader')
+  assert.equal(firstRes.partialResult.sets[1].queriedSlots, 3)
+  assert.equal(firstRes.partialResult.prunedOutInfluences.length, 4, '中断时应保留已初筛淘汰的 4 个势力')
+
+  // 2. 点击「继续」（forceRefresh: false）：已成功的 16 项 100% 命中 subQueryCache，零重复发包、零重复等待
+  const beforeResumeAttempts = tradeClient.searchCalls.length
+  const waitBeforeResume = waitCalls.length
+  const resumeProgress = []
+  const resumedRes = await service.runMarketQuery({
+    strategyId: 'ch20_influenced_set',
+    forceRefresh: false,
+    onProgress: (ev) => resumeProgress.push(ev)
+  })
+  assert.equal(resumedRes.ok, true)
+  assert.equal(resumedRes.fromCache, false)
+  assert.equal(resumedRes.reusedSubQueryCount, 16)
+  assert.equal(resumedRes.searchCount, 6, '续查仅应补发剩余 6 个未查槽位')
+  assert.equal(tradeClient.searchCalls.length - beforeResumeAttempts, 6, '续查阶段 search 次数必须严格等于剩余 6 次')
+  assert.equal(succeededSlotCalls.size, 22, '两次合计应恰好覆盖 22 个不同原子槽位')
+  for (const [slotKey, count] of succeededSlotCalls.entries()) {
+    assert.equal(count, 1, `原子槽位 ${slotKey} 绝不得重复发包`)
+  }
+  assert.equal(resumedRes.sets.length, 2)
+  assert.equal(resumedRes.sets[0].complete, true)
+  assert.equal(resumedRes.sets[0].queriedSlots, 8)
+  assert.equal(resumedRes.sets[1].complete, true)
+  assert.equal(resumedRes.sets[1].queriedSlots, 8)
+  assert.ok(
+    resumeProgress.some((ev) => /已复用\s*16\s*项已查结果/.test(String(ev.message || ''))),
+    '进度文案应清晰提示已复用 16 项已查结果'
+  )
+  // 补发 6 次中第 1 次 search 不等 searchDelay，后续 5 次 search + 6 次 fetch 共 11 次 wait（远少于 22 次全量的 43 次）
+  assert.equal(waitCalls.length - waitBeforeResume, 11, '命中 subQueryCache 的 16 项必须跳过限流等待')
+
+  // 3. 点击右上角「刷新」（forceRefresh: true）：绕过整策略缓存与 subQueryCache，全量重查 22 次
+  const beforeForceRefresh = tradeClient.searchCalls.length
+  const refreshedRes = await service.runMarketQuery({
+    strategyId: 'ch20_influenced_set',
+    forceRefresh: true
+  })
+  assert.equal(refreshedRes.ok, true)
+  assert.equal(refreshedRes.fromCache, false)
+  assert.equal(refreshedRes.reusedSubQueryCount, 0)
+  assert.equal(tradeClient.searchCalls.length - beforeForceRefresh, 22, 'forceRefresh 必须绕过 subQueryCache 重新查满 22 次')
+
+  // 4. 切换区服隔离：切到国际服后绝不复用国服 subQueryCache；clearCache 同步清空 subQueryCache
+  service.server = { id: 'international', label: '国际服', origin: 'https://www.pathofexile.com' }
+  const beforeIntlCalls = tradeClient.searchCalls.length
+  const intlRes = await service.runMarketQuery({
+    strategyId: 'ch20_influenced_set',
+    specificInfluence: 'elder',
+    league: 'Covens',
+    forceRefresh: false
+  })
+  assert.equal(intlRes.ok, true)
+  assert.equal(intlRes.reusedSubQueryCount, 0, '切服后旧服 subQueryCache 绝不可污染新服')
+  assert.equal(tradeClient.searchCalls.length - beforeIntlCalls, 8)
+
+  service.clearCache()
+  assert.equal(service.cache.size, 0)
+  assert.equal(service.subQueryCache.size, 0, 'clearCache 必须同步清空 subQueryCache')
 })
 
 test('#19/#25 腐化卡、#23 传奇图译名纠偏与过滤、#28/#34/#39 Boss 门票复用与 #37 T17 不传 map_tier: 17', async () => {
@@ -759,7 +905,8 @@ test('Stage 2 Store：加载零自动市集请求、点击触发分段进度流�
   assert.equal(receivedPayload.strategyId, 'ch20_influenced_set')
   assert.equal(store.getMarketEntry('quick:sub:20.4:ch20_influenced_set')?.status, 'done')
 
-  // 3. 429 限流保留 partialResult 与 retryAfter
+  // 3. 429 限流保留 partialResult、retryAfter 与 retryAvailableAt，且继续查询期间不清空已有局部结果
+  const beforeRlTs = Date.now()
   const rlRes = await store.runMarketQuery({
     strategyId: 'ch23_unique_maps',
     queryKey: 'wave:w1:ch23_unique_maps',
@@ -778,7 +925,53 @@ test('Stage 2 Store：加载零自动市集请求、点击触发分段进度流�
   const rlEntry = store.getMarketEntry('wave:w1:ch23_unique_maps')
   assert.equal(rlEntry.status, 'error')
   assert.equal(rlEntry.error.retryAfter, 18)
+  assert.ok(
+    rlEntry.error.retryAvailableAt >= beforeRlTs + 17_000 && rlEntry.error.retryAvailableAt <= Date.now() + 19_000,
+    'RATE_LIMITED 错误应记录 retryAvailableAt 用于按钮实时倒计时'
+  )
   assert.equal(rlEntry.result.items.length, 1, '429 时应保留已查到的局部结果')
+
+  // 继续查询（forceRefresh: false）过渡期平滑保留既有局部结果，且空 partialResult 不会把它清白闪烁
+  let resolveResume = null
+  const resumePromise = store.runMarketQuery({
+    strategyId: 'ch23_unique_maps',
+    queryKey: 'wave:w1:ch23_unique_maps',
+    forceRefresh: false,
+    queryImpl: (payload) => {
+      assert.equal(payload.forceRefresh, false, '继续查询必须传 forceRefresh: false')
+      return new Promise((resolve) => { resolveResume = resolve })
+    }
+  })
+  const resumingEntry = store.getMarketEntry('wave:w1:ch23_unique_maps')
+  assert.equal(resumingEntry.status, 'loading')
+  assert.equal(resumingEntry.isResuming, true)
+  assert.equal(resumingEntry.result.items.length, 1, '继续查询开始时应保留既有局部结果不闪烁')
+  progressCb?.({
+    queryKey: 'ch23_unique_maps',
+    stage: 'verifying_unique_maps',
+    current: 0,
+    total: 5,
+    message: '已复用 1 项已查结果，正在补查剩余槽位...',
+    partialResult: { items: [] }
+  })
+  assert.equal(
+    store.getMarketEntry('wave:w1:ch23_unique_maps')?.result?.items?.length,
+    1,
+    '过渡期空数组 partialResult 不得把已查结果清白'
+  )
+  resolveResume({
+    ok: true,
+    strategyId: 'ch23_unique_maps',
+    checkedAt: '2026-12-29T12:05:00Z',
+    items: [
+      { subId: '23.2', nameCn: '混沌之渊', robustChaos: 4 },
+      { subId: '23.3', nameCn: '阿兹里的秘宝库', robustChaos: 3 }
+    ]
+  })
+  const resumedStoreRes = await resumePromise
+  assert.equal(resumedStoreRes.ok, true)
+  assert.equal(store.getMarketEntry('wave:w1:ch23_unique_maps')?.status, 'done')
+  assert.equal(store.getMarketEntry('wave:w1:ch23_unique_maps')?.result?.items?.length, 2)
 
   // 4. 去藏身处并发锁与载荷透传
   let finishTeleport = null
@@ -854,6 +1047,21 @@ test('Stage 2 UI 挂载点、动作映射与组件设计红线审计', () => {
   assert.match(panelSrc, /去藏身处/, '应包含一等公民「去藏身处」按钮')
   assert.match(panelSrc, /NPC 购买 \/ 自备/, '应标注 NPC 自备材料')
   assert.match(panelSrc, /html\.app-light-theme \.market-panel/, '应适配浅色主题高对比度')
+  assert.match(panelSrc, /@click="handleRetryOrResume"/, '错误条按钮应走 handleRetryOrResume 断点续查')
+  assert.match(
+    panelSrc,
+    /function handleRetryOrResume\(\)[\s\S]*?forceRefresh:\s*false/,
+    '继续 / 重试必须调用 forceRefresh: false 走断点续查'
+  )
+  assert.match(
+    panelSrc,
+    /function handleRefresh\(\)[\s\S]*?forceRefresh:\s*true/,
+    '右上角刷新按钮必须保持 forceRefresh: true'
+  )
+  assert.match(panelSrc, /继续 \(\$\{retryCountdownSec\.value\}s\)/, '限流倒计时期间按钮应实时显示「继续 (Xs)」')
+  assert.match(panelSrc, /:disabled="retryCountdownSec > 0"/, '倒计时期间应禁用继续按钮防止提前再吃 429')
+  assert.match(panelSrc, /onUnmounted\([\s\S]*stopCountdownTimer/, '组件卸载时必须清理倒计时定时器防止泄漏')
+  assert.match(panelSrc, /部分已查/, '#20.4 未查满 8/8 槽位时应标注「部分已查」而非误标 #1 最便宜')
 
   for (const filePath of [quickPath, wavePath, listPath]) {
     const src = fs.readFileSync(filePath, 'utf8')

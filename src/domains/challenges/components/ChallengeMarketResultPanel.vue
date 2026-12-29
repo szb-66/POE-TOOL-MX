@@ -30,6 +30,15 @@
           {{ isEn ? 'Trade ↗' : '市集 ↗' }}
         </el-button>
         <el-button
+          v-if="canRefresh && canResumePartial && entry.status !== 'loading' && entry.status !== 'error'"
+          link
+          type="primary"
+          size="small"
+          @click="handleRetryOrResume"
+        >
+          <span>{{ isEn ? 'Continue' : '继续' }}</span>
+        </el-button>
+        <el-button
           v-if="canRefresh"
           link
           size="small"
@@ -117,9 +126,12 @@
           v-else
           size="small"
           plain
-          @click="handleRefresh"
+          class="market-error__retry-btn"
+          :type="useContinueButton ? 'primary' : ''"
+          :disabled="retryCountdownSec > 0"
+          @click="handleRetryOrResume"
         >
-          {{ isEn ? 'Retry' : '重试' }}
+          {{ errorActionLabel }}
         </el-button>
       </div>
     </div>
@@ -270,11 +282,17 @@
           v-for="(setItem, sIdx) in visibleSets"
           :key="setItem.influenceKey"
           class="recipe-block"
-          :class="{ 'is-top': sIdx === 0 }"
+          :class="{ 'is-top': isTopRankedSet(setItem, sIdx) }"
         >
           <div class="recipe-block__head">
-            <span class="rank-pill" :class="{ 'is-top': sIdx === 0 }">
-              {{ sIdx === 0 ? (isEn ? '#1 Best' : '#1 最便宜') : `#${sIdx + 1}` }}
+            <span
+              class="rank-pill"
+              :class="{
+                'is-top': isTopRankedSet(setItem, sIdx),
+                'is-partial': !isSetFullyQueried(setItem)
+              }"
+            >
+              {{ setRankLabel(setItem, sIdx) }}
             </span>
             <span class="recipe-block__title">
               {{ isEn ? `${setItem.nameEn} Rare Set` : `${setItem.nameCn} 稀有全套` }}
@@ -586,7 +604,7 @@
 </template>
 
 <script setup>
-import { computed, ref } from 'vue'
+import { computed, onUnmounted, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import { ArrowDown, Close, InfoFilled, Refresh, Warning, WarningFilled } from '@element-plus/icons-vue'
 import { CLASSIC_INFLUENCES, CHALLENGE_STRATEGY_SPECS } from '../../../../shared/challengeMarketSpecs.js'
@@ -620,6 +638,19 @@ const emit = defineEmits(['open-login'])
 const store = useChallengesStore()
 const isEn = computed(() => store.lang === 'en')
 const expandedListingRows = ref({})
+const nowMs = ref(Date.now())
+let countdownTimer = null
+
+function stopCountdownTimer() {
+  if (countdownTimer !== null) {
+    clearInterval(countdownTimer)
+    countdownTimer = null
+  }
+}
+
+onUnmounted(() => {
+  stopCountdownTimer()
+})
 
 const entry = computed(() => store.getMarketEntry(props.queryKey))
 const effectiveStrategyId = computed(() => props.strategyId || entry.value?.strategyId || '')
@@ -667,6 +698,51 @@ const progressPercent = computed(() => {
   return Math.max(5, Math.min(100, Math.round((cur / total) * 100)))
 })
 
+const canResumePartial = computed(() => Boolean(
+  entry.value?.result?.partial || entry.value?.progress?.partialResult
+))
+
+const isRateLimitedError = computed(() => entry.value?.error?.code === 'RATE_LIMITED')
+
+const useContinueButton = computed(() => Boolean(canResumePartial.value || isRateLimitedError.value))
+
+const retryAvailableAt = computed(() => {
+  const ts = Number(entry.value?.error?.retryAvailableAt)
+  return Number.isFinite(ts) && ts > 0 ? ts : null
+})
+
+const retryCountdownSec = computed(() => {
+  if (!retryAvailableAt.value) return 0
+  const diff = retryAvailableAt.value - nowMs.value
+  return diff > 0 ? Math.ceil(diff / 1000) : 0
+})
+
+watch(
+  retryAvailableAt,
+  (targetTs) => {
+    stopCountdownTimer()
+    nowMs.value = Date.now()
+    if (!targetTs || targetTs <= nowMs.value) return
+    countdownTimer = setInterval(() => {
+      nowMs.value = Date.now()
+      if (nowMs.value >= targetTs) {
+        stopCountdownTimer()
+      }
+    }, 250)
+  },
+  { immediate: true }
+)
+
+const errorActionLabel = computed(() => {
+  if (useContinueButton.value) {
+    if (retryCountdownSec.value > 0) {
+      return isEn.value ? `Continue (${retryCountdownSec.value}s)` : `继续 (${retryCountdownSec.value}s)`
+    }
+    return isEn.value ? 'Continue' : '继续'
+  }
+  return isEn.value ? 'Retry' : '重试'
+})
+
 const errorKind = computed(() => {
   const code = entry.value?.error?.code
   if (code === 'NOT_LOGGED_IN' || code === 'RATE_LIMITED') return 'warn'
@@ -677,9 +753,24 @@ const errorDisplayMessage = computed(() => {
   const err = entry.value?.error
   if (!err) return ''
   if (err.code === 'RATE_LIMITED' && err.retryAfter) {
+    if (retryCountdownSec.value > 0) {
+      if (canResumePartial.value) {
+        return isEn.value
+          ? 'Official trade rate-limited. Wait for countdown then click Continue (completed slots are cached).'
+          : '官方市集触发频率限制，请等待倒计时结束后点击「继续」（已完成部分已保留，无需重查）。'
+      }
+      return isEn.value
+        ? 'Official trade rate-limited. Wait for countdown then click Continue.'
+        : '官方市集触发频率限制，请等待倒计时结束后点击「继续」。'
+    }
+    if (canResumePartial.value) {
+      return isEn.value
+        ? 'Rate-limit cooldown finished. Click Continue to fetch remaining slots (completed slots preserved).'
+        : '限流冷却已结束，点击「继续」补查剩余部分（已完成部分已保留）。'
+    }
     return isEn.value
-      ? `Official trade rate-limited. Retry in ~${err.retryAfter}s (partial results preserved below).`
-      : `官方市集触发频率限制，建议 ${err.retryAfter} 秒后重试（已完成部分已保留）。`
+      ? 'Rate-limit cooldown finished. Click Continue to query again.'
+      : '限流冷却已结束，可点击「继续」重新查询。'
   }
   return err.message
 })
@@ -704,6 +795,32 @@ const resultViewKind = computed(() => {
 const visibleRecipes = computed(() => (displayResult.value?.recipes || []).slice(0, 3))
 const visibleSets = computed(() => (displayResult.value?.sets || []).slice(0, 2))
 const prunedInfluences = computed(() => displayResult.value?.prunedOutInfluences || [])
+
+function isSetFullyQueried(setItem) {
+  const total = Number(setItem?.totalSlots) || 0
+  const queried = Number(setItem?.queriedSlots) || 0
+  return total > 0 && queried >= total
+}
+
+const allVisibleSetsFullyQueried = computed(() => (
+  !displayResult.value?.partial &&
+  visibleSets.value.length > 0 &&
+  visibleSets.value.every((s) => isSetFullyQueried(s))
+))
+
+function isTopRankedSet(setItem, sIdx) {
+  return sIdx === 0 && allVisibleSetsFullyQueried.value && isSetFullyQueried(setItem)
+}
+
+function setRankLabel(setItem, sIdx) {
+  if (!isSetFullyQueried(setItem)) {
+    return isEn.value ? 'Partial' : '部分已查'
+  }
+  if (allVisibleSetsFullyQueried.value) {
+    return sIdx === 0 ? (isEn.value ? '#1 Best' : '#1 最便宜') : `#${sIdx + 1}`
+  }
+  return isEn.value ? 'Queried' : '已查完'
+}
 const visiblePickItems = computed(() => {
   const items = displayResult.value?.items || []
   if (effectiveStrategyId.value === 'ch23_unique_maps' || effectiveStrategyId.value === 'ch15_currency') {
@@ -875,6 +992,17 @@ async function handleOpenUrl(url) {
   if (!res?.ok) {
     ElMessage.warning(res?.message || (isEn.value ? 'Failed to open trade URL' : '打开市集链接失败'))
   }
+}
+
+function handleRetryOrResume() {
+  if (retryCountdownSec.value > 0) return
+  void store.runMarketQuery({
+    strategyId: effectiveStrategyId.value,
+    specId: effectiveSpecId.value,
+    queryKey: props.queryKey,
+    options: entry.value?.specificInfluence ? { specificInfluence: entry.value.specificInfluence } : {},
+    forceRefresh: false
+  })
 }
 
 function handleRefresh() {
@@ -1054,6 +1182,12 @@ function handleClose() {
   flex: 0 0 auto;
 }
 
+.market-error__retry-btn {
+  font-family: var(--font-numeric);
+  font-variant-numeric: tabular-nums;
+  min-width: 78px;
+}
+
 .market-body {
   display: flex;
   flex-direction: column;
@@ -1117,6 +1251,11 @@ function handleClose() {
   &.is-top {
     background: var(--market-top-bg, rgba(217, 161, 74, 0.22));
     color: var(--brand-color);
+  }
+
+  &.is-partial {
+    background: var(--market-warn-bg, rgba(217, 161, 74, 0.16));
+    color: var(--warning-color);
   }
 }
 
