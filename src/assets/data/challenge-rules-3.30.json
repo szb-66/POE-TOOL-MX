@@ -130,17 +130,17 @@
       "synergyLinks": [
         { "targetIndex": 10, "relation": "feeds", "noteCn": "每次击杀命运强化神灵同步计入 #10", "noteEn": "Each Fate-empowered Pantheon kill also counts for #10" }
       ],
-      "tipCn": "在剧情对应章节或对应异界地图中先点至少 1 个命运再击杀 8 位次神，补漏直接回剧情 10 秒速杀。",
-      "tipEn": "Invoke at least 1 Fate before killing each of the 8 minor Pantheon gods in campaign or maps.",
+      "tipCn": "开荒推进 6~9 章顺手先点至少 1 个命运再击杀 8 位次神；高等级回低级剧情易受等级惩罚难刷巫会雕像，补漏请直接刷下方对应异界地图。",
+      "tipEn": "Invoke 1+ Fate before killing the 8 minor Pantheon gods during Acts 6-9; high-level characters rarely spawn Coven altars in campaign, so use their Atlas Map equivalents below.",
       "subRules": [
-        { "subId": "5.1", "mechanicId": "covens", "difficulty": 1, "tipCn": "第 6 章「卡鲁要塞」，先点 1 个命运再击杀", "tipEn": "Act 6: The Karui Fortress (invoke 1+ Fate first)" },
-        { "subId": "5.2", "mechanicId": "covens", "difficulty": 1, "tipCn": "第 6 章「监狱大门」，先点 1 个命运再击杀", "tipEn": "Act 6: Prisoner's Gate (invoke 1+ Fate first)" },
-        { "subId": "5.3", "mechanicId": "covens", "difficulty": 1, "tipCn": "第 6 章「湿地」，先点 1 个命运再击杀", "tipEn": "Act 6: The Wetlands (invoke 1+ Fate first)" },
-        { "subId": "5.4", "mechanicId": "covens", "difficulty": 1, "tipCn": "第 7 章「灰原」，先点 1 个命运再击杀", "tipEn": "Act 7: The Ashen Fields (invoke 1+ Fate first)" },
-        { "subId": "5.5", "mechanicId": "covens", "difficulty": 1, "tipCn": "第 7 章「惊魂树洞」，先点 1 个命运再击杀", "tipEn": "Act 7: The Dread Thicket (invoke 1+ Fate first)" },
-        { "subId": "5.6", "mechanicId": "covens", "difficulty": 1, "tipCn": "第 8 章「贵族花园」，先点 1 个命运再击杀", "tipEn": "Act 8: The High Gardens (invoke 1+ Fate first)" },
-        { "subId": "5.7", "mechanicId": "covens", "difficulty": 1, "tipCn": "第 9 章「绿洲」，先点 1 个命运再击杀", "tipEn": "Act 9: The Oasis (invoke 1+ Fate first)" },
-        { "subId": "5.8", "mechanicId": "covens", "difficulty": 1, "tipCn": "第 9 章「采石场」，先点 1 个命运再击杀", "tipEn": "Act 9: The Quarry (invoke 1+ Fate first)" }
+        { "subId": "5.1", "mechanicId": "covens", "difficulty": 1, "tipCn": "第 6 章「卡鲁要塞」或异界图「围城」(Siege)，先点 1 个命运再击杀", "tipEn": "Act 6: The Karui Fortress or Siege Map (invoke 1+ Fate first)" },
+        { "subId": "5.2", "mechanicId": "covens", "difficulty": 1, "tipCn": "第 6 章「监狱大门」或异界图「寒顶之巅」(Summit)，先点 1 个命运再击杀", "tipEn": "Act 6: Prisoner's Gate or Summit Map (invoke 1+ Fate first)" },
+        { "subId": "5.3", "mechanicId": "covens", "difficulty": 1, "tipCn": "第 6 章「湿地」或异界图「疫源林谷」(Infested Valley)，先点 1 个命运再击杀", "tipEn": "Act 6: The Wetlands or Infested Valley Map (invoke 1+ Fate first)" },
+        { "subId": "5.4", "mechanicId": "covens", "difficulty": 1, "tipCn": "第 7 章「灰原」或异界图「无边原野」(Fields)，先点 1 个命运再击杀", "tipEn": "Act 7: The Ashen Fields or Fields Map (invoke 1+ Fate first)" },
+        { "subId": "5.5", "mechanicId": "covens", "difficulty": 1, "tipCn": "第 7 章「惊魂树洞」或异界图「晨曦墓地」(Cemetery)，先点 1 个命运再击杀", "tipEn": "Act 7: The Dread Thicket or Cemetery Map (invoke 1+ Fate first)" },
+        { "subId": "5.6", "mechanicId": "covens", "difficulty": 1, "tipCn": "第 8 章「贵族花园」或异界图「海滨台地」(Terrace)，先点 1 个命运再击杀", "tipEn": "Act 8: The High Gardens or Terrace Map (invoke 1+ Fate first)" },
+        { "subId": "5.7", "mechanicId": "covens", "difficulty": 1, "tipCn": "第 9 章「绿洲」或异界图「荒漠绿洲」(Desert Spring)，先点 1 个命运再击杀", "tipEn": "Act 9: The Oasis or Desert Spring Map (invoke 1+ Fate first)" },
+        { "subId": "5.8", "mechanicId": "covens", "difficulty": 1, "tipCn": "第 9 章「采石场」或异界图「掘地之牢」(Dig)，先点 1 个命运再击杀", "tipEn": "Act 9: The Quarry or Dig Map (invoke 1+ Fate first)" }
       ]
     },
     {
@@ -491,7 +491,7 @@
           "threadReq": { "id": "abyss", "minCount": 8 },
           "influenceReq": null,
           "mapFilter": { "minTier": 14, "minAtlasDrops": 100, "mapPool": "t16" },
-          "atlasBinding": { "strategyId": "abyss", "secondaryModuleIds": [], "extraNodeIds": ["9856", "40846"], "variants": {} },
+          "atlasBinding": { "strategyId": "abyss", "secondaryModuleIds": [], "extraNodeIds": ["9856"], "variants": {} },
           "ratePerMap": 3,
           "synergyLinks": [
             { "targetIndex": 36, "targetSubId": "36.10", "relation": "shares_mechanic" },
@@ -539,8 +539,8 @@
         { "targetIndex": 33, "relation": "feeds", "noteCn": "解锁非传奇图鉴直接提供异界天赋点数推进 #33", "noteEn": "Non-unique Atlas completion grants Atlas skill points for #33" },
         { "targetIndex": 10, "relation": "feeds", "noteCn": "开图顺手开命运击杀首领推进 #10", "noteEn": "Invoking Fates while progressing Atlas clears #10" }
       ],
-      "tipCn": "开荒盘点满 1-15 阶升阶与掉图，配合基拉克任务与地平石最快开满 100 张非传奇图。",
-      "tipEn": "Use Map Progression nodes, Kirac missions, and Horizon Orbs to clear all 100 non-unique maps."
+      "tipCn": "开荒盘点满 1-15 阶升阶与掉图，配合奇拉克商店刷新、地平石与 3 合 1 配方最快开满 100 张非传奇图。",
+      "tipEn": "Use Map Progression nodes, Kirac shop refreshes, Horizon Orbs, and 3-for-1 recipes to clear all 100 non-unique maps."
     },
     {
       "index": 12,
@@ -579,12 +579,15 @@
           "difficulty": 3,
           "threadReq": null,
           "influenceReq": null,
-          "mapFilter": { "minTier": 1, "minAtlasDrops": 0, "mapPool": "any" },
-          "atlasBinding": { "strategyId": "strongboxes", "secondaryModuleIds": ["strongboxes_utility"], "extraNodeIds": [], "variants": {} },
-          "ratePerMap": 0.35,
-          "synergyLinks": [{ "targetIndex": 8, "targetSubId": "8.2", "relation": "shares_mechanic" }],
-          "tipCn": "点异域宝库/保险箱几率配合高箱子数量刷图，也可在秘宝库等地图碰运气。",
-          "tipEn": "Allocate Strongbox chance nodes for higher Unique Strongbox appearance."
+          "mapFilter": { "minTier": 16, "minAtlasDrops": 0, "mapPool": "red" },
+          "atlasBinding": { "strategyId": "strongboxes", "secondaryModuleIds": ["strongboxes_utility"], "extraNodeIds": ["40754", "4908"], "variants": {} },
+          "ratePerMap": 0.5,
+          "synergyLinks": [
+            { "targetIndex": 8, "targetSubId": "8.2", "relation": "shares_mechanic" },
+            { "targetIndex": 23, "targetSubId": "23.7", "relation": "shares_map" }
+          ],
+          "tipCn": "两条最优路：①最快逃课：刷 2 张传奇图「欧霸的咒怨宝库」（每张通关固定 3 个传奇保险箱，2 张直接完成并顺带亮 #23.7）；②刷图合刷：点「探索者圣物匣(40754) + 异域宝库(4908)」刷 T16 地图（每箱 10% 变传奇天雷装置，约 10 图稳出 5 个）。",
+          "tipEn": "Two best paths: (1) Fastest cheese: run 2 Oba's Cursed Trove unique maps (3 guaranteed Unique Strongboxes each, also credits #23.7); (2) Mapping: allocate Explorer's Reliquary (40754) + Exotic Repositories (4908) in Tier 16 maps (10% chance per box to become Empyrean Apparatus, ~10 T16 maps)."
         },
         {
           "subId": "12.3",
@@ -723,8 +726,8 @@
           "atlasBinding": { "strategyId": "incursion", "secondaryModuleIds": [], "extraNodeIds": [], "variants": {} },
           "ratePerMap": 1,
           "synergyLinks": [{ "targetIndex": 36, "targetSubId": "36.3", "relation": "shares_mechanic" }],
-          "tipCn": "买或自刷 5 张带 3 级皇室会议厅的 81+ 编年史直接进门击杀阿兹里女王。",
-          "tipEn": "Run 5 ilvl 81+ Chronicles with Tier 3 Royal Meeting Room to kill Atziri."
+          "tipCn": "买或自刷 5 张带 3 级皇室会议厅的 81+ 编年史直接进门击杀阿兹里女王（注意女王自带物理/元素反伤，进前备好防反伤）。",
+          "tipEn": "Run 5 ilvl 81+ Chronicles with Tier 3 Royal Meeting Room to kill Atziri (watch out for physical/elemental reflect)."
         },
         {
           "subId": "13.4",
@@ -840,8 +843,8 @@
         { "targetIndex": 30, "relation": "feeds", "noteCn": "守卫图 3 阶命运同步计入 #30 凶兆压顶", "noteEn": "Tier 3 Fates in Guardian maps progress #30" },
         { "targetIndex": 40, "targetSubId": "40.6", "relation": "feeds", "noteCn": "T16 3 阶命运首领同步计入 #40.6", "noteEn": "T16 Tier 3 Fate bosses count for #40.6" }
       ],
-      "tipCn": "红图每次点 3 阶命运记 3 阶（多首领图/毁灭游戏更快），刷 #26/#30/#36/#40.6 时自然拉满。",
-      "tipEn": "Each Tier 3 Fate boss in Red maps adds 3 tiers; finishes passively while running #26/#30/#36/#40.6."
+      "tipCn": "红图同图选 2 张相同命运卡可升 3 阶（记 3 阶，多首领图/毁灭游戏更快），刷 #26/#30/#36/#40.6 时自然拉满。",
+      "tipEn": "Pick 2 matching Fate cards in one map to upgrade to Tier 3 (+3 per boss); finishes passively while running #26/#30/#36/#40.6."
     },
     {
       "index": 15,
@@ -990,8 +993,8 @@
       "mapFilter": null,
       "atlasBinding": null,
       "synergyLinks": [],
-      "tipCn": "3 张同图 T15 换 T16；3 件相同未腐化非秽生传奇卖商店重 roll（或西里的嗜血之矢/专注战斗/宵晓等固定配方）；1 件老势力项链+红/绿/蓝技能石换同势力黑曜护身符（勿用 5 合 1，不继承势力）；全套同种经典老势力稀有装卖商店换整颗崇高石（古灵不算）。",
-      "tipEn": "Vendor 3 identical T15s for T16; 3 identical uncorrupted non-Foulborn Uniques (or fixed recipes like Hyrri's Bite/Combat Focus/Duskdawn); 1 classic-influenced amulet + R/G/B gems for an influenced Onyx Amulet (5-to-1 strips influence); full same classic-influence rare set for an Exalted Orb (Eldritch excluded).",
+      "tipCn": "3 张同图 T15 换 T16；3 件相同未腐化非秽生传奇卖商店重 roll（或西里的嗜血之矢/专注战斗/宵晓等固定配方）；1 件老势力项链+红/绿/蓝技能石换同势力黑曜护身符（也可用白底老势力鞋+水银药剂+增幅石作备选，勿用 5 合 1，不继承势力）；全套同种经典老势力稀有装卖商店换整颗崇高石（古灵不算）。",
+      "tipEn": "Vendor 3 identical T15s for T16; 3 identical uncorrupted non-Foulborn Uniques (or fixed recipes like Hyrri's Bite/Combat Focus/Duskdawn); 1 classic-influenced amulet + R/G/B gems for an influenced Onyx Amulet (or normal influenced boots + Quicksilver Flask + Orb of Augmentation; 5-to-1 strips influence); full same classic-influence rare set for an Exalted Orb (Eldritch excluded).",
       "subRules": [
         {
           "subId": "20.1",
@@ -1011,8 +1014,8 @@
           "subId": "20.3",
           "mechanicId": null,
           "difficulty": 1,
-          "tipCn": "1 件任意老势力项链（可腐化）+ 红/绿/蓝 NPC 技能石 → 同势力黑曜护身符，或老势力武器 + 磨刀石 + 素布腰带（注意：5 件同底材不继承势力，无法完成本项）",
-          "tipEn": "1 classic-influenced amulet (corrupted OK) + R/G/B NPC gems -> influenced Onyx Amulet, or uncorrupted unsplit influenced weapon + Whetstone + Rustic Sash (Note: 5-to-1 strips influence and will NOT complete this)"
+          "tipCn": "1 件任意老势力项链（可腐化）+ 红/绿/蓝 NPC 技能石 → 同势力黑曜护身符（优先），备选白底老势力鞋 + 水银药剂 + 增幅石或老势力武器 + 磨刀石 + 素布腰带（注意：5 件同底材不继承势力，无法完成本项）",
+          "tipEn": "1 classic-influenced amulet (corrupted OK) + R/G/B NPC gems -> influenced Onyx Amulet (recommended), or normal influenced boots + Quicksilver Flask + Augmentation / uncorrupted unsplit influenced weapon + Whetstone + Rustic Sash (Note: 5-to-1 strips influence)"
         },
         {
           "subId": "20.4",
@@ -1039,8 +1042,8 @@
       "synergyLinks": [
         { "targetIndex": 28, "targetSubId": "28.11", "relation": "feeds", "noteCn": "击败萨瑞斯同步完成 #21.6 与 #28.11", "noteEn": "Defeating Saresh completes both #21.6 and #28.11" }
       ],
-      "tipCn": "异界盘勾选「沙海幻境」副模块（含外来实体 712 偏向沙海），选愿景 x30 + 单印记 x10 + 击败萨瑞斯(同步 #28.11)最快。",
-      "tipEn": "Add the Mirage secondary module (712 -> Mirage); pick Wishes x30 + one Sigil x10 + Saresh (also clears #28.11).",
+      "tipCn": "异界盘勾选「沙海幻境」副模块（含外来实体 712 偏向沙海）或直买带「区域内有一个沙海幻境」词缀地图，选愿景 x30 + 单印记 x10 + 买「漆黑巴雅」击败萨瑞斯(同步 #28.11)最快。",
+      "tipEn": "Add the Mirage secondary module (712 -> Mirage) or buy maps with 'Area contains a Mirage'; pick Wishes x30 + one Sigil x10 + Saresh via The Black Barya (also clears #28.11).",
       "subRules": [
         { "subId": "21.1", "mechanicId": "mirage", "difficulty": 2, "ratePerMap": 1, "atlasBinding": { "strategyId": null, "secondaryModuleIds": ["mirage"], "extraNodeIds": [], "variants": { "712": 8618 } } },
         { "subId": "21.2", "mechanicId": "mirage", "difficulty": 2, "ratePerMap": 0.5, "atlasBinding": { "strategyId": null, "secondaryModuleIds": ["mirage"], "extraNodeIds": [], "variants": { "712": 8618 } } },
@@ -1156,7 +1159,7 @@
         { "subId": "25.1", "mechanicId": null, "difficulty": 1, "tipCn": "瓦地图 / 技能石 20 次即可", "tipEn": "Corrupt 20 maps or gems with Vaal Orbs" },
         { "subId": "25.2", "mechanicId": null, "difficulty": 3, "tipCn": "需 3 颗无常瓦尔宝珠，造价较高可跳过", "tipEn": "Uses 3 Volatile Vaal Orbs; pricey, skip if possible" },
         { "subId": "25.3", "mechanicId": null, "difficulty": 1, "tipCn": "买 20 颗廉价污秽护甲片 / 磨刀石点腐化装备", "tipEn": "Spam 20 cheap Tainted Scraps/Whetstones on corrupted gear" },
-        { "subId": "25.4", "mechanicId": "incursion", "difficulty": 3, "tipCn": "跑 5 次双瓦房或双腐宝石房", "tipEn": "Use 5 Locus of Corruption or Doryani's Institute altars" },
+        { "subId": "25.4", "mechanicId": "incursion", "difficulty": 2, "tipCn": "买 1 张带 T3「异界图鉴」的阿佐亚特编年史 + 5 张便宜已腐化地图，1 趟秒完 5 次双瓦（备选跑双瓦装备/宝石房）", "tipEn": "Buy 1 Chronicle of Atzoatl with Tier 3 Atlas of Worlds + 5 cheap corrupted maps to finish all 5 double-corrupts in one run (or use Locus / Doryani's Institute)" },
         {
           "subId": "25.5",
           "mechanicId": "divination",
@@ -1185,8 +1188,8 @@
         { "targetIndex": 14, "relation": "feeds", "noteCn": "同步推进 #14 见印封喉", "noteEn": "Simultaneously progresses #14" },
         { "targetIndex": 40, "targetSubId": "40.6", "relation": "feeds", "noteCn": "同步推进 #40.6 T16 3 阶命运首领", "noteEn": "Simultaneously progresses #40.6" }
       ],
-      "tipCn": "刷 T16（≥100% 异界掉落）冲 #30/#36/#40.6 时注意每次挑选未点亮的 3 阶命运，10 张图自然完工。",
-      "tipEn": "Pick uncompleted Tier 3 Fates while running >=100% Atlas Drops T16 maps for #30/#36/#40.6."
+      "tipCn": "同图选 2 张相同命运卡可升 3 阶；地图基础 80%+ 配外延词缀天赋（众词归一/倍增词缀/侵略之敌）稳破 100% 异界掉落，刷 #30/#36/#40.6 时挑未点亮 3 阶命运 10 图完工。",
+      "tipEn": "Pick 2 matching Fate cards in a map to upgrade to Tier 3; 80%+ base map quantity with explicit mod effect nodes reliably clears 100% Atlas Drops while running #30/#36/#40.6."
     },
     {
       "index": 27,
@@ -1204,8 +1207,8 @@
         { "targetIndex": 8, "relation": "shares_mechanic", "noteCn": "与 #8/#9/#36 机制两两混搭即可在正常刷图波次顺手触发", "noteEn": "Triggered naturally by pairing #8 and #9/#36 mechanics in combined waves" },
         { "targetIndex": 9, "relation": "shares_mechanic", "noteCn": "刷丝线机制波次时顺手挂上对应副模块即可零额外图数拿满 6 项", "noteEn": "Slot the partner secondary module during your #9/#36 Thread waves for 0 extra maps" }
       ],
-      "tipCn": "10 选 6 切忌单刷！直接利用 #9/#36 丝线波次顺手挂副模块（如深渊点魂井之仆 40846、猎魔+精华、菌潮+保险箱、背叛者+神龛、裂隙+迷雾、军团+近卫）一图顺带搞定。",
-      "tipEn": "Never solo-farm these! Pair partner secondary modules with your #9/#36 waves (Abyss+40846, Bestiary+Essence, Blight+Strongbox, Betrayal+Shrine, Breach+Delirium, Legion+Sentinel).",
+      "tipCn": "10 选 6 切忌单刷！利用 #9/#36 丝线波次顺手挂副模块（如猎魔+精华、菌潮+保险箱、背叛者+神龛、裂隙+迷雾、军团+近卫），#27.10 可深渊+佣兵或直接市集买「佣兵凭证（魂井牧师）」速杀逃课。",
+      "tipEn": "Never solo-farm these! Pair partner secondary modules with your #9/#36 waves (Bestiary+Essence, Blight+Strongbox, Betrayal+Shrine, Breach+Delirium, Legion+Sentinel), or buy Mercenary Warrant (Chaplain of the Well) for #27.10.",
       "subRules": [
         {
           "subId": "27.1",
@@ -1293,9 +1296,10 @@
           "mechanicId": "abyss",
           "difficulty": 1,
           "threadReq": { "id": "abyss", "minCount": 1 },
-          "atlasBinding": { "strategyId": "abyss", "secondaryModuleIds": [], "extraNodeIds": ["40846"], "variants": {} },
+          "atlasBinding": { "strategyId": "abyss", "secondaryModuleIds": [], "extraNodeIds": ["50374"], "variants": {} },
           "ratePerMap": 0.8,
-          "tipCn": "深渊波次顺手点 1 点「魂井之仆」(40846)，几张图内稳出魂井牧师。"
+          "tipCn": "3.30 深渊×佣兵专属：点佣兵几率(50374)+深渊丝线触发，或直接市集买「佣兵凭证（魂井牧师）」进图速杀逃课。",
+          "tipEn": "3.30 Abyss x Mercenary encounter: pair Mercenary chance (50374) with Abyss Threads, or buy a Mercenary Warrant (Chaplain of the Well) to cheese."
         }
       ]
     },
@@ -1316,10 +1320,10 @@
         { "targetIndex": 13, "targetSubId": "13.9", "relation": "shares_goal", "noteCn": "打法瑞尔同步计入 #13.9 猎魔首领", "noteEn": "Farrul also counts for #13.9 Bestiary Bosses" },
         { "targetIndex": 21, "targetSubId": "21.6", "relation": "shares_goal", "noteCn": "打萨瑞斯同步完成 #21.6", "noteEn": "Saresh also completes #21.6" }
       ],
-      "tipCn": "12 选 7 优先选门票便宜、无需漫长前置的：法瑞尔、欧莱娜、卡塔莉娜、迷雾之王、试炼使者、萨瑞斯、欧罗什或莉西娅。",
-      "tipEn": "Pick the 7 fastest/cheapest bosses: Farrul, Oshabi, Catarina, King in the Mists, Trialmaster, Saresh, Olroth/Lycia.",
+      "tipCn": "12 选 7 优先选门票便宜、无需漫长前置的：法瑞尔、欧莱娜、卡塔莉娜、迷雾之王、萨瑞斯（可交易碎片「漆黑巴雅」）、欧罗什或莉西娅；试炼使者由地图 10 轮致命贪婪刷出（贪婪战书不出首领）。",
+      "tipEn": "Pick the 7 fastest/cheapest bosses: Farrul, Oshabi, Catarina, King in the Mists, Saresh (tradeable The Black Barya), Olroth/Lycia; Trialmaster spawns from map 10-round Ultimatums (Inscribed Ultimatums do not spawn him).",
       "subRules": [
-        { "subId": "28.1", "mechanicId": "ultimatum", "difficulty": 3, "ratePerMap": 1 },
+        { "subId": "28.1", "mechanicId": "ultimatum", "difficulty": 3, "ratePerMap": 1, "tipCn": "地图 10 轮致命贪婪最后一轮刷出（贪婪战书不出首领）；放多根致命贪婪丝线 + 点「勇闯高塔(38764)」提高出现几率", "tipEn": "Spawns on round 10 of map Ultimatums (Inscribed Ultimatums do not spawn him); stack Ultimatum Threads + Brave The Tower (38764)" },
         { "subId": "28.2", "mechanicId": "ritual", "difficulty": 2, "ratePerMap": 1 },
         { "subId": "28.3", "mechanicId": "sacred_flora", "difficulty": 2, "ratePerMap": 1 },
         { "subId": "28.4", "mechanicId": "betrayal", "difficulty": 2, "ratePerMap": 1 },
@@ -1329,7 +1333,7 @@
         { "subId": "28.8", "mechanicId": "bestiary", "difficulty": 2, "ratePerMap": 1, "synergyLinks": [{ "targetIndex": 13, "targetSubId": "13.9", "relation": "feeds" }] },
         { "subId": "28.9", "mechanicId": "delirium", "difficulty": 4, "ratePerMap": 1 },
         { "subId": "28.10", "mechanicId": "breach", "difficulty": 3, "ratePerMap": 1 },
-        { "subId": "28.11", "mechanicId": "mirage", "difficulty": 3, "ratePerMap": 1, "synergyLinks": [{ "targetIndex": 21, "targetSubId": "21.6", "relation": "exact_overlap" }] },
+        { "subId": "28.11", "mechanicId": "mirage", "difficulty": 2, "ratePerMap": 1, "synergyLinks": [{ "targetIndex": 21, "targetSubId": "21.6", "relation": "exact_overlap" }], "tipCn": "市集直买可交易碎片「漆黑巴雅」开启，一杀同步完成 #21.6", "tipEn": "Buy tradeable fragment The Black Barya to open directly (also completes #21.6)" },
         { "subId": "28.12", "mechanicId": null, "difficulty": 4, "ratePerMap": 1 }
       ]
     },
@@ -1347,8 +1351,8 @@
       "atlasBinding": { "strategyId": null, "secondaryModuleIds": ["atlas_anomalies"], "extraNodeIds": ["64222"], "variants": {} },
       "ratePerMap": 0.5,
       "synergyLinks": [],
-      "tipCn": "刷图盘顺手挂 1 组「异界异象」(64222 现实浮现)，在常规刷图波次中顺路点亮 30 个异象，无需单刷。",
-      "tipEn": "Slot Atlas Anomalies (64222) into your regular mapping waves to finish 30 passively."
+      "tipCn": "刷图盘顺手挂「异界异象」(64222 现实浮现)，辛迪加审讯天赋「强制审讯(10163)」可与背叛者丝线波次联动额外显现安全屋异象，在常规波次中顺路点亮 30 个。",
+      "tipEn": "Slot Atlas Anomalies (64222) into mapping waves; Coercive Interrogation (10163) also triggers Safehouse anomalies during Betrayal Thread waves."
     },
     {
       "index": 30,
@@ -1371,8 +1375,8 @@
         { "targetIndex": 40, "targetSubId": "40.3", "relation": "feeds", "noteCn": "每张 ≥100% 异界掉落守卫图同步计入 #40.3", "noteEn": "Each >=100% Atlas Drops Guardian map counts for #40.3" },
         { "targetIndex": 40, "targetSubId": "40.6", "relation": "feeds", "noteCn": "同步计入 #40.6 3 阶命运首领", "noteEn": "Counts for #40.6 Tier 3 Fate bosses" }
       ],
-      "tipCn": "17 选 12 刚好是 4 塑界 + 4 裂界 + 4 征服者守卫！开贤主毁灭游戏 + 3 阶命运 + ≥100% 异界掉落，一图同时推进 #30/#26/#14/#22/#32.3/#40.3/#40.6 七项挑战。",
-      "tipEn": "12 of 17 = 4 Shaper + 4 Elder + 4 Conqueror Guardians! Run with Maven Destructive Play + Tier 3 Fate + >=100% Atlas Drops to hit 7 challenges at once.",
+      "tipCn": "17 选 12 刚好是 4 塑界 + 4 裂界 + 4 征服者守卫！基础 80%+ 配外延词缀天赋稳破 100% 异界掉落，同图选 2 张相同命运卡升 3 阶，开贤主毁灭游戏一图同步推进 7 项挑战。",
+      "tipEn": "12 of 17 = 4 Shaper + 4 Elder + 4 Conqueror Guardians! 80%+ base quantity with explicit mod effect nodes clears 100% Atlas Drops; pick 2 matching Fate cards for Tier 3 + Maven Destructive Play to hit 7 challenges at once.",
       "subRules": [
         { "subId": "30.1", "mechanicId": "maps", "difficulty": 2, "mapFilter": { "minTier": 16, "minAtlasDrops": 100, "mapPool": "guardian_conqueror" }, "ratePerMap": 1 },
         { "subId": "30.2", "mechanicId": "maps", "difficulty": 2, "mapFilter": { "minTier": 16, "minAtlasDrops": 100, "mapPool": "guardian_conqueror" }, "ratePerMap": 1 },
@@ -1480,9 +1484,8 @@
       "synergyLinks": [
         { "targetIndex": 11, "relation": "fed_by", "noteCn": "完成全部非传奇图(#11)、传奇图(#23)与贤主邀请即可凑满 150 点", "noteEn": "Completing #11, #23, and Maven invitations unlocks all 150 points" }
       ],
-      "tipCn": "3.30 满额 150 点：打满非传奇图鉴 + 传奇图 + 贤主各大邀请与终局首领任务即可全部分配。"
-      ,
-      "tipEn": "3.30 cap is 150 points: clear non-unique maps, unique maps, Maven invitations, and endgame questlines."
+      "tipCn": "游戏内输入 /atlaspassives 查缺口；3.30 满额 150 点 = 100 非传奇 + 10 传奇 + 5 梦魇 + 17 贤主邀约 + 18 终局首领。",
+      "tipEn": "Type /atlaspassives in-game to check missing points; 150 total = 100 non-unique + 10 unique + 5 Nightmare + 17 Maven invitations + 18 pinnacle bosses."
     },
     {
       "index": 34,
@@ -1552,8 +1555,8 @@
         { "targetIndex": 24, "relation": "feeds", "noteCn": "每波 3×8 丝线每图计 24 根推进 #24", "noteEn": "3x8 Threads yields +24/map for #24" },
         { "targetIndex": 40, "targetSubId": "40.4", "relation": "feeds", "noteCn": "切到 T16 稀有图开 3×8 丝线每图计 3 次直推 #40.4", "noteEn": "Running on Rare T16 with 3x8 Threads grants +3/map to #40.4" }
       ],
-      "tipCn": "强烈建议直接用 T16 稀有图（≥100% 异界掉落）打包成「3 种×8 丝线 + 2 种×8 丝线」两波次合刷，仅需 20 张图清完 5 项且同时给 #24 计 400、给 #40.4 计 50！",
-      "tipEn": "Run on Rare T16 (>=100% Atlas Drops) in 2 packed waves (3x8 + 2x8 Threads): finishes 5 picks in just 20 maps while feeding #9, #13, #24, and #40.4!",
+      "tipCn": "强烈建议直接用 T16 稀有图（≥100% 异界掉落）打包成「3×8 + 2×8 丝线」两波次 20 图清完 5 项；8 丝线逃课：机制可跳过不打，直接击杀地图首领即计完成！",
+      "tipEn": "Run Rare T16 (>=100% Atlas Drops) in 2 packed waves (3x8 + 2x8 Threads = 20 maps); 8-Thread cheese: you can skip the mechanic and kill only the map boss for completion!",
       "subRules": [
         { "subId": "36.1", "mechanicId": "ritual", "difficulty": 2, "threadReq": { "id": "ritual", "minCount": 8 }, "mapFilter": { "minTier": 16, "minAtlasDrops": 100, "mapPool": "t16" }, "atlasBinding": { "strategyId": "ritual", "secondaryModuleIds": [], "extraNodeIds": ["11313"], "variants": {} }, "ratePerMap": 1, "synergyLinks": [{ "targetIndex": 9, "targetSubId": "9.1", "relation": "shares_mechanic" }, { "targetIndex": 13, "targetSubId": "13.1", "relation": "shares_mechanic" }] },
         { "subId": "36.2", "mechanicId": "ultimatum", "difficulty": 3, "threadReq": { "id": "ultimatum", "minCount": 8 }, "mapFilter": { "minTier": 16, "minAtlasDrops": 100, "mapPool": "t16" }, "atlasBinding": { "strategyId": "ultimatum", "secondaryModuleIds": [], "extraNodeIds": [], "variants": {} }, "ratePerMap": 1, "synergyLinks": [{ "targetIndex": 9, "targetSubId": "9.2", "relation": "shares_mechanic" }, { "targetIndex": 13, "targetSubId": "13.2", "relation": "shares_mechanic" }] },
@@ -1564,7 +1567,7 @@
         { "subId": "36.7", "mechanicId": "betrayal", "difficulty": 2, "threadReq": { "id": "betrayal", "minCount": 8 }, "mapFilter": { "minTier": 16, "minAtlasDrops": 100, "mapPool": "t16" }, "atlasBinding": { "strategyId": "betrayal", "secondaryModuleIds": [], "extraNodeIds": [], "variants": {} }, "ratePerMap": 1, "synergyLinks": [{ "targetIndex": 9, "targetSubId": "9.7", "relation": "shares_mechanic" }, { "targetIndex": 13, "targetSubId": "13.7", "relation": "shares_mechanic" }] },
         { "subId": "36.8", "mechanicId": "blight", "difficulty": 2, "threadReq": { "id": "blight", "minCount": 8 }, "mapFilter": { "minTier": 16, "minAtlasDrops": 100, "mapPool": "t16" }, "atlasBinding": { "strategyId": "blight", "secondaryModuleIds": [], "extraNodeIds": [], "variants": {} }, "ratePerMap": 1, "synergyLinks": [{ "targetIndex": 9, "targetSubId": "9.8", "relation": "shares_mechanic" }, { "targetIndex": 13, "targetSubId": "13.8", "relation": "shares_mechanic" }] },
         { "subId": "36.9", "mechanicId": "bestiary", "difficulty": 1, "threadReq": { "id": "bestiary", "minCount": 8 }, "mapFilter": { "minTier": 16, "minAtlasDrops": 100, "mapPool": "t16" }, "atlasBinding": { "strategyId": "bestiary", "secondaryModuleIds": [], "extraNodeIds": [], "variants": {} }, "ratePerMap": 1, "synergyLinks": [{ "targetIndex": 9, "targetSubId": "9.9", "relation": "shares_mechanic" }, { "targetIndex": 13, "targetSubId": "13.9", "relation": "shares_mechanic" }] },
-        { "subId": "36.10", "mechanicId": "abyss", "difficulty": 2, "threadReq": { "id": "abyss", "minCount": 8 }, "mapFilter": { "minTier": 16, "minAtlasDrops": 100, "mapPool": "t16" }, "atlasBinding": { "strategyId": "abyss", "secondaryModuleIds": [], "extraNodeIds": ["9856", "40846"], "variants": {} }, "ratePerMap": 1, "synergyLinks": [{ "targetIndex": 9, "targetSubId": "9.10", "relation": "shares_mechanic" }, { "targetIndex": 13, "targetSubId": "13.10", "relation": "shares_mechanic" }] }
+        { "subId": "36.10", "mechanicId": "abyss", "difficulty": 2, "threadReq": { "id": "abyss", "minCount": 8 }, "mapFilter": { "minTier": 16, "minAtlasDrops": 100, "mapPool": "t16" }, "atlasBinding": { "strategyId": "abyss", "secondaryModuleIds": [], "extraNodeIds": ["9856"], "variants": {} }, "ratePerMap": 1, "synergyLinks": [{ "targetIndex": 9, "targetSubId": "9.10", "relation": "shares_mechanic" }, { "targetIndex": 13, "targetSubId": "13.10", "relation": "shares_mechanic" }] }
       ]
     },
     {
@@ -1609,8 +1612,8 @@
       "atlasBinding": null,
       "ratePerMap": 1,
       "synergyLinks": [],
-      "tipCn": "4 选 3 条件击杀巫会女王：可分多次完成，高爆发秒阶段或选 3 项最容易走位躲避的条件分别打完。",
-      "tipEn": "Conditional Coven Queen kill (3 of 4): conditions can be completed across separate runs; high burst skips phases.",
+      "tipCn": "门票「诅咒宝宝 / Cursed Poppet」（击败带凶险命运巅峰首领必掉，也可市集直买）；4 选 3 条件击杀巫会女王可分多次完成，高爆发秒阶段最稳。",
+      "tipEn": "Ticket: Cursed Poppet (guaranteed drop from Grim Fate Pinnacle bosses, also tradeable); 3 of 4 conditions can be completed across separate runs.",
       "subRules": [
         { "subId": "38.1", "mechanicId": "covens", "difficulty": 4, "ratePerMap": 1 },
         { "subId": "38.2", "mechanicId": "covens", "difficulty": 4, "ratePerMap": 1 },
@@ -1676,7 +1679,7 @@
           "phaseGroup": "endgame_grind",
           "mapFilter": { "minTier": 16, "minAtlasDrops": 0, "mapPool": "t16" },
           "ratePerMap": 0.01,
-          "tipCn": "冲 100 级耗时最长，除非本来就计划升满级，否则推荐跳过。"
+          "tipCn": "冲 100 级耗时最长，除非本就计划升满级否则推荐跳过；冲级务必背包常备「进步预兆」防掉经验。"
         },
         {
           "subId": "40.2",
@@ -1685,8 +1688,8 @@
           "phaseGroup": "boss_unique",
           "mapFilter": { "minTier": 1, "minAtlasDrops": 0, "mapPool": "labyrinth" },
           "atlasBinding": { "strategyId": null, "secondaryModuleIds": ["labyrinth"], "extraNodeIds": [], "variants": {} },
-          "ratePerMap": 1,
-          "tipCn": "需跑约 50 次终极迷宫（用暗影迷宫/女神礼遇可单次点 2 次泉），不与其他刷图挑战叠加。"
+          "ratePerMap": 8,
+          "tipCn": "普通终极迷宫 2 次泉，使用「女神之礼」单趟高达 8 次泉（双倍暗影神龛可达 9 次），仅需 6~7 趟即可完工。"
         },
         {
           "subId": "40.3",
@@ -1718,7 +1721,7 @@
             { "targetIndex": 24, "relation": "shares_wave" },
             { "targetIndex": 40, "targetSubId": "40.5", "relation": "shares_wave" }
           ],
-          "tipCn": "单图放 3 组各 8 根丝线直接计 3 次，50 张 T16 即可满 150，同时顺清 #24 与 #36。"
+          "tipCn": "单图放 3 组各 8 根丝线直接计 3 次（50 图满 150）；8 丝线逃课：机制可跳过不打，直接击杀地图首领即计完成。"
         },
         {
           "subId": "40.5",
@@ -1726,12 +1729,12 @@
           "difficulty": 3,
           "phaseGroup": "mapping_mechanic",
           "mapFilter": { "minTier": 16, "minAtlasDrops": 100, "mapPool": "t16" },
-          "atlasBinding": { "strategyId": "rare_stacking", "secondaryModuleIds": ["monster_pack_boost"], "extraNodeIds": [], "variants": {} },
+          "atlasBinding": { "strategyId": "rare_stacking", "secondaryModuleIds": ["monster_pack_boost"], "extraNodeIds": ["13833"], "variants": {} },
           "ratePerMap": 4,
           "synergyLinks": [
             { "targetIndex": 40, "targetSubId": "40.4", "relation": "shares_wave" }
           ],
-          "tipCn": "点稀有怪堆叠/怪群增益（成双成对+残缺倒影），T16 8 丝线合刷波次中 25~30 图自然清满 100 只。"
+          "tipCn": "必点「无序(13833)」使稀有怪 +1 词缀并配合怪群增益，可叠「铋矿灌注(65239)」与带「每个稀有怪物额外具有 1 个词缀」的 T16.5/T17 地图极速刷满 100 只。"
         },
         {
           "subId": "40.6",

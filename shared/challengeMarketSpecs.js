@@ -592,12 +592,10 @@ export const CH28_LEAGUE_BOSSES = Object.freeze([
     subId: '28.1',
     nameCn: '试炼使者',
     nameEn: 'The Trialmaster',
-    tradeable: true,
-    noteCn: '10 轮贪婪战书或自刷 T16 贪婪偶遇',
-    noteEn: 'Buy Inscribed Ultimatum or encounter in T16 Ultimatum',
-    tickets: Object.freeze([
-      Object.freeze({ itemKey: 'map:inscribed-ultimatum', nameCn: '贪婪战书', nameEn: 'Inscribed Ultimatum', quantity: 1 })
-    ])
+    tradeable: false,
+    noteCn: '地图 10 轮致命贪婪最后一轮出现（贪婪战书不出首领；用多根致命贪婪丝线 + 天赋「勇闯高塔 38764」提高出现几率）',
+    noteEn: 'Spawns on round 10 of map Ultimatums (Inscribed Ultimatums do not spawn him; stack Ultimatum Threads + Brave The Tower 38764)',
+    tickets: Object.freeze([])
   }),
   Object.freeze({
     subId: '28.2',
@@ -692,10 +690,19 @@ export const CH28_LEAGUE_BOSSES = Object.freeze([
     subId: '28.11',
     nameCn: '萨瑞斯',
     nameEn: 'Saresh',
-    tradeable: false,
-    noteCn: '沙海幻境专属首领（同步推进 #21.6，刷幻境触发）',
-    noteEn: 'Mirage encounter boss (also completes #21.6)',
-    tickets: Object.freeze([])
+    tradeable: true,
+    noteCn: '可交易地图碎片「漆黑巴雅」直开（同步推进 #21.6）',
+    noteEn: 'Opened with tradeable map fragment The Black Barya (also completes #21.6)',
+    tickets: Object.freeze([
+      Object.freeze({
+        itemKey: 'fragment:the-black-barya',
+        nameCn: '漆黑巴雅',
+        nameEn: 'The Black Barya',
+        quantity: 1,
+        category: 'map',
+        exchangeSlug: 'the-black-barya'
+      })
+    ])
   }),
   Object.freeze({
     subId: '28.12',
@@ -946,7 +953,22 @@ function buildChallengeItemSpecs() {
     })
   }
 
-  // 3. #12.6 遗忘的腐化器皿（腐化遗珍，双服官方 currencyLabels 均无独立 slug，走标准 search 查询与直达）
+  // 3. #12.2 欧霸的咒怨宝库（每张固定 3 个传奇保险箱，刷 2 张直通）& #12.6 遗忘的腐化器皿
+  register({
+    id: 'sub:12.2',
+    challengeIndex: 12,
+    subId: '12.2',
+    kind: 'single_item',
+    nameCn: '欧霸的咒怨宝库',
+    displayNameCn: '欧霸的咒怨宝库（固定 3 传奇箱 ×2）',
+    nameEn: "Oba's Cursed Trove",
+    displayNameEn: "Oba's Cursed Trove (3 Guaranteed Unique Strongboxes x2)",
+    rarity: 'unique',
+    category: 'map',
+    exchangeSlug: 'obas-cursed-trove',
+    preferExchangeUrl: true,
+    quantity: 2
+  })
   register({
     id: 'sub:12.6',
     challengeIndex: 12,
@@ -1108,6 +1130,41 @@ function buildChallengeItemSpecs() {
     quantity: 3
   })
 
+  // 7.5 #21 沙海幻境地图（区域内有一个沙海幻境）& #21.6 漆黑巴雅（萨瑞斯门票）
+  register({
+    id: 'challenge:21',
+    challengeIndex: 21,
+    kind: 'single_item',
+    nameCn: '带「区域内有一个沙海幻境」地图',
+    nameEn: 'Map with "Area contains a Mirage"',
+    typeObjectCn: Object.freeze({ discriminator: 'map', option: '地图' }),
+    typeObjectEn: Object.freeze({ discriminator: 'map', option: 'Map' }),
+    category: 'map',
+    statGroups: Object.freeze([
+      Object.freeze({
+        type: 'and',
+        filters: Object.freeze([Object.freeze({ id: 'explicit.stat_2436559047' })])
+      })
+    ]),
+    quantity: 1
+  })
+  register({
+    id: 'sub:21.6',
+    challengeIndex: 21,
+    subId: '21.6',
+    kind: 'single_item',
+    nameCn: '漆黑巴雅',
+    displayNameCn: '漆黑巴雅（萨瑞斯门票 · 同步 #28.11）',
+    nameEn: 'The Black Barya',
+    displayNameEn: 'The Black Barya (Saresh Ticket · also #28.11)',
+    typeCn: '漆黑巴雅',
+    typeEn: 'The Black Barya',
+    category: 'map',
+    exchangeSlug: 'the-black-barya',
+    preferExchangeUrl: true,
+    quantity: 1
+  })
+
   // 8. #22 17 种内脏
   for (const v of CH22_VISCERA_ITEMS) {
     register({
@@ -1173,8 +1230,8 @@ function buildChallengeItemSpecs() {
     challengeIndex: 25,
     subId: '25.4',
     kind: 'single_item',
-    nameCn: '双瓦房 / 双腐宝石房神庙编年史',
-    nameEn: 'Double-Corrupt Temple (Locus / Doryani Institute)',
+    nameCn: '异界图鉴（1 趟双瓦 5 图）/ 双瓦房神庙编年史',
+    nameEn: 'Atlas of Worlds (5x Map Double-Corrupt) / Double-Corrupt Temple',
     typeCn: '阿佐亚特编年史',
     typeEn: 'Chronicle of Atzoatl',
     statGroups: Object.freeze([
@@ -1182,6 +1239,7 @@ function buildChallengeItemSpecs() {
         type: 'count',
         value: Object.freeze({ min: 1 }),
         filters: Object.freeze([
+          Object.freeze({ id: 'pseudo.pseudo_temple_cartography_room_3' }),
           Object.freeze({ id: 'pseudo.pseudo_temple_corruption_room_3' }),
           Object.freeze({ id: 'pseudo.pseudo_temple_gem_room_3' })
         ])
@@ -1190,7 +1248,7 @@ function buildChallengeItemSpecs() {
     quantity: 1
   })
 
-  // 11. #27.5 雾魇宝珠
+  // 11. #27.5 雾魇宝珠 & #27.10 佣兵凭证（魂井牧师）
   register({
     id: 'sub:27.5',
     challengeIndex: 27,
@@ -1202,6 +1260,18 @@ function buildChallengeItemSpecs() {
     typeEn: 'Fine Delirium Orb',
     exchangeSlug: 'fine-delirium-orb',
     preferExchangeUrl: true,
+    quantity: 1
+  })
+  register({
+    id: 'sub:27.10',
+    challengeIndex: 27,
+    subId: '27.10',
+    kind: 'single_item',
+    nameCn: '佣兵凭证（魂井牧师）',
+    nameEn: 'Mercenary Warrant (Chaplain of the Well)',
+    typeObjectCn: Object.freeze({ discriminator: 'mercenary_warrant', option: 'AbyssalTemplar' }),
+    typeObjectEn: Object.freeze({ discriminator: 'mercenary_warrant', option: 'AbyssalTemplar' }),
+    category: 'map',
     quantity: 1
   })
 
@@ -1314,19 +1384,39 @@ function buildChallengeItemSpecs() {
     register({ id: `sub:${nm.subId30}`, challengeIndex: 30, subId: nm.subId30, ...baseSpec })
   }
 
-  // 15. #40.2 女神祭品 & #40.3 守卫图总入口
+  // 14.5 #38 诅咒宝宝（巫会女王门票）
+  register({
+    id: 'challenge:38',
+    challengeIndex: 38,
+    kind: 'single_item',
+    nameCn: '诅咒宝宝',
+    displayNameCn: '诅咒宝宝（巫会女王门票）',
+    nameEn: 'Cursed Poppet',
+    displayNameEn: 'Cursed Poppet (Coven Queen Ticket)',
+    typeCn: '诅咒宝宝',
+    typeEn: 'Cursed Poppet',
+    category: 'map',
+    exchangeSlug: 'cursed-poppet',
+    preferExchangeUrl: true,
+    quantity: 1
+  })
+
+  // 15. #40.2 女神之礼（单趟 8 次神圣之泉）& #40.3 守卫图总入口
   register({
     id: 'sub:40.2',
     challengeIndex: 40,
     subId: '40.2',
     kind: 'single_item',
-    nameCn: '女神祭品',
-    nameEn: 'Offering to the Goddess',
-    typeCn: '女神祭品',
-    typeEn: 'Offering to the Goddess',
-    exchangeSlug: 'offer',
+    nameCn: '女神之礼',
+    displayNameCn: '女神之礼（单趟 8 次泉 · 约 7 趟满 50）',
+    nameEn: 'Gift to the Goddess',
+    displayNameEn: 'Gift to the Goddess (8 Font uses/run · ~7 runs for 50)',
+    typeCn: '女神之礼',
+    typeEn: 'Gift to the Goddess',
+    category: 'map',
+    exchangeSlug: 'offer-gift',
     preferExchangeUrl: true,
-    quantity: 1
+    quantity: 7
   })
   register({
     id: 'sub:40.3',

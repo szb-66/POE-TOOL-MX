@@ -1032,33 +1032,48 @@ export function buildChallengeGuidePlan({
   const ch12 = mergedByIndex.get(12)
   const sel8 = selectedByChallenge.get(8) || []
   const sel12 = selectedByChallenge.get(12) || []
-  const nonThreadMechsNeeded = new Map() // mech -> { sub8Ids, sub12Ids, maps, weight }
+  const nonThreadMechsNeeded = new Map() // mech -> { sub8Ids, sub12Ids, maps, weight, extraNodeIds, variants, minTier }
+  const ensureNonThreadRow = (mech) => {
+    if (!nonThreadMechsNeeded.has(mech)) {
+      nonThreadMechsNeeded.set(mech, {
+        mech,
+        sub8Ids: [],
+        sub12Ids: [],
+        maps: 0,
+        weight: 0,
+        extraNodeIds: new Set(),
+        variants: {},
+        minTier: 14
+      })
+    }
+    return nonThreadMechsNeeded.get(mech)
+  }
 
   for (const sid of sel8) {
     const sub = ch8?.subItems.find((s) => s.id === sid)
     const sr = rulesIndex.subById.get(sid)
     const mech = sr?.mechanicId
     if (!sub || sub.completed || !mech) continue
-    if (!nonThreadMechsNeeded.has(mech)) {
-      nonThreadMechsNeeded.set(mech, { mech, sub8Ids: [], sub12Ids: [], maps: 0, weight: 0 })
-    }
-    const row = nonThreadMechsNeeded.get(mech)
+    const row = ensureNonThreadRow(mech)
     row.sub8Ids.push(sid)
     row.maps = Math.max(row.maps, estimateSubMaps(sub, sr))
     row.weight += 60 + (sub.current / sub.target) * 40
+    for (const nid of sr.atlasBinding?.extraNodeIds || []) row.extraNodeIds.add(nid)
+    Object.assign(row.variants, sr.atlasBinding?.variants || {})
+    if (Number(sr.mapFilter?.minTier) > row.minTier) row.minTier = Number(sr.mapFilter.minTier)
   }
   for (const sid of sel12) {
     const sub = ch12?.subItems.find((s) => s.id === sid)
     const sr = rulesIndex.subById.get(sid)
     const mech = sr?.mechanicId
     if (!sub || sub.completed || !mech) continue
-    if (!nonThreadMechsNeeded.has(mech)) {
-      nonThreadMechsNeeded.set(mech, { mech, sub8Ids: [], sub12Ids: [], maps: 0, weight: 0 })
-    }
-    const row = nonThreadMechsNeeded.get(mech)
+    const row = ensureNonThreadRow(mech)
     row.sub12Ids.push(sid)
     row.maps = Math.max(row.maps, estimateSubMaps(sub, sr))
     row.weight += 60 + (sub.current / sub.target) * 40
+    for (const nid of sr.atlasBinding?.extraNodeIds || []) row.extraNodeIds.add(nid)
+    Object.assign(row.variants, sr.atlasBinding?.variants || {})
+    if (Number(sr.mapFilter?.minTier) > row.minTier) row.minTier = Number(sr.mapFilter.minTier)
   }
 
   if (nonThreadMechsNeeded.size > 0) {
@@ -1098,7 +1113,7 @@ export function buildChallengeGuidePlan({
       }
 
       const objectives = batch
-        .map((b, idx) => buildAtlasObjectiveFromId(b.mech, 100 - idx * 8))
+        .map((b, idx) => buildAtlasObjectiveFromId(b.mech, 100 - idx * 8, b.variants, [...b.extraNodeIds]))
         .filter(Boolean)
       if (remainingShared.ch29 > 0) {
         const anomObj = buildAtlasObjectiveFromId('atlas_anomalies', 45)
@@ -1115,6 +1130,7 @@ export function buildChallengeGuidePlan({
       }
 
       const estMaps = Math.max(1, ...batch.map((b) => b.maps))
+      const waveMinTier = Math.max(14, ...batch.map((b) => b.minTier || 14))
       remainingShared.ch29 = Math.max(0, remainingShared.ch29 - Math.floor(estMaps * 0.5))
 
       pushWave({
@@ -1130,7 +1146,7 @@ export function buildChallengeGuidePlan({
         objectives,
         threadSpecs: [],
         influence: (needEater || needExarch) ? primaryEldritch : 'any',
-        mapFilter: { minTier: 14, minAtlasDrops: 0, mapPool: 'red' },
+        mapFilter: { minTier: waveMinTier, minAtlasDrops: 0, mapPool: 'red' },
         mapHintCn: (needEater || needExarch)
           ? '点金速刷 · 顺手开 3 阶命运与对应古灵祭坛'
           : '点金速刷 · 顺手开 3 阶命运',
@@ -1308,6 +1324,7 @@ export function buildChallengeGuidePlan({
         targets.push(buildTargetEntry(mergedByIndex.get(24), rulesIndex.byIndex.get(24), { role: 'synergy', rulesIndex, lang }))
         remainingShared.ch24 = Math.max(0, remainingShared.ch24 - estMaps * threadsPerMap)
       }
+      const had40_5 = remainingShared.ch40_5 > 0 && remainingShared.ch40_4 > 0 && eightSetsPerMap > 0
       if (remainingShared.ch40_4 > 0 && eightSetsPerMap > 0) {
         targets.push(buildTargetEntry(mergedByIndex.get(40), rulesIndex.byIndex.get(40), {
           subIds: ['40.4', ...(remainingShared.ch40_5 > 0 ? ['40.5'] : []), ...(remainingShared.ch40_6 > 0 ? ['40.6'] : [])],
@@ -1350,8 +1367,9 @@ export function buildChallengeGuidePlan({
       }
       const explicitObj = buildAtlasObjectiveFromId('explicit_mod_effect', 58)
       if (explicitObj) objectives.push(explicitObj)
-      if (remainingShared.ch40_5 > 0) {
-        const packObj = buildAtlasObjectiveFromId('monster_pack_boost', 45)
+      if (had40_5 || remainingShared.ch40_5 > 0) {
+        const extra40_5Nodes = rulesIndex.subById.get('40.5')?.atlasBinding?.extraNodeIds || []
+        const packObj = buildAtlasObjectiveFromId('monster_pack_boost', 64, null, extra40_5Nodes)
         if (packObj) objectives.push(packObj)
       }
       if (remainingShared.ch29 > 0) {
@@ -1597,13 +1615,17 @@ export function buildChallengeGuidePlan({
     if (nightmare30Ids.length > 0 && ch30 && !ch30.completed) {
       targets.push(buildTargetEntry(ch30, rulesIndex.byIndex.get(30), { subIds: nightmare30Ids, role: 'synergy', rulesIndex, lang }))
     }
-    if (remainingShared.ch40_5 > 0) {
+    const has40_5InNightmare = remainingShared.ch40_5 > 0
+    if (has40_5InNightmare) {
       targets.push(buildTargetEntry(mergedByIndex.get(40), rulesIndex.byIndex.get(40), { subIds: ['40.5'], role: 'synergy', rulesIndex, lang }))
       remainingShared.ch40_5 = Math.max(0, remainingShared.ch40_5 - estMaps * 5)
     }
 
+    const extra40_5Nodes = has40_5InNightmare
+      ? (rulesIndex.subById.get('40.5')?.atlasBinding?.extraNodeIds || [])
+      : []
     const objectives = [
-      buildAtlasObjectiveFromId('nightmare_boss_rush', 100),
+      buildAtlasObjectiveFromId('nightmare_boss_rush', 100, null, extra40_5Nodes),
       buildAtlasObjectiveFromId('explicit_mod_effect', 75),
       buildAtlasObjectiveFromId(primaryEldritchMod, 65)
     ].filter(Boolean)
@@ -1652,8 +1674,11 @@ export function buildChallengeGuidePlan({
       .sort((a, b) => (readThreadPrice(itemPrices, a) ?? 9999) - (readThreadPrice(itemPrices, b) ?? 9999))
       .slice(0, 3)
 
+    const extra40_5Nodes = leftover40Ids.includes('40.5')
+      ? (rulesIndex.subById.get('40.5')?.atlasBinding?.extraNodeIds || [])
+      : []
     const objectives = [
-      buildAtlasObjectiveFromId('rare_stacking', 100),
+      buildAtlasObjectiveFromId('rare_stacking', 100, null, extra40_5Nodes),
       buildAtlasObjectiveFromId('monster_pack_boost', 75),
       buildAtlasObjectiveFromId('explicit_mod_effect', 65),
       buildAtlasObjectiveFromId(primaryEldritchMod, 60)

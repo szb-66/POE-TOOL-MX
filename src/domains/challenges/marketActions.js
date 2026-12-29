@@ -44,11 +44,13 @@ const SUB_STRATEGY_ACTIONS = Object.freeze({
 
 const CHALLENGE_HEADER_ACTIONS = Object.freeze({
   15: { kind: 'strategy', strategyId: 'ch15_currency', labelCn: '最便宜通货清单', labelEn: 'Cheapest 12', hasDirectUrl: false },
+  21: { kind: 'single_item', specId: 'challenge:21', labelCn: '查沙海幻境图', labelEn: 'Mirage Maps', hasDirectUrl: true },
   22: { kind: 'strategy', strategyId: 'ch22_viscera', labelCn: '比价便宜内脏', labelEn: 'Cheapest 8 Viscera', hasDirectUrl: false },
   23: { kind: 'strategy', strategyId: 'ch23_unique_maps', labelCn: '比价 15 张传奇图', labelEn: 'Cheapest 15 Maps', hasDirectUrl: false },
   28: { kind: 'strategy', strategyId: 'ch28_league_boss', labelCn: '比价首领门票', labelEn: 'Boss Tickets', hasDirectUrl: false },
   34: { kind: 'strategy', strategyId: 'ch34_pinnacle_boss', labelCn: '比价巅峰门票', labelEn: 'Pinnacle Tickets', hasDirectUrl: false },
   35: { kind: 'single_item', specId: 'challenge:35', labelCn: '查起源者 8 词图', labelEn: '8-Mod Maps', hasDirectUrl: true },
+  38: { kind: 'single_item', specId: 'challenge:38', labelCn: '查诅咒宝宝', labelEn: 'Cursed Poppet', hasDirectUrl: true },
   39: { kind: 'strategy', strategyId: 'ch39_uber_boss', labelCn: '比价 85 级门票', labelEn: 'Lv85 Tickets', hasDirectUrl: false }
 })
 

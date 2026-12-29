@@ -626,3 +626,49 @@ test('Challenges Store 随手速通分子项交互：#20/#25 透出未完成子�
   assert.equal(store.challenges.find((c) => c.index === 25)?.completed, true)
   assert.equal(store.quickSteps.some((s) => s.challengeIndex === 25), false)
 })
+
+test('Challenges Store Item 671 回归：含 #12.2 波次抬升 T16 且点出 40754/4908、含 #40.5 波次点出 13833', async () => {
+  setActivePinia(createPinia())
+  const atlasStore = useAtlasTreeStore()
+  await atlasStore.ensureLoaded({
+    graphOverride: ATLAS_GRAPH,
+    storageOverride: createMemoryStorage(),
+    skipAutoMarketLoad: true
+  })
+
+  const store = useChallengesStore()
+  await store.ensureLoaded({
+    catalogOverride: CATALOG,
+    rulesOverride: RULES,
+    graphOverride: ATLAS_GRAPH,
+    storageOverride: createMemoryStorage(),
+    skipAutoMarketLoad: true
+  })
+
+  const assertStoreWaves = (label, budget) => {
+    const wave122 = store.waves.find((w) =>
+      w.targets.some((t) => t.challengeIndex === 12 && t.subItems.some((s) => s.id === '12.2'))
+    )
+    assert.ok(wave122, `${label}: Store 应生成含 #12.2 的波次`)
+    assert.equal(wave122.mapSetup.minTier, 16, `${label}: Store 含 #12.2 波次必须显示 T16+`)
+    assert.ok(wave122.atlasPlan.usedPoints <= budget)
+    assert.ok(wave122.atlasPlan.allocatedNodeIds.includes('40754'), `${label}: 必点 40754`)
+    assert.ok(wave122.atlasPlan.allocatedNodeIds.includes('4908'), `${label}: 必点 4908`)
+
+    const waves405 = store.waves.filter((w) =>
+      w.targets.some((t) => t.challengeIndex === 40 && t.subItems.some((s) => s.id === '40.5'))
+    )
+    assert.ok(waves405.length >= 1)
+    for (const w of waves405) {
+      assert.ok(w.atlasPlan.allocatedNodeIds.includes('13833'), `${label} ${w.id}: 必点 13833`)
+    }
+  }
+
+  // 0/40 @150
+  assertStoreWaves('0/40@150', 150)
+
+  // 16/40 @132
+  await store.syncFromOfficial({ syncImpl: async () => createSampleSyncedPayload() })
+  assert.equal(store.effectiveAtlasBudget, 132)
+  assertStoreWaves('16/40@132', 132)
+})

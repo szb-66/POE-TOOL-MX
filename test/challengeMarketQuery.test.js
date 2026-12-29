@@ -1027,10 +1027,16 @@ test('Stage 2 UI 挂载点、动作映射与组件设计红线审计', () => {
   assert.equal(getSubItemMarketAction('25.3', { scope: 'quick' })?.strategyId, 'ch25_tainted_currency')
   assert.equal(getSubItemMarketAction('25.5', { scope: 'quick' })?.strategyId, 'ch19_25_corrupted_card')
   assert.equal(getSubItemMarketAction('20.1', { scope: 'quick' })?.specId, 'sub:20.1')
+  assert.equal(getChallengeHeaderMarketAction(21, { scope: 'wave:w0' })?.specId, 'challenge:21')
   assert.equal(getChallengeHeaderMarketAction(23, { scope: 'wave:w1' })?.strategyId, 'ch23_unique_maps')
   assert.equal(getChallengeHeaderMarketAction(34, { scope: 'wave:w2' })?.strategyId, 'ch34_pinnacle_boss')
+  assert.equal(getChallengeHeaderMarketAction(38, { scope: 'wave:w2' })?.specId, 'challenge:38')
   assert.equal(getChallengeHeaderMarketAction(39, { scope: 'wave:w3' })?.strategyId, 'ch39_uber_boss')
   assert.equal(getChallengeHeaderMarketAction(35, { scope: 'wave:w4' })?.specId, 'challenge:35')
+  assert.equal(getSubItemMarketAction('12.2', { scope: 'wave:w1' })?.specId, 'sub:12.2')
+  assert.equal(getSubItemMarketAction('21.6', { scope: 'wave:w5' })?.specId, 'sub:21.6')
+  assert.equal(getSubItemMarketAction('27.10', { scope: 'wave:w3' })?.specId, 'sub:27.10')
+  assert.equal(getSubItemMarketAction('40.2', { scope: 'wave:w9' })?.specId, 'sub:40.2')
   assert.equal(getThreadMarketAction('ritual', { scope: 'wave:w1' })?.specId, 'thread:ritual')
   assert.equal(getConsumableMarketAction('chisel_threads', { scope: 'wave:w1' })?.specId, 'consumable:chisel_threads')
 
@@ -1237,6 +1243,55 @@ test('双服官方交易目录静态交叉校验：全部策略与单品 100% �
 
   assert.equal(CH20_UNIQUE_THREE_FOR_ONE_FALLBACKS.find((u) => u.id === 'lochtonial_caress')?.nameCn, '意识之缘')
   assert.equal(CH20_UNIQUE_THREE_FOR_ONE_FALLBACKS.find((u) => u.id === 'karui_ward')?.nameCn, '卡鲁的战徽')
+
+  // Item 671 新增/纠偏市集规格定向断言
+  const spec122 = findChallengeItemSpec('sub:12.2')
+  assert.equal(spec122?.nameCn, '欧霸的咒怨宝库')
+  assert.equal(spec122?.nameEn, "Oba's Cursed Trove")
+  assert.equal(spec122?.exchangeSlug, 'obas-cursed-trove')
+  assert.equal(spec122?.quantity, 2)
+
+  const spec2710 = findChallengeItemSpec('sub:27.10')
+  for (const serverId of ['cn', 'international']) {
+    const p2710 = buildTradeQueryPayload({ serverId, spec: spec2710 })
+    assert.deepEqual(p2710.query.type, { discriminator: 'mercenary_warrant', option: 'AbyssalTemplar' })
+    assert.equal(p2710.query.filters.type_filters.filters.category.option, 'map')
+  }
+
+  const boss281 = CH28_LEAGUE_BOSSES.find((b) => b.subId === '28.1')
+  assert.equal(boss281?.tradeable, false, '#28.1 试炼使者不再误绑贪婪战书')
+  assert.equal(boss281?.tickets.length, 0)
+
+  const boss2811 = CH28_LEAGUE_BOSSES.find((b) => b.subId === '28.11')
+  assert.equal(boss2811?.tradeable, true, '#28.11 萨瑞斯应启用可交易门票漆黑巴雅')
+  assert.equal(boss2811?.tickets[0]?.nameCn, '漆黑巴雅')
+  assert.equal(boss2811?.tickets[0]?.nameEn, 'The Black Barya')
+  assert.equal(boss2811?.tickets[0]?.exchangeSlug, 'the-black-barya')
+
+  const spec216 = findChallengeItemSpec('sub:21.6')
+  assert.equal(spec216?.typeCn, '漆黑巴雅')
+  assert.equal(spec216?.typeEn, 'The Black Barya')
+  assert.equal(spec216?.exchangeSlug, 'the-black-barya')
+
+  const specCh21 = findChallengeItemSpec('challenge:21')
+  for (const serverId of ['cn', 'international']) {
+    const p21 = buildTradeQueryPayload({ serverId, spec: specCh21 })
+    assert.equal(p21.query.stats[0].filters[0].id, 'explicit.stat_2436559047')
+    assert.equal(p21.query.filters.type_filters.filters.category.option, 'map')
+  }
+
+  const spec254 = findChallengeItemSpec('sub:25.4')
+  assert.equal(spec254?.statGroups?.[0]?.filters?.[0]?.id, 'pseudo.pseudo_temple_cartography_room_3', '#25.4 应优先纳入 T3 异界图鉴房间')
+
+  const spec402 = findChallengeItemSpec('sub:40.2')
+  assert.equal(spec402?.typeCn, '女神之礼')
+  assert.equal(spec402?.typeEn, 'Gift to the Goddess')
+  assert.equal(spec402?.exchangeSlug, 'offer-gift')
+
+  const specCh38 = findChallengeItemSpec('challenge:38')
+  assert.equal(specCh38?.typeCn, '诅咒宝宝')
+  assert.equal(specCh38?.typeEn, 'Cursed Poppet')
+  assert.equal(specCh38?.exchangeSlug, 'cursed-poppet')
 
   // 1. 遍历全部 CHALLENGE_ITEM_SPECS
   for (const spec of Object.values(CHALLENGE_ITEM_SPECS)) {

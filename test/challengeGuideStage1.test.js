@@ -1271,3 +1271,129 @@ test('IPC / preload.cjs / src/api/electron.js 通道对齐与零敏感凭证日�
     assert.doesNotMatch(codeOnly, /POESESSID|cf_clearance|document\.cookie|cookies\.get/i, '同步模块代码不得直接读取或打印凭证 Cookie')
   }
 })
+
+test('Item 671 回归：#12.2 传奇箱必点 40754+4908 且抬升 T16、#40.5 必点 13833 与 3.30 规则库 7 处纠偏核验', () => {
+  // 1. 0/40 (150点) 与 16/40 (132点) 场景下含 12.2 波次必点 40754 & 4908 且 minTier === 16
+  const done16 = [1, 2, 3, 4, 5, 6, 7, 10, 11, 15, 16, 17, 19, 20, 22, 25]
+  const synced16 = {
+    challenges: Object.fromEntries(done16.map((idx) => [String(idx), { completed: true, current: 1, target: 1 }])),
+    subItems: {
+      '9.9': { completed: false, current: 95, target: 100 },
+      '9.5': { completed: false, current: 25, target: 30 },
+      '33.1': { completed: false, current: 132, target: 150 }
+    }
+  }
+
+  for (const { label, progressState, expectedBudget } of [
+    { label: '0/40@150', progressState: {}, expectedBudget: 150 },
+    { label: '16/40@132', progressState: { synced: synced16 }, expectedBudget: 132 }
+  ]) {
+    const plan = buildChallengeGuidePlan({
+      catalog: CATALOG,
+      rules: RULES,
+      progressState,
+      atlasGraph: ATLAS_GRAPH,
+      itemPrices: SAMPLE_THREAD_PRICES,
+      lang: 'zh'
+    })
+    assert.equal(plan.summary.resolvedAtlasBudget, expectedBudget)
+
+    const wave12_2 = plan.waves.find((w) =>
+      w.targets.some((t) => t.challengeIndex === 12 && t.subItems.some((s) => s.id === '12.2'))
+    )
+    assert.ok(wave12_2, `${label}: 应存在包含 #12.2 的波次`)
+    assert.equal(wave12_2.mapSetup.minTier, 16, `${label}: 含 #12.2 的波次必须抬升至 T16`)
+    assert.ok(wave12_2.atlasPlan.usedPoints <= expectedBudget)
+    assert.equal(isConnectedToStart(ATLAS_GRAPH, wave12_2.atlasPlan.allocatedNodeIds), true)
+    assertNoInfluenceConflict(wave12_2.atlasPlan.allocatedNodeIds, `${label}:wave12_2`)
+    assert.ok(wave12_2.atlasPlan.allocatedNodeIds.includes('40754'), `${label}: 必须点出 40754 探索者圣物匣`)
+    assert.ok(wave12_2.atlasPlan.allocatedNodeIds.includes('4908'), `${label}: 必须点出 4908 异域宝库`)
+    const decoded12 = decodeAtlasTreeUrl(wave12_2.atlasPlan.officialUrl, ATLAS_GRAPH)
+    assert.equal(decoded12.ok, true)
+    assert.equal(decoded12.isConnected, true)
+
+    const waves40_5 = plan.waves.filter((w) =>
+      w.targets.some((t) => t.challengeIndex === 40 && t.subItems.some((s) => s.id === '40.5'))
+    )
+    assert.ok(waves40_5.length >= 1, `${label}: 应存在包含 #40.5 的波次`)
+    for (const w405 of waves40_5) {
+      assert.ok(w405.atlasPlan.usedPoints <= expectedBudget)
+      assert.equal(isConnectedToStart(ATLAS_GRAPH, w405.atlasPlan.allocatedNodeIds), true)
+      assertNoInfluenceConflict(w405.atlasPlan.allocatedNodeIds, `${label}:${w405.id}`)
+      assert.ok(w405.atlasPlan.allocatedNodeIds.includes('13833'), `${label} ${w405.id}: 含 #40.5 的波次必须点出 13833 无序`)
+    }
+  }
+
+  // 2. 39/40 仅剩 #40.5 时终局收尾波次也必须点出 13833
+  const only40Done = {}
+  for (const ch of CATALOG.challenges) {
+    if (ch.index === 40) continue
+    only40Done[String(ch.index)] = { completed: true, current: ch.requiredCount, target: ch.requiredCount }
+  }
+  const planOnly40 = buildChallengeGuidePlan({
+    catalog: CATALOG,
+    rules: RULES,
+    progressState: { synced: { challenges: only40Done, subItems: {} } },
+    atlasGraph: ATLAS_GRAPH,
+    itemPrices: SAMPLE_THREAD_PRICES,
+    atlasBudget: 150
+  })
+  const finaleWave = planOnly40.waves.find((w) => w.id === 'wave_endgame_thread_finish')
+  assert.ok(finaleWave, '仅剩 #40 时应生成终局冲刺波次')
+  assert.ok(finaleWave.atlasPlan.allocatedNodeIds.includes('13833'), '终局冲刺波次含 #40.5 必须点出 13833 无序')
+
+  // 3. 规则库关键纠偏内容静态断言
+  const getRule = (idx) => RULES.rules.find((r) => r.index === idx)
+  const getSub = (idx, subId) => getRule(idx)?.subRules?.find((s) => s.subId === subId)
+
+  // #5 8 位次神均含对应异界地图官方中文名
+  const expectedMaps5 = ['围城', '寒顶之巅', '疫源林谷', '无边原野', '晨曦墓地', '海滨台地', '荒漠绿洲', '掘地之牢']
+  expectedMaps5.forEach((mapName, idx) => {
+    const sub = getSub(5, `5.${idx + 1}`)
+    assert.ok(sub?.tipCn.includes(mapName), `#5.${idx + 1} 应包含异界补漏图「${mapName}」`)
+  })
+  assert.doesNotMatch(getRule(5).tipCn, /回剧情 10 秒速杀/)
+
+  // #11 不再提及已下线的奇拉克任务
+  assert.doesNotMatch(getRule(11).tipCn, /基拉克任务|奇拉克任务/)
+  assert.doesNotMatch(getRule(11).tipEn, /Kirac missions/i)
+  assert.match(getRule(11).tipCn, /奇拉克商店/)
+
+  // #12.2 绑定 40754+4908、minTier 16 且含欧霸逃课与 T16 刷图说明
+  const sub122 = getSub(12, '12.2')
+  assert.deepEqual(sub122.atlasBinding.extraNodeIds, ['40754', '4908'])
+  assert.equal(sub122.mapFilter.minTier, 16)
+  assert.match(sub122.tipCn, /欧霸的咒怨宝库/)
+  assert.match(sub122.tipCn, /探索者圣物匣/)
+
+  // #25.4 推荐 T3 异界图鉴 1 趟双瓦 5 图
+  assert.match(getSub(25, '25.4').tipCn, /异界图鉴/)
+  assert.match(getSub(25, '25.4').tipCn, /1 趟/)
+
+  // #27.10 不再误绑 40846 魂井之仆，改为深渊×佣兵/佣兵凭证
+  const sub2710 = getSub(27, '27.10')
+  assert.equal(sub2710.atlasBinding.extraNodeIds.includes('40846'), false)
+  assert.equal(getSub(9, '9.10').atlasBinding.extraNodeIds.includes('40846'), false)
+  assert.equal(getSub(36, '36.10').atlasBinding.extraNodeIds.includes('40846'), false)
+  assert.doesNotMatch(getRule(27).tipCn, /40846|魂井之仆/)
+  assert.match(sub2710.tipCn, /佣兵凭证（魂井牧师）/)
+
+  // #28.1 明确贪婪战书不出试炼使者，且不写死 T1
+  const sub281 = getSub(28, '28.1')
+  assert.match(sub281.tipCn, /贪婪战书不出首领/)
+  assert.match(sub281.tipCn, /38764/)
+  assert.doesNotMatch(sub281.tipCn, /T1/)
+
+  // #33 / #36 / #38 / #40 润色与纠偏
+  assert.match(getRule(33).tipCn, /\/atlaspassives/)
+  assert.match(getRule(33).tipCn, /100.*10.*5.*17.*18/)
+  assert.match(getRule(36).tipCn, /跳过不打/)
+  assert.match(getRule(38).tipCn, /诅咒宝宝/)
+  assert.match(getSub(40, '40.1').tipCn, /进步预兆/)
+  assert.equal(getSub(40, '40.2').ratePerMap, 8)
+  assert.match(getSub(40, '40.2').tipCn, /女神之礼/)
+  assert.match(getSub(40, '40.2').tipCn, /8 次泉/)
+  assert.match(getSub(40, '40.4').tipCn, /跳过不打/)
+  assert.deepEqual(getSub(40, '40.5').atlasBinding.extraNodeIds, ['13833'])
+  assert.match(getSub(40, '40.5').tipCn, /65239/)
+})
