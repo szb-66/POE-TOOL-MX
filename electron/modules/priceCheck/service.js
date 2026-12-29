@@ -29,6 +29,7 @@ import { syncModelHabitMetadata } from './autoSelect.js'
 import { PriceCheckSelectionHabitStore } from './selectionHabits.js'
 import { computeUniqueDustForModel } from './disenchantDust.js'
 import { resolveItemSourceForModel } from '../../../shared/itemSource.js'
+import { loadWikiItemSourceIndex } from './itemSourceCatalog.js'
 import { resolveLocalPriceQuote } from './localPriceQuote.js'
 import { createListingLocalizer } from './listingLocalizer.js'
 import { buildListingItemPreview, cleanTradeDisplayText } from './listingPreview.js'
@@ -1321,7 +1322,9 @@ export class PriceCheckService {
   resolveItemSource(model, { league = '' } = {}) {
     if (!model) return null
     try {
-      const baseSource = resolveItemSourceForModel(model)
+      const serverId = this.server?.id || 'cn'
+      const wikiIndex = loadWikiItemSourceIndex(serverId)
+      const baseSource = resolveItemSourceForModel(model, { wikiIndex })
       if (!baseSource) return null
       if (baseSource.bossProfitMatches?.length > 0 && typeof this.bossProfitService?.getCachedSnapshotSync === 'function') {
         const variantIds = baseSource.bossProfitMatches.map((m) => m.variantId)

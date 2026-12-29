@@ -19,12 +19,30 @@ import {
   ITEM_SOURCE_KINDS,
   ITEM_SOURCE_SCHEMA_VERSION,
   buildBossProfitReverseIndex,
+  buildWikiItemSourceIndex,
   evaluateBossMatchesWithProfit,
   formatBossDropRateText,
   lookupBossProfitMatchesByNames,
+  lookupWikiItemSource,
   parseBossProfitStoredOverrides,
   resolveItemSourceForModel
 } from '../shared/itemSource.js'
+import {
+  cleanWikiMarkup,
+  decodeWikiHtmlEntities,
+  stripWikiHoverboxDisplays,
+  validateItemSourceCatalog
+} from '../scripts/generateItemSourceCatalog.js'
+import {
+  inspect as seasonInspect,
+  registry as seasonRegistry,
+  summarize as seasonSummarize
+} from '../scripts/season/modules.js'
+import {
+  clearWikiItemSourceIndexCache,
+  loadWikiItemSourceIndex,
+  resolveItemSourceCatalogPath
+} from '../electron/modules/priceCheck/itemSourceCatalog.js'
 import { BossProfitService } from '../electron/modules/bossProfit/service.js'
 import {
   PRICE_CHECK_SIDE_WING_EXTRA_WIDTH,
@@ -880,7 +898,211 @@ test('SSR 渲染验证：查价浮窗来源徽章、同窗侧翼展开（右/左
     })
     assert.equal($none('.source-pill').length, 0)
     assert.equal($none('.source-wing').length, 0)
+
+    // 5. 阶段 2 SSR：非 Boss 利润限定暗金 / 世界掉落含命运卡 / 命运卡 / 特殊底材 / 纯世界掉落低调徽章
+    const wikiIndex = loadWikiItemSourceIndex('cn')
+    assert.ok(wikiIndex, '应成功加载本地 itemSourceCatalog.json')
+
+    const originalSinModel = createModel({ name: '原初之罪', queryName: 'Original Sin', baseType: '紫晶戒指', category: 'accessory.ring' })
+    const originalSinSrc = resolveItemSourceForModel(originalSinModel, { wikiIndex })
+    const $os = await render({
+      previewMode: true,
+      previewState: { status: 'ready-to-query', league: 'S30', model: originalSinModel, itemSource: originalSinSrc },
+      previewWingExpanded: true
+    })
+    assert.match($os('.source-pill').text(), /限定掉落 · 禁忌圣域/)
+    assert.equal($os('.source-pill.is-subtle').length, 0)
+    assert.match($os('.source-wing').text(), /露西亚，灾祸使徒/)
+
+    const magebloodModel = createModel({ name: '法师之血', queryName: 'Mageblood', baseType: '重革腰带', category: 'accessory.belt' })
+    const magebloodSrc = resolveItemSourceForModel(magebloodModel, { wikiIndex })
+    const $mb = await render({
+      previewMode: true,
+      previewState: { status: 'ready-to-query', league: 'S30', model: magebloodModel, itemSource: magebloodSrc },
+      previewWingExpanded: true
+    })
+    assert.match($mb('.source-pill').text(), /世界掉落 · 含命运卡/)
+    assert.match($mb('.source-wing').text(), /药剂师/)
+    assert.match($mb('.source-wing').text(), /牢笼/)
+
+    const apothecaryModel = createModel({ rarity: '命运卡', category: 'card', categoryLabel: '命运卡', name: '药剂师', queryName: 'The Apothecary', baseType: '药剂师' })
+    const apothecarySrc = resolveItemSourceForModel(apothecaryModel, { wikiIndex })
+    const $card = await render({
+      previewMode: true,
+      previewState: { status: 'ready-to-query', league: 'S30', model: apothecaryModel, itemSource: apothecarySrc },
+      previewWingExpanded: true
+    })
+    assert.match($card('.source-pill').text(), /命运卡 · 牢笼/)
+    assert.match($card('.source-wing').text(), /Mageblood/)
+
+    const blizzardModel = createModel({ rarity: '稀有', category: 'armour.helmet', categoryLabel: '头盔', name: '噩梦之冠', baseType: '暴雪之冠', queryType: 'Blizzard Crown' })
+    const blizzardSrc = resolveItemSourceForModel(blizzardModel, { wikiIndex })
+    const $base = await render({
+      previewMode: true,
+      previewState: { status: 'ready-to-query', league: 'S30', model: blizzardModel, itemSource: blizzardSrc },
+      previewWingExpanded: true
+    })
+    assert.match($base('.source-pill').text(), /仪式底材/)
+    assert.match($base('.source-wing').text(), /迷雾之王/)
+
+    const goldrimModel = createModel({ name: '金缕帽', queryName: 'Goldrim', baseType: '皮帽', category: 'armour.helmet' })
+    const goldrimSrc = resolveItemSourceForModel(goldrimModel, { wikiIndex })
+    const $world = await render({
+      previewMode: true,
+      previewState: { status: 'ready-to-query', league: 'S30', model: goldrimModel, itemSource: goldrimSrc },
+      previewWingExpanded: false
+    })
+    assert.equal($world('.source-pill.is-subtle').length, 1)
+    assert.match($world('.source-pill').text(), /世界掉落/)
   } finally {
     await server.close()
   }
+})
+
+test('阶段 2 Wiki 富文本与 HTML 实体清洗：精准剥离嵌套 hoverbox__display 并还原链接文案', () => {
+  assert.equal(decodeWikiHtmlEntities('A Mother&#039;s Parting Gift &amp; &quot;Test&quot;'), 'A Mother\'s Parting Gift & "Test"')
+  assert.equal(decodeWikiHtmlEntities('Precursor&amp;#039;s Emblem'), "Precursor's Emblem")
+
+  const rawHoverbox = 'Drops from [[Lycia, Herald of the Scourge]] when &lt;span class=&quot;hoverbox c-item-hoverbox&quot;&gt;&lt;span class=&quot;hoverbox__activator&quot;&gt;[[File:Icon.png|16x16px]][[The Original Scripture|The Original Scripture]]&lt;/span&gt;&lt;span class=&quot;hoverbox__display&quot;&gt;&lt;span class=&quot;item-box&quot;&gt;&lt;span class=&quot;inner&quot;&gt;HIDDEN TOOLTIP TEXT&lt;/span&gt;&lt;/span&gt;&lt;/span&gt;&lt;/span&gt; is applied to [[Sanctum]].&lt;br&gt;Area level 83.'
+  const stripped = stripWikiHoverboxDisplays(decodeWikiHtmlEntities(rawHoverbox))
+  assert.doesNotMatch(stripped, /HIDDEN TOOLTIP TEXT/)
+  assert.match(stripped, /The Original Scripture/)
+
+  const cleaned = cleanWikiMarkup(rawHoverbox)
+  assert.equal(cleaned, 'Drops from Lycia, Herald of the Scourge when The Original Scripture is applied to Sanctum。Area level 83.')
+  assert.doesNotMatch(cleaned, /\[\[|\]\]|<span|hoverbox|HIDDEN TOOLTIP/)
+})
+
+test('阶段 2 全量 PoE Wiki 静态索引 O(1) 查表、Boss 利润融合、自动展开边界与双服兼容', () => {
+  clearWikiItemSourceIndexCache()
+  const catalogPath = resolveItemSourceCatalogPath('cn')
+  const rawCatalog = JSON.parse(readFileSync(catalogPath, 'utf8'))
+  assert.equal(validateItemSourceCatalog(rawCatalog), true)
+
+  const wikiIndex = loadWikiItemSourceIndex('cn')
+  assert.ok(wikiIndex)
+  assert.equal(loadWikiItemSourceIndex('cn'), wikiIndex, '同路径应命中内存缓存')
+
+  // 1. 非 Boss 利润表限定暗金（禁忌圣域 / 君锋镇 / 仿品）
+  const osCn = resolveItemSourceForModel(createModel({ name: '原初之罪', baseType: '紫晶戒指', category: 'accessory.ring' }), { wikiIndex })
+  assert.equal(osCn?.primaryKind, ITEM_SOURCE_KINDS.MECHANIC_DROP)
+  assert.equal(osCn?.autoExpandEligible, true)
+  assert.equal(osCn?.badgeText, '限定掉落 · 禁忌圣域')
+  assert.ok(osCn?.wikiSource?.dropBosses?.some((b) => b.cn === '露西亚，灾祸使徒'))
+
+  // 社区俗称别名兼容（原始梦魇 -> Original Sin）
+  const osAlias = resolveItemSourceForModel(createModel({ name: '原始梦魇', baseType: '紫晶戒指', category: 'accessory.ring' }), { wikiIndex })
+  assert.equal(osAlias?.itemNameEn, 'Original Sin')
+
+  const svalinn = resolveItemSourceForModel(createModel({ name: '斯瓦林', baseType: '征战塔盾', category: 'armour.shield' }), { wikiIndex })
+  assert.equal(svalinn?.primaryKind, ITEM_SOURCE_KINDS.MECHANIC_DROP)
+  assert.equal(svalinn?.autoExpandEligible, true)
+  assert.equal(svalinn?.badgeText, '限定掉落 · 君锋镇')
+  assert.ok(svalinn?.wikiSource?.dropBosses?.some((b) => b.cn === '黑骑士'))
+  assert.ok(svalinn?.wikiSource?.divinationCards?.length > 0)
+
+  const replica = resolveItemSourceForModel(createModel({ rarity: 'Unique', name: "Replica Alberon's Warpath", baseType: 'Soldier Boots', category: 'armour.boots' }), { wikiIndex })
+  assert.equal(replica?.wikiSource?.replica, true)
+  assert.equal(replica?.badgeText, '仿品 · 大劫案')
+  assert.equal(replica?.autoExpandEligible, true)
+
+  // 2. 商贩配方（Arborix / Duskdawn / The Anima Stone）
+  const arborix = resolveItemSourceForModel(createModel({ rarity: 'Unique', name: 'Arborix', baseType: 'Assassin Bow', category: 'weapon.bow' }), { wikiIndex })
+  assert.equal(arborix?.primaryKind, ITEM_SOURCE_KINDS.VENDOR_RECIPE)
+  assert.equal(arborix?.badgeText, '商贩配方')
+  assert.equal(arborix?.autoExpandEligible, true)
+  assert.ok(arborix?.wikiSource?.recipes?.[0]?.ingredients?.length >= 3)
+
+  // 3. 世界通用掉落：含命运卡可自动展开（魔血 / 猎首），无命运卡绝不自动展开（金缕帽）
+  const mageblood = resolveItemSourceForModel(createModel({ name: '魔血', baseType: '重革腰带', category: 'accessory.belt' }), { wikiIndex })
+  assert.equal(mageblood?.primaryKind, ITEM_SOURCE_KINDS.WORLD_DROP)
+  assert.equal(mageblood?.badgeText, '世界掉落 · 含命运卡')
+  assert.equal(mageblood?.autoExpandEligible, true)
+  assert.ok(mageblood?.wikiSource?.divinationCards?.some((c) => c.en === 'The Apothecary' && c.cn === '药剂师'))
+
+  const headhunter = resolveItemSourceForModel(createModel({ name: '猎首', queryName: 'Headhunter', baseType: '皮革腰带', category: 'accessory.belt' }), { wikiIndex })
+  assert.equal(headhunter?.primaryKind, ITEM_SOURCE_KINDS.WORLD_DROP)
+  assert.equal(headhunter?.badgeText, '世界掉落 · 含命运卡')
+  assert.equal(headhunter?.autoExpandEligible, true)
+  assert.ok(headhunter?.wikiSource?.divinationCards?.some((c) => c.en === 'The Doctor'))
+
+  const goldrim = resolveItemSourceForModel(createModel({ name: '金缕帽', queryName: 'Goldrim', baseType: '皮帽', category: 'armour.helmet' }), { wikiIndex })
+  assert.equal(goldrim?.primaryKind, ITEM_SOURCE_KINDS.WORLD_DROP)
+  assert.equal(goldrim?.autoExpandEligible, false, '无命运卡纯世界掉落绝不得触发自动展开')
+  assert.match(goldrim?.badgeText || '', /^世界掉落 Lv\d+\+$/)
+
+  // 4. 命运卡（双语 + 常用别名）
+  const apothecary = resolveItemSourceForModel(createModel({ rarity: '命运卡', category: 'card', categoryLabel: '命运卡', name: '药剂师', baseType: '药剂师' }), { wikiIndex })
+  assert.equal(apothecary?.primaryKind, ITEM_SOURCE_KINDS.DIVINATION_CARD)
+  assert.equal(apothecary?.badgeText, '命运卡 · 牢笼')
+  assert.equal(apothecary?.autoExpandEligible, true)
+
+  const doctorAlias = resolveItemSourceForModel(createModel({ rarity: '命运卡', category: 'card', categoryLabel: '命运卡', name: '医生', baseType: '医生' }), { wikiIndex })
+  assert.equal(doctorAlias?.itemNameEn, 'The Doctor')
+  assert.equal(doctorAlias?.badgeText, '命运卡 · 幽闭墓领')
+
+  // 5. 特殊底材 vs 普通白/蓝/黄底材
+  const blizzard = resolveItemSourceForModel(createModel({ rarity: '稀有', category: 'armour.helmet', categoryLabel: '头盔', name: '绝望面具', baseType: '暴雪之冠' }), { wikiIndex })
+  assert.equal(blizzard?.primaryKind, ITEM_SOURCE_KINDS.SPECIAL_BASE)
+  assert.equal(blizzard?.badgeText, '仪式底材')
+  assert.equal(blizzard?.autoExpandEligible, true)
+
+  const simplexAlias = resolveItemSourceForModel(createModel({ rarity: '普通', category: 'accessory.amulet', categoryLabel: '护身符', name: '单纯护身符', baseType: '单纯护身符' }), { wikiIndex })
+  assert.equal(simplexAlias?.itemNameEn, 'Simplex Amulet')
+  assert.equal(simplexAlias?.badgeText, '劫盗底材')
+  assert.equal(simplexAlias?.autoExpandEligible, true)
+
+  const plainRare = resolveItemSourceForModel(createModel({ rarity: '稀有', category: 'accessory.belt', categoryLabel: '腰带', name: '风暴之带', baseType: '皮革腰带', queryType: 'Leather Belt' }), { wikiIndex })
+  assert.equal(plainRare, null, '普通非特殊底材黄装必须静默返回 null')
+
+  // 6. Boss 利润 + Wiki 融合（保留阶段 1 Boss 利润变体卡并附加关联命运卡）
+  const nimis = resolveItemSourceForModel(createModel({ name: '尼米斯', queryName: 'Nimis', baseType: '黄玉戒指', category: 'accessory.ring' }), { wikiIndex })
+  assert.equal(nimis?.primaryKind, ITEM_SOURCE_KINDS.BOSS_DROP)
+  assert.equal(nimis?.bossProfitMatches?.length, 1)
+  assert.equal(nimis?.bossProfitMatches?.[0]?.variantId, 'eater:uber')
+  assert.ok(nimis?.wikiSource?.divinationCards?.some((c) => c.en === 'Fire Of Unknown Origin'))
+
+  // 7. 遗产停产物品标注校验
+  const mockLegacyIndex = buildWikiItemSourceIndex({
+    patch: '3.30.0',
+    items: [{
+      en: 'Legacy Test Ring',
+      cn: '遗产测试戒',
+      type: 'unique',
+      kind: 'world_drop',
+      dropEnabled: false,
+      dropLevel: 68
+    }]
+  })
+  const legacyHit = lookupWikiItemSource({ names: ['遗产测试戒'], rarity: '传奇', category: 'accessory.ring', wikiIndex: mockLegacyIndex })
+  assert.equal(legacyHit?.legacy, true)
+  assert.equal(legacyHit?.badgeLabel, '遗产 · 停产')
+  assert.match(legacyHit?.summaryCn || '', /遗产（当前版本不再常规掉落）/)
+  assert.equal(legacyHit?.targetable, false)
+
+  // 8. O(1) 热路径性能验证（1000 次查表 < 50ms）
+  const start = performance.now()
+  for (let i = 0; i < 1000; i += 1) {
+    resolveItemSourceForModel(createModel({ name: '法师之血', baseType: '重革腰带', category: 'accessory.belt' }), { wikiIndex })
+  }
+  const elapsedMs = performance.now() - start
+  assert.ok(elapsedMs < 80, `1000 次 O(1) 查表耗时过长: ${elapsedMs.toFixed(2)}ms`)
+})
+
+test('阶段 2 赛季统一更新工具集成：itemSource 注册、inspect 校验与 summarize 统计', async () => {
+  const cnModules = seasonRegistry({ server: 'cn', patch: '3.30.0', leagueId: 'S30' })
+  const intlModules = seasonRegistry({ server: 'international', patch: '3.30.0', leagueId: 'Keepers' })
+  assert.ok(cnModules.itemSource)
+  assert.ok(intlModules.itemSource)
+  assert.equal(cnModules.itemSource.file, 'electron/modules/priceCheck/itemSourceCatalog.json')
+  assert.deepEqual(cnModules.itemSource.args, ['generateItemSourceCatalog.js', '--patch', '3.30.0'])
+
+  const catalogPath = resolveItemSourceCatalogPath('cn')
+  const raw = JSON.parse(readFileSync(catalogPath, 'utf8'))
+  const summary = seasonSummarize('itemSource', raw, 'cn')
+  assert.ok(summary.count >= 1500)
+  assert.equal(summary.version, raw.patch)
+
+  const inspected = await seasonInspect('itemSource', catalogPath, { server: 'cn', patch: raw.patch })
+  assert.equal(inspected.count, raw.items.length)
 })

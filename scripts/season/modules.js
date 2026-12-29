@@ -6,6 +6,7 @@ import { getServer } from '../../shared/serverMode.js'
 import { validateTradeCatalog } from '../../electron/modules/priceCheck/catalogCore.js'
 import { validateUniqueItemCatalog } from '../../electron/modules/priceCheck/uniqueItemSnapshotCore.js'
 import { loadSharedCraftingDataset } from '../../electron/modules/crafting/dataRepository.js'
+import { validateItemSourceCatalog } from '../generateItemSourceCatalog.js'
 
 export function registry({ server, patch, leagueId, luaRoot, cross }) {
   const intl = server === 'international'
@@ -31,6 +32,10 @@ export function registry({ server, patch, leagueId, luaRoot, cross }) {
       args: ['generateSkillGemData.js', '--server', server, ...version, '--live']
     },
     uniques: { file: 'electron/assets/unique-items', args: ['generateUniqueItemSnapshot.js', '--patch', patch, '--live'] },
+    itemSource: {
+      file: 'electron/modules/priceCheck/itemSourceCatalog.json',
+      args: ['generateItemSourceCatalog.js', '--patch', patch]
+    },
     sanctum: { file: 'electron/assets/sanctum/catalog' + suffix + '.json', args: ['generate' + variant + 'SanctumCatalog.js', '--refresh', ...(intl ? [] : version)] },
     maps: {
       file: 'src/data/' + (intl ? 'internationalMap' : 'map') + 'FeasibilityData.json',
@@ -128,6 +133,7 @@ export async function inspect(name, target, m) {
     await loadSharedCraftingDataset(target)
   }
   if (name === 'uniques') validateUniqueItemCatalog(data)
+  if (name === 'itemSource') validateItemSourceCatalog(data)
   if (nested) {
     for (const file of Object.values(data.images)) {
       check(/^images\/[\w.-]+$/.test(file) && fs.statSync(path.join(target, file)).isFile(), '缺失或非法图片路径')
@@ -159,7 +165,7 @@ export function summarize(name, data, server) {
   const meta = data.manifest || data
   const version = meta.patch || meta.gameVersion
   const keys = { crossMap: 'eldritch', skills: 'skills', trade: 'stats', crafting: 'bases', footprints: 'items', uniques: 'items',
-    maps: 'pools', atlas: 'nodes', sanctum: 'entries', market: 'rules', pob: server === 'cn' ? 'data' : 'bases' }
+    itemSource: 'items', maps: 'pools', atlas: 'nodes', sanctum: 'entries', market: 'rules', pob: server === 'cn' ? 'data' : 'bases' }
   const rows = data[keys[name]]
   const count = rows && typeof rows === 'object' ? Object.keys(rows).length : 0
   return { count, version, sources: meta.sources?.length || undefined,

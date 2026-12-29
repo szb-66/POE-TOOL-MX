@@ -86,7 +86,7 @@
             v-if="currentItemSource"
             type="button"
             class="source-pill"
-            :class="{ active: sideWingVisible }"
+            :class="{ active: sideWingVisible, 'is-subtle': currentItemSource.autoExpandEligible === false }"
             :title="currentItemSource.badgeTooltip"
             :aria-expanded="sideWingVisible"
             @click="toggleSourceWing"
@@ -957,7 +957,7 @@ function setAutoExpandSourceWing(enabled) {
   try {
     serverStorage.setItem(SOURCE_WING_AUTO_EXPAND_STORAGE_KEY, next ? '1' : '0')
   } catch { /* ignore storage quota failure */ }
-  if (next && currentItemSource.value && !sideWingExpanded.value) {
+  if (next && currentItemSource.value?.autoExpandEligible !== false && currentItemSource.value && !sideWingExpanded.value) {
     void syncSideWing(true)
   }
 }
@@ -983,9 +983,10 @@ watch(
     const src = currentItemSource.value
     if (!src) return ''
     const keys = (src.bossProfitMatches || []).map((m) => `${m.variantId}:${m.itemKey}`).join(',')
+    const wikiKey = src.wikiSource ? `${src.wikiSource.entityType}:${src.wikiSource.en || src.wikiSource.cn || ''}` : ''
     // 严禁将 state.status 拼入签名：同一次查价内的 loading -> ready / 重搜流转不得打断用户当前的展开或收起状态；
     // 仅拼入主进程 sideWingSessionId，确保新一轮热键查价（即便同一件物品）也能按自动展开策略重置。
-    return `${activeSideWingSessionId.value}|${src.itemNameEn || src.itemNameCn || ''}|${keys}`
+    return `${activeSideWingSessionId.value}|${src.itemNameEn || src.itemNameCn || ''}|${keys}|${wikiKey}`
   },
   (sig) => {
     if (props.previewMode) return
@@ -996,7 +997,8 @@ watch(
     }
     if (sig !== lastSourceSignature) {
       lastSourceSignature = sig
-      if (autoExpandSourceWing.value) {
+      const eligible = currentItemSource.value?.autoExpandEligible !== false
+      if (autoExpandSourceWing.value && eligible) {
         void syncSideWing(true)
       } else if (sideWingExpanded.value) {
         void syncSideWing(false)
@@ -2421,6 +2423,9 @@ onUnmounted(() => {
 .source-pill { display: inline-flex; align-items: center; gap: 5px; max-width: 100%; min-height: calc(23px + (var(--overlay-font-scale, 1) - 1) * 5px); padding: 2px 8px; border: 1px solid #8c6738; border-radius: 4px; background: linear-gradient(180deg, rgba(64, 46, 24, 0.88), rgba(36, 25, 13, 0.92)); color: #f6d89c; font-size: var(--overlay-font-size-xs); font-weight: 600; line-height: 1.2; cursor: pointer; text-align: left; }
 .source-pill:hover { border-color: #c29250; background: linear-gradient(180deg, rgba(82, 58, 29, 0.92), rgba(48, 33, 17, 0.95)); color: #ffebc1; }
 .source-pill.active { border-color: #d6a45c; box-shadow: 0 0 0 1px rgba(214, 164, 92, 0.32); color: #fff0cc; }
+.source-pill.is-subtle { border-color: rgba(132, 114, 88, 0.56); background: linear-gradient(180deg, rgba(40, 34, 26, 0.84), rgba(24, 20, 15, 0.9)); color: #cab99b; font-weight: 500; }
+.source-pill.is-subtle:hover { border-color: #9e825a; color: #e8d8ba; }
+.source-pill.is-subtle .source-pill-dot { background: #a8916b; box-shadow: none; }
 .source-pill-dot { flex: none; width: 6px; height: 6px; border-radius: 50%; background: #e6b15c; box-shadow: 0 0 4px rgba(230, 177, 92, 0.72); }
 .source-pill-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .source-pill-arrow { flex: none; color: #cfa25c; font-family: var(--font-numeric); font-size: 13px; line-height: 1; }
