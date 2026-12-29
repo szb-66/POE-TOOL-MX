@@ -10,10 +10,17 @@ import { computed, ref, shallowRef } from 'vue'
 import { defineStore } from 'pinia'
 import { serverStorage } from '../../shared/serverStorage.js'
 import { buildChallengeGuidePlan } from '../../shared/challengePlanner.js'
+import {
+  CHALLENGE_STRATEGY_SPECS,
+  buildDirectTradeUrl,
+  findChallengeItemSpec,
+  getMarketSpecForSubItem
+} from '../../shared/challengeMarketSpecs.js'
 import { electronApi } from '../api/electron.js'
-import { currentServer } from '../utils/serverContext.js'
+import { currentServer, getActiveServerContext } from '../utils/serverContext.js'
 import { effectiveGameLanguage } from '../utils/gameLanguageState.js'
 import { useAtlasTreeStore } from './atlasTree.js'
+import { usePoeAccountStore } from './poeAccount.js'
 
 export const CHALLENGES_STORAGE_KEY = 'poe_challenges_state_v1'
 export const CHALLENGES_SCHEMA_VERSION = 1
@@ -115,8 +122,29 @@ function buildWaveCustomMapSetup(wave) {
   }
 }
 
+const SUB_ITEM_STRATEGY_MAP = Object.freeze({
+  '19.2': 'ch19_25_corrupted_card',
+  '20.2': 'ch20_unique',
+  '20.3': 'ch20_influence',
+  '20.4': 'ch20_influenced_set',
+  '25.3': 'ch25_tainted_currency',
+  '25.5': 'ch19_25_corrupted_card'
+})
+
+function resolveStrategyChallengeIndex(strategyId) {
+  return CHALLENGE_STRATEGY_SPECS[strategyId]?.challengeIndex ?? null
+}
+
+function buildBackendQueryKey({ strategyId = '', specId = '', specificInfluence = '' } = {}) {
+  if (strategyId) {
+    return specificInfluence ? `${strategyId}:${String(specificInfluence).toLowerCase()}` : strategyId
+  }
+  return specId ? `item:${specId}` : 'custom'
+}
+
 export const useChallengesStore = defineStore('challenges', () => {
   const atlasTreeStore = useAtlasTreeStore()
+  const accountStore = usePoeAccountStore()
 
   const catalog = shallowRef(null)
   const rules = shallowRef(null)
@@ -139,6 +167,16 @@ export const useChallengesStore = defineStore('challenges', () => {
   const atlasBudgetOverride = ref(null) // null 表示自动采用 #33 同步点数或默认 150
   const preferredMechanics = ref([])
   const excludedMechanics = ref([])
+
+  // 按需市集比价/查价状态（绝对手动点击触发，按 queryKey 索引）
+  const marketQueries = ref({})
+  const expandedKey = ref('')
+  const openMarketKeys = ref({})
+  const teleportingListingId = ref('')
+  const activeMarketServerId = ref(getActiveServerContext()?.id || 'cn')
+  const backendKeyToUiKey = new Map()
+  let unsubscribeMarketProgress = null
+  let unsubscribeLeagueChange = null
 
   let storageRef = serverStorage
 
@@ -547,6 +585,370 @@ export const useChallengesStore = defineStore('challenges', () => {
     }
   }
 
+  function initMarketProgressListener({ onProgressSubscribe = null } = {}) {
+    if (!unsubscribeMarketProgress) {
+      const subscribe = typeof onProgressSubscribe === 'function'
+        ? onProgressSubscribe
+        : (cb) => electronApi.challenges?.onMarketProgress?.(cb)
+      const unsub = subscribe((payload) => {
+        if (!payload || typeof payload !== 'object') return
+        const backendKey = String(payload.queryKey || '').trim()
+        const uiKey = backendKeyToUiKey.get(backendKey) || backendKey
+        if (!uiKey) return
+        const prev = marketQueries.value[uiKey]
+        if (!prev || prev.status !== 'loading') return
+        marketQueries.value = {
+          ...marketQueries.value,
+          [uiKey]: {
+            ...prev,
+            progress: {
+              stage: String(payload.stage || ''),
+              current: Number(payload.current) || 0,
+              total: Number(payload.total) || 0,
+              message: String(payload.message || ''),
+              partialResult: payload.partialResult || prev.progress?.partialResult || null
+            },
+            result: payload.partialResult
+              ? { ...(prev.result || {}), ...payload.partialResult, partial: true }
+              : prev.result
+          }
+        }
+      })
+      if (typeof unsub === 'function') unsubscribeMarketProgress = unsub
+    }
+    if (!unsubscribeLeagueChange && typeof accountStore?.onLeagueChanged === 'function') {
+      unsubscribeLeagueChange = accountStore.onLeagueChanged(() => {
+        void resetMarketState({ cancelInFlight: true })
+      })
+    }
+  }
+
+  function disposeMarketListeners() {
+    if (typeof unsubscribeMarketProgress === 'function') {
+      unsubscribeMarketProgress()
+      unsubscribeMarketProgress = null
+    }
+    if (typeof unsubscribeLeagueChange === 'function') {
+      unsubscribeLeagueChange()
+      unsubscribeLeagueChange = null
+    }
+  }
+
+  async function resetMarketState({ cancelInFlight = true, cancelImpl = null } = {}) {
+    if (cancelInFlight) {
+      try {
+        const invokeCancel = typeof cancelImpl === 'function'
+          ? cancelImpl
+          : (key) => electronApi.challenges?.cancelMarketQuery?.(key)
+        await invokeCancel('all')
+      } catch {
+        // ignore cancel errors during reset/switch
+      }
+    }
+    marketQueries.value = {}
+    openMarketKeys.value = {}
+    expandedKey.value = ''
+    teleportingListingId.value = ''
+    backendKeyToUiKey.clear()
+    activeMarketServerId.value = getActiveServerContext()?.id || 'cn'
+  }
+
+  function ensureSameServerForMarket() {
+    const curId = getActiveServerContext()?.id || 'cn'
+    if (curId !== activeMarketServerId.value) {
+      void resetMarketState({ cancelInFlight: true })
+      activeMarketServerId.value = curId
+    }
+    return curId
+  }
+
+  function resolveCurrentMarketLeague() {
+    const serverId = getActiveServerContext()?.id || 'cn'
+    const fromAccount = String(accountStore?.settings?.league || '').trim()
+    if (fromAccount) return fromAccount
+    const fromAtlas = String(atlasTreeStore?.variantMarket?.league || '').trim()
+    if (fromAtlas) return fromAtlas
+    const fromSynced = String(syncedSeason.value?.value || syncedSeason.value?.label || '').trim()
+    if (fromSynced && !/^\d+$/.test(fromSynced)) return fromSynced
+    return serverId === 'international' ? 'Covens' : 'S30暗影女巫会赛季'
+  }
+
+  function getCompletedSubItemIds(challengeIndex) {
+    const idx = Number(challengeIndex)
+    if (!Number.isFinite(idx)) return []
+    const ch = challenges.value.find((c) => c.index === idx)
+    if (!ch || !Array.isArray(ch.subItems)) return []
+    return ch.subItems.filter((s) => s.completed).map((s) => s.id)
+  }
+
+  function getMarketEntry(queryKey) {
+    const key = String(queryKey || '').trim()
+    return key ? (marketQueries.value[key] || null) : null
+  }
+
+  function isMarketPanelOpen(queryKey) {
+    const key = String(queryKey || '').trim()
+    return Boolean(key && openMarketKeys.value[key])
+  }
+
+  function closeMarketPanel(queryKey) {
+    const key = String(queryKey || '').trim()
+    if (!key) return
+    const next = { ...openMarketKeys.value }
+    delete next[key]
+    openMarketKeys.value = next
+    if (expandedKey.value === key) {
+      const remaining = Object.keys(next)
+      expandedKey.value = remaining.length ? remaining[remaining.length - 1] : ''
+    }
+  }
+
+  /**
+   * 仅用户手动点击触发的按需官方市集比价/查价入口。
+   */
+  async function runMarketQuery({
+    strategyId = '',
+    specId = '',
+    subItemId = '',
+    queryKey = '',
+    options = {},
+    forceRefresh = false,
+    queryImpl = null,
+    cancelImpl = null
+  } = {}) {
+    initMarketProgressListener()
+    ensureSameServerForMarket()
+
+    const safeOptions = options && typeof options === 'object' ? options : {}
+    let resolvedStrategyId = String(strategyId || '').trim()
+    let resolvedSpecId = String(specId || '').trim()
+    const cleanSubId = String(subItemId || '').trim()
+
+    if (!resolvedStrategyId && !resolvedSpecId && cleanSubId) {
+      if (SUB_ITEM_STRATEGY_MAP[cleanSubId]) {
+        resolvedStrategyId = SUB_ITEM_STRATEGY_MAP[cleanSubId]
+      } else {
+        resolvedSpecId = `sub:${cleanSubId}`
+      }
+    }
+
+    const specificInfluence = String(safeOptions.specificInfluence || safeOptions.influence || '').trim().toLowerCase()
+    const uiKey = String(queryKey || '').trim() || (
+      resolvedStrategyId
+        ? resolvedStrategyId
+        : (resolvedSpecId ? `item:${resolvedSpecId}` : 'custom')
+    )
+    const backendKey = buildBackendQueryKey({
+      strategyId: resolvedStrategyId,
+      specId: resolvedSpecId,
+      specificInfluence
+    })
+
+    const existing = marketQueries.value[uiKey]
+    if (existing?.status === 'loading') {
+      // 同键重复点击防抖；若是 #20.4 切换单势力则先取消旧查询再发新查询
+      if (existing.specificInfluence === specificInfluence && !forceRefresh) {
+        openMarketKeys.value = { ...openMarketKeys.value, [uiKey]: true }
+        expandedKey.value = uiKey
+        return { ok: false, code: 'IN_FLIGHT', queryKey: uiKey }
+      }
+      await cancelMarketQuery(uiKey, { cancelImpl })
+    }
+
+    openMarketKeys.value = { ...openMarketKeys.value, [uiKey]: true }
+    expandedKey.value = uiKey
+    backendKeyToUiKey.set(backendKey, uiKey)
+    backendKeyToUiKey.set(uiKey, uiKey)
+
+    const chIdx = resolveStrategyChallengeIndex(resolvedStrategyId)
+    const completedSubItemIds = Array.isArray(safeOptions.completedSubItemIds)
+      ? safeOptions.completedSubItemIds
+      : (chIdx ? getCompletedSubItemIds(chIdx) : [])
+
+    marketQueries.value = {
+      ...marketQueries.value,
+      [uiKey]: {
+        status: 'loading',
+        strategyId: resolvedStrategyId,
+        specId: resolvedSpecId,
+        specificInfluence,
+        backendKey,
+        progress: {
+          stage: 'starting',
+          current: 0,
+          total: 0,
+          message: lang.value === 'en' ? 'Querying official trade...' : '正在连接官方市集查价…',
+          partialResult: null
+        },
+        result: existing?.specificInfluence === specificInfluence ? (existing?.result || null) : null,
+        error: null,
+        updatedAt: existing?.updatedAt || ''
+      }
+    }
+
+    try {
+      const invokeQuery = typeof queryImpl === 'function'
+        ? queryImpl
+        : (payload) => electronApi.challenges.queryMarket(payload)
+
+      const res = await invokeQuery({
+        strategyId: resolvedStrategyId || undefined,
+        specId: resolvedSpecId || undefined,
+        completedSubItemIds,
+        specificInfluence: specificInfluence || undefined,
+        topK: safeOptions.topK || undefined,
+        forceRefresh: Boolean(forceRefresh),
+        league: safeOptions.league || undefined,
+        lang: lang.value
+      })
+
+      const latest = marketQueries.value[uiKey]
+      // 若期间切服重置或已启动新查询（backendKey 已变），忽略过期的旧回调
+      if (!latest || latest.backendKey !== backendKey) {
+        return res || { ok: false, code: 'STALE' }
+      }
+
+      if (res?.ok) {
+        const updatedAt = String(res.checkedAt || new Date().toISOString())
+        marketQueries.value = {
+          ...marketQueries.value,
+          [uiKey]: {
+            ...latest,
+            status: 'done',
+            progress: null,
+            result: res,
+            error: null,
+            updatedAt
+          }
+        }
+        return res
+      }
+
+      if (res?.code === 'CANCELLED') {
+        const partial = res.partialResult || latest.progress?.partialResult || null
+        marketQueries.value = {
+          ...marketQueries.value,
+          [uiKey]: {
+            ...latest,
+            status: partial ? 'done' : 'idle',
+            progress: null,
+            result: partial ? { ...partial, partial: true, cancelled: true } : latest.result,
+            error: null
+          }
+        }
+        return res
+      }
+
+      const partial = res?.partialResult || latest.progress?.partialResult || null
+      marketQueries.value = {
+        ...marketQueries.value,
+        [uiKey]: {
+          ...latest,
+          status: 'error',
+          progress: null,
+          result: partial ? { ...partial, partial: true } : latest.result,
+          error: {
+            code: String(res?.code || 'QUERY_FAILED'),
+            message: String(res?.message || (lang.value === 'en' ? 'Market query failed' : '市集查价失败')),
+            retryAfter: Number(res?.retryAfter) || null
+          }
+        }
+      }
+      return res || { ok: false, code: 'QUERY_FAILED', message: '市集查价失败' }
+    } catch (error) {
+      const latest = marketQueries.value[uiKey]
+      if (latest && latest.backendKey === backendKey) {
+        marketQueries.value = {
+          ...marketQueries.value,
+          [uiKey]: {
+            ...latest,
+            status: 'error',
+            progress: null,
+            error: {
+              code: String(error?.code || 'EXCEPTION'),
+              message: String(error?.message || '市集查价失败'),
+              retryAfter: null
+            }
+          }
+        }
+      }
+      return { ok: false, code: 'EXCEPTION', message: error?.message || '市集查价失败' }
+    } finally {
+      if (backendKeyToUiKey.get(backendKey) === uiKey) {
+        backendKeyToUiKey.delete(backendKey)
+      }
+    }
+  }
+
+  async function cancelMarketQuery(queryKey = '', { cancelImpl = null } = {}) {
+    const key = String(queryKey || '').trim()
+    const entry = key ? marketQueries.value[key] : null
+    const target = entry?.backendKey || key || 'all'
+    const invokeCancel = typeof cancelImpl === 'function'
+      ? cancelImpl
+      : (k) => electronApi.challenges?.cancelMarketQuery?.(k)
+    try {
+      return await invokeCancel(target)
+    } catch (error) {
+      return { ok: false, code: 'CANCEL_FAILED', message: error?.message || '取消失败' }
+    }
+  }
+
+  async function openTradeUrl(url, { openImpl = null } = {}) {
+    const cleanUrl = String(url || '').trim()
+    if (!cleanUrl) return { ok: false, code: 'EMPTY_URL', message: '缺少市集链接' }
+    const invokeOpen = typeof openImpl === 'function'
+      ? openImpl
+      : (u) => electronApi.challenges.openTradeUrl(u)
+    return await invokeOpen(cleanUrl)
+  }
+
+  /**
+   * L0 零官方 API 请求：直接拼出官方市集 URL 并用默认浏览器打开。
+   */
+  async function openDirectTrade({ specId = '', subItemId = '', spec = null, exchangeSlug = '', openImpl = null } = {}) {
+    const resolvedSpec = spec
+      || (specId ? findChallengeItemSpec(specId) : null)
+      || (subItemId ? getMarketSpecForSubItem(subItemId) : null)
+    const serverId = getActiveServerContext()?.id || 'cn'
+    const league = resolveCurrentMarketLeague()
+    const url = buildDirectTradeUrl({
+      serverId,
+      league,
+      spec: resolvedSpec,
+      exchangeSlug
+    })
+    if (!url) return { ok: false, code: 'NO_URL', message: '无法构造当前区服市集链接' }
+    return await openTradeUrl(url, { openImpl })
+  }
+
+  async function teleportToHideout(listing, { teleportImpl = null } = {}) {
+    if (!listing || typeof listing !== 'object') {
+      return { ok: false, code: 'INVALID_LISTING', message: '无效的挂单数据' }
+    }
+    const lockId = String(listing.listingId || listing.hideoutToken || listing.whisperToken || 'active')
+    if (teleportingListingId.value) {
+      return { ok: false, code: 'IN_FLIGHT', message: '正在前往藏身处，请稍候' }
+    }
+    teleportingListingId.value = lockId
+    try {
+      const invokeTeleport = typeof teleportImpl === 'function'
+        ? teleportImpl
+        : (payload) => electronApi.challenges.teleportToHideout(payload)
+      const res = await invokeTeleport({
+        hideoutToken: String(listing.hideoutToken || ''),
+        whisperToken: String(listing.whisperToken || ''),
+        queryId: String(listing.queryId || ''),
+        listingId: String(listing.listingId || '')
+      })
+      return res || { ok: false, code: 'TELEPORT_FAILED', message: '前往卖家藏身处失败' }
+    } catch (error) {
+      return { ok: false, code: 'EXCEPTION', message: error?.message || '前往卖家藏身处失败' }
+    } finally {
+      teleportingListingId.value = ''
+    }
+  }
+
   return {
     catalog,
     rules,
@@ -565,6 +967,11 @@ export const useChallengesStore = defineStore('challenges', () => {
     atlasBudgetOverride,
     preferredMechanics,
     excludedMechanics,
+    marketQueries,
+    expandedKey,
+    openMarketKeys,
+    teleportingListingId,
+    activeMarketServerId,
     lang,
     itemPrices,
     plan,
@@ -589,6 +996,18 @@ export const useChallengesStore = defineStore('challenges', () => {
     syncFromOfficial,
     loadWaveIntoAtlasTree,
     openWaveInAtlasOverlay,
-    copyWaveOfficialUrl
+    copyWaveOfficialUrl,
+    initMarketProgressListener,
+    disposeMarketListeners,
+    resetMarketState,
+    getCompletedSubItemIds,
+    getMarketEntry,
+    isMarketPanelOpen,
+    closeMarketPanel,
+    runMarketQuery,
+    cancelMarketQuery,
+    openTradeUrl,
+    openDirectTrade,
+    teleportToHideout
   }
 })

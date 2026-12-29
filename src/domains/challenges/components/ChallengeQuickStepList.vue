@@ -25,7 +25,27 @@
           <span class="quick-target-group__name">{{ step.title }}</span>
           <span class="quick-target-group__progress">{{ step.current }}/{{ step.target }}</span>
           <span v-if="synergyLabel(step)" class="quick-target-group__synergy">{{ synergyLabel(step) }}</span>
+
+          <div v-if="headerAction(step.challengeIndex)" class="quick-target-group__actions">
+            <el-button
+              size="small"
+              plain
+              class="market-trigger-btn"
+              :loading="isQueryLoading(headerAction(step.challengeIndex).queryKey)"
+              @click="triggerAction(headerAction(step.challengeIndex))"
+            >
+              {{ headerAction(step.challengeIndex).label }}
+            </el-button>
+          </div>
         </div>
+
+        <ChallengeMarketResultPanel
+          v-if="headerAction(step.challengeIndex) && store.isMarketPanelOpen(headerAction(step.challengeIndex).queryKey)"
+          :query-key="headerAction(step.challengeIndex).queryKey"
+          :strategy-id="headerAction(step.challengeIndex).strategyId"
+          :spec-id="headerAction(step.challengeIndex).specId"
+          @open-login="emit('open-login')"
+        />
 
         <p
           v-if="step.description"
@@ -47,25 +67,60 @@
           <div
             v-for="sub in step.subItems"
             :key="sub.id"
-            class="quick-subitem"
-            :class="{ 'is-completed': sub.completed }"
+            class="quick-subitem-wrap"
           >
-            <el-checkbox
-              size="small"
-              class="quick-subitem__check"
-              :model-value="sub.completed"
-              @update:model-value="(val) => emit('toggle-sub', step.challengeIndex, sub.id, Boolean(val))"
-            />
-            <div class="quick-subitem__main">
-              <span class="quick-subitem__text">{{ sub.text }}</span>
-              <span v-if="sub.tip" class="quick-subitem__tip">{{ sub.tip }}</span>
+            <div
+              class="quick-subitem"
+              :class="{ 'is-completed': sub.completed }"
+            >
+              <el-checkbox
+                size="small"
+                class="quick-subitem__check"
+                :model-value="sub.completed"
+                @update:model-value="(val) => emit('toggle-sub', step.challengeIndex, sub.id, Boolean(val))"
+              />
+              <div class="quick-subitem__main">
+                <span class="quick-subitem__text">{{ sub.text }}</span>
+                <span v-if="sub.tip" class="quick-subitem__tip">{{ sub.tip }}</span>
+              </div>
+              <span v-if="sub.target > 1" class="quick-subitem__count">
+                {{ sub.current }}/{{ sub.target }}
+                <em v-if="!sub.completed && sub.current > 0" class="quick-subitem__remain">
+                  {{ isEn ? `(${sub.remaining} left)` : `差 ${sub.remaining}` }}
+                </em>
+              </span>
+
+              <div v-if="!sub.completed && subAction(sub.id)" class="quick-subitem__actions">
+                <el-button
+                  v-if="!subAction(sub.id).directOnly"
+                  size="small"
+                  :type="subAction(sub.id).kind === 'strategy' ? 'primary' : ''"
+                  plain
+                  class="market-trigger-btn"
+                  :loading="isQueryLoading(subAction(sub.id).queryKey)"
+                  @click="triggerAction(subAction(sub.id))"
+                >
+                  {{ subAction(sub.id).label }}
+                </el-button>
+                <el-button
+                  v-if="subAction(sub.id).hasDirectUrl"
+                  link
+                  size="small"
+                  class="market-direct-btn"
+                  @click="openDirect(subAction(sub.id).specId)"
+                >
+                  {{ isEn ? 'Trade ↗' : '市集 ↗' }}
+                </el-button>
+              </div>
             </div>
-            <span v-if="sub.target > 1" class="quick-subitem__count">
-              {{ sub.current }}/{{ sub.target }}
-              <em v-if="!sub.completed && sub.current > 0" class="quick-subitem__remain">
-                {{ isEn ? `(${sub.remaining} left)` : `差 ${sub.remaining}` }}
-              </em>
-            </span>
+
+            <ChallengeMarketResultPanel
+              v-if="subAction(sub.id) && store.isMarketPanelOpen(subAction(sub.id).queryKey)"
+              :query-key="subAction(sub.id).queryKey"
+              :strategy-id="subAction(sub.id).strategyId"
+              :spec-id="subAction(sub.id).specId"
+              @open-login="emit('open-login')"
+            />
           </div>
         </div>
       </div>
@@ -76,6 +131,8 @@
 <script setup>
 import { computed } from 'vue'
 import { useChallengesStore } from '@/stores/challenges.js'
+import { getChallengeHeaderMarketAction, getSubItemMarketAction } from '../marketActions.js'
+import ChallengeMarketResultPanel from './ChallengeMarketResultPanel.vue'
 
 defineProps({
   steps: {
@@ -84,10 +141,35 @@ defineProps({
   }
 })
 
-const emit = defineEmits(['toggle-sub', 'toggle-challenge'])
+const emit = defineEmits(['toggle-sub', 'toggle-challenge', 'open-login'])
 
 const store = useChallengesStore()
 const isEn = computed(() => store.lang === 'en')
+
+function headerAction(challengeIndex) {
+  return getChallengeHeaderMarketAction(challengeIndex, { scope: 'quick', isEn: isEn.value })
+}
+
+function subAction(subId) {
+  return getSubItemMarketAction(subId, { scope: 'quick', isEn: isEn.value })
+}
+
+function isQueryLoading(queryKey) {
+  return store.getMarketEntry(queryKey)?.status === 'loading'
+}
+
+function triggerAction(action) {
+  if (!action) return
+  void store.runMarketQuery({
+    strategyId: action.strategyId,
+    specId: action.specId,
+    queryKey: action.queryKey
+  })
+}
+
+function openDirect(specId) {
+  void store.openDirectTrade({ specId })
+}
 
 function hasSubItems(step) {
   return Array.isArray(step?.subItems) && step.subItems.length > 0
@@ -309,5 +391,38 @@ function synergyLabel(step) {
   font-style: normal;
   margin-left: 4px;
   color: var(--brand-color);
+}
+
+.quick-target-group__actions {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.quick-subitem-wrap {
+  display: flex;
+  flex-direction: column;
+}
+
+.quick-subitem__actions {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.market-trigger-btn {
+  padding: 2px 8px;
+  height: 22px;
+  font-size: 11.5px;
+  margin-left: 0 !important;
+}
+
+.market-direct-btn {
+  padding: 0 3px;
+  height: 22px;
+  font-size: 11.5px;
+  margin-left: 0 !important;
 }
 </style>

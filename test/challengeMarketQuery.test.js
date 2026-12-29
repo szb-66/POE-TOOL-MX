@@ -19,6 +19,15 @@ import { ChallengeMarketQueryService } from '../electron/modules/challenges/mark
 import { CHAOS_ERROR_CODES, ChaosRecipeError } from '../electron/modules/chaosRecipe/errors.js'
 import { serverChannelFailure } from '../electron/modules/app/serverIpcPolicy.js'
 import { serverContext } from '../shared/serverMode.js'
+import { createPinia, setActivePinia } from 'pinia'
+import { buildAtlasGraph } from '../src/utils/atlasTree/index.js'
+import { useChallengesStore } from '../src/stores/challenges.js'
+import {
+  getChallengeHeaderMarketAction,
+  getSubItemMarketAction,
+  getThreadMarketAction,
+  getConsumableMarketAction
+} from '../src/domains/challenges/marketActions.js'
 
 const ROOT_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 
@@ -637,4 +646,194 @@ test('IPC 通道双服策略放行与零敏感日志静态审计', () => {
   assert.equal(summary.sampleCount, 2)
   assert.equal(summary.listings.every((l) => l.sellerName !== 'self_user'), true)
   assert.equal(summary.robustChaos, 3)
+})
+
+function createMemoryStorage() {
+  const map = new Map()
+  return {
+    getItem: (k) => (map.has(k) ? map.get(k) : null),
+    setItem: (k, v) => map.set(k, String(v)),
+    removeItem: (k) => map.delete(k)
+  }
+}
+
+test('Stage 2 Store：加载零自动市集请求、点击触发分段进度流、防连点、单势力切换、429 保留局部、切服清理与去藏身处锁', async () => {
+  setActivePinia(createPinia())
+  const store = useChallengesStore()
+  const catalog = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, 'src/assets/data/challenges-3.30.json'), 'utf8'))
+  const rules = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, 'src/assets/data/challenge-rules-3.30.json'), 'utf8'))
+  const atlasGraph = buildAtlasGraph(JSON.parse(fs.readFileSync(path.join(ROOT_DIR, 'src/assets/data/atlas-tree-3.30.json'), 'utf8')))
+
+  // 1. 挂载与加载绝对零自动市集请求
+  let progressCb = null
+  store.initMarketProgressListener({
+    onProgressSubscribe: (cb) => {
+      progressCb = cb
+      return () => { progressCb = null }
+    }
+  })
+  await store.ensureLoaded({
+    catalogOverride: catalog,
+    rulesOverride: rules,
+    graphOverride: atlasGraph,
+    storageOverride: createMemoryStorage(),
+    skipAutoMarketLoad: true
+  })
+  assert.deepEqual(store.marketQueries, {}, '加载页面绝不得自动发起市集查询')
+  assert.equal(store.expandedKey, '')
+
+  // 勾选 #23.1 为已完成，验证后续 ch23_unique_maps 自动透传 completedSubItemIds
+  store.toggleSubItem(23, '23.1', true)
+  assert.deepEqual(store.getCompletedSubItemIds(23), ['23.1'])
+
+  // 2. 手动触发查询 + 进度流 + 防连点去重
+  let resolveQuery = null
+  let receivedPayload = null
+  const queryPromise = store.runMarketQuery({
+    strategyId: 'ch20_influenced_set',
+    queryKey: 'quick:sub:20.4:ch20_influenced_set',
+    queryImpl: (payload) => {
+      receivedPayload = payload
+      return new Promise((resolve) => { resolveQuery = resolve })
+    }
+  })
+  assert.equal(store.isMarketPanelOpen('quick:sub:20.4:ch20_influenced_set'), true)
+  assert.equal(store.getMarketEntry('quick:sub:20.4:ch20_influenced_set')?.status, 'loading')
+
+  // 重复点击同键应被防抖拦截
+  const dupRes = await store.runMarketQuery({
+    strategyId: 'ch20_influenced_set',
+    queryKey: 'quick:sub:20.4:ch20_influenced_set',
+    queryImpl: () => { throw new Error('不应并发重发') }
+  })
+  assert.equal(dupRes.code, 'IN_FLIGHT')
+
+  // 模拟主进程广播分段进度事件（通过 backendKey 'ch20_influenced_set' 自动路由回 UI key）
+  progressCb?.({
+    queryKey: 'ch20_influenced_set',
+    stage: 'bottleneck_amulet',
+    current: 4,
+    total: 22,
+    message: '第 1/3 阶段：已查 4/6 势力项链',
+    partialResult: { sets: [{ influenceKey: 'elder', nameCn: '裂界者', queriedSlots: 1, totalSlots: 8, totalChaos: 2, slots: [] }] }
+  })
+  const midEntry = store.getMarketEntry('quick:sub:20.4:ch20_influenced_set')
+  assert.equal(midEntry.progress.current, 4)
+  assert.equal(midEntry.result.partial, true)
+  assert.equal(midEntry.result.sets.length, 1)
+
+  // 完成查询
+  resolveQuery({
+    ok: true,
+    strategyId: 'ch20_influenced_set',
+    checkedAt: '2026-12-29T12:00:00Z',
+    sets: [{ influenceKey: 'elder', nameCn: '裂界者', queriedSlots: 8, totalSlots: 8, totalChaos: 14, slots: [] }]
+  })
+  const finalRes = await queryPromise
+  assert.equal(finalRes.ok, true)
+  assert.equal(receivedPayload.strategyId, 'ch20_influenced_set')
+  assert.equal(store.getMarketEntry('quick:sub:20.4:ch20_influenced_set')?.status, 'done')
+
+  // 3. 429 限流保留 partialResult 与 retryAfter
+  const rlRes = await store.runMarketQuery({
+    strategyId: 'ch23_unique_maps',
+    queryKey: 'wave:w1:ch23_unique_maps',
+    queryImpl: async (payload) => {
+      assert.deepEqual(payload.completedSubItemIds, ['23.1'])
+      return {
+        ok: false,
+        code: 'RATE_LIMITED',
+        retryAfter: 18,
+        message: '限流 18 秒',
+        partialResult: { items: [{ subId: '23.2', nameCn: '混沌之渊', robustChaos: 4 }] }
+      }
+    }
+  })
+  assert.equal(rlRes.code, 'RATE_LIMITED')
+  const rlEntry = store.getMarketEntry('wave:w1:ch23_unique_maps')
+  assert.equal(rlEntry.status, 'error')
+  assert.equal(rlEntry.error.retryAfter, 18)
+  assert.equal(rlEntry.result.items.length, 1, '429 时应保留已查到的局部结果')
+
+  // 4. 去藏身处并发锁与载荷透传
+  let finishTeleport = null
+  const tpCalls = []
+  const tpPromise = store.teleportToHideout(
+    { listingId: 'L1', queryId: 'Q1', hideoutToken: 'H1', whisperToken: 'W1' },
+    {
+      teleportImpl: (p) => {
+        tpCalls.push(p)
+        return new Promise((resolve) => { finishTeleport = resolve })
+      }
+    }
+  )
+  assert.equal(store.teleportingListingId, 'L1')
+  const concurrentTp = await store.teleportToHideout(
+    { listingId: 'L2', hideoutToken: 'H2' },
+    { teleportImpl: async () => ({ ok: true }) }
+  )
+  assert.equal(concurrentTp.code, 'IN_FLIGHT')
+  finishTeleport({ ok: true, travelled: true, refreshedToken: false })
+  const tpResult = await tpPromise
+  assert.equal(tpResult.ok, true)
+  assert.equal(store.teleportingListingId, '')
+  assert.deepEqual(tpCalls[0], { hideoutToken: 'H1', whisperToken: 'W1', queryId: 'Q1', listingId: 'L1' })
+
+  // 5. L0 零请求直达 URL
+  const opened = []
+  const openRes = await store.openDirectTrade({
+    specId: 'thread:ritual',
+    openImpl: async (u) => { opened.push(u); return { ok: true, url: u } }
+  })
+  assert.equal(openRes.ok, true)
+  assert.match(opened[0], /trade\/exchange\//)
+
+  // 6. 切服 / 重置清理：取消在途查询并清空缓存防跨服串价
+  const cancelledKeys = []
+  await store.resetMarketState({
+    cancelInFlight: true,
+    cancelImpl: async (k) => { cancelledKeys.push(k); return { ok: true } }
+  })
+  assert.deepEqual(cancelledKeys, ['all'])
+  assert.deepEqual(store.marketQueries, {})
+  assert.equal(store.expandedKey, '')
+  store.disposeMarketListeners()
+})
+
+test('Stage 2 UI 挂载点、动作映射与组件设计红线审计', () => {
+  // 1. 验证 marketActions 覆盖核心场景
+  assert.equal(getSubItemMarketAction('20.2', { scope: 'quick' })?.strategyId, 'ch20_unique')
+  assert.equal(getSubItemMarketAction('20.3', { scope: 'quick' })?.strategyId, 'ch20_influence')
+  assert.equal(getSubItemMarketAction('20.4', { scope: 'quick' })?.strategyId, 'ch20_influenced_set')
+  assert.equal(getSubItemMarketAction('25.3', { scope: 'quick' })?.strategyId, 'ch25_tainted_currency')
+  assert.equal(getSubItemMarketAction('25.5', { scope: 'quick' })?.strategyId, 'ch19_25_corrupted_card')
+  assert.equal(getSubItemMarketAction('20.1', { scope: 'quick' })?.specId, 'sub:20.1')
+  assert.equal(getChallengeHeaderMarketAction(23, { scope: 'wave:w1' })?.strategyId, 'ch23_unique_maps')
+  assert.equal(getChallengeHeaderMarketAction(34, { scope: 'wave:w2' })?.strategyId, 'ch34_pinnacle_boss')
+  assert.equal(getChallengeHeaderMarketAction(39, { scope: 'wave:w3' })?.strategyId, 'ch39_uber_boss')
+  assert.equal(getChallengeHeaderMarketAction(35, { scope: 'wave:w4' })?.specId, 'challenge:35')
+  assert.equal(getThreadMarketAction('ritual', { scope: 'wave:w1' })?.specId, 'thread:ritual')
+  assert.equal(getConsumableMarketAction('chisel_threads', { scope: 'wave:w1' })?.specId, 'consumable:chisel_threads')
+
+  // 2. 验证统一结果面板与 3 处挂载组件均遵守零原生表单控件红线，且无自动发市集查询
+  const panelPath = path.join(ROOT_DIR, 'src/domains/challenges/components/ChallengeMarketResultPanel.vue')
+  const quickPath = path.join(ROOT_DIR, 'src/domains/challenges/components/ChallengeQuickStepList.vue')
+  const wavePath = path.join(ROOT_DIR, 'src/domains/challenges/components/ChallengeWaveCard.vue')
+  const listPath = path.join(ROOT_DIR, 'src/domains/challenges/components/ChallengeProgressList.vue')
+
+  const panelSrc = fs.readFileSync(panelPath, 'utf8')
+  assert.doesNotMatch(panelSrc, /<select[\s>]/i)
+  assert.doesNotMatch(panelSrc, /<input[^>]+type=["']checkbox["']/i)
+  assert.doesNotMatch(panelSrc, /<button[\s>]/i, '结果面板应统一使用 Element Plus el-button')
+  assert.match(panelSrc, /CLASSIC_INFLUENCES/, '应包含 #20.4 6 老势力切换条')
+  assert.match(panelSrc, /去藏身处/, '应包含一等公民「去藏身处」按钮')
+  assert.match(panelSrc, /NPC 购买 \/ 自备/, '应标注 NPC 自备材料')
+  assert.match(panelSrc, /html\.app-light-theme \.market-panel/, '应适配浅色主题高对比度')
+
+  for (const filePath of [quickPath, wavePath, listPath]) {
+    const src = fs.readFileSync(filePath, 'utf8')
+    assert.match(src, /ChallengeMarketResultPanel/, `${path.basename(filePath)} 应挂载统一内联查价面板`)
+    assert.match(src, /@open-login=/, `${path.basename(filePath)} 应透传登录官网事件`)
+    assert.doesNotMatch(src, /onMounted\([\s\S]*runMarketQuery/, `${path.basename(filePath)} 严禁在挂载时自动查价`)
+  }
 })

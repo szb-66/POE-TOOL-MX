@@ -76,38 +76,104 @@
         </div>
 
         <div v-if="expandedSet.has(ch.index)" class="challenge-row__detail">
-          <p class="challenge-row__desc">{{ isEn ? ch.descEn : ch.descCn }}</p>
+          <div class="challenge-row__desc-bar">
+            <p class="challenge-row__desc">{{ isEn ? ch.descEn : ch.descCn }}</p>
+            <div v-if="headerAction(ch.index)" class="challenge-row__market-ops">
+              <el-button
+                size="small"
+                plain
+                class="list-market-btn"
+                :loading="isQueryLoading(headerAction(ch.index).queryKey)"
+                @click="triggerAction(headerAction(ch.index))"
+              >
+                {{ headerAction(ch.index).label }}
+              </el-button>
+              <el-button
+                v-if="headerAction(ch.index).hasDirectUrl"
+                link
+                size="small"
+                class="list-market-link"
+                @click="openDirect(headerAction(ch.index).specId)"
+              >
+                {{ isEn ? 'Trade ↗' : '市集 ↗' }}
+              </el-button>
+            </div>
+          </div>
+
+          <ChallengeMarketResultPanel
+            v-if="headerAction(ch.index) && store.isMarketPanelOpen(headerAction(ch.index).queryKey)"
+            :query-key="headerAction(ch.index).queryKey"
+            :strategy-id="headerAction(ch.index).strategyId"
+            :spec-id="headerAction(ch.index).specId"
+            compact
+            @open-login="emit('open-login')"
+          />
 
           <div v-if="ch.subItems.length > 0" class="challenge-sublist">
             <div
               v-for="sub in ch.subItems"
               :key="sub.id"
-              class="challenge-subitem"
-              :class="{ 'is-completed': sub.completed }"
+              class="challenge-subitem-wrap"
             >
-              <el-checkbox
-                size="small"
-                :model-value="sub.completed"
-                @update:model-value="(val) => store.toggleSubItem(ch.index, sub.id, Boolean(val))"
-              />
-              <span class="challenge-subitem__text">{{ isEn ? sub.textEn : sub.textCn }}</span>
-              <span v-if="sub.target > 1" class="challenge-subitem__count">
-                {{ sub.current }}/{{ sub.target }}
-              </span>
-              <el-tooltip
-                v-if="sub.hasManualOverride"
-                :content="isEn ? 'Restore synced status' : '恢复为同步状态'"
-                placement="top"
+              <div
+                class="challenge-subitem"
+                :class="{ 'is-completed': sub.completed }"
               >
-                <el-button
-                  link
+                <el-checkbox
                   size="small"
-                  class="challenge-subitem__reset"
-                  @click="store.resetSubItemOverride(sub.id)"
+                  :model-value="sub.completed"
+                  @update:model-value="(val) => store.toggleSubItem(ch.index, sub.id, Boolean(val))"
+                />
+                <span class="challenge-subitem__text">{{ isEn ? sub.textEn : sub.textCn }}</span>
+                <span v-if="sub.target > 1" class="challenge-subitem__count">
+                  {{ sub.current }}/{{ sub.target }}
+                </span>
+                <div v-if="subAction(sub.id)" class="challenge-subitem__market">
+                  <el-button
+                    v-if="!subAction(sub.id).directOnly"
+                    link
+                    size="small"
+                    type="primary"
+                    class="list-market-link"
+                    :loading="isQueryLoading(subAction(sub.id).queryKey)"
+                    @click="triggerAction(subAction(sub.id))"
+                  >
+                    {{ subAction(sub.id).label }}
+                  </el-button>
+                  <el-button
+                    v-if="subAction(sub.id).hasDirectUrl"
+                    link
+                    size="small"
+                    class="list-market-link"
+                    @click="openDirect(subAction(sub.id).specId)"
+                  >
+                    {{ isEn ? 'Trade ↗' : '市集 ↗' }}
+                  </el-button>
+                </div>
+                <el-tooltip
+                  v-if="sub.hasManualOverride"
+                  :content="isEn ? 'Restore synced status' : '恢复为同步状态'"
+                  placement="top"
                 >
-                  <el-icon><RefreshLeft /></el-icon>
-                </el-button>
-              </el-tooltip>
+                  <el-button
+                    link
+                    size="small"
+                    class="challenge-subitem__reset"
+                    @click="store.resetSubItemOverride(sub.id)"
+                  >
+                    <el-icon><RefreshLeft /></el-icon>
+                  </el-button>
+                </el-tooltip>
+              </div>
+
+              <ChallengeMarketResultPanel
+                v-if="subAction(sub.id) && store.isMarketPanelOpen(subAction(sub.id).queryKey)"
+                :query-key="subAction(sub.id).queryKey"
+                :strategy-id="subAction(sub.id).strategyId"
+                :spec-id="subAction(sub.id).specId"
+                compact
+                @open-login="emit('open-login')"
+              />
             </div>
           </div>
         </div>
@@ -128,9 +194,38 @@
 import { computed, ref } from 'vue'
 import { ArrowRight, RefreshLeft, Search } from '@element-plus/icons-vue'
 import { useChallengesStore } from '@/stores/challenges.js'
+import { getChallengeHeaderMarketAction, getSubItemMarketAction } from '../marketActions.js'
+import ChallengeMarketResultPanel from './ChallengeMarketResultPanel.vue'
+
+const emit = defineEmits(['open-login'])
 
 const store = useChallengesStore()
 const isEn = computed(() => store.lang === 'en')
+
+function headerAction(challengeIndex) {
+  return getChallengeHeaderMarketAction(challengeIndex, { scope: 'list', isEn: isEn.value })
+}
+
+function subAction(subId) {
+  return getSubItemMarketAction(subId, { scope: 'list', isEn: isEn.value })
+}
+
+function isQueryLoading(queryKey) {
+  return store.getMarketEntry(queryKey)?.status === 'loading'
+}
+
+function triggerAction(action) {
+  if (!action) return
+  void store.runMarketQuery({
+    strategyId: action.strategyId,
+    specId: action.specId,
+    queryKey: action.queryKey
+  })
+}
+
+function openDirect(specId) {
+  void store.openDirectTrade({ specId })
+}
 
 const searchQuery = ref('')
 const onlyIncomplete = ref(true)
@@ -354,6 +449,50 @@ const filteredChallenges = computed(() => {
   padding: 2px;
   height: auto;
   color: var(--text-secondary);
+}
+
+.challenge-row__desc-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-bottom: 8px;
+
+  .challenge-row__desc {
+    margin-bottom: 0;
+  }
+}
+
+.challenge-row__market-ops {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.challenge-subitem-wrap {
+  display: flex;
+  flex-direction: column;
+}
+
+.challenge-subitem__market {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.list-market-btn {
+  padding: 2px 8px;
+  height: 22px;
+  font-size: 11.5px;
+  margin-left: 0 !important;
+}
+
+.list-market-link {
+  padding: 0 2px;
+  height: 20px;
+  font-size: 11px;
+  margin-left: 0 !important;
 }
 
 @media (max-width: 1024px) {

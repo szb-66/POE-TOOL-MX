@@ -22,47 +22,78 @@
       </div>
     </header>
 
-    <!-- 刷图配套行：真实丝线/耗材图标裸显，不套多余内边距外框 -->
+    <!-- 刷图配套行：真实丝线/耗材图标裸显，不套多余内边距外框；点击单品按需查实时挂单与去藏身处 -->
     <div v-if="hasSetupItems" class="wave-setup">
       <div class="wave-setup__items">
-        <span
+        <el-tooltip
           v-for="item in wave.mapSetup.threads"
           :key="item.id"
-          class="setup-item"
-          :title="item.tooltip"
+          :content="threadTooltip(item)"
+          placement="top"
+          :show-after="200"
         >
-          <img
-            v-if="resolveThreadIcon(item.id)"
-            :src="resolveThreadIcon(item.id)"
-            class="setup-item__icon"
-            width="22"
-            height="22"
-            alt=""
-          />
-          <span class="setup-item__label">{{ item.shortLabel }} ×{{ item.count }}</span>
-          <span v-if="item.priceText" class="setup-item__price">{{ item.priceText }}</span>
-        </span>
+          <span
+            class="setup-item is-clickable"
+            :class="{ 'is-active': activeSetupKey === threadAction(item.id)?.queryKey && store.isMarketPanelOpen(activeSetupKey) }"
+            role="button"
+            tabindex="0"
+            @click="handleClickThread(item.id)"
+            @keydown.enter.prevent="handleClickThread(item.id)"
+          >
+            <img
+              v-if="resolveThreadIcon(item.id)"
+              :src="resolveThreadIcon(item.id)"
+              class="setup-item__icon"
+              width="22"
+              height="22"
+              alt=""
+            />
+            <span class="setup-item__label">{{ item.shortLabel }} ×{{ item.count }}</span>
+            <span v-if="item.priceText" class="setup-item__price">{{ item.priceText }}</span>
+          </span>
+        </el-tooltip>
 
-        <span
+        <el-tooltip
           v-for="extra in wave.mapSetup.extras"
           :key="extra.id"
-          class="setup-item"
-          :title="extra.name"
+          :content="consumableTooltip(extra)"
+          placement="top"
+          :show-after="200"
         >
-          <img
-            v-if="resolveConsumableIcon(extra.id)"
-            :src="resolveConsumableIcon(extra.id)"
-            class="setup-item__icon"
-            width="22"
-            height="22"
-            alt=""
-          />
-          <span class="setup-item__label">
-            {{ extra.shortLabel }}<template v-if="extra.count > 1"> ×{{ extra.count }}</template>
+          <span
+            class="setup-item"
+            :class="{
+              'is-clickable': Boolean(consumableAction(extra.id)),
+              'is-active': activeSetupKey === consumableAction(extra.id)?.queryKey && store.isMarketPanelOpen(activeSetupKey)
+            }"
+            :role="consumableAction(extra.id) ? 'button' : undefined"
+            :tabindex="consumableAction(extra.id) ? 0 : undefined"
+            @click="handleClickConsumable(extra.id)"
+            @keydown.enter.prevent="handleClickConsumable(extra.id)"
+          >
+            <img
+              v-if="resolveConsumableIcon(extra.id)"
+              :src="resolveConsumableIcon(extra.id)"
+              class="setup-item__icon"
+              width="22"
+              height="22"
+              alt=""
+            />
+            <span class="setup-item__label">
+              {{ extra.shortLabel }}<template v-if="extra.count > 1"> ×{{ extra.count }}</template>
+            </span>
+            <span v-if="extra.priceText" class="setup-item__price">{{ extra.priceText }}</span>
           </span>
-          <span v-if="extra.priceText" class="setup-item__price">{{ extra.priceText }}</span>
-        </span>
+        </el-tooltip>
       </div>
+
+      <ChallengeMarketResultPanel
+        v-if="activeSetupAction && store.isMarketPanelOpen(activeSetupAction.queryKey)"
+        :query-key="activeSetupAction.queryKey"
+        :spec-id="activeSetupAction.specId"
+        :title="activeSetupAction.title"
+        @open-login="emit('open-login')"
+      />
     </div>
 
     <!-- 成就完成进图前提高亮条：暖金/琥珀左侧强调边条 + 硬门槛胶囊 + 高可读动作要点 -->
@@ -113,6 +144,28 @@
           <span v-if="target.subItems.length === 0" class="wave-target-group__progress">
             {{ target.current }}/{{ target.target }}
           </span>
+
+          <div v-if="targetAction(target.challengeIndex)" class="wave-target-group__actions">
+            <el-button
+              size="small"
+              :type="targetAction(target.challengeIndex).kind === 'strategy' ? 'primary' : ''"
+              plain
+              class="wave-market-btn"
+              :loading="isQueryLoading(targetAction(target.challengeIndex).queryKey)"
+              @click="triggerAction(targetAction(target.challengeIndex))"
+            >
+              {{ targetAction(target.challengeIndex).label }}
+            </el-button>
+            <el-button
+              v-if="targetAction(target.challengeIndex).hasDirectUrl"
+              link
+              size="small"
+              class="wave-market-link"
+              @click="openDirect(targetAction(target.challengeIndex).specId)"
+            >
+              {{ isEn ? 'Trade ↗' : '市集 ↗' }}
+            </el-button>
+          </div>
         </div>
 
         <p
@@ -123,25 +176,67 @@
           {{ target.description }}
         </p>
 
+        <ChallengeMarketResultPanel
+          v-if="targetAction(target.challengeIndex) && store.isMarketPanelOpen(targetAction(target.challengeIndex).queryKey)"
+          :query-key="targetAction(target.challengeIndex).queryKey"
+          :strategy-id="targetAction(target.challengeIndex).strategyId"
+          :spec-id="targetAction(target.challengeIndex).specId"
+          @open-login="emit('open-login')"
+        />
+
         <div v-if="target.subItems.length > 0" class="wave-subitems">
           <div
             v-for="sub in target.subItems"
             :key="sub.id"
-            class="wave-subitem"
-            :class="{ 'is-completed': sub.completed }"
+            class="wave-subitem-wrap"
           >
-            <el-checkbox
-              size="small"
-              :model-value="sub.completed"
-              @update:model-value="(val) => store.toggleSubItem(target.challengeIndex, sub.id, Boolean(val))"
+            <div
+              class="wave-subitem"
+              :class="{ 'is-completed': sub.completed }"
+            >
+              <el-checkbox
+                size="small"
+                :model-value="sub.completed"
+                @update:model-value="(val) => store.toggleSubItem(target.challengeIndex, sub.id, Boolean(val))"
+              />
+              <span class="wave-subitem__text">{{ sub.text }}</span>
+              <span v-if="sub.target > 1" class="wave-subitem__count">
+                {{ sub.current }}/{{ sub.target }}
+                <em v-if="!sub.completed && sub.current > 0" class="wave-subitem__remain">
+                  {{ isEn ? `(${sub.remaining} left)` : `差 ${sub.remaining}` }}
+                </em>
+              </span>
+
+              <div v-if="!sub.completed && subAction(sub.id)" class="wave-subitem__actions">
+                <el-button
+                  v-if="!subAction(sub.id).directOnly"
+                  size="small"
+                  plain
+                  class="wave-market-btn"
+                  :loading="isQueryLoading(subAction(sub.id).queryKey)"
+                  @click="triggerAction(subAction(sub.id))"
+                >
+                  {{ subAction(sub.id).label }}
+                </el-button>
+                <el-button
+                  v-if="subAction(sub.id).hasDirectUrl"
+                  link
+                  size="small"
+                  class="wave-market-link"
+                  @click="openDirect(subAction(sub.id).specId)"
+                >
+                  {{ isEn ? 'Trade ↗' : '市集 ↗' }}
+                </el-button>
+              </div>
+            </div>
+
+            <ChallengeMarketResultPanel
+              v-if="subAction(sub.id) && store.isMarketPanelOpen(subAction(sub.id).queryKey)"
+              :query-key="subAction(sub.id).queryKey"
+              :strategy-id="subAction(sub.id).strategyId"
+              :spec-id="subAction(sub.id).specId"
+              @open-login="emit('open-login')"
             />
-            <span class="wave-subitem__text">{{ sub.text }}</span>
-            <span v-if="sub.target > 1" class="wave-subitem__count">
-              {{ sub.current }}/{{ sub.target }}
-              <em v-if="!sub.completed && sub.current > 0" class="wave-subitem__remain">
-                {{ isEn ? `(${sub.remaining} left)` : `差 ${sub.remaining}` }}
-              </em>
-            </span>
           </div>
         </div>
       </div>
@@ -219,11 +314,18 @@
 </template>
 
 <script setup>
-import { computed } from 'vue'
+import { computed, ref } from 'vue'
 import { Warning } from '@element-plus/icons-vue'
 import { formatCompactChaos } from '../../../../shared/atlasTreeVariantPricing.js'
 import { useChallengesStore } from '@/stores/challenges.js'
+import {
+  getChallengeHeaderMarketAction,
+  getConsumableMarketAction,
+  getSubItemMarketAction,
+  getThreadMarketAction
+} from '../marketActions.js'
 import { resolveConsumableIcon, resolveThreadIcon } from '../threadIcons.js'
+import ChallengeMarketResultPanel from './ChallengeMarketResultPanel.vue'
 
 const props = defineProps({
   wave: {
@@ -236,10 +338,73 @@ const props = defineProps({
   }
 })
 
-const emit = defineEmits(['load-atlas', 'open-overlay', 'copy-url'])
+const emit = defineEmits(['load-atlas', 'open-overlay', 'copy-url', 'open-login'])
 
 const store = useChallengesStore()
 const isEn = computed(() => store.lang === 'en')
+const activeSetupAction = ref(null)
+const activeSetupKey = computed(() => activeSetupAction.value?.queryKey || '')
+const waveScope = computed(() => `wave:${props.wave.id}`)
+
+function threadAction(threadId) {
+  return getThreadMarketAction(threadId, { scope: waveScope.value, isEn: isEn.value })
+}
+
+function consumableAction(consumableId) {
+  return getConsumableMarketAction(consumableId, { scope: waveScope.value, isEn: isEn.value })
+}
+
+function threadTooltip(item) {
+  const base = item.tooltip || item.shortLabel || ''
+  const hint = isEn.value ? 'Click for live listings & Hideout teleport' : '点击查实时挂单与去藏身处'
+  return base ? `${base} · ${hint}` : hint
+}
+
+function consumableTooltip(extra) {
+  const base = extra.name || extra.shortLabel || ''
+  if (!consumableAction(extra.id)) return base
+  const hint = isEn.value ? 'Click for live listings & Hideout teleport' : '点击查实时挂单与去藏身处'
+  return base ? `${base} · ${hint}` : hint
+}
+
+function handleClickThread(threadId) {
+  const action = threadAction(threadId)
+  if (!action) return
+  activeSetupAction.value = action
+  triggerAction(action)
+}
+
+function handleClickConsumable(consumableId) {
+  const action = consumableAction(consumableId)
+  if (!action) return
+  activeSetupAction.value = action
+  triggerAction(action)
+}
+
+function targetAction(challengeIndex) {
+  return getChallengeHeaderMarketAction(challengeIndex, { scope: waveScope.value, isEn: isEn.value })
+}
+
+function subAction(subId) {
+  return getSubItemMarketAction(subId, { scope: waveScope.value, isEn: isEn.value })
+}
+
+function isQueryLoading(queryKey) {
+  return store.getMarketEntry(queryKey)?.status === 'loading'
+}
+
+function triggerAction(action) {
+  if (!action) return
+  void store.runMarketQuery({
+    strategyId: action.strategyId,
+    specId: action.specId,
+    queryKey: action.queryKey
+  })
+}
+
+function openDirect(specId) {
+  void store.openDirectTrade({ specId })
+}
 
 const difficultyTitle = computed(() => {
   const d = props.wave.difficulty || 2
@@ -654,6 +819,52 @@ const activeMechanicSummary = computed(() => {
   gap: 5px;
   font-size: 13px;
   color: var(--text-primary);
+  border-radius: 4px;
+  transition: color 0.14s ease, opacity 0.14s ease;
+
+  &.is-clickable {
+    cursor: pointer;
+
+    &:hover .setup-item__label,
+    &.is-active .setup-item__label {
+      color: var(--brand-color);
+      text-decoration: underline;
+      text-underline-offset: 3px;
+    }
+  }
+}
+
+.wave-target-group__actions {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.wave-subitem-wrap {
+  display: flex;
+  flex-direction: column;
+}
+
+.wave-subitem__actions {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.wave-market-btn {
+  padding: 2px 8px;
+  height: 22px;
+  font-size: 11.5px;
+  margin-left: 0 !important;
+}
+
+.wave-market-link {
+  padding: 0 3px;
+  height: 22px;
+  font-size: 11.5px;
+  margin-left: 0 !important;
 }
 
 .setup-item__icon {

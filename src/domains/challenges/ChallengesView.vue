@@ -93,7 +93,7 @@
       <div v-else class="challenges-split">
         <!-- 左栏（40%）：40 项挑战进度管理 -->
         <div class="challenges-split__left">
-          <ChallengeProgressList />
+          <ChallengeProgressList @open-login="handleOpenWebLogin" />
         </div>
 
         <!-- 右栏（60%）：从易到难动态跟跑指引 -->
@@ -126,6 +126,7 @@
                 :steps="store.quickSteps"
                 @toggle-sub="handleToggleSub"
                 @toggle-challenge="handleToggleChallenge"
+                @open-login="handleOpenWebLogin"
               />
 
               <ChallengeWaveCard
@@ -136,6 +137,7 @@
                 @load-atlas="handleLoadAtlas"
                 @open-overlay="handleOpenOverlay"
                 @copy-url="handleCopyUrl"
+                @open-login="handleOpenWebLogin"
               />
             </div>
           </template>
@@ -153,7 +155,7 @@
 </template>
 
 <script setup>
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import PrimaryPageShell from '@/components/Layout/PrimaryPageShell.vue'
@@ -295,7 +297,12 @@ async function handleCopyUrl(wave) {
 }
 
 onMounted(() => {
+  store.initMarketProgressListener()
   void store.ensureLoaded()
+})
+
+onUnmounted(() => {
+  store.disposeMarketListeners()
 })
 </script>
 
