@@ -54,6 +54,7 @@ const bestiaryScriptPath = path.join(projectRoot, 'src/assets/scripts/bestiary_a
 const bagScriptPath = path.join(projectRoot, 'src/assets/scripts/bag_auto_stash_template.py')
 const builtinTemplatePath = path.join(projectRoot, 'src/assets/images/bestiary-bookmark-template.png')
 const builtinInventoryCrestPath = path.join(projectRoot, 'src/assets/images/bestiary-inventory-crest-template.png')
+const bestiaryClickExamplePath = path.join(projectRoot, 'src/assets/images/title-calibration/bestiary-click-point-example.webp')
 
 function resolveTestPython() {
   const candidates = [
@@ -1122,6 +1123,62 @@ assert ev_custom_empty[-1]["reason"] == "list-empty", f"custom 模式空白羊�
 assert ev_custom_empty[-1]["withdrawnCount"] == 2
 assert drv_custom_empty.steps == 2
 
+# 5j. 真实 PoE 猎魔笔记截图（bestiary-click-point-example.webp）第 1 列左侧装订暗角空白羊皮纸 vs 真实魔物卡片回归
+example_bgr = cv2.imdecode(np.fromfile(${JSON.stringify(bestiaryClickExamplePath)}, dtype=np.uint8), cv2.IMREAD_COLOR)
+assert example_bgr is not None and example_bgr.shape[:2] == (320, 460), f"真实示例图加载异常: {None if example_bgr is None else example_bgr.shape}"
+# 正例：第 1 列带真实左侧书页装订暗角渐变（gray_std≈22, left mean≈95）的空白羊皮纸及全卡尺寸（含中心光标遮挡）
+col1_top_blank = example_bgr[85:107, 35:132]
+col1_bot_blank = example_bgr[231:245, 35:132]
+col1_left_strip = example_bgr[115:185, 35:46]
+col2_blank = example_bgr[240:318, 157:253]
+col3_blank = example_bgr[240:318, 278:374]
+assert bw.is_blank_parchment_patch(col1_top_blank) is True, "第 1 列上方带装订暗角空白羊皮纸必须判 True"
+assert bw._is_uniform_parchment(col1_bot_blank.astype(np.float32)) is True, "第 1 列下方带装订暗角空白羊皮纸必须判 True"
+assert bw._is_uniform_parchment(col1_left_strip.astype(np.float32), min_mean=78.0, min_right_mean=78.0) is True, "第 1 列左暗角条带必须判 True"
+assert bw.is_blank_parchment_patch(col2_blank) is True, "第 2 列空白羊皮纸必须判 True"
+assert bw.is_blank_parchment_patch(col3_blank) is True, "第 3 列空白羊皮纸必须判 True"
+col1_full_blank = cv2.resize(example_bgr[85:107, 31:136], (174, 190), interpolation=cv2.INTER_LINEAR)
+assert bw.is_blank_parchment_patch(col1_full_blank) is True, "第 1 列整卡尺寸带真实左侧暗角空白羊皮纸必须判 True"
+col1_full_blank_cursor = col1_full_blank.copy()
+col1_full_blank_cursor[80:110, 72:102] = (20, 20, 20)
+assert bw.is_blank_parchment_patch(col1_full_blank_cursor) is True, "第 1 列带真实左侧暗角且中心叠光标的空白羊皮纸必须判 True"
+
+# 反例：真实魔物卡片（整卡与名称框）、纯暗屏与高饱和色块均必须判 False
+assert bw.is_blank_parchment_patch(example_bgr[111:228, 31:136]) is False, "真实魔物卡片 1 整卡必须判 False"
+assert bw.is_blank_parchment_patch(example_bgr[192:228, 35:132]) is False, "真实魔物卡片 1 名称框必须判 False"
+assert bw.is_blank_parchment_patch(example_bgr[111:228, 153:258]) is False, "真实魔物卡片 2 整卡必须判 False"
+assert bw.is_blank_parchment_patch(example_bgr[192:228, 157:253]) is False, "真实魔物卡片 2 名称框必须判 False"
+assert bw.is_blank_parchment_patch(example_bgr[111:228, 274:379]) is False, "真实魔物卡片 3 整卡必须判 False"
+assert bw.is_blank_parchment_patch(np.full((190, 174, 3), (30, 32, 35), dtype=np.uint8)) is False, "纯暗屏必须判 False"
+assert bw.is_blank_parchment_patch(np.full((190, 174, 3), (220, 140, 40), dtype=np.uint8)) is False, "高饱和蓝色界面必须判 False"
+
+# 端到端回归：default 模式在第 2 只取完后变为真实第 1 列带暗角空白羊皮纸，必须立刻报 completed: list-empty（零多余点击）
+class RealVignetteCapturer(FakeCapturer):
+    def _render_card(self, h, w):
+        if self.blank_card_after is not None and self.sealed_count >= self.blank_card_after:
+            blank = cv2.resize(example_bgr[85:107, 31:136], (w, h), interpolation=cv2.INTER_LINEAR)
+            if self.cursor_overlay_on_blank and h >= 64 and w >= 64:
+                cy, cx = h // 2, w // 2
+                blank[cy - 10:cy + 10, cx - 10:cx + 10] = (20, 20, 20)
+            return cv2.cvtColor(blank, cv2.COLOR_BGR2BGRA)
+        real_cards = [
+            example_bgr[111:228, 31:136],
+            example_bgr[111:228, 153:258],
+            example_bgr[111:228, 274:379],
+        ]
+        card = cv2.resize(real_cards[self.card_epoch % len(real_cards)], (w, h), interpolation=cv2.INTER_LINEAR)
+        return cv2.cvtColor(card, cv2.COLOR_BGR2BGRA)
+
+code_real_empty, ev_real_empty, drv_real_empty, _ = run_case(
+    [(0, 0), (0, 1), (0, 2), (0, 3)],
+    lambda clk: RealVignetteCapturer(clk, succeed_seals=2, blank_card_after=2, cursor_overlay_on_blank=True),
+)
+assert code_real_empty == 0, f"真实第 1 列书页暗角取空应正常完成而非误报 seal-unconfirmed: {ev_real_empty}"
+assert ev_real_empty[-1]["event"] == "completed"
+assert ev_real_empty[-1]["reason"] == "list-empty"
+assert ev_real_empty[-1]["withdrawnCount"] == 2
+assert drv_real_empty.steps == 2 and drv_real_empty.left_clicks == 2, f"取空后不得多余点击: ctrl={drv_real_empty.steps}, left={drv_real_empty.left_clicks}"
+
 # 6. 运行中游戏失焦：立即停止并在 finally 释放 Ctrl 键
 fg_state = [True]
 drv4_holder = [None]
@@ -1301,10 +1358,11 @@ assert bw.is_inventory_grid_lines_present(noisy_scene) is False, "随机杂乱�
 
 print("PYTHON_BESTIARY_CHECKS_OK")
 `
-  const result = spawnSync(runtimePython, ['-c', pyCode], {
+  const result = spawnSync(runtimePython, ['-'], {
     cwd: projectRoot,
+    input: pyCode,
     encoding: 'utf8'
   })
-  assert.equal(result.status, 0, `Python tests failed:\nSTDOUT:\n${result.stdout}\nSTDERR:\n${result.stderr}`)
+  assert.equal(result.status, 0, `Python tests failed:\nERROR:\n${result.error}\nSTDOUT:\n${result.stdout}\nSTDERR:\n${result.stderr}`)
   assert.match(result.stdout, /PYTHON_BESTIARY_CHECKS_OK/)
 })

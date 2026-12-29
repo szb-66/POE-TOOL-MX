@@ -390,6 +390,7 @@ def slot_is_occupied(slot_bgr, classifier=None, *, empty_prob_threshold=SLOT_OCC
         except Exception:
             pass
     try:
+        bag.ensure_scan_vision_dependencies()
         empty_set = bag._classify_empty_slots_heuristic(bgr, 1, 1, margin_ratio=0.0)
         return (0, 0) not in empty_set
     except Exception:
@@ -504,18 +505,40 @@ def card_frame_changed(
     return False
 
 
-def _is_uniform_parchment(arr):
+def _is_uniform_parchment(arr, *, min_mean=100.0, min_right_mean=115.0):
+    """判定局部区域是否为无文字/无魔物轮廓的空白羊皮纸：
+    通过去除 1D 平滑光照渐变兼容第 1 列左侧书页装订暗角阴影，并联合去趋势残差标准差、
+    平均梯度、95 分位边缘强度与低饱和暖灰特征过滤魔物卡片与非羊皮纸画面。
+    """
     if arr is None or arr.ndim != 3 or arr.shape[0] < 4 or arr.shape[1] < 4 or arr.shape[2] < 3:
         return False
     b, g, r = arr[:, :, 0], arr[:, :, 1], arr[:, :, 2]
     gray = 0.114 * b + 0.587 * g + 0.299 * r
     gray_mean = float(gray.mean())
-    gray_std = float(gray.std())
-    gx = float(np.abs(np.diff(gray, axis=1)).mean()) if gray.shape[1] > 1 else 0.0
-    gy = float(np.abs(np.diff(gray, axis=0)).mean()) if gray.shape[0] > 1 else 0.0
-    grad = gx + gy
-    # 魔物列表空白羊皮纸均值约 130~210、标准差极低(<13)且几乎无边缘梯度(<5.5)
-    return gray_mean >= 105.0 and gray_std < 13.0 and grad < 5.5
+    right_half = gray[:, gray.shape[1] // 2:]
+    right_mean = float(right_half.mean()) if right_half.size > 0 else gray_mean
+    if gray_mean < float(min_mean) or right_mean < float(min_right_mean):
+        return False
+
+    # 羊皮纸呈低饱和暖灰特征（R 略高于 B，整体彩度低），过滤高饱和/偏冷非羊皮纸界面
+    cmax = np.maximum(np.maximum(r, g), b)
+    cmin = np.minimum(np.minimum(r, g), b)
+    if float((cmax - cmin).mean()) > 55.0 or float((r - b).mean()) < -6.0:
+        return False
+
+    # 去除 1D 平滑光照渐变（行/列均值去趋势），保留 2D 文字笔画/边框/魔物轮廓
+    residual = gray - gray.mean(axis=0, keepdims=True) - gray.mean(axis=1, keepdims=True) + gray_mean
+    detrend_std = float(residual.std())
+    gx = np.abs(np.diff(gray, axis=1))
+    gy = np.abs(np.diff(gray, axis=0))
+    grad = (float(gx.mean()) if gx.size > 0 else 0.0) + (float(gy.mean()) if gy.size > 0 else 0.0)
+    edge_mag = np.zeros_like(gray)
+    if gx.size > 0:
+        edge_mag[:, :-1] += gx
+    if gy.size > 0:
+        edge_mag[:-1, :] += gy
+    edge_p95 = float(np.percentile(edge_mag, 95))
+    return detrend_std < 8.0 and grad < 5.5 and edge_p95 < 16.0
 
 
 def is_blank_parchment_patch(patch_bgr):
@@ -541,7 +564,7 @@ def is_blank_parchment_patch(patch_bgr):
         right_x0 = min(nx1 - 4, int(round(w * 0.74)))
         return (
             _is_uniform_parchment(arr[top_y0:top_y1, nx0:nx1])
-            and _is_uniform_parchment(arr[top_y0:ny0, nx0:left_x1])
+            and _is_uniform_parchment(arr[top_y0:ny0, nx0:left_x1], min_mean=78.0, min_right_mean=78.0)
             and _is_uniform_parchment(arr[top_y0:ny0, right_x0:nx1])
         )
     return _is_uniform_parchment(arr)
