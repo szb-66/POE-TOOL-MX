@@ -98,6 +98,7 @@ import { ValuableBasesService, resolveValuableBasesPaths } from '../modules/valu
 import { BossProfitService, resolveBossProfitCacheFile } from '../modules/bossProfit/service.js'
 import { AtlasTreeVariantMarketService } from '../modules/atlasTree/variantMarketService.js'
 import { ChallengeSyncService } from '../modules/challenges/syncService.js'
+import { ChallengeMarketQueryService } from '../modules/challenges/marketQueryService.js'
 import { WINDOW_TITLES, resolveAppIcon } from '../modules/window/createAppWindow.js'
 import { TradeBrowserWindowManager } from '../modules/window/tradeBrowserWindow.js'
 import { installExternalLinkPolicy } from '../modules/window/externalLinks.js'
@@ -202,6 +203,7 @@ export async function createServices({
     bossProfitService: null,
     atlasTreeVariantMarketService: null,
     challengeSyncService: null,
+    challengeMarketQueryService: null,
     sanctumService: null,
     sanctumOverlay: null,
     sanctumControlOverlay: null,
@@ -1066,8 +1068,23 @@ export async function createServices({
     parentWindow: getMainWindow,
     server: serverMode.server
   })
+  container.challengeMarketQueryService = new ChallengeMarketQueryService({
+    server: serverMode.server,
+    tradeClient: priceCheckClient,
+    auth: chaosAuth,
+    priceCheckService: container.priceCheckService,
+    cnPriceDbProvider: sharedCnPriceDbProvider,
+    poeNinjaPriceProvider: sharedPoeNinjaPriceProvider,
+    getLeague: () => (
+      String(container.accountLeague || '').trim()
+      || String(container.priceCheckService?.getStatus?.()?.league || '').trim()
+      || String(container.stashValuationService?.getState?.()?.league || '').trim()
+    ),
+    shell
+  })
   app.once('will-quit', () => {
     container.challengeSyncService?.dispose?.()
+    container.challengeMarketQueryService?.dispose?.()
   })
   if (sharedPoeNinjaPriceProvider) {
     container.priceCheckService?.setLocalPriceProvider?.({

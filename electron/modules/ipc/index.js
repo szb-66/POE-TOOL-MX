@@ -192,6 +192,11 @@ export function registerIpcHandlers(dependencies) {
   if (dependencies.valuableBases) registerValuableBasesHandlers(dependencies.valuableBases, { getMainWindow, onboardingTelemetry })
   if (dependencies.bossProfit) registerBossProfitHandlers(dependencies.bossProfit, { onboardingTelemetry })
   if (dependencies.atlasTreeVariantMarket) registerAtlasTreeHandlers(dependencies.atlasTreeVariantMarket, { getMainWindow })
-  if (dependencies.challengeSync) registerChallengeHandlers(dependencies.challengeSync)
+  if (dependencies.challengeSync || dependencies.challengeMarket) {
+    registerChallengeHandlers(dependencies.challengeSync, {
+      marketQueryService: dependencies.challengeMarket,
+      getMainWindow
+    })
+  }
   return { system }
 }

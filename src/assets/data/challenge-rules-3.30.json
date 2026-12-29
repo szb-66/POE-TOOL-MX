@@ -990,8 +990,8 @@
       "mapFilter": null,
       "atlasBinding": null,
       "synergyLinks": [],
-      "tipCn": "3 张同图 T15 换 T16；3 张任意传奇装备/配方换传奇；全套同势力稀有装换崇高碎片/势力物；5 件同底材同势力换势力底材。",
-      "tipEn": "Vendor 3 identical T15s for T16; 5 same-base influenced items for influenced item; unique vendor recipe; full influenced set for Exalted Shards/Orb.",
+      "tipCn": "3 张同图 T15 换 T16；3 件相同未腐化非秽生传奇卖商店重 roll（或西里的嗜血之矢/专注战斗/宵晓等固定配方）；1 件老势力项链+红/绿/蓝技能石换同势力黑曜护身符（勿用 5 合 1，不继承势力）；全套同种经典老势力稀有装卖商店换整颗崇高石（古灵不算）。",
+      "tipEn": "Vendor 3 identical T15s for T16; 3 identical uncorrupted non-Foulborn Uniques (or fixed recipes like Hyrri's Bite/Combat Focus/Duskdawn); 1 classic-influenced amulet + R/G/B gems for an influenced Onyx Amulet (5-to-1 strips influence); full same classic-influence rare set for an Exalted Orb (Eldritch excluded).",
       "subRules": [
         {
           "subId": "20.1",
@@ -1004,22 +1004,22 @@
           "subId": "20.2",
           "mechanicId": null,
           "difficulty": 1,
-          "tipCn": "3 件同名传奇装备卖商店换新传奇（或任意传奇配方）",
-          "tipEn": "Vendor 3 identical Uniques (or any Unique vendor recipe)"
+          "tipCn": "3 件相同未腐化非秽生传奇卖商店重 roll，或用低价固定传奇配方（如西里的嗜血之矢 / 专注战斗 / 宵晓等）",
+          "tipEn": "Vendor 3 identical uncorrupted non-Foulborn Uniques to reroll, or use a cheap fixed recipe (Hyrri's Bite / Combat Focus / Duskdawn)"
         },
         {
           "subId": "20.3",
           "mechanicId": null,
           "difficulty": 1,
-          "tipCn": "5 件同底材同势力稀有装备卖商店换势力底材",
-          "tipEn": "Vendor 5 rare items of the same base and influence"
+          "tipCn": "1 件任意老势力项链（可腐化）+ 红/绿/蓝 NPC 技能石 → 同势力黑曜护身符，或老势力武器 + 磨刀石 + 素布腰带（注意：5 件同底材不继承势力，无法完成本项）",
+          "tipEn": "1 classic-influenced amulet (corrupted OK) + R/G/B NPC gems -> influenced Onyx Amulet, or uncorrupted unsplit influenced weapon + Whetstone + Rustic Sash (Note: 5-to-1 strips influence and will NOT complete this)"
         },
         {
           "subId": "20.4",
           "mechanicId": null,
           "difficulty": 2,
-          "tipCn": "全套同势力稀有装备卖商店换崇高石 / 崇高碎片",
-          "tipEn": "Vendor a full set of same-influence rare gear"
+          "tipCn": "全套同一种经典老势力稀有装备卖商店换整颗崇高石（6 老势力任选其一，古灵不算，已鉴定即可）",
+          "tipEn": "Vendor a full rare set of the same classic influence for an Exalted Orb (any of the 6 classic influences, Eldritch excluded, identified is fine)"
         }
       ]
     },

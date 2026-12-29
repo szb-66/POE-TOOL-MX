@@ -162,6 +162,7 @@ export function registerAllIpc({ BrowserWindow, ipcMain, lifecycle, services }) 
     bossProfit: services.bossProfitService,
     atlasTreeVariantMarket: services.atlasTreeVariantMarketService,
     challengeSync: services.challengeSyncService,
+    challengeMarket: services.challengeMarketQueryService,
     window: windowManager,
     python: { ...pythonManager, ...pythonDetector },
     fileWatcher,

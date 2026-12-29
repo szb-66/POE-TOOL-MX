@@ -1,0 +1,640 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+import {
+  resolveChallengeTradeStatus,
+  CLASSIC_INFLUENCES,
+  CH23_UNIQUE_MAPS,
+  CH22_VISCERA_ITEMS,
+  findChallengeItemSpec,
+  getMarketSpecForSubItem,
+  getMarketSpecForThread,
+  buildTradeQueryPayload,
+  buildDirectTradeUrl,
+  summarizePurchaseListings
+} from '../shared/challengeMarketSpecs.js'
+import { ChallengeMarketQueryService } from '../electron/modules/challenges/marketQueryService.js'
+import { CHAOS_ERROR_CODES, ChaosRecipeError } from '../electron/modules/chaosRecipe/errors.js'
+import { serverChannelFailure } from '../electron/modules/app/serverIpcPolicy.js'
+import { serverContext } from '../shared/serverMode.js'
+
+const ROOT_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
+
+function makeListingEntry(id, amount, currency = 'chaos', {
+  seller = `seller_${id}`,
+  itemName = '测试物品',
+  hideoutToken = `htok_${id}`,
+  whisperToken = `wtok_${id}`,
+  method = 'securable'
+} = {}) {
+  return {
+    id,
+    item: { name: itemName, typeLine: '底材' },
+    listing: {
+      method,
+      indexed: '2026-12-29T12:00:00Z',
+      hideout_token: hideoutToken,
+      whisper_token: whisperToken,
+      whisper: `@${seller} Hi, I would like to buy your ${itemName}`,
+      account: { name: seller, lastCharacterName: `${seller}_char` },
+      price: { amount, currency }
+    }
+  }
+}
+
+function createMockTradeClient(handler) {
+  const searchCalls = []
+  const fetchCalls = []
+  const travelCalls = []
+  let seq = 0
+
+  return {
+    searchCalls,
+    fetchCalls,
+    travelCalls,
+    getRecommendedDelayMs: () => 0,
+    async search(league, query, opts) {
+      seq += 1
+      searchCalls.push({ league, query, seq })
+      return await handler.search({ league, query, seq, opts })
+    },
+    async fetch(queryId, ids, opts) {
+      fetchCalls.push({ queryId, ids })
+      return await handler.fetch({ queryId, ids, opts })
+    },
+    async travelToHideout(token, opts) {
+      travelCalls.push({ token })
+      if (typeof handler.travelToHideout === 'function') {
+        return await handler.travelToHideout(token, opts)
+      }
+      return { success: true }
+    }
+  }
+}
+
+function createMockL1Catalog(overrides = {}) {
+  return {
+    provider: 'cn-price-db',
+    league: 'S30巫会赛季',
+    chaosPerDivine: 150,
+    updatedAt: '2026-12-29T12:00:00Z',
+    indexes: {
+      exactByName: {
+        'the warden': { chaosValue: 0.5 },
+        '典狱长': { chaosValue: 0.5 },
+        'the gentleman': { chaosValue: 0.4 },
+        '绅士之风': { chaosValue: 0.4 },
+        'the explorer': { chaosValue: 0.5 },
+        '探险家': { chaosValue: 0.5 },
+        'the throne': { chaosValue: 1.5 },
+        '王座': { chaosValue: 1.5 },
+        'lingering remnants': { chaosValue: 1 },
+        '稍纵即逝': { chaosValue: 1 },
+        '污秽护甲片': { chaosValue: 0.5 },
+        "tainted armourer's scrap": { chaosValue: 0.5 },
+        '污秽磨刀石': { chaosValue: 0.7 },
+        '污秽幻色石': { chaosValue: 1.2 },
+        '污秽工匠石': { chaosValue: 2 },
+        '污秽链结石': { chaosValue: 5 },
+        '机会石': { chaosValue: 0.1 },
+        '重铸石': { chaosValue: 0.2 },
+        '神圣石': { chaosValue: 150 },
+        '卡兰德的魔镜': { chaosValue: 50000 },
+        '咆哮的邀请': { chaosValue: 80 },
+        '炽焰的邀请': { chaosValue: 90 },
+        '贤主敕令': { chaosValue: 120 },
+        '寰宇碎片': { chaosValue: 30 },
+        '焚焰碎片': { chaosValue: 25 },
+        '灭界碎片': { chaosValue: 20 },
+        '谒王之约': { chaosValue: 100 },
+        '神圣之花': { chaosValue: 40 },
+        '梦魇拟像': { chaosValue: 35 },
+        '虫脑腺体': { chaosValue: 60 },
+        '仪式丝线': { chaosValue: 1.5 },
+        ...(overrides.exactByName || {})
+      },
+      uniques: {
+        '苦行之履': [{ name: '苦行之履', baseType: '羊毛之鞋', chaosValue: 1, links: 0, corrupted: false, listingCount: 60 }],
+        '金缕帽': [{ name: '金缕帽', baseType: '革帽', chaosValue: 1, links: 0, corrupted: false, listingCount: 55 }],
+        '日耀之影': [{ name: '日耀之影', baseType: '贤者法杖', chaosValue: 2, links: 0, corrupted: false, listingCount: 30 }],
+        '月影之耀': [{ name: '月影之耀', baseType: '斗士盾', chaosValue: 2, links: 0, corrupted: false, listingCount: 30 }],
+        ...(overrides.uniques || {})
+      },
+      uniqueMaps: {
+        '阿兹里的秘宝库': [{ name: '阿兹里的秘宝库', chaosValue: 3, corrupted: false }],
+        '混沌之渊': [{ name: '混沌之渊', chaosValue: 4, corrupted: false }],
+        '塞尔.布雷德狼穴': [{ name: '塞尔.布雷德狼穴', chaosValue: 6, corrupted: false }],
+        '多利亚尼的迷城': [{ name: '多利亚尼的迷城', chaosValue: 180, corrupted: false }],
+        '元帅殿堂': [{ name: '元帅殿堂', chaosValue: 200, corrupted: false }],
+        'hall of grandmasters': [{ name: 'Hall of Grandmasters', chaosValue: 200, corrupted: false }],
+        '脑层': [{ name: '脑层', chaosValue: 110, corrupted: false }],
+        ...(overrides.uniqueMaps || {})
+      },
+      maps: {},
+      gems: {}
+    }
+  }
+}
+
+test('challenge-rules-3.30.json #20 过期文案纠偏与避坑说明核验', () => {
+  const rulesDoc = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, 'src/assets/data/challenge-rules-3.30.json'), 'utf8'))
+  const ch20 = rulesDoc.rules.find((r) => r.index === 20)
+  assert.ok(ch20)
+  const sub202 = ch20.subRules.find((s) => s.subId === '20.2')
+  const sub203 = ch20.subRules.find((s) => s.subId === '20.3')
+  const sub204 = ch20.subRules.find((s) => s.subId === '20.4')
+
+  assert.match(sub202.tipCn, /未腐化非秽生传奇/)
+  assert.match(sub202.tipCn, /西里的嗜血之矢/)
+  assert.match(sub203.tipCn, /老势力项链/)
+  assert.match(sub203.tipCn, /5 件同底材不继承势力/)
+  assert.match(sub204.tipCn, /整颗崇高石/)
+  assert.match(sub204.tipCn, /古灵不算/)
+  assert.doesNotMatch(sub204.tipCn, /崇高碎片/)
+})
+
+test('#20.2 传奇配方比价：排除秽生与腐化、3 合 1 跳第 1 条防钓鱼单并提取去藏身处凭证', async () => {
+  const mockCatalog = createMockL1Catalog()
+  const tradeClient = createMockTradeClient({
+    search({ seq }) {
+      return { id: `q202_${seq}`, total: 20, result: ['l0', 'l1', 'l2', 'l3', 'l4', 'l5'] }
+    },
+    fetch({ queryId }) {
+      // 第一条 0.5C 疑似钓鱼单，索引 1..3 为真实价格 2C, 2C, 3C
+      if (queryId === 'q202_1') {
+        return {
+          result: [
+            makeListingEntry('l0', 0.5, 'chaos', { seller: 'fixer', itemName: '苦行之履', hideoutToken: 'ht_fix' }),
+            makeListingEntry('l1', 2, 'chaos', { seller: 'real1', itemName: '苦行之履', hideoutToken: 'ht_real1' }),
+            makeListingEntry('l2', 2, 'chaos', { seller: 'real2', itemName: '苦行之履', hideoutToken: 'ht_real2' }),
+            makeListingEntry('l3', 3, 'chaos', { seller: 'real3', itemName: '苦行之履', hideoutToken: 'ht_real3' }),
+            makeListingEntry('l4', 4, 'chaos', { seller: 'real4', itemName: '苦行之履', hideoutToken: 'ht_real4' })
+          ]
+        }
+      }
+      // 西里的嗜血之矢：箭雨 >=1Q 真实价 1C
+      if (queryId === 'q202_2') {
+        return {
+          result: [
+            makeListingEntry('l0', 1, 'chaos', { seller: 'g0', itemName: '箭雨', hideoutToken: 'ht_g0' }),
+            makeListingEntry('l1', 1, 'chaos', { seller: 'g1', itemName: '箭雨', hideoutToken: 'ht_g1' }),
+            makeListingEntry('l2', 1, 'chaos', { seller: 'g2', itemName: '箭雨', hideoutToken: 'ht_g2' }),
+            makeListingEntry('l3', 2, 'chaos', { seller: 'g3', itemName: '箭雨', hideoutToken: 'ht_g3' }),
+            makeListingEntry('l4', 2, 'chaos', { seller: 'g4', itemName: '箭雨', hideoutToken: 'ht_g4' })
+          ]
+        }
+      }
+      return {
+        result: [
+          makeListingEntry('l0', 3, 'chaos', { seller: 'p0', hideoutToken: 'ht_p0' }),
+          makeListingEntry('l1', 3, 'chaos', { seller: 'p1', hideoutToken: 'ht_p1' }),
+          makeListingEntry('l2', 4, 'chaos', { seller: 'p2', hideoutToken: 'ht_p2' }),
+          makeListingEntry('l3', 4, 'chaos', { seller: 'p3', hideoutToken: 'ht_p3' }),
+          makeListingEntry('l4', 5, 'chaos', { seller: 'p4', hideoutToken: 'ht_p4' })
+        ]
+      }
+    }
+  })
+
+  const service = new ChallengeMarketQueryService({
+    server: { id: 'cn', label: '国服', origin: 'https://poe.game.qq.com' },
+    tradeClient,
+    auth: { getStatus: () => ({ authenticated: true, league: 'S30巫会赛季', accountName: 'my_acct' }) },
+    cnPriceDbProvider: { getCachedCatalogSync: () => mockCatalog },
+    waitImpl: async () => {}
+  })
+
+  const res = await service.runMarketQuery({ strategyId: 'ch20_unique' })
+  assert.equal(res.ok, true)
+  assert.equal(res.recipes.length, 3)
+
+  // 验证第一个 3 合 1 请求包含 corrupted: false + mutated: false + status: securable
+  const threeForOneCall = tradeClient.searchCalls[0]
+  assert.equal(threeForOneCall.query.query.status.option, 'securable')
+  assert.equal(threeForOneCall.query.query.filters.misc_filters.filters.corrupted.option, 'false')
+  assert.equal(threeForOneCall.query.query.filters.misc_filters.filters.mutated.option, 'false')
+
+  // 验证 3 合 1 跳过了第 1 条 0.5C 钓鱼单，取索引 1..3 之和 = 2 + 2 + 3 = 7C
+  const threeForOneRecipe = res.recipes.find((r) => r.type === 'three_for_one')
+  assert.equal(threeForOneRecipe.totalChaos, 7)
+  assert.equal(threeForOneRecipe.parts[0].suspectedPriceFix, true)
+  assert.equal(threeForOneRecipe.parts[0].listings.length, 5)
+  assert.equal(threeForOneRecipe.parts[0].listings[1].hideoutToken, 'ht_real1')
+  assert.equal(threeForOneRecipe.parts[0].listings[1].canTeleport, true)
+
+  // 验证最便宜的是西里的嗜血之矢（1 + 0.5 = 1.5C）排在第一位
+  assert.equal(res.recipes[0].id, 'hyrris_bite')
+  assert.equal(res.recipes[0].totalChaos, 1.5)
+})
+
+test('#20.3 势力物品纠偏：严格仅 2 次 search、6 老势力 count min 1 排除古灵并含避坑提示', async () => {
+  const tradeClient = createMockTradeClient({
+    search({ seq }) {
+      return { id: `q203_${seq}`, total: 50, result: ['a1', 'a2', 'a3', 'a4', 'a5'] }
+    },
+    fetch({ queryId }) {
+      const price = queryId === 'q203_1' ? 1 : 2
+      return {
+        result: [1, 2, 3, 4, 5].map((n) => makeListingEntry(`a${n}`, price, 'chaos', { hideoutToken: `ht_${queryId}_${n}` }))
+      }
+    }
+  })
+
+  const service = new ChallengeMarketQueryService({
+    server: { id: 'cn', label: '国服', origin: 'https://poe.game.qq.com' },
+    tradeClient,
+    auth: { getStatus: () => ({ authenticated: true, league: 'S30巫会赛季', accountName: '' }) },
+    waitImpl: async () => {}
+  })
+
+  const res = await service.runMarketQuery({ strategyId: 'ch20_influence' })
+  assert.equal(res.ok, true)
+  assert.equal(tradeClient.searchCalls.length, 2, '仅应发出 2 次官方市集 search')
+  assert.match(res.pitfallWarning, /5 件同底材/)
+
+  // 校验两次查询均用 6 老势力 count min 1（不含古灵）
+  for (const call of tradeClient.searchCalls) {
+    const statGroup = call.query.query.stats[0]
+    assert.equal(statGroup.type, 'count')
+    assert.equal(statGroup.value.min, 1)
+    assert.equal(statGroup.filters.length, 6)
+    const ids = statGroup.filters.map((f) => f.id)
+    assert.deepEqual(ids, CLASSIC_INFLUENCES.map((i) => i.statId))
+  }
+  // 第 2 次武器查询必须限定未腐化未分裂
+  const weaponMisc = tradeClient.searchCalls[1].query.query.filters.misc_filters.filters
+  assert.equal(weaponMisc.corrupted.option, 'false')
+  assert.equal(weaponMisc.split.option, 'false')
+
+  // 项链 1C 排在武器 2C 前面，且透出 hideoutToken
+  assert.equal(res.recipes[0].id, 'influenced_onyx_amulet')
+  assert.equal(res.recipes[0].totalChaos, 1)
+  assert.equal(res.recipes[0].parts[0].listings[0].hideoutToken, 'ht_q203_1_1')
+})
+
+test('#20.4 同势力稀有套装：两阶段剪枝 Top 2（~22 次 << 48 次）、specificInfluence 单点 8 次独查、取消与分段进度', async () => {
+  const amuletPrices = {
+    'pseudo.pseudo_has_shaper_influence': 10,
+    'pseudo.pseudo_has_elder_influence': 2,
+    'pseudo.pseudo_has_crusader_influence': 3,
+    'pseudo.pseudo_has_redeemer_influence': 4,
+    'pseudo.pseudo_has_hunter_influence': 15,
+    'pseudo.pseudo_has_warlord_influence': 20
+  }
+  const slotPriceByCat = {
+    'accessory.ring': 2,
+    'accessory.belt': 2,
+    'armour.chest': 1,
+    'armour.helmet': 1,
+    'armour.gloves': 1,
+    'armour.boots': 1,
+    'weapon.two': 2
+  }
+
+  const queryMeta = new Map()
+  const tradeClient = createMockTradeClient({
+    search({ query, seq }) {
+      const id = `q204_${seq}`
+      queryMeta.set(id, query)
+      return { id, total: 10, result: ['i1', 'i2', 'i3', 'i4', 'i5'] }
+    },
+    fetch({ queryId }) {
+      const q = queryMeta.get(queryId)
+      const statId = q.query.stats[0].filters[0].id
+      const cat = q.query.filters.type_filters.filters.category.option
+      const price = cat === 'accessory.amulet' ? (amuletPrices[statId] || 5) : (slotPriceByCat[cat] || 2)
+      return {
+        result: [1, 2, 3, 4, 5].map((n) => makeListingEntry(`i${n}`, price, 'chaos', { hideoutToken: `ht_${queryId}_${n}` }))
+      }
+    }
+  })
+
+  const service = new ChallengeMarketQueryService({
+    server: { id: 'cn', label: '国服', origin: 'https://poe.game.qq.com' },
+    tradeClient,
+    auth: { getStatus: () => ({ authenticated: true, league: 'S30巫会赛季', accountName: '' }) },
+    waitImpl: async () => {}
+  })
+
+  const progressEvents = []
+  const res = await service.runMarketQuery({
+    strategyId: 'ch20_influenced_set',
+    onProgress: (ev) => progressEvents.push(ev)
+  })
+  assert.equal(res.ok, true)
+  assert.equal(res.mode, 'pruned_top2')
+  // 6 项链 + 3*(戒指+腰带)=6 + 2*5=10 = 22 次 search（远低于 48 次）
+  assert.equal(tradeClient.searchCalls.length, 22)
+  assert.equal(res.sets.length, 2)
+  assert.equal(res.sets[0].influenceKey, 'elder')
+  assert.equal(res.sets[0].complete, true)
+  assert.equal(res.sets[0].slots.length, 8)
+  // elder 总价 = 2(项链) + 4(2戒指) + 2(腰带) + 4(4防具) + 2(双手武器) = 14C
+  assert.equal(res.sets[0].totalChaos, 14)
+  assert.equal(res.sets[1].influenceKey, 'crusader')
+  assert.ok(progressEvents.some((e) => e.stage === 'bottleneck_amulet'))
+  assert.ok(progressEvents.some((e) => e.stage === 'bottleneck_accessories'))
+  assert.ok(progressEvents.some((e) => e.stage === 'remaining_slots'))
+
+  // 测试 specificInfluence 单点独查（仅 8 次 search）
+  const beforeSingle = tradeClient.searchCalls.length
+  const singleRes = await service.runMarketQuery({
+    strategyId: 'ch20_influenced_set',
+    specificInfluence: 'warlord'
+  })
+  assert.equal(singleRes.ok, true)
+  assert.equal(singleRes.mode, 'single')
+  assert.equal(tradeClient.searchCalls.length - beforeSingle, 8)
+  assert.equal(singleRes.sets.length, 1)
+  assert.equal(singleRes.sets[0].influenceKey, 'warlord')
+
+  // 测试中途取消（第 3 次 search 后 cancelQuery）
+  let cancelCount = 0
+  const cancelClient = createMockTradeClient({
+    async search({ seq, opts }) {
+      cancelCount += 1
+      if (cancelCount === 3) {
+        cancelService.cancelQuery('ch20_influenced_set')
+        if (opts?.signal?.aborted) throw new DOMException('Aborted', 'AbortError')
+      }
+      return { id: `qc_${seq}`, total: 5, result: ['c1', 'c2', 'c3'] }
+    },
+    async fetch() {
+      return { result: [1, 2, 3].map((n) => makeListingEntry(`c${n}`, 2, 'chaos')) }
+    }
+  })
+  const cancelService = new ChallengeMarketQueryService({
+    server: { id: 'cn', label: '国服', origin: 'https://poe.game.qq.com' },
+    tradeClient: cancelClient,
+    auth: { getStatus: () => ({ authenticated: true, league: 'S30巫会赛季', accountName: '' }) },
+    waitImpl: async () => {}
+  })
+  const cancelledRes = await cancelService.runMarketQuery({ strategyId: 'ch20_influenced_set' })
+  assert.equal(cancelledRes.ok, false)
+  assert.equal(cancelledRes.code, 'CANCELLED')
+  assert.ok(cancelledRes.partialResult?.screenedInfluences?.length >= 1, '取消时应保留已查到的局部结果')
+})
+
+test('#19/#25 腐化卡、#23 传奇图译名纠偏与过滤、#28/#34/#39 Boss 门票复用与 #37 T17 不传 map_tier: 17', async () => {
+  const mockCatalog = createMockL1Catalog()
+  const tradeClient = createMockTradeClient({
+    search({ seq }) {
+      return { id: `qm_${seq}`, total: 8, result: ['x1', 'x2', 'x3', 'x4', 'x5'] }
+    },
+    fetch({ queryId }) {
+      return {
+        result: [1, 2, 3, 4, 5].map((n) => makeListingEntry(`x${n}`, 1, 'chaos', { hideoutToken: `ht_${queryId}_${n}` }))
+      }
+    }
+  })
+
+  const cnService = new ChallengeMarketQueryService({
+    server: { id: 'cn', label: '国服', origin: 'https://poe.game.qq.com' },
+    tradeClient,
+    auth: { getStatus: () => ({ authenticated: true, league: 'S30巫会赛季', accountName: '' }) },
+    cnPriceDbProvider: { getCachedCatalogSync: () => mockCatalog },
+    waitImpl: async () => {}
+  })
+
+  // 1. #19/#25 腐化命运卡（从真实 itemSourceCatalog.json 读取 109+ 张腐化卡并按 单价×张数 排序核验）
+  const cardRes = await cnService.runMarketQuery({ strategyId: 'ch19_25_corrupted_card', topK: 3 })
+  assert.equal(cardRes.ok, true)
+  assert.ok(cardRes.totalPoolCount >= 100)
+  assert.equal(cardRes.items.length, 3)
+  // The Gentleman (4张 * 0.4C = 1.6C) 与 The Warden (4张 * 0.5C = 2C) 应在 L1 最前排被核验
+  assert.ok(cardRes.items.some((c) => c.nameEn === 'The Gentleman'))
+  assert.ok(cardRes.items[0].setChaos > 0)
+  assert.equal(cardRes.items[0].x15Chaos, Number((cardRes.items[0].setChaos * 15).toFixed(2)))
+
+  // 2. #23 传奇图译名纠偏（国服 & 国际服）与已完成过滤
+  const map12 = CH23_UNIQUE_MAPS.find((m) => m.subId === '23.12')
+  const map17 = CH23_UNIQUE_MAPS.find((m) => m.subId === '23.17')
+  const map18 = CH23_UNIQUE_MAPS.find((m) => m.subId === '23.18')
+  assert.equal(map12.tradeNameCn, '塞尔.布雷德狼穴')
+  assert.equal(map17.tradeNameCn, '多利亚尼的迷城')
+  assert.equal(map18.tradeNameCn, '元帅殿堂')
+  assert.equal(map18.tradeNameEn, 'Hall of Grandmasters')
+
+  const l1Maps = await cnService.getL1Overview({
+    strategyId: 'ch23_unique_maps',
+    completedSubItemIds: ['23.1', '23.2']
+  })
+  assert.equal(l1Maps.ok, true)
+  assert.equal(l1Maps.completedCount, 2)
+  assert.equal(l1Maps.neededCount, 13)
+  assert.equal(l1Maps.items.length, 16)
+  assert.ok(!l1Maps.items.some((i) => i.subId === '23.1' || i.subId === '23.2'))
+  // 元帅殿堂（200C）和多利亚尼的迷城（180C）应落在推荐跳过列表
+  assert.ok(l1Maps.recommendedSkip.some((i) => i.subId === '23.18'))
+
+  // 3. #28 / #34 / #39 复用 bossProfitCatalog.js 与已完成过滤
+  const l1Ch34 = await cnService.getL1Overview({
+    strategyId: 'ch34_pinnacle_boss',
+    completedSubItemIds: ['34.5'] // 灭界者已完成
+  })
+  assert.equal(l1Ch34.ok, true)
+  assert.equal(l1Ch34.completedCount, 1)
+  assert.equal(l1Ch34.neededCount, 4)
+  assert.ok(!l1Ch34.items.some((b) => b.subId === '34.5'))
+  assert.equal(l1Ch34.items[0].subId, '34.4', '炽焰的邀请 (90C) 应排在未完成首位')
+
+  const l1Ch39 = await cnService.getL1Overview({ strategyId: 'ch39_uber_boss' })
+  assert.equal(l1Ch39.ok, true)
+  const uberEater = l1Ch39.items.find((b) => b.subId === '39.5')
+  assert.equal(uberEater.l1TotalChaos, 80, '4 × 灭界碎片(20C) = 80C')
+  assert.equal(uberEater.pairedSubId34, '34.5')
+
+  // 4. #37 T17 梦魇地图绝不传 map_tier: 17，且 #35/#30/#22/丝线 均有正确构造
+  for (const subId of ['37.1', '37.2', '37.3', '37.4', '37.5']) {
+    const spec = getMarketSpecForSubItem(subId)
+    const cnPayload = buildTradeQueryPayload({ serverId: 'cn', spec })
+    const intlPayload = buildTradeQueryPayload({ serverId: 'international', spec })
+    assert.equal(cnPayload.query.type, '梦魇地图')
+    assert.equal(intlPayload.query.type, 'Nightmare Map')
+    assert.equal(cnPayload.query.filters.map_filters, undefined, '3.30 梦魇图绝不可附带 map_tier: 17')
+    assert.equal(intlPayload.query.filters.map_filters, undefined)
+  }
+
+  // #35 起源者图
+  const ch35Spec = findChallengeItemSpec('challenge:35')
+  const ch35Payload = buildTradeQueryPayload({ serverId: 'international', spec: ch35Spec })
+  assert.equal(ch35Payload.query.status.option, 'available')
+  assert.equal(ch35Payload.query.stats[0].filters[0].id, 'implicit.stat_2696470877')
+  assert.equal(ch35Payload.query.filters.misc_filters.filters.corrupted.option, 'true')
+
+  // #22 英文内脏 's 修正
+  const minotaurViscera = CH22_VISCERA_ITEMS.find((v) => v.subId === '22.1')
+  assert.equal(minotaurViscera.tradeNameEn, "Minotaur's Head")
+
+  // 丝线 L0 零请求直达 URL
+  const ritualThread = getMarketSpecForThread('ritual')
+  const threadUrl = buildDirectTradeUrl({ serverId: 'cn', league: 'S30巫会赛季', spec: ritualThread })
+  assert.match(threadUrl, /^https:\/\/poe\.game\.qq\.com\/trade\/exchange\//)
+  assert.match(decodeURIComponent(threadUrl), /ritual-thread/)
+})
+
+test('双服 status、未登录拦截、429 保留局部结果、缓存命中与 forceRefresh、去藏身处与安全 URL 校验', async () => {
+  // 1. 双服 status 断言
+  assert.equal(resolveChallengeTradeStatus('cn'), 'securable')
+  assert.equal(resolveChallengeTradeStatus('international'), 'available')
+
+  // 2. 国服未登录：L2 返回 NOT_LOGGED_IN 且 0 请求，但 L1/L0 正常返回
+  let searchInvoked = 0
+  const unauthClient = createMockTradeClient({
+    search() { searchInvoked += 1; return { id: 'x', result: [] } },
+    fetch() { return { result: [] } }
+  })
+  const unauthService = new ChallengeMarketQueryService({
+    server: { id: 'cn', label: '国服', origin: 'https://poe.game.qq.com' },
+    tradeClient: unauthClient,
+    auth: { getStatus: () => ({ authenticated: false, league: 'S30巫会赛季', accountName: '' }) },
+    cnPriceDbProvider: { getCachedCatalogSync: () => createMockL1Catalog() }
+  })
+  const unauthL2 = await unauthService.runMarketQuery({ strategyId: 'ch20_influence' })
+  assert.equal(unauthL2.ok, false)
+  assert.equal(unauthL2.code, 'NOT_LOGGED_IN')
+  assert.equal(searchInvoked, 0)
+
+  const unauthL1 = await unauthService.getL1Overview({ strategyId: 'ch15_currency' })
+  assert.equal(unauthL1.ok, true)
+  assert.equal(unauthL1.items.length, 17)
+  assert.equal(searchInvoked, 0)
+
+  // 3. 429 限流保留已完成局部结果 + retryAfter
+  let rlStep = 0
+  const rlClient = createMockTradeClient({
+    search({ seq }) {
+      rlStep += 1
+      if (rlStep === 2) {
+        throw new ChaosRecipeError(CHAOS_ERROR_CODES.RATE_LIMITED, '官方市集请求限流，请在 12 秒后重试', { retryAfter: 12 })
+      }
+      return { id: `qrl_${seq}`, total: 3, result: ['r1', 'r2', 'r3'] }
+    },
+    fetch() {
+      return { result: [1, 2, 3].map((n) => makeListingEntry(`r${n}`, 1, 'chaos')) }
+    }
+  })
+  const rlService = new ChallengeMarketQueryService({
+    server: { id: 'international', label: '国际服', origin: 'https://www.pathofexile.com' },
+    tradeClient: rlClient,
+    auth: { getStatus: () => ({ authenticated: false, league: 'Covens', accountName: '' }) },
+    waitImpl: async () => {}
+  })
+  const rlRes = await rlService.runMarketQuery({ strategyId: 'ch20_influence' })
+  assert.equal(rlRes.ok, false)
+  assert.equal(rlRes.code, 'RATE_LIMITED')
+  assert.equal(rlRes.retryAfter, 12)
+  assert.equal(rlRes.partialResult.recipes.length, 1, '第 1 个已查完的配方必须保留')
+  // 验证国际服使用了 available 状态
+  assert.equal(rlClient.searchCalls[0].query.query.status.option, 'available')
+
+  // 4. 20 分钟缓存命中与 forceRefresh
+  let clock = 1_000_000
+  const cacheClient = createMockTradeClient({
+    search({ seq }) { return { id: `qcache_${seq}`, total: 3, result: ['k1', 'k2'] } },
+    fetch() { return { result: [makeListingEntry('k1', 1), makeListingEntry('k2', 2)] } }
+  })
+  const cacheService = new ChallengeMarketQueryService({
+    server: { id: 'cn', label: '国服', origin: 'https://poe.game.qq.com' },
+    tradeClient: cacheClient,
+    auth: { getStatus: () => ({ authenticated: true, league: 'S30巫会赛季', accountName: '' }) },
+    waitImpl: async () => {},
+    now: () => clock
+  })
+  const first = await cacheService.runMarketQuery({ strategyId: 'ch20_influence' })
+  assert.equal(first.ok, true)
+  assert.equal(first.fromCache, false)
+  assert.equal(cacheClient.searchCalls.length, 2)
+
+  clock += 5 * 60 * 1000 // +5 分钟仍在 20 分钟缓存期内
+  const second = await cacheService.runMarketQuery({ strategyId: 'ch20_influence' })
+  assert.equal(second.ok, true)
+  assert.equal(second.fromCache, true)
+  assert.equal(cacheClient.searchCalls.length, 2, '命中缓存不应再发请求')
+
+  const forced = await cacheService.runMarketQuery({ strategyId: 'ch20_influence', forceRefresh: true })
+  assert.equal(forced.ok, true)
+  assert.equal(forced.fromCache, false)
+  assert.equal(cacheClient.searchCalls.length, 4, 'forceRefresh 应强制重查')
+
+  // 5. 去藏身处（直飞 + 过期令牌刷新单次重试）
+  let travelAttempt = 0
+  const hideoutClient = createMockTradeClient({
+    search() { return { id: 'qh', result: [] } },
+    fetch() {
+      return { result: [makeListingEntry('lid_1', 1, 'chaos', { hideoutToken: 'fresh_htok' })] }
+    },
+    travelToHideout(token) {
+      travelAttempt += 1
+      if (token === 'stale_htok') {
+        throw new ChaosRecipeError(CHAOS_ERROR_CODES.API_INCOMPATIBLE, '令牌过期', { status: 400 })
+      }
+      return { ok: true }
+    }
+  })
+  const openedUrls = []
+  const hideoutService = new ChallengeMarketQueryService({
+    server: { id: 'cn', label: '国服', origin: 'https://poe.game.qq.com' },
+    tradeClient: hideoutClient,
+    auth: { getStatus: () => ({ authenticated: true, league: 'S30巫会赛季', accountName: '' }) },
+    shell: { openExternal: async (u) => { openedUrls.push(u) } }
+  })
+  const tpRes = await hideoutService.teleportToHideout({
+    hideoutToken: 'stale_htok',
+    queryId: 'qh',
+    listingId: 'lid_1'
+  })
+  assert.equal(tpRes.ok, true)
+  assert.equal(tpRes.travelled, true)
+  assert.equal(tpRes.refreshedToken, true)
+  assert.equal(travelAttempt, 2)
+  assert.deepEqual(hideoutClient.travelCalls.map((c) => c.token), ['stale_htok', 'fresh_htok'])
+
+  // 6. 安全外部 URL 校验
+  const okUrl = await hideoutService.openTradeUrl('https://poe.game.qq.com/trade/search/S30/abc')
+  assert.equal(okUrl.ok, true)
+  assert.equal(openedUrls.length, 1)
+  const badUrl = await hideoutService.openTradeUrl('javascript:alert(1)')
+  assert.equal(badUrl.ok, false)
+  assert.equal(badUrl.code, 'INVALID_URL')
+  assert.equal(openedUrls.length, 1)
+})
+
+test('IPC 通道双服策略放行与零敏感日志静态审计', () => {
+  const cnCtx = serverContext('cn')
+  const intlCtx = serverContext('international')
+  for (const ch of [
+    'challenges:market-l1',
+    'challenges:market-query',
+    'challenges:market-cancel',
+    'challenges:open-trade-url',
+    'challenges:teleport-hideout'
+  ]) {
+    assert.equal(serverChannelFailure(cnCtx, ch, false), null, `国服应放行 ${ch}`)
+    assert.equal(serverChannelFailure(intlCtx, ch, false), null, `国际服应放行 ${ch}`)
+  }
+  assert.equal(serverChannelFailure(cnCtx, 'challenges:market-cancel', true), null, '切服中应允许取消查价')
+  assert.equal(serverChannelFailure(cnCtx, 'challenges:market-query', true)?.code, 'SERVER_SWITCHING')
+
+  // 静态审计：严禁打印 console 或直接读取 Cookie/Token
+  const marketServiceSrc = fs.readFileSync(path.join(ROOT_DIR, 'electron/modules/challenges/marketQueryService.js'), 'utf8')
+  const ipcChallengesSrc = fs.readFileSync(path.join(ROOT_DIR, 'electron/modules/ipc/challenges.js'), 'utf8')
+  for (const src of [marketServiceSrc, ipcChallengesSrc]) {
+    const codeOnly = src.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '')
+    assert.doesNotMatch(codeOnly, /console\.(log|info|warn|error|debug)/)
+    assert.doesNotMatch(codeOnly, /POESESSID|cf_clearance|document\.cookie|cookies\.get/i)
+  }
+
+  // 验证 summarizePurchaseListings 过滤自身挂单与按卖家去重
+  const summary = summarizePurchaseListings([
+    makeListingEntry('m1', 1, 'chaos', { seller: 'self_user' }),
+    makeListingEntry('m2', 2, 'chaos', { seller: 's1' }),
+    makeListingEntry('m3', 2, 'chaos', { seller: 's1' }),
+    makeListingEntry('m4', 3, 'chaos', { seller: 's2' })
+  ], { quantity: 1, accountName: 'self_user', queryId: 'q1' })
+  assert.equal(summary.sampleCount, 2)
+  assert.equal(summary.listings.every((l) => l.sellerName !== 'self_user'), true)
+  assert.equal(summary.robustChaos, 3)
+})

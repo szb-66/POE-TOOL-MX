@@ -1,0 +1,2078 @@
+/**
+ * PoE 3.30 赛季挑战全场景按需市集比价查询服务（主进程）。
+ *
+ * 核心铁律：
+ * 1. 绝对手动点击触发：所有官方市集 L2 请求仅在调用 `runMarketQuery` 时按需执行，`getL1Overview` 绝不访问官方市集；
+ * 2. 注入并复用全局共享 `priceCheckClient` 单例与自适应限流头 `getRecommendedDelayMs`，绝不另建客户端绕过限流桶；
+ * 3. 单一串行队列 + 按 `requestKey` 去重 + `AbortController` 随时取消 + 20 分钟缓存 + 分段进度广播；
+ * 4. 所有 L2 真实在售挂单均提取并透出「去藏身处」凭证（`hideoutToken`/`whisperToken`/`canTeleport`），
+ *    并通过 `teleportToHideout` 复用现有查价客户端直飞卖家藏身处（支持令牌过期单次刷新重试）。
+ */
+
+import fs from 'node:fs'
+import { CHAOS_ERROR_CODES } from '../chaosRecipe/errors.js'
+import { encodeTradeQueryId } from '../priceCheck/queryId.js'
+import { normalizeNameKey } from '../stashValuation/priceProvider.js'
+import { waitWithAbort } from '../valuableBases/marketPricing.js'
+import { validateSafeExternalUrl } from '../window/externalLinks.js'
+import {
+  CHALLENGE_STRATEGY_SPECS,
+  CHALLENGE_ITEM_SPECS,
+  CLASSIC_INFLUENCES,
+  CLASSIC_INFLUENCE_BY_KEY,
+  INFLUENCED_SET_SLOTS,
+  CH20_UNIQUE_THREE_FOR_ONE_FALLBACKS,
+  CH20_FIXED_UNIQUE_RECIPES,
+  CH20_INFLUENCE_RECIPES,
+  CH20_INFLUENCE_PITFALL_NOTE,
+  CORRUPTED_CARD_STACK_SIZES,
+  CH23_UNIQUE_MAPS,
+  CH25_TAINTED_CURRENCIES,
+  CH28_LEAGUE_BOSSES,
+  CH34_PINNACLE_BOSSES,
+  CH39_UBER_BOSSES,
+  CH15_CURRENCIES,
+  CH22_VISCERA_ITEMS,
+  findChallengeItemSpec,
+  buildTradeQueryPayload,
+  buildDirectTradeUrl,
+  buildInfluencedSlotQueryPayload,
+  buildThreeForOneUniqueQueryPayload,
+  summarizePurchaseListings
+} from '../../../shared/challengeMarketSpecs.js'
+
+export const CHALLENGE_MARKET_CACHE_TTL_MS = 20 * 60 * 1000
+
+const HIGH_VARIANCE_UNIQUE_RE = /(?:replica|foulborn|秽生|仿品|watcher'?s eye|守望之眼|megalomaniac|妄想症|timeless|永恒珠宝|forbidden|禁断|voices|声音|impossible escape|无所遁形|thread of hope|希望之线|sublime vision|崇高愿景|bound by destiny|命运的拘束|precursor'?s emblem|先驱者徽记|split personality|人格分裂|ventor'?s gamble|赌神芬多|that which was taken|被夺走之物)/i
+
+let cachedBuiltinItemSourceCatalog = null
+
+function loadDefaultItemSourceCatalog() {
+  if (cachedBuiltinItemSourceCatalog) return cachedBuiltinItemSourceCatalog
+  try {
+    const fileUrl = new URL('../priceCheck/itemSourceCatalog.json', import.meta.url)
+    cachedBuiltinItemSourceCatalog = JSON.parse(fs.readFileSync(fileUrl, 'utf8'))
+  } catch {
+    cachedBuiltinItemSourceCatalog = { items: [] }
+  }
+  return cachedBuiltinItemSourceCatalog
+}
+
+function positiveFinite(val) {
+  const num = Number(val)
+  return Number.isFinite(num) && num > 0 ? num : null
+}
+
+function roundChaos(val) {
+  const num = positiveFinite(val)
+  return num !== null ? Number(num.toFixed(2)) : null
+}
+
+function isAbortError(error, signal) {
+  return Boolean(
+    signal?.aborted ||
+    error?.name === 'AbortError' ||
+    error?.code === 'CANCELLED'
+  )
+}
+
+function extractCorruptedDivCards(itemSourceCatalog) {
+  const items = Array.isArray(itemSourceCatalog?.items) ? itemSourceCatalog.items : []
+  const cards = []
+  for (const item of items) {
+    if (!item || item.kind !== 'divination_card') continue
+    const rewardCombined = `${item.rewardText || ''} ${item.rewardTextCn || ''}`
+    if (!/corrupted|已腐化/i.test(rewardCombined)) continue
+    const en = String(item.en || '').trim()
+    const cn = String(item.cn || '').trim()
+    if (!en && !cn) continue
+    const knownStack = CORRUPTED_CARD_STACK_SIZES[en.toLowerCase()] || null
+    cards.push({
+      nameCn: cn || en,
+      nameEn: en || cn,
+      rewardText: String(item.rewardText || '').trim(),
+      rewardTextCn: String(item.rewardTextCn || '').trim(),
+      knownStackSize: knownStack
+    })
+  }
+  return cards
+}
+
+function lookupCatalogPrice(catalog, nameCandidates = [], { kind = 'any' } = {}) {
+  if (!catalog?.indexes) return null
+  const { exactByName = {}, uniques = {}, uniqueMaps = {}, maps = {}, gems = {} } = catalog.indexes
+  const keys = []
+  for (const raw of nameCandidates) {
+    const k = normalizeNameKey(raw)
+    if (k && !keys.includes(k)) keys.push(k)
+  }
+  if (!keys.length) return null
+
+  const formatHit = (entry) => {
+    const val = positiveFinite(entry?.chaosValue)
+    if (!val) return null
+    return {
+      chaosValue: Number(val.toFixed(2)),
+      stackSize: positiveFinite(entry?.stackSize),
+      listingCount: Number.isFinite(Number(entry?.listingCount)) ? Number(entry.listingCount) : null,
+      lowConfidence: Boolean(entry?.lowConfidence),
+      source: String(catalog.provider || entry?.source || 'catalog')
+    }
+  }
+
+  if (kind === 'unique') {
+    for (const k of keys) {
+      const list = uniques[k]
+      if (!Array.isArray(list) || !list.length) continue
+      const clean = list.filter((e) => !e.corrupted && (Number(e.links) || 0) < 5)
+      const pool = clean.length ? clean : list.filter((e) => (Number(e.links) || 0) < 5)
+      if (!pool.length) continue
+      const picked = pool.slice().sort((a, b) => (Number(a.chaosValue) || Infinity) - (Number(b.chaosValue) || Infinity))[0]
+      const hit = formatHit(picked)
+      if (hit) return hit
+    }
+    return null
+  }
+
+  if (kind === 'uniqueMap') {
+    for (const k of keys) {
+      const list = uniqueMaps[k]
+      if (Array.isArray(list) && list.length) {
+        const clean = list.filter((e) => !e.corrupted)
+        const picked = (clean.length ? clean : list)
+          .slice()
+          .sort((a, b) => (Number(a.chaosValue) || Infinity) - (Number(b.chaosValue) || Infinity))[0]
+        const hit = formatHit(picked)
+        if (hit) return hit
+      }
+      if (exactByName[k]) {
+        const hit = formatHit(exactByName[k])
+        if (hit) return hit
+      }
+    }
+    return null
+  }
+
+  for (const k of keys) {
+    if (exactByName[k]) {
+      const hit = formatHit(exactByName[k])
+      if (hit) return hit
+    }
+  }
+  for (const k of keys) {
+    if (Array.isArray(uniqueMaps[k]) && uniqueMaps[k].length) {
+      const hit = formatHit(uniqueMaps[k][0])
+      if (hit) return hit
+    }
+    if (Array.isArray(maps[k]) && maps[k].length) {
+      const hit = formatHit(maps[k][0])
+      if (hit) return hit
+    }
+    if (Array.isArray(gems[k]) && gems[k].length) {
+      const hit = formatHit(gems[k][0])
+      if (hit) return hit
+    }
+  }
+  return null
+}
+
+function selectL1CheapUniquesForThreeForOne(catalog, serverId = 'cn', limit = 2) {
+  const picked = []
+  const seen = new Set()
+
+  if (catalog?.indexes?.uniques) {
+    const candidates = []
+    for (const [key, list] of Object.entries(catalog.indexes.uniques)) {
+      if (key.includes('::') || !Array.isArray(list)) continue
+      for (const entry of list) {
+        if (!entry || entry.corrupted) continue
+        if ((Number(entry.links) || 0) >= 5) continue
+        if (entry.lowConfidence) continue
+        const chaosValue = positiveFinite(entry.chaosValue)
+        if (!chaosValue || chaosValue > 5) continue
+        const rawName = String(entry.name || '').trim()
+        if (!rawName || HIGH_VARIANCE_UNIQUE_RE.test(rawName)) continue
+        const listingCount = Number(entry.listingCount) || 0
+        if (listingCount > 0 && listingCount < 10) continue
+        candidates.push({
+          name: rawName,
+          baseType: String(entry.baseType || '').trim(),
+          chaosValue,
+          listingCount
+        })
+      }
+    }
+    candidates.sort((a, b) => {
+      if (Math.abs(a.chaosValue - b.chaosValue) > 0.25) return a.chaosValue - b.chaosValue
+      return b.listingCount - a.listingCount
+    })
+    for (const c of candidates) {
+      const norm = normalizeNameKey(c.name)
+      if (!norm || seen.has(norm)) continue
+      seen.add(norm)
+      picked.push({
+        id: `3for1_${norm.replace(/[^a-z0-9\u4e00-\u9fff]+/g, '_')}`,
+        nameCn: serverId === 'cn' ? c.name : c.name,
+        nameEn: serverId === 'international' ? c.name : c.name,
+        l1UnitChaos: roundChaos(c.chaosValue),
+        fromCatalog: true
+      })
+      if (picked.length >= limit) break
+    }
+  }
+
+  for (const fb of CH20_UNIQUE_THREE_FOR_ONE_FALLBACKS) {
+    if (picked.length >= limit) break
+    const normCn = normalizeNameKey(fb.nameCn)
+    const normEn = normalizeNameKey(fb.nameEn)
+    if (seen.has(normCn) || seen.has(normEn)) continue
+    seen.add(normCn)
+    seen.add(normEn)
+    const l1 = lookupCatalogPrice(catalog, [fb.nameCn, fb.nameEn], { kind: 'unique' })
+    picked.push({
+      id: `3for1_${fb.id}`,
+      nameCn: fb.nameCn,
+      nameEn: fb.nameEn,
+      l1UnitChaos: l1?.chaosValue ?? fb.fallbackChaos,
+      fromCatalog: Boolean(l1)
+    })
+  }
+
+  return picked
+}
+
+export class ChallengeMarketQueryService {
+  constructor({
+    server = { id: 'cn', label: '国服', origin: 'https://poe.game.qq.com' },
+    tradeClient = null,
+    auth = null,
+    priceCheckService = null,
+    cnPriceDbProvider = null,
+    poeNinjaPriceProvider = null,
+    getLeague = null,
+    shell = null,
+    itemSourceCatalog = null,
+    cacheTtlMs = CHALLENGE_MARKET_CACHE_TTL_MS,
+    waitImpl = waitWithAbort,
+    now = () => Date.now()
+  } = {}) {
+    this.server = server
+    this.tradeClient = tradeClient
+    this.auth = auth
+    this.priceCheckService = priceCheckService
+    this.cnPriceDbProvider = cnPriceDbProvider
+    this.poeNinjaPriceProvider = poeNinjaPriceProvider
+    this.getLeague = typeof getLeague === 'function' ? getLeague : null
+    this.shell = shell
+    this._injectedItemSourceCatalog = itemSourceCatalog
+    this.cacheTtlMs = Math.max(1000, Number(cacheTtlMs) || CHALLENGE_MARKET_CACHE_TTL_MS)
+    this.waitImpl = waitImpl
+    this.now = now
+
+    this.cache = new Map()
+    this.inFlight = new Map()
+    this.activeControllers = new Map()
+    this.queueTail = Promise.resolve()
+  }
+
+  getServerId() {
+    return this.server?.id === 'international' ? 'international' : 'cn'
+  }
+
+  getServerLabel() {
+    return this.server?.label || (this.getServerId() === 'cn' ? '国服' : '国际服')
+  }
+
+  getItemSourceCatalog() {
+    return this._injectedItemSourceCatalog || loadDefaultItemSourceCatalog()
+  }
+
+  resolveLeague(explicitLeague = '') {
+    const authStatus = this.auth?.getStatus?.() || {}
+    const fromArg = String(explicitLeague || '').trim()
+    if (fromArg) return fromArg
+    const fromGetter = String(this.getLeague?.() || '').trim()
+    if (fromGetter) return fromGetter
+    const fromPriceCheck = String(this.priceCheckService?.getStatus?.()?.league || '').trim()
+    if (fromPriceCheck) return fromPriceCheck
+    return String(authStatus.league || '').trim()
+  }
+
+  resolveAccountName() {
+    const authStatus = this.auth?.getStatus?.() || {}
+    return String(authStatus.accountName || '').trim()
+  }
+
+  resolveChaosPerDivine(league = '', catalog = null) {
+    const fromPc = positiveFinite(this.priceCheckService?.currentDcRate?.(league)?.value)
+    if (fromPc) return fromPc
+    const fromCat = positiveFinite(catalog?.chaosPerDivine)
+    if (fromCat) return fromCat
+    return 0
+  }
+
+  /**
+   * 仅读取本地 L1 行情库（cn-price-db / poe.ninja），绝不触发任何官方市集请求。
+   */
+  async loadL1Catalog(league = '') {
+    const serverId = this.getServerId()
+    const targetLeague = this.resolveLeague(league)
+    try {
+      if (serverId === 'cn' && this.cnPriceDbProvider) {
+        if (typeof this.cnPriceDbProvider.getCachedCatalogSync === 'function') {
+          const syncCat = this.cnPriceDbProvider.getCachedCatalogSync(targetLeague)
+          if (syncCat?.indexes) return syncCat
+        }
+        if (typeof this.cnPriceDbProvider.fetchLeaguePrices === 'function') {
+          return await this.cnPriceDbProvider.fetchLeaguePrices({ league: targetLeague, force: false })
+        }
+      }
+      if (serverId === 'international' && this.poeNinjaPriceProvider) {
+        if (typeof this.poeNinjaPriceProvider.getCachedCatalogSync === 'function') {
+          const syncCat = this.poeNinjaPriceProvider.getCachedCatalogSync(targetLeague)
+          if (syncCat?.indexes) return syncCat
+        }
+        if (typeof this.poeNinjaPriceProvider.loadCachedCatalog === 'function' && targetLeague) {
+          const diskCat = await this.poeNinjaPriceProvider.loadCachedCatalog(targetLeague)
+          if (diskCat?.indexes) return diskCat
+        }
+        if (typeof this.poeNinjaPriceProvider.fetchLeaguePrices === 'function' && targetLeague) {
+          return await this.poeNinjaPriceProvider.fetchLeaguePrices({ league: targetLeague, force: false })
+        }
+      }
+    } catch {
+      return null
+    }
+    return null
+  }
+
+  /**
+   * 标准化并安全地在系统默认浏览器打开官方市集外部链接。
+   */
+  async openTradeUrl(rawUrl) {
+    try {
+      const safeUrl = validateSafeExternalUrl(rawUrl)
+      if (!this.shell || typeof this.shell.openExternal !== 'function') {
+        return { ok: false, code: 'SHELL_UNAVAILABLE', message: '系统浏览器接口不可用' }
+      }
+      await this.shell.openExternal(safeUrl)
+      return { ok: true, url: safeUrl }
+    } catch (error) {
+      return {
+        ok: false,
+        code: 'INVALID_URL',
+        message: error?.message || '无效的市集链接'
+      }
+    }
+  }
+
+  async _fetchLatestHideoutToken(queryId, listingId, { signal } = {}) {
+    const qId = String(queryId || '').trim()
+    const lId = String(listingId || '').trim()
+    if (!qId || !lId || typeof this.tradeClient?.fetch !== 'function') return ''
+    try {
+      const fetched = await this.tradeClient.fetch(qId, [lId], { signal })
+      const entry = Array.isArray(fetched?.result) ? fetched.result[0] : null
+      return String(entry?.listing?.hideout_token || '').trim()
+    } catch (error) {
+      if (
+        error?.code === CHAOS_ERROR_CODES.RATE_LIMITED ||
+        error?.code === CHAOS_ERROR_CODES.SESSION_EXPIRED ||
+        error?.code === 'ACCESS_DENIED'
+      ) {
+        throw error
+      }
+      return ''
+    }
+  }
+
+  /**
+   * 复用共享 `tradeClient.travelToHideout` 直飞卖家藏身处（与查价/PoB顾问保持完全一致的错误码与刷新重试机制）。
+   */
+  async teleportToHideout({ hideoutToken = '', whisperToken = '', queryId = '', listingId = '' } = {}) {
+    const authStatus = this.auth?.getStatus?.() || {}
+    if (!authStatus.authenticated) {
+      return {
+        ok: false,
+        code: 'NOT_LOGGED_IN',
+        message: `请先登录${this.getServerLabel()}账号后再前往卖家藏身处`
+      }
+    }
+    if (!this.tradeClient || typeof this.tradeClient.travelToHideout !== 'function') {
+      return {
+        ok: false,
+        code: 'CLIENT_UNAVAILABLE',
+        message: '当前市集客户端不支持前往卖家藏身处'
+      }
+    }
+
+    const qId = String(queryId || '').trim()
+    const lId = String(listingId || '').trim()
+    let token = String(hideoutToken || whisperToken || '').trim()
+    let refreshedToken = false
+
+    try {
+      if (!token && qId && lId) {
+        token = await this._fetchLatestHideoutToken(qId, lId)
+        if (token) refreshedToken = true
+      }
+      if (!token) {
+        return {
+          ok: false,
+          code: 'INVALID_TOKEN',
+          message: '该挂单已售出或暂不支持直接前往藏身处，请重新查价或点击去市集页'
+        }
+      }
+
+      try {
+        await this.tradeClient.travelToHideout(token)
+        return { ok: true, travelled: true, refreshedToken }
+      } catch (error) {
+        if (error?.code === CHAOS_ERROR_CODES.SESSION_EXPIRED) {
+          await this.auth?.expire?.()
+          return {
+            ok: false,
+            code: 'NOT_LOGGED_IN',
+            message: `${this.getServerLabel()}登录会话已失效，请重新登录后再前往藏身处`
+          }
+        }
+        if (error?.code === CHAOS_ERROR_CODES.RATE_LIMITED) {
+          const retryAfter = Number(error?.details?.retryAfter) || null
+          return {
+            ok: false,
+            code: 'RATE_LIMITED',
+            retryAfter,
+            message: error?.message || '操作过于频繁，请稍后再试'
+          }
+        }
+        if (error?.code === 'ACCESS_DENIED') {
+          return {
+            ok: false,
+            code: 'ACCESS_DENIED',
+            message: error?.message || '官方市集拒绝访问，请检查账号会话或网络代理'
+          }
+        }
+
+        const status = Number(error?.details?.status ?? error?.status)
+        const isRecoverable =
+          error?.code === CHAOS_ERROR_CODES.API_INCOMPATIBLE ||
+          status === 400 ||
+          status === 404
+
+        if (!refreshedToken && isRecoverable && qId && lId) {
+          const freshToken = await this._fetchLatestHideoutToken(qId, lId)
+          if (!freshToken) {
+            return {
+              ok: false,
+              code: 'LISTING_GONE',
+              message: '该挂单已售出或令牌已失效，请点击下一条挂单或重新查价'
+            }
+          }
+          await this.tradeClient.travelToHideout(freshToken)
+          return { ok: true, travelled: true, refreshedToken: true }
+        }
+
+        return this._normalizeErrorResult(error, '')
+      }
+    } catch (error) {
+      return this._normalizeErrorResult(error, '')
+    }
+  }
+
+  /**
+   * 仅基于本地 L1 价格库与 L0 零请求直达 URL 生成预筛概览（绝不发任何官方市集请求）。
+   */
+  async getL1Overview({
+    strategyId = '',
+    specId = '',
+    specIds = null,
+    completedSubItemIds = [],
+    league = '',
+    lang = 'zh'
+  } = {}) {
+    const serverId = this.getServerId()
+    const targetLeague = this.resolveLeague(league)
+    const catalog = await this.loadL1Catalog(targetLeague)
+    const chaosPerDivine = this.resolveChaosPerDivine(targetLeague, catalog)
+    const completedSet = new Set(Array.isArray(completedSubItemIds) ? completedSubItemIds.map(String) : [])
+
+    // 批量查 B 类单品/丝线/耗材 L0+L1
+    if (Array.isArray(specIds) && specIds.length > 0) {
+      const items = specIds.map((id) => this._buildSingleSpecL1(id, { serverId, league: targetLeague, catalog, lang })).filter(Boolean)
+      return {
+        ok: true,
+        tier: 'L1',
+        serverId,
+        league: targetLeague,
+        chaosPerDivine,
+        items
+      }
+    }
+
+    if (specId) {
+      const item = this._buildSingleSpecL1(specId, { serverId, league: targetLeague, catalog, lang })
+      if (!item) {
+        return { ok: false, code: 'UNKNOWN_SPEC', message: `未找到市集配置：${specId}` }
+      }
+      return {
+        ok: true,
+        tier: 'L1',
+        serverId,
+        league: targetLeague,
+        chaosPerDivine,
+        item
+      }
+    }
+
+    const sId = String(strategyId || '').trim()
+    if (!sId || !CHALLENGE_STRATEGY_SPECS[sId]) {
+      return { ok: false, code: 'UNKNOWN_STRATEGY', message: `未找到挑战市集策略：${sId}` }
+    }
+
+    const data = this._buildStrategyL1(sId, {
+      serverId,
+      league: targetLeague,
+      catalog,
+      completedSet,
+      lang
+    })
+
+    return {
+      ok: true,
+      tier: 'L1',
+      strategyId: sId,
+      serverId,
+      league: targetLeague,
+      chaosPerDivine,
+      updatedAt: catalog?.updatedAt || '',
+      ...data
+    }
+  }
+
+  _buildSingleSpecL1(specId, { serverId, league, catalog, lang = 'zh' }) {
+    const spec = findChallengeItemSpec(specId)
+    if (!spec) return null
+    const l1 = lookupCatalogPrice(catalog, [spec.nameCn, spec.nameEn, spec.typeCn, spec.typeEn].filter(Boolean), {
+      kind: spec.rarity === 'unique' && spec.category === 'map' ? 'uniqueMap' : 'any'
+    })
+    const tradeUrl = buildDirectTradeUrl({ serverId, league, spec })
+    return {
+      specId: spec.id,
+      challengeIndex: spec.challengeIndex || null,
+      subId: spec.subId || null,
+      nameCn: spec.displayNameCn || spec.nameCn,
+      nameEn: spec.displayNameEn || spec.nameEn,
+      name: lang === 'en' ? (spec.displayNameEn || spec.nameEn) : (spec.displayNameCn || spec.nameCn),
+      quantity: spec.quantity || 1,
+      l1UnitChaos: l1?.chaosValue ?? null,
+      l1TotalChaos: l1?.chaosValue != null ? roundChaos(l1.chaosValue * (spec.quantity || 1)) : null,
+      tradeUrl,
+      exchangeSlug: spec.exchangeSlug || ''
+    }
+  }
+
+  _buildStrategyL1(strategyId, { serverId, league, catalog, completedSet, lang = 'zh' }) {
+    const strategyMeta = CHALLENGE_STRATEGY_SPECS[strategyId]
+
+    if (strategyId === 'ch20_unique') {
+      const threeForOne = selectL1CheapUniquesForThreeForOne(catalog, serverId, 2).map((u) => {
+        const payload = buildThreeForOneUniqueQueryPayload({ serverId, nameCn: u.nameCn, nameEn: u.nameEn })
+        return {
+          id: u.id,
+          type: 'three_for_one',
+          titleCn: `3 合 1 重 roll：${u.nameCn} ×3`,
+          titleEn: `3-for-1 Reroll: ${u.nameEn} x3`,
+          formulaCn: `购买 3 件未腐化、非秽生「${u.nameCn}」卖给商店兑换 1 件未鉴定同名传奇`,
+          formulaEn: `Vendor 3 uncorrupted non-Foulborn "${u.nameEn}" for 1 unidentified copy`,
+          estimatedChaos: roundChaos((u.l1UnitChaos || 1) * 3),
+          parts: [
+            {
+              id: u.id,
+              nameCn: u.nameCn,
+              nameEn: u.nameEn,
+              quantity: 3,
+              l1UnitChaos: u.l1UnitChaos,
+              l1TotalChaos: roundChaos((u.l1UnitChaos || 1) * 3),
+              queryPayload: payload,
+              tradeUrl: buildDirectTradeUrl({ serverId, league, queryPayload: payload })
+            }
+          ]
+        }
+      })
+
+      const fixed = CH20_FIXED_UNIQUE_RECIPES.map((recipe) => {
+        let sum = Number(recipe.extraVendorCostChaos || 0)
+        let missingCount = 0
+        const parts = recipe.parts.map((part) => {
+          const l1 = lookupCatalogPrice(catalog, [part.querySpec.nameCn || part.querySpec.typeCn, part.querySpec.nameEn || part.querySpec.typeEn].filter(Boolean), {
+            kind: part.querySpec.l1LookupKind === 'unique' ? 'unique' : 'any'
+          })
+          const est = l1?.chaosValue ?? part.querySpec.l1FallbackChaos ?? null
+          if (est != null) sum += est * (part.quantity || 1)
+          else missingCount += 1
+          const payload = buildTradeQueryPayload({ serverId, spec: part.querySpec })
+          return {
+            id: part.id,
+            nameCn: part.nameCn,
+            nameEn: part.nameEn,
+            quantity: part.quantity || 1,
+            l1UnitChaos: est,
+            l1TotalChaos: est != null ? roundChaos(est * (part.quantity || 1)) : null,
+            queryPayload: payload,
+            tradeUrl: buildDirectTradeUrl({ serverId, league, queryPayload: payload })
+          }
+        })
+        return {
+          id: recipe.id,
+          type: 'fixed_recipe',
+          titleCn: `固定配方：${recipe.resultCn}`,
+          titleEn: `Fixed Recipe: ${recipe.resultEn}`,
+          formulaCn: recipe.formulaCn,
+          formulaEn: recipe.formulaEn,
+          extraVendorCostChaos: recipe.extraVendorCostChaos || 0,
+          alwaysIncludeInL2: Boolean(recipe.alwaysIncludeInL2),
+          estimatedChaos: missingCount === 0 ? roundChaos(sum) : null,
+          parts
+        }
+      })
+
+      const all = [...threeForOne, ...fixed].sort((a, b) => (a.estimatedChaos ?? Infinity) - (b.estimatedChaos ?? Infinity))
+      return {
+        meta: strategyMeta,
+        candidates: all
+      }
+    }
+
+    if (strategyId === 'ch20_influence') {
+      const candidates = CH20_INFLUENCE_RECIPES.map((recipe) => {
+        const payload = buildTradeQueryPayload({ serverId, spec: recipe.part.querySpec })
+        return {
+          id: recipe.id,
+          titleCn: recipe.titleCn,
+          titleEn: recipe.titleEn,
+          formulaCn: recipe.formulaCn,
+          formulaEn: recipe.formulaEn,
+          parts: [
+            {
+              id: recipe.part.id,
+              nameCn: recipe.part.nameCn,
+              nameEn: recipe.part.nameEn,
+              quantity: 1,
+              queryPayload: payload,
+              tradeUrl: buildDirectTradeUrl({ serverId, league, queryPayload: payload })
+            }
+          ]
+        }
+      })
+      return {
+        meta: strategyMeta,
+        pitfallWarning: lang === 'en' ? CH20_INFLUENCE_PITFALL_NOTE.en : CH20_INFLUENCE_PITFALL_NOTE.zh,
+        pitfallNoteCn: CH20_INFLUENCE_PITFALL_NOTE.zh,
+        pitfallNoteEn: CH20_INFLUENCE_PITFALL_NOTE.en,
+        candidates
+      }
+    }
+
+    if (strategyId === 'ch20_influenced_set') {
+      const influences = CLASSIC_INFLUENCES.map((inf) => ({
+        key: inf.key,
+        nameCn: inf.nameCn,
+        nameEn: inf.nameEn,
+        statId: inf.statId,
+        slots: INFLUENCED_SET_SLOTS.map((slot) => {
+          const payload = buildInfluencedSlotQueryPayload({ serverId, influenceKey: inf.key, category: slot.category })
+          return {
+            slotId: slot.id,
+            category: slot.category,
+            quantity: slot.quantity,
+            labelCn: slot.labelCn,
+            labelEn: slot.labelEn,
+            tradeUrl: buildDirectTradeUrl({ serverId, league, queryPayload: payload })
+          }
+        })
+      }))
+      return {
+        meta: strategyMeta,
+        noteCn: '全套同一种经典老势力稀有装备卖商店换整颗崇高石（6 老势力任选其一，古灵不算，已鉴定即可）。支持一键两阶段剪枝比价或单点某 1 势力独查。',
+        noteEn: 'Vendor a full rare set of one classic influence for an Exalted Orb (Eldritch excluded, identified OK).',
+        influences
+      }
+    }
+
+    if (strategyId === 'ch19_25_corrupted_card') {
+      const pool = extractCorruptedDivCards(this.getItemSourceCatalog())
+      const scored = pool.map((card) => {
+        const l1 = lookupCatalogPrice(catalog, [card.nameCn, card.nameEn])
+        const stackSize = card.knownStackSize || l1?.stackSize || null
+        const unitChaos = l1?.chaosValue ?? null
+        const setChaos = unitChaos != null && stackSize ? roundChaos(unitChaos * stackSize) : null
+        const payload = buildTradeQueryPayload({
+          serverId,
+          spec: { typeCn: card.nameCn, typeEn: card.nameEn }
+        })
+        return {
+          id: `card:${card.nameEn.toLowerCase().replace(/[^a-z0-9]+/g, '_')}`,
+          nameCn: card.nameCn,
+          nameEn: card.nameEn,
+          rewardTextCn: card.rewardTextCn,
+          rewardText: card.rewardText,
+          stackSize,
+          l1UnitChaos: unitChaos,
+          l1SetChaos: setChaos,
+          l1X15Chaos: setChaos != null ? roundChaos(setChaos * 15) : null,
+          l1X50Chaos: setChaos != null ? roundChaos(setChaos * 50) : null,
+          tradeUrl: buildDirectTradeUrl({ serverId, league, queryPayload: payload })
+        }
+      })
+
+      scored.sort((a, b) => {
+        if (a.l1SetChaos != null && b.l1SetChaos != null) return a.l1SetChaos - b.l1SetChaos
+        if (a.l1SetChaos != null) return -1
+        if (b.l1SetChaos != null) return 1
+        return (a.stackSize ?? 99) - (b.stackSize ?? 99)
+      })
+
+      return {
+        meta: strategyMeta,
+        totalPoolCount: pool.length,
+        items: scored.slice(0, 20)
+      }
+    }
+
+    if (strategyId === 'ch23_unique_maps') {
+      const totalRequired = 15
+      let completedCount = 0
+      const remaining = []
+      for (const m of CH23_UNIQUE_MAPS) {
+        if (completedSet.has(m.subId)) {
+          completedCount += 1
+          continue
+        }
+        const candidates = [m.tradeNameCn, m.textCn, m.tradeNameEn, m.textEn, ...(m.aliasesCn || []), ...(m.aliasesEn || [])].filter(Boolean)
+        const l1 = lookupCatalogPrice(catalog, candidates, { kind: 'uniqueMap' })
+        const spec = findChallengeItemSpec(`sub:${m.subId}`)
+        remaining.push({
+          subId: m.subId,
+          nameCn: m.textCn,
+          nameEn: m.textEn,
+          tradeNameCn: m.tradeNameCn,
+          tradeNameEn: m.tradeNameEn,
+          l1Chaos: l1?.chaosValue ?? null,
+          tradeUrl: buildDirectTradeUrl({ serverId, league, spec })
+        })
+      }
+      const sortScore = (item) => {
+        if (item.l1Chaos != null) return item.l1Chaos
+        return (item.subId === '23.17' || item.subId === '23.18') ? 150 : 25
+      }
+      remaining.sort((a, b) => sortScore(a) - sortScore(b))
+      const neededCount = Math.max(0, totalRequired - completedCount)
+      const skipCount = Math.max(0, remaining.length - neededCount)
+      const items = remaining.map((item, idx) => ({
+        ...item,
+        recommendedAction: idx < neededCount ? 'buy' : 'skip'
+      }))
+      return {
+        meta: strategyMeta,
+        requiredCount: totalRequired,
+        completedCount,
+        neededCount,
+        skipCount,
+        recommendedBuy: items.filter((i) => i.recommendedAction === 'buy'),
+        recommendedSkip: items.filter((i) => i.recommendedAction === 'skip'),
+        items
+      }
+    }
+
+    if (strategyId === 'ch25_tainted_currency') {
+      const qty = 20
+      const items = CH25_TAINTED_CURRENCIES.map((c) => {
+        const l1 = lookupCatalogPrice(catalog, [c.nameCn, c.nameEn])
+        const unitChaos = l1?.chaosValue ?? null
+        return {
+          id: c.id,
+          exchangeSlug: c.exchangeSlug,
+          nameCn: c.nameCn,
+          nameEn: c.nameEn,
+          quantity: qty,
+          l1UnitChaos: unitChaos,
+          l1TotalChaos: unitChaos != null ? roundChaos(unitChaos * qty) : null,
+          tradeUrl: buildDirectTradeUrl({ serverId, league, exchangeSlug: c.exchangeSlug, exchangeMinimum: qty })
+        }
+      })
+      items.sort((a, b) => (a.l1TotalChaos ?? Infinity) - (b.l1TotalChaos ?? Infinity))
+      return { meta: strategyMeta, quantity: qty, items }
+    }
+
+    if (strategyId === 'ch28_league_boss' || strategyId === 'ch34_pinnacle_boss' || strategyId === 'ch39_uber_boss') {
+      const list = strategyId === 'ch28_league_boss'
+        ? CH28_LEAGUE_BOSSES
+        : (strategyId === 'ch34_pinnacle_boss' ? CH34_PINNACLE_BOSSES : CH39_UBER_BOSSES)
+      const requiredCount = strategyMeta.requiredCount || 5
+      let completedCount = 0
+      const items = []
+      for (const boss of list) {
+        if (completedSet.has(boss.subId)) {
+          completedCount += 1
+          continue
+        }
+        let sum = 0
+        let allPriced = boss.tickets.length > 0
+        const tickets = boss.tickets.map((t) => {
+          const l1 = lookupCatalogPrice(catalog, [t.nameCn, t.nameEn, ...(t.aliasesCn || []), ...(t.aliasesEn || [])], {
+            kind: t.tradeFilter?.kind === 'unique_map' ? 'uniqueMap' : 'any'
+          })
+          const unitChaos = l1?.chaosValue ?? null
+          if (unitChaos != null) sum += unitChaos * (t.quantity || 1)
+          else allPriced = false
+          const payload = buildTradeQueryPayload({
+            serverId,
+            spec: {
+              nameCn: t.tradeFilter?.kind === 'unique_map' ? t.nameCn : undefined,
+              nameEn: t.tradeFilter?.kind === 'unique_map' ? t.nameEn : undefined,
+              typeCn: t.tradeFilter?.kind === 'unique_map' ? undefined : t.nameCn,
+              typeEn: t.tradeFilter?.kind === 'unique_map' ? undefined : t.nameEn,
+              rarity: t.tradeFilter?.kind === 'unique_map' ? 'unique' : undefined,
+              category: t.category || undefined,
+              ilvlMin: t.ilvlMin || undefined,
+              areaLevelMin: t.areaLevelMin || undefined
+            }
+          })
+          return {
+            itemKey: t.itemKey,
+            nameCn: t.nameCn,
+            nameEn: t.nameEn,
+            quantity: t.quantity || 1,
+            l1UnitChaos: unitChaos,
+            l1TotalChaos: unitChaos != null ? roundChaos(unitChaos * (t.quantity || 1)) : null,
+            tradeUrl: t.exchangeSlug
+              ? buildDirectTradeUrl({ serverId, league, exchangeSlug: t.exchangeSlug, exchangeMinimum: t.quantity || 1 })
+              : buildDirectTradeUrl({ serverId, league, queryPayload: payload }),
+            queryPayload: payload
+          }
+        })
+        items.push({
+          subId: boss.subId,
+          pairedSubId34: boss.pairedSubId34 || null,
+          bossVariantId: boss.bossVariantId || null,
+          nameCn: boss.nameCn,
+          nameEn: boss.nameEn,
+          tradeable: boss.tradeable !== false && tickets.length > 0,
+          noteCn: boss.noteCn || '',
+          noteEn: boss.noteEn || '',
+          l1TotalChaos: allPriced && tickets.length > 0 ? roundChaos(sum) : null,
+          tickets
+        })
+      }
+      items.sort((a, b) => {
+        if (a.tradeable !== b.tradeable) return a.tradeable ? -1 : 1
+        return (a.l1TotalChaos ?? Infinity) - (b.l1TotalChaos ?? Infinity)
+      })
+      const neededCount = Math.max(0, requiredCount - completedCount)
+      return {
+        meta: strategyMeta,
+        requiredCount,
+        completedCount,
+        neededCount,
+        items
+      }
+    }
+
+    if (strategyId === 'ch15_currency') {
+      const requiredCount = 12
+      let completedCount = 0
+      const remaining = []
+      for (const c of CH15_CURRENCIES) {
+        if (completedSet.has(c.subId)) {
+          completedCount += 1
+          continue
+        }
+        const l1 = c.fixedChaos != null ? { chaosValue: c.fixedChaos } : lookupCatalogPrice(catalog, [c.nameCn, c.nameEn])
+        remaining.push({
+          subId: c.subId,
+          exchangeSlug: c.exchangeSlug,
+          nameCn: c.nameCn,
+          nameEn: c.nameEn,
+          l1Chaos: l1?.chaosValue ?? null,
+          tradeUrl: buildDirectTradeUrl({ serverId, league, exchangeSlug: c.exchangeSlug, exchangeMinimum: 1 })
+        })
+      }
+      remaining.sort((a, b) => (a.l1Chaos ?? Infinity) - (b.l1Chaos ?? Infinity))
+      const neededCount = Math.max(0, requiredCount - completedCount)
+      const items = remaining.map((item, idx) => ({
+        ...item,
+        recommendedAction: idx < neededCount ? 'buy' : 'skip'
+      }))
+      return {
+        meta: strategyMeta,
+        requiredCount,
+        completedCount,
+        neededCount,
+        recommendedBuy: items.filter((i) => i.recommendedAction === 'buy'),
+        recommendedSkip: items.filter((i) => i.recommendedAction === 'skip'),
+        items
+      }
+    }
+
+    if (strategyId === 'ch22_viscera') {
+      const requiredCount = 8
+      let completedCount = 0
+      const remaining = []
+      for (const v of CH22_VISCERA_ITEMS) {
+        if (completedSet.has(v.subId)) {
+          completedCount += 1
+          continue
+        }
+        const l1 = lookupCatalogPrice(catalog, [v.tradeNameCn, v.tradeNameEn, v.textCn, v.textEn])
+        const spec = findChallengeItemSpec(`sub:${v.subId}`)
+        remaining.push({
+          subId: v.subId,
+          nameCn: v.textCn,
+          nameEn: v.tradeNameEn,
+          tradeNameCn: v.tradeNameCn,
+          tradeNameEn: v.tradeNameEn,
+          l1Chaos: l1?.chaosValue ?? null,
+          tradeUrl: buildDirectTradeUrl({ serverId, league, spec })
+        })
+      }
+      remaining.sort((a, b) => (a.l1Chaos ?? Infinity) - (b.l1Chaos ?? Infinity))
+      const neededCount = Math.max(0, requiredCount - completedCount)
+      return {
+        meta: strategyMeta,
+        requiredCount,
+        completedCount,
+        neededCount,
+        items: remaining
+      }
+    }
+
+    return { meta: strategyMeta, items: [] }
+  }
+
+  _buildCacheKey({ strategyId = '', specId = '', specificInfluence = '', completedSubItemIds = [], topK = null, league = '' }) {
+    const serverId = this.getServerId()
+    const sortedCompleted = [...new Set((Array.isArray(completedSubItemIds) ? completedSubItemIds : []).map(String))].sort()
+    return JSON.stringify([
+      serverId,
+      String(league || '').trim(),
+      String(strategyId || ''),
+      String(specId || ''),
+      String(specificInfluence || '').toLowerCase(),
+      sortedCompleted,
+      Number(topK) || 0
+    ])
+  }
+
+  _buildQueryKey({ strategyId = '', specId = '', specificInfluence = '' }) {
+    if (strategyId) {
+      return specificInfluence ? `${strategyId}:${String(specificInfluence).toLowerCase()}` : strategyId
+    }
+    return specId ? `item:${specId}` : 'custom'
+  }
+
+  cancelQuery(queryKey = '') {
+    const target = String(queryKey || '').trim()
+    let cancelledCount = 0
+    if (!target || target === 'all') {
+      for (const [key, controller] of this.activeControllers.entries()) {
+        controller.abort(new DOMException('用户已取消挑战市集查价', 'AbortError'))
+        this.activeControllers.delete(key)
+        cancelledCount += 1
+      }
+      return { ok: true, cancelledCount }
+    }
+    const controller = this.activeControllers.get(target)
+    if (controller) {
+      controller.abort(new DOMException('用户已取消挑战市集查价', 'AbortError'))
+      this.activeControllers.delete(target)
+      cancelledCount += 1
+    }
+    return { ok: true, cancelledCount }
+  }
+
+  dispose() {
+    this.cancelQuery('all')
+    this.cache.clear()
+    this.inFlight.clear()
+  }
+
+  _enqueue(taskFn) {
+    const run = this.queueTail.then(taskFn, taskFn)
+    this.queueTail = run.then(() => {}, () => {})
+    return run
+  }
+
+  _normalizeErrorResult(error, queryKey = '', partialResult = null) {
+    if (isAbortError(error)) {
+      return {
+        ok: false,
+        code: 'CANCELLED',
+        cancelled: true,
+        message: '已取消市集查价',
+        queryKey,
+        ...(partialResult ? { partialResult } : {})
+      }
+    }
+    if (error?.code === CHAOS_ERROR_CODES.SESSION_EXPIRED || error?.code === CHAOS_ERROR_CODES.UNAUTHENTICATED) {
+      return {
+        ok: false,
+        code: 'NOT_LOGGED_IN',
+        message: `${this.getServerLabel()}官方市集会话已失效，请重新登录后重试`,
+        queryKey,
+        ...(partialResult ? { partialResult } : {})
+      }
+    }
+    if (error?.code === CHAOS_ERROR_CODES.RATE_LIMITED) {
+      const retryAfter = Number(error?.details?.retryAfter) || null
+      return {
+        ok: false,
+        code: 'RATE_LIMITED',
+        retryAfter,
+        message: error?.message || (retryAfter ? `官方市集请求限流，请在 ${retryAfter} 秒后重试` : '官方市集请求频率受限，请稍后重试'),
+        queryKey,
+        ...(partialResult ? { partialResult } : {})
+      }
+    }
+    if (error?.code === 'ACCESS_DENIED' || Number(error?.details?.status) === 403) {
+      const hint = this.getServerId() === 'international'
+        ? '国际服官方市集拒绝访问（403），请检查网络代理/加速器或重新登录官网'
+        : '国服官方市集拒绝访问（403），请重新登录国服账号后重试'
+      return {
+        ok: false,
+        code: 'ACCESS_DENIED',
+        message: hint,
+        queryKey,
+        ...(partialResult ? { partialResult } : {})
+      }
+    }
+    return {
+      ok: false,
+      code: String(error?.code || 'QUERY_FAILED'),
+      message: error?.message || `${this.getServerLabel()}官方市集查询失败`,
+      queryKey,
+      ...(partialResult ? { partialResult } : {})
+    }
+  }
+
+  /**
+   * 执行单次官方市集 `search + fetch(<=10)` 并做自适应限流等待与防钓鱼稳健汇总。
+   */
+  async _executeSearchAndFetch(queryPayload, {
+    league,
+    quantity = 1,
+    chaosPerDivine = 0,
+    accountName = '',
+    signal,
+    stepIndex = 0,
+    onRateLimitWait = null
+  } = {}) {
+    if (signal?.aborted) {
+      throw signal.reason || new DOMException('已取消市集查询', 'AbortError')
+    }
+    if (!this.tradeClient || typeof this.tradeClient.search !== 'function' || typeof this.tradeClient.fetch !== 'function') {
+      throw Object.assign(new Error('官方市集客户端未初始化'), { code: 'CLIENT_UNAVAILABLE' })
+    }
+
+    const searchDelay = Math.max(0, Number(this.tradeClient.getRecommendedDelayMs?.('search')) || 0)
+    if (stepIndex > 0 && searchDelay > 0) {
+      if (searchDelay > 1200) onRateLimitWait?.(Math.ceil(searchDelay / 1000))
+      await this.waitImpl(searchDelay, signal)
+    } else if (searchDelay > 1200) {
+      onRateLimitWait?.(Math.ceil(searchDelay / 1000))
+      await this.waitImpl(searchDelay, signal)
+    }
+
+    const searchRes = await this.tradeClient.search(league, queryPayload, { signal })
+    const queryId = encodeTradeQueryId(searchRes?.id)
+    const serverId = this.getServerId()
+    const tradeUrl = buildDirectTradeUrl({ serverId, league, queryId })
+    const ids = Array.isArray(searchRes?.result)
+      ? searchRes.result.slice(0, 10)
+      : (searchRes?.result && typeof searchRes.result === 'object' ? Object.keys(searchRes.result).slice(0, 10) : [])
+
+    if (!ids.length) {
+      return summarizePurchaseListings([], {
+        quantity,
+        accountName,
+        chaosPerDivine,
+        total: Number(searchRes?.total) || 0,
+        tradeUrl,
+        queryId
+      })
+    }
+
+    const fetchDelay = Math.max(0, Number(this.tradeClient.getRecommendedDelayMs?.('fetch')) || 0)
+    if (fetchDelay > 0) {
+      if (fetchDelay > 1200) onRateLimitWait?.(Math.ceil(fetchDelay / 1000))
+      await this.waitImpl(fetchDelay, signal)
+    }
+
+    const fetched = await this.tradeClient.fetch(queryId, ids, { signal, league })
+    return summarizePurchaseListings(fetched?.result || [], {
+      quantity,
+      accountName,
+      chaosPerDivine,
+      total: Number(searchRes?.total) || ids.length,
+      tradeUrl,
+      queryId
+    })
+  }
+
+  /**
+   * 按需执行 L2 官方市集比价/查价（仅用户点击按钮触发）。
+   */
+  async runMarketQuery({
+    strategyId = '',
+    specId = '',
+    spec = null,
+    completedSubItemIds = [],
+    specificInfluence = '',
+    influence = '',
+    topK = null,
+    forceRefresh = false,
+    league = '',
+    lang = 'zh',
+    onProgress = null
+  } = {}) {
+    const resolvedInfluence = String(specificInfluence || influence || '').trim().toLowerCase()
+    const sId = String(strategyId || '').trim()
+    const spId = String(specId || '').trim()
+    const serverId = this.getServerId()
+    const targetLeague = this.resolveLeague(league)
+    const queryKey = this._buildQueryKey({ strategyId: sId, specId: spId, specificInfluence: resolvedInfluence })
+
+    // 1. L1-only 策略（如 #15 玩转通货）绝不发官方市集请求，直接走 L1 秒出
+    if (sId && CHALLENGE_STRATEGY_SPECS[sId]?.l1Only) {
+      const l1 = await this.getL1Overview({ strategyId: sId, completedSubItemIds, league: targetLeague, lang })
+      return { ...l1, queryKey, fromCache: false }
+    }
+
+    // 2. 基础校验：策略/单品存在性 + 赛季 + 国服登录检查
+    if (sId && !CHALLENGE_STRATEGY_SPECS[sId]) {
+      return { ok: false, code: 'UNKNOWN_STRATEGY', message: `未知的挑战比价策略：${sId}`, queryKey }
+    }
+    if (!sId && !spId && !spec) {
+      return { ok: false, code: 'INVALID_REQUEST', message: '请提供要查询的策略或物品配置', queryKey }
+    }
+    if (sId === 'ch20_influenced_set' && resolvedInfluence && !CLASSIC_INFLUENCE_BY_KEY[resolvedInfluence]) {
+      return { ok: false, code: 'INVALID_INFLUENCE', message: `仅支持 6 种经典老势力，不支持：${resolvedInfluence}`, queryKey }
+    }
+    if (!targetLeague) {
+      return {
+        ok: false,
+        code: 'NO_LEAGUE',
+        message: `请先在「设置 → 账号与赛季」中选择${this.getServerLabel()}赛季后再查实价`,
+        queryKey
+      }
+    }
+
+    const authStatus = this.auth?.getStatus?.() || {}
+    if (serverId === 'cn' && !authStatus.authenticated) {
+      return {
+        ok: false,
+        code: 'NOT_LOGGED_IN',
+        message: '国服官方市集查询需先登录国服账号，请前往「设置 → 账号与赛季」或点击「登录官网」（直达链接与本地参考价不受影响）',
+        queryKey
+      }
+    }
+
+    // 3. 20 分钟缓存命中（非强制刷新）
+    const cacheKey = this._buildCacheKey({
+      strategyId: sId,
+      specId: spId,
+      specificInfluence: resolvedInfluence,
+      completedSubItemIds,
+      topK,
+      league: targetLeague
+    })
+    if (!forceRefresh) {
+      const cached = this.cache.get(cacheKey)
+      if (cached && this.now() - cached.createdAt < this.cacheTtlMs) {
+        return {
+          ...structuredClone(cached.value),
+          fromCache: true,
+          cachedAt: cached.createdAt
+        }
+      }
+    }
+
+    // 4. 按 requestKey 去重（防止连点重复排入队列）
+    if (this.inFlight.has(cacheKey)) {
+      return this.inFlight.get(cacheKey)
+    }
+
+    const controller = new AbortController()
+    this.activeControllers.set(queryKey, controller)
+    const signal = controller.signal
+
+    const emitProgress = (payload) => {
+      onProgress?.({
+        queryKey,
+        strategyId: sId || null,
+        specId: spId || null,
+        ...payload
+      })
+    }
+
+    const promise = this._enqueue(async () => {
+      if (signal.aborted) {
+        return this._normalizeErrorResult(signal.reason || new DOMException('已取消', 'AbortError'), queryKey)
+      }
+      const catalog = await this.loadL1Catalog(targetLeague)
+      const chaosPerDivine = this.resolveChaosPerDivine(targetLeague, catalog)
+      const accountName = this.resolveAccountName()
+      const completedSet = new Set(Array.isArray(completedSubItemIds) ? completedSubItemIds.map(String) : [])
+
+      const ctx = {
+        serverId,
+        league: targetLeague,
+        catalog,
+        chaosPerDivine,
+        accountName,
+        completedSet,
+        specificInfluence: resolvedInfluence,
+        topK: Number(topK) > 0 ? Math.trunc(Number(topK)) : null,
+        lang,
+        signal,
+        queryKey,
+        emitProgress
+      }
+
+      let result
+      if (sId === 'ch20_unique') {
+        result = await this._runCh20Unique(ctx)
+      } else if (sId === 'ch20_influence') {
+        result = await this._runCh20Influence(ctx)
+      } else if (sId === 'ch20_influenced_set') {
+        result = await this._runCh20InfluencedSet(ctx)
+      } else if (sId === 'ch19_25_corrupted_card') {
+        result = await this._runCh1925CorruptedCard(ctx)
+      } else if (sId === 'ch23_unique_maps') {
+        result = await this._runCh23UniqueMaps(ctx)
+      } else if (sId === 'ch25_tainted_currency') {
+        result = await this._runCh25TaintedCurrency(ctx)
+      } else if (sId === 'ch28_league_boss' || sId === 'ch34_pinnacle_boss' || sId === 'ch39_uber_boss') {
+        result = await this._runBossTicketStrategy(sId, ctx)
+      } else if (sId === 'ch22_viscera') {
+        result = await this._runCh22Viscera(ctx)
+      } else {
+        const resolvedSpec = spec || findChallengeItemSpec(spId)
+        if (!resolvedSpec) {
+          return { ok: false, code: 'UNKNOWN_SPEC', message: `未找到物品查询配置：${spId}`, queryKey }
+        }
+        result = await this._runSingleItem(resolvedSpec, ctx)
+      }
+
+      if (result?.ok) {
+        const createdAt = this.now()
+        const finalPayload = {
+          ...result,
+          tier: 'L2',
+          serverId,
+          league: targetLeague,
+          chaosPerDivine,
+          queryKey,
+          fromCache: false,
+          checkedAt: new Date(createdAt).toISOString()
+        }
+        this.cache.set(cacheKey, { createdAt, value: structuredClone(finalPayload) })
+        return finalPayload
+      }
+      return result
+    }).finally(() => {
+      this.inFlight.delete(cacheKey)
+      if (this.activeControllers.get(queryKey) === controller) {
+        this.activeControllers.delete(queryKey)
+      }
+    })
+
+    this.inFlight.set(cacheKey, promise)
+    return promise
+  }
+
+  async _runSingleItem(spec, ctx) {
+    const { serverId, league, chaosPerDivine, accountName, signal, emitProgress, queryKey } = ctx
+    const quantity = Math.max(1, Number(spec.quantity) || 1)
+    const payload = buildTradeQueryPayload({ serverId, spec })
+    emitProgress({ stage: 'single_item', current: 0, total: 1, message: `正在查询 ${spec.nameCn || spec.nameEn}...` })
+    try {
+      const summary = await this._executeSearchAndFetch(payload, {
+        league,
+        quantity,
+        chaosPerDivine,
+        accountName,
+        signal,
+        stepIndex: 0
+      })
+      const item = {
+        specId: spec.id || '',
+        nameCn: spec.displayNameCn || spec.nameCn || '',
+        nameEn: spec.displayNameEn || spec.nameEn || '',
+        quantity,
+        ...summary
+      }
+      emitProgress({ stage: 'done', current: 1, total: 1, message: '查询完成', partialResult: { item } })
+      return { ok: true, kind: 'single_item', item }
+    } catch (error) {
+      return this._normalizeErrorResult(error, queryKey)
+    }
+  }
+
+  async _runCh20Unique(ctx) {
+    const { serverId, league, catalog, chaosPerDivine, accountName, signal, emitProgress, queryKey, lang } = ctx
+    const l1 = this._buildStrategyL1('ch20_unique', { serverId, league, catalog, completedSet: new Set(), lang })
+    const allCandidates = l1.candidates || []
+
+    // 精选 Top 3 方案进入 L2 核验：必保 3 合 1 Top 1 + 西里的嗜血之矢 + 最便宜的另一个固定配方（或第 2 个 3 合 1）
+    const selected = []
+    const pushUnique = (c) => {
+      if (c && !selected.some((x) => x.id === c.id)) selected.push(c)
+    }
+    pushUnique(allCandidates.find((c) => c.type === 'three_for_one'))
+    pushUnique(allCandidates.find((c) => c.id === 'hyrris_bite'))
+    for (const c of allCandidates) {
+      if (selected.length >= 3) break
+      pushUnique(c)
+    }
+
+    const totalParts = selected.reduce((acc, r) => acc + r.parts.length, 0)
+    let doneParts = 0
+    const verifiedRecipes = []
+    const partialResult = { recipes: verifiedRecipes, l1Candidates: allCandidates }
+
+    emitProgress({
+      stage: 'verifying_recipes',
+      current: 0,
+      total: totalParts,
+      message: `正在实时核验 Top ${selected.length} 传奇配方...`,
+      partialResult
+    })
+
+    try {
+      for (const recipe of selected) {
+        const verifiedParts = []
+        let totalChaos = Number(recipe.extraVendorCostChaos || 0)
+        let allPartsAvailable = true
+
+        for (const part of recipe.parts) {
+          emitProgress({
+            stage: 'verifying_recipes',
+            current: doneParts,
+            total: totalParts,
+            message: `正在核验 ${part.nameCn} (${doneParts + 1}/${totalParts})...`,
+            partialResult
+          })
+          const summary = await this._executeSearchAndFetch(part.queryPayload, {
+            league,
+            quantity: part.quantity || 1,
+            chaosPerDivine,
+            accountName,
+            signal,
+            stepIndex: doneParts
+          })
+          doneParts += 1
+          if (summary.robustChaos != null) {
+            totalChaos += summary.robustChaos
+          } else {
+            allPartsAvailable = false
+          }
+          verifiedParts.push({
+            id: part.id,
+            nameCn: part.nameCn,
+            nameEn: part.nameEn,
+            quantity: part.quantity || 1,
+            ...summary
+          })
+        }
+
+        verifiedRecipes.push({
+          id: recipe.id,
+          type: recipe.type,
+          titleCn: recipe.titleCn,
+          titleEn: recipe.titleEn,
+          formulaCn: recipe.formulaCn,
+          formulaEn: recipe.formulaEn,
+          extraVendorCostChaos: recipe.extraVendorCostChaos || 0,
+          available: allPartsAvailable,
+          totalChaos: allPartsAvailable ? roundChaos(totalChaos) : null,
+          parts: verifiedParts
+        })
+        verifiedRecipes.sort((a, b) => (a.totalChaos ?? Infinity) - (b.totalChaos ?? Infinity))
+        emitProgress({
+          stage: 'verifying_recipes',
+          current: doneParts,
+          total: totalParts,
+          message: `已完成 ${recipe.titleCn}`,
+          partialResult: { recipes: [...verifiedRecipes], l1Candidates: allCandidates }
+        })
+      }
+
+      emitProgress({
+        stage: 'done',
+        current: totalParts,
+        total: totalParts,
+        message: '传奇配方比价完成',
+        partialResult: { recipes: verifiedRecipes, l1Candidates: allCandidates }
+      })
+      return {
+        ok: true,
+        strategyId: 'ch20_unique',
+        kind: 'vendor_recipe_compare',
+        recipes: verifiedRecipes,
+        l1Candidates: allCandidates
+      }
+    } catch (error) {
+      return this._normalizeErrorResult(error, queryKey, { recipes: verifiedRecipes, l1Candidates: allCandidates })
+    }
+  }
+
+  async _runCh20Influence(ctx) {
+    const { serverId, league, chaosPerDivine, accountName, signal, emitProgress, queryKey, lang } = ctx
+    const recipes = []
+    const total = CH20_INFLUENCE_RECIPES.length
+    const pitfallWarning = lang === 'en' ? CH20_INFLUENCE_PITFALL_NOTE.en : CH20_INFLUENCE_PITFALL_NOTE.zh
+
+    emitProgress({
+      stage: 'verifying_influence',
+      current: 0,
+      total,
+      message: '正在查询 2 种 1 件老势力低价配方（排除古灵）...',
+      partialResult: { recipes, pitfallWarning }
+    })
+
+    try {
+      for (let i = 0; i < CH20_INFLUENCE_RECIPES.length; i += 1) {
+        const def = CH20_INFLUENCE_RECIPES[i]
+        const payload = buildTradeQueryPayload({ serverId, spec: def.part.querySpec })
+        emitProgress({
+          stage: 'verifying_influence',
+          current: i,
+          total,
+          message: `正在查询 ${def.part.nameCn} (${i + 1}/${total})...`,
+          partialResult: { recipes: [...recipes], pitfallWarning }
+        })
+        const summary = await this._executeSearchAndFetch(payload, {
+          league,
+          quantity: 1,
+          chaosPerDivine,
+          accountName,
+          signal,
+          stepIndex: i
+        })
+        recipes.push({
+          id: def.id,
+          titleCn: def.titleCn,
+          titleEn: def.titleEn,
+          formulaCn: def.formulaCn,
+          formulaEn: def.formulaEn,
+          available: summary.robustChaos != null,
+          totalChaos: summary.robustChaos,
+          parts: [
+            {
+              id: def.part.id,
+              nameCn: def.part.nameCn,
+              nameEn: def.part.nameEn,
+              quantity: 1,
+              ...summary
+            }
+          ]
+        })
+        recipes.sort((a, b) => (a.totalChaos ?? Infinity) - (b.totalChaos ?? Infinity))
+        emitProgress({
+          stage: 'verifying_influence',
+          current: i + 1,
+          total,
+          message: `已完成 ${def.titleCn}`,
+          partialResult: { recipes: [...recipes], pitfallWarning }
+        })
+      }
+
+      return {
+        ok: true,
+        strategyId: 'ch20_influence',
+        kind: 'vendor_recipe_compare',
+        pitfallWarning,
+        pitfallNoteCn: CH20_INFLUENCE_PITFALL_NOTE.zh,
+        pitfallNoteEn: CH20_INFLUENCE_PITFALL_NOTE.en,
+        recipes
+      }
+    } catch (error) {
+      return this._normalizeErrorResult(error, queryKey, { recipes, pitfallWarning })
+    }
+  }
+
+  /**
+   * #20.4 同势力稀有套装（崇高石）：
+   * - 指定 `specificInfluence`：单点独查该老势力全部 8 槽位（~8 次 search）；
+   * - 默认全量对比：两阶段瓶颈饰品剪枝 Top 2（6 势力项链 -> Top 3 戒指×2+腰带 -> Top 2 其余 5 槽位，共 ~22 次 search）。
+   */
+  async _runCh20InfluencedSet(ctx) {
+    const { serverId, league, chaosPerDivine, accountName, specificInfluence, signal, emitProgress, queryKey } = ctx
+    let stepIndex = 0
+
+    const querySlot = async (infKey, slotDef) => {
+      const payload = buildInfluencedSlotQueryPayload({
+        serverId,
+        influenceKey: infKey,
+        category: slotDef.category
+      })
+      const summary = await this._executeSearchAndFetch(payload, {
+        league,
+        quantity: slotDef.quantity,
+        chaosPerDivine,
+        accountName,
+        signal,
+        stepIndex: stepIndex++
+      })
+
+      // 双手武器断货或 > 5C 时自动补查 2 件单手武器取更便宜方案
+      if (slotDef.fallbackCategory && (summary.robustChaos == null || summary.robustChaos > 5)) {
+        const fallbackPayload = buildInfluencedSlotQueryPayload({
+          serverId,
+          influenceKey: infKey,
+          category: slotDef.fallbackCategory
+        })
+        const fbSummary = await this._executeSearchAndFetch(fallbackPayload, {
+          league,
+          quantity: slotDef.fallbackQuantity || 2,
+          chaosPerDivine,
+          accountName,
+          signal,
+          stepIndex: stepIndex++
+        })
+        if (fbSummary.robustChaos != null && (summary.robustChaos == null || fbSummary.robustChaos < summary.robustChaos)) {
+          return {
+            slotId: slotDef.id,
+            category: slotDef.fallbackCategory,
+            labelCn: '单手武器 ×2（比双手便宜）',
+            labelEn: '1H Weapon x2 (cheaper than 2H)',
+            usedFallback: true,
+            ...fbSummary
+          }
+        }
+      }
+
+      return {
+        slotId: slotDef.id,
+        category: slotDef.category,
+        labelCn: slotDef.labelCn,
+        labelEn: slotDef.labelEn,
+        usedFallback: false,
+        ...summary
+      }
+    }
+
+    const summarizeSet = (infObj, slotMap) => {
+      const slots = INFLUENCED_SET_SLOTS.map((s) => slotMap[s.id] || null).filter(Boolean)
+      const complete = slots.length === INFLUENCED_SET_SLOTS.length && slots.every((s) => s.robustChaos != null)
+      const knownChaos = slots.reduce((acc, s) => acc + (s.robustChaos || 0), 0)
+      return {
+        influenceKey: infObj.key,
+        nameCn: infObj.nameCn,
+        nameEn: infObj.nameEn,
+        statId: infObj.statId,
+        complete,
+        queriedSlots: slots.length,
+        totalSlots: INFLUENCED_SET_SLOTS.length,
+        totalChaos: slots.length > 0 ? roundChaos(knownChaos) : null,
+        slots
+      }
+    }
+
+    // 单点独查模式（~8 次 search）
+    if (specificInfluence) {
+      const infObj = CLASSIC_INFLUENCE_BY_KEY[specificInfluence]
+      const slotMap = {}
+      const total = INFLUENCED_SET_SLOTS.length
+      emitProgress({
+        stage: 'single_influence',
+        current: 0,
+        total,
+        message: `正在独查「${infObj.nameCn}」全套 9 槽位...`,
+        partialResult: { mode: 'single', sets: [summarizeSet(infObj, slotMap)] }
+      })
+      try {
+        for (let i = 0; i < INFLUENCED_SET_SLOTS.length; i += 1) {
+          const slotDef = INFLUENCED_SET_SLOTS[i]
+          slotMap[slotDef.id] = await querySlot(infObj.key, slotDef)
+          emitProgress({
+            stage: 'single_influence',
+            current: i + 1,
+            total,
+            message: `「${infObj.nameCn}」已完成 ${slotDef.labelCn} (${i + 1}/${total})`,
+            partialResult: { mode: 'single', sets: [summarizeSet(infObj, slotMap)] }
+          })
+        }
+        const finalSet = summarizeSet(infObj, slotMap)
+        return {
+          ok: true,
+          strategyId: 'ch20_influenced_set',
+          kind: 'influenced_set_compare',
+          mode: 'single',
+          searchCount: stepIndex,
+          sets: [finalSet],
+          screenedInfluences: [finalSet]
+        }
+      } catch (error) {
+        return this._normalizeErrorResult(error, queryKey, { mode: 'single', sets: [summarizeSet(infObj, slotMap)] })
+      }
+    }
+
+    // 默认两阶段瓶颈剪枝扫描 Top 2（6 项链 -> Top 3 戒指+腰带 -> Top 2 剩余 5 槽位，总计约 22 次 search）
+    const amuletSlot = INFLUENCED_SET_SLOTS.find((s) => s.id === 'amulet')
+    const ringSlot = INFLUENCED_SET_SLOTS.find((s) => s.id === 'ring')
+    const beltSlot = INFLUENCED_SET_SLOTS.find((s) => s.id === 'belt')
+    const remainingSlots = INFLUENCED_SET_SLOTS.filter((s) => s.stage === 'remaining')
+
+    const slotMapsByInf = Object.fromEntries(CLASSIC_INFLUENCES.map((inf) => [inf.key, {}]))
+    const buildPartial = (phase, top2Keys = []) => {
+      const screened = CLASSIC_INFLUENCES
+        .map((inf) => summarizeSet(inf, slotMapsByInf[inf.key]))
+        .filter((s) => s.queriedSlots > 0)
+        .sort((a, b) => {
+          if (a.complete !== b.complete) return a.complete ? -1 : 1
+          return (a.totalChaos ?? Infinity) - (b.totalChaos ?? Infinity)
+        })
+      const sets = top2Keys.length
+        ? top2Keys.map((k) => summarizeSet(CLASSIC_INFLUENCE_BY_KEY[k], slotMapsByInf[k]))
+            .sort((a, b) => (a.totalChaos ?? Infinity) - (b.totalChaos ?? Infinity))
+        : screened
+      return { mode: 'pruned_top2', phase, sets, screenedInfluences: screened }
+    }
+
+    const estimatedTotal = 6 + 6 + 10 // 22 searches
+    let completedSteps = 0
+    let top2Keys = []
+
+    try {
+      // Stage 1A: 6 老势力瓶颈项链初筛
+      emitProgress({
+        stage: 'bottleneck_amulet',
+        current: 0,
+        total: estimatedTotal,
+        message: '第 1/3 阶段：对比 6 种经典老势力稀有项链底价...',
+        partialResult: buildPartial('bottleneck_amulet')
+      })
+      for (const inf of CLASSIC_INFLUENCES) {
+        slotMapsByInf[inf.key].amulet = await querySlot(inf.key, amuletSlot)
+        completedSteps += 1
+        emitProgress({
+          stage: 'bottleneck_amulet',
+          current: completedSteps,
+          total: estimatedTotal,
+          message: `第 1/3 阶段：已查 ${inf.nameCn} 项链 (${completedSteps}/6)`,
+          partialResult: buildPartial('bottleneck_amulet')
+        })
+      }
+
+      // 选出项链最便宜的前 3 个有货势力晋级 Stage 1B
+      const rankedAfterAmulet = CLASSIC_INFLUENCES
+        .map((inf) => ({ key: inf.key, chaos: slotMapsByInf[inf.key].amulet?.robustChaos ?? Infinity }))
+        .sort((a, b) => a.chaos - b.chaos)
+      const top3Keys = rankedAfterAmulet.slice(0, 3).map((x) => x.key)
+
+      // Stage 1B: Top 3 势力补查 戒指×2 + 腰带
+      for (const infKey of top3Keys) {
+        const infObj = CLASSIC_INFLUENCE_BY_KEY[infKey]
+        slotMapsByInf[infKey].ring = await querySlot(infKey, ringSlot)
+        completedSteps += 1
+        emitProgress({
+          stage: 'bottleneck_accessories',
+          current: completedSteps,
+          total: estimatedTotal,
+          message: `第 2/3 阶段：已查 ${infObj.nameCn} 戒指 ×2 (${completedSteps}/${estimatedTotal})`,
+          partialResult: buildPartial('bottleneck_accessories')
+        })
+        slotMapsByInf[infKey].belt = await querySlot(infKey, beltSlot)
+        completedSteps += 1
+        emitProgress({
+          stage: 'bottleneck_accessories',
+          current: completedSteps,
+          total: estimatedTotal,
+          message: `第 2/3 阶段：已查 ${infObj.nameCn} 腰带 (${completedSteps}/${estimatedTotal})`,
+          partialResult: buildPartial('bottleneck_accessories')
+        })
+      }
+
+      // 算出 4 件饰品小计，锁定最便宜 Top 2 势力
+      const rankedAfterAccessories = top3Keys
+        .map((infKey) => {
+          const m = slotMapsByInf[infKey]
+          const allOk = m.amulet?.robustChaos != null && m.ring?.robustChaos != null && m.belt?.robustChaos != null
+          const subtotal = (m.amulet?.robustChaos ?? 9999) + (m.ring?.robustChaos ?? 9999) + (m.belt?.robustChaos ?? 9999)
+          return { key: infKey, allOk, subtotal }
+        })
+        .sort((a, b) => {
+          if (a.allOk !== b.allOk) return a.allOk ? -1 : 1
+          return a.subtotal - b.subtotal
+        })
+      top2Keys = rankedAfterAccessories.slice(0, 2).map((x) => x.key)
+
+      // Stage 2: Top 2 势力补全其余 5 槽位
+      for (const infKey of top2Keys) {
+        const infObj = CLASSIC_INFLUENCE_BY_KEY[infKey]
+        for (const slotDef of remainingSlots) {
+          slotMapsByInf[infKey][slotDef.id] = await querySlot(infKey, slotDef)
+          completedSteps += 1
+          emitProgress({
+            stage: 'remaining_slots',
+            current: completedSteps,
+            total: estimatedTotal,
+            message: `第 3/3 阶段：${infObj.nameCn} · ${slotDef.labelCn} (${completedSteps}/${estimatedTotal})`,
+            partialResult: buildPartial('remaining_slots', top2Keys)
+          })
+        }
+      }
+
+      const finalData = buildPartial('done', top2Keys)
+      emitProgress({
+        stage: 'done',
+        current: completedSteps,
+        total: completedSteps,
+        message: '同势力稀有套装比价完成',
+        partialResult: finalData
+      })
+
+      return {
+        ok: true,
+        strategyId: 'ch20_influenced_set',
+        kind: 'influenced_set_compare',
+        mode: 'pruned_top2',
+        searchCount: stepIndex,
+        sets: finalData.sets,
+        screenedInfluences: finalData.screenedInfluences,
+        prunedOutInfluences: CLASSIC_INFLUENCES
+          .filter((inf) => !top2Keys.includes(inf.key))
+          .map((inf) => summarizeSet(inf, slotMapsByInf[inf.key]))
+      }
+    } catch (error) {
+      return this._normalizeErrorResult(error, queryKey, buildPartial('interrupted', top2Keys))
+    }
+  }
+
+  async _runCh1925CorruptedCard(ctx) {
+    const { serverId, league, catalog, chaosPerDivine, accountName, topK, signal, emitProgress, queryKey, lang } = ctx
+    const l1 = this._buildStrategyL1('ch19_25_corrupted_card', { serverId, league, catalog, completedSet: new Set(), lang })
+    const verifyCount = Math.min(topK || 4, l1.items.length)
+    const targets = l1.items.slice(0, verifyCount)
+    const verified = []
+
+    try {
+      for (let i = 0; i < targets.length; i += 1) {
+        const card = targets[i]
+        emitProgress({
+          stage: 'verifying_cards',
+          current: i,
+          total: targets.length,
+          message: `正在核验腐化命运卡：${card.nameCn} (${i + 1}/${targets.length})`,
+          partialResult: { items: [...verified], l1Items: l1.items }
+        })
+        const payload = buildTradeQueryPayload({
+          serverId,
+          spec: { typeCn: card.nameCn, typeEn: card.nameEn }
+        })
+        const summary = await this._executeSearchAndFetch(payload, {
+          league,
+          quantity: 1,
+          chaosPerDivine,
+          accountName,
+          signal,
+          stepIndex: i
+        })
+        const stack = card.stackSize || 1
+        const setChaos = summary.unitChaos != null ? roundChaos(summary.unitChaos * stack) : null
+        verified.push({
+          ...card,
+          ...summary,
+          setChaos,
+          x15Chaos: setChaos != null ? roundChaos(setChaos * 15) : null,
+          x50Chaos: setChaos != null ? roundChaos(setChaos * 50) : null
+        })
+        verified.sort((a, b) => (a.setChaos ?? Infinity) - (b.setChaos ?? Infinity))
+      }
+      emitProgress({
+        stage: 'done',
+        current: targets.length,
+        total: targets.length,
+        message: '腐化命运卡核验完成',
+        partialResult: { items: verified, l1Items: l1.items }
+      })
+      return {
+        ok: true,
+        strategyId: 'ch19_25_corrupted_card',
+        kind: 'pick_cheapest_k',
+        totalPoolCount: l1.totalPoolCount,
+        items: verified,
+        l1Items: l1.items
+      }
+    } catch (error) {
+      return this._normalizeErrorResult(error, queryKey, { items: verified, l1Items: l1.items })
+    }
+  }
+
+  async _runCh23UniqueMaps(ctx) {
+    const { serverId, league, catalog, completedSet, chaosPerDivine, accountName, topK, signal, emitProgress, queryKey, lang } = ctx
+    const l1 = this._buildStrategyL1('ch23_unique_maps', { serverId, league, catalog, completedSet, lang })
+    const buyPool = l1.recommendedBuy.length ? l1.recommendedBuy : l1.items
+    const verifyCount = Math.min(topK || 5, buyPool.length)
+    const targets = buyPool.slice(0, verifyCount)
+    const verifiedBySub = new Map()
+
+    const mergeList = () => {
+      const merged = l1.items.map((item) => {
+        const v = verifiedBySub.get(item.subId)
+        return v ? { ...item, ...v, verified: true } : { ...item, verified: false }
+      })
+      merged.sort((a, b) => {
+        const pa = a.verified ? (a.robustChaos ?? Infinity) : (a.l1Chaos ?? Infinity)
+        const pb = b.verified ? (b.robustChaos ?? Infinity) : (b.l1Chaos ?? Infinity)
+        return pa - pb
+      })
+      return merged.map((item, idx) => ({
+        ...item,
+        recommendedAction: idx < l1.neededCount ? 'buy' : 'skip'
+      }))
+    }
+
+    try {
+      for (let i = 0; i < targets.length; i += 1) {
+        const mapItem = targets[i]
+        emitProgress({
+          stage: 'verifying_unique_maps',
+          current: i,
+          total: targets.length,
+          message: `正在核验传奇图：${mapItem.nameCn} (${i + 1}/${targets.length})`,
+          partialResult: { items: mergeList() }
+        })
+        const spec = findChallengeItemSpec(`sub:${mapItem.subId}`)
+        const payload = buildTradeQueryPayload({ serverId, spec })
+        const summary = await this._executeSearchAndFetch(payload, {
+          league,
+          quantity: 1,
+          chaosPerDivine,
+          accountName,
+          signal,
+          stepIndex: i
+        })
+        verifiedBySub.set(mapItem.subId, summary)
+      }
+      const items = mergeList()
+      emitProgress({
+        stage: 'done',
+        current: targets.length,
+        total: targets.length,
+        message: '传奇图核验完成',
+        partialResult: { items }
+      })
+      return {
+        ok: true,
+        strategyId: 'ch23_unique_maps',
+        kind: 'pick_cheapest_k',
+        requiredCount: l1.requiredCount,
+        completedCount: l1.completedCount,
+        neededCount: l1.neededCount,
+        skipCount: l1.skipCount,
+        recommendedBuy: items.filter((i) => i.recommendedAction === 'buy'),
+        recommendedSkip: items.filter((i) => i.recommendedAction === 'skip'),
+        items
+      }
+    } catch (error) {
+      const items = mergeList()
+      return this._normalizeErrorResult(error, queryKey, { items })
+    }
+  }
+
+  async _runCh25TaintedCurrency(ctx) {
+    const { serverId, league, catalog, chaosPerDivine, accountName, topK, signal, emitProgress, queryKey, lang } = ctx
+    const l1 = this._buildStrategyL1('ch25_tainted_currency', { serverId, league, catalog, completedSet: new Set(), lang })
+    const verifyCount = Math.min(topK || 3, l1.items.length)
+    const targets = l1.items.slice(0, verifyCount)
+    const verified = []
+
+    try {
+      for (let i = 0; i < targets.length; i += 1) {
+        const curr = targets[i]
+        emitProgress({
+          stage: 'verifying_tainted',
+          current: i,
+          total: targets.length,
+          message: `正在核验污秽通货：${curr.nameCn} (${i + 1}/${targets.length})`,
+          partialResult: { items: [...verified], l1Items: l1.items }
+        })
+        const payload = buildTradeQueryPayload({
+          serverId,
+          spec: { typeCn: curr.nameCn, typeEn: curr.nameEn }
+        })
+        const summary = await this._executeSearchAndFetch(payload, {
+          league,
+          quantity: 1,
+          chaosPerDivine,
+          accountName,
+          signal,
+          stepIndex: i
+        })
+        verified.push({
+          ...curr,
+          ...summary,
+          totalChaos: summary.unitChaos != null ? roundChaos(summary.unitChaos * 20) : null
+        })
+        verified.sort((a, b) => (a.totalChaos ?? Infinity) - (b.totalChaos ?? Infinity))
+      }
+      return {
+        ok: true,
+        strategyId: 'ch25_tainted_currency',
+        kind: 'pick_cheapest_k',
+        quantity: 20,
+        items: verified,
+        l1Items: l1.items
+      }
+    } catch (error) {
+      return this._normalizeErrorResult(error, queryKey, { items: verified, l1Items: l1.items })
+    }
+  }
+
+  async _runBossTicketStrategy(strategyId, ctx) {
+    const { serverId, league, catalog, completedSet, chaosPerDivine, accountName, topK, signal, emitProgress, queryKey, lang } = ctx
+    const l1 = this._buildStrategyL1(strategyId, { serverId, league, catalog, completedSet, lang })
+    const tradeableBosses = l1.items.filter((b) => b.tradeable && b.tickets.length > 0)
+    const verifyCount = Math.min(topK || 3, tradeableBosses.length)
+    const targets = tradeableBosses.slice(0, verifyCount)
+
+    // 在单次运行内去重共享门票查询（例如多首领共用相同碎片）
+    const ticketCache = new Map()
+    const totalTicketQueries = new Set(targets.flatMap((b) => b.tickets.map((t) => t.itemKey))).size
+    let doneQueries = 0
+    const verifiedBySub = new Map()
+
+    const mergeBosses = () => {
+      const merged = l1.items.map((b) => {
+        const v = verifiedBySub.get(b.subId)
+        return v ? { ...b, ...v, verified: true } : { ...b, verified: false }
+      })
+      merged.sort((a, b) => {
+        if (a.tradeable !== b.tradeable) return a.tradeable ? -1 : 1
+        const pa = a.verified ? (a.totalChaos ?? Infinity) : (a.l1TotalChaos ?? Infinity)
+        const pb = b.verified ? (b.totalChaos ?? Infinity) : (b.l1TotalChaos ?? Infinity)
+        return pa - pb
+      })
+      return merged
+    }
+
+    try {
+      for (const boss of targets) {
+        let sum = 0
+        let allAvailable = true
+        const verifiedTickets = []
+        for (const t of boss.tickets) {
+          let summary = ticketCache.get(t.itemKey)
+          if (!summary) {
+            emitProgress({
+              stage: 'verifying_boss_tickets',
+              current: doneQueries,
+              total: totalTicketQueries,
+              message: `正在核验首领门票：${t.nameCn} (${doneQueries + 1}/${totalTicketQueries})`,
+              partialResult: { items: mergeBosses() }
+            })
+            summary = await this._executeSearchAndFetch(t.queryPayload, {
+              league,
+              quantity: 1,
+              chaosPerDivine,
+              accountName,
+              signal,
+              stepIndex: doneQueries
+            })
+            doneQueries += 1
+            ticketCache.set(t.itemKey, summary)
+          }
+          const lineChaos = summary.unitChaos != null ? roundChaos(summary.unitChaos * (t.quantity || 1)) : null
+          if (lineChaos != null) sum += lineChaos
+          else allAvailable = false
+          verifiedTickets.push({
+            ...t,
+            ...summary,
+            totalChaos: lineChaos
+          })
+        }
+        verifiedBySub.set(boss.subId, {
+          totalChaos: allAvailable ? roundChaos(sum) : null,
+          tickets: verifiedTickets
+        })
+      }
+      const items = mergeBosses()
+      emitProgress({
+        stage: 'done',
+        current: doneQueries,
+        total: totalTicketQueries,
+        message: '首领门票核验完成',
+        partialResult: { items }
+      })
+      return {
+        ok: true,
+        strategyId,
+        kind: 'pick_cheapest_k',
+        requiredCount: l1.requiredCount,
+        completedCount: l1.completedCount,
+        neededCount: l1.neededCount,
+        items
+      }
+    } catch (error) {
+      return this._normalizeErrorResult(error, queryKey, { items: mergeBosses() })
+    }
+  }
+
+  async _runCh22Viscera(ctx) {
+    const { serverId, league, catalog, completedSet, chaosPerDivine, accountName, topK, signal, emitProgress, queryKey, lang } = ctx
+    const l1 = this._buildStrategyL1('ch22_viscera', { serverId, league, catalog, completedSet, lang })
+    const verifyCount = Math.min(topK || 4, l1.items.length)
+    const targets = l1.items.slice(0, verifyCount)
+    const verifiedBySub = new Map()
+
+    const mergeList = () => {
+      const merged = l1.items.map((item) => {
+        const v = verifiedBySub.get(item.subId)
+        return v ? { ...item, ...v, verified: true } : { ...item, verified: false }
+      })
+      merged.sort((a, b) => {
+        const pa = a.verified ? (a.robustChaos ?? Infinity) : (a.l1Chaos ?? Infinity)
+        const pb = b.verified ? (b.robustChaos ?? Infinity) : (b.l1Chaos ?? Infinity)
+        return pa - pb
+      })
+      return merged
+    }
+
+    try {
+      for (let i = 0; i < targets.length; i += 1) {
+        const viscera = targets[i]
+        emitProgress({
+          stage: 'verifying_viscera',
+          current: i,
+          total: targets.length,
+          message: `正在核验内脏：${viscera.nameCn} (${i + 1}/${targets.length})`,
+          partialResult: { items: mergeList() }
+        })
+        const spec = findChallengeItemSpec(`sub:${viscera.subId}`)
+        const payload = buildTradeQueryPayload({ serverId, spec })
+        const summary = await this._executeSearchAndFetch(payload, {
+          league,
+          quantity: 1,
+          chaosPerDivine,
+          accountName,
+          signal,
+          stepIndex: i
+        })
+        verifiedBySub.set(viscera.subId, summary)
+      }
+      return {
+        ok: true,
+        strategyId: 'ch22_viscera',
+        kind: 'pick_cheapest_k',
+        requiredCount: l1.requiredCount,
+        completedCount: l1.completedCount,
+        neededCount: l1.neededCount,
+        items: mergeList()
+      }
+    } catch (error) {
+      return this._normalizeErrorResult(error, queryKey, { items: mergeList() })
+    }
+  }
+}

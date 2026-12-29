@@ -1097,7 +1097,29 @@ const mockApi = {
       ok: false,
       code: 'ELECTRON_REQUIRED',
       message: '仅 Electron 桌面版支持自动同步官网挑战进度，当前可手动勾选跟跑'
-    })
+    }),
+    getMarketL1: () => Promise.resolve({
+      ok: false,
+      code: 'ELECTRON_REQUIRED',
+      message: '仅 Electron 桌面版支持读取本地市集行情'
+    }),
+    queryMarket: () => Promise.resolve({
+      ok: false,
+      code: 'ELECTRON_REQUIRED',
+      message: '仅 Electron 桌面版支持挑战实时市集查价'
+    }),
+    cancelMarketQuery: () => Promise.resolve({ ok: true, cancelledCount: 0 }),
+    openTradeUrl: () => Promise.resolve({
+      ok: false,
+      code: 'ELECTRON_REQUIRED',
+      message: '仅 Electron 桌面版支持打开外部市集链接'
+    }),
+    teleportToHideout: () => Promise.resolve({
+      ok: false,
+      code: 'ELECTRON_REQUIRED',
+      message: '仅 Electron 桌面版支持直接前往卖家藏身处'
+    }),
+    onMarketProgress: () => () => {}
   },
   atlasTreeOverlay: {
     open: () => Promise.resolve({ success: true, open: true, opacity: 92, clickThrough: false }),
@@ -1698,7 +1720,32 @@ export const electronApi = isElectron ? {
       ok: false,
       code: 'UNAVAILABLE',
       message: '当前版本未启用挑战自动同步通道'
-    })
+    }),
+    getMarketL1: (options = {}) => window.electronAPI.challenges?.getMarketL1?.(craftingIpcPayload(options)) ?? Promise.resolve({
+      ok: false,
+      code: 'UNAVAILABLE',
+      message: '当前版本未启用本地市集行情通道'
+    }),
+    queryMarket: (options = {}) => window.electronAPI.challenges?.queryMarket?.(craftingIpcPayload(options)) ?? Promise.resolve({
+      ok: false,
+      code: 'UNAVAILABLE',
+      message: '当前版本未启用挑战实时市集查价通道'
+    }),
+    cancelMarketQuery: (queryKey = '') => window.electronAPI.challenges?.cancelMarketQuery?.(String(queryKey || '')) ?? Promise.resolve({
+      ok: true,
+      cancelledCount: 0
+    }),
+    openTradeUrl: (url = '') => window.electronAPI.challenges?.openTradeUrl?.(String(url || '')) ?? Promise.resolve({
+      ok: false,
+      code: 'UNAVAILABLE',
+      message: '当前版本未启用外部市集链接通道'
+    }),
+    teleportToHideout: (payload = {}) => window.electronAPI.challenges?.teleportToHideout?.(craftingIpcPayload(payload)) ?? Promise.resolve({
+      ok: false,
+      code: 'UNAVAILABLE',
+      message: '当前版本未启用前往卖家藏身处通道'
+    }),
+    onMarketProgress: (callback) => window.electronAPI.challenges?.onMarketProgress?.(callback) || (() => {})
   },
 
   atlasTreeOverlay: {

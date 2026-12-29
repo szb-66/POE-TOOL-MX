@@ -801,9 +801,19 @@ contextBridge.exposeInMainWorld('electronAPI', {
       return () => ipcRenderer.removeListener('atlas-tree:variant-market-updated', listener)
     }
   },
-  // 赛季挑战双服官网进度自动同步
+  // 赛季挑战双服官网进度自动同步与全场景按需市集查价
   challenges: {
-    sync: (options) => ipcRenderer.invoke('challenges:sync', options)
+    sync: (options) => ipcRenderer.invoke('challenges:sync', options),
+    getMarketL1: (options) => ipcRenderer.invoke('challenges:market-l1', options),
+    queryMarket: (options) => ipcRenderer.invoke('challenges:market-query', options),
+    cancelMarketQuery: (queryKey) => ipcRenderer.invoke('challenges:market-cancel', queryKey),
+    openTradeUrl: (url) => ipcRenderer.invoke('challenges:open-trade-url', url),
+    teleportToHideout: (payload) => ipcRenderer.invoke('challenges:teleport-hideout', payload),
+    onMarketProgress: (callback) => {
+      const listener = (_event, payload) => callback(payload)
+      ipcRenderer.on('challenges:market-progress', listener)
+      return () => ipcRenderer.removeListener('challenges:market-progress', listener)
+    }
   },
   // 异界天赋盘纯只读迷你悬浮参考窗
   atlasTreeOverlay: {
