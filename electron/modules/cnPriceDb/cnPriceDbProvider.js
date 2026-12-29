@@ -491,8 +491,18 @@ export class CnPriceDbProvider extends PriceProvider {
     await this.ensureDiskLoaded()
     const target = String(league || this.season?.leagueId || '').trim()
     if (this.season && target !== this.season.leagueId) {
-      return { snapshot: null, fetchedAt: this.now(), fromCache: false, notModified: false,
-        warnings: ['目标赛季与本服活动价格库不一致'] }
+      return {
+        snapshot: null,
+        fetchedAt: this.now(),
+        fromCache: false,
+        notModified: false,
+        snapshotUnchanged: false,
+        stale: false,
+        refreshFailed: false,
+        refreshError: '',
+        cooldownRemainingSec: 0,
+        warnings: ['目标赛季与本服活动价格库不一致']
+      }
     }
     const existing = this.matchingEnvelope(target)
     const age = existing ? this.now() - Number(existing.fetchedAt || 0) : Infinity
@@ -500,12 +510,20 @@ export class CnPriceDbProvider extends PriceProvider {
       && age >= 0
       && ((!force && age < this.cacheTtlMs) || (force && age < this.forceCooldownMs))
     if (canReuse) {
+      const cooldownRemainingSec = force && age >= 0 && age < this.forceCooldownMs
+        ? Math.max(1, Math.ceil((this.forceCooldownMs - age) / 1000))
+        : 0
       return {
         snapshot: existing.snapshot,
         etag: existing.etag,
         fetchedAt: existing.fetchedAt,
         fromCache: true,
         notModified: false,
+        snapshotUnchanged: false,
+        stale: false,
+        refreshFailed: false,
+        refreshError: '',
+        cooldownRemainingSec,
         warnings: []
       }
     }
@@ -558,6 +576,11 @@ export class CnPriceDbProvider extends PriceProvider {
             fetchedAt: refreshedAt,
             fromCache: false,
             notModified: true,
+            snapshotUnchanged: true,
+            stale: false,
+            refreshFailed: false,
+            refreshError: '',
+            cooldownRemainingSec: 0,
             warnings: []
           }
         }
@@ -578,8 +601,18 @@ export class CnPriceDbProvider extends PriceProvider {
         if (!this.accepts(payload, target, legacyId) || (!payload.season && prior?.snapshot.season)) {
           // An explicit head mismatch is authoritative, even if the previous cache was healthy.
           if (this.bound) await this.persistEnvelope({ version: 2, bound: true, snapshot: null })
-          return { snapshot: null, fetchedAt: this.now(), fromCache: false, notModified: false,
-            warnings: ['国服价格库尚无本赛季匹配的快照'] }
+          return {
+            snapshot: null,
+            fetchedAt: this.now(),
+            fromCache: false,
+            notModified: false,
+            snapshotUnchanged: false,
+            stale: false,
+            refreshFailed: false,
+            refreshError: '',
+            cooldownRemainingSec: 0,
+            warnings: ['国服价格库尚无本赛季匹配的快照']
+          }
         }
         const prevCount = sameRevision(existing?.snapshot.season, payload.season)
           ? countValidCurrencyItems(existing?.snapshot) : 0
@@ -593,9 +626,23 @@ export class CnPriceDbProvider extends PriceProvider {
             fetchedAt: existing.fetchedAt,
             fromCache: true,
             notModified: false,
+            snapshotUnchanged: false,
+            stale: true,
+            refreshFailed: true,
+            refreshError: `有效通货骤降（${prevCount} → ${nextCount}）`,
+            cooldownRemainingSec: 0,
             warnings: [`国服价格快照有效通货骤降（${prevCount} → ${nextCount}），已沿用上次有效缓存`]
           }
         }
+
+        const prevGenAt = String(existing?.snapshot?.generatedAt || '')
+        const nextGenAt = String(payload?.generatedAt || '')
+        const prevCleanedAt = String(existing?.snapshot?.currency?.cleanedAt || '')
+        const nextCleanedAt = String(payload?.currency?.cleanedAt || '')
+        const snapshotUnchanged = Boolean(
+          existing?.snapshot
+          && ((prevGenAt && prevGenAt === nextGenAt) || (!prevGenAt && prevCleanedAt && prevCleanedAt === nextCleanedAt))
+        )
 
         const nextEtag = String(response.headers?.get?.('etag') || '')
         const fetchedAt = this.now()
@@ -612,6 +659,11 @@ export class CnPriceDbProvider extends PriceProvider {
           fetchedAt,
           fromCache: false,
           notModified: false,
+          snapshotUnchanged,
+          stale: false,
+          refreshFailed: false,
+          refreshError: '',
+          cooldownRemainingSec: 0,
           warnings: []
         }
       } catch (error) {
@@ -619,13 +671,19 @@ export class CnPriceDbProvider extends PriceProvider {
           throw signal.reason || new DOMException('已取消', 'AbortError')
         }
         if (existing?.snapshot) {
+          const reason = String(error?.message || '网络异常')
           return {
             snapshot: existing.snapshot,
             etag: existing.etag,
             fetchedAt: existing.fetchedAt,
             fromCache: true,
             notModified: false,
-            warnings: [`本次拉取国服价格库失败（${error?.message || '网络异常'}），已沿用上次缓存行情`]
+            snapshotUnchanged: false,
+            stale: true,
+            refreshFailed: true,
+            refreshError: reason,
+            cooldownRemainingSec: 0,
+            warnings: [`本次拉取国服价格库失败（${reason}），已沿用上次缓存行情`]
           }
         }
         throw Object.assign(
@@ -659,7 +717,13 @@ export class CnPriceDbProvider extends PriceProvider {
     return {
       ...catalog,
       fromCache: Boolean(result.fromCache),
-      notModified: Boolean(result.notModified)
+      notModified: Boolean(result.notModified),
+      snapshotUnchanged: Boolean(result.snapshotUnchanged),
+      stale: Boolean(result.stale),
+      refreshFailed: Boolean(result.refreshFailed),
+      refreshError: String(result.refreshError || ''),
+      cooldownRemainingSec: Number(result.cooldownRemainingSec) || 0,
+      snapshotAvailable: Boolean(result.snapshot)
     }
   }
 

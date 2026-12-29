@@ -134,30 +134,68 @@ export class ValuableBasesService extends EventEmitter {
     return loadCraftingDatasetSync(this.server.id)
   }
 
-  async resolveCurrencyPrices() {
+  async resolveCurrencyPricesWithMeta({ force = false, league: explicitLeague = '' } = {}) {
     let chaosPerDivine = 0
     let alterationChaos = 0
     let augmentationChaos = 0
     let source = 'fallback'
 
     let isolatedLeague = false
+    const priceMeta = {
+      provider: this.server.id === 'cn' ? 'cn-price-db' : 'poe.ninja',
+      league: '',
+      updatedAt: '',
+      fromCache: true,
+      notModified: false,
+      snapshotUnchanged: false,
+      currencyIsStale: false,
+      stale: false,
+      partial: false,
+      refreshFailed: false,
+      refreshError: '',
+      cooldownRemainingSec: 0,
+      snapshotAvailable: true,
+      isolated: false,
+      warnings: []
+    }
 
     // 1. 国服优先读取共享国服价格库（CnPriceDbProvider），再按赛季隔离规则决定是否回退 craftingService
     if (this.server.id === 'cn') {
-      const league = this.resolveLeague('', 'cn')
+      const league = this.resolveLeague(explicitLeague, 'cn')
+      priceMeta.league = league
       isolatedLeague = isChallengeCurrencyIsolatedLeague(league)
+      priceMeta.isolated = isolatedLeague
 
       if (!isolatedLeague && this.cnPriceDbProvider) {
         try {
-          let catalog = this.cnPriceDbProvider.getCachedCatalogSync?.(league) || null
-          if (!catalog && typeof this.cnPriceDbProvider.loadCachedCatalog === 'function') {
-            catalog = await this.cnPriceDbProvider.loadCachedCatalog(league)
+          let catalog = null
+          if (force && typeof this.cnPriceDbProvider.fetchLeaguePrices === 'function') {
+            catalog = await this.cnPriceDbProvider.fetchLeaguePrices({ league, force: true })
+          } else {
+            catalog = this.cnPriceDbProvider.getCachedCatalogSync?.(league) || null
+            if (!catalog && typeof this.cnPriceDbProvider.loadCachedCatalog === 'function') {
+              catalog = await this.cnPriceDbProvider.loadCachedCatalog(league)
+            }
+            if (!catalog && typeof this.cnPriceDbProvider.fetchLeaguePrices === 'function') {
+              catalog = await this.cnPriceDbProvider.fetchLeaguePrices({ league, force: false })
+            }
           }
-          if (!catalog && typeof this.cnPriceDbProvider.fetchLeaguePrices === 'function') {
-            catalog = await this.cnPriceDbProvider.fetchLeaguePrices({ league, force: false })
+          if (catalog) {
+            priceMeta.updatedAt = String(catalog.updatedAt || '')
+            priceMeta.fromCache = catalog.fromCache !== undefined ? Boolean(catalog.fromCache) : !force
+            priceMeta.notModified = Boolean(catalog.notModified)
+            priceMeta.snapshotUnchanged = Boolean(catalog.snapshotUnchanged)
+            priceMeta.currencyIsStale = Boolean(catalog.currencyIsStale)
+            priceMeta.stale = Boolean(catalog.stale)
+            priceMeta.refreshFailed = Boolean(catalog.refreshFailed)
+            priceMeta.refreshError = String(catalog.refreshError || '')
+            priceMeta.cooldownRemainingSec = Number(catalog.cooldownRemainingSec) || 0
+            priceMeta.snapshotAvailable = catalog.snapshotAvailable !== false
+            priceMeta.warnings = Array.isArray(catalog.warnings) ? [...catalog.warnings] : []
           }
           if (catalog?.isolatedLeague) {
             isolatedLeague = true
+            priceMeta.isolated = true
           } else {
             const exact = catalog?.indexes?.exactByName || {}
             const readExact = (...keys) => {
@@ -175,9 +213,19 @@ export class ValuableBasesService extends EventEmitter {
             if (aug > 0) augmentationChaos = aug
             if (alt > 0 || div > 0) source = 'cn-price-db'
           }
-        } catch {
+        } catch (error) {
+          if (force) {
+            priceMeta.refreshFailed = true
+            priceMeta.refreshError = String(error?.message || '网络异常')
+            priceMeta.stale = true
+            priceMeta.fromCache = true
+          }
           // 忽略国服价格库读取失败，回退 craftingService / poe.ninja / 默认值
         }
+      } else if (!isolatedLeague && force && !this.cnPriceDbProvider) {
+        priceMeta.refreshFailed = true
+        priceMeta.refreshError = '国服共享价格库未就绪'
+        priceMeta.stale = true
       }
 
       if (!(alterationChaos > 0 && chaosPerDivine > 0) && this.craftingService?.prices) {
@@ -226,6 +274,35 @@ export class ValuableBasesService extends EventEmitter {
     }
 
     // 2. 仅国际服（且非隔离赛季）补充 poe.ninja Currency 汇率，防止国服或隔离赛季串入国际服挑战汇率
+    if (this.server.id === 'international' && !isolatedLeague) {
+      if (force) {
+        try {
+          const targetLeague = String(explicitLeague || this.lastNinjaSnapshot?.league || '').trim()
+          const snapshot = await this.ninjaClient.fetchSnapshot({ league: targetLeague, force: true })
+          this.lastNinjaSnapshot = snapshot
+          priceMeta.league = String(snapshot.league || targetLeague)
+          priceMeta.updatedAt = String(snapshot.updatedAt || '')
+          priceMeta.fromCache = Boolean(snapshot.fromCache)
+          priceMeta.stale = Boolean(snapshot.stale)
+          priceMeta.partial = Boolean(snapshot.partial)
+          priceMeta.refreshFailed = Boolean(snapshot.refreshFailed)
+          priceMeta.refreshError = String(snapshot.refreshError || '')
+          priceMeta.cooldownRemainingSec = Number(snapshot.cooldownRemainingSec) || 0
+          priceMeta.warnings = Array.isArray(snapshot.warnings) ? [...snapshot.warnings] : []
+        } catch (error) {
+          priceMeta.refreshFailed = true
+          priceMeta.refreshError = String(error?.message || '网络异常')
+          priceMeta.stale = true
+          priceMeta.fromCache = true
+        }
+      } else if (this.lastNinjaSnapshot) {
+        priceMeta.league = String(this.lastNinjaSnapshot.league || '')
+        priceMeta.updatedAt = String(this.lastNinjaSnapshot.updatedAt || '')
+        priceMeta.fromCache = Boolean(this.lastNinjaSnapshot.fromCache)
+        priceMeta.stale = Boolean(this.lastNinjaSnapshot.stale)
+      }
+    }
+
     const ninjaRates = this.server.id === 'international' && !isolatedLeague
       ? this.lastNinjaSnapshot?.currencyRates
       : null
@@ -245,11 +322,19 @@ export class ValuableBasesService extends EventEmitter {
     }
 
     return {
-      chaosPerDivine: chaosPerDivine > 0 ? chaosPerDivine : DEFAULT_FALLBACK_CURRENCY_PRICES.chaosPerDivine,
-      alterationChaos: alterationChaos > 0 ? alterationChaos : DEFAULT_FALLBACK_CURRENCY_PRICES.alterationChaos,
-      augmentationChaos: augmentationChaos > 0 ? augmentationChaos : DEFAULT_FALLBACK_CURRENCY_PRICES.augmentationChaos,
-      source
+      currencyPrices: {
+        chaosPerDivine: chaosPerDivine > 0 ? chaosPerDivine : DEFAULT_FALLBACK_CURRENCY_PRICES.chaosPerDivine,
+        alterationChaos: alterationChaos > 0 ? alterationChaos : DEFAULT_FALLBACK_CURRENCY_PRICES.alterationChaos,
+        augmentationChaos: augmentationChaos > 0 ? augmentationChaos : DEFAULT_FALLBACK_CURRENCY_PRICES.augmentationChaos,
+        source
+      },
+      priceMeta
     }
+  }
+
+  async resolveCurrencyPrices(options = {}) {
+    const { currencyPrices } = await this.resolveCurrencyPricesWithMeta(options)
+    return currencyPrices
   }
 
   async getState(realm = this.server.id) {
@@ -295,6 +380,8 @@ export class ValuableBasesService extends EventEmitter {
       fetchedAt: snapshot.fetchedAt,
       fromCache: Boolean(snapshot.fromCache),
       stale: Boolean(snapshot.stale),
+      refreshFailed: Boolean(snapshot.refreshFailed),
+      refreshError: String(snapshot.refreshError || ''),
       cooldownRemainingSec: Number(snapshot.cooldownRemainingSec) || 0,
       chaosPerDivine: snapshot.chaosPerDivine || 0,
       currencyRates: snapshot.currencyRates || {},
@@ -304,9 +391,12 @@ export class ValuableBasesService extends EventEmitter {
     }
   }
 
-  async listAltCombos() {
+  async listAltCombos({ force = false, league = '' } = {}) {
     const dataset = this.getDataset()
-    const currencyPrices = await this.resolveCurrencyPrices()
+    const { currencyPrices, priceMeta } = await this.resolveCurrencyPricesWithMeta({
+      force: Boolean(force),
+      league
+    })
     const customList = await this.customPresets.list()
     const allPresets = [...customList, ...BUILTIN_ALT_PRESETS]
 
@@ -334,6 +424,7 @@ export class ValuableBasesService extends EventEmitter {
     return {
       serverId: this.server.id,
       currencyPrices,
+      priceMeta,
       categories: ALT_COMBO_CATEGORIES,
       items
     }

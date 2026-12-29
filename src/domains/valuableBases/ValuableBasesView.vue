@@ -67,8 +67,7 @@
                   </el-select>
                   <span v-if="marketMeta.updatedAt" class="muted">
                     行情更新：{{ formatTime(marketMeta.updatedAt) }}
-                    <template v-if="marketMeta.stale">（离线回退缓存）</template>
-                    <template v-else-if="marketMeta.fromCache">（缓存）</template>
+                    <template v-if="marketCacheBadge">（{{ marketCacheBadge }}）</template>
                   </span>
                   <el-tag v-if="filteredBaseItems.length" size="small" effect="plain" type="info" class="mono-num">
                     命中 {{ filteredBaseItems.length }} / 共 {{ baseItems.length }} 条
@@ -83,10 +82,10 @@
                     type="primary"
                     plain
                     :loading="loadingMarket"
-                    :disabled="refreshCooldown > 0"
+                    :disabled="loadingMarket || refreshCooldown > 0"
                     @click="loadMarket({ force: true })"
                   >
-                    {{ refreshCooldown > 0 ? `刷新冷却 (${refreshCooldown}s)` : '刷新行情' }}
+                    {{ marketRefreshButtonLabel }}
                   </el-button>
                 </div>
               </div>
@@ -210,10 +209,10 @@
                         type="primary"
                         plain
                         :loading="loadingMarket"
-                        :disabled="refreshCooldown > 0"
+                        :disabled="loadingMarket || refreshCooldown > 0"
                         @click="retryLoadMarket"
                       >
-                        {{ refreshCooldown > 0 ? `请等待 (${refreshCooldown}s)` : '重新加载行情' }}
+                        {{ marketRetryButtonLabel }}
                       </el-button>
                       <el-button
                         v-if="marketEmptyState.showResetFilters"
@@ -416,6 +415,20 @@
                   <span v-if="altCurrencyPrices.alterationChaos > 0" class="muted mono-num currency-ref">
                     改造 ≈ {{ altCurrencyPrices.alterationChaos }}C · 增幅 ≈ {{ altCurrencyPrices.augmentationChaos }}C
                   </span>
+                  <span v-if="altPriceMeta.updatedAt" class="muted">
+                    更新：{{ formatTime(altPriceMeta.updatedAt) }}
+                    <template v-if="altCacheBadge">（{{ altCacheBadge }}）</template>
+                  </span>
+                  <el-button
+                    size="small"
+                    type="primary"
+                    plain
+                    :loading="refreshingAltPrices"
+                    :disabled="refreshingAltPrices || altRefreshCooldown > 0"
+                    @click="loadAltCombos({ force: true })"
+                  >
+                    {{ altRefreshButtonLabel }}
+                  </el-button>
                   <el-button size="small" @click="customDialogVisible = true">
                     <el-icon><Plus /></el-icon>
                     新增关注组合
@@ -687,11 +700,15 @@ import CustomAltComboDialog from './CustomAltComboDialog.vue'
 import { applyAltComboToPresetStore } from './craftTransfer.js'
 import {
   buildMarketRateSignature,
+  buildMarketRefreshFeedback,
   classifyMarketQuoteError,
   computeEstimatedMargin,
+  ensureMinLoadingDuration,
   filterBaseMarketItems,
   formatChange7d,
   formatChaosValue,
+  formatMarketCacheBadge,
+  formatMarketRefreshButtonLabel,
   formatPrimaryPrice,
   formatProbabilityPercent,
   formatSecondaryPrice,
@@ -746,6 +763,15 @@ const marketMeta = reactive({
 })
 const refreshCooldown = ref(0)
 let cooldownTimer = null
+const refreshingAltPrices = ref(false)
+const altRefreshCooldown = ref(0)
+let altCooldownTimer = null
+let isUnmounted = false
+const altPriceMeta = reactive({
+  updatedAt: '',
+  fromCache: true,
+  stale: false
+})
 
 const filters = reactive({
   query: '',
@@ -813,6 +839,37 @@ const canMarketCheck = computed(() => {
   if (!authLeague.value) return false
   return isInternational.value ? true : authAuthenticated.value
 })
+const marketCacheBadge = computed(() => formatMarketCacheBadge({
+  updatedAt: marketMeta.updatedAt,
+  fromCache: marketMeta.fromCache,
+  stale: marketMeta.stale
+}))
+const marketRefreshButtonLabel = computed(() => formatMarketRefreshButtonLabel({
+  loading: loadingMarket.value,
+  cooldown: refreshCooldown.value,
+  idleLabel: '刷新行情',
+  loadingLabel: '刷新中...',
+  cooldownPrefix: '冷却'
+}))
+const marketRetryButtonLabel = computed(() => formatMarketRefreshButtonLabel({
+  loading: loadingMarket.value,
+  cooldown: refreshCooldown.value,
+  idleLabel: '重新加载行情',
+  loadingLabel: '刷新中...',
+  cooldownPrefix: '请等待'
+}))
+const altCacheBadge = computed(() => formatMarketCacheBadge({
+  updatedAt: altPriceMeta.updatedAt,
+  fromCache: altPriceMeta.fromCache,
+  stale: altPriceMeta.stale
+}))
+const altRefreshButtonLabel = computed(() => formatMarketRefreshButtonLabel({
+  loading: refreshingAltPrices.value,
+  cooldown: altRefreshCooldown.value,
+  idleLabel: '刷新行情',
+  loadingLabel: '刷新中...',
+  cooldownPrefix: '冷却'
+}))
 
 const marketChaosPerDivine = computed(() =>
   resolveValuableBasesChaosPerDivine({
@@ -981,6 +1038,19 @@ function startCooldown(seconds) {
   }, 1000)
 }
 
+function startAltCooldown(seconds) {
+  altRefreshCooldown.value = Math.max(0, Math.trunc(seconds))
+  if (altCooldownTimer) clearInterval(altCooldownTimer)
+  if (altRefreshCooldown.value <= 0) return
+  altCooldownTimer = setInterval(() => {
+    altRefreshCooldown.value -= 1
+    if (altRefreshCooldown.value <= 0) {
+      clearInterval(altCooldownTimer)
+      altCooldownTimer = null
+    }
+  }, 1000)
+}
+
 function onMinPricePresetChange(value) {
   if (value === '1d') {
     filters.minChaos = Math.round(marketChaosPerDivine.value || 150)
@@ -1081,7 +1151,10 @@ async function loadState() {
 }
 
 async function loadMarket({ force = false, clearLeagueOnFallback = false } = {}) {
+  if (force && loadingMarket.value) return
   if (force && interactionTrackingReady) markValuableBasesInteraction()
+  const startedAt = Date.now()
+  const hadExistingItems = baseItems.value.length > 0
   loadingMarket.value = true
   marketError.value = ''
   pageError.value = ''
@@ -1093,11 +1166,24 @@ async function loadMarket({ force = false, clearLeagueOnFallback = false } = {})
       league: requestLeague,
       force
     })
+    if (force) {
+      await ensureMinLoadingDuration(startedAt)
+    }
+    if (isUnmounted) return
     if (!res?.success) {
       const msg = formatValuableBasesError(res?.error, '拉取 poe.ninja 底材行情失败')
       marketError.value = msg
       pageError.value = msg
       hasLoadedMarket.value = true
+      if (force) {
+        const feedback = buildMarketRefreshFeedback({}, {
+          ok: false,
+          hasCachedData: hadExistingItems,
+          sourceLabel: 'poe.ninja',
+          errorMessage: msg
+        })
+        ElMessage[feedback.type](feedback.message)
+      }
       return
     }
     const data = res.data || {}
@@ -1118,17 +1204,38 @@ async function loadMarket({ force = false, clearLeagueOnFallback = false } = {})
       selectedNinjaLeague.value = data.league
     }
     maybeSyncAltCombosWithMarket(data)
-    if (data.cooldownRemainingSec > 0) {
+    if (force) {
+      const feedback = buildMarketRefreshFeedback(data, {
+        ok: true,
+        hasCachedData: hadExistingItems || baseItems.value.length > 0,
+        sourceLabel: 'poe.ninja',
+        timeText: formatTime(data.updatedAt)
+      })
+      ElMessage[feedback.type](feedback.message)
+      if (feedback.cooldownSeconds > 0) {
+        startCooldown(feedback.cooldownSeconds)
+      }
+    } else if (data.cooldownRemainingSec > 0) {
       startCooldown(data.cooldownRemainingSec)
-      ElMessage.info(`刷新过于频繁，请在 ${data.cooldownRemainingSec} 秒后重试`)
-    } else if (force) {
-      startCooldown(30)
     }
   } catch (error) {
+    if (force) {
+      await ensureMinLoadingDuration(startedAt)
+    }
+    if (isUnmounted) return
     const msg = formatValuableBasesError(error, '拉取 poe.ninja 底材行情失败')
     marketError.value = msg
     pageError.value = msg
     hasLoadedMarket.value = true
+    if (force) {
+      const feedback = buildMarketRefreshFeedback({}, {
+        ok: false,
+        hasCachedData: hadExistingItems,
+        sourceLabel: 'poe.ninja',
+        errorMessage: msg
+      })
+      ElMessage[feedback.type](feedback.message)
+    }
   } finally {
     loadingMarket.value = false
   }
@@ -1152,35 +1259,85 @@ function maybeSyncAltCombosWithMarket(marketData) {
   void loadAltCombos()
 }
 
-async function loadAltCombos() {
+async function loadAltCombos({ force = false } = {}) {
+  if (force && refreshingAltPrices.value) return
+  if (force && interactionTrackingReady) markValuableBasesInteraction()
   const reqSeq = ++altCombosRequestSeq
+  const startedAt = Date.now()
+  const hadExistingData = altCombos.value.length > 0
   loadingAltCombos.value = true
+  if (force) refreshingAltPrices.value = true
   try {
-    const res = await electronApi.valuableBases.listAltCombos()
-    if (reqSeq !== altCombosRequestSeq) return
+    const payload = force
+      ? { force: true, league: isInternational.value ? selectedNinjaLeague.value : authLeague.value }
+      : undefined
+    const res = await electronApi.valuableBases.listAltCombos(payload)
+    if (force) {
+      await ensureMinLoadingDuration(startedAt)
+    }
+    if (isUnmounted || reqSeq !== altCombosRequestSeq) return
     if (res?.success && res.data) {
       altCombos.value = res.data.items || []
       altCurrencyPrices.value = res.data.currencyPrices || altCurrencyPrices.value
       if (Array.isArray(res.data.categories)) {
         altCategories.value = res.data.categories
       }
-      if (hasLoadedMarket.value) {
+      const meta = res.data.priceMeta && typeof res.data.priceMeta === 'object' ? res.data.priceMeta : null
+      if (meta) {
+        if (meta.updatedAt) altPriceMeta.updatedAt = String(meta.updatedAt)
+        altPriceMeta.fromCache = Boolean(meta.fromCache)
+        altPriceMeta.stale = Boolean(meta.stale)
+      }
+      if (force) {
+        const feedback = buildMarketRefreshFeedback(meta || {}, {
+          ok: true,
+          hasCachedData: hadExistingData || altCombos.value.length > 0,
+          sourceLabel: isInternational.value ? 'poe.ninja' : '国服价格库',
+          timeText: formatTime(meta?.updatedAt || altPriceMeta.updatedAt)
+        })
+        ElMessage[feedback.type](feedback.message)
+        if (feedback.cooldownSeconds > 0) {
+          startAltCooldown(feedback.cooldownSeconds)
+        }
+      } else if (hasLoadedMarket.value) {
         maybeSyncAltCombosWithMarket({
           chaosPerDivine: marketMeta.chaosPerDivine,
           currencyRates: marketMeta.currencyRates
         })
       }
-    } else if (res && !res.success && !pageError.value) {
-      pageError.value = formatValuableBasesError(res.error, '加载改造词缀组合失败')
+    } else if (res && !res.success) {
+      const msg = formatValuableBasesError(res.error, '加载改造词缀组合失败')
+      if (!pageError.value) pageError.value = msg
+      if (force) {
+        const feedback = buildMarketRefreshFeedback({}, {
+          ok: false,
+          hasCachedData: hadExistingData,
+          errorMessage: msg
+        })
+        ElMessage[feedback.type](feedback.message)
+      }
     }
   } catch (error) {
-    if (reqSeq !== altCombosRequestSeq) return
-    if (!pageError.value) {
-      pageError.value = formatValuableBasesError(error, '加载改造词缀组合失败')
+    if (force) {
+      await ensureMinLoadingDuration(startedAt)
+    }
+    if (isUnmounted || reqSeq !== altCombosRequestSeq) return
+    const msg = formatValuableBasesError(error, '加载改造词缀组合失败')
+    if (!pageError.value) pageError.value = msg
+    if (force) {
+      const feedback = buildMarketRefreshFeedback({}, {
+        ok: false,
+        hasCachedData: hadExistingData,
+        errorMessage: msg
+      })
+      ElMessage[feedback.type](feedback.message)
     }
   } finally {
     if (reqSeq === altCombosRequestSeq) {
       loadingAltCombos.value = false
+    }
+    if (force) {
+      refreshingAltPrices.value = false
     }
   }
 }
@@ -1201,6 +1358,13 @@ async function checkSingleBase(row) {
       return
     }
     baseQuotes[row.id] = res.data
+    if (res.data?.sampleCount > 0) {
+      ElMessage.success(`${row.displayNameCn} 本服实价：中位 ${formatQuotePrice(res.data)}`)
+    } else if (res.data?.totalListings > 0) {
+      ElMessage.info(`${row.displayNameCn}：共 ${res.data.totalListings} 条挂单，暂无有效标价`)
+    } else {
+      ElMessage.info(`${row.displayNameCn}：本服市集当前无在售挂单`)
+    }
   } catch (error) {
     delete baseQuotes[row.id]
     const classified = classifyMarketQuoteError(error, '核价失败')
@@ -1233,6 +1397,13 @@ async function checkSingleAltCombo(combo) {
       return
     }
     altQuotes[combo.id] = res.data
+    if (res.data?.sampleCount > 0) {
+      ElMessage.success(`${combo.title} 本服实价：中位 ${formatQuotePrice(res.data)}`)
+    } else if (res.data?.totalListings > 0) {
+      ElMessage.info(`${combo.title}：共 ${res.data.totalListings} 条挂单，暂无有效标价`)
+    } else {
+      ElMessage.info(`${combo.title}：本服市集当前无在售挂单`)
+    }
   } catch (error) {
     delete altQuotes[combo.id]
     const classified = classifyMarketQuoteError(error, '核价失败')
@@ -1369,7 +1540,9 @@ onMounted(async () => {
 })
 
 onUnmounted(() => {
+  isUnmounted = true
   if (cooldownTimer) clearInterval(cooldownTimer)
+  if (altCooldownTimer) clearInterval(altCooldownTimer)
   unsubscribeBatchProgress?.()
 })
 </script>

@@ -1678,3 +1678,139 @@ test('高价底材榜与改造词缀组合操作列宽度充足且禁用省略�
     '操作列单元格应显式禁用 ellipsis 省略号裁切'
   )
 })
+
+test('高价底材榜与高价改造词缀组合刷新行情链路、失败不锁冷却与反馈体验一致', async () => {
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'vb-refresh-feedback-'))
+  try {
+    // 1. Tab 2 (listAltCombos) 透传 force: true 到国服价格库并回传结构化 priceMeta
+    const calls = []
+    let mode = 'fresh'
+    const cnProviderStub = {
+      getCachedCatalogSync: () => null,
+      loadCachedCatalog: async () => null,
+      fetchLeaguePrices: async ({ league, force }) => {
+        calls.push({ league, force })
+        if (mode === 'error') {
+          throw new Error('连接超时')
+        }
+        return {
+          provider: 'cn-price-db',
+          league,
+          updatedAt: '2026-12-29T09:10:00.000Z',
+          chaosPerDivine: 340,
+          fromCache: mode === 'cooldown',
+          notModified: mode === '304',
+          snapshotUnchanged: mode === '304',
+          currencyIsStale: false,
+          stale: mode === 'fallback',
+          refreshFailed: mode === 'fallback',
+          refreshError: mode === 'fallback' ? 'HTTP 502' : '',
+          cooldownRemainingSec: mode === 'cooldown' ? 18 : 0,
+          snapshotAvailable: true,
+          warnings: [],
+          indexes: {
+            exactByName: {
+              神圣石: { chaosValue: 340 },
+              改造石: { chaosValue: 0.15 },
+              增幅石: { chaosValue: 0.03 }
+            }
+          }
+        }
+      }
+    }
+
+    const svc = new ValuableBasesService({
+      server: { id: 'cn' },
+      cacheDir: path.join(tmpDir, 'ninja'),
+      customPresetsFile: path.join(tmpDir, 'custom.json'),
+      cnPriceDbProvider: cnProviderStub,
+      getLeague: () => 'S31赛季'
+    })
+
+    const freshRes = await svc.listAltCombos({ force: true })
+    assert.deepEqual(calls[0], { league: 'S31赛季', force: true })
+    assert.equal(freshRes.currencyPrices.chaosPerDivine, 340)
+    assert.equal(freshRes.currencyPrices.alterationChaos, 0.15)
+    assert.equal(freshRes.priceMeta.fromCache, false)
+    assert.equal(freshRes.priceMeta.refreshFailed, false)
+
+    mode = '304'
+    const unchangedRes = await svc.listAltCombos({ force: true })
+    assert.equal(unchangedRes.priceMeta.notModified, true)
+
+    mode = 'cooldown'
+    const cooledRes = await svc.listAltCombos({ force: true })
+    assert.equal(cooledRes.priceMeta.fromCache, true)
+    assert.equal(cooledRes.priceMeta.cooldownRemainingSec, 18)
+
+    mode = 'fallback'
+    const fallbackRes = await svc.listAltCombos({ force: true })
+    assert.equal(fallbackRes.priceMeta.refreshFailed, true)
+    assert.equal(fallbackRes.priceMeta.stale, true)
+    assert.equal(fallbackRes.priceMeta.refreshError, 'HTTP 502')
+    assert.equal(fallbackRes.priceMeta.cooldownRemainingSec, 0)
+
+    mode = 'error'
+    const errRes = await svc.listAltCombos({ force: true })
+    assert.equal(errRes.priceMeta.refreshFailed, true)
+    assert.match(errRes.priceMeta.refreshError, /连接超时/)
+    assert.ok(errRes.items.length > 0, '刷新失败后仍应安全返回改造词缀组合列表')
+
+    // 2. Tab 1 (fetchBaseMarket) 网络异常回退缓存时回传 refreshFailed=true & cooldownRemainingSec=0
+    let nowMs = Date.parse('2026-12-29T09:00:00.000Z')
+    let failNinja = false
+    const tab1Svc = new ValuableBasesService({
+      server: { id: 'cn' },
+      cacheDir: path.join(tmpDir, 'tab1-ninja'),
+      customPresetsFile: path.join(tmpDir, 'tab1-custom.json'),
+      now: () => nowMs,
+      fetchImpl: async (url) => {
+        if (failNinja) throw new Error('ECONNRESET')
+        if (url.includes('/leagues')) {
+          return new Response(JSON.stringify([{ id: 'Covens', text: 'Covens' }]), { status: 200 })
+        }
+        if (url.includes('type=BaseType')) {
+          return new Response(JSON.stringify({
+            lines: [{ name: 'Helical Ring', baseType: 'Helical Ring', levelRequired: 85, chaosValue: 6440, listingCount: 200 }]
+          }), { status: 200 })
+        }
+        if (url.includes('type=ClusterJewel')) {
+          return new Response(JSON.stringify({ lines: [] }), { status: 200 })
+        }
+        return new Response(JSON.stringify({
+          core: { primary: 'chaos', rates: { divine: 1 / 180 } },
+          items: [{ id: 'alteration', name: 'Orb of Alteration' }],
+          lines: [{ id: 'alteration', primaryValue: 0.12 }]
+        }), { status: 200 })
+      }
+    })
+    const firstMarket = await tab1Svc.fetchBaseMarket({ league: 'Covens', force: false })
+    assert.equal(firstMarket.fromCache, false)
+    assert.equal(firstMarket.refreshFailed, false)
+
+    nowMs += 40 * 1000
+    failNinja = true
+    const fallbackMarket = await tab1Svc.fetchBaseMarket({ league: 'Covens', force: true })
+    assert.equal(fallbackMarket.fromCache, true)
+    assert.equal(fallbackMarket.stale, true)
+    assert.equal(fallbackMarket.refreshFailed, true)
+    assert.equal(fallbackMarket.cooldownRemainingSec, 0)
+    assert.ok(fallbackMarket.refreshError.length > 0)
+
+    // 3. IPC / API 透传 payload 与前端三标签页统一过程/结果反馈契约
+    const ipcSrc = readFileSync(path.resolve('electron/modules/ipc/valuableBases.js'), 'utf8')
+    const apiSrc = readFileSync(path.resolve('src/api/electron.js'), 'utf8')
+    const viewSrc = readFileSync(path.resolve('src/domains/valuableBases/ValuableBasesView.vue'), 'utf8')
+    assert.match(ipcSrc, /'valuable-bases:list-alt-combos',\s*invoke\(\(payload\)\s*=>\s*service\.listAltCombos\(payload\)\)/)
+    assert.match(apiSrc, /listAltCombos:\s*\(payload\)\s*=>\s*invoke\('listAltCombos'/)
+    assert.match(viewSrc, /marketRefreshButtonLabel/)
+    assert.match(viewSrc, /altRefreshButtonLabel/)
+    assert.match(viewSrc, /marketCacheBadge/)
+    assert.match(viewSrc, /altCacheBadge/)
+    assert.match(viewSrc, /ensureMinLoadingDuration/)
+    assert.match(viewSrc, /buildMarketRefreshFeedback/)
+    assert.match(viewSrc, /ElMessage\[feedback\.type\]\(feedback\.message\)/)
+  } finally {
+    await fs.rm(tmpDir, { recursive: true, force: true })
+  }
+})

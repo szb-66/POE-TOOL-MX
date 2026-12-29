@@ -10,7 +10,7 @@
           </span>
           <span v-if="snapshotMeta.updatedAt" class="bp-muted">
             更新：{{ formatTime(snapshotMeta.updatedAt) }}
-            <template v-if="snapshotMeta.fromCache">（缓存）</template>
+            <template v-if="snapshotCacheBadge">（{{ snapshotCacheBadge }}）</template>
           </span>
           <div class="bp-rate-editor" title="支持临时覆盖本页 D:C 汇率，按区服本地保存">
             <span class="bp-label">1 D =</span>
@@ -48,10 +48,10 @@
             type="primary"
             plain
             :loading="loadingSnapshot"
-            :disabled="refreshCooldown > 0"
+            :disabled="loadingSnapshot || refreshCooldown > 0"
             @click="loadSnapshot({ forceRefresh: true })"
           >
-            {{ refreshCooldown > 0 ? `冷却 (${refreshCooldown}s)` : '刷新行情' }}
+            {{ refreshButtonLabel }}
           </el-button>
         </div>
       </div>
@@ -687,7 +687,11 @@ import {
   parsePriceInputToChaos
 } from '../../../shared/bossProfitCalculator.js'
 import {
+  buildMarketRefreshFeedback,
   classifyMarketQuoteError,
+  ensureMinLoadingDuration,
+  formatMarketCacheBadge,
+  formatMarketRefreshButtonLabel,
   formatPrimaryPrice,
   formatSecondaryPrice,
   formatSignedPriceDiff
@@ -709,13 +713,16 @@ const loadingSnapshot = ref(false)
 const snapshotError = ref('')
 const refreshCooldown = ref(0)
 let cooldownTimer = null
+let isUnmounted = false
 
 const snapshotMeta = reactive({
   league: '',
+  provider: '',
   chaosPerDivine: 0,
   dcRateSource: '',
   updatedAt: '',
   fromCache: false,
+  stale: false,
   warnings: []
 })
 const priceMap = reactive({})
@@ -761,6 +768,18 @@ const hasDcRateOverride = computed(() => Number(overrides.chaosPerDivine) > 0)
 const activeChaosPerDivine = computed(() =>
   hasDcRateOverride.value ? Number(overrides.chaosPerDivine) : catalogChaosPerDivine.value
 )
+const snapshotCacheBadge = computed(() => formatMarketCacheBadge({
+  updatedAt: snapshotMeta.updatedAt,
+  fromCache: snapshotMeta.fromCache,
+  stale: snapshotMeta.stale
+}))
+const refreshButtonLabel = computed(() => formatMarketRefreshButtonLabel({
+  loading: loadingSnapshot.value,
+  cooldown: refreshCooldown.value,
+  idleLabel: '刷新行情',
+  loadingLabel: '刷新中...',
+  cooldownPrefix: '冷却'
+}))
 
 const categoryLabelMap = Object.fromEntries(BOSS_CATEGORIES.map((c) => [c.id, c.label]))
 function categoryLabel(id) {
@@ -1141,6 +1160,9 @@ function startCooldown(seconds) {
 }
 
 async function loadSnapshot({ forceRefresh = false } = {}) {
+  if (forceRefresh && loadingSnapshot.value) return
+  const startedAt = Date.now()
+  const hadExistingPrices = Object.keys(priceMap).length > 0
   loadingSnapshot.value = true
   snapshotError.value = ''
   try {
@@ -1148,32 +1170,77 @@ async function loadSnapshot({ forceRefresh = false } = {}) {
       league: props.authLeague || '',
       forceRefresh
     })
+    if (forceRefresh) {
+      await ensureMinLoadingDuration(startedAt)
+    }
+    if (isUnmounted) return
     if (!res?.success) {
-      snapshotError.value = String(res?.error?.message || '获取 Boss 行情快照失败')
+      const msg = String(res?.error?.message || '获取 Boss 行情快照失败')
+      snapshotError.value = msg
+      if (forceRefresh) {
+        const feedback = buildMarketRefreshFeedback({}, {
+          ok: false,
+          hasCachedData: hadExistingPrices,
+          errorMessage: msg
+        })
+        ElMessage[feedback.type](feedback.message)
+      }
       return
     }
     const data = res.data || {}
-    snapshotMeta.league = String(data.league || '')
-    snapshotMeta.chaosPerDivine = Number(data.chaosPerDivine) || 0
-    snapshotMeta.dcRateSource = String(data.dcRateSource || '')
-    snapshotMeta.updatedAt = String(data.updatedAt || '')
-    snapshotMeta.fromCache = Boolean(data.fromCache)
-    snapshotMeta.warnings = Array.isArray(data.warnings) ? data.warnings : []
+    const incomingEntries = Object.entries(data.priceMap || {})
+    const keepPreviousOnHardFail = Boolean(data.refreshFailed && incomingEntries.length === 0 && hadExistingPrices)
 
-    for (const k of Object.keys(priceMap)) delete priceMap[k]
-    for (const [k, v] of Object.entries(data.priceMap || {})) {
-      priceMap[k] = v
+    if (!keepPreviousOnHardFail) {
+      snapshotMeta.league = String(data.league || '')
+      snapshotMeta.provider = String(data.provider || '')
+      snapshotMeta.chaosPerDivine = Number(data.chaosPerDivine) || 0
+      snapshotMeta.dcRateSource = String(data.dcRateSource || '')
+      snapshotMeta.updatedAt = String(data.updatedAt || '')
+      snapshotMeta.fromCache = Boolean(data.fromCache)
+      snapshotMeta.stale = Boolean(data.stale)
+
+      for (const k of Object.keys(priceMap)) delete priceMap[k]
+      for (const [k, v] of incomingEntries) {
+        priceMap[k] = v
+      }
+    } else {
+      snapshotMeta.fromCache = true
+      snapshotMeta.stale = true
     }
+    snapshotMeta.warnings = Array.isArray(data.warnings) ? data.warnings : []
 
     if (!userSelectedBoss.value && sortedRows.value.length) {
       selectedId.value = sortedRows.value[0].id
     }
 
     if (forceRefresh) {
-      startCooldown(30)
+      const feedback = buildMarketRefreshFeedback(data, {
+        ok: true,
+        hasCachedData: hadExistingPrices || incomingEntries.length > 0,
+        sourceLabel: isInternational.value ? 'poe.ninja' : '国服价格库',
+        timeText: formatTime(snapshotMeta.updatedAt)
+      })
+      ElMessage[feedback.type](feedback.message)
+      if (feedback.cooldownSeconds > 0) {
+        startCooldown(feedback.cooldownSeconds)
+      }
     }
   } catch (error) {
-    snapshotError.value = String(error?.message || '获取 Boss 行情快照失败')
+    if (forceRefresh) {
+      await ensureMinLoadingDuration(startedAt)
+    }
+    if (isUnmounted) return
+    const msg = String(error?.message || '获取 Boss 行情快照失败')
+    snapshotError.value = msg
+    if (forceRefresh) {
+      const feedback = buildMarketRefreshFeedback({}, {
+        ok: false,
+        hasCachedData: hadExistingPrices,
+        errorMessage: msg
+      })
+      ElMessage[feedback.type](feedback.message)
+    }
   } finally {
     loadingSnapshot.value = false
   }
@@ -1278,6 +1345,7 @@ onMounted(() => {
 })
 
 onUnmounted(() => {
+  isUnmounted = true
   if (cooldownTimer) clearInterval(cooldownTimer)
 })
 </script>

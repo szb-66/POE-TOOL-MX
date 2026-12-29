@@ -23,7 +23,7 @@ export function registerValuableBasesHandlers(service, { getMainWindow, onboardi
 
   ipcMain.handle('valuable-bases:get-state', invoke(() => service.getState()))
   ipcMain.handle('valuable-bases:fetch-market', invoke((payload) => service.fetchBaseMarket(payload)))
-  ipcMain.handle('valuable-bases:list-alt-combos', invoke(() => service.listAltCombos()))
+  ipcMain.handle('valuable-bases:list-alt-combos', invoke((payload) => service.listAltCombos(payload)))
   ipcMain.handle('valuable-bases:save-custom-alt-combo', invoke((payload) => service.saveCustomAltCombo(payload)))
   ipcMain.handle('valuable-bases:delete-custom-alt-combo', invoke((id) => service.deleteCustomAltCombo(id)))
   ipcMain.handle('valuable-bases:search-craftable-bases', invoke((payload) => service.searchCraftableBases(payload)))

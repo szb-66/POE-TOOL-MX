@@ -339,3 +339,135 @@ export function resolveMarketEmptyState({
     showResetFilters: false
   }
 }
+
+export const MIN_MANUAL_REFRESH_LOADING_MS = 320
+
+export async function ensureMinLoadingDuration(startedAt, minMs = MIN_MANUAL_REFRESH_LOADING_MS) {
+  const target = Number(minMs) || 0
+  if (!(target > 0)) return
+  const elapsed = Date.now() - Number(startedAt || 0)
+  const remaining = target - elapsed
+  if (remaining > 0) {
+    await new Promise((resolve) => setTimeout(resolve, remaining))
+  }
+}
+
+export function formatMarketRefreshButtonLabel({
+  loading = false,
+  cooldown = 0,
+  idleLabel = '刷新行情',
+  loadingLabel = '刷新中...',
+  cooldownPrefix = '冷却'
+} = {}) {
+  if (loading) return loadingLabel
+  const sec = Math.max(0, Math.trunc(Number(cooldown) || 0))
+  if (sec > 0) return `${cooldownPrefix} (${sec}s)`
+  return idleLabel
+}
+
+export function formatMarketCacheBadge({
+  updatedAt = '',
+  fromCache = false,
+  stale = false
+} = {}) {
+  if (!updatedAt) return ''
+  if (stale) return '离线回退缓存'
+  if (fromCache) return '缓存'
+  return '最新'
+}
+
+export function buildMarketRefreshFeedback(payload = {}, {
+  ok = true,
+  hasCachedData = true,
+  sourceLabel = '',
+  timeText = '',
+  errorMessage = '',
+  fallbackCooldownSec = 30
+} = {}) {
+  const rawSource = String(sourceLabel || '').trim()
+  const source = rawSource
+    ? `${/^[A-Za-z0-9]/.test(rawSource) ? ' ' : ''}${rawSource}${/[A-Za-z0-9]$/.test(rawSource) ? ' ' : ''}`
+    : ''
+  const timeSuffix = timeText ? `（${timeText}）` : ''
+  const data = payload && typeof payload === 'object' ? payload : {}
+  const reason = String(errorMessage || data.refreshError || data.warnings?.[0] || '').trim() || '网络异常'
+
+  // 1. 彻底失败（无可用快照或 IPC 异常）：不锁 30s 冷却，允许立即重试
+  if (!ok || (data.refreshFailed && !hasCachedData)) {
+    return {
+      kind: 'error',
+      type: 'warning',
+      message: `刷新行情失败（${reason}），请稍后重试`,
+      cooldownSeconds: 0
+    }
+  }
+
+  // 2. 刷新失败但回退上次缓存：提示原因并沿用缓存，不锁 30s 冷却
+  if (data.refreshFailed || data.stale) {
+    return {
+      kind: 'fallback-cache',
+      type: 'warning',
+      message: `刷新行情失败（${reason}），已沿用上次缓存`,
+      cooldownSeconds: 0
+    }
+  }
+
+  // 3. 隔离赛季（永久区/专家/无情）不套用挑战赛季通货快照
+  if (data.isolated) {
+    return {
+      kind: 'isolated',
+      type: 'info',
+      message: '当前赛季不套用挑战赛季通货快照，请使用本服核价获取实价',
+      cooldownSeconds: 0
+    }
+  }
+
+  // 4. 云端暂无匹配本赛季快照
+  if (data.snapshotAvailable === false) {
+    return {
+      kind: 'unavailable',
+      type: 'warning',
+      message: String(data.warnings?.[0] || '当前赛季暂无可用云端行情快照'),
+      cooldownSeconds: 0
+    }
+  }
+
+  // 5. 命中后端 30s 强制刷新保护冷却：按剩余秒数冷却，而非重置为 30s
+  const remainingSec = Math.max(0, Math.trunc(Number(data.cooldownRemainingSec) || 0))
+  if (data.fromCache && remainingSec > 0) {
+    return {
+      kind: 'cooldown',
+      type: 'info',
+      message: `行情刚更新过，已是最近快照（${remainingSec}s 后可再次刷新）`,
+      cooldownSeconds: remainingSec
+    }
+  }
+
+  // 6. 已向远端核对，云端暂未更新（304 / 快照未变 / 上游行情源暂未刷新）
+  if (data.notModified || data.snapshotUnchanged || data.currencyIsStale) {
+    return {
+      kind: 'unchanged',
+      type: 'info',
+      message: '行情已是最新快照（云端暂未更新，继续展示最近快照）',
+      cooldownSeconds: fallbackCooldownSec
+    }
+  }
+
+  // 7. 部分分类刷新成功（如裸底材成功但星团超时）：不锁 30s 冷却以便重试
+  if (data.partial) {
+    return {
+      kind: 'partial',
+      type: 'warning',
+      message: `已部分刷新${source}行情${timeSuffix}（部分分类拉取异常，可稍后重试）`,
+      cooldownSeconds: 0
+    }
+  }
+
+  // 8. 成功拉取到最新行情
+  return {
+    kind: 'fresh',
+    type: 'success',
+    message: `已刷新${source}最新行情${timeSuffix}`,
+    cooldownSeconds: fallbackCooldownSec
+  }
+}

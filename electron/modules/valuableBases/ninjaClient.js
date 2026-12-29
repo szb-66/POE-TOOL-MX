@@ -501,6 +501,8 @@ export class ValuableBasesNinjaClient {
         leaguesFallback: Boolean(leaguesMeta.fromFallback),
         fromCache: true,
         stale: false,
+        refreshFailed: false,
+        refreshError: '',
         cooldownRemainingSec: force && age >= 0 && age < this.forceCooldownMs
           ? Math.max(1, Math.ceil((this.forceCooldownMs - age) / 1000))
           : 0
@@ -569,12 +571,16 @@ export class ValuableBasesNinjaClient {
       const combined = [...baseItems, ...clusterItems]
       if (!combined.length) {
         if (cached) {
+          const reason = warnings[0] || 'poe.ninja 实时行情拉取失败'
           return {
             ...cached,
             leagues,
             leaguesFallback: Boolean(leaguesMeta.fromFallback),
             fromCache: true,
             stale: true,
+            refreshFailed: true,
+            refreshError: reason,
+            cooldownRemainingSec: 0,
             warnings: [...new Set([...(cached.warnings || []), 'poe.ninja 实时行情拉取失败，已优雅回退至本地缓存', ...warnings])]
           }
         }
@@ -591,12 +597,16 @@ export class ValuableBasesNinjaClient {
       // 若裸底材主数据拉取失败而仅拉到星团，避免用残缺数据覆盖已有完整缓存
       const isDegradedBaseMissing = baseFailed && baseItems.length === 0
       if (isDegradedBaseMissing && cached && Number(cached.stats?.baseTypeCount) > 0) {
+        const reason = warnings[0] || '裸底材实时拉取超时或异常'
         return {
           ...cached,
           leagues,
           leaguesFallback: Boolean(leaguesMeta.fromFallback),
           fromCache: true,
           stale: true,
+          refreshFailed: true,
+          refreshError: reason,
+          cooldownRemainingSec: 0,
           warnings: [...new Set([...(cached.warnings || []), '裸底材实时拉取超时或异常，已保留上次完整缓存', ...warnings])]
         }
       }
@@ -640,6 +650,8 @@ export class ValuableBasesNinjaClient {
         partial: isDegradedBaseMissing || clusterFailed,
         fromCache: false,
         stale: false,
+        refreshFailed: false,
+        refreshError: '',
         cooldownRemainingSec: 0
       }
     })().finally(() => {

@@ -26,8 +26,14 @@ import {
   buildBossItemTradeQuery,
   matchCatalogPriceForItem
 } from '../electron/modules/bossProfit/service.js'
-import { buildPriceCatalog } from '../electron/modules/stashValuation/priceProvider.js'
-import { buildCnPriceCatalogFromSnapshot } from '../electron/modules/cnPriceDb/cnPriceDbProvider.js'
+import { PoeNinjaPriceProvider, buildPriceCatalog } from '../electron/modules/stashValuation/priceProvider.js'
+import { CnPriceDbProvider, buildCnPriceCatalogFromSnapshot } from '../electron/modules/cnPriceDb/cnPriceDbProvider.js'
+import {
+  buildMarketRefreshFeedback,
+  ensureMinLoadingDuration,
+  formatMarketCacheBadge,
+  formatMarketRefreshButtonLabel
+} from '../src/domains/valuableBases/formatting.js'
 import { CHAOS_ERROR_CODES, ChaosRecipeError } from '../electron/modules/chaosRecipe/errors.js'
 import { serverContext } from '../shared/serverMode.js'
 import { serverChannelFailure } from '../electron/modules/app/serverIpcPolicy.js'
@@ -573,4 +579,278 @@ test('loadPriceCatalog 非强制刷新优先复用 Provider 15 分钟 TTL 与离
   const cnSnap = await cnService.getSnapshot({ forceRefresh: false })
   assert.deepEqual(cnCalls, [{ league: 'S31赛季', force: false }])
   assert.equal(cnSnap.fromCache, true)
+})
+
+test('Boss 利润刷新行情全链路：精准回传冷却剩余秒数、304/云端未更新、失败沿用缓存与真实时间戳', async () => {
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'boss-profit-refresh-'))
+  try {
+    let nowMs = Date.parse('2026-12-29T09:00:00.000Z')
+    let mode = 'initial'
+    let fetchCalls = 0
+    const mkSnapshot = ({ generatedAt, isStale = false, chaos = 336 }) => ({
+      schemaVersion: 1,
+      generatedAt,
+      currency: {
+        scope: 'current_challenge',
+        cleanedAt: generatedAt,
+        isStale,
+        divineChaosRate: chaos,
+        items: [
+          { name: '神圣石', engname: 'Divine Orb', chaos },
+          { name: '贤主敕令', engname: "The Maven's Writ", chaos: 140 },
+          { name: '现实碎片', engname: 'Reality Fragment', chaos: 190 },
+          { name: '冲突石', engname: 'Orb of Conflict', chaos: 110 },
+          { name: '统御宝珠', engname: 'Orb of Dominance', chaos: 380 }
+        ]
+      },
+      itemsByLeague: { 'S31赛季': { entries: [] } }
+    })
+
+    const cnProvider = new CnPriceDbProvider({
+      config: { baseUrl: 'https://api.poetool.cn', allowLoopbackHttp: false },
+      cacheDir: path.join(tmpDir, 'cn'),
+      season: null,
+      now: () => nowMs,
+      fetchImpl: async () => {
+        fetchCalls += 1
+        if (mode === '304') {
+          return { status: 304, ok: false, headers: new Headers({ etag: '"v1"' }) }
+        }
+        if (mode === 'stale-cloud') {
+          return {
+            status: 200,
+            ok: true,
+            headers: new Headers({ etag: '"v1"' }),
+            json: async () => mkSnapshot({ generatedAt: '2026-12-29T08:50:00.000Z', isStale: true, chaos: 336 })
+          }
+        }
+        if (mode === 'fresh') {
+          return {
+            status: 200,
+            ok: true,
+            headers: new Headers({ etag: '"v2"' }),
+            json: async () => mkSnapshot({ generatedAt: '2026-12-29T09:05:00.000Z', isStale: false, chaos: 350 })
+          }
+        }
+        if (mode === 'error') {
+          throw new Error('请求超时')
+        }
+        return {
+          status: 200,
+          ok: true,
+          headers: new Headers({ etag: '"v1"' }),
+          json: async () => mkSnapshot({ generatedAt: '2026-12-29T08:50:00.000Z', isStale: false, chaos: 336 })
+        }
+      }
+    })
+
+    const cnService = new BossProfitService({
+      server: { id: 'cn' },
+      cnPriceDbProvider: cnProvider,
+      getLeague: () => 'S31赛季',
+      now: () => nowMs
+    })
+
+    // 1. 首次拉取成功：fromCache=false，updatedAt 为真实拉取时间
+    const first = await cnService.getSnapshot({ forceRefresh: false })
+    assert.equal(fetchCalls, 1)
+    assert.equal(first.fromCache, false)
+    assert.equal(first.stale, false)
+    assert.equal(first.refreshFailed, false)
+    assert.equal(first.updatedAt, '2026-12-29T09:00:00.000Z')
+
+    // 2. 9 秒内手动刷新命中 30s 保护冷却：保留真实缓存时间 + 回传剩余 21s
+    nowMs += 9 * 1000
+    const cooled = await cnService.getSnapshot({ forceRefresh: true })
+    assert.equal(fetchCalls, 1, '30 秒冷却内不应重复发起网络请求')
+    assert.equal(cooled.fromCache, true)
+    assert.equal(cooled.cooldownRemainingSec, 21)
+    assert.equal(cooled.updatedAt, '2026-12-29T09:00:00.000Z', '命中缓存时不得用当前点击时间冒充更新时间')
+
+    // 3. 超过 30 秒后手动刷新收到 304 Not Modified：fromCache=false, notModified=true, updatedAt 更新为核对时间
+    nowMs += 31 * 1000
+    mode = '304'
+    const notMod = await cnService.getSnapshot({ forceRefresh: true })
+    assert.equal(fetchCalls, 2)
+    assert.equal(notMod.fromCache, false)
+    assert.equal(notMod.notModified, true)
+    assert.equal(notMod.snapshotUnchanged, true)
+    assert.equal(notMod.refreshFailed, false)
+    assert.equal(notMod.updatedAt, '2026-12-29T09:00:40.000Z')
+
+    // 4. 超过 30 秒后收到 200 但云端通货源未刷新（isStale=true & generatedAt 未变）
+    nowMs += 40 * 1000
+    mode = 'stale-cloud'
+    const cloudStale = await cnService.getSnapshot({ forceRefresh: true })
+    assert.equal(fetchCalls, 3)
+    assert.equal(cloudStale.fromCache, false)
+    assert.equal(cloudStale.currencyIsStale, true)
+    assert.equal(cloudStale.snapshotUnchanged, true)
+
+    // 5. 超过 30 秒后收到 200 且云端生成时间更新：fresh 最新行情
+    nowMs += 40 * 1000
+    mode = 'fresh'
+    const fresh = await cnService.getSnapshot({ forceRefresh: true })
+    assert.equal(fetchCalls, 4)
+    assert.equal(fresh.fromCache, false)
+    assert.equal(fresh.notModified, false)
+    assert.equal(fresh.snapshotUnchanged, false)
+    assert.equal(fresh.currencyIsStale, false)
+    assert.equal(fresh.chaosPerDivine, 350)
+
+    // 6. 超过 30 秒后网络失败：回退上次缓存，标 refreshFailed=true / stale=true / cooldownRemainingSec=0，且保留旧时间
+    const prevUpdatedAt = fresh.updatedAt
+    nowMs += 40 * 1000
+    mode = 'error'
+    const fallback = await cnService.getSnapshot({ forceRefresh: true })
+    assert.equal(fetchCalls, 5)
+    assert.equal(fallback.fromCache, true)
+    assert.equal(fallback.stale, true)
+    assert.equal(fallback.refreshFailed, true)
+    assert.match(fallback.refreshError, /请求超时/)
+    assert.equal(fallback.cooldownRemainingSec, 0)
+    assert.equal(fallback.updatedAt, prevUpdatedAt)
+
+    // 7. 无缓存且 Provider 抛错：refreshFailed=true, updatedAt 为空，cooldownRemainingSec=0
+    const brokenService = new BossProfitService({
+      server: { id: 'cn' },
+      cnPriceDbProvider: {
+        fetchLeaguePrices: async () => { throw new Error('DNS 失败') }
+      },
+      getLeague: () => 'S31赛季',
+      now: () => nowMs
+    })
+    const hardFail = await brokenService.getSnapshot({ forceRefresh: true })
+    assert.equal(hardFail.refreshFailed, true)
+    assert.match(hardFail.refreshError, /DNS 失败/)
+    assert.equal(hardFail.updatedAt, '')
+    assert.equal(hardFail.cooldownRemainingSec, 0)
+
+    // 8. 国际服 PoeNinjaPriceProvider 30s 冷却回传 cooldownRemainingSec，失败回退标 refreshFailed=true
+    let intlNow = Date.parse('2026-12-29T10:00:00.000Z')
+    let intlFail = false
+    const intlProvider = new PoeNinjaPriceProvider({
+      cacheDir: path.join(tmpDir, 'intl'),
+      now: () => intlNow,
+      fetchImpl: async (url) => {
+        if (intlFail) throw new Error('502 Bad Gateway')
+        if (url.includes('type=Currency')) {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              core: { primary: 'chaos', rates: { divine: 1 / 200 } },
+              items: [{ id: 'divine', name: 'Divine Orb' }],
+              lines: [{ id: 'divine', primaryValue: 200 }]
+            })
+          }
+        }
+        return { ok: true, status: 200, json: async () => ({ lines: [] }) }
+      }
+    })
+    const intlService = new BossProfitService({
+      server: { id: 'international' },
+      poeNinjaPriceProvider: intlProvider,
+      getLeague: () => 'Covens',
+      now: () => intlNow
+    })
+    const intlFirst = await intlService.getSnapshot({ forceRefresh: false })
+    assert.equal(intlFirst.fromCache, false)
+    intlNow += 8 * 1000
+    const intlCooled = await intlService.getSnapshot({ forceRefresh: true })
+    assert.equal(intlCooled.fromCache, true)
+    assert.equal(intlCooled.cooldownRemainingSec, 22)
+    intlNow += 40 * 1000
+    intlFail = true
+    const intlFallback = await intlService.getSnapshot({ forceRefresh: true })
+    assert.equal(intlFallback.fromCache, true)
+    assert.equal(intlFallback.stale, true)
+    assert.equal(intlFallback.refreshFailed, true)
+    assert.equal(intlFallback.cooldownRemainingSec, 0)
+  } finally {
+    await fs.rm(tmpDir, { recursive: true, force: true })
+  }
+})
+
+test('行情刷新过程/结果反馈文案、按钮状态与 BossProfitPanel 契约校验', async () => {
+  // 按钮文案
+  assert.equal(formatMarketRefreshButtonLabel({ loading: true, cooldown: 0 }), '刷新中...')
+  assert.equal(formatMarketRefreshButtonLabel({ loading: true, cooldown: 15 }), '刷新中...')
+  assert.equal(formatMarketRefreshButtonLabel({ loading: false, cooldown: 21 }), '冷却 (21s)')
+  assert.equal(formatMarketRefreshButtonLabel({ loading: false, cooldown: 0 }), '刷新行情')
+
+  // 状态栏角标
+  assert.equal(formatMarketCacheBadge({ updatedAt: '', fromCache: false, stale: false }), '')
+  assert.equal(formatMarketCacheBadge({ updatedAt: '2026-12-29T09:00:00.000Z', fromCache: false, stale: false }), '最新')
+  assert.equal(formatMarketCacheBadge({ updatedAt: '2026-12-29T09:00:00.000Z', fromCache: true, stale: false }), '缓存')
+  assert.equal(formatMarketCacheBadge({ updatedAt: '2026-12-29T09:00:00.000Z', fromCache: true, stale: true }), '离线回退缓存')
+
+  // 结果反馈分支：最新 / 云端未更新 / 冷却 / 失败沿用缓存（不锁 30s）/ 彻底失败（不锁 30s）
+  const freshFb = buildMarketRefreshFeedback(
+    { fromCache: false, notModified: false, currencyIsStale: false },
+    { ok: true, sourceLabel: '国服价格库', timeText: '17:05:12' }
+  )
+  assert.equal(freshFb.type, 'success')
+  assert.equal(freshFb.message, '已刷新国服价格库最新行情（17:05:12）')
+  assert.equal(freshFb.cooldownSeconds, 30)
+
+  const intlFreshFb = buildMarketRefreshFeedback(
+    { fromCache: false },
+    { ok: true, sourceLabel: 'poe.ninja', timeText: '17:05:12' }
+  )
+  assert.equal(intlFreshFb.type, 'success')
+  assert.equal(intlFreshFb.message, '已刷新 poe.ninja 最新行情（17:05:12）')
+
+  const unchangedFb = buildMarketRefreshFeedback(
+    { fromCache: false, notModified: true },
+    { ok: true, sourceLabel: '国服价格库', timeText: '17:05:12' }
+  )
+  assert.equal(unchangedFb.type, 'info')
+  assert.equal(unchangedFb.message, '行情已是最新快照（云端暂未更新，继续展示最近快照）')
+  assert.equal(unchangedFb.cooldownSeconds, 30)
+
+  const cloudStaleFb = buildMarketRefreshFeedback(
+    { fromCache: false, currencyIsStale: true },
+    { ok: true, sourceLabel: '国服价格库' }
+  )
+  assert.equal(cloudStaleFb.type, 'info')
+  assert.match(cloudStaleFb.message, /行情已是最新快照/)
+
+  const cooledFb = buildMarketRefreshFeedback(
+    { fromCache: true, cooldownRemainingSec: 21 },
+    { ok: true, sourceLabel: '国服价格库' }
+  )
+  assert.equal(cooledFb.type, 'info')
+  assert.equal(cooledFb.cooldownSeconds, 21)
+  assert.match(cooledFb.message, /21s/)
+
+  const fallbackFb = buildMarketRefreshFeedback(
+    { fromCache: true, stale: true, refreshFailed: true, refreshError: '请求超时' },
+    { ok: true, hasCachedData: true, sourceLabel: '国服价格库' }
+  )
+  assert.equal(fallbackFb.type, 'warning')
+  assert.equal(fallbackFb.cooldownSeconds, 0, '刷新失败沿用缓存时不得锁死 30s 冷却')
+  assert.match(fallbackFb.message, /请求超时.*沿用上次缓存/)
+
+  const hardFailFb = buildMarketRefreshFeedback(
+    {},
+    { ok: false, hasCachedData: false, errorMessage: '网络断开' }
+  )
+  assert.equal(hardFailFb.type, 'warning')
+  assert.equal(hardFailFb.cooldownSeconds, 0, '彻底失败时不得锁死 30s 冷却')
+  assert.match(hardFailFb.message, /网络断开/)
+
+  // 最小可感知加载时长工具验证
+  const t0 = Date.now()
+  await ensureMinLoadingDuration(t0, 40)
+  assert.ok(Date.now() - t0 >= 30, 'ensureMinLoadingDuration 应保证可感知最短加载态')
+
+  // BossProfitPanel.vue 源码契约：必须具备加载态文案、状态角标、最小加载时长与结果反馈
+  const panelSrc = readFileSync(new URL('../src/domains/valuableBases/BossProfitPanel.vue', import.meta.url), 'utf8')
+  assert.match(panelSrc, /ensureMinLoadingDuration/)
+  assert.match(panelSrc, /buildMarketRefreshFeedback/)
+  assert.match(panelSrc, /formatMarketRefreshButtonLabel/)
+  assert.match(panelSrc, /formatMarketCacheBadge/)
+  assert.match(panelSrc, /ElMessage\[feedback\.type\]\(feedback\.message\)/)
+  assert.doesNotMatch(panelSrc, /if\s*\(forceRefresh\)\s*\{\s*startCooldown\(30\)/, '不得在 forceRefresh 后无条件锁死 30s 冷却')
 })

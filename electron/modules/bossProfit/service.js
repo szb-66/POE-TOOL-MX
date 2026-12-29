@@ -430,9 +430,35 @@ export class BossProfitService {
 
   async loadPriceCatalog({ league = '', forceRefresh = false } = {}) {
     const warnings = []
+    const formatResult = (catalog) => ({
+      catalog,
+      fromCache: Boolean(catalog?.fromCache),
+      notModified: Boolean(catalog?.notModified),
+      snapshotUnchanged: Boolean(catalog?.snapshotUnchanged),
+      currencyIsStale: Boolean(catalog?.currencyIsStale),
+      stale: Boolean(catalog?.stale),
+      refreshFailed: Boolean(catalog?.refreshFailed),
+      refreshError: String(catalog?.refreshError || ''),
+      cooldownRemainingSec: Number(catalog?.cooldownRemainingSec) || 0,
+      snapshotAvailable: catalog ? (catalog.snapshotAvailable !== false) : false,
+      warnings: Array.isArray(catalog?.warnings) ? [...catalog.warnings] : []
+    })
+
     if (this.server.id === 'cn') {
       if (!this.cnPriceDbProvider) {
-        return { catalog: null, fromCache: true, warnings: ['国服共享价格库未就绪'] }
+        return {
+          catalog: null,
+          fromCache: true,
+          notModified: false,
+          snapshotUnchanged: false,
+          currencyIsStale: false,
+          stale: true,
+          refreshFailed: true,
+          refreshError: '国服共享价格库未就绪',
+          cooldownRemainingSec: 0,
+          snapshotAvailable: false,
+          warnings: ['国服共享价格库未就绪']
+        }
       }
       try {
         let catalog = null
@@ -443,19 +469,40 @@ export class BossProfitService {
             || (await this.cnPriceDbProvider.loadCachedCatalog?.(league))
             || null
         }
-        return {
-          catalog,
-          fromCache: Boolean(catalog?.fromCache),
-          warnings: Array.isArray(catalog?.warnings) ? [...catalog.warnings] : []
-        }
+        return formatResult(catalog)
       } catch (error) {
-        warnings.push(`国服价格库加载失败：${error?.message || '网络异常'}`)
-        return { catalog: null, fromCache: true, warnings }
+        const errMsg = String(error?.message || '网络异常')
+        warnings.push(`国服价格库加载失败：${errMsg}`)
+        return {
+          catalog: null,
+          fromCache: true,
+          notModified: false,
+          snapshotUnchanged: false,
+          currencyIsStale: false,
+          stale: true,
+          refreshFailed: true,
+          refreshError: errMsg,
+          cooldownRemainingSec: 0,
+          snapshotAvailable: false,
+          warnings
+        }
       }
     }
 
     if (!this.poeNinjaPriceProvider) {
-      return { catalog: null, fromCache: true, warnings: ['国际服 poe.ninja 价格库未就绪'] }
+      return {
+        catalog: null,
+        fromCache: true,
+        notModified: false,
+        snapshotUnchanged: false,
+        currencyIsStale: false,
+        stale: true,
+        refreshFailed: true,
+        refreshError: '国际服 poe.ninja 价格库未就绪',
+        cooldownRemainingSec: 0,
+        snapshotAvailable: false,
+        warnings: ['国际服 poe.ninja 价格库未就绪']
+      }
     }
     try {
       let catalog = null
@@ -466,14 +513,23 @@ export class BossProfitService {
           || (await this.poeNinjaPriceProvider.loadCachedCatalog?.(league))
           || null
       }
-      return {
-        catalog,
-        fromCache: Boolean(catalog?.fromCache),
-        warnings: Array.isArray(catalog?.warnings) ? [...catalog.warnings] : []
-      }
+      return formatResult(catalog)
     } catch (error) {
-      warnings.push(`poe.ninja 行情加载失败：${error?.message || '网络异常'}`)
-      return { catalog: null, fromCache: true, warnings }
+      const errMsg = String(error?.message || '网络异常')
+      warnings.push(`poe.ninja 行情加载失败：${errMsg}`)
+      return {
+        catalog: null,
+        fromCache: true,
+        notModified: false,
+        snapshotUnchanged: false,
+        currencyIsStale: false,
+        stale: true,
+        refreshFailed: true,
+        refreshError: errMsg,
+        cooldownRemainingSec: 0,
+        snapshotAvailable: false,
+        warnings
+      }
     }
   }
 
@@ -504,7 +560,19 @@ export class BossProfitService {
   async getSnapshot({ league = '', forceRefresh = false } = {}) {
     await this.ensureTradeCacheLoaded()
     const resolvedLeague = await this.resolveEffectiveLeague(league)
-    const { catalog, fromCache, warnings } = await this.loadPriceCatalog({
+    const {
+      catalog,
+      fromCache,
+      notModified,
+      snapshotUnchanged,
+      currencyIsStale,
+      stale,
+      refreshFailed,
+      refreshError,
+      cooldownRemainingSec,
+      snapshotAvailable,
+      warnings
+    } = await this.loadPriceCatalog({
       league: resolvedLeague,
       forceRefresh: Boolean(forceRefresh)
     })
@@ -552,15 +620,28 @@ export class BossProfitService {
       }
     }
 
+    const catalogUpdatedAt = String(catalog?.updatedAt || '')
+    const effectiveUpdatedAt = catalogUpdatedAt || (catalog ? new Date(this.now()).toISOString() : '')
+
     return {
       serverId: this.server.id,
       serverLabel: this.server.label,
       league: resolvedLeague,
+      provider: String(catalog?.provider || (this.server.id === 'cn' ? 'cn-price-db' : 'poe.ninja')),
       chaosPerDivine,
       dcRateSource,
-      updatedAt: new Date(this.now()).toISOString(),
-      catalogUpdatedAt: String(catalog?.updatedAt || ''),
+      updatedAt: effectiveUpdatedAt,
+      catalogUpdatedAt,
+      snapshotGeneratedAt: String(catalog?.snapshotGeneratedAt || catalog?.currencyCleanedAt || ''),
       fromCache: Boolean(fromCache),
+      notModified: Boolean(notModified),
+      snapshotUnchanged: Boolean(snapshotUnchanged),
+      currencyIsStale: Boolean(currencyIsStale),
+      stale: Boolean(stale),
+      refreshFailed: Boolean(refreshFailed),
+      refreshError: String(refreshError || ''),
+      cooldownRemainingSec: Number(cooldownRemainingSec) || 0,
+      snapshotAvailable: Boolean(snapshotAvailable),
       warnings,
       tradeCacheTtlMs: this.tradeCacheTtlMs,
       auth: this.resolveAuthStatus(),

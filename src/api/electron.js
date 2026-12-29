@@ -1792,7 +1792,7 @@ export const electronApi = isElectron ? {
     return {
       getState: () => invoke('getState'),
       fetchMarket: (payload) => invoke('fetchMarket', craftingIpcPayload(payload)),
-      listAltCombos: () => invoke('listAltCombos'),
+      listAltCombos: (payload) => invoke('listAltCombos', payload ? craftingIpcPayload(payload) : undefined),
       saveCustomAltCombo: (payload) => invoke('saveCustomAltCombo', craftingIpcPayload(payload)),
       deleteCustomAltCombo: (id) => invoke('deleteCustomAltCombo', String(id || '')),
       searchCraftableBases: (payload) => invoke('searchCraftableBases', craftingIpcPayload(payload)),

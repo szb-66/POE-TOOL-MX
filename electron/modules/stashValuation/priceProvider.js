@@ -714,7 +714,17 @@ export class PoeNinjaPriceProvider extends PriceProvider {
     const age = cached ? this.now() - Number(cached.fetchedAt || 0) : Infinity
     const canReuse = Boolean(cached) && age >= 0 && ((!force && age < this.cacheTtlMs) || (force && age < this.forceCooldownMs))
     if (canReuse) {
-      return { ...cached, fromCache: true }
+      const cooldownRemainingSec = force && age >= 0 && age < this.forceCooldownMs
+        ? Math.max(1, Math.ceil((this.forceCooldownMs - age) / 1000))
+        : 0
+      return {
+        ...cached,
+        fromCache: true,
+        stale: false,
+        refreshFailed: false,
+        refreshError: '',
+        cooldownRemainingSec
+      }
     }
 
     const flightKey = `${leagueName}:${force ? 'force' : 'normal'}`
@@ -768,9 +778,14 @@ export class PoeNinjaPriceProvider extends PriceProvider {
 
       if (!exchangeEntries.length && !stashEntries.length) {
         if (cached) {
+          const reason = warnings[0] || '无法连接 poe.ninja 或暂无响应'
           return {
             ...cached,
             fromCache: true,
+            stale: true,
+            refreshFailed: true,
+            refreshError: reason,
+            cooldownRemainingSec: 0,
             warnings: [...(cached.warnings || []), '本次拉取 poe.ninja 失败，已沿用上次缓存行情']
           }
         }
@@ -790,7 +805,14 @@ export class PoeNinjaPriceProvider extends PriceProvider {
         warnings
       })
       await this.saveCachedCatalog(leagueName, catalog)
-      return { ...catalog, fromCache: false }
+      return {
+        ...catalog,
+        fromCache: false,
+        stale: false,
+        refreshFailed: false,
+        refreshError: '',
+        cooldownRemainingSec: 0
+      }
     })().finally(() => {
       this.inFlight.delete(flightKey)
     })
