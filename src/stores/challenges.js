@@ -672,7 +672,7 @@ export const useChallengesStore = defineStore('challenges', () => {
     const fromSynced = String(syncedSeason.value?.value || syncedSeason.value?.label || '').trim()
     if (fromSynced && !/^\d+$/.test(fromSynced)) return fromSynced
     return serverId === 'international'
-      ? (CRAFTING_SEASON_BASELINE.league || 'Covens')
+      ? (catalog.value?.leagueId || 'Covens')
       : `${CRAFTING_SEASON_BASELINE.season}赛季`
   }
 

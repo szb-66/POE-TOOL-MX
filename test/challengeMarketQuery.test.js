@@ -693,6 +693,19 @@ test('Stage 2 Store：加载零自动市集请求、点击触发分段进度流�
   assert.deepEqual(store.marketQueries, {}, '加载页面绝不得自动发起市集查询')
   assert.equal(store.expandedKey, '')
   assert.equal(store.resolveCurrentMarketLeague(), 'S31赛季', '未登录/未选赛季时国服 L0 默认赛季应回退为 S31赛季')
+  const prevWindow = globalThis.window
+  try {
+    globalThis.window = { electronAPI: { serverContext: serverContext('international') } }
+    const intlLeague = store.resolveCurrentMarketLeague()
+    assert.equal(intlLeague, 'Covens', '未登录/未选赛季时国际服 L0 默认联盟应严格回退为 Covens')
+    assert.notEqual(intlLeague, 'Covens of Umbra', '国际服默认联盟绝不得使用资料片全称 Covens of Umbra')
+  } finally {
+    if (prevWindow === undefined) {
+      delete globalThis.window
+    } else {
+      globalThis.window = prevWindow
+    }
+  }
 
   // 勾选 #23.1 为已完成，验证后续 ch23_unique_maps 自动透传 completedSubItemIds
   store.toggleSubItem(23, '23.1', true)
