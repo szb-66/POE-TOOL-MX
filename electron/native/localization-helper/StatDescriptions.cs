@@ -159,6 +159,41 @@ public sealed class StatDescriptions {
         }
         return result;
     }
+    public JsonArray ExtractClientEntries(string csdPath, string targetLanguage) {
+        var result = new JsonArray();
+        string normalizedPath = csdPath.Replace('\\', '/').ToLowerInvariant();
+        foreach (var description in descriptions) {
+            List<Variant>? variants = null;
+            if (!description.Languages.TryGetValue(targetLanguage, out variants)) {
+                foreach (var pair in description.Languages) {
+                    if (string.Equals(pair.Key, targetLanguage, StringComparison.OrdinalIgnoreCase)) {
+                        variants = pair.Value;
+                        break;
+                    }
+                }
+            }
+            if (variants == null || variants.Count == 0) continue;
+            var idsArray = description.Ids;
+            for (int index = 0; index < variants.Count; index++) {
+                var variant = variants[index];
+                if (string.IsNullOrWhiteSpace(variant.Text) || variant.Text.Length > 65536 || variant.Text.IndexOf('\0') >= 0) continue;
+                if (variant.Condition.Length > 4096 || variant.Handlers.Length > 4096) continue;
+                string[] tokens = Placeholders(variant.Text);
+                if (tokens.Length > 64) continue;
+                result.Add(new JsonObject {
+                    ["csdPath"] = normalizedPath,
+                    ["id"] = description.Id,
+                    ["statIds"] = new JsonArray(idsArray.Select(id => (JsonNode?)JsonValue.Create(id)).ToArray()),
+                    ["variantIndex"] = index,
+                    ["condition"] = variant.Condition,
+                    ["handlers"] = variant.Handlers,
+                    ["placeholders"] = new JsonArray(tokens.Select(token => (JsonNode?)JsonValue.Create(token)).ToArray()),
+                    ["text"] = variant.Text
+                });
+            }
+        }
+        return result;
+    }
     private static bool IsTranslation(string value,string source) => !string.IsNullOrWhiteSpace(value) && value.Length<=65536 && value!=source;
     public byte[] ApplyEntries(JsonArray entries) {
         LastAppliedCount=0; LastSkippedCount=0; LastTraditionalCount=0; LastEnglishCount=0;

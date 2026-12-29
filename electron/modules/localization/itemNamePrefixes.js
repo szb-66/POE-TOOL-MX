@@ -14,11 +14,13 @@ export function itemNamePrefixTemplates(entries = []) {
       /^clientstrings(?:\.datc?64)?$/i.test(entry.table) && entry.en === label.en && entry.sourceHash === hash)
     if (matches.length !== 1) continue
     const [entry] = matches
+    const client = compact(entry.client)
     const cn = compact(entry.cn)
     const tw = compact(entry.tw)
     templates.push({
       id: label.id,
       en: entry.en,
+      ...(validAlias(client) ? { client } : {}),
       ...(validAlias(cn) ? { cn } : {}),
       ...(validAlias(tw) ? { tw } : {})
     })
@@ -26,7 +28,7 @@ export function itemNamePrefixTemplates(entries = []) {
   return templates
 }
 
-export function resolvePrefixedItemName(value, templates, resolveInner, { locales = ['cn', 'tw'], used = new Set() } = {}) {
+export function resolvePrefixedItemName(value, templates, resolveInner, { locales = ['client', 'cn', 'tw'], used = new Set() } = {}) {
   const name = compact(value)
   if (!name || !templates?.length) return null
   const results = new Set()

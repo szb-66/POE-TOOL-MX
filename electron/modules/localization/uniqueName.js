@@ -5,7 +5,7 @@ export function createUniqueNameResolver(entries) {
   const rows = entries.filter(entry => entry.kind === 'dat' && /^clientstrings(?:\.datc?64)?$/i.test(entry.table) &&
     entry.id === 'MutatedUniqueName' && entry.field === 'Text' && entry.en === en &&
     entry.sourceHash === sha256Hex(en))
-  const patterns = [...new Set(rows.flatMap(entry => [entry.cn, entry.tw]).filter(Boolean))].flatMap(value => {
+  const patterns = [...new Set(rows.flatMap(entry => [entry.client, entry.cn, entry.tw]).filter(Boolean))].flatMap(value => {
     const parts = value.split('{0}')
     if (parts.length !== 2 || !parts.join('').trim() || /[{}]/.test(parts.join(''))) return []
     return [{ prefix: parts[0], suffix: parts[1] }]

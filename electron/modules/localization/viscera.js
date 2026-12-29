@@ -18,15 +18,16 @@ export function visceraNameTemplates(entries) {
       /^clientstrings(?:\.datc?64)?$/i.test(entry.table) && entry.en === label.en && entry.sourceHash === hash)
     if (matches.length !== 1) continue
     const [entry] = matches
+    const client = compact(entry.client)
     const cn = compact(entry.cn)
     const tw = compact(entry.tw)
     templates.push({ grade: label.grade, en: entry.en,
-      ...(validAlias(cn) ? { cn } : {}), ...(validAlias(tw) ? { tw } : {}) })
+      ...(validAlias(client) ? { client } : {}), ...(validAlias(cn) ? { cn } : {}), ...(validAlias(tw) ? { tw } : {}) })
   }
   return templates
 }
 
-export function splitVisceraName(value, templates, locales = ['en', 'cn', 'tw']) {
+export function splitVisceraName(value, templates, locales = ['en', 'client', 'cn', 'tw']) {
   const name = compact(value)
   const matches = new Map()
   for (const template of templates) {

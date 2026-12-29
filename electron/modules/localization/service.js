@@ -6,6 +6,13 @@ import { LocalizationHelperClient } from './helperClient.js'
 import { assertGameClientWritable, discoverGameClients, inspectGameClient } from './clientInstallation.js'
 import { createInstalledLocalizationVerifier, resolveInstalledLocalizationRoot } from './installedState.js'
 import { readConfigLanguage } from './configLanguage.js'
+import {
+  ClientDictionaryOverlayController,
+  alignClientDictionaryWithReady,
+  applyClientDictionaryOverlay,
+  computeClientOverlayFingerprint,
+  saveCachedClientOverlay
+} from './clientDictionaryAligner.js'
 
 const SAFE_DIAGNOSTIC_TOKEN = /^[a-z0-9][a-z0-9._:-]{0,63}$/i
 const VALID_CLIENT_KINDS = ['standalone', 'steam']
@@ -152,6 +159,17 @@ export class LocalizationService extends EventEmitter {
     this.priceCheckFetchFailedAt = 0
     this.priceCheckFetchLastError = null
     this.priceCheckFetchCooldownMs = Math.max(0, Number(priceCheckFetchCooldownMs) || 0)
+    this.clientOverlayController = new ClientDictionaryOverlayController({
+      storageRoot,
+      helper: this.helper,
+      configPath: this.configPath,
+      logger: this.logger,
+      ...(options.clientOverlayOptions || {})
+    })
+    this.clientOverlay = null
+    this.clientDictionaryState = null
+    this.clientOverlayPending = null
+    this.mergedReadOnlyCache = null
     this.discoveredOnce = false
     this.selectionSeq = 0
     this.state = {
@@ -237,6 +255,7 @@ export class LocalizationService extends EventEmitter {
     }
     if (activeKind) this.state.preferredMode = this.preferredModes[activeKind] ?? null
     this.refreshActiveValidation()
+    this.tryHydrateCachedClientOverlaySync()
   }
   inferClientKind(directory, { allowInspect = true } = {}) {
     const trimmed = normalizeDirectory(directory)
@@ -429,11 +448,241 @@ export class LocalizationService extends EventEmitter {
     }
     return this.priceCheckHistoryBundle?.entries?.length ? this.priceCheckHistoryBundle : null
   }
+  tryHydrateCachedClientOverlaySync(directory = this.state.gameDirectory) {
+    if (this.serverId !== 'international') return false
+    const targetDir = normalizeDirectory(directory)
+    if (!targetDir) return false
+    if (this.active && this.state.mappingState === 'active' && this.state.mode === 'simplified') return false
+    const readyBundle = this.readOnlyDictionaryBundle()
+    const readyReleaseId = String(readyBundle?.manifest?.releaseId || '')
+    try {
+      const cached = this.clientOverlayController?.tryLoadCachedSync?.({
+        gameDirectory: targetDir,
+        readyReleaseId
+      })
+      if (!cached?.ok) return false
+      this._applyClientOverlayResult(cached)
+      return true
+    } catch {
+      return false
+    }
+  }
+  _clearClientOverlayState() {
+    this.clientOverlay = null
+    this.clientDictionaryState = null
+    this.mergedReadOnlyCache = null
+  }
+  _applyClientOverlayResult(result) {
+    if (!result || !result.ok) return false
+    const timestamp = this.now().toISOString()
+    if (result.isEnglishOriginal) {
+      this.clientOverlay = null
+      this.mergedReadOnlyCache = null
+      this.clientDictionaryState = {
+        status: 'english_original',
+        isEnglishOriginal: true,
+        detectedSlot: result.detectedSlot || 'English',
+        detectedLanguage: 'en',
+        englishSlotHasCjk: false,
+        indexHash: result.indexHash || '',
+        configLanguage: result.configLanguage || 'missing',
+        entryCount: 0,
+        datAligned: 0,
+        csdAligned: 0,
+        skippedTables: Array.isArray(result.skippedTables) ? result.skippedTables : [],
+        overlayFingerprint: result.fingerprint || '',
+        fromCache: Boolean(result.fromCache),
+        updatedAt: timestamp
+      }
+      return true
+    }
+    this.clientOverlay = result.overlay && result.overlay.entryCount > 0 ? result.overlay : null
+    this.mergedReadOnlyCache = null
+    this.clientDictionaryState = {
+      status: this.clientOverlay ? 'ready' : 'detected',
+      isEnglishOriginal: false,
+      detectedSlot: result.detectedSlot || 'English',
+      detectedLanguage: result.detectedGameLanguage || 'zh-CN',
+      englishSlotHasCjk: Boolean(result.englishSlotHasCjk),
+      indexHash: result.indexHash || '',
+      configLanguage: result.configLanguage || 'missing',
+      entryCount: Number(result.entryCount) || 0,
+      datAligned: Number(result.stats?.datAligned) || 0,
+      csdAligned: Number(result.stats?.csdAligned) || 0,
+      skippedTables: Array.isArray(result.skippedTables) ? result.skippedTables : [],
+      overlayFingerprint: result.fingerprint || '',
+      fromCache: Boolean(result.fromCache),
+      updatedAt: timestamp
+    }
+    return true
+  }
+  /**
+   * 纯只读异步后台刷新客户端动态提取词典（层级 B）：
+   * 命中指纹缓存 < 50ms 直接加载；未命中时在独立子进程提取并与 ready.json 按稳定 ID 联合对齐；
+   * 遇国服、纯英文原版、文件锁、云游戏或异常时静默降级回层级 A，绝不阻塞主线程或弹窗报错。
+   */
+  async refreshClientDictionaryOverlay({
+    gameDirectory = '',
+    force = false,
+    allowDiscover = false,
+    autoEnsureReady = true
+  } = {}) {
+    if (this.serverId !== 'international') {
+      return { ok: false, skipped: true, reason: 'non_international' }
+    }
+    if (this.state.closing || this.state.busy) {
+      return { ok: false, skipped: true, reason: 'service_busy_or_closing' }
+    }
+    if (!force && this.active && this.state.mappingState === 'active' && this.state.mode === 'simplified') {
+      return { ok: false, skipped: true, reason: 'managed_simplified_active' }
+    }
+    if (this.clientOverlayPending && !force) {
+      return this.clientOverlayPending
+    }
+
+    let task = null
+    task = Promise.resolve().then(async () => {
+      try {
+        let targetDir = normalizeDirectory(gameDirectory)
+          || normalizeDirectory(this.state.gameDirectory)
+          || normalizeDirectory(this.gameDirectories.steam)
+          || normalizeDirectory(this.gameDirectories.standalone)
+        if (!targetDir && allowDiscover) {
+          try {
+            const discovered = Array.isArray(this.state.games) && this.state.games.length
+              ? this.state.games
+              : await this.discover()
+            if (Array.isArray(discovered) && discovered.length === 1) {
+              targetDir = normalizeDirectory(discovered[0]?.gameDirectory)
+            }
+          } catch { /* 自动发现失败静默降级层级 A */ }
+        }
+        if (!targetDir) {
+          return { ok: false, skipped: true, reason: 'missing_game_directory' }
+        }
+        if (this.state.closing || this.state.busy) {
+          return { ok: false, skipped: true, reason: 'service_busy_or_closing' }
+        }
+
+        const readyBundle = this.readOnlyDictionaryBundle()
+        const resolved = await this.clientOverlayController.resolveOverlay({
+          gameDirectory: targetDir,
+          readyBundle,
+          force
+        })
+        if (this.state.closing) {
+          return { ok: false, skipped: true, reason: 'service_closing' }
+        }
+        if (!resolved?.ok) {
+          return resolved || { ok: false, reason: 'extract_failed', fallbackToPhaseA: true }
+        }
+
+        if (resolved.isEnglishOriginal) {
+          this._applyClientOverlayResult(resolved)
+          this.publish()
+          return resolved
+        }
+
+        // 已确认客户端非纯英文（如英文原位覆写第三方汉化）：先更新 detectedLanguage，再按需补齐 ready.json 完成联合对齐
+        this._applyClientOverlayResult(resolved)
+        this.publish()
+
+        if (!resolved.overlay && resolved.rawExtracted && autoEnsureReady) {
+          try {
+            await this.ensureReadOnlyDictionary()
+          } catch { /* 离线或拉取失败静默降级，不打断用户 */ }
+          if (this.state.closing) {
+            return { ok: false, skipped: true, reason: 'service_closing' }
+          }
+          const loadedReady = this.readOnlyDictionaryBundle()
+          if (loadedReady?.entries?.length) {
+            const aligned = alignClientDictionaryWithReady(resolved.rawExtracted, loadedReady.entries)
+            const fingerprint = resolved.indexHash
+              ? computeClientOverlayFingerprint({
+                  gameDirectory: targetDir,
+                  indexHash: resolved.indexHash,
+                  configLanguage: resolved.configLanguage,
+                  readyReleaseId: String(loadedReady.manifest?.releaseId || '')
+                })
+              : ''
+            if (fingerprint) {
+              saveCachedClientOverlay({
+                storageRoot: this.storageRoot,
+                fingerprint,
+                overlay: aligned
+              })
+            }
+            const finalized = {
+              ...resolved,
+              fingerprint,
+              overlay: { ...aligned, fingerprint },
+              rawExtracted: null,
+              detectedGameLanguage: aligned.detectedGameLanguage,
+              entryCount: aligned.entryCount,
+              stats: aligned.stats
+            }
+            this._applyClientOverlayResult(finalized)
+            this.publish()
+            return finalized
+          }
+        }
+        return resolved
+      } catch (error) {
+        try {
+          this.logger?.warn?.('localization', `[client-overlay] refresh failed (fallback to Phase A): ${error?.message || error}`)
+        } catch { /* ignore log failure */ }
+        return { ok: false, reason: 'unexpected_error', fallbackToPhaseA: true }
+      } finally {
+        if (this.clientOverlayPending === task) this.clientOverlayPending = null
+      }
+    })
+
+    this.clientOverlayPending = task
+    return task
+  }
+  refreshClientDictionaryInBackground(options = {}) {
+    return this.refreshClientDictionaryOverlay(options).catch(() => ({
+      ok: false,
+      reason: 'background_failed',
+      fallbackToPhaseA: true
+    }))
+  }
+  _resolvedReadOnlyDictionary() {
+    const base = this.readOnlyDictionaryBundle()
+    if (!base?.entries?.length) {
+      return { entries: [], revision: '' }
+    }
+    const baseRevision = String(base.manifest?.releaseId || '')
+    if (this.active && this.state.mappingState === 'active' && this.state.mode === 'simplified') {
+      return { entries: base.entries, revision: baseRevision }
+    }
+    const overlay = this.clientOverlay
+    if (!overlay || overlay.isEnglishOriginal || !overlay.entryCount) {
+      return { entries: base.entries, revision: baseRevision }
+    }
+    const overlayFingerprint = String(overlay.fingerprint || 'overlay')
+    const cached = this.mergedReadOnlyCache
+    if (cached && cached.baseRef === base.entries && cached.baseRevision === baseRevision && cached.overlayFingerprint === overlayFingerprint) {
+      return { entries: cached.entries, revision: cached.revision }
+    }
+    const mergedEntries = applyClientDictionaryOverlay(base.entries, overlay)
+    const mergedRevision = mergedEntries !== base.entries
+      ? `${baseRevision}+client:${overlayFingerprint.slice(0, 12)}`
+      : baseRevision
+    this.mergedReadOnlyCache = {
+      baseRef: base.entries,
+      baseRevision,
+      overlayFingerprint,
+      entries: mergedEntries,
+      revision: mergedRevision
+    }
+    return { entries: mergedEntries, revision: mergedRevision }
+  }
   getReadOnlyEntries() {
-    return this.readOnlyDictionaryBundle()?.entries || []
+    return this._resolvedReadOnlyDictionary().entries
   }
   getReadOnlyRevision() {
-    return this.readOnlyDictionaryBundle()?.manifest?.releaseId || ''
+    return this._resolvedReadOnlyDictionary().revision
   }
   priceCheckFallbackBundle() {
     return this.readOnlyDictionaryBundle()
@@ -644,6 +893,7 @@ export class LocalizationService extends EventEmitter {
       entryCount: this.active?.entries.length || 0,
       configLanguage,
       thirdPartyPatchSignals,
+      clientDictionary: this.clientDictionaryState ? { ...this.clientDictionaryState } : null,
       otherClientActive: otherActive.active,
       otherActiveClientKind: otherActive.clientKind
     })
@@ -739,6 +989,7 @@ export class LocalizationService extends EventEmitter {
     this.publish({ closing: true })
     // Finish native commit and signed-dictionary activation before closing its pipes.
     await this.reconcilePending?.catch(() => { /* 只读核验收尾 */ })
+    await this.clientOverlayPending?.catch(() => { /* 客户端词典提取收尾 */ })
     await this.priceCheckFetchPending?.catch(() => { /* 只读查价词库拉取收尾 */ })
     await this.downloaderQueue?.catch(() => { /* 串行下载队列收尾 */ })
     await this.pending?.catch(() => { /* 等待前序任务收尾，原异常已由触发方处理 */ })
@@ -812,7 +1063,9 @@ export class LocalizationService extends EventEmitter {
       mappingState: 'none',
       mappingWarning: ''
     })
+    this._clearClientOverlayState()
     this.refreshActiveValidation()
+    this.tryHydrateCachedClientOverlaySync(nextDirectory)
     this.saveSettings()
     if (clientKind) {
       try { this.onClientKindDetected?.(clientKind) } catch { /* ignore telemetry failure */ }
@@ -1031,6 +1284,7 @@ export class LocalizationService extends EventEmitter {
       }
       this.rememberScan(game.gameDirectory, scan)
       this.reconcileApplied(scan)
+      this._clearClientOverlayState()
       const resolvedKind = normalizeClientKind(game.clientKind) || this.state.clientKind
       if (resolvedKind) this.preferredModes[resolvedKind] = mode
       this.state.preferredMode = mode
@@ -1055,6 +1309,7 @@ export class LocalizationService extends EventEmitter {
       if (scan?.restored !== true && scan?.applied !== false) throw new Error('汉化组件未确认原版恢复完成，请重试恢复原版以确认状态')
       this.rememberScan(game.gameDirectory, scan)
       this.clearActive({ keepSharedIfOtherActive: true })
+      this._clearClientOverlayState()
       const resolvedKind = normalizeClientKind(selected.clientKind) || this.state.clientKind
       if (resolvedKind) this.preferredModes[resolvedKind] = null
       this.state.preferredMode = null
@@ -1141,6 +1396,7 @@ export class LocalizationService extends EventEmitter {
       }
       this.scanByDirectory.delete(directoryCacheKey(game.gameDirectory))
       this.reconcileAttempted.clear()
+      this._clearClientOverlayState()
       this.active = null
       this.state.mode = null
       if (!this.hasOtherActiveSimplified()) {

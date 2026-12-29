@@ -211,13 +211,22 @@ export function createApproximateStatIndex({ entries, simplify, template, isItem
     if (entry?.kind !== 'stat' || !entry.en || !isItemStat(entry)) continue
     const target = parseTokens(entry.en)
     const targetKeys = target ? tokenKeySignature(target.tokens) : ''
+    const rawClient = entry.client || ''
     const rawCn = entry.cn || ''
     const rawTw = entry.tw || ''
-    const aliasCn = rawCn && !rawCn.includes('\n') ? rawCn : ''
-    const aliasTw = rawTw && rawTw !== rawCn && !rawTw.includes('\n') ? fastSimplify(rawTw) : ''
-    const simplifiedAliases = aliasCn && aliasTw && aliasTw !== aliasCn
-      ? [aliasCn, aliasTw]
-      : (aliasCn ? [aliasCn] : (aliasTw ? [aliasTw] : []))
+    const aliasSet = []
+    const pushApproxAlias = (value) => {
+      if (!value || value.includes('\n') || aliasSet.includes(value)) return
+      aliasSet.push(value)
+    }
+    if (rawClient) {
+      pushApproxAlias(rawClient)
+      const simpClient = fastSimplify(rawClient)
+      if (simpClient && simpClient !== rawClient) pushApproxAlias(simpClient)
+    }
+    if (rawCn) pushApproxAlias(rawCn)
+    if (rawTw && rawTw !== rawCn) pushApproxAlias(fastSimplify(rawTw))
+    const simplifiedAliases = aliasSet
     for (let aIdx = 0; aIdx < simplifiedAliases.length; aIdx += 1) {
       const alias = simplifiedAliases[aIdx]
       const localized = parseTokens(alias)

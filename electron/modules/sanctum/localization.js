@@ -31,10 +31,13 @@ function rewardPatterns(activeEntries) {
       && entry.id === definition.id && entry.field === 'Text')
     const valid = source.length === 1 && source[0].en === definition.en && source[0].sourceHash === definition.sourceHash
       && createHash('sha256').update(source[0].en).digest('hex') === definition.sourceHash
+    const simplifiedClient = valid && source[0].client && source[0].client !== source[0].cn
+      ? toSimplifiedChinese(source[0].client, { from: 'tw', to: 'cn' })
+      : ''
     const simplifiedTw = valid && source[0].tw && source[0].tw !== source[0].cn
       ? toSimplifiedChinese(source[0].tw, { from: 'tw', to: 'cn' })
       : ''
-    return [...new Set([definition.en, ...(valid ? [source[0].cn, source[0].tw, simplifiedTw] : [])].filter(value => typeof value === 'string' && value && value.length <= 1000))]
+    return [...new Set([definition.en, ...(valid ? [source[0].client, simplifiedClient, source[0].cn, source[0].tw, simplifiedTw] : [])].filter(value => typeof value === 'string' && value && value.length <= 1000))]
       .map(text => rewardPattern(text,definition)).filter(Boolean)
   })
 }

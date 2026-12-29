@@ -13,6 +13,7 @@ public static class Program {
     public static int Main(string[] args) {
         if (args.Length == 1 && args[0] == "--market-host") return MarketHost.Run();
         if (args.Length >= 1 && args[0] == "probe-compatibility") return CompatibilityProbe.RunCli(args[1..]);
+        if (args.Length >= 1 && args[0] == "extract-client-dictionary") return ClientDictionaryExtractor.RunCli(args[1..]);
         Console.InputEncoding = new UTF8Encoding(false); Console.OutputEncoding = new UTF8Encoding(false);
         string phase = "init";
         try {
@@ -26,6 +27,7 @@ public static class Program {
                 "scan" => Scan(request),
                 "probe-compatibility" => CompatibilityProbe.Probe(request),
                 "inspect-patches" => PatchInspector.Inspect(request),
+                "extract-client-dictionary" => ClientDictionaryExtractor.Extract(request),
                 "reconcile-standalone" => ReconcileStandalone(request),
                 "self-test" => SelfTest(),
                 "export" => Export(request),
@@ -297,6 +299,7 @@ public static class Program {
             bundleCases = NativeBundleValidation.SelfTest(tempRoot),
             ggpkCases = GgpkArchive.SelfTest(tempRoot),
             patchInspectorCases = PatchInspector.SelfTest(),
+            clientDictionaryCases = ClientDictionaryExtractor.SelfTest(tempRoot),
             compatibilityProbeCases = CompatibilityProbe.SelfTest(tempRoot),
             transaction = GameTransaction.SelfTest(tempRoot)
         };

@@ -352,6 +352,7 @@ export function createLocalizationDictionary(entries = []) {
   const baseEntriesByEn = new Map()
   const patterns = new Map()
   const english = new Map()
+  const englishClient = new Map()
   const englishPatterns = new Map()
   const tradeMatcherCache = new WeakMap()
   const catalogIdentitiesCache = new WeakMap()
@@ -394,12 +395,18 @@ export function createLocalizationDictionary(entries = []) {
     return cached
   }
   const withSimplifiedTw = (entry, ...extras) => {
-    const out = [...extras]
+    const out = []
+    if (entry?.client) out.push(entry.client)
+    out.push(...extras)
+    if (entry?.client && entry.client !== entry.cn && cjk.test(entry.client)) {
+      const simplifiedClient = fastSimplify(entry.client)
+      if (simplifiedClient && simplifiedClient !== entry.client && simplifiedClient !== entry.cn) out.push(simplifiedClient)
+    }
     if (entry?.tw && entry.tw !== entry.cn && cjk.test(entry.tw)) {
       const simplifiedTw = fastSimplify(entry.tw)
       if (simplifiedTw && simplifiedTw !== entry.tw && simplifiedTw !== entry.cn) out.push(simplifiedTw)
     }
-    return out.filter(Boolean)
+    return [...new Set(out.filter(Boolean))]
   }
   const validated = entries.filter(entry => {
     if (!entry?.table || !entry.id || !entry.field) return false
@@ -444,13 +451,19 @@ export function createLocalizationDictionary(entries = []) {
     /^\[(?:DO NOT USE|DNT|UNUSED)\]/i.test(String(entry.en || '').trim())
   const displayed = validated.flatMap(entry => {
     if (isDeprecatedNamedDatEntry(entry)) return []
-    const normalized = { ...entry, en: visibleText(entry.en), cn: visibleText(entry.cn), tw: visibleText(entry.tw) }
+    const normalized = {
+      ...entry,
+      en: visibleText(entry.en),
+      cn: visibleText(entry.cn),
+      tw: visibleText(entry.tw),
+      ...(entry.client ? { client: visibleText(entry.client) } : {})
+    }
     const sourceLines = normalized.en.split('\n')
     if (sourceLines.length === 1) return [normalized]
     // A line alias is safe only when its numbered parameters remain on the same line.
     const keys = text => [...String(text).matchAll(placeholders)].map(match => (match[1] === '' || match[1] == null) ? '#' : match[1]).sort().join(',')
     const lines = sourceLines.map((en, index) => ({ ...entry, en, fragmentOf: normalized, fragmentIndex: index,
-      ...Object.fromEntries(['cn', 'tw'].map(locale => {
+      ...Object.fromEntries(['cn', 'tw', ...(normalized.client ? ['client'] : [])].map(locale => {
         const values = normalized[locale].split('\n')
         return [locale, values.length === sourceLines.length && keys(values[index]) === keys(en) ? values[index] : '']
       }))
@@ -553,22 +566,30 @@ export function createLocalizationDictionary(entries = []) {
     const en = entry.en
     if (!en || en.length > 8192) continue
     const target = template(en)
-    const values = [en, entry.cn, entry.tw].filter(Boolean)
+    const values = [...new Set([entry.client, en, entry.cn, entry.tw].filter(Boolean))]
     const englishKey = compact(en)
     if (!english.has(englishKey)) english.set(englishKey, new Set())
     for (const value of values) english.get(englishKey).add(value)
+    if (entry.client) {
+      if (!englishClient.has(englishKey)) englishClient.set(englishKey, new Set())
+      englishClient.get(englishKey).add(entry.client)
+    }
     if (target) {
       const key = patternKey(en)
       if (!englishPatterns.has(key)) englishPatterns.set(key, [])
-      englishPatterns.get(key).push({ ...target, values, entry })
+      englishPatterns.get(key).push({ ...target, values, clientValue: entry.client || '', entry })
     }
+    const simplifiedClient = entry.client && entry.client !== entry.cn && cjk.test(entry.client) ? fastSimplify(entry.client) : ''
+    const hasDistinctSimplifiedClient = Boolean(simplifiedClient && simplifiedClient !== entry.client && simplifiedClient !== entry.cn && simplifiedClient !== entry.tw)
     const simplifiedTw = entry.tw && entry.tw !== entry.cn && cjk.test(entry.tw) ? fastSimplify(entry.tw) : ''
-    const hasDistinctSimplifiedTw = Boolean(simplifiedTw && simplifiedTw !== entry.tw && simplifiedTw !== entry.cn)
+    const hasDistinctSimplifiedTw = Boolean(simplifiedTw && simplifiedTw !== entry.tw && simplifiedTw !== entry.cn && simplifiedTw !== entry.client)
     if (!target && entry.kind === 'dat' && entry.field === 'Name' && /(?:^|[/\\])(?:baseitemtypes|monstervarieties)(?:\.[a-z0-9]+)?$/i.test(entry.table)) {
       if (!baseEntriesByEn.has(en)) baseEntriesByEn.set(en, [])
       baseEntriesByEn.get(en).push(entry)
       if (/(?:^|[/\\])baseitemtypes(?:\.[a-z0-9]+)?$/i.test(entry.table)) {
-        const baseValues = hasDistinctSimplifiedTw ? [...values, simplifiedTw] : values
+        const baseValues = [...values]
+        if (hasDistinctSimplifiedClient) baseValues.push(simplifiedClient)
+        if (hasDistinctSimplifiedTw) baseValues.push(simplifiedTw)
         for (const value of baseValues.map(compact)) {
           if (!bases.has(value)) bases.set(value, new Set())
           bases.get(value).add(en)
@@ -576,12 +597,22 @@ export function createLocalizationDictionary(entries = []) {
       }
     }
     const localizedSources = []
-    if (entry.tw) localizedSources.push({ value: entry.tw, derived: false })
-    if (entry.cn && entry.cn !== entry.tw) localizedSources.push({ value: entry.cn, derived: false })
-    if (hasDistinctSimplifiedTw) localizedSources.push({ value: simplifiedTw, derived: true })
-    for (const { value, derived } of localizedSources) {
+    const seenLocalized = new Set()
+    const pushLocalized = (value, tier) => {
+      if (!value || seenLocalized.has(value)) return
+      seenLocalized.add(value)
+      localizedSources.push({ value, tier })
+    }
+    if (entry.client) pushLocalized(entry.client, 'client')
+    if (entry.tw) pushLocalized(entry.tw, 'direct')
+    if (entry.cn) pushLocalized(entry.cn, 'direct')
+    if (hasDistinctSimplifiedClient) pushLocalized(simplifiedClient, 'derived')
+    if (hasDistinctSimplifiedTw) pushLocalized(simplifiedTw, 'derived')
+    for (const { value, tier } of localizedSources) {
       const alias = compact(value)
       if (!alias || alias === en || alias.length > 8192 || !cjk.test(alias)) continue
+      const isClient = tier === 'client'
+      const isDirect = tier !== 'derived'
       const localized = template(alias)
       if (target || localized) {
         if (!target || !localized) continue
@@ -593,18 +624,20 @@ export function createLocalizationDictionary(entries = []) {
         const current = patterns.get(key).get(identity)
         if (current) {
           current.entries.push(entry)
-          if (!derived) current.hasDirect = true
+          if (isClient) current.hasClient = true
+          if (isDirect) current.hasDirect = true
         } else {
-          patterns.get(key).set(identity, { ...localized, en, entries: [entry], hasDirect: !derived })
+          patterns.get(key).set(identity, { ...localized, en, entries: [entry], hasClient: isClient, hasDirect: isDirect })
         }
       } else {
         if (!aliases.has(alias)) aliases.set(alias, new Map())
         const bucket = aliases.get(alias).get(en)
         if (bucket) {
           bucket.entries.push(entry)
-          if (!derived) bucket.hasDirect = true
+          if (isClient) bucket.hasClient = true
+          if (isDirect) bucket.hasDirect = true
         } else {
-          aliases.get(alias).set(en, { entries: [entry], hasDirect: !derived })
+          aliases.get(alias).set(en, { entries: [entry], hasClient: isClient, hasDirect: isDirect })
         }
       }
     }
@@ -700,10 +733,12 @@ export function createLocalizationDictionary(entries = []) {
     const collect = (query) => {
       const contextual = new Set()
       const candidates = new Set()
+      const clientCandidates = new Set()
       const directCandidates = new Set()
       const candidateEntries = new Map()
-      const record = (en, entries, hasDirect = true) => {
+      const record = (en, entries, hasDirect = true, hasClient = false) => {
         candidates.add(en)
+        if (hasClient) clientCandidates.add(en)
         if (hasDirect) directCandidates.add(en)
         if (!candidateEntries.has(en)) candidateEntries.set(en, [])
         candidateEntries.get(en).push(...entries)
@@ -711,21 +746,21 @@ export function createLocalizationDictionary(entries = []) {
       }
       for (const [en, bucket] of aliases.get(query) || []) {
         const matching = bucket.entries.filter(applicable)
-        if (matching.length) record(en, matching, bucket.hasDirect)
+        if (matching.length) record(en, matching, bucket.hasDirect, bucket.hasClient)
       }
       for (const pattern of patterns.get(patternKey(query))?.values() || []) {
         const match = query.match(pattern.expression)
         if (!match) continue
         const values = numberValues(match, pattern.tokens)
         const matching = values && pattern.entries.filter(entry => applicable(entry) && statVariantApplies(entry, values) !== false)
-        if (matching?.length) record(render(pattern.en, values), matching, pattern.hasDirect)
+        if (matching?.length) record(render(pattern.en, values), matching, pattern.hasDirect, pattern.hasClient)
       }
-      return { contextual, candidates, directCandidates, candidateEntries }
+      return { contextual, candidates, clientCandidates, directCandidates, candidateEntries }
     }
-    let { contextual, candidates, directCandidates, candidateEntries } = collect(text)
+    let { contextual, candidates, clientCandidates, directCandidates, candidateEntries } = collect(text)
     if (!candidates.size && cjk.test(text)) {
       const simplified = compact(fastSimplify(text))
-      if (simplified && simplified !== text) ({ contextual, candidates, directCandidates, candidateEntries } = collect(simplified))
+      if (simplified && simplified !== text) ({ contextual, candidates, clientCandidates, directCandidates, candidateEntries } = collect(simplified))
     }
     if (!candidates.size && approximate && cjk.test(text)) {
       const remainingBudget = approximateBudget ? approximateBudget.remainingMs : APPROXIMATE_RESOLVE_BUDGET_MS
@@ -761,6 +796,12 @@ export function createLocalizationDictionary(entries = []) {
       const known = [...candidates].filter(candidate => identities.has(candidate))
       if (known.length === 1) return known[0]
       if (known.length > 1) candidates = new Set(known)
+    }
+    if (candidates.size > 1 && clientCandidates.size > 0) {
+      const clientRemaining = [...candidates].filter(candidate => clientCandidates.has(candidate))
+      if (clientRemaining.length > 0 && clientRemaining.length < candidates.size) {
+        candidates = new Set(clientRemaining)
+      }
     }
     if (candidates.size > 1 && directCandidates.size > 0) {
       const directRemaining = [...candidates].filter(candidate => directCandidates.has(candidate))
@@ -845,37 +886,52 @@ export function createLocalizationDictionary(entries = []) {
       return convertUnit(line, type) ?? line
     }).join('\n')
   }
-  function computeAliasesFor(value, resolveStatAmbiguity = null) {
+  function computeAliasesFor(value, resolveStatAmbiguity = null, { preferClientOnly = false } = {}) {
     const text = compact(displayText(value))
     const result = new Set([visibleText(value)])
     if (structure.isCanonical(text)) return [...new Set([...result,...structure.aliasesFor(text),...[...labels].filter(([,canonical])=>canonical===text).map(([alias])=>alias)])]
     const field = text.match(/^([^:]+):\s*(.*)$/)
     if (field) {
-      const labelAliases = [...aliasesFor(field[1]), ...[...labels].filter(([, en]) => en === field[1]).map(([alias]) => alias)]
+      const labelAliases = [...aliasesFor(field[1], { preferClientOnly }), ...[...labels].filter(([, en]) => en === field[1]).map(([alias]) => alias)]
       const values = field[1] === 'Rarity' ? rarities : field[1] === 'Item Class' ? categories : null
-      const valueAliases = values ? [...aliasesFor(field[2]), ...[...values].filter(([, en]) => en === field[2]).map(([alias]) => alias)] : [field[2]]
+      const valueAliases = values ? [...aliasesFor(field[2], { preferClientOnly }), ...[...values].filter(([, en]) => en === field[2]).map(([alias]) => alias)] : [field[2]]
       for (const label of labelAliases) for (const value of valueAliases) result.add(label + ':' + (value ? ' ' + value : ''))
     }
-    for (const [alias, en] of states) if (en === text) result.add(alias)
+    let hasClientState = false
+    for (const [alias, en] of dynamicStates) {
+      if (en === text) {
+        result.add(alias)
+        if (englishClient.get(text)?.has(alias)) hasClientState = true
+      }
+    }
+    if (!preferClientOnly || !hasClientState) {
+      for (const [alias, en] of states) if (en === text) result.add(alias)
+    }
     const abstract = abstractTemplate
-    for (const alias of english.get(text) || []) result.add(alias)
+    const clientDirect = preferClientOnly ? englishClient.get(text) : null
+    if (clientDirect?.size) {
+      for (const alias of clientDirect) result.add(alias)
+    } else {
+      for (const alias of english.get(text) || []) result.add(alias)
+    }
     for (const pattern of englishPatterns.get(patternKey(text)) || []) {
+      const patternValues = preferClientOnly && pattern.clientValue ? [pattern.clientValue] : pattern.values
       if (abstract(text) === abstract(pattern.text)) {
-        for (const alias of pattern.values) result.add(abstract(alias))
+        for (const alias of patternValues) result.add(abstract(alias))
         continue
       }
       const match = text.match(pattern.expression)
       if (!match) continue
       const values = numberValues(match, pattern.tokens)
       if (values && statVariantApplies(pattern.entry, values) !== false) {
-        for (const alias of pattern.values) {
+        for (const alias of patternValues) {
           try { result.add(render(alias, values)) } catch { /* incompatible alias */ }
         }
         for (const sibling of statGroups.get(`${pattern.entry.table}\0${pattern.entry.id}`) || []) if (sameStatPluralFamily(pattern.entry, sibling)) result.add(abstract(sibling.en))
       }
     }
     return [...result].filter(alias => {
-      if (!cjk.test(alias) || field || states.get(alias) === text) return true
+      if (!cjk.test(alias) || field || states.get(alias) === text || dynamicStates.get(alias) === text) return true
       if (alias.includes('#') || /\{\d/.test(alias)) {
         const candidates = new Set([...(patterns.get(patternKey(alias))?.values() || [])]
           .filter(pattern => abstract(pattern.text) === abstract(alias)).map(pattern => abstract(pattern.en)))
@@ -887,15 +943,16 @@ export function createLocalizationDictionary(entries = []) {
     })
   }
   const aliasCache = new Map()
-  function aliasesFor(value, { resolveStatAmbiguity = null } = {}) {
+  function aliasesFor(value, { resolveStatAmbiguity = null, preferClientOnly = false } = {}) {
     const key = visibleText(value)
-    if (resolveStatAmbiguity) return computeAliasesFor(key, resolveStatAmbiguity)
-    if (!aliasCache.has(key)) {
-      const result = Object.freeze(computeAliasesFor(key))
+    if (resolveStatAmbiguity) return computeAliasesFor(key, resolveStatAmbiguity, { preferClientOnly })
+    const cacheKey = preferClientOnly ? `client\0${key}` : key
+    if (!aliasCache.has(cacheKey)) {
+      const result = Object.freeze(computeAliasesFor(key, null, { preferClientOnly }))
       if (aliasCache.size >= 10000) aliasCache.delete(aliasCache.keys().next().value)
-      aliasCache.set(key, result)
+      aliasCache.set(cacheKey, result)
     }
-    return [...aliasCache.get(key)]
+    return [...aliasCache.get(cacheKey)]
   }
   function aliasesForBatch(values = [], options = {}) {
     if (!Array.isArray(values)) return []
@@ -908,17 +965,23 @@ export function createLocalizationDictionary(entries = []) {
   function localize(value, { locale, tables, ids } = {}) {
     if (!locale) return aliasesFor(value).find(alias => cjk.test(alias)) || String(value || '')
     if (locale === 'en') return String(value || '')
-    if (!['cn', 'tw'].includes(locale)) return String(value || '')
+    if (!['client', 'cn', 'tw'].includes(locale)) return String(value || '')
     const text = compact(displayText(value))
     const allowed = entry => (!ids?.length || ids.includes(entry.id)) && (!tables?.length || tables.some(table =>
       new RegExp(`(?:^|[/\\\\])${escape(table)}(?:\\.datc?64)?$`, 'i').test(entry.table)))
-    const candidates = new Set()
-    const add = (entry, values = null, abstract = false) => {
-      if (!allowed(entry) || !entry[locale] || entry[locale] === entry.en) return
+    const clientCandidates = new Set()
+    const localeCandidates = new Set()
+    const addCandidate = (bucket, rawText, values = null, abstract = false, enText = '') => {
+      if (!rawText || rawText === enText) return
       let localized
-      try { localized = abstract ? abstractTemplate(entry[locale]) : values ? render(entry[locale], values) : entry[locale] }
+      try { localized = abstract ? abstractTemplate(rawText) : values ? render(rawText, values) : rawText }
       catch { return }
-      if (localized) candidates.add(localized)
+      if (localized) bucket.add(localized)
+    }
+    const add = (entry, values = null, abstract = false) => {
+      if (!allowed(entry)) return
+      if (entry.client) addCandidate(clientCandidates, entry.client, values, abstract, entry.en)
+      if (locale !== 'client' && entry[locale]) addCandidate(localeCandidates, entry[locale], values, abstract, entry.en)
     }
     for (const entry of abstractRows.get(abstractTemplate(text)) || []) {
       if (compact(entry.en) === text) add(entry)
@@ -930,7 +993,9 @@ export function createLocalizationDictionary(entries = []) {
       const values = numberValues(match, pattern.tokens)
       if (values && statVariantApplies(pattern.entry, values) !== false) add(pattern.entry, values)
     }
-    return candidates.size === 1 ? candidates.values().next().value : String(value || '')
+    if (clientCandidates.size === 1) return clientCandidates.values().next().value
+    if (localeCandidates.size === 1) return localeCandidates.values().next().value
+    return String(value || '')
   }
   function localizeBatch(values = [], options = {}) {
     if (!Array.isArray(values)) return []
@@ -950,11 +1015,17 @@ export function createLocalizationDictionary(entries = []) {
     aliasesFor,
     aliasesForBatch,
     searchTemplates() {
-      return displayed.filter(entry => entry.kind === 'stat').map(entry => ({ en: entry.en, aliases: [entry.cn, entry.tw].filter(Boolean) }))
+      return displayed.filter(entry => entry.kind === 'stat').map(entry => ({
+        en: entry.en,
+        aliases: entry.client ? [entry.client] : [entry.cn, entry.tw].filter(Boolean)
+      }))
     },
     searchEquipmentNotes() {
       return displayed.filter(entry => entry.kind === 'dat' && /^(?:remindertext|baseitemtypes|words)(?:\.datc?64)?$/i.test(entry.table))
-        .map(entry => ({ en: entry.en, aliases: [entry.cn, entry.tw].filter(Boolean) }))
+        .map(entry => ({
+          en: entry.en,
+          aliases: entry.client ? [entry.client] : [entry.cn, entry.tw].filter(Boolean)
+        }))
     },
     templatesFor(fragment) {
       const needle = compact(fragment).toLocaleLowerCase('en-US')

@@ -13,6 +13,8 @@ const stripEllipsisAnnotation = value => compact(value).match(/^(.*?)\s*[（(](?
 const shortSupportAliases = entry => {
   const candidates = [
     [entry.en, /\s+Support$/],
+    [entry.client, /(?:[（(]辅[）)]|辅助|輔助)$/u],
+    [entry.client && simplify(entry.client), /(?:[（(]辅[）)]|辅助)$/u],
     [entry.tw, /輔助$/u],
     [entry.tw && simplify(entry.tw), /辅助$/u],
     [entry.cn, /(?:[（(]辅[）)]|辅助)$/u]
@@ -154,7 +156,7 @@ export function createSupportGemResolver(entries = []) {
     const table = nameTableForEntry(entry)
     if (!table) continue
     const map = nameTables.get(table)
-    for (const value of [entry.en, entry.cn, entry.tw, entry.tw && simplify(entry.tw)].filter(Boolean)) {
+    for (const value of [entry.en, entry.client, entry.client && simplify(entry.client), entry.cn, entry.tw, entry.tw && simplify(entry.tw)].filter(Boolean)) {
       addAlias(map, value, entry.en)
       if (table === 'support') addAlias(map, normalizeParens(value), entry.en)
     }
@@ -168,7 +170,7 @@ export function createSupportGemResolver(entries = []) {
   for (const entry of trusted) {
     const keys = templateKeys(entry)
     if (!keys) continue
-    for (const value of [entry.cn, entry.tw, entry.tw && simplify(entry.tw), ...(keys.extra || [])].filter(Boolean)) {
+    for (const value of [entry.client, entry.client && simplify(entry.client), entry.cn, entry.tw, entry.tw && simplify(entry.tw), ...(keys.extra || [])].filter(Boolean)) {
       const pattern = expression(value, keys)
       const dedupeKey = `${keys.kind}:${keys.sign || ''}:${keys.prefix || ''}:${pattern?.source || ''}`
       if (pattern && !seen.has(dedupeKey)) { templates.push({ pattern, keys }); seen.add(dedupeKey) }

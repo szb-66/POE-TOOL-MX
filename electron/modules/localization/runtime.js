@@ -213,6 +213,7 @@ export class LocalizationRuntime {
 
   _buildBaseNameMappings(entries, { validateEntries = false } = {}) {
     const names = new Map()
+    const clientNames = new Map()
     const essenceNames = new Set()
     const canonicalEssenceNames = new Set(this.baseNames().filter(name => ESSENCE_NAME_RE.test(String(name))))
     const simplifyCache = new Map()
@@ -253,10 +254,16 @@ export class LocalizationRuntime {
       if (isEssence) canonicalEssenceNames.add(canonical)
       // The same localized text can also name a category or an achievement.
       // Only base-item rows can establish an alias for a copied base name.
+      const resolvedClient = resolveVisibleText(entry.client)
+      const simplifiedClient = resolvedClient && resolvedClient !== entry.cn ? fastSimplify(resolvedClient) : ''
       const resolvedCn = resolveVisibleText(entry.cn)
       const resolvedTw = resolveVisibleText(entry.tw)
       const simplifiedTw = resolvedTw && resolvedTw !== resolvedCn ? fastSimplify(resolvedTw) : ''
-      const aliasSet = new Set([canonical, resolvedCn, resolvedTw, simplifiedTw].filter(Boolean))
+      if (resolvedClient) {
+        if (!clientNames.has(resolvedClient)) clientNames.set(resolvedClient, new Set())
+        clientNames.get(resolvedClient).add(canonical)
+      }
+      const aliasSet = new Set([canonical, resolvedClient, simplifiedClient, resolvedCn, resolvedTw, simplifiedTw].filter(Boolean))
       for (const alias of aliasSet) {
         if (!names.has(alias)) names.set(alias, new Set())
         names.get(alias).add(canonical)
@@ -264,11 +271,27 @@ export class LocalizationRuntime {
       }
     }
 
+    const resolveAliasCanonical = (alias, candidates) => {
+      if (candidates.size === 1) return [...candidates][0]
+      const clientCandidates = clientNames.get(alias)
+      if (clientCandidates && clientCandidates.size === 1) return [...clientCandidates][0]
+      return null
+    }
+
+    const nameAliases = {}
+    for (const [alias, candidates] of names) {
+      const winner = resolveAliasCanonical(alias, candidates)
+      if (winner) nameAliases[alias] = winner
+    }
+
     return {
-      nameAliases: Object.fromEntries([...names].filter(([, candidates]) => candidates.size === 1).map(([alias, candidates]) => [alias, [...candidates][0]])),
+      nameAliases,
       canonicalEssenceNames: [...canonicalEssenceNames],
       // 同一译名对应多个精华时不能作为身份依据，否则预检会放行错误精华。
-      essenceNames: [...essenceNames].filter(alias => names.get(alias)?.size === 1)
+      essenceNames: [...essenceNames].filter(alias => {
+        const winner = resolveAliasCanonical(alias, names.get(alias) || new Set())
+        return Boolean(winner && ESSENCE_NAME_RE.test(winner))
+      })
     }
   }
 
@@ -328,6 +351,10 @@ export class LocalizationRuntime {
       }
       if (!hit || !validEntry(entry)) continue
       directSet.add(entry)
+      recordCandidate(entry.client)
+      if (entry.client && entry.client !== entry.cn && CJK_RE.test(entry.client)) {
+        recordCandidate(fastSimplify(entry.client))
+      }
       recordCandidate(entry.cn)
       recordCandidate(entry.tw)
       if (entry.tw && entry.tw !== entry.cn && CJK_RE.test(entry.tw)) {
@@ -354,7 +381,10 @@ export class LocalizationRuntime {
       }
       if (!entry?.table || !entry.id || !entry.field) continue
       if (entry.kind !== 'dat' && entry.kind !== 'stat') continue
-      let collide = matchesCandidate(entry.cn) || matchesCandidate(entry.tw)
+      let collide = matchesCandidate(entry.client) || matchesCandidate(entry.cn) || matchesCandidate(entry.tw)
+      if (!collide && entry.client && entry.client !== entry.cn && CJK_RE.test(entry.client)) {
+        collide = matchesCandidate(fastSimplify(entry.client))
+      }
       if (!collide && entry.tw && entry.tw !== entry.cn && CJK_RE.test(entry.tw)) {
         collide = matchesCandidate(fastSimplify(entry.tw))
       }

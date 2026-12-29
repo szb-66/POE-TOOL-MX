@@ -83,6 +83,20 @@ export function resolveEffectiveGameLanguage({
       return 'zh-CN'
     }
 
+    const clientDict = status.clientDictionary && typeof status.clientDictionary === 'object'
+      ? status.clientDictionary
+      : null
+    if (clientDict?.isEnglishOriginal === false) {
+      const detectedLang = normalizeGameLanguage(clientDict.detectedLanguage)
+      if (detectedLang === 'zh-TW' || detectedLang === 'zh-CN') {
+        return detectedLang
+      }
+      if (String(clientDict.detectedSlot || '').toLowerCase() === 'traditional chinese') {
+        return 'zh-TW'
+      }
+      return 'zh-CN'
+    }
+
     const rawConfigLanguage = typeof status.configLanguage === 'string' && status.configLanguage.trim()
       ? status.configLanguage.trim()
       : (typeof status.scan?.configLanguage === 'string' ? status.scan.configLanguage.trim() : '')
@@ -93,6 +107,10 @@ export function resolveEffectiveGameLanguage({
 
     if (normalizedObserved) {
       return normalizedObserved
+    }
+
+    if (clientDict?.isEnglishOriginal === true) {
+      return 'en'
     }
 
     const thirdPartySignals = Array.isArray(status.thirdPartyPatchSignals) && status.thirdPartyPatchSignals.length

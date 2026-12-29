@@ -306,6 +306,42 @@ internal sealed class ResourceEngine {
         Modified
     }
 
+    internal static Dictionary<string, string> ParseLanguagesDatSlotMap(byte[] bytes) {
+        var result = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        try {
+            using var input = new MemoryStream(bytes);
+            using var reader = new BinaryReader(input, Encoding.Unicode);
+            if (bytes.Length < 4) return result;
+            int count = reader.ReadInt32();
+            if (count < 1 || count > 64) return result;
+            string ReadString() {
+                var text = new StringBuilder();
+                for (int i = 0; i < 4096; i++) {
+                    if (input.Position + 2 > input.Length) throw new InvalidDataException("Truncated language string");
+                    ushort c = reader.ReadUInt16();
+                    if (c == 0) return text.ToString();
+                    text.Append((char)c);
+                }
+                throw new InvalidDataException("Language string exceeds limit");
+            }
+            for (int i = 0; i < count; i++) {
+                if (input.Position + 4 > input.Length) return result;
+                _ = reader.ReadInt32();
+                var names = Enumerable.Range(0, 4).Select(_ => ReadString()).ToArray();
+                if (input.Position + 12 > input.Length) return result;
+                _ = reader.ReadBytes(12);
+                string slotName = names[0].Trim();
+                string tag = names[2].Trim();
+                if (!string.IsNullOrEmpty(tag) && !string.IsNullOrEmpty(slotName)) {
+                    result[tag] = slotName;
+                }
+            }
+        } catch {
+            // Malformed Languages.dat degrades gracefully to configLanguage + clientstrings probe.
+        }
+        return result;
+    }
+
     internal static LanguagesDatState InspectLanguagesDat(byte[] bytes) {
         try {
             using var input = new MemoryStream(bytes);

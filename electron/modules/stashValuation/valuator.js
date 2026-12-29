@@ -492,7 +492,7 @@ export function buildEnToZhNameMap(entries = []) {
   for (const entry of entries) {
     if (!entry || entry.kind !== 'dat') continue
     const en = String(entry.en || '').trim()
-    const zh = String(entry.cn || entry.tw || '').trim()
+    const zh = String(entry.client || entry.cn || entry.tw || '').trim()
     if (!en || !zh || en === zh) continue
     if (/^\[DO NOT USE\]/i.test(en)) continue
     const table = String(entry.table || '').toLowerCase()

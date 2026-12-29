@@ -65,8 +65,9 @@ export function createFaustusRuntimeLanguage({ server = getServer(), entries = [
   const aliases = (table, id, field, english) => {
     const records = active.filter(entry => entry.table.toLowerCase() === table && entry.id === id && entry.field === field && entry.en === english)
     return [...new Set([english, ...records.flatMap(entry => {
+      const simplifiedClient = entry.client && entry.client !== entry.cn ? fastSimplify(entry.client) : ''
       const simplifiedTw = entry.tw && entry.tw !== entry.cn ? fastSimplify(entry.tw) : ''
-      return [entry.cn, entry.tw, simplifiedTw]
+      return [entry.client, simplifiedClient, entry.cn, entry.tw, simplifiedTw]
     }).filter(Boolean)])]
   }
   const anchors = Object.fromEntries(Object.entries(ANCHORS).map(([key, [id, en]]) => [key, aliases('clientstrings2', id, 'Text', en)]))
@@ -91,8 +92,9 @@ export function createFaustusRuntimeLanguage({ server = getServer(), entries = [
     if (name) register(name, name)
   }
   for (const entry of active) if (entry.table.toLowerCase() === 'baseitemtypes' && entry.field === 'Name') {
+    const simplifiedClient = entry.client && entry.client !== entry.cn ? fastSimplify(entry.client) : ''
     const simplifiedTw = entry.tw && entry.tw !== entry.cn ? fastSimplify(entry.tw) : ''
-    for (const alias of new Set([entry.en, entry.cn, entry.tw, simplifiedTw].filter(Boolean))) register(alias, entry.en)
+    for (const alias of new Set([entry.en, entry.client, simplifiedClient, entry.cn, entry.tw, simplifiedTw].filter(Boolean))) register(alias, entry.en)
   }
   const itemBaseAliases = Object.fromEntries([...candidates.values()].map(({ alias, values }) => [alias, values.size === 1 ? [...values][0] : null]))
   return {

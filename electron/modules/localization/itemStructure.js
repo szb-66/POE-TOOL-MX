@@ -73,7 +73,11 @@ export function createItemStructureResolver(entries,{visibleText,translate,failu
     const candidates=entries.filter(entry=>entry.kind==='dat' && /^clientstrings(?:\.datc?64)?$/i.test(entry.table) && entry.id===id && entry.field==='Text')
     if (candidates.length!==1 || candidates[0].en!==english || candidates[0].sourceHash!==sha256Hex(english)) continue
     const source=candidates[0]
-    const rawValues=[source.en,source.cn,source.tw]
+    const rawValues=[source.en,source.client,source.cn,source.tw]
+    if (source.client && source.client!==source.cn && cjk.test(source.client)) {
+      const simplifiedClient=simplify(source.client)
+      if (simplifiedClient && simplifiedClient!==source.client && simplifiedClient!==source.cn) rawValues.push(simplifiedClient)
+    }
     if (source.tw && source.tw!==source.cn && cjk.test(source.tw)) {
       const simplifiedTw=simplify(source.tw)
       if (simplifiedTw && simplifiedTw!==source.tw && simplifiedTw!==source.cn) rawValues.push(simplifiedTw)

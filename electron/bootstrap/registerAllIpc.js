@@ -48,6 +48,10 @@ export function registerAllIpc({ BrowserWindow, ipcMain, lifecycle, services }) 
 
   let localizationRevision = services.localization.getReadOnlyRevision?.() || services.localization.getActiveRevision()
   let activeLocalizationRevision = services.localization.getActiveRevision()
+  let effectiveGameLanguage = resolveEffectiveGameLanguage({
+    serverId: serverMode.mode,
+    localizationStatus: services.localization?.getStatus?.() || null
+  })
   const shouldPreloadReadOnly = () => serverMode.mode === 'international'
     && resolveEffectiveGameLanguage({
       serverId: serverMode.mode,
@@ -81,12 +85,20 @@ export function registerAllIpc({ BrowserWindow, ipcMain, lifecycle, services }) 
     syncOnboardingGameLanguage()
     const nextReadOnlyRevision = services.localization.getReadOnlyRevision?.() || services.localization.getActiveRevision()
     const nextActiveRevision = services.localization.getActiveRevision()
+    const nextGameLanguage = resolveEffectiveGameLanguage({
+      serverId: serverMode.mode,
+      localizationStatus: services.localization?.getStatus?.() || null
+    })
     const activeChanged = activeLocalizationRevision !== nextActiveRevision
     const readOnlyChanged = localizationRevision !== nextReadOnlyRevision
-    if (!readOnlyChanged && !activeChanged) return
+    const languageChanged = effectiveGameLanguage !== nextGameLanguage
+    if (!readOnlyChanged && !activeChanged && !languageChanged) return
     localizationRevision = nextReadOnlyRevision
     activeLocalizationRevision = nextActiveRevision
-    services.priceCheckService.clear()
+    effectiveGameLanguage = nextGameLanguage
+    if (readOnlyChanged || activeChanged) {
+      services.priceCheckService.clear()
+    }
     const refreshLanguage = () => {
       try {
         const gameLanguage = resolveEffectiveGameLanguage({
@@ -572,6 +584,9 @@ export function schedulePostWindowServices({
       if (!window.isDestroyed()) window.webContents.send('price-check-catalog-updated')
     }
     if (!isShuttingDown()) {
+      if (serverMode.mode === 'international') {
+        void services.localization?.refreshClientDictionaryInBackground?.({ allowDiscover: true })
+      }
       void prewarmMechanicRollerAutomation({ primeOverlay: true, prewarmWorker: false }).catch(() => {})
     }
   })().catch((error) => {

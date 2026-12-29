@@ -19,6 +19,7 @@ export function registerLocalizationHandlers(service, getMainWindow, runtime = n
     apply: value => service.apply(value),
     restore: value => service.restore(value),
     'reset-to-english': value => service.resetToEnglish(value),
+    'refresh-client-dictionary': value => service.refreshClientDictionaryOverlay?.(value || {}),
     'open-game-directory': async value => {
       if (!electronShell || (!electronShell.openPath && !electronShell.showItemInFolder)) {
         throw new Error('当前环境不支持打开本地目录')
@@ -84,13 +85,14 @@ export function registerLocalizationHandlers(service, getMainWindow, runtime = n
       const effectiveMappingState = revision
         ? (status.mappingState === 'active' ? 'active' : 'readonly')
         : (status.mappingState === 'unavailable' ? 'none' : (status.mappingState || 'none'))
+      const preferClientOnly = status.clientDictionary?.status === 'ready' && status.mappingState !== 'active'
       return {
         revision,
         mappingState: effectiveMappingState,
         ...(revision && status.mappingState !== 'active' ? { readOnlyFallback: true } : {}),
         aliases: input.texts.map(text => ({
           text,
-          aliases: runtime?.dictionary.aliasesFor(text) || [text],
+          aliases: runtime?.dictionary.aliasesFor(text, { preferClientOnly }) || [text],
           displayText: runtime?.dictionary.localize(text) || text,
           ...(input.match === 'contains' ? { searchExpression: localizedSearchExpression(runtime?.dictionary, text) } : {})
         }))
@@ -110,6 +112,9 @@ export function registerLocalizationHandlers(service, getMainWindow, runtime = n
             clientKind: data.clientKind || null,
             detectionSource: 'page_inspect'
           }).catch(() => { /* 页面静默版本探测失败不影响状态返回 */ })
+        }
+        if ((name === 'select-client' || name === 'scan') && data?.gameDirectory && data?.mode !== 'simplified') {
+          void service.refreshClientDictionaryInBackground?.({ allowDiscover: false })
         }
         return { success: true, data }
       }
