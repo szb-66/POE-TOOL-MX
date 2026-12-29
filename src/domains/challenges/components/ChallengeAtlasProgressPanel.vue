@@ -1,0 +1,687 @@
+<template>
+  <section class="atlas-panel" :class="{ 'is-compact': compact }" :aria-label="isEn ? 'Atlas points breakdown and Maven invitations' : '异界点数明细与贤主之邀缺图查价'">
+    <!-- 顶部单行紧凑 5 类点数条 + 读日志 + 折叠展开开关 -->
+    <div class="atlas-bar">
+      <div class="atlas-bar__pills">
+        <template v-if="hasData">
+          <el-popover
+            v-for="cat in categoryItems"
+            :key="cat.key"
+            placement="bottom"
+            :width="180"
+            trigger="click"
+          >
+            <template #reference>
+              <button
+                type="button"
+                class="atlas-pill"
+                :class="{
+                  'is-missing': cat.current < cat.max,
+                  'is-done': cat.current >= cat.max
+                }"
+                :title="isEn ? 'Click to adjust manually' : '点击可手动微调点数'"
+              >
+                <span class="atlas-pill__label">{{ isEn ? cat.labelEn : cat.labelCn }}</span>
+                <strong class="atlas-pill__val">{{ cat.current }}/{{ cat.max }}</strong>
+              </button>
+            </template>
+            <div class="atlas-pill-editor">
+              <div class="atlas-pill-editor__title">{{ isEn ? cat.fullLabelEn : cat.fullLabelCn }}</div>
+              <el-input-number
+                :model-value="cat.current"
+                size="small"
+                :min="0"
+                :max="cat.max"
+                :step="1"
+                controls-position="right"
+                @update:model-value="(val) => store.setAtlasCategoryCurrent(cat.key, val)"
+              />
+            </div>
+          </el-popover>
+        </template>
+        <span v-else class="atlas-bar__empty">
+          {{ isEn ? 'Type /atlaspassives in game then click Read Log to sync 5 categories.' : '游戏聊天框输入 /atlaspassives 后点右侧读取，自动同步 5 大类点数与 6 组邀约进度' }}
+        </span>
+      </div>
+
+      <div class="atlas-bar__ops">
+        <el-button
+          size="small"
+          plain
+          class="atlas-op-btn"
+          :loading="store.scanningAtlasPassives"
+          @click="handleScanLog"
+        >
+          {{ isEn ? 'Read /atlaspassives' : '读 /atlaspassives' }}
+        </el-button>
+        <el-button
+          size="small"
+          :type="incompleteGroupCount > 0 ? 'primary' : ''"
+          plain
+          class="atlas-op-btn atlas-op-btn--toggle"
+          @click="mavenExpanded = !mavenExpanded"
+        >
+          <span>
+            {{ isEn
+              ? `Maven Missing (${incompleteGroupCount} left)`
+              : (incompleteGroupCount > 0 ? `贤主之邀缺图查价 (差 ${incompleteGroupCount} 组)` : '贤主之邀明细 (已全满)') }}
+          </span>
+          <el-icon class="atlas-caret" :class="{ 'is-open': mavenExpanded }"><ArrowRight /></el-icon>
+        </el-button>
+      </div>
+    </div>
+
+    <!-- 折叠展开的 6 组特殊贤主之邀 × 24 目标清单（默认收起，绝不撑臃肿波次卡） -->
+    <div v-if="mavenExpanded" class="maven-drawer">
+      <div class="maven-drawer__summary">
+        <span class="maven-drawer__meta">
+          {{ isEn
+            ? `The Atlas ${atlasMaven.current}/${atlasMaven.max} · Special Invitations: ${completedGroupCount}/6 done · Claim completed invitations free from Kirac in Hideout`
+            : `异界图鉴多轮 ${atlasMaven.current}/${atlasMaven.max} · 特殊邀约 ${completedGroupCount}/6 组已完成 · 集齐见证后找藏身处奇拉克免费领邀约（每组 +2 点）` }}
+        </span>
+      </div>
+
+      <div class="maven-groups">
+        <div
+          v-for="group in MAVEN_INVITATION_GROUPS"
+          :key="group.id"
+          class="maven-group"
+          :class="{ 'is-done': isGroupCompleted(group.id) }"
+        >
+          <div class="maven-group__head" @click="toggleGroupOpen(group.id)">
+            <el-checkbox
+              size="small"
+              :model-value="isGroupCompleted(group.id)"
+              @click.stop
+              @update:model-value="(val) => handleToggleGroup(group.id, Boolean(val))"
+            />
+            <span class="maven-group__name">{{ isEn ? group.shortNameEn : group.shortNameCn }}</span>
+            <span class="maven-group__pts">+{{ group.points }}{{ isEn ? 'pt' : '点' }}</span>
+            <span class="maven-group__count" :class="{ 'is-done': isGroupCompleted(group.id) }">
+              {{ isGroupCompleted(group.id)
+                ? (isEn ? 'Done' : '已完成')
+                : (isEn
+                  ? `${witnessedCount(group)}/${group.targets.length} witnessed`
+                  : `已见证 ${witnessedCount(group)}/${group.targets.length}`) }}
+            </span>
+
+            <div class="maven-group__actions" @click.stop>
+              <el-button
+                v-if="!isGroupCompleted(group.id) && missingCount(group) > 0"
+                size="small"
+                type="primary"
+                plain
+                class="maven-act-btn"
+                :loading="isQueryLoading(groupQueryKey(group.id))"
+                @click="handleCheckGroupMissing(group)"
+              >
+                {{ isEn ? `Price ${missingCount(group)} missing` : `查缺图 (${missingCount(group)})` }}
+              </el-button>
+              <el-icon class="maven-group__chevron" :class="{ 'is-open': isGroupOpen(group.id) }">
+                <ArrowRight />
+              </el-icon>
+            </div>
+          </div>
+
+          <!-- 组级「查缺图」结果面板（直接复用 ChallengeMarketResultPanel，支持去藏身处） -->
+          <ChallengeMarketResultPanel
+            v-if="store.isMarketPanelOpen(groupQueryKey(group.id))"
+            :query-key="groupQueryKey(group.id)"
+            strategy-id="maven_invitation_missing"
+            :title="isEn ? `${group.shortNameEn} · Missing Maps` : `${group.nameCn} · 缺图查价`"
+            compact
+            @open-login="emit('open-login')"
+          />
+
+          <!-- 展开单组后的 3~5 个见证目标 -->
+          <div v-if="isGroupOpen(group.id)" class="maven-targets">
+            <p v-if="group.id === 'remembered' || group.id === 'feared' || group.id === 'formed'" class="maven-targets__tip">
+              {{ isEn ? group.tipEn : group.tipCn }}
+            </p>
+
+            <div
+              v-for="target in group.targets"
+              :key="target.id"
+              class="maven-target-wrap"
+            >
+              <div
+                class="maven-target"
+                :class="{ 'is-witnessed': isTargetWitnessed(group.id, target.id) }"
+              >
+                <el-checkbox
+                  size="small"
+                  :disabled="isGroupCompleted(group.id)"
+                  :model-value="isTargetWitnessed(group.id, target.id)"
+                  @update:model-value="(val) => store.toggleMavenTargetWitnessed(target.id, Boolean(val))"
+                />
+                <span class="maven-target__name">{{ isEn ? target.nameEn : target.nameCn }}</span>
+                <span v-if="target.hintCn || target.hintEn" class="maven-target__hint">
+                  {{ isEn ? target.hintEn : target.hintCn }}
+                </span>
+
+                <div v-if="!isTargetWitnessed(group.id, target.id)" class="maven-target__ops">
+                  <el-button
+                    size="small"
+                    link
+                    type="primary"
+                    class="maven-row-link"
+                    :loading="isQueryLoading(targetQueryKey(group.id, target.id))"
+                    @click="handleCheckSingleTarget(group, target)"
+                  >
+                    {{ isEn ? 'Price' : '查价' }}
+                  </el-button>
+                  <el-button
+                    v-if="hasDirectTrade(target)"
+                    size="small"
+                    link
+                    class="maven-row-link"
+                    @click="handleOpenDirectTarget(target)"
+                  >
+                    {{ isEn ? 'Trade ↗' : '市集 ↗' }}
+                  </el-button>
+                </div>
+              </div>
+
+              <ChallengeMarketResultPanel
+                v-if="store.isMarketPanelOpen(targetQueryKey(group.id, target.id))"
+                :query-key="targetQueryKey(group.id, target.id)"
+                :strategy-id="target.marketSpecId ? '' : 'maven_invitation_missing'"
+                :spec-id="target.marketSpecId || ''"
+                :title="isEn ? target.nameEn : target.nameCn"
+                compact
+                @open-login="emit('open-login')"
+              />
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+</template>
+
+<script setup>
+import { computed, ref } from 'vue'
+import { ElMessage } from 'element-plus'
+import { ArrowRight } from '@element-plus/icons-vue'
+import { MAVEN_INVITATION_GROUPS } from '../../../../shared/challengeMarketSpecs.js'
+import { useChallengesStore } from '@/stores/challenges.js'
+import ChallengeMarketResultPanel from './ChallengeMarketResultPanel.vue'
+
+const props = defineProps({
+  scope: {
+    type: String,
+    default: 'wave'
+  },
+  compact: {
+    type: Boolean,
+    default: false
+  },
+  defaultExpanded: {
+    type: Boolean,
+    default: false
+  }
+})
+
+const emit = defineEmits(['open-login'])
+
+const store = useChallengesStore()
+const isEn = computed(() => store.lang === 'en')
+const mavenExpanded = ref(Boolean(props.defaultExpanded))
+const openGroups = ref({})
+
+const hasData = computed(() => Boolean(store.atlasProgress?.hasData))
+const atlasMaven = computed(() => store.atlasProgress?.atlasMavenPoints || { current: 0, max: 5 })
+
+const categoryItems = computed(() => {
+  const cats = store.atlasProgress?.categories || {}
+  return [
+    {
+      key: 'atlasObjectives',
+      labelCn: '图鉴',
+      labelEn: 'Atlas',
+      fullLabelCn: '异界图鉴目标',
+      fullLabelEn: 'Atlas Bonus Objectives',
+      current: cats.atlasObjectives?.current ?? 0,
+      max: cats.atlasObjectives?.max ?? 100
+    },
+    {
+      key: 'uniqueMaps',
+      labelCn: '传奇',
+      labelEn: 'Unique',
+      fullLabelCn: '传奇地图',
+      fullLabelEn: 'Unique Maps',
+      current: cats.uniqueMaps?.current ?? 0,
+      max: cats.uniqueMaps?.max ?? 10
+    },
+    {
+      key: 'nightmareMaps',
+      labelCn: '梦魇',
+      labelEn: 'Nightmare',
+      fullLabelCn: '梦魇地图',
+      fullLabelEn: 'Nightmare Maps',
+      current: cats.nightmareMaps?.current ?? 0,
+      max: cats.nightmareMaps?.max ?? 5
+    },
+    {
+      key: 'mavenInvitations',
+      labelCn: '贤主',
+      labelEn: 'Maven',
+      fullLabelCn: '贤主之邀',
+      fullLabelEn: "Maven's Invitations",
+      current: cats.mavenInvitations?.current ?? 0,
+      max: cats.mavenInvitations?.max ?? 17
+    },
+    {
+      key: 'eldritchBosses',
+      labelCn: '古神',
+      labelEn: 'Pinnacle',
+      fullLabelCn: '古神最终首领',
+      fullLabelEn: 'Eldritch & Pinnacle Bosses',
+      current: cats.eldritchBosses?.current ?? 0,
+      max: cats.eldritchBosses?.max ?? 18
+    }
+  ]
+})
+
+function isGroupCompleted(groupId) {
+  return Boolean(store.atlasProgress?.completedMavenGroups?.[groupId])
+}
+
+const completedGroupCount = computed(() => (
+  MAVEN_INVITATION_GROUPS.filter((g) => isGroupCompleted(g.id)).length
+))
+
+const incompleteGroupCount = computed(() => (
+  MAVEN_INVITATION_GROUPS.length - completedGroupCount.value
+))
+
+function isTargetWitnessed(groupId, targetId) {
+  if (isGroupCompleted(groupId)) return true
+  return Boolean(store.atlasProgress?.witnessedMavenTargets?.[targetId])
+}
+
+function witnessedCount(group) {
+  return group.targets.filter((t) => isTargetWitnessed(group.id, t.id)).length
+}
+
+function missingCount(group) {
+  return group.targets.length - witnessedCount(group)
+}
+
+function isGroupOpen(groupId) {
+  return Boolean(openGroups.value[groupId])
+}
+
+function toggleGroupOpen(groupId) {
+  openGroups.value = {
+    ...openGroups.value,
+    [groupId]: !openGroups.value[groupId]
+  }
+}
+
+function handleToggleGroup(groupId, done) {
+  store.toggleMavenGroupCompleted(groupId, done)
+  if (done && openGroups.value[groupId]) {
+    openGroups.value = { ...openGroups.value, [groupId]: false }
+  }
+}
+
+function groupQueryKey(groupId) {
+  return `${props.scope}:maven:${groupId}`
+}
+
+function targetQueryKey(groupId, targetId) {
+  return `${props.scope}:maven:${groupId}:${targetId}`
+}
+
+function isQueryLoading(queryKey) {
+  return store.getMarketEntry(queryKey)?.status === 'loading'
+}
+
+function hasDirectTrade(target) {
+  if (target.marketSpecId) return true
+  if (Array.isArray(target.tickets) && target.tickets.length === 1) return true
+  return false
+}
+
+async function handleScanLog() {
+  const res = await store.scanAtlasPassivesFromLog()
+  if (res?.ok && res.data) {
+    const d = res.data
+    const maven = d.categories?.mavenInvitations
+    ElMessage.success(
+      isEn.value
+        ? `Synced /atlaspassives: ${d.totalPoints}/${d.maxTotalPoints || 150} pts (Maven ${maven?.current ?? 0}/${maven?.max ?? 17})`
+        : `已读取 /atlaspassives：共 ${d.totalPoints}/${d.maxTotalPoints || 150} 点（贤主之邀 ${maven?.current ?? 0}/${maven?.max ?? 17}）`
+    )
+    return
+  }
+  ElMessage.warning(
+    res?.message || (isEn.value
+      ? 'No /atlaspassives output found. Type /atlaspassives in game chat and try again.'
+      : '未在日志末尾找到 /atlaspassives 记录，请在游戏聊天框输入 /atlaspassives 后重试')
+  )
+}
+
+function handleCheckGroupMissing(group) {
+  void store.queryMavenGroupMissing(group.id, {
+    queryKey: groupQueryKey(group.id)
+  })
+}
+
+function handleCheckSingleTarget(group, target) {
+  const qk = targetQueryKey(group.id, target.id)
+  if (target.marketSpecId) {
+    void store.runMarketQuery({
+      specId: target.marketSpecId,
+      queryKey: qk
+    })
+    return
+  }
+  void store.queryMavenGroupMissing(group.id, {
+    missingTargetIds: [target.id],
+    queryKey: qk
+  })
+}
+
+function handleOpenDirectTarget(target) {
+  if (target.marketSpecId) {
+    void store.openDirectTrade({ specId: target.marketSpecId })
+    return
+  }
+  if (Array.isArray(target.tickets) && target.tickets.length === 1) {
+    const tk = target.tickets[0]
+    const isUniqueMap = tk.tradeFilter?.kind === 'unique_map'
+    void store.openDirectTrade({
+      spec: {
+        nameCn: isUniqueMap ? tk.nameCn : undefined,
+        nameEn: isUniqueMap ? tk.nameEn : undefined,
+        typeCn: isUniqueMap ? undefined : tk.nameCn,
+        typeEn: isUniqueMap ? undefined : tk.nameEn,
+        rarity: isUniqueMap ? 'unique' : undefined,
+        category: tk.category || 'map'
+      }
+    })
+  }
+}
+</script>
+
+<style scoped lang="less">
+.atlas-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 9px 11px;
+  border-radius: var(--border-radius-sm);
+  background: var(--surface-2, var(--el-fill-color-lighter));
+  border: 1px solid var(--border-lighter);
+
+  &.is-compact {
+    margin-top: 8px;
+    padding: 8px 10px;
+    background: var(--surface-1, var(--bg-primary));
+  }
+}
+
+.atlas-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.atlas-bar__pills {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.atlas-bar__empty {
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--text-secondary);
+}
+
+.atlas-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--border-base);
+  background: var(--surface-1, var(--bg-primary));
+  color: var(--text-regular);
+  font-size: 11px;
+  line-height: 1.4;
+  cursor: pointer;
+  transition: border-color 0.14s ease, background-color 0.14s ease;
+
+  &:hover {
+    border-color: var(--brand-color);
+  }
+
+  &.is-done {
+    color: var(--text-secondary);
+    opacity: 0.85;
+  }
+
+  &.is-missing {
+    border-color: color-mix(in srgb, var(--warning-color, #d97706) 55%, var(--border-base));
+    background: color-mix(in srgb, var(--warning-color, #d97706) 11%, var(--surface-1, var(--bg-primary)));
+    color: var(--text-primary);
+
+    .atlas-pill__val {
+      color: var(--warning-color, #d97706);
+    }
+  }
+}
+
+.atlas-pill__label {
+  font-weight: 500;
+}
+
+.atlas-pill__val {
+  font-family: var(--font-numeric);
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+}
+
+.atlas-pill-editor {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.atlas-pill-editor__title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.atlas-bar__ops {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  flex: 0 0 auto;
+}
+
+.atlas-op-btn {
+  height: 24px;
+  padding: 0 8px;
+  font-size: 11px;
+}
+
+.atlas-op-btn--toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+
+.atlas-caret {
+  font-size: 11px;
+  transition: transform 0.15s ease;
+
+  &.is-open {
+    transform: rotate(90deg);
+  }
+}
+
+.maven-drawer {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: 6px;
+  border-top: 1px dashed var(--border-base);
+}
+
+.maven-drawer__summary {
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--text-secondary);
+}
+
+.maven-groups {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.maven-group {
+  border-radius: var(--border-radius-sm);
+  background: var(--surface-1, var(--bg-primary));
+  border: 1px solid var(--border-lighter);
+  padding: 5px 8px;
+
+  &.is-done {
+    opacity: 0.68;
+
+    .maven-group__name {
+      text-decoration: line-through;
+      color: var(--text-secondary);
+    }
+  }
+}
+
+.maven-group__head {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  cursor: pointer;
+  min-height: 24px;
+}
+
+.maven-group__name {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.maven-group__pts {
+  font-family: var(--font-numeric);
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
+.maven-group__count {
+  font-family: var(--font-numeric);
+  font-variant-numeric: tabular-nums;
+  font-size: 11px;
+  color: var(--warning-color, #d97706);
+
+  &.is-done {
+    color: var(--success-color);
+  }
+}
+
+.maven-group__actions {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.maven-act-btn {
+  height: 22px;
+  padding: 0 7px;
+  font-size: 11px;
+}
+
+.maven-group__chevron {
+  font-size: 11px;
+  color: var(--text-secondary);
+  transition: transform 0.15s ease;
+
+  &.is-open {
+    transform: rotate(90deg);
+    color: var(--text-primary);
+  }
+}
+
+.maven-targets {
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px solid var(--border-lighter);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.maven-targets__tip {
+  margin: 0 0 4px;
+  padding: 4px 8px;
+  border-radius: var(--border-radius-sm);
+  background: color-mix(in srgb, var(--warning-color, #d97706) 9%, transparent);
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--text-regular);
+}
+
+.maven-target-wrap {
+  display: flex;
+  flex-direction: column;
+}
+
+.maven-target {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 24px;
+  padding: 1px 2px;
+  font-size: 12px;
+
+  &.is-witnessed {
+    .maven-target__name {
+      color: var(--text-secondary);
+      text-decoration: line-through;
+    }
+  }
+}
+
+.maven-target__name {
+  color: var(--text-primary);
+  font-weight: 500;
+}
+
+.maven-target__hint {
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
+.maven-target__ops {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.maven-row-link {
+  padding: 0 2px;
+  height: auto;
+  font-size: 11px;
+}
+</style>

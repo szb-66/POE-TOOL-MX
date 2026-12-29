@@ -184,6 +184,12 @@
           @open-login="emit('open-login')"
         />
 
+        <ChallengeAtlasProgressPanel
+          v-if="target.challengeIndex === 33"
+          :scope="waveScope"
+          @open-login="emit('open-login')"
+        />
+
         <div v-if="target.subItems.length > 0" class="wave-subitems">
           <div
             v-for="sub in target.subItems"
@@ -326,6 +332,7 @@ import {
 } from '../marketActions.js'
 import { resolveConsumableIcon, resolveThreadIcon } from '../threadIcons.js'
 import ChallengeMarketResultPanel from './ChallengeMarketResultPanel.vue'
+import ChallengeAtlasProgressPanel from './ChallengeAtlasProgressPanel.vue'
 
 const props = defineProps({
   wave: {
@@ -457,6 +464,9 @@ function resolveMapTierChip(setup, en) {
         : (en ? 'Side Areas / Mechanic Bosses' : '机制专属区域 / 门票首领')
     case 'non_unique':
       return en ? 'Uncompleted Non-Unique Maps' : '未完成非传奇图鉴地图'
+    case 'maven_invitations':
+    case 'atlas_mixed':
+      return setup.mapPoolLabel || (en ? 'Special Maven Invitations' : '特殊贤主之邀')
     case 'labyrinth':
       return en ? 'Labyrinth' : '帝王迷宫'
     case 'red':

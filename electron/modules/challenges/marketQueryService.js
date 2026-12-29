@@ -33,6 +33,9 @@ import {
   CH39_UBER_BOSSES,
   CH15_CURRENCIES,
   CH22_VISCERA_ITEMS,
+  MAVEN_INVITATION_GROUPS,
+  findMavenInvitationGroup,
+  getMavenUberElderComboTickets,
   findChallengeItemSpec,
   buildTradeQueryPayload,
   buildDirectTradeUrl,
@@ -977,21 +980,45 @@ export class ChallengeMarketQueryService {
     return { meta: strategyMeta, items: [] }
   }
 
-  _buildCacheKey({ strategyId = '', specId = '', specificInfluence = '', completedSubItemIds = [], topK = null, league = '' }) {
+  _buildCacheKey({
+    strategyId = '',
+    specId = '',
+    specificInfluence = '',
+    groupId = '',
+    missingTargetIds = null,
+    completedSubItemIds = [],
+    topK = null,
+    league = ''
+  }) {
     const serverId = this.getServerId()
     const sortedCompleted = [...new Set((Array.isArray(completedSubItemIds) ? completedSubItemIds : []).map(String))].sort()
+    const sortedMissing = Array.isArray(missingTargetIds)
+      ? [...new Set(missingTargetIds.map(String).filter(Boolean))].sort()
+      : null
     return JSON.stringify([
       serverId,
       String(league || '').trim(),
       String(strategyId || ''),
       String(specId || ''),
       String(specificInfluence || '').toLowerCase(),
+      String(groupId || '').toLowerCase(),
+      sortedMissing,
       sortedCompleted,
       Number(topK) || 0
     ])
   }
 
-  _buildQueryKey({ strategyId = '', specId = '', specificInfluence = '' }) {
+  _buildQueryKey({ strategyId = '', specId = '', specificInfluence = '', groupId = '', missingTargetIds = null }) {
+    if (strategyId === 'maven_invitation_missing') {
+      const cleanGroup = String(groupId || '').trim().toLowerCase()
+      const cleanTargets = Array.isArray(missingTargetIds)
+        ? missingTargetIds.map((id) => String(id || '').trim().toLowerCase()).filter(Boolean)
+        : []
+      if (cleanGroup && cleanTargets.length === 1) {
+        return `${strategyId}:${cleanGroup}:${cleanTargets[0]}`
+      }
+      return cleanGroup ? `${strategyId}:${cleanGroup}` : strategyId
+    }
     if (strategyId) {
       return specificInfluence ? `${strategyId}:${String(specificInfluence).toLowerCase()}` : strategyId
     }
@@ -1231,6 +1258,8 @@ export class ChallengeMarketQueryService {
     completedSubItemIds = [],
     specificInfluence = '',
     influence = '',
+    groupId = '',
+    missingTargetIds = null,
     topK = null,
     forceRefresh = false,
     resume = false,
@@ -1240,11 +1269,21 @@ export class ChallengeMarketQueryService {
   } = {}) {
     const effectiveForceRefresh = resume === true ? false : Boolean(forceRefresh)
     const resolvedInfluence = String(specificInfluence || influence || '').trim().toLowerCase()
+    const resolvedGroupId = String(groupId || '').trim().toLowerCase()
+    const resolvedMissingIds = Array.isArray(missingTargetIds)
+      ? [...new Set(missingTargetIds.map((id) => String(id || '').trim().toLowerCase()).filter(Boolean))]
+      : null
     const sId = String(strategyId || '').trim()
     const spId = String(specId || '').trim()
     const serverId = this.getServerId()
     const targetLeague = this.resolveLeague(league)
-    const queryKey = this._buildQueryKey({ strategyId: sId, specId: spId, specificInfluence: resolvedInfluence })
+    const queryKey = this._buildQueryKey({
+      strategyId: sId,
+      specId: spId,
+      specificInfluence: resolvedInfluence,
+      groupId: resolvedGroupId,
+      missingTargetIds: resolvedMissingIds
+    })
 
     // 1. L1-only 策略（如 #15 玩转通货）绝不发官方市集请求，直接走 L1 秒出
     if (sId && CHALLENGE_STRATEGY_SPECS[sId]?.l1Only) {
@@ -1286,6 +1325,8 @@ export class ChallengeMarketQueryService {
       strategyId: sId,
       specId: spId,
       specificInfluence: resolvedInfluence,
+      groupId: resolvedGroupId,
+      missingTargetIds: resolvedMissingIds,
       completedSubItemIds,
       topK,
       league: targetLeague
@@ -1337,6 +1378,8 @@ export class ChallengeMarketQueryService {
         accountName,
         completedSet,
         specificInfluence: resolvedInfluence,
+        groupId: resolvedGroupId,
+        missingTargetIds: resolvedMissingIds,
         topK: Number(topK) > 0 ? Math.trunc(Number(topK)) : null,
         forceRefresh: effectiveForceRefresh,
         resumeStats,
@@ -1363,6 +1406,8 @@ export class ChallengeMarketQueryService {
         result = await this._runBossTicketStrategy(sId, ctx)
       } else if (sId === 'ch22_viscera') {
         result = await this._runCh22Viscera(ctx)
+      } else if (sId === 'maven_invitation_missing') {
+        result = await this._runMavenInvitationMissing(ctx)
       } else {
         const resolvedSpec = spec || findChallengeItemSpec(spId)
         if (!resolvedSpec) {
@@ -2425,6 +2470,400 @@ export class ChallengeMarketQueryService {
       }
     } catch (error) {
       return this._normalizeErrorResult(error, queryKey, { items: mergeList() })
+    }
+  }
+
+  /**
+   * #33 贤主之邀缺图实时查价：
+   * - 仅对未勾选（未见证）的目标发起 L2 官方市集查询；
+   * - 塑界守卫缺 k 张自动合并为单次 `塑界守卫地图`（quantity = k）查询；
+   * - 恐惧同时缺「创世之境」与「缥缈幻境」时自动附带「终极裂界者（1 趟双吃）」门票对比项；
+   * - 全部子查询走 `subQueryCache`（支持 429 断点续查）并提取前 5 条「去藏身处」挂单。
+   */
+  async _runMavenInvitationMissing(ctx) {
+    const {
+      serverId,
+      league,
+      catalog,
+      chaosPerDivine,
+      accountName,
+      groupId,
+      missingTargetIds,
+      forceRefresh,
+      resumeStats,
+      signal,
+      emitProgress,
+      queryKey
+    } = ctx
+
+    const group = findMavenInvitationGroup(groupId)
+    if (!group) {
+      return {
+        ok: false,
+        code: 'UNKNOWN_MAVEN_GROUP',
+        message: `未知的贤主之邀分组：${groupId || '(空)'}`,
+        queryKey
+      }
+    }
+
+    const filterSet = Array.isArray(missingTargetIds) && missingTargetIds.length > 0
+      ? new Set(missingTargetIds)
+      : null
+    const missingTargets = filterSet
+      ? group.targets.filter((t) => filterSet.has(t.id))
+      : [...group.targets]
+
+    if (missingTargets.length === 0) {
+      return {
+        ok: true,
+        strategyId: 'maven_invitation_missing',
+        kind: 'pick_cheapest_k',
+        groupId: group.id,
+        groupNameCn: group.nameCn,
+        groupNameEn: group.nameEn,
+        pitfallNoteCn: group.tipCn || '',
+        pitfallNoteEn: group.tipEn || '',
+        missingCount: 0,
+        totalEstimatedChaos: 0,
+        items: []
+      }
+    }
+
+    const buildBossTicketEntry = (t) => {
+      const l1 = lookupCatalogPrice(catalog, [t.nameCn, t.nameEn, ...(t.aliasesCn || []), ...(t.aliasesEn || [])], {
+        kind: t.tradeFilter?.kind === 'unique_map' ? 'uniqueMap' : 'any'
+      })
+      const unitChaos = l1?.chaosValue ?? null
+      const payload = buildTradeQueryPayload({
+        serverId,
+        spec: {
+          nameCn: t.tradeFilter?.kind === 'unique_map' ? t.nameCn : undefined,
+          nameEn: t.tradeFilter?.kind === 'unique_map' ? t.nameEn : undefined,
+          typeCn: t.tradeFilter?.kind === 'unique_map' ? undefined : t.nameCn,
+          typeEn: t.tradeFilter?.kind === 'unique_map' ? undefined : t.nameEn,
+          rarity: t.tradeFilter?.kind === 'unique_map' ? 'unique' : undefined,
+          category: t.category || 'map'
+        }
+      })
+      return {
+        itemKey: t.itemKey,
+        nameCn: t.nameCn,
+        nameEn: t.nameEn,
+        quantity: t.quantity || 1,
+        l1UnitChaos: unitChaos,
+        l1TotalChaos: unitChaos != null ? roundChaos(unitChaos * (t.quantity || 1)) : null,
+        tradeUrl: buildDirectTradeUrl({ serverId, league, queryPayload: payload }),
+        queryPayload: payload
+      }
+    }
+
+    // 构造本次待查任务队列
+    const tasks = []
+
+    if (group.id === 'formed' && group.mergeSpecId) {
+      // 3.30 塑界守卫 4 张图共享单一「塑界守卫地图」，合并为单次查询（quantity = 缺口张数）
+      const mergeSpec = findChallengeItemSpec(group.mergeSpecId)
+      const qty = missingTargets.length
+      const queryPayload = buildTradeQueryPayload({ serverId, spec: mergeSpec })
+      const missingNamesCn = missingTargets.map((t) => t.nameCn).join(' / ')
+      const missingNamesEn = missingTargets.map((t) => t.nameEn).join(' / ')
+      tasks.push({
+        mode: 'single',
+        id: `formed:merged:${qty}`,
+        subId: `formed:merged:${qty}`,
+        nameCn: `塑界守卫地图 ×${qty}（${missingNamesCn}）`,
+        nameEn: `Shaper Guardian Map x${qty} (${missingNamesEn})`,
+        quantity: qty,
+        queryPayload,
+        tradeUrl: buildDirectTradeUrl({ serverId, league, spec: mergeSpec, queryPayload }),
+        l1UnitChaos: lookupCatalogPrice(catalog, ['塑界守卫地图', 'Shaper Guardian Map'])?.chaosValue ?? null
+      })
+    } else {
+      for (const target of missingTargets) {
+        if (target.marketSpecId) {
+          const spec = findChallengeItemSpec(target.marketSpecId)
+          if (!spec) continue
+          const queryPayload = buildTradeQueryPayload({ serverId, spec })
+          const l1 = lookupCatalogPrice(catalog, [spec.nameCn, spec.nameEn, spec.typeCn, spec.typeEn].filter(Boolean), {
+            kind: spec.rarity === 'unique' && spec.category === 'map' ? 'uniqueMap' : 'any'
+          })
+          tasks.push({
+            mode: 'single',
+            id: target.id,
+            subId: target.id,
+            nameCn: target.hintCn ? `${target.nameCn}（${target.hintCn}）` : target.nameCn,
+            nameEn: target.hintEn ? `${target.nameEn} (${target.hintEn})` : target.nameEn,
+            quantity: 1,
+            queryPayload,
+            tradeUrl: buildDirectTradeUrl({ serverId, league, spec }),
+            l1UnitChaos: l1?.chaosValue ?? null
+          })
+        } else if (Array.isArray(target.tickets) && target.tickets.length > 0) {
+          const tickets = target.tickets.map(buildBossTicketEntry)
+          const allL1 = tickets.every((tk) => tk.l1TotalChaos != null)
+          const l1Sum = allL1 ? roundChaos(tickets.reduce((acc, tk) => acc + tk.l1TotalChaos, 0)) : null
+          tasks.push({
+            mode: 'boss',
+            id: target.id,
+            subId: target.id,
+            nameCn: target.hintCn ? `${target.nameCn}（${target.hintCn}）` : target.nameCn,
+            nameEn: target.hintEn ? `${target.nameEn} (${target.hintEn})` : target.nameEn,
+            l1TotalChaos: l1Sum,
+            tickets
+          })
+        }
+      }
+
+      // 恐惧组：若同时缺少「创世之境（塑界者）」与「缥缈幻境（裂界者）」，自动附带「终极裂界者 1 趟双吃」合并对比
+      if (
+        group.id === 'feared' &&
+        missingTargets.some((t) => t.id === 'feared:shaper') &&
+        missingTargets.some((t) => t.id === 'feared:elder')
+      ) {
+        const comboTickets = getMavenUberElderComboTickets().map(buildBossTicketEntry)
+        const allL1 = comboTickets.every((tk) => tk.l1TotalChaos != null)
+        const l1Sum = allL1 ? roundChaos(comboTickets.reduce((acc, tk) => acc + tk.l1TotalChaos, 0)) : null
+        tasks.push({
+          mode: 'boss',
+          id: 'feared:uber_elder_combo',
+          subId: 'feared:uber_elder_combo',
+          isComboOption: true,
+          recommendedAction: 'buy',
+          nameCn: '终极裂界者（1 趟双吃创世之境 + 缥缈幻境）',
+          nameEn: 'Uber Elder (2-in-1 Shaper + Elder)',
+          l1TotalChaos: l1Sum,
+          tickets: comboTickets
+        })
+      }
+    }
+
+    // 统计实际去重后的网络请求总数
+    const uniqueTicketKeys = new Set()
+    let totalQueries = 0
+    for (const task of tasks) {
+      if (task.mode === 'single') {
+        totalQueries += 1
+      } else {
+        for (const tk of task.tickets) {
+          if (!uniqueTicketKeys.has(tk.itemKey)) {
+            uniqueTicketKeys.add(tk.itemKey)
+            totalQueries += 1
+          }
+        }
+      }
+    }
+
+    const verifiedById = new Map()
+    const ticketCache = new Map()
+    let doneQueries = 0
+
+    const buildCurrentItems = () => tasks.map((task) => {
+      const verified = verifiedById.get(task.id)
+      if (task.mode === 'single') {
+        const base = {
+          id: task.id,
+          subId: task.subId,
+          nameCn: task.nameCn,
+          nameEn: task.nameEn,
+          quantity: task.quantity,
+          l1Chaos: task.l1UnitChaos != null ? roundChaos(task.l1UnitChaos * task.quantity) : null,
+          tradeUrl: task.tradeUrl,
+          verified: Boolean(verified)
+        }
+        return verified ? { ...base, ...verified, verified: true } : base
+      }
+      const base = {
+        id: task.id,
+        subId: task.subId,
+        isComboOption: Boolean(task.isComboOption),
+        recommendedAction: task.recommendedAction || '',
+        nameCn: task.nameCn,
+        nameEn: task.nameEn,
+        l1TotalChaos: task.l1TotalChaos,
+        tickets: task.tickets,
+        verified: Boolean(verified)
+      }
+      return verified ? { ...base, ...verified, verified: true } : base
+    })
+
+    const computeGroupTotalChaos = (items) => {
+      // 若含终极裂界双吃对比项，总成本不重复累加双吃项，仅汇总实际缺口目标（若双吃更便宜则取双吃）
+      const normalItems = items.filter((it) => !it.isComboOption)
+      const comboItem = items.find((it) => it.isComboOption)
+      let sum = 0
+      let hasAny = false
+      const shaper = normalItems.find((it) => it.id === 'feared:shaper')
+      const elder = normalItems.find((it) => it.id === 'feared:elder')
+      const shaperElderSum = (shaper?.totalChaos ?? shaper?.robustChaos ?? null) != null &&
+        (elder?.totalChaos ?? elder?.robustChaos ?? null) != null
+        ? (shaper.totalChaos ?? shaper.robustChaos) + (elder.totalChaos ?? elder.robustChaos)
+        : null
+      const comboCost = comboItem?.totalChaos ?? null
+      const useCombo = comboCost != null && (shaperElderSum == null || comboCost < shaperElderSum)
+
+      for (const it of normalItems) {
+        if (useCombo && (it.id === 'feared:shaper' || it.id === 'feared:elder')) continue
+        const price = it.totalChaos ?? it.robustChaos ?? it.l1TotalChaos ?? it.l1Chaos ?? null
+        if (price != null) {
+          sum += price
+          hasAny = true
+        }
+      }
+      if (useCombo) {
+        sum += comboCost
+        hasAny = true
+      }
+      return hasAny ? roundChaos(sum) : null
+    }
+
+    try {
+      for (const task of tasks) {
+        if (task.mode === 'single') {
+          const isCached = !forceRefresh && this._hasFreshSubQueryCache(task.queryPayload, {
+            serverId,
+            league,
+            quantity: task.quantity,
+            accountName
+          })
+          if (!isCached) {
+            emitProgress({
+              stage: 'verifying_maven_missing',
+              current: doneQueries,
+              total: totalQueries,
+              message: this._formatProgressMessage(
+                ctx,
+                `正在查价：${task.nameCn} (${doneQueries + 1}/${totalQueries})`,
+                `${task.nameCn} (${doneQueries + 1}/${totalQueries})`
+              ),
+              partialResult: {
+                groupId: group.id,
+                pitfallNoteCn: group.tipCn || '',
+                pitfallNoteEn: group.tipEn || '',
+                missingCount: missingTargets.length,
+                items: buildCurrentItems()
+              }
+            })
+          }
+          const summary = await this._executeSearchAndFetch(task.queryPayload, {
+            league,
+            quantity: task.quantity,
+            chaosPerDivine,
+            accountName,
+            signal,
+            stepIndex: doneQueries,
+            forceRefresh,
+            resumeStats
+          })
+          doneQueries += 1
+          verifiedById.set(task.id, {
+            ...summary,
+            totalChaos: summary.robustChaos,
+            tradeUrl: summary.tradeUrl || task.tradeUrl
+          })
+        } else {
+          let sum = 0
+          let allAvailable = true
+          const verifiedTickets = []
+          for (const tk of task.tickets) {
+            let summary = ticketCache.get(tk.itemKey)
+            if (!summary) {
+              const isCached = !forceRefresh && this._hasFreshSubQueryCache(tk.queryPayload, {
+                serverId,
+                league,
+                quantity: 1,
+                accountName
+              })
+              if (!isCached) {
+                emitProgress({
+                  stage: 'verifying_maven_missing',
+                  current: doneQueries,
+                  total: totalQueries,
+                  message: this._formatProgressMessage(
+                    ctx,
+                    `正在查价：${tk.nameCn} (${doneQueries + 1}/${totalQueries})`,
+                    `${tk.nameCn} (${doneQueries + 1}/${totalQueries})`
+                  ),
+                  partialResult: {
+                    groupId: group.id,
+                    pitfallNoteCn: group.tipCn || '',
+                    pitfallNoteEn: group.tipEn || '',
+                    missingCount: missingTargets.length,
+                    items: buildCurrentItems()
+                  }
+                })
+              }
+              summary = await this._executeSearchAndFetch(tk.queryPayload, {
+                league,
+                quantity: 1,
+                chaosPerDivine,
+                accountName,
+                signal,
+                stepIndex: doneQueries,
+                forceRefresh,
+                resumeStats
+              })
+              doneQueries += 1
+              ticketCache.set(tk.itemKey, summary)
+            }
+            const lineChaos = summary.unitChaos != null ? roundChaos(summary.unitChaos * (tk.quantity || 1)) : null
+            if (lineChaos != null) sum += lineChaos
+            else allAvailable = false
+            verifiedTickets.push({
+              ...tk,
+              ...summary,
+              totalChaos: lineChaos
+            })
+          }
+          // 单门票 Boss（如脑层、敬仰之时）同时把挂单提升到顶层方便直接点「去藏身处」
+          const singleTicketListings = verifiedTickets.length === 1 ? (verifiedTickets[0].listings || []) : undefined
+          const singleTicketUrl = verifiedTickets.length === 1 ? (verifiedTickets[0].tradeUrl || '') : ''
+          verifiedById.set(task.id, {
+            totalChaos: allAvailable ? roundChaos(sum) : null,
+            robustChaos: allAvailable ? roundChaos(sum) : null,
+            ...(singleTicketListings ? { listings: singleTicketListings, tradeUrl: singleTicketUrl } : {}),
+            tickets: verifiedTickets
+          })
+        }
+      }
+
+      const items = buildCurrentItems()
+      const totalEstimatedChaos = computeGroupTotalChaos(items)
+      emitProgress({
+        stage: 'done',
+        current: doneQueries,
+        total: totalQueries,
+        message: '贤主之邀缺图查价完成',
+        partialResult: {
+          groupId: group.id,
+          pitfallNoteCn: group.tipCn || '',
+          pitfallNoteEn: group.tipEn || '',
+          missingCount: missingTargets.length,
+          totalEstimatedChaos,
+          items
+        }
+      })
+
+      return {
+        ok: true,
+        strategyId: 'maven_invitation_missing',
+        kind: 'pick_cheapest_k',
+        groupId: group.id,
+        groupNameCn: group.nameCn,
+        groupNameEn: group.nameEn,
+        pitfallNoteCn: group.tipCn || '',
+        pitfallNoteEn: group.tipEn || '',
+        missingCount: missingTargets.length,
+        totalEstimatedChaos,
+        items
+      }
+    } catch (error) {
+      return this._normalizeErrorResult(error, queryKey, {
+        groupId: group.id,
+        pitfallNoteCn: group.tipCn || '',
+        pitfallNoteEn: group.tipEn || '',
+        missingCount: missingTargets.length,
+        items: buildCurrentItems()
+      })
     }
   }
 }

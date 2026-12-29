@@ -13,10 +13,13 @@ import { serverStorage } from '../../shared/serverStorage.js'
 import { buildChallengeGuidePlan } from '../../shared/challengePlanner.js'
 import {
   CHALLENGE_STRATEGY_SPECS,
+  MAVEN_INVITATION_GROUPS,
+  findMavenInvitationGroup,
   buildDirectTradeUrl,
   findChallengeItemSpec,
   getMarketSpecForSubItem
 } from '../../shared/challengeMarketSpecs.js'
+import { ATLAS_CATEGORY_MAX, MAVEN_SPECIAL_GROUP_IDS } from '../../shared/atlasPassivesParser.js'
 import { electronApi } from '../api/electron.js'
 import { currentServer, getActiveServerContext } from '../utils/serverContext.js'
 import { effectiveGameLanguage } from '../utils/gameLanguageState.js'
@@ -97,6 +100,75 @@ function emptyManualOverrides() {
   }
 }
 
+function emptyAtlasProgress() {
+  return {
+    hasData: false,
+    source: '',
+    updatedAt: '',
+    logTime: '',
+    totalPoints: null,
+    allocatedPoints: null,
+    categories: {
+      atlasObjectives: { current: 0, max: ATLAS_CATEGORY_MAX.atlasObjectives },
+      uniqueMaps: { current: 0, max: ATLAS_CATEGORY_MAX.uniqueMaps },
+      nightmareMaps: { current: 0, max: ATLAS_CATEGORY_MAX.nightmareMaps },
+      mavenInvitations: { current: 0, max: ATLAS_CATEGORY_MAX.mavenInvitations },
+      eldritchBosses: { current: 0, max: ATLAS_CATEGORY_MAX.eldritchBosses }
+    },
+    atlasMavenPoints: { current: 0, max: 5 },
+    completedMavenGroups: {},
+    witnessedMavenTargets: {},
+    eldritchQuests: {}
+  }
+}
+
+function normalizeAtlasProgressState(raw) {
+  const base = emptyAtlasProgress()
+  if (!raw || typeof raw !== 'object') return base
+  const cats = raw.categories && typeof raw.categories === 'object' ? raw.categories : {}
+  const clampPair = (entry, fallbackMax) => {
+    const max = Math.max(1, Math.trunc(Number(entry?.max) || fallbackMax))
+    const current = Math.max(0, Math.min(max, Math.trunc(Number(entry?.current) || 0)))
+    return { current, max }
+  }
+  const normalizedCats = {
+    atlasObjectives: clampPair(cats.atlasObjectives, ATLAS_CATEGORY_MAX.atlasObjectives),
+    uniqueMaps: clampPair(cats.uniqueMaps, ATLAS_CATEGORY_MAX.uniqueMaps),
+    nightmareMaps: clampPair(cats.nightmareMaps, ATLAS_CATEGORY_MAX.nightmareMaps),
+    mavenInvitations: clampPair(cats.mavenInvitations, ATLAS_CATEGORY_MAX.mavenInvitations),
+    eldritchBosses: clampPair(cats.eldritchBosses, ATLAS_CATEGORY_MAX.eldritchBosses)
+  }
+  const completedMavenGroups = {}
+  if (raw.completedMavenGroups && typeof raw.completedMavenGroups === 'object') {
+    for (const gid of MAVEN_SPECIAL_GROUP_IDS) {
+      if (typeof raw.completedMavenGroups[gid] === 'boolean') {
+        completedMavenGroups[gid] = raw.completedMavenGroups[gid]
+      }
+    }
+  }
+  const witnessedMavenTargets = {}
+  if (raw.witnessedMavenTargets && typeof raw.witnessedMavenTargets === 'object') {
+    for (const [k, v] of Object.entries(raw.witnessedMavenTargets)) {
+      if (v === true) witnessedMavenTargets[String(k)] = true
+    }
+  }
+  const totalNum = Number(raw.totalPoints)
+  const allocNum = Number(raw.allocatedPoints)
+  return {
+    hasData: Boolean(raw.hasData),
+    source: String(raw.source || ''),
+    updatedAt: String(raw.updatedAt || ''),
+    logTime: String(raw.logTime || ''),
+    totalPoints: Number.isFinite(totalNum) && totalNum >= 0 ? Math.trunc(totalNum) : null,
+    allocatedPoints: Number.isFinite(allocNum) && allocNum >= 0 ? Math.trunc(allocNum) : null,
+    categories: normalizedCats,
+    atlasMavenPoints: clampPair(raw.atlasMavenPoints, 5),
+    completedMavenGroups,
+    witnessedMavenTargets,
+    eldritchQuests: raw.eldritchQuests && typeof raw.eldritchQuests === 'object' ? { ...raw.eldritchQuests } : {}
+  }
+}
+
 function safeClone(val) {
   return JSON.parse(JSON.stringify(val))
 }
@@ -136,7 +208,17 @@ function resolveStrategyChallengeIndex(strategyId) {
   return CHALLENGE_STRATEGY_SPECS[strategyId]?.challengeIndex ?? null
 }
 
-function buildBackendQueryKey({ strategyId = '', specId = '', specificInfluence = '' } = {}) {
+function buildBackendQueryKey({ strategyId = '', specId = '', specificInfluence = '', groupId = '', missingTargetIds = null } = {}) {
+  if (strategyId === 'maven_invitation_missing') {
+    const cleanGroup = String(groupId || '').trim().toLowerCase()
+    const cleanTargets = Array.isArray(missingTargetIds)
+      ? missingTargetIds.map((id) => String(id || '').trim().toLowerCase()).filter(Boolean)
+      : []
+    if (cleanGroup && cleanTargets.length === 1) {
+      return `${strategyId}:${cleanGroup}:${cleanTargets[0]}`
+    }
+    return cleanGroup ? `${strategyId}:${cleanGroup}` : strategyId
+  }
   if (strategyId) {
     return specificInfluence ? `${strategyId}:${String(specificInfluence).toLowerCase()}` : strategyId
   }
@@ -204,6 +286,8 @@ export const useChallengesStore = defineStore('challenges', () => {
   // 本地手动覆盖与偏好
   const manualOverrides = ref(emptyManualOverrides())
   const atlasBudgetOverride = ref(null) // null 表示自动采用 #33 同步点数或默认 150
+  const atlasProgress = ref(emptyAtlasProgress())
+  const scanningAtlasPassives = ref(false)
   const preferredMechanics = ref([])
   const excludedMechanics = ref([])
 
@@ -216,6 +300,7 @@ export const useChallengesStore = defineStore('challenges', () => {
   const backendKeyToUiKey = new Map()
   let unsubscribeMarketProgress = null
   let unsubscribeLeagueChange = null
+  let unsubscribeAtlasPassives = null
 
   let storageRef = serverStorage
 
@@ -232,6 +317,7 @@ export const useChallengesStore = defineStore('challenges', () => {
           syncedData: syncedData.value,
           manualOverrides: manualOverrides.value,
           atlasBudgetOverride: atlasBudgetOverride.value,
+          atlasProgress: atlasProgress.value,
           preferredMechanics: preferredMechanics.value,
           excludedMechanics: excludedMechanics.value
         })
@@ -279,6 +365,7 @@ export const useChallengesStore = defineStore('challenges', () => {
         Number.isFinite(Number(parsed.atlasBudgetOverride))
           ? Math.max(20, Math.min(150, Math.floor(Number(parsed.atlasBudgetOverride))))
           : null
+      atlasProgress.value = normalizeAtlasProgressState(parsed.atlasProgress)
       preferredMechanics.value = Array.isArray(parsed.preferredMechanics)
         ? [...new Set(parsed.preferredMechanics.map(String).filter(Boolean))]
         : []
@@ -347,6 +434,7 @@ export const useChallengesStore = defineStore('challenges', () => {
       atlasGraph: atlasTreeStore.graph,
       itemPrices: itemPrices.value,
       atlasBudget: atlasBudgetOverride.value,
+      atlasProgress: atlasProgress.value?.hasData ? atlasProgress.value : null,
       preferredMechanics: preferredMechanics.value,
       excludedMechanics: excludedMechanics.value,
       lang: lang.value,
@@ -509,6 +597,210 @@ export const useChallengesStore = defineStore('challenges', () => {
     persistState()
   }
 
+  function applyAtlasPassivesSnapshot(parsed, { source = 'log' } = {}) {
+    if (!parsed || typeof parsed !== 'object') return false
+    const prev = atlasProgress.value || emptyAtlasProgress()
+    const nextCompletedGroups = { ...(prev.completedMavenGroups || {}) }
+    const nextWitnessed = { ...(prev.witnessedMavenTargets || {}) }
+
+    if (parsed.mavenGroupPoints && typeof parsed.mavenGroupPoints === 'object') {
+      for (const gid of MAVEN_SPECIAL_GROUP_IDS) {
+        const entry = parsed.mavenGroupPoints[gid]
+        if (!entry) continue
+        const isDone = entry.max > 0 && entry.current >= entry.max
+        nextCompletedGroups[gid] = isDone
+      }
+    } else if (Array.isArray(parsed.completedMavenGroups)) {
+      for (const gid of MAVEN_SPECIAL_GROUP_IDS) {
+        nextCompletedGroups[gid] = parsed.completedMavenGroups.includes(gid)
+      }
+    }
+
+    const cats = parsed.categories || {}
+    const clampPair = (entry, fallbackMax) => {
+      const max = Math.max(1, Math.trunc(Number(entry?.max) || fallbackMax))
+      const current = Math.max(0, Math.min(max, Math.trunc(Number(entry?.current) || 0)))
+      return { current, max }
+    }
+
+    const normalizedCats = {
+      atlasObjectives: clampPair(cats.atlasObjectives, ATLAS_CATEGORY_MAX.atlasObjectives),
+      uniqueMaps: clampPair(cats.uniqueMaps, ATLAS_CATEGORY_MAX.uniqueMaps),
+      nightmareMaps: clampPair(cats.nightmareMaps, ATLAS_CATEGORY_MAX.nightmareMaps),
+      mavenInvitations: clampPair(cats.mavenInvitations, ATLAS_CATEGORY_MAX.mavenInvitations),
+      eldritchBosses: clampPair(cats.eldritchBosses, ATLAS_CATEGORY_MAX.eldritchBosses)
+    }
+
+    const computedTotal =
+      normalizedCats.atlasObjectives.current +
+      normalizedCats.uniqueMaps.current +
+      normalizedCats.nightmareMaps.current +
+      normalizedCats.mavenInvitations.current +
+      normalizedCats.eldritchBosses.current
+    const totalPoints = Number.isFinite(Number(parsed.totalPoints))
+      ? Math.max(0, Math.min(150, Math.trunc(Number(parsed.totalPoints))))
+      : computedTotal
+    const allocatedPoints = Number.isFinite(Number(parsed.allocatedPoints))
+      ? Math.max(0, Math.min(150, Math.trunc(Number(parsed.allocatedPoints))))
+      : totalPoints
+
+    atlasProgress.value = {
+      hasData: true,
+      source,
+      updatedAt: new Date().toISOString(),
+      logTime: String(parsed.logTime || ''),
+      totalPoints,
+      allocatedPoints,
+      categories: normalizedCats,
+      atlasMavenPoints: clampPair(parsed.atlasMavenPoints, 5),
+      completedMavenGroups: nextCompletedGroups,
+      witnessedMavenTargets: nextWitnessed,
+      eldritchQuests: parsed.eldritchQuests && typeof parsed.eldritchQuests === 'object' ? { ...parsed.eldritchQuests } : {}
+    }
+    persistState()
+    return true
+  }
+
+  async function scanAtlasPassivesFromLog({ scanImpl = null } = {}) {
+    if (scanningAtlasPassives.value) return { ok: false, code: 'IN_FLIGHT' }
+    scanningAtlasPassives.value = true
+    try {
+      const invokeScan = typeof scanImpl === 'function'
+        ? scanImpl
+        : () => electronApi.challenges.scanAtlasPassives()
+      const res = await invokeScan()
+      if (res?.ok && res.data) {
+        applyAtlasPassivesSnapshot(res.data, { source: 'log' })
+      }
+      return res || { ok: false, code: 'SCAN_FAILED', message: '读取日志失败' }
+    } catch (error) {
+      return { ok: false, code: 'EXCEPTION', message: error?.message || '读取日志失败' }
+    } finally {
+      scanningAtlasPassives.value = false
+    }
+  }
+
+  function setAtlasCategoryCurrent(categoryKey, value) {
+    const key = String(categoryKey || '').trim()
+    if (!Object.prototype.hasOwnProperty.call(ATLAS_CATEGORY_MAX, key)) return
+    const prev = atlasProgress.value || emptyAtlasProgress()
+    const max = prev.categories?.[key]?.max || ATLAS_CATEGORY_MAX[key]
+    const nextVal = Math.max(0, Math.min(max, Math.trunc(Number(value) || 0)))
+    const nextCats = {
+      ...prev.categories,
+      [key]: { current: nextVal, max }
+    }
+    const nextTotal =
+      nextCats.atlasObjectives.current +
+      nextCats.uniqueMaps.current +
+      nextCats.nightmareMaps.current +
+      nextCats.mavenInvitations.current +
+      nextCats.eldritchBosses.current
+    atlasProgress.value = {
+      ...prev,
+      hasData: true,
+      source: 'manual',
+      updatedAt: new Date().toISOString(),
+      totalPoints: nextTotal,
+      allocatedPoints: prev.allocatedPoints ?? nextTotal,
+      categories: nextCats
+    }
+    persistState()
+  }
+
+  function toggleMavenGroupCompleted(groupId, nextCompleted = null) {
+    const group = findMavenInvitationGroup(groupId)
+    if (!group) return
+    const prev = atlasProgress.value || emptyAtlasProgress()
+    const curDone = Boolean(prev.completedMavenGroups?.[group.id])
+    const targetDone = typeof nextCompleted === 'boolean' ? nextCompleted : !curDone
+    const nextCompletedGroups = {
+      ...(prev.completedMavenGroups || {}),
+      [group.id]: targetDone
+    }
+    const nextCats = { ...prev.categories }
+    if (prev.hasData) {
+      const atlasPts = prev.atlasMavenPoints?.current ?? 5
+      const specialPts = MAVEN_SPECIAL_GROUP_IDS.reduce(
+        (sum, gid) => sum + (nextCompletedGroups[gid] ? 2 : 0),
+        0
+      )
+      const mavenMax = nextCats.mavenInvitations?.max || ATLAS_CATEGORY_MAX.mavenInvitations
+      nextCats.mavenInvitations = {
+        current: Math.min(mavenMax, atlasPts + specialPts),
+        max: mavenMax
+      }
+    }
+    const nextTotal = prev.hasData
+      ? (
+        nextCats.atlasObjectives.current +
+        nextCats.uniqueMaps.current +
+        nextCats.nightmareMaps.current +
+        nextCats.mavenInvitations.current +
+        nextCats.eldritchBosses.current
+      )
+      : prev.totalPoints
+    atlasProgress.value = {
+      ...prev,
+      updatedAt: new Date().toISOString(),
+      totalPoints: nextTotal,
+      categories: nextCats,
+      completedMavenGroups: nextCompletedGroups
+    }
+    persistState()
+  }
+
+  function toggleMavenTargetWitnessed(targetId, nextWitnessed = null) {
+    const key = String(targetId || '').trim().toLowerCase()
+    if (!key) return
+    const prev = atlasProgress.value || emptyAtlasProgress()
+    const nextMap = { ...(prev.witnessedMavenTargets || {}) }
+    const targetState = typeof nextWitnessed === 'boolean' ? nextWitnessed : !Boolean(nextMap[key])
+    if (targetState) nextMap[key] = true
+    else delete nextMap[key]
+    atlasProgress.value = {
+      ...prev,
+      witnessedMavenTargets: nextMap
+    }
+    persistState()
+  }
+
+  function getMissingMavenTargetIds(groupId) {
+    const group = findMavenInvitationGroup(groupId)
+    if (!group) return []
+    const witnessed = atlasProgress.value?.witnessedMavenTargets || {}
+    return group.targets.filter((t) => !witnessed[t.id]).map((t) => t.id)
+  }
+
+  async function queryMavenGroupMissing(
+    groupId,
+    { missingTargetIds = null, queryKey = '', forceRefresh = false, queryImpl = null } = {}
+  ) {
+    const group = findMavenInvitationGroup(groupId)
+    if (!group) return { ok: false, code: 'UNKNOWN_MAVEN_GROUP', message: '未知的贤主之邀分组' }
+    const targets = Array.isArray(missingTargetIds) && missingTargetIds.length > 0
+      ? missingTargetIds
+      : getMissingMavenTargetIds(group.id)
+    if (targets.length === 0) {
+      return { ok: false, code: 'ALL_WITNESSED', message: '该组所有目标均已勾选见证，无需查价' }
+    }
+    const resolvedUiKey = String(queryKey || '').trim() || (
+      targets.length === 1
+        ? `maven:${group.id}:${targets[0]}`
+        : `maven:${group.id}`
+    )
+    return runMarketQuery({
+      strategyId: 'maven_invitation_missing',
+      queryKey: resolvedUiKey,
+      options: {
+        groupId: group.id,
+        missingTargetIds: targets
+      },
+      forceRefresh,
+      queryImpl
+    })
+  }
+
   function getMechanicPreference(mechanicId) {
     if (preferredMechanics.value.includes(mechanicId)) return 'preferred'
     if (excludedMechanics.value.includes(mechanicId)) return 'excluded'
@@ -624,7 +916,7 @@ export const useChallengesStore = defineStore('challenges', () => {
     }
   }
 
-  function initMarketProgressListener({ onProgressSubscribe = null } = {}) {
+  function initMarketProgressListener({ onProgressSubscribe = null, onAtlasPassivesSubscribe = null, onAtlasPassivesApplied = null } = {}) {
     if (!unsubscribeMarketProgress) {
       const subscribe = typeof onProgressSubscribe === 'function'
         ? onProgressSubscribe
@@ -655,6 +947,18 @@ export const useChallengesStore = defineStore('challenges', () => {
       })
       if (typeof unsub === 'function') unsubscribeMarketProgress = unsub
     }
+    if (!unsubscribeAtlasPassives) {
+      const subscribeAtlas = typeof onAtlasPassivesSubscribe === 'function'
+        ? onAtlasPassivesSubscribe
+        : (cb) => electronApi.challenges?.onAtlasPassivesUpdated?.(cb)
+      const unsubAtlas = subscribeAtlas((payload) => {
+        const data = payload?.data || payload
+        if (data && applyAtlasPassivesSnapshot(data, { source: 'log' })) {
+          onAtlasPassivesApplied?.(data)
+        }
+      })
+      if (typeof unsubAtlas === 'function') unsubscribeAtlasPassives = unsubAtlas
+    }
     if (!unsubscribeLeagueChange && typeof accountStore?.onLeagueChanged === 'function') {
       unsubscribeLeagueChange = accountStore.onLeagueChanged(() => {
         void resetMarketState({ cancelInFlight: true })
@@ -666,6 +970,10 @@ export const useChallengesStore = defineStore('challenges', () => {
     if (typeof unsubscribeMarketProgress === 'function') {
       unsubscribeMarketProgress()
       unsubscribeMarketProgress = null
+    }
+    if (typeof unsubscribeAtlasPassives === 'function') {
+      unsubscribeAtlasPassives()
+      unsubscribeAtlasPassives = null
     }
     if (typeof unsubscribeLeagueChange === 'function') {
       unsubscribeLeagueChange()
@@ -774,6 +1082,10 @@ export const useChallengesStore = defineStore('challenges', () => {
     }
 
     const specificInfluence = String(safeOptions.specificInfluence || safeOptions.influence || '').trim().toLowerCase()
+    const groupId = String(safeOptions.groupId || '').trim().toLowerCase()
+    const missingTargetIds = Array.isArray(safeOptions.missingTargetIds)
+      ? [...new Set(safeOptions.missingTargetIds.map((id) => String(id || '').trim().toLowerCase()).filter(Boolean))]
+      : null
     const uiKey = String(queryKey || '').trim() || (
       resolvedStrategyId
         ? resolvedStrategyId
@@ -782,13 +1094,19 @@ export const useChallengesStore = defineStore('challenges', () => {
     const backendKey = buildBackendQueryKey({
       strategyId: resolvedStrategyId,
       specId: resolvedSpecId,
-      specificInfluence
+      specificInfluence,
+      groupId,
+      missingTargetIds
     })
 
     const existing = marketQueries.value[uiKey]
     if (existing?.status === 'loading') {
-      // 同键重复点击防抖；若是 #20.4 切换单势力则先取消旧查询再发新查询
-      if (existing.specificInfluence === specificInfluence && !forceRefresh) {
+      // 同键重复点击防抖；若是 #20.4 切换单势力或贤主组目标变化则先取消旧查询再发新查询
+      const sameParams =
+        existing.specificInfluence === specificInfluence &&
+        existing.groupId === groupId &&
+        JSON.stringify(existing.missingTargetIds || null) === JSON.stringify(missingTargetIds || null)
+      if (sameParams && !forceRefresh) {
         openMarketKeys.value = { ...openMarketKeys.value, [uiKey]: true }
         expandedKey.value = uiKey
         return { ok: false, code: 'IN_FLIGHT', queryKey: uiKey }
@@ -806,9 +1124,14 @@ export const useChallengesStore = defineStore('challenges', () => {
       ? safeOptions.completedSubItemIds
       : (chIdx ? getCompletedSubItemIds(chIdx) : [])
 
+    const sameRequestContext =
+      existing?.specificInfluence === specificInfluence &&
+      existing?.groupId === groupId &&
+      JSON.stringify(existing?.missingTargetIds || null) === JSON.stringify(missingTargetIds || null)
+
     const isResuming = Boolean(
       !forceRefresh &&
-      existing?.specificInfluence === specificInfluence &&
+      sameRequestContext &&
       existing?.result?.partial
     )
 
@@ -819,6 +1142,8 @@ export const useChallengesStore = defineStore('challenges', () => {
         strategyId: resolvedStrategyId,
         specId: resolvedSpecId,
         specificInfluence,
+        groupId,
+        missingTargetIds,
         backendKey,
         isResuming,
         progress: {
@@ -830,7 +1155,7 @@ export const useChallengesStore = defineStore('challenges', () => {
             : (lang.value === 'en' ? 'Querying official trade...' : '正在连接官方市集查价…'),
           partialResult: isResuming ? (existing?.result || null) : null
         },
-        result: existing?.specificInfluence === specificInfluence ? (existing?.result || null) : null,
+        result: sameRequestContext ? (existing?.result || null) : null,
         error: null,
         updatedAt: existing?.updatedAt || ''
       }
@@ -846,6 +1171,8 @@ export const useChallengesStore = defineStore('challenges', () => {
         specId: resolvedSpecId || undefined,
         completedSubItemIds,
         specificInfluence: specificInfluence || undefined,
+        groupId: groupId || undefined,
+        missingTargetIds: missingTargetIds || undefined,
         topK: safeOptions.topK || undefined,
         forceRefresh: Boolean(forceRefresh),
         league: safeOptions.league || undefined,
@@ -1033,6 +1360,8 @@ export const useChallengesStore = defineStore('challenges', () => {
     syncedData,
     manualOverrides,
     atlasBudgetOverride,
+    atlasProgress,
+    scanningAtlasPassives,
     preferredMechanics,
     excludedMechanics,
     marketQueries,
@@ -1058,6 +1387,13 @@ export const useChallengesStore = defineStore('challenges', () => {
     resetAllManualOverrides,
     setAtlasBudget,
     resetAtlasBudget,
+    applyAtlasPassivesSnapshot,
+    scanAtlasPassivesFromLog,
+    setAtlasCategoryCurrent,
+    toggleMavenGroupCompleted,
+    toggleMavenTargetWitnessed,
+    getMissingMavenTargetIds,
+    queryMavenGroupMissing,
     getMechanicPreference,
     setMechanicPreference,
     clearMechanicPreferences,

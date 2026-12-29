@@ -884,6 +884,18 @@ export const CHALLENGE_STRATEGY_SPECS = Object.freeze({
     titleEn: '#22 Vulgar Viscera · Cheapest 8 Viscera',
     descriptionCn: '过滤已完成内脏并自动修正国际服英文名称，支持 L2 实时查价与直飞藏身处。',
     descriptionEn: 'Filters completed Viscera with corrected English trade names, supporting live L2 checks and hideout teleport.'
+  }),
+  maven_invitation_missing: Object.freeze({
+    id: 'maven_invitation_missing',
+    kind: 'maven_invitation_missing',
+    challengeIndex: 33,
+    hiddenFromHeaderActions: true,
+    buttonLabelCn: '查缺图实价',
+    buttonLabelEn: 'Price Missing Maps',
+    titleCn: '#33 贤主之邀 · 缺图实时查价',
+    titleEn: '#33 Maven Invitations · Missing Maps Price Check',
+    descriptionCn: '仅对未见证目标发起按需实时查价（塑界守卫缺口自动合并为单次查询，恐惧同时缺塑界/裂界附终极裂界双吃对比），支持直飞卖家藏身处。',
+    descriptionEn: 'Checks live prices only for unwitnessed Maven targets (merges Shaper Guardians into one query and compares Uber Elder 2-in-1 for The Feared) with hideout teleport.'
   })
 })
 
@@ -1430,10 +1442,184 @@ function buildChallengeItemSpecs() {
     quantity: 1
   })
 
+  // 16. #33 贤主之邀新增 7 项：虚空忆境 4 张遥远回忆传奇图 + 回忆 3 种回忆通货
+  const distantMemoryMaps = [
+    { id: 'maven:distant_rewritten', nameCn: '重著的遥远回忆', nameEn: 'Rewritten Distant Memory', exchangeSlug: 'rewritten-distant-memory' },
+    { id: 'maven:distant_augmented', nameCn: '增强的遥远回忆', nameEn: 'Augmented Distant Memory', exchangeSlug: 'augmented-distant-memory' },
+    { id: 'maven:distant_altered', nameCn: '改变的遥远回忆', nameEn: 'Altered Distant Memory', exchangeSlug: 'altered-distant-memory' },
+    { id: 'maven:distant_twisted', nameCn: '扭曲的遥远回忆', nameEn: 'Twisted Distant Memory', exchangeSlug: 'twisted-distant-memory' }
+  ]
+  for (const dm of distantMemoryMaps) {
+    register({
+      id: dm.id,
+      challengeIndex: 33,
+      group: 'maven_invitation',
+      kind: 'single_item',
+      nameCn: dm.nameCn,
+      nameEn: dm.nameEn,
+      rarity: 'unique',
+      category: 'map',
+      exchangeSlug: dm.exchangeSlug,
+      quantity: 1
+    })
+  }
+
+  const memoryTraceItems = [
+    { id: 'maven:memory_loneliness', nameCn: '孤寂之回忆', displayNameCn: '孤寂之回忆（开链→荒废之庭）', nameEn: 'Memory of Loneliness', displayNameEn: 'Memory of Loneliness (-> Courtyard of Wasting)', exchangeSlug: 'memory-of-loneliness' },
+    { id: 'maven:memory_trauma', nameCn: '创伤之回忆', displayNameCn: '创伤之回忆（开链→不净之殿）', nameEn: 'Memory of Trauma', displayNameEn: 'Memory of Trauma (-> Chambers of Impurity)', exchangeSlug: 'memory-of-trauma' },
+    { id: 'maven:memory_reverence', nameCn: '敬仰之回忆', displayNameCn: '敬仰之回忆（开链→谎言剧院）', nameEn: 'Memory of Reverence', displayNameEn: 'Memory of Reverence (-> Theatre of Lies)', exchangeSlug: 'memory-of-reverence' }
+  ]
+  for (const mem of memoryTraceItems) {
+    register({
+      id: mem.id,
+      challengeIndex: 33,
+      group: 'maven_invitation',
+      kind: 'single_item',
+      nameCn: mem.nameCn,
+      displayNameCn: mem.displayNameCn,
+      nameEn: mem.nameEn,
+      displayNameEn: mem.displayNameEn,
+      typeCn: mem.nameCn,
+      typeEn: mem.nameEn,
+      category: 'currency',
+      exchangeSlug: mem.exchangeSlug,
+      preferExchangeUrl: true,
+      quantity: 1
+    })
+  }
+
   return Object.freeze(specs)
 }
 
 export const CHALLENGE_ITEM_SPECS = buildChallengeItemSpecs()
+
+/**
+ * 3.30 全部 6 组特殊贤主之邀 × 24 目标结构化注册表（每组 +2 点，共 12 点；邀约本体在藏身处找奇拉克免费领取）。
+ * 严格复用现有 `CHALLENGE_ITEM_SPECS`（#30 守卫/征服者）与 `BOSS_PROFIT_CATALOG`（#34 恐惧 5 巅峰 + 终极裂界双吃）。
+ */
+export const MAVEN_INVITATION_GROUPS = Object.freeze([
+  Object.freeze({
+    id: 'formed',
+    nameCn: '贤主之邀：塑界守卫',
+    shortNameCn: '塑界守卫',
+    nameEn: "Maven's Invitation: The Formed",
+    shortNameEn: 'The Formed',
+    points: 2,
+    mergeSpecId: 'sub:30.1',
+    tipCn: '3.30 四守卫共享单一「塑界守卫地图」，放进地图仪后直接在图鉴点选对应守卫节点开图（缺几张买几张，合并查 1 次）。',
+    tipEn: 'In 3.30 all 4 guardians use generic Shaper Guardian Map; pick each node on the Atlas (merged into 1 query).',
+    targets: Object.freeze([
+      Object.freeze({ id: 'formed:hydra', nameCn: '九头蛇巢穴', nameEn: 'Lair of the Hydra', marketSpecId: 'sub:30.2' }),
+      Object.freeze({ id: 'formed:minotaur', nameCn: '牛头人迷宫', nameEn: 'Maze of the Minotaur', marketSpecId: 'sub:30.1' }),
+      Object.freeze({ id: 'formed:phoenix', nameCn: '不死鸟锻台', nameEn: 'Forge of the Phoenix', marketSpecId: 'sub:30.4' }),
+      Object.freeze({ id: 'formed:chimera', nameCn: '奇美拉领域', nameEn: 'Pit of the Chimera', marketSpecId: 'sub:30.3' })
+    ])
+  }),
+  Object.freeze({
+    id: 'twisted',
+    nameCn: '贤主之邀：裂界守卫',
+    shortNameCn: '裂界守卫',
+    nameEn: "Maven's Invitation: The Twisted",
+    shortNameEn: 'The Twisted',
+    points: 2,
+    tipCn: '按对应裂界守卫占领词缀筛选 T14+ 地图，开启贤主见证击杀后找奇拉克免费领邀约。',
+    tipEn: 'Filter maps by each Elder Guardian implicit; witness all 4 then claim invitation from Kirac.',
+    targets: Object.freeze([
+      Object.freeze({ id: 'twisted:purifier', nameCn: '裂界守卫：净世', nameEn: 'The Purifier', marketSpecId: 'sub:30.6' }),
+      Object.freeze({ id: 'twisted:constrictor', nameCn: '裂界守卫：绞杀', nameEn: 'The Constrictor', marketSpecId: 'sub:30.5' }),
+      Object.freeze({ id: 'twisted:enslaver', nameCn: '裂界守卫：奴役', nameEn: 'The Enslaver', marketSpecId: 'sub:30.7' }),
+      Object.freeze({ id: 'twisted:eradicator', nameCn: '裂界守卫：寂灭', nameEn: 'The Eradicator', marketSpecId: 'sub:30.8' })
+    ])
+  }),
+  Object.freeze({
+    id: 'forgotten',
+    nameCn: '贤主之邀：虚空忆境',
+    shortNameCn: '虚空忆境',
+    nameEn: "Maven's Invitation: The Forgotten",
+    shortNameEn: 'The Forgotten',
+    points: 2,
+    tipCn: '4 张独立遥远回忆传奇地图，勾选贤主见证通图后找奇拉克领取邀约。',
+    tipEn: '4 distinct Synthesis Distant Memory unique maps; witness all 4 then claim from Kirac.',
+    targets: Object.freeze([
+      Object.freeze({ id: 'forgotten:rewritten', nameCn: '重著的遥远回忆', nameEn: 'Rewritten Distant Memory', marketSpecId: 'maven:distant_rewritten' }),
+      Object.freeze({ id: 'forgotten:augmented', nameCn: '增强的遥远回忆', nameEn: 'Augmented Distant Memory', marketSpecId: 'maven:distant_augmented' }),
+      Object.freeze({ id: 'forgotten:altered', nameCn: '改变的遥远回忆', nameEn: 'Altered Distant Memory', marketSpecId: 'maven:distant_altered' }),
+      Object.freeze({ id: 'forgotten:twisted', nameCn: '扭曲的遥远回忆', nameEn: 'Twisted Distant Memory', marketSpecId: 'maven:distant_twisted' })
+    ])
+  }),
+  Object.freeze({
+    id: 'remembered',
+    nameCn: '贤主之邀：回忆',
+    shortNameCn: '回忆',
+    nameEn: "Maven's Invitation: The Remembered",
+    shortNameEn: 'The Remembered',
+    points: 2,
+    tipCn: '避坑：这 3 张图无法直接买卖地图物品，需买对应「回忆」通货（右键点异界图鉴开回忆链，终点图务必勾选贤主见证）；切勿错买成「回响」门票！',
+    tipEn: 'Warning: Buy the Memory currency (apply to Atlas to spawn trace chain and witness the final map), NOT Echo boss fragments.',
+    targets: Object.freeze([
+      Object.freeze({ id: 'remembered:courtyard', nameCn: '荒废之庭', nameEn: 'Courtyard of Wasting', hintCn: '用「孤寂之回忆」开链', hintEn: 'via Memory of Loneliness', marketSpecId: 'maven:memory_loneliness' }),
+      Object.freeze({ id: 'remembered:chambers', nameCn: '不净之殿', nameEn: 'Chambers of Impurity', hintCn: '用「创伤之回忆」开链', hintEn: 'via Memory of Trauma', marketSpecId: 'maven:memory_trauma' }),
+      Object.freeze({ id: 'remembered:theatre', nameCn: '谎言剧院', nameEn: 'Theatre of Lies', hintCn: '用「敬仰之回忆」开链', hintEn: 'via Memory of Reverence', marketSpecId: 'maven:memory_reverence' })
+    ])
+  }),
+  Object.freeze({
+    id: 'feared',
+    nameCn: '贤主之邀：恐惧',
+    shortNameCn: '恐惧',
+    nameEn: "Maven's Invitation: The Feared",
+    shortNameEn: 'The Feared',
+    points: 2,
+    uberElderComboVariantId: 'uber-elder:normal',
+    tipCn: '若「创世之境」与「缥缈幻境」同时未见证，打一趟「终极裂界者」开贤主见证可一趟双吃两者；先刷守卫/征服者/回忆图顺路还能省门票。',
+    tipEn: 'Witnessing Uber Elder counts for both Shaper and Elder at once.',
+    targets: Object.freeze([
+      Object.freeze({ id: 'feared:cortex', nameCn: '脑层', nameEn: 'Cortex', hintCn: '维纳留斯', hintEn: 'Venarius', bossVariantId: 'venarius:normal', tickets: ticketsFromBossVariant('venarius:normal') }),
+      Object.freeze({ id: 'feared:sirus', nameCn: '风暴之眼', nameEn: 'Eye of the Storm', hintCn: '希鲁斯 · 4 征服者之冠', hintEn: 'Sirus · 4 Crests', bossVariantId: 'sirus:normal', tickets: ticketsFromBossVariant('sirus:normal') }),
+      Object.freeze({ id: 'feared:dread', nameCn: '敬仰之时', nameEn: 'Moment of Reverence', hintCn: '惊怖化形 · 敬仰之回响', hintEn: 'Incarnation of Dread', bossVariantId: 'incarnation-dread:normal', tickets: ticketsFromBossVariant('incarnation-dread:normal') }),
+      Object.freeze({ id: 'feared:shaper', nameCn: '创世之境', nameEn: "The Shaper's Realm", hintCn: '塑界者 · 4 记忆碎片', hintEn: 'The Shaper · 4 Fragments', bossVariantId: 'shaper:normal', tickets: ticketsFromBossVariant('shaper:normal') }),
+      Object.freeze({ id: 'feared:elder', nameCn: '缥缈幻境', nameEn: 'Absence of Value and Meaning', hintCn: '裂界者 · 4 裂界碎片', hintEn: 'The Elder · 4 Fragments', bossVariantId: 'elder:normal', tickets: ticketsFromBossVariant('elder:normal') })
+    ])
+  }),
+  Object.freeze({
+    id: 'elderslayers',
+    nameCn: '贤主之邀：裂界屠杀者',
+    shortNameCn: '裂界屠杀者',
+    nameEn: "Maven's Invitation: The Elderslayers",
+    shortNameEn: 'The Elderslayers',
+    points: 2,
+    tipCn: '按 4 位征服者要塞基底词缀筛选地图，开启贤主见证通图后找奇拉克免费领邀约。',
+    tipEn: 'Filter maps by each Conqueror Citadel implicit; witness all 4 then claim from Kirac.',
+    targets: Object.freeze([
+      Object.freeze({ id: 'elderslayers:baran', nameCn: '圣战者巴兰', nameEn: 'Baran, The Crusader', marketSpecId: 'sub:30.9' }),
+      Object.freeze({ id: 'elderslayers:veritania', nameCn: '救赎者维利塔妮娅', nameEn: 'Veritania, The Redeemer', marketSpecId: 'sub:30.10' }),
+      Object.freeze({ id: 'elderslayers:al_hezmin', nameCn: '猎人阿尔赫兹敏', nameEn: 'Al-Hezmin, The Hunter', marketSpecId: 'sub:30.12' }),
+      Object.freeze({ id: 'elderslayers:drox', nameCn: '督军狄洛克斯', nameEn: 'Drox, The Warlord', marketSpecId: 'sub:30.11' })
+    ])
+  })
+])
+
+export const MAVEN_INVITATION_GROUP_BY_ID = Object.freeze(
+  Object.fromEntries(MAVEN_INVITATION_GROUPS.map((g) => [g.id, g]))
+)
+
+export function findMavenInvitationGroup(groupId) {
+  const key = String(groupId || '').trim().toLowerCase()
+  return key ? (MAVEN_INVITATION_GROUP_BY_ID[key] || null) : null
+}
+
+export function findMavenInvitationTarget(targetId) {
+  const key = String(targetId || '').trim().toLowerCase()
+  if (!key) return null
+  for (const group of MAVEN_INVITATION_GROUPS) {
+    const found = group.targets.find((t) => t.id === key)
+    if (found) return { group, target: found }
+  }
+  return null
+}
+
+export function getMavenUberElderComboTickets() {
+  return ticketsFromBossVariant('uber-elder:normal')
+}
 
 export function findChallengeItemSpec(specId) {
   const key = String(specId || '').trim()
@@ -1460,6 +1646,7 @@ export function getMarketActionsForChallenge(challengeIndex) {
   if (!Number.isFinite(idx)) return []
   const actions = []
   for (const strategy of Object.values(CHALLENGE_STRATEGY_SPECS)) {
+    if (strategy.hiddenFromHeaderActions) continue
     if (strategy.challengeIndex === idx || (strategy.linkedChallengeIndexes || []).includes(idx)) {
       actions.push({
         type: 'strategy',

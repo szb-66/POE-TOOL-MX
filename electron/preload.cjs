@@ -809,10 +809,16 @@ contextBridge.exposeInMainWorld('electronAPI', {
     cancelMarketQuery: (queryKey) => ipcRenderer.invoke('challenges:market-cancel', queryKey),
     openTradeUrl: (url) => ipcRenderer.invoke('challenges:open-trade-url', url),
     teleportToHideout: (payload) => ipcRenderer.invoke('challenges:teleport-hideout', payload),
+    scanAtlasPassives: () => ipcRenderer.invoke('challenges:scan-atlas-passives'),
     onMarketProgress: (callback) => {
       const listener = (_event, payload) => callback(payload)
       ipcRenderer.on('challenges:market-progress', listener)
       return () => ipcRenderer.removeListener('challenges:market-progress', listener)
+    },
+    onAtlasPassivesUpdated: (callback) => {
+      const listener = (_event, payload) => callback(payload)
+      ipcRenderer.on('challenges:atlas-passives-updated', listener)
+      return () => ipcRenderer.removeListener('challenges:atlas-passives-updated', listener)
     }
   },
   // 异界天赋盘纯只读迷你悬浮参考窗

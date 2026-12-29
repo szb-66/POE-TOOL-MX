@@ -1119,7 +1119,13 @@ const mockApi = {
       code: 'ELECTRON_REQUIRED',
       message: '仅 Electron 桌面版支持直接前往卖家藏身处'
     }),
-    onMarketProgress: () => () => {}
+    scanAtlasPassives: () => Promise.resolve({
+      ok: false,
+      code: 'ELECTRON_REQUIRED',
+      message: '仅 Electron 桌面版支持读取本地 Client.txt 中的 /atlaspassives 记录'
+    }),
+    onMarketProgress: () => () => {},
+    onAtlasPassivesUpdated: () => () => {}
   },
   atlasTreeOverlay: {
     open: () => Promise.resolve({ success: true, open: true, opacity: 92, clickThrough: false }),
@@ -1745,7 +1751,13 @@ export const electronApi = isElectron ? {
       code: 'UNAVAILABLE',
       message: '当前版本未启用前往卖家藏身处通道'
     }),
-    onMarketProgress: (callback) => window.electronAPI.challenges?.onMarketProgress?.(callback) || (() => {})
+    scanAtlasPassives: () => window.electronAPI.challenges?.scanAtlasPassives?.() ?? Promise.resolve({
+      ok: false,
+      code: 'UNAVAILABLE',
+      message: '当前版本未启用 /atlaspassives 日志扫描通道'
+    }),
+    onMarketProgress: (callback) => window.electronAPI.challenges?.onMarketProgress?.(callback) || (() => {}),
+    onAtlasPassivesUpdated: (callback) => window.electronAPI.challenges?.onAtlasPassivesUpdated?.(callback) || (() => {})
   },
 
   atlasTreeOverlay: {

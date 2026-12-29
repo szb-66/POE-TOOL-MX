@@ -85,7 +85,9 @@ const MAP_POOL_LABELS = Object.freeze({
   side_area: { zh: '机制专属区域 / 门票首领', en: 'Side Areas / Mechanic Bosses' },
   pinnacle: { zh: '巅峰首领（激活凶险命运）', en: 'Pinnacle Bosses (Grim Fates)' },
   uber_pinnacle: { zh: '85 级终极巅峰首领（激活凶险命运）', en: 'Level 85 Uber Pinnacles (Grim Fates)' },
-  labyrinth: { zh: '帝王迷宫', en: 'Labyrinth' }
+  labyrinth: { zh: '帝王迷宫', en: 'Labyrinth' },
+  maven_invitations: { zh: '特殊贤主之邀', en: 'Special Maven Invitations' },
+  atlas_mixed: { zh: '异界图鉴缺口', en: 'Missing Atlas Objectives' }
 })
 
 function positiveFinite(value) {
@@ -817,7 +819,9 @@ function solveWaveAtlasAndSetup({
     minTier: mapFilter?.minTier ?? 1,
     minAtlasDrops: mapFilter?.minAtlasDrops ?? 0,
     mapPool: mapFilter?.mapPool || 'any',
-    mapPoolLabel: mapPoolLabel(mapFilter?.mapPool || 'any', lang)
+    mapPoolLabel:
+      (lang === 'en' ? mapFilter?.customPoolLabelEn : mapFilter?.customPoolLabelCn) ||
+      mapPoolLabel(mapFilter?.mapPool || 'any', lang)
   }
 
   return { atlasPlan, mapSetup }
@@ -833,6 +837,7 @@ export function buildChallengeGuidePlan({
   atlasGraph = null,
   itemPrices = {},
   atlasBudget = null,
+  atlasProgress = null,
   preferredMechanics = [],
   excludedMechanics = [],
   lang = 'zh',
@@ -844,14 +849,18 @@ export function buildChallengeGuidePlan({
   const mergedByIndex = new Map(mergedResult.challenges.map((c) => [c.index, c]))
 
   const maxTotalPoints = atlasGraph?.totalPoints || 150
+  const atlasProgressTotal = positiveFinite(atlasProgress?.totalPoints)
   let resolvedAtlasBudget = maxTotalPoints
   let budgetSource = 'default'
   if (positiveFinite(atlasBudget) !== null) {
     resolvedAtlasBudget = Math.max(10, Math.min(maxTotalPoints, Math.floor(Number(atlasBudget))))
     budgetSource = 'user'
-  } else if (positiveFinite(mergedResult.syncedAtlasPoints) !== null) {
-    resolvedAtlasBudget = Math.max(10, Math.min(maxTotalPoints, Math.floor(mergedResult.syncedAtlasPoints)))
-    budgetSource = 'synced_challenge_33'
+  } else if (mergedResult.syncedAtlasPoints !== null || atlasProgressTotal !== null) {
+    const bestPts = Math.max(Number(mergedResult.syncedAtlasPoints || 0), Number(atlasProgressTotal || 0))
+    resolvedAtlasBudget = Math.max(10, Math.min(maxTotalPoints, Math.floor(bestPts)))
+    budgetSource = atlasProgressTotal !== null && (mergedResult.syncedAtlasPoints === null || atlasProgressTotal >= mergedResult.syncedAtlasPoints)
+      ? 'atlas_passives_log'
+      : 'synced_challenge_33'
   }
 
   const preferredSet = new Set((preferredMechanics || []).filter(Boolean).map(String))
@@ -1804,7 +1813,7 @@ export function buildChallengeGuidePlan({
     for (const s of targetEntry.subItems || []) coveredSubIds.add(s.id)
   }
 
-  // 4.1 仅剩 #33 异界圆满（#11/#10 已完成后）
+  // 4.1 仅剩 #33 异界圆满（#11/#10 已完成后），结合 /atlaspassives 5 大类明细动态修正进图前提
   if (ch33 && !ch33.completed && !coveredIndices.has(33)) {
     const sub33 = ch33.subItems?.[0]
     const missingPts = Math.max(1, sub33 ? sub33.remaining : ch33.remaining)
@@ -1815,26 +1824,138 @@ export function buildChallengeGuidePlan({
       lang
     })
     markCovered(target33)
+
+    const cats = atlasProgress?.hasData && atlasProgress?.categories ? atlasProgress.categories : null
+    const gapObj = cats ? Math.max(0, (Number(cats.atlasObjectives?.max) || 100) - (Number(cats.atlasObjectives?.current) || 0)) : null
+    const gapUnique = cats ? Math.max(0, (Number(cats.uniqueMaps?.max) || 10) - (Number(cats.uniqueMaps?.current) || 0)) : null
+    const gapNightmare = cats ? Math.max(0, (Number(cats.nightmareMaps?.max) || 5) - (Number(cats.nightmareMaps?.current) || 0)) : null
+    const gapMaven = cats ? Math.max(0, (Number(cats.mavenInvitations?.max) || 17) - (Number(cats.mavenInvitations?.current) || 0)) : null
+    const gapEldritch = cats ? Math.max(0, (Number(cats.eldritchBosses?.max) || 18) - (Number(cats.eldritchBosses?.current) || 0)) : null
+
+    const onlyMavenMissing = Boolean(
+      cats &&
+      gapMaven > 0 &&
+      gapObj === 0 &&
+      gapUnique === 0 &&
+      gapNightmare === 0 &&
+      gapEldritch === 0
+    )
+
+    let cleanupTitleCn = '异界点数收尾：补齐图鉴与贤主邀请'
+    let cleanupTitleEn = 'Atlas Points Cleanup: Remaining Maps & Invitations'
+    let cleanupSubtitleCn = '补齐剩余异界图鉴、传奇图或贤主邀请任务以达成 150 满点'
+    let cleanupSubtitleEn = 'Clear remaining Atlas bonus objectives, Unique maps, and Maven invitations to hit 150 points'
+    let cleanupInfluence = 'any'
+    let cleanupMapFilter = { minTier: 1, minAtlasDrops: 0, mapPool: 'non_unique' }
+    let cleanupHintCn = '检查异界图鉴缺口（非传奇图/传奇图/贤主邀请/终局首领任务）逐一补齐至 150 点'
+    let cleanupHintEn = 'Check missing Atlas bonus objectives (maps, unique maps, Maven invitations, quest bosses) to reach 150 pts'
+    let cleanupObjectives = [
+      buildAtlasObjectiveFromId('map_progression', 100),
+      buildAtlasObjectiveFromId('map_sustain', 80),
+      buildAtlasObjectiveFromId('shrines_utility', 40)
+    ].filter(Boolean)
+    let cleanupEstMaps = Math.max(1, Math.ceil(missingPts / 2))
+
+    if (onlyMavenMissing) {
+      const completedMap = atlasProgress?.completedMavenGroups || {}
+      const specialGroupsTotal = 6
+      const completedSpecialCount = Object.values(completedMap).filter(Boolean).length
+      const incompleteGroupCount = Math.max(1, Math.min(specialGroupsTotal, Math.ceil(gapMaven / 2)))
+      const unwitnessedEstimate = Math.max(1, (specialGroupsTotal - completedSpecialCount) > 0
+        ? Math.min(24, incompleteGroupCount * 4)
+        : incompleteGroupCount * 4)
+      cleanupTitleCn = '异界点数收尾：补齐贤主之邀'
+      cleanupTitleEn = 'Atlas Points Cleanup: Maven Invitations'
+      cleanupSubtitleCn = `当前仅差 ${gapMaven} 点贤主之邀，补齐未见证首领后找藏身处奇拉克免费领邀约`
+      cleanupSubtitleEn = `Only ${gapMaven} Maven invitation pts remaining; witness missing bosses then claim from Kirac`
+      cleanupInfluence = 'maven'
+      cleanupMapFilter = {
+        minTier: 14,
+        minAtlasDrops: 0,
+        mapPool: 'maven_invitations',
+        customPoolLabelCn: `还差 ${gapMaven} 点贤主之邀`,
+        customPoolLabelEn: `${gapMaven} Maven pts left`
+      }
+      cleanupHintCn = '补刷未完成特殊贤主之邀对应地图（开启贤主见证，集齐后找藏身处奇拉克免费领邀约，每组 +2 点）'
+      cleanupHintEn = 'Witness bosses for incomplete special Maven invitations (toggle Maven on Map Device, then claim free invitation from Kirac for +2 pts each)'
+      cleanupObjectives = [
+        buildAtlasObjectiveFromId('destructive_boss', 100),
+        buildAtlasObjectiveFromId('maven_witness', 80),
+        buildAtlasObjectiveFromId('shrines_utility', 40)
+      ].filter(Boolean)
+      cleanupEstMaps = unwitnessedEstimate
+    } else if (cats) {
+      const missingPartsCn = []
+      const missingPartsEn = []
+      if (gapObj > 0) {
+        missingPartsCn.push(`图鉴目标差 ${gapObj}`)
+        missingPartsEn.push(`${gapObj} Atlas`)
+      }
+      if (gapUnique > 0) {
+        missingPartsCn.push(`传奇图差 ${gapUnique}`)
+        missingPartsEn.push(`${gapUnique} Unique`)
+      }
+      if (gapNightmare > 0) {
+        missingPartsCn.push(`梦魇图差 ${gapNightmare}`)
+        missingPartsEn.push(`${gapNightmare} Nightmare`)
+      }
+      if (gapMaven > 0) {
+        missingPartsCn.push(`贤主之邀差 ${gapMaven}`)
+        missingPartsEn.push(`${gapMaven} Maven`)
+      }
+      if (gapEldritch > 0) {
+        missingPartsCn.push(`古神首领差 ${gapEldritch}`)
+        missingPartsEn.push(`${gapEldritch} Pinnacle`)
+      }
+
+      if (missingPartsCn.length > 0) {
+        const soloObj = gapObj > 0 && gapUnique === 0 && gapNightmare === 0 && gapMaven === 0 && gapEldritch === 0
+        const soloUnique = gapUnique > 0 && gapObj === 0 && gapNightmare === 0 && gapMaven === 0 && gapEldritch === 0
+        const soloNightmare = gapNightmare > 0 && gapObj === 0 && gapUnique === 0 && gapMaven === 0 && gapEldritch === 0
+        const soloEldritch = gapEldritch > 0 && gapObj === 0 && gapUnique === 0 && gapNightmare === 0 && gapMaven === 0
+
+        if (soloObj) {
+          cleanupMapFilter = { minTier: 1, minAtlasDrops: 0, mapPool: 'non_unique' }
+        } else if (soloUnique) {
+          cleanupMapFilter = { minTier: 1, minAtlasDrops: 0, mapPool: 'unique_map' }
+        } else if (soloNightmare) {
+          cleanupMapFilter = { minTier: 17, minAtlasDrops: 0, mapPool: 'nightmare' }
+        } else if (soloEldritch) {
+          cleanupMapFilter = { minTier: 16, minAtlasDrops: 0, mapPool: 'pinnacle' }
+        } else {
+          cleanupMapFilter = {
+            minTier: gapMaven > 0 || gapNightmare > 0 ? 14 : 1,
+            minAtlasDrops: 0,
+            mapPool: 'atlas_mixed',
+            customPoolLabelCn: missingPartsCn.join(' · '),
+            customPoolLabelEn: missingPartsEn.join(' · ')
+          }
+        }
+        if (gapMaven > 0 && gapObj === 0) {
+          cleanupInfluence = 'maven'
+        }
+        cleanupHintCn = `按当前缺口补齐：${missingPartsCn.join('、')}（达成 150 满点）`
+        cleanupHintEn = `Complete remaining gaps: ${missingPartsEn.join(', ')} to reach 150 pts`
+        cleanupEstMaps = Math.max(1, (gapObj || 0) + (gapUnique || 0) + (gapNightmare || 0) + Math.ceil((gapMaven || 0) / 2) * 3 + Math.ceil((gapEldritch || 0) / 2))
+      }
+    }
+
     pushWave({
       id: 'wave_cleanup_atlas_33',
       stageType: 'atlas_progression',
       difficulty: 2,
-      titleCn: '异界点数收尾：补齐图鉴与贤主邀请',
-      titleEn: 'Atlas Points Cleanup: Remaining Maps & Invitations',
-      subtitleCn: '补齐剩余异界图鉴、传奇图或贤主邀请任务以达成 150 满点',
-      subtitleEn: 'Clear remaining Atlas bonus objectives, Unique maps, and Maven invitations to hit 150 points',
-      estimatedMaps: Math.max(1, Math.ceil(missingPts / 2)),
+      titleCn: cleanupTitleCn,
+      titleEn: cleanupTitleEn,
+      subtitleCn: cleanupSubtitleCn,
+      subtitleEn: cleanupSubtitleEn,
+      estimatedMaps: cleanupEstMaps,
       targets: [target33],
-      objectives: [
-        buildAtlasObjectiveFromId('map_progression', 100),
-        buildAtlasObjectiveFromId('map_sustain', 80),
-        buildAtlasObjectiveFromId('shrines_utility', 40)
-      ].filter(Boolean),
+      objectives: cleanupObjectives,
       threadSpecs: [],
-      influence: 'any',
-      mapFilter: { minTier: 1, minAtlasDrops: 0, mapPool: 'non_unique' },
-      mapHintCn: '检查异界图鉴缺口（非传奇图/传奇图/贤主邀请/终局首领任务）逐一补齐至 150 点',
-      mapHintEn: 'Check missing Atlas bonus objectives (maps, unique maps, Maven invitations, quest bosses) to reach 150 pts'
+      influence: cleanupInfluence,
+      mapFilter: cleanupMapFilter,
+      mapHintCn: cleanupHintCn,
+      mapHintEn: cleanupHintEn
     })
   }
 

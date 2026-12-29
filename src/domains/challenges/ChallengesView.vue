@@ -206,6 +206,11 @@ const syncButtonText = computed(() => {
 })
 
 const budgetTooltip = computed(() => {
+  if (store.summary.budgetSource === 'atlas_passives_log') {
+    return isEn.value
+      ? 'Auto-filled from /atlaspassives log (editable)'
+      : '已自动读取游戏日志 /atlaspassives 异界点数，可手动调整'
+  }
   if (store.summary.budgetSource === 'synced_challenge_33') {
     return isEn.value
       ? 'Auto-filled from #33 synced Atlas points (editable)'
@@ -297,7 +302,16 @@ async function handleCopyUrl(wave) {
 }
 
 onMounted(() => {
-  store.initMarketProgressListener()
+  store.initMarketProgressListener({
+    onAtlasPassivesApplied: (data) => {
+      const maven = data?.categories?.mavenInvitations
+      ElMessage.success(
+        isEn.value
+          ? `Auto-synced /atlaspassives: ${data.totalPoints}/${data.maxTotalPoints || 150} pts (Maven ${maven?.current ?? 0}/${maven?.max ?? 17})`
+          : `已从游戏日志自动同步异界点数：${data.totalPoints}/${data.maxTotalPoints || 150}（贤主之邀 ${maven?.current ?? 0}/${maven?.max ?? 17}）`
+      )
+    }
+  })
   void store.ensureLoaded()
 })
 

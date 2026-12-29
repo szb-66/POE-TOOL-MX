@@ -479,8 +479,11 @@
               </div>
             </div>
 
-            <!-- Boss 多门票子行（#28 / #34 / #39） -->
-            <div v-if="Array.isArray(item.tickets) && item.tickets.length > 0" class="ticket-sublist">
+            <!-- Boss 多门票子行（#28 / #34 / #39 / 恐惧多碎片首领；单门票已提至主行避免重复） -->
+            <div
+              v-if="Array.isArray(item.tickets) && item.tickets.length > 0 && !(effectiveStrategyId === 'maven_invitation_missing' && item.tickets.length === 1)"
+              class="ticket-sublist"
+            >
               <div
                 v-for="t in item.tickets"
                 :key="`${item.subId}:${t.itemKey}`"
@@ -852,6 +855,18 @@ const pickSummaryLine = computed(() => {
       ? `Instant local ranking · need ${res.neededCount} more currencies (0 official API requests).`
       : `本地行情 0 请求秒排 · 还需补 ${res.neededCount} 种通货（点击「市集 ↗」直达）`
   }
+  if (effectiveStrategyId.value === 'maven_invitation_missing') {
+    const count = Number(res.missingCount) || 0
+    const total = res.totalEstimatedChaos != null ? `~${formatChaos(res.totalEstimatedChaos)} C` : ''
+    if (isEn.value) {
+      return total
+        ? `${count} missing target(s) · Est. total ${total} (claim free invitation from Kirac after witnessing)`
+        : `${count} missing target(s) · Claim free invitation from Kirac after witnessing`
+    }
+    return total
+      ? `本组未见证 ${count} 项 · 实价预估合计 ${total}（集齐见证后找藏身处奇拉克免费领邀约）`
+      : `本组未见证 ${count} 项（集齐见证后找藏身处奇拉克免费领邀约）`
+  }
   return ''
 })
 
@@ -919,7 +934,7 @@ function itemExtraMeta(item) {
       ? `${item.stackSize}/set · 15 sets ~${formatChaos(x15)}C`
       : `${item.stackSize}张/套 · 15套 ~${formatChaos(x15)}C`
   }
-  if (item.quantity > 1 && effectiveStrategyId.value === 'ch25_tainted_currency') {
+  if (item.quantity > 1 && (effectiveStrategyId.value === 'ch25_tainted_currency' || effectiveStrategyId.value === 'maven_invitation_missing')) {
     const unit = item.unitChaos ?? item.l1UnitChaos
     return unit != null ? `×${item.quantity}（单价 ${formatChaos(unit)}C）` : `×${item.quantity}`
   }
@@ -994,13 +1009,23 @@ async function handleOpenUrl(url) {
   }
 }
 
+function buildCarryoverOptions() {
+  const opts = {}
+  if (entry.value?.specificInfluence) opts.specificInfluence = entry.value.specificInfluence
+  if (entry.value?.groupId) opts.groupId = entry.value.groupId
+  if (Array.isArray(entry.value?.missingTargetIds) && entry.value.missingTargetIds.length > 0) {
+    opts.missingTargetIds = entry.value.missingTargetIds
+  }
+  return opts
+}
+
 function handleRetryOrResume() {
   if (retryCountdownSec.value > 0) return
   void store.runMarketQuery({
     strategyId: effectiveStrategyId.value,
     specId: effectiveSpecId.value,
     queryKey: props.queryKey,
-    options: entry.value?.specificInfluence ? { specificInfluence: entry.value.specificInfluence } : {},
+    options: buildCarryoverOptions(),
     forceRefresh: false
   })
 }
@@ -1010,7 +1035,7 @@ function handleRefresh() {
     strategyId: effectiveStrategyId.value,
     specId: effectiveSpecId.value,
     queryKey: props.queryKey,
-    options: entry.value?.specificInfluence ? { specificInfluence: entry.value.specificInfluence } : {},
+    options: buildCarryoverOptions(),
     forceRefresh: true
   })
 }

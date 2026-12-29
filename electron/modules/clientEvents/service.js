@@ -1,11 +1,14 @@
 import { createHash, randomUUID } from 'node:crypto'
 import path from 'node:path'
-import { stat } from 'node:fs/promises'
+import { open, stat } from 'node:fs/promises'
 import { ClientLogTailer } from './tailer.js'
 import { parseClientLogLine } from './parser.js'
 import { ProcessProbeError } from './processDetection.js'
+import { buildAtlasPassivesSnapshot, parseLatestAtlasPassivesFromLogText } from '../../../shared/atlasPassivesParser.js'
 
 export const DEFAULT_PROCESS_POLL_INTERVAL_MS = 4000
+export const ATLAS_PASSIVES_FLUSH_DEBOUNCE_MS = 200
+export const ATLAS_PASSIVES_SCAN_MAX_BYTES = 4 * 1024 * 1024
 
 export class ClientEventsService {
   constructor({ settings, selectFile, detectPath = async () => '', processProvider = null, processPresenceProvider = async () => null, onStop = null, Tailer = ClientLogTailer, now = () => new Date().toISOString(), trace = null, logger = null, detectRetryIntervalMs = 5000, processPollIntervalMs = DEFAULT_PROCESS_POLL_INTERVAL_MS } = {}) {
@@ -45,6 +48,118 @@ export class ClientEventsService {
     this.status = { enabled: false, logPath: '', state: 'stopped', gameState: 'unknown', gameStateReason: null, processProbeState: 'unknown', error: '', events: [] }
     this.listeners = new Set()
     this.eventListeners = new Set()
+    this.atlasPassivesBuffer = null
+    this.atlasPassivesTimer = null
+  }
+  clearAtlasPassivesBuffer() {
+    if (this.atlasPassivesTimer) clearTimeout(this.atlasPassivesTimer)
+    this.atlasPassivesTimer = null
+    this.atlasPassivesBuffer = null
+  }
+  flushAtlasPassivesBuffer() {
+    if (this.atlasPassivesTimer) clearTimeout(this.atlasPassivesTimer)
+    this.atlasPassivesTimer = null
+    const buffered = this.atlasPassivesBuffer
+    this.atlasPassivesBuffer = null
+    if (!buffered || !buffered.items?.length) return null
+    const snapshot = buildAtlasPassivesSnapshot(buffered.items)
+    if (!snapshot) return null
+    const payload = {
+      type: 'atlas-passives',
+      logTime: snapshot.logTime,
+      data: snapshot,
+      ...buffered.details
+    }
+    this.push(payload)
+    return payload
+  }
+  acceptAtlasPassivesLine(atlasLine, details = {}) {
+    if (!atlasLine) return
+    if (atlasLine.kind === 'header') {
+      this.flushAtlasPassivesBuffer()
+      this.atlasPassivesBuffer = {
+        pid: atlasLine.pid ?? null,
+        items: [atlasLine],
+        details
+      }
+    } else if (this.atlasPassivesBuffer) {
+      const samePid =
+        this.atlasPassivesBuffer.pid === null ||
+        atlasLine.pid === null ||
+        this.atlasPassivesBuffer.pid === atlasLine.pid
+      if (!samePid) {
+        this.flushAtlasPassivesBuffer()
+        return
+      }
+      this.atlasPassivesBuffer.items.push(atlasLine)
+    } else {
+      return
+    }
+    if (this.atlasPassivesTimer) clearTimeout(this.atlasPassivesTimer)
+    this.atlasPassivesTimer = setTimeout(() => {
+      this.flushAtlasPassivesBuffer()
+    }, ATLAS_PASSIVES_FLUSH_DEBOUNCE_MS)
+    this.atlasPassivesTimer.unref?.()
+  }
+  async scanLatestAtlasPassives({ maxBytes = ATLAS_PASSIVES_SCAN_MAX_BYTES } = {}) {
+    let targetPath = await this.validateLogFile(this.status.logPath)
+    if (!targetPath && this.settings?.get) {
+      try {
+        const stored = await this.settings.get()
+        targetPath = await this.validateLogFile(stored?.logPath)
+      } catch {
+        targetPath = ''
+      }
+    }
+    if (!targetPath && typeof this.detectPath === 'function') {
+      try {
+        targetPath = await this.validateLogFile(await this.detectPath())
+      } catch {
+        targetPath = ''
+      }
+    }
+    if (!targetPath) {
+      return {
+        ok: false,
+        code: 'LOG_NOT_FOUND',
+        message: '未定位到游戏 Client.txt 日志文件，请先启动游戏或在设置中选择 Client.txt'
+      }
+    }
+    const safeMax = Math.max(64 * 1024, Math.min(16 * 1024 * 1024, Number(maxBytes) || ATLAS_PASSIVES_SCAN_MAX_BYTES))
+    let fh = null
+    try {
+      const info = await stat(targetPath)
+      const readLen = Math.min(info.size, safeMax)
+      const startPos = Math.max(0, info.size - readLen)
+      fh = await open(targetPath, 'r')
+      const buf = Buffer.alloc(readLen)
+      const { bytesRead } = await fh.read(buf, 0, readLen, startPos)
+      const rawText = buf.subarray(0, bytesRead).toString('utf8')
+      const parsed = parseLatestAtlasPassivesFromLogText(rawText)
+      if (!parsed) {
+        return {
+          ok: false,
+          code: 'NOT_FOUND',
+          logPath: targetPath,
+          message: '未在日志末尾找到 /atlaspassives 记录，请在游戏聊天框输入 /atlaspassives 后重试'
+        }
+      }
+      return {
+        ok: true,
+        logPath: targetPath,
+        data: parsed,
+        scannedAt: this.now()
+      }
+    } catch (error) {
+      return {
+        ok: false,
+        code: 'READ_FAILED',
+        logPath: targetPath,
+        message: `读取游戏日志失败：${error?.message || '无法访问 Client.txt'}`
+      }
+    } finally {
+      try { await fh?.close?.() } catch { /* ignore */ }
+    }
   }
   snapshot() { return structuredClone({ ...this.status, events: this.events }) }
   publish() { const value = this.snapshot(); for (const listener of this.listeners) listener(value); return value }
@@ -252,6 +367,10 @@ export class ClientEventsService {
     const details = metadata.sourceId ? this.eventMetadata(metadata, parsedPid || this.processId) : { processId: parsedPid || null }
     if (details.eventId && this.seen.has(details.eventId)) return
     if (details.eventId) { this.seen.add(details.eventId); if (this.seen.size > 4096) this.seen.delete(this.seen.values().next().value) }
+    if (event.type === 'atlas-passives-line') {
+      this.acceptAtlasPassivesLine(event.atlasLine, details)
+      return
+    }
     if (event.type === 'game-state' && event.reason === 'area-loading') this.context = null
     this.push({ ...event, ...details })
     // Client.txt 出现新进程或未知会话 PID 时立即触发轻量进程核验，无需等待常规轮询周期
@@ -674,6 +793,7 @@ export class ClientEventsService {
     this.detectRequest = null
     this.probeErrors.clear()
     this.clearDetectTimer()
+    this.clearAtlasPassivesBuffer()
     if (this.processTimer) clearTimeout(this.processTimer)
     this.processTimer = null; this.processId = null
     this.tailer?.stop(); this.tailer = null

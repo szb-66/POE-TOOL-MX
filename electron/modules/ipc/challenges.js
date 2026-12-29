@@ -5,8 +5,49 @@ import { ipcMain } from 'electron'
 
 export function registerChallengeHandlers(
   challengeSyncService,
-  { marketQueryService = null, getMainWindow = null } = {}
+  { marketQueryService = null, clientEvents = null, getMainWindow = null } = {}
 ) {
+  const sendToMain = (channel, payload) => {
+    try {
+      const win = typeof getMainWindow === 'function' ? getMainWindow() : null
+      if (win && !win.isDestroyed?.()) {
+        win.webContents?.send?.(channel, payload)
+      }
+    } catch {
+      // 窗口已销毁时静默忽略推送
+    }
+  }
+
+  if (clientEvents && typeof clientEvents.onEvent === 'function') {
+    clientEvents.onEvent((event) => {
+      if (event?.type === 'atlas-passives' && event.data) {
+        sendToMain('challenges:atlas-passives-updated', {
+          data: event.data,
+          receivedAt: event.receivedAt || new Date().toISOString()
+        })
+      }
+    })
+  }
+
+  ipcMain.handle('challenges:scan-atlas-passives', async () => {
+    try {
+      if (!clientEvents || typeof clientEvents.scanLatestAtlasPassives !== 'function') {
+        return {
+          ok: false,
+          code: 'CLIENT_EVENTS_UNAVAILABLE',
+          message: '日志服务未启用，无法读取 Client.txt'
+        }
+      }
+      return await clientEvents.scanLatestAtlasPassives()
+    } catch (error) {
+      return {
+        ok: false,
+        code: 'SCAN_ERROR',
+        message: error?.message || '读取 /atlaspassives 日志失败'
+      }
+    }
+  })
+
   if (challengeSyncService) {
     ipcMain.handle('challenges:sync', async (_event, options = {}) => {
       try {
@@ -29,14 +70,7 @@ export function registerChallengeHandlers(
   if (!marketQueryService) return
 
   const emitProgress = (payload) => {
-    try {
-      const win = typeof getMainWindow === 'function' ? getMainWindow() : null
-      if (win && !win.isDestroyed?.()) {
-        win.webContents?.send?.('challenges:market-progress', payload)
-      }
-    } catch {
-      // 窗口已销毁时静默忽略进度推送
-    }
+    sendToMain('challenges:market-progress', payload)
   }
 
   ipcMain.handle('challenges:market-l1', async (_event, options = {}) => {

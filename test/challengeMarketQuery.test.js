@@ -17,6 +17,7 @@ import {
   CH28_LEAGUE_BOSSES,
   CH34_PINNACLE_BOSSES,
   CH39_UBER_BOSSES,
+  MAVEN_INVITATION_GROUPS,
   CHALLENGE_ITEM_SPECS,
   findChallengeItemSpec,
   getMarketSpecForSubItem,
@@ -1292,6 +1293,21 @@ test('双服官方交易目录静态交叉校验：全部策略与单品 100% �
   assert.equal(specCh38?.typeCn, '诅咒宝宝')
   assert.equal(specCh38?.typeEn, 'Cursed Poppet')
   assert.equal(specCh38?.exchangeSlug, 'cursed-poppet')
+
+  // Item 673 新增 7 项贤主之邀规格（4 遥远回忆传奇图 + 3 回忆通货）与 6 组 24 项完整性核验
+  assert.equal(MAVEN_INVITATION_GROUPS.length, 6)
+  for (const dmId of ['maven:distant_rewritten', 'maven:distant_augmented', 'maven:distant_altered', 'maven:distant_twisted']) {
+    const dmSpec = findChallengeItemSpec(dmId)
+    assert.equal(dmSpec?.rarity, 'unique')
+    assert.equal(dmSpec?.category, 'map')
+    assert.ok(dmSpec?.exchangeSlug)
+  }
+  for (const memId of ['maven:memory_loneliness', 'maven:memory_trauma', 'maven:memory_reverence']) {
+    const memSpec = findChallengeItemSpec(memId)
+    assert.equal(memSpec?.category, 'currency')
+    assert.equal(memSpec?.preferExchangeUrl, true)
+    assert.ok(memSpec?.exchangeSlug)
+  }
 
   // 1. 遍历全部 CHALLENGE_ITEM_SPECS
   for (const spec of Object.values(CHALLENGE_ITEM_SPECS)) {

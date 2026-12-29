@@ -109,6 +109,13 @@
             @open-login="emit('open-login')"
           />
 
+          <ChallengeAtlasProgressPanel
+            v-if="ch.index === 33"
+            scope="list"
+            compact
+            @open-login="emit('open-login')"
+          />
+
           <div v-if="ch.subItems.length > 0" class="challenge-sublist">
             <div
               v-for="sub in ch.subItems"
@@ -196,6 +203,7 @@ import { ArrowRight, RefreshLeft, Search } from '@element-plus/icons-vue'
 import { useChallengesStore } from '@/stores/challenges.js'
 import { getChallengeHeaderMarketAction, getSubItemMarketAction } from '../marketActions.js'
 import ChallengeMarketResultPanel from './ChallengeMarketResultPanel.vue'
+import ChallengeAtlasProgressPanel from './ChallengeAtlasProgressPanel.vue'
 
 const emit = defineEmits(['open-login'])
 

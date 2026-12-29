@@ -1,4 +1,5 @@
 import { classifyArea } from '../../../shared/mapTrackerAreaCatalog.js'
+import { parseAtlasPassivesLine } from '../../../shared/atlasPassivesParser.js'
 
 function logTime(line) {
   const match = String(line).match(/^(\d{4}\/\d{2}\/\d{2} \d{2}:\d{2}:\d{2})/)
@@ -13,6 +14,15 @@ export function mapTierFromAreaLevel(level) {
 export function parseClientLogLine(line) {
   const text = String(line || '')
   const timestamp = logTime(text)
+  // 严格锚定引擎系统冒号行识别 /atlaspassives（置于冒号聊天过滤前，严防玩家聊天伪造）
+  const atlasLine = parseAtlasPassivesLine(text)
+  if (atlasLine) {
+    return {
+      type: 'atlas-passives-line',
+      logTime: atlasLine.logTime || timestamp,
+      atlasLine
+    }
+  }
   // Anchor to the system message body: player chat may quote these exact words.
   const system = text.match(/^\d{4}\/\d{2}\/\d{2} \d{2}:\d{2}:\d{2} .*?\[(?:INFO|DEBUG) Client(?: \d+)?\]\s+(.*)$/)?.[1]
   if (system?.startsWith('Abnormal disconnect:') || /^Disconnected from server\b/.test(system || '')) {
