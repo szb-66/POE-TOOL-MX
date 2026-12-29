@@ -496,17 +496,22 @@ test('静态防漂移：全量 Boss 物品在 3.30 双服官方交易目录中 1
 
   assert.deepEqual(failures, [], `存在名称/底材漂移项：\n${failures.join('\n')}`)
 
-  // 专项校验 5 张 T17 梦魇地图：双服 Trade 查询统一为 3.30 底材 + map_tier=17，且 L1 价格库可命中梦魇地图
+  // 专项校验 5 张 T17 梦魇地图：
+  // 1) 3.30 异界改版后底材统一为「梦魇地图 / Nightmare Map」且无 Map Tier 属性，
+  //    双服官方市集核价严禁携带 map_filters.map_tier=17，统一使用 category=map + corrupted=false + price=chaos_divine + collapse=true；
+  // 2) 双服 L1 价格库同时兼容 3.30 无 mapTier（null/0）及众包/exactByName 多形态，且不受低样本旧 t17 或 T16 普通图干扰。
   const itemsByKey = new Map(collectCatalogPricingItems().map((i) => [i.itemKey, i]))
   const intlNightmareCatalog = buildPriceCatalog({
     league: 'Covens',
     provider: 'poe.ninja',
     chaosPerDivine: 200,
     stashEntries: [
-      { kind: 'map', name: 'Nightmare Map', baseType: 'Nightmare Map', mapTier: 17, chaosValue: 135, listingCount: 99, corrupted: false }
+      { kind: 'map', name: 'Nightmare Map', baseType: '', mapTier: null, chaosValue: 35, listingCount: 43187, corrupted: false },
+      { kind: 'map', name: 'Nightmare Map', baseType: 'Nightmare Map', mapTier: 17, chaosValue: 180, listingCount: 2, corrupted: false },
+      { kind: 'map', name: 'Nightmare Map', baseType: 'Nightmare Map', mapTier: 16, chaosValue: 5, listingCount: 99999, corrupted: false }
     ]
   })
-  const cnNightmareCatalog = buildCnPriceCatalogFromSnapshot({
+  const cnNightmareCurrencyCatalog = buildCnPriceCatalogFromSnapshot({
     schemaVersion: 1,
     generatedAt: '2026-12-28T10:00:00.000Z',
     currency: {
@@ -519,19 +524,106 @@ test('静态防漂移：全量 Boss 物品在 3.30 双服官方交易目录中 1
     },
     itemsByLeague: {}
   }, { league: 'S31赛季' })
+  const cnNightmareCrowdsourcedCatalog = buildCnPriceCatalogFromSnapshot({
+    schemaVersion: 1,
+    generatedAt: '2026-12-29T10:00:00.000Z',
+    currency: {
+      scope: 'current_challenge',
+      divineChaosRate: 336,
+      items: [{ name: '神圣石', engname: 'Divine Orb', chaos: 336 }]
+    },
+    itemsByLeague: {
+      'S31赛季': {
+        entries: [
+          {
+            key: 'map:normal:梦魇地图:t0',
+            kind: 'map',
+            category: 'map',
+            name: '梦魇地图',
+            baseType: '梦魇地图',
+            mapTier: null,
+            corrupted: false,
+            chaos: 125,
+            samples: 18
+          }
+        ]
+      }
+    }
+  }, { league: 'S31赛季' })
 
-  for (const key of ['map:ziggurat', 'map:abomination', 'map:citadel', 'map:sanctuary', 'map:fortress']) {
+  const t17Keys = ['map:ziggurat', 'map:abomination', 'map:citadel', 'map:sanctuary', 'map:fortress']
+  for (const key of t17Keys) {
     const item = itemsByKey.get(key)
     assert.ok(item, `缺少 T17 条目 ${key}`)
     const cnQ = buildBossItemTradeQuery(item, { serverId: 'cn' }).query
     const intlQ = buildBossItemTradeQuery(item, { serverId: 'international' }).query
+    assert.equal(cnQ.status.option, 'securable', `${key} 国服 status 应为 securable`)
+    assert.equal(intlQ.status.option, 'available', `${key} 国际服 status 应为 available`)
     assert.equal(cnQ.type, '梦魇地图', `${key} 国服 query.type 应为梦魇地图`)
     assert.equal(intlQ.type, 'Nightmare Map', `${key} 国际服 query.type 应为 Nightmare Map`)
-    assert.deepEqual(cnQ.filters.map_filters.filters.map_tier, { min: 17, max: 17 })
-    assert.deepEqual(intlQ.filters.map_filters.filters.map_tier, { min: 17, max: 17 })
-    assert.equal(matchCatalogPriceForItem(item, intlNightmareCatalog, { serverId: 'international' })?.chaosValue, 135)
-    assert.equal(matchCatalogPriceForItem(item, cnNightmareCatalog, { serverId: 'cn' })?.chaosValue, 180)
+    assert.equal(cnQ.filters.map_filters?.filters?.map_tier, undefined, `${key} 国服 3.30 梦魇地图严禁传 map_tier=17 导致 0 单`)
+    assert.equal(intlQ.filters.map_filters?.filters?.map_tier, undefined, `${key} 国际服 3.30 梦魇地图严禁传 map_tier=17 导致 0 单`)
+    assert.equal(cnQ.filters.type_filters?.filters?.category?.option, 'map')
+    assert.equal(intlQ.filters.type_filters?.filters?.category?.option, 'map')
+    assert.equal(cnQ.filters.misc_filters?.filters?.corrupted?.option, 'false')
+    assert.equal(intlQ.filters.misc_filters?.filters?.corrupted?.option, 'false')
+    assert.equal(cnQ.filters.trade_filters?.filters?.price?.option, 'chaos_divine')
+    assert.equal(intlQ.filters.trade_filters?.filters?.price?.option, 'chaos_divine')
+    assert.equal(cnQ.filters.trade_filters?.filters?.collapse?.option, 'true')
+    assert.equal(intlQ.filters.trade_filters?.filters?.collapse?.option, 'true')
+    // 国际服 3.30 poe.ninja (mapTier=null, 高样本 43187) 优先于旧低样本 t17 并排除 T16
+    assert.equal(matchCatalogPriceForItem(item, intlNightmareCatalog, { serverId: 'international' })?.chaosValue, 35)
+    // 国服通货表与国服 S31 众包表（无 mapTier）均 100% 命中全部 5 张 T17
+    assert.equal(matchCatalogPriceForItem(item, cnNightmareCurrencyCatalog, { serverId: 'cn' })?.chaosValue, 180)
+    assert.equal(matchCatalogPriceForItem(item, cnNightmareCrowdsourcedCatalog, { serverId: 'cn' })?.chaosValue, 125)
   }
+
+  // 常规门票（邀请 / 传奇地图 / 碎片）也必须限定 chaos_divine 与 collapse=true，避免幻色石/单卖家钓鱼单导致换算失败
+  for (const [key, expectedCn, expectedIntl] of [
+    ['exact:screaming-invitation', { type: '咆哮的邀请' }, { type: 'Screaming Invitation' }],
+    ['exact:incandescent-invitation', { type: '炽焰的邀请' }, { type: 'Incandescent Invitation' }],
+    ['unique_map:cortex', { name: '脑层' }, { name: 'Cortex' }],
+    ['exact:the-mavens-writ', { type: '贤主敕令' }, { type: "The Maven's Writ" }]
+  ]) {
+    const item = itemsByKey.get(key)
+    const cnQ = buildBossItemTradeQuery(item, { serverId: 'cn' }).query
+    const intlQ = buildBossItemTradeQuery(item, { serverId: 'international' }).query
+    if (expectedCn.type) assert.equal(cnQ.type, expectedCn.type)
+    if (expectedCn.name) {
+      assert.equal(cnQ.name, expectedCn.name)
+      assert.equal(cnQ.type, undefined, `${key} 传奇地图不应附加 type=地图 导致官方市集返回 0 单`)
+    }
+    if (expectedIntl.type) assert.equal(intlQ.type, expectedIntl.type)
+    if (expectedIntl.name) {
+      assert.equal(intlQ.name, expectedIntl.name)
+      assert.equal(intlQ.type, undefined)
+    }
+    assert.equal(cnQ.filters.trade_filters?.filters?.price?.option, 'chaos_divine')
+    assert.equal(cnQ.filters.trade_filters?.filters?.collapse?.option, 'true')
+    assert.equal(intlQ.filters.trade_filters?.filters?.price?.option, 'chaos_divine')
+    assert.equal(intlQ.filters.trade_filters?.filters?.collapse?.option, 'true')
+  }
+
+  // 专项校验全部 36 个 Boss 变体的全部门票在双服官方交易目录中均真实存在
+  assert.equal(variants.length, 36, '应覆盖全部 36 个 Boss 变体')
+  const ticketFailures = []
+  for (const variant of variants) {
+    for (const ticketItem of variant.tickets) {
+      for (const [label, serverId, lookup] of [
+        ['CN', 'cn', cnLookup],
+        ['INTL', 'international', intlLookup]
+      ]) {
+        const { query } = buildBossItemTradeQuery(ticketItem, { serverId })
+        const ok = query.name
+          ? lookup.names.has(query.name)
+          : (lookup.baseTypes.has(query.type) || lookup.currencyLabels.has(query.type))
+        if (!ok) {
+          ticketFailures.push(`[${label}] ${variant.id} / ${ticketItem.itemKey}: ${JSON.stringify({ name: query.name, type: query.type })}`)
+        }
+      }
+    }
+  }
+  assert.deepEqual(ticketFailures, [], `存在未在官方目录命中的 Boss 门票：\n${ticketFailures.join('\n')}`)
 
   // 专项校验佐拉斯专属盲盒珠宝（再造恶意 / Reclaimed Malevolence）
   const zorathJewel = itemsByKey.get('unid:reclaimed-malevolence')
@@ -1222,4 +1314,94 @@ test('P1-1 回归：注入 uniqueItemImages 后刷新彻底失败不污染 price
   assert.match(panelSrc, /evaluateBossSnapshotUpdate/)
   assert.match(panelSrc, /hasPricedBossEntries\(priceMap\)/)
   assert.doesNotMatch(panelSrc, /const hadExistingPrices = Object\.keys\(priceMap\)\.length > 0/)
+})
+
+test('T17 梦魇地图核价全链路：单次核价去掉 map_tier 并同步 5 张 T17 缓存、众包上报 t0 且不掉图标', async () => {
+  const capturedPayloads = []
+  const recordedObservations = []
+  let searchCalls = 0
+  const mockTradeClient = {
+    getRecommendedDelayMs: () => 0,
+    search: async (league, payload) => {
+      searchCalls += 1
+      capturedPayloads.push({ league, payload })
+      return { id: 'q-t17', total: 240, result: ['id1', 'id2', 'id3'] }
+    },
+    fetch: async () => ({
+      result: [
+        { id: 'id1', item: { icon: '' }, listing: { price: { amount: 110, currency: 'chaos' }, account: { name: 'seller1' } } },
+        { id: 'id2', item: { icon: '' }, listing: { price: { amount: 120, currency: 'chaos' }, account: { name: 'seller2' } } },
+        { id: 'id3', item: { icon: '' }, listing: { price: { amount: 130, currency: 'chaos' }, account: { name: 'seller3' } } }
+      ]
+    })
+  }
+
+  const service = new BossProfitService({
+    server: { id: 'cn' },
+    tradeClient: mockTradeClient,
+    auth: { getStatus: () => ({ authenticated: true, league: 'S31赛季', accountName: 'myAcc' }) },
+    getLeague: () => 'S31赛季',
+    observationReporter: {
+      recordDirectObservation: (obs) => recordedObservations.push(obs)
+    },
+    waitImpl: async () => {}
+  })
+
+  // 点击「上古堡垒 (T17)」单行核价：只发起 1 次官方搜索，且载荷不含 map_tier
+  const res = await service.checkMarketPrices({
+    itemKeys: ['map:fortress'],
+    chaosPerDivine: 336,
+    force: true
+  })
+  assert.equal(searchCalls, 1)
+  assert.equal(res.checkedCount, 1)
+  assert.equal(capturedPayloads.length, 1)
+  assert.equal(capturedPayloads[0].payload.query.type, '梦魇地图')
+  assert.equal(capturedPayloads[0].payload.query.filters.map_filters, undefined)
+  assert.equal(capturedPayloads[0].payload.query.filters.type_filters.filters.category.option, 'map')
+  assert.equal(capturedPayloads[0].payload.query.filters.misc_filters.filters.corrupted.option, 'false')
+  assert.equal(capturedPayloads[0].payload.query.filters.trade_filters.filters.price.option, 'chaos_divine')
+  assert.equal(capturedPayloads[0].payload.query.filters.trade_filters.filters.collapse.option, 'true')
+
+  // 全部 5 张 T17 共享同一梦魇地图实价（120 C），且后续再查其余 T17 直接命中 30 分钟缓存不再发请求
+  const t17Keys = ['map:ziggurat', 'map:abomination', 'map:citadel', 'map:sanctuary', 'map:fortress']
+  for (const key of t17Keys) {
+    assert.equal(res.prices[key]?.chaosValue, 120, `${key} 应同步拿到梦魇地图实价 120C`)
+    assert.equal(res.prices[key]?.source, 'trade')
+  }
+
+  const cachedZiggurat = await service.checkMarketPrices({
+    itemKeys: ['map:ziggurat'],
+    chaosPerDivine: 336,
+    force: false
+  })
+  assert.equal(searchCalls, 1, '同底材 T17 命中共享缓存，不应重复请求官方市集')
+  assert.equal(cachedZiggurat.cachedCount, 1)
+  assert.equal(cachedZiggurat.prices['map:ziggurat']?.chaosValue, 120)
+
+  // 众包上报应使用 3.30 真实无 tier 梦魇地图（map:normal:梦魇地图:t0）
+  assert.equal(recordedObservations.length, 1)
+  assert.equal(recordedObservations[0].candidate.kind, 'map')
+  assert.equal(recordedObservations[0].candidate.name, '梦魇地图')
+  assert.equal(recordedObservations[0].candidate.baseType, '梦魇地图')
+  assert.equal(recordedObservations[0].candidate.mapTier, null)
+  assert.equal(recordedObservations[0].candidate.itemKey, 'map:normal:梦魇地图:t0')
+
+  // 5 张 T17 独立本地图腾图标全部保留不掉图
+  const rows = calculateAllBossProfits(BOSS_PROFIT_CATALOG, {
+    priceMap: res.prices,
+    chaosPerDivine: 336
+  })
+  for (const [variantId, ticketKey] of [
+    ['t17-ziggurat:normal', 'map:ziggurat'],
+    ['t17-abomination:normal', 'map:abomination'],
+    ['t17-citadel:normal', 'map:citadel'],
+    ['t17-sanctuary:normal', 'map:sanctuary'],
+    ['t17-fortress:normal', 'map:fortress']
+  ]) {
+    const row = rows.find((r) => r.id === variantId)
+    assert.equal(row.ticketCostChaos, 120, `${variantId} 门票成本应同步更新为 120C`)
+    assert.equal(resolveBossPrimaryTicketIcon(row), BOSS_PROFIT_LOCAL_ICON_MAP[ticketKey])
+    assert.equal(resolveBossItemIcon(row.tickets[0]), BOSS_PROFIT_LOCAL_ICON_MAP[ticketKey])
+  }
 })

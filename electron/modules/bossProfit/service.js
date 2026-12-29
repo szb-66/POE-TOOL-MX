@@ -190,7 +190,15 @@ export function matchCatalogPriceForItem(item, catalog, { serverId = 'cn' } = {}
   }
 
   if (policy === 'catalog_exact') {
-    for (const key of candidates) {
+    const lookupKeys = item.tradeFilter?.kind === 'map_t17'
+      ? [...new Set([
+          ...candidates,
+          normalizeNameKey(item.baseTypeEn),
+          normalizeNameKey(item.baseTypeCn)
+        ].filter(Boolean))]
+      : candidates
+
+    for (const key of lookupKeys) {
       if (exactByName[key]) {
         const hit = formatHit(exactByName[key])
         if (hit) return hit
@@ -208,12 +216,18 @@ export function matchCatalogPriceForItem(item, catalog, { serverId = 'cn' } = {}
       }
     }
     if (item.tradeFilter?.kind === 'map_t17') {
-      for (const key of candidates) {
+      for (const key of lookupKeys) {
         const list = maps[key]
         if (Array.isArray(list) && list.length) {
-          const t17 = list.filter((e) => Number(e.mapTier) === 17 && !e.corrupted)
-          const pool = t17.length ? t17 : list.filter((e) => !e.corrupted)
-          const picked = (pool.length ? pool : list).slice().sort((a, b) => (b.listingCount || 0) - (a.listingCount || 0))[0]
+          // 3.30 梦魇地图已移除 Map Tier 属性（poe.ninja 为 t0 / null，众包或历史库可能为 null / 0 / 17），
+          // 排除 T1~T16 普通地图，优先未腐化且样本数最多的权威条目。
+          const validTier = list.filter((e) => e.mapTier == null || Number(e.mapTier) === 0 || Number(e.mapTier) === 17)
+          const cleanValid = validTier.filter((e) => !e.corrupted)
+          const cleanAny = list.filter((e) => !e.corrupted)
+          const pool = cleanValid.length
+            ? cleanValid
+            : (validTier.length ? validTier : (cleanAny.length ? cleanAny : list))
+          const picked = pool.slice().sort((a, b) => (b.listingCount || 0) - (a.listingCount || 0))[0]
           const hit = formatHit(picked)
           if (hit) return hit
         }
@@ -283,7 +297,16 @@ export function buildBossItemTradeQuery(item, { serverId = 'cn' } = {}) {
   }
 
   const policy = String(item.pricingPolicy || 'catalog_exact')
-  const filters = {}
+  // 双服官方 Trade API 均原生支持 trade_filters.price = 'chaos_divine' 与 collapse = 'true'：
+  // 防止前 10 条低价被幻色石等冷门通货或单卖家钓鱼挂单霸占导致无法换算 C/D 价格。
+  const filters = {
+    trade_filters: {
+      filters: {
+        collapse: { option: 'true' },
+        price: { option: 'chaos_divine' }
+      }
+    }
+  }
   const stats = [{ type: 'and', filters: [] }]
   const query = {
     status: { option: resolveTradeStatusOption(serverId) },
@@ -355,8 +378,11 @@ export function buildBossItemTradeQuery(item, { serverId = 'cn' } = {}) {
     query.name = queryName
     filters.type_filters = { filters: { rarity: { option: 'unique' } } }
   } else if (item.tradeFilter?.kind === 'map_t17') {
+    // 3.30 异界改版后 5 张 T17 统一使用「梦魇地图 / Nightmare Map」底材且无 Map Tier 属性，
+    // 附加 map_filters.map_tier=17 会导致双服官方市集返回 0 挂单，故按底材 + 地图分类 + 未腐化查询。
     query.type = queryBaseType || queryName
-    filters.map_filters = { filters: { map_tier: { min: 17, max: 17 } } }
+    filters.type_filters = { filters: { category: { option: 'map' } } }
+    filters.misc_filters = { filters: { corrupted: { option: 'false' } } }
   } else {
     query.type = queryName
   }
@@ -855,6 +881,7 @@ export class BossProfitService {
       }
     }
 
+    let checkedCount = 0
     if (toQuery.length > 0) {
       const flightKey = `${this.server.id}::${resolvedLeague}::${toQuery.map((i) => i.itemKey).sort().join(',')}`
       const runBatch = () => this._runSerialTradeQueries({
@@ -878,6 +905,7 @@ export class BossProfitService {
       }
 
       const batchResult = await task
+      checkedCount = Number(batchResult.queriedCount) || 0
       Object.assign(prices, batchResult.prices)
       Object.assign(errors, batchResult.errors)
 
@@ -890,7 +918,7 @@ export class BossProfitService {
     return {
       league: resolvedLeague,
       chaosPerDivine: effectiveRate,
-      checkedCount: Object.values(prices).filter((p) => !p.fromCache).length,
+      checkedCount,
       cachedCount,
       failedCount: Object.keys(errors).length,
       prices,
@@ -949,14 +977,27 @@ export class BossProfitService {
     return prioritized
   }
 
+  _sharedTradeSiblingItems(item) {
+    if (item?.tradeFilter?.kind !== 'map_t17') return []
+    const siblings = []
+    for (const candidate of this.catalogItemsByKey.values()) {
+      if (candidate?.tradeFilter?.kind === 'map_t17' && candidate.itemKey !== item.itemKey) {
+        siblings.push(candidate)
+      }
+    }
+    return siblings
+  }
+
   async _runSerialTradeQueries({ items, league, accountName, chaosPerDivine, catalog }) {
     const prices = {}
     const errors = {}
     const cacheEntries = {}
+    let queriedCount = 0
 
     for (let i = 0; i < items.length; i += 1) {
       const item = items[i]
-      if (i > 0) {
+      if (prices[item.itemKey]) continue
+      if (queriedCount > 0) {
         const delayMs = Math.max(900, this.tradeClient.getRecommendedDelayMs?.('search') || 900)
         await this.waitImpl(delayMs)
       }
@@ -969,8 +1010,26 @@ export class BossProfitService {
           chaosPerDivine,
           catalog
         })
+        queriedCount += 1
         prices[item.itemKey] = result.priceEntry
         cacheEntries[item.itemKey] = result.cacheEntry
+
+        // 3.30 全部 5 张 T17 共享同一底材「梦魇地图 / Nightmare Map」，一次核价同步刷新 5 张门票实价与缓存，
+        // 同时按各自条目独立解析图标（保留各自官方图腾与离线兜底不掉图）。
+        for (const sibling of this._sharedTradeSiblingItems(item)) {
+          const { icon, fallbackIcon } = this.resolveItemIcons(sibling, catalog, result.tradeIcon)
+          const siblingCache = {
+            ...result.cacheEntry,
+            icon,
+            fallbackIcon
+          }
+          cacheEntries[sibling.itemKey] = siblingCache
+          prices[sibling.itemKey] = {
+            ...result.priceEntry,
+            icon,
+            fallbackIcon
+          }
+        }
       } catch (error) {
         errors[item.itemKey] = {
           code: String(error?.code || 'CHECK_FAILED'),
@@ -992,7 +1051,7 @@ export class BossProfitService {
       }
     }
 
-    return { prices, errors, cacheEntries }
+    return { prices, errors, cacheEntries, queriedCount }
   }
 
   async _querySingleItem({ item, league, accountName, chaosPerDivine, catalog }) {
@@ -1074,7 +1133,7 @@ export class BossProfitService {
             gemLevel: kind === 'gem' ? 1 : null,
             gemQuality: kind === 'gem' ? 0 : null,
             corrupted: false,
-            mapTier: isT17Map ? 17 : null,
+            mapTier: null,
             blightType: null,
             lowConfidence: kind === 'unique' ? isHighVarianceUnique(cleanName, item.baseTypeCn || cleanName) : false
           }
@@ -1116,7 +1175,7 @@ export class BossProfitService {
       provider: `${this.server.id}-trade`,
       fromCache: false
     }
-    return { priceEntry, cacheEntry }
+    return { priceEntry, cacheEntry, tradeIcon }
   }
 }
 

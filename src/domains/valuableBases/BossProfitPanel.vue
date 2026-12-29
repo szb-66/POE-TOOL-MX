@@ -1414,7 +1414,8 @@ async function checkBossMarketPrices(boss) {
       priceMap[key] = entry
       delete priceDrafts[key]
     }
-    const okCount = Object.keys(updatedPrices).length
+    const bossItemKeys = new Set([...(boss.tickets || []), ...(boss.drops || [])].map((i) => i.itemKey))
+    const okCount = Object.keys(updatedPrices).filter((key) => bossItemKeys.has(key)).length
     const failCount = Object.keys(data.errors || {}).length
     const firstErr = Object.values(data.errors || {})[0]
     if (okCount > 0 && failCount === 0) {
@@ -1460,10 +1461,13 @@ async function checkSingleItem(item) {
       return
     }
     const data = res.data || {}
-    const entry = data.prices?.[item.itemKey]
+    const updatedPrices = data.prices || {}
+    for (const [key, entry] of Object.entries(updatedPrices)) {
+      priceMap[key] = entry
+      delete priceDrafts[key]
+    }
+    const entry = updatedPrices[item.itemKey]
     if (entry) {
-      priceMap[item.itemKey] = entry
-      delete priceDrafts[item.itemKey]
       if (Object.hasOwn(overrides.itemPrices, item.itemKey)) {
         delete overrides.itemPrices[item.itemKey]
         persistOverrides()

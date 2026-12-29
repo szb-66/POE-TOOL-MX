@@ -617,6 +617,7 @@ export const BOSS_PROFIT_CATALOG = Object.freeze([
             baseTypeEn: 'Nightmare Map',
             aliasesCn: ['灵祭塔庙地图', '灵祭塔庙（梦魇）', '梦魇地图'],
             aliasesEn: ['Ziggurat Nightmare Map', 'Nightmare Map'],
+            priceNote: '3.30 统一使用底材「梦魇地图 / Nightmare Map」入图（无地图阶级属性）',
             tradeFilter: { kind: 'map_t17' }
           })
         ],
@@ -651,6 +652,7 @@ export const BOSS_PROFIT_CATALOG = Object.freeze([
             baseTypeEn: 'Nightmare Map',
             aliasesCn: ['憎恨之地地图', '憎恨之地（梦魇）', '梦魇地图'],
             aliasesEn: ['Abomination Nightmare Map', 'Nightmare Map'],
+            priceNote: '3.30 统一使用底材「梦魇地图 / Nightmare Map」入图（无地图阶级属性）',
             tradeFilter: { kind: 'map_t17' }
           })
         ],
@@ -684,6 +686,7 @@ export const BOSS_PROFIT_CATALOG = Object.freeze([
             baseTypeEn: 'Nightmare Map',
             aliasesCn: ['幽闭城塞地图', '幽闭城塞（梦魇）', '梦魇地图'],
             aliasesEn: ['Citadel Nightmare Map', 'Nightmare Map'],
+            priceNote: '3.30 统一使用底材「梦魇地图 / Nightmare Map」入图（无地图阶级属性）',
             tradeFilter: { kind: 'map_t17' }
           })
         ],
@@ -717,6 +720,7 @@ export const BOSS_PROFIT_CATALOG = Object.freeze([
             baseTypeEn: 'Nightmare Map',
             aliasesCn: ['没落圣所地图', '没落圣所（梦魇）', '梦魇地图'],
             aliasesEn: ['Sanctuary Nightmare Map', 'Nightmare Map'],
+            priceNote: '3.30 统一使用底材「梦魇地图 / Nightmare Map」入图（无地图阶级属性）',
             tradeFilter: { kind: 'map_t17' }
           })
         ],
@@ -751,6 +755,7 @@ export const BOSS_PROFIT_CATALOG = Object.freeze([
             baseTypeEn: 'Nightmare Map',
             aliasesCn: ['上古堡垒地图', '上古堡垒（梦魇）', '梦魇地图'],
             aliasesEn: ['Fortress Nightmare Map', 'Nightmare Map'],
+            priceNote: '3.30 统一使用底材「梦魇地图 / Nightmare Map」入图（无地图阶级属性）',
             tradeFilter: { kind: 'map_t17' }
           })
         ],
