@@ -162,6 +162,20 @@ test('挑战页 Vue 组件严格遵守设计红线：无原生表单控件、使
   const mainView = fs.readFileSync(path.join(challengesDir, 'ChallengesView.vue'), 'utf8')
   assert.match(mainView, /<PrimaryPageShell/)
   assert.match(mainView, /help-page-id="challenges"/)
+
+  const waveCardSrc = fs.readFileSync(path.join(challengesDir, 'components/ChallengeWaveCard.vue'), 'utf8')
+  assert.match(waveCardSrc, /class="wave-target-group__desc"/, 'ChallengeWaveCard 应在主推进标题下方渲染挑战简介')
+  assert.match(waveCardSrc, /\{\{\s*target\.description\s*\}\}/, 'ChallengeWaveCard 应直接展示 target.description')
+  assert.match(
+    waveCardSrc,
+    /<el-tooltip[\s\S]*?:disabled="!target\.description"[\s\S]*?wave-synergy-item__text/,
+    'ChallengeWaveCard 应为底部顺带推进项补充 el-tooltip 显示简介'
+  )
+
+  const quickStepSrc = fs.readFileSync(path.join(challengesDir, 'components/ChallengeQuickStepList.vue'), 'utf8')
+  assert.match(quickStepSrc, /class="quick-row__desc"/, 'ChallengeQuickStepList 应渲染挑战简介')
+  assert.match(quickStepSrc, /\{\{\s*step\.description\s*\}\}/, 'ChallengeQuickStepList 应直接展示 step.description')
+  assert.match(quickStepSrc, /class="quick-row__tip"/, 'ChallengeQuickStepList 应保留干货提示与简介区分展示')
 })
 
 test('AtlasTree Store applyExternalPlan：载入波次联合天赋盘与丝线配套，且撤销栈与已有方案零回归', async () => {
@@ -277,6 +291,15 @@ test('Challenges Store：双服同步、#33 点数自动提取、手动勾选即
   assert.equal(store.effectiveAtlasBudget, 150)
   assert.ok(store.waves.length >= 2)
   assert.ok(PREFERENCE_MECHANIC_GROUPS.length === 3)
+  const challengeByIndex = new Map(store.challenges.map((c) => [c.index, c]))
+  assert.ok(
+    store.quickSteps.every((s) => s.description === challengeByIndex.get(s.challengeIndex)?.descCn),
+    'Store quickSteps 应透出与左侧挑战同源的 description'
+  )
+  assert.ok(
+    store.waves.every((w) => w.targets.every((t) => t.description === challengeByIndex.get(t.challengeIndex)?.descCn)),
+    'Store waves.targets（含主推进与顺带推进项）应透出与左侧挑战同源的 description'
+  )
 
   // 2. 同步失败（未登录 / 用户取消 / 通用错误）状态机
   const notLogged = await store.syncFromOfficial({

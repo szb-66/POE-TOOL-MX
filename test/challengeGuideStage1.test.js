@@ -569,6 +569,52 @@ test('buildChallengeGuidePlan 覆盖完整性回归: 0/40 全部 40 项覆盖(�
   assertAllWavesValid(only32Exarch, 'only-32.2', 132)
 })
 
+test('buildChallengeGuidePlan: quickSteps 与 wave.targets（含主推进与顺带推进项）透出与目录同源的双语挑战简介', () => {
+  const catalogByIndex = new Map(CATALOG.challenges.map((c) => [c.index, c]))
+
+  for (const lang of ['zh', 'en']) {
+    const plan = buildChallengeGuidePlan({
+      catalog: CATALOG,
+      rules: RULES,
+      progressState: {},
+      atlasGraph: ATLAS_GRAPH,
+      itemPrices: SAMPLE_THREAD_PRICES,
+      lang
+    })
+
+    assert.ok(plan.quickSteps.length > 0)
+    for (const step of plan.quickSteps) {
+      const ch = catalogByIndex.get(step.challengeIndex)
+      assert.ok(ch, `quickStep #${step.challengeIndex} 应存在于目录`)
+      assert.equal(step.descCn, ch.descCn)
+      assert.equal(step.descEn, ch.descEn)
+      assert.equal(step.description, lang === 'en' ? ch.descEn : ch.descCn)
+      assert.ok(step.description.length > 0, `quickStep #${step.challengeIndex} description 不能为空`)
+    }
+
+    let primaryCount = 0
+    let synergyCount = 0
+    for (const wave of plan.waves) {
+      for (const target of wave.targets) {
+        const ch = catalogByIndex.get(target.challengeIndex)
+        assert.ok(ch, `${wave.id} target #${target.challengeIndex} 应存在于目录`)
+        assert.equal(target.descCn, ch.descCn)
+        assert.equal(target.descEn, ch.descEn)
+        assert.equal(target.description, lang === 'en' ? ch.descEn : ch.descCn)
+        assert.ok(target.description.length > 0, `${wave.id} target #${target.challengeIndex} description 不能为空`)
+        if (target.role === 'synergy') synergyCount += 1
+        else primaryCount += 1
+      }
+    }
+    assert.ok(primaryCount > 0, `${lang} 规划应包含主推进目标`)
+    assert.ok(synergyCount > 0, `${lang} 规划应包含顺带推进目标`)
+
+    const target36 = plan.waves.flatMap((w) => w.targets).find((t) => t.challengeIndex === 36)
+    assert.ok(target36, `${lang} 规划应包含 #36 编织奇观`)
+    assert.equal(target36.description, lang === 'en' ? catalogByIndex.get(36).descEn : catalogByIndex.get(36).descCn)
+  }
+})
+
 function buildMockChallengesHtml({ lang = 'cn', seasonSelected = '巫会', atlasPoints = 132 } = {}) {
   const isEn = lang === 'en'
   const seasonOptions = isEn

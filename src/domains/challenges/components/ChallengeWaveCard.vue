@@ -98,6 +98,14 @@
           </span>
         </div>
 
+        <p
+          v-if="target.description"
+          class="wave-target-group__desc"
+          :class="{ 'is-indented': target.subItems.length === 0 }"
+        >
+          {{ target.description }}
+        </p>
+
         <div v-if="target.subItems.length > 0" class="wave-subitems">
           <div
             v-for="sub in target.subItems"
@@ -134,10 +142,21 @@
               :model-value="false"
               @update:model-value="() => store.toggleChallenge(target.challengeIndex, true)"
             />
-            <span class="wave-synergy-item__text">
-              #{{ target.challengeIndex }} {{ target.title }}
-              <em v-if="target.target > 1" class="wave-synergy-item__count">{{ target.current }}/{{ target.target }}</em>
-            </span>
+            <el-tooltip
+              :disabled="!target.description"
+              placement="top"
+              :show-after="180"
+            >
+              <template #content>
+                <div style="max-width: 320px; line-height: 1.5; white-space: normal;">
+                  {{ target.description }}
+                </div>
+              </template>
+              <span class="wave-synergy-item__text" :class="{ 'has-desc': Boolean(target.description) }">
+                #{{ target.challengeIndex }} {{ target.title }}
+                <em v-if="target.target > 1" class="wave-synergy-item__count">{{ target.current }}/{{ target.target }}</em>
+              </span>
+            </el-tooltip>
           </span>
         </div>
       </div>
@@ -396,6 +415,22 @@ const activeMechanicSummary = computed(() => {
   color: var(--text-secondary);
 }
 
+.wave-target-group__desc {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-secondary);
+  word-break: break-word;
+
+  &.is-indented {
+    padding-left: 20px;
+  }
+
+  & + .wave-subitems {
+    margin-top: 2px;
+  }
+}
+
 .wave-subitems {
   display: flex;
   flex-direction: column;
@@ -465,6 +500,17 @@ const activeMechanicSummary = computed(() => {
   gap: 5px;
   color: var(--text-regular);
   line-height: 22px;
+}
+
+.wave-synergy-item__text {
+  &.has-desc {
+    cursor: default;
+    transition: color 0.14s ease;
+
+    &:hover {
+      color: var(--text-primary);
+    }
+  }
 }
 
 .wave-synergy-item__count {

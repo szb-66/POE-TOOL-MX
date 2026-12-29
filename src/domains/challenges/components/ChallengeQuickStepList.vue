@@ -21,7 +21,10 @@
             <span class="quick-row__progress">{{ step.current }}/{{ step.target }}</span>
             <span v-if="synergyLabel(step)" class="quick-row__synergy">{{ synergyLabel(step) }}</span>
           </div>
-          <p v-if="step.tip" class="quick-row__tip">{{ step.tip }}</p>
+          <p v-if="step.description" class="quick-row__desc">{{ step.description }}</p>
+          <p v-if="step.tip && step.tip !== step.description" class="quick-row__tip">
+            <span class="quick-row__tip-label">{{ isEn ? 'Tip: ' : '提示：' }}</span>{{ step.tip }}
+          </p>
         </div>
       </div>
     </div>
@@ -150,10 +153,22 @@ function synergyLabel(step) {
   color: var(--brand-color);
 }
 
-.quick-row__tip {
+.quick-row__desc {
   margin: 3px 0 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-secondary);
+  word-break: break-word;
+}
+
+.quick-row__tip {
+  margin: 2px 0 0;
   font-size: 12px;
   line-height: 1.45;
   color: var(--text-regular);
+}
+
+.quick-row__tip-label {
+  color: var(--text-secondary);
 }
 </style>
