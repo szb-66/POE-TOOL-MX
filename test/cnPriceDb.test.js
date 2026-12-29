@@ -1510,3 +1510,59 @@ test('[Spec-P1-13] 并发冷启动读盘单飞串行化 & 系统时钟回拨（a
     await rm(tmpDir, { recursive: true, force: true })
   }
 })
+
+test('国服季价按目标、补丁与后台 revision 隔离，缺价补源和回退不命中旧汇率', async t => {
+  const cacheDir = await mkdtemp(path.join(os.tmpdir(), 'cn-season-price-'))
+  t.after(() => rm(cacheDir, { recursive: true, force: true }))
+  const old = { server: 'cn', leagueId: '旧区', patch: '3.30', revision: '1' }
+  const next = { server: 'cn', leagueId: '新区', patch: '3.31', revision: '2' }
+  const body = (season, rate, count = 105) => ({ schemaVersion: 1, season, currency: {
+    scope: 'current_challenge', divineChaosRate: rate,
+    items: Array.from({ length: count }, (_, i) => ({ name: i ? '通货' + i : '神圣石', chaos: rate }))
+  } })
+  let payload = body(undefined, 200)
+  let clock = 10000
+  const seen = []
+  const create = season => new CnPriceDbProvider({ cacheDir, season, now: () => clock,
+    fetchImpl: async (_, { headers }) => {
+      seen.push(headers['If-None-Match'])
+      if (!payload) throw new Error('offline')
+      return new Response(JSON.stringify(payload), { headers: { etag: '"' + seen.length + '"' } })
+    } })
+  const provider = create(null)
+  const rate = async (api, league) => (await api.fetchCurrencySummary({ league, force: true })).divineChaosRate
+  assert.equal(await rate(provider, '旧区'), 200)
+  clock += 1000000
+  payload = body(next, null, 0)
+  assert.equal(await rate(provider, '新区'), 0)
+  assert.equal(seen.at(-1), undefined)
+  assert.equal(provider.getCachedCatalogSync('旧区'), null)
+  payload = body(next, 300)
+  assert.equal((await provider.fetchLeaguePrices({ league: '新区' })).chaosPerDivine, 300)
+  payload = body(next, 4, 1)
+  assert.equal(await rate(provider, '新区'), 300)
+  assert.equal(seen.at(-1), '"3"')
+  assert.equal((await create(null).loadCachedCatalog('旧区')), null)
+  const scoped = create(next)
+  assert.equal(await scoped.loadCachedCatalog('新区'), null)
+  for (const season of [undefined, old, { ...next, server: 'international' }, { ...next, patch: '3.30' }]) {
+    payload = body(season, 200)
+    assert.equal(await rate(scoped, '新区'), 0)
+    assert.equal(seen.at(-1), undefined)
+  }
+  payload = body(next, 400)
+  assert.equal(await rate(scoped, '新区'), 400)
+  payload = null
+  assert.equal(await rate(create(next), '新区'), 400)
+  await assert.rejects(rate(create(old), '旧区'), /offline/)
+  payload = body(next, null, 0)
+  assert.equal(await rate(scoped, '新区'), 0)
+  payload = body(next, 400)
+  assert.equal(await rate(scoped, '新区'), 400)
+  payload = body({ ...next, revision: '3' }, null, 0)
+  assert.equal(await rate(scoped, '新区'), 0)
+  payload = body(undefined, 200)
+  assert.equal(await rate(provider, '新区'), 0)
+  assert.equal(await rate(create(null), '新区'), 0)
+  assert.equal(scoped.getCachedCurrencySummarySync('新区'), null)
+})

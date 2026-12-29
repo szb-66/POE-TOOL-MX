@@ -1,8 +1,9 @@
+import { seasonAsset } from '../season.js'
 import fs from 'node:fs'
 import { findEldritchPair, translateAffixPattern } from './crossServerMap.js'
 
-const CN_PRICE_CHECK_CATALOG_URL = new URL('../priceCheck/catalog.json', import.meta.url)
-const POB_COMPAT_URL = new URL('../../assets/pob-export/compatibility.json', import.meta.url)
+const CN_PRICE_CHECK_CATALOG_URL = seasonAsset('cn', 'trade', new URL('../priceCheck/catalog.json', import.meta.url))
+const POB_COMPAT_URL = seasonAsset('cn', 'pob', new URL('../../assets/pob-export/compatibility.json', import.meta.url))
 let cachedDefaultCnCatalog = null
 let cachedAnointedEnToCn = null
 

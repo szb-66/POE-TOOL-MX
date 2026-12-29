@@ -1,8 +1,9 @@
+import { activeSeason, seasonAsset } from '../season.js'
 import fs from 'node:fs'
 import { toSimplifiedChinese } from '../localization/opencc.js'
 
 const MAP_URL = new URL('../../assets/crafting-cross-server-map.json', import.meta.url)
-const PRICE_CHECK_CATALOG_URL = new URL('../priceCheck/catalog.json', import.meta.url)
+const PRICE_CHECK_CATALOG_URL = seasonAsset('cn', 'trade', new URL('../priceCheck/catalog.json', import.meta.url))
 const CLUSTER_NOTABLE_CN_PATTERN = /^其中\s*1\s*个增加的天赋为/
 const CLUSTER_NOTABLE_EN_PATTERN = /^1 Added Passive Skill is /
 const CJK_RE = /[\u3400-\u9fff]/u
@@ -122,7 +123,11 @@ export function loadCraftingCrossServerMap() {
   if (cachedIndex) return cachedIndex
   let raw = { modifiers: { cnToEn: {}, enToCn: {} }, bases: { cnToSourceIds: {}, sourceIdToCn: {} }, eldritch: [] }
   try {
-    raw = JSON.parse(fs.readFileSync(MAP_URL, 'utf8'))
+    const cn = activeSeason('cn')
+    const intl = activeSeason('international')
+    const owner = cn?.modules.crossMap ? 'cn' : 'international'
+    const candidate = JSON.parse(fs.readFileSync(seasonAsset(owner, 'crossMap', MAP_URL), 'utf8'))
+    if ((!cn || candidate.patch === cn.patch) && (!intl || candidate.patch === intl.patch)) raw = candidate
   } catch {
     // Fallback to empty map when asset is unavailable
   }

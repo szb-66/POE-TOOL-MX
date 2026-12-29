@@ -30,7 +30,8 @@ export async function generateInternationalMapFeasibilityData(options = {}) {
 }
 
 async function main() {
-  const result = await generateInternationalMapFeasibilityData()
+  const index = process.argv.indexOf('--game-version')
+  const result = await generateInternationalMapFeasibilityData(index < 0 ? {} : { patch: process.argv[index + 1].split('.').slice(0, 2).join('.') })
   await writeCatalogAtomic(new URL('../src/data/internationalMapFeasibilityData.json', import.meta.url), result)
   console.log(`Generated international ${result.sourceGameVersion} (${result.snapshotDate})`)
   console.log(result.pools.map(p => `${p.id}: ${p.mods.length}`).join('\n'))

@@ -1,10 +1,11 @@
+import { seasonAsset } from '../season.js'
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const dirname = path.dirname(fileURLToPath(import.meta.url))
-const CN_CATALOG_PATH = path.resolve(dirname, '../priceCheck/catalog.json')
-const EN_CATALOG_PATH = path.resolve(dirname, '../priceCheck/catalog.international.json')
+const CN_CATALOG_PATH = seasonAsset('cn', 'trade', path.resolve(dirname, '../priceCheck/catalog.json'))
+const EN_CATALOG_PATH = seasonAsset('international', 'trade', path.resolve(dirname, '../priceCheck/catalog.international.json'))
 
 export function normalizeCnPriceNameKey(value) {
   return String(value || '').trim().replace(/\s+/g, ' ').toLowerCase()

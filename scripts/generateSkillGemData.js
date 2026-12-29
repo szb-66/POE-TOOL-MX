@@ -3,14 +3,14 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { synchronizeRawSnapshot } from './craftingRawSnapshot.js'
 import { buildSkillGemCatalog } from './skillGemCatalog.js'
-import { SEASON_BASELINE, S30_SKILL_SENTINELS } from '../shared/seasonBaseline.js'
+import { CRAFTING_SEASON_BASELINE, SEASON_BASELINE, S30_SKILL_SENTINELS } from '../shared/seasonBaseline.js'
 
 const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const argument = name => process.argv[process.argv.indexOf(name) + 1]
 const server = process.argv.includes('--server') ? argument('--server') : 'cn'
 if (!['cn', 'international'].includes(server)) throw new Error('无效的技能目录服务器')
 if (server === 'international' && !process.argv.includes('--game-version')) throw new Error('国际服技能目录必须显式指定 --game-version')
-const patch = process.argv.includes('--game-version') ? argument('--game-version') : process.env.POE_PATCH || SEASON_BASELINE.patch
+const patch = process.argv.includes('--game-version') ? argument('--game-version') : process.env.POE_PATCH || CRAFTING_SEASON_BASELINE.patch
 const locale = server === 'international' ? 'en' : 'zh-CN'
 const siteLocale = server === 'international' ? 'us' : 'cn'
 const rawSnapshotRoot = path.join(projectRoot, 'electron', 'assets', 'skill-raw', ...(server === 'international' ? ['international'] : []))

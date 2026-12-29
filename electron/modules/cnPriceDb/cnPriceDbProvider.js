@@ -1,6 +1,7 @@
 import fs from 'node:fs/promises'
 import path from 'node:path'
-import { randomUUID } from 'node:crypto'
+import { activeSeason } from '../season.js'
+import { randomUUID, createHash } from 'node:crypto'
 import { FEEDBACK_CONFIG, feedbackBaseUrl } from '../feedback/config.js'
 import { isChallengeCurrencyIsolatedLeague } from '../../../shared/leagueScope.js'
 import { PriceProvider, buildPriceCatalog, normalizeNameKey } from '../stashValuation/priceProvider.js'
@@ -90,6 +91,20 @@ export function resolveSnapshotDivineChaosRate(currency = {}, dictionary = getCn
 
 export function cnPriceSnapshotUrl(config = FEEDBACK_CONFIG) {
   return `${feedbackBaseUrl(config)}${SNAPSHOT_PATH}`
+}
+
+function validSeason(season) {
+  return season?.server === 'cn' && ['leagueId', 'patch', 'revision'].every(key =>
+    typeof season[key] === 'string' && season[key].trim() !== '')
+}
+
+function sameRevision(a, b) {
+  return ['server', 'leagueId', 'patch', 'revision'].every(key => a?.[key] === b?.[key])
+}
+
+function legacyLeague(snapshot) {
+  const leagues = Object.keys(snapshot?.itemsByLeague || {}).filter(key => !isChallengeCurrencyIsolatedLeague(key))
+  return leagues.length === 1 ? leagues[0] : ''
 }
 
 function countValidCurrencyItems(snapshot) {
@@ -185,7 +200,9 @@ export function buildCnPriceCatalogFromSnapshot(snapshot, {
   dictionary = getCnPriceNameDictionary()
 } = {}) {
   const targetLeague = String(league || '').trim()
-  const isolated = isChallengeCurrencyIsolatedLeague(targetLeague)
+  const seasonMismatch = snapshot?.season != null && (!validSeason(snapshot.season) ||
+    (targetLeague && snapshot.season.leagueId !== targetLeague))
+  const isolated = isChallengeCurrencyIsolatedLeague(targetLeague) || seasonMismatch
   const resolvedWarnings = [...(Array.isArray(warnings) ? warnings : [])]
 
   const exchangeEntries = []
@@ -264,7 +281,7 @@ export function buildCnPriceCatalogFromSnapshot(snapshot, {
     resolvedWarnings.push(`当前赛季「${targetLeague}」不套用挑战赛季通货行情，仅加载本赛季众包价格`)
   }
 
-  const leagueBucket = findLeagueBucket(snapshot?.itemsByLeague, targetLeague)
+  const leagueBucket = seasonMismatch ? null : findLeagueBucket(snapshot?.itemsByLeague, targetLeague)
   const rawLeagueEntries = Array.isArray(leagueBucket?.entries) ? leagueBucket.entries : []
   const stashEntries = []
   for (const raw of rawLeagueEntries) {
@@ -331,9 +348,12 @@ export class CnPriceDbProvider extends PriceProvider {
     cacheTtlMs = CACHE_TTL_MS,
     forceCooldownMs = FORCE_COOLDOWN_MS,
     requestTimeoutMs = REQUEST_TIMEOUT_MS,
+    season = activeSeason('cn'),
     dictionary = null
   } = {}) {
     super('cn-price-db')
+    if (season && (season.server !== 'cn' || !season.leagueId || !season.patch)) throw new Error('国服价格库赛季无效')
+    this.season = season
     this.config = config
     this.cacheDir = String(cacheDir || '')
     this.fetchImpl = fetchImpl
@@ -343,6 +363,7 @@ export class CnPriceDbProvider extends PriceProvider {
     this.requestTimeoutMs = requestTimeoutMs
     this.dictionary = dictionary || getCnPriceNameDictionary()
 
+    this.bound = Boolean(season)
     this.cachedEnvelope = null
     this.diskLoaded = false
     this.diskLoadPromise = null
@@ -352,7 +373,25 @@ export class CnPriceDbProvider extends PriceProvider {
 
   snapshotCachePath() {
     if (!this.cacheDir) return ''
-    return path.join(this.cacheDir, 'snapshot.json')
+    // Never migrate the unbound v1 disk cache. A single head is replaced on revision changes.
+    const key = createHash('sha256').update(JSON.stringify(['cn', this.season?.leagueId, this.season?.patch,
+      this.season?.release, cnPriceSnapshotUrl(this.config)])).digest('hex')
+    return path.join(this.cacheDir, 'snapshot-v2-' + key + '.json')
+  }
+
+  accepts(snapshot, league, legacyId = '') {
+    if (!snapshot || snapshot.schemaVersion !== 1) return false
+    const season = snapshot.season
+    if (season != null) {
+      return validSeason(season) && (!league || season.leagueId === league) &&
+        (!this.season || (this.season.leagueId === season.leagueId && this.season.patch === season.patch))
+    }
+    return !this.bound && (!league || isChallengeCurrencyIsolatedLeague(league) || legacyId === league)
+  }
+
+  matchingEnvelope(league = '') {
+    const item = this.cachedEnvelope
+    return this.accepts(item?.snapshot, league, item?.legacyId) ? item : null
   }
 
   async ensureDiskLoaded() {
@@ -366,9 +405,11 @@ export class CnPriceDbProvider extends PriceProvider {
     this.diskLoadPromise = (async () => {
       try {
         const parsed = JSON.parse(await fs.readFile(file, 'utf8'))
-        if (parsed && parsed.version === 1 && parsed.snapshot && typeof parsed.snapshot === 'object') {
+        if (parsed?.version === 2 && (parsed.bound || parsed.snapshot?.season)) this.bound = true
+        if (parsed?.version === 2 && this.accepts(parsed.snapshot, '', parsed.legacyId)) {
           this.cachedEnvelope = {
-            version: 1,
+            version: 2,
+            legacyId: parsed.legacyId || '',
             etag: String(parsed.etag || ''),
             fetchedAt: Number(parsed.fetchedAt) || 0,
             snapshot: parsed.snapshot
@@ -386,7 +427,7 @@ export class CnPriceDbProvider extends PriceProvider {
   }
 
   async persistEnvelope(envelope) {
-    this.cachedEnvelope = envelope
+    this.cachedEnvelope = envelope.snapshot ? envelope : null
     this.catalogCache.clear()
     const file = this.snapshotCachePath()
     if (!file) return
@@ -400,14 +441,14 @@ export class CnPriceDbProvider extends PriceProvider {
     }
   }
 
-  getCachedSnapshotSync() {
-    return this.cachedEnvelope?.snapshot || null
+  getCachedSnapshotSync(league = '') {
+    return this.matchingEnvelope(league)?.snapshot || null
   }
 
   getCachedCurrencySummarySync(league = '') {
     const targetLeague = String(league || '').trim()
     if (isChallengeCurrencyIsolatedLeague(targetLeague)) return null
-    const snapshot = this.cachedEnvelope?.snapshot
+    const snapshot = this.matchingEnvelope(targetLeague)?.snapshot
     if (!snapshot || typeof snapshot !== 'object') return null
     const currency = snapshot.currency || {}
     if (!isSupportedChallengeCurrencyScope(currency)) return null
@@ -430,7 +471,7 @@ export class CnPriceDbProvider extends PriceProvider {
 
   getCachedCatalogSync(league = '') {
     const key = String(league || '').trim()
-    if (!this.cachedEnvelope?.snapshot) return null
+    if (!this.matchingEnvelope(key)) return null
     if (this.catalogCache.has(key)) return this.catalogCache.get(key)
     const catalog = buildCnPriceCatalogFromSnapshot(this.cachedEnvelope.snapshot, {
       league: key,
@@ -446,11 +487,16 @@ export class CnPriceDbProvider extends PriceProvider {
     return this.getCachedCatalogSync(league)
   }
 
-  async fetchSnapshot({ force = false, signal } = {}) {
+  async fetchSnapshot({ league = '', force = false, signal } = {}) {
     await this.ensureDiskLoaded()
-    const existing = this.cachedEnvelope
+    const target = String(league || this.season?.leagueId || '').trim()
+    if (this.season && target !== this.season.leagueId) {
+      return { snapshot: null, fetchedAt: this.now(), fromCache: false, notModified: false,
+        warnings: ['目标赛季与本服活动价格库不一致'] }
+    }
+    const existing = this.matchingEnvelope(target)
     const age = existing ? this.now() - Number(existing.fetchedAt || 0) : Infinity
-    const canReuse = Boolean(existing?.snapshot)
+    const canReuse = Boolean(existing?.snapshot) && (!existing.snapshot.season || (!force && countValidCurrencyItems(existing.snapshot) > 0))
       && age >= 0
       && ((!force && age < this.cacheTtlMs) || (force && age < this.forceCooldownMs))
     if (canReuse) {
@@ -464,7 +510,13 @@ export class CnPriceDbProvider extends PriceProvider {
       }
     }
 
-    if (this.inFlight) return this.inFlight
+    if (this.inFlight) {
+      if (this.inFlightLeague === target) return this.inFlight
+      // The API exposes just one mutable head. Serialize different requests without sharing results.
+      await this.inFlight.catch(() => {})
+      return this.fetchSnapshot({ league, force, signal })
+    }
+    this.inFlightLeague = target
 
     const run = (async () => {
       const url = cnPriceSnapshotUrl(this.config)
@@ -494,7 +546,8 @@ export class CnPriceDbProvider extends PriceProvider {
           const nextEtag = String(response.headers?.get?.('etag') || existing.etag || '')
           const refreshedAt = this.now()
           await this.persistEnvelope({
-            version: 1,
+            version: 2,
+            legacyId: existing.legacyId,
             etag: nextEtag,
             fetchedAt: refreshedAt,
             snapshot: existing.snapshot
@@ -514,14 +567,26 @@ export class CnPriceDbProvider extends PriceProvider {
         }
 
         const payload = await response.json()
-        if (!payload || typeof payload !== 'object' || Number(payload.schemaVersion) !== 1) {
+        if (!payload || typeof payload !== 'object' || payload.schemaVersion !== 1) {
           throw new Error('国服价格快照格式无效')
         }
 
-        const prevCount = countValidCurrencyItems(existing?.snapshot)
+        const prior = this.cachedEnvelope
+        if (payload.season != null) this.bound = true
+        const legacyId = payload.season ? '' : prior?.legacyId || legacyLeague(payload) ||
+          (!prior?.snapshot.season && !isChallengeCurrencyIsolatedLeague(target) ? target : '')
+        if (!this.accepts(payload, target, legacyId) || (!payload.season && prior?.snapshot.season)) {
+          // An explicit head mismatch is authoritative, even if the previous cache was healthy.
+          if (this.bound) await this.persistEnvelope({ version: 2, bound: true, snapshot: null })
+          return { snapshot: null, fetchedAt: this.now(), fromCache: false, notModified: false,
+            warnings: ['国服价格库尚无本赛季匹配的快照'] }
+        }
+        const prevCount = sameRevision(existing?.snapshot.season, payload.season)
+          ? countValidCurrencyItems(existing?.snapshot) : 0
         const nextCount = countValidCurrencyItems(payload)
         const suspiciousThreshold = Math.max(1, Math.floor(prevCount * 0.3))
-        if (prevCount > 0 && nextCount < prevCount && nextCount <= suspiciousThreshold) {
+        const explicitlyEmpty = payload.season && payload.currency?.divineChaosRate === null && nextCount === 0
+        if (!explicitlyEmpty && prevCount > 0 && nextCount < prevCount && nextCount <= suspiciousThreshold) {
           return {
             snapshot: existing.snapshot,
             etag: existing.etag,
@@ -535,7 +600,8 @@ export class CnPriceDbProvider extends PriceProvider {
         const nextEtag = String(response.headers?.get?.('etag') || '')
         const fetchedAt = this.now()
         await this.persistEnvelope({
-          version: 1,
+          version: 2,
+          legacyId,
           etag: nextEtag,
           fetchedAt,
           snapshot: payload
@@ -581,14 +647,14 @@ export class CnPriceDbProvider extends PriceProvider {
   async fetchLeaguePrices({ league = '', force = false, signal, onProgress } = {}) {
     const targetLeague = String(league || '').trim()
     onProgress?.({ phase: 'prices', current: 0, total: 1, detail: '国服价格库' })
-    const result = await this.fetchSnapshot({ force, signal })
+    const result = await this.fetchSnapshot({ league: targetLeague, force, signal })
     const catalog = buildCnPriceCatalogFromSnapshot(result.snapshot, {
       league: targetLeague,
       fetchedAt: result.fetchedAt,
       warnings: result.warnings,
       dictionary: this.dictionary
     })
-    this.catalogCache.set(targetLeague, catalog)
+    if (result.snapshot && result.snapshot === this.cachedEnvelope?.snapshot) this.catalogCache.set(targetLeague, catalog)
     onProgress?.({ phase: 'prices', current: 1, total: 1, detail: '国服价格库' })
     return {
       ...catalog,
@@ -612,8 +678,9 @@ export class CnPriceDbProvider extends PriceProvider {
         warnings: [`当前赛季「${targetLeague}」不套用挑战赛季通货行情`]
       }
     }
-    const result = await this.fetchSnapshot({ force, signal })
+    const result = await this.fetchSnapshot({ league: targetLeague, force, signal })
     const currency = result.snapshot?.currency || {}
+    const unavailable = !result.snapshot || (result.snapshot.season != null && currency.divineChaosRate === null && !currency.items?.length)
     if (!isSupportedChallengeCurrencyScope(currency)) {
       return {
         isolated: true,
@@ -631,6 +698,7 @@ export class CnPriceDbProvider extends PriceProvider {
     }
     return {
       isolated: false,
+      unavailable,
       league: targetLeague,
       divineChaosRate: resolveSnapshotDivineChaosRate(currency, this.dictionary),
       cleanedAt: String(currency.cleanedAt || result.snapshot?.generatedAt || ''),

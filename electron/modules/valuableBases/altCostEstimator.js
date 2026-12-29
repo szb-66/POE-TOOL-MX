@@ -1,3 +1,4 @@
+import { seasonAsset } from '../season.js'
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -14,7 +15,7 @@ import { EXTRA_BASE_TRANSLATIONS, getValuableBaseMapper } from './baseMapper.js'
 const dirname = path.dirname(fileURLToPath(import.meta.url))
 const CN_DATASET_FILE = path.join(DEFAULT_BUILTIN_ROOT, 'dataset.json')
 const EN_DATASET_FILE = path.join(DEFAULT_INTERNATIONAL_BUILTIN_ROOT, 'dataset.json')
-const CN_PRICE_CATALOG_FILE = path.resolve(dirname, '../priceCheck/catalog.json')
+const CN_PRICE_CATALOG_FILE = seasonAsset('cn', 'trade', path.resolve(dirname, '../priceCheck/catalog.json'))
 const CJK_RE = /[\u3400-\u9fff]/u
 
 const ITEM_CLASS_CN_LABELS = Object.freeze({

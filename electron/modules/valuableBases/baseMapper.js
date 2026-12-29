@@ -1,11 +1,12 @@
+import { seasonAsset } from '../season.js'
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const dirname = path.dirname(fileURLToPath(import.meta.url))
-const CN_DATASET_PATH = path.resolve(dirname, '../../assets/crafting-data/dataset.json')
-const EN_DATASET_PATH = path.resolve(dirname, '../../assets/crafting-data-international/dataset.json')
-const CN_PRICE_CATALOG_PATH = path.resolve(dirname, '../priceCheck/catalog.json')
+const CN_DATASET_PATH = path.join(seasonAsset('cn', 'crafting', path.resolve(dirname, '../../assets/crafting-data')), 'dataset.json')
+const EN_DATASET_PATH = path.join(seasonAsset('international', 'crafting', path.resolve(dirname, '../../assets/crafting-data-international')), 'dataset.json')
+const CN_PRICE_CATALOG_PATH = seasonAsset('cn', 'trade', path.resolve(dirname, '../priceCheck/catalog.json'))
 
 export const INFLUENCE_LABELS = Object.freeze({
   shaper: { en: 'Shaper', cn: '塑界者' },

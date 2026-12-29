@@ -370,7 +370,7 @@ export async function generateItemFootprints(args = process.argv.slice(2)) {
   const versionIndex = args.indexOf('--game-version')
   const gameVersion = versionIndex >= 0 ? args[versionIndex + 1] : ''
   if (!/^\d+\.\d+(?:\.\d+)?$/.test(gameVersion || '')) throw new Error('必须使用 --game-version <主版本.次版本[.修订]>，例如 3.30.0')
-  if (gameVersion !== CRAFTING_SEASON_BASELINE.patch) throw new Error(`当前项目基线为 ${CRAFTING_SEASON_BASELINE.patch}，拒绝生成 ${gameVersion} 目录`)
+  if (gameVersion !== CRAFTING_SEASON_BASELINE.patch && !args.includes('--season-staging')) throw new Error(`当前项目基线为 ${CRAFTING_SEASON_BASELINE.patch}，拒绝生成 ${gameVersion} 目录`)
 
   const craftingBuffer = await readFile(craftingFile)
   const [indexBuffer, repoBuffer, localizedBuffer, classesBuffer, officialBuffer] = await Promise.all([

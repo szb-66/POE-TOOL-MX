@@ -10,14 +10,14 @@ import {
   validateUniqueItemRecords
 } from '../electron/modules/priceCheck/uniqueItemSnapshot.js'
 import { synchronizeRawSnapshot } from './craftingRawSnapshot.js'
-import { SEASON_BASELINE, S30_UNIQUE_SENTINELS } from '../shared/seasonBaseline.js'
+import { CRAFTING_SEASON_BASELINE, SEASON_BASELINE, S30_UNIQUE_SENTINELS } from '../shared/seasonBaseline.js'
 
 const dirname = path.dirname(fileURLToPath(import.meta.url))
 const projectRoot = path.resolve(dirname, '..')
 const outputRoot = path.join(projectRoot, 'electron', 'assets', 'unique-items')
 const rawRoot = path.join(projectRoot, 'electron', 'assets', 'unique-items-raw')
 const fixtureRoot = path.join(projectRoot, 'test', 'fixtures', 'unique-items')
-const CURRENT_PATCH = SEASON_BASELINE.patch
+const CURRENT_PATCH = CRAFTING_SEASON_BASELINE.patch
 const PAGE_SOURCE = {
   id: 'unique-items',
   page: 'Unique_item',

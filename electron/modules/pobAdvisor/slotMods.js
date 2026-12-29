@@ -1,3 +1,4 @@
+import { seasonAsset } from '../season.js'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { loadSharedTradeCatalog, resolveCatalogStat } from '../priceCheck/catalog.js'
@@ -10,8 +11,8 @@ import {
 import { pobLocalizer } from './localizer.js'
 
 const moduleDir = path.dirname(fileURLToPath(import.meta.url))
-const INTL_CATALOG_PATH = path.resolve(moduleDir, '../priceCheck/catalog.international.json')
-const CN_CATALOG_PATH = path.resolve(moduleDir, '../priceCheck/catalog.json')
+const INTL_CATALOG_PATH = seasonAsset('international', 'trade', path.resolve(moduleDir, '../priceCheck/catalog.international.json'))
+const CN_CATALOG_PATH = seasonAsset('cn', 'trade', path.resolve(moduleDir, '../priceCheck/catalog.json'))
 
 const catalogSuffixIndexCache = new WeakMap()
 const cnMatcherIndexCache = new WeakMap()

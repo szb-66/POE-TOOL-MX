@@ -1,4 +1,4 @@
-import { mkdir, readFile, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, writeFile, rm } from 'node:fs/promises'
 import path from 'node:path'
 import { FEEDBACK_CONFIG } from '../feedback/config.js'
 import { isChallengeCurrencyIsolatedLeague } from '../../../shared/leagueScope.js'
@@ -792,7 +792,10 @@ export class CraftingPriceService {
     return 'Standard'
   }
 
-  get cacheFile() { return path.join(this.storageRoot, 'prices.json') }
+  get cacheFile() {
+    const release = this.cnPriceDbProvider?.season?.release
+    return path.join(this.storageRoot, /^[a-f0-9]{64}$/.test(release) ? 'prices-' + release + '.json' : 'prices.json')
+  }
   get overrideFile() { return path.join(this.storageRoot, 'price-overrides.json') }
 
   relevantRecords(records = this.records) {
@@ -832,7 +835,7 @@ export class CraftingPriceService {
   }
 
   resolveLeague(league = '') {
-    return String(league || this.getLeague?.() || '').trim()
+    return String(league || this.getLeague?.() || this.cnPriceDbProvider?.season?.leagueId || '').trim()
   }
 
   async _fetchCnPrices({ targetLeague, force }) {
@@ -840,6 +843,14 @@ export class CraftingPriceService {
     let detectedDcRate = 0
     if (this.cnPriceDbProvider && typeof this.cnPriceDbProvider.fetchCurrencySummary === 'function') {
       const summary = await this.cnPriceDbProvider.fetchCurrencySummary({ league: targetLeague, force })
+      if (summary?.unavailable) {
+        this.records = []
+        this.lastDcRate = 0
+        this.lastLeague = ''
+        this.fetchedAt = 0
+        await rm(this.cacheFile, { force: true }).catch(() => {})
+        return { isolated: true, records: [], dcRate: 0 }
+      }
       if (summary?.isolated) {
         return { isolated: true, records: [], dcRate: 0 }
       }
@@ -873,7 +884,7 @@ export class CraftingPriceService {
 
       // 若快照包含顶层专用 beasts 段，也同步归并
       const cachedSnap = typeof this.cnPriceDbProvider.getCachedSnapshotSync === 'function'
-        ? this.cnPriceDbProvider.getCachedSnapshotSync()
+        ? this.cnPriceDbProvider.getCachedSnapshotSync(catalogLeague)
         : null
       if (cachedSnap && (Array.isArray(cachedSnap.beasts) || Array.isArray(cachedSnap.beasts?.items))) {
         const snapBeasts = normalizeCnSnapshotPrices({ currency: { items: [] }, beasts: cachedSnap.beasts, generatedAt: cachedSnap.generatedAt }, { league: catalogLeague })
@@ -1074,7 +1085,7 @@ export class CraftingPriceService {
     if (this.isIsolatedLeague(targetLeague)) {
       return this.getSnapshot({ league: targetLeague })
     }
-    const sameLeague = !targetLeague || !this.lastLeague || targetLeague === this.lastLeague
+    const sameLeague = !targetLeague || targetLeague === this.lastLeague
     if (!force && sameLeague && this.relevantRecords().length && this.now() - this.fetchedAt < CACHE_TTL_MS) {
       return this.getSnapshot({ league: targetLeague || this.lastLeague })
     }
@@ -1094,7 +1105,7 @@ export class CraftingPriceService {
     const effectiveLeagueForTrade = String(fetched.league || targetLeague || this.lastLeague || '').trim()
     const effectiveDcRate = Number(fetched.dcRate) > 0
       ? Number(fetched.dcRate)
-      : (findBenchmark(nextRecords, 'currency:divine', ['神圣石', 'Divine Orb'], this.now()) || this.lastDcRate || 0)
+      : (findBenchmark(nextRecords, 'currency:divine', ['神圣石', 'Divine Orb'], this.now()) || (sameLeague ? this.lastDcRate : 0) || 0)
     const beastTradeRecords = await this._fetchMissingBeastsFromOfficialTrade({
       existingRecords: nextRecords,
       league: effectiveLeagueForTrade,
@@ -1106,7 +1117,7 @@ export class CraftingPriceService {
         this.getRequiredResources()
       )
     }
-    const previousValid = usableRemoteCount(this.relevantRecords(), this.now())
+    const previousValid = sameLeague ? usableRemoteCount(this.relevantRecords(), this.now()) : 0
     const nextValid = usableRemoteCount(nextRecords, this.now())
     const suspiciousThreshold = Math.max(1, Math.floor(previousValid * 0.3))
     if (previousValid > 0 && nextValid < previousValid && nextValid <= suspiciousThreshold) {
@@ -1117,6 +1128,7 @@ export class CraftingPriceService {
     this.records = nextRecords
     this.fetchedAt = this.now()
     this.lastLeague = String(fetched.league || targetLeague || this.lastLeague || '')
+    if (!sameLeague) this.lastDcRate = 0
     if (Number(fetched.dcRate) > 0) {
       this.lastDcRate = Number(fetched.dcRate)
     }
@@ -1174,7 +1186,8 @@ export class CraftingPriceService {
   getSnapshot({ league = '', forceIsolated = false } = {}) {
     const serverId = this.serverMode()
     const targetLeague = this.resolveLeague(league) || (serverId === 'international' ? this.lastLeague : '')
-    const isolated = forceIsolated || this.isIsolatedLeague(targetLeague)
+    const isolated = forceIsolated || this.isIsolatedLeague(targetLeague) ||
+      Boolean(targetLeague && this.lastLeague && targetLeague !== this.lastLeague)
     const normalizedOverrides = normalizePriceOverrides(this.overrides)
     if (isolated) {
       const overrideRecords = Object.entries(normalizedOverrides)

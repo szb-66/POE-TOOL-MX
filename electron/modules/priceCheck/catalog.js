@@ -1,3 +1,4 @@
+import { seasonAsset, activeSeason } from '../season.js'
 import { readFile, stat } from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -12,7 +13,7 @@ import {
 export * from './catalogCore.js'
 
 const moduleDir = path.dirname(fileURLToPath(import.meta.url))
-export const DEFAULT_TRADE_CATALOG_PATH = path.join(moduleDir, 'catalog.json')
+export const DEFAULT_TRADE_CATALOG_PATH = seasonAsset('cn', 'trade', path.join(moduleDir, 'catalog.json'))
 const sharedCatalogCache = new Map()
 const sharedCatalogPending = new Map()
 
@@ -50,12 +51,14 @@ export async function loadTradeCatalog(file = DEFAULT_TRADE_CATALOG_PATH, now = 
   return { catalog: { ...shared }, status: tradeCatalogStatus(shared, now) }
 }
 
-export async function loadInternationalTradeCatalog({ baseCatalog, cacheFile, bundledFile = path.join(moduleDir, 'catalog.international.json'), uniqueItemCatalog = null, now = Date.now() }) {
+export async function loadInternationalTradeCatalog({ baseCatalog, cacheFile, bundledFile = seasonAsset('international', 'trade', path.join(moduleDir, 'catalog.international.json')), uniqueItemCatalog = null, now = Date.now() }) {
   for (const [file, provider] of [[cacheFile, 'cached'], [bundledFile, 'bundled']]) {
     if (!file) continue
     try {
       const bundle = await loadTradeCatalog(file, now)
       const { catalog, status } = bundle
+      const season = activeSeason('international')
+      if (season?.modules.trade && season.patch !== catalog.gameVersion) continue
       if (catalog.provider !== 'poe-international' || catalog.locale !== 'en' ||
           catalog.manifest?.server !== 'international' || catalog.manifest.language !== 'en' ||
           catalog.manifest.gameVersion !== catalog.gameVersion) continue

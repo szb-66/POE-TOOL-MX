@@ -1,3 +1,4 @@
+import { seasonAsset, activeSeason } from '../season.js'
 import { createHash } from 'node:crypto'
 import { createReadStream } from 'node:fs'
 import { access, mkdir, readFile, rename, stat, writeFile } from 'node:fs/promises'
@@ -29,8 +30,8 @@ import {
 } from './manualLocalization.js'
 
 const dirname = path.dirname(fileURLToPath(import.meta.url))
-export const DEFAULT_BUILTIN_ROOT = path.resolve(dirname, '../../assets/crafting-data')
-export const DEFAULT_INTERNATIONAL_BUILTIN_ROOT = path.resolve(`${DEFAULT_BUILTIN_ROOT}-international`)
+export const DEFAULT_BUILTIN_ROOT = seasonAsset('cn', 'crafting', path.resolve(dirname, '../../assets/crafting-data'))
+export const DEFAULT_INTERNATIONAL_BUILTIN_ROOT = seasonAsset('international', 'crafting', path.resolve(dirname, '../../assets/crafting-data-international'))
 const CLUSTER_NOTABLES_PATH = path.resolve(dirname, '../../assets/cluster-notables.json')
 
 const ITEM_CLASS_LABELS = {
@@ -507,7 +508,7 @@ export class CraftingDataRepository {
   constructor({ builtinRoot, userDataRoot = null, server = getServer(), localizationRuntime = null } = {}) {
     this.server = server
     this.localizationRuntime = localizationRuntime
-    this.builtinRoot = path.resolve(builtinRoot || (server.id === 'international' ? `${DEFAULT_BUILTIN_ROOT}-international` : DEFAULT_BUILTIN_ROOT))
+    this.builtinRoot = path.resolve(builtinRoot || (server.id === 'international' ? DEFAULT_INTERNATIONAL_BUILTIN_ROOT : DEFAULT_BUILTIN_ROOT))
     this.userDataRoot = userDataRoot ? path.resolve(userDataRoot) : null
     this.active = null
     this.lastError = null
@@ -520,6 +521,8 @@ export class CraftingDataRepository {
     if (this.server.id === 'international' && (manifest.server !== 'international' || !isPatchAtLeast(manifest.patch, '3.29.0'))) {
       throw new Error('国际服制作数据缺少有效版本基线（需 3.29.0 及以上）')
     }
+    const active = activeSeason(this.server.id)
+    if (active?.modules.crafting && (manifest.patch !== active.patch || manifest.league !== active.leagueId)) throw new Error('做装缓存版本与活动赛季不匹配')
     return loaded
   }
 

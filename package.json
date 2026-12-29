@@ -5,6 +5,7 @@
   "description": "流放之路物品制作助手工具",
   "type": "module",
   "scripts": {
+    "season": "node scripts/season/index.js",
     "test": "node scripts/runTests.js all",
     "test:fast": "node scripts/runTests.js fast",
     "test:unit": "node scripts/runTests.js unit",

@@ -30,7 +30,6 @@ import { createStartupLogger } from '../modules/system/startupLog.js'
 import { createExitDiagnostics } from '../modules/system/exitDiagnostics.js'
 import { createCrashGuard } from '../modules/system/crashGuard.js'
 import { internationalVerificationFeatures } from '../../shared/serverMode.js'
-import { CRAFTING_SEASON_BASELINE } from '../../shared/seasonBaseline.js'
 import { createDevelopmentStartupTrace } from '../../shared/developmentStartupTrace.js'
 
 const bootstrapDir = path.dirname(fileURLToPath(import.meta.url))
@@ -230,8 +229,7 @@ export function createApplicationLifecycle({
   serverMode.persistUnconfirmedState()
 
   configureItemFootprintRegistry({
-    serverId: serverMode.mode,
-    gameVersion: CRAFTING_SEASON_BASELINE.patch
+    serverId: serverMode.mode
   })
   if (serverMode.mode === 'international') fileWatcher.configureDirectory(serverMode.dataPath('automation'))
   installServerIpcPolicy(ipcMain, serverMode)

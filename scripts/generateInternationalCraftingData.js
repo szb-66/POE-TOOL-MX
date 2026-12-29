@@ -10,8 +10,8 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const sha256 = text => createHash('sha256').update(text).digest('hex')
 const DEFAULT_OUTPUT = path.join(root, 'electron/assets/crafting-data-international')
 
-export async function generateInternationalCraftingData({ patch, offline = false, refresh = false, output = DEFAULT_OUTPUT, cacheRoot = path.join(root, '.cache/international-crafting'), fetchImpl = fetch, onProgress = () => {} } = {}) {
-  if (patch !== '3.30.0') throw new Error('必须显式指定已验证的国际服补丁 --patch 3.30.0')
+export async function generateInternationalCraftingData({ patch, league, offline = false, refresh = false, output = DEFAULT_OUTPUT, cacheRoot = path.join(root, '.cache/international-crafting'), fetchImpl = fetch, onProgress = () => {} } = {}) {
+  if (!/^3\.\d+\.\d+$/.test(patch || '') || (patch !== '3.30.0' && !league)) throw new Error('必须显式指定完整补丁（如 --patch 3.30.0），非基线补丁另需 --league')
   if (!path.basename(output).includes('international')) throw new Error('国际服输出路径必须包含 international，禁止覆盖国服')
   const pages = [...new Set([...POEDB_BASE_PAGES.map(([page]) => page), ...POEDB_MODIFIER_PAGES, 'Crafting_Bench', 'Horticrafting', 'Eldritch_implicit', 'Vaal_Orb'])]
   const texts = new Map()
@@ -67,7 +67,7 @@ export async function generateInternationalCraftingData({ patch, offline = false
   if (crafts.some(craft => ['convert_resistance', 'convert_damage'].includes(craft.effectKind) && (!craft.params.fromTag || !craft.params.toTag))) throw new Error('英文转换工艺缺少元素身份')
   bases.forEach(base => { base.imageId = 'placeholder'; delete base.imageUrl })
   const dataset = {
-    manifest: { schemaVersion: CRAFTING_SCHEMA_VERSION, game: 'poe1', server: 'international', locale: 'en', patch, league: 'Covens of Umbra', generatedAt: new Date().toISOString(), checksum: '', sources: sources.sort((a, b) => a.url.localeCompare(b.url)) },
+    manifest: { schemaVersion: CRAFTING_SCHEMA_VERSION, game: 'poe1', server: 'international', locale: 'en', patch, league: league || 'Covens of Umbra', generatedAt: new Date().toISOString(), checksum: '', sources: sources.sort((a, b) => a.url.localeCompare(b.url)) },
     bases, modifierFamilies: groupModifierFamilies(mergeModifierGoals(modifiers, crafts)), crafts,
     eldritchImplicitFamilies, corruptedImplicitFamilies, images: { placeholder: 'images/placeholder.svg' }
   }

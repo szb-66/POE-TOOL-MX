@@ -6,6 +6,9 @@ import { applySanctumCatalogReviews } from './sanctum/catalogReview.js'
 
 const root = fileURLToPath(new URL('../', import.meta.url))
 const args = process.argv.slice(2)
+const patchIndex = args.indexOf('--game-version')
+const patch = patchIndex < 0 ? null : args.splice(patchIndex, 2)[1]
+if (patchIndex >= 0 && !/^3\.\d+(?:\.\d+)?$/.test(patch || '')) throw new Error('无效的圣所版本')
 if (args.some(arg => arg !== '--refresh')) throw new Error('支持无参数离线生成或 --refresh 刷新来源')
 const cache = path.join(root, '.cache/sanctum-catalog')
 const output = path.join(root, 'electron/assets/sanctum/catalog.json')
@@ -31,6 +34,7 @@ if (args.includes('--refresh')) {
 const [html, metadata] = await Promise.all([fs.readFile(path.join(cache, 'source.html'), 'utf8'), fs.readFile(path.join(cache, 'source.json'), 'utf8')])
 let catalog = parseSanctumCatalogHtml(html, JSON.parse(metadata))
 const reviews = JSON.parse(await fs.readFile(path.join(root, 'scripts/sanctum/catalogReviews.json'), 'utf8'))
+if (patch) catalog.patch = patch
 catalog = applySanctumCatalogReviews(catalog, reviews)
 catalog.notes = ['正式站数据表与社区历史正文分开；条目内容匹配本赛季审核指纹后才启用，刷新不会自动批准变化的条目。']
 await fs.mkdir(path.dirname(output), { recursive: true })

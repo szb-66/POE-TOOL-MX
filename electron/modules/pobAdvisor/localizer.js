@@ -1,3 +1,4 @@
+import { seasonAsset } from '../season.js'
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -5,7 +6,7 @@ import { DATA as CN_POE_DATA } from 'cn-poe-utils/data/poe'
 import { slotLabel } from '../../../shared/pobAdvisor.js'
 
 const moduleDir = path.dirname(fileURLToPath(import.meta.url))
-const compatPath = path.resolve(moduleDir, '../../assets/pob-export/compatibility.json')
+const compatPath = seasonAsset('cn', 'pob', path.resolve(moduleDir, '../../assets/pob-export/compatibility.json'))
 
 const CLASS_ZH = {
   Witch: '女巫',

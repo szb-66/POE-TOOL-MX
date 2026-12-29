@@ -1,4 +1,6 @@
-import snapshot from '../../assets/pob-export/international.json' with { type: 'json' }
+import { readFileSync } from 'node:fs'
+import { seasonAsset } from '../season.js'
+const snapshot = JSON.parse(readFileSync(seasonAsset('international', 'pob', new URL('../../assets/pob-export/international.json', import.meta.url)), 'utf8'))
 
 const canonicalBase = name => String(name || '').replace('Maelström Staff', 'Maelstrom Staff')
   .replace(/^(?:Synthesised|Vestigial) /, '')

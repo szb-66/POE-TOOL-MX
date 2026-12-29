@@ -3,6 +3,7 @@
  * 仅在用户首次打开「异界天赋」Tab 或迷你悬浮窗时触发异步分块加载，不拖慢应用首屏启动。
  */
 
+import { currentServer } from '../serverContext.js'
 import { buildAtlasGraph } from './graph.js'
 
 let cachedGraphPromise = null
@@ -13,7 +14,9 @@ let cachedSpritesPromise = null
  */
 export function loadAtlasGraphAsync() {
   if (!cachedGraphPromise) {
-    cachedGraphPromise = import('../../assets/data/atlas-tree-3.30.json')
+    cachedGraphPromise = (currentServer.id === 'international'
+      ? import('../../assets/data/atlas-tree-3.30.json?international')
+      : import('../../assets/data/atlas-tree-3.30.json'))
       .then((mod) => {
         const snapshot = mod?.default || mod
         return buildAtlasGraph(snapshot)

@@ -74,6 +74,9 @@ function eldritchEffectKey(text) {
 async function main() {
   const cnRaw = JSON.parse(await readFile(new URL('../electron/assets/crafting-data/dataset.json', import.meta.url), 'utf8'))
   const enRaw = JSON.parse(await readFile(new URL('../electron/assets/crafting-data-international/dataset.json', import.meta.url), 'utf8'))
+  const patch = cnRaw.manifest?.patch
+  if (!/^3\.\d+\.\d+$/.test(patch || '') || patch !== enRaw.manifest?.patch ||
+      cnRaw.manifest.locale !== 'zh-CN' || enRaw.manifest.locale !== 'en') throw new Error('跨服映射要求同版双语制作目录')
   const cn = normalizeCraftingDataset(cnRaw)
   const en = normalizeCraftingDataset(enRaw)
 
@@ -126,11 +129,16 @@ async function main() {
     }
   }
 
-  // 2. Pair Eldritch Implicits 100% via row-aligned 3.30.0 HTML tables
-  const cnManifest = JSON.parse(await readFile(new URL('../electron/assets/crafting-raw/3.30.0/manifest.json', import.meta.url), 'utf8'))
+  // 2. Pair Eldritch Implicits via row-aligned HTML tables.
+  const cnManifest = JSON.parse(await readFile(new URL(`../electron/assets/crafting-raw/${patch}/manifest.json`, import.meta.url), 'utf8'))
+  if (cnManifest.patch !== patch) throw new Error('跨服映射中文原料版本不匹配')
   const eldEntry = cnManifest.sources.find(s => s.id === 'implicit:eldritch')
-  const cnEldHtml = gunzipSync(await readFile(new URL(`../electron/assets/crafting-raw/3.30.0/${eldEntry.file}`, import.meta.url))).toString('utf8')
-  const enEldHtml = await readFile(new URL('../.cache/international-crafting/3.30.0/Eldritch_implicit.html', import.meta.url), 'utf8')
+  if (!/^pages\/[\w.-]+$/.test(eldEntry?.file)) throw new Error('古灵来源路径非法')
+  const cnEldHtml = gunzipSync(await readFile(new URL(`../electron/assets/crafting-raw/${patch}/${eldEntry.file}`, import.meta.url))).toString('utf8')
+  const enEldHtml = await readFile(new URL(`../.cache/international-crafting/${patch}/Eldritch_implicit.html`, import.meta.url), 'utf8')
+  const enEntry = enRaw.manifest.sources.find(s => s.url === 'https://poedb.tw/us/Eldritch_implicit')
+  const fingerprint = text => createHash('sha256').update(text).digest('hex')
+  if (fingerprint(cnEldHtml) !== eldEntry.sha256 || fingerprint(enEldHtml) !== enEntry?.sha256) throw new Error('古灵数据来源指纹不匹配')
 
   const cnRows = extractEldritchRows(cnEldHtml)
   const enRows = extractEldritchRows(enEldHtml)
@@ -192,7 +200,7 @@ async function main() {
 
   const payload = {
     schemaVersion: 1,
-    patch: '3.30.0',
+    patch,
     generatedAt: new Date().toISOString(),
     modifiers: {
       cnToEn: Object.fromEntries([...cnToEn.entries()].sort((a, b) => a[0].localeCompare(b[0], 'zh-CN'))),

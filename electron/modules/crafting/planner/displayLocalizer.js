@@ -1,3 +1,4 @@
+import { seasonAsset } from '../../season.js'
 import fs from 'node:fs'
 import { toSimplifiedChinese } from '../../localization/opencc.js'
 import { getCachedTradeCatalog } from '../../priceCheck/catalog.js'
@@ -7,7 +8,7 @@ import {
 } from '../manualLocalization.js'
 
 const BASE_NAMES_CN_URL = new URL('../../../assets/crafting-base-names-cn.json', import.meta.url)
-const PRICE_CHECK_CATALOG_URL = new URL('../../priceCheck/catalog.json', import.meta.url)
+const PRICE_CHECK_CATALOG_URL = seasonAsset('cn', 'trade', new URL('../../priceCheck/catalog.json', import.meta.url))
 const CJK_RE = /[\u3400-\u9fff]/u
 const HAS_LATIN_RE = /[A-Za-z]/
 

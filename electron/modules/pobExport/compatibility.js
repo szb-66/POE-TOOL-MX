@@ -1,6 +1,8 @@
 import { DATA } from 'cn-poe-utils/data/poe'
 import { DATA as POB_DATA } from 'cn-poe-utils/data/pob'
-import compatibility from '../../assets/pob-export/compatibility.json' with { type: 'json' }
+import { readFileSync } from 'node:fs'
+import { seasonAsset } from '../season.js'
+const compatibility = JSON.parse(readFileSync(seasonAsset('cn', 'pob', new URL('../../assets/pob-export/compatibility.json', import.meta.url)), 'utf8'))
 import {
   POB_EXPORT_BASE_CATEGORIES,
   isEmptyPobExportPatch,

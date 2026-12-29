@@ -1,3 +1,4 @@
+import { seasonAsset, activeSeason } from '../season.js'
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -430,10 +431,10 @@ export class ItemFootprintRegistry {
   }
 }
 
-export function loadServerFootprintCatalog({ serverId = 'cn', gameVersion = CRAFTING_SEASON_BASELINE.patch } = {}) {
+export function loadServerFootprintCatalog({ serverId = 'cn', gameVersion = activeSeason(serverId)?.patch || CRAFTING_SEASON_BASELINE.patch } = {}) {
   if (!['cn', 'international'].includes(serverId)) throw new Error('无效的占位目录服务器')
-  if (serverId === 'cn') return loadBundledFootprintCatalog(bundledCatalogPath, gameVersion)
-  const file = path.resolve(moduleDir, '../../assets/item-footprints.international.json')
+  if (serverId === 'cn') return loadBundledFootprintCatalog(seasonAsset(serverId, 'footprints', bundledCatalogPath), gameVersion)
+  const file = seasonAsset(serverId, 'footprints', path.resolve(moduleDir, '../../assets/item-footprints.international.json'))
   const empty = { schemaVersion: ITEM_FOOTPRINT_SCHEMA_VERSION, categories: [], items: [] }
   try {
     const metadata = JSON.parse(fs.readFileSync(file, 'utf8'))

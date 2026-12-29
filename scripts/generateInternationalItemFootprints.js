@@ -9,7 +9,7 @@ const sha256 = bytes => createHash('sha256').update(bytes).digest('hex')
 const compact = text => String(text || '').normalize('NFKC').trim().replace(/\s+/g, ' ')
 
 export function buildInternationalItemFootprints({ gameVersion, repoeVersion, baseItems, officialCatalog, sources, generatedAt = new Date().toISOString() }) {
-  if (gameVersion !== '3.30.0') throw new Error('国际服占位目录必须显式指定 3.30.0')
+  if (!/^3\.\d+\.\d+$/.test(gameVersion || '')) throw new Error('国际服占位目录必须显式指定完整补丁版本，如 3.30.0')
   if (!/^\d+\.\d+(?:\.\d+)*$/.test(repoeVersion || '')) throw new Error('缺少真实尺寸来源版本')
   if (officialCatalog?.manifest?.server !== 'international' || officialCatalog.locale !== 'en' || !Array.isArray(officialCatalog.items)) throw new Error('必须使用独立国际服官方英文目录')
   const names = new Set(officialCatalog.items.map(item => compact(item.baseType || item.name)).filter(Boolean))
@@ -60,7 +60,7 @@ async function download(url) {
 }
 
 export async function generateInternationalItemFootprints(gameVersion) {
-  if (gameVersion !== '3.30.0') throw new Error('国际服占位目录必须显式指定 3.30.0')
+  if (!/^3\.\d+\.\d+$/.test(gameVersion || '')) throw new Error('国际服占位目录必须显式指定完整补丁版本，如 3.30.0')
   const versionUrl = 'https://repoe-fork.github.io/Traditional%20Chinese/'
   const baseUrl = 'https://repoe-fork.github.io/base_items.min.json'
   const officialFile = path.join(root, 'electron/modules/priceCheck/catalog.international.json')

@@ -123,7 +123,10 @@ async function main() {
   if (!storageRoot) throw new Error('Pass --storage-root with the existing signed localization directory')
   const downloader = new LocalizationDownloader({ storageRoot, publicKeyFile: path.join(root, 'electron/assets/localization-public-key.pem') })
   const bundle = downloader.load(value('--index') || 'ready.json')
-  const catalog = JSON.parse(fs.readFileSync(path.join(root, 'electron/modules/priceCheck/catalog.international.json'), 'utf8'))
+  const patch = value('--patch')
+  if (patch && ![bundle.manifest.gameVersion, bundle.manifest.cnGameVersion].every(v =>
+    v === patch || (v?.startsWith(patch) && /^[a-z]\d*$/.test(v.slice(patch.length))))) throw new Error('汉化双语版本不匹配')
+  const catalog = JSON.parse(fs.readFileSync(value('--catalog') || path.join(root, 'electron/modules/priceCheck/catalog.international.json'), 'utf8'))
   const report = { releaseId: bundle.manifest.releaseId, entryCount: bundle.entries.length, catalogGeneratedAt: catalog.generatedAt, ...auditPriceCheckLocalization(bundle.entries, catalog) }
   const output = path.resolve(value('--output') || path.join(root, '.cache/price-check-localization-audit.json'))
   fs.mkdirSync(path.dirname(output), { recursive: true })

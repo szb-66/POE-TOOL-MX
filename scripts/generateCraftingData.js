@@ -21,7 +21,7 @@ import { createFossilCrafts } from '../electron/modules/crafting/fossilRules.js'
 import { FLASK_MODIFIER_PAGES, POEDB_BASE_PAGES, POEDB_MODIFIER_PAGES, SPECIAL_MODIFIER_PROFILES } from '../electron/modules/crafting/poedbSources.js'
 import { synchronizeRawSnapshot } from './craftingRawSnapshot.js'
 import { CATALYST_DEFINITIONS } from '../electron/modules/crafting/catalystRules.js'
-import { SEASON_BASELINE } from '../shared/seasonBaseline.js'
+import { CRAFTING_SEASON_BASELINE as SEASON_BASELINE } from '../shared/seasonBaseline.js'
 
 const dirname = path.dirname(fileURLToPath(import.meta.url))
 const projectRoot = path.resolve(dirname, '..')
@@ -244,9 +244,10 @@ function parseArguments(args) {
   if (!fixture && modes.length > 1) throw new Error('--live、--fetch-missing 与 --refresh 只能选择一个')
   const patchIndex = args.indexOf('--patch')
   const patch = patchIndex >= 0 ? args[patchIndex + 1] : CURRENT_PATCH
-  if (!patch) throw new Error('--patch 后必须提供版本号')
+  if (!/^\d+\.\d+(?:\.\d+)?$/.test(patch || '')) throw new Error('--patch 后必须提供版本号')
   const leagueIndex = args.indexOf('--league')
-  const league = leagueIndex >= 0 ? args[leagueIndex + 1] : (patch.startsWith('3.30') ? 'Covens of Umbra' : CURRENT_LEAGUE)
+  const league = leagueIndex >= 0 ? args[leagueIndex + 1] : CURRENT_LEAGUE
+  if (!fixture && (!league || (patch !== CURRENT_PATCH && leagueIndex < 0))) throw new Error('非基线补丁须显式指定 --league')
   const refresh = []
   for (let index = 0; index < args.length; index += 1) {
     if (args[index] === '--refresh') {
@@ -272,7 +273,7 @@ async function main() {
     if (server === 'international') {
       const patchIndex = process.argv.indexOf('--patch')
       const { generateInternationalCraftingData } = await import('./generateInternationalCraftingData.js')
-      const result = await generateInternationalCraftingData({ patch: patchIndex >= 0 ? process.argv[patchIndex + 1] : undefined, offline: !process.argv.includes('--live'), refresh: process.argv.includes('--live'), onProgress: p => process.stdout.write(`${p.completed}/${p.total} ${p.page}\n`) })
+      const result = await generateInternationalCraftingData({ league: process.argv.includes('--league') ? process.argv[process.argv.indexOf('--league') + 1] : undefined, patch: patchIndex >= 0 ? process.argv[patchIndex + 1] : undefined, offline: !process.argv.includes('--live'), refresh: process.argv.includes('--live'), onProgress: p => process.stdout.write(`${p.completed}/${p.total} ${p.page}\n`) })
       process.stdout.write(`${JSON.stringify(result)}\n`)
       return
     }

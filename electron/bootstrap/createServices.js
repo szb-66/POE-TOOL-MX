@@ -3,6 +3,7 @@
  * Inputs: Electron APIs 与 lifecycle 控制器（serverMode/startupLog/startupTrace/exitDiagnostics 等）。
  * Outputs: 包含全部主进程服务引用的 container 对象（含 mapTracker、stashValuation、sanctum、查价、汉化等）。
  */
+import { seasonAsset } from '../modules/season.js'
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -791,7 +792,7 @@ export async function createServices({
   container.chaosRecipeService.control = container.chaosControlOverlay
 
   const priceCheckClient = new PoeCnTradeClient({ session: poeCnSession, server: serverMode.server })
-  const uniqueItemImages = new UniqueItemImageRepository()
+  const uniqueItemImages = new UniqueItemImageRepository(seasonAsset(serverMode.mode, 'uniques', undefined))
   container.uniqueItemImages = uniqueItemImages
   let uniqueImageWarning = ''
   const tradeCatalogPending = startupTrace.measure('trade-catalog', () => loadTradeCatalog())
@@ -852,7 +853,7 @@ export async function createServices({
     localization: container.localization,
     storageRoot: serverMode.dataPath('localization'),
     executable: helperExecutable,
-    catalogPath: fileURLToPath(new URL('../assets/market-localization/catalog.json', import.meta.url)),
+    catalogPath: seasonAsset('international', 'market', fileURLToPath(new URL('../assets/market-localization/catalog.json', import.meta.url))),
     sourceProfilePath: app.isPackaged ? null : fileURLToPath(new URL('../native/market-localization/compatibility.json', import.meta.url)),
     featureUsage: container.featureUsageService
   })
@@ -1101,12 +1102,12 @@ export async function createServices({
 
   // ponytail: catalog.json 缺失或损坏只降级圣所功能，不让应用启动失败
   try {
-    const sanctumCatalog = JSON.parse(fs.readFileSync(new URL(
+    const sanctumCatalog = JSON.parse(fs.readFileSync(seasonAsset(serverMode.mode, 'sanctum', new URL(
       serverMode.mode === 'international'
         ? '../assets/sanctum/catalog.international.json'
         : '../assets/sanctum/catalog.json',
       import.meta.url
-    ), 'utf8'))
+    )), 'utf8'))
     container.sanctumService = new SanctumService({
       moduleEnabled: false,
       repository: new SanctumRepository(serverMode.dataPath()),

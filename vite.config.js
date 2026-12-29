@@ -1,3 +1,4 @@
+import { seasonDataPlugin } from './scripts/season/renderer.js'
 import { defineConfig } from 'vite'
 import vue from '@vitejs/plugin-vue'
 import AutoImport from 'unplugin-auto-import/vite'
@@ -14,6 +15,7 @@ export default defineConfig({
   // SSR 测试不能改写正在运行的开发服务器依赖缓存。
   cacheDir: isNodeTest ? path.resolve(__dirname, 'node_modules/.vite-test', String(process.pid)) : undefined,
   plugins: [
+    seasonDataPlugin(__dirname),
     vue(),
     AutoImport({
       dts: false,
@@ -30,6 +32,7 @@ export default defineConfig({
     }
   },
   worker: {
+    plugins: () => [seasonDataPlugin(__dirname)],
     format: 'es'
   },
   server: {
