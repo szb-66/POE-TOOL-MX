@@ -7,6 +7,7 @@
  * - 透明缝隙穿透（禁用 forward: true，绝不挂载 WH_MOUSE_LL），鼠标悬停时通知渲染层显现抓手；
  * - 不抢游戏焦点（focusable: false + showInactive）。
  */
+import { normalizeBestiaryMode } from '../../../shared/bestiaryConfig.js'
 import {
   POE_HUD_BESTIARY_OVERLAY_BOX,
   POE_HUD_REFERENCE_HEIGHT,
@@ -30,9 +31,9 @@ import {
   lockWindowTitle
 } from '../window/createAppWindow.js'
 
-export const BESTIARY_OVERLAY_SIZE = Object.freeze({ width: 198, height: 72 })
-export const BESTIARY_OVERLAY_MAX_SIZE = Object.freeze({ width: 480, height: 132 })
-// 左侧隐藏抓手列 + 左内边距/间距与右侧呼吸光晕内边距（DIP），使「取出魔物」按钮本体居中对齐图 3 红框正中
+export const BESTIARY_OVERLAY_SIZE = Object.freeze({ width: 352, height: 72 })
+export const BESTIARY_OVERLAY_MAX_SIZE = Object.freeze({ width: 640, height: 152 })
+// 左侧隐藏抓手列 + 左内边距/间距与右侧呼吸光晕内边距（DIP），使并排控制条本体居中对齐图 3 红框正中
 export const BESTIARY_OVERLAY_HANDLE_INSET = 40
 export const BESTIARY_OVERLAY_RIGHT_PADDING = 14
 
@@ -282,22 +283,57 @@ export class BestiaryControlOverlay {
 
   computeState() {
     const enabled = Boolean(this.manager?.runtime?.enabled)
-    const status = this.manager?.getStatus?.() || { status: 'idle', withdrawnCount: 0, emptySlotsCount: 0, remainingSlots: 0, reason: '' }
+    const status = this.manager?.getStatus?.() || {
+      status: 'idle',
+      mode: 'withdraw',
+      withdrawnCount: 0,
+      droppedCount: 0,
+      emptySlotsCount: 0,
+      remainingSlots: 0,
+      reason: ''
+    }
     const running = status.status === 'running'
+    const activeMode = normalizeBestiaryMode(status.mode)
     const foreground = Boolean(this.detection?.foreground)
     const detected = Boolean(this.detection?.bestiaryDetected)
     const inventoryOpen = Boolean(this.detection?.bestiaryInventoryReady || this.detection?.inventoryReady)
     const lock = this.automationLock?.getState?.() || { locked: false, owner: '' }
     const occupiedByOther = lock.locked && lock.owner !== '魔物园自动取件'
-    const configAvailability = this.manager?.getConfigurationAvailability?.() || { ready: false, reason: '请先校准 12×5 背包区域' }
-    // 右侧道具背包并非默认开启，必须确认猎魔笔记与右侧背包同时打开才显示悬浮按钮（避免未开背包误点扔地上）
-    const visible = Boolean(enabled && foreground && ((detected && inventoryOpen) || running))
-    const disabled = !running && (!configAvailability.ready || occupiedByOther)
-    const disabledReason = running
+    const withdrawConfig = this.manager?.getConfigurationAvailability?.(undefined, { mode: 'withdraw' })
+      || { ready: false, reason: '请先校准 12×5 背包区域' }
+    const dropAllConfig = this.manager?.getConfigurationAvailability?.(undefined, { mode: 'drop-all' })
+      || { ready: true, reason: '' }
+    // 只要猎魔笔记打开即显示并排悬浮控制条：
+    // - 「全部丢弃」不依赖背包校准或打开背包，检测到猎魔笔记即可直接使用；
+    // - 「取出魔物」依赖背包校准与右侧道具背包开启，未就绪时自动置灰并提示原因，绝不误点扔地上。
+    const visible = Boolean(enabled && foreground && (detected || running))
+    const withdrawRunning = running && activeMode === 'withdraw'
+    const dropAllRunning = running && activeMode === 'drop-all'
+
+    const withdrawDisabled = !withdrawRunning && (
+      running || !withdrawConfig.ready || !inventoryOpen || occupiedByOther
+    )
+    const withdrawDisabledReason = withdrawRunning
       ? ''
-      : occupiedByOther
-        ? `${lock.owner}正在运行`
-        : (!configAvailability.ready ? configAvailability.reason : '')
+      : running
+        ? '全部丢弃正在运行，请先停止'
+        : occupiedByOther
+          ? `${lock.owner}正在运行`
+          : (!withdrawConfig.ready
+            ? withdrawConfig.reason
+            : (!inventoryOpen ? '未检测到右侧道具背包开启，请先按 I 打开背包后再试' : ''))
+
+    const dropAllDisabled = !dropAllRunning && (
+      running || !dropAllConfig.ready || occupiedByOther
+    )
+    const dropAllDisabledReason = dropAllRunning
+      ? ''
+      : running
+        ? '自动取件正在运行，请先停止'
+        : occupiedByOther
+          ? `${lock.owner}正在运行`
+          : (!dropAllConfig.ready ? dropAllConfig.reason : '')
+
     return {
       visible,
       enabled,
@@ -305,11 +341,22 @@ export class BestiaryControlOverlay {
       inventoryOpen,
       foreground,
       running,
-      disabled,
-      disabledReason,
-      label: running ? '取出中' : '取出魔物',
+      activeMode,
+      withdrawRunning,
+      dropAllRunning,
+      disabled: withdrawDisabled,
+      disabledReason: withdrawDisabledReason,
+      withdrawDisabled,
+      withdrawDisabledReason,
+      dropAllDisabled,
+      dropAllDisabledReason,
+      label: withdrawRunning ? '取出中' : '取出魔物',
+      dropAllLabel: dropAllRunning ? '停止丢弃' : '全部丢弃',
       withdrawnCount: Number(status.withdrawnCount || 0),
-      emptySlotsCount: Number(status.emptySlotsCount || 0)
+      droppedCount: Number(status.droppedCount ?? (activeMode === 'drop-all' ? status.withdrawnCount : 0) ?? 0),
+      emptySlotsCount: Number(status.emptySlotsCount || 0),
+      lastStatus: String(status.status || 'idle'),
+      lastReason: String(status.reason || '')
     }
   }
 

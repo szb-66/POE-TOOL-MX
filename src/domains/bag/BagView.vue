@@ -24,7 +24,7 @@
           停止商店配方
         </el-button>
         <el-button v-if="bestiaryStore.running" size="small" type="danger" :icon="VideoPause" @click="stopPickup(bestiaryStore)">
-          停止魔物园取件
+          {{ bestiaryStore.state.mode === 'drop-all' ? '停止魔物园丢弃' : '停止魔物园取件' }}
         </el-button>
       </div>
     </template>
@@ -490,7 +490,7 @@
                 <div class="section-header">
                   <h3 class="section-title label-with-help">
                     魔物园自动取件
-                    <el-tooltip content="识别猎魔笔记“已捕获的魔物”页签后在游戏内显示悬浮按钮，自动将魔物批量封印取出至 12×5 背包空位，跳过保护格并在取满或取空时自动停止。" placement="top">
+                    <el-tooltip content="识别猎魔笔记“已捕获的魔物”页签后在游戏内显示并排悬浮控制条：支持批量取出魔物入包（需开启并校准 12×5 背包），或一键全部丢弃至地面（不依赖背包，最后 1 只保留在鼠标上）。" placement="top">
                       <el-icon class="help-icon" tabindex="0" aria-label="魔物园自动取件说明"><QuestionFilled /></el-icon>
                     </el-tooltip>
                   </h3>
@@ -501,7 +501,7 @@
                     show-icon
                     :closable="false"
                     class="bestiary-prereq-alert"
-                    title="需先传送至魔物园，再打开猎魔笔记（已捕获魔物页签）与背包"
+                    title="需先传送至魔物园并打开猎魔笔记（已捕获魔物页签）；取出魔物需同时开启背包，全部丢弃无需打开或校准背包"
                   />
                   <el-form label-width="120px" label-position="left" class="bestiary-settings">
                     <el-form-item label="启用功能">
@@ -601,8 +601,13 @@
                   </el-form>
                   <div class="stash-pickup-actions">
                     <el-tag :type="bestiaryStatus.type">{{ bestiaryStatus.text }}</el-tag>
-                    <el-tag type="success">已取 {{ bestiaryStore.state.withdrawnCount }}</el-tag>
-                    <el-tag type="info">可用空位 {{ bestiaryStore.state.emptySlotsCount }}</el-tag>
+                    <template v-if="bestiaryStore.state.mode === 'drop-all'">
+                      <el-tag type="warning">已丢弃 {{ bestiaryStore.state.droppedCount ?? bestiaryStore.state.withdrawnCount }}</el-tag>
+                    </template>
+                    <template v-else>
+                      <el-tag type="success">已取 {{ bestiaryStore.state.withdrawnCount }}</el-tag>
+                      <el-tag type="info">可用空位 {{ bestiaryStore.state.emptySlotsCount }}</el-tag>
+                    </template>
                   </div>
                   <div v-if="!bestiaryStore.running && isBestiaryNoticeStop(bestiaryStore.state.reason)" class="configuration-correction-alert">
                     <el-alert :title="bestiaryStopReason" :type="bestiaryStopAlertType" :closable="false" />
@@ -645,7 +650,8 @@ import ModuleInterfaceTemplatesCollapsible from '@/components/configuration/Modu
 import {
   BESTIARY_WARNING_STOP_REASONS,
   formatBestiaryStopReason,
-  getBestiaryStopAlertType
+  getBestiaryStopAlertType,
+  isBestiaryNoticeStopReason
 } from '../../../shared/bestiaryConfig.js'
 import {
   formatBagStopReason,
@@ -987,7 +993,11 @@ const junfengStopReason = computed(() => ({
   user: '用户已停止取件'
 }[junfengStore.state.reason] || `君锋镇取件停止：${junfengStore.state.reason}`))
 const bestiaryStatus = computed(() => {
-  if (bestiaryStore.running) return { type: 'warning', text: '正在取出魔物' }
+  if (bestiaryStore.running) {
+    return bestiaryStore.state.mode === 'drop-all'
+      ? { type: 'danger', text: '正在全部丢弃' }
+      : { type: 'warning', text: '正在取出魔物' }
+  }
   if (!bestiaryStore.settings.enabled) return { type: 'info', text: '功能未启用' }
   if (bestiaryStore.state.status === 'completed') return { type: 'success', text: '已完成' }
   if (bestiaryStore.state.status === 'stopped') {
@@ -997,14 +1007,17 @@ const bestiaryStatus = computed(() => {
   }
   return { type: 'success', text: '等待猎魔笔记界面' }
 })
-const bestiaryStopReason = computed(() => formatBestiaryStopReason(bestiaryStore.state.reason))
+const bestiaryStopReason = computed(() => formatBestiaryStopReason(
+  bestiaryStore.state.reason,
+  bestiaryStore.state.mode
+))
 const bestiaryStopAlertType = computed(() => getBestiaryStopAlertType(
   bestiaryStore.state.status,
   bestiaryStore.state.reason
 ))
 
 function isBestiaryNoticeStop(reason) {
-  return Boolean(reason) && !['user', 'user-stopped', 'disabled', 'completed'].includes(reason)
+  return isBestiaryNoticeStopReason(reason)
 }
 
 async function handleModuleToggle(enabled) {

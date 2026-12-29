@@ -587,7 +587,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   },
   // 魔物园自动取件
   updateBestiaryRuntime: (runtime) => ipcRenderer.invoke('bestiary-runtime-update', runtime),
-  startBestiary: () => ipcRenderer.invoke('bestiary-start'),
+  startBestiary: (options) => ipcRenderer.invoke('bestiary-start', options),
   stopBestiary: () => ipcRenderer.invoke('bestiary-stop'),
   getBestiaryStatus: () => ipcRenderer.invoke('bestiary-status'),
   resetBestiaryOverlayPosition: () => ipcRenderer.invoke('bestiary-overlay-reset-position'),

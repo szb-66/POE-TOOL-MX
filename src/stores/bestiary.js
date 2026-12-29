@@ -8,6 +8,7 @@ import { useBagStore } from './bag.js'
 import { useSettingsStore } from '@/domains/settings/settingsStore'
 import {
   normalizeBestiaryClickPoint,
+  normalizeBestiaryMode,
   normalizeBestiarySettings,
   validateBestiaryConfiguration
 } from '../../shared/bestiaryConfig.js'
@@ -37,7 +38,9 @@ export const useBestiaryStore = defineStore('bestiary', () => {
   const settings = ref(load())
   const state = ref({
     status: 'idle',
+    mode: 'withdraw',
     withdrawnCount: 0,
+    droppedCount: 0,
     emptySlotsCount: 0,
     remainingSlots: 0,
     reason: '',
@@ -54,6 +57,7 @@ export const useBestiaryStore = defineStore('bestiary', () => {
       matchThreshold: interfaceStore.matchThreshold,
       inventory: JSON.parse(JSON.stringify(general.inventory || {})),
       excludedSlots: JSON.parse(JSON.stringify(bagStore.inventoryLayout?.excludedSlots || [])),
+      emergencyStopShortcut: String(general.globalShortcuts?.end || '').trim(),
       timingMode: general.timingMode,
       operationDelayMs: general.operationDelayMs,
       fixedTiming: general.fixedTiming,
@@ -65,12 +69,13 @@ export const useBestiaryStore = defineStore('bestiary', () => {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(settings.value))
   }
 
-  function checkConfiguration(overrides = {}) {
+  function checkConfiguration(overrides = {}, { mode = 'withdraw' } = {}) {
     const general = useSettingsStore()
     return validateBestiaryConfiguration({
       settings: { ...settings.value, ...overrides },
       inventory: general.inventory,
-      templates: interfaceStore.templates
+      templates: interfaceStore.templates,
+      mode
     })
   }
 
@@ -85,7 +90,7 @@ export const useBestiaryStore = defineStore('bestiary', () => {
   async function setEnabled(value) {
     const enabled = Boolean(value)
     if (enabled) {
-      const check = checkConfiguration({ enabled: true })
+      const check = checkConfiguration({ enabled: true }, { mode: 'drop-all' })
       if (!check.ready) {
         throw Object.assign(new Error(check.reason), {
           failureCode: check.failureCode,
@@ -106,7 +111,7 @@ export const useBestiaryStore = defineStore('bestiary', () => {
     }
     const nextMode = mode === 'custom' ? 'custom' : 'default'
     const wasEnabled = Boolean(settings.value.enabled)
-    const check = checkConfiguration({ detectionMode: nextMode })
+    const check = checkConfiguration({ detectionMode: nextMode }, { mode: 'drop-all' })
     if (wasEnabled && !check.ready) {
       settings.value = normalizeBestiarySettings({
         ...settings.value,
@@ -152,8 +157,9 @@ export const useBestiaryStore = defineStore('bestiary', () => {
     unwrap(await electronApi.bestiary.resetOverlayPosition())
   }
 
-  async function start() {
-    const check = checkConfiguration()
+  async function start(options = {}) {
+    const mode = normalizeBestiaryMode(typeof options === 'string' ? options : options?.mode)
+    const check = checkConfiguration({}, { mode })
     if (!check.ready) {
       throw Object.assign(new Error(check.reason), {
         failureCode: check.failureCode,
@@ -161,7 +167,7 @@ export const useBestiaryStore = defineStore('bestiary', () => {
       })
     }
     await sync()
-    state.value = { ...state.value, ...unwrap(await electronApi.bestiary.start()) }
+    state.value = { ...state.value, ...unwrap(await electronApi.bestiary.start({ mode })) }
     return state.value
   }
 

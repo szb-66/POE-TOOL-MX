@@ -29,6 +29,7 @@ from poe_runtime_common import (  # noqa: E402
     create_screen_capturer,
     enable_per_monitor_dpi_awareness,
     ensure_utf8_stdio,
+    get_cursor_pos,
     nudge_mouse_hover,
     resolve_adaptive_profile,
     resolve_automation_timing_mode,
@@ -67,17 +68,64 @@ PLACE_DEBOUNCE_SECONDS = 0.020
 DEFAULT_PLACE_TIMEOUT_MS = 750.0
 RETRY_PLACE_TIMEOUT_SECONDS = 1.05
 SLOT_OCCUPIED_MAX_EMPTY_PROB = 0.25
+BESTIARY_MODE_WITHDRAW = "withdraw"
+BESTIARY_MODE_DROP_ALL = "drop-all"
+DROP_ALL_DEFAULT_CLICK_GAP_MS = 36.0
+DROP_ALL_MIN_CLICK_GAP_MS = 16.0
+DROP_ALL_EMPTY_RECHECK_MS = 75.0
+DROP_ALL_MOUSE_MOVE_THRESHOLD_PX = 18.0
 _UNSET = object()
 
 VK_CONTROL = 0x11
 VK_LCONTROL = 0xA2
 VK_RCONTROL = 0xA3
+VK_MENU = 0x12
+VK_LMENU = 0xA4
+VK_RMENU = 0xA5
 _INPUT_MOUSE = 0
 _INPUT_KEYBOARD = 1
 _KEYEVENTF_EXTENDEDKEY = 0x0001
 _KEYEVENTF_KEYUP = 0x0002
 _MOUSEEVENTF_LEFTDOWN = 0x0002
 _MOUSEEVENTF_LEFTUP = 0x0004
+
+
+def normalize_bestiary_mode(mode):
+    return BESTIARY_MODE_DROP_ALL if str(mode or "").strip().lower() == BESTIARY_MODE_DROP_ALL else BESTIARY_MODE_WITHDRAW
+
+
+def _parse_single_shortcut_combo(shortcut_text):
+    text = str(shortcut_text or "").strip()
+    if not text:
+        return None
+    parts = [p.strip().lower() for p in text.split("+") if p.strip()]
+    if not parts:
+        return None
+    require_alt = any(p in ("alt", "option") for p in parts[:-1])
+    key = parts[-1]
+    vk = None
+    if len(key) == 1 and "0" <= key <= "9":
+        vk = ord(key)
+    elif len(key) == 1 and "a" <= key <= "z":
+        vk = ord(key.upper())
+    elif key.startswith("f") and key[1:].isdigit():
+        num = int(key[1:])
+        if 1 <= num <= 24:
+            vk = 0x70 + (num - 1)
+    elif key in ("esc", "escape"):
+        vk = 0x1B
+    if vk is None:
+        return None
+    return (require_alt, vk)
+
+
+def _resolve_emergency_stop_combos(config):
+    # 默认同时支持 Alt+2（魔物园丢弃急停约定）与 Alt+3（全仓默认急停），并兼容用户自定义 end 快捷键
+    combos = [(True, 0x32), (True, 0x33)]
+    configured = _parse_single_shortcut_combo(config.get("emergency_stop_shortcut"))
+    if configured is not None and configured not in combos:
+        combos.append(configured)
+    return combos
 
 
 class _MOUSEINPUT(ctypes.Structure):
@@ -570,6 +618,90 @@ def is_blank_parchment_patch(patch_bgr):
     return _is_uniform_parchment(arr)
 
 
+def is_card_perimeter_suspect_blank(patch_bgr):
+    """在光标正压住卡片中心且吸附魔物球时，检测不被光标球遮挡的底部名称条与外围边缘是否疑似为空白羊皮纸。"""
+    if patch_bgr is None:
+        return False
+    arr = np.asarray(patch_bgr, dtype=np.float32)
+    if arr.ndim != 3 or arr.shape[0] < 16 or arr.shape[1] < 16 or arr.shape[2] < 3:
+        return False
+    h, w = arr.shape[0], arr.shape[1]
+    if h < 32 or w < 32:
+        return _is_uniform_parchment(arr)
+    ny0 = int(round(h * 0.72))
+    ny1 = max(ny0 + 4, int(round(h * BESTIARY_CARD_NAME_BOTTOM_RATIO)))
+    nx0 = int(round(w * 0.05))
+    nx1 = max(nx0 + 4, w - nx0)
+    if not _is_uniform_parchment(arr[ny0:ny1, nx0:nx1]):
+        return False
+    top_y0 = int(round(h * 0.04))
+    top_y1 = max(top_y0 + 4, int(round(h * 0.20)))
+    left_x1 = max(nx0 + 4, int(round(w * 0.18)))
+    right_x0 = min(nx1 - 4, int(round(w * 0.82)))
+    top_blank = _is_uniform_parchment(arr[top_y0:top_y1, nx0:nx1])
+    sides_blank = (
+        _is_uniform_parchment(arr[top_y0:ny0, nx0:left_x1], min_mean=78.0, min_right_mean=78.0)
+        and _is_uniform_parchment(arr[top_y0:ny0, right_x0:nx1])
+    )
+    return bool(top_blank or sides_blank)
+
+
+def is_full_card_blank_parchment(patch_bgr):
+    """光标移出卡片区后的整卡严格复核：须整卡（含中心区）均为均匀空白羊皮纸。"""
+    if patch_bgr is None:
+        return False
+    arr = np.asarray(patch_bgr, dtype=np.float32)
+    if arr.ndim != 3 or arr.shape[0] < 16 or arr.shape[1] < 16 or arr.shape[2] < 3:
+        return False
+    return bool(_is_uniform_parchment(arr) and is_blank_parchment_patch(arr))
+
+
+def compute_drop_all_peek_point(click_point, card_box, game_bounds=None):
+    """计算全部丢弃模式复核空卡时的安全微移坐标：
+    将鼠标与吸附的 1×1 魔物球完整移出 card_box，且保持在猎魔笔记左栏安全区内。
+    """
+    if click_point is None or not isinstance(card_box, dict):
+        return None
+    cx, cy = int(round(click_point[0])), int(round(click_point[1]))
+    cl, ct, cr, cb = int(card_box["left"]), int(card_box["top"]), int(card_box["right"]), int(card_box["bottom"])
+    norm = None
+    if isinstance(game_bounds, dict):
+        bl = int(round(float(game_bounds.get("left", 0))))
+        bt = int(round(float(game_bounds.get("top", 0))))
+        br = int(round(float(game_bounds.get("right", bl + float(game_bounds.get("width", 0))))))
+        bb = int(round(float(game_bounds.get("bottom", bt + float(game_bounds.get("height", 0))))))
+        if (br - bl) >= 640 and (bb - bt) >= 360:
+            norm = {"left": bl, "top": bt, "right": br, "bottom": bb, "height": bb - bt}
+    scale = (float(norm["height"]) / 1080.0) if norm is not None else 1.0
+    pad = max(44, int(round(48.0 * scale)))
+
+    if norm is not None and norm["left"] <= cx < norm["right"] and norm["top"] <= cy < norm["bottom"]:
+        # 猎魔笔记左栏安全区（1080p 约 x:[20, 580], y:[96, 860]）
+        safe_left = norm["left"] + int(round(20.0 * scale))
+        safe_right = min(norm["right"] - 8, norm["left"] + int(round(580.0 * scale)))
+        safe_top = norm["top"] + int(round(96.0 * scale))
+        safe_bottom = min(norm["bottom"] - 8, norm["top"] + int(round(860.0 * scale)))
+        candidates = [
+            (cr + pad, max(safe_top, min(safe_bottom, cy))),
+            (max(safe_left, min(safe_right, cx)), ct - pad),
+            (max(safe_left, min(safe_right, cx)), cb + pad),
+            (cl - pad, max(safe_top, min(safe_bottom, cy))),
+        ]
+        for px, py in candidates:
+            if safe_left <= px <= safe_right and safe_top <= py <= safe_bottom:
+                return int(round(px)), int(round(py))
+        # 若 custom 坐标超出左栏，退回整窗安全边界内且远离 card_box 的点
+        for px, py in (
+            (cr + pad, cy),
+            (cl - pad, cy),
+            (cx, ct - pad),
+            (cx, cb + pad),
+        ):
+            if norm["left"] + 8 <= px <= norm["right"] - 8 and norm["top"] + 8 <= py <= norm["bottom"] - 8:
+                return int(round(px)), int(round(py))
+    return int(round(cr + pad)), cy
+
+
 def _load_gray_template_cached(template_path, _cache={}):
     key = str(template_path or "")
     if not key or not os.path.isfile(key):
@@ -854,6 +986,25 @@ class BestiaryInputDriver:
         self._left_held = False
         self.release_ctrl(0.0)
 
+    def is_emergency_hotkey_pressed(self, combos):
+        """在按住 Ctrl 期间也能实时检测 Alt+2 / Alt+3 等急停热键（忽略脚本自身按住的 Ctrl）。"""
+        if self._user32 is None or not combos:
+            return False
+        try:
+            alt_down = bool(
+                (self._user32.GetAsyncKeyState(VK_MENU) & 0x8000)
+                or (self._user32.GetAsyncKeyState(VK_LMENU) & 0x8000)
+                or (self._user32.GetAsyncKeyState(VK_RMENU) & 0x8000)
+            )
+            for require_alt, vk in combos:
+                if require_alt and not alt_down:
+                    continue
+                if self._user32.GetAsyncKeyState(int(vk)) & 0x8000:
+                    return True
+        except Exception:
+            return False
+        return False
+
 
 def _grab_bgr(capturer, box):
     width = int(box["right"]) - int(box["left"])
@@ -905,20 +1056,315 @@ def _build_timing(config):
     }
 
 
-def _emit_stop_or_complete(event, reason, *, withdrawn, total_empty, remaining, adaptive=None, env_key="default", extra=None):
+def _emit_stop_or_complete(
+    event,
+    reason,
+    *,
+    withdrawn,
+    total_empty,
+    remaining,
+    mode=BESTIARY_MODE_WITHDRAW,
+    dropped=None,
+    adaptive=None,
+    env_key="default",
+    extra=None,
+):
     payload = {
+        "mode": normalize_bestiary_mode(mode),
         "reason": reason,
         "withdrawnCount": int(withdrawn),
+        "droppedCount": int(withdrawn if dropped is None and normalize_bestiary_mode(mode) == BESTIARY_MODE_DROP_ALL else (dropped or 0)),
         "emptySlotsCount": int(total_empty),
         "remainingSlots": int(max(0, remaining)),
     }
-    if adaptive is not None:
+    if adaptive is not None and normalize_bestiary_mode(mode) != BESTIARY_MODE_DROP_ALL:
         summary = adaptive.summary(env_key, slot_count=withdrawn, operationType="bestiary")
         if summary:
             payload["speedProfileSummary"] = summary
     if extra:
         payload.update(extra)
     emit(event, **payload)
+
+
+def run_bestiary_drop_all(
+    config,
+    *,
+    driver=None,
+    capturer=None,
+    foreground_check=None,
+    cursor_getter=None,
+    emergency_stop_check=None,
+    game_bounds=None,
+    sleep_fn=time.sleep,
+    clock_fn=time.monotonic,
+):
+    """魔物园「全部丢地上」一键丢弃模式：
+    - 不依赖背包校准、不扫描背包空位、不要求打开背包；
+    - 仅复用首张魔物卡片坐标（default 与 custom 共用）；
+    - 按住 Ctrl 不放持续左键连点，每次左键将手上旧魔物丢到地上并拿起新魔物；
+    - 光标在卡片中心时检测不被光标球遮挡的底部名称条/边缘，疑似为空时在不松 Ctrl、不点击且不触发移鼠误停的前提下微移出卡片区，双帧复核整卡空白羊皮纸后立即停机并释放 Ctrl，将最后 1 只魔物保留在鼠标上由用户手动丢弃；
+    - 任何正常/异常/急停/移鼠/失焦路径 100% 在 finally 中释放 Ctrl 与鼠标左键。
+    """
+    global is_running, stop_reason
+    check_fg = foreground_check or bag.is_game_foreground
+    if not check_fg():
+        _emit_stop_or_complete(
+            "aborted",
+            "game-not-foreground",
+            withdrawn=0,
+            dropped=0,
+            total_empty=0,
+            remaining=0,
+            mode=BESTIARY_MODE_DROP_ALL,
+            extra=_failure_details("game-not-foreground"),
+        )
+        return 2
+
+    resolved_bounds = game_bounds if isinstance(game_bounds, dict) else bag.get_game_client_bounds()
+    click_point, card_box = compute_bestiary_click_point(config, game_bounds=resolved_bounds)
+    if click_point is None:
+        _emit_stop_or_complete(
+            "aborted",
+            "click-point-unavailable",
+            withdrawn=0,
+            dropped=0,
+            total_empty=0,
+            remaining=0,
+            mode=BESTIARY_MODE_DROP_ALL,
+            extra=_failure_details("click-point-unavailable"),
+        )
+        return 2
+
+    timing = _build_timing(config)
+    input_driver = driver or BestiaryInputDriver(foreground_check=check_fg, sleep_fn=sleep_fn)
+    owns_capturer = capturer is None
+    screen_capturer = capturer or create_screen_capturer()
+    read_cursor = cursor_getter or get_cursor_pos
+    stop_combos = _resolve_emergency_stop_combos(config)
+    check_emergency = emergency_stop_check or (
+        lambda: bool(
+            hasattr(input_driver, "is_emergency_hotkey_pressed")
+            and input_driver.is_emergency_hotkey_pressed(stop_combos)
+        )
+    )
+
+    mod_settle = max(MIN_MODIFIER_SETTLE_SECONDS, timing["modifier_settle"])
+    btn_hold = max(MIN_BUTTON_HOLD_SECONDS, timing["button_hold"])
+    rel_settle = max(MIN_RELEASE_SETTLE_SECONDS, timing["release_settle"])
+    move_delay = max(MIN_MOVE_DELAY_MS / 1000.0, min(timing["op_delay_seconds"], 0.045))
+    raw_gap_ms = config.get("drop_click_interval_ms")
+    if raw_gap_ms is None:
+        click_gap_ms = max(DROP_ALL_MIN_CLICK_GAP_MS, min(55.0, float(bag.normalize_operation_delay(config.get("operation_delay_ms")))))
+        click_gap_ms = max(DROP_ALL_DEFAULT_CLICK_GAP_MS, click_gap_ms) if config.get("operation_delay_ms") is None else click_gap_ms
+    else:
+        click_gap_ms = max(DROP_ALL_MIN_CLICK_GAP_MS, float(raw_gap_ms))
+    click_gap_seconds = click_gap_ms / 1000.0
+    recheck_interval = max(0.025, float(config.get("drop_empty_recheck_ms", DROP_ALL_EMPTY_RECHECK_MS)) / 1000.0)
+    mouse_threshold_px = max(8.0, float(config.get("mouse_move_threshold_px", DROP_ALL_MOUSE_MOVE_THRESHOLD_PX)))
+    peek_point = compute_drop_all_peek_point(click_point, card_box, game_bounds=resolved_bounds)
+
+    expected_cursor = [None]
+    cursor_ever_readable = [False]
+    clicked_count = 0
+
+    def _sync_expected_cursor(fallback_pos):
+        target = (int(round(fallback_pos[0])), int(round(fallback_pos[1])))
+        pos = None
+        try:
+            pos = read_cursor()
+        except Exception:
+            pos = None
+        if pos is not None:
+            cursor_ever_readable[0] = True
+            actual = (int(pos[0]), int(pos[1]))
+            # 若程序移鼠后实际落点与目标仅差几个像素（DPI 取整误差），以实际落点为基准防误报；
+            # 若偏离超过阈值，说明用户在移鼠期间抢鼠，保留目标点以触发 mouse-moved 中止。
+            if math.hypot(float(actual[0] - target[0]), float(actual[1] - target[1])) <= mouse_threshold_px:
+                expected_cursor[0] = actual
+            else:
+                expected_cursor[0] = target
+        else:
+            expected_cursor[0] = target
+
+    def _user_moved_mouse():
+        if expected_cursor[0] is None:
+            return False
+        try:
+            actual = read_cursor()
+        except Exception:
+            actual = None
+        if actual is None:
+            return bool(cursor_ever_readable[0])
+        cursor_ever_readable[0] = True
+        dist = math.hypot(float(actual[0]) - float(expected_cursor[0][0]), float(actual[1]) - float(expected_cursor[0][1]))
+        return dist > mouse_threshold_px
+
+    def _check_abort():
+        if not is_running:
+            return stop_reason or "user-stopped"
+        if not check_fg():
+            return "game-not-foreground"
+        if check_emergency():
+            return "shortcut"
+        if _user_moved_mouse():
+            return "mouse-moved"
+        return ""
+
+    def _sleep_interruptible(seconds):
+        total = max(0.0, float(seconds))
+        if total <= 0.0:
+            return _check_abort()
+        deadline = clock_fn() + total
+        slept = 0.0
+        while True:
+            reason = _check_abort()
+            if reason:
+                return reason
+            remaining = min(deadline - clock_fn(), total - slept)
+            if remaining <= 0.0:
+                return ""
+            step = min(0.015, remaining)
+            sleep_fn(step)
+            slept += max(0.001, step)
+
+    def _programmatic_move(tx, ty, delay_seconds):
+        reason = _check_abort()
+        if reason:
+            return False, reason
+        ok = input_driver.move(tx, ty, delay_seconds)
+        _sync_expected_cursor((tx, ty))
+        if not ok:
+            fallback_reason = stop_reason or ("game-not-foreground" if not check_fg() else "user-stopped")
+            return False, fallback_reason
+        reason = _check_abort()
+        if reason:
+            return False, reason
+        return True, ""
+
+    def _recheck_blank_card_by_peek():
+        """在不松开 Ctrl、不点击且不触发移鼠误停的前提下，微移出卡片区双帧复核整卡空白羊皮纸。"""
+        if card_box is None:
+            return False, ""
+        if peek_point is not None:
+            ok, reason = _programmatic_move(peek_point[0], peek_point[1], max(MIN_MOVE_DELAY_MS / 1000.0, move_delay))
+            if not ok:
+                return False, reason
+        frame1 = _grab_bgr(screen_capturer, card_box)
+        if not is_full_card_blank_parchment(frame1):
+            return False, ""
+        reason = _sleep_interruptible(recheck_interval)
+        if reason:
+            return False, reason
+        frame2 = _grab_bgr(screen_capturer, card_box)
+        return bool(is_full_card_blank_parchment(frame2)), ""
+
+    def _abort_with(reason):
+        _emit_stop_or_complete(
+            "aborted",
+            reason,
+            withdrawn=clicked_count,
+            dropped=clicked_count,
+            total_empty=0,
+            remaining=0,
+            mode=BESTIARY_MODE_DROP_ALL,
+            extra=_failure_details(reason),
+        )
+        return 2
+
+    try:
+        # 1. 启动前移至左上角首卡（带 nudge_mouse_hover）
+        ok, reason = _programmatic_move(click_point[0], click_point[1], move_delay)
+        if not ok:
+            return _abort_with(reason)
+
+        # 2. 启动前检查是否本来就是空列表（疑似空白时微移复核，避免空列表下白按 Ctrl 或空点）
+        if card_box is not None:
+            initial_patch = _grab_bgr(screen_capturer, card_box)
+            if is_card_perimeter_suspect_blank(initial_patch):
+                empty_confirmed, abort_reason = _recheck_blank_card_by_peek()
+                if abort_reason:
+                    return _abort_with(abort_reason)
+                if empty_confirmed:
+                    return _abort_with("drop-failed-or-empty")
+                ok, reason = _programmatic_move(click_point[0], click_point[1], move_delay)
+                if not ok:
+                    return _abort_with(reason)
+
+        emit(
+            "started",
+            mode=BESTIARY_MODE_DROP_ALL,
+            withdrawnCount=0,
+            droppedCount=0,
+            emptySlotsCount=0,
+            remainingSlots=0,
+            clickPoint={"x": click_point[0], "y": click_point[1]},
+        )
+
+        # 3. 按住 Ctrl 不放（press_ctrl），此后全程在 Ctrl 按住状态下左键连点，退出必由 finally 释放
+        if not input_driver.press_ctrl(mod_settle):
+            reason = stop_reason or ("game-not-foreground" if not check_fg() else "user-stopped")
+            return _abort_with(reason)
+
+        reason = _check_abort()
+        if reason:
+            return _abort_with(reason)
+
+        while True:
+            reason = _check_abort()
+            if reason:
+                return _abort_with(reason)
+
+            # 4. 检测卡片不被光标球遮挡的底部名称条/边缘，疑似为空时微移出卡片区双帧复核整卡
+            if card_box is not None:
+                card_patch = _grab_bgr(screen_capturer, card_box)
+                if is_card_perimeter_suspect_blank(card_patch):
+                    empty_confirmed, abort_reason = _recheck_blank_card_by_peek()
+                    if abort_reason:
+                        return _abort_with(abort_reason)
+                    if empty_confirmed:
+                        if clicked_count > 0:
+                            _emit_stop_or_complete(
+                                "completed",
+                                "list-empty-drop-all",
+                                withdrawn=clicked_count,
+                                dropped=clicked_count,
+                                total_empty=0,
+                                remaining=0,
+                                mode=BESTIARY_MODE_DROP_ALL,
+                            )
+                            return 0
+                        return _abort_with("drop-failed-or-empty")
+                    # 非空（RTT 波动）：在不松 Ctrl 的前提下移回首卡继续丢弃
+                    ok, reason = _programmatic_move(click_point[0], click_point[1], move_delay)
+                    if not ok:
+                        return _abort_with(reason)
+
+            # 5. 按住 Ctrl 状态下左键单击（跨 60fps 帧界安全脉宽 button_hold >= 22ms, release_settle >= 20ms）
+            if not input_driver.left_click(hold_seconds=btn_hold, release_settle=rel_settle):
+                reason = stop_reason or ("game-not-foreground" if not check_fg() else "user-stopped")
+                return _abort_with(reason)
+
+            clicked_count += 1
+            emit(
+                "progress",
+                mode=BESTIARY_MODE_DROP_ALL,
+                withdrawnCount=clicked_count,
+                droppedCount=clicked_count,
+                emptySlotsCount=0,
+                remainingSlots=0,
+            )
+
+            # 6. 合理连点间隔（切片等待，实时响应急停/移鼠/失焦）
+            reason = _sleep_interruptible(click_gap_seconds)
+            if reason:
+                return _abort_with(reason)
+    finally:
+        input_driver.release_all()
+        if owns_capturer and screen_capturer is not None:
+            try:
+                screen_capturer.close()
+            except Exception:
+                pass
 
 
 def run_bestiary_withdraw(
@@ -930,10 +1376,24 @@ def run_bestiary_withdraw(
     inventory_open_check=None,
     empty_slots_collector=None,
     slot_classifier=_UNSET,
+    cursor_getter=None,
+    emergency_stop_check=None,
     game_bounds=None,
     sleep_fn=time.sleep,
     clock_fn=time.monotonic,
 ):
+    if normalize_bestiary_mode(config.get("mode")) == BESTIARY_MODE_DROP_ALL:
+        return run_bestiary_drop_all(
+            config,
+            driver=driver,
+            capturer=capturer,
+            foreground_check=foreground_check,
+            cursor_getter=cursor_getter,
+            emergency_stop_check=emergency_stop_check,
+            game_bounds=game_bounds,
+            sleep_fn=sleep_fn,
+            clock_fn=clock_fn,
+        )
     global is_running, stop_reason
     check_fg = foreground_check or bag.is_game_foreground
     if not check_fg():
@@ -1432,11 +1892,14 @@ def load_json(path):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--config", required=True)
+    parser.add_argument("--mode", choices=[BESTIARY_MODE_WITHDRAW, BESTIARY_MODE_DROP_ALL], default=None)
     args = parser.parse_args()
     try:
         config = load_json(args.config)
         if not isinstance(config, dict):
             raise RuntimeError("config-invalid")
+        if args.mode:
+            config["mode"] = args.mode
         return run_bestiary_withdraw(config)
     except Exception as exc:
         reason = str(exc) or "bestiary-unknown-error"

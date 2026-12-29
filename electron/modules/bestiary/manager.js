@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url'
 import { spawnOperationProcess } from '../elevatedAutomation/index.js'
 import { normalizeAutomationTiming, pythonAutomationTiming } from '../../../shared/operationDelay.js'
 import {
+  normalizeBestiaryMode,
   normalizeBestiarySettings,
   resolveBestiaryClickPoint,
   validateBestiaryConfiguration
@@ -112,6 +113,7 @@ export class BestiaryWithdrawManager {
     }
     this.child = null
     this.starting = false
+    this.activeMode = 'withdraw'
     this.startToken = 0
     this.pendingStops = new Set()
     this.preparationToken = null
@@ -122,7 +124,13 @@ export class BestiaryWithdrawManager {
           void this.stop('game-not-foreground')
         } else if (state.running && !state.reloading && state.bestiaryDetected === false) {
           void this.stop('bestiary-not-open')
-        } else if (state.running && !state.reloading && state.bestiaryInventoryReady === false && state.inventoryReady === false) {
+        } else if (
+          this.activeMode !== 'drop-all' &&
+          state.running &&
+          !state.reloading &&
+          state.bestiaryInventoryReady === false &&
+          state.inventoryReady === false
+        ) {
           void this.stop('inventory-not-open')
         }
       }
@@ -133,7 +141,9 @@ export class BestiaryWithdrawManager {
   initialStatus() {
     return {
       status: 'idle',
+      mode: 'withdraw',
       withdrawnCount: 0,
+      droppedCount: 0,
       emptySlotsCount: 0,
       remainingSlots: 0,
       reason: '',
@@ -212,11 +222,13 @@ export class BestiaryWithdrawManager {
     return this.getStatus()
   }
 
-  getConfigurationAvailability(runtime = this.runtime) {
+  getConfigurationAvailability(runtime = this.runtime, { mode = 'withdraw' } = {}) {
+    const targetRuntime = runtime || this.runtime
     return validateBestiaryConfiguration({
-      settings: runtime,
-      inventory: runtime.inventory,
-      templates: runtime.templates || {}
+      settings: targetRuntime,
+      inventory: targetRuntime.inventory,
+      templates: targetRuntime.templates || {},
+      mode
     })
   }
 
@@ -241,9 +253,12 @@ export class BestiaryWithdrawManager {
     }
   }
 
-  ensureReady() {
-    if (!this.runtime.enabled) throw new Error('魔物园自动取件未启用')
-    const configuration = this.getConfigurationAvailability()
+  ensureReady(mode = 'withdraw') {
+    const normalizedMode = normalizeBestiaryMode(mode)
+    if (!this.runtime.enabled) {
+      throw new Error(normalizedMode === 'drop-all' ? '魔物园功能未启用' : '魔物园自动取件未启用')
+    }
+    const configuration = this.getConfigurationAvailability(this.runtime, { mode: normalizedMode })
     if (!configuration.ready) {
       throw configurationError(configuration.reason, configuration.failureCode, configuration.configurationIssueId)
     }
@@ -252,7 +267,7 @@ export class BestiaryWithdrawManager {
       if (detection.bestiaryDetected === false) {
         throw new Error('未检测到猎魔笔记「已捕获魔物」界面，请先打开猎魔笔记后再试')
       }
-      if (!detection.bestiaryInventoryReady && !detection.inventoryReady) {
+      if (normalizedMode !== 'drop-all' && !detection.bestiaryInventoryReady && !detection.inventoryReady) {
         throw new Error('未检测到右侧道具背包开启，请先按 I 打开背包后再试')
       }
     }
@@ -265,8 +280,27 @@ export class BestiaryWithdrawManager {
     }
   }
 
-  writeConfig() {
+  writeConfig(mode = 'withdraw') {
+    const normalizedMode = normalizeBestiaryMode(mode)
     const detection = this.interfaceDetection?.getState?.() || {}
+    const speedSnapshot = this.speedProfileService.getSnapshot({
+      operationType: 'bestiary',
+      gameBounds: detection.gameBounds || null,
+      point: this.runtime.clickPointMode === 'custom' ? this.runtime.customClickPoint : null
+    })
+    const baseConfig = {
+      operation_type: 'bestiary',
+      mode: normalizedMode,
+      click_point_mode: this.runtime.clickPointMode || 'default',
+      custom_click_point: this.runtime.clickPointMode === 'custom' ? this.runtime.customClickPoint : null,
+      environment_key: speedSnapshot.environmentKey,
+      ...(speedSnapshot.profile ? { adaptive_profile: speedSnapshot.profile } : {}),
+      ...(this.runtime.emergencyStopShortcut ? { emergency_stop_shortcut: String(this.runtime.emergencyStopShortcut) } : {}),
+      ...pythonAutomationTiming(this.runtime)
+    }
+    if (normalizedMode === 'drop-all') {
+      return writeTempJsonSync(this.fileWatcher, 'bestiary_withdraw_config.json', baseConfig)
+    }
     const inventory = this.runtime.inventory ? structuredClone(this.runtime.inventory) : {}
     const excludedSlots = Array.isArray(this.runtime.excludedSlots) ? this.runtime.excludedSlots : []
     const layout = {
@@ -275,25 +309,15 @@ export class BestiaryWithdrawManager {
     }
     const weights = this.weightsPath()
     const inventoryCrestPath = this.inventoryCrestTemplatePath()
-    const speedSnapshot = this.speedProfileService.getSnapshot({
-      operationType: 'bestiary',
-      gameBounds: detection.gameBounds || null,
-      point: this.runtime.clickPointMode === 'custom' ? this.runtime.customClickPoint : null
-    })
     return writeTempJsonSync(this.fileWatcher, 'bestiary_withdraw_config.json', {
-      operation_type: 'bestiary',
-      click_point_mode: this.runtime.clickPointMode || 'default',
-      custom_click_point: this.runtime.clickPointMode === 'custom' ? this.runtime.customClickPoint : null,
+      ...baseConfig,
       ...(inventoryCrestPath && fs.existsSync(inventoryCrestPath) ? { inventory_crest_template: inventoryCrestPath } : {}),
       inventory: {
         ...inventory,
         layout
       },
       excluded_slots: excludedSlots,
-      ...(weights && fs.existsSync(weights) ? { emptySlotModel: { weightsPath: weights, threshold: 0.98 } } : {}),
-      environment_key: speedSnapshot.environmentKey,
-      ...(speedSnapshot.profile ? { adaptive_profile: speedSnapshot.profile } : {}),
-      ...pythonAutomationTiming(this.runtime)
+      ...(weights && fs.existsSync(weights) ? { emptySlotModel: { weightsPath: weights, threshold: 0.98 } } : {})
     })
   }
 
@@ -321,17 +345,21 @@ export class BestiaryWithdrawManager {
     return child
   }
 
-  async start() {
-    if (this.child || this.starting) throw new Error('魔物园自动取件正在运行')
-    this.ensureReady()
+  async start(options = {}) {
+    if (this.child || this.starting) throw new Error('魔物园任务正在运行')
+    const mode = normalizeBestiaryMode(typeof options === 'string' ? options : options?.mode)
+    this.ensureReady(mode)
     const gate = this.automationLock?.acquire(OWNER) || { success: true }
     if (!gate.success) throw new Error(gate.error)
     const runToken = ++this.startToken
     this.starting = true
-    this.preparationToken = this.loadingFeedback?.begin('bestiary.start', { owner: OWNER }) || null
+    this.activeMode = mode
+    this.preparationToken = this.loadingFeedback?.begin(mode === 'drop-all' ? 'bestiary.dropAll' : 'bestiary.start', { owner: OWNER }) || null
     const isCancelled = () => this.startToken !== runToken || !this.starting
     try {
-      const activation = await this.windowActivation?.activateGame({ source: 'bestiary-withdraw-start' })
+      const activation = await this.windowActivation?.activateGame({
+        source: mode === 'drop-all' ? 'bestiary-drop-all-start' : 'bestiary-withdraw-start'
+      })
       if (isCancelled()) {
         this.finishPreparation()
         this.automationLock?.release(OWNER)
@@ -343,16 +371,17 @@ export class BestiaryWithdrawManager {
         this.automationLock?.release(OWNER)
         throw new Error(this.windowActivation?.gameFailureMessage?.(activation.code) || `无法激活游戏窗口（${activation.code || 'activation-unavailable'}）`)
       }
-      this.status = { ...this.initialStatus(), status: 'running' }
+      this.status = { ...this.initialStatus(), status: 'running', mode }
       this.emitStatus(this.status)
-      const configPath = this.writeConfig()
+      const configPath = this.writeConfig(mode)
       const pythonExe = await this.resolvePythonPath()
       if (isCancelled()) {
         this.finishPreparation()
         this.automationLock?.release(OWNER)
         return this.getStatus()
       }
-      const child = this.spawnProcess(['--config', configPath], event => this.handleEvent(child, event), pythonExe)
+      const childArgs = mode === 'drop-all' ? ['--config', configPath, '--mode', 'drop-all'] : ['--config', configPath]
+      const child = this.spawnProcess(childArgs, event => this.handleEvent(child, event), pythonExe)
       this.child = child
       this.starting = false
       child.on('error', error => {
@@ -360,7 +389,7 @@ export class BestiaryWithdrawManager {
         this.finishPreparation()
         this.child = null
         this.automationLock?.release(OWNER)
-        this.updateStatus({ status: 'stopped', reason: error.message || String(error) })
+        this.updateStatus({ status: 'stopped', mode, reason: error.message || String(error) })
       })
       child.on('close', code => {
         if (this.child !== child) return
@@ -368,7 +397,7 @@ export class BestiaryWithdrawManager {
         this.child = null
         this.automationLock?.release(OWNER)
         if (this.status.status === 'running') {
-          this.updateStatus({ status: 'stopped', reason: code === 0 ? 'completed' : `process-exit-${code}` })
+          this.updateStatus({ status: 'stopped', mode, reason: code === 0 ? 'completed' : `process-exit-${code}` })
         }
       })
       return this.getStatus()
@@ -380,6 +409,7 @@ export class BestiaryWithdrawManager {
       if (this.startToken === runToken) {
         this.updateStatus({
           status: 'stopped',
+          mode,
           reason: error.message || String(error),
           failureCode: error.failureCode || '',
           configurationIssueId: error.configurationIssueId || ''
@@ -398,11 +428,18 @@ export class BestiaryWithdrawManager {
 
   handleEvent(child, event) {
     if (this.child !== child) return
+    const eventMode = normalizeBestiaryMode(event.mode || this.activeMode || this.status.mode)
     if (event.event === 'started' || event.event === 'progress') {
       this.finishPreparation()
+      const withdrawnCount = Number(event.withdrawnCount || 0)
+      const droppedCount = Number(
+        event.droppedCount ?? (eventMode === 'drop-all' ? withdrawnCount : this.status.droppedCount) ?? 0
+      )
       this.updateStatus({
         status: 'running',
-        withdrawnCount: Number(event.withdrawnCount || 0),
+        mode: eventMode,
+        withdrawnCount,
+        droppedCount,
         emptySlotsCount: Number(event.emptySlotsCount || this.status.emptySlotsCount || 0),
         remainingSlots: Number(event.remainingSlots || 0),
         reason: '',
@@ -418,9 +455,15 @@ export class BestiaryWithdrawManager {
           /* 测速画像保存失败不阻断取件收尾 */
         }
       }
+      const withdrawnCount = Number(event.withdrawnCount ?? this.status.withdrawnCount ?? 0)
+      const droppedCount = Number(
+        event.droppedCount ?? (eventMode === 'drop-all' ? withdrawnCount : this.status.droppedCount) ?? 0
+      )
       this.updateStatus({
         status: event.event === 'completed' ? 'completed' : 'stopped',
-        withdrawnCount: Number(event.withdrawnCount ?? this.status.withdrawnCount ?? 0),
+        mode: eventMode,
+        withdrawnCount,
+        droppedCount,
         emptySlotsCount: Number(event.emptySlotsCount ?? this.status.emptySlotsCount ?? 0),
         remainingSlots: Number(event.remainingSlots ?? this.status.remainingSlots ?? 0),
         reason: String(event.reason || (event.event === 'completed' ? 'completed' : 'stopped')),

@@ -954,7 +954,7 @@ const mockApi = {
   },
   bestiary: {
     updateRuntime: () => Promise.resolve({ success: true, data: { status: 'idle' } }),
-    start: () => Promise.resolve({ success: false, error: { message: '仅 Electron 客户端支持魔物园取件' } }),
+    start: () => Promise.resolve({ success: false, error: { message: '仅 Electron 客户端支持魔物园操作' } }),
     stop: () => Promise.resolve({ success: true, data: { status: 'stopped' } }),
     getStatus: () => Promise.resolve({ success: true, data: { status: 'idle' } }),
     resetOverlayPosition: () => Promise.resolve({ success: true, data: { success: true } }),
@@ -1571,7 +1571,7 @@ export const electronApi = isElectron ? {
   },
   bestiary: {
     updateRuntime: (runtime) => window.electronAPI.updateBestiaryRuntime?.(craftingIpcPayload(runtime)),
-    start: () => window.electronAPI.startBestiary?.(),
+    start: (options) => window.electronAPI.startBestiary?.(options ? craftingIpcPayload(options) : undefined),
     stop: () => window.electronAPI.stopBestiary?.(),
     getStatus: () => window.electronAPI.getBestiaryStatus?.(),
     resetOverlayPosition: () => window.electronAPI.resetBestiaryOverlayPosition?.(),

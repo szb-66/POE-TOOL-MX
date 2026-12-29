@@ -16,13 +16,16 @@ import {
   estimateBestiaryOverlayAnchor
 } from '../shared/poeHudGeometry.js'
 import {
+  BESTIARY_ACTION_MODES,
   BESTIARY_WARNING_STOP_REASONS,
   createDefaultBestiarySettings,
   formatBestiaryStopReason,
   getBestiaryStopAlertType,
   hasCustomBestiaryTemplate,
+  isBestiaryNoticeStopReason,
   isInventoryCalibratedForBestiary,
   normalizeBestiaryClickPoint,
+  normalizeBestiaryMode,
   normalizeBestiarySettings,
   resolveBestiaryClickPoint,
   validateBestiaryConfiguration
@@ -186,6 +189,37 @@ test('魔物园配置归一化、背包校准强制拦截与执行坐标解析',
   assert.equal(getBestiaryStopAlertType('stopped', 'list-empty'), 'warning')
   assert.equal(getBestiaryStopAlertType('completed', 'list-empty'), 'success')
   assert.equal(getBestiaryStopAlertType('completed', 'inventory-full'), 'success')
+
+  // Item 664：drop-all 模式向后兼容、免背包校准与专属文案/状态分级
+  assert.deepEqual(BESTIARY_ACTION_MODES, ['withdraw', 'drop-all'])
+  assert.equal(normalizeBestiaryMode(), 'withdraw')
+  assert.equal(normalizeBestiaryMode('unknown'), 'withdraw')
+  assert.equal(normalizeBestiaryMode('drop-all'), 'drop-all')
+  const dropAllNoInv = validateBestiaryConfiguration({
+    settings: { enabled: true, detectionMode: 'default', clickPointMode: 'default' },
+    inventory: null,
+    mode: 'drop-all'
+  })
+  assert.equal(dropAllNoInv.ready, true, 'drop-all 模式不得要求背包网格校准')
+  const dropAllMissingCustomTpl = validateBestiaryConfiguration({
+    settings: { enabled: true, detectionMode: 'custom' },
+    inventory: null,
+    templates: {},
+    mode: 'drop-all'
+  })
+  assert.equal(dropAllMissingCustomTpl.ready, false)
+  assert.equal(dropAllMissingCustomTpl.configurationIssueId, 'template.bestiary-bookmark')
+  assert.equal(
+    formatBestiaryStopReason('list-empty-drop-all', 'drop-all'),
+    '魔物列表已清空，最后 1 只保留在鼠标上，请手动丢弃'
+  )
+  assert.equal(getBestiaryStopAlertType('completed', 'list-empty-drop-all'), 'success')
+  assert.equal(isBestiaryNoticeStopReason('list-empty-drop-all'), true)
+  assert.equal(isBestiaryNoticeStopReason('mouse-moved'), true)
+  assert.equal(isBestiaryNoticeStopReason('user'), false)
+  assert.equal(isBestiaryNoticeStopReason('cleanup'), false)
+  assert.match(formatBestiaryStopReason('mouse-moved', 'drop-all'), /移动鼠标/)
+  assert.match(formatBestiaryStopReason('drop-failed-or-empty', 'drop-all'), /列表为空|魔物园/)
 })
 
 test('魔物园悬浮按钮默认定位、多分辨率适配、防出屏钳制与防闪烁控制', () => {
@@ -217,9 +251,9 @@ test('魔物园悬浮按钮默认定位、多分辨率适配、防出屏钳制�
   })
   assert.deepEqual(recovered, bounds1080)
 
-  // 尺寸归一化防越界
+  // 尺寸归一化防越界（并排双按钮支持最高 640px 宽度避免缩放裁切）
   const resized = normalizeBestiaryOverlaySize({ width: 999, height: 10 })
-  assert.equal(resized.width, 480)
+  assert.equal(resized.width, 640)
   assert.equal(resized.height, 72)
 
   // 悬浮窗显隐防闪烁顺序：showInactive 之前必须先预同步 setIgnoreMouseEvents
@@ -273,21 +307,36 @@ test('魔物园悬浮按钮默认定位、多分辨率适配、防出屏钳制�
   })
   overlay.attachManager({
     runtime: { enabled: true },
-    getStatus: () => ({ status: 'idle', withdrawnCount: 0, emptySlotsCount: 0 }),
-    getConfigurationAvailability: () => ({ ready: true, reason: '' })
+    getStatus: () => ({ status: 'idle', mode: 'withdraw', withdrawnCount: 0, droppedCount: 0, emptySlotsCount: 0 }),
+    getConfigurationAvailability: (_rt, opts = {}) => (
+      opts?.mode === 'drop-all'
+        ? { ready: true, reason: '' }
+        : { ready: true, reason: '' }
+    )
   })
-  // 仅打开猎魔笔记但右侧道具背包未开启时，悬浮按钮绝不显示
-  assert.equal(overlay.getState().visible, false, '右侧背包未开启时悬浮按钮必须隐藏')
-  assert.equal(overlay.window, null, '右侧背包未开启时不应创建并展示悬浮窗')
-
-  // 按 I 打开右侧道具背包后，立即预同步穿透再显示亮金按钮
-  detState = { ...detState, bestiaryInventoryReady: true }
-  detListener(detState)
+  // 仅打开猎魔笔记但右侧道具背包未开启时：悬浮控制条显示（全部丢弃可用，取出魔物置灰提示开背包），且先预同步穿透再 showInactive 消除双闪
+  const stateWithoutInv = overlay.getState()
+  assert.equal(stateWithoutInv.visible, true, '仅打开猎魔笔记时悬浮控制条应显示以支持不依赖背包的全部丢弃')
+  assert.equal(stateWithoutInv.withdrawDisabled, true, '右侧背包未开启时「取出魔物」必须禁用')
+  assert.match(stateWithoutInv.withdrawDisabledReason, /背包/)
+  assert.equal(stateWithoutInv.dropAllDisabled, false, '右侧背包未开启时「全部丢弃」必须保持可用')
   const ignoreIdx = calls.findIndex(c => c[0] === 'ignore')
   const showIdx = calls.findIndex(c => c[0] === 'showInactive')
   assert.ok(ignoreIdx >= 0 && showIdx > ignoreIdx, '应先预同步鼠标穿透再 showInactive 以消除双闪')
   assert.equal(calls[ignoreIdx][2]?.forward, false, '必须禁用 forward: true 防止 WH_MOUSE_LL')
   assert.equal(overlay.window.opts.focusable, false, '悬浮按钮必须不抢游戏焦点')
+
+  // 按 I 打开右侧道具背包后：两个并排按钮同时可用
+  detState = { ...detState, bestiaryInventoryReady: true }
+  detListener(detState)
+  const stateWithInv = overlay.getState()
+  assert.equal(stateWithInv.withdrawDisabled, false, '打开右侧背包后「取出魔物」应立即可用')
+  assert.equal(stateWithInv.dropAllDisabled, false, '打开右侧背包后「全部丢弃」仍可用')
+
+  // 猎魔笔记未打开时悬浮条隐藏
+  detState = { ...detState, bestiaryDetected: false, bestiaryInventoryReady: false }
+  detListener(detState)
+  assert.equal(overlay.getState().visible, false, '未检测到猎魔笔记时悬浮控制条必须隐藏')
   overlay.cleanup()
   assert.equal(typeof detListener, 'function')
 
@@ -349,14 +398,37 @@ test('魔物园 UI 契约、跨服策略、提权白名单与打包清单完整�
   assert.match(bagView, /BESTIARY_WARNING_STOP_REASONS/)
   assert.match(bagView, /异常停止/)
 
-  // 悬浮按钮严格遵循无快捷键提示、无底部状态条、悬停显抓手与简洁状态文案规范
+  // 悬浮按钮严格遵循无快捷键提示、无底部状态条、悬停显抓手、并排双按钮与简洁状态文案规范
   assert.match(overlayView, /取出魔物/)
   assert.match(overlayView, /取出中/)
+  assert.match(overlayView, /全部丢弃/)
+  assert.match(overlayView, /停止丢弃/)
+  assert.match(overlayView, /poe-overlay-btn--danger/)
+  assert.match(overlayView, /poe-overlay-btn--drop-all/)
+  assert.match(overlayView, /status-notice/)
+  assert.match(overlayView, /visibleStopNotice/)
+  assert.match(overlayView, /button-row/)
+  assert.match(overlayView, /white-space:\s*nowrap/)
   assert.match(overlayView, /poe-overlay-btn/)
   assert.match(overlayView, /drag-handle/)
   assert.match(overlayView, /is-visible/)
   assert.match(overlayView, /gap:\s*4px/)
   assert.doesNotMatch(overlayView, /Alt\+3|紧急停止|status-bar|status-strip|--overlay-space-1/)
+
+  // Preload / API / IPC 支持向后兼容透传 mode 参数
+  const preloadSrc = readFileSync(path.join(projectRoot, 'electron/preload.cjs'), 'utf8')
+  const overlayPreloadSrc = readFileSync(path.join(projectRoot, 'electron/overlayPreload.cjs'), 'utf8')
+  const electronApiSrc = readFileSync(path.join(projectRoot, 'src/api/electron.js'), 'utf8')
+  const bestiaryIpcSrc = readFileSync(path.join(projectRoot, 'electron/modules/ipc/bestiary.js'), 'utf8')
+  assert.match(preloadSrc, /startBestiary:\s*\(options\)\s*=>\s*ipcRenderer\.invoke\('bestiary-start',\s*options\)/)
+  assert.match(overlayPreloadSrc, /startBestiary:\s*\(options\)\s*=>\s*ipcRenderer\.invoke\('bestiary-start',\s*options\)/)
+  assert.match(electronApiSrc, /startBestiary\?\.\(options\s*\?/)
+  assert.match(bestiaryIpcSrc, /manager\.start\(\{\s*mode\s*\}\)/)
+
+  // BagView 同步展示全部丢弃运行态、停止按钮与已丢弃计数
+  assert.match(bagView, /停止魔物园丢弃/)
+  assert.match(bagView, /正在全部丢弃/)
+  assert.match(bagView, /已丢弃/)
 
   // P2-3：切至未就绪自定义识别模式时必须同步停用后端
   const bestiaryStoreSrc = readFileSync(path.join(projectRoot, 'src/stores/bestiary.js'), 'utf8')
@@ -372,6 +444,7 @@ test('魔物园 UI 契约、跨服策略、提权白名单与打包清单完整�
   const intlCtx = serverContext('international')
   assert.equal(serverChannelFailure(intlCtx, 'bestiary-runtime-update', false, [{ enabled: true }]), null)
   assert.equal(serverChannelFailure(intlCtx, 'bestiary-start', false, []), null)
+  assert.equal(serverChannelFailure(intlCtx, 'bestiary-start', false, [{ mode: 'drop-all' }]), null)
   assert.equal(serverChannelFailure(intlCtx, 'bestiary-status', false, []), null)
 
   // 打包清单与内置模板文件存在
@@ -587,6 +660,62 @@ test('P1-3 & P2-2 回归：cv2 依赖声明、start/stop 异步竞态防脱缰�
     assert.equal(recorded.length, 1, 'handleEvent 必须调用 speedProfileService.record 保存测速画像')
     assert.deepEqual(recorded[0].summary, summaryPayload)
     assert.deepEqual(recorded[0].options, { operationType: 'bestiary' })
+    await mgr.cleanup()
+  }
+
+  // 8. Item 664：drop-all 模式不依赖背包校准与背包开启，背包关闭不中断，猎魔笔记关闭/失焦立即停机，计数与完成态同步透传
+  {
+    const { mgr, spawnCalls, pushDetection, getLockOwner } = createManagerHarness({
+      initialDetection: {
+        bestiaryDetected: true,
+        bestiaryInventoryReady: false,
+        inventoryReady: false
+      }
+    })
+    mgr.setRuntime({ enabled: true, inventory: null })
+    // withdraw 模式在未校准背包时仍拦截
+    await assert.rejects(() => mgr.start({ mode: 'withdraw' }), /背包网格/)
+    // drop-all 模式在未校准背包且未打开背包时成功启动
+    const started = await mgr.start({ mode: 'drop-all' })
+    assert.equal(started.status, 'running')
+    assert.equal(started.mode, 'drop-all')
+    assert.equal(spawnCalls.length, 1)
+    assert.ok(spawnCalls[0].args.includes('--mode') && spawnCalls[0].args.includes('drop-all'))
+    const cfgIdx = spawnCalls[0].args.indexOf('--config')
+    const writtenCfg = JSON.parse(readFileSync(spawnCalls[0].args[cfgIdx + 1], 'utf8'))
+    assert.equal(writtenCfg.mode, 'drop-all')
+    assert.equal(writtenCfg.inventory, undefined, 'drop-all 配置不依赖背包几何')
+
+    // drop-all 运行期间收到背包未开启状态不得停机
+    pushDetection({ bestiaryDetected: true, bestiaryInventoryReady: false, inventoryReady: false })
+    await new Promise(resolve => setTimeout(resolve, 15))
+    assert.equal(mgr.getStatus().status, 'running', 'drop-all 模式不得因背包未开而停机')
+
+    // 进度与完成事件同步 mode 与 droppedCount
+    spawnCalls[0].onEvent({ event: 'progress', mode: 'drop-all', withdrawnCount: 7, droppedCount: 7 })
+    assert.equal(mgr.getStatus().droppedCount, 7)
+    assert.equal(mgr.getStatus().mode, 'drop-all')
+    spawnCalls[0].onEvent({
+      event: 'completed',
+      mode: 'drop-all',
+      reason: 'list-empty-drop-all',
+      withdrawnCount: 9,
+      droppedCount: 9
+    })
+    assert.equal(mgr.getStatus().status, 'completed')
+    assert.equal(mgr.getStatus().reason, 'list-empty-drop-all')
+    assert.equal(mgr.getStatus().droppedCount, 9)
+
+    // 再次启动后，失焦必须立即停机
+    spawnCalls[0].child.kill()
+    await mgr.start({ mode: 'drop-all' })
+    assert.equal(spawnCalls.length, 2)
+    pushDetection({ foreground: false })
+    await new Promise(resolve => setTimeout(resolve, 15))
+    assert.equal(mgr.getStatus().status, 'stopped')
+    assert.equal(mgr.getStatus().reason, 'game-not-foreground')
+    assert.equal(spawnCalls[1].child.killed, true)
+    assert.equal(getLockOwner(), '')
     await mgr.cleanup()
   }
 })
@@ -1355,6 +1484,381 @@ dark_ground = rng.integers(8, 16, size=(250, 600, 3), dtype=np.uint8)
 assert bw.is_inventory_grid_lines_present(dark_ground) is False, "暗色随机地面必须判 False"
 noisy_scene = rng.integers(0, 255, size=(250, 600, 3), dtype=np.uint8)
 assert bw.is_inventory_grid_lines_present(noisy_scene) is False, "随机杂乱场景必须判 False"
+
+# 9. Item 664：drop-all 全部丢地上模式深度回归（按住 Ctrl 连点 / 光标球遮挡防误判 / 微移双帧复核 / 免背包 / 急停 / 移鼠 / 失焦 / 异常释放 Ctrl）
+class DropAllDriver:
+    def __init__(self, clock_fn, capturer, *, raise_on_click=None, fg_fail_on_click=None):
+        self.clock_fn = clock_fn
+        self.capturer = capturer
+        self.raise_on_click = raise_on_click
+        self.fg_fail_on_click = fg_fail_on_click
+        self.actions = []
+        self.ctrl_held = False
+        self.press_ctrl_calls = 0
+        self.release_ctrl_calls = 0
+        self.released_all = False
+        self.left_clicks = 0
+        self.clicks_with_ctrl = 0
+        self.clicks_outside_card = 0
+        self.cursor_pos = (500, 500)
+
+    def move(self, x, y, delay_seconds=0.0):
+        self.cursor_pos = (int(x), int(y))
+        self.actions.append(("move", int(x), int(y), float(delay_seconds), self.ctrl_held))
+        if self.capturer is not None:
+            self.capturer.cursor_pos = self.cursor_pos
+        return True
+
+    def press_ctrl(self, settle_seconds=0.022):
+        self.press_ctrl_calls += 1
+        self.ctrl_held = True
+        self.actions.append(("press_ctrl", float(settle_seconds)))
+        return True
+
+    def release_ctrl(self, settle_seconds=0.020):
+        self.release_ctrl_calls += 1
+        self.ctrl_held = False
+        self.actions.append(("release_ctrl", float(settle_seconds)))
+
+    def left_click(self, hold_seconds=0.022, release_settle=0.020):
+        self.left_clicks += 1
+        if self.ctrl_held:
+            self.clicks_with_ctrl += 1
+        if self.capturer is not None and not self.capturer.is_cursor_on_card():
+            self.clicks_outside_card += 1
+        self.actions.append(("left_click", self.left_clicks, float(hold_seconds), float(release_settle), self.ctrl_held, self.cursor_pos))
+        if self.raise_on_click is not None and self.left_clicks >= self.raise_on_click:
+            raise RuntimeError("injected-drop-click-error")
+        if self.capturer is not None:
+            self.capturer.on_drop_click(self.ctrl_held)
+        if self.fg_fail_on_click is not None and self.left_clicks >= self.fg_fail_on_click:
+            return False
+        return True
+
+    def release_all(self):
+        self.ctrl_held = False
+        self.released_all = True
+        self.actions.append(("release_all",))
+
+class DropAllCapturer:
+    def __init__(self, card_box, total_beasts=4, *, false_blank_peek_times=0, cursor_orb_blocks_center=True):
+        self.card_box = dict(card_box)
+        self.total_beasts = int(total_beasts)
+        self.false_blank_peek_times = int(false_blank_peek_times)
+        self.cursor_orb_blocks_center = bool(cursor_orb_blocks_center)
+        self.cursor_pos = (500, 500)
+        self.clicks_received = 0
+        self.orb_on_cursor = False
+        self.dropped_to_ground = 0
+        self.peek_grabs = 0
+        self.false_blank_triggered = 0
+
+    def is_cursor_on_card(self):
+        x, y = self.cursor_pos
+        return (
+            self.card_box["left"] <= x <= self.card_box["right"]
+            and self.card_box["top"] <= y <= self.card_box["bottom"]
+        )
+
+    def on_drop_click(self, ctrl_held):
+        assert ctrl_held is True, "全部丢弃每次点击都必须在 Ctrl 按住状态下执行"
+        self.clicks_received += 1
+        if self.orb_on_cursor:
+            self.dropped_to_ground += 1
+        if self.clicks_received <= self.total_beasts:
+            self.orb_on_cursor = True
+        else:
+            self.orb_on_cursor = False
+
+    def grab(self, monitor):
+        h, w = int(monitor["height"]), int(monitor["width"])
+        on_card = self.is_cursor_on_card()
+        # 模拟 RTT 波动：第 2 次点击后首帧在卡上疑似空白，但微移复核时下一只魔物补位出来（非空）
+        if (
+            self.false_blank_peek_times > 0
+            and self.clicks_received == 2
+            and self.false_blank_triggered < self.false_blank_peek_times
+        ):
+            if on_card:
+                blank = np.full((h, w, 4), (156, 170, 180, 255), dtype=np.uint8)
+                cy, cx = h // 2, w // 2
+                blank[cy - 24:cy + 24, cx - 24:cx + 24] = (30, 35, 45, 255)
+                return blank
+            self.peek_grabs += 1
+            self.false_blank_triggered += 1
+            # 移出后整卡显示真实魔物（中心深色 + 名称条文字），证明只是 RTT 波动
+            patch = np.full((h, w, 4), (42, 54, 68, 255), dtype=np.uint8)
+            patch[::3, ::3] = (180, 140, 65, 255)
+            return patch
+
+        if self.clicks_received >= self.total_beasts:
+            # 列表已空：裸羊皮纸底色
+            blank = np.full((h, w, 4), (156, 170, 180, 255), dtype=np.uint8)
+            if on_card and self.cursor_orb_blocks_center and self.orb_on_cursor:
+                # 关键：光标上正粘着最后一只魔物球，大面积遮挡卡片中心！
+                # 这会使整卡 _is_uniform_parchment 为 False，验证不能靠裸判整卡而必须靠边缘疑似+微移双帧复核！
+                cy, cx = h // 2, w // 2
+                blank[cy - 28:cy + 28, cx - 28:cx + 28] = (25, 20, 180, 255)
+            elif not on_card:
+                self.peek_grabs += 1
+            return blank
+
+        # 有魔物时的正常卡片（带底部深色名称条与复杂画面）
+        patch = np.full((h, w, 4), (40, 52, 66, 255), dtype=np.uint8)
+        patch[::2, ::2] = (190, 150, 70, 255)
+        ny0 = int(round(h * 0.72))
+        patch[ny0:h - 2, int(w * 0.05):int(w * 0.95)] = (22, 24, 30, 255)
+        return patch
+
+    def close(self):
+        pass
+
+def run_drop_all_case(
+    total_beasts=4,
+    *,
+    extra_cfg=None,
+    fg_fn=lambda: True,
+    emergency_fn=None,
+    cursor_override=None,
+    raise_on_click=None,
+    fg_fail_on_click=None,
+    false_blank_peek_times=0,
+    game_bounds=None,
+):
+    events = []
+    orig_emit = bw.emit
+    bw.emit = lambda ev, **p: events.append({"event": ev, **p})
+    bw.is_running = True
+    bw.stop_reason = ""
+    t = [0.0]
+    def fake_sleep(sec): t[0] += max(0.01, float(sec))
+    def fake_clock(): return t[0]
+    gb = game_bounds or {"left": 0, "top": 0, "right": 1920, "bottom": 1080, "width": 1920, "height": 1080}
+    c = {
+        "mode": "drop-all",
+        "click_point_mode": "default",
+        "operation_delay_ms": 20,
+        "drop_empty_recheck_ms": 60,
+        **(extra_cfg or {}),
+    }
+    _, card_box = bw.compute_bestiary_click_point(c, game_bounds=gb)
+    cap = DropAllCapturer(card_box, total_beasts=total_beasts, false_blank_peek_times=false_blank_peek_times)
+    drv = DropAllDriver(fake_clock, cap, raise_on_click=raise_on_click, fg_fail_on_click=fg_fail_on_click)
+    def read_cur():
+        if cursor_override is not None:
+            over = cursor_override(drv)
+            if over is not None:
+                return over
+        return drv.cursor_pos
+    try:
+        code = bw.run_bestiary_withdraw(
+            c,
+            driver=drv,
+            capturer=cap,
+            foreground_check=fg_fn,
+            cursor_getter=read_cur,
+            emergency_stop_check=emergency_fn or (lambda: False),
+            game_bounds=gb,
+            sleep_fn=fake_sleep,
+            clock_fn=fake_clock,
+        )
+        return code, events, drv, cap
+    finally:
+        bw.emit = orig_emit
+
+# 9a. 核心全流程：无背包配置、按住 Ctrl 持续左键、光标粘着最后 1 只魔物球遮挡中心时边缘触发微移双帧复核、停机释放 Ctrl 且最后 1 只保留在鼠标上
+code_d1, ev_d1, drv_d1, cap_d1 = run_drop_all_case(total_beasts=4)
+assert code_d1 == 0, f"drop-all 应成功清空停机: code={code_d1}, ev={ev_d1}"
+assert ev_d1[-1]["event"] == "completed"
+assert ev_d1[-1]["mode"] == "drop-all"
+assert ev_d1[-1]["reason"] == "list-empty-drop-all"
+assert ev_d1[-1]["droppedCount"] == 4 and ev_d1[-1]["withdrawnCount"] == 4
+assert drv_d1.press_ctrl_calls == 1, f"Ctrl 应全程按住仅 press 1 次，实际 {drv_d1.press_ctrl_calls}"
+assert drv_d1.left_clicks == 4 and drv_d1.clicks_with_ctrl == 4
+assert drv_d1.clicks_outside_card == 0, "微移复核期间严禁点击！"
+assert cap_d1.orb_on_cursor is True and cap_d1.dropped_to_ground == 3, "最后 1 只魔物应完好保留在鼠标上由用户手动丢弃"
+assert cap_d1.peek_grabs >= 2, f"疑似为空时必须微移出卡片做双帧复核，实际 peek_grabs={cap_d1.peek_grabs}"
+assert drv_d1.released_all is True and drv_d1.ctrl_held is False, "完成退出必须 100% 释放 Ctrl"
+# 校验微移点在左栏安全区内且在按住 Ctrl 状态下微移，且所有点击脉宽 >= 22ms / 20ms
+peek_moves = [a for a in drv_d1.actions if a[0] == "move" and (a[1] != 139 or a[2] != 306)]
+assert len(peek_moves) >= 1 and peek_moves[0][4] is True, f"微移复核必须在保持 Ctrl 按住状态下执行: {peek_moves}"
+assert 20 <= peek_moves[0][1] <= 580 and 96 <= peek_moves[0][2] <= 860, f"微移点必须在左栏安全区内: {peek_moves[0]}"
+for act in drv_d1.actions:
+    if act[0] == "left_click":
+        assert act[2] >= 0.022 and act[3] >= 0.020, f"drop-all 点击脉宽必须跨 60fps 帧界: {act}"
+
+# 9b. RTT 波动伪空恢复：微移复核发现非空后不松 Ctrl 移回继续丢弃直到真正清空
+code_d2, ev_d2, drv_d2, cap_d2 = run_drop_all_case(total_beasts=4, false_blank_peek_times=1)
+assert code_d2 == 0 and ev_d2[-1]["reason"] == "list-empty-drop-all"
+assert ev_d2[-1]["droppedCount"] == 4
+assert drv_d2.press_ctrl_calls == 1 and drv_d2.clicks_outside_card == 0
+assert drv_d2.released_all is True and drv_d2.ctrl_held is False
+
+# 9c. custom 执行坐标共用 + 无背包配置
+code_d3, ev_d3, drv_d3, cap_d3 = run_drop_all_case(
+    total_beasts=3,
+    extra_cfg={"click_point_mode": "custom", "custom_click_point": {"x": 200, "y": 350}},
+)
+assert code_d3 == 0 and ev_d3[-1]["reason"] == "list-empty-drop-all" and ev_d3[-1]["droppedCount"] == 3
+assert any(a[0] == "move" and a[1] == 200 and a[2] == 350 for a in drv_d3.actions)
+assert drv_d3.released_all is True and drv_d3.ctrl_held is False
+
+# 9d. 急停（Alt+2 / emergency_stop_check）立即中止并 100% 释放 Ctrl
+code_d4, ev_d4, drv_d4, _ = run_drop_all_case(
+    total_beasts=20,
+    emergency_fn=lambda: False,
+)
+# 上面验证全量；下面注入第 2 次点击后触发 Alt+2 急停
+em_clicks = [0]
+def em_trigger():
+    return em_clicks[0] >= 2
+events_em = []
+orig_emit_em = bw.emit
+bw.emit = lambda ev, **p: (events_em.append({"event": ev, **p}), em_clicks.__setitem__(0, p.get("droppedCount", em_clicks[0])))
+bw.is_running = True
+bw.stop_reason = ""
+gb_em = {"left": 0, "top": 0, "right": 1920, "bottom": 1080, "width": 1920, "height": 1080}
+_, cb_em = bw.compute_bestiary_click_point({"click_point_mode": "default"}, game_bounds=gb_em)
+cap_em = DropAllCapturer(cb_em, total_beasts=20)
+drv_em = DropAllDriver(lambda: 0.0, cap_em)
+try:
+    t_em = [0.0]
+    code_em = bw.run_bestiary_withdraw(
+        {"mode": "drop-all", "operation_delay_ms": 20},
+        driver=drv_em,
+        capturer=cap_em,
+        foreground_check=lambda: True,
+        cursor_getter=lambda: drv_em.cursor_pos,
+        emergency_stop_check=em_trigger,
+        game_bounds=gb_em,
+        sleep_fn=lambda s: t_em.__setitem__(0, t_em[0] + max(0.01, float(s))),
+        clock_fn=lambda: t_em[0],
+    )
+finally:
+    bw.emit = orig_emit_em
+assert code_em == 2 and events_em[-1]["event"] == "aborted" and events_em[-1]["reason"] == "shortcut"
+assert drv_em.left_clicks == 2 and drv_em.released_all is True and drv_em.ctrl_held is False
+
+# 同时验证 BestiaryInputDriver.is_emergency_hotkey_pressed 在按着 Ctrl 时仍能命中 Alt+2
+class FakeAlt2User32:
+    def GetAsyncKeyState(self, vk):
+        # 模拟 Ctrl + Alt + 2 同时按下
+        if vk in (bw.VK_LCONTROL, bw.VK_CONTROL, bw.VK_MENU, bw.VK_LMENU, 0x32):
+            return -32768
+        return 0
+em_drv = bw.BestiaryInputDriver(foreground_check=lambda: True, sleep_fn=lambda _s: None)
+em_drv._user32 = FakeAlt2User32()
+assert em_drv.is_emergency_hotkey_pressed(bw._resolve_emergency_stop_combos({})) is True
+
+# 9e. 移鼠中止：用户手动移开鼠标后立即停机并释放 Ctrl（程序微移绝不误报）
+code_mm, ev_mm, drv_mm, _ = run_drop_all_case(
+    total_beasts=20,
+    cursor_override=lambda d: (d.cursor_pos[0] + 65, d.cursor_pos[1]) if d.left_clicks >= 2 else None,
+)
+assert code_mm == 2 and ev_mm[-1]["event"] == "aborted" and ev_mm[-1]["reason"] == "mouse-moved"
+assert drv_mm.left_clicks == 2 and drv_mm.released_all is True and drv_mm.ctrl_held is False
+
+# 9f. 失焦中止 & 点击异常：两种路径下 100% 释放 Ctrl
+code_fg, ev_fg, drv_fg, _ = run_drop_all_case(total_beasts=10, fg_fail_on_click=2)
+assert code_fg == 2 and ev_fg[-1]["event"] == "aborted" and drv_fg.released_all is True and drv_fg.ctrl_held is False
+
+exc_caught = False
+drv_exc_holder = [None]
+try:
+    bw.is_running = True
+    bw.stop_reason = ""
+    gb_ex = {"left": 0, "top": 0, "right": 1920, "bottom": 1080, "width": 1920, "height": 1080}
+    _, cb_ex = bw.compute_bestiary_click_point({"click_point_mode": "default"}, game_bounds=gb_ex)
+    cap_ex = DropAllCapturer(cb_ex, total_beasts=10)
+    drv_ex = DropAllDriver(lambda: 0.0, cap_ex, raise_on_click=2)
+    drv_exc_holder[0] = drv_ex
+    t_ex = [0.0]
+    bw.run_bestiary_withdraw(
+        {"mode": "drop-all", "operation_delay_ms": 20},
+        driver=drv_ex,
+        capturer=cap_ex,
+        foreground_check=lambda: True,
+        cursor_getter=lambda: drv_ex.cursor_pos,
+        emergency_stop_check=lambda: False,
+        game_bounds=gb_ex,
+        sleep_fn=lambda s: t_ex.__setitem__(0, t_ex[0] + max(0.01, float(s))),
+        clock_fn=lambda: t_ex[0],
+    )
+except RuntimeError:
+    exc_caught = True
+assert exc_caught is True and drv_exc_holder[0].released_all is True and drv_exc_holder[0].ctrl_held is False
+
+# 9g. 初始即为空列表：零点击、零按 Ctrl，直接上报 drop-failed-or-empty
+code_empty0, ev_empty0, drv_empty0, _ = run_drop_all_case(total_beasts=0)
+assert code_empty0 == 2 and ev_empty0[-1]["event"] == "aborted" and ev_empty0[-1]["reason"] == "drop-failed-or-empty"
+assert drv_empty0.left_clicks == 0 and drv_empty0.press_ctrl_calls == 0 and drv_empty0.released_all is True
+
+# 9h. 真实 PoE 猎魔笔记第 1 列左暗角空白羊皮纸 + 真实魔物卡片 + 纹理魔物球遮挡：drop-all 端到端零多余点击清空停机
+orb_tex = cv2.resize(example_bgr[125:185, 55:115], (48, 48))
+col1_vignette_orb = col1_full_blank.copy()
+col1_vignette_orb[71:119, 63:111] = orb_tex
+assert bw.is_card_perimeter_suspect_blank(col1_vignette_orb) is True, "第 1 列真实暗角空白羊皮纸+中心魔物球应判疑似空白"
+assert bw.is_full_card_blank_parchment(col1_vignette_orb) is False, "中心被真实纹理魔物球遮挡时整卡复核必须判 False（强制微移复核）"
+col1_vignette_high_orb = col1_full_blank.copy()
+col1_vignette_high_orb[10:58, 63:111] = orb_tex
+assert bw.is_card_perimeter_suspect_blank(col1_vignette_high_orb) is True, "第 1 列真实暗角+偏上魔物球应由左右侧条带（含左暗角放宽）命中疑似空白"
+real_card1_orb = cv2.resize(example_bgr[111:228, 31:136], (174, 190), interpolation=cv2.INTER_LINEAR)
+real_card1_orb[71:119, 63:111] = orb_tex
+assert bw.is_card_perimeter_suspect_blank(real_card1_orb) is False, "真实魔物卡片 1 叠魔物球不得误判疑似空白"
+
+class RealVignetteDropAllCapturer(DropAllCapturer):
+    def grab(self, monitor):
+        h, w = int(monitor["height"]), int(monitor["width"])
+        on_card = self.is_cursor_on_card()
+        if self.clicks_received >= self.total_beasts:
+            blank = cv2.resize(example_bgr[85:107, 31:136], (w, h), interpolation=cv2.INTER_LINEAR)
+            if on_card and self.cursor_orb_blocks_center and self.orb_on_cursor:
+                cy, cx = h // 2, w // 2
+                oh, ow = min(48, h // 2), min(48, w // 2)
+                blank[cy - oh // 2:cy - oh // 2 + oh, cx - ow // 2:cx - ow // 2 + ow] = cv2.resize(orb_tex, (ow, oh))
+            elif not on_card:
+                self.peek_grabs += 1
+            return cv2.cvtColor(blank, cv2.COLOR_BGR2BGRA)
+        real_cards = [
+            example_bgr[111:228, 31:136],
+            example_bgr[111:228, 153:258],
+            example_bgr[111:228, 274:379],
+        ]
+        card = cv2.resize(real_cards[self.clicks_received % len(real_cards)], (w, h), interpolation=cv2.INTER_LINEAR)
+        if on_card and self.orb_on_cursor:
+            cy, cx = h // 2, w // 2
+            oh, ow = min(48, h // 2), min(48, w // 2)
+            card[cy - oh // 2:cy - oh // 2 + oh, cx - ow // 2:cx - ow // 2 + ow] = cv2.resize(orb_tex, (ow, oh))
+        return cv2.cvtColor(card, cv2.COLOR_BGR2BGRA)
+
+events_rv = []
+orig_emit_rv = bw.emit
+bw.emit = lambda ev, **p: events_rv.append({"event": ev, **p})
+bw.is_running = True
+bw.stop_reason = ""
+gb_rv = {"left": 0, "top": 0, "right": 1920, "bottom": 1080, "width": 1920, "height": 1080}
+_, cb_rv = bw.compute_bestiary_click_point({"click_point_mode": "default"}, game_bounds=gb_rv)
+cap_rv = RealVignetteDropAllCapturer(cb_rv, total_beasts=3)
+drv_rv = DropAllDriver(lambda: 0.0, cap_rv)
+try:
+    t_rv = [0.0]
+    code_rv = bw.run_bestiary_withdraw(
+        {"mode": "drop-all", "operation_delay_ms": 20, "drop_empty_recheck_ms": 60},
+        driver=drv_rv,
+        capturer=cap_rv,
+        foreground_check=lambda: True,
+        cursor_getter=lambda: drv_rv.cursor_pos,
+        emergency_stop_check=lambda: False,
+        game_bounds=gb_rv,
+        sleep_fn=lambda s: t_rv.__setitem__(0, t_rv[0] + max(0.01, float(s))),
+        clock_fn=lambda: t_rv[0],
+    )
+finally:
+    bw.emit = orig_emit_rv
+assert code_rv == 0 and events_rv[-1]["event"] == "completed" and events_rv[-1]["reason"] == "list-empty-drop-all"
+assert events_rv[-1]["droppedCount"] == 3 and drv_rv.left_clicks == 3 and drv_rv.clicks_outside_card == 0
+assert cap_rv.orb_on_cursor is True and cap_rv.dropped_to_ground == 2 and cap_rv.peek_grabs >= 2
+assert drv_rv.press_ctrl_calls == 1 and drv_rv.released_all is True and drv_rv.ctrl_held is False
 
 print("PYTHON_BESTIARY_CHECKS_OK")
 `

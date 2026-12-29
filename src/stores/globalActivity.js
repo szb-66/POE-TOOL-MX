@@ -236,11 +236,13 @@ export function collectActiveTasks(sources = {}) {
 
   const bestiary = sources.bestiary
   if (bestiary?.running || bestiary?.settings?.enabled) {
+    const isDropAll = bestiary.state?.mode === 'drop-all'
+    const dropCount = Number(bestiary.state?.droppedCount ?? bestiary.state?.withdrawnCount) || 0
     tasks.push({
       id: 'bestiary',
-      label: bestiary.running ? '魔物园取件中' : '魔物园取件',
+      label: bestiary.running ? (isDropAll ? '魔物园丢弃中' : '魔物园取件中') : '魔物园取件',
       detail: bestiary.running
-        ? `已取出 ${Number(bestiary.state?.withdrawnCount) || 0} 只`
+        ? (isDropAll ? `已丢弃 ${dropCount} 次` : `已取出 ${Number(bestiary.state?.withdrawnCount) || 0} 只`)
         : '猎魔笔记监测中',
       route: '/bag',
       activeInput: Boolean(bestiary.running)

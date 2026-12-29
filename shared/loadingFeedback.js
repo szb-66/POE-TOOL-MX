@@ -23,6 +23,7 @@ export const LOADING_FEEDBACK_OPERATIONS = Object.freeze({
   'junfeng.preview': operation('game', '正在准备君锋镇检测预览', 20, { model: '正在加载君锋镇识别模型' }),
   'junfeng.start': operation('game', '正在准备君锋镇自动取件', 30, { model: '正在加载君锋镇识别模型' }),
   'bestiary.start': operation('game', '正在准备魔物园自动取件', 30),
+  'bestiary.dropAll': operation('game', '正在准备魔物园全部丢弃', 30),
   'batch-inventory.scan': operation('game', '正在准备背包批量扫描', 30, { model: '正在加载背包识别模型' }),
   'faustus.start': operation('game', '正在准备改价', 40, FAUSTUS_STAGE_LABELS)
 })

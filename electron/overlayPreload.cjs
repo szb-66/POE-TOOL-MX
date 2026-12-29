@@ -85,7 +85,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   stopJunfeng: () => ipcRenderer.invoke('junfeng-stop'),
 
   // 魔物园自动取件悬浮按钮
-  startBestiary: () => ipcRenderer.invoke('bestiary-start'),
+  startBestiary: (options) => ipcRenderer.invoke('bestiary-start', options),
   stopBestiary: () => ipcRenderer.invoke('bestiary-stop'),
   getBestiaryOverlayState: () => ipcRenderer.invoke('bestiary-overlay-state'),
   onBestiaryOverlayState: (callback) => subscribe('bestiary-overlay-state', (_event, data) => callback(data)),
