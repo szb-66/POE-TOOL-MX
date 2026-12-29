@@ -461,3 +461,253 @@ test('AnalysisRulesManager: 熔断后不再把相同错误文案重复写入 las
   assert.match(snap.fallbackReason || '', /boom/)
   assert.equal(snap.lastError, null)
 })
+
+test('AnalysisRulesManager: 注入 fetchImpl（含 AbortSignal）且 createServices 接入 electronNetFetch', async () => {
+  const userDataDir = createTempDir()
+  try {
+    const { privateKey, publicKey } = createKeyPair()
+    const code = await getBundleCode()
+    const rel = buildSignedRulesRelease(
+      {
+        code,
+        catalogPatches: { cn: createEmptyServerCatalogPatch(), international: createEmptyServerCatalogPatch() },
+        releaseId: '20261229-netfetch',
+        ruleSeq: 2026122910,
+        minAppVersion: '2.2.0',
+        gameVersion: '3.30.0'
+      },
+      privateKey
+    )
+
+    const baseUrl = 'https://rules.test.local'
+    const calls = []
+    const injectedNetFetch = async (url, options = {}) => {
+      calls.push({ url, signal: options.signal, method: options.method })
+      if (url.endsWith('/stable.json')) {
+        return {
+          ok: true,
+          status: 200,
+          headers: new Map([['etag', '"nf-1"']]),
+          json: async () => rel.envelope
+        }
+      }
+      return {
+        ok: true,
+        status: 200,
+        headers: new Map(),
+        arrayBuffer: async () => rel.gzipBytes
+      }
+    }
+
+    const manager = new AnalysisRulesManager({
+      userDataDir,
+      appVersion: '2.2.0',
+      baseUrl,
+      publicKeyPem: publicKey,
+      fetchImpl: injectedNetFetch,
+      builtinMeta: { engineApiVersion: 1, releaseId: 'builtin-2.2.0', ruleSeq: 2026122900, gameVersion: '3.30.0' }
+    })
+    manager.init()
+    const snap = await manager.checkForUpdates({ manual: true })
+
+    assert.equal(snap.source, 'cloud')
+    assert.equal(snap.releaseId, '20261229-netfetch')
+    assert.equal(calls.length, 2)
+    assert.ok(calls[0].signal instanceof AbortSignal)
+    assert.ok(calls[1].signal instanceof AbortSignal)
+
+    const createServicesSrc = fs.readFileSync(
+      path.resolve('electron/bootstrap/createServices.js'),
+      'utf8'
+    )
+    assert.match(createServicesSrc, /new AnalysisRulesManager\(\{[\s\S]*?fetchImpl:\s*electronNetFetch/)
+    assert.match(createServicesSrc, /new LocalizationService\(\{[\s\S]*?fetchImpl:\s*electronNetFetch/)
+  } finally {
+    fs.rmSync(userDataDir, { recursive: true, force: true })
+  }
+})
+
+test('AnalysisRulesManager: 传输断连（fetch failed + ECONNRESET）与 5xx 自动重试后成功', async () => {
+  const userDataDir = createTempDir()
+  try {
+    const { privateKey, publicKey } = createKeyPair()
+    const code = await getBundleCode()
+    const rel = buildSignedRulesRelease(
+      {
+        code,
+        catalogPatches: { cn: createEmptyServerCatalogPatch(), international: createEmptyServerCatalogPatch() },
+        releaseId: '20261229-retry',
+        ruleSeq: 2026122911,
+        minAppVersion: '2.2.0',
+        gameVersion: '3.30.0'
+      },
+      privateKey
+    )
+
+    const baseUrl = 'https://rules.test.local'
+    let manifestAttempts = 0
+    let bundleAttempts = 0
+    const fetchImpl = async (url) => {
+      if (url.endsWith('/stable.json')) {
+        manifestAttempts += 1
+        if (manifestAttempts === 1) {
+          return { ok: false, status: 502, headers: new Map() }
+        }
+        return {
+          ok: true,
+          status: 200,
+          headers: new Map([['etag', '"retry-1"']]),
+          json: async () => rel.envelope
+        }
+      }
+      bundleAttempts += 1
+      if (bundleAttempts === 1) {
+        const cause = Object.assign(new Error('read ECONNRESET'), { code: 'ECONNRESET', syscall: 'read' })
+        throw new TypeError('fetch failed', { cause })
+      }
+      return {
+        ok: true,
+        status: 200,
+        headers: new Map(),
+        arrayBuffer: async () => rel.gzipBytes
+      }
+    }
+
+    const manager = new AnalysisRulesManager({
+      userDataDir,
+      appVersion: '2.2.0',
+      baseUrl,
+      publicKeyPem: publicKey,
+      fetchImpl,
+      maxRetries: 2,
+      retryDelayMs: 0,
+      builtinMeta: { engineApiVersion: 1, releaseId: 'builtin-2.2.0', ruleSeq: 2026122900, gameVersion: '3.30.0' },
+      logger: { info() {}, warn() {}, error() {} }
+    })
+    manager.init()
+    const snap = await manager.checkForUpdates({ manual: true })
+
+    assert.equal(snap.status, 'updated')
+    assert.equal(snap.source, 'cloud')
+    assert.equal(snap.lastError, null)
+    assert.equal(manifestAttempts, 2)
+    assert.equal(bundleAttempts, 2)
+  } finally {
+    fs.rmSync(userDataDir, { recursive: true, force: true })
+  }
+})
+
+test('AnalysisRulesManager: 持续断连与超时返回中文提示（不含裸 fetch failed）并在日志保留 cause 诊断信息', async () => {
+  const userDataDir = createTempDir()
+  try {
+    const { publicKey } = createKeyPair()
+    const baseUrl = 'https://rules.test.local'
+
+    // 1. 持续断连：undici TypeError("fetch failed", { cause: ECONNRESET })
+    const warnLogs = []
+    let disconnectAttempts = 0
+    const disconnectManager = new AnalysisRulesManager({
+      userDataDir,
+      appVersion: '2.2.0',
+      baseUrl,
+      publicKeyPem: publicKey,
+      maxRetries: 1,
+      retryDelayMs: 0,
+      fetchImpl: async () => {
+        disconnectAttempts += 1
+        const cause = Object.assign(new Error('read ECONNRESET'), { code: 'ECONNRESET', syscall: 'read' })
+        throw new TypeError('fetch failed', { cause })
+      },
+      builtinMeta: { engineApiVersion: 1, releaseId: 'builtin-2.2.0', ruleSeq: 2026122900, gameVersion: '3.30.0' },
+      logger: {
+        info() {},
+        warn(msg, meta) { warnLogs.push({ msg, meta }) },
+        error() {}
+      }
+    })
+    disconnectManager.init()
+    const disconnectSnap = await disconnectManager.checkForUpdates({ manual: true })
+
+    assert.equal(disconnectSnap.status, 'error')
+    assert.equal(disconnectAttempts, 2)
+    assert.doesNotMatch(disconnectSnap.lastError || '', /fetch failed/i)
+    assert.match(disconnectSnap.lastError || '', /网络连接中断.*网络代理 \/ 加速器/)
+    assert.match(disconnectSnap.lastError || '', /ECONNRESET/)
+    assert.equal(warnLogs.length, 1)
+    assert.equal(warnLogs[0].meta.causeCode, 'ECONNRESET')
+    assert.equal(warnLogs[0].meta.causeMessage, 'read ECONNRESET')
+    assert.equal(warnLogs[0].meta.attempts, 2)
+    assert.equal(warnLogs[0].meta.stage, 'manifest')
+
+    // 2. 请求超时：AbortController 触发超时并重试
+    const timeoutLogs = []
+    let timeoutAttempts = 0
+    const timeoutManager = new AnalysisRulesManager({
+      userDataDir,
+      appVersion: '2.2.0',
+      baseUrl,
+      publicKeyPem: publicKey,
+      requestTimeoutMs: 100,
+      maxRetries: 1,
+      retryDelayMs: 0,
+      fetchImpl: async (_url, options = {}) => {
+        timeoutAttempts += 1
+        return new Promise((_resolve, reject) => {
+          options.signal?.addEventListener('abort', () => {
+            reject(options.signal.reason || Object.assign(new Error('aborted'), { name: 'AbortError' }))
+          }, { once: true })
+        })
+      },
+      builtinMeta: { engineApiVersion: 1, releaseId: 'builtin-2.2.0', ruleSeq: 2026122900, gameVersion: '3.30.0' },
+      logger: {
+        info() {},
+        warn(msg, meta) { timeoutLogs.push({ msg, meta }) },
+        error() {}
+      }
+    })
+    timeoutManager.init()
+    const timeoutSnap = await timeoutManager.checkForUpdates({ manual: true })
+
+    assert.equal(timeoutSnap.status, 'error')
+    assert.equal(timeoutAttempts, 2)
+    assert.doesNotMatch(timeoutSnap.lastError || '', /fetch failed/i)
+    assert.match(timeoutSnap.lastError || '', /请求超时.*网络代理 \/ 加速器/)
+    assert.equal(timeoutLogs.length, 1)
+    assert.equal(timeoutLogs[0].meta.causeCode, 'ANALYSIS_RULES_REQUEST_TIMEOUT')
+    assert.equal(timeoutLogs[0].meta.attempts, 2)
+  } finally {
+    fs.rmSync(userDataDir, { recursive: true, force: true })
+  }
+})
+
+test('AnalysisRulesManager: 4xx 响应（如 403 / 429）绝不重试', async () => {
+  const userDataDir = createTempDir()
+  try {
+    const { publicKey } = createKeyPair()
+    const baseUrl = 'https://rules.test.local'
+    let attempts = 0
+
+    const manager = new AnalysisRulesManager({
+      userDataDir,
+      appVersion: '2.2.0',
+      baseUrl,
+      publicKeyPem: publicKey,
+      maxRetries: 2,
+      retryDelayMs: 0,
+      fetchImpl: async () => {
+        attempts += 1
+        return { ok: false, status: 403, headers: new Map() }
+      },
+      builtinMeta: { engineApiVersion: 1, releaseId: 'builtin-2.2.0', ruleSeq: 2026122900, gameVersion: '3.30.0' },
+      logger: { info() {}, warn() {}, error() {} }
+    })
+    manager.init()
+    const snap = await manager.checkForUpdates({ manual: true })
+
+    assert.equal(snap.status, 'error')
+    assert.equal(attempts, 1)
+    assert.equal(snap.lastError, '检查规则更新失败：HTTP 403')
+  } finally {
+    fs.rmSync(userDataDir, { recursive: true, force: true })
+  }
+})

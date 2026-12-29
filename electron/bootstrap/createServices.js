@@ -551,6 +551,7 @@ export async function createServices({
     appVersion: applicationVersion,
     baseUrl: process.env.ANALYSIS_RULES_BASE_URL || undefined,
     publicKeyPem: analysisRulesPublicKeyPem,
+    fetchImpl: electronNetFetch,
     logger: {
       info: (message, meta) => startupLog.info('analysis-rules', meta ? `${message} ${JSON.stringify(meta)}` : String(message || '')),
       warn: (message, errorOrMeta) => startupLog.warn(
@@ -842,6 +843,7 @@ export async function createServices({
     configPath: path.join(app.getPath('documents'), 'My Games', 'Path of Exile', 'production_Config.ini'),
     baseUrl: process.env.LOCALIZATION_RESOURCE_BASE_URL || 'https://api.poetool.cn',
     allowLoopbackHttp: process.env.LOCALIZATION_ALLOW_LOOPBACK_HTTP === '1',
+    fetchImpl: electronNetFetch,
     publicKeyFile: process.env.LOCALIZATION_PUBLIC_KEY_FILE || fileURLToPath(new URL('../assets/localization-public-key.pem', import.meta.url)),
     diagnosticEvents: container.diagnosticEvents,
     logger: startupLog,

@@ -24,10 +24,58 @@ import { loadSandboxedAnalysisEngine, runEngineSmokeCheck } from './sandbox.js'
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const DEFAULT_PUBLIC_KEY_PATH = path.resolve(__dirname, '..', '..', 'assets', 'analysis-rules-public-key.pem')
 const DEFAULT_BASE_URL = 'https://api.poetool.cn'
+const DEFAULT_REQUEST_TIMEOUT_MS = 15000
+const DEFAULT_MAX_RETRIES = 2
+const DEFAULT_RETRY_DELAY_MS = 300
 // 当沙箱超时策略升级（例如全量词典构建获得独立批处理超时上限）时递增，
 // 启动时自动清理上一策略因过短超时误伤的历史熔断记录。
 const SANDBOX_POLICY_VERSION = 2
 const TIMEOUT_FALLBACK_RE = /Script execution timed out|ERR_SCRIPT_EXECUTION_TIMEOUT/i
+const NET_ERROR_TOKEN_RE = /\bnet::ERR_[A-Z0-9_]+\b/
+const RETRYABLE_NETWORK_CODES = new Set([
+  'ECONNRESET',
+  'ECONNREFUSED',
+  'ECONNABORTED',
+  'ENOTFOUND',
+  'EAI_AGAIN',
+  'ETIMEDOUT',
+  'ENETUNREACH',
+  'EHOSTUNREACH',
+  'EPIPE',
+  'ERR_SOCKET_CLOSED',
+  'UND_ERR_CONNECT_TIMEOUT',
+  'UND_ERR_HEADERS_TIMEOUT',
+  'UND_ERR_BODY_TIMEOUT',
+  'UND_ERR_SOCKET',
+  'UND_ERR_CLOSED',
+  'UND_ERR_ABORTED',
+  'ANALYSIS_RULES_REQUEST_TIMEOUT'
+])
+const TIMEOUT_ERROR_CODES = new Set([
+  'ETIMEDOUT',
+  'UND_ERR_CONNECT_TIMEOUT',
+  'UND_ERR_HEADERS_TIMEOUT',
+  'UND_ERR_BODY_TIMEOUT',
+  'ANALYSIS_RULES_REQUEST_TIMEOUT',
+  'net::ERR_TIMED_OUT',
+  'net::ERR_CONNECTION_TIMED_OUT'
+])
+const TLS_ERROR_RE = /TLS|SSL|CERT_|UNABLE_TO_VERIFY|SELF_SIGNED|ERR_SSL|ERR_CERT/i
+const DNS_ERROR_CODES = new Set(['ENOTFOUND', 'EAI_AGAIN', 'net::ERR_NAME_NOT_RESOLVED'])
+const PROXY_ERROR_CODES = new Set(['net::ERR_PROXY_CONNECTION_FAILED', 'net::ERR_TUNNEL_CONNECTION_FAILED'])
+const REFUSED_ERROR_CODES = new Set(['ECONNREFUSED', 'net::ERR_CONNECTION_REFUSED'])
+const RESET_ERROR_CODES = new Set([
+  'ECONNRESET',
+  'ECONNABORTED',
+  'EPIPE',
+  'ERR_SOCKET_CLOSED',
+  'UND_ERR_SOCKET',
+  'UND_ERR_CLOSED',
+  'UND_ERR_ABORTED',
+  'net::ERR_CONNECTION_RESET',
+  'net::ERR_CONNECTION_CLOSED',
+  'net::ERR_CONNECTION_ABORTED'
+])
 
 const SYSTEM_ERROR_NAMES = new Set([
   'TypeError',
@@ -108,6 +156,152 @@ function shouldTripCircuitBreaker(error) {
   return false
 }
 
+function wait(ms) {
+  return ms > 0 ? new Promise((resolve) => setTimeout(resolve, ms)) : Promise.resolve()
+}
+
+function createRequestTimeoutError(timeoutMs, cause = undefined) {
+  const err = new Error(`请求超时（${Math.round(timeoutMs / 1000)}s）`, cause ? { cause } : undefined)
+  err.name = 'TimeoutError'
+  err.code = 'ANALYSIS_RULES_REQUEST_TIMEOUT'
+  err.timeoutMs = timeoutMs
+  err.retryable = true
+  return err
+}
+
+function createHttpStatusError(stage, status, url) {
+  const message = stage === 'bundle'
+    ? `下载规则包对象失败：HTTP ${status}`
+    : `检查规则更新失败：HTTP ${status}`
+  const err = new Error(message)
+  err.code = 'ANALYSIS_RULES_HTTP_ERROR'
+  err.status = status
+  err.stage = stage
+  err.url = url
+  err.retryable = status >= 500 && status < 600
+  return err
+}
+
+function extractNetErrorToken(text) {
+  const match = String(text || '').match(NET_ERROR_TOKEN_RE)
+  return match ? match[0] : ''
+}
+
+function extractErrorDiagnostics(error) {
+  const name = typeof error?.name === 'string' ? error.name : ''
+  const message = typeof error?.message === 'string' ? error.message : String(error || '')
+  const topCode = (typeof error?.code === 'string' && error.code.trim()) || extractNetErrorToken(message)
+
+  const causes = []
+  const visited = new Set([error])
+  let current = error?.cause
+  let depth = 0
+  while (current && depth < 4 && !visited.has(current)) {
+    visited.add(current)
+    const cMsg = typeof current?.message === 'string' ? current.message : (typeof current === 'string' ? current : '')
+    const cCode = (typeof current?.code === 'string' && current.code.trim()) || extractNetErrorToken(cMsg)
+    causes.push({
+      name: typeof current?.name === 'string' ? current.name : null,
+      code: cCode || null,
+      message: cMsg || null,
+      syscall: typeof current?.syscall === 'string' ? current.syscall : null,
+      errno: typeof current?.errno === 'number' || typeof current?.errno === 'string' ? current.errno : null
+    })
+    current = typeof current === 'object' ? current.cause : null
+    depth += 1
+  }
+
+  const firstCauseWithCode = causes.find((item) => item.code)
+  const firstCauseWithMsg = causes.find((item) => item.message)
+  const causeCode = firstCauseWithCode?.code || ''
+  const causeMessage = firstCauseWithMsg?.message || ''
+  const code = topCode && topCode !== 'ANALYSIS_RULES_REQUEST_TIMEOUT'
+    ? topCode
+    : (causeCode || topCode)
+  const combinedText = [name, message, topCode, ...causes.flatMap((c) => [c.name, c.code, c.message])]
+    .filter(Boolean)
+    .join(' | ')
+
+  return {
+    name,
+    message,
+    code,
+    causeCode,
+    causeMessage,
+    causes,
+    combinedText
+  }
+}
+
+function isTimeoutFailure(error, diagnostics) {
+  if (error?.code === 'ANALYSIS_RULES_REQUEST_TIMEOUT') return true
+  if (error?.name === 'TimeoutError' || error?.name === 'AbortError') return true
+  if (TIMEOUT_ERROR_CODES.has(diagnostics.code) || TIMEOUT_ERROR_CODES.has(diagnostics.causeCode)) return true
+  return /timed out|timeout|ERR_TIMED_OUT|ERR_CONNECTION_TIMED_OUT/i.test(diagnostics.combinedText)
+}
+
+function isRetryableTransportError(error, diagnostics) {
+  if (!error) return false
+  if (error.retryable === false) return false
+  if (error.retryable === true) return true
+  if (error instanceof SyntaxError) return false
+  if (isTimeoutFailure(error, diagnostics)) return true
+  if (/^fetch failed$/i.test(String(diagnostics.message || '').trim())) return true
+  if (NET_ERROR_TOKEN_RE.test(diagnostics.combinedText)) return true
+  if (RETRYABLE_NETWORK_CODES.has(diagnostics.code) || RETRYABLE_NETWORK_CODES.has(diagnostics.causeCode)) return true
+  if (TLS_ERROR_RE.test(diagnostics.code) || TLS_ERROR_RE.test(diagnostics.causeCode)) return true
+  return /socket hang up|network error|failed to fetch|ECONNRESET|ECONNREFUSED|ECONNABORTED|ENOTFOUND|EAI_AGAIN|ETIMEDOUT|ENETUNREACH|EHOSTUNREACH/i.test(diagnostics.combinedText)
+}
+
+function buildDiagnosticTag(error, diagnostics) {
+  const candidates = [diagnostics.causeCode, diagnostics.code]
+  for (const candidate of candidates) {
+    if (candidate && candidate !== 'ANALYSIS_RULES_REQUEST_TIMEOUT' && candidate !== 'ANALYSIS_RULES_HTTP_ERROR') {
+      return candidate
+    }
+  }
+  if (diagnostics.causeMessage && !/^fetch failed$/i.test(diagnostics.causeMessage.trim())) {
+    return diagnostics.causeMessage.trim().slice(0, 80)
+  }
+  if (error?.code === 'ANALYSIS_RULES_REQUEST_TIMEOUT' && Number.isFinite(error?.timeoutMs) && error.timeoutMs > 0) {
+    return `超时 ${Math.max(1, Math.round(error.timeoutMs / 1000))}s`
+  }
+  return ''
+}
+
+function formatUpdateErrorMessage(error, diagnostics) {
+  if (error?.code === 'ANALYSIS_RULES_HTTP_ERROR') {
+    return error.message
+  }
+  if (!isRetryableTransportError(error, diagnostics) && !/^fetch failed$/i.test(String(diagnostics.message || '').trim())) {
+    return diagnostics.message || String(error || '检查规则更新失败')
+  }
+
+  const tag = buildDiagnosticTag(error, diagnostics)
+  const suffix = tag ? `（${tag}）` : ''
+  const primaryCode = diagnostics.causeCode || diagnostics.code
+
+  if (isTimeoutFailure(error, diagnostics)) {
+    return `请求超时，请检查网络代理 / 加速器或稍后重试${suffix}`
+  }
+  if (PROXY_ERROR_CODES.has(primaryCode)) {
+    return `代理连接失败，请检查网络代理 / 加速器设置后重试${suffix}`
+  }
+  if (DNS_ERROR_CODES.has(primaryCode)) {
+    return `域名解析失败，请检查网络或网络代理 / 加速器设置后重试${suffix}`
+  }
+  if (TLS_ERROR_RE.test(diagnostics.combinedText)) {
+    return `安全连接握手失败，请检查网络代理 / 加速器设置后重试${suffix}`
+  }
+  if (REFUSED_ERROR_CODES.has(primaryCode)) {
+    return `连接被拒绝，请检查网络代理 / 加速器设置后重试${suffix}`
+  }
+  if (RESET_ERROR_CODES.has(primaryCode) || /socket hang up/i.test(diagnostics.combinedText)) {
+    return `网络连接中断，请检查网络代理 / 加速器后重试${suffix}`
+  }
+  return `网络连接失败，请检查网络代理 / 加速器后重试${suffix}`
+}
+
 function createEmptyState() {
   return {
     activeReleaseId: null,
@@ -130,6 +324,9 @@ export class AnalysisRulesManager extends EventEmitter {
     builtinEngine = defaultBuiltinEngine,
     builtinMeta = defaultBuiltinMeta,
     timeoutMs = 1500,
+    requestTimeoutMs = DEFAULT_REQUEST_TIMEOUT_MS,
+    maxRetries = DEFAULT_MAX_RETRIES,
+    retryDelayMs = DEFAULT_RETRY_DELAY_MS,
     logger = console
   } = {}) {
     super()
@@ -151,6 +348,9 @@ export class AnalysisRulesManager extends EventEmitter {
       gameVersion: String(builtinMeta?.gameVersion || '3.30.0')
     }
     this.timeoutMs = timeoutMs
+    this.requestTimeoutMs = Math.max(100, Math.trunc(Number(requestTimeoutMs) || DEFAULT_REQUEST_TIMEOUT_MS))
+    this.maxRetries = Math.max(0, Math.trunc(Number.isFinite(Number(maxRetries)) ? Number(maxRetries) : DEFAULT_MAX_RETRIES))
+    this.retryDelayMs = Math.max(0, Math.trunc(Number.isFinite(Number(retryDelayMs)) ? Number(retryDelayMs) : DEFAULT_RETRY_DELAY_MS))
     this.logger = logger
 
     this.state = createEmptyState()
@@ -334,6 +534,64 @@ export class AnalysisRulesManager extends EventEmitter {
     }
   }
 
+  async _fetchWithRetry(url, {
+    headers = undefined,
+    stage = 'manifest',
+    responseType = 'json',
+    allowNotModified = false,
+    allowNotFound = false
+  } = {}) {
+    let lastError = null
+    for (let attempt = 0; attempt <= this.maxRetries; attempt += 1) {
+      const controller = new AbortController()
+      let timedOut = false
+      const timer = setTimeout(() => {
+        timedOut = true
+        controller.abort(createRequestTimeoutError(this.requestTimeoutMs))
+      }, this.requestTimeoutMs)
+      timer.unref?.()
+
+      try {
+        const fetchOptions = { method: 'GET', signal: controller.signal }
+        if (headers) fetchOptions.headers = headers
+        const response = await this.fetchImpl(url, fetchOptions)
+
+        if (allowNotModified && response.status === 304) {
+          return { status: 304, headers: response.headers, data: null }
+        }
+        if (allowNotFound && response.status === 404) {
+          return { status: 404, headers: response.headers, data: null }
+        }
+        if (!response.ok) {
+          throw createHttpStatusError(stage, response.status, url)
+        }
+
+        const data = responseType === 'buffer'
+          ? Buffer.from(await response.arrayBuffer())
+          : await response.json()
+
+        return { status: response.status, headers: response.headers, data }
+      } catch (rawError) {
+        const error = timedOut && rawError?.code !== 'ANALYSIS_RULES_REQUEST_TIMEOUT'
+          ? createRequestTimeoutError(this.requestTimeoutMs, rawError)
+          : rawError
+        if (error && typeof error === 'object') {
+          if (!error.stage) error.stage = stage
+          if (!error.url) error.url = url
+          error.attempts = attempt + 1
+        }
+        lastError = error
+        const diagnostics = extractErrorDiagnostics(error)
+        const canRetry = attempt < this.maxRetries && isRetryableTransportError(error, diagnostics)
+        if (!canRetry) throw error
+        await wait(this.retryDelayMs * (attempt + 1))
+      } finally {
+        clearTimeout(timer)
+      }
+    }
+    throw lastError
+  }
+
   async _performUpdateCheck({ manual = false } = {}) {
     const prevStatus = this.status
     this.status = 'checking'
@@ -354,29 +612,24 @@ export class AnalysisRulesManager extends EventEmitter {
         headers['If-None-Match'] = this.state.etag
       }
 
-      const response = await this.fetchImpl(channelUrl, { method: 'GET', headers })
+      const manifestResult = await this._fetchWithRetry(channelUrl, {
+        headers,
+        stage: 'manifest',
+        responseType: 'json',
+        allowNotModified: true,
+        allowNotFound: true
+      })
       this.state.lastCheckedAt = nowIso
 
-      if (response.status === 304) {
+      if (manifestResult.status === 304 || manifestResult.status === 404) {
         this.state.lastError = null
         this.status = 'up-to-date'
         this._persistState()
         return this.getStatus()
       }
 
-      if (response.status === 404) {
-        this.state.lastError = null
-        this.status = 'up-to-date'
-        this._persistState()
-        return this.getStatus()
-      }
-
-      if (!response.ok) {
-        throw new Error(`检查规则更新失败：HTTP ${response.status}`)
-      }
-
-      const responseEtag = response.headers?.get?.('etag') || null
-      const envelope = await response.json()
+      const responseEtag = manifestResult.headers?.get?.('etag') || null
+      const envelope = manifestResult.data
       const manifest = verifyRulesEnvelope(envelope, this.publicKeyPem, {
         engineApiVersion: this.builtinMeta.engineApiVersion
       })
@@ -438,12 +691,11 @@ export class AnalysisRulesManager extends EventEmitter {
 
       if (!gzipBytes) {
         const objectUrl = `${this.baseUrl}/resources/rules/objects/${manifest.bundle.sha256}`
-        const objResponse = await this.fetchImpl(objectUrl, { method: 'GET' })
-        if (!objResponse.ok) {
-          throw new Error(`下载规则包对象失败：HTTP ${objResponse.status}`)
-        }
-        const arrayBuffer = await objResponse.arrayBuffer()
-        gzipBytes = Buffer.from(arrayBuffer)
+        const objResult = await this._fetchWithRetry(objectUrl, {
+          stage: 'bundle',
+          responseType: 'buffer'
+        })
+        gzipBytes = objResult.data
       }
 
       const bundle = decodeRulesBundle(gzipBytes, manifest.bundle)
@@ -469,11 +721,22 @@ export class AnalysisRulesManager extends EventEmitter {
       this.emit('updated', snapshot)
       return snapshot
     } catch (error) {
+      const diagnostics = extractErrorDiagnostics(error)
       this.state.lastCheckedAt = nowIso
-      this.state.lastError = error?.message || String(error)
+      this.state.lastError = formatUpdateErrorMessage(error, diagnostics)
       this.status = 'error'
       this._persistState()
-      this.logger?.warn?.('[analysis-rules] 检查更新失败', { reason: this.state.lastError })
+      this.logger?.warn?.('[analysis-rules] 检查更新失败', {
+        reason: this.state.lastError,
+        stage: error?.stage || null,
+        url: error?.url || null,
+        attempts: error?.attempts || 1,
+        errorName: diagnostics.name || null,
+        errorMessage: diagnostics.message || null,
+        causeCode: diagnostics.causeCode || diagnostics.code || null,
+        causeMessage: diagnostics.causeMessage || null,
+        causes: diagnostics.causes
+      })
       return this.getStatus()
     }
   }
