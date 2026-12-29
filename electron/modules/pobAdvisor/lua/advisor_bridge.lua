@@ -1157,10 +1157,20 @@ do
 				end
 			end
 		end
+		local treeKsAll = {}
+		local removedKsNames = {}
 		if activeSpec and activeSpec.allocNodes then
 			for nid, node in pairs(activeSpec.allocNodes) do
-				if not removedSet[nid] and node and node.type == "Keystone" then
-					addKeystoneToSet(ksSet, node.dn, nid)
+				if node and node.type == "Keystone" then
+					local canon = normalizeKeystoneName(node.dn, nid)
+					if canon ~= "" then
+						treeKsAll[canon] = true
+						if removedSet[nid] then
+							removedKsNames[canon] = true
+						else
+							ksSet[canon] = true
+						end
+					end
 				end
 			end
 		end
@@ -1169,7 +1179,7 @@ do
 				addKeystoneToSet(ksSet, node.dn, nid)
 			end
 		end
-		if includeEnvAuthoritative and type(env) == "table" then
+		if includeEnvAuthoritative == true and type(env) == "table" then
 			if type(env.keystonesAdded) == "table" then
 				for ksName, active in pairs(env.keystonesAdded) do
 					if active then
@@ -1191,6 +1201,39 @@ do
 					for _, entry in ipairs(list) do
 						if entry and entry.value then
 							addKeystoneToSet(ksSet, entry.value, nil)
+						end
+					end
+				end
+			end
+		elseif includeEnvAuthoritative == "inherit" then
+			-- Speculative evaluation without overrideState (non-mechanic slot/gem/anoint/passive):
+			-- safely preserve unchanged gear/jewel-granted keystones while respecting tree removedSet/addedSet.
+			if ctx and type(ctx.baseMetrics) == "table" and type(ctx.baseMetrics.allocatedKeystones) == "table" then
+				for _, rawKs in ipairs(ctx.baseMetrics.allocatedKeystones) do
+					local canon = normalizeKeystoneName(rawKs, nil)
+					if canon ~= "" and not removedKsNames[canon] then
+						ksSet[canon] = true
+					end
+				end
+			elseif type(env) == "table" then
+				local pModDB = env.player and env.player.modDB or nil
+				if pModDB and type(pModDB.Tabulate) == "function" then
+					local okTab, list = pcall(pModDB.Tabulate, pModDB, "LIST", nil, "Keystone")
+					if okTab and type(list) == "table" then
+						for _, entry in ipairs(list) do
+							if entry and entry.value then
+								addKeystoneToSet(ksSet, entry.value, nil)
+							end
+						end
+					end
+				end
+				if type(env.keystonesAdded) == "table" then
+					for ksName, active in pairs(env.keystonesAdded) do
+						if active then
+							local canon = normalizeKeystoneName(ksName, nil)
+							if canon ~= "" and not treeKsAll[canon] then
+								ksSet[canon] = true
+							end
 						end
 					end
 				end
@@ -1405,10 +1448,85 @@ do
 		return fallbackNodes
 	end
 
+	local function mergeInheritedMechanicFlags(fresh, baseFlags, buildObj, removedSet)
+		if type(fresh) ~= "table" or type(baseFlags) ~= "table" then
+			return fresh
+		end
+		local removedKs = {}
+		if type(removedSet) == "table" and buildObj and buildObj.spec and buildObj.spec.nodes then
+			for nid in pairs(removedSet) do
+				local rn = buildObj.spec.nodes[nid]
+				if rn and rn.type == "Keystone" then
+					local canon = normalizeKeystoneName(rn.dn, nid)
+					if canon ~= "" then removedKs[canon] = true end
+				end
+			end
+		end
+		if not fresh.noLifeRegen and baseFlags.noLifeRegen == true and not removedKs["Vaal Pact"] then
+			fresh.noLifeRegen = true
+		end
+		if not fresh.noEsRecharge and baseFlags.noEsRecharge == true and not removedKs["Ghost Reaver"] then
+			fresh.noEsRecharge = true
+		end
+		if not fresh.allDamageBypassesEs and baseFlags.allDamageBypassesEs == true and not removedKs["Divine Flesh"] then
+			fresh.allDamageBypassesEs = true
+		end
+		if not fresh.dissolutionOfTheFlesh and baseFlags.dissolutionOfTheFlesh == true and not removedKs["Dissolution of the Flesh"] then
+			fresh.dissolutionOfTheFlesh = true
+		end
+		if not fresh.petrifiedBlood and baseFlags.petrifiedBlood == true then
+			fresh.petrifiedBlood = true
+		end
+		if not fresh.canLeechLifeOnFullLife and baseFlags.canLeechLifeOnFullLife == true then
+			fresh.canLeechLifeOnFullLife = true
+		end
+		if not fresh.canLeechEsOnFullEs and baseFlags.canLeechEsOnFullEs == true then
+			fresh.canLeechEsOnFullEs = true
+		end
+		if not fresh.cannotEvade and baseFlags.cannotEvade == true and not removedKs["Unwavering Stance"] then
+			fresh.cannotEvade = true
+		end
+		if not fresh.neverCrit and baseFlags.neverCrit == true and not removedKs["Resolute Technique"] and not removedKs["Precise Technique"] then
+			fresh.neverCrit = true
+		end
+		if not fresh.noCritMultiplier and baseFlags.noCritMultiplier == true and not removedKs["Elemental Overload"] and not removedKs["Perfect Agony"] then
+			fresh.noCritMultiplier = true
+		end
+		if (fresh.blockDamageTakenPct == nil or fresh.blockDamageTakenPct == 0) and type(baseFlags.blockDamageTakenPct) == "number" and baseFlags.blockDamageTakenPct > 0 and fresh.glancingBlows then
+			fresh.blockDamageTakenPct = baseFlags.blockDamageTakenPct
+		end
+		if type(baseFlags.dealNoDamage) == "table" and type(fresh.dealNoDamage) == "table" then
+			for k, v in pairs(baseFlags.dealNoDamage) do
+				if v == true and not fresh.dealNoDamage[k] and not removedKs["Avatar of Fire"] then
+					fresh.dealNoDamage[k] = true
+				end
+			end
+		end
+		if type(baseFlags.ailmentImmunities) == "table" and type(fresh.ailmentImmunities) == "table" then
+			for k, v in pairs(baseFlags.ailmentImmunities) do
+				if v == true and not fresh.ailmentImmunities[k] then
+					if k == "poison" then
+						if fresh.chaosInoculation or not removedKs["Chaos Inoculation"] then
+							fresh.ailmentImmunities[k] = true
+						end
+					elseif k == "stun" then
+						if fresh.unwaveringStance or not removedKs["Unwavering Stance"] then
+							fresh.ailmentImmunities[k] = true
+						end
+					else
+						fresh.ailmentImmunities[k] = true
+					end
+				end
+			end
+		end
+		return fresh
+	end
+
 	_mech.normalizeKeystoneName = normalizeKeystoneName
 	_mech.collectEffectiveKeystones = collectEffectiveKeystones
 	_mech.modDBHasBloodMagic = modDBHasBloodMagic
 	_mech.extractMechanicFlags = extractMechanicFlags
+	_mech.mergeInheritedMechanicFlags = mergeInheritedMechanicFlags
 	_mech.countRequestedNodesInXml = countRequestedNodesInXml
 end
 
@@ -2037,12 +2155,23 @@ local function evalOverrideMechanicState(buildObj, override, ksSet)
 	elseif p.modDB then
 		momPct = math.max(0, math.min(100, num(p.modDB:Sum("BASE", nil, "DamageTakenFromManaBeforeLife"), 0)))
 	end
+	local minActSpd = p.modDB and num(p.modDB:Max(nil, "MinimumActionSpeed"), 0) or 0
+	local actNoSlow = (minActSpd >= 100)
+	local cbImm = (out.CorruptedBloodImmunity == true) or (p.modDB ~= nil and p.modDB:Flag(nil, "CorruptedBloodImmune") == true)
+	local frzImm = actNoSlow
+		or (p.modDB ~= nil and (p.modDB:Flag(nil, "FreezeImmune") == true or p.modDB:Flag(nil, "ElementalAilmentImmune") == true or p.modDB:Flag(nil, "UnaffectedByFreeze") == true))
+		or (num(out.FreezeAvoidChance, 0) >= 100)
+		or (out.SelfFreezeDuration ~= nil and num(out.SelfFreezeDuration, 100) <= 0)
+		or (out.SelfFreezeEffect ~= nil and num(out.SelfFreezeEffect, 100) <= 0)
 	local mf = _mech.extractMechanicFlags(env, p, out, effKsSet, {
 		defenseMechanics = dm,
 		chaosInoculation = ci,
 		bloodMagic = bm,
 		eldritchBattery = eb,
 		mindOverMatterPct = momPct,
+		freezeImmune = frzImm,
+		corruptedBloodImmune = cbImm,
+		actionSpeedCannotBeSlowed = actNoSlow,
 	})
 	return {
 		defenseMechanics = compactDefenseMechanics(dm),
@@ -4444,6 +4573,7 @@ local function extractMetrics(output, buildObj, ctx)
 	end
 
 	local isMainOutput = (buildObj and buildObj.calcsTab and output == buildObj.calcsTab.mainOutput) == true
+	local isBaselineOutput = isMainOutput or (ctx ~= nil and ctx.isBaseline == true)
 	local mainSkillManaCost = 0
 	local triggerRate = num(output.SkillTriggerRate_used, num(output.SkillTriggerRate, num(output.TriggerRateCap, 0)))
 	local triggerProfile = nil
@@ -4530,18 +4660,23 @@ local function extractMetrics(output, buildObj, ctx)
 	local overrideState = nil
 	if ctx and type(ctx.overrideState) == "table" then
 		overrideState = ctx.overrideState
-	elseif ctx and ctx.overrideForDefense and not isMainOutput then
+	elseif ctx and ctx.overrideForDefense and not isBaselineOutput then
 		overrideState = evalOverrideMechanicState(buildObj, ctx.overrideForDefense, nil)
 	end
 
-	local allocatedKeystones, ksSet, removedSet, addedSet = buildKeystoneState(buildObj, ctx, mainEnv, isMainOutput)
+	local allocatedKeystones, ksSet, removedSet, addedSet = buildKeystoneState(
+		buildObj,
+		ctx,
+		mainEnv,
+		isBaselineOutput and true or "inherit"
+	)
 	if overrideState and type(overrideState.allocatedKeystones) == "table" and type(overrideState.ksSet) == "table" then
 		allocatedKeystones = overrideState.allocatedKeystones
 		ksSet = overrideState.ksSet
 	end
 
 	-- Adjust off-skill limits when evaluating speculative node add/remove overrides
-	if ctx and not isMainOutput then
+	if ctx and not isBaselineOutput then
 		local function deltaForMod(modName)
 			local d = 0
 			if buildObj and buildObj.spec and buildObj.spec.nodes then
@@ -4581,7 +4716,7 @@ local function extractMetrics(output, buildObj, ctx)
 	local chaosInoculation = false
 	if overrideState and overrideState.chaosInoculation ~= nil then
 		chaosInoculation = overrideState.chaosInoculation == true
-	elseif isMainOutput then
+	elseif isBaselineOutput then
 		if output.ChaosInoculation ~= nil then
 			chaosInoculation = output.ChaosInoculation == true
 		elseif mainModDB and mainModDB:Flag(nil, "ChaosInoculation") == true then
@@ -4605,7 +4740,7 @@ local function extractMetrics(output, buildObj, ctx)
 		mindOverMatterPct = math.max(0, math.min(100, num(output.sharedMindOverMatter, 0)))
 	elseif output.DamageTakenFromManaBeforeLife ~= nil then
 		mindOverMatterPct = math.max(0, math.min(100, num(output.DamageTakenFromManaBeforeLife, 0)))
-	elseif isMainOutput and mainModDB then
+	elseif isBaselineOutput and mainModDB then
 		mindOverMatterPct = math.max(0, math.min(100, num(mainModDB:Sum("BASE", nil, "DamageTakenFromManaBeforeLife"), 0)))
 	end
 	local mindOverMatterKnown = (mindOverMatterPct ~= nil)
@@ -4671,10 +4806,10 @@ local function extractMetrics(output, buildObj, ctx)
 	end
 	local isDotPrimary = (effectiveDotDps > 0) and (primaryDps <= 0 or (effectiveDotDps / math.max(1, primaryDps)) >= 0.45)
 	local hitChanceKnown = (output.HitChance ~= nil)
-	-- Authoritative "Hits can't be Evaded" status (only inspect mainEnv when isMainOutput is true to avoid stale before-swap state!)
+	-- Authoritative "Hits can't be Evaded" status (only inspect mainEnv when isBaselineOutput is true to avoid stale before-swap state!)
 	local cannotBeEvaded = nil
 	if isAttackSkill == true then
-		if isMainOutput and mainSkillForClass then
+		if isBaselineOutput and mainSkillForClass then
 			local sml = mainSkillForClass.skillModList
 			local sd = mainSkillForClass.skillData
 			local edb = buildObj and buildObj.calcsTab and buildObj.calcsTab.mainEnv and buildObj.calcsTab.mainEnv.enemyDB or nil
@@ -4710,7 +4845,7 @@ local function extractMetrics(output, buildObj, ctx)
 		eldritchBattery = output.EnergyShieldProtectsMana == true
 	elseif output.ManaCostPayablePool ~= nil and esVal > 1 then
 		eldritchBattery = (num(output.ManaCostPayablePool, 0) > manaUnreserved + 1)
-	elseif isMainOutput then
+	elseif isBaselineOutput then
 		eldritchBattery = (mainModDB ~= nil and mainModDB:Flag(nil, "EnergyShieldProtectsMana") == true)
 			or (ksSet["Eldritch Battery"] == true)
 	else
@@ -4720,7 +4855,7 @@ local function extractMetrics(output, buildObj, ctx)
 	local bloodMagic = false
 	if overrideState and overrideState.bloodMagic ~= nil then
 		bloodMagic = overrideState.bloodMagic == true
-	elseif isMainOutput then
+	elseif isBaselineOutput then
 		bloodMagic = _mech.modDBHasBloodMagic(mainModDB, manaVal)
 			or (ksSet["Blood Magic"] == true)
 			or (manaVal <= 0 and lifeVal > 1)
@@ -4742,17 +4877,17 @@ local function extractMetrics(output, buildObj, ctx)
 		defenseMechanics = ctx.defenseMechanics
 	elseif overrideState and overrideState.defenseMechanics ~= nil then
 		defenseMechanics = overrideState.defenseMechanics
-	elseif isMainOutput or (ctx and ctx.fullDefenseMechanics == true) then
+	elseif isBaselineOutput or (ctx and ctx.fullDefenseMechanics == true) then
 		defenseMechanics = extractDefenseMechanics(player, output, ksSet, chaosInoculation)
 	else
 		defenseMechanics = compactDefenseMechanics(extractDefenseMechanics(player, output, ksSet, chaosInoculation))
 	end
 
 	local maxResistCap = (buildObj and buildObj.data and buildObj.data.misc and buildObj.data.misc.MaxResistCap) or 90
-	local fireResMax = resolveResistMax("Fire", output, mainModDB, maxResistCap, isMainOutput)
-	local coldResMax = resolveResistMax("Cold", output, mainModDB, maxResistCap, isMainOutput)
-	local lightningResMax = resolveResistMax("Lightning", output, mainModDB, maxResistCap, isMainOutput)
-	local chaosResMax = resolveResistMax("Chaos", output, mainModDB, maxResistCap, isMainOutput)
+	local fireResMax = resolveResistMax("Fire", output, mainModDB, maxResistCap, isBaselineOutput)
+	local coldResMax = resolveResistMax("Cold", output, mainModDB, maxResistCap, isBaselineOutput)
+	local lightningResMax = resolveResistMax("Lightning", output, mainModDB, maxResistCap, isBaselineOutput)
+	local chaosResMax = resolveResistMax("Chaos", output, mainModDB, maxResistCap, isBaselineOutput)
 	if chaosInoculation then
 		chaosResMax = math.max(100, chaosResMax)
 	end
@@ -4775,7 +4910,7 @@ local function extractMetrics(output, buildObj, ctx)
 	local freezeImmune = false
 	local actionSpeedCannotBeSlowed = false
 	local corruptedBloodImmune = (output.CorruptedBloodImmunity == true)
-	if isMainOutput then
+	if isBaselineOutput then
 		if mainModDB then
 			minimumActionSpeed = num(mainModDB:Max(nil, "MinimumActionSpeed"), 0)
 			actionSpeedCannotBeSlowed = (minimumActionSpeed >= 100)
@@ -4854,7 +4989,7 @@ local function extractMetrics(output, buildObj, ctx)
 	local mechanicFlags = nil
 	if overrideState and type(overrideState.mechanicFlags) == "table" then
 		mechanicFlags = overrideState.mechanicFlags
-	elseif isMainOutput then
+	elseif isBaselineOutput then
 		mechanicFlags = _mech.extractMechanicFlags(mainEnv, player, output, ksSet, {
 			defenseMechanics = defenseMechanics,
 			chaosInoculation = chaosInoculation,
@@ -4865,17 +5000,24 @@ local function extractMetrics(output, buildObj, ctx)
 			corruptedBloodImmune = corruptedBloodImmune,
 			actionSpeedCannotBeSlowed = actionSpeedCannotBeSlowed,
 		})
+		if buildObj then
+			buildObj._advisorBaseFlags = mechanicFlags
+		end
 	else
-		mechanicFlags = _mech.extractMechanicFlags(nil, nil, output, ksSet, {
+		local freshFlags = _mech.extractMechanicFlags(nil, nil, output, ksSet, {
 			defenseMechanics = defenseMechanics,
 			chaosInoculation = chaosInoculation,
 			bloodMagic = bloodMagic,
 			eldritchBattery = eldritchBattery,
 			mindOverMatterPct = mindOverMatterPct,
 		})
+		local inheritSrc = (ctx and type(ctx.baseMetrics) == "table" and ctx.baseMetrics.mechanicFlags)
+			or (buildObj and buildObj._advisorBaseFlags)
+			or nil
+		mechanicFlags = _mech.mergeInheritedMechanicFlags(freshFlags, inheritSrc, buildObj, removedSet)
 	end
 
-	local hasMinionInstability = _minionSurv.detectMinionInstability(buildObj, ksSet, mainModDB, removedSet, isMainOutput)
+	local hasMinionInstability = _minionSurv.detectMinionInstability(buildObj, ksSet, mainModDB, removedSet, isBaselineOutput)
 	local hasLiegeOfPrimordial = _minionSurv.buildHasLiegeOfPrimordial(buildObj, mainEnv)
 	local minionSurv = _minionSurv.extractFromMinionOutput(output.Minion, player and player.mainSkill or nil, buildObj, hasMinionInstability, hasLiegeOfPrimordial, { isMain = true, env = mainEnv })
 
@@ -8196,7 +8338,7 @@ local function runOptimizeGems(b, params)
 	end
 
 	local calcFunc, calcBase = b.calcsTab:GetMiscCalculator(b)
-	local baseMetrics = extractMetrics(calcBase, b)
+	local baseMetrics = extractMetrics(calcBase, b, { isBaseline = true })
 	local baseLightDM = baseMetrics.defenseMechanics
 	local useFullDPS = baseMetrics.activeDpsField == "FullDPS"
 	local configuredSpectres = (b and type(b.spectreList) == "table") and #b.spectreList or 0
@@ -8558,7 +8700,7 @@ local function runOptimizeAnoints(b, params)
 	end
 
 	local calcFunc, calcBase = b.calcsTab:GetMiscCalculator(b)
-	local baseMetrics = extractMetrics(calcBase, b)
+	local baseMetrics = extractMetrics(calcBase, b, { isBaseline = true })
 	local baseLightDM = baseMetrics.defenseMechanics
 	local useFullDPS = baseMetrics.activeDpsField == "FullDPS"
 	local protectSpectreLimit, configuredSpectres = isSpectreLimitProtected(b, baseMetrics)
@@ -8875,7 +9017,7 @@ local function runAnalyzePassives(b, params)
 	end
 	b.spec:BuildAllDependsAndPaths()
 	local calcFunc, calcBase = b.calcsTab:GetMiscCalculator(b)
-	local baseMetrics = extractMetrics(calcBase, b)
+	local baseMetrics = extractMetrics(calcBase, b, { isBaseline = true })
 	local baseLightDM = baseMetrics.defenseMechanics
 	local useFullDPS = baseMetrics.activeDpsField == "FullDPS"
 	local protectSpectreLimit, configuredSpectres = isSpectreLimitProtected(b, baseMetrics)
@@ -8885,7 +9027,18 @@ local function runAnalyzePassives(b, params)
 		local ctx = {}
 		if removeSet then ctx.removeNodes = removeSet end
 		if addSet then ctx.addNodes = addSet end
-		if nodesMayAffectDefenseExemption(removeSet) or nodesMayAffectDefenseExemption(addSet) then
+		local touchesKeystone = false
+		if type(removeSet) == "table" then
+			for k, v in pairs(removeSet) do
+				if v and type(k) == "table" and k.type == "Keystone" then touchesKeystone = true; break end
+			end
+		end
+		if not touchesKeystone and type(addSet) == "table" then
+			for k, v in pairs(addSet) do
+				if v and type(k) == "table" and k.type == "Keystone" then touchesKeystone = true; break end
+			end
+		end
+		if touchesKeystone or nodesMayAffectDefenseExemption(removeSet) or nodesMayAffectDefenseExemption(addSet) then
 			local ov = {}
 			if removeSet then ov.removeNodes = removeSet end
 			if addSet then ov.addNodes = addSet end
@@ -10594,7 +10747,7 @@ local function evaluateSingleJewelSlotWeight(b, desc, calcFunc, baseMetrics, bas
 	local compRaw = buildCompensatedBaseRaw(probeBase, slotGap)
 	local compItem = new("Item"):Item(compRaw)
 	local okComp, compOut = pcall(calcFunc, { repSlotName = slotName, repItem = compItem }, useFullDPS)
-	local compMetrics = (okComp and compOut) and extractMetrics(compOut, b, { defenseMechanics = emptyLightDM }) or emptyMetrics
+	local compMetrics = (okComp and compOut) and extractMetrics(compOut, b, { defenseMechanics = emptyLightDM, baseMetrics = emptyMetrics }) or emptyMetrics
 	local compDelta = computeDelta(compMetrics, baseMetrics)
 	local marginalCurrentContrib = scoreMetricsDelta(compDelta, objective)
 
@@ -10606,7 +10759,7 @@ local function evaluateSingleJewelSlotWeight(b, desc, calcFunc, baseMetrics, bas
 		local testItem = new("Item"):Item(testRaw)
 		local okTest, testOut = pcall(calcFunc, { repSlotName = slotName, repItem = testItem }, useFullDPS)
 		if okTest and testOut then
-			local testMetrics = extractMetrics(testOut, b, { defenseMechanics = emptyLightDM })
+			local testMetrics = extractMetrics(testOut, b, { defenseMechanics = emptyLightDM, baseMetrics = emptyMetrics })
 			local gainOverComp = computeDelta(compMetrics, testMetrics)
 			local gainScore = scoreMetricsDelta(gainOverComp, objective)
 			if gainScore > 0.12 then
@@ -10675,7 +10828,7 @@ local function runComputeSlotWeights(b, params)
 	}
 
 	local calcFunc, calcBase = b.calcsTab:GetMiscCalculator(b)
-	local baseMetrics = extractMetrics(calcBase, b)
+	local baseMetrics = extractMetrics(calcBase, b, { isBaseline = true })
 	local baseLightDM = baseMetrics.defenseMechanics
 	local hasBaseExempt = baseLightDM and type(baseLightDM.exemptResists) == "table" and #baseLightDM.exemptResists > 0
 	local useFullDPS = baseMetrics.activeDpsField == "FullDPS"
@@ -10734,7 +10887,7 @@ local function runComputeSlotWeights(b, params)
 				local compRaw = buildCompensatedBaseRaw(baseName, slotGap)
 				local compItem = new("Item"):Item(compRaw)
 				local okComp, compOut = pcall(calcFunc, { repSlotName = slotName, repItem = compItem }, useFullDPS)
-				local compMetrics = (okComp and compOut) and extractMetrics(compOut, b, { defenseMechanics = emptyLightDM }) or emptyMetrics
+				local compMetrics = (okComp and compOut) and extractMetrics(compOut, b, { defenseMechanics = emptyLightDM, baseMetrics = emptyMetrics }) or emptyMetrics
 				local compDelta = computeDelta(compMetrics, baseMetrics)
 				local marginalCurrentContrib = scoreMetricsDelta(compDelta, objective)
 
@@ -10747,7 +10900,7 @@ local function runComputeSlotWeights(b, params)
 						local testItem = new("Item"):Item(testRaw)
 						local okTest, testOut = pcall(calcFunc, { repSlotName = slotName, repItem = testItem }, useFullDPS)
 						if okTest and testOut then
-							local testMetrics = extractMetrics(testOut, b, { defenseMechanics = emptyLightDM })
+							local testMetrics = extractMetrics(testOut, b, { defenseMechanics = emptyLightDM, baseMetrics = emptyMetrics })
 							local gainOverComp = computeDelta(compMetrics, testMetrics)
 							local gainScore = scoreMetricsDelta(gainOverComp, objective)
 							if gainScore > 0.15 then
@@ -10933,7 +11086,7 @@ local function runScreenSlotUniques(b, params)
 	end
 
 	local calcFunc, calcBase = b.calcsTab:GetMiscCalculator(b)
-	local baseMetrics = extractMetrics(calcBase, b)
+	local baseMetrics = extractMetrics(calcBase, b, { isBaseline = true })
 	local baseLightDM = baseMetrics.defenseMechanics
 	local currentSlotMayAffectDM = itemMayAffectDefenseExemption(currentItem)
 	local useFullDPS = baseMetrics.activeDpsField == "FullDPS"
@@ -11506,7 +11659,7 @@ local function runOptimizeWatchersEye(b, params)
 
 	local activeAuras, activeAuraSet, excludedVaalOnly = detectActivePermanentWatchersEyeAuras(b)
 	local calcFunc, calcBase = b.calcsTab:GetMiscCalculator(b)
-	local baseMetrics = extractMetrics(calcBase, b)
+	local baseMetrics = extractMetrics(calcBase, b, { isBaseline = true })
 	local baseLightDM = baseMetrics.defenseMechanics
 	local hasBaseExempt = baseLightDM and type(baseLightDM.exemptResists) == "table" and #baseLightDM.exemptResists > 0
 	local useFullDPS = baseMetrics.activeDpsField == "FullDPS"
@@ -11779,7 +11932,7 @@ end
 local function runEvaluateReferenceDiffBatch(b, params)
 	local objective = params.objective or "balanced"
 	local calcFunc, calcBase = b.calcsTab:GetMiscCalculator(b)
-	local baseMetrics = extractMetrics(calcBase, b)
+	local baseMetrics = extractMetrics(calcBase, b, { isBaseline = true })
 	local baseLightDM = baseMetrics.defenseMechanics
 	local hasBaseExempt = baseLightDM and type(baseLightDM.exemptResists) == "table" and #baseLightDM.exemptResists > 0
 	local useFullDPS = baseMetrics.activeDpsField == "FullDPS"
@@ -12172,7 +12325,7 @@ local function runEvaluateMultiPatchBundles(b, params)
 	local startTime = GetTime() or 0
 	local objective = params.objective or "balanced"
 	local calcFunc, calcBase = b.calcsTab:GetMiscCalculator(b)
-	local baseMetrics = extractMetrics(calcBase, b)
+	local baseMetrics = extractMetrics(calcBase, b, { isBaseline = true })
 	local baseLightDM = baseMetrics.defenseMechanics
 	local hasBaseExempt = baseLightDM and type(baseLightDM.exemptResists) == "table" and #baseLightDM.exemptResists > 0
 	local useFullDPS = baseMetrics.activeDpsField == "FullDPS"
@@ -12591,7 +12744,7 @@ function handlers.evaluateCandidateItems(params)
 		b = loadXmlIntoPoB(xml, params.configOverrides, params.mainSocketGroup, params.skillOverrides, params.minionConfig, params.mainActiveSkill, params.fullDpsGroupIndices, params.mercenaryConfig, params.activateUtilityFlasks, params.mainSkillPart)
 	end
 	local calcFunc, calcBase = b.calcsTab:GetMiscCalculator(b)
-	local baseMetrics = extractMetrics(calcBase, b)
+	local baseMetrics = extractMetrics(calcBase, b, { isBaseline = true })
 	local baseLightDM = baseMetrics.defenseMechanics
 	local useFullDPS = baseMetrics.activeDpsField == "FullDPS"
 	local defaultSlotName = params.slotName

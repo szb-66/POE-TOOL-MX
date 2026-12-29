@@ -1,5 +1,6 @@
 import { ADVISOR_ERROR_CODES, TRADE_SORT_MODES, isJewelSlotName, normalizeBudget, normalizeSortMode, resolveAnimateGuardianEffects, slotLabel, toLuaMercenaryConfig } from '../../../shared/pobAdvisor.js'
 import { translateOfficialItemToPobText } from '../pobExport/converter.js'
+import { resolveBuildMechanics } from './buildMechanics.js'
 import { annotateAsymptoticEhpDelta, attachValueMetrics, evaluateConstraints } from './constraintGuard.js'
 import { CostEstimator, extractDcRateValue } from './costEstimator.js'
 import { generateCraftedVariants } from './craftSimulator.js'
@@ -1305,6 +1306,7 @@ export class TradeAdvisor {
     const budgetDivine = normalizeBudget(session.preferences?.budgetDivine)
     const statusOption = session.preferences?.tradeOnlineStatus || 'instant'
     const dcRate = this.resolveDcRate()
+    const mechanics = resolveBuildMechanics(session.snapshot)
 
     const plannedQueries = buildAdaptiveTradeQueries({
       slotWeightEntry,
@@ -1312,6 +1314,7 @@ export class TradeAdvisor {
       retainedMods: activeRetained,
       statusOption,
       slotInfo,
+      mechanics,
       maxCandidates
     })
 
@@ -1576,7 +1579,8 @@ export class TradeAdvisor {
         retainedMods: activeRetained,
         statusOption,
         violationCounts,
-        slotInfo
+        slotInfo,
+        mechanics
       })
       const isDistinctQuery = JSON.stringify(fallbackQuery.payload) !== JSON.stringify(pathA.payload)
       if (isDistinctQuery) {

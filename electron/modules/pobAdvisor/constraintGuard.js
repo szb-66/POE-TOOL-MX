@@ -226,9 +226,10 @@ function collectKeystoneSet(metrics) {
   return set
 }
 
-function computeEffectiveCastPool(metrics, hasEB) {
+function computeEffectiveCastPool(metrics, hasEB, hasBM = null) {
   if (!metrics) return 0
-  if (metrics.bloodMagic) {
+  const isBM = hasBM != null ? Boolean(hasBM) : Boolean(resolveBuildMechanics(metrics).bloodMagic)
+  if (isBM) {
     if (metrics.lifeUnreserved != null && Number.isFinite(Number(metrics.lifeUnreserved))) {
       return Number(metrics.lifeUnreserved)
     }
@@ -506,16 +507,18 @@ export function evaluateConstraints({
   const beforeHasEB = beforeMech.eldritchBattery || beforeKeystones.has('eldritch battery')
   const afterHasEB = afterMech.eldritchBattery || afterKeystones.has('eldritch battery')
   const removedEB = beforeHasEB && !afterHasEB
+  const beforeHasBM = Boolean(beforeMech.bloodMagic)
+  const afterHasBM = Boolean(afterMech.bloodMagic)
 
-  const beforeCastPool = computeEffectiveCastPool(before, beforeHasEB)
-  const afterCastPool = computeEffectiveCastPool(after, afterHasEB)
+  const beforeCastPool = computeEffectiveCastPool(before, beforeHasEB, beforeHasBM)
+  const afterCastPool = computeEffectiveCastPool(after, afterHasEB, afterHasBM)
   const reqBeforeCost = Math.max(Number(before.manaCost) || 0, Number(before.maxActiveSkillManaCost) || 0)
   const reqAfterCost = Math.max(Number(after.manaCost) || 0, Number(after.maxActiveSkillManaCost) || 0)
 
   const beforeManaKnown = before.manaUnreservedKnown !== false && before.manaUnreserved != null && Number.isFinite(Number(before.manaUnreserved))
   const afterManaKnown = after.manaUnreservedKnown !== false && after.manaUnreserved != null && Number.isFinite(Number(after.manaUnreserved))
-  const beforeCastPoolVerified = Boolean(before.bloodMagic) || beforeHasEB || beforeManaKnown
-  const afterCastPoolVerified = Boolean(after.bloodMagic) || afterHasEB || afterManaKnown
+  const beforeCastPoolVerified = beforeHasBM || beforeHasEB || beforeManaKnown
+  const afterCastPoolVerified = afterHasBM || afterHasEB || afterManaKnown
 
   // Confirmed infeasible after-state MUST NOT be masked by unknown before-state;
   // preserve true unknown after, legal exceptions (Blood Magic / EB / 0 cost), and existing-deficit semantics
@@ -523,7 +526,7 @@ export function evaluateConstraints({
   const bManaVal = Number(before.manaUnreserved) || 0
   const aManaVal = Number(after.manaUnreserved) || 0
   const overReserved = Boolean(
-    !after.bloodMagic &&
+    !afterHasBM &&
     afterManaKnown &&
     aManaVal < 0 &&
     (!beforeManaKnown || bManaVal >= 0)
@@ -536,10 +539,10 @@ export function evaluateConstraints({
   }
 
   let manaInsufficientTriggered = false
-  if (!after.bloodMagic && !afterCastPoolVerified && reqAfterCost > 0) {
+  if (!afterHasBM && !afterCastPoolVerified && reqAfterCost > 0) {
     warnings.push('换后未保留魔力字段缺失，无法核验施法蓝量是否满足技能消耗')
   } else if (
-    !after.bloodMagic &&
+    !afterHasBM &&
     afterCastPoolVerified &&
     reqAfterCost > 0 &&
     afterCastPool < reqAfterCost &&
@@ -645,7 +648,7 @@ export function evaluateConstraints({
             sustainType: 'lifeRegen',
             message: `核心生命秒回大幅下降（${Math.round(bLifeReg)}/s → ${Math.round(aLifeReg)}/s，损失 ${Math.round(regDrop)}/s）`
           })
-        } else if (before.bloodMagic && bLifeReg >= 100 && regDrop >= bLifeReg * 0.25 && regDrop >= 60) {
+        } else if (beforeHasBM && bLifeReg >= 100 && regDrop >= bLifeReg * 0.25 && regDrop >= 60) {
           violations.push({
             code: 'SUSTAIN_REGRESSION',
             sustainType: 'bloodMagicRegen',
@@ -655,7 +658,7 @@ export function evaluateConstraints({
       }
     }
 
-    if (!after.chaosInoculation && before.lifeLeechRate != null && after.lifeLeechRate != null) {
+    if (!afterMech.chaosInoculation && before.lifeLeechRate != null && after.lifeLeechRate != null) {
       const bLL = Number(before.lifeLeechRate)
       const aLL = Number(after.lifeLeechRate)
       if (Number.isFinite(bLL) && Number.isFinite(aLL) && bLL >= 50 && (aLL <= 1 || (aLL < bLL * 0.50 && (bLL - aLL) >= 80))) {
@@ -704,7 +707,7 @@ export function evaluateConstraints({
       }
     }
 
-    if (!after.bloodMagic) {
+    if (!afterHasBM) {
       const hasNetMana = before.netManaRegen != null && after.netManaRegen != null
       const hasManaReg = before.manaRegen != null && after.manaRegen != null
       if (hasNetMana || hasManaReg) {

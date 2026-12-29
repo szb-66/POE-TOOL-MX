@@ -1095,7 +1095,7 @@ export function runDiagnostics(snapshot, options = {}) {
     const coveredByLeech = !hasSelfBurn && (lifeLeech >= Math.abs(netLife) || specialSustainExempt)
     if (!coveredByLeech) {
       const sev = (hasSelfBurn && netLife < -100 && lifeLeech < Math.abs(netLife)) ? 'critical' : 'warning'
-      const lifeRegenTip = (mech.vaalPact || mech.noLifeRegen)
+      const lifeRegenTip = (mech.vaalPact || mech.noLifeRegen || mech.zealotsOath)
         ? '当前机制已禁用常规生命秒回（如瓦尔冥约/狂热誓言），请通过拉高对应最大抗性、保障生命偷取覆盖或关闭常驻自伤技能来避免掉血。'
         : '建议拉高最大火焰/对应抗性、补充生命每秒回复（装备/天赋/活力光环/专精）或检查自伤技能配置。'
       add(

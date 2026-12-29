@@ -125,11 +125,12 @@ function extractMetricsAndSnapshot(snapshotOrMetrics) {
 function buildGearAndJewelCorpus(snapshot) {
   const parts = [];
   for (const s of Object.values(snapshot?.slots || {})) {
-    if (!s || typeof s !== 'object') continue;
+    if (!s || typeof s !== 'object' || s.equipped === false) continue;
     if (s.name) parts.push(String(s.name));
     if (s.title) parts.push(String(s.title));
     if (s.baseName) parts.push(String(s.baseName));
-    if (s.rawText) parts.push(String(s.rawText));
+    const slotRaw = s.raw || s.rawText;
+    if (slotRaw) parts.push(String(slotRaw));
     if (Array.isArray(s.mods)) {
       for (const m of s.mods) {
         if (m) parts.push(String(m));
@@ -137,9 +138,10 @@ function buildGearAndJewelCorpus(snapshot) {
     }
   }
   for (const j of (snapshot?.jewels || [])) {
-    if (!j || typeof j !== 'object') continue;
+    if (!j || typeof j !== 'object' || j.equipped === false) continue;
     if (j.name) parts.push(String(j.name));
-    if (j.rawText) parts.push(String(j.rawText));
+    const jewelRaw = j.raw || j.rawText;
+    if (jewelRaw) parts.push(String(jewelRaw));
     if (Array.isArray(j.mods)) {
       for (const m of j.mods) {
         if (m) parts.push(String(m));
@@ -147,17 +149,22 @@ function buildGearAndJewelCorpus(snapshot) {
     }
   }
   for (const f of (snapshot?.flasks || [])) {
-    if (!f || typeof f !== 'object') continue;
+    if (!f || typeof f !== 'object' || f.active === false) continue;
     if (f.name) parts.push(String(f.name));
-    if (f.rawText) parts.push(String(f.rawText));
+    const flaskRaw = f.raw || f.rawText;
+    if (flaskRaw) parts.push(String(flaskRaw));
+    if (Array.isArray(f.mods)) {
+      for (const m of f.mods) {
+        if (m) parts.push(String(m));
+      }
+    }
   }
   for (const a of (snapshot?.allocatedAscendancyPassives || [])) {
     if (!a || typeof a !== 'object') continue;
     if (a.name) parts.push(String(a.name));
-    if (Array.isArray(a.mods)) {
-      for (const m of a.mods) {
-        if (m) parts.push(String(m));
-      }
+    const ascLines = Array.isArray(a.stats) ? a.stats : (Array.isArray(a.mods) ? a.mods : []);
+    for (const m of ascLines) {
+      if (m) parts.push(String(m));
     }
   }
   return parts.join('\n');
@@ -330,10 +337,12 @@ export function resolveBuildMechanics(snapshotOrMetrics) {
     chaosInoculation = true;
   }
 
+  const hasExplicitZeroMana = metrics.mana != null && Number.isFinite(Number(metrics.mana)) && Number(metrics.mana) <= 0
+    && !(metrics.manaUnreserved != null && Number.isFinite(Number(metrics.manaUnreserved)) && Number(metrics.manaUnreserved) !== 0);
   const bloodMagic = flagOr(
     mf,
     'bloodMagic',
-    metrics.bloodMagic === true || keystones.has('Blood Magic') || (manaVal <= 0 && lifeVal > 1 && metrics.bloodMagic !== false),
+    metrics.bloodMagic === true || keystones.has('Blood Magic') || (hasExplicitZeroMana && lifeVal > 1 && metrics.bloodMagic !== false),
   );
   const theAgnostic = flagOr(mf, 'theAgnostic', keystones.has('The Agnostic'));
   const eldritchBattery = flagOr(mf, 'eldritchBattery', metrics.eldritchBattery === true || keystones.has('Eldritch Battery'));

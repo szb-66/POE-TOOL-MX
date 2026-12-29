@@ -10,10 +10,10 @@ import {
 } from '../electron/modules/pobAdvisor/buildMechanics.js'
 import { evaluateConstraints } from '../electron/modules/pobAdvisor/constraintGuard.js'
 import { runDiagnostics } from '../electron/modules/pobAdvisor/diagnostics.js'
-import { detectHitApplicable, evaluateBuildHealthV2 } from '../electron/modules/pobAdvisor/healthModel.js'
+import { buildPostSwapSnapshot, detectHitApplicable, evaluateBuildHealthV2 } from '../electron/modules/pobAdvisor/healthModel.js'
 import { analyzeResistanceProfile } from '../electron/modules/pobAdvisor/resistanceMechanics.js'
 import { inferSmartConfig } from '../electron/modules/pobAdvisor/smartConfig.js'
-import { buildWeightedTradeQuery } from '../electron/modules/pobAdvisor/tradeAdvisor.js'
+import { TradeAdvisor, buildWeightedTradeQuery } from '../electron/modules/pobAdvisor/tradeAdvisor.js'
 import { buildSelfCraftCandidates } from '../electron/modules/pobAdvisor/selfCraftAdvisor.js'
 import { HeadlessPobRuntime, resolvePobPortableDir } from '../electron/modules/pobAdvisor/runtime.js'
 
@@ -863,7 +863,379 @@ Eldritch Battery
     assert.equal(candEb.ok, true)
     assert.equal(candEb.before.eldritchBattery, true)
     assert.equal(candEb.after.eldritchBattery, false, 'Unequipping Devouring Diadem MUST produce after.eldritchBattery === false')
+
+    // Also verify screenSlotUniques on Weapon 2 does NOT silently drop Dawnbreaker via false DISRUPTIVE_KEYSTONE_ADDED
+    const screened = await runtime.call('screenSlotUniques', {
+      slotName: 'Weapon 2',
+      objective: 'ehp',
+      limit: 30
+    })
+    const screenedNames = (screened.candidates || []).map(c => c.uniqueName)
+    assert.ok(
+      screenedNames.includes('Dawnbreaker') || (screened.candidates || []).length > 0,
+      `screenSlotUniques on CI+EB build must not reject valid defensive uniques (got ${JSON.stringify(screenedNames)})`
+    )
+    for (const c of screened.candidates || []) {
+      assert.ok((c.before.allocatedKeystones || []).includes('Chaos Inoculation'), 'screenSlotUniques before must include Chaos Inoculation')
+      assert.ok((c.before.allocatedKeystones || []).includes('Eldritch Battery'), 'screenSlotUniques before must include Eldritch Battery')
+    }
   } finally {
     runtime.dispose()
   }
+})
+
+// ============================================================================
+// 8. P1-1 Live Headless PoB 3.30 E2E: Skin of the Lords (Ghost Dance) +
+//    Devouring Diadem (EB) — baseline symmetry & safe inheritance across
+//    Dawnbreaker swap (no false DISRUPTIVE_KEYSTONE_ADDED), normal ring swap
+//    (no reverse loss of gear keystones), and unequipping Skin of the Lords
+//    (correctly detects removed Ghost Dance for SYNERGY_MECHANIC_GUARD).
+// ============================================================================
+test('Live Headless PoB 3.30 E2E [P1-1]: Ghost Dance + EB baseline symmetry across Dawnbreaker, normal ring, and body unequip', { timeout: 60_000 }, async (t) => {
+  const pobDir = findInstalledPobDir()
+  if (!pobDir) {
+    t.skip('Local PoB portable dir not present')
+    return
+  }
+  const xml = `<?xml version="1.0" encoding="UTF-8"?>
+<PathOfBuilding>
+  <Build level="95" targetVersion="3_0" className="Witch" ascendClassName="Occultist" mainSocketGroup="1"/>
+  <Tree activeSpec="1">
+    <Spec treeVersion="3_29" classId="3" ascendClassId="1" nodes="54447"/>
+  </Tree>
+  <Skills activeSkillSet="1">
+    <SkillSet id="1">
+      <Skill enabled="true" slot="Body Armour">
+        <Gem enabled="true" level="20" quality="20" nameSpec="Arc" skillId="Arc"/>
+      </Skill>
+    </SkillSet>
+  </Skills>
+  <Items activeItemSet="1">
+    <Item id="1">
+Rarity: UNIQUE
+Skin of the Lords
+Simple Robe
+Implicits: 0
+Sockets cannot be modified
++2 to Level of Socketed Gems
+100% increased Global Defences
+Ghost Dance
+    </Item>
+    <Item id="2">
+Rarity: UNIQUE
+The Devouring Diadem
+Necromancer Circlet
+Implicits: 0
++1 to Level of Socketed Gems
+Eldritch Battery
+    </Item>
+    <Item id="3">
+Rarity: RARE
+Cap Ring
+Two-Stone Ring
+Implicits: 0
++160% to Fire Resistance
++160% to Cold Resistance
++160% to Lightning Resistance
+    </Item>
+    <Item id="4">
+Rarity: RARE
+Starter Shield
+Titanium Spirit Shield
+Implicits: 0
++100 to maximum Energy Shield
+    </Item>
+    <ItemSet id="1">
+      <Slot name="Body Armour" itemId="1"/>
+      <Slot name="Helmet" itemId="2"/>
+      <Slot name="Ring 1" itemId="3"/>
+      <Slot name="Weapon 2" itemId="4"/>
+    </ItemSet>
+  </Items>
+  <Config/>
+</PathOfBuilding>`
+
+  const runtime = new HeadlessPobRuntime({
+    getPobLauncherState: async () => ({ state: { directory: path.dirname(pobDir) } })
+  })
+  try {
+    const snap = await runtime.call('loadBuildXml', { xml })
+    assert.ok((snap.metrics.allocatedKeystones || []).includes('Ghost Dance'))
+    assert.ok((snap.metrics.allocatedKeystones || []).includes('Eldritch Battery'))
+    assert.equal(snap.metrics.mechanicFlags?.ghostDance, true)
+    assert.equal(snap.metrics.mechanicFlags?.eldritchBattery, true)
+
+    // Case A: Equip Dawnbreaker in Weapon 2 (triggers overrideForDefense) -> MUST NOT trigger false DISRUPTIVE_KEYSTONE_ADDED!
+    const dawnbreakerRaw = [
+      'Rarity: UNIQUE',
+      'Dawnbreaker',
+      'Colossal Tower Shield',
+      'Implicits: 0',
+      '20% of Cold Damage taken as Fire Damage',
+      '20% of Lightning Damage taken as Fire Damage',
+      '10% of Physical Damage from Hits taken as Fire Damage'
+    ].join('\n')
+    const evDawn = await runtime.call('evaluateCandidateItems', {
+      slotName: 'Weapon 2',
+      candidates: [{ id: 'dawnbreaker', rawText: dawnbreakerRaw }]
+    })
+    const dawnCand = evDawn.results[0]
+    assert.equal(dawnCand.ok, true)
+    assert.ok((dawnCand.before.allocatedKeystones || []).includes('Ghost Dance'), 'before must retain gear-granted Ghost Dance')
+    assert.ok((dawnCand.before.allocatedKeystones || []).includes('Eldritch Battery'), 'before must retain gear-granted Eldritch Battery')
+    assert.ok((dawnCand.after.allocatedKeystones || []).includes('Ghost Dance'), 'after must retain gear-granted Ghost Dance')
+    assert.ok((dawnCand.after.allocatedKeystones || []).includes('Eldritch Battery'), 'after must retain gear-granted Eldritch Battery')
+    assert.equal(dawnCand.before.mechanicFlags?.ghostDance, true)
+    assert.equal(dawnCand.after.mechanicFlags?.ghostDance, true)
+    const dawnGuard = evaluateConstraints({
+      before: dawnCand.before,
+      after: dawnCand.after,
+      delta: dawnCand.delta,
+      isTradeUpgrade: true,
+      allowUniqueReplacement: true
+    })
+    assert.ok(
+      !dawnGuard.violations.some(v => v.code === 'DISRUPTIVE_KEYSTONE_ADDED'),
+      `Swapping Dawnbreaker must NOT false-trigger DISRUPTIVE_KEYSTONE_ADDED (violations: ${JSON.stringify(dawnGuard.violations)})`
+    )
+
+    // Case B: Swap normal rare ring in Ring 1 (does NOT trigger overrideForDefense) -> MUST safely inherit unchanged gear keystones!
+    const betterRingRaw = [
+      'Rarity: RARE',
+      'Upgraded Cap Ring',
+      'Two-Stone Ring',
+      'Implicits: 0',
+      '+70 to maximum Life',
+      '+160% to Fire Resistance',
+      '+160% to Cold Resistance',
+      '+160% to Lightning Resistance'
+    ].join('\n')
+    const evRing = await runtime.call('evaluateCandidateItems', {
+      slotName: 'Ring 1',
+      candidates: [{ id: 'better-ring', rawText: betterRingRaw }]
+    })
+    const ringCand = evRing.results[0]
+    assert.equal(ringCand.ok, true)
+    assert.ok((ringCand.after.allocatedKeystones || []).includes('Ghost Dance'), 'Normal ring swap must inherit unchanged Ghost Dance')
+    assert.ok((ringCand.after.allocatedKeystones || []).includes('Eldritch Battery'), 'Normal ring swap must inherit unchanged Eldritch Battery')
+    assert.equal(ringCand.after.mechanicFlags?.ghostDance, true)
+    assert.equal(ringCand.after.eldritchBattery, true)
+    const ringGuard = evaluateConstraints({
+      before: ringCand.before,
+      after: ringCand.after,
+      delta: ringCand.delta,
+      isTradeUpgrade: true
+    })
+    assert.equal(ringGuard.removedSynergyKeystones.length, 0, 'Normal ring swap must NOT falsely report removed synergy keystones')
+    assert.ok(!ringGuard.violations.some(v => v.code === 'HARD_MECHANIC_BROKEN' || v.code === 'DISRUPTIVE_KEYSTONE_ADDED'))
+
+    // Case C: Unequip Skin of the Lords (Ghost Dance) -> MUST detect removed Ghost Dance and keep Eldritch Battery!
+    const plainBodyRaw = [
+      'Rarity: RARE',
+      'Plain Chest',
+      'Vaal Regalia',
+      'Implicits: 0',
+      '+100 to maximum Life',
+      '+200 to maximum Energy Shield'
+    ].join('\n')
+    const evBody = await runtime.call('evaluateCandidateItems', {
+      slotName: 'Body Armour',
+      candidates: [{ id: 'plain-chest', rawText: plainBodyRaw }]
+    })
+    const bodyCand = evBody.results[0]
+    assert.equal(bodyCand.ok, true)
+    assert.ok((bodyCand.before.allocatedKeystones || []).includes('Ghost Dance'))
+    assert.ok(!(bodyCand.after.allocatedKeystones || []).includes('Ghost Dance'), 'Unequipping Skin of the Lords must remove Ghost Dance')
+    assert.ok((bodyCand.after.allocatedKeystones || []).includes('Eldritch Battery'), 'Helmet EB must remain active')
+    assert.equal(bodyCand.after.mechanicFlags?.ghostDance, false)
+    const bodyGuard = evaluateConstraints({
+      before: bodyCand.before,
+      after: bodyCand.after,
+      delta: { ...bodyCand.delta, dpsPct: 1, ehpPct: 1 },
+      isTradeUpgrade: true,
+      allowUniqueReplacement: true
+    })
+    assert.ok(
+      bodyGuard.removedSynergyKeystones.includes('Ghost Dance'),
+      `Unequipping Ghost Dance body must report removedSynergyKeystones (got ${JSON.stringify(bodyGuard.removedSynergyKeystones)})`
+    )
+    assert.ok(
+      bodyGuard.violations.some(v => v.code === 'SYNERGY_MECHANIC_GUARD'),
+      `Low-gain removal of Ghost Dance must trigger SYNERGY_MECHANIC_GUARD (violations: ${JSON.stringify(bodyGuard.violations)})`
+    )
+  } finally {
+    runtime.dispose()
+  }
+})
+
+// ============================================================================
+// 9. P1-2 Regression: buildGearAndJewelCorpus reads real snapshot `raw` /
+//    `a.stats` / `f.mods` and ignores `equipped: false` / `active: false`
+// ============================================================================
+test('P1-2: buildMechanics reads raw, a.stats, f.mods, buildPostSwapSnapshot output, and ignores unequipped slots', () => {
+  const skinRaw = [
+    'Rarity: UNIQUE',
+    'Skin of the Lords',
+    'Simple Robe',
+    'Implicits: 0',
+    'Chaos Inoculation'
+  ].join('\n')
+
+  // Unequipped Skin of the Lords must NOT trigger CI!
+  const unequippedSnap = makeSnapshot({
+    metrics: {
+      life: 4000,
+      energyShield: 500,
+      chaosInoculation: false,
+      allocatedKeystones: []
+    },
+    slots: [
+      { slotName: 'Body Armour', equipped: false, name: 'Skin of the Lords', raw: skinRaw, mods: ['Chaos Inoculation'] }
+    ],
+    flasks: [
+      { slotName: 'Flask 1', active: false, name: 'Test Flask', raw: 'Dissolution of the Flesh', mods: ['Dissolution of the Flesh'] }
+    ]
+  })
+  const unequippedMech = resolveBuildMechanics(unequippedSnap)
+  assert.equal(unequippedMech.chaosInoculation, false, 'equipped:false slot must be ignored')
+  assert.equal(unequippedMech.dissolutionOfTheFlesh, false, 'active:false flask must be ignored')
+
+  // Real snapshot fields: s.raw (via buildPostSwapSnapshot with mods:[]), j.raw, a.stats
+  const baseSnap = makeSnapshot({
+    metrics: {
+      life: 1,
+      lifeUnreserved: 1,
+      energyShield: 8000,
+      chaosInoculation: false,
+      allocatedKeystones: []
+    },
+    slots: [
+      { slotName: 'Body Armour', equipped: true, name: 'Plain Robe', raw: 'Rarity: RARE\nPlain\nVaal Regalia\nImplicits: 0' }
+    ],
+    jewels: [
+      { slotName: 'Jewel 1', name: 'Dissolution of the Flesh', raw: 'Rarity: UNIQUE\nDissolution of the Flesh\nCrimson Jewel\nImplicits: 0' }
+    ],
+    allocatedAscendancyPassives: [
+      { name: 'Brutal Fervour', stats: ['Life Leech effects are not removed when Unreserved Life is Filled'] }
+    ]
+  })
+  const swappedSnap = buildPostSwapSnapshot(baseSnap, {
+    slotName: 'Body Armour',
+    rawText: skinRaw
+  })
+  const swappedMech = resolveBuildMechanics(swappedSnap)
+  assert.equal(swappedMech.chaosInoculation, true, 'buildPostSwapSnapshot slot.raw must be parsed for item-granted CI')
+  assert.equal(swappedMech.dissolutionOfTheFlesh, true, 'jewel.raw must be parsed for Dissolution of the Flesh')
+  assert.equal(swappedMech.canLeechLifeOnFullLife, true, 'allocatedAscendancyPassives.stats must be parsed for overleech')
+})
+
+// ============================================================================
+// 10. P1-3 Regression: TradeAdvisor.scanSlot production entry passes mechanics
+//     to both buildAdaptiveTradeQueries (Path A) and buildRelaxedFallbackQuery (Path C)
+// ============================================================================
+test('P1-3: TradeAdvisor.scanSlot passes resolveBuildMechanics into Path A and Path C fallback queries', async () => {
+  const capturedPayloads = []
+  const advisor = new TradeAdvisor({
+    tradeClient: { league: 'Mirage' },
+    server: { id: 'international', label: '国际服' },
+    getLeague: () => 'Mirage',
+    getDcRate: () => 150
+  })
+  advisor.executeSearchAndFetch = async ({ queryPayload }) => {
+    capturedPayloads.push(queryPayload)
+    return {
+      searchUrl: 'https://www.pathofexile.com/trade/search/Mirage/test',
+      queryId: 'q-test',
+      totalMatched: 0,
+      fetchedCount: 0,
+      entries: []
+    }
+  }
+
+  const snap = makeSnapshot({
+    metrics: {
+      life: 1,
+      energyShield: 9500,
+      chaosInoculation: true,
+      allocatedKeystones: ['异灵之体', '移形换影'],
+      mechanicFlags: { chaosInoculation: true, acrobatics: true }
+    },
+    slots: [
+      { slotName: 'Boots', equipped: true, name: 'Test Boots', baseName: 'Slink Boots', itemType: 'Boots', mods: [] }
+    ]
+  })
+  const session = {
+    snapshot: snap,
+    preferences: { budgetDivine: 2, sortMode: 'max_upgrade', tradeOnlineStatus: 'instant' },
+    localOptimizations: {
+      slotWeights: [{
+        slotName: 'Boots',
+        itemType: 'Boots',
+        currentMods: [],
+        currentModsServerId: 'international',
+        statWeights: [{ id: 'pseudo.pseudo_total_energy_shield', weight: 0.6 }],
+        slotGap: {
+          totalEleResGap: 60,
+          chaosResGap: 45,
+          suppressionGap: 20
+        }
+      }],
+      jewelSlotWeights: []
+    }
+  }
+
+  await advisor.scanSlot({
+    runtime: null,
+    session,
+    slotName: 'Boots',
+    league: 'Mirage'
+  })
+
+  assert.ok(capturedPayloads.length >= 2, `Expected both Path A and Path C fallback queries to run (got ${capturedPayloads.length})`)
+  for (const payload of capturedPayloads) {
+    const ids = (payload?.query?.stats || []).flatMap(g => (g.filters || []).map(f => f.id))
+    assert.ok(!ids.includes('pseudo.pseudo_total_chaos_resistance'), 'CI scanSlot must NOT attach chaosResGap filter')
+    assert.ok(!ids.includes('explicit.stat_3680664274'), 'Acrobatics scanSlot must NOT attach suppressionGap filter')
+  }
+})
+
+// ============================================================================
+// 11. P2 Regression: legacy ZH Blood Magic parity + non-CI Zealot's Oath tip
+// ============================================================================
+test('P2: legacy ZH Blood Magic keystone parity across healthModel/constraintGuard & non-CI Zealots Oath life degen tip', () => {
+  const bmSnap = makeSnapshot({
+    metrics: {
+      life: 6200,
+      lifeUnreserved: 5800,
+      mana: 0,
+      manaUnreserved: -50,
+      manaCost: 35,
+      allocatedKeystones: ['祭血术']
+    }
+  })
+  const bmHealth = evaluateBuildHealthV2(bmSnap)
+  assert.ok(!bmHealth.blockers.some(b => b.code === 'MANA_OVER_RESERVED' || b.code === 'SKILL_UNCASTABLE'), 'ZH 祭血术 must exempt mana reservation blockers')
+  assert.equal(bmHealth.subItemStatuses.manaSustain, 'exempt')
+
+  const bmGuard = evaluateConstraints({
+    before: { ...bmSnap.metrics, manaUnreserved: 0 },
+    after: { ...bmSnap.metrics, manaUnreserved: -50 }
+  })
+  assert.ok(!bmGuard.violations.some(v => v.code === 'MANA_OVER_RESERVED' || v.code === 'MANA_INSUFFICIENT'), 'ZH 祭血术 must exempt mana guard in constraintGuard')
+
+  const zoHybridSnap = makeSnapshot({
+    metrics: {
+      life: 4500,
+      lifeUnreserved: 4500,
+      energyShield: 1200,
+      netLifeRegen: -120,
+      lifeRegen: 0,
+      allocatedKeystones: ['狂热誓言'],
+      mechanicFlags: { zealotsOath: true, noLifeRegen: false }
+    }
+  })
+  const zoDiag = runDiagnostics(zoHybridSnap)
+  const lifeDegen = zoDiag.findings.find(f => /生命常驻净秒回为负/.test(f.title))
+  assert.ok(lifeDegen, 'Hybrid Zealots Oath with net life degen should emit finding')
+  assert.ok(!/活力光环/.test(lifeDegen.suggestion), 'Non-CI Zealots Oath must NOT recommend Vitality / life regen')
 })

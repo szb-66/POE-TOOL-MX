@@ -973,18 +973,19 @@ export function evaluateBuildHealthV2(snapshot = {}, options = {}) {
   }
 
   // B2 + B3 Unified Monotonic Resource Continuum (Fixes -45 -> 0 cliff & respects manaUnreservedKnown=false!)
-  const effCastPoolKnown = Boolean(m.bloodMagic)
+  const hasBM = Boolean(mech.bloodMagic)
+  const effCastPoolKnown = hasBM
     ? (isFiniteNum(m.effectiveCastPool) || isFiniteNum(m.lifeUnreserved) || isFiniteNum(m.life))
     : (hasEB ? (manaUnresKnown || isFiniteNum(m.energyShield)) : manaUnresKnown)
   const effCastPool = effCastPoolKnown
-    ? (isFiniteNum(m.effectiveCastPool) && (Boolean(m.bloodMagic) || manaUnresKnown)
+    ? (isFiniteNum(m.effectiveCastPool) && (hasBM || manaUnresKnown)
         ? Number(m.effectiveCastPool)
-        : (m.bloodMagic ? lifeUnres : (hasEB ? (manaUnresKnown ? manaUnres : 0) + esVal : manaUnres)))
+        : (hasBM ? lifeUnres : (hasEB ? (manaUnresKnown ? manaUnres : 0) + esVal : manaUnres)))
     : undefined
   const mainCost = Math.max(0, num(m.manaCost, 0))
   const auxMaxCost = Math.max(mainCost, num(m.maxActiveSkillManaCost, 0))
   const resContinuum = evaluateUnifiedResourceContinuum({
-    bloodMagic: Boolean(m.bloodMagic),
+    bloodMagic: hasBM,
     mana: m.mana,
     manaUnreserved: manaUnresKnown ? m.manaUnreserved : undefined,
     effCastPool,
@@ -1012,7 +1013,7 @@ export function evaluateBuildHealthV2(snapshot = {}, options = {}) {
       detail: '实战将无法正常施放核心主力技能。',
       impactPoints: Number(resContinuum.unifiedBlockerPenalty.toFixed(2))
     })
-  } else if (!m.bloodMagic && !resContinuum.overReserved && !resContinuum.uncastable && auxMaxCost > mainCost && effCastPoolKnown && effCastPool < auxMaxCost) {
+  } else if (!hasBM && !resContinuum.overReserved && !resContinuum.uncastable && auxMaxCost > mainCost && effCastPoolKnown && effCastPool < auxMaxCost) {
     addFinding(opportunities, {
       code: 'AUX_SKILL_MANA_TIGHT',
       pillar: 'resources',
@@ -1798,7 +1799,7 @@ export function evaluateBuildHealthV2(snapshot = {}, options = {}) {
     || m.isTrapSkill === true
     || m.isMineSkill === true
   const castDutyCycle = isIntermittentSkill ? 0.38 : 1.0
-  if (m.bloodMagic || mainCost <= 0) {
+  if (hasBM || mainCost <= 0) {
     resItems.push({ id: 'manaSustain', weight: 5, status: 'exempt', score01: 1 })
   } else if (isFiniteNum(m.speed) && (isFiniteNum(m.netManaRegen) || isFiniteNum(m.manaLeechRate) || hasEB)) {
     const rawRate = Number(m.speed)

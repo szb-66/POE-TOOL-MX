@@ -276,7 +276,7 @@
         <div class="kpi-head"><span>有效生命池（EHP）</span></div>
         <strong class="kpi-val">{{ formatCompact(metrics.ehp) }}</strong>
         <span class="kpi-foot">
-          {{ metrics.chaosInoculation ? `CI 护盾 ${Math.round(metrics.energyShield || 0).toLocaleString()}` : `生命 ${Math.round(metrics.life || 0).toLocaleString()} / 护盾 ${Math.round(metrics.energyShield || 0).toLocaleString()}` }}
+          {{ (metrics.chaosInoculation || resistanceProfile?.flags?.chaosInoculation) ? `异灵之体（CI）护盾 ${Math.round(metrics.energyShield || 0).toLocaleString()}` : `生命 ${Math.round(metrics.life || 0).toLocaleString()} / 护盾 ${Math.round(metrics.energyShield || 0).toLocaleString()}` }}
           · 物承伤 {{ formatCompact(metrics.physMaxHit) }}
         </span>
       </div>
