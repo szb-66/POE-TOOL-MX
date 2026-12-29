@@ -1,6 +1,6 @@
 import { seasonAsset, activeSeason } from '../season.js'
 import { createHash } from 'node:crypto'
-import { createReadStream, readFileSync } from 'node:fs'
+import { createReadStream } from 'node:fs'
 import { access, mkdir, readFile, rename, stat, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -34,22 +34,51 @@ export const DEFAULT_BUILTIN_ROOT = seasonAsset('cn', 'crafting', path.resolve(d
 export const DEFAULT_INTERNATIONAL_BUILTIN_ROOT = seasonAsset('international', 'crafting', path.resolve(dirname, '../../assets/crafting-data-international'))
 const CLUSTER_NOTABLES_PATH = path.resolve(dirname, '../../assets/cluster-notables.json')
 const DEFAULT_BUILTIN_IMAGE_INDEX_CACHE = new Map()
+const DEFAULT_BUILTIN_IMAGE_INDEX_PENDING = new Map()
 
-function loadSharedBuiltinImageIndex(rootDir = DEFAULT_BUILTIN_ROOT) {
-  const key = String(rootDir || '')
+function getCachedSharedBuiltinImageIndex(rootDir = DEFAULT_BUILTIN_ROOT) {
+  const key = rootDir ? path.resolve(rootDir) : ''
   if (!key) return null
-  if (DEFAULT_BUILTIN_IMAGE_INDEX_CACHE.has(key)) return DEFAULT_BUILTIN_IMAGE_INDEX_CACHE.get(key)
-  let index = null
-  try {
-    const parsed = JSON.parse(readFileSync(path.join(key, 'dataset.json'), 'utf8'))
-    if (parsed?.images && typeof parsed.images === 'object') {
-      index = parsed.images
-    }
-  } catch {
-    index = null
+  const loaded = getLoadedCraftingDataset(key)
+  if (loaded?.images && typeof loaded.images === 'object') {
+    DEFAULT_BUILTIN_IMAGE_INDEX_CACHE.set(key, loaded.images)
+    return loaded.images
   }
-  DEFAULT_BUILTIN_IMAGE_INDEX_CACHE.set(key, index)
-  return index
+  return DEFAULT_BUILTIN_IMAGE_INDEX_CACHE.get(key) || null
+}
+
+async function loadSharedBuiltinImageIndexAsync(rootDir = DEFAULT_BUILTIN_ROOT) {
+  const key = rootDir ? path.resolve(rootDir) : ''
+  if (!key) return null
+  const loaded = getLoadedCraftingDataset(key)
+  if (loaded?.images && typeof loaded.images === 'object') {
+    DEFAULT_BUILTIN_IMAGE_INDEX_CACHE.set(key, loaded.images)
+    return loaded.images
+  }
+  if (DEFAULT_BUILTIN_IMAGE_INDEX_CACHE.has(key)) {
+    return DEFAULT_BUILTIN_IMAGE_INDEX_CACHE.get(key)
+  }
+  if (DEFAULT_BUILTIN_IMAGE_INDEX_PENDING.has(key)) {
+    return DEFAULT_BUILTIN_IMAGE_INDEX_PENDING.get(key)
+  }
+  const task = readFile(path.join(key, 'dataset.json'), 'utf8')
+    .then((text) => {
+      const parsed = JSON.parse(text)
+      const index = parsed?.images && typeof parsed.images === 'object' ? parsed.images : null
+      DEFAULT_BUILTIN_IMAGE_INDEX_CACHE.set(key, index)
+      return index
+    })
+    .catch(() => {
+      DEFAULT_BUILTIN_IMAGE_INDEX_CACHE.set(key, null)
+      return null
+    })
+    .finally(() => {
+      if (DEFAULT_BUILTIN_IMAGE_INDEX_PENDING.get(key) === task) {
+        DEFAULT_BUILTIN_IMAGE_INDEX_PENDING.delete(key)
+      }
+    })
+  DEFAULT_BUILTIN_IMAGE_INDEX_PENDING.set(key, task)
+  return task
 }
 
 function resolveSafeImagePath(rootDir, relative) {
@@ -498,6 +527,9 @@ export async function loadSharedCraftingDataset(root) {
     }
     const dataset = normalizeCraftingDataset(raw)
     sharedDatasetCache.set(file, { signature, dataset })
+    if (dataset.images && typeof dataset.images === 'object') {
+      DEFAULT_BUILTIN_IMAGE_INDEX_CACHE.set(resolvedRoot, dataset.images)
+    }
     if (dataset.manifest?.server === 'international' || dataset.manifest?.locale === 'en') {
       registerInternationalItemStatPatterns(dataset)
     }
@@ -553,6 +585,9 @@ export class CraftingDataRepository {
 
   async initialize() {
     const referencePreload = preloadCraftingReferenceData()
+    const sharedImagePreload = path.resolve(this.builtinRoot) !== path.resolve(DEFAULT_BUILTIN_ROOT)
+      ? loadSharedBuiltinImageIndexAsync(DEFAULT_BUILTIN_ROOT)
+      : Promise.resolve(null)
     try {
       if (this.userDataRoot) {
         try {
@@ -568,7 +603,7 @@ export class CraftingDataRepository {
       this.active = await this.load(this.builtinRoot)
       return this.getStatus()
     } finally {
-      await referencePreload
+      await Promise.allSettled([referencePreload, sharedImagePreload])
     }
   }
 
@@ -1967,7 +2002,7 @@ export class CraftingDataRepository {
     if (direct) return direct
     // 国际服离线做装包仅含 placeholder，回退复用国服内置离线底材图片资产（同源底材图片跨服一致）
     if (imageId && imageId !== 'placeholder' && path.resolve(root) !== path.resolve(DEFAULT_BUILTIN_ROOT)) {
-      const sharedImages = loadSharedBuiltinImageIndex(DEFAULT_BUILTIN_ROOT)
+      const sharedImages = getCachedSharedBuiltinImageIndex(DEFAULT_BUILTIN_ROOT)
       return resolveSafeImagePath(DEFAULT_BUILTIN_ROOT, sharedImages?.[imageId])
     }
     return null
@@ -1991,7 +2026,15 @@ export class CraftingDataRepository {
   }
 
   async imageInfo(imageId) {
-    const file = this.resolveImage(imageId)
+    let file = this.resolveImage(imageId)
+    if (!file && imageId && imageId !== 'placeholder') {
+      const { root } = this.ensureReady()
+      const defaultKey = path.resolve(DEFAULT_BUILTIN_ROOT)
+      if (path.resolve(root) !== defaultKey && !DEFAULT_BUILTIN_IMAGE_INDEX_CACHE.has(defaultKey)) {
+        await loadSharedBuiltinImageIndexAsync(DEFAULT_BUILTIN_ROOT)
+        file = this.resolveImage(imageId)
+      }
+    }
     if (!file || !(await exists(file))) return null
     return { file, size: (await stat(file)).size }
   }

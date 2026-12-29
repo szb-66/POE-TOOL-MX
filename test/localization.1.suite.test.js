@@ -1120,6 +1120,7 @@ test('开发入口位于electron目录时仍从仓库根目录定位组件与公
   for (const isPackaged of [false, true]) {
     const resourcesPath = path.join(root, 'dist-electron', 'win-unpacked', 'resources')
     const runtimeServicesUrl = isPackaged ? pathToFileURL(path.join(resourcesPath, 'app.asar', 'electron', 'bootstrap', 'createServices.js')) : servicesUrl
+    const electronNetFetch = () => {}
     const scope = {
       container: { diagnosticEvents: { record: () => {} } },
       startupLog: { error: () => {} },
@@ -1127,11 +1128,14 @@ test('开发入口位于electron目录时仍从仓库根目录定位组件与公
       MarketLocalizationService: class { constructor(options) { Object.assign(this, options) } },
       serverMode: { mode: 'international', dataPath: () => 'unused' },
       app: { isPackaged, getAppPath: () => isPackaged ? path.join(resourcesPath, 'app.asar') : path.join(root, 'electron'), getPath: () => 'unused' },
-      process: { resourcesPath, env: {} }, path, fileURLToPath, URL, servicesUrl: runtimeServicesUrl.href
+      process: { resourcesPath, env: {} }, path, fileURLToPath, URL, servicesUrl: runtimeServicesUrl.href,
+      electronNetFetch,
+      seasonAsset: (_server, _module, fallback) => fallback
     }
     runInNewContext(helperDecl.replaceAll('import.meta.url', 'servicesUrl'), scope)
     assert.equal(scope.container.localization.executable, path.join(isPackaged ? resourcesPath : path.join(root, '.runtime'), 'localization-helper', 'LocalizationHelper.exe'))
     assert.equal(scope.container.localization.publicKeyFile, fileURLToPath(new URL('../assets/localization-public-key.pem', runtimeServicesUrl)))
+    assert.equal(scope.container.localization.fetchImpl, electronNetFetch)
     assert.equal(scope.container.localization.diagnosticEvents, scope.container.diagnosticEvents)
     assert.equal(scope.container.localization.logger, scope.startupLog)
     assert.equal(scope.container.marketLocalization.sourceProfilePath, isPackaged ? null : fileURLToPath(new URL('../native/market-localization/compatibility.json', runtimeServicesUrl)))

@@ -210,6 +210,12 @@ export const SLOW_TEST_MANIFEST = Object.freeze([
     modules: ['electron/modules/pobAdvisor']
   },
   {
+    file: 'pobAdvisorBatch3.test.js',
+    category: 'pob-headless',
+    reason: '诅咒上限/法血药水/深渊孔/星团循环 Headless PoB 3.30 实机集成（高并发下易触发 25s 启动超时）',
+    modules: ['electron/modules/pobAdvisor']
+  },
+  {
     file: 'pobAdvisorPhase1Next.test.js',
     category: 'pob-headless',
     reason: 'PoB 规则补丁与 Headless PoB 实机集成（本地实测 ~10s）',

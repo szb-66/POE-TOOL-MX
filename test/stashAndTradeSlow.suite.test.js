@@ -421,14 +421,15 @@ const profile = (extra = {}) => createFaustusRuntimeLanguage({ server: getServer
 
 test('浮士德按稳定条目标识构建英文及活动简繁快照，不采用候选与错误源hash', () => {
   const active = profile()
-  assert.deepEqual(active.anchors.priceTitle, ['Set Item Price', '设置物品价格', '設定物品價格'])
+  // 兼容国际服第三方繁转简汉化：由繁中「設定物品價格」转换而来的「设定物品价格」也纳入受验锚点候选
+  assert.deepEqual(active.anchors.priceTitle, ['Set Item Price', '设置物品价格', '設定物品價格', '设定物品价格'])
   assert.deepEqual(active.currencies.divine, ['Divine Orb', '神圣石', '神聖石'])
   assert.equal(active.itemBaseAliases['君主之盔'], 'royal burgonet')
   assert.equal(active.itemBaseAliases['royal burgonet'], 'royal burgonet')
   assert.deepEqual(profile({ revision: '' }).anchors.priceTitle, ['Set Item Price'])
   assert.deepEqual(profile({ entries: entries.map(item => ({ ...item, sourceHash: 'invalid' })) }).currencies.divine, ['Divine Orb'])
   const cn = createFaustusRuntimeLanguage({ entries, revision: 'active-r1', footprints })
-  assert.deepEqual(cn.currencies.divine, ['神圣石'])
+  assert.deepEqual(cn.currencies.divine, ['神圣石', '神聖石'])
   assert.equal(cn.localizationRevision, '')
 })
 

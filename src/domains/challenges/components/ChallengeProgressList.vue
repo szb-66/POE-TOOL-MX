@@ -13,7 +13,7 @@
 
       <div class="progress-panel__filters">
         <label class="progress-panel__toggle">
-          <el-switch v-model="onlyIncomplete" size="small" />
+          <el-switch v-model="onlyIncomplete" />
           <span>{{ isEn ? 'Incomplete' : '只看未完成' }}</span>
         </label>
         <el-button

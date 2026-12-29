@@ -16,6 +16,8 @@ try {
     New-Item -ItemType Directory -Force -Path $stageDir | Out-Null
     Copy-Item (Join-Path $websiteDir "index.html") $stageDir
     Copy-Item (Join-Path $websiteDir "styles.css") $stageDir
+    Copy-Item (Join-Path $websiteDir "season-cn.js") $stageDir
+    Copy-Item (Join-Path $websiteDir "season-international.js") $stageDir
     Copy-Item (Join-Path $websiteDir "site-config.js") $stageDir
     Copy-Item (Join-Path $websiteDir "i18n.js") $stageDir
     Copy-Item (Join-Path $websiteDir "app.js") $stageDir

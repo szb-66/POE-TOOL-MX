@@ -23,6 +23,7 @@ import { MechanicFeedbackOverlayManager } from '../electron/modules/combat/mecha
 import { SanctumOverlay } from '../electron/modules/sanctum/overlay.js'
 import { SanctumControlOverlay } from '../electron/modules/sanctum/controlOverlay.js'
 import { PoeCnAuthService } from '../electron/modules/chaosRecipe/auth.js'
+import { ChallengeSyncService } from '../electron/modules/challenges/syncService.js'
 import { PriceCheckOverlayPresentation } from '../electron/modules/priceCheck/presentation.js'
 import { createLoadAwarePublisher } from '../electron/modules/window/loadAwarePublisher.js'
 import {
@@ -171,14 +172,19 @@ test('全仓 BrowserWindow 审计：除主窗口外全部具备独立标题并�
   }
   assert.ok(windowCreationFiles.length >= 15, `应扫描到全部窗口创建点，实际 ${windowCreationFiles.length}`)
 
+  const nonOverlayWebWindowFiles = new Set([
+    'electron/modules/chaosRecipe/auth.js',
+    'electron/modules/window/tradeBrowserWindow.js',
+    'electron/modules/challenges/syncService.js'
+  ])
   for (const { rel, content } of windowCreationFiles) {
     if (rel === 'electron/modules/window/mainWindow.js') {
       assert.match(content, /title:\s*WINDOW_TITLES\.MAIN/, `${rel} 应显式设置主窗口标题`)
       continue
     }
     assert.match(content, /lockWindowTitle\(/, `${rel} 必须调用 lockWindowTitle 防止前端 <title> 覆盖`)
-    if (rel === 'electron/modules/chaosRecipe/auth.js' || rel === 'electron/modules/window/tradeBrowserWindow.js') {
-      assert.doesNotMatch(content, /createOverlayWindowOptions\(/, '网页登录窗/内置市集窗不是工具浮窗，不应设为 toolbar')
+    if (nonOverlayWebWindowFiles.has(rel)) {
+      assert.doesNotMatch(content, /createOverlayWindowOptions\(/, '网页登录窗/内置市集窗/官网挑战同步窗不是工具浮窗，不应设为 toolbar')
     } else {
       assert.match(content, /createOverlayWindowOptions\(/, `${rel} 悬浮窗必须使用 createOverlayWindowOptions`)
     }
@@ -384,6 +390,30 @@ test('主窗口与全部窗口控制器均按规范设置标题、工具窗样�
     assert.equal(dispatchPageTitleUpdate(instances[0], MAIN_WINDOW_TITLE), true)
     assert.equal(instances[0].getTitle(), '流放助手 - 登录国服流放之路')
     instances[0].close()
+  }
+
+  // 5. ChallengeSyncService interactive web sync window
+  {
+    const { FakeBrowserWindow, instances } = createFakeBrowserWindowClass()
+    const syncService = new ChallengeSyncService({
+      BrowserWindow: FakeBrowserWindow,
+      defaultSession: {},
+      server: { id: 'cn', origin: 'https://poe.game.qq.com', label: '国服' },
+      catalog: { challenges: [] }
+    })
+    const syncPromise = syncService.runInteractiveChallengeSync({
+      server: { id: 'cn', origin: 'https://poe.game.qq.com', label: '国服' },
+      targetSession: {},
+      startUrl: 'https://poe.game.qq.com/my-account',
+      targetCatalog: { challenges: [] }
+    })
+    assert.equal(instances.length, 1)
+    assert.equal(instances[0].options.title, '流放助手 - 同步国服赛季挑战进度')
+    assert.equal(instances[0].options.type, undefined)
+    assert.equal(dispatchPageTitleUpdate(instances[0], MAIN_WINDOW_TITLE), true)
+    assert.equal(instances[0].getTitle(), '流放助手 - 同步国服赛季挑战进度')
+    instances[0].close()
+    await syncPromise
   }
 })
 

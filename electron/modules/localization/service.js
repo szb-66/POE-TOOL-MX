@@ -449,11 +449,11 @@ export class LocalizationService extends EventEmitter {
     }
     return this.priceCheckHistoryBundle?.entries?.length ? this.priceCheckHistoryBundle : null
   }
-  tryHydrateCachedClientOverlaySync(directory = this.state.gameDirectory) {
+  tryHydrateCachedClientOverlaySync(directory = this.state?.gameDirectory) {
     if (this.serverId !== 'international') return false
     const targetDir = normalizeDirectory(directory)
     if (!targetDir) return false
-    if (this.active && this.state.mappingState === 'active' && this.state.mode === 'simplified') return false
+    if (this.active && this.state?.mappingState === 'active' && this.state?.mode === 'simplified') return false
     const readyBundle = this.readOnlyDictionaryBundle()
     const readyReleaseId = String(readyBundle?.manifest?.releaseId || '')
     try {
@@ -689,7 +689,7 @@ export class LocalizationService extends EventEmitter {
       return { entries: [], revision: '' }
     }
     const baseRevision = String(base.manifest?.releaseId || '')
-    if (this.active && this.state.mappingState === 'active' && this.state.mode === 'simplified') {
+    if (this.active && this.state?.mappingState === 'active' && this.state?.mode === 'simplified') {
       return { entries: base.entries, revision: baseRevision }
     }
     const overlay = this.clientOverlay

@@ -364,7 +364,7 @@ test('查价身份栏仅使用整行边框表达名称选择并保留大类安�
   assert.doesNotMatch(identitySection, /type="checkbox"|identity-name-checkbox/)
   assert.match(identitySection, /class="identity-meta">\{\{ identityMetaText \}\}<\/span>/)
   assert.match(view, /identityMetaText = computed\([\s\S]*identity\?\.categoryLabel \|\| item\.category[\s\S]*state\.value\?\.league/)
-  assert.match(identitySection, /v-if="activeFlags\.length \|\| currentItemDust" class="identity-side"[^]*class="flags"/)
+  assert.match(identitySection, /v-if="activeFlags\.length \|\| currentItemDust \|\| currentItemSource" class="identity-side"[^]*class="flags"/)
   assert.doesNotMatch(identitySection, /identity-hint|物品已读取|请确认条件/)
   assert.doesNotMatch(view, /<div v-else-if="state\.status === 'ready-to-query'" class="state-message">/)
   assert.doesNotMatch(view, /\.identity-hint\s*\{/)
@@ -466,8 +466,9 @@ test('浮窗内部重新查询不改变浮窗位置，仅外部捕获才重新�
     source('electron/modules/priceCheck/overlay.js'),
     source('electron/modules/priceCheck/service.js')
   ])
+  const createBody = overlay.match(/create\(snapshot,[\s\S]*?\n  \}/)?.[0] || ''
   assert.match(overlay, /create\(snapshot, \{ reposition = true, immediateReveal = false \} = \{\}\)/)
-  assert.match(overlay, /if \(!created && reposition\) \{[\s\S]*setBounds/)
+  assert.match(createBody, /if \(created\) \{[\s\S]*?\} else if \(reposition\) \{[\s\S]*?this\.window\.setBounds\(getPriceCheckOverlayBounds/)
   assert.match(service, /async check\(\{ text, league, model, options = \{\}, reposition = true, execute = true, queryImmediately = true, source = 'capture' \}\)/)
   assert.match(service, /this\.createOverlay\(state, \{ reposition \}\)/)
   assert.match(service, /rerun[\s\S]*reposition: false/)
@@ -504,7 +505,7 @@ test('查价浮窗首个状态完成渲染后才显示以避免空壳闪烁', as
   assert.match(overlay, /markRendered\(contents, generation\)[\s\S]*this\.window\.webContents !== contents[\s\S]*generation !== this\.displayGeneration[\s\S]*this\.showPreparedWindow/)
   assert.match(overlay, /contentRendered = false[\s\S]*setBackgroundThrottling\(false\)[\s\S]*this\.publish\(\)/)
   assert.doesNotMatch(overlay, /setBackgroundThrottling\(true\)/)
-  assert.match(overlay, /webContents\.send\('price-check-overlay-state', snapshot, \{ generation(?:, version)? \}\)/)
+  assert.match(overlay, /webContents\.send\('price-check-overlay-state', snapshot, \{ generation, version, sideWingSessionId \}\)/)
   assert.match(ipc, /ipcMain\.on\('price-check-overlay-rendered', \(event, generation\)[\s\S]*service\.markOverlayRendered\(event\.sender, generation\)/)
   assert.match(ipc, /price-check-overlay-state[\s\S]*presentation: service\.getOverlayPresentation\(\)/)
   assert.match(preload, /notifyPriceCheckOverlayRendered: \(generation\) => ipcRenderer\.send\('price-check-overlay-rendered', generation\)/)
