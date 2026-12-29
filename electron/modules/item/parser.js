@@ -16,11 +16,18 @@ const VISCERA_INSTRUCTIONS = new Set([
   '将此物带到城镇或藏身处的柳条人处进行附着。',
   '將此物帶給城鎮或藏身處中的柳條人以將其附上。'
 ])
+const ENSHROUDED_CATEGORIES = new Set(['雾隐物品', '壟罩物品', 'Enshrouded Items'])
+const ENSHROUDED_INSTRUCTIONS = new Set([
+  'Enshrouded items can be transformed within the Domain of Timeless Conflict.',
+  '雾隐物品可以在永战之域中进行转化。',
+  '壟罩物品可於永恆鬥爭之域中轉化。'
+])
+const ORIGINAL_UNIQUE_RE = /^(?:原初传奇物品|原初傳奇物品|原始傳奇|原始传奇|Original Unique)\s*[:：]\s*(.+)$/i
 
 const stripInjectedNameTags = (value, options) => stripItemNameDecorations(value, options)
 const stripMercenaryDecorations = (value) => stripInjectedNameTags(value, { stripFullwidthBrackets: true })
 
-const HEADER_PROPERTY_KEY_RE = /^(?:##\s*)?(?:物品类别|物品种类|物品種類|物品類別|Item Class|稀\s*有\s*度|Rarity|物品阶级|物品階級|Item Tier|海图形状|海圖形狀|Chart Shape|地图区域|地圖區域|Map Region|Map Area|地图阶级|地圖階級|Map Tier|品质|品質|Quality(?:\s*[（(][^（）()]+[）)])?|物品等级|Item Level|区域等级|Area Level|怪物等级|Monster Level|等级|Level|需求|Requirements|插槽|Sockets|堆叠数量|堆疊數量|Stack Size|回忆束丝|Memory Strands|异界掉落|異界掉落|輿圖掉落物|輿圖掉落|Atlas Drops|物品数量|Item Quantity|物品稀有度|Item Rarity|怪物群大小|Monster Pack Size|亡者硫磺|Dead Man's Sulphur|更多地图|更多圣甲虫|更多丝线|更多通货|更多命运卡|出售获得通货|奖励|限制|上限|仅限|范围|魔符阶级|魔符等级|灵柩等级|怪物类型|BD构建|流派|Build|佣兵等级|傭兵等級|Mercenary Level)\s*[:：]/iu
+const HEADER_PROPERTY_KEY_RE = /^(?:##\s*)?(?:物品类别|物品种类|物品種類|物品類別|Item Class|稀\s*有\s*度|Rarity|物品阶级|物品階級|Item Tier|海图形状|海圖形狀|Chart Shape|地图区域|地圖區域|Map Region|Map Area|地图阶级|地圖階級|Map Tier|品质|品質|Quality(?:\s*[（(][^（）()]+[）)])?|物品等级|Item Level|区域等级|Area Level|怪物等级|Monster Level|等级|Level|需求|Requirements|插槽|Sockets|堆叠数量|堆疊數量|Stack Size|回忆束丝|Memory Strands|异界掉落|異界掉落|輿圖掉落物|輿圖掉落|Atlas Drops|物品数量|Item Quantity|物品稀有度|Item Rarity|怪物群大小|Monster Pack Size|亡者硫磺|Dead Man's Sulphur|更多地图|更多圣甲虫|更多丝线|更多通货|更多命运卡|出售获得通货|奖励|限制|上限|仅限|范围|魔符阶级|魔符等级|灵柩等级|怪物类型|BD构建|流派|Build|佣兵等级|傭兵等級|Mercenary Level|原初传奇物品|原初傳奇物品|原始傳奇|原始传奇|Original Unique)\s*[:：]/iu
 
 const mercenaryClass = /^(?:(?:物品类别|物品种类|物品種類|物品類別)\s*[:：]\s*(?:地图碎片|地圖碎片)|Item Class\s*:\s*Map Fragments)$/
 const mercenaryName = /^(?:佣兵凭证|傭兵契約書|Mercenary Warrant)$/
@@ -195,6 +202,7 @@ export function parseItemInfo(clipboardText) {
     moreCurrency: 0,
     moreDivinationCards: 0,
     memoryLevel: null,
+    originalUnique: '',
     mercenary: mercenaryVoucher?.value || null,
     isCorrupted: false,
     isUnidentified: false,
@@ -420,7 +428,7 @@ export function parseItemInfo(clipboardText) {
   for (let i = 0; i < lines.length; i++) {
     // Normalize only identity-header candidates, before interpreting injected punctuation or state words.
     const rawLine = lines[i]
-    const line = identityHeaderOpen && itemInfo.category && (itemInfo.rarity || itemInfo.category === '内脏') &&
+    const line = identityHeaderOpen && itemInfo.category && (itemInfo.rarity || itemInfo.category === '内脏' || ENSHROUDED_CATEGORIES.has(itemInfo.category)) &&
         !itemInfo.baseName && rawLine !== '--------' &&
         !HEADER_PROPERTY_KEY_RE.test(rawLine) && !isItemNoteLine(rawLine)
       ? stripInjectedNameTags(rawLine, { stripFullwidthBrackets: isCurrencyHeader() })
@@ -431,6 +439,14 @@ export function parseItemInfo(clipboardText) {
     if (logbook?.consumedIndexes.has(i)) { flushModifier(); continue }
     if (itemInfo.category === '内脏' && !identityHeaderOpen &&
         ((i === slotLineIndex && VISCERA_SLOTS.has(line)) || VISCERA_INSTRUCTIONS.has(line))) continue
+    if (ENSHROUDED_CATEGORIES.has(itemInfo.category) && !identityHeaderOpen) {
+      const originalUniqueMatch = line.match(ORIGINAL_UNIQUE_RE)
+      if (originalUniqueMatch) {
+        itemInfo.originalUnique = originalUniqueMatch[1].trim()
+        continue
+      }
+      if (ENSHROUDED_INSTRUCTIONS.has(line)) continue
+    }
 
     if (/^物品阶级[：:]/.test(line)) {
       flushModifier()

@@ -44,6 +44,7 @@ const labels = Object.freeze({
   'Heist Target': '抢劫目标', 'Heist Targets': '抢劫目标', 'Client': '客户', 'Target Value': '目标价值',
   'Wings Revealed': '已揭露的侧厅', 'Escape Routes Revealed': '已揭露的逃生路线',
   'Reward Rooms Revealed': '已揭露的奖励房间', 'Weapon Range': '武器范围',
+  'Original Unique': '原初传奇物品',
   Genus: '属类', Group: '组别', Family: '科目'
 })
 const states = Object.freeze({ Corrupted: '已腐化', 'Twice Corrupted': '二次腐化', Unidentified: '未鉴定', Mirrored: '已复制', Split: '已分裂',
@@ -93,8 +94,8 @@ export function normalizeItemTextLanguage(text) {
     if (!field || !canonicalAtlasMapClass(field[2])) return line
     return field[1] === 'Item Class' ? 'Item Class: Maps' : '物品类别: 异界地图'
   }).join('\n')
-  const hasVisceraClass = /^Item Class:[ \t]*Viscera[ \t]*$/m.test(source)
-  if (!hasVisceraClass && (!/^Item Class:/m.test(source) || !/^Rarity:/m.test(source))) return source
+  const hasRaritylessClass = /^Item Class:[ \t]*(?:Viscera|Enshrouded Items)[ \t]*$/m.test(source)
+  if (!hasRaritylessClass && (!/^Item Class:/m.test(source) || !/^Rarity:/m.test(source))) return source
   let pastHeader = false
   return source.split(/\r?\n/).map(line => {
     const value = line.trim()

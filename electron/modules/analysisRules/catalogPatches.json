@@ -51,6 +51,12 @@
         "baseType": "秽生崇高石",
         "category": "currency",
         "unique": false
+      },
+      {
+        "name": "雾隐箭袋",
+        "baseType": "雾隐箭袋",
+        "category": "enshrouded",
+        "unique": false
       }
     ],
     "addStats": [],

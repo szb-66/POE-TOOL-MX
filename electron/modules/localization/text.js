@@ -114,7 +114,8 @@ for (const [canonical, aliases] of Object.entries({
   'Adaptation Rating': ['适应率', '適應值'],
   'Genus': ['属类', '種類'],
   'Group': ['组别', '組別', '屬類'],
-  'Family': ['科目', '科類']
+  'Family': ['科目', '科類'],
+  'Original Unique': ['原初传奇物品', '原初傳奇物品', '原始傳奇', '原始传奇']
 })) for (const alias of aliases) labels.set(alias, canonical)
 const rarities = new Map(Object.entries({ 普通: 'Normal', 魔法: 'Magic', 稀有: 'Rare', 传奇: 'Unique', 傳奇: 'Unique', 通货: 'Currency', 通貨: 'Currency', 宝石: 'Gem', 寶石: 'Gem', 命运卡: 'Divination Card', 命運卡: 'Divination Card', 任务: 'Quest', 任務: 'Quest', 使命: 'Quest' }))
 const categories = new Map(Object.entries({
@@ -158,8 +159,22 @@ for (const [canonical, aliases] of Object.entries({
   'Heist Brooches': ['赏金猎人胸针', '劫盜胸針'], 'Heist Gear': ['赏金猎人装备', '劫盜裝備'],
   Trinkets: ['饰品', '飾品'], Tinctures: ['酊剂', '萃取物'], Viscera: ['内脏', '臟器'],
   'Cluster Jewels': ['星团珠宝', '星團珠寶'], 'Warstaves': ['战杖', '戰杖', '征戰長杖'],
-  Charts: ['海图', '海圖'], Relics: ['圣物', '聖物', '遗物'], 'Large Relics': ['大型圣物', '大型聖物']
+  Charts: ['海图', '海圖'], Relics: ['圣物', '聖物', '遗物'], 'Large Relics': ['大型圣物', '大型聖物'],
+  'Enshrouded Items': ['雾隐物品', '壟罩物品']
 })) for (const alias of aliases) categories.set(alias, canonical)
+const ENSHROUDED_BASE_FALLBACKS = new Map(Object.entries({
+  '雾隐胸甲': 'Enshrouded Body Armour', '壟罩的胸甲': 'Enshrouded Body Armour', '笼罩的胸甲': 'Enshrouded Body Armour',
+  '雾隐皮靴': 'Enshrouded Boots', '壟罩的鞋子': 'Enshrouded Boots', '笼罩的鞋子': 'Enshrouded Boots',
+  '雾隐手套': 'Enshrouded Gloves', '壟罩的手套': 'Enshrouded Gloves', '笼罩的手套': 'Enshrouded Gloves',
+  '雾隐头盔': 'Enshrouded Helmet', '壟罩的頭盔': 'Enshrouded Helmet', '笼罩的头盔': 'Enshrouded Helmet',
+  '雾隐箭袋': 'Enshrouded Quiver', '壟罩的箭袋': 'Enshrouded Quiver', '笼罩的箭袋': 'Enshrouded Quiver',
+  '雾隐盾牌': 'Enshrouded Shield', '壟罩的盾牌': 'Enshrouded Shield', '笼罩的盾牌': 'Enshrouded Shield'
+}))
+const ENSHROUDED_INSTRUCTION_ALIASES = new Set([
+  '雾隐物品可以在永战之域中进行转化。',
+  '壟罩物品可於永恆鬥爭之域中轉化。',
+  '笼罩物品可于永恒斗争之域中转化。'
+])
 for (const [alias, canonical] of Object.entries(ATLAS_MAP_CLASS_ALIASES)) categories.set(alias, canonical)
 for (const [canonical, aliases] of Object.entries({
   'Synthesised Item': ['忆境物品', '憶境物品', '追憶之物'], 'Shaper Item': ['塑界者物品', '塑界之器', '塑者之物'],
@@ -1081,6 +1096,13 @@ export function createLocalizationDictionary(entries = []) {
               return visceraNames.find(template => template.grade === graded.grade).en.replace('{0}', () => base)
             }
           }
+          if (itemClass === 'Enshrouded Items') {
+            let direct = null
+            try { direct = translate(line, ['baseitemtypes'], identities, selectDisambiguatedBase) } catch { direct = null }
+            if (direct && (direct !== line || !cjk.test(direct))) return direct
+            const fallback = ENSHROUDED_BASE_FALLBACKS.get(line) || ENSHROUDED_BASE_FALLBACKS.get(simplify(line))
+            if (fallback) return fallback
+          }
           const resolveTieredMap = value => {
             if (itemClass !== 'Maps') return null
             const tieredMap = value.match(/^(?:(菌潮灭绝|菌潮滅絕|菌潮|凋落蔓延的|凋落的)\s*)?(?:地图|地圖)\s*[（(]\s*(?:(?:阶级|階級)\s*(\d+)|(\d+)\s*(?:阶|階))\s*[）)]$/u)
@@ -1161,6 +1183,9 @@ export function createLocalizationDictionary(entries = []) {
         // Currency and divination card descriptions/instructions are not trade stat filters.
         if (stackableItem && index > headerEnd && !/^-{3,}$/.test(line) && !states.has(line) && ![...states.values()].includes(line) &&
             !/^(?:##\s*)?(?:Stack Size|Item Level|Quality|Requirements|Level|Limit|堆叠数量|堆疊數量|物品等级|物品等級|品质|品質|需求|需求條件|等级|等級|限制|上限|仅限)\s*[:：]/.test(line)) return ''
+        if (itemClass === 'Enshrouded Items' && index > headerEnd && (ENSHROUDED_INSTRUCTION_ALIASES.has(line) || ENSHROUDED_INSTRUCTION_ALIASES.has(simplify(line)))) {
+          return 'Enshrouded items can be transformed within the Domain of Timeless Conflict.'
+        }
         // The repeated class in the properties block is metadata, not an item identity.
         if (itemClass && index > headerEnd && index < propertiesEnd && (categories.get(line) === itemClass || line === classField?.[2])) return itemClass
         // 武器的属性区首行是武器大类显示名（如细剑显示“单手剑”、符文匕首显示“匕首”），属于同族元数据。
@@ -1225,6 +1250,17 @@ export function createLocalizationDictionary(entries = []) {
             const range = name === 'Weapon Range' && normalizedValue.match(/^(\d+(?:\.\d+)?)\s*米$/u)
             const value = name === 'Rarity' ? rarities.get(normalizedValue) || normalizedValue
               : name === 'Item Class' ? resolveItemClassName(normalizedValue, input.slice(0, headerEnd))
+                : name === 'Original Unique' ? (() => {
+                    try {
+                      const direct = translate(normalizedValue, ['words'])
+                      if (direct && (direct !== normalizedValue || !cjk.test(direct))) return direct
+                    } catch { /* fall through */ }
+                    try {
+                      const resolvedUnique = uniqueName(normalizedValue, part => translate(part, ['words']))
+                      if (resolvedUnique && !cjk.test(resolvedUnique)) return resolvedUnique
+                    } catch { /* fall through */ }
+                    return normalizedValue
+                  })()
                 : name === 'Chart Shape' ? (() => {
                     const fromDict = translate(normalizedValue, ['clientstrings'], null, null,
                       entry => entry.sourceHash && /^ItemDisplayChartShape(?:End|Corner|Straight|Junction|Crossing)$/.test(entry.id))
@@ -1392,7 +1428,9 @@ export function createLocalizationDictionary(entries = []) {
       }
       const randomName = ['Rare', 'Magic'].includes(rarity) && nameIndexes.length > 1 ? nameIndexes[0].index : -1
       const unresolvedIndexes = translated.map((line, index) => index)
-        .filter(index => cjk.test(translated[index]) && index !== randomName && !(translated[index].startsWith('{') && translated[index].endsWith('}')))
+        .filter(index => cjk.test(translated[index]) && index !== randomName &&
+          !(translated[index].startsWith('{') && translated[index].endsWith('}')) &&
+          !/^Original Unique:\s*/.test(translated[index]))
       // 物品身份区（首个分隔线之前：类别、稀有度、名称、底材）未识别时严格阻止，避免查错物品。
       // 分隔线之后的属性区、需求区、词缀区的未识别行只影响对应条件：保留原文交给模型标记为未识别，
       // 由查价层显式提示“未加入本次查询”，而不是让整件物品无法查价（需调用方显式开启）。

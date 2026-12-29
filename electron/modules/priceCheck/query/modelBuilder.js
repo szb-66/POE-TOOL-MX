@@ -133,7 +133,8 @@ export function createPriceCheckModel(item, catalog, options = {}, mercenaryReso
   const category = safeText(item?.category)
   const officialCategory = resolvePriceCheckCategory(category)
   const isViscera = officialCategory?.category === 'viscera'
-  if ((!rarity && !isViscera) || (!item.name && !item.baseName)) throw new Error('剪贴板中没有可识别的物品')
+  const isEnshrouded = officialCategory?.category === 'enshrouded'
+  if ((!rarity && !isViscera && !isEnshrouded) || (!item.name && !item.baseName)) throw new Error('剪贴板中没有可识别的物品')
   const mercenaryWarrant = resolveMercenaryWarrantIdentity(item, catalog, mercenaryResolver)
   const specialIdentity = resolveSpecialItemIdentity(item, catalog)
   const isLogbook = officialCategory?.category === 'logbook'
@@ -157,17 +158,27 @@ export function createPriceCheckModel(item, catalog, options = {}, mercenaryReso
       visceraItems.find(entry => entry.baseType === graded?.baseName))?.baseType || ''
     if (!visceraBaseType) throw new Error(`官方交易目录中没有内脏底材“${copiedName}”，请更新交易目录后重试`)
   }
-  const copiedBaseType = specialIdentity?.type || mercenaryWarrant?.type || visceraBaseType || (isChart
+  let enshroudedBaseType = ''
+  if (isEnshrouded) {
+    const copiedName = safeText(item.baseName || item.name)
+    const enshroudedItems = (catalog?.items || []).filter(entry => entry.category === 'enshrouded')
+    enshroudedBaseType = enshroudedItems.find(entry => safeText(entry.baseType || entry.type) === copiedName)?.baseType || ''
+    if (enshroudedItems.length > 0 && !enshroudedBaseType) {
+      throw new Error(`官方交易目录中没有雾隐底材“${copiedName}”，请更新交易目录后重试`)
+    }
+    enshroudedBaseType ||= copiedName
+  }
+  const copiedBaseType = specialIdentity?.type || mercenaryWarrant?.type || visceraBaseType || enshroudedBaseType || (isChart
     ? chartRegion.type
     : (isMap ? (directMapBaseType || (catalog?.locale === 'en' ? 'Map' : '地图')) : resolveNonUniqueBaseType(item, catalog)))
   const isStackableCurrencyLike = !category || ['通货', '可堆叠通货', '通貨', '可堆疊通貨'].includes(category)
   const isMonsterBeast = officialCategory?.category === 'monster.beast' || (
-    isStackableCurrencyLike && !specialIdentity && !mercenaryWarrant && !isViscera && !isChart && !isMap &&
+    isStackableCurrencyLike && !specialIdentity && !mercenaryWarrant && !isViscera && !isEnshrouded && !isChart && !isMap &&
     isCatalogMonsterBaseType(catalog, copiedBaseType, identityDiscriminator)
   )
   const effectiveCategory = isMonsterBeast ? '已捕获野兽' : category
   const effectiveOfficialCategory = isMonsterBeast ? resolvePriceCheckCategory('已捕获野兽') : officialCategory
-  const baseType = !isMap && !isChart && !specialIdentity && !mercenaryWarrant && !isViscera && !isMonsterBeast
+  const baseType = !isMap && !isChart && !specialIdentity && !mercenaryWarrant && !isViscera && !isEnshrouded && !isMonsterBeast
     ? resolveUniqueCatalogBaseType(item, catalog, copiedBaseType)
     : copiedBaseType
   const isClusterJewel = /^(?:大型|中型|小型)星团珠宝$/.test(baseType)
@@ -451,7 +462,7 @@ export function createPriceCheckModel(item, catalog, options = {}, mercenaryReso
     fractured: Boolean(item.isFractured),
     split: Boolean(item.isSplit),
     mutated: Boolean(item.isMutated),
-    vestigial: Boolean(item.isVestigial),
+    vestigial: !isEnshrouded && Boolean(item.isVestigial),
     synthesised: item.influences?.includes('synthesised') === true,
     searing: item.influences?.includes('searing-exarch') === true,
     tangled: item.influences?.includes('eater-of-worlds') === true,
@@ -500,7 +511,7 @@ export function createPriceCheckModel(item, catalog, options = {}, mercenaryReso
       mirrored: Boolean(item.isMirrored),
       split: Boolean(item.isSplit),
       fractured: Boolean(item.isFractured),
-      vestigial: Boolean(item.isVestigial)
+      vestigial: !isEnshrouded && Boolean(item.isVestigial)
     },
     identity: {
       name: fixedIdentity,
@@ -522,7 +533,7 @@ export function createPriceCheckModel(item, catalog, options = {}, mercenaryReso
       mirrored: Boolean(item.isMirrored),
       split: Boolean(item.isSplit),
       fractured: Boolean(item.isFractured),
-      vestigial: Boolean(item.isVestigial)
+      vestigial: !isEnshrouded && Boolean(item.isVestigial)
     },
     facts,
     rarityFilter: createPriceCheckRarityFilter({
@@ -537,6 +548,15 @@ export function createPriceCheckModel(item, catalog, options = {}, mercenaryReso
     unknownStats
   }
   model.information = []
+  const originalUnique = safeText(item.originalUnique, 120)
+  if (isEnshrouded && originalUnique) {
+    model.information.push({
+      id: 'originalUnique',
+      label: '原初传奇物品',
+      value: originalUnique,
+      suffix: ''
+    })
+  }
   for (const [field, label, id] of MAP_REWARD_STATS) {
     const value = Number(item[field])
     if (!Number.isFinite(value) || value <= 0) continue

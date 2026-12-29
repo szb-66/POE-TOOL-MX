@@ -17,7 +17,7 @@ export const MAP_REWARD_STATS = [
   ['moreDivinationCards', '更多命运卡', 'pseudo.pseudo_map_more_card_drops']
 ]
 export const MAP_REWARD_STAT_IDS = new Set(MAP_REWARD_STATS.map(([, , id]) => id))
-export const INFORMATION_IDS = new Set([...MAP_REWARD_STATS.map(([field]) => field), 'alternateQuality'])
+export const INFORMATION_IDS = new Set([...MAP_REWARD_STATS.map(([field]) => field), 'alternateQuality', 'originalUnique'])
 export const JEWELLERY_CATEGORIES = new Set(['accessory.ring', 'accessory.amulet', 'accessory.belt'])
 
 export const ALTERNATE_QUALITY_DEFINITIONS = Object.freeze([

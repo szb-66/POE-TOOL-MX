@@ -431,12 +431,15 @@ export function sanitizePriceCheckModel(value, catalog = null, trustedFacts = nu
     ...(stateFiltersAutoSelection ? { stateFiltersAutoSelection } : {}),
     properties,
     mercenarySkillGroups,
-    information: Array.isArray(value.information) ? value.information.slice(0, 12).map((entry) => ({
-      id: safeText(entry.id, 48),
-      label: safeText(entry.label, 80),
-      value: safeNumber(entry.value) || 0,
-      suffix: safeText(entry.suffix, 8)
-    })).filter((entry) => INFORMATION_IDS.has(entry.id)) : [],
+    information: Array.isArray(value.information) ? value.information.slice(0, 12).map((entry) => {
+      const id = safeText(entry.id, 48)
+      return {
+        id,
+        label: safeText(entry.label, 80),
+        value: id === 'originalUnique' ? safeText(entry.value, 120) : (safeNumber(entry.value) || 0),
+        suffix: safeText(entry.suffix, 8)
+      }
+    }).filter((entry) => INFORMATION_IDS.has(entry.id) && (entry.id !== 'originalUnique' || Boolean(entry.value))) : [],
     stats,
     unknownStats: Array.isArray(value.unknownStats) ? value.unknownStats.slice(0, 24).map((unknown) => {
       const type = safeText(unknown.type, 24)

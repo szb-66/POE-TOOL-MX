@@ -42,7 +42,8 @@ const terms = [
   ['Crusader Item', '有圣战者影响效果', '聖戰軍王物品', 'ItemPopupCrusaderItem'], ['Redeemer Item', '有救赎者影响效果', '救贖者物品', 'ItemPopupRedeemerItem'],
   ['Hunter Item', '有狩猎者影响效果', '狩獵者物品', 'ItemPopupHunterItem'], ['Warlord Item', '有督军影响效果', '總督軍物品', 'ItemPopupWarlordItem'],
   ['Chaos Orb', '混沌石', '混沌石'], ['Divine Orb', '神圣石', '神聖石'],
-  ['Mercenary Level', '佣兵等级', '傭兵等級'], ['Legacy', '遗产', '遺產'], ['Tier', '等阶', '階層']
+  ['Mercenary Level', '佣兵等级', '傭兵等級'], ['Legacy', '遗产', '遺產'], ['Tier', '等阶', '階層'],
+  ['Original Unique', '原初传奇物品', '原始傳奇']
 ]
 
 function sourcePairs(lineMappings) {
