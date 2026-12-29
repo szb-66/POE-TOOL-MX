@@ -489,16 +489,98 @@
 
                 <el-table-column label="底材与组合说明" min-width="116">
                   <template #default="{ row }">
-                    <div class="combo-title-cell">
-                      <div class="combo-title-cell__head">
-                        <strong>{{ row.title }}</strong>
-                        <el-tag v-if="!row.builtin" size="small" type="success" effect="plain">自定义</el-tag>
+                    <div class="combo-item-cell">
+                      <div
+                        class="combo-base-icon-box"
+                        :class="{
+                          'is-fallback': !altComboIconSrc(row),
+                          'is-loading': Boolean(altComboIconSrc(row)) && !isAltIconLoaded(row)
+                        }"
+                        :title="isInternational ? `${row.baseNameCn} / ${row.baseNameEn}` : row.baseNameCn"
+                      >
+                        <img
+                          v-if="altComboIconSrc(row)"
+                          :key="altComboIconSrc(row)"
+                          :src="altComboIconSrc(row)"
+                          :alt="row.baseNameCn || row.baseNameEn || ''"
+                          class="combo-base-icon-box__img"
+                          :class="{ 'is-loaded': isAltIconLoaded(row) }"
+                          loading="lazy"
+                          decoding="async"
+                          @load="onAltIconLoad(altComboIconSrc(row))"
+                          @error="onAltIconError(altComboIconSrc(row))"
+                        />
+                        <svg
+                          v-if="!altComboIconSrc(row) || !isAltIconLoaded(row)"
+                          class="combo-base-icon-box__placeholder"
+                          viewBox="0 0 24 24"
+                          fill="none"
+                          stroke="currentColor"
+                          stroke-width="1.5"
+                          stroke-linecap="round"
+                          stroke-linejoin="round"
+                          aria-hidden="true"
+                        >
+                          <template v-if="altComboPlaceholderKind(row) === 'flask'">
+                            <path d="M9 3h6" />
+                            <path d="M10 3v4.2l-4.2 7.3A3.2 3.2 0 0 0 8.6 19.5h6.8a3.2 3.2 0 0 0 2.8-5L14 7.2V3" />
+                            <path d="M7.8 14.2h8.4" />
+                          </template>
+                          <template v-else-if="altComboPlaceholderKind(row) === 'wand'">
+                            <path d="M5 19L16 8" />
+                            <path d="M15 5l1.2 2.2L18.5 8l-2.3.8L15 11l-.8-2.2L12 8l2.2-.8L15 5z" />
+                          </template>
+                          <template v-else-if="altComboPlaceholderKind(row) === 'dagger'">
+                            <path d="M18 4l-9.5 9.5" />
+                            <path d="M18 4l-2 6-5.5 5.5" />
+                            <path d="M7.5 12.5l4 4" />
+                            <path d="M6 18l3-3" />
+                          </template>
+                          <template v-else-if="altComboPlaceholderKind(row) === 'bow'">
+                            <path d="M7 5c5 2 8 6 10 14" />
+                            <path d="M7 5l10 14" />
+                            <path d="M10 15l7-7" />
+                            <path d="M14 8h3v3" />
+                          </template>
+                          <template v-else-if="altComboPlaceholderKind(row) === 'armour'">
+                            <path d="M8 5l2.5 1.8h3L16 5l3 2.5-1.8 3.5L16 10.5V19H8v-8.5L6.8 11 5 7.5 8 5z" />
+                          </template>
+                          <template v-else-if="altComboPlaceholderKind(row) === 'shield'">
+                            <path d="M12 4l6.5 2.5v5.2c0 4.2-2.7 7-6.5 8.3-3.8-1.3-6.5-4.1-6.5-8.3V6.5L12 4z" />
+                          </template>
+                          <template v-else-if="altComboPlaceholderKind(row) === 'amulet'">
+                            <path d="M8 5c1 3 2.5 4.5 4 4.5S15 8 16 5" />
+                            <path d="M12 9.5l3.5 4.8L12 19.5l-3.5-5.2L12 9.5z" />
+                          </template>
+                          <template v-else-if="altComboPlaceholderKind(row) === 'ring'">
+                            <circle cx="12" cy="13.5" r="5.2" />
+                            <path d="M9.8 8.3L12 5.5l2.2 2.8" />
+                          </template>
+                          <template v-else-if="altComboPlaceholderKind(row) === 'belt'">
+                            <rect x="3.5" y="9" width="17" height="6" rx="1.8" />
+                            <rect x="9.5" y="8" width="5" height="8" rx="1" />
+                          </template>
+                          <template v-else-if="altComboPlaceholderKind(row) === 'cluster'">
+                            <polygon points="12,4 18.5,8.2 18.5,15.8 12,20 5.5,15.8 5.5,8.2" />
+                            <circle cx="12" cy="12" r="2.2" />
+                          </template>
+                          <template v-else>
+                            <rect x="5" y="5" width="14" height="14" rx="2.5" />
+                            <path d="M9 12h6M12 9v6" />
+                          </template>
+                        </svg>
                       </div>
-                      <div class="combo-title-cell__base">
-                        <span>{{ isInternational ? `${row.baseNameCn} / ${row.baseNameEn}` : row.baseNameCn }}</span>
-                        <span class="ilvl-badge mono-num">物等 {{ row.minItemLevel }}+</span>
+                      <div class="combo-title-cell">
+                        <div class="combo-title-cell__head">
+                          <strong>{{ row.title }}</strong>
+                          <el-tag v-if="!row.builtin" size="small" type="success" effect="plain">自定义</el-tag>
+                        </div>
+                        <div class="combo-title-cell__base">
+                          <span>{{ isInternational ? `${row.baseNameCn} / ${row.baseNameEn}` : row.baseNameCn }}</span>
+                          <span class="ilvl-badge mono-num">物等 {{ row.minItemLevel }}+</span>
+                        </div>
+                        <div v-if="row.note" class="combo-title-cell__note">{{ row.note }}</div>
                       </div>
-                      <div v-if="row.note" class="combo-title-cell__note">{{ row.note }}</div>
                     </div>
                   </template>
                 </el-table-column>
@@ -699,6 +781,7 @@ import BossProfitPanel from './BossProfitPanel.vue'
 import CustomAltComboDialog from './CustomAltComboDialog.vue'
 import { applyAltComboToPresetStore } from './craftTransfer.js'
 import {
+  buildMarketBaseIconLookup,
   buildMarketRateSignature,
   buildMarketRefreshFeedback,
   classifyMarketQuoteError,
@@ -714,6 +797,8 @@ import {
   formatSecondaryPrice,
   formatSignedPriceDiff,
   formatValuableBasesError,
+  resolveAltComboIconCandidates,
+  resolveAltComboPlaceholderKind,
   resolveMarketEmptyState,
   resolveMarketQuoteChaos,
   resolveValuableBasesChaosPerDivine,
@@ -809,6 +894,8 @@ const openingAltTradeIds = ref(new Set())
 const altQuotes = reactive({})
 const altQuoteErrors = reactive({})
 const customDialogVisible = ref(false)
+const failedAltIconUrls = reactive({})
+const loadedAltIconUrls = reactive({})
 
 const batchProgress = reactive({
   running: false,
@@ -910,6 +997,7 @@ watch(() => route.query?.tab, (tab) => {
 })
 
 const filteredBaseItems = computed(() => filterBaseMarketItems(baseItems.value, filters))
+const marketBaseIconLookup = computed(() => buildMarketBaseIconLookup(baseItems.value))
 const pagedBaseItems = computed(() => {
   const start = (currentPage.value - 1) * pageSize.value
   return filteredBaseItems.value.slice(start, start + pageSize.value)
@@ -1023,6 +1111,34 @@ function formatQuotePrice(quote) {
 
 function marginFor(combo) {
   return computeEstimatedMargin(altQuotes[combo.id], combo.estimate, altChaosPerDivine.value)
+}
+
+function altComboIconSrc(combo) {
+  const candidates = resolveAltComboIconCandidates(combo, {
+    marketIconLookup: marketBaseIconLookup.value,
+    quote: altQuotes[combo?.id]
+  })
+  return candidates.find((url) => !failedAltIconUrls[url]) || ''
+}
+
+function isAltIconLoaded(combo) {
+  const src = altComboIconSrc(combo)
+  return Boolean(src && loadedAltIconUrls[src])
+}
+
+function onAltIconLoad(url) {
+  if (url) loadedAltIconUrls[url] = true
+}
+
+function onAltIconError(url) {
+  if (url) {
+    failedAltIconUrls[url] = true
+    delete loadedAltIconUrls[url]
+  }
+}
+
+function altComboPlaceholderKind(combo) {
+  return resolveAltComboPlaceholderKind(combo)
 }
 
 function startCooldown(seconds) {
@@ -1932,16 +2048,119 @@ onUnmounted(() => {
   border-top: 1px solid var(--border-base);
 }
 
+.combo-item-cell {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.combo-base-icon-box {
+  position: relative;
+  width: 42px;
+  height: 42px;
+  flex: 0 0 42px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--bg-secondary) 86%, var(--surface-2, var(--bg-tertiary)));
+  border: 1px solid color-mix(in srgb, var(--border-base) 85%, transparent);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  color: var(--text-secondary);
+
+  &.is-fallback {
+    border-style: dashed;
+    border-color: color-mix(in srgb, var(--border-base) 75%, transparent);
+  }
+}
+
+.combo-base-icon-box__img {
+  width: 100%;
+  height: 100%;
+  padding: 3px;
+  box-sizing: border-box;
+  object-fit: contain;
+  object-position: center;
+  display: block;
+  opacity: 0;
+  transition: opacity 0.16s ease;
+  filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.28));
+
+  &.is-loaded {
+    opacity: 1;
+  }
+}
+
+.combo-base-icon-box__placeholder {
+  position: absolute;
+  width: 20px;
+  height: 20px;
+  opacity: 0.48;
+  pointer-events: none;
+}
+
+:global(html.app-light-theme) .combo-base-icon-box {
+  background: color-mix(in srgb, var(--surface-2) 92%, var(--border-lighter));
+  border-color: color-mix(in srgb, var(--border-base) 78%, transparent);
+  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.04);
+}
+
+:global(html.app-light-theme) .combo-base-icon-box__img {
+  filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.18));
+}
+
+@media (max-width: 1120px) {
+  .combo-item-cell {
+    gap: 8px;
+  }
+
+  .combo-base-icon-box {
+    width: 36px;
+    height: 36px;
+    flex-basis: 36px;
+    border-radius: 6px;
+  }
+
+  .combo-base-icon-box__placeholder {
+    width: 18px;
+    height: 18px;
+  }
+}
+
+@media (max-width: 900px) {
+  .combo-item-cell {
+    align-items: flex-start;
+    gap: 6px;
+  }
+
+  .combo-base-icon-box {
+    width: 30px;
+    height: 30px;
+    flex-basis: 30px;
+    margin-top: 2px;
+  }
+
+  .combo-base-icon-box__placeholder {
+    width: 15px;
+    height: 15px;
+  }
+}
+
 .combo-title-cell {
   display: flex;
   flex-direction: column;
   gap: 3px;
+  min-width: 0;
+  flex: 1 1 auto;
 }
 
 .combo-title-cell__head {
   display: flex;
   align-items: center;
-  gap: 6px;
+  flex-wrap: wrap;
+  gap: 4px 6px;
   font-size: 13px;
   color: var(--text-primary);
 }

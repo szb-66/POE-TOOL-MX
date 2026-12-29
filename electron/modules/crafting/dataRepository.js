@@ -1,6 +1,6 @@
 import { seasonAsset, activeSeason } from '../season.js'
 import { createHash } from 'node:crypto'
-import { createReadStream } from 'node:fs'
+import { createReadStream, readFileSync } from 'node:fs'
 import { access, mkdir, readFile, rename, stat, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -33,6 +33,31 @@ const dirname = path.dirname(fileURLToPath(import.meta.url))
 export const DEFAULT_BUILTIN_ROOT = seasonAsset('cn', 'crafting', path.resolve(dirname, '../../assets/crafting-data'))
 export const DEFAULT_INTERNATIONAL_BUILTIN_ROOT = seasonAsset('international', 'crafting', path.resolve(dirname, '../../assets/crafting-data-international'))
 const CLUSTER_NOTABLES_PATH = path.resolve(dirname, '../../assets/cluster-notables.json')
+const DEFAULT_BUILTIN_IMAGE_INDEX_CACHE = new Map()
+
+function loadSharedBuiltinImageIndex(rootDir = DEFAULT_BUILTIN_ROOT) {
+  const key = String(rootDir || '')
+  if (!key) return null
+  if (DEFAULT_BUILTIN_IMAGE_INDEX_CACHE.has(key)) return DEFAULT_BUILTIN_IMAGE_INDEX_CACHE.get(key)
+  let index = null
+  try {
+    const parsed = JSON.parse(readFileSync(path.join(key, 'dataset.json'), 'utf8'))
+    if (parsed?.images && typeof parsed.images === 'object') {
+      index = parsed.images
+    }
+  } catch {
+    index = null
+  }
+  DEFAULT_BUILTIN_IMAGE_INDEX_CACHE.set(key, index)
+  return index
+}
+
+function resolveSafeImagePath(rootDir, relative) {
+  if (!rootDir || !relative) return null
+  const normalizedRoot = path.resolve(rootDir)
+  const resolved = path.resolve(normalizedRoot, relative)
+  return resolved.startsWith(`${normalizedRoot}${path.sep}`) ? resolved : null
+}
 
 const ITEM_CLASS_LABELS = {
   Claw: '爪', Dagger: '匕首', RuneDagger: '符文匕首', Wand: '法杖',
@@ -1938,10 +1963,14 @@ export class CraftingDataRepository {
 
   resolveImage(imageId) {
     const { root, dataset } = this.ensureReady()
-    const relative = dataset.images[imageId]
-    if (!relative) return null
-    const resolved = path.resolve(root, relative)
-    return resolved.startsWith(`${root}${path.sep}`) ? resolved : null
+    const direct = resolveSafeImagePath(root, dataset.images?.[imageId])
+    if (direct) return direct
+    // 国际服离线做装包仅含 placeholder，回退复用国服内置离线底材图片资产（同源底材图片跨服一致）
+    if (imageId && imageId !== 'placeholder' && path.resolve(root) !== path.resolve(DEFAULT_BUILTIN_ROOT)) {
+      const sharedImages = loadSharedBuiltinImageIndex(DEFAULT_BUILTIN_ROOT)
+      return resolveSafeImagePath(DEFAULT_BUILTIN_ROOT, sharedImages?.[imageId])
+    }
+    return null
   }
 
   async activateStaged(stagingRoot) {

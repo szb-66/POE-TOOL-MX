@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
-import { readFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 
 import { featureAvailability, serverContext } from '../shared/serverMode.js'
 import { serverChannelFailure } from '../electron/modules/app/serverIpcPolicy.js'
@@ -18,7 +18,8 @@ import {
 import {
   filterAndSortValuableBases,
   getValuableBaseMapper,
-  mapValuableBaseEntry
+  mapValuableBaseEntry,
+  resolveBaseIconFromMapper
 } from '../electron/modules/valuableBases/baseMapper.js'
 import {
   BUILTIN_ALT_PRESETS,
@@ -39,7 +40,8 @@ import {
   resolveTradeStatusOption,
   summarizeMarketListings
 } from '../electron/modules/valuableBases/marketPricing.js'
-import { ValuableBasesService } from '../electron/modules/valuableBases/service.js'
+import { ValuableBasesService, buildNinjaBaseIconMap } from '../electron/modules/valuableBases/service.js'
+import { CraftingDataRepository, DEFAULT_BUILTIN_ROOT, DEFAULT_INTERNATIONAL_BUILTIN_ROOT } from '../electron/modules/crafting/dataRepository.js'
 import { TradeBrowserWindowManager, isAllowedOfficialTradeUrl } from '../electron/modules/window/tradeBrowserWindow.js'
 import { PriceCheckService } from '../electron/modules/priceCheck/service.js'
 import { CHAOS_ERROR_CODES, ChaosRecipeError } from '../electron/modules/chaosRecipe/errors.js'
@@ -48,6 +50,7 @@ import {
   buildItemPresetPatchFromAltCombo
 } from '../src/domains/valuableBases/craftTransfer.js'
 import {
+  buildMarketBaseIconLookup,
   buildMarketRateSignature,
   classifyMarketQuoteError,
   computeEstimatedMargin,
@@ -55,6 +58,8 @@ import {
   formatPrimaryPrice,
   formatSignedPriceDiff,
   formatValuableBasesError,
+  resolveAltComboIconCandidates,
+  resolveAltComboPlaceholderKind,
   resolveMarketEmptyState,
   resolveMarketQuoteChaos,
   resolveValuableBasesChaosPerDivine,
@@ -1813,4 +1818,211 @@ test('高价底材榜与高价改造词缀组合刷新行情链路、失败不�
   } finally {
     await fs.rm(tmpDir, { recursive: true, force: true })
   }
+})
+
+test('高价改造词缀组合离线底材图标映射与 crafting-image 协议双服回退解析完整可用', async () => {
+  const mapper = getValuableBaseMapper()
+  const cnRepo = new CraftingDataRepository({ builtinRoot: DEFAULT_BUILTIN_ROOT, server: serverContext('cn') })
+  const intlRepo = new CraftingDataRepository({ builtinRoot: DEFAULT_INTERNATIONAL_BUILTIN_ROOT, server: serverContext('international') })
+  await cnRepo.initialize()
+  await intlRepo.initialize()
+
+  let localCovered = 0
+  for (const preset of BUILTIN_ALT_PRESETS) {
+    const byId = resolveBaseIconFromMapper(mapper, { baseId: preset.baseId })
+    const byEn = resolveBaseIconFromMapper(mapper, { baseNameEn: preset.baseNameEn })
+    const byCn = resolveBaseIconFromMapper(mapper, { baseNameCn: preset.baseNameCn })
+    if (byId) {
+      localCovered += 1
+      assert.match(byId, /^crafting-image:\/\/snapshot\/image%3A[a-f0-9]+$/i)
+      assert.equal(byEn, byId, `${preset.baseNameEn} 应支持按英文底材名匹配相同离线图标`)
+      assert.equal(byCn, byId, `${preset.baseNameCn} 应支持按中文底材名匹配相同离线图标`)
+
+      const imageId = decodeURIComponent(new URL(byId).pathname.replace(/^\//, ''))
+      const cnFile = cnRepo.resolveImage(imageId)
+      const intlFile = intlRepo.resolveImage(imageId)
+      assert.ok(cnFile && existsSync(cnFile), `国服仓库应解析到真实存在的本地图标文件：${imageId}`)
+      assert.equal(intlFile, cnFile, `国际服仓库应安全回退复用国服内置离线底材图标：${imageId}`)
+    }
+  }
+  assert.ok(localCovered >= 18, `23 条内置改造组合中离线本地底材图标覆盖应 ≥ 18 条（当前 ${localCovered}）`)
+  assert.equal(intlRepo.resolveImage('../../secret'), null, '国际服图标回退仍必须拦截路径穿越')
+  assert.equal(intlRepo.resolveImage('image:nonexistent_000'), null, '未知 imageId 应返回 null')
+})
+
+test('ValuableBasesService 复用同页 poe.ninja 磁盘缓存与自定义组合底材名自动匹配图标，且核价挂单透传 icon', async () => {
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'poe-vb-icons-'))
+  try {
+    const cacheDir = path.join(tmpDir, 'ninja-cache')
+    const customFile = path.join(tmpDir, 'custom.json')
+    await fs.mkdir(cacheDir, { recursive: true })
+
+    // 写入同页 Tab 1 已缓存的 poe.ninja BaseType 快照（含势力与无势力变体，验证优先普通底材图标）
+    const cachedSnapshot = {
+      version: 1,
+      provider: 'poe.ninja',
+      league: 'Standard',
+      fetchedAt: Date.now() - 60_000,
+      updatedAt: new Date(Date.now() - 60_000).toISOString(),
+      chaosPerDivine: 150,
+      currencyRates: { chaosPerDivine: 150, alterationChaos: 0.1, augmentationChaos: 0.02 },
+      stats: { baseTypeCount: 5, clusterJewelCount: 0, totalCount: 5 },
+      warnings: [],
+      items: [
+        {
+          id: 'base:convoking-shaper',
+          kind: 'baseType',
+          baseTypeEn: 'Convoking Wand',
+          influences: ['shaper'],
+          icon: 'https://web.poecdn.com/gen/image/convoking-shaper.png'
+        },
+        {
+          id: 'base:convoking-plain',
+          kind: 'baseType',
+          baseTypeEn: 'Convoking Wand',
+          influences: [],
+          icon: 'https://web.poecdn.com/gen/image/convoking-plain.png'
+        },
+        {
+          id: 'base:void-sceptre',
+          kind: 'baseType',
+          baseTypeEn: 'Void Sceptre',
+          influences: [],
+          icon: 'https://web.poecdn.com/gen/image/void-sceptre.png'
+        },
+        {
+          id: 'base:helical-ring',
+          kind: 'baseType',
+          baseTypeEn: 'Helical Ring',
+          influences: [],
+          icon: 'https://web.poecdn.com/gen/image/helical-ring.png'
+        },
+        {
+          id: 'base:profane-wand',
+          kind: 'baseType',
+          baseTypeEn: 'Profane Wand',
+          influences: [],
+          icon: 'https://web.poecdn.com/gen/image/profane-wand.png'
+        }
+      ]
+    }
+    await fs.writeFile(path.join(cacheDir, 'valuable-bases-Standard.json'), JSON.stringify(cachedSnapshot), 'utf8')
+
+    const ninjaIconMap = buildNinjaBaseIconMap(cachedSnapshot)
+    assert.equal(
+      ninjaIconMap.get('convoking wand'),
+      'https://web.poecdn.com/gen/image/convoking-plain.png',
+      'poe.ninja 底材图标索引应优先取无势力普通底材'
+    )
+
+    const service = new ValuableBasesService({
+      server: serverContext('cn'),
+      cacheDir,
+      customPresetsFile: customFile,
+      fetchImpl: async () => { throw new Error('不应触发任何网络请求') }
+    })
+
+    const listed = await service.listAltCombos()
+    const byId = new Map(listed.items.map((item) => [item.id, item]))
+    const coveredCount = listed.items.filter((item) => Boolean(item.icon)).length
+    assert.equal(coveredCount, 21, `离线 + poe.ninja 磁盘缓存合并应覆盖 21/23 条内置组合（当前 ${coveredCount}）`)
+
+    // 有离线本地图且有 poe.ninja 缓存图时：主图用离线协议，fallbackIcon 用 poe.ninja
+    const profane = byId.get('builtin:profane-wand-all-spell')
+    assert.match(profane.icon, /^crafting-image:\/\/snapshot\//)
+    assert.equal(profane.fallbackIcon, 'https://web.poecdn.com/gen/image/profane-wand.png')
+
+    // 离线库无图（placeholder）的底材自动复用同页 poe.ninja 缓存图标
+    assert.equal(byId.get('builtin:convoking-wand-all-minion').icon, 'https://web.poecdn.com/gen/image/convoking-plain.png')
+    assert.equal(byId.get('builtin:void-sceptre-all-spell').icon, 'https://web.poecdn.com/gen/image/void-sceptre.png')
+    assert.equal(byId.get('builtin:helical-ring-t1-chaos-res').icon, 'https://web.poecdn.com/gen/image/helical-ring.png')
+
+    // 自定义新增关注组合：仅传底材名称与目标词缀，保存后应自动匹配对应底材图标
+    const onyxPreset = BUILTIN_ALT_PRESETS.find((p) => p.id === 'builtin:onyx-amulet-all-skill')
+    const savedResp = await service.saveCustomAltCombo({
+      title: '自定义黑曜护身符测试',
+      baseNameCn: '黑曜护身符',
+      baseNameEn: 'Onyx Amulet',
+      minItemLevel: 82,
+      targets: onyxPreset.targets
+    })
+    const customItem = savedResp.list.items.find((item) => item.id === savedResp.saved.id)
+    assert.ok(customItem, '保存后的列表应包含新增自定义组合')
+    assert.match(customItem.icon, /^crafting-image:\/\/snapshot\//, '自定义组合应按底材名自动匹配对应离线图标')
+
+    // 市集核价汇总应透传挂单物品图标（经 resolveIconUrl 规范化）
+    const summarized = summarizeMarketListings([
+      {
+        id: 'l-1',
+        listing: { price: { amount: 25, currency: 'chaos' }, account: { name: 'seller1' } },
+        item: { ilvl: 85, icon: '/gen/image/quicksilver-flask.png' }
+      }
+    ], { chaosPerDivine: 150, total: 1 })
+    assert.equal(summarized.icon, 'https://web.poecdn.com/gen/image/quicksilver-flask.png')
+  } finally {
+    await fs.rm(tmpDir, { recursive: true, force: true })
+  }
+})
+
+test('前端底材图标候选链路、优雅占位分类及表格图标框与窄屏防裁切契约', () => {
+  const lookup = buildMarketBaseIconLookup([
+    { baseId: 'b1', baseTypeEn: 'Convoking Wand', baseTypeCn: '召集法杖', influences: ['elder'], icon: 'https://cdn/elder.png' },
+    { baseId: 'b1', baseTypeEn: 'Convoking Wand', baseTypeCn: '召集法杖', influences: [], icon: 'https://cdn/plain.png' }
+  ])
+  assert.equal(lookup.byEn.get('convoking wand'), 'https://cdn/plain.png')
+  assert.equal(lookup.byCn.get('召集法杖'), 'https://cdn/plain.png')
+
+  // 冷启动：主进程暂未拿到缓存图，Tab 1 到达后应通过 marketIconLookup 补齐，核价后再补充 quote.icon 且自动去重
+  const candidates = resolveAltComboIconCandidates(
+    {
+      baseId: 'b1',
+      baseNameEn: 'Convoking Wand',
+      baseNameCn: '召集法杖',
+      icon: 'crafting-image://snapshot/test',
+      fallbackIcon: 'https://cdn/plain.png'
+    },
+    {
+      marketIconLookup: lookup,
+      quote: { icon: 'https://cdn/trade-listing.png' }
+    }
+  )
+  assert.deepEqual(candidates, [
+    'crafting-image://snapshot/test',
+    'https://cdn/plain.png',
+    'https://cdn/trade-listing.png'
+  ])
+
+  // 药剂核价后从 quote.icon 获取官方图
+  const flaskCandidates = resolveAltComboIconCandidates(
+    { baseNameEn: 'Quicksilver Flask', baseNameCn: '水银药剂', icon: '', fallbackIcon: '' },
+    { marketIconLookup: lookup, quote: { icon: 'https://cdn/flask.png' } }
+  )
+  assert.deepEqual(flaskCandidates, ['https://cdn/flask.png'])
+
+  // 优雅降级占位分类覆盖各类装备底材
+  assert.equal(resolveAltComboPlaceholderKind({ itemClass: 'Wand' }), 'wand')
+  assert.equal(resolveAltComboPlaceholderKind({ itemClass: 'RuneDagger' }), 'dagger')
+  assert.equal(resolveAltComboPlaceholderKind({ itemClass: 'BodyArmour' }), 'armour')
+  assert.equal(resolveAltComboPlaceholderKind({ itemClass: 'Shield' }), 'shield')
+  assert.equal(resolveAltComboPlaceholderKind({ itemClass: 'Amulet' }), 'amulet')
+  assert.equal(resolveAltComboPlaceholderKind({ itemClass: 'Ring' }), 'ring')
+  assert.equal(resolveAltComboPlaceholderKind({ itemClass: 'Belt' }), 'belt')
+  assert.equal(resolveAltComboPlaceholderKind({ itemClass: 'UtilityFlask' }), 'flask')
+  assert.equal(resolveAltComboPlaceholderKind({ category: 'cluster' }), 'cluster')
+  assert.equal(resolveAltComboPlaceholderKind({ itemClass: 'Bow' }), 'bow')
+  assert.equal(resolveAltComboPlaceholderKind({}), 'default')
+
+  // 模板与样式结构契约：底材图标框在底材列最左侧、object-fit: contain、双主题/窄屏适配且不挤占操作列
+  const viewSrc = readFileSync(path.resolve('src/domains/valuableBases/ValuableBasesView.vue'), 'utf8')
+  const indexHtml = readFileSync(path.resolve('index.html'), 'utf8')
+  assert.match(indexHtml, /img-src[^;]*crafting-image:/, 'index.html CSP img-src 必须放行 crafting-image: 协议以允许本地离线底材图标加载')
+  assert.match(viewSrc, /<el-table-column label="底材与组合说明" min-width="(\d+)">/)
+  const altBaseColWidth = Number(viewSrc.match(/<el-table-column label="底材与组合说明" min-width="(\d+)">/)?.[1] || 0)
+  assert.ok(altBaseColWidth >= 112 && altBaseColWidth <= 116, `底材与组合说明列 min-width 应保持 ≤ 116px，避免 800px 窄屏挤占右侧操作列（当前 ${altBaseColWidth}px）`)
+  assert.match(viewSrc, /class="combo-base-icon-box"/)
+  assert.match(viewSrc, /\.combo-base-icon-box__img\s*\{[^}]*object-fit:\s*contain;/s)
+  assert.match(viewSrc, /@error="onAltIconError\(/)
+  assert.match(viewSrc, /combo-base-icon-box__placeholder/)
+  assert.match(viewSrc, /:global\(html\.app-light-theme\)\s+\.combo-base-icon-box/)
+  assert.match(viewSrc, /@media\s*\(max-width:\s*1120px\)\s*\{[\s\S]*?\.combo-base-icon-box\s*\{[^}]*width:\s*36px;/s)
 })

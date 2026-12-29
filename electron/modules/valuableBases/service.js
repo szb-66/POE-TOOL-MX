@@ -8,7 +8,8 @@ import {
   CATEGORY_LABELS,
   INFLUENCE_LABELS,
   getValuableBaseMapper,
-  mapValuableBaseEntry
+  mapValuableBaseEntry,
+  resolveBaseIconFromMapper
 } from './baseMapper.js'
 import {
   ALT_COMBO_CATEGORIES,
@@ -23,6 +24,23 @@ import {
 } from './altCostEstimator.js'
 import { ValuableBasesMarketPricer } from './marketPricing.js'
 import { isAllowedOfficialTradeUrl } from '../window/tradeBrowserWindow.js'
+
+export function buildNinjaBaseIconMap(snapshot) {
+  const byEn = new Map()
+  const items = Array.isArray(snapshot?.items) ? snapshot.items : []
+  // 优先选择无势力普通底材条目，确保图案与普通可改造底材一致
+  for (const preferPlain of [true, false]) {
+    for (const item of items) {
+      const icon = String(item?.icon || '').trim()
+      const baseEn = String(item?.baseTypeEn || '').trim().toLowerCase()
+      if (!icon || !baseEn || byEn.has(baseEn)) continue
+      const isPlain = !Array.isArray(item?.influences) || item.influences.length === 0
+      if (preferPlain && !isPlain) continue
+      byEn.set(baseEn, icon)
+    }
+  }
+  return byEn
+}
 
 const DEFAULT_FALLBACK_CURRENCY_PRICES = Object.freeze({
   alterationChaos: 0.1,
@@ -399,6 +417,9 @@ export class ValuableBasesService extends EventEmitter {
     })
     const customList = await this.customPresets.list()
     const allPresets = [...customList, ...BUILTIN_ALT_PRESETS]
+    const mapper = getValuableBaseMapper()
+    const ninjaSnapshot = this.lastNinjaSnapshot || await this.ninjaClient.loadLatestCachedSnapshot().catch(() => null)
+    const ninjaIconByEn = buildNinjaBaseIconMap(ninjaSnapshot)
 
     const items = allPresets.map((preset) => {
       const evaluated = estimateAlterationCost({
@@ -410,11 +431,28 @@ export class ValuableBasesService extends EventEmitter {
         targets: preset.targets,
         currencyPrices
       })
+      const baseId = evaluated.base?.id || preset.baseId || ''
+      const localIcon = resolveBaseIconFromMapper(mapper, {
+        baseId,
+        baseNameCn: preset.baseNameCn,
+        baseNameEn: preset.baseNameEn
+      })
+      const baseEnKey = String(
+        preset.baseNameEn
+        || mapper.baseById?.get(baseId)?.en
+        || mapper.baseByCn?.get(String(preset.baseNameCn || '').trim().toLowerCase())?.en
+        || ''
+      ).trim().toLowerCase()
+      const marketIcon = baseEnKey ? (ninjaIconByEn.get(baseEnKey) || '') : ''
+      const icon = localIcon || marketIcon || ''
+      const fallbackIcon = localIcon && marketIcon && localIcon !== marketIcon ? marketIcon : ''
       return {
         ...preset,
         valid: evaluated.valid,
         errors: evaluated.errors || [],
         itemClass: evaluated.base?.itemClass || '',
+        icon,
+        fallbackIcon,
         poolStats: evaluated.poolStats || null,
         resolvedTargets: evaluated.resolvedTargets || [],
         estimate: evaluated.estimate || null

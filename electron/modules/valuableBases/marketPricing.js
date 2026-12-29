@@ -7,6 +7,7 @@ import {
   resolveStatLocalDomain
 } from '../priceCheck/catalogCore.js'
 import { getValuableBaseMapper } from './baseMapper.js'
+import { resolveIconUrl } from '../stashValuation/priceProvider.js'
 
 const INFLUENCE_STAT_ID = Object.freeze(Object.fromEntries(
   PRICE_CHECK_CLASSIC_INFLUENCES.map(({ key, statId }) => [key, statId])
@@ -425,7 +426,12 @@ export function summarizeMarketListings(entries = [], { accountName = '', chaosP
   const samples = []
   const currencyCounts = new Map()
 
+  let itemIcon = ''
+
   for (const entry of entries || []) {
+    if (!itemIcon && entry?.item?.icon) {
+      itemIcon = resolveIconUrl(entry.item.icon)
+    }
     const price = entry?.listing?.price
     const amount = Number(price?.amount)
     const currency = String(price?.currency || '').trim().toLowerCase()
@@ -484,6 +490,7 @@ export function summarizeMarketListings(entries = [], { accountName = '', chaosP
     medianDivine,
     dominantCurrency,
     dominantMedian: dominantAmounts.length ? Number(medianOf(dominantAmounts).toFixed(2)) : null,
+    icon: itemIcon,
     tradeUrl,
     checkedAt: new Date().toISOString(),
     listings: samples.slice(0, 6)

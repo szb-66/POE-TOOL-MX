@@ -118,6 +118,13 @@ export function classifyValuableBaseCategory({ kind = '', itemClass = '', itemTy
 
 let cachedMapper = null
 
+function buildCraftingImageUrl(imageId, imagesMap) {
+  const id = String(imageId || '').trim()
+  if (!id || id === 'placeholder') return ''
+  if (imagesMap && !imagesMap[id]) return ''
+  return `crafting-image://snapshot/${encodeURIComponent(id)}`
+}
+
 function buildMapperFromAssets({
   cnDatasetPath = CN_DATASET_PATH,
   enDatasetPath = EN_DATASET_PATH,
@@ -133,17 +140,33 @@ function buildMapperFromAssets({
   try {
     const cnDs = JSON.parse(fs.readFileSync(cnDatasetPath, 'utf8'))
     const enDs = JSON.parse(fs.readFileSync(enDatasetPath, 'utf8'))
-    const cnById = new Map((cnDs.bases || []).map((base) => [base.id, base]))
+    const cnImages = cnDs?.images && typeof cnDs.images === 'object' ? cnDs.images : null
+    const cnById = new Map()
+    const cnImageByName = new Map()
+    for (const base of cnDs.bases || []) {
+      cnById.set(base.id, base)
+      const iconUrl = buildCraftingImageUrl(base.imageId, cnImages)
+      const cnKey = String(base.name || '').trim().toLowerCase()
+      if (cnKey && iconUrl && !cnImageByName.has(cnKey)) {
+        cnImageByName.set(cnKey, { imageId: base.imageId, icon: iconUrl })
+      }
+    }
 
     for (const enBase of enDs.bases || []) {
       const cnBase = cnById.get(enBase.id)
       const extra = EXTRA_BASE_TRANSLATIONS[enBase.name]
       const cnName = cnBase?.name || extra?.cn || enBase.name
+      const directIcon = buildCraftingImageUrl(cnBase?.imageId, cnImages)
+      const namedImage = !directIcon ? cnImageByName.get(String(cnName || '').trim().toLowerCase()) : null
+      const imageId = directIcon ? cnBase.imageId : (namedImage?.imageId || '')
+      const icon = directIcon || namedImage?.icon || ''
       const entry = {
         baseId: enBase.id,
         en: enBase.name,
         cn: cnName,
         itemClass: enBase.itemClass || cnBase?.itemClass || extra?.itemClass || '',
+        imageId,
+        icon,
         category: classifyValuableBaseCategory({
           itemClass: enBase.itemClass || cnBase?.itemClass || extra?.itemClass || '',
           baseTypeEn: enBase.name
@@ -151,7 +174,32 @@ function buildMapperFromAssets({
       }
       baseById.set(entry.baseId, entry)
       baseByEn.set(entry.en.toLowerCase(), entry)
-      baseByCn.set(entry.cn.toLowerCase(), entry)
+      const cnKey = entry.cn.toLowerCase()
+      if (!baseByCn.has(cnKey) || (!baseByCn.get(cnKey)?.icon && entry.icon)) {
+        baseByCn.set(cnKey, entry)
+      }
+    }
+
+    for (const cnBase of cnDs.bases || []) {
+      if (baseById.has(cnBase.id)) continue
+      const icon = buildCraftingImageUrl(cnBase.imageId, cnImages)
+      const entry = {
+        baseId: cnBase.id,
+        en: cnBase.name,
+        cn: cnBase.name,
+        itemClass: cnBase.itemClass || '',
+        imageId: icon ? cnBase.imageId : '',
+        icon,
+        category: classifyValuableBaseCategory({
+          itemClass: cnBase.itemClass || '',
+          baseTypeEn: cnBase.name
+        })
+      }
+      baseById.set(entry.baseId, entry)
+      const cnKey = entry.cn.toLowerCase()
+      if (!baseByCn.has(cnKey) || (!baseByCn.get(cnKey)?.icon && entry.icon)) {
+        baseByCn.set(cnKey, entry)
+      }
     }
   } catch {
     // 离线资产不可读时回退内置映射表
@@ -214,6 +262,26 @@ export function getValuableBaseMapper(options = null) {
   if (options) return buildMapperFromAssets(options)
   if (!cachedMapper) cachedMapper = buildMapperFromAssets()
   return cachedMapper
+}
+
+export function resolveBaseIconFromMapper(mapper, { baseId = '', baseNameCn = '', baseNameEn = '' } = {}) {
+  if (!mapper) return ''
+  const idKey = String(baseId || '').trim()
+  if (idKey) {
+    const byId = mapper.baseById?.get(idKey)
+    if (byId?.icon) return byId.icon
+  }
+  const enKey = String(baseNameEn || '').trim().toLowerCase()
+  if (enKey) {
+    const byEn = mapper.baseByEn?.get(enKey)
+    if (byEn?.icon) return byEn.icon
+  }
+  const cnKey = String(baseNameCn || '').trim().toLowerCase()
+  if (cnKey) {
+    const byCn = mapper.baseByCn?.get(cnKey)
+    if (byCn?.icon) return byCn.icon
+  }
+  return ''
 }
 
 export function translateInfluenceList(influences = []) {

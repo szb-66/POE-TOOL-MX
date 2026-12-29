@@ -471,3 +471,75 @@ export function buildMarketRefreshFeedback(payload = {}, {
     cooldownSeconds: fallbackCooldownSec
   }
 }
+
+export function buildMarketBaseIconLookup(baseItems = []) {
+  const byId = new Map()
+  const byEn = new Map()
+  const byCn = new Map()
+  const list = Array.isArray(baseItems) ? baseItems : []
+
+  // 优先选择无势力普通底材条目，确保与可改造底材原图一致
+  for (const preferPlain of [true, false]) {
+    for (const item of list) {
+      const icon = String(item?.icon || '').trim()
+      if (!icon) continue
+      const isPlain = !Array.isArray(item?.influences) || item.influences.length === 0
+      if (preferPlain && !isPlain) continue
+
+      const idKey = String(item?.baseId || '').trim()
+      if (idKey && !byId.has(idKey)) byId.set(idKey, icon)
+
+      const enKey = String(item?.baseTypeEn || '').trim().toLowerCase()
+      if (enKey && !byEn.has(enKey)) byEn.set(enKey, icon)
+
+      const cnKey = String(item?.baseTypeCn || '').trim().toLowerCase()
+      if (cnKey && !byCn.has(cnKey)) byCn.set(cnKey, icon)
+    }
+  }
+
+  return { byId, byEn, byCn }
+}
+
+export function resolveAltComboIconCandidates(combo, { marketIconLookup = null, quote = null } = {}) {
+  if (!combo || typeof combo !== 'object') return []
+  const candidates = []
+  const push = (raw) => {
+    const url = String(raw || '').trim()
+    if (url && !candidates.includes(url)) candidates.push(url)
+  }
+
+  push(combo.icon)
+  push(combo.fallbackIcon)
+
+  if (marketIconLookup) {
+    const idKey = String(combo.baseId || '').trim()
+    const enKey = String(combo.baseNameEn || '').trim().toLowerCase()
+    const cnKey = String(combo.baseNameCn || '').trim().toLowerCase()
+    push(idKey ? marketIconLookup.byId?.get(idKey) : '')
+    push(enKey ? marketIconLookup.byEn?.get(enKey) : '')
+    push(cnKey ? marketIconLookup.byCn?.get(cnKey) : '')
+  }
+
+  push(quote?.icon)
+  return candidates
+}
+
+export function resolveAltComboPlaceholderKind(combo) {
+  const itemClass = String(combo?.itemClass || '').trim().toLowerCase()
+  const category = String(combo?.category || '').trim().toLowerCase()
+  const nameEn = String(combo?.baseNameEn || '').trim().toLowerCase()
+
+  if (itemClass.includes('flask') || category === 'flask' || nameEn.includes('flask')) return 'flask'
+  if (category === 'cluster' || itemClass.includes('jewel') || nameEn.includes('cluster jewel')) return 'cluster'
+  if (itemClass === 'wand' || itemClass === 'sceptre' || itemClass === 'staff' || itemClass === 'warstaff') return 'wand'
+  if (itemClass === 'dagger' || itemClass === 'runedagger' || itemClass === 'claw' || itemClass.includes('sword') || itemClass.includes('axe') || itemClass.includes('mace')) return 'dagger'
+  if (itemClass === 'bow' || itemClass === 'quiver' || category === 'bow_quiver') return 'bow'
+  if (itemClass === 'shield') return 'shield'
+  if (itemClass === 'bodyarmour' || itemClass === 'helmet' || itemClass === 'gloves' || itemClass === 'boots' || category === 'armour_shield') return 'armour'
+  if (itemClass === 'amulet' || category === 'amulet') return 'amulet'
+  if (itemClass === 'ring') return 'ring'
+  if (itemClass === 'belt') return 'belt'
+  if (category === 'ring_belt') return nameEn.includes('belt') || nameEn.includes('vise') ? 'belt' : 'ring'
+  if (category === 'caster_weapon') return 'wand'
+  return 'default'
+}

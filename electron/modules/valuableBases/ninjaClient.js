@@ -455,6 +455,46 @@ export class ValuableBasesNinjaClient {
     return null
   }
 
+  async loadLatestCachedSnapshot() {
+    let best = null
+    let bestTs = -1
+    for (const snapshot of this.memoryCache.values()) {
+      if (snapshot && snapshot.version === 1 && Array.isArray(snapshot.items) && snapshot.items.length) {
+        const ts = Number(snapshot.fetchedAt) || 0
+        if (ts >= bestTs) {
+          bestTs = ts
+          best = snapshot
+        }
+      }
+    }
+    if (best) return best
+    if (!this.cacheDir) return null
+    try {
+      const entries = await fs.readdir(this.cacheDir)
+      const candidates = entries.filter((name) => /^valuable-bases-.+\.json$/i.test(name))
+      for (const name of candidates) {
+        try {
+          const parsed = JSON.parse(await fs.readFile(path.join(this.cacheDir, name), 'utf8'))
+          if (parsed && parsed.version === 1 && Array.isArray(parsed.items) && parsed.items.length) {
+            const ts = Number(parsed.fetchedAt) || 0
+            if (ts >= bestTs) {
+              bestTs = ts
+              best = parsed
+            }
+          }
+        } catch {
+          // 忽略单个损坏缓存文件
+        }
+      }
+      if (best?.league) {
+        this.memoryCache.set(String(best.league).trim(), best)
+      }
+    } catch {
+      // 缓存目录不存在或不可读时静默忽略
+    }
+    return best
+  }
+
   async saveCachedSnapshot(league, snapshot) {
     const key = String(league || '').trim()
     if (!key || !snapshot) return
