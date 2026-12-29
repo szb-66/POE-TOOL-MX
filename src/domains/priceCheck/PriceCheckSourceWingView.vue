@@ -111,6 +111,7 @@ async function applyPayload(payload) {
   if (!payload || typeof payload !== 'object') return
   const reqId = Number(payload.requestId)
   if (Number.isSafeInteger(reqId) && reqId > 0) {
+    if (reqId < activeRequestId) return
     activeRequestId = reqId
   }
   expanded.value = Boolean(payload.expanded)

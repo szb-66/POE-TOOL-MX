@@ -582,6 +582,8 @@ test('同窗侧翼 4K/多屏左右避让与主面板宽度持久化严格隔离'
   manager.ready = true
   manager.snapshot = { status: 'ready', itemSource: { matched: true, badgeText: '限定掉落' } }
   manager.presentation = new PriceCheckOverlayPresentation(fakeWindow)
+  const initialDisplay = manager.presentation.beginDisplay()
+  manager.presentation.reveal(initialDisplay.generation, { focus: true })
   manager.ensureWindow = () => false
   manager.startCursorMonitor = () => {}
   // 绑定与 ensureWindow 一致的 will-resize / move / resize 监听
@@ -642,6 +644,240 @@ test('同窗侧翼 4K/多屏左右避让与主面板宽度持久化严格隔离'
 
   manager.destroy()
   assert.equal(wingWin.isDestroyed(), true, 'destroy 必须同步销毁伴随侧翼窗防止孤儿窗')
+})
+
+test('P1-1 伴随侧翼窗生命周期竞态与 P2 回归：Repro A/B/C、过期 sessionId、主窗揭示前不提前弹出、异常销毁复位与单调 requestId', () => {
+  const overlaySource = readFileSync(new URL('../electron/modules/priceCheck/overlay.js', import.meta.url), 'utf8')
+    .replace(/^import[\s\S]*?from ['"][^'"]+['"]\r?\n/gm, '')
+    .replace(/^const moduleDir = .*$/m, "const moduleDir = '.'")
+    .replace('export class', 'class')
+    .replace(/^export \{[^}]+\}\s*$/gm, '')
+
+  let mainBounds = { x: 200, y: 0, width: 560, height: 1040 }
+  let mainVisible = false
+  const mainSent = []
+  const scheduledTimers = []
+  const createdWings = []
+
+  const fakeMainWindow = {
+    webContents: {
+      send: (ch, payload) => mainSent.push({ ch, payload }),
+      setBackgroundThrottling() {},
+      isDestroyed: () => false,
+      isCrashed: () => false,
+      on() {}
+    },
+    isDestroyed: () => false,
+    isVisible: () => mainVisible,
+    getBounds: () => ({ ...mainBounds }),
+    setBounds: (next) => { mainBounds = { ...mainBounds, ...next } },
+    setMinimumSize() {},
+    setMaximumSize() {},
+    setOpacity() {},
+    setFocusable() {},
+    setIgnoreMouseEvents() {},
+    setAlwaysOnTop() {},
+    showInactive() { mainVisible = true },
+    hide() { mainVisible = false },
+    focus() {},
+    on() {},
+    once() {},
+    destroy() { mainVisible = false }
+  }
+
+  class FakeWingWindow {
+    constructor(options = {}) {
+      this.options = options
+      this.bounds = { x: options.x, y: options.y, width: options.width, height: options.height }
+      this.visible = false
+      this.opacity = options.opacity ?? 0
+      this.ignoreMouse = true
+      this.focusable = options.focusable ?? false
+      this.destroyed = false
+      this.webContents = {
+        send() {},
+        setBackgroundThrottling() {},
+        isDestroyed: () => false,
+        isCrashed: () => false,
+        isLoadingMainFrame: () => false,
+        on() {}
+      }
+      createdWings.push(this)
+    }
+    setTitle() {}
+    setAlwaysOnTop() {}
+    setIgnoreMouseEvents(v) { this.ignoreMouse = v }
+    setFocusable(v) { this.focusable = v }
+    setOpacity(v) { this.opacity = v }
+    getBounds() { return { ...this.bounds } }
+    setBounds(next) { this.bounds = { ...this.bounds, ...next } }
+    isVisible() { return this.visible }
+    isDestroyed() { return this.destroyed }
+    showInactive() { this.visible = true }
+    hide() { this.visible = false }
+    loadURL() { return Promise.resolve() }
+    loadFile() { return Promise.resolve() }
+    on() {}
+    destroy() { this.destroyed = true; this.visible = false }
+  }
+
+  const flushTimers = () => {
+    const pending = scheduledTimers.splice(0, scheduledTimers.length)
+    for (const t of pending) {
+      if (!t.cleared) t.fn()
+    }
+  }
+
+  const Manager = vm.runInNewContext(`${overlaySource}\nPriceCheckOverlayManager`, {
+    BrowserWindow: FakeWingWindow,
+    structuredClone,
+    setInterval: () => ({ unref() {} }),
+    clearInterval: () => {},
+    setTimeout: (fn, ms) => {
+      const entry = { fn, ms, cleared: false, unref() {} }
+      scheduledTimers.push(entry)
+      return entry
+    },
+    clearTimeout: (entry) => { if (entry) entry.cleared = true },
+    createLoadAwarePublisher: () => ({ publish: (_wc, fn) => fn(), dispose() {} }),
+    PriceCheckOverlayFocusSession,
+    PRICE_CHECK_OVERLAY_CLOSE_REASONS,
+    PriceCheckOverlaySizeController,
+    loadPriceCheckOverlaySize: () => ({ width: 560 }),
+    savePriceCheckOverlaySize: () => {},
+    PriceCheckOverlayPresentation,
+    getPriceCheckOverlayBounds,
+    getPriceCheckSideWingWindowBounds,
+    cursorInsidePriceCheckZone,
+    PRICE_CHECK_SIDE_WING_WIDTH,
+    PRICE_CHECK_SIDE_WING_GAP,
+    PRICE_CHECK_SIDE_WING_EXTRA_WIDTH,
+    WINDOW_TITLES,
+    createOverlayWindowOptions,
+    lockWindowTitle,
+    screen: {
+      getCursorScreenPoint: () => ({ x: 400, y: 300 }),
+      getDisplayNearestPoint: () => ({ workArea: { x: 0, y: 0, width: 1920, height: 1040 } })
+    }
+  })
+
+  const manager = new Manager()
+  manager.window = fakeMainWindow
+  manager.ready = true
+  manager.rendererMounted = true
+  manager.presentation = new PriceCheckOverlayPresentation(fakeMainWindow)
+  manager.ensureWindow = () => false
+  manager.startCursorMonitor = () => {}
+  manager.scheduleRenderWatchdog = () => {}
+
+  const validSource = { matched: true, badgeText: '限定掉落 · 仪式' }
+
+  // --- 1. 主窗揭示前不早于主窗弹出：pendingShow 期间先 expand + metrics / 350ms 定时器均不提前 showInactive，待主窗揭示后顺带弹出 ---
+  manager.create({ status: 'ready', model: {}, itemSource: validSource }, { reposition: true })
+  assert.equal(manager.presentation.isVisible(), false, '主窗尚未 markRendered，应仍处于未揭示态')
+  const activeSession = manager.sideWingSessionId
+  const pendingRes = manager.setSideWingExpanded(true, { sessionId: activeSession })
+  assert.equal(pendingRes.expanded, true)
+  const wingWin = createdWings.at(-1)
+  assert.ok(wingWin)
+  assert.equal(wingWin.isVisible(), false, '伴随窗揭示前不可见')
+
+  // 伴随窗先回执精确高度（且 350ms 兜底定时器也模拟触发），因为主窗还未揭示，伴随窗绝不得提前弹出！
+  manager.reportSideWingMetrics(wingWin.webContents, { requestId: manager.sideWingRequestId, height: 222 })
+  flushTimers()
+  assert.equal(wingWin.bounds.height, 222)
+  assert.equal(wingWin.isVisible(), false, '主窗未揭示时伴随窗绝不得早于主窗弹出')
+  assert.equal(manager.sideWingPendingReveal, true)
+  assert.equal(manager.sideWingReadyToReveal, true)
+
+  // 主窗完成渲染回执 -> showPreparedWindow 揭示主窗并顺带揭示已就绪伴随窗
+  manager.markRendered(fakeMainWindow.webContents, manager.displayGeneration)
+  assert.equal(manager.presentation.isVisible(), true)
+  assert.equal(wingWin.isVisible(), true, '主窗揭示后应顺带揭示已就绪的伴随窗')
+  assert.equal(wingWin.opacity, 1)
+
+  // --- 2. 过期 sessionId 被拒：主窗活动且有来源，但传入旧 sessionId 直接拒绝并停泊、绝不启动 350ms 定时器 ---
+  scheduledTimers.length = 0
+  const staleRes = manager.setSideWingExpanded(true, { sessionId: activeSession - 1 })
+  assert.equal(staleRes.expanded, false)
+  assert.equal(wingWin.isVisible(), false)
+  assert.equal(scheduledTimers.length, 0, '过期 sessionId 被拒不得启动 350ms 兜底揭示定时器')
+
+  // --- 3. Repro A：close 后迟到 expand + 350ms 定时器绝不产生孤儿伴随窗 ---
+  manager.close(PRICE_CHECK_OVERLAY_CLOSE_REASONS.USER_DISMISS)
+  scheduledTimers.length = 0
+  const afterCloseRes = manager.setSideWingExpanded(true)
+  assert.equal(afterCloseRes.expanded, false)
+  assert.equal(scheduledTimers.length, 0, 'close 后迟到 expand 绝不启动 350ms 定时器')
+  flushTimers()
+  assert.equal(wingWin.isVisible(), false)
+  assert.equal(wingWin.opacity, 0)
+
+  // --- 4. Repro B：prepareForRecapture 强制停泊伴随窗（含主窗不可见但侧翼残留活动态），且之后迟到 expand + 350ms 定时器不复活 ---
+  manager.create({ status: 'ready', model: {}, itemSource: validSource }, { reposition: true })
+  manager.markRendered(fakeMainWindow.webContents, manager.displayGeneration)
+  const sessionBeforeRecapture = manager.sideWingSessionId
+  manager.setSideWingExpanded(true, { sessionId: sessionBeforeRecapture })
+  manager.reportSideWingMetrics(wingWin.webContents, { requestId: manager.sideWingRequestId, height: 260 })
+  assert.equal(wingWin.isVisible(), true)
+
+  manager.prepareForRecapture()
+  assert.equal(wingWin.isVisible(), false)
+  assert.equal(manager.sideWing.expanded, false)
+  assert.equal(manager.sideWingSessionId, sessionBeforeRecapture + 1)
+
+  // 即使主窗已被停泊（wasInteractive=false, wasVisible=false, hadPendingShow=false），若侧翼残留活动标志，prepareForRecapture 也必须强制清理
+  manager.sideWing.expanded = true
+  manager.sideWingPendingReveal = true
+  manager.prepareForRecapture()
+  assert.equal(manager.sideWing.expanded, false)
+  assert.equal(manager.sideWingPendingReveal, false)
+  assert.equal(wingWin.isVisible(), false)
+
+  // prepareForRecapture 之后迟到的 expand（带旧 sessionId 或不带 sessionId）均被拦截，不启 350ms 定时器
+  scheduledTimers.length = 0
+  assert.equal(manager.setSideWingExpanded(true, { sessionId: sessionBeforeRecapture }).expanded, false)
+  assert.equal(manager.setSideWingExpanded(true).expanded, false)
+  assert.equal(scheduledTimers.length, 0, 'prepareForRecapture 后迟到 expand 绝不启动 350ms 定时器')
+  flushTimers()
+  assert.equal(wingWin.isVisible(), false)
+
+  // --- 5. Repro C：无 itemSource 或未鉴定状态时迟到 expand + 350ms 定时器绝不出现 286×360 点击黑洞 ---
+  manager.create({ status: 'ready', model: {}, itemSource: null }, { reposition: true })
+  manager.markRendered(fakeMainWindow.webContents, manager.displayGeneration)
+  scheduledTimers.length = 0
+  const noSourceRes = manager.setSideWingExpanded(true, { sessionId: manager.sideWingSessionId })
+  assert.equal(noSourceRes.expanded, false)
+  assert.equal(scheduledTimers.length, 0, '无 itemSource 时绝不启动 350ms 定时器')
+  flushTimers()
+  assert.equal(wingWin.isVisible(), false)
+
+  manager.update({ status: 'identity-required', itemSource: validSource })
+  assert.equal(manager.hasActiveSideWingSource(), false)
+  assert.equal(manager.setSideWingExpanded(true, { sessionId: manager.sideWingSessionId }).expanded, false)
+  assert.equal(wingWin.isVisible(), false)
+
+  // --- 6. P2-1：destroySideWingWindow 复位 expanded 并通知主窗，防止 .source-pill 卡在激活态 ---
+  manager.create({ status: 'ready', model: {}, itemSource: validSource }, { reposition: true })
+  manager.markRendered(fakeMainWindow.webContents, manager.displayGeneration)
+  manager.setSideWingExpanded(true, { sessionId: manager.sideWingSessionId })
+  assert.equal(manager.sideWing.expanded, true)
+  mainSent.length = 0
+  manager.destroySideWingWindow()
+  assert.equal(manager.sideWing.expanded, false)
+  assert.equal(manager.sideWingWindow, null)
+  assert.equal(mainSent.at(-1)?.ch, 'price-check-overlay-side-wing-state')
+  assert.equal(mainSent.at(-1)?.payload?.expanded, false)
+
+  // --- 7. P2-2 静态校验：前端透传 sessionId、service 透传 sessionId、侧翼视图单调 requestId 防乱序 ---
+  const overlayViewSrc = readFileSync(new URL('../src/domains/priceCheck/PriceCheckOverlayView.vue', import.meta.url), 'utf8')
+  assert.match(overlayViewSrc, /const sessionId = activeSideWingSessionId\.value[\s\S]{0,320}\{\s*sessionId\s*\}/)
+  const serviceSrc = readFileSync(new URL('../electron/modules/priceCheck/service.js', import.meta.url), 'utf8')
+  assert.match(serviceSrc, /setOverlaySideWing[\s\S]{0,420}sessionId/)
+  const wingViewSrc = readFileSync(new URL('../src/domains/priceCheck/PriceCheckSourceWingView.vue', import.meta.url), 'utf8')
+  assert.match(wingViewSrc, /if\s*\(\s*reqId\s*<\s*activeRequestId\s*\)\s*return/)
+
+  manager.destroy()
 })
 
 test('P1-1 回归：点击侧翼 × 收起后，鼠标停在原侧翼区域 160ms 内不误关查价主窗，移入主窗后恢复正常离区监测', () => {

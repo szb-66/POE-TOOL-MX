@@ -928,11 +928,13 @@ async function syncSideWing(expanded) {
     return
   }
   const seq = ++sideWingSyncSeq
+  const sessionId = activeSideWingSessionId.value
   sideWingExpanded.value = target
   try {
     const response = await electronApi.priceCheck.setOverlaySideWing?.({
       expanded: target,
-      autoExpand: autoExpandSourceWing.value
+      autoExpand: autoExpandSourceWing.value,
+      ...(Number.isSafeInteger(sessionId) && sessionId > 0 ? { sessionId } : {})
     })
     if (seq !== sideWingSyncSeq) return
     if (response?.success && response.data) {

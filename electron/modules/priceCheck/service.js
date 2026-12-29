@@ -3660,10 +3660,12 @@ export class PriceCheckService {
     if (typeof this.overlay?.setSideWingExpanded !== 'function') {
       return { expanded: false, side: null, extraWidth: 0, mainWidth: 0 }
     }
+    const hasSessionId = payload?.sessionId !== undefined && payload?.sessionId !== null && payload?.sessionId !== ''
     return this.overlay.setSideWingExpanded(Boolean(payload?.expanded), {
       wingExtraWidth: Number(payload?.wingExtraWidth) || undefined,
       preferredSide: String(payload?.preferredSide || ''),
-      ...(typeof payload?.autoExpand === 'boolean' ? { autoExpand: payload.autoExpand } : {})
+      ...(typeof payload?.autoExpand === 'boolean' ? { autoExpand: payload.autoExpand } : {}),
+      ...(hasSessionId ? { sessionId: Number(payload.sessionId) } : {})
     })
   }
 

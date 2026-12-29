@@ -159,6 +159,7 @@ export class PriceCheckOverlayManager {
     this.sideWingWindow = null
     this.sideWingVisible = false
     this.sideWingPendingReveal = false
+    this.sideWingReadyToReveal = false
     this.sideWingRevealTimer = null
     this.sideWingRequestId = 0
     this.sideWing = {
@@ -193,9 +194,19 @@ export class PriceCheckOverlayManager {
     return this.sideWingWindow.getBounds?.() || null
   }
 
+  hasActiveSideWingSource() {
+    return Boolean(
+      this.snapshot?.itemSource?.matched === true
+      && this.snapshot?.status
+      && this.snapshot.status !== 'idle'
+      && this.snapshot.status !== 'identity-required'
+    )
+  }
+
   parkSideWingWindow({ resetState = true } = {}) {
     this.clearSideWingRevealTimer()
     this.sideWingPendingReveal = false
+    this.sideWingReadyToReveal = false
     this.sideWingRequestId += 1
     this.sideWingPublisher.dispose()
     if (resetState) {
@@ -222,22 +233,33 @@ export class PriceCheckOverlayManager {
     }
   }
 
-  destroySideWingWindow() {
+  destroySideWingWindow({ notify = true } = {}) {
     this.clearSideWingRevealTimer()
     this.sideWingPendingReveal = false
+    this.sideWingReadyToReveal = false
     this.sideWingVisible = false
     this.sideWingRequestId += 1
     this.sideWingPublisher.dispose()
+    const wasExpanded = Boolean(this.sideWing.expanded)
+    this.sideWing = {
+      ...this.sideWing,
+      expanded: false,
+      side: null,
+      extraWidth: 0
+    }
     const win = this.sideWingWindow
     this.sideWingWindow = null
     if (win && !win.isDestroyed?.()) {
       try { win.destroy?.() } catch { /* 忽略已销毁侧翼清理异常 */ }
     }
+    if (notify && wasExpanded) {
+      this.publishOverlaySideWingState()
+    }
   }
 
   ensureSideWingWindow(bounds) {
     if (this.sideWingWindow && !this.isWindowHealthy(this.sideWingWindow)) {
-      this.destroySideWingWindow()
+      this.destroySideWingWindow({ notify: false })
     }
     if (this.sideWingWindow && !this.sideWingWindow.isDestroyed?.()) return false
     if (typeof BrowserWindow !== 'function') return false
@@ -324,11 +346,7 @@ export class PriceCheckOverlayManager {
     const mainBounds = this.isWindowHealthy(this.window) ? this.window.getBounds?.() : null
     const area = mainBounds ? this.resolveMainArea(mainBounds) : null
     const maxHeight = Math.max(120, Math.round(Number(area?.height) || 1040))
-    const hasSource = Boolean(
-      this.snapshot?.itemSource?.matched === true
-      && this.snapshot?.status !== 'idle'
-      && this.snapshot?.status !== 'identity-required'
-    )
+    const hasSource = this.hasActiveSideWingSource()
     return {
       expanded: Boolean(this.sideWing.expanded && hasSource),
       side: this.sideWing.side === 'left' ? 'left' : 'right',
@@ -365,9 +383,27 @@ export class PriceCheckOverlayManager {
   }
 
   revealSideWingWindow() {
-    if (!this.sideWing.expanded || !this.isWindowHealthy(this.sideWingWindow)) return false
+    if (!this.sideWing.expanded || !this.isWindowHealthy(this.sideWingWindow)) {
+      this.clearSideWingRevealTimer()
+      this.sideWingPendingReveal = false
+      this.sideWingReadyToReveal = false
+      return false
+    }
+    if (!this.isActiveSession() || !this.hasActiveSideWingSource()) {
+      this.parkSideWingWindow({ resetState: true })
+      this.publishOverlaySideWingState()
+      return false
+    }
+    if (!this.presentation?.isVisible?.()) {
+      // 活动会话但主窗尚未完成首次揭示：保持 pending，待 showPreparedWindow() 揭示主窗后再顺带揭示伴随窗，绝不早于主窗弹出。
+      this.clearSideWingRevealTimer()
+      this.sideWingPendingReveal = true
+      this.sideWingReadyToReveal = true
+      return false
+    }
     this.clearSideWingRevealTimer()
     this.sideWingPendingReveal = false
+    this.sideWingReadyToReveal = false
     this.sideWingWindow.setFocusable?.(false)
     this.sideWingWindow.setIgnoreMouseEvents?.(false)
     this.sideWingWindow.setOpacity?.(1)
@@ -439,6 +475,11 @@ export class PriceCheckOverlayManager {
   reportSideWingMetrics(sender, payload = {}) {
     if (!this.isWindowHealthy(this.sideWingWindow) || this.sideWingWindow.webContents !== sender) return false
     if (!this.sideWing.expanded) return false
+    if (!this.isActiveSession() || !this.hasActiveSideWingSource()) {
+      this.parkSideWingWindow({ resetState: true })
+      this.publishOverlaySideWingState()
+      return false
+    }
     if (payload?.requestId !== undefined && payload?.requestId !== null) {
       const reqId = Number(payload.requestId)
       if (!Number.isSafeInteger(reqId) || reqId !== this.sideWingRequestId) {
@@ -451,6 +492,7 @@ export class PriceCheckOverlayManager {
       this.syncSideWingWindowBounds({ heightOverride: measuredHeight })
     }
     if (this.sideWingPendingReveal) {
+      this.sideWingReadyToReveal = true
       this.revealSideWingWindow()
     }
     return true
@@ -475,7 +517,7 @@ export class PriceCheckOverlayManager {
     this.clearRenderWatchdog()
     this.stopCursorMonitor()
     this.statePublisher.dispose()
-    this.destroySideWingWindow()
+    this.destroySideWingWindow({ notify: false })
     this.window = null
     this.presentation = null
     this.ready = false
@@ -619,7 +661,7 @@ export class PriceCheckOverlayManager {
       this.sizeController.flush()
       this.clearRenderWatchdog()
       this.stopCursorMonitor()
-      this.destroySideWingWindow()
+      this.destroySideWingWindow({ notify: false })
       this.window = null
       this.presentation = null
       this.ready = false
@@ -727,6 +769,9 @@ export class PriceCheckOverlayManager {
       this.clearRenderWatchdog()
     }
     this.startCursorMonitor(cursor)
+    if (this.sideWing.expanded && this.sideWingPendingReveal && this.sideWingReadyToReveal) {
+      this.revealSideWingWindow()
+    }
   }
 
   isActiveSession() {
@@ -749,7 +794,19 @@ export class PriceCheckOverlayManager {
     const wasInteractive = Boolean(this.presentation?.isInteractive?.())
     const wasVisible = Boolean(this.presentation?.isVisible?.())
     const hadPendingShow = Boolean(this.pendingShowCursor)
+    const hasSideWingActivity = Boolean(
+      this.sideWing.expanded
+      || this.sideWingVisible
+      || this.sideWingPendingReveal
+      || this.sideWingWindow?.isVisible?.()
+    )
     if (!wasInteractive && !wasVisible && !hadPendingShow) {
+      if (hasSideWingActivity) {
+        this.parkSideWingWindow({ resetState: true })
+        this.sideWingCollapseGraceUntil = 0
+        this.sideWingSessionId += 1
+        this.publishOverlaySideWingState()
+      }
       return { hidOverlay: false, wasInteractive: false }
     }
     this.focusSession.reset()
@@ -945,8 +1002,13 @@ export class PriceCheckOverlayManager {
     this.snapshot = { ...this.snapshot, ...next }
     this.snapshotVersion += 1
     this.publish()
-    if (this.sideWing.expanded && this.isWindowHealthy(this.sideWingWindow)) {
-      this.publishSideWingState()
+    if (this.sideWing.expanded) {
+      if (!this.hasActiveSideWingSource()) {
+        this.parkSideWingWindow({ resetState: true })
+        this.publishOverlaySideWingState()
+      } else if (this.isWindowHealthy(this.sideWingWindow)) {
+        this.publishSideWingState()
+      }
     }
   }
 
@@ -964,7 +1026,7 @@ export class PriceCheckOverlayManager {
     })
   }
 
-  setSideWingExpanded(expanded, { wingExtraWidth, preferredSide = '', autoExpand } = {}) {
+  setSideWingExpanded(expanded, { wingExtraWidth, preferredSide = '', autoExpand, sessionId } = {}) {
     if (typeof autoExpand === 'boolean') {
       this.sideWing.autoExpand = autoExpand
     }
@@ -991,6 +1053,19 @@ export class PriceCheckOverlayManager {
         this.cursorOutsideSince = 0
         this.sideWingCollapseGraceUntil = Date.now() + SIDE_WING_COLLAPSE_GRACE_MS
       }
+      this.publishOverlaySideWingState()
+      return { ...this.sideWing }
+    }
+
+    // 展开前严格门禁：拒绝过期 sessionId、非活动会话或无有效物品来源的迟到展开，绝不启动 350ms 兜底揭示定时器。
+    const hasExplicitSessionId = sessionId !== undefined && sessionId !== null && sessionId !== ''
+    const parsedSessionId = hasExplicitSessionId ? Number(sessionId) : null
+    const sessionStale = hasExplicitSessionId
+      && (!Number.isSafeInteger(parsedSessionId) || parsedSessionId !== this.sideWingSessionId)
+    if (sessionStale || !this.isActiveSession() || !this.hasActiveSideWingSource()) {
+      this.parkSideWingWindow({ resetState: true })
+      this.sideWing.mainWidth = currentBounds.width
+      this.sideWing.preferredSide = ''
       this.publishOverlaySideWingState()
       return { ...this.sideWing }
     }
@@ -1033,12 +1108,14 @@ export class PriceCheckOverlayManager {
         height: next.height
       })
       this.sideWingPendingReveal = !this.sideWingVisible
+      this.sideWingReadyToReveal = this.sideWingVisible
       this.publishSideWingState()
       this.clearSideWingRevealTimer()
       if (this.sideWingPendingReveal) {
         const timer = safeSetTimeout(() => {
           if (this.sideWingRevealTimer === timer) this.sideWingRevealTimer = null
           if (this.sideWing.expanded && this.sideWingRequestId === requestId && this.sideWingPendingReveal) {
+            this.sideWingReadyToReveal = true
             this.revealSideWingWindow()
           }
         }, SIDE_WING_REVEAL_FALLBACK_MS)
@@ -1128,7 +1205,7 @@ export class PriceCheckOverlayManager {
     this.immediateRevealPending = false
     this.pendingShowCursor = null
     this.hotkeyCursor = null
-    this.destroySideWingWindow()
+    this.destroySideWingWindow({ notify: false })
     this.sideWing = {
       expanded: false,
       side: null,
