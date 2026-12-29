@@ -3,9 +3,9 @@
     class="overlay-frame"
     :class="{
       preview: props.previewMode,
-      'has-side-wing': sideWingVisible,
-      'wing-left': sideWingSide === 'left',
-      'wing-right': sideWingSide !== 'left'
+      'has-side-wing': props.previewMode && sideWingVisible,
+      'wing-left': props.previewMode && sideWingSide === 'left',
+      'wing-right': !props.previewMode || sideWingSide !== 'left'
     }"
   >
   <div ref="overlayShellRef" class="overlay-shell" :class="{ preview: props.previewMode, 'game-text-english': state?.model?.presentation?.language === 'en' }" @pointerdown="handleGlobalPointerDown">
@@ -726,7 +726,7 @@
     </div>
   </div>
   <PriceCheckSourceWing
-    v-if="sideWingVisible"
+    v-if="props.previewMode && sideWingVisible"
     class="overlay-side-wing"
     :item-source="currentItemSource"
     :side="sideWingSide"
@@ -858,6 +858,7 @@ const queryOptions = reactive({
 })
 let removeListener
 let removeSettingsListener
+let removeSideWingStateListener
 let settingsRevision = 0
 let renderGeneration = 0
 let activeDisplayGeneration = null
@@ -929,12 +930,18 @@ async function syncSideWing(expanded) {
   const seq = ++sideWingSyncSeq
   sideWingExpanded.value = target
   try {
-    const response = await electronApi.priceCheck.setOverlaySideWing?.({ expanded: target })
+    const response = await electronApi.priceCheck.setOverlaySideWing?.({
+      expanded: target,
+      autoExpand: autoExpandSourceWing.value
+    })
     if (seq !== sideWingSyncSeq) return
     if (response?.success && response.data) {
       sideWingExpanded.value = Boolean(response.data.expanded && currentItemSource.value)
       if (response.data.side === 'left' || response.data.side === 'right') {
         sideWingSide.value = response.data.side
+      }
+      if (typeof response.data.autoExpand === 'boolean') {
+        autoExpandSourceWing.value = response.data.autoExpand
       }
     }
   } catch {
@@ -957,6 +964,9 @@ function setAutoExpandSourceWing(enabled) {
   try {
     serverStorage.setItem(SOURCE_WING_AUTO_EXPAND_STORAGE_KEY, next ? '1' : '0')
   } catch { /* ignore storage quota failure */ }
+  if (!props.previewMode) {
+    void electronApi.priceCheck.setSideWingAutoExpand?.(next)
+  }
   if (next && currentItemSource.value?.autoExpandEligible !== false && currentItemSource.value && !sideWingExpanded.value) {
     void syncSideWing(true)
   }
@@ -2348,6 +2358,18 @@ onMounted(() => {
       if (snapshot.dcRate) state.value.dcRate = snapshot.dcRate
     }
   })
+  removeSideWingStateListener = electronApi.priceCheck.onOverlaySideWingState?.((wingState) => {
+    if (!wingState || typeof wingState !== 'object') return
+    if (typeof wingState.expanded === 'boolean') {
+      sideWingExpanded.value = Boolean(wingState.expanded && currentItemSource.value)
+    }
+    if (wingState.side === 'left' || wingState.side === 'right') {
+      sideWingSide.value = wingState.side
+    }
+    if (typeof wingState.autoExpand === 'boolean') {
+      autoExpandSourceWing.value = wingState.autoExpand
+    }
+  })
   void load()
 })
 onUnmounted(() => {
@@ -2360,6 +2382,7 @@ onUnmounted(() => {
   distributionController.reset()
   removeListener?.()
   removeSettingsListener?.()
+  removeSideWingStateListener?.()
 })
 </script>
 

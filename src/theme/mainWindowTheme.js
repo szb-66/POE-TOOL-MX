@@ -16,6 +16,7 @@ export const BUSINESS_OVERLAY_ROUTES = Object.freeze([
   '/chaos-recipe-overlay',
   '/chaos-recipe-control-overlay',
   '/price-check-overlay',
+  '/price-check-source-wing',
   '/map-tracker-overlay',
   '/atlas-tree-overlay'
 ])

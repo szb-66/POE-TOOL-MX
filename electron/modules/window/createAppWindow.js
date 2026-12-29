@@ -19,6 +19,7 @@ export const MAIN_WINDOW_TITLE = '流放助手'
 export const WINDOW_TITLES = Object.freeze({
   MAIN: MAIN_WINDOW_TITLE,
   PRICE_CHECK_OVERLAY: '流放助手 - 查价悬浮窗',
+  PRICE_CHECK_SOURCE_WING_OVERLAY: '流放助手 - 物品来源侧翼悬浮窗',
   STORY_OVERLAY: '流放助手 - 剧情悬浮窗',
   CRAFTING_OVERLAY: '流放助手 - 制作悬浮窗',
   BAG_STASH_OVERLAY: '流放助手 - 背包入库悬浮窗',

@@ -3,9 +3,12 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import {
   PRICE_CHECK_SIDE_WING_EXTRA_WIDTH,
+  PRICE_CHECK_SIDE_WING_GAP,
+  PRICE_CHECK_SIDE_WING_WIDTH,
   cursorInsideBounds,
+  cursorInsidePriceCheckZone,
   getPriceCheckOverlayBounds,
-  getPriceCheckOverlayWingBounds,
+  getPriceCheckSideWingWindowBounds,
   hasLeftPriceCheckIntent
 } from './overlayPosition.js'
 import { PriceCheckOverlaySizeController } from './overlaySize.js'
@@ -16,6 +19,7 @@ import {
   createOverlayWindowOptions,
   lockWindowTitle
 } from '../window/createAppWindow.js'
+import { setWindowVisibilityImmediately } from '../window/transitions.js'
 import { PriceCheckOverlayPresentation } from './presentation.js'
 import {
   PRICE_CHECK_OVERLAY_CLOSE_REASONS,
@@ -26,6 +30,8 @@ const moduleDir = path.dirname(fileURLToPath(import.meta.url))
 const CURSOR_POLL_MS = 80
 const CURSOR_LEAVE_DELAY_MS = 160
 const SIDE_WING_COLLAPSE_GRACE_MS = 900
+const SIDE_WING_REVEAL_FALLBACK_MS = 350
+const DEFAULT_SIDE_WING_HEIGHT = 360
 const NATIVE_PRIME_DELAY_MS = 16
 const RENDER_HANDSHAKE_TIMEOUT_MS = 1500
 
@@ -45,29 +51,63 @@ function lockPriceCheckOverlayHeight(window, area) {
   window.setMinimumSize?.(1, height)
 }
 
-function resolveOverlayWingBoundsFallback(options) {
-  if (typeof getPriceCheckOverlayWingBounds === 'function') {
-    return getPriceCheckOverlayWingBounds(options)
+function resolveSideWingWindowBoundsFallback(options) {
+  if (typeof getPriceCheckSideWingWindowBounds === 'function') {
+    return getPriceCheckSideWingWindowBounds(options)
   }
-  const { mainBounds = {}, workArea = {}, expanded = false } = options || {}
+  const { mainBounds = {}, workArea = {} } = options || {}
   const areaX = Math.round(Number(workArea.x) || 0)
   const areaY = Math.round(Number(workArea.y) || 0)
   const areaWidth = Math.max(1, Math.round(Number(workArea.width) || 1920))
   const areaHeight = Math.max(1, Math.round(Number(workArea.height) || 1040))
-  const mainWidth = Math.min(Math.max(1, Math.round(Number(mainBounds.width) || 560)), areaWidth)
-  const mainX = Math.round(Math.max(areaX, Math.min(Number(mainBounds.x) || areaX, areaX + areaWidth - mainWidth)))
-  if (!expanded) {
-    return { x: mainX, y: areaY, width: mainWidth, height: areaHeight, wingSide: null, wingExtraWidth: 0, mainWidth }
+  const mainX = Number.isFinite(Number(mainBounds.x)) ? Math.round(Number(mainBounds.x)) : areaX
+  const mainY = Number.isFinite(Number(mainBounds.y)) ? Math.round(Number(mainBounds.y)) : areaY
+  const mainWidth = Math.max(1, Math.round(Number(mainBounds.width) || 560))
+  const defaultWidth = typeof PRICE_CHECK_SIDE_WING_WIDTH === 'number' ? PRICE_CHECK_SIDE_WING_WIDTH : 286
+  const defaultGap = typeof PRICE_CHECK_SIDE_WING_GAP === 'number' ? PRICE_CHECK_SIDE_WING_GAP : 8
+  const width = Math.min(areaWidth, Math.max(120, Math.round(Number(options?.wingWidth) > 0 ? Number(options.wingWidth) : defaultWidth)))
+  const gap = Math.max(0, Math.round(Number.isFinite(Number(options?.wingGap)) ? Number(options.wingGap) : defaultGap))
+  const needed = width + gap
+  const availableRight = (areaX + areaWidth) - (mainX + mainWidth)
+  const availableLeft = mainX - areaX
+  const preferredSide = options?.preferredSide || ''
+  let wingSide = 'right'
+  if (preferredSide === 'right' && availableRight >= needed) wingSide = 'right'
+  else if (preferredSide === 'left' && availableLeft >= needed) wingSide = 'left'
+  else if (availableRight >= needed) wingSide = 'right'
+  else if (availableLeft >= needed) wingSide = 'left'
+  else wingSide = availableRight >= availableLeft ? 'right' : 'left'
+  const desiredX = wingSide === 'left' ? mainX - gap - width : mainX + mainWidth + gap
+  const x = Math.round(Math.max(areaX, Math.min(desiredX, areaX + areaWidth - width)))
+  const height = Math.max(Math.min(80, areaHeight), Math.min(areaHeight, Math.round(Number(options?.wingHeight) > 0 ? Number(options.wingHeight) : DEFAULT_SIDE_WING_HEIGHT)))
+  const y = Math.round(Math.max(areaY, Math.min(mainY, areaY + areaHeight - height)))
+  return { x, y, width, height, wingSide, wingExtraWidth: width + gap, mainWidth }
+}
+
+function isCursorInsidePriceCheckZoneFallback(cursor, mainBounds, wingBounds) {
+  if (typeof cursorInsidePriceCheckZone === 'function') {
+    return cursorInsidePriceCheckZone(cursor, mainBounds, wingBounds)
   }
-  const extra = Math.max(0, Math.round(Number(options?.wingExtraWidth) || 294))
-  const totalWidth = Math.min(areaWidth, mainWidth + extra)
-  const effectiveExtra = Math.max(0, totalWidth - mainWidth)
-  const rightSpace = (areaX + areaWidth) - (mainX + mainWidth)
-  const leftSpace = mainX - areaX
-  const wingSide = rightSpace >= effectiveExtra ? 'right' : (leftSpace >= effectiveExtra ? 'left' : (rightSpace >= leftSpace ? 'right' : 'left'))
-  const desiredX = wingSide === 'left' ? mainX - effectiveExtra : mainX
-  const clampedX = Math.round(Math.max(areaX, Math.min(desiredX, areaX + areaWidth - totalWidth)))
-  return { x: clampedX, y: areaY, width: totalWidth, height: areaHeight, wingSide, wingExtraWidth: effectiveExtra, mainWidth }
+  if (cursorInsideBounds(cursor, mainBounds)) return true
+  if (!wingBounds) return false
+  if (cursorInsideBounds(cursor, wingBounds)) return true
+  const bridgeMinX = Math.min(mainBounds.x, wingBounds.x)
+  const bridgeMaxX = Math.max(mainBounds.x + mainBounds.width, wingBounds.x + wingBounds.width)
+  return cursor.x >= bridgeMinX && cursor.x <= bridgeMaxX && cursor.y >= wingBounds.y && cursor.y <= wingBounds.y + wingBounds.height
+}
+
+function setSideWingVisibility(win, visible, commandLine) {
+  if (!win || win.isDestroyed?.()) return
+  if (typeof setWindowVisibilityImmediately === 'function') {
+    setWindowVisibilityImmediately(win, visible, commandLine)
+    return
+  }
+  if (visible) {
+    win.setAlwaysOnTop?.(true, 'screen-saver')
+    win.showInactive?.()
+  } else {
+    win.hide?.()
+  }
 }
 
 export class PriceCheckOverlayManager {
@@ -111,12 +151,309 @@ export class PriceCheckOverlayManager {
     this.pendingFocusRestore = null
     this.focusSession = focusSession || new PriceCheckOverlayFocusSession()
     this.statePublisher = createLoadAwarePublisher()
+    this.sideWingPublisher = createLoadAwarePublisher()
     this.sizeController = sizeController || new PriceCheckOverlaySizeController({
       load: loadPriceCheckOverlaySize,
       save: savePriceCheckOverlaySize
     })
-    this.sideWing = { expanded: false, side: null, extraWidth: 0, mainWidth: null }
+    this.sideWingWindow = null
+    this.sideWingVisible = false
+    this.sideWingPendingReveal = false
+    this.sideWingRevealTimer = null
+    this.sideWingRequestId = 0
+    this.sideWing = {
+      expanded: false,
+      side: null,
+      extraWidth: 0,
+      mainWidth: null,
+      height: DEFAULT_SIDE_WING_HEIGHT,
+      autoExpand: false,
+      preferredSide: ''
+    }
     this.programmaticResize = false
+  }
+
+  clearSideWingRevealTimer() {
+    safeClearTimeout(this.sideWingRevealTimer)
+    this.sideWingRevealTimer = null
+  }
+
+  isSideWingFocused() {
+    if (!this.isWindowHealthy(this.sideWingWindow)) return false
+    if (this.sideWingWindow.isFocused?.()) return true
+    if (typeof BrowserWindow !== 'undefined' && typeof BrowserWindow.getFocusedWindow === 'function') {
+      return BrowserWindow.getFocusedWindow() === this.sideWingWindow
+    }
+    return false
+  }
+
+  getActiveSideWingBounds() {
+    if (!this.sideWing.expanded || !this.isWindowHealthy(this.sideWingWindow)) return null
+    if (!this.sideWingVisible && !this.sideWingPendingReveal && !this.sideWingWindow.isVisible?.()) return null
+    return this.sideWingWindow.getBounds?.() || null
+  }
+
+  parkSideWingWindow({ resetState = true } = {}) {
+    this.clearSideWingRevealTimer()
+    this.sideWingPendingReveal = false
+    this.sideWingRequestId += 1
+    this.sideWingPublisher.dispose()
+    if (resetState) {
+      this.sideWing = {
+        ...this.sideWing,
+        expanded: false,
+        side: null,
+        extraWidth: 0
+      }
+    }
+    if (this.isWindowHealthy(this.sideWingWindow)) {
+      this.sideWingWindow.setOpacity?.(0)
+      this.sideWingWindow.setIgnoreMouseEvents?.(true)
+      this.sideWingWindow.setFocusable?.(false)
+      if (this.sideWingVisible || this.sideWingWindow.isVisible?.()) {
+        setSideWingVisibility(this.sideWingWindow, false, this.commandLine)
+      }
+      this.sideWingVisible = false
+      try {
+        this.sideWingWindow.webContents.send('price-check-side-wing-update', this.buildSideWingPayload())
+      } catch { /* 伴随侧翼渲染进程不可用时忽略 */ }
+    } else {
+      this.sideWingVisible = false
+    }
+  }
+
+  destroySideWingWindow() {
+    this.clearSideWingRevealTimer()
+    this.sideWingPendingReveal = false
+    this.sideWingVisible = false
+    this.sideWingRequestId += 1
+    this.sideWingPublisher.dispose()
+    const win = this.sideWingWindow
+    this.sideWingWindow = null
+    if (win && !win.isDestroyed?.()) {
+      try { win.destroy?.() } catch { /* 忽略已销毁侧翼清理异常 */ }
+    }
+  }
+
+  ensureSideWingWindow(bounds) {
+    if (this.sideWingWindow && !this.isWindowHealthy(this.sideWingWindow)) {
+      this.destroySideWingWindow()
+    }
+    if (this.sideWingWindow && !this.sideWingWindow.isDestroyed?.()) return false
+    if (typeof BrowserWindow !== 'function') return false
+    const wingTitle = WINDOW_TITLES?.PRICE_CHECK_SOURCE_WING_OVERLAY || '流放助手 - 物品来源侧翼悬浮窗'
+    const preloadPath = typeof path !== 'undefined' && typeof moduleDir === 'string'
+      ? path.resolve(moduleDir, '../../preload.cjs')
+      : ''
+    const wingWindow = new BrowserWindow(createOverlayWindowOptions({
+      x: bounds.x,
+      y: bounds.y,
+      width: bounds.width,
+      height: bounds.height,
+      frame: false,
+      transparent: true,
+      backgroundColor: '#00000000',
+      alwaysOnTop: true,
+      skipTaskbar: true,
+      resizable: false,
+      show: false,
+      opacity: 0,
+      focusable: false,
+      webPreferences: {
+        preload: preloadPath,
+        nodeIntegration: false,
+        contextIsolation: true,
+        webSecurity: true
+      }
+    }, { title: wingTitle }))
+    lockWindowTitle(wingWindow, wingTitle)
+    this.sideWingWindow = wingWindow
+    this.sideWingVisible = false
+    wingWindow.setAlwaysOnTop?.(true, 'screen-saver')
+    wingWindow.setIgnoreMouseEvents?.(true)
+    wingWindow.webContents?.setBackgroundThrottling?.(false)
+    wingWindow.on?.('closed', () => {
+      if (this.sideWingWindow !== wingWindow) return
+      this.clearSideWingRevealTimer()
+      this.sideWingWindow = null
+      this.sideWingVisible = false
+      this.sideWingPendingReveal = false
+      this.sideWingPublisher.dispose()
+      if (this.sideWing.expanded) {
+        this.sideWing = { ...this.sideWing, expanded: false, side: null, extraWidth: 0 }
+        this.publishOverlaySideWingState()
+      }
+    })
+    wingWindow.on?.('hide', () => {
+      if (this.sideWingWindow === wingWindow) this.sideWingVisible = false
+    })
+    wingWindow.webContents?.on?.('render-process-gone', () => {
+      if (this.sideWingWindow === wingWindow) this.destroySideWingWindow()
+    })
+    wingWindow.webContents?.on?.('unresponsive', () => {
+      if (this.sideWingWindow === wingWindow) this.destroySideWingWindow()
+    })
+    wingWindow.webContents?.on?.('did-fail-load', (_event, errorCode, _errorDescription, _validatedURL, isMainFrame = true) => {
+      if (isMainFrame !== false && Number(errorCode) !== -3 && this.sideWingWindow === wingWindow) {
+        this.destroySideWingWindow()
+      }
+    })
+    const devServerUrl = typeof process !== 'undefined' ? process.env?.VITE_DEV_SERVER_URL : ''
+    if (typeof process !== 'undefined' && process.env?.NODE_ENV === 'development' && devServerUrl) {
+      void wingWindow.loadURL?.(`${devServerUrl}#/price-check-source-wing`)
+    } else if (typeof path !== 'undefined' && typeof moduleDir === 'string') {
+      void wingWindow.loadFile?.(path.resolve(moduleDir, '../../../dist/index.html'), { hash: '/price-check-source-wing' })
+    }
+    return true
+  }
+
+  resolveMainArea(mainBounds) {
+    const centerPoint = {
+      x: Math.round(mainBounds.x + mainBounds.width / 2),
+      y: Math.round(mainBounds.y + mainBounds.height / 2)
+    }
+    return screen.getDisplayNearestPoint(centerPoint)?.workArea || {
+      x: mainBounds.x,
+      y: mainBounds.y,
+      width: mainBounds.width,
+      height: mainBounds.height
+    }
+  }
+
+  buildSideWingPayload() {
+    const mainBounds = this.isWindowHealthy(this.window) ? this.window.getBounds?.() : null
+    const area = mainBounds ? this.resolveMainArea(mainBounds) : null
+    const maxHeight = Math.max(120, Math.round(Number(area?.height) || 1040))
+    const hasSource = Boolean(
+      this.snapshot?.itemSource?.matched === true
+      && this.snapshot?.status !== 'idle'
+      && this.snapshot?.status !== 'identity-required'
+    )
+    return {
+      expanded: Boolean(this.sideWing.expanded && hasSource),
+      side: this.sideWing.side === 'left' ? 'left' : 'right',
+      itemSource: hasSource ? structuredClone(this.snapshot.itemSource) : null,
+      autoExpand: Boolean(this.sideWing.autoExpand),
+      maxHeight,
+      sessionId: this.sideWingSessionId,
+      requestId: this.sideWingRequestId
+    }
+  }
+
+  publishSideWingState() {
+    if (!this.isWindowHealthy(this.sideWingWindow)) return
+    const wingWindow = this.sideWingWindow
+    const payload = this.buildSideWingPayload()
+    this.sideWingPublisher.publish(wingWindow.webContents, () => {
+      if (this.sideWingWindow === wingWindow && this.isWindowHealthy(wingWindow)) {
+        wingWindow.webContents.send('price-check-side-wing-update', payload)
+      }
+    })
+  }
+
+  publishOverlaySideWingState() {
+    if (!this.isWindowHealthy(this.window)) return
+    try {
+      this.window.webContents.send('price-check-overlay-side-wing-state', {
+        expanded: Boolean(this.sideWing.expanded),
+        side: this.sideWing.side,
+        extraWidth: this.sideWing.extraWidth,
+        mainWidth: this.sideWing.mainWidth,
+        autoExpand: Boolean(this.sideWing.autoExpand)
+      })
+    } catch { /* 主查价渲染进程不可用时忽略 */ }
+  }
+
+  revealSideWingWindow() {
+    if (!this.sideWing.expanded || !this.isWindowHealthy(this.sideWingWindow)) return false
+    this.clearSideWingRevealTimer()
+    this.sideWingPendingReveal = false
+    this.sideWingWindow.setFocusable?.(false)
+    this.sideWingWindow.setIgnoreMouseEvents?.(false)
+    this.sideWingWindow.setOpacity?.(1)
+    this.sideWingWindow.setAlwaysOnTop?.(true, 'screen-saver')
+    if (!this.sideWingVisible || !this.sideWingWindow.isVisible?.()) {
+      setSideWingVisibility(this.sideWingWindow, true, this.commandLine)
+      this.sideWingVisible = true
+    }
+    return true
+  }
+
+  syncSideWingWindowBounds({ heightOverride = null, preferredSide = this.sideWing.preferredSide } = {}) {
+    if (!this.sideWing.expanded || !this.isWindowHealthy(this.window)) return null
+    const currentBounds = this.window.getBounds?.()
+    if (!currentBounds) return null
+    const area = this.resolveMainArea(currentBounds)
+    const defaultWidth = typeof PRICE_CHECK_SIDE_WING_WIDTH === 'number' ? PRICE_CHECK_SIDE_WING_WIDTH : 286
+    const defaultGap = typeof PRICE_CHECK_SIDE_WING_GAP === 'number' ? PRICE_CHECK_SIDE_WING_GAP : 8
+    const wingHeight = Number(heightOverride) > 0
+      ? Math.round(Number(heightOverride))
+      : (Number(this.sideWing.height) > 0 ? this.sideWing.height : DEFAULT_SIDE_WING_HEIGHT)
+    const next = resolveSideWingWindowBoundsFallback({
+      mainBounds: currentBounds,
+      workArea: area,
+      wingWidth: defaultWidth,
+      wingGap: defaultGap,
+      wingHeight,
+      preferredSide
+    })
+    const sideChanged = this.sideWing.side !== next.wingSide
+    this.sideWing = {
+      ...this.sideWing,
+      side: next.wingSide,
+      extraWidth: next.wingExtraWidth,
+      mainWidth: currentBounds.width,
+      height: next.height
+    }
+    if (this.isWindowHealthy(this.sideWingWindow)) {
+      this.sideWingWindow.setBounds?.({
+        x: next.x,
+        y: next.y,
+        width: next.width,
+        height: next.height
+      })
+    }
+    if (sideChanged) {
+      this.publishSideWingState()
+      this.publishOverlaySideWingState()
+    }
+    return next
+  }
+
+  getSideWingState() {
+    return this.buildSideWingPayload()
+  }
+
+  setSideWingAutoExpand(enabled) {
+    this.sideWing = {
+      ...this.sideWing,
+      autoExpand: Boolean(enabled)
+    }
+    this.publishOverlaySideWingState()
+    if (this.isWindowHealthy(this.sideWingWindow)) {
+      this.publishSideWingState()
+    }
+    return { autoExpand: this.sideWing.autoExpand }
+  }
+
+  reportSideWingMetrics(sender, payload = {}) {
+    if (!this.isWindowHealthy(this.sideWingWindow) || this.sideWingWindow.webContents !== sender) return false
+    if (!this.sideWing.expanded) return false
+    if (payload?.requestId !== undefined && payload?.requestId !== null) {
+      const reqId = Number(payload.requestId)
+      if (!Number.isSafeInteger(reqId) || reqId !== this.sideWingRequestId) {
+        return false
+      }
+    }
+    const rawHeight = Number(payload?.height)
+    const measuredHeight = Number.isFinite(rawHeight) && rawHeight > 0 ? Math.ceil(rawHeight) : null
+    if (measuredHeight) {
+      this.syncSideWingWindowBounds({ heightOverride: measuredHeight })
+    }
+    if (this.sideWingPendingReveal) {
+      this.revealSideWingWindow()
+    }
+    return true
   }
 
   clearRenderWatchdog() {
@@ -138,6 +475,7 @@ export class PriceCheckOverlayManager {
     this.clearRenderWatchdog()
     this.stopCursorMonitor()
     this.statePublisher.dispose()
+    this.destroySideWingWindow()
     this.window = null
     this.presentation = null
     this.ready = false
@@ -146,7 +484,15 @@ export class PriceCheckOverlayManager {
     this.rendererMounted = false
     this.immediateRevealPending = false
     this.pendingShowCursor = null
-    this.sideWing = { expanded: false, side: null, extraWidth: 0, mainWidth: null }
+    this.sideWing = {
+      expanded: false,
+      side: null,
+      extraWidth: 0,
+      mainWidth: null,
+      height: DEFAULT_SIDE_WING_HEIGHT,
+      autoExpand: this.sideWing.autoExpand,
+      preferredSide: ''
+    }
     this.programmaticResize = false
     this.sideWingCollapseGraceUntil = 0
     this.sideWingSessionId += 1
@@ -189,7 +535,8 @@ export class PriceCheckOverlayManager {
       }
       const cursor = screen.getCursorScreenPoint()
       const bounds = this.window.getBounds()
-      if (cursorInsideBounds(cursor, bounds)) {
+      const wingBounds = this.getActiveSideWingBounds()
+      if (isCursorInsidePriceCheckZoneFallback(cursor, bounds, wingBounds)) {
         this.cursorEnteredWindow = true
         this.cursorOutsideSince = 0
         this.sideWingCollapseGraceUntil = 0
@@ -251,16 +598,20 @@ export class PriceCheckOverlayManager {
     this.rendererMounted = false
     window.on('will-resize', (_event, newBounds) => {
       if (this.window !== window || this.programmaticResize) return
-      if (this.sideWing.expanded && this.sideWing.extraWidth > 0) {
-        const rawWidth = Number(newBounds?.width)
-        if (!Number.isFinite(rawWidth) || rawWidth <= 0) return
-        const mainWidth = Math.max(320, Math.round(rawWidth - this.sideWing.extraWidth))
-        this.sideWing.mainWidth = mainWidth
-        newBounds = { ...newBounds, width: mainWidth }
-      } else if (Number.isFinite(Number(newBounds?.width)) && Number(newBounds.width) > 0) {
+      if (Number.isFinite(Number(newBounds?.width)) && Number(newBounds.width) > 0) {
         this.sideWing.mainWidth = Math.round(Number(newBounds.width))
       }
       this.sizeController.queueUserResize(newBounds)
+    })
+    window.on('move', () => {
+      if (this.window === window && this.sideWing.expanded) {
+        this.syncSideWingWindowBounds()
+      }
+    })
+    window.on('resize', () => {
+      if (this.window === window && this.sideWing.expanded) {
+        this.syncSideWingWindowBounds()
+      }
     })
     window.on('closed', () => {
       if (this.window !== window) return
@@ -268,6 +619,7 @@ export class PriceCheckOverlayManager {
       this.sizeController.flush()
       this.clearRenderWatchdog()
       this.stopCursorMonitor()
+      this.destroySideWingWindow()
       this.window = null
       this.presentation = null
       this.ready = false
@@ -276,13 +628,24 @@ export class PriceCheckOverlayManager {
       this.rendererMounted = false
       this.immediateRevealPending = false
       this.pendingShowCursor = null
-      this.sideWing = { expanded: false, side: null, extraWidth: 0, mainWidth: null }
+      this.sideWing = {
+        expanded: false,
+        side: null,
+        extraWidth: 0,
+        mainWidth: null,
+        height: DEFAULT_SIDE_WING_HEIGHT,
+        autoExpand: this.sideWing.autoExpand,
+        preferredSide: ''
+      }
       this.programmaticResize = false
       this.sideWingCollapseGraceUntil = 0
       this.sideWingSessionId += 1
     })
     window.on('hide', () => {
-      if (this.window === window) this.presentation?.syncHidden?.()
+      if (this.window === window) {
+        this.presentation?.syncHidden?.()
+        this.parkSideWingWindow({ resetState: true })
+      }
     })
     window.webContents?.on?.('render-process-gone', () => {
       if (this.window === window) this.resetWindow(window, { clearSnapshot: false })
@@ -301,6 +664,7 @@ export class PriceCheckOverlayManager {
       setTimeout(() => {
         if (this.window !== window || round !== this.focusSession.round) return
         if (!this.presentation?.isInteractive()) return
+        if (this.isSideWingFocused()) return
         if (this.ignoreNextBlur) {
           this.ignoreNextBlur = false
           return
@@ -396,6 +760,7 @@ export class PriceCheckOverlayManager {
     this.contentRendered = false
     this.immediateRevealPending = false
     this.pendingShowCursor = null
+    this.parkSideWingWindow({ resetState: true })
     this.sideWingCollapseGraceUntil = 0
     this.sideWingSessionId += 1
     if (this.isWindowHealthy(this.window)) {
@@ -446,17 +811,30 @@ export class PriceCheckOverlayManager {
     const created = this.ensureWindow(positionCursor, area)
     if (created) {
       const initialWidth = this.window?.getBounds?.()?.width || this.sizeController.resolve(area).width
-      this.sideWing = { expanded: false, side: null, extraWidth: 0, mainWidth: initialWidth }
+      this.parkSideWingWindow({ resetState: true })
+      this.sideWing = {
+        ...this.sideWing,
+        expanded: false,
+        side: null,
+        extraWidth: 0,
+        mainWidth: initialWidth,
+        preferredSide: ''
+      }
       this.sideWingCollapseGraceUntil = 0
       this.sideWingSessionId += 1
     } else if (reposition) {
+      this.parkSideWingWindow({ resetState: true })
       const currentBounds = this.window.getBounds()
-      const baseWidth = this.sideWing.mainWidth
-        || (this.sideWing.expanded
-          ? Math.max(320, currentBounds.width - this.sideWing.extraWidth)
-          : currentBounds.width)
+      const baseWidth = this.sideWing.mainWidth || currentBounds.width
       const width = Math.min(baseWidth, area.width)
-      this.sideWing = { expanded: false, side: null, extraWidth: 0, mainWidth: width }
+      this.sideWing = {
+        ...this.sideWing,
+        expanded: false,
+        side: null,
+        extraWidth: 0,
+        mainWidth: width,
+        preferredSide: ''
+      }
       this.sideWingCollapseGraceUntil = 0
       this.sideWingSessionId += 1
       this.programmaticResize = true
@@ -567,6 +945,9 @@ export class PriceCheckOverlayManager {
     this.snapshot = { ...this.snapshot, ...next }
     this.snapshotVersion += 1
     this.publish()
+    if (this.sideWing.expanded && this.isWindowHealthy(this.sideWingWindow)) {
+      this.publishSideWingState()
+    }
   }
 
   publish() {
@@ -583,70 +964,91 @@ export class PriceCheckOverlayManager {
     })
   }
 
-  setSideWingExpanded(expanded, { wingExtraWidth, preferredSide = '' } = {}) {
+  setSideWingExpanded(expanded, { wingExtraWidth, preferredSide = '', autoExpand } = {}) {
+    if (typeof autoExpand === 'boolean') {
+      this.sideWing.autoExpand = autoExpand
+    }
     if (!this.isWindowHealthy(this.window)) {
-      this.sideWing = { expanded: false, side: null, extraWidth: 0, mainWidth: this.sideWing.mainWidth }
+      this.parkSideWingWindow({ resetState: true })
       return { ...this.sideWing }
     }
     const currentBounds = this.window.getBounds?.()
     if (!currentBounds) return { ...this.sideWing }
-    const centerPoint = {
-      x: Math.round(currentBounds.x + currentBounds.width / 2),
-      y: Math.round(currentBounds.y + currentBounds.height / 2)
+    const wasExpanded = Boolean(this.sideWing.expanded)
+    const shouldExpand = Boolean(expanded)
+
+    if (!shouldExpand) {
+      // 独立伴随侧翼窗收起：主查价窗零 setBounds、零 DOM 变动，彻底杜绝闪动。
+      this.parkSideWingWindow({ resetState: true })
+      this.sideWing.mainWidth = currentBounds.width
+      this.sideWing.preferredSide = ''
+      if (wasExpanded && this.presentation?.isVisible?.()) {
+        // 点击侧翼右上角 × 收起后，鼠标仍停在原侧翼区域（现已在新主窗 bounds 外），
+        // 给予短时宽限并重置锚点，避免 160ms 内误触发 POINTER_LEAVE 关闭整个查价窗。
+        const cursor = screen.getCursorScreenPoint?.()
+        if (cursor) this.cursorAnchor = { ...cursor }
+        this.cursorEnteredWindow = false
+        this.cursorOutsideSince = 0
+        this.sideWingCollapseGraceUntil = Date.now() + SIDE_WING_COLLAPSE_GRACE_MS
+      }
+      this.publishOverlaySideWingState()
+      return { ...this.sideWing }
     }
-    const area = screen.getDisplayNearestPoint(centerPoint)?.workArea || {
-      x: currentBounds.x,
-      y: currentBounds.y,
-      width: currentBounds.width,
-      height: currentBounds.height
-    }
-    const currentMainWidth = this.sideWing.mainWidth
-      || (this.sideWing.expanded && this.sideWing.extraWidth > 0
-        ? Math.max(320, currentBounds.width - this.sideWing.extraWidth)
-        : currentBounds.width)
-    const currentMainX = (this.sideWing.expanded && this.sideWing.side === 'left')
-      ? currentBounds.x + this.sideWing.extraWidth
-      : currentBounds.x
-    const defaultExtra = typeof PRICE_CHECK_SIDE_WING_EXTRA_WIDTH === 'number'
-      ? PRICE_CHECK_SIDE_WING_EXTRA_WIDTH
-      : 294
-    const next = resolveOverlayWingBoundsFallback({
-      mainBounds: { x: currentMainX, width: currentMainWidth },
+
+    const area = this.resolveMainArea(currentBounds)
+    const defaultWidth = typeof PRICE_CHECK_SIDE_WING_WIDTH === 'number' ? PRICE_CHECK_SIDE_WING_WIDTH : 286
+    const defaultGap = typeof PRICE_CHECK_SIDE_WING_GAP === 'number' ? PRICE_CHECK_SIDE_WING_GAP : 8
+    const requestedWidth = Number(wingExtraWidth) > defaultGap
+      ? Math.round(Number(wingExtraWidth) - defaultGap)
+      : defaultWidth
+    const next = resolveSideWingWindowBoundsFallback({
+      mainBounds: currentBounds,
       workArea: area,
-      expanded: Boolean(expanded),
-      wingExtraWidth: Number(wingExtraWidth) > 0 ? Number(wingExtraWidth) : defaultExtra,
+      wingWidth: requestedWidth,
+      wingGap: defaultGap,
+      wingHeight: this.sideWing.height || DEFAULT_SIDE_WING_HEIGHT,
       preferredSide
     })
-    this.programmaticResize = true
-    try {
-      lockPriceCheckOverlayHeight(this.window, area)
-      this.window.setBounds?.({
+
+    // 独立零焦点伴随侧翼窗展开：主查价窗不执行 setBounds，像素位置纹丝不动。
+    this.sideWingRequestId += 1
+    const requestId = this.sideWingRequestId
+    this.sideWing = {
+      ...this.sideWing,
+      expanded: true,
+      side: next.wingSide,
+      extraWidth: next.wingExtraWidth,
+      mainWidth: currentBounds.width,
+      height: next.height,
+      preferredSide: String(preferredSide || '')
+    }
+    this.sideWingCollapseGraceUntil = 0
+
+    this.ensureSideWingWindow(next)
+    if (this.isWindowHealthy(this.sideWingWindow)) {
+      this.sideWingWindow.setBounds?.({
         x: next.x,
         y: next.y,
         width: next.width,
         height: next.height
       })
-    } finally {
-      this.programmaticResize = false
+      this.sideWingPendingReveal = !this.sideWingVisible
+      this.publishSideWingState()
+      this.clearSideWingRevealTimer()
+      if (this.sideWingPendingReveal) {
+        const timer = safeSetTimeout(() => {
+          if (this.sideWingRevealTimer === timer) this.sideWingRevealTimer = null
+          if (this.sideWing.expanded && this.sideWingRequestId === requestId && this.sideWingPendingReveal) {
+            this.revealSideWingWindow()
+          }
+        }, SIDE_WING_REVEAL_FALLBACK_MS)
+        timer?.unref?.()
+        this.sideWingRevealTimer = timer
+      } else {
+        this.revealSideWingWindow()
+      }
     }
-    const wasExpanded = Boolean(this.sideWing.expanded)
-    this.sideWing = {
-      expanded: Boolean(expanded && next.wingExtraWidth > 0),
-      side: next.wingSide,
-      extraWidth: next.wingExtraWidth,
-      mainWidth: next.mainWidth
-    }
-    if (wasExpanded && !this.sideWing.expanded && this.presentation?.isVisible?.()) {
-      // 点击侧翼右上角 × 收起后，鼠标仍停在原侧翼区域（现已在新主窗 bounds 外），
-      // 给予短时宽限并重置锚点，避免 160ms 内误触发 POINTER_LEAVE 关闭整个查价窗。
-      const cursor = screen.getCursorScreenPoint?.()
-      if (cursor) this.cursorAnchor = { ...cursor }
-      this.cursorEnteredWindow = false
-      this.cursorOutsideSince = 0
-      this.sideWingCollapseGraceUntil = Date.now() + SIDE_WING_COLLAPSE_GRACE_MS
-    } else if (this.sideWing.expanded) {
-      this.sideWingCollapseGraceUntil = 0
-    }
+    this.publishOverlaySideWingState()
     return { ...this.sideWing }
   }
 
@@ -680,9 +1082,7 @@ export class PriceCheckOverlayManager {
     this.immediateRevealPending = false
     this.pendingShowCursor = null
     this.hotkeyCursor = null
-    if (this.sideWing.expanded) {
-      this.sideWing = { expanded: false, side: null, extraWidth: 0, mainWidth: this.sideWing.mainWidth }
-    }
+    this.parkSideWingWindow({ resetState: true })
     this.sideWingCollapseGraceUntil = 0
     this.sideWingSessionId += 1
     if (this.isWindowHealthy(this.window)) {
@@ -728,7 +1128,16 @@ export class PriceCheckOverlayManager {
     this.immediateRevealPending = false
     this.pendingShowCursor = null
     this.hotkeyCursor = null
-    this.sideWing = { expanded: false, side: null, extraWidth: 0, mainWidth: null }
+    this.destroySideWingWindow()
+    this.sideWing = {
+      expanded: false,
+      side: null,
+      extraWidth: 0,
+      mainWidth: null,
+      height: DEFAULT_SIDE_WING_HEIGHT,
+      autoExpand: false,
+      preferredSide: ''
+    }
     this.programmaticResize = false
     this.sideWingCollapseGraceUntil = 0
     this.sideWingSessionId += 1

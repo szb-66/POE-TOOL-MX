@@ -1,7 +1,7 @@
 <template>
   <aside
     class="source-wing"
-    :class="[`is-side-${props.side}`]"
+    :class="[`is-side-${props.side}`, { 'is-standalone': props.standalone }]"
     :aria-label="hasBossMatches ? '物品来源与 Boss 利润' : '物品来源'"
   >
     <header class="source-wing-head">
@@ -261,6 +261,7 @@ const props = defineProps({
   side: { type: String, default: 'right' },
   autoExpand: { type: Boolean, default: false },
   previewMode: { type: Boolean, default: false },
+  standalone: { type: Boolean, default: false },
   overridesOverride: { type: Object, default: null }
 })
 
@@ -413,6 +414,13 @@ function profitToneClass(value) {
   box-shadow: 0 10px 28px rgba(0, 0, 0, 0.68), inset 0 0 0 1px rgba(180, 138, 76, 0.14);
   overflow: hidden;
   font: var(--overlay-font-size)/1.32 var(--font-ui);
+}
+
+.source-wing.is-standalone {
+  width: 100%;
+  min-width: 0;
+  max-height: 100vh;
+  box-shadow: inset 0 0 0 1px rgba(180, 138, 76, 0.14);
 }
 
 .source-wing-head {

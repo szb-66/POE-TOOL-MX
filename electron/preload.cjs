@@ -619,6 +619,19 @@ contextBridge.exposeInMainWorld('electronAPI', {
   resetPriceCheckHabits: (payload) => ipcRenderer.invoke('price-check-habits-reset', payload),
   closePriceCheckOverlay: () => ipcRenderer.invoke('price-check-overlay-close'),
   setPriceCheckOverlaySideWing: (payload) => ipcRenderer.invoke('price-check-overlay-side-wing', payload),
+  getPriceCheckSideWingState: () => ipcRenderer.invoke('price-check-side-wing-state'),
+  setPriceCheckSideWingAutoExpand: (enabled) => ipcRenderer.invoke('price-check-side-wing-auto-expand', Boolean(enabled)),
+  reportPriceCheckSideWingMetrics: (payload) => ipcRenderer.send('price-check-side-wing-metrics', payload),
+  onPriceCheckSideWingUpdate: (callback) => {
+    const listener = (_event, payload) => callback(payload)
+    ipcRenderer.on('price-check-side-wing-update', listener)
+    return () => ipcRenderer.removeListener('price-check-side-wing-update', listener)
+  },
+  onPriceCheckOverlaySideWingState: (callback) => {
+    const listener = (_event, payload) => callback(payload)
+    ipcRenderer.on('price-check-overlay-side-wing-state', listener)
+    return () => ipcRenderer.removeListener('price-check-overlay-side-wing-state', listener)
+  },
   openPriceCheckOfficial: () => ipcRenderer.invoke('price-check-open-official'),
   travelPriceCheckToHideout: (payload) => ipcRenderer.invoke('price-check-travel-to-hideout', payload),
   retryPriceCheckCapture: () => ipcRenderer.invoke('price-check-retry-capture'),

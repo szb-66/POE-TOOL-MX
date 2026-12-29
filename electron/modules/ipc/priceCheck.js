@@ -70,6 +70,9 @@ export function registerPriceCheckHandlers(
   ipcMain.on('price-check-overlay-loading-ready', event => {
     service.markOverlayLoadingReady(event.sender)
   })
+  ipcMain.on('price-check-side-wing-metrics', (event, payload) => {
+    service.reportOverlaySideWingMetrics?.(event.sender, payload || {})
+  })
 
   ipcMain.handle('price-check-status', invoke(() => service.getStatus()))
   ipcMain.handle('price-check-runtime-update', invoke((runtime) => {
@@ -139,6 +142,8 @@ export function registerPriceCheckHandlers(
   })
   ipcMain.handle('price-check-overlay-close', invoke(() => service.closeOverlay(PRICE_CHECK_OVERLAY_CLOSE_REASONS.USER_DISMISS)))
   ipcMain.handle('price-check-overlay-side-wing', invoke((payload) => service.setOverlaySideWing(payload || {})))
+  ipcMain.handle('price-check-side-wing-state', invoke(() => service.getOverlaySideWingState()))
+  ipcMain.handle('price-check-side-wing-auto-expand', invoke((enabled) => service.setOverlaySideWingAutoExpand(Boolean(enabled))))
   ipcMain.handle('price-check-open-official', invoke(() => service.openOfficial()))
   ipcMain.handle('price-check-travel-to-hideout', invoke((payload) => service.travelToHideout(payload || {})))
   ipcMain.handle('price-check-retry-capture', invoke(async () => {

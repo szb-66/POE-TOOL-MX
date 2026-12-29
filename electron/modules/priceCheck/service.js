@@ -3662,8 +3662,27 @@ export class PriceCheckService {
     }
     return this.overlay.setSideWingExpanded(Boolean(payload?.expanded), {
       wingExtraWidth: Number(payload?.wingExtraWidth) || undefined,
-      preferredSide: String(payload?.preferredSide || '')
+      preferredSide: String(payload?.preferredSide || ''),
+      ...(typeof payload?.autoExpand === 'boolean' ? { autoExpand: payload.autoExpand } : {})
     })
+  }
+
+  getOverlaySideWingState() {
+    if (typeof this.overlay?.getSideWingState !== 'function') {
+      return { expanded: false, side: 'right', itemSource: null, autoExpand: false, maxHeight: 1040, sessionId: 0, requestId: 0 }
+    }
+    return this.overlay.getSideWingState()
+  }
+
+  reportOverlaySideWingMetrics(sender, payload = {}) {
+    return Boolean(this.overlay?.reportSideWingMetrics?.(sender, payload))
+  }
+
+  setOverlaySideWingAutoExpand(enabled) {
+    if (typeof this.overlay?.setSideWingAutoExpand !== 'function') {
+      return { autoExpand: Boolean(enabled) }
+    }
+    return this.overlay.setSideWingAutoExpand(Boolean(enabled))
   }
 
   destroyOverlay() {

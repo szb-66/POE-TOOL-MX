@@ -51,8 +51,12 @@ import {
 import { BossProfitService } from '../electron/modules/bossProfit/service.js'
 import {
   PRICE_CHECK_SIDE_WING_EXTRA_WIDTH,
+  PRICE_CHECK_SIDE_WING_GAP,
+  PRICE_CHECK_SIDE_WING_WIDTH,
+  cursorInsidePriceCheckZone,
   getPriceCheckOverlayBounds,
-  getPriceCheckOverlayWingBounds
+  getPriceCheckOverlayWingBounds,
+  getPriceCheckSideWingWindowBounds
 } from '../electron/modules/priceCheck/overlayPosition.js'
 import { PriceCheckOverlaySizeController } from '../electron/modules/priceCheck/overlaySize.js'
 import { PriceCheckOverlayPresentation } from '../electron/modules/priceCheck/presentation.js'
@@ -410,6 +414,42 @@ test('同窗侧翼 4K/多屏左右避让与主面板宽度持久化严格隔离'
   assert.ok(secLeft.x >= secondaryArea.x && secLeft.x + secLeft.width <= secondaryArea.x + secondaryArea.width)
 
   // 4. OverlayManager 侧翼展开/拖拽/收起宽度持久化隔离验证
+  // 6. 独立伴随侧翼窗几何与统一交互区（主窗纹丝不动、高度自适应内容、8px 缝隙桥接）
+  const wingRight = getPriceCheckSideWingWindowBounds({
+    mainBounds: { x: 120, y: 0, width: 580, height: 1040 },
+    workArea: { x: 0, y: 0, width: 1920, height: 1040 },
+    wingHeight: 220
+  })
+  assert.equal(wingRight.wingSide, 'right')
+  assert.equal(wingRight.x, 120 + 580 + PRICE_CHECK_SIDE_WING_GAP)
+  assert.equal(wingRight.y, 0)
+  assert.equal(wingRight.width, PRICE_CHECK_SIDE_WING_WIDTH)
+  assert.equal(wingRight.height, 220)
+
+  const wingLeft = getPriceCheckSideWingWindowBounds({
+    mainBounds: { x: 1300, y: 0, width: 580, height: 1040 },
+    workArea: { x: 0, y: 0, width: 1920, height: 1040 },
+    wingHeight: 2400
+  })
+  assert.equal(wingLeft.wingSide, 'left')
+  assert.equal(wingLeft.x, 1300 - PRICE_CHECK_SIDE_WING_GAP - PRICE_CHECK_SIDE_WING_WIDTH)
+  assert.equal(wingLeft.height, 1040, '超高内容应封顶 workArea.height 并由内部滚动')
+
+  const wingSecondary = getPriceCheckSideWingWindowBounds({
+    mainBounds: { x: -650, y: 0, width: 600, height: 1400 },
+    workArea: { x: -1920, y: 0, width: 1920, height: 1400 },
+    wingHeight: 420
+  })
+  assert.equal(wingSecondary.wingSide, 'left')
+  assert.equal(wingSecondary.x, -650 - PRICE_CHECK_SIDE_WING_GAP - PRICE_CHECK_SIDE_WING_WIDTH)
+  assert.equal(wingSecondary.height, 420)
+
+  const mainRect = { x: 120, y: 0, width: 580, height: 1040 }
+  assert.equal(cursorInsidePriceCheckZone({ x: 300, y: 200 }, mainRect, wingRight), true)
+  assert.equal(cursorInsidePriceCheckZone({ x: 704, y: 100 }, mainRect, wingRight), true, '主窗与侧翼间 8px 缝隙应视为交互区内')
+  assert.equal(cursorInsidePriceCheckZone({ x: 820, y: 120 }, mainRect, wingRight), true, '侧翼内容区内应视为交互区内')
+  assert.equal(cursorInsidePriceCheckZone({ x: 820, y: 400 }, mainRect, wingRight), false, '侧翼下方透明空白区应视为交互区外')
+
   const overlaySource = readFileSync(new URL('../electron/modules/priceCheck/overlay.js', import.meta.url), 'utf8')
     .replace(/^import[\s\S]*?from ['"][^'"]+['"]\r?\n/gm, '')
     .replace(/^const moduleDir = .*$/m, "const moduleDir = '.'")
@@ -418,15 +458,23 @@ test('同窗侧翼 4K/多屏左右避让与主面板宽度持久化严格隔离'
 
   const savedSizes = []
   let bounds = { x: 1300, y: 0, width: 580, height: 1040 }
+  let mainSetBoundsCalls = 0
   const listeners = new Map()
+  const mainSentMessages = []
   const fakeWindow = {
-    webContents: { send() {}, setBackgroundThrottling() {}, isDestroyed: () => false, isCrashed: () => false, on() {} },
+    webContents: {
+      send: (ch, payload) => mainSentMessages.push({ ch, payload }),
+      setBackgroundThrottling() {},
+      isDestroyed: () => false,
+      isCrashed: () => false,
+      on() {}
+    },
     isDestroyed: () => false,
     isVisible: () => true,
     getBounds: () => ({ ...bounds }),
     setBounds: (next) => {
+      mainSetBoundsCalls += 1
       bounds = { ...next }
-      // 模拟某些平台 setBounds 同步触发 will-resize
       for (const fn of listeners.get('will-resize') || []) fn({}, { ...next })
     },
     setMinimumSize() {},
@@ -448,6 +496,55 @@ test('同窗侧翼 4K/多屏左右避让与主面板宽度持久化严格隔离'
     destroy() {}
   }
 
+  const createdWings = []
+  class FakeWingBrowserWindow {
+    constructor(options = {}) {
+      this.options = options
+      this.title = options.title || ''
+      this.bounds = { x: options.x, y: options.y, width: options.width, height: options.height }
+      this.visible = Boolean(options.show)
+      this.opacity = options.opacity ?? 1
+      this.focusable = options.focusable ?? true
+      this.ignoreMouse = false
+      this.destroyed = false
+      this.focused = false
+      this.alwaysOnTopCalls = []
+      this.sent = []
+      this.events = new Map()
+      this.webContents = {
+        isDestroyed: () => false,
+        isCrashed: () => false,
+        isLoadingMainFrame: () => false,
+        setBackgroundThrottling() {},
+        send: (ch, payload) => this.sent.push({ ch, payload }),
+        on() {}
+      }
+      createdWings.push(this)
+    }
+    static getFocusedWindow() { return createdWings.find((w) => w.focused) || null }
+    setTitle(v) { this.title = v }
+    getTitle() { return this.title }
+    setAlwaysOnTop(...args) { this.alwaysOnTopCalls.push(args) }
+    setIgnoreMouseEvents(v) { this.ignoreMouse = v }
+    setFocusable(v) { this.focusable = v }
+    setOpacity(v) { this.opacity = v }
+    getBounds() { return { ...this.bounds } }
+    setBounds(next) { this.bounds = { ...this.bounds, ...next } }
+    isVisible() { return this.visible }
+    isDestroyed() { return this.destroyed }
+    isFocused() { return this.focused }
+    showInactive() { this.visible = true }
+    hide() { this.visible = false }
+    loadURL() { return Promise.resolve() }
+    loadFile() { return Promise.resolve() }
+    on(ev, fn) {
+      const list = this.events.get(ev) || []
+      list.push(fn)
+      this.events.set(ev, list)
+    }
+    destroy() { this.destroyed = true; this.visible = false }
+  }
+
   const sizeController = new PriceCheckOverlaySizeController({
     load: () => ({ width: 580 }),
     save: (size) => savedSizes.push(size),
@@ -456,16 +553,20 @@ test('同窗侧翼 4K/多屏左右避让与主面板宽度持久化严格隔离'
   })
 
   const Manager = vm.runInNewContext(`${overlaySource}\nPriceCheckOverlayManager`, {
+    BrowserWindow: FakeWingBrowserWindow,
     structuredClone,
-    createLoadAwarePublisher,
+    createLoadAwarePublisher: () => ({ publish: (_wc, fn) => fn(), dispose() {} }),
     PriceCheckOverlayFocusSession,
     PRICE_CHECK_OVERLAY_CLOSE_REASONS,
     PriceCheckOverlaySizeController,
-    loadPriceCheckOverlaySize: () => ({ width: 560 }),
+    loadPriceCheckOverlaySize: () => ({ width: 580 }),
     savePriceCheckOverlaySize: () => {},
     PriceCheckOverlayPresentation,
     getPriceCheckOverlayBounds,
-    getPriceCheckOverlayWingBounds,
+    getPriceCheckSideWingWindowBounds,
+    cursorInsidePriceCheckZone,
+    PRICE_CHECK_SIDE_WING_WIDTH,
+    PRICE_CHECK_SIDE_WING_GAP,
     PRICE_CHECK_SIDE_WING_EXTRA_WIDTH,
     WINDOW_TITLES,
     createOverlayWindowOptions,
@@ -479,39 +580,68 @@ test('同窗侧翼 4K/多屏左右避让与主面板宽度持久化严格隔离'
   const manager = new Manager({ sizeController })
   manager.window = fakeWindow
   manager.ready = true
+  manager.snapshot = { status: 'ready', itemSource: { matched: true, badgeText: '限定掉落' } }
   manager.presentation = new PriceCheckOverlayPresentation(fakeWindow)
   manager.ensureWindow = () => false
   manager.startCursorMonitor = () => {}
-  // 绑定真实 will-resize 监听器逻辑（通过模拟 ensureWindow 绑定）
+  // 绑定与 ensureWindow 一致的 will-resize / move / resize 监听
   fakeWindow.on('will-resize', (_ev, newBounds) => {
     if (manager.window !== fakeWindow || manager.programmaticResize) return
-    if (manager.sideWing.expanded && manager.sideWing.extraWidth > 0) {
-      const mainWidth = Math.max(320, Math.round(Number(newBounds?.width) - manager.sideWing.extraWidth))
-      manager.sideWing.mainWidth = mainWidth
-      manager.sizeController.queueUserResize({ ...newBounds, width: mainWidth })
-      return
-    }
+    manager.sideWing.mainWidth = Math.round(Number(newBounds?.width))
     manager.sizeController.queueUserResize(newBounds)
   })
+  fakeWindow.on('move', () => { if (manager.sideWing.expanded) manager.syncSideWingWindowBounds() })
+  fakeWindow.on('resize', () => { if (manager.sideWing.expanded) manager.syncSideWingWindowBounds() })
 
-  // 展开侧翼（x=1300, width=580 -> 右侧仅剩 40px，自动向左展开）
+  // 展开侧翼（x=1300, width=580 -> 右侧仅剩 40px，独立伴随窗自动向左展开，主窗纹丝不动且 0 次 setBounds）
   const expandedState = manager.setSideWingExpanded(true)
   assert.equal(expandedState.expanded, true)
   assert.equal(expandedState.side, 'left')
-  assert.equal(bounds.width, 580 + PRICE_CHECK_SIDE_WING_EXTRA_WIDTH)
-  assert.equal(bounds.x, 1300 - PRICE_CHECK_SIDE_WING_EXTRA_WIDTH)
+  assert.equal(mainSetBoundsCalls, 0, '展开侧翼严禁调用主窗 setBounds')
+  assert.deepEqual(bounds, { x: 1300, y: 0, width: 580, height: 1040 })
+  assert.equal(createdWings.length, 1)
+  const wingWin = createdWings[0]
+  assert.equal(wingWin.options.focusable, false)
+  assert.equal(wingWin.getTitle(), WINDOW_TITLES.PRICE_CHECK_SOURCE_WING_OVERLAY)
+  assert.deepEqual(wingWin.alwaysOnTopCalls.at(-1), [true, 'screen-saver'])
+  assert.equal(wingWin.bounds.x, 1300 - PRICE_CHECK_SIDE_WING_GAP - PRICE_CHECK_SIDE_WING_WIDTH)
+  assert.equal(wingWin.bounds.width, PRICE_CHECK_SIDE_WING_WIDTH)
   // 程序展开侧翼绝不污染持久化宽度
   assert.deepEqual(savedSizes, [])
 
-  // 用户在展开态手工拖拽窗口到 940px -> 仅持久化主面板宽度 (940 - 294 = 646)
-  for (const fn of listeners.get('will-resize') || []) fn({}, { ...bounds, width: 940 })
-  assert.deepEqual(savedSizes, [{ width: 646 }])
+  // 侧翼渲染器回执精确自然高度 -> 伴随窗一次性调整高度并 showInactive 揭示，过期 requestId 忽略
+  const reqId = manager.sideWingRequestId
+  assert.equal(manager.reportSideWingMetrics(wingWin.webContents, { requestId: reqId - 1, height: 999 }), false)
+  assert.equal(manager.reportSideWingMetrics(wingWin.webContents, { requestId: reqId, height: 248 }), true)
+  assert.equal(wingWin.bounds.height, 248)
+  assert.equal(wingWin.isVisible(), true)
+  assert.equal(wingWin.opacity, 1)
+  assert.equal(wingWin.focusable, false)
 
-  // 收起侧翼 -> 精准恢复主面板宽度 646，且因 1300 + 646 > 1920 自动右缘钳制到 1274 防出屏
+  // 伴随窗获得焦点时 isSideWingFocused 返回 true（主窗 blur 白名单防互杀）
+  wingWin.focused = true
+  assert.equal(manager.isSideWingFocused(), true)
+  wingWin.focused = false
+
+  // 用户在展开态手工拖拽主窗宽度到 646px -> 直接持久化纯净主面板宽度 646，伴随窗实时紧贴跟随
+  bounds = { x: 1250, y: 0, width: 646, height: 1040 }
+  for (const fn of listeners.get('will-resize') || []) fn({}, { ...bounds })
+  for (const fn of listeners.get('resize') || []) fn()
+  assert.deepEqual(savedSizes, [{ width: 646 }])
+  assert.equal(wingWin.bounds.x, 1250 - PRICE_CHECK_SIDE_WING_GAP - PRICE_CHECK_SIDE_WING_WIDTH)
+
+  // 收起侧翼 -> 主窗仍 0 次 setBounds、尺寸位置纹丝不动，伴随窗隐藏停泊并通知主窗同步状态
   const collapsedState = manager.setSideWingExpanded(false)
   assert.equal(collapsedState.expanded, false)
-  assert.equal(bounds.width, 646)
-  assert.equal(bounds.x, 1920 - 646)
+  assert.equal(mainSetBoundsCalls, 0, '收起侧翼严禁调用主窗 setBounds')
+  assert.deepEqual(bounds, { x: 1250, y: 0, width: 646, height: 1040 })
+  assert.equal(wingWin.isVisible(), false)
+  assert.equal(wingWin.opacity, 0)
+  assert.equal(mainSentMessages.at(-1)?.ch, 'price-check-overlay-side-wing-state')
+  assert.equal(mainSentMessages.at(-1)?.payload?.expanded, false)
+
+  manager.destroy()
+  assert.equal(wingWin.isDestroyed(), true, 'destroy 必须同步销毁伴随侧翼窗防止孤儿窗')
 })
 
 test('P1-1 回归：点击侧翼 × 收起后，鼠标停在原侧翼区域 160ms 内不误关查价主窗，移入主窗后恢复正常离区监测', () => {
@@ -524,6 +654,7 @@ test('P1-1 回归：点击侧翼 × 收起后，鼠标停在原侧翼区域 160m
   let nowMs = 1_700_000_000_000
   let cursor = { x: 400, y: 300 }
   let bounds = { x: 200, y: 0, width: 560, height: 1040 }
+  let mainSetBoundsCalls = 0
   let pollFn = null
   const closeReasons = []
 
@@ -532,7 +663,7 @@ test('P1-1 回归：点击侧翼 × 收起后，鼠标停在原侧翼区域 160m
     isDestroyed: () => false,
     isVisible: () => true,
     getBounds: () => ({ ...bounds }),
-    setBounds: (next) => { bounds = { ...next } },
+    setBounds: (next) => { mainSetBoundsCalls += 1; bounds = { ...next } },
     setMinimumSize() {},
     setMaximumSize() {},
     setOpacity() {},
@@ -547,18 +678,49 @@ test('P1-1 回归：点击侧翼 × 收起后，鼠标停在原侧翼区域 160m
     destroy() {}
   }
 
+  class FakeWingWindow {
+    constructor(options = {}) {
+      this.bounds = { x: options.x, y: options.y, width: options.width, height: options.height }
+      this.visible = false
+      this.destroyed = false
+      this.webContents = {
+        send() {},
+        setBackgroundThrottling() {},
+        isDestroyed: () => false,
+        isCrashed: () => false,
+        isLoadingMainFrame: () => false,
+        on() {}
+      }
+    }
+    setTitle() {}
+    setAlwaysOnTop() {}
+    setIgnoreMouseEvents() {}
+    setFocusable() {}
+    setOpacity() {}
+    getBounds() { return { ...this.bounds } }
+    setBounds(next) { this.bounds = { ...this.bounds, ...next } }
+    isVisible() { return this.visible }
+    isDestroyed() { return this.destroyed }
+    showInactive() { this.visible = true }
+    hide() { this.visible = false }
+    loadFile() { return Promise.resolve() }
+    on() {}
+    destroy() { this.destroyed = true; this.visible = false }
+  }
+
   const FakeDate = class extends Date {
     static now() { return nowMs }
   }
 
   const Manager = vm.runInNewContext(`${overlaySource}\nPriceCheckOverlayManager`, {
+    BrowserWindow: FakeWingWindow,
     Date: FakeDate,
     structuredClone,
     setInterval: (fn) => { pollFn = fn; return { unref() {} } },
     clearInterval: () => { pollFn = null },
     setTimeout: () => ({ unref() {} }),
     clearTimeout: () => {},
-    createLoadAwarePublisher,
+    createLoadAwarePublisher: () => ({ publish: (_wc, fn) => fn(), dispose() {} }),
     PriceCheckOverlayFocusSession,
     PRICE_CHECK_OVERLAY_CLOSE_REASONS,
     PriceCheckOverlaySizeController,
@@ -566,7 +728,10 @@ test('P1-1 回归：点击侧翼 × 收起后，鼠标停在原侧翼区域 160m
     savePriceCheckOverlaySize: () => {},
     PriceCheckOverlayPresentation,
     getPriceCheckOverlayBounds,
-    getPriceCheckOverlayWingBounds,
+    getPriceCheckSideWingWindowBounds,
+    cursorInsidePriceCheckZone,
+    PRICE_CHECK_SIDE_WING_WIDTH,
+    PRICE_CHECK_SIDE_WING_GAP,
     PRICE_CHECK_SIDE_WING_EXTRA_WIDTH,
     cursorInsideBounds: (point, rect) => (
       point.x >= rect.x && point.x <= rect.x + rect.width && point.y >= rect.y && point.y <= rect.y + rect.height
@@ -599,9 +764,9 @@ test('P1-1 回归：点击侧翼 × 收起后，鼠标停在原侧翼区域 160m
     destroy() {}
   }
   manager.ensureWindow = () => false
-  manager.create({ status: 'ready', model: {} }, { reposition: false })
+  manager.create({ status: 'ready', model: {}, itemSource: { matched: true } }, { reposition: false })
 
-  // 1. 鼠标先进入主窗（模拟点击来源徽章展开侧翼），再移动到右侧侧翼右上角 ×
+  // 1. 鼠标先进入主窗（模拟点击来源徽章展开侧翼），再横向滑过 8px 缝隙移动到右侧伴随侧翼窗右上角 ×
   cursor = { x: 420, y: 120 }
   pollFn()
   assert.equal(manager.cursorEnteredWindow, true)
@@ -609,17 +774,26 @@ test('P1-1 回归：点击侧翼 × 收起后，鼠标停在原侧翼区域 160m
   const expanded = manager.setSideWingExpanded(true)
   assert.equal(expanded.expanded, true)
   assert.equal(expanded.side, 'right')
-  assert.equal(bounds.width, 560 + PRICE_CHECK_SIDE_WING_EXTRA_WIDTH)
+  assert.equal(mainSetBoundsCalls, 0, '展开侧翼主窗 bounds 不变')
+  assert.equal(bounds.width, 560)
+  manager.reportSideWingMetrics(manager.sideWingWindow.webContents, { requestId: manager.sideWingRequestId, height: 240 })
 
-  // 鼠标位于右侧侧翼右上角 ×（新主窗收起后该点位于 bounds 外）
-  cursor = { x: 200 + 560 + 260, y: 36 }
+  // 鼠标位于主窗与侧翼间 8px 缝隙内，不得触发离区关闭
+  cursor = { x: 200 + 560 + 4, y: 60 }
+  pollFn()
+  assert.equal(closeReasons.length, 0)
+
+  // 鼠标位于右侧伴随侧翼右上角 ×（收起后该点位于主窗 bounds 外）
+  cursor = { x: 200 + 560 + 8 + 260, y: 36 }
   pollFn()
   assert.equal(closeReasons.length, 0)
 
   // 2. 点击 × 收起侧翼
   const collapsed = manager.setSideWingExpanded(false)
   assert.equal(collapsed.expanded, false)
+  assert.equal(mainSetBoundsCalls, 0, '收起侧翼主窗 bounds 不变')
   assert.equal(bounds.width, 560)
+  assert.equal(manager.sideWingWindow.isVisible(), false)
   assert.equal(manager.cursorEnteredWindow, false)
 
   // 3. 收起后鼠标仍停在原 × 处，推进 400ms（远超原 160ms）必须保持主窗不关闭
@@ -640,7 +814,7 @@ test('P1-1 回归：点击侧翼 × 收起后，鼠标停在原侧翼区域 160m
   assert.equal(manager.cursorEnteredWindow, true)
   assert.equal(manager.sideWingCollapseGraceUntil, 0)
 
-  // 6. 此后再移出主窗并超过 160ms，应正常触发 POINTER_LEAVE 关闭
+  // 6. 此后再移出主窗并超过 160ms，应正常触发 POINTER_LEAVE 关闭并同步停泊侧翼窗
   cursor = { x: 1400, y: 300 }
   pollFn()
   nowMs += 180
@@ -760,8 +934,11 @@ test('P1-2 回归：同次查价状态流转与重搜不递增 sideWingSessionId
 })
 
 test('IPC 路由与国际服只读策略：price-check-overlay-side-wing 放行，bossProfit 跳转携带 bossId', async () => {
-  // 国际服只读通道策略放行侧翼 IPC
+  // 国际服只读通道策略放行侧翼及独立伴随窗 IPC
   assert.equal(serverChannelFailure(serverContext('international'), 'price-check-overlay-side-wing'), null)
+  assert.equal(serverChannelFailure(serverContext('international'), 'price-check-side-wing-state'), null)
+  assert.equal(serverChannelFailure(serverContext('international'), 'price-check-side-wing-metrics'), null)
+  assert.equal(serverChannelFailure(serverContext('international'), 'price-check-side-wing-auto-expand'), null)
 
   // 验证 registerPriceCheckHandlers 路由映射（通过源码逻辑模拟 ipcMain）
   const ipcSource = readFileSync(new URL('../electron/modules/ipc/priceCheck.js', import.meta.url), 'utf8')
@@ -977,6 +1154,17 @@ test('SSR 渲染验证：查价浮窗来源徽章、同窗侧翼展开（右/左
     })
     assert.equal($world('.source-pill.is-subtle').length, 1)
     assert.match($world('.source-pill').text(), /世界掉落/)
+
+    // 6. 独立伴随侧翼视图 SSR 可安全渲染，且主查价视图非预览态绝不内嵌挂载 .overlay-side-wing
+    const wingViewMod = await server.ssrLoadModule('/src/domains/priceCheck/PriceCheckSourceWingView.vue')
+    const wingApp = createSSRApp({ render: () => h(wingViewMod.default) })
+    wingApp.use(createPinia())
+    const $wingView = load(await renderToString(wingApp))
+    assert.equal($wingView('.source-wing-window-root').length, 1)
+
+    const overlayViewSrc = readFileSync(new URL('../src/domains/priceCheck/PriceCheckOverlayView.vue', import.meta.url), 'utf8')
+    assert.match(overlayViewSrc, /<PriceCheckSourceWing\s+v-if="props\.previewMode && sideWingVisible"/)
+    assert.match(overlayViewSrc, /'has-side-wing': props\.previewMode && sideWingVisible/)
   } finally {
     await server.close()
   }

@@ -199,6 +199,14 @@ const routes = [
     }
   },
   {
+    path: '/price-check-source-wing',
+    name: 'PriceCheckSourceWing',
+    component: () => import('../domains/priceCheck/PriceCheckSourceWingView.vue'),
+    meta: {
+      noLayout: true
+    }
+  },
+  {
     path: '/map-tracker-overlay',
     name: 'MapTrackerOverlay',
     component: () => import('../domains/mapTracker/MapTrackerOverlayView.vue'),
