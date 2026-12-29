@@ -165,6 +165,10 @@ test('挑战页 Vue 组件严格遵守设计红线：无原生表单控件、使
   assert.match(mainView, /help-page-id="challenges"/)
 
   const waveCardSrc = fs.readFileSync(path.join(challengesDir, 'components/ChallengeWaveCard.vue'), 'utf8')
+  assert.match(waveCardSrc, /class="wave-prereq"/, 'ChallengeWaveCard 应渲染高亮进图前提容器')
+  assert.match(waveCardSrc, /class="wave-prereq__chips"/, 'ChallengeWaveCard 应以胶囊结构渲染硬性前置条件')
+  assert.match(waveCardSrc, /class="wave-prereq__note"/, 'ChallengeWaveCard 应渲染去重后的核心前置动作要点')
+  assert.match(waveCardSrc, /app-light-theme/, 'ChallengeWaveCard 进图前提条应适配浅色主题高对比度配色')
   assert.match(waveCardSrc, /class="wave-target-group__desc"/, 'ChallengeWaveCard 应在主推进标题下方渲染挑战简介')
   assert.match(waveCardSrc, /\{\{\s*target\.description\s*\}\}/, 'ChallengeWaveCard 应直接展示 target.description')
   assert.match(
@@ -520,6 +524,25 @@ test('Challenges Store 实机 16/40 回归: #6/#16 完成态保留、#33 136/150
   assert.equal(store.challenges.find((c) => c.index === 6).completed, true)
   assert.equal(store.challenges.find((c) => c.index === 16).completed, true)
   assert.equal(store.challenges.find((c) => c.index === 33).current, 136)
+
+  // 波次进图前提文案去重校验：mapHint 不应再重复拼接 T16 稀有图 ≥100% 异界掉落 等硬门槛前缀
+  for (const w of store.waves) {
+    const hint = String(w.mapSetup?.mapHint || '')
+    if ((w.mapSetup?.minAtlasDrops || 0) >= 100) {
+      assert.doesNotMatch(
+        hint,
+        /≥\s*100%\s*异界掉落|100%\s*Atlas\s*Drops/i,
+        `${w.id} 的 mapHint 不应重复书写异界掉落门槛: ${hint}`
+      )
+    }
+    if (w.stageType === 'thread_combo' || w.stageType === 'guardian_maven') {
+      assert.doesNotMatch(
+        hint,
+        /^T16\s*稀有|^Rare\s+T16/i,
+        `${w.id} 的 mapHint 不应重复书写 T16 稀有图前缀: ${hint}`
+      )
+    }
+  }
 })
 
 test('Challenges Store 随手速通分子项交互：#20/#25 透出未完成子项与子项级提示，勾选子项实时移除并收口大项', async () => {

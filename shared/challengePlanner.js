@@ -1022,8 +1022,8 @@ export function buildChallengeGuidePlan({
       threadSpecs: [],
       influence: 'any',
       mapFilter: { minTier: 1, minAtlasDrops: 0, mapPool: 'non_unique' },
-      mapHintCn: '未完成非传奇图优先 · 每张图点 1~3 阶命运再击杀首领',
-      mapHintEn: 'Prioritize uncompleted maps · Invoke Fates before each map boss'
+      mapHintCn: '每张图点 1~3 阶命运再击杀首领',
+      mapHintEn: 'Invoke Tier 1-3 Fates before each map boss'
     })
   }
 
@@ -1131,8 +1131,12 @@ export function buildChallengeGuidePlan({
         threadSpecs: [],
         influence: (needEater || needExarch) ? primaryEldritch : 'any',
         mapFilter: { minTier: 14, minAtlasDrops: 0, mapPool: 'red' },
-        mapHintCn: 'T14-T16 点金速刷 · 顺手开 3 阶命运与古灵祭坛',
-        mapHintEn: 'T14-T16 alch & go · Invoke Fates and click Eldritch altars'
+        mapHintCn: (needEater || needExarch)
+          ? '点金速刷 · 顺手开 3 阶命运与对应古灵祭坛'
+          : '点金速刷 · 顺手开 3 阶命运',
+        mapHintEn: (needEater || needExarch)
+          ? 'Alch & go · Invoke Tier 3 Fates and Eldritch altars'
+          : 'Alch & go · Invoke Tier 3 Fates'
       })
     }
   }
@@ -1378,8 +1382,12 @@ export function buildChallengeGuidePlan({
         threadSpecs,
         influence: waveInfluence,
         mapFilter: { minTier: 16, minAtlasDrops: 100, mapPool: 't16' },
-        mapHintCn: 'T16 稀有图 ≥100% 异界掉落 · 开 3 阶命运与对应古灵祭坛',
-        mapHintEn: 'Rare T16 >=100% Atlas Drops · Invoke Tier 3 Fate & Eldritch altars'
+        mapHintCn: waveInfluence !== 'any'
+          ? '开 3 阶命运与对应古灵祭坛'
+          : '开 3 阶命运',
+        mapHintEn: waveInfluence !== 'any'
+          ? 'Invoke Tier 3 Fate & matching Eldritch altars'
+          : 'Invoke Tier 3 Fate'
       })
     }
   }
@@ -1447,8 +1455,8 @@ export function buildChallengeGuidePlan({
       threadSpecs: [{ kind: 'cheapest', slots: 3, count: 1, whenMultiplying: true }],
       influence: 'maven',
       mapFilter: { minTier: 16, minAtlasDrops: 100, mapPool: 'guardian_conqueror' },
-      mapHintCn: 'T16 稀有守卫/征服者图 ≥100% 异界掉落 · 开启贤主见证 + 3 阶命运',
-      mapHintEn: 'Rare T16 Guardian/Conqueror maps >=100% Atlas Drops · Maven Witness + Tier 3 Fate'
+      mapHintCn: '进图前开 3 阶命运 · 触发毁灭游戏增援首领',
+      mapHintEn: 'Invoke Tier 3 Fate · Clear mobs to trigger Destructive Play extra bosses'
     })
   }
 
@@ -1519,11 +1527,11 @@ export function buildChallengeGuidePlan({
         ? { minTier: 16, minAtlasDrops: 100, mapPool: 'originator' }
         : { minTier: 14, minAtlasDrops: 0, mapPool: 'red' },
       mapHintCn: ch35 && !ch35.completed
-        ? '优先跑 8 词起源者影响图 · 点满沙海幻境与外延词缀'
-        : 'T14+ 速刷沙海幻境愿景 · 遇到萨瑞斯顺手完成 #21.6 与 #28.11',
+        ? '优先瓦 8 词图（单图计 8 词）· 点满沙海幻境与外延词缀'
+        : '速刷沙海幻境愿景 · 遇到萨瑞斯顺手完成 #21.6 与 #28.11',
       mapHintEn: ch35 && !ch35.completed
-        ? 'Run 8-mod Originator maps · Allocate Mirage & Explicit Mod Effect'
-        : 'Fast T14+ maps for Mirage Wishes · Kill Saresh for #21.6 & #28.11'
+        ? 'Prioritize Vaal 8-mod maps (+8 mods/map) · Allocate Mirage & Explicit Mod Effect'
+        : 'Fast-farm Mirage Wishes · Kill Saresh for #21.6 & #28.11'
     })
   }
 
@@ -1614,8 +1622,8 @@ export function buildChallengeGuidePlan({
       threadSpecs: [{ kind: 'cheapest', slots: 3, count: 1 }],
       influence: primaryEldritch,
       mapFilter: { minTier: 17, minAtlasDrops: 100, mapPool: 'nightmare' },
-      mapHintCn: 'T17 洗掉致命词缀 · 顺手刷终极巅峰碎片供 #39 终极使命使用',
-      mapHintEn: 'Roll safe T17 mods · Farm Uber fragments for #39 Ultimate Undertaking'
+      mapHintCn: '洗掉致命词缀 · 顺手刷终极巅峰碎片供 #39 终极使命使用',
+      mapHintEn: 'Roll safe mods · Farm Uber fragments for #39 Ultimate Undertaking'
     })
   }
 
@@ -1665,8 +1673,8 @@ export function buildChallengeGuidePlan({
       threadSpecs: cheapest3.map((m) => ({ kind: 'fixed', id: m, count: 8 })),
       influence: primaryEldritch,
       mapFilter: { minTier: 16, minAtlasDrops: 100, mapPool: 't16' },
-      mapHintCn: 'T16 稀有图插满 3 种最便宜 ×8 丝线 + 3 阶命运，单图同时推进 #24 (+24)、#40.4 (+3)、#40.5 与 #40.6',
-      mapHintEn: 'Rare T16 with 3 cheapest x8 Threads + Tier 3 Fate: +24 #24, +3 #40.4, plus #40.5 & #40.6 per map'
+      mapHintCn: '插满 3 种最便宜 ×8 丝线 + 3 阶命运，单图同时推进 #24 (+24)、#40.4 (+3)、#40.5 与 #40.6',
+      mapHintEn: 'Socket 3 cheapest x8 Threads + Tier 3 Fate: +24 #24, +3 #40.4, plus #40.5 & #40.6 per map'
     })
   }
 
@@ -1832,8 +1840,8 @@ export function buildChallengeGuidePlan({
         titleEn: 'Eater of Worlds Altar Cleanup Wave',
         subtitleCn: '点满蓝王祭坛与高怪群速刷 T16，高效收尾 #32.1',
         subtitleEn: 'Run high pack-size T16 maps with Eater of Worlds altars to finish #32.1',
-        hintCn: 'T16 稀有图 ≥100% 异界掉落 · 开启蓝王势力并优先触发首群祭坛',
-        hintEn: 'Rare T16 >=100% Atlas Drops · Activate Eater of Worlds influence and click all altars'
+        hintCn: '优先触发首群古灵祭坛 · 堆高怪群速刷收尾',
+        hintEn: 'Trigger Eldritch altars on first packs · Stack pack size for fast clear'
       },
       {
         needed: needExarch && !coveredSubIds.has('32.2'),
@@ -1845,8 +1853,8 @@ export function buildChallengeGuidePlan({
         titleEn: 'Searing Exarch Altar Cleanup Wave',
         subtitleCn: '点满红王黎明之光与高怪群速刷 T16，高效收尾 #32.2',
         subtitleEn: 'Run high pack-size T16 maps with Searing Exarch altars to finish #32.2',
-        hintCn: 'T16 稀有图 ≥100% 异界掉落 · 开启红王势力并优先触发首群祭坛',
-        hintEn: 'Rare T16 >=100% Atlas Drops · Activate Searing Exarch influence and click all altars'
+        hintCn: '优先触发首群古灵祭坛 · 堆高怪群速刷收尾',
+        hintEn: 'Trigger Eldritch altars on first packs · Stack pack size for fast clear'
       }
     ]
 
@@ -1956,11 +1964,11 @@ export function buildChallengeGuidePlan({
       influence: 'any',
       mapFilter: { minTier, minAtlasDrops, mapPool: minTier >= 16 ? 't16' : 'red' },
       mapHintCn: minTier >= 16
-        ? 'T16 稀有图 ≥100% 异界掉落 · 每图优先点未完成的 3 阶命运与异界异象'
-        : 'T14+ 稀有图点金速刷 · 优先挑选未完成的命运奖励并顺路清异象',
+        ? '每图优先点未完成的 3 阶命运与异界异象'
+        : '点金速刷 · 优先挑选未完成的命运奖励并顺路清异象',
       mapHintEn: minTier >= 16
-        ? 'Rare T16 >=100% Atlas Drops · Invoke uncompleted Tier 3 Fates & clear Atlas Anomalies'
-        : 'Alch & go T14+ maps · Pick uncompleted Fate rewards and clear Atlas Anomalies'
+        ? 'Invoke uncompleted Tier 3 Fates & clear Atlas Anomalies each map'
+        : 'Alch & go · Pick uncompleted Fate rewards and clear Atlas Anomalies'
     })
   }
 

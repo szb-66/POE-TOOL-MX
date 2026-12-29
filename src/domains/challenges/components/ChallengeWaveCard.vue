@@ -23,8 +23,8 @@
     </header>
 
     <!-- 刷图配套行：真实丝线/耗材图标裸显，不套多余内边距外框 -->
-    <div v-if="hasMapSetupDetails" class="wave-setup">
-      <div v-if="wave.mapSetup.threads.length > 0 || wave.mapSetup.extras.length > 0" class="wave-setup__items">
+    <div v-if="hasSetupItems" class="wave-setup">
+      <div class="wave-setup__items">
         <span
           v-for="item in wave.mapSetup.threads"
           :key="item.id"
@@ -63,18 +63,35 @@
           <span v-if="extra.priceText" class="setup-item__price">{{ extra.priceText }}</span>
         </span>
       </div>
+    </div>
 
-      <div class="wave-setup__meta">
-        <span v-if="wave.mapSetup.influenceId && wave.mapSetup.influenceId !== 'any'" class="setup-meta__item">
-          {{ isEn ? 'Influence:' : '势力：' }}<strong>{{ wave.mapSetup.influenceLabel }}</strong>
+    <!-- 成就完成进图前提高亮条：暖金/琥珀左侧强调边条 + 硬门槛胶囊 + 高可读动作要点 -->
+    <div v-if="hasPrerequisites" class="wave-prereq" role="note" :aria-label="isEn ? 'Map prerequisites' : '进图前提'">
+      <div class="wave-prereq__head">
+        <span class="wave-prereq__badge">
+          <el-icon class="wave-prereq__icon" aria-hidden="true"><Warning /></el-icon>
+          <span>{{ isEn ? 'Prerequisites' : '进图前提' }}</span>
         </span>
-        <span class="setup-meta__item">
-          {{ mapRequirementText }}
-        </span>
-        <span v-if="wave.mapSetup.mapHint" class="setup-meta__hint">
-          {{ wave.mapSetup.mapHint }}
-        </span>
+
+        <div v-if="prerequisiteChips.length > 0" class="wave-prereq__chips">
+          <span
+            v-for="chip in prerequisiteChips"
+            :key="chip.key"
+            class="prereq-chip"
+            :class="`prereq-chip--${chip.kind}`"
+          >
+            <template v-if="chip.prefix">
+              <span class="prereq-chip__prefix">{{ chip.prefix }}</span>
+              <strong class="prereq-chip__strong">{{ chip.text }}</strong>
+            </template>
+            <template v-else>{{ chip.text }}</template>
+          </span>
+        </div>
       </div>
+
+      <p v-if="prerequisiteNote" class="wave-prereq__note">
+        {{ prerequisiteNote }}
+      </p>
     </div>
 
     <!-- 二级柔底区块：本波次同步推进清单（无多余边框套娃） -->
@@ -203,6 +220,7 @@
 
 <script setup>
 import { computed } from 'vue'
+import { Warning } from '@element-plus/icons-vue'
 import { formatCompactChaos } from '../../../../shared/atlasTreeVariantPricing.js'
 import { useChallengesStore } from '@/stores/challenges.js'
 import { resolveConsumableIcon, resolveThreadIcon } from '../threadIcons.js'
@@ -243,28 +261,124 @@ const waveCostText = computed(() => {
     : `单图 ~${perStr}C · 约 ${totalStr}C`
 })
 
-const hasMapSetupDetails = computed(() => {
+const hasSetupItems = computed(() => {
   const s = props.wave.mapSetup
-  if (!s) return false
-  return Boolean(
-    s.threads?.length ||
-    s.extras?.length ||
-    (s.influenceId && s.influenceId !== 'any') ||
-    s.mapHint
-  )
+  return Boolean(s && (s.threads?.length || s.extras?.length))
 })
 
-const mapRequirementText = computed(() => {
-  const s = props.wave.mapSetup
-  if (!s) return ''
-  const parts = []
-  if (s.minTier > 1) parts.push(`T${s.minTier}+`)
-  if (s.minAtlasDrops > 0) {
-    parts.push(isEn.value ? `Atlas Drops >=${s.minAtlasDrops}%` : `异界掉落 ≥${s.minAtlasDrops}%`)
+function resolveMapTierChip(setup, en) {
+  if (!setup) return ''
+  const pool = setup.mapPool || 'any'
+  const minTier = Number(setup.minTier || 0)
+
+  switch (pool) {
+    case 't16':
+      return en ? 'Rare T16+' : 'T16+ 稀有图'
+    case 'guardian_conqueror':
+      return en ? 'Rare T16 Guardian / Conqueror' : 'T16 稀有守卫/征服者图'
+    case 'originator':
+      return en ? '8-Mod Originator Maps' : 'T16.5 起源者 8 词图'
+    case 'nightmare':
+      return en ? 'T17 Nightmare Maps' : 'T17 梦魇图'
+    case 'uber_pinnacle':
+      return en ? 'Lv85 Uber Pinnacles' : '85 级终极巅峰首领'
+    case 'pinnacle':
+      return en ? 'Pinnacle Bosses' : '巅峰首领'
+    case 'unique_map':
+      return en ? 'Unique Maps' : '传奇地图'
+    case 'side_area':
+      return minTier >= 14
+        ? (en ? 'T14+ Unique Maps / Bosses' : 'T14+ 传奇图 / 机制首领')
+        : (en ? 'Side Areas / Mechanic Bosses' : '机制专属区域 / 门票首领')
+    case 'non_unique':
+      return en ? 'Uncompleted Non-Unique Maps' : '未完成非传奇图鉴地图'
+    case 'labyrinth':
+      return en ? 'Labyrinth' : '帝王迷宫'
+    case 'red':
+      if (minTier >= 14) return en ? `Rare T${minTier}+ Red Maps` : `T${minTier}+ 稀有红图`
+      return en ? 'Rare T11+ Red Maps' : 'T11+ 稀有红图'
+    default:
+      if (minTier > 1) return `T${minTier}+`
+      return pool !== 'any' && setup.mapPoolLabel ? setup.mapPoolLabel : ''
   }
-  if (!parts.length && s.mapPoolLabel) parts.push(s.mapPoolLabel)
-  return parts.join(' · ')
+}
+
+const prerequisiteChips = computed(() => {
+  const s = props.wave.mapSetup
+  if (!s) return []
+  const en = isEn.value
+  const chips = []
+
+  if (s.influenceId && s.influenceId !== 'any' && s.influenceLabel) {
+    chips.push({
+      key: 'influence',
+      kind: 'influence',
+      prefix: en ? 'Influence: ' : '势力：',
+      text: s.influenceLabel
+    })
+  }
+
+  const tierText = resolveMapTierChip(s, en)
+  if (tierText) {
+    chips.push({
+      key: 'tier',
+      kind: 'requirement',
+      text: tierText
+    })
+  }
+
+  if (Number(s.minAreaLevel || 0) > 0) {
+    chips.push({
+      key: 'area-level',
+      kind: 'metric',
+      text: en ? `Area Lv ≥${s.minAreaLevel}` : `区域等级 ≥${s.minAreaLevel}`
+    })
+  }
+
+  if (Number(s.minAtlasDrops || 0) > 0) {
+    chips.push({
+      key: 'atlas-drops',
+      kind: 'metric',
+      text: en ? `Atlas Drops ≥${s.minAtlasDrops}%` : `异界掉落 ≥${s.minAtlasDrops}%`
+    })
+  }
+
+  return chips
 })
+
+function isRedundantMapPrefixSegment(segment, setup) {
+  const clean = segment.trim()
+  if (!clean) return true
+  // 仅当该分段纯属对上方已展示硬门槛（T阶/稀有图/异界掉落%）的重复复述时剥离
+  const stripped = clean
+    .replace(/T\d+(?:\s*[-~+]\s*T?\d+)?/gi, '')
+    .replace(/≥\s*\d+%|>=\s*\d+%/g, '')
+    .replace(/异界掉落|稀有图|稀有地图|守卫\/征服者图|守卫图|地图/g, '')
+    .replace(/Rare|Atlas\s*Drops?|Maps?|Guardian\/Conqueror/gi, '')
+    .replace(/[\s/+·,，()（）]+/g, '')
+  if (stripped.length === 0) return true
+  if (setup?.mapPoolLabel && clean === setup.mapPoolLabel) return true
+  return false
+}
+
+const prerequisiteNote = computed(() => {
+  const s = props.wave.mapSetup
+  const raw = String(s?.mapHint || '').trim()
+  if (!raw) return ''
+  const segments = raw
+    .split(/\s*·\s*/)
+    .map((part) => part.trim())
+    .filter(Boolean)
+  if (segments.length <= 1) {
+    return isRedundantMapPrefixSegment(raw, s) ? '' : raw
+  }
+  const filtered = segments.filter((seg, idx) => !(idx === 0 && isRedundantMapPrefixSegment(seg, s)))
+  return filtered.join(' · ')
+})
+
+const hasPrerequisites = computed(() => (
+  prerequisiteChips.value.length > 0 || Boolean(prerequisiteNote.value)
+))
 
 const primaryTargets = computed(() => {
   const all = props.wave.targets || []
@@ -560,22 +674,100 @@ const activeMechanicSummary = computed(() => {
   color: var(--text-secondary);
 }
 
-.wave-setup__meta {
+.wave-prereq {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 9px 12px;
+  border-radius: var(--border-radius-sm);
+  border: 1px solid var(--wave-prereq-border, rgba(217, 161, 74, 0.28));
+  border-left: 3px solid var(--wave-prereq-accent, #D9A14A);
+  background: var(--wave-prereq-bg, linear-gradient(90deg, rgba(217, 161, 74, 0.13) 0%, rgba(217, 161, 74, 0.05) 100%));
+}
+
+.wave-prereq__head {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 6px 12px;
-  font-size: 12px;
-  color: var(--text-regular);
+  gap: 6px 8px;
+}
 
-  strong {
-    color: var(--text-primary);
+.wave-prereq__badge {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.01em;
+  color: var(--wave-prereq-badge, #E7BC72);
+  line-height: 20px;
+}
+
+.wave-prereq__icon {
+  font-size: 14px;
+  color: var(--wave-prereq-icon, #E0AB54);
+}
+
+.wave-prereq__chips {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+}
+
+.prereq-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 1px;
+  padding: 2px 8px;
+  border-radius: var(--status-radius, 4px);
+  font-size: 12px;
+  line-height: 1.45;
+  white-space: nowrap;
+
+  &--influence {
+    background: var(--wave-prereq-inf-bg, rgba(217, 161, 74, 0.22));
+    border: 1px solid var(--wave-prereq-inf-border, rgba(231, 188, 114, 0.48));
+    color: var(--wave-prereq-inf-text, #F3D192);
+    font-weight: 600;
+  }
+
+  &--requirement {
+    background: var(--wave-prereq-req-bg, rgba(255, 255, 255, 0.06));
+    border: 1px solid var(--wave-prereq-req-border, rgba(217, 161, 74, 0.30));
+    color: var(--wave-prereq-req-text, #F2EFE8);
+    font-weight: 600;
+  }
+
+  &--metric {
+    background: var(--wave-prereq-metric-bg, rgba(217, 161, 74, 0.14));
+    border: 1px solid var(--wave-prereq-metric-border, rgba(217, 161, 74, 0.40));
+    color: var(--wave-prereq-metric-text, #F2CC85);
+    font-family: var(--font-numeric);
+    font-variant-numeric: tabular-nums;
     font-weight: 600;
   }
 }
 
-.setup-meta__hint {
-  color: var(--text-secondary);
+.prereq-chip__prefix {
+  font-weight: 500;
+  opacity: 0.9;
+}
+
+.prereq-chip__strong {
+  font-weight: 700;
+  color: var(--wave-prereq-inf-strong, #FCE6B8);
+}
+
+.wave-prereq__note {
+  margin: 0;
+  font-size: 12.5px;
+  font-weight: 500;
+  line-height: 1.5;
+  color: var(--wave-prereq-note, #E7E1D5);
+  word-break: break-word;
 }
 
 .wave-atlas {
@@ -619,5 +811,26 @@ const activeMechanicSummary = computed(() => {
   align-items: center;
   gap: 6px;
   flex-wrap: wrap;
+}
+</style>
+
+<style lang="less">
+html.app-light-theme .wave-card {
+  --wave-prereq-border: rgba(180, 116, 20, 0.28);
+  --wave-prereq-accent: #C4811A;
+  --wave-prereq-bg: linear-gradient(90deg, rgba(217, 148, 36, 0.12) 0%, rgba(217, 148, 36, 0.04) 100%);
+  --wave-prereq-badge: #8F5608;
+  --wave-prereq-icon: #B46E0D;
+  --wave-prereq-inf-bg: rgba(196, 129, 26, 0.16);
+  --wave-prereq-inf-border: rgba(168, 102, 12, 0.38);
+  --wave-prereq-inf-text: #6E3F04;
+  --wave-prereq-inf-strong: #593200;
+  --wave-prereq-req-bg: rgba(255, 255, 255, 0.85);
+  --wave-prereq-req-border: rgba(168, 102, 12, 0.28);
+  --wave-prereq-req-text: #2B2418;
+  --wave-prereq-metric-bg: rgba(196, 129, 26, 0.13);
+  --wave-prereq-metric-border: rgba(168, 102, 12, 0.34);
+  --wave-prereq-metric-text: #7C4806;
+  --wave-prereq-note: #3A3022;
 }
 </style>
