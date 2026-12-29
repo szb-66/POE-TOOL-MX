@@ -169,6 +169,7 @@ export class LocalizationService extends EventEmitter {
     this.clientOverlay = null
     this.clientDictionaryState = null
     this.clientOverlayPending = null
+    this.clientOverlayPendingDir = ''
     this.mergedReadOnlyCache = null
     this.discoveredOnce = false
     this.selectionSeq = 0
@@ -536,17 +537,20 @@ export class LocalizationService extends EventEmitter {
     if (!force && this.active && this.state.mappingState === 'active' && this.state.mode === 'simplified') {
       return { ok: false, skipped: true, reason: 'managed_simplified_active' }
     }
-    if (this.clientOverlayPending && !force) {
+    const requestedDir = normalizeDirectory(gameDirectory)
+      || normalizeDirectory(this.state.gameDirectory)
+      || normalizeDirectory(this.gameDirectories.steam)
+      || normalizeDirectory(this.gameDirectories.standalone)
+    const requestedDirKey = directoryCacheKey(requestedDir)
+    if (this.clientOverlayPending && !force && requestedDirKey === this.clientOverlayPendingDir) {
       return this.clientOverlayPending
     }
 
+    const startedWithConfiguredDir = Boolean(normalizeDirectory(this.state.gameDirectory))
     let task = null
     task = Promise.resolve().then(async () => {
       try {
-        let targetDir = normalizeDirectory(gameDirectory)
-          || normalizeDirectory(this.state.gameDirectory)
-          || normalizeDirectory(this.gameDirectories.steam)
-          || normalizeDirectory(this.gameDirectories.standalone)
+        let targetDir = requestedDir
         if (!targetDir && allowDiscover) {
           try {
             const discovered = Array.isArray(this.state.games) && this.state.games.length
@@ -560,8 +564,27 @@ export class LocalizationService extends EventEmitter {
         if (!targetDir) {
           return { ok: false, skipped: true, reason: 'missing_game_directory' }
         }
+        const targetDirKey = directoryCacheKey(targetDir)
+        if (this.clientOverlayPending === task) {
+          this.clientOverlayPendingDir = targetDirKey
+        }
+        const isStaleTargetDir = () => {
+          const currentDir = normalizeDirectory(this.state.gameDirectory)
+          if (currentDir) return directoryCacheKey(currentDir) !== targetDirKey
+          return startedWithConfiguredDir
+        }
+        const handleStaleDirectory = () => {
+          const nextDir = normalizeDirectory(this.state.gameDirectory)
+          if (nextDir && !this.state.closing && !this.state.busy && directoryCacheKey(nextDir) !== this.clientOverlayPendingDir) {
+            void this.refreshClientDictionaryInBackground({ gameDirectory: nextDir, allowDiscover: false })
+          }
+          return { ok: false, skipped: true, reason: 'stale_game_directory' }
+        }
         if (this.state.closing || this.state.busy) {
           return { ok: false, skipped: true, reason: 'service_busy_or_closing' }
+        }
+        if (isStaleTargetDir()) {
+          return handleStaleDirectory()
         }
 
         const readyBundle = this.readOnlyDictionaryBundle()
@@ -572,6 +595,9 @@ export class LocalizationService extends EventEmitter {
         })
         if (this.state.closing) {
           return { ok: false, skipped: true, reason: 'service_closing' }
+        }
+        if (isStaleTargetDir()) {
+          return handleStaleDirectory()
         }
         if (!resolved?.ok) {
           return resolved || { ok: false, reason: 'extract_failed', fallbackToPhaseA: true }
@@ -594,6 +620,9 @@ export class LocalizationService extends EventEmitter {
           if (this.state.closing) {
             return { ok: false, skipped: true, reason: 'service_closing' }
           }
+          if (isStaleTargetDir()) {
+            return handleStaleDirectory()
+          }
           const loadedReady = this.readOnlyDictionaryBundle()
           if (loadedReady?.entries?.length) {
             const aligned = alignClientDictionaryWithReady(resolved.rawExtracted, loadedReady.entries)
@@ -611,6 +640,9 @@ export class LocalizationService extends EventEmitter {
                 fingerprint,
                 overlay: aligned
               })
+            }
+            if (isStaleTargetDir()) {
+              return handleStaleDirectory()
             }
             const finalized = {
               ...resolved,
@@ -633,11 +665,15 @@ export class LocalizationService extends EventEmitter {
         } catch { /* ignore log failure */ }
         return { ok: false, reason: 'unexpected_error', fallbackToPhaseA: true }
       } finally {
-        if (this.clientOverlayPending === task) this.clientOverlayPending = null
+        if (this.clientOverlayPending === task) {
+          this.clientOverlayPending = null
+          this.clientOverlayPendingDir = ''
+        }
       }
     })
 
     this.clientOverlayPending = task
+    this.clientOverlayPendingDir = requestedDirKey
     return task
   }
   refreshClientDictionaryInBackground(options = {}) {

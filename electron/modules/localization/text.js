@@ -930,7 +930,7 @@ export function createLocalizationDictionary(entries = []) {
         for (const sibling of statGroups.get(`${pattern.entry.table}\0${pattern.entry.id}`) || []) if (sameStatPluralFamily(pattern.entry, sibling)) result.add(abstract(sibling.en))
       }
     }
-    return [...result].filter(alias => {
+    const filtered = [...result].filter(alias => {
       if (!cjk.test(alias) || field || states.get(alias) === text || dynamicStates.get(alias) === text) return true
       if (alias.includes('#') || /\{\d/.test(alias)) {
         const candidates = new Set([...(patterns.get(patternKey(alias))?.values() || [])]
@@ -941,6 +941,10 @@ export function createLocalizationDictionary(entries = []) {
       }
       try { return compact(translate(alias, null, null, resolveStatAmbiguity)) === text } catch { return false }
     })
+    if (preferClientOnly && !filtered.some(alias => cjk.test(alias))) {
+      return computeAliasesFor(value, resolveStatAmbiguity, { preferClientOnly: false })
+    }
+    return filtered
   }
   const aliasCache = new Map()
   function aliasesFor(value, { resolveStatAmbiguity = null, preferClientOnly = false } = {}) {

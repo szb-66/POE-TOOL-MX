@@ -25,6 +25,7 @@ import { CraftingDataRepository, shapeItemStatPattern } from '../electron/module
 import { buildEnToZhNameMap } from '../electron/modules/stashValuation/valuator.js'
 import { resolveEffectiveGameLanguage } from '../shared/gameLanguage.js'
 import { generateMapRegex, createDefaultMapRegexConfig, mapRegexCatalog } from '../src/domains/regex/mapRegex.js'
+import { generateBeastRegex, createDefaultBeastRegexConfig, beastRegexOptions } from '../src/domains/regex/beastRegex.js'
 
 const sha256 = (text) => createHash('sha256').update(text).digest('hex')
 const makeDat = (table, id, field, en, cn = '', tw = '') => ({
@@ -764,4 +765,212 @@ test('ClientDictionaryOverlayController: alignerVersion 变更时指纹自动失
     alignerVersion: CLIENT_DICTIONARY_ALIGNER_VERSION + 1
   })
   assert.notEqual(fp1, fp2)
+})
+
+test('P1 回归：preferClientOnly 遇到客户端同语言重名译文碰撞时自动回退 cn/tw，地图与野兽正则只瘦身绝不丢映射', () => {
+  // 1. 简中第三方补丁（client = cn）：Monsters are Hexproof 与 Monsters are Immune to Curses 重名；
+  //    野兽 Saqawine Rhoa 与 Saqawine Retch Scavenger 重名；同时验证无碰撞条目仍正常瘦身只留 client
+  const cnPatchEntries = [
+    {
+      ...makeStat(
+        'map_monsters_are_hexproof',
+        'Monsters are Hexproof',
+        '怪物免疫诅咒',
+        '怪物不能受到詛咒',
+        [{ condition: '#', handlers: '', placeholders: [] }],
+        'metadata/statdescriptions/map_stat_descriptions.csd'
+      ),
+      client: '怪物免疫诅咒'
+    },
+    {
+      ...makeStat(
+        'map_monsters_are_immune_to_curses',
+        'Monsters are Immune to Curses',
+        '怪物免疫诅咒',
+        '怪物免疫詛咒',
+        [{ condition: '#', handlers: '', placeholders: [] }],
+        'metadata/statdescriptions/map_stat_descriptions.csd'
+      ),
+      client: '怪物免疫诅咒'
+    },
+    {
+      ...makeStat(
+        'map_monsters_reflect_%_elemental_damage',
+        'Rare Monsters have Elemental Thorns reflecting {0} Elemental Damage',
+        '稀有怪物拥有元素荆棘，反射 {0} 点元素伤害',
+        '稀有怪物擁有元素荊棘，反射 {0} 元素傷害',
+        [{ condition: '#', handlers: '', placeholders: ['{0}'] }],
+        'metadata/statdescriptions/map_stat_descriptions.csd'
+      ),
+      client: '稀有怪物元素尖刺反弹 {0} 点元素伤害'
+    },
+    {
+      ...makeDat('monstervarieties', 'Metadata/Monsters/Rhoa/RhoaBestiary', 'Name', 'Saqawine Rhoa', '苍空恐喙鸟', '薩奇沃恐喙鳥'),
+      client: '苍空恐喙鸟'
+    },
+    {
+      ...makeDat('monstervarieties', 'Metadata/Monsters/Retch/RetchBestiary', 'Name', 'Saqawine Retch Scavenger', '苍空恐喙鸟', '薩奇沃食腐者'),
+      client: '苍空恐喙鸟'
+    }
+  ]
+  const cnDict = createLocalizationDictionary(cnPatchEntries)
+
+  // 无碰撞词条：preferClientOnly: true 严格瘦身，只返回 client 译文，不带 cn/tw
+  const slimmed = cnDict.aliasesFor('Rare Monsters have Elemental Thorns reflecting # Elemental Damage', { preferClientOnly: true })
+  assert.ok(slimmed.includes('稀有怪物元素尖刺反弹 # 点元素伤害'))
+  assert.equal(slimmed.includes('稀有怪物拥有元素荆棘，反射 # 点元素伤害'), false)
+  assert.equal(slimmed.includes('稀有怪物擁有元素荊棘，反射 # 元素傷害'), false)
+
+  // 碰撞地图词缀：Monsters are Hexproof 的 client 别名被 translate 歧义过滤后，自动回退 cn/tw 拿到 '怪物不能受到詛咒'
+  const hexproofAliases = cnDict.aliasesFor('Monsters are Hexproof', { preferClientOnly: true })
+  assert.ok(hexproofAliases.includes('怪物不能受到詛咒'), `应回退保留无歧义繁中别名，实际: ${JSON.stringify(hexproofAliases)}`)
+  const mapCatalogEn = mapRegexCatalog('en')
+  const hexproofAffix = mapCatalogEn.affixes.find(a => a.value === 'Monsters are Hexproof')
+  assert.ok(hexproofAffix)
+  const hexCfg = createDefaultMapRegexConfig('en')
+  hexCfg.excludeAffixIds = [hexproofAffix.id]
+  const hexCatalog = new Map(
+    [hexproofAffix.value, hexproofAffix.example, ...(hexproofAffix.variants || [])]
+      .filter(Boolean)
+      .map(text => [text, { text, aliases: cnDict.aliasesFor(text, { preferClientOnly: true }).filter(a => a !== text) }])
+  )
+  const hexRegex = generateMapRegex(hexCfg, 'en', hexCatalog)
+  assert.equal(hexRegex.warnings.length, 0, `不应触发缺映射报错: ${JSON.stringify(hexRegex.warnings)}`)
+  assert.ok(hexRegex.regex.includes('怪物不能受到詛咒'), `地图正则应成功生成并包含回退别名，实际: ${hexRegex.regex}`)
+
+  // 碰撞野兽：Saqawine Rhoa 自动回退拿到 '薩奇沃恐喙鳥'，野兽正则正常生成不报错
+  const rhoaAliases = cnDict.aliasesFor('Saqawine Rhoa', { preferClientOnly: true })
+  assert.ok(rhoaAliases.includes('薩奇沃恐喙鳥'), `野兽应回退保留无歧义别名，实际: ${JSON.stringify(rhoaAliases)}`)
+  const beastOpts = beastRegexOptions('en')
+  const saqawineRhoa = beastOpts.find(b => b.name === 'Saqawine Rhoa')
+  assert.ok(saqawineRhoa)
+  const beastCfg = createDefaultBeastRegexConfig('en')
+  beastCfg.includeIds = [saqawineRhoa.id]
+  const beastCatalog = new Map([
+    [saqawineRhoa.name, { text: saqawineRhoa.name, aliases: rhoaAliases.filter(a => a !== saqawineRhoa.name) }]
+  ])
+  const beastRegex = generateBeastRegex(beastCfg, 'en', beastCatalog)
+  assert.equal(beastRegex.warnings.length, 0, `野兽正则不应报错: ${JSON.stringify(beastRegex.warnings)}`)
+  assert.ok(beastRegex.regex.includes('薩奇沃恐喙鳥'), `野兽正则应包含回退别名，实际: ${beastRegex.regex}`)
+
+  // 2. 官方繁体客户端（client = tw）：Monsters gain an Endurance Charge on Hit 与 when hit 同译为 '怪物擊中時獲得 1 顆耐力球'
+  const twEntries = [
+    {
+      ...makeStat(
+        'map_monsters_gain_endurance_charge_on_hit',
+        'Monsters gain an Endurance Charge on Hit',
+        '怪物击中时获得 1 个耐力球',
+        '怪物擊中時獲得 1 顆耐力球',
+        [{ condition: '#', handlers: '', placeholders: [] }],
+        'metadata/statdescriptions/map_stat_descriptions.csd'
+      ),
+      client: '怪物擊中時獲得 1 顆耐力球'
+    },
+    {
+      ...makeStat(
+        'map_monsters_gain_endurance_charge_when_hit',
+        'Monsters gain an Endurance Charge when hit',
+        '怪物被击中时获得 1 个耐力球',
+        '怪物擊中時獲得 1 顆耐力球',
+        [{ condition: '#', handlers: '', placeholders: [] }],
+        'metadata/statdescriptions/map_stat_descriptions.csd'
+      ),
+      client: '怪物擊中時獲得 1 顆耐力球'
+    }
+  ]
+  const twDict = createLocalizationDictionary(twEntries)
+  const enduranceOnHitAliases = twDict.aliasesFor('Monsters gain an Endurance Charge on Hit', { preferClientOnly: true })
+  assert.ok(enduranceOnHitAliases.includes('怪物击中时获得 1 个耐力球'))
+  const enduranceAffix = mapCatalogEn.affixes.find(a => a.value === 'Monsters gain an Endurance Charge on Hit')
+  assert.ok(enduranceAffix)
+  const endCfg = createDefaultMapRegexConfig('en')
+  endCfg.excludeAffixIds = [enduranceAffix.id]
+  const endCatalog = new Map(
+    [enduranceAffix.value, enduranceAffix.example, ...(enduranceAffix.variants || [])]
+      .filter(Boolean)
+      .map(text => [text, { text, aliases: twDict.aliasesFor(text, { preferClientOnly: true }).filter(a => a !== text) }])
+  )
+  const endRegex = generateMapRegex(endCfg, 'en', endCatalog)
+  assert.equal(endRegex.warnings.length, 0, `官繁耐力球词缀地图正则不应报错: ${JSON.stringify(endRegex.warnings)}`)
+  assert.ok(endRegex.regex.includes('怪物击中时获得 1 个耐力球'), `应回退生成有效地图正则，实际: ${endRegex.regex}`)
+})
+
+test('P2 回归：refreshClientDictionaryOverlay 异步提取期间切换游戏目录时丢弃过期结果并自动刷新新目录', async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'poe-phaseB-stale-dir-'))
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }))
+
+  const dirA = path.join(root, 'steam-game')
+  const dirB = path.join(root, 'standalone-game')
+  fs.mkdirSync(path.join(dirA, 'Bundles2'), { recursive: true })
+  fs.mkdirSync(path.join(dirB, 'Bundles2'), { recursive: true })
+  fs.writeFileSync(path.join(dirA, 'Bundles2', '_.index.bin'), Buffer.from('index-A'))
+  fs.writeFileSync(path.join(dirB, 'Bundles2', '_.index.bin'), Buffer.from('index-B'))
+  const configPath = path.join(root, 'production_Config.ini')
+  fs.writeFileSync(configPath, '[LANGUAGE]\r\nlanguage=en\r\n')
+
+  const readyBundle = { manifest: { releaseId: 'rel-stale-1', gameVersion: '3.30.0' }, entries: READY_ENTRIES }
+  const hashA = sha256('index-A')
+  const hashB = sha256('index-B')
+  let releaseA = null
+  const startedA = new Promise(resolve => { releaseA = resolve })
+  let unblockA = null
+  const gateA = new Promise(resolve => { unblockA = resolve })
+  let finishedB = null
+  const doneB = new Promise(resolve => { finishedB = resolve })
+  const calledDirs = []
+
+  const service = new LocalizationService({
+    serverId: 'international',
+    storageRoot: path.join(root, 'storage'),
+    configPath,
+    downloader: {
+      load(filename) { return filename === 'ready.json' ? readyBundle : null },
+      loadCachedHistory() { return null }
+    },
+    helper: {
+      available: () => true,
+      async run(op, input) {
+        assert.equal(op, 'extract-client-dictionary')
+        calledDirs.push(input.gameDirectory)
+        if (input.gameDirectory === dirA) {
+          releaseA()
+          await gateA
+          const payloadA = {
+            ...makeThirdPartyEnglishOverwritePayload(hashA),
+            datEntries: [{ table: 'words', id: 'hash:mageblood', field: 'Text2', text: '旧目录译名甲' }]
+          }
+          fs.writeFileSync(input.outputPath, JSON.stringify(payloadA), 'utf8')
+          return { isEnglishOriginal: false, indexHash: hashA, outputPath: input.outputPath }
+        }
+        const payloadB = {
+          ...makeThirdPartyEnglishOverwritePayload(hashB),
+          datEntries: [{ table: 'words', id: 'hash:mageblood', field: 'Text2', text: '新目录译名乙' }]
+        }
+        fs.writeFileSync(input.outputPath, JSON.stringify(payloadB), 'utf8')
+        setImmediate(() => finishedB())
+        return { isEnglishOriginal: false, indexHash: hashB, outputPath: input.outputPath }
+      }
+    }
+  })
+  service.state.gameDirectory = dirA
+
+  const pendingA = service.refreshClientDictionaryOverlay()
+  await startedA
+  // 提取 dirA 尚未完成时用户切换到 dirB
+  service.state.gameDirectory = dirB
+  unblockA()
+
+  const resA = await pendingA
+  assert.equal(resA.ok, false)
+  assert.equal(resA.skipped, true)
+  assert.equal(resA.reason, 'stale_game_directory')
+
+  // 等待自动触发的新目录刷新完成
+  await doneB
+  await service.clientOverlayPending?.catch(() => {})
+
+  assert.deepEqual(calledDirs, [dirA, dirB])
+  const entries = service.getReadOnlyEntries()
+  const mageblood = entries.find(e => e.id === 'hash:mageblood')
+  assert.equal(mageblood?.client, '新目录译名乙', '过期 dirA 结果不得覆盖新目录 dirB 的词典')
 })
