@@ -577,9 +577,10 @@ export async function createServices({
 
   const localizationRuntime = new LocalizationRuntime({
     serverId: serverMode.mode,
-    entries: () => container.localization?.getActiveEntries() || [],
-    revision: () => container.localization?.getActiveRevision() || '',
+    entries: () => container.localization?.getReadOnlyEntries() || [],
+    revision: () => container.localization?.getReadOnlyRevision() || '',
     status: () => container.localization?.getStatus?.() || null,
+    ensureDictionary: (options) => container.localization?.ensureReadOnlyDictionary?.(options),
     catalog: () => container.priceCheckService?.catalog || null,
     analysisRules: container.analysisRules,
     baseNames: () => {
@@ -754,8 +755,9 @@ export async function createServices({
     dcRateService: sharedFaustusDcRateService,
     server: serverMode.server,
     analysisRules: container.analysisRules,
-    localizationProvider: () => container.localization?.getActiveEntries() || [],
-    localizationRevisionProvider: () => container.localization?.getActiveRevision() || '',
+    localizationProvider: () => container.localization?.getReadOnlyEntries() || [],
+    localizationRevisionProvider: () => container.localization?.getReadOnlyRevision() || '',
+    ensureLocalization: (options) => container.localization?.ensureReadOnlyDictionary?.(options),
     python: { ...pythonManager, ...pythonDetector },
     fileWatcher,
     getMainWindow,
@@ -1080,8 +1082,8 @@ export async function createServices({
       const val = Number(dc?.value)
       return Number.isFinite(val) && val > 0 ? val : 0
     },
-    localizationEntriesProvider: () => container.localization?.getActiveEntries() || [],
-    localizationRevisionProvider: () => container.localization?.getActiveRevision() || ''
+    localizationEntriesProvider: () => container.localization?.getReadOnlyEntries() || [],
+    localizationRevisionProvider: () => container.localization?.getReadOnlyRevision() || ''
   })
   const mapTrackerRepository = new MapTrackerRepository(serverMode.dataPath())
   container.mapTrackerService = new MapTrackerService({
@@ -1112,8 +1114,8 @@ export async function createServices({
       automationLock: container.automationLock,
       catalog: serverMode.mode === 'international'
         ? createLocalizedSanctumCatalog(sanctumCatalog, {
-            entriesProvider: () => container.localization.getActiveEntries(),
-            revisionProvider: () => container.localization.getActiveRevision()
+            entriesProvider: () => container.localization.getReadOnlyEntries(),
+            revisionProvider: () => container.localization.getReadOnlyRevision()
           })
         : sanctumCatalog
     })
@@ -1185,8 +1187,8 @@ export async function createServices({
     tradeClient: priceCheckClient,
     priceCheckService: container.priceCheckService,
     observationReporter: sharedCnPriceObservationReporter,
-    localizationEntriesProvider: () => container.localization?.getActiveEntries() || [],
-    localizationRevisionProvider: () => container.localization?.getActiveRevision() || ''
+    localizationEntriesProvider: () => container.localization?.getReadOnlyEntries() || [],
+    localizationRevisionProvider: () => container.localization?.getReadOnlyRevision() || ''
   })
   if (container.stashValuationService) {
     app.once('will-quit', () => {

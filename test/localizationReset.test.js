@@ -93,7 +93,7 @@ test('configLanguage 只读解析支持标准值、大小写规范化、重复�
   assert.equal(readConfigLanguage(iniPath), 'zh-TW')
 })
 
-test('runtime formatMissingLocalizationError 精准区分配置语言未切回英文与第三方补丁残留', () => {
+test('runtime formatMissingLocalizationError 精准提示联网拉取只读词库并彻底移除拒第三方硬拦截', () => {
   const errZhTw = formatMissingLocalizationError(new Error('unresolved'), {
     mappingState: 'none',
     mode: null,
@@ -101,8 +101,8 @@ test('runtime formatMissingLocalizationError 精准区分配置语言未切回�
     thirdPartyPatchSignals: []
   })
   assert.equal(errZhTw.code, 'LOCALIZATION_UNAVAILABLE')
-  assert.match(errZhTw.message, /非英文（zh-TW）/)
-  assert.match(errZhTw.message, /重置为英文原版/)
+  assert.match(errZhTw.message, /官方繁体中文（zh-TW）/)
+  assert.match(errZhTw.message, /只读/)
   assert.doesNotMatch(errZhTw.message, /不支持第三方汉化包/)
 
   const errFr = formatMissingLocalizationError(new Error('unresolved'), {
@@ -131,9 +131,10 @@ test('runtime formatMissingLocalizationError 精准区分配置语言未切回�
     configLanguage: 'zh-TW',
     thirdPartyPatchSignals: ['libggpk3_reference']
   })
-  assert.match(errThirdPartySteam.message, /第三方汉化补丁文件残留/)
-  assert.match(errThirdPartySteam.message, /不支持第三方汉化包/)
-  assert.match(errThirdPartySteam.message, /Steam/)
+  assert.match(errThirdPartySteam.message, /第三方汉化/)
+  assert.match(errThirdPartySteam.message, /可直接配合第三方汉化使用/)
+  assert.match(errThirdPartySteam.message, /只读词库/)
+  assert.doesNotMatch(errThirdPartySteam.message, /不支持第三方汉化包/)
 
   const errThirdPartyStandalone = formatMissingLocalizationError(new Error('unresolved'), {
     mappingState: 'none',
@@ -142,10 +143,11 @@ test('runtime formatMissingLocalizationError 精准区分配置语言未切回�
     configLanguage: 'en',
     thirdPartyPatchSignals: ['dat_probe_mismatch']
   })
-  assert.match(errThirdPartyStandalone.message, /不支持第三方汉化包/)
-  assert.match(errThirdPartyStandalone.message, /PackCheck\.exe/)
+  assert.match(errThirdPartyStandalone.message, /可直接配合第三方汉化使用/)
+  assert.match(errThirdPartyStandalone.message, /只读词库/)
+  assert.doesNotMatch(errThirdPartyStandalone.message, /不支持第三方汉化包/)
 
-  // 运行时链路集成验证：无词库但 configLanguage=zh-TW 时精准提示切回英文
+  // 运行时链路集成验证：无只读词库缓存但 configLanguage=zh-TW 时提示联网拉取只读词库，不再硬拒
   const runtime = new LocalizationRuntime({
     serverId: 'international',
     entries: () => [],
@@ -154,7 +156,7 @@ test('runtime formatMissingLocalizationError 精准区分配置语言未切回�
   })
   assert.throws(
     () => runtime.parseItem('物品类别: 戒指\n稀 有 度: 稀有\n测试戒指\n珊瑚戒指\n--------\n需求:\n等级: 10'),
-    error => error?.code === 'LOCALIZATION_UNAVAILABLE' && /重置为英文原版/.test(error.message) && !/不支持第三方汉化包/.test(error.message)
+    error => error?.code === 'LOCALIZATION_UNAVAILABLE' && /只读/.test(error.message) && !/不支持第三方汉化包/.test(error.message)
   )
 })
 

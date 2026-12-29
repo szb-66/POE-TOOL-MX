@@ -45,14 +45,14 @@
       <div v-if="showLanguageResidualBanner" class="config-language-banner" role="status" aria-live="polite">
         <div class="banner-copy">
           <strong>{{ languageResidualBannerTitle }}</strong>
-          <span>未启用助手汉化时，游戏仍处于非英文配置会导致国际服无法解析中文物品。请关闭游戏后一键切回英文。</span>
+          <span>国际服已支持直接配合官方繁体或第三方汉化使用查价与各项功能（无需修改游戏文件）；如需改用流放助手自带汉化，请关闭游戏后一键重置为英文原版。</span>
         </div>
         <el-button size="small" type="warning" plain :disabled="busy || switchingClient || !desktop || !state.helperAvailable" @click="openResetConfirm">一键重置为英文原版</el-button>
       </div>
       <div v-if="showThirdPartyResidualGuide" class="third-party-residual-card" role="status" aria-live="polite">
         <div class="residual-header">
           <strong>{{ thirdPartyResidualTitle }}</strong>
-          <p class="residual-desc">流放助手不会强改或覆写第三方补丁改动过的游戏本体文件，请先通过官方方式修复后再重新检测：</p>
+          <p class="residual-desc">国际服查价与各项功能可直接配合第三方汉化使用；但流放助手绝不会强改或叠加覆写第三方补丁改动过的游戏本体文件。如需改用助手自带汉化，请先通过官方方式修复后再重新检测：</p>
         </div>
         <ul class="residual-signal-list">
           <li v-for="signal in thirdPartySignalLabels" :key="signal.code">{{ signal.label }}</li>

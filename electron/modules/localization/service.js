@@ -415,10 +415,11 @@ export class LocalizationService extends EventEmitter {
   getActiveEntries() { this.refreshActiveValidation(); return this.active?.entries || [] }
   getActiveRevision() { this.refreshActiveValidation(); return this.active?.manifest.releaseId || '' }
   /**
-   * 查价翻译可以复用上次已应用或已下载的已签名词库：即使当前“中文映射”被停用，
-   * 游戏里仍可能保留旧的汉化文本。这里只做纯只读本地缓存读取，绝不触发游戏目录探测或校验。
+   * 全站统一只读解析词库：优先返回当前已验签活跃受管词库，否则按
+   * activeCandidate -> ready -> cachedHistory 降级复用本地已签名词库。
+   * 纯只读本地缓存读取，绝不触发游戏目录探测、refreshActiveValidation 或修改 active.json。
    */
-  priceCheckFallbackBundle() {
+  readOnlyDictionaryBundle() {
     if (this.serverId !== 'international') return null
     if (this.active?.entries?.length) return this.active
     if (this.activeCandidate?.entries?.length) return this.activeCandidate
@@ -428,11 +429,20 @@ export class LocalizationService extends EventEmitter {
     }
     return this.priceCheckHistoryBundle?.entries?.length ? this.priceCheckHistoryBundle : null
   }
+  getReadOnlyEntries() {
+    return this.readOnlyDictionaryBundle()?.entries || []
+  }
+  getReadOnlyRevision() {
+    return this.readOnlyDictionaryBundle()?.manifest?.releaseId || ''
+  }
+  priceCheckFallbackBundle() {
+    return this.readOnlyDictionaryBundle()
+  }
   getPriceCheckEntries() {
-    return this.priceCheckFallbackBundle()?.entries || []
+    return this.getReadOnlyEntries()
   }
   getPriceCheckRevision() {
-    return this.priceCheckFallbackBundle()?.manifest.releaseId || ''
+    return this.getReadOnlyRevision()
   }
   enqueueDownloaderTask(action) {
     const previous = this.downloaderQueue || Promise.resolve()
@@ -447,22 +457,22 @@ export class LocalizationService extends EventEmitter {
     return Number.isFinite(value) ? value : Date.now()
   }
   /**
-   * 国际服查价专用：当本地尚无任何已验证词库包时，静默按需拉取并验签官方词库包到只读缓存 ready.json。
+   * 国际服全站通用只读词库拉取：当本地尚无任何已验证词库包时，静默按需拉取并验签官方词库包到只读缓存 ready.json。
    * 绝对不触发 refreshActiveValidation / inspect / helper / activate，不修改游戏客户端或 active.json，
    * 且与“游戏汉化”页手动检查/下载/应用共用同一串行下载互斥队列，避免并发写 ready.json 触发 EPERM。
    */
-  ensurePriceCheckDictionary({ force = false } = {}) {
+  ensureReadOnlyDictionary({ force = false } = {}) {
     if (this.serverId !== 'international') {
       return Promise.resolve({ ready: false, skipped: true, reason: 'non_international', revision: '', entryCount: 0 })
     }
     if (this.state.closing) {
-      return Promise.reject(Object.assign(new Error('助手正在退出或重启，暂不拉取只读查价词库'), {
+      return Promise.reject(Object.assign(new Error('助手正在退出或重启，暂不拉取只读解析词库'), {
         code: 'LOCALIZATION_UNAVAILABLE',
         reasonCode: 'service_closing',
         priceCheckDictionaryFetchFailed: true
       }))
     }
-    const existing = this.priceCheckFallbackBundle()
+    const existing = this.readOnlyDictionaryBundle()
     if (existing?.entries?.length) {
       this.priceCheckFetchFailedAt = 0
       this.priceCheckFetchLastError = null
@@ -484,7 +494,7 @@ export class LocalizationService extends EventEmitter {
         const retryAfterMs = this.priceCheckFetchCooldownMs - elapsed
         const waitSeconds = Math.max(1, Math.ceil(retryAfterMs / 1000))
         return Promise.reject(Object.assign(
-          new Error(`自动拉取国际服只读查价词库刚刚失败，正在短暂冷却中（约 ${waitSeconds} 秒后自动重试）；此过程不会修改游戏文件，请检查网络连接后重试查价`),
+          new Error(`自动拉取国际服只读解析词库刚刚失败，正在短暂冷却中（约 ${waitSeconds} 秒后自动重试）；此过程不会修改游戏文件，请检查网络连接后重试`),
           {
             code: 'LOCALIZATION_UNAVAILABLE',
             reasonCode: 'price_check_dictionary_cooldown',
@@ -498,7 +508,7 @@ export class LocalizationService extends EventEmitter {
     }
     if (typeof this.downloader?.check !== 'function' || typeof this.downloader?.download !== 'function') {
       return Promise.reject(Object.assign(
-        new Error('当前环境未配置国际服只读查价词库下载器，无法解析中文物品'),
+        new Error('当前环境未配置国际服只读解析词库下载器，无法解析中文物品'),
         {
           code: 'LOCALIZATION_UNAVAILABLE',
           reasonCode: 'downloader_unavailable',
@@ -512,13 +522,13 @@ export class LocalizationService extends EventEmitter {
       try {
         return await this.enqueueDownloaderTask(async () => {
           if (this.state.closing) {
-            throw Object.assign(new Error('助手正在退出或重启，暂不拉取只读查价词库'), {
+            throw Object.assign(new Error('助手正在退出或重启，暂不拉取只读解析词库'), {
               code: 'LOCALIZATION_UNAVAILABLE',
               reasonCode: 'service_closing',
               priceCheckDictionaryFetchFailed: true
             })
           }
-          const afterWait = this.priceCheckFallbackBundle()
+          const afterWait = this.readOnlyDictionaryBundle()
           if (afterWait?.entries?.length) {
             this.priceCheckFetchFailedAt = 0
             this.priceCheckFetchLastError = null
@@ -538,7 +548,7 @@ export class LocalizationService extends EventEmitter {
             : this.downloader.load?.('ready.json')
           if (!loaded?.entries?.length || (update?.releaseId && loaded.manifest?.releaseId !== update.releaseId)) {
             throw Object.assign(
-              new Error('自动拉取的国际服只读查价词库校验未通过，未修改游戏文件；请稍后重试查价'),
+              new Error('自动拉取的国际服只读解析词库校验未通过，未修改游戏文件；请稍后重试'),
               {
                 code: 'LOCALIZATION_UNAVAILABLE',
                 reasonCode: 'data_invalid',
@@ -562,7 +572,7 @@ export class LocalizationService extends EventEmitter {
         this.priceCheckFetchFailedAt = this.nowMs()
         this.priceCheckFetchLastError = error
         try {
-          this.logger?.warn?.('localization', `[price-check-readonly-dict] failed: ${error?.code || 'ERROR'} ${error?.message || ''}`)
+          this.logger?.warn?.('localization', `[readonly-dict] failed: ${error?.code || 'ERROR'} ${error?.message || ''}`)
         } catch { /* 日志写入失败不影响错误返回 */ }
         if (error?.priceCheckDictionaryFetchFailed && error?.code === 'LOCALIZATION_UNAVAILABLE') {
           throw error
@@ -571,7 +581,7 @@ export class LocalizationService extends EventEmitter {
           ? '无法连接翻译资源服务，请检查网络连接'
           : (error?.message ? String(error.message) : '资源拉取或校验异常')
         throw Object.assign(
-          new Error(`当前为国际服中文物品，自动拉取只读查价词库失败（${detail}）；此过程不会修改游戏文件，请检查网络连接后稍后重试查价`),
+          new Error(`当前为国际服中文物品，自动拉取只读解析词库失败（${detail}）；此过程不会修改游戏文件，请检查网络连接后稍后重试`),
           {
             code: 'LOCALIZATION_UNAVAILABLE',
             reasonCode: safeDiagnosticToken(error?.reasonCode) || inferLocalizationReasonCode(error?.code),
@@ -586,6 +596,9 @@ export class LocalizationService extends EventEmitter {
 
     this.priceCheckFetchPending = task
     return task
+  }
+  ensurePriceCheckDictionary(options = {}) {
+    return this.ensureReadOnlyDictionary(options)
   }
   getOtherActiveClientInfo() {
     const currentKind = normalizeClientKind(this.state.clientKind)
@@ -625,6 +638,8 @@ export class LocalizationService extends EventEmitter {
       helperAvailable: this.helper.available(),
       resourceVersion: this.getActiveRevision(),
       readyVersion: this.ready?.manifest.releaseId || '',
+      readOnlyRevision: this.getReadOnlyRevision(),
+      readOnlyEntryCount: this.readOnlyDictionaryBundle()?.entries?.length || 0,
       sourceGameVersion: this.active?.manifest.gameVersion || this.ready?.manifest.gameVersion || '',
       entryCount: this.active?.entries.length || 0,
       configLanguage,

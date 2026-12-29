@@ -120,7 +120,7 @@ export class FaustusManager {
     python, fileWatcher, getMainWindow, windowActivation, loadingFeedback, foregroundState, subscribeForeground, automationLock,
     processFactory, scriptPath, fileSystem = fs, isPackaged = false, resourcesPath = process.resourcesPath,
     feedbackOverlay = null, resolveDisplayBounds = null, server = getServer(),
-    localizationProvider = () => [], localizationRevisionProvider = () => '',
+    localizationProvider = () => [], localizationRevisionProvider = () => '', ensureLocalization = null,
     workerIdleTimeoutMs = DEFAULT_WORKER_IDLE_TIMEOUT_MS, dcRateService = null,
     analysisRules = null, interfaceDetection = null, onStatusChange = null,
     getGameClientBounds = null
@@ -140,6 +140,7 @@ export class FaustusManager {
     this.server = getServer(server.id)
     this.localizationProvider = localizationProvider
     this.localizationRevisionProvider = localizationRevisionProvider
+    this.ensureLocalization = typeof ensureLocalization === 'function' ? ensureLocalization : null
     this.workerIdleTimeoutMs = Number.isFinite(Number(workerIdleTimeoutMs)) && Number(workerIdleTimeoutMs) >= 0
       ? Number(workerIdleTimeoutMs)
       : DEFAULT_WORKER_IDLE_TIMEOUT_MS
@@ -524,6 +525,9 @@ export class FaustusManager {
 
   async start(request) {
     if (this.startAttempt || this.status.status === 'running' || this.activeRun) throw new Error('浮士德市集改价正在运行')
+    if (this.server.id === 'international' && !this.localizationRevisionProvider() && this.ensureLocalization) {
+      await this.ensureLocalization().catch(() => null)
+    }
     const config = this.internalRuntimeConfig(createFaustusRunSnapshot(request?.config))
     this.assertGridCalibration(config?.gridCalibration)
     this.acquireLock()

@@ -43,6 +43,24 @@ export const DEFAULT_CN_CURRENCY_NAMES = Object.freeze({
   'exceptional-eldritch-ichor': '卓越古灵溶液'
 })
 
+// 国际服繁中及繁转简通货精确别称（覆盖台服/第三方汉化常见译法，绝不放行碎片/混合词条）。
+export const DEFAULT_LOCALIZED_CURRENCY_ALIASES = Object.freeze({
+  alchemy: Object.freeze(['點金石']),
+  scouring: Object.freeze(['重鑄石']),
+  transmutation: Object.freeze(['蛻變石']),
+  fusing: Object.freeze(['鏈結石']),
+  vaal: Object.freeze(['瓦爾寶珠']),
+  wisdom: Object.freeze(['知識卷軸']),
+  'lesser-eldritch-ember': Object.freeze(['低階灼烙餘燼', '低阶灼烙余烬']),
+  'greater-eldritch-ember': Object.freeze(['高階灼烙餘燼', '高阶灼烙余烬']),
+  'grand-eldritch-ember': Object.freeze(['宏偉灼烙餘燼', '宏伟灼烙余烬']),
+  'exceptional-eldritch-ember': Object.freeze(['卓越灼烙餘燼', '卓越灼烙余烬']),
+  'lesser-eldritch-ichor': Object.freeze(['低階吞噬靈液', '低阶吞噬灵液', '低階吞噬膿液', '低阶吞噬脓液']),
+  'greater-eldritch-ichor': Object.freeze(['高階吞噬靈液', '高阶吞噬灵液', '高階吞噬膿液', '高阶吞噬脓液']),
+  'grand-eldritch-ichor': Object.freeze(['宏偉吞噬靈液', '宏伟吞噬灵液', '宏偉吞噬膿液', '宏伟吞噬脓液']),
+  'exceptional-eldritch-ichor': Object.freeze(['卓越吞噬靈液', '卓越吞噬灵液', '卓越吞噬膿液', '卓越吞噬脓液'])
+})
+
 // 预留热更扩展：按 currencyId 追加精确别名，默认保持空对象。
 export const DEFAULT_CURRENCY_CUSTOM_ALIASES = Object.freeze({})
 
@@ -57,7 +75,7 @@ export const DEFAULT_INTERNATIONAL_CURRENCY_FALLBACK_ALIASES = Object.freeze({
 // 浮士德市集改价币种别称（可热更追加补丁别称）。
 export const DEFAULT_FAUSTUS_CURRENCY_ALIASES = Object.freeze({
   chaos: Object.freeze(['混沌石']),
-  divine: Object.freeze(['神圣石'])
+  divine: Object.freeze(['神圣石', '神聖石'])
 })
 
 export function extractCopiedItemHeader(text) {
@@ -145,6 +163,10 @@ export function evaluateCurrencyIdentity(
   if (currencyNames && typeof currencyNames === 'object') {
     addAllowed(currencyNames[currencyId])
   }
+  const localizedDefaults = DEFAULT_LOCALIZED_CURRENCY_ALIASES[currencyId]
+  if (Array.isArray(localizedDefaults)) {
+    for (const alias of localizedDefaults) addAllowed(alias)
+  }
   if (customAliases && typeof customAliases === 'object') {
     const extras = customAliases[currencyId]
     if (Array.isArray(extras)) {
@@ -163,6 +185,8 @@ export function evaluateCurrencyIdentity(
     stackSize
   }
 }
+
+const ZH_ESSENCE_NAME_RE = /^(?:(?:喃喃|低语|低語|哭泣|哀嚎|尖啸|尖嘯|破空|震耳|破溃|破潰|忌妒|嫉妒|贪婪|貪婪|憎恨|轻视|輕視|恐惧|恐懼|热情|熱情|悲痛|悲慟|愤怒|憤怒|折磨|痛苦|极恐|極恐|错乱|錯亂|狂怒|悲惨|悲慘|傲慢|怀疑|懷疑|怨恨|受难|受難|嫉恨|轻蔑|輕蔑|憎恶|憎惡|苦痛|恐慌|妄想|歇斯底里|癫狂|癲狂|极恶|極惡|恐怖|惊惧|驚懼|极惧|極懼|忌憚|忌惮|咆哮|嘶吼|淒厲|凄厉|悲鳴|悲鸣|怨毒|忌恨|厭惡|厌恶|狂躁|瘋狂|疯狂|絕望|绝望|恐懼|震耳欲聾|震耳欲聋|破膽|破胆)[\u4e00-\u9fff·之的]{0,12}(?:精华|精髓|精華))$/u
 
 export function evaluateEssenceIdentity(
   clipboardText,
@@ -218,9 +242,11 @@ export function evaluateEssenceIdentity(
         .map((name) => String(name || '').trim())
         .filter(Boolean)
     )
-    matched = canonicalSet.has(normalizedName.toLowerCase()) || aliasSet.has(normalizedName)
+    matched = canonicalSet.has(normalizedName.toLowerCase())
+      || aliasSet.has(normalizedName)
+      || (aliasSet.size === 0 && ZH_ESSENCE_NAME_RE.test(normalizedName))
   } else {
-    matched = normalizedName.includes('精华')
+    matched = normalizedName.includes('精华') || normalizedName.includes('精華') || normalizedName.includes('精髓')
   }
 
   return {

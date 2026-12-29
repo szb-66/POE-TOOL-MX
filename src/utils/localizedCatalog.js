@@ -2,7 +2,7 @@ import { onBeforeUnmount, onMounted, ref, shallowRef, toValue } from 'vue'
 import { electronApi } from '../api/electron.js'
 import { currentServer } from './serverContext.js'
 
-const mappingFailure = state => state?.mappingState === 'unavailable'
+const mappingFailure = state => (state?.mappingState === 'unavailable' && !state?.revision && !state?.readOnlyRevision)
   ? String(state.mappingWarning || '当前汉化资源已失效，请重新扫描后再生成兼容正则') : ''
 
 export async function loadLocalizedCatalog(texts, { api = electronApi.localization, match } = {}) {
@@ -14,8 +14,6 @@ export async function loadLocalizedCatalog(texts, { api = electronApi.localizati
     const response = await api.catalog({ texts: unique.slice(offset, offset + 2000), ...(match ? { match } : {}) })
     if (!response?.success) throw new Error(response?.error?.message || response?.error || '读取当前汉化词库失败')
     const next = response.data || {}
-    const failure = mappingFailure(next)
-    if (failure) throw new Error(failure)
     if (revision !== undefined && revision !== next.revision) throw new Error('读取期间汉化资源已更新，请重试')
     revision = next.revision || ''
     for (const item of next.aliases || []) {
@@ -70,14 +68,8 @@ export function useLocalizedCatalog(texts, options = {}) {
   onMounted(() => {
     void reload()
     unsubscribe = api?.onState?.(state => {
-      const next = `${state.resourceVersion || ''}:${state.mappingState || ''}`
-      const failure = mappingFailure(state)
-      if (failure) {
-        unavailable = failure
-        resourceState = next
-        void reload()
-        return
-      }
+      const next = `${state.readOnlyRevision || state.resourceVersion || ''}:${state.mappingState || ''}`
+      // 当受管映射失效但存在只读词库时平滑回退重载，不再硬锁死报错。
       unavailable = ''
       if (resourceState === next) return
       resourceState = next

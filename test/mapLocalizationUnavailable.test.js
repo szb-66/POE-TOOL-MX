@@ -31,7 +31,7 @@ function runPython(source) {
   return JSON.parse(result.stdout.trim().split(/\r?\n/).at(-1))
 }
 
-test('国际服未启用助手内置汉化时解析中文地图，抛出明确 LOCALIZATION_UNAVAILABLE 引导', () => {
+test('国际服离线且本地无只读词库缓存时解析中文地图，抛出明确 LOCALIZATION_UNAVAILABLE 联网提示', () => {
   const runtime = new LocalizationRuntime({
     serverId: 'international',
     entries: () => [],
@@ -42,8 +42,9 @@ test('国际服未启用助手内置汉化时解析中文地图，抛出明确 L
     () => runtime.parseItem(ORIGINATOR_MAP_TEXT, ''),
     error => (
       error?.code === 'LOCALIZATION_UNAVAILABLE'
-      && /未启用流放助手内置汉化/.test(error.message)
-      && /不支持第三方汉化包/.test(error.message)
+      && /只读/.test(error.message)
+      && /第三方汉化/.test(error.message)
+      && !/不支持第三方汉化包/.test(error.message)
       && !/已阻止省略条件查询/.test(error.message)
     )
   )
@@ -219,7 +220,7 @@ function createInternationalPriceCheckService({
   return service
 }
 
-test('国际服查价未启用助手内置汉化时解析第三方中文物品，抛出 LOCALIZATION_UNAVAILABLE 明确引导', async () => {
+test('国际服查价无本地只读词库缓存时解析第三方中文物品，抛出 LOCALIZATION_UNAVAILABLE 联网提示', async () => {
   let overlaySnapshot = null
   const service = createInternationalPriceCheckService({
     entries: [],
@@ -231,18 +232,18 @@ test('国际服查价未启用助手内置汉化时解析第三方中文物品�
     () => service.parse(THIRD_PARTY_RING_TEXT),
     error => (
       error?.code === 'LOCALIZATION_UNAVAILABLE'
-      && /未启用流放助手内置汉化/.test(error.message)
-      && /不支持第三方汉化包/.test(error.message)
+      && /只读/.test(error.message)
+      && !/不支持第三方汉化包/.test(error.message)
       && !/已阻止省略条件查询/.test(error.message)
     )
   )
   await assert.rejects(
     () => service.check({ text: THIRD_PARTY_RING_TEXT, league: 'Covens' }),
-    error => error?.code === 'LOCALIZATION_UNAVAILABLE' && /不支持第三方汉化包/.test(error.message)
+    error => error?.code === 'LOCALIZATION_UNAVAILABLE' && /只读/.test(error.message) && !/不支持第三方汉化包/.test(error.message)
   )
   assert.equal(overlaySnapshot?.status, 'error')
   assert.equal(overlaySnapshot?.error?.code, 'LOCALIZATION_UNAVAILABLE')
-  assert.match(overlaySnapshot?.error?.message || '', /未启用流放助手内置汉化/)
+  assert.match(overlaySnapshot?.error?.message || '', /只读/)
 })
 
 test('国际服查价在汉化映射失效或繁体模式下无可用词库时，给出对应 LOCALIZATION_UNAVAILABLE 提示', () => {

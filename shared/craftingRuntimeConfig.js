@@ -18,7 +18,7 @@ import { enabledAffixGroupItemLevelRequirements } from './affixConfig.js'
 import { getServer } from './serverMode.js'
 import { CRAFTING_CURRENCY_BY_KEY } from './craftingCurrencyCatalog.js'
 import { expandMapAffixTermForMatching } from './crossServerMapAffix.js'
-import { sanitizePythonRulesSnapshot } from './currencyIdentityRules.js'
+import { DEFAULT_LOCALIZED_CURRENCY_ALIASES, sanitizePythonRulesSnapshot } from './currencyIdentityRules.js'
 
 const STOP_SHORTCUT_PATTERN = /^(?:(?:ctrl|control|alt|shift|commandorcontrol|cmdorctrl|meta|super)\+)*(?:[a-z0-9]|f(?:[1-9]|1[0-9]|2[0-4])|num(?:pad)?[0-9]|space|enter|return|esc|escape|tab|up|down|left|right|pageup|pagedown|home|end|insert)$/i
 
@@ -59,7 +59,10 @@ export function runtimeCurrencyNames(serverId, snapshot, pythonRules = null) {
       .filter(([, canonical]) => canonical === name)
       .map(([alias]) => alias)
     const hotAliases = Array.isArray(customAliases[id]) ? customAliases[id] : []
-    return [id, [...new Set([name, CRAFTING_CURRENCY_BY_KEY.get(id)?.name, ...aliases, ...hotAliases].filter(Boolean))]]
+    const defaultLocalizedAliases = Array.isArray(DEFAULT_LOCALIZED_CURRENCY_ALIASES[id])
+      ? DEFAULT_LOCALIZED_CURRENCY_ALIASES[id]
+      : []
+    return [id, [...new Set([name, CRAFTING_CURRENCY_BY_KEY.get(id)?.name, ...defaultLocalizedAliases, ...aliases, ...hotAliases].filter(Boolean))]]
   }))
 }
 

@@ -275,6 +275,9 @@ export function registerPythonHandlers(python, window, fileWatcher, { server, lo
       })
     } catch { /* ignore profile lookup failure */ }
     try {
+      if (server?.id === 'international' && typeof localizationRuntime?.ensureDictionary === 'function') {
+        await localizationRuntime.ensureDictionary().catch(() => null)
+      }
       trusted = prepareTrustedScriptRequest({
         event,
         config,

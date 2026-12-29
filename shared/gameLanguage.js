@@ -5,10 +5,13 @@
  * 1. 若调用方显式指定了国服（serverId === 'cn'），恒锁定简体中文（zh-CN），绝不受外部或历史英文状态污染；
  * 2. 若调用方显式指定了有效语言（zh-CN / zh-TW / en），直接采用；
  * 3. 默认国服（cn）恒为简体中文（zh-CN）；
- * 4. 国际服（international）严格依据受管游戏汉化状态实时判定：
- *    - 已切换官方繁体（mode === 'traditional' 或 scan.applied && scan.mode === 'traditional'）→ 'zh-TW'
- *    - 已启用简体汉化且映射有效（mode === 'simplified' 且 mappingState !== 'unavailable'，或 resourceVersion/mappingState === 'active'）→ 'zh-CN'
- *    - 未启用汉化 / 已恢复英文原版 / 映射失效且无有效中文态 → 'en'
+ * 4. 国际服（international）综合受管汉化状态、production_Config.ini 配置语言与运行时可观测信号判定：
+ *    - 受管官方繁体（mode === 'traditional' 或 scan.applied && scan.mode === 'traditional'）→ 'zh-TW'
+ *    - 受管简体有效（mode === 'simplified' 且 mappingState !== 'unavailable'，或 resourceVersion/mappingState === 'active'）→ 'zh-CN'
+ *    - production_Config.ini 明确配置为 zh-TW / zh-CN → 分别返回 'zh-TW' / 'zh-CN'
+ *    - 运行时可观测语言信号（observedLanguage / status.observedLanguage）→ 直接采用
+ *    - 检出第三方汉化补丁信号（thirdPartyPatchSignals 非空，如覆写英文原位的第三方简中包）→ 'zh-CN'
+ *    - 未启用汉化且无中文配置/第三方/观测信号 → 'en'
  */
 
 export const GAME_LANGUAGES = Object.freeze(['zh-CN', 'zh-TW', 'en'])
@@ -45,7 +48,8 @@ function unwrapLocalizationStatus(input) {
 export function resolveEffectiveGameLanguage({
   serverId,
   localizationStatus = null,
-  explicitLanguage = ''
+  explicitLanguage = '',
+  observedLanguage = ''
 } = {}) {
   const hasExplicitServer = typeof serverId === 'string' && serverId.trim().length > 0
   const normalizedServer = (hasExplicitServer ? serverId : 'cn').trim().toLowerCase()
@@ -62,7 +66,11 @@ export function resolveEffectiveGameLanguage({
 
   if (normalizedServer === 'international') {
     const status = unwrapLocalizationStatus(localizationStatus)
-    if (!status) return 'en'
+    const normalizedObserved = normalizeGameLanguage(observedLanguage || status?.observedLanguage)
+    if (!status) return normalizedObserved || 'en'
+
+    const statusExplicit = normalizeGameLanguage(status.displayLanguage || status.preferredGameLanguage)
+    if (statusExplicit) return statusExplicit
 
     const mappingUnavailable = status.mappingState === 'unavailable'
     const appliedMode = status.mode || (status.scan?.applied ? status.scan?.mode : null)
@@ -74,6 +82,26 @@ export function resolveEffectiveGameLanguage({
     if (!mappingUnavailable && (appliedMode === 'simplified' || hasActiveDict)) {
       return 'zh-CN'
     }
+
+    const rawConfigLanguage = typeof status.configLanguage === 'string' && status.configLanguage.trim()
+      ? status.configLanguage.trim()
+      : (typeof status.scan?.configLanguage === 'string' ? status.scan.configLanguage.trim() : '')
+    const configLang = normalizeGameLanguage(rawConfigLanguage)
+    if (configLang === 'zh-TW' || configLang === 'zh-CN') {
+      return configLang
+    }
+
+    if (normalizedObserved) {
+      return normalizedObserved
+    }
+
+    const thirdPartySignals = Array.isArray(status.thirdPartyPatchSignals) && status.thirdPartyPatchSignals.length
+      ? status.thirdPartyPatchSignals
+      : (Array.isArray(status.scan?.thirdPartyPatchSignals) ? status.scan.thirdPartyPatchSignals : [])
+    if (thirdPartySignals.some(signal => typeof signal === 'string' && signal.trim())) {
+      return 'zh-CN'
+    }
+
     return 'en'
   }
 

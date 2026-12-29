@@ -112,38 +112,32 @@ function formatThirdPartyRepairGuidance(status) {
 
 export function formatMissingLocalizationError(error, status, { usage = 'automation' } = {}) {
   const isPriceCheck = usage === 'priceCheck'
-  let message = '当前为国际服模式且未启用流放助手内置汉化，无法解析中文文本（不支持第三方汉化包）；请先在「游戏汉化」页面应用助手简体汉化，或恢复英文原版客户端后再试'
-  if (status?.mappingState === 'unavailable') {
-    message = status.mappingWarning
-      ? `国际服汉化映射已失效：${status.mappingWarning}`
-      : '国际服汉化映射已失效，请先在「游戏汉化」页面重新切简体后再试'
-  } else if (status?.mode === 'traditional') {
-    message = isPriceCheck
-      ? '当前游戏为繁体中文，尚未加载本地只读查价词库（查价原生支持繁体中文，无需修改游戏文件）；请保持网络畅通后重试查价以自动下载只读词库'
-      : '当前游戏为繁体中文且未加载简体映射词库，自动洗图与自动做装流程暂不支持繁体文本（查价功能不受影响）；如需使用自动洗图/做装，请在「游戏汉化」页面切换为简体或恢复英文原版后再试'
-  } else {
-    const signals = resolveStatusThirdPartySignals(status)
-    const configLanguage = resolveStatusConfigLanguage(status)
-    if (signals.length > 0) {
-      message = `当前国际服客户端检测到第三方汉化补丁文件残留，助手不支持第三方汉化包；${formatThirdPartyRepairGuidance(status)}`
-    } else if (configLanguage && configLanguage !== 'en' && configLanguage !== 'missing') {
-      if (isPriceCheck && configLanguage === 'zh-TW') {
-        message = '当前国际服游戏为官方繁体中文（zh-TW），尚未加载本地只读查价词库（查价原生支持繁体中文，无需修改游戏文件）；请保持网络畅通后重试查价以自动下载只读词库'
-      } else if (configLanguage === 'fr') {
-        message = '当前国际服游戏配置语言仍停留在法语汉化槽位（fr）且未启用助手内置汉化；请前往「游戏汉化」点击「重置为英文原版」（或在游戏设置中切回 English），或重新启用助手内置简体汉化后再试'
-      } else if (configLanguage === 'duplicate') {
-        message = '当前国际服游戏配置文件存在重复的语言项且未启用助手内置汉化；请前往「游戏汉化」点击「重置为英文原版」，或启用助手内置简体汉化后再试'
-      } else {
-        message = `当前国际服游戏语言仍为非英文（${configLanguage}）且未启用助手内置汉化；请前往「游戏汉化」点击「重置为英文原版」（或在游戏设置中切回 English），或启用助手内置简体汉化后再试`
-      }
-    }
+  const featureHint = isPriceCheck ? '查价' : '解析中文物品'
+  let message = `当前为国际服中文物品，但本地尚未缓存只读解析词库（国际服现已直接兼容官方繁体与第三方汉化，无需修改游戏文件）；请保持网络畅通后重试以自动拉取只读词库`
+  const configLanguage = resolveStatusConfigLanguage(status)
+  const signals = resolveStatusThirdPartySignals(status)
+  if (status?.mode === 'traditional') {
+    message = `当前国际服游戏为繁体中文，尚未加载本地只读解析词库（助手原生支持繁体中文${featureHint}，无需修改游戏文件）；请保持网络畅通后重试以自动拉取只读词库`
+  } else if (configLanguage === 'zh-TW' && !signals.length) {
+    message = `当前国际服游戏为官方繁体中文（zh-TW），尚未加载本地只读解析词库（助手原生支持繁体中文${featureHint}，无需修改游戏文件）；请保持网络畅通后重试以自动拉取只读词库`
+  } else if (signals.length > 0) {
+    message = `当前国际服客户端检测到第三方汉化，且本地尚未缓存只读解析词库（助手可直接配合第三方汉化使用，无需修改游戏文件）；请保持网络畅通后重试以自动拉取只读词库`
+  } else if (configLanguage === 'fr') {
+    message = `当前本地尚未缓存国际服只读解析词库，请保持网络畅通后重试以自动拉取只读词库；若游戏配置语言仍停留在法语汉化槽位（fr）且需恢复英文，也可前往「游戏汉化」点击「重置为英文原版」`
+  } else if (configLanguage === 'duplicate') {
+    message = `当前本地尚未缓存国际服只读解析词库，请保持网络畅通后重试以自动拉取只读词库；同时检测到游戏配置文件存在重复的语言项，必要时可前往「游戏汉化」点击「重置为英文原版」`
+  } else if (status?.mappingState === 'unavailable') {
+    const detail = status.mappingWarning ? `（${status.mappingWarning}）` : ''
+    message = `当前国际服受管汉化映射已停用且本地尚无只读解析词库缓存${detail}；请保持网络畅通后重试以自动拉取只读词库，或在「游戏汉化」页面重新同步`
+  } else if (configLanguage && configLanguage !== 'en' && configLanguage !== 'missing') {
+    message = `当前国际服游戏语言为 ${configLanguage}，本地尚未缓存只读解析词库（助手支持通过只读词库直接配合多语言与第三方汉化，无需修改游戏文件）；请保持网络畅通后重试以自动拉取只读词库`
   }
   return Object.assign(new Error(message), { code: 'LOCALIZATION_UNAVAILABLE', cause: error })
 }
 
 export class LocalizationRuntime {
-  constructor({ serverId = 'cn', entries = () => [], revision = () => '', status = () => null, baseNames = () => [], catalog = () => null, analysisRules = null } = {}) {
-    Object.assign(this, { serverId, entriesProvider: entries, revisionProvider: revision, statusProvider: status, baseNames, catalogProvider: catalog, analysisRules })
+  constructor({ serverId = 'cn', entries = () => [], revision = () => '', status = () => null, baseNames = () => [], catalog = () => null, analysisRules = null, ensureDictionary = null } = {}) {
+    Object.assign(this, { serverId, entriesProvider: entries, revisionProvider: revision, statusProvider: status, baseNames, catalogProvider: catalog, analysisRules, ensureDictionaryProvider: ensureDictionary })
     this.cachedRevision = null
     this.snapshotRevision = null
     this.snapshotValue = null
@@ -190,10 +184,29 @@ export class LocalizationRuntime {
     return BUILTIN_RULES[methodName](...args)
   }
 
+  async ensureDictionary(options = {}) {
+    if (this.serverId !== 'international') return { ready: false, skipped: true }
+    if (this.revisionProvider?.()) return { ready: true, source: 'cache', revision: String(this.revisionProvider() || '') }
+    if (typeof this.ensureDictionaryProvider !== 'function') return { ready: false, skipped: true }
+    const result = await this.ensureDictionaryProvider(options)
+    if (result?.ready) this.snapshotCurrent()
+    return result
+  }
+
   _buildBaseNameMappings(entries, { validateEntries = false } = {}) {
     const names = new Map()
     const essenceNames = new Set()
     const canonicalEssenceNames = new Set(this.baseNames().filter(name => ESSENCE_NAME_RE.test(String(name))))
+    const simplifyCache = new Map()
+    const fastSimplify = (value) => {
+      if (!value || !CJK_RE.test(value)) return ''
+      let cached = simplifyCache.get(value)
+      if (cached === undefined) {
+        cached = toSimplifiedChinese(value, { from: 'tw', to: 'cn' })
+        simplifyCache.set(value, cached)
+      }
+      return cached
+    }
     // 针对纯文本底材名做首条探针：若规则引擎 visibleText 对纯文本保持恒等，避免数万次跨 VM 上下文调用；
     // 若规则引擎改写了纯文本或条目含特殊格式符，仍严格走 callRule('visibleText')。
     let plainVisibleTextIdentity = null
@@ -222,7 +235,11 @@ export class LocalizationRuntime {
       if (isEssence) canonicalEssenceNames.add(canonical)
       // The same localized text can also name a category or an achievement.
       // Only base-item rows can establish an alias for a copied base name.
-      for (const alias of [canonical, resolveVisibleText(entry.cn), resolveVisibleText(entry.tw)].filter(Boolean)) {
+      const resolvedCn = resolveVisibleText(entry.cn)
+      const resolvedTw = resolveVisibleText(entry.tw)
+      const simplifiedTw = resolvedTw && resolvedTw !== resolvedCn ? fastSimplify(resolvedTw) : ''
+      const aliasSet = new Set([canonical, resolvedCn, resolvedTw, simplifiedTw].filter(Boolean))
+      for (const alias of aliasSet) {
         if (!names.has(alias)) names.set(alias, new Set())
         names.get(alias).add(canonical)
         if (isEssence) essenceNames.add(alias)
@@ -266,6 +283,17 @@ export class LocalizationRuntime {
       }
     }
 
+    const simplifyCache = new Map()
+    const fastSimplify = (value) => {
+      if (!value || !CJK_RE.test(value)) return ''
+      let cached = simplifyCache.get(value)
+      if (cached === undefined) {
+        cached = toSimplifiedChinese(value, { from: 'tw', to: 'cn' })
+        simplifyCache.set(value, cached)
+      }
+      return cached
+    }
+
     // 第一遍：收集所有能直接命中结构规范词与 ClientStrings 结构项的条目，并记录其所有译名候选。
     for (const entry of rawEntries) {
       if (!entry?.table || !entry.id || !entry.field) continue
@@ -284,8 +312,8 @@ export class LocalizationRuntime {
       directSet.add(entry)
       recordCandidate(entry.cn)
       recordCandidate(entry.tw)
-      if (!entry.cn && entry.tw && CJK_RE.test(entry.tw) && (entry.kind === 'stat' || CLIENT_STRINGS_TABLE_RE.test(entry.table))) {
-        recordCandidate(toSimplifiedChinese(entry.tw, { from: 'tw', to: 'cn' }))
+      if (entry.tw && entry.tw !== entry.cn && CJK_RE.test(entry.tw)) {
+        recordCandidate(fastSimplify(entry.tw))
       }
     }
 
@@ -309,8 +337,8 @@ export class LocalizationRuntime {
       if (!entry?.table || !entry.id || !entry.field) continue
       if (entry.kind !== 'dat' && entry.kind !== 'stat') continue
       let collide = matchesCandidate(entry.cn) || matchesCandidate(entry.tw)
-      if (!collide && !entry.cn && entry.tw && CJK_RE.test(entry.tw) && (entry.kind === 'stat' || CLIENT_STRINGS_TABLE_RE.test(entry.table))) {
-        collide = matchesCandidate(toSimplifiedChinese(entry.tw, { from: 'tw', to: 'cn' }))
+      if (!collide && entry.tw && entry.tw !== entry.cn && CJK_RE.test(entry.tw)) {
+        collide = matchesCandidate(fastSimplify(entry.tw))
       }
       if (collide && validEntry(entry)) subset.push(entry)
     }

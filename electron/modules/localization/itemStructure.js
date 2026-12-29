@@ -58,7 +58,7 @@ function expression(text,definition) {
   return {expression:new RegExp(`^${parts.join('')}$`,'u'),tokens,definition,specificity:text.replace(/\{\d+\}/g,'').length}
 }
 
-export function createItemStructureResolver(entries,{visibleText,translate,failure}) {
+export function createItemStructureResolver(entries,{visibleText,translate,failure,simplify = value => String(value ?? '')}) {
   const aliases=new Map(), patterns=[]
   for (const definition of Object.values(templates).filter(definition => !definition.family || definition.family === 'heist')) patterns.push(expression(definition.en,definition))
   const addLabel=(alias,canonical)=>{
@@ -73,7 +73,12 @@ export function createItemStructureResolver(entries,{visibleText,translate,failu
     const candidates=entries.filter(entry=>entry.kind==='dat' && /^clientstrings(?:\.datc?64)?$/i.test(entry.table) && entry.id===id && entry.field==='Text')
     if (candidates.length!==1 || candidates[0].en!==english || candidates[0].sourceHash!==sha256Hex(english)) continue
     const source=candidates[0]
-    for (const text of [source.en,source.cn,source.tw].filter(value=>typeof value==='string' && value.length<=2048).map(visibleText)) {
+    const rawValues=[source.en,source.cn,source.tw]
+    if (source.tw && source.tw!==source.cn && cjk.test(source.tw)) {
+      const simplifiedTw=simplify(source.tw)
+      if (simplifiedTw && simplifiedTw!==source.tw && simplifiedTw!==source.cn) rawValues.push(simplifiedTw)
+    }
+    for (const text of [...new Set(rawValues.filter(value=>typeof value==='string' && value.length<=2048).map(visibleText).filter(Boolean))]) {
       if (Array.isArray(definition)) addLabel(text,definition[1])
       else {
         const pattern=expression(text,definition)
@@ -111,13 +116,22 @@ export function createItemStructureResolver(entries,{visibleText,translate,failu
       return [...new Set([...aliases.values()].filter(values=>values.size===1 && values.has(canonical)).map(values=>values.get(canonical)))]
     },
     label(value) {
-      const candidates=aliases.get(key(value))
+      let candidates=aliases.get(key(value))
+      if (!candidates && cjk.test(String(value || ''))) {
+        const simplified=simplify(value)
+        if (simplified && simplified!==value) candidates=aliases.get(key(simplified))
+      }
       if (candidates?.size>1) throw failure('LOCALIZATION_AMBIGUOUS','物品结构标签存在多个候选',[value])
       return candidates?.keys().next().value || null
     },
     resolveLine(line, { family = 'heist' } = {}) {
-      const matches=patterns.filter(pattern => (pattern.definition.family || 'heist') === family)
-        .map(pattern=>({...pattern,match:pattern.expression.exec(line)})).filter(pattern=>pattern.match)
+      const matchFor=(targetLine)=>patterns.filter(pattern => (pattern.definition.family || 'heist') === family)
+        .map(pattern=>({...pattern,match:pattern.expression.exec(targetLine)})).filter(pattern=>pattern.match)
+      let matches=matchFor(line)
+      if (!matches.length && cjk.test(String(line || ''))) {
+        const simplified=simplify(line)
+        if (simplified && simplified!==line) matches=matchFor(simplified)
+      }
       if (!matches.length) return null
       const specificity=Math.max(...matches.map(pattern=>pattern.specificity)),results=new Set()
       for (const pattern of matches.filter(pattern=>pattern.specificity===specificity)) {

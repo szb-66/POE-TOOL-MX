@@ -12,6 +12,7 @@ import {
   remapAffixMinTierForTiers
 } from '../../../shared/affixConfig.js'
 import { getServer } from '../../../shared/serverMode.js'
+import { resolveEffectiveGameLanguage } from '../../../shared/gameLanguage.js'
 import { toSimplifiedChinese } from '../localization/opencc.js'
 import { getCachedTradeCatalog, loadSharedTradeCatalog } from '../priceCheck/catalog.js'
 import {
@@ -572,11 +573,21 @@ export class CraftingDataRepository {
       ? this.localizationRuntime.statusProvider()
       : (this.localizationRuntime.statusProvider || null)
     const hasDictionary = Boolean(localized?.revision && this.localizationRuntime.dictionary)
+    if (!hasDictionary && typeof this.localizationRuntime.ensureDictionary === 'function') {
+      void this.localizationRuntime.ensureDictionary().catch(() => null)
+    }
     this.localizedDictionary = hasDictionary ? this.localizationRuntime.dictionary : null
+    const effectiveLanguage = resolveEffectiveGameLanguage({
+      serverId: this.server.id,
+      localizationStatus: status
+    })
     const mode = status?.mode || null
     const mappingUnavailable = status?.mappingState === 'unavailable'
-    this.localizationEnabled = hasDictionary || (['simplified', 'traditional'].includes(mode) && !mappingUnavailable)
-    this.localizationLocale = mode === 'traditional' ? 'tw' : 'cn'
+    this.localizationEnabled = hasDictionary
+      || effectiveLanguage === 'zh-TW'
+      || effectiveLanguage === 'zh-CN'
+      || (['simplified', 'traditional'].includes(mode) && !mappingUnavailable)
+    this.localizationLocale = effectiveLanguage === 'zh-TW' ? 'tw' : 'cn'
     return this.localizedDictionary
   }
 

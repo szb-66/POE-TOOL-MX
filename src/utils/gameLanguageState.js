@@ -15,13 +15,17 @@ import {
 
 const serverIdRef = ref(globalThis.window?.electronAPI?.serverContext?.id || currentServer.id || 'cn')
 const localizationStatusRef = ref(null)
+const explicitLanguageRef = ref('')
+const observedLanguageRef = ref('')
 const initializedRef = ref(false)
 let unsubscribeLocalization = null
 let refreshPromise = null
 
 export const effectiveGameLanguage = computed(() => resolveEffectiveGameLanguage({
   serverId: serverIdRef.value,
-  localizationStatus: localizationStatusRef.value
+  localizationStatus: localizationStatusRef.value,
+  explicitLanguage: explicitLanguageRef.value,
+  observedLanguage: observedLanguageRef.value
 }))
 
 export const effectiveGameLanguageLabel = computed(() => gameLanguageLabel(effectiveGameLanguage.value))
@@ -47,12 +51,20 @@ export function applyLocalizationStatusSnapshot(nextStatus) {
   return effectiveGameLanguage.value
 }
 
-export function setGameLanguageContext({ serverId, localizationStatus } = {}) {
+export function setGameLanguageContext({ serverId, localizationStatus, explicitLanguage, observedLanguage } = {}) {
   if (typeof serverId === 'string' && serverId.trim()) {
     serverIdRef.value = serverId.trim()
     if (serverIdRef.value !== 'international') {
       localizationStatusRef.value = null
+      explicitLanguageRef.value = ''
+      observedLanguageRef.value = ''
     }
+  }
+  if (explicitLanguage !== undefined) {
+    explicitLanguageRef.value = serverIdRef.value === 'international' ? String(explicitLanguage || '').trim() : ''
+  }
+  if (observedLanguage !== undefined) {
+    observedLanguageRef.value = serverIdRef.value === 'international' ? String(observedLanguage || '').trim() : ''
   }
   if (localizationStatus !== undefined) {
     applyLocalizationStatusSnapshot(localizationStatus)

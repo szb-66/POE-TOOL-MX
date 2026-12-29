@@ -1,4 +1,5 @@
 import { createLocalizationDictionary } from '../localization/text.js'
+import { toSimplifiedChinese } from '../localization/opencc.js'
 import { readFileSync } from 'node:fs'
 import { createHash } from 'node:crypto'
 import { sanctumCatalogSummary } from './catalog.js'
@@ -30,7 +31,10 @@ function rewardPatterns(activeEntries) {
       && entry.id === definition.id && entry.field === 'Text')
     const valid = source.length === 1 && source[0].en === definition.en && source[0].sourceHash === definition.sourceHash
       && createHash('sha256').update(source[0].en).digest('hex') === definition.sourceHash
-    return [definition.en, ...(valid ? [source[0].cn,source[0].tw] : [])].filter(value => typeof value === 'string' && value.length <= 1000)
+    const simplifiedTw = valid && source[0].tw && source[0].tw !== source[0].cn
+      ? toSimplifiedChinese(source[0].tw, { from: 'tw', to: 'cn' })
+      : ''
+    return [...new Set([definition.en, ...(valid ? [source[0].cn, source[0].tw, simplifiedTw] : [])].filter(value => typeof value === 'string' && value && value.length <= 1000))]
       .map(text => rewardPattern(text,definition)).filter(Boolean)
   })
 }

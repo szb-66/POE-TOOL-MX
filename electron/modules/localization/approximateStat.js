@@ -6,6 +6,8 @@
 const PLACEHOLDERS = /\{(\d*)(?::([^}]+))?\}|#/g
 const NUMBER = /[+-]?\d+(?:\.\d+)?(?:[（(][+-]?\d+(?:\.\d+)?\s*[-–—]\s*[+-]?\d+(?:\.\d+)?[）)])?/g
 const NOISE = /[\s，。,.、:：;；!！?？"“”'‘’（）()[\]【】「」『』…—–-]/g
+const CANONICAL_CLAUSE_GUARD = /[，。,.、:：;；!！?？#%\d]|如果|若|当|每|时|则|或|且|与|并/u
+const CANONICAL_SUBJECT_RE = /^[\u3400-\u9fff]{2,18}$/u
 
 export const APPROXIMATE_STAT_MIN_SCORE = 0.84
 export const APPROXIMATE_STAT_MARGIN = 0.08
@@ -18,6 +20,44 @@ export function statSkeleton(value) {
     .replace(/[+-]#/g, '#')
     .replace(NOISE, '')
     .toLowerCase()
+}
+
+/**
+ * 针对台服/编年史与国服之间确定性等价的「程度动词 + 数值 + 属性」双向语序与高频短词缀做受控规范化。
+ * 仅处理单数值简单短句，严禁跨越从句、严禁混淆 increased/more/reduced/less/+ 语义。
+ */
+export function canonicalOrderSkeleton(value) {
+  const normalized = String(value || '')
+    .replace(/\{(\d*)(?::([^}]+))?\}/g, (_, _idx, fmt) => (fmt && fmt.includes('+') ? '+#' : '#'))
+    .replace(/([+-])\d+(?:\.\d+)?(?:[（(][+-]?\d+(?:\.\d+)?\s*[-–—]\s*[+-]?\d+(?:\.\d+)?[）)])?/g, '$1#')
+    .replace(/\d+(?:\.\d+)?(?:[（(][+-]?\d+(?:\.\d+)?\s*[-–—]\s*[+-]?\d+(?:\.\d+)?[）)])?/g, '#')
+    .replace(/\s+/g, '')
+    .trim()
+  if (!normalized || (normalized.match(/#/g) || []).length !== 1) return ''
+  const wrap = (kind, subject) => {
+    const clean = String(subject || '').trim()
+    if (!clean || CANONICAL_CLAUSE_GUARD.test(clean) || !CANONICAL_SUBJECT_RE.test(clean)) return ''
+    return `${kind}:${clean}`
+  }
+  let m
+  // 正向百分比提高/增加/提升/加快（动词前置或主语前置）
+  if ((m = normalized.match(/^(?:增加|提高|提升|加快)#%(.+)$/u))) return wrap('inc%', m[1])
+  if ((m = normalized.match(/^(.+?)(?:增加|提高|提升|加快)#%$/u))) return wrap('inc%', m[1])
+  // 负向百分比减少/降低/缩短
+  if ((m = normalized.match(/^(?:减少|降低|缩短)#%(.+)$/u))) return wrap('dec%', m[1])
+  if ((m = normalized.match(/^(.+?)(?:减少|降低|缩短)#%$/u))) return wrap('dec%', m[1])
+  // 更多/总增
+  if ((m = normalized.match(/^(?:更多|额外提高|总增)#%(.+)$/u))) return wrap('more%', m[1])
+  if ((m = normalized.match(/^(.+?)(?:总增|更多|额外提高)#%$/u))) return wrap('more%', m[1])
+  // 更少/总降
+  if ((m = normalized.match(/^(?:更少|额外降低|总降)#%(.+)$/u))) return wrap('less%', m[1])
+  if ((m = normalized.match(/^(.+?)(?:总降|更少|额外降低)#%$/u))) return wrap('less%', m[1])
+  // 平加百分比或平加数值（+#% X <-> X +#%，+# X <-> X +#）
+  if ((m = normalized.match(/^\+#%(.+)$/u))) return wrap('add%', m[1])
+  if ((m = normalized.match(/^(.+?)\+#%$/u))) return wrap('add%', m[1])
+  if ((m = normalized.match(/^\+#(.+)$/u))) return wrap('add', m[1])
+  if ((m = normalized.match(/^(.+?)\+#$/u))) return wrap('add', m[1])
+  return ''
 }
 
 export function extractStatNumbers(value) {
@@ -150,7 +190,9 @@ function tokenKeySignature(tokens) {
  */
 export function createApproximateStatIndex({ entries, simplify, template, isItemStat = () => true }) {
   const byCount = new Map()
+  const canonicalExactSingle = new Map()
   const seen = new Set()
+  const seenCanonical = new Set()
   const simplifyCache = new Map()
   const fastSimplify = (value) => {
     let cached = simplifyCache.get(value)
@@ -181,15 +223,31 @@ export function createApproximateStatIndex({ entries, simplify, template, isItem
       const localized = parseTokens(alias)
       if (Boolean(localized) !== Boolean(target)) continue
       if (localized && tokenKeySignature(localized.tokens) !== targetKeys) continue
+      const tokens = localized ? localized.tokens : []
+      const count = tokens.length
+      const group = `${entry.table}\0${entry.id}`
+      if (count === 1) {
+        const canonicalKey = canonicalOrderSkeleton(alias)
+        if (canonicalKey) {
+          const canonicalIdentity = `${canonicalKey}\0${entry.en}`
+          if (!seenCanonical.has(canonicalIdentity)) {
+            seenCanonical.add(canonicalIdentity)
+            let list = canonicalExactSingle.get(canonicalKey)
+            if (!list) {
+              list = []
+              canonicalExactSingle.set(canonicalKey, list)
+            }
+            list.push({ tokens, en: entry.en, entry, group })
+          }
+        }
+      }
       const skeleton = statSkeleton(alias)
       const identity = `${skeleton}\0${entry.en}`
       if (seen.has(identity)) continue
       seen.add(identity)
-      const tokens = localized ? localized.tokens : []
       if (skeleton.replaceAll('#', '').length < MIN_SKELETON_LENGTH) continue
       const chars = [...skeleton]
       const length = chars.length
-      const count = tokens.length
       let bucket = byCount.get(count)
       if (!bucket) {
         bucket = { rows: [], bigrams: new Map(), byLength: new Map(), hits: null, touched: null }
@@ -204,7 +262,7 @@ export function createApproximateStatIndex({ entries, simplify, template, isItem
         tokens,
         en: entry.en,
         entry,
-        group: `${entry.table}\0${entry.id}`
+        group
       }
       bucket.rows.push(row)
       let lenRows = bucket.byLength.get(length)
@@ -246,10 +304,31 @@ export function createApproximateStatIndex({ entries, simplify, template, isItem
         return { candidates: [], timedOut: true }
       }
       const simplified = simplify(String(text || ''))
+      const numbers = extractStatNumbers(simplified)
+      if (numbers.length === 1) {
+        const canonicalKey = canonicalOrderSkeleton(simplified)
+        if (canonicalKey) {
+          const exactRows = canonicalExactSingle.get(canonicalKey)
+          if (exactRows?.length && new Set(exactRows.map(row => row.group)).size === 1) {
+            const candidates = []
+            for (const row of exactRows) {
+              const values = new Map()
+              let valid = true
+              row.tokens.forEach((token, index) => {
+                const value = numbers[index]
+                const previous = values.get(token.key)
+                if (previous != null && previous !== value) valid = false
+                values.set(token.key, value)
+              })
+              if (valid) candidates.push({ en: row.en, values, entry: row.entry, score: 1 })
+            }
+            if (candidates.length) return { candidates }
+          }
+        }
+      }
       const skeleton = statSkeleton(simplified)
       const bare = skeleton.replaceAll('#', '')
       if (bare.length < MIN_SKELETON_LENGTH) return { candidates: [] }
-      const numbers = extractStatNumbers(simplified)
       const bucket = byCount.get(numbers.length)
       if (!bucket || !bucket.rows.length) return { candidates: [] }
       const queryChars = [...skeleton]

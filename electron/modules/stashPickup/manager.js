@@ -221,6 +221,7 @@ export class StashPickupManager {
     this.allowingFocusTransition = true
     try {
       this.loadingFeedback?.update(this.preparationToken, { stage: 'model' })
+      await this.localizationRuntime?.ensureDictionary?.().catch(() => null)
       const configPath = this.writeConfig()
       const pythonExe = await this.resolvePythonPath()
       const child = this.spawnProcess(['--config', configPath], event => this.handleEvent(child, event), pythonExe)

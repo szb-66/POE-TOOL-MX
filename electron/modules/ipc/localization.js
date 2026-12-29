@@ -46,14 +46,36 @@ export function registerLocalizationHandlers(service, getMainWindow, runtime = n
       await electronShell.openExternal(STEAM_VALIDATE_POE1_URL)
       return { opened: true, url: STEAM_VALIDATE_POE1_URL }
     },
-    catalog: input => {
+    catalog: async input => {
       if (!Array.isArray(input?.texts) || input.texts.length > 2000 || input.texts.some(text => typeof text !== 'string' || text.length > 8192)) throw new Error('词库查询格式无效')
+      if (input.match != null && !['exact', 'contains'].includes(input.match)) throw new Error('词库匹配方式无效')
+      if (!runtime?.current().revision) {
+        try {
+          if (typeof runtime?.ensureDictionary === 'function') {
+            await runtime.ensureDictionary()
+          } else if (typeof service?.ensureReadOnlyDictionary === 'function') {
+            await service.ensureReadOnlyDictionary()
+          }
+        } catch {
+          /* 离线拉取只读词库失败时不阻断英文目录返回 */
+        }
+      }
       const revision = runtime?.current().revision || ''
       const status = service.getStatus()
-      if (status.mappingState === 'unavailable') throw Object.assign(new Error(status.mappingWarning || '当前汉化资源已失效，请先切简体再生成兼容正则'), { code: 'LOCALIZATION_UNAVAILABLE' })
-      if (input.match != null && !['exact', 'contains'].includes(input.match)) throw new Error('词库匹配方式无效')
-      return { revision, mappingState: status.mappingState || 'none', aliases: input.texts.map(text => ({ text, aliases: runtime?.dictionary.aliasesFor(text) || [text], displayText: runtime?.dictionary.localize(text) || text,
-        ...(input.match === 'contains' ? { searchExpression: localizedSearchExpression(runtime?.dictionary, text) } : {}) })) }
+      const effectiveMappingState = revision
+        ? (status.mappingState === 'active' ? 'active' : 'readonly')
+        : (status.mappingState === 'unavailable' ? 'none' : (status.mappingState || 'none'))
+      return {
+        revision,
+        mappingState: effectiveMappingState,
+        ...(revision && status.mappingState !== 'active' ? { readOnlyFallback: true } : {}),
+        aliases: input.texts.map(text => ({
+          text,
+          aliases: runtime?.dictionary.aliasesFor(text) || [text],
+          displayText: runtime?.dictionary.localize(text) || text,
+          ...(input.match === 'contains' ? { searchExpression: localizedSearchExpression(runtime?.dictionary, text) } : {})
+        }))
+      }
     }
   }
   for (const [name, operation] of Object.entries(operations)) {

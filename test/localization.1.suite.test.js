@@ -1890,7 +1890,7 @@ function mountedCatalog(api) {
   return { state, notify: value => notify(value), result, unmount: () => app.unmount() }
 }
 
-test('词库catalog IPC首次读取就拒绝已失效的安装映射，none仍可返回英文目录', async () => {
+test('词库catalog IPC在mappingState为unavailable时平滑回退只读词库，不再硬抛错阻断', async () => {
   const handlers = new Map()
   const source = readFileSync(new URL('../electron/modules/ipc/localization.js', import.meta.url), 'utf8').replace(/^import .*$/gm, '').replace('export function registerLocalizationHandlers', 'function registerLocalizationHandlers')
   const register = vm.runInNewContext(`${source}\nregisterLocalizationHandlers`, {
@@ -1898,15 +1898,19 @@ test('词库catalog IPC首次读取就拒绝已失效的安装映射，none仍�
     localizedSearchExpression: () => ({ expression: '', mapped: false, complete: true })
   })
   let mappingState = 'unavailable'
+  let revision = 'ro-1'
   const webContents = { mainFrame: {}, send() {} }
   const service = { requireInternational() {}, getStatus: () => ({ mappingState, mappingWarning: '游戏资源索引已改变' }), on() {} }
-  const runtime = { current: () => ({ revision: '' }), dictionary: { aliasesFor: text => [text], localize: text => text } }
+  const runtime = { current: () => ({ revision }), dictionary: { aliasesFor: text => revision ? [text, '最大生命'] : [text], localize: text => revision ? '最大生命' : text } }
   register(service, () => ({ isDestroyed: () => false, webContents }), runtime)
   const event = { sender: webContents, senderFrame: webContents.mainFrame }
-  const unavailable = await handlers.get('localization:catalog')(event, { texts: ['maximum Life'], match: 'contains' })
-  assert.equal(unavailable.success, false)
-  assert.equal(unavailable.error.code, 'LOCALIZATION_UNAVAILABLE')
-  assert.match(unavailable.error.message, /索引已改变/)
+  const fallback = await handlers.get('localization:catalog')(event, { texts: ['maximum Life'], match: 'contains' })
+  assert.equal(fallback.success, true)
+  assert.equal(fallback.data.revision, 'ro-1')
+  assert.equal(fallback.data.mappingState, 'readonly')
+  assert.equal(fallback.data.readOnlyFallback, true)
+  assert.ok(fallback.data.aliases[0].aliases.includes('最大生命'))
+  revision = ''
   mappingState = 'none'
   const none = await handlers.get('localization:catalog')(event, { texts: ['maximum Life'], match: 'contains' })
   assert.equal(none.success, true)
@@ -1914,17 +1918,17 @@ test('词库catalog IPC首次读取就拒绝已失效的安装映射，none仍�
   assert.equal(none.data.revision, '')
 })
 
-test('真正hook首次加载失败明确阻断，未安装汉化的none状态继续生成英文', async t => {
-  const unavailable = mountedCatalog({ catalog: async () => ({ success: false, error: { code: 'LOCALIZATION_UNAVAILABLE', message: '当前汉化资源已失效' } }) })
-  t.after(unavailable.unmount)
+test('真正hook首次加载失败明确提示，unavailable但响应成功返回只读词库时平滑回退，none继续生成英文', async t => {
+  const failed = mountedCatalog({ catalog: async () => ({ success: false, error: { code: 'LOCALIZATION_UNAVAILABLE', message: '读取当前汉化词库失败' } }) })
+  t.after(failed.unmount)
   await flush()
-  assert.equal(unavailable.result().regex, '')
-  assert.match(unavailable.result().warnings.join(' '), /失效/)
-  const initialState = mountedCatalog({ catalog: async () => response('', { mappingState: 'unavailable', mappingWarning: '安装映射无法核实' }) })
-  t.after(initialState.unmount)
+  assert.equal(failed.result().regex, '')
+  assert.match(failed.result().warnings.join(' '), /失败/)
+  const fallbackReadOnly = mountedCatalog({ catalog: async () => response('ro-1', { mappingState: 'readonly', readOnlyFallback: true }) })
+  t.after(fallbackReadOnly.unmount)
   await flush()
-  assert.equal(initialState.result().regex, '')
-  assert.match(initialState.result().warnings.join(' '), /无法核实/)
+  assert.match(fallbackReadOnly.result().regex, /最大生命/)
+  assert.deepEqual(fallbackReadOnly.result().warnings, [])
   const none = mountedCatalog({ catalog: async () => response('') })
   t.after(none.unmount)
   await flush()
@@ -1932,35 +1936,27 @@ test('真正hook首次加载失败明确阻断，未安装汉化的none状态继
   assert.deepEqual(none.result().warnings, [])
 })
 
-test('真正hook接到unavailable立即丢弃旧结果和迟到响应，恢复none或新活动资源后重载', async t => {
-  let resolvePending, calls = 0, revision = 'r1'
+test('真正hook接到unavailable状态推送时自动重载平滑回退只读词库或英文目录', async t => {
+  let calls = 0, revision = 'r1'
   const fixture = mountedCatalog({ catalog: () => {
     calls++
-    if (calls === 2) return new Promise(resolve => { resolvePending = resolve })
-    return Promise.resolve(response(revision))
+    return Promise.resolve(response(revision, revision ? { mappingState: 'readonly' } : { mappingState: 'none' }))
   } })
   t.after(fixture.unmount)
   await flush()
   assert.match(fixture.result().regex, /最大生命/)
-  fixture.notify({ resourceVersion: 'r2', mappingState: 'active' })
-  assert.equal(fixture.state.loading.value, true)
-  fixture.notify({ resourceVersion: '', mappingState: 'unavailable', mappingWarning: '游戏资源索引已改变' })
-  assert.equal(fixture.result().regex, '')
-  assert.match(fixture.result().warnings.join(' '), /索引已改变/)
-  assert.equal(fixture.state.aliases.value.size, 0)
-  resolvePending(response('r2'))
+  revision = 'ro-2'
+  fixture.notify({ resourceVersion: '', readOnlyRevision: 'ro-2', mappingState: 'unavailable', mappingWarning: '游戏资源索引已改变' })
   await flush()
-  assert.equal(fixture.result().regex, '')
-  assert.equal(fixture.state.revision.value, '')
-  await fixture.state.reload()
-  assert.equal(calls, 2)
+  assert.equal(fixture.state.revision.value, 'ro-2')
+  assert.match(fixture.result().regex, /最大生命/)
   revision = ''
-  fixture.notify({ resourceVersion: '', mappingState: 'none' })
+  fixture.notify({ resourceVersion: '', readOnlyRevision: '', mappingState: 'none' })
   await flush()
   assert.equal(fixture.result().regex, '"maximum Life"')
   assert.equal(fixture.state.error.value, '')
   revision = 'r3'
-  fixture.notify({ resourceVersion: 'r3', mappingState: 'active' })
+  fixture.notify({ resourceVersion: 'r3', readOnlyRevision: 'r3', mappingState: 'active' })
   await flush()
   assert.equal(fixture.state.revision.value, 'r3')
   assert.match(fixture.result().regex, /最大生命/)

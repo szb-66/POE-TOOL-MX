@@ -46,7 +46,13 @@ export function registerAllIpc({ BrowserWindow, ipcMain, lifecycle, services }) 
   registerMarketLocalizationHandlers(services.marketLocalization, getMainWindow, ipcMain)
   if (services.analysisRules) registerAnalysisRulesHandlers(services.analysisRules, { ipcMain, BrowserWindow })
 
-  let localizationRevision = services.localization.getActiveRevision()
+  let localizationRevision = services.localization.getReadOnlyRevision?.() || services.localization.getActiveRevision()
+  let activeLocalizationRevision = services.localization.getActiveRevision()
+  if (serverMode.mode === 'international' && !localizationRevision && typeof services.localization.ensureReadOnlyDictionary === 'function') {
+    void services.localization.ensureReadOnlyDictionary().catch(() => {
+      /* 国际服启动后台静默预热只读词库，失败时按需在查价/自动化触发点重试 */
+    })
+  }
   const localizationStop = createEmergencyStopCoordinator({
     chaosRecipe: services.chaosRecipeService,
     stashPickup: services.stashPickup,
@@ -68,8 +74,11 @@ export function registerAllIpc({ BrowserWindow, ipcMain, lifecycle, services }) 
   }
   const synchronizeLocalization = () => {
     syncOnboardingGameLanguage()
-    if (localizationRevision === services.localization.getActiveRevision()) return
-    localizationRevision = services.localization.getActiveRevision()
+    const nextReadOnlyRevision = services.localization.getReadOnlyRevision?.() || services.localization.getActiveRevision()
+    const nextActiveRevision = services.localization.getActiveRevision()
+    if (localizationRevision === nextReadOnlyRevision && activeLocalizationRevision === nextActiveRevision) return
+    localizationRevision = nextReadOnlyRevision
+    activeLocalizationRevision = nextActiveRevision
     services.priceCheckService.clear()
     void services.affixPatchService?.checkInBackground?.({ force: false }).catch(() => {})
     void localizationStop.stopAll('localization-changed')

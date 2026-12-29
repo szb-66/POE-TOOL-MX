@@ -331,7 +331,7 @@ test('只读查价词库拉取失败优雅报错并进入短冷却，冷却过�
   await assert.rejects(
     () => priceCheck.check({ text: ZH_TW_GOLD_RING, league: 'Covens' }),
     (err) => err?.code === 'LOCALIZATION_UNAVAILABLE'
-      && /自动拉取只读查价词库失败/.test(err.message)
+      && /自动拉取只读(?:查价|解析)词库失败/.test(err.message)
       && /不会修改游戏文件/.test(err.message)
   )
   assert.equal(fetchCount, 1)
@@ -418,7 +418,7 @@ test('runtime.js 错误文案精准区分查价与自动洗图/做装，不再�
       && !/暂不支持繁体|国际服自动处理/.test(err.message)
   )
 
-  // 4. 非查价自动洗图/自动做装场景（LocalizationRuntime）：明确限定为自动洗图与自动做装，且注明查价不受影响
+  // 4. 非查价自动洗图/自动做装场景（LocalizationRuntime）：已解绑拒繁硬拦截，仅在离线无只读词库时提示联网拉取
   const autoRuntime = new LocalizationRuntime({
     serverId: 'international',
     entries: () => [],
@@ -428,9 +428,9 @@ test('runtime.js 错误文案精准区分查价与自动洗图/做装，不再�
   assert.throws(
     () => autoRuntime.parseItem(ZH_TW_GOLD_RING, ''),
     (err) => err?.code === 'LOCALIZATION_UNAVAILABLE'
-      && /自动洗图与自动做装流程暂不支持繁体文本/.test(err.message)
-      && /查价功能不受影响/.test(err.message)
-      && !/国际服自动处理暂不支持繁体文本/.test(err.message)
+      && /原生支持繁体中文/.test(err.message)
+      && /只读/.test(err.message)
+      && !/暂不支持繁体/.test(err.message)
   )
 })
 

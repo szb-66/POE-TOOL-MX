@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto'
 import { getServer } from '../../../shared/serverMode.js'
+import { toSimplifiedChinese } from '../localization/opencc.js'
 import {
   DEFAULT_FAUSTUS_CURRENCY_ALIASES,
   sanitizePythonRulesSnapshot
@@ -51,9 +52,22 @@ export function createFaustusRuntimeLanguage({ server = getServer(), entries = [
     }
   }
   const active = revision ? entries.filter(verified) : []
+  const simplifyCache = new Map()
+  const fastSimplify = (value) => {
+    if (!value || !/[\u3400-\u9fff]/u.test(value)) return ''
+    let cached = simplifyCache.get(value)
+    if (cached === undefined) {
+      cached = toSimplifiedChinese(value, { from: 'tw', to: 'cn' })
+      simplifyCache.set(value, cached)
+    }
+    return cached
+  }
   const aliases = (table, id, field, english) => {
     const records = active.filter(entry => entry.table.toLowerCase() === table && entry.id === id && entry.field === field && entry.en === english)
-    return [...new Set([english, ...records.flatMap(entry => [entry.cn, entry.tw]).filter(Boolean)])]
+    return [...new Set([english, ...records.flatMap(entry => {
+      const simplifiedTw = entry.tw && entry.tw !== entry.cn ? fastSimplify(entry.tw) : ''
+      return [entry.cn, entry.tw, simplifiedTw]
+    }).filter(Boolean)])]
   }
   const anchors = Object.fromEntries(Object.entries(ANCHORS).map(([key, [id, en]]) => [key, aliases('clientstrings2', id, 'Text', en)]))
   const rawCurrencies = Object.fromEntries(Object.entries(CURRENCIES).map(([key, [id, en]]) => [key, aliases('baseitemtypes', id, 'Name', en)]))
@@ -77,7 +91,8 @@ export function createFaustusRuntimeLanguage({ server = getServer(), entries = [
     if (name) register(name, name)
   }
   for (const entry of active) if (entry.table.toLowerCase() === 'baseitemtypes' && entry.field === 'Name') {
-    for (const alias of [entry.en, entry.cn, entry.tw]) register(alias, entry.en)
+    const simplifiedTw = entry.tw && entry.tw !== entry.cn ? fastSimplify(entry.tw) : ''
+    for (const alias of new Set([entry.en, entry.cn, entry.tw, simplifiedTw].filter(Boolean))) register(alias, entry.en)
   }
   const itemBaseAliases = Object.fromEntries([...candidates.values()].map(({ alias, values }) => [alias, values.size === 1 ? [...values][0] : null]))
   return {

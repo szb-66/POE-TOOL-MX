@@ -4071,6 +4071,28 @@ export class PriceCheckService {
     return { opened: true }
   }
 
+  async _ensureHeadlessLocalization(rawTexts = []) {
+    if (this.client?.server?.id !== 'international') return false
+    this.syncLocalizationRevision({ resetActiveSession: false })
+    if (this.localizationRevision || (this.localizationProvider?.()?.length > 0)) return true
+    if (typeof this.ensurePriceCheckLocalization !== 'function') return false
+    const texts = Array.isArray(rawTexts) ? rawTexts : [rawTexts]
+    const needsDict = texts.some(raw => {
+      const text = typeof raw === 'string' ? recoverGbkSignedCharMojibake(raw).trim() : ''
+      return Boolean(
+        text
+        && !isClipboardCaptureSentinel(text)
+        && !isIrreversibleClipboardMojibake(text)
+        && !detectPoe2ItemText(text)
+        && needsPriceCheckLocalizationDictionary(text)
+      )
+    })
+    if (!needsDict) return false
+    await this.ensurePriceCheckLocalization()
+    this.syncLocalizationRevision({ resetActiveSession: false })
+    return Boolean(this.localizationRevision || (this.localizationProvider?.()?.length > 0))
+  }
+
   _parseHeadless(rawText, options = {}) {
     const inputRaw = recoverGbkSignedCharMojibake(String(rawText || '')).trim()
     if (!inputRaw || isClipboardCaptureSentinel(inputRaw)) {
@@ -4099,13 +4121,34 @@ export class PriceCheckService {
         this.localizedCurrencyCache.clear()
       }
       if (/[\u3400-\u9fff]/u.test(input)) {
-        this.localizationResolver ||= this.callRule('createLocalizationDictionary', this.localizationProvider?.() || [])
+        const entries = this.localizationProvider?.() || []
+        if (!entries.length && typeof this.ensurePriceCheckLocalization === 'function') {
+          void this.ensurePriceCheckLocalization().catch(() => {})
+        }
+        this.localizationResolver ||= this.callRule('createLocalizationDictionary', entries)
         if (!this.callRule('isMercenaryWarrantText', input)) {
-          const resolved = this.localizationResolver.resolve(input, {
-            normalizeStatSigns: true,
-            catalog: this.catalog,
-            allowUnresolvedModifiers: true
-          })
+          let resolved
+          try {
+            resolved = this.localizationResolver.resolve(input, {
+              normalizeStatSigns: true,
+              catalog: this.catalog,
+              allowUnresolvedModifiers: true
+            })
+          } catch (error) {
+            if (
+              (error?.code === 'LOCALIZATION_UNRESOLVED' || error?.code === 'LOCALIZATION_HEADER_UNRESOLVED')
+              && !this.localizationRevision
+              && !entries.length
+            ) {
+              const status = typeof this.localizationStatusProvider === 'function'
+                ? this.localizationStatusProvider()
+                : this.localizationStatusProvider
+              if (status && typeof status === 'object') {
+                throw formatMissingLocalizationError(error, status, { usage: 'priceCheck' })
+              }
+            }
+            throw error
+          }
           if (resolved?.text) {
             input = resolved.text
             lineMappings = resolved.lineMappings || []
@@ -4226,6 +4269,20 @@ export class PriceCheckService {
       collapseListings: true,
       initialSelection: 'all'
     })
+
+    const headlessTexts = [itemText, poolBaseItemText]
+    if (Array.isArray(statCountGroups)) {
+      for (const group of statCountGroups) {
+        for (const entry of group?.entries || []) {
+          if (typeof entry?.text === 'string') headlessTexts.push(entry.text)
+        }
+      }
+    }
+    try {
+      await this._ensureHeadlessLocalization(headlessTexts)
+    } catch (error) {
+      return makeEmptyResponse('error', error?.message || '自动拉取国际服只读解析词库失败，请检查网络连接后重试')
+    }
 
     let model
     try {
