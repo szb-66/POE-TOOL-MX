@@ -32,6 +32,14 @@ const compact = value => {
   return /[\r\n\t\v\f\u00a0\u3000]| {2,}/.test(trimmed) ? trimmed.replace(/\s+/g, ' ').trim() : trimmed
 }
 const normalizeIdentity = value => compact(value).normalize('NFKC').toLocaleLowerCase('en-US')
+const hasCjkPunctuationVariant = value => /[（()）：:．・·]/.test(String(value || ''))
+const normalizeCjkPunctuation = value => compact(value)
+  .replaceAll('（', '(')
+  .replaceAll('）', ')')
+  .replace(/\s*\(\s*/g, '(')
+  .replace(/\s*\)/g, ')')
+  .replace(/\s*[：:]\s*/g, ':')
+  .replace(/\s*[．・·]\s*/g, '·')
 const displayText = value => {
   const str = String(value || '')
   if (!str) return ''
@@ -358,6 +366,7 @@ function normalizeHeader(line) {
 /** Translate only exact aliases and verified numeric templates, never fuzzy-match item identity. */
 export function createLocalizationDictionary(entries = []) {
   const aliases = new Map()
+  const punctuationAliases = new Map()
   const bases = new Map()
   const baseEntriesByEn = new Map()
   const patterns = new Map()
@@ -661,6 +670,20 @@ export function createLocalizationDictionary(entries = []) {
         } else {
           aliases.get(alias).set(en, { entries: [entry], hasClient: isClient, hasDirect: isDirect })
         }
+        if (hasCjkPunctuationVariant(alias)) {
+          const puncKey = normalizeCjkPunctuation(alias)
+          if (puncKey) {
+            if (!punctuationAliases.has(puncKey)) punctuationAliases.set(puncKey, new Map())
+            const puncBucket = punctuationAliases.get(puncKey).get(en)
+            if (puncBucket) {
+              puncBucket.entries.push(entry)
+              if (isClient) puncBucket.hasClient = true
+              if (isDirect) puncBucket.hasDirect = true
+            } else {
+              punctuationAliases.get(puncKey).set(en, { entries: [entry], hasClient: isClient, hasDirect: isDirect })
+            }
+          }
+        }
       }
     }
   }
@@ -779,10 +802,36 @@ export function createLocalizationDictionary(entries = []) {
       }
       return { contextual, candidates, clientCandidates, directCandidates, candidateEntries }
     }
+    const collectPunctuation = (query) => {
+      const contextual = new Set()
+      const candidates = new Set()
+      const clientCandidates = new Set()
+      const directCandidates = new Set()
+      const candidateEntries = new Map()
+      const puncKey = normalizeCjkPunctuation(query)
+      for (const [en, bucket] of punctuationAliases.get(puncKey) || []) {
+        const matching = bucket.entries.filter(applicable)
+        if (!matching.length) continue
+        candidates.add(en)
+        if (bucket.hasClient) clientCandidates.add(en)
+        if (bucket.hasDirect) directCandidates.add(en)
+        if (!candidateEntries.has(en)) candidateEntries.set(en, [])
+        candidateEntries.get(en).push(...matching)
+        if (context && matching.some(entry => entry.fragmentOf)) contextual.add(en)
+      }
+      return { contextual, candidates, clientCandidates, directCandidates, candidateEntries }
+    }
     let { contextual, candidates, clientCandidates, directCandidates, candidateEntries } = collect(text)
+    let simplified = ''
     if (!candidates.size && cjk.test(text)) {
-      const simplified = compact(fastSimplify(text))
+      simplified = compact(fastSimplify(text))
       if (simplified && simplified !== text) ({ contextual, candidates, clientCandidates, directCandidates, candidateEntries } = collect(simplified))
+    }
+    if (!candidates.size && cjk.test(text) && hasCjkPunctuationVariant(text)) {
+      ({ contextual, candidates, clientCandidates, directCandidates, candidateEntries } = collectPunctuation(text))
+      if (!candidates.size && simplified && simplified !== text) {
+        ({ contextual, candidates, clientCandidates, directCandidates, candidateEntries } = collectPunctuation(simplified))
+      }
     }
     if (!candidates.size && approximate && cjk.test(text)) {
       const remainingBudget = approximateBudget ? approximateBudget.remainingMs : APPROXIMATE_RESOLVE_BUDGET_MS
@@ -1195,7 +1244,8 @@ export function createLocalizationDictionary(entries = []) {
             let hasPiecesEvidence = false
             let hasShardsEvidence = false
             for (const rawName of candidateNames) {
-              const aliasBucket = aliases.get(compact(rawName))
+              const aliasBucket = aliases.get(compact(rawName)) ||
+                (hasCjkPunctuationVariant(rawName) ? punctuationAliases.get(normalizeCjkPunctuation(rawName)) : null)
               const matchedEns = aliasBucket ? [...aliasBucket.keys()] : []
               const matchedEntries = aliasBucket ? [...aliasBucket.values()].flatMap(bucket => bucket.entries) : []
               const namesToCheck = [rawName, ...matchedEns]
@@ -1499,7 +1549,7 @@ export function createLocalizationDictionary(entries = []) {
             }
             if (prefixAmbiguousError) throw prefixAmbiguousError
           }
-          const combination = gem && resolved === line && line.match(/^(.+)\s[（(](.+)[）)]$/u)
+          const combination = gem && resolved === line && line.match(/^(.+?)\s*[（(](.+)[）)]$/u)
           if (combination) {
             const name = `${translate(combination[1], tables, identities)} (${translate(combination[2], tables, identities)})`
             if (catalog?.items?.some(entry => entry.category === 'gem' && entry.text === name)) return name

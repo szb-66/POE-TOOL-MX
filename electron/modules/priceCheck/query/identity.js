@@ -5,6 +5,15 @@ import { resolvePriceCheckCategory } from '../../../../shared/priceCheckMetadata
 import { safeUniqueItemImageId, uniqueItemImageUrl } from '../uniqueItemSnapshotCore.js'
 import { MERCENARY_WARRANT_DISCRIMINATOR, safeQueryIdentityText, safeText } from './constants.js'
 
+const hasCjkPunctuationVariant = (value) => /[（()）：:．・·]/.test(String(value || ''))
+const normalizeCjkPunctuation = (value) => safeText(value)
+  .replaceAll('（', '(')
+  .replaceAll('）', ')')
+  .replace(/\s*\(\s*/g, '(')
+  .replace(/\s*\)/g, ')')
+  .replace(/\s*[：:]\s*/g, ':')
+  .replace(/\s*[．・·]\s*/g, '·')
+
 const catalogQueryIdentityIndexes = new WeakMap()
 const catalogUniqueNameBucketIndexes = new WeakMap()
 
@@ -159,6 +168,22 @@ export function resolveNonUniqueBaseType(item, catalog) {
   const matchExact = (pool) => {
     for (const candidate of nameCandidates) {
       if (pool.has(candidate)) return candidate
+    }
+    for (const candidate of nameCandidates) {
+      if (!hasCjkPunctuationVariant(candidate)) continue
+      const normalizedCandidate = normalizeCjkPunctuation(candidate)
+      let matched = ''
+      let ambiguous = false
+      for (const baseType of pool) {
+        if (!hasCjkPunctuationVariant(baseType)) continue
+        if (normalizeCjkPunctuation(baseType) !== normalizedCandidate) continue
+        if (matched && matched !== baseType) {
+          ambiguous = true
+          break
+        }
+        matched = baseType
+      }
+      if (matched && !ambiguous) return matched
     }
     return ''
   }

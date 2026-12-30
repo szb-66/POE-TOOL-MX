@@ -2009,3 +2009,155 @@ Item Level: 83
     /无法识别秽生传奇/
   )
 })
+
+test('国际服与国服辅助宝石全半角标点变体（含工单 FB-20261230-B3176731 / B5EC9B65 原文）及 VM 沙箱规则包验真', async () => {
+  const sha = (text) => createHash('sha256').update(text).digest('hex')
+  const entries = [
+    { kind: 'dat', table: 'baseitemtypes', id: 'Metadata/Items/Gems/SupportGemFasterAttack', field: 'Name', en: 'Faster Attacks Support', cn: '快速攻击（辅）', tw: '快速攻擊輔助', sourceHash: sha('Faster Attacks Support') },
+    { kind: 'dat', table: 'baseitemtypes', id: 'Metadata/Items/Gems/SupportGemHighImpactMineSupport', field: 'Name', en: 'High-Impact Mine Support', cn: '高爆地雷（辅）', tw: '高能地雷輔助', sourceHash: sha('High-Impact Mine Support') },
+    { kind: 'dat', table: 'baseitemtypes', id: 'Metadata/Items/Gems/SupportGemGreaterMultipleProjectilesPlus', field: 'Name', en: 'Awakened Greater Multiple Projectiles Support', cn: '高阶多重投射（强辅）', tw: '覺醒．高階多重投射輔助', sourceHash: sha('Awakened Greater Multiple Projectiles Support') },
+    { kind: 'dat', table: 'baseitemtypes', id: 'Metadata/Items/Gems/SkillGemVaalFireball', field: 'Name', en: 'Vaal Fireball', cn: '瓦尔：火球', tw: '瓦爾．火球', sourceHash: sha('Vaal Fireball') },
+    { kind: 'dat', table: 'gemeffects', id: 'FireballAltX', field: 'Name', en: 'Fireball of Radiation', cn: '辐射之火球', tw: '火球．輻射', sourceHash: sha('Fireball of Radiation') },
+    { kind: 'dat', table: 'baseitemtypes', id: 'Metadata/Items/Armours/Gloves/GlovesStrDexInt1', field: 'Name', en: 'Runic Gauntlets', cn: '符文护手', tw: '符文護手', sourceHash: sha('Runic Gauntlets') },
+    { kind: 'dat', table: 'grantedeffects', id: 'SupportFasterAttacks', field: 'SupportName', en: 'Faster Attacks Support', cn: '快速攻击（辅）', tw: '快速攻擊輔助', sourceHash: sha('Faster Attacks Support') },
+    { kind: 'dat', table: 'clientstrings', id: 'ModGrantsSupportEffectWithLevel', field: 'Text', en: 'Socketed Gems are Supported by Level {1} {0}', cn: '镶嵌的宝石被 {1} 级 {0} 辅助', tw: '插槽中的寶石被等級 {1} 的 {0} 輔助', sourceHash: sha('Socketed Gems are Supported by Level {1} {0}') }
+  ]
+
+  // 工单 FB-20261230-B3176731 真实原文：半角 (辅)
+  const fasterAttacksTicket = `物品类别: 辅助宝石
+稀 有 度: 宝石
+快速攻击(辅)
+--------
+攻击, 辅助
+等级: 1
+消耗及保留加成: 110%
+品质: +20% (augmented)
+--------
+需求:
+等级: 8
+敏捷: 18
+--------
+辅助攻击技能
+--------
+被辅助技能的攻击速度加快 20%
+
+品质额外效果：
+被辅助技能的攻击速度加快 10(0-10)%
+--------
+经验值: 1/3,231
+--------
+这是一颗辅助宝石。它并不会为你的角色增加属性数值，但会强化与其连接的技能宝石。将其放置于物品上同样颜色的插槽并连接想要强化的技能宝石。点击右键从插槽中移除。`
+
+  // 工单 FB-20261230-B5EC9B65 真实原文：半角 (辅)
+  const highImpactMineTicket = `物品类别: 辅助宝石
+稀 有 度: 宝石
+高爆地雷(辅)
+--------
+地雷, 辅助, 效果区域, 光环
+等级: 1
+消耗及保留加成: 65%
+品质: +20% (augmented)
+--------
+需求:
+等级: 31
+敏捷: 23
+智慧: 33
+--------
+辅助法术技能，或使用弓箭和法杖的攻击技能。你将投掷地雷，并使用被辅助技能来引爆。
+--------
+辅助攻击技能不能使用在近战武器上
+地雷持续 5 秒
+被辅助技能获得基础保留效果，等于基础魔力和生命消耗
+被辅助技能的地雷基础引爆时间为 0.25 秒
+被辅助技能的伤害总降 60%
+被辅助的技能使每个地雷有 2% 的几率对附近被击中的敌人造成双倍伤害，最高 100%
+
+品质额外效果：
+地雷伤害提高 10(0-10)%
+--------
+经验值: 1/285,815
+--------
+这是一颗辅助宝石。它并不会为你的角色增加属性数值，但会强化与其连接的技能宝石。将其放置于物品上同样颜色的插槽并连接想要强化的技能宝石。点击右键从插槽中移除。`
+
+  const { service, requests } = createIntlFixture(entries, catalog, 'support-gem-halfwidth-parens')
+
+  const res1 = await service.check({ text: fasterAttacksTicket, league: 'Covens' })
+  assert.equal(res1.model.identity.type, 'Faster Attacks Support')
+  assert.equal(res1.model.identity.category, 'gem.supportgem')
+  assert.equal(res1.model.item.gemLevel, 1)
+  assert.equal(res1.model.item.quality, 20)
+  assert.equal(requests[0].query.query.type, 'Faster Attacks Support')
+
+  const res2 = await service.check({ text: highImpactMineTicket, league: 'Covens' })
+  assert.equal(res2.model.identity.type, 'High-Impact Mine Support')
+  assert.equal(res2.model.identity.category, 'gem.supportgem')
+  assert.equal(res2.model.item.gemLevel, 1)
+  assert.equal(res2.model.item.quality, 20)
+  assert.equal(requests[1].query.query.type, 'High-Impact Mine Support')
+
+  // 同类宝石全半角标点变体：强辅半角、括号前空格、觉醒中点、瓦尔半角冒号、无空格组合宝石
+  const variants = [
+    ['物品类别: 辅助宝石\n稀 有 度: 宝石\n快速攻击 (辅)\n--------\n等级: 20\n品质: +20% (augmented)', 'Faster Attacks Support', 'gem.supportgem'],
+    ['物品类别: 辅助宝石\n稀 有 度: 宝石\n高阶多重投射(强辅)\n--------\n等级: 1\n品质: +20% (augmented)', 'Awakened Greater Multiple Projectiles Support', 'gem.supportgem'],
+    ['物品类别: 辅助宝石\n稀 有 度: 宝石\n觉醒·高阶多重投射辅助\n--------\n等级: 1\n品质: +20% (augmented)', 'Awakened Greater Multiple Projectiles Support', 'gem.supportgem'],
+    ['物品类别: 技能宝石\n稀 有 度: 宝石\n瓦尔:火球\n--------\n等级: 20\n品质: +20% (augmented)', 'Vaal Fireball', 'gem.activegem'],
+    ['物品类别: 技能宝石\n稀 有 度: 宝石\n瓦尔:火球(辐射之火球)\n--------\n等级: 20\n品质: +20% (augmented)', 'Vaal Fireball', 'gem.activegem']
+  ]
+  for (const [text, expectedType, expectedCat] of variants) {
+    const model = service.parse(text)
+    assert.equal(model.identity.type, expectedType)
+    assert.equal(model.identity.category, expectedCat)
+  }
+  const comboModel = service.parse('物品类别: 技能宝石\n稀 有 度: 宝石\n瓦尔:火球(辐射之火球)\n--------\n等级: 20\n品质: +20% (augmented)')
+  assert.equal(comboModel.identity.discriminator, 'alt_x')
+
+  // 词缀中的带空格半角辅助名也可准确映射
+  const gloveWithSpacedSupport = `物品类别: 手套
+稀 有 度: 稀有
+测试 手套
+符文护手
+--------
+物品等级: 85
+--------
+镶嵌的宝石被 20 级 快速攻击 (辅) 辅助`
+  const gloveModel = service.parse(gloveWithSpacedSupport)
+  assert.deepEqual(gloveModel.unknownStats, [])
+  assert.ok(gloveModel.stats.some((stat) => stat.id.startsWith('explicit.') && stat.values.includes(20)))
+
+  // 未知第三方改字辅助宝石仍严格拦截，绝不放行或误配
+  assert.throws(
+    () => service.parse(fasterAttacksTicket.replace('快速攻击(辅)', '魔改速攻(辅)')),
+    (error) => error.code === 'LOCALIZATION_UNRESOLVED'
+  )
+
+  // 国服查价链路：半角 (辅) 自动规范为国服官方目录全角 （辅）
+  const cnCatalog = JSON.parse(readFileSync(new URL('../electron/modules/priceCheck/catalog.json', import.meta.url), 'utf8'))
+  const cnService = new PriceCheckService({
+    catalog: cnCatalog,
+    manualInputOnly: true,
+    auth: { getStatus: () => ({ authenticated: true }) },
+    client: { server: { id: 'cn', label: '国服' }, clearCache() {}, async search() { return { id: 'cn', total: 0, result: [] } }, async fetch() { return { result: [] } } }
+  })
+  assert.equal(cnService.parse(fasterAttacksTicket).identity.type, '快速攻击（辅）')
+  assert.equal(cnService.parse(highImpactMineTicket).identity.type, '高爆地雷（辅）')
+
+  // 云端 analysisRules VM 沙箱端到端验真（证明仅靠云端规则包热更即可修复线上 2.12.0/2.13.0 客户端）
+  const { code } = await bundleAnalysisEngine()
+  const vmEngine = loadSandboxedAnalysisEngine({ code, timeoutMs: 2500, heavyTimeoutMs: 15000 })
+  const vmDict = vmEngine.createLocalizationDictionary(entries)
+  for (const [ticketText, expectedEn, expectedCn] of [
+    [fasterAttacksTicket, 'Faster Attacks Support', '快速攻击（辅）'],
+    [highImpactMineTicket, 'High-Impact Mine Support', '高爆地雷（辅）']
+  ]) {
+    const resolved = vmDict.resolve(ticketText, { normalizeStatSigns: true, catalog, allowUnresolvedModifiers: true })
+    const intlModel = vmEngine.createPriceCheckModel(vmEngine.parseItemInfo(resolved.text), catalog)
+    const intlQuery = vmEngine.buildOfficialTradeQuery(intlModel)
+    assert.equal(intlModel.identity.type, expectedEn)
+    assert.equal(intlQuery.query.type, expectedEn)
+
+    const cnModel = vmEngine.createPriceCheckModel(vmEngine.parseItemInfo(ticketText), cnCatalog)
+    const cnQuery = vmEngine.buildOfficialTradeQuery(cnModel)
+    assert.equal(cnModel.identity.type, expectedCn)
+    assert.equal(cnQuery.query.type, expectedCn)
+  }
+})

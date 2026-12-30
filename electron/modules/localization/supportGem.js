@@ -8,16 +8,16 @@ const simplify = value => toSimplifiedChinese(value, { from: 'tw', to: 'cn' })
 const clean = value => String(value || '').replace(/\\r\\n|\\n/g, '\n').replace(/[\u200b-\u200d\ufeff]/gu, '')
   .split(/\r?\n/).map(line => line.replace(/\s+/g, ' ').trim()).join('\n').trim()
 const compact = value => clean(value).replace(/\s+/g, ' ').trim()
-const normalizeParens = value => compact(value).replaceAll('（', '(').replaceAll('）', ')')
+const normalizeParens = value => compact(value).replaceAll('（', '(').replaceAll('）', ')').replace(/\s*\(\s*/g, '(').replace(/\s*\)/g, ')')
 const stripEllipsisAnnotation = value => compact(value).match(/^(.*?)\s*[（(](?:\.\.\.|…)[）)]$/u)
 const shortSupportAliases = entry => {
   const candidates = [
     [entry.en, /\s+Support$/],
-    [entry.client, /(?:[（(]辅[）)]|辅助|輔助)$/u],
-    [entry.client && simplify(entry.client), /(?:[（(]辅[）)]|辅助)$/u],
+    [entry.client, /(?:[（(]\s*辅\s*[）)]|辅助|輔助)$/u],
+    [entry.client && simplify(entry.client), /(?:[（(]\s*辅\s*[）)]|辅助)$/u],
     [entry.tw, /輔助$/u],
     [entry.tw && simplify(entry.tw), /辅助$/u],
-    [entry.cn, /(?:[（(]辅[）)]|辅助)$/u]
+    [entry.cn, /(?:[（(]\s*辅\s*[）)]|辅助)$/u]
   ]
   return candidates.map(([raw, suffix]) => {
     const text = compact(raw)
