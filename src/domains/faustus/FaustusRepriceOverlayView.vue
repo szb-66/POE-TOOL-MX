@@ -18,29 +18,52 @@
     >
       <span></span><span></span><span></span>
     </div>
-    <button
-      type="button"
-      class="poe-overlay-btn poe-overlay-btn--faustus"
-      :class="{
-        'is-running': state.running,
-        'is-ready': !state.disabled && !state.running && !starting,
-        'is-waiting': state.disabled && !state.running && !starting
-      }"
-      :disabled="(state.disabled && !state.running) || starting"
-      :aria-label="buttonAriaLabel"
-      @pointerdown.stop.prevent="handleButtonPointer"
-    >
-      <span v-if="state.running" class="status-icon running-dot" aria-hidden="true"></span>
-      <span v-else-if="starting" class="status-icon starting-dot" aria-hidden="true">…</span>
-      <svg v-else-if="!state.disabled" class="status-icon ready-icon" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-        <path d="M3.5 8a4.5 4.5 0 0 1 7.7-3.15L12.5 6.2M12.5 3.4v2.8H9.7M12.5 8a4.5 4.5 0 0 1-7.7 3.15L3.5 9.8M3.5 12.6V9.8h2.8" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round" />
-      </svg>
-      <svg v-else class="status-icon waiting-icon" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-        <rect x="2.5" y="3.5" width="11" height="9" rx="1.6" stroke="currentColor" stroke-width="1.4" />
-        <path d="M2.5 6.8h11" stroke="currentColor" stroke-width="1.3" />
-      </svg>
-      <span>{{ buttonText }}</span>
-    </button>
+    <div class="faustus-overlay__actions">
+      <button
+        type="button"
+        class="poe-overlay-btn poe-overlay-btn--faustus"
+        :class="{
+          'is-running': state.running,
+          'is-ready': !state.disabled && !state.running && !starting,
+          'is-waiting': state.disabled && !state.running && !starting
+        }"
+        :disabled="(state.disabled && !state.running) || starting"
+        :aria-label="buttonAriaLabel"
+        @pointerdown.stop.prevent="handleButtonPointer"
+      >
+        <span v-if="state.running" class="status-icon running-dot" aria-hidden="true"></span>
+        <span v-else-if="starting" class="status-icon starting-dot" aria-hidden="true">…</span>
+        <svg v-else-if="!state.disabled" class="status-icon ready-icon" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+          <path d="M3.5 8a4.5 4.5 0 0 1 7.7-3.15L12.5 6.2M12.5 3.4v2.8H9.7M12.5 8a4.5 4.5 0 0 1-7.7 3.15L3.5 9.8M3.5 12.6V9.8h2.8" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round" />
+        </svg>
+        <svg v-else class="status-icon waiting-icon" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+          <rect x="2.5" y="3.5" width="11" height="9" rx="1.6" stroke="currentColor" stroke-width="1.4" />
+          <path d="M2.5 6.8h11" stroke="currentColor" stroke-width="1.3" />
+        </svg>
+        <span>{{ buttonText }}</span>
+      </button>
+
+      <button
+        type="button"
+        class="poe-overlay-btn poe-overlay-btn--faustus poe-overlay-btn--batch-list"
+        :class="{
+          'is-running': state.batchScanning || state.batchListing,
+          'is-ready': !batchButtonDisabled && !state.batchScanning && !state.batchListing && !batchScanningLocal,
+          'is-waiting': batchButtonDisabled && !state.batchScanning && !state.batchListing
+        }"
+        :disabled="batchButtonDisabled || batchScanningLocal"
+        :title="batchButtonTitle"
+        :aria-label="batchButtonAriaLabel"
+        @pointerdown.stop.prevent="handleBatchListPointer"
+      >
+        <span v-if="state.batchScanning || state.batchListing" class="status-icon running-dot" aria-hidden="true"></span>
+        <span v-else-if="batchScanningLocal" class="status-icon starting-dot" aria-hidden="true">…</span>
+        <svg v-else class="status-icon ready-icon" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+          <path d="M8 11.5V3.5M8 3.5L4.8 6.7M8 3.5L11.2 6.7M3 12.5h10" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round" />
+        </svg>
+        <span>{{ batchButtonText }}</span>
+      </button>
+    </div>
   </div>
 </template>
 
@@ -59,9 +82,14 @@ const state = ref({
   running: false,
   disabled: false,
   disabledReason: '',
-  label: '批量改价'
+  label: '批量改价',
+  batchScanning: false,
+  batchListing: false,
+  batchDisabled: false,
+  batchDisabledReason: ''
 })
 const starting = ref(false)
+const batchScanningLocal = ref(false)
 const hydrated = ref(false)
 const hovered = ref(false)
 const dragging = ref(false)
@@ -101,6 +129,25 @@ const fontScale = useOverlayFontScale(null, {
 const buttonText = computed(() => {
   if (state.value.running) return '改价中'
   return starting.value ? '启动中' : '批量改价'
+})
+
+const batchButtonDisabled = computed(() => Boolean(state.value.batchDisabled || state.value.running))
+
+const batchButtonText = computed(() => {
+  if (state.value.batchScanning || batchScanningLocal.value) return '扫描中'
+  if (state.value.batchListing) return '上架中'
+  return '批量上架'
+})
+
+const batchButtonTitle = computed(() => {
+  if (state.value.batchDisabledReason) return state.value.batchDisabledReason
+  return '点击扫描背包物品，完成后打开批量上架预览'
+})
+
+const batchButtonAriaLabel = computed(() => {
+  if (state.value.batchScanning || batchScanningLocal.value) return '扫描中'
+  if (state.value.batchListing) return '上架中'
+  return '批量上架'
 })
 
 const overlayTitle = computed(() => {
@@ -143,10 +190,11 @@ function syncGeometry(options = {}) {
 
 function applyState(snapshot) {
   if (!snapshot) return
-  if (snapshot.visible === false && !snapshot.running) {
+  if (snapshot.visible === false && !snapshot.running && !snapshot.batchScanning && !snapshot.batchListing) {
     // 隐藏态保持亮金待命外观与默认尺寸，避免下次重显首帧闪变
-    const wasRunning = Boolean(state.value.running)
+    const wasRunning = Boolean(state.value.running || state.value.batchScanning || state.value.batchListing)
     starting.value = false
+    batchScanningLocal.value = false
     hovered.value = false
     dragging.value = false
     state.value = {
@@ -155,17 +203,21 @@ function applyState(snapshot) {
       visible: false,
       running: false,
       disabled: false,
-      label: '批量改价'
+      label: '批量改价',
+      batchScanning: false,
+      batchListing: false,
+      batchDisabled: false
     }
     if (hydrated.value && wasRunning) void nextTick(syncGeometry)
     return
   }
   state.value = { ...state.value, ...snapshot }
   if (snapshot.running) starting.value = false
+  if (snapshot.batchScanning) batchScanningLocal.value = false
   if (hydrated.value) void nextTick(syncGeometry)
 }
 
-watch([starting, buttonText], () => {
+watch([starting, batchScanningLocal, buttonText, batchButtonText], () => {
   if (!hydrated.value) return
   void nextTick(syncGeometry)
 })
@@ -191,8 +243,28 @@ async function triggerAction() {
   }
 }
 
+async function triggerBatchListScan() {
+  if (!state.value.visible || batchScanningLocal.value || batchButtonDisabled.value) return
+  batchScanningLocal.value = true
+  try {
+    const result = await electronApi.faustus.startBatchListScanFromOverlay?.()
+    if (result && result.success === false) {
+      state.value = {
+        ...state.value,
+        batchDisabledReason: result?.error?.message || result?.error || '扫描背包失败'
+      }
+    }
+  } finally {
+    batchScanningLocal.value = false
+  }
+}
+
 function handleButtonPointer(event) {
   if (event.button === 0) void triggerAction()
+}
+
+function handleBatchListPointer(event) {
+  if (event.button === 0) void triggerBatchListScan()
 }
 
 onMounted(async () => {
@@ -259,6 +331,12 @@ onUnmounted(() => {
 .faustus-overlay[data-hydrated='false'] {
   opacity: 0;
 }
+.faustus-overlay__actions {
+  grid-column: 2;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
 .drag-handle {
   z-index: 2;
   align-self: stretch;
@@ -284,15 +362,14 @@ onUnmounted(() => {
   box-shadow: 0 1px 3px rgba(0, 0, 0, .95), 0 0 0 1px rgba(0, 0, 0, .65);
 }
 button.poe-overlay-btn--faustus {
-  grid-column: 2;
   --poe-btn-font-size: var(--overlay-font-size, 12px);
   --poe-btn-height: max(52px, calc(var(--overlay-font-size, 12px) * 3.8));
   --poe-btn-cap-width: calc(var(--poe-btn-height) * 0.25);
   --poe-btn-padding-x: calc(var(--poe-btn-cap-width) + 0.58em);
   -webkit-app-region: no-drag;
   display: flex;
-  width: 100%;
-  min-width: max(144px, calc(var(--poe-btn-padding-x) * 2 + var(--overlay-font-size, 12px) * 5.75));
+  width: max-content;
+  min-width: max(136px, calc(var(--poe-btn-padding-x) * 2 + var(--overlay-font-size, 12px) * 5.4));
   height: var(--poe-btn-height);
   min-height: var(--poe-btn-height);
   gap: var(--overlay-space-2);

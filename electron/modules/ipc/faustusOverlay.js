@@ -106,6 +106,15 @@ export function registerFaustusOverlayHandlers(manager, overlay, { getMainWindow
     () => manager.stop('user')
   ))
 
+  ipcMain.handle('faustus-overlay-batch-list-scan', invokeChecked(
+    event => assertOverlayWindowSender(event, overlay),
+    async () => {
+      const result = await manager.startBatchListingScanFromOverlay()
+      recordFaustusUsage()
+      return result
+    }
+  ))
+
   ipcMain.on('faustus-overlay-move', (event, message = {}) => {
     overlay?.handleMove?.(event.sender.id, message)
   })

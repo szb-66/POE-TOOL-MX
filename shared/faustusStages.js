@@ -8,5 +8,6 @@ export const FAUSTUS_STAGE_LABELS = Object.freeze({
   opening: '正在打开物品价格窗口',
   pricing: '正在读取并修改价格',
   withdrawing: '正在取出低价物品',
-  submitting: '正在确认提交结果'
+  submitting: '正在确认提交结果',
+  listing: '正在批量上架背包物品'
 })

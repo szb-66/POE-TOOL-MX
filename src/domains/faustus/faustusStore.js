@@ -4,6 +4,8 @@ import { electronApi } from '@/api/electron.js'
 import { usePoeAccountStore } from '@/stores/poeAccount.js'
 import { useInterfaceDetectionStore } from '@/stores/interfaceDetection.js'
 import { useFeatureModulesStore } from '@/stores/featureModules.js'
+import { useBagStore } from '@/stores/bag.js'
+import { useSettingsStore } from '@/domains/settings/settingsStore.js'
 import { currentServer } from '@/utils/serverContext.js'
 import { createFaustusConfigRepository, createFaustusRunSnapshot } from '../../../shared/faustusConfig.js'
 import {
@@ -18,6 +20,13 @@ import {
   normalizeFaustusConfig,
   validateFaustusConfig
 } from '../../../shared/faustusPricing.js'
+import {
+  FAUSTUS_BATCH_ITEM_STATUS,
+  createFaustusBatchListingConfigRepository,
+  isHighValueWarningItem,
+  normalizeFaustusBatchListingConfig,
+  recalculateBatchListingItems
+} from '../../../shared/faustusBatchListing.js'
 
 function unwrap(response, fallback = '浮士德操作失败') {
   if (response?.success) return response.data
@@ -41,6 +50,9 @@ function newBand() {
 export const useFaustusStore = defineStore('faustus', () => {
   const repository = createFaustusConfigRepository()
   const overlayRepository = createFaustusOverlaySettingsRepository()
+  const batchListingRepository = createFaustusBatchListingConfigRepository()
+
+  const activeTab = ref('reprice')
   const config = ref(repository.load())
   const overlaySettings = ref(overlayRepository.load())
   const state = ref({ status: 'idle', reasonCode: '', processed: 0, total: 0 })
@@ -57,19 +69,106 @@ export const useFaustusStore = defineStore('faustus', () => {
     source: 'poe.ninja',
     error: ''
   })
+
+  // 批量上架状态
+  const batchListingConfig = ref(batchListingRepository.load())
+  const batchListingItems = ref([])
+  const batchListingMeta = ref({
+    scanId: '',
+    scannedAt: '',
+    chaosPerDivine: 0,
+    league: '',
+    inventory: null,
+    summary: null,
+    issues: []
+  })
+  const batchListingState = ref({
+    status: 'idle',
+    phase: '',
+    reasonCode: '',
+    processed: 0,
+    total: 0,
+    listedCount: 0,
+    skippedCount: 0,
+    failedCount: 0,
+    remainingIds: []
+  })
+  const batchListingBusy = ref(false)
+  const batchScanProgress = ref({ scanned: 0, total: 60 })
+
   let dcRateRequestId = 0
   let viewUnsubscribe = null
   let featureUnsubscribe = null
+  let onOpenBatchPreview = null
 
   const validation = computed(() => validateFaustusConfig(config.value))
   const withdrawOverlapHint = computed(() => getFaustusWithdrawOverlapHint(config.value))
   const running = computed(() => ['preparing', 'running', 'stopping'].includes(state.value.status))
+  const batchListingRunning = computed(() => ['scanning', 'preparing', 'listing'].includes(batchListingState.value.status))
+  const anyTaskRunning = computed(() => running.value || batchListingRunning.value)
   const hasPendingAutoDcRate = computed(() => {
     const latest = dcRate.value.latestValue
     if (!latest) return false
     return config.value.chaosPerDivineSource === 'manual'
       && String(config.value.chaosPerDivine || '').trim() !== String(latest)
   })
+
+  const effectiveChaosPerDivine = computed(() => {
+    const configured = Number(config.value.chaosPerDivine)
+    if (Number.isFinite(configured) && configured > 0) return configured
+    const fetched = Number(dcRate.value.latestValue)
+    if (Number.isFinite(fetched) && fetched > 0) return fetched
+    const fromScan = Number(batchListingMeta.value.chaosPerDivine)
+    return Number.isFinite(fromScan) && fromScan > 0 ? fromScan : 0
+  })
+
+  const batchListingSelectedItems = computed(() => (
+    batchListingItems.value.filter(item => (
+      item
+      && item.selected
+      && item.status !== FAUSTUS_BATCH_ITEM_STATUS.LISTED
+      && Number.isSafeInteger(Number(item.price))
+      && Number(item.price) >= 1
+      && (item.currency === FAUSTUS_CURRENCY.chaos || item.currency === FAUSTUS_CURRENCY.divine)
+    ))
+  ))
+
+  const batchListingStats = computed(() => {
+    const items = batchListingItems.value
+    let selected = 0
+    let pending = 0
+    let listed = 0
+    let remaining = 0
+    let highValue = 0
+    for (const item of items) {
+      if (item.status === FAUSTUS_BATCH_ITEM_STATUS.LISTED) listed += 1
+      else if (item.status === FAUSTUS_BATCH_ITEM_STATUS.REMAINING) remaining += 1
+      if (item.pricingStatus === 'pending' && !(Number.isSafeInteger(Number(item.price)) && Number(item.price) >= 1)) {
+        pending += 1
+      }
+      if (item.isHighValueWarning) highValue += 1
+      if (
+        item.selected
+        && item.status !== FAUSTUS_BATCH_ITEM_STATUS.LISTED
+        && Number.isSafeInteger(Number(item.price))
+        && Number(item.price) >= 1
+      ) {
+        selected += 1
+      }
+    }
+    return {
+      total: items.length,
+      selected,
+      pending,
+      listed,
+      remaining,
+      highValue
+    }
+  })
+
+  function setActiveTab(tab) {
+    activeTab.value = tab === 'batch-list' ? 'batch-list' : 'reprice'
+  }
 
   function readInterfaceDetectionSnapshot() {
     try {
@@ -81,6 +180,24 @@ export const useFaustusStore = defineStore('faustus', () => {
     } catch {
       return { templates: {}, matchThreshold: 0.8 }
     }
+  }
+
+  function readInventorySnapshot() {
+    let inventory = null
+    let excludedSlots = []
+    try {
+      const settingsStore = useSettingsStore()
+      if (settingsStore?.inventory) {
+        inventory = JSON.parse(JSON.stringify(settingsStore.inventory))
+      }
+    } catch { /* ignore in isolated test */ }
+    try {
+      const bagStore = useBagStore()
+      if (Array.isArray(bagStore?.inventoryLayout?.excludedSlots)) {
+        excludedSlots = JSON.parse(JSON.stringify(bagStore.inventoryLayout.excludedSlots))
+      }
+    } catch { /* ignore in isolated test */ }
+    return { inventory, excludedSlots }
   }
 
   function isFaustusFeatureEnabled() {
@@ -97,6 +214,7 @@ export const useFaustusStore = defineStore('faustus', () => {
 
   function buildRuntimePayload(overrides = {}) {
     const { templates, matchThreshold } = readInterfaceDetectionSnapshot()
+    const { inventory, excludedSlots } = readInventorySnapshot()
     const mergedOverlay = normalizeFaustusOverlaySettings({
       ...overlaySettings.value,
       ...(overrides || {})
@@ -107,9 +225,15 @@ export const useFaustusStore = defineStore('faustus', () => {
       templates,
       matchThreshold,
       config: JSON.parse(JSON.stringify(config.value)),
+      inventory,
+      excludedSlots,
+      batchListingConfig: JSON.parse(JSON.stringify(batchListingConfig.value)),
       ...(overrides && Object.hasOwn(overrides, 'templates') ? { templates: overrides.templates } : {}),
       ...(overrides && Object.hasOwn(overrides, 'matchThreshold') ? { matchThreshold: overrides.matchThreshold } : {}),
-      ...(overrides && Object.hasOwn(overrides, 'config') ? { config: overrides.config } : {})
+      ...(overrides && Object.hasOwn(overrides, 'config') ? { config: overrides.config } : {}),
+      ...(overrides && Object.hasOwn(overrides, 'inventory') ? { inventory: overrides.inventory } : {}),
+      ...(overrides && Object.hasOwn(overrides, 'excludedSlots') ? { excludedSlots: overrides.excludedSlots } : {}),
+      ...(overrides && Object.hasOwn(overrides, 'batchListingConfig') ? { batchListingConfig: overrides.batchListingConfig } : {})
     }
   }
 
@@ -379,6 +503,268 @@ export const useFaustusStore = defineStore('faustus', () => {
     return state.value
   }
 
+  // ==================== 批量上架（12×12 商人商店） ====================
+  function updateBatchListingConfig(patch = {}, { recalculate = true } = {}) {
+    const merged = normalizeFaustusBatchListingConfig({
+      ...batchListingConfig.value,
+      ...(patch || {})
+    })
+    batchListingConfig.value = batchListingRepository.save(merged)
+    if (recalculate && batchListingItems.value.length > 0) {
+      batchListingItems.value = recalculateBatchListingItems(
+        batchListingItems.value,
+        batchListingConfig.value,
+        { chaosPerDivine: effectiveChaosPerDivine.value, preserveManual: true }
+      )
+    }
+    if (overlaySettings.value.enabled) {
+      void syncRuntime().catch(() => {})
+    }
+    return batchListingConfig.value
+  }
+
+  function applyScanPayload(payload) {
+    if (!payload || typeof payload !== 'object') return
+    batchListingItems.value = Array.isArray(payload.items) ? payload.items : []
+    batchListingMeta.value = {
+      scanId: String(payload.scanId || ''),
+      scannedAt: String(payload.scannedAt || ''),
+      chaosPerDivine: Number(payload.chaosPerDivine) || 0,
+      league: String(payload.league || ''),
+      inventory: payload.inventory || null,
+      summary: payload.summary || null,
+      issues: Array.isArray(payload.issues) ? payload.issues : []
+    }
+    batchListingState.value = {
+      status: 'idle',
+      phase: '',
+      reasonCode: '',
+      processed: 0,
+      total: batchListingItems.value.length,
+      listedCount: 0,
+      skippedCount: 0,
+      failedCount: 0,
+      remainingIds: []
+    }
+  }
+
+  async function scanBackpackForListing() {
+    if (anyTaskRunning.value) {
+      throw new Error('浮士德任务正在运行中，请先停止后再扫描背包')
+    }
+    const { inventory, excludedSlots } = readInventorySnapshot()
+    const league = resolvePreferredLeague()
+    batchListingBusy.value = true
+    batchScanProgress.value = { scanned: 0, total: 60 }
+    try {
+      const payload = unwrap(
+        await electronApi.faustus.scanBatchListing({
+          config: JSON.parse(JSON.stringify(batchListingConfig.value)),
+          ...(inventory ? { inventory } : {}),
+          excludedSlots,
+          ...(effectiveChaosPerDivine.value > 0 ? { chaosPerDivine: effectiveChaosPerDivine.value } : {}),
+          ...(league ? { league } : {}),
+          triggerSource: 'main'
+        }),
+        '扫描背包物品失败'
+      )
+      applyScanPayload(payload)
+      return payload
+    } finally {
+      batchListingBusy.value = false
+    }
+  }
+
+  async function stopBatchListingScan() {
+    await electronApi.faustus.stopBatchListingScan?.('user')
+  }
+
+  async function priceCheckBatchItem(itemId) {
+    const index = batchListingItems.value.findIndex(entry => entry.id === itemId)
+    if (index < 0) return null
+    const target = batchListingItems.value[index]
+    if (!target.rawText) {
+      target.priceCheckError = '缺少物品文本，请重新扫描'
+      return null
+    }
+    if (target.checkingPrice) return null
+    target.checkingPrice = true
+    target.priceCheckError = ''
+    try {
+      const league = resolvePreferredLeague(batchListingMeta.value.league)
+      const data = unwrap(
+        await electronApi.faustus.priceCheckBatchItem({
+          itemId: target.id,
+          rawText: target.rawText,
+          league,
+          stackSize: target.stackSize || 1,
+          config: JSON.parse(JSON.stringify(batchListingConfig.value)),
+          ...(effectiveChaosPerDivine.value > 0 ? { chaosPerDivine: effectiveChaosPerDivine.value } : {})
+        }),
+        '单件查价失败'
+      )
+      const current = batchListingItems.value.find(entry => entry.id === itemId)
+      if (!current) return data
+      if (data?.unitChaos) {
+        current.unitChaos = data.unitChaos
+        current.totalChaos = data.totalChaos
+        current.totalDivine = data.totalDivine
+        current.priceSource = 'live_trade'
+        current.priceSourceLabel = `官方实价 (${data.totalListings || data.sampleCount || 0}单)`
+        if (data.suggestedPrice) {
+          current.price = data.suggestedPrice
+          current.currency = data.suggestedCurrency || FAUSTUS_CURRENCY.chaos
+          current.suggestedPrice = data.suggestedPrice
+          current.suggestedCurrency = current.currency
+          current.pricingStatus = 'priced'
+          current.manualEdited = true
+          const warn = isHighValueWarningItem({
+            item: current,
+            totalChaos: data.totalChaos,
+            chaosPerDivine: data.chaosPerDivine || effectiveChaosPerDivine.value,
+            config: batchListingConfig.value
+          })
+          current.isHighValueWarning = warn.warning
+          current.highValueWarningReason = warn.reason
+          current.selected = !warn.warning
+          current.pricingNote = warn.warning ? warn.reason : ''
+        }
+      } else {
+        current.priceCheckError = '当前市集暂无匹配在售挂单，请手动填写价格'
+      }
+      return data
+    } catch (error) {
+      const current = batchListingItems.value.find(entry => entry.id === itemId)
+      if (current) {
+        current.priceCheckError = error?.message || '查价失败'
+      }
+      throw error
+    } finally {
+      const current = batchListingItems.value.find(entry => entry.id === itemId)
+      if (current) current.checkingPrice = false
+    }
+  }
+
+  function updateBatchItemPrice(itemId, rawValue) {
+    const target = batchListingItems.value.find(entry => entry.id === itemId)
+    if (!target) return
+    const text = String(rawValue ?? '').trim()
+    if (!text) {
+      target.price = null
+      target.selected = false
+      target.manualEdited = true
+      return
+    }
+    const parsed = Math.floor(Number(text))
+    if (Number.isSafeInteger(parsed) && parsed >= 1) {
+      target.price = parsed
+      target.manualEdited = true
+      target.priceCheckError = ''
+      if (target.pricingStatus === 'pending') target.pricingStatus = 'manual'
+      if (!target.isHighValueWarning && target.status !== FAUSTUS_BATCH_ITEM_STATUS.LISTED) {
+        target.selected = true
+      }
+    }
+  }
+
+  function updateBatchItemCurrency(itemId, currency) {
+    const target = batchListingItems.value.find(entry => entry.id === itemId)
+    if (!target) return
+    if (currency !== FAUSTUS_CURRENCY.chaos && currency !== FAUSTUS_CURRENCY.divine) return
+    target.currency = currency
+    target.manualEdited = true
+  }
+
+  function toggleBatchItemSelected(itemId, selected) {
+    const target = batchListingItems.value.find(entry => entry.id === itemId)
+    if (!target || target.status === FAUSTUS_BATCH_ITEM_STATUS.LISTED) return
+    target.selected = Boolean(selected)
+  }
+
+  function applyFixedPriceToAll() {
+    const amount = batchListingConfig.value.fixedPriceAmount
+    const currency = batchListingConfig.value.fixedPriceCurrency
+    for (const item of batchListingItems.value) {
+      if (item.status === FAUSTUS_BATCH_ITEM_STATUS.LISTED) continue
+      item.price = amount
+      item.currency = currency
+      item.pricingStatus = 'fixed'
+      item.priceSourceLabel = item.priceSource === 'live_trade' ? item.priceSourceLabel : '统一固定价'
+      item.manualEdited = true
+      item.selected = !item.isHighValueWarning
+    }
+  }
+
+  function selectPricedOnly() {
+    for (const item of batchListingItems.value) {
+      if (item.status === FAUSTUS_BATCH_ITEM_STATUS.LISTED) {
+        item.selected = false
+        continue
+      }
+      const hasValidPrice = Number.isSafeInteger(Number(item.price)) && Number(item.price) >= 1
+      item.selected = hasValidPrice && !item.isHighValueWarning
+    }
+  }
+
+  function clearBatchSelection() {
+    for (const item of batchListingItems.value) {
+      item.selected = false
+    }
+  }
+
+  async function startBatchListing() {
+    const selected = batchListingSelectedItems.value
+    if (selected.length === 0) {
+      throw new Error('请至少勾选一件已填正整数价格的物品')
+    }
+    const { inventory } = readInventorySnapshot()
+    for (const item of selected) {
+      item.status = FAUSTUS_BATCH_ITEM_STATUS.LISTING
+      item.reasonCode = ''
+    }
+    batchListingBusy.value = true
+    try {
+      const result = unwrap(
+        await electronApi.faustus.startBatchListing({
+          items: selected.map(item => ({
+            id: item.id,
+            slot: item.slot,
+            price: Number(item.price),
+            currency: item.currency,
+            itemName: item.itemName,
+            stackSize: item.stackSize || 1
+          })),
+          config: JSON.parse(JSON.stringify(batchListingConfig.value)),
+          ...(config.value.gridCalibration ? { gridCalibration: JSON.parse(JSON.stringify(config.value.gridCalibration)) } : {}),
+          ...(batchListingMeta.value.inventory || inventory ? { inventory: batchListingMeta.value.inventory || inventory } : {})
+        }),
+        '启动浮士德批量上架失败'
+      )
+      batchListingState.value = { ...batchListingState.value, ...result }
+      return result
+    } catch (error) {
+      for (const item of selected) {
+        if (item.status === FAUSTUS_BATCH_ITEM_STATUS.LISTING) {
+          item.status = FAUSTUS_BATCH_ITEM_STATUS.PENDING
+        }
+      }
+      throw error
+    } finally {
+      batchListingBusy.value = false
+    }
+  }
+
+  async function stopBatchListing() {
+    const result = unwrap(await electronApi.faustus.stopBatchListing('user'), '停止批量上架失败')
+    batchListingState.value = { ...batchListingState.value, ...result }
+    for (const item of batchListingItems.value) {
+      if (item.status === FAUSTUS_BATCH_ITEM_STATUS.LISTING) {
+        item.status = FAUSTUS_BATCH_ITEM_STATUS.PENDING
+      }
+    }
+    return result
+  }
+
   function handleEvent(event) {
     if (!event || typeof event !== 'object') return
     if (event.type === 'state') {
@@ -388,21 +774,77 @@ export const useFaustusStore = defineStore('faustus', () => {
         logs.value = []
       }
       state.value = { ...state.value, ...event.state }
+      return
     }
-    if (event.type === 'item') logs.value = [event.item, ...logs.value].slice(0, 500)
+    if (event.type === 'item') {
+      logs.value = [event.item, ...logs.value].slice(0, 500)
+      return
+    }
+    if (event.type === 'batch-list-state') {
+      batchListingState.value = { ...batchListingState.value, ...(event.state || {}) }
+      if (!['preparing', 'listing'].includes(batchListingState.value.status)) {
+        for (const item of batchListingItems.value) {
+          if (item.status === FAUSTUS_BATCH_ITEM_STATUS.LISTING) {
+            item.status = FAUSTUS_BATCH_ITEM_STATUS.PENDING
+          }
+        }
+      }
+      return
+    }
+    if (event.type === 'batch-list-scan-progress') {
+      batchScanProgress.value = {
+        scanned: Number(event.scanned) || 0,
+        total: Number(event.total) || 60
+      }
+      return
+    }
+    if (event.type === 'batch-list-item' && event.item) {
+      const target = batchListingItems.value.find(entry => entry.id === event.item.id)
+      if (target) {
+        target.status = event.item.status || target.status
+        target.reasonCode = event.item.reasonCode || ''
+        if (target.status === FAUSTUS_BATCH_ITEM_STATUS.LISTED) {
+          target.selected = false
+        } else if (target.status === FAUSTUS_BATCH_ITEM_STATUS.REMAINING) {
+          target.selected = true
+        }
+      }
+      return
+    }
+    if (event.type === 'batch-list-shop-full') {
+      const remainingSet = new Set(Array.isArray(event.remainingIds) ? event.remainingIds : [])
+      for (const item of batchListingItems.value) {
+        if (remainingSet.has(item.id)) {
+          item.status = FAUSTUS_BATCH_ITEM_STATUS.REMAINING
+          item.reasonCode = 'shop_full'
+          item.selected = true
+        }
+      }
+      return
+    }
+    if (event.type === 'batch-list-preview-ready' && event.payload) {
+      applyScanPayload(event.payload)
+      activeTab.value = 'batch-list'
+      onOpenBatchPreview?.(event.payload)
+    }
   }
 
-  function listen() {
+  function listen({ onBatchPreviewReady = null } = {}) {
     featureUnsubscribe?.()
     viewUnsubscribe?.()
     viewUnsubscribe = null
+    onOpenBatchPreview = typeof onBatchPreviewReady === 'function' ? onBatchPreviewReady : null
     featureUnsubscribe = electronApi.faustus.onEvent(handleEvent)
     void Promise.resolve(electronApi.faustus.getStatus())
       .then(res => { if (res?.success && res.data) state.value = { ...state.value, ...res.data } })
       .catch(() => {})
+    void Promise.resolve(electronApi.faustus.getBatchListingStatus?.())
+      .then(res => { if (res?.success && res.data) batchListingState.value = { ...batchListingState.value, ...res.data } })
+      .catch(() => {})
     return () => {
       featureUnsubscribe?.()
       featureUnsubscribe = null
+      onOpenBatchPreview = null
     }
   }
 
@@ -412,6 +854,12 @@ export const useFaustusStore = defineStore('faustus', () => {
       viewUnsubscribe = electronApi.faustus.onEvent(handleEvent)
     }
     try { state.value = unwrap(await electronApi.faustus.getStatus()) } catch { /* Electron 初始化稍后由事件同步 */ }
+    try {
+      const batchRes = await electronApi.faustus.getBatchListingStatus?.()
+      if (batchRes?.success && batchRes.data) {
+        batchListingState.value = { ...batchListingState.value, ...batchRes.data }
+      }
+    } catch { /* ignore */ }
     if (overlaySettings.value.enabled) {
       void syncRuntime().catch(() => {})
     }
@@ -423,14 +871,23 @@ export const useFaustusStore = defineStore('faustus', () => {
   }
 
   return {
+    activeTab, setActiveTab,
     config, overlaySettings, state, logs, busy, validation, withdrawOverlapHint, running,
-    isInternational, dcRate, hasPendingAutoDcRate,
+    isInternational, dcRate, hasPendingAutoDcRate, effectiveChaosPerDivine,
+    batchListingConfig, batchListingItems, batchListingMeta, batchListingState,
+    batchListingBusy, batchScanProgress, batchListingRunning, anyTaskRunning,
+    batchListingSelectedItems, batchListingStats,
     updateConfig, updateManualChaosPerDivine, updateAutoWithdraw, setAutoWithdrawEnabled,
     addWithdrawRule, updateWithdrawRule, removeWithdrawRule, updateMaxPrice,
     syncInternationalDcRate, applyFetchedDcRate, selectDcRateLeague,
     updateBand, addBand, removeBand,
     checkOverlayDetection, persistOverlay, syncRuntime, setOverlayEnabled, setOverlayDetectionMode,
     resetOverlayPosition, initializeRuntime,
-    calibrateGrid, saveAutoLocatedGrid, start, stop, listen, connect, disconnect
+    calibrateGrid, saveAutoLocatedGrid, start, stop,
+    updateBatchListingConfig, scanBackpackForListing, stopBatchListingScan,
+    priceCheckBatchItem, updateBatchItemPrice, updateBatchItemCurrency, toggleBatchItemSelected,
+    applyFixedPriceToAll, selectPricedOnly, clearBatchSelection,
+    startBatchListing, stopBatchListing,
+    listen, connect, disconnect
   }
 })

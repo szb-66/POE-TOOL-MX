@@ -1,20 +1,38 @@
 <template>
-  <PrimaryPageShell class="faustus-page">
+  <PrimaryPageShell
+    :tabs="pageTabs"
+    v-model:active-tab="store.activeTab"
+    class="faustus-page"
+  >
     <template #toolbar>
-      <div class="run-controls">
-        <el-tag size="small" :type="store.running ? 'warning' : 'info'">{{ statusLabel }}</el-tag>
-        <span v-if="store.state.total" class="muted">进度：{{ store.state.processed || 0 }} / {{ store.state.total }}</span>
-      </div>
-      <div class="run-controls">
-        <span class="emergency-stop-hint">紧急停止请使用全局快捷键 <kbd>{{ emergencyStopShortcut }}</kbd></span>
-        <el-tooltip :content="startBlockedReason" :disabled="!startBlockedReason" placement="bottom-end">
-          <span :tabindex="startBlockedReason ? 0 : -1">
-            <el-button type="primary" :loading="store.busy" :disabled="Boolean(startBlockedReason)" @click="runAction(store.start)">开始执行</el-button>
+      <template v-if="store.activeTab === 'reprice'">
+        <div class="run-controls">
+          <el-tag size="small" :type="store.running ? 'warning' : 'info'">{{ statusLabel }}</el-tag>
+          <span v-if="store.state.total" class="muted">进度：{{ store.state.processed || 0 }} / {{ store.state.total }}</span>
+        </div>
+        <div class="run-controls">
+          <span class="emergency-stop-hint">紧急停止请使用全局快捷键 <kbd>{{ emergencyStopShortcut }}</kbd></span>
+          <el-tooltip :content="startBlockedReason" :disabled="!startBlockedReason" placement="bottom-end">
+            <span :tabindex="startBlockedReason ? 0 : -1">
+              <el-button type="primary" :loading="store.busy" :disabled="Boolean(startBlockedReason)" @click="runAction(store.start)">开始执行</el-button>
+            </span>
+          </el-tooltip>
+        </div>
+      </template>
+      <template v-else>
+        <div class="run-controls">
+          <el-tag size="small" :type="store.batchListingRunning ? 'warning' : 'info'">{{ batchStatusLabel }}</el-tag>
+          <span v-if="store.batchListingState.total && store.batchListingRunning" class="muted">
+            进度：{{ store.batchListingState.processed || 0 }} / {{ store.batchListingState.total }}
           </span>
-        </el-tooltip>
-      </div>
+        </div>
+        <div class="run-controls">
+          <span class="emergency-stop-hint">紧急停止请使用全局快捷键 <kbd>{{ emergencyStopShortcut }}</kbd></span>
+        </div>
+      </template>
     </template>
 
+    <template v-if="store.activeTab === 'reprice'">
     <div class="run-guide">
       <span v-if="startBlockedReason && !store.running" class="start-blocked-reason">{{ startBlockedReason }}</span>
       <span>开始前请打开浮士德市集目标页。不会寻找 NPC、切换页签或自动重试提交。</span>
@@ -471,6 +489,8 @@
             </el-card>
           </el-col>
         </el-row>
+    </template>
+    <FaustusBatchListingTab v-else />
     <el-dialog
       v-model="autoLocateDialogOpen"
       append-to-body
@@ -536,6 +556,7 @@ import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { Plus } from '@element-plus/icons-vue'
 import { ElMessage } from 'element-plus'
 import PrimaryPageShell from '@/components/Layout/PrimaryPageShell.vue'
+import FaustusBatchListingTab from './FaustusBatchListingTab.vue'
 import CalibrationVisualExample from '@/components/configuration/CalibrationVisualExample.vue'
 import TemplateCaptureConfigurationField from '@/components/configuration/TemplateCaptureConfigurationField.vue'
 import {
@@ -566,6 +587,20 @@ import {
 } from '../../../shared/faustusPricing.js'
 
 const store = useFaustusStore()
+const pageTabs = Object.freeze([
+  { name: 'reprice', label: '分段改价与取出' },
+  { name: 'batch-list', label: '批量上架' }
+])
+const batchStatusLabel = computed(() => ({
+  idle: '就绪',
+  scanning: '扫描背包中',
+  preparing: '准备上架中',
+  listing: '批量上架中',
+  shop_full: '商店页已满',
+  completed: '上架完成',
+  stopped: '已停止',
+  failed: '异常'
+}[store.batchListingState.status] || '就绪'))
 const settingsStore = useSettingsStore()
 const poeAccountStore = usePoeAccountStore()
 const isCnPermanentLeague = computed(() => !store.isInternational && isPermanentLeagueName(poeAccountStore.settings?.league || ''))

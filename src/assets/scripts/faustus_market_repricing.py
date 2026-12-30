@@ -80,6 +80,46 @@ _game_window_process_names_mtime_ns = None
 OCCUPANCY_LABELS = ("highlighted", "dimmed", "empty")
 STOP_REQUESTED = False
 
+# 批量上架单帧渲染余量常量（均 >= 28ms，避开 16.7ms 单帧边界防误点走位）
+BATCH_LIST_HOVER_SETTLE_SECONDS = 0.032
+BATCH_LIST_CTRL_HOLD_SECONDS = 0.045
+BATCH_LIST_CLICK_HOLD_SECONDS = 0.030
+BATCH_LIST_POST_CLICK_SETTLE_SECONDS = 0.035
+BATCH_LIST_POPUP_TIMEOUT_SECONDS = 1.40
+BATCH_LIST_POPUP_POLL_INTERVAL_SECONDS = 0.06
+BATCH_LIST_CONSECUTIVE_FULL_FAILURES = 2
+
+SHOP_FULL_WARNING_WORDS = (
+    "没有足够的空间",
+    "沒有足夠的空間",
+    "空间不足",
+    "空間不足",
+    "无法放入",
+    "無法放入",
+    "已满",
+    "已滿",
+    "notenoughspace",
+    "noenoughspace",
+    "nospace",
+    "stashisfull",
+    "tabisfull",
+    "shopisfull",
+)
+
+UNTRADEABLE_WARNING_WORDS = (
+    "无法交易",
+    "無法交易",
+    "不可交易",
+    "账号绑定",
+    "帳號綁定",
+    "任务物品",
+    "任務物品",
+    "cannotbetraded",
+    "untradeable",
+    "accountbound",
+    "questitem",
+)
+
 
 class ItemSkip(RuntimeError):
     def __init__(self, reason_code):
@@ -1867,9 +1907,9 @@ class GameAdapter:
                 return True
         return False
 
-    def copy_item_at(self, column, row):
-        point = self.grid_center(column, row)
+    def copy_item_at_point(self, point):
         self.move(point)
+        self.sleep(BATCH_LIST_HOVER_SETTLE_SECONDS)
         try:
             self.pyperclip.copy("")
         except Exception as exc:
@@ -1903,6 +1943,151 @@ class GameAdapter:
                 except Exception:
                     pass
         return self._wait_clipboard(timeout=0.11, interval=0.015)
+
+    def copy_item_at(self, column, row):
+        return self.copy_item_at_point(self.grid_center(column, row))
+
+    def inventory_slot_center(self, column, row):
+        inventory = (self.config or {}).get("inventory") or {}
+        region = inventory.get("region")
+        if isinstance(region, dict):
+            try:
+                left = float(region["left"])
+                top = float(region["top"])
+                right = float(region["right"])
+                bottom = float(region["bottom"])
+                if right > left and bottom > top:
+                    return (
+                        left + (int(column) + 0.5) * (right - left) / 12.0,
+                        top + (int(row) + 0.5) * (bottom - top) / 5.0,
+                    )
+            except (KeyError, TypeError, ValueError):
+                pass
+        start_pos = inventory.get("startPos") or {}
+        slot_size = inventory.get("slotSize") or {}
+        try:
+            start_x = float(start_pos["x"])
+            start_y = float(start_pos["y"])
+            slot_w = float(slot_size["w"])
+            slot_h = float(slot_size["h"])
+            if slot_w > 0 and slot_h > 0:
+                return (
+                    start_x + int(column) * slot_w,
+                    start_y + int(row) * slot_h,
+                )
+        except (KeyError, TypeError, ValueError):
+            pass
+        return None
+
+    def resolve_listing_point(self, entry):
+        slot = entry.get("slot") if isinstance(entry, dict) else None
+        if not isinstance(slot, dict):
+            raise ItemSkip("slot_empty")
+        col = slot.get("column", slot.get("x"))
+        row = slot.get("row", slot.get("y"))
+        if col is not None and row is not None:
+            computed = self.inventory_slot_center(int(col), int(row))
+            if computed is not None:
+                return computed
+        screen_x = slot.get("x")
+        screen_y = slot.get("y")
+        if screen_x is not None and screen_y is not None:
+            return (float(screen_x), float(screen_y))
+        raise ItemSkip("slot_empty")
+
+    def ctrl_left_click_for_listing(self, point):
+        require_game_foreground()
+        self.move(point)
+        # 严格留足单帧渲染余量（>= 30ms），避免游戏未刷新悬停格而误点人物走位。
+        self.sleep(BATCH_LIST_HOVER_SETTLE_SECONDS)
+        require_game_foreground()
+        ctrl_key = getattr(self.Key, "ctrl_l", self.Key.ctrl)
+        ctrl_pressed = False
+        button_pressed = False
+        try:
+            self.keyboard.press(ctrl_key)
+            ctrl_pressed = True
+            self.sleep(BATCH_LIST_CTRL_HOLD_SECONDS)
+            if not is_ctrl_pressed():
+                raise PageAbort("input_privilege_mismatch")
+            require_game_foreground()
+            if hasattr(self.mouse, "press") and hasattr(self.mouse, "release"):
+                self.mouse.press(self.Button.left)
+                button_pressed = True
+                self.sleep(BATCH_LIST_CLICK_HOLD_SECONDS)
+                self.mouse.release(self.Button.left)
+                button_pressed = False
+            else:
+                self.mouse.click(self.Button.left, 1)
+            self.sleep(BATCH_LIST_POST_CLICK_SETTLE_SECONDS)
+        finally:
+            if button_pressed:
+                try:
+                    self.mouse.release(self.Button.left)
+                except Exception:
+                    pass
+            if ctrl_pressed:
+                try:
+                    self.keyboard.release(ctrl_key)
+                except Exception:
+                    pass
+        self.sleep(BATCH_LIST_POST_CLICK_SETTLE_SECONDS)
+
+    def _detect_listing_warning_kind(self, candidates):
+        for candidate in candidates or ():
+            if float(candidate.get("score", 0)) < 0.70:
+                continue
+            text = normalize_text(candidate.get("text"))
+            if any(word in text for word in SHOP_FULL_WARNING_WORDS):
+                return "shop_full"
+            if any(word in text for word in UNTRADEABLE_WARNING_WORDS):
+                return "item_untradeable"
+        return ""
+
+    def wait_for_listing_price_window(self, timeout=BATCH_LIST_POPUP_TIMEOUT_SECONDS):
+        """等待 Ctrl+左键送入商人商店后弹出「设置物品价格 / Set Item Price」窗口。"""
+        self._price_context = None
+        self._price_window_open_observation = None
+        deadline = time.perf_counter() + max(0.2, float(timeout))
+        last_warning = ""
+        popup = self._popup_region()
+        while True:
+            require_game_foreground()
+            try:
+                self.price_context()
+                return True, "opened"
+            except ItemSkip:
+                self._price_context = None
+                self._price_window_open_observation = None
+            if time.perf_counter() >= deadline:
+                break
+            self.sleep(BATCH_LIST_POPUP_POLL_INTERVAL_SECONDS)
+        # 超时后做一次整区 OCR 探测是否出现满页/不可交易游戏提示
+        try:
+            candidates = self.capture_ocr(popup)
+            last_warning = self._detect_listing_warning_kind(candidates)
+        except Exception:
+            last_warning = ""
+        return False, (last_warning or "timeout")
+
+    def apply_listing_price_and_submit(self, target_price, target_currency):
+        price_int = parse_positive_price(str(target_price))
+        if target_currency not in CURRENCY_NAME:
+            raise ItemSkip("currency_unsupported")
+        self.double_click_price()
+        self.hotkey("ctrl", "a")
+        self.write_clipboard(str(price_int))
+        self.hotkey("ctrl", "v")
+        current_currency = self.recognize_current_currency()
+        if current_currency != target_currency:
+            self.choose_currency(target_currency)
+        self.click_submit_once()
+        result = self.submission_result()
+        if result != "repriced":
+            if self.price_window_open():
+                safe_close_price_window(self)
+            return result
+        return "item_listed"
 
     def _popup_probe_region(self):
         popup = self._popup_region()
@@ -2218,6 +2403,175 @@ def load_config(path):
     return payload
 
 
+def _batch_list_item_event(entry, status, reason_code):
+    slot = entry.get("slot") or {}
+    emit(
+        "batch-list-item",
+        id=str(entry.get("id") or ""),
+        itemName=str(entry.get("itemName") or "背包物品")[:60],
+        slot={"column": int(slot.get("column", 0)), "row": int(slot.get("row", 0))},
+        price=int(entry.get("price") or 0),
+        currency=str(entry.get("currency") or "") if entry.get("currency") in CURRENCY_NAME else "",
+        status=str(status),
+        reasonCode=str(reason_code),
+    )
+
+
+def _validate_batch_listing_items(config):
+    raw_items = config.get("items")
+    if not isinstance(raw_items, list) or not raw_items:
+        raise ItemSkip("invalid_batch_items")
+    validated = []
+    for entry in raw_items:
+        if not isinstance(entry, dict):
+            raise ItemSkip("invalid_batch_items")
+        slot = entry.get("slot")
+        if not isinstance(slot, dict):
+            raise ItemSkip("invalid_batch_items")
+        try:
+            col = int(slot.get("column", slot.get("x")))
+            row = int(slot.get("row", slot.get("y")))
+        except (TypeError, ValueError):
+            raise ItemSkip("invalid_batch_items")
+        if not (0 <= col < 12 and 0 <= row < 5):
+            raise ItemSkip("invalid_batch_items")
+        price = parse_positive_price(str(entry.get("price")))
+        currency = str(entry.get("currency") or "")
+        if currency not in CURRENCY_NAME:
+            raise ItemSkip("currency_unsupported")
+        slot_norm = {"column": col, "row": row}
+        if slot.get("x") is not None and slot.get("y") is not None:
+            try:
+                slot_norm["x"] = float(slot["x"])
+                slot_norm["y"] = float(slot["y"])
+            except (TypeError, ValueError):
+                pass
+        validated.append({
+            "id": str(entry.get("id") or f"slot-{col}-{row}"),
+            "itemName": str(entry.get("itemName") or "背包物品")[:60],
+            "slot": slot_norm,
+            "price": price,
+            "currency": currency,
+        })
+    return validated
+
+
+def run_batch_listing(config, adapter, preflight_done=False):
+    items = _validate_batch_listing_items(config)
+    if not preflight_done:
+        emit("stage", stage="preflight")
+        perform_readonly_preflight(config, adapter)
+
+    emit("stage", stage="listing")
+    total = len(items)
+    processed = 0
+    listed_count = 0
+    skipped_count = 0
+    failed_count = 0
+    pending_full_candidates = []
+    popup_timeout = float(config.get("popupTimeoutSeconds") or BATCH_LIST_POPUP_TIMEOUT_SECONDS)
+
+    def flush_pending_as_skipped():
+        nonlocal skipped_count
+        while pending_full_candidates:
+            candidate = pending_full_candidates.pop(0)
+            skipped_count += 1
+            _batch_list_item_event(candidate, "skipped", "no_space_for_item")
+
+    def trigger_shop_full(remaining_slice):
+        all_remaining = list(pending_full_candidates) + list(remaining_slice)
+        pending_full_candidates.clear()
+        remaining_ids = []
+        for rem in all_remaining:
+            remaining_ids.append(rem["id"])
+            _batch_list_item_event(rem, "remaining", "shop_full")
+        emit(
+            "batch-list-shop-full",
+            reasonCode="shop_full",
+            remainingIds=remaining_ids,
+            processed=processed,
+            total=total,
+            listedCount=listed_count,
+            skippedCount=skipped_count,
+            failedCount=failed_count,
+        )
+
+    for index, entry in enumerate(items):
+        require_game_foreground()
+        point = adapter.resolve_listing_point(entry)
+        try:
+            adapter.ctrl_left_click_for_listing(point)
+            opened, status_detail = adapter.wait_for_listing_price_window(timeout=popup_timeout)
+            if opened:
+                flush_pending_as_skipped()
+                result = adapter.apply_listing_price_and_submit(entry["price"], entry["currency"])
+                processed += 1
+                if result == "item_listed":
+                    listed_count += 1
+                    _batch_list_item_event(entry, "listed", "item_listed")
+                else:
+                    failed_count += 1
+                    _batch_list_item_event(entry, "failed", result)
+                emit("batch-list-progress", processed=processed, total=total, listedCount=listed_count, skippedCount=skipped_count, failedCount=failed_count)
+                continue
+
+            if status_detail == "shop_full":
+                trigger_shop_full(items[index:])
+                return
+
+            if status_detail == "item_untradeable":
+                processed += 1
+                skipped_count += 1
+                _batch_list_item_event(entry, "skipped", "item_untradeable")
+                emit("batch-list-progress", processed=processed, total=total, listedCount=listed_count, skippedCount=skipped_count, failedCount=failed_count)
+                continue
+
+            still_copied = ""
+            try:
+                still_copied = str(adapter.copy_item_at_point(point) or "").strip()
+            except PageAbort:
+                raise
+            except Exception:
+                still_copied = "occupied"
+
+            if not still_copied:
+                flush_pending_as_skipped()
+                processed += 1
+                skipped_count += 1
+                _batch_list_item_event(entry, "skipped", "slot_empty")
+                emit("batch-list-progress", processed=processed, total=total, listedCount=listed_count, skippedCount=skipped_count, failedCount=failed_count)
+                continue
+
+            pending_full_candidates.append(entry)
+            if len(pending_full_candidates) >= BATCH_LIST_CONSECUTIVE_FULL_FAILURES:
+                trigger_shop_full(items[index + 1:])
+                return
+            emit("batch-list-progress", processed=processed, total=total, listedCount=listed_count, skippedCount=skipped_count, failedCount=failed_count)
+        except ItemSkip as exc:
+            try:
+                if adapter.price_window_open():
+                    safe_close_price_window(adapter)
+            except Exception:
+                pass
+            processed += 1
+            skipped_count += 1
+            _batch_list_item_event(entry, "skipped", exc.reason_code)
+            emit("batch-list-progress", processed=processed, total=total, listedCount=listed_count, skippedCount=skipped_count, failedCount=failed_count)
+
+    if pending_full_candidates:
+        trigger_shop_full([])
+        return
+
+    emit(
+        "batch-list-completed",
+        processed=processed,
+        total=total,
+        listedCount=listed_count,
+        skippedCount=skipped_count,
+        failedCount=failed_count,
+    )
+
+
 def _execute_single_run(mode, config_path, adapter=None):
     global STOP_REQUESTED
     STOP_REQUESTED = False
@@ -2242,6 +2596,8 @@ def _execute_single_run(mode, config_path, adapter=None):
         trace_run_timing("initial_preflight", started)
         if mode == "preflight":
             emit("preflight-ok")
+        elif mode == "batch-list":
+            run_batch_listing(config, adapter, preflight_done=True)
         else:
             run_repricing(config, adapter, preflight_done=True)
         return 0
@@ -2293,14 +2649,15 @@ def run_worker_loop(stdin_stream=None, adapter_factory=None):
             cmd = message.get("cmd") if isinstance(message, dict) else None
             if cmd == "shutdown":
                 break
-            if cmd != "run":
+            if cmd not in ("run", "batch_list"):
                 emit("error", reasonCode="script_error")
                 break
             config_path = str(message.get("configPath") or "")
             if not config_path:
                 emit("error", reasonCode="script_error")
                 break
-            exit_code = _execute_single_run("run", config_path, adapter=adapter)
+            run_mode = "batch-list" if cmd == "batch_list" else "run"
+            exit_code = _execute_single_run(run_mode, config_path, adapter=adapter)
             if exit_code != 0:
                 return exit_code
         return 0
@@ -2315,7 +2672,7 @@ def run_worker_loop(stdin_stream=None, adapter_factory=None):
 
 def main(argv=None):
     parser = argparse.ArgumentParser()
-    parser.add_argument("--mode", choices=("preflight", "run", "worker"), required=True)
+    parser.add_argument("--mode", choices=("preflight", "run", "batch-list", "worker"), required=True)
     parser.add_argument("--config", required=False)
     args = parser.parse_args(argv)
     signal.signal(signal.SIGTERM, _signal_stop)

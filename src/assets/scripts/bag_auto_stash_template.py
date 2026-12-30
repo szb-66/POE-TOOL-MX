@@ -3700,22 +3700,71 @@ def run_stash(config):
             controller.release_all()
 
 
-def _scan_item(target, parsed, fingerprint, catalog, footprint=None, selectable=True, issue_code="", issue=""):
+STACK_SIZE_TEXT_PATTERN = re.compile(r"(?:堆叠数量|堆疊數量|Stack Size)\s*[:：]\s*([\d,]+)", re.IGNORECASE)
+
+
+def _extract_stack_size(text):
+    match = STACK_SIZE_TEXT_PATTERN.search(str(text or ""))
+    if not match:
+        return 1
+    try:
+        value = int(match.group(1).replace(",", ""))
+        return max(1, min(1_000_000, value))
+    except Exception:
+        return 1
+
+
+def _resolve_scan_excluded_slots(inventory):
+    raw_excluded = inventory.get("excludedSlots")
+    if raw_excluded is None and isinstance(inventory.get("layout"), dict):
+        raw_excluded = inventory["layout"].get("excludedSlots")
+    result = set()
+    if not isinstance(raw_excluded, list):
+        return result
+    for entry in raw_excluded:
+        if not isinstance(entry, dict):
+            continue
+        col = entry.get("column", entry.get("x"))
+        row = entry.get("row", entry.get("y"))
+        try:
+            col_int = int(col)
+            row_int = int(row)
+        except (TypeError, ValueError):
+            continue
+        if 0 <= col_int < 12 and 0 <= row_int < 5:
+            result.add((col_int, row_int))
+    return result
+
+
+def _scan_item(
+    target,
+    parsed,
+    fingerprint,
+    catalog,
+    footprint=None,
+    selectable=True,
+    issue_code="",
+    issue="",
+    generic_mode=False,
+    raw_text="",
+    screen_center=None,
+):
     category_id, category_label = resolve_batch_category(parsed.get("category"))
     width = int((footprint or {}).get("width", 1))
     height = int((footprint or {}).get("height", 1))
-    if not category_id:
+    if not category_id and not generic_mode:
         selectable = False
         issue_code = issue_code or "UNSUPPORTED_CATEGORY"
         issue = issue or "该物品类别不支持批量制作"
-    return {
+    item_name = parsed.get("name") or parsed.get("baseName") or "未知物品"
+    result = {
         "id": "",
         "categoryId": category_id,
         "categoryLabel": category_label,
         "categoryRaw": parsed.get("category", ""),
         "rarity": parsed.get("rarity", ""),
-        "name": parsed.get("name") or parsed.get("baseName") or "未知物品",
-        "displayName": parsed.get("name") or parsed.get("baseName") or "未知物品",
+        "name": item_name,
+        "displayName": item_name,
         "baseType": resolve_catalog_base_type(parsed, catalog),
         "itemLevel": int(parsed.get("itemLevel") or 0),
         "isCorrupted": bool(parsed.get("isCorrupted")),
@@ -3730,6 +3779,19 @@ def _scan_item(target, parsed, fingerprint, catalog, footprint=None, selectable=
         "issueCode": issue_code, "issue": issue,
         "identityFingerprint": fingerprint
     }
+    if generic_mode:
+        slot_payload = {"column": int(target["column"]), "row": int(target["row"])}
+        if screen_center and len(screen_center) == 2:
+            cx, cy = int(round(screen_center[0])), int(round(screen_center[1]))
+            slot_payload["x"] = cx
+            slot_payload["y"] = cy
+            result["screenCenter"] = {"x": cx, "y": cy}
+        result["slot"] = slot_payload
+        result["itemName"] = item_name
+        result["stackSize"] = _extract_stack_size(raw_text)
+        result["footprint"] = {"width": width, "height": height}
+        result["rawText"] = str(raw_text or "")
+    return result
 
 
 EMPTY_SLOT_MODEL_LABELS = ("highlighted", "dimmed", "empty")
@@ -4416,6 +4478,8 @@ def run_inventory_scan(config):
         emit("inventory-scan-error", code="INVENTORY_GRID_INVALID", reason="请先配置背包网格")
         return 1
     scan_id = str(uuid.uuid4())
+    generic_mode = str(config.get("scanMode") or "").strip().lower() == "generic"
+    excluded_slots = _resolve_scan_excluded_slots(inventory) if generic_mode else set()
     controller = InputController(config)
     catalog = inventory.get("itemFootprints", {})
     model_empty_slots, scan_optimization = classify_inventory_empty_slots(config)
@@ -4426,6 +4490,7 @@ def run_inventory_scan(config):
     scanned = 0
     skipped = 0
     skipped_model_empty = 0
+    skipped_protected = 0
     original_clipboard = ""
     try:
         original_clipboard = str(pyperclip.paste() or "")
@@ -4440,17 +4505,26 @@ def run_inventory_scan(config):
                 if not is_game_foreground():
                     emit("inventory-scan-error", code="GAME_NOT_FOREGROUND", reason="扫描期间游戏失去前台")
                     return 1
+                if (column, row) in excluded_slots:
+                    skipped_protected += 1
+                    scanned += 1
+                    emit("inventory-scan-progress", scanned=scanned, total=60,
+                         skippedOccupied=skipped, skippedModelEmpty=skipped_model_empty,
+                         skippedProtected=skipped_protected)
+                    continue
                 if (column, row) in occupied:
                     skipped += 1
                     scanned += 1
                     emit("inventory-scan-progress", scanned=scanned, total=60,
-                         skippedOccupied=skipped, skippedModelEmpty=skipped_model_empty)
+                         skippedOccupied=skipped, skippedModelEmpty=skipped_model_empty,
+                         skippedProtected=skipped_protected)
                     continue
                 if (column, row) in model_empty_slots:
                     skipped_model_empty += 1
                     scanned += 1
                     emit("inventory-scan-progress", scanned=scanned, total=60,
-                         skippedOccupied=skipped, skippedModelEmpty=skipped_model_empty)
+                         skippedOccupied=skipped, skippedModelEmpty=skipped_model_empty,
+                         skippedProtected=skipped_protected)
                     continue
                 target = {"column": column, "row": row}
                 slot_x, slot_y = _compute_inventory_slot_center(grid, column, row)
@@ -4475,42 +4549,64 @@ def run_inventory_scan(config):
                             if any(x < 0 or x >= 12 or y < 0 or y >= 5 for x, y in rectangle):
                                 known_items.append(_scan_item(
                                     target, parsed, fingerprint, catalog, footprint, False,
-                                    "FOOTPRINT_OUT_OF_BOUNDS", "物品尺寸超出原生背包范围"))
+                                    "FOOTPRINT_OUT_OF_BOUNDS", "物品尺寸超出原生背包范围",
+                                    generic_mode=generic_mode, raw_text=text, screen_center=(slot_x, slot_y)))
                                 issues.append({"code": "FOOTPRINT_OUT_OF_BOUNDS", "x": column, "y": row, "message": "物品尺寸超出原生背包范围"})
                             elif rectangle.intersection(occupied):
                                 known_items.append(_scan_item(
                                     target, parsed, fingerprint, catalog, footprint, False,
-                                    "FOOTPRINT_OVERLAP", "物品占位与已识别物品重叠"))
+                                    "FOOTPRINT_OVERLAP", "物品占位与已识别物品重叠",
+                                    generic_mode=generic_mode, raw_text=text, screen_center=(slot_x, slot_y)))
                                 issues.append({"code": "FOOTPRINT_OVERLAP", "x": column, "y": row, "message": "物品占位发生重叠"})
                             else:
                                 occupied.update(rectangle)
-                                known_items.append(_scan_item(target, parsed, fingerprint, catalog, footprint))
+                                known_items.append(_scan_item(
+                                    target, parsed, fingerprint, catalog, footprint,
+                                    generic_mode=generic_mode, raw_text=text, screen_center=(slot_x, slot_y)))
                         else:
-                            unknown_items.append(_scan_item(target, parsed, fingerprint, catalog))
+                            unknown_items.append(_scan_item(
+                                target, parsed, fingerprint, catalog,
+                                generic_mode=generic_mode, raw_text=text, screen_center=(slot_x, slot_y)))
                 elif copy_status not in ("empty", "no-response"):
                     issues.append({"code": "ITEM_UNREADABLE", "x": column, "y": row, "message": "该格无法复制识别"})
                 emit("inventory-scan-progress", scanned=scanned, total=60,
-                     skippedOccupied=skipped, skippedModelEmpty=skipped_model_empty)
+                     skippedOccupied=skipped, skippedModelEmpty=skipped_model_empty,
+                     skippedProtected=skipped_protected)
 
         items = list(known_items)
         for component in _unknown_components(unknown_items):
             if len(component) == 1:
                 item = component[0]
-                if catalog.get("strictKnownItems", False):
+                if not generic_mode and catalog.get("strictKnownItems", False):
                     item = {**item, "selectable": False, "issueCode": "UNKNOWN_FOOTPRINT",
                             "issue": "缺少该服已验证尺寸，请先读取含该物品的仓库后重新扫描"}
                     issues.append({"code": "UNKNOWN_FOOTPRINT", "x": item["x"], "y": item["y"], "message": item["issue"]})
                 items.append(item)
                 continue
-            first = component[0]
+            first = min(component, key=lambda entry: (entry["x"], entry["y"]))
             min_x = min(item["x"] for item in component)
             max_x = max(item["x"] for item in component)
             min_y = min(item["y"] for item in component)
             max_y = max(item["y"] for item in component)
+            comp_width = max_x - min_x + 1
+            comp_height = max_y - min_y + 1
+            if generic_mode:
+                deduped_item = {
+                    **first,
+                    "x": min_x,
+                    "y": min_y,
+                    "width": comp_width,
+                    "height": comp_height,
+                    "footprint": {"width": comp_width, "height": comp_height},
+                    "footprintSource": "inferred-component",
+                    "selectable": True,
+                }
+                items.append(deduped_item)
+                continue
             ambiguous = {
                 **first,
                 "x": min_x, "y": min_y,
-                "width": max_x - min_x + 1, "height": max_y - min_y + 1,
+                "width": comp_width, "height": comp_height,
                 "footprintSource": "ambiguous",
                 "selectable": False,
                 "issueCode": "AMBIGUOUS_FOOTPRINT",
@@ -4533,7 +4629,8 @@ def run_inventory_scan(config):
         ]
         scan_optimization.update({
             "skippedModelEmpty": skipped_model_empty,
-            "skippedOccupied": skipped
+            "skippedOccupied": skipped,
+            "skippedProtected": skipped_protected
         })
         emit("inventory-scan-completed", snapshot={
             "scanId": scan_id,

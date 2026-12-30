@@ -15,6 +15,7 @@ import { getServer } from '../../../shared/serverMode.js'
 import { resolveEffectiveGameLanguage } from '../../../shared/gameLanguage.js'
 import { resolveSlotHighlightWeightsPath } from '../stashPickup/slotHighlightWeights.js'
 import { createFaustusRuntimeLanguage } from './runtimeLanguage.js'
+import { FaustusBatchListingService } from './batchListingService.js'
 import { createEventLineParser, stopManagedChild } from '../python/pythonEventProcess.js'
 import { writeTempJsonSync } from '../watcher/tempJsonFile.js'
 import {
@@ -124,7 +125,9 @@ export class FaustusManager {
     localizationProvider = () => [], localizationRevisionProvider = () => '', localizationStatusProvider = null, ensureLocalization = null,
     workerIdleTimeoutMs = DEFAULT_WORKER_IDLE_TIMEOUT_MS, dcRateService = null,
     analysisRules = null, interfaceDetection = null, onStatusChange = null,
-    getGameClientBounds = null
+    getGameClientBounds = null,
+    priceCheckService = null, localizationRuntime = null, bagScriptPath = null,
+    batchScanProcessFactory = null, batchListProcessFactory = null
   } = {}) {
     this.python = python
     this.fileWatcher = fileWatcher
@@ -155,7 +158,10 @@ export class FaustusManager {
       ...normalizeFaustusOverlaySettings(),
       templates: {},
       matchThreshold: 0.8,
-      config: null
+      config: null,
+      inventory: null,
+      excludedSlots: [],
+      batchListingConfig: null
     }
     this.lastTriggerSource = 'main'
     this.feedbackSessionId = null
@@ -194,6 +200,65 @@ export class FaustusManager {
       ? subscribeForeground(state => this.handleForegroundState(state))
       : null
     this.foregroundTimer = null
+    this.batchListing = new FaustusBatchListingService({
+      manager: this,
+      priceCheckService,
+      localizationRuntime,
+      bagScriptPath,
+      scanProcessFactory: batchScanProcessFactory,
+      listProcessFactory: batchListProcessFactory,
+      fileSystem: this.fileSystem
+    })
+  }
+
+  attachPriceCheckService(service) {
+    this.batchListing?.attachPriceCheckService?.(service)
+  }
+
+  attachLocalizationRuntime(runtime) {
+    this.batchListing?.attachLocalizationRuntime?.(runtime)
+  }
+
+  isAnyTaskActive() {
+    return Boolean(
+      this.activeRun
+      || ['preparing', 'running', 'stopping'].includes(this.status.status)
+      || this.batchListing?.isActive?.()
+    )
+  }
+
+  getBatchListingStatus() {
+    return this.batchListing.getStatus()
+  }
+
+  async scanBackpackForListing(request = {}) {
+    return this.batchListing.scanBackpackForListing(request)
+  }
+
+  stopBatchListingScan(reason = 'user') {
+    return this.batchListing.stop(reason)
+  }
+
+  async priceCheckBatchItem(request = {}) {
+    return this.batchListing.priceCheckSingleItem(request)
+  }
+
+  async startBatchListing(request = {}) {
+    return this.batchListing.startBatchListing(request)
+  }
+
+  stopBatchListing(reason = 'user') {
+    return this.batchListing.stop(reason)
+  }
+
+  async startBatchListingScanFromOverlay() {
+    return this.batchListing.scanBackpackForListing({
+      triggerSource: 'overlay',
+      config: this.overlayRuntime?.batchListingConfig || undefined,
+      inventory: this.overlayRuntime?.inventory || undefined,
+      excludedSlots: this.overlayRuntime?.excludedSlots || undefined,
+      chaosPerDivine: this.overlayRuntime?.config?.chaosPerDivine || undefined
+    })
   }
 
   defaultScriptPath() {
@@ -230,6 +295,9 @@ export class FaustusManager {
       ...(Object.hasOwn(incoming, 'templates') ? { templates: structuredClone(incoming.templates || {}) } : {}),
       ...(Object.hasOwn(incoming, 'matchThreshold') ? { matchThreshold: Number(incoming.matchThreshold ?? 0.8) } : {}),
       ...(Object.hasOwn(incoming, 'config') ? { config: incoming.config ? structuredClone(incoming.config) : null } : {}),
+      ...(Object.hasOwn(incoming, 'inventory') ? { inventory: incoming.inventory ? structuredClone(incoming.inventory) : null } : {}),
+      ...(Object.hasOwn(incoming, 'excludedSlots') ? { excludedSlots: Array.isArray(incoming.excludedSlots) ? structuredClone(incoming.excludedSlots) : [] } : {}),
+      ...(Object.hasOwn(incoming, 'batchListingConfig') ? { batchListingConfig: incoming.batchListingConfig ? structuredClone(incoming.batchListingConfig) : null } : {}),
       ...normalizedSettings
     }
     this.onStatusChange?.()
@@ -754,6 +822,7 @@ export class FaustusManager {
   }
 
   stop(reason = 'user') {
+    this.batchListing?.stop?.(reason)
     this.startAttempt = null
     this.finishPreparation()
     const wasRunning = this.activeRun || Boolean(this.child) || ['running', 'preparing'].includes(this.status.status)
@@ -781,6 +850,7 @@ export class FaustusManager {
 
   async cleanup() {
     this.stop('application_exit')
+    await this.batchListing?.cleanup?.()
     this.feedbackOverlay?.close?.()
     this.disposeForeground?.()
     this.disposeForeground = null

@@ -56,7 +56,19 @@ export function createEmergencyStopCoordinator({
     managerAction('stash-pickup', '仓库取件', stashPickup),
     managerAction('junfeng', '君锋镇取件', junfeng),
     managerAction('bestiary', '魔物园取件', bestiary),
-    managerAction('faustus', '浮士德市集改价', faustus, ['preparing', 'running']),
+    {
+      id: 'faustus',
+      label: '浮士德市集改价',
+      stop: async reason => {
+        const active = typeof faustus?.isAnyTaskActive === 'function'
+          ? faustus.isAnyTaskActive()
+          : ['preparing', 'running'].includes(faustus?.getStatus?.()?.status)
+        if (!active) return { success: true, stopped: false }
+        const result = await faustus.stop(reason)
+        if (result?.success === false) return result
+        return { success: true, stopped: true }
+      }
+    },
     managerAction('chaos-recipe', '混沌配方取件', chaosRecipe?.automation, ['running', 'paused']),
     { id: 'potion', label: '自动喝药', stop: stopPotionAutomation },
     { id: 'combat-loop', label: '主动触发', stop: stopLoopAutomation },

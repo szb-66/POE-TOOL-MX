@@ -774,6 +774,7 @@ export async function createServices({
     dcRateService: sharedFaustusDcRateService,
     server: serverMode.server,
     analysisRules: container.analysisRules,
+    localizationRuntime,
     localizationProvider: () => container.localization?.getReadOnlyEntries() || [],
     localizationRevisionProvider: () => container.localization?.getReadOnlyRevision() || '',
     localizationStatusProvider: () => container.localization?.getStatus?.() || null,
@@ -1112,6 +1113,7 @@ export async function createServices({
     priceCheckService: container.priceCheckService,
     poeNinjaPriceProvider: sharedPoeNinjaPriceProvider
   })
+  container.faustusManager?.attachPriceCheckService?.(container.priceCheckService)
   const sharedStashPriceProvider = serverMode.mode === 'international'
     ? sharedPoeNinjaPriceProvider
     : sharedCnPriceDbProvider

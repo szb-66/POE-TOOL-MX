@@ -145,7 +145,11 @@ export function installFeatureRuntime({ router }) {
   }
   async function attachFaustus() {
     if (!featureDisposers.has('faustus')) {
-      setFeatureDisposer('faustus', faustusStore.listen())
+      setFeatureDisposer('faustus', faustusStore.listen({
+        onBatchPreviewReady: () => {
+          if (featureEnabled('faustus')) void router.push('/faustus')
+        }
+      }))
     }
     return faustusStore.initializeRuntime({ preserveEnabledOnFailure: true, restoreEnabled: true })
   }

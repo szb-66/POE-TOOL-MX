@@ -97,6 +97,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   // 浮士德批量改价悬浮按钮
   startFaustusOverlay: () => ipcRenderer.invoke('faustus-overlay-start'),
   stopFaustusOverlay: () => ipcRenderer.invoke('faustus-overlay-stop'),
+  startFaustusBatchListScanOverlay: () => ipcRenderer.invoke('faustus-overlay-batch-list-scan'),
   getFaustusOverlayState: () => ipcRenderer.invoke('faustus-overlay-state'),
   onFaustusOverlayState: (callback) => subscribe('faustus-overlay-state', (_event, data) => callback(data)),
   onFaustusOverlayHover: (callback) => subscribe('faustus-overlay-hover', (_event, active) => callback(Boolean(active))),

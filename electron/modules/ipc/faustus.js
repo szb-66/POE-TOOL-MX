@@ -1,5 +1,11 @@
 import { ipcMain } from 'electron'
-import { normalizeFaustusDcRateRequest, normalizeFaustusStartRequest } from '../faustus/schema.js'
+import {
+  normalizeFaustusBatchPriceCheckRequest,
+  normalizeFaustusBatchScanRequest,
+  normalizeFaustusBatchStartRequest,
+  normalizeFaustusDcRateRequest,
+  normalizeFaustusStartRequest
+} from '../faustus/schema.js'
 import { captureHudRelativeRegion } from '../../../shared/poeHudGeometry.js'
 
 const ok = data => ({ success: true, data })
@@ -67,4 +73,22 @@ export function registerFaustusHandlers(manager, window, getMainWindow) {
     if (normalized?.force === true) recordFaustusUsage()
     return result
   }))
+
+  // 浮士德商人商店批量上架背包物品
+  ipcMain.handle('faustus-batch-list-status', invoke(getMainWindow, () => manager.getBatchListingStatus()))
+  ipcMain.handle('faustus-batch-list-scan', invoke(getMainWindow, async request => {
+    const result = await manager.scanBackpackForListing(normalizeFaustusBatchScanRequest(request))
+    recordFaustusUsage()
+    return result
+  }))
+  ipcMain.handle('faustus-batch-list-stop-scan', invoke(getMainWindow, reason => manager.stopBatchListingScan(String(reason || 'user'))))
+  ipcMain.handle('faustus-batch-list-price-check', invoke(getMainWindow, async request => (
+    manager.priceCheckBatchItem(normalizeFaustusBatchPriceCheckRequest(request))
+  )))
+  ipcMain.handle('faustus-batch-list-start', invoke(getMainWindow, async request => {
+    const result = await manager.startBatchListing(normalizeFaustusBatchStartRequest(request))
+    recordFaustusUsage()
+    return result
+  }))
+  ipcMain.handle('faustus-batch-list-stop', invoke(getMainWindow, reason => manager.stopBatchListing(String(reason || 'user'))))
 }

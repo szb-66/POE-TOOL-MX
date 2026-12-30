@@ -1363,6 +1363,145 @@ export class PriceCheckService {
     }
   }
 
+  async ensureLocalPriceCacheLoaded(league = '') {
+    if (typeof this.warmLocalPriceCache !== 'function') return null
+    const targetLeague = String(league || this.runtime.league || '').trim()
+    try {
+      return await this.warmLocalPriceCache(targetLeague)
+    } catch {
+      return null
+    }
+  }
+
+  /**
+   * 0ms 同步通过物品剪贴板文本查本地价格库（绝不发起网络请求、不改动查价浮窗状态）。
+   */
+  resolveLocalQuoteForText({ text = '', item = null, league = '', dcRate = null } = {}) {
+    const rawItemText = typeof text === 'string' ? recoverGbkSignedCharMojibake(text) : ''
+    const targetLeague = String(league || this.runtime.league || '').trim()
+    let model = null
+    if (rawItemText) {
+      try {
+        this.syncLocalizationRevision({ resetActiveSession: false })
+        model = this.parse(rawItemText, this.runtime.options || {}, { extraTexts: targetLeague ? [targetLeague] : [] })
+      } catch {
+        model = null
+      }
+    }
+    if (!model && item && typeof item === 'object') {
+      model = {
+        item: {
+          rarity: String(item.rarity || ''),
+          category: String(item.categoryRaw || item.category || ''),
+          name: String(item.name || item.displayName || ''),
+          baseType: String(item.baseType || item.baseName || item.name || ''),
+          stackSize: Math.max(1, Number(item.stackSize) || 1),
+          corrupted: Boolean(item.isCorrupted || item.corrupted),
+          unidentified: Boolean(item.isUnidentified || item.unidentified)
+        },
+        identity: {
+          name: String(item.name || item.displayName || ''),
+          type: String(item.baseType || item.baseName || item.name || ''),
+          displayName: String(item.displayName || item.name || '')
+        },
+        facts: {
+          corrupted: Boolean(item.isCorrupted || item.corrupted),
+          identified: !(item.isUnidentified || item.unidentified)
+        }
+      }
+    }
+    if (!model) return null
+    return this.resolveLocalPrice(model, { rawItemText, league: targetLeague, dcRate })
+  }
+
+  /**
+   * 无界面单件查本服官网市集实价：复用完整查价解析与查询链路，绝不触碰查价浮窗或 this.latest。
+   */
+  async quoteSingleItemHeadless({ text = '', league = '', options = {} } = {}) {
+    const rawItemText = typeof text === 'string' ? recoverGbkSignedCharMojibake(text) : ''
+    if (!rawItemText.trim()) {
+      throw new ChaosRecipeError(CHAOS_ERROR_CODES.INVALID_REQUEST, '缺少物品文本，无法查价')
+    }
+    const targetLeague = String(league || this.runtime.league || '').trim()
+    if (!targetLeague) {
+      throw new ChaosRecipeError(CHAOS_ERROR_CODES.INVALID_REQUEST, `请先选择${this.client.server?.label || '当前服'}赛季`)
+    }
+    if (!this.auth.getStatus().authenticated) {
+      throw new ChaosRecipeError(CHAOS_ERROR_CODES.UNAUTHENTICATED, `请先登录${this.client.server?.label || '当前服'}账号后再单件查价`)
+    }
+    this.syncLocalizationRevision({ resetActiveSession: false })
+    if (
+      this.client.server?.id === 'international'
+      && typeof this.ensurePriceCheckLocalization === 'function'
+      && needsPriceCheckLocalizationDictionary(rawItemText)
+      && !this.localizationRevision
+      && !(this.localizationProvider?.()?.length)
+    ) {
+      await this.ensurePriceCheckLocalization()
+      this.syncLocalizationRevision({ resetActiveSession: false })
+    }
+    const effectiveOptions = this.sanitizeOptions({ ...(this.runtime.options || {}), ...(options || {}) })
+    const currentModel = this.parse(rawItemText, effectiveOptions, { extraTexts: [targetLeague] })
+    const query = this.callRule('buildOfficialTradeQuery', currentModel, effectiveOptions)
+    let effectiveQuery = query
+    let search
+    try {
+      search = await this.client.search(targetLeague, effectiveQuery)
+    } catch (error) {
+      if (isUnknownBaseTypeError(error) && this.client.server?.id !== 'international' && effectiveQuery.query?.name && effectiveQuery.query?.type) {
+        effectiveQuery = withoutBaseType(effectiveQuery)
+        search = await this.client.search(targetLeague, effectiveQuery)
+      } else {
+        throw error
+      }
+    }
+    const allIds = resultIds(search).slice(0, 20)
+    const ids = allIds.slice(0, 10)
+    const fetched = ids.length ? await this.client.fetch(search.id, ids, { league: targetLeague }) : { result: [] }
+    const rawEntries = (fetched?.result || []).filter(Boolean)
+    const result = this.createResult(search.id, Number(search.total) || allIds.length, rawEntries, targetLeague, currentModel)
+    const dcRate = this.currentDcRate(targetLeague)
+    const dcRateValue = Number(dcRate?.value) || 0
+
+    const accountName = this.auth.getStatus().accountName
+    const seenSellers = new Set()
+    const chaosSamples = []
+    for (const listing of result.listings || []) {
+      if (!listing?.amount || !listing?.currency || listing.accountName === accountName) continue
+      const sellerKey = listing.accountName || listing.characterName || listing.id
+      if (seenSellers.has(sellerKey)) continue
+      seenSellers.add(sellerKey)
+      const chaosVal = convertQuoteCurrencyToChaos(listing.amount, listing.currency, dcRateValue)
+      if (Number.isFinite(chaosVal) && chaosVal > 0) {
+        chaosSamples.push(chaosVal)
+      }
+    }
+    chaosSamples.sort((a, b) => a - b)
+    let unitChaos = null
+    if (chaosSamples.length > 0) {
+      const trimmed = chaosSamples.length >= 4 ? chaosSamples.slice(1) : chaosSamples
+      const mid = Math.floor(trimmed.length / 2)
+      const median = trimmed.length % 2 ? trimmed[mid] : (trimmed[mid - 1] + trimmed[mid]) / 2
+      unitChaos = Number(median.toFixed(2))
+    }
+
+    return {
+      league: targetLeague,
+      queryId: result.queryId,
+      totalListings: Number(result.total) || 0,
+      sampleCount: chaosSamples.length,
+      unitChaos,
+      dcRate: dcRateValue > 0 ? dcRateValue : null,
+      listings: (result.listings || []).slice(0, 5).map(item => ({
+        amount: item.amount,
+        currency: item.currency,
+        currencyLabel: item.currencyLabel
+      })),
+      source: 'live_trade',
+      sourceLabel: '官方实价'
+    }
+  }
+
   sanitizeOptions(value = {}) {
     const base = this.callRule('sanitizePriceCheckOptions', value)
     const raw = value && typeof value === 'object' ? value : {}

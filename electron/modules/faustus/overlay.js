@@ -284,21 +284,38 @@ export class FaustusRepriceOverlay {
     const enabled = Boolean(this.manager?.overlayRuntime?.enabled)
     const status = this.manager?.getStatus?.() || { status: 'idle', stage: '', reasonCode: '', processed: 0, total: 0 }
     const running = ['preparing', 'running', 'stopping'].includes(status.status)
+    const batchStatus = this.manager?.getBatchListingStatus?.() || { status: 'idle' }
+    const batchScanning = batchStatus.status === 'scanning'
+    const batchListing = ['preparing', 'listing'].includes(batchStatus.status)
+    const batchBusy = batchScanning || batchListing
     const foreground = Boolean(this.detection?.foreground)
     const detected = Boolean(this.detection?.faustusDetected)
     const lock = this.automationLock?.getState?.() || { locked: false, owner: '' }
-    const occupiedByOther = lock.locked && lock.owner !== '浮士德市集改价'
+    const isFaustusLockOwner = lock.owner === '浮士德市集改价' || lock.owner === '浮士德批量上架' || lock.owner === '浮士德批量上架扫描'
+    const occupiedByOther = lock.locked && !isFaustusLockOwner
     const readiness = this.manager?.getOverlayStartReadiness?.() || {
       ready: false,
       reason: '请先在浮士德改价页完成价格规则与市集网格校准'
     }
-    const visible = Boolean(enabled && foreground && (detected || running))
-    const disabled = !running && (!readiness.ready || occupiedByOther)
+    const visible = Boolean(enabled && foreground && (detected || running || batchBusy))
+    const disabled = !running && (!readiness.ready || occupiedByOther || batchBusy)
     const disabledReason = running
       ? ''
       : occupiedByOther
         ? `${lock.owner}正在运行`
-        : (!readiness.ready ? readiness.reason : '')
+        : batchBusy
+          ? '批量上架任务正在运行'
+          : (!readiness.ready ? readiness.reason : '')
+    const batchDisabled = running || batchBusy || occupiedByOther
+    const batchDisabledReason = occupiedByOther
+      ? `${lock.owner}正在运行`
+      : running
+        ? '改价任务正在运行'
+        : batchScanning
+          ? '正在扫描背包'
+          : batchListing
+            ? '正在批量上架'
+            : ''
     return {
       visible,
       enabled,
@@ -307,7 +324,11 @@ export class FaustusRepriceOverlay {
       running,
       disabled,
       disabledReason,
-      label: running ? '改价中' : '批量改价'
+      label: running ? '改价中' : '批量改价',
+      batchScanning,
+      batchListing,
+      batchDisabled,
+      batchDisabledReason
     }
   }
 
