@@ -1155,6 +1155,7 @@ def clipboard_changed(before_seq, before_text, allow_unchanged_text=False):
 
 def wait_for_clipboard_change(before_seq, before_text, timeout_seconds, allow_unchanged_text=False):
     expected_non_empty = bool(globals().get("_clipboard_copy_expected_non_empty", True))
+    had_retry = bool(globals().get("_clipboard_copy_had_retry", False))
     adaptive_ctrl = globals().get("_adaptive_hover_controller")
     effective_timeout = max(0.0, float(timeout_seconds))
     min_timeout_override = globals().get("_clipboard_copy_min_timeout_seconds")
@@ -1166,8 +1167,8 @@ def wait_for_clipboard_change(before_seq, before_text, timeout_seconds, allow_un
                 effective_timeout,
                 adaptive_ctrl.clipboard_timeout_seconds(
                     expected_non_empty=expected_non_empty,
-                    floor_ms=60.0 if expected_non_empty else 40.0,
-                    ceiling_ms=260.0 if expected_non_empty else 140.0,
+                    floor_ms=80.0 if expected_non_empty else 40.0,
+                    ceiling_ms=560.0 if expected_non_empty else 180.0,
                 ),
             )
         else:
@@ -1183,6 +1184,7 @@ def wait_for_clipboard_change(before_seq, before_text, timeout_seconds, allow_un
             is_running_fn=lambda: is_running,
             is_foreground_fn=require_game_foreground,
             adaptive_controller=adaptive_ctrl,
+            had_retry=had_retry,
             sleep_fn=time.sleep,
             clock_fn=time.monotonic,
         )
@@ -1544,7 +1546,9 @@ def read_current_rolling_target(x, y, attempts=3, allow_unchanged_text=False, em
         # 同文本重发仅用于解析分发后的补发；复制未取得新文本时不得接受旧 tooltip。
         _prev_expected = globals().get("_clipboard_copy_expected_non_empty", True)
         _prev_min_timeout = globals().get("_clipboard_copy_min_timeout_seconds")
+        _prev_had_retry = globals().get("_clipboard_copy_had_retry", False)
         globals()["_clipboard_copy_expected_non_empty"] = not bool(empty_on_copy_failure)
+        globals()["_clipboard_copy_had_retry"] = bool(attempt > 0)
         if retry_timeout is not None:
             globals()["_clipboard_copy_min_timeout_seconds"] = retry_timeout
         try:
@@ -1572,6 +1576,7 @@ def read_current_rolling_target(x, y, attempts=3, allow_unchanged_text=False, em
         finally:
             globals()["_clipboard_copy_expected_non_empty"] = _prev_expected
             globals()["_clipboard_copy_min_timeout_seconds"] = _prev_min_timeout
+            globals()["_clipboard_copy_had_retry"] = _prev_had_retry
         if request_id == "unchanged":
             last_dispatched = False
             last_copy_failed = False

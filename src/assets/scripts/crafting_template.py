@@ -158,6 +158,15 @@ ACTION_RETRY_BACKOFF_SECONDS = 0.12
 MAX_CONSECUTIVE_ACTION_FAILURES = 5
 MAX_CONSECUTIVE_UNCHANGED_READS = 3
 _post_currency_settle_seconds = None
+# 自动模式单帧边界保护底线（60Hz 单帧 ~16.7ms，4K/低帧场景偶发 20~33ms 帧抖动）：
+# 防止悬停/按键保持/点击释放后移鼠压穿单帧边界导致点击延迟结算、通货粘在光标或 Ctrl+C 丢键。
+CRAFT_AUTO_MIN_MOVE_DELAY_MS = 22.0
+CRAFT_AUTO_DEFAULT_START_MOVE_DELAY_MS = 28.0
+CRAFT_AUTO_MIN_MODIFIER_SETTLE_SECONDS = 0.018
+CRAFT_AUTO_MIN_KEY_HOLD_SECONDS = 0.018
+CRAFT_AUTO_MIN_BUTTON_HOLD_SECONDS = 0.018
+CRAFT_AUTO_MIN_CLICK_RELEASE_SETTLE_SECONDS = 0.018
+CRAFT_AUTO_MIN_KEY_RELEASE_SETTLE_SECONDS = 0.012
 FOCUS_ACTIVATION_MIN_SECONDS = 0.2
 FOREGROUND_POLL_INTERVAL_SECONDS = 0.05
 SELECTOR_PROCESS_POLL_INTERVAL_SECONDS = 0.05
@@ -176,6 +185,8 @@ verified_currency_types = set()
 currency_remaining_counts = {}
 smart_exalted_unavailable_reason = ""
 last_currency_error = None
+last_applied_currency_pos = None
+_last_clipboard_failure_info = None
 _last_accepted_item_text = None
 _consecutive_identical_item_reads = 0
 specialized_essence_remaining = None
@@ -226,6 +237,7 @@ def apply_runtime_config(config):
     global currency_positions, required_currency_types, localization_snapshot, python_rules, currency_expected_names
     global stash_tab_selection, batch_config, affix_item_level_requirements, batch_completed_ids, batch_skipped_ids
     global item_position, action_position, crafting_kind, crafting_options, smart_exalted_unavailable_reason
+    global last_applied_currency_pos, _last_clipboard_failure_info
 
     cfg = config if isinstance(config, dict) else {}
     server_id = str(cfg.get("serverId") or "cn")
@@ -254,11 +266,14 @@ def apply_runtime_config(config):
             operation_delay_ms=op_delay_ms,
             clipboard_confirm_ms=cb_confirm_ms,
             adaptive_profile=adaptive_profile,
-            min_move_delay_ms=10.0,
+            min_move_delay_ms=CRAFT_AUTO_MIN_MOVE_DELAY_MS,
+            default_start_move_delay_ms=CRAFT_AUTO_DEFAULT_START_MOVE_DELAY_MS,
             conservative_physical=True,
         )
     else:
         _adaptive_hover_controller = None
+    last_applied_currency_pos = None
+    _last_clipboard_failure_info = None
 
     shortcuts = cfg.get("shortcuts") or {}
     stop_shortcut = str(shortcuts.get("stop") or "F4")
@@ -612,6 +627,8 @@ def batch_target_identity_issue(target, result, prefix):
     return None
 
 def read_batch_preflight_target(target, prefix):
+    global last_applied_currency_pos
+    last_applied_currency_pos = None
     position = dict(target.get("position") or {})
     if not move_mouse(position.get("x", 0), position.get("y", 0)):
         return None, {"reason": f"{prefix} 无法定位", "code": "BATCH_POSITION_FAILED"}
@@ -882,10 +899,12 @@ def start_crafting():
 
 def _run_crafting():
     # 开始制作
-    global is_running, fatal_error_reason, item_position, batch_current_target, last_item_skip_info, _post_currency_settle_seconds, last_currency_error, _last_accepted_item_text, _consecutive_identical_item_reads, specialized_essence_remaining, specialized_essence_name, smart_exalted_unavailable_reason
+    global is_running, fatal_error_reason, item_position, batch_current_target, last_item_skip_info, _post_currency_settle_seconds, last_currency_error, _last_accepted_item_text, _consecutive_identical_item_reads, specialized_essence_remaining, specialized_essence_name, smart_exalted_unavailable_reason, last_applied_currency_pos, _last_clipboard_failure_info
     is_running = True
     _post_currency_settle_seconds = None
     last_currency_error = None
+    last_applied_currency_pos = None
+    _last_clipboard_failure_info = None
     smart_exalted_unavailable_reason = ""
     _last_accepted_item_text = None
     _consecutive_identical_item_reads = 0
@@ -1779,12 +1798,18 @@ def craft_specialized(initial_result=None):
                 return False
             if not move_mouse(int(action_position["x"]), int(action_position["y"])) or not click_mouse("right"):
                 return fail_item_runtime("无法取得目标精华", "SPECIALIZED_ACTION_FAILED")
+            globals()["last_applied_currency_pos"] = {
+                "x": int(action_position["x"]),
+                "y": int(action_position["y"]),
+                "currency": "essence",
+            }
             if not move_mouse(int(item_position["x"]), int(item_position["y"])) or not click_mouse("left"):
                 return fail_item_runtime("无法将精华用于目标物品", "SPECIALIZED_ACTION_FAILED")
             record_essence = globals().get("record_specialized_essence_usage")
             if callable(record_essence):
                 record_essence()
         else:
+            globals()["last_applied_currency_pos"] = None
             if not move_mouse(int(action_position["x"]), int(action_position["y"])) or not click_mouse("left"):
                 return fail_item_runtime("无法点击花园工艺按钮", "SPECIALIZED_ACTION_FAILED")
             if not move_mouse(int(item_position["x"]), int(item_position["y"])):
@@ -2703,6 +2728,19 @@ def preflight_required_currencies():
     print("[预检] 固定通货全部验证通过，开始正式制作")
     return True
 
+def _craft_auto_physical_timings(adaptive_ctrl):
+    """返回自动模式下守住 60Hz 单帧边界并叠加异常阶梯放宽的物理输入时序：(mod_settle, key_hold, btn_hold, click_rel, key_rel)。"""
+    mod_settle, key_hold, btn_hold, rel_settle = adaptive_ctrl.physical_timing_seconds(
+        MODIFIER_SETTLE_SECONDS, KEY_HOLD_SECONDS, BUTTON_HOLD_SECONDS, RELEASE_SETTLE_SECONDS
+    )
+    return (
+        max(mod_settle, float(globals().get("CRAFT_AUTO_MIN_MODIFIER_SETTLE_SECONDS", 0.018))),
+        max(key_hold, float(globals().get("CRAFT_AUTO_MIN_KEY_HOLD_SECONDS", 0.018))),
+        max(btn_hold, float(globals().get("CRAFT_AUTO_MIN_BUTTON_HOLD_SECONDS", 0.018))),
+        max(rel_settle, float(globals().get("CRAFT_AUTO_MIN_CLICK_RELEASE_SETTLE_SECONDS", 0.018))),
+        max(rel_settle, float(globals().get("CRAFT_AUTO_MIN_KEY_RELEASE_SETTLE_SECONDS", 0.012))),
+    )
+
 def current_post_currency_settle_seconds():
     """返回本次制作会话的通货生效等待时长（单调不降，避免运行中节拍突然加快；国际服起跑与上限更稳健）。"""
     global _post_currency_settle_seconds
@@ -2780,6 +2818,13 @@ def apply_currency(currency_type):
             if not globals().get("last_currency_error"):
                 emit_crafting_operation("input", currency_type, "failed", "CURRENCY_PICK_FAILED", f"未能取得{currency_name}")
             return False
+        cur_pos = (globals().get("currency_positions") or {}).get(currency_type)
+        if isinstance(cur_pos, dict) and (int(cur_pos.get("x", 0)) != 0 or int(cur_pos.get("y", 0)) != 0):
+            globals()["last_applied_currency_pos"] = {
+                "x": int(cur_pos["x"]),
+                "y": int(cur_pos["y"]),
+                "currency": currency_type,
+            }
             
         # 2. 移动到物品位置
         target_x = int(item_position['x'])
@@ -2809,24 +2854,35 @@ def apply_currency(currency_type):
         release_shift_if_held() # 发生错误时释放
         return False
 
-def move_mouse(x, y):
-    # 移动鼠标
+def move_mouse(x, y, force_hover=False):
+    # 移动鼠标（支持 force_hover 格内 2px 微移唤醒悬停；非 force_hover 且已在目标 2px 内零等待短路）
     try:
         if not require_game_foreground():
             return False
-        # 验证坐标类型和有效性
-        # print(f"[调试] move_mouse 接收到的参数: x={x} (类型: {type(x)}), y={y} (类型: {type(y)})")
-        
-        # 确保坐标是整数
         x = int(x)
         y = int(y)
-        # print(f"[调试] 转换后的坐标: x={x}, y={y}")
-        
+
         if abs(x) > 10000 or abs(y) > 10000:
             print(f"[警告] 坐标值异常大: ({x}, {y})，可能配置错误")
-        
+
         # 执行移动（优先使用Windows API）
         if use_windows_api:
+            current_pos = get_cursor_pos_windows_api()
+            in_target_vicinity = bool(current_pos and abs(current_pos[0] - x) <= 2 and abs(current_pos[1] - y) <= 2)
+            if not force_hover and in_target_vicinity:
+                return True
+            if force_hover and in_target_vicinity:
+                # 光标已在目标格原位时，零位移 SetCursorPos/nudge 可能被 PoE 忽略；
+                # 在格内先微移 2px 再回中心，保证产生真实非零像素位移以重新触发 UI 悬停命中。
+                jiggle_x = x - 2 if x >= 2 else x + 2
+                if set_cursor_pos_windows_api(jiggle_x, y):
+                    nudge_fn = globals().get("nudge_mouse_hover")
+                    if callable(nudge_fn):
+                        try:
+                            nudge_fn(jiggle_x, y)
+                        except Exception:
+                            pass
+                    time.sleep(0.012)
             success = set_cursor_pos_windows_api(x, y)
             if success:
                 nudge_fn = globals().get("nudge_mouse_hover")
@@ -2839,48 +2895,28 @@ def move_mouse(x, y):
                 mouse_controller.position = (int(x / dpi_scale_factor), int(y / dpi_scale_factor))
         else:
             mouse_controller.position = (int(x / dpi_scale_factor), int(y / dpi_scale_factor))
-        
+
         adaptive_ctrl = globals().get("_adaptive_hover_controller")
         hover_wait = adaptive_ctrl.move_delay_seconds() if adaptive_ctrl is not None else mouse_move_delay
         time.sleep(hover_wait)
-        
+
         # 验证鼠标位置（使用Windows API和pynput对比）
         if use_windows_api:
             actual_pos_win = get_cursor_pos_windows_api()
-            # actual_pos_pynput = mouse_controller.position
-            # print(f"[移动] 移动后实际位置 (Windows API): {actual_pos_win}")
-            # print(f"[移动] 移动后实际位置 (pynput): ({actual_pos_pynput[0]}, {actual_pos_pynput[1]})")
-            
-            # 使用Windows API的位置作为真实位置
             if actual_pos_win:
                 actual_pos = actual_pos_win
                 dx = abs(actual_pos[0] - x)
                 dy = abs(actual_pos[1] - y)
-                # print(f"[移动] 位置偏差 (Windows API): dx={dx}, dy={dy}")
-                
                 if dx > 5 or dy > 5:
-                    # print(f"[警告] 鼠标位置不匹配！目标: ({x}, {y}), 实际: ({actual_pos[0]}, {actual_pos[1]})")
-                    # 如果使用Windows API设置失败，偏差可能是DPI问题
-                    # print(f"[调试] DPI缩放系数: {dpi_scale_factor}")
                     return False
-            else:
-                pass
-                # 如果Windows API获取失败，忽略验证
         else:
-            # pynput模式下，验证也需要考虑DPI
             actual_pos_raw = mouse_controller.position
             actual_pos = (int(actual_pos_raw[0] * dpi_scale_factor), int(actual_pos_raw[1] * dpi_scale_factor))
             dx = abs(actual_pos[0] - x)
             dy = abs(actual_pos[1] - y)
-            # print(f"[移动] 移动后实际位置: ({actual_pos[0]}, {actual_pos[1]}) (原始: {actual_pos_raw})")
-            # print(f"[移动] 位置偏差: dx={dx}, dy={dy}")
-            
             if dx > 10 or dy > 10:
-                # print(f"[警告] 鼠标位置不匹配！目标: ({x}, {y}), 实际: ({actual_pos[0]}, {actual_pos[1]})")
-                # print(f"[警告] 偏差超过10像素，可能存在问题")
                 return False
-        
-        # print(f"[移动] 鼠标移动成功，位置匹配")
+
         return True
     except Exception as e:
         print(f"[警告] 移动鼠标出错: {e}")
@@ -2892,9 +2928,13 @@ def click_mouse(button="left"):
         return False
     adaptive_ctrl = globals().get("_adaptive_hover_controller")
     if adaptive_ctrl is not None:
-        _, _, btn_hold, rel_settle = adaptive_ctrl.physical_timing_seconds(
-            MODIFIER_SETTLE_SECONDS, KEY_HOLD_SECONDS, BUTTON_HOLD_SECONDS, RELEASE_SETTLE_SECONDS
-        )
+        timing_fn = globals().get("_craft_auto_physical_timings")
+        if callable(timing_fn):
+            _, _, btn_hold, rel_settle, _ = timing_fn(adaptive_ctrl)
+        else:
+            _, _, btn_hold, rel_settle = adaptive_ctrl.physical_timing_seconds(
+                MODIFIER_SETTLE_SECONDS, KEY_HOLD_SECONDS, BUTTON_HOLD_SECONDS, RELEASE_SETTLE_SECONDS
+            )
     else:
         btn_hold, rel_settle = BUTTON_HOLD_SECONDS, RELEASE_SETTLE_SECONDS
     if button == "left":
@@ -2921,35 +2961,34 @@ def right_click_currency(currency):
     ensure_fn = globals().get("ensure_currency_available")
     if callable(ensure_fn) and not ensure_fn(currency):
         return False
-    
+
     if currency not in currency_positions:
         print(f"[错误] 未配置通货坐标: {currency}")
         return False
-        
+
     pos = currency_positions[currency]
-    
-    # 详细输出坐标读取信息
-    # print(f"[调试] 读取通货 {currency_name} ({currency}) 的坐标配置")
-    # print(f"[调试] 坐标字典内容: {pos}")
-    # print(f"[调试] 坐标类型检查 - x类型: {type(pos.get('x'))}, y类型: {type(pos.get('y'))}")
-    # print(f"[调试] 坐标值 - x: {pos.get('x')}, y: {pos.get('y')}")
-    
+
     # 验证坐标
     if pos['x'] == 0 and pos['y'] == 0:
         print(f"[错误] 通货 {currency_name} 的坐标未配置: ({pos['x']}, {pos['y']})")
         return False
-    
+
     # 确保坐标是整数
     target_x = int(pos['x'])
     target_y = int(pos['y'])
-    # print(f"[操作] 右键点击 {currency_name} 位置: ({target_x}, {target_y})")
-    # print(f"[调试] 准备移动鼠标到坐标: x={target_x}, y={target_y}")
-    
+
     if not move_mouse(target_x, target_y):
         print(f"[错误] 移动到 {currency_name} 失败")
         return False
-        
-    return click_mouse("right")
+
+    if not click_mouse("right"):
+        return False
+    globals()["last_applied_currency_pos"] = {
+        "x": target_x,
+        "y": target_y,
+        "currency": currency,
+    }
+    return True
 
 def left_click_item():
     # 左键点击物品
@@ -2982,9 +3021,13 @@ def send_copy_command(before_seq=None, before_text="", allow_unchanged_text=Fals
             return False
         adaptive_ctrl = globals().get("_adaptive_hover_controller")
         if adaptive_ctrl is not None:
-            mod_settle, key_hold, _, rel_settle = adaptive_ctrl.physical_timing_seconds(
-                MODIFIER_SETTLE_SECONDS, KEY_HOLD_SECONDS, BUTTON_HOLD_SECONDS, RELEASE_SETTLE_SECONDS
-            )
+            timing_fn = globals().get("_craft_auto_physical_timings")
+            if callable(timing_fn):
+                mod_settle, key_hold, _, _, rel_settle = timing_fn(adaptive_ctrl)
+            else:
+                mod_settle, key_hold, _, rel_settle = adaptive_ctrl.physical_timing_seconds(
+                    MODIFIER_SETTLE_SECONDS, KEY_HOLD_SECONDS, BUTTON_HOLD_SECONDS, RELEASE_SETTLE_SECONDS
+                )
         else:
             mod_settle, key_hold, rel_settle = MODIFIER_SETTLE_SECONDS, KEY_HOLD_SECONDS, RELEASE_SETTLE_SECONDS
         keyboard_controller.press(Key.ctrl)
@@ -3030,20 +3073,30 @@ def clipboard_changed(before_seq, before_text, allow_unchanged_text=False):
 
 def wait_for_clipboard_change(before_seq, before_text, timeout_seconds, allow_unchanged_text=False):
     expected_non_empty = bool(globals().get("_clipboard_copy_expected_non_empty", True))
+    had_retry = bool(globals().get("_clipboard_copy_had_retry", False))
+    probe_mode = bool(globals().get("_clipboard_copy_probe_mode", False))
     adaptive_ctrl = globals().get("_adaptive_hover_controller")
+    effective_timeout = max(0.0, float(timeout_seconds))
+    min_timeout_override = globals().get("_clipboard_copy_min_timeout_seconds")
+    if isinstance(min_timeout_override, (int, float)) and min_timeout_override > 0:
+        effective_timeout = max(effective_timeout, float(min_timeout_override))
+    globals()["_last_clipboard_failure_info"] = None
     if GetClipboardSequenceNumber is not None and before_seq is not None:
-        if adaptive_ctrl is not None:
+        if probe_mode:
+            dynamic_timeout = effective_timeout
+        elif adaptive_ctrl is not None:
             dynamic_timeout = max(
-                max(0.0, float(timeout_seconds)),
+                effective_timeout,
                 adaptive_ctrl.clipboard_timeout_seconds(
                     expected_non_empty=expected_non_empty,
-                    floor_ms=60.0 if expected_non_empty else 40.0,
-                    ceiling_ms=260.0 if expected_non_empty else 140.0,
+                    floor_ms=80.0 if expected_non_empty else 40.0,
+                    ceiling_ms=560.0 if expected_non_empty else 180.0,
                 ),
             )
         else:
             manual_floor = 0.12 if expected_non_empty else 0.06
-            dynamic_timeout = max(max(0.0, float(timeout_seconds)), manual_floor)
+            dynamic_timeout = max(effective_timeout, manual_floor)
+        failure_info = {}
         clipboard_text = wait_for_clipboard_sequence_change(
             before_seq,
             before_text,
@@ -3053,16 +3106,21 @@ def wait_for_clipboard_change(before_seq, before_text, timeout_seconds, allow_un
             allow_unchanged_text=allow_unchanged_text,
             is_running_fn=lambda: is_running,
             is_foreground_fn=require_game_foreground,
-            adaptive_controller=adaptive_ctrl,
+            adaptive_controller=None if probe_mode else adaptive_ctrl,
+            had_retry=had_retry,
+            record_sample=not probe_mode,
             sleep_fn=time.sleep,
             clock_fn=time.monotonic,
+            failure_info=failure_info,
         )
         if clipboard_text is None:
-            if adaptive_ctrl is not None and expected_non_empty and is_running:
-                adaptive_ctrl.record_anomaly("clipboard-timeout")
+            if failure_info:
+                globals()["_last_clipboard_failure_info"] = failure_info
+            if not probe_mode and adaptive_ctrl is not None and expected_non_empty and is_running:
+                adaptive_ctrl.record_anomaly(failure_info.get("reason") or "clipboard-timeout")
             return False
         return clipboard_text
-    time.sleep(max(0.0, timeout_seconds))
+    time.sleep(max(0.0, effective_timeout))
     if not is_running:
         return False
     clipboard_text = clipboard_changed(before_seq, before_text, allow_unchanged_text)
@@ -3243,30 +3301,171 @@ def fail_item_runtime(reason, code="ITEM_READ_FAILED"):
     play_error_sound()
     return False
 
-def read_current_item(attempts=3, allow_unchanged_text=False, verify_freshness=None):
-    """复制并解析当前装备；补读只重复复制，不重复使用通货。"""
+def _move_mouse_compat(x, y, force_hover=False):
+    """兼容仅接受 (x, y) 的测试 stub 与支持 force_hover 的正式 move_mouse。"""
+    move_fn = globals().get("move_mouse")
+    if not callable(move_fn):
+        return True
+    if force_hover:
+        try:
+            return bool(move_fn(x, y, force_hover=True))
+        except TypeError:
+            return bool(move_fn(x, y))
+    return bool(move_fn(x, y))
+
+
+def _probe_and_clear_stuck_currency_cursor(currency_pos):
+    """通货格探活安全脱困：仅在通货格也无剪贴板响应且非系统剪贴板占锁时，在通货格原位右键取消粘滞光标。
+
+    返回状态：
+    - 'cursor-clean'：通货格复制出内容，实锤光标无粘通货，绝不右键装备格或通货格；
+    - 'cursor-cleared'：通货格亦无剪贴板响应，已在通货格原位右键安全取消粘滞光标；
+    - 'clipboard-locked'：检测到系统剪贴板被其他软件占用，不执行右键；
+    - 'aborted' / 'skipped' / 'move-failed'：未执行脱困。
+    """
+    if not is_running or not require_game_foreground():
+        return "aborted"
+    if not isinstance(currency_pos, dict):
+        return "skipped"
+    cx = int(currency_pos.get("x", 0))
+    cy = int(currency_pos.get("y", 0))
+    if cx == 0 and cy == 0:
+        return "skipped"
+    if not _move_mouse_compat(cx, cy, force_hover=False):
+        return "move-failed"
+    _prev_expected = globals().get("_clipboard_copy_expected_non_empty", True)
+    _prev_min_timeout = globals().get("_clipboard_copy_min_timeout_seconds")
+    _prev_had_retry = globals().get("_clipboard_copy_had_retry", False)
+    _prev_probe_mode = globals().get("_clipboard_copy_probe_mode", False)
+    globals()["_clipboard_copy_expected_non_empty"] = False
+    globals()["_clipboard_copy_min_timeout_seconds"] = 0.12
+    globals()["_clipboard_copy_had_retry"] = True
+    globals()["_clipboard_copy_probe_mode"] = True
+    try:
+        probe_text = capture_clipboard_text(allow_unchanged_text=True)
+    finally:
+        globals()["_clipboard_copy_expected_non_empty"] = _prev_expected
+        globals()["_clipboard_copy_min_timeout_seconds"] = _prev_min_timeout
+        globals()["_clipboard_copy_had_retry"] = _prev_had_retry
+        globals()["_clipboard_copy_probe_mode"] = _prev_probe_mode
+    if not is_running:
+        return "aborted"
+    if probe_text:
+        print("[恢复] 探活通货格成功，确认光标未粘滞通货，跳过右键直接回到目标装备重读")
+        return "cursor-clean"
+    if not require_game_foreground():
+        return "aborted"
+    probe_fail = globals().get("_last_clipboard_failure_info")
+    if isinstance(probe_fail, dict) and probe_fail.get("reason") == "clipboard-locked":
+        print("[恢复] 探活通货格时检测到剪贴板被其他软件占用，不执行右键脱困")
+        return "clipboard-locked"
+    click_fn = globals().get("click_mouse")
+    if not callable(click_fn):
+        return "skipped"
+    print("[恢复] 探活通货格亦无剪贴板响应，疑似光标粘滞通货，在通货格原位右键安全取消")
+    if not click_fn("right"):
+        return "aborted"
+    settle = max(0.04, float(globals().get("RELEASE_SETTLE_SECONDS", 0.01) or 0.01))
+    time.sleep(settle)
+    return "cursor-cleared"
+
+
+def read_current_item(attempts=4, allow_unchanged_text=False, verify_freshness=None, target_pos=None):
+    """复制并解析当前装备（4 级自适应恢复闭环）；补读只重复复制，不重复使用通货。"""
     operation_logger = globals().get("emit_crafting_operation")
     if operation_logger:
         operation_logger("confirmation", "read-current-item", "started", summary="开始读取目标物品")
     if verify_freshness is None:
         verify_freshness = not allow_unchanged_text
+    pos = target_pos if isinstance(target_pos, dict) else globals().get("item_position")
+    target_x = int(pos.get("x", 0)) if isinstance(pos, dict) else 0
+    target_y = int(pos.get("y", 0)) if isinstance(pos, dict) else 0
+    has_valid_target = target_x != 0 or target_y != 0
+
+    total_attempts = max(1, int(attempts))
     last_error = "无法读取当前物品"
     last_error_code = ""
     last_dispatched = False
-    for attempt in range(max(1, int(attempts))):
+    last_copy_failed = False
+    saw_copy_failure = False
+    copied_any = False
+    cursor_probe_done = False
+    saw_clipboard_locked = False
+    last_copy_failure_reason = ""
+
+    for attempt in range(total_attempts):
         if not is_running:
             return {"error": "循环已停止"}
-        # 同文本重发仅用于解析分发后的补发；复制阶段未取得新文本时不得接受旧 tooltip。
-        request_id = read_clipboard_to_file(
-            allow_unchanged_text=allow_unchanged_text or (attempt > 0 and last_dispatched),
-            verify_freshness=verify_freshness
-        )
+        retry_timeout = None
+        had_retry = False
+        if attempt == 0:
+            # 高配零额外开销：仅在鼠标实际漂移出 2px 容差时才回位，已在容差内直接原地 Ctrl+C。
+            if has_valid_target and globals().get("use_windows_api", False):
+                get_pos_fn = globals().get("get_cursor_pos_windows_api")
+                current_pos = get_pos_fn() if callable(get_pos_fn) else None
+                if current_pos is not None and (
+                    abs(current_pos[0] - target_x) > 2 or abs(current_pos[1] - target_y) > 2
+                ):
+                    _move_mouse_compat(target_x, target_y, force_hover=False)
+                    if not is_running:
+                        return {"error": "循环已停止"}
+        elif last_copy_failed:
+            had_retry = True
+            if attempt == 1:
+                retry_backoff = 0.08
+                retry_timeout = 0.26
+            elif attempt == 2:
+                retry_backoff = 0.16
+                retry_timeout = 0.42
+            else:
+                retry_backoff = 0.26
+                retry_timeout = 0.60
+            time.sleep(retry_backoff)
+            if not is_running:
+                return {"error": "循环已停止"}
+            if attempt == 2 and not copied_any and not cursor_probe_done:
+                cursor_probe_done = True
+                currency_pos = globals().get("last_applied_currency_pos")
+                if (
+                    isinstance(currency_pos, dict)
+                    and (int(currency_pos.get("x", 0)) != 0 or int(currency_pos.get("y", 0)) != 0)
+                    and last_copy_failure_reason != "clipboard-locked"
+                ):
+                    probe_status = _probe_and_clear_stuck_currency_cursor(currency_pos)
+                    if probe_status == "clipboard-locked":
+                        saw_clipboard_locked = True
+                        last_copy_failure_reason = "clipboard-locked"
+                    if not is_running:
+                        return {"error": "循环已停止"}
+            if has_valid_target:
+                _move_mouse_compat(target_x, target_y, force_hover=True)
+                if not is_running:
+                    return {"error": "循环已停止"}
+
+        _prev_min_timeout = globals().get("_clipboard_copy_min_timeout_seconds")
+        _prev_had_retry = globals().get("_clipboard_copy_had_retry", False)
+        globals()["_clipboard_copy_had_retry"] = bool(had_retry)
+        if retry_timeout is not None:
+            globals()["_clipboard_copy_min_timeout_seconds"] = retry_timeout
+        try:
+            # 同文本重发仅用于解析分发后的补发；复制阶段未取得新文本时不得接受旧 tooltip。
+            request_id = read_clipboard_to_file(
+                allow_unchanged_text=allow_unchanged_text or (attempt > 0 and last_dispatched),
+                verify_freshness=verify_freshness,
+            )
+        finally:
+            globals()["_clipboard_copy_min_timeout_seconds"] = _prev_min_timeout
+            globals()["_clipboard_copy_had_retry"] = _prev_had_retry
+
         if request_id == "unchanged":
             last_dispatched = False
+            last_copy_failed = False
             last_error = "剪贴板文本未变化"
             last_error_code = ""
         elif request_id:
+            copied_any = True
             last_dispatched = True
+            last_copy_failed = False
             result = wait_for_parse_result(request_id)
             if isinstance(result, dict) and not result.get("error"):
                 rarity = "".join(str(result.get("rarity") or "").split())
@@ -3285,6 +3484,10 @@ def read_current_item(attempts=3, allow_unchanged_text=False, verify_freshness=N
                         "AFFIX_PATCH_UNSUPPORTED"
                     )
                     return {"error": "检测到未适配的词缀补丁格式", "errorCode": "AFFIX_PATCH_UNSUPPORTED"}
+                if saw_copy_failure:
+                    bump = globals().get("record_stale_copy_recheck_update")
+                    if callable(bump):
+                        bump()
                 if operation_logger:
                     operation_logger("confirmation", "read-current-item", "confirmed", summary="目标物品读取并解析成功")
                 return result
@@ -3295,14 +3498,35 @@ def read_current_item(attempts=3, allow_unchanged_text=False, verify_freshness=N
                 break
         else:
             last_dispatched = False
+            last_copy_failed = True
+            saw_copy_failure = True
+            fail_info = globals().get("_last_clipboard_failure_info")
+            if isinstance(fail_info, dict) and fail_info.get("reason"):
+                last_copy_failure_reason = str(fail_info["reason"])
+                if last_copy_failure_reason == "clipboard-locked":
+                    saw_clipboard_locked = True
             last_error = fatal_error_reason or "读取物品信息失败"
             last_error_code = ""
-        if attempt + 1 < attempts and is_running:
+        if attempt + 1 < total_attempts and is_running:
             print(f"[重试] {last_error}，重新复制当前物品（不重复使用通货）")
+
     if last_error == "剪贴板文本未变化":
+        if saw_copy_failure:
+            bump = globals().get("record_stale_copy_recheck_update")
+            if callable(bump):
+                bump()
         if operation_logger:
             operation_logger("confirmation", "read-current-item", "confirmed", summary="目标物品状态未变化")
         return {"unchanged": True}
+
+    if not copied_any and not fatal_error_reason and not last_error_code:
+        if saw_clipboard_locked or last_copy_failure_reason == "clipboard-locked":
+            last_error = "读取物品信息失败（系统剪贴板持续被其他软件占用，请暂时关闭剪贴板同步/历史工具后重试）"
+        elif last_copy_failure_reason == "clipboard-empty":
+            last_error = "读取物品信息失败（剪贴板写入为空，请确认鼠标悬停在目标物品上且游戏未卡顿）"
+        elif last_copy_failure_reason == "sequence-unchanged":
+            last_error = "读取物品信息失败（多次重试后游戏仍未响应 Ctrl+C，请检查物品位置、窗口遮挡或通货是否粘滞）"
+
     if operation_logger:
         operation_logger("confirmation", "read-current-item", "failed", last_error_code or "ITEM_READ_FAILED", last_error)
     return {"error": last_error, **({"errorCode": last_error_code} if last_error_code else {})}
@@ -3326,6 +3550,8 @@ def fail_item_preparation(reason, code="ITEM_PREPARATION_FAILED"):
 
 def prepare_item_for_crafting(identify_unidentified=True):
     """读取目标物品；需要时鉴定一次，并返回最终解析结果。"""
+    global last_applied_currency_pos
+    last_applied_currency_pos = None
     if not move_mouse(item_position['x'], item_position['y']):
         return fail_item_preparation("无法移动到待制作物品位置", "ITEM_POSITION_FAILED")
     # 剪贴板可能残留用户手动复制的同一物品文本；最多读取三次且不使用通货。

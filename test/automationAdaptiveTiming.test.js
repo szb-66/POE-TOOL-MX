@@ -295,7 +295,7 @@ print(json.dumps({
   assert.ok(result.after_converge < result.start_delay)
   assert.ok(result.after_backoff > result.after_converge)
   assert.deepEqual(result.phys_before, [20, 15, 15, 10])
-  assert.deepEqual(result.phys_after, [20, 15, 15, 10])
+  assert.deepEqual(result.phys_after, [25, 24, 24, 20])
   assert.equal(result.copied_ok, true)
   assert.ok(result.clipboard_total_sleep_ms < 20, '事件驱动剪贴板应提前返回而非等满 200ms')
   assert.equal(result.frame_ok, true)
@@ -325,12 +325,13 @@ craft.apply_runtime_config({
         "timingMode": "auto",
         "operationDelayMs": 40,
         "fixedTiming": {"modifierSettleMs": 20, "keyHoldMs": 15, "buttonHoldMs": 15, "releaseSettleMs": 10},
-        "adaptiveProfile": {"stableMoveDelayMs": 16, "emaCopyMs": 7},
+        "adaptiveProfile": {"stableMoveDelayMs": 28, "emaCopyMs": 7},
         "environmentKey": "env-intl",
     },
 })
 craft._post_currency_settle_seconds = None
 intl_base = round(craft.current_post_currency_settle_seconds() * 1000)
+hover_before_streak = round(craft._adaptive_hover_controller.move_delay_ms, 1)
 # 悬停连胜探底不得降低通货 RTT 生效等待
 for _ in range(10):
     craft._adaptive_hover_controller.record_copy_success(5.0)
@@ -405,6 +406,7 @@ sel = selector_mod.StashTabSelector({
 
 print(json.dumps({
     "intl_base": intl_base,
+    "hover_before_streak": hover_before_streak,
     "hover_after_streak": hover_after_streak,
     "intl_after_hover_streak": intl_after_hover_streak,
     "intl_after_stale": intl_after_stale,
@@ -421,7 +423,7 @@ print(json.dumps({
 `)
 
   assert.equal(result.intl_base, 110)
-  assert.ok(result.hover_after_streak < 18.4)
+  assert.ok(result.hover_after_streak < result.hover_before_streak && result.hover_after_streak >= 22)
   assert.equal(result.intl_after_hover_streak, 110, '悬停探底不得降低通货 RTT 生效等待')
   assert.equal(result.intl_after_stale, 140)
   assert.ok(result.hover_after_stale > result.hover_after_streak)
@@ -743,7 +745,7 @@ print(json.dumps({
 
   assert.equal(result.ctrl_min_ms, 15)
   assert.equal(result.ctrl_start_ms, 24)
-  assert.equal(result.ctrl_max_ms, 80)
+  assert.equal(result.ctrl_max_ms, 120)
   assert.ok(result.mech_auto_zero_ms >= 65, 'auto 模式下 operationDelayMs=0 不得击穿 65ms 移位悬停落稳底线')
   assert.ok(result.mech_auto_empty_ms >= 65, 'auto 模式下空字符串不得抛异常或击穿悬停落稳底线')
   assert.equal(result.mech_auto_fast_profile_ms, 65, 'auto 模式下激进画像也不得击穿 65ms 移位悬停落稳底线')
@@ -1360,8 +1362,8 @@ print(json.dumps({
   assert.equal(result.recovered_ok, true, '前 2 次 OpenClipboard 失败、第 3 次成功时必须自动恢复返回文本')
   assert.equal(result.paste_calls, 3)
   assert.equal(result.retry_sleep_count, 2)
-  assert.equal(result.failed_text, null, '持续 OpenClipboard 失败耗尽预算后应安全返回 None')
-  assert.ok(result.always_fail_calls >= 4 && result.always_fail_calls <= 6, `重试总次数应在 4~6 次内受控，实际 ${result.always_fail_calls}`)
+  assert.equal(result.failed_text, null, '持续 OpenClipboard 失败到达 deadline 后应安全返回 None')
+  assert.ok(result.always_fail_calls >= 6 && result.always_fail_calls <= 31, `在 120ms deadline 内按渐进短退避持续重试，实际 ${result.always_fail_calls}`)
 })
 
 test('FB-20261228-49BD0DEC 追评回归：wait_for_clipboard_sequence_change 容忍 EmptyClipboard->SetClipboardData 瞬态空文本窗口，持续为空时按 deadline 安全超时', () => {
@@ -1434,4 +1436,148 @@ print(json.dumps({
   assert.ok(result.paste_calls >= 2, `应在空文本窗口后继续轮询读取，实际 paste_calls=${result.paste_calls}`)
   assert.equal(result.timed_out, null, '持续空剪贴板到达 deadline 后应安全返回 None')
   assert.ok(result.timeout_elapsed_ms >= 39.5, `持续空剪贴板应等待至 deadline（~40ms），实际 ${result.timeout_elapsed_ms}ms`)
+})
+
+test('Item 714 回归：共享底座异常阶梯拉长物理脉宽、锁定本轮安全底线、had_retry 联动与剪贴板瞬态占锁 deadline 重试', () => {
+  const result = runPython(`
+import json, sys
+sys.path.insert(0, "src/assets/scripts")
+import poe_runtime_common as common
+
+# 1. AdaptiveHoverController：0/1/2/3 级物理脉宽阶梯拉长 + 配置更大值取 max + 本轮底线锁 + had_retry 保护 + 默认超时窗口
+ctrl = common.AdaptiveHoverController(
+    operation_delay_ms=40,
+    clipboard_confirm_ms=10,
+    adaptive_profile={"stableMoveDelayMs": 22, "emaCopyMs": 5},
+    min_move_delay_ms=22.0,
+    stable_streak_step=4,
+    conservative_physical=True,
+)
+default_timeout_0_ms = round(ctrl.clipboard_timeout_seconds(expected_non_empty=True) * 1000, 1)
+phys_l0 = [round(v * 1000, 1) for v in ctrl.physical_timing_seconds(0.02, 0.015, 0.015, 0.01)]
+pre_err_move = round(ctrl.move_delay_ms, 1)
+
+# 1 级异常
+ctrl.record_anomaly("timeout-1")
+phys_l1 = [round(v * 1000, 1) for v in ctrl.physical_timing_seconds(0.02, 0.015, 0.015, 0.01)]
+session_floor_after_1 = round(ctrl.session_min_move_delay_ms, 1)
+backoff_after_1 = round(ctrl.clipboard_timeout_backoff_ms, 1)
+
+# had_retry=True 成功绝不扣减 backoff，也绝不推进 success_streak
+for _ in range(10):
+    ctrl.record_copy_success(4.0, had_retry=True)
+backoff_after_retry_success = round(ctrl.clipboard_timeout_backoff_ms, 1)
+streak_after_retry_success = ctrl.success_streak
+
+# 即使连续 40 次正常无重试低延迟成功，move_delay_ms 也不得跌破本轮 session_min_move_delay_ms
+for _ in range(40):
+    ctrl.record_copy_success(4.0, had_retry=False)
+move_after_long_streak = round(ctrl.move_delay_ms, 1)
+
+# 2 级与 3 级异常脉宽 + 更高配置值取 max + 超时上限放宽至 500~600ms
+ctrl.record_anomaly("timeout-2")
+phys_l2 = [round(v * 1000, 1) for v in ctrl.physical_timing_seconds(0.02, 0.015, 0.015, 0.01)]
+ctrl.record_anomaly("timeout-3")
+phys_l3 = [round(v * 1000, 1) for v in ctrl.physical_timing_seconds(0.02, 0.015, 0.015, 0.01)]
+phys_l3_with_large_cfg = [round(v * 1000, 1) for v in ctrl.physical_timing_seconds(0.05, 0.06, 0.015, 0.01)]
+ctrl.record_anomaly("timeout-4")
+ctrl.record_anomaly("timeout-5")
+timeout_high_backoff_ms = round(ctrl.clipboard_timeout_seconds(expected_non_empty=True) * 1000, 1)
+
+# 2. 剪贴板 OpenClipboard 瞬态占锁 >16ms（连续 8 次抛错，累计 ~104ms，第 9 次在 200ms deadline 内成功恢复）
+clock = {"t": 0.0}
+sleeps = []
+paste_calls = {"n": 0}
+def fake_sleep(s):
+    dt = max(0.0, float(s))
+    sleeps.append(round(dt * 1000, 1))
+    clock["t"] += dt
+class LongLockedClipboard:
+    @staticmethod
+    def paste():
+        paste_calls["n"] += 1
+        if paste_calls["n"] <= 8:
+            raise OSError("OpenClipboard locked by IM")
+        return "物品类别: 戒指\\n稀 有 度: 稀有\\n长占锁恢复戒指"
+
+lock_fail_info = {}
+recovered_after_long_lock = common.wait_for_clipboard_sequence_change(
+    100,
+    "OLD",
+    LongLockedClipboard,
+    get_seq_fn=lambda: 101,
+    timeout_seconds=0.20,
+    allow_unchanged_text=False,
+    sleep_fn=fake_sleep,
+    clock_fn=lambda: clock["t"],
+    failure_info=lock_fail_info,
+)
+
+# 3. 持续占锁与序列号未变化可被 failure_info 准确区分
+clock_locked = {"t": 0.0}
+locked_info = {}
+class AlwaysLocked:
+    @staticmethod
+    def paste():
+        raise OSError("OpenClipboard failed")
+res_locked = common.wait_for_clipboard_sequence_change(
+    200, "OLD", AlwaysLocked, get_seq_fn=lambda: 201, timeout_seconds=0.08,
+    sleep_fn=lambda s: clock_locked.__setitem__("t", clock_locked["t"] + max(0.0, float(s))),
+    clock_fn=lambda: clock_locked["t"],
+    failure_info=locked_info,
+)
+
+clock_unchanged = {"t": 0.0}
+unchanged_info = {}
+res_unchanged = common.wait_for_clipboard_sequence_change(
+    300, "OLD", LongLockedClipboard, get_seq_fn=lambda: 300, timeout_seconds=0.05,
+    sleep_fn=lambda s: clock_unchanged.__setitem__("t", clock_unchanged["t"] + max(0.0, float(s))),
+    clock_fn=lambda: clock_unchanged["t"],
+    failure_info=unchanged_info,
+)
+
+print(json.dumps({
+    "max_move_delay_ms": ctrl.max_move_delay_ms,
+    "default_timeout_0_ms": default_timeout_0_ms,
+    "pre_err_move": pre_err_move,
+    "session_floor_after_1": session_floor_after_1,
+    "move_after_long_streak": move_after_long_streak,
+    "backoff_after_1": backoff_after_1,
+    "backoff_after_retry_success": backoff_after_retry_success,
+    "streak_after_retry_success": streak_after_retry_success,
+    "phys_l0": phys_l0,
+    "phys_l1": phys_l1,
+    "phys_l2": phys_l2,
+    "phys_l3": phys_l3,
+    "phys_l3_with_large_cfg": phys_l3_with_large_cfg,
+    "timeout_high_backoff_ms": timeout_high_backoff_ms,
+    "recovered_after_long_lock": recovered_after_long_lock,
+    "paste_calls": paste_calls["n"],
+    "lock_sleeps_ms": sleeps,
+    "res_locked": res_locked,
+    "locked_info": locked_info,
+    "res_unchanged": res_unchanged,
+    "unchanged_info": unchanged_info,
+}, ensure_ascii=False))
+`)
+
+  assert.equal(result.max_move_delay_ms, 120)
+  assert.equal(result.default_timeout_0_ms, 80, '非空槽默认剪贴板超时下限应为 80ms')
+  assert.deepEqual(result.phys_l0, [20, 15, 15, 10])
+  assert.deepEqual(result.phys_l1, [25, 24, 24, 20])
+  assert.deepEqual(result.phys_l2, [32, 34, 34, 26])
+  assert.deepEqual(result.phys_l3, [40, 44, 44, 32])
+  assert.deepEqual(result.phys_l3_with_large_cfg, [50, 60, 44, 32], '更大用户配置不得被阶梯下限压缩')
+  assert.ok(result.session_floor_after_1 >= result.pre_err_move + 4.0, '异常后应锁定本轮安全底线高于出错前速度')
+  assert.ok(result.move_after_long_streak >= result.session_floor_after_1, '连续成功后不得再次俯冲跌破本轮安全底线')
+  assert.equal(result.backoff_after_retry_success, result.backoff_after_1, 'had_retry=True 不得扣减 clipboard_timeout_backoff_ms')
+  assert.equal(result.streak_after_retry_success, 0, 'had_retry=True 不得推进 success_streak')
+  assert.ok(result.timeout_high_backoff_ms >= 500 && result.timeout_high_backoff_ms <= 600, `高异常退避超时上限应放宽至 500~600ms，实际 ${result.timeout_high_backoff_ms}ms`)
+  assert.match(String(result.recovered_after_long_lock || ''), /长占锁恢复戒指/, '连续 8 次 OpenClipboard 瞬态占锁 (>16ms) 在 deadline 内必须成功恢复')
+  assert.equal(result.paste_calls, 9)
+  assert.deepEqual(result.lock_sleeps_ms.slice(0, 4), [4, 8, 12, 16], '占锁重试应采用渐进短退避 4->8->12->16ms')
+  assert.equal(result.res_locked, null)
+  assert.equal(result.locked_info.reason, 'clipboard-locked')
+  assert.equal(result.res_unchanged, null)
+  assert.equal(result.unchanged_info.reason, 'sequence-unchanged')
 })

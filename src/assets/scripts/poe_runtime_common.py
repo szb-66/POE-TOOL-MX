@@ -2338,7 +2338,8 @@ class AdaptiveHoverController:
         self.operation_delay_ms = op_delay
         min_floor = max(0.0, float(min_move_delay_ms))
         self.min_move_delay_ms = min_floor
-        self.max_move_delay_ms = max(self.min_move_delay_ms, op_delay, 80.0)
+        self.session_min_move_delay_ms = float(min_floor)
+        self.max_move_delay_ms = max(self.min_move_delay_ms, op_delay, 120.0)
         try:
             cb_ms = float(clipboard_confirm_ms)
             if not math.isfinite(cb_ms) or cb_ms <= 0:
@@ -2385,8 +2386,12 @@ class AdaptiveHoverController:
     ):
         if slot_expected_non_empty is not None:
             expected_non_empty = bool(slot_expected_non_empty)
-        upper = float(ceiling_ms) if ceiling_ms is not None else max(140.0, self.clipboard_confirm_ms * 4.0)
-        floor = float(floor_ms) if floor_ms is not None else (55.0 if expected_non_empty else 40.0)
+        upper = (
+            float(ceiling_ms)
+            if ceiling_ms is not None
+            else max(560.0 if expected_non_empty else 180.0, self.clipboard_confirm_ms * 4.0)
+        )
+        floor = float(floor_ms) if floor_ms is not None else (80.0 if expected_non_empty else 40.0)
         backoff = self.clipboard_timeout_backoff_ms if expected_non_empty else (self.clipboard_timeout_backoff_ms * 0.5)
         dynamic = _clamp_float(self.ema_copy_ms * 3.0 + 30.0 + backoff, floor, max(floor, upper))
         return dynamic / 1000.0
@@ -2398,26 +2403,44 @@ class AdaptiveHoverController:
         button_hold=0.015,
         release_settle=0.01,
     ):
-        """返回自动模式下稳健的物理输入时序；一旦触发过退避异常则自动放宽至完整安全值。"""
+        """返回自动模式下稳健的物理输入时序；零异常时保持高速，触发异常后按级阶梯拉长跨过低帧单帧窗口。"""
+        mod_val = max(0.0, float(modifier_settle))
+        key_val = max(0.0, float(key_hold))
+        btn_val = max(0.0, float(button_hold))
+        rel_val = max(0.0, float(release_settle))
+        if self.anomaly_count >= 3:
+            return (
+                max(0.040, mod_val),
+                max(0.044, key_val),
+                max(0.044, btn_val),
+                max(0.032, rel_val),
+            )
+        if self.anomaly_count == 2:
+            return (
+                max(0.032, mod_val),
+                max(0.034, key_val),
+                max(0.034, btn_val),
+                max(0.026, rel_val),
+            )
+        if self.anomaly_count == 1:
+            return (
+                max(0.025, mod_val),
+                max(0.024, key_val),
+                max(0.024, btn_val),
+                max(0.020, rel_val),
+            )
         if not self.conservative_physical:
             return (
-                max(0.0, float(modifier_settle)),
-                min(max(0.0, float(key_hold)), 0.008),
-                min(max(0.0, float(button_hold)), 0.008),
-                min(max(0.0, float(release_settle)), 0.005),
-            )
-        if self.anomaly_count > 0:
-            return (
-                max(0.02, float(modifier_settle)),
-                max(0.015, float(key_hold)),
-                max(0.015, float(button_hold)),
-                max(0.01, float(release_settle)),
+                mod_val,
+                min(key_val, 0.008),
+                min(btn_val, 0.008),
+                min(rel_val, 0.005),
             )
         return (
-            _clamp_float(modifier_settle, 0.015, 0.02),
-            _clamp_float(key_hold, 0.012, 0.015),
-            _clamp_float(button_hold, 0.012, 0.015),
-            _clamp_float(release_settle, 0.008, 0.01),
+            _clamp_float(mod_val, 0.015, 0.02),
+            _clamp_float(key_val, 0.012, 0.015),
+            _clamp_float(btn_val, 0.012, 0.015),
+            _clamp_float(rel_val, 0.008, 0.01),
         )
 
     def key_hold_seconds(self, base_seconds=0.015):
@@ -2443,18 +2466,27 @@ class AdaptiveHoverController:
             self.clipboard_timeout_backoff_ms = max(0.0, self.clipboard_timeout_backoff_ms - 10.0)
         self.success_streak += 1
         if self.success_streak >= self.stable_streak_step:
-            self.move_delay_ms = max(self.min_move_delay_ms, self.move_delay_ms - self.additive_decrease_ms)
+            effective_floor = max(self.min_move_delay_ms, self.session_min_move_delay_ms)
+            self.move_delay_ms = max(effective_floor, self.move_delay_ms - self.additive_decrease_ms)
             self.success_streak = 0
 
     def record_anomaly(self, _reason=""):
+        pre_anomaly_move_delay = float(self.move_delay_ms)
         self.anomaly_count += 1
         self.success_streak = 0
+        self.session_min_move_delay_ms = min(
+            self.max_move_delay_ms,
+            max(self.session_min_move_delay_ms, pre_anomaly_move_delay + 4.0),
+        )
         self.move_delay_ms = min(
             self.max_move_delay_ms,
-            self.move_delay_ms * self.backoff_factor + self.backoff_offset_ms,
+            max(
+                self.session_min_move_delay_ms,
+                pre_anomaly_move_delay * self.backoff_factor + self.backoff_offset_ms,
+            ),
         )
         self.clipboard_timeout_backoff_ms = min(
-            200.0,
+            500.0,
             max(self.clipboard_timeout_backoff_ms * 1.5 + 40.0, 80.0),
         )
         return self.move_delay_ms
@@ -2478,6 +2510,10 @@ class AdaptiveHoverController:
         return payload
 
 
+_CLIPBOARD_LOCK_BACKOFF_SCHEDULE = (0.004, 0.008, 0.012, 0.016)
+_CLIPBOARD_LOCK_MAX_RETRIES = 30
+
+
 def wait_for_clipboard_sequence_change(
     before_seq,
     before_text,
@@ -2494,6 +2530,7 @@ def wait_for_clipboard_sequence_change(
     record_sample=True,
     sleep_fn=time.sleep,
     clock_fn=time.monotonic,
+    failure_info=None,
 ):
     """事件驱动剪贴板等待：以短步进轮询序列号变化，变化即刻读取并返回，超时返回 None。"""
     timeout = max(0.0, float(timeout_seconds))
@@ -2502,6 +2539,8 @@ def wait_for_clipboard_sequence_change(
         if timeout > 0:
             sleep_fn(timeout)
         if is_running_fn is not None and not is_running_fn():
+            if isinstance(failure_info, dict):
+                failure_info["reason"] = "stopped"
             return None
         return check_clipboard_changed(
             before_seq, before_text, pyperclip_module, get_seq_fn=get_seq_fn, allow_unchanged_text=allow_unchanged_text
@@ -2509,11 +2548,17 @@ def wait_for_clipboard_sequence_change(
 
     started = clock_fn()
     deadline = started + timeout
-    paste_retries_left = 4
+    paste_error_count = 0
+    last_paste_error = ""
+    seq_changed_seen = False
     while True:
         if is_running_fn is not None and not is_running_fn():
+            if isinstance(failure_info, dict):
+                failure_info["reason"] = "stopped"
             return None
         if is_foreground_fn is not None and not is_foreground_fn():
+            if isinstance(failure_info, dict):
+                failure_info["reason"] = "not-foreground"
             return None
         try:
             current_seq = get_seq_fn()
@@ -2522,6 +2567,7 @@ def wait_for_clipboard_sequence_change(
         except Exception:
             current_seq = None
         if current_seq is not None and current_seq != before_seq:
+            seq_changed_seen = True
             try:
                 result = check_clipboard_changed(
                     before_seq,
@@ -2532,18 +2578,35 @@ def wait_for_clipboard_sequence_change(
                 )
             except (TypeError, AttributeError, NameError):
                 raise
-            except Exception:
+            except Exception as paste_err:
+                paste_error_count += 1
+                last_paste_error = str(paste_err)
                 remaining = deadline - clock_fn()
-                if paste_retries_left <= 0 or remaining <= 0:
+                if paste_error_count > _CLIPBOARD_LOCK_MAX_RETRIES or remaining <= 0:
+                    if isinstance(failure_info, dict):
+                        failure_info.update({
+                            "reason": "clipboard-locked",
+                            "pasteErrors": paste_error_count,
+                            "lastError": last_paste_error,
+                            "seqChanged": True,
+                        })
                     return None
-                paste_retries_left -= 1
-                sleep_fn(min(max(step, 0.004), remaining))
+                backoff_idx = min(paste_error_count - 1, len(_CLIPBOARD_LOCK_BACKOFF_SCHEDULE) - 1)
+                backoff_wait = max(step, _CLIPBOARD_LOCK_BACKOFF_SCHEDULE[backoff_idx])
+                sleep_fn(min(backoff_wait, remaining))
                 continue
             if result is None:
                 # Windows EmptyClipboard() 会先于 SetClipboardData() 递增剪贴板序列号，
                 # 高频轮询若恰好读到空剪贴板窗口，必须继续等待至 deadline 而非立刻提前返回 None。
                 remaining = deadline - clock_fn()
                 if remaining <= 0:
+                    if isinstance(failure_info, dict):
+                        failure_info.update({
+                            "reason": "clipboard-locked" if paste_error_count > 0 else "clipboard-empty",
+                            "pasteErrors": paste_error_count,
+                            "lastError": last_paste_error,
+                            "seqChanged": True,
+                        })
                     return None
                 sleep_fn(min(max(step, 0.004), remaining))
                 continue
@@ -2553,6 +2616,13 @@ def wait_for_clipboard_sequence_change(
             return result
         remaining = deadline - clock_fn()
         if remaining <= 0:
+            if isinstance(failure_info, dict):
+                failure_info.update({
+                    "reason": "clipboard-locked" if paste_error_count > 0 else ("clipboard-empty" if seq_changed_seen else "sequence-unchanged"),
+                    "pasteErrors": paste_error_count,
+                    "lastError": last_paste_error,
+                    "seqChanged": seq_changed_seen,
+                })
             return None
         sleep_fn(min(step, remaining))
 

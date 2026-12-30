@@ -107,13 +107,13 @@ mod.read_clipboard_to_file = fake_copy
 mod.wait_for_parse_result = lambda _request_id=None: results.pop(0)
 recovered = mod.read_current_item()
 recovered_copies = len(copies)
-results[:] = [{"requestId": 1}, {"requestId": 2}, {"requestId": 3}]
+results[:] = [{"requestId": 1}, {"requestId": 2}, {"requestId": 3}, {"requestId": 4}]
 failed = mod.read_current_item()
 print(json.dumps({"recovered": recovered, "recoveredCopies": recovered_copies, "failed": failed, "copies": len(copies)}))
 `)
   assert.equal(result.recoveredCopies, 3)
   assert.equal(result.recovered.affixMatch, true)
-  assert.equal(result.copies, 6)
+  assert.equal(result.copies, 7)
   assert.equal(result.failed.errorCode, 'ITEM_PARSE_INCOMPLETE')
 })
 
@@ -436,7 +436,7 @@ mod.fatal_error_reason = None
 mod.release_all_keys = lambda: None
 mod.play_error_sound = lambda: None
 calls = []
-outcomes = ["unchanged", "unchanged", "unchanged"]
+outcomes = ["unchanged", "unchanged", "unchanged", "unchanged"]
 def fake_copy(allow_unchanged_text=False, **_kwargs):
     calls.append(bool(allow_unchanged_text))
     return outcomes.pop(0)
@@ -448,7 +448,7 @@ result = mod.read_current_item()
 print(json.dumps({"result": result, "calls": calls, "fatal": mod.fatal_error_reason}, ensure_ascii=False))
 `)
   assert.deepEqual(result.result, { unchanged: true })
-  assert.deepEqual(result.calls, [false, false, false])
+  assert.deepEqual(result.calls, [false, false, false, false])
   assert.equal(result.fatal, null)
 })
 
@@ -1802,15 +1802,19 @@ finally:
     map_mod.time.sleep = orig_sleep
     map_mod.click_mouse = orig_click
 
-# 4. 做装脚本 move_mouse 在 SetCursorPos 后同样触发 nudge_mouse_hover(x, y)
+# 4. 做装脚本 move_mouse 在移动后触发 nudge_mouse_hover(x, y)，且 force_hover=True 在原位执行 2px 微移唤醒
 craft_mod.is_running = True
 craft_mod.use_windows_api = True
 craft_mod._adaptive_hover_controller = None
 craft_mod.mouse_move_delay = 0.0
+craft_cursor = [100, 100]
 craft_nudge_calls = []
 craft_mod.require_game_foreground = lambda: True
-craft_mod.set_cursor_pos_windows_api = lambda x, y: True
-craft_mod.get_cursor_pos_windows_api = lambda: (320, 440)
+def fake_craft_set_cursor(x, y):
+    craft_cursor[0], craft_cursor[1] = x, y
+    return True
+craft_mod.set_cursor_pos_windows_api = fake_craft_set_cursor
+craft_mod.get_cursor_pos_windows_api = lambda: tuple(craft_cursor)
 craft_mod.nudge_mouse_hover = lambda x=None, y=None: (craft_nudge_calls.append((x, y)), True)[1]
 craft_moved = craft_mod.move_mouse(320, 440)
 
@@ -2440,4 +2444,362 @@ print(json.dumps({
   assert.ok(result.settle_after_ms > result.settle_before_ms, `重试脱困后必须单调抬升通货生效等待（${result.settle_before_ms}ms -> ${result.settle_after_ms}ms）`)
   assert.deepEqual(result.empty_scan, { empty: true })
   assert.equal(result.scan_right_clicks_added, 0, '初始扫包空复制绝不得触发右键')
+})
+
+test('Item 714 回归：物品制作高配零开销、单帧底线钳位、光标漂移回位、4 级恢复与通货格探活安全脱困双分支及洗图 had_retry 透传', () => {
+  const result = runPython(`
+import json
+import crafting_template as craft_mod
+import map_rolling_template as map_mod
+import poe_runtime_common as common
+
+def make_dummy_key():
+    class DummyKey:
+        ctrl = "ctrl"
+        shift = "shift"
+        alt = "alt"
+        shift_l = "shift_l"
+        shift_r = "shift_r"
+        ctrl_l = "ctrl_l"
+        ctrl_r = "ctrl_r"
+        alt_l = "alt_l"
+        alt_r = "alt_r"
+    return DummyKey
+
+# 1. 做装自动模式 60Hz 单帧底线钳位 + 异常阶梯物理脉宽放宽
+craft_mod.apply_runtime_config({
+    "serverId": "cn",
+    "language": "zh-CN",
+    "timing": {
+        "timingMode": "auto",
+        "operationDelayMs": 40,
+        "fixedTiming": {"modifierSettleMs": 10, "keyHoldMs": 10, "buttonHoldMs": 10, "releaseSettleMs": 5},
+        "adaptiveProfile": {"stableMoveDelayMs": 10, "emaCopyMs": 5},
+    },
+})
+craft_clamped_move_ms = round(craft_mod._adaptive_hover_controller.move_delay_ms, 1)
+craft_phys_l0 = [round(v * 1000, 1) for v in craft_mod._craft_auto_physical_timings(craft_mod._adaptive_hover_controller)]
+craft_mod._adaptive_hover_controller.record_anomaly("t1")
+craft_phys_l1 = [round(v * 1000, 1) for v in craft_mod._craft_auto_physical_timings(craft_mod._adaptive_hover_controller)]
+craft_mod._adaptive_hover_controller.record_anomaly("t2")
+craft_phys_l2 = [round(v * 1000, 1) for v in craft_mod._craft_auto_physical_timings(craft_mod._adaptive_hover_controller)]
+craft_mod._adaptive_hover_controller.record_anomaly("t3")
+craft_phys_l3 = [round(v * 1000, 1) for v in craft_mod._craft_auto_physical_timings(craft_mod._adaptive_hover_controller)]
+
+def run_craft_read_scenario(scenario):
+    craft_mod.apply_runtime_config({
+        "serverId": "cn",
+        "language": "zh-CN",
+        "timing": {
+            "timingMode": "auto",
+            "operationDelayMs": 40,
+            "fixedTiming": {"modifierSettleMs": 20, "keyHoldMs": 15, "buttonHoldMs": 15, "releaseSettleMs": 10},
+        },
+        "positions": {
+            "item": {"x": 500, "y": 600},
+            "currencies": {"chaos": {"x": 120, "y": 220}},
+        },
+    })
+    craft_mod.is_running = True
+    craft_mod.fatal_error_reason = None
+    craft_mod.use_windows_api = True
+    craft_mod._post_currency_settle_seconds = None
+    craft_mod.seen_item_texts.clear()
+    craft_mod.last_applied_currency_pos = {"x": 120, "y": 220, "currency": "chaos"}
+
+    settle_before = craft_mod.current_post_currency_settle_seconds()
+    cursor = [500, 600] if scenario != "drift_attempt0" else [535, 625]
+    clock = {"t": 0.0}
+    seq = {"n": 10}
+    clip_text = {"v": "OLD_ITEM"}
+    sleeps = []
+    set_cursor_calls = []
+    nudge_calls = []
+    right_clicks = []
+    observed_had_retry = []
+    observed_timeouts = []
+    copy_count_at_item = {"n": 0}
+    stuck_currency = {"active": scenario == "probe_stuck_and_clear"}
+
+    class DummyKb:
+        def press(self, key):
+            if key == "c":
+                pos = tuple(cursor)
+                if scenario == "fast_zero_anomaly":
+                    if pos == (500, 600):
+                        seq["n"] += 1
+                        clip_text["v"] = "物品类别: 戒指\\n稀 有 度: 稀有\\n高配秒读戒指"
+                elif scenario == "drift_attempt0":
+                    if pos == (500, 600):
+                        seq["n"] += 1
+                        clip_text["v"] = "物品类别: 戒指\\n稀 有 度: 稀有\\n回位成功戒指"
+                elif scenario == "probe_clean_no_right_click":
+                    if pos == (120, 220):
+                        seq["n"] += 1
+                        clip_text["v"] = "物品类别: 可堆叠通货\\n稀 有 度: 通货\\n混沌石\\n堆叠数量: 50/20"
+                    elif pos == (500, 600):
+                        copy_count_at_item["n"] += 1
+                        if copy_count_at_item["n"] >= 3:
+                            seq["n"] += 1
+                            clip_text["v"] = "物品类别: 戒指\\n稀 有 度: 稀有\\n探活无粘滞后恢复戒指"
+                elif scenario == "probe_stuck_and_clear":
+                    if not stuck_currency["active"] and pos == (500, 600):
+                        seq["n"] += 1
+                        clip_text["v"] = "物品类别: 戒指\\n稀 有 度: 稀有\\n右键通货格脱困成功戒指"
+                elif scenario == "attempt3_fallback":
+                    if pos == (120, 220):
+                        seq["n"] += 1
+                        clip_text["v"] = "物品类别: 可堆叠通货\\n稀 有 度: 通货\\n混沌石"
+                    elif pos == (500, 600):
+                        copy_count_at_item["n"] += 1
+                        if copy_count_at_item["n"] >= 4:
+                            seq["n"] += 1
+                            clip_text["v"] = "物品类别: 戒指\\n稀 有 度: 稀有\\n第4次保底恢复戒指"
+                elif scenario == "all_clipboard_locked":
+                    seq["n"] += 1
+                elif scenario == "all_no_response":
+                    pass
+        def release(self, _key):
+            pass
+
+    class FakeClip:
+        @staticmethod
+        def paste():
+            if scenario == "all_clipboard_locked":
+                raise OSError("OpenClipboard locked")
+            return clip_text["v"]
+
+    orig_sleep = craft_mod.time.sleep
+    orig_monotonic = craft_mod.time.monotonic
+    orig_seq = craft_mod.GetClipboardSequenceNumber
+    orig_clip = craft_mod.pyperclip
+    orig_kb = craft_mod.keyboard_controller
+    orig_key = craft_mod.Key
+    orig_fg = craft_mod.require_game_foreground
+    orig_get_pos = craft_mod.get_cursor_pos_windows_api
+    orig_set_pos = craft_mod.set_cursor_pos_windows_api
+    orig_nudge = craft_mod.nudge_mouse_hover
+    orig_click = craft_mod.click_mouse
+    orig_wait_seq = craft_mod.wait_for_clipboard_sequence_change
+    orig_wait_parse = craft_mod.wait_for_parse_result
+    orig_ensure_pipe = craft_mod._ensure_pipe_reader
+    orig_pipe_env = craft_mod.os.environ.get("POE_PARSE_TRANSPORT")
+
+    try:
+        craft_mod.os.environ["POE_PARSE_TRANSPORT"] = "pipe"
+        craft_mod._ensure_pipe_reader = lambda: None
+        def fake_sleep(s):
+            dt = max(0.0, float(s))
+            sleeps.append(round(dt * 1000, 1))
+            clock["t"] += dt
+        craft_mod.time.sleep = fake_sleep
+        craft_mod.time.monotonic = lambda: clock["t"]
+        craft_mod.GetClipboardSequenceNumber = lambda: seq["n"]
+        craft_mod.pyperclip = FakeClip
+        craft_mod.keyboard_controller = DummyKb()
+        craft_mod.Key = make_dummy_key()
+        craft_mod.require_game_foreground = lambda: True
+        craft_mod.get_cursor_pos_windows_api = lambda: tuple(cursor)
+        def fake_set(x, y):
+            set_cursor_calls.append((x, y))
+            cursor[0], cursor[1] = x, y
+            return True
+        craft_mod.set_cursor_pos_windows_api = fake_set
+        craft_mod.nudge_mouse_hover = lambda x=None, y=None: (nudge_calls.append((x, y)), True)[1]
+        def fake_click(button="left"):
+            if button == "right":
+                right_clicks.append(tuple(cursor))
+                if tuple(cursor) == (120, 220):
+                    stuck_currency["active"] = False
+            return True
+        craft_mod.click_mouse = fake_click
+        def wrapped_wait(*args, **kwargs):
+            if not craft_mod.__dict__.get("_clipboard_copy_probe_mode"):
+                observed_had_retry.append(bool(kwargs.get("had_retry", False)))
+                observed_timeouts.append(round(float(kwargs.get("timeout_seconds", 0.0)) * 1000, 1))
+            return common.wait_for_clipboard_sequence_change(*args, **kwargs)
+        craft_mod.wait_for_clipboard_sequence_change = wrapped_wait
+        craft_mod.wait_for_parse_result = lambda _req_id=None: {"rarity": "稀有", "name": clip_text["v"].splitlines()[-1]}
+
+        out = craft_mod.read_current_item()
+        return {
+            "out": out,
+            "set_cursor_calls": set_cursor_calls,
+            "nudge_calls": nudge_calls,
+            "right_clicks": right_clicks,
+            "observed_had_retry": observed_had_retry,
+            "observed_timeouts": observed_timeouts,
+            "settle_before_ms": round(settle_before * 1000, 1),
+            "settle_after_ms": round(craft_mod.current_post_currency_settle_seconds() * 1000, 1),
+            "anomalies": craft_mod._adaptive_hover_controller.anomaly_count,
+            "backoff_ms": round(craft_mod._adaptive_hover_controller.clipboard_timeout_backoff_ms, 1),
+            "sleeps": sleeps,
+        }
+    finally:
+        craft_mod.time.sleep = orig_sleep
+        craft_mod.time.monotonic = orig_monotonic
+        craft_mod.GetClipboardSequenceNumber = orig_seq
+        craft_mod.pyperclip = orig_clip
+        craft_mod.keyboard_controller = orig_kb
+        craft_mod.Key = orig_key
+        craft_mod.require_game_foreground = orig_fg
+        craft_mod.get_cursor_pos_windows_api = orig_get_pos
+        craft_mod.set_cursor_pos_windows_api = orig_set_pos
+        craft_mod.nudge_mouse_hover = orig_nudge
+        craft_mod.click_mouse = orig_click
+        craft_mod.wait_for_clipboard_sequence_change = orig_wait_seq
+        craft_mod.wait_for_parse_result = orig_wait_parse
+        craft_mod._ensure_pipe_reader = orig_ensure_pipe
+        if orig_pipe_env is None:
+            craft_mod.os.environ.pop("POE_PARSE_TRANSPORT", None)
+        else:
+            craft_mod.os.environ["POE_PARSE_TRANSPORT"] = orig_pipe_env
+
+# 2. 洗图协同：read_current_rolling_target 重试透传 had_retry=True，成功时不扣退避不推进连胜
+map_mod.apply_runtime_config({
+    "serverId": "cn",
+    "language": "zh-CN",
+    "timing": {"timingMode": "auto", "operationDelayMs": 40},
+})
+map_mod.is_running = True
+map_mod.fatal_error_reason = None
+map_mod.use_windows_api = True
+map_mod.map_config = {"targetKind": "atlas", "method": "chaos"}
+map_cursor = [500, 600]
+map_clock = {"t": 0.0}
+map_seq = {"n": 10}
+map_clip = {"v": "OLD_MAP"}
+map_had_retry_seen = []
+map_calls = {"n": 0}
+orig_m_sleep = map_mod.time.sleep
+orig_m_mono = map_mod.time.monotonic
+orig_m_seq = map_mod.GetClipboardSequenceNumber
+orig_m_clip = map_mod.pyperclip
+orig_m_kb = map_mod.keyboard_controller
+orig_m_key = map_mod.Key
+orig_m_fg = map_mod.require_game_foreground
+orig_m_gp = map_mod.get_cursor_pos_windows_api
+orig_m_sp = map_mod.set_cursor_pos_windows_api
+orig_m_nudge = map_mod.nudge_mouse_hover
+orig_m_ws = map_mod.wait_for_clipboard_sequence_change
+orig_m_wp = map_mod.wait_for_parse_result
+orig_m_ep = map_mod._ensure_pipe_reader
+orig_m_env = map_mod.os.environ.get("POE_PARSE_TRANSPORT")
+try:
+    map_mod.os.environ["POE_PARSE_TRANSPORT"] = "pipe"
+    map_mod._ensure_pipe_reader = lambda: None
+    map_mod.time.sleep = lambda s: map_clock.__setitem__("t", map_clock["t"] + max(0.0, float(s)))
+    map_mod.time.monotonic = lambda: map_clock["t"]
+    map_mod.GetClipboardSequenceNumber = lambda: map_seq["n"]
+    map_mod.pyperclip = type("C", (), {"paste": staticmethod(lambda: map_clip["v"])})
+    class MapKb:
+        def press(self, k):
+            if k == "c":
+                map_calls["n"] += 1
+                if map_calls["n"] >= 2:
+                    map_seq["n"] += 1
+                    map_clip["v"] = "物品类别: 异界地图\\n稀 有 度: 稀有\\n洗图重试恢复图"
+        def release(self, _k): pass
+    map_mod.keyboard_controller = MapKb()
+    map_mod.Key = make_dummy_key()
+    map_mod.require_game_foreground = lambda: True
+    map_mod.get_cursor_pos_windows_api = lambda: tuple(map_cursor)
+    map_mod.set_cursor_pos_windows_api = lambda x, y: (map_cursor.__setitem__(0, x), map_cursor.__setitem__(1, y), True)[2]
+    map_mod.nudge_mouse_hover = lambda *_a, **_kw: True
+    def map_wrapped_wait(*args, **kwargs):
+        map_had_retry_seen.append(bool(kwargs.get("had_retry", False)))
+        return common.wait_for_clipboard_sequence_change(*args, **kwargs)
+    map_mod.wait_for_clipboard_sequence_change = map_wrapped_wait
+    map_mod.wait_for_parse_result = lambda _req_id=None: {"category": "异界地图", "rarity": "稀有", "name": "洗图重试恢复图", "itemTier": 16}
+    map_res = map_mod.read_current_rolling_target(500, 600, attempts=3, currencies_to_verify=("chaos",))
+    map_backoff_after = round(map_mod._adaptive_hover_controller.clipboard_timeout_backoff_ms, 1)
+    map_streak_after = map_mod._adaptive_hover_controller.success_streak
+finally:
+    map_mod.time.sleep = orig_m_sleep
+    map_mod.time.monotonic = orig_m_mono
+    map_mod.GetClipboardSequenceNumber = orig_m_seq
+    map_mod.pyperclip = orig_m_clip
+    map_mod.keyboard_controller = orig_m_kb
+    map_mod.Key = orig_m_key
+    map_mod.require_game_foreground = orig_m_fg
+    map_mod.get_cursor_pos_windows_api = orig_m_gp
+    map_mod.set_cursor_pos_windows_api = orig_m_sp
+    map_mod.nudge_mouse_hover = orig_m_nudge
+    map_mod.wait_for_clipboard_sequence_change = orig_m_ws
+    map_mod.wait_for_parse_result = orig_m_wp
+    map_mod._ensure_pipe_reader = orig_m_ep
+    if orig_m_env is None:
+        map_mod.os.environ.pop("POE_PARSE_TRANSPORT", None)
+    else:
+        map_mod.os.environ["POE_PARSE_TRANSPORT"] = orig_m_env
+
+print(json.dumps({
+    "craft_clamped_move_ms": craft_clamped_move_ms,
+    "craft_phys_l0": craft_phys_l0,
+    "craft_phys_l1": craft_phys_l1,
+    "craft_phys_l2": craft_phys_l2,
+    "craft_phys_l3": craft_phys_l3,
+    "fast": run_craft_read_scenario("fast_zero_anomaly"),
+    "drift": run_craft_read_scenario("drift_attempt0"),
+    "probe_clean": run_craft_read_scenario("probe_clean_no_right_click"),
+    "probe_stuck": run_craft_read_scenario("probe_stuck_and_clear"),
+    "attempt3": run_craft_read_scenario("attempt3_fallback"),
+    "all_locked": run_craft_read_scenario("all_clipboard_locked"),
+    "all_no_resp": run_craft_read_scenario("all_no_response"),
+    "map_res": map_res,
+    "map_had_retry_seen": map_had_retry_seen,
+    "map_backoff_after": map_backoff_after,
+    "map_streak_after": map_streak_after,
+}, ensure_ascii=False))
+`)
+
+  // 1. 做装 60Hz 底线钳位 + 异常阶梯脉宽
+  assert.equal(result.craft_clamped_move_ms, 22, '做装历史 10ms 画像应被平滑钳位至 22ms')
+  assert.deepEqual(result.craft_phys_l0, [18, 18, 18, 18, 12])
+  assert.deepEqual(result.craft_phys_l1, [25, 24, 24, 20, 20])
+  assert.deepEqual(result.craft_phys_l2, [32, 34, 34, 26, 26])
+  assert.deepEqual(result.craft_phys_l3, [40, 44, 44, 32, 32])
+
+  // 2. 高配零异常路径：零多余移鼠、零退避、零异常、had_retry=False、不抬升生效等待
+  assert.equal(result.fast.out.name, '高配秒读戒指')
+  assert.deepEqual(result.fast.set_cursor_calls, [], '光标已在容差内时 Attempt 0 不得多余移动鼠标')
+  assert.deepEqual(result.fast.right_clicks, [])
+  assert.deepEqual(result.fast.observed_had_retry, [false])
+  assert.equal(result.fast.anomalies, 0)
+  assert.equal(result.fast.settle_after_ms, result.fast.settle_before_ms)
+
+  // 3. Attempt 0 光标漂移自动回位
+  assert.equal(result.drift.out.name, '回位成功戒指')
+  assert.deepEqual(result.drift.set_cursor_calls, [[500, 600]], '光标漂移出 2px 容差时 Attempt 0 应先自动回位')
+  assert.equal(result.drift.anomalies, 0)
+
+  // 4. Attempt 2 探活通货格分支 A：通货格复制成功 -> 绝不右键任何格子，回到目标格 force_hover 2px 微移后读出并上调生效等待
+  assert.equal(result.probe_clean.out.name, '探活无粘滞后恢复戒指')
+  assert.deepEqual(result.probe_clean.right_clicks, [], '通货格探活成功时绝不得右键装备格或通货格')
+  assert.ok(result.probe_clean.set_cursor_calls.some(([x, y]) => x === 498 && y === 600), '重试 force_hover 应触发 2px 格内微移')
+  assert.ok(result.probe_clean.set_cursor_calls.some(([x, y]) => x === 120 && y === 220), 'Attempt 2 应先移至通货格探活')
+  assert.deepEqual(result.probe_clean.observed_had_retry, [false, true, true])
+  assert.ok(result.probe_clean.observed_timeouts[1] >= 260 && result.probe_clean.observed_timeouts[2] >= 420)
+  assert.ok(result.probe_clean.settle_after_ms > result.probe_clean.settle_before_ms, '重试恢复成功后必须上调 wait_after_currency_apply')
+
+  // 5. Attempt 2 探活通货格分支 B：通货格亦无响应 -> 仅在通货格原位右键取消粘滞，绝不对装备格右键，回装备格读出
+  assert.equal(result.probe_stuck.out.name, '右键通货格脱困成功戒指')
+  assert.deepEqual(result.probe_stuck.right_clicks, [[120, 220]], '实锤粘滞后仅可在通货格原位右键安全取消，绝不可右键装备格')
+  assert.ok(result.probe_stuck.settle_after_ms > result.probe_stuck.settle_before_ms)
+
+  // 6. Attempt 3 最终保底（600ms 超时）恢复
+  assert.equal(result.attempt3.out.name, '第4次保底恢复戒指')
+  assert.deepEqual(result.attempt3.observed_had_retry, [false, true, true, true])
+  assert.ok(result.attempt3.observed_timeouts[3] >= 600, `Attempt 3 应使用 >=600ms 保底超时，实际 ${result.attempt3.observed_timeouts[3]}ms`)
+
+  // 7. 全部失败时清晰区分剪贴板占锁 vs 悬停/粘滞无响应，且剪贴板占锁时不误右键
+  assert.match(result.all_locked.out.error, /读取物品信息失败.*剪贴板持续被其他软件占用/)
+  assert.deepEqual(result.all_locked.right_clicks, [], '系统剪贴板被占锁时绝不得误触发右键脱困')
+  assert.match(result.all_no_resp.out.error, /读取物品信息失败.*未响应 Ctrl\+C/)
+
+  // 8. 洗图协同：重试透传 had_retry=True，成功不扣减退避且不推进连胜
+  assert.equal(result.map_res.name, '洗图重试恢复图')
+  assert.deepEqual(result.map_had_retry_seen, [false, true])
+  assert.ok(result.map_backoff_after >= 80, `洗图重试成功不应扣减退避，实际 ${result.map_backoff_after}ms`)
+  assert.equal(result.map_streak_after, 0, '洗图重试成功不应推进 success_streak')
 })
