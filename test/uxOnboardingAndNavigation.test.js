@@ -605,3 +605,29 @@ test('useFeatureModulesStore 排序严格同步侧边栏、重启持久化、新
   assert.deepEqual(restartedStore.enabledNavigationFeatures.map(item => item.id), fullDefaultOrder.filter(id => id !== 'map-tracker'))
   assert.equal('featureOrder' in readFeatureModuleState(storage), false)
 })
+
+test('Sidebar 隐藏原生滚动条、动态渐隐遮罩与居中对称性回归守卫', () => {
+  const sidebar = source('src/components/Layout/Sidebar.vue')
+
+  // 1. 保留滚轮滚动同时彻底隐藏原生滚动条
+  assert.match(sidebar, /overflow-y:\s*auto;/)
+  assert.match(sidebar, /scrollbar-width:\s*none;/)
+  assert.match(sidebar, /-ms-overflow-style:\s*none;/)
+  assert.match(sidebar, /&::-webkit-scrollbar\s*\{[\s\S]*?display:\s*none;[\s\S]*?width:\s*0;[\s\S]*?height:\s*0;/)
+
+  // 2. 动态监听 scroll + ResizeObserver 并维护 canScrollUp / canScrollDown，卸载时完整清理
+  assert.match(sidebar, /canScrollUp\.value\s*=\s*el\.scrollTop\s*>\s*SCROLL_EDGE_THRESHOLD/)
+  assert.match(sidebar, /canScrollDown\.value\s*=\s*el\.scrollTop\s*\+\s*el\.clientHeight\s*<\s*el\.scrollHeight\s*-\s*SCROLL_EDGE_THRESHOLD/)
+  assert.match(sidebar, /addEventListener\('scroll',\s*updateScrollFade,\s*\{\s*passive:\s*true\s*\}\)/)
+  assert.match(sidebar, /removeEventListener\('scroll',\s*updateScrollFade\)/)
+  assert.match(sidebar, /new ResizeObserver/)
+  assert.match(sidebar, /featuresResizeObserver\.disconnect\(\)/)
+
+  // 3. mask-image 覆盖仅下、仅上、上下同时三种滚动渐隐状态，深浅色共享透明渐变
+  assert.match(sidebar, /&\.can-scroll-down:not\(\.can-scroll-up\)/)
+  assert.match(sidebar, /&\.can-scroll-up:not\(\.can-scroll-down\)/)
+  assert.match(sidebar, /&\.can-scroll-up\.can-scroll-down/)
+  assert.match(sidebar, /-webkit-mask-image:\s*linear-gradient/)
+  assert.match(sidebar, /mask-image:\s*linear-gradient/)
+  assert.match(sidebar, /width:\s*100%;[\s\S]*?align-items:\s*center;[\s\S]*?justify-content:\s*center;/)
+})
