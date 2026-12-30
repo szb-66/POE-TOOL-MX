@@ -831,6 +831,28 @@ test('盲审 P0/P1/P2 全部攻击向量回归：禁止增幅黑名单误判、�
     '攻击附加 14 - 26 基础物理伤害 (implicit) — Unscalable Value'
   ].join('\n')), 'Heavy Arrow Quiver')
 
+  assert.equal(resolveBaseName(dict, [
+    '物品类别: 箭袋',
+    '稀 有 度: 稀有',
+    '猎鹰 之矢',
+    '重矢箭袋',
+    '--------',
+    '物品等级: 85',
+    '--------',
+    '攻击附加 1 - 4 基础物理伤害 (implicit) — 数值不可估量'
+  ].join('\n')), 'Heavy Quiver')
+
+  assert.equal(resolveBaseName(dict, [
+    '物品类别: 箭袋',
+    '稀 有 度: 稀有',
+    '猎鹰 之矢',
+    '重矢箭袋',
+    '--------',
+    '物品等级: 85',
+    '--------',
+    '攻击附加 14 - 26 基础物理伤害 (implicit) — 无法使用的值'
+  ].join('\n')), 'Heavy Arrow Quiver')
+
   // [P2-1] Stackable Currency / Corpses 与 monstervarieties 撞名时淘汰怪物候选
   const currencyMonsterDict = createLocalizationDictionary([
     ...entries,

@@ -153,7 +153,7 @@ function canonicalLabelOf(rawLabel, labels) {
   return labels.get(key) || String(rawLabel || '').trim()
 }
 
-export function extractObservedBaseFeatures(lines, { headerEnd, propertiesEnd, itemClass, rarity, labels, lookupState }) {
+export function extractObservedBaseFeatures(lines, { headerEnd, propertiesEnd, itemClass, rarity, labels, lookupState, stripFixedValue = stripFixedValueAnnotation }) {
   const armourDefences = new Set()
   const weapon = { physical: null, crit: null, aps: null }
   const requirements = { present: false, level: null, str: null, dex: null, int: null }
@@ -244,7 +244,7 @@ export function extractObservedBaseFeatures(lines, { headerEnd, propertiesEnd, i
   const untaggedImplicitLines = []
 
   for (let i = headerEnd + 1; i < lines.length; i++) {
-    const rawLine = stripFixedValueAnnotation(String(lines[i] || '')).trim().replace(/^##\s+/, '')
+    const rawLine = stripFixedValue(String(lines[i] || '')).trim().replace(/^##\s+/, '')
     if (!rawLine) continue
     if (/^-{3,}$/.test(rawLine)) {
       inRequirementsBlock = false

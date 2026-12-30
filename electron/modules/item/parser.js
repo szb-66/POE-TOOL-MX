@@ -2,6 +2,7 @@ import { isItemNoteLine, isUnidentifiedStateLine, normalizeItemTextLanguage } fr
 import { recoverGbkSignedCharMojibake } from '../../../shared/gbkMojibake.js'
 import { stripItemNameBasePrefixesWithMeta } from '../../../shared/itemNamePrefixes.js'
 import { stripItemNameDecorations } from '../../../shared/itemNameDecoration.js'
+import { stripFixedValueAnnotation } from '../../../shared/itemModifierText.js'
 import { enrichMapItemModTextAliases } from '../../../shared/mapAffixCnAliases.js'
 import { parseHeistMetadata } from './heist.js'
 import { parseLogbookMetadata } from './logbook.js'
@@ -390,12 +391,15 @@ export function parseItemInfo(clipboardText) {
     (/^(?:放入天赋树上配置好的|放置到天赋树上一个已配置的).+珠宝槽。增加的天赋跟珠宝范围无关。/.test(text) ||
       /^放置於天賦樹已配置的.+珠寶插槽中。附加的天賦點不與珠寶範圍互動。/.test(text) ||
       /^Place into an allocated .+ jewel socket on the Passive Skill Tree\./i.test(text))
-  const isIgnoredTextLine = (text) => ignorePatterns.some(pattern => text.includes(pattern)) ||
-    isItemNoteLine(text) ||
-    isClusterJewelDescriptionLine(text) ||
-    /^(?:Quality|品质|品質)\s*[（(][^（）()]+[）)]\s*[:：]/u.test(text) ||
-    /^(?:仅能使用|僅能使用|可通过限定通货调整|可透過限定通貨調整|无法被交易或修改属性|無法被交易或修改屬性)/.test(text) ||
-    /^(?:Right click (?:to|this)|Shift click to|Place (?:this|into)|Travel to this Map|Can only (?:be used|be modified|hold)|Modifiable (?:with limited currency|only with )|Cannot be traded or modified|You can only have|This item can be used)/.test(text)
+  const isIgnoredTextLine = (text) => {
+    const body = stripFixedValueAnnotation(text)
+    return ignorePatterns.some(pattern => body.includes(pattern)) ||
+      isItemNoteLine(body) ||
+      isClusterJewelDescriptionLine(body) ||
+      /^(?:Quality|品质|品質)\s*[（(][^（）()]+[）)]\s*[:：]/u.test(body) ||
+      /^(?:仅能使用|僅能使用|可通过限定通货调整|可透過限定通貨調整|无法被交易或修改属性|無法被交易或修改屬性)/.test(body) ||
+      /^(?:Right click (?:to|this)|Shift click to|Place (?:this|into)|Travel to this Map|Can only (?:be used|be modified|hold)|Modifiable (?:with limited currency|only with )|Cannot be traded or modified|You can only have|This item can be used)/.test(body)
+  }
   const isExplanationLine = (text) => /^[（(].*[）)]$/.test(text)
   const itemStateLines = new Set(['已腐化', '二次腐化', '二次汙染', '二次污染', 'Twice Corrupted', '未鉴定', '不可改变', '不可調整的', '已复制', '镜像复制', '已分裂', '分裂', '分化', '分裂物品',
     '分裂之物', '破裂之物', '破碎之物', '破裂物品', 'Fractured Item', '烫金传奇', '貼模傳奇', 'Foil Unique',

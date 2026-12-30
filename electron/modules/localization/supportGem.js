@@ -143,7 +143,7 @@ function expression(value, keys) {
 }
 
 /** Expand only verified support/skill/passive templates; the active trade catalog decides the English spelling. */
-export function createSupportGemResolver(entries = []) {
+export function createSupportGemResolver(entries = [], { stripFixedValue = stripFixedValueAnnotation } = {}) {
   const trusted = entries.filter(entry => entry && (nameTableForEntry(entry) || templateKeys(entry)) && verified(entry))
   const nameTables = new Map(['support', 'supportShort', 'skill', 'passive', 'citadel', 'elderGuardian', 'minionDoubling', 'ringRadius'].map(key => [key, new Map()]))
   const addAlias = (map, raw, canonical) => {
@@ -179,7 +179,7 @@ export function createSupportGemResolver(entries = []) {
   return {
     resolve(value, { catalog = null, type = 'explicit' } = {}) {
       if (!catalog) return null
-      const text = clean(stripFixedValueAnnotation(value))
+      const text = clean(stripFixedValue(value))
       const candidates = new Set()
       for (const { pattern, keys } of templates) {
         const match = text.match(pattern)

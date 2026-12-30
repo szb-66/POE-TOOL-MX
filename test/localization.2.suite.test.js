@@ -126,8 +126,16 @@ test('多行复合词缀的尾注不拆散参数或抹掉显示原文', () => {
 test('简繁英文固定值尾注均保留原文显示，并形成相同的官方过滤条件', async () => {
   const body = '你和 7.5 米范围内的友军伤害提高 50% — 数值不可调整'
   const alternatives = [body,
+    '你和 7.5 米范围内的友军伤害提高 50% — 数值不可估量',
+    '你和 7.5 米范围内的友军伤害提高 50% — 數值不可估量',
+    '你和 7.5 米范围内的友军伤害提高 50% — 數值不可調整',
+    '你和 7.5 米范围内的友军伤害提高 50% — 无法使用的值',
+    '你和 7.5 米范围内的友军伤害提高 50% – 数值不可估量',
+    '你和 7.5 米范围内的友军伤害提高 50%—数值不可估量',
+    '你和 7.5 米范围内的友军伤害提高 50% - 数值不可估量',
     '你跟 7.5 公尺內的友方增加 50% 傷害 — 無法使用的值',
-    'You and Allies within 7.5 metres gain 50% increased Damage — Unscalable Value']
+    'You and Allies within 7.5 metres gain 50% increased Damage — Unscalable Value',
+    'You and Allies within 7.5 metres gain 50% increased Damage - Unscalable Value']
   let expected
   for (const original of alternatives) {
     const { service, searches } = fixture()
@@ -136,6 +144,64 @@ test('简繁英文固定值尾注均保留原文显示，并形成相同的官�
     if (expected) assert.deepEqual(searches[0], expected)
     else expected = searches[0]
   }
+})
+
+test('ClientStrings.DescriptionLabelFixedValueStat 嵌套富文本与客户端动态译文生效且未签名条目不可绕过', () => {
+  const rawFixedEn = '<italic>{<rgb(170,170,170)>{ — Unscalable Value}}'
+  const rawFixedHash = createHash('sha256').update(rawFixedEn).digest('hex')
+  const flaskEn = 'Mana Recovery occurs instantly at the end of Effect'
+  const flaskBaseEn = 'Eternal Mana Flask'
+  const baseEntries = [
+    { kind: 'dat', table: 'baseitemtypes', id: 'Metadata/Items/Flasks/FlaskMana12', field: 'Name',
+      en: flaskBaseEn, cn: '不朽魔力药剂', tw: '不朽魔力藥劑', sourceHash: createHash('sha256').update(flaskBaseEn).digest('hex') },
+    { kind: 'stat', table: 'stat_descriptions', id: 'flask_mana_recovery_at_end', field: 'variant:0',
+      en: flaskEn, cn: '魔力回复会在效果结束时立即开始', tw: '效果結束時，立即觸發魔力恢復',
+      sourceHash: createHash('sha256').update(flaskEn).digest('hex') },
+    { kind: 'dat', table: 'clientstrings', id: 'DescriptionLabelFixedValueStat', field: 'Text',
+      en: rawFixedEn, cn: '<italic>{<rgb(170,170,170)>{ — 数值不可调整}}',
+      tw: '<italic>{<rgb(170,170,170)>{ — 無法使用的值}}',
+      client: '<italic>{<rgb(170,170,170)>{ — 固定不可缩放值}}',
+      sourceHash: rawFixedHash }
+  ]
+  const resolver = createLocalizationDictionary(baseEntries)
+  const makeFlask = (modLine) => [
+    '物品类别: 魔力药剂',
+    '稀有度: 魔法',
+    '不朽魔力药剂',
+    '--------',
+    '物品等级: 85',
+    '--------',
+    '{ 前缀属性 "预兆的" (等阶：1) — 魔力 }',
+    modLine
+  ].join('\n')
+
+  for (const modLine of [
+    '魔力回复会在效果结束时立即开始 — 数值不可估量',
+    '魔力回复会在效果结束时立即开始 — 数值不可调整',
+    '魔力回复会在效果结束时立即开始 — 无法使用的值',
+    '魔力回复会在效果结束时立即开始 — 固定不可缩放值',
+    '效果結束時，立即觸發魔力恢復 — 無法使用的值',
+    '魔力回复会在效果结束时立即开始 - Unscalable Value'
+  ]) {
+    const resolved = resolver.resolve(makeFlask(modLine))
+    assert.ok(resolved.text.includes(flaskEn), `应还原为英文词缀: ${modLine}`)
+    assert.ok(!resolved.text.includes('不可估量') && !resolved.text.includes('不可缩放值'))
+    assert.ok(resolved.lineMappings.some(pair => pair.original === modLine && pair.canonical === flaskEn))
+  }
+
+  // 未签名或被篡改的 DescriptionLabelFixedValueStat 不能注入任意尾注
+  const untrustedEntries = baseEntries.map(entry => entry.id === 'DescriptionLabelFixedValueStat'
+    ? { ...entry, sourceHash: undefined, client: '<italic>{<rgb(170,170,170)>{ — 伪造尾注}}' }
+    : entry)
+  const untrustedResolver = createLocalizationDictionary(untrustedEntries)
+  assert.throws(
+    () => untrustedResolver.resolve(makeFlask('魔力回复会在效果结束时立即开始 — 伪造尾注')),
+    error => error.code === 'LOCALIZATION_UNRESOLVED'
+  )
+  assert.throws(
+    () => resolver.resolve(makeFlask(' — 数值不可估量')),
+    error => error.code === 'LOCALIZATION_UNRESOLVED'
+  )
 })
 
 test('秽生模板仅作用于传奇名称，未知名称、错底材或不可信模板均不能发查询', async () => {

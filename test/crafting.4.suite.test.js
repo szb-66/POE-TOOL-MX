@@ -473,7 +473,19 @@ test('词缀联想包含星团珠宝核心天赋（其中 1 个增加的天赋�
     true
   )
   assert.equal(
+    matchAffixes({ modifiers: [{ text: '其中 1 个增加的天赋为复兴 — 数值不可估量', tier: 1 }] }, [{ requiredAffixes: [cnCondition] }]).isMatch,
+    true
+  )
+  assert.equal(
+    matchAffixes({ modifiers: [{ text: '其中 1 个增加的天赋为复兴 — 无法使用的值', tier: 1 }] }, [{ requiredAffixes: [cnCondition] }]).isMatch,
+    true
+  )
+  assert.equal(
     matchAffixes({ modifiers: [{ text: '1 Added Passive Skill is Renewal — Unscalable Value', tier: 1 }] }, [{ requiredAffixes: [cnCondition] }]).isMatch,
+    true
+  )
+  assert.equal(
+    matchAffixes({ modifiers: [{ text: '1 Added Passive Skill is Renewal - Unscalable Value', tier: 1 }] }, [{ requiredAffixes: [cnCondition] }]).isMatch,
     true
   )
 
@@ -513,6 +525,50 @@ test('词缀联想包含星团珠宝核心天赋（其中 1 个增加的天赋�
 
   const cnResolved = cnRepo.resolveCrossServerConditions({ affixConditions: [intEnglishCondition] })
   assert.equal(cnResolved.affixConditions[0].effectPattern, '其中 1 个增加的天赋为复兴')
+})
+
+test('国际服物品制作解析带“— 数值不可估量”魔力药剂词缀不再触发汉化解析失败且词缀可匹配', () => {
+  const entries = [
+    { kind: 'dat', table: 'baseitemtypes', id: 'Metadata/Items/Flasks/FlaskMana12', field: 'Name', en: 'Eternal Mana Flask', cn: '不朽魔力药剂', tw: '不朽魔力藥劑' },
+    { kind: 'dat', table: 'mods', id: 'FlaskManaRecoveryAtEnd', field: 'Name', en: 'Foreboding', cn: '预兆的', tw: '預兆的' },
+    { kind: 'stat', table: 'stat_descriptions', id: 'flask_recovery_amount_+%_end_instant', field: 'variant:0',
+      en: '{0}% increased Amount Recovered\nMana Recovery occurs instantly at the end of Effect',
+      cn: '回复量提高 {0}%\n魔力回复会在效果结束时立即开始',
+      tw: '恢復量增加 {0}%\n效果結束時，立即觸發魔力恢復' }
+  ]
+  const runtime = new LocalizationRuntime({
+    serverId: 'international',
+    entries: () => entries,
+    revision: () => 'rev-flask-unscalable'
+  })
+  const flaskText = [
+    '物品类别: 魔力药剂',
+    '稀有度: 魔法',
+    '预兆的不朽魔力药剂',
+    '--------',
+    '物品等级: 85',
+    '--------',
+    '{ 前缀属性 "预兆的" (等阶：1) — 魔力 }',
+    '回复量提高 66%',
+    '魔力回复会在效果结束时立即开始 — 数值不可估量'
+  ].join('\n')
+
+  const parsed = runtime.parseItem(flaskText, 'rev-flask-unscalable')
+  assert.equal(parsed.rarity, '魔法')
+  assert.equal(parsed.baseName, 'Eternal Mana Flask')
+  assert.ok(parsed.canonicalText.includes('Mana Recovery occurs instantly at the end of Effect'))
+  assert.ok(!parsed.canonicalText.includes('数值不可估量'))
+  assert.equal(
+    matchAffixes(parsed, [{
+      requiredAffixes: [{
+        kind: 'catalog',
+        effectPattern: '回复量提高 #%\n魔力回复会在效果结束时立即开始',
+        canonicalPattern: '#% increased Amount Recovered\nMana Recovery occurs instantly at the end of Effect',
+        minTier: 1
+      }]
+    }]).isMatch,
+    true
+  )
 })
 })()
 

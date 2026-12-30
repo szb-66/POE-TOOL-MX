@@ -4,7 +4,11 @@ import { ATLAS_MAP_CLASS_ALIASES, canonicalAtlasMapClass } from '../../../shared
 import { isItemNoteLine, parseUnidentifiedTier } from '../../../shared/itemTextLanguage.js'
 import { createItemStructureResolver } from './itemStructure.js'
 import { sameGuaranteedChanceFamily, sameStatPluralFamily, sameStatPresenceFamily, signedVariantMultiplier, statNumber, statVariantApplies } from './statVariants.js'
-import { stripFixedValueAnnotation } from '../../../shared/itemModifierText.js'
+import {
+  createFixedValueAnnotationStripper,
+  extractFixedValueAnnotationLabel,
+  stripFixedValueAnnotation
+} from '../../../shared/itemModifierText.js'
 import { createUniqueNameResolver } from './uniqueName.js'
 import { createSupportGemResolver } from './supportGem.js'
 import { splitVisceraName, visceraNameTemplates } from './viscera.js'
@@ -32,10 +36,16 @@ const displayText = value => {
   const str = String(value || '')
   if (!str) return ''
   if (!str.includes('\\') && !str.includes('[') && !str.includes('<')) return str
-  return str.replace(/\\r\\n|\\n/g, '\n').replace(/\\r/g, '\n')
+  let text = str.replace(/\\r\\n|\\n/g, '\n').replace(/\\r/g, '\n')
     .replace(/\[([^\]|]+)\|([^\]]*)\]/g, '$2').replace(/\[([^\]]+)\]/g, '$1')
-    .replace(/<[^<>]+>\{\{([^{}]*)\}\}/g, '$1')
-    .replace(/<[^<>]+>\{([^{}]*)\}/g, '$1')
+  for (let pass = 0; pass < 4 && text.includes('<') && text.includes('{'); pass++) {
+    const next = text
+      .replace(/<[^<>]+>\{\{([^{}]*)\}\}/g, '$1')
+      .replace(/<[^<>]+>\{([^{}]*)\}/g, '$1')
+    if (next === text) break
+    text = next
+  }
+  return text
 }
 export const visibleText = value => {
   const rendered = displayText(value)
@@ -232,8 +242,8 @@ function numberValues(match, tokens) {
 
 const KNOWN_HEADER_BRACKET_RE = /[【\[]\s*((?:前[缀綴]|[后後][缀綴]|基底|[隐隱]式|固定|工[艺藝]|附魔|破碎|破裂|分裂|[传傳]奇|[隐隱]匿|影匿|加密|制[作]|製作)(?:[属屬]性|[词詞][缀綴])?|T\d+)\s*[】\]]/giu
 
-const countBilingualNumbers = value => {
-  const cleaned = stripFixedValueAnnotation(String(value || ''))
+const countBilingualNumbers = (value, stripFixed = stripFixedValueAnnotation) => {
+  const cleaned = stripFixed(String(value || ''))
     .replace(/[（(][+-]?\d+(?:\.\d+)?\s*[-–—]\s*[+-]?\d+(?:\.\d+)?[）)]/g, '')
   return (cleaned.match(/[+-]?\d+(?:\.\d+)?/g) || []).length
 }
@@ -416,9 +426,18 @@ export function createLocalizationDictionary(entries = []) {
   const modifierNames = new Set(validated.filter(entry => entry.kind === 'dat' && entry.field === 'Name' &&
     /(?:^|[/\\])mods(?:\.datc?64)?$/i.test(entry.table))
     .flatMap(entry => withSimplifiedTw(entry, entry.en, entry.cn, entry.tw)).map(value => compact(displayText(value))))
+  const fixedValueAnnotationLabels = [...new Set(validated
+    .filter(entry => entry.kind === 'dat' && /^clientstrings(?:\.datc?64)?$/i.test(entry.table) &&
+      entry.id === 'DescriptionLabelFixedValueStat' && entry.field === 'Text' &&
+      Boolean(entry.sourceHash) &&
+      extractFixedValueAnnotationLabel(visibleText(entry.en)).toLowerCase() === 'unscalable value')
+    .flatMap(entry => withSimplifiedTw(entry, entry.en, entry.cn, entry.tw))
+    .map(value => extractFixedValueAnnotationLabel(visibleText(value)))
+    .filter(Boolean))]
+  const stripFixedValue = createFixedValueAnnotationStripper(fixedValueAnnotationLabels)
   const structure = createItemStructureResolver(validated,{visibleText,translate:(...args)=>translate(...args),failure,simplify:fastSimplify})
   const uniqueName = createUniqueNameResolver(validated)
-  const supportGem = createSupportGemResolver(validated)
+  const supportGem = createSupportGemResolver(validated, { stripFixedValue })
   const visceraNames = visceraNameTemplates(validated)
   const itemNamePrefixes = itemNamePrefixTemplates(validated)
   const alternateQualityLabels = new Set(validated
@@ -449,8 +468,11 @@ export function createLocalizationDictionary(entries = []) {
   const isDeprecatedNamedDatEntry = entry => entry.kind === 'dat' && entry.field === 'Name' &&
     /(?:^|[/\\])(?:baseitemtypes|deepwaterrooms)(?:\.datc?64)?$/i.test(entry.table) &&
     /^\[(?:DO NOT USE|DNT|UNUSED)\]/i.test(String(entry.en || '').trim())
+  const isFixedValueAnnotationEntry = entry => entry.kind === 'dat' &&
+    /^clientstrings(?:\.datc?64)?$/i.test(entry.table) &&
+    entry.id === 'DescriptionLabelFixedValueStat' && entry.field === 'Text'
   const displayed = validated.flatMap(entry => {
-    if (isDeprecatedNamedDatEntry(entry)) return []
+    if (isDeprecatedNamedDatEntry(entry) || isFixedValueAnnotationEntry(entry)) return []
     const normalized = {
       ...entry,
       en: visibleText(entry.en),
@@ -1139,7 +1161,7 @@ export function createLocalizationDictionary(entries = []) {
           start = index + 1
         }
       }
-      const canonical = value => normalizeStatSigns ? tradeStatText(stripFixedValueAnnotation(value), catalog, statType) : value
+      const canonical = value => normalizeStatSigns ? tradeStatText(stripFixedValue(value), catalog, statType) : value
       const localized = cjk.test(projected.join('\n'))
       const resolveItemClassName = (rawClass, headerLines = []) => {
         const direct = canonicalAtlasMapClass(rawClass) || lookupCategory(rawClass)
@@ -1241,7 +1263,7 @@ export function createLocalizationDictionary(entries = []) {
       }
       const knownLabels = new Set([...labels.values(),...structure.canonicalFields])
       const originalLines = [...input]
-      for (let index = headerEnd + 1; index < input.length; index++) input[index] = stripFixedValueAnnotation(input[index])
+      for (let index = headerEnd + 1; index < input.length; index++) input[index] = stripFixedValue(input[index])
       const rarityField = input.slice(0, headerEnd).map(line => line.match(/^([^:：]+)[:：]\s*(.*)$/))
         .find(field => field && (lookupLabel(field[1]) || field[1]) === 'Rarity')
       const unique = rarityField && (lookupRarity(rarityField[2]) || rarityField[2]) === 'Unique'
@@ -1282,8 +1304,8 @@ export function createLocalizationDictionary(entries = []) {
         const hits = []
         for (const { english: candidate, chinese } of pairs) {
           if (!chinese || hits.includes(candidate)) continue
-          if (countBilingualNumbers(candidate) !== countBilingualNumbers(chinese)) continue
-          const cleanCandidate = stripFixedValueAnnotation(candidate)
+          if (countBilingualNumbers(candidate, stripFixedValue) !== countBilingualNumbers(chinese, stripFixedValue)) continue
+          const cleanCandidate = stripFixedValue(candidate)
           let verified = false
           const literalRows = abstractRows.get(abstractTemplate(cleanCandidate)) || []
           if (literalRows.some(entry => entry.kind === 'stat' && compact(entry.en) === cleanCandidate)) {
@@ -1327,7 +1349,8 @@ export function createLocalizationDictionary(entries = []) {
         itemClass,
         rarity: rarityValue,
         labels,
-        lookupState
+        lookupState,
+        stripFixedValue
       }))
       const translateImplicitCandidates = line => {
         try {
@@ -1520,7 +1543,7 @@ export function createLocalizationDictionary(entries = []) {
         if (structured) return structured
         const suffixAliases = { '固定': 'implicit', '隐式': 'implicit', '隱式': 'implicit', '工艺': 'crafted', '工藝': 'crafted', '附魔': 'enchant', '破碎': 'fractured', '破裂': 'fractured', '增幅': 'augmented', '未满足': 'unmet', '未滿足': 'unmet', '宝石': 'gem', '寶石': 'gem', '珠宝': 'jewel', '珠寶': 'jewel', 'gem': 'gem', 'jewel': 'jewel' }
         const suffix = line.match(/\s*([（(](implicit|crafted|enchant|fractured|augmented|unmet|gem|jewel|固定|隐式|隱式|工艺|工藝|附魔|破碎|破裂|增幅|未满足|未滿足|宝石|寶石|珠宝|珠寶)[）)])$/i)
-        const body = suffix ? line.slice(0, suffix.index) : line
+        const body = suffix ? stripFixedValue(line.slice(0, suffix.index)) : line
         const tail = suffix ? ` (${suffixAliases[suffix[2]] || suffix[2]})` : ''
         const label = body.match(/^([^:：]+)[:：]\s*(.*)$/u)
         if (label) {

@@ -795,6 +795,28 @@ test('魔法药剂从完整名称恢复官方底材后生成查询', () => {
   assert.equal(selectedFilters.length, 1)
   assert.equal(selectedFilters[0].id, 'explicit.stat_4003593289')
   assert.equal(selectedFilters[0].value.min, 12)
+
+  // 同类魔力药剂词缀附带 — 数值不可估量 / — 无法使用的值 / - Unscalable Value 时均与 — 数值不可调整一致解析
+  for (const suffix of [' — 数值不可估量', ' — 數值不可估量', ' — 无法使用的值', ' - 数值不可估量', ' - Unscalable Value']) {
+    const variantItem = parseItemInfo([
+      '物品类别: 魔力药剂',
+      '稀 有 度: 魔法',
+      '预兆的自由之不朽魔力药剂',
+      '--------',
+      '物品等级: 85',
+      '--------',
+      '{ 前缀属性 "预兆的" (等阶：1) — 魔力 }',
+      '回复量提高 66%',
+      `魔力回复会在效果结束时立即开始${suffix}`
+    ].join('\n'))
+    const variantModel = createPriceCheckModel(variantItem, catalog, { initialSelection: 'none' })
+    assert.deepEqual(variantModel.unknownStats, [], `不应产生未识别词缀: ${suffix}`)
+    assert.deepEqual(
+      variantModel.stats.map(({ id }) => id),
+      ['explicit.stat_700317374', 'explicit.stat_4204954479'],
+      `应准确解析魔力回复词缀: ${suffix}`
+    )
+  }
 })
 
 test('目录底材补全选择最长后缀且无法匹配时保留原身份', () => {
