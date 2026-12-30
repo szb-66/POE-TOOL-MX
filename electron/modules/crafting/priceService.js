@@ -1,8 +1,17 @@
+import { readFileSync } from 'node:fs'
 import { mkdir, readFile, writeFile, rm } from 'node:fs/promises'
 import path from 'node:path'
 import { FEEDBACK_CONFIG } from '../feedback/config.js'
 import { isChallengeCurrencyIsolatedLeague } from '../../../shared/leagueScope.js'
+import {
+  CLASSIC_INFLUENCE_KEYS,
+  buildBaseItemKey,
+  normalizeClassicInfluences,
+  parseBaseItemKey,
+  slugifyBaseTypeEn
+} from '../../../shared/stashValuation.js'
 import { cnPriceSnapshotUrl } from '../cnPriceDb/cnPriceDbProvider.js'
+import { mergeCrowdsourcedMaps } from '../cnPriceDb/crowdsourcedPriceProvider.js'
 import { PoeNinjaPriceProvider } from '../stashValuation/priceProvider.js'
 import { parsePoeNinjaLeagues, pickDefaultInternationalLeague } from '../faustus/internationalDcRate.js'
 import { normalizePriceRecord, stableCraftingId } from './model.js'
@@ -13,6 +22,215 @@ import {
   resolveCraftingResource,
   resolveCraftingResourceId
 } from './resourceCatalog.js'
+
+const CLASSIC_INFLUENCE_SET = new Set(CLASSIC_INFLUENCE_KEYS)
+const BASE_NAMES_CN_URL = new URL('../../assets/crafting-base-names-cn.json', import.meta.url)
+const CJK_RE = /[\u3400-\u9fff]/u
+const HAS_LATIN_RE = /[A-Za-z]/
+
+let cachedCnToEnBaseMap = null
+
+function loadCnToEnBaseNameMap() {
+  if (cachedCnToEnBaseMap) return cachedCnToEnBaseMap
+  const map = new Map()
+  try {
+    const raw = JSON.parse(readFileSync(BASE_NAMES_CN_URL, 'utf8'))
+    for (const [enName, cnName] of Object.entries(raw?.byEnName || {})) {
+      const cnKey = String(cnName || '').trim()
+      if (cnKey && enName && !map.has(cnKey)) {
+        map.set(cnKey, enName)
+      }
+    }
+    for (const [sourceId, cnName] of Object.entries(raw?.bySourceId || {})) {
+      const cnKey = String(cnName || '').trim()
+      if (cnKey && sourceId && !map.has(cnKey)) {
+        let decoded = sourceId
+        try { decoded = decodeURIComponent(sourceId) } catch { /* ignore */ }
+        map.set(cnKey, decoded.replace(/_/g, ' '))
+      }
+    }
+  } catch {
+    // ignore missing asset
+  }
+  cachedCnToEnBaseMap = map
+  return cachedCnToEnBaseMap
+}
+
+export function extractBaseNamesFromDatasetBase(base) {
+  if (!base || typeof base !== 'object') {
+    return { baseTypeEn: '', baseTypeCn: '', sourceId: '' }
+  }
+  const rawName = String(base.name || '').trim()
+  const rawDisplay = String(base.displayName || '').trim()
+  const rawSourceId = String(base.sourceId || '').trim()
+
+  let baseTypeEn = ''
+  if (rawName && HAS_LATIN_RE.test(rawName) && !CJK_RE.test(rawName)) {
+    baseTypeEn = rawName
+  } else if (rawSourceId && HAS_LATIN_RE.test(rawSourceId)) {
+    let decoded = rawSourceId
+    try { decoded = decodeURIComponent(rawSourceId) } catch { /* ignore */ }
+    baseTypeEn = decoded.replace(/_/g, ' ')
+  }
+
+  let baseTypeCn = ''
+  if (rawDisplay && CJK_RE.test(rawDisplay)) {
+    baseTypeCn = rawDisplay
+  } else if (rawName && CJK_RE.test(rawName)) {
+    baseTypeCn = rawName
+  }
+
+  return { baseTypeEn, baseTypeCn, sourceId: rawSourceId }
+}
+
+export function formatPricingSnapshotWarning({ serverId = 'cn', baseCostIncluded = false } = {}) {
+  if (baseCostIncluded) {
+    return serverId === 'international'
+      ? '国际服耗材价格来自 poe.ninja 当前赛季快照，仅供参考；底材参考价已自动计入。'
+      : '国服通货价格来自清洗后的浮士德盘口快照，仅供参考；底材参考价已自动计入。'
+  }
+  return serverId === 'international'
+    ? '国际服耗材价格来自 poe.ninja 当前赛季快照，仅供参考；底材成本单独计算。'
+    : '国服通货价格来自清洗后的浮士德盘口快照，仅供参考；底材成本未计入。'
+}
+
+function normalizeBaseLookupSpec({
+  baseTypeEn = '',
+  baseTypeCn = '',
+  sourceId = '',
+  itemLevel = 84,
+  influences = [],
+  variant = null,
+  fractured = false,
+  synthesized = false,
+  split = false
+} = {}) {
+  if (fractured || synthesized || split) return null
+  if (variant && typeof variant === 'object') {
+    const kind = String(variant.kind || '').trim().toLowerCase()
+    if (kind === 'fractured' || kind === 'synthesized' || kind === 'eldritch') return null
+    if (variant.fracturedTierId || variant.fractured || variant.synthesized || variant.split) return null
+    if (Array.isArray(variant.implicits) && variant.implicits.length > 0) return null
+  }
+
+  const rawInfList = []
+  const appendRawInfs = (src) => {
+    if (Array.isArray(src)) {
+      for (const item of src) {
+        const s = String(item || '').trim().toLowerCase()
+        if (s) rawInfList.push(s)
+      }
+    } else if (typeof src === 'string' && src.trim()) {
+      for (const part of src.split(/[+/,\s]+/)) {
+        const s = part.trim().toLowerCase()
+        if (s) rawInfList.push(s)
+      }
+    }
+  }
+  appendRawInfs(influences)
+  if (variant && typeof variant === 'object') {
+    appendRawInfs(variant.influences)
+  }
+
+  // Any non-classic influence (e.g. eldritch / synthesized / fractured) disqualifies standard base pricing
+  for (const inf of rawInfList) {
+    if (!CLASSIC_INFLUENCE_SET.has(inf)) return null
+  }
+  const normalizedInfs = normalizeClassicInfluences(rawInfList)
+  // Dual-influenced bases must NEVER use single-influence/normal base prices
+  if (normalizedInfs.length > 1) return null
+
+  const ilvl = Math.trunc(Number(itemLevel))
+  if (!Number.isFinite(ilvl) || ilvl < 84) return null
+  const ilvlTiers = ilvl >= 86 ? [86, 84] : [84]
+
+  let resolvedEn = String(baseTypeEn || '').trim()
+  const rawCn = String(baseTypeCn || '').trim()
+  if (!resolvedEn || CJK_RE.test(resolvedEn)) {
+    const src = String(sourceId || '').trim()
+    if (src && HAS_LATIN_RE.test(src)) {
+      let decoded = src
+      try { decoded = decodeURIComponent(src) } catch { /* ignore */ }
+      resolvedEn = decoded.replace(/_/g, ' ')
+    } else if (rawCn || (resolvedEn && CJK_RE.test(resolvedEn))) {
+      const lookupCn = rawCn || resolvedEn
+      const mapped = loadCnToEnBaseNameMap().get(lookupCn)
+      if (mapped) resolvedEn = mapped
+    }
+  }
+
+  const slug = resolvedEn && !CJK_RE.test(resolvedEn) ? slugifyBaseTypeEn(resolvedEn) : ''
+  const candidateKeys = []
+  if (slug) {
+    for (const tierIlvl of ilvlTiers) {
+      const key = buildBaseItemKey({
+        baseTypeEn: resolvedEn,
+        minIlvl: tierIlvl,
+        influences: normalizedInfs
+      })
+      if (key) candidateKeys.push({ tierIlvl, key })
+    }
+  }
+
+  return {
+    baseTypeEn: resolvedEn,
+    baseTypeCn: rawCn,
+    slug,
+    itemLevel: ilvl,
+    ilvl,
+    ilvlTiers,
+    influences: normalizedInfs,
+    influencesSig: normalizedInfs.join('+'),
+    candidateKeys
+  }
+}
+
+export function lookupBaseCostFromMap(baseSpec = {}, { overrides = {}, basePrices = {}, dcRate = null } = {}) {
+  const spec = Array.isArray(baseSpec?.candidateKeys) ? baseSpec : normalizeBaseLookupSpec(baseSpec)
+  if (!spec) return null
+
+  const toDivine = (chaos) => (Number(dcRate) > 0 ? Number((chaos / Number(dcRate)).toFixed(4)) : null)
+
+  // 1. User manual overrides ALWAYS take highest priority
+  const normalizedOverrides = normalizePriceOverrides(overrides)
+  for (const { tierIlvl, key } of spec.candidateKeys) {
+    const ov = Number(normalizedOverrides[key])
+    if (Number.isFinite(ov) && ov > 0) {
+      return {
+        itemKey: key,
+        chaosValue: Number(ov.toFixed(4)),
+        divineValue: toDivine(ov),
+        confidence: 'override',
+        source: 'override',
+        updatedAt: '',
+        matchedIlvl: tierIlvl,
+        influences: spec.influences
+      }
+    }
+  }
+
+  // 2. Pre-indexed basePrices map
+  if (basePrices && typeof basePrices === 'object') {
+    for (const { tierIlvl, key } of spec.candidateKeys) {
+      const raw = basePrices[key]
+      if (!raw) continue
+      const chaosVal = typeof raw === 'object' ? Number(raw.chaosValue ?? raw.chaos) : Number(raw)
+      if (!Number.isFinite(chaosVal) || chaosVal <= 0) continue
+      return {
+        itemKey: key,
+        chaosValue: Number(chaosVal.toFixed(4)),
+        divineValue: (typeof raw === 'object' && Number(raw.divineValue) > 0) ? Number(raw.divineValue) : toDivine(chaosVal),
+        confidence: (typeof raw === 'object' && raw.confidence) ? String(raw.confidence) : 'crowdsourced',
+        source: (typeof raw === 'object' && raw.source) ? String(raw.source) : 'crowdsourced:base',
+        updatedAt: (typeof raw === 'object' && raw.updatedAt) ? String(raw.updatedAt) : '',
+        matchedIlvl: tierIlvl,
+        influences: spec.influences
+      }
+    }
+  }
+
+  return null
+}
 
 const CACHE_TTL_MS = 60 * 60 * 1000
 const STALE_MS = 24 * 60 * 60 * 1000
@@ -624,7 +842,7 @@ export function appendVendorFallbackRecords(convertedRecords = [], overrides = {
   return list
 }
 
-export function estimateResources(resources, prices, overrides = {}) {
+export function estimateResources(resources, prices, overrides = {}, options = {}) {
   const converted = convertPricesToChaos(prices, overrides)
   const byId = new Map()
   for (const record of converted) {
@@ -646,11 +864,61 @@ export function estimateResources(resources, prices, overrides = {}) {
     if (!price?.valid) return { ...resource, chaosValue: null, subtotalChaos: null, valid: false, reason: price?.reason || '没有公开价格或本地覆盖' }
     return { ...resource, chaosValue: price.chaosValue, subtotalChaos: resource.amount * price.chaosValue, valid: true, source: price.source }
   })
+
+  let resolvedBaseChaos = 0
+  let resolvedBaseSource = ''
+  let resolvedBaseKey = ''
+  let resolvedBaseLabel = String(
+    options?.baseName
+    || options?.baseSpec?.baseTypeCn
+    || options?.baseSpec?.baseTypeEn
+    || '底材'
+  ).trim()
+
+  const explicitBaseChaos = Number(options?.baseCostChaos)
+  if (Number.isFinite(explicitBaseChaos) && explicitBaseChaos > 0) {
+    resolvedBaseChaos = Number(explicitBaseChaos.toFixed(4))
+    resolvedBaseSource = String(options?.baseCostSource || 'override')
+    resolvedBaseKey = String(options?.baseItemKey || 'base:item')
+  } else if (options?.baseSpec && typeof options.baseSpec === 'object') {
+    const hit = typeof options.lookupBaseCost === 'function'
+      ? options.lookupBaseCost(options.baseSpec)
+      : lookupBaseCostFromMap(options.baseSpec, {
+          overrides,
+          basePrices: options.basePrices || {}
+        })
+    if (hit && Number(hit.chaosValue) > 0) {
+      resolvedBaseChaos = Number(hit.chaosValue)
+      resolvedBaseSource = String(hit.source || 'crowdsourced:base')
+      resolvedBaseKey = String(hit.itemKey || 'base:item')
+    }
+  }
+
+  if (resolvedBaseChaos > 0) {
+    details.push({
+      resourceId: resolvedBaseKey || 'base:item',
+      resourceName: resolvedBaseLabel,
+      amount: 1,
+      chaosValue: resolvedBaseChaos,
+      subtotalChaos: resolvedBaseChaos,
+      valid: true,
+      source: resolvedBaseSource,
+      isBaseCost: true
+    })
+  }
+
   const invalid = details.filter((entry) => !entry.valid)
-  return { valid: invalid.length === 0, totalChaos: invalid.length ? null : details.reduce((sum, entry) => sum + entry.subtotalChaos, 0), details, reasons: invalid.map((entry) => `${entry.resourceName || entry.resourceId}：${entry.reason}`), baseCostChaos: 0 }
+  return {
+    valid: invalid.length === 0,
+    totalChaos: invalid.length ? null : details.reduce((sum, entry) => sum + entry.subtotalChaos, 0),
+    details,
+    reasons: invalid.map((entry) => `${entry.resourceName || entry.resourceId}：${entry.reason}`),
+    baseCostChaos: resolvedBaseChaos,
+    ...(resolvedBaseSource ? { baseCostSource: resolvedBaseSource } : {})
+  }
 }
 
-export function buildPlanPricingContext(snapshot = {}) {
+export function buildPlanPricingContext(snapshot = {}, { lookupBaseCost = null, basePrices = null } = {}) {
   const rawPriceMap = {}
   const rawPriceSources = {}
   let hasUsableMarket = false
@@ -690,7 +958,48 @@ export function buildPlanPricingContext(snapshot = {}) {
   const dcRate = Number(snapshot?.dcRate) > 0
     ? Number(snapshot.dcRate)
     : (Number(priceMap['currency:divine']) > 0 ? Number(priceMap['currency:divine']) : null)
-  return { priceMap, priceSources, dcRate }
+
+  const resolvedBasePrices = {}
+  const ingestBaseMap = (mapObj) => {
+    if (!mapObj || typeof mapObj !== 'object') return
+    for (const [key, entry] of Object.entries(mapObj)) {
+      if (!String(key).startsWith('base:')) continue
+      const chaosVal = typeof entry === 'object' ? Number(entry?.chaosValue ?? entry?.chaos) : Number(entry)
+      if (!Number.isFinite(chaosVal) || chaosVal <= 0) continue
+      resolvedBasePrices[key] = typeof entry === 'object'
+        ? { ...entry, itemKey: entry.itemKey || key, chaosValue: Number(chaosVal.toFixed(4)) }
+        : { itemKey: key, chaosValue: Number(chaosVal.toFixed(4)), source: 'crowdsourced:base', confidence: 'crowdsourced' }
+    }
+  }
+  ingestBaseMap(snapshot?.basePrices)
+  ingestBaseMap(basePrices)
+  for (const [key, val] of Object.entries(normalizedOverrides)) {
+    if (!key.startsWith('base:')) continue
+    const num = Number(val)
+    if (Number.isFinite(num) && num > 0) {
+      resolvedBasePrices[key] = {
+        itemKey: key,
+        chaosValue: Number(num.toFixed(4)),
+        divineValue: dcRate ? Number((num / dcRate).toFixed(4)) : null,
+        confidence: 'override',
+        source: 'override',
+        updatedAt: ''
+      }
+    }
+  }
+
+  const resolveBaseCost = (baseSpec = {}) => {
+    if (typeof lookupBaseCost === 'function') {
+      return lookupBaseCost(baseSpec)
+    }
+    return lookupBaseCostFromMap(baseSpec, {
+      overrides: normalizedOverrides,
+      basePrices: resolvedBasePrices,
+      dcRate
+    })
+  }
+
+  return { priceMap, priceSources, dcRate, basePrices: resolvedBasePrices, resolveBaseCost }
 }
 
 export class CraftingPriceService {
@@ -699,6 +1008,7 @@ export class CraftingPriceService {
     fetchImpl = fetch,
     cnPriceDbProvider = null,
     poeNinjaPriceProvider = null,
+    crowdsourcedPriceProvider = null,
     priceCheckService = null,
     server = null,
     getLeague = () => '',
@@ -713,6 +1023,7 @@ export class CraftingPriceService {
     this.fetchImpl = fetchImpl
     this.cnPriceDbProvider = cnPriceDbProvider
     this.poeNinjaPriceProvider = poeNinjaPriceProvider
+    this.crowdsourcedPriceProvider = crowdsourcedPriceProvider
     this.priceCheckService = priceCheckService
     this.defaultPoeNinjaProvider = null
     this.server = server
@@ -743,10 +1054,248 @@ export class CraftingPriceService {
     if (provider) this.poeNinjaPriceProvider = provider
   }
 
+  setCrowdsourcedPriceProvider(provider) {
+    if (provider !== undefined) {
+      this.crowdsourcedPriceProvider = provider
+    }
+  }
+
   setPriceCheckService(priceCheckService) {
     if (priceCheckService !== undefined) {
       this.priceCheckService = priceCheckService
     }
+  }
+
+  _readPoeNinjaCatalogSync(league = '') {
+    const provider = this.poeNinjaPriceProvider || this.defaultPoeNinjaProvider
+    if (!provider) return null
+    const mem = provider.memoryCache
+    if (mem instanceof Map && mem.size > 0) {
+      if (league && mem.has(league)) return mem.get(league)
+      return [...mem.values()][0] || null
+    }
+    if (typeof provider.getCachedCatalogSync === 'function') {
+      return provider.getCachedCatalogSync(league) || null
+    }
+    return null
+  }
+
+  _readCrowdsourcedItemsSync(league = '') {
+    const mode = this.serverMode()
+    const targetLeague = this.resolveLeague(league) || this.lastLeague || ''
+    let fromProvider = {}
+    if (this.crowdsourcedPriceProvider && typeof this.crowdsourcedPriceProvider.getCachedLeagueItemsSync === 'function') {
+      const providerRealm = this.crowdsourcedPriceProvider.realm
+      if (!providerRealm || providerRealm === mode) {
+        try {
+          const sync = this.crowdsourcedPriceProvider.getCachedLeagueItemsSync(targetLeague)
+          if (sync?.itemsByKey && typeof sync.itemsByKey === 'object') {
+            fromProvider = sync.itemsByKey
+          }
+        } catch {
+          fromProvider = {}
+        }
+      }
+    }
+    if (mode === 'cn') {
+      const cnCatalog = typeof this.cnPriceDbProvider?.getCachedCatalogSync === 'function'
+        ? this.cnPriceDbProvider.getCachedCatalogSync(targetLeague)
+        : null
+      const fromCnCatalog = cnCatalog?.crowdsourcedByKey && typeof cnCatalog.crowdsourcedByKey === 'object'
+        ? cnCatalog.crowdsourcedByKey
+        : {}
+      return mergeCrowdsourcedMaps(fromProvider, fromCnCatalog)
+    }
+    return mergeCrowdsourcedMaps(fromProvider, {})
+  }
+
+  _collectBasePricesSync(league = '', dcRate = null) {
+    const mode = this.serverMode()
+    const targetLeague = this.resolveLeague(league) || this.lastLeague || ''
+    const out = {}
+    const toDivine = (chaos) => (Number(dcRate) > 0 ? Number((chaos / Number(dcRate)).toFixed(4)) : null)
+
+    if (mode === 'international') {
+      const catalog = this._readPoeNinjaCatalogSync(targetLeague)
+      const basesIdx = catalog?.indexes?.bases
+      if (basesIdx && typeof basesIdx === 'object') {
+        for (const entries of Object.values(basesIdx)) {
+          if (!Array.isArray(entries)) continue
+          for (const entry of entries) {
+            const key = String(entry?.itemKey || '')
+            const chaosVal = Number(entry?.chaosValue)
+            if (!key.startsWith('base:') || !(Number.isFinite(chaosVal) && chaosVal > 0)) continue
+            out[key] = {
+              itemKey: key,
+              chaosValue: Number(chaosVal.toFixed(4)),
+              divineValue: toDivine(chaosVal),
+              confidence: entry.lowConfidence ? 'low' : 'poe.ninja',
+              source: 'poe.ninja:base',
+              updatedAt: String(catalog.updatedAt || '')
+            }
+          }
+        }
+      }
+    }
+
+    const crowdItems = this._readCrowdsourcedItemsSync(targetLeague)
+    for (const [key, entry] of Object.entries(crowdItems)) {
+      if (!key.startsWith('base:')) continue
+      const chaosVal = Number(entry?.chaosValue)
+      if (!Number.isFinite(chaosVal) || chaosVal <= 0) continue
+      if (mode === 'international' && out[key]) continue
+      out[key] = {
+        itemKey: key,
+        chaosValue: Number(chaosVal.toFixed(4)),
+        divineValue: Number(entry.divineValue) > 0 ? Number(entry.divineValue) : toDivine(chaosVal),
+        confidence: String(entry.confidence || 'crowdsourced'),
+        source: 'crowdsourced:base',
+        updatedAt: String(entry.updatedAt || '')
+      }
+    }
+
+    const normalizedOverrides = normalizePriceOverrides(this.overrides)
+    for (const [key, val] of Object.entries(normalizedOverrides)) {
+      if (!key.startsWith('base:')) continue
+      const chaosVal = Number(val)
+      if (!Number.isFinite(chaosVal) || chaosVal <= 0) continue
+      out[key] = {
+        itemKey: key,
+        chaosValue: Number(chaosVal.toFixed(4)),
+        divineValue: toDivine(chaosVal),
+        confidence: 'override',
+        source: 'override',
+        updatedAt: ''
+      }
+    }
+    return out
+  }
+
+  /**
+   * 0ms synchronous high-value base cost lookup reusing Item 707 `base:*` keys.
+   * - Only supports clean (0 influence) and single classic influence bases at ilvl >= 84.
+   * - Returns `null` for fractured / synthesized / split / dual-influence / low-ilvl bases.
+   * - For ilvl >= 86, tries `ilvl86` first and falls back to `ilvl84`.
+   * - User manual `overrides['base:...']` ALWAYS take highest priority.
+   */
+  lookupBaseCost({
+    baseTypeEn = '',
+    baseTypeCn = '',
+    sourceId = '',
+    itemLevel = 84,
+    influences = [],
+    variant = null,
+    fractured = false,
+    synthesized = false,
+    split = false,
+    league = ''
+  } = {}) {
+    const spec = normalizeBaseLookupSpec({
+      baseTypeEn,
+      baseTypeCn,
+      sourceId,
+      itemLevel,
+      influences,
+      variant,
+      fractured,
+      synthesized,
+      split
+    })
+    if (!spec) return null
+
+    const mode = this.serverMode()
+    const targetLeague = this.resolveLeague(league) || this.lastLeague || ''
+    const manualDivine = resolveOverrideValue(this.overrides, 'currency:divine')
+    const dcRate = manualDivine > 0
+      ? manualDivine
+      : (Number(this.lastDcRate) > 0
+          ? Number(this.lastDcRate)
+          : (findBenchmark(this.records, 'currency:divine', ['神圣石', 'Divine Orb'], this.now()) || null))
+    const toDivine = (chaos) => (Number(dcRate) > 0 ? Number((chaos / Number(dcRate)).toFixed(4)) : null)
+
+    // 1. User manual overrides ALWAYS take highest priority
+    const overrideHit = lookupBaseCostFromMap(spec, {
+      overrides: this.overrides,
+      basePrices: {},
+      dcRate
+    })
+    if (overrideHit) return overrideHit
+
+    // 2. International server: check poe.ninja BaseType catalog first, then international crowdsourced
+    if (mode === 'international') {
+      const catalog = this._readPoeNinjaCatalogSync(targetLeague)
+      const basesList = spec.slug ? catalog?.indexes?.bases?.[spec.slug] : null
+      if (Array.isArray(basesList) && basesList.length > 0) {
+        for (const tierIlvl of spec.ilvlTiers) {
+          const hit = basesList.find((entry) => {
+            if (!entry || !(Number(entry.chaosValue) > 0)) return false
+            if (Math.trunc(Number(entry.levelRequired)) !== tierIlvl) return false
+            const entryInfs = normalizeClassicInfluences(entry.influences || [])
+            return entryInfs.join('+') === spec.influencesSig
+          })
+          if (hit) {
+            const chaosValue = Number(Number(hit.chaosValue).toFixed(4))
+            return {
+              itemKey: hit.itemKey || buildBaseItemKey({ baseTypeEn: spec.baseTypeEn, minIlvl: tierIlvl, influences: spec.influences }),
+              chaosValue,
+              divineValue: toDivine(chaosValue),
+              confidence: hit.lowConfidence ? 'low' : 'poe.ninja',
+              source: 'poe.ninja:base',
+              updatedAt: String(catalog.updatedAt || ''),
+              matchedIlvl: tierIlvl,
+              influences: spec.influences
+            }
+          }
+        }
+      }
+    }
+
+    // 3. Crowdsourced `base:*` lookup (realm-isolated; CN merges crowdsourcedPriceProvider + cnPriceDb.crowdsourcedByKey)
+    const crowdItems = this._readCrowdsourcedItemsSync(targetLeague)
+    for (const { tierIlvl, key } of spec.candidateKeys) {
+      const entry = crowdItems[key]
+      const chaosVal = Number(entry?.chaosValue)
+      if (!entry || !Number.isFinite(chaosVal) || chaosVal <= 0) continue
+      return {
+        itemKey: entry.itemKey || key,
+        chaosValue: Number(chaosVal.toFixed(4)),
+        divineValue: Number(entry.divineValue) > 0 ? Number(entry.divineValue) : toDivine(chaosVal),
+        confidence: String(entry.confidence || 'crowdsourced'),
+        source: 'crowdsourced:base',
+        updatedAt: String(entry.updatedAt || ''),
+        matchedIlvl: tierIlvl,
+        influences: spec.influences
+      }
+    }
+
+    // Fallback: match by CN base name when English baseType was unavailable
+    if (spec.baseTypeCn) {
+      const targetCn = spec.baseTypeCn.replace(/\s+/g, '')
+      for (const tierIlvl of spec.ilvlTiers) {
+        for (const entry of Object.values(crowdItems)) {
+          if (!entry || !String(entry.itemKey || '').startsWith('base:')) continue
+          const chaosVal = Number(entry.chaosValue)
+          if (!Number.isFinite(chaosVal) || chaosVal <= 0) continue
+          const parsed = parseBaseItemKey(entry.itemKey)
+          if (!parsed || parsed.minIlvl !== tierIlvl || parsed.influencesSig !== spec.influencesSig) continue
+          const entryCn = String(entry.nameZh || '').replace(/\s+/g, '')
+          if (entryCn && (entryCn === targetCn || entryCn.startsWith(`${targetCn}(`) || entryCn.startsWith(`${targetCn}（`))) {
+            return {
+              itemKey: entry.itemKey,
+              chaosValue: Number(chaosVal.toFixed(4)),
+              divineValue: Number(entry.divineValue) > 0 ? Number(entry.divineValue) : toDivine(chaosVal),
+              confidence: String(entry.confidence || 'crowdsourced'),
+              source: 'crowdsourced:base',
+              updatedAt: String(entry.updatedAt || ''),
+              matchedIlvl: tierIlvl,
+              influences: spec.influences
+            }
+          }
+        }
+      }
+    }
+
+    return null
   }
 
   _resolvePoeNinjaProvider() {
@@ -1183,7 +1732,7 @@ export class CraftingPriceService {
     return null
   }
 
-  getSnapshot({ league = '', forceIsolated = false } = {}) {
+  getSnapshot({ league = '', forceIsolated = false, baseCostIncluded = false } = {}) {
     const serverId = this.serverMode()
     const targetLeague = this.resolveLeague(league) || (serverId === 'international' ? this.lastLeague : '')
     const isolated = forceIsolated || this.isIsolatedLeague(targetLeague) ||
@@ -1204,14 +1753,16 @@ export class CraftingPriceService {
             warning: ''
           }
         })
+      const isolatedDcRate = this._resolveEffectiveDcRate([], true)
       return {
         fetchedAt: 0,
         serverId,
         isolated: true,
         league: targetLeague,
-        dcRate: this._resolveEffectiveDcRate([], true),
+        dcRate: isolatedDcRate,
         records: overrideRecords,
         overrides: { ...normalizedOverrides },
+        basePrices: this._collectBasePricesSync(targetLeague, isolatedDcRate),
         overrideAnomalies: [],
         warning: `当前赛季「${targetLeague || '非标准挑战区'}」不套用挑战赛季浮士德通货行情，仅使用本地手动覆盖价格。`
       }
@@ -1221,18 +1772,19 @@ export class CraftingPriceService {
     const baseConvertedRecords = convertPricesToChaos(relevant, normalizedOverrides, nowTs)
     const convertedRecords = appendVendorFallbackRecords(baseConvertedRecords, normalizedOverrides, { serverId })
     const overrideAnomalies = detectPriceOverrideAnomalies(relevant, normalizedOverrides, { now: nowTs })
+    const effectiveDcRate = this._resolveEffectiveDcRate(convertedRecords, false)
+    const basePrices = this._collectBasePricesSync(targetLeague, effectiveDcRate)
     return {
       fetchedAt: this.fetchedAt,
       serverId,
       isolated: false,
       league: targetLeague,
-      dcRate: this._resolveEffectiveDcRate(convertedRecords, false),
+      dcRate: effectiveDcRate,
       records: convertedRecords,
       overrides: { ...normalizedOverrides },
+      basePrices,
       overrideAnomalies,
-      warning: serverId === 'international'
-        ? '国际服耗材价格来自 poe.ninja 当前赛季快照，仅供参考；底材成本单独计算。'
-        : '国服通货价格来自清洗后的浮士德盘口快照，仅供参考；底材成本未计入。'
+      warning: formatPricingSnapshotWarning({ serverId, baseCostIncluded })
     }
   }
 }

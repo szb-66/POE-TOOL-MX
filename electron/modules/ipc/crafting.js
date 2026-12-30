@@ -1,5 +1,9 @@
 import { createRequire } from 'node:module'
-import { buildPlanPricingContext } from '../crafting/priceService.js'
+import {
+  buildPlanPricingContext,
+  extractBaseNamesFromDatasetBase,
+  formatPricingSnapshotWarning
+} from '../crafting/priceService.js'
 import {
   safeId,
   safeQuery,
@@ -345,6 +349,17 @@ export function registerCraftingHandlers(service, { ipcMain: injectedIpcMain } =
     const dataset = service.repository.getDataset()
     const locCtx = service._localizationContext?.() || null
     let displayOverrides = null
+    let autoBaseCostHit = null
+    let effectiveBaseCostChaos = 0
+    let effectiveBaseCostSource = ''
+    let mergedBaseCostOverrides = request && typeof request === 'object' && request.baseCostOverrides && typeof request.baseCostOverrides === 'object'
+      ? {
+          ...request.baseCostOverrides,
+          influencedBaseByInfluence: { ...(request.baseCostOverrides.influencedBaseByInfluence || {}) },
+          influencedBasePriceSourceByInfluence: { ...(request.baseCostOverrides.influencedBasePriceSourceByInfluence || {}) }
+        }
+      : null
+
     if (request && typeof request === 'object' && request.baseId) {
       const targetBase = (dataset?.bases || []).find((b) => b.id === request.baseId)
       const translatedBase = targetBase && locCtx?.translateBaseName
@@ -353,7 +368,62 @@ export function registerCraftingHandlers(service, { ipcMain: injectedIpcMain } =
       if (translatedBase) {
         displayOverrides = { baseName: translatedBase }
       }
+
+      const manualBaseCostChaos = Number(request.baseCostChaos)
+      const hasManualBaseCost = Number.isFinite(manualBaseCostChaos) && manualBaseCostChaos > 0
+      const reqVariant = request.variant && typeof request.variant === 'object' ? request.variant : null
+      const reqInfluences = Array.isArray(reqVariant?.influences) ? reqVariant.influences : []
+      const singleInf = reqInfluences.length === 1 ? String(reqInfluences[0] || '').trim().toLowerCase() : ''
+      const manualOverrideChaos = singleInf
+        ? Number(request.baseCostOverrides?.influencedBaseByInfluence?.[singleInf])
+        : Number(request.baseCostOverrides?.cleanBaseChaos)
+      const hasManualOverrideForVariant = Number.isFinite(manualOverrideChaos) && manualOverrideChaos > 0
+
+      if (hasManualBaseCost) {
+        effectiveBaseCostChaos = manualBaseCostChaos
+        effectiveBaseCostSource = String(request.baseCostSource || 'override')
+      } else if (hasManualOverrideForVariant) {
+        effectiveBaseCostChaos = manualOverrideChaos
+        effectiveBaseCostSource = String(request.baseCostSource || 'override')
+      } else if (targetBase && typeof service.prices?.lookupBaseCost === 'function') {
+        const { baseTypeEn, baseTypeCn, sourceId } = extractBaseNamesFromDatasetBase(targetBase)
+        autoBaseCostHit = service.prices.lookupBaseCost({
+          baseTypeEn,
+          baseTypeCn: translatedBase || baseTypeCn,
+          sourceId,
+          itemLevel: Number(request.itemLevel) || 84,
+          influences: reqInfluences,
+          variant: reqVariant,
+          league: String(request.league || snapshot.league || '').trim()
+        })
+        if (autoBaseCostHit && Number(autoBaseCostHit.chaosValue) > 0) {
+          effectiveBaseCostChaos = autoBaseCostHit.chaosValue
+          effectiveBaseCostSource = autoBaseCostHit.source
+          if (!mergedBaseCostOverrides) {
+            mergedBaseCostOverrides = {
+              influencedBaseByInfluence: {},
+              influencedBasePriceSourceByInfluence: {}
+            }
+          }
+          if (autoBaseCostHit.influences?.length === 1) {
+            const inf = autoBaseCostHit.influences[0]
+            mergedBaseCostOverrides.influencedBaseByInfluence[inf] = autoBaseCostHit.chaosValue
+            mergedBaseCostOverrides.influencedBasePriceSourceByInfluence[inf] = autoBaseCostHit.source
+          } else {
+            mergedBaseCostOverrides.cleanBaseChaos = autoBaseCostHit.chaosValue
+            mergedBaseCostOverrides.cleanBasePriceSource = autoBaseCostHit.source
+          }
+        }
+      }
     }
+
+    const baseCostIncluded = effectiveBaseCostChaos > 0
+    const baseCostNotice = baseCostIncluded ? '底材参考价已自动计入' : '底材成本未计入'
+    const priceWarning = formatPricingSnapshotWarning({
+      serverId: snapshot.serverId,
+      baseCostIncluded
+    })
+
     const sanitizedPools = request && typeof request === 'object'
       ? sanitizeTargetPoolsPayload(request.targetPools)
       : undefined
@@ -367,7 +437,12 @@ export function registerCraftingHandlers(service, { ipcMain: injectedIpcMain } =
           ...(request.valueMode !== undefined ? { valueMode: Boolean(request.valueMode) } : {}),
           ...(sanitizedTargets !== undefined ? { explicitTargets: sanitizedTargets } : {}),
           ...(sanitizedPools !== undefined ? { targetPools: sanitizedPools } : {}),
-          ...(displayOverrides ? { displayOverrides } : {})
+          ...(displayOverrides ? { displayOverrides } : {}),
+          ...(mergedBaseCostOverrides ? { baseCostOverrides: mergedBaseCostOverrides } : {}),
+          ...(baseCostIncluded ? { baseCostChaos: effectiveBaseCostChaos, baseCostSource: effectiveBaseCostSource } : {}),
+          ...(autoBaseCostHit?.itemKey ? { baseCostItemKey: autoBaseCostHit.itemKey } : {}),
+          baseCostNotice,
+          priceWarning
         }
       : request
     const onDemandBeastIds = typeof service.resolveOnDemandBeastResourceIds === 'function'
@@ -413,12 +488,22 @@ export function registerCraftingHandlers(service, { ipcMain: injectedIpcMain } =
         ...safePlanOptions(options),
         dcRate,
         priceSources,
+        baseCostChaos: effectiveBaseCostChaos,
+        baseCostSource: effectiveBaseCostSource,
+        baseCostNotice,
+        priceWarning,
         ...(displayOverrides ? { displayOverrides } : {})
       },
       prepareRequest,
       onEvent: (message) => { if (senderAlive(event.sender)) event.sender.send('crafting-plan-event', message) }
     })
-    return { taskId }
+    return {
+      taskId,
+      baseCostChaos: effectiveBaseCostChaos,
+      baseCostSource: effectiveBaseCostSource,
+      baseCostNotice,
+      priceWarning
+    }
   })
   ipcMain.handle('crafting-cancel-plan', (_event, taskId) => ({ success: service.tasks.cancel(safeId(taskId)) }))
 }

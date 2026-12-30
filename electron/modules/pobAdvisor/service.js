@@ -76,6 +76,7 @@ export class PobAdvisorService extends EventEmitter {
     craftingService = null,
     cnPriceDbProvider = null,
     poeNinjaPriceProvider = null,
+    crowdsourcedPriceProvider = null,
     internationalDcRateService = null,
     stashValuationService = null,
     auth,
@@ -120,12 +121,14 @@ export class PobAdvisorService extends EventEmitter {
           serverId: server?.id || 'cn'
         })
       : null)
+    this.crowdsourcedPriceProvider = crowdsourcedPriceProvider || null
     this.costEstimator = new CostEstimator({
       server,
       priceCheckService,
       craftingService,
       cnPriceDbProvider,
       poeNinjaPriceProvider,
+      crowdsourcedPriceProvider: this.crowdsourcedPriceProvider,
       internationalDcRateService,
       stashValuationService,
       getLeague: () => this.session?.league || ''
@@ -135,7 +138,8 @@ export class PobAdvisorService extends EventEmitter {
       priceCheckService,
       auth,
       server,
-      costEstimator: this.costEstimator
+      costEstimator: this.costEstimator,
+      crowdsourcedPriceProvider: this.crowdsourcedPriceProvider
     })
     this.aiExplainer = new AiExplainerService({ userData })
     this.session = null

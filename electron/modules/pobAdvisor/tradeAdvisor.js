@@ -29,6 +29,33 @@ const UNIQUE_MAX_CANDIDATES = 5
 
 const ELDRITCH_SLOTS = new Set(['Helmet', 'Body Armour', 'Gloves', 'Boots'])
 const SUPPRESSION_CAPABLE_SLOTS = new Set(['Helmet', 'Body Armour', 'Gloves', 'Boots', 'Weapon 2'])
+const SIX_LINK_CAPABLE_ITEM_TYPES = new Set([
+  'Body Armour',
+  'Bow',
+  'Staff',
+  'Warstaff',
+  'Two Handed Sword',
+  'Two Handed Axe',
+  'Two Handed Mace'
+])
+
+function doesSlotNeedSixLink(slotName, slotInfo, slotWeightEntry, snapshot) {
+  const raw = String(slotInfo?.raw || '')
+  const socketsMatch = raw.match(/^Sockets:\s*(.+)$/im)
+  if (socketsMatch) {
+    const groups = socketsMatch[1].trim().split(/\s+/)
+    const has6L = groups.some((g) => g.split('-').filter(Boolean).length >= 6)
+    if (has6L) return true
+  }
+  const skills = Array.isArray(snapshot?.skills) ? snapshot.skills : []
+  const slotGroups = skills.filter((g) => g && g.enabled !== false && g.slot === slotName)
+  if (slotGroups.length > 0) {
+    return slotGroups.some((g) => (g.gems || []).filter((gem) => gem && gem.enabled !== false).length >= 6)
+  }
+  if (socketsMatch) return false
+  const itemType = slotInfo?.itemType || slotWeightEntry?.itemType || ''
+  return slotName === 'Body Armour' || SIX_LINK_CAPABLE_ITEM_TYPES.has(itemType)
+}
 
 const PURE_ELE_RES_STAT_IDS = new Set([
   'pseudo.pseudo_total_elemental_resistance',
@@ -801,6 +828,7 @@ export class TradeAdvisor {
     auth,
     server,
     costEstimator = null,
+    crowdsourcedPriceProvider = null,
     retryDelaysMs,
     maxAutoPaceWaitMs = DEFAULT_MAX_AUTO_PACE_WAIT_MS,
     waitImpl = waitMs,
@@ -810,6 +838,7 @@ export class TradeAdvisor {
     this.priceCheckService = priceCheckService
     this.auth = auth
     this.server = server
+    this.crowdsourcedPriceProvider = crowdsourcedPriceProvider || null
     this.maxAutoPaceWaitMs = Math.max(0, Number(maxAutoPaceWaitMs) || 0)
     this.waitImpl = typeof waitImpl === 'function' ? waitImpl : waitMs
     this.now = typeof now === 'function' ? now : () => Date.now()
@@ -818,7 +847,8 @@ export class TradeAdvisor {
       : null
     this.costEstimator = costEstimator || new CostEstimator({
       server,
-      priceCheckService
+      priceCheckService,
+      crowdsourcedPriceProvider: this.crowdsourcedPriceProvider
     })
   }
 
@@ -1459,6 +1489,21 @@ export class TradeAdvisor {
     // 3. Unique & Same-Unique High-Roll / Vaal Upgrade Channel (skip for regular/abyss rare jewel slots)
     let uniqueScreenedCount = 0
     const uniqueTargets = []
+    const uniqueBudgetPrefiltered = []
+    const slotNeeds6L = !isJewelSlot && doesSlotNeedSixLink(slotName, slotInfo, slotWeightEntry, session.snapshot)
+    const lookupUniqueRef = (uniqueName, baseName) => {
+      if (typeof this.costEstimator?.lookupUniqueReferencePrice !== 'function') return null
+      try {
+        return this.costEstimator.lookupUniqueReferencePrice({
+          uniqueName,
+          baseName,
+          links: slotNeeds6L ? 6 : 0,
+          league: targetLeague
+        })
+      } catch {
+        return null
+      }
+    }
 
     // 3a. PoB unique screening (online carries de-identified buildContext + locked version; local reuses loaded build)
     if (!isJewelSlot) {
@@ -1519,7 +1564,8 @@ export class TradeAdvisor {
           routeKey: `unique:${u.uniqueName}`,
           label: `暗金替换：${pobLocalizer.itemName(u.uniqueName)}`,
           corrupted: false,
-          sortByPriceDesc: false
+          sortByPriceDesc: false,
+          refPrice: lookupUniqueRef(u.uniqueName, u.baseName || '')
         })
       }
     } catch (err) {
@@ -1529,19 +1575,65 @@ export class TradeAdvisor {
     // 3b. If currently wearing a Unique, also search same Unique for high-roll / Vaal implicit upgrades
     if (slotInfo?.isUnique && (slotInfo.name || slotWeightEntry.itemName)) {
       const curUniqueName = slotInfo.name || slotWeightEntry.itemName
+      const curUniqueBase = slotInfo.baseName || slotWeightEntry.baseName || ''
       uniqueTargets.push({
         uniqueName: curUniqueName,
-        baseName: slotInfo.baseName || slotWeightEntry.baseName || '',
+        baseName: curUniqueBase,
         sourceKind: 'unique_upgrade',
         routeKey: 'unique_upgrade',
         label: `同款高Roll/瓦尔：${pobLocalizer.itemName(curUniqueName)}`,
         corrupted: true,
-        sortByPriceDesc: budgetDivine != null && budgetDivine >= 2
+        sortByPriceDesc: budgetDivine != null && budgetDivine >= 2,
+        refPrice: lookupUniqueRef(curUniqueName, curUniqueBase)
       })
     }
     }
 
     for (const target of uniqueTargets.slice(0, 4)) {
+      const refPrice = target.refPrice || null
+      const refPriceFields = refPrice
+        ? {
+            referencePriceChaos: refPrice.chaosValue,
+            referencePriceDivine: refPrice.divineValue,
+            referencePriceSource: refPrice.source,
+            referencePriceHighVariance: Boolean(refPrice.highVariance),
+            referencePriceHint: refPrice.displayHint || ''
+          }
+        : {}
+
+      // 0ms safe budget prefilter: skip official trade query only when non-high-variance, reliable reference price > 1.5x budget, and never skip same-unique upgrades
+      const shouldSkipByBudget = Boolean(
+        budgetDivine != null
+        && refPrice != null
+        && !refPrice.highVariance
+        && refPrice.confidence !== 'single_reporter'
+        && target.sourceKind !== 'unique_upgrade'
+        && Number(refPrice.divineValue) > budgetDivine * 1.5
+      )
+      if (shouldSkipByBudget) {
+        routeStats.push({
+          key: target.routeKey,
+          label: target.label,
+          uniqueName: target.uniqueName,
+          totalMatched: 0,
+          fetched: 0,
+          uniqueAdded: 0,
+          passed: 0,
+          searchUrl: '',
+          skippedByBudgetPrefilter: true,
+          ...refPriceFields
+        })
+        uniqueBudgetPrefiltered.push({
+          uniqueName: target.uniqueName,
+          label: target.label,
+          referencePriceChaos: refPrice.chaosValue,
+          referencePriceDivine: refPrice.divineValue,
+          referencePriceSource: refPrice.source,
+          budgetDivine
+        })
+        continue
+      }
+
       const uniqueQuery = buildUniqueTradeQuery({
         uniqueName: target.uniqueName,
         baseName: target.baseName,
@@ -1573,7 +1665,11 @@ export class TradeAdvisor {
           fetched: resU.fetchedCount,
           uniqueAdded: resU.entries.length,
           passed: 0,
-          searchUrl: resU.searchUrl
+          searchUrl: resU.searchUrl,
+          ...refPriceFields,
+          ...(resU.entries.length === 0 && refPrice?.displayHint
+            ? { emptyHint: `当前未查到符合条件的在售挂单（${refPrice.displayHint}）` }
+            : {})
         })
         for (const entry of resU.entries) {
           allRecords.push({ entry, sourceKind: target.sourceKind, routeKey: target.routeKey, queryId: resU.queryId })
@@ -1763,7 +1859,8 @@ export class TradeAdvisor {
         violationCounts,
         violationSummary,
         fallbackTriggered,
-        uniqueScreenedCount
+        uniqueScreenedCount,
+        uniqueBudgetPrefiltered
       },
       scannedAt: new Date().toISOString()
     }

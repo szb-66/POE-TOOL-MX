@@ -1,6 +1,10 @@
 import { getServer } from '../../../shared/serverMode.js'
 import { isChallengeCurrencyIsolatedLeague } from '../../../shared/leagueScope.js'
 import { resolveBaselinePrices } from '../../../shared/pobAdvisorPatchRules.js'
+import { slugifyBaseTypeEn } from '../../../shared/stashValuation.js'
+import { mergeCrowdsourcedMaps } from '../cnPriceDb/crowdsourcedPriceProvider.js'
+import { HIGH_VARIANCE_UNIQUE_NAMES } from '../cnPriceDb/observationReporter.js'
+import { pobLocalizer } from './localizer.js'
 
 const STALE_REFRESH_MS = 24 * 60 * 60 * 1000
 const LIVE_FRESH_MS = 2 * 60 * 60 * 1000
@@ -135,6 +139,110 @@ function normalizeLookupName(value) {
     .toLowerCase()
 }
 
+const GEM_VARIANT_KEY_RE = /^gem:([a-z0-9-]+):l(\d+):q(\d+):c([01])(?::d(alt_[xyz]))?$/i
+const EXCEPTIONAL_GEM_EN_RE = /^(?:awakened\s+)?(?:empower|enhance|enlighten)(?:\s+support)?$/i
+const EXCEPTIONAL_GEM_ZH_RE = /^(?:赋予|增幅|启蒙)(?:[（(](?:强辅|辅)[）)])?$/u
+const AWAKENED_GEM_RE = /^(?:awakened\s+)|(?:[（(]强辅[）)])$/iu
+const VAAL_GEM_RE = /^(?:vaal\s+|瓦尔[：:·])/iu
+
+function isExceptionalGemName(name) {
+  const trimmed = String(name || '').trim()
+  return EXCEPTIONAL_GEM_EN_RE.test(trimmed) || EXCEPTIONAL_GEM_ZH_RE.test(trimmed)
+}
+
+function isAwakenedGemNameLocal(name) {
+  return AWAKENED_GEM_RE.test(String(name || '').trim())
+}
+
+function isVaalGemName(name) {
+  return VAAL_GEM_RE.test(String(name || '').trim())
+}
+
+function stripGemDisplayVariantSuffix(name) {
+  return String(name || '')
+    .trim()
+    .replace(/\s*\((?:Lv\d+|\d+级|\d+\/\d+)\)\s*$/iu, '')
+    .replace(/\s*（(?:Lv\d+|\d+级|\d+\/\d+)）\s*$/iu, '')
+    .trim()
+}
+
+function normalizeGemMatchKey(name) {
+  return stripGemDisplayVariantSuffix(name)
+    .replace(/瓦尔[·:]/gu, '瓦尔：')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase()
+}
+
+function buildGemCandidateNames(gemName) {
+  const raw = String(gemName || '').trim()
+  if (!raw) return { names: new Set(), slugs: [] }
+  const names = new Set()
+  const addName = (val) => {
+    const norm = normalizeGemMatchKey(val)
+    if (!norm) return
+    names.add(norm)
+    // Support gems in PoB often omit trailing " Support" or "（辅）"
+    if (norm.endsWith(' support')) {
+      names.add(norm.slice(0, -' support'.length).trim())
+    } else if (/^[a-z0-9\s:'-]+$/i.test(norm) && !norm.includes(' of ')) {
+      names.add(`${norm} support`)
+    }
+    if (/[（(]辅[）)]$/u.test(norm)) {
+      names.add(norm.replace(/[（(]辅[）)]$/u, '').trim())
+    }
+  }
+
+  addName(raw)
+  const localizedZh = pobLocalizer.skill(raw)
+  if (localizedZh && localizedZh !== raw) {
+    addName(localizedZh)
+  }
+
+  const slugs = []
+  const seenSlugs = new Set()
+  const pushSlug = (val) => {
+    if (!val || /[\u3400-\u9fff]/u.test(val)) return
+    const slug = slugifyBaseTypeEn(val)
+    if (slug && !seenSlugs.has(slug)) {
+      seenSlugs.add(slug)
+      slugs.push(slug)
+    }
+  }
+  pushSlug(raw)
+  if (!/\bsupport$/i.test(raw) && !/\bof\b/i.test(raw)) {
+    pushSlug(`${raw} Support`)
+  } else if (/\bsupport$/i.test(raw)) {
+    pushSlug(raw.replace(/\s+support$/i, ''))
+  }
+
+  return { names, slugs }
+}
+
+function splitUniqueNameAndBase(uniqueName = '', baseName = '') {
+  const rawName = String(uniqueName || '').trim()
+  const [cleanName, fallbackBase] = rawName.includes(',')
+    ? rawName.split(',').map((s) => s.trim())
+    : [rawName, '']
+  const cleanBase = String(baseName || fallbackBase || '').trim()
+  return { cleanName, cleanBase }
+}
+
+function isHighVarianceUnique(uniqueName = '', baseName = '') {
+  const { cleanName, cleanBase } = splitUniqueNameAndBase(uniqueName, baseName)
+  const candidates = [
+    cleanName,
+    cleanName ? pobLocalizer.itemName(cleanName) : '',
+    cleanBase,
+    cleanBase ? pobLocalizer.itemName(cleanBase) : ''
+  ]
+  for (const cand of candidates) {
+    const key = normalizeLookupName(cand)
+    if (key && HIGH_VARIANCE_UNIQUE_NAMES.has(key)) return true
+  }
+  return false
+}
+
 function parseValidDcRate(raw) {
   if (raw === null || raw === undefined || raw === '') return null
   if (typeof raw === 'number' || typeof raw === 'string') {
@@ -240,6 +348,7 @@ export class CostEstimator {
     craftingService = null,
     cnPriceDbProvider = null,
     poeNinjaPriceProvider = null,
+    crowdsourcedPriceProvider = null,
     internationalDcRateService = null,
     stashValuationService = null,
     getLeague = null,
@@ -250,6 +359,7 @@ export class CostEstimator {
     this.craftingService = craftingService
     this.cnPriceDbProvider = cnPriceDbProvider || (this.server?.id === 'cn' ? stashValuationService?.priceProvider || null : null)
     this.poeNinjaPriceProvider = poeNinjaPriceProvider || (this.server?.id === 'international' ? stashValuationService?.priceProvider || null : null)
+    this.crowdsourcedPriceProvider = crowdsourcedPriceProvider || null
     this.internationalDcRateService = internationalDcRateService
     this.stashValuationService = stashValuationService
     this.getLeague = getLeague
@@ -432,6 +542,368 @@ export class CostEstimator {
     const provider = this.cnPriceDbProvider
     if (!provider || typeof provider.getCachedCatalogSync !== 'function') return null
     return provider.getCachedCatalogSync(this.resolveLeague(league)) || null
+  }
+
+  _readCrowdsourcedItemsSync(explicitLeague = '') {
+    const league = this.resolveLeague(explicitLeague)
+    let fromProvider = {}
+    if (this.crowdsourcedPriceProvider && typeof this.crowdsourcedPriceProvider.getCachedLeagueItemsSync === 'function') {
+      const providerRealm = this.crowdsourcedPriceProvider.realm
+      if (!providerRealm || providerRealm === this.serverId) {
+        try {
+          const sync = this.crowdsourcedPriceProvider.getCachedLeagueItemsSync(league)
+          if (sync?.itemsByKey && typeof sync.itemsByKey === 'object') {
+            fromProvider = sync.itemsByKey
+          }
+        } catch {
+          fromProvider = {}
+        }
+      }
+    }
+    if (this.serverId === 'cn') {
+      const cnCatalog = this._readCnPriceDbCatalogSync(league)
+      const fromCnCatalog = cnCatalog?.crowdsourcedByKey && typeof cnCatalog.crowdsourcedByKey === 'object'
+        ? cnCatalog.crowdsourcedByKey
+        : {}
+      return mergeCrowdsourcedMaps(fromProvider, fromCnCatalog)
+    }
+    return mergeCrowdsourcedMaps(fromProvider, {})
+  }
+
+  _readMainPriceCatalogSync(explicitLeague = '') {
+    const league = this.resolveLeague(explicitLeague)
+    if (this.serverId === 'international') {
+      return this._readPoeNinjaCatalogSync(league)
+    }
+    return this._readCnPriceDbCatalogSync(league)
+  }
+
+  /**
+   * 0ms synchronous gem variant price lookup (strictly realm-isolated).
+   * Priority:
+   * 1. Crowdsourced layer (`crowdsourcedPriceProvider` + CN `cnPriceDbProvider.crowdsourcedByKey`)
+   *    matching `gem:<slug>:l<lv>:q<q>:c<0|1>[:d<disc>]` or by CN/EN name + level/quality/corrupted,
+   *    with `gem1:<slug>` fallback for Awakened gems.
+   * 2. Main price catalog `catalog.indexes.gems` (`cnPriceDbProvider` for CN, `poeNinjaPriceProvider` for Intl).
+   * 3. Returns `null` when unmatched so caller falls back safely to GCP/baseline.
+   */
+  lookupGemVariantPrice({
+    gemName = '',
+    level = 20,
+    quality = 0,
+    corrupted = false,
+    league = ''
+  } = {}) {
+    const rawName = String(gemName || '').trim()
+    if (!rawName) return null
+
+    const resolvedLeague = this.resolveLeague(league)
+    const nowMs = this.now()
+    const dcRate = this.resolveDcRate(resolvedLeague)
+    const targetLevel = Number.isFinite(Number(level)) && Number(level) > 0 ? Math.trunc(Number(level)) : 20
+    const targetQuality = Number.isFinite(Number(quality)) && Number(quality) >= 0 ? Math.trunc(Number(quality)) : 0
+    const targetCorrupted = Boolean(corrupted)
+    const awakened = isAwakenedGemNameLocal(rawName)
+    const { names: candidateNames, slugs: candidateSlugs } = buildGemCandidateNames(rawName)
+
+    const formatCrowdsourcedHit = (entry) => {
+      const chaosVal = Number(entry?.chaosValue)
+      if (!Number.isFinite(chaosVal) || chaosVal <= 0) return null
+      const rawConf = String(entry.confidence || 'crowdsourced').trim()
+      const updatedMs = entry.updatedAt ? Date.parse(entry.updatedAt) : 0
+      const estConfidence = (rawConf === 'single_reporter' || rawConf === 'low')
+        ? 'cached'
+        : resolveFreshnessConfidence(updatedMs, nowMs)
+      return {
+        chaos: Number(chaosVal.toFixed(2)),
+        divine: Number((chaosVal / dcRate).toFixed(4)),
+        dcRate,
+        confidence: estConfidence,
+        crowdsourcedConfidence: rawConf,
+        source: 'crowdsourced',
+        itemKey: entry.itemKey || '',
+        updatedAt: entry.updatedAt || ''
+      }
+    }
+
+    // 1. Crowdsourced layer (includes localOverlay)
+    const crowdItems = this._readCrowdsourcedItemsSync(resolvedLeague)
+    const cFlag = targetCorrupted ? 1 : 0
+    for (const slug of candidateSlugs) {
+      const directKey = `gem:${slug}:l${targetLevel}:q${targetQuality}:c${cFlag}`
+      if (crowdItems[directKey]) {
+        const hit = formatCrowdsourcedHit(crowdItems[directKey])
+        if (hit) return hit
+      }
+    }
+
+    // Scan crowdsourced gem entries by CN/EN name + variant attributes (handles transfigured gems & short slugs like awakened-gmp-support)
+    let fallbackGem1Entry = null
+    for (const entry of Object.values(crowdItems)) {
+      if (!entry || typeof entry !== 'object') continue
+      const key = String(entry.itemKey || '').trim()
+      const isGemKey = key.startsWith('gem:')
+      const isGem1Key = key.startsWith('gem1:')
+      if (!isGemKey && !isGem1Key && entry.kind !== 'gem') continue
+
+      const entryNameKeys = [
+        normalizeGemMatchKey(entry.nameEn),
+        normalizeGemMatchKey(entry.nameZh)
+      ].filter(Boolean)
+      const nameMatched = entryNameKeys.some((ek) => candidateNames.has(ek))
+      if (!nameMatched) continue
+
+      if (isGemKey) {
+        const parsed = key.match(GEM_VARIANT_KEY_RE)
+        if (!parsed) continue
+        const parsedLv = Number(parsed[2])
+        const parsedQ = Number(parsed[3])
+        const parsedCorrupted = parsed[4] === '1'
+        if (parsedLv === targetLevel && parsedQ === targetQuality && parsedCorrupted === targetCorrupted) {
+          const hit = formatCrowdsourcedHit(entry)
+          if (hit) return hit
+        }
+      } else if (isGem1Key && awakened && !fallbackGem1Entry) {
+        fallbackGem1Entry = entry
+      }
+    }
+
+    // Awakened gem direct gem1:<slug> fallback
+    if (awakened) {
+      for (const slug of candidateSlugs) {
+        const gem1Key = `gem1:${slug}`
+        if (crowdItems[gem1Key]) {
+          const hit = formatCrowdsourcedHit(crowdItems[gem1Key])
+          if (hit) return hit
+        }
+      }
+      if (fallbackGem1Entry) {
+        const hit = formatCrowdsourcedHit(fallbackGem1Entry)
+        if (hit) return hit
+      }
+    }
+
+    // 2. Main price catalog `catalog.indexes.gems` (strictly realm-isolated)
+    const catalog = this._readMainPriceCatalogSync(resolvedLeague)
+    const gemsIndex = catalog?.indexes?.gems
+    if (gemsIndex && typeof gemsIndex === 'object') {
+      const matchedEntries = []
+      const seen = new Set()
+      for (const cand of candidateNames) {
+        const list = gemsIndex[cand]
+        if (!Array.isArray(list)) continue
+        for (const entry of list) {
+          if (!entry || seen.has(entry)) continue
+          seen.add(entry)
+          const chaosVal = Number(entry.chaosValue)
+          if (Number.isFinite(chaosVal) && chaosVal > 0) {
+            matchedEntries.push(entry)
+          }
+        }
+      }
+      if (matchedEntries.length) {
+        const exactVariant = matchedEntries.filter((entry) => {
+          const lv = Number(entry.gemLevel)
+          const q = Number(entry.gemQuality ?? 0)
+          const c = Boolean(entry.corrupted)
+          return lv === targetLevel && c === targetCorrupted && q >= targetQuality
+        })
+        const pickBestGem = (list) => {
+          if (!list.length) return null
+          return [...list].sort((a, b) => {
+            const aExactQ = Number(a.gemQuality ?? 0) === targetQuality ? 0 : 1
+            const bExactQ = Number(b.gemQuality ?? 0) === targetQuality ? 0 : 1
+            if (aExactQ !== bExactQ) return aExactQ - bExactQ
+            const aLow = a.lowConfidence ? 1 : 0
+            const bLow = b.lowConfidence ? 1 : 0
+            if (aLow !== bLow) return aLow - bLow
+            const aQDiff = Math.abs(Number(a.gemQuality ?? 0) - targetQuality)
+            const bQDiff = Math.abs(Number(b.gemQuality ?? 0) - targetQuality)
+            if (aQDiff !== bQDiff) return aQDiff - bQDiff
+            return Number(a.chaosValue) - Number(b.chaosValue)
+          })[0]
+        }
+
+        let best = pickBestGem(exactVariant)
+        if (!best && awakened) {
+          const lv1Entries = matchedEntries.filter((entry) => Number(entry.gemLevel) === 1 && !entry.corrupted)
+          best = pickBestGem(lv1Entries)
+        }
+        if (best) {
+          const chaosVal = Number(best.chaosValue)
+          return {
+            chaos: Number(chaosVal.toFixed(2)),
+            divine: Number((chaosVal / dcRate).toFixed(4)),
+            dcRate,
+            confidence: best.lowConfidence ? 'cached' : resolveFreshnessConfidence(catalog.fetchedAt, nowMs),
+            source: this.serverId === 'international' ? 'poeNinja' : 'cnPriceDb',
+            gemLevel: Number(best.gemLevel),
+            gemQuality: Number(best.gemQuality ?? 0),
+            corrupted: Boolean(best.corrupted)
+          }
+        }
+      }
+    }
+
+    return null
+  }
+
+  /**
+   * 0ms synchronous unique reference price lookup (strictly realm-isolated, zero network calls).
+   * - When `links >= 6`, prefers `unique6l:<slug>` and catalog 6L uncorrupted uniques,
+   *   then falls back to non-6L lower bound if no 6L quote exists.
+   * - Marks high-variance uniques (`HIGH_VARIANCE_UNIQUE_NAMES`) with `highVariance: true`
+   *   so callers NEVER budget-prefilter them.
+   */
+  lookupUniqueReferencePrice({
+    uniqueName = '',
+    baseName = '',
+    links = 0,
+    league = ''
+  } = {}) {
+    const { cleanName, cleanBase } = splitUniqueNameAndBase(uniqueName, baseName)
+    if (!cleanName) return null
+
+    const resolvedLeague = this.resolveLeague(league)
+    const nowMs = this.now()
+    const dcRate = this.resolveDcRate(resolvedLeague)
+    const wants6L = Number(links) >= 6
+    const highVariance = isHighVarianceUnique(cleanName, cleanBase)
+
+    const zhName = pobLocalizer.itemName(cleanName)
+    const zhBase = cleanBase ? pobLocalizer.itemName(cleanBase) : ''
+    const enNameKey = normalizeLookupName(cleanName)
+    const zhNameKey = normalizeLookupName(zhName)
+    const enBaseKey = normalizeLookupName(cleanBase)
+    const zhBaseKey = normalizeLookupName(zhBase)
+    const slug = !/[\u3400-\u9fff]/u.test(cleanName) ? slugifyBaseTypeEn(cleanName) : ''
+
+    const crowdItems = this._readCrowdsourcedItemsSync(resolvedLeague)
+    const catalog = this._readMainPriceCatalogSync(resolvedLeague)
+
+    const buildResult = ({ chaosValue, matchedLinks, confidence, source, itemKey = '', updatedAt = '' }) => {
+      const safeChaos = Number(Number(chaosValue).toFixed(2))
+      const divineValue = Number((safeChaos / dcRate).toFixed(4))
+      return {
+        chaosValue: safeChaos,
+        divineValue,
+        dcRate,
+        links: matchedLinks,
+        highVariance,
+        confidence,
+        source,
+        itemKey,
+        updatedAt,
+        displayHint: highVariance
+          ? `词缀浮动大，参考下限约 ${formatCostDisplay(safeChaos, divineValue, dcRate)}`
+          : `参考市价${formatCostDisplay(safeChaos, divineValue, dcRate)}`
+      }
+    }
+
+    const findCrowdsourcedByPrefix = (prefix) => {
+      if (slug && crowdItems[`${prefix}${slug}`]) {
+        const entry = crowdItems[`${prefix}${slug}`]
+        if (Number(entry?.chaosValue) > 0) return entry
+      }
+      for (const entry of Object.values(crowdItems)) {
+        if (!entry || typeof entry !== 'object') continue
+        const key = String(entry.itemKey || '')
+        if (!key.startsWith(prefix)) continue
+        if (!(Number(entry.chaosValue) > 0)) continue
+        const eEn = normalizeLookupName(entry.nameEn)
+        const eZh = normalizeLookupName(entry.nameZh)
+        if ((enNameKey && (eEn === enNameKey || eZh === enNameKey)) || (zhNameKey && (eZh === zhNameKey || eEn === zhNameKey))) {
+          return entry
+        }
+      }
+      return null
+    }
+
+    const findCatalogUnique = (require6L) => {
+      const uniquesIndex = catalog?.indexes?.uniques
+      if (!uniquesIndex || typeof uniquesIndex !== 'object') return null
+      const lookupKeys = []
+      if (enNameKey && enBaseKey) lookupKeys.push(`${enNameKey}::${enBaseKey}`)
+      if (zhNameKey && zhBaseKey) lookupKeys.push(`${zhNameKey}::${zhBaseKey}`)
+      if (enNameKey) lookupKeys.push(enNameKey)
+      if (zhNameKey && zhNameKey !== enNameKey) lookupKeys.push(zhNameKey)
+
+      const pool = []
+      const seen = new Set()
+      for (const key of lookupKeys) {
+        const list = uniquesIndex[key]
+        if (!Array.isArray(list)) continue
+        for (const entry of list) {
+          if (!entry || seen.has(entry)) continue
+          seen.add(entry)
+          if (entry.corrupted) continue
+          const chaosVal = Number(entry.chaosValue)
+          if (!Number.isFinite(chaosVal) || chaosVal <= 0) continue
+          const entryLinks = Number(entry.links) || 0
+          if (require6L ? entryLinks >= 6 : entryLinks < 5) {
+            pool.push(entry)
+          }
+        }
+        if (pool.length > 0 && key.includes('::')) break
+      }
+      if (!pool.length) return null
+      pool.sort((a, b) => {
+        const aLow = a.lowConfidence ? 1 : 0
+        const bLow = b.lowConfidence ? 1 : 0
+        if (aLow !== bLow) return aLow - bLow
+        return Number(a.chaosValue) - Number(b.chaosValue)
+      })
+      return pool[0]
+    }
+
+    if (wants6L) {
+      const crowd6L = findCrowdsourcedByPrefix('unique6l:')
+      if (crowd6L) {
+        return buildResult({
+          chaosValue: crowd6L.chaosValue,
+          matchedLinks: 6,
+          confidence: String(crowd6L.confidence || 'crowdsourced'),
+          source: 'crowdsourced',
+          itemKey: crowd6L.itemKey,
+          updatedAt: crowd6L.updatedAt || ''
+        })
+      }
+      const cat6L = findCatalogUnique(true)
+      if (cat6L) {
+        return buildResult({
+          chaosValue: cat6L.chaosValue,
+          matchedLinks: 6,
+          confidence: cat6L.lowConfidence ? 'low' : resolveFreshnessConfidence(catalog.fetchedAt, nowMs),
+          source: this.serverId === 'international' ? 'poeNinja' : 'cnPriceDb',
+          updatedAt: catalog.updatedAt || ''
+        })
+      }
+    }
+
+    // Standard (<5L) unique lookup (also serves as safe lower bound when 6L price is absent)
+    const crowdStd = findCrowdsourcedByPrefix('unique:')
+    if (crowdStd) {
+      return buildResult({
+        chaosValue: crowdStd.chaosValue,
+        matchedLinks: 0,
+        confidence: String(crowdStd.confidence || 'crowdsourced'),
+        source: 'crowdsourced',
+        itemKey: crowdStd.itemKey,
+        updatedAt: crowdStd.updatedAt || ''
+      })
+    }
+    const catStd = findCatalogUnique(false)
+    if (catStd) {
+      return buildResult({
+        chaosValue: catStd.chaosValue,
+        matchedLinks: 0,
+        confidence: catStd.lowConfidence ? 'low' : resolveFreshnessConfidence(catalog.fetchedAt, nowMs),
+        source: this.serverId === 'international' ? 'poeNinja' : 'cnPriceDb',
+        updatedAt: catalog.updatedAt || ''
+      })
+    }
+
+    return null
   }
 
   _readCnCraftingUnitPrice(key, explicitNames = [], explicitResourceIds = [], explicitLeague = '') {
@@ -777,64 +1249,202 @@ export class CostEstimator {
     const kind = String(gemItem?.kind || gemItem?.subType || '')
     const gcp = this.lookupCurrencyPrice('gcp', league)
     const chaosUnit = { chaos: 1, confidence: 'live' }
+    const toGem = String(gemItem?.toGem || gemItem?.gemName || gemItem?.name || gemItem?.fromGem || '').trim()
+    const rawToLevel = Number(gemItem?.toLevel)
+    const toLevel = Number.isFinite(rawToLevel) && rawToLevel > 0 ? Math.trunc(rawToLevel) : null
+    const rawToQuality = gemItem?.toQuality
+    const toQuality = rawToQuality != null && rawToQuality !== '' && Number.isFinite(Number(rawToQuality)) && Number(rawToQuality) >= 0
+      ? Math.trunc(Number(rawToQuality))
+      : null
+    const exceptional = isExceptionalGemName(toGem)
+    const awakened = isAwakenedGemNameLocal(toGem)
+    const vaal = isVaalGemName(toGem)
     const breakdown = []
 
     if (kind === 'quality20') {
       const fromQ = Math.max(0, Math.min(20, Number(gemItem.fromQuality) || 0))
-      const toQ = Math.max(fromQ, Math.min(20, Number(gemItem.toQuality) || 20))
+      const toQ = Math.max(fromQ, Math.min(20, toQuality ?? 20))
       const missingQ = Math.max(1, toQ - fromQ)
       const directGcpChaos = Number((missingQ * gcp.chaos).toFixed(2))
-      // Buying a regular 20/20 gem or using the Lv20 + 1 GCP flip recipe caps practical cost
-      const cappedChaos = Number(Math.min(directGcpChaos, Math.max(12, gcp.chaos * 6)).toFixed(2))
-      const usedFlipCap = cappedChaos < directGcpChaos
-      breakdown.push({
-        key: 'gcp',
-        label: usedFlipCap ? `常规 20/20 购买或翻面打磨（缺 ${missingQ}% 品质）` : `宝石匠的棱镜 ×${missingQ}`,
-        count: usedFlipCap ? 1 : missingQ,
-        unitChaos: usedFlipCap ? cappedChaos : gcp.chaos,
-        chaos: cappedChaos,
-        confidence: gcp.confidence
-      })
+      const market2020 = toGem
+        ? this.lookupGemVariantPrice({
+            gemName: toGem,
+            level: toLevel || 20,
+            quality: toQ,
+            corrupted: vaal,
+            league
+          })
+        : null
+      if (market2020 && market2020.chaos > 0) {
+        if (market2020.chaos < directGcpChaos) {
+          breakdown.push({
+            key: 'gem_20_20_market',
+            label: `直购 ${toLevel || 20}/${toQ} 宝石市集参考价（较棱镜更省）`,
+            count: 1,
+            unitChaos: market2020.chaos,
+            chaos: market2020.chaos,
+            confidence: market2020.confidence
+          })
+        } else {
+          breakdown.push({
+            key: 'gcp',
+            label: `宝石匠的棱镜 ×${missingQ}`,
+            count: missingQ,
+            unitChaos: gcp.chaos,
+            chaos: directGcpChaos,
+            confidence: gcp.confidence
+          })
+        }
+      } else {
+        // Buying a regular 20/20 gem or using the Lv20 + 1 GCP flip recipe caps practical cost
+        const cappedChaos = Number(Math.min(directGcpChaos, Math.max(12, gcp.chaos * 6)).toFixed(2))
+        const usedFlipCap = cappedChaos < directGcpChaos
+        breakdown.push({
+          key: 'gcp',
+          label: usedFlipCap ? `常规 20/20 购买或翻面打磨（缺 ${missingQ}% 品质）` : `宝石匠的棱镜 ×${missingQ}`,
+          count: usedFlipCap ? 1 : missingQ,
+          unitChaos: usedFlipCap ? cappedChaos : gcp.chaos,
+          chaos: cappedChaos,
+          confidence: gcp.confidence
+        })
+      }
     } else if (kind === 'levelMax') {
-      const estChaos = Number(Math.max(10, Math.min(20, gcp.chaos * 5)).toFixed(2))
-      breakdown.push({
-        key: 'gem_20_20',
-        label: '常规满级 20/20 宝石参考价',
-        count: 1,
-        unitChaos: estChaos,
-        chaos: estChaos,
-        confidence: gcp.confidence
-      })
+      const targetLv = exceptional
+        ? (toLevel || (awakened ? 5 : 3))
+        : (awakened ? (toLevel || 5) : (toLevel || 20))
+      const targetQ = exceptional ? 0 : (toQuality ?? 20)
+      const market = toGem
+        ? this.lookupGemVariantPrice({
+            gemName: toGem,
+            level: targetLv,
+            quality: targetQ,
+            corrupted: vaal,
+            league
+          })
+        : null
+      if (market && market.chaos > 0) {
+        breakdown.push({
+          key: 'gem_level_max_market',
+          label: `满级 ${targetLv}/${targetQ} 宝石市集参考价`,
+          count: 1,
+          unitChaos: market.chaos,
+          chaos: market.chaos,
+          confidence: market.confidence
+        })
+      } else {
+        const estChaos = Number(Math.max(10, Math.min(20, gcp.chaos * 5)).toFixed(2))
+        breakdown.push({
+          key: 'gem_20_20',
+          label: '常规满级 20/20 宝石参考价',
+          count: 1,
+          unitChaos: estChaos,
+          chaos: estChaos,
+          confidence: gcp.confidence
+        })
+      }
     } else if (kind === 'level21') {
-      const estChaos = Number(Math.max(35, Math.min(dcRateInfo.value * 0.5, 45)).toFixed(2))
-      breakdown.push({
-        key: 'gem_21_20',
-        label: '瓦尔 21/20 宝石参考价',
-        count: 1,
-        unitChaos: estChaos,
-        chaos: estChaos,
-        confidence: 'baseline'
-      })
+      const targetLv = exceptional
+        ? (toLevel || (awakened ? 6 : 4))
+        : (toLevel || 21)
+      const targetQ = exceptional ? 0 : (toQuality ?? 20)
+      const market = toGem
+        ? this.lookupGemVariantPrice({
+            gemName: toGem,
+            level: targetLv,
+            quality: targetQ,
+            corrupted: true,
+            league
+          })
+        : null
+      if (market && market.chaos > 0) {
+        breakdown.push({
+          key: 'gem_21_market',
+          label: `腐化 ${targetLv}/${targetQ} 宝石市集参考价`,
+          count: 1,
+          unitChaos: market.chaos,
+          chaos: market.chaos,
+          confidence: market.confidence
+        })
+      } else {
+        const estChaos = Number(Math.max(35, Math.min(dcRateInfo.value * 0.5, 45)).toFixed(2))
+        breakdown.push({
+          key: 'gem_21_20',
+          label: '瓦尔 21/20 宝石参考价',
+          count: 1,
+          unitChaos: estChaos,
+          chaos: estChaos,
+          confidence: 'baseline'
+        })
+      }
     } else if (kind === 'quality23') {
-      const estChaos = Number(Math.max(20, gcp.chaos * 10).toFixed(2))
-      breakdown.push({
-        key: 'gem_20_23',
-        label: '20/23 品质宝石参考价',
-        count: 1,
-        unitChaos: estChaos,
-        chaos: estChaos,
-        confidence: gcp.confidence
-      })
+      const targetLv = toLevel || 20
+      const targetQ = Math.max(21, toQuality || 23)
+      const market = toGem
+        ? this.lookupGemVariantPrice({
+            gemName: toGem,
+            level: targetLv,
+            quality: targetQ,
+            corrupted: true,
+            league
+          })
+        : null
+      if (market && market.chaos > 0) {
+        breakdown.push({
+          key: 'gem_20_23_market',
+          label: `${targetLv}/${targetQ} 品质宝石市集参考价`,
+          count: 1,
+          unitChaos: market.chaos,
+          chaos: market.chaos,
+          confidence: market.confidence
+        })
+      } else {
+        const estChaos = Number(Math.max(20, gcp.chaos * 10).toFixed(2))
+        breakdown.push({
+          key: 'gem_20_23',
+          label: '20/23 品质宝石参考价',
+          count: 1,
+          unitChaos: estChaos,
+          chaos: estChaos,
+          confidence: gcp.confidence
+        })
+      }
     } else if (kind === 'replaceSupport') {
-      const estChaos = Number(Math.max(8, Math.min(15, gcp.chaos * 4)).toFixed(2))
-      breakdown.push({
-        key: 'gem_support_20_20',
-        label: '常规 20/20 辅助宝石参考价',
-        count: 1,
-        unitChaos: estChaos,
-        chaos: estChaos,
-        confidence: gcp.confidence
-      })
+      const targetLv = awakened
+        ? (toLevel || 5)
+        : (exceptional ? (toLevel || 3) : (toLevel || 20))
+      const targetQ = exceptional ? 0 : (toQuality ?? 20)
+      const targetCorrupted = vaal
+        || (exceptional && targetLv >= (awakened ? 6 : 4))
+        || (!exceptional && !awakened && targetLv >= 21)
+      const market = toGem
+        ? this.lookupGemVariantPrice({
+            gemName: toGem,
+            level: targetLv,
+            quality: targetQ,
+            corrupted: targetCorrupted,
+            league
+          })
+        : null
+      if (market && market.chaos > 0) {
+        breakdown.push({
+          key: 'gem_support_market',
+          label: `辅助宝石 ${targetLv}/${targetQ} 市集参考价`,
+          count: 1,
+          unitChaos: market.chaos,
+          chaos: market.chaos,
+          confidence: market.confidence
+        })
+      } else {
+        const estChaos = Number(Math.max(8, Math.min(15, gcp.chaos * 4)).toFixed(2))
+        breakdown.push({
+          key: 'gem_support_20_20',
+          label: '常规 20/20 辅助宝石参考价',
+          count: 1,
+          unitChaos: estChaos,
+          chaos: estChaos,
+          confidence: gcp.confidence
+        })
+      }
     } else {
       breakdown.push({
         key: 'gem_misc',

@@ -1,7 +1,7 @@
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { CraftingDataRepository } from './dataRepository.js'
-import { CraftingPriceService } from './priceService.js'
+import { CraftingPriceService, extractBaseNamesFromDatasetBase } from './priceService.js'
 import { CraftingMarketQuoteService } from './marketQuoteService.js'
 import { listRequiredCraftingResources } from './resourceCatalog.js'
 import { CraftingDataUpdater } from './updater.js'
@@ -27,6 +27,7 @@ export class CraftingService {
     fetchImpl = fetch,
     cnPriceDbProvider = null,
     poeNinjaPriceProvider = null,
+    crowdsourcedPriceProvider = null,
     priceCheckService = null,
     getLeague = () => '',
     server = getServer(),
@@ -38,12 +39,14 @@ export class CraftingService {
     this.server = server
     this.getLeague = typeof getLeague === 'function' ? getLeague : () => ''
     this.priceCheckService = priceCheckService
+    this.crowdsourcedPriceProvider = crowdsourcedPriceProvider || null
     this.repository = new CraftingDataRepository({ userDataRoot: path.join(storageRoot, 'datasets'), server, localizationRuntime })
     this.prices = new CraftingPriceService({
       storageRoot: path.join(storageRoot, 'prices'),
       fetchImpl,
       cnPriceDbProvider,
       poeNinjaPriceProvider,
+      crowdsourcedPriceProvider: this.crowdsourcedPriceProvider,
       priceCheckService,
       server,
       getLeague: this.getLeague,
@@ -71,13 +74,17 @@ export class CraftingService {
     this.pricesReady = null
   }
 
-  setMarketQuoteDependencies({ priceCheckService = undefined, poeNinjaPriceProvider = undefined } = {}) {
+  setMarketQuoteDependencies({ priceCheckService = undefined, poeNinjaPriceProvider = undefined, crowdsourcedPriceProvider = undefined } = {}) {
     if (priceCheckService !== undefined) {
       this.priceCheckService = priceCheckService
       this.prices.setPriceCheckService(priceCheckService)
     }
     if (poeNinjaPriceProvider !== undefined && poeNinjaPriceProvider !== null) {
       this.prices.setPoeNinjaPriceProvider(poeNinjaPriceProvider)
+    }
+    if (crowdsourcedPriceProvider !== undefined) {
+      this.crowdsourcedPriceProvider = crowdsourcedPriceProvider
+      this.prices.setCrowdsourcedPriceProvider?.(crowdsourcedPriceProvider)
     }
   }
 
@@ -324,11 +331,15 @@ export class CraftingService {
   async prepareValueModeBaseQuotes(request = {}, priceMap = {}, { maxQuotes = 4, signal, onProgress } = {}) {
     if (!request?.valueMode || !request?.baseId) return {}
     if (signal?.aborted) return {}
-    if (!this.priceCheckService || typeof this.priceCheckService.quoteInstantMarket !== 'function') {
-      return {}
-    }
+
     const authStatus = this.priceCheckService?.auth?.getStatus?.()
-    if (authStatus && authStatus.authenticated === false) {
+    const canQueryOfficialMarket = Boolean(
+      this.priceCheckService
+      && typeof this.priceCheckService.quoteInstantMarket === 'function'
+      && (!authStatus || authStatus.authenticated !== false)
+    )
+    const canLookupBaseCost = typeof this.prices?.lookupBaseCost === 'function'
+    if (!canQueryOfficialMarket && !canLookupBaseCost) {
       return {}
     }
 
@@ -351,10 +362,45 @@ export class CraftingService {
 
     const quotesByIlvl = {}
     const league = String(request.league || this.getLeague?.() || '').trim()
+    const { baseTypeEn, baseTypeCn, sourceId } = extractBaseNamesFromDatasetBase(base)
     const targets = breakpoints.slice(0, maxQuotes)
     for (let idx = 0; idx < targets.length; idx += 1) {
       if (signal?.aborted) break
       const bp = targets[idx]
+      const bpVariant = bp.variantForMarketQuote || { kind: 'normal', influences: [] }
+
+      // 0ms crowdsourced / override / poe.ninja base cost check BEFORE hitting official trade API
+      if (canLookupBaseCost) {
+        const crowdHit = this.prices.lookupBaseCost({
+          baseTypeEn,
+          baseTypeCn,
+          sourceId,
+          itemLevel: bp.itemLevel,
+          influences: Array.isArray(bpVariant.influences) ? bpVariant.influences : [],
+          variant: bpVariant,
+          league
+        })
+        if (crowdHit && Number(crowdHit.chaosValue) > 0 && crowdHit.confidence !== 'single_reporter') {
+          quotesByIlvl[String(bp.itemLevel)] = {
+            quoteStatus: 'ok',
+            referenceChaos: crowdHit.chaosValue,
+            referenceDivine: crowdHit.divineValue ?? null,
+            matchedTotal: 1,
+            tradeUrl: '',
+            source: crowdHit.source === 'override' ? 'override' : 'crowdsourced',
+            itemKey: crowdHit.itemKey,
+            confidence: crowdHit.confidence,
+            minItemLevel: bp.marketMinIlvl,
+            maxItemLevel: bp.marketMaxIlvl
+          }
+          continue
+        }
+      }
+
+      if (!canQueryOfficialMarket) {
+        continue
+      }
+
       onProgress?.({
         phase: 'quick',
         completed: idx,
@@ -367,7 +413,7 @@ export class CraftingService {
         itemLevel: bp.itemLevel,
         minItemLevel: bp.marketMinIlvl,
         maxItemLevel: bp.marketMaxIlvl,
-        variant: bp.variantForMarketQuote || { kind: 'normal', influences: [] },
+        variant: bpVariant,
         league,
         valueMode: true
       }, { signal }).catch(() => ({

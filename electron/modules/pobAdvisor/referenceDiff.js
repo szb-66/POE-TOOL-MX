@@ -355,23 +355,33 @@ function collectComplementaryAuraPartners(currentSnapshot, refSnapshot) {
 }
 
 function estimateSupportSwapCost(estimator, supportDiffSummary, league) {
-  const addedCount = Math.max(1, Array.isArray(supportDiffSummary?.added) ? supportDiffSummary.added.length : 1)
-  const single = estimator.estimateGemUpgradeCost({ kind: 'replaceSupport' }, { league })
-  const scaledChaos = Number((single.chaos * addedCount).toFixed(2))
-  const dcRate = single.dcRate || estimator.resolveDcRate(league)
-  const scaledDivine = scaledChaos > 0 ? Number((scaledChaos / dcRate).toFixed(4)) : 0
+  const addedList = Array.isArray(supportDiffSummary?.added) ? supportDiffSummary.added.filter(Boolean) : []
+  if (!addedList.length) {
+    const single = estimator.estimateGemUpgradeCost({ kind: 'replaceSupport' }, { league })
+    return single
+  }
+  const estimates = addedList.map((gem) => estimator.estimateGemUpgradeCost({
+    kind: 'replaceSupport',
+    toGem: gem.nameSpec || gem.name || '',
+    toLevel: Number(gem.level) || 20,
+    toQuality: gem.quality != null && gem.quality !== '' ? Number(gem.quality) : 20
+  }, { league }))
+  const dcRate = estimates[0]?.dcRate || estimator.resolveDcRate(league)
+  const totalChaos = Number(estimates.reduce((sum, item) => sum + (Number(item?.chaos) || 0), 0).toFixed(2))
+  const totalDivine = totalChaos > 0 ? Number((totalChaos / dcRate).toFixed(4)) : 0
+  const rank = (c) => (c === 'live' ? 2 : (c === 'cached' ? 1 : 0))
+  const minConfRank = estimates.reduce((min, item) => Math.min(min, rank(item?.confidence)), 2)
+  const confidence = minConfRank >= 2 ? 'live' : (minConfRank === 1 ? 'cached' : 'baseline')
+  const breakdown = estimates.flatMap((item) => item?.breakdown || [])
   return {
-    ...single,
-    chaos: scaledChaos,
-    divine: scaledDivine,
-    displayText: scaledChaos >= dcRate * 0.75
-      ? `约 ${Number(scaledDivine.toFixed(1))}D`
-      : `约 ${Math.round(scaledChaos)}C`,
-    breakdown: (single.breakdown || []).map(row => ({
-      ...row,
-      count: (Number(row.count) || 1) * addedCount,
-      chaos: Number(((Number(row.chaos) || 0) * addedCount).toFixed(2))
-    }))
+    chaos: totalChaos,
+    divine: totalDivine,
+    dcRate,
+    displayText: totalChaos >= dcRate * 0.75
+      ? `约 ${Number(totalDivine.toFixed(1))}D`
+      : `约 ${Math.round(totalChaos)}C`,
+    confidence,
+    breakdown
   }
 }
 
@@ -388,8 +398,12 @@ function estimateReferenceGemCost(estimator, curGem, refGem, league) {
   }
   return estimator.estimateGemUpgradeCost({
     kind,
+    fromGem: curGem.nameSpec || curGem.name || '',
+    toGem: refGem.nameSpec || refGem.name || '',
+    fromLevel: Number(curGem.level) || 1,
+    toLevel: Number(refGem.level) || 20,
     fromQuality: Number(curGem.quality) || 0,
-    toQuality: Number(refGem.quality) || 20
+    toQuality: refGem.quality != null && refGem.quality !== '' ? Number(refGem.quality) : 20
   }, { league })
 }
 
