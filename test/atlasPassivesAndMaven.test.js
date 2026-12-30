@@ -15,7 +15,8 @@ import { ClientEventsService } from '../electron/modules/clientEvents/service.js
 import { ChallengeStateRepository } from '../electron/modules/challenges/stateRepository.js'
 import {
   ATLAS_PASSIVES_CHAT_COMMAND,
-  AtlasPassivesRefreshService
+  AtlasPassivesRefreshService,
+  runLocalChatPaste
 } from '../electron/modules/challenges/atlasPassivesRefreshService.js'
 import { ELEVATED_OPERATION_IDS } from '../electron/modules/elevatedAutomation/broker.js'
 import { buildChallengeGuidePlan } from '../shared/challengePlanner.js'
@@ -861,6 +862,305 @@ test('IPC / Preload / Renderer API / ServerIpcPolicy 与全局启动接线对称
     assert.ok(electronApiSrc.includes(`${method}:`), `src/api/electron.js 缺少 challenges.${method}`)
   }
   assert.match(mainRuntimeSrc, /initGlobalAtlasPassivesListener/)
+})
+
+test('P1-1 回归：hydratePersistedState 异步未完成前触发修改与 syncFromOfficial 不销毁老用户 localStorage 也不覆盖已有主进程快照', async () => {
+  const catalogOverride = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, 'src/assets/data/challenges-3.30.json'), 'utf8'))
+  const rulesOverride = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, 'src/assets/data/challenge-rules-3.30.json'), 'utf8'))
+  const atlasRaw = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, 'src/assets/data/atlas-tree-3.30.json'), 'utf8'))
+  const graphOverride = buildAtlasGraph(atlasRaw)
+
+  // 场景 A：老用户首次迁移（主进程无文件 exists: false，历史数据在 localStorage）
+  setActivePinia(createPinia())
+  const legacyRaw = JSON.stringify({
+    schemaVersion: 1,
+    manualOverrides: { challenges: { '1': true }, subItems: {} },
+    atlasProgress: {
+      hasData: true,
+      logTime: '2026/12/30 00:57:05',
+      totalPoints: 140,
+      categories: {
+        atlasObjectives: { current: 100, max: 100 },
+        uniqueMaps: { current: 10, max: 10 },
+        nightmareMaps: { current: 5, max: 5 },
+        mavenInvitations: { current: 7, max: 17 },
+        eldritchBosses: { current: 18, max: 18 }
+      },
+      atlasMavenPoints: { current: 5, max: 5 },
+      completedMavenGroups: { formed: true },
+      witnessedMavenTargets: { 'feared:cortex': true }
+    }
+  })
+  const legacyMap = new Map([[CHALLENGES_STORAGE_KEY, legacyRaw]])
+  let legacyOverwriteCount = 0
+  const storageA = {
+    getItem: (k) => legacyMap.get(k) ?? null,
+    setItem: (k, v) => { legacyOverwriteCount += 1; legacyMap.set(k, String(v)) }
+  }
+  let resolveLoadA = null
+  const savedToMainA = []
+  const stateApiA = {
+    loadState: () => new Promise((resolve) => { resolveLoadA = resolve }),
+    saveState: async (state) => { savedToMainA.push(structuredClone(state)); return { ok: true } }
+  }
+
+  const storeA = useChallengesStore()
+  const loadPromiseA = storeA.ensureLoaded({
+    catalogOverride,
+    rulesOverride,
+    graphOverride,
+    skipAutoMarketLoad: true,
+    storageOverride: storageA,
+    stateApiOverride: stateApiA
+  })
+
+  // 在 loadState() 尚未返回前，用户触发手动勾选、改预算和官网同步
+  storeA.toggleMavenGroupCompleted('twisted', true)
+  storeA.setAtlasBudget(135)
+  const syncPromiseA = storeA.syncFromOfficial({
+    interactive: false,
+    syncImpl: async () => ({
+      ok: true,
+      syncedAt: '2026-12-30T02:00:00.000Z',
+      accountName: 'Tester',
+      atlasPoints: 142,
+      synced: { challenges: { '2': { completed: true, current: 1, target: 1 } }, subItems: {} }
+    })
+  })
+
+  assert.equal(legacyOverwriteCount, 0, '水合完成前绝不可回写覆写老用户 localStorage')
+  assert.equal(legacyMap.get(CHALLENGES_STORAGE_KEY), legacyRaw)
+
+  resolveLoadA({ ok: true, exists: false, state: null })
+  await Promise.all([loadPromiseA, syncPromiseA])
+  await storeA.flushPendingPersist()
+
+  assert.equal(legacyOverwriteCount, 0, '迁移落盘至主进程后仍不回写破坏 localStorage')
+  assert.equal(storeA.manualOverrides.challenges['1'], true, '老用户 localStorage 历史勾选必须保留')
+  assert.equal(storeA.atlasProgress.completedMavenGroups.formed, true, '老用户历史贤主组勾选必须保留')
+  assert.equal(storeA.atlasProgress.completedMavenGroups.twisted, true, '水合前新勾选贤主组必须保留')
+  assert.equal(storeA.atlasProgress.witnessedMavenTargets['feared:cortex'], true, '老用户见证记录必须保留')
+  assert.equal(storeA.atlasProgress.totalPoints, 142, '合并后总点数应正确重算')
+  assert.equal(storeA.atlasBudgetOverride, 135, '水合前修改的预算必须保留')
+  assert.equal(storeA.syncedData.atlasPoints, 142, 'syncFromOfficial 结果必须保留')
+  assert.ok(savedToMainA.length >= 1)
+  const finalSavedA = savedToMainA[savedToMainA.length - 1]
+  assert.equal(finalSavedA.manualOverrides.challenges['1'], true)
+  assert.equal(finalSavedA.atlasProgress.completedMavenGroups.formed, true)
+  assert.equal(finalSavedA.atlasProgress.completedMavenGroups.twisted, true)
+  assert.equal(finalSavedA.syncedData.atlasPoints, 142)
+
+  // 场景 B：已有主进程文件 exists: true，水合前并发触发手动勾选与 syncFromOfficial
+  setActivePinia(createPinia())
+  let resolveLoadB = null
+  const savedToMainB = []
+  const stateApiB = {
+    loadState: () => new Promise((resolve) => { resolveLoadB = resolve }),
+    saveState: async (state) => { savedToMainB.push(structuredClone(state)); return { ok: true } }
+  }
+  const storeB = useChallengesStore()
+  const loadPromiseB = storeB.ensureLoaded({
+    catalogOverride,
+    rulesOverride,
+    graphOverride,
+    skipAutoMarketLoad: true,
+    storageOverride: { getItem: () => null, setItem: () => { throw new Error('不应写 localStorage') } },
+    stateApiOverride: stateApiB
+  })
+
+  storeB.toggleMavenTargetWitnessed('forgotten:rewritten', true)
+  const syncPromiseB = storeB.syncFromOfficial({
+    interactive: false,
+    syncImpl: async () => ({
+      ok: true,
+      syncedAt: '2026-12-30T03:00:00.000Z',
+      accountName: 'TesterB',
+      atlasPoints: 144,
+      synced: { challenges: { '3': { completed: true, current: 1, target: 1 } }, subItems: {} }
+    })
+  })
+
+  resolveLoadB({
+    ok: true,
+    exists: true,
+    state: {
+      schemaVersion: 1,
+      manualOverrides: { challenges: { '7': true }, subItems: {} },
+      atlasProgress: {
+        hasData: true,
+        logTime: '2026/12/30 00:57:05',
+        totalPoints: 138,
+        completedMavenGroups: {},
+        witnessedMavenTargets: { 'feared:elder': true }
+      }
+    }
+  })
+  await Promise.all([loadPromiseB, syncPromiseB])
+  await storeB.flushPendingPersist()
+
+  assert.equal(storeB.manualOverrides.challenges['7'], true)
+  assert.equal(storeB.atlasProgress.witnessedMavenTargets['feared:elder'], true)
+  assert.equal(storeB.atlasProgress.witnessedMavenTargets['forgotten:rewritten'], true)
+  assert.equal(storeB.syncedData.atlasPoints, 144)
+  const finalSavedB = savedToMainB[savedToMainB.length - 1]
+  assert.equal(finalSavedB.atlasProgress.witnessedMavenTargets['forgotten:rewritten'], true)
+  assert.equal(finalSavedB.syncedData.atlasPoints, 144)
+})
+
+test('P1-2 回归：persistState 在 saveState resolve 微任务间隙连续写入绝不丢最后一次修改', async () => {
+  setActivePinia(createPinia())
+  const catalogOverride = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, 'src/assets/data/challenges-3.30.json'), 'utf8'))
+  const rulesOverride = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, 'src/assets/data/challenge-rules-3.30.json'), 'utf8'))
+  const atlasRaw = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, 'src/assets/data/atlas-tree-3.30.json'), 'utf8'))
+  const graphOverride = buildAtlasGraph(atlasRaw)
+
+  const writtenBudgets = []
+  let firstResolve = null
+  const stateApi = {
+    loadState: async () => ({ ok: true, exists: false, state: null }),
+    saveState: (payload) => {
+      writtenBudgets.push(payload.atlasBudgetOverride)
+      if (writtenBudgets.length === 1) {
+        return new Promise((resolve) => { firstResolve = () => resolve({ ok: true }) })
+      }
+      return Promise.resolve({ ok: true })
+    }
+  }
+
+  const store = useChallengesStore()
+  await store.ensureLoaded({
+    catalogOverride,
+    rulesOverride,
+    graphOverride,
+    skipAutoMarketLoad: true,
+    storageOverride: { getItem: () => null, setItem: () => {} },
+    stateApiOverride: stateApi
+  })
+
+  // P1 开始落盘
+  store.setAtlasBudget(110)
+  await Promise.resolve()
+  assert.deepEqual(writtenBudgets, [110])
+
+  // 在 P1 resolve 后的同一微任务链间隙立即触发 P2（复现原 .finally() 漏写窗口）
+  firstResolve()
+  await Promise.resolve()
+  store.setAtlasBudget(125)
+  await store.flushPendingPersist()
+
+  assert.equal(writtenBudgets[writtenBudgets.length - 1], 125, '最后一次修改 125 必须成功落盘，绝不可滞留内存')
+})
+
+test('P1-3 回归：主动一键刷新 refreshAtlasPassives 拿到游戏实时快照应纠偏高估误勾，而非被 points_regressed 拦截；历史扫描仍保持防倒退', async () => {
+  setActivePinia(createPinia())
+  const catalogOverride = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, 'src/assets/data/challenges-3.30.json'), 'utf8'))
+  const rulesOverride = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, 'src/assets/data/challenge-rules-3.30.json'), 'utf8'))
+  const atlasRaw = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, 'src/assets/data/atlas-tree-3.30.json'), 'utf8'))
+  const graphOverride = buildAtlasGraph(atlasRaw)
+  const memory = new Map()
+  const storageOverride = {
+    getItem: (k) => memory.get(k) ?? null,
+    setItem: (k, v) => memory.set(k, String(v))
+  }
+  const store = useChallengesStore()
+  await store.ensureLoaded({
+    catalogOverride,
+    rulesOverride,
+    graphOverride,
+    skipAutoMarketLoad: true,
+    storageOverride
+  })
+
+  // 1. 先有昨晚 00:57 的 138 点旧日志，玩家今天误勾了 3 组导致本地偏高为 144 点
+  const snap138 = parseLatestAtlasPassivesFromLogText(REAL_CN_330_SAMPLE.join('\n'))
+  assert.equal(store.applyAtlasPassivesSnapshot(snap138, { source: 'log' }).applied, true)
+  store.toggleMavenGroupCompleted('formed', true)
+  store.toggleMavenGroupCompleted('twisted', true)
+  store.toggleMavenGroupCompleted('feared', true)
+  assert.equal(store.atlasProgress.totalPoints, 144)
+
+  // 2. 历史尾行扫描/缓存回放（非 force）依然拦截 142 < 144 倒退，不误清手动勾选
+  const liveSnap142 = parseLatestAtlasPassivesFromLogText(EN_330_SAMPLE.join('\n'))
+  const scanRes = await store.scanAtlasPassivesFromLog({
+    scanImpl: async () => ({ ok: true, data: liveSnap142 })
+  })
+  assert.equal(scanRes.applied, false)
+  assert.equal(scanRes.stale, true)
+  assert.equal(scanRes.applyReason, 'points_regressed')
+  assert.equal(store.atlasProgress.completedMavenGroups.feared, true)
+
+  // 3. 主动一键刷新 refreshAtlasPassives（期间 live 通道并发推送同一 revision）→ 必须以游戏实时权威结果纠偏为 142 点、仅 2 组完成
+  let emitLiveAtlas = null
+  store.initGlobalAtlasPassivesListener({
+    onAtlasPassivesSubscribe: (cb) => { emitLiveAtlas = cb; return () => { emitLiveAtlas = null } },
+    onAtlasPassivesAwardedSubscribe: () => () => {},
+    onClientSnapshotSubscribe: () => () => {},
+    cacheImpl: async () => ({ ok: false }),
+    storageOverride
+  })
+
+  const refreshRes = await store.refreshAtlasPassives({
+    refreshImpl: async () => {
+      // 模拟主进程在刷新返回前先广播了 atlas-passives-updated
+      emitLiveAtlas?.({ data: liveSnap142, revision: 12 })
+      await new Promise((r) => setTimeout(r, 10))
+      return { ok: true, data: liveSnap142, revision: 12, refreshedAt: '2026-12-30T01:02:11.000Z' }
+    }
+  })
+
+  assert.equal(refreshRes.ok, true)
+  assert.equal(refreshRes.applied, true)
+  assert.equal(refreshRes.stale, false)
+  assert.equal(store.atlasProgress.totalPoints, 142, '主动刷新必须以游戏实时输出纠偏高估手勾')
+  assert.equal(store.atlasProgress.completedMavenGroups.formed, true)
+  assert.equal(store.atlasProgress.completedMavenGroups.twisted, true)
+  assert.equal(store.atlasProgress.completedMavenGroups.feared, false, '误勾的恐惧组应被实时日志纠偏清回 false')
+  assert.deepEqual(store.atlasProgress.manualCompletedMavenGroups, {})
+  store.disposeGlobalAtlasPassivesListener()
+})
+
+test('边界兜底回归：Client.txt 处于 waiting/stopped 状态不盲发指令，且 execFile 异常 code=null 不误判为退出码 0', async () => {
+  let pasteCalled = false
+  const waitingService = new AtlasPassivesRefreshService({
+    platform: 'win32',
+    clipboard: { readText: () => '', writeText: () => {} },
+    clientEvents: {
+      async ensureStarted() { return { state: 'waiting', logPath: 'C:\\Old\\Client.txt' } },
+      async getStatus() { return { state: 'waiting', logPath: 'C:\\Old\\Client.txt' } },
+      getAtlasPassivesRevision: () => 0,
+      onEvent: () => () => {}
+    },
+    windowActivation: {
+      async activateGame() { return { success: true, code: 'game-activated' } },
+      async activateMain() { return { success: true } },
+      gameFailureMessage: () => 'err'
+    },
+    execChatPaste: async () => { pasteCalled = true; return { ok: true } },
+    postActivateDelayMs: 0,
+    responseTimeoutMs: 200
+  })
+  const waitingRes = await waitingService.refreshAtlasPassives()
+  assert.equal(waitingRes.ok, false)
+  assert.equal(waitingRes.code, 'LOG_NOT_READY')
+  assert.equal(pasteCalled, false, '日志未处于 started/resyncing 时不得盲发聊天按键')
+
+  // 行为验证 runLocalChatPaste 在 execFile 超时/被杀（error.code === null）时绝不误判为 exitCode=0
+  const killedRes = await runLocalChatPaste({
+    pythonPath: 'C:\\python.exe',
+    scriptPath: 'C:\\price_copy_helper.py',
+    execFileImpl: (_file, _args, _opts, cb) => {
+      cb(Object.assign(new Error('Command timed out'), { code: null, killed: true, signal: 'SIGTERM' }), '', '')
+    }
+  })
+  assert.equal(killedRes.exitCode, 1)
+  const adminRes = await runLocalChatPaste({
+    pythonPath: 'C:\\python.exe',
+    scriptPath: 'C:\\price_copy_helper.py',
+    execFileImpl: (_file, _args, _opts, cb) => {
+      cb(Object.assign(new Error('Elevation required'), { code: 24 }), '', '')
+    }
+  })
+  assert.equal(adminRes.exitCode, 24)
 })
 
 test('全部 6 组 × 24 项贤主之邀结构完整性校验（回忆组使用回忆通货且优先 Exchange URL）', () => {

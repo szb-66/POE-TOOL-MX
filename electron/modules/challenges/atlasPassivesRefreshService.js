@@ -23,7 +23,7 @@ function defaultWait(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms))
 }
 
-function runLocalChatPaste({ pythonPath, scriptPath, execFileImpl = execFile, timeoutMs = 6000 }) {
+export function runLocalChatPaste({ pythonPath, scriptPath, execFileImpl = execFile, timeoutMs = 6000 }) {
   return new Promise((resolve) => {
     try {
       execFileImpl(
@@ -41,7 +41,9 @@ function runLocalChatPaste({ pythonPath, scriptPath, execFileImpl = execFile, ti
         },
         (error, stdout = '', stderr = '') => {
           if (!error) return resolve({ exitCode: 0, stdout, stderr })
-          const exitCode = Number.isInteger(Number(error.code)) ? Number(error.code) : 1
+          const exitCode = typeof error.code === 'number' && Number.isInteger(error.code) && error.code !== 0
+            ? error.code
+            : 1
           resolve({ exitCode, stdout, stderr: stderr || error.message || '' })
         }
       )
@@ -292,11 +294,13 @@ export class AtlasPassivesRefreshService {
           logStatus = await this.clientEvents.getStatus?.().catch(() => null)
         }
       }
-      if (!logStatus?.logPath) {
+      if (!logStatus?.logPath || !['started', 'resyncing'].includes(logStatus.state)) {
         return {
           ok: false,
-          code: 'LOG_NOT_FOUND',
-          message: '未定位到游戏 Client.txt 日志文件，请先在设置中确认日志路径'
+          code: logStatus?.logPath ? 'LOG_NOT_READY' : 'LOG_NOT_FOUND',
+          message: logStatus?.logPath
+            ? '游戏日志监听尚未就绪（Client.txt 暂不可访问或已停止），请检查日志设置后重试'
+            : '未定位到游戏 Client.txt 日志文件，请先在设置中确认日志路径'
         }
       }
 
