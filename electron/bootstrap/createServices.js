@@ -1057,6 +1057,7 @@ export async function createServices({
     scriptPath: resolveClientProcessProbeScriptPath(app)
   })
   container.clientProcessProbe = clientProcessProbe
+  container.localization?.setProbeClient?.(clientProcessProbe)
   container.marketLocalization?.setProbeClient?.(clientProcessProbe)
   setModifierReleaseHandler(() => clientProcessProbe.releaseModifiers())
   app.once('before-quit', () => clientProcessProbe.close())

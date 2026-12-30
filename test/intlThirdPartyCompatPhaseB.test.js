@@ -974,3 +974,285 @@ test('P2 回归：refreshClientDictionaryOverlay 异步提取期间切换游戏�
   const mageblood = entries.find(e => e.id === 'hash:mageblood')
   assert.equal(mageblood?.client, '新目录译名乙', '过期 dirA 结果不得覆盖新目录 dirB 的词典')
 })
+
+test('非中英第三方汉化槽位（法语槽含 CJK vs 纯法语不含 CJK）：法语槽含 CJK 正常提取对齐，纯法语不误触发', async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'poe-phaseB-fr-slot-'))
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }))
+
+  const frCjkDir = path.join(root, 'fr-cjk-game')
+  const pureFrDir = path.join(root, 'pure-fr-game')
+  fs.mkdirSync(path.join(frCjkDir, 'Bundles2'), { recursive: true })
+  fs.mkdirSync(path.join(pureFrDir, 'Bundles2'), { recursive: true })
+  fs.writeFileSync(path.join(frCjkDir, 'Bundles2', '_.index.bin'), Buffer.from('fr-cjk-index'))
+  fs.writeFileSync(path.join(pureFrDir, 'Bundles2', '_.index.bin'), Buffer.from('pure-fr-index'))
+  const frConfig = path.join(root, 'production_Config.ini')
+  fs.writeFileSync(frConfig, '[LANGUAGE]\r\nlanguage=fr\r\n')
+
+  const readyBundle = { manifest: { releaseId: 'rel-fr-1', gameVersion: '3.30.0' }, entries: READY_ENTRIES }
+
+  // 1. 法语槽被第三方汉化覆写（language=fr, languagesDatSlot=French, detectedSlot=French, isEnglishOriginal=false）
+  const frCjkService = new LocalizationService({
+    serverId: 'international',
+    storageRoot: path.join(root, 'storage-fr-cjk'),
+    configPath: frConfig,
+    downloader: {
+      load(filename) { return filename === 'ready.json' ? readyBundle : null },
+      loadCachedHistory() { return null }
+    },
+    helper: {
+      available: () => true,
+      async run(op, input) {
+        assert.equal(op, 'extract-client-dictionary')
+        const payload = {
+          protocolVersion: 1,
+          extractorVersion: 2,
+          clientType: 'steam',
+          indexHash: sha256('fr-cjk-index'),
+          configLanguage: 'fr',
+          languagesDatSlot: 'French',
+          englishSlotHasCjk: false,
+          detectedSlot: 'French',
+          isEnglishOriginal: false,
+          skippedTables: [],
+          skippedCsdBlocks: 0,
+          datEntries: [
+            { table: 'words', id: 'hash:mageblood', field: 'Text2', text: '法语槽法血' },
+            { table: 'baseitemtypes', id: 'Metadata/Items/Belts/Belt3', field: 'Name', text: '法语槽重革腰带' },
+            { table: 'clientstrings', id: 'ItemPopupCorrupted', field: 'Text', text: '已腐化' }
+          ],
+          csdEntries: [
+            {
+              csdPath: 'metadata/statdescriptions/stat_descriptions.csd',
+              id: 'base_maximum_life',
+              statIds: ['base_maximum_life'],
+              variantIndex: 0,
+              condition: '#',
+              handlers: '',
+              placeholders: ['{0:+d}'],
+              text: '{0:+d} 法语槽最大生命'
+            }
+          ]
+        }
+        fs.writeFileSync(input.outputPath, JSON.stringify(payload), 'utf8')
+        return { isEnglishOriginal: false, indexHash: payload.indexHash, detectedSlot: 'French', outputPath: input.outputPath }
+      }
+    }
+  })
+  frCjkService.state.gameDirectory = frCjkDir
+
+  const frCjkRes = await frCjkService.refreshClientDictionaryOverlay()
+  assert.equal(frCjkRes.ok, true)
+  assert.equal(frCjkRes.isEnglishOriginal, false)
+  assert.equal(frCjkRes.detectedSlot, 'French')
+  assert.equal(frCjkRes.detectedGameLanguage, 'zh-CN')
+  const frCjkStatus = frCjkService.getStatus()
+  assert.equal(frCjkStatus.configLanguage, 'fr')
+  assert.equal(frCjkStatus.clientDictionary.detectedSlot, 'French')
+  assert.equal(resolveEffectiveGameLanguage({ serverId: 'international', localizationStatus: frCjkStatus }), 'zh-CN')
+  const frDict = createLocalizationDictionary(frCjkService.getReadOnlyEntries())
+  assert.equal(frDict.toEnglish('法语槽法血'), 'Mageblood')
+  assert.equal(frDict.toEnglish('法语槽重革腰带'), 'Heavy Belt')
+  assert.equal(frDict.toEnglish('+88 法语槽最大生命'), '+88 to maximum Life')
+
+  // 2. 纯法语原版客户端（language=fr, languagesDatSlot=French, 不含 CJK -> isEnglishOriginal=true）：零 overlay、零云端拉取
+  let pureFrDownloads = 0
+  const pureFrService = new LocalizationService({
+    serverId: 'international',
+    storageRoot: path.join(root, 'storage-pure-fr'),
+    configPath: frConfig,
+    downloader: {
+      load() { return null },
+      async check() { pureFrDownloads += 1; return { releaseId: 'should-not-download' } },
+      async download() { pureFrDownloads += 1 },
+      loadCachedHistory() { return null }
+    },
+    helper: {
+      available: () => true,
+      async run(op, input) {
+        assert.equal(op, 'extract-client-dictionary')
+        const payload = {
+          protocolVersion: 1,
+          extractorVersion: 2,
+          clientType: 'steam',
+          indexHash: sha256('pure-fr-index'),
+          configLanguage: 'fr',
+          languagesDatSlot: 'French',
+          englishSlotHasCjk: false,
+          detectedSlot: 'English',
+          isEnglishOriginal: true,
+          skippedTables: [],
+          skippedCsdBlocks: 0,
+          datEntries: [],
+          csdEntries: []
+        }
+        fs.writeFileSync(input.outputPath, JSON.stringify(payload), 'utf8')
+        return { isEnglishOriginal: true, indexHash: payload.indexHash, detectedSlot: 'English', outputPath: input.outputPath }
+      }
+    }
+  })
+  pureFrService.state.gameDirectory = pureFrDir
+
+  const pureFrRes = await pureFrService.refreshClientDictionaryOverlay()
+  assert.equal(pureFrRes.ok, true)
+  assert.equal(pureFrRes.isEnglishOriginal, true)
+  assert.equal(pureFrDownloads, 0, '纯法语客户端绝不应拉取中文词库')
+  assert.equal(pureFrService.getReadOnlyRevision(), '')
+  assert.equal(resolveEffectiveGameLanguage({ serverId: 'international', localizationStatus: pureFrService.getStatus() }), 'en')
+})
+
+test('多客户端共存与未注册目录自动发现：未手选目录时优先命中运行中 PoE 国际服进程目录并排除国服/PoE2', async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'poe-phaseB-multi-client-'))
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }))
+
+  const steamDir = path.join(root, 'steamapps', 'common', 'Path of Exile')
+  const standaloneDir = path.join(root, 'PoE_Standalone')
+  const portableDir = path.join(root, 'PoE_Portable')
+  const cnDir = path.join(root, 'WeGameApps', 'PathOfExileCN')
+  fs.mkdirSync(path.join(steamDir, 'Bundles2'), { recursive: true })
+  fs.mkdirSync(path.join(standaloneDir, 'Bundles2'), { recursive: true })
+  fs.mkdirSync(path.join(portableDir, 'Bundles2'), { recursive: true })
+  fs.mkdirSync(path.join(cnDir, 'Bundles2'), { recursive: true })
+  fs.writeFileSync(path.join(steamDir, 'Bundles2', '_.index.bin'), Buffer.from('multi-steam-index'))
+  fs.writeFileSync(path.join(steamDir, 'PathOfExileSteam.exe'), '')
+  fs.writeFileSync(path.join(standaloneDir, 'Bundles2', '_.index.bin'), Buffer.from('multi-standalone-index'))
+  fs.writeFileSync(path.join(standaloneDir, 'PathOfExile_x64.exe'), '')
+  fs.writeFileSync(path.join(portableDir, 'Bundles2', '_.index.bin'), Buffer.from('portable-index'))
+  fs.writeFileSync(path.join(portableDir, 'PathOfExile_x64.exe'), '')
+  fs.writeFileSync(path.join(cnDir, 'Bundles2', '_.index.bin'), Buffer.from('cn-index'))
+  fs.writeFileSync(path.join(cnDir, 'PathOfExile_x64Tencent.exe'), '')
+
+  const configPath = path.join(root, 'production_Config.ini')
+  fs.writeFileSync(configPath, '[LANGUAGE]\r\nlanguage=fr\r\n')
+  const readyBundle = { manifest: { releaseId: 'rel-multi-1', gameVersion: '3.30.0' }, entries: READY_ENTRIES }
+
+  const makeHelper = (calledDirs) => ({
+    available: () => true,
+    async run(op, input) {
+      assert.equal(op, 'extract-client-dictionary')
+      calledDirs.push(input.gameDirectory)
+      const label = input.gameDirectory === standaloneDir
+        ? '官网端法血'
+        : (input.gameDirectory === steamDir ? 'Steam端法血' : '便携端法血')
+      const indexHash = sha256(
+        fs.readFileSync(path.join(input.gameDirectory, 'Bundles2', '_.index.bin'))
+      )
+      const payload = {
+        ...makeThirdPartyEnglishOverwritePayload(indexHash),
+        configLanguage: 'fr',
+        languagesDatSlot: 'French',
+        detectedSlot: 'French',
+        englishSlotHasCjk: false,
+        datEntries: [{ table: 'words', id: 'hash:mageblood', field: 'Text2', text: label }],
+        csdEntries: []
+      }
+      fs.writeFileSync(input.outputPath, JSON.stringify(payload), 'utf8')
+      return { isEnglishOriginal: false, indexHash, detectedSlot: 'French', outputPath: input.outputPath }
+    }
+  })
+
+  // 1. discovered.length === 2（Steam + 官网版共存），当前运行官网版进程 -> 自动命中官网版目录
+  const standaloneCalled = []
+  const svcStandalone = new LocalizationService({
+    serverId: 'international',
+    storageRoot: path.join(root, 'storage-standalone'),
+    configPath,
+    discover: async () => [
+      { clientKind: 'steam', gameDirectory: steamDir },
+      { clientKind: 'standalone', gameDirectory: standaloneDir }
+    ],
+    probeClient: {
+      async detectSessions() {
+        return [{ id: 1001, startedAt: null, executablePath: path.join(standaloneDir, 'PathOfExile_x64.exe') }]
+      }
+    },
+    downloader: {
+      load(filename) { return filename === 'ready.json' ? readyBundle : null },
+      loadCachedHistory() { return null }
+    },
+    helper: makeHelper(standaloneCalled)
+  })
+  const resStandalone = await svcStandalone.refreshClientDictionaryOverlay({ allowDiscover: true })
+  assert.equal(resStandalone.ok, true)
+  assert.deepEqual(standaloneCalled, [standaloneDir])
+  assert.equal(svcStandalone.getReadOnlyEntries().find(e => e.id === 'hash:mageblood')?.client, '官网端法血')
+
+  // 2. discovered.length === 2，同时存在国服与 PoE2 进程干扰，另运行 Steam 国际服进程 -> 跳过国服与 PoE2，命中 Steam 国际服
+  const steamCalled = []
+  const svcSteam = new LocalizationService({
+    serverId: 'international',
+    storageRoot: path.join(root, 'storage-steam'),
+    configPath,
+    discover: async () => [
+      { clientKind: 'steam', gameDirectory: steamDir },
+      { clientKind: 'standalone', gameDirectory: standaloneDir }
+    ],
+    probeClient: {
+      async detectSessions() {
+        return [
+          { id: 2001, startedAt: null, executablePath: path.join(cnDir, 'PathOfExile_x64Tencent.exe') },
+          { id: 2002, startedAt: null, executablePath: path.join(root, 'PoE2', 'PathOfExile2Steam.exe') },
+          { id: 2003, startedAt: null, executablePath: path.join(steamDir, 'PathOfExileSteam.exe') }
+        ]
+      }
+    },
+    downloader: {
+      load(filename) { return filename === 'ready.json' ? readyBundle : null },
+      loadCachedHistory() { return null }
+    },
+    helper: makeHelper(steamCalled)
+  })
+  const resSteam = await svcSteam.refreshClientDictionaryOverlay({ allowDiscover: true })
+  assert.equal(resSteam.ok, true)
+  assert.deepEqual(steamCalled, [steamDir])
+  assert.equal(svcSteam.getReadOnlyEntries().find(e => e.id === 'hash:mageblood')?.client, 'Steam端法血')
+
+  // 3. discovered.length === 0（未注册的便携/拷贝国际服客户端），运行中进程命中便携目录 -> 自动提取
+  const portableCalled = []
+  const svcPortable = new LocalizationService({
+    serverId: 'international',
+    storageRoot: path.join(root, 'storage-portable'),
+    configPath,
+    discover: async () => [],
+    probeClient: {
+      async detectSessions() {
+        return [{ id: 3001, startedAt: null, executablePath: path.join(portableDir, 'PathOfExile_x64.exe') }]
+      }
+    },
+    downloader: {
+      load(filename) { return filename === 'ready.json' ? readyBundle : null },
+      loadCachedHistory() { return null }
+    },
+    helper: makeHelper(portableCalled)
+  })
+  const resPortable = await svcPortable.refreshClientDictionaryOverlay({ allowDiscover: true })
+  assert.equal(resPortable.ok, true)
+  assert.deepEqual(portableCalled, [portableDir])
+  assert.equal(svcPortable.getReadOnlyEntries().find(e => e.id === 'hash:mageblood')?.client, '便携端法血')
+
+  // 4. discovered.length === 2 且当前仅运行国服或无游戏进程 -> 不盲猜、不碰国服，安全返回 missing_game_directory
+  const noneCalled = []
+  const svcNone = new LocalizationService({
+    serverId: 'international',
+    storageRoot: path.join(root, 'storage-none'),
+    configPath,
+    discover: async () => [
+      { clientKind: 'steam', gameDirectory: steamDir },
+      { clientKind: 'standalone', gameDirectory: standaloneDir }
+    ],
+    probeClient: {
+      async detectSessions() {
+        return [{ id: 4001, startedAt: null, executablePath: path.join(cnDir, 'PathOfExile_x64Tencent.exe') }]
+      }
+    },
+    downloader: {
+      load(filename) { return filename === 'ready.json' ? readyBundle : null },
+      loadCachedHistory() { return null }
+    },
+    helper: makeHelper(noneCalled)
+  })
+  const resNone = await svcNone.refreshClientDictionaryOverlay({ allowDiscover: true })
+  assert.equal(resNone.ok, false)
+  assert.equal(resNone.skipped, true)
+  assert.equal(resNone.reason, 'missing_game_directory')
+  assert.deepEqual(noneCalled, [])
+})

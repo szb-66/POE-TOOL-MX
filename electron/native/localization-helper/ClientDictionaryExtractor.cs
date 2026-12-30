@@ -17,7 +17,23 @@ internal static class ClientDictionaryExtractor {
     private const int MaxPathBytes = 4096;
     private const int MaxCsdFileBytes = 64 * 1024 * 1024;
     private const int MaxDatFileBytes = 128 * 1024 * 1024;
-    private const int ExtractorVersion = 1;
+    private const int ExtractorVersion = 2;
+
+    private static readonly Dictionary<string, string> FallbackLanguageTagSlotMap = new(StringComparer.OrdinalIgnoreCase) {
+        ["en"] = "English",
+        ["fr"] = "French",
+        ["de"] = "German",
+        ["es"] = "Spanish",
+        ["ru"] = "Russian",
+        ["th"] = "Thai",
+        ["pt"] = "Portuguese",
+        ["ko"] = "Korean",
+        ["ja"] = "Japanese",
+        ["zh-tw"] = "Traditional Chinese",
+        ["zh_tw"] = "Traditional Chinese",
+        ["zh-cn"] = "Simplified Chinese",
+        ["zh_cn"] = "Simplified Chinese"
+    };
 
     private static readonly UTF8Encoding Utf8Strict = new(false, true);
     private static readonly byte[] StatDescriptionsPrefixAscii = Encoding.ASCII.GetBytes("metadata/statdescriptions/");
@@ -188,10 +204,33 @@ internal static class ClientDictionaryExtractor {
             englishSlotHasCjk = ProbeClientStringsHasCjk(enCsBytes, primarySchemas, fallbackSchemas);
         }
 
+        bool activeSlotHasCjk = false;
+        string? candidateOtherSlot = ResolveCandidateNonEnglishSlot(configLanguage, languagesSlotMap);
+        if (candidateOtherSlot != null) {
+            string slotClientStringsPath = ResolveDatPrefix(candidateOtherSlot) + "clientstrings.datc64";
+            var slotProbeTargets = new Dictionary<ulong, string> {
+                [PatchInspector.HashPath(slotClientStringsPath)] = slotClientStringsPath
+            };
+            var slotProbeMatches = MatchFilesLinear(indexBody, layout, slotProbeTargets);
+            var slotProbeBytes = ReadMatchedFiles(slotProbeMatches, layout.Bundles, useGgpk, ggpkPath, bundlesDir);
+            foreach (var pair in slotProbeBytes) {
+                probeBytes[pair.Key] = pair.Value;
+            }
+            if (probeBytes.TryGetValue(slotClientStringsPath, out var slotCsBytes)) {
+                bool rejectJapaneseKana = string.Equals(candidateOtherSlot, "Japanese", StringComparison.OrdinalIgnoreCase);
+                activeSlotHasCjk = ProbeClientStringsHasCjk(
+                    slotCsBytes,
+                    primarySchemas,
+                    fallbackSchemas,
+                    rejectJapaneseKana);
+            }
+        }
+
         var (detectedSlot, isEnglishOriginal, languagesDatSlot) = ResolveActiveSlot(
             configLanguage,
             languagesSlotMap,
-            englishSlotHasCjk);
+            englishSlotHasCjk,
+            activeSlotHasCjk);
 
         if (isEnglishOriginal) {
             long indexScanOnlyMs = indexScanSw.ElapsedMilliseconds;
@@ -219,11 +258,7 @@ internal static class ClientDictionaryExtractor {
         }
 
         // 4. Discover all metadata/statdescriptions/*.csd (and *.txt) paths + core DAT tables for active slot.
-        string datPrefix = detectedSlot switch {
-            "Traditional Chinese" => "data/traditional chinese/",
-            "Simplified Chinese" => "data/simplified chinese/",
-            _ => "data/"
-        };
+        string datPrefix = ResolveDatPrefix(detectedSlot);
 
         var extractTargets = new Dictionary<ulong, string>();
         var coreDatPathToTable = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
@@ -423,15 +458,61 @@ internal static class ClientDictionaryExtractor {
         };
     }
 
-    internal static (string DetectedSlot, bool IsEnglishOriginal, string? LanguagesDatSlot) ResolveActiveSlot(
-        string configLanguage,
-        Dictionary<string, string> languagesSlotMap,
-        bool englishSlotHasCjk) {
-        string effectiveTag = string.IsNullOrWhiteSpace(configLanguage)
+    private static bool IsValidSlotName(string? slot) {
+        if (string.IsNullOrWhiteSpace(slot)) return false;
+        string trimmed = slot.Trim();
+        if (trimmed.Length == 0 || trimmed.Length > 64) return false;
+        foreach (char c in trimmed) {
+            bool ok = (c >= 'A' && c <= 'Z')
+                || (c >= 'a' && c <= 'z')
+                || (c >= '0' && c <= '9')
+                || c == ' '
+                || c == '-'
+                || c == '_';
+            if (!ok) return false;
+        }
+        return true;
+    }
+
+    internal static string ResolveDatPrefix(string detectedSlot) {
+        if (string.IsNullOrWhiteSpace(detectedSlot)
+            || string.Equals(detectedSlot, "English", StringComparison.OrdinalIgnoreCase)) {
+            return "data/";
+        }
+        return $"data/{detectedSlot.Trim().ToLowerInvariant()}/";
+    }
+
+    private static string NormalizeEffectiveTag(string configLanguage) {
+        return string.IsNullOrWhiteSpace(configLanguage)
             || string.Equals(configLanguage, "missing", StringComparison.OrdinalIgnoreCase)
             || string.Equals(configLanguage, "duplicate", StringComparison.OrdinalIgnoreCase)
             ? "en"
             : configLanguage.Trim();
+    }
+
+    internal static string? ResolveCandidateNonEnglishSlot(
+        string configLanguage,
+        Dictionary<string, string> languagesSlotMap) {
+        string effectiveTag = NormalizeEffectiveTag(configLanguage);
+        if (!languagesSlotMap.TryGetValue(effectiveTag, out string? candidateSlot) || string.IsNullOrWhiteSpace(candidateSlot)) {
+            FallbackLanguageTagSlotMap.TryGetValue(effectiveTag, out candidateSlot);
+        }
+        if (!IsValidSlotName(candidateSlot)) return null;
+        string normalized = candidateSlot!.Trim();
+        if (string.Equals(normalized, "English", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(normalized, "Traditional Chinese", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(normalized, "Simplified Chinese", StringComparison.OrdinalIgnoreCase)) {
+            return null;
+        }
+        return normalized;
+    }
+
+    internal static (string DetectedSlot, bool IsEnglishOriginal, string? LanguagesDatSlot) ResolveActiveSlot(
+        string configLanguage,
+        Dictionary<string, string> languagesSlotMap,
+        bool englishSlotHasCjk,
+        bool activeSlotHasCjk = false) {
+        string effectiveTag = NormalizeEffectiveTag(configLanguage);
 
         languagesSlotMap.TryGetValue(effectiveTag, out string? mappedSlot);
 
@@ -449,6 +530,13 @@ internal static class ClientDictionaryExtractor {
             || string.Equals(effectiveTag, "zh_cn", StringComparison.OrdinalIgnoreCase)) {
             return ("Simplified Chinese", false, mappedSlot);
         }
+        string? candidateOtherSlot = ResolveCandidateNonEnglishSlot(configLanguage, languagesSlotMap);
+        if (candidateOtherSlot != null) {
+            if (activeSlotHasCjk) {
+                return (candidateOtherSlot, false, mappedSlot);
+            }
+            return ("English", true, mappedSlot);
+        }
         if (englishSlotHasCjk) {
             return ("English", false, mappedSlot);
         }
@@ -459,6 +547,14 @@ internal static class ClientDictionaryExtractor {
         if (string.IsNullOrEmpty(value)) return false;
         foreach (char c in value) {
             if (c >= '\u3400' && c <= '\u9FFF') return true;
+        }
+        return false;
+    }
+
+    private static bool ContainsJapaneseKana(string? value) {
+        if (string.IsNullOrEmpty(value)) return false;
+        foreach (char c in value) {
+            if (c >= '\u3040' && c <= '\u30FF') return true;
         }
         return false;
     }
@@ -475,19 +571,25 @@ internal static class ClientDictionaryExtractor {
     private static bool ProbeClientStringsHasCjk(
         byte[] bytes,
         Dictionary<string, JsonObject> primarySchemas,
-        Dictionary<string, JsonObject> fallbackSchemas) {
+        Dictionary<string, JsonObject> fallbackSchemas,
+        bool rejectJapaneseKana = false) {
         var table = TryParseDatTable(bytes, "ClientStrings", primarySchemas, fallbackSchemas, out _);
         if (table == null) return false;
+        bool hasCjk = false;
         foreach (string key in ClientStringsCjkProbeKeys) {
             if (!table.RowsById.ContainsKey(key)) continue;
             try {
                 string val = table.ReadText(key, "Text");
-                if (ContainsCjk(val)) return true;
+                if (rejectJapaneseKana && ContainsJapaneseKana(val)) return false;
+                if (ContainsCjk(val)) {
+                    if (!rejectJapaneseKana) return true;
+                    hasCjk = true;
+                }
             } catch (Exception ex) when (ex is InvalidDataException or DecoderFallbackException) {
                 // Ignore broken probe row
             }
         }
-        return false;
+        return hasCjk;
     }
 
     private static (Dictionary<string, JsonObject> Primary, Dictionary<string, JsonObject> Fallback) LoadSchemas() {
@@ -812,12 +914,14 @@ internal static class ClientDictionaryExtractor {
         byte[] BuildLanguagesDat(bool swapFrToTw) {
             using var ms = new MemoryStream();
             using var writer = new BinaryWriter(ms, Encoding.Unicode, true);
-            writer.Write(3);
             var rows = new[] {
                 (0, new[] { "English", "English", "en", "" }),
                 (1, new[] { swapFrToTw ? "Traditional Chinese" : "French", swapFrToTw ? "繁體中文" : "Français", "fr", "" }),
-                (2, new[] { swapFrToTw ? "French" : "Traditional Chinese", swapFrToTw ? "Français" : "繁體中文", "zh-TW", "" })
+                (2, new[] { swapFrToTw ? "French" : "Traditional Chinese", swapFrToTw ? "Français" : "繁體中文", "zh-TW", "" }),
+                (3, new[] { "German", "Deutsch", "de", "" }),
+                (4, new[] { "Japanese", "日本語", "ja", "" })
             };
+            writer.Write(rows.Length);
             foreach (var row in rows) {
                 writer.Write(row.Item1);
                 foreach (string s in row.Item2) {
@@ -968,6 +1072,98 @@ description
                 rejectedInsideGame = true;
             }
             Require(rejectedInsideGame, "outputPath inside gameDirectory must be rejected");
+            cases++;
+
+            // Case 5: French slot reused by third-party Chinese patch (language=fr, pristine Languages.dat fr->French, CJK in data/french/clientstrings.datc64).
+            const string frenchSlotChineseCsd = """
+description
+    1 base_maximum_life
+    1
+        # "{0:+d} to maximum Life"
+    lang "French"
+    1
+        # "{0:+d} 法语槽最大生命"
+""";
+            string frCjkDir = Path.Combine(root, "fr-slot-cjk");
+            WriteSyntheticSteamClient(frCjkDir, new Dictionary<string, byte[]> {
+                ["data/languages.dat"] = BuildLanguagesDat(false),
+                ["data/clientstrings.datc64"] = BuildSyntheticDat(clientStringsSchema, [("GameName", "Text", "Path of Exile"), ("ItemPopupCorrupted", "Text", "Corrupted")]),
+                ["data/french/clientstrings.datc64"] = BuildSyntheticDat(clientStringsSchema, [("GameName", "Text", "流放之路"), ("ItemPopupCorrupted", "Text", "已瓦尔化")]),
+                ["data/french/itemclasses.datc64"] = BuildSyntheticDat(itemClassesSchema, [("Belt", "Name", "法语槽腰带")]),
+                ["metadata/statdescriptions/stat_descriptions.csd"] = [0xFF, 0xFE, .. Encoding.Unicode.GetBytes(frenchSlotChineseCsd)]
+            });
+            var frCjkRes = (JsonObject)Extract(new JsonObject { ["gameDirectory"] = frCjkDir, ["configPath"] = frConfig });
+            Require(!frCjkRes["isEnglishOriginal"]!.GetValue<bool>(), "French slot with CJK must report isEnglishOriginal=false");
+            Require(frCjkRes["detectedSlot"]!.GetValue<string>() == "French", "French slot with CJK must detect French slot");
+            Require(frCjkRes["languagesDatSlot"]!.GetValue<string>() == "French", "French slot with CJK must preserve languagesDatSlot=French");
+            Require(frCjkRes["datEntries"]!.AsArray().Any(e => e?["table"]?.GetValue<string>() == "itemclasses" && e?["text"]?.GetValue<string>() == "法语槽腰带"), "must extract French slot DAT entries");
+            Require(frCjkRes["csdEntries"]!.AsArray().Any(e => e?["text"]?.GetValue<string>() == "{0:+d} 法语槽最大生命"), "must extract French slot CSD entries");
+            cases += 2;
+
+            // Case 6: Pure French client (language=fr, no CJK in data/french/clientstrings.datc64) must NOT extract.
+            string pureFrDir = Path.Combine(root, "pure-fr");
+            WriteSyntheticSteamClient(pureFrDir, new Dictionary<string, byte[]> {
+                ["data/languages.dat"] = BuildLanguagesDat(false),
+                ["data/clientstrings.datc64"] = BuildSyntheticDat(clientStringsSchema, [("GameName", "Text", "Path of Exile"), ("ItemPopupCorrupted", "Text", "Corrupted")]),
+                ["data/french/clientstrings.datc64"] = BuildSyntheticDat(clientStringsSchema, [("GameName", "Text", "Path of Exile"), ("ItemPopupCorrupted", "Text", "Corrompu")]),
+                ["data/french/itemclasses.datc64"] = BuildSyntheticDat(itemClassesSchema, [("Belt", "Name", "Ceintures")]),
+                ["metadata/statdescriptions/stat_descriptions.csd"] = [0xFF, 0xFE, .. Encoding.Unicode.GetBytes(frenchSlotChineseCsd)]
+            });
+            var pureFrRes = (JsonObject)Extract(new JsonObject { ["gameDirectory"] = pureFrDir, ["configPath"] = frConfig });
+            Require(pureFrRes["isEnglishOriginal"]!.GetValue<bool>(), "pure French client must report isEnglishOriginal=true");
+            Require(pureFrRes["languagesDatSlot"]!.GetValue<string>() == "French", "pure French client must report languagesDatSlot=French");
+            Require(pureFrRes["datEntries"]!.AsArray().Count == 0 && pureFrRes["csdEntries"]!.AsArray().Count == 0, "pure French client must extract zero entries");
+            cases++;
+
+            // Case 7: German slot reused by third-party Chinese patch (language=de -> German).
+            const string germanSlotChineseCsd = """
+description
+    1 base_maximum_life
+    1
+        # "{0:+d} to maximum Life"
+    lang "German"
+    1
+        # "{0:+d} 德语槽最大生命"
+""";
+            string deConfig = Path.Combine(root, "de_Config.ini");
+            File.WriteAllText(deConfig, "[LANGUAGE]\r\nlanguage=de\r\n");
+            string deCjkDir = Path.Combine(root, "de-slot-cjk");
+            WriteSyntheticSteamClient(deCjkDir, new Dictionary<string, byte[]> {
+                ["data/languages.dat"] = BuildLanguagesDat(false),
+                ["data/clientstrings.datc64"] = BuildSyntheticDat(clientStringsSchema, [("GameName", "Text", "Path of Exile")]),
+                ["data/german/clientstrings.datc64"] = BuildSyntheticDat(clientStringsSchema, [("ItemPopupCorrupted", "Text", "已腐化")]),
+                ["data/german/itemclasses.datc64"] = BuildSyntheticDat(itemClassesSchema, [("Belt", "Name", "德语槽腰带")]),
+                ["metadata/statdescriptions/stat_descriptions.csd"] = [0xFF, 0xFE, .. Encoding.Unicode.GetBytes(germanSlotChineseCsd)]
+            });
+            var deCjkRes = (JsonObject)Extract(new JsonObject { ["gameDirectory"] = deCjkDir, ["configPath"] = deConfig });
+            Require(!deCjkRes["isEnglishOriginal"]!.GetValue<bool>(), "German slot with CJK must report isEnglishOriginal=false");
+            Require(deCjkRes["detectedSlot"]!.GetValue<string>() == "German", "German slot with CJK must detect German slot");
+            Require(deCjkRes["datEntries"]!.AsArray().Any(e => e?["table"]?.GetValue<string>() == "itemclasses" && e?["text"]?.GetValue<string>() == "德语槽腰带"), "must extract German slot DAT entries");
+            Require(deCjkRes["csdEntries"]!.AsArray().Any(e => e?["text"]?.GetValue<string>() == "{0:+d} 德语槽最大生命"), "must extract German slot CSD entries");
+            cases++;
+
+            // Case 8: Pure Japanese client (with Kana + Kanji) must NOT be misclassified as Chinese; Chinese-in-Japanese-slot without Kana MUST be detected.
+            string jaConfig = Path.Combine(root, "ja_Config.ini");
+            File.WriteAllText(jaConfig, "[LANGUAGE]\r\nlanguage=ja\r\n");
+            string pureJaDir = Path.Combine(root, "pure-ja");
+            WriteSyntheticSteamClient(pureJaDir, new Dictionary<string, byte[]> {
+                ["data/languages.dat"] = BuildLanguagesDat(false),
+                ["data/clientstrings.datc64"] = BuildSyntheticDat(clientStringsSchema, [("GameName", "Text", "Path of Exile")]),
+                ["data/japanese/clientstrings.datc64"] = BuildSyntheticDat(clientStringsSchema, [("ItemPopupCorrupted", "Text", "コラプト状態"), ("ItemPopupUnidentified", "Text", "未鑑定")])
+            });
+            var pureJaRes = (JsonObject)Extract(new JsonObject { ["gameDirectory"] = pureJaDir, ["configPath"] = jaConfig });
+            Require(pureJaRes["isEnglishOriginal"]!.GetValue<bool>(), "pure Japanese client with Kana must not be misclassified as Chinese");
+
+            string jaCjkDir = Path.Combine(root, "ja-slot-cjk");
+            WriteSyntheticSteamClient(jaCjkDir, new Dictionary<string, byte[]> {
+                ["data/languages.dat"] = BuildLanguagesDat(false),
+                ["data/clientstrings.datc64"] = BuildSyntheticDat(clientStringsSchema, [("GameName", "Text", "Path of Exile")]),
+                ["data/japanese/clientstrings.datc64"] = BuildSyntheticDat(clientStringsSchema, [("ItemPopupCorrupted", "Text", "已腐化"), ("ItemPopupUnidentified", "Text", "未鉴定")]),
+                ["data/japanese/itemclasses.datc64"] = BuildSyntheticDat(itemClassesSchema, [("Belt", "Name", "日语槽腰带")])
+            });
+            var jaCjkRes = (JsonObject)Extract(new JsonObject { ["gameDirectory"] = jaCjkDir, ["configPath"] = jaConfig });
+            Require(!jaCjkRes["isEnglishOriginal"]!.GetValue<bool>(), "Japanese slot hijacked with Chinese must report isEnglishOriginal=false");
+            Require(jaCjkRes["detectedSlot"]!.GetValue<string>() == "Japanese", "Japanese slot hijacked with Chinese must detect Japanese slot");
             cases++;
 
             return cases;

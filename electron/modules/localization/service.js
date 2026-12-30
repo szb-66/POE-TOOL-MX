@@ -3,7 +3,17 @@ import path from 'node:path'
 import { EventEmitter } from 'node:events'
 import { LocalizationDownloader, writeJsonAtomic } from './downloader.js'
 import { LocalizationHelperClient } from './helperClient.js'
-import { assertGameClientWritable, discoverGameClients, inspectGameClient } from './clientInstallation.js'
+import {
+  assertGameClientWritable,
+  detectGameClientKind,
+  discoverGameClients,
+  inspectGameClient,
+  isTencentCnDirectory
+} from './clientInstallation.js'
+import {
+  detectClientExecutablePath,
+  detectClientProcessSessions
+} from '../clientEvents/processDetection.js'
 import { createInstalledLocalizationVerifier, resolveInstalledLocalizationRoot } from './installedState.js'
 import { readConfigLanguage } from './configLanguage.js'
 import {
@@ -124,7 +134,7 @@ function mapLocalizationDiagnosticStage(phase) {
 }
 
 export class LocalizationService extends EventEmitter {
-  constructor({ storageRoot, executable, configPath, serverId = 'cn', downloader, helper, discover = discoverGameClients, inspect = inspectGameClient, assertWritable = assertGameClientWritable, verifyInstalled = createInstalledLocalizationVerifier(), diagnosticEvents = null, onVersionEvent = null, logger = null, featureUsage = null, onClientKindDetected = null, affixPatchService = null, now = () => new Date(), priceCheckFetchCooldownMs = 60 * 1000, ...options } = {}) {
+  constructor({ storageRoot, executable, configPath, serverId = 'cn', downloader, helper, discover = discoverGameClients, inspect = inspectGameClient, assertWritable = assertGameClientWritable, verifyInstalled = createInstalledLocalizationVerifier(), probeClient = null, detectRunningGameExecutables = null, diagnosticEvents = null, onVersionEvent = null, logger = null, featureUsage = null, onClientKindDetected = null, affixPatchService = null, now = () => new Date(), priceCheckFetchCooldownMs = 60 * 1000, ...options } = {}) {
     super()
     this.storageRoot = storageRoot
     this.serverId = serverId
@@ -135,6 +145,10 @@ export class LocalizationService extends EventEmitter {
     this.inspect = inspect
     this.assertWritable = assertWritable
     this.verifyInstalled = verifyInstalled
+    this.probeClient = probeClient || null
+    this.detectRunningGameExecutables = typeof detectRunningGameExecutables === 'function'
+      ? detectRunningGameExecutables
+      : null
     this.diagnosticEvents = diagnosticEvents
     this.onVersionEvent = typeof onVersionEvent === 'function' ? onVersionEvent : null
     this.logger = logger
@@ -517,6 +531,101 @@ export class LocalizationService extends EventEmitter {
     }
     return true
   }
+  setProbeClient(probeClient) {
+    this.probeClient = probeClient || null
+  }
+  async _detectRunningGameExecutablePaths() {
+    const normalizeList = raw => {
+      const items = typeof raw === 'string' ? [raw] : (Array.isArray(raw) ? raw : [])
+      const paths = []
+      const seen = new Set()
+      for (const item of items) {
+        const value = normalizeDirectory(typeof item === 'string' ? item : item?.executablePath)
+        if (!value || !path.isAbsolute(value)) continue
+        const key = directoryCacheKey(value)
+        if (!key || seen.has(key)) continue
+        seen.add(key)
+        paths.push(value)
+      }
+      return paths
+    }
+    if (this.detectRunningGameExecutables) {
+      try {
+        return normalizeList(await this.detectRunningGameExecutables())
+      } catch {
+        return []
+      }
+    }
+    try {
+      const sessions = await detectClientProcessSessions({ probeClient: this.probeClient })
+      if (Array.isArray(sessions)) {
+        return normalizeList(sessions)
+      }
+    } catch { /* 会话探测暂不可用时回退单路径查询 */ }
+    try {
+      const exePath = await detectClientExecutablePath({ probeClient: this.probeClient })
+      return normalizeList(exePath)
+    } catch {
+      return []
+    }
+  }
+  _isSupportedInternationalClientDirectory(candidateDir, executablePath = '') {
+    if (!candidateDir || !path.isAbsolute(candidateDir)) return false
+    if (detectGameClientKind({ executablePath, gameDirectory: candidateDir }) === 'wegame_cn') {
+      return false
+    }
+    if (isTencentCnDirectory(candidateDir)) {
+      return false
+    }
+    try {
+      const inspected = this.inspect(candidateDir)
+      if (inspected && inspected.clientKind !== 'wegame_cn') {
+        return true
+      }
+    } catch {
+      /* 便携版或非 Steam 清单目录回退只读核心容器检查 */
+    }
+    try {
+      return (
+        fs.existsSync(path.join(candidateDir, 'Bundles2', '_.index.bin'))
+        || fs.existsSync(path.join(candidateDir, 'Content.ggpk'))
+      )
+    } catch {
+      return false
+    }
+  }
+  async _resolveRunningGameDirectory(discovered = []) {
+    const executablePaths = await this._detectRunningGameExecutablePaths()
+    if (!executablePaths.length) return ''
+
+    const discoveredByDir = new Map()
+    for (const item of Array.isArray(discovered) ? discovered : []) {
+      const dir = normalizeDirectory(item?.gameDirectory)
+      const key = directoryCacheKey(dir)
+      if (dir && key && !discoveredByDir.has(key)) {
+        discoveredByDir.set(key, dir)
+      }
+    }
+
+    let fallbackValidDir = ''
+    for (const exePath of executablePaths) {
+      const exeBase = path.win32.basename(exePath).toLowerCase()
+      if (exeBase.startsWith('pathofexile2') || exeBase.includes('pathofexile_2')) continue
+      const candidateDir = path.dirname(path.resolve(exePath))
+      if (!candidateDir) continue
+      if (detectGameClientKind({ executablePath: exePath, gameDirectory: candidateDir }) === 'wegame_cn') {
+        continue
+      }
+      const candidateKey = directoryCacheKey(candidateDir)
+      if (discoveredByDir.has(candidateKey)) {
+        return discoveredByDir.get(candidateKey)
+      }
+      if (!fallbackValidDir && this._isSupportedInternationalClientDirectory(candidateDir, exePath)) {
+        fallbackValidDir = candidateDir
+      }
+    }
+    return fallbackValidDir
+  }
   /**
    * 纯只读异步后台刷新客户端动态提取词典（层级 B）：
    * 命中指纹缓存 < 50ms 直接加载；未命中时在独立子进程提取并与 ready.json 按稳定 ID 联合对齐；
@@ -552,14 +661,20 @@ export class LocalizationService extends EventEmitter {
       try {
         let targetDir = requestedDir
         if (!targetDir && allowDiscover) {
+          let discovered = []
           try {
-            const discovered = Array.isArray(this.state.games) && this.state.games.length
+            discovered = Array.isArray(this.state.games) && this.state.games.length
               ? this.state.games
               : await this.discover()
             if (Array.isArray(discovered) && discovered.length === 1) {
               targetDir = normalizeDirectory(discovered[0]?.gameDirectory)
             }
-          } catch { /* 自动发现失败静默降级层级 A */ }
+          } catch { /* 自动发现失败后继续尝试运行中进程目录匹配 */ }
+          if (!targetDir) {
+            try {
+              targetDir = await this._resolveRunningGameDirectory(Array.isArray(discovered) ? discovered : [])
+            } catch { /* 运行中进程目录匹配失败静默降级层级 A */ }
+          }
         }
         if (!targetDir) {
           return { ok: false, skipped: true, reason: 'missing_game_directory' }

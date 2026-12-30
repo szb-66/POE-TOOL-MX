@@ -8,7 +8,7 @@ import { readConfigLanguage } from './configLanguage.js'
 import { hashGgpkIndex } from './ggpkReader.js'
 import { writeJsonAtomic } from './downloader.js'
 
-export const CLIENT_DICTIONARY_ALIGNER_VERSION = 1
+export const CLIENT_DICTIONARY_ALIGNER_VERSION = 2
 export const CLIENT_OVERLAY_SCHEMA_VERSION = 1
 export const MAX_RAW_CLIENT_TEXT_LENGTH = 4096
 export const MAX_VISIBLE_CLIENT_TEXT_LENGTH = 2048
