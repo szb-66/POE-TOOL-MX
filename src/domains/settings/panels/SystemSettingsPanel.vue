@@ -16,11 +16,35 @@
               <span class="hint-text">下载失败时可切换来源重试。</span>
             </div>
           </el-form-item>
+          <el-form-item>
+            <template #label>
+              <span class="label-with-help">
+                <span>更新通道</span>
+                <el-tooltip
+                  placement="top"
+                  effect="dark"
+                  content="测试版可抢先体验新功能；切回稳定版后将保留当前版本，等待下一个更高的正式版自动合流。"
+                >
+                  <el-icon class="help-icon" tabindex="0" aria-label="更新通道说明">
+                    <QuestionFilled />
+                  </el-icon>
+                </el-tooltip>
+              </span>
+            </template>
+            <div class="update-settings">
+              <el-radio-group :model-value="settingsStore.updateChannel" :disabled="updateBusy" @change="handleUpdateChannelChange">
+                <el-radio-button value="stable">稳定版</el-radio-button>
+                <el-radio-button value="beta">测试版</el-radio-button>
+              </el-radio-group>
+            </div>
+          </el-form-item>
           <el-form-item label="版本状态">
             <div class="update-settings">
               <div class="update-version-row">
                 <el-tag>当前 v{{ updateState.currentVersion || '未知' }}</el-tag>
+                <span v-if="currentVersionIsPrerelease" class="beta-pill">Beta</span>
                 <el-tag v-if="updateState.availableVersion" type="success">可用 v{{ updateState.availableVersion }}</el-tag>
+                <span v-if="availableVersionIsPrerelease" class="beta-pill">Beta</span>
                 <span>{{ updateStatusText }}</span>
               </div>
               <span v-if="updateState.releaseDate" class="hint-text">发布时间：{{ formatUpdateDate(updateState.releaseDate) }}</span>
@@ -221,7 +245,7 @@
 <script setup>
 import { computed, ref, onMounted, onBeforeUnmount } from 'vue'
 import { storeToRefs } from 'pinia'
-import { Refresh } from '@element-plus/icons-vue'
+import { QuestionFilled, Refresh } from '@element-plus/icons-vue'
 import ReleaseNotesContent from '@/components/common/ReleaseNotesContent.vue'
 import AnalysisRulesStatusCard from '@/components/common/AnalysisRulesStatusCard.vue'
 import GameWindowTitleSettings from '../GameWindowTitleSettings.vue'
@@ -232,6 +256,7 @@ import { useApplicationUpdateStore } from '@/stores/applicationUpdate'
 import { electronApi } from '@/api/electron'
 import { mapLabel } from '../../../../shared/mapTrackerLabels.js'
 import { classifyArea } from '../../../../shared/mapTrackerAreaCatalog.js'
+import { isPrereleaseVersion } from '../../../../shared/semver.js'
 
 const emit = defineEmits(['reset-all'])
 
@@ -270,6 +295,13 @@ const updateStatusText = computed(() => ({
   installing: '正在准备静默安装…',
   error: '更新操作失败'
 })[updateState.value.status] || '等待检查')
+
+const currentVersionIsPrerelease = computed(() => (
+  Boolean(updateState.value.currentIsPrerelease) || isPrereleaseVersion(updateState.value.currentVersion)
+))
+const availableVersionIsPrerelease = computed(() => (
+  Boolean(updateState.value.availableIsPrerelease) || isPrereleaseVersion(updateState.value.availableVersion)
+))
 
 onMounted(async () => {
   disposeClientEvents = electronApi.clientEvents.onSnapshot((snapshot) => {
@@ -366,6 +398,12 @@ async function handleUpdateSourceChange(source) {
   else applicationUpdate.applyState({ ...(result.state || {}), source: settingsStore.updateSource })
 }
 
+async function handleUpdateChannelChange(channel) {
+  const result = await settingsStore.updateApplicationUpdateChannel(channel)
+  if (!result.success) ElMessage.error(result.error)
+  else applicationUpdate.applyState({ ...(result.state || {}), channel: settingsStore.updateChannel })
+}
+
 async function handleCheckUpdate() {
   const result = await applicationUpdate.check()
   if (result?.busy) ElMessage.info('更新操作正在进行')
@@ -441,6 +479,21 @@ async function handleWindowCloseBehaviorChange(behavior) {
   align-items: center;
   flex-wrap: wrap;
   gap: 10px;
+}
+
+.beta-pill {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 6px;
+  border-radius: 4px;
+  border: 1px solid color-mix(in srgb, var(--el-color-warning) 42%, transparent);
+  background: color-mix(in srgb, var(--el-color-warning) 10%, transparent);
+  color: var(--el-color-warning);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1;
+  letter-spacing: 0.02em;
 }
 
 .update-release-notes {

@@ -64,7 +64,7 @@
             <h3 class="section-title">关于流放助手</h3>
           </div>
           <div class="about-version-card">
-            <div><small>当前版本</small><strong>V{{ packageConfig.version }}</strong></div>
+            <div><small>当前版本</small><strong class="about-version-line">V{{ packageConfig.version }}<span v-if="isPrereleaseBuild" class="beta-pill">Beta</span></strong></div>
             <a :href="PROJECT_URL" target="_blank" rel="noreferrer">查看 GitHub 项目<el-icon><TopRight /></el-icon></a>
           </div>
           <HelpTopicList :topics="aboutTopics" />
@@ -101,8 +101,10 @@ const AutomationSettingsPanel = defineAsyncComponent(() => import('./panels/Auto
 const SystemSettingsPanel = defineAsyncComponent(() => import('./panels/SystemSettingsPanel.vue'))
 const OverlaySettingsPanel = defineAsyncComponent(() => import('./panels/OverlaySettingsPanel.vue'))
 import packageConfig from '../../../package.json'
+import { isPrereleaseVersion } from '../../../shared/semver.js'
 
 const PROJECT_URL = 'https://github.com/szb-66/POE-TOOL-MX'
+const isPrereleaseBuild = isPrereleaseVersion(packageConfig.version)
 const aboutTopics = GENERAL_TOPICS.filter(topic => topic.category === 'about')
 const helpTopics = [...moduleHelpTopicsById('settings'), ...FAQ_TOPICS]
 
@@ -314,6 +316,8 @@ async function handleReset() {
   div { display: grid; gap: 3px; }
   small { color: var(--text-secondary); }
   strong { font-size: 20px; }
+  .about-version-line { display: inline-flex; align-items: center; gap: 8px; }
+  .beta-pill { display: inline-flex; align-items: center; height: 20px; padding: 0 6px; border-radius: 4px; border: 1px solid color-mix(in srgb, var(--el-color-warning) 42%, transparent); background: color-mix(in srgb, var(--el-color-warning) 10%, transparent); color: var(--el-color-warning); font-size: 11px; font-weight: 600; line-height: 1; }
   a { display: flex; align-items: center; gap: 5px; color: var(--el-color-primary); text-decoration: none; }
 }
 

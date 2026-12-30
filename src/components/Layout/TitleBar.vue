@@ -3,6 +3,11 @@
     <div class="title-content">
       <img :src="appLogo" alt="" class="app-logo" />
       <span class="app-title">流放助手</span>
+      <span
+        v-if="currentVersionIsPrerelease"
+        class="beta-badge"
+        :title="`当前正在运行测试版 v${currentDisplayVersion}`"
+      >Beta</span>
       <button
         class="server-badge"
         :class="`server-badge--${currentServer.id}`"
@@ -207,6 +212,7 @@
       >
         <span class="update-entry-dot" aria-hidden="true" />
         <span class="update-entry-text">{{ updateEntryText }}</span>
+        <span v-if="availableVersionIsPrerelease" class="update-entry-beta">Beta</span>
       </button>
     </div>
 
@@ -291,6 +297,8 @@ import { createApplicationUpdateEntryActionRunner } from '@/utils/applicationUpd
 import { replaceConflictingShortcutWithSafeAlternative } from '@/utils/scriptService'
 import ReleaseNotesContent from '@/components/common/ReleaseNotesContent.vue'
 import appLogo from '@/assets/images/LOGO-dark.png'
+import packageConfig from '../../../package.json'
+import { isPrereleaseVersion } from '../../../shared/semver.js'
 
 const { resolvedTheme, toggleTheme } = useTheme()
 const { isMaximized } = useMainWindowChrome()
@@ -421,6 +429,13 @@ async function handleEmergencyStop() {
 const updateEntryActionPending = ref(false)
 const applicationUpdate = useApplicationUpdateStore()
 const { state: updateState } = storeToRefs(applicationUpdate)
+const currentDisplayVersion = computed(() => updateState.value.currentVersion || packageConfig.version || '')
+const currentVersionIsPrerelease = computed(() => (
+  Boolean(updateState.value.currentIsPrerelease) || isPrereleaseVersion(currentDisplayVersion.value)
+))
+const availableVersionIsPrerelease = computed(() => (
+  Boolean(updateState.value.availableIsPrerelease) || isPrereleaseVersion(updateState.value.availableVersion)
+))
 const runUpdateEntryAction = createApplicationUpdateEntryActionRunner((pending) => {
   updateEntryActionPending.value = pending
 })
@@ -479,8 +494,9 @@ function formatUpdateDate(value) {
 
 async function confirmApplicationUpdate(update) {
   const releaseNotes = update.releaseNotes || '本版本暂无更新说明'
+  const isBetaUpdate = Boolean(update.availableIsPrerelease) || isPrereleaseVersion(update.availableVersion)
   const message = h('div', { style: { textAlign: 'left' } }, [
-    h('p', { style: { margin: '0 0 6px' } }, `目标版本：v${update.availableVersion || '未知'}`),
+    h('p', { style: { margin: '0 0 6px' } }, `目标版本：v${update.availableVersion || '未知'}${isBetaUpdate ? '（测试版）' : ''}`),
     h('p', { style: { margin: '0 0 12px', color: 'var(--text-secondary, #909399)' } }, `发布时间：${formatUpdateDate(update.releaseDate)}`),
     h('div', { style: { marginBottom: '6px', fontWeight: '600' } }, '更新内容'),
     h(ReleaseNotesContent, {
@@ -571,6 +587,23 @@ onMounted(async () => {
     font-weight: 600;
     color: var(--text-primary);
     white-space: nowrap;
+  }
+
+  .beta-badge {
+    display: inline-flex;
+    align-items: center;
+    height: 16px;
+    padding: 0 5px;
+    border-radius: 4px;
+    border: 1px solid color-mix(in srgb, var(--el-color-warning) 42%, transparent);
+    background: color-mix(in srgb, var(--el-color-warning) 10%, transparent);
+    color: var(--el-color-warning);
+    font-size: 10px;
+    font-weight: 600;
+    line-height: 1;
+    letter-spacing: 0.02em;
+    white-space: nowrap;
+    flex-shrink: 0;
   }
 
   .server-badge {
@@ -709,6 +742,21 @@ onMounted(async () => {
       overflow: hidden;
       text-overflow: ellipsis;
       white-space: nowrap;
+    }
+
+    .update-entry-beta {
+      display: inline-flex;
+      align-items: center;
+      height: 14px;
+      padding: 0 4px;
+      border-radius: 3px;
+      border: 1px solid color-mix(in srgb, var(--el-color-warning) 42%, transparent);
+      background: color-mix(in srgb, var(--el-color-warning) 10%, transparent);
+      color: var(--el-color-warning);
+      font-size: 10px;
+      font-weight: 600;
+      line-height: 1;
+      flex-shrink: 0;
     }
 
     &.is-available {

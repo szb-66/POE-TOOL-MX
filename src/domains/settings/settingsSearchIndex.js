@@ -109,11 +109,11 @@ const RAW_SETTINGS_SEARCH_ITEMS = [
   },
   {
     id: 'system.updates',
-    title: '应用更新与下载源',
-    description: '选择 CNB 或 GitHub 下载源、手动检查新版本',
+    title: '应用更新、更新通道与下载源',
+    description: '选择稳定版或测试版更新通道、切换 CNB 或 GitHub 下载源并检查新版本',
     tab: 'system',
     sectionId: 'updates',
-    keywords: ['更新', '应用更新', '下载源', '检查更新', '自动更新', 'cnb', 'github', 'update', 'gengxin', 'gx']
+    keywords: ['更新', '应用更新', '下载源', '更新通道', '稳定版', '测试版', 'beta', '检查更新', '自动更新', 'cnb', 'github', 'update', 'gengxin', 'gx']
   },
   {
     id: 'system.analysis-rules',
