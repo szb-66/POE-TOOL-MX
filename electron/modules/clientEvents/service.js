@@ -10,6 +10,41 @@ export const DEFAULT_PROCESS_POLL_INTERVAL_MS = 4000
 export const ATLAS_PASSIVES_FLUSH_DEBOUNCE_MS = 200
 export const ATLAS_PASSIVES_SCAN_MAX_BYTES = 4 * 1024 * 1024
 
+function parseClientLogTimeMs(logTime) {
+  const raw = String(logTime || '').trim()
+  if (!raw) return null
+  const m = raw.match(/^(\d{4})\/(\d{2})\/(\d{2})\s+(\d{2}):(\d{2}):(\d{2})$/)
+  if (m) {
+    const ms = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]), Number(m[4]), Number(m[5]), Number(m[6])).getTime()
+    return Number.isFinite(ms) ? ms : null
+  }
+  const ms = Date.parse(raw.replaceAll('/', '-').replace(' ', 'T'))
+  return Number.isFinite(ms) ? ms : null
+}
+
+function compareClientLogTimes(left, right) {
+  const a = String(left || '').trim()
+  const b = String(right || '').trim()
+  if (!a || !b) return null
+  const aMs = parseClientLogTimeMs(a)
+  const bMs = parseClientLogTimeMs(b)
+  if (aMs !== null && bMs !== null) {
+    if (aMs === bMs) return 0
+    return aMs > bMs ? 1 : -1
+  }
+  if (a === b) return 0
+  return a > b ? 1 : -1
+}
+
+function emptyAtlasPassivesAwardState() {
+  return {
+    pendingAwardPoints: 0,
+    lastAwardAt: null,
+    lastAwardLogTime: null,
+    eventsCount: 0
+  }
+}
+
 export class ClientEventsService {
   constructor({ settings, selectFile, detectPath = async () => '', processProvider = null, processPresenceProvider = async () => null, onStop = null, Tailer = ClientLogTailer, now = () => new Date().toISOString(), trace = null, logger = null, detectRetryIntervalMs = 5000, processPollIntervalMs = DEFAULT_PROCESS_POLL_INTERVAL_MS } = {}) {
     this.settings = settings
@@ -50,6 +85,25 @@ export class ClientEventsService {
     this.eventListeners = new Set()
     this.atlasPassivesBuffer = null
     this.atlasPassivesTimer = null
+    this.atlasPassivesRevision = 0
+    this.latestAtlasPassives = null
+    this.atlasPassivesAwardState = emptyAtlasPassivesAwardState()
+  }
+  getAtlasPassivesRevision() {
+    return this.atlasPassivesRevision
+  }
+  getAtlasPassivesCache() {
+    return {
+      latestSnapshot: this.latestAtlasPassives ? structuredClone(this.latestAtlasPassives) : null,
+      pendingAwardPoints: this.atlasPassivesAwardState.pendingAwardPoints,
+      lastAwardAt: this.atlasPassivesAwardState.lastAwardAt,
+      lastAwardLogTime: this.atlasPassivesAwardState.lastAwardLogTime,
+      eventsCount: this.atlasPassivesAwardState.eventsCount,
+      revision: this.atlasPassivesRevision,
+      gameState: this.status.gameState,
+      logState: this.status.state,
+      logPath: this.status.logPath
+    }
   }
   clearAtlasPassivesBuffer() {
     if (this.atlasPassivesTimer) clearTimeout(this.atlasPassivesTimer)
@@ -64,10 +118,25 @@ export class ClientEventsService {
     if (!buffered || !buffered.items?.length) return null
     const snapshot = buildAtlasPassivesSnapshot(buffered.items)
     if (!snapshot) return null
+    this.atlasPassivesRevision += 1
+    const receivedAt = this.now()
+    const snapshotLogTime = String(snapshot.logTime || '')
+    this.latestAtlasPassives = {
+      data: structuredClone(snapshot),
+      logTime: snapshotLogTime,
+      receivedAt,
+      revision: this.atlasPassivesRevision
+    }
+    const awardCmp = compareClientLogTimes(snapshotLogTime, this.atlasPassivesAwardState.lastAwardLogTime)
+    if (!this.atlasPassivesAwardState.lastAwardLogTime || awardCmp === null || awardCmp >= 0) {
+      this.atlasPassivesAwardState = emptyAtlasPassivesAwardState()
+    }
     const payload = {
       type: 'atlas-passives',
       logTime: snapshot.logTime,
       data: snapshot,
+      revision: this.atlasPassivesRevision,
+      receivedAt,
       ...buffered.details
     }
     this.push(payload)
@@ -369,6 +438,28 @@ export class ClientEventsService {
     if (details.eventId) { this.seen.add(details.eventId); if (this.seen.size > 4096) this.seen.delete(this.seen.values().next().value) }
     if (event.type === 'atlas-passives-line') {
       this.acceptAtlasPassivesLine(event.atlasLine, details)
+      return
+    }
+    if (event.type === 'atlas-passives-awarded') {
+      const awardPoints = Math.max(0, Math.trunc(Number(event.points) || 0))
+      const awardCmp = compareClientLogTimes(event.logTime, this.latestAtlasPassives?.logTime)
+      const receivedAt = this.now()
+      if (awardPoints > 0 && (!this.latestAtlasPassives?.logTime || awardCmp === null || awardCmp >= 0)) {
+        this.atlasPassivesAwardState = {
+          pendingAwardPoints: this.atlasPassivesAwardState.pendingAwardPoints + awardPoints,
+          lastAwardAt: receivedAt,
+          lastAwardLogTime: event.logTime || this.atlasPassivesAwardState.lastAwardLogTime,
+          eventsCount: this.atlasPassivesAwardState.eventsCount + 1
+        }
+      }
+      this.push({
+        ...event,
+        ...details,
+        receivedAt,
+        pendingAwardPoints: this.atlasPassivesAwardState.pendingAwardPoints,
+        lastAwardAt: this.atlasPassivesAwardState.lastAwardAt,
+        lastAwardLogTime: this.atlasPassivesAwardState.lastAwardLogTime
+      })
       return
     }
     if (event.type === 'game-state' && event.reason === 'area-loading') this.context = null

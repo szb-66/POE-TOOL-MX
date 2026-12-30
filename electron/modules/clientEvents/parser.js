@@ -48,9 +48,21 @@ export function parseClientLogLine(line) {
       seed: area[3] || null, areaLevel, mapTier: classifyArea(area[2]).type === 'map' ? mapTierFromAreaLevel(areaLevel) : null
     }
   }
+  const hasSystemColon = /^:\s*/.test(system)
   const message = system.replace(/^:\s*/, '')
   // Chat uses a channel prefix or speaker delimiter; never search inside it.
   if (/^[#%@&$]|[:：]/.test(message)) return null
+  if (hasSystemColon) {
+    const awardMatch =
+      message.match(/^你[获獲]得了\s*(\d+)\s*[点點][异異]界天[赋賦][点點][.!。]?$/) ||
+      message.match(/^You have been awarded\s+(\d+)\s+Atlas Passive Skill points?[.!]?$/i)
+    if (awardMatch) {
+      const points = Number(awardMatch[1])
+      if (Number.isInteger(points) && points > 0) {
+        return { type: 'atlas-passives-awarded', logTime: timestamp, points }
+      }
+    }
+  }
   const level = message.match(/^(?:\S+ has leveled up to level|\S+\s*(?:升至|升到了?等级|角色等级(?:提升)?至))\s*(\d+)[.!。]?$/i)
   if (level) return { type: 'character-level', logTime: timestamp, level: Number(level[1]) }
   if (/^(?:\S+ has been slain|You have died|你已死亡|\S+被击败了)[.!。]?$/i.test(message)) return { type: 'player-death', logTime: timestamp }

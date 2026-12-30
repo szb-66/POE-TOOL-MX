@@ -40,20 +40,47 @@
           </el-popover>
         </template>
         <span v-else class="atlas-bar__empty">
-          {{ isEn ? 'Type /atlaspassives in game then click Read Log to sync 5 categories.' : '游戏聊天框输入 /atlaspassives 后点右侧读取，自动同步 5 大类点数与 6 组邀约进度' }}
+          {{ isGameConnected
+            ? (isEn ? 'No Atlas breakdown yet — click Refresh.' : '未同步异界明细，点右侧刷新明细')
+            : (isEn ? 'Game offline — copy /atlaspassives to sync.' : '游戏未连接，复制 /atlaspassives 发送后自动同步') }}
         </span>
       </div>
 
       <div class="atlas-bar__ops">
-        <el-button
-          size="small"
-          plain
-          class="atlas-op-btn"
-          :loading="store.scanningAtlasPassives"
-          @click="handleScanLog"
+        <el-tooltip
+          v-if="store.atlasProgressNeedsRefresh"
+          :content="staleBadgeTooltip"
+          placement="top"
+          :show-after="180"
         >
-          {{ isEn ? 'Read /atlaspassives' : '读 /atlaspassives' }}
-        </el-button>
+          <span class="atlas-status-badge atlas-status-badge--stale">
+            {{ isEn ? 'New pts · Refresh' : '有新点数待刷新' }}
+          </span>
+        </el-tooltip>
+
+        <el-tooltip
+          v-if="snapshotTimeLabel"
+          :content="snapshotTimeTooltip"
+          placement="top"
+          :show-after="180"
+        >
+          <span class="atlas-status-badge atlas-status-badge--time">
+            {{ isEn ? `Log ${snapshotTimeLabel}` : `日志 ${snapshotTimeLabel}` }}
+          </span>
+        </el-tooltip>
+
+        <el-tooltip :content="primaryActionTooltip" placement="top" :show-after="220">
+          <el-button
+            size="small"
+            :type="isGameConnected && store.atlasProgressNeedsRefresh ? 'warning' : ''"
+            plain
+            class="atlas-op-btn"
+            :loading="isGameConnected && store.refreshingAtlasPassives"
+            @click="handlePrimaryAtlasAction"
+          >
+            {{ primaryActionLabel }}
+          </el-button>
+        </el-tooltip>
         <el-button
           size="small"
           :type="incompleteGroupCount > 0 ? 'primary' : ''"
@@ -205,6 +232,7 @@ import { ElMessage } from 'element-plus'
 import { ArrowRight } from '@element-plus/icons-vue'
 import { MAVEN_INVITATION_GROUPS } from '../../../../shared/challengeMarketSpecs.js'
 import { useChallengesStore } from '@/stores/challenges.js'
+import { useSettingsStore } from '@/domains/settings/settingsStore.js'
 import ChallengeMarketResultPanel from './ChallengeMarketResultPanel.vue'
 
 const props = defineProps({
@@ -225,12 +253,84 @@ const props = defineProps({
 const emit = defineEmits(['open-login'])
 
 const store = useChallengesStore()
+const settingsStore = useSettingsStore()
 const isEn = computed(() => store.lang === 'en')
 const mavenExpanded = ref(Boolean(props.defaultExpanded))
 const openGroups = ref({})
 
 const hasData = computed(() => Boolean(store.atlasProgress?.hasData))
 const atlasMaven = computed(() => store.atlasProgress?.atlasMavenPoints || { current: 0, max: 5 })
+
+const isGameConnected = computed(() => {
+  if (settingsStore.gameDiagnosticReason === 'server-mismatch' || settingsStore.poe2Detected) {
+    return false
+  }
+  return Boolean(
+    settingsStore.gameForeground
+    || settingsStore.dpiDetectionStatus === 'success'
+    || settingsStore.gameDisplayMode
+    || ['in-game', 'loading'].includes(store.atlasClientGameState)
+  )
+})
+
+const snapshotTimeLabel = computed(() => {
+  const raw = String(store.atlasProgress?.logTime || '').trim()
+  if (!raw) return ''
+  const m = raw.match(/\b(\d{2}:\d{2}):\d{2}\b/)
+  return m ? m[1] : raw.slice(-5)
+})
+
+const snapshotTimeTooltip = computed(() => {
+  const raw = String(store.atlasProgress?.logTime || '').trim()
+  if (!raw) return ''
+  return isEn.value
+    ? `Latest /atlaspassives snapshot: ${raw}`
+    : `最近一次 /atlaspassives 日志时间：${raw}`
+})
+
+const staleBadgeTooltip = computed(() => {
+  const reasons = []
+  if (store.hasSyncedPointsAhead) {
+    reasons.push(
+      isEn.value
+        ? `Official #33 synced ${store.syncedAtlasPoints} pts > log ${store.atlasLogTotalPoints} pts`
+        : `官网 #33 已同步 ${store.syncedAtlasPoints} 点，高于日志快照 ${store.atlasLogTotalPoints} 点`
+    )
+  }
+  if (store.hasPendingAtlasAward) {
+    const pts = store.atlasPassivesAward?.pendingAwardPoints || 0
+    reasons.push(
+      isEn.value
+        ? `Client.txt detected +${pts} newly awarded Atlas point(s)`
+        : `日志监测到新获得 +${pts} 点异界天赋点`
+    )
+  }
+  const suffix = isEn.value
+    ? 'Refresh /atlaspassives to get exact breakdown.'
+    : '请刷新 /atlaspassives 获取准确明细。'
+  return reasons.length > 0 ? `${reasons.join('；')}；${suffix}` : suffix
+})
+
+const primaryActionLabel = computed(() => {
+  if (!isGameConnected.value) {
+    return isEn.value ? 'Copy /atlaspassives' : '复制 /atlaspassives'
+  }
+  if (store.refreshingAtlasPassives) {
+    return isEn.value ? 'Refreshing...' : '刷新中...'
+  }
+  return isEn.value ? 'Refresh Details' : '刷新明细'
+})
+
+const primaryActionTooltip = computed(() => {
+  if (!isGameConnected.value) {
+    return isEn.value
+      ? 'Game is not connected. Click to copy /atlaspassives, then paste and press Enter in game chat to auto-sync.'
+      : '游戏未连接：点击复制 /atlaspassives，切回游戏聊天框粘贴回车后将自动同步'
+  }
+  return isEn.value
+    ? 'Focus game window, send /atlaspassives in chat, and read back the latest 5 categories & 6 Maven invitations.'
+    : '自动切换到游戏窗口并发送 /atlaspassives，实时回读最新 5 大类点数与 6 组贤主之邀进度'
+})
 
 const categoryItems = computed(() => {
   const cats = store.atlasProgress?.categories || {}
@@ -344,22 +444,55 @@ function hasDirectTrade(target) {
   return false
 }
 
-async function handleScanLog() {
-  const res = await store.scanAtlasPassivesFromLog()
+async function handleCopyCommand() {
+  const copied = await store.copyAtlasPassivesCommand()
+  if (copied) {
+    ElMessage.success(
+      isEn.value
+        ? 'Copied /atlaspassives — paste and press Enter in game chat to auto-sync.'
+        : '已复制，切回游戏聊天框粘贴回车后将自动同步'
+    )
+  } else {
+    ElMessage.warning(isEn.value ? 'Failed to copy /atlaspassives' : '复制 /atlaspassives 失败')
+  }
+}
+
+async function handlePrimaryAtlasAction() {
+  if (!isGameConnected.value) {
+    await handleCopyCommand()
+    return
+  }
+  const res = await store.refreshAtlasPassives()
   if (res?.ok && res.data) {
+    if (res.stale) {
+      ElMessage.info(
+        res.message || (isEn.value
+          ? 'Log snapshot is older than current progress; existing data preserved.'
+          : '日志快照早于当前进度，已保留现有进度与勾选')
+      )
+      return
+    }
     const d = res.data
     const maven = d.categories?.mavenInvitations
     ElMessage.success(
       isEn.value
-        ? `Synced /atlaspassives: ${d.totalPoints}/${d.maxTotalPoints || 150} pts (Maven ${maven?.current ?? 0}/${maven?.max ?? 17})`
-        : `已读取 /atlaspassives：共 ${d.totalPoints}/${d.maxTotalPoints || 150} 点（贤主之邀 ${maven?.current ?? 0}/${maven?.max ?? 17}）`
+        ? `Refreshed /atlaspassives: ${d.totalPoints}/${d.maxTotalPoints || 150} pts (Maven ${maven?.current ?? 0}/${maven?.max ?? 17})`
+        : `已刷新 /atlaspassives：共 ${d.totalPoints}/${d.maxTotalPoints || 150} 点（贤主之邀 ${maven?.current ?? 0}/${maven?.max ?? 17}）`
+    )
+    return
+  }
+  if (res?.fallbackCopy && res?.copied) {
+    ElMessage.info(
+      isEn.value
+        ? 'Game not running — copied /atlaspassives. Paste and press Enter in game chat to auto-sync.'
+        : '未检测到运行中的游戏，已复制 /atlaspassives，进入游戏聊天框粘贴回车后将自动同步'
     )
     return
   }
   ElMessage.warning(
     res?.message || (isEn.value
-      ? 'No /atlaspassives output found. Type /atlaspassives in game chat and try again.'
-      : '未在日志末尾找到 /atlaspassives 记录，请在游戏聊天框输入 /atlaspassives 后重试')
+      ? 'Failed to refresh /atlaspassives. Make sure you are in-game and try again.'
+      : '刷新 /atlaspassives 未成功，请确认角色已进入游戏画面后重试')
   )
 }
 
@@ -508,6 +641,32 @@ function handleOpenDirectTarget(target) {
   gap: 6px;
   flex-wrap: wrap;
   flex: 0 0 auto;
+}
+
+.atlas-status-badge {
+  display: inline-flex;
+  align-items: center;
+  height: 22px;
+  padding: 0 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: default;
+  font-variant-numeric: tabular-nums;
+}
+
+.atlas-status-badge--time {
+  color: var(--text-secondary);
+  background: var(--surface-1, var(--bg-primary));
+  border: 1px solid var(--border-lighter);
+}
+
+.atlas-status-badge--stale {
+  color: var(--warning-color, #d97706);
+  background: color-mix(in srgb, var(--warning-color, #d97706) 12%, var(--surface-1, var(--bg-primary)));
+  border: 1px solid color-mix(in srgb, var(--warning-color, #d97706) 45%, var(--border-base));
+  font-weight: 500;
 }
 
 .atlas-op-btn {

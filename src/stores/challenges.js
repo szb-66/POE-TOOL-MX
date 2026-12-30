@@ -28,6 +28,40 @@ import { usePoeAccountStore } from './poeAccount.js'
 
 export const CHALLENGES_STORAGE_KEY = 'poe_challenges_state_v1'
 export const CHALLENGES_SCHEMA_VERSION = 1
+export const ATLAS_PASSIVES_COMMAND = '/atlaspassives'
+
+export function parseAtlasLogTimeMs(logTime) {
+  const raw = String(logTime || '').trim()
+  if (!raw) return null
+  const m = raw.match(/^(\d{4})\/(\d{2})\/(\d{2})\s+(\d{2}):(\d{2}):(\d{2})$/)
+  if (m) {
+    const ms = new Date(
+      Number(m[1]),
+      Number(m[2]) - 1,
+      Number(m[3]),
+      Number(m[4]),
+      Number(m[5]),
+      Number(m[6])
+    ).getTime()
+    return Number.isFinite(ms) ? ms : null
+  }
+  const ms = Date.parse(raw.replaceAll('/', '-').replace(' ', 'T'))
+  return Number.isFinite(ms) ? ms : null
+}
+
+export function compareAtlasLogTimes(left, right) {
+  const a = String(left || '').trim()
+  const b = String(right || '').trim()
+  if (!a || !b) return null
+  const aMs = parseAtlasLogTimeMs(a)
+  const bMs = parseAtlasLogTimeMs(b)
+  if (aMs !== null && bMs !== null) {
+    if (aMs === bMs) return 0
+    return aMs > bMs ? 1 : -1
+  }
+  if (a === b) return 0
+  return a > b ? 1 : -1
+}
 
 export const PREFERENCE_MECHANIC_GROUPS = Object.freeze([
   Object.freeze({
@@ -117,6 +151,8 @@ function emptyAtlasProgress() {
     },
     atlasMavenPoints: { current: 0, max: 5 },
     completedMavenGroups: {},
+    manualCompletedMavenGroups: {},
+    manualUpdatedAt: '',
     witnessedMavenTargets: {},
     eldritchQuests: {}
   }
@@ -146,6 +182,23 @@ function normalizeAtlasProgressState(raw) {
       }
     }
   }
+  const manualCompletedMavenGroups = {}
+  if (raw.manualCompletedMavenGroups && typeof raw.manualCompletedMavenGroups === 'object') {
+    for (const gid of MAVEN_SPECIAL_GROUP_IDS) {
+      const entry = raw.manualCompletedMavenGroups[gid]
+      if (typeof entry === 'boolean') {
+        manualCompletedMavenGroups[gid] = {
+          completed: entry,
+          updatedAt: String(raw.manualUpdatedAt || raw.updatedAt || '')
+        }
+      } else if (entry && typeof entry === 'object' && typeof entry.completed === 'boolean') {
+        manualCompletedMavenGroups[gid] = {
+          completed: entry.completed,
+          updatedAt: String(entry.updatedAt || raw.manualUpdatedAt || raw.updatedAt || '')
+        }
+      }
+    }
+  }
   const witnessedMavenTargets = {}
   if (raw.witnessedMavenTargets && typeof raw.witnessedMavenTargets === 'object') {
     for (const [k, v] of Object.entries(raw.witnessedMavenTargets)) {
@@ -164,6 +217,8 @@ function normalizeAtlasProgressState(raw) {
     categories: normalizedCats,
     atlasMavenPoints: clampPair(raw.atlasMavenPoints, 5),
     completedMavenGroups,
+    manualCompletedMavenGroups,
+    manualUpdatedAt: String(raw.manualUpdatedAt || ''),
     witnessedMavenTargets,
     eldritchQuests: raw.eldritchQuests && typeof raw.eldritchQuests === 'object' ? { ...raw.eldritchQuests } : {}
   }
@@ -288,6 +343,13 @@ export const useChallengesStore = defineStore('challenges', () => {
   const atlasBudgetOverride = ref(null) // null 表示自动采用 #33 同步点数或默认 150
   const atlasProgress = ref(emptyAtlasProgress())
   const scanningAtlasPassives = ref(false)
+  const refreshingAtlasPassives = ref(false)
+  const atlasPassivesAward = ref({
+    pendingAwardPoints: 0,
+    lastAwardAt: '',
+    lastAwardLogTime: ''
+  })
+  const atlasClientGameState = ref('unknown')
   const preferredMechanics = ref([])
   const excludedMechanics = ref([])
 
@@ -301,79 +363,187 @@ export const useChallengesStore = defineStore('challenges', () => {
   let unsubscribeMarketProgress = null
   let unsubscribeLeagueChange = null
   let unsubscribeAtlasPassives = null
+  let unsubscribeAtlasPassivesAwarded = null
+  let unsubscribeClientSnapshot = null
+  let atlasPassivesAppliedCallback = null
+  let lastAppliedLiveRevision = 0
 
   let storageRef = serverStorage
+  let stateApiRef = null
+  let useMainPersistence = false
+  let stateHydrated = false
+  let hydrationPromise = null
+  let persistQueue = Promise.resolve()
+  let latestPendingPersistPayload = null
+  let persistScheduled = false
+
+  function buildPersistedPayload() {
+    return {
+      schemaVersion: CHALLENGES_SCHEMA_VERSION,
+      syncedAt: syncedAt.value,
+      syncedAccountName: syncedAccountName.value,
+      syncedSeason: syncedSeason.value,
+      syncedData: syncedData.value,
+      manualOverrides: manualOverrides.value,
+      atlasBudgetOverride: atlasBudgetOverride.value,
+      atlasProgress: atlasProgress.value,
+      preferredMechanics: preferredMechanics.value,
+      excludedMechanics: excludedMechanics.value
+    }
+  }
+
+  function applyPersistedPayload(parsed) {
+    if (!parsed || typeof parsed !== 'object') return false
+    syncedAt.value = String(parsed.syncedAt || '')
+    syncedAccountName.value = String(parsed.syncedAccountName || '')
+    syncedSeason.value = parsed.syncedSeason && typeof parsed.syncedSeason === 'object'
+      ? { value: String(parsed.syncedSeason.value || ''), label: String(parsed.syncedSeason.label || '') }
+      : null
+    syncedData.value = {
+      challenges: parsed.syncedData?.challenges && typeof parsed.syncedData.challenges === 'object'
+        ? { ...parsed.syncedData.challenges }
+        : {},
+      subItems: parsed.syncedData?.subItems && typeof parsed.syncedData.subItems === 'object'
+        ? { ...parsed.syncedData.subItems }
+        : {},
+      atlasPoints: Number.isFinite(Number(parsed.syncedData?.atlasPoints)) && Number(parsed.syncedData.atlasPoints) > 0
+        ? Number(parsed.syncedData.atlasPoints)
+        : null
+    }
+    manualOverrides.value = {
+      challenges: parsed.manualOverrides?.challenges && typeof parsed.manualOverrides.challenges === 'object'
+        ? { ...parsed.manualOverrides.challenges }
+        : {},
+      subItems: parsed.manualOverrides?.subItems && typeof parsed.manualOverrides.subItems === 'object'
+        ? { ...parsed.manualOverrides.subItems }
+        : {}
+    }
+    atlasBudgetOverride.value =
+      parsed.atlasBudgetOverride !== null &&
+      parsed.atlasBudgetOverride !== undefined &&
+      Number.isFinite(Number(parsed.atlasBudgetOverride))
+        ? Math.max(20, Math.min(150, Math.floor(Number(parsed.atlasBudgetOverride))))
+        : null
+    atlasProgress.value = normalizeAtlasProgressState(parsed.atlasProgress)
+    preferredMechanics.value = Array.isArray(parsed.preferredMechanics)
+      ? [...new Set(parsed.preferredMechanics.map(String).filter(Boolean))]
+      : []
+    excludedMechanics.value = Array.isArray(parsed.excludedMechanics)
+      ? [...new Set(parsed.excludedMechanics.map(String).filter(Boolean))]
+      : []
+    return true
+  }
+
+  function readLegacyLocalStoragePayload() {
+    if (!storageRef || typeof storageRef.getItem !== 'function') return null
+    try {
+      const raw = storageRef.getItem(CHALLENGES_STORAGE_KEY)
+      if (!raw) return null
+      const parsed = JSON.parse(raw)
+      return parsed && typeof parsed === 'object' ? parsed : null
+    } catch {
+      return null
+    }
+  }
+
+  function resolveStateApi() {
+    if (stateApiRef) return stateApiRef
+    if (typeof electronApi?.challenges?.loadState === 'function' && typeof electronApi?.challenges?.saveState === 'function') {
+      return electronApi.challenges
+    }
+    return null
+  }
 
   function persistState() {
+    const payload = safeClone(buildPersistedPayload())
+    const api = useMainPersistence ? resolveStateApi() : null
+    if (api && typeof api.saveState === 'function') {
+      latestPendingPersistPayload = payload
+      if (!persistScheduled) {
+        persistScheduled = true
+        persistQueue = persistQueue
+          .then(async () => {
+            while (latestPendingPersistPayload) {
+              const nextPayload = latestPendingPersistPayload
+              latestPendingPersistPayload = null
+              try {
+                await api.saveState(nextPayload)
+              } catch {
+                // ignore transient IPC write errors
+              }
+            }
+          })
+          .finally(() => {
+            persistScheduled = false
+          })
+      }
+      return
+    }
     if (!storageRef || typeof storageRef.setItem !== 'function') return
     try {
-      storageRef.setItem(
-        CHALLENGES_STORAGE_KEY,
-        JSON.stringify({
-          schemaVersion: CHALLENGES_SCHEMA_VERSION,
-          syncedAt: syncedAt.value,
-          syncedAccountName: syncedAccountName.value,
-          syncedSeason: syncedSeason.value,
-          syncedData: syncedData.value,
-          manualOverrides: manualOverrides.value,
-          atlasBudgetOverride: atlasBudgetOverride.value,
-          atlasProgress: atlasProgress.value,
-          preferredMechanics: preferredMechanics.value,
-          excludedMechanics: excludedMechanics.value
-        })
-      )
+      storageRef.setItem(CHALLENGES_STORAGE_KEY, JSON.stringify(payload))
     } catch {
       // ignore storage quota errors
     }
   }
 
-  function restorePersistedState() {
-    if (!storageRef || typeof storageRef.getItem !== 'function') return
-    try {
-      const raw = storageRef.getItem(CHALLENGES_STORAGE_KEY)
-      if (!raw) return
-      const parsed = JSON.parse(raw)
-      if (!parsed || typeof parsed !== 'object') return
+  function flushPendingPersist() {
+    return persistQueue
+  }
 
-      syncedAt.value = String(parsed.syncedAt || '')
-      syncedAccountName.value = String(parsed.syncedAccountName || '')
-      syncedSeason.value = parsed.syncedSeason && typeof parsed.syncedSeason === 'object'
-        ? { value: String(parsed.syncedSeason.value || ''), label: String(parsed.syncedSeason.label || '') }
-        : null
-      syncedData.value = {
-        challenges: parsed.syncedData?.challenges && typeof parsed.syncedData.challenges === 'object'
-          ? { ...parsed.syncedData.challenges }
-          : {},
-        subItems: parsed.syncedData?.subItems && typeof parsed.syncedData.subItems === 'object'
-          ? { ...parsed.syncedData.subItems }
-          : {},
-        atlasPoints: Number.isFinite(Number(parsed.syncedData?.atlasPoints)) && Number(parsed.syncedData.atlasPoints) > 0
-          ? Number(parsed.syncedData.atlasPoints)
-          : null
+  function restorePersistedState() {
+    const legacy = readLegacyLocalStoragePayload()
+    if (legacy) applyPersistedPayload(legacy)
+  }
+
+  async function hydratePersistedState({
+    storageOverride = null,
+    stateApiOverride = null,
+    force = false
+  } = {}) {
+    if (storageOverride) storageRef = storageOverride
+    if (stateApiOverride) stateApiRef = stateApiOverride
+    if (stateHydrated && !force) return true
+    if (hydrationPromise && !force) return hydrationPromise
+
+    const run = (async () => {
+      // 单测若只显式注入了 storageOverride 而未注入 stateApiOverride，则保持本地存储模式，避免误走无界 IPC
+      const api = (storageOverride && !stateApiOverride) ? null : resolveStateApi()
+      if (api && typeof api.loadState === 'function') {
+        try {
+          const res = await api.loadState()
+          if (res?.ok) {
+            useMainPersistence = true
+            if (res.exists && res.state && typeof res.state === 'object') {
+              applyPersistedPayload(res.state)
+            } else {
+              const legacy = readLegacyLocalStoragePayload()
+              if (legacy && applyPersistedPayload(legacy)) {
+                try {
+                  await api.saveState(safeClone(buildPersistedPayload()))
+                } catch {
+                  // 一次性迁移失败时内存仍已生效，下次写入继续落盘
+                }
+              }
+            }
+            stateHydrated = true
+            return true
+          }
+        } catch {
+          // 回退本地存储
+        }
       }
-      manualOverrides.value = {
-        challenges: parsed.manualOverrides?.challenges && typeof parsed.manualOverrides.challenges === 'object'
-          ? { ...parsed.manualOverrides.challenges }
-          : {},
-        subItems: parsed.manualOverrides?.subItems && typeof parsed.manualOverrides.subItems === 'object'
-          ? { ...parsed.manualOverrides.subItems }
-          : {}
-      }
-      atlasBudgetOverride.value =
-        parsed.atlasBudgetOverride !== null &&
-        parsed.atlasBudgetOverride !== undefined &&
-        Number.isFinite(Number(parsed.atlasBudgetOverride))
-          ? Math.max(20, Math.min(150, Math.floor(Number(parsed.atlasBudgetOverride))))
-          : null
-      atlasProgress.value = normalizeAtlasProgressState(parsed.atlasProgress)
-      preferredMechanics.value = Array.isArray(parsed.preferredMechanics)
-        ? [...new Set(parsed.preferredMechanics.map(String).filter(Boolean))]
-        : []
-      excludedMechanics.value = Array.isArray(parsed.excludedMechanics)
-        ? [...new Set(parsed.excludedMechanics.map(String).filter(Boolean))]
-        : []
-    } catch {
-      // ignore corrupted state
+      useMainPersistence = false
+      restorePersistedState()
+      stateHydrated = true
+      return true
+    })()
+
+    hydrationPromise = run
+    try {
+      return await run
+    } finally {
+      if (hydrationPromise === run) hydrationPromise = null
     }
   }
 
@@ -382,10 +552,13 @@ export const useChallengesStore = defineStore('challenges', () => {
     rulesOverride = null,
     graphOverride = null,
     storageOverride = null,
+    stateApiOverride = null,
     skipAutoMarketLoad = false
   } = {}) {
     if (storageOverride) storageRef = storageOverride
+    if (stateApiOverride) stateApiRef = stateApiOverride
     if (loaded.value && catalog.value && rules.value) {
+      await hydratePersistedState({ storageOverride, stateApiOverride })
       if (!atlasTreeStore.loaded) {
         await atlasTreeStore.ensureLoaded({ graphOverride, skipAutoMarketLoad })
       } else if (!skipAutoMarketLoad && !atlasTreeStore.variantMarket?.ready) {
@@ -397,7 +570,7 @@ export const useChallengesStore = defineStore('challenges', () => {
     loading.value = true
     loadError.value = ''
     try {
-      restorePersistedState()
+      await hydratePersistedState({ storageOverride, stateApiOverride })
       const [catMod, rulesMod] = await Promise.all([
         catalogOverride
           ? Promise.resolve(catalogOverride)
@@ -463,6 +636,26 @@ export const useChallengesStore = defineStore('challenges', () => {
   })
 
   const effectiveAtlasBudget = computed(() => summary.value.resolvedAtlasBudget)
+  const syncedAtlasPoints = computed(() => {
+    const raw = Number(syncedData.value?.atlasPoints)
+    return Number.isFinite(raw) && raw > 0 ? Math.trunc(raw) : null
+  })
+  const atlasLogTotalPoints = computed(() => {
+    if (!atlasProgress.value?.hasData) return null
+    const raw = Number(atlasProgress.value?.totalPoints)
+    return Number.isFinite(raw) && raw >= 0 ? Math.trunc(raw) : null
+  })
+  const hasSyncedPointsAhead = computed(() => (
+    syncedAtlasPoints.value !== null
+    && atlasLogTotalPoints.value !== null
+    && syncedAtlasPoints.value > atlasLogTotalPoints.value
+  ))
+  const hasPendingAtlasAward = computed(() => (
+    Number(atlasPassivesAward.value?.pendingAwardPoints) > 0
+  ))
+  const atlasProgressNeedsRefresh = computed(() => (
+    hasSyncedPointsAhead.value || hasPendingAtlasAward.value
+  ))
   const manualOverrideCount = computed(() => (
     Object.keys(manualOverrides.value.challenges || {}).length +
     Object.keys(manualOverrides.value.subItems || {}).length
@@ -600,24 +793,14 @@ export const useChallengesStore = defineStore('challenges', () => {
     persistState()
   }
 
-  function applyAtlasPassivesSnapshot(parsed, { source = 'log' } = {}) {
-    if (!parsed || typeof parsed !== 'object') return false
-    const prev = atlasProgress.value || emptyAtlasProgress()
-    const nextCompletedGroups = { ...(prev.completedMavenGroups || {}) }
-    const nextWitnessed = { ...(prev.witnessedMavenTargets || {}) }
-
-    if (parsed.mavenGroupPoints && typeof parsed.mavenGroupPoints === 'object') {
-      for (const gid of MAVEN_SPECIAL_GROUP_IDS) {
-        const entry = parsed.mavenGroupPoints[gid]
-        if (!entry) continue
-        const isDone = entry.max > 0 && entry.current >= entry.max
-        nextCompletedGroups[gid] = isDone
-      }
-    } else if (Array.isArray(parsed.completedMavenGroups)) {
-      for (const gid of MAVEN_SPECIAL_GROUP_IDS) {
-        nextCompletedGroups[gid] = parsed.completedMavenGroups.includes(gid)
-      }
+  function applyAtlasPassivesSnapshot(parsed, { source = 'log', force = false, resetManual = false } = {}) {
+    if (!parsed || typeof parsed !== 'object') {
+      return { applied: false, stale: false, reason: 'invalid', logTime: '' }
     }
+    const prev = atlasProgress.value || emptyAtlasProgress()
+    const parsedLogTime = String(parsed.logTime || '').trim()
+    const prevLogTime = String(prev.logTime || '').trim()
+    const parsedLogMs = parseAtlasLogTimeMs(parsedLogTime)
 
     const cats = parsed.categories || {}
     const clampPair = (entry, fallbackMax) => {
@@ -640,46 +823,302 @@ export const useChallengesStore = defineStore('challenges', () => {
       normalizedCats.nightmareMaps.current +
       normalizedCats.mavenInvitations.current +
       normalizedCats.eldritchBosses.current
-    const totalPoints = Number.isFinite(Number(parsed.totalPoints))
+    const parsedTotalPoints = Number.isFinite(Number(parsed.totalPoints))
       ? Math.max(0, Math.min(150, Math.trunc(Number(parsed.totalPoints))))
       : computedTotal
-    const allocatedPoints = Number.isFinite(Number(parsed.allocatedPoints))
+    const parsedAllocatedPoints = Number.isFinite(Number(parsed.allocatedPoints))
       ? Math.max(0, Math.min(150, Math.trunc(Number(parsed.allocatedPoints))))
-      : totalPoints
+      : parsedTotalPoints
+
+    const currentSyncedPoints = syncedAtlasPoints.value || 0
+    const prevTotalPoints = prev.hasData && Number.isFinite(Number(prev.totalPoints))
+      ? Math.trunc(Number(prev.totalPoints))
+      : 0
+
+    // 防倒退校验 1：日志时间与当前快照相同或更早时，拒绝覆写手动勾选与进度
+    if (!force && prev.hasData && prevLogTime && parsedLogTime) {
+      const cmp = compareAtlasLogTimes(parsedLogTime, prevLogTime)
+      if (cmp !== null && cmp <= 0) {
+        const reason = cmp === 0 ? 'same_log_time' : 'older_log_time'
+        return {
+          applied: false,
+          stale: true,
+          reason,
+          logTime: parsedLogTime,
+          prevLogTime,
+          parsedTotalPoints,
+          currentPoints: prevTotalPoints,
+          syncedAtlasPoints: currentSyncedPoints,
+          message: `日志仍是旧的 /atlaspassives 记录（${parsedLogTime}），已保留现有进度与手动勾选`
+        }
+      }
+    }
+
+    // 防倒退校验 2：日志总点数低于已有进度或官网 #33 已同步点数时，判定为过期快照拒绝静默倒退
+    const floorPoints = Math.max(prevTotalPoints, currentSyncedPoints)
+    if (!force && floorPoints > 0 && parsedTotalPoints < floorPoints) {
+      return {
+        applied: false,
+        stale: true,
+        reason: 'points_regressed',
+        logTime: parsedLogTime,
+        prevLogTime,
+        parsedTotalPoints,
+        currentPoints: prevTotalPoints,
+        syncedAtlasPoints: currentSyncedPoints,
+        expectedMinPoints: floorPoints,
+        message: `日志点数（${parsedTotalPoints} 点${parsedLogTime ? ` · ${parsedLogTime}` : ''}）低于已知进度（${floorPoints} 点），已判定为过期快照并保留现有进度`
+      }
+    }
+
+    // 防误清校验 3：分离并保护手动勾选态；日志中的已完成 true 单调合并，未完成 false 仅在日志明确晚于手动修改时才覆盖
+    const nextCompletedGroups = { ...(prev.completedMavenGroups || {}) }
+    const prevManualGroups = prev.manualCompletedMavenGroups && typeof prev.manualCompletedMavenGroups === 'object'
+      ? prev.manualCompletedMavenGroups
+      : {}
+    const nextManualGroups = resetManual ? {} : safeClone(prevManualGroups)
+    const nextWitnessed = { ...(prev.witnessedMavenTargets || {}) }
+    const preservedManualGroups = []
+
+    const hasGroupMap = parsed.mavenGroupPoints && typeof parsed.mavenGroupPoints === 'object'
+    const hasCompletedArr = Array.isArray(parsed.completedMavenGroups)
+    if (hasGroupMap || hasCompletedArr) {
+      for (const gid of MAVEN_SPECIAL_GROUP_IDS) {
+        let logDone = null
+        if (hasGroupMap) {
+          const entry = parsed.mavenGroupPoints[gid]
+          if (!entry) continue
+          logDone = entry.max > 0 && entry.current >= entry.max
+        } else {
+          logDone = parsed.completedMavenGroups.includes(gid)
+        }
+
+        const manualEntry = prevManualGroups[gid]
+        const manualUpdatedAtMs = Date.parse(String(manualEntry?.updatedAt || prev.manualUpdatedAt || ''))
+        const logStrictlyNewerThanManual = Boolean(
+          parsedLogMs !== null && Number.isFinite(manualUpdatedAtMs) && parsedLogMs > manualUpdatedAtMs
+        )
+
+        if (logDone === true) {
+          // 日志已完成始终单调合并
+          nextCompletedGroups[gid] = true
+          delete nextManualGroups[gid]
+        } else if (!resetManual && manualEntry?.completed === true && !logStrictlyNewerThanManual) {
+          // 用户手动勾选且不早于该日志时间，保护不被清回 false
+          nextCompletedGroups[gid] = true
+          preservedManualGroups.push(gid)
+        } else {
+          nextCompletedGroups[gid] = false
+          if (resetManual || logStrictlyNewerThanManual) {
+            delete nextManualGroups[gid]
+          }
+        }
+      }
+    }
+
+    const normalizedAtlasMaven = clampPair(parsed.atlasMavenPoints, 5)
+    let effectiveTotalPoints = parsedTotalPoints
+    if (preservedManualGroups.length > 0) {
+      const specialPts = MAVEN_SPECIAL_GROUP_IDS.reduce(
+        (sum, gid) => sum + (nextCompletedGroups[gid] ? 2 : 0),
+        0
+      )
+      const mavenMax = normalizedCats.mavenInvitations.max || ATLAS_CATEGORY_MAX.mavenInvitations
+      normalizedCats.mavenInvitations = {
+        current: Math.min(mavenMax, normalizedAtlasMaven.current + specialPts),
+        max: mavenMax
+      }
+      const recomputedTotal =
+        normalizedCats.atlasObjectives.current +
+        normalizedCats.uniqueMaps.current +
+        normalizedCats.nightmareMaps.current +
+        normalizedCats.mavenInvitations.current +
+        normalizedCats.eldritchBosses.current
+      effectiveTotalPoints = Math.min(150, Math.max(parsedTotalPoints, recomputedTotal))
+    }
 
     atlasProgress.value = {
       hasData: true,
       source,
       updatedAt: new Date().toISOString(),
-      logTime: String(parsed.logTime || ''),
-      totalPoints,
-      allocatedPoints,
+      logTime: parsedLogTime,
+      totalPoints: effectiveTotalPoints,
+      allocatedPoints: parsedAllocatedPoints,
       categories: normalizedCats,
-      atlasMavenPoints: clampPair(parsed.atlasMavenPoints, 5),
+      atlasMavenPoints: normalizedAtlasMaven,
       completedMavenGroups: nextCompletedGroups,
+      manualCompletedMavenGroups: nextManualGroups,
+      manualUpdatedAt: Object.keys(nextManualGroups).length > 0 ? String(prev.manualUpdatedAt || '') : '',
       witnessedMavenTargets: nextWitnessed,
       eldritchQuests: parsed.eldritchQuests && typeof parsed.eldritchQuests === 'object' ? { ...parsed.eldritchQuests } : {}
     }
+
+    // 较新的 /atlaspassives 快照已包含之前获得的点数，清理待刷新徽标
+    const awardLogTime = atlasPassivesAward.value?.lastAwardLogTime
+    const awardCmp = compareAtlasLogTimes(parsedLogTime, awardLogTime)
+    if (!awardLogTime || awardCmp === null || awardCmp >= 0) {
+      atlasPassivesAward.value = {
+        pendingAwardPoints: 0,
+        lastAwardAt: '',
+        lastAwardLogTime: ''
+      }
+    }
+
     persistState()
-    return true
+    return {
+      applied: true,
+      stale: false,
+      reason: 'applied',
+      logTime: parsedLogTime,
+      parsedTotalPoints: effectiveTotalPoints,
+      preservedManualGroups
+    }
   }
 
   async function scanAtlasPassivesFromLog({ scanImpl = null } = {}) {
     if (scanningAtlasPassives.value) return { ok: false, code: 'IN_FLIGHT' }
     scanningAtlasPassives.value = true
     try {
+      await hydratePersistedState()
       const invokeScan = typeof scanImpl === 'function'
         ? scanImpl
         : () => electronApi.challenges.scanAtlasPassives()
       const res = await invokeScan()
       if (res?.ok && res.data) {
-        applyAtlasPassivesSnapshot(res.data, { source: 'log' })
+        const applyRes = applyAtlasPassivesSnapshot(res.data, { source: 'log' })
+        return {
+          ...res,
+          applied: applyRes.applied,
+          stale: applyRes.stale,
+          applyReason: applyRes.reason,
+          ...(applyRes.stale ? { message: applyRes.message } : {})
+        }
       }
       return res || { ok: false, code: 'SCAN_FAILED', message: '读取日志失败' }
     } catch (error) {
       return { ok: false, code: 'EXCEPTION', message: error?.message || '读取日志失败' }
     } finally {
       scanningAtlasPassives.value = false
+    }
+  }
+
+  async function copyAtlasPassivesCommand({ copyImpl = null } = {}) {
+    if (typeof copyImpl === 'function') {
+      return Boolean(await copyImpl(ATLAS_PASSIVES_COMMAND))
+    }
+    try {
+      await electronApi.writeClipboardText(ATLAS_PASSIVES_COMMAND)
+      return true
+    } catch {
+      try {
+        await navigator?.clipboard?.writeText?.(ATLAS_PASSIVES_COMMAND)
+        return true
+      } catch {
+        return false
+      }
+    }
+  }
+
+  async function refreshAtlasPassives({ refreshImpl = null, copyImpl = null } = {}) {
+    if (refreshingAtlasPassives.value) return { ok: false, code: 'IN_FLIGHT', message: '正在刷新异界天赋点数，请稍候' }
+    refreshingAtlasPassives.value = true
+    try {
+      await hydratePersistedState()
+      const invokeRefresh = typeof refreshImpl === 'function'
+        ? refreshImpl
+        : () => electronApi.challenges.refreshAtlasPassives()
+      const res = await invokeRefresh()
+      if (res?.ok && res.data) {
+        const rev = Number(res.revision) || 0
+        if (rev > 0 && rev === lastAppliedLiveRevision) {
+          return {
+            ...res,
+            applied: true,
+            stale: false,
+            alreadyAppliedByLive: true
+          }
+        }
+        const applyRes = applyAtlasPassivesSnapshot(res.data, { source: 'log' })
+        if (rev > 0 && applyRes.applied) {
+          lastAppliedLiveRevision = rev
+        }
+        return {
+          ...res,
+          applied: applyRes.applied,
+          stale: applyRes.stale,
+          applyReason: applyRes.reason,
+          ...(applyRes.stale ? { message: applyRes.message } : {})
+        }
+      }
+      if (res?.fallbackCopy) {
+        const copied = await copyAtlasPassivesCommand({ copyImpl })
+        return {
+          ...res,
+          copied
+        }
+      }
+      return res || { ok: false, code: 'REFRESH_FAILED', message: '刷新 /atlaspassives 失败' }
+    } catch (error) {
+      return { ok: false, code: 'EXCEPTION', message: error?.message || '刷新 /atlaspassives 失败' }
+    } finally {
+      refreshingAtlasPassives.value = false
+    }
+  }
+
+  function recordAtlasPassivesAwarded(payload = {}) {
+    const points = Math.max(0, Math.trunc(Number(payload.points) || 0))
+    const pending = Math.max(0, Math.trunc(Number(payload.pendingAwardPoints) || 0))
+    const awardLogTime = String(payload.lastAwardLogTime || payload.logTime || '').trim()
+    const currentLogTime = String(atlasProgress.value?.logTime || '').trim()
+    if (currentLogTime && awardLogTime) {
+      const cmp = compareAtlasLogTimes(awardLogTime, currentLogTime)
+      if (cmp !== null && cmp < 0) {
+        return false
+      }
+    }
+    const nextPending = pending > 0
+      ? pending
+      : (Number(atlasPassivesAward.value?.pendingAwardPoints) || 0) + points
+    if (nextPending <= 0) return false
+    atlasPassivesAward.value = {
+      pendingAwardPoints: nextPending,
+      lastAwardAt: String(payload.lastAwardAt || payload.receivedAt || new Date().toISOString()),
+      lastAwardLogTime: awardLogTime || atlasPassivesAward.value?.lastAwardLogTime || ''
+    }
+    return true
+  }
+
+  async function syncAtlasPassivesCacheFromMain({ cacheImpl = null } = {}) {
+    await hydratePersistedState()
+    try {
+      const invokeCache = typeof cacheImpl === 'function'
+        ? cacheImpl
+        : () => electronApi.challenges?.getAtlasPassivesCache?.()
+      const res = await invokeCache()
+      if (!res?.ok || !res.data) return false
+      const cache = res.data
+      if (cache.gameState) {
+        atlasClientGameState.value = String(cache.gameState)
+      }
+      if (cache.latestSnapshot?.data) {
+        const rev = Number(cache.latestSnapshot.revision) || 0
+        if (!(rev > 0 && rev === lastAppliedLiveRevision)) {
+          const applyRes = applyAtlasPassivesSnapshot(cache.latestSnapshot.data, { source: 'log' })
+          if (applyRes.applied && rev > 0) {
+            lastAppliedLiveRevision = rev
+          }
+        }
+      }
+      if (Number(cache.pendingAwardPoints) > 0) {
+        recordAtlasPassivesAwarded({
+          pendingAwardPoints: cache.pendingAwardPoints,
+          lastAwardAt: cache.lastAwardAt,
+          lastAwardLogTime: cache.lastAwardLogTime
+        })
+      }
+      return true
+    } catch {
+      return false
     }
   }
 
@@ -699,11 +1138,13 @@ export const useChallengesStore = defineStore('challenges', () => {
       nextCats.nightmareMaps.current +
       nextCats.mavenInvitations.current +
       nextCats.eldritchBosses.current
+    const nowIso = new Date().toISOString()
     atlasProgress.value = {
       ...prev,
       hasData: true,
       source: 'manual',
-      updatedAt: new Date().toISOString(),
+      updatedAt: nowIso,
+      manualUpdatedAt: nowIso,
       totalPoints: nextTotal,
       allocatedPoints: prev.allocatedPoints ?? nextTotal,
       categories: nextCats
@@ -717,9 +1158,17 @@ export const useChallengesStore = defineStore('challenges', () => {
     const prev = atlasProgress.value || emptyAtlasProgress()
     const curDone = Boolean(prev.completedMavenGroups?.[group.id])
     const targetDone = typeof nextCompleted === 'boolean' ? nextCompleted : !curDone
+    const nowIso = new Date().toISOString()
     const nextCompletedGroups = {
       ...(prev.completedMavenGroups || {}),
       [group.id]: targetDone
+    }
+    const nextManualGroups = {
+      ...(prev.manualCompletedMavenGroups || {}),
+      [group.id]: {
+        completed: targetDone,
+        updatedAt: nowIso
+      }
     }
     const nextCats = { ...prev.categories }
     if (prev.hasData) {
@@ -745,10 +1194,12 @@ export const useChallengesStore = defineStore('challenges', () => {
       : prev.totalPoints
     atlasProgress.value = {
       ...prev,
-      updatedAt: new Date().toISOString(),
+      updatedAt: nowIso,
+      manualUpdatedAt: nowIso,
       totalPoints: nextTotal,
       categories: nextCats,
-      completedMavenGroups: nextCompletedGroups
+      completedMavenGroups: nextCompletedGroups,
+      manualCompletedMavenGroups: nextManualGroups
     }
     persistState()
   }
@@ -763,6 +1214,7 @@ export const useChallengesStore = defineStore('challenges', () => {
     else delete nextMap[key]
     atlasProgress.value = {
       ...prev,
+      updatedAt: new Date().toISOString(),
       witnessedMavenTargets: nextMap
     }
     persistState()
@@ -919,7 +1371,93 @@ export const useChallengesStore = defineStore('challenges', () => {
     }
   }
 
-  function initMarketProgressListener({ onProgressSubscribe = null, onAtlasPassivesSubscribe = null, onAtlasPassivesApplied = null } = {}) {
+  function setAtlasPassivesAppliedCallback(callback = null) {
+    atlasPassivesAppliedCallback = typeof callback === 'function' ? callback : null
+  }
+
+  function initGlobalAtlasPassivesListener({
+    onAtlasPassivesSubscribe = null,
+    onAtlasPassivesAwardedSubscribe = null,
+    onClientSnapshotSubscribe = null,
+    cacheImpl = null,
+    stateApiOverride = null,
+    storageOverride = null
+  } = {}) {
+    if (!unsubscribeAtlasPassives) {
+      const subscribeAtlas = typeof onAtlasPassivesSubscribe === 'function'
+        ? onAtlasPassivesSubscribe
+        : (cb) => electronApi.challenges?.onAtlasPassivesUpdated?.(cb)
+      const unsubAtlas = subscribeAtlas((payload) => {
+        const data = payload?.data || payload
+        const rev = Number(payload?.revision) || 0
+        if (!data) return
+        void hydratePersistedState({ stateApiOverride, storageOverride }).then(() => {
+          if (rev > 0 && rev === lastAppliedLiveRevision) return
+          const applyRes = applyAtlasPassivesSnapshot(data, { source: 'log' })
+          if (applyRes.applied) {
+            if (rev > 0) lastAppliedLiveRevision = rev
+            if (!refreshingAtlasPassives.value) {
+              atlasPassivesAppliedCallback?.(data)
+            }
+          }
+        })
+      })
+      if (typeof unsubAtlas === 'function') unsubscribeAtlasPassives = unsubAtlas
+    }
+
+    if (!unsubscribeAtlasPassivesAwarded) {
+      const subscribeAward = typeof onAtlasPassivesAwardedSubscribe === 'function'
+        ? onAtlasPassivesAwardedSubscribe
+        : (cb) => electronApi.challenges?.onAtlasPassivesAwarded?.(cb)
+      const unsubAward = subscribeAward((payload) => {
+        if (!payload || typeof payload !== 'object') return
+        void hydratePersistedState({ stateApiOverride, storageOverride }).then(() => {
+          recordAtlasPassivesAwarded(payload)
+        })
+      })
+      if (typeof unsubAward === 'function') unsubscribeAtlasPassivesAwarded = unsubAward
+    }
+
+    if (!unsubscribeClientSnapshot) {
+      const subscribeClient = typeof onClientSnapshotSubscribe === 'function'
+        ? onClientSnapshotSubscribe
+        : (cb) => electronApi.clientEvents?.onSnapshot?.(cb)
+      const unsubClient = subscribeClient((snapshot) => {
+        if (snapshot && typeof snapshot === 'object' && snapshot.gameState) {
+          atlasClientGameState.value = String(snapshot.gameState)
+        }
+      })
+      if (typeof unsubClient === 'function') unsubscribeClientSnapshot = unsubClient
+    }
+
+    void hydratePersistedState({ stateApiOverride, storageOverride }).then(() => {
+      void syncAtlasPassivesCacheFromMain({ cacheImpl })
+    })
+
+    return () => disposeGlobalAtlasPassivesListener()
+  }
+
+  function disposeGlobalAtlasPassivesListener() {
+    if (typeof unsubscribeAtlasPassives === 'function') {
+      unsubscribeAtlasPassives()
+      unsubscribeAtlasPassives = null
+    }
+    if (typeof unsubscribeAtlasPassivesAwarded === 'function') {
+      unsubscribeAtlasPassivesAwarded()
+      unsubscribeAtlasPassivesAwarded = null
+    }
+    if (typeof unsubscribeClientSnapshot === 'function') {
+      unsubscribeClientSnapshot()
+      unsubscribeClientSnapshot = null
+    }
+  }
+
+  function initMarketProgressListener({
+    onProgressSubscribe = null,
+    onAtlasPassivesSubscribe = null,
+    onAtlasPassivesAwardedSubscribe = null,
+    onAtlasPassivesApplied = null
+  } = {}) {
     if (!unsubscribeMarketProgress) {
       const subscribe = typeof onProgressSubscribe === 'function'
         ? onProgressSubscribe
@@ -950,18 +1488,13 @@ export const useChallengesStore = defineStore('challenges', () => {
       })
       if (typeof unsub === 'function') unsubscribeMarketProgress = unsub
     }
-    if (!unsubscribeAtlasPassives) {
-      const subscribeAtlas = typeof onAtlasPassivesSubscribe === 'function'
-        ? onAtlasPassivesSubscribe
-        : (cb) => electronApi.challenges?.onAtlasPassivesUpdated?.(cb)
-      const unsubAtlas = subscribeAtlas((payload) => {
-        const data = payload?.data || payload
-        if (data && applyAtlasPassivesSnapshot(data, { source: 'log' })) {
-          onAtlasPassivesApplied?.(data)
-        }
-      })
-      if (typeof unsubAtlas === 'function') unsubscribeAtlasPassives = unsubAtlas
+    if (typeof onAtlasPassivesApplied === 'function') {
+      setAtlasPassivesAppliedCallback(onAtlasPassivesApplied)
     }
+    initGlobalAtlasPassivesListener({
+      onAtlasPassivesSubscribe,
+      onAtlasPassivesAwardedSubscribe
+    })
     if (!unsubscribeLeagueChange && typeof accountStore?.onLeagueChanged === 'function') {
       unsubscribeLeagueChange = accountStore.onLeagueChanged(() => {
         void resetMarketState({ cancelInFlight: true })
@@ -974,14 +1507,12 @@ export const useChallengesStore = defineStore('challenges', () => {
       unsubscribeMarketProgress()
       unsubscribeMarketProgress = null
     }
-    if (typeof unsubscribeAtlasPassives === 'function') {
-      unsubscribeAtlasPassives()
-      unsubscribeAtlasPassives = null
-    }
     if (typeof unsubscribeLeagueChange === 'function') {
       unsubscribeLeagueChange()
       unsubscribeLeagueChange = null
     }
+    // 页面卸载仅移除页面级提示回调，保留应用级 /atlaspassives 常驻监听，切页不丢日志事件
+    atlasPassivesAppliedCallback = null
   }
 
   async function resetMarketState({ cancelInFlight = true, cancelImpl = null } = {}) {
@@ -1365,6 +1896,9 @@ export const useChallengesStore = defineStore('challenges', () => {
     atlasBudgetOverride,
     atlasProgress,
     scanningAtlasPassives,
+    refreshingAtlasPassives,
+    atlasPassivesAward,
+    atlasClientGameState,
     preferredMechanics,
     excludedMechanics,
     marketQueries,
@@ -1380,8 +1914,15 @@ export const useChallengesStore = defineStore('challenges', () => {
     waves,
     summary,
     effectiveAtlasBudget,
+    syncedAtlasPoints,
+    atlasLogTotalPoints,
+    hasSyncedPointsAhead,
+    hasPendingAtlasAward,
+    atlasProgressNeedsRefresh,
     manualOverrideCount,
     preferenceCount,
+    hydratePersistedState,
+    flushPendingPersist,
     ensureLoaded,
     toggleChallenge,
     toggleSubItem,
@@ -1392,6 +1933,10 @@ export const useChallengesStore = defineStore('challenges', () => {
     resetAtlasBudget,
     applyAtlasPassivesSnapshot,
     scanAtlasPassivesFromLog,
+    refreshAtlasPassives,
+    copyAtlasPassivesCommand,
+    recordAtlasPassivesAwarded,
+    syncAtlasPassivesCacheFromMain,
     setAtlasCategoryCurrent,
     toggleMavenGroupCompleted,
     toggleMavenTargetWitnessed,
@@ -1404,6 +1949,9 @@ export const useChallengesStore = defineStore('challenges', () => {
     loadWaveIntoAtlasTree,
     openWaveInAtlasOverlay,
     copyWaveOfficialUrl,
+    setAtlasPassivesAppliedCallback,
+    initGlobalAtlasPassivesListener,
+    disposeGlobalAtlasPassivesListener,
     initMarketProgressListener,
     disposeMarketListeners,
     resetMarketState,

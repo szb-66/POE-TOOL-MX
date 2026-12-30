@@ -194,9 +194,17 @@ export function registerIpcHandlers(dependencies) {
   if (dependencies.bossProfit) registerBossProfitHandlers(dependencies.bossProfit, { getMainWindow, onboardingTelemetry })
   if (dependencies.beastMarket) registerBeastMarketHandlers(dependencies.beastMarket, { getMainWindow, onboardingTelemetry })
   if (dependencies.atlasTreeVariantMarket) registerAtlasTreeHandlers(dependencies.atlasTreeVariantMarket, { getMainWindow })
-  if (dependencies.challengeSync || dependencies.challengeMarket || clientEvents) {
+  if (
+    dependencies.challengeSync ||
+    dependencies.challengeMarket ||
+    dependencies.challengeState ||
+    dependencies.atlasPassivesRefresh ||
+    clientEvents
+  ) {
     registerChallengeHandlers(dependencies.challengeSync, {
       marketQueryService: dependencies.challengeMarket,
+      stateRepository: dependencies.challengeState,
+      atlasPassivesRefreshService: dependencies.atlasPassivesRefresh,
       clientEvents,
       getMainWindow
     })

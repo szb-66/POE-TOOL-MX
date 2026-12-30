@@ -1232,8 +1232,30 @@ const mockApi = {
       code: 'ELECTRON_REQUIRED',
       message: '仅 Electron 桌面版支持读取本地 Client.txt 中的 /atlaspassives 记录'
     }),
+    refreshAtlasPassives: () => Promise.resolve({
+      ok: false,
+      code: 'ELECTRON_REQUIRED',
+      fallbackCopy: true,
+      message: '仅 Electron 桌面版支持自动向游戏发送 /atlaspassives'
+    }),
+    getAtlasPassivesCache: () => Promise.resolve({
+      ok: false,
+      code: 'ELECTRON_REQUIRED',
+      data: null
+    }),
+    loadState: () => Promise.resolve({
+      ok: false,
+      code: 'ELECTRON_REQUIRED',
+      exists: false,
+      state: null
+    }),
+    saveState: () => Promise.resolve({
+      ok: false,
+      code: 'ELECTRON_REQUIRED'
+    }),
     onMarketProgress: () => () => {},
-    onAtlasPassivesUpdated: () => () => {}
+    onAtlasPassivesUpdated: () => () => {},
+    onAtlasPassivesAwarded: () => () => {}
   },
   atlasTreeOverlay: {
     open: () => Promise.resolve({ success: true, open: true, opacity: 92, clickThrough: false }),
@@ -1871,8 +1893,30 @@ export const electronApi = isElectron ? {
       code: 'UNAVAILABLE',
       message: '当前版本未启用 /atlaspassives 日志扫描通道'
     }),
+    refreshAtlasPassives: () => window.electronAPI.challenges?.refreshAtlasPassives?.() ?? Promise.resolve({
+      ok: false,
+      code: 'UNAVAILABLE',
+      fallbackCopy: true,
+      message: '当前版本未启用一键刷新 /atlaspassives 通道'
+    }),
+    getAtlasPassivesCache: () => window.electronAPI.challenges?.getAtlasPassivesCache?.() ?? Promise.resolve({
+      ok: false,
+      code: 'UNAVAILABLE',
+      data: null
+    }),
+    loadState: () => window.electronAPI.challenges?.loadState?.() ?? Promise.resolve({
+      ok: false,
+      code: 'UNAVAILABLE',
+      exists: false,
+      state: null
+    }),
+    saveState: (state) => window.electronAPI.challenges?.saveState?.(craftingIpcPayload(state)) ?? Promise.resolve({
+      ok: false,
+      code: 'UNAVAILABLE'
+    }),
     onMarketProgress: (callback) => window.electronAPI.challenges?.onMarketProgress?.(callback) || (() => {}),
-    onAtlasPassivesUpdated: (callback) => window.electronAPI.challenges?.onAtlasPassivesUpdated?.(callback) || (() => {})
+    onAtlasPassivesUpdated: (callback) => window.electronAPI.challenges?.onAtlasPassivesUpdated?.(callback) || (() => {}),
+    onAtlasPassivesAwarded: (callback) => window.electronAPI.challenges?.onAtlasPassivesAwarded?.(callback) || (() => {})
   },
 
   atlasTreeOverlay: {

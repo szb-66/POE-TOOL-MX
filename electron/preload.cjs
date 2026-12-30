@@ -842,6 +842,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
     openTradeUrl: (url) => ipcRenderer.invoke('challenges:open-trade-url', url),
     teleportToHideout: (payload) => ipcRenderer.invoke('challenges:teleport-hideout', payload),
     scanAtlasPassives: () => ipcRenderer.invoke('challenges:scan-atlas-passives'),
+    refreshAtlasPassives: () => ipcRenderer.invoke('challenges:refresh-atlas-passives'),
+    getAtlasPassivesCache: () => ipcRenderer.invoke('challenges:get-atlas-passives-cache'),
+    loadState: () => ipcRenderer.invoke('challenges:load-state'),
+    saveState: (state) => ipcRenderer.invoke('challenges:save-state', state),
     onMarketProgress: (callback) => {
       const listener = (_event, payload) => callback(payload)
       ipcRenderer.on('challenges:market-progress', listener)
@@ -851,6 +855,11 @@ contextBridge.exposeInMainWorld('electronAPI', {
       const listener = (_event, payload) => callback(payload)
       ipcRenderer.on('challenges:atlas-passives-updated', listener)
       return () => ipcRenderer.removeListener('challenges:atlas-passives-updated', listener)
+    },
+    onAtlasPassivesAwarded: (callback) => {
+      const listener = (_event, payload) => callback(payload)
+      ipcRenderer.on('challenges:atlas-passives-awarded', listener)
+      return () => ipcRenderer.removeListener('challenges:atlas-passives-awarded', listener)
     }
   },
   // 异界天赋盘纯只读迷你悬浮参考窗

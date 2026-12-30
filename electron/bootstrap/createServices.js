@@ -102,6 +102,8 @@ import { BeastMarketService, resolveBeastMarketCacheFile } from '../modules/beas
 import { AtlasTreeVariantMarketService } from '../modules/atlasTree/variantMarketService.js'
 import { ChallengeSyncService } from '../modules/challenges/syncService.js'
 import { ChallengeMarketQueryService } from '../modules/challenges/marketQueryService.js'
+import { ChallengeStateRepository } from '../modules/challenges/stateRepository.js'
+import { AtlasPassivesRefreshService } from '../modules/challenges/atlasPassivesRefreshService.js'
 import { WINDOW_TITLES, resolveAppIcon } from '../modules/window/createAppWindow.js'
 import { TradeBrowserWindowManager } from '../modules/window/tradeBrowserWindow.js'
 import { installExternalLinkPolicy } from '../modules/window/externalLinks.js'
@@ -210,6 +212,8 @@ export async function createServices({
     atlasTreeVariantMarketService: null,
     challengeSyncService: null,
     challengeMarketQueryService: null,
+    challengeStateRepository: null,
+    atlasPassivesRefreshService: null,
     sanctumService: null,
     sanctumOverlay: null,
     sanctumControlOverlay: null,
@@ -1081,6 +1085,15 @@ export async function createServices({
     BrowserWindow,
     parentWindow: getMainWindow,
     server: serverMode.server
+  })
+  container.challengeStateRepository = new ChallengeStateRepository(
+    serverMode.dataPath('challenges-state.json')
+  )
+  container.atlasPassivesRefreshService = new AtlasPassivesRefreshService({
+    windowActivation: container.windowActivation,
+    clientEvents: container.clientEventsService,
+    clipboard,
+    pythonPathProvider: () => pythonDetector.detectPythonPath?.() || container.startupPythonPath || ''
   })
   container.challengeMarketQueryService = new ChallengeMarketQueryService({
     server: serverMode.server,

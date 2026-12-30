@@ -10,6 +10,7 @@ import { useApplicationUpdateStore } from '../stores/applicationUpdate'
 import { useFeedbackRepliesStore } from '../stores/feedbackReplies'
 import { useServerMismatchStore } from '../stores/serverMismatch'
 import { usePobAdvisorStore } from '../domains/pobAdvisor/advisorStore'
+import { useChallengesStore } from '../stores/challenges'
 import { markMainRuntimeSettled, resetMainRuntimeReadiness } from './readiness'
 import { installFeatureRuntime } from '../features/installFeatureRuntime'
 
@@ -265,6 +266,10 @@ async function startMainRuntime({ router }) {
     }
   }))
   void pobAdvisorStore.probeBackgroundRecovery()
+
+  // 赛季挑战 /atlaspassives 全局常驻监听：任意页面下在游戏输入 /atlaspassives 或获得新异界点数均实时同步并落盘
+  const challengesStore = useChallengesStore()
+  addDisposer(challengesStore.initGlobalAtlasPassivesListener())
 
   const titleSync = await settingsStore.syncGameWindowTitles()
   if (!titleSync.success) {

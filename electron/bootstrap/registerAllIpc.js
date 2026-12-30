@@ -164,6 +164,8 @@ export function registerAllIpc({ BrowserWindow, ipcMain, lifecycle, services }) 
     atlasTreeVariantMarket: services.atlasTreeVariantMarketService,
     challengeSync: services.challengeSyncService,
     challengeMarket: services.challengeMarketQueryService,
+    challengeState: services.challengeStateRepository,
+    atlasPassivesRefresh: services.atlasPassivesRefreshService,
     window: windowManager,
     python: { ...pythonManager, ...pythonDetector },
     fileWatcher,

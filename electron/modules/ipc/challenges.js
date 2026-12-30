@@ -5,7 +5,13 @@ import { ipcMain } from 'electron'
 
 export function registerChallengeHandlers(
   challengeSyncService,
-  { marketQueryService = null, clientEvents = null, getMainWindow = null } = {}
+  {
+    marketQueryService = null,
+    stateRepository = null,
+    atlasPassivesRefreshService = null,
+    clientEvents = null,
+    getMainWindow = null
+  } = {}
 ) {
   const sendToMain = (channel, payload) => {
     try {
@@ -23,11 +29,101 @@ export function registerChallengeHandlers(
       if (event?.type === 'atlas-passives' && event.data) {
         sendToMain('challenges:atlas-passives-updated', {
           data: event.data,
+          revision: Number(event.revision) || null,
           receivedAt: event.receivedAt || new Date().toISOString()
+        })
+      } else if (event?.type === 'atlas-passives-awarded') {
+        sendToMain('challenges:atlas-passives-awarded', {
+          points: Number(event.points) || 0,
+          logTime: event.logTime || '',
+          receivedAt: event.receivedAt || new Date().toISOString(),
+          pendingAwardPoints: Number(event.pendingAwardPoints) || 0,
+          lastAwardAt: event.lastAwardAt || '',
+          lastAwardLogTime: event.lastAwardLogTime || ''
         })
       }
     })
   }
+
+  ipcMain.handle('challenges:load-state', async () => {
+    try {
+      if (!stateRepository || typeof stateRepository.load !== 'function') {
+        return {
+          ok: false,
+          code: 'STORAGE_UNAVAILABLE',
+          message: '主进程挑战进度持久化仓库未初始化'
+        }
+      }
+      return await stateRepository.load()
+    } catch (error) {
+      return {
+        ok: false,
+        code: 'LOAD_STATE_ERROR',
+        message: error?.message || '读取挑战持久化进度失败'
+      }
+    }
+  })
+
+  ipcMain.handle('challenges:save-state', async (_event, state = null) => {
+    try {
+      if (!stateRepository || typeof stateRepository.save !== 'function') {
+        return {
+          ok: false,
+          code: 'STORAGE_UNAVAILABLE',
+          message: '主进程挑战进度持久化仓库未初始化'
+        }
+      }
+      return await stateRepository.save(state)
+    } catch (error) {
+      return {
+        ok: false,
+        code: 'SAVE_STATE_ERROR',
+        message: error?.message || '保存挑战持久化进度失败'
+      }
+    }
+  })
+
+  ipcMain.handle('challenges:get-atlas-passives-cache', async () => {
+    try {
+      if (!clientEvents || typeof clientEvents.getAtlasPassivesCache !== 'function') {
+        return {
+          ok: false,
+          code: 'CLIENT_EVENTS_UNAVAILABLE',
+          message: '日志服务未启用'
+        }
+      }
+      return {
+        ok: true,
+        data: clientEvents.getAtlasPassivesCache()
+      }
+    } catch (error) {
+      return {
+        ok: false,
+        code: 'CACHE_ERROR',
+        message: error?.message || '读取异界点数缓存失败'
+      }
+    }
+  })
+
+  ipcMain.handle('challenges:refresh-atlas-passives', async () => {
+    try {
+      if (!atlasPassivesRefreshService || typeof atlasPassivesRefreshService.refreshAtlasPassives !== 'function') {
+        return {
+          ok: false,
+          code: 'REFRESH_UNAVAILABLE',
+          fallbackCopy: true,
+          message: '一键刷新异界天赋点数服务未就绪，请复制 /atlaspassives 手动发送'
+        }
+      }
+      return await atlasPassivesRefreshService.refreshAtlasPassives()
+    } catch (error) {
+      return {
+        ok: false,
+        code: 'REFRESH_ERROR',
+        message: error?.message || '一键刷新 /atlaspassives 失败'
+      }
+    }
+  })
 
   ipcMain.handle('challenges:scan-atlas-passives', async () => {
     try {

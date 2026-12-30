@@ -184,6 +184,13 @@ def main():
         send_copy_keys(user32, hold_ms=hold_ms)
         return 0, diag
 
+    def send_chat_paste():
+        code, diag = check_foreground()
+        if code:
+            return code, diag
+        send_chat_paste_keys(user32)
+        return 0, diag
+
     def emit_oneshot_diag(code, diag):
         if code == 23 and isinstance(diag, dict):
             print(json.dumps({
@@ -199,6 +206,10 @@ def main():
     if mode == "copy":
         cli_hold_ms = sys.argv[2] if len(sys.argv) > 2 else None
         code, diag = send_copy(hold_ms=cli_hold_ms)
+        emit_oneshot_diag(code, diag)
+        return code
+    if mode == "chat-paste":
+        code, diag = send_chat_paste()
         emit_oneshot_diag(code, diag)
         return code
 
@@ -221,6 +232,8 @@ def main():
                 code, diag = check_foreground()
             elif action == "copy":
                 code, diag = send_copy(hold_ms=payload.get("holdMs"))
+            elif action == "chat-paste":
+                code, diag = send_chat_paste()
             else:
                 code = 1
             response = {"id": req_id, "ok": code == 0, "code": code}
@@ -244,11 +257,19 @@ _KEYEVENTF_EXTENDEDKEY = 0x0001
 _KEYEVENTF_KEYUP = 0x0002
 _EXTENDED_MODIFIER_VKS = frozenset({0xA3, 0xA5, 0x5B, 0x5C})
 _CONFLICTING_MODIFIER_VKS = (0xA3, 0xA0, 0xA1, 0x10, 0xA4, 0xA5, 0x12, 0x5B, 0x5C, 0x43)
+_CHAT_CONFLICTING_VKS = (0x11, 0xA2, 0xA3, 0xA0, 0xA1, 0x10, 0xA4, 0xA5, 0x12, 0x5B, 0x5C, 0x0D, 0x56)
+VK_RETURN = 0x0D
+VK_CONTROL = 0x11
+VK_V = 0x56
+DEFAULT_CHAT_KEY_HOLD_MS = 25
+DEFAULT_CHAT_OPEN_WAIT_MS = 90
+DEFAULT_CHAT_PASTE_WAIT_MS = 85
+DEFAULT_CHAT_SUBMIT_WAIT_MS = 35
 
 
-def release_conflicting_modifiers(user32):
+def release_conflicting_modifiers(user32, vks=_CONFLICTING_MODIFIER_VKS):
     released = False
-    for vk in _CONFLICTING_MODIFIER_VKS:
+    for vk in vks:
         if user32.GetAsyncKeyState(vk) & 0x8000:
             flags = _KEYEVENTF_KEYUP | (_KEYEVENTF_EXTENDEDKEY if vk in _EXTENDED_MODIFIER_VKS else 0)
             user32.keybd_event(vk, _scan_code(user32, vk), flags, 0)
@@ -269,6 +290,52 @@ def send_copy_keys(user32, hold_ms=DEFAULT_KEY_HOLD_MS, sleep_fn=time.sleep):
     user32.keybd_event(0x43, scan_c, 2, 0)
     user32.keybd_event(0x11, scan_ctrl, 2, 0)
     return effective_hold_ms
+
+
+def send_chat_paste_keys(
+    user32,
+    *,
+    key_hold_ms=DEFAULT_CHAT_KEY_HOLD_MS,
+    open_wait_ms=DEFAULT_CHAT_OPEN_WAIT_MS,
+    paste_wait_ms=DEFAULT_CHAT_PASTE_WAIT_MS,
+    submit_wait_ms=DEFAULT_CHAT_SUBMIT_WAIT_MS,
+    sleep_fn=time.sleep,
+):
+    """严格按「回车开聊 → Ctrl+V 粘贴 → 回车发送」三步向已聚焦的游戏窗口发送聊天指令。"""
+    if release_conflicting_modifiers(user32, _CHAT_CONFLICTING_VKS):
+        sleep_fn(0.025)
+
+    hold_sec = max(0.01, float(key_hold_ms) / 1000.0)
+    open_wait_sec = max(0.03, float(open_wait_ms) / 1000.0)
+    paste_wait_sec = max(0.03, float(paste_wait_ms) / 1000.0)
+    submit_wait_sec = max(0.01, float(submit_wait_ms) / 1000.0)
+
+    scan_enter = _scan_code(user32, VK_RETURN)
+    scan_ctrl = _scan_code(user32, VK_CONTROL)
+    scan_v = _scan_code(user32, VK_V)
+
+    # 1. 按回车打开游戏聊天框
+    user32.keybd_event(VK_RETURN, scan_enter, 0, 0)
+    sleep_fn(hold_sec)
+    user32.keybd_event(VK_RETURN, scan_enter, _KEYEVENTF_KEYUP, 0)
+    sleep_fn(open_wait_sec)
+
+    # 2. 按 Ctrl+V 粘贴已写入剪贴板的指令（如 /atlaspassives）
+    user32.keybd_event(VK_CONTROL, scan_ctrl, 0, 0)
+    sleep_fn(0.015)
+    user32.keybd_event(VK_V, scan_v, 0, 0)
+    sleep_fn(hold_sec)
+    user32.keybd_event(VK_V, scan_v, _KEYEVENTF_KEYUP, 0)
+    sleep_fn(0.015)
+    user32.keybd_event(VK_CONTROL, scan_ctrl, _KEYEVENTF_KEYUP, 0)
+    sleep_fn(paste_wait_sec)
+
+    # 3. 再次按回车发送聊天指令
+    user32.keybd_event(VK_RETURN, scan_enter, 0, 0)
+    sleep_fn(hold_sec)
+    user32.keybd_event(VK_RETURN, scan_enter, _KEYEVENTF_KEYUP, 0)
+    sleep_fn(submit_wait_sec)
+    return True
 
 
 if __name__ == "__main__":
