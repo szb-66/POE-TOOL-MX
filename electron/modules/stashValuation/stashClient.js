@@ -4,7 +4,14 @@ import {
   isRemoveOnlyTabName,
   normalizeClassicInfluences
 } from '../../../shared/stashValuation.js'
-import { CHAOS_ERROR_CODES, ChaosRecipeError } from '../chaosRecipe/errors.js'
+import {
+  CHAOS_ERROR_CODES,
+  ChaosRecipeError,
+  assertNoStashPayloadError,
+  createStashNotFoundError,
+  isStashNotFoundHttpError,
+  parsePoeApiErrorPayload
+} from '../chaosRecipe/errors.js'
 
 const LOGIN_HTML_PATTERN = /<title>流放之路<\/title>|需要登录|\/login\?redir=|<title>[^<]*(?:log in|sign in)[^<]*<\/title>/i
 const USER_AGENT = 'OAuth exile-helper/2.1.0 (contact: local-desktop-app)'
@@ -308,7 +315,8 @@ export class StashValuationClient {
           Accept: 'application/json',
           'Cache-Control': 'no-cache',
           Pragma: 'no-cache',
-          'User-Agent': USER_AGENT
+          // 国际服不覆写 Chromium User-Agent，与登录态 cf_clearance 绑定保持一致
+          ...(this.server.id === 'international' ? {} : { 'User-Agent': USER_AGENT })
         }
       })
     } catch (error) {
@@ -337,10 +345,15 @@ export class StashValuationClient {
       throw new ChaosRecipeError('ACCESS_DENIED', `${this.server.label}官网拒绝访问仓库接口，请重新登录或检查会话状态`, { status: 403 })
     }
     if (!response.ok) {
+      const apiError = parsePoeApiErrorPayload(text)
       throw new ChaosRecipeError(
         CHAOS_ERROR_CODES.API_INCOMPATIBLE,
         `${this.server.label}仓库接口返回 HTTP ${response.status}`,
-        { status: response.status }
+        {
+          status: response.status,
+          ...(apiError?.code !== undefined ? { apiErrorCode: apiError.code } : {}),
+          ...(apiError?.message ? { apiErrorMessage: apiError.message } : {})
+        }
       )
     }
     let json
@@ -365,10 +378,25 @@ export class StashValuationClient {
       tabs: '1',
       tabIndex: '0'
     })
-    const { json } = await this.requestJsonWithHeaders(
-      `${this.server.origin}/character-window/get-stash-items?${query}`,
-      { signal }
-    )
+    let json
+    try {
+      const res = await this.requestJsonWithHeaders(
+        `${this.server.origin}/character-window/get-stash-items?${query}`,
+        { signal }
+      )
+      json = res.json
+    } catch (error) {
+      if (isStashNotFoundHttpError(error)) {
+        throw createStashNotFoundError({
+          serverLabel: this.server.label,
+          league,
+          apiErrorCode: error.details?.apiErrorCode,
+          apiErrorMessage: error.details?.apiErrorMessage
+        })
+      }
+      throw error
+    }
+    assertNoStashPayloadError(json, { serverLabel: this.server.label, league })
     const tabs = normalizeValuationStashTabs(json)
     if (!tabs.length) {
       throw new ChaosRecipeError(CHAOS_ERROR_CODES.API_INCOMPATIBLE, '仓库接口未返回任何仓库页')
@@ -393,8 +421,19 @@ export class StashValuationClient {
 
     for (let attempt = 0; attempt < 2; attempt += 1) {
       try {
-        return await this.requestJsonWithHeaders(url, { signal })
+        const res = await this.requestJsonWithHeaders(url, { signal })
+        assertNoStashPayloadError(res.json, { serverLabel: this.server.label, league, tab })
+        return res
       } catch (error) {
+        if (isStashNotFoundHttpError(error)) {
+          throw createStashNotFoundError({
+            serverLabel: this.server.label,
+            league,
+            tab,
+            apiErrorCode: error.details?.apiErrorCode,
+            apiErrorMessage: error.details?.apiErrorMessage
+          })
+        }
         if (error?.code === CHAOS_ERROR_CODES.RATE_LIMITED && attempt === 0) {
           const waitSec = Math.max(1, Math.min(90, Number(error.details?.retryAfter) || 30))
           onProgress?.({

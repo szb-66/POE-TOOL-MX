@@ -29,9 +29,14 @@ export function shouldValidateWebLoginNavigation(value, server = getServer()) {
 
 function profileSummary(payload, mode, serverLabel = '官网') {
   const profile = payload?.profile || payload
-  const accountName = String(
-    profile?.name || profile?.accountName || profile?.account || profile?.uuid || ''
+  const uuid = String(profile?.uuid || '').trim()
+  const rawName = String(
+    profile?.name || profile?.accountName || profile?.account || uuid
   ).trim()
+  const discriminator = String(profile?.discriminator || '').trim().replace(/^#/, '')
+  const accountName = rawName && discriminator && !rawName.includes('#') && rawName !== uuid
+    ? `${rawName}#${discriminator}`
+    : rawName
   if (!accountName) {
     throw new ChaosRecipeError(CHAOS_ERROR_CODES.API_INCOMPATIBLE, `${serverLabel}账号资料缺少可识别的账号名`)
   }

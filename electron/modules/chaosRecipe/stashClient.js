@@ -1,5 +1,11 @@
 import { getServer } from '../../../shared/serverMode.js'
-import { CHAOS_ERROR_CODES, ChaosRecipeError } from './errors.js'
+import {
+  CHAOS_ERROR_CODES,
+  ChaosRecipeError,
+  assertNoStashPayloadError,
+  createStashNotFoundError,
+  isStashNotFoundHttpError
+} from './errors.js'
 import { requestPoeCnJson } from './http.js'
 import { normalizeStashContents, normalizeStashTabs } from './normalizer.js'
 
@@ -75,7 +81,7 @@ export class PoeCnStashClient {
     const payload = await this.request(`${this.server.origin}/api/leagues?type=main&realm=pc`)
     const leagues = leagueNames(payload)
     if (!leagues.length) {
-      throw new ChaosRecipeError(CHAOS_ERROR_CODES.API_INCOMPATIBLE, '国服赛季接口返回结构不受支持')
+      throw new ChaosRecipeError(CHAOS_ERROR_CODES.API_INCOMPATIBLE, `${this.server.label}赛季接口返回结构不受支持`)
     }
     return leagues
   }
@@ -88,7 +94,21 @@ export class PoeCnStashClient {
       tabs: '1',
       tabIndex: '0'
     })
-    const payload = await this.request(`${this.server.origin}/character-window/get-stash-items?${query}`)
+    let payload
+    try {
+      payload = await this.request(`${this.server.origin}/character-window/get-stash-items?${query}`)
+    } catch (error) {
+      if (isStashNotFoundHttpError(error)) {
+        throw createStashNotFoundError({
+          serverLabel: this.server.label,
+          league,
+          apiErrorCode: error.details?.apiErrorCode,
+          apiErrorMessage: error.details?.apiErrorMessage
+        })
+      }
+      throw error
+    }
+    assertNoStashPayloadError(payload, { serverLabel: this.server.label, league })
     return usableTabs(payload)
   }
 
@@ -96,7 +116,7 @@ export class PoeCnStashClient {
     const auth = this.assertAuthenticated()
     this.useAccount(auth.accountName)
     const league = String(leagueInput || '').trim()
-    if (!league) throw new ChaosRecipeError(CHAOS_ERROR_CODES.INVALID_REQUEST, '请选择国服赛季')
+    if (!league) throw new ChaosRecipeError(CHAOS_ERROR_CODES.INVALID_REQUEST, `请选择${this.server.label}赛季`)
     const tabs = await this.tryLegacyTabs(league, auth.accountName)
     this.tabsByLeague.set(league, tabs)
     return tabs
@@ -121,7 +141,22 @@ export class PoeCnStashClient {
       tabs: '0',
       tabIndex: String(tab.index)
     })
-    const payload = await this.request(`${this.server.origin}/character-window/get-stash-items?${query}`)
+    let payload
+    try {
+      payload = await this.request(`${this.server.origin}/character-window/get-stash-items?${query}`)
+    } catch (error) {
+      if (isStashNotFoundHttpError(error)) {
+        throw createStashNotFoundError({
+          serverLabel: this.server.label,
+          league,
+          tab,
+          apiErrorCode: error.details?.apiErrorCode,
+          apiErrorMessage: error.details?.apiErrorMessage
+        })
+      }
+      throw error
+    }
+    assertNoStashPayloadError(payload, { serverLabel: this.server.label, league, tab })
     return normalizeStashContents(payload, tab)
   }
 

@@ -1,5 +1,5 @@
 import { getServer, SERVERS } from '../../../shared/serverMode.js'
-import { CHAOS_ERROR_CODES, ChaosRecipeError } from './errors.js'
+import { CHAOS_ERROR_CODES, ChaosRecipeError, parsePoeApiErrorPayload } from './errors.js'
 
 const LOGIN_HTML_PATTERN = /<title>流放之路<\/title>|需要登录|\/login\?redir=|<title>[^<]*(?:log in|sign in)[^<]*<\/title>/i
 const DEFAULT_REQUEST_TIMEOUT_MS = 15_000
@@ -98,10 +98,15 @@ export async function requestPoeCnJson(session, url, { signal, headers = {}, met
   }
   if (response.status === 403) throw new ChaosRecipeError('ACCESS_DENIED', '网站拒绝访问此接口；当前会话或接口可能不受支持', { status: 403 })
   if (!response.ok) {
+    const apiError = parsePoeApiErrorPayload(text)
     throw new ChaosRecipeError(
       CHAOS_ERROR_CODES.API_INCOMPATIBLE,
       `${serverLabel}接口返回 HTTP ${response.status}`,
-      { status: response.status }
+      {
+        status: response.status,
+        ...(apiError?.code !== undefined ? { apiErrorCode: apiError.code } : {}),
+        ...(apiError?.message ? { apiErrorMessage: apiError.message } : {})
+      }
     )
   }
   try {
