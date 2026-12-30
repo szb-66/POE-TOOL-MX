@@ -119,7 +119,15 @@
             <div v-else class="item-icon item-icon--placeholder" />
             <div class="item-titles">
               <div class="item-primary-line">
-                <span class="item-name">{{ row.zhName || row.name }}</span>
+                <span
+                  class="item-name item-name--copyable"
+                  role="button"
+                  tabindex="0"
+                  title="点击复制名称"
+                  @click.stop="onCopyItemName(row)"
+                  @keydown.enter.prevent.stop="onCopyItemName(row, true)"
+                  @keydown.space.prevent.stop="onCopyItemName(row, true)"
+                >{{ row.zhName || row.name }}</span>
                 <el-tag size="small" effect="plain" class="cat-tag" :style="{ borderColor: categoryColor(row.category), color: categoryColor(row.category) }">
                   {{ categoryLabel(row.category) }}
                 </el-tag>
@@ -133,7 +141,16 @@
                 <el-tag v-if="row.excluded" size="small" type="info" effect="dark">已剔除</el-tag>
               </div>
               <div class="item-sub-line muted">
-                <span v-if="row.zhName && row.zhName !== row.name">{{ row.name }}</span>
+                <span
+                  v-if="row.zhName && row.zhName !== row.name"
+                  class="item-sub-copyable"
+                  role="button"
+                  tabindex="0"
+                  title="点击复制名称"
+                  @click.stop="onCopyItemName(row.name)"
+                  @keydown.enter.prevent.stop="onCopyItemName(row.name, true)"
+                  @keydown.space.prevent.stop="onCopyItemName(row.name, true)"
+                >{{ row.name }}</span>
                 <span v-if="row.displayVariant">{{ row.zhName && row.zhName !== row.name ? ' · ' : '' }}{{ row.displayVariant }}</span>
                 <span v-if="row.effectivePendingBaseVerification && row.referenceChaos > 0" class="ref-price-inline mono-num">
                   {{ (row.zhName && row.zhName !== row.name) || row.displayVariant ? ' · ' : '' }}参考 ~{{ formatRefChaos(row.referenceChaos) }} C
@@ -380,7 +397,9 @@
 import { computed, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import { CaretBottom, CaretTop, InfoFilled, Search } from '@element-plus/icons-vue'
+import { electronApi } from '@/api/electron.js'
 import { useStashValuationStore } from '@/stores/stashValuation.js'
+import { copyStashItemName } from '../copyItemName.js'
 import {
   VALUATION_CATEGORIES,
   categoryColor,
@@ -490,6 +509,15 @@ function formatFullTabBreakdown(parts) {
 
 function onIconError(event) {
   if (event?.target) event.target.style.visibility = 'hidden'
+}
+
+function onCopyItemName(target, ignoreSelection = false) {
+  return copyStashItemName(target, {
+    writeText: (text) => electronApi.clipboard.writeText(text),
+    onSuccess: (message) => ElMessage.success(message),
+    onError: (message) => ElMessage.error(message),
+    ignoreSelection
+  })
 }
 
 function prepareOverrideDraft(row) {
@@ -718,6 +746,36 @@ async function onCheckSingleSell(row) {
 .item-name {
   font-weight: 600;
   color: var(--text-primary);
+}
+
+.item-name--copyable {
+  cursor: pointer;
+  border-radius: 3px;
+  transition: color 0.15s ease;
+  &:hover {
+    color: var(--brand-color);
+    text-decoration: underline;
+    text-underline-offset: 2px;
+  }
+  &:focus-visible {
+    outline: 1px solid var(--brand-color);
+    outline-offset: 2px;
+  }
+}
+
+.item-sub-copyable {
+  cursor: pointer;
+  border-radius: 3px;
+  transition: color 0.15s ease;
+  &:hover {
+    color: var(--text-primary);
+    text-decoration: underline;
+    text-underline-offset: 2px;
+  }
+  &:focus-visible {
+    outline: 1px solid var(--brand-color);
+    outline-offset: 2px;
+  }
 }
 
 .cat-tag {

@@ -57,6 +57,11 @@ import {
   StashValuationService,
   buildLiveMarketTradeQuery
 } from '../electron/modules/stashValuation/service.js'
+import {
+  copyStashItemName,
+  hasActiveTextSelection,
+  resolveDisplayedItemName
+} from '../src/domains/stashValuation/copyItemName.js'
 
 test('serverMode 与 IPC 门禁：stash-valuation 双服开放，双卖法仅国际服开放', () => {
   const intlCap = featureAvailability('international', 'stash-valuation')
@@ -1748,4 +1753,136 @@ test('Item 708 Slice A 盲审 P1-2 回归：真实 normalizeValuationStashItem -
   assert.equal(byKey.get('sanctum:forbidden-tome:83')?.unitChaos, 27, '经 normalizeValuationStashItem 后的 83+ 禁域典籍必须命中')
   const lowUnpriced = res.items.find((i) => i.name === 'Low Chronicle')
   assert.equal(lowUnpriced?.confidence, 'unpriced', '低于 83 级的日志严禁误套用 83+ 日志价')
+})
+
+test('Item 713：资产页点击物品名称复制纯名称逻辑、划选防护与三视图 UI 契约', async () => {
+  // 1. 纯物品名称提取（不包含分类/状态徽章）
+  assert.equal(resolveDisplayedItemName({ name: '神圣石', zhName: '', category: 'currency' }), '神圣石')
+  assert.equal(
+    resolveDisplayedItemName({
+      name: 'Divine Orb',
+      zhName: '  神圣石  ',
+      category: 'currency',
+      lowConfidence: true,
+      effectivePendingBaseVerification: true
+    }),
+    '神圣石'
+  )
+  assert.equal(resolveDisplayedItemName('  冲突石  '), '冲突石')
+  assert.equal(resolveDisplayedItemName({ name: '   ', zhName: '' }), '')
+  assert.equal(resolveDisplayedItemName(null), '')
+
+  // 2. 正常点击写入剪贴板并触发统一成功提示
+  const copiedValues = []
+  const successMessages = []
+  const errorMessages = []
+  const emptySelectionWin = { getSelection: () => ({ toString: () => '' }) }
+
+  const okRes = await copyStashItemName(
+    { name: 'Orb of Conflict', zhName: '冲突石', category: 'seasonal' },
+    {
+      win: emptySelectionWin,
+      writeText: async (text) => {
+        copiedValues.push(text)
+        return { success: true }
+      },
+      onSuccess: (msg, text) => successMessages.push({ msg, text }),
+      onError: (msg) => errorMessages.push(msg)
+    }
+  )
+  assert.deepEqual(okRes, { copied: true, reason: 'ok', text: '冲突石' })
+  assert.deepEqual(copiedValues, ['冲突石'])
+  assert.deepEqual(successMessages, [{ msg: '已复制：冲突石', text: '冲突石' }])
+  assert.deepEqual(errorMessages, [])
+
+  // 3. 用户拖动划选文字时（window.getSelection()?.toString() 非空）不误触发复制
+  const activeSelectionWin = { getSelection: () => ({ toString: () => '贪婪之贤主钉' }) }
+  assert.equal(hasActiveTextSelection(activeSelectionWin), true)
+  assert.equal(hasActiveTextSelection(emptySelectionWin), false)
+
+  const skippedRes = await copyStashItemName(
+    { name: '贪婪之贤主钉' },
+    {
+      win: activeSelectionWin,
+      writeText: async (text) => {
+        copiedValues.push(text)
+        return { success: true }
+      },
+      onSuccess: (msg) => successMessages.push({ msg }),
+      onError: (msg) => errorMessages.push(msg)
+    }
+  )
+  assert.deepEqual(skippedRes, { copied: false, reason: 'selection', text: '' })
+  assert.deepEqual(copiedValues, ['冲突石'], '存在文本划选时不得写入剪贴板')
+
+  // 显式忽略划选（如键盘回车/显式按钮）时仍正常复制
+  const forcedRes = await copyStashItemName(
+    { name: '贪婪之贤主钉' },
+    {
+      win: activeSelectionWin,
+      ignoreSelection: true,
+      writeText: async (text) => {
+        copiedValues.push(text)
+        return { success: true }
+      },
+      onSuccess: (msg, text) => successMessages.push({ msg, text })
+    }
+  )
+  assert.deepEqual(forcedRes, { copied: true, reason: 'ok', text: '贪婪之贤主钉' })
+  assert.deepEqual(copiedValues, ['冲突石', '贪婪之贤主钉'])
+
+  // 4. 空名称静默跳过；剪贴板异常与返回 success:false 走失败提示
+  const emptyRes = await copyStashItemName(
+    { name: '   ' },
+    {
+      win: emptySelectionWin,
+      writeText: async () => { throw new Error('should not call') },
+      onError: (msg) => errorMessages.push(msg)
+    }
+  )
+  assert.deepEqual(emptyRes, { copied: false, reason: 'empty', text: '' })
+  assert.deepEqual(errorMessages, [])
+
+  const failedRes = await copyStashItemName(
+    { name: '致命贪婪丝线' },
+    {
+      win: emptySelectionWin,
+      writeText: async () => { throw new Error('clipboard denied') },
+      onError: (msg) => errorMessages.push(msg)
+    }
+  )
+  assert.deepEqual(failedRes, { copied: false, reason: 'error', text: '致命贪婪丝线' })
+  assert.deepEqual(errorMessages, ['复制到剪贴板失败'])
+
+  const falseResultRes = await copyStashItemName(
+    { name: '神圣石' },
+    {
+      win: emptySelectionWin,
+      writeText: async () => ({ success: false, error: '剪贴板不可用' }),
+      onError: (msg) => errorMessages.push(msg)
+    }
+  )
+  assert.deepEqual(falseResultRes, { copied: false, reason: 'error', text: '神圣石' })
+  assert.deepEqual(errorMessages, ['复制到剪贴板失败', '剪贴板不可用'])
+
+  // 5. UI 模板契约：明细清单 / 快照对比 / 盘口风险统一接入点击复制且徽章独立于名称之外
+  const readRepo = (rel) => fs.readFile(new URL(`../${rel}`, import.meta.url), 'utf8')
+  const [tableSrc, diffSrc, sellSrc] = await Promise.all([
+    readRepo('src/domains/stashValuation/components/ValuationItemTable.vue'),
+    readRepo('src/domains/stashValuation/components/ValuationSnapshotDiffPanel.vue'),
+    readRepo('src/domains/stashValuation/components/ValuationSellComparisonPanel.vue')
+  ])
+
+  assert.match(tableSrc, /class="item-name item-name--copyable"[\s\S]*?title="点击复制名称"[\s\S]*?@click\.stop="onCopyItemName\(row\)"[\s\S]*?>\{\{\s*row\.zhName \|\| row\.name\s*\}\}<\/span>/)
+  assert.match(tableSrc, /copyStashItemName/, '明细清单应复用统一物品名复制工具')
+  assert.match(tableSrc, /electronApi\.clipboard\.writeText/, '明细清单应使用项目统一剪贴板 API')
+  const copyableNameMatch = tableSrc.match(/<span[^>]*class="item-name item-name--copyable"[^>]*>([\s\S]*?)<\/span>/)
+  assert.ok(copyableNameMatch, '明细清单应渲染可点击复制的名称 span')
+  assert.doesNotMatch(copyableNameMatch[1], /<el-tag/, '分类/状态徽章不得包裹在可点击名称 span 内')
+
+  assert.match(diffSrc, /class="diff-item-name item-name--copyable"[\s\S]*?title="点击复制名称"[\s\S]*?@click\.stop="onCopyItemName\(row\)"/)
+  assert.match(diffSrc, /copyStashItemName/, '快照对比应复用统一物品名复制工具')
+
+  assert.match(sellSrc, /@click\.stop="onCopyItemName\(row\)"/, '盘口风险/出售建议点击名称应阻止冒泡')
+  assert.match(sellSrc, /copyStashItemName/, '盘口风险/出售建议应复用统一物品名复制工具与划选防护')
 })

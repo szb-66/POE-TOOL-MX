@@ -399,7 +399,7 @@
                     <button
                       type="button"
                       class="item-name item-name--copyable"
-                      @click="onCopyItemName(row)"
+                      @click.stop="onCopyItemName(row)"
                     >
                       {{ row.zhName || row.name }}
                     </button>
@@ -418,7 +418,7 @@
                     v-if="(row.zhName && row.zhName !== row.name) || (isCnOrderbook && row.engname && row.engname !== row.name)"
                     class="item-sub-copyable"
                     :title="`点击复制物品名：${row.name}`"
-                    @click="onCopyItemName(row)"
+                    @click.stop="onCopyItemName(row)"
                   >
                     {{ isCnOrderbook ? row.engname : row.name }}
                   </span>
@@ -590,7 +590,7 @@
                 link
                 type="primary"
                 class="fetch-pair-btn"
-                @click="onCopyItemName(row)"
+                @click.stop="onCopyItemName(row, true)"
               >
                 复制名
               </el-button>
@@ -631,6 +631,7 @@ import { ElMessage } from 'element-plus'
 import { CaretBottom, CaretTop, Search } from '@element-plus/icons-vue'
 import { electronApi } from '@/api/electron.js'
 import { useStashValuationStore } from '@/stores/stashValuation.js'
+import { copyStashItemName } from '../copyItemName.js'
 import {
   categoryColor,
   categoryLabel,
@@ -814,15 +815,14 @@ async function onFetchSingle(row) {
   }
 }
 
-async function onCopyItemName(row) {
-  const text = String(row.name || row.zhName || '').trim()
-  if (!text) return
-  try {
-    await electronApi.clipboard.writeText(text)
-    ElMessage.success(`已复制「${text}」到剪贴板`)
-  } catch {
-    ElMessage.error('复制到剪贴板失败')
-  }
+async function onCopyItemName(row, ignoreSelection = false) {
+  const text = String(row?.name || row?.zhName || '').trim()
+  return copyStashItemName(text, {
+    writeText: (value) => electronApi.clipboard.writeText(value),
+    onSuccess: (message) => ElMessage.success(message),
+    onError: (message) => ElMessage.error(message),
+    ignoreSelection
+  })
 }
 
 function formatPrimary(chaos) {

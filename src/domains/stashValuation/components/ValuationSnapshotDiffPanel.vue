@@ -190,8 +190,28 @@
               <div class="diff-item-cell">
                 <img v-if="row.icon" :src="row.icon" :alt="row.name" class="diff-icon" loading="lazy">
                 <div>
-                  <div class="diff-item-name">{{ row.zhName || row.name }}</div>
-                  <div v-if="row.zhName && row.zhName !== row.name" class="muted">{{ row.name }}</div>
+                  <div>
+                    <span
+                      class="diff-item-name item-name--copyable"
+                      role="button"
+                      tabindex="0"
+                      title="点击复制名称"
+                      @click.stop="onCopyItemName(row)"
+                      @keydown.enter.prevent.stop="onCopyItemName(row, true)"
+                      @keydown.space.prevent.stop="onCopyItemName(row, true)"
+                    >{{ row.zhName || row.name }}</span>
+                  </div>
+                  <div v-if="row.zhName && row.zhName !== row.name" class="muted">
+                    <span
+                      class="item-sub-copyable"
+                      role="button"
+                      tabindex="0"
+                      title="点击复制名称"
+                      @click.stop="onCopyItemName(row.name)"
+                      @keydown.enter.prevent.stop="onCopyItemName(row.name, true)"
+                      @keydown.space.prevent.stop="onCopyItemName(row.name, true)"
+                    >{{ row.name }}</span>
+                  </div>
                 </div>
               </div>
             </template>
@@ -254,8 +274,10 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
+import { electronApi } from '@/api/electron.js'
 import { useStashValuationStore } from '@/stores/stashValuation.js'
 import { formatCurrencyAmount } from '../../../../shared/stashValuation.js'
+import { copyStashItemName } from '../copyItemName.js'
 
 const CHART_HEIGHT = 200
 const CHART_DEFAULT_WIDTH = 720
@@ -498,6 +520,15 @@ function snapshotOptionLabel(snap) {
   return `${name}${formatShortTime(snap.createdAt)} (${formatAmount(snapshotDisplayChaos(snap), snap.chaosPerDivine)})`
 }
 
+function onCopyItemName(target, ignoreSelection = false) {
+  return copyStashItemName(target, {
+    writeText: (text) => electronApi.clipboard.writeText(text),
+    onSuccess: (message) => ElMessage.success(message),
+    onError: (message) => ElMessage.error(message),
+    ignoreSelection
+  })
+}
+
 async function rename(row) {
   try {
     const { value } = await ElMessageBox.prompt('输入该快照的备注名称', '编辑快照备注', {
@@ -631,6 +662,36 @@ async function remove(row) {
 
 .diff-item-name {
   font-weight: 600;
+}
+
+.item-name--copyable {
+  cursor: pointer;
+  border-radius: 3px;
+  transition: color 0.15s ease;
+  &:hover {
+    color: var(--brand-color);
+    text-decoration: underline;
+    text-underline-offset: 2px;
+  }
+  &:focus-visible {
+    outline: 1px solid var(--brand-color);
+    outline-offset: 2px;
+  }
+}
+
+.item-sub-copyable {
+  cursor: pointer;
+  border-radius: 3px;
+  transition: color 0.15s ease;
+  &:hover {
+    color: var(--text-primary);
+    text-decoration: underline;
+    text-underline-offset: 2px;
+  }
+  &:focus-visible {
+    outline: 1px solid var(--brand-color);
+    outline-offset: 2px;
+  }
 }
 
 .delta-up {
