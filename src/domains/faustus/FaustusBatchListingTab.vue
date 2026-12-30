@@ -305,10 +305,11 @@ const isScanning = computed(() => store.batchListingState.status === 'scanning' 
 
 const batchFailureNotice = computed(() => {
   if (store.batchListingRunning) return ''
-  const { status, reasonCode } = store.batchListingState || {}
-  if (!['failed', 'stopped'].includes(status) || !reasonCode) return ''
+  const { status, reasonCode, errorMessage } = store.batchListingState || {}
+  if (!['failed', 'stopped'].includes(status) || (!reasonCode && !errorMessage)) return ''
   if (['user', 'shortcut', 'completed', 'application_exit'].includes(reasonCode)) return ''
-  return `${status === 'failed' ? '批量上架未完成' : '批量上架已中止'}：${formatFaustusBatchReasonCode(reasonCode)}`
+  const detail = String(errorMessage || '').trim() || formatFaustusBatchReasonCode(reasonCode)
+  return `${status === 'failed' ? '批量上架未完成' : '批量上架已中止'}：${detail}`
 })
 
 function rarityTag(rarity) {

@@ -225,7 +225,11 @@ watch([starting, batchScanningLocal, buttonText, batchButtonText], () => {
 async function triggerAction() {
   if (!state.value.visible || starting.value) return
   if (state.value.running) {
-    await electronApi.faustus.stopFromOverlay()
+    try {
+      await electronApi.faustus.stopFromOverlay()
+    } catch (error) {
+      console.error('[浮士德悬浮窗] 停止改价失败:', error)
+    }
     return
   }
   if (state.value.disabled) return
@@ -238,6 +242,12 @@ async function triggerAction() {
         disabledReason: result?.error?.message || result?.error || '启动浮士德改价失败'
       }
     }
+  } catch (error) {
+    console.error('[浮士德悬浮窗] 启动改价失败:', error)
+    state.value = {
+      ...state.value,
+      disabledReason: error?.message || '启动浮士德改价失败'
+    }
   } finally {
     starting.value = false
   }
@@ -245,14 +255,27 @@ async function triggerAction() {
 
 async function triggerBatchListScan() {
   if (!state.value.visible || batchScanningLocal.value || batchButtonDisabled.value) return
+  if (typeof electronApi.faustus.startBatchListScanFromOverlay !== 'function') {
+    state.value = {
+      ...state.value,
+      batchDisabledReason: '当前浮窗接口未就绪，请重启应用'
+    }
+    return
+  }
   batchScanningLocal.value = true
   try {
-    const result = await electronApi.faustus.startBatchListScanFromOverlay?.()
-    if (result && result.success === false) {
+    const result = await electronApi.faustus.startBatchListScanFromOverlay()
+    if (!result || result.success === false) {
       state.value = {
         ...state.value,
         batchDisabledReason: result?.error?.message || result?.error || '扫描背包失败'
       }
+    }
+  } catch (error) {
+    console.error('[浮士德悬浮窗] 触发批量上架扫描失败:', error)
+    state.value = {
+      ...state.value,
+      batchDisabledReason: error?.message || '扫描背包失败'
     }
   } finally {
     batchScanningLocal.value = false

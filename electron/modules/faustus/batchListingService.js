@@ -112,7 +112,7 @@ export class FaustusBatchListingService {
     this.resolveBagScriptPath = bagScriptPath || (() => this.defaultBagScriptPath())
     this.fileSystem = fileSystem
     this.scanProcessFactory = scanProcessFactory || ((options) => spawnOperationProcess({
-      operationId: 'faustus.batchScan',
+      operationId: 'bag.auto-stash',
       pythonPath: options.pythonPath,
       scriptPath: options.scriptPath,
       args: options.args || [],
@@ -125,7 +125,7 @@ export class FaustusBatchListingService {
       fallbackSpawn: spawn
     }))
     this.listProcessFactory = listProcessFactory || ((options) => spawnOperationProcess({
-      operationId: 'faustus.batchList',
+      operationId: 'faustus.repricing',
       pythonPath: options.pythonPath,
       scriptPath: options.scriptPath,
       args: options.args || [],
@@ -156,6 +156,7 @@ export class FaustusBatchListingService {
       status: 'idle', // idle | scanning | preparing | listing | shop_full | completed | stopped | failed
       phase: '',
       reasonCode: '',
+      errorMessage: '',
       processed: 0,
       total: 0,
       listedCount: 0,
@@ -393,6 +394,7 @@ export class FaustusBatchListingService {
       status: 'scanning',
       phase: 'scanning',
       reasonCode: '',
+      errorMessage: '',
       processed: 0,
       total: 60,
       listedCount: 0,
@@ -528,6 +530,7 @@ export class FaustusBatchListingService {
         status: 'idle',
         phase: '',
         reasonCode: 'completed',
+        errorMessage: '',
         processed: 60,
         total: 60
       }
@@ -540,13 +543,24 @@ export class FaustusBatchListingService {
       return payload
     } catch (error) {
       const cancelled = Boolean(error?.cancelled || this.scanStopReason)
+      const safeErrorMessage = cancelled ? '' : safeText(error?.message || String(error || '扫描背包失败'), 200)
       this.status = {
         ...this.status,
         status: cancelled ? 'stopped' : 'failed',
         phase: '',
-        reasonCode: cancelled ? (this.scanStopReason || 'user') : 'scan_failed'
+        reasonCode: cancelled ? (this.scanStopReason || 'user') : 'scan_failed',
+        errorMessage: safeErrorMessage
       }
       this.publishStatus()
+      if (!cancelled && triggerSource === 'overlay') {
+        this.publish({
+          type: 'batch-list-scan-error',
+          error: {
+            code: String(error?.code || 'SCAN_FAILED'),
+            message: safeErrorMessage || '扫描背包失败'
+          }
+        })
+      }
       if (!cancelled || triggerSource === 'main') {
         await this.manager?.windowActivation?.activateMain?.({ source: 'faustus-batch-scan-error' })
       }
@@ -637,6 +651,7 @@ export class FaustusBatchListingService {
       status: 'preparing',
       phase: 'preparing',
       reasonCode: '',
+      errorMessage: '',
       processed: 0,
       total: items.length,
       listedCount: 0,
@@ -837,7 +852,8 @@ export class FaustusBatchListingService {
         ...this.status,
         status: 'failed',
         phase: '',
-        reasonCode: 'start_failed'
+        reasonCode: 'start_failed',
+        errorMessage: safeText(error?.message || String(error || '启动批量上架失败'), 200)
       }
       this.publishStatus()
       throw error
@@ -878,7 +894,8 @@ export class FaustusBatchListingService {
         ...this.status,
         status: 'stopped',
         phase: '',
-        reasonCode: safeReason
+        reasonCode: safeReason,
+        errorMessage: ''
       }
       this.publishStatus()
     }

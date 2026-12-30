@@ -217,19 +217,22 @@ test('浮士德 preload 与 IPC 只暴露固定操作且每个处理器校验主
   const manager = source('electron/modules/faustus/manager.js')
   const index = source('electron/modules/ipc/index.js')
   for (const token of [
-    'faustus-status', 'faustus-grid-pick', 'faustus-start', 'faustus-stop', 'faustus-dc-rate', 'faustus-event'
+    'faustus-status', 'faustus-grid-pick', 'faustus-start', 'faustus-stop', 'faustus-dc-rate', 'faustus-event',
+    'faustus-batch-list-status', 'faustus-batch-list-scan', 'faustus-batch-list-stop-scan',
+    'faustus-batch-list-price-check', 'faustus-batch-list-start', 'faustus-batch-list-stop'
   ]) assert.match(`${preload}\n${ipc}`, new RegExp(token))
   assert.doesNotMatch(`${preload}\n${ipc}\n${api}\n${schema}\n${manager}`, /faustus-price-window-test|testFaustusPriceWindow|testPriceWindow|priceRecognitionCalibrationKey|normalizeFaustusPriceWindowTestRequest/)
   assert.match(ipc, /assertMainWindowSender\(event, getMainWindow\)/)
-  assert.equal((ipc.match(/ipcMain\.handle\([^\n]+invoke\(getMainWindow/g) || []).length, 5)
+  assert.equal((ipc.match(/ipcMain\.handle\([^\n]+invoke\(getMainWindow/g) || []).length, 11)
   assert.match(index, /registerFaustusHandlers\(faustus, window, getMainWindow\)/)
+  assert.match(index, /registerFaustusOverlayHandlers\(faustus, faustusOverlay,/)
   assert.doesNotMatch(preload, /faustus.*(?:scriptPath|permission|mouse|keyboard)/i)
   const main = `${source('electron/bootstrap/createServices.js')}\n${source('electron/bootstrap/registerAllIpc.js')}\n${source('electron/bootstrap/lifecycle.js')}`
   const emergency = source('electron/modules/ipc/emergencyStop.js')
   assert.match(main, /new FaustusManager\(/)
   assert.match(main, /faustus:\s*services\.faustusManager/)
   assert.match(main, /faustusManager\?\.cleanup\(\)/)
-  assert.match(emergency, /managerAction\('faustus', '浮士德市集改价', faustus, \['preparing', 'running'\]\)/)
+  assert.match(emergency, /id:\s*'faustus'[\s\S]*?isAnyTaskActive/)
 })
 
 test('浮士德开始请求拒绝 renderer 注入脚本、权限和通用输入字段', () => {

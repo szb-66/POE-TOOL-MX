@@ -850,10 +850,10 @@ export class FaustusManager {
 
   async cleanup() {
     this.stop('application_exit')
-    await this.batchListing?.cleanup?.()
     this.feedbackOverlay?.close?.()
     this.disposeForeground?.()
     this.disposeForeground = null
+    await this.batchListing?.cleanup?.()
     if (this.pendingStops.size > 0) {
       await Promise.allSettled([...this.pendingStops])
     }

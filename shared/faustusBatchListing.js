@@ -54,6 +54,8 @@ export const FAUSTUS_BATCH_REASON_LABELS = Object.freeze({
   user: '用户已停止',
   shortcut: '已通过急停快捷键停止',
   completed: '批量上架已完成',
+  scan_failed: '扫描背包失败',
+  start_failed: '启动批量上架失败',
   script_error: '批量上架脚本异常',
   process_error: '批量上架进程出错',
   process_exited: '批量上架进程异常退出'

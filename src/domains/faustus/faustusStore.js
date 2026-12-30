@@ -87,6 +87,7 @@ export const useFaustusStore = defineStore('faustus', () => {
     status: 'idle',
     phase: '',
     reasonCode: '',
+    errorMessage: '',
     processed: 0,
     total: 0,
     listedCount: 0,
@@ -540,6 +541,7 @@ export const useFaustusStore = defineStore('faustus', () => {
       status: 'idle',
       phase: '',
       reasonCode: '',
+      errorMessage: '',
       processed: 0,
       total: batchListingItems.value.length,
       listedCount: 0,
@@ -844,6 +846,18 @@ export const useFaustusStore = defineStore('faustus', () => {
       applyScanPayload(event.payload)
       activeTab.value = 'batch-list'
       onOpenBatchPreview?.(event.payload)
+      return
+    }
+    if (event.type === 'batch-list-scan-error') {
+      batchListingState.value = {
+        ...batchListingState.value,
+        status: 'failed',
+        phase: '',
+        reasonCode: 'scan_failed',
+        errorMessage: String(event.error?.message || '扫描背包失败')
+      }
+      activeTab.value = 'batch-list'
+      onOpenBatchPreview?.(null)
     }
   }
 

@@ -217,10 +217,10 @@ export function installFeatureRuntime({ router }) {
       resume: attachPriceCheck
     },
     faustus: {
-      isBusy: () => faustusStore.running,
+      isBusy: () => faustusStore.anyTaskRunning,
       suspend: async () => {
         const result = await collectResults([
-          () => (faustusStore.running ? faustusStore.stop() : { success: true }),
+          () => (faustusStore.anyTaskRunning ? faustusStore.stop() : { success: true }),
           () => faustusStore.syncRuntime({ enabled: false })
         ])
         if (result.success) {
