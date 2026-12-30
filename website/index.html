@@ -62,7 +62,7 @@
           <button class="lang-switch-btn is-active" type="button" data-lang-option="zh-CN" aria-pressed="true">中文</button>
           <button class="lang-switch-btn" type="button" data-lang-option="en" aria-pressed="false">EN</button>
         </div>
-        <a class="btn btn-forged btn-sm" data-cnb-download-link data-site-action="download_cnb_header" href="https://cnb.cool/Auto-Tool-MX/POE-TOOL-MX/-/releases/download/v2.11.0/PoE-CN-Helper-2.11.0-win-x64-setup.exe">
+        <a class="btn btn-forged btn-sm" data-cnb-download-link data-site-action="download_cnb_header" href="https://cnb.cool/Auto-Tool-MX/POE-TOOL-MX/-/releases/download/v2.12.0/PoE-CN-Helper-2.12.0-win-x64-setup.exe">
           <span data-i18n="nav.downloadNow">立即下载</span>
         </a>
         <button class="nav-toggle" id="navToggle" type="button" aria-label="展开导航菜单" data-i18n-aria-label="nav.toggleAria" aria-expanded="false" aria-controls="mainNav">
@@ -129,7 +129,7 @@
             <div class="emblem-medallion" title="流放助手" data-i18n-title="hero.emblemTitle">
               <img id="layerEmblem" src="assets/layers-processed/emblem.webp" alt="流放助手纹章" data-i18n-alt="hero.emblemAlt">
             </div>
-            <p class="hero-kicker">PATH OF EXILE COMPANION · <span data-config-version>v2.11.0</span></p>
+            <p class="hero-kicker">PATH OF EXILE COMPANION · <span data-config-version>v2.12.0</span></p>
           </div>
 
           <h1 class="hero-title hero-anim hero-anim-2">
@@ -142,7 +142,7 @@
           </p>
 
           <div class="hero-actions hero-anim hero-anim-4">
-            <a class="btn btn-forged btn-lg" data-cnb-download-link data-site-action="download_cnb_hero" href="https://cnb.cool/Auto-Tool-MX/POE-TOOL-MX/-/releases/download/v2.11.0/PoE-CN-Helper-2.11.0-win-x64-setup.exe">
+            <a class="btn btn-forged btn-lg" data-cnb-download-link data-site-action="download_cnb_hero" href="https://cnb.cool/Auto-Tool-MX/POE-TOOL-MX/-/releases/download/v2.12.0/PoE-CN-Helper-2.12.0-win-x64-setup.exe">
               <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true">
                 <path d="M12 3v12m0 0l-4.5-4.5M12 15l4.5-4.5M4 17v2a2 2 0 002 2h12a2 2 0 002-2v-2"/>
               </svg>
@@ -488,12 +488,34 @@
             <div class="timeline-card is-open">
               <button class="timeline-toggle" type="button" aria-expanded="true">
                 <span class="timeline-head-left">
-                  <span class="ver-pill ver-pill--latest">v2.11.0</span>
-                  <span class="timeline-summary" data-i18n="changelog.v2110.summary">3.30 40 挑战攻略与一键核价、查价物品来源伴随侧翼窗、国际服第三方汉化兼容与魔物园一键全丢</span>
+                  <span class="ver-pill ver-pill--latest">v2.12.0</span>
+                  <span class="timeline-summary" data-i18n="changelog.v2120.summary">浮士德背包批量上架、野兽行情与正则联动、应用更新双通道与 Boss 利润/挑战攻略优化</span>
                 </span>
                 <svg class="timeline-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
               </button>
               <div class="timeline-body">
+                <ul class="timeline-list">
+                  <li><span class="change-kind added" data-i18n="changelog.kind.added">新增</span><span data-i18n="changelog.v2120.i1">浮士德商人商店新增「批量上架」标签页与游戏内悬浮快捷按钮，一键扫描背包待售物品并秒出本地参考价；支持自动估价（可配倍率、起勾与切 D 阈值）与固定价模式，高价值暗金/重宝默认警示不勾，上架逐件回读校验并在满页时安全停机保留余项。</span></li>
+                  <li><span class="change-kind added" data-i18n="changelog.kind.added">新增</span><span data-i18n="changelog.v2120.i2">「行情」页新增「野兽行情」板块，支持双服野兽参考价浏览、热门野兽一键补齐、勾选批量核价（含限流倒计时与随时取消）及直达官方市集；内置最低价筛选与猎魔笔记包含/排除双模式正则生成，支持一键复制或同步至「正则 → 野兽」页。</span></li>
+                  <li><span class="change-kind added" data-i18n="changelog.kind.added">新增</span><span data-i18n="changelog.v2120.i3">系统设置「应用更新」新增「稳定版 / 测试版」双通道切换，开启测试版可在顶栏与更新页显示克制的 Beta 标识，切回稳定版后保留当前版本并在下一个更高正式版发布时平滑合流。</span></li>
+                  <li><span class="change-kind improved" data-i18n="changelog.kind.improved">优化</span><span data-i18n="changelog.v2120.i4">接入双服共享众包价格库并扩充标准品物价覆盖；Boss 利润实价核查新增进度条、限流倒计时与取消按钮并跳过浮士德已定价通货/碎片；3.30 挑战攻略区分刷图波次与特定图/首领并按异界盘相似度排序减少洗点；打磨侧边栏滚动提示与顶栏图钉置顶图标。</span></li>
+                  <li><span class="change-kind fixed" data-i18n="changelog.kind.fixed">修复</span><span data-i18n="changelog.v2120.i5">修复 Boss 利润连续核查遇限流静默卡死及冷启动缺 D:C 汇率污染神圣石估价的问题；修复浮士德批量上架管理员提权漏注册、浮窗异常不显示及国际服未预热估价偏差；加固野兽行情外链校验与国服标准品上报过滤。</span></li>
+                </ul>
+              </div>
+            </div>
+          </article>
+
+          <article class="timeline-item">
+            <span class="timeline-node" aria-hidden="true"></span>
+            <div class="timeline-card">
+              <button class="timeline-toggle" type="button" aria-expanded="false">
+                <span class="timeline-head-left">
+                  <span class="ver-pill">v2.11.0</span>
+                  <span class="timeline-summary" data-i18n="changelog.v2110.summary">3.30 40 挑战攻略与一键核价、查价物品来源伴随侧翼窗、国际服第三方汉化兼容与魔物园一键全丢</span>
+                </span>
+                <svg class="timeline-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
+              </button>
+              <div class="timeline-body" inert>
                 <ul class="timeline-list">
                   <li><span class="change-kind added" data-i18n="changelog.kind.added">新增</span><span data-i18n="changelog.v2110.i1">全新上线 3.30 40 挑战攻略页，支持双服官网进度与 /atlaspassives 异界天赋日志同步、分波次路线与天赋盘联动，并内置本服按需核价、6 组贤主缺图查价与一键直传藏身处。</span></li>
                   <li><span class="change-kind added" data-i18n="changelog.kind.added">新增</span><span data-i18n="changelog.v2110.i2">悬停查价接入全量离线物品来源索引（对齐国服官译并含命运卡中文兑换），采用独立零焦点伴随侧翼窗彻底消除展开闪动，支持一键联动 Boss 利润计算器。</span></li>
@@ -937,8 +959,8 @@
           <div class="vault-main">
             <div>
               <div class="vault-title-row">
-                <h3><span data-i18n="download.vaultAppName">流放助手</span> <span data-config-version>v2.11.0</span></h3>
-                <code id="installerFileName">PoE-CN-Helper-2.11.0-win-x64-setup.exe</code>
+                <h3><span data-i18n="download.vaultAppName">流放助手</span> <span data-config-version>v2.12.0</span></h3>
+                <code id="installerFileName">PoE-CN-Helper-2.12.0-win-x64-setup.exe</code>
               </div>
               <p class="vault-note">
                 <span data-i18n="download.vaultNote">首次运行若遇 Windows SmartScreen 蓝色提示，请核对校验值后点击「更多信息 → 仍要运行」。</span>
@@ -946,7 +968,7 @@
               </p>
             </div>
             <div class="vault-actions">
-              <a class="btn btn-forged" data-cnb-download-link data-site-action="download_cnb_vault" data-i18n="download.cnbBtn" href="https://cnb.cool/Auto-Tool-MX/POE-TOOL-MX/-/releases/download/v2.11.0/PoE-CN-Helper-2.11.0-win-x64-setup.exe">
+              <a class="btn btn-forged" data-cnb-download-link data-site-action="download_cnb_vault" data-i18n="download.cnbBtn" href="https://cnb.cool/Auto-Tool-MX/POE-TOOL-MX/-/releases/download/v2.12.0/PoE-CN-Helper-2.12.0-win-x64-setup.exe">
                 国内直连下载（CNB）
               </a>
               <a class="btn btn-iron" data-github-release-link data-site-action="download_github_release" data-i18n="download.githubBtn" href="https://github.com/szb-66/POE-TOOL-MX/releases/latest" target="_blank" rel="noopener noreferrer">
@@ -956,8 +978,8 @@
           </div>
 
           <div class="checksum-bar">
-            <pre><code id="checksumCode">Get-FileHash .\PoE-CN-Helper-2.11.0-win-x64-setup.exe -Algorithm SHA256</code></pre>
-            <button class="copy-cmd-btn" id="copyChecksumBtn" type="button" data-site-action="copy_sha256" data-i18n="download.copyBtn" data-copy="Get-FileHash .\PoE-CN-Helper-2.11.0-win-x64-setup.exe -Algorithm SHA256">
+            <pre><code id="checksumCode">Get-FileHash .\PoE-CN-Helper-2.12.0-win-x64-setup.exe -Algorithm SHA256</code></pre>
+            <button class="copy-cmd-btn" id="copyChecksumBtn" type="button" data-site-action="copy_sha256" data-i18n="download.copyBtn" data-copy="Get-FileHash .\PoE-CN-Helper-2.12.0-win-x64-setup.exe -Algorithm SHA256">
               复制 SHA-256 校验命令
             </button>
           </div>

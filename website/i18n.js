@@ -238,6 +238,13 @@
       "changelog.kind.fixed": "修复",
       "changelog.kind.hardened": "加固",
 
+      "changelog.v2120.summary": "浮士德背包批量上架、野兽行情与正则联动、应用更新双通道与 Boss 利润/挑战攻略优化",
+      "changelog.v2120.i1": "浮士德商人商店新增「批量上架」标签页与游戏内悬浮快捷按钮，一键扫描背包待售物品并秒出本地参考价；支持自动估价（可配倍率、起勾与切 D 阈值）与固定价模式，高价值暗金/重宝默认警示不勾，上架逐件回读校验并在满页时安全停机保留余项。",
+      "changelog.v2120.i2": "「行情」页新增「野兽行情」板块，支持双服野兽参考价浏览、热门野兽一键补齐、勾选批量核价（含限流倒计时与随时取消）及直达官方市集；内置最低价筛选与猎魔笔记包含/排除双模式正则生成，支持一键复制或同步至「正则 → 野兽」页。",
+      "changelog.v2120.i3": "系统设置「应用更新」新增「稳定版 / 测试版」双通道切换，开启测试版可在顶栏与更新页显示克制的 Beta 标识，切回稳定版后保留当前版本并在下一个更高正式版发布时平滑合流。",
+      "changelog.v2120.i4": "接入双服共享众包价格库并扩充标准品物价覆盖；Boss 利润实价核查新增进度条、限流倒计时与取消按钮并跳过浮士德已定价通货/碎片；3.30 挑战攻略区分刷图波次与特定图/首领并按异界盘相似度排序减少洗点；打磨侧边栏滚动提示与顶栏图钉置顶图标。",
+      "changelog.v2120.i5": "修复 Boss 利润连续核查遇限流静默卡死及冷启动缺 D:C 汇率污染神圣石估价的问题；修复浮士德批量上架管理员提权漏注册、浮窗异常不显示及国际服未预热估价偏差；加固野兽行情外链校验与国服标准品上报过滤。",
+
       "changelog.v2110.summary": "3.30 40 挑战攻略与一键核价、查价物品来源伴随侧翼窗、国际服第三方汉化兼容与魔物园一键全丢",
       "changelog.v2110.i1": "全新上线 3.30 40 挑战攻略页，支持双服官网进度与 /atlaspassives 异界天赋日志同步、分波次路线与天赋盘联动，并内置本服按需核价、6 组贤主缺图查价与一键直传藏身处。",
       "changelog.v2110.i2": "悬停查价接入全量离线物品来源索引（对齐国服官译并含命运卡中文兑换），采用独立零焦点伴随侧翼窗彻底消除展开闪动，支持一键联动 Boss 利润计算器。",
@@ -554,6 +561,13 @@
       "changelog.kind.upgraded": "Upgraded",
       "changelog.kind.fixed": "Fixed",
       "changelog.kind.hardened": "Hardened",
+
+      "changelog.v2120.summary": "Faustus batch inventory listing, Bestiary Market & regex sync, dual update channels, and Boss Profit & Challenge route upgrades",
+      "changelog.v2120.i1": "Added a Faustus Batch Listing tab and in-game floating trigger that scans inventory items against the local price database with instant reference quotes; supports Auto Pricing (custom multiplier, min-check, and Divine thresholds) and Fixed Pricing, warns on high-value/high-variance uniques, verifies every listed price, and safely pauses with remaining items queued when a merchant page fills up.",
+      "changelog.v2120.i2": "Added the Bestiary Market tab to the Market Hub with CN/Global reference prices, popular beast quick-fill, batch live price verification (with rate-limit countdown and cancel), and direct official trade links; includes minimum-value filtering and dual-mode (include / ! exclude) Menagerie regex generation that syncs directly to Regex -> Bestiary.",
+      "changelog.v2120.i3": "Added Stable and Beta update channels under System Settings; opting into Beta displays a subtle Beta badge in the title bar and update panel, while switching back to Stable keeps your current build and seamlessly merges on the next higher stable release.",
+      "changelog.v2120.i4": "Connected the shared CN/Global crowdsourced price database with broader standard-item coverage; upgraded Boss Profit live verification with progress bar, rate-limit countdown, cancel button, and Faustus currency/fragment de-duplication; refined 3.30 Challenge waves to separate boss/specific maps and minimize Atlas respecs; polished sidebar scroll cues and the title-bar pin icon.",
+      "changelog.v2120.i5": "Fixed Boss Profit silent stalls under trade rate limits and cold-start Divine valuation pollution before the D:C rate loads; resolved Faustus elevated-mode action registration, missing overlay error alerts, and Global cold-cache pricing drift; hardened Bestiary Market trade URL validation and CN standard-item reporting filters.",
 
       "changelog.v2110.summary": "3.30 40-Challenge Guide with live market lookup, Price Check item-source companion wing, Global third-party localization compatibility, and Bestiary one-click drop-all",
       "changelog.v2110.i1": "Launched the standalone 3.30 40-Challenge Guide with dual-server web progress sync, /atlaspassives log parsing, wave-by-wave Atlas Tree linkage, on-demand market pricing, 6-group Maven missing-map checks, and one-click hideout teleport.",
