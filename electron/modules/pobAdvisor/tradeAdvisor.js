@@ -21,6 +21,7 @@ import { buildWatchersEyeDirectSearchUrl, buildWatchersEyeTradeQuery } from './w
 const SLOT_COOLDOWN_MS = 2200
 const SEARCH_DELAY_MS = 900
 const FETCH_BATCH_DELAY_MS = 450
+const DEFAULT_MAX_AUTO_PACE_WAIT_MS = 12_000
 const DEFAULT_MAX_CANDIDATES = 20
 const HIGH_TIER_MAX_CANDIDATES = 16
 const FALLBACK_MAX_CANDIDATES = 18
@@ -794,11 +795,24 @@ export function pickBetterVariantOutcome(currentBest, candidate, { sortMode = 'm
 }
 
 export class TradeAdvisor {
-  constructor({ tradeClient, priceCheckService, auth, server, costEstimator = null, retryDelaysMs } = {}) {
+  constructor({
+    tradeClient,
+    priceCheckService,
+    auth,
+    server,
+    costEstimator = null,
+    retryDelaysMs,
+    maxAutoPaceWaitMs = DEFAULT_MAX_AUTO_PACE_WAIT_MS,
+    waitImpl = waitMs,
+    now = () => Date.now()
+  } = {}) {
     this.tradeClient = tradeClient
     this.priceCheckService = priceCheckService
     this.auth = auth
     this.server = server
+    this.maxAutoPaceWaitMs = Math.max(0, Number(maxAutoPaceWaitMs) || 0)
+    this.waitImpl = typeof waitImpl === 'function' ? waitImpl : waitMs
+    this.now = typeof now === 'function' ? now : () => Date.now()
     this.tradeRequester = tradeClient
       ? createPobTradeRequester({ tradeClient, server, retryDelaysMs })
       : null
@@ -806,6 +820,47 @@ export class TradeAdvisor {
       server,
       priceCheckService
     })
+  }
+
+  _assertPaceWithinLimit(group, delayMs = null) {
+    const serverLabel = this.server?.label || (this.server?.id === 'international' ? '国际服' : '官方')
+    const rawRecommended = typeof this.tradeClient?.getRecommendedDelayMs === 'function'
+      ? Number(this.tradeClient.getRecommendedDelayMs(group))
+      : NaN
+    const recommendedMs = Number.isFinite(rawRecommended) && rawRecommended > 0 ? rawRecommended : 0
+    const effectiveWaitMs = delayMs == null ? recommendedMs : Math.max(recommendedMs, Number(delayMs) || 0)
+
+    if (this.tradeClient?.isRateLimited?.(group)) {
+      const cooldownInfo = this.tradeClient?.getRateLimitCooldownInfo?.(group) || null
+      const retryAfter = cooldownInfo?.retryAfter || Math.max(1, Math.ceil(Math.max(1000, effectiveWaitMs) / 1000))
+      const retryAt = cooldownInfo?.retryAt || (this.now() + retryAfter * 1000)
+      throw new PobAdvisorError(
+        ADVISOR_ERROR_CODES.TRADE_RATE_LIMITED,
+        `${serverLabel}交易接口已限制请求频率，请在 ${retryAfter} 秒后重试`,
+        {
+          retryAfter,
+          retryAt,
+          localCooldown: true,
+          ...(cooldownInfo ? { rateLimitRules: cooldownInfo.rateLimitRules, rateLimitScope: cooldownInfo.rateLimitScope } : {})
+        }
+      )
+    }
+
+    if (this.maxAutoPaceWaitMs > 0 && effectiveWaitMs > this.maxAutoPaceWaitMs) {
+      const retryAfter = Math.max(1, Math.ceil(effectiveWaitMs / 1000))
+      const retryAt = this.now() + retryAfter * 1000
+      throw new PobAdvisorError(
+        ADVISOR_ERROR_CODES.TRADE_RATE_LIMITED,
+        `${serverLabel}市集请求频率受限，请在 ${retryAfter} 秒后重试`,
+        { retryAfter, retryAt, localCooldown: true }
+      )
+    }
+  }
+
+  _resolveSafeDelayMs(group, fallbackMs, { minDelayMs = 0 } = {}) {
+    const delayMs = Math.max(minDelayMs, resolveDynamicDelayMs(this.tradeClient, group, fallbackMs))
+    this._assertPaceWithinLimit(group, delayMs)
+    return delayMs
   }
 
   resolveLeague(explicitLeague) {
@@ -841,7 +896,10 @@ export class TradeAdvisor {
     hasPriorSearch = false
   }) {
     if (hasPriorSearch) {
-      await waitMs(resolveDynamicDelayMs(this.tradeClient, 'search', SEARCH_DELAY_MS), signal)
+      const searchDelay = this._resolveSafeDelayMs('search', SEARCH_DELAY_MS)
+      await this.waitImpl(searchDelay, signal)
+    } else {
+      this._assertPaceWithinLimit('search')
     }
 
     let searchResponse
@@ -877,7 +935,10 @@ export class TradeAdvisor {
 
     for (let offset = 0; offset < freshIds.length; offset += 10) {
       if (offset > 0) {
-        await waitMs(resolveDynamicDelayMs(this.tradeClient, 'fetch', FETCH_BATCH_DELAY_MS), signal)
+        const fetchDelay = this._resolveSafeDelayMs('fetch', FETCH_BATCH_DELAY_MS)
+        await this.waitImpl(fetchDelay, signal)
+      } else {
+        this._assertPaceWithinLimit('fetch')
       }
       onProgress?.({
         phase: 'trade-fetch',
@@ -1721,12 +1782,9 @@ export class TradeAdvisor {
     const results = {}
     for (let i = 0; i < candidates.length; i++) {
       if (i > 0) {
-        const cooldown = Math.max(
-          SLOT_COOLDOWN_MS,
-          resolveDynamicDelayMs(this.tradeClient, 'search', SLOT_COOLDOWN_MS)
-        )
+        const cooldown = this._resolveSafeDelayMs('search', SLOT_COOLDOWN_MS, { minDelayMs: SLOT_COOLDOWN_MS })
         onProgress?.({ phase: 'trade-cooldown', message: `防限流冷却中，即将扫描下一个槽位（${i + 1}/${candidates.length}）…` })
-        await waitMs(cooldown, signal)
+        await this.waitImpl(cooldown, signal)
       }
       const slot = candidates[i]
       results[slot.slotName] = await this.scanSlot({

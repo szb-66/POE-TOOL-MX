@@ -54,7 +54,7 @@ const HOTKEY_CAPTURE_DEBOUNCE_MS = 150
 const DC_RATE_SUCCESS_TTL_MS = 15 * 60 * 1000
 const DC_RATE_FAILURE_COOLDOWN_MS = 60 * 1000
 const DC_RATE_TRADE_SAMPLE_FAILURE_COOLDOWN_MS = 10 * 60 * 1000
-const DC_RATE_SILENT_MAX_PACE_WAIT_MS = 12_000
+const DC_RATE_MAX_PACE_WAIT_MS = 12_000
 const SLOW_QUERY_THRESHOLD_MS = 5000
 const SLOW_QUERY_HINT_GENERIC = '官方市集当前响应较慢，可能处于高峰拥堵或受网络代理 / 加速器节点影响'
 
@@ -2869,13 +2869,36 @@ export class PriceCheckService {
       sort: { price: 'asc' }
     })
 
+    const waitForSamplePace = async (group, waitMs, minThresholdMs = 0) => {
+      const numericWait = Number(waitMs) || 0
+      const isLimited = Boolean(this.client?.isRateLimited?.(group))
+      const exceedsLimit = numericWait > DC_RATE_MAX_PACE_WAIT_MS
+      if (isLimited || exceedsLimit) {
+        if (silent) return false
+        const cooldownInfo = isLimited ? (this.client?.getRateLimitCooldownInfo?.(group) || null) : null
+        const retryAfter = cooldownInfo?.retryAfter || Math.max(1, Math.ceil(Math.max(1000, numericWait) / 1000))
+        const retryAt = cooldownInfo?.retryAt || (this.now() + retryAfter * 1000)
+        throw new ChaosRecipeError(
+          CHAOS_ERROR_CODES.RATE_LIMITED,
+          `${serverLabel}交易接口已限制请求频率，请在 ${retryAfter} 秒后重试`,
+          {
+            retryAfter,
+            retryAt,
+            localCooldown: true,
+            ...(cooldownInfo ? { rateLimitRules: cooldownInfo.rateLimitRules, rateLimitScope: cooldownInfo.rateLimitScope } : {})
+          }
+        )
+      }
+      if (numericWait > minThresholdMs) {
+        await this.distributionWait(numericWait)
+      }
+      return true
+    }
+
     const fetchExchangeEntries = async (statusOption) => {
       if (!supportsExchange) return []
-      const searchWait = this.client.getRecommendedDelayMs?.('search') || 0
-      if (silent && searchWait > DC_RATE_SILENT_MAX_PACE_WAIT_MS) return []
-      if (searchWait > 1200) {
-        await this.distributionWait(searchWait)
-      }
+      const searchWait = Number(this.client.getRecommendedDelayMs?.('search')) || 0
+      if (!(await waitForSamplePace('search', searchWait, 1200))) return []
       const reqOpts = silent ? { background: true } : undefined
       const res = reqOpts
         ? await this.client.exchange(targetLeague, buildExchangeQuery(statusOption), reqOpts)
@@ -2891,14 +2914,14 @@ export class PriceCheckService {
       if (!ids.length || typeof this.client?.fetch !== 'function') return []
       const entries = []
       const firstBatch = ids.slice(0, 10)
-      const firstWait = this.client.getRecommendedDelayMs?.('fetch') || 0
-      if (firstWait > 450) await this.distributionWait(firstWait)
+      const firstWait = Number(this.client.getRecommendedDelayMs?.('fetch')) || 0
+      if (!(await waitForSamplePace('fetch', firstWait, 450))) return entries
       const firstFetched = await this.client.fetch(res.id, firstBatch)
       entries.push(...(firstFetched?.result || []).filter(Boolean))
       const secondBatch = ids.slice(10, 20)
       if (secondBatch.length) {
-        const secondWait = Math.max(450, this.client.getRecommendedDelayMs?.('fetch') || 0)
-        await this.distributionWait(secondWait)
+        const secondWait = Math.max(450, Number(this.client.getRecommendedDelayMs?.('fetch')) || 0)
+        if (!(await waitForSamplePace('fetch', secondWait, 0))) return entries
         const secondFetched = await this.client.fetch(res.id, secondBatch)
         entries.push(...(secondFetched?.result || []).filter(Boolean))
       }
@@ -2907,11 +2930,8 @@ export class PriceCheckService {
 
     const fetchSamplesForStatus = async (statusOption) => {
       if (!supportsSearch) return []
-      const searchWait = this.client.getRecommendedDelayMs?.('search') || 0
-      if (silent && searchWait > DC_RATE_SILENT_MAX_PACE_WAIT_MS) return []
-      if (searchWait > 1200) {
-        await this.distributionWait(searchWait)
-      }
+      const searchWait = Number(this.client.getRecommendedDelayMs?.('search')) || 0
+      if (!(await waitForSamplePace('search', searchWait, 1200))) return []
       const reqOpts = silent ? { background: true } : undefined
       const search = reqOpts
         ? await this.client.search(targetLeague, buildSearchQuery(statusOption), reqOpts)
@@ -2920,9 +2940,8 @@ export class PriceCheckService {
       if (!ids.length) return []
       const entries = []
       const firstBatch = ids.slice(0, 10)
-      const firstWait = this.client.getRecommendedDelayMs?.('fetch') || 0
-      if (silent && firstWait > DC_RATE_SILENT_MAX_PACE_WAIT_MS) return []
-      if (firstWait > 450) await this.distributionWait(firstWait)
+      const firstWait = Number(this.client.getRecommendedDelayMs?.('fetch')) || 0
+      if (!(await waitForSamplePace('fetch', firstWait, 450))) return entries
       const firstFetched = reqOpts
         ? await this.client.fetch(search.id, firstBatch, reqOpts)
         : await this.client.fetch(search.id, firstBatch)
@@ -2930,8 +2949,8 @@ export class PriceCheckService {
 
       const secondBatch = ids.slice(10, 20)
       if (secondBatch.length) {
-        const secondWait = Math.max(450, this.client.getRecommendedDelayMs?.('fetch') || 0)
-        await this.distributionWait(secondWait)
+        const secondWait = Math.max(450, Number(this.client.getRecommendedDelayMs?.('fetch')) || 0)
+        if (!(await waitForSamplePace('fetch', secondWait, 0))) return entries
         const secondFetched = await this.client.fetch(search.id, secondBatch)
         entries.push(...(secondFetched?.result || []).filter(Boolean))
       }

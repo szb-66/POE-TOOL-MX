@@ -18,6 +18,8 @@ import { PriceCheckService } from '../electron/modules/priceCheck/service.js'
 import { ValuableBasesMarketPricer } from '../electron/modules/valuableBases/marketPricing.js'
 import { BeastMarketService } from '../electron/modules/beastMarket/service.js'
 import { createPobTradeRequester } from '../electron/modules/pobAdvisor/tradeRequest.js'
+import { TradeAdvisor } from '../electron/modules/pobAdvisor/tradeAdvisor.js'
+import { StashValuationService } from '../electron/modules/stashValuation/service.js'
 import { PriceTaskRunner } from '../electron/modules/cnPriceDb/priceTaskRunner.js'
 import { ChallengeMarketQueryService } from '../electron/modules/challenges/marketQueryService.js'
 import { ADVISOR_ERROR_CODES } from '../shared/pobAdvisor.js'
@@ -611,4 +613,348 @@ test('长滑窗耗尽保护：getRecommendedDelayMs 按真实剩余滑窗返回�
     (err) => err.code === CHAOS_ERROR_CODES.RATE_LIMITED && err.details?.localCooldown === true && err.details?.retryAfter === 290
   )
   assert.equal(challengeSearchCalls, 0)
+})
+
+test('盲审 P1-1 回归：TradeAdvisor 在长滑窗耗尽或 429 冷却期立即抛 TRADE_RATE_LIMITED，绝不静默死等', async () => {
+  let now = 2_000_000
+  let fetchCalls = 0
+  const client = new PoeCnTradeClient({
+    server: INTL_SERVER,
+    now: () => now,
+    session: {
+      fetch: async () => {
+        fetchCalls += 1
+        return makeJsonResponse({ id: 'q-never', total: 0, result: [] })
+      }
+    }
+  })
+
+  const advisor = new TradeAdvisor({
+    tradeClient: client,
+    server: INTL_SERVER,
+    now: () => now,
+    waitImpl: async () => { throw new Error('超长等待必须直接拦截，不应进入 waitImpl 死等') }
+  })
+
+  // 1. 60s 长滑窗耗尽：executeSearchAndFetch（hasPriorSearch=true）直接抛 TRADE_RATE_LIMITED，不等待 55s
+  client.recordRateLimitHeaders('search', new Headers({
+    'x-rate-limit-rules': 'Account',
+    'x-rate-limit-account': '15:60:300',
+    'x-rate-limit-account-state': '15:60:0'
+  }), now)
+  now += 5_000
+  await assert.rejects(
+    () => advisor.executeSearchAndFetch({
+      league: 'Mirage',
+      queryPayload: { query: {} },
+      maxFetch: 10,
+      seenListingIds: new Set(),
+      slotName: 'Gloves',
+      routeLabel: 'Path A',
+      hasPriorSearch: true
+    }),
+    (err) => err.code === ADVISOR_ERROR_CODES.TRADE_RATE_LIMITED && err.details?.localCooldown === true && err.details?.retryAfter === 55
+  )
+  assert.equal(fetchCalls, 0)
+
+  // 2. 429 冷却期（3348s IP 限流）：直接透传 rateLimitRules=['ip'] 与 rateLimitScope='ip'
+  client.recordRateLimitHeaders('search', new Headers({
+    'x-rate-limit-rules': 'Ip',
+    'x-rate-limit-ip': '45:300:3600',
+    'x-rate-limit-ip-state': '46:300:3348'
+  }), now)
+  await assert.rejects(
+    () => advisor.executeSearchAndFetch({
+      league: 'Mirage',
+      queryPayload: { query: {} },
+      maxFetch: 10,
+      seenListingIds: new Set(),
+      slotName: 'Gloves',
+      routeLabel: 'Path A',
+      hasPriorSearch: true
+    }),
+    (err) => (
+      err.code === ADVISOR_ERROR_CODES.TRADE_RATE_LIMITED &&
+      err.details?.localCooldown === true &&
+      err.details?.retryAfter === 3348 &&
+      err.details?.rateLimitScope === 'ip' &&
+      Array.isArray(err.details?.rateLimitRules) &&
+      err.details.rateLimitRules.includes('ip')
+    )
+  )
+  assert.equal(fetchCalls, 0)
+
+  // 3. scanTopSlots 槽位间冷却期检测长滑窗耗尽：第 1 槽完成后不死等 290s，立即抛 TRADE_RATE_LIMITED
+  let slotScanCalls = 0
+  const topAdvisor = new TradeAdvisor({
+    tradeClient: {
+      origin: INTL_SERVER.origin,
+      isRateLimited: () => false,
+      getRecommendedDelayMs: () => (slotScanCalls >= 1 ? 290_000 : 0)
+    },
+    server: INTL_SERVER,
+    now: () => now,
+    waitImpl: async () => { throw new Error('scanTopSlots 不应死等 290s') }
+  })
+  topAdvisor.scanSlot = async ({ slotName }) => {
+    slotScanCalls += 1
+    return { slotName, ok: true }
+  }
+  await assert.rejects(
+    () => topAdvisor.scanTopSlots({
+      runtime: {},
+      session: {
+        localOptimizations: {
+          slotWeights: [
+            { slotName: 'Gloves', potentialScore: 10 },
+            { slotName: 'Boots', potentialScore: 8 }
+          ]
+        }
+      },
+      league: 'Mirage',
+      count: 2
+    }),
+    (err) => err.code === ADVISOR_ERROR_CODES.TRADE_RATE_LIMITED && err.details?.retryAfter === 290
+  )
+  assert.equal(slotScanCalls, 1)
+
+  // 4. fetch 第二批（offset > 0）遇到 fetch 长滑窗耗尽：立即抛 TRADE_RATE_LIMITED，不死等
+  let fetchBatchCalls = 0
+  const fetchClient = new PoeCnTradeClient({
+    server: INTL_SERVER,
+    now: () => now,
+    session: {
+      fetch: async (url) => {
+        if (url.includes('/search/')) {
+          return makeJsonResponse({
+            id: 'q-fetch-limit',
+            total: 12,
+            result: ['a1', 'a2', 'a3', 'a4', 'a5', 'a6', 'a7', 'a8', 'a9', 'a10', 'a11', 'a12']
+          })
+        }
+        fetchBatchCalls += 1
+        return makeJsonResponse(
+          { result: [{ id: 'a1' }] },
+          {
+            headers: {
+              'x-rate-limit-rules': 'Account',
+              'x-rate-limit-account': '12:60:300',
+              'x-rate-limit-account-state': '12:60:0'
+            }
+          }
+        )
+      }
+    }
+  })
+  const fetchAdvisor = new TradeAdvisor({
+    tradeClient: fetchClient,
+    server: INTL_SERVER,
+    now: () => now,
+    waitImpl: async () => { throw new Error('fetch 长滑窗耗尽不应死等 60s') }
+  })
+  await assert.rejects(
+    () => fetchAdvisor.executeSearchAndFetch({
+      league: 'Mirage',
+      queryPayload: { query: {} },
+      maxFetch: 12,
+      seenListingIds: new Set(),
+      slotName: 'Ring 1',
+      routeLabel: 'Path A',
+      hasPriorSearch: false
+    }),
+    (err) => err.code === ADVISOR_ERROR_CODES.TRADE_RATE_LIMITED && err.details?.retryAfter === 60
+  )
+  assert.equal(fetchBatchCalls, 1)
+})
+
+test('盲审 P1-2 回归：StashValuationService 查实价遇限流/长滑窗立即抛 RATE_LIMITED 并释放 liveMarketQueue', async () => {
+  let now = 3_000_000
+  let searchCalls = 0
+  let waitCalls = 0
+  const client = new PoeCnTradeClient({
+    server: INTL_SERVER,
+    now: () => now,
+    session: {
+      fetch: async (url) => {
+        if (url.includes('/search/')) {
+          searchCalls += 1
+          return makeJsonResponse({ id: 'q-stash-ok', total: 3, result: ['s1', 's2', 's3'] })
+        }
+        return makeJsonResponse({
+          result: [
+            { id: 's1', listing: { account: { name: 'u1' }, price: { amount: 50, currency: 'chaos' } } },
+            { id: 's2', listing: { account: { name: 'u2' }, price: { amount: 55, currency: 'chaos' } } },
+            { id: 's3', listing: { account: { name: 'u3' }, price: { amount: 60, currency: 'chaos' } } }
+          ]
+        })
+      }
+    }
+  })
+
+  const snapshot = {
+    league: 'Mirage',
+    chaosPerDivine: 200,
+    items: [
+      {
+        valuationKey: 'unique:mageblood',
+        name: 'Mageblood',
+        category: 'unique',
+        confidence: 'unpriced',
+        marketQuery: { kind: 'unique', name: 'Mageblood', type: 'Heavy Belt' }
+      },
+      {
+        valuationKey: 'unique:headhunter',
+        name: 'Headhunter',
+        category: 'unique',
+        confidence: 'unpriced',
+        marketQuery: { kind: 'unique', name: 'Headhunter', type: 'Leather Belt' }
+      }
+    ]
+  }
+  const savedOverrides = {}
+  const repo = {
+    getLatestSnapshot: async () => snapshot,
+    setOverride: async (_league, key, val) => { savedOverrides[key] = val },
+    saveSnapshot: async () => {}
+  }
+
+  const service = new StashValuationService({
+    server: INTL_SERVER,
+    auth: { getStatus: () => ({ authenticated: true, accountName: 'Me' }), registerCacheClearer() {} },
+    stashClient: { getCachedTabs: () => [] },
+    priceProvider: { loadCachedCatalog: async () => null },
+    repository: repo,
+    tradeClient: client,
+    now: () => now,
+    waitImpl: async (ms) => {
+      waitCalls += 1
+      if (ms > 12_000) throw new Error(`不应死等 ${ms}ms`)
+    }
+  })
+
+  // 1. 处于 IP 限流冷却（3348s）时立即抛 RATE_LIMITED（透传 ip 规则）且不卡 liveMarketQueue
+  client.recordRateLimitHeaders('search', new Headers({
+    'x-rate-limit-rules': 'Ip',
+    'x-rate-limit-ip': '45:300:3600',
+    'x-rate-limit-ip-state': '46:300:3348'
+  }), now)
+  await assert.rejects(
+    () => service.queryItemMarketPrice({ league: 'Mirage', valuationKey: 'unique:mageblood' }),
+    (err) => (
+      err.code === CHAOS_ERROR_CODES.RATE_LIMITED &&
+      err.details?.localCooldown === true &&
+      err.details?.retryAfter === 3348 &&
+      err.details?.rateLimitScope === 'ip' &&
+      err.details?.rateLimitRules?.includes('ip')
+    )
+  )
+  assert.equal(searchCalls, 0)
+  assert.equal(waitCalls, 0)
+
+  // 2. 冷却结束后改为长滑窗耗尽（remaining=0, 60s）同样立即拒绝，不阻塞队列
+  now += 3_349_000
+  client.recordRateLimitHeaders('search', new Headers({
+    'x-rate-limit-rules': 'Account',
+    'x-rate-limit-account': '15:60:300',
+    'x-rate-limit-account-state': '15:60:0'
+  }), now)
+  await assert.rejects(
+    () => service.queryItemMarketPrice({ league: 'Mirage', valuationKey: 'unique:mageblood' }),
+    (err) => err.code === CHAOS_ERROR_CODES.RATE_LIMITED && err.details?.localCooldown === true && err.details?.retryAfter === 60
+  )
+  assert.equal(searchCalls, 0)
+
+  // 3. 窗口恢复后，同一 liveMarketQueue 保持健康并能立即正常查询下一件物品
+  now += 61_000
+  const okRes = await service.queryItemMarketPrice({ league: 'Mirage', valuationKey: 'unique:headhunter' })
+  assert.equal(searchCalls, 1)
+  assert.equal(okRes.chaosValue, 55)
+})
+
+test('盲审 P1-3 回归：PriceCheckService.sampleLeagueDcRate 手动路径遇限流或长滑窗耗尽立即抛 RATE_LIMITED，不死等不锁 dcSamplePending', async () => {
+  let now = 4_000_000
+  let waitCalls = 0
+  let exchangeCalls = 0
+
+  const client = new PoeCnTradeClient({
+    server: INTL_SERVER,
+    now: () => now,
+    session: {
+      fetch: async (url) => {
+        if (url.includes('/exchange/')) {
+          exchangeCalls += 1
+          return makeJsonResponse({
+            id: 'ex-ids-only',
+            total: 12,
+            result: ['i1', 'i2', 'i3', 'i4', 'i5', 'i6', 'i7', 'i8', 'i9', 'i10', 'i11', 'i12']
+          })
+        }
+        return makeJsonResponse(
+          { result: [{ id: 'i1', listing: { account: { name: 's1' }, price: { amount: 200, currency: 'chaos' } } }] },
+          {
+            headers: {
+              'x-rate-limit-rules': 'Account',
+              'x-rate-limit-account': '12:60:300',
+              'x-rate-limit-account-state': '12:60:0'
+            }
+          }
+        )
+      }
+    }
+  })
+
+  const service = new PriceCheckService({
+    server: INTL_SERVER,
+    now: () => now,
+    auth: { getStatus: () => ({ authenticated: true, accountName: 'Exile' }), registerCacheClearer: () => {} },
+    client,
+    catalog: { items: [], stats: [], currencyLabels: {} },
+    catalogStatus: { provider: 'bundled', counts: { stats: 0 } },
+    distributionWait: async (ms) => {
+      waitCalls += 1
+      if (ms > 12_000) throw new Error(`sampleLeagueDcRate 不应死等 ${ms}ms`)
+    }
+  })
+
+  // 1. 429 冷却期（3348s IP 限流）手动采样：立即抛 RATE_LIMITED（透传 ip 规则）并释放 dcSamplePending
+  client.recordRateLimitHeaders('search', new Headers({
+    'x-rate-limit-rules': 'Ip',
+    'x-rate-limit-ip': '45:300:3600',
+    'x-rate-limit-ip-state': '46:300:3348'
+  }), now)
+  await assert.rejects(
+    () => service.sampleLeagueDcRate({ league: 'Mirage', silent: false }),
+    (err) => (
+      err.code === CHAOS_ERROR_CODES.RATE_LIMITED &&
+      err.details?.localCooldown === true &&
+      err.details?.retryAfter === 3348 &&
+      err.details?.rateLimitScope === 'ip' &&
+      err.details?.rateLimitRules?.includes('ip')
+    )
+  )
+  assert.equal(exchangeCalls, 0)
+  assert.equal(waitCalls, 0)
+  assert.equal(service.dcSamplePending.size, 0, '抛错后 dcSamplePending 必须立即释放')
+
+  // 2. 长滑窗耗尽（remaining=0, 60s）手动采样：立即抛 RATE_LIMITED
+  now += 3_349_000
+  client.recordRateLimitHeaders('search', new Headers({
+    'x-rate-limit-rules': 'Account',
+    'x-rate-limit-account': '15:60:300',
+    'x-rate-limit-account-state': '15:60:0'
+  }), now)
+  await assert.rejects(
+    () => service.sampleLeagueDcRate({ league: 'Mirage', silent: false }),
+    (err) => err.code === CHAOS_ERROR_CODES.RATE_LIMITED && err.details?.localCooldown === true && err.details?.retryAfter === 60
+  )
+  assert.equal(exchangeCalls, 0)
+
+  // 3. exchange 成功后，fetch 第二批（secondWait）遇到 60s 长滑窗耗尽：立即抛 RATE_LIMITED，不死等
+  now += 61_000
+  await assert.rejects(
+    () => service.sampleLeagueDcRate({ league: 'Mirage', silent: false }),
+    (err) => err.code === CHAOS_ERROR_CODES.RATE_LIMITED && err.details?.localCooldown === true && err.details?.retryAfter === 60
+  )
+  assert.equal(exchangeCalls, 1)
+  assert.equal(service.dcSamplePending.size, 0)
 })

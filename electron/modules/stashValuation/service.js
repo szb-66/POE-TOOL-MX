@@ -297,6 +297,8 @@ function hydrateSnapshotWithCatalog(snapshot, catalog, {
   return nextSnapshot
 }
 
+const DEFAULT_MAX_AUTO_PACE_WAIT_MS = 12_000
+
 export class StashValuationService {
   constructor({
     server = getServer('international'),
@@ -308,6 +310,7 @@ export class StashValuationService {
     priceCheckService = null,
     observationReporter = null,
     waitImpl = waitMs,
+    maxAutoPaceWaitMs = DEFAULT_MAX_AUTO_PACE_WAIT_MS,
     localizationEntriesProvider = () => [],
     localizationRevisionProvider = () => '',
     now = () => Date.now()
@@ -321,6 +324,7 @@ export class StashValuationService {
     this.priceCheckService = priceCheckService
     this.observationReporter = observationReporter
     this.waitImpl = waitImpl
+    this.maxAutoPaceWaitMs = Math.max(0, Number(maxAutoPaceWaitMs) || 0)
     this.localizationEntriesProvider = localizationEntriesProvider
     this.localizationRevisionProvider = localizationRevisionProvider
     this.now = now
@@ -737,6 +741,33 @@ export class StashValuationService {
     }
   }
 
+  _assertLiveMarketPaceWithinLimit(group, waitMs) {
+    if (this.tradeClient?.isRateLimited?.(group)) {
+      const cooldownInfo = this.tradeClient?.getRateLimitCooldownInfo?.(group) || null
+      const retryAfter = cooldownInfo?.retryAfter || Math.max(1, Math.ceil(Math.max(1000, waitMs) / 1000))
+      const retryAt = cooldownInfo?.retryAt || (this.now() + retryAfter * 1000)
+      throw new ChaosRecipeError(
+        CHAOS_ERROR_CODES.RATE_LIMITED,
+        `${this.server.label}交易接口已限制请求频率，请在 ${retryAfter} 秒后重试`,
+        {
+          retryAfter,
+          retryAt,
+          localCooldown: true,
+          ...(cooldownInfo ? { rateLimitRules: cooldownInfo.rateLimitRules, rateLimitScope: cooldownInfo.rateLimitScope } : {})
+        }
+      )
+    }
+    if (this.maxAutoPaceWaitMs > 0 && waitMs > this.maxAutoPaceWaitMs) {
+      const retryAfter = Math.max(1, Math.ceil(waitMs / 1000))
+      const retryAt = this.now() + retryAfter * 1000
+      throw new ChaosRecipeError(
+        CHAOS_ERROR_CODES.RATE_LIMITED,
+        `${this.server.label}市集请求频率受限，请在 ${retryAfter} 秒后重试`,
+        { retryAfter, retryAt, localCooldown: true }
+      )
+    }
+  }
+
   async _executeQueryItemMarketPrice(resolvedLeague, key) {
     const authStatus = this.auth?.getStatus?.() || {}
     if (!authStatus.authenticated) {
@@ -752,7 +783,8 @@ export class StashValuationService {
     const mq = targetItem.marketQuery
     const tradeQuery = buildLiveMarketTradeQuery(mq)
 
-    const searchWait = this.tradeClient.getRecommendedDelayMs?.('search') || 0
+    const searchWait = Number(this.tradeClient.getRecommendedDelayMs?.('search')) || 0
+    this._assertLiveMarketPaceWithinLimit('search', searchWait)
     if (searchWait > 800) await this.waitImpl(searchWait)
 
     const search = await this.tradeClient.search(resolvedLeague, tradeQuery)
@@ -767,7 +799,9 @@ export class StashValuationService {
     const rawEntries = []
     for (let offset = 0; offset < allIds.length; offset += 10) {
       const batch = allIds.slice(offset, offset + 10)
-      const fetchWait = Math.max(offset > 0 ? 450 : 0, this.tradeClient.getRecommendedDelayMs?.('fetch') || 0)
+      const recommendedFetchWait = Number(this.tradeClient.getRecommendedDelayMs?.('fetch')) || 0
+      this._assertLiveMarketPaceWithinLimit('fetch', recommendedFetchWait)
+      const fetchWait = Math.max(offset > 0 ? 450 : 0, recommendedFetchWait)
       if (fetchWait > 400) await this.waitImpl(fetchWait)
       const fetched = await this.tradeClient.fetch(search.id, batch)
       rawEntries.push(...(fetched?.result || []).filter(Boolean))
