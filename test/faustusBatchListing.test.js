@@ -18,6 +18,8 @@ import {
   validateFaustusBatchListingConfig
 } from '../shared/faustusBatchListing.js'
 import { FaustusManager } from '../electron/modules/faustus/manager.js'
+import { resolveLocalPriceQuote } from '../electron/modules/priceCheck/localPriceQuote.js'
+import { PriceCheckService } from '../electron/modules/priceCheck/service.js'
 import {
   normalizeFaustusBatchPriceCheckRequest,
   normalizeFaustusBatchScanRequest,
@@ -490,4 +492,395 @@ test('批上架 IPC Schema、跨服门禁与前端/悬浮条静态契约守卫',
   const overlayView = readRepo('src/domains/faustus/FaustusRepriceOverlayView.vue')
   assert.match(overlayView, /批量上架/)
   assert.match(overlayView, /startBatchListScanFromOverlay/)
+})
+
+test('[P0-1] 追梦重宝与高方差暗金国服/国际服官方名称完整对齐与 localPriceQuote 同步', () => {
+  const autoCfg = createDefaultFaustusBatchListingConfig()
+  const fixedCfg = { ...autoCfg, pricingMode: 'fixed', fixedPriceAmount: 10, fixedPriceCurrency: 'chaos' }
+
+  // 1. 国服正式高价值重宝名单：即使无本地报价（quote=null）且在统一固定价模式下，也绝不默认勾选且必标警示
+  const cnHighValueItems = [
+    { name: '法师之血', baseType: '重革腰带', rarity: '传奇' },
+    { name: 'Mageblood', baseType: 'Heavy Belt', rarity: 'Unique' },
+    { name: '猎首', baseType: '皮革腰带', rarity: '传奇' },
+    { name: 'Headhunter', baseType: 'Leather Belt', rarity: 'Unique' },
+    { name: '卡兰德的魔镜', rarity: '通货' },
+    { name: '卡兰德的魔镜碎片', rarity: '通货' },
+    { name: '辛格拉的发辫', rarity: '通货' },
+    { name: '辛格拉发丝', rarity: '通货' },
+    { name: '明镜', rarity: '命运卡' },
+    { name: '明镜殿', rarity: '命运卡' },
+    { name: '药剂师', rarity: '命运卡' },
+    { name: '一厢情愿', rarity: '命运卡' },
+    { name: '瓦尔多的谜之匣', rarity: '通货' },
+    { name: '原初之罪', baseType: '紫晶戒指', rarity: '传奇' },
+    { name: '茁育助长', baseType: '紫晶药剂', rarity: '传奇' },
+    { name: '再生的罪恶', baseType: '迷雾药剂', rarity: '传奇' },
+    { name: '浮华', baseType: '赤红珠宝', rarity: '传奇' },
+    { name: '卡兰德之触', baseType: '戒指', rarity: '传奇' }
+  ]
+
+  for (const [idx, item] of cnHighValueItems.entries()) {
+    const preview = buildBatchListingPreviewItem({
+      scannedItem: { id: `hv-cn-${idx}`, slot: { column: idx % 12, row: Math.floor(idx / 12) }, displayName: item.name, baseType: item.baseType || '', rarity: item.rarity },
+      quote: null,
+      config: fixedCfg,
+      chaosPerDivine: 200
+    })
+    assert.equal(preview.isHighValueWarning, true, `${item.name} 必须触发高价值警示`)
+    assert.equal(preview.selected, false, `${item.name} 在统一固定价下严禁默认勾选`)
+  }
+
+  // 2. 国服 + 英文高方差已鉴定暗金名单：自动估价绝不套用地板价（即使 quote.highVolatility=false）
+  const highVarianceUniques = [
+    { name: '禁断之火', baseType: '赤红珠宝' },
+    { name: '禁断之肉', baseType: '钴蓝珠宝' },
+    { name: '希望之线', baseType: '赤红珠宝' },
+    { name: 'Thread of Hope', baseType: 'Crimson Jewel' },
+    { name: '守望之眼', baseType: '三相珠宝' },
+    { name: '崇高愿景', baseType: '三相珠宝' },
+    { name: 'Sublime Vision', baseType: 'Prismatic Jewel' },
+    { name: '无所遁形', baseType: '翠绿珠宝' },
+    { name: '命运的拘束', baseType: '三相珠宝' },
+    { name: '意义的光辉', baseType: '三相珠宝' },
+    { name: 'The Light of Meaning', baseType: 'Prismatic Jewel' },
+    { name: '再造恶意', baseType: '聚合之凝珠宝' },
+    { name: '禁断的军帽', baseType: '强化巨盔' },
+    { name: 'Forbidden Shako', baseType: 'Great Crown' },
+    { name: '君主之肤', baseType: '简易之袍' },
+    { name: '残酷的约束', baseType: '永恒珠宝' },
+    { name: '好战的信仰', baseType: '永恒珠宝' },
+    { name: '英勇悲剧', baseType: '永恒珠宝' },
+    { name: '妄想症', baseType: '中型星团珠宝' },
+    { name: '天神之音', baseType: '大型星团珠宝' },
+    { name: '先祖回音', baseType: '钴蓝珠宝' },
+    { name: '聚光之石', baseType: '赤红珠宝' },
+    { name: '巨光谱', baseType: '赤红珠宝' },
+    { name: '剥夺之念', baseType: '赤红珠宝' },
+    { name: '恐惧之平衡', baseType: '钴蓝珠宝' },
+    { name: '浮华', baseType: '赤红珠宝' }
+  ]
+
+  for (const [idx, uniq] of highVarianceUniques.entries()) {
+    const isEn = /^[A-Za-z]/.test(uniq.name)
+    const preview = buildBatchListingPreviewItem({
+      scannedItem: {
+        id: `var-${idx}`,
+        slot: { column: idx % 12, row: Math.floor(idx / 12) },
+        displayName: uniq.name,
+        baseType: uniq.baseType,
+        rarity: isEn ? 'Unique' : '传奇',
+        isUnidentified: false
+      },
+      quote: { matched: true, unitChaos: 20, highVolatility: false, source: 'cn-price-db' },
+      config: autoCfg,
+      chaosPerDivine: 200
+    })
+    assert.equal(preview.highVarianceUnique, true, `${uniq.name} 必须识别为高方差暗金`)
+    assert.equal(preview.pricingStatus, 'pending', `${uniq.name} 不得套用地板价`)
+    assert.equal(preview.price, null, `${uniq.name} 价格必须为空待定价`)
+    assert.equal(preview.selected, false, `${uniq.name} 严禁默认勾选`)
+  }
+
+  // 3. 同步验证 localPriceQuote 对国服官方重宝与高方差暗金均标 highVolatility=true
+  const mockCatalog = {
+    provider: 'cn-price-db',
+    chaosPerDivine: 200,
+    indexes: {
+      exactByName: {
+        '辛格拉的发辫': { name: '辛格拉的发辫', category: 'currency', chaosValue: 1000 },
+        '卡兰德的魔镜碎片': { name: '卡兰德的魔镜碎片', category: 'currency', chaosValue: 800 },
+        '明镜': { name: '明镜', category: 'divination', chaosValue: 900 },
+        '一厢情愿': { name: '一厢情愿', category: 'divination', chaosValue: 300 },
+        '瓦尔多的谜之匣': { name: '瓦尔多的谜之匣', category: 'currency', chaosValue: 200 }
+      },
+      uniques: {
+        '禁断之火': [{ name: '禁断之火', chaosValue: 30 }],
+        '禁断之肉': [{ name: '禁断之肉', chaosValue: 30 }],
+        '希望之线': [{ name: '希望之线', chaosValue: 40 }],
+        '无所遁形': [{ name: '无所遁形', chaosValue: 50 }],
+        '崇高愿景': [{ name: '崇高愿景', chaosValue: 60 }],
+        '意义的光辉': [{ name: '意义的光辉', chaosValue: 70 }],
+        '命运的拘束': [{ name: '命运的拘束', chaosValue: 80 }],
+        '再造恶意': [{ name: '再造恶意', chaosValue: 90 }],
+        '禁断的军帽': [{ name: '禁断的军帽', chaosValue: 50 }],
+        '君主之肤': [{ name: '君主之肤', chaosValue: 50 }],
+        '天神之音': [{ name: '天神之音', chaosValue: 100 }],
+        '聚光之石': [{ name: '聚光之石', chaosValue: 100 }],
+        '残酷的约束': [{ name: '残酷的约束', chaosValue: 30 }],
+        '好战的信仰': [{ name: '好战的信仰', chaosValue: 30 }],
+        '英勇悲剧': [{ name: '英勇悲剧', chaosValue: 30 }]
+      }
+    }
+  }
+  for (const name of Object.keys(mockCatalog.indexes.exactByName)) {
+    const q = resolveLocalPriceQuote({
+      model: { item: { rarity: '通货', name, baseType: name }, identity: { name, type: name, displayName: name } },
+      catalog: mockCatalog
+    })
+    assert.equal(q?.highVolatility, true, `localPriceQuote: ${name} 必须 highVolatility=true`)
+    assert.equal(q?.autoSkippedOfficialQuery, false, `localPriceQuote: ${name} 不得跳过官网查价`)
+  }
+  for (const name of Object.keys(mockCatalog.indexes.uniques)) {
+    const q = resolveLocalPriceQuote({
+      model: { item: { rarity: '传奇', name, baseType: '珠宝' }, identity: { name, type: '珠宝', displayName: name }, facts: { identified: true } },
+      catalog: mockCatalog
+    })
+    assert.equal(q?.highVolatility, true, `localPriceQuote: ${name} 必须 highVolatility=true`)
+  }
+})
+
+test('[P0-2] 统一固定价模式与参数重算严守高方差暗金与 quote.highVolatility 防误卖红线', () => {
+  const autoCfg = createDefaultFaustusBatchListingConfig()
+  const fixedCfg = { ...autoCfg, pricingMode: 'fixed', fixedPriceAmount: 10, fixedPriceCurrency: 'chaos' }
+
+  // 1. 英文/国服高方差暗金（不在 FAUSTUS_HIGH_VALUE_WARN_NAMES 内）在统一固定价模式下也必须标警示且默认不勾选
+  for (const [idx, item] of [
+    { name: "Watcher's Eye", baseType: 'Prismatic Jewel', rarity: 'Unique' },
+    { name: 'Forbidden Flame', baseType: 'Crimson Jewel', rarity: 'Unique' },
+    { name: 'Thread of Hope', baseType: 'Crimson Jewel', rarity: 'Unique' },
+    { name: 'Voices', baseType: 'Large Cluster Jewel', rarity: 'Unique' },
+    { name: 'Megalomaniac', baseType: 'Medium Cluster Jewel', rarity: 'Unique' },
+    { name: '守望之眼', baseType: '三相珠宝', rarity: '传奇' },
+    { name: '光彩夺目', baseType: '永恒珠宝', rarity: '传奇' }
+  ].entries()) {
+    const builtFixed = buildBatchListingPreviewItem({
+      scannedItem: { id: `fx-${idx}`, slot: { column: idx, row: 0 }, displayName: item.name, baseType: item.baseType, rarity: item.rarity, isUnidentified: false },
+      quote: null,
+      config: fixedCfg,
+      chaosPerDivine: 200
+    })
+    assert.equal(builtFixed.highVarianceUnique, true)
+    assert.equal(builtFixed.isHighValueWarning, true, `${item.name} 统一固定价必须标警示`)
+    assert.equal(builtFixed.selected, false, `${item.name} 统一固定价严禁自动勾选`)
+
+    // 从自动模式构建后再切换到固定价模式重算，同样严禁勾选
+    const builtAuto = buildBatchListingPreviewItem({
+      scannedItem: { id: `au-${idx}`, slot: { column: idx, row: 1 }, displayName: item.name, baseType: item.baseType, rarity: item.rarity, isUnidentified: false },
+      quote: { matched: true, unitChaos: 30 },
+      config: autoCfg,
+      chaosPerDivine: 200
+    })
+    const recalcFixed = recalculateBatchListingItems([builtAuto], fixedCfg, { chaosPerDivine: 200 })[0]
+    assert.equal(recalcFixed.isHighValueWarning, true, `${item.name} 切固定价重算后必须保留警示`)
+    assert.equal(recalcFixed.selected, false, `${item.name} 切固定价重算后严禁勾选`)
+  }
+
+  // 2. 靠 quote.highVolatility 标记的高波动堆叠重宝，在多次切模式/调倍率重算后绝不丢失警示与未勾选状态
+  const volatileStackable = buildBatchListingPreviewItem({
+    scannedItem: { id: 'vol-1', slot: { column: 0, row: 2 }, displayName: '某高波动赛季重宝', rarity: '通货', stackSize: 1 },
+    quote: { matched: true, unitChaos: 50, highVolatility: true, source: 'cn-price-db', sourceLabel: '国服价格库' },
+    config: autoCfg,
+    chaosPerDivine: 200
+  })
+  assert.equal(volatileStackable.quoteHighVolatility, true)
+  assert.equal(volatileStackable.isHighValueWarning, true)
+  assert.equal(volatileStackable.selected, false)
+
+  const afterMultiplier = recalculateBatchListingItems(
+    [volatileStackable],
+    { ...autoCfg, priceMultiplierPercent: 90 },
+    { chaosPerDivine: 200 }
+  )[0]
+  assert.equal(afterMultiplier.isHighValueWarning, true, '调倍率重算后不得丢失 quote.highVolatility 警示')
+  assert.equal(afterMultiplier.selected, false, '调倍率重算后不得自动勾选高波动重宝')
+
+  const afterFixed = recalculateBatchListingItems([afterMultiplier], fixedCfg, { chaosPerDivine: 200 })[0]
+  assert.equal(afterFixed.isHighValueWarning, true, '切固定价重算后不得丢失 quote.highVolatility 警示')
+  assert.equal(afterFixed.selected, false, '切固定价重算后不得自动勾选高波动重宝')
+
+  // 3. 验证重算时通过 itemName 依然命中 FAUSTUS_HIGH_VALUE_WARN_NAMES（防止只有 itemName 而无 name/displayName 时漏判）
+  const magebloodPreview = buildBatchListingPreviewItem({
+    scannedItem: { id: 'mb-1', slot: { column: 1, row: 2 }, displayName: '法师之血', baseType: '重革腰带', rarity: '传奇' },
+    quote: null,
+    config: autoCfg,
+    chaosPerDivine: 200
+  })
+  const mbRecalcFixed = recalculateBatchListingItems([magebloodPreview], fixedCfg, { chaosPerDivine: 200 })[0]
+  assert.equal(mbRecalcFixed.isHighValueWarning, true)
+  assert.equal(mbRecalcFixed.selected, false)
+})
+
+test('[P1-2] quoteSingleItemHeadless 缺缓存汇率时使用传入/预热汇率，无汇率遇神圣石触发防污染守卫', async () => {
+  const makeStubPriceCheckService = ({ cachedRate = null, refreshedRate = null, listings = [] } = {}) => {
+    let currentRate = cachedRate
+    let refreshCalls = 0
+    const service = Object.create(PriceCheckService.prototype)
+    service.runtime = { league: 'S28', options: {} }
+    service.client = {
+      server: { id: 'cn', label: '国服' },
+      search: async () => ({ id: 'q-div', total: listings.length, result: listings.map((_, i) => `id-${i}`) }),
+      fetch: async () => ({ result: listings })
+    }
+    service.auth = { getStatus: () => ({ authenticated: true, accountName: 'my-account' }) }
+    service.syncLocalizationRevision = () => {}
+    service.sanitizeOptions = opts => opts
+    service.parse = () => ({ item: { name: '测试传奇' } })
+    service.callRule = () => ({ query: {} })
+    service.createResult = (queryId, total, rawEntries) => ({
+      queryId,
+      total,
+      listings: rawEntries
+    })
+    service.currentDcRate = () => currentRate
+    service.isIsolatedDcLeague = () => false
+    service.refreshDcRate = async () => {
+      refreshCalls += 1
+      if (refreshedRate) currentRate = { value: refreshedRate }
+      return currentRate
+    }
+    return { service, getRefreshCalls: () => refreshCalls }
+  }
+
+  // 场景 A：缓存无汇率，调用方传入 dcRate=200 -> 正确折算神圣石挂单（5D, 6D, 7D -> 中位数 6D = 1200C）
+  const caseA = makeStubPriceCheckService({
+    cachedRate: null,
+    listings: [
+      { id: '1', accountName: 's1', amount: 5, currency: 'divine', currencyLabel: '神圣石' },
+      { id: '2', accountName: 's2', amount: 6, currency: 'divine', currencyLabel: '神圣石' },
+      { id: '3', accountName: 's3', amount: 7, currency: 'divine', currencyLabel: '神圣石' }
+    ]
+  })
+  const resA = await caseA.service.quoteSingleItemHeadless({ text: '稀有度: 传奇\n测试物品', league: 'S28', dcRate: 200 })
+  assert.equal(resA.unitChaos, 1200)
+  assert.equal(resA.dcRate, 200)
+  assert.equal(resA.missingDcRate, false)
+  assert.equal(resA.skippedDivineBecauseNoRate, 0)
+  assert.equal(caseA.getRefreshCalls(), 0)
+
+  // 场景 B：缓存无汇率且未传 dcRate -> 主动调用 refreshDcRate 预热后成功折算神圣石挂单
+  const caseB = makeStubPriceCheckService({
+    cachedRate: null,
+    refreshedRate: 180,
+    listings: [
+      { id: '1', accountName: 's1', amount: 2, currency: 'divine', currencyLabel: '神圣石' },
+      { id: '2', accountName: 's2', amount: 3, currency: 'divine', currencyLabel: '神圣石' }
+    ]
+  })
+  const resB = await caseB.service.quoteSingleItemHeadless({ text: '稀有度: 传奇\n测试物品', league: 'S28' })
+  assert.equal(caseB.getRefreshCalls(), 1)
+  assert.equal(resB.dcRate, 180)
+  assert.equal(resB.unitChaos, 450)
+  assert.equal(resB.missingDcRate, false)
+
+  // 场景 C：汇率预热也失败（dcRate <= 0），且挂单中既有神圣石又有残余低价 5C -> 必须熔断，绝不用 5C 污染！
+  const caseC = makeStubPriceCheckService({
+    cachedRate: null,
+    refreshedRate: null,
+    listings: [
+      { id: '1', accountName: 's1', amount: 5, currency: 'chaos', currencyLabel: '混沌石' },
+      { id: '2', accountName: 's2', amount: 10, currency: 'divine', currencyLabel: '神圣石' },
+      { id: '3', accountName: 's3', amount: 12, currency: 'divine', currencyLabel: '神圣石' }
+    ]
+  })
+  const resC = await caseC.service.quoteSingleItemHeadless({ text: '稀有度: 传奇\n测试物品', league: 'S28' })
+  assert.equal(resC.skippedDivineBecauseNoRate, 2)
+  assert.equal(resC.missingDcRate, true)
+  assert.equal(resC.unitChaos, null, '缺汇率且存在神圣石挂单时严禁拿 5C 低价回填')
+  assert.equal(resC.sampleCount, 0)
+
+  // 场景 D：batchListingService.priceCheckSingleItem 必须先解析汇率并传入 quoteSingleItemHeadless
+  let receivedDcRate = null
+  const manager = new FaustusManager({
+    priceCheckService: {
+      getStatus: () => ({ league: 'S28' }),
+      currentDcRate: () => null,
+      quoteSingleItemHeadless: async ({ dcRate }) => {
+        receivedDcRate = dcRate
+        return {
+          league: 'S28',
+          totalListings: 3,
+          sampleCount: 3,
+          unitChaos: dcRate ? 6 * dcRate : null,
+          dcRate: dcRate || null,
+          missingDcRate: !dcRate,
+          skippedDivineBecauseNoRate: dcRate ? 0 : 3,
+          listings: []
+        }
+      }
+    },
+    dcRateService: {
+      fetchRate: async () => ({ chaosPerDivine: 210 })
+    }
+  })
+  const single = await manager.priceCheckBatchItem({
+    itemId: 'div-item',
+    rawText: '稀有度: 传奇\n高价珠宝',
+    league: 'S28',
+    config: { pricingMode: 'auto', priceMultiplierPercent: 95, divineSwitchThreshold: 1 }
+  })
+  assert.equal(receivedDcRate, 210, 'priceCheckSingleItem 必须提前解析并传入 dcRate')
+  assert.equal(single.unitChaos, 1260)
+  assert.equal(single.suggestedCurrency, 'divine')
+  assert.equal(single.suggestedPrice, 5)
+  assert.equal(single.missingDcRate, false)
+})
+
+test('[P1-3] 国际服汉化冷启动直接 startBatchListing 时先预热只读本地化词典并下发中文锚点', async () => {
+  let ensureCalled = 0
+  let revision = ''
+  let writtenConfig = null
+  let childRef = null
+
+  const manager = new FaustusManager({
+    server: serverContext('international'),
+    python: { resolvePythonRuntimeAsync: async () => ({ ready: true, path: 'python.exe' }) },
+    fileWatcher: { getFilePaths: () => ({ tempDir: process.cwd() }) },
+    fileSystem: {
+      existsSync: () => true,
+      mkdirSync() {},
+      writeFileSync(_p, content) { writtenConfig = JSON.parse(String(content)) },
+      rmSync() {}
+    },
+    scriptPath: () => 'faustus_market_repricing.py',
+    windowActivation: {
+      activateGame: async () => ({ success: true }),
+      activateMain: async () => ({ success: true })
+    },
+    foregroundState: () => ({ available: true, gameForeground: true }),
+    automationLock: { acquire: () => ({ success: true }), release: () => {} },
+    getGameClientBounds: async () => ({
+      success: true,
+      clientRect: { left: 0, top: 0, right: 1920, bottom: 1080, width: 1920, height: 1080 },
+      scaleFactor: 1
+    }),
+    localizationRevisionProvider: () => revision,
+    localizationStatusProvider: () => ({ mode: 'simplified', mappingState: 'active' }),
+    localizationProvider: () => revision ? [
+      { kind: 'dat', table: 'clientstrings2', id: 'AsyncTradeStashPanelTitle', field: 'Text', en: 'Merchant', cn: '商人' },
+      { kind: 'dat', table: 'clientstrings2', id: 'AsyncTradeStashTabName', field: 'Text', en: 'Shop', cn: '商店' },
+      { kind: 'dat', table: 'clientstrings2', id: 'AsyncTradeStashPanelPriceItemConfirmationTitle', field: 'Text', en: 'Set Item Price', cn: '设置物品价格' },
+      { kind: 'dat', table: 'clientstrings2', id: 'AsyncTradeStashPanelPriceItemConfirmationActionButton', field: 'Text', en: 'List Item', cn: '上架物品' },
+      { kind: 'dat', table: 'baseitemtypes', id: 'Metadata/Items/Currency/CurrencyRerollRare', field: 'Name', en: 'Chaos Orb', cn: '混沌石' },
+      { kind: 'dat', table: 'baseitemtypes', id: 'Metadata/Items/Currency/CurrencyModValues', field: 'Name', en: 'Divine Orb', cn: '神圣石' }
+    ] : [],
+    ensureLocalization: async () => {
+      ensureCalled += 1
+      revision = 'rev-intl-cn-1'
+    },
+    batchListProcessFactory: () => {
+      const child = createMockChild()
+      childRef = child
+      queueMicrotask(() => {
+        child.stdout.emit('data', 'EVENT ' + JSON.stringify({
+          event: 'batch-list-completed', processed: 1, total: 1, listedCount: 1, skippedCount: 0, failedCount: 0
+        }) + '\n')
+        child.emit('close', 0)
+      })
+      return child
+    }
+  })
+
+  await manager.startBatchListing({
+    items: [
+      { id: 'intl-1', slot: { column: 0, row: 0, x: 1300, y: 620 }, price: 15, currency: 'chaos', itemName: '伏击圣甲虫' }
+    ]
+  })
+  await new Promise(resolve => setTimeout(resolve, 20))
+  assert.ok(childRef)
+  assert.equal(ensureCalled, 1, '国际服汉化冷启动 startBatchListing 必须调用 ensureLocalization')
+  assert.ok(writtenConfig?.runtime_language?.anchors?.priceTitle?.includes('设置物品价格'), '必须包含中文价格窗标题锚点')
+  assert.ok(writtenConfig?.runtime_language?.anchors?.submit?.includes('上架物品'), '必须包含中文上架按钮锚点')
+  assert.ok(writtenConfig?.runtime_language?.anchors?.merchant?.includes('商人'), '必须包含中文商人锚点')
+  assert.ok(writtenConfig?.runtime_language?.anchors?.shop?.includes('商店'), '必须包含中文商店锚点')
 })

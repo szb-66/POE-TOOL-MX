@@ -243,6 +243,221 @@ class FaustusBatchListingPythonTest(unittest.TestCase):
         })
         self.assertEqual(excluded, {(0, 4), (11, 0)})
 
+    def _make_stub_game_adapter(self):
+        adapter = object.__new__(self.faustus.GameAdapter)
+        adapter.config = {"gridCalibration": {"left": 16, "top": 171, "right": 648, "bottom": 803, "scaleFactor": 1}}
+        adapter.grid = self.faustus._grid_region(adapter.config["gridCalibration"])
+        adapter._monitor_cache = {"left": 0, "top": 0, "width": 1920, "height": 1080}
+        adapter._monitor_grid_key = (adapter.grid["left"], adapter.grid["top"], adapter.grid["width"], adapter.grid["height"])
+        adapter._price_context = None
+        adapter._price_window_open_observation = None
+        adapter._price_layout = None
+        adapter._price_open_started = None
+        adapter._last_submit_title_region = None
+        adapter._last_submit_title_frame = None
+        adapter._expect_clipboard_copy = False
+        adapter._high_confidence_empty_slots = set()
+        adapter._force_native_ocr = False
+        adapter._last_ocr_was_downscaled = False
+        adapter.sleeps = []
+        adapter.sleep = lambda seconds=0.05: adapter.sleeps.append(float(seconds))
+        return adapter
+
+    def test_p1_1_wait_for_listing_price_window_raises_and_closes_when_popup_open_with_unknown_currency(self):
+        # 复现盲审场景：弹窗已出现（标题=设置物品价格，按钮=上架物品），但当前记住的通货是“崇高石”
+        # wait_for_listing_price_window 绝不能吞掉 ItemSkip 按超时处理，必须上抛并由外层 Esc 关窗。
+        adapter = self._make_stub_game_adapter()
+        popup_candidates = [
+            {"text": "设置物品价格", "score": 0.99, "box": [[500, 300], [660, 300], [660, 324], [500, 324]]},
+            {"text": "崇高石", "score": 0.98, "box": [[530, 380], [600, 380], [600, 404], [530, 404]]},
+            {"text": "上架物品", "score": 0.99, "box": [[630, 380], [720, 380], [720, 404], [630, 404]]},
+        ]
+        adapter.capture_ocr = lambda _region: popup_candidates
+
+        with patch.object(self.faustus, "is_game_foreground", return_value=True):
+            with self.assertRaises(self.faustus.ItemSkip) as ctx:
+                adapter.wait_for_listing_price_window(timeout=0.5)
+        self.assertEqual(ctx.exception.reason_code, "currency_ocr_uncertain")
+        self.assertTrue(adapter._price_window_open_observation)
+
+        # 端到端验证 run_batch_listing：遇弹窗内 ItemSkip 必须执行 safe_close_price_window 按 Esc 关窗后再处理下一件
+        escaped = []
+        listed_calls = []
+
+        class OpenPopupSkipAdapter(MockBatchListingAdapter):
+            def __init__(self):
+                super().__init__([
+                    {"popup": (True, "opened"), "submit": "item_listed"},
+                ])
+                self.first = True
+
+            def wait_for_listing_price_window(self, timeout=1.4):
+                if self.first:
+                    self.first = False
+                    self.window_open = True
+                    raise self.faustus_mod.ItemSkip("currency_ocr_uncertain")
+                self.window_open = True
+                return True, "opened"
+
+            def press_escape(self):
+                escaped.append("esc")
+                self.window_open = False
+
+            def apply_listing_price_and_submit(self, price, currency):
+                listed_calls.append((price, currency))
+                self.window_open = False
+                return "item_listed"
+
+        e2e_adapter = OpenPopupSkipAdapter()
+        e2e_adapter.faustus_mod = self.faustus
+        config = {
+            "gridCalibration": {"left": 16, "top": 171, "right": 648, "bottom": 803, "scaleFactor": 1},
+            "items": [
+                {"id": "bad-cur", "itemName": "旧通货弹窗件", "slot": {"column": 0, "row": 0}, "price": 20, "currency": "chaos"},
+                {"id": "good-next", "itemName": "下一件正常", "slot": {"column": 1, "row": 0}, "price": 15, "currency": "chaos"},
+            ],
+        }
+        with patch.object(self.faustus, "is_game_foreground", return_value=True):
+            events = capture_events(self.faustus.run_batch_listing, config, e2e_adapter, True)
+
+        self.assertEqual(len(escaped), 1, "弹窗内 ItemSkip 后必须先按 Esc 安全关窗")
+        self.assertEqual(listed_calls, [(15, "chaos")])
+        by_id = {e["id"]: e for e in events if e["event"] == "batch-list-item"}
+        self.assertEqual(by_id["bad-cur"]["status"], "skipped")
+        self.assertEqual(by_id["bad-cur"]["reasonCode"], "currency_ocr_uncertain")
+        self.assertEqual(by_id["good-next"]["status"], "listed")
+
+    def test_p1_1_apply_listing_price_clipboard_readback_verification(self):
+        # 1. 回读一致：先清空剪贴板再 Ctrl+A / Ctrl+C 读回精确整数，允许提交
+        adapter = self._make_stub_game_adapter()
+        state = {"clipboard": "", "input_box": "1", "submitted": 0, "actions": []}
+
+        class DummyPyperclip:
+            @staticmethod
+            def copy(val):
+                state["clipboard"] = str(val)
+                state["actions"].append(("clip_copy", str(val)))
+
+            @staticmethod
+            def paste():
+                return state["clipboard"]
+
+        adapter.pyperclip = DummyPyperclip()
+        adapter.double_click_price = lambda: state["actions"].append("double_click")
+        def fake_hotkey(*keys):
+            combo = "+".join(keys)
+            state["actions"].append(("hotkey", combo))
+            if combo == "ctrl+v":
+                state["input_box"] = state["clipboard"]
+            elif combo == "ctrl+c":
+                state["clipboard"] = state["input_box"]
+        adapter.hotkey = fake_hotkey
+        adapter.recognize_current_currency = lambda: "chaos"
+        adapter.click_submit_once = lambda: state.__setitem__("submitted", state["submitted"] + 1)
+        adapter.submission_result = lambda: "repriced"
+
+        res = adapter.apply_listing_price_and_submit(42, "chaos")
+        self.assertEqual(res, "item_listed")
+        self.assertEqual(state["submitted"], 1)
+        # 必须在 ctrl+v 后清空剪贴板再 ctrl+a + ctrl+c 回读
+        v_idx = state["actions"].index(("hotkey", "ctrl+v"))
+        clear_idx = state["actions"].index(("clip_copy", ""), v_idx + 1)
+        c_idx = state["actions"].index(("hotkey", "ctrl+c"), clear_idx + 1)
+        self.assertGreater(c_idx, clear_idx)
+
+        # 2. 回读不一致（例如输入框未聚焦，仍残留旧价 "1"）：抛 price_verify_mismatch 且绝不点提交！
+        state2 = {"clipboard": "", "input_box": "1", "submitted": 0}
+
+        class StaleInputPyperclip:
+            @staticmethod
+            def copy(val):
+                state2["clipboard"] = str(val)
+
+            @staticmethod
+            def paste():
+                return state2["clipboard"]
+
+        adapter2 = self._make_stub_game_adapter()
+        adapter2.pyperclip = StaleInputPyperclip()
+        adapter2.double_click_price = lambda: None
+        def fake_hotkey_unfocused(*keys):
+            combo = "+".join(keys)
+            if combo == "ctrl+c":
+                # 粘贴未生效，输入框仍是旧价 "1"
+                state2["clipboard"] = state2["input_box"]
+        adapter2.hotkey = fake_hotkey_unfocused
+        adapter2.recognize_current_currency = lambda: "chaos"
+        adapter2.click_submit_once = lambda: state2.__setitem__("submitted", state2["submitted"] + 1)
+        adapter2.submission_result = lambda: "repriced"
+
+        with self.assertRaises(self.faustus.ItemSkip) as ctx:
+            adapter2.apply_listing_price_and_submit(42, "chaos")
+        self.assertEqual(ctx.exception.reason_code, "price_verify_mismatch")
+        self.assertEqual(state2["submitted"], 0, "剪贴板回读与目标价不一致时严禁点击上架按钮")
+
+    def test_p1_1_all_input_timings_have_safe_frame_margin(self):
+        self.assertGreaterEqual(self.faustus.INPUT_CLICK_HOLD_SECONDS, 0.025)
+        self.assertGreaterEqual(self.faustus.INPUT_DOUBLE_CLICK_GAP_SECONDS, 0.025)
+        self.assertGreaterEqual(self.faustus.INPUT_KEY_HOLD_SECONDS, 0.025)
+        self.assertGreaterEqual(self.faustus.INPUT_CLIPBOARD_SETTLE_SECONDS, 0.025)
+
+        adapter = self._make_stub_game_adapter()
+        events = []
+
+        class FakeMouse:
+            position = (100, 100)
+            def press(self, btn):
+                events.append(("mouse_press", btn))
+            def release(self, btn):
+                events.append(("mouse_release", btn))
+            def click(self, btn, count=1):
+                events.append(("mouse_click", btn, count))
+
+        class FakeKeyboard:
+            def press(self, key):
+                events.append(("key_press", key))
+            def release(self, key):
+                events.append(("key_release", key))
+
+        class FakeKey:
+            ctrl = "ctrl"
+            ctrl_l = "ctrl_l"
+            shift = "shift"
+            alt = "alt"
+            esc = "esc"
+
+        class FakeButton:
+            left = "left"
+            right = "right"
+
+        class FakePyperclip:
+            def copy(self, _v): pass
+            def paste(self): return "item text"
+
+        adapter.mouse = FakeMouse()
+        adapter.keyboard = FakeKeyboard()
+        adapter.Key = FakeKey
+        adapter.Button = FakeButton
+        adapter.pyperclip = FakePyperclip()
+        adapter.move = lambda _pt: None
+
+        with patch.object(self.faustus, "is_game_foreground", return_value=True), \
+             patch.object(self.faustus, "is_ctrl_pressed", return_value=True):
+            adapter.click((100, 100), FakeButton.left, count=2)
+            adapter.hotkey("ctrl", "a")
+            adapter.hotkey("ctrl", "c")
+            adapter.press_escape()
+            adapter.copy_item_at_point((100, 100))
+
+        # 双击必须通过 press/release 带按住时长执行，而非 0ms 的 mouse.click(left, 2)
+        self.assertEqual(events.count(("mouse_press", "left")), 2)
+        self.assertEqual(events.count(("mouse_release", "left")), 2)
+        self.assertFalse(any(e[0] == "mouse_click" for e in events))
+        # 所有点击/按键/悬停等待必须 >= 25ms，彻底消除 15ms 单帧边界
+        self.assertTrue(len(adapter.sleeps) > 0)
+        for sec in adapter.sleeps:
+            self.assertGreaterEqual(sec, 0.025, f"检测到不安全帧等待 {sec}s < 25ms")
+
 
 if __name__ == "__main__":
     unittest.main()

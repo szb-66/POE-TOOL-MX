@@ -1417,7 +1417,7 @@ export class PriceCheckService {
   /**
    * 无界面单件查本服官网市集实价：复用完整查价解析与查询链路，绝不触碰查价浮窗或 this.latest。
    */
-  async quoteSingleItemHeadless({ text = '', league = '', options = {} } = {}) {
+  async quoteSingleItemHeadless({ text = '', league = '', options = {}, dcRate = null } = {}) {
     const rawItemText = typeof text === 'string' ? recoverGbkSignedCharMojibake(text) : ''
     if (!rawItemText.trim()) {
       throw new ChaosRecipeError(CHAOS_ERROR_CODES.INVALID_REQUEST, '缺少物品文本，无法查价')
@@ -1460,25 +1460,47 @@ export class PriceCheckService {
     const fetched = ids.length ? await this.client.fetch(search.id, ids, { league: targetLeague }) : { result: [] }
     const rawEntries = (fetched?.result || []).filter(Boolean)
     const result = this.createResult(search.id, Number(search.total) || allIds.length, rawEntries, targetLeague, currentModel)
-    const dcRate = this.currentDcRate(targetLeague)
-    const dcRateValue = Number(dcRate?.value) || 0
+
+    const resolveEffectiveDcRateValue = () => {
+      const cached = Number(this.currentDcRate(targetLeague)?.value)
+      if (Number.isFinite(cached) && cached > 0) return cached
+      const fallback = Number(dcRate?.value ?? dcRate)
+      if (Number.isFinite(fallback) && fallback > 0) return fallback
+      return 0
+    }
+
+    let dcRateValue = resolveEffectiveDcRateValue()
+    if (!(dcRateValue > 0) && typeof this.refreshDcRate === 'function' && !this.isIsolatedDcLeague?.(targetLeague)) {
+      await this.refreshDcRate(targetLeague, { allowTradeSampleFallback: false }).catch(() => null)
+      dcRateValue = resolveEffectiveDcRateValue()
+    }
 
     const accountName = this.auth.getStatus().accountName
     const seenSellers = new Set()
     const chaosSamples = []
+    let skippedDivineBecauseNoRate = 0
     for (const listing of result.listings || []) {
       if (!listing?.amount || !listing?.currency || listing.accountName === accountName) continue
       const sellerKey = listing.accountName || listing.characterName || listing.id
       if (seenSellers.has(sellerKey)) continue
       seenSellers.add(sellerKey)
+      const currencyKey = String(listing.currency || '').trim().toLowerCase()
+      if ((currencyKey === 'divine' || currencyKey === 'div') && !(dcRateValue > 0)) {
+        skippedDivineBecauseNoRate += 1
+        continue
+      }
       const chaosVal = convertQuoteCurrencyToChaos(listing.amount, listing.currency, dcRateValue)
       if (Number.isFinite(chaosVal) && chaosVal > 0) {
         chaosSamples.push(chaosVal)
       }
     }
-    chaosSamples.sort((a, b) => a - b)
+
+    // 严格防污染守卫：挂单中存在神圣石标价且仍无有效 D:C 汇率时，
+    // 绝不丢弃神圣石挂单后拿残余低价混沌石挂单算中位数回填。
+    const missingDcRate = skippedDivineBecauseNoRate > 0 && !(dcRateValue > 0)
     let unitChaos = null
-    if (chaosSamples.length > 0) {
+    if (!missingDcRate && chaosSamples.length > 0) {
+      chaosSamples.sort((a, b) => a - b)
       const trimmed = chaosSamples.length >= 4 ? chaosSamples.slice(1) : chaosSamples
       const mid = Math.floor(trimmed.length / 2)
       const median = trimmed.length % 2 ? trimmed[mid] : (trimmed[mid - 1] + trimmed[mid]) / 2
@@ -1489,9 +1511,11 @@ export class PriceCheckService {
       league: targetLeague,
       queryId: result.queryId,
       totalListings: Number(result.total) || 0,
-      sampleCount: chaosSamples.length,
+      sampleCount: missingDcRate ? 0 : chaosSamples.length,
       unitChaos,
       dcRate: dcRateValue > 0 ? dcRateValue : null,
+      skippedDivineBecauseNoRate,
+      missingDcRate,
       listings: (result.listings || []).slice(0, 5).map(item => ({
         amount: item.amount,
         currency: item.currency,

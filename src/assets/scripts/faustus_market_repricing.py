@@ -80,7 +80,11 @@ _game_window_process_names_mtime_ns = None
 OCCUPANCY_LABELS = ("highlighted", "dimmed", "empty")
 STOP_REQUESTED = False
 
-# 批量上架单帧渲染余量常量（均 >= 28ms，避开 16.7ms 单帧边界防误点走位）
+# 批量上架与通用输入单帧渲染余量常量（均 >= 25~30ms，避开 16.7ms 单帧边界防误点走位）
+INPUT_CLICK_HOLD_SECONDS = 0.028
+INPUT_DOUBLE_CLICK_GAP_SECONDS = 0.035
+INPUT_KEY_HOLD_SECONDS = 0.028
+INPUT_CLIPBOARD_SETTLE_SECONDS = 0.025
 BATCH_LIST_HOVER_SETTLE_SECONDS = 0.032
 BATCH_LIST_CTRL_HOLD_SECONDS = 0.045
 BATCH_LIST_CLICK_HOLD_SECONDS = 0.030
@@ -1666,12 +1670,15 @@ class GameAdapter:
         resolved_button = button or self.Button.left
         if resolved_button == self.Button.right:
             self._price_open_started = time.perf_counter()
-        if count == 1 and hasattr(self.mouse, "press") and hasattr(self.mouse, "release"):
-            self.mouse.press(resolved_button)
-            try:
-                self.sleep(0.015)
-            finally:
-                self.mouse.release(resolved_button)
+        if hasattr(self.mouse, "press") and hasattr(self.mouse, "release"):
+            for index in range(max(1, int(count))):
+                if index > 0:
+                    self.sleep(INPUT_DOUBLE_CLICK_GAP_SECONDS)
+                self.mouse.press(resolved_button)
+                try:
+                    self.sleep(INPUT_CLICK_HOLD_SECONDS)
+                finally:
+                    self.mouse.release(resolved_button)
         else:
             self.mouse.click(resolved_button, count)
         self.sleep(0.04)
@@ -1693,7 +1700,7 @@ class GameAdapter:
             for key in resolved:
                 self.keyboard.press(key)
                 pressed.append(key)
-            self.sleep(0.02)
+            self.sleep(INPUT_KEY_HOLD_SECONDS)
         finally:
             for key in reversed(pressed):
                 try:
@@ -1702,13 +1709,13 @@ class GameAdapter:
                     pass
         if keys == ("ctrl", "c"):
             self._expect_clipboard_copy = True
-            self.sleep(0.015)
+            self.sleep(INPUT_CLIPBOARD_SETTLE_SECONDS)
         else:
             self.sleep(0.03)
         if keys == ("ctrl", "v"):
             self.trace_timing("right_click_to_price_written", self._price_open_started)
 
-    def _wait_clipboard(self, timeout=0.14, interval=0.015):
+    def _wait_clipboard(self, timeout=0.14, interval=0.025):
         deadline = time.perf_counter() + timeout
         max_polls = max(1, int(timeout / interval) + 1)
         for _ in range(max_polls):
@@ -1724,12 +1731,16 @@ class GameAdapter:
     def read_clipboard(self):
         if getattr(self, "_expect_clipboard_copy", False):
             self._expect_clipboard_copy = False
-            return self._wait_clipboard(timeout=0.14, interval=0.015)
+            return self._wait_clipboard(timeout=0.14, interval=0.025)
         return str(self.pyperclip.paste() or "").strip()
+
+    def clear_clipboard(self):
+        self.pyperclip.copy("")
+        self.sleep(INPUT_CLIPBOARD_SETTLE_SECONDS)
 
     def write_clipboard(self, value):
         self.pyperclip.copy(str(value))
-        self.sleep(0.015)
+        self.sleep(INPUT_CLIPBOARD_SETTLE_SECONDS)
 
     def recognize_current_currency(self, force_refresh=False):
         context = self.price_context()
@@ -1812,7 +1823,10 @@ class GameAdapter:
     def press_escape(self):
         require_game_foreground()
         self.keyboard.press(self.Key.esc)
-        self.keyboard.release(self.Key.esc)
+        try:
+            self.sleep(INPUT_KEY_HOLD_SECONDS)
+        finally:
+            self.keyboard.release(self.Key.esc)
         self.sleep(0.12)
         self._price_context = None
         self._price_window_open_observation = None
@@ -1857,8 +1871,8 @@ class GameAdapter:
     def ctrl_left_click(self, point):
         require_game_foreground()
         self.move(point)
-        # 重试时 move 可能因光标已在原地直接返回，留出短缓冲让前序按键释放落稳。
-        self.sleep(0.02)
+        # 重试时 move 可能因光标已在原地直接返回，留足单帧缓冲让前序按键释放落稳。
+        self.sleep(0.030)
         require_game_foreground()
         ctrl_key = getattr(self.Key, "ctrl_l", self.Key.ctrl)
         ctrl_pressed = False
@@ -1875,7 +1889,7 @@ class GameAdapter:
             if hasattr(self.mouse, "press") and hasattr(self.mouse, "release"):
                 self.mouse.press(self.Button.left)
                 button_pressed = True
-                self.sleep(0.025)
+                self.sleep(INPUT_CLICK_HOLD_SECONDS)
                 self.mouse.release(self.Button.left)
                 button_pressed = False
             else:
@@ -1921,16 +1935,16 @@ class GameAdapter:
         try:
             self.keyboard.press(ctrl_key)
             ctrl_pressed = True
-            self.sleep(0.015)
+            self.sleep(INPUT_KEY_HOLD_SECONDS)
             self.keyboard.press("c")
             c_pressed = True
-            self.sleep(0.015)
+            self.sleep(INPUT_KEY_HOLD_SECONDS)
             self.keyboard.release("c")
             c_pressed = False
-            self.sleep(0.015)
+            self.sleep(INPUT_KEY_HOLD_SECONDS)
             self.keyboard.release(ctrl_key)
             ctrl_pressed = False
-            self.sleep(0.015)
+            self.sleep(INPUT_CLIPBOARD_SETTLE_SECONDS)
         finally:
             if c_pressed:
                 try:
@@ -1942,7 +1956,7 @@ class GameAdapter:
                     self.keyboard.release(ctrl_key)
                 except Exception:
                     pass
-        return self._wait_clipboard(timeout=0.11, interval=0.015)
+        return self._wait_clipboard(timeout=0.14, interval=0.025)
 
     def copy_item_at(self, column, row):
         return self.copy_item_at_point(self.grid_center(column, row))
@@ -2045,27 +2059,49 @@ class GameAdapter:
         return ""
 
     def wait_for_listing_price_window(self, timeout=BATCH_LIST_POPUP_TIMEOUT_SECONDS):
-        """等待 Ctrl+左键送入商人商店后弹出「设置物品价格 / Set Item Price」窗口。"""
+        """等待 Ctrl+左键送入商人商店后弹出「设置物品价格 / Set Item Price」窗口。
+
+        一旦通过 priceTitle 确认价格弹窗已经弹出，但后续币种或上架按钮识别抛出 ItemSkip
+        （例如弹窗默认记住的是崇高石/点金石等非 C/D 币种），绝不吞掉异常当超时返回，
+        而是标记弹窗已打开并立即上抛 ItemSkip，由外层安全 Esc 关窗后再跳过当前物品。
+        """
         self._price_context = None
         self._price_window_open_observation = None
         deadline = time.perf_counter() + max(0.2, float(timeout))
         last_warning = ""
+        open_skip_exc = None
+        open_skip_attempts = 0
         popup = self._popup_region()
         while True:
             require_game_foreground()
             try:
                 self.price_context()
                 return True, "opened"
-            except ItemSkip:
+            except ItemSkip as exc:
                 self._price_context = None
-                self._price_window_open_observation = None
+                if exc.reason_code != "price_window_anchor_missing":
+                    self._price_window_open_observation = True
+                    open_skip_exc = exc
+                    open_skip_attempts += 1
+                    if open_skip_attempts >= 2 or time.perf_counter() >= deadline:
+                        raise
+                else:
+                    self._price_window_open_observation = None
             if time.perf_counter() >= deadline:
                 break
             self.sleep(BATCH_LIST_POPUP_POLL_INTERVAL_SECONDS)
-        # 超时后做一次整区 OCR 探测是否出现满页/不可交易游戏提示
+        if open_skip_exc is not None:
+            self._price_window_open_observation = True
+            raise open_skip_exc
+        # 超时后做一次整区 OCR 探测是否出现满页/不可交易游戏提示，或弹窗已打开但识别失败
         try:
             candidates = self.capture_ocr(popup)
+            if self._title_present(candidates):
+                self._price_window_open_observation = True
+                raise ItemSkip("currency_ocr_uncertain")
             last_warning = self._detect_listing_warning_kind(candidates)
+        except ItemSkip:
+            raise
         except Exception:
             last_warning = ""
         return False, (last_warning or "timeout")
@@ -2078,6 +2114,20 @@ class GameAdapter:
         self.hotkey("ctrl", "a")
         self.write_clipboard(str(price_int))
         self.hotkey("ctrl", "v")
+        # 严格执行剪贴板清空 + 全选复制回读校验，确认输入框中的数字精确等于目标整数价才允许提交。
+        if hasattr(self, "clear_clipboard"):
+            self.clear_clipboard()
+        elif hasattr(self, "pyperclip"):
+            try:
+                self.pyperclip.copy("")
+            except Exception:
+                pass
+            self.sleep(INPUT_CLIPBOARD_SETTLE_SECONDS)
+        self.hotkey("ctrl", "a")
+        self.hotkey("ctrl", "c")
+        verified_price = parse_positive_price(self.read_clipboard())
+        if verified_price != price_int:
+            raise ItemSkip("price_verify_mismatch")
         current_currency = self.recognize_current_currency()
         if current_currency != target_currency:
             self.choose_currency(target_currency)
@@ -2548,11 +2598,8 @@ def run_batch_listing(config, adapter, preflight_done=False):
                 return
             emit("batch-list-progress", processed=processed, total=total, listedCount=listed_count, skippedCount=skipped_count, failedCount=failed_count)
         except ItemSkip as exc:
-            try:
-                if adapter.price_window_open():
-                    safe_close_price_window(adapter)
-            except Exception:
-                pass
+            if adapter.price_window_open():
+                safe_close_price_window(adapter)
             processed += 1
             skipped_count += 1
             _batch_list_item_event(entry, "skipped", exc.reason_code)

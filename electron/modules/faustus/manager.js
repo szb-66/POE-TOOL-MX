@@ -38,7 +38,7 @@ const REASON_CODES = new Set([
   'occupancy_model_validation_failed', 'occupancy_grid_capture_failed', 'occupancy_model_inference_failed',
   'item_footprint_unknown', 'item_footprint_ambiguous', 'price_window_unknown',
   'price_window_anchor_missing', 'price_window_close_failed', 'item_clipboard_invalid',
-  'price_clipboard_invalid', 'currency_ocr_uncertain', 'currency_option_uncertain',
+  'price_clipboard_invalid', 'price_verify_mismatch', 'currency_ocr_uncertain', 'currency_option_uncertain',
   'currency_unsupported', 'submit_anchor_missing', 'invalid_ratio', 'invalid_bands',
   'invalid_band', 'invalid_discount', 'invalid_retain_percent', 'invalid_currency', 'overlapping_bands',
   'duplicate_band_start', 'invalid_withdraw', 'invalid_withdraw_item_types', 'invalid_max_price',

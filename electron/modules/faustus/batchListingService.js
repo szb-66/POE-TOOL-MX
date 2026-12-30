@@ -29,6 +29,7 @@ import {
 } from '../../../shared/poeHudGeometry.js'
 import { normalizeInventoryRegion } from '../../../shared/inventorySettings.js'
 import { pythonAutomationTiming } from '../../../shared/operationDelay.js'
+import { resolveEffectiveGameLanguage } from '../../../shared/gameLanguage.js'
 import { createFaustusRuntimeLanguage } from './runtimeLanguage.js'
 
 const moduleDir = path.dirname(fileURLToPath(import.meta.url))
@@ -571,12 +572,19 @@ export class FaustusBatchListingService {
     const league = String(request?.league || this.priceCheckService?.getStatus?.()?.league || '').trim()
     const config = normalizeFaustusBatchListingConfig(request?.config)
 
-    const quote = await this.priceCheckService.quoteSingleItemHeadless({ text: rawText, league })
-    const chaosPerDivine = positiveFinite(request?.chaosPerDivine)
-      || positiveFinite(quote?.dcRate)
+    const preResolvedRate = await this.resolveChaosPerDivine(request?.chaosPerDivine, league)
+    const quote = await this.priceCheckService.quoteSingleItemHeadless({
+      text: rawText,
+      league,
+      ...(preResolvedRate > 0 ? { dcRate: preResolvedRate } : {})
+    })
+    const chaosPerDivine = positiveFinite(quote?.dcRate)
+      || preResolvedRate
       || await this.resolveChaosPerDivine(null, league)
 
-    const unitChaos = positiveFinite(quote?.unitChaos)
+    const missingDcRate = Boolean(quote?.missingDcRate)
+    const skippedDivineBecauseNoRate = Number(quote?.skippedDivineBecauseNoRate) || 0
+    const unitChaos = missingDcRate ? null : positiveFinite(quote?.unitChaos)
     const totalChaos = unitChaos ? Number((unitChaos * stackSize).toFixed(2)) : null
     const totalDivine = totalChaos && chaosPerDivine ? Number((totalChaos / chaosPerDivine).toFixed(2)) : null
     const computed = totalChaos
@@ -590,6 +598,8 @@ export class FaustusBatchListingService {
       totalChaos,
       totalDivine,
       chaosPerDivine,
+      missingDcRate,
+      skippedDivineBecauseNoRate,
       suggestedPrice: computed?.price ?? null,
       suggestedCurrency: computed?.currency || 'chaos',
       totalListings: Number(quote?.totalListings) || 0,
@@ -638,6 +648,20 @@ export class FaustusBatchListingService {
 
     let configPath = ''
     try {
+      const shouldEnsureReadOnly = this.manager?.server?.id === 'international'
+        && !this.manager?.localizationRevisionProvider?.()
+        && resolveEffectiveGameLanguage({
+          serverId: this.manager.server.id,
+          localizationStatus: this.manager?.localizationStatusProvider?.() || null
+        }) !== 'en'
+      if (shouldEnsureReadOnly) {
+        if (typeof this.manager?.ensureLocalization === 'function') {
+          await this.manager.ensureLocalization().catch(() => null)
+        } else if (typeof this.localizationRuntime?.ensureDictionaryIfNeeded === 'function') {
+          await this.localizationRuntime.ensureDictionaryIfNeeded().catch(() => null)
+        }
+      }
+
       const [pythonPath, gridCalibration, inventory] = await Promise.all([
         this.resolvePythonFor(LIST_REQUIRED_MODULES),
         this.resolveEffectiveGridCalibration(request?.gridCalibration),

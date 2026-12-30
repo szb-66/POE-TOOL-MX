@@ -38,6 +38,8 @@ export const FAUSTUS_BATCH_REASON_LABELS = Object.freeze({
   item_untradeable: '不可交易，已跳过',
   no_space_for_item: '当前页无合适空位，已跳过',
   price_window_anchor_missing: '未弹出价格窗口，已跳过',
+  price_verify_mismatch: '价格回读校验不一致，已跳过',
+  price_clipboard_invalid: '价格输入框读取异常，已跳过',
   submit_warning: '游戏提示警告，未重试',
   submit_abnormal: '提交异常，未重试',
   currency_ocr_uncertain: '无法识别当前单位，已跳过',
@@ -85,64 +87,186 @@ export const FAUSTUS_BATCH_EXCLUDED_NAMES = Object.freeze(new Set([
   '傳送卷軸'
 ]))
 
-// 高价值重宝防误卖警戒名单（命中默认不勾选并标黄色警示）
+// 高价值重宝防误卖警戒名单（命中默认不勾选并标黄色警示；依据国服/国际服官方 catalog.json 对齐并保留常见俗称）
 export const FAUSTUS_HIGH_VALUE_WARN_NAMES = Object.freeze(new Set([
+  // 顶级通货 / 碎片 / 制作重宝
   'mirror of kalandra',
   '卡兰德的魔镜',
   '卡蘭德的魔鏡',
+  '魔镜',
+  '魔鏡',
   'mirror shard',
+  '卡兰德的魔镜碎片',
+  '卡蘭德的魔鏡碎片',
   '魔镜碎片',
   '魔鏡碎片',
   "hinekora's lock",
+  '辛格拉的发辫',
+  '辛格拉的髮辮',
   '悉妮蔻拉的发丝',
   '悉妮蔻拉的髮絲',
   '辛格拉发丝',
   '辛格拉的发丝',
   '辛格拉的锁',
+  '辛格拉的鎖',
+  "valdo's puzzle box",
+  '瓦尔多的谜之匣',
+  '瓦爾多的謎之匣',
+  '瓦尔多的谜盒',
+  '瓦爾多的謎盒',
+  'reflecting mist',
+  '倒映薄雾',
+  '倒映薄霧',
+  'fracturing orb',
+  '破溃宝珠',
+  '破潰寶珠',
+  // 顶级命运卡
   'house of mirrors',
+  '明镜',
+  '明鏡',
   '明镜殿',
   '明鏡殿',
   'the apothecary',
   '药剂师',
   '藥劑師',
   'unrequited love',
+  '一厢情愿',
+  '一廂情願',
   '单相思',
   '單相思',
-  "valdo's puzzle box",
-  '瓦尔多的谜盒',
-  '瓦爾多的謎盒',
+  'the insane cat',
+  '失智猫咪',
+  '失智貓咪',
+  '疯狂之猫',
+  '瘋狂之貓',
+  'the immortal',
+  '永恒不朽',
+  '永恆不朽',
+  'the doctor',
+  '疯医',
+  '瘋醫',
+  'the fiend',
+  '劣魔',
+  'the demon',
+  '恶魔',
+  '惡魔',
+  'seven years bad luck',
+  '七年厄运',
+  '七年厄運',
+  'the price of devotion',
+  '虔诚的代价',
+  '虔誠的代價',
+  // 顶级追梦暗金
   'mageblood',
+  '法师之血',
+  '法師之血',
   '魔血',
   '法血',
   'headhunter',
   '猎首',
   '獵首',
+  'replica headhunter',
+  '猎首【仿品】',
+  '獵首【仿品】',
   'original sin',
+  '原初之罪',
   '原罪',
   'progenesis',
+  '茁育助长',
+  '茁育助長',
+  '再生的罪恶',
+  '再生的罪惡',
   '初生',
   'nimis',
   '尼米斯',
   'the adorned',
-  '璀璨之珠'
+  '浮华',
+  '浮華',
+  '璀璨之珠',
+  "kalandra's touch",
+  '卡兰德之触',
+  '卡蘭德之觸',
+  'the squire',
+  '侍从',
+  '侍從',
+  'defiance of destiny',
+  '命运之抗争',
+  '命運之抗爭',
+  'svalinn',
+  '斯瓦林',
+  'hateforge',
+  '仇恨熔炉',
+  '仇恨熔爐',
+  'stasis prison',
+  '禁锢监狱',
+  '禁錮監獄',
+  "replica alberon's warpath",
+  '阿尔贝隆的征途【仿品】',
+  '阿爾貝隆的征途【仿品】'
 ]))
 
-// 高方差已鉴定传奇名单（绝不套用地板价，归入待定价默认不勾选）
+// 高方差已鉴定传奇名单（绝不套用地板价，自动估价归入待定价、统一固定价标警示且均默认不勾选；依据官方 catalog.json 对齐）
 export const FAUSTUS_HIGH_VARIANCE_UNIQUE_NAMES = Object.freeze(new Set([
+  // 顶级珠宝 / 词缀极高方差暗金
   "watcher's eye",
   '守望之眼',
   '看守之眼',
   'voices',
+  '天神之音',
+  '先祖回音',
   '先祖之声',
   '先祖之聲',
   'megalomaniac',
   '妄想症',
   'forbidden flame',
+  '禁断之火',
+  '禁斷之火',
   '禁忌之火',
   '禁忌火焰',
   'forbidden flesh',
+  '禁断之肉',
+  '禁斷之肉',
   '禁忌血肉',
   '禁忌之肉',
+  'thread of hope',
+  '希望之线',
+  '希望之線',
+  '希望之絃',
+  'sublime vision',
+  '崇高愿景',
+  '崇高願景',
+  'impossible escape',
+  '无所遁形',
+  '無所遁形',
+  '无路可逃',
+  '無路可逃',
+  'bound by destiny',
+  '命运的拘束',
+  '命運的拘束',
+  'the light of meaning',
+  '意义的光辉',
+  '意義的光輝',
+  'reclaimed malevolence',
+  '再造恶意',
+  '再造惡意',
+  'forbidden shako',
+  '禁断的军帽',
+  '禁斷的軍帽',
+  '禁断军帽',
+  '禁斷軍帽',
+  'replica forbidden shako',
+  '禁断的军帽【仿品】',
+  '禁斷的軍帽【仿品】',
+  'skin of the lords',
+  '君主之肤',
+  '君主之膚',
+  'skin of the loyal',
+  '忠诚之肤',
+  '忠誠之膚',
+  // 永恒珠宝全系（含底材名兜底）
+  'timeless jewel',
+  '永恒珠宝',
+  '永恆珠寶',
   'glorious vanity',
   '光彩夺目',
   '光彩奪目',
@@ -150,42 +274,93 @@ export const FAUSTUS_HIGH_VARIANCE_UNIQUE_NAMES = Object.freeze(new Set([
   '致命的骄傲',
   '致命的驕傲',
   'brutal restraint',
+  '残酷的约束',
+  '殘酷的約束',
   '残酷的纪律',
   '殘酷的紀律',
   'militant faith',
+  '好战的信仰',
+  '好戰的信仰',
   '激进的信仰',
   '激進的信仰',
   'elegant hubris',
   '优雅的狂妄',
   '優雅的狂妄',
+  'heroic tragedy',
+  '英勇悲剧',
+  '英勇悲劇',
+  // 聚光之石（巨光谱）与其他高方差传奇
+  'grand spectrum',
+  '聚光之石',
+  '巨光谱',
+  '巨光譜',
   "ventor's gamble",
   '赌神芬多',
   '賭神芬多',
+  'that which was taken',
+  '剥夺之念',
+  '剝奪之念',
+  '被夺之物',
+  '被奪之物',
+  'the adorned',
+  '浮华',
+  '浮華',
+  '璀璨之珠',
+  'the balance of terror',
+  '恐惧之平衡',
+  '恐懼之平衡',
+  '恐怖平衡',
+  'impresence',
+  '隐逝',
+  '隱逝',
+  '无形之影',
+  '無形之影',
+  'split personality',
+  '人格分裂',
+  "precursor's emblem",
+  '先驱的纹章',
+  '先驅的紋章',
+  'paradoxica',
+  '悖论',
+  '悖論',
+  'shroud of the lightless',
+  '泯光寿衣',
+  '泯光壽衣',
+  'the perandus pact',
+  '普兰德斯契约',
+  '普蘭德斯契約',
+  'the utmost',
+  '临峰',
+  '臨峰',
+  'stranglegasp',
+  '绞杀之息',
+  '絞殺之息',
+  // 追梦高价暗金
   'mageblood',
+  '法师之血',
+  '法師之血',
   '魔血',
   '法血',
   'headhunter',
   '猎首',
   '獵首',
+  'replica headhunter',
+  '猎首【仿品】',
+  '獵首【仿品】',
   'original sin',
+  '原初之罪',
   '原罪',
   'progenesis',
+  '茁育助长',
+  '茁育助長',
+  '再生的罪恶',
+  '再生的罪惡',
   '初生',
   'nimis',
   '尼米斯',
-  'that which was taken',
-  '被夺之物',
-  '被奪之物',
-  'the adorned',
-  '璀璨之珠',
-  'the balance of terror',
-  '恐怖平衡',
-  'impresence',
-  '无形之影',
-  '無形之影',
-  'impossible escape',
-  '无路可逃',
-  '無路可逃'
+  "kalandra's touch",
+  '卡兰德之触',
+  '卡蘭德之觸'
 ]))
 
 const UNTRADEABLE_TEXT_RE = /(?:^|\n)\s*(?:账号绑定|帳號綁定|不可交易|无法交易|無法交易|不可转交|Account-bound|Cannot be traded|Untradeable)\s*(?:\r?$|\n)/im
@@ -350,6 +525,7 @@ function collectNormalizedItemNames(item = {}, quote = null) {
   const rawNames = [
     item.name,
     item.displayName,
+    item.itemName,
     item.baseType,
     item.baseName,
     quote?.name
@@ -387,7 +563,7 @@ export function isUniqueItemRarity(rarity = '') {
 export function isHighVarianceIdentifiedUnique(item = {}, quote = null) {
   if (!isUniqueItemRarity(item.rarity)) return false
   if (item.isUnidentified || item.unidentified) return false
-  if (quote?.highVolatility) return true
+  if (quote?.highVolatility || item.quoteHighVolatility) return true
   if (item.isCorrupted || item.corrupted) return true
   const names = collectNormalizedItemNames(item, quote)
   for (const key of names) {
@@ -404,7 +580,8 @@ export function isHighValueWarningItem({ item = {}, quote = null, totalChaos = n
       return { warning: true, reason: '命中高价值重宝防误卖保护名单，请核对后手动勾选' }
     }
   }
-  if (quote?.highVolatility && !isUniqueItemRarity(item.rarity)) {
+  const hasHighVolatility = Boolean(quote?.highVolatility || item.quoteHighVolatility)
+  if (hasHighVolatility && !isUniqueItemRarity(item.rarity)) {
     return { warning: true, reason: '高波动重宝物品，请核对价格后手动勾选' }
   }
   const safeRate = positiveFinite(chaosPerDivine) || positiveFinite(quote?.chaosPerDivine)
@@ -483,6 +660,7 @@ export function buildBatchListingPreviewItem({
     ? { x: Math.round(Number(scannedItem.screenCenter.x)), y: Math.round(Number(scannedItem.screenCenter.y)) }
     : null
 
+  const quoteHighVolatility = Boolean(quote?.highVolatility)
   const highVarianceUnique = isHighVarianceIdentifiedUnique(scannedItem, quote)
   const usableQuote = (!highVarianceUnique && quote && quote.matched !== false && positiveFinite(quote.unitChaos))
     ? quote
@@ -491,11 +669,13 @@ export function buildBatchListingPreviewItem({
   const unitChaos = usableQuote ? positiveFinite(usableQuote.unitChaos) : null
   const totalChaos = unitChaos ? Number((unitChaos * stackSize).toFixed(2)) : null
   const totalDivine = totalChaos && effectiveRate ? Number((totalChaos / effectiveRate).toFixed(2)) : null
+  const quoteTotalChaos = positiveFinite(quote?.totalChaos)
+    ?? (positiveFinite(quote?.unitChaos) ? Number((positiveFinite(quote.unitChaos) * stackSize).toFixed(2)) : null)
 
   const warnCheck = isHighValueWarningItem({
     item: scannedItem,
     quote: quote,
-    totalChaos: totalChaos ?? positiveFinite(quote?.totalChaos) ?? (positiveFinite(quote?.unitChaos) ? positiveFinite(quote.unitChaos) * stackSize : null),
+    totalChaos: totalChaos ?? quoteTotalChaos,
     chaosPerDivine: effectiveRate,
     config: cfg
   })
@@ -508,18 +688,23 @@ export function buildBatchListingPreviewItem({
   let pricingNote = ''
   let priceSource = ''
   let priceSourceLabel = '待定价'
+  let isHighValueWarning = warnCheck.warning
+  let highValueWarningReason = warnCheck.reason
 
   if (cfg.pricingMode === 'fixed') {
+    const blockedBySafety = warnCheck.warning || highVarianceUnique
+    isHighValueWarning = blockedBySafety
+    highValueWarningReason = warnCheck.reason || (highVarianceUnique ? '高方差已鉴定传奇，统一固定价下默认不勾选以防误卖，请先核对后手动勾选' : '')
     pricingStatus = 'fixed'
     price = cfg.fixedPriceAmount
     currency = cfg.fixedPriceCurrency
-    selected = !warnCheck.warning
+    selected = !blockedBySafety
     priceSource = 'fixed'
     priceSourceLabel = '统一固定价'
     if (usableQuote) {
       pricingNote = `参考约 ${totalChaos} C`
     } else if (highVarianceUnique) {
-      pricingNote = '高方差传奇，建议先单件查价'
+      pricingNote = '高方差传奇，请先核对或单件查价后手动勾选'
     }
   } else if (highVarianceUnique) {
     pricingStatus = 'pending'
@@ -570,6 +755,8 @@ export function buildBatchListingPreviewItem({
     unitChaos,
     totalChaos,
     totalDivine,
+    quoteHighVolatility,
+    quoteTotalChaos,
     suggestedPrice: price,
     suggestedCurrency: currency,
     price,
@@ -580,8 +767,8 @@ export function buildBatchListingPreviewItem({
     pricingNote,
     belowMinThreshold,
     highVarianceUnique,
-    isHighValueWarning: warnCheck.warning,
-    highValueWarningReason: warnCheck.reason,
+    isHighValueWarning,
+    highValueWarningReason,
     selected,
     manualEdited: false,
     checkingPrice: false,
@@ -602,24 +789,31 @@ export function recalculateBatchListingItems(items = [], config = null, { chaosP
     if (!item || typeof item !== 'object') return item
     if (item.status === FAUSTUS_BATCH_ITEM_STATUS.LISTED) return item
 
+    const quoteProxy = item.quoteHighVolatility ? { highVolatility: true } : null
+    const highVarianceUnique = Boolean(item.highVarianceUnique || isHighVarianceIdentifiedUnique(item, quoteProxy))
     const warnCheck = isHighValueWarningItem({
       item,
-      totalChaos: item.totalChaos,
+      quote: quoteProxy,
+      totalChaos: item.totalChaos ?? item.quoteTotalChaos,
       chaosPerDivine: effectiveRate,
       config: cfg
     })
 
     if (preserveManual && item.manualEdited) {
+      const fixedSafetyWarn = cfg.pricingMode === 'fixed' && highVarianceUnique
       return {
         ...item,
-        isHighValueWarning: warnCheck.warning,
-        highValueWarningReason: warnCheck.reason
+        highVarianceUnique,
+        isHighValueWarning: warnCheck.warning || fixedSafetyWarn,
+        highValueWarningReason: warnCheck.reason || (fixedSafetyWarn ? '高方差已鉴定传奇，统一固定价下默认不勾选以防误卖，请先核对后手动勾选' : '')
       }
     }
 
     if (cfg.pricingMode === 'fixed') {
+      const blockedBySafety = warnCheck.warning || highVarianceUnique
       return {
         ...item,
+        highVarianceUnique,
         price: cfg.fixedPriceAmount,
         currency: cfg.fixedPriceCurrency,
         suggestedPrice: cfg.fixedPriceAmount,
@@ -627,16 +821,20 @@ export function recalculateBatchListingItems(items = [], config = null, { chaosP
         pricingStatus: 'fixed',
         priceSource: item.priceSource === 'live_trade' ? 'live_trade' : 'fixed',
         priceSourceLabel: item.priceSource === 'live_trade' ? item.priceSourceLabel : '统一固定价',
+        pricingNote: highVarianceUnique
+          ? '高方差传奇，请先核对或单件查价后手动勾选'
+          : (positiveFinite(item.totalChaos) ? `参考约 ${item.totalChaos} C` : ''),
         belowMinThreshold: false,
-        isHighValueWarning: warnCheck.warning,
-        highValueWarningReason: warnCheck.reason,
-        selected: !warnCheck.warning
+        isHighValueWarning: blockedBySafety,
+        highValueWarningReason: warnCheck.reason || (highVarianceUnique ? '高方差已鉴定传奇，统一固定价下默认不勾选以防误卖，请先核对后手动勾选' : ''),
+        selected: !blockedBySafety
       }
     }
 
-    if (item.highVarianceUnique && item.priceSource !== 'live_trade') {
+    if (highVarianceUnique && item.priceSource !== 'live_trade') {
       return {
         ...item,
+        highVarianceUnique,
         price: null,
         currency: FAUSTUS_CURRENCY.chaos,
         suggestedPrice: null,
@@ -660,6 +858,7 @@ export function recalculateBatchListingItems(items = [], config = null, { chaosP
       const belowMinThreshold = item.totalChaos < cfg.minListChaos
       return {
         ...item,
+        highVarianceUnique,
         price: computed?.price ?? null,
         currency: computed?.currency || FAUSTUS_CURRENCY.chaos,
         suggestedPrice: computed?.price ?? null,
@@ -678,6 +877,7 @@ export function recalculateBatchListingItems(items = [], config = null, { chaosP
 
     return {
       ...item,
+      highVarianceUnique,
       price: null,
       currency: FAUSTUS_CURRENCY.chaos,
       suggestedPrice: null,

@@ -24,6 +24,7 @@ import {
   FAUSTUS_BATCH_ITEM_STATUS,
   createFaustusBatchListingConfigRepository,
   isHighValueWarningItem,
+  isHighVarianceIdentifiedUnique,
   normalizeFaustusBatchListingConfig,
   recalculateBatchListingItems
 } from '../../../shared/faustusBatchListing.js'
@@ -620,6 +621,7 @@ export const useFaustusStore = defineStore('faustus', () => {
           current.manualEdited = true
           const warn = isHighValueWarningItem({
             item: current,
+            quote: current.quoteHighVolatility ? { highVolatility: true } : null,
             totalChaos: data.totalChaos,
             chaosPerDivine: data.chaosPerDivine || effectiveChaosPerDivine.value,
             config: batchListingConfig.value
@@ -630,7 +632,9 @@ export const useFaustusStore = defineStore('faustus', () => {
           current.pricingNote = warn.warning ? warn.reason : ''
         }
       } else {
-        current.priceCheckError = '当前市集暂无匹配在售挂单，请手动填写价格'
+        current.priceCheckError = data?.missingDcRate
+          ? '市集存在神圣石挂单但当前缺少 D:C 汇率，请先同步汇率或手动填写价格'
+          : '当前市集暂无匹配在售挂单，请手动填写价格'
       }
       return data
     } catch (error) {
@@ -686,12 +690,25 @@ export const useFaustusStore = defineStore('faustus', () => {
     const currency = batchListingConfig.value.fixedPriceCurrency
     for (const item of batchListingItems.value) {
       if (item.status === FAUSTUS_BATCH_ITEM_STATUS.LISTED) continue
+      const quoteProxy = item.quoteHighVolatility ? { highVolatility: true } : null
+      const highVariance = Boolean(item.highVarianceUnique || isHighVarianceIdentifiedUnique(item, quoteProxy))
+      const warn = isHighValueWarningItem({
+        item,
+        quote: quoteProxy,
+        totalChaos: item.totalChaos ?? item.quoteTotalChaos,
+        chaosPerDivine: effectiveChaosPerDivine.value,
+        config: batchListingConfig.value
+      })
+      const blockedBySafety = warn.warning || highVariance
+      item.highVarianceUnique = highVariance
       item.price = amount
       item.currency = currency
       item.pricingStatus = 'fixed'
       item.priceSourceLabel = item.priceSource === 'live_trade' ? item.priceSourceLabel : '统一固定价'
+      item.isHighValueWarning = blockedBySafety
+      item.highValueWarningReason = warn.reason || (highVariance ? '高方差已鉴定传奇，统一固定价下默认不勾选以防误卖，请先核对后手动勾选' : '')
       item.manualEdited = true
-      item.selected = !item.isHighValueWarning
+      item.selected = !blockedBySafety
     }
   }
 
@@ -702,7 +719,8 @@ export const useFaustusStore = defineStore('faustus', () => {
         continue
       }
       const hasValidPrice = Number.isSafeInteger(Number(item.price)) && Number(item.price) >= 1
-      item.selected = hasValidPrice && !item.isHighValueWarning
+      const highVarianceBlocked = Boolean(item.highVarianceUnique && item.priceSource !== 'live_trade')
+      item.selected = hasValidPrice && !item.isHighValueWarning && !highVarianceBlocked
     }
   }
 
