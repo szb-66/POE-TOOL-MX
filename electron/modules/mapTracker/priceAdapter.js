@@ -213,7 +213,7 @@ export class InternationalPoeNinjaPriceAdapter {
   async refreshPrices({ league = '', force = false } = {}) {
     const targetLeague = String(league || this.league || '').trim()
     if (!targetLeague) {
-      throw new Error('请先在刷图设置中选择国际服赛季，再刷新 poe.ninja 行情')
+      throw Object.assign(new Error('请先在刷图设置中选择国际服赛季，再刷新 poe.ninja 行情'), { code: 'CONFIGURATION_REQUIRED' })
     }
     if (!this.priceProvider) {
       throw new Error('国际服行情服务未初始化')

@@ -14,7 +14,13 @@ const invoke = (handler) => async (_event, ...args) => {
   try {
     return { success: true, data: await handler(...args) }
   } catch (error) {
-    return { success: false, error: { message: String(error?.message || '地图跟踪操作失败').slice(0, 240) } }
+    return {
+      success: false,
+      error: {
+        ...(error?.code ? { code: String(error.code) } : {}),
+        message: String(error?.message || '地图跟踪操作失败').slice(0, 240)
+      }
+    }
   }
 }
 

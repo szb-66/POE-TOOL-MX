@@ -274,11 +274,12 @@ test('CraftingMarketQuoteService: 成品与破裂/势力起手底材合成、1.1
   const waitLog = []
   const searchPayloads = []
   let authenticated = true
+  let authLeague = 'S31赛季'
   let searchMode = 'empty'
 
   const pcService = new PriceCheckService({
     auth: {
-      getStatus: () => ({ authenticated, accountName: 'Tester', league: 'S31赛季' }),
+      getStatus: () => ({ authenticated, accountName: 'Tester', league: authLeague }),
       registerCacheClearer() {}
     },
     client: {
@@ -369,9 +370,10 @@ test('CraftingMarketQuoteService: 成品与破裂/势力起手底材合成、1.1
   })
   assert.equal(qRateLimited.ok, false)
   assert.equal(qRateLimited.quoteStatus, 'rate_limited')
+  assert.equal(qRateLimited.code, 'RATE_LIMITED')
   assert.equal(qRateLimited.retryAfter, 12)
 
-  // 未登录优雅降级
+  // 未登录优雅降级：必须透传标准 UNAUTHENTICATED 供 IPC 遥测识别
   authenticated = false
   const qNoAuth = await quoteService.quote({
     kind: 'base',
@@ -381,6 +383,19 @@ test('CraftingMarketQuoteService: 成品与破裂/势力起手底材合成、1.1
   })
   assert.equal(qNoAuth.ok, false)
   assert.equal(qNoAuth.quoteStatus, 'auth_required')
+  assert.equal(qNoAuth.code, 'UNAUTHENTICATED')
+
+  // 未选赛季降级：透传 CONFIGURATION_REQUIRED
+  authenticated = true
+  authLeague = ''
+  const qNoLeague = await pcService.quoteInstantMarket({
+    itemText: '物品类别: 胸甲\n稀 有 度: 稀有\n测试\n暮光法衣\n--------\n物品等级: 86\n--------\n+100 最大生命',
+    league: ''
+  })
+  assert.equal(qNoLeague.ok, false)
+  assert.equal(qNoLeague.quoteStatus, 'auth_required')
+  assert.equal(qNoLeague.code, 'CONFIGURATION_REQUIRED')
+  authLeague = 'S31赛季'
 
   // 国际服英文无头询价同样强制 securable
   let intlCaptured = null

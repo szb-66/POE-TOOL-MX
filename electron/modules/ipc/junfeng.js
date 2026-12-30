@@ -24,10 +24,10 @@ export function registerJunfengHandlers(manager, window, { interfaceDetection, f
     }
     const templates = candidate.templates || {}
     if (!templates.junfengRewardTitle) {
-      throw Object.assign(new Error('请先配置君锋镇奖励标题模板'), { failureCode: 'CONFIGURATION_MISSING', configurationIssueId: 'template.junfeng-reward-title' })
+      throw Object.assign(new Error('请先配置君锋镇奖励标题模板'), { code: 'CONFIGURATION_REQUIRED', failureCode: 'CONFIGURATION_MISSING', configurationIssueId: 'template.junfeng-reward-title' })
     }
     if (!templates.inventoryTitle) {
-      throw Object.assign(new Error('请先配置背包标题模板'), { failureCode: 'CONFIGURATION_MISSING', configurationIssueId: 'template.inventory-title' })
+      throw Object.assign(new Error('请先配置背包标题模板'), { code: 'CONFIGURATION_REQUIRED', failureCode: 'CONFIGURATION_MISSING', configurationIssueId: 'template.inventory-title' })
     }
     await interfaceDetection?.registerConsumer('junfeng-highlight', {
       active_targets: ['inventory', 'reward'],

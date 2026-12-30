@@ -115,7 +115,7 @@ export function registerChaosRecipeHandlers(service, window, shared = {}) {
     }
     const templates = runtime.templates || {}
     if (!templates.stashTitle || !templates.inventoryTitle) {
-      throw new Error('请先在设置页配置仓库和背包标题模板')
+      throw new ChaosRecipeError('CONFIGURATION_REQUIRED', '请先在设置页配置仓库和背包标题模板')
     }
     if (!interfaceDetection) throw new Error('公共界面检测服务未初始化')
     const detectionConfig = {

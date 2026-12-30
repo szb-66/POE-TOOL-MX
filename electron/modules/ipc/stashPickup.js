@@ -24,10 +24,10 @@ export function registerStashPickupHandlers(manager, window, { interfaceDetectio
     }
     const templates = candidate.templates || {}
     if (!templates.stashTitle) {
-      throw Object.assign(new Error('请先配置仓库标题模板'), { failureCode: 'CONFIGURATION_MISSING', configurationIssueId: 'template.stash-title' })
+      throw Object.assign(new Error('请先配置仓库标题模板'), { code: 'CONFIGURATION_REQUIRED', failureCode: 'CONFIGURATION_MISSING', configurationIssueId: 'template.stash-title' })
     }
     if (!templates.inventoryTitle) {
-      throw Object.assign(new Error('请先配置背包标题模板'), { failureCode: 'CONFIGURATION_MISSING', configurationIssueId: 'template.inventory-title' })
+      throw Object.assign(new Error('请先配置背包标题模板'), { code: 'CONFIGURATION_REQUIRED', failureCode: 'CONFIGURATION_MISSING', configurationIssueId: 'template.inventory-title' })
     }
     await interfaceDetection?.registerConsumer('stash-pickup', {
       active_targets: ['inventory', 'stash'],

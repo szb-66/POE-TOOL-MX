@@ -32,7 +32,7 @@ export function registerStashTabHandlers(python, window, fileWatcher, { onboardi
 
   ipcMain.handle('stash-tabs-preview', async (_event, config = {}) => {
     try {
-      if (!config.rootRegion) return { success: false, error: '请先框选根目录仓库列表区域' }
+      if (!config.rootRegion) return { success: false, code: 'CONFIGURATION_REQUIRED', error: '请先框选根目录仓库列表区域' }
       const result = await runStashTabSelector({ python, fileWatcher, mode: 'preview', config })
       if (result?.success === false && shouldRecordStashTabOcrFailure(result)) {
         try {

@@ -875,13 +875,13 @@ export class BagRuntimeController {
     if (!this.latestConfig) {
       this.session.finishStash()
       this.automationLock?.release('自动入库')
-      return { success: false, error: '背包模块尚未配置' }
+      return { success: false, code: 'CONFIGURATION_REQUIRED', error: '背包模块尚未配置' }
     }
     const validation = validateBagConfigIssue(this.latestConfig)
     if (validation.error) {
       this.session.finishStash()
       this.automationLock?.release('自动入库')
-      return { success: false, ...validation }
+      return { success: false, code: 'CONFIGURATION_REQUIRED', ...validation }
     }
 
     const runToken = ++this.stashRunToken
@@ -1262,7 +1262,7 @@ export class BagRuntimeController {
       if (captureValidation.error) return { success: false, ...captureValidation }
       const candidate = buildBagRuntimeConfigPayload(config)
       const validation = validateBagConfigIssue(candidate)
-      if (validation.error) return { success: false, ...validation }
+      if (validation.error) return { success: false, code: 'CONFIGURATION_REQUIRED', ...validation }
       if (!this.interfaceDetection) throw new Error('公共界面检测服务未初始化')
       this.latestConfig = candidate
       let state
@@ -1360,7 +1360,7 @@ export class BagRuntimeController {
       const captureValidation = detectionChanged ? this.validateCaptureConfig(config) : { error: '', warnings: [] }
       if (captureValidation.error) throw new Error(captureValidation.error)
       const error = validateBagConfigIssue(candidate).error
-      if (error) throw new Error(error)
+      if (error) throw Object.assign(new Error(error), { code: 'CONFIGURATION_REQUIRED' })
       this.latestConfig = candidate
       if (this.moduleRunning && this.interfaceDetection && detectionChanged) {
         const state = await this.interfaceDetection.updateConfig(candidate, 'bag')
@@ -1384,7 +1384,7 @@ export class BagRuntimeController {
       }
       this.latestConfig = previousConfig
       this.syncBagOverlay()
-      return { success: false, error: error.message || String(error), revision: this.bagConfigRevision }
+      return { success: false, ...(error?.code ? { code: error.code } : {}), error: error.message || String(error), revision: this.bagConfigRevision }
     }
   }
 
@@ -1415,7 +1415,7 @@ export class BagRuntimeController {
           console.warn('[bag] 界面配置更新失败后回滚旧配置失败:', rollbackError?.message || rollbackError)
         }
       }
-      return { success: false, error: error.message || String(error), revision: this.bagConfigRevision }
+      return { success: false, ...(error?.code ? { code: error.code } : {}), error: error.message || String(error), revision: this.bagConfigRevision }
     }
   }
 

@@ -33,6 +33,7 @@ export function registerBestiaryHandlers(manager, overlay, { interfaceDetection,
     const availability = manager.getConfigurationAvailability(candidate, { mode: 'drop-all' })
     if (!availability.ready) {
       throw Object.assign(new Error(availability.reason), {
+        code: 'CONFIGURATION_REQUIRED',
         failureCode: availability.failureCode,
         configurationIssueId: availability.configurationIssueId
       })

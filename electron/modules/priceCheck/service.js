@@ -4627,13 +4627,15 @@ export class PriceCheckService {
     if (!authStatus.authenticated) {
       return makeEmptyResponse(
         'auth_required',
-        `请先在「设置 → 账号与赛季」中登录${this.client?.server?.label || '官方'}市集账号`
+        `请先在「设置 → 账号与赛季」中登录${this.client?.server?.label || '官方'}市集账号`,
+        { code: CHAOS_ERROR_CODES.UNAUTHENTICATED }
       )
     }
     if (!targetLeague) {
       return makeEmptyResponse(
         'auth_required',
-        `请先选择${this.client?.server?.label || '当前'}赛季后再查询市集一口价`
+        `请先选择${this.client?.server?.label || '当前'}赛季后再查询市集一口价`,
+        { code: 'CONFIGURATION_REQUIRED' }
       )
     }
 
@@ -5030,7 +5032,10 @@ export class PriceCheckService {
         return makeEmptyResponse(
           'rate_limited',
           error?.message || '官方市集请求触发限流，已跳过实时询价并继续展示自制路径',
-          { retryAfter: Number(error?.details?.retryAfter) || null }
+          {
+            code: CHAOS_ERROR_CODES.RATE_LIMITED,
+            retryAfter: Number(error?.details?.retryAfter) || null
+          }
         )
       }
       if (
@@ -5040,16 +5045,27 @@ export class PriceCheckService {
         httpStatus === 401 ||
         httpStatus === 403
       ) {
+        const authErrorCode = (code === 'ACCESS_DENIED' || httpStatus === 403)
+          ? 'ACCESS_DENIED'
+          : (code === CHAOS_ERROR_CODES.SESSION_EXPIRED || httpStatus === 401
+              ? CHAOS_ERROR_CODES.SESSION_EXPIRED
+              : CHAOS_ERROR_CODES.UNAUTHENTICATED)
         return makeEmptyResponse(
           'auth_required',
-          error?.message || '官方市集登录会话已失效，请重新登录后再查一口价'
+          error?.message || '官方市集登录会话已失效，请重新登录后再查一口价',
+          { code: authErrorCode }
         )
+      }
+      if (error?.name === 'AbortError') {
+        return makeEmptyResponse('error', '市集询价已取消', {
+          code: 'ABORTED',
+          cancelled: true
+        })
       }
       return makeEmptyResponse(
         'error',
-        error?.name === 'AbortError'
-          ? '市集询价已取消'
-          : (error?.message || '官方市集询价失败')
+        error?.message || '官方市集询价失败',
+        error?.code ? { code: String(error.code) } : {}
       )
     }
   }

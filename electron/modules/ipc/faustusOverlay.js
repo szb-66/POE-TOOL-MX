@@ -67,6 +67,7 @@ export function registerFaustusOverlayHandlers(manager, overlay, { getMainWindow
       const detectionAvailability = manager.getOverlayDetectionAvailability(candidate)
       if (!detectionAvailability.ready) {
         throw Object.assign(new Error(detectionAvailability.reason), {
+          code: 'CONFIGURATION_REQUIRED',
           failureCode: detectionAvailability.failureCode,
           configurationIssueId: detectionAvailability.configurationIssueId
         })

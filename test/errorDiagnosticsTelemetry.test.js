@@ -25,6 +25,9 @@ import { serverChannelFailure } from '../electron/modules/app/serverIpcPolicy.js
 import { evaluateClipboardItem } from '../electron/modules/item/evaluateClipboardItem.js'
 import { handlePipeParseRequest, PARSE_REQ_PREFIX, PARSE_RES_PREFIX } from '../electron/modules/python/parsePipe.js'
 import { PriceCheckService } from '../electron/modules/priceCheck/service.js'
+import { registerCraftingHandlers } from '../electron/modules/ipc/crafting.js'
+import { CHAOS_ERROR_CODES, ChaosRecipeError } from '../electron/modules/chaosRecipe/errors.js'
+import { InternationalPoeNinjaPriceAdapter } from '../electron/modules/mapTracker/priceAdapter.js'
 import { createCrashGuard } from '../electron/modules/system/crashGuard.js'
 import { runQuickSessionStart, runQuickSessionStop } from '../src/stores/quickSession.js'
 import { extractRuntimeErrorPayload, reportRuntimeError } from '../src/utils/runtimeErrorReporter.js'
@@ -820,4 +823,171 @@ test('去噪过滤：纯本机离线/切网错误在 update-check 与主进程 I
   assert.equal(captured[1].errorCode, 'IPC_EXCEPTION')
   assert.equal(captured[1].stage, 'ipc:update-check')
   assert.equal(captured[1].message, 'Cannot parse latest.yml')
+})
+
+test('Item 726：做装市集询价未登录/未选赛季/限流/取消与同源认证配置提示透传标准错误码且不被误报为 IPC_FAILED，真实故障仍正常上报', async () => {
+  const handlers = new Map()
+  const fakeIpcMain = {
+    handle(channel, fn) {
+      handlers.set(channel, fn)
+    }
+  }
+  const captured = []
+  const fakeReporter = {
+    async recordRuntimeError(payload) {
+      captured.push(payload)
+      return { queued: true }
+    }
+  }
+
+  installIpcErrorDiagnostics(fakeIpcMain, () => fakeReporter)
+
+  let authenticated = false
+  let activeLeague = 'S31赛季'
+  let searchImpl = async () => ({ id: 'q1', total: 0, result: [] })
+
+  const priceCheckService = new PriceCheckService({
+    auth: {
+      getStatus: () => ({ authenticated, accountName: authenticated ? 'Tester' : '', league: activeLeague }),
+      expire: async () => {},
+      registerCacheClearer() {}
+    },
+    client: {
+      origin: 'https://poe.game.qq.com',
+      server: { id: 'cn', label: '国服', origin: 'https://poe.game.qq.com' },
+      clearCache() {},
+      search: (...args) => searchImpl(...args),
+      fetch: async () => ({ result: [] })
+    },
+    catalog: {
+      itemTypes: [{ name: '暮光法衣', type: '暮光法衣', category: 'armour.chest' }],
+      stats: [{ id: 'explicit.stat_3299347043', text: '+# 最大生命', type: 'explicit' }],
+      currencyLabels: { chaos: '混沌石', divine: '神圣石' }
+    },
+    catalogStatus: { provider: 'bundled', loading: false },
+    dcRateProvider: async () => ({ valid: true, chaosValue: 200, source: 'test' })
+  })
+
+  const sampleItemText = [
+    '物品类别: 胸甲',
+    '稀 有 度: 稀有',
+    '测试护甲',
+    '暮光法衣',
+    '--------',
+    '物品等级: 86',
+    '--------',
+    '+100 最大生命'
+  ].join('\n')
+
+  const fakeCraftingService = {
+    async initialize() {},
+    async quoteOptimizerMarket(req) {
+      return priceCheckService.quoteInstantMarket({
+        itemText: req.itemText || sampleItemText,
+        league: req.league ?? activeLeague,
+        exactBase: true
+      })
+    }
+  }
+  registerCraftingHandlers(fakeCraftingService, { ipcMain: fakeIpcMain })
+  const quoteHandler = handlers.get('crafting-quote-optimizer-market')
+
+  // 1) 国服未登录 -> 返回 code: UNAUTHENTICATED，不触发任何自动报错上报
+  const unauthRes = await quoteHandler({}, { itemText: sampleItemText, league: activeLeague })
+  assert.equal(unauthRes.ok, false)
+  assert.equal(unauthRes.quoteStatus, 'auth_required')
+  assert.equal(unauthRes.code, 'UNAUTHENTICATED')
+  assert.match(unauthRes.message, /请先在「设置 → 账号与赛季」中登录国服市集账号/)
+  assert.equal(captured.length, 0)
+
+  // 2) 已登录但未选赛季 -> 返回 code: CONFIGURATION_REQUIRED，不触发上报
+  authenticated = true
+  activeLeague = ''
+  const noLeagueRes = await quoteHandler({}, { itemText: sampleItemText, league: '' })
+  assert.equal(noLeagueRes.ok, false)
+  assert.equal(noLeagueRes.quoteStatus, 'auth_required')
+  assert.equal(noLeagueRes.code, 'CONFIGURATION_REQUIRED')
+  assert.equal(captured.length, 0)
+
+  // 3) 上游会话过期（401 / SESSION_EXPIRED）-> 返回 code: SESSION_EXPIRED，不触发上报
+  activeLeague = 'S31赛季'
+  searchImpl = async () => {
+    throw new ChaosRecipeError(CHAOS_ERROR_CODES.SESSION_EXPIRED, '国服登录会话已失效')
+  }
+  const expiredRes = await quoteHandler({}, { itemText: sampleItemText, league: activeLeague })
+  assert.equal(expiredRes.ok, false)
+  assert.equal(expiredRes.quoteStatus, 'auth_required')
+  assert.equal(expiredRes.code, 'SESSION_EXPIRED')
+  assert.equal(captured.length, 0)
+
+  // 4) 官方限流（429 / RATE_LIMITED）-> 返回 code: RATE_LIMITED，不触发上报
+  searchImpl = async () => {
+    throw new ChaosRecipeError(CHAOS_ERROR_CODES.RATE_LIMITED, '官方市集请求触发限流', { status: 429, retryAfter: 10 })
+  }
+  const rateLimitRes = await quoteHandler({}, { itemText: sampleItemText, league: activeLeague })
+  assert.equal(rateLimitRes.ok, false)
+  assert.equal(rateLimitRes.quoteStatus, 'rate_limited')
+  assert.equal(rateLimitRes.code, 'RATE_LIMITED')
+  assert.equal(captured.length, 0)
+
+  // 5) 用户取消（AbortError）-> 返回 code: ABORTED + cancelled: true，不触发上报
+  searchImpl = async () => {
+    throw Object.assign(new Error('aborted'), { name: 'AbortError' })
+  }
+  const abortRes = await quoteHandler({}, { itemText: sampleItemText, league: activeLeague })
+  assert.equal(abortRes.ok, false)
+  assert.equal(abortRes.code, 'ABORTED')
+  assert.equal(abortRes.cancelled, true)
+  assert.equal(captured.length, 0)
+
+  // 6) 真实服务端故障（非豁免错误）-> 仍以 IPC_FAILED 正常上报至 item_craft
+  searchImpl = async () => {
+    throw new Error('官方市集接口返回 HTTP 502 Bad Gateway')
+  }
+  const realFailRes = await quoteHandler({}, { itemText: sampleItemText, league: activeLeague })
+  assert.equal(realFailRes.ok, false)
+  assert.equal(realFailRes.quoteStatus, 'error')
+  assert.equal(realFailRes.code, undefined)
+  assert.equal(captured.length, 1)
+  assert.equal(captured[0].moduleKey, 'item_craft')
+  assert.equal(captured[0].errorCode, 'IPC_FAILED')
+  assert.equal(captured[0].stage, 'ipc:crafting-quote-optimizer-market')
+  assert.match(captured[0].message, /HTTP 502/)
+
+  // 7) 403 ACCESS_DENIED（潜在风控/代理阻断）不被吞掉 -> 以 ACCESS_DENIED 正常上报
+  searchImpl = async () => {
+    throw new ChaosRecipeError('ACCESS_DENIED', '官方市集拒绝访问（403）', { status: 403 })
+  }
+  const deniedRes = await quoteHandler({}, { itemText: sampleItemText, league: activeLeague })
+  assert.equal(deniedRes.ok, false)
+  assert.equal(deniedRes.quoteStatus, 'auth_required')
+  assert.equal(deniedRes.code, 'ACCESS_DENIED')
+  assert.equal(captured.length, 2)
+  assert.equal(captured[1].errorCode, 'ACCESS_DENIED')
+
+  // 8) 同源认证/未选赛季错误码（挑战 NOT_LOGGED_IN / NO_LEAGUE、PoB 顾问 TRADE_UNAUTHENTICATED）在主进程与渲染端均豁免
+  for (const code of ['NOT_LOGGED_IN', 'NO_LEAGUE', 'TRADE_UNAUTHENTICATED']) {
+    assert.equal(shouldIgnoreRuntimeError({ errorCode: code, message: '预期提示' }), true)
+    assert.equal(extractRuntimeErrorPayload({ moduleKey: 'challenges', errorCode: code, message: '预期提示' }), null)
+  }
+
+  fakeIpcMain.handle('challenges:market-query', async () => ({
+    ok: false,
+    code: 'NOT_LOGGED_IN',
+    message: '国服官方市集查询需先登录国服账号'
+  }))
+  fakeIpcMain.handle('pob-advisor:scan-trade-slot', async () => ({
+    success: false,
+    error: { code: 'TRADE_UNAUTHENTICATED', message: '请先在设置中登录国服账号并选择当前赛季' }
+  }))
+  await handlers.get('challenges:market-query')({})
+  await handlers.get('pob-advisor:scan-trade-slot')({})
+  assert.equal(captured.length, 2, '同源未登录提示不应触发运行期报错上报')
+
+  // 9) 同源 map-tracker 未选国际服赛季抛出 CONFIGURATION_REQUIRED
+  const priceAdapter = new InternationalPoeNinjaPriceAdapter({ priceProvider: { fetchLeaguePrices: async () => ({}) } })
+  await assert.rejects(
+    () => priceAdapter.refreshPrices({ league: '' }),
+    (err) => err?.code === 'CONFIGURATION_REQUIRED' && /选择国际服赛季/.test(err?.message || '')
+  )
 })

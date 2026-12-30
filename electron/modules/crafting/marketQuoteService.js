@@ -1189,6 +1189,9 @@ export class CraftingMarketQuoteService {
       sampleCount: 0,
       listings: [],
       tradeUrl: '',
+      ...(error?.name === 'AbortError'
+        ? { code: 'ABORTED', cancelled: true }
+        : (error?.code ? { code: String(error.code) } : {})),
       message: error?.name === 'AbortError' ? '市集询价已取消' : (error?.message || '市集询价异常')
     })).finally(() => {
       this.inFlight.delete(cacheKey)
