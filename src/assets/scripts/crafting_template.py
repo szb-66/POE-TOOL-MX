@@ -702,7 +702,7 @@ def prepare_batch_target_just_in_time(target, eldritch_enabled=False):
 
 def run_auto_scan_batch(affix_enabled, socket_enabled, eldritch_enabled):
     """免切回直跑模式：在游戏内按列扫描原生 12x5 背包，命中预设类别当场制作并标记占格。"""
-    global item_position, batch_current_target, batch_auto_scan_total, last_item_skip_info
+    global item_position, batch_current_target, batch_auto_scan_total, last_item_skip_info, last_applied_currency_pos
     inventory = batch_config.get("inventory") or {}
     start = inventory.get("startPos") or {}
     slot = inventory.get("slotSize") or {}
@@ -735,6 +735,7 @@ def run_auto_scan_batch(affix_enabled, socket_enabled, eldritch_enabled):
                 return False
             if (col, row) in occupied:
                 continue
+            last_applied_currency_pos = None
             if region_box is not None:
                 r_left, r_top, r_right, r_bottom = region_box
                 pos_x = int(round(r_left + (col + 0.5) * (r_right - r_left) / 12.0))
@@ -2765,12 +2766,13 @@ def wait_after_currency_apply():
     if delay > 0:
         time.sleep(delay)
 
-def record_stale_copy_recheck_update():
-    """复核确认首次复制早于游戏刷新时，单调上调本会话的通货生效等待并同步通知悬停控制器退避。"""
+def record_stale_copy_recheck_update(notify_hover_anomaly=True):
+    """复核确认首次复制早于游戏刷新时，单调上调本会话的通货生效等待；按需同步通知悬停控制器退避。"""
     global _post_currency_settle_seconds
-    adaptive_ctrl = globals().get("_adaptive_hover_controller")
-    if adaptive_ctrl is not None:
-        adaptive_ctrl.record_anomaly("stale-copy-recheck")
+    if notify_hover_anomaly:
+        adaptive_ctrl = globals().get("_adaptive_hover_controller")
+        if adaptive_ctrl is not None:
+            adaptive_ctrl.record_anomaly("stale-copy-recheck")
     current = current_post_currency_settle_seconds()
     is_intl = str(globals().get("server_id") or "cn") == "international"
     default_cap = float(globals().get(
@@ -3315,13 +3317,13 @@ def _move_mouse_compat(x, y, force_hover=False):
 
 
 def _probe_and_clear_stuck_currency_cursor(currency_pos):
-    """通货格探活安全脱困：仅在通货格也无剪贴板响应且非系统剪贴板占锁时，在通货格原位右键取消粘滞光标。
+    """通货格探活安全脱困：仅在通货格严格无剪贴板序列号响应（sequence-unchanged）时，在通货格原位右键取消粘滞光标。
 
     返回状态：
     - 'cursor-clean'：通货格复制出内容，实锤光标无粘通货，绝不右键装备格或通货格；
-    - 'cursor-cleared'：通货格亦无剪贴板响应，已在通货格原位右键安全取消粘滞光标；
+    - 'cursor-cleared'：通货格亦为 sequence-unchanged 且游戏在前台，已在通货格原位右键安全取消粘滞光标；
     - 'clipboard-locked'：检测到系统剪贴板被其他软件占用，不执行右键；
-    - 'aborted' / 'skipped' / 'move-failed'：未执行脱困。
+    - 'clipboard-empty' / 'probe-uncertain' / 'aborted' / 'skipped' / 'move-failed'：未满足严格白名单，禁止右键。
     """
     if not is_running or not require_game_foreground():
         return "aborted"
@@ -3331,14 +3333,21 @@ def _probe_and_clear_stuck_currency_cursor(currency_pos):
     cy = int(currency_pos.get("y", 0))
     if cx == 0 and cy == 0:
         return "skipped"
-    if not _move_mouse_compat(cx, cy, force_hover=False):
+    if not _move_mouse_compat(cx, cy, force_hover=True):
         return "move-failed"
+    adaptive_ctrl = globals().get("_adaptive_hover_controller")
+    probe_timeout = 0.26
+    if adaptive_ctrl is not None:
+        try:
+            probe_timeout = max(0.26, float(adaptive_ctrl.clipboard_timeout_seconds(expected_non_empty=True)))
+        except Exception:
+            probe_timeout = 0.26
     _prev_expected = globals().get("_clipboard_copy_expected_non_empty", True)
     _prev_min_timeout = globals().get("_clipboard_copy_min_timeout_seconds")
     _prev_had_retry = globals().get("_clipboard_copy_had_retry", False)
     _prev_probe_mode = globals().get("_clipboard_copy_probe_mode", False)
     globals()["_clipboard_copy_expected_non_empty"] = False
-    globals()["_clipboard_copy_min_timeout_seconds"] = 0.12
+    globals()["_clipboard_copy_min_timeout_seconds"] = probe_timeout
     globals()["_clipboard_copy_had_retry"] = True
     globals()["_clipboard_copy_probe_mode"] = True
     try:
@@ -3356,9 +3365,13 @@ def _probe_and_clear_stuck_currency_cursor(currency_pos):
     if not require_game_foreground():
         return "aborted"
     probe_fail = globals().get("_last_clipboard_failure_info")
-    if isinstance(probe_fail, dict) and probe_fail.get("reason") == "clipboard-locked":
+    probe_reason = probe_fail.get("reason") if isinstance(probe_fail, dict) else ""
+    if probe_reason == "clipboard-locked":
         print("[恢复] 探活通货格时检测到剪贴板被其他软件占用，不执行右键脱困")
         return "clipboard-locked"
+    if probe_reason != "sequence-unchanged":
+        print(f"[恢复] 探活通货格未确认粘滞原因（{probe_reason or 'unknown'}），跳过右键以防误抓通货")
+        return probe_reason or "probe-uncertain"
     click_fn = globals().get("click_mouse")
     if not callable(click_fn):
         return "skipped"
@@ -3381,6 +3394,7 @@ def read_current_item(attempts=4, allow_unchanged_text=False, verify_freshness=N
     target_x = int(pos.get("x", 0)) if isinstance(pos, dict) else 0
     target_y = int(pos.get("y", 0)) if isinstance(pos, dict) else 0
     has_valid_target = target_x != 0 or target_y != 0
+    is_post_action_read = bool(verify_freshness) or (globals().get("last_applied_currency_pos") is not None)
 
     total_attempts = max(1, int(attempts))
     last_error = "无法读取当前物品"
@@ -3429,7 +3443,7 @@ def read_current_item(attempts=4, allow_unchanged_text=False, verify_freshness=N
                 if (
                     isinstance(currency_pos, dict)
                     and (int(currency_pos.get("x", 0)) != 0 or int(currency_pos.get("y", 0)) != 0)
-                    and last_copy_failure_reason != "clipboard-locked"
+                    and last_copy_failure_reason == "sequence-unchanged"
                 ):
                     probe_status = _probe_and_clear_stuck_currency_cursor(currency_pos)
                     if probe_status == "clipboard-locked":
@@ -3484,10 +3498,13 @@ def read_current_item(attempts=4, allow_unchanged_text=False, verify_freshness=N
                         "AFFIX_PATCH_UNSUPPORTED"
                     )
                     return {"error": "检测到未适配的词缀补丁格式", "errorCode": "AFFIX_PATCH_UNSUPPORTED"}
-                if saw_copy_failure:
+                if saw_copy_failure and is_post_action_read:
                     bump = globals().get("record_stale_copy_recheck_update")
                     if callable(bump):
-                        bump()
+                        try:
+                            bump(notify_hover_anomaly=False)
+                        except TypeError:
+                            bump()
                 if operation_logger:
                     operation_logger("confirmation", "read-current-item", "confirmed", summary="目标物品读取并解析成功")
                 return result
@@ -3511,10 +3528,13 @@ def read_current_item(attempts=4, allow_unchanged_text=False, verify_freshness=N
             print(f"[重试] {last_error}，重新复制当前物品（不重复使用通货）")
 
     if last_error == "剪贴板文本未变化":
-        if saw_copy_failure:
+        if saw_copy_failure and is_post_action_read:
             bump = globals().get("record_stale_copy_recheck_update")
             if callable(bump):
-                bump()
+                try:
+                    bump(notify_hover_anomaly=False)
+                except TypeError:
+                    bump()
         if operation_logger:
             operation_logger("confirmation", "read-current-item", "confirmed", summary="目标物品状态未变化")
         return {"unchanged": True}

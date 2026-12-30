@@ -1041,12 +1041,13 @@ def wait_after_currency_apply():
     if delay > 0:
         time.sleep(delay)
 
-def record_stale_copy_recheck_update():
-    """复核确认首次复制早于游戏刷新时，单调上调本会话的通货生效等待并同步通知悬停控制器退避。"""
+def record_stale_copy_recheck_update(notify_hover_anomaly=True):
+    """复核确认首次复制早于游戏刷新时，单调上调本会话的通货生效等待；按需同步通知悬停控制器退避。"""
     global _post_currency_settle_seconds
-    adaptive_ctrl = globals().get("_adaptive_hover_controller")
-    if adaptive_ctrl is not None:
-        adaptive_ctrl.record_anomaly("stale-copy-recheck")
+    if notify_hover_anomaly:
+        adaptive_ctrl = globals().get("_adaptive_hover_controller")
+        if adaptive_ctrl is not None:
+            adaptive_ctrl.record_anomaly("stale-copy-recheck")
     current = current_post_currency_settle_seconds()
     is_intl = str(globals().get("server_id") or "cn") == "international"
     default_cap = float(globals().get(
@@ -1598,7 +1599,10 @@ def read_current_rolling_target(x, y, attempts=3, allow_unchanged_text=False, em
                 if saw_copy_failure and currencies_to_verify:
                     bump = globals().get("record_stale_copy_recheck_update")
                     if callable(bump):
-                        bump()
+                        try:
+                            bump(notify_hover_anomaly=False)
+                        except TypeError:
+                            bump()
                 if operation_logger:
                     operation_logger("confirmation", "read-current-item", "confirmed", summary=f"当前{rolling_target_label()}读取并解析成功")
                 return result
@@ -1621,7 +1625,10 @@ def read_current_rolling_target(x, y, attempts=3, allow_unchanged_text=False, em
         if saw_copy_failure and currencies_to_verify:
             bump = globals().get("record_stale_copy_recheck_update")
             if callable(bump):
-                bump()
+                try:
+                    bump(notify_hover_anomaly=False)
+                except TypeError:
+                    bump()
         # 文本未变化说明状态未推进：按无新信息处理，由调用方继续洗练
         if operation_logger:
             operation_logger("confirmation", "read-current-item", "confirmed", summary=f"当前{rolling_target_label()}状态未变化")

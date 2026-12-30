@@ -2803,3 +2803,436 @@ print(json.dumps({
   assert.ok(result.map_backoff_after >= 80, `洗图重试成功不应扣减退避，实际 ${result.map_backoff_after}ms`)
   assert.equal(result.map_streak_after, 0, '洗图重试成功不应推进 success_streak')
 })
+
+test('Item 714 盲审 P1-1 & P1-2 回归：通货格探活严格白名单与自适应超时、auto-scan 切格重置与单次抖动不重复计异常', () => {
+  const result = runPython(`
+import json, types
+import crafting_template as craft_mod
+import map_rolling_template as map_mod
+import poe_runtime_common as common
+
+def make_dummy_key():
+    class DummyKey:
+        ctrl = "ctrl"
+        shift = "shift"
+        alt = "alt"
+        shift_l = "shift_l"
+        shift_r = "shift_r"
+        ctrl_l = "ctrl_l"
+        ctrl_r = "ctrl_r"
+        alt_l = "alt_l"
+        alt_r = "alt_r"
+    return DummyKey
+
+# --- P1-1a: clipboard-empty 不进入通货格探活也不右键 ---
+craft_mod.apply_runtime_config({
+    "serverId": "cn",
+    "language": "zh-CN",
+    "timing": {"timingMode": "auto", "operationDelayMs": 40},
+    "positions": {"item": {"x": 500, "y": 600}, "currencies": {"chaos": {"x": 120, "y": 220}}},
+})
+craft_mod.is_running = True
+craft_mod.fatal_error_reason = None
+craft_mod.use_windows_api = True
+craft_mod.last_applied_currency_pos = {"x": 120, "y": 220, "currency": "chaos"}
+
+empty_cursor = [500, 600]
+empty_seq = {"n": 10}
+empty_clock = {"t": 0.0}
+empty_moves = []
+empty_right_clicks = []
+
+orig_sleep = craft_mod.time.sleep
+orig_mono = craft_mod.time.monotonic
+orig_seq = craft_mod.GetClipboardSequenceNumber
+orig_clip = craft_mod.pyperclip
+orig_kb = craft_mod.keyboard_controller
+orig_key = craft_mod.Key
+orig_fg = craft_mod.require_game_foreground
+orig_gp = craft_mod.get_cursor_pos_windows_api
+orig_sp = craft_mod.set_cursor_pos_windows_api
+orig_nudge = craft_mod.nudge_mouse_hover
+orig_click = craft_mod.click_mouse
+orig_ws = craft_mod.wait_for_clipboard_sequence_change
+orig_wp = craft_mod.wait_for_parse_result
+orig_ep = craft_mod._ensure_pipe_reader
+orig_env = craft_mod.os.environ.get("POE_PARSE_TRANSPORT")
+
+try:
+    craft_mod.os.environ["POE_PARSE_TRANSPORT"] = "pipe"
+    craft_mod._ensure_pipe_reader = lambda: None
+    craft_mod.time.sleep = lambda s: empty_clock.__setitem__("t", empty_clock["t"] + max(0.0, float(s)))
+    craft_mod.time.monotonic = lambda: empty_clock["t"]
+    craft_mod.GetClipboardSequenceNumber = lambda: empty_seq["n"]
+    craft_mod.pyperclip = type("EmptyClip", (), {"paste": staticmethod(lambda: "")})
+    class EmptyKb:
+        def press(self, k):
+            if k == "c":
+                empty_seq["n"] += 1
+        def release(self, _k): pass
+    craft_mod.keyboard_controller = EmptyKb()
+    craft_mod.Key = make_dummy_key()
+    craft_mod.require_game_foreground = lambda: True
+    craft_mod.get_cursor_pos_windows_api = lambda: tuple(empty_cursor)
+    def set_empty_cursor(x, y):
+        empty_moves.append((x, y))
+        empty_cursor[0], empty_cursor[1] = x, y
+        return True
+    craft_mod.set_cursor_pos_windows_api = set_empty_cursor
+    craft_mod.nudge_mouse_hover = lambda *_a, **_kw: True
+    craft_mod.click_mouse = lambda btn="left": (empty_right_clicks.append(tuple(empty_cursor)) if btn == "right" else None, True)[1]
+    craft_mod.wait_for_clipboard_sequence_change = lambda *a, **kw: common.wait_for_clipboard_sequence_change(*a, **kw)
+    empty_read_out = craft_mod.read_current_item()
+finally:
+    craft_mod.time.sleep = orig_sleep
+    craft_mod.time.monotonic = orig_mono
+    craft_mod.GetClipboardSequenceNumber = orig_seq
+    craft_mod.pyperclip = orig_clip
+    craft_mod.keyboard_controller = orig_kb
+    craft_mod.Key = orig_key
+    craft_mod.require_game_foreground = orig_fg
+    craft_mod.get_cursor_pos_windows_api = orig_gp
+    craft_mod.set_cursor_pos_windows_api = orig_sp
+    craft_mod.nudge_mouse_hover = orig_nudge
+    craft_mod.click_mouse = orig_click
+    craft_mod.wait_for_clipboard_sequence_change = orig_ws
+    craft_mod.wait_for_parse_result = orig_wp
+    craft_mod._ensure_pipe_reader = orig_ep
+    if orig_env is None:
+        craft_mod.os.environ.pop("POE_PARSE_TRANSPORT", None)
+    else:
+        craft_mod.os.environ["POE_PARSE_TRANSPORT"] = orig_env
+
+# --- P1-1b: _probe_and_clear_stuck_currency_cursor 严格白名单 + 自适应超时 >= 0.26s + force_hover=True ---
+craft_mod.apply_runtime_config({
+    "serverId": "cn",
+    "language": "zh-CN",
+    "timing": {"timingMode": "auto", "operationDelayMs": 40},
+})
+craft_mod.is_running = True
+# 先累计 3 次异常，把自适应超时推高到 > 260ms，验证探活遵循自适应超时而非硬编码 120ms
+for _ in range(3):
+    craft_mod._adaptive_hover_controller.record_anomaly("slow")
+expected_adaptive_probe_ms = round(craft_mod._adaptive_hover_controller.clipboard_timeout_seconds(expected_non_empty=True) * 1000, 1)
+
+probe_cases = {}
+orig_move = craft_mod.move_mouse
+orig_capture = craft_mod.capture_clipboard_text
+orig_click2 = craft_mod.click_mouse
+orig_fg2 = craft_mod.require_game_foreground
+orig_sleep2 = craft_mod.time.sleep
+try:
+    craft_mod.require_game_foreground = lambda: True
+    craft_mod.time.sleep = lambda _s: None
+    for case_name, fake_fail_info in [
+        ("none_fail", None),
+        ("empty_fail", {"reason": "clipboard-empty"}),
+        ("locked_fail", {"reason": "clipboard-locked"}),
+        ("seq_unchanged", {"reason": "sequence-unchanged"}),
+    ]:
+        move_records = []
+        right_clicks = []
+        observed_timeout = []
+        def fake_move(x, y, force_hover=False):
+            move_records.append({"x": x, "y": y, "force_hover": bool(force_hover)})
+            return True
+        def fake_capture(allow_unchanged_text=False):
+            observed_timeout.append(round(float(craft_mod.__dict__.get("_clipboard_copy_min_timeout_seconds") or 0) * 1000, 1))
+            craft_mod._last_clipboard_failure_info = fake_fail_info
+            return False
+        craft_mod.move_mouse = fake_move
+        craft_mod.capture_clipboard_text = fake_capture
+        craft_mod.click_mouse = lambda btn="left": (right_clicks.append(btn), True)[1]
+        status = craft_mod._probe_and_clear_stuck_currency_cursor({"x": 120, "y": 220})
+        probe_cases[case_name] = {
+            "status": status,
+            "moves": move_records,
+            "right_clicks": right_clicks,
+            "timeout_ms": observed_timeout[0] if observed_timeout else 0,
+        }
+    # 无控制器时下限也必须 >= 260ms
+    craft_mod._adaptive_hover_controller = None
+    manual_timeout = []
+    craft_mod.move_mouse = lambda x, y, force_hover=False: True
+    def fake_capture_manual(allow_unchanged_text=False):
+        manual_timeout.append(round(float(craft_mod.__dict__.get("_clipboard_copy_min_timeout_seconds") or 0) * 1000, 1))
+        craft_mod._last_clipboard_failure_info = None
+        return False
+    craft_mod.capture_clipboard_text = fake_capture_manual
+    craft_mod._probe_and_clear_stuck_currency_cursor({"x": 120, "y": 220})
+    manual_probe_timeout_ms = manual_timeout[0]
+finally:
+    craft_mod.move_mouse = orig_move
+    craft_mod.capture_clipboard_text = orig_capture
+    craft_mod.click_mouse = orig_click2
+    craft_mod.require_game_foreground = orig_fg2
+    craft_mod.time.sleep = orig_sleep2
+
+# --- P1-1c: run_auto_scan_batch 每格开始重置 last_applied_currency_pos ---
+craft_mod.apply_runtime_config({
+    "mode": "items",
+    "craftingKind": "general",
+    "positions": {"item": {"x": 0, "y": 0}, "currencies": {"chaos": {"x": 120, "y": 220}}},
+    "crafting": {"affix": {"enabled": True}, "socket": {"enabled": False}, "eldritch": {"enabled": False}},
+    "batchConfig": {
+        "enabled": True, "mode": "auto-scan", "batchId": "auto-reset-pos",
+        "categoryIds": ["ring"],
+        "inventory": {"startPos": {"x": 100, "y": 100}, "slotSize": {"w": 50, "h": 50}},
+    },
+})
+craft_mod.is_running = True
+craft_mod.last_applied_currency_pos = {"x": 120, "y": 220, "currency": "chaos"}
+seen_pos_on_slot = []
+orig_mm = craft_mod.move_mouse
+orig_cap = craft_mod.capture_clipboard_text
+orig_disp = craft_mod._dispatch_clipboard_parse
+orig_wp2 = craft_mod.wait_for_parse_result
+orig_craft_one = craft_mod.craft_one_item
+orig_clip3 = craft_mod.pyperclip
+try:
+    craft_mod.pyperclip = types.SimpleNamespace(copy=lambda _s: None)
+    craft_mod.move_mouse = lambda x, y, force_hover=False: True
+    def capture_slot(allow_unchanged_text=False):
+        pos_tuple = (craft_mod.item_position["x"], craft_mod.item_position["y"])
+        if pos_tuple in ((100, 100), (100, 150)):
+            seen_pos_on_slot.append({"slot": pos_tuple, "last_applied": craft_mod.last_applied_currency_pos})
+            return "RING_1" if pos_tuple == (100, 100) else "RING_2"
+        return False
+    craft_mod.capture_clipboard_text = capture_slot
+    craft_mod._dispatch_clipboard_parse = lambda text: 1 if text == "RING_1" else 2
+    craft_mod.wait_for_parse_result = lambda req_id=None: {
+        "category": "戒指", "baseName": "海灵戒指", "name": f"戒指{req_id}", "level": 85, "footprint": {"width": 1, "height": 1}
+    }
+    def fake_craft_one(initial, *_a):
+        # 模拟制作第 1 件时写入了 last_applied_currency_pos
+        craft_mod.last_applied_currency_pos = {"x": 120, "y": 220, "currency": "chaos"}
+        return True
+    craft_mod.craft_one_item = fake_craft_one
+    craft_mod.run_auto_scan_batch(True, False, False)
+finally:
+    craft_mod.move_mouse = orig_mm
+    craft_mod.capture_clipboard_text = orig_cap
+    craft_mod._dispatch_clipboard_parse = orig_disp
+    craft_mod.wait_for_parse_result = orig_wp2
+    craft_mod.craft_one_item = orig_craft_one
+    craft_mod.pyperclip = orig_clip3
+
+# --- P1-2: 单次抖动（Attempt 0 失败 -> Attempt 1 恢复）仅计 1 次 anomaly_count（停在 L1）+ 纯预检不上调生效等待 ---
+def run_single_glitch_craft(preflight_only=False):
+    craft_mod.apply_runtime_config({
+        "serverId": "cn",
+        "language": "zh-CN",
+        "timing": {"timingMode": "auto", "operationDelayMs": 40},
+        "positions": {"item": {"x": 500, "y": 600}, "currencies": {"chaos": {"x": 120, "y": 220}}},
+    })
+    craft_mod.is_running = True
+    craft_mod.fatal_error_reason = None
+    craft_mod.use_windows_api = True
+    craft_mod._post_currency_settle_seconds = None
+    craft_mod.seen_item_texts.clear()
+    craft_mod.last_applied_currency_pos = None if preflight_only else {"x": 120, "y": 220, "currency": "chaos"}
+    settle_before = craft_mod.current_post_currency_settle_seconds()
+    cursor = [500, 600]
+    clock = {"t": 0.0}
+    seq = {"n": 10}
+    clip = {"v": "OLD"}
+    presses = {"n": 0}
+
+    o_sl = craft_mod.time.sleep
+    o_mo = craft_mod.time.monotonic
+    o_sq = craft_mod.GetClipboardSequenceNumber
+    o_cl = craft_mod.pyperclip
+    o_kb = craft_mod.keyboard_controller
+    o_ky = craft_mod.Key
+    o_fg = craft_mod.require_game_foreground
+    o_gp = craft_mod.get_cursor_pos_windows_api
+    o_sp = craft_mod.set_cursor_pos_windows_api
+    o_nu = craft_mod.nudge_mouse_hover
+    o_ws = craft_mod.wait_for_clipboard_sequence_change
+    o_wp = craft_mod.wait_for_parse_result
+    o_ep = craft_mod._ensure_pipe_reader
+    o_ev = craft_mod.os.environ.get("POE_PARSE_TRANSPORT")
+    try:
+        craft_mod.os.environ["POE_PARSE_TRANSPORT"] = "pipe"
+        craft_mod._ensure_pipe_reader = lambda: None
+        craft_mod.time.sleep = lambda s: clock.__setitem__("t", clock["t"] + max(0.0, float(s)))
+        craft_mod.time.monotonic = lambda: clock["t"]
+        craft_mod.GetClipboardSequenceNumber = lambda: seq["n"]
+        craft_mod.pyperclip = type("C", (), {"paste": staticmethod(lambda: clip["v"])})
+        class GlitchKb:
+            def press(self, k):
+                if k == "c":
+                    presses["n"] += 1
+                    if presses["n"] >= 2:
+                        seq["n"] += 1
+                        clip["v"] = "物品类别: 戒指\\n稀 有 度: 稀有\\n单次抖动恢复戒指"
+            def release(self, _k): pass
+        craft_mod.keyboard_controller = GlitchKb()
+        craft_mod.Key = make_dummy_key()
+        craft_mod.require_game_foreground = lambda: True
+        craft_mod.get_cursor_pos_windows_api = lambda: tuple(cursor)
+        craft_mod.set_cursor_pos_windows_api = lambda x, y: (cursor.__setitem__(0, x), cursor.__setitem__(1, y), True)[2]
+        craft_mod.nudge_mouse_hover = lambda *_a, **_kw: True
+        craft_mod.wait_for_clipboard_sequence_change = lambda *a, **kw: common.wait_for_clipboard_sequence_change(*a, **kw)
+        craft_mod.wait_for_parse_result = lambda _req_id=None: {"rarity": "稀有", "name": "单次抖动恢复戒指"}
+        out = craft_mod.read_current_item(allow_unchanged_text=preflight_only, verify_freshness=not preflight_only)
+        ctrl = craft_mod._adaptive_hover_controller
+        return {
+            "out": out,
+            "anomalies": ctrl.anomaly_count,
+            "phys_ms": [round(v * 1000, 1) for v in ctrl.physical_timing_seconds(0.02, 0.015, 0.015, 0.01)],
+            "session_floor_ms": round(ctrl.session_min_move_delay_ms, 1),
+            "settle_before_ms": round(settle_before * 1000, 1),
+            "settle_after_ms": round(craft_mod.current_post_currency_settle_seconds() * 1000, 1),
+        }
+    finally:
+        craft_mod.time.sleep = o_sl
+        craft_mod.time.monotonic = o_mo
+        craft_mod.GetClipboardSequenceNumber = o_sq
+        craft_mod.pyperclip = o_cl
+        craft_mod.keyboard_controller = o_kb
+        craft_mod.Key = o_ky
+        craft_mod.require_game_foreground = o_fg
+        craft_mod.get_cursor_pos_windows_api = o_gp
+        craft_mod.set_cursor_pos_windows_api = o_sp
+        craft_mod.nudge_mouse_hover = o_nu
+        craft_mod.wait_for_clipboard_sequence_change = o_ws
+        craft_mod.wait_for_parse_result = o_wp
+        craft_mod._ensure_pipe_reader = o_ep
+        if o_ev is None:
+            craft_mod.os.environ.pop("POE_PARSE_TRANSPORT", None)
+        else:
+            craft_mod.os.environ["POE_PARSE_TRANSPORT"] = o_ev
+
+# 洗图单次抖动同样只计 1 次 anomaly_count 且上调生效等待
+map_mod.apply_runtime_config({
+    "serverId": "cn",
+    "language": "zh-CN",
+    "timing": {"timingMode": "auto", "operationDelayMs": 40},
+})
+map_mod.is_running = True
+map_mod.fatal_error_reason = None
+map_mod.use_windows_api = True
+map_mod._post_currency_settle_seconds = None
+map_mod.map_config = {"targetKind": "atlas", "method": "chaos"}
+map_settle_before = map_mod.current_post_currency_settle_seconds()
+m_cursor = [500, 600]
+m_clock = {"t": 0.0}
+m_seq = {"n": 10}
+m_clip = {"v": "OLD_MAP"}
+m_presses = {"n": 0}
+om_sl = map_mod.time.sleep
+om_mo = map_mod.time.monotonic
+om_sq = map_mod.GetClipboardSequenceNumber
+om_cl = map_mod.pyperclip
+om_kb = map_mod.keyboard_controller
+om_ky = map_mod.Key
+om_fg = map_mod.require_game_foreground
+om_gp = map_mod.get_cursor_pos_windows_api
+om_sp = map_mod.set_cursor_pos_windows_api
+om_nu = map_mod.nudge_mouse_hover
+om_ws = map_mod.wait_for_clipboard_sequence_change
+om_wp = map_mod.wait_for_parse_result
+om_ep = map_mod._ensure_pipe_reader
+om_ev = map_mod.os.environ.get("POE_PARSE_TRANSPORT")
+try:
+    map_mod.os.environ["POE_PARSE_TRANSPORT"] = "pipe"
+    map_mod._ensure_pipe_reader = lambda: None
+    map_mod.time.sleep = lambda s: m_clock.__setitem__("t", m_clock["t"] + max(0.0, float(s)))
+    map_mod.time.monotonic = lambda: m_clock["t"]
+    map_mod.GetClipboardSequenceNumber = lambda: m_seq["n"]
+    map_mod.pyperclip = type("MC", (), {"paste": staticmethod(lambda: m_clip["v"])})
+    class MGlitchKb:
+        def press(self, k):
+            if k == "c":
+                m_presses["n"] += 1
+                if m_presses["n"] >= 2:
+                    m_seq["n"] += 1
+                    m_clip["v"] = "物品类别: 异界地图\\n稀 有 度: 稀有\\n单次抖动恢复图"
+        def release(self, _k): pass
+    map_mod.keyboard_controller = MGlitchKb()
+    map_mod.Key = make_dummy_key()
+    map_mod.require_game_foreground = lambda: True
+    map_mod.get_cursor_pos_windows_api = lambda: tuple(m_cursor)
+    map_mod.set_cursor_pos_windows_api = lambda x, y: (m_cursor.__setitem__(0, x), m_cursor.__setitem__(1, y), True)[2]
+    map_mod.nudge_mouse_hover = lambda *_a, **_kw: True
+    map_mod.wait_for_clipboard_sequence_change = lambda *a, **kw: common.wait_for_clipboard_sequence_change(*a, **kw)
+    map_mod.wait_for_parse_result = lambda _req_id=None: {"category": "异界地图", "rarity": "稀有", "name": "单次抖动恢复图", "itemTier": 16}
+    map_glitch_out = map_mod.read_current_rolling_target(500, 600, attempts=3, currencies_to_verify=("chaos",))
+    map_glitch_anomalies = map_mod._adaptive_hover_controller.anomaly_count
+    map_glitch_phys = [round(v * 1000, 1) for v in map_mod._adaptive_hover_controller.physical_timing_seconds(0.02, 0.015, 0.015, 0.01)]
+    map_settle_after = map_mod.current_post_currency_settle_seconds()
+finally:
+    map_mod.time.sleep = om_sl
+    map_mod.time.monotonic = om_mo
+    map_mod.GetClipboardSequenceNumber = om_sq
+    map_mod.pyperclip = om_cl
+    map_mod.keyboard_controller = om_kb
+    map_mod.Key = om_ky
+    map_mod.require_game_foreground = om_fg
+    map_mod.get_cursor_pos_windows_api = om_gp
+    map_mod.set_cursor_pos_windows_api = om_sp
+    map_mod.nudge_mouse_hover = om_nu
+    map_mod.wait_for_clipboard_sequence_change = om_ws
+    map_mod.wait_for_parse_result = om_wp
+    map_mod._ensure_pipe_reader = om_ep
+    if om_ev is None:
+        map_mod.os.environ.pop("POE_PARSE_TRANSPORT", None)
+    else:
+        map_mod.os.environ["POE_PARSE_TRANSPORT"] = om_ev
+
+print(json.dumps({
+    "empty_read_out": empty_read_out,
+    "empty_moves": empty_moves,
+    "empty_right_clicks": empty_right_clicks,
+    "expected_adaptive_probe_ms": expected_adaptive_probe_ms,
+    "probe_cases": probe_cases,
+    "manual_probe_timeout_ms": manual_probe_timeout_ms,
+    "seen_pos_on_slot": seen_pos_on_slot,
+    "craft_glitch_post": run_single_glitch_craft(preflight_only=False),
+    "craft_glitch_preflight": run_single_glitch_craft(preflight_only=True),
+    "map_glitch_out": map_glitch_out,
+    "map_glitch_anomalies": map_glitch_anomalies,
+    "map_glitch_phys": map_glitch_phys,
+    "map_settle_before_ms": round(map_settle_before * 1000, 1),
+    "map_settle_after_ms": round(map_settle_after * 1000, 1),
+}, ensure_ascii=False))
+`)
+
+  // P1-1a: clipboard-empty 不探活通货格、不右键
+  assert.match(result.empty_read_out.error, /剪贴板写入为空/)
+  assert.equal(result.empty_moves.some(([x, y]) => x === 120 && y === 220), false, 'clipboard-empty 实锤未粘滞，绝不得移至通货格探活')
+  assert.deepEqual(result.empty_right_clicks, [], 'clipboard-empty 绝不得右键通货格')
+
+  // P1-1b: _probe_and_clear_stuck_currency_cursor 严格白名单 + 自适应超时 >= 260ms + force_hover=True
+  assert.ok(result.expected_adaptive_probe_ms >= 260)
+  for (const name of ['none_fail', 'empty_fail', 'locked_fail']) {
+    assert.deepEqual(result.probe_cases[name].right_clicks, [], `${name} 未满足 sequence-unchanged 白名单，绝不得右键`)
+    assert.equal(result.probe_cases[name].moves[0].force_hover, true, '探活移至通货格必须启用 force_hover=True')
+    assert.ok(result.probe_cases[name].timeout_ms >= result.expected_adaptive_probe_ms, `探活超时必须 >= 自适应超时 ${result.expected_adaptive_probe_ms}ms，实际 ${result.probe_cases[name].timeout_ms}ms`)
+  }
+  assert.equal(result.probe_cases.seq_unchanged.status, 'cursor-cleared')
+  assert.deepEqual(result.probe_cases.seq_unchanged.right_clicks, ['right'])
+  assert.ok(result.manual_probe_timeout_ms >= 260, `无控制器时探活超时也不得低于 260ms，实际 ${result.manual_probe_timeout_ms}ms`)
+
+  // P1-1c: run_auto_scan_batch 每格开始重置 last_applied_currency_pos
+  assert.equal(result.seen_pos_on_slot.length, 2)
+  assert.equal(result.seen_pos_on_slot[0].last_applied, null, '第 1 格扫描前应重置残留 last_applied_currency_pos')
+  assert.equal(result.seen_pos_on_slot[1].last_applied, null, '切到第 2 格扫描前必须重置上件物品的 last_applied_currency_pos')
+
+  // P1-2: 单次抖动仅计 1 次 anomaly_count（停在 L1 而非直接跳 L2），且纯预检恢复不上调生效等待
+  assert.equal(result.craft_glitch_post.out.name, '单次抖动恢复戒指')
+  assert.equal(result.craft_glitch_post.anomalies, 1, '做装单次抖动恢复不得重复叠加 record_anomaly')
+  assert.deepEqual(result.craft_glitch_post.phys_ms, [25, 24, 24, 20], '做装单次抖动应停在 L1 而非跳入 L2')
+  assert.equal(result.craft_glitch_post.session_floor_ms, 32, '单次抖动本轮底线应锁在 28+4=32ms，而非二次累加至 45.8ms')
+  assert.ok(result.craft_glitch_post.settle_after_ms > result.craft_glitch_post.settle_before_ms, '通货后抖动恢复应上调生效等待')
+
+  assert.equal(result.craft_glitch_preflight.out.name, '单次抖动恢复戒指')
+  assert.equal(result.craft_glitch_preflight.anomalies, 1)
+  assert.equal(result.craft_glitch_preflight.settle_after_ms, result.craft_glitch_preflight.settle_before_ms, '纯预检读取恢复不得上调通货生效等待')
+
+  assert.equal(result.map_glitch_out.name, '单次抖动恢复图')
+  assert.equal(result.map_glitch_anomalies, 1, '洗图单次抖动恢复不得重复叠加 record_anomaly')
+  assert.deepEqual(result.map_glitch_phys, [25, 24, 24, 20], '洗图单次抖动应停在 L1 而非跳入 L2')
+  assert.ok(result.map_settle_after_ms > result.map_settle_before_ms)
+})
