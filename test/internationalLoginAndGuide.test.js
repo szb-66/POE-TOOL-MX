@@ -569,3 +569,152 @@ test('首页 openModuleCalibration 与 quickSession 校验复用查价快捷键�
   assert.match(dashboardSrc, /priceCheckStore\.collectConfiguration\(CONFIGURATION_ACTIONS\.enable\)/)
   assert.doesNotMatch(dashboardSrc, /完成查价账号与赛季配置/)
 })
+
+test('首页一键收工：悬停查价正常关闭不误报失败，已关闭状态幂等跳过，真实异常与部分失败准确回报', async (t) => {
+  const previousStorage = globalThis.localStorage
+  const previousWindow = globalThis.window
+  const previousDocument = globalThis.document
+  const storage = memoryStorage()
+  let unregisterCalls = 0
+  let runtimeDisableCalls = 0
+  let failDisableRuntime = false
+  let failMapTrackerStop = false
+
+  globalThis.localStorage = storage
+  globalThis.document = {
+    addEventListener() {},
+    removeEventListener() {},
+    querySelector: () => null,
+    createElement: () => ({ style: {} })
+  }
+  globalThis.window = {
+    navigator: { userAgent: '' },
+    addEventListener() {},
+    removeEventListener() {},
+    electronAPI: {
+      getPoeCnAccountStatus: async () => ({ success: true, data: { authenticated: true, mode: 'web', accountName: 'Exile#1234' } }),
+      restorePoeCnAccount: async () => ({ success: true, data: { authenticated: true, mode: 'web', accountName: 'Exile#1234' } }),
+      listPoeCnAccountLeagues: async () => ({ success: true, data: [{ id: 'Covens', name: 'Covens' }] }),
+      setPoeCnAccountLeague: async (league) => ({ success: true, data: { league } }),
+      onPoeCnAccountStatusChanged: () => () => {},
+      onPoeCnAccountLeagueChanged: () => () => {},
+      updatePriceCheckRuntime: async (payload) => {
+        if (payload?.enabled === false) {
+          runtimeDisableCalls += 1
+          if (failDisableRuntime) {
+            return { success: false, error: { code: 'IPC_ERROR', message: '关闭查价运行时失败' } }
+          }
+        }
+        return { success: true, data: { enabled: Boolean(payload?.enabled) } }
+      },
+      registerGlobalShortcut: async () => ({ success: true }),
+      unregisterGlobalShortcut: async () => {
+        unregisterCalls += 1
+        return { success: true }
+      },
+      getPriceCheckStatus: async () => ({ success: true, data: { enabled: false } }),
+      getShortcutsStatus: async () => ({ success: true, data: {} }),
+      getInterfaceDetectionStatus: async () => ({ success: true, data: {} }),
+      getClientEventsStatus: async () => ({ success: true, data: { enabled: true, state: 'started', logPath: 'C:/poe/Client.txt' } }),
+      updateMapTrackerSettings: async (patch) => {
+        if (patch?.enabled === false && failMapTrackerStop) {
+          return { success: false, error: { message: '地图追踪关闭失败' } }
+        }
+        return {
+          success: true,
+          data: {
+            settings: { enabled: Boolean(patch?.enabled), enhancements: { loot: true }, overlay: { enabled: false }, valuation: { league: 'Covens', displayUnit: 'divine', overrides: {}, excludedKeys: [] } },
+            activeRun: null,
+            priceStatus: { available: true },
+            summary: {},
+            errors: []
+          }
+        }
+      },
+      onShortcutTriggered: () => () => {}
+    }
+  }
+
+  const server = await createServer({ server: { middlewareMode: true }, appType: 'custom', logLevel: 'silent' })
+  t.after(async () => {
+    await server.close()
+    globalThis.localStorage = previousStorage
+    globalThis.window = previousWindow
+    globalThis.document = previousDocument
+  })
+
+  const { createSSRApp } = await import('vue')
+  const { routerKey } = await import('vue-router')
+  const { currentServer } = await server.ssrLoadModule('/src/utils/serverContext.js')
+  const { usePoeAccountStore } = await server.ssrLoadModule('/src/stores/poeAccount.js')
+  const { useSettingsStore } = await server.ssrLoadModule('/src/domains/settings/settingsStore.js')
+  const { usePriceCheckStore } = await server.ssrLoadModule('/src/stores/priceCheck.js')
+  const { useMapTrackerStore } = await server.ssrLoadModule('/src/stores/mapTracker.js')
+  const { useFeatureModulesStore } = await server.ssrLoadModule('/src/stores/featureModules.js')
+  const { useQuickSessionStore } = await server.ssrLoadModule('/src/stores/quickSession.js')
+  const { useDashboard } = await server.ssrLoadModule('/src/domains/dashboard/useDashboard.js')
+
+  Object.assign(currentServer, serverContext('cn'))
+  const pinia = createPinia()
+  setActivePinia(pinia)
+  const app = createSSRApp({ template: '<div />' })
+  app.use(pinia)
+  app.provide(routerKey, { push: () => Promise.resolve() })
+
+  const featureModules = useFeatureModulesStore()
+  featureModules.enable('price-check')
+  featureModules.enable('map-tracker')
+  const account = usePoeAccountStore()
+  const settings = useSettingsStore()
+  const priceCheck = usePriceCheckStore()
+  const mapTracker = useMapTrackerStore()
+  const quickSession = useQuickSessionStore()
+
+  account.status.authenticated = true
+  account.settings.league = 'Covens'
+  settings.globalShortcuts.priceCheck = 'Ctrl+D'
+
+  app.runWithContext(() => useDashboard())
+  quickSession.setSelectedIds(['mapTracker', 'priceCheck'])
+
+  // 1. 正常开启后一键收工：悬停查价与地图追踪均应成功收工，不再误报「部分收工失败：悬停查价」
+  const startReport = await quickSession.startSession()
+  assert.deepEqual(startReport.started.map(item => item.id), ['mapTracker', 'priceCheck'])
+  assert.equal(startReport.failed.length, 0)
+  assert.equal(priceCheck.settings.enabled, true)
+  assert.equal(mapTracker.enabled, true)
+
+  const stopReport = await quickSession.stopSession()
+  assert.deepEqual(stopReport.stopped.map(item => item.id), ['mapTracker', 'priceCheck'])
+  assert.deepEqual(stopReport.failed, [])
+  assert.equal(priceCheck.settings.enabled, false)
+  assert.equal(mapTracker.enabled, false)
+  assert.equal(quickSession.hasRunning, false)
+  assert.equal(unregisterCalls, 1)
+  assert.equal(runtimeDisableCalls, 1)
+
+  // 2. 已关闭状态下再次幂等一键收工：直接跳过，无失败项，不重复注销
+  const idempotentReport = await quickSession.stopSession()
+  assert.deepEqual(idempotentReport.stopped, [])
+  assert.deepEqual(idempotentReport.failed, [])
+  assert.equal(unregisterCalls, 1)
+  assert.equal(runtimeDisableCalls, 1)
+
+  // 3. 部分模块失败：地图追踪停止失败时，悬停查价仍正常收工且仅地图追踪记入 failed
+  await quickSession.startSession()
+  failMapTrackerStop = true
+  const partialReport = await quickSession.stopSession()
+  assert.deepEqual(partialReport.stopped.map(item => item.id), ['priceCheck'])
+  assert.deepEqual(partialReport.failed.map(item => item.id), ['mapTracker'])
+  assert.match(partialReport.failed[0].error, /地图追踪关闭失败/)
+  assert.equal(priceCheck.settings.enabled, false)
+
+  // 4. 悬停查价真实关闭异常时，仍准确记入 failed 而不被吞掉
+  failMapTrackerStop = false
+  await quickSession.startSession()
+  failDisableRuntime = true
+  const priceFailReport = await quickSession.stopSession()
+  assert.deepEqual(priceFailReport.stopped.map(item => item.id), ['mapTracker'])
+  assert.deepEqual(priceFailReport.failed.map(item => item.id), ['priceCheck'])
+  assert.match(priceFailReport.failed[0].error, /关闭查价运行时失败/)
+})

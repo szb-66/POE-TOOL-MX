@@ -924,7 +924,10 @@ export function useDashboard({ openHelp = () => {} } = {}) {
       },
       validate: () => priceCheckStore.collectConfiguration(CONFIGURATION_ACTIONS.enable),
       start: () => priceCheckStore.setEnabled(true, { configurationGuideBypass: true }),
-      stop: () => priceCheckStore.setEnabled(false),
+      stop: async () => {
+        await priceCheckStore.setEnabled(false)
+        return { success: !priceCheckStore.settings.enabled }
+      },
       calibrate: () => openModuleCalibration('priceCheck')
     }
   })

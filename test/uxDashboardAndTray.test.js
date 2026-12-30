@@ -138,6 +138,23 @@ test('quickSession: 一键收工仅停止运行中项且单项失败不影响其
   assert.match(report.failed[0].error, /关闭查价热键失败/)
 })
 
+test('quickSession: 已关闭状态下幂等一键收工不调用 stop 且不报错', async () => {
+  const stopCalls = []
+  const report = await runQuickSessionStop({
+    selectedIds: ['combat', 'bag', 'mapTracker', 'priceCheck'],
+    adapters: {
+      combat: { label: '战斗喝药', isRunning: () => false, stop: async () => { stopCalls.push('combat'); return true } },
+      bag: { label: '背包入库', isRunning: () => false, stop: async () => { stopCalls.push('bag'); return true } },
+      mapTracker: { label: '地图追踪', isRunning: () => false, stop: async () => { stopCalls.push('mapTracker'); return { settings: { enabled: false } } } },
+      priceCheck: { label: '悬停查价', isRunning: () => false, stop: async () => { stopCalls.push('priceCheck'); return { success: true } } }
+    }
+  })
+
+  assert.deepEqual(stopCalls, [])
+  assert.deepEqual(report.stopped, [])
+  assert.deepEqual(report.failed, [])
+})
+
 test('quickSession Store: 切换组合、运行状态统计与收工清理报告', async t => {
   withStorage(t)
   setActivePinia(createPinia())
