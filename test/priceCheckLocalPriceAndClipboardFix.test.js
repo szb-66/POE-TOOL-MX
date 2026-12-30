@@ -13,6 +13,7 @@ import {
 import { createLoadAwarePublisher } from '../electron/modules/window/loadAwarePublisher.js'
 import { PriceCheckService } from '../electron/modules/priceCheck/service.js'
 import { loadTradeCatalog } from '../electron/modules/priceCheck/catalog.js'
+import { parseItemInfo } from '../electron/modules/item/parser.js'
 import {
   buildOfficialTradeQuery,
   createPriceCheckModel,
@@ -789,4 +790,109 @@ test('Item 708 Slice A: localPriceQuote 解锁未鉴定盲盒/红兽/无阶级T1
     catalog
   })
   assert.equal(enlighten?.unitChaos, 980)
+})
+
+test('Item 708 Slice A 盲审 P1-1 回归：真实 parseItemInfo -> createPriceCheckModel 产物（model.item.itemLevel / areaLevel）端到端命中守望之眼 85/86+、83+ 禁域典籍与 83+ 日志', async () => {
+  const { catalog: tradeCatalog } = await loadTradeCatalog(cnCatalogPath)
+  const priceCatalog = {
+    provider: 'cn-price-db',
+    league: 'S31赛季',
+    chaosPerDivine: 200,
+    updatedAt: '2026-12-30T10:00:00.000Z',
+    indexes: { exactByName: {}, uniques: {}, gems: {}, maps: {} },
+    crowdsourcedByKey: {
+      'unid:watchers-eye-ilvl85': {
+        itemKey: 'unid:watchers-eye-ilvl85', kind: 'unidentified_unique', category: 'unique',
+        nameZh: '守望之眼（2词）', nameEn: "Watcher's Eye", chaosValue: 620, sellerCount: 10, reporterCount: 4,
+        confidence: 'crowdsourced', updatedAt: '2026-12-30T10:00:00.000Z'
+      },
+      'unid:watchers-eye-ilvl86': {
+        itemKey: 'unid:watchers-eye-ilvl86', kind: 'unidentified_unique', category: 'unique',
+        nameZh: '守望之眼（3词）', nameEn: "Watcher's Eye", chaosValue: 1850, sellerCount: 12, reporterCount: 5,
+        confidence: 'crowdsourced', updatedAt: '2026-12-30T10:00:00.000Z'
+      },
+      'sanctum:forbidden-tome:83': {
+        itemKey: 'sanctum:forbidden-tome:83', kind: 'exact', category: 'seasonal',
+        nameZh: '禁域典籍（83+）', nameEn: 'Forbidden Tome (Lv83+)', chaosValue: 29, sellerCount: 18, reporterCount: 4,
+        confidence: 'crowdsourced', updatedAt: '2026-12-30T10:00:00.000Z'
+      },
+      'logbook:83:mercenaries': {
+        itemKey: 'logbook:83:mercenaries', kind: 'exact', category: 'seasonal',
+        nameZh: '先祖秘藏日志·黑镰佣兵 (83+)', chaosValue: 55, sellerCount: 14, reporterCount: 3,
+        confidence: 'crowdsourced', updatedAt: '2026-12-30T10:00:00.000Z'
+      }
+    }
+  }
+
+  // 1. 真实剪贴板文本 -> parseItemInfo -> createPriceCheckModel：仅存在 model.item.itemLevel（无 level/ilvl）
+  const buildUnidEyeModel = (ilvl) => {
+    const rawText = [
+      '物品类别: 珠宝',
+      '稀 有 度: 传奇',
+      '三相珠宝',
+      '--------',
+      `物品等级: ${ilvl}`,
+      '--------',
+      '未鉴定'
+    ].join('\n')
+    const parsed = parseItemInfo(rawText)
+    const model = createPriceCheckModel(parsed, tradeCatalog)
+    assert.equal(model.item.itemLevel, ilvl)
+    assert.equal(model.item.level, undefined)
+    model.identity.name = '守望之眼'
+    return { rawText, model }
+  }
+
+  const eye85 = buildUnidEyeModel(85)
+  const quote85 = resolveLocalPriceQuote({ model: eye85.model, rawItemText: eye85.rawText, catalog: priceCatalog })
+  assert.equal(quote85?.unitChaos, 620)
+  assert.equal(quote85?.autoSkippedOfficialQuery, false)
+
+  const eye86 = buildUnidEyeModel(86)
+  const quote86 = resolveLocalPriceQuote({ model: eye86.model, rawItemText: eye86.rawText, catalog: priceCatalog })
+  assert.equal(quote86?.unitChaos, 1850)
+  assert.equal(quote86?.autoSkippedOfficialQuery, false)
+
+  const eye84 = buildUnidEyeModel(84)
+  assert.equal(resolveLocalPriceQuote({ model: eye84.model, rawItemText: eye84.rawText, catalog: priceCatalog }), null)
+
+  // 2. 真实 83+ 禁域典籍（仅带 物品等级: 83 且 areaLevel=0 时，通过 model.item.itemLevel 兜底）
+  const tomeText = [
+    '物品类别: 禁域典籍',
+    '稀 有 度: 普通',
+    '禁域典籍',
+    '--------',
+    '区域等级: 83',
+    '--------',
+    '物品等级: 83'
+  ].join('\n')
+  const tomeModel = createPriceCheckModel(parseItemInfo(tomeText), tradeCatalog)
+  assert.equal(tomeModel.item.itemLevel, 83)
+  const tomeQuote = resolveLocalPriceQuote({ model: tomeModel, rawItemText: tomeText, catalog: priceCatalog })
+  assert.equal(tomeQuote?.unitChaos, 29)
+
+  // 若 rawItemText 缺省区域等级行、仅靠 model.item.itemLevel=83 也能正确读取
+  const tomeModelNoArea = structuredClone(tomeModel)
+  tomeModelNoArea.item.areaLevel = 0
+  const tomeQuoteFallback = resolveLocalPriceQuote({ model: tomeModelNoArea, rawItemText: '', catalog: priceCatalog })
+  assert.equal(tomeQuoteFallback?.unitChaos, 29)
+
+  // 3. 真实 83+ 黑镰佣兵先祖秘藏日志
+  const logbookText = [
+    '物品类别: 先祖秘藏日志',
+    '稀 有 度: 稀有',
+    '远古日志',
+    '先祖秘藏日志',
+    '--------',
+    '区域等级: 83',
+    '--------',
+    '物品等级: 83',
+    '--------',
+    '腐朽墓地',
+    '黑镰佣兵',
+    '区域内的怪物群大小提高 15% (implicit)'
+  ].join('\n')
+  const logbookModel = createPriceCheckModel(parseItemInfo(logbookText), tradeCatalog)
+  const logbookQuote = resolveLocalPriceQuote({ model: logbookModel, rawItemText: logbookText, catalog: priceCatalog })
+  assert.equal(logbookQuote?.unitChaos, 55)
 })

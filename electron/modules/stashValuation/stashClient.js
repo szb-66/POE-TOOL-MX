@@ -206,6 +206,22 @@ export function normalizeValuationStashItem(raw, tab) {
     : []
   const { influences, hasSynthesisedInfluence } = extractStashItemInfluences(raw)
   const hasFracturedMods = Array.isArray(raw.fracturedMods) && raw.fracturedMods.length > 0
+  const logbookMods = Array.isArray(raw.logbookMods)
+    ? raw.logbookMods
+        .filter((entry) => entry && typeof entry === 'object')
+        .map((entry) => ({
+          name: String(entry.name || '').trim(),
+          faction: entry.faction && typeof entry.faction === 'object'
+            ? {
+                id: String(entry.faction.id || '').trim(),
+                name: String(entry.faction.name || '').trim()
+              }
+            : null,
+          mods: Array.isArray(entry.mods) ? entry.mods.map(String) : []
+        }))
+    : []
+  const areaLevel = finiteInt(raw.areaLevel, 0)
+  const descrText = typeof raw.descrText === 'string' ? raw.descrText.trim() : ''
 
   return {
     id: String(raw.id || `${tab.id}:${raw.x ?? 0}:${raw.y ?? 0}:${baseType}`),
@@ -229,6 +245,9 @@ export function normalizeValuationStashItem(raw, tab) {
     replica: Boolean(raw.replica),
     isRelic: Boolean(raw.isRelic || raw.foilVariation != null),
     ilvl: finiteInt(raw.ilvl ?? raw.itemLevel, 0),
+    ...(areaLevel > 0 ? { areaLevel } : {}),
+    ...(descrText ? { descrText } : {}),
+    ...(logbookMods.length > 0 ? { logbookMods } : {}),
     maxLinks: computeMaxLinks(raw.sockets),
     icon: String(raw.icon || ''),
     properties,

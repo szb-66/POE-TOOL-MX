@@ -1635,3 +1635,117 @@ test('Item 708 Slice A: 仓库估价解锁未鉴定盲盒(防猜错边界)/T17�
   assert.equal(byKey.get('logbook:83:mercenaries')?.unitChaos, 52)
   assert.equal(byKey.get('unique6l:lightning-coil')?.unitChaos, 540)
 })
+
+test('Item 708 Slice A 盲审 P1-2 回归：真实 normalizeValuationStashItem -> valuateStashItems 保留 logbookMods/areaLevel/descrText 并命中 83+ 先祖秘藏日志', () => {
+  const tab = { id: 'dump-1', index: 0, name: 'Dump' }
+  const rawCnLogbook = {
+    id: 'lb-cn-1',
+    name: '古旧卷宗',
+    typeLine: '先祖秘藏日志',
+    baseType: '先祖秘藏日志',
+    frameType: 2,
+    identified: true,
+    corrupted: false,
+    ilvl: 83,
+    properties: [{ name: '区域等级', values: [['83', 0]] }],
+    logbookMods: [
+      {
+        name: '腐朽墓地',
+        faction: { id: 'Faction3', name: '黑镰佣兵' },
+        mods: ['区域内增加 1 个残骸']
+      }
+    ],
+    explicitMods: ['怪物伤害提高 20%']
+  }
+  const rawEnLogbook = {
+    id: 'lb-en-1',
+    name: 'Ancient Chronicle',
+    typeLine: 'Expedition Logbook',
+    baseType: 'Expedition Logbook',
+    frameType: 2,
+    identified: true,
+    corrupted: false,
+    ilvl: 83,
+    properties: [{ name: 'Area Level', values: [['83', 0]] }],
+    logbookMods: [
+      {
+        name: 'Rotting Temple',
+        faction: { id: 'Faction2', name: 'Black Scythe Mercenaries' },
+        mods: ['Area contains an additional Remnant']
+      },
+      {
+        name: 'Sunspire',
+        faction: { id: 'Faction4', name: 'Knights of the Sun' },
+        mods: ['Area contains an additional Underground Area']
+      }
+    ]
+  }
+  const rawLowLogbook = {
+    id: 'lb-low-1',
+    name: 'Low Chronicle',
+    typeLine: '先祖秘藏日志',
+    baseType: '先祖秘藏日志',
+    frameType: 2,
+    identified: true,
+    corrupted: false,
+    ilvl: 81,
+    properties: [{ name: '区域等级', values: [['81', 0]] }],
+    logbookMods: [
+      { name: '旧址', faction: { id: 'Faction3', name: '黑镰佣兵' }, mods: [] }
+    ]
+  }
+  const rawTome = {
+    id: 'tome-1',
+    name: '',
+    typeLine: '禁域典籍',
+    baseType: '禁域典籍',
+    frameType: 0,
+    identified: true,
+    corrupted: false,
+    ilvl: 83,
+    areaLevel: 83,
+    properties: []
+  }
+
+  const normalizedCn = normalizeValuationStashItem(rawCnLogbook, tab)
+  assert.equal(normalizedCn.logbookMods?.length, 1)
+  assert.equal(normalizedCn.logbookMods[0].faction?.name, '黑镰佣兵')
+
+  const normalizedEn = normalizeValuationStashItem(rawEnLogbook, tab)
+  assert.equal(normalizedEn.logbookMods?.length, 2)
+
+  const normalizedLow = normalizeValuationStashItem(rawLowLogbook, tab)
+  const normalizedTome = normalizeValuationStashItem(rawTome, tab)
+  assert.equal(normalizedTome.areaLevel, 83)
+
+  const catalog = buildPriceCatalog({ league: 'S31赛季', provider: 'cn-price-db', chaosPerDivine: 200 })
+  const res = valuateStashItems({
+    priceCatalog: catalog,
+    serverId: 'cn',
+    crowdsourcedByKey: {
+      'logbook:83:mercenaries': {
+        itemKey: 'logbook:83:mercenaries', nameZh: '先祖秘藏日志·黑镰佣兵 (83+)',
+        chaosValue: 50, sellerCount: 12, confidence: 'crowdsourced', updatedAt: '2026-12-30T10:00:00Z'
+      },
+      'logbook:83:knights': {
+        itemKey: 'logbook:83:knights', nameZh: '先祖秘藏日志·烈日骑士 (83+)',
+        chaosValue: 68, sellerCount: 10, confidence: 'crowdsourced', updatedAt: '2026-12-30T10:00:00Z'
+      },
+      'sanctum:forbidden-tome:83': {
+        itemKey: 'sanctum:forbidden-tome:83', nameZh: '禁域典籍（83+）',
+        chaosValue: 27, sellerCount: 20, confidence: 'crowdsourced', updatedAt: '2026-12-30T10:00:00Z'
+      }
+    },
+    tabResults: [{
+      tab,
+      items: [normalizedCn, normalizedEn, normalizedLow, normalizedTome]
+    }]
+  })
+
+  const byKey = new Map(res.items.map((i) => [i.valuationKey, i]))
+  assert.equal(byKey.get('logbook:83:mercenaries')?.unitChaos, 50, '经 normalizeValuationStashItem 后的中文 83+ 黑镰日志必须命中')
+  assert.equal(byKey.get('logbook:83:knights')?.unitChaos, 68, '经 normalizeValuationStashItem 后的双派系英文 83+ 日志必须命中高价值派系')
+  assert.equal(byKey.get('sanctum:forbidden-tome:83')?.unitChaos, 27, '经 normalizeValuationStashItem 后的 83+ 禁域典籍必须命中')
+  const lowUnpriced = res.items.find((i) => i.name === 'Low Chronicle')
+  assert.equal(lowUnpriced?.confidence, 'unpriced', '低于 83 级的日志严禁误套用 83+ 日志价')
+})

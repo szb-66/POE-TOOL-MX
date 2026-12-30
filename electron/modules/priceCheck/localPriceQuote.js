@@ -823,9 +823,25 @@ function buildQuoteResult({
   }
 }
 
+function resolveModelItemLevel(model) {
+  const direct = Number(
+    model?.item?.itemLevel
+    || model?.facts?.itemLevel
+    || model?.item?.level
+    || model?.item?.ilvl
+    || 0
+  )
+  if (Number.isFinite(direct) && direct > 0) return direct
+  const prop = Array.isArray(model?.properties)
+    ? model.properties.find((p) => p?.id === 'ilvl' || p?.id === 'itemLevel')
+    : null
+  const propVal = Number(prop?.min ?? prop?.value ?? 0)
+  return Number.isFinite(propVal) && propVal > 0 ? propVal : 0
+}
+
 function resolveUnidentifiedBlindboxKeyForModel(model, nameKeys = []) {
   const corrupted = Boolean(model?.facts?.corrupted ?? model?.item?.corrupted)
-  const ilvl = Number(model?.item?.level || model?.item?.ilvl || 0)
+  const ilvl = resolveModelItemLevel(model)
   const explicitNames = collectNameKeys([
     model?.identity?.name,
     model?.identity?.displayName,
@@ -1347,12 +1363,17 @@ function matchCapturedBeastModel(model, catalog, nameKeys) {
 function extractAreaLevelForModel(model, rawItemText = '') {
   const fromModel = Number(model?.item?.areaLevel) || 0
   if (fromModel > 0) return fromModel
+  const prop = Array.isArray(model?.properties)
+    ? model.properties.find((p) => p?.id === 'areaLevel')
+    : null
+  const propVal = Number(prop?.min ?? prop?.value ?? 0)
+  if (Number.isFinite(propVal) && propVal > 0) return propVal
   const match = String(rawItemText || '').match(AREA_LEVEL_LINE_RE)
   if (match) {
     const parsed = Number(match[1])
     if (Number.isFinite(parsed) && parsed > 0) return parsed
   }
-  return Number(model?.item?.level || model?.item?.ilvl || 0) || 0
+  return resolveModelItemLevel(model)
 }
 
 function matchCrowdsourcedSpecialCategory(model, rawItemText, catalog, nameKeys) {
