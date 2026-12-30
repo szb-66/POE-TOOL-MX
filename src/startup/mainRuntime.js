@@ -257,8 +257,14 @@ async function startMainRuntime({ router }, onGenerationAssigned = null) {
     }
     if (isStale()) return
     try {
-      registerDisposer(await applicationUpdateStore.initialize())
-      if (isStale()) return
+      const disposeUpdate = await applicationUpdateStore.initialize()
+      if (isStale()) {
+        if (!globalState.activeDispose) {
+          try { disposeUpdate?.() } catch {}
+        }
+        return
+      }
+      registerDisposer(disposeUpdate)
       if (updateConfigured) void applicationUpdateStore.startupCheck()
       void applicationUpdateStore.showInstalledUpdate(({ targetVersion, releaseNotes }) => ElMessageBox.alert(
         h(ReleaseNotesContent, { source: releaseNotes }),
@@ -343,8 +349,8 @@ async function startMainRuntime({ router }, onGenerationAssigned = null) {
     accountReady,
     updateReady,
     backgroundReady,
-    settleSubsystem('dpi', () => settingsStore.refreshDpiScale(), warnings),
-    settleSubsystem('server-mismatch', () => serverMismatchStore.refresh(), warnings),
+    settleSubsystem('dpi', () => (isStale() ? undefined : settingsStore.refreshDpiScale()), warnings),
+    settleSubsystem('server-mismatch', () => (isStale() ? undefined : serverMismatchStore.refresh()), warnings),
     (async () => {
       if (isStale()) return
       // 快捷键可触发后台操作，必须在持久化功能配置恢复完成后注册；
@@ -356,13 +362,17 @@ async function startMainRuntime({ router }, onGenerationAssigned = null) {
         }))
       }, warnings)
       if (isStale()) {
-        try { featureRuntime.dispose() } catch {}
+        if (!globalState.activeDispose) {
+          try { featureRuntime.dispose() } catch {}
+        }
         return
       }
       registerDisposer(() => disposeShortcuts())
       await settleSubsystem('shortcuts', () => initShortcuts(), warnings)
       if (isStale()) {
-        try { disposeShortcuts() } catch {}
+        if (!globalState.activeDispose) {
+          try { disposeShortcuts() } catch {}
+        }
       }
     })(),
     settleSubsystem('devtools', () => (isStale() ? undefined : electronApi.window.setDevToolsVisible(settingsStore.debugMode)), warnings),

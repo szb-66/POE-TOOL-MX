@@ -315,12 +315,12 @@ test('mainRuntime: 模拟 HMR 跨模块重载时自动清理旧实例并隔离�
   assert.equal(harnessB.counts.initShortcuts, 1, '实例 B 应注册一次快捷键')
   assert.equal(instanceB.readiness.mainRuntimeState.value.settled, true)
 
-  // 3) 此时旧实例 A 的在途 featureRuntime.initialize 才返回：必须短路退出，不得注册快捷键或污染 B
+  // 3) 此时旧实例 A 的在途 featureRuntime.initialize 才返回：必须短路退出，不得注册快捷键，也不得在新代际已接管时二次 dispose 共享单例
   firstFeatureGate.resolve()
   const resultA = await pendingA
   assert.equal(resultA.cancelled, true, '旧实例 A 在途任务恢复后应感知代际过期并返回 cancelled')
   assert.equal(harnessA.counts.initShortcuts, 0, '旧实例 A 不得调用 initShortcuts')
-  assert.equal(harnessA.counts.featureDispose, 2, '旧实例 A 在途 featureRuntime 完成后应再次兜底 dispose')
+  assert.equal(harnessA.counts.featureDispose, 1, '新代际 B 已接管时，旧实例 A 滞后返回不得再次调用 featureRuntime.dispose 误杀共享单例')
   assert.equal(harnessB.counts.disposeShortcuts, 0, '旧实例 A 退出不得误释放新实例 B 的快捷键')
 
   // 4) 释放实例 B 时正常逆序清理 B 的监听器
@@ -362,4 +362,274 @@ test('mainRuntime: 旧代际在途初始化失败拒绝时不得误清或覆盖�
 
   secondResult.dispose()
   assert.equal(harness.counts.disposeShortcuts, 1)
+})
+
+test('mainRuntime P1-1: 共享单例服务下，旧代际在 featureRuntime/initShortcuts/update 异步边界滞后返回不得误清已就绪新代际；纯卸载无接管时仍兜底释放', async (t) => {
+  // 模拟真实模块级共享单例状态（bagService/combatService/mapMechanicRollerService/scriptService 全局快捷键/applicationUpdate）
+  const shared = {
+    featureActive: false,
+    shortcutsActive: false,
+    updateActive: false,
+    featureDisposeCalls: 0,
+    shortcutsDisposeCalls: 0,
+    updateDisposeCalls: 0
+  }
+
+  const featureGateA = createDeferred()
+  const shortcutsGateA = createDeferred()
+  const updateGateA = createDeferred()
+
+  const createSharedHarness = ({ waitFeature = null, waitShortcuts = null, waitUpdate = null } = {}) => {
+    const h = createRuntimeHarness()
+    h.installFeatureRuntime = () => ({
+      initialize: async () => {
+        if (waitFeature) await waitFeature.promise
+        shared.featureActive = true
+        return []
+      },
+      dispose: () => {
+        shared.featureDisposeCalls += 1
+        shared.featureActive = false
+      }
+    })
+    h.initShortcuts = async () => {
+      if (waitShortcuts) await waitShortcuts.promise
+      shared.shortcutsActive = true
+    }
+    h.disposeShortcuts = () => {
+      shared.shortcutsDisposeCalls += 1
+      shared.shortcutsActive = false
+    }
+    h.applicationUpdateStore.initialize = async () => {
+      if (waitUpdate) await waitUpdate.promise
+      shared.updateActive = true
+      return () => {
+        shared.updateDisposeCalls += 1
+        shared.updateActive = false
+      }
+    }
+    return h
+  }
+
+  // --- 场景 1：旧代际 A 卡在 featureRuntime.initialize 与 update.initialize，HMR 新代际 B 接管并就绪 ---
+  const instA1 = await loadMainRuntimeWithHarness(t, createSharedHarness({ waitFeature: featureGateA, waitUpdate: updateGateA }))
+  const instB1 = await loadMainRuntimeWithHarness(t, createSharedHarness())
+  const router = { push: async () => {} }
+
+  const pendingA1 = instA1.mod.initializeMainRuntime({ router })
+  await new Promise(resolve => setTimeout(resolve, 20))
+
+  // HMR 触发：B 接管并完成全部共享单例初始化
+  const resultB1 = await instB1.mod.initializeMainRuntime({ router })
+  assert.equal(shared.featureActive, true)
+  assert.equal(shared.shortcutsActive, true)
+  assert.equal(shared.updateActive, true)
+  const disposeCountsAfterB1 = {
+    feature: shared.featureDisposeCalls,
+    shortcuts: shared.shortcutsDisposeCalls,
+    update: shared.updateDisposeCalls
+  }
+
+  // 放行旧代际 A1 的滞后异步操作：不得误清 B1 正在运行的共享单例
+  featureGateA.resolve()
+  updateGateA.resolve()
+  const resA1 = await pendingA1
+  assert.equal(resA1.cancelled, true)
+  assert.equal(shared.featureActive, true, '旧代际 A1 滞后返回不得破坏新代际 B1 的 featureRuntime 共享单例')
+  assert.equal(shared.shortcutsActive, true, '旧代际 A1 滞后返回不得破坏新代际 B1 的全局快捷键')
+  assert.equal(shared.updateActive, true, '旧代际 A1 滞后返回不得破坏新代际 B1 的更新监听')
+  assert.equal(shared.featureDisposeCalls, disposeCountsAfterB1.feature)
+  assert.equal(shared.shortcutsDisposeCalls, disposeCountsAfterB1.shortcuts)
+  assert.equal(shared.updateDisposeCalls, disposeCountsAfterB1.update)
+
+  // --- 场景 2：旧代际卡在 initShortcuts()，HMR 新代际接管并就绪，随后旧 initShortcuts() 滞后返回 ---
+  resultB1.dispose()
+  const instA2 = await loadMainRuntimeWithHarness(t, createSharedHarness({ waitShortcuts: shortcutsGateA }))
+  const instB2 = await loadMainRuntimeWithHarness(t, createSharedHarness())
+
+  const pendingA2 = instA2.mod.initializeMainRuntime({ router })
+  await new Promise(resolve => setTimeout(resolve, 20))
+
+  const resultB2 = await instB2.mod.initializeMainRuntime({ router })
+  assert.equal(shared.shortcutsActive, true)
+  const shortcutsDisposeBeforeA2Finish = shared.shortcutsDisposeCalls
+
+  shortcutsGateA.resolve()
+  const resA2 = await pendingA2
+  assert.equal(resA2.cancelled, true)
+  assert.equal(shared.shortcutsActive, true, '旧代际 initShortcuts 滞后返回不得误清新代际全局快捷键')
+  assert.equal(shared.shortcutsDisposeCalls, shortcutsDisposeBeforeA2Finish)
+
+  // --- 场景 3：纯卸载（无新代际接管）时，滞后返回的 initShortcuts 与 update.initialize 仍必须兜底释放 ---
+  resultB2.dispose()
+  const shortcutsGateC = createDeferred()
+  const updateGateC = createDeferred()
+  const instC = await loadMainRuntimeWithHarness(t, createSharedHarness({ waitShortcuts: shortcutsGateC, waitUpdate: updateGateC }))
+
+  const pendingC = instC.mod.initializeMainRuntime({ router })
+  await new Promise(resolve => setTimeout(resolve, 20))
+
+  // 纯卸载：无新代际接管（globalState.activeDispose === null）
+  instC.mod.disposeMainRuntime()
+  const shortcutsDisposeBeforeCFinish = shared.shortcutsDisposeCalls
+  const updateDisposeBeforeCFinish = shared.updateDisposeCalls
+
+  shortcutsGateC.resolve()
+  updateGateC.resolve()
+  const resC = await pendingC
+  assert.equal(resC.cancelled, true)
+  assert.equal(shared.shortcutsActive, false, '纯卸载场景下滞后返回的 initShortcuts 应触发兜底 disposeShortcuts')
+  assert.equal(shared.updateActive, false, '纯卸载场景下滞后返回的 update.initialize 应触发兜底 dispose')
+  assert.equal(shared.shortcutsDisposeCalls, shortcutsDisposeBeforeCFinish + 1)
+  assert.equal(shared.updateDisposeCalls, updateDisposeBeforeCFinish + 1)
+})
+
+test('installFeatureRuntime: disposed 后旧实例在 waitForBackground/waitForAccount 异步边界滞后恢复不再挂载监听器，且重复 dispose 不二次清理共享单例', async (t) => {
+  const realFeatureRuntimePath = path.join(repoRoot, 'src/features/installFeatureRuntime.js').replace(/\\/g, '/')
+  const harnessKey = `__FEATURE_RUNTIME_TEST_HARNESS_${Date.now()}_${Math.random().toString(36).slice(2)}__`
+  const calls = {
+    mapTrackerListen: 0,
+    mapTrackerRefresh: 0,
+    priceListen: 0,
+    priceSync: 0,
+    chaosListen: 0,
+    chaosInit: 0,
+    startupEvents: [],
+    disposeBagAutomation: 0,
+    disposeCombatAssist: 0,
+    disposeMapMechanicRoller: 0,
+    shortcutSyncSets: []
+  }
+
+  globalThis[harnessKey] = {
+    calls,
+    featureStore: {
+      enabledFeatures: [
+        { id: 'map-tracker' },
+        { id: 'price-check' },
+        { id: 'bag' }
+      ],
+      isEnabled: () => true
+    },
+    noopStore: () => ({
+      listen: () => () => {},
+      initializeRuntime: async () => ({ success: true }),
+      stop: async () => ({ success: true }),
+      sync: async () => ({ success: true }),
+      syncRuntime: async () => ({ success: true }),
+      reset: () => {},
+      disconnect: () => {},
+      hideOverlay: async () => {},
+      clearResults: () => {},
+      settings: { enabled: true },
+      automation: { status: 'idle' }
+    }),
+    mapTrackerStore: {
+      listen: () => { calls.mapTrackerListen += 1; return () => {} },
+      refresh: async () => { calls.mapTrackerRefresh += 1 }
+    },
+    priceStore: {
+      settings: { enabled: true },
+      listenOverlay: () => { calls.priceListen += 1; return () => {} },
+      syncRuntime: async () => { calls.priceSync += 1 },
+      refreshStatus: async () => {},
+      clearResults: () => {}
+    },
+    chaosStore: {
+      automation: { status: 'idle' },
+      listenAutomation: () => { calls.chaosListen += 1; return () => {} },
+      initializeRuntime: async () => { calls.chaosInit += 1; return { success: true } },
+      syncRuntime: async () => ({ success: true })
+    }
+  }
+  t.after(() => { delete globalThis[harnessKey] })
+
+  const stubPlugin = {
+    name: 'install-feature-runtime-test-stubs',
+    enforce: 'pre',
+    resolveId(id, importer) {
+      if (id.includes('installFeatureRuntime.js') || id === realFeatureRuntimePath) return null
+      if (!importer || !importer.replace(/\\/g, '/').includes('/src/features/installFeatureRuntime.js')) return null
+      return `\0frstub:${id}`
+    },
+    load(id) {
+      const h = `globalThis[${JSON.stringify(harnessKey)}]`
+      if (id === '\0frstub:@/api/electron.js') return `export const electronApi = { batchCrafting: { onScanRequested: () => () => {} }, script: { stop: async () => ({ success: true }) }, file: { watcher: { stop: async () => {} } }, window: { closeOverlay: async () => ({ success: true }) }, mapTracker: { controlOverlay: async () => ({ success: true }) }, chaosRecipe: { stopAutomation: async () => ({ success: true }), closeOverlay: async () => ({ success: true }) }, combat: { stopPortal: async () => ({ success: true }) }, priceCheck: { closeOverlay: async () => ({ success: true }) } };`
+      if (id === '\0frstub:@/stores/featureModules.js') return `export const useFeatureModulesStore = () => ${h}.featureStore;`
+      if (id === '\0frstub:@/stores/mapTracker.js') return `export const useMapTrackerStore = () => ${h}.mapTrackerStore;`
+      if (id === '\0frstub:@/stores/priceCheck.js') return `export const usePriceCheckStore = () => ${h}.priceStore;`
+      if (id === '\0frstub:@/stores/chaosRecipe.js') return `export const useChaosRecipeStore = () => ${h}.chaosStore;`
+      if (id === '\0frstub:@/utils/bagService.js') return `export const initBagAutomation = async () => ({ success: true }); export const suspendNormalBagRuntime = async () => ({ success: true }); export const disposeBagAutomation = () => { ${h}.calls.disposeBagAutomation += 1; };`
+      if (id === '\0frstub:@/utils/combatService.js') return `export const initCombatAssist = async () => {}; export const stopCombatAssist = async () => ({ success: true }); export const disposeCombatAssist = () => { ${h}.calls.disposeCombatAssist += 1; };`
+      if (id === '\0frstub:@/utils/mapMechanicRollerService.js') return `export const initMapMechanicRoller = async () => {}; export const shutdownMapMechanicRoller = async () => ({ success: true }); export const disposeMapMechanicRoller = () => { ${h}.calls.disposeMapMechanicRoller += 1; };`
+      if (id === '\0frstub:@/utils/scriptService.js') return `export const updateShortcuts = async () => ({ success: true });`
+      if (id === '\0frstub:./featureRuntime.js') return `export const registerFeatureRuntimeAdapter = () => () => {}; export const setFeatureShortcutSynchronizer = (fn) => { ${h}.calls.shortcutSyncSets.push(fn); };`
+      if (id === '\0frstub:@/utils/startupReporter.js') return `export const reportFeatureStartupEvent = (id, status) => { ${h}.calls.startupEvents.push([id, status]); };`
+      if (id === '\0frstub:@/utils/serverContext.js') return `export const currentServer = { id: 'cn', capabilities: {} };`
+      if (id.startsWith('\0frstub:')) {
+        const exportMap = {
+          '@/stores/bag.js': 'useBagStore',
+          '@/stores/batchCrafting.js': 'useBatchCraftingStore',
+          '@/stores/combat.js': 'useCombatStore',
+          '@/stores/mapMechanicRoller.js': 'useMapMechanicRollerStore',
+          '@/stores/junfeng.js': 'useJunfengStore',
+          '@/stores/bestiary.js': 'useBestiaryStore',
+          '@/stores/script.js': 'useScriptStore',
+          '@/stores/stashPickup.js': 'useStashPickupStore',
+          '@/stores/story.js': 'useStoryStore',
+          '@/domains/faustus/faustusStore.js': 'useFaustusStore'
+        }
+        const raw = id.slice('\0frstub:'.length)
+        const fnName = exportMap[raw]
+        if (fnName) return `export const ${fnName} = () => ${h}.noopStore();`
+      }
+      return null
+    }
+  }
+
+  const server = await createServer({
+    configFile: false,
+    root: repoRoot,
+    plugins: [stubPlugin],
+    optimizeDeps: { noDiscovery: true, include: [] },
+    server: { middlewareMode: true, watch: null },
+    appType: 'custom',
+    logLevel: 'silent'
+  })
+  t.after(() => server.close())
+
+  const { installFeatureRuntime } = await server.ssrLoadModule('/src/features/installFeatureRuntime.js')
+  const runtime = installFeatureRuntime({ router: { push: async () => {} } })
+
+  const bgGate = createDeferred()
+  const accountGate = createDeferred()
+  const initPromise = runtime.initialize({
+    waitForBackground: () => bgGate.promise,
+    waitForAccount: () => accountGate.promise
+  })
+  await new Promise(resolve => setImmediate(resolve))
+
+  // 释放旧实例（此时 map-tracker 仍在等 waitForBackground，price-check 与 recipe 仍在等 waitForAccount）
+  runtime.dispose()
+  assert.equal(calls.disposeBagAutomation, 1)
+  assert.equal(calls.disposeCombatAssist, 1)
+  assert.equal(calls.disposeMapMechanicRoller, 1)
+
+  // 放行异步等待：旧实例必须感知 disposed，不得再挂载局部监听或调用共享服务
+  bgGate.resolve()
+  accountGate.resolve()
+  await initPromise
+
+  assert.equal(calls.mapTrackerListen, 0, 'disposed 后旧实例不得在 waitForBackground 后挂载 mapTracker 监听')
+  assert.equal(calls.mapTrackerRefresh, 0)
+  assert.equal(calls.priceListen, 0, 'disposed 后旧实例不得在 waitForAccount 后挂载 priceCheck 监听')
+  assert.equal(calls.priceSync, 0)
+  assert.equal(calls.chaosListen, 0, 'disposed 后旧实例不得在 waitForAccount 后挂载 chaosRecipe 监听')
+  assert.equal(calls.chaosInit, 0)
+
+  // 幂等防护：重复调用旧实例 dispose() 不得二次清理共享单例
+  runtime.dispose()
+  assert.equal(calls.disposeBagAutomation, 1, '重复 dispose 不得二次调用 disposeBagAutomation')
+  assert.equal(calls.disposeCombatAssist, 1, '重复 dispose 不得二次调用 disposeCombatAssist')
+  assert.equal(calls.disposeMapMechanicRoller, 1, '重复 dispose 不得二次调用 disposeMapMechanicRoller')
 })

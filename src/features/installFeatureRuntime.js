@@ -50,8 +50,10 @@ export function installFeatureRuntime({ router }) {
   const junfengConsumers = new Set()
   let junfengListenerDispose = null
   const bagListenerConsumers = new Set()
+  let disposed = false
 
   function useBagListener(id) {
+    if (disposed) return
     bagListenerConsumers.add(id)
   }
   function releaseBagListener(id) {
@@ -63,6 +65,10 @@ export function installFeatureRuntime({ router }) {
   function setFeatureDisposer(id, disposers) {
     disposeFeature(id)
     const list = (Array.isArray(disposers) ? disposers : [disposers]).filter(item => typeof item === 'function')
+    if (disposed) {
+      list.reverse().forEach(dispose => { try { dispose() } catch {} })
+      return
+    }
     featureDisposers.set(id, () => list.reverse().forEach(dispose => { try { dispose() } catch {} }))
   }
   function disposeFeature(id) {
@@ -70,6 +76,7 @@ export function installFeatureRuntime({ router }) {
     featureDisposers.delete(id)
   }
   function useJunfengListener(id) {
+    if (disposed) return
     junfengConsumers.add(id)
     if (!junfengListenerDispose) junfengListenerDispose = junfengStore.listen()
   }
@@ -98,6 +105,7 @@ export function installFeatureRuntime({ router }) {
   }
 
   async function attachItems() {
+    if (disposed) return { success: true }
     if (featureDisposers.has('items')) return { success: true }
     setFeatureDisposer('items', [
       batchStore.listen(),
@@ -108,6 +116,7 @@ export function installFeatureRuntime({ router }) {
     return { success: true }
   }
   async function attachBagLocal() {
+    if (disposed) return { success: true }
     if (!featureDisposers.has('bag')) {
       setFeatureDisposer('bag', [stashStore.listen(), bestiaryStore.listen()])
       useJunfengListener('bag')
@@ -123,27 +132,35 @@ export function installFeatureRuntime({ router }) {
     return failure || { success: true }
   }
   async function attachBagChaosRecipe({ waitForAccount = null } = {}) {
+    if (disposed) return { success: true }
     if (typeof waitForAccount === 'function') await waitForAccount()
-    if (!featureEnabled('bag')) return { success: true }
+    if (disposed || !featureEnabled('bag')) return { success: true }
     if (!featureDisposers.has('bag-chaos-recipe')) {
       setFeatureDisposer('bag-chaos-recipe', chaosStore.listenAutomation())
     }
     return chaosStore.initializeRuntime({ preserveEnabledOnFailure: true })
   }
   async function attachBag() {
+    if (disposed) return { success: true }
     const localResult = await attachBagLocal()
-    if (!successful(localResult)) return localResult
+    if (disposed || !successful(localResult)) return localResult
     // 商店配方恢复依赖官网账号与网络接口，失败时隔离记录而不阻断本地存取模块启用
     void attachBagChaosRecipe().catch(() => {})
     return { success: true }
   }
-  async function attachCombat() { await Promise.all([initCombatAssist(), initMapMechanicRoller()]); return { success: true } }
+  async function attachCombat() {
+    if (disposed) return { success: true }
+    await Promise.all([initCombatAssist(), initMapMechanicRoller()])
+    return { success: true }
+  }
   async function attachPriceCheck() {
+    if (disposed) return { success: true }
     if (!featureDisposers.has('price-check')) setFeatureDisposer('price-check', priceStore.listenOverlay())
     try { await priceStore.syncRuntime({ enabled: priceStore.settings.enabled }); return { success: true } }
     catch (error) { try { await priceStore.refreshStatus() } catch {}; return { success: false, error: error.message } }
   }
   async function attachFaustus() {
+    if (disposed) return { success: true }
     if (!featureDisposers.has('faustus')) {
       setFeatureDisposer('faustus', faustusStore.listen({
         onBatchPreviewReady: () => {
@@ -153,8 +170,14 @@ export function installFeatureRuntime({ router }) {
     }
     return faustusStore.initializeRuntime({ preserveEnabledOnFailure: true, restoreEnabled: true })
   }
-  async function attachMapTracker() { if (!featureDisposers.has('map-tracker')) setFeatureDisposer('map-tracker', mapTrackerStore.listen()); await mapTrackerStore.refresh(); return { success: true } }
+  async function attachMapTracker() {
+    if (disposed) return { success: true }
+    if (!featureDisposers.has('map-tracker')) setFeatureDisposer('map-tracker', mapTrackerStore.listen())
+    await mapTrackerStore.refresh()
+    return { success: true }
+  }
   async function attachStory() {
+    if (disposed) return { success: true }
     if (!featureDisposers.has('story')) {
       setFeatureDisposer('story', [storyStore.listenClientEvents(), storyStore.listenOverlayEvents()])
     }
@@ -237,26 +260,32 @@ export function installFeatureRuntime({ router }) {
   setFeatureShortcutSynchronizer(() => updateShortcuts(null, { rollbackOnFailure: false }))
 
   async function initialize({ waitForBackground = null, waitForAccount = null } = {}) {
+    if (disposed) return []
     const warnings = []
     const tasks = featureStore.enabledFeatures
       .filter(feature => !(currentServer.id === 'international' && currentServer.capabilities[feature.id]?.available === false))
       .map(async feature => {
         const adapter = adapters[feature.id]
-        if (!adapter?.resume) return
+        if (!adapter?.resume || disposed) return
         if (feature.id === 'map-tracker' && typeof waitForBackground === 'function') {
           await waitForBackground()
+          if (disposed) return
         }
         if (feature.id === 'price-check' && typeof waitForAccount === 'function') {
           await waitForAccount()
+          if (disposed) return
         }
+        if (disposed) return
         reportFeatureStartupEvent(feature.id, 'started')
         try {
           const result = feature.id === 'bag'
             ? await attachBagLocal()
             : await adapter.resume()
+          if (disposed) return
           reportFeatureStartupEvent(feature.id, successful(result) ? 'ready' : 'failed')
           if (!successful(result)) warnings.push({ name: feature.id, error: result?.error || '模块恢复失败' })
         } catch (error) {
+          if (disposed) return
           reportFeatureStartupEvent(feature.id, 'failed')
           warnings.push({ name: feature.id, error: error?.message || String(error) })
         }
@@ -265,14 +294,17 @@ export function installFeatureRuntime({ router }) {
     const recipeAvailable = !(currentServer.id === 'international' && currentServer.capabilities.recipe?.available === false)
     if (bagEnabled && recipeAvailable) {
       tasks.push((async () => {
+        if (disposed) return
         if (typeof waitForAccount === 'function') await waitForAccount()
-        if (!featureEnabled('bag')) return
+        if (disposed || !featureEnabled('bag')) return
         reportFeatureStartupEvent('recipe', 'started')
         try {
           const result = await attachBagChaosRecipe()
+          if (disposed) return
           reportFeatureStartupEvent('recipe', successful(result) ? 'ready' : 'failed')
           if (!successful(result)) warnings.push({ name: 'recipe', error: result?.error || '商店配方恢复失败' })
         } catch (error) {
+          if (disposed) return
           reportFeatureStartupEvent('recipe', 'failed')
           warnings.push({ name: 'recipe', error: error?.message || String(error) })
         }
@@ -283,15 +315,18 @@ export function installFeatureRuntime({ router }) {
   }
 
   function dispose() {
-    sanctumStore?.disconnect()
+    const alreadyDisposed = disposed
+    disposed = true
     for (const id of [...featureDisposers.keys()]) disposeFeature(id)
     bagListenerConsumers.clear()
-    disposeBagAutomation()
-    disposeCombatAssist()
-    disposeMapMechanicRoller()
     junfengListenerDispose?.()
     junfengListenerDispose = null
     adapterDisposers.splice(0).forEach(remove => remove())
+    if (alreadyDisposed) return
+    sanctumStore?.disconnect()
+    disposeBagAutomation()
+    disposeCombatAssist()
+    disposeMapMechanicRoller()
     setFeatureShortcutSynchronizer(null)
   }
 
