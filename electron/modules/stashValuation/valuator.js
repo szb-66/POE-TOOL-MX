@@ -6,6 +6,8 @@ import {
   parseBaseItemKey,
   slugifyBaseTypeEn
 } from '../../../shared/stashValuation.js'
+import { findBeastCatalogEntry } from '../../../shared/beastMarketCatalog.js'
+import { mergeCrowdsourcedMaps } from '../cnPriceDb/crowdsourcedPriceProvider.js'
 import { INFLUENCE_LABELS, getValuableBaseMapper } from '../valuableBases/baseMapper.js'
 import { normalizeNameKey, resolveIconUrl } from './priceProvider.js'
 
@@ -21,8 +23,309 @@ const CLUSTER_BASES = new Set([
 ])
 
 const MAP_TIER_PROP_NAMES = Object.freeze(['map tier', '地图阶级', '地圖階級'])
+const AREA_LEVEL_PROP_NAMES = Object.freeze(['area level', '区域等级', '區域等級'])
 const LEVEL_PROP_NAMES = Object.freeze(['level', '等级', '等級'])
 const QUALITY_PROP_NAMES = Object.freeze(['quality', '品质', '品質'])
+
+const BEAST_SERVER_SLUG_OVERRIDES = Object.freeze({
+  Craicic_Croaker: 'craicic-chimeral'
+})
+
+function slugifyCrowdsourcedPart(raw = '') {
+  return String(raw || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/['’]/g, '')
+    .replace(/[^a-zA-Z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .toLowerCase()
+}
+
+function extractIconFilename(iconUrl = '') {
+  const raw = String(iconUrl || '').trim()
+  if (!raw) return ''
+  const noQuery = raw.split(/[?#]/)[0]
+  const last = noQuery.split('/').pop() || ''
+  try {
+    return decodeURIComponent(last).toLowerCase()
+  } catch {
+    return last.toLowerCase()
+  }
+}
+
+const WATCHERS_EYE_NAMES = new Set(["watcher's eye", '守望之眼', '看守之眼'])
+const CORRUPTED_UNID_BLINDBOX_KEYS = new Set(['unid:the-adorned', 'unid:skin-of-the-lords'])
+
+const UNID_BLINDBOX_NAME_TO_KEY = Object.freeze({
+  '崇高愿景': 'unid:sublime-vision',
+  '崇高願景': 'unid:sublime-vision',
+  'sublime vision': 'unid:sublime-vision',
+  '无所遁形': 'unid:impossible-escape',
+  '無所遁形': 'unid:impossible-escape',
+  'impossible escape': 'unid:impossible-escape',
+  '禁断之肉': 'unid:forbidden-flesh',
+  '禁斷之肉': 'unid:forbidden-flesh',
+  '禁忌血肉': 'unid:forbidden-flesh',
+  'forbidden flesh': 'unid:forbidden-flesh',
+  '禁断之火': 'unid:forbidden-flame',
+  '禁斷之火': 'unid:forbidden-flame',
+  '禁忌火焰': 'unid:forbidden-flame',
+  'forbidden flame': 'unid:forbidden-flame',
+  '命运的拘束': 'unid:bound-by-destiny',
+  '命運的拘束': 'unid:bound-by-destiny',
+  'bound by destiny': 'unid:bound-by-destiny',
+  '再造恶意': 'unid:reclaimed-malevolence',
+  '再造惡意': 'unid:reclaimed-malevolence',
+  'reclaimed malevolence': 'unid:reclaimed-malevolence',
+  '禁断的军帽': 'unid:forbidden-shako',
+  '禁斷的軍帽': 'unid:forbidden-shako',
+  'forbidden shako': 'unid:forbidden-shako',
+  '意义的光辉': 'unid:the-light-of-meaning',
+  '意義的光輝': 'unid:the-light-of-meaning',
+  'the light of meaning': 'unid:the-light-of-meaning',
+  '君主之肤': 'unid:skin-of-the-lords',
+  '君主之膚': 'unid:skin-of-the-lords',
+  'skin of the lords': 'unid:skin-of-the-lords',
+  '天神之音': 'unid:voices',
+  'voices': 'unid:voices',
+  '妄想症': 'unid:megalomaniac',
+  'megalomaniac': 'unid:megalomaniac',
+  '浮华': 'unid:the-adorned',
+  '浮華': 'unid:the-adorned',
+  'the adorned': 'unid:the-adorned',
+  '恐惧之平衡': 'unid:the-balance-of-terror',
+  '恐懼之平衡': 'unid:the-balance-of-terror',
+  'the balance of terror': 'unid:the-balance-of-terror',
+  '悖论': 'unid:paradoxica',
+  '悖論': 'unid:paradoxica',
+  'paradoxica': 'unid:paradoxica',
+  '奥尔之兴': 'unid:auls-uprising',
+  '奧爾之興': 'unid:auls-uprising',
+  "aul's uprising": 'unid:auls-uprising',
+  '人格分裂': 'unid:split-personality',
+  'split personality': 'unid:split-personality',
+  '库勒马克藤杖': 'unid:cane-of-kulemak',
+  '庫勒馬克藤杖': 'unid:cane-of-kulemak',
+  'cane of kulemak': 'unid:cane-of-kulemak',
+  '隐逝': 'unid:impresence',
+  '隱逝': 'unid:impresence',
+  'impresence': 'unid:impresence',
+  '泯光寿衣': 'unid:shroud-of-the-lightless',
+  '泯光壽衣': 'unid:shroud-of-the-lightless',
+  'shroud of the lightless': 'unid:shroud-of-the-lightless',
+  '光彩夺目': 'unid:glorious-vanity',
+  '光彩奪目': 'unid:glorious-vanity',
+  'glorious vanity': 'unid:glorious-vanity',
+  '致命的骄傲': 'unid:lethal-pride',
+  '致命的驕傲': 'unid:lethal-pride',
+  'lethal pride': 'unid:lethal-pride',
+  '残酷的约束': 'unid:brutal-restraint',
+  '殘酷的約束': 'unid:brutal-restraint',
+  'brutal restraint': 'unid:brutal-restraint',
+  '好战的信仰': 'unid:militant-faith',
+  '好戰的信仰': 'unid:militant-faith',
+  'militant faith': 'unid:militant-faith',
+  '优雅的狂妄': 'unid:elegant-hubris',
+  '優雅的狂妄': 'unid:elegant-hubris',
+  'elegant hubris': 'unid:elegant-hubris',
+  '英勇悲剧': 'unid:heroic-tragedy',
+  '英勇悲劇': 'unid:heroic-tragedy',
+  'heroic tragedy': 'unid:heroic-tragedy'
+})
+
+// 全游戏 100% 唯一暗金底材（无 icon/name 亦可无歧义定位未鉴定盲盒）
+const UNIQUE_BASE_ONLY_UNID_KEY = Object.freeze({
+  '大型星团珠宝': 'unid:voices',
+  '大型星團珠寶': 'unid:voices',
+  'large cluster jewel': 'unid:voices',
+  '中型星团珠宝': 'unid:megalomaniac',
+  '中型星團珠寶': 'unid:megalomaniac',
+  'medium cluster jewel': 'unid:megalomaniac',
+  '瓦尔细剑': 'unid:paradoxica',
+  '瓦爾細劍': 'unid:paradoxica',
+  'vaal rapier': 'unid:paradoxica'
+})
+
+// 经 GGG CDN 唯一性核验的 icon 文件名 + 必须匹配的底材集合（排除任何碰撞图标，绝不猜错）
+const UNID_ICON_UNIQUE_RULES = Object.freeze({
+  'sublimevision.png': { key: 'unid:sublime-vision', bases: ['三相珠宝', '三相珠寶', 'prismatic jewel'] },
+  'elderjewel.png': { key: 'watchers_eye', bases: ['三相珠宝', '三相珠寶', 'prismatic jewel'] },
+  'mindborepearl.png': { key: 'unid:impossible-escape', bases: ['翠绿珠宝', '翠綠珠寶', 'viridian jewel'] },
+  'puzzlepiecejewel_greattangle.png': { key: 'unid:forbidden-flesh', bases: ['钴蓝珠宝', '鈷藍珠寶', 'cobalt jewel'] },
+  'puzzlepiecejewel_cleansingfire.png': { key: 'unid:forbidden-flame', bases: ['赤红珠宝', '赤紅珠寶', 'crimson jewel'] },
+  'boundbydestiny.png': { key: 'unid:bound-by-destiny', bases: ['三相珠宝', '三相珠寶', 'prismatic jewel'] },
+  'glintingdespaircombined.png': { key: 'unid:reclaimed-malevolence', bases: ['三相珠宝', '三相珠寶', 'prismatic jewel'] },
+  'theepiphany.png': { key: 'unid:forbidden-shako', bases: ['大礼帽', '大禮帽', 'great crown'], disallowReplica: true },
+  'afflictionjewel.png': { key: 'unid:the-light-of-meaning', bases: ['三相珠宝', '三相珠寶', 'prismatic jewel'] },
+  'uniquejewelbase3.png': { key: 'unid:voices', bases: ['大型星团珠宝', '大型星團珠寶', 'large cluster jewel'] },
+  'uniquejewelbase2.png': { key: 'unid:megalomaniac', bases: ['中型星团珠宝', '中型星團珠寶', 'medium cluster jewel'] },
+  'trialmasterjew.png': { key: 'unid:the-adorned', bases: ['赤红珠宝', '赤紅珠寶', 'crimson jewel'], requireCorrupted: true },
+  'unique19.png': { key: 'unid:the-balance-of-terror', bases: ['钴蓝珠宝', '鈷藍珠寶', 'cobalt jewel'] },
+  'assassinationunique2.png': { key: 'unid:paradoxica', bases: ['瓦尔细剑', '瓦爾細劍', 'vaal rapier'], disallowReplica: true },
+  'ahn artifact.png': { key: 'unid:auls-uprising', bases: ['黑曜护身符', '黑曜護身符', 'onyx amulet'] },
+  'uniquejewelbase1.png': { key: 'unid:split-personality', bases: ['赤红珠宝', '赤紅珠寶', 'crimson jewel'] },
+  'catarinastaff.png': { key: 'unid:cane-of-kulemak', bases: ['蛇纹长杖', '蛇紋長杖', 'serpentine staff'] },
+  'elderchaos.png': { key: 'unid:impresence', bases: ['黑曜护身符', '黑曜護身符', 'onyx amulet'] },
+  'eldercold.png': { key: 'unid:impresence', bases: ['黑曜护身符', '黑曜護身符', 'onyx amulet'] },
+  'elderfire.png': { key: 'unid:impresence', bases: ['黑曜护身符', '黑曜護身符', 'onyx amulet'] },
+  'elderlightning.png': { key: 'unid:impresence', bases: ['黑曜护身符', '黑曜護身符', 'onyx amulet'] },
+  'elderphysical.png': { key: 'unid:impresence', bases: ['黑曜护身符', '黑曜護身符', 'onyx amulet'] },
+  'abyssbody.png': { key: 'unid:shroud-of-the-lightless', bases: ['禁礼之甲', '禁禮之甲', 'carnal armour'], disallowReplica: true },
+  'vaalcivilization.png': { key: 'unid:glorious-vanity', bases: ['永恒珠宝', '永恆珠寶', 'timeless jewel'] },
+  'karuicivilization.png': { key: 'unid:lethal-pride', bases: ['永恒珠宝', '永恆珠寶', 'timeless jewel'] },
+  'marakethcivilization.png': { key: 'unid:brutal-restraint', bases: ['永恒珠宝', '永恆珠寶', 'timeless jewel'] },
+  'templarcivilization.png': { key: 'unid:militant-faith', bases: ['永恒珠宝', '永恆珠寶', 'timeless jewel'] },
+  'eternalempirecivilization.png': { key: 'unid:elegant-hubris', bases: ['永恒珠宝', '永恆珠寶', 'timeless jewel'] },
+  'expeditoncivilization.png': { key: 'unid:heroic-tragedy', bases: ['永恒珠宝', '永恆珠寶', 'timeless jewel'] }
+})
+
+const T17_MAP_NAME_TO_KEY = Object.freeze({
+  '堡垒': 'map:fortress',
+  '堡壘': 'map:fortress',
+  'fortress': 'map:fortress',
+  'fortress map': 'map:fortress',
+  '灵祭塔庙': 'map:ziggurat',
+  '靈祭塔廟': 'map:ziggurat',
+  'ziggurat': 'map:ziggurat',
+  'ziggurat map': 'map:ziggurat',
+  '憎恶': 'map:abomination',
+  '憎惡': 'map:abomination',
+  'abomination': 'map:abomination',
+  'abomination map': 'map:abomination',
+  '城塞': 'map:citadel',
+  'citadel': 'map:citadel',
+  'citadel map': 'map:citadel',
+  '圣殿': 'map:sanctuary',
+  '聖殿': 'map:sanctuary',
+  'sanctuary': 'map:sanctuary',
+  'sanctuary map': 'map:sanctuary',
+  '梦魇地图': 'map:nightmare',
+  '夢魘地圖': 'map:nightmare',
+  'nightmare map': 'map:nightmare'
+})
+
+const T17_SHARED_CROWDSOURCED_KEYS = Object.freeze([
+  'map:fortress',
+  'map:ziggurat',
+  'map:abomination',
+  'map:citadel',
+  'map:sanctuary',
+  'map:nightmare'
+])
+
+const LOGBOOK_FACTION_RULES = Object.freeze([
+  { id: 'mercenaries', label: '黑镰佣兵', pattern: /黑镰佣兵|黑鐮傭兵|black scythe mercenaries|mercenaries/i },
+  { id: 'knights', label: '烈日骑士', pattern: /烈日骑士|烈日騎士|knights of the sun|knights/i },
+  { id: 'druids', label: '裂环祭司', pattern: /裂环祭司|裂環祭司|druids of the broken circle|druids/i }
+])
+
+const GEM_VARIANT_KEY_RE = /^gem:([a-z0-9-]+):l(\d+):q(\d+):c([01])(?::d(alt_[xyz]))?$/i
+
+function formatCrowdsourcedValuatorEntry(raw, fallbackCategory = 'other') {
+  if (!raw || typeof raw !== 'object') return null
+  const chaosValue = Number(raw.chaosValue ?? raw.chaos)
+  if (!Number.isFinite(chaosValue) || !(chaosValue > 0)) return null
+  const conf = String(raw.confidence || 'crowdsourced').trim().toLowerCase()
+  return {
+    name: String(raw.nameZh || raw.nameEn || raw.itemKey || '').trim(),
+    engname: String(raw.nameEn || '').trim(),
+    baseType: String(raw.nameZh || raw.nameEn || '').trim(),
+    category: String(raw.category || fallbackCategory || 'other').trim() || fallbackCategory,
+    chaosValue: Number(chaosValue.toFixed(4)),
+    change7d: null,
+    icon: resolveIconUrl(raw.icon || ''),
+    detailsId: String(raw.itemKey || ''),
+    listingCount: Number.isFinite(Number(raw.sellerCount))
+      ? Number(raw.sellerCount)
+      : (Number.isFinite(Number(raw.reporterCount)) ? Number(raw.reporterCount) : null),
+    lowConfidence: conf === 'single_reporter' || conf === 'low',
+    lastObservedAt: String(raw.updatedAt || '').trim(),
+    source: 'cn-price-db:crowdsourced'
+  }
+}
+
+function parseEntryTimestampMs(entry) {
+  const raw = String(entry?.lastObservedAt || entry?.updatedAt || '').trim()
+  if (!raw) return 0
+  const parsed = Date.parse(raw)
+  return Number.isFinite(parsed) ? parsed : 0
+}
+
+/**
+ * 严格判定 Stash API / 刷图事件中的未鉴定暗金是否可 100% 唯一映射到具体盲盒键。
+ * 绝不猜错：无明确名称、非唯一底材、或 icon 不在无碰撞规则表内时一律返回 null。
+ */
+export function resolveUnidentifiedUniqueBlindboxKey(item = {}) {
+  const corrupted = Boolean(item.corrupted)
+  const isReplica = Boolean(item.replica)
+  const ilvl = Math.trunc(Number(item.ilvl) || 0)
+  const nameKey = normalizeNameKey(item.name)
+  const baseKey = normalizeNameKey(item.baseType || item.typeLine)
+
+  // 1. 若明确带有暗金名称（且不等于底材），直接按名称表精确映射
+  if (nameKey && nameKey !== baseKey) {
+    if (WATCHERS_EYE_NAMES.has(nameKey)) {
+      if (corrupted) return null
+      if (ilvl === 85) return 'unid:watchers-eye-ilvl85'
+      if (ilvl >= 86) return 'unid:watchers-eye-ilvl86'
+      return null
+    }
+    const byName = UNID_BLINDBOX_NAME_TO_KEY[nameKey]
+    if (byName) {
+      if (CORRUPTED_UNID_BLINDBOX_KEYS.has(byName)) {
+        return corrupted ? byName : null
+      }
+      return corrupted ? null : byName
+    }
+  }
+
+  // 2. Stash API 未鉴定暗金 name 通常为空：通过 100% 唯一 icon 文件名 + 底材 + !replica 交叉校验
+  const iconFile = extractIconFilename(item.icon)
+  if (iconFile && UNID_ICON_UNIQUE_RULES[iconFile]) {
+    const rule = UNID_ICON_UNIQUE_RULES[iconFile]
+    if (rule.disallowReplica && isReplica) return null
+    if (!baseKey || !rule.bases.includes(baseKey)) return null
+    if (rule.key === 'watchers_eye') {
+      if (corrupted) return null
+      if (ilvl === 85) return 'unid:watchers-eye-ilvl85'
+      if (ilvl >= 86) return 'unid:watchers-eye-ilvl86'
+      return null
+    }
+    if (rule.requireCorrupted) {
+      return corrupted ? rule.key : null
+    }
+    return corrupted ? null : rule.key
+  }
+
+  // 3. 100% 全游戏唯一暗金底材（大型星团珠宝 / 中型星团珠宝 / 非仿品瓦尔细剑）
+  if (!corrupted && !isReplica && baseKey && UNIQUE_BASE_ONLY_UNID_KEY[baseKey]) {
+    return UNIQUE_BASE_ONLY_UNID_KEY[baseKey]
+  }
+
+  return null
+}
+
+function matchCrowdsourcedUniqueByPrefix(crowdsourcedByKey, { prefix = 'unique:', name = '', baseType = '' } = {}) {
+  if (!crowdsourcedByKey || typeof crowdsourcedByKey !== 'object') return null
+  const nameKey = normalizeNameKey(name)
+  const slug = slugifyCrowdsourcedPart(name)
+  if (slug && crowdsourcedByKey[`${prefix}${slug}`]) {
+    const raw = crowdsourcedByKey[`${prefix}${slug}`]
+    const entry = formatCrowdsourcedValuatorEntry(raw, 'unique')
+    if (entry) return { itemKey: raw.itemKey || `${prefix}${slug}`, entry }
+  }
+  if (!nameKey) return null
+  for (const [key, raw] of Object.entries(crowdsourcedByKey)) {
+    if (!key.startsWith(prefix)) continue
+    const zh = normalizeNameKey(raw?.nameZh)
+    const en = normalizeNameKey(raw?.nameEn)
+    if (zh === nameKey || en === nameKey) {
+      const entry = formatCrowdsourcedValuatorEntry(raw, 'unique')
+      if (entry) return { itemKey: raw.itemKey || key, entry }
+    }
+  }
+  return null
+}
 
 function readPropertyNumber(properties, targetNames) {
   if (!Array.isArray(properties)) return null
@@ -60,8 +363,26 @@ function pickConservativeCandidate(candidates) {
   return sorted[0]
 }
 
-function matchUniqueItem(item, catalog) {
+function matchUniqueItem(item, catalog, crowdsourcedByKey = null) {
   if (!item.identified) {
+    const unidKey = resolveUnidentifiedUniqueBlindboxKey(item)
+    const crowdHit = unidKey && crowdsourcedByKey
+      ? formatCrowdsourcedValuatorEntry(crowdsourcedByKey[unidKey], 'unique')
+      : null
+    if (unidKey && crowdHit) {
+      const ilvlNote = unidKey.endsWith('-ilvl85')
+        ? '未鉴定盲盒 · ilvl 85'
+        : (unidKey.endsWith('-ilvl86') ? '未鉴定盲盒 · ilvl 86+' : '未鉴定盲盒')
+      return {
+        matched: true,
+        entry: crowdHit,
+        category: 'unique',
+        confidence: 'estimated',
+        valuationKey: unidKey,
+        displayName: crowdHit.name || item.name || item.baseType || item.typeLine,
+        displayVariant: ilvlNote
+      }
+    }
     return {
       matched: false,
       category: 'unique',
@@ -78,7 +399,7 @@ function matchUniqueItem(item, catalog) {
   const isMap = baseKey.includes('map') || baseKey.includes('地图') || baseKey.includes('地圖') || mapTier !== null
 
   if (isMap) {
-    const mapCandidates = catalog.indexes.uniqueMaps?.[nameKey] || []
+    const mapCandidates = catalog.indexes?.uniqueMaps?.[nameKey] || []
     if (mapCandidates.length > 0) {
       const tierFiltered = mapTier !== null
         ? mapCandidates.filter((entry) => entry.mapTier == null || entry.mapTier === mapTier)
@@ -97,6 +418,24 @@ function matchUniqueItem(item, catalog) {
       }
     }
     const corrupted = Boolean(item.corrupted)
+    if (!corrupted && crowdsourcedByKey) {
+      const crowdMapHit = matchCrowdsourcedUniqueByPrefix(crowdsourcedByKey, {
+        prefix: 'unique_map:',
+        name: item.name,
+        baseType: item.baseType || item.typeLine
+      })
+      if (crowdMapHit) {
+        return {
+          matched: true,
+          entry: crowdMapHit.entry,
+          category: 'map',
+          confidence: 'estimated',
+          valuationKey: crowdMapHit.itemKey,
+          displayName: item.name || crowdMapHit.entry.name,
+          displayVariant: item.baseType || ''
+        }
+      }
+    }
     return {
       matched: false,
       category: 'map',
@@ -115,12 +454,38 @@ function matchUniqueItem(item, catalog) {
     }
   }
 
-  const rawCandidates = catalog.indexes.uniques?.[`${nameKey}::${baseKey}`]
-    || catalog.indexes.uniques?.[nameKey]
-    || []
-
   const links = linkBucket(item.maxLinks)
   const corrupted = Boolean(item.corrupted)
+
+  // 6L 未腐化暗金优先匹配 unique6l:<slug> 众包实价
+  if (links >= 6 && !corrupted && crowdsourcedByKey) {
+    const crowd6L = matchCrowdsourcedUniqueByPrefix(crowdsourcedByKey, {
+      prefix: 'unique6l:',
+      name: item.name,
+      baseType: item.baseType || item.typeLine
+    })
+    if (crowd6L) {
+      const variantParts = [
+        item.baseType && item.baseType !== item.name ? item.baseType : '',
+        '6L',
+        item.isRelic ? '烫金' : ''
+      ].filter(Boolean)
+      return {
+        matched: true,
+        entry: crowd6L.entry,
+        category: 'unique',
+        confidence: 'estimated',
+        valuationKey: crowd6L.itemKey,
+        displayName: item.name || crowd6L.entry.name,
+        displayVariant: variantParts.join(' · ')
+      }
+    }
+  }
+
+  const rawCandidates = catalog.indexes?.uniques?.[`${nameKey}::${baseKey}`]
+    || catalog.indexes?.uniques?.[nameKey]
+    || []
+
   const unpricedUniqueVariant = [
     item.baseType && item.name && item.baseType !== item.name ? item.baseType : '',
     links >= 5 ? `${links}L` : '',
@@ -137,7 +502,30 @@ function matchUniqueItem(item, catalog) {
       }
     : null
 
+  const crowdUnique = (!corrupted && links < 5 && crowdsourcedByKey)
+    ? matchCrowdsourcedUniqueByPrefix(crowdsourcedByKey, {
+        prefix: 'unique:',
+        name: item.name,
+        baseType: item.baseType || item.typeLine
+      })
+    : null
+
   if (!rawCandidates.length) {
+    if (crowdUnique) {
+      const variantParts = [
+        item.baseType && item.baseType !== item.name ? item.baseType : '',
+        item.isRelic ? '烫金' : ''
+      ].filter(Boolean)
+      return {
+        matched: true,
+        entry: crowdUnique.entry,
+        category: 'unique',
+        confidence: 'estimated',
+        valuationKey: crowdUnique.itemKey,
+        displayName: item.name || crowdUnique.entry.name,
+        displayVariant: variantParts.join(' · ')
+      }
+    }
     return {
       matched: false,
       category: 'unique',
@@ -156,6 +544,17 @@ function matchUniqueItem(item, catalog) {
   const picked = pickConservativeCandidate(effectivePool.length > 0 ? effectivePool : rawCandidates)
 
   if (!picked) {
+    if (crowdUnique) {
+      return {
+        matched: true,
+        entry: crowdUnique.entry,
+        category: 'unique',
+        confidence: 'estimated',
+        valuationKey: crowdUnique.itemKey,
+        displayName: item.name || crowdUnique.entry.name,
+        displayVariant: item.baseType && item.baseType !== item.name ? item.baseType : ''
+      }
+    }
     return {
       matched: false,
       category: 'unique',
@@ -185,7 +584,66 @@ function matchUniqueItem(item, catalog) {
   }
 }
 
-function matchSkillGem(item, catalog) {
+function stripGemDisplayQualifier(raw = '') {
+  return String(raw || '')
+    .replace(/[（(]\s*(?:Lv\s*\d+|\d+\s*级|\d+\s*級|\d+\/\d+[^）)]*)\s*[）)]/gi, '')
+    .trim()
+}
+
+function matchCrowdsourcedSkillGem(item, crowdsourcedByKey, { gemName, nameKey, level, quality, corrupted }) {
+  if (!crowdsourcedByKey || typeof crowdsourcedByKey !== 'object') return null
+  const slug = slugifyCrowdsourcedPart(gemName)
+  for (const [key, raw] of Object.entries(crowdsourcedByKey)) {
+    if (!raw || typeof raw !== 'object') continue
+    if (key.startsWith('gem1:')) {
+      if (level !== 1 || corrupted) continue
+      const entrySlug = key.slice(5).toLowerCase()
+      const zh = normalizeNameKey(raw.nameZh)
+      const zhStripped = normalizeNameKey(stripGemDisplayQualifier(raw.nameZh))
+      const en = normalizeNameKey(raw.nameEn)
+      const enStripped = normalizeNameKey(stripGemDisplayQualifier(raw.nameEn))
+      if (
+        (slug && entrySlug === slug)
+        || (zh && zh === nameKey)
+        || (zhStripped && zhStripped === nameKey)
+        || (en && en === nameKey)
+        || (enStripped && enStripped === nameKey)
+      ) {
+        const entry = formatCrowdsourcedValuatorEntry(raw, 'gem')
+        if (entry) return { itemKey: raw.itemKey || key, entry }
+      }
+      continue
+    }
+    const m = key.match(GEM_VARIANT_KEY_RE)
+    if (!m) continue
+    const [, entrySlug, lvStr, qStr, cStr, entryDisc] = m
+    const entryLevel = Number(lvStr)
+    const entryQuality = Number(qStr)
+    const entryCorrupted = cStr === '1'
+    if (entryCorrupted !== corrupted || entryLevel !== level) continue
+
+    const zh = normalizeNameKey(raw.nameZh)
+    const zhStripped = normalizeNameKey(stripGemDisplayQualifier(raw.nameZh))
+    const en = normalizeNameKey(raw.nameEn)
+    const enStripped = normalizeNameKey(stripGemDisplayQualifier(raw.nameEn))
+    // 转质宝石（带 discriminator）严禁仅靠裸底材 slug 命中，必须完整展示名（zh/en）一致
+    const nameMatched = entryDisc
+      ? ((zh && zh === nameKey) || (zhStripped && zhStripped === nameKey) || (en && en === nameKey) || (enStripped && enStripped === nameKey))
+      : ((slug && entrySlug.toLowerCase() === slug) || (zh && zh === nameKey) || (zhStripped && zhStripped === nameKey) || (en && en === nameKey) || (enStripped && enStripped === nameKey))
+    if (!nameMatched) continue
+
+    const qualityMatched = entryQuality === quality
+      || (entryQuality === 0 && (quality === 0 || entryLevel <= 5))
+      || (entryQuality === 20 && quality >= 20 && quality < 23)
+    if (!qualityMatched) continue
+
+    const entry = formatCrowdsourcedValuatorEntry(raw, 'gem')
+    if (entry) return { itemKey: raw.itemKey || key, entry }
+  }
+  return null
+}
+
+function matchSkillGem(item, catalog, crowdsourcedByKey = null) {
   const gemName = item.baseType || item.typeLine || item.name
   const nameKey = normalizeNameKey(gemName)
   const level = readPropertyNumber(item.properties, LEVEL_PROP_NAMES) ?? 1
@@ -193,8 +651,27 @@ function matchSkillGem(item, catalog) {
   const corrupted = Boolean(item.corrupted)
   const variantLabel = `${level}/${quality}${corrupted ? 'c' : ''}`
 
-  const candidates = catalog.indexes.gems?.[nameKey] || []
+  const crowdHit = matchCrowdsourcedSkillGem(item, crowdsourcedByKey, {
+    gemName,
+    nameKey,
+    level,
+    quality,
+    corrupted
+  })
+
+  const candidates = catalog.indexes?.gems?.[nameKey] || []
   if (!candidates.length) {
+    if (crowdHit) {
+      return {
+        matched: true,
+        entry: crowdHit.entry,
+        category: 'gem',
+        confidence: 'estimated',
+        valuationKey: crowdHit.itemKey,
+        displayName: gemName,
+        displayVariant: variantLabel
+      }
+    }
     return {
       matched: false,
       category: 'gem',
@@ -227,6 +704,18 @@ function matchSkillGem(item, catalog) {
   )
   let picked = exact || null
 
+  if (!picked && crowdHit) {
+    return {
+      matched: true,
+      entry: crowdHit.entry,
+      category: 'gem',
+      confidence: 'estimated',
+      valuationKey: crowdHit.itemKey,
+      displayName: gemName,
+      displayVariant: variantLabel
+    }
+  }
+
   if (!picked) {
     const eligible = searchPool.filter(
       (entry) => (entry.gemLevel || 1) <= level && (entry.gemQuality || 0) <= quality
@@ -254,6 +743,18 @@ function matchSkillGem(item, catalog) {
     picked = sorted[0]
   }
 
+  if (crowdHit && picked && parseEntryTimestampMs(crowdHit.entry) > parseEntryTimestampMs(picked)) {
+    return {
+      matched: true,
+      entry: crowdHit.entry,
+      category: 'gem',
+      confidence: 'estimated',
+      valuationKey: crowdHit.itemKey,
+      displayName: gemName,
+      displayVariant: variantLabel
+    }
+  }
+
   return {
     matched: Boolean(picked),
     entry: picked,
@@ -265,9 +766,53 @@ function matchSkillGem(item, catalog) {
   }
 }
 
-function matchMapItem(item, catalog) {
+function matchMapItem(item, catalog, crowdsourcedByKey = null) {
   const tier = readPropertyNumber(item.properties, MAP_TIER_PROP_NAMES)
-  if (tier === null) return null
+  const baseKey = normalizeNameKey(item.baseType || item.typeLine)
+  const typeKey = normalizeNameKey(item.typeLine)
+  const nameKey = normalizeNameKey(item.name)
+
+  // 3.30 无阶级 T17 梦魇地图（tier === null）
+  if (tier === null) {
+    const t17Keys = [baseKey, typeKey, nameKey].filter(Boolean)
+    let specificKey = ''
+    let isT17 = false
+    for (const k of t17Keys) {
+      const mapped = T17_MAP_NAME_TO_KEY[k]
+      if (mapped) {
+        isT17 = true
+        if (mapped !== 'map:nightmare' && !specificKey) specificKey = mapped
+      }
+    }
+    if (!isT17) return null
+    if (!item.corrupted && crowdsourcedByKey) {
+      const probeOrder = specificKey
+        ? [specificKey, ...T17_SHARED_CROWDSOURCED_KEYS.filter((k) => k !== specificKey)]
+        : T17_SHARED_CROWDSOURCED_KEYS
+      for (const candidateKey of probeOrder) {
+        const crowdEntry = formatCrowdsourcedValuatorEntry(crowdsourcedByKey[candidateKey], 'map')
+        if (crowdEntry) {
+          return {
+            matched: true,
+            entry: crowdEntry,
+            category: 'map',
+            confidence: 'estimated',
+            valuationKey: candidateKey,
+            displayName: item.baseType || item.typeLine || crowdEntry.name,
+            displayVariant: 'T17'
+          }
+        }
+      }
+    }
+    return {
+      matched: false,
+      category: 'map',
+      valuationKey: `unpriced:map:${baseKey}:t17:c${item.corrupted ? 1 : 0}`,
+      displayName: item.baseType || item.typeLine || 'Nightmare Map',
+      displayVariant: ['T17', item.corrupted ? '已腐化' : ''].filter(Boolean).join(' · '),
+      unpricedReason: '价格库暂无 T17 梦魇地图报价'
+    }
+  }
 
   const typeText = `${item.typeLine || ''} ${item.baseType || ''}`.trim()
   const lowered = typeText.toLowerCase()
@@ -281,7 +826,13 @@ function matchMapItem(item, catalog) {
   const blightType = isBlightRavaged ? 'blight-ravaged' : (isBlighted ? 'blighted' : 'normal')
 
   if (isBlightRavaged) {
-    const entry = catalog.indexes.blightedRavagedMaps?.[String(tier)]
+    const crowdEntry = (!item.corrupted && crowdsourcedByKey)
+      ? formatCrowdsourcedValuatorEntry(crowdsourcedByKey[`map:blight-ravaged:t${tier}`], 'map')
+      : null
+    const indexEntry = catalog.indexes?.blightedRavagedMaps?.[String(tier)] || null
+    const entry = crowdEntry && (!indexEntry || parseEntryTimestampMs(crowdEntry) >= parseEntryTimestampMs(indexEntry))
+      ? crowdEntry
+      : indexEntry
     if (entry) {
       return {
         matched: true,
@@ -296,7 +847,13 @@ function matchMapItem(item, catalog) {
   }
 
   if (isBlighted) {
-    const entry = catalog.indexes.blightedMaps?.[String(tier)]
+    const crowdEntry = (!item.corrupted && crowdsourcedByKey)
+      ? formatCrowdsourcedValuatorEntry(crowdsourcedByKey[`map:blighted:t${tier}`], 'map')
+      : null
+    const indexEntry = catalog.indexes?.blightedMaps?.[String(tier)] || null
+    const entry = crowdEntry && (!indexEntry || parseEntryTimestampMs(crowdEntry) >= parseEntryTimestampMs(indexEntry))
+      ? crowdEntry
+      : indexEntry
     if (entry) {
       return {
         matched: true,
@@ -310,8 +867,7 @@ function matchMapItem(item, catalog) {
     }
   }
 
-  const baseKey = normalizeNameKey(item.baseType || item.typeLine)
-  const candidates = catalog.indexes.maps?.[baseKey] || []
+  const candidates = catalog.indexes?.maps?.[baseKey] || []
   if (candidates.length > 0) {
     const tierFiltered = candidates.filter((entry) => entry.mapTier == null || entry.mapTier === tier)
     const picked = pickConservativeCandidate(tierFiltered.length > 0 ? tierFiltered : candidates)
@@ -347,6 +903,177 @@ function matchMapItem(item, catalog) {
       corrupted
     } : null
   }
+}
+
+function matchCapturedBeastItem(item, catalog, crowdsourcedByKey = null) {
+  const nameCandidates = [item.baseType, item.typeLine, item.name].filter(Boolean)
+  let beastEntry = null
+  for (const cand of nameCandidates) {
+    const found = findBeastCatalogEntry(cand)
+    if (found) {
+      beastEntry = found
+      break
+    }
+  }
+  const descrText = String(item.descrText || '')
+  const isBeastByDescr = /bestiary|猎魔笔记|魔物园|狩獵誌/i.test(descrText)
+  if (!beastEntry && !isBeastByDescr) return null
+
+  const candidateKeys = []
+  const addKey = (k) => {
+    const clean = String(k || '').trim()
+    if (clean && !candidateKeys.includes(clean)) candidateKeys.push(clean)
+  }
+  if (beastEntry) {
+    const overrideSlug = BEAST_SERVER_SLUG_OVERRIDES[beastEntry.id]
+    if (overrideSlug) addKey(`beast:${overrideSlug}`)
+    const slugId = slugifyCrowdsourcedPart(beastEntry.id)
+    if (slugId) addKey(`beast:${slugId}`)
+    const slugEn = slugifyCrowdsourcedPart(beastEntry.enName)
+    if (slugEn) addKey(`beast:${slugEn}`)
+    addKey(`beast:${beastEntry.id}`)
+    addKey(`beast:${String(beastEntry.id).toLowerCase()}`)
+    addKey(`exact:beast:${beastEntry.cnName}`)
+    addKey(`exact:invitation:${beastEntry.cnName}`)
+  }
+  for (const cand of nameCandidates) {
+    const slug = slugifyCrowdsourcedPart(cand)
+    if (slug) addKey(`beast:${slug}`)
+  }
+
+  if (crowdsourcedByKey && typeof crowdsourcedByKey === 'object') {
+    for (const key of candidateKeys) {
+      const raw = crowdsourcedByKey[key] || crowdsourcedByKey[key.toLowerCase()]
+      const entry = formatCrowdsourcedValuatorEntry(raw, 'beast')
+      if (entry) {
+        return {
+          matched: true,
+          entry,
+          category: 'beast',
+          confidence: 'exact',
+          valuationKey: raw.itemKey || key,
+          displayName: beastEntry ? (catalog?.provider === 'poe.ninja' ? beastEntry.enName : beastEntry.cnName) : (entry.name || nameCandidates[0]),
+          displayVariant: ''
+        }
+      }
+    }
+    const normalizedSet = new Set(nameCandidates.map((c) => normalizeNameKey(c)))
+    if (beastEntry) {
+      normalizedSet.add(normalizeNameKey(beastEntry.cnName))
+      normalizedSet.add(normalizeNameKey(beastEntry.enName))
+    }
+    for (const [key, raw] of Object.entries(crowdsourcedByKey)) {
+      const keyLower = key.toLowerCase()
+      if (!keyLower.startsWith('beast:') && raw?.kind !== 'beast' && raw?.category !== 'beast') continue
+      const zh = normalizeNameKey(raw?.nameZh)
+      const en = normalizeNameKey(raw?.nameEn)
+      if ((zh && normalizedSet.has(zh)) || (en && normalizedSet.has(en))) {
+        const entry = formatCrowdsourcedValuatorEntry(raw, 'beast')
+        if (entry) {
+          return {
+            matched: true,
+            entry,
+            category: 'beast',
+            confidence: 'exact',
+            valuationKey: raw.itemKey || key,
+            displayName: beastEntry ? (catalog?.provider === 'poe.ninja' ? beastEntry.enName : beastEntry.cnName) : (entry.name || nameCandidates[0]),
+            displayVariant: ''
+          }
+        }
+      }
+    }
+  }
+
+  const exactMap = catalog.indexes?.exactByName || {}
+  const exactLookup = [...nameCandidates]
+  if (beastEntry) exactLookup.push(beastEntry.cnName, beastEntry.enName)
+  for (const cand of exactLookup) {
+    const exact = exactMap[normalizeNameKey(cand)]
+    if (exact && exact.source !== 'cn-price-db:currency' && Number(exact.chaosValue) > 0) {
+      return {
+        matched: true,
+        entry: exact,
+        category: 'beast',
+        confidence: 'exact',
+        valuationKey: `exact:${normalizeNameKey(exact.name)}`,
+        displayName: exact.name,
+        displayVariant: ''
+      }
+    }
+  }
+
+  return null
+}
+
+function matchCrowdsourcedSpecialItem(item, crowdsourcedByKey = null) {
+  if (!crowdsourcedByKey || typeof crowdsourcedByKey !== 'object') return null
+  if (item.corrupted) return null
+
+  const baseKey = normalizeNameKey(item.baseType || item.typeLine)
+  const areaLevel = readPropertyNumber(item.properties, AREA_LEVEL_PROP_NAMES)
+    ?? (Number(item.areaLevel) > 0 ? Math.trunc(Number(item.areaLevel)) : null)
+    ?? (Number(item.ilvl) > 0 ? Math.trunc(Number(item.ilvl)) : null)
+
+  // 83+ 禁域典籍
+  if (baseKey === '禁域典籍' || baseKey === 'forbidden tome') {
+    if (areaLevel === null || areaLevel < 83) return null
+    const raw = crowdsourcedByKey['sanctum:forbidden-tome:83']
+    const entry = formatCrowdsourcedValuatorEntry(raw, 'seasonal')
+    if (!entry) return null
+    return {
+      matched: true,
+      entry,
+      category: 'seasonal',
+      confidence: 'estimated',
+      valuationKey: 'sanctum:forbidden-tome:83',
+      displayName: item.baseType || item.typeLine || entry.name,
+      displayVariant: `Lv${areaLevel}`
+    }
+  }
+
+  // 83+ 先祖秘藏日志
+  if (baseKey === '先祖秘藏日志' || baseKey === '探险日志' || baseKey === 'expedition logbook') {
+    if (areaLevel === null || areaLevel < 83) return null
+    const textParts = []
+    if (Array.isArray(item.logbookMods)) {
+      for (const mod of item.logbookMods) {
+        if (mod?.faction?.id) textParts.push(String(mod.faction.id))
+        if (mod?.faction?.name) textParts.push(String(mod.faction.name))
+      }
+    }
+    if (Array.isArray(item.factions)) {
+      for (const f of item.factions) textParts.push(String(f || ''))
+    }
+    for (const prop of Array.isArray(item.properties) ? item.properties : []) {
+      textParts.push(String(prop?.name || ''), ...(Array.isArray(prop?.values) ? prop.values.map(String) : []))
+    }
+    for (const line of [...(item.implicitMods || []), ...(item.explicitMods || [])]) {
+      textParts.push(String(line || ''))
+    }
+    const combinedText = textParts.join('\n')
+    let best = null
+    for (const rule of LOGBOOK_FACTION_RULES) {
+      if (!rule.pattern.test(combinedText)) continue
+      const key = `logbook:83:${rule.id}`
+      const raw = crowdsourcedByKey[key]
+      const entry = formatCrowdsourcedValuatorEntry(raw, 'seasonal')
+      if (entry && (!best || entry.chaosValue > best.entry.chaosValue)) {
+        best = { key, entry, label: rule.label }
+      }
+    }
+    if (!best) return null
+    return {
+      matched: true,
+      entry: best.entry,
+      category: 'seasonal',
+      confidence: 'estimated',
+      valuationKey: best.key,
+      displayName: `${item.baseType || item.typeLine || '先祖秘藏日志'} · ${best.label}`,
+      displayVariant: `Lv${areaLevel}`
+    }
+  }
+
+  return null
 }
 
 function matchClusterJewel(item, catalog) {
@@ -722,6 +1449,13 @@ function matchBaseItem(item, baseContext) {
 
 export function matchSingleItem(item, catalog, options = null) {
   const exactMap = catalog.indexes?.exactByName || {}
+  const mergedCrowdsourcedByKey = options?.crowdsourcedByKey
+    ? mergeCrowdsourcedMaps(catalog?.crowdsourcedByKey || {}, options.crowdsourcedByKey)
+    : (catalog?.crowdsourcedByKey && typeof catalog.crowdsourcedByKey === 'object' ? catalog.crowdsourcedByKey : null)
+
+  // 0. 已捕获红兽（可能为 frameType 3 传奇或 2 稀有，优先于普通暗金/非标分支）
+  const beastResult = matchCapturedBeastItem(item, catalog, mergedCrowdsourcedByKey)
+  if (beastResult) return beastResult
 
   // 1. 优先尝试精确标准化物品（通货/精华/碎片/圣甲虫/命运卡/化石/圣油/雾玉/纹身/预兆/邀请/野兽等）
   const nameCandidates = [item.baseType, item.typeLine, item.name].filter(Boolean)
@@ -742,19 +1476,23 @@ export function matchSingleItem(item, catalog, options = null) {
     }
   }
 
-  // 2. 暗金装备 / 烫金暗金
+  // 2. 暗金装备 / 烫金暗金（含可 100% 唯一确定的未鉴定盲盒、6L 暗金与众包暗金）
   if (item.frameType === 3 || item.frameType === 9) {
-    return matchUniqueItem(item, catalog)
+    return matchUniqueItem(item, catalog, mergedCrowdsourcedByKey)
   }
 
-  // 3. 技能宝石
+  // 3. 技能宝石（含众包变体宝石）
   if (item.frameType === 4) {
-    return matchSkillGem(item, catalog)
+    return matchSkillGem(item, catalog, mergedCrowdsourcedByKey)
   }
 
-  // 4. 异界地图（含菌潮图 / 菌潮毁灭图）
-  const mapResult = matchMapItem(item, catalog)
+  // 4. 异界地图（含 3.30 无阶级 T17 梦魇地图与菌潮/毁灭地图）
+  const mapResult = matchMapItem(item, catalog, mergedCrowdsourcedByKey)
   if (mapResult) return mapResult
+
+  // 4.5. 83+ 禁域典籍 & 83+ 先祖秘藏日志
+  const specialResult = matchCrowdsourcedSpecialItem(item, mergedCrowdsourcedByKey)
+  if (specialResult) return specialResult
 
   // 5. 星团珠宝
   const clusterResult = matchClusterJewel(item, catalog)
@@ -897,11 +1635,21 @@ export function valuateStashItems({
       || ''
   }
 
+  const mergedCrowdForValuate = crowdsourcedByKey
+    ? mergeCrowdsourcedMaps(catalog?.crowdsourcedByKey || {}, crowdsourcedByKey)
+    : (catalog?.crowdsourcedByKey || null)
+  const matchOptions = (baseContext || mergedCrowdForValuate)
+    ? {
+        ...(baseContext ? { baseContext } : {}),
+        ...(mergedCrowdForValuate ? { crowdsourcedByKey: mergedCrowdForValuate } : {})
+      }
+    : null
+
   for (const result of Array.isArray(tabResults) ? tabResults : []) {
     const tab = result?.tab || {}
     const items = Array.isArray(result?.items) ? result.items : []
     for (const rawItem of items) {
-      const matched = matchSingleItem(rawItem, catalog, baseContext ? { baseContext } : null)
+      const matched = matchSingleItem(rawItem, catalog, matchOptions)
       const key = matched.valuationKey
       const stackSize = Math.max(1, Number(rawItem.stackSize) || 1)
       const unitChaos = matched.matched && matched.entry ? Number(matched.entry.chaosValue) || 0 : 0

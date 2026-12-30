@@ -1,4 +1,5 @@
 import { getServer } from '../../../shared/serverMode.js'
+import { attachCrowdsourcedToCatalog } from '../cnPriceDb/crowdsourcedPriceProvider.js'
 import { normalizeNameKey, resolveIconUrl } from '../stashValuation/priceProvider.js'
 import { buildEnToZhNameMap, matchSingleItem } from '../stashValuation/valuator.js'
 
@@ -34,6 +35,9 @@ export function trackedStashEventToValuationItem(event = {}) {
   if (Number.isInteger(event.mapTier) && event.mapTier > 0) {
     properties.push({ name: 'Map Tier', values: [String(event.mapTier)] })
   }
+  if (Number.isInteger(event.areaLevel) && event.areaLevel > 0) {
+    properties.push({ name: 'Area Level', values: [String(event.areaLevel)] })
+  }
   if (Number.isInteger(event.gemLevel) && event.gemLevel > 0) {
     properties.push({ name: 'Level', values: [String(event.gemLevel)] })
   }
@@ -47,11 +51,17 @@ export function trackedStashEventToValuationItem(event = {}) {
     frameType,
     identified: event.isUnidentified !== true,
     corrupted: event.isCorrupted === true,
+    replica: event.replica === true,
     maxLinks: Number.isInteger(event.maxLinks) ? event.maxLinks : 0,
     ilvl: Number.isInteger(event.itemLevel) ? event.itemLevel : 0,
+    areaLevel: Number.isInteger(event.areaLevel) ? event.areaLevel : 0,
     stackSize: Math.max(1, Number(event.quantity) || 1),
+    icon: String(event.icon || ''),
+    descrText: String(event.descrText || ''),
+    ...(Array.isArray(event.factions) ? { factions: event.factions } : {}),
+    ...(Array.isArray(event.logbookMods) ? { logbookMods: event.logbookMods } : {}),
     properties,
-    explicitMods: []
+    explicitMods: Array.isArray(event.explicitMods) ? event.explicitMods : []
   }
 }
 
@@ -90,7 +100,7 @@ export function resolveTrackedItemBaseValuation(event = {}, { catalog = null, en
     }
   }
 
-  if (catalog && catalog.indexes) {
+  if (catalog && (catalog.indexes || catalog.crowdsourcedByKey)) {
     const item = trackedStashEventToValuationItem(event)
     const matched = matchSingleItem(item, catalog)
     const lookupZh = (candidateName, candidateBase) => {
@@ -137,6 +147,7 @@ export function resolveTrackedItemBaseValuation(event = {}, { catalog = null, en
 export class InternationalPoeNinjaPriceAdapter {
   constructor({
     priceProvider,
+    crowdsourcedPriceProvider = null,
     localizationEntriesProvider = () => [],
     localizationRevisionProvider = () => '',
     fetchImpl = globalThis.fetch
@@ -144,6 +155,7 @@ export class InternationalPoeNinjaPriceAdapter {
     this.serverId = 'international'
     this.provider = 'poe.ninja'
     this.priceProvider = priceProvider
+    this.crowdsourcedPriceProvider = crowdsourcedPriceProvider
     this.localizationEntriesProvider = localizationEntriesProvider
     this.localizationRevisionProvider = localizationRevisionProvider
     this.fetchImpl = fetchImpl
@@ -187,7 +199,10 @@ export class InternationalPoeNinjaPriceAdapter {
     const targetLeague = String(league || this.league || '').trim()
     if (!targetLeague || !this.priceProvider) return null
     this.league = targetLeague
-    const cached = await this.priceProvider.loadCachedCatalog(targetLeague).catch(() => null)
+    const [cached] = await Promise.all([
+      this.priceProvider.loadCachedCatalog(targetLeague).catch(() => null),
+      this.crowdsourcedPriceProvider?.ensureDiskLoaded?.().catch(() => null)
+    ])
     if (cached) {
       this.catalog = cached
       this.lastError = ''
@@ -207,7 +222,10 @@ export class InternationalPoeNinjaPriceAdapter {
     this.refreshing = true
     this.lastError = ''
     try {
-      const catalog = await this.priceProvider.fetchLeaguePrices({ league: targetLeague, force })
+      const [catalog] = await Promise.all([
+        this.priceProvider.fetchLeaguePrices({ league: targetLeague, force }),
+        this.crowdsourcedPriceProvider?.fetchSnapshot?.({ force: Boolean(force) }).catch(() => null)
+      ])
       this.catalog = catalog
       return this.getStatus()
     } catch (error) {
@@ -250,8 +268,13 @@ export class InternationalPoeNinjaPriceAdapter {
   }
 
   decorateEvent(event = {}) {
+    const effectiveCatalog = attachCrowdsourcedToCatalog(
+      this.catalog,
+      this.crowdsourcedPriceProvider,
+      this.league || this.catalog?.league || ''
+    )
     const valuation = resolveTrackedItemBaseValuation(event, {
-      catalog: this.catalog,
+      catalog: effectiveCatalog,
       enToZhMap: this.getEnToZhMap()
     })
     return { ...event, ...valuation }
@@ -264,12 +287,14 @@ export class InternationalPoeNinjaPriceAdapter {
 export class CnPriceDbAdapter {
   constructor({
     priceProvider,
+    crowdsourcedPriceProvider = null,
     getLeagues = () => [],
     getFallbackDcRate = () => 0
   } = {}) {
     this.serverId = 'cn'
     this.provider = 'cn-price-db'
     this.priceProvider = priceProvider
+    this.crowdsourcedPriceProvider = crowdsourcedPriceProvider
     this.getLeagues = typeof getLeagues === 'function' ? getLeagues : () => []
     this.getFallbackDcRate = typeof getFallbackDcRate === 'function' ? getFallbackDcRate : () => 0
     this.league = ''
@@ -323,7 +348,10 @@ export class CnPriceDbAdapter {
     const targetLeague = await this._resolveTargetLeague(league)
     if (!this.priceProvider) return null
     if (targetLeague) this.league = targetLeague
-    const cached = await this.priceProvider.loadCachedCatalog(targetLeague).catch(() => null)
+    const [cached] = await Promise.all([
+      this.priceProvider.loadCachedCatalog(targetLeague).catch(() => null),
+      this.crowdsourcedPriceProvider?.ensureDiskLoaded?.().catch(() => null)
+    ])
     if (cached) {
       this.catalog = cached
       this.lastError = ''
@@ -340,7 +368,10 @@ export class CnPriceDbAdapter {
     this.refreshing = true
     this.lastError = ''
     try {
-      const catalog = await this.priceProvider.fetchLeaguePrices({ league: targetLeague, force })
+      const [catalog] = await Promise.all([
+        this.priceProvider.fetchLeaguePrices({ league: targetLeague, force }),
+        this.crowdsourcedPriceProvider?.fetchSnapshot?.({ force: Boolean(force) }).catch(() => null)
+      ])
       this.catalog = catalog
       return this.getStatus()
     } catch (error) {
@@ -367,8 +398,13 @@ export class CnPriceDbAdapter {
   }
 
   decorateEvent(event = {}) {
+    const effectiveCatalog = attachCrowdsourcedToCatalog(
+      this.catalog,
+      this.crowdsourcedPriceProvider,
+      this.league || this.catalog?.league || ''
+    )
     const valuation = resolveTrackedItemBaseValuation(event, {
-      catalog: this.catalog,
+      catalog: effectiveCatalog,
       enToZhMap: null
     })
     return {
@@ -430,6 +466,7 @@ export class CnPlaceholderPriceAdapter {
 export function createMapTrackerPriceAdapter({
   server = getServer('cn'),
   priceProvider = null,
+  crowdsourcedPriceProvider = null,
   getLeagues = () => [],
   getFallbackDcRate = () => 0,
   localizationEntriesProvider = () => [],
@@ -440,6 +477,7 @@ export function createMapTrackerPriceAdapter({
   if (resolved.id === 'international') {
     return new InternationalPoeNinjaPriceAdapter({
       priceProvider,
+      crowdsourcedPriceProvider,
       localizationEntriesProvider,
       localizationRevisionProvider,
       fetchImpl
@@ -448,6 +486,7 @@ export function createMapTrackerPriceAdapter({
   if (priceProvider) {
     return new CnPriceDbAdapter({
       priceProvider,
+      crowdsourcedPriceProvider,
       getLeagues,
       getFallbackDcRate
     })

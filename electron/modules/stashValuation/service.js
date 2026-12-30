@@ -234,19 +234,19 @@ function hydrateSnapshotWithCatalog(snapshot, catalog, {
   if (!snapshot || !Array.isArray(snapshot.items)) return snapshot
   const exactByName = catalog?.indexes?.exactByName || null
   const mergedCrowd = mergeCrowdsourcedMaps(catalog?.crowdsourcedByKey || {}, crowdsourcedByKey || {})
-  const hasCrowdBases = Object.keys(mergedCrowd).some((k) => k.startsWith('base:'))
-  if (!exactByName && !hasCrowdBases) return snapshot
+  const hasCrowdEntries = Object.keys(mergedCrowd).length > 0
+  if (!exactByName && !hasCrowdEntries) return snapshot
 
   const snapPriceMs = Date.parse(snapshot.priceUpdatedAt || '')
   const catalogUpdatedMs = Date.parse(catalog?.updatedAt || '')
   const hasAnyLegacyMissingOrderbook = Boolean(exactByName) && snapshot.items.some(
     (item) => isExactCatalogItem(item) && item.bidChaos === undefined && item.askChaos === undefined && item.depthScore === undefined
   )
-  const hasPendingBaseHydratable = hasCrowdBases && snapshot.items.some(
-    (item) => item?.category === 'base' && Boolean(mergedCrowd[item.valuationKey])
+  const hasCrowdHydratable = hasCrowdEntries && snapshot.items.some(
+    (item) => Boolean(item?.valuationKey && mergedCrowd[item.valuationKey])
   )
   // 非显式刷新时，避免用更旧的本地缓存倒退覆盖较新的快照
-  if (!forceRefresh && !hasAnyLegacyMissingOrderbook && !hasPendingBaseHydratable && Number.isFinite(snapPriceMs) && Number.isFinite(catalogUpdatedMs) && catalogUpdatedMs < snapPriceMs) {
+  if (!forceRefresh && !hasAnyLegacyMissingOrderbook && !hasCrowdHydratable && Number.isFinite(snapPriceMs) && Number.isFinite(catalogUpdatedMs) && catalogUpdatedMs < snapPriceMs) {
     return snapshot
   }
 
@@ -256,7 +256,7 @@ function hydrateSnapshotWithCatalog(snapshot, catalog, {
   let changed = false
 
   const items = snapshot.items.map((item) => {
-    if (item?.category === 'base' && hasCrowdBases) {
+    if (hasCrowdEntries && item?.valuationKey && mergedCrowd[item.valuationKey]) {
       const crowd = mergedCrowd[item.valuationKey]
       if (crowd && crowd.chaosValue > 0) {
         const nextUnitChaos = normalizePositiveChaos(crowd.chaosValue) ?? Number(item.unitChaos || 0)
@@ -276,7 +276,7 @@ function hydrateSnapshotWithCatalog(snapshot, catalog, {
           changed = true
           const nextItem = {
             ...item,
-            confidence: 'estimated',
+            confidence: item.category === 'beast' ? 'exact' : 'estimated',
             unpricedReason: '',
             unitChaos: nextUnitChaos,
             unitDivine: nextUnitDivine,
@@ -289,7 +289,7 @@ function hydrateSnapshotWithCatalog(snapshot, catalog, {
           return nextItem
         }
       }
-      return item
+      if (item.category === 'base') return item
     }
 
     if (!exactByName || !isExactCatalogItem(item)) return item

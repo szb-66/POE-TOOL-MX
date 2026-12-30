@@ -45,8 +45,15 @@ export const SUPPORTED_PRICE_TASK_STRATEGIES = Object.freeze([
   'map_t17',
   'beast',
   'catalog_exact',
-  'base_type'
+  'base_type',
+  'gem_variant',
+  'blighted_map',
+  'logbook',
+  'sanctum_tome',
+  'unique_6l'
 ])
+
+const GEM_VARIANT_DISCRIMINATORS = new Set(['alt_x', 'alt_y', 'alt_z'])
 
 const THREAD_OF_HOPE_RING_STAT_ID = 'explicit.stat_3642528642'
 const THREAD_OF_HOPE_MASSIVE_OPTION = 5
@@ -168,6 +175,87 @@ export function buildTaskTradeQuery(task, { serverId = 'cn' } = {}) {
     filters.misc_filters = {
       filters: {
         gem_level: { min: gemLevel, max: gemLevel },
+        corrupted: { option: spec.corrupted === true ? 'true' : 'false' }
+      }
+    }
+  } else if (strategy === 'gem_variant') {
+    const discriminator = String(spec.discriminator || '').trim()
+    const isTransfigured = GEM_VARIANT_DISCRIMINATORS.has(discriminator)
+    const gemType = isTransfigured ? queryType : (queryType || queryName)
+    if (!gemType) return null
+    query.type = isTransfigured
+      ? { option: gemType, discriminator }
+      : gemType
+    filters.type_filters = { filters: { category: { option: spec.tradeCategory || 'gem' } } }
+    const misc = {
+      corrupted: { option: spec.corrupted === true ? 'true' : 'false' }
+    }
+    if (positiveNumber(spec.gemLevel)) {
+      const gemLevel = Math.trunc(Number(spec.gemLevel))
+      misc.gem_level = { min: gemLevel, max: gemLevel }
+    }
+    if (positiveNumber(spec.gemQuality)) {
+      misc.quality = { min: Math.trunc(Number(spec.gemQuality)) }
+    }
+    filters.misc_filters = { filters: misc }
+  } else if (strategy === 'blighted_map') {
+    // 3.30 菌潮地图严禁传 query.type，仅按 category: 'map' + map_tier + map_blighted / map_uberblighted 查询
+    const tier = positiveNumber(spec.mapTier) ? Math.trunc(Number(spec.mapTier)) : null
+    if (!tier) return null
+    const blightType = String(spec.blightType || '').trim().toLowerCase()
+    const isUberBlighted = blightType === 'blight-ravaged' || blightType === 'uberblighted'
+    filters.type_filters = { filters: { category: { option: spec.tradeCategory || 'map' } } }
+    filters.map_filters = {
+      filters: {
+        map_tier: { min: tier, max: tier },
+        ...(isUberBlighted
+          ? { map_uberblighted: { option: 'true' } }
+          : { map_blighted: { option: 'true' } })
+      }
+    }
+    filters.misc_filters = {
+      filters: {
+        corrupted: { option: spec.corrupted === true ? 'true' : 'false' }
+      }
+    }
+  } else if (strategy === 'logbook') {
+    const logbookType = queryType || (isCn ? '先祖秘藏日志' : 'Expedition Logbook')
+    const factionStatId = String(spec.factionStatId || '').trim()
+    if (!logbookType || !factionStatId) return null
+    query.type = logbookType
+    query.stats = [{
+      type: 'and',
+      filters: [{ id: factionStatId, disabled: false }]
+    }]
+    const areaLevelMin = positiveNumber(spec.areaLevelMin) ? Math.trunc(Number(spec.areaLevelMin)) : 83
+    filters.type_filters = { filters: { category: { option: spec.tradeCategory || 'logbook' } } }
+    filters.map_filters = { filters: { area_level: { min: areaLevelMin } } }
+    filters.misc_filters = {
+      filters: {
+        corrupted: { option: spec.corrupted === true ? 'true' : 'false' }
+      }
+    }
+  } else if (strategy === 'sanctum_tome') {
+    const tomeType = queryType || queryName || (isCn ? '禁域典籍' : 'Forbidden Tome')
+    if (!tomeType) return null
+    query.type = tomeType
+    const areaLevelMin = positiveNumber(spec.areaLevelMin) ? Math.trunc(Number(spec.areaLevelMin)) : 83
+    filters.type_filters = { filters: { category: { option: spec.tradeCategory || 'sanctum.research' } } }
+    filters.map_filters = { filters: { area_level: { min: areaLevelMin } } }
+    filters.misc_filters = {
+      filters: {
+        corrupted: { option: spec.corrupted === true ? 'true' : 'false' }
+      }
+    }
+  } else if (strategy === 'unique_6l') {
+    if (!queryName) return null
+    query.name = queryName
+    if (queryType) query.type = queryType
+    const linksMin = positiveNumber(spec.linksMin) ? Math.trunc(Number(spec.linksMin)) : 6
+    filters.type_filters = { filters: { rarity: { option: 'unique' } } }
+    filters.socket_filters = { filters: { links: { min: linksMin } } }
+    filters.misc_filters = {
+      filters: {
         corrupted: { option: spec.corrupted === true ? 'true' : 'false' }
       }
     }
@@ -1118,12 +1206,17 @@ export class PriceTaskRunner {
     const chaosValue = positiveNumber(reportItem?.priceChaos)
     if (!chaosValue) return
     if (this.crowdsourcedPriceProvider?.mergeLocalObservation) {
+      const spec = task?.querySpec && typeof task.querySpec === 'object' ? task.querySpec : {}
+      const nameZh = String(task?.nameZh || spec.nameZh || spec.typeZh || '').trim()
+      const nameEn = String(task?.nameEn || spec.nameEn || spec.typeEn || '').trim()
       this.crowdsourcedPriceProvider.mergeLocalObservation(league, {
         itemKey: reportItem.itemKey,
         kind: task?.kind || '',
         category: task?.category || '',
-        nameZh: task?.nameZh || task?.querySpec?.nameZh || '',
-        nameEn: task?.nameEn || task?.querySpec?.nameEn || '',
+        nameZh,
+        nameEn,
+        variant: spec.variant ?? null,
+        ilvlMin: spec.ilvlMin ?? null,
         chaosValue,
         divineValue: reportItem.priceDivine,
         sellerCount: reportItem.sellerCount,

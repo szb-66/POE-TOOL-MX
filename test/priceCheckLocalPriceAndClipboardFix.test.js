@@ -580,3 +580,213 @@ test('PriceCheckOverlayView 词缀范围输入框已移除 :min="0" 限制且严
     '无物品模型（如未读取到物品）时应隐藏无用的搜索/折叠过滤器/网页市集操作行'
   )
 })
+
+test('Item 708 Slice A: localPriceQuote 解锁未鉴定盲盒/红兽/无阶级T17/禁域典籍/日志/菌潮图/6L暗金/变体宝石', () => {
+  const catalog = {
+    provider: 'cn-price-db',
+    league: 'S31赛季',
+    chaosPerDivine: 200,
+    updatedAt: '2026-12-30T10:00:00.000Z',
+    indexes: { exactByName: {}, uniques: {}, gems: {}, maps: {} },
+    crowdsourcedByKey: {
+      'unid:watchers-eye-ilvl85': {
+        itemKey: 'unid:watchers-eye-ilvl85', kind: 'unidentified_unique', category: 'unique',
+        nameZh: '守望之眼（2词）', nameEn: "Watcher's Eye", chaosValue: 600, sellerCount: 12, reporterCount: 4,
+        confidence: 'crowdsourced', updatedAt: '2026-12-30T10:00:00.000Z'
+      },
+      'unid:watchers-eye-ilvl86': {
+        itemKey: 'unid:watchers-eye-ilvl86', kind: 'unidentified_unique', category: 'unique',
+        nameZh: '守望之眼（3词）', nameEn: "Watcher's Eye", chaosValue: 1800, sellerCount: 8, reporterCount: 1,
+        confidence: 'single_reporter', updatedAt: '2026-12-30T10:00:00.000Z'
+      },
+      'unid:voices': {
+        itemKey: 'unid:voices', kind: 'unidentified_unique', category: 'unique',
+        nameZh: '天神之音', nameEn: 'Voices', chaosValue: 900, sellerCount: 9, reporterCount: 3,
+        confidence: 'crowdsourced', updatedAt: '2026-12-30T10:00:00.000Z'
+      },
+      'unid:the-adorned': {
+        itemKey: 'unid:the-adorned', kind: 'unidentified_unique', category: 'unique',
+        nameZh: '浮华', nameEn: 'The Adorned', chaosValue: 2400, sellerCount: 6, reporterCount: 2,
+        confidence: 'crowdsourced', updatedAt: '2026-12-30T10:00:00.000Z'
+      },
+      'beast:black-morrigan': {
+        itemKey: 'beast:black-morrigan', kind: 'beast', category: 'beast',
+        nameZh: '黑羽之莫丽根', nameEn: 'Black Mórrigan', chaosValue: 320, sellerCount: 15, reporterCount: 5,
+        confidence: 'crowdsourced', updatedAt: '2026-12-30T10:00:00.000Z'
+      },
+      'beast:craicic-chimeral': {
+        itemKey: 'beast:craicic-chimeral', kind: 'beast', category: 'beast',
+        nameZh: '深海鸣蛙', nameEn: 'Craicic Chimeral', chaosValue: 145, sellerCount: 11, reporterCount: 3,
+        confidence: 'crowdsourced', updatedAt: '2026-12-30T10:00:00.000Z'
+      },
+      'map:fortress': {
+        itemKey: 'map:fortress', kind: 'map', category: 'map',
+        nameZh: '堡垒', nameEn: 'Fortress Map', chaosValue: 110, sellerCount: 20, reporterCount: 6,
+        confidence: 'crowdsourced', updatedAt: '2026-12-30T10:00:00.000Z'
+      },
+      'map:blighted:t16': {
+        itemKey: 'map:blighted:t16', kind: 'map', category: 'map',
+        nameZh: '菌潮地图 (T16)', nameEn: 'Blighted Map (T16)', chaosValue: 18, sellerCount: 18, reporterCount: 4,
+        confidence: 'crowdsourced', updatedAt: '2026-12-30T10:00:00.000Z'
+      },
+      'map:blight-ravaged:t16': {
+        itemKey: 'map:blight-ravaged:t16', kind: 'map', category: 'map',
+        nameZh: '菌潮毁灭地图 (T16)', nameEn: 'Blight-ravaged Map (T16)', chaosValue: 45, sellerCount: 14, reporterCount: 3,
+        confidence: 'crowdsourced', updatedAt: '2026-12-30T10:00:00.000Z'
+      },
+      'sanctum:forbidden-tome:83': {
+        itemKey: 'sanctum:forbidden-tome:83', kind: 'exact', category: 'seasonal',
+        nameZh: '禁域典籍（83+）', nameEn: 'Forbidden Tome (Lv83+)', chaosValue: 26, sellerCount: 22, reporterCount: 5,
+        confidence: 'crowdsourced', updatedAt: '2026-12-30T10:00:00.000Z'
+      },
+      'logbook:83:mercenaries': {
+        itemKey: 'logbook:83:mercenaries', kind: 'exact', category: 'seasonal',
+        nameZh: '先祖秘藏日志·黑镰佣兵 (83+)', nameEn: 'Expedition Logbook - Black Scythe Mercenaries (83+)', chaosValue: 48,
+        sellerCount: 12, reporterCount: 3, confidence: 'crowdsourced', updatedAt: '2026-12-30T10:00:00.000Z'
+      },
+      'logbook:83:knights': {
+        itemKey: 'logbook:83:knights', kind: 'exact', category: 'seasonal',
+        nameZh: '先祖秘藏日志·烈日骑士 (83+)', nameEn: 'Expedition Logbook - Knights of the Sun (83+)', chaosValue: 62,
+        sellerCount: 10, reporterCount: 3, confidence: 'crowdsourced', updatedAt: '2026-12-30T10:00:00.000Z'
+      },
+      'unique6l:lightning-coil': {
+        itemKey: 'unique6l:lightning-coil', kind: 'unique', category: 'unique',
+        nameZh: '雷语', nameEn: 'Lightning Coil', chaosValue: 560, sellerCount: 10, reporterCount: 4,
+        confidence: 'crowdsourced', updatedAt: '2026-12-30T10:00:00.000Z'
+      },
+      'gem:penance-brand:l20:q20:c0:dalt_x': {
+        itemKey: 'gem:penance-brand:l20:q20:c0:dalt_x', kind: 'gem', category: 'gem',
+        nameZh: '辐照之忏悔烙印', nameEn: 'Penance Brand of Dissipation', chaosValue: 420, sellerCount: 12, reporterCount: 3,
+        confidence: 'crowdsourced', updatedAt: '2026-12-30T10:00:00.000Z'
+      },
+      'gem:enlighten-support:l3:q0:c0': {
+        itemKey: 'gem:enlighten-support:l3:q0:c0', kind: 'gem', category: 'gem',
+        nameZh: '启蒙（辅）(3级)', nameEn: 'Enlighten Support (Lv3)', chaosValue: 980, sellerCount: 16, reporterCount: 4,
+        confidence: 'crowdsourced', updatedAt: '2026-12-30T10:00:00.000Z'
+      }
+    }
+  }
+
+  // 1. 未鉴定守望之眼严格按 ilvl 85 vs 86+ 区分，且 autoSkippedOfficialQuery 为 false
+  const eye85 = resolveLocalPriceQuote({
+    model: { item: { rarity: '传奇', name: '守望之眼', baseType: '三相珠宝', level: 85, unidentified: true }, identity: { name: '守望之眼', type: '三相珠宝' }, facts: { identified: false, corrupted: false } },
+    catalog
+  })
+  assert.equal(eye85?.unitChaos, 600)
+  assert.equal(eye85?.confidence?.level, 'medium')
+  assert.equal(eye85?.autoSkippedOfficialQuery, false)
+
+  const eye86 = resolveLocalPriceQuote({
+    model: { item: { rarity: '传奇', name: '守望之眼', baseType: '三相珠宝', level: 86, unidentified: true }, identity: { name: '守望之眼', type: '三相珠宝' }, facts: { identified: false, corrupted: false } },
+    catalog
+  })
+  assert.equal(eye86?.unitChaos, 1800)
+  assert.equal(eye86?.confidence?.level, 'low', 'single_reporter 应标低置信')
+  assert.equal(eye86?.autoSkippedOfficialQuery, false)
+
+  // 未鉴定 ilvl 84 守望之眼 / 未知三相珠宝不乱匹配
+  assert.equal(resolveLocalPriceQuote({
+    model: { item: { rarity: '传奇', name: '守望之眼', baseType: '三相珠宝', level: 84, unidentified: true }, identity: { name: '守望之眼', type: '三相珠宝' }, facts: { identified: false } },
+    catalog
+  }), null)
+  assert.equal(resolveLocalPriceQuote({
+    model: { item: { rarity: '传奇', name: '', baseType: '三相珠宝', level: 86, unidentified: true }, identity: { name: '', type: '三相珠宝' }, facts: { identified: false } },
+    catalog
+  }), null)
+
+  // 唯一底材未鉴定天神之音 & 天生腐化未鉴定浮华
+  const unidVoices = resolveLocalPriceQuote({
+    model: { item: { rarity: '传奇', name: '', baseType: '大型星团珠宝', unidentified: true }, identity: { name: '', type: '大型星团珠宝' }, facts: { identified: false, corrupted: false } },
+    catalog
+  })
+  assert.equal(unidVoices?.unitChaos, 900)
+  const unidAdorned = resolveLocalPriceQuote({
+    model: { item: { rarity: '传奇', name: '浮华', baseType: '赤红珠宝', unidentified: true, corrupted: true }, identity: { name: '浮华', type: '赤红珠宝' }, facts: { identified: false, corrupted: true } },
+    catalog
+  })
+  assert.equal(unidAdorned?.unitChaos, 2400)
+
+  // 2. 已捕获红兽（传奇黑羽之莫丽根 & 稀有深海鸣蛙 Craicic_Croaker -> craicic-chimeral）
+  const beastMorrigan = resolveLocalPriceQuote({
+    model: { item: { rarity: '传奇', category: '已捕获野兽', baseType: '黑羽之莫丽根' }, identity: { type: '黑羽之莫丽根', category: 'monster.beast' } },
+    catalog
+  })
+  assert.equal(beastMorrigan?.unitChaos, 320)
+  assert.equal(beastMorrigan?.category, 'beast')
+  assert.equal(beastMorrigan?.autoSkippedOfficialQuery, false)
+
+  const beastCroaker = resolveLocalPriceQuote({
+    model: { item: { rarity: '稀有', category: '已捕获野兽', baseType: 'Craicic Croaker' }, identity: { type: 'Craicic Croaker', category: 'monster.beast' } },
+    catalog
+  })
+  assert.equal(beastCroaker?.unitChaos, 145)
+
+  // 3. 3.30 无阶级 T17 梦魇地图（tier <= 0）
+  const t17 = resolveLocalPriceQuote({
+    model: { item: { rarity: '普通', category: '异界地图', baseType: '梦魇地图', mapTier: 0 }, identity: { type: '梦魇地图', category: 'map' }, facts: { corrupted: false } },
+    catalog
+  })
+  assert.equal(t17?.unitChaos, 110)
+  assert.equal(t17?.category, 'map')
+
+  // 4. 菌潮图 T16 & 菌潮毁灭图 T16
+  const blighted = resolveLocalPriceQuote({
+    model: { item: { rarity: '普通', category: '异界地图', baseType: '菌潮地图', mapTier: 16, blightType: 'blighted' }, identity: { type: '菌潮地图', category: 'map', discriminator: 'blighted' } },
+    catalog
+  })
+  assert.equal(blighted?.unitChaos, 18)
+  const ravaged = resolveLocalPriceQuote({
+    model: { item: { rarity: '普通', category: '异界地图', baseType: '菌潮毁灭地图', mapTier: 16, blightType: 'uberblighted' }, identity: { type: '菌潮毁灭地图', category: 'map', discriminator: 'uberblighted' } },
+    catalog
+  })
+  assert.equal(ravaged?.unitChaos, 45)
+
+  // 5. 83+ 禁域典籍 & 83+ 先祖秘藏日志（低于 83 拦截；多派系取最高价）
+  const tome83 = resolveLocalPriceQuote({
+    model: { item: { rarity: '普通', baseType: '禁域典籍', areaLevel: 83 }, identity: { type: '禁域典籍', category: 'sanctum.research' } },
+    catalog
+  })
+  assert.equal(tome83?.unitChaos, 26)
+  assert.equal(resolveLocalPriceQuote({
+    model: { item: { rarity: '普通', baseType: '禁域典籍', areaLevel: 82 }, identity: { type: '禁域典籍', category: 'sanctum.research' } },
+    catalog
+  }), null)
+
+  const logbook83 = resolveLocalPriceQuote({
+    model: {
+      item: { rarity: '稀有', baseType: '先祖秘藏日志', areaLevel: 83 },
+      identity: { type: '先祖秘藏日志', category: 'logbook' },
+      stats: [
+        { id: 'pseudo.pseudo_logbook_faction_mercenaries', label: '有日志派系：黑镰佣兵' },
+        { id: 'pseudo.pseudo_logbook_faction_knights', label: '有日志派系：烈日骑士' }
+      ]
+    },
+    catalog
+  })
+  assert.equal(logbook83?.unitChaos, 62, '多派系日志应命中高价值派系')
+
+  // 6. 6L 未腐化暗金 unique6l:<slug>
+  const coil6l = resolveLocalPriceQuote({
+    model: { item: { rarity: '传奇', name: '雷语', baseType: '荒野锁铠', links: 6 }, identity: { name: '雷语', type: '荒野锁铠' }, facts: { identified: true, corrupted: false } },
+    catalog
+  })
+  assert.equal(coil6l?.unitChaos, 560)
+
+  // 7. 变体宝石：转质宝石隔离（原版不误中 alt_x）+ 启蒙 Lv3
+  const penanceAltX = resolveLocalPriceQuote({
+    model: { item: { rarity: '技能宝石', baseType: '忏悔烙印', gemLevel: 20, quality: 20 }, identity: { type: '忏悔烙印', displayName: '辐照之忏悔烙印', discriminator: 'alt_x', category: 'gem.activegem' }, facts: { corrupted: false } },
+    catalog
+  })
+  assert.equal(penanceAltX?.unitChaos, 420)
+  const penanceBase = resolveLocalPriceQuote({
+    model: { item: { rarity: '技能宝石', baseType: '忏悔烙印', gemLevel: 20, quality: 20 }, identity: { type: '忏悔烙印', category: 'gem.activegem' }, facts: { corrupted: false } },
+    catalog
+  })
+  assert.equal(penanceBase, null, '原版宝石严禁误命中转质宝石 alt_x 价格')
+
+  const enlighten = resolveLocalPriceQuote({
+    model: { item: { rarity: '技能宝石', baseType: '启蒙（辅）', gemLevel: 3, quality: 0 }, identity: { type: '启蒙（辅）', category: 'gem.supportgem' }, facts: { corrupted: false } },
+    catalog
+  })
+  assert.equal(enlighten?.unitChaos, 980)
+})

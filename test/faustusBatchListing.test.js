@@ -884,3 +884,99 @@ test('[P1-3] 国际服汉化冷启动直接 startBatchListing 时先预热只读
   assert.ok(writtenConfig?.runtime_language?.anchors?.merchant?.includes('商人'), '必须包含中文商人锚点')
   assert.ok(writtenConfig?.runtime_language?.anchors?.shop?.includes('商店'), '必须包含中文商店锚点')
 })
+
+test('Item 708 Slice A: 浮士德批上架放通未鉴定盲盒/红兽/T17 0ms 估价，且未鉴定盲盒与热门红兽保留防误低价警示', () => {
+  const cfg = createDefaultFaustusBatchListingConfig()
+
+  // 1. 未鉴定暗金盲盒（守望之眼 300C = 1.5D < 5D 警戒线）：获得 0ms 参考价，同时强制 isHighValueWarning=true 且默认不勾选
+  const unidEye = buildBatchListingPreviewItem({
+    scannedItem: {
+      id: 'unid-eye',
+      slot: { column: 0, row: 0 },
+      displayName: '守望之眼',
+      baseType: '三相珠宝',
+      rarity: '传奇',
+      isUnidentified: true
+    },
+    quote: {
+      matched: true,
+      kind: 'unique',
+      category: 'unique',
+      unitChaos: 300,
+      source: 'crowdsourced',
+      sourceLabel: '众包行情',
+      highVolatility: true
+    },
+    config: cfg,
+    chaosPerDivine: 200
+  })
+  assert.equal(unidEye.pricingStatus, 'priced')
+  assert.equal(unidEye.unitChaos, 300)
+  assert.equal(unidEye.highVarianceUnique, false, '未鉴定盲盒不应被当成已鉴定高方差传奇判待定价')
+  assert.equal(unidEye.isHighValueWarning, true, '未鉴定盲盒必须保留高风险防误卖警示')
+  assert.equal(unidEye.selected, false, '未鉴定盲盒默认不可自动勾选')
+
+  // 2. 热门高价值传奇红兽（黑羽之莫丽根 320C）：获得 0ms 参考价，同时强制 isHighValueWarning=true 且默认不勾选
+  const hotBeast = buildBatchListingPreviewItem({
+    scannedItem: {
+      id: 'hot-beast',
+      slot: { column: 1, row: 0 },
+      displayName: '黑羽之莫丽根',
+      baseType: '黑羽之莫丽根',
+      rarity: '传奇',
+      categoryRaw: '已捕获野兽'
+    },
+    quote: {
+      matched: true,
+      kind: 'beast',
+      category: 'beast',
+      unitChaos: 320,
+      source: 'crowdsourced',
+      sourceLabel: '众包行情'
+    },
+    config: cfg,
+    chaosPerDivine: 200
+  })
+  assert.equal(hotBeast.pricingStatus, 'priced')
+  assert.equal(hotBeast.unitChaos, 320)
+  assert.equal(hotBeast.highVarianceUnique, false)
+  assert.equal(hotBeast.isHighValueWarning, true, '热门高价值红兽必须保留防误低价警示')
+  assert.equal(hotBeast.selected, false)
+
+  // 3. 3.30 无阶级 T17 梦魇地图（110C）：获得 0ms 参考价并可自动勾选
+  const t17Map = buildBatchListingPreviewItem({
+    scannedItem: {
+      id: 't17-map',
+      slot: { column: 2, row: 0 },
+      displayName: '梦魇地图',
+      baseType: '梦魇地图',
+      rarity: '普通'
+    },
+    quote: {
+      matched: true,
+      kind: 'map',
+      category: 'map',
+      unitChaos: 110,
+      source: 'crowdsourced',
+      sourceLabel: '众包行情'
+    },
+    config: cfg,
+    chaosPerDivine: 200
+  })
+  assert.equal(t17Map.pricingStatus, 'priced')
+  assert.equal(t17Map.price, 104) // floor(110 * 0.95)
+  assert.equal(t17Map.isHighValueWarning, false)
+  assert.equal(t17Map.selected, true)
+
+  // 4. 切换参数重算后未鉴定盲盒与热门红兽仍保持警示不误勾选
+  const recalculated = recalculateBatchListingItems([unidEye, hotBeast, t17Map], {
+    ...cfg,
+    priceMultiplierPercent: 90
+  }, { chaosPerDivine: 200 })
+  assert.equal(recalculated[0].isHighValueWarning, true)
+  assert.equal(recalculated[0].selected, false)
+  assert.equal(recalculated[1].isHighValueWarning, true)
+  assert.equal(recalculated[1].selected, false)
+  assert.equal(recalculated[2].price, 99)
+  assert.equal(recalculated[2].selected, true)
+})

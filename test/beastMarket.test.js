@@ -18,8 +18,10 @@ import {
   buildBeastTradeQuery,
   matchCnSnapshotBeastPrice,
   matchIntlCatalogBeastPrice,
-  parseAllowedBeastTradeUrl
+  parseAllowedBeastTradeUrl,
+  resolveBeastCrowdsourcedItemKey
 } from '../electron/modules/beastMarket/service.js'
+import { CrowdsourcedPriceProvider } from '../electron/modules/cnPriceDb/crowdsourcedPriceProvider.js'
 import { buildPriceCatalog, normalizeNameKey } from '../electron/modules/stashValuation/priceProvider.js'
 import { buildCnPriceCatalogFromSnapshot } from '../electron/modules/cnPriceDb/cnPriceDbProvider.js'
 import { serverContext } from '../shared/serverMode.js'
@@ -774,4 +776,157 @@ test('跨页同步到 regexPresetStore 与 RegexView route.query.tab=beast 跳�
     const transformed = await server.transformRequest(url)
     assert.ok(transformed?.code, `${url} Vite 转换应成功`)
   }
+})
+
+test('Item 708 Slice A: 51/51 野兽 slug 规范对齐服务端目录，且支持 crowdsourcedPriceProvider 读取合并与双向回写', async (t) => {
+  // 1. 全量 51/51 野兽 slug 对齐服务端 market-price-catalog.js + market-price-longtail-catalog.json
+  const EXPECTED_51_SERVER_BEAST_KEYS = new Set([
+    'beast:black-morrigan',
+    'beast:craicic-chimeral',
+    'beast:wild-bristle-matron',
+    'beast:wild-hellion-alpha',
+    'beast:fenumal-plagued-arachnid',
+    'beast:vivid-vulture',
+    'beast:vivid-watcher',
+    'beast:wild-brambleback',
+    'beast:primal-cystcaller',
+    'beast:craicic-vassal',
+    'beast:farric-tiger-alpha',
+    'beast:farrul-first-of-the-plains',
+    'beast:fenumus-first-of-the-night',
+    'beast:saqawal-first-of-the-sky',
+    'beast:craiceann-first-of-the-deep',
+    'beast:farric-wolf-alpha',
+    'beast:farric-lynx-alpha',
+    'beast:fenumal-hybrid-arachnid',
+    'beast:primal-crushclaw',
+    'beast:vivid-abberarach',
+    'beast:primal-rhex-matriarch',
+    'beast:craicic-maw',
+    'beast:craicic-squid',
+    'beast:craicic-watcher',
+    'beast:craicic-sand-spitter',
+    'beast:craicic-shield-crab',
+    'beast:craicic-savage-crab',
+    'beast:craicic-spider-crab',
+    'beast:fenumal-queen',
+    'beast:fenumal-scrabbler',
+    'beast:fenumal-devourer',
+    'beast:fenumal-widow',
+    'beast:fenumal-scorpion',
+    'beast:farric-flame-hellion-alpha',
+    'beast:farric-frost-hellion-alpha',
+    'beast:farric-chieftain',
+    'beast:farric-ape',
+    'beast:farric-goatman',
+    'beast:farric-magma-hound',
+    'beast:farric-pit-hound',
+    'beast:farric-gargantuan',
+    'beast:farric-ursa',
+    'beast:farric-taurus',
+    'beast:farric-goliath',
+    'beast:saqawine-chimeral',
+    'beast:saqawine-retch',
+    'beast:saqawine-vulture',
+    'beast:saqawine-rhoa',
+    'beast:saqawine-rhex',
+    'beast:saqawine-cobra',
+    'beast:saqawine-blood-viper'
+  ])
+  assert.equal(BEAST_MARKET_CATALOG.length, 51)
+  const generatedKeys = new Set()
+  for (const beast of BEAST_MARKET_CATALOG) {
+    const key = resolveBeastCrowdsourcedItemKey(beast)
+    assert.match(key, /^beast:[a-z0-9-]+$/, `非法野兽键格式: ${beast.id} -> ${key}`)
+    assert.ok(EXPECTED_51_SERVER_BEAST_KEYS.has(key), `野兽 ${beast.id} (${beast.cnName}) 生成的键 ${key} 与服务端目录不对齐`)
+    assert.equal(generatedKeys.has(key), false, `重复野兽键: ${key}`)
+    generatedKeys.add(key)
+  }
+  assert.equal(generatedKeys.size, 51, '51/51 野兽键必须全量 1:1 对齐')
+
+  // 2. crowdsourcedPriceProvider 合并读取（含 localOverlay）+ 核价成功后双向回写（sellerCount >= 3 触发 backfillReporter）
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'beast-708-'))
+  t.after(() => fs.rm(tmpDir, { recursive: true, force: true }))
+  const cacheFile = path.join(tmpDir, 'trade-cache.json')
+
+  const crowdProvider = new CrowdsourcedPriceProvider({
+    realm: 'cn',
+    fetchImpl: async () => new Response(JSON.stringify({
+      schemaVersion: 1,
+      generatedAt: '2026-12-30T09:00:00.000Z',
+      realms: { cn: { leagues: {} } }
+    }), { status: 200 })
+  })
+  crowdProvider.mergeLocalObservation('S31赛季', {
+    itemKey: 'beast:wild-bristle-matron',
+    kind: 'beast',
+    category: 'beast',
+    nameZh: '荒野母兽',
+    nameEn: 'Wild Bristle Matron',
+    chaosValue: 185,
+    sellerCount: 9,
+    confidence: 'crowdsourced',
+    updatedAt: '2026-12-30T10:00:00.000Z'
+  })
+
+  const backfillCalls = []
+  let sellerMode = 'enough'
+  const service = new BeastMarketService({
+    server: serverContext('cn'),
+    cacheFile,
+    cnPriceDbProvider: {
+      async fetchLeaguePrices() {
+        return { provider: 'cn-price-db', chaosPerDivine: 200, snapshotAvailable: true, indexes: { exactByName: {} } }
+      },
+      getCachedSnapshotSync() {
+        return { schemaVersion: 1, generatedAt: '2026-12-30T09:00:00Z', currency: { divineChaosRate: 200, items: [] } }
+      }
+    },
+    crowdsourcedPriceProvider: crowdProvider,
+    backfillReporter: {
+      async reportBackfillObservation(payload) {
+        backfillCalls.push(payload)
+        return true
+      }
+    },
+    tradeClient: {
+      getRecommendedDelayMs: () => 0,
+      async search() {
+        return { id: 'q-beast-1', total: 12, result: ['id1', 'id2', 'id3', 'id4'] }
+      },
+      async fetch() {
+        if (sellerMode === 'too_few') {
+          return { result: createTradeEntries([90, 95]) }
+        }
+        return { result: createTradeEntries([120, 130, 140, 150]) }
+      }
+    },
+    auth: { getStatus: () => ({ authenticated: true, league: 'S31赛季', accountName: 'my_acct' }) },
+    waitImpl: async () => {},
+    now: () => Date.parse('2026-12-30T10:30:00.000Z')
+  })
+
+  // 读取合并 crowdsourcedPriceProvider 的 localOverlay
+  const snap = await service.getSnapshot({ league: 'S31赛季' })
+  const matron = snap.items.find((i) => i.id === 'Wild_Bristle_Matron')
+  assert.equal(matron.isPriced, true)
+  assert.equal(matron.chaosValue, 185)
+  assert.equal(matron.priceSource, 'crowdsourced')
+
+  // 核价深海鸣蛙（4 个独立卖家 >= 3）：立即写入 localOverlay（beast:craicic-chimeral）并调用 backfillReporter
+  await service.checkBeastPrice({ beastId: 'Craicic_Croaker', league: 'S31赛季' })
+  const overlayCroaker = crowdProvider.getCachedLeagueItemsSync('S31赛季').itemsByKey['beast:craicic-chimeral']
+  assert.ok(overlayCroaker, '应使用服务端规范键 beast:craicic-chimeral 写入 localOverlay')
+  assert.equal(overlayCroaker.chaosValue, 135)
+  assert.equal(backfillCalls.length, 1)
+  assert.equal(backfillCalls[0].itemKey, 'beast:craicic-chimeral')
+  assert.equal(backfillCalls[0].sellerCount, 4)
+
+  // 核价活性匿者（仅 2 个独立卖家 < 3）：写入本机 localOverlay，但绝不触发 backfillReporter
+  sellerMode = 'too_few'
+  await service.checkBeastPrice({ beastId: 'Vivid_Vulture', league: 'S31赛季' })
+  const overlayVulture = crowdProvider.getCachedLeagueItemsSync('S31赛季').itemsByKey['beast:vivid-vulture']
+  assert.ok(overlayVulture)
+  assert.equal(overlayVulture.chaosValue, 92.5)
+  assert.equal(backfillCalls.length, 1, 'sellerCount < 3 绝不能调用 reportBackfillObservation')
 })

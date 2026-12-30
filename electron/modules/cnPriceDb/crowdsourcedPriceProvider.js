@@ -60,6 +60,10 @@ export function normalizeCrowdsourcedEntry(raw, fallbackKey = '') {
   const itemKey = String(raw.itemKey || fallbackKey || '').trim()
   const chaosValue = positiveFinite(raw.chaosValue ?? raw.chaos)
   if (!itemKey || !chaosValue) return null
+  const variant = raw.variant != null && String(raw.variant).trim()
+    ? String(raw.variant).trim()
+    : null
+  const ilvlMin = finiteNumber(raw.ilvlMin, null)
   return {
     itemKey,
     kind: String(raw.kind || '').trim(),
@@ -71,7 +75,9 @@ export function normalizeCrowdsourcedEntry(raw, fallbackKey = '') {
     sellerCount: finiteNumber(raw.sellerCount, null),
     reporterCount: finiteNumber(raw.reporterCount, null),
     confidence: String(raw.confidence || 'crowdsourced').trim() || 'crowdsourced',
-    updatedAt: String(raw.updatedAt || '').trim()
+    updatedAt: String(raw.updatedAt || '').trim(),
+    ...(variant !== null ? { variant } : {}),
+    ...(ilvlMin !== null ? { ilvlMin } : {})
   }
 }
 
@@ -131,6 +137,58 @@ export function mergeCrowdsourcedMaps(primaryMap = {}, secondaryMap = {}) {
     }
   }
   return merged
+}
+
+function inferCatalogRealm(catalog) {
+  const provider = String(catalog?.provider || '').trim().toLowerCase()
+  if (provider === 'cn-price-db') return 'cn'
+  if (provider === 'poe.ninja') return 'international'
+  return ''
+}
+
+/**
+ * 0ms 同步合成读取器：将 crowdsourcedPriceProvider 的本服缓存（含 30m localOverlay）
+ * 合并挂载到 catalog.crowdsourcedByKey。严格按区服隔离，绝不跨服混用。
+ */
+export function attachCrowdsourcedToCatalog(catalog, crowdsourcedProvider, league = '') {
+  if (!crowdsourcedProvider || typeof crowdsourcedProvider.getCachedLeagueItemsSync !== 'function') {
+    return catalog || null
+  }
+  const providerRealm = crowdsourcedProvider.realm === 'international' ? 'international' : 'cn'
+  const catalogRealm = inferCatalogRealm(catalog)
+  if (catalogRealm && catalogRealm !== providerRealm) {
+    return catalog
+  }
+
+  const targetLeague = String(league || catalog?.league || '').trim()
+  if (!targetLeague) {
+    return catalog || null
+  }
+
+  const crowdSync = crowdsourcedProvider.getCachedLeagueItemsSync(targetLeague)
+  const incomingMap = crowdSync?.itemsByKey && typeof crowdSync.itemsByKey === 'object'
+    ? crowdSync.itemsByKey
+    : {}
+  const mergedCrowd = mergeCrowdsourcedMaps(catalog?.crowdsourcedByKey || {}, incomingMap)
+  const hasAnyCrowd = Object.keys(mergedCrowd).length > 0
+
+  if (!catalog) {
+    if (!hasAnyCrowd) return null
+    return {
+      league: targetLeague,
+      provider: providerRealm === 'international' ? 'poe.ninja' : 'cn-price-db',
+      chaosPerDivine: positiveFinite(crowdSync?.chaosPerDivine) || 0,
+      updatedAt: String(crowdSync?.updatedAt || crowdSync?.generatedAt || ''),
+      indexes: {},
+      crowdsourcedByKey: mergedCrowd
+    }
+  }
+
+  return {
+    ...catalog,
+    chaosPerDivine: positiveFinite(catalog.chaosPerDivine) || positiveFinite(crowdSync?.chaosPerDivine) || 0,
+    crowdsourcedByKey: mergedCrowd
+  }
 }
 
 export class CrowdsourcedPriceProvider {

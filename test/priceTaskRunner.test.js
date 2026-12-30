@@ -9,7 +9,9 @@ import { CHAOS_ERROR_CODES, ChaosRecipeError } from '../electron/modules/chaosRe
 import { PoeCnTradeClient } from '../electron/modules/priceCheck/client.js'
 import {
   CrowdsourcedPriceProvider,
-  crowdsourcedSnapshotUrl
+  attachCrowdsourcedToCatalog,
+  crowdsourcedSnapshotUrl,
+  normalizeCrowdsourcedEntry
 } from '../electron/modules/cnPriceDb/crowdsourcedPriceProvider.js'
 import {
   DEFAULT_RATE_LIMIT_BACKOFF_MS,
@@ -1063,4 +1065,218 @@ test('PriceTaskRunner: base_type 洁净查询（势力排他 + 非腐化/分裂/
   assert.ok(cached)
   assert.equal(cached.chaosValue, 95)
   assert.equal(cached.kind, 'base')
+})
+
+test('Item 708 Slice A: 5 项新派单策略能力声明、精确 Trade API 载荷、_writeBackLocalCache 回退与双服隔离', async () => {
+  // 1. 能力声明包含全部 14 种策略（既有 8 种 + base_type + 新增 5 种）
+  for (const strategy of ['gem_variant', 'blighted_map', 'logbook', 'sanctum_tome', 'unique_6l', 'base_type']) {
+    assert.ok(SUPPORTED_PRICE_TASK_STRATEGIES.includes(strategy), `缺少策略声明: ${strategy}`)
+  }
+
+  // 2. gem_variant：普通 20/20（字段名必须是 quality 而非 gem_quality）
+  const gem2020 = buildTaskTradeQuery({
+    itemKey: 'gem:lightning-strike:l20:q20:c0',
+    querySpec: {
+      strategy: 'gem_variant',
+      nameZh: '闪电打击',
+      nameEn: 'Lightning Strike',
+      typeZh: '闪电打击',
+      typeEn: 'Lightning Strike',
+      tradeCategory: 'gem',
+      gemLevel: 20,
+      gemQuality: 20,
+      corrupted: false
+    }
+  }, { serverId: 'cn' })
+  assert.equal(gem2020.query.type, '闪电打击')
+  assert.equal(gem2020.query.filters.type_filters.filters.category.option, 'gem')
+  assert.deepEqual(gem2020.query.filters.misc_filters.filters.gem_level, { min: 20, max: 20 })
+  assert.deepEqual(gem2020.query.filters.misc_filters.filters.quality, { min: 20 })
+  assert.equal(gem2020.query.filters.misc_filters.filters.gem_quality, undefined)
+  assert.equal(gem2020.query.filters.misc_filters.filters.corrupted.option, 'false')
+
+  // 2b. gem_variant：启蒙 Lv3（gemQuality === 0 时不发 quality 下限）
+  const enlightenLv3 = buildTaskTradeQuery({
+    itemKey: 'gem:enlighten-support:l3:q0:c0',
+    querySpec: {
+      strategy: 'gem_variant',
+      nameZh: '启蒙（辅）(3级)',
+      nameEn: 'Enlighten Support (Lv3)',
+      typeZh: '启蒙（辅）',
+      typeEn: 'Enlighten Support',
+      gemLevel: 3,
+      gemQuality: 0,
+      corrupted: false
+    }
+  }, { serverId: 'cn' })
+  assert.equal(enlightenLv3.query.type, '启蒙（辅）')
+  assert.deepEqual(enlightenLv3.query.filters.misc_filters.filters.gem_level, { min: 3, max: 3 })
+  assert.equal(enlightenLv3.query.filters.misc_filters.filters.quality, undefined)
+
+  // 2c. gem_variant：转质宝石必须传 type: { option: baseType, discriminator }
+  const transfigured = buildTaskTradeQuery({
+    itemKey: 'gem:penance-brand:l20:q20:c0:dalt_x',
+    querySpec: {
+      strategy: 'gem_variant',
+      nameZh: '辐照之忏悔烙印',
+      nameEn: 'Penance Brand of Dissipation',
+      typeZh: '忏悔烙印',
+      typeEn: 'Penance Brand',
+      discriminator: 'alt_x',
+      gemLevel: 20,
+      gemQuality: 20,
+      corrupted: false
+    }
+  }, { serverId: 'cn' })
+  assert.deepEqual(transfigured.query.type, { option: '忏悔烙印', discriminator: 'alt_x' })
+  assert.deepEqual(transfigured.query.filters.misc_filters.filters.quality, { min: 20 })
+
+  // 2d. gem_variant：瓦尔宝石传完整「瓦尔：」名 + corrupted: 'true'
+  const vaalGem = buildTaskTradeQuery({
+    itemKey: 'gem:vaal-grace:l21:q20:c1',
+    querySpec: {
+      strategy: 'gem_variant',
+      nameZh: '瓦尔：优雅',
+      nameEn: 'Vaal Grace',
+      typeZh: '瓦尔：优雅',
+      typeEn: 'Vaal Grace',
+      gemLevel: 21,
+      gemQuality: 20,
+      corrupted: true
+    }
+  }, { serverId: 'cn' })
+  assert.equal(vaalGem.query.type, '瓦尔：优雅')
+  assert.equal(vaalGem.query.filters.misc_filters.filters.corrupted.option, 'true')
+
+  // 3. blighted_map：严禁传 query.type，区分 map_blighted 与 map_uberblighted
+  const blightedT16 = buildTaskTradeQuery({
+    itemKey: 'map:blighted:t16',
+    querySpec: {
+      strategy: 'blighted_map',
+      nameZh: '菌潮地图 (T16)',
+      nameEn: 'Blighted Map (T16)',
+      mapTier: 16,
+      blightType: 'blighted',
+      corrupted: false
+    }
+  }, { serverId: 'cn' })
+  assert.equal(blightedT16.query.type, undefined, 'blighted_map 严禁传 query.type')
+  assert.equal(blightedT16.query.filters.type_filters.filters.category.option, 'map')
+  assert.deepEqual(blightedT16.query.filters.map_filters.filters.map_tier, { min: 16, max: 16 })
+  assert.equal(blightedT16.query.filters.map_filters.filters.map_blighted.option, 'true')
+  assert.equal(blightedT16.query.filters.map_filters.filters.map_uberblighted, undefined)
+  assert.equal(blightedT16.query.filters.misc_filters.filters.corrupted.option, 'false')
+
+  const uberBlighted = buildTaskTradeQuery({
+    itemKey: 'map:blight-ravaged:t16',
+    querySpec: {
+      strategy: 'blighted_map',
+      mapTier: 16,
+      blightType: 'blight-ravaged',
+      corrupted: false
+    }
+  }, { serverId: 'international' })
+  assert.equal(uberBlighted.query.type, undefined)
+  assert.equal(uberBlighted.query.filters.map_filters.filters.map_uberblighted.option, 'true')
+  assert.equal(uberBlighted.query.filters.map_filters.filters.map_blighted, undefined)
+
+  // 4. logbook：type + category: 'logbook' + area_level >= 83 + factionStatId + corrupted: 'false'
+  const logbookQ = buildTaskTradeQuery({
+    itemKey: 'logbook:83:mercenaries',
+    querySpec: {
+      strategy: 'logbook',
+      typeZh: '先祖秘藏日志',
+      typeEn: 'Expedition Logbook',
+      tradeCategory: 'logbook',
+      areaLevelMin: 83,
+      factionStatId: 'pseudo.pseudo_logbook_faction_mercenaries',
+      corrupted: false
+    }
+  }, { serverId: 'cn' })
+  assert.equal(logbookQ.query.type, '先祖秘藏日志')
+  assert.equal(logbookQ.query.filters.type_filters.filters.category.option, 'logbook')
+  assert.deepEqual(logbookQ.query.filters.map_filters.filters.area_level, { min: 83 })
+  assert.deepEqual(logbookQ.query.stats[0].filters, [{ id: 'pseudo.pseudo_logbook_faction_mercenaries', disabled: false }])
+  assert.equal(logbookQ.query.filters.misc_filters.filters.corrupted.option, 'false')
+
+  // 5. sanctum_tome：type + category: 'sanctum.research' + area_level >= 83 + corrupted: 'false'
+  const tomeQ = buildTaskTradeQuery({
+    itemKey: 'sanctum:forbidden-tome:83',
+    querySpec: {
+      strategy: 'sanctum_tome',
+      typeZh: '禁域典籍',
+      typeEn: 'Forbidden Tome',
+      tradeCategory: 'sanctum.research',
+      areaLevelMin: 83,
+      corrupted: false
+    }
+  }, { serverId: 'cn' })
+  assert.equal(tomeQ.query.type, '禁域典籍')
+  assert.equal(tomeQ.query.filters.type_filters.filters.category.option, 'sanctum.research')
+  assert.deepEqual(tomeQ.query.filters.map_filters.filters.area_level, { min: 83 })
+  assert.equal(tomeQ.query.filters.misc_filters.filters.corrupted.option, 'false')
+
+  // 6. unique_6l：name + type + rarity: 'unique' + socket_filters.links.min: 6 + corrupted: 'false'
+  const unique6lQ = buildTaskTradeQuery({
+    itemKey: 'unique6l:lightning-coil',
+    querySpec: {
+      strategy: 'unique_6l',
+      nameZh: '雷语',
+      nameEn: 'Lightning Coil',
+      typeZh: '荒野锁铠',
+      typeEn: 'Desert Brigandine',
+      linksMin: 6,
+      corrupted: false
+    }
+  }, { serverId: 'cn' })
+  assert.equal(unique6lQ.query.name, '雷语')
+  assert.equal(unique6lQ.query.type, '荒野锁铠')
+  assert.equal(unique6lQ.query.filters.type_filters.filters.rarity.option, 'unique')
+  assert.deepEqual(unique6lQ.query.filters.socket_filters.filters.links, { min: 6 })
+  assert.equal(unique6lQ.query.filters.misc_filters.filters.corrupted.option, 'false')
+
+  // 7. normalizeCrowdsourcedEntry 透传可选 variant / ilvlMin；_writeBackLocalCache 回退 typeZh/typeEn
+  const normalized = normalizeCrowdsourcedEntry({
+    itemKey: 'base:opal-ring:ilvl84:shaper',
+    chaosValue: 120,
+    variant: 'shaper',
+    ilvlMin: 84
+  })
+  assert.equal(normalized.variant, 'shaper')
+  assert.equal(normalized.ilvlMin, 84)
+
+  const crowdCn = new CrowdsourcedPriceProvider({ realm: 'cn' })
+  const runner = new PriceTaskRunner({
+    server: getServer('cn'),
+    crowdsourcedPriceProvider: crowdCn,
+    enabledOverride: true
+  })
+  const writeCases = [
+    { itemKey: 'gem:penance-brand:l20:q20:c0:dalt_x', kind: 'gem', category: 'gem', querySpec: { typeZh: '忏悔烙印', typeEn: 'Penance Brand', variant: 'alt_x' }, priceChaos: 350 },
+    { itemKey: 'unique6l:lightning-coil', kind: 'unique', category: 'unique', querySpec: { typeZh: '荒野锁铠', typeEn: 'Desert Brigandine', variant: '6l' }, priceChaos: 520 },
+    { itemKey: 'map:blighted:t16', kind: 'map', category: 'map', querySpec: { typeZh: '菌潮地图 (T16)', typeEn: 'Blighted Map (T16)' }, priceChaos: 18 },
+    { itemKey: 'logbook:83:mercenaries', kind: 'exact', category: 'seasonal', querySpec: { typeZh: '先祖秘藏日志', typeEn: 'Expedition Logbook' }, priceChaos: 42 },
+    { itemKey: 'sanctum:forbidden-tome:83', kind: 'exact', category: 'seasonal', querySpec: { typeZh: '禁域典籍', typeEn: 'Forbidden Tome' }, priceChaos: 25 },
+    { itemKey: 'base:opal-ring:ilvl86', kind: 'base', category: 'base', querySpec: { typeZh: '蛋白石戒指', typeEn: 'Opal Ring', ilvlMin: 86 }, priceChaos: 110 }
+  ]
+  for (const c of writeCases) {
+    await runner._writeBackLocalCache({
+      league: 'S31赛季',
+      task: { itemKey: c.itemKey, kind: c.kind, category: c.category, querySpec: c.querySpec },
+      reportItem: { itemKey: c.itemKey, priceChaos: c.priceChaos, priceDivine: null, sellerCount: 5, fetchedAt: '2026-12-30T12:00:00.000Z' }
+    })
+    const hit = crowdCn.getCachedLeagueItemsSync('S31赛季').itemsByKey[c.itemKey]
+    assert.ok(hit, `${c.itemKey} 应写入 localOverlay`)
+    assert.equal(hit.chaosValue, c.priceChaos)
+    assert.equal(hit.nameZh, c.querySpec.typeZh, 'nameZh 缺省时应安全回退 querySpec.typeZh')
+    assert.equal(hit.nameEn, c.querySpec.typeEn, 'nameEn 缺省时应安全回退 querySpec.typeEn')
+  }
+
+  // 8. attachCrowdsourcedToCatalog 双服严格隔离（绝不跨服混用）
+  const cnCatalog = { provider: 'cn-price-db', league: 'S31赛季', chaosPerDivine: 200, indexes: {}, crowdsourcedByKey: {} }
+  const intlCatalog = { provider: 'poe.ninja', league: 'S31赛季', chaosPerDivine: 150, indexes: {}, crowdsourcedByKey: {} }
+  const attachedCn = attachCrowdsourcedToCatalog(cnCatalog, crowdCn, 'S31赛季')
+  assert.equal(attachedCn.crowdsourcedByKey['sanctum:forbidden-tome:83']?.chaosValue, 25)
+  const crossServerBlocked = attachCrowdsourcedToCatalog(intlCatalog, crowdCn, 'S31赛季')
+  assert.equal(crossServerBlocked.crowdsourcedByKey['sanctum:forbidden-tome:83'], undefined, '国际服 catalog 严禁合并 cn provider')
 })

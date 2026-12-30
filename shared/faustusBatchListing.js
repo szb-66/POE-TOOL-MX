@@ -5,6 +5,7 @@
 import { serverStorage as localStorage } from './serverStorage.js'
 import { stripItemNameDecorations } from './itemNameDecoration.js'
 import { FAUSTUS_CURRENCY, FAUSTUS_CURRENCY_LABELS } from './faustusPricing.js'
+import { findBeastCatalogEntry } from './beastMarketCatalog.js'
 
 export const FAUSTUS_BATCH_LISTING_STORAGE_KEY = 'faustusBatchListingConfig'
 export const FAUSTUS_BATCH_PRICING_MODES = Object.freeze(['auto', 'fixed'])
@@ -565,11 +566,32 @@ export function isUniqueItemRarity(rarity = '') {
 export function isHighVarianceIdentifiedUnique(item = {}, quote = null) {
   if (!isUniqueItemRarity(item.rarity)) return false
   if (item.isUnidentified || item.unidentified) return false
+  // 已捕获传奇红兽（如黑羽之莫丽根）允许走本地参考价估价，不按高方差传奇装备拦截
+  if (quote?.kind === 'beast' || quote?.category === 'beast' || isCapturedBeastItem(item, quote)) return false
   if (quote?.highVolatility || item.quoteHighVolatility) return true
   if (item.isCorrupted || item.corrupted) return true
   const names = collectNormalizedItemNames(item, quote)
   for (const key of names) {
     if (FAUSTUS_HIGH_VARIANCE_UNIQUE_NAMES.has(key)) return true
+  }
+  return false
+}
+
+function isCapturedBeastItem(item = {}, quote = null) {
+  if (quote?.kind === 'beast' || quote?.category === 'beast') return true
+  const cat = String(item.categoryRaw || item.category || '').toLowerCase()
+  if (cat === 'monster.beast' || cat === 'beast' || cat === '已捕获野兽') return true
+  for (const raw of [item.itemName, item.displayName, item.name, item.baseType, item.baseName, quote?.name]) {
+    if (raw && findBeastCatalogEntry(raw)) return true
+  }
+  return false
+}
+
+function isHotHighValueBeast(item = {}, quote = null) {
+  for (const raw of [item.itemName, item.displayName, item.name, item.baseType, item.baseName, quote?.name]) {
+    if (!raw) continue
+    const found = findBeastCatalogEntry(raw)
+    if (found?.isHot) return true
   }
   return false
 }
@@ -581,6 +603,12 @@ export function isHighValueWarningItem({ item = {}, quote = null, totalChaos = n
     if (FAUSTUS_HIGH_VALUE_WARN_NAMES.has(key)) {
       return { warning: true, reason: '命中高价值重宝防误卖保护名单，请核对后手动勾选' }
     }
+  }
+  if (isUniqueItemRarity(item.rarity) && (item.isUnidentified || item.unidentified)) {
+    return { warning: true, reason: '未鉴定传奇盲盒价格波动较大，请核对后手动勾选以防误低价上架' }
+  }
+  if (isHotHighValueBeast(item, quote)) {
+    return { warning: true, reason: '高价值热门红兽，请核对当前市集实价后手动勾选以防误低价上架' }
   }
   const hasHighVolatility = Boolean(quote?.highVolatility || item.quoteHighVolatility)
   if (hasHighVolatility && !isUniqueItemRarity(item.rarity)) {
@@ -868,7 +896,9 @@ export function recalculateBatchListingItems(items = [], config = null, { chaosP
         pricingStatus: 'priced',
         priceSourceLabel: item.priceSource === 'live_trade'
           ? '官方实价'
-          : (item.priceSource === 'poe.ninja' ? 'poe.ninja' : (item.priceSource ? '国服价格库' : '本地价格库')),
+          : (item.priceSource === 'crowdsourced'
+              ? '众包行情'
+              : (item.priceSource === 'poe.ninja' ? 'poe.ninja' : (item.priceSource ? '国服价格库' : '本地价格库'))),
         pricingNote: belowMinThreshold ? `低于阈值 ${cfg.minListChaos} C，默认不勾选` : '',
         belowMinThreshold,
         isHighValueWarning: warnCheck.warning,

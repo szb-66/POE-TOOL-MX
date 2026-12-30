@@ -49,6 +49,7 @@ import {
 import { CrowdsourcedPriceProvider } from '../electron/modules/cnPriceDb/crowdsourcedPriceProvider.js'
 import {
   buildEnToZhNameMap,
+  resolveUnidentifiedUniqueBlindboxKey,
   valuateStashItems
 } from '../electron/modules/stashValuation/valuator.js'
 import { StashValuationRepository } from '../electron/modules/stashValuation/repository.js'
@@ -1533,4 +1534,104 @@ test('国服高价底材全链路：无本服价严格不混入总资产（pendi
   } finally {
     await fs.rm(tmpDir, { recursive: true, force: true })
   }
+})
+
+test('Item 708 Slice A: 仓库估价解锁未鉴定盲盒(防猜错边界)/T17梦魇图/红兽/菌潮图/禁域典籍/日志/6L暗金', () => {
+  // 1. Stash API 未鉴定暗金防猜错边界（item.name === ''）
+  assert.equal(resolveUnidentifiedUniqueBlindboxKey({
+    name: '', baseType: 'Large Cluster Jewel', identified: false
+  }), 'unid:voices', '唯一底材大型星团珠宝应 100% 映射为 unid:voices')
+  assert.equal(resolveUnidentifiedUniqueBlindboxKey({
+    name: '', baseType: '中型星团珠宝', identified: false
+  }), 'unid:megalomaniac', '唯一底材中型星团珠宝应 100% 映射为 unid:megalomaniac')
+  assert.equal(resolveUnidentifiedUniqueBlindboxKey({
+    name: '', baseType: 'Prismatic Jewel', ilvl: 85, identified: false,
+    icon: 'https://web.poecdn.com/gen/image/abc/ElderJewel.png'
+  }), 'unid:watchers-eye-ilvl85')
+  assert.equal(resolveUnidentifiedUniqueBlindboxKey({
+    name: '', baseType: 'Prismatic Jewel', ilvl: 86, identified: false,
+    icon: 'https://web.poecdn.com/gen/image/abc/ElderJewel.png'
+  }), 'unid:watchers-eye-ilvl86')
+  assert.equal(resolveUnidentifiedUniqueBlindboxKey({
+    name: '', baseType: '三相珠宝', identified: false,
+    icon: 'https://web.poecdn.com/gen/image/abc/AfflictionJewel.png'
+  }), 'unid:the-light-of-meaning')
+  assert.equal(resolveUnidentifiedUniqueBlindboxKey({
+    name: '', baseType: '赤红珠宝', identified: false, corrupted: true,
+    icon: 'https://web.poecdn.com/gen/image/abc/TrialmasterJew.png'
+  }), 'unid:the-adorned')
+
+  // 严禁猜错的负向边界
+  assert.equal(resolveUnidentifiedUniqueBlindboxKey({
+    name: '', baseType: 'Prismatic Jewel', ilvl: 86, identified: false, icon: ''
+  }), null, '无 icon 的三相珠宝绝不能猜错')
+  assert.equal(resolveUnidentifiedUniqueBlindboxKey({
+    name: '', baseType: 'Crimson Jewel', identified: false,
+    icon: 'https://web.poecdn.com/gen/image/abc/AfflictionJewel.png'
+  }), null, 'AfflictionJewel.png + 赤红珠宝与 That Which Was Taken 碰撞，绝不能误判为意义的光辉')
+  assert.equal(resolveUnidentifiedUniqueBlindboxKey({
+    name: '', baseType: 'Simple Robe', identified: false, corrupted: true,
+    icon: 'https://web.poecdn.com/gen/image/abc/MyriadGrasp.png'
+  }), null, 'MyriadGrasp.png 与 Skin of the Loyal 碰撞，绝不能通过 icon 猜')
+  assert.equal(resolveUnidentifiedUniqueBlindboxKey({
+    name: '', baseType: 'Vaal Rapier', identified: false, replica: true,
+    icon: 'https://web.poecdn.com/gen/image/abc/AssassinationUnique2.png'
+  }), null, '仿品悖论绝不能误套用正版悖论盲盒价')
+  assert.equal(resolveUnidentifiedUniqueBlindboxKey({
+    name: '', baseType: 'Prismatic Jewel', ilvl: 84, identified: false,
+    icon: 'https://web.poecdn.com/gen/image/abc/ElderJewel.png'
+  }), null, 'ilvl 84 守望之眼不满足 85/86 桶条件')
+
+  // 2. 端到端 valuateStashItems 验证全部解锁品类
+  const crowdsourcedByKey = {
+    'unid:watchers-eye-ilvl86': { itemKey: 'unid:watchers-eye-ilvl86', nameZh: '守望之眼（3词）', nameEn: "Watcher's Eye", chaosValue: 1600, sellerCount: 9, confidence: 'crowdsourced', updatedAt: '2026-12-30T10:00:00Z' },
+    'unid:voices': { itemKey: 'unid:voices', nameZh: '天神之音', nameEn: 'Voices', chaosValue: 850, sellerCount: 7, confidence: 'crowdsourced', updatedAt: '2026-12-30T10:00:00Z' },
+    'map:fortress': { itemKey: 'map:fortress', nameZh: '堡垒', nameEn: 'Fortress Map', chaosValue: 105, sellerCount: 20, confidence: 'crowdsourced', updatedAt: '2026-12-30T10:00:00Z' },
+    'beast:black-morrigan': { itemKey: 'beast:black-morrigan', nameZh: '黑羽之莫丽根', nameEn: 'Black Mórrigan', chaosValue: 310, sellerCount: 14, confidence: 'crowdsourced', updatedAt: '2026-12-30T10:00:00Z' },
+    'map:blighted:t15': { itemKey: 'map:blighted:t15', nameZh: '菌潮地图 (T15)', nameEn: 'Blighted Map (T15)', chaosValue: 14, sellerCount: 18, confidence: 'crowdsourced', updatedAt: '2026-12-30T10:00:00Z' },
+    'sanctum:forbidden-tome:83': { itemKey: 'sanctum:forbidden-tome:83', nameZh: '禁域典籍（83+）', nameEn: 'Forbidden Tome (Lv83+)', chaosValue: 28, sellerCount: 25, confidence: 'crowdsourced', updatedAt: '2026-12-30T10:00:00Z' },
+    'logbook:83:mercenaries': { itemKey: 'logbook:83:mercenaries', nameZh: '先祖秘藏日志·黑镰佣兵 (83+)', chaosValue: 52, sellerCount: 11, confidence: 'crowdsourced', updatedAt: '2026-12-30T10:00:00Z' },
+    'unique6l:lightning-coil': { itemKey: 'unique6l:lightning-coil', nameZh: '雷语', nameEn: 'Lightning Coil', chaosValue: 540, sellerCount: 8, confidence: 'crowdsourced', updatedAt: '2026-12-30T10:00:00Z' }
+  }
+
+  const catalog = buildPriceCatalog({ league: 'S31赛季', provider: 'cn-price-db', chaosPerDivine: 200 })
+  const res = valuateStashItems({
+    priceCatalog: catalog,
+    serverId: 'cn',
+    crowdsourcedByKey,
+    tabResults: [{
+      tab: { id: 'dump', name: 'Dump' },
+      items: [
+        // Stash API 未鉴定守望之眼（有 icon + ilvl 86）
+        { name: '', baseType: '三相珠宝', frameType: 3, identified: false, ilvl: 86, icon: 'https://web.poecdn.com/gen/image/x/ElderJewel.png', stackSize: 1 },
+        // Stash API 未鉴定天神之音（唯一底材，无 icon）
+        { name: '', baseType: '大型星团珠宝', frameType: 3, identified: false, ilvl: 84, icon: '', stackSize: 1 },
+        // Stash API 未鉴定未知三相珠宝（无 icon -> 必须保持 unpriced）
+        { name: '', baseType: '三相珠宝', frameType: 3, identified: false, ilvl: 86, icon: '', stackSize: 1 },
+        // 无阶级 T17 梦魇地图
+        { name: '', baseType: '梦魇地图', typeLine: '梦魇地图', frameType: 0, properties: [], stackSize: 2 },
+        // 已捕获传奇红兽（frameType === 3）
+        { name: '', baseType: '黑羽之莫丽根', typeLine: '黑羽之莫丽根', frameType: 3, identified: true, stackSize: 1 },
+        // 菌潮地图 T15（来自 crowdsourcedByKey）
+        { name: '', baseType: '菌潮幽暗地穴', typeLine: '菌潮幽暗地穴', frameType: 0, properties: [{ name: '地图阶级', values: ['15'] }], stackSize: 1 },
+        // 83+ 禁域典籍
+        { name: '', baseType: '禁域典籍', typeLine: '禁域典籍', frameType: 0, properties: [{ name: '区域等级', values: ['83'] }], stackSize: 1 },
+        // 83+ 黑镰佣兵日志
+        { name: '', baseType: '先祖秘藏日志', typeLine: '先祖秘藏日志', frameType: 2, properties: [{ name: '区域等级', values: ['83'] }], logbookMods: [{ faction: { id: 'Faction3', name: '黑镰佣兵' } }], stackSize: 1 },
+        // 6L 雷语
+        { name: '雷语', baseType: '荒野锁铠', frameType: 3, identified: true, maxLinks: 6, corrupted: false, stackSize: 1 }
+      ]
+    }]
+  })
+
+  const byKey = new Map(res.items.map((i) => [i.valuationKey, i]))
+  assert.equal(byKey.get('unid:watchers-eye-ilvl86')?.unitChaos, 1600)
+  assert.equal(byKey.get('unid:voices')?.unitChaos, 850)
+  assert.equal(byKey.get('unpriced:unid-unique:三相珠宝')?.confidence, 'unpriced', '无 icon 的未鉴定三相珠宝严禁猜价')
+  assert.equal(byKey.get('map:fortress')?.totalChaos, 210)
+  assert.equal(byKey.get('beast:black-morrigan')?.unitChaos, 310)
+  assert.equal(byKey.get('map:blighted:t15')?.unitChaos, 14)
+  assert.equal(byKey.get('sanctum:forbidden-tome:83')?.unitChaos, 28)
+  assert.equal(byKey.get('logbook:83:mercenaries')?.unitChaos, 52)
+  assert.equal(byKey.get('unique6l:lightning-coil')?.unitChaos, 540)
 })

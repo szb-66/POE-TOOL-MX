@@ -11,8 +11,11 @@ import { MapTrackerRepository, atomicWrite, runsToCsv, writeJson } from '../elec
 import { MapTrackerService } from '../electron/modules/mapTracker/service.js'
 import {
   CnPlaceholderPriceAdapter,
-  InternationalPoeNinjaPriceAdapter
+  CnPriceDbAdapter,
+  InternationalPoeNinjaPriceAdapter,
+  createMapTrackerPriceAdapter
 } from '../electron/modules/mapTracker/priceAdapter.js'
+import { CrowdsourcedPriceProvider } from '../electron/modules/cnPriceDb/crowdsourcedPriceProvider.js'
 import { buildDashboardSummary } from '../shared/mapTrackerDashboard.js'
 import { localDateRangeToIso } from '../src/domains/mapTracker/formatters.js'
 
@@ -743,4 +746,105 @@ test('今日刷图开启与关闭态切换防跳动回归守卫：保持卡片�
     '关闭态提示文案应位于顶栏第一行开关胶囊右侧同排紧凑排布'
   )
   assert.match(templateBlock, /class="collapsed-hint"[\s\S]*?title="开启后自动监听游戏日志并记录每张图耗时与入库收益。"/, '截断提示语应提供 title 悬停查看完整文本')
+})
+
+test('Item 708 Slice A: mapTracker 双服 Adapter 注入 crowdsourcedPriceProvider 合并实时 localOverlay 且双服严格隔离', () => {
+  const cnCrowd = new CrowdsourcedPriceProvider({ realm: 'cn' })
+  cnCrowd.mergeLocalObservation('S31赛季', {
+    itemKey: 'unid:sublime-vision',
+    kind: 'unidentified_unique',
+    category: 'unique',
+    nameZh: '崇高愿景',
+    nameEn: 'Sublime Vision',
+    chaosValue: 18500,
+    sellerCount: 7,
+    confidence: 'crowdsourced',
+    updatedAt: '2026-12-30T11:00:00.000Z'
+  })
+  cnCrowd.mergeLocalObservation('S31赛季', {
+    itemKey: 'beast:black-morrigan',
+    kind: 'beast',
+    category: 'beast',
+    nameZh: '黑羽之莫丽根',
+    nameEn: 'Black Mórrigan',
+    chaosValue: 340,
+    sellerCount: 10,
+    confidence: 'crowdsourced',
+    updatedAt: '2026-12-30T11:00:00.000Z'
+  })
+  cnCrowd.mergeLocalObservation('S31赛季', {
+    itemKey: 'map:fortress',
+    kind: 'map',
+    category: 'map',
+    nameZh: '堡垒',
+    nameEn: 'Fortress Map',
+    chaosValue: 115,
+    sellerCount: 18,
+    confidence: 'crowdsourced',
+    updatedAt: '2026-12-30T11:00:00.000Z'
+  })
+
+  const cnAdapter = createMapTrackerPriceAdapter({
+    server: 'cn',
+    priceProvider: { loadCachedCatalog: async () => null },
+    crowdsourcedPriceProvider: cnCrowd
+  })
+  assert.ok(cnAdapter instanceof CnPriceDbAdapter)
+  cnAdapter.league = 'S31赛季'
+  cnAdapter.catalog = { provider: 'cn-price-db', league: 'S31赛季', chaosPerDivine: 200, indexes: { exactByName: {} } }
+
+  const evUnid = cnAdapter.decorateEvent({
+    id: 'm1', name: '崇高愿景', baseType: '三相珠宝', rarity: 'Unique', isUnidentified: true, quantity: 1
+  })
+  assert.equal(evUnid.unitChaos, 18500)
+  assert.equal(evUnid.valuationKey, 'unid:sublime-vision')
+
+  const evBeast = cnAdapter.decorateEvent({
+    id: 'm2', name: '黑羽之莫丽根', baseType: '黑羽之莫丽根', rarity: 'Unique', quantity: 1
+  })
+  assert.equal(evBeast.unitChaos, 340)
+  assert.equal(evBeast.category, 'beast')
+
+  const evT17 = cnAdapter.decorateEvent({
+    id: 'm3', name: '梦魇地图', baseType: '梦魇地图', rarity: 'Normal', quantity: 2
+  })
+  assert.equal(evT17.unitChaos, 115)
+  assert.equal(evT17.category, 'map')
+
+  // 双服严格隔离：国际服 Adapter 误传 cnCrowd 绝不读取国服数据
+  const intlBlocked = new InternationalPoeNinjaPriceAdapter({
+    priceProvider: { loadCachedCatalog: async () => null },
+    crowdsourcedPriceProvider: cnCrowd
+  })
+  intlBlocked.league = 'S31赛季'
+  intlBlocked.catalog = { provider: 'poe.ninja', league: 'S31赛季', chaosPerDivine: 160, indexes: { exactByName: {} } }
+  const blockedEv = intlBlocked.decorateEvent({
+    id: 'm4', name: '崇高愿景', baseType: '三相珠宝', rarity: 'Unique', isUnidentified: true, quantity: 1
+  })
+  assert.equal(blockedEv.unitChaos, 0, '国际服 Adapter 绝不能跨服消费 cn provider')
+
+  // 国际服本服 crowdsourcedPriceProvider 正常生效
+  const intlCrowd = new CrowdsourcedPriceProvider({ realm: 'international' })
+  intlCrowd.mergeLocalObservation('Covens', {
+    itemKey: 'unid:sublime-vision',
+    kind: 'unidentified_unique',
+    category: 'unique',
+    nameZh: '崇高愿景',
+    nameEn: 'Sublime Vision',
+    chaosValue: 14000,
+    sellerCount: 12,
+    confidence: 'crowdsourced',
+    updatedAt: '2026-12-30T11:00:00.000Z'
+  })
+  const intlAdapter = createMapTrackerPriceAdapter({
+    server: 'international',
+    priceProvider: { loadCachedCatalog: async () => null },
+    crowdsourcedPriceProvider: intlCrowd
+  })
+  intlAdapter.league = 'Covens'
+  intlAdapter.catalog = { provider: 'poe.ninja', league: 'Covens', chaosPerDivine: 160, indexes: { exactByName: {} } }
+  const intlEv = intlAdapter.decorateEvent({
+    id: 'm5', name: 'Sublime Vision', baseType: 'Prismatic Jewel', rarity: 'Unique', isUnidentified: true, quantity: 1
+  })
+  assert.equal(intlEv.unitChaos, 14000)
 })

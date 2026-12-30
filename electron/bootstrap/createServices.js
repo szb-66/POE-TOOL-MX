@@ -89,7 +89,7 @@ import { FaustusRepriceOverlay } from '../modules/faustus/overlay.js'
 import { InternationalDcRateService } from '../modules/faustus/internationalDcRate.js'
 import { CnDcRateService } from '../modules/faustus/cnDcRate.js'
 import { CnPriceDbProvider } from '../modules/cnPriceDb/cnPriceDbProvider.js'
-import { CrowdsourcedPriceProvider } from '../modules/cnPriceDb/crowdsourcedPriceProvider.js'
+import { CrowdsourcedPriceProvider, attachCrowdsourcedToCatalog } from '../modules/cnPriceDb/crowdsourcedPriceProvider.js'
 import { CnPriceObservationReporter } from '../modules/cnPriceDb/observationReporter.js'
 import { PriceTaskRunner } from '../modules/cnPriceDb/priceTaskRunner.js'
 import { PoeNinjaPriceProvider } from '../modules/stashValuation/priceProvider.js'
@@ -638,6 +638,7 @@ export async function createServices({
     storageRoot: serverMode.dataPath('crafting'),
     server: serverMode.server,
     cnPriceDbProvider: sharedCnPriceDbProvider,
+    crowdsourcedPriceProvider: sharedCrowdsourcedPriceProvider,
     getLeague: () => container.accountLeague || String(container.priceCheckService?.getStatus?.()?.league || '').trim(),
     localizationRuntime,
     protocol,
@@ -983,15 +984,18 @@ export async function createServices({
     },
     localPriceCatalogReader: (league = '') => {
       if (serverMode.mode === 'cn' && sharedCnPriceDbProvider) {
-        return sharedCnPriceDbProvider.getCachedCatalogSync?.(league) || null
+        const baseCatalog = sharedCnPriceDbProvider.getCachedCatalogSync?.(league) || null
+        return attachCrowdsourcedToCatalog(baseCatalog, sharedCrowdsourcedPriceProvider, league)
       }
       return null
     },
     warmLocalPriceCache: () => {
+      const tasks = [sharedCrowdsourcedPriceProvider?.ensureDiskLoaded?.()]
       if (serverMode.mode === 'cn' && sharedCnPriceDbProvider) {
-        return sharedCnPriceDbProvider.ensureDiskLoaded?.()
+        tasks.push(sharedCnPriceDbProvider.ensureDiskLoaded?.())
       }
-      return null
+      const active = tasks.filter(Boolean)
+      return active.length ? Promise.all(active) : null
     },
     catalogRefresher: async () => {
       if (serverMode.mode === 'international') {
@@ -1135,10 +1139,18 @@ export async function createServices({
   })
   if (sharedPoeNinjaPriceProvider) {
     container.priceCheckService?.setLocalPriceProvider?.({
-      catalogReader: (league = '') => sharedPoeNinjaPriceProvider.getCachedCatalogSync?.(league) || null,
+      catalogReader: (league = '') => {
+        const baseCatalog = sharedPoeNinjaPriceProvider.getCachedCatalogSync?.(league) || null
+        return attachCrowdsourcedToCatalog(baseCatalog, sharedCrowdsourcedPriceProvider, league)
+      },
       warmCache: (league = '') => {
         const targetLeague = String(league || '').trim()
-        return targetLeague ? sharedPoeNinjaPriceProvider.loadCachedCatalog?.(targetLeague) : null
+        const tasks = [sharedCrowdsourcedPriceProvider?.ensureDiskLoaded?.()]
+        if (targetLeague) {
+          tasks.push(sharedPoeNinjaPriceProvider.loadCachedCatalog?.(targetLeague))
+        }
+        const active = tasks.filter(Boolean)
+        return active.length ? Promise.all(active) : null
       }
     })
   }
@@ -1153,6 +1165,7 @@ export async function createServices({
   const mapTrackerPriceAdapter = createMapTrackerPriceAdapter({
     server: serverMode.server,
     priceProvider: sharedStashPriceProvider,
+    crowdsourcedPriceProvider: sharedCrowdsourcedPriceProvider,
     getLeagues: () => {
       const league = container.accountLeague || String(container.priceCheckService?.getStatus?.()?.league || '').trim()
       return league ? [{ id: league, name: league }] : []
@@ -1396,12 +1409,21 @@ export async function createServices({
   void sharedCrowdsourcedPriceProvider.ensureDiskLoaded().catch(() => {})
   void sharedCnPriceDbProvider?.ensureDiskLoaded?.().catch(() => {})
   void sharedInternationalDcRateService?.ensureLoaded?.().catch(() => {})
+  const crowdsourcedWarmTimer = setTimeout(() => {
+    if (isShuttingDown()) return
+    void sharedCrowdsourcedPriceProvider.fetchSnapshot({ force: false }).catch(() => {})
+  }, 4000)
+  crowdsourcedWarmTimer.unref?.()
+  app.once('before-quit', () => clearTimeout(crowdsourcedWarmTimer))
+  app.once('will-quit', () => clearTimeout(crowdsourcedWarmTimer))
 
   container.beastMarketService = new BeastMarketService({
     server: serverMode.server,
     cacheFile: resolveBeastMarketCacheFile(serverMode.dataPath()),
     cnPriceDbProvider: sharedCnPriceDbProvider,
     poeNinjaPriceProvider: sharedPoeNinjaPriceProvider,
+    crowdsourcedPriceProvider: sharedCrowdsourcedPriceProvider,
+    backfillReporter: container.priceTaskRunner,
     tradeClient: priceCheckClient,
     auth: chaosAuth,
     priceCheckService: container.priceCheckService,
@@ -1439,6 +1461,7 @@ export async function createServices({
     craftingService: container.craftingService,
     cnPriceDbProvider: sharedCnPriceDbProvider,
     poeNinjaPriceProvider: sharedPoeNinjaPriceProvider,
+    crowdsourcedPriceProvider: sharedCrowdsourcedPriceProvider,
     internationalDcRateService: sharedInternationalDcRateService,
     stashValuationService: container.stashValuationService,
     auth: chaosAuth,

@@ -20,8 +20,36 @@ import {
   buildStandardItemKey,
   computeObservationPriceStats
 } from '../cnPriceDb/observationReporter.js'
+import { mergeCrowdsourcedMaps } from '../cnPriceDb/crowdsourcedPriceProvider.js'
 
 export const BEAST_MARKET_TRADE_CACHE_TTL_MS = 30 * 60 * 1000
+
+const BEAST_SERVER_SLUG_OVERRIDES = Object.freeze({
+  Craicic_Croaker: 'craicic-chimeral'
+})
+
+export function slugifyBeastCatalogId(raw = '') {
+  return String(raw || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/['’]/g, '')
+    .replace(/[^a-zA-Z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .toLowerCase()
+}
+
+/**
+ * 将 51 只红兽目录条目归一化为与服务端 market-price-catalog.js 100% 对齐的标准键 `beast:<slug>`。
+ */
+export function resolveBeastCrowdsourcedItemKey(beast) {
+  if (!beast || typeof beast !== 'object') return ''
+  const idRaw = String(beast.id || '').trim()
+  if (idRaw && BEAST_SERVER_SLUG_OVERRIDES[idRaw]) {
+    return `beast:${BEAST_SERVER_SLUG_OVERRIDES[idRaw]}`
+  }
+  const slug = slugifyBeastCatalogId(idRaw || beast.enName || '')
+  return slug ? `beast:${slug}` : ''
+}
 
 export function parseAllowedBeastTradeUrl(rawUrl, expectedOrigin) {
   const cleanUrl = String(rawUrl || '').trim()
@@ -85,11 +113,17 @@ function findLeagueBucket(byLeague, targetLeague) {
 }
 
 function buildBeastCrowdsourcedKeys(beast) {
+  const canonicalKey = resolveBeastCrowdsourcedItemKey(beast)
   const idRaw = String(beast?.id || '').trim()
   const idLower = idRaw.toLowerCase()
+  const idSlug = slugifyBeastCatalogId(idRaw)
+  const enSlug = slugifyBeastCatalogId(beast?.enName)
   const cnKey = normalizeNameKey(beast?.cnName)
   const enKey = normalizeNameKey(beast?.enName)
   return [...new Set([
+    canonicalKey,
+    idSlug ? `beast:${idSlug}` : '',
+    enSlug ? `beast:${enSlug}` : '',
     idRaw ? `beast:${idRaw}` : '',
     idLower ? `beast:${idLower}` : '',
     cnKey ? `beast:${cnKey}` : '',
@@ -101,6 +135,32 @@ function buildBeastCrowdsourcedKeys(beast) {
     cnKey ? `exact:other:${cnKey}` : '',
     enKey ? `exact:other:${enKey}` : ''
   ].filter(Boolean))]
+}
+
+function extractDistinctSellerChaosSamples(rawEntries = [], { accountName = '', chaosPerDivine = 0 } = {}) {
+  const selfLower = String(accountName || '').trim().toLowerCase()
+  const rate = positiveNumber(chaosPerDivine)
+  const seen = new Set()
+  const prices = []
+  for (const entry of Array.isArray(rawEntries) ? rawEntries : []) {
+    const price = entry?.listing?.price
+    const amount = positiveNumber(price?.amount)
+    const currency = String(price?.currency || '').trim().toLowerCase()
+    if (!amount || (currency !== 'chaos' && currency !== 'divine')) continue
+    const account = entry?.listing?.account || {}
+    const sellerAccount = String(account.name || '').trim()
+    if (selfLower && sellerAccount && sellerAccount.toLowerCase() === selfLower) continue
+    const sellerKey = (sellerAccount || String(account.lastCharacterName || '').trim() || String(entry?.id || '')).toLowerCase()
+    if (!sellerKey || seen.has(sellerKey)) continue
+    seen.add(sellerKey)
+    if (currency === 'divine') {
+      if (!rate) continue
+      prices.push(Number((amount * rate).toFixed(2)))
+    } else {
+      prices.push(Number(amount.toFixed(2)))
+    }
+  }
+  return prices.sort((a, b) => a - b).slice(0, 10)
 }
 
 function normalizeCrowdsourcedKeyMap(bucket) {
@@ -212,20 +272,32 @@ export function buildBeastTradeQuery(beast, { serverId = 'cn' } = {}) {
 }
 
 /**
- * 国服专用：仅从国服快照的 crowdsourcedByKeyByLeague、itemsByLeague 与 catalog.indexes.exactByName 匹配野兽价格。
- * 绝不回退国际服 poe.ninja。
+ * 国服专用：仅从国服快照的 crowdsourcedByKeyByLeague、合并后的 crowdsourcedByKey（含 localOverlay）、
+ * itemsByLeague 与 catalog.indexes.exactByName 匹配野兽价格。绝不回退国际服 poe.ninja。
  */
-export function matchCnSnapshotBeastPrice(beast, { snapshot = null, catalog = null, league = '' } = {}) {
+export function matchCnSnapshotBeastPrice(beast, { snapshot = null, catalog = null, league = '', crowdsourcedByKey = null } = {}) {
   if (!beast || typeof beast !== 'object') return null
   const cnKey = normalizeNameKey(beast.cnName)
   const enKey = normalizeNameKey(beast.enName)
   const candidateKeys = buildBeastCrowdsourcedKeys(beast)
   const snapshotUpdatedAt = String(snapshot?.generatedAt || catalog?.updatedAt || '')
 
-  // 1) 优先读取 snapshot.crowdsourcedByKeyByLeague（新三端协议字段）
-  const crowdsourcedBucket = findLeagueBucket(snapshot?.crowdsourcedByKeyByLeague, league)
-  if (crowdsourcedBucket) {
-    const keyMap = normalizeCrowdsourcedKeyMap(crowdsourcedBucket)
+  // 1) 优先读取合并后的 crowdsourcedByKey（snapshot.crowdsourcedByKeyByLeague + crowdsourcedPriceProvider 含 30m localOverlay）
+  const snapshotBucket = findLeagueBucket(snapshot?.crowdsourcedByKeyByLeague, league)
+  const snapshotPlainMap = {}
+  if (snapshotBucket) {
+    const snapKeyMap = normalizeCrowdsourcedKeyMap(snapshotBucket)
+    for (const [k, v] of snapKeyMap.entries()) {
+      const canonical = String(v?.itemKey || k || '').trim()
+      if (canonical && !snapshotPlainMap[canonical]) snapshotPlainMap[canonical] = v
+    }
+  }
+  const mergedMapObj = crowdsourcedByKey && typeof crowdsourcedByKey === 'object'
+    ? mergeCrowdsourcedMaps(snapshotPlainMap, crowdsourcedByKey)
+    : snapshotPlainMap
+
+  if (Object.keys(mergedMapObj).length > 0) {
+    const keyMap = normalizeCrowdsourcedKeyMap(mergedMapObj)
     for (const key of candidateKeys) {
       const hit = keyMap.get(key) || keyMap.get(key.toLowerCase())
       const formatted = formatCnCrowdsourcedEntry(hit, { fallbackUpdatedAt: snapshotUpdatedAt })
@@ -325,6 +397,33 @@ export function matchIntlCatalogBeastPrice(beast, { catalog = null } = {}) {
   return null
 }
 
+function matchIntlCrowdsourcedBeastPrice(beast, { crowdsourcedByKey = null } = {}) {
+  if (!beast || !crowdsourcedByKey || typeof crowdsourcedByKey !== 'object') return null
+  const keyMap = normalizeCrowdsourcedKeyMap(crowdsourcedByKey)
+  if (keyMap.size === 0) return null
+  const candidateKeys = buildBeastCrowdsourcedKeys(beast)
+  for (const key of candidateKeys) {
+    const hit = keyMap.get(key) || keyMap.get(key.toLowerCase())
+    const formatted = formatCnCrowdsourcedEntry(hit)
+    if (formatted) {
+      return { ...formatted, provider: 'crowdsourced' }
+    }
+  }
+  const enKey = normalizeNameKey(beast.enName)
+  const cnKey = normalizeNameKey(beast.cnName)
+  for (const entry of new Set(keyMap.values())) {
+    const kind = String(entry?.kind || '').trim().toLowerCase()
+    if (kind && kind !== 'beast' && kind !== 'exact') continue
+    const entryEn = normalizeNameKey(entry?.nameEn)
+    const entryZh = normalizeNameKey(entry?.nameZh || entry?.name)
+    if ((enKey && entryEn === enKey) || (cnKey && entryZh === cnKey)) {
+      const formatted = formatCnCrowdsourcedEntry(entry)
+      if (formatted) return { ...formatted, provider: 'crowdsourced' }
+    }
+  }
+  return null
+}
+
 const DEFAULT_MAX_AUTO_PACE_WAIT_MS = 12_000
 
 export class BeastMarketService {
@@ -333,6 +432,8 @@ export class BeastMarketService {
     cacheFile = '',
     cnPriceDbProvider = null,
     poeNinjaPriceProvider = null,
+    crowdsourcedPriceProvider = null,
+    backfillReporter = null,
     tradeClient = null,
     auth = null,
     priceCheckService = null,
@@ -349,6 +450,8 @@ export class BeastMarketService {
     this.cacheFile = String(cacheFile || '')
     this.cnPriceDbProvider = cnPriceDbProvider
     this.poeNinjaPriceProvider = poeNinjaPriceProvider
+    this.crowdsourcedPriceProvider = crowdsourcedPriceProvider
+    this.backfillReporter = backfillReporter
     this.tradeClient = tradeClient
     this.auth = auth
     this.priceCheckService = priceCheckService
@@ -365,6 +468,45 @@ export class BeastMarketService {
     this.tradeCache = {}
     this.batchAbortController = null
     this.progressListeners = new Set()
+  }
+
+  setBackfillReporter(reporter) {
+    this.backfillReporter = reporter || null
+  }
+
+  _isCrowdsourcedProviderSameRealm() {
+    if (!this.crowdsourcedPriceProvider) return false
+    const realm = String(this.crowdsourcedPriceProvider.realm || '').trim()
+    return !realm || realm === this.server.id
+  }
+
+  async _loadCrowdsourcedItems({ league = '', forceRefresh = false } = {}) {
+    if (!this._isCrowdsourcedProviderSameRealm()) {
+      return { itemsByKey: {}, chaosPerDivine: null }
+    }
+    try {
+      if (typeof this.crowdsourcedPriceProvider.fetchLeagueItems === 'function') {
+        const res = await this.crowdsourcedPriceProvider.fetchLeagueItems({
+          league,
+          force: Boolean(forceRefresh)
+        })
+        return {
+          itemsByKey: res?.itemsByKey && typeof res.itemsByKey === 'object' ? res.itemsByKey : {},
+          chaosPerDivine: positiveNumber(res?.chaosPerDivine)
+        }
+      }
+      const sync = this.crowdsourcedPriceProvider.getCachedLeagueItemsSync?.(league)
+      return {
+        itemsByKey: sync?.itemsByKey && typeof sync.itemsByKey === 'object' ? sync.itemsByKey : {},
+        chaosPerDivine: positiveNumber(sync?.chaosPerDivine)
+      }
+    } catch {
+      const sync = this.crowdsourcedPriceProvider.getCachedLeagueItemsSync?.(league)
+      return {
+        itemsByKey: sync?.itemsByKey && typeof sync.itemsByKey === 'object' ? sync.itemsByKey : {},
+        chaosPerDivine: positiveNumber(sync?.chaosPerDivine)
+      }
+    }
   }
 
   onProgress(listener) {
@@ -489,9 +631,12 @@ export class BeastMarketService {
   }
 
   async loadPriceSource({ league = '', forceRefresh = false } = {}) {
-    const formatMeta = (catalog, snapshot = null) => ({
+    const crowdPending = this._loadCrowdsourcedItems({ league, forceRefresh })
+    const formatMeta = (catalog, snapshot = null, crowd = { itemsByKey: {}, chaosPerDivine: null }) => ({
       catalog: catalog || null,
       snapshot: snapshot || catalog?.snapshot || null,
+      crowdsourcedByKey: crowd?.itemsByKey || {},
+      crowdsourcedChaosPerDivine: crowd?.chaosPerDivine || null,
       fromCache: Boolean(catalog?.fromCache),
       notModified: Boolean(catalog?.notModified),
       snapshotUnchanged: Boolean(catalog?.snapshotUnchanged),
@@ -500,16 +645,19 @@ export class BeastMarketService {
       refreshFailed: Boolean(catalog?.refreshFailed),
       refreshError: String(catalog?.refreshError || ''),
       cooldownRemainingSec: Number(catalog?.cooldownRemainingSec) || 0,
-      snapshotAvailable: Boolean(snapshot || (catalog && catalog.snapshotAvailable !== false)),
+      snapshotAvailable: Boolean(snapshot || (catalog && catalog.snapshotAvailable !== false) || Object.keys(crowd?.itemsByKey || {}).length > 0),
       warnings: Array.isArray(catalog?.warnings) ? [...catalog.warnings] : []
     })
 
-    // 双服严格隔离：国服仅允许读取 cnPriceDbProvider，绝不接触 poeNinjaPriceProvider
+    // 双服严格隔离：国服仅允许读取 cnPriceDbProvider + 同服 crowdsourcedPriceProvider，绝不接触 poeNinjaPriceProvider
     if (this.server.id === 'cn') {
       if (!this.cnPriceDbProvider) {
+        const crowd = await crowdPending
         return {
           catalog: null,
           snapshot: null,
+          crowdsourcedByKey: crowd.itemsByKey,
+          crowdsourcedChaosPerDivine: crowd.chaosPerDivine,
           fromCache: true,
           notModified: false,
           snapshotUnchanged: false,
@@ -518,7 +666,7 @@ export class BeastMarketService {
           refreshFailed: true,
           refreshError: '国服共享价格库未就绪',
           cooldownRemainingSec: 0,
-          snapshotAvailable: false,
+          snapshotAvailable: Object.keys(crowd.itemsByKey).length > 0,
           warnings: ['国服共享价格库未就绪']
         }
       }
@@ -552,12 +700,16 @@ export class BeastMarketService {
             || null
           snapshot = this.cnPriceDbProvider.getCachedSnapshotSync?.(league) || catalog?.snapshot || null
         }
-        return formatMeta(catalog, snapshot)
+        const crowd = await crowdPending
+        return formatMeta(catalog, snapshot, crowd)
       } catch (error) {
+        const crowd = await crowdPending
         const errMsg = String(error?.message || '网络异常')
         return {
           catalog: null,
           snapshot: null,
+          crowdsourcedByKey: crowd.itemsByKey,
+          crowdsourcedChaosPerDivine: crowd.chaosPerDivine,
           fromCache: true,
           notModified: false,
           snapshotUnchanged: false,
@@ -566,17 +718,20 @@ export class BeastMarketService {
           refreshFailed: true,
           refreshError: errMsg,
           cooldownRemainingSec: 0,
-          snapshotAvailable: false,
+          snapshotAvailable: Object.keys(crowd.itemsByKey).length > 0,
           warnings: [`国服价格库加载失败：${errMsg}`]
         }
       }
     }
 
-    // 国际服仅允许读取共享 poeNinjaPriceProvider
+    // 国际服仅允许读取共享 poeNinjaPriceProvider + 同服 crowdsourcedPriceProvider 兜底
     if (!this.poeNinjaPriceProvider) {
+      const crowd = await crowdPending
       return {
         catalog: null,
         snapshot: null,
+        crowdsourcedByKey: crowd.itemsByKey,
+        crowdsourcedChaosPerDivine: crowd.chaosPerDivine,
         fromCache: true,
         notModified: false,
         snapshotUnchanged: false,
@@ -585,7 +740,7 @@ export class BeastMarketService {
         refreshFailed: true,
         refreshError: '国际服 poe.ninja 价格库未就绪',
         cooldownRemainingSec: 0,
-        snapshotAvailable: false,
+        snapshotAvailable: Object.keys(crowd.itemsByKey).length > 0,
         warnings: ['国际服 poe.ninja 价格库未就绪']
       }
     }
@@ -598,12 +753,16 @@ export class BeastMarketService {
           || (await this.poeNinjaPriceProvider.loadCachedCatalog?.(league))
           || null
       }
-      return formatMeta(catalog, null)
+      const crowd = await crowdPending
+      return formatMeta(catalog, null, crowd)
     } catch (error) {
+      const crowd = await crowdPending
       const errMsg = String(error?.message || '网络异常')
       return {
         catalog: null,
         snapshot: null,
+        crowdsourcedByKey: crowd.itemsByKey,
+        crowdsourcedChaosPerDivine: crowd.chaosPerDivine,
         fromCache: true,
         notModified: false,
         snapshotUnchanged: false,
@@ -612,7 +771,7 @@ export class BeastMarketService {
         refreshFailed: true,
         refreshError: errMsg,
         cooldownRemainingSec: 0,
-        snapshotAvailable: false,
+        snapshotAvailable: Object.keys(crowd.itemsByKey).length > 0,
         warnings: [`poe.ninja 野兽行情加载失败：${errMsg}`]
       }
     }
@@ -734,9 +893,11 @@ export class BeastMarketService {
         ? matchCnSnapshotBeastPrice(beast, {
             snapshot: loaded.snapshot,
             catalog: loaded.catalog,
-            league: resolvedLeague
+            league: resolvedLeague,
+            crowdsourcedByKey: loaded.crowdsourcedByKey
           })
-        : matchIntlCatalogBeastPrice(beast, { catalog: loaded.catalog })
+        : (matchIntlCatalogBeastPrice(beast, { catalog: loaded.catalog })
+          || matchIntlCrowdsourcedBeastPrice(beast, { crowdsourcedByKey: loaded.crowdsourcedByKey }))
 
       return this._buildRowFromSources(beast, {
         tradeCacheEntry,
@@ -876,43 +1037,6 @@ export class BeastMarketService {
       )
     }
 
-    // 国服本服核价成功后匿名回传众包库反哺全服（使用标准 exact:beast:<中文名> 口径，≥3 独立卖家）
-    if (this.server.id === 'cn' && this.observationReporter) {
-      try {
-        const dcRate = chaosPerDivine > 0 ? { value: chaosPerDivine, source: 'cn-price-db' } : null
-        const strictStats = computeObservationPriceStats(rawEntries, { accountName, dcRate, league })
-        if (strictStats) {
-          const candidate = {
-            league,
-            kind: 'exact',
-            category: 'beast',
-            name: beast.cnName,
-            baseType: beast.cnName,
-            links: 0,
-            gemLevel: null,
-            gemQuality: null,
-            corrupted: false,
-            mapTier: null,
-            blightType: null,
-            lowConfidence: false
-          }
-          candidate.itemKey = buildStandardItemKey(candidate)
-          this.observationReporter.recordDirectObservation({
-            serverMode: this.server.id,
-            league,
-            queryId: searchResult.id,
-            candidate,
-            rawEntries,
-            total: Number(searchResult.total) || rawIds.length,
-            accountName,
-            dcRate
-          })
-        }
-      } catch {
-        // 众包上报异常不影响核价主流程
-      }
-    }
-
     const nowMs = this.now()
     const updatedAt = new Date(nowMs).toISOString()
     const tradeIcon = resolveIconUrl(rawEntries.find((entry) => entry?.item?.icon)?.item?.icon || '')
@@ -936,6 +1060,99 @@ export class BeastMarketService {
       provider: `${this.server.id}-trade`,
       fromCache: false
     }
+
+    // 1) 立即回写本机 crowdsourcedPriceProvider 30m 叠加层（查价浮窗/仓库估价/刷图统计 0ms 立即生效）
+    const canonicalItemKey = resolveBeastCrowdsourcedItemKey(beast)
+    if (this._isCrowdsourcedProviderSameRealm() && this.crowdsourcedPriceProvider?.mergeLocalObservation && canonicalItemKey) {
+      try {
+        this.crowdsourcedPriceProvider.mergeLocalObservation(league, {
+          itemKey: canonicalItemKey,
+          kind: 'beast',
+          category: 'beast',
+          nameZh: beast.cnName,
+          nameEn: beast.enName,
+          chaosValue: cacheEntry.chaosValue,
+          divineValue: priceEntry.divineValue,
+          sellerCount: summary.sampleCount,
+          reporterCount: 1,
+          confidence: 'single_reporter',
+          updatedAt
+        })
+      } catch {
+        // 本地叠加层写入异常不影响核价主流程
+      }
+    }
+
+    const dcRate = chaosPerDivine > 0
+      ? { value: chaosPerDivine, source: this.server.id === 'cn' ? 'cn-price-db' : 'poe.ninja' }
+      : null
+    let strictStats = null
+    try {
+      strictStats = computeObservationPriceStats(rawEntries, { accountName, dcRate, league })
+    } catch {
+      strictStats = null
+    }
+
+    // 2) 达标（sellerCount >= 3）非阻塞回传至 /price-tasks/report 反哺全服共享众包库
+    if (strictStats && strictStats.listingCount >= 3 && canonicalItemKey && this.backfillReporter?.reportBackfillObservation) {
+      try {
+        const samplePricesChaos = extractDistinctSellerChaosSamples(rawEntries, {
+          accountName,
+          chaosPerDivine
+        })
+        const strictDivine = chaosPerDivine > 0
+          ? Number((strictStats.chaosValue / chaosPerDivine).toFixed(4))
+          : null
+        void Promise.resolve(this.backfillReporter.reportBackfillObservation({
+          league,
+          itemKey: canonicalItemKey,
+          priceChaos: strictStats.chaosValue,
+          priceDivine: strictDivine,
+          chaosPerDivine: chaosPerDivine > 0 ? chaosPerDivine : null,
+          sellerCount: strictStats.listingCount,
+          listingCount: Number(searchResult.total) || rawIds.length,
+          samplePricesChaos: samplePricesChaos.length ? samplePricesChaos : null,
+          currency: summary.dominantCurrency || 'chaos',
+          fetchedAt: updatedAt
+        })).catch(() => {})
+      } catch {
+        // 共享众包回写异常不影响核价主流程
+      }
+    }
+
+    // 3) 兼容既有国服匿名观测上报器（使用标准 exact:beast:<中文名> 口径，≥3 独立卖家）
+    if (this.server.id === 'cn' && this.observationReporter && strictStats) {
+      try {
+        const candidate = {
+          league,
+          kind: 'exact',
+          category: 'beast',
+          name: beast.cnName,
+          baseType: beast.cnName,
+          links: 0,
+          gemLevel: null,
+          gemQuality: null,
+          corrupted: false,
+          mapTier: null,
+          blightType: null,
+          lowConfidence: false
+        }
+        candidate.itemKey = buildStandardItemKey(candidate)
+        this.observationReporter.recordDirectObservation({
+          serverMode: this.server.id,
+          league,
+          queryId: searchResult.id,
+          candidate,
+          rawEntries,
+          total: Number(searchResult.total) || rawIds.length,
+          accountName,
+          dcRate
+        })
+      } catch {
+        // 众包上报异常不影响核价主流程
+      }
+    }
+
     return { cacheEntry, priceEntry }
   }
 
@@ -1047,8 +1264,14 @@ export class BeastMarketService {
         if (!beast) continue
         if (!force && freshCache[beast.id]) continue
         const matched = this.server.id === 'cn'
-          ? matchCnSnapshotBeastPrice(beast, { snapshot: loaded.snapshot, catalog: loaded.catalog, league: resolvedLeague })
-          : matchIntlCatalogBeastPrice(beast, { catalog: loaded.catalog })
+          ? matchCnSnapshotBeastPrice(beast, {
+              snapshot: loaded.snapshot,
+              catalog: loaded.catalog,
+              league: resolvedLeague,
+              crowdsourcedByKey: loaded.crowdsourcedByKey
+            })
+          : (matchIntlCatalogBeastPrice(beast, { catalog: loaded.catalog })
+            || matchIntlCrowdsourcedBeastPrice(beast, { crowdsourcedByKey: loaded.crowdsourcedByKey }))
         if (!force && matched) continue
         targets.push(beast)
       }
