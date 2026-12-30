@@ -2,6 +2,87 @@
  * 双服仓库价值统计共享领域逻辑（主进程与渲染进程共用，纯函数无副作用）。
  */
 
+export const CLASSIC_INFLUENCE_KEYS = Object.freeze([
+  'shaper',
+  'elder',
+  'crusader',
+  'redeemer',
+  'hunter',
+  'warlord'
+])
+
+const CLASSIC_INFLUENCE_SET = new Set(CLASSIC_INFLUENCE_KEYS)
+
+export const VALUABLE_BASE_MIN_REFERENCE_CHAOS = 15
+
+export function normalizeClassicInfluences(raw) {
+  const collected = new Set()
+  if (Array.isArray(raw)) {
+    for (const item of raw) {
+      const key = String(item || '').trim().toLowerCase()
+      if (CLASSIC_INFLUENCE_SET.has(key)) collected.add(key)
+    }
+  } else if (raw && typeof raw === 'object') {
+    for (const [k, v] of Object.entries(raw)) {
+      if (!v) continue
+      const key = String(k || '').trim().toLowerCase()
+      if (CLASSIC_INFLUENCE_SET.has(key)) collected.add(key)
+    }
+  } else if (typeof raw === 'string' && raw.trim()) {
+    for (const part of raw.split(/[+/,\s]+/)) {
+      const key = part.trim().toLowerCase()
+      if (CLASSIC_INFLUENCE_SET.has(key)) collected.add(key)
+    }
+  }
+  return [...collected].sort()
+}
+
+export function slugifyBaseTypeEn(baseTypeEn) {
+  return String(baseTypeEn || '')
+    .trim()
+    .normalize('NFKD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/['’]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+}
+
+export function buildBaseItemKey({ baseTypeEn = '', minIlvl = 0, influences = [] } = {}) {
+  const slug = slugifyBaseTypeEn(baseTypeEn)
+  const ilvl = Math.trunc(Number(minIlvl))
+  if (!slug || !Number.isFinite(ilvl) || ilvl <= 0) return ''
+  const infs = normalizeClassicInfluences(influences)
+  return infs.length > 0
+    ? `base:${slug}:ilvl${ilvl}:${infs.join('+')}`
+    : `base:${slug}:ilvl${ilvl}`
+}
+
+export function parseBaseItemKey(itemKey) {
+  const match = String(itemKey || '').trim().toLowerCase().match(
+    /^base:([a-z0-9]+(?:-[a-z0-9]+)*):ilvl(\d+)(?::([a-z]+(?:\+[a-z]+)*))?$/
+  )
+  if (!match) return null
+  const slug = match[1]
+  const minIlvl = Number(match[2])
+  if (!Number.isInteger(minIlvl) || minIlvl <= 0) return null
+  const rawInf = match[3] || ''
+  let influences = []
+  if (rawInf) {
+    const parts = rawInf.split('+')
+    if (parts.some((p) => !CLASSIC_INFLUENCE_SET.has(p))) return null
+    const normalized = normalizeClassicInfluences(parts)
+    if (normalized.length !== parts.length) return null
+    influences = normalized
+  }
+  return {
+    slug,
+    minIlvl,
+    influences,
+    influencesSig: influences.join('+')
+  }
+}
+
 export const VALUATION_CATEGORIES = Object.freeze([
   { id: 'currency', label: '通货', color: '#e6a23c', defaultConfidence: 'exact' },
   { id: 'catalyst', label: '催化剂', color: '#f39c12', defaultConfidence: 'exact' },
@@ -19,6 +100,7 @@ export const VALUATION_CATEGORIES = Object.freeze([
   { id: 'gem', label: '技能宝石', color: '#14b8a6', defaultConfidence: 'estimated' },
   { id: 'map', label: '异界地图', color: '#818cf8', defaultConfidence: 'estimated' },
   { id: 'cluster', label: '星团珠宝', color: '#c084fc', defaultConfidence: 'estimated' },
+  { id: 'base', label: '高价底材', color: '#d97706', defaultConfidence: 'estimated' },
   { id: 'unpriced', label: '未计价', color: '#6b7280', defaultConfidence: 'unpriced' }
 ])
 
@@ -89,14 +171,14 @@ export function isRemoveOnlyTabName(name) {
   return /(?:\(\s*remove-only\s*\)|[（(]\s*仅可取出\s*[）)])\s*$/i.test(String(name || '').trim())
 }
 
-const LIVE_MARKET_LOOKUP_KINDS = new Set(['unique', 'unique_map', 'divination_card', 'map', 'gem', 'exact'])
+const LIVE_MARKET_LOOKUP_KINDS = new Set(['unique', 'unique_map', 'divination_card', 'map', 'gem', 'exact', 'base'])
 
 export function isLiveMarketLookupSupportedItem(item) {
   if (!item || typeof item !== 'object') return false
   const mq = item.marketQuery
   if (!mq || typeof mq !== 'object') return false
   if (!LIVE_MARKET_LOOKUP_KINDS.has(String(mq.kind || ''))) return false
-  const name = String(mq.name || mq.baseType || '').trim()
+  const name = String(mq.name || mq.baseType || mq.baseTypeEn || mq.baseTypeCn || '').trim()
   return Boolean(name)
 }
 
@@ -152,6 +234,8 @@ export function resolveEffectiveValuationItem(item, { overrides = {}, excludedKe
   const rate = positiveFinite(chaosPerDivine)
   const effectiveUnitDivine = rate && hasPrice ? Number((effectiveUnitChaos / rate).toFixed(4)) : 0
   const effectiveTotalDivine = rate && hasPrice ? Number((effectiveTotalChaos / rate).toFixed(4)) : 0
+  const referenceChaos = positiveFinite(item?.referenceChaos)
+  const effectivePendingBaseVerification = Boolean(item?.pendingBaseVerification && !overridden && !hasPrice)
 
   return {
     ...item,
@@ -159,6 +243,8 @@ export function resolveEffectiveValuationItem(item, { overrides = {}, excludedKe
     excluded,
     overridden,
     overrideChaos,
+    referenceChaos,
+    effectivePendingBaseVerification,
     effectiveConfidence: confidence,
     effectiveUnitChaos: hasPrice ? Number(effectiveUnitChaos.toFixed(4)) : 0,
     effectiveTotalChaos,
@@ -187,6 +273,7 @@ export function computeValuationSummary(items = [], {
   let estimatedCount = 0
   let overriddenCount = 0
   let lowConfidenceCount = 0
+  let pendingBaseCount = 0
   let totalStackCount = 0
   let filteredOutDustCount = 0
   let filteredOutDustChaos = 0
@@ -201,6 +288,9 @@ export function computeValuationSummary(items = [], {
       excludedCount += 1
       excludedChaos += item.effectiveTotalChaos
       continue
+    }
+    if (item.effectivePendingBaseVerification) {
+      pendingBaseCount += 1
     }
     if (item.effectiveConfidence === 'unpriced') {
       unpricedCount += 1
@@ -243,6 +333,7 @@ export function computeValuationSummary(items = [], {
     excludedCount,
     overriddenCount,
     lowConfidenceCount,
+    pendingBaseCount,
     totalItemTypes: Array.isArray(items) ? items.length : 0,
     totalStackCount
   }
@@ -296,13 +387,14 @@ export function filterAndSortValuationItems(items = [], {
     if (confidenceFilter === 'exact' && (item.effectiveConfidence !== 'exact' || item.excluded)) return false
     if (confidenceFilter === 'estimated' && (item.effectiveConfidence !== 'estimated' || item.excluded)) return false
     if (confidenceFilter === 'unpriced' && item.effectiveConfidence !== 'unpriced') return false
+    if (confidenceFilter === 'pendingBase' && (!item.effectivePendingBaseVerification || item.excluded)) return false
     if (confidenceFilter === 'overridden' && !item.overridden) return false
     if (confidenceFilter === 'excluded' && !item.excluded) return false
     if (confidenceFilter === 'lowConfidence' && (!item.lowConfidence || item.overridden)) return false
 
     if (confidenceFilter === 'all' && excludeEstimated && item.effectiveConfidence === 'estimated') return false
 
-    if (confidenceFilter !== 'unpriced' && confidenceFilter !== 'excluded') {
+    if (confidenceFilter !== 'unpriced' && confidenceFilter !== 'excluded' && confidenceFilter !== 'pendingBase') {
       if (minUnit > 0 && item.effectiveUnitChaos < minUnit) return false
       if (minTotal > 0 && item.effectiveTotalChaos < minTotal) return false
     }
@@ -313,7 +405,9 @@ export function filterAndSortValuationItems(items = [], {
   const direction = sortOrder === 'asc' ? 1 : -1
   filtered.sort((a, b) => {
     let cmp = 0
-    if (sortBy === 'unitChaos') {
+    if (sortBy === 'referenceChaos' || (confidenceFilter === 'pendingBase' && (sortBy === 'totalChaos' || sortBy === 'unitChaos'))) {
+      cmp = (a.referenceChaos || 0) - (b.referenceChaos || 0)
+    } else if (sortBy === 'unitChaos') {
       cmp = a.effectiveUnitChaos - b.effectiveUnitChaos
     } else if (sortBy === 'stackSize') {
       cmp = a.stackSize - b.stackSize
@@ -334,6 +428,8 @@ export function filterAndSortValuationItems(items = [], {
     if (cmp !== 0) return cmp * direction
     const fallback = b.effectiveTotalChaos - a.effectiveTotalChaos
     if (fallback !== 0) return fallback
+    const refFallback = (b.referenceChaos || 0) - (a.referenceChaos || 0)
+    if (refFallback !== 0) return refFallback
     return String(a.name || '').localeCompare(String(b.name || ''))
   })
 

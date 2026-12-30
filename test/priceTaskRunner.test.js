@@ -14,6 +14,8 @@ import {
 import {
   DEFAULT_RATE_LIMIT_BACKOFF_MS,
   PriceTaskRunner,
+  SUPPORTED_PRICE_TASK_KINDS,
+  SUPPORTED_PRICE_TASK_STRATEGIES,
   buildTaskTradeQuery,
   summarizeTaskListings
 } from '../electron/modules/cnPriceDb/priceTaskRunner.js'
@@ -386,8 +388,12 @@ test('PriceTaskRunner: 领单/查价/回传全链路、本机缓存写入与绝�
     app_version: '2.7.0',
     realm: 'cn',
     league: 'S31赛季',
-    max_tasks: 2
+    max_tasks: 2,
+    supported_kinds: [...SUPPORTED_PRICE_TASK_KINDS],
+    supported_strategies: [...SUPPORTED_PRICE_TASK_STRATEGIES]
   })
+  assert.ok(cloudCalls[0].body.supported_kinds.includes('base'))
+  assert.ok(cloudCalls[0].body.supported_strategies.includes('base_type'))
 
   assert.equal(cloudCalls[1].url, 'https://api.poetool.cn/api/client/v1/price-tasks/report')
   assert.equal(cloudCalls[1].body.runtime_mode, 'packaged')
@@ -925,4 +931,136 @@ test('P1-1 回归：PriceTaskRunner 冷启动自动异步预热双服 D:C 汇率
   assert.equal(isolatedReports[0].results[0].samplePricesChaos, null)
   assert.equal(isolatedCrowdProvider.getCachedLeagueItemsSync('永久').itemsByKey['unid:sublime-vision'], undefined)
   assert.equal(poisonedIngestCalls.length, 0)
+})
+
+test('PriceTaskRunner: base_type 洁净查询（势力排他 + 非腐化/分裂/追忆/镜像）与领单回传 + mergeLocalObservation 闭环', async () => {
+  // 1. 无势力底材：国服 securable + type 中文无 name + 6 经典势力全排他
+  const plainCnQ = buildTaskTradeQuery({
+    itemKey: 'base:opal-ring:ilvl84',
+    kind: 'base',
+    nameZh: '蛋白石戒指',
+    nameEn: 'Opal Ring',
+    querySpec: {
+      strategy: 'base_type',
+      typeZh: '蛋白石戒指',
+      typeEn: 'Opal Ring',
+      ilvlMin: 84,
+      influences: []
+    }
+  }, { serverId: 'cn' })
+  assert.equal(plainCnQ.query.status.option, 'securable')
+  assert.equal(plainCnQ.query.type, '蛋白石戒指')
+  assert.equal(plainCnQ.query.name, undefined)
+  assert.equal(plainCnQ.query.filters.type_filters.filters.rarity.option, 'nonunique')
+  assert.equal(plainCnQ.query.filters.misc_filters.filters.ilvl.min, 84)
+  assert.equal(plainCnQ.query.filters.misc_filters.filters.corrupted.option, 'false')
+  assert.equal(plainCnQ.query.filters.misc_filters.filters.fractured_item.option, 'false')
+  assert.equal(plainCnQ.query.filters.misc_filters.filters.synthesised_item.option, 'false')
+  assert.equal(plainCnQ.query.filters.misc_filters.filters.mirrored.option, 'false')
+  assert.equal(plainCnQ.query.filters.misc_filters.filters.split.option, 'false')
+  assert.equal(plainCnQ.query.filters.trade_filters.filters.collapse.option, 'true')
+  assert.equal(plainCnQ.query.filters.trade_filters.filters.price.option, 'chaos_divine')
+  assert.equal(plainCnQ.query.stats[0].filters.length, 0)
+  const plainNotGroup = plainCnQ.query.stats.find((g) => g.type === 'not')
+  assert.equal(plainNotGroup.filters.length, 6, '无势力底材必须通过 not 组排除全部 6 种经典势力')
+
+  // 2. 单势力底材：国际服 available + 正向 Shaper + 其余 5 势力排他
+  const shaperIntlQ = buildTaskTradeQuery({
+    itemKey: 'base:twilight-regalia:ilvl86:shaper',
+    kind: 'base',
+    querySpec: {
+      strategy: 'base_type',
+      typeZh: '暮光法衣',
+      typeEn: 'Twilight Regalia',
+      ilvlMin: 86,
+      influences: ['shaper']
+    }
+  }, { serverId: 'international' })
+  assert.equal(shaperIntlQ.query.status.option, 'available')
+  assert.equal(shaperIntlQ.query.type, 'Twilight Regalia')
+  assert.deepEqual(shaperIntlQ.query.stats[0].filters, [{ id: 'pseudo.pseudo_has_shaper_influence' }])
+  const shaperNotGroup = shaperIntlQ.query.stats.find((g) => g.type === 'not')
+  assert.equal(shaperNotGroup.filters.length, 5)
+  assert.equal(shaperNotGroup.filters.some((f) => f.id === 'pseudo.pseudo_has_shaper_influence'), false)
+
+  // 3. 端到端领单执行 base_type：声明 supported_kinds/supported_strategies、查市集、写本地 crowdsourced 缓存并上报 /price-tasks/report
+  const cloudCalls = []
+  const crowdProvider = new CrowdsourcedPriceProvider({ realm: 'cn' })
+  const seenTradeQueries = []
+  const nowMs = Date.parse('2026-12-30T11:00:00.000Z')
+
+  const runner = new PriceTaskRunner({
+    server: getServer('cn'),
+    cloudClient: {
+      request: async (pathname, { body }) => {
+        cloudCalls.push({ pathname, body })
+        if (pathname === '/price-tasks/claim') {
+          return {
+            ok: true,
+            nextPollAfterSec: 600,
+            tasks: [{
+              leaseId: 'lease-base-1',
+              itemKey: 'base:opal-ring:ilvl84:shaper',
+              kind: 'base',
+              category: 'base',
+              nameZh: '蛋白石戒指',
+              nameEn: 'Opal Ring',
+              querySpec: {
+                strategy: 'base_type',
+                typeZh: '蛋白石戒指',
+                typeEn: 'Opal Ring',
+                ilvlMin: 84,
+                influences: ['shaper']
+              }
+            }]
+          }
+        }
+        return { ok: true, accepted: 1, rejected: 0 }
+      }
+    },
+    tradeClient: {
+      getRecommendedDelayMs: () => 0,
+      isRateLimited: () => false,
+      search: async (_league, queryPayload) => {
+        seenTradeQueries.push(queryPayload)
+        return { id: 'qBase1', total: 14, result: ['b1', 'b2', 'b3', 'b4'] }
+      },
+      fetch: async () => ({
+        result: [
+          makeListing('b1', 'S1', 'C1', 80, 'chaos'),
+          makeListing('b2', 'S2', 'C2', 90, 'chaos'),
+          makeListing('b3', 'S3', 'C3', 100, 'chaos'),
+          makeListing('b4', 'S4', 'C4', 110, 'chaos')
+        ]
+      })
+    },
+    tradeAuth: { getStatus: () => ({ authenticated: true, league: 'S31赛季', accountName: 'Me' }) },
+    crowdsourcedPriceProvider: crowdProvider,
+    getLeague: () => 'S31赛季',
+    getChaosPerDivine: () => 300,
+    enabledOverride: true,
+    deviceId: 'dev-base-1',
+    now: () => nowMs,
+    waitImpl: async () => {}
+  })
+
+  const res = await runner.runOnce()
+  assert.equal(res.outcome, 'completed')
+  assert.equal(res.completed, 1)
+  assert.equal(seenTradeQueries[0].query.type, '蛋白石戒指')
+  assert.equal(seenTradeQueries[0].query.filters.misc_filters.filters.fractured_item.option, 'false')
+
+  const claimBody = cloudCalls.find((c) => c.pathname === '/price-tasks/claim').body
+  assert.ok(claimBody.supported_kinds.includes('base'))
+  assert.ok(claimBody.supported_strategies.includes('base_type'))
+
+  const reportBody = cloudCalls.find((c) => c.pathname === '/price-tasks/report').body
+  assert.equal(reportBody.results[0].itemKey, 'base:opal-ring:ilvl84:shaper')
+  assert.equal(reportBody.results[0].status, 'ok')
+  assert.equal(reportBody.results[0].priceChaos, 95)
+
+  const cached = crowdProvider.getCachedLeagueItemsSync('S31赛季').itemsByKey['base:opal-ring:ilvl84:shaper']
+  assert.ok(cached)
+  assert.equal(cached.chaosValue, 95)
+  assert.equal(cached.kind, 'base')
 })

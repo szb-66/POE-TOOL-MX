@@ -339,6 +339,26 @@
                         {{ baseQuoteErrors[row.id].message }}
                       </span>
                     </div>
+                    <div v-else-if="row.crowdsourcedQuote" class="market-quote-cell">
+                      <strong class="mono-num quote-main">
+                        {{ formatPrimaryPrice(row.crowdsourcedQuote.chaosValue, altChaosPerDivine, priceUnit) }}
+                      </strong>
+                      <span class="quote-sub mono-num">
+                        {{ row.crowdsourcedQuote.confidence === 'local_verified' ? '本地已核' : '众包参考' }}
+                        <template v-if="row.crowdsourcedQuote.sellerCount">
+                          · {{ row.crowdsourcedQuote.sellerCount }} 卖家
+                        </template>
+                      </span>
+                      <el-button
+                        link
+                        type="primary"
+                        size="small"
+                        :loading="openingBaseTradeIds.has(row.id)"
+                        @click="openBaseTrade(row)"
+                      >
+                        打开市集
+                      </el-button>
+                    </div>
                     <div v-else class="market-quote-cell">
                       <span class="muted">未核价</span>
                       <el-button

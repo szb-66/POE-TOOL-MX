@@ -1,7 +1,8 @@
 import { getServer } from '../../../shared/serverMode.js'
 import {
   describeStashTabType,
-  isRemoveOnlyTabName
+  isRemoveOnlyTabName,
+  normalizeClassicInfluences
 } from '../../../shared/stashValuation.js'
 import { CHAOS_ERROR_CODES, ChaosRecipeError } from '../chaosRecipe/errors.js'
 
@@ -153,6 +154,40 @@ export function computeMaxLinks(sockets) {
   return max
 }
 
+function extractStashItemInfluences(raw) {
+  const candidates = []
+  let hasSynthesisedInfluence = false
+
+  if (Array.isArray(raw?.influences)) {
+    for (const entry of raw.influences) {
+      const key = String(entry || '').trim().toLowerCase()
+      if (key === 'synthesised' || key === 'synthesized') {
+        hasSynthesisedInfluence = true
+      } else if (key) {
+        candidates.push(key)
+      }
+    }
+  } else if (raw?.influences && typeof raw.influences === 'object') {
+    for (const [k, v] of Object.entries(raw.influences)) {
+      if (!v) continue
+      const key = String(k || '').trim().toLowerCase()
+      if (key === 'synthesised' || key === 'synthesized') {
+        hasSynthesisedInfluence = true
+      } else if (key) {
+        candidates.push(key)
+      }
+    }
+  }
+
+  if (raw?.shaper) candidates.push('shaper')
+  if (raw?.elder) candidates.push('elder')
+
+  return {
+    influences: normalizeClassicInfluences(candidates),
+    hasSynthesisedInfluence
+  }
+}
+
 export function normalizeValuationStashItem(raw, tab) {
   if (!raw || typeof raw !== 'object') return null
   const name = String(raw.name || '').replace(/^<<[^>]+>>/, '').trim()
@@ -169,6 +204,8 @@ export function normalizeValuationStashItem(raw, tab) {
           values: Array.isArray(prop.values) ? prop.values.map((v) => (Array.isArray(v) ? String(v[0] ?? '') : String(v ?? ''))) : []
         }))
     : []
+  const { influences, hasSynthesisedInfluence } = extractStashItemInfluences(raw)
+  const hasFracturedMods = Array.isArray(raw.fracturedMods) && raw.fracturedMods.length > 0
 
   return {
     id: String(raw.id || `${tab.id}:${raw.x ?? 0}:${raw.y ?? 0}:${baseType}`),
@@ -182,6 +219,13 @@ export function normalizeValuationStashItem(raw, tab) {
     frameType: finiteInt(raw.frameType, -1),
     identified: raw.identified !== false,
     corrupted: Boolean(raw.corrupted),
+    mirrored: Boolean(raw.mirrored || raw.duplicated),
+    fractured: Boolean(raw.fractured || hasFracturedMods),
+    synthesised: Boolean(raw.synthesised || raw.synthesized || hasSynthesisedInfluence),
+    split: Boolean(raw.split),
+    searing: Boolean(raw.searing),
+    tangled: Boolean(raw.tangled),
+    influences,
     replica: Boolean(raw.replica),
     isRelic: Boolean(raw.isRelic || raw.foilVariation != null),
     ilvl: finiteInt(raw.ilvl ?? raw.itemLevel, 0),

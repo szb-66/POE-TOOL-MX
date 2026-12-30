@@ -1255,29 +1255,6 @@ export async function createServices({
     })
   }
 
-  container.stashValuationService = new StashValuationService({
-    server: serverMode.server,
-    auth: chaosAuth,
-    stashClient: new StashValuationClient({
-      session: poeCnSession,
-      server: serverMode.server,
-      getAuthStatus: () => chaosAuth.getStatus()
-    }),
-    priceProvider: sharedStashPriceProvider,
-    repository: new StashValuationRepository(serverMode.dataPath('stash-valuation')),
-    tradeClient: priceCheckClient,
-    priceCheckService: container.priceCheckService,
-    observationReporter: sharedCnPriceObservationReporter,
-    localizationEntriesProvider: () => container.localization?.getReadOnlyEntries() || [],
-    localizationRevisionProvider: () => container.localization?.getReadOnlyRevision() || ''
-  })
-  if (container.stashValuationService) {
-    app.once('will-quit', () => {
-      container.stashValuationService.cancelScan()
-      container.stashValuationService.cancelSellComparison()
-    })
-  }
-
   const valuableBasesPaths = resolveValuableBasesPaths(app.getPath('userData'))
   const valuableBasesFetch = electronNetFetch
   container.valuableBasesService = new ValuableBasesService({
@@ -1294,6 +1271,7 @@ export async function createServices({
     },
     craftingService: container.craftingService,
     cnPriceDbProvider: sharedCnPriceDbProvider,
+    crowdsourcedPriceProvider: sharedCrowdsourcedPriceProvider,
     shell,
     // 面向用户的「打开官方市集」统一走操作系统默认浏览器（shell.openExternal），不弹内置 Electron 子窗
     openTradeWindow: null,
@@ -1302,6 +1280,44 @@ export async function createServices({
   app.once('will-quit', () => {
     container.valuableBasesService?.cancelBatchCheck?.()
   })
+
+  container.stashValuationService = new StashValuationService({
+    server: serverMode.server,
+    auth: chaosAuth,
+    stashClient: new StashValuationClient({
+      session: poeCnSession,
+      server: serverMode.server,
+      getAuthStatus: () => chaosAuth.getStatus()
+    }),
+    priceProvider: sharedStashPriceProvider,
+    repository: new StashValuationRepository(serverMode.dataPath('stash-valuation')),
+    tradeClient: priceCheckClient,
+    priceCheckService: container.priceCheckService,
+    observationReporter: sharedCnPriceObservationReporter,
+    crowdsourcedPriceProvider: sharedCrowdsourcedPriceProvider,
+    baseReferenceProvider: serverMode.mode === 'cn'
+      ? async ({ force = false, signal } = {}) => {
+          const client = container.valuableBasesService?.ninjaClient
+          if (!client) return []
+          try {
+            const snap = await client.fetchSnapshot({ force: Boolean(force), signal })
+            return Array.isArray(snap?.items) ? snap.items : []
+          } catch (error) {
+            if (signal?.aborted || error?.name === 'AbortError') throw error
+            const cached = await client.loadLatestCachedSnapshot?.().catch(() => null)
+            return Array.isArray(cached?.items) ? cached.items : []
+          }
+        }
+      : null,
+    localizationEntriesProvider: () => container.localization?.getReadOnlyEntries() || [],
+    localizationRevisionProvider: () => container.localization?.getReadOnlyRevision() || ''
+  })
+  if (container.stashValuationService) {
+    app.once('will-quit', () => {
+      container.stashValuationService.cancelScan()
+      container.stashValuationService.cancelSellComparison()
+    })
+  }
 
   container.bossProfitService = new BossProfitService({
     server: serverMode.server,
@@ -1363,6 +1379,8 @@ export async function createServices({
     }
   })
   container.bossProfitService.setBackfillReporter(container.priceTaskRunner)
+  container.stashValuationService?.setBackfillReporter?.(container.priceTaskRunner)
+  container.valuableBasesService?.setBackfillReporter?.(container.priceTaskRunner)
   app.once('before-quit', () => {
     container.priceTaskRunner?.stop()
     container.bossProfitService?.cancelAutoBackfill?.('before-quit')

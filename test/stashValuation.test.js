@@ -7,11 +7,15 @@ import path from 'node:path'
 import { featureAvailability, serverContext } from '../shared/serverMode.js'
 import { serverChannelFailure } from '../electron/modules/app/serverIpcPolicy.js'
 import {
+  VALUATION_CATEGORIES,
+  buildBaseItemKey,
   computeCategoryBreakdown,
   computeTabBreakdown,
   computeValuationSummary,
   diffValuationSnapshots,
   filterAndSortValuationItems,
+  isLiveMarketLookupSupportedItem,
+  parseBaseItemKey,
   recommendDefaultTabIds
 } from '../shared/stashValuation.js'
 import {
@@ -39,14 +43,19 @@ import { mapCnCurrencyCategory } from '../electron/modules/cnPriceDb/nameDiction
 import {
   StashValuationClient,
   computeRateLimitDelayMs,
+  normalizeValuationStashItem,
   normalizeValuationStashTabs
 } from '../electron/modules/stashValuation/stashClient.js'
+import { CrowdsourcedPriceProvider } from '../electron/modules/cnPriceDb/crowdsourcedPriceProvider.js'
 import {
   buildEnToZhNameMap,
   valuateStashItems
 } from '../electron/modules/stashValuation/valuator.js'
 import { StashValuationRepository } from '../electron/modules/stashValuation/repository.js'
-import { StashValuationService } from '../electron/modules/stashValuation/service.js'
+import {
+  StashValuationService,
+  buildLiveMarketTradeQuery
+} from '../electron/modules/stashValuation/service.js'
 
 test('serverMode 与 IPC 门禁：stash-valuation 双服开放，双卖法仅国际服开放', () => {
   const intlCap = featureAvailability('international', 'stash-valuation')
@@ -1240,4 +1249,288 @@ test('资产 UI 契约：走势图正圆 1:1 坐标系（无 preserveAspectRatio
   assert.match(sellPanel, /<el-option\s+label="暂无盘口"\s+value="no_data"/, '国服状态筛选下拉应保留暂无盘口选项')
   assert.match(sellPanel, /riskPriority/, '国服面板应提供风险优先排序')
   assert.doesNotMatch(sellPanel, /推荐挂单|勾选全部推荐挂单项|相比直接秒卖多赚|挂单可多赚差价/, '国服面板严禁残留推荐挂单与多赚差价文案')
+
+  // 高价底材待核价顶部高亮提示、一键筛选与行内徽章契约
+  assert.match(viewSrc, /pending-base-banner/, '资产页应在存在待核价底材时展示紧凑高亮提示')
+  assert.match(viewSrc, /togglePendingBasesFilter/, '资产页待核价提示应提供一键筛选按钮')
+  assert.match(storeSrc, /pendingBaseCount/, 'store 应派生待核价底材数量')
+  assert.match(tableSrc, /高价底材·待核价/, '明细表应支持高价底材·待核价徽章与筛选项')
+  assert.match(tableSrc, /参考 ~/, '明细表行内应展示国际服参考价副文')
+})
+
+test('stashClient 底材状态提取、高价底材规范键与向下物等/势力精确匹配硬过滤', () => {
+  assert.ok(VALUATION_CATEGORIES.some((c) => c.id === 'base' && c.label === '高价底材'))
+  assert.equal(buildBaseItemKey({ baseTypeEn: 'Opal Ring', minIlvl: 84, influences: [] }), 'base:opal-ring:ilvl84')
+  assert.equal(buildBaseItemKey({ baseTypeEn: 'Stygian Vise', minIlvl: 86, influences: ['shaper'] }), 'base:stygian-vise:ilvl86:shaper')
+  assert.equal(buildBaseItemKey({ baseTypeEn: 'Twilight Regalia', minIlvl: 86, influences: ['shaper', 'elder'] }), 'base:twilight-regalia:ilvl86:elder+shaper')
+  assert.deepEqual(parseBaseItemKey('base:twilight-regalia:ilvl86:elder+shaper'), {
+    slug: 'twilight-regalia',
+    minIlvl: 86,
+    influences: ['elder', 'shaper'],
+    influencesSig: 'elder+shaper'
+  })
+
+  // 1. normalizeValuationStashItem 补提 influences（排序并把 synthesised 归入 synthesised）/ mirrored / fractured / split / searing / tangled
+  const tab = { id: 't1', index: 0, name: 'Dump' }
+  const synthBase = normalizeValuationStashItem({
+    id: 's1',
+    baseType: 'Opal Ring',
+    typeLine: 'Opal Ring',
+    frameType: 0,
+    ilvl: 86,
+    influences: { shaper: true, elder: true, synthesised: true },
+    duplicated: true,
+    fracturedMods: ['+10 to Maximum Life'],
+    split: true,
+    searing: true,
+    tangled: true
+  }, tab)
+  assert.deepEqual(synthBase.influences, ['elder', 'shaper'])
+  assert.equal(synthBase.synthesised, true)
+  assert.equal(synthBase.mirrored, true)
+  assert.equal(synthBase.fractured, true)
+  assert.equal(synthBase.split, true)
+  assert.equal(synthBase.searing, true)
+  assert.equal(synthBase.tangled, true)
+
+  // 2. 国际服 BaseType 直接计入总资产 + 按物等向下匹配 + 势力严格相等 + 异常状态/低价/低物等严格拦截
+  const baseEntries = parseStashItemOverview({
+    lines: [
+      { name: 'Opal Ring', baseType: 'Opal Ring', levelRequired: 84, variant: '', chaosValue: 30, listingCount: 60 },
+      { name: 'Opal Ring', baseType: 'Opal Ring', levelRequired: 86, variant: '', chaosValue: 120, listingCount: 40 },
+      { name: 'Twilight Regalia', baseType: 'Twilight Regalia', levelRequired: 86, variant: 'Shaper', chaosValue: 260, listingCount: 18 },
+      { name: 'Iron Ring', baseType: 'Iron Ring', levelRequired: 86, variant: '', chaosValue: 5, listingCount: 200 }, // < 15C 垃圾低价底材
+      { name: 'Opal Ring', baseType: 'Opal Ring', levelRequired: 86, variant: 'Synthesised', chaosValue: 9999, listingCount: 2 } // 非经典势力变体必须丢弃
+    ]
+  }, { type: 'BaseType', category: 'base', confidence: 'estimated', kind: 'base' })
+  assert.equal(baseEntries.some((e) => e.variant === 'Synthesised'), false)
+
+  const intlCatalog = buildPriceCatalog({
+    league: 'Covens',
+    chaosPerDivine: 200,
+    stashEntries: baseEntries
+  })
+
+  const intlValued = valuateStashItems({
+    priceCatalog: intlCatalog,
+    serverId: 'international',
+    tabResults: [{
+      tab: { id: 't1', name: 'Bases' },
+      items: [
+        // 87 向下匹配 86 (120C)
+        { baseType: 'Opal Ring', typeLine: 'Opal Ring', frameType: 0, ilvl: 87, influences: [], corrupted: false, mirrored: false, fractured: false, synthesised: false, split: false },
+        // 85 向下匹配 84 (30C)
+        { baseType: 'Opal Ring', typeLine: 'Opal Ring', frameType: 2, ilvl: 85, influences: [], corrupted: false, mirrored: false, fractured: false, synthesised: false, split: false },
+        // 83 低于最低 84 档位 -> 拦截
+        { baseType: 'Opal Ring', typeLine: 'Opal Ring', frameType: 0, ilvl: 83, influences: [], corrupted: false, mirrored: false, fractured: false, synthesised: false, split: false },
+        // 势力严格相等：Shaper 86 命中 260C；无势力 Twilight Regalia 不得误命中 Shaper 260C
+        { baseType: 'Twilight Regalia', typeLine: 'Twilight Regalia', frameType: 2, ilvl: 86, influences: ['shaper'], corrupted: false, mirrored: false, fractured: false, synthesised: false, split: false },
+        { baseType: 'Twilight Regalia', typeLine: 'Twilight Regalia', frameType: 0, ilvl: 86, influences: [], corrupted: false, mirrored: false, fractured: false, synthesised: false, split: false },
+        // 低价底材 (<15C) -> 拦截
+        { baseType: 'Iron Ring', typeLine: 'Iron Ring', frameType: 0, ilvl: 86, influences: [], corrupted: false, mirrored: false, fractured: false, synthesised: false, split: false },
+        // 5 种脏状态（腐化/镜像/分裂词缀/追忆/已分裂）严格拦截
+        { baseType: 'Opal Ring', typeLine: 'Opal Ring', frameType: 0, ilvl: 86, influences: [], corrupted: true },
+        { baseType: 'Opal Ring', typeLine: 'Opal Ring', frameType: 0, ilvl: 86, influences: [], mirrored: true },
+        { baseType: 'Opal Ring', typeLine: 'Opal Ring', frameType: 0, ilvl: 86, influences: [], fractured: true },
+        { baseType: 'Opal Ring', typeLine: 'Opal Ring', frameType: 0, ilvl: 86, influences: [], synthesised: true },
+        { baseType: 'Opal Ring', typeLine: 'Opal Ring', frameType: 0, ilvl: 86, influences: [], split: true }
+      ]
+    }]
+  })
+
+  const pricedBases = intlValued.items.filter((i) => i.category === 'base')
+  assert.equal(pricedBases.length, 3, '仅 3 件洁净合法高价底材命中')
+  const opal86 = pricedBases.find((i) => i.valuationKey === 'base:opal-ring:ilvl86')
+  const opal84 = pricedBases.find((i) => i.valuationKey === 'base:opal-ring:ilvl84')
+  const shaperRegalia = pricedBases.find((i) => i.valuationKey === 'base:twilight-regalia:ilvl86:shaper')
+  assert.equal(opal86.unitChaos, 120)
+  assert.equal(opal86.confidence, 'estimated')
+  assert.equal(isLiveMarketLookupSupportedItem(opal86), true)
+  assert.equal(opal84.unitChaos, 30)
+  assert.equal(shaperRegalia.unitChaos, 260)
+  assert.deepEqual(shaperRegalia.marketQuery.influences, ['shaper'])
+
+  const intlSummary = computeValuationSummary(intlValued.items, { chaosPerDivine: 200 })
+  assert.equal(intlSummary.totalChaos, 410)
+  assert.equal(intlSummary.pendingBaseCount, 0)
+})
+
+test('国服高价底材全链路：无本服价严格不混入总资产（pendingBaseVerification）、众包直计、查实价翻转+回流共享库', async () => {
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'poe-cn-base-val-'))
+  try {
+    // 校验 buildLiveMarketTradeQuery 区服 status.option 修复（国服 securable / 国际服 available）与 base 洁净排他查询
+    const cnUniqueQ = buildLiveMarketTradeQuery({ kind: 'unique', name: '魔血', baseType: '重革腰带' }, { serverId: 'cn' })
+    assert.equal(cnUniqueQ.query.status.option, 'securable', '国服查实价必须用 securable，修复原硬编码 available 隐患')
+    const intlUniqueQ = buildLiveMarketTradeQuery({ kind: 'unique', name: 'Mageblood', baseType: 'Heavy Belt' }, { serverId: 'international' })
+    assert.equal(intlUniqueQ.query.status.option, 'available')
+
+    const cnBaseQ = buildLiveMarketTradeQuery({
+      kind: 'base',
+      baseTypeCn: '蛋白石戒指',
+      baseTypeEn: 'Opal Ring',
+      minIlvl: 84,
+      influences: []
+    }, { serverId: 'cn' })
+    assert.equal(cnBaseQ.query.status.option, 'securable')
+    assert.equal(cnBaseQ.query.type, '蛋白石戒指')
+    assert.equal(cnBaseQ.query.name, undefined)
+    assert.equal(cnBaseQ.query.filters.misc_filters.filters.corrupted.option, 'false')
+    assert.equal(cnBaseQ.query.filters.misc_filters.filters.fractured_item.option, 'false')
+    assert.equal(cnBaseQ.query.filters.misc_filters.filters.synthesised_item.option, 'false')
+    assert.equal(cnBaseQ.query.filters.misc_filters.filters.mirrored.option, 'false')
+    assert.equal(cnBaseQ.query.filters.misc_filters.filters.split.option, 'false')
+    assert.equal(cnBaseQ.query.stats.find((g) => g.type === 'not')?.filters?.length, 6)
+
+    const crowdProvider = new CrowdsourcedPriceProvider({ realm: 'cn' })
+    // 预先写入一条已有国服众包实价的高价底材（深渊腰带 ilvl 86）
+    crowdProvider.mergeLocalObservation('S31赛季', {
+      itemKey: 'base:stygian-vise:ilvl86',
+      kind: 'base',
+      category: 'base',
+      nameZh: '深渊腰带',
+      nameEn: 'Stygian Vise',
+      chaosValue: 180,
+      sellerCount: 6,
+      confidence: 'crowdsourced',
+      updatedAt: '2026-12-30T10:00:00.000Z'
+    })
+
+    const backfillCalls = []
+    const seenSearchPayloads = []
+    const cnCatalog = buildPriceCatalog({
+      league: 'S31赛季',
+      provider: 'cn-price-db',
+      chaosPerDivine: 300,
+      exchangeEntries: [{ name: '混沌石', category: 'currency', confidence: 'exact', chaosValue: 1 }]
+    })
+
+    const service = new StashValuationService({
+      server: { id: 'cn' },
+      auth: { getStatus: () => ({ authenticated: true, accountName: 'CnExile' }) },
+      stashClient: {
+        getCachedTabs: () => [],
+        listTabs: async () => [{ id: 't1', index: 0, name: '底材页', rawType: 'QuadStash', typeLabel: '大仓页', supported: true, recommended: true }],
+        fetchTabs: async () => ({
+          tabs: [{ id: 't1', index: 0, name: '底材页', rawType: 'QuadStash', typeLabel: '大仓页', supported: true, recommended: true }],
+          selectedTabs: [{ id: 't1', index: 0, name: '底材页', rawType: 'QuadStash', typeLabel: '大仓页', supported: true, recommended: true }],
+          tabResults: [{
+            tab: { id: 't1', name: '底材页' },
+            items: [
+              // 1) 已有国服众包实价 -> 直接计入总资产 180C
+              { id: 'b1', baseType: '深渊腰带', typeLine: '深渊腰带', frameType: 0, ilvl: 86, influences: [], stackSize: 1 },
+              // 2) 无国服实价但命中参考名单 (60C >= 15C) -> pendingBaseVerification，unitChaos = 0，绝不混入总资产
+              { id: 'b2', baseType: '蛋白石戒指', typeLine: '蛋白石戒指', frameType: 0, ilvl: 85, influences: [], stackSize: 1 },
+              // 3) 更高参考价的待核价底材 (240C) -> 验证筛选按参考价降序且绕过 minUnitChaos
+              { id: 'b3', baseType: '暮光法衣', typeLine: '暮光法衣', frameType: 2, ilvl: 86, influences: ['shaper'], stackSize: 1 },
+              // 4) 腐化高物等底材 -> 严格拦截
+              { id: 'b4', baseType: '蛋白石戒指', typeLine: '蛋白石戒指', frameType: 0, ilvl: 86, influences: [], corrupted: true, stackSize: 1 },
+              // 5) 垃圾低价底材 (参考 8C < 15C) -> 拦截
+              { id: 'b5', baseType: '铁锻戒指', typeLine: '铁锻戒指', frameType: 0, ilvl: 86, influences: [], stackSize: 1 }
+            ]
+          }]
+        })
+      },
+      priceProvider: {
+        loadCachedCatalog: async () => cnCatalog,
+        fetchLeaguePrices: async () => cnCatalog
+      },
+      repository: new StashValuationRepository(tmpDir),
+      crowdsourcedPriceProvider: crowdProvider,
+      baseReferenceProvider: async () => [
+        { kind: 'baseType', baseTypeEn: 'Stygian Vise', itemLevel: 86, influences: [], chaosValue: 999 },
+        { kind: 'baseType', baseTypeEn: 'Opal Ring', itemLevel: 84, influences: [], chaosValue: 60 },
+        { kind: 'baseType', baseTypeEn: 'Twilight Regalia', itemLevel: 86, influences: ['shaper'], chaosValue: 240 },
+        { kind: 'baseType', baseTypeEn: 'Iron Ring', itemLevel: 86, influences: [], chaosValue: 8 }
+      ],
+      backfillReporter: {
+        reportBackfillObservation: async (payload) => {
+          backfillCalls.push(payload)
+          return true
+        }
+      },
+      tradeClient: {
+        getRecommendedDelayMs: () => 0,
+        search: async (_league, payload) => {
+          seenSearchPayloads.push(payload)
+          return { id: 'qCnBase1', total: 12, result: ['l1', 'l2', 'l3', 'l4'] }
+        },
+        fetch: async () => ({
+          result: [
+            { id: 'l1', listing: { price: { amount: 70, currency: 'chaos' }, account: { name: 'A1' } } },
+            { id: 'l2', listing: { price: { amount: 80, currency: 'chaos' }, account: { name: 'A2' } } },
+            { id: 'l3', listing: { price: { amount: 90, currency: 'chaos' }, account: { name: 'A3' } } },
+            { id: 'l4', listing: { price: { amount: 100, currency: 'chaos' }, account: { name: 'A4' } } }
+          ]
+        })
+      },
+      waitImpl: async () => {}
+    })
+
+    const scanRes = await service.scan({ league: 'S31赛季', selectedTabIds: ['t1'] })
+    const items = scanRes.latestSnapshot.items
+
+    // 总资产只能包含深渊腰带 180C，严禁混入蛋白石 60C / 暮光法衣 240C 国际服参考价！
+    assert.equal(scanRes.latestSnapshot.summary.totalChaos, 180)
+    assert.equal(scanRes.latestSnapshot.summary.pendingBaseCount, 2)
+
+    const stygian = items.find((i) => i.valuationKey === 'base:stygian-vise:ilvl86')
+    assert.equal(stygian.unitChaos, 180)
+    assert.equal(stygian.pendingBaseVerification, undefined)
+
+    const opal = items.find((i) => i.valuationKey === 'base:opal-ring:ilvl84')
+    assert.equal(opal.category, 'base')
+    assert.equal(opal.confidence, 'unpriced')
+    assert.equal(opal.unitChaos, 0)
+    assert.equal(opal.pendingBaseVerification, true)
+    assert.equal(opal.referenceChaos, 60)
+    assert.equal(opal.marketQuery.kind, 'base')
+    assert.equal(opal.marketQuery.itemKey, 'base:opal-ring:ilvl84')
+    assert.equal(isLiveMarketLookupSupportedItem(opal), true)
+
+    // 筛选 pendingBase 时绕过 minUnitChaos 过滤并按参考价降序（240C 暮光法衣在前，60C 蛋白石戒指在后）
+    const pendingFiltered = filterAndSortValuationItems(items, {
+      confidenceFilter: 'pendingBase',
+      minUnitChaos: 50
+    })
+    assert.deepEqual(pendingFiltered.map((i) => i.valuationKey), [
+      'base:twilight-regalia:ilvl86:shaper',
+      'base:opal-ring:ilvl84'
+    ])
+
+    // 点击「查实价」查蛋白石戒指 -> 立即写入 override 翻转 exact 计入总资产 + 写本地 crowdsourced + 回传共享库
+    const liveRes = await service.queryItemMarketPrice({ league: 'S31赛季', valuationKey: 'base:opal-ring:ilvl84' })
+    assert.equal(liveRes.chaosValue, 85)
+    assert.equal(liveRes.reported, true)
+    assert.equal(seenSearchPayloads[0].query.status.option, 'securable')
+    assert.equal(seenSearchPayloads[0].query.type, '蛋白石戒指')
+
+    // 覆盖生效后立即计入总资产（180 + 85 = 265），且待核价数量减 1，不再标 pendingBaseVerification
+    const afterSummary = computeValuationSummary(items, {
+      overrides: liveRes.preferences.overrides,
+      chaosPerDivine: 300
+    })
+    assert.equal(afterSummary.totalChaos, 265)
+    assert.equal(afterSummary.exactChaos, 85)
+    assert.equal(afterSummary.pendingBaseCount, 1)
+
+    const afterPending = filterAndSortValuationItems(items, {
+      overrides: liveRes.preferences.overrides,
+      confidenceFilter: 'pendingBase'
+    })
+    assert.deepEqual(afterPending.map((i) => i.valuationKey), ['base:twilight-regalia:ilvl86:shaper'])
+
+    // 已同步写入 crowdsourcedPriceProvider 本地缓存（行情页与下次扫描立即可见）
+    const localCrowd = crowdProvider.getCachedLeagueItemsSync('S31赛季').itemsByKey['base:opal-ring:ilvl84']
+    assert.ok(localCrowd)
+    assert.equal(localCrowd.chaosValue, 85)
+    assert.equal(localCrowd.confidence, 'local_verified')
+
+    // 已通过 backfillReporter 回传共享库
+    assert.equal(backfillCalls.length, 1)
+    assert.equal(backfillCalls[0].itemKey, 'base:opal-ring:ilvl84')
+    assert.equal(backfillCalls[0].priceChaos, 85)
+    assert.equal(backfillCalls[0].sellerCount, 4)
+  } finally {
+    await fs.rm(tmpDir, { recursive: true, force: true })
+  }
 })

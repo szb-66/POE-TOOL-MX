@@ -249,6 +249,24 @@
               </el-col>
             </el-row>
 
+            <!-- 高价底材待核价紧凑高亮提示 -->
+            <div v-if="store.latestSnapshot && store.pendingBaseCount > 0" class="pending-base-banner">
+              <div class="pending-base-banner__text">
+                <el-tag size="small" type="warning" effect="dark">高价底材</el-tag>
+                <span>
+                  发现 <strong class="mono-num">{{ store.pendingBaseStackCount }}</strong> 件高价底材待核价（未计入总资产，点击「查实价」后自动计入）
+                </span>
+              </div>
+              <el-button
+                size="small"
+                :type="isFilteringPendingBases ? 'default' : 'warning'"
+                :plain="!isFilteringPendingBases"
+                @click="store.togglePendingBasesFilter"
+              >
+                {{ isFilteringPendingBases ? '显示全部物品' : '一键筛选待核价底材' }}
+              </el-button>
+            </div>
+
             <!-- 内容视图切换 -->
             <div class="view-switcher-bar">
               <el-radio-group v-model="store.activeView">
@@ -402,6 +420,9 @@ const selectedSupportedCount = computed(() => {
   return store.tabs.filter((tab) => tab.supported && selectedSet.value.has(String(tab.id))).length
 })
 const hasUnsupportedTabs = computed(() => store.tabs.some((tab) => !tab.supported))
+const isFilteringPendingBases = computed(() => (
+  store.activeView === 'items' && store.confidenceFilter === 'pendingBase'
+))
 
 const snapshotWarnings = computed(() => (
   store.latestSnapshot?.warnings?.length
@@ -678,6 +699,28 @@ async function onStartScan() {
 
 .kpi-grid {
   margin-bottom: 16px;
+}
+
+.pending-base-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 14px;
+  margin-bottom: 14px;
+  border-radius: 8px;
+  border: 1px solid color-mix(in srgb, var(--el-color-warning, #e6a23c) 45%, var(--border-base));
+  background: color-mix(in srgb, var(--el-color-warning, #e6a23c) 10%, var(--surface-1, transparent));
+}
+
+.pending-base-banner__text {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--text-primary);
 }
 
 .kpi-card {

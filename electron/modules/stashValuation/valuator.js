@@ -1,4 +1,15 @@
+import {
+  CLASSIC_INFLUENCE_KEYS,
+  VALUABLE_BASE_MIN_REFERENCE_CHAOS,
+  buildBaseItemKey,
+  normalizeClassicInfluences,
+  parseBaseItemKey,
+  slugifyBaseTypeEn
+} from '../../../shared/stashValuation.js'
+import { INFLUENCE_LABELS, getValuableBaseMapper } from '../valuableBases/baseMapper.js'
 import { normalizeNameKey, resolveIconUrl } from './priceProvider.js'
+
+const CLASSIC_INFLUENCE_SET = new Set(CLASSIC_INFLUENCE_KEYS)
 
 const CLUSTER_BASES = new Set([
   'small cluster jewel',
@@ -389,7 +400,327 @@ function matchClusterJewel(item, catalog) {
   }
 }
 
-export function matchSingleItem(item, catalog) {
+function parseOptionalReferenceInfluences(entry) {
+  if (Array.isArray(entry?.influences)) {
+    return { valid: true, influences: normalizeClassicInfluences(entry.influences) }
+  }
+  const rawVariant = String(entry?.variant || '').trim()
+  if (!rawVariant) return { valid: true, influences: [] }
+  const parts = rawVariant.split('/').map((part) => part.trim().toLowerCase()).filter(Boolean)
+  for (const part of parts) {
+    if (!CLASSIC_INFLUENCE_SET.has(part)) return { valid: false, influences: [] }
+  }
+  return { valid: true, influences: normalizeClassicInfluences(parts) }
+}
+
+function buildBaseValuationContext({
+  catalog,
+  serverId = '',
+  crowdsourcedByKey = null,
+  referenceBaseEntries = null,
+  baseMapper = null,
+  minBaseChaos = VALUABLE_BASE_MIN_REFERENCE_CHAOS
+} = {}) {
+  const effectiveServerId = serverId
+    || (catalog?.provider === 'cn-price-db' ? 'cn' : 'international')
+  const mapper = baseMapper || getValuableBaseMapper()
+  const crowdBySlug = new Map()
+  const refBySlug = new Map()
+  const cnToBaseInfo = new Map()
+
+  const registerCnAlias = (cnName, baseTypeEn, slug) => {
+    const cnKey = normalizeNameKey(cnName)
+    if (cnKey && slug && !cnToBaseInfo.has(cnKey)) {
+      cnToBaseInfo.set(cnKey, { en: baseTypeEn || '', cn: String(cnName || '').trim(), slug })
+    }
+  }
+
+  const mergedCrowd = {
+    ...(catalog?.crowdsourcedByKey && typeof catalog.crowdsourcedByKey === 'object' ? catalog.crowdsourcedByKey : {}),
+    ...(crowdsourcedByKey && typeof crowdsourcedByKey === 'object' ? crowdsourcedByKey : {})
+  }
+  for (const [rawKey, entry] of Object.entries(mergedCrowd)) {
+    if (!entry || typeof entry !== 'object') continue
+    const itemKey = String(entry.itemKey || rawKey || '').trim()
+    const parsed = parseBaseItemKey(itemKey)
+    if (!parsed) continue
+    const chaosValue = Number(entry.chaosValue ?? entry.chaos)
+    if (!Number.isFinite(chaosValue) || !(chaosValue > 0)) continue
+    const list = crowdBySlug.get(parsed.slug) || []
+    list.push({
+      itemKey,
+      slug: parsed.slug,
+      minIlvl: parsed.minIlvl,
+      influences: parsed.influences,
+      influencesSig: parsed.influencesSig,
+      chaosValue: Number(chaosValue.toFixed(4)),
+      lowConfidence: Boolean(entry.confidence === 'low' || entry.confidence === 'single_reporter'),
+      listingCount: Number.isFinite(Number(entry.sellerCount)) ? Number(entry.sellerCount) : (Number.isFinite(Number(entry.reporterCount)) ? Number(entry.reporterCount) : null),
+      nameZh: String(entry.nameZh || '').trim(),
+      nameEn: String(entry.nameEn || '').trim(),
+      updatedAt: String(entry.updatedAt || '').trim(),
+      source: entry.confidence === 'local_verified' ? 'local:verified-base' : 'cn-price-db:crowdsourced'
+    })
+    crowdBySlug.set(parsed.slug, list)
+    if (entry.nameZh) {
+      registerCnAlias(entry.nameZh, entry.nameEn || '', parsed.slug)
+    }
+  }
+
+  const ingestReferenceList = (entries) => {
+    for (const raw of Array.isArray(entries) ? entries : []) {
+      if (!raw || typeof raw !== 'object') continue
+      if (raw.kind && raw.kind !== 'base' && raw.kind !== 'baseType') continue
+      const baseTypeEn = String(raw.baseTypeEn || raw.baseType || raw.name || '').trim()
+      const slug = slugifyBaseTypeEn(baseTypeEn)
+      const minIlvl = Math.trunc(Number(raw.minIlvl ?? raw.itemLevel ?? raw.levelRequired) || 0)
+      const chaosValue = Number(raw.chaosValue)
+      const parsedInf = parseOptionalReferenceInfluences(raw)
+      if (!slug || !(minIlvl > 0) || !Number.isFinite(chaosValue) || !(chaosValue > 0) || !parsedInf.valid) continue
+      const itemKey = buildBaseItemKey({ baseTypeEn, minIlvl, influences: parsedInf.influences })
+      if (!itemKey) continue
+      const list = refBySlug.get(slug) || []
+      list.push({
+        itemKey,
+        slug,
+        baseTypeEn,
+        baseTypeCn: String(raw.baseTypeCn || '').trim(),
+        minIlvl,
+        influences: parsedInf.influences,
+        influencesSig: parsedInf.influences.join('+'),
+        chaosValue: Number(chaosValue.toFixed(4)),
+        change7d: raw.change7d ?? null,
+        listingCount: Number.isFinite(Number(raw.listingCount)) ? Number(raw.listingCount) : null,
+        lowConfidence: Boolean(raw.lowConfidence),
+        icon: resolveIconUrl(raw.icon || ''),
+        detailsId: String(raw.detailsId || itemKey),
+        source: String(raw.source || 'poe.ninja:BaseType')
+      })
+      refBySlug.set(slug, list)
+      if (raw.baseTypeCn) {
+        registerCnAlias(raw.baseTypeCn, baseTypeEn, slug)
+      }
+    }
+  }
+
+  const catalogBases = catalog?.indexes?.bases
+  if (catalogBases && typeof catalogBases === 'object') {
+    for (const entries of Object.values(catalogBases)) {
+      ingestReferenceList(entries)
+    }
+  }
+  if (Array.isArray(referenceBaseEntries) && referenceBaseEntries.length > 0) {
+    ingestReferenceList(referenceBaseEntries)
+  }
+
+  return {
+    serverId: effectiveServerId,
+    mapper,
+    crowdBySlug,
+    refBySlug,
+    cnToBaseInfo,
+    minBaseChaos: Math.max(0, Number(minBaseChaos) || 0)
+  }
+}
+
+function pickBestDownwardBaseCandidate(candidates = [], itemIlvl, influencesSig, minChaos = 0) {
+  const eligible = (Array.isArray(candidates) ? candidates : []).filter(
+    (entry) => entry.influencesSig === influencesSig
+      && entry.minIlvl > 0
+      && entry.minIlvl <= itemIlvl
+      && entry.chaosValue >= minChaos
+  )
+  if (!eligible.length) return null
+  eligible.sort((a, b) => {
+    if (b.minIlvl !== a.minIlvl) return b.minIlvl - a.minIlvl
+    const aLow = a.lowConfidence ? 1 : 0
+    const bLow = b.lowConfidence ? 1 : 0
+    if (aLow !== bLow) return aLow - bLow
+    const countDiff = (b.listingCount || 0) - (a.listingCount || 0)
+    if (countDiff !== 0) return countDiff
+    return a.chaosValue - b.chaosValue
+  })
+  return eligible[0]
+}
+
+function formatBaseVariantLabel(minIlvl, influences = []) {
+  const infLabels = (Array.isArray(influences) ? influences : [])
+    .map((key) => INFLUENCE_LABELS[key]?.cn || key)
+  return [`ilvl ${minIlvl}+`, ...infLabels].join(' · ')
+}
+
+function matchBaseItem(item, baseContext) {
+  if (!baseContext) return null
+  if (item.frameType !== 0 && item.frameType !== 1 && item.frameType !== 2) return null
+  if (item.corrupted || item.mirrored || item.fractured || item.synthesised || item.split) return null
+
+  const ilvl = Math.trunc(Number(item.ilvl) || 0)
+  if (ilvl <= 0) return null
+
+  const rawBase = String(item.baseType || item.typeLine || '').trim()
+  if (!rawBase) return null
+  if (CLUSTER_BASES.has(normalizeNameKey(rawBase))) return null
+
+  const mapper = baseContext.mapper
+  const rawLower = rawBase.toLowerCase()
+  const mapped = mapper?.baseByEn?.get(rawLower) || mapper?.baseByCn?.get(rawLower) || null
+  let baseTypeEn = mapped?.en || ''
+  let baseTypeCn = mapped?.cn || ''
+  let slug = baseTypeEn ? slugifyBaseTypeEn(baseTypeEn) : ''
+
+  if (!slug) {
+    if (/[\u4e00-\u9fff]/.test(rawBase)) {
+      const aliasHit = baseContext.cnToBaseInfo?.get(normalizeNameKey(rawBase))
+      if (!aliasHit?.slug) return null
+      slug = aliasHit.slug
+      baseTypeEn = aliasHit.en || ''
+      baseTypeCn = aliasHit.cn || rawBase
+    } else {
+      baseTypeEn = rawBase
+      slug = slugifyBaseTypeEn(baseTypeEn)
+    }
+  }
+  if (!slug) return null
+
+  const itemInfluences = normalizeClassicInfluences(item.influences)
+  const infSig = itemInfluences.join('+')
+
+  if (baseContext.serverId === 'cn') {
+    const crowdPicked = pickBestDownwardBaseCandidate(
+      baseContext.crowdBySlug.get(slug),
+      ilvl,
+      infSig,
+      0
+    )
+    const refPicked = pickBestDownwardBaseCandidate(
+      baseContext.refBySlug.get(slug),
+      ilvl,
+      infSig,
+      baseContext.minBaseChaos
+    )
+
+    // 优先使用国服本服实价（众包或本地已核）；若参考榜存在更高等级档位且本服该档位尚无实价，则按待核价处理
+    if (crowdPicked && (!refPicked || crowdPicked.minIlvl >= refPicked.minIlvl)) {
+      const minIlvl = crowdPicked.minIlvl
+      const resolvedEn = baseTypeEn || crowdPicked.nameEn || refPicked?.baseTypeEn || ''
+      const resolvedCn = baseTypeCn || crowdPicked.nameZh || refPicked?.baseTypeCn || resolvedEn || rawBase
+      const itemKey = crowdPicked.itemKey || buildBaseItemKey({ baseTypeEn: resolvedEn, minIlvl, influences: itemInfluences })
+      return {
+        matched: true,
+        entry: {
+          name: resolvedCn,
+          engname: resolvedEn,
+          baseType: resolvedCn,
+          chaosValue: crowdPicked.chaosValue,
+          change7d: null,
+          icon: refPicked?.icon || '',
+          detailsId: itemKey,
+          listingCount: crowdPicked.listingCount ?? null,
+          lowConfidence: Boolean(crowdPicked.lowConfidence),
+          source: crowdPicked.source
+        },
+        category: 'base',
+        confidence: 'estimated',
+        valuationKey: itemKey,
+        displayName: resolvedCn,
+        zhNameOverride: resolvedCn,
+        displayVariant: formatBaseVariantLabel(minIlvl, itemInfluences),
+        marketQuery: {
+          kind: 'base',
+          category: 'base',
+          itemKey,
+          baseTypeEn: resolvedEn,
+          baseTypeCn: resolvedCn,
+          name: resolvedCn,
+          baseType: resolvedCn,
+          minIlvl,
+          influences: itemInfluences
+        }
+      }
+    }
+
+    if (refPicked) {
+      const minIlvl = refPicked.minIlvl
+      const resolvedEn = baseTypeEn || refPicked.baseTypeEn || ''
+      const resolvedCn = baseTypeCn || refPicked.baseTypeCn || resolvedEn || rawBase
+      const itemKey = buildBaseItemKey({ baseTypeEn: resolvedEn, minIlvl, influences: itemInfluences })
+      return {
+        matched: false,
+        pendingBaseVerification: true,
+        referenceChaos: Number(refPicked.chaosValue.toFixed(2)),
+        category: 'base',
+        confidence: 'unpriced',
+        valuationKey: itemKey,
+        displayName: resolvedCn,
+        zhNameOverride: resolvedCn,
+        engnameOverride: resolvedEn,
+        iconOverride: refPicked.icon || '',
+        displayVariant: formatBaseVariantLabel(minIlvl, itemInfluences),
+        unpricedReason: '未计入总资产，点击「查实价」获取国服市集实价',
+        marketQuery: {
+          kind: 'base',
+          category: 'base',
+          itemKey,
+          baseTypeEn: resolvedEn,
+          baseTypeCn: resolvedCn,
+          name: resolvedCn,
+          baseType: resolvedCn,
+          minIlvl,
+          influences: itemInfluences
+        }
+      }
+    }
+
+    return null
+  }
+
+  // 国际服：直接采用 poe.ninja BaseType（本服实价）≥ 15C 计入总资产，同时附带 marketQuery 支持单件核实价
+  const intlPicked = pickBestDownwardBaseCandidate(
+    baseContext.refBySlug.get(slug),
+    ilvl,
+    infSig,
+    baseContext.minBaseChaos
+  )
+  if (!intlPicked) return null
+  const minIlvl = intlPicked.minIlvl
+  const resolvedEn = baseTypeEn || intlPicked.baseTypeEn || rawBase
+  const resolvedCn = baseTypeCn || intlPicked.baseTypeCn || ''
+  const itemKey = buildBaseItemKey({ baseTypeEn: resolvedEn, minIlvl, influences: itemInfluences })
+  return {
+    matched: true,
+    entry: {
+      name: resolvedEn,
+      engname: resolvedEn,
+      baseType: resolvedEn,
+      chaosValue: intlPicked.chaosValue,
+      change7d: intlPicked.change7d ?? null,
+      icon: intlPicked.icon || '',
+      detailsId: intlPicked.detailsId || itemKey,
+      listingCount: intlPicked.listingCount ?? null,
+      lowConfidence: Boolean(intlPicked.lowConfidence),
+      source: intlPicked.source || 'poe.ninja:stash:BaseType'
+    },
+    category: 'base',
+    confidence: 'estimated',
+    valuationKey: itemKey,
+    displayName: resolvedEn,
+    zhNameOverride: resolvedCn,
+    displayVariant: formatBaseVariantLabel(minIlvl, itemInfluences),
+    marketQuery: {
+      kind: 'base',
+      category: 'base',
+      itemKey,
+      baseTypeEn: resolvedEn,
+      baseTypeCn: resolvedCn || resolvedEn,
+      name: resolvedEn,
+      baseType: resolvedEn,
+      minIlvl,
+      influences: itemInfluences
+    }
+  }
+}
+
+export function matchSingleItem(item, catalog, options = null) {
   const exactMap = catalog.indexes?.exactByName || {}
 
   // 1. 优先尝试精确标准化物品（通货/精华/碎片/圣甲虫/命运卡/化石/圣油/雾玉/纹身/预兆/邀请/野兽等）
@@ -429,7 +760,23 @@ export function matchSingleItem(item, catalog) {
   const clusterResult = matchClusterJewel(item, catalog)
   if (clusterResult) return clusterResult
 
-  // 6. 未命中物品（命运卡 / 固定通货碎片可按需查实价；稀有/魔法装备不自动估价）
+  // 6. 洁净高价装备底材（仅 frameType ∈ {0,1,2} 且无腐化/镜像/分裂/追忆/已分裂）
+  const baseContext = options?.baseContext || (
+    (catalog?.indexes?.bases || catalog?.crowdsourcedByKey || options?.crowdsourcedByKey || options?.referenceBaseEntries)
+      ? buildBaseValuationContext({
+          catalog,
+          serverId: options?.serverId,
+          crowdsourcedByKey: options?.crowdsourcedByKey,
+          referenceBaseEntries: options?.referenceBaseEntries,
+          baseMapper: options?.baseMapper,
+          minBaseChaos: options?.minBaseChaos
+        })
+      : null
+  )
+  const baseResult = matchBaseItem(item, baseContext)
+  if (baseResult) return baseResult
+
+  // 7. 未命中物品（命运卡 / 固定通货碎片可按需查实价；稀有/魔法装备不自动估价）
   const fallbackName = item.name || item.baseType || item.typeLine || 'Unknown Item'
   const stdBase = item.baseType || item.typeLine || item.name || ''
   let fallbackCategory = 'unpriced'
@@ -520,11 +867,28 @@ export function buildEnToZhNameMap(entries = []) {
 export function valuateStashItems({
   tabResults = [],
   priceCatalog,
-  enToZhMap = null
+  enToZhMap = null,
+  serverId = '',
+  crowdsourcedByKey = null,
+  referenceBaseEntries = null,
+  baseMapper = null,
+  minBaseChaos = VALUABLE_BASE_MIN_REFERENCE_CHAOS
 } = {}) {
   const catalog = priceCatalog || { chaosPerDivine: 0, indexes: { exactByName: {} } }
   const chaosPerDivine = Number(catalog.chaosPerDivine) || 0
   const aggregated = new Map()
+  const baseContext = (
+    catalog?.indexes?.bases || catalog?.crowdsourcedByKey || crowdsourcedByKey || referenceBaseEntries
+  )
+    ? buildBaseValuationContext({
+        catalog,
+        serverId,
+        crowdsourcedByKey,
+        referenceBaseEntries,
+        baseMapper,
+        minBaseChaos
+      })
+    : null
 
   const lookupZh = (name, baseType) => {
     if (!(enToZhMap instanceof Map) || enToZhMap.size === 0) return ''
@@ -537,7 +901,7 @@ export function valuateStashItems({
     const tab = result?.tab || {}
     const items = Array.isArray(result?.items) ? result.items : []
     for (const rawItem of items) {
-      const matched = matchSingleItem(rawItem, catalog)
+      const matched = matchSingleItem(rawItem, catalog, baseContext ? { baseContext } : null)
       const key = matched.valuationKey
       const stackSize = Math.max(1, Number(rawItem.stackSize) || 1)
       const unitChaos = matched.matched && matched.entry ? Number(matched.entry.chaosValue) || 0 : 0
@@ -545,7 +909,7 @@ export function valuateStashItems({
 
       if (!existing) {
         const displayName = matched.displayName || rawItem.name || rawItem.baseType || rawItem.typeLine
-        const zhName = lookupZh(displayName, rawItem.baseType)
+        const zhName = matched.zhNameOverride || lookupZh(displayName, rawItem.baseType)
         const bidChaos = Number(matched.entry?.bidChaos) > 0 ? Number(Number(matched.entry.bidChaos).toFixed(4)) : null
         const askChaos = Number(matched.entry?.askChaos) > 0 ? Number(Number(matched.entry.askChaos).toFixed(4)) : null
         const rawDepth = matched.entry?.depthScore
@@ -557,7 +921,7 @@ export function valuateStashItems({
           valuationKey: key,
           name: displayName,
           zhName,
-          engname: String(matched.entry?.engname || ''),
+          engname: String(matched.entry?.engname || matched.engnameOverride || ''),
           baseType: rawItem.baseType || rawItem.typeLine || '',
           displayVariant: matched.displayVariant || '',
           category: matched.category || 'unpriced',
@@ -565,7 +929,7 @@ export function valuateStashItems({
           lowConfidence: Boolean(matched.entry?.lowConfidence),
           listingCount: matched.entry?.listingCount ?? null,
           unpricedReason: matched.matched ? '' : (matched.unpricedReason || '暂无报价'),
-          icon: resolveIconUrl(matched.entry?.icon || rawItem.icon || ''),
+          icon: resolveIconUrl(matched.entry?.icon || matched.iconOverride || rawItem.icon || ''),
           detailsId: matched.entry?.detailsId || '',
           exchangeType: matched.entry?.exchangeType || '',
           unitChaos: Number(unitChaos.toFixed(4)),
@@ -578,6 +942,8 @@ export function valuateStashItems({
           stackSize,
           totalChaos: Number((unitChaos * stackSize).toFixed(4)),
           source: matched.entry?.source || '',
+          ...(matched.pendingBaseVerification ? { pendingBaseVerification: true } : {}),
+          ...(matched.referenceChaos > 0 ? { referenceChaos: matched.referenceChaos } : {}),
           ...(matched.marketQuery ? { marketQuery: matched.marketQuery } : {}),
           tabBreakdown: [
             {

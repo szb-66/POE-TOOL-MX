@@ -1,10 +1,12 @@
 import { randomUUID } from 'node:crypto'
 import { getServer } from '../../../shared/serverMode.js'
 import { isChallengeCurrencyIsolatedLeague } from '../../../shared/leagueScope.js'
+import { parseBaseItemKey } from '../../../shared/stashValuation.js'
 import { FEEDBACK_CONFIG, feedbackApiUrl, isDailyUsageConfigured } from '../feedback/config.js'
 import { CHAOS_ERROR_CODES } from '../chaosRecipe/errors.js'
 import { encodeTradeQueryId } from '../priceCheck/queryId.js'
 import {
+  buildCleanBaseTradeQuery,
   resolveTradeStatusOption,
   summarizeMarketListings,
   waitWithAbort
@@ -21,6 +23,30 @@ export const DEFAULT_MAX_POLL_INTERVAL_MS = 60 * 60 * 1000
 export const DEFAULT_MAX_TASKS = 2
 export const DEFAULT_INTER_TASK_DELAY_MS = 1500
 const DEFAULT_REQUEST_TIMEOUT_MS = 15 * 1000
+
+export const SUPPORTED_PRICE_TASK_KINDS = Object.freeze([
+  'unidentified_unique',
+  'special_unique',
+  'unique',
+  'unique_map',
+  'map',
+  'gem',
+  'beast',
+  'exact',
+  'base'
+])
+
+export const SUPPORTED_PRICE_TASK_STRATEGIES = Object.freeze([
+  'trade_unidentified',
+  'trade_special',
+  'catalog_gem_lv1',
+  'catalog_unique',
+  'unique_map',
+  'map_t17',
+  'beast',
+  'catalog_exact',
+  'base_type'
+])
 
 const THREAD_OF_HOPE_RING_STAT_ID = 'explicit.stat_3642528642'
 const THREAD_OF_HOPE_MASSIVE_OPTION = 5
@@ -65,6 +91,23 @@ export function buildTaskTradeQuery(task, { serverId = 'cn' } = {}) {
   const query = {
     status: { option: resolveTradeStatusOption(serverId) },
     stats
+  }
+
+  if (strategy === 'base_type') {
+    const parsedKey = parseBaseItemKey(task?.itemKey)
+    const rawInfluences = Array.isArray(spec.influences)
+      ? spec.influences
+      : (spec.influence ? [spec.influence] : (parsedKey?.influences || []))
+    const minIlvl = positiveNumber(spec.ilvlMin ?? spec.minIlvl ?? spec.itemLevel) ?? parsedKey?.minIlvl ?? 0
+    const maxIlvl = positiveNumber(spec.ilvlMax ?? spec.maxIlvl)
+    return buildCleanBaseTradeQuery({
+      typeZh: String(spec.typeZh || spec.baseTypeCn || spec.nameZh || task?.nameZh || '').trim(),
+      typeEn: String(spec.typeEn || spec.baseTypeEn || spec.nameEn || task?.nameEn || '').trim(),
+      minIlvl,
+      maxIlvl,
+      influences: rawInfluences,
+      serverId
+    })
   }
 
   if (strategy === 'trade_unidentified') {
@@ -787,7 +830,9 @@ export class PriceTaskRunner {
         app_version: this.appVersion,
         realm: this.realm,
         league,
-        max_tasks: this.maxTasks
+        max_tasks: this.maxTasks,
+        supported_kinds: [...SUPPORTED_PRICE_TASK_KINDS],
+        supported_strategies: [...SUPPORTED_PRICE_TASK_STRATEGIES]
       })
     } catch {
       return { outcome: 'claim_failed', nextDelayMs: this.defaultPollIntervalMs }

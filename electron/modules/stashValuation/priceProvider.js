@@ -1,5 +1,13 @@
 import fs from 'node:fs/promises'
 import path from 'node:path'
+import {
+  CLASSIC_INFLUENCE_KEYS,
+  buildBaseItemKey,
+  normalizeClassicInfluences,
+  slugifyBaseTypeEn
+} from '../../../shared/stashValuation.js'
+
+const CLASSIC_INFLUENCE_SET = new Set(CLASSIC_INFLUENCE_KEYS)
 
 const CACHE_TTL_MS = 15 * 60 * 1000
 const FORCE_COOLDOWN_MS = 30 * 1000
@@ -40,7 +48,8 @@ export const POE_NINJA_STASH_ITEM_TYPES = Object.freeze([
   { type: 'Map', category: 'map', confidence: 'estimated', kind: 'map' },
   { type: 'BlightedMap', category: 'map', confidence: 'estimated', kind: 'blightedMap' },
   { type: 'BlightRavagedMap', category: 'map', confidence: 'estimated', kind: 'blightedRavagedMap' },
-  { type: 'ClusterJewel', category: 'cluster', confidence: 'estimated', kind: 'cluster' }
+  { type: 'ClusterJewel', category: 'cluster', confidence: 'estimated', kind: 'cluster' },
+  { type: 'BaseType', category: 'base', confidence: 'estimated', kind: 'base' }
 ])
 
 function positiveFinite(value) {
@@ -279,6 +288,18 @@ export function parseExchangeDetails(payload, { exchangeType = '', detailsId = '
   }
 }
 
+function parseClassicVariantInfluences(variant = '') {
+  const raw = String(variant || '').trim()
+  if (!raw) return { valid: true, influences: [] }
+  const parts = raw.split('/').map((part) => part.trim().toLowerCase()).filter(Boolean)
+  const matched = []
+  for (const part of parts) {
+    if (!CLASSIC_INFLUENCE_SET.has(part)) return { valid: false, influences: [] }
+    matched.push(part)
+  }
+  return { valid: true, influences: normalizeClassicInfluences(matched) }
+}
+
 /**
  * 解析 poe.ninja stash/current/item/overview 响应。
  */
@@ -293,6 +314,45 @@ export function parseStashItemOverview(payload, spec) {
     if (!name || !chaosValue) continue
     const listingCount = finiteNumber(line.listingCount ?? line.count, null)
     const change7d = finiteNumber(line.sparkLine?.totalChange ?? line.lowConfidenceSparkLine?.totalChange, null)
+    const variant = String(line.variant || '').trim()
+
+    if (spec.kind === 'base') {
+      const baseType = String(line.baseType || name).trim()
+      const levelRequired = finiteNumber(line.levelRequired, 0) || 0
+      const parsedInf = parseClassicVariantInfluences(variant)
+      if (!baseType || !(levelRequired > 0) || !parsedInf.valid) continue
+      const itemKey = buildBaseItemKey({
+        baseTypeEn: baseType,
+        minIlvl: levelRequired,
+        influences: parsedInf.influences
+      })
+      if (!itemKey) continue
+      entries.push({
+        kind: 'base',
+        name: baseType,
+        baseType,
+        itemKey,
+        influences: parsedInf.influences,
+        category: spec.category,
+        confidence: spec.confidence,
+        chaosValue: Number(chaosValue.toFixed(4)),
+        change7d,
+        icon: resolveIconUrl(line.icon || ''),
+        detailsId: String(line.detailsId || itemKey),
+        links: 0,
+        variant,
+        gemLevel: null,
+        gemQuality: null,
+        corrupted: false,
+        mapTier: null,
+        levelRequired: Math.trunc(levelRequired),
+        listingCount,
+        lowConfidence: listingCount !== null ? listingCount < 3 : false,
+        source: `poe.ninja:stash:${spec.type}`
+      })
+      continue
+    }
+
     entries.push({
       kind: spec.kind,
       name,
@@ -304,7 +364,7 @@ export function parseStashItemOverview(payload, spec) {
       icon: resolveIconUrl(line.icon || ''),
       detailsId: String(line.detailsId || ''),
       links: finiteNumber(line.links, 0) || 0,
-      variant: String(line.variant || '').trim(),
+      variant,
       gemLevel: finiteNumber(line.gemLevel, null),
       gemQuality: finiteNumber(line.gemQuality, null),
       corrupted: Boolean(line.corrupted),
@@ -338,6 +398,7 @@ export function buildPriceCatalog({
   const blightedRavagedMaps = {}
   const uniqueMaps = {}
   const clusters = {}
+  const bases = {}
 
   let resolvedRate = positiveFinite(chaosPerDivine)
 
@@ -405,6 +466,13 @@ export function buildPriceCatalog({
       const clusterKey = `${baseKey}::${nameKey}`
       if (!clusters[clusterKey]) clusters[clusterKey] = []
       clusters[clusterKey].push(entry)
+      continue
+    }
+    if (entry.kind === 'base') {
+      const baseSlug = slugifyBaseTypeEn(entry.baseType || entry.name)
+      if (!baseSlug) continue
+      if (!bases[baseSlug]) bases[baseSlug] = []
+      bases[baseSlug].push(entry)
     }
   }
 
@@ -422,6 +490,7 @@ export function buildPriceCatalog({
       gemEntryCount: stashEntries.filter((e) => e.kind === 'gem').length,
       mapEntryCount: stashEntries.filter((e) => ['map', 'blightedMap', 'blightedRavagedMap', 'uniqueMap'].includes(e.kind)).length,
       clusterEntryCount: stashEntries.filter((e) => e.kind === 'cluster').length,
+      baseEntryCount: stashEntries.filter((e) => e.kind === 'base').length,
       totalEntries: Object.keys(exactByName).length + stashEntries.filter((e) => e.kind !== 'exact').length
     },
     indexes: {
@@ -432,7 +501,8 @@ export function buildPriceCatalog({
       maps,
       blightedMaps,
       blightedRavagedMaps,
-      clusters
+      clusters,
+      bases
     }
   }
 }

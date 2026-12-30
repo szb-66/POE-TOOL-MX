@@ -2,8 +2,10 @@ import { randomUUID } from 'node:crypto'
 import { getServer } from '../../../shared/serverMode.js'
 import { isChallengeCurrencyIsolatedLeague } from '../../../shared/leagueScope.js'
 import {
+  buildBaseItemKey,
   computeValuationSummary,
   isLiveMarketLookupSupportedItem,
+  parseBaseItemKey,
   recommendDefaultTabIds,
   resolveEffectiveValuationItem
 } from '../../../shared/stashValuation.js'
@@ -13,11 +15,16 @@ import {
   isExchangeSellComparable
 } from '../../../shared/stashSellComparison.js'
 import { CHAOS_ERROR_CODES, ChaosRecipeError } from '../chaosRecipe/errors.js'
+import { mergeCrowdsourcedMaps } from '../cnPriceDb/crowdsourcedPriceProvider.js'
 import {
   buildStandardItemKey,
   computeObservationPriceStats,
   isHighVarianceUnique
 } from '../cnPriceDb/observationReporter.js'
+import {
+  buildCleanBaseTradeQuery,
+  resolveTradeStatusOption
+} from '../valuableBases/marketPricing.js'
 import { normalizeNameKey } from './priceProvider.js'
 import { buildEnToZhNameMap, valuateStashItems } from './valuator.js'
 
@@ -29,10 +36,24 @@ function waitMs(ms) {
   })
 }
 
-function buildLiveMarketTradeQuery(mq) {
+export function buildLiveMarketTradeQuery(mq, { serverId = 'international' } = {}) {
+  if (mq?.kind === 'base') {
+    const cleanBaseQuery = buildCleanBaseTradeQuery({
+      typeZh: mq.baseTypeCn || (serverId === 'cn' ? (mq.baseType || mq.name) : ''),
+      typeEn: mq.baseTypeEn || (serverId !== 'cn' ? (mq.baseType || mq.name) : ''),
+      minIlvl: mq.minIlvl,
+      influences: mq.influences,
+      serverId
+    })
+    if (!cleanBaseQuery) {
+      throw new ChaosRecipeError(CHAOS_ERROR_CODES.INVALID_REQUEST, '该底材缺少有效的市集查询条件')
+    }
+    return cleanBaseQuery
+  }
+
   const filters = {}
   const query = {
-    status: { option: 'available' },
+    status: { option: resolveTradeStatusOption(serverId) },
     stats: [{ type: 'and', filters: [] }]
   }
 
@@ -173,35 +194,105 @@ function sparklinesEqual(a, b) {
   return true
 }
 
+function extractDistinctSellerChaosSamples(entries, { accountName = '', dcRate = 0 } = {}) {
+  const selfLower = String(accountName || '').trim().toLowerCase()
+  const rate = Number(dcRate)
+  const seen = new Set()
+  const prices = []
+  for (const entry of Array.isArray(entries) ? entries : []) {
+    const price = entry?.listing?.price
+    const amount = Number(price?.amount)
+    const currency = String(price?.currency || '').trim().toLowerCase()
+    if (!Number.isFinite(amount) || amount <= 0) continue
+    if (currency !== 'chaos' && currency !== 'divine') continue
+    const account = entry?.listing?.account || {}
+    const sellerAccount = String(account.name || '').trim()
+    if (selfLower && sellerAccount && sellerAccount.toLowerCase() === selfLower) continue
+    const sellerKey = (sellerAccount || String(account.lastCharacterName || '').trim() || String(entry?.id || '')).toLowerCase()
+    if (!sellerKey || seen.has(sellerKey)) continue
+    seen.add(sellerKey)
+    if (currency === 'divine') {
+      if (!(rate > 0)) continue
+      prices.push(Number((amount * rate).toFixed(2)))
+    } else {
+      prices.push(Number(amount.toFixed(2)))
+    }
+  }
+  return prices.sort((a, b) => a - b).slice(0, 10)
+}
+
 /**
  * 以整帧原子方式用最新 catalog 同步精确匹配条目（盘口三元组 bid/ask/depth 与 7 日涨跌/参考单价同帧替换，
- * 严禁逐字段 ?? 跨帧拼接造成虚假套利或倒挂）。
+ * 严禁逐字段 ?? 跨帧拼接造成虚假套利或倒挂），同时回填本服众包高价底材实价。
  */
 function hydrateSnapshotWithCatalog(snapshot, catalog, {
   forceRefresh = false,
   chaosPerDivine = 0,
-  preferences = null
+  preferences = null,
+  crowdsourcedByKey = null
 } = {}) {
-  if (!snapshot || !Array.isArray(snapshot.items) || !catalog?.indexes?.exactByName) return snapshot
+  if (!snapshot || !Array.isArray(snapshot.items)) return snapshot
+  const exactByName = catalog?.indexes?.exactByName || null
+  const mergedCrowd = mergeCrowdsourcedMaps(catalog?.crowdsourcedByKey || {}, crowdsourcedByKey || {})
+  const hasCrowdBases = Object.keys(mergedCrowd).some((k) => k.startsWith('base:'))
+  if (!exactByName && !hasCrowdBases) return snapshot
 
   const snapPriceMs = Date.parse(snapshot.priceUpdatedAt || '')
-  const catalogUpdatedMs = Date.parse(catalog.updatedAt || '')
-  const hasAnyLegacyMissingOrderbook = snapshot.items.some(
+  const catalogUpdatedMs = Date.parse(catalog?.updatedAt || '')
+  const hasAnyLegacyMissingOrderbook = Boolean(exactByName) && snapshot.items.some(
     (item) => isExactCatalogItem(item) && item.bidChaos === undefined && item.askChaos === undefined && item.depthScore === undefined
   )
+  const hasPendingBaseHydratable = hasCrowdBases && snapshot.items.some(
+    (item) => item?.category === 'base' && Boolean(mergedCrowd[item.valuationKey])
+  )
   // 非显式刷新时，避免用更旧的本地缓存倒退覆盖较新的快照
-  if (!forceRefresh && !hasAnyLegacyMissingOrderbook && Number.isFinite(snapPriceMs) && Number.isFinite(catalogUpdatedMs) && catalogUpdatedMs < snapPriceMs) {
+  if (!forceRefresh && !hasAnyLegacyMissingOrderbook && !hasPendingBaseHydratable && Number.isFinite(snapPriceMs) && Number.isFinite(catalogUpdatedMs) && catalogUpdatedMs < snapPriceMs) {
     return snapshot
   }
 
-  const exactByName = catalog.indexes.exactByName
   const effectiveRate = Number(chaosPerDivine) > 0
     ? Number(chaosPerDivine)
-    : (Number(catalog.chaosPerDivine) > 0 ? Number(catalog.chaosPerDivine) : Number(snapshot.chaosPerDivine || 0))
+    : (Number(catalog?.chaosPerDivine) > 0 ? Number(catalog.chaosPerDivine) : Number(snapshot.chaosPerDivine || 0))
   let changed = false
 
   const items = snapshot.items.map((item) => {
-    if (!isExactCatalogItem(item)) return item
+    if (item?.category === 'base' && hasCrowdBases) {
+      const crowd = mergedCrowd[item.valuationKey]
+      if (crowd && crowd.chaosValue > 0) {
+        const nextUnitChaos = normalizePositiveChaos(crowd.chaosValue) ?? Number(item.unitChaos || 0)
+        const stackSize = Math.max(0, Number(item.stackSize) || 0)
+        const nextTotalChaos = Number((nextUnitChaos * stackSize).toFixed(4))
+        const nextUnitDivine = effectiveRate > 0 && nextUnitChaos > 0
+          ? Number((nextUnitChaos / effectiveRate).toFixed(4))
+          : 0
+        const nextLowConfidence = Boolean(crowd.confidence === 'low' || crowd.confidence === 'single_reporter')
+        const nextSource = crowd.confidence === 'local_verified' ? 'local:verified-base' : 'cn-price-db:crowdsourced'
+        if (
+          item.pendingBaseVerification
+          || item.confidence === 'unpriced'
+          || nextUnitChaos !== Number(item.unitChaos || 0)
+          || nextTotalChaos !== Number(item.totalChaos || 0)
+        ) {
+          changed = true
+          const nextItem = {
+            ...item,
+            confidence: 'estimated',
+            unpricedReason: '',
+            unitChaos: nextUnitChaos,
+            unitDivine: nextUnitDivine,
+            totalChaos: nextTotalChaos,
+            listingCount: crowd.sellerCount ?? crowd.reporterCount ?? item.listingCount ?? null,
+            lowConfidence: nextLowConfidence,
+            source: nextSource
+          }
+          delete nextItem.pendingBaseVerification
+          return nextItem
+        }
+      }
+      return item
+    }
+
+    if (!exactByName || !isExactCatalogItem(item)) return item
     const entry = exactByName[normalizeNameKey(item.name)]
       || (item.engname ? exactByName[normalizeNameKey(item.engname)] : null)
       || null
@@ -279,9 +370,9 @@ function hydrateSnapshotWithCatalog(snapshot, catalog, {
     items,
     ...(forceRefresh
       ? {
-          priceUpdatedAt: catalog.updatedAt || snapshot.priceUpdatedAt,
+          priceUpdatedAt: catalog?.updatedAt || snapshot.priceUpdatedAt,
           chaosPerDivine: effectiveRate,
-          warnings: catalog.warnings || []
+          warnings: catalog?.warnings || []
         }
       : {})
   }
@@ -309,6 +400,9 @@ export class StashValuationService {
     tradeClient = null,
     priceCheckService = null,
     observationReporter = null,
+    crowdsourcedPriceProvider = null,
+    baseReferenceProvider = null,
+    backfillReporter = null,
     waitImpl = waitMs,
     maxAutoPaceWaitMs = DEFAULT_MAX_AUTO_PACE_WAIT_MS,
     localizationEntriesProvider = () => [],
@@ -323,6 +417,9 @@ export class StashValuationService {
     this.tradeClient = tradeClient
     this.priceCheckService = priceCheckService
     this.observationReporter = observationReporter
+    this.crowdsourcedPriceProvider = crowdsourcedPriceProvider
+    this.baseReferenceProvider = typeof baseReferenceProvider === 'function' ? baseReferenceProvider : null
+    this.backfillReporter = backfillReporter
     this.waitImpl = waitImpl
     this.maxAutoPaceWaitMs = Math.max(0, Number(maxAutoPaceWaitMs) || 0)
     this.localizationEntriesProvider = localizationEntriesProvider
@@ -339,6 +436,49 @@ export class StashValuationService {
     this.liveMarketQueue = Promise.resolve()
 
     this.auth?.registerCacheClearer?.(() => this.clearRuntimeCache())
+  }
+
+  setBackfillReporter(reporter) {
+    this.backfillReporter = reporter || null
+  }
+
+  async _loadBaseValuationContext(resolvedLeague, { catalog = null, force = false, signal } = {}) {
+    let crowdsourcedItems = {}
+    if (this.crowdsourcedPriceProvider) {
+      try {
+        const fetched = typeof this.crowdsourcedPriceProvider.fetchLeagueItems === 'function'
+          ? await this.crowdsourcedPriceProvider.fetchLeagueItems({ league: resolvedLeague, force: Boolean(force), signal })
+          : this.crowdsourcedPriceProvider.getCachedLeagueItemsSync?.(resolvedLeague)
+        if (fetched?.itemsByKey && typeof fetched.itemsByKey === 'object') {
+          crowdsourcedItems = fetched.itemsByKey
+        }
+      } catch (error) {
+        if (signal?.aborted || error?.name === 'AbortError') throw error
+        crowdsourcedItems = this.crowdsourcedPriceProvider.getCachedLeagueItemsSync?.(resolvedLeague)?.itemsByKey || {}
+      }
+    }
+
+    const crowdsourcedByKey = mergeCrowdsourcedMaps(catalog?.crowdsourcedByKey || {}, crowdsourcedItems)
+
+    let referenceBaseEntries = []
+    if (this.server.id === 'cn' && this.baseReferenceProvider) {
+      try {
+        const rawRef = await this.baseReferenceProvider({ force: Boolean(force), signal })
+        if (Array.isArray(rawRef)) {
+          referenceBaseEntries = rawRef
+        } else if (Array.isArray(rawRef?.items)) {
+          referenceBaseEntries = rawRef.items
+        }
+      } catch (error) {
+        if (signal?.aborted || error?.name === 'AbortError') throw error
+        referenceBaseEntries = []
+      }
+    }
+
+    return {
+      crowdsourcedByKey,
+      referenceBaseEntries
+    }
   }
 
   assertSellComparisonSupported() {
@@ -409,7 +549,12 @@ export class StashValuationService {
     const cachedPrice = resolvedLeague
       ? await this.priceProvider.loadCachedCatalog(resolvedLeague)
       : null
-    const hydratedLatestSnapshot = hydrateSnapshotWithCatalog(latestSnapshot, cachedPrice)
+    const cachedCrowd = resolvedLeague && this.crowdsourcedPriceProvider
+      ? (this.crowdsourcedPriceProvider.getCachedLeagueItemsSync?.(resolvedLeague)?.itemsByKey || null)
+      : null
+    const hydratedLatestSnapshot = hydrateSnapshotWithCatalog(latestSnapshot, cachedPrice, {
+      crowdsourcedByKey: cachedCrowd
+    })
     const pairQuotes = resolvedLeague && typeof this.priceProvider.loadCachedPairQuotes === 'function'
       ? await this.priceProvider.loadCachedPairQuotes(resolvedLeague)
       : {}
@@ -468,6 +613,10 @@ export class StashValuationService {
       force: Boolean(force),
       onProgress: (info) => this.emitProgress(info)
     })
+    const baseContext = await this._loadBaseValuationContext(resolvedLeague, {
+      catalog,
+      force: Boolean(force)
+    })
 
     // 如果本次会话已拉取过该赛季原始仓库数据，立刻用新行情重新估价（不重复打官网仓库接口）
     let updatedSnapshot = null
@@ -477,7 +626,10 @@ export class StashValuationService {
       const valued = valuateStashItems({
         tabResults: cachedRaw.tabResults,
         priceCatalog: catalog,
-        enToZhMap: this.getEnToZhMap()
+        enToZhMap: this.getEnToZhMap(),
+        serverId: this.server.id,
+        crowdsourcedByKey: baseContext.crowdsourcedByKey,
+        referenceBaseEntries: baseContext.referenceBaseEntries
       })
       const effectiveChaosPerDivine = this.resolveEffectiveChaosPerDivine(resolvedLeague, valued.chaosPerDivine)
       const summary = computeValuationSummary(valued.items, {
@@ -509,7 +661,8 @@ export class StashValuationService {
         updatedSnapshot = hydrateSnapshotWithCatalog(latest, catalog, {
           forceRefresh: true,
           chaosPerDivine: effectiveChaosPerDivine,
-          preferences
+          preferences,
+          crowdsourcedByKey: baseContext.crowdsourcedByKey
         })
         await this.repository.saveSnapshot(resolvedLeague, updatedSnapshot)
       }
@@ -555,7 +708,7 @@ export class StashValuationService {
         ? selectedTabIds.map(String)
         : preferences.selectedTabIds
 
-      // 1. 拉取/复用赛季行情
+      // 1. 拉取/复用赛季行情与高价底材上下文
       const sourceLabel = this.server.id === 'international' ? 'poe.ninja' : '国服价格库'
       this.emitProgress({ phase: 'prices', current: 0, total: 1, detail: `正在获取${sourceLabel}赛季行情` })
       const catalog = await this.priceProvider.fetchLeaguePrices({
@@ -563,6 +716,11 @@ export class StashValuationService {
         force: Boolean(forceRefreshPrices),
         signal,
         onProgress: (info) => this.emitProgress(info)
+      })
+      const baseContext = await this._loadBaseValuationContext(resolvedLeague, {
+        catalog,
+        force: Boolean(forceRefreshPrices),
+        signal
       })
 
       // 2. 若未指定仓库页，先拉列表并智能预选
@@ -600,7 +758,10 @@ export class StashValuationService {
       const valued = valuateStashItems({
         tabResults,
         priceCatalog: catalog,
-        enToZhMap: this.getEnToZhMap()
+        enToZhMap: this.getEnToZhMap(),
+        serverId: this.server.id,
+        crowdsourcedByKey: baseContext.crowdsourcedByKey,
+        referenceBaseEntries: baseContext.referenceBaseEntries
       })
       const effectiveChaosPerDivine = this.resolveEffectiveChaosPerDivine(resolvedLeague, valued.chaosPerDivine)
 
@@ -781,7 +942,7 @@ export class StashValuationService {
     }
 
     const mq = targetItem.marketQuery
-    const tradeQuery = buildLiveMarketTradeQuery(mq)
+    const tradeQuery = buildLiveMarketTradeQuery(mq, { serverId: this.server.id })
 
     const searchWait = Number(this.tradeClient.getRecommendedDelayMs?.('search')) || 0
     this._assertLiveMarketPaceWithinLimit('search', searchWait)
@@ -854,37 +1015,97 @@ export class StashValuationService {
 
     const preferences = await this.repository.setOverride(resolvedLeague, key, displayStats.chaosValue)
 
-    // 仅当国服且满足纯净样本门槛时顺带喂给匿名观测上报器（非腐化暗金/传奇图/常规图，且严格排除已鉴定高方差随机暗金）
     let reported = false
-    const isCleanForReport = this.server.id === 'cn' && Boolean(strictStats) && (
-      mq.kind === 'gem' || mq.kind === 'divination_card' || mq.kind === 'exact' || !mq.corrupted
-    ) && !(mq.kind === 'unique' && isHighVarianceUnique(mq.name, mq.baseType))
-    if (isCleanForReport && this.observationReporter) {
-      const candidate = {
-        league: resolvedLeague,
-        kind: mq.kind,
-        category: mq.category,
-        name: mq.name,
-        baseType: mq.baseType || mq.name,
-        links: Number(mq.links) || 0,
-        gemLevel: mq.gemLevel ?? null,
-        gemQuality: mq.gemQuality ?? null,
-        corrupted: Boolean(mq.corrupted),
-        mapTier: mq.mapTier ?? null,
-        blightType: mq.blightType || null,
-        lowConfidence: false
+    if (mq.kind === 'base') {
+      const baseItemKey = String(mq.itemKey || '').trim()
+        || buildBaseItemKey({
+          baseTypeEn: mq.baseTypeEn || '',
+          minIlvl: mq.minIlvl,
+          influences: mq.influences
+        })
+      const observedAtIso = new Date(this.now()).toISOString()
+      const priceDivine = convertibleDcRate > 0
+        ? Number((displayStats.chaosValue / convertibleDcRate).toFixed(4))
+        : null
+
+      const parsedBase = parseBaseItemKey(baseItemKey)
+      const inCrowdsourcedCatalog = Boolean(
+        baseItemKey
+        && this.crowdsourcedPriceProvider?.getCachedLeagueItemsSync?.(resolvedLeague)?.itemsByKey?.[baseItemKey]
+      )
+
+      if (this.crowdsourcedPriceProvider?.mergeLocalObservation && baseItemKey) {
+        this.crowdsourcedPriceProvider.mergeLocalObservation(resolvedLeague, {
+          itemKey: baseItemKey,
+          kind: 'base',
+          category: 'base',
+          nameZh: mq.baseTypeCn || mq.name || '',
+          nameEn: mq.baseTypeEn || '',
+          chaosValue: displayStats.chaosValue,
+          divineValue: priceDivine,
+          sellerCount: displayStats.listingCount,
+          reporterCount: 1,
+          confidence: strictStats ? 'local_verified' : 'low',
+          updatedAt: observedAtIso
+        })
       }
-      candidate.itemKey = buildStandardItemKey(candidate)
-      reported = Boolean(this.observationReporter.recordDirectObservation({
-        serverMode: this.server.id,
-        league: resolvedLeague,
-        queryId: search.id,
-        candidate,
-        rawEntries,
-        total: Number(search.total) || rawIds.length,
-        accountName,
-        dcRate: effectiveDcRate
-      }))
+
+      const isBackfillEligible = Boolean(
+        strictStats
+        && strictStats.listingCount >= 3
+        && parsedBase
+        && (parsedBase.influences.length <= 1 || inCrowdsourcedCatalog)
+      )
+      if (isBackfillEligible && this.backfillReporter?.reportBackfillObservation) {
+        const samplePricesChaos = extractDistinctSellerChaosSamples(rawEntries, {
+          accountName,
+          dcRate: convertibleDcRate
+        })
+        reported = Boolean(await this.backfillReporter.reportBackfillObservation({
+          league: resolvedLeague,
+          itemKey: baseItemKey,
+          priceChaos: displayStats.chaosValue,
+          priceDivine,
+          chaosPerDivine: convertibleDcRate > 0 ? convertibleDcRate : null,
+          sellerCount: strictStats.listingCount,
+          listingCount: Number(search.total) || rawIds.length,
+          samplePricesChaos: samplePricesChaos.length ? samplePricesChaos : null,
+          currency: 'chaos',
+          fetchedAt: observedAtIso
+        }))
+      }
+    } else {
+      // 仅当国服且满足纯净样本门槛时顺带喂给匿名观测上报器（非腐化暗金/传奇图/常规图，且严格排除已鉴定高方差随机暗金）
+      const isCleanForReport = this.server.id === 'cn' && Boolean(strictStats) && (
+        mq.kind === 'gem' || mq.kind === 'divination_card' || mq.kind === 'exact' || !mq.corrupted
+      ) && !(mq.kind === 'unique' && isHighVarianceUnique(mq.name, mq.baseType))
+      if (isCleanForReport && this.observationReporter) {
+        const candidate = {
+          league: resolvedLeague,
+          kind: mq.kind,
+          category: mq.category,
+          name: mq.name,
+          baseType: mq.baseType || mq.name,
+          links: Number(mq.links) || 0,
+          gemLevel: mq.gemLevel ?? null,
+          gemQuality: mq.gemQuality ?? null,
+          corrupted: Boolean(mq.corrupted),
+          mapTier: mq.mapTier ?? null,
+          blightType: mq.blightType || null,
+          lowConfidence: false
+        }
+        candidate.itemKey = buildStandardItemKey(candidate)
+        reported = Boolean(this.observationReporter.recordDirectObservation({
+          serverMode: this.server.id,
+          league: resolvedLeague,
+          queryId: search.id,
+          candidate,
+          rawEntries,
+          total: Number(search.total) || rawIds.length,
+          accountName,
+          dcRate: effectiveDcRate
+        }))
+      }
     }
 
     return {

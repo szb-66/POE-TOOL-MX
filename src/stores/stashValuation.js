@@ -133,6 +133,16 @@ export const useStashValuationStore = defineStore('stashValuation', () => {
     )
   )
 
+  const pendingBaseItems = computed(() =>
+    resolvedValuationItems.value.filter((item) => item.effectivePendingBaseVerification && !item.excluded)
+  )
+
+  const pendingBaseCount = computed(() => pendingBaseItems.value.length)
+
+  const pendingBaseStackCount = computed(() =>
+    pendingBaseItems.value.reduce((acc, item) => acc + Math.max(1, Number(item.stackSize) || 1), 0)
+  )
+
   const hasAnyChange7dData = computed(() =>
     resolvedValuationItems.value.some((item) => (
       item.change7d !== null && item.change7d !== undefined && item.change7d !== '' && Number.isFinite(Number(item.change7d))
@@ -722,6 +732,22 @@ export const useStashValuationStore = defineStore('stashValuation', () => {
     confidenceFilter.value = 'all'
   }
 
+  function focusPendingBases() {
+    search.value = ''
+    selectedCategories.value = []
+    filterTabIds.value = []
+    confidenceFilter.value = 'pendingBase'
+    activeView.value = 'items'
+  }
+
+  function togglePendingBasesFilter() {
+    if (activeView.value === 'items' && confidenceFilter.value === 'pendingBase') {
+      confidenceFilter.value = 'all'
+    } else {
+      focusPendingBases()
+    }
+  }
+
   async function queryItemMarketPrice(valuationKey) {
     const key = String(valuationKey || '').trim()
     if (!league.value || !key || liveQueryingKeys.value[key]) return null
@@ -903,6 +929,9 @@ export const useStashValuationStore = defineStore('stashValuation', () => {
     effectiveSellChaosPerDivine,
     summary,
     filteredItems,
+    pendingBaseItems,
+    pendingBaseCount,
+    pendingBaseStackCount,
     categoryBreakdown,
     tabBreakdown,
     latestDeltaVsPrevious,
@@ -934,6 +963,8 @@ export const useStashValuationStore = defineStore('stashValuation', () => {
     jumpToCategoryFilter,
     jumpToTabFilter,
     resetFilters,
+    focusPendingBases,
+    togglePendingBasesFilter,
     fetchSellComparison,
     fetchSingleItemSellComparison,
     queryItemMarketPrice,

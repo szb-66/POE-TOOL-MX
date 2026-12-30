@@ -36,10 +36,12 @@ import {
   ValuableBasesMarketPricer,
   buildAltComboTradeQuery,
   buildBaseTradeQuery,
+  buildCleanBaseTradeQuery,
   resolveTargetTradeStatFilters,
   resolveTradeStatusOption,
   summarizeMarketListings
 } from '../electron/modules/valuableBases/marketPricing.js'
+import { CrowdsourcedPriceProvider } from '../electron/modules/cnPriceDb/crowdsourcedPriceProvider.js'
 import { ValuableBasesService, buildNinjaBaseIconMap } from '../electron/modules/valuableBases/service.js'
 import { CraftingDataRepository, DEFAULT_BUILTIN_ROOT, DEFAULT_INTERNATIONAL_BUILTIN_ROOT } from '../electron/modules/crafting/dataRepository.js'
 import { TradeBrowserWindowManager, isAllowedOfficialTradeUrl } from '../electron/modules/window/tradeBrowserWindow.js'
@@ -2025,4 +2027,124 @@ test('前端底材图标候选链路、优雅占位分类及表格图标框与�
   assert.match(viewSrc, /combo-base-icon-box__placeholder/)
   assert.match(viewSrc, /:global\(html\.app-light-theme\)\s+\.combo-base-icon-box/)
   assert.match(viewSrc, /@media\s*\(max-width:\s*1120px\)\s*\{[\s\S]*?\.combo-base-icon-box\s*\{[^}]*width:\s*36px;/s)
+})
+
+test('buildCleanBaseTradeQuery 与 ValuableBasesService 众包底材价格展示及核价回写互通', async () => {
+  // 1. buildCleanBaseTradeQuery：洁净过滤 + 单势力排他 + 无势力 6 势力全排他
+  const shaperClean = buildCleanBaseTradeQuery({
+    typeZh: '暮光法衣',
+    typeEn: 'Twilight Regalia',
+    minIlvl: 86,
+    influences: ['shaper'],
+    serverId: 'cn'
+  })
+  assert.equal(shaperClean.query.status.option, 'securable')
+  assert.equal(shaperClean.query.type, '暮光法衣')
+  assert.equal(shaperClean.query.name, undefined)
+  assert.equal(shaperClean.query.filters.type_filters.filters.rarity.option, 'nonunique')
+  assert.equal(shaperClean.query.filters.misc_filters.filters.ilvl.min, 86)
+  assert.equal(shaperClean.query.filters.misc_filters.filters.corrupted.option, 'false')
+  assert.equal(shaperClean.query.filters.misc_filters.filters.fractured_item.option, 'false')
+  assert.equal(shaperClean.query.filters.misc_filters.filters.synthesised_item.option, 'false')
+  assert.equal(shaperClean.query.filters.misc_filters.filters.mirrored.option, 'false')
+  assert.equal(shaperClean.query.filters.misc_filters.filters.split.option, 'false')
+  assert.equal(shaperClean.query.filters.trade_filters.filters.collapse.option, 'true')
+  assert.equal(shaperClean.query.filters.trade_filters.filters.price.option, 'chaos_divine')
+  assert.deepEqual(shaperClean.query.stats[0].filters, [{ id: 'pseudo.pseudo_has_shaper_influence' }])
+  assert.equal(shaperClean.query.stats.find((g) => g.type === 'not')?.filters?.length, 5)
+
+  // 2. ValuableBasesService 接入 crowdsourcedPriceProvider：展示众包价 + 本服核价后回写本地缓存实现与资产页互通
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'vb-crowd-'))
+  try {
+    const crowdProvider = new CrowdsourcedPriceProvider({
+      realm: 'cn',
+      fetchImpl: async () => new Response(JSON.stringify({
+        schemaVersion: 1,
+        generatedAt: '2026-12-30T10:00:00.000Z',
+        realms: {
+          cn: {
+            leagues: {
+              'S31赛季': {
+                updatedAt: '2026-12-30T10:00:00.000Z',
+                chaosPerDivine: 300,
+                itemsByKey: {
+                  'base:opal-ring:ilvl84': {
+                    itemKey: 'base:opal-ring:ilvl84',
+                    kind: 'base',
+                    category: 'base',
+                    nameZh: '蛋白石戒指',
+                    nameEn: 'Opal Ring',
+                    chaosValue: 65,
+                    sellerCount: 7,
+                    reporterCount: 2,
+                    confidence: 'crowdsourced',
+                    updatedAt: '2026-12-30T09:50:00.000Z'
+                  }
+                }
+              }
+            }
+          }
+        }
+      }), { status: 200 })
+    })
+
+    const backfillCalls = []
+    const svc = new ValuableBasesService({
+      server: { id: 'cn' },
+      cacheDir: path.join(tmpDir, 'cache'),
+      customPresetsFile: path.join(tmpDir, 'custom.json'),
+      auth: { getStatus: () => ({ authenticated: true, league: 'S31赛季', accountName: 'CnPlayer' }) },
+      getLeague: () => 'S31赛季',
+      crowdsourcedPriceProvider: crowdProvider,
+      backfillReporter: {
+        reportBackfillObservation: async (payload) => {
+          backfillCalls.push(payload)
+          return true
+        }
+      },
+      tradeClient: {
+        getRecommendedDelayMs: () => 0,
+        search: async () => ({ id: 'qVbBase1', total: 10, result: ['v1', 'v2', 'v3'] }),
+        fetch: async () => ({
+          result: [
+            { id: 'v1', listing: { price: { amount: 110, currency: 'chaos' }, account: { name: 'P1' } }, item: { ilvl: 86 } },
+            { id: 'v2', listing: { price: { amount: 120, currency: 'chaos' }, account: { name: 'P2' } }, item: { ilvl: 86 } },
+            { id: 'v3', listing: { price: { amount: 130, currency: 'chaos' }, account: { name: 'P3' } }, item: { ilvl: 86 } }
+          ]
+        })
+      },
+      fetchImpl: async (url) => {
+        if (url.includes('/economy/leagues')) return jsonResponse([{ id: 'Covens', name: 'Covens' }])
+        if (url.includes('type=BaseType')) {
+          return jsonResponse({
+            lines: [
+              { name: 'Opal Ring', levelRequired: 84, variant: '', itemType: 'Ring', chaosValue: 40, listingCount: 50 },
+              { name: 'Twilight Regalia', levelRequired: 86, variant: 'Shaper', itemType: 'Body Armour', chaosValue: 200, listingCount: 30 }
+            ]
+          })
+        }
+        return jsonResponse({ lines: [], items: [] })
+      }
+    })
+
+    const market = await svc.fetchBaseMarket({ league: 'Covens' })
+    const opal = market.items.find((i) => i.baseTypeEn === 'Opal Ring')
+    const regalia = market.items.find((i) => i.baseTypeEn === 'Twilight Regalia')
+    assert.equal(opal.itemKey, 'base:opal-ring:ilvl84')
+    assert.equal(opal.crowdsourcedQuote.chaosValue, 65)
+    assert.equal(regalia.itemKey, 'base:twilight-regalia:ilvl86:shaper')
+    assert.equal(regalia.crowdsourcedQuote, undefined)
+
+    // 用户点击本服核价后回写本地 crowdsourcedPriceProvider 缓存并回传共享库
+    const checked = await svc.checkBaseMarketPrice({ entry: regalia, league: 'S31赛季' })
+    assert.equal(checked.medianChaos, 120)
+    const synced = crowdProvider.getCachedLeagueItemsSync('S31赛季').itemsByKey['base:twilight-regalia:ilvl86:shaper']
+    assert.ok(synced)
+    assert.equal(synced.chaosValue, 120)
+    assert.equal(synced.confidence, 'local_verified')
+    assert.equal(backfillCalls.length, 1)
+    assert.equal(backfillCalls[0].itemKey, 'base:twilight-regalia:ilvl86:shaper')
+  } finally {
+    await fs.rm(tmpDir, { recursive: true, force: true })
+  }
 })

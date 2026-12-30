@@ -2,6 +2,8 @@ import { EventEmitter } from 'node:events'
 import path from 'node:path'
 import { getServer } from '../../../shared/serverMode.js'
 import { isChallengeCurrencyIsolatedLeague } from '../../../shared/leagueScope.js'
+import { buildBaseItemKey, parseBaseItemKey } from '../../../shared/stashValuation.js'
+import { mergeCrowdsourcedMaps } from '../cnPriceDb/crowdsourcedPriceProvider.js'
 import { pickDefaultInternationalLeague } from '../faustus/internationalDcRate.js'
 import { ValuableBasesNinjaClient } from './ninjaClient.js'
 import {
@@ -59,6 +61,8 @@ export class ValuableBasesService extends EventEmitter {
     getLeague = null,
     craftingService = null,
     cnPriceDbProvider = null,
+    crowdsourcedPriceProvider = null,
+    backfillReporter = null,
     shell = null,
     openTradeWindow = null,
     fetchImpl = fetch,
@@ -71,6 +75,8 @@ export class ValuableBasesService extends EventEmitter {
     this.getLeague = typeof getLeague === 'function' ? getLeague : null
     this.craftingService = craftingService
     this.cnPriceDbProvider = cnPriceDbProvider
+    this.crowdsourcedPriceProvider = crowdsourcedPriceProvider
+    this.backfillReporter = backfillReporter
     this.shell = shell
     this.openTradeWindow = typeof openTradeWindow === 'function' ? openTradeWindow : null
     this.now = now
@@ -91,6 +97,32 @@ export class ValuableBasesService extends EventEmitter {
         })
       : null
     this.lastNinjaSnapshot = null
+  }
+
+  setBackfillReporter(reporter) {
+    this.backfillReporter = reporter || null
+  }
+
+  async _loadCrowdsourcedBaseMap({ league = '', force = false } = {}) {
+    const activeLeague = this.resolveLeague(league, this.server.id)
+    if (!activeLeague) return {}
+    const fromCnSnapshot = this.server.id === 'cn'
+      ? (this.cnPriceDbProvider?.getCachedCatalogSync?.(activeLeague)?.crowdsourcedByKey || {})
+      : {}
+    let fromProvider = {}
+    if (this.crowdsourcedPriceProvider) {
+      try {
+        const fetched = typeof this.crowdsourcedPriceProvider.fetchLeagueItems === 'function'
+          ? await this.crowdsourcedPriceProvider.fetchLeagueItems({ league: activeLeague, force: Boolean(force) })
+          : this.crowdsourcedPriceProvider.getCachedLeagueItemsSync?.(activeLeague)
+        if (fetched?.itemsByKey && typeof fetched.itemsByKey === 'object') {
+          fromProvider = fetched.itemsByKey
+        }
+      } catch {
+        fromProvider = this.crowdsourcedPriceProvider.getCachedLeagueItemsSync?.(activeLeague)?.itemsByKey || {}
+      }
+    }
+    return mergeCrowdsourcedMaps(fromCnSnapshot, fromProvider)
   }
 
   resolveLeague(explicitLeague = '', realm = this.server.id) {
@@ -383,12 +415,39 @@ export class ValuableBasesService extends EventEmitter {
   }
 
   async fetchBaseMarket({ league = '', force = false } = {}) {
-    const snapshot = await this.ninjaClient.fetchSnapshot({ league, force })
+    const [snapshot, crowdsourcedMap] = await Promise.all([
+      this.ninjaClient.fetchSnapshot({ league, force }),
+      this._loadCrowdsourcedBaseMap({ force }).catch(() => ({}))
+    ])
     this.lastNinjaSnapshot = snapshot
     const mapper = getValuableBaseMapper()
-    const mappedItems = (snapshot.items || []).map((item) =>
-      mapValuableBaseEntry(item, { mapper, chaosPerDivine: snapshot.chaosPerDivine })
-    )
+    const mappedItems = (snapshot.items || []).map((item) => {
+      const mapped = mapValuableBaseEntry(item, { mapper, chaosPerDivine: snapshot.chaosPerDivine })
+      if (mapped.kind !== 'baseType') return mapped
+      const itemKey = buildBaseItemKey({
+        baseTypeEn: mapped.baseTypeEn,
+        minIlvl: mapped.itemLevel,
+        influences: mapped.influences
+      })
+      const crowd = itemKey ? crowdsourcedMap[itemKey] : null
+      return {
+        ...mapped,
+        itemKey,
+        ...(crowd && crowd.chaosValue > 0
+          ? {
+              crowdsourcedQuote: {
+                itemKey: crowd.itemKey,
+                chaosValue: crowd.chaosValue,
+                divineValue: crowd.divineValue ?? null,
+                sellerCount: crowd.sellerCount ?? null,
+                reporterCount: crowd.reporterCount ?? null,
+                confidence: crowd.confidence || 'crowdsourced',
+                updatedAt: crowd.updatedAt || ''
+              }
+            }
+          : {})
+      }
+    })
     return {
       league: snapshot.league,
       leagues: snapshot.leagues || [],
@@ -538,11 +597,64 @@ export class ValuableBasesService extends EventEmitter {
   async checkBaseMarketPrice({ entry, league = '' } = {}) {
     if (!this.pricer) throw new Error('市集查价客户端未就绪')
     const currencyPrices = await this.resolveCurrencyPrices()
-    return await this.pricer.checkBaseEntry({
+    const result = await this.pricer.checkBaseEntry({
       entry,
       league,
       chaosPerDivine: currencyPrices.chaosPerDivine
     })
+
+    if (entry && entry.kind !== 'clusterJewel' && result?.medianChaos > 0 && result?.sampleCount > 0) {
+      const itemKey = String(entry.itemKey || '').trim() || buildBaseItemKey({
+        baseTypeEn: entry.baseTypeEn,
+        minIlvl: entry.itemLevel,
+        influences: entry.influences
+      })
+      const targetLeague = this.resolveLeague(league, this.server.id)
+      const observedAt = result.checkedAt || new Date(this.now()).toISOString()
+      if (itemKey && targetLeague && this.crowdsourcedPriceProvider?.mergeLocalObservation) {
+        this.crowdsourcedPriceProvider.mergeLocalObservation(targetLeague, {
+          itemKey,
+          kind: 'base',
+          category: 'base',
+          nameZh: entry.baseTypeCn || '',
+          nameEn: entry.baseTypeEn || '',
+          chaosValue: result.medianChaos,
+          divineValue: result.medianDivine ?? null,
+          sellerCount: result.sampleCount,
+          reporterCount: 1,
+          confidence: result.sampleCount >= 3 ? 'local_verified' : 'low',
+          updatedAt: observedAt
+        })
+      }
+      const parsedBase = parseBaseItemKey(itemKey)
+      if (
+        itemKey
+        && targetLeague
+        && result.sampleCount >= 3
+        && parsedBase
+        && parsedBase.influences.length <= 1
+        && this.backfillReporter?.reportBackfillObservation
+      ) {
+        const samplePricesChaos = (result.listings || [])
+          .map((l) => Number(l?.chaosEquiv))
+          .filter((v) => Number.isFinite(v) && v > 0)
+          .sort((a, b) => a - b)
+        void this.backfillReporter.reportBackfillObservation({
+          league: targetLeague,
+          itemKey,
+          priceChaos: result.medianChaos,
+          priceDivine: result.medianDivine ?? null,
+          chaosPerDivine: currencyPrices.chaosPerDivine > 0 ? currencyPrices.chaosPerDivine : null,
+          sellerCount: result.sampleCount,
+          listingCount: result.totalListings || result.sampleCount,
+          samplePricesChaos: samplePricesChaos.length ? samplePricesChaos : null,
+          currency: result.dominantCurrency || 'chaos',
+          fetchedAt: observedAt
+        })
+      }
+    }
+
+    return result
   }
 
   async checkAltComboMarketPrice({ comboId, rarityMode = 'magic', league = '' } = {}) {

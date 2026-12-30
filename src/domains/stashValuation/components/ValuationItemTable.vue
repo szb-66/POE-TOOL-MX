@@ -45,6 +45,7 @@
       </el-select>
       <el-select v-model="store.confidenceFilter" class="toolbar-compact" placeholder="计价状态">
         <el-option label="全部状态" value="all" />
+        <el-option label="高价底材·待核价" value="pendingBase" />
         <el-option label="仅精确价" value="exact" />
         <el-option label="仅粗估参考" value="estimated" />
         <el-option label="未计价" value="unpriced" />
@@ -123,6 +124,7 @@
                   {{ categoryLabel(row.category) }}
                 </el-tag>
                 <el-tag v-if="row.overridden" size="small" type="success" effect="light">手动价</el-tag>
+                <el-tag v-else-if="row.effectivePendingBaseVerification" size="small" type="warning" effect="dark">高价底材·待核价</el-tag>
                 <el-tag v-else-if="row.effectiveConfidence === 'estimated'" size="small" type="warning" effect="plain">仅供参考</el-tag>
                 <el-tag v-else-if="row.effectiveConfidence === 'unpriced' && row.category !== 'unpriced'" size="small" type="info" effect="plain">未计价</el-tag>
                 <el-tooltip v-if="row.lowConfidence && !row.overridden" :content="`${store.priceSourceLabel}样本量较少，报价波动可能较大`" placement="top">
@@ -133,7 +135,10 @@
               <div class="item-sub-line muted">
                 <span v-if="row.zhName && row.zhName !== row.name">{{ row.name }}</span>
                 <span v-if="row.displayVariant">{{ row.zhName && row.zhName !== row.name ? ' · ' : '' }}{{ row.displayVariant }}</span>
-                <span v-if="row.effectiveConfidence === 'unpriced' && row.unpricedReason">
+                <span v-if="row.effectivePendingBaseVerification && row.referenceChaos > 0" class="ref-price-inline mono-num">
+                  {{ (row.zhName && row.zhName !== row.name) || row.displayVariant ? ' · ' : '' }}参考 ~{{ formatRefChaos(row.referenceChaos) }} C
+                </span>
+                <span v-else-if="row.effectiveConfidence === 'unpriced' && row.unpricedReason">
                   {{ (row.zhName || row.displayVariant) ? ' · ' : '' }}{{ row.unpricedReason }}
                 </span>
               </div>
@@ -179,6 +184,9 @@
             </div>
             <div v-if="row.effectiveUnitChaos > 0 && store.effectiveChaosPerDivine > 0" class="price-sub muted mono-num">
               {{ formatSecondary(row.effectiveUnitChaos) }}
+            </div>
+            <div v-else-if="row.effectivePendingBaseVerification && row.referenceChaos > 0" class="price-sub ref-price-hint mono-num">
+              参考 ~{{ formatRefChaos(row.referenceChaos) }} C
             </div>
           </div>
         </template>
@@ -464,8 +472,16 @@ function changeClass(value) {
   return 'muted'
 }
 
+function formatRefChaos(chaos) {
+  const num = Number(chaos)
+  if (!Number.isFinite(num) || num <= 0) return '0'
+  return num >= 100 ? String(Math.round(num)) : Number(num.toFixed(1)).toString()
+}
+
 function rowClassName({ row }) {
-  return row.excluded ? 'is-excluded-row' : ''
+  if (row.excluded) return 'is-excluded-row'
+  if (row.effectivePendingBaseVerification) return 'is-pending-base-row'
+  return ''
 }
 
 function formatFullTabBreakdown(parts) {
@@ -514,9 +530,9 @@ async function clearOverride(row) {
 }
 
 function canLiveQuery(row) {
-  return !row.excluded
-    && row.effectiveConfidence === 'unpriced'
-    && isLiveMarketLookupSupportedItem(row)
+  if (row.excluded || !isLiveMarketLookupSupportedItem(row)) return false
+  if (row.effectiveConfidence === 'unpriced') return true
+  return row.marketQuery?.kind === 'base' && row.effectiveConfidence === 'estimated'
 }
 
 async function onQueryLivePrice(row) {
@@ -836,7 +852,16 @@ async function onCheckSingleSell(row) {
   padding-top: 4px;
 }
 
+.ref-price-inline,
+.ref-price-hint {
+  color: var(--el-color-warning, #e6a23c);
+}
+
 :deep(.is-excluded-row) {
   opacity: 0.55;
+}
+
+:deep(.is-pending-base-row td.el-table__cell) {
+  background-color: color-mix(in srgb, var(--el-color-warning, #e6a23c) 7%, transparent);
 }
 </style>

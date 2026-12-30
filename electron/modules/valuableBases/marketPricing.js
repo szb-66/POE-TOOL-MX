@@ -1,5 +1,6 @@
 import { CHAOS_ERROR_CODES, ChaosRecipeError } from '../chaosRecipe/errors.js'
 import { PRICE_CHECK_CLASSIC_INFLUENCES } from '../../../shared/priceCheckMetadata.js'
+import { normalizeClassicInfluences } from '../../../shared/stashValuation.js'
 import { encodeTradeQueryId } from '../priceCheck/queryId.js'
 import {
   isCatalogEntryAvailableForProvider,
@@ -251,12 +252,104 @@ export function resolveTargetTradeStatFilters(resolvedTarget, { catalog, itemCla
 }
 
 /**
+ * 构造洁净裸底材 / 势力底材的官方 Trade 查询 payload（高价底材榜、资产估价、众包派单三处共用同一口径）：
+ * - 严格按区服选择 status.option（国服 securable，国际服 available）；
+ * - 仅填 query.type（绝不设 query.name），rarity 锁 nonunique；
+ * - 严格排除 corrupted / fractured_item / synthesised_item / mirrored / split，附 collapse + chaos_divine；
+ * - 经典势力正向过滤所含势力，并通过 not 组排除其余经典势力，杜绝高价双势力底材污染报价。
+ */
+export function buildCleanBaseTradeQuery({
+  typeZh = '',
+  typeEn = '',
+  minIlvl = 0,
+  maxIlvl = null,
+  influences = [],
+  serverId = 'cn'
+} = {}) {
+  const typeName = serverId === 'cn'
+    ? String(typeZh || typeEn || '').trim()
+    : String(typeEn || typeZh || '').trim()
+  if (!typeName) return null
+
+  const normalizedInfluences = normalizeClassicInfluences(influences)
+  const includedSet = new Set(normalizedInfluences)
+  const andFilters = normalizedInfluences
+    .map((inf) => INFLUENCE_STAT_ID[inf])
+    .filter(Boolean)
+    .map((id) => ({ id }))
+  const notFilters = PRICE_CHECK_CLASSIC_INFLUENCES
+    .filter(({ key }) => !includedSet.has(key))
+    .map(({ statId }) => ({ id: statId }))
+
+  const stats = [{ type: 'and', filters: andFilters }]
+  if (notFilters.length > 0) {
+    stats.push({ type: 'not', filters: notFilters })
+  }
+
+  const miscFilters = {
+    corrupted: { option: 'false' },
+    fractured_item: { option: 'false' },
+    synthesised_item: { option: 'false' },
+    mirrored: { option: 'false' },
+    split: { option: 'false' }
+  }
+  const minVal = Number(minIlvl)
+  const maxVal = Number(maxIlvl)
+  if ((Number.isFinite(minVal) && minVal > 0) || (Number.isFinite(maxVal) && maxVal > 0)) {
+    miscFilters.ilvl = {
+      ...(Number.isFinite(minVal) && minVal > 0 ? { min: Math.trunc(minVal) } : {}),
+      ...(Number.isFinite(maxVal) && maxVal > 0 ? { max: Math.trunc(maxVal) } : {})
+    }
+  }
+
+  return {
+    query: {
+      status: { option: resolveTradeStatusOption(serverId) },
+      type: typeName,
+      stats,
+      filters: {
+        type_filters: {
+          filters: {
+            rarity: { option: 'nonunique' }
+          }
+        },
+        misc_filters: {
+          filters: miscFilters
+        },
+        trade_filters: {
+          filters: {
+            collapse: { option: 'true' },
+            price: { option: 'chaos_divine' }
+          }
+        }
+      }
+    },
+    sort: { price: 'asc' }
+  }
+}
+
+/**
  * 构造 Tab 1 裸底材 / 势力底材 / 星团底材的官方 Trade 查询 payload。
  */
 export function buildBaseTradeQuery({ entry, serverId = 'cn' } = {}) {
   if (!entry || typeof entry !== 'object') {
     throw new ChaosRecipeError(CHAOS_ERROR_CODES.INVALID_REQUEST, '缺少底材查询对象')
   }
+
+  if (entry.kind !== 'clusterJewel') {
+    const cleanPayload = buildCleanBaseTradeQuery({
+      typeZh: entry.baseTypeCn || '',
+      typeEn: entry.baseTypeEn || '',
+      minIlvl: entry.itemLevel,
+      influences: entry.influences,
+      serverId
+    })
+    if (!cleanPayload) {
+      throw new ChaosRecipeError(CHAOS_ERROR_CODES.INVALID_REQUEST, '缺少有效底材名称')
+    }
+    return cleanPayload
+  }
+
   const typeName = serverId === 'cn'
     ? String(entry.baseTypeCn || entry.baseTypeEn || '').trim()
     : String(entry.baseTypeEn || entry.baseTypeCn || '').trim()
@@ -276,34 +369,22 @@ export function buildBaseTradeQuery({ entry, serverId = 'cn' } = {}) {
   }
 
   const statFilters = []
-  const seenStatIds = new Set()
-  const influences = Array.isArray(entry.influences) ? entry.influences : []
-  for (const inf of influences) {
-    const statId = INFLUENCE_STAT_ID[String(inf).toLowerCase()]
-    if (statId && !seenStatIds.has(statId)) {
-      seenStatIds.add(statId)
-      statFilters.push({ id: statId })
-    }
+  let enchantOption = entry.enchantOptionId != null ? String(entry.enchantOptionId).trim() : ''
+  if (!enchantOption && entry.enchantTextEn) {
+    const mapper = getValuableBaseMapper()
+    enchantOption = mapper.enchantOptionByEnText?.get(String(entry.enchantTextEn).trim().toLowerCase()) || ''
   }
-
-  if (entry.kind === 'clusterJewel') {
-    let enchantOption = entry.enchantOptionId != null ? String(entry.enchantOptionId).trim() : ''
-    if (!enchantOption && entry.enchantTextEn) {
-      const mapper = getValuableBaseMapper()
-      enchantOption = mapper.enchantOptionByEnText?.get(String(entry.enchantTextEn).trim().toLowerCase()) || ''
-    }
-    if (enchantOption) {
-      statFilters.push({
-        id: `enchant.stat_3948993189|${enchantOption}`
-      })
-    }
-    if (Number(entry.passiveCount) > 0) {
-      const count = Math.trunc(Number(entry.passiveCount))
-      statFilters.push({
-        id: 'enchant.stat_3086156145',
-        value: { min: count, max: count }
-      })
-    }
+  if (enchantOption) {
+    statFilters.push({
+      id: `enchant.stat_3948993189|${enchantOption}`
+    })
+  }
+  if (Number(entry.passiveCount) > 0) {
+    const count = Math.trunc(Number(entry.passiveCount))
+    statFilters.push({
+      id: 'enchant.stat_3086156145',
+      value: { min: count, max: count }
+    })
   }
 
   return {
