@@ -181,10 +181,14 @@ test('第一、二批组件与样式游离修复回归护栏', () => {
     assert.doesNotMatch(readRepo(relPath), /<details\b/, `${relPath} 应已将原生 <details> 收敛为 el-collapse`)
   }
 
-  // 4. TitleBar 窗口控制按钮统一语义且无内联 svg
+  // 4. TitleBar 窗口控制按钮统一语义、置顶使用独立图钉组件且无内联 svg
   const titleBar = readRepo('src/components/Layout/TitleBar.vue')
+  const pinIcon = readRepo('src/components/common/PinIcon.vue')
   assert.doesNotMatch(titleBar, /<svg\b/, 'TitleBar 不应再手写内联 svg')
   assert.doesNotMatch(titleBar, /<div[^>]*class="[^"]*control-btn/, 'TitleBar 窗口控制按钮应统一为 <button>')
+  assert.match(titleBar, /<PinIcon\s+:pinned="isAlwaysOnTop"\s*\/>/, 'TitleBar 窗口置顶应使用 PinIcon 图钉图标')
+  assert.doesNotMatch(titleBar, /<Top\s*\/>/, 'TitleBar 窗口置顶不应再使用向上箭头 Top 图标')
+  assert.match(pinIcon, /viewBox="0 0 24 24"/, 'PinIcon 应采用标准 24x24 线性 SVG')
 
   // 5. mainRuntime 关闭弹窗改用 ElCheckbox
   const mainRuntime = readRepo('src/startup/mainRuntime.js')

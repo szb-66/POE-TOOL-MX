@@ -244,7 +244,7 @@
         :aria-pressed="isAlwaysOnTop"
         @click="toggleAlwaysOnTop"
       >
-        <el-icon class="pin-icon"><Top /></el-icon>
+        <el-icon class="pin-icon"><PinIcon :pinned="isAlwaysOnTop" /></el-icon>
       </button>
       <button class="control-btn" type="button" title="最小化" aria-label="最小化" @click="minimizeWindow">
         <el-icon><Minus /></el-icon>
@@ -270,7 +270,8 @@ import { computed, h, ref, onMounted } from 'vue'
 import { storeToRefs } from 'pinia'
 import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { ArrowRight, Close, FullScreen, Minus, Moon, Refresh, Search, Sunny, Top } from '@element-plus/icons-vue'
+import { ArrowRight, Close, FullScreen, Minus, Moon, Refresh, Search, Sunny } from '@element-plus/icons-vue'
+import PinIcon from '@/components/common/PinIcon.vue'
 import { useTheme } from '../../theme/useTheme'
 import { useMainWindowChrome } from '../../theme/mainWindowChrome'
 import { electronApi } from '@/api/electron'
@@ -827,7 +828,7 @@ onMounted(async () => {
       background-color: color-mix(in srgb, var(--brand-color) 13%, transparent);
 
       .pin-icon {
-        transform: translateY(-1px);
+        transform: rotate(0deg);
       }
     }
 
@@ -837,6 +838,7 @@ onMounted(async () => {
     }
 
     .pin-icon {
+      transform: rotate(45deg);
       transition: transform .15s ease;
     }
   }

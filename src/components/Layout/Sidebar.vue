@@ -5,19 +5,6 @@
         <el-icon><House /></el-icon><span>首页</span>
       </el-menu-item>
     </el-menu>
-    <div class="sidebar-quick-search-wrap">
-      <el-tooltip content="快速跳转 (Ctrl+K)" placement="right" :show-after="260">
-        <button
-          type="button"
-          class="sidebar-quick-search"
-          aria-label="快速跳转 (Ctrl+K)"
-          @click="openCommandPalette"
-        >
-          <el-icon><Search /></el-icon>
-          <span>速搜</span>
-        </button>
-      </el-tooltip>
-    </div>
     <el-menu :default-active="activeMenu" class="sidebar-menu sidebar-menu--features" router>
       <el-menu-item
         v-for="feature in navigationFeatures"
@@ -56,7 +43,7 @@
 <script setup>
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { Box, Coin, Connection, DataAnalysis, DataLine, DocumentChecked, FirstAidKit, Grid, Guide, House, MapLocation, Notebook, Operation, PriceTag, Search, SetUp, Setting, SuitcaseLine, Switch, Trophy } from '@element-plus/icons-vue'
+import { Box, Coin, Connection, DataAnalysis, DataLine, DocumentChecked, FirstAidKit, Grid, Guide, House, MapLocation, Notebook, Operation, PriceTag, SetUp, Setting, SuitcaseLine, Switch, Trophy } from '@element-plus/icons-vue'
 import { currentServer } from '@/utils/serverContext.js'
 import { preloadPage } from '@/router/pageLoaders'
 import { useFeedbackRepliesStore } from '@/stores/feedbackReplies'
@@ -80,10 +67,6 @@ function featureTooltip(feature) {
 
 function warmRoute(path) { void preloadPage(path) }
 
-function openCommandPalette() {
-  window.dispatchEvent(new CustomEvent('exile-open-command-palette'))
-}
-
 function handleOpenMoreFeatures() {
   moreDialogVisible.value = true
 }
@@ -99,41 +82,13 @@ onUnmounted(() => {
 
 <style scoped lang="less">
 .sidebar-shell { display: flex; height: 100%; min-height: 0; flex-direction: column; }
-.sidebar-quick-search-wrap {
-  flex: 0 0 auto;
-  padding: 0 var(--spacing-xs) 6px;
-}
-.sidebar-quick-search {
-  width: 100%;
-  min-height: 34px;
-  padding: 5px 4px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 4px;
-  border: 1px solid var(--border-base);
-  border-radius: var(--border-radius-sm);
-  background: var(--surface-2, var(--bg-secondary));
-  color: var(--text-secondary);
-  font-size: 11px;
-  font-family: inherit;
-  cursor: pointer;
-  transition: color .15s ease, border-color .15s ease, background-color .15s ease;
-
-  .el-icon { font-size: 13px; }
-  &:hover {
-    color: var(--text-primary);
-    border-color: var(--control-hover-border, var(--brand-color));
-    background: var(--surface-hover);
-  }
-  &:focus-visible { outline: 2px solid var(--brand-color); outline-offset: -2px; }
-}
 .sidebar-menu {
   border-right: none;
   padding: var(--spacing-xs);
   background-color: var(--nav-bg, transparent);
   &:not(.sidebar-menu--features) { flex: 0 0 auto; }
-  &--features { flex: 1 1 auto; min-height: 0; overflow-x: hidden; overflow-y: auto; padding-top: 2px; padding-bottom: 0; }
+  &--top { padding-bottom: 4px; }
+  &--features { flex: 1 1 auto; min-height: 0; overflow-x: hidden; overflow-y: auto; padding-top: 0; padding-bottom: 0; }
   &--footer { border-top: 1px solid var(--border-base); }
   :deep(.el-menu-item) {
     display: flex; height: auto; min-height: 48px; padding: var(--spacing-sm) 0 !important; margin-bottom: 4px;

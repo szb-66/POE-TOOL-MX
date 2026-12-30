@@ -328,13 +328,16 @@ test('跨模块事件契约、按键录制防干扰、侧边栏动态分组与 A
   assert.match(store, /function openManual\([\s\S]*?step\.value = 0/)
   assert.match(store, /async function prepareServerSwitch\(/)
 
-  // 侧边栏扁平无分区隔断、顺序直出、速搜入口、汉化提示准确与无 Filled 图标约束
+  // 侧边栏扁平无分区隔断、顺序直出、移除重复速搜入口（速搜统一保留在顶栏）、汉化提示准确与无 Filled 图标约束
+  const titleBar = source('src/components/Layout/TitleBar.vue')
   assert.doesNotMatch(sidebar, /FEATURE_GROUPS/)
   assert.doesNotMatch(sidebar, /isGroupStart/)
   assert.doesNotMatch(sidebar, /nav-group-start/)
   assert.doesNotMatch(sidebar, /\['items', 'tools'\]\.includes/)
   assert.match(sidebar, /featureStore\.enabledNavigationFeatures/)
-  assert.match(sidebar, /exile-open-command-palette/)
+  assert.doesNotMatch(sidebar, /sidebar-quick-search|exile-open-command-palette|<span>速搜<\/span>/)
+  assert.match(titleBar, /search-trigger/)
+  assert.match(titleBar, /exile-open-command-palette/)
   assert.match(sidebar, /国际服 Steam \/ 官网独立版本体汉化，游戏内市集翻译仅支持 Steam 国际服/)
   assert.doesNotMatch(sidebar, /国际服 Steam 一键汉化与市集翻译/)
   assert.doesNotMatch(sidebar, /\b\w*Filled\b/)
