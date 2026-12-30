@@ -27,6 +27,8 @@ import { handlePipeParseRequest, PARSE_REQ_PREFIX, PARSE_RES_PREFIX } from '../e
 import { PriceCheckService } from '../electron/modules/priceCheck/service.js'
 import { createCrashGuard } from '../electron/modules/system/crashGuard.js'
 import { runQuickSessionStart, runQuickSessionStop } from '../src/stores/quickSession.js'
+import { extractRuntimeErrorPayload, reportRuntimeError } from '../src/utils/runtimeErrorReporter.js'
+import { isBenignResizeObserverError, isLocalOfflineNetworkError } from '../shared/runtimeErrorNoise.js'
 
 async function makeTempDir(prefix) {
   return fsp.mkdtemp(path.join(os.tmpdir(), prefix))
@@ -637,4 +639,185 @@ test('渲染进程 IPC 上报、serverIpcPolicy 双服放行、统一 IPC 异常
     if (prevWindow === undefined) delete globalThis.window
     else globalThis.window = prevWindow
   }
+})
+
+test('去噪过滤：良性 ResizeObserver 通知在渲染端与主进程均被忽略，但真实渲染异常正常上报', async () => {
+  const benignMessages = [
+    'ResizeObserver loop completed with undelivered notifications.',
+    'ResizeObserver loop completed with undelivered notifications',
+    'ResizeObserver loop limit exceeded',
+    'ResizeObserver loop limit exceeded.'
+  ]
+
+  for (const msg of benignMessages) {
+    assert.equal(isBenignResizeObserverError(msg), true, `应判定为良性 ResizeObserver 通知: ${msg}`)
+    assert.equal(extractRuntimeErrorPayload({
+      moduleKey: 'renderer_runtime',
+      errorCode: 'WINDOW_ERROR',
+      error: null,
+      message: msg,
+      stage: 'window.error'
+    }), null)
+    assert.equal(shouldIgnoreRuntimeError({
+      errorCode: 'WINDOW_ERROR',
+      message: msg
+    }), true)
+  }
+
+  // 主进程入口直接收到良性 ResizeObserver 通知同样忽略（纵深防御）
+  const reporter = new ErrorDiagnosticsReporter({ runtimeMode: 'development' })
+  const ignoredRes = await reporter.recordRuntimeError({
+    moduleKey: 'renderer_runtime',
+    errorCode: 'WINDOW_ERROR',
+    message: 'ResizeObserver loop completed with undelivered notifications.',
+    stage: 'window.error'
+  })
+  assert.equal(ignoredRes.queued, false)
+  assert.equal(ignoredRes.reason, 'ignored')
+  reporter.stop()
+
+  // 真实渲染进程错误（包括含 ResizeObserver 字样的真实 JS 异常）绝不能被误吞
+  const realRendererErrors = [
+    {
+      errorCode: 'WINDOW_ERROR',
+      error: new ReferenceError('ResizeObserver is not defined'),
+      message: 'ResizeObserver is not defined',
+      stage: 'window.error'
+    },
+    {
+      errorCode: 'WINDOW_ERROR',
+      error: new TypeError("Cannot read properties of undefined (reading 'width')"),
+      message: "Cannot read properties of undefined (reading 'width')",
+      stage: 'window.error'
+    },
+    {
+      errorCode: 'VUE_ERROR',
+      error: new Error('ResizeObserver callback failed: unexpected NaN'),
+      message: 'ResizeObserver callback failed: unexpected NaN',
+      stage: 'mounted hook'
+    }
+  ]
+
+  const prevWindow = globalThis.window
+  const sent = []
+  globalThis.window = {
+    electronAPI: {
+      reportRuntimeError: payload => {
+        sent.push(payload)
+        return Promise.resolve({ success: true })
+      }
+    }
+  }
+  try {
+    // 良性通知不触发 IPC
+    assert.equal(reportRuntimeError({
+      moduleKey: 'renderer_runtime',
+      errorCode: 'WINDOW_ERROR',
+      error: null,
+      message: 'ResizeObserver loop completed with undelivered notifications.',
+      stage: 'window.error'
+    }), false)
+    assert.equal(sent.length, 0)
+
+    for (const sample of realRendererErrors) {
+      assert.equal(isBenignResizeObserverError(sample), false)
+      assert.equal(shouldIgnoreRuntimeError(sample), false)
+      assert.equal(reportRuntimeError({ moduleKey: 'renderer_runtime', ...sample }), true)
+    }
+    assert.equal(sent.length, realRendererErrors.length)
+    assert.equal(sent[0].message, 'ResizeObserver is not defined')
+    assert.equal(sent[1].errorCode, 'WINDOW_ERROR')
+    assert.equal(sent[2].errorCode, 'VUE_ERROR')
+  } finally {
+    if (prevWindow === undefined) delete globalThis.window
+    else globalThis.window = prevWindow
+  }
+
+  // 入口 src/main.js 在 window.error 顶部即拦截良性 ResizeObserver 通知，避免误报启动失败事件
+  const mainSource = fs.readFileSync(new URL('../src/main.js', import.meta.url), 'utf8')
+  assert.match(mainSource, /window\.addEventListener\('error'[\s\S]*?isBenignResizeObserverError[\s\S]*?reportStartupEvent\('renderer-error'/)
+})
+
+test('去噪过滤：纯本机离线/切网错误在 update-check 与主进程 IPC 上报中被过滤，但真实 IPC 与 HTTP 异常正常上报', async () => {
+  const offlineSamples = [
+    { errorCode: 'IPC_FAILED', message: 'net::ERR_INTERNET_DISCONNECTED' },
+    { errorCode: 'IPC_FAILED', message: '检查更新失败: net::ERR_INTERNET_DISCONNECTED' },
+    { errorCode: 'IPC_FAILED', message: 'net::ERR_NETWORK_CHANGED' },
+    { errorCode: 'IPC_FAILED', message: 'net::ERR_NETWORK_IO_SUSPENDED' },
+    { errorCode: 'ERR_INTERNET_DISCONNECTED', message: 'network offline' },
+    { error: Object.assign(new Error('fetch failed'), { cause: new Error('net::ERR_INTERNET_DISCONNECTED') }), errorCode: 'IPC_EXCEPTION' }
+  ]
+
+  for (const sample of offlineSamples) {
+    assert.equal(isLocalOfflineNetworkError(sample), true)
+    assert.equal(shouldIgnoreRuntimeError(sample), true)
+  }
+
+  // 非纯本机离线错误（HTTP 5xx/4xx、连接拒绝、DNS、超时、证书、解析/逻辑异常）必须继续保留上报
+  const mustReportSamples = [
+    { errorCode: 'IPC_FAILED', message: 'HttpError: 500 Internal Server Error' },
+    { errorCode: 'API_INCOMPATIBLE', message: '国际服接口返回 HTTP 502' },
+    { errorCode: 'IPC_FAILED', message: 'HttpError: 404 Not Found' },
+    { errorCode: 'IPC_FAILED', message: 'net::ERR_CONNECTION_REFUSED' },
+    { errorCode: 'IPC_FAILED', message: 'net::ERR_NAME_NOT_RESOLVED' },
+    { errorCode: 'IPC_FAILED', message: 'net::ERR_TIMED_OUT' },
+    { errorCode: 'IPC_FAILED', message: 'net::ERR_CERT_DATE_INVALID' },
+    { errorCode: 'IPC_FAILED', message: 'net::ERR_CONNECTION_RESET' },
+    { errorCode: 'IPC_EXCEPTION', message: 'Cannot parse latest.yml: unexpected token' }
+  ]
+  for (const sample of mustReportSamples) {
+    assert.equal(isLocalOfflineNetworkError(sample), false, `不应误过滤真实异常: ${sample.message}`)
+    assert.equal(shouldIgnoreRuntimeError(sample), false, `shouldIgnoreRuntimeError 不应吞掉: ${sample.message}`)
+  }
+
+  // 端到端验证 installIpcErrorDiagnostics 对 update-check 的真实过滤与放行边界
+  const handlers = new Map()
+  const fakeIpcMain = {
+    handle(channel, fn) {
+      handlers.set(channel, fn)
+    }
+  }
+  const captured = []
+  const fakeReporter = {
+    async recordRuntimeError(payload) {
+      captured.push(payload)
+      return { queued: true }
+    }
+  }
+  installIpcErrorDiagnostics(fakeIpcMain, () => fakeReporter)
+
+  let nextOutcome = null
+  fakeIpcMain.handle('update-check', async () => {
+    if (nextOutcome instanceof Error) throw nextOutcome
+    return nextOutcome
+  })
+
+  // 1) 启动后台检查因本机断网返回 { success: false, silent: true, error: 'net::ERR_INTERNET_DISCONNECTED' } -> 过滤不上报
+  nextOutcome = { success: false, silent: true, error: 'net::ERR_INTERNET_DISCONNECTED', state: { status: 'idle' } }
+  const offlineRes = await handlers.get('update-check')({}, { trigger: 'startup' })
+  assert.equal(offlineRes.success, false)
+  assert.equal(captured.length, 0)
+
+  // 2) 切换网络瞬断 net::ERR_NETWORK_CHANGED 抛出异常 -> 过滤不上报，但原异常语义照常向调用方抛出
+  nextOutcome = new Error('net::ERR_NETWORK_CHANGED')
+  await assert.rejects(() => handlers.get('update-check')({}), /ERR_NETWORK_CHANGED/)
+  assert.equal(captured.length, 0)
+
+  // 3) 真实服务端 HTTP 500 故障 -> 照常上报
+  nextOutcome = { success: false, silent: true, error: 'HttpError: 500 Internal Server Error', state: { status: 'idle' } }
+  await handlers.get('update-check')({}, { trigger: 'startup' })
+  assert.equal(captured.length, 1)
+  assert.equal(captured[0].moduleKey, 'ipc_main')
+  assert.equal(captured[0].errorCode, 'IPC_FAILED')
+  assert.equal(captured[0].stage, 'ipc:update-check')
+  assert.equal(captured[0].message, 'HttpError: 500 Internal Server Error')
+
+  // 4) 真实代码/解析异常抛出 -> 照常上报
+  nextOutcome = new Error('Cannot parse latest.yml')
+  await assert.rejects(() => handlers.get('update-check')({}), /Cannot parse latest\.yml/)
+  assert.equal(captured.length, 2)
+  assert.equal(captured[1].moduleKey, 'ipc_main')
+  assert.equal(captured[1].errorCode, 'IPC_EXCEPTION')
+  assert.equal(captured[1].stage, 'ipc:update-check')
+  assert.equal(captured[1].message, 'Cannot parse latest.yml')
 })

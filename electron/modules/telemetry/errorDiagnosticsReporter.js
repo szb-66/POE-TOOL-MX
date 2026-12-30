@@ -13,6 +13,10 @@ import {
   containsForbiddenPrivacyText,
   deepContainsForbiddenPrivacy
 } from '../affixPatch/telemetryReporter.js'
+import {
+  isBenignResizeObserverError,
+  isLocalOfflineNetworkError
+} from '../../../shared/runtimeErrorNoise.js'
 
 export const MAX_TEXT_LENGTH = 240
 export const MAX_BODY_BYTES = 32768
@@ -242,6 +246,8 @@ export function shouldIgnoreRuntimeError({ error = null, errorCode = '', message
   if (code && IGNORED_RUNTIME_ERROR_CODES.has(code)) return true
   const lowerMsg = String(message || error?.message || '').trim().toLowerCase()
   if (lowerMsg === 'aborted' || lowerMsg === 'cancelled' || lowerMsg === 'canceled') return true
+  if (isBenignResizeObserverError({ error, message })) return true
+  if (isLocalOfflineNetworkError({ error, errorCode, message })) return true
   return false
 }
 

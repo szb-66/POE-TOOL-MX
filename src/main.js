@@ -4,6 +4,7 @@ import router from './router'
 import App from './App.vue'
 import { reportStartupEvent } from './utils/startupReporter'
 import { reportRuntimeError } from './utils/runtimeErrorReporter'
+import { isBenignResizeObserverError } from '../shared/runtimeErrorNoise.js'
 import 'element-plus/es/components/message-box/style/css'
 import 'element-plus/es/components/message/style/css'
 import 'element-plus/es/components/notification/style/css'
@@ -16,12 +17,14 @@ installDisableF5RefreshGuard()
 let rendererMounted = false
 
 window.addEventListener('error', (event) => {
+  const message = event?.error?.message || event?.message || ''
+  if (isBenignResizeObserverError({ error: event?.error || null, message })) return
   if (!rendererMounted) reportStartupEvent('renderer-error', event.error || event)
   reportRuntimeError({
     moduleKey: 'renderer_runtime',
     errorCode: 'WINDOW_ERROR',
     error: event?.error || null,
-    message: event?.error?.message || event?.message || '',
+    message,
     stage: 'window.error'
   })
 })

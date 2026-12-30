@@ -4,6 +4,11 @@
  * Outputs: fire-and-forget 异步上报，非 Electron 环境或预期取消/限流静默跳过，绝不抛出异常。
  */
 
+import {
+  isBenignResizeObserverError,
+  isLocalOfflineNetworkError
+} from '../../shared/runtimeErrorNoise.js'
+
 const IGNORED_CODES = new Set([
   'CANCELLED',
   'CANCELED',
@@ -38,6 +43,8 @@ export function extractRuntimeErrorPayload({
     || (typeof error === 'string' ? error : '')
   ).trim()
   if (!rawMessage) return null
+  if (isBenignResizeObserverError({ error, message: rawMessage })) return null
+  if (isLocalOfflineNetworkError({ error, errorCode: rawCode, message: rawMessage })) return null
   return {
     moduleKey: String(moduleKey || 'renderer_runtime'),
     errorCode: rawCode || 'RUNTIME_ERROR',
@@ -45,6 +52,8 @@ export function extractRuntimeErrorPayload({
     stage: String(stage || '').slice(0, 64)
   }
 }
+
+export { isBenignResizeObserverError, isLocalOfflineNetworkError }
 
 export function reportRuntimeError(input = {}) {
   try {
