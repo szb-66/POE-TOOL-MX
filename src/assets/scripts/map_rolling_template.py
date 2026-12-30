@@ -175,6 +175,7 @@ python_rules = {}
 currency_expected_names = {}
 verified_currency_types = set()
 currency_remaining_counts = {}
+conditional_currency_preflight_issues = {}
 last_currency_error = None
 fatal_error_reason = None
 foreground_failure_emitted = False
@@ -255,6 +256,14 @@ def apply_runtime_config(config):
     grid_config = dict(cfg.get("gridConfig") or {"rows": 5, "cols": 12, "startX": 0, "startY": 0, "offsetX": 0, "offsetY": 0, "emptySlotThreshold": 5})
     map_config = dict(cfg.get("mapConfig") or {})
     recovery_config = dict(cfg.get("recoveryConfig") or {})
+    conditional_currency_preflight_issues.clear()
+
+
+def _is_conditional_map_currency(currency):
+    """混沌石模式下，重铸石仅用于预处理魔法（蓝）图、点金石仅用于预处理普通（白）/魔法（蓝）图；
+    常规洗稀有（黄）图仅消耗混沌石，这两项在启动预检时缺失或耗尽不应阻断启动。"""
+    method = str((globals().get("map_config") or {}).get("method") or "")
+    return method == "chaos" and currency in ("scouring", "alchemy")
 
 
 def get_cursor_pos_windows_api():
@@ -554,6 +563,7 @@ def detect_depleted_currency(currencies, require_clipboard_liveness=False):
     if not confirmed_depleted and empty_depleted and not clipboard_alive:
         positions = globals().get("currency_positions") or {}
         counts = globals().get("currency_remaining_counts") or {}
+        conditional_issues = globals().get("conditional_currency_preflight_issues") or {}
         extra_pool = []
         for source in (
             globals().get("required_currency_types") or (),
@@ -566,7 +576,7 @@ def detect_depleted_currency(currencies, require_clipboard_liveness=False):
                 pos = positions.get(other)
                 if not isinstance(pos, dict) or (int(pos.get("x", 0)) == 0 and int(pos.get("y", 0)) == 0):
                     continue
-                if counts.get(other) == 0:
+                if counts.get(other) == 0 or other in conditional_issues:
                     continue
                 extra_pool.append(other)
 
@@ -661,8 +671,12 @@ def select_currency_stash_tab(mode):
     global is_running, fatal_error_reason
     if not stash_tab_selection.get("enabled"):
         return True
-    if required_currency_types and _quick_probe_currency_at_position(required_currency_types[0]):
-        print(f"[预检] 首通货 {CURRENCY_NAMES.get(required_currency_types[0], required_currency_types[0])} 已命中，跳过仓库页 OCR 切页")
+    probe_currency = next(
+        (c for c in required_currency_types if not _is_conditional_map_currency(c)),
+        required_currency_types[0] if required_currency_types else None
+    )
+    if probe_currency and _quick_probe_currency_at_position(probe_currency):
+        print(f"[预检] 首通货 {CURRENCY_NAMES.get(probe_currency, probe_currency)} 已命中，跳过仓库页 OCR 切页")
         print("EVENT " + json.dumps({
             "event": "stash-tab-selection-succeeded", "mode": mode,
             "targetName": str((stash_tab_selection.get("names") or {}).get("currency") or ""),
@@ -797,6 +811,8 @@ def preflight_required_currencies():
     preverified = set(verified_currency_types) if globals().get("stash_tab_selection", {}).get("enabled") else set()
     verified_currency_types.clear()
     verified_currency_types.update(preverified)
+    if "conditional_currency_preflight_issues" in globals():
+        conditional_currency_preflight_issues.clear()
     print(f"[预检] 开始验证固定通货: {required_currency_types}")
     if required_currency_types and GetClipboardSequenceNumber is None:
         return fail_currency_preflight(
@@ -805,18 +821,52 @@ def preflight_required_currencies():
             failure_code="CLIPBOARD_UNAVAILABLE"
         )
 
+    def _record_conditional_unavailable(currency, failure_code, reason, actual="未检测到物品", mark_depleted=False):
+        issues_map = globals().get("conditional_currency_preflight_issues")
+        if isinstance(issues_map, dict):
+            issues_map[currency] = {
+                "failureCode": failure_code,
+                "actual": actual,
+                "reason": reason,
+            }
+        verified_currency_types.discard(currency)
+        if mark_depleted and "currency_remaining_counts" in globals():
+            currency_remaining_counts[currency] = 0
+        expected_name = CURRENCY_NAMES.get(currency, currency)
+        print(f"[预检] 混沌石模式下{expected_name}暂不可用（{reason}），已跳过启动阻断，仅在遇到需要预处理的非稀有地图时校验")
+
     for currency in required_currency_types:
+        if not is_running:
+            return False
         expected = CURRENCY_NAMES.get(currency, currency)
+        is_conditional = _is_conditional_map_currency(currency)
         if currency in verified_currency_types:
             print(f"[预检] {expected}已在快速探测中验证通过")
             continue
         pos = currency_positions.get(currency)
         if not pos or (int(pos.get("x", 0)) == 0 and int(pos.get("y", 0)) == 0):
+            if is_conditional:
+                _record_conditional_unavailable(
+                    currency,
+                    "CONFIGURATION_MISSING",
+                    f"未配置{expected}坐标",
+                    actual="未配置坐标",
+                )
+                continue
             return fail_currency_preflight(
                 currency,
                 f"未配置{expected}坐标，无法完成启动预检"
             )
         if not move_mouse(int(pos["x"]), int(pos["y"])):
+            if not is_running:
+                return False
+            if is_conditional:
+                _record_conditional_unavailable(
+                    currency,
+                    "CONFIGURATION_MISSING",
+                    f"无法移动到{expected}坐标",
+                )
+                continue
             return fail_currency_preflight(
                 currency,
                 f"无法移动到{expected}坐标，已停止地图制作"
@@ -834,12 +884,34 @@ def preflight_required_currencies():
             before_text = str(pyperclip.paste() or "")
         except Exception:
             before_text = ""
-        clipboard_text = send_copy_command(
-            sequence_before,
-            before_text,
-            allow_unchanged_text=True
-        )
+        if is_conditional:
+            _prev_expected = globals().get("_clipboard_copy_expected_non_empty", True)
+            globals()["_clipboard_copy_expected_non_empty"] = False
+            try:
+                clipboard_text = send_copy_command(
+                    sequence_before,
+                    before_text,
+                    allow_unchanged_text=True
+                )
+            finally:
+                globals()["_clipboard_copy_expected_non_empty"] = _prev_expected
+        else:
+            clipboard_text = send_copy_command(
+                sequence_before,
+                before_text,
+                allow_unchanged_text=True
+            )
+        if not is_running:
+            return False
         if not clipboard_text:
+            if is_conditional:
+                _record_conditional_unavailable(
+                    currency,
+                    "CURRENCY_NOT_FOUND",
+                    f"{expected}坐标下未检测到物品（可能已用完）",
+                    mark_depleted=True,
+                )
+                continue
             return fail_currency_preflight(currency, f"无法复制{expected}位置的物品信息", failure_code="CURRENCY_NOT_FOUND")
         try:
             sequence_after = GetClipboardSequenceNumber()
@@ -849,7 +921,17 @@ def preflight_required_currencies():
                 f"无法读取{expected}复制后的剪贴板序列号，已停止地图制作",
                 failure_code="CLIPBOARD_UNAVAILABLE"
             )
+        if not is_running:
+            return False
         if sequence_after == sequence_before:
+            if is_conditional:
+                _record_conditional_unavailable(
+                    currency,
+                    "CURRENCY_NOT_FOUND",
+                    f"{expected}坐标下没有可复制物品（可能已用完）",
+                    mark_depleted=True,
+                )
+                continue
             return fail_currency_preflight(
                 currency,
                 f"{expected}坐标下没有可复制物品，请确认已切换到正确仓库页",
@@ -860,6 +942,14 @@ def preflight_required_currencies():
         identity = evaluate_currency_clipboard(currency, clipboard_text)
         actual = identity.get("rawName") or detected_item_name(header)
         if not identity.get("matched"):
+            if is_conditional:
+                _record_conditional_unavailable(
+                    currency,
+                    "CURRENCY_TYPE_MISMATCH",
+                    f"通货位置错误：需要{currency_expected_label(currency)}，实际检测到{actual}",
+                    actual=actual,
+                )
+                continue
             return fail_currency_preflight(
                 currency,
                 f"通货位置错误：需要{currency_expected_label(currency)}，实际检测到{actual}",
@@ -869,15 +959,25 @@ def preflight_required_currencies():
         verified_currency_types.add(currency)
         recorder = globals().get("record_currency_stack_size")
         remaining = recorder(currency, clipboard_text) if callable(recorder) else None
+        if is_conditional and remaining is not None and remaining <= 0:
+            _record_conditional_unavailable(
+                currency,
+                "CURRENCY_NOT_FOUND",
+                f"{expected}库存为 0",
+                mark_depleted=True,
+            )
+            continue
         if remaining is not None:
             print(f"[预检] {expected}验证通过（库存 {remaining}）")
         else:
             print(f"[预检] {expected}验证通过")
 
+    if not is_running:
+        return False
     print("EVENT " + json.dumps({
         "event": "currency-preflight-succeeded",
         "mode": "map",
-        "currencies": required_currency_types
+        "currencies": [c for c in required_currency_types if c in verified_currency_types]
     }, ensure_ascii=False), flush=True)
     print("[预检] 固定通货全部验证通过，开始正式地图制作")
     return True
@@ -1536,9 +1636,9 @@ def read_current_rolling_target(x, y, attempts=3, allow_unchanged_text=False, em
                 if method == "alchemy":
                     ordered.extend(["scouring", "alchemy"])
                 elif method == "chaos":
-                    ordered.extend(["chaos", "scouring", "alchemy"])
+                    ordered.append("chaos")
                 for cur in (globals().get("required_currency_types") or []):
-                    if cur and cur not in ordered:
+                    if cur and cur not in ordered and not _is_conditional_map_currency(cur):
                         ordered.append(cur)
                 candidate_currencies = tuple(ordered)
             if candidate_currencies:
@@ -1645,6 +1745,8 @@ def _run_map_rolling():
         verified_currency_types.clear()
     if "currency_remaining_counts" in globals():
         currency_remaining_counts.clear()
+    if "conditional_currency_preflight_issues" in globals():
+        conditional_currency_preflight_issues.clear()
     target_kind = map_config.get("targetKind")
     target_label = "契约蓝图" if target_kind == "heist" else "航海海图" if target_kind == "chart" else "地图"
 
@@ -2068,6 +2170,48 @@ def process_single_map(initial_result, slot_x, slot_y):
             return {"error": err["reason"], "errorCode": err.get("code") or default_error_code}
         return {"error": fallback_reason, "errorCode": default_error_code}
 
+    def _check_conditional_preprocessing_currencies(currencies, rarity_label, requirement_desc):
+        """混沌石模式下遇到白/蓝图需要预处理时，先核验条件通货是否已通过预检；
+        未识别/耗尽或配置异常时零点击安全停止并给出明确提示。"""
+        issues_map = globals().get("conditional_currency_preflight_issues")
+        if not isinstance(issues_map, dict) or not issues_map:
+            return None
+        verified = globals().get("verified_currency_types") or set()
+        target_name = rolling_target_label()
+        for currency in currencies:
+            if currency in verified:
+                continue
+            issue = issues_map.get(currency)
+            if not isinstance(issue, dict):
+                continue
+            cname = CURRENCY_NAMES.get(currency, currency)
+            failure_code = str(issue.get("failureCode") or "CURRENCY_NOT_FOUND")
+            actual = str(issue.get("actual") or "未检测到物品")
+            if failure_code == "CONFIGURATION_MISSING":
+                reason = (
+                    f"遇到{rarity_label}{target_name}，{requirement_desc}；"
+                    f"尚未配置{cname}坐标，请先定位{cname}或手动将其转为稀有后再启动"
+                )
+                fail_currency_preflight(currency, reason, actual=actual, failure_code="CONFIGURATION_MISSING")
+                return failed_map_result(reason, "CONFIGURATION_MISSING")
+            if failure_code == "CURRENCY_TYPE_MISMATCH":
+                detail = str(issue.get("reason") or f"通货位置错误：需要{currency_expected_label(currency)}")
+                reason = (
+                    f"遇到{rarity_label}{target_name}，{requirement_desc}；"
+                    f"{detail}，请重新定位{cname}或手动将其转为稀有后再启动"
+                )
+                fail_currency_preflight(currency, reason, actual=actual, failure_code="CURRENCY_TYPE_MISMATCH")
+                return failed_map_result(reason, "CURRENCY_TYPE_MISMATCH")
+            reason = (
+                f"遇到{rarity_label}{target_name}，{requirement_desc}；"
+                f"当前{cname}未识别或已用完，请补充{cname}或手动将其转为稀有后再启动"
+            )
+            emit_fn = globals().get("emit_crafting_operation")
+            if callable(emit_fn):
+                emit_fn("input", currency, "failed", "CURRENCY_DEPLETED", reason)
+            return failed_map_result(reason, "CURRENCY_DEPLETED")
+        return None
+
     def transition_currency(currency_type, default_error_code="MAP_REREAD_FAILED"):
         cname = CURRENCY_NAMES.get(currency_type, currency_type) if "CURRENCY_NAMES" in globals() else currency_type
         return _finalize_transition(apply_currency_and_read(currency_type, slot_x, slot_y), cname, (currency_type,), default_error_code)
@@ -2216,6 +2360,16 @@ def process_single_map(initial_result, slot_x, slot_y):
         # 1. 预处理与洗练前检查：
         # 1.1 普通物品先点金变成稀有
         if rarity == '普通':
+            if method == 'chaos':
+                target_name = rolling_target_label()
+                req_desc = (
+                    "混沌石无法直接洗白图，需要点金石先升级为稀有图"
+                    if target_name == "地图"
+                    else f"混沌石无法直接洗普通{target_name}，需要点金石先升级为稀有"
+                )
+                precheck_err = _check_conditional_preprocessing_currencies(("alchemy",), "普通（白）", req_desc)
+                if precheck_err is not None:
+                    return precheck_err
             print("  > [操作] 使用点金石")
             current_result = transition_currency("alchemy")
             if current_result.get("error"):
@@ -2224,6 +2378,15 @@ def process_single_map(initial_result, slot_x, slot_y):
 
         # 1.2 混沌模式下的魔法物品先重铸再点金变稀有（流水线一步完成，省去中间白图读取）
         if method == 'chaos' and rarity == '魔法':
+            target_name = rolling_target_label()
+            req_desc = (
+                "混沌石无法直接洗蓝图，需要重铸石+点金石先转为稀有图"
+                if target_name == "地图"
+                else f"混沌石无法直接洗魔法{target_name}，需要重铸石+点金石先转为稀有"
+            )
+            precheck_err = _check_conditional_preprocessing_currencies(("scouring", "alchemy"), "魔法（蓝）", req_desc)
+            if precheck_err is not None:
+                return precheck_err
             print("  > [预处理] 魔法物品，重铸并点金")
             current_result = transition_scour_and_alchemy("alchemy")
             if current_result.get("error"):
