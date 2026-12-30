@@ -89,7 +89,9 @@ import { FaustusRepriceOverlay } from '../modules/faustus/overlay.js'
 import { InternationalDcRateService } from '../modules/faustus/internationalDcRate.js'
 import { CnDcRateService } from '../modules/faustus/cnDcRate.js'
 import { CnPriceDbProvider } from '../modules/cnPriceDb/cnPriceDbProvider.js'
+import { CrowdsourcedPriceProvider } from '../modules/cnPriceDb/crowdsourcedPriceProvider.js'
 import { CnPriceObservationReporter } from '../modules/cnPriceDb/observationReporter.js'
+import { PriceTaskRunner } from '../modules/cnPriceDb/priceTaskRunner.js'
 import { PoeNinjaPriceProvider } from '../modules/stashValuation/priceProvider.js'
 import { StashValuationClient } from '../modules/stashValuation/stashClient.js'
 import { StashValuationRepository } from '../modules/stashValuation/repository.js'
@@ -203,6 +205,8 @@ export async function createServices({
     valuableBasesService: null,
     bossProfitService: null,
     beastMarketService: null,
+    crowdsourcedPriceProvider: null,
+    priceTaskRunner: null,
     atlasTreeVariantMarketService: null,
     challengeSyncService: null,
     challengeMarketQueryService: null,
@@ -458,6 +462,12 @@ export async function createServices({
         fetchImpl: electronNetFetch
       })
     : null
+  const sharedCrowdsourcedPriceProvider = new CrowdsourcedPriceProvider({
+    realm: serverMode.mode,
+    config: FEEDBACK_CONFIG,
+    cacheDir: serverMode.dataPath('crowdsourced-prices'),
+    fetchImpl: electronNetFetch
+  })
   const sharedCnPriceObservationReporter = serverMode.mode === 'cn'
     ? new CnPriceObservationReporter({
         cloudClient: feedbackCloud,
@@ -472,6 +482,7 @@ export async function createServices({
     app.once('will-quit', () => sharedCnPriceObservationReporter.stop())
   }
   container.cnPriceDbProvider = sharedCnPriceDbProvider
+  container.crowdsourcedPriceProvider = sharedCrowdsourcedPriceProvider
   container.cnPriceObservationReporter = sharedCnPriceObservationReporter
   if (app.isPackaged) {
     container.dailyUsageService = new DailyUsageService({
@@ -1262,6 +1273,7 @@ export async function createServices({
     cacheFile: resolveBossProfitCacheFile(serverMode.dataPath()),
     cnPriceDbProvider: sharedCnPriceDbProvider,
     poeNinjaPriceProvider: sharedPoeNinjaPriceProvider,
+    crowdsourcedPriceProvider: sharedCrowdsourcedPriceProvider,
     tradeClient: priceCheckClient,
     auth: chaosAuth,
     priceCheckService: container.priceCheckService,
@@ -1278,10 +1290,48 @@ export async function createServices({
       return String(state?.defaultNinjaLeague || '').trim()
     }
   })
+  container.priceTaskRunner = new PriceTaskRunner({
+    server: serverMode.server,
+    config: FEEDBACK_CONFIG,
+    cloudClient: feedbackCloud,
+    feedbackAuth,
+    tradeClient: priceCheckClient,
+    tradeAuth: chaosAuth,
+    crowdsourcedPriceProvider: sharedCrowdsourcedPriceProvider,
+    bossProfitService: container.bossProfitService,
+    appVersion: applicationVersion,
+    runtimeMode: app.isPackaged ? 'packaged' : 'development',
+    isOnline: () => (typeof net?.isOnline === 'function' ? net.isOnline() : true),
+    isUserBusy: () => Boolean(
+      container.bossProfitService?.isManualCheckBusy?.() ||
+      container.challengeMarketQueryService?.inFlight?.size > 0
+    ),
+    getLeague: (realm = serverMode.server.id) => {
+      if (realm && realm !== serverMode.server.id) return ''
+      const league = String(container.accountLeague || '').trim()
+      return league || String(container.priceCheckService?.getStatus?.()?.league || '').trim()
+    },
+    getChaosPerDivine: (league = '') => {
+      const snap = container.bossProfitService?.getCachedSnapshotSync?.({ league })
+      if (Number(snap?.chaosPerDivine) > 0) return Number(snap.chaosPerDivine)
+      const dc = container.priceCheckService?.currentDcRate?.(league)
+      return Number(dc?.value) > 0 ? Number(dc.value) : 0
+    }
+  })
+  container.bossProfitService.setBackfillReporter(container.priceTaskRunner)
+  app.once('before-quit', () => {
+    container.priceTaskRunner?.stop()
+    container.bossProfitService?.cancelAutoBackfill?.('before-quit')
+  })
+  app.once('will-quit', () => {
+    container.priceTaskRunner?.stop()
+    container.bossProfitService?.dispose?.()
+  })
   if (container.priceCheckService) {
     container.priceCheckService.setBossProfitService?.(container.bossProfitService)
   }
   void container.bossProfitService?.ensureTradeCacheLoaded?.().catch(() => {})
+  void sharedCrowdsourcedPriceProvider.ensureDiskLoaded().catch(() => {})
 
   container.beastMarketService = new BeastMarketService({
     server: serverMode.server,

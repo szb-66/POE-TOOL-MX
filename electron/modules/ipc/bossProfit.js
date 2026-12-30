@@ -3,7 +3,7 @@ import { CHAOS_ERROR_CODES, serializeChaosError } from '../chaosRecipe/errors.js
 
 const ok = (data = {}) => ({ success: true, data })
 
-export function registerBossProfitHandlers(service, { onboardingTelemetry = null } = {}) {
+export function registerBossProfitHandlers(service, { getMainWindow = null, onboardingTelemetry = null } = {}) {
   const invoke = (handler) => async (_event, ...args) => {
     try {
       return ok(await handler(...args))
@@ -19,6 +19,15 @@ export function registerBossProfitHandlers(service, { onboardingTelemetry = null
       }
       return { success: false, error: serializeChaosError(error) }
     }
+  }
+
+  if (typeof service?.onPricesUpdated === 'function' && typeof getMainWindow === 'function') {
+    service.onPricesUpdated((payload) => {
+      const win = getMainWindow()
+      if (win && !win.isDestroyed() && !win.webContents.isDestroyed()) {
+        win.webContents.send('boss-profit:prices-updated', payload)
+      }
+    })
   }
 
   ipcMain.handle('boss-profit:get-snapshot', invoke((payload) => service.getSnapshot(payload)))

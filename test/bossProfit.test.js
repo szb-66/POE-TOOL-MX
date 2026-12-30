@@ -28,10 +28,13 @@ import {
   BOSS_PROFIT_TRADE_CACHE_TTL_MS,
   BossProfitService,
   buildBossItemTradeQuery,
+  buildLookupNameCandidates,
   buildUniqueItemIconIndex,
   matchCatalogPriceForItem,
+  matchCrowdsourcedPriceForItem,
   pickUniqueSnapshotIcon
 } from '../electron/modules/bossProfit/service.js'
+import { CrowdsourcedPriceProvider } from '../electron/modules/cnPriceDb/crowdsourcedPriceProvider.js'
 import {
   BOSS_PROFIT_LOCAL_ICON_MAP,
   BOSS_PROFIT_LOCAL_ICON_URLS,
@@ -1429,4 +1432,363 @@ test('Boss 利润宽屏双栏高度填充与左右独立内部滚动布局契约
   assert.match(panelSrc, /ref="detailScrollRef"\s+class="bp-detail-scroll"/)
   assert.match(panelSrc, /@media\s*\(min-width:\s*1161px\)\s*\{[\s\S]*?\.boss-profit-panel--split[\s\S]*?\.bp-split-layout[\s\S]*?grid-template-rows:\s*minmax\(0,\s*1fr\);[\s\S]*?\.bp-detail-scroll[\s\S]*?overflow-y:\s*auto;/)
   assert.match(panelSrc, /@media\s*\(max-width:\s*1160px\)\s*\{[\s\S]*?\.bp-split-layout\s*\{\s*grid-template-columns:\s*1fr;\s*\}/)
+})
+
+test('3 处纯价格库映射 Bug 修复：固定 6 连忠诚之肤、全/半角括号与去撇号归一化、传奇地图 maps 索引兜底', () => {
+  const itemsByKey = new Map(collectCatalogPricingItems().map((i) => [i.itemKey, i]))
+
+  // 1. Skin of the Loyal（固定 6 连传奇）：< 5 连集合为空时回退 !corrupted（再回退全量）
+  const skinOfTheLoyal = itemsByKey.get('unique:skin-of-the-loyal')
+  assert.ok(skinOfTheLoyal)
+  const fixedSixLinkCatalog = buildPriceCatalog({
+    league: 'Covens',
+    provider: 'poe.ninja',
+    chaosPerDivine: 200,
+    stashEntries: [
+      { kind: 'unique', name: 'Skin of the Loyal', baseType: 'Simple Robe', links: 6, corrupted: true, chaosValue: 300 },
+      { kind: 'unique', name: 'Skin of the Loyal', baseType: 'Simple Robe', links: 6, corrupted: false, chaosValue: 992 },
+      // 普通传奇同时有 0L 和 6L 时，必须仍然选择 0L，不被 6L 污染
+      { kind: 'unique', name: 'Starforge', baseType: 'Infernal Sword', links: 0, corrupted: false, chaosValue: 556 },
+      { kind: 'unique', name: 'Starforge', baseType: 'Infernal Sword', links: 6, corrupted: false, chaosValue: 1800 }
+    ]
+  })
+  assert.equal(matchCatalogPriceForItem(skinOfTheLoyal, fixedSixLinkCatalog, { serverId: 'international' })?.chaosValue, 992)
+  assert.equal(matchCatalogPriceForItem(itemsByKey.get('unique:starforge'), fixedSixLinkCatalog, { serverId: 'international' })?.chaosValue, 556)
+
+  // 若固定 6 连传奇仅有腐化条目，进一步回退全量最低价
+  const corruptedOnlySixLinkCatalog = buildPriceCatalog({
+    league: 'Covens',
+    provider: 'poe.ninja',
+    chaosPerDivine: 200,
+    stashEntries: [
+      { kind: 'unique', name: 'Skin of the Loyal', baseType: 'Simple Robe', links: 6, corrupted: true, chaosValue: 410 }
+    ]
+  })
+  assert.equal(matchCatalogPriceForItem(skinOfTheLoyal, corruptedOnlySixLinkCatalog, { serverId: 'international' })?.chaosValue, 410)
+
+  // 2. 全/半角括号与英文撇号归一化：The Mavens Writ、记忆碎片（不死鸟）
+  const mavenWritCandidates = buildLookupNameCandidates(itemsByKey.get('exact:the-mavens-writ'))
+  assert.ok(mavenWritCandidates.includes("the maven's writ"))
+  assert.ok(mavenWritCandidates.includes('the mavens writ'))
+  const phoenixCandidates = buildLookupNameCandidates(itemsByKey.get('exact:fragment-of-the-phoenix'))
+  assert.ok(phoenixCandidates.includes('记忆碎片(不死鸟)'))
+  assert.ok(phoenixCandidates.includes('记忆碎片（不死鸟）'))
+
+  const normalizedCatalog = buildPriceCatalog({
+    league: 'S31赛季',
+    provider: 'cn-price-db',
+    chaosPerDivine: 330,
+    exchangeEntries: [
+      { name: 'The Mavens Writ', category: 'fragment', chaosValue: 105 },
+      { name: '记忆碎片（不死鸟）', category: 'fragment', chaosValue: 16 }
+    ]
+  })
+  assert.equal(matchCatalogPriceForItem(itemsByKey.get('exact:the-mavens-writ'), normalizedCatalog, { serverId: 'cn' })?.chaosValue, 105)
+  assert.equal(matchCatalogPriceForItem(itemsByKey.get('exact:fragment-of-the-phoenix'), normalizedCatalog, { serverId: 'cn' })?.chaosValue, 16)
+
+  // 3. 传奇地图索引兜底：uniqueMaps[key] 缺失时回退 maps[key]
+  const cortex = itemsByKey.get('unique_map:cortex')
+  const mapsFallbackCatalog = buildPriceCatalog({
+    league: 'S31赛季',
+    provider: 'cn-price-db',
+    chaosPerDivine: 330,
+    stashEntries: [
+      { kind: 'map', name: '脑层', baseType: '脑层', mapTier: null, corrupted: false, chaosValue: 185 }
+    ]
+  })
+  assert.equal(mapsFallbackCatalog.indexes.uniqueMaps['脑层'], undefined)
+  assert.equal(matchCatalogPriceForItem(cortex, mapsFallbackCatalog, { serverId: 'cn' })?.chaosValue, 185)
+})
+
+test('双服共享众包快照接入：国服 crowdsourcedByKeyByLeague 与国际服 crowdsourced.json 命中盲盒/门票/强辅并严格遵守价格优先级', async () => {
+  // 1. 国服 snapshot.json 新增 crowdsourcedByKeyByLeague[league][itemKey]
+  const cnSnapshot = {
+    schemaVersion: 1,
+    generatedAt: '2026-12-30T08:30:00.000Z',
+    currency: {
+      scope: 'current_challenge',
+      divineChaosRate: 330,
+      items: [
+        { name: '神圣石', engname: 'Divine Orb', chaos: 330 },
+        { name: '现实碎片', engname: 'Reality Fragment', chaos: 340 }
+      ]
+    },
+    itemsByLeague: { 'S31赛季': { entries: [] } },
+    crowdsourcedByKeyByLeague: {
+      'S31赛季': {
+        'map:ziggurat': {
+          itemKey: 'map:ziggurat',
+          kind: 'map',
+          category: 'map',
+          nameZh: '梦魇地图',
+          nameEn: 'Nightmare Map',
+          chaosValue: 118,
+          divineValue: 0.3576,
+          sellerCount: 9,
+          reporterCount: 3,
+          confidence: 'crowdsourced',
+          updatedAt: '2026-12-30T08:20:00.000Z'
+        },
+        'unique_map:cortex': {
+          itemKey: 'unique_map:cortex',
+          kind: 'unique_map',
+          category: 'map',
+          nameZh: '脑层',
+          nameEn: 'Cortex',
+          chaosValue: 165,
+          divineValue: 0.5,
+          sellerCount: 6,
+          reporterCount: 2,
+          confidence: 'crowdsourced',
+          updatedAt: '2026-12-30T08:22:00.000Z'
+        },
+        'unid:sublime-vision': {
+          itemKey: 'unid:sublime-vision',
+          kind: 'unidentified_unique',
+          category: 'unique',
+          nameZh: '崇高愿景',
+          nameEn: 'Sublime Vision',
+          chaosValue: 19800,
+          divineValue: 60,
+          sellerCount: 7,
+          reporterCount: 4,
+          confidence: 'crowdsourced',
+          updatedAt: '2026-12-30T08:25:00.000Z'
+        },
+        'special:thread-of-hope:massive': {
+          itemKey: 'special:thread-of-hope:massive',
+          kind: 'special_unique',
+          category: 'unique',
+          nameZh: '希望之线（巨大圈）',
+          nameEn: 'Thread of Hope',
+          chaosValue: 2640,
+          divineValue: 8,
+          sellerCount: 5,
+          reporterCount: 2,
+          confidence: 'crowdsourced',
+          updatedAt: '2026-12-30T08:26:00.000Z'
+        },
+        'gem1:awakened-multistrike-support': {
+          itemKey: 'gem1:awakened-multistrike-support',
+          kind: 'gem',
+          category: 'gem',
+          nameZh: '多重打击（强辅）',
+          nameEn: 'Awakened Multistrike Support',
+          chaosValue: 16500,
+          divineValue: 50,
+          sellerCount: 8,
+          reporterCount: 3,
+          confidence: 'crowdsourced',
+          updatedAt: '2026-12-30T08:27:00.000Z'
+        }
+      }
+    }
+  }
+  const cnCatalog = buildCnPriceCatalogFromSnapshot(cnSnapshot, { league: 'S31赛季' })
+  assert.equal(cnCatalog.crowdsourcedByKey['unid:sublime-vision']?.chaosValue, 19800)
+
+  const cnService = new BossProfitService({
+    server: { id: 'cn' },
+    cnPriceDbProvider: {
+      getCachedCatalogSync: () => cnCatalog,
+      fetchLeaguePrices: async () => cnCatalog
+    },
+    getLeague: () => 'S31赛季'
+  })
+
+  // 写入一条本机 30 分钟实价缓存以验证优先级：manual > trade > crowdsourced > catalog
+  cnService.tradeCacheLoaded = true
+  cnService.setTradeCacheEntries('S31赛季', {
+    'unique_map:cortex': { chaosValue: 199, listingCount: 5, updatedAt: '2026-12-30T08:29:00.000Z' }
+  })
+
+  const cnSnap = await cnService.getSnapshot()
+  // 5 张 T17 共享 map:ziggurat 众包实价
+  for (const t17Key of ['map:ziggurat', 'map:abomination', 'map:citadel', 'map:sanctuary', 'map:fortress']) {
+    assert.equal(cnSnap.priceMap[t17Key]?.source, 'crowdsourced')
+    assert.equal(cnSnap.priceMap[t17Key]?.chaosValue, 118)
+  }
+  // 脑层：本机实价缓存（199）优先于服务端众包（165）
+  assert.equal(cnSnap.priceMap['unique_map:cortex']?.source, 'trade')
+  assert.equal(cnSnap.priceMap['unique_map:cortex']?.chaosValue, 199)
+  // 未鉴定盲盒、希望之线巨大圈、强辅均命中 crowdsourced，而普通圈未在众包中绝不误套巨大圈价
+  assert.equal(cnSnap.priceMap['unid:sublime-vision']?.source, 'crowdsourced')
+  assert.equal(cnSnap.priceMap['unid:sublime-vision']?.chaosValue, 19800)
+  assert.equal(cnSnap.priceMap['special:thread-of-hope:massive']?.source, 'crowdsourced')
+  assert.equal(cnSnap.priceMap['special:thread-of-hope:massive']?.chaosValue, 2640)
+  assert.equal(cnSnap.priceMap['special:thread-of-hope:non-massive']?.chaosValue ?? null, null)
+  assert.equal(cnSnap.priceMap['gem1:awakened-multistrike-support']?.source, 'crowdsourced')
+  assert.equal(cnSnap.priceMap['gem1:awakened-multistrike-support']?.chaosValue, 16500)
+  // 常规通货走 catalog
+  assert.equal(cnSnap.priceMap['exact:reality-fragment']?.source, 'catalog')
+  assert.equal(cnSnap.priceMap['exact:reality-fragment']?.chaosValue, 340)
+
+  // 计算器验证：crowdsourced 盲盒允许计入 EV，且用户手动覆写最高优先
+  const uberMaven = findBossVariantById('maven:uber')
+  const calc = calculateBossVariantProfit(uberMaven, {
+    priceMap: cnSnap.priceMap,
+    chaosPerDivine: 330,
+    overrides: { itemPrices: { 'unid:sublime-vision': 22000 } }
+  })
+  const sublimeRow = calc.drops.find((d) => d.itemKey === 'unid:sublime-vision')
+  const multiRow = calc.drops.find((d) => d.itemKey === 'gem1:awakened-multistrike-support')
+  assert.equal(sublimeRow.priceSource, 'manual')
+  assert.equal(sublimeRow.unitChaos, 22000)
+  assert.equal(multiRow.priceSource, 'crowdsourced')
+  assert.equal(multiRow.unitChaos, 16500)
+
+  // 2. 国际服通用众包快照 GET /resources/market-prices/v1/crowdsourced.json?realm=international
+  const intlCatalog = buildPriceCatalog({
+    league: 'Covens',
+    provider: 'poe.ninja',
+    chaosPerDivine: 200,
+    stashEntries: [
+      // 已鉴定低价 Sublime Vision 仍被 catalog 策略拦截
+      { kind: 'unique', name: 'Sublime Vision', baseType: 'Prismatic Jewel', chaosValue: 180, links: 0, corrupted: false }
+    ]
+  })
+  const intlCrowdsourcedProvider = new CrowdsourcedPriceProvider({
+    realm: 'international',
+    config: { baseUrl: 'https://api.poetool.cn', allowLoopbackHttp: false },
+    fetchImpl: async (url) => {
+      assert.equal(url, 'https://api.poetool.cn/resources/market-prices/v1/crowdsourced.json?realm=international')
+      return new Response(JSON.stringify({
+        schemaVersion: 1,
+        generatedAt: '2026-12-30T08:30:00.000Z',
+        realms: {
+          international: {
+            leagues: {
+              Covens: {
+                updatedAt: '2026-12-30T08:29:00.000Z',
+                chaosPerDivine: 200,
+                itemsByKey: {
+                  'unid:sublime-vision': {
+                    itemKey: 'unid:sublime-vision',
+                    kind: 'unidentified_unique',
+                    category: 'unique',
+                    nameZh: '崇高愿景',
+                    nameEn: 'Sublime Vision',
+                    chaosValue: 14000,
+                    divineValue: 70,
+                    sellerCount: 10,
+                    reporterCount: 5,
+                    confidence: 'crowdsourced',
+                    updatedAt: '2026-12-30T08:28:00.000Z'
+                  },
+                  'exact:sacrifice-at-midnight': {
+                    itemKey: 'exact:sacrifice-at-midnight',
+                    kind: 'exact',
+                    category: 'fragment',
+                    nameZh: '午夜的奉献',
+                    nameEn: 'Sacrifice at Midnight',
+                    chaosValue: 2.5,
+                    divineValue: 0.0125,
+                    sellerCount: 10,
+                    reporterCount: 2,
+                    confidence: 'crowdsourced',
+                    updatedAt: '2026-12-30T08:28:00.000Z'
+                  }
+                }
+              }
+            }
+          }
+        }
+      }), { status: 200, headers: { etag: '"intl-1"' } })
+    }
+  })
+
+  const intlService = new BossProfitService({
+    server: { id: 'international' },
+    poeNinjaPriceProvider: { fetchLeaguePrices: async () => intlCatalog },
+    crowdsourcedPriceProvider: intlCrowdsourcedProvider,
+    getLeague: () => 'Covens'
+  })
+  const intlSnap = await intlService.getSnapshot()
+  assert.equal(intlSnap.priceMap['unid:sublime-vision']?.source, 'crowdsourced')
+  assert.equal(intlSnap.priceMap['unid:sublime-vision']?.chaosValue, 14000)
+  assert.equal(intlSnap.priceMap['exact:sacrifice-at-midnight']?.source, 'crowdsourced')
+  assert.equal(intlSnap.priceMap['exact:sacrifice-at-midnight']?.chaosValue, 2.5)
+  assert.equal(matchCrowdsourcedPriceForItem(
+    { itemKey: 'unid:forbidden-flame', pricingPolicy: 'trade_unidentified' },
+    { 'unique:forbidden-flame': { itemKey: 'unique:forbidden-flame', chaosValue: 10 } }
+  ), null, '盲盒严格只匹配精确 itemKey，绝不误套其他 key')
+})
+
+test('刷新行情冷启动自动补齐兜底：非阻塞返回快照、后台补齐缺口门票/选中 Boss 盲盒并回传共享且推送前端增量更新', async () => {
+  const cnCatalog = buildCnPriceCatalogFromSnapshot({
+    schemaVersion: 1,
+    generatedAt: '2026-12-30T08:30:00.000Z',
+    currency: {
+      scope: 'current_challenge',
+      divineChaosRate: 300,
+      items: [{ name: '神圣石', engname: 'Divine Orb', chaos: 300 }]
+    },
+    itemsByLeague: { 'S31赛季': { entries: [] } }
+  }, { league: 'S31赛季' })
+
+  const pushedEvents = []
+  const reportedBackfills = []
+  let searchCallCount = 0
+
+  const service = new BossProfitService({
+    server: { id: 'cn' },
+    cnPriceDbProvider: { fetchLeaguePrices: async () => cnCatalog },
+    tradeClient: {
+      getRecommendedDelayMs: () => 0,
+      isRateLimited: () => false,
+      isForegroundBusy: () => false,
+      msSinceForegroundActivity: () => 60_000,
+      search: async (_league, payload, opts) => {
+        searchCallCount += 1
+        assert.equal(opts?.background, true, '冷启动后台补齐必须使用 background=true 以免阻塞前台')
+        return { id: `bgq${searchCallCount}`, total: 12, result: ['a1', 'a2', 'a3', 'a4'] }
+      },
+      fetch: async () => ({
+        result: [
+          { id: 'a1', listing: { price: { amount: 25, currency: 'chaos' }, account: { name: 's1' } } },
+          { id: 'a2', listing: { price: { amount: 26, currency: 'chaos' }, account: { name: 's2' } } },
+          { id: 'a3', listing: { price: { amount: 27, currency: 'chaos' }, account: { name: 's3' } } },
+          { id: 'a4', listing: { price: { amount: 28, currency: 'chaos' }, account: { name: 's4' } } }
+        ]
+      })
+    },
+    auth: { getStatus: () => ({ authenticated: true, league: 'S31赛季', accountName: 'Me' }) },
+    getLeague: () => 'S31赛季',
+    backfillReporter: {
+      reportBackfillObservation: async (obs) => {
+        reportedBackfills.push(obs)
+        return true
+      }
+    },
+    coldStartBackfillMaxItems: 2,
+    coldStartBackfillDelayMs: 0,
+    waitImpl: async () => {}
+  })
+
+  service.onPricesUpdated((ev) => pushedEvents.push(ev))
+
+  const snap = await service.getSnapshot({
+    forceRefresh: true,
+    selectedVariantId: 'shaper:uber',
+    autoBackfill: true
+  })
+  // 主响应立即可用，不阻塞等待后台补齐完成
+  assert.equal(snap.backfillPendingCount, 2)
+  assert.ok(service.backfillPromise, '应启动后台非阻塞补齐任务')
+  await service.backfillPromise
+
+  assert.equal(searchCallCount, 2)
+  assert.equal(pushedEvents.length, 2)
+  assert.equal(pushedEvents[0].source, 'auto-backfill')
+  assert.ok(reportedBackfills.length >= 2)
+  assert.equal(reportedBackfills[0].sellerCount, 4)
+  assert.equal(reportedBackfills[0].priceChaos, 26.5)
+
+  // IPC / Preload / electronApi 增量推送事件对称性
+  const ipcSrc = readFileSync(new URL('../electron/modules/ipc/bossProfit.js', import.meta.url), 'utf8')
+  const preloadSrc = readFileSync(new URL('../electron/preload.cjs', import.meta.url), 'utf8')
+  const apiSrc = readFileSync(new URL('../src/api/electron.js', import.meta.url), 'utf8')
+  assert.ok(ipcSrc.includes("'boss-profit:prices-updated'"))
+  assert.ok(preloadSrc.includes("'boss-profit:prices-updated'"))
+  assert.match(apiSrc, /onPricesUpdated:/)
 })

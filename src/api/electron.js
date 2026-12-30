@@ -140,7 +140,8 @@ const mockApi = {
     checkMarketPrices: () => Promise.resolve({
       success: false,
       error: { code: 'ELECTRON_REQUIRED', message: '请在桌面端中登录账号后核查本服市集实价' }
-    })
+    }),
+    onPricesUpdated: () => () => {}
   },
   beastMarket: {
     getSnapshot: () => {
@@ -2002,7 +2003,11 @@ export const electronApi = isElectron ? {
     }
     return {
       getSnapshot: (payload) => invoke('getSnapshot', craftingIpcPayload(payload)),
-      checkMarketPrices: (payload) => invoke('checkMarketPrices', craftingIpcPayload(payload))
+      checkMarketPrices: (payload) => invoke('checkMarketPrices', craftingIpcPayload(payload)),
+      onPricesUpdated: (callback) => {
+        const fn = window.electronAPI.bossProfit?.onPricesUpdated
+        return typeof fn === 'function' ? fn(callback) : () => {}
+      }
     }
   })(),
 

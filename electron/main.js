@@ -115,6 +115,7 @@ async function startApplication() {
   services.featureUsageService?.start()
   services.onboardingTelemetryService?.start()
   services.presenceService?.start()
+  services.priceTaskRunner?.start()
 
   if (process.env.POE_DEV_SERVER_READY_FILE) {
     try {

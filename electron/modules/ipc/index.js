@@ -191,7 +191,7 @@ export function registerIpcHandlers(dependencies) {
   if (bestiary) registerBestiaryHandlers(bestiary, bestiaryOverlay, { interfaceDetection, featureUsage })
   if (dependencies.stashValuation) registerStashValuationHandlers(dependencies.stashValuation, { getMainWindow, featureUsage, onboardingTelemetry })
   if (dependencies.valuableBases) registerValuableBasesHandlers(dependencies.valuableBases, { getMainWindow, onboardingTelemetry })
-  if (dependencies.bossProfit) registerBossProfitHandlers(dependencies.bossProfit, { onboardingTelemetry })
+  if (dependencies.bossProfit) registerBossProfitHandlers(dependencies.bossProfit, { getMainWindow, onboardingTelemetry })
   if (dependencies.beastMarket) registerBeastMarketHandlers(dependencies.beastMarket, { getMainWindow, onboardingTelemetry })
   if (dependencies.atlasTreeVariantMarket) registerAtlasTreeHandlers(dependencies.atlasTreeVariantMarket, { getMainWindow })
   if (dependencies.challengeSync || dependencies.challengeMarket || clientEvents) {

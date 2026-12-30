@@ -570,10 +570,17 @@ contextBridge.exposeInMainWorld('electronAPI', {
     return () => ipcRenderer.removeListener('valuable-bases:batch-progress', listener)
   },
   // Boss 利润计算与本服实价核查
-  bossProfit: Object.fromEntries([
-    ['getSnapshot', 'boss-profit:get-snapshot'],
-    ['checkMarketPrices', 'boss-profit:check-market-prices']
-  ].map(([name, channel]) => [name, (payload) => ipcRenderer.invoke(channel, payload)])),
+  bossProfit: {
+    ...Object.fromEntries([
+      ['getSnapshot', 'boss-profit:get-snapshot'],
+      ['checkMarketPrices', 'boss-profit:check-market-prices']
+    ].map(([name, channel]) => [name, (payload) => ipcRenderer.invoke(channel, payload)])),
+    onPricesUpdated: (callback) => {
+      const listener = (_event, payload) => callback(payload)
+      ipcRenderer.on('boss-profit:prices-updated', listener)
+      return () => ipcRenderer.removeListener('boss-profit:prices-updated', listener)
+    }
+  },
   // 野兽行情与本服实价核查
   beastMarket: Object.fromEntries([
     ['getSnapshot', 'beast-market:get-snapshot'],

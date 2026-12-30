@@ -21,6 +21,7 @@ import {
   computeObservationPriceStats,
   isHighVarianceUnique
 } from '../cnPriceDb/observationReporter.js'
+import { mergeCrowdsourcedMaps } from '../cnPriceDb/crowdsourcedPriceProvider.js'
 import {
   UNIQUE_ITEM_PLACEHOLDER_ID,
   safeUniqueItemImageId,
@@ -31,6 +32,19 @@ export const BOSS_PROFIT_TRADE_CACHE_TTL_MS = 30 * 60 * 1000
 const THREAD_OF_HOPE_RING_STAT_ID = 'explicit.stat_3642528642'
 const THREAD_OF_HOPE_MASSIVE_OPTION = 5
 const STRICT_TRADE_ONLY_POLICIES = new Set(['trade_unidentified', 'trade_special'])
+const T17_SHARED_CROWDSOURCED_KEYS = Object.freeze([
+  'map:ziggurat',
+  'map:abomination',
+  'map:citadel',
+  'map:sanctuary',
+  'map:fortress',
+  'map:nightmare',
+  'map:normal:梦魇地图:t0',
+  'map:normal:nightmare map:t0'
+])
+const DEFAULT_COLD_START_BACKFILL_MAX_ITEMS = 6
+const DEFAULT_COLD_START_BACKFILL_DELAY_MS = 1500
+const COLD_START_USER_IDLE_MS = 15_000
 
 export function stripDisplayQualifier(name = '') {
   return String(name || '')
@@ -43,15 +57,34 @@ function positiveNumber(val) {
   return Number.isFinite(n) && n > 0 ? n : null
 }
 
-function buildLookupNameCandidates(item) {
+export function buildLookupNameCandidates(item) {
   const names = []
+  const addKey = (val) => {
+    const key = normalizeNameKey(val)
+    if (key && !names.includes(key)) names.push(key)
+  }
+  const addVariants = (raw) => {
+    const clean = String(raw || '').trim()
+    if (!clean) return
+    const forms = [
+      clean,
+      clean.replace(/（/g, '(').replace(/）/g, ')'),
+      clean.replace(/\(/g, '（').replace(/\)/g, '）')
+    ]
+    for (const form of forms) {
+      addKey(form)
+      const noApostrophe = form.replace(/['’]/g, '')
+      if (noApostrophe !== form) addKey(noApostrophe)
+    }
+  }
   const push = (val) => {
     const clean = String(val || '').trim()
     if (!clean) return
-    const key = normalizeNameKey(clean)
-    if (key && !names.includes(key)) names.push(key)
-    const stripped = normalizeNameKey(stripDisplayQualifier(clean))
-    if (stripped && !names.includes(stripped)) names.push(stripped)
+    addVariants(clean)
+    const stripped = stripDisplayQualifier(clean)
+    if (stripped && stripped !== clean) {
+      addVariants(stripped)
+    }
   }
   push(item?.nameEn)
   push(item?.nameCn)
@@ -206,8 +239,10 @@ export function matchCatalogPriceForItem(item, catalog, { serverId = 'cn' } = {}
     }
     if (item.tradeFilter?.kind === 'unique_map') {
       for (const key of candidates) {
-        const list = uniqueMaps[key]
-        if (Array.isArray(list) && list.length) {
+        const list = (Array.isArray(uniqueMaps[key]) && uniqueMaps[key].length)
+          ? uniqueMaps[key]
+          : (Array.isArray(maps[key]) && maps[key].length ? maps[key] : null)
+        if (list) {
           const clean = list.filter((e) => !e.corrupted)
           const picked = (clean.length ? clean : list).slice().sort((a, b) => (a.chaosValue || 0) - (b.chaosValue || 0))[0]
           const hit = formatHit(picked)
@@ -248,9 +283,15 @@ export function matchCatalogPriceForItem(item, catalog, { serverId = 'cn' } = {}
       const list = uniques[key]
       if (!Array.isArray(list) || !list.length) continue
       const uncorruptedLowLinks = list.filter((e) => !e.corrupted && (Number(e.links) || 0) < 5)
-      const pool = uncorruptedLowLinks.length
+      const lowLinks = uncorruptedLowLinks.length
         ? uncorruptedLowLinks
         : list.filter((e) => (Number(e.links) || 0) < 5)
+      let pool = lowLinks
+      if (!pool.length) {
+        // 仅当 < 5 连集合为空（如天生固定 6 连的忠诚之肤 Skin of the Loyal）时，回退至未腐化全量，再回退全量取最低价。
+        const uncorruptedAny = list.filter((e) => !e.corrupted)
+        pool = uncorruptedAny.length ? uncorruptedAny : list
+      }
       if (!pool.length) continue
       const picked = pool.slice().sort((a, b) => (a.chaosValue || 0) - (b.chaosValue || 0))[0]
       const hit = formatHit(picked)
@@ -276,6 +317,42 @@ export function matchCatalogPriceForItem(item, catalog, { serverId = 'cn' } = {}
   }
 
   return null
+}
+
+/**
+ * 从服务端双服共享众包快照按 itemKey 精确匹配单件 Boss 物品价格：
+ * - 13 项未鉴定盲盒（`unid:*`）与希望之线特例（`special:*`）严格只匹配精确 `itemKey`，绝不回退已鉴定普通暗金价；
+ * - 3.30 5 张 T17 梦魇地图共享同一底材，命中任一 T17 共享 key 即同步生效。
+ */
+export function matchCrowdsourcedPriceForItem(item, crowdsourcedByKey, { serverId = 'cn' } = {}) {
+  if (!item || !crowdsourcedByKey || typeof crowdsourcedByKey !== 'object') return null
+  const itemKey = String(item.itemKey || '').trim()
+  if (!itemKey) return null
+
+  let entry = crowdsourcedByKey[itemKey] || null
+  if (!entry && item.tradeFilter?.kind === 'map_t17') {
+    for (const sharedKey of T17_SHARED_CROWDSOURCED_KEYS) {
+      if (crowdsourcedByKey[sharedKey]) {
+        entry = crowdsourcedByKey[sharedKey]
+        break
+      }
+    }
+  }
+  if (!entry || typeof entry !== 'object') return null
+
+  const chaosValue = positiveNumber(entry.chaosValue ?? entry.chaos)
+  if (!chaosValue) return null
+
+  return {
+    chaosValue: Number(chaosValue.toFixed(4)),
+    source: 'crowdsourced',
+    provider: `${serverId}-crowdsourced`,
+    icon: '',
+    listingCount: entry.sellerCount ?? null,
+    reporterCount: entry.reporterCount ?? null,
+    confidence: String(entry.confidence || 'crowdsourced'),
+    updatedAt: String(entry.updatedAt || '')
+  }
 }
 
 /**
@@ -400,15 +477,19 @@ export class BossProfitService {
     cacheFile = '',
     cnPriceDbProvider = null,
     poeNinjaPriceProvider = null,
+    crowdsourcedPriceProvider = null,
     tradeClient = null,
     auth = null,
     priceCheckService = null,
     getLeague = null,
     getDefaultIntlLeague = null,
     observationReporter = null,
+    backfillReporter = null,
     uniqueItemImages = null,
     uniqueItemCatalog = null,
     tradeCacheTtlMs = BOSS_PROFIT_TRADE_CACHE_TTL_MS,
+    coldStartBackfillMaxItems = DEFAULT_COLD_START_BACKFILL_MAX_ITEMS,
+    coldStartBackfillDelayMs = DEFAULT_COLD_START_BACKFILL_DELAY_MS,
     waitImpl = waitWithAbort,
     now = () => Date.now()
   } = {}) {
@@ -416,17 +497,21 @@ export class BossProfitService {
     this.cacheFile = String(cacheFile || '')
     this.cnPriceDbProvider = cnPriceDbProvider
     this.poeNinjaPriceProvider = poeNinjaPriceProvider
+    this.crowdsourcedPriceProvider = crowdsourcedPriceProvider
     this.tradeClient = tradeClient
     this.auth = auth
     this.priceCheckService = priceCheckService
     this.getLeague = typeof getLeague === 'function' ? getLeague : null
     this.getDefaultIntlLeague = typeof getDefaultIntlLeague === 'function' ? getDefaultIntlLeague : null
     this.observationReporter = observationReporter
+    this.backfillReporter = backfillReporter
     this.uniqueItemImages = uniqueItemImages
     this.uniqueItemCatalog = uniqueItemCatalog
     this._cachedUniqueCatalogRef = null
     this._cachedUniqueIconIndex = null
     this.tradeCacheTtlMs = tradeCacheTtlMs
+    this.coldStartBackfillMaxItems = Math.max(0, Math.trunc(Number(coldStartBackfillMaxItems) || 0))
+    this.coldStartBackfillDelayMs = Math.max(0, Number(coldStartBackfillDelayMs) || 0)
     this.waitImpl = waitImpl
     this.now = now
 
@@ -437,6 +522,130 @@ export class BossProfitService {
     this.tradeCache = {} // { `${serverId}::${league}`: { [itemKey]: entry } }
     this.tradeQueue = Promise.resolve()
     this.inFlightChecks = new Map()
+    this.backfillAbortController = null
+    this.backfillPromise = null
+    this.priceUpdateListeners = new Set()
+    this.foregroundUnsub = typeof tradeClient?.onForegroundActivity === 'function'
+      ? tradeClient.onForegroundActivity(() => this.cancelAutoBackfill('user_priority'))
+      : null
+  }
+
+  onPricesUpdated(listener) {
+    if (typeof listener !== 'function') return () => {}
+    this.priceUpdateListeners.add(listener)
+    return () => this.priceUpdateListeners.delete(listener)
+  }
+
+  _emitPricesUpdated(payload) {
+    for (const listener of this.priceUpdateListeners) {
+      try {
+        listener(payload)
+      } catch {
+        // 忽略单个监听器异常
+      }
+    }
+  }
+
+  isManualCheckBusy() {
+    return this.inFlightChecks.size > 0
+  }
+
+  setBackfillReporter(reporter) {
+    this.backfillReporter = reporter || null
+  }
+
+  cancelAutoBackfill(reason = 'cancelled') {
+    if (!this.backfillAbortController) return false
+    const controller = this.backfillAbortController
+    this.backfillAbortController = null
+    try {
+      controller.abort(new DOMException(String(reason || '已取消自动补齐'), 'AbortError'))
+    } catch {
+      // ignore abort error
+    }
+    return true
+  }
+
+  dispose() {
+    this.cancelAutoBackfill('dispose')
+    try {
+      this.foregroundUnsub?.()
+    } catch {
+      // ignore
+    }
+    this.foregroundUnsub = null
+    this.priceUpdateListeners.clear()
+  }
+
+  async ingestExternalPriceResult({
+    league = '',
+    itemKey = '',
+    chaosValue = 0,
+    listingCount = null,
+    totalListings = null,
+    tradeUrl = '',
+    icon = '',
+    updatedAt = '',
+    source = 'crowdsourced'
+  } = {}) {
+    const cleanKey = String(itemKey || '').trim()
+    const value = positiveNumber(chaosValue)
+    const resolvedLeague = String(league || '').trim() || this.resolveEffectiveLeagueSync('')
+    if (!cleanKey || !value || !resolvedLeague) return false
+    const item = this.catalogItemsByKey.get(cleanKey)
+    if (!item) return false
+
+    const nowMs = this.now()
+    const effectiveUpdatedAt = String(updatedAt || new Date(nowMs).toISOString())
+    const catalog = this.server.id === 'cn'
+      ? (this.cnPriceDbProvider?.getCachedCatalogSync?.(resolvedLeague) || null)
+      : (this.poeNinjaPriceProvider?.getCachedCatalogSync?.(resolvedLeague) || null)
+    const resolvedIcons = this.resolveItemIcons(item, catalog, icon)
+
+    const cacheEntry = {
+      chaosValue: Number(value.toFixed(2)),
+      listingCount: listingCount ?? null,
+      totalListings: totalListings ?? null,
+      tradeUrl: String(tradeUrl || ''),
+      icon: resolvedIcons.icon,
+      fallbackIcon: resolvedIcons.fallbackIcon,
+      updatedAt: effectiveUpdatedAt,
+      checkedAtMs: nowMs
+    }
+    const priceEntry = {
+      ...cacheEntry,
+      source: source === 'trade' ? 'trade' : 'crowdsourced',
+      provider: source === 'trade' ? `${this.server.id}-trade` : `${this.server.id}-crowdsourced`
+    }
+
+    const cacheBatch = { [cleanKey]: cacheEntry }
+    const priceBatch = { [cleanKey]: priceEntry }
+    for (const sibling of this._sharedTradeSiblingItems(item)) {
+      const siblingIcons = this.resolveItemIcons(sibling, catalog, icon)
+      cacheBatch[sibling.itemKey] = {
+        ...cacheEntry,
+        icon: siblingIcons.icon,
+        fallbackIcon: siblingIcons.fallbackIcon
+      }
+      priceBatch[sibling.itemKey] = {
+        ...priceEntry,
+        icon: siblingIcons.icon,
+        fallbackIcon: siblingIcons.fallbackIcon
+      }
+    }
+
+    if (source === 'trade') {
+      await this.ensureTradeCacheLoaded()
+      this.setTradeCacheEntries(resolvedLeague, cacheBatch)
+      await this.persistTradeCache()
+    }
+    this._emitPricesUpdated({
+      serverId: this.server.id,
+      league: resolvedLeague,
+      source: priceEntry.source,
+      prices: priceBatch
+    })
+    return true
   }
 
   cacheBucketKey(league) {
@@ -577,9 +786,16 @@ export class BossProfitService {
       catalog = null
     }
 
+    const crowdsourcedCached = this.crowdsourcedPriceProvider?.getCachedLeagueItemsSync?.(resolvedLeague) || null
+    const crowdsourcedByKey = mergeCrowdsourcedMaps(
+      catalog?.crowdsourcedByKey,
+      crowdsourcedCached?.itemsByKey
+    )
+
     const { chaosPerDivine, source: dcRateSource } = this.resolveChaosPerDivine({
       league: resolvedLeague,
-      catalog
+      catalog,
+      crowdsourcedChaosPerDivine: crowdsourcedCached?.chaosPerDivine || 0
     })
     const tradeCacheMap = this.tradeCacheLoaded ? this.getFreshTradeCacheMap(resolvedLeague) : {}
 
@@ -612,6 +828,14 @@ export class BossProfitService {
           totalListings: cachedTrade.totalListings ?? null,
           tradeUrl: cachedTrade.tradeUrl || '',
           updatedAt: cachedTrade.updatedAt || ''
+        }
+        continue
+      }
+      const matchedCrowd = matchCrowdsourcedPriceForItem(item, crowdsourcedByKey, { serverId: this.server.id })
+      if (matchedCrowd) {
+        priceMap[itemKey] = {
+          ...matchedCrowd,
+          icon: matchedCrowd.icon || icon
         }
         continue
       }
@@ -770,7 +994,7 @@ export class BossProfitService {
     }
   }
 
-  resolveChaosPerDivine({ league = '', catalog = null, explicitRate = 0 } = {}) {
+  resolveChaosPerDivine({ league = '', catalog = null, explicitRate = 0, crowdsourcedChaosPerDivine = 0 } = {}) {
     const explicit = positiveNumber(explicitRate)
     if (explicit) return { chaosPerDivine: explicit, source: 'override' }
 
@@ -780,6 +1004,14 @@ export class BossProfitService {
       return {
         chaosPerDivine: Number(fromCatalog.toFixed(2)),
         source: String(catalog?.provider || (this.server.id === 'cn' ? 'cn-price-db' : 'poe.ninja'))
+      }
+    }
+
+    const fromCrowd = !isolatedLeague ? positiveNumber(crowdsourcedChaosPerDivine) : null
+    if (fromCrowd) {
+      return {
+        chaosPerDivine: Number(fromCrowd.toFixed(2)),
+        source: `${this.server.id}-crowdsourced`
       }
     }
 
@@ -794,9 +1026,248 @@ export class BossProfitService {
     return { chaosPerDivine: 0, source: 'unavailable' }
   }
 
-  async getSnapshot({ league = '', forceRefresh = false } = {}) {
+  async _loadCrowdsourcedLeagueItems({ league = '', forceRefresh = false } = {}) {
+    if (!this.crowdsourcedPriceProvider || typeof this.crowdsourcedPriceProvider.fetchLeagueItems !== 'function') {
+      return { available: false, updatedAt: '', chaosPerDivine: null, itemsByKey: {} }
+    }
+    try {
+      return await this.crowdsourcedPriceProvider.fetchLeagueItems({
+        league,
+        force: Boolean(forceRefresh)
+      })
+    } catch {
+      return { available: false, updatedAt: '', chaosPerDivine: null, itemsByKey: {} }
+    }
+  }
+
+  _canRunColdStartBackfill(league) {
+    if (this.coldStartBackfillMaxItems <= 0) return false
+    if (!league) return false
+    if (!this.tradeClient || typeof this.tradeClient.search !== 'function' || typeof this.tradeClient.fetch !== 'function') {
+      return false
+    }
+    if (this.tradeClient.isRateLimited?.('search') || this.tradeClient.isRateLimited?.('fetch')) {
+      return false
+    }
+    if (this.tradeClient.isForegroundBusy?.()) return false
+    const idleMs = this.tradeClient.msSinceForegroundActivity?.()
+    if (Number.isFinite(idleMs) && idleMs < COLD_START_USER_IDLE_MS) return false
+    const auth = this.resolveAuthStatus()
+    if (!auth.authenticated) return false
+    return true
+  }
+
+  _selectColdStartBackfillItems({ priceMap = {}, selectedVariantId = '' } = {}) {
+    const selected = []
+    const seen = new Set()
+    let hasT17Queued = false
+
+    const isPriced = (itemKey) => {
+      const entry = priceMap?.[itemKey]
+      return Boolean(entry && (entry.source === 'trade' || entry.source === 'crowdsourced' || entry.source === 'catalog') && positiveNumber(entry.chaosValue))
+    }
+
+    const pushIfMissing = (item) => {
+      if (!item?.itemKey || seen.has(item.itemKey) || isPriced(item.itemKey)) return
+      if (item.tradeFilter?.kind === 'map_t17') {
+        if (hasT17Queued) return
+        hasT17Queued = true
+      }
+      seen.add(item.itemKey)
+      selected.push(item)
+    }
+
+    // 1. 优先补齐极少数冷启动缺失门票（T17 梦魇地图 5 张共享 1 次查询、脑层、缺失碎片/邀请）
+    for (const boss of BOSS_PROFIT_CATALOG) {
+      for (const variant of boss.variants || []) {
+        for (const ticketItem of variant.tickets || []) {
+          pushIfMissing(ticketItem)
+          if (selected.length >= this.coldStartBackfillMaxItems) return selected
+        }
+      }
+    }
+
+    // 2. 其次补齐当前选中 Boss 的未核价盲盒 / 强辅 / 高价值产出
+    const activeVariant = selectedVariantId
+      ? findBossVariantById(selectedVariantId, BOSS_PROFIT_CATALOG)
+      : null
+    if (activeVariant) {
+      for (const d of activeVariant.drops || []) {
+        if (STRICT_TRADE_ONLY_POLICIES.has(d.pricingPolicy)) {
+          pushIfMissing(d)
+          if (selected.length >= this.coldStartBackfillMaxItems) return selected
+        }
+      }
+      for (const d of activeVariant.drops || []) {
+        if (d.highValue || d.pricingPolicy === 'catalog_gem_lv1') {
+          pushIfMissing(d)
+          if (selected.length >= this.coldStartBackfillMaxItems) return selected
+        }
+      }
+    }
+
+    return selected
+  }
+
+  _startColdStartBackfill({ items = [], league = '', chaosPerDivine = 0, catalog = null } = {}) {
+    if (!items.length || !league) return null
+    this.cancelAutoBackfill('superseded')
+    const controller = new AbortController()
+    this.backfillAbortController = controller
+    const signal = controller.signal
+    const auth = this.resolveAuthStatus()
+
+    const run = (async () => {
+      let queriedCount = 0
+      try {
+        for (let i = 0; i < items.length; i += 1) {
+          if (signal.aborted) break
+          if (this.isManualCheckBusy() || this.tradeClient.isForegroundBusy?.()) break
+          const idleMs = this.tradeClient.msSinceForegroundActivity?.()
+          if (Number.isFinite(idleMs) && idleMs < COLD_START_USER_IDLE_MS) break
+
+          if (queriedCount > 0) {
+            const delayMs = Math.max(
+              this.coldStartBackfillDelayMs,
+              this.tradeClient.getRecommendedDelayMs?.('search') || this.coldStartBackfillDelayMs
+            )
+            await this.waitImpl(delayMs, signal)
+            if (signal.aborted) break
+          }
+
+          const item = items[i]
+          try {
+            const result = await this._querySingleItem({
+              item,
+              league,
+              accountName: auth.accountName,
+              chaosPerDivine,
+              catalog,
+              signal,
+              background: true
+            })
+            queriedCount += 1
+
+            const cacheBatch = { [item.itemKey]: result.cacheEntry }
+            const priceBatch = { [item.itemKey]: result.priceEntry }
+            for (const sibling of this._sharedTradeSiblingItems(item)) {
+              const { icon, fallbackIcon } = this.resolveItemIcons(sibling, catalog, result.tradeIcon)
+              cacheBatch[sibling.itemKey] = {
+                ...result.cacheEntry,
+                icon,
+                fallbackIcon
+              }
+              priceBatch[sibling.itemKey] = {
+                ...result.priceEntry,
+                icon,
+                fallbackIcon
+              }
+            }
+
+            this.setTradeCacheEntries(league, cacheBatch)
+            await this.persistTradeCache()
+
+            // 同步更新本机众包叠加层，并按服务端冷启动白名单规则回传共享（leaseId: null 且 sellerCount >= 3）
+            this._syncCrowdsourcedBackfill({
+              league,
+              item,
+              result,
+              chaosPerDivine
+            })
+
+            this._emitPricesUpdated({
+              serverId: this.server.id,
+              league,
+              source: 'auto-backfill',
+              prices: priceBatch
+            })
+          } catch (error) {
+            if (error?.name === 'AbortError' || signal.aborted) break
+            if (
+              error?.code === CHAOS_ERROR_CODES.RATE_LIMITED ||
+              error?.code === CHAOS_ERROR_CODES.SESSION_EXPIRED ||
+              error?.code === CHAOS_ERROR_CODES.UNAUTHENTICATED
+            ) {
+              break
+            }
+            // 单项冷启动补齐失败静默跳过，继续处理下一项
+          }
+        }
+      } finally {
+        if (this.backfillAbortController === controller) {
+          this.backfillAbortController = null
+        }
+        if (this.backfillPromise === run) {
+          this.backfillPromise = null
+        }
+      }
+    })()
+
+    this.backfillPromise = run
+    return run
+  }
+
+  _syncCrowdsourcedBackfill({ league, item, result, chaosPerDivine }) {
+    const priceChaos = positiveNumber(result?.priceEntry?.chaosValue)
+    const sellerCount = Number(result?.backfillStats?.sellerCount ?? result?.priceEntry?.listingCount) || 0
+    if (!priceChaos) return
+
+    const updatedAt = result.priceEntry.updatedAt || new Date(this.now()).toISOString()
+    const priceDivine = chaosPerDivine > 0 ? Number((priceChaos / chaosPerDivine).toFixed(4)) : null
+
+    if (this.crowdsourcedPriceProvider?.mergeLocalObservation) {
+      const targetItems = [item, ...this._sharedTradeSiblingItems(item)]
+      for (const target of targetItems) {
+        this.crowdsourcedPriceProvider.mergeLocalObservation(league, {
+          itemKey: target.itemKey,
+          nameZh: target.nameCn || '',
+          nameEn: target.nameEn || '',
+          chaosValue: priceChaos,
+          divineValue: priceDivine,
+          sellerCount,
+          reporterCount: 1,
+          confidence: 'single_reporter',
+          updatedAt
+        })
+      }
+    }
+
+    // 仅当 sellerCount >= 3 时允许免 leaseId 冷启动回传共享价格库
+    if (sellerCount >= 3 && typeof this.backfillReporter?.reportBackfillObservation === 'function') {
+      const samplePricesChaos = Array.isArray(result?.backfillStats?.samplePricesChaos)
+        ? result.backfillStats.samplePricesChaos
+        : [priceChaos]
+      const targetItems = [item, ...this._sharedTradeSiblingItems(item)]
+      for (const target of targetItems) {
+        void this.backfillReporter.reportBackfillObservation({
+          league,
+          itemKey: target.itemKey,
+          priceChaos,
+          priceDivine,
+          chaosPerDivine: chaosPerDivine > 0 ? Number(chaosPerDivine.toFixed(2)) : null,
+          sellerCount,
+          listingCount: Number(result?.priceEntry?.totalListings ?? sellerCount) || sellerCount,
+          samplePricesChaos,
+          currency: result?.backfillStats?.currency || 'chaos',
+          fetchedAt: updatedAt
+        }).catch(() => {})
+      }
+    }
+  }
+
+  async getSnapshot({ league = '', forceRefresh = false, selectedVariantId = '', autoBackfill = false } = {}) {
     await this.ensureTradeCacheLoaded()
     const resolvedLeague = await this.resolveEffectiveLeague(league)
+    const [catalogResult, crowdsourcedResult] = await Promise.all([
+      this.loadPriceCatalog({
+        league: resolvedLeague,
+        forceRefresh: Boolean(forceRefresh)
+      }),
+      this._loadCrowdsourcedLeagueItems({
+        league: resolvedLeague,
+        forceRefresh: Boolean(forceRefresh)
+      })
+    ])
     const {
       catalog,
       fromCache,
@@ -809,19 +1280,23 @@ export class BossProfitService {
       cooldownRemainingSec,
       snapshotAvailable,
       warnings
-    } = await this.loadPriceCatalog({
-      league: resolvedLeague,
-      forceRefresh: Boolean(forceRefresh)
-    })
+    } = catalogResult
+
+    const crowdsourcedByKey = mergeCrowdsourcedMaps(
+      catalog?.crowdsourcedByKey,
+      crowdsourcedResult?.itemsByKey
+    )
+
     const { chaosPerDivine, source: dcRateSource } = this.resolveChaosPerDivine({
       league: resolvedLeague,
-      catalog
+      catalog,
+      crowdsourcedChaosPerDivine: crowdsourcedResult?.chaosPerDivine || 0
     })
     const tradeCacheMap = this.getFreshTradeCacheMap(resolvedLeague)
 
     const priceMap = {}
     const iconMap = {}
-    const hasValidCatalog = Boolean(catalog && snapshotAvailable)
+    const hasValidCatalog = Boolean(catalog && snapshotAvailable) || Object.keys(crowdsourcedByKey).length > 0
     for (const [itemKey, item] of this.catalogItemsByKey.entries()) {
       const cachedTrade = tradeCacheMap[itemKey]
       if (cachedTrade) {
@@ -840,6 +1315,20 @@ export class BossProfitService {
           totalListings: cachedTrade.totalListings ?? null,
           tradeUrl: cachedTrade.tradeUrl || '',
           updatedAt: cachedTrade.updatedAt || ''
+        }
+        continue
+      }
+
+      const matchedCrowd = matchCrowdsourcedPriceForItem(item, crowdsourcedByKey, { serverId: this.server.id })
+      if (matchedCrowd) {
+        const { icon, fallbackIcon } = this.resolveItemIcons(item, catalog, matchedCrowd.icon)
+        if (icon || fallbackIcon) {
+          iconMap[itemKey] = { icon, fallbackIcon }
+        }
+        priceMap[itemKey] = {
+          ...matchedCrowd,
+          icon,
+          fallbackIcon
         }
         continue
       }
@@ -878,8 +1367,27 @@ export class BossProfitService {
       }
     }
 
+    // 刷新行情冷启动自动补齐兜底：拉完最新服务端快照后，如仍有极少数缺失门票或当前 Boss 缺失高价值/盲盒产出，
+    // 在本机已有可用登录态且未触发限流时，后台非阻塞自动补查并回传共享，绝不阻塞刷新行情主响应。
+    let backfillPendingCount = 0
+    if ((forceRefresh || autoBackfill) && this._canRunColdStartBackfill(resolvedLeague)) {
+      const gapItems = this._selectColdStartBackfillItems({
+        priceMap,
+        selectedVariantId
+      })
+      backfillPendingCount = gapItems.length
+      if (gapItems.length > 0) {
+        void this._startColdStartBackfill({
+          items: gapItems,
+          league: resolvedLeague,
+          chaosPerDivine,
+          catalog
+        })
+      }
+    }
+
     const catalogUpdatedAt = String(catalog?.updatedAt || '')
-    const effectiveUpdatedAt = catalogUpdatedAt || (catalog ? new Date(this.now()).toISOString() : '')
+    const effectiveUpdatedAt = catalogUpdatedAt || crowdsourcedResult?.updatedAt || (catalog ? new Date(this.now()).toISOString() : '')
 
     return {
       serverId: this.server.id,
@@ -899,7 +1407,9 @@ export class BossProfitService {
       refreshFailed: Boolean(refreshFailed),
       refreshError: String(refreshError || ''),
       cooldownRemainingSec: Number(cooldownRemainingSec) || 0,
-      snapshotAvailable: Boolean(snapshotAvailable),
+      snapshotAvailable: Boolean(snapshotAvailable || Object.keys(crowdsourcedByKey).length > 0),
+      crowdsourcedCount: Object.keys(crowdsourcedByKey).length,
+      backfillPendingCount,
       warnings,
       tradeCacheTtlMs: this.tradeCacheTtlMs,
       auth: this.resolveAuthStatus(),
@@ -1155,14 +1665,14 @@ export class BossProfitService {
     return { prices, errors, cacheEntries, queriedCount }
   }
 
-  async _querySingleItem({ item, league, accountName, chaosPerDivine, catalog }) {
+  async _querySingleItem({ item, league, accountName, chaosPerDivine, catalog, signal = undefined, background = false }) {
     const queryPayload = buildBossItemTradeQuery(item, { serverId: this.server.id })
     const searchWait = this.tradeClient.getRecommendedDelayMs?.('search') || 0
     if (searchWait > 900) {
-      await this.waitImpl(searchWait)
+      await this.waitImpl(searchWait, signal)
     }
 
-    const searchResult = await this.tradeClient.search(league, queryPayload)
+    const searchResult = await this.tradeClient.search(league, queryPayload, { signal, background })
     if (!searchResult || typeof searchResult !== 'object') {
       throw new ChaosRecipeError(CHAOS_ERROR_CODES.API_INCOMPATIBLE, `${this.server.label}市集搜索返回无效`)
     }
@@ -1178,9 +1688,9 @@ export class BossProfitService {
 
     const fetchWait = this.tradeClient.getRecommendedDelayMs?.('fetch') || 0
     if (fetchWait > 400) {
-      await this.waitImpl(fetchWait)
+      await this.waitImpl(fetchWait, signal)
     }
-    const fetched = await this.tradeClient.fetch(searchResult.id, ids)
+    const fetched = await this.tradeClient.fetch(searchResult.id, ids, { signal, league, background })
     const rawEntries = (fetched?.result || []).filter(Boolean)
 
     const summary = summarizeMarketListings(rawEntries, {
@@ -1203,6 +1713,25 @@ export class BossProfitService {
           : '挂单以神圣石标价，但当前缺少有效 D:C 汇率'
       )
     }
+
+    const selfLower = String(accountName || '').trim().toLowerCase()
+    const seenSellers = new Set()
+    const samplePricesChaos = []
+    for (const entry of rawEntries) {
+      const price = entry?.listing?.price
+      const amount = positiveNumber(price?.amount)
+      const curr = String(price?.currency || '').trim().toLowerCase()
+      if (!amount || !curr) continue
+      const acc = entry?.listing?.account || {}
+      const sellerAcc = String(acc.name || '').trim()
+      if (selfLower && sellerAcc && sellerAcc.toLowerCase() === selfLower) continue
+      const sellerKey = (sellerAcc || String(acc.lastCharacterName || '').trim() || String(entry?.id || '')).toLowerCase()
+      if (!sellerKey || seenSellers.has(sellerKey)) continue
+      seenSellers.add(sellerKey)
+      if (curr === 'chaos') samplePricesChaos.push(Number(amount.toFixed(2)))
+      else if (curr === 'divine' && chaosPerDivine > 0) samplePricesChaos.push(Number((amount * chaosPerDivine).toFixed(2)))
+    }
+    samplePricesChaos.sort((a, b) => a - b)
 
     // 国服纯净标准品顺带向众包价格库贡献匿名观测（严格排除未鉴定盲盒与特殊圈过滤项）
     if (
@@ -1276,7 +1805,12 @@ export class BossProfitService {
       provider: `${this.server.id}-trade`,
       fromCache: false
     }
-    return { priceEntry, cacheEntry, tradeIcon }
+    const backfillStats = {
+      sellerCount: samplePricesChaos.length || summary.sampleCount,
+      samplePricesChaos,
+      currency: summary.dominantCurrency || 'chaos'
+    }
+    return { priceEntry, cacheEntry, tradeIcon, backfillStats }
   }
 }
 

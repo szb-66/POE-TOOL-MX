@@ -6,6 +6,7 @@ import { FEEDBACK_CONFIG, feedbackBaseUrl } from '../feedback/config.js'
 import { isChallengeCurrencyIsolatedLeague } from '../../../shared/leagueScope.js'
 import { PriceProvider, buildPriceCatalog, normalizeNameKey } from '../stashValuation/priceProvider.js'
 import { getCnPriceNameDictionary, mapCnCurrencyCategory } from './nameDictionary.js'
+import { normalizeCrowdsourcedMap } from './crowdsourcedPriceProvider.js'
 
 export { isChallengeCurrencyIsolatedLeague }
 
@@ -289,6 +290,12 @@ export function buildCnPriceCatalogFromSnapshot(snapshot, {
     if (mapped) stashEntries.push(mapped)
   }
 
+  // 解析统一众包共享快照按 itemKey 索引的精准条目（涵盖 T17、脑层、缺失门票、未鉴定盲盒、强辅、高价暗金等）
+  const rawCrowdsourcedByKey = seasonMismatch
+    ? null
+    : findLeagueBucket(snapshot?.crowdsourcedByKeyByLeague, targetLeague)
+  const crowdsourcedByKey = normalizeCrowdsourcedMap(rawCrowdsourcedByKey)
+
   const snapshotTime = Date.parse(snapshot?.generatedAt || snapshot?.currency?.cleanedAt || '')
   const effectiveFetchedAt = Number.isFinite(fetchedAt) && fetchedAt > 0
     ? fetchedAt
@@ -332,6 +339,7 @@ export function buildCnPriceCatalogFromSnapshot(snapshot, {
       + (catalog.stats?.clusterEntryCount || 0)
   }
   catalog.isolatedLeague = isolated
+  catalog.crowdsourcedByKey = crowdsourcedByKey
   catalog.snapshotGeneratedAt = String(snapshot?.generatedAt || '')
   catalog.currencyCleanedAt = String(snapshot?.currency?.cleanedAt || '')
   catalog.currencyUpstreamUpdatedAt = String(snapshot?.currency?.upstreamUpdatedAt || '')
@@ -777,10 +785,17 @@ export class CnPriceDbProvider extends PriceProvider {
   }
 
   listSnapshotLeagues() {
-    const map = this.cachedEnvelope?.snapshot?.itemsByLeague
-    if (!map || typeof map !== 'object') return []
-    return Object.keys(map)
-      .filter((name) => Boolean(String(name || '').trim()))
-      .map((name) => ({ id: name, name }))
+    const names = new Set()
+    for (const source of [
+      this.cachedEnvelope?.snapshot?.itemsByLeague,
+      this.cachedEnvelope?.snapshot?.crowdsourcedByKeyByLeague
+    ]) {
+      if (!source || typeof source !== 'object') continue
+      for (const name of Object.keys(source)) {
+        const clean = String(name || '').trim()
+        if (clean) names.add(clean)
+      }
+    }
+    return [...names].map((name) => ({ id: name, name }))
   }
 }

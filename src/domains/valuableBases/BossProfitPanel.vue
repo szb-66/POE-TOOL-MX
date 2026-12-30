@@ -843,6 +843,7 @@ const loadingSnapshot = ref(false)
 const snapshotError = ref('')
 const refreshCooldown = ref(0)
 let cooldownTimer = null
+let unsubPricesUpdated = null
 let isUnmounted = false
 
 const snapshotMeta = reactive({
@@ -1182,6 +1183,7 @@ function profitClass(value) {
 function priceSourceLabel(source) {
   if (source === 'manual') return '已手改'
   if (source === 'trade') return '本服实价'
+  if (source === 'crowdsourced') return '众包实价'
   if (source === 'catalog') return '价格库'
   return '待核价'
 }
@@ -1189,6 +1191,7 @@ function priceSourceLabel(source) {
 function priceSourceTagType(source) {
   if (source === 'manual') return 'primary'
   if (source === 'trade') return 'success'
+  if (source === 'crowdsourced') return 'success'
   if (source === 'catalog') return 'info'
   return 'warning'
 }
@@ -1373,7 +1376,9 @@ async function loadSnapshot({ forceRefresh = false } = {}) {
   try {
     const res = await electronApi.bossProfit.getSnapshot({
       league: props.authLeague || '',
-      forceRefresh
+      forceRefresh,
+      selectedVariantId: selectedBoss.value?.id || '',
+      autoBackfill: forceRefresh
     })
     if (forceRefresh) {
       await ensureMinLoadingDuration(startedAt)
@@ -1569,11 +1574,28 @@ onMounted(() => {
     }
   }
   loadStoredOverrides()
+  if (typeof electronApi.bossProfit?.onPricesUpdated === 'function') {
+    unsubPricesUpdated = electronApi.bossProfit.onPricesUpdated((payload) => {
+      if (isUnmounted || !payload || typeof payload !== 'object') return
+      if (payload.serverId && payload.serverId !== props.serverId) return
+      const targetLeague = String(payload.league || '').trim()
+      if (targetLeague && effectiveLeague.value && targetLeague !== effectiveLeague.value) return
+      const updated = payload.prices && typeof payload.prices === 'object' ? payload.prices : {}
+      for (const [key, entry] of Object.entries(updated)) {
+        if (!entry || typeof entry !== 'object') continue
+        priceMap[key] = entry
+      }
+    })
+  }
   void loadSnapshot({ forceRefresh: false })
 })
 
 onUnmounted(() => {
   isUnmounted = true
+  if (typeof unsubPricesUpdated === 'function') {
+    unsubPricesUpdated()
+    unsubPricesUpdated = null
+  }
   if (wideViewportMediaQuery) {
     if (typeof wideViewportMediaQuery.removeEventListener === 'function') {
       wideViewportMediaQuery.removeEventListener('change', handleWideViewportChange)

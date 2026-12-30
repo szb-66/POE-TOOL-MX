@@ -17,24 +17,40 @@ const ALLOWED_CATEGORIES = new Set([
   'unique', 'divination', 'map', 'gem', 'fragment', 'scarab', 'currency', 'invitation', 'seasonal', 'other'
 ])
 
-// 高方差随机词缀暗金（如守望者之眼、禁忌珠宝、永恒珠宝、巨光谱、先祖之声等）仅标记 low_confidence: true
+// 高方差随机词缀暗金（如守望之眼、禁断火/肉、无所遁形、崇高愿景、命运的拘束、意义的光辉、再造恶意等）仅标记 low_confidence: true
 export const HIGH_VARIANCE_UNIQUE_NAMES = new Set([
+  '守望之眼',
   '守望者之眼',
   'watcher\'s eye',
+  '禁断之火',
   '禁忌烈焰',
   '禁忌火焰',
   'forbidden flame',
   '禁断之肉',
   '禁忌血肉',
   'forbidden flesh',
+  '无所遁形',
+  '不可能的逃脱',
+  '逃脱不能',
+  'impossible escape',
+  '崇高愿景',
+  'sublime vision',
+  '命运的拘束',
+  'bound by destiny',
+  '意义的光辉',
+  'the light of meaning',
+  '再造恶意',
+  'reclaimed malevolence',
+  '禁断的军帽',
+  'forbidden shako',
+  '君主之肤',
+  'skin of the lords',
   '巨光谱',
   'grand spectrum',
   '先祖之声',
   'voices',
   '妄想症',
   'megalomaniac',
-  '不可能的逃脱',
-  'impossible escape',
   '分裂个性',
   'split personality',
   '光彩夺目',
@@ -51,8 +67,7 @@ export const HIGH_VARIANCE_UNIQUE_NAMES = new Set([
   '那便是答案',
   'that which was taken',
   '希望之线',
-  'thread of hope',
-  '逃脱不能'
+  'thread of hope'
 ])
 
 const FORBIDDEN_TRUE_STATE_KEYS = [
@@ -315,19 +330,28 @@ export function evaluateStandardObservationCandidate({
     return { ...meta, league: targetLeague, itemKey: buildStandardItemKey(meta) }
   }
 
-  // 2) 传奇地图
+  // 2) 传奇地图（支持 3.30 无阶级传奇图如脑层 Cortex，也保留带阶传奇图未勾选 map.tier 的防串阶拦截）
   if (rarity === '传奇' && officialCategory === 'map') {
     if (!identityName) return null
     if (stateFilters.corrupted === 'true') return null
     for (const id of enabledPropIds) {
       if (id !== 'map.tier') return null
     }
-    if (!enabledPropIds.has('map.tier')) return null
     const tierFilter = qFilters.map_filters?.filters?.map_tier
     const queriedTier = positiveFinite(tierFilter?.min)
     const queriedMaxTier = positiveFinite(tierFilter?.max)
-    if (!queriedTier) return null
     if (queriedMaxTier !== null && queriedMaxTier !== queriedTier) return null
+    const itemMapTier = positiveFinite(model.item.mapTier)
+    let resolvedMapTier = null
+    if (enabledPropIds.has('map.tier')) {
+      if (!queriedTier) return null
+      resolvedMapTier = queriedTier
+    } else if (itemMapTier !== null) {
+      // 带阶级传奇图被手动取消 map.tier 勾选时，不回退 model.item.mapTier，避免跨阶污染
+      return null
+    } else {
+      resolvedMapTier = queriedTier || null
+    }
     const meta = {
       kind: 'unique_map',
       category: 'map',
@@ -337,7 +361,7 @@ export function evaluateStandardObservationCandidate({
       gemLevel: null,
       gemQuality: null,
       corrupted: false,
-      mapTier: queriedTier,
+      mapTier: resolvedMapTier,
       blightType: null,
       lowConfidence: false
     }
@@ -363,19 +387,30 @@ export function evaluateStandardObservationCandidate({
     return { ...meta, league: targetLeague, itemKey: buildStandardItemKey(meta) }
   }
 
-  // 4) 常规 / 菌潮地图
+  // 4) 常规 / 菌潮 / 3.30 无阶级梦魇地图（T17）
   if (officialCategory === 'map' && rarity !== '传奇') {
     if (!identityType || identityType === '地图' || identityType === 'Map') return null
     if (stateFilters.corrupted === 'true') return null
     for (const id of enabledPropIds) {
       if (id !== 'map.tier') return null
     }
-    if (!enabledPropIds.has('map.tier')) return null
     const tierFilter = qFilters.map_filters?.filters?.map_tier
     const queriedTier = positiveFinite(tierFilter?.min)
     const queriedMaxTier = positiveFinite(tierFilter?.max)
-    if (!queriedTier) return null
     if (queriedMaxTier !== null && queriedMaxTier !== queriedTier) return null
+    const isNightmareMap = identityType === '梦魇地图' || identityType.toLowerCase() === 'nightmare map'
+    const itemMapTier = positiveFinite(model.item.mapTier)
+    let resolvedMapTier = null
+    if (enabledPropIds.has('map.tier')) {
+      if (!queriedTier) return null
+      resolvedMapTier = queriedTier
+    } else if (itemMapTier !== null && !isNightmareMap) {
+      // 普通带阶地图被手动取消 map.tier 勾选时，严禁回退 model.item.mapTier
+      return null
+    } else {
+      // 3.30 无阶级梦魇地图（梦魇地图 / Nightmare Map）或其他无阶级地图合法上报为 mapTier=null (t0)
+      resolvedMapTier = isNightmareMap ? null : (queriedTier || null)
+    }
     const blightType = normalizeBlightType(model.item.blightType || identityType)
     const meta = {
       kind: 'map',
@@ -386,7 +421,7 @@ export function evaluateStandardObservationCandidate({
       gemLevel: null,
       gemQuality: null,
       corrupted: false,
-      mapTier: queriedTier,
+      mapTier: resolvedMapTier,
       blightType,
       lowConfidence: false
     }

@@ -318,6 +318,41 @@ export class PoeCnTradeClient {
     this.cache = new Map()
     this.blockedUntil = new Map()
     this.rateLimitState = new Map()
+    this.activeForegroundCount = 0
+    this.lastForegroundActivityAt = 0
+    this.foregroundListeners = new Set()
+  }
+
+  onForegroundActivity(listener) {
+    if (typeof listener !== 'function') return () => {}
+    this.foregroundListeners.add(listener)
+    return () => this.foregroundListeners.delete(listener)
+  }
+
+  isForegroundBusy() {
+    return this.activeForegroundCount > 0
+  }
+
+  getLastForegroundActivityAt() {
+    return this.lastForegroundActivityAt
+  }
+
+  msSinceForegroundActivity() {
+    if (!(this.lastForegroundActivityAt > 0)) return Infinity
+    return Math.max(0, this.now() - this.lastForegroundActivityAt)
+  }
+
+  _beginForegroundActivity() {
+    this.activeForegroundCount += 1
+    this.lastForegroundActivityAt = this.now()
+    for (const listener of this.foregroundListeners) {
+      try { listener() } catch { /* 忽略前台抢占回调异常 */ }
+    }
+  }
+
+  _endForegroundActivity() {
+    this.activeForegroundCount = Math.max(0, this.activeForegroundCount - 1)
+    this.lastForegroundActivityAt = this.now()
   }
 
   clearCache() { this.cache.clear() }
@@ -407,95 +442,112 @@ export class PoeCnTradeClient {
     )
   }
 
-  async request(path, { method = 'GET', body, signal, league = '', retryable } = {}) {
-    const normalizedMethod = String(method || 'GET').toUpperCase()
-    const group = path.includes('/fetch/')
-      ? 'fetch'
-      : (path.includes('/search/') || path.includes('/exchange/'))
-        ? 'search'
-        : path.includes('/whisper')
-          ? 'whisper'
-          : 'other'
-    const canRetryRequest = retryable !== undefined
-      ? Boolean(retryable)
-      : (group !== 'whisper' && (normalizedMethod === 'GET' || group === 'search'))
-    const retryLimit = canRetryRequest ? this.maxRetries : 0
-    const headers = buildTradeRequestHeaders({
-      origin: this.origin,
-      server: this.server,
-      league,
-      hasBody: body != null
-    })
-    const serializedBody = body == null ? undefined : JSON.stringify(body)
-
-    let response
-    let now
-    let text
-    for (let attempt = 0; attempt <= retryLimit; attempt += 1) {
-      this.assertNotRateLimited(group)
-      if (signal?.aborted) {
-        throw signal.reason || new DOMException('Aborted', 'AbortError')
-      }
-      const { signal: requestSignal, timeoutSignal } = combineRequestSignal(signal, this.requestTimeoutMs)
-      try {
-        response = await this.session.fetch(`${this.origin}${path}`, {
-          method: normalizedMethod,
-          cache: 'no-store',
-          signal: requestSignal,
-          headers,
-          body: serializedBody
-        })
-        now = this.now()
-        this.recordRateLimitHeaders(group, response?.headers, now)
-        text = await readResponseText(response, requestSignal)
-        break
-      } catch (error) {
-        if (signal?.aborted) {
-          throw error?.name === 'AbortError' ? error : (signal.reason || new DOMException('Aborted', 'AbortError'))
-        }
-        if (attempt < retryLimit && isRetryableTradeClientError(error, { signal, timeoutSignal })) {
-          await refreshSessionConnections(this.session)
-          if (signal?.aborted) {
-            throw signal.reason || new DOMException('Aborted', 'AbortError')
-          }
-          await waitWithSignal(this.retryDelayMs, signal)
-          continue
-        }
-        if (error?.name === 'TimeoutError' || (timeoutSignal.aborted && !signal?.aborted)) {
-          const timeoutMessage = this.server?.id === 'international'
-            ? '连接国际服交易接口超时，可能处于高峰拥堵或受网络代理 / 加速器节点影响，请稍后重试'
-            : `连接${this.server.label}交易接口超时，请稍后重试`
-          throw new ChaosRecipeError(CHAOS_ERROR_CODES.NETWORK_ERROR, timeoutMessage, { timeout: true })
-        }
-        const networkMessage = this.server?.id === 'international'
-          ? `无法连接国际服交易接口：${error.message}（请检查网络代理 / 加速器节点连接）`
-          : `无法连接${this.server.label}交易接口：${error.message}`
-        throw new ChaosRecipeError(CHAOS_ERROR_CODES.NETWORK_ERROR, networkMessage)
-      }
+  async request(path, { method = 'GET', body, signal, league = '', retryable, background = false } = {}) {
+    const isForeground = !background
+    if (isForeground) {
+      this._beginForegroundActivity()
     }
     try {
-      return parseJsonResponse(response, text, now, this.server.label)
-    } catch (error) {
-      const retryAt = Number(error?.details?.retryAt)
-      if (error?.code === CHAOS_ERROR_CODES.RATE_LIMITED && Number.isFinite(retryAt)) {
-        this.blockedUntil.set(group, retryAt)
+      const normalizedMethod = String(method || 'GET').toUpperCase()
+      const group = path.includes('/fetch/')
+        ? 'fetch'
+        : (path.includes('/search/') || path.includes('/exchange/'))
+          ? 'search'
+          : path.includes('/whisper')
+            ? 'whisper'
+            : 'other'
+      const canRetryRequest = retryable !== undefined
+        ? Boolean(retryable)
+        : (group !== 'whisper' && (normalizedMethod === 'GET' || group === 'search'))
+      const retryLimit = canRetryRequest ? this.maxRetries : 0
+      const headers = buildTradeRequestHeaders({
+        origin: this.origin,
+        server: this.server,
+        league,
+        hasBody: body != null
+      })
+      const serializedBody = body == null ? undefined : JSON.stringify(body)
+
+      let response
+      let now
+      let text
+      for (let attempt = 0; attempt <= retryLimit; attempt += 1) {
+        this.assertNotRateLimited(group)
+        if (signal?.aborted) {
+          throw signal.reason || new DOMException('Aborted', 'AbortError')
+        }
+        const { signal: requestSignal, timeoutSignal } = combineRequestSignal(signal, this.requestTimeoutMs)
+        try {
+          response = await this.session.fetch(`${this.origin}${path}`, {
+            method: normalizedMethod,
+            cache: 'no-store',
+            signal: requestSignal,
+            headers,
+            body: serializedBody
+          })
+          now = this.now()
+          this.recordRateLimitHeaders(group, response?.headers, now)
+          text = await readResponseText(response, requestSignal)
+          break
+        } catch (error) {
+          if (signal?.aborted) {
+            throw error?.name === 'AbortError' ? error : (signal.reason || new DOMException('Aborted', 'AbortError'))
+          }
+          if (attempt < retryLimit && isRetryableTradeClientError(error, { signal, timeoutSignal })) {
+            await refreshSessionConnections(this.session)
+            if (signal?.aborted) {
+              throw signal.reason || new DOMException('Aborted', 'AbortError')
+            }
+            await waitWithSignal(this.retryDelayMs, signal)
+            continue
+          }
+          if (error?.name === 'TimeoutError' || (timeoutSignal.aborted && !signal?.aborted)) {
+            const timeoutMessage = this.server?.id === 'international'
+              ? '连接国际服交易接口超时，可能处于高峰拥堵或受网络代理 / 加速器节点影响，请稍后重试'
+              : `连接${this.server.label}交易接口超时，请稍后重试`
+            throw new ChaosRecipeError(CHAOS_ERROR_CODES.NETWORK_ERROR, timeoutMessage, { timeout: true })
+          }
+          const networkMessage = this.server?.id === 'international'
+            ? `无法连接国际服交易接口：${error.message}（请检查网络代理 / 加速器节点连接）`
+            : `无法连接${this.server.label}交易接口：${error.message}`
+          throw new ChaosRecipeError(CHAOS_ERROR_CODES.NETWORK_ERROR, networkMessage)
+        }
       }
-      throw error
+      try {
+        return parseJsonResponse(response, text, now, this.server.label)
+      } catch (error) {
+        const retryAt = Number(error?.details?.retryAt)
+        if (error?.code === CHAOS_ERROR_CODES.RATE_LIMITED && Number.isFinite(retryAt)) {
+          this.blockedUntil.set(group, retryAt)
+        }
+        throw error
+      }
+    } finally {
+      if (isForeground) {
+        this._endForegroundActivity()
+      }
     }
   }
 
-  async search(league, query, { signal } = {}) {
+  async search(league, query, { signal, background = false } = {}) {
     const safeLeague = String(league || '').trim()
     if (!safeLeague || safeLeague.length > 80) throw new ChaosRecipeError(CHAOS_ERROR_CODES.INVALID_REQUEST, `请选择有效${this.server.label}赛季`)
     const cacheKey = JSON.stringify([safeLeague, query])
     const cached = this.cache.get(cacheKey)
-    if (cached && this.now() - cached.createdAt < CACHE_TTL_MS) return structuredClone(cached.value)
+    if (cached && this.now() - cached.createdAt < CACHE_TTL_MS) {
+      if (!background) {
+        this._beginForegroundActivity()
+        this._endForegroundActivity()
+      }
+      return structuredClone(cached.value)
+    }
     const value = await this.request(`/api/trade/search/${encodeURIComponent(safeLeague)}`, {
       method: 'POST',
       body: query,
       signal,
       league: safeLeague,
-      retryable: true
+      retryable: true,
+      background
     })
     encodeTradeQueryId(value?.id)
     if (!value.result || typeof value.result !== 'object') {
@@ -505,18 +557,25 @@ export class PoeCnTradeClient {
     return structuredClone(value)
   }
 
-  async exchange(league, query, { signal } = {}) {
+  async exchange(league, query, { signal, background = false } = {}) {
     const safeLeague = String(league || '').trim()
     if (!safeLeague || safeLeague.length > 80) throw new ChaosRecipeError(CHAOS_ERROR_CODES.INVALID_REQUEST, `请选择有效${this.server.label}赛季`)
     const cacheKey = JSON.stringify(['exchange', safeLeague, query])
     const cached = this.cache.get(cacheKey)
-    if (cached && this.now() - cached.createdAt < CACHE_TTL_MS) return structuredClone(cached.value)
+    if (cached && this.now() - cached.createdAt < CACHE_TTL_MS) {
+      if (!background) {
+        this._beginForegroundActivity()
+        this._endForegroundActivity()
+      }
+      return structuredClone(cached.value)
+    }
     const value = await this.request(`/api/trade/exchange/${encodeURIComponent(safeLeague)}`, {
       method: 'POST',
       body: query,
       signal,
       league: safeLeague,
-      retryable: true
+      retryable: true,
+      background
     })
     encodeTradeQueryId(value?.id)
     if (!value.result || typeof value.result !== 'object') {
@@ -542,7 +601,7 @@ export class PoeCnTradeClient {
     return value
   }
 
-  async fetch(queryId, resultIds, { signal, league = '' } = {}) {
+  async fetch(queryId, resultIds, { signal, league = '', background = false } = {}) {
     const encodedQueryId = encodeTradeQueryId(queryId)
     if (!Array.isArray(resultIds) || resultIds.some((id) => typeof id !== 'string' || !/^[a-zA-Z0-9]+$/.test(id))) {
       throw new ChaosRecipeError(CHAOS_ERROR_CODES.API_INCOMPATIBLE, `${this.server.label}交易响应包含无效的挂单编号`)
@@ -552,7 +611,8 @@ export class PoeCnTradeClient {
     const value = await this.request(`/api/trade/fetch/${ids.join(',')}?query=${encodedQueryId}`, {
       signal,
       league,
-      retryable: true
+      retryable: true,
+      background
     })
     if (!Array.isArray(value?.result)) {
       throw new ChaosRecipeError(CHAOS_ERROR_CODES.API_INCOMPATIBLE, `${this.server.label}交易挂单响应结构不兼容`)

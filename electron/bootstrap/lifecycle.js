@@ -115,6 +115,8 @@ export function createApplicationLifecycle({
       () => services?.affixPatchService?.dispose?.(),
       () => services?.localizationVersionMonitor?.dispose?.(),
       () => services?.cnPriceObservationReporter?.stop(),
+      () => services?.priceTaskRunner?.stop(),
+      () => services?.bossProfitService?.dispose?.(),
       () => services?.tradeBrowserWindow?.close(),
       () => services?.stashValuationService?.cancelScan(),
       () => services?.stashValuationService?.cancelSellComparison(),
@@ -204,6 +206,8 @@ export function createApplicationLifecycle({
     prepareCleanup: prepareLocalizationShutdown,
     cleanup: async () => {
       const services = getServices()
+      services?.priceTaskRunner?.stop()
+      services?.bossProfitService?.cancelAutoBackfill?.('server-switch')
       services?.priceCheckService?.clear()
       const result = await createEmergencyStopCoordinator({
         chaosRecipe: services?.chaosRecipeService,

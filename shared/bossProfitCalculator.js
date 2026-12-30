@@ -94,7 +94,7 @@ export function isPricedBossQuoteEntry(entry) {
   if (!entry || typeof entry !== 'object') return false
   const src = String(entry.source || '')
   const val = Number(entry.chaosValue)
-  return (src === 'catalog' || src === 'trade') && Number.isFinite(val) && val > 0
+  return (src === 'catalog' || src === 'trade' || src === 'crowdsourced') && Number.isFinite(val) && val > 0
 }
 
 /**
@@ -126,7 +126,7 @@ export function evaluateBossSnapshotUpdate({ existingPriceMap = {}, incomingData
 
 /**
  * 解析单件物品的最终生效单价与来源标签：
- * 优先级：manual（本地手改） > trade（本服实价缓存） > catalog（共享价格库，盲盒/特例禁用） > unpriced（待核价）。
+ * 优先级：manual（本地手改） > trade（本机 30 分钟实价缓存） > crowdsourced（服务端按 itemKey 共享众包实价） > catalog（基础价格库，盲盒/特例禁用） > unpriced（待核价）。
  */
 export function resolveItemEffectivePrice(item, { priceMap = {}, itemPrices = {}, iconMap = {} } = {}) {
   const itemKey = String(item?.itemKey || '')
@@ -155,8 +155,8 @@ export function resolveItemEffectivePrice(item, { priceMap = {}, itemPrices = {}
   if (quote && typeof quote === 'object') {
     const rawVal = Number(quote.chaosValue)
     const src = String(quote.source || '')
-    const allowedByPolicy = !STRICT_TRADE_ONLY_POLICIES.has(policy) || src === 'trade'
-    if (allowedByPolicy && Number.isFinite(rawVal) && rawVal > 0 && (src === 'trade' || src === 'catalog')) {
+    const allowedByPolicy = !STRICT_TRADE_ONLY_POLICIES.has(policy) || src === 'trade' || src === 'crowdsourced'
+    if (allowedByPolicy && Number.isFinite(rawVal) && rawVal > 0 && (src === 'trade' || src === 'crowdsourced' || src === 'catalog')) {
       return {
         unitChaos: round(rawVal, 4),
         priceSource: src,

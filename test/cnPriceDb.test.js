@@ -21,9 +21,11 @@ import {
 } from '../electron/modules/cnPriceDb/cnPriceDbProvider.js'
 import {
   CnPriceObservationReporter,
+  HIGH_VARIANCE_UNIQUE_NAMES,
   buildStandardItemKey,
   computeObservationPriceStats,
   evaluateStandardObservationCandidate,
+  isHighVarianceUnique,
   normalizeBlightType
 } from '../electron/modules/cnPriceDb/observationReporter.js'
 import { PriceCheckService } from '../electron/modules/priceCheck/service.js'
@@ -1565,4 +1567,87 @@ test('国服季价按目标、补丁与后台 revision 隔离，缺价补源和�
   assert.equal(await rate(provider, '新区'), 0)
   assert.equal(await rate(create(null), '新区'), 0)
   assert.equal(scoped.getCachedCurrencySummarySync('新区'), null)
+})
+
+test('观测门禁放开 3.30 无阶级梦魇地图与无阶级传奇地图，更新简体高方差暗金译名并兼容 crowdsourcedByKeyByLeague', () => {
+  // 1. 3.30 无阶级梦魇地图（T17）不带 map.tier 合法通过上报门禁
+  const nightmareMapModel = {
+    item: { rarity: '普通', name: '', baseType: '梦魇地图', mapTier: null, unidentified: false },
+    identity: { name: '', type: '梦魇地图', category: 'map', nameEnabled: true },
+    facts: { identified: true, corrupted: false },
+    stateFilters: { corrupted: 'false' },
+    properties: [],
+    stats: []
+  }
+  const nightmareCandidate = evaluateStandardObservationCandidate({
+    serverMode: 'cn',
+    league: 'S31赛季',
+    model: nightmareMapModel,
+    effectiveQuery: { query: { status: { option: 'securable' }, filters: {} } },
+    options: { currency: 'chaos_divine', status: 'available' }
+  })
+  assert.equal(nightmareCandidate?.kind, 'map')
+  assert.equal(nightmareCandidate?.mapTier, null)
+  assert.equal(nightmareCandidate?.itemKey, 'map:normal:梦魇地图:t0')
+
+  // 2. 3.30 无阶级传奇地图（脑层）不带 map.tier 合法通过上报门禁
+  const cortexModel = {
+    item: { rarity: '传奇', name: '脑层', baseType: '脑层', mapTier: null, unidentified: false },
+    identity: { name: '脑层', type: '脑层', category: 'map', nameEnabled: true },
+    facts: { identified: true, corrupted: false },
+    stateFilters: { corrupted: 'false' },
+    properties: [],
+    stats: []
+  }
+  const cortexCandidate = evaluateStandardObservationCandidate({
+    serverMode: 'cn',
+    league: 'S31赛季',
+    model: cortexModel,
+    effectiveQuery: { query: { status: { option: 'securable' }, filters: {} } },
+    options: { currency: 'chaos_divine', status: 'available' }
+  })
+  assert.equal(cortexCandidate?.kind, 'unique_map')
+  assert.equal(cortexCandidate?.mapTier, null)
+  assert.equal(cortexCandidate?.itemKey, 'unique_map:脑层::t0')
+
+  // 3. 现行国服简体官方盲盒译名全部标记为高方差（low_confidence: true）
+  for (const cnName of [
+    '守望之眼',
+    '禁断之火',
+    '禁断之肉',
+    '无所遁形',
+    '崇高愿景',
+    '命运的拘束',
+    '意义的光辉',
+    '再造恶意',
+    '禁断的军帽',
+    '君主之肤'
+  ]) {
+    assert.equal(HIGH_VARIANCE_UNIQUE_NAMES.has(cnName), true, `HIGH_VARIANCE_UNIQUE_NAMES 应包含 ${cnName}`)
+    assert.equal(isHighVarianceUnique(cnName, '三相珠宝'), true, `isHighVarianceUnique 应命中 ${cnName}`)
+  }
+
+  // 4. buildCnPriceCatalogFromSnapshot 解析 crowdsourcedByKeyByLeague，且盲盒不污染普通 uniques 索引
+  const catalogWithCrowd = buildCnPriceCatalogFromSnapshot({
+    ...SAMPLE_SNAPSHOT,
+    crowdsourcedByKeyByLeague: {
+      'S31赛季': {
+        'unid:sublime-vision': {
+          itemKey: 'unid:sublime-vision',
+          kind: 'unidentified_unique',
+          category: 'unique',
+          nameZh: '崇高愿景',
+          nameEn: 'Sublime Vision',
+          chaosValue: 18500,
+          divineValue: 46.8,
+          sellerCount: 6,
+          reporterCount: 3,
+          confidence: 'crowdsourced',
+          updatedAt: '2026-12-20T02:55:00.000Z'
+        }
+      }
+    }
+  }, { league: 'S31赛季' })
+  assert.equal(catalogWithCrowd.crowdsourcedByKey['unid:sublime-vision']?.chaosValue, 18500)
+  assert.equal(catalogWithCrowd.indexes.uniques['崇高愿景'], undefined, '未鉴定盲盒不得混入普通 uniques 索引')
 })
