@@ -757,7 +757,10 @@ function solveWaveAtlasAndSetup({
   itemPrices,
   serverId = 'cn',
   lang = 'zh',
-  excludedNodeIds = []
+  excludedNodeIds = [],
+  preferKeepNodeIds = [],
+  lookaheadNodeIds = [],
+  respecMode = 'none'
 }) {
   const fixedThreadIds = (threadSpecs || [])
     .filter((t) => t?.kind === 'fixed' && t.id)
@@ -774,6 +777,9 @@ function solveWaveAtlasAndSetup({
       multiThread,
       threadIds: fixedThreadIds,
       excludedNodeIds,
+      preferKeepNodeIds,
+      lookaheadNodeIds,
+      respecMode,
       lang
     })
     const encoded = encodeAtlasTreeUrl({
@@ -825,6 +831,203 @@ function solveWaveAtlasAndSetup({
   }
 
   return { atlasPlan, mapSetup }
+}
+
+const TARGETED_ONLY_MAP_POOLS = new Set([
+  'unique_map',
+  'side_area',
+  'pinnacle',
+  'uber_pinnacle',
+  'labyrinth',
+  'maven_invitations',
+  'atlas_mixed'
+])
+
+/**
+ * 兜底安全网显式判定某挑战是否真正需要推荐异界天赋盘。
+ * 特定地图 / 门票 / 首领 / #33 异界圆满收尾 / #16 虚空石 / #37 单刷梦魇 / #40.1/.2 均无需改盘。
+ */
+function needsAtlasPlanForCleanup(ch, rule, subIds, rulesIndex) {
+  if (!ch || !rule) return false
+  if (rule.phaseGroup === 'quick_misc' || rule.phaseGroup === 'boss_unique') return false
+  if (rule.phaseGroup === 'atlas_progression') {
+    return ch.index === 10 || ch.index === 11
+  }
+  if (rule.phaseGroup === 'endgame_grind') {
+    if (ch.index === 40 && Array.isArray(subIds) && subIds.length > 0) {
+      return subIds.some((id) => !['40.1', '40.2'].includes(id))
+    }
+    return false
+  }
+  if (ch.index === 13 && Array.isArray(subIds) && subIds.length > 0) {
+    return subIds.some((id) => Boolean(rulesIndex.subById.get(id)?.threadReq))
+  }
+  if (ch.index === 21 && Array.isArray(subIds) && subIds.length > 0) {
+    return subIds.some((id) => id !== '21.6')
+  }
+  if (rule.mapFilter?.mapPool && TARGETED_ONLY_MAP_POOLS.has(rule.mapFilter.mapPool)) {
+    return false
+  }
+  return rule.phaseGroup === 'mapping_mechanic'
+}
+
+/**
+ * 保层级（「从易到难」）+ 势力连续性 + 节点骨架对称差最小汉密尔顿路径排序。
+ * 仅重排 T16 刷图波次（difficulty >= 3），保持 difficulty <= 2 的开图/无丝线波次在最前。
+ */
+function orderMappingDraftsMinimizingRespec(mappingDrafts, atlasGraph, budget) {
+  const tierFront = mappingDrafts
+    .filter((w) => (w.difficulty || 3) <= 2)
+    .sort((a, b) => (a.difficulty || 2) - (b.difficulty || 2))
+  const tierT16 = mappingDrafts.filter((w) => (w.difficulty || 3) >= 3)
+
+  const skeletonById = new Map()
+  if (!atlasGraph) {
+    return { orderedMapping: [...tierFront, ...tierT16], skeletonById }
+  }
+
+  const solveSkeleton = (draft) => {
+    const fixedThreadIds = (draft.threadSpecs || [])
+      .filter((t) => t?.kind === 'fixed' && t.id)
+      .map((t) => t.id)
+    const sol = solveWeightedAtlasPlan(atlasGraph, {
+      budget,
+      objectives: draft.objectives || [],
+      multiThread: fixedThreadIds.length >= 2,
+      threadIds: fixedThreadIds,
+      respecMode: 'none'
+    })
+    skeletonById.set(draft.id, sol.allocatedNodeIds)
+    return new Set(sol.allocatedNodeIds)
+  }
+
+  const frontSets = tierFront.map(solveSkeleton)
+  const t16Sets = tierT16.map(solveSkeleton)
+
+  if (tierT16.length <= 1) {
+    return { orderedMapping: [...tierFront, ...tierT16], skeletonById }
+  }
+
+  const INFLUENCE_SWITCH_PENALTY = 20
+  const calcPairCost = (setA, infA, setB, infB) => {
+    let diff = 0
+    for (const id of setA) {
+      if (!setB.has(id)) diff += 1
+    }
+    const switchPenalty = (infA && infB && infA !== 'any' && infB !== 'any' && infA !== infB)
+      ? INFLUENCE_SWITCH_PENALTY
+      : 0
+    return diff + switchPenalty
+  }
+
+  const anchorSet = frontSets.length > 0 ? frontSets[frontSets.length - 1] : null
+  const anchorInf = tierFront.length > 0 ? (tierFront[tierFront.length - 1].influence || 'any') : 'any'
+
+  // 终局补差波次（endgame_grind）语义上依赖 8 丝线波次消耗后的残余，禁止排在任意 thread_combo 之前
+  const threadComboIndices = []
+  for (let i = 0; i < tierT16.length; i += 1) {
+    if (tierT16[i].stageType === 'thread_combo') threadComboIndices.push(i)
+  }
+
+  const m = tierT16.length
+  const distMat = Array.from({ length: m }, (_, i) =>
+    Array.from({ length: m }, (_, j) => (
+      i === j
+        ? 0
+        : calcPairCost(
+          t16Sets[i],
+          tierT16[i].influence || 'any',
+          t16Sets[j],
+          tierT16[j].influence || 'any'
+        )
+    ))
+  )
+
+  let orderedT16 = tierT16
+  if (m <= 7) {
+    let bestPerm = null
+    let bestScore = Infinity
+    const used = new Uint8Array(m)
+    const perm = []
+
+    const dfs = (depth, acc) => {
+      if (acc >= bestScore) return
+      if (depth === m) {
+        bestScore = acc
+        bestPerm = [...perm]
+        return
+      }
+      for (let i = 0; i < m; i += 1) {
+        if (used[i]) continue
+        if (tierT16[i].stageType === 'endgame_grind' && threadComboIndices.some((ti) => !used[ti])) {
+          continue
+        }
+        let step = 0
+        if (depth === 0) {
+          if (anchorSet) {
+            step = calcPairCost(anchorSet, anchorInf, t16Sets[i], tierT16[i].influence || 'any')
+          } else {
+            step = (tierT16[i].difficulty || 3) * 2
+          }
+        } else {
+          step = distMat[perm[depth - 1]][i]
+        }
+        used[i] = 1
+        perm.push(i)
+        dfs(depth + 1, acc + step)
+        perm.pop()
+        used[i] = 0
+      }
+    }
+    dfs(0, 0)
+    if (bestPerm) {
+      orderedT16 = bestPerm.map((idx) => tierT16[idx])
+    }
+  } else {
+    // 超过 7 个 T16 刷图波次时走最近邻贪心，保证毫秒级
+    const used = new Uint8Array(m)
+    const picked = []
+    let prevSet = anchorSet
+    let prevInf = anchorInf
+    for (let step = 0; step < m; step += 1) {
+      let bestIdx = -1
+      let bestCost = Infinity
+      for (let i = 0; i < m; i += 1) {
+        if (used[i]) continue
+        if (tierT16[i].stageType === 'endgame_grind' && threadComboIndices.some((ti) => !used[ti])) {
+          continue
+        }
+        const c = prevSet
+          ? calcPairCost(prevSet, prevInf, t16Sets[i], tierT16[i].influence || 'any')
+          : (tierT16[i].difficulty || 3)
+        if (c < bestCost) {
+          bestCost = c
+          bestIdx = i
+        }
+      }
+      used[bestIdx] = 1
+      picked.push(tierT16[bestIdx])
+      prevSet = t16Sets[bestIdx]
+      prevInf = tierT16[bestIdx].influence || 'any'
+    }
+    orderedT16 = picked
+  }
+
+  // 若多个 8 丝线波次在重排后先后顺序变化，同步将标题中的波次字母重排为连续 A / B / C
+  let threadLetterIdx = 0
+  for (const w of orderedT16) {
+    if (w.stageType === 'thread_combo') {
+      const letter = String.fromCharCode(65 + threadLetterIdx)
+      threadLetterIdx += 1
+      w.titleCn = w.titleCn.replace(/^8 丝线合刷波次 [A-Z]：/, `8 丝线合刷波次 ${letter}：`)
+      w.titleEn = w.titleEn.replace(/^8-Thread Combo Wave [A-Z]: /, `8-Thread Combo Wave ${letter}: `)
+    }
+  }
+
+  return {
+    orderedMapping: [...tierFront, ...orderedT16],
+    skeletonById
+  }
 }
 
 /**
@@ -911,8 +1114,8 @@ export function buildChallengeGuidePlan({
   }
   quickSteps.sort((a, b) => a.difficulty - b.difficulty || a.challengeIndex - b.challengeIndex)
 
-  // Step 3: 刷图波次打包（从易到难）
-  const waves = []
+  // Step 3: 收集波次规格（先区分刷图 waveKind='mapping' 与特定地图/首领 waveKind='targeted'，再统一排序与序列感知求解）
+  const draftWaves = []
   const sel32 = selectedByChallenge.get(32) || []
   const sel40 = selectedByChallenge.get(40) || []
   const needEater = !mergedByIndex.get(32)?.completed && sel32.includes('32.1')
@@ -939,6 +1142,7 @@ export function buildChallengeGuidePlan({
   const pushWave = ({
     id,
     stageType,
+    waveKind = null,
     difficulty,
     titleCn,
     titleEn,
@@ -946,51 +1150,34 @@ export function buildChallengeGuidePlan({
     subtitleEn,
     estimatedMaps,
     targets,
-    objectives,
-    threadSpecs,
+    objectives = [],
+    threadSpecs = [],
     extras = [],
     influence = 'any',
     mapFilter,
     mapHintCn,
     mapHintEn
   }) => {
-    const safeMaps = Math.max(0, Math.round(estimatedMaps))
-    const { atlasPlan, mapSetup } = solveWaveAtlasAndSetup({
-      atlasGraph,
-      objectives,
-      budget: resolvedAtlasBudget,
+    const safeObjectives = Array.isArray(objectives) ? objectives.filter(Boolean) : []
+    const resolvedKind = waveKind || (safeObjectives.length > 0 ? 'mapping' : 'targeted')
+    draftWaves.push({
+      id,
+      stageType,
+      waveKind: resolvedKind,
+      difficulty,
+      titleCn,
+      titleEn,
+      subtitleCn,
+      subtitleEn,
+      estimatedMaps: Math.max(0, Math.round(estimatedMaps)),
+      targets,
+      objectives: resolvedKind === 'targeted' ? [] : safeObjectives,
       threadSpecs,
       extras,
       influence,
       mapFilter,
       mapHintCn,
-      mapHintEn,
-      itemPrices,
-      serverId,
-      lang
-    })
-    const perMapChaos = positiveFinite(mapSetup.totalChaos)
-    const waveEstimatedChaos = perMapChaos !== null && safeMaps > 0
-      ? Number((perMapChaos * safeMaps).toFixed(2))
-      : null
-
-    waves.push({
-      id,
-      order: waves.length + 1,
-      stageType,
-      difficulty,
-      titleCn,
-      titleEn,
-      title: isEn ? titleEn : titleCn,
-      subtitleCn,
-      subtitleEn,
-      subtitle: isEn ? subtitleEn : subtitleCn,
-      estimatedMaps: safeMaps,
-      perMapChaos,
-      waveEstimatedChaos,
-      targets,
-      atlasPlan,
-      mapSetup
+      mapHintEn
     })
   }
 
@@ -1593,6 +1780,7 @@ export function buildChallengeGuidePlan({
     pushWave({
       id: 'wave_unique_and_league_bosses',
       stageType: 'boss_unique',
+      waveKind: 'targeted',
       difficulty: 3,
       titleCn: '传奇地图与赛季机制首领清扫',
       titleEn: 'Unique Maps & League Boss Cleanup',
@@ -1609,7 +1797,9 @@ export function buildChallengeGuidePlan({
     })
   }
 
-  // --- Wave 7: T17 梦魇地图波次（#37 + #30 梦魇项 + #22 梦魇内脏 + #40.5） ---
+  // --- Wave 7: T17 梦魇地图（#37 + 可选 #30 梦魇项 + #40.5） ---
+  // 仅当同时绑定残余 #40.5（需点 13833 无序加速 6 词稀有怪）时作为刷图波次配盘；
+  // 单独清 #37 梦魇巢穴（及 #30.13-17）归入特定地图阶段，不推荐异界天赋盘，避免无谓洗点与放大 T17 致命词缀。
   const ch37 = mergedByIndex.get(37)
   const sel37 = selectedByChallenge.get(37) || []
   if (ch37 && !ch37.completed && sel37.length > 0) {
@@ -1633,28 +1823,39 @@ export function buildChallengeGuidePlan({
     const extra40_5Nodes = has40_5InNightmare
       ? (rulesIndex.subById.get('40.5')?.atlasBinding?.extraNodeIds || [])
       : []
-    const objectives = [
-      buildAtlasObjectiveFromId('nightmare_boss_rush', 100, null, extra40_5Nodes),
-      buildAtlasObjectiveFromId('explicit_mod_effect', 75),
-      buildAtlasObjectiveFromId(primaryEldritchMod, 65)
-    ].filter(Boolean)
+    const nightmareObjectives = has40_5InNightmare
+      ? [
+        buildAtlasObjectiveFromId('nightmare_boss_rush', 100, null, extra40_5Nodes),
+        buildAtlasObjectiveFromId('explicit_mod_effect', 75),
+        buildAtlasObjectiveFromId(primaryEldritchMod, 65)
+      ].filter(Boolean)
+      : []
 
     pushWave({
       id: 'wave_nightmare_t17',
       stageType: 'nightmare_t17',
+      waveKind: has40_5InNightmare ? 'mapping' : 'targeted',
       difficulty: 4,
-      titleCn: 'T17 梦魇巢穴速刷波次',
-      titleEn: 'T17 Nightmare Nests Wave',
-      subtitleCn: '优先上古堡垒/幽闭城塞/没落圣所，顺带掉落梦魇内脏与终极碎片',
-      subtitleEn: 'Favor Fortress/Citadel/Sanctuary; drops Nightmare Viscera & Uber fragments',
+      titleCn: has40_5InNightmare ? 'T17 梦魇巢穴 + 6 词稀有怪合刷' : 'T17 梦魇巢穴指定地图通关',
+      titleEn: has40_5InNightmare ? 'T17 Nightmare Nests + 6-Mod Rares Wave' : 'T17 Nightmare Nests Targeted Clears',
+      subtitleCn: has40_5InNightmare
+        ? '优先上古堡垒/幽闭城塞/没落圣所，顺带点亮无序(13833)推进 #40.5'
+        : '无需改异界盘，直接通关上古堡垒/幽闭城塞/没落圣所即可，顺带掉落终极碎片',
+      subtitleEn: has40_5InNightmare
+        ? 'Favor Fortress/Citadel/Sanctuary with Unruly (13833) for #40.5'
+        : 'No Atlas respec required; clear Fortress/Citadel/Sanctuary directly and collect Uber fragments',
       estimatedMaps: Math.max(1, estMaps),
       targets,
-      objectives,
-      threadSpecs: [{ kind: 'cheapest', slots: 3, count: 1 }],
-      influence: primaryEldritch,
-      mapFilter: { minTier: 17, minAtlasDrops: 100, mapPool: 'nightmare' },
-      mapHintCn: '洗掉致命词缀 · 顺手刷终极巅峰碎片供 #39 终极使命使用',
-      mapHintEn: 'Roll safe mods · Farm Uber fragments for #39 Ultimate Undertaking'
+      objectives: nightmareObjectives,
+      threadSpecs: has40_5InNightmare ? [{ kind: 'cheapest', slots: 3, count: 1 }] : [],
+      influence: has40_5InNightmare ? primaryEldritch : 'any',
+      mapFilter: { minTier: 17, minAtlasDrops: has40_5InNightmare ? 100 : 0, mapPool: 'nightmare' },
+      mapHintCn: has40_5InNightmare
+        ? '洗掉致命词缀 · 顺手刷终极巅峰碎片供 #39 终极使命使用'
+        : '无需改异界盘 · 洗掉致命词缀稳过首领，顺手攒终极巅峰碎片供 #39 使用',
+      mapHintEn: has40_5InNightmare
+        ? 'Roll safe mods · Farm Uber fragments for #39 Ultimate Undertaking'
+        : 'No Atlas changes · Roll safe mods for boss kills and collect Uber fragments for #39'
     })
   }
 
@@ -1763,6 +1964,7 @@ export function buildChallengeGuidePlan({
     pushWave({
       id: 'wave_pinnacle_finale',
       stageType: 'endgame_pinnacle',
+      waveKind: 'targeted',
       difficulty: 5,
       titleCn: '终局巅峰首领与 40/40 收官',
       titleEn: 'Pinnacle & Uber Bosses Finale',
@@ -1787,7 +1989,7 @@ export function buildChallengeGuidePlan({
     coveredIndices.add(qs.challengeIndex)
     for (const s of qs.subItems || []) coveredSubIds.add(s.id)
   }
-  for (const w of waves) {
+  for (const w of draftWaves) {
     for (const t of w.targets || []) {
       coveredIndices.add(t.challengeIndex)
       for (const s of t.subItems || []) coveredSubIds.add(s.id)
@@ -1843,17 +2045,12 @@ export function buildChallengeGuidePlan({
 
     let cleanupTitleCn = '异界点数收尾：补齐图鉴与贤主邀请'
     let cleanupTitleEn = 'Atlas Points Cleanup: Remaining Maps & Invitations'
-    let cleanupSubtitleCn = '补齐剩余异界图鉴、传奇图或贤主邀请任务以达成 150 满点'
-    let cleanupSubtitleEn = 'Clear remaining Atlas bonus objectives, Unique maps, and Maven invitations to hit 150 points'
+    let cleanupSubtitleCn = '无需改异界盘，按缺口补齐剩余异界图鉴、传奇图、贤主邀请或首领任务至 150 点'
+    let cleanupSubtitleEn = 'No Atlas respec required; clear remaining bonus objectives, Unique maps, and Maven invitations to hit 150 pts'
     let cleanupInfluence = 'any'
     let cleanupMapFilter = { minTier: 1, minAtlasDrops: 0, mapPool: 'non_unique' }
-    let cleanupHintCn = '检查异界图鉴缺口（非传奇图/传奇图/贤主邀请/终局首领任务）逐一补齐至 150 点'
-    let cleanupHintEn = 'Check missing Atlas bonus objectives (maps, unique maps, Maven invitations, quest bosses) to reach 150 pts'
-    let cleanupObjectives = [
-      buildAtlasObjectiveFromId('map_progression', 100),
-      buildAtlasObjectiveFromId('map_sustain', 80),
-      buildAtlasObjectiveFromId('shrines_utility', 40)
-    ].filter(Boolean)
+    let cleanupHintCn = '无需改异界盘 · 检查异界图鉴缺口（非传奇图/传奇图/贤主邀请/终局首领任务）逐一补齐至 150 点'
+    let cleanupHintEn = 'No Atlas respec needed · Check missing Atlas objectives (maps, unique maps, Maven invitations, quest bosses) to reach 150 pts'
     let cleanupEstMaps = Math.max(1, Math.ceil(missingPts / 2))
 
     if (onlyMavenMissing) {
@@ -1866,8 +2063,8 @@ export function buildChallengeGuidePlan({
         : incompleteGroupCount * 4)
       cleanupTitleCn = '异界点数收尾：补齐贤主之邀'
       cleanupTitleEn = 'Atlas Points Cleanup: Maven Invitations'
-      cleanupSubtitleCn = `当前仅差 ${gapMaven} 点贤主之邀，补齐未见证首领后找藏身处奇拉克免费领邀约`
-      cleanupSubtitleEn = `Only ${gapMaven} Maven invitation pts remaining; witness missing bosses then claim from Kirac`
+      cleanupSubtitleCn = `当前仅差 ${gapMaven} 点贤主之邀，无需改异界盘，补齐未见证首领后找藏身处奇拉克免费领邀约`
+      cleanupSubtitleEn = `Only ${gapMaven} Maven invitation pts remaining; no Atlas respec needed—witness missing bosses then claim from Kirac`
       cleanupInfluence = 'maven'
       cleanupMapFilter = {
         minTier: 14,
@@ -1876,13 +2073,8 @@ export function buildChallengeGuidePlan({
         customPoolLabelCn: `还差 ${gapMaven} 点贤主之邀`,
         customPoolLabelEn: `${gapMaven} Maven pts left`
       }
-      cleanupHintCn = '补刷未完成特殊贤主之邀对应地图（开启贤主见证，集齐后找藏身处奇拉克免费领邀约，每组 +2 点）'
-      cleanupHintEn = 'Witness bosses for incomplete special Maven invitations (toggle Maven on Map Device, then claim free invitation from Kirac for +2 pts each)'
-      cleanupObjectives = [
-        buildAtlasObjectiveFromId('destructive_boss', 100),
-        buildAtlasObjectiveFromId('maven_witness', 80),
-        buildAtlasObjectiveFromId('shrines_utility', 40)
-      ].filter(Boolean)
+      cleanupHintCn = '无需改异界盘 · 补刷未完成特殊贤主之邀对应地图（开启贤主见证，集齐后找藏身处奇拉克免费领邀约，每组 +2 点）'
+      cleanupHintEn = 'No Atlas respec needed · Witness bosses for incomplete special Maven invitations (toggle Maven on Map Device, then claim free invitation from Kirac for +2 pts each)'
       cleanupEstMaps = unwitnessedEstimate
     } else if (cats) {
       const missingPartsCn = []
@@ -1943,6 +2135,7 @@ export function buildChallengeGuidePlan({
     pushWave({
       id: 'wave_cleanup_atlas_33',
       stageType: 'atlas_progression',
+      waveKind: 'targeted',
       difficulty: 2,
       titleCn: cleanupTitleCn,
       titleEn: cleanupTitleEn,
@@ -1950,7 +2143,7 @@ export function buildChallengeGuidePlan({
       subtitleEn: cleanupSubtitleEn,
       estimatedMaps: cleanupEstMaps,
       targets: [target33],
-      objectives: cleanupObjectives,
+      objectives: [],
       threadSpecs: [],
       influence: cleanupInfluence,
       mapFilter: cleanupMapFilter,
@@ -2137,34 +2330,38 @@ export function buildChallengeGuidePlan({
 
     const target = buildTargetEntry(ch, rule, { subIds, role: 'primary', rulesIndex, lang })
     markCovered(target)
+    const shouldBuildAtlas = needsAtlasPlanForCleanup(ch, rule, subIds, rulesIndex)
     const objectives = []
-    if (rule?.atlasBinding?.strategyId) {
-      const obj = buildAtlasObjectiveFromId(
-        rule.atlasBinding.strategyId,
-        100,
-        rule.atlasBinding.variants,
-        rule.atlasBinding.extraNodeIds || []
-      )
-      if (obj) objectives.push(obj)
-    }
-    for (const modId of rule?.atlasBinding?.secondaryModuleIds || []) {
-      const obj = buildAtlasObjectiveFromId(modId, 80, rule.atlasBinding.variants, rule.atlasBinding.extraNodeIds || [])
-      if (obj) objectives.push(obj)
-    }
-    if (objectives.length === 0 && !['boss_unique', 'endgame_grind'].includes(rule?.phaseGroup)) {
-      const expObj = buildAtlasObjectiveFromId('explicit_mod_effect', 80)
-      const susObj = buildAtlasObjectiveFromId('map_sustain', 60)
-      if (expObj) objectives.push(expObj)
-      if (susObj) objectives.push(susObj)
+    if (shouldBuildAtlas) {
+      if (rule?.atlasBinding?.strategyId) {
+        const obj = buildAtlasObjectiveFromId(
+          rule.atlasBinding.strategyId,
+          100,
+          rule.atlasBinding.variants,
+          rule.atlasBinding.extraNodeIds || []
+        )
+        if (obj) objectives.push(obj)
+      }
+      for (const modId of rule?.atlasBinding?.secondaryModuleIds || []) {
+        const obj = buildAtlasObjectiveFromId(modId, 80, rule.atlasBinding.variants, rule.atlasBinding.extraNodeIds || [])
+        if (obj) objectives.push(obj)
+      }
+      if (objectives.length === 0) {
+        const expObj = buildAtlasObjectiveFromId('explicit_mod_effect', 80)
+        const susObj = buildAtlasObjectiveFromId('map_sustain', 60)
+        if (expObj) objectives.push(expObj)
+        if (susObj) objectives.push(susObj)
+      }
     }
 
-    const reqThread = rule?.threadReq?.id
+    const reqThread = shouldBuildAtlas && rule?.threadReq?.id
       ? [{ kind: 'fixed', id: rule.threadReq.id, count: rule.threadReq.minCount || 1 }]
       : []
 
     pushWave({
       id: `wave_cleanup_ch_${ch.index}`,
       stageType: 'challenge_cleanup',
+      waveKind: shouldBuildAtlas ? 'mapping' : 'targeted',
       difficulty: rule?.difficulty || 3,
       titleCn: `专项收尾：#${ch.index} ${ch.titleCn}`,
       titleEn: `Dedicated Cleanup: #${ch.index} ${ch.titleEn}`,
@@ -2174,16 +2371,136 @@ export function buildChallengeGuidePlan({
       targets: [target],
       objectives,
       threadSpecs: reqThread,
-      influence: rule?.influenceReq || 'any',
+      influence: shouldBuildAtlas ? (rule?.influenceReq || 'any') : 'any',
       mapFilter: rule?.mapFilter || { minTier: 14, minAtlasDrops: 0, mapPool: 'red' },
       mapHintCn: rule?.tipCn || '按该挑战条件针对性清完剩余次数',
       mapHintEn: rule?.tipEn || 'Clear remaining progress for this challenge directly'
     })
   }
 
-  // 保证所有波次按从易到难有序且 order 连续递增
-  waves.sort((a, b) => (a.difficulty || 3) - (b.difficulty || 3))
-  waves.forEach((w, idx) => { w.order = idx + 1 })
+  // Step 5: 保层级最优排序（刷图波次按路线重合 + 势力连续性最小化洗点，特定地图/首领自然穿插）
+  const mappingDrafts = draftWaves.filter((w) => w.waveKind === 'mapping')
+  const targetedDrafts = draftWaves
+    .filter((w) => w.waveKind === 'targeted')
+    .sort((a, b) => (a.difficulty || 3) - (b.difficulty || 3))
+
+  const { orderedMapping, skeletonById } = orderMappingDraftsMinimizingRespec(
+    mappingDrafts,
+    atlasGraph,
+    resolvedAtlasBudget
+  )
+
+  const earlyMapping = orderedMapping.filter((w) => (w.difficulty || 3) <= 2)
+  const endgameMapping = orderedMapping.filter((w) => (w.difficulty || 3) >= 3)
+  const earlyTargeted = targetedDrafts.filter((w) => (w.difficulty || 3) <= 2)
+  const endgameTargeted = targetedDrafts.filter((w) => (w.difficulty || 3) >= 3)
+
+  const orderedDrafts = [
+    ...earlyMapping,
+    ...earlyTargeted,
+    ...endgameMapping,
+    ...endgameTargeted
+  ]
+
+  // 预先索引每个刷图波次的下一刷图波次 ID（供序列感知 lookahead 前瞻复用）
+  const nextMappingIdById = new Map()
+  for (let i = 0; i < orderedMapping.length - 1; i += 1) {
+    nextMappingIdById.set(orderedMapping[i].id, orderedMapping[i + 1].id)
+  }
+
+  // Step 6: 按最终顺序执行序列感知求解，透出相邻刷图波次洗点数 respecFromPrev / reusedFromPrev
+  const waves = []
+  let prevMappingAllocated = null
+  let prevMappingWaveId = null
+  let mappingCounter = 0
+  let targetedCounter = 0
+  let totalRespecPoints = 0
+
+  for (let idx = 0; idx < orderedDrafts.length; idx += 1) {
+    const draft = orderedDrafts[idx]
+    const isMapping = draft.waveKind === 'mapping' && draft.objectives.length > 0
+    const nextMappingId = isMapping ? nextMappingIdById.get(draft.id) : null
+    const lookaheadNodeIds = nextMappingId ? (skeletonById.get(nextMappingId) || []) : []
+    const preferKeepNodeIds = isMapping && prevMappingAllocated ? prevMappingAllocated : []
+    const hasSeqContext = isMapping && (preferKeepNodeIds.length > 0 || lookaheadNodeIds.length > 0)
+
+    const { atlasPlan, mapSetup } = solveWaveAtlasAndSetup({
+      atlasGraph,
+      objectives: isMapping ? draft.objectives : [],
+      budget: resolvedAtlasBudget,
+      threadSpecs: draft.threadSpecs,
+      extras: draft.extras,
+      influence: draft.influence,
+      mapFilter: draft.mapFilter,
+      mapHintCn: draft.mapHintCn,
+      mapHintEn: draft.mapHintEn,
+      itemPrices,
+      serverId,
+      lang,
+      preferKeepNodeIds,
+      lookaheadNodeIds,
+      respecMode: hasSeqContext ? 'conserve' : 'none'
+    })
+
+    let respecFromPrev = null
+    let reusedFromPrev = null
+    let fromWaveId = null
+    let mappingOrder = null
+    let targetedOrder = null
+
+    if (isMapping) {
+      mappingCounter += 1
+      mappingOrder = mappingCounter
+      if (atlasPlan) {
+        if (prevMappingAllocated) {
+          const currSet = new Set(atlasPlan.allocatedNodeIds)
+          let reused = 0
+          for (const nid of prevMappingAllocated) {
+            if (currSet.has(nid)) reused += 1
+          }
+          reusedFromPrev = reused
+          respecFromPrev = prevMappingAllocated.length - reused
+          fromWaveId = prevMappingWaveId
+          totalRespecPoints += respecFromPrev
+        }
+        prevMappingAllocated = atlasPlan.allocatedNodeIds
+        prevMappingWaveId = draft.id
+      }
+    } else if (draft.waveKind === 'targeted') {
+      targetedCounter += 1
+      targetedOrder = targetedCounter
+    }
+
+    const perMapChaos = positiveFinite(mapSetup.totalChaos)
+    const waveEstimatedChaos = perMapChaos !== null && draft.estimatedMaps > 0
+      ? Number((perMapChaos * draft.estimatedMaps).toFixed(2))
+      : null
+
+    waves.push({
+      id: draft.id,
+      order: idx + 1,
+      stageType: draft.stageType,
+      waveKind: isMapping ? 'mapping' : 'targeted',
+      mappingOrder,
+      targetedOrder,
+      difficulty: draft.difficulty,
+      titleCn: draft.titleCn,
+      titleEn: draft.titleEn,
+      title: isEn ? draft.titleEn : draft.titleCn,
+      subtitleCn: draft.subtitleCn,
+      subtitleEn: draft.subtitleEn,
+      subtitle: isEn ? draft.subtitleEn : draft.subtitleCn,
+      estimatedMaps: draft.estimatedMaps,
+      perMapChaos,
+      waveEstimatedChaos,
+      respecFromPrev,
+      reusedFromPrev,
+      prevMappingWaveId: fromWaveId,
+      targets: draft.targets,
+      atlasPlan,
+      mapSetup
+    })
+  }
 
   const estimatedTotalMaps = waves.reduce((sum, w) => sum + (w.estimatedMaps || 0), 0)
   const pricedWaves = waves.filter((w) => positiveFinite(w.waveEstimatedChaos) !== null)
@@ -2206,6 +2523,9 @@ export function buildChallengeGuidePlan({
       budgetSource,
       quickStepCount: quickSteps.length,
       waveCount: waves.length,
+      mappingWaveCount: mappingCounter,
+      targetedWaveCount: targetedCounter,
+      totalRespecPoints,
       estimatedTotalMaps,
       estimatedSoloMaps,
       savedMaps: Math.max(0, estimatedSoloMaps - estimatedTotalMaps),

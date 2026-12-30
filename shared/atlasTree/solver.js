@@ -122,11 +122,15 @@ function getFastGraph(graph) {
 
   // 预分配复用工作缓冲区（单线程同步求解安全复用，零 GC 抖动）
   const dist = new Int32Array(n);
+  const hops = new Int32Array(n);
   const score = new Int32Array(n);
   const parent = new Int32Array(n);
   const queue = new Int32Array(n);
   const deg = new Int32Array(n);
   const visitStamp = new Int32Array(n);
+  const dijkStamp = new Int32Array(n);
+  const buckets = Array.from({ length: 16 }, () => new Int32Array(n * 2));
+  const bucketLens = new Int32Array(16);
 
   fast = {
     n,
@@ -146,12 +150,17 @@ function getFastGraph(graph) {
     searingExarchNoMasterySmallIndices: Int32Array.from(searingExarchNoMasterySmallList),
     travelBonus,
     dist,
+    hops,
     score,
     parent,
     queue,
     deg,
     visitStamp,
+    dijkStamp,
+    buckets,
+    bucketLens,
     stamp: 0,
+    dStamp: 0,
   };
   INDEX_CACHE.set(graph, fast);
   return fast;
@@ -234,6 +243,153 @@ function fastFindNearestTarget(fast, treeMask, remainingMask, excludedMask, term
 }
 
 /**
+ * 序列感知加权多源最短路（Dial 16 桶 O(1) 队列 + dijkStamp 去重，边权范围 1..10）。
+ * 当未传入 `nodeCostArr` 时直接回落到无权 BFS `fastFindNearestTarget`，零额外开销。
+ */
+function fastFindNearestWeighted(
+  fast,
+  treeMask,
+  remainingMask,
+  excludedMask,
+  terminalMask,
+  nodeCostArr = null
+) {
+  if (!nodeCostArr) {
+    return fastFindNearestTarget(fast, treeMask, remainingMask, excludedMask, terminalMask);
+  }
+
+  const {
+    n,
+    adjOffsets,
+    adjFlat,
+    isKeystone,
+    travelBonus,
+    dist,
+    hops,
+    score,
+    parent,
+    dijkStamp,
+    buckets,
+    bucketLens,
+  } = fast;
+
+  fast.dStamp += 1;
+  if (fast.dStamp >= 0x7fffffff) {
+    dijkStamp.fill(0);
+    fast.dStamp = 1;
+  }
+  const st = fast.dStamp;
+  bucketLens.fill(0);
+
+  let totalInBuckets = 0;
+  for (let i = 0; i < n; i += 1) {
+    if (treeMask[i]) {
+      dijkStamp[i] = st;
+      dist[i] = 0;
+      hops[i] = 0;
+      score[i] = 0;
+      parent[i] = -1;
+      buckets[0][bucketLens[0]++] = i;
+      totalInBuckets += 1;
+    }
+  }
+
+  let bestTarget = -1;
+  let bestDist = 0x3fffffff;
+  let bestHops = 0x3fffffff;
+  let bestScore = -0x3fffffff;
+  let curDist = 0;
+
+  while (totalInBuckets > 0 && curDist <= bestDist) {
+    const bIdx = curDist & 15;
+    if (bucketLens[bIdx] === 0) {
+      curDist += 1;
+      continue;
+    }
+    const bucket = buckets[bIdx];
+    let p = 0;
+    while (p < bucketLens[bIdx]) {
+      const cur = bucket[p++];
+      totalInBuckets -= 1;
+      if (dist[cur] !== curDist) continue;
+      if (curDist >= bestDist && remainingMask[cur]) continue;
+
+      const curHops = hops[cur];
+      const curScore = score[cur];
+      const startE = adjOffsets[cur];
+      const endE = adjOffsets[cur + 1];
+
+      for (let e = startE; e < endE; e += 1) {
+        const nxt = adjFlat[e];
+        if (excludedMask[nxt] || treeMask[nxt]) continue;
+        if (isKeystone[nxt] && !terminalMask[nxt]) continue;
+
+        const nd = curDist + nodeCostArr[nxt];
+        if (nd > bestDist) continue;
+        const nh = curHops + 1;
+        const ns = curScore + travelBonus[nxt];
+
+        const seen = dijkStamp[nxt] === st;
+        if (
+          !seen ||
+          nd < dist[nxt] ||
+          (nd === dist[nxt] && (nh < hops[nxt] || (nh === hops[nxt] && ns > score[nxt])))
+        ) {
+          dijkStamp[nxt] = st;
+          dist[nxt] = nd;
+          hops[nxt] = nh;
+          score[nxt] = ns;
+          parent[nxt] = cur;
+
+          if (remainingMask[nxt]) {
+            if (
+              nd < bestDist ||
+              (nd === bestDist && (nh < bestHops || (nh === bestHops && ns > bestScore)))
+            ) {
+              bestDist = nd;
+              bestHops = nh;
+              bestScore = ns;
+              bestTarget = nxt;
+            }
+          } else {
+            const nb = nd & 15;
+            const nbLen = bucketLens[nb];
+            if (nbLen < buckets[nb].length) {
+              buckets[nb][nbLen] = nxt;
+              bucketLens[nb] = nbLen + 1;
+              totalInBuckets += 1;
+            }
+          }
+        }
+      }
+    }
+    bucketLens[bIdx] = 0;
+    curDist += 1;
+  }
+
+  if (bestTarget === -1) return null;
+
+  const path = [];
+  let p = bestTarget;
+  while (p !== -1 && !treeMask[p]) {
+    path.push(p);
+    p = parent[p];
+  }
+  path.reverse();
+  return { targetIdx: bestTarget, path };
+}
+
+function evalWeightedTreeCost(treeMask, startIdx, nodeCostArr) {
+  let c = 0;
+  for (let i = 0; i < treeMask.length; i += 1) {
+    if (treeMask[i] && i !== startIdx) {
+      c += nodeCostArr ? nodeCostArr[i] : 10;
+    }
+  }
+  return c;
+}
+
+/**
  * 剪去所有既非起点也非终端的度数为 1 叶子节点（O(V+E) 队列拓扑剪枝）。
  */
 function fastPruneNonTerminalLeaves(fast, treeMask, terminalMask) {
@@ -313,7 +469,7 @@ function countMask(mask) {
 /**
  * 在已有连通树基础上快速执行贪心 Prim 补齐剩余终端。
  */
-function fastGreedySteiner(fast, terminalIndices, excludedMask, seedMask = null) {
+function fastGreedySteiner(fast, terminalIndices, excludedMask, seedMask = null, nodeCostArr = null) {
   const { n, startIdx } = fast;
   const treeMask = seedMask ? new Uint8Array(seedMask) : new Uint8Array(n);
   treeMask[startIdx] = 1;
@@ -333,7 +489,7 @@ function fastGreedySteiner(fast, terminalIndices, excludedMask, seedMask = null)
   }
 
   while (remainingCount > 0) {
-    const hit = fastFindNearestTarget(fast, treeMask, remainingMask, excludedMask, terminalMask);
+    const hit = fastFindNearestWeighted(fast, treeMask, remainingMask, excludedMask, terminalMask, nodeCostArr);
     if (!hit) break;
     for (let i = 0; i < hit.path.length; i += 1) {
       const pIdx = hit.path[i];
@@ -346,15 +502,26 @@ function fastGreedySteiner(fast, terminalIndices, excludedMask, seedMask = null)
   }
 
   fastPruneNonTerminalLeaves(fast, treeMask, terminalMask);
-  return { treeMask, size: countMask(treeMask) };
+  return {
+    treeMask,
+    size: countMask(treeMask),
+    cost: nodeCostArr ? evalWeightedTreeCost(treeMask, startIdx, nodeCostArr) : 0,
+  };
 }
 
 /**
  * 极速 1-opt 换路优化：
  * 1. 尝试以距离起点最远的 2 个跨象限终端作为初始锚点重跑 Prim（主动触发跳跃点快捷通道）；
- * 2. 对每个终端做一轮单点拆解重连 1-opt 检查，择优保留总点数更小的连通树。
+ * 2. 对每个终端做一轮单点拆解重连 1-opt 检查，择优保留总点数更小（或预算内加权洗点成本更低）的连通树。
  */
-function fastOptimizeSteinerTree(fast, baseTreeMask, terminalIndices, excludedMask) {
+function fastOptimizeSteinerTree(
+  fast,
+  baseTreeMask,
+  terminalIndices,
+  excludedMask,
+  nodeCostArr = null,
+  budget = Infinity
+) {
   const { n, startIdx, adjOffsets, adjFlat, isKeystone, dist, parent, queue } = fast;
   const terminalMask = new Uint8Array(n);
   for (let i = 0; i < terminalIndices.length; i += 1) {
@@ -364,10 +531,22 @@ function fastOptimizeSteinerTree(fast, baseTreeMask, terminalIndices, excludedMa
 
   let bestMask = new Uint8Array(baseTreeMask);
   let bestSize = countMask(bestMask);
+  let bestCost = nodeCostArr ? evalWeightedTreeCost(bestMask, startIdx, nodeCostArr) : 0;
 
   if (terminalIndices.length < 2) {
     return { treeMask: bestMask, size: bestSize };
   }
+
+  const isBetterCandidate = (candSize, candCost) => {
+    if (!nodeCostArr) return candSize < bestSize;
+    const bestFits = bestSize - 1 <= budget;
+    const candFits = candSize - 1 <= budget;
+    if (candFits && !bestFits) return true;
+    if (!candFits && bestFits) return false;
+    if (!candFits && !bestFits) return candSize < bestSize;
+    if (candCost !== bestCost) return candCost < bestCost;
+    return candSize < bestSize;
+  };
 
   // Pass A: 单源 BFS 从起点找最远的 2 个目标，以它们为先锚点尝试另一条拓扑（极易触发跳跃点省点）
   dist.fill(-1);
@@ -410,10 +589,11 @@ function fastOptimizeSteinerTree(fast, baseTreeMask, terminalIndices, excludedMa
     for (let i = 0; i < anchorPath.length; i += 1) {
       seed[anchorPath[i]] = 1;
     }
-    const alt = fastGreedySteiner(fast, terminalIndices, excludedMask, seed);
-    if (alt.size < bestSize) {
+    const alt = fastGreedySteiner(fast, terminalIndices, excludedMask, seed, nodeCostArr);
+    if (isBetterCandidate(alt.size, alt.cost)) {
       bestMask = alt.treeMask;
       bestSize = alt.size;
+      bestCost = alt.cost;
     }
   }
 
@@ -447,7 +627,7 @@ function fastOptimizeSteinerTree(fast, baseTreeMask, terminalIndices, excludedMa
       }
 
       while (missingCount > 0) {
-        const hit = fastFindNearestTarget(fast, tempMask, missingMask, excludedMask, terminalMask);
+        const hit = fastFindNearestWeighted(fast, tempMask, missingMask, excludedMask, terminalMask, nodeCostArr);
         if (!hit) break;
         for (let k = 0; k < hit.path.length; k += 1) {
           const pIdx = hit.path[k];
@@ -462,9 +642,11 @@ function fastOptimizeSteinerTree(fast, baseTreeMask, terminalIndices, excludedMa
       if (missingCount === 0) {
         fastPruneNonTerminalLeaves(fast, tempMask, terminalMask);
         const candSize = countMask(tempMask);
-        if (candSize < bestSize) {
+        const candCost = nodeCostArr ? evalWeightedTreeCost(tempMask, startIdx, nodeCostArr) : 0;
+        if (isBetterCandidate(candSize, candCost)) {
           bestMask.set(tempMask);
           bestSize = candSize;
+          bestCost = candCost;
           improved = true;
         }
       }
@@ -614,11 +796,15 @@ function fillStrategySmallNodePool(
   excludedMask,
   chosenSet,
   chosenList,
-  terminalMask
+  terminalMask,
+  seqOpts = null
 ) {
   if (currentSize - 1 >= budget || !poolIndices.length) return currentSize;
 
   const { n, ids, adjOffsets, adjFlat, nodeClusterId, travelBonus } = fast;
+  const preferKeepMask = seqOpts?.preferKeepMask || null;
+  const lookaheadMask = seqOpts?.lookaheadMask || null;
+  const nodeCostArr = seqOpts?.nodeCostArr || null;
   const candidateMask = new Uint8Array(n);
   let remainingCandidates = 0;
 
@@ -669,10 +855,14 @@ function fillStrategySmallNodePool(
       }
       if (frontier.length === 0) break;
 
-      frontier.sort(
-        (a, b) =>
-          travelBonus[b] - travelBonus[a] || Number(ids[a]) - Number(ids[b])
-      );
+      frontier.sort((a, b) => {
+        if (preferKeepMask || lookaheadMask) {
+          const sa = (preferKeepMask?.[a] ? 2 : 0) + (lookaheadMask?.[a] ? 1 : 0);
+          const sb = (preferKeepMask?.[b] ? 2 : 0) + (lookaheadMask?.[b] ? 1 : 0);
+          if (sb !== sa) return sb - sa;
+        }
+        return travelBonus[b] - travelBonus[a] || Number(ids[a]) - Number(ids[b]);
+      });
 
       for (let i = 0; i < frontier.length; i += 1) {
         if (currentSize - 1 >= budget) break;
@@ -760,12 +950,13 @@ function fillStrategySmallNodePool(
         targetMask[sc.members[i]] = 1;
       }
 
-      const hit = fastFindNearestTarget(
+      const hit = fastFindNearestWeighted(
         fast,
         currentMask,
         targetMask,
         excludedMask,
-        terminalMask
+        terminalMask,
+        nodeCostArr
       );
       if (!hit) continue;
 
@@ -1748,7 +1939,43 @@ export function solveWeightedAtlasPlan(graph, options = {}) {
     }
   }
 
-  // 阶段 1：增量装入各优先级目标（严格 <= budget）
+  // 序列感知洗点最小化偏置（向后兼容：未传 preferKeepNodeIds / lookaheadNodeIds 时完全退化为原无权 BFS）
+  const respecMode = options.respecMode === "conserve" ? "conserve" : "none";
+  const preferKeepMask = new Uint8Array(n);
+  let preferKeepCount = 0;
+  for (const rawId of options.preferKeepNodeIds || []) {
+    const idx = idToIdx.get(String(rawId));
+    if (idx !== undefined && idx !== startIdx && !excludedMask[idx]) {
+      if (!preferKeepMask[idx]) {
+        preferKeepMask[idx] = 1;
+        preferKeepCount += 1;
+      }
+    }
+  }
+  const lookaheadMask = new Uint8Array(n);
+  let lookaheadCount = 0;
+  for (const rawId of options.lookaheadNodeIds || []) {
+    const idx = idToIdx.get(String(rawId));
+    if (idx !== undefined && idx !== startIdx && !excludedMask[idx]) {
+      if (!lookaheadMask[idx]) {
+        lookaheadMask[idx] = 1;
+        lookaheadCount += 1;
+      }
+    }
+  }
+  const hasSeqBias = preferKeepCount > 0 || lookaheadCount > 0;
+  const nodeCostArr = hasSeqBias ? new Int16Array(n) : null;
+  if (nodeCostArr) {
+    // 步长整数权重（配合 Dial 16 桶 O(1) Dijkstra）：陌生 10 / 仅下波 8 / 仅上波 4 / 双命中 3
+    for (let i = 0; i < n; i += 1) {
+      if (preferKeepMask[i] && lookaheadMask[i]) nodeCostArr[i] = 3;
+      else if (preferKeepMask[i]) nodeCostArr[i] = 4;
+      else if (lookaheadMask[i]) nodeCostArr[i] = 8;
+      else nodeCostArr[i] = 10;
+    }
+  }
+
+  // 阶段 1：增量装入各优先级目标（严格 <= budget，核心大点超预算时自动回退无权最短路确保零缩水）
   const chosenSet = new Set();
   const chosenList = [];
   const droppedHighPriority = [];
@@ -1763,8 +1990,23 @@ export function solveWeightedAtlasPlan(graph, options = {}) {
     if (fresh.length === 0) continue;
 
     const candTerminals = [...chosenList, ...fresh];
-    const cand = fastGreedySteiner(fast, candTerminals, excludedMask, currentMask);
-    const candPoints = cand.size - 1;
+    let cand = fastGreedySteiner(fast, candTerminals, excludedMask, currentMask, nodeCostArr);
+    let candPoints = cand.size - 1;
+
+    if (candPoints > budget && nodeCostArr) {
+      const pureCand = fastGreedySteiner(fast, candTerminals, excludedMask, currentMask, null);
+      if (pureCand.size < cand.size) {
+        cand = pureCand;
+        candPoints = cand.size - 1;
+      }
+      if (candPoints > budget && (group.tier === 0 || group.tier === 1)) {
+        const scratchPure = fastGreedySteiner(fast, candTerminals, excludedMask, null, null);
+        if (scratchPure.size - 1 <= budget) {
+          cand = scratchPure;
+          candPoints = cand.size - 1;
+        }
+      }
+    }
 
     if (candPoints <= budget) {
       for (const idx of fresh) {
@@ -1780,7 +2022,14 @@ export function solveWeightedAtlasPlan(graph, options = {}) {
     }
 
     if (chosenList.length >= 2) {
-      const tightened = fastOptimizeSteinerTree(fast, currentMask, chosenList, excludedMask);
+      const tightened = fastOptimizeSteinerTree(
+        fast,
+        currentMask,
+        chosenList,
+        excludedMask,
+        group.tier <= 1 ? null : nodeCostArr,
+        budget
+      );
       currentMask = tightened.treeMask;
       currentSize = tightened.size;
     }
@@ -1798,7 +2047,13 @@ export function solveWeightedAtlasPlan(graph, options = {}) {
     const droppedInGroup = [];
 
     while (poolCount > 0) {
-      const hit = fastFindNearestTarget(fast, currentMask, poolMask, excludedMask, allTermMask);
+      let hit = fastFindNearestWeighted(fast, currentMask, poolMask, excludedMask, allTermMask, nodeCostArr);
+      if (hit && currentSize - 1 + hit.path.length > budget && nodeCostArr) {
+        const pureHit = fastFindNearestTarget(fast, currentMask, poolMask, excludedMask, allTermMask);
+        if (pureHit && pureHit.path.length < hit.path.length) {
+          hit = pureHit;
+        }
+      }
       if (!hit) {
         for (const idx of fresh) {
           if (poolMask[idx]) droppedInGroup.push(idx);
@@ -1837,7 +2092,7 @@ export function solveWeightedAtlasPlan(graph, options = {}) {
 
   // 阶段 2：最终 1-opt 过路换路与跳跃点优化 + 回填
   if (chosenList.length >= 2) {
-    const optimized = fastOptimizeSteinerTree(fast, currentMask, chosenList, excludedMask);
+    const optimized = fastOptimizeSteinerTree(fast, currentMask, chosenList, excludedMask, nodeCostArr, budget);
     currentMask = optimized.treeMask;
     currentSize = optimized.size;
 
@@ -1850,7 +2105,10 @@ export function solveWeightedAtlasPlan(graph, options = {}) {
         if (chosenSet.has(item.idx) || excludedMask[item.idx]) continue;
         const singleMask = new Uint8Array(n);
         singleMask[item.idx] = 1;
-        const hit = fastFindNearestTarget(fast, currentMask, singleMask, excludedMask, extTermMask);
+        let hit = fastFindNearestWeighted(fast, currentMask, singleMask, excludedMask, extTermMask, nodeCostArr);
+        if ((!hit || currentSize - 1 + hit.path.length > budget) && nodeCostArr) {
+          hit = fastFindNearestTarget(fast, currentMask, singleMask, excludedMask, extTermMask);
+        }
         if (hit && currentSize - 1 + hit.path.length <= budget) {
           for (let i = 0; i < hit.path.length; i += 1) {
             if (!currentMask[hit.path[i]]) {
@@ -1866,14 +2124,40 @@ export function solveWeightedAtlasPlan(graph, options = {}) {
     }
   }
 
-  // 阶段 3：按权重顺序把相关机制正收益小点点满
+  // 阶段 3：按权重顺序把相关机制正收益小点点满（序列感知模式下优先公共/复用小点；conserve 模式不额外为一次性小点跨路开新星团）
   if (currentSize - 1 < budget) {
     const weightedPools = buildWeightedSmallNodePools(graph, fast, {
       activeObjectives,
       chosenSet,
       excludedMask,
     });
-    for (const pool of weightedPools) {
+    const seqSmallOpts = hasSeqBias ? { preferKeepMask, lookaheadMask, nodeCostArr } : null;
+
+    let poolsToFill = weightedPools;
+    if (hasSeqBias) {
+      const sharedIndices = [];
+      const restPools = [];
+      for (const pool of weightedPools) {
+        const shared = [];
+        const nonShared = [];
+        for (let i = 0; i < pool.indices.length; i += 1) {
+          const idx = pool.indices[i];
+          if (preferKeepMask[idx] || lookaheadMask[idx]) shared.push(idx);
+          else nonShared.push(idx);
+        }
+        if (shared.length > 0) sharedIndices.push(...shared);
+        if (nonShared.length > 0 && respecMode !== "conserve") {
+          restPools.push({ ...pool, indices: nonShared });
+        }
+      }
+      poolsToFill = [];
+      if (sharedIndices.length > 0) {
+        poolsToFill.push({ role: "weighted_shared", sourceId: "__shared_smalls__", indices: sharedIndices });
+      }
+      poolsToFill.push(...restPools);
+    }
+
+    for (const pool of poolsToFill) {
       if (currentSize - 1 >= budget) break;
       currentSize = fillStrategySmallNodePool(
         fast,
@@ -1884,7 +2168,8 @@ export function solveWeightedAtlasPlan(graph, options = {}) {
         excludedMask,
         chosenSet,
         chosenList,
-        terminalMask
+        terminalMask,
+        seqSmallOpts
       );
     }
   }

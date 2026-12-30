@@ -27,6 +27,7 @@ import {
   pruneDisconnectedNodes,
   searchAtlasNodes,
   solveAtlasPlan,
+  solveWeightedAtlasPlan,
   summarizeAtlasStats,
   toggleAtlasNode,
 } from "../src/utils/atlasTree/index.js";
@@ -787,4 +788,80 @@ test("3.30 新增 3 套终局策略与倍增词缀(30266)层级上调校验", ()
       assert.ok(plan65.allocatedNodeIds.includes(cid), `${sid} @ 65 不得因 30266 挤占主玩法核心大点 ${cid}`);
     }
   }
+});
+
+test("solveWeightedAtlasPlan 序列感知最小洗点（Dial 16桶 + 0核损 + 连通性 + 互斥隔离 + 毫秒级）", () => {
+  const waveAObjs = [
+    { strategyId: "breach", weight: 100 },
+    { strategyId: "abyss", weight: 92 },
+    { strategyId: "blight", weight: 84 },
+    { secondaryModuleId: "eater_of_worlds", weight: 68 },
+    { secondaryModuleId: "explicit_mod_effect", weight: 58 },
+    { secondaryModuleId: "monster_pack_boost", weight: 64 },
+  ];
+  const waveBObjs = [
+    { strategyId: "rare_stacking", weight: 100 },
+    { secondaryModuleId: "monster_pack_boost", weight: 75 },
+    { secondaryModuleId: "explicit_mod_effect", weight: 65 },
+    { secondaryModuleId: "eater_of_worlds", weight: 60 },
+  ];
+
+  // 不传序列参数时严格保持默认行为（两次求解结果 100% 确定一致）
+  const baseA = solveWeightedAtlasPlan(graph, { budget: 138, multiThread: true, objectives: waveAObjs });
+  const baseA2 = solveWeightedAtlasPlan(graph, { budget: 138, multiThread: true, objectives: waveAObjs, respecMode: "none" });
+  assert.deepEqual(baseA.allocatedNodeIds, baseA2.allocatedNodeIds);
+  const baseB = solveWeightedAtlasPlan(graph, { budget: 138, multiThread: true, objectives: waveBObjs });
+
+  const calcRespec = (prev, curr) => {
+    const s = new Set(curr);
+    return prev.filter((id) => !s.has(id)).length;
+  };
+  const baseRespec = calcRespec(baseA.allocatedNodeIds, baseB.allocatedNodeIds);
+
+  // 开启序列感知（A 前瞻 B，B 复用 A，respecMode: 'conserve'）
+  const seqA = solveWeightedAtlasPlan(graph, {
+    budget: 138,
+    multiThread: true,
+    objectives: waveAObjs,
+    lookaheadNodeIds: baseB.allocatedNodeIds,
+    respecMode: "conserve",
+  });
+  const seqB = solveWeightedAtlasPlan(graph, {
+    budget: 138,
+    multiThread: true,
+    objectives: waveBObjs,
+    preferKeepNodeIds: seqA.allocatedNodeIds,
+    respecMode: "conserve",
+  });
+
+  const seqRespec = calcRespec(seqA.allocatedNodeIds, seqB.allocatedNodeIds);
+  assert.ok(seqRespec < baseRespec, `序列感知应减少洗点数: seq=${seqRespec} vs base=${baseRespec}`);
+
+  for (const [label, sol, base] of [["seqA", seqA, baseA], ["seqB", seqB, baseB]]) {
+    assert.ok(sol.usedPoints > 0 && sol.usedPoints <= 138, `${label} 超预算`);
+    assert.equal(isConnectedToStart(graph, sol.allocatedNodeIds), true, `${label} 必须连通起点`);
+    assert.equal(sol.allocatedNodeIds.includes("65225"), false, `${label} 多丝线绝不能点 65225`);
+    assert.ok(sol.solveMs < 40, `${label} 求解耗时应为毫秒级: ${sol.solveMs}ms`);
+    const baseCoreMap = new Map(base.activeModules.map((m) => [m.id, m.coreKept]));
+    for (const m of sol.activeModules) {
+      assert.ok(
+        m.coreKept >= (baseCoreMap.get(m.id) || 0),
+        `${label} 模块 ${m.id} 核心大点零缩水: ${m.coreKept} < ${baseCoreMap.get(m.id)}`
+      );
+    }
+  }
+
+  // 排除大点 57163 在序列感知模式下仍严格绕开且不连坐庄园小点
+  const seqExcl = solveWeightedAtlasPlan(graph, {
+    budget: 150,
+    objectives: [
+      { strategyId: "sacred_flora", weight: 100 },
+      { secondaryModuleId: "eater_of_worlds", weight: 60 },
+    ],
+    excludedNodeIds: ["57163"],
+    preferKeepNodeIds: baseA.allocatedNodeIds,
+    respecMode: "conserve",
+  });
+  assert.equal(seqExcl.allocatedNodeIds.includes("57163"), false);
+  assert.equal(isConnectedToStart(graph, seqExcl.allocatedNodeIds), true);
 });

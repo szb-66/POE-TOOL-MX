@@ -1,5 +1,5 @@
 <template>
-  <article class="wave-card">
+  <article class="wave-card" :class="{ 'wave-card--targeted': isTargeted }">
     <header class="wave-card__head">
       <div class="wave-card__title-group">
         <span
@@ -8,8 +8,16 @@
           :title="difficultyTitle"
           aria-hidden="true"
         />
-        <span class="wave-card__seq">{{ isEn ? `Wave ${wave.order}` : `波次 ${wave.order}` }}</span>
+        <span v-if="isTargeted" class="wave-card__kind-tag wave-card__kind-tag--targeted">
+          {{ isEn ? 'Targeted Maps / Bosses' : '特定地图 / 首领' }}
+        </span>
+        <span v-else class="wave-card__seq">
+          {{ isEn ? `Mapping Wave ${mappingSeq}` : `刷图波次 ${mappingSeq}` }}
+        </span>
         <h3 class="wave-card__title">{{ wave.title }}</h3>
+        <span v-if="isTargeted" class="wave-card__no-respec">
+          {{ isEn ? 'No Atlas respec' : '无需改异界盘' }}
+        </span>
       </div>
 
       <div class="wave-card__stats">
@@ -280,12 +288,25 @@
       </div>
     </div>
 
-    <!-- 推荐联合异界天赋盘操作条 -->
+    <!-- 推荐联合异界天赋盘操作条（仅刷图波次渲染；特定地图/首领无此栏） -->
     <footer v-if="wave.atlasPlan" class="wave-atlas">
       <div class="wave-atlas__info">
         <span class="wave-atlas__points">
           {{ wave.atlasPlan.usedPoints }} / {{ wave.atlasPlan.budget }} {{ isEn ? 'pts' : '点' }}
         </span>
+        <el-tooltip
+          v-if="respecBadgeText"
+          :content="respecTooltipText"
+          placement="top"
+          :show-after="180"
+        >
+          <span
+            class="wave-atlas__respec"
+            :class="{ 'wave-atlas__respec--init': isInitialMappingTree }"
+          >
+            {{ respecBadgeText }}
+          </span>
+        </el-tooltip>
         <span v-if="activeMechanicSummary" class="wave-atlas__mechanics">
           {{ activeMechanicSummary }}
         </span>
@@ -567,6 +588,44 @@ const synergyTargets = computed(() => {
   return primary.length > 0 ? all.filter((t) => t.role === 'synergy') : []
 })
 
+const isTargeted = computed(() => (
+  props.wave.waveKind === 'targeted' || !props.wave.atlasPlan
+))
+
+const mappingSeq = computed(() => (
+  props.wave.mappingOrder || props.wave.order
+))
+
+const isInitialMappingTree = computed(() => (
+  !isTargeted.value && (props.wave.respecFromPrev === null || props.wave.respecFromPrev === undefined)
+))
+
+const respecBadgeText = computed(() => {
+  if (isTargeted.value || !props.wave.atlasPlan) return ''
+  if (isInitialMappingTree.value) {
+    return isEn.value ? 'Initial Tree' : '初始异界盘'
+  }
+  const respec = Number(props.wave.respecFromPrev || 0)
+  const reused = Number(props.wave.reusedFromPrev || 0)
+  if (isEn.value) {
+    return reused > 0 ? `Respec ${respec} pts · Keep ${reused}` : `Respec ${respec} pts`
+  }
+  return reused > 0 ? `较上波需洗 ${respec} 点 · 复用 ${reused} 点` : `较上波需洗 ${respec} 点`
+})
+
+const respecTooltipText = computed(() => {
+  if (isInitialMappingTree.value) {
+    return isEn.value
+      ? 'First mapping wave tree; routed to share paths with the next mapping wave'
+      : '首个刷图波次配盘，已预先对齐下一波次公共干道以减少后续洗点'
+  }
+  const respec = Number(props.wave.respecFromPrev || 0)
+  const reused = Number(props.wave.reusedFromPrev || 0)
+  return isEn.value
+    ? `Unallocate ${respec} nodes from the previous mapping wave while keeping ${reused} shared nodes intact`
+    : `相对上一刷图波次需重置 ${respec} 点、保留复用 ${reused} 点公共路径与节点`
+})
+
 const activeMechanicSummary = computed(() => {
   const mods = props.wave.atlasPlan?.activeModules || []
   return mods
@@ -586,6 +645,11 @@ const activeMechanicSummary = computed(() => {
   background: var(--surface-1, var(--bg-primary));
   border: 1px solid var(--border-base);
   border-radius: var(--border-radius-md);
+
+  &--targeted {
+    border-left: 3px solid var(--wave-targeted-accent, rgba(130, 152, 178, 0.58));
+    background: var(--wave-targeted-bg, var(--surface-1, var(--bg-primary)));
+  }
 }
 
 .wave-card__head {
@@ -599,6 +663,7 @@ const activeMechanicSummary = computed(() => {
 .wave-card__title-group {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 8px;
   min-width: 0;
   flex: 1 1 auto;
@@ -621,6 +686,29 @@ const activeMechanicSummary = computed(() => {
   flex: 0 0 auto;
   font-size: 12px;
   font-weight: 600;
+  color: var(--brand-color);
+}
+
+.wave-card__kind-tag {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: var(--status-radius, 4px);
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 1.5;
+
+  &--targeted {
+    background: var(--wave-targeted-tag-bg, rgba(130, 152, 178, 0.16));
+    border: 1px solid var(--wave-targeted-tag-border, rgba(130, 152, 178, 0.34));
+    color: var(--wave-targeted-tag-text, #C5D3E3);
+  }
+}
+
+.wave-card__no-respec {
+  flex: 0 0 auto;
+  font-size: 11.5px;
   color: var(--text-secondary);
 }
 
@@ -1018,6 +1106,29 @@ const activeMechanicSummary = computed(() => {
   font-variant-numeric: tabular-nums;
 }
 
+.wave-atlas__respec {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: var(--status-radius, 4px);
+  font-family: var(--font-numeric);
+  font-variant-numeric: tabular-nums;
+  font-size: 11.5px;
+  font-weight: 500;
+  line-height: 1.5;
+  cursor: default;
+  background: var(--wave-respec-bg, rgba(217, 161, 74, 0.14));
+  border: 1px solid var(--wave-respec-border, rgba(217, 161, 74, 0.34));
+  color: var(--wave-respec-text, #EBC57F);
+
+  &--init {
+    background: var(--wave-respec-init-bg, rgba(103, 194, 58, 0.13));
+    border-color: var(--wave-respec-init-border, rgba(103, 194, 58, 0.32));
+    color: var(--wave-respec-init-text, #95D475);
+  }
+}
+
 .wave-atlas__mechanics {
   font-size: 12px;
   color: var(--text-secondary);
@@ -1053,5 +1164,16 @@ html.app-light-theme .wave-card {
   --wave-prereq-metric-border: rgba(168, 102, 12, 0.34);
   --wave-prereq-metric-text: #7C4806;
   --wave-prereq-note: #3A3022;
+  --wave-targeted-accent: #7A91AD;
+  --wave-targeted-bg: var(--surface-1, var(--bg-primary));
+  --wave-targeted-tag-bg: rgba(71, 98, 130, 0.10);
+  --wave-targeted-tag-border: rgba(71, 98, 130, 0.28);
+  --wave-targeted-tag-text: #3A516B;
+  --wave-respec-bg: rgba(180, 116, 20, 0.11);
+  --wave-respec-border: rgba(168, 102, 12, 0.32);
+  --wave-respec-text: #7A4806;
+  --wave-respec-init-bg: rgba(46, 139, 55, 0.10);
+  --wave-respec-init-border: rgba(46, 139, 55, 0.28);
+  --wave-respec-init-text: #276B2E;
 }
 </style>

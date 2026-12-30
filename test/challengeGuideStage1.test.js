@@ -1397,3 +1397,158 @@ test('Item 671 回归：#12.2 传奇箱必点 40754+4908 且抬升 T16、#40.5 �
   assert.deepEqual(getSub(40, '40.5').atlasBinding.extraNodeIds, ['13833'])
   assert.match(getSub(40, '40.5').tipCn, /65239/)
 })
+
+test('Item 675 回归：区分刷图 vs 特定地图/首领(#33/#37单刷无天赋盘) + 序列感知最小洗点与势力连续性校验', () => {
+  const done17 = [1, 2, 3, 4, 5, 6, 7, 10, 11, 14, 15, 16, 17, 19, 20, 22, 25]
+  const synced17_138 = {
+    challenges: Object.fromEntries(done17.map((idx) => [String(idx), { completed: true, current: 1, target: 1 }])),
+    subItems: { '33.1': { completed: false, current: 138, target: 150 } },
+    atlasPoints: 138
+  }
+  const atlasMavenOnly = {
+    hasData: true,
+    totalPoints: 138,
+    categories: {
+      atlasObjectives: { current: 100, max: 100 },
+      uniqueMaps: { current: 10, max: 10 },
+      nightmareMaps: { current: 5, max: 5 },
+      mavenInvitations: { current: 5, max: 17 },
+      eldritchBosses: { current: 18, max: 18 }
+    },
+    completedMavenGroups: {}
+  }
+
+  // 1. 0/40 @150 与 17/40 @138（实机仅缺贤主 5/17）
+  const plan0 = buildChallengeGuidePlan({
+    catalog: CATALOG,
+    rules: RULES,
+    progressState: {},
+    atlasGraph: ATLAS_GRAPH,
+    itemPrices: SAMPLE_THREAD_PRICES,
+    lang: 'zh'
+  })
+  const plan17 = buildChallengeGuidePlan({
+    catalog: CATALOG,
+    rules: RULES,
+    progressState: { synced: synced17_138 },
+    atlasProgress: atlasMavenOnly,
+    atlasGraph: ATLAS_GRAPH,
+    itemPrices: SAMPLE_THREAD_PRICES,
+    lang: 'zh'
+  })
+
+  // #33 异界圆满收尾与单刷 #37 梦魇巢穴均明确归类为 targeted 且无天赋盘
+  const wave33 = plan17.waves.find((w) => w.id === 'wave_cleanup_atlas_33')
+  assert.ok(wave33, '17/40 应生成 #33 收尾')
+  assert.equal(wave33.waveKind, 'targeted')
+  assert.equal(wave33.atlasPlan, null, '#33 异界圆满收尾不应推荐异界天赋盘')
+  assert.equal(wave33.mapSetup.influenceId, 'maven', '去掉天赋盘后仍须保留贤主进图前提')
+
+  for (const [label, plan] of [['0/40@150', plan0], ['17/40@138', plan17]]) {
+    const nm = plan.waves.find((w) => w.id === 'wave_nightmare_t17')
+    assert.ok(nm, `${label} 应包含 #37 梦魇巢穴`)
+    assert.equal(nm.waveKind, 'targeted', `${label} 单刷 #37（无 #40.5）应归为 targeted`)
+    assert.equal(nm.atlasPlan, null, `${label} 单刷 #37 不应强行推荐异界天赋盘`)
+
+    const bossUnique = plan.waves.find((w) => w.id === 'wave_unique_and_league_bosses')
+    const pinnacle = plan.waves.find((w) => w.id === 'wave_pinnacle_finale')
+    assert.equal(bossUnique?.waveKind, 'targeted')
+    assert.equal(bossUnique?.atlasPlan, null)
+    assert.equal(pinnacle?.waveKind, 'targeted')
+    assert.equal(pinnacle?.atlasPlan, null)
+
+    const mappingWaves = plan.waves.filter((w) => w.waveKind === 'mapping')
+    const targetedWaves = plan.waves.filter((w) => w.waveKind === 'targeted')
+    assert.equal(plan.summary.mappingWaveCount, mappingWaves.length)
+    assert.equal(plan.summary.targetedWaveCount, targetedWaves.length)
+
+    // 校验所有刷图波次的洗点口径、连通性、预算、互斥与蓝王连续性（不被贤主插队）
+    let sumRespec = 0
+    let prevIds = null
+    const infSeq = []
+    for (let i = 0; i < mappingWaves.length; i += 1) {
+      const w = mappingWaves[i]
+      assert.ok(w.atlasPlan, `${label} ${w.id} 刷图波次必须包含 atlasPlan`)
+      assert.equal(w.mappingOrder, i + 1)
+      assert.ok(w.atlasPlan.usedPoints <= plan.summary.resolvedAtlasBudget)
+      assert.equal(isConnectedToStart(ATLAS_GRAPH, w.atlasPlan.allocatedNodeIds), true)
+      assertNoInfluenceConflict(w.atlasPlan.allocatedNodeIds, `${label}:${w.id}`)
+      assert.ok(w.atlasPlan.solveMs < 40, `${label} ${w.id} 单波求解耗时过长: ${w.atlasPlan.solveMs}ms`)
+      const inf = w.mapSetup?.influenceId || 'any'
+      if (inf !== 'any') infSeq.push(inf)
+      if (i === 0) {
+        assert.equal(w.respecFromPrev, null)
+        assert.equal(w.reusedFromPrev, null)
+      } else {
+        const currSet = new Set(w.atlasPlan.allocatedNodeIds)
+        const expectedReused = prevIds.filter((id) => currSet.has(id)).length
+        const expectedRespec = prevIds.length - expectedReused
+        assert.equal(w.reusedFromPrev, expectedReused)
+        assert.equal(w.respecFromPrev, expectedRespec)
+        sumRespec += expectedRespec
+      }
+      prevIds = w.atlasPlan.allocatedNodeIds
+    }
+    assert.equal(plan.summary.totalRespecPoints, sumRespec)
+
+    // 势力连续性校验：同势力只允许连续出现一段（如 eater... -> maven），绝不出现 eater -> maven -> eater 反复横跳
+    let infTransitions = 0
+    for (let i = 1; i < infSeq.length; i += 1) {
+      if (infSeq[i] !== infSeq[i - 1]) infTransitions += 1
+    }
+    assert.ok(infTransitions <= 1, `${label} 刷图波次势力切换次数应 <= 1，实际序列: ${infSeq.join(' -> ')}`)
+  }
+
+  // 量化降幅校验：17/40 @138 基线 570 点，优化后必须 < 380 且降幅 >= 33%；0/40 @150 基线 581 点，优化后应 < 450
+  assert.ok(
+    plan17.summary.totalRespecPoints < 380,
+    `17/40 @138 总洗点应 < 380（降幅 >=33%），实际 ${plan17.summary.totalRespecPoints}`
+  )
+  const dropPct17 = (570 - plan17.summary.totalRespecPoints) / 570
+  assert.ok(dropPct17 >= 0.33, `17/40 @138 降幅应 >=33%，实际 ${(dropPct17 * 100).toFixed(1)}%`)
+  assert.ok(
+    plan0.summary.totalRespecPoints < 450,
+    `0/40 @150 总洗点应 < 450，实际 ${plan0.summary.totalRespecPoints}`
+  )
+
+  // 2. 38/40 仅剩 #37 与 #40（且 #40.5 未完成，无前序丝线波次消耗）：#37 绑定 #40.5 时应保留 mapping 并点亮 13833
+  const doneExcept37And40 = {}
+  for (const ch of CATALOG.challenges) {
+    if (ch.index === 37 || ch.index === 40) continue
+    doneExcept37And40[String(ch.index)] = { completed: true, current: ch.requiredCount, target: ch.requiredCount }
+  }
+  const plan37With405 = buildChallengeGuidePlan({
+    catalog: CATALOG,
+    rules: RULES,
+    progressState: { synced: { challenges: doneExcept37And40, subItems: {} } },
+    atlasGraph: ATLAS_GRAPH,
+    itemPrices: SAMPLE_THREAD_PRICES,
+    atlasBudget: 150
+  })
+  const nmWith405 = plan37With405.waves.find((w) => w.id === 'wave_nightmare_t17')
+  assert.ok(nmWith405)
+  assert.equal(nmWith405.waveKind, 'mapping')
+  assert.ok(nmWith405.atlasPlan?.allocatedNodeIds.includes('13833'))
+
+  // 3. 39/40 仅剩 #37 时，#37 单刷必为 targeted 且无天赋盘；仅剩 #16/#23/#28/#33/#34/#38/#39 亦全为 targeted 且无天赋盘
+  for (const targetedIdx of [16, 23, 28, 33, 34, 37, 38, 39]) {
+    const done39 = {}
+    for (const ch of CATALOG.challenges) {
+      if (ch.index === targetedIdx) continue
+      done39[String(ch.index)] = { completed: true, current: ch.requiredCount, target: ch.requiredCount }
+    }
+    const soloPlan = buildChallengeGuidePlan({
+      catalog: CATALOG,
+      rules: RULES,
+      progressState: { synced: { challenges: done39, subItems: {} } },
+      atlasGraph: ATLAS_GRAPH,
+      itemPrices: SAMPLE_THREAD_PRICES,
+      atlasBudget: 138
+    })
+    assert.ok(soloPlan.waves.length >= 1, `仅剩 #${targetedIdx} 应有落位卡片`)
+    for (const w of soloPlan.waves) {
+      assert.equal(w.waveKind, 'targeted', `仅剩 #${targetedIdx} 时 ${w.id} 应为 targeted`)
+      assert.equal(w.atlasPlan, null, `仅剩 #${targetedIdx} 时 ${w.id} 不应生成无意义异界天赋盘`)
+    }
+  }
+})

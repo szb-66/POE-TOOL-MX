@@ -103,10 +103,24 @@
               <span class="guide-summary__item">
                 {{ isEn ? `${store.summary.remainingChallenges} remaining` : `剩余 ${store.summary.remainingChallenges} 项` }}
               </span>
-              <span class="guide-summary__sep">·</span>
-              <span class="guide-summary__item">
-                {{ isEn ? `${stageCount} stages` : `规划 ${stageCount} 个阶段` }}
-              </span>
+              <template v-if="store.summary.mappingWaveCount > 0">
+                <span class="guide-summary__sep">·</span>
+                <span class="guide-summary__item">
+                  {{ isEn ? `${store.summary.mappingWaveCount} mapping waves` : `${store.summary.mappingWaveCount} 个刷图波次` }}
+                </span>
+              </template>
+              <template v-if="store.summary.targetedWaveCount > 0">
+                <span class="guide-summary__sep">·</span>
+                <span class="guide-summary__item">
+                  {{ isEn ? `${store.summary.targetedWaveCount} targeted map/boss groups` : `${store.summary.targetedWaveCount} 组特定地图/首领` }}
+                </span>
+              </template>
+              <template v-if="store.summary.mappingWaveCount === 0 && store.summary.targetedWaveCount === 0">
+                <span class="guide-summary__sep">·</span>
+                <span class="guide-summary__item">
+                  {{ isEn ? `${stageCount} stages` : `规划 ${stageCount} 个阶段` }}
+                </span>
+              </template>
               <template v-if="store.summary.estimatedTotalMaps > 0">
                 <span class="guide-summary__sep">·</span>
                 <span class="guide-summary__item">
@@ -118,6 +132,20 @@
                 <span class="guide-summary__saved">
                   {{ isEn ? `Saves ~${store.summary.savedMaps} maps vs solo` : `较单刷约省 ${store.summary.savedMaps} 图` }}
                 </span>
+              </template>
+              <template v-if="store.summary.totalRespecPoints > 0">
+                <span class="guide-summary__sep">·</span>
+                <el-tooltip
+                  :content="isEn
+                    ? 'Estimated total Atlas respec points across consecutive mapping waves (auto-ordered for route & influence reuse)'
+                    : '连续刷图波次间预计总洗点数（已按相邻异界天赋路线相似与势力连续性自动优化）'"
+                  placement="bottom"
+                  :show-after="180"
+                >
+                  <span class="guide-summary__respec">
+                    {{ isEn ? `~${store.summary.totalRespecPoints} respec pts` : `预计总洗点 ${store.summary.totalRespecPoints} 点` }}
+                  </span>
+                </el-tooltip>
               </template>
             </div>
 
@@ -483,6 +511,14 @@ onUnmounted(() => {
 .guide-summary__saved {
   color: var(--success-color);
   font-weight: 500;
+}
+
+.guide-summary__respec {
+  color: var(--brand-color);
+  font-family: var(--font-numeric);
+  font-variant-numeric: tabular-nums;
+  font-weight: 500;
+  cursor: default;
 }
 
 .guide-cards {

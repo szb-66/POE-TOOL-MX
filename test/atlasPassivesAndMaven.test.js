@@ -201,9 +201,11 @@ test('serverIpcPolicy 双服门禁允许 challenges:scan-atlas-passives', () => 
   assert.equal(serverChannelFailure(serverContext('international'), 'challenges:scan-atlas-passives', false), null)
 })
 
-test('buildChallengeGuidePlan 仅缺贤主之邀（138/150 · 贤主 5/17）时动态修正前提，彻底消除「未完成非传奇图鉴地图」', () => {
+test('buildChallengeGuidePlan 仅缺贤主之邀（138/150 · 贤主 5/17）时动态修正前提，彻底消除「未完成非传奇图鉴地图」且不推荐异界天赋盘', () => {
   const catalog = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, 'src/assets/data/challenges-3.30.json'), 'utf8'))
   const rules = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, 'src/assets/data/challenge-rules-3.30.json'), 'utf8'))
+  const atlasRaw = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, 'src/assets/data/atlas-tree-3.30.json'), 'utf8'))
+  const atlasGraph = buildAtlasGraph(atlasRaw)
 
   // 除 #33 以外全部已完成，#33 为 138/150
   const syncedChallenges = {}
@@ -226,11 +228,14 @@ test('buildChallengeGuidePlan 仅缺贤主之邀（138/150 · 贤主 5/17）时�
       ...atlasSnap,
       completedMavenGroups: {}
     },
+    atlasGraph,
     lang: 'zh'
   })
 
   const cleanupWave = plan.waves.find((w) => w.id === 'wave_cleanup_atlas_33')
   assert.ok(cleanupWave, '应生成 #33 收尾波次')
+  assert.equal(cleanupWave.waveKind, 'targeted', '#33 异界圆满收尾应归类为特定地图/首领')
+  assert.equal(cleanupWave.atlasPlan, null, '#33 异界圆满收尾绝不应推荐异界天赋盘')
   assert.equal(cleanupWave.mapSetup.influenceId, 'maven')
   assert.equal(cleanupWave.mapSetup.mapPool, 'maven_invitations')
   assert.match(cleanupWave.mapSetup.mapPoolLabel, /还差 12 点贤主之邀/)
