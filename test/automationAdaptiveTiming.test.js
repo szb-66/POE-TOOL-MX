@@ -426,7 +426,7 @@ print(json.dumps({
   assert.equal(result.intl_after_stale, 140)
   assert.ok(result.hover_after_stale > result.hover_after_streak)
   assert.equal(result.craft_manual_disabled, true)
-  assert.equal(result.map_auto_move, 16.1) // 14 * 1.15
+  assert.equal(result.map_auto_move, 22) // 14 * 1.15=16.1ms 受洗图单帧安全底线 22ms 钳位保护
   assert.equal(result.map_intl_settle, 110)
   assert.equal(result.chaos_auto_enabled, true)
   assert.equal(result.chaos_manual_delay, 65)
@@ -1362,4 +1362,76 @@ print(json.dumps({
   assert.equal(result.retry_sleep_count, 2)
   assert.equal(result.failed_text, null, '持续 OpenClipboard 失败耗尽预算后应安全返回 None')
   assert.ok(result.always_fail_calls >= 4 && result.always_fail_calls <= 6, `重试总次数应在 4~6 次内受控，实际 ${result.always_fail_calls}`)
+})
+
+test('FB-20261228-49BD0DEC 追评回归：wait_for_clipboard_sequence_change 容忍 EmptyClipboard->SetClipboardData 瞬态空文本窗口，持续为空时按 deadline 安全超时', () => {
+  const result = runPython(`
+import json, sys
+sys.path.insert(0, "src/assets/scripts")
+import poe_runtime_common as common
+
+# 1. EmptyClipboard() 先把 seq 从 500 递增到 501（此时 paste() 返回 ""），2 次轮询后 SetClipboardData() 写入文本并把 seq 变为 502
+clock = {"t": 0.0}
+state = {"seq": 500, "paste_calls": 0}
+def fake_sleep(s):
+    clock["t"] += max(0.0, float(s))
+def fake_seq():
+    if clock["t"] >= 0.008:
+        state["seq"] = 502
+    elif clock["t"] >= 0.001:
+        state["seq"] = 501
+    return state["seq"]
+class EmptyThenTextClipboard:
+    @staticmethod
+    def paste():
+        state["paste_calls"] += 1
+        if state["seq"] < 502:
+            return ""
+        return "物品类别: 异界地图\\n稀有度: 稀有\\n瞬态空窗口恢复图"
+
+recovered = common.wait_for_clipboard_sequence_change(
+    500,
+    "OLD",
+    EmptyThenTextClipboard,
+    get_seq_fn=fake_seq,
+    timeout_seconds=0.12,
+    allow_unchanged_text=False,
+    sleep_fn=fake_sleep,
+    clock_fn=lambda: clock["t"],
+)
+
+# 2. 序列号变化后剪贴板持续为空，必须在到达 deadline 后返回 None，不得提前返回也不得死循环
+clock2 = {"t": 0.0}
+empty_calls = {"n": 0}
+class AlwaysEmptyClipboard:
+    @staticmethod
+    def paste():
+        empty_calls["n"] += 1
+        return ""
+
+timed_out = common.wait_for_clipboard_sequence_change(
+    600,
+    "OLD",
+    AlwaysEmptyClipboard,
+    get_seq_fn=lambda: 601,
+    timeout_seconds=0.04,
+    allow_unchanged_text=False,
+    sleep_fn=lambda s: clock2.__setitem__("t", clock2["t"] + max(0.0, float(s))),
+    clock_fn=lambda: clock2["t"],
+)
+
+print(json.dumps({
+    "recovered": recovered,
+    "paste_calls": state["paste_calls"],
+    "elapsed_ms": round(clock["t"] * 1000, 1),
+    "timed_out": timed_out,
+    "empty_calls": empty_calls["n"],
+    "timeout_elapsed_ms": round(clock2["t"] * 1000, 1),
+}, ensure_ascii=False))
+`)
+
+  assert.match(String(result.recovered || ''), /瞬态空窗口恢复图/, 'EmptyClipboard 瞬态空文本后写入正文时必须继续等待并成功读回')
+  assert.ok(result.paste_calls >= 2, `应在空文本窗口后继续轮询读取，实际 paste_calls=${result.paste_calls}`)
+  assert.equal(result.timed_out, null, '持续空剪贴板到达 deadline 后应安全返回 None')
+  assert.ok(result.timeout_elapsed_ms >= 39.5, `持续空剪贴板应等待至 deadline（~40ms），实际 ${result.timeout_elapsed_ms}ms`)
 })

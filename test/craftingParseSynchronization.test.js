@@ -1765,6 +1765,8 @@ def fake_set_cursor(x, y):
     return True
 map_mod.set_cursor_pos_windows_api = fake_set_cursor
 map_mod.nudge_mouse_hover = lambda x=None, y=None: (nudge_calls.append((x, y)), True)[1]
+orig_click = map_mod.click_mouse
+map_mod.click_mouse = lambda _btn="left": True
 orig_sleep = map_mod.time.sleep
 map_mod.time.sleep = lambda s: sleeps.append(round(float(s), 4))
 
@@ -1798,6 +1800,7 @@ try:
     still_copy_failed = map_mod.read_current_rolling_target(500, 600, attempts=3, currencies_to_verify=("scouring", "alchemy"))
 finally:
     map_mod.time.sleep = orig_sleep
+    map_mod.click_mouse = orig_click
 
 # 4. 做装脚本 move_mouse 在 SetCursorPos 后同样触发 nudge_mouse_hover(x, y)
 craft_mod.is_running = True
@@ -1828,8 +1831,8 @@ print(json.dumps({
 
   assert.equal(result.recovered.category, '地图')
   assert.equal(result.copy_attempts, 2)
-  assert.deepEqual(result.set_cursor_calls, [[500, 600]], '第 1 次原地短路不重复 SetCursorPos，第 2 次重试必须禁用短路并执行 SetCursorPos')
-  assert.deepEqual(result.nudge_calls, [[500, 600]], '第 2 次复制重试必须触发 nudge_mouse_hover(500, 600) 唤醒游戏悬停')
+  assert.deepEqual(result.set_cursor_calls, [[498, 600], [500, 600]], '第 1 次原地短路不重复 SetCursorPos，第 2 次重试必须格内 2px 微移后回到目标点唤醒真实 WM_MOUSEMOVE')
+  assert.deepEqual(result.nudge_calls, [[498, 600], [500, 600]], '第 2 次复制重试必须在微移与归位时触发 nudge_mouse_hover 唤醒游戏悬停')
   assert.ok(result.sleeps.some((s) => s >= 0.059), `复制重试前必须包含 >=60ms 递增退避，实际 sleeps=${JSON.stringify(result.sleeps)}`)
   assert.equal(result.observed_min_timeouts[0], null)
   assert.ok(result.observed_min_timeouts[1] >= 0.18, `第 2 次重试应放宽剪贴板超时下限至 >=0.18s，实际 ${result.observed_min_timeouts[1]}`)
@@ -1931,6 +1934,7 @@ def run_real_chain(scenario):
     orig_get_pos = map_mod.get_cursor_pos_windows_api
     orig_set_pos = map_mod.set_cursor_pos_windows_api
     orig_nudge = map_mod.nudge_mouse_hover
+    orig_click = map_mod.click_mouse
     orig_eval = map_mod.evaluate_currency_clipboard
     orig_wait_seq = map_mod.wait_for_clipboard_sequence_change
 
@@ -1948,6 +1952,7 @@ def run_real_chain(scenario):
             return True
         map_mod.set_cursor_pos_windows_api = fake_set
         map_mod.nudge_mouse_hover = lambda _x=None, _y=None: True
+        map_mod.click_mouse = lambda _btn="left": True
         map_mod.evaluate_currency_clipboard = lambda cur, txt: common.evaluate_currency_identity_local(
             txt, cur, currency_expected_names=map_mod.currency_expected_names, currency_names=map_mod.CURRENCY_NAMES
         )
@@ -1973,6 +1978,7 @@ def run_real_chain(scenario):
         map_mod.get_cursor_pos_windows_api = orig_get_pos
         map_mod.set_cursor_pos_windows_api = orig_set_pos
         map_mod.nudge_mouse_hover = orig_nudge
+        map_mod.click_mouse = orig_click
         map_mod.evaluate_currency_clipboard = orig_eval
         map_mod.wait_for_clipboard_sequence_change = orig_wait_seq
 
@@ -2268,4 +2274,170 @@ print(json.dumps({
   assert.equal(runRes.eldStuck.ok, false)
   assert.equal(runRes.eldStuck.clicks, 3)
   assert.equal(runRes.eldStuck.failure.code, 'ELDRITCH_ITEM_UNCHANGED')
+})
+
+test('FB-20261228-49BD0DEC 追评回归：洗图自动模式守住单帧底线、通货粘光标右键脱困并自动拉长生效等待、初扫空格不触发右键', () => {
+  const result = runPython(`
+import json
+import map_rolling_template as map_mod
+import poe_runtime_common as common
+
+# 1. 自动模式单帧边界保护：即使历史画像 stableMoveDelayMs=10，悬停/按下/释放均不得压穿单帧底线
+map_mod.apply_runtime_config({
+    "serverId": "cn",
+    "language": "zh-CN",
+    "timing": {
+        "timingMode": "auto",
+        "operationDelayMs": 40,
+        "fixedTiming": {"modifierSettleMs": 10, "keyHoldMs": 10, "buttonHoldMs": 10, "releaseSettleMs": 5},
+        "adaptiveProfile": {"stableMoveDelayMs": 10, "emaCopyMs": 5},
+    },
+})
+auto_move_ms = round(map_mod._adaptive_hover_controller.move_delay_ms, 1)
+for _ in range(160):
+    map_mod._adaptive_hover_controller.record_copy_success(4.0, had_retry=False)
+converged_move_ms = round(map_mod._adaptive_hover_controller.move_delay_ms, 1)
+auto_phys_ms = [round(v * 1000, 1) for v in map_mod._map_auto_physical_timings(map_mod._adaptive_hover_controller)]
+
+# 2. 真实链路模拟“点金粘在光标上阻断 Ctrl+C”：前 2 次复制失败后，第 3 次右键取消光标通货，立即复制恢复且单调抬升 _post_currency_settle_seconds
+map_mod.is_running = True
+map_mod.fatal_error_reason = None
+map_mod.last_currency_error = None
+map_mod.use_windows_api = True
+map_mod._post_currency_settle_seconds = None
+map_mod.map_config = {"targetKind": "atlas", "method": "alchemy"}
+map_mod.required_currency_types = ["scouring", "alchemy"]
+settle_before = map_mod.current_post_currency_settle_seconds()
+
+cursor = [500, 600]
+clock = {"t": 0.0}
+seq = {"n": 20}
+clipboard_state = {"text": "OLD_RARE_MAP"}
+stuck_currency_on_cursor = {"active": True}
+right_clicks = []
+copy_presses = {"n": 0}
+
+class DummyKey:
+    ctrl = "ctrl"
+    shift = "shift"
+    alt = "alt"
+    shift_l = "shift_l"
+    shift_r = "shift_r"
+    ctrl_l = "ctrl_l"
+    ctrl_r = "ctrl_r"
+    alt_l = "alt_l"
+    alt_r = "alt_r"
+
+class DummyKeyboard:
+    def press(self, key):
+        if key == "c":
+            copy_presses["n"] += 1
+            if not stuck_currency_on_cursor["active"]:
+                seq["n"] += 1
+                clipboard_state["text"] = "物品类别: 异界地图\\n稀有度: 稀有\\n恢复后的地图"
+    def release(self, _key):
+        pass
+
+class FakeClip:
+    @staticmethod
+    def paste():
+        return clipboard_state["text"]
+
+orig_sleep = map_mod.time.sleep
+orig_monotonic = map_mod.time.monotonic
+orig_seq = map_mod.GetClipboardSequenceNumber
+orig_clip = map_mod.pyperclip
+orig_kb = map_mod.keyboard_controller
+orig_key = map_mod.Key
+orig_fg = map_mod.require_game_foreground
+orig_get_pos = map_mod.get_cursor_pos_windows_api
+orig_set_pos = map_mod.set_cursor_pos_windows_api
+orig_nudge = map_mod.nudge_mouse_hover
+orig_click = map_mod.click_mouse
+orig_wait_seq = map_mod.wait_for_clipboard_sequence_change
+orig_wait_parse = map_mod.wait_for_parse_result
+orig_read_to_file = map_mod.read_clipboard_to_file
+orig_ensure_pipe = map_mod._ensure_pipe_reader
+orig_pipe_env = map_mod.os.environ.get("POE_PARSE_TRANSPORT")
+
+try:
+    map_mod.os.environ["POE_PARSE_TRANSPORT"] = "pipe"
+    map_mod._ensure_pipe_reader = lambda: None
+    map_mod.time.sleep = lambda s: clock.__setitem__("t", clock["t"] + max(0.0, float(s)))
+    map_mod.time.monotonic = lambda: clock["t"]
+    map_mod.GetClipboardSequenceNumber = lambda: seq["n"]
+    map_mod.pyperclip = FakeClip
+    map_mod.keyboard_controller = DummyKeyboard()
+    map_mod.Key = DummyKey
+    map_mod.require_game_foreground = lambda: True
+    map_mod.get_cursor_pos_windows_api = lambda: tuple(cursor)
+    def fake_set(x, y):
+        cursor[0], cursor[1] = x, y
+        return True
+    map_mod.set_cursor_pos_windows_api = fake_set
+    map_mod.nudge_mouse_hover = lambda _x=None, _y=None: True
+    def fake_click(button="left"):
+        if button == "right":
+            right_clicks.append(tuple(cursor))
+            stuck_currency_on_cursor["active"] = False
+        return True
+    map_mod.click_mouse = fake_click
+    map_mod.wait_for_clipboard_sequence_change = lambda *a, **kw: common.wait_for_clipboard_sequence_change(
+        *a, **{**kw, "sleep_fn": map_mod.time.sleep, "clock_fn": map_mod.time.monotonic}
+    )
+    map_mod.wait_for_parse_result = lambda _req_id=None: {"category": "异界地图", "rarity": "稀有", "name": "恢复后的地图", "itemTier": 16}
+
+    recovered = map_mod.read_current_rolling_target(500, 600, attempts=3, currencies_to_verify=("scouring", "alchemy"))
+    settle_after = map_mod.current_post_currency_settle_seconds()
+
+    # 3. 初始背包空格扫描（empty_on_copy_failure=True）：绝不触发右键清理，防止误右击非地图物品
+    scan_right_clicks_before = len(right_clicks)
+    stuck_currency_on_cursor["active"] = True
+    empty_scan = map_mod.read_current_rolling_target(
+        500, 600, attempts=3, allow_unchanged_text=True, empty_on_copy_failure=True
+    )
+    scan_right_clicks_added = len(right_clicks) - scan_right_clicks_before
+finally:
+    map_mod.time.sleep = orig_sleep
+    map_mod.time.monotonic = orig_monotonic
+    map_mod.GetClipboardSequenceNumber = orig_seq
+    map_mod.pyperclip = orig_clip
+    map_mod.keyboard_controller = orig_kb
+    map_mod.Key = orig_key
+    map_mod.require_game_foreground = orig_fg
+    map_mod.get_cursor_pos_windows_api = orig_get_pos
+    map_mod.set_cursor_pos_windows_api = orig_set_pos
+    map_mod.nudge_mouse_hover = orig_nudge
+    map_mod.click_mouse = orig_click
+    map_mod.wait_for_clipboard_sequence_change = orig_wait_seq
+    map_mod.wait_for_parse_result = orig_wait_parse
+    map_mod.read_clipboard_to_file = orig_read_to_file
+    map_mod._ensure_pipe_reader = orig_ensure_pipe
+    if orig_pipe_env is None:
+        map_mod.os.environ.pop("POE_PARSE_TRANSPORT", None)
+    else:
+        map_mod.os.environ["POE_PARSE_TRANSPORT"] = orig_pipe_env
+
+print(json.dumps({
+    "auto_move_ms": auto_move_ms,
+    "converged_move_ms": converged_move_ms,
+    "auto_phys_ms": auto_phys_ms,
+    "recovered": recovered,
+    "right_clicks": right_clicks,
+    "settle_before_ms": round(settle_before * 1000, 1),
+    "settle_after_ms": round(settle_after * 1000, 1),
+    "empty_scan": empty_scan,
+    "scan_right_clicks_added": scan_right_clicks_added,
+}, ensure_ascii=False))
+`)
+
+  assert.ok(result.auto_move_ms >= 22.0, `历史 10ms 画像载入洗图自动模式后也应钳位至 >=22ms，实际 ${result.auto_move_ms}ms`)
+  assert.ok(result.converged_move_ms >= 22.0, `洗图自动模式连续探底不得低于 22ms 单帧安全底线，实际 ${result.converged_move_ms}ms`)
+  assert.ok(result.auto_phys_ms[0] >= 18.0 && result.auto_phys_ms[1] >= 18.0 && result.auto_phys_ms[2] >= 18.0 && result.auto_phys_ms[3] >= 18.0,
+    `自动模式物理时序（修饰键/按键/点击按下/点击释放）必须 >=18ms 守住 60Hz 单帧边界，实际 ${JSON.stringify(result.auto_phys_ms)}`)
+  assert.equal(result.recovered.name, '恢复后的地图', '右键取消光标残留通货后第 3 次重试应成功读回地图')
+  assert.deepEqual(result.right_clicks, [[500, 600]], '仅应在已确认目标格发送 1 次右键清理残留光标通货')
+  assert.ok(result.settle_after_ms > result.settle_before_ms, `重试脱困后必须单调抬升通货生效等待（${result.settle_before_ms}ms -> ${result.settle_after_ms}ms）`)
+  assert.deepEqual(result.empty_scan, { empty: true })
+  assert.equal(result.scan_right_clicks_added, 0, '初始扫包空复制绝不得触发右键')
 })

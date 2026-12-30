@@ -147,7 +147,17 @@ POST_CURRENCY_SETTLE_MAX_SECONDS = 0.20
 INTL_POST_CURRENCY_SETTLE_MIN_SECONDS = 0.11
 INTL_POST_CURRENCY_SETTLE_MAX_SECONDS = 0.32
 POST_CURRENCY_SETTLE_STEP_SECONDS = 0.03
+SCOUR_FRAME_DISPATCH_RESERVE_SECONDS = 0.025
 _post_currency_settle_seconds = None
+# 自动模式单帧边界保护底线（60Hz 单帧 ~16.7ms，4K 场景偶发 20~33ms 帧抖动）：
+# 防止悬停/按键保持/点击释放后移鼠压穿单帧边界导致点击延迟结算、通货粘在光标或 Ctrl+C 丢键。
+MAP_AUTO_MIN_MOVE_DELAY_MS = 22.0
+MAP_AUTO_DEFAULT_START_MOVE_DELAY_MS = 28.0
+MAP_AUTO_MIN_MODIFIER_SETTLE_SECONDS = 0.018
+MAP_AUTO_MIN_KEY_HOLD_SECONDS = 0.018
+MAP_AUTO_MIN_BUTTON_HOLD_SECONDS = 0.018
+MAP_AUTO_MIN_CLICK_RELEASE_SETTLE_SECONDS = 0.018
+MAP_AUTO_MIN_KEY_RELEASE_SETTLE_SECONDS = 0.012
 FILE_SYNC_POLL_INTERVAL_SECONDS = 0.01
 FOCUS_ACTIVATION_MIN_SECONDS = 0.2
 FOREGROUND_POLL_INTERVAL_SECONDS = 0.05
@@ -220,7 +230,8 @@ def apply_runtime_config(config):
             operation_delay_ms=op_delay_ms,
             clipboard_confirm_ms=cb_confirm_ms,
             adaptive_profile=adaptive_profile,
-            min_move_delay_ms=10.0,
+            min_move_delay_ms=MAP_AUTO_MIN_MOVE_DELAY_MS,
+            default_start_move_delay_ms=MAP_AUTO_DEFAULT_START_MOVE_DELAY_MS,
             conservative_physical=True,
         )
     else:
@@ -267,6 +278,20 @@ def set_cursor_pos_windows_api(x, y):
         use_windows_api = False
         return False
 
+def _map_auto_physical_timings(adaptive_ctrl):
+    """返回自动模式下守住 60Hz 单帧边界的物理输入时序：(mod_settle, key_hold, btn_hold, click_rel, key_rel)。"""
+    mod_settle, key_hold, btn_hold, rel_settle = adaptive_ctrl.physical_timing_seconds(
+        MODIFIER_SETTLE_SECONDS, KEY_HOLD_SECONDS, BUTTON_HOLD_SECONDS, RELEASE_SETTLE_SECONDS
+    )
+    return (
+        max(mod_settle, float(globals().get("MAP_AUTO_MIN_MODIFIER_SETTLE_SECONDS", 0.018))),
+        max(key_hold, float(globals().get("MAP_AUTO_MIN_KEY_HOLD_SECONDS", 0.018))),
+        max(btn_hold, float(globals().get("MAP_AUTO_MIN_BUTTON_HOLD_SECONDS", 0.018))),
+        max(rel_settle, float(globals().get("MAP_AUTO_MIN_CLICK_RELEASE_SETTLE_SECONDS", 0.018))),
+        max(rel_settle, float(globals().get("MAP_AUTO_MIN_KEY_RELEASE_SETTLE_SECONDS", 0.012))),
+    )
+
+
 def move_mouse(x, y, force_hover=False):
     try:
         if not require_game_foreground():
@@ -274,10 +299,22 @@ def move_mouse(x, y, force_hover=False):
         x, y = int(x), int(y)
         if use_windows_api:
             # 光标已在目标格（误差 <= 2px）且未要求强制刷新悬停时免除冗余移动与悬停空等，避免每步重复白等 mouse_move_delay。
-            if not force_hover:
-                current_pos = get_cursor_pos_windows_api()
-                if current_pos and abs(current_pos[0] - x) <= 2 and abs(current_pos[1] - y) <= 2:
-                    return True
+            current_pos = get_cursor_pos_windows_api()
+            in_target_vicinity = bool(current_pos and abs(current_pos[0] - x) <= 2 and abs(current_pos[1] - y) <= 2)
+            if not force_hover and in_target_vicinity:
+                return True
+            if force_hover and in_target_vicinity:
+                # 光标已在目标格原位时，零位移 SetCursorPos/nudge 可能被 PoE 忽略；
+                # 在格内先微移 2px 再回中心，保证产生真实非零像素位移以重新触发 UI 悬停命中。
+                jiggle_x = x - 2 if x >= 2 else x + 2
+                if set_cursor_pos_windows_api(jiggle_x, y):
+                    nudge_fn = globals().get("nudge_mouse_hover")
+                    if callable(nudge_fn):
+                        try:
+                            nudge_fn(jiggle_x, y)
+                        except Exception:
+                            pass
+                    time.sleep(0.012)
             success = set_cursor_pos_windows_api(x, y)
             if success:
                 nudge_fn = globals().get("nudge_mouse_hover")
@@ -311,9 +348,13 @@ def click_mouse(button="left"):
         return False
     adaptive_ctrl = globals().get("_adaptive_hover_controller")
     if adaptive_ctrl is not None:
-        _, _, btn_hold, rel_settle = adaptive_ctrl.physical_timing_seconds(
-            MODIFIER_SETTLE_SECONDS, KEY_HOLD_SECONDS, BUTTON_HOLD_SECONDS, RELEASE_SETTLE_SECONDS
-        )
+        timing_fn = globals().get("_map_auto_physical_timings")
+        if callable(timing_fn):
+            _, _, btn_hold, rel_settle, _ = timing_fn(adaptive_ctrl)
+        else:
+            _, _, btn_hold, rel_settle = adaptive_ctrl.physical_timing_seconds(
+                MODIFIER_SETTLE_SECONDS, KEY_HOLD_SECONDS, BUTTON_HOLD_SECONDS, RELEASE_SETTLE_SECONDS
+            )
     else:
         btn_hold, rel_settle = BUTTON_HOLD_SECONDS, RELEASE_SETTLE_SECONDS
     if button == "left":
@@ -966,9 +1007,13 @@ def send_copy_command(before_seq=None, before_text="", result_timeout=None, allo
             return None
         adaptive_ctrl = globals().get("_adaptive_hover_controller")
         if adaptive_ctrl is not None:
-            mod_settle, key_hold, _, rel_settle = adaptive_ctrl.physical_timing_seconds(
-                MODIFIER_SETTLE_SECONDS, KEY_HOLD_SECONDS, BUTTON_HOLD_SECONDS, RELEASE_SETTLE_SECONDS
-            )
+            timing_fn = globals().get("_map_auto_physical_timings")
+            if callable(timing_fn):
+                mod_settle, key_hold, _, _, rel_settle = timing_fn(adaptive_ctrl)
+            else:
+                mod_settle, key_hold, _, rel_settle = adaptive_ctrl.physical_timing_seconds(
+                    MODIFIER_SETTLE_SECONDS, KEY_HOLD_SECONDS, BUTTON_HOLD_SECONDS, RELEASE_SETTLE_SECONDS
+                )
         else:
             mod_settle, key_hold, rel_settle = MODIFIER_SETTLE_SECONDS, KEY_HOLD_SECONDS, RELEASE_SETTLE_SECONDS
         keyboard_controller.press(Key.ctrl)
@@ -1342,6 +1387,26 @@ def fail_map_runtime(reason, code="MAP_PROCESSING_FAILED", configuration_issue_i
     play_error_sound()
     return False
 
+def clear_stuck_currency_cursor(x, y):
+    """在已校验的目标格上发送右键取消可能残留的光标通货，恢复 Ctrl+C 复制能力。
+
+    仅在刚对已确认目标（地图/裂隙石/契约蓝图）使用过通货且连续复制无响应时调用；
+    对这些目标物品本身右键无任何消耗或副作用，若有通货粘在光标上则会立即取消挂载。
+    """
+    if not is_running or not require_game_foreground():
+        return False
+    click_fn = globals().get("click_mouse")
+    if not callable(click_fn):
+        return False
+    if not move_mouse(x, y):
+        return False
+    print("  > [恢复] 连续复制无响应，尝试右键取消可能残留的光标通货并重新悬停")
+    if not click_fn("right"):
+        return False
+    settle = float(globals().get("RELEASE_SETTLE_SECONDS", 0.01) or 0.01)
+    time.sleep(max(0.03, settle))
+    return True
+
 def read_current_rolling_target(x, y, attempts=3, allow_unchanged_text=False, empty_on_copy_failure=False, verify_freshness=None, currencies_to_verify=None):
     operation_logger = globals().get("emit_crafting_operation")
     if operation_logger:
@@ -1354,6 +1419,8 @@ def read_current_rolling_target(x, y, attempts=3, allow_unchanged_text=False, em
     saw_unchanged = False
     last_dispatched = False
     last_copy_failed = False
+    saw_copy_failure = False
+    cursor_cleared_once = False
     for attempt in range(attempts):
         if not is_running:
             break
@@ -1366,6 +1433,13 @@ def read_current_rolling_target(x, y, attempts=3, allow_unchanged_text=False, em
                 _time_mod.sleep(retry_backoff)
                 if not is_running:
                     break
+            if attempt >= 2 and currencies_to_verify and not copied_any and not cursor_cleared_once:
+                cursor_cleared_once = True
+                clear_fn = globals().get("clear_stuck_currency_cursor")
+                if callable(clear_fn):
+                    clear_fn(x, y)
+                    if not is_running:
+                        break
             retry_timeout = max(0.18, 0.12 + 0.06 * attempt)
         # 同文本重发仅用于解析分发后的补发；复制未取得新文本时不得接受旧 tooltip。
         _prev_expected = globals().get("_clipboard_copy_expected_non_empty", True)
@@ -1416,6 +1490,10 @@ def read_current_rolling_target(x, y, attempts=3, allow_unchanged_text=False, em
                 last_error = f"当前{rolling_target_label()}汉化解析失败：{result.get('error')}"
                 break
             if not result.get("error") and item_matches_rolling_target(result):
+                if saw_copy_failure and currencies_to_verify:
+                    bump = globals().get("record_stale_copy_recheck_update")
+                    if callable(bump):
+                        bump()
                 if operation_logger:
                     operation_logger("confirmation", "read-current-item", "confirmed", summary=f"当前{rolling_target_label()}读取并解析成功")
                 return result
@@ -1429,11 +1507,16 @@ def read_current_rolling_target(x, y, attempts=3, allow_unchanged_text=False, em
         else:
             last_dispatched = False
             last_copy_failed = True
+            saw_copy_failure = True
             last_error = fatal_error_reason or "复制当前目标失败"
             last_error_code = ""
         if attempt + 1 < attempts and is_running:
             print(f"  > [重试] {last_error}，重新复制当前格（不重复使用通货）")
     if saw_unchanged and not copied_any:
+        if saw_copy_failure and currencies_to_verify:
+            bump = globals().get("record_stale_copy_recheck_update")
+            if callable(bump):
+                bump()
         # 文本未变化说明状态未推进：按无新信息处理，由调用方继续洗练
         if operation_logger:
             operation_logger("confirmation", "read-current-item", "confirmed", summary=f"当前{rolling_target_label()}状态未变化")
@@ -2007,16 +2090,21 @@ def process_single_map(initial_result, slot_x, slot_y):
             return _currency_failure_payload("使用重铸石失败", "MAP_REREAD_FAILED")
         settle_fn = globals().get("current_post_currency_settle_seconds")
         needed_settle = float(settle_fn()) if callable(settle_fn) else float(globals().get("POST_CURRENCY_SETTLE_MIN_SECONDS", 0.08))
-        # 下一步点金石会经历：移向点金石 + 右键点击 + 移回地图格，天然覆盖绝大部分服务端重铸回包时间。
+        # 下一步点金石会经历：移向点金石 + 右键点击 + 移回地图格，天然覆盖绝大部分服务端重铸回包时间，
+        # 但需预留帧派发余量（25ms），避免重铸左键尚未在游戏帧内结算就抢先点金导致通货粘在光标。
         adaptive_ctrl = globals().get("_adaptive_hover_controller")
         if adaptive_ctrl is not None:
             eff_move = float(adaptive_ctrl.move_delay_seconds())
-            _, _, eff_btn, eff_rel = adaptive_ctrl.physical_timing_seconds(
-                float(globals().get("MODIFIER_SETTLE_SECONDS", 0.02) or 0.0),
-                float(globals().get("KEY_HOLD_SECONDS", 0.015) or 0.0),
-                float(globals().get("BUTTON_HOLD_SECONDS", 0.015) or 0.0),
-                float(globals().get("RELEASE_SETTLE_SECONDS", 0.01) or 0.0),
-            )
+            timing_fn = globals().get("_map_auto_physical_timings")
+            if callable(timing_fn):
+                _, _, eff_btn, eff_rel, _ = timing_fn(adaptive_ctrl)
+            else:
+                _, _, eff_btn, eff_rel = adaptive_ctrl.physical_timing_seconds(
+                    float(globals().get("MODIFIER_SETTLE_SECONDS", 0.02) or 0.0),
+                    float(globals().get("KEY_HOLD_SECONDS", 0.015) or 0.0),
+                    float(globals().get("BUTTON_HOLD_SECONDS", 0.015) or 0.0),
+                    float(globals().get("RELEASE_SETTLE_SECONDS", 0.01) or 0.0),
+                )
             travel_overlap = 2.0 * eff_move + eff_btn + eff_rel
         else:
             travel_overlap = (
@@ -2024,7 +2112,9 @@ def process_single_map(initial_result, slot_x, slot_y):
                 + float(globals().get("BUTTON_HOLD_SECONDS", 0.015) or 0.0)
                 + float(globals().get("RELEASE_SETTLE_SECONDS", 0.01) or 0.0)
             )
-        extra_wait = max(0.0, needed_settle - travel_overlap)
+        frame_reserve = float(globals().get("SCOUR_FRAME_DISPATCH_RESERVE_SECONDS", 0.025))
+        effective_overlap = max(0.0, travel_overlap - frame_reserve)
+        extra_wait = max(0.0, round(needed_settle - effective_overlap, 6))
         if extra_wait > 0 and "time" in globals():
             time.sleep(extra_wait)
         if not apply_fn(target_alchemy_currency, slot_x, slot_y, wait_after_apply=True):

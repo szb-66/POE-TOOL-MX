@@ -2539,8 +2539,16 @@ def wait_for_clipboard_sequence_change(
                 paste_retries_left -= 1
                 sleep_fn(min(max(step, 0.004), remaining))
                 continue
+            if result is None:
+                # Windows EmptyClipboard() 会先于 SetClipboardData() 递增剪贴板序列号，
+                # 高频轮询若恰好读到空剪贴板窗口，必须继续等待至 deadline 而非立刻提前返回 None。
+                remaining = deadline - clock_fn()
+                if remaining <= 0:
+                    return None
+                sleep_fn(min(max(step, 0.004), remaining))
+                continue
             elapsed_ms = max(0.5, (clock_fn() - started) * 1000.0)
-            if result is not None and result != CLIPBOARD_TEXT_UNCHANGED and record_sample and adaptive_controller is not None:
+            if result != CLIPBOARD_TEXT_UNCHANGED and record_sample and adaptive_controller is not None:
                 adaptive_controller.record_copy_success(elapsed_ms, had_retry=had_retry)
             return result
         remaining = deadline - clock_fn()
