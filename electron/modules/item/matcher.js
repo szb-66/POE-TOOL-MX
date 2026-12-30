@@ -61,16 +61,64 @@ function candidateModifiers(itemInfo) {
   const candidates = structured.map((modifier) => ({
     name: String(modifier.name || ''),
     text: cleanEffectText(modifier.text || modifier.lines?.join('\n') || ''),
+    displayText: cleanEffectText(modifier.displayText || ''),
     aliases: [...(modifier.textAliases || []), ...(modifier.nameAliases || [])],
-    tier: Math.trunc(Number(modifier.tier)) || 0
+    tier: Math.trunc(Number(modifier.tier)) || 0,
+    displayOnly: false
   }))
-  const existingTexts = new Set(candidates.map((modifier) => modifier.text))
-  for (const text of [...(itemInfo.implicitMods ?? []), ...(itemInfo.explicitMods ?? []), ...(itemInfo.craftedMods ?? [])]) {
-    const normalized = cleanEffectText(text)
-    if (normalized && !existingTexts.has(normalized)) {
-      candidates.push({ name: '', text: normalized, aliases: [...(itemInfo.modTextAliases?.[text] ?? [])], tier: 0 })
-      existingTexts.add(normalized)
+  const byText = new Map()
+  for (const candidate of candidates) {
+    if (candidate.text && !byText.has(candidate.text)) byText.set(candidate.text, candidate)
+  }
+  const addFlatMods = (mods, displayMods = []) => {
+    const list = Array.isArray(mods) ? mods : []
+    const displayList = Array.isArray(displayMods) ? displayMods : []
+    for (let index = 0; index < list.length; index += 1) {
+      const text = list[index]
+      const normalized = cleanEffectText(text)
+      const displayNormalized = cleanEffectText(displayList[index] || '')
+      if (!normalized) continue
+      const existing = byText.get(normalized)
+      if (existing) {
+        if (!existing.displayText && displayNormalized) existing.displayText = displayNormalized
+        continue
+      }
+      const candidate = {
+        name: '',
+        text: normalized,
+        displayText: displayNormalized,
+        aliases: [...(itemInfo.modTextAliases?.[text] ?? [])],
+        tier: 0,
+        displayOnly: false
+      }
+      candidates.push(candidate)
+      byText.set(normalized, candidate)
     }
+  }
+  addFlatMods(itemInfo.implicitMods, itemInfo.displayImplicitMods)
+  addFlatMods(itemInfo.explicitMods, itemInfo.displayExplicitMods)
+  addFlatMods(itemInfo.craftedMods)
+
+  const coveredDisplayLines = new Set()
+  for (const candidate of candidates) {
+    if (!candidate.displayText) continue
+    coveredDisplayLines.add(candidate.displayText)
+    for (const line of candidate.displayText.split('\n')) {
+      if (line) coveredDisplayLines.add(line)
+    }
+  }
+  for (const displayMod of [...(itemInfo.displayImplicitMods ?? []), ...(itemInfo.displayExplicitMods ?? [])]) {
+    const displayNormalized = cleanEffectText(displayMod)
+    if (!displayNormalized || coveredDisplayLines.has(displayNormalized)) continue
+    candidates.push({
+      name: '',
+      text: '',
+      displayText: displayNormalized,
+      aliases: [],
+      tier: 0,
+      displayOnly: true
+    })
+    coveredDisplayLines.add(displayNormalized)
   }
   return candidates
 }
@@ -82,10 +130,14 @@ function matchCondition(conditionInput, candidates) {
     ? expandAffixPatternsForMatching(condition).map(effectPatternRegex)
     : []
   const candidate = candidates.find((modifier) => {
+    if (condition.kind === 'catalog' && modifier.displayOnly) return false
     const texts = patterns.length ? [modifier.text, ...(modifier.aliases ?? [])] : []
     const effectMatches = condition.kind === 'catalog'
       ? texts.some((text) => patterns.some((pattern) => pattern.test(text)))
-      : modifier.name.includes(condition.keyword) || modifier.text.includes(condition.keyword) || modifier.aliases?.some(value => value.includes(condition.keyword))
+      : modifier.name.includes(condition.keyword)
+        || modifier.text.includes(condition.keyword)
+        || Boolean(modifier.displayText && modifier.displayText.includes(condition.keyword))
+        || Boolean(modifier.aliases?.some(value => value.includes(condition.keyword)))
     if (!effectMatches) return false
     return condition.minTier === null || (modifier.tier > 0 && modifier.tier <= condition.minTier)
   })
@@ -165,7 +217,7 @@ export function matchAffixes(itemInfo, affixGroupsOrRequired, selectedAffixes, s
       : 0
     const matchedSelectedCount = selectedMatches.filter(Boolean).length
     const matchedTexts = [...new Set([...requiredMatches, ...selectedMatches].filter(Boolean)
-      .flatMap(({ candidate }) => [candidate.text, candidate.name]).filter(Boolean))]
+      .flatMap(({ candidate }) => [candidate.text || candidate.displayText, candidate.name]).filter(Boolean))]
     return {
       id: String(group.id || `affix_group_${index + 1}`),
       name: String(group.name || `组合 ${index + 1}`),

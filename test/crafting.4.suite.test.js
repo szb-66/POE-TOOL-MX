@@ -2036,6 +2036,196 @@ Travel to a Map of this tier or lower by using this in a personal Map Device. Ma
     )
   }
 })
+
+test('国际服洗魔力药剂多行词缀手打关键词命中 P1，且 catalog 与 displayText 边界零回归', () => {
+  const flaskEntries = [
+    signed({
+      kind: 'dat', table: 'baseitemtypes', id: 'FlaskMana12', field: 'Name',
+      en: 'Eternal Mana Flask', cn: '圣语魔力药剂', tw: '永恆魔力藥劑'
+    }),
+    signed({
+      kind: 'dat', table: 'mods', id: 'FlaskEffectNotRemovedOnFullMana1', field: 'Name',
+      en: 'Enduring', cn: '持久的', tw: '持久的'
+    }),
+    signed({
+      kind: 'stat', table: 'metadata/statdescriptions/stat_descriptions.csd',
+      id: 'local_flask_amount_to_recover_+%', field: 'variant:1',
+      en: '{0}% reduced Amount Recovered', cn: '回复量降低 {0}%', tw: '減少 {0}% 回復量',
+      stats: {
+        ids: ['local_flask_amount_to_recover_+%'],
+        variants: [
+          { condition: '1|#', handlers: '', placeholders: ['%', '{0}'] },
+          { condition: '#|-1', handlers: 'negate 1', placeholders: ['%', '{0}'] }
+        ]
+      }
+    }),
+    signed({
+      kind: 'stat', table: 'metadata/statdescriptions/stat_descriptions.csd',
+      id: 'local_flask_effect_not_removed_at_full_mana', field: 'variant:0',
+      en: 'Effect is not removed when Unreserved Mana is Filled\\nEffect does not Queue',
+      cn: '未保留的魔力充满时，效果不会消失\\n效果不会堆叠',
+      tw: '當未保留魔力滿時，效果不會被移除\\n效果不會列隊',
+      stats: {
+        ids: ['local_flask_effect_not_removed_at_full_mana'],
+        variants: [{ condition: '#', handlers: 'reminderstring ReminderTextFlaskNoQueue', placeholders: [] }]
+      }
+    })
+  ]
+  const runtime = new LocalizationRuntime({
+    serverId: 'international',
+    entries: () => flaskEntries,
+    revision: () => 'flask-enduring-fixture',
+    catalog: () => catalog
+  })
+
+  const flaskCn = [
+    '物品类别: 魔力药剂',
+    '稀 有 度: 魔法',
+    '持久的 圣语魔力药剂',
+    '--------',
+    '物品等级: 84',
+    '--------',
+    '{ 前缀属性 "持久的" (等阶：1) }',
+    '回复量降低 66%',
+    '未保留的魔力充满时，效果不会消失',
+    '效果不会堆叠'
+  ].join('\n')
+
+  const flaskTw = [
+    '物品種類: 魔力藥劑',
+    '稀 有 度: 魔法',
+    '持久的 永恆魔力藥劑',
+    '--------',
+    '物品等級: 84',
+    '--------',
+    '{ 前綴 "持久的" (階層：1) }',
+    '減少 66% 回復量',
+    '當未保留魔力滿時，效果不會被移除',
+    '效果不會列隊'
+  ].join('\n')
+
+  const flaskEn = [
+    'Item Class: Mana Flasks',
+    'Rarity: Magic',
+    'Enduring Eternal Mana Flask',
+    '--------',
+    'Item Level: 84',
+    '--------',
+    '{ Prefix Modifier "Enduring" (Tier: 1) }',
+    '66% reduced Amount Recovered',
+    'Effect is not removed when Unreserved Mana is Filled',
+    'Effect does not Queue'
+  ].join('\n')
+
+  const expectedCanonical = '66% reduced Amount Recovered\nEffect is not removed when Unreserved Mana is Filled\nEffect does not Queue'
+  for (const [label, source] of [['cn', flaskCn], ['tw', flaskTw], ['en', flaskEn]]) {
+    const parsed = runtime.parseItem(source, 'flask-enduring-fixture')
+    assert.equal(parsed.modifiers.length, 1, label)
+    assert.equal(parsed.modifiers[0].type, 'prefix', label)
+    assert.equal(parsed.modifiers[0].tier, 1, label)
+    assert.equal(parsed.modifiers[0].text, expectedCanonical, label)
+    assert.ok(
+      parsed.modifiers[0].textAliases.includes('回复量降低 66%\n未保留的魔力充满时，效果不会消失\n效果不会堆叠'),
+      `${label}: 多行 modifier.textAliases 应包含完整 3 行中文别名`
+    )
+    assert.ok(
+      parsed.modifiers[0].textAliases.every(alias => alias.split('\n').length === 3),
+      `${label}: 多行 modifier.textAliases 不得混入单行切片`
+    )
+    assert.ok(
+      parsed.modTextAliases['Effect does not Queue']?.includes('效果不会堆叠'),
+      `${label}: modTextAliases 应通过 fragmentOf 反查保留 效果不会堆叠`
+    )
+    assert.ok(
+      parsed.modTextAliases['Effect is not removed when Unreserved Mana is Filled']?.includes('未保留的魔力充满时，效果不会消失'),
+      `${label}: modTextAliases 应通过 fragmentOf 反查保留 未保留的魔力充满时，效果不会消失`
+    )
+
+    for (const keyword of ['不会堆叠', '未保留的魔力充满时', '效果不會列隊']) {
+      const result = matchAffixes(parsed, [{
+        id: 'enduring-kw',
+        name: '持久药剂',
+        requiredAffixes: [{ kind: 'keyword', keyword, minTier: 1 }],
+        selectedAffixes: []
+      }])
+      assert.equal(result.isMatch, true, `${label}: 手打关键词 ${keyword} (P1) 应命中`)
+    }
+
+    // 完整 3 行 catalog 条件精确命中
+    const fullCatalogMatch = matchAffixes(parsed, [{
+      id: 'enduring-cat',
+      name: '持久目录',
+      requiredAffixes: [{
+        kind: 'catalog',
+        effectPattern: '回复量降低 #%\n未保留的魔力充满时，效果不会消失\n效果不会堆叠',
+        minTier: 1
+      }],
+      selectedAffixes: []
+    }])
+    assert.equal(fullCatalogMatch.isMatch, true, `${label}: 完整 3 行 catalog 应命中`)
+
+    // 单行 catalog 条件（带 minTier 或仅匹配 1 行）不得误命中 3 行复合词缀
+    const singleLineCatalogCn = matchAffixes(parsed, [{
+      id: 'single-cat-cn',
+      name: '单行目录中文',
+      requiredAffixes: [{ kind: 'catalog', effectPattern: '回复量降低 #%', minTier: 1 }],
+      selectedAffixes: []
+    }])
+    assert.equal(singleLineCatalogCn.isMatch, false, `${label}: 单行中文 catalog (minTier: 1) 不得误命中 3 行复合 P1`)
+    const singleLineCatalogEn = matchAffixes(parsed, [{
+      id: 'single-cat-en',
+      name: '单行目录英文',
+      requiredAffixes: [{ kind: 'catalog', effectPattern: '#% reduced Amount Recovered', minTier: 1 }],
+      selectedAffixes: []
+    }])
+    assert.equal(singleLineCatalogEn.isMatch, false, `${label}: 单行英文 catalog (minTier: 1) 不得误命中 3 行复合 P1`)
+  }
+
+  // displayText / displayExplicitMods / displayImplicitMods 仅参与 keyword 匹配，绝不污染 catalog 匹配
+  const displayOnlyItem = {
+    implicitMods: ['+10 to Maximum Life'],
+    displayImplicitMods: ['固定展示基底词缀'],
+    explicitMods: ['Effect does not Queue'],
+    displayExplicitMods: ['展示显性不会堆叠'],
+    modifiers: [{
+      type: 'prefix',
+      name: 'Enduring',
+      tier: 1,
+      text: expectedCanonical,
+      displayText: '回复量降低 66%\n未保留的魔力充满时，效果不会消失\n效果不会堆叠',
+      textAliases: [],
+      nameAliases: []
+    }],
+    modTextAliases: {}
+  }
+  assert.equal(
+    matchAffixes(displayOnlyItem, [{ requiredAffixes: [{ kind: 'keyword', keyword: '不会堆叠', minTier: 1 }] }]).isMatch,
+    true,
+    'keyword 应读取 modifier.displayText 并通过 minTier 校验'
+  )
+  assert.equal(
+    matchAffixes(displayOnlyItem, [{ requiredAffixes: [{ kind: 'keyword', keyword: '展示显性不会堆叠' }] }]).isMatch,
+    true,
+    'keyword 应读取 displayExplicitMods'
+  )
+  assert.equal(
+    matchAffixes(displayOnlyItem, [{ requiredAffixes: [{ kind: 'keyword', keyword: '固定展示基底词缀' }] }]).isMatch,
+    true,
+    'keyword 应读取 displayImplicitMods'
+  )
+  assert.equal(
+    matchAffixes(
+      {
+        modifiers: [{ type: 'prefix', name: 'Test', tier: 1, text: 'Some Other Effect', displayText: '+99 最大生命', textAliases: [] }],
+        displayExplicitMods: ['+99 最大生命'],
+        displayImplicitMods: ['+99 最大生命']
+      },
+      [{ requiredAffixes: [{ kind: 'catalog', effectPattern: '+# 最大生命', minTier: 1 }] }]
+    ).isMatch,
+    false,
+    'catalog 严格匹配不得读取 displayText / displayExplicitMods / displayImplicitMods'
+  )
+})
 })()
 
 // === Merged from mirageCrafting.test.js ===

@@ -227,6 +227,50 @@ test('英文普通复制文本仅凭可信官方身份保留秽生名称和状�
   assert.equal(model.stateFilters.mutated, 'true')
   assert.equal(searches[0].query.filters.misc_filters.filters.mutated.option, 'true')
 })
+
+test('多行 stat 的 fragmentOf 单行别名反查保留中文别名，且主翻译链路与歧义防护零回归', () => {
+  const flaskEntries = JSON.parse(readFileSync(new URL('./fixtures/flask-affix-suggestion-entries.json', import.meta.url), 'utf8'))
+  const flaskDict = createLocalizationDictionary(flaskEntries)
+
+  // 别名反查放宽 fragmentOf 上下文门槛，返回单行中文别名
+  const queueAliases = flaskDict.aliasesFor('Effect does not Queue')
+  assert.ok(queueAliases.includes('效果不会堆叠'), `缺少简体别名：${JSON.stringify(queueAliases)}`)
+  assert.ok(queueAliases.includes('效果不會列隊'), `缺少繁体别名：${JSON.stringify(queueAliases)}`)
+  const manaFullAliases = flaskDict.aliasesFor('Effect is not removed when Unreserved Mana is Filled')
+  assert.ok(manaFullAliases.includes('未保留的魔力充满时，效果不会消失'), `缺少简体别名：${JSON.stringify(manaFullAliases)}`)
+
+  // 主翻译链路 translate()/toEnglish() 绝不放宽 fragmentApplies 上下文约束
+  assert.equal(flaskDict.toEnglish('效果不会堆叠'), '效果不会堆叠')
+  assert.throws(() => flaskDict.toEnglish('效果不会堆叠', { strict: true }), error => error.code === 'LOCALIZATION_UNRESOLVED')
+
+  // 真实歧义 fixture：独立单行词缀与多行地图词缀 fragment 共享相同繁体译文
+  const durationEntries = JSON.parse(readFileSync(new URL('./fixtures/crafting-duration-fragments.json', import.meta.url), 'utf8'))
+  const durationDict = createLocalizationDictionary(durationEntries)
+  assert.equal(durationDict.toEnglish('減少 10% 持續時間'), '10% reduced Duration')
+  const standaloneAliases = durationDict.aliasesFor('10% reduced Duration')
+  assert.ok(standaloneAliases.includes('減少 10% 持續時間'))
+  assert.ok(standaloneAliases.includes('生效时间缩短 10%'))
+  const fragmentAliases = durationDict.aliasesFor('have 10% reduced duration')
+  assert.ok(fragmentAliases.includes('持续时间缩短 10%'), '无冲突的 fragment 简体译文应可反查')
+  assert.ok(!fragmentAliases.includes('減少 10% 持續時間'), '已归属独立非 fragment 的繁体译文不得被孤立 fragment 抢占')
+
+  // 多个不同多行 stat 的 fragment 共享同一中文片段时，别名反查仍拒绝歧义
+  const signed = entry => ({ ...entry, sourceHash: createHash('sha256').update(String(entry.en)).digest('hex') })
+  const ambiguousFragmentDict = createLocalizationDictionary([
+    signed({
+      kind: 'stat', table: 'metadata/statdescriptions/stat_descriptions.csd',
+      id: 'ambiguous_fragment_a', field: 'variant:0',
+      en: 'First Line A\\nShared Fragment A', cn: '首行甲\\n歧义共享片段'
+    }),
+    signed({
+      kind: 'stat', table: 'metadata/statdescriptions/stat_descriptions.csd',
+      id: 'ambiguous_fragment_b', field: 'variant:0',
+      en: 'First Line B\\nShared Fragment B', cn: '首行乙\\n歧义共享片段'
+    })
+  ])
+  assert.ok(!ambiguousFragmentDict.aliasesFor('Shared Fragment A').includes('歧义共享片段'))
+  assert.ok(!ambiguousFragmentDict.aliasesFor('Shared Fragment B').includes('歧义共享片段'))
+})
 })()
 
 // === Merged from marketCompatibility.test.js ===

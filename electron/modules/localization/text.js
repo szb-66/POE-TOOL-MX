@@ -749,9 +749,9 @@ export function createLocalizationDictionary(entries = []) {
     isItemStat: isPrimaryItemStatEntry
   })
   const approximateStats = () => approximateIndex
-  function translate(value, tables = null, identities = null, selectCandidate = null, allowEntry = () => true, context = null, { preferItemStats = false, approximate = false, approximateBudget = null } = {}) {
+  function translate(value, tables = null, identities = null, selectCandidate = null, allowEntry = () => true, context = null, { preferItemStats = false, approximate = false, approximateBudget = null, allowFragmentWithoutContext = false } = {}) {
     const text = compact(displayText(value))
-    const applicable = entry => fragmentApplies(entry, context) && allowEntry(entry) && (!tables || tables.includes(String(entry.table).replace(/^.*[/\\]/, '').replace(/\.[^.]+$/, '').toLowerCase())) && statVariantApplies(entry) !== false
+    const applicable = entry => (entry.fragmentOf ? (context ? fragmentApplies(entry, context) : allowFragmentWithoutContext) : true) && allowEntry(entry) && (!tables || tables.includes(String(entry.table).replace(/^.*[/\\]/, '').replace(/\.[^.]+$/, '').toLowerCase())) && statVariantApplies(entry) !== false
     const collect = (query) => {
       const contextual = new Set()
       const candidates = new Set()
@@ -764,7 +764,7 @@ export function createLocalizationDictionary(entries = []) {
         if (hasDirect) directCandidates.add(en)
         if (!candidateEntries.has(en)) candidateEntries.set(en, [])
         candidateEntries.get(en).push(...entries)
-        if (entries.some(entry => entry.fragmentOf)) contextual.add(en)
+        if (context && entries.some(entry => entry.fragmentOf)) contextual.add(en)
       }
       for (const [en, bucket] of aliases.get(query) || []) {
         const matching = bucket.entries.filter(applicable)
@@ -961,7 +961,27 @@ export function createLocalizationDictionary(entries = []) {
         const family = abstractRows.get(target) || []
         return candidates.has(target) && [...candidates].every(candidate => candidate === target || (abstractRows.get(candidate) || []).some(entry => family.some(other => sameStatPluralFamily(entry, other))))
       }
-      try { return compact(translate(alias, null, null, resolveStatAmbiguity)) === text } catch { return false }
+      try {
+        const normalizedAlias = compact(displayText(alias))
+        const translated = compact(translate(alias, null, null, resolveStatAmbiguity))
+        if (translated === text) return true
+        // 仅在非 fragment 主翻译未命中时，对多行 stat 拆出的 fragmentOf 单行条目做别名反查，
+        // 绝不放宽主翻译链路 translate() 的上下文防歧义约束。
+        if (translated === normalizedAlias) {
+          return compact(translate(
+            alias,
+            null,
+            null,
+            resolveStatAmbiguity,
+            entry => Boolean(entry.fragmentOf),
+            null,
+            { allowFragmentWithoutContext: true }
+          )) === text
+        }
+        return false
+      } catch {
+        return false
+      }
     })
     if (preferClientOnly && !filtered.some(alias => cjk.test(alias))) {
       return computeAliasesFor(value, resolveStatAmbiguity, { preferClientOnly: false })

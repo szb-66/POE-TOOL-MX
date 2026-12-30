@@ -82,6 +82,35 @@ const statTypeForModifier = modifier => {
   if (kind.includes('implicit')) return 'implicit'
   return 'explicit'
 }
+const MAX_MULTILINE_ALIAS_COMBINATIONS = 16
+const MAX_MULTILINE_CHUNK_LINES = 6
+
+function combineMultilineAliases(segments, maxResults = MAX_MULTILINE_ALIAS_COMBINATIONS) {
+  let total = 1
+  for (const options of segments) {
+    total *= options.length
+    if (total > maxResults) break
+  }
+  if (total <= maxResults) {
+    let combined = ['']
+    for (const options of segments) {
+      const next = []
+      for (const prefix of combined) {
+        for (const option of options) {
+          next.push(prefix ? `${prefix}\n${option}` : option)
+        }
+      }
+      combined = next
+    }
+    return [...new Set(combined)]
+  }
+  const maxLen = Math.max(...segments.map(options => options.length))
+  const combined = []
+  for (let index = 0; index < maxLen && combined.length < maxResults; index += 1) {
+    combined.push(segments.map(options => options[Math.min(index, options.length - 1)]).join('\n'))
+  }
+  return [...new Set(combined)]
+}
 
 // Providers must come from LocalizationService: downloaded candidates are never runtime mappings.
 function resolveStatusThirdPartySignals(status) {
@@ -561,8 +590,42 @@ export class LocalizationRuntime {
         text,
         resolveStatAmbiguity ? { resolveStatAmbiguity: candidates => resolveStatAmbiguity(candidates, { type }) } : {}
       )
+      const aliasesForModifier = (text, type) => {
+        const baseAliases = aliasesForType(text, type)
+        if (!String(text || '').includes('\n') || baseAliases.some(value => CJK_RE.test(value))) {
+          return baseAliases
+        }
+        const lines = String(text).split(/\r?\n/).map(line => line.trim()).filter(Boolean)
+        if (lines.length < 2) return baseAliases
+        const segments = []
+        let anyLocalized = false
+        let start = 0
+        while (start < lines.length) {
+          let matched = null
+          const maxEnd = Math.min(lines.length, start + MAX_MULTILINE_CHUNK_LINES)
+          for (let end = maxEnd; end > start; end -= 1) {
+            if (start === 0 && end === lines.length) continue
+            const chunk = lines.slice(start, end).join('\n')
+            const cjkAliases = aliasesForType(chunk, type).filter(value => CJK_RE.test(value))
+            if (cjkAliases.length) {
+              matched = { end, options: [...new Set(cjkAliases)] }
+              break
+            }
+          }
+          if (matched) {
+            segments.push(matched.options)
+            anyLocalized = true
+            start = matched.end
+          } else {
+            segments.push([lines[start]])
+            start += 1
+          }
+        }
+        if (!anyLocalized) return baseAliases
+        return [...new Set([...baseAliases, ...combineMultilineAliases(segments)])]
+      }
       for (const modifier of item.modifiers || []) {
-        modifier.textAliases = aliasesForType(modifier.text, statTypeForModifier(modifier))
+        modifier.textAliases = aliasesForModifier(modifier.text, statTypeForModifier(modifier))
         const originalName = modifier.name
         try {
           modifier.name = this.dictionary.toEnglish(modifier.name)
