@@ -17,6 +17,7 @@ import {
   createEmptyPobAdvisorPatchSnapshot,
   sanitizePobAdvisorPatchSnapshot
 } from '../../../shared/pobAdvisorPatchRules.js'
+import { compareSemverLoose } from '../../../shared/semver.js'
 import * as defaultBuiltinEngine from './engineEntry.js'
 import defaultBuiltinMeta from './builtinMeta.json' with { type: 'json' }
 import { loadSandboxedAnalysisEngine, runEngineSmokeCheck } from './sandbox.js'
@@ -100,23 +101,8 @@ function normalizeBaseUrl(raw) {
   return (value || DEFAULT_BASE_URL).replace(/\/+$/, '')
 }
 
-function parseSemverParts(version) {
-  const core = String(version || '').trim().replace(/^v/i, '').split(/[-+]/)[0]
-  return core.split('.').map((part) => {
-    const num = Number.parseInt(part, 10)
-    return Number.isFinite(num) ? num : 0
-  })
-}
-
 export function compareAppVersions(left, right) {
-  const a = parseSemverParts(left)
-  const b = parseSemverParts(right)
-  const len = Math.max(a.length, b.length, 3)
-  for (let i = 0; i < len; i += 1) {
-    const diff = (a[i] || 0) - (b[i] || 0)
-    if (diff !== 0) return diff > 0 ? 1 : -1
-  }
-  return 0
+  return compareSemverLoose(left, right)
 }
 
 function writeFileAtomicSync(targetPath, data) {

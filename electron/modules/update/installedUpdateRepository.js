@@ -1,14 +1,14 @@
 import fs from 'node:fs/promises'
 import path from 'node:path'
+import { isValidSemver } from '../../../shared/semver.js'
 
 const RECORD_FILE_NAME = 'pending-installed-update.json'
 const MAX_RELEASE_NOTES_LENGTH = 50_000
-const STABLE_VERSION_PATTERN = /^\d+\.\d+\.\d+$/
 
 function normalizeRecord(input) {
   const targetVersion = String(input?.targetVersion || '').trim()
   const releaseNotes = String(input?.releaseNotes || '').trim()
-  if (!STABLE_VERSION_PATTERN.test(targetVersion)) throw new Error('更新记录版本无效')
+  if (!isValidSemver(targetVersion) || targetVersion.includes('+')) throw new Error('更新记录版本无效')
   if (!releaseNotes || releaseNotes.length > MAX_RELEASE_NOTES_LENGTH) throw new Error('更新记录内容无效')
   return { targetVersion, releaseNotes }
 }

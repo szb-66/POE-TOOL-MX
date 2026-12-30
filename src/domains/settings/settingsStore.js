@@ -72,11 +72,14 @@ import {
   validateGameWindowTitles
 } from '../../../shared/gameWindowTitles.js'
 import {
+  normalizeUpdateChannel,
   normalizeUpdateMode,
   normalizeUpdateSource,
+  resolveDefaultUpdateChannel,
   UPDATE_MODE_MANUAL,
   UPDATE_SOURCE_CNB
 } from '@/utils/applicationUpdate'
+import packageConfig from '../../../package.json'
 import { useFeatureModulesStore } from '@/stores/featureModules'
 import { enableFeatureModule } from '@/features/featureRuntime'
 import {
@@ -173,8 +176,10 @@ export const useSettingsStore = defineStore('settings', () => {
   const dpiSource = computed(() => effectiveDpi.value.source)
   const debugMode = ref(false)
   const batchScanConfirmationSuppressed = ref(false)
+  const defaultUpdateChannel = resolveDefaultUpdateChannel(packageConfig.version)
   const updateMode = ref(UPDATE_MODE_MANUAL)
   const updateSource = ref(UPDATE_SOURCE_CNB)
+  const updateChannel = ref(defaultUpdateChannel)
   const windowCloseBehavior = ref(WINDOW_CLOSE_BEHAVIOR_EXIT)
   const windowClosePromptSuppressed = ref(false)
 
@@ -749,6 +754,7 @@ export const useSettingsStore = defineStore('settings', () => {
         batchScanConfirmationSuppressed: batchScanConfirmationSuppressed.value,
         updateMode: updateMode.value,
         updateSource: updateSource.value,
+        updateChannel: updateChannel.value,
         windowCloseBehavior: windowCloseBehavior.value,
         windowClosePromptSuppressed: windowClosePromptSuppressed.value,
         overlaySettings: overlaySettings.value,
@@ -849,6 +855,7 @@ export const useSettingsStore = defineStore('settings', () => {
         batchScanConfirmationSuppressed.value = data.batchScanConfirmationSuppressed === true
         updateMode.value = normalizeUpdateMode(data.updateMode)
         updateSource.value = normalizeUpdateSource(data.updateSource)
+        updateChannel.value = normalizeUpdateChannel(data.updateChannel, defaultUpdateChannel)
         windowCloseBehavior.value = normalizeWindowCloseBehavior(data.windowCloseBehavior)
         windowClosePromptSuppressed.value = data.windowClosePromptSuppressed === true
         if (data.overlaySettings) {
@@ -990,6 +997,7 @@ export const useSettingsStore = defineStore('settings', () => {
     batchScanConfirmationSuppressed.value = false
     updateMode.value = UPDATE_MODE_MANUAL
     updateSource.value = UPDATE_SOURCE_CNB
+    updateChannel.value = defaultUpdateChannel
     windowCloseBehavior.value = WINDOW_CLOSE_BEHAVIOR_EXIT
     windowClosePromptSuppressed.value = false
     overlaySettings.value = { ...defaultOverlaySettings }
@@ -1040,7 +1048,7 @@ export const useSettingsStore = defineStore('settings', () => {
       overrides: overlayFontScaleOverrides.value
     }))?.catch(warnResetSync('悬浮窗字号'))
     electronApi.window.setDevToolsVisible(false)
-    electronApi.update.configure({ mode: updateMode.value, source: updateSource.value }).catch(warnResetSync('更新配置'))
+    electronApi.update.configure({ mode: updateMode.value, source: updateSource.value, channel: updateChannel.value }).catch(warnResetSync('更新配置'))
     electronApi.window.setCloseBehavior({
       behavior: windowCloseBehavior.value,
       promptSuppressed: windowClosePromptSuppressed.value
@@ -1063,7 +1071,7 @@ export const useSettingsStore = defineStore('settings', () => {
     updateMode.value = normalizeUpdateMode(mode)
     saveSettings()
     try {
-      const state = await electronApi.update.configure({ mode: updateMode.value, source: updateSource.value })
+      const state = await electronApi.update.configure({ mode: updateMode.value, source: updateSource.value, channel: updateChannel.value })
       return { success: true, state }
     } catch (error) {
       updateMode.value = previous
@@ -1077,12 +1085,26 @@ export const useSettingsStore = defineStore('settings', () => {
     updateSource.value = normalizeUpdateSource(source)
     saveSettings()
     try {
-      const state = await electronApi.update.configure({ mode: updateMode.value, source: updateSource.value })
+      const state = await electronApi.update.configure({ mode: updateMode.value, source: updateSource.value, channel: updateChannel.value })
       return { success: true, state }
     } catch (error) {
       updateSource.value = previous
       saveSettings()
       return { success: false, error: error?.message || '更新来源同步失败' }
+    }
+  }
+
+  async function updateApplicationUpdateChannel(channel) {
+    const previous = updateChannel.value
+    updateChannel.value = normalizeUpdateChannel(channel, defaultUpdateChannel)
+    saveSettings()
+    try {
+      const state = await electronApi.update.configure({ mode: updateMode.value, source: updateSource.value, channel: updateChannel.value })
+      return { success: true, state }
+    } catch (error) {
+      updateChannel.value = previous
+      saveSettings()
+      return { success: false, error: error?.message || '更新通道同步失败' }
     }
   }
 
@@ -1164,6 +1186,7 @@ export const useSettingsStore = defineStore('settings', () => {
     batchScanConfirmationSuppressed,
     updateMode,
     updateSource,
+    updateChannel,
     windowCloseBehavior,
     windowClosePromptSuppressed,
     overlaySettings,
@@ -1212,6 +1235,7 @@ export const useSettingsStore = defineStore('settings', () => {
     updateBatchScanConfirmationSuppressed,
     updateApplicationUpdateMode,
     updateApplicationUpdateSource,
+    updateApplicationUpdateChannel,
     updateWindowCloseBehavior,
     rememberWindowCloseChoice,
     updateOverlaySettings,

@@ -192,7 +192,11 @@ async function startMainRuntime({ router }) {
   const updateReady = (async () => {
     let updateConfigured = false
     try {
-      await electronApi.update.configure({ mode: settingsStore.updateMode, source: settingsStore.updateSource })
+      await electronApi.update.configure({
+        mode: settingsStore.updateMode,
+        source: settingsStore.updateSource,
+        channel: settingsStore.updateChannel
+      })
       updateConfigured = true
     } catch (error) {
       warnings.push({ name: 'application-update-configure', error: String(error?.message || error) })

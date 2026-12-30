@@ -1,5 +1,5 @@
 import { ipcMain } from 'electron'
-import { UPDATE_MODES, UPDATE_SOURCES } from '../update/service.js'
+import { UPDATE_CHANNELS, UPDATE_MODES, UPDATE_SOURCES } from '../update/service.js'
 
 function assertMainWindowSender(event, getMainWindow) {
   const mainWindow = getMainWindow()
@@ -18,7 +18,14 @@ export function registerApplicationUpdateHandlers(service, getMainWindow) {
   ipcMain.handle('update-configure', guarded((input = {}) => {
     if (!UPDATE_MODES.has(input?.mode)) throw new Error('不支持的更新模式')
     if (!UPDATE_SOURCES.has(input?.source)) throw new Error('不支持的更新来源')
-    return service.configure({ mode: input.mode, source: input.source })
+    if (input?.channel !== undefined && !UPDATE_CHANNELS.has(input.channel)) {
+      throw new Error('不支持的更新通道')
+    }
+    return service.configure({
+      mode: input.mode,
+      source: input.source,
+      ...(input?.channel !== undefined ? { channel: input.channel } : {})
+    })
   }))
   ipcMain.handle('update-check', guarded((input = {}) => {
     const trigger = input?.trigger === 'startup' ? 'startup' : 'manual'

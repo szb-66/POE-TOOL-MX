@@ -1,5 +1,6 @@
 import { EventEmitter } from 'node:events'
 import { runStrictCleanup } from '../lifecycle/strictCleanup.js'
+import { compareSemver, isPrereleaseVersion, parseSemver } from '../../../shared/semver.js'
 
 export const UPDATE_MODE_MANUAL = 'manual'
 export const UPDATE_MODE_AUTOMATIC = 'automatic'
@@ -7,11 +8,25 @@ export const UPDATE_MODES = new Set([UPDATE_MODE_MANUAL, UPDATE_MODE_AUTOMATIC])
 export const UPDATE_SOURCE_CNB = 'cnb'
 export const UPDATE_SOURCE_GITHUB = 'github'
 export const UPDATE_SOURCES = new Set([UPDATE_SOURCE_CNB, UPDATE_SOURCE_GITHUB])
+export const UPDATE_CHANNEL_STABLE = 'stable'
+export const UPDATE_CHANNEL_BETA = 'beta'
+export const UPDATE_CHANNELS = new Set([UPDATE_CHANNEL_STABLE, UPDATE_CHANNEL_BETA])
 
-const UPDATE_SOURCE_URLS = {
-  [UPDATE_SOURCE_CNB]: 'https://cnb.cool/Auto-Tool-MX/POE-TOOL-MX/-/releases/latest/download',
-  [UPDATE_SOURCE_GITHUB]: 'https://github.com/szb-66/POE-TOOL-MX/releases/latest/download'
-}
+const UPDATE_SOURCE_URLS = Object.freeze({
+  [UPDATE_CHANNEL_STABLE]: Object.freeze({
+    [UPDATE_SOURCE_CNB]: 'https://cnb.cool/Auto-Tool-MX/POE-TOOL-MX/-/releases/latest/download',
+    [UPDATE_SOURCE_GITHUB]: 'https://github.com/szb-66/POE-TOOL-MX/releases/latest/download'
+  }),
+  [UPDATE_CHANNEL_BETA]: Object.freeze({
+    [UPDATE_SOURCE_CNB]: 'https://cnb.cool/Auto-Tool-MX/POE-TOOL-MX/-/releases/download/beta',
+    [UPDATE_SOURCE_GITHUB]: 'https://github.com/szb-66/POE-TOOL-MX/releases/download/beta'
+  })
+})
+
+const UPDATER_CHANNEL_NAMES = Object.freeze({
+  [UPDATE_CHANNEL_STABLE]: 'latest',
+  [UPDATE_CHANNEL_BETA]: 'beta'
+})
 
 export const DEFAULT_CHECK_INTERVAL_MS = 2 * 60 * 60 * 1000
 export const DEFAULT_CHECK_JITTER_MS = 10 * 60 * 1000
@@ -24,6 +39,8 @@ export const UPDATE_CHECK_NO_CACHE_HEADERS = Object.freeze({
 
 const EMPTY_UPDATE_INFO = Object.freeze({
   availableVersion: '',
+  availableChannel: '',
+  availableIsPrerelease: false,
   releaseName: '',
   releaseDate: '',
   releaseNotes: ''
@@ -37,22 +54,52 @@ function normalizedSource(source) {
   return source === UPDATE_SOURCE_GITHUB ? UPDATE_SOURCE_GITHUB : UPDATE_SOURCE_CNB
 }
 
-function versionParts(version) {
-  const match = String(version || '').match(/^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?$/)
-  if (!match) return null
-  return { numbers: match.slice(1, 4).map(Number), prerelease: match[4] || '' }
+export function defaultUpdateChannelForVersion(version) {
+  return isPrereleaseVersion(version) ? UPDATE_CHANNEL_BETA : UPDATE_CHANNEL_STABLE
+}
+
+function normalizedChannel(channel, fallback = UPDATE_CHANNEL_STABLE) {
+  if (channel === UPDATE_CHANNEL_BETA) return UPDATE_CHANNEL_BETA
+  if (channel === UPDATE_CHANNEL_STABLE) return UPDATE_CHANNEL_STABLE
+  return fallback === UPDATE_CHANNEL_BETA ? UPDATE_CHANNEL_BETA : UPDATE_CHANNEL_STABLE
+}
+
+export function resolveUpdateFeedConfig(source, channel = UPDATE_CHANNEL_STABLE) {
+  const resolvedSource = normalizedSource(source)
+  const resolvedChannel = normalizedChannel(channel, UPDATE_CHANNEL_STABLE)
+  return {
+    source: resolvedSource,
+    channel: resolvedChannel,
+    url: UPDATE_SOURCE_URLS[resolvedChannel][resolvedSource],
+    updaterChannel: UPDATER_CHANNEL_NAMES[resolvedChannel]
+  }
 }
 
 export function isStableNewerVersion(candidate, current) {
-  const next = versionParts(candidate)
-  const installed = versionParts(current)
-  if (!next || !installed || next.prerelease) return false
-  for (let index = 0; index < 3; index += 1) {
-    if (next.numbers[index] !== installed.numbers[index]) {
-      return next.numbers[index] > installed.numbers[index]
-    }
+  const next = parseSemver(candidate)
+  const installed = parseSemver(current)
+  if (!next || !installed || next.prerelease.length > 0) return false
+  const compared = compareSemver(candidate, current)
+  return compared !== null && compared > 0
+}
+
+export function isChannelNewerVersion(candidate, current, channel = UPDATE_CHANNEL_STABLE) {
+  if (channel === UPDATE_CHANNEL_STABLE) {
+    return isStableNewerVersion(candidate, current)
   }
-  return false
+  const next = parseSemver(candidate)
+  const installed = parseSemver(current)
+  if (!next || !installed) return false
+  const compared = compareSemver(candidate, current)
+  return compared !== null && compared > 0
+}
+
+export function isBetaChannelNotFoundError(error) {
+  if (!error) return false
+  if (error.code === 'ERR_UPDATER_CHANNEL_FILE_NOT_FOUND') return true
+  if (Number(error.statusCode) === 404 || Number(error.status) === 404) return true
+  const text = String(error.message || error || '')
+  return /ERR_UPDATER_CHANNEL_FILE_NOT_FOUND|Cannot find channel\s+["']?beta\.yml["']?|HttpError:\s*404\b|\b404\b/i.test(text)
 }
 
 export function normalizeReleaseNotes(notes) {
@@ -77,9 +124,18 @@ export function sanitizeUpdateError(error) {
   return message.slice(0, 240) || '更新操作失败'
 }
 
-function updateInfo(info = {}) {
+function updateInfo(info = {}, feedChannel = '') {
+  const availableVersion = String(info.version || '')
+  const availableIsPrerelease = isPrereleaseVersion(availableVersion)
+  const availableChannel = availableVersion
+    ? (feedChannel === UPDATE_CHANNEL_BETA || feedChannel === UPDATE_CHANNEL_STABLE
+      ? feedChannel
+      : (availableIsPrerelease ? UPDATE_CHANNEL_BETA : UPDATE_CHANNEL_STABLE))
+    : ''
   return {
-    availableVersion: String(info.version || ''),
+    availableVersion,
+    availableChannel,
+    availableIsPrerelease,
     releaseName: String(info.releaseName || ''),
     releaseDate: String(info.releaseDate || ''),
     releaseNotes: normalizeReleaseNotes(info.releaseNotes)
@@ -135,52 +191,86 @@ export class ApplicationUpdateService extends EventEmitter {
     this.operation = null
     this.inFlightCheckPromise = null
     this.activeCheckContext = null
+    this.activeProbe = null
     this.lastCheckedAt = 0
     this.installing = false
     this.downloadReady = false
     this.disposed = false
     this.windowDetacher = null
     this.powerMonitorDetacher = null
+    this.feedConfigured = false
+    this.activeFeedSource = UPDATE_SOURCE_CNB
+    this.defaultChannel = defaultUpdateChannelForVersion(currentVersion)
+    this.activeFeedChannel = this.defaultChannel
+    this.selectedUpdateFeedChannel = null
     this.state = {
       mode: UPDATE_MODE_MANUAL,
       source: UPDATE_SOURCE_CNB,
+      channel: this.defaultChannel,
       currentVersion: String(currentVersion || ''),
+      currentIsPrerelease: isPrereleaseVersion(currentVersion),
       status: 'idle',
-      availableVersion: '',
-      releaseName: '',
-      releaseDate: '',
-      releaseNotes: '',
+      ...EMPTY_UPDATE_INFO,
       progress: null,
       error: '',
       supported: Boolean(isPackaged),
       installedUpdate: installedUpdate || null
     }
 
-    // 铁律：运行期与启动自动检查仅提示新版本，绝不后台自动下载或退出自动安装。
+    // 铁律：运行期与启动自动检查仅提示新版本，绝不后台自动下载、退出自动安装或自动降级。
     this.updater.autoDownload = false
     this.updater.autoInstallOnAppQuit = false
     this.updater.allowDowngrade = false
-    this.updater.allowPrerelease = false
+    this.updater.allowPrerelease = this.defaultChannel === UPDATE_CHANNEL_BETA
     this.bindUpdaterEvents()
+  }
+
+  applyUpdaterFeed(source, feedChannel) {
+    const feed = resolveUpdateFeedConfig(source, feedChannel)
+    this.updater.setFeedURL({ provider: 'generic', url: feed.url })
+    this.updater.channel = feed.updaterChannel
+    // electron-updater 的 channel setter 会偷偷将 allowDowngrade 置为 true，必须立即显式复位为 false。
+    this.updater.allowDowngrade = false
+    this.updater.allowPrerelease = feed.channel === UPDATE_CHANNEL_BETA
+    this.updater.autoDownload = false
+    this.updater.autoInstallOnAppQuit = false
+    this.activeFeedSource = feed.source
+    this.activeFeedChannel = feed.channel
+    this.feedConfigured = true
   }
 
   bindUpdaterEvents() {
     this.listeners = {
       checking: () => {
+        if (this.activeProbe) return
         if (this.activeCheckContext?.automatic) return
         this.patch({ status: 'checking', error: '' })
       },
       available: info => {
-        if (!isStableNewerVersion(info?.version, this.state.currentVersion)) {
+        if (this.activeProbe) {
+          this.activeProbe.event = 'available'
+          this.activeProbe.info = info
+          return
+        }
+        const effectiveChannel = this.activeFeedChannel || this.state.channel
+        if (!isChannelNewerVersion(info?.version, this.state.currentVersion, effectiveChannel)) {
+          this.selectedUpdateFeedChannel = null
           this.operation = null
           this.patch({ status: 'not-available', ...EMPTY_UPDATE_INFO, progress: null, error: '' })
           return
         }
         // 只更新为可用状态，绝不自动进入下载流程。
+        this.selectedUpdateFeedChannel = effectiveChannel
         this.operation = null
-        this.patch({ status: 'available', ...updateInfo(info), progress: null, error: '' })
+        this.patch({ status: 'available', ...updateInfo(info, effectiveChannel), progress: null, error: '' })
       },
-      notAvailable: () => {
+      notAvailable: info => {
+        if (this.activeProbe) {
+          this.activeProbe.event = 'not-available'
+          this.activeProbe.info = info || null
+          return
+        }
+        this.selectedUpdateFeedChannel = null
         this.operation = null
         this.patch({ status: 'not-available', ...EMPTY_UPDATE_INFO, progress: null, error: '' })
       },
@@ -200,10 +290,17 @@ export class ApplicationUpdateService extends EventEmitter {
       downloaded: info => {
         this.operation = null
         this.downloadReady = true
-        const downloadedInfo = updateInfo(info)
+        const downloadedInfo = updateInfo(info, this.selectedUpdateFeedChannel || this.state.availableChannel)
+        const availableVersion = downloadedInfo.availableVersion || this.state.availableVersion
+        const availableIsPrerelease = isPrereleaseVersion(availableVersion)
+        const availableChannel = downloadedInfo.availableChannel
+          || this.state.availableChannel
+          || (availableVersion ? (availableIsPrerelease ? UPDATE_CHANNEL_BETA : UPDATE_CHANNEL_STABLE) : '')
         this.patch({
           status: 'downloaded',
-          availableVersion: downloadedInfo.availableVersion || this.state.availableVersion,
+          availableVersion,
+          availableChannel,
+          availableIsPrerelease,
           releaseName: downloadedInfo.releaseName || this.state.releaseName,
           releaseDate: downloadedInfo.releaseDate || this.state.releaseDate,
           releaseNotes: downloadedInfo.releaseNotes || this.state.releaseNotes,
@@ -212,6 +309,10 @@ export class ApplicationUpdateService extends EventEmitter {
         })
       },
       error: error => {
+        if (this.activeProbe) {
+          this.activeProbe.error = error
+          return
+        }
         const failedOperation = this.operation
         const silentBackgroundCheck = failedOperation === 'check' && Boolean(this.activeCheckContext?.automatic)
         this.operation = null
@@ -244,17 +345,25 @@ export class ApplicationUpdateService extends EventEmitter {
   configure(input = {}) {
     const mode = normalizedMode(input.mode)
     const source = normalizedSource(input.source)
-    if (source !== this.state.source && (this.operation || this.installing)) {
-      throw new Error('更新操作进行中，无法切换下载源')
+    const channel = input.channel === undefined
+      ? this.state.channel
+      : normalizedChannel(input.channel, this.defaultChannel)
+    const feedTargetChanged = source !== this.state.source || channel !== this.state.channel
+    if (feedTargetChanged && (this.operation || this.installing)) {
+      throw new Error('更新操作进行中，无法切换下载源或更新通道')
     }
-    if (source !== this.state.source) {
-      this.updater.setFeedURL({ provider: 'generic', url: UPDATE_SOURCE_URLS[source] })
+    if (feedTargetChanged || !this.feedConfigured || this.activeFeedSource !== source || this.activeFeedChannel !== channel) {
+      this.applyUpdaterFeed(source, channel)
+    }
+    if (feedTargetChanged) {
       this.downloadReady = false
       this.lastCheckedAt = 0
+      this.selectedUpdateFeedChannel = null
       this.updater.downloadedUpdateHelper?.clear()?.catch?.(() => {})
       this.state = {
         ...this.state,
         source,
+        channel,
         status: 'idle',
         ...EMPTY_UPDATE_INFO,
         progress: null,
@@ -263,11 +372,14 @@ export class ApplicationUpdateService extends EventEmitter {
     }
     this.configured = true
     this.state.mode = mode
-    // 始终保持关闭自动下载，仅由用户主动确认后下载。
+    this.state.channel = channel
+    // 始终保持关闭自动下载与降级，仅由用户主动确认后下载。
     this.updater.autoDownload = false
+    this.updater.autoInstallOnAppQuit = false
+    this.updater.allowDowngrade = false
     this.clearSchedule()
     if (this.state.supported && !this.disposed) this.schedulePeriodicChecks()
-    return this.patch({ mode, source })
+    return this.patch({ mode, source, channel })
   }
 
   nextPeriodicDelayMs() {
@@ -383,6 +495,99 @@ export class ApplicationUpdateService extends EventEmitter {
     )
   }
 
+  async probeFeed(source, feedChannel) {
+    this.applyUpdaterFeed(source, feedChannel)
+    const probe = {
+      feedChannel,
+      event: null,
+      info: null,
+      error: null
+    }
+    this.activeProbe = probe
+    try {
+      const result = await this.updater.checkForUpdates()
+      if (!probe.event && result?.updateInfo?.version) {
+        probe.info = result.updateInfo
+        probe.event = result.isUpdateAvailable === false ? 'not-available' : 'available'
+      }
+    } catch (error) {
+      probe.error = error
+    } finally {
+      this.activeProbe = null
+    }
+    return probe
+  }
+
+  async runBetaChannelCheck() {
+    const source = this.state.source
+    const currentVersion = this.state.currentVersion
+
+    // 先检查稳定版源（latest.yml），再检查测试版源（beta.yml）：
+    // - 常规测试版更新或无更新时，updater 自然停留在 beta feed 上；
+    // - 若正式版 SemVer 更高（自动合流）或 beta.yml 404 降级到正式版，则将 updater 重新绑定回稳定版源。
+    const stableProbe = await this.probeFeed(source, UPDATE_CHANNEL_STABLE)
+    const betaProbe = await this.probeFeed(source, UPDATE_CHANNEL_BETA)
+
+    const betaNotFound = Boolean(betaProbe.error && isBetaChannelNotFoundError(betaProbe.error))
+    const stableCandidate = !stableProbe.error
+      && stableProbe.event === 'available'
+      && isStableNewerVersion(stableProbe.info?.version, currentVersion)
+      ? { feedChannel: UPDATE_CHANNEL_STABLE, info: stableProbe.info }
+      : null
+    const betaCandidate = !betaProbe.error
+      && betaProbe.event === 'available'
+      && isChannelNewerVersion(betaProbe.info?.version, currentVersion, UPDATE_CHANNEL_BETA)
+      ? { feedChannel: UPDATE_CHANNEL_BETA, info: betaProbe.info }
+      : null
+
+    let winner = null
+    if (stableCandidate && betaCandidate) {
+      const cmp = compareSemver(stableCandidate.info.version, betaCandidate.info.version)
+      winner = cmp !== null && cmp >= 0 ? stableCandidate : betaCandidate
+    } else {
+      winner = betaCandidate || stableCandidate
+    }
+
+    if (winner) {
+      if (winner.feedChannel === UPDATE_CHANNEL_STABLE) {
+        const rebound = await this.probeFeed(source, UPDATE_CHANNEL_STABLE)
+        if (rebound.error) throw rebound.error
+        if (rebound.event === 'available' && isStableNewerVersion(rebound.info?.version, currentVersion)) {
+          winner = { feedChannel: UPDATE_CHANNEL_STABLE, info: rebound.info }
+        } else {
+          this.selectedUpdateFeedChannel = null
+          this.operation = null
+          this.patch({ status: 'not-available', ...EMPTY_UPDATE_INFO, progress: null, error: '' })
+          return
+        }
+      }
+      this.selectedUpdateFeedChannel = winner.feedChannel
+      this.operation = null
+      this.patch({
+        status: 'available',
+        ...updateInfo(winner.info, winner.feedChannel),
+        progress: null,
+        error: ''
+      })
+      return
+    }
+
+    const betaFatalError = betaProbe.error && !betaNotFound ? betaProbe.error : null
+    const stableError = stableProbe.error || null
+    if (betaNotFound && !stableError) {
+      this.selectedUpdateFeedChannel = null
+      this.operation = null
+      this.patch({ status: 'not-available', ...EMPTY_UPDATE_INFO, progress: null, error: '' })
+      return
+    }
+    if (betaFatalError) throw betaFatalError
+    if (betaNotFound && stableError) throw stableError
+
+    this.selectedUpdateFeedChannel = null
+    this.operation = null
+    this.patch({ status: 'not-available', ...EMPTY_UPDATE_INFO, progress: null, error: '' })
+  }
+
   async check({ automatic = false, respectCooldown = false, trigger = automatic ? 'automatic' : 'manual' } = {}) {
     if (this.disposed) return { success: false, skipped: true, reason: 'disposed', state: this.snapshot() }
     if (!this.state.supported) {
@@ -409,6 +614,8 @@ export class ApplicationUpdateService extends EventEmitter {
     this.operation = 'check'
     this.lastCheckedAt = nowMs
     this.updater.autoDownload = false
+    this.updater.autoInstallOnAppQuit = false
+    this.updater.allowDowngrade = false
     this.activeCheckContext = {
       automatic: Boolean(automatic),
       trigger
@@ -424,7 +631,18 @@ export class ApplicationUpdateService extends EventEmitter {
 
     const runCheck = (async () => {
       try {
-        await this.updater.checkForUpdates()
+        if (this.state.channel === UPDATE_CHANNEL_BETA) {
+          await this.runBetaChannelCheck()
+        } else {
+          if (!this.feedConfigured || this.activeFeedSource !== this.state.source || this.activeFeedChannel !== UPDATE_CHANNEL_STABLE) {
+            this.applyUpdaterFeed(this.state.source, UPDATE_CHANNEL_STABLE)
+          } else {
+            this.updater.allowDowngrade = false
+            this.updater.allowPrerelease = false
+            this.updater.autoDownload = false
+          }
+          await this.updater.checkForUpdates()
+        }
         this.lastCheckedAt = Number(this.now()) || this.lastCheckedAt
         return { success: true, state: this.snapshot() }
       } catch (error) {
@@ -438,6 +656,7 @@ export class ApplicationUpdateService extends EventEmitter {
         if (hadOwnHeaders) this.updater.requestHeaders = previousHeaders
         else delete this.updater.requestHeaders
         if (this.operation === 'check') this.operation = null
+        this.activeProbe = null
         this.activeCheckContext = null
         this.inFlightCheckPromise = null
       }
@@ -451,6 +670,9 @@ export class ApplicationUpdateService extends EventEmitter {
     if (!this.state.supported) return { success: false, state: this.snapshot() }
     if (this.operation || this.installing) return { success: false, busy: true, state: this.snapshot() }
     if (this.state.status !== 'available') return { success: false, state: this.snapshot() }
+    this.updater.autoDownload = false
+    this.updater.autoInstallOnAppQuit = false
+    this.updater.allowDowngrade = false
     this.operation = 'download'
     this.patch({ status: 'downloading', error: '', progress: { percent: 0, transferred: 0, total: 0, bytesPerSecond: 0 } })
     try {

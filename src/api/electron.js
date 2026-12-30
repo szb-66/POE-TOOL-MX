@@ -727,8 +727,8 @@ const mockApi = {
     onStatusChanged: () => () => {}
   },
   update: {
-    getState: () => Promise.resolve({ mode: 'manual', source: 'cnb', currentVersion: '', status: 'idle', supported: false, progress: null, error: '' }),
-    configure: (input) => Promise.resolve({ mode: input?.mode === 'automatic' ? 'automatic' : 'manual', source: input?.source === 'github' ? 'github' : 'cnb', currentVersion: '', status: 'idle', supported: false, progress: null, error: '' }),
+    getState: () => Promise.resolve({ mode: 'manual', source: 'cnb', channel: 'stable', currentVersion: '', currentIsPrerelease: false, status: 'idle', supported: false, availableVersion: '', availableChannel: '', availableIsPrerelease: false, progress: null, error: '' }),
+    configure: (input) => Promise.resolve({ mode: input?.mode === 'automatic' ? 'automatic' : 'manual', source: input?.source === 'github' ? 'github' : 'cnb', channel: input?.channel === 'beta' ? 'beta' : 'stable', currentVersion: '', currentIsPrerelease: false, status: 'idle', supported: false, availableVersion: '', availableChannel: '', availableIsPrerelease: false, progress: null, error: '' }),
     check: () => Promise.resolve({ success: false }),
     download: () => Promise.resolve({ success: false }),
     restartAndInstall: () => Promise.resolve({ success: false }),

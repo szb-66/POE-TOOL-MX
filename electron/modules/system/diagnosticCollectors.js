@@ -569,8 +569,11 @@ export async function collectUpdateStatus(provider, { homeDirectory = os.homedir
       status: raw.status || null,
       mode: raw.mode || null,
       source: raw.source || null,
+      channel: raw.channel || null,
       supported: typeof raw.supported === 'boolean' ? raw.supported : null,
       availableVersion: raw.availableVersion || null,
+      availableChannel: raw.availableChannel || null,
+      availableIsPrerelease: typeof raw.availableIsPrerelease === 'boolean' ? raw.availableIsPrerelease : null,
       error: raw.error || null
     }, homeDirectory)
   } catch {
