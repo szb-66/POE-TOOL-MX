@@ -508,5 +508,155 @@ test('前端端到端挂载：主进程先显示后写入、多轮短间隔自�
   assert.match(collectText(containerA), /法师之血/, '点击「重新同步」应无视陈旧版本号强制同步主进程权威快照')
   assert.doesNotMatch(collectText(containerA), /查价内容尚未同步/)
 
+  // 场景 C（盲审 P1-1 回归 1）：triggerIdleSelfHeal 在途期间收到通货 ready-to-query 实时推送，滞后 parsing 回包绝不倒退覆写或拉低版本号
+  overlayStateHandler({
+    status: 'idle',
+    shortcut: 'Ctrl+D'
+  }, { generation: null, version: 10, sideWingSessionId: 5, reset: true })
+  let resolveStaleCurrencyPull = null
+  getStateImpl = () => new Promise((resolve) => {
+    resolveStaleCurrencyPull = resolve
+  })
+  // 等待 80ms 首轮自动自愈触发并在 getOverlayState() 挂起
+  await new Promise((r) => setTimeout(r, 120))
+  assert.equal(typeof resolveStaleCurrencyPull, 'function', '自动自愈应已发起在途 getOverlayState()')
+
+  // 在途期间：主进程推送通货最终态 ready-to-query (ver=12, gen=6)
+  overlayStateHandler({
+    status: 'ready-to-query',
+    league: 'S31赛季',
+    model: {
+      item: { rarity: '通货', category: '可堆叠通货', name: '神圣石', baseType: '神圣石' },
+      identity: { name: '', type: '神圣石', category: 'currency', categoryLabel: '通货', nameEnabled: true },
+      stateFilters: {},
+      properties: [],
+      stats: []
+    },
+    localPrice: {
+      matched: true,
+      unitChaos: 335,
+      unitDivine: 1,
+      stackSize: 1,
+      confidence: { level: 'high', label: '高置信', reason: '样本充足' },
+      autoSkippedOfficialQuery: true
+    }
+  }, { generation: 6, version: 12, sideWingSessionId: 5 })
+  await flushMicrotasks()
+  assert.match(collectText(containerA), /神圣石/)
+
+  // 滞后的 getOverlayState() 携旧 parsing (ver=11, gen=6) 返回 -> 绝不得倒退为骨架屏，也不得倒退 latestSnapshotVersion
+  resolveStaleCurrencyPull({
+    success: true,
+    data: {
+      status: 'parsing',
+      league: 'S31赛季',
+      preview: { title: '正在读取旧通货…' }
+    },
+    presentation: { generation: 6, version: 11, sideWingSessionId: 5 }
+  })
+  await flushMicrotasks()
+  assert.match(collectText(containerA), /神圣石/, '滞后自愈回包绝不得将已就绪通货结果倒退覆写为 parsing 骨架')
+  assert.doesNotMatch(collectText(containerA), /正在读取旧通货/)
+
+  // 验证 latestSnapshotVersion 仍保持 12（未被倒退为 11）：随后再发一条旧 ver=11 推送仍被版本守卫拒绝
+  overlayStateHandler({
+    status: 'parsing',
+    league: 'S31赛季',
+    preview: { title: '过期低版本推送' }
+  }, { generation: 6, version: 11, sideWingSessionId: 5 })
+  await flushMicrotasks()
+  assert.match(collectText(containerA), /神圣石/)
+  assert.doesNotMatch(collectText(containerA), /过期低版本推送/)
+
+  // 场景 D（盲审 P1-1 回归 2）：triggerIdleSelfHeal 在途期间收到显式 idle reset，滞后旧物品回包绝不复活旧物品
+  let resolveResetRacePull = null
+  getStateImpl = () => new Promise((resolve) => {
+    resolveResetRacePull = resolve
+  })
+  overlayStateHandler({
+    status: 'idle',
+    shortcut: 'Ctrl+D'
+  }, { generation: null, version: 13, sideWingSessionId: 6, reset: true })
+  await new Promise((r) => setTimeout(r, 120))
+  assert.equal(typeof resolveResetRacePull, 'function', '显式 reset 后自动自愈应已发起在途拉取')
+
+  // 在途期间再次收到新一轮显式 idle reset（如快关/切物品 prepareForRecapture）
+  overlayStateHandler({
+    status: 'idle',
+    shortcut: 'Ctrl+D'
+  }, { generation: null, version: 14, sideWingSessionId: 7, reset: true })
+  await flushMicrotasks()
+
+  // 滞后回包携旧物品「猎首」返回 -> 因 snapshotMutationSeq 已变化，绝不得通过 force: true 复活旧物品
+  resolveResetRacePull({
+    success: true,
+    data: {
+      status: 'ready-to-query',
+      league: 'S31赛季',
+      model: {
+        item: { rarity: '传奇', category: '腰带', name: '猎首', baseType: '皮革腰带' },
+        identity: { name: '猎首', type: '皮革腰带', category: 'accessory.belt', categoryLabel: '腰带', nameEnabled: true },
+        stateFilters: {},
+        properties: [],
+        stats: []
+      }
+    },
+    presentation: { generation: 7, version: 13, sideWingSessionId: 6 }
+  })
+  await flushMicrotasks()
+  assert.doesNotMatch(collectText(containerA), /猎首/, '在途收到显式 reset 后，滞后旧物品回包绝不得复活旧物品')
+
+  // 场景 E（盲审 P1-1 回归 3）：triggerIdleSelfHeal 在途期间窗口变为隐藏，滞后回包绝不在隐藏停泊窗复活旧物品
+  let resolveHiddenRacePull = null
+  getStateImpl = () => new Promise((resolve) => {
+    resolveHiddenRacePull = resolve
+  })
+  mockDocument.hidden = true
+  mockDocument.emit('visibilitychange')
+  mockDocument.hidden = false
+  mockDocument.emit('visibilitychange')
+  await new Promise((r) => setTimeout(r, 120))
+  assert.equal(typeof resolveHiddenRacePull, 'function', '恢复可见后应已发起在途自愈拉取')
+
+  // 在途期间窗口隐藏
+  mockDocument.hidden = true
+  mockDocument.emit('visibilitychange')
+  resolveHiddenRacePull({
+    success: true,
+    data: {
+      status: 'ready-to-query',
+      league: 'S31赛季',
+      model: {
+        item: { rarity: '传奇', category: '戒指', name: '卡兰德之触', baseType: '戒指' },
+        identity: { name: '卡兰德之触', type: '戒指', category: 'accessory.ring', categoryLabel: '戒指', nameEnabled: true },
+        stateFilters: {},
+        properties: [],
+        stats: []
+      }
+    },
+    presentation: { generation: 8, version: 15, sideWingSessionId: 8 }
+  })
+  await flushMicrotasks()
+  assert.doesNotMatch(collectText(containerA), /卡兰德之触/, '窗口隐藏后滞后回包绝不得复活旧物品残影')
+
+  // 场景 F（盲审 P2-1 回归）：triggerIdleSelfHeal 在途期间组件卸载，回包后不再创建重试定时器或发送 rendered
+  mockDocument.hidden = false
+  mockDocument.emit('visibilitychange')
+  let unmountPullCalls = 0
+  let resolveUnmountRacePull = null
+  getStateImpl = () => {
+    unmountPullCalls += 1
+    return new Promise((resolve) => {
+      resolveUnmountRacePull = resolve
+    })
+  }
+  await new Promise((r) => setTimeout(r, 120))
+  assert.equal(typeof resolveUnmountRacePull, 'function')
+  const renderedBeforeUnmount = renderedCalls.length
   appA.unmount()
+  resolveUnmountRacePull({ success: true, data: null, presentation: null })
+  await new Promise((r) => setTimeout(r, 250))
+  await flushMicrotasks()
+  assert.equal(unmountPullCalls, 1, '卸载后不得再由滞后回包排程新的自愈重试定时器')
+  assert.equal(renderedCalls.length, renderedBeforeUnmount, '卸载后不得再发送 rendered 握手')
 })

@@ -875,7 +875,9 @@ let settingsRevision = 0
 let renderGeneration = 0
 let activeDisplayGeneration = null
 let latestSnapshotVersion = 0
+let snapshotMutationSeq = 0
 let receivedOverlayPush = false
+let isUnmounted = false
 const visibleIdleFallback = ref(false)
 const idleSelfHealPending = ref(false)
 const idleSelfHealRetrying = ref(false)
@@ -898,22 +900,53 @@ function resetVisibleIdleFallback() {
   idleSelfHealAttemptCount = 0
 }
 
+function isIdleOverlayState() {
+  return !state.value || state.value.status === 'idle'
+}
+
+function isDocumentHidden() {
+  return typeof document !== 'undefined' && Boolean(document.hidden)
+}
+
 async function triggerIdleSelfHeal({ manual = false } = {}) {
-  if (props.previewMode || idleSelfHealPending.value) return
+  if (props.previewMode || isUnmounted || idleSelfHealPending.value) return
   clearIdleSelfHealTimer()
   if (manual) {
     idleSelfHealAttemptCount = 0
   }
+  const startSeq = snapshotMutationSeq
   idleSelfHealPending.value = true
   try {
     const response = await electronApi.priceCheck.getOverlayState()
+    if (isUnmounted) return
+    if (isDocumentHidden()) {
+      resetVisibleIdleFallback()
+      return
+    }
+    // 在途期间已有实时推送或显式 idle reset 到达，绝不可用滞后的 getOverlayState 回包覆写或复活旧状态。
+    if (snapshotMutationSeq !== startSeq || !isIdleOverlayState()) {
+      if (!isIdleOverlayState()) resetVisibleIdleFallback()
+      return
+    }
     if (response?.success && response.data && response.data.status !== 'idle') {
-      const applied = await applySnapshot(response.data, response.presentation, { fromLoad: true, force: true })
-      if (applied && state.value && state.value.status !== 'idle') {
+      let applied = await applySnapshot(response.data, response.presentation, { fromLoad: true })
+      if (
+        !applied
+        && !isUnmounted
+        && !isDocumentHidden()
+        && snapshotMutationSeq === startSeq
+        && isIdleOverlayState()
+      ) {
+        applied = await applySnapshot(response.data, response.presentation, { fromLoad: true, force: true })
+      }
+      if (applied && !isIdleOverlayState()) {
+        return
+      }
+      if (isUnmounted || isDocumentHidden() || snapshotMutationSeq !== startSeq || !isIdleOverlayState()) {
         return
       }
     }
-    if (typeof document !== 'undefined' && !document.hidden && (!state.value || state.value.status === 'idle')) {
+    if (!isUnmounted && typeof document !== 'undefined' && !document.hidden && isIdleOverlayState()) {
       if (!manual && idleSelfHealAttemptCount < IDLE_SELF_HEAL_RETRY_DELAYS_MS.length) {
         visibleIdleFallback.value = true
         scheduleVisibleIdleSelfHeal()
@@ -922,8 +955,17 @@ async function triggerIdleSelfHeal({ manual = false } = {}) {
       visibleIdleFallback.value = true
     }
   } catch (error) {
+    if (isUnmounted) return
+    if (isDocumentHidden()) {
+      resetVisibleIdleFallback()
+      return
+    }
+    if (snapshotMutationSeq !== startSeq || !isIdleOverlayState()) {
+      if (!isIdleOverlayState()) resetVisibleIdleFallback()
+      return
+    }
     actionError.value = error?.message || '读取查价浮窗状态失败'
-    if (typeof document !== 'undefined' && !document.hidden && (!state.value || state.value.status === 'idle')) {
+    if (typeof document !== 'undefined' && !document.hidden && isIdleOverlayState()) {
       if (!manual && idleSelfHealAttemptCount < IDLE_SELF_HEAL_RETRY_DELAYS_MS.length) {
         visibleIdleFallback.value = true
         scheduleVisibleIdleSelfHeal()
@@ -937,8 +979,8 @@ async function triggerIdleSelfHeal({ manual = false } = {}) {
 }
 
 function scheduleVisibleIdleSelfHeal() {
-  if (props.previewMode || typeof document === 'undefined') return
-  if (document.hidden || (state.value && state.value.status !== 'idle')) {
+  if (props.previewMode || isUnmounted || typeof document === 'undefined') return
+  if (document.hidden || !isIdleOverlayState()) {
     resetVisibleIdleFallback()
     return
   }
@@ -953,7 +995,7 @@ function scheduleVisibleIdleSelfHeal() {
   idleSelfHealTimer = setTimeout(() => {
     idleSelfHealTimer = null
     idleSelfHealRetrying.value = false
-    if (document.hidden || (state.value && state.value.status !== 'idle')) {
+    if (isUnmounted || document.hidden || !isIdleOverlayState()) {
       resetVisibleIdleFallback()
       return
     }
@@ -963,12 +1005,12 @@ function scheduleVisibleIdleSelfHeal() {
 }
 
 function handleDocumentVisibilityChange() {
-  if (typeof document === 'undefined') return
+  if (isUnmounted || typeof document === 'undefined') return
   if (document.hidden) {
     resetVisibleIdleFallback()
     return
   }
-  if (!state.value || state.value.status === 'idle') {
+  if (isIdleOverlayState()) {
     idleSelfHealAttemptCount = 0
     scheduleVisibleIdleSelfHeal()
   }
@@ -1695,7 +1737,7 @@ function setNumericField(target, key, value) {
 }
 
 async function applySnapshot(snapshot, presentation = null, { fromLoad = false, force = false } = {}) {
-  if (props.previewMode) return false
+  if (props.previewMode || isUnmounted) return false
   const snapshotVersion = Number(presentation?.version)
   const displayGeneration = Number(presentation?.generation)
   const isExplicitReset = presentation?.reset === true || (snapshot?.status === 'idle' && presentation?.generation === null)
@@ -1742,6 +1784,7 @@ async function applySnapshot(snapshot, presentation = null, { fromLoad = false, 
     lastSourceSignature = ''
     sideWingExpanded.value = false
   }
+  snapshotMutationSeq += 1
   state.value = normalizeSnapshotStateFilters(snapshot)
   if (!snapshot || snapshot.status === 'idle') {
     // 递增 renderGeneration 作废仍在等待 nextTick/rAF 的旧帧回执，并清空上一轮展示代数避免阻塞新会话。
@@ -1792,20 +1835,30 @@ async function applySnapshot(snapshot, presentation = null, { fromLoad = false, 
       requestAnimationFrame(finish)
     }
   })
-  if (renderId === renderGeneration) electronApi.priceCheck.rendered(displayGeneration)
+  if (!isUnmounted && renderId === renderGeneration) electronApi.priceCheck.rendered(displayGeneration)
   return true
 }
 
 async function load() {
-  if (props.previewMode) return
+  if (props.previewMode || isUnmounted) return
+  const startSeq = snapshotMutationSeq
   try {
     const response = await electronApi.priceCheck.getOverlayState()
+    if (isUnmounted) return
     if (response?.success && response.data && response.data.status !== 'idle') {
-      const applied = await applySnapshot(response.data, response.presentation, { fromLoad: true })
-      if (!applied && (!state.value || state.value.status === 'idle')) {
-        await applySnapshot(response.data, response.presentation, { fromLoad: true, force: true })
+      if (snapshotMutationSeq === startSeq || !isIdleOverlayState()) {
+        const applied = await applySnapshot(response.data, response.presentation, { fromLoad: true })
+        if (
+          !applied
+          && !isUnmounted
+          && !isDocumentHidden()
+          && snapshotMutationSeq === startSeq
+          && isIdleOverlayState()
+        ) {
+          await applySnapshot(response.data, response.presentation, { fromLoad: true, force: true })
+        }
       }
-      if (!state.value || state.value.status === 'idle') {
+      if (!isUnmounted && isIdleOverlayState()) {
         electronApi.priceCheck.rendered(null)
         scheduleVisibleIdleSelfHeal()
       }
@@ -1814,6 +1867,7 @@ async function load() {
       scheduleVisibleIdleSelfHeal()
     }
   } catch (error) {
+    if (isUnmounted) return
     actionError.value = error?.message || '读取查价浮窗状态失败'
     electronApi.priceCheck.rendered(null)
     scheduleVisibleIdleSelfHeal()
@@ -2507,6 +2561,7 @@ onMounted(() => {
   void load()
 })
 onUnmounted(() => {
+  isUnmounted = true
   if (typeof window !== 'undefined') {
     window.removeEventListener('keydown', handleKeydown)
     window.removeEventListener('pointerdown', handleGlobalPointerDown)
