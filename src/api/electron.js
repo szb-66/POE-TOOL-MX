@@ -4,6 +4,7 @@
  */
 
 import { writeTextToClipboard } from '../utils/clipboardWriter.js'
+import { BEAST_MARKET_CATALOG, HOT_BEAST_IDS } from '../../shared/beastMarketCatalog.js'
 
 const isElectron = typeof window !== 'undefined' && !!window.electronAPI
 
@@ -140,6 +141,103 @@ const mockApi = {
       success: false,
       error: { code: 'ELECTRON_REQUIRED', message: '请在桌面端中登录账号后核查本服市集实价' }
     })
+  },
+  beastMarket: {
+    getSnapshot: () => {
+      const samplePrices = {
+        Wild_Bristle_Matron: { chaosValue: 180, listingCount: 24, sellerCount: 16, reporterCount: 5, change7d: 8.4 },
+        Craicic_Croaker: { chaosValue: 145, listingCount: 19, sellerCount: 14, reporterCount: 4, change7d: 5.2 },
+        Fenumal_Plagued_Arachnid: { chaosValue: 95, listingCount: 31, sellerCount: 22, reporterCount: 6, change7d: -2.1 },
+        Vivid_Vulture: { chaosValue: 82, listingCount: 12, sellerCount: 9, reporterCount: 3, change7d: 3.6 },
+        Wild_Hellion_Alpha: { chaosValue: 56, listingCount: 28, sellerCount: 19, reporterCount: 4, change7d: 1.5 },
+        Wild_Brambleback: { chaosValue: 44, listingCount: 21, sellerCount: 15, reporterCount: 3, change7d: -4.0 },
+        Primal_Cystcaller: { chaosValue: 28, listingCount: 17, sellerCount: 11, reporterCount: 3, change7d: 0.8 },
+        Farric_Wolf_Alpha: { chaosValue: 14, listingCount: 35, sellerCount: 25, reporterCount: 4, change7d: -1.2 },
+        Farric_Tiger_Alpha: { chaosValue: 12, listingCount: 14, sellerCount: 10, reporterCount: 2, change7d: 0 }
+      }
+      const nowIso = new Date().toISOString()
+      const items = BEAST_MARKET_CATALOG.map((beast) => {
+        const hit = samplePrices[beast.id]
+        if (hit) {
+          return {
+            ...beast,
+            isPriced: true,
+            chaosValue: hit.chaosValue,
+            divineValue: Number((hit.chaosValue / 210).toFixed(2)),
+            change7d: hit.change7d,
+            listingCount: hit.listingCount,
+            totalListings: null,
+            sellerCount: hit.sellerCount,
+            reporterCount: hit.reporterCount,
+            confidence: 'crowdsourced',
+            lowConfidence: false,
+            icon: '',
+            baseType: '',
+            tradeUrl: '',
+            priceSource: 'crowdsourced',
+            provider: 'cn-price-db',
+            updatedAt: nowIso
+          }
+        }
+        return {
+          ...beast,
+          isPriced: false,
+          chaosValue: null,
+          divineValue: null,
+          change7d: null,
+          listingCount: null,
+          totalListings: null,
+          sellerCount: null,
+          reporterCount: null,
+          confidence: 'unpriced',
+          lowConfidence: false,
+          icon: '',
+          baseType: '',
+          tradeUrl: '',
+          priceSource: 'unpriced',
+          provider: '',
+          updatedAt: ''
+        }
+      })
+      const pricedCount = items.filter((item) => item.isPriced).length
+      const hotMissingIds = HOT_BEAST_IDS.filter((id) => !samplePrices[id])
+      return Promise.resolve({
+        success: true,
+        data: {
+          serverId: 'cn',
+          serverLabel: '国服',
+          league: 'S31赛季',
+          provider: 'cn-price-db',
+          chaosPerDivine: 210,
+          dcRateSource: 'cn-price-db',
+          updatedAt: nowIso,
+          catalogUpdatedAt: nowIso,
+          fromCache: true,
+          snapshotAvailable: true,
+          warnings: ['当前为浏览器预览模式，展示示例国服行情；桌面版自动对接本服价格库与市集核价'],
+          totalCount: items.length,
+          pricedCount,
+          unpricedCount: items.length - pricedCount,
+          hotMissingIds,
+          hotMissingCount: hotMissingIds.length,
+          items
+        }
+      })
+    },
+    checkPrice: () => Promise.resolve({
+      success: false,
+      error: { code: 'ELECTRON_REQUIRED', message: '请在桌面端中登录账号后核查本服野兽实价' }
+    }),
+    batchCheck: () => Promise.resolve({
+      success: false,
+      error: { code: 'ELECTRON_REQUIRED', message: '请在桌面端中登录账号后批量核查本服野兽实价' }
+    }),
+    cancelBatchCheck: () => Promise.resolve({ success: true, data: false }),
+    openTrade: () => Promise.resolve({
+      success: false,
+      error: { code: 'ELECTRON_REQUIRED', message: '仅桌面端支持打开官方市集页面' }
+    }),
+    onBatchProgress: () => () => {}
   },
   valuableBases: {
     getState: () => Promise.resolve({
@@ -1905,6 +2003,28 @@ export const electronApi = isElectron ? {
     return {
       getSnapshot: (payload) => invoke('getSnapshot', craftingIpcPayload(payload)),
       checkMarketPrices: (payload) => invoke('checkMarketPrices', craftingIpcPayload(payload))
+    }
+  })(),
+
+  beastMarket: (() => {
+    const unavailable = () => Promise.resolve({
+      success: false,
+      error: {
+        code: 'IPC_UNAVAILABLE',
+        message: '桌面端主进程尚未加载「野兽行情」服务，请完全重启客户端后重试'
+      }
+    })
+    const invoke = (method, ...args) => {
+      const fn = window.electronAPI.beastMarket?.[method]
+      return typeof fn === 'function' ? fn(...args) : unavailable()
+    }
+    return {
+      getSnapshot: (payload) => invoke('getSnapshot', craftingIpcPayload(payload)),
+      checkPrice: (payload) => invoke('checkPrice', craftingIpcPayload(payload)),
+      batchCheck: (payload) => invoke('batchCheck', craftingIpcPayload(payload)),
+      cancelBatchCheck: () => invoke('cancelBatchCheck'),
+      openTrade: (payload) => invoke('openTrade', craftingIpcPayload(payload)),
+      onBatchProgress: (callback) => window.electronAPI.onBeastMarketBatchProgress?.(callback) || (() => {})
     }
   })(),
 

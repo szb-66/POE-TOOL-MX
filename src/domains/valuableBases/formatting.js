@@ -241,7 +241,7 @@ export function formatValuableBasesError(error, fallback = '操作失败，请�
     ? error
     : String(error?.message || error?.error?.message || '').trim()
   if (!raw) return fallback
-  if (/No handler registered for ['"]?(?:valuable-bases|boss-profit):/i.test(raw)) {
+  if (/No handler registered for ['"]?(?:valuable-bases|boss-profit|beast-market):/i.test(raw)) {
     return '桌面端主进程尚未加载「行情收益」服务（可能为热更新后未重启主进程），请完全重启客户端后重试'
   }
   return raw

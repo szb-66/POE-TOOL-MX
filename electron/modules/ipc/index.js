@@ -48,6 +48,7 @@ import { registerSanctumHandlers } from './sanctum.js'
 import { registerStashValuationHandlers } from './stashValuation.js'
 import { registerValuableBasesHandlers } from './valuableBases.js'
 import { registerBossProfitHandlers } from './bossProfit.js'
+import { registerBeastMarketHandlers } from './beastMarket.js'
 import { registerAtlasTreeHandlers } from './atlasTree.js'
 import { registerChallengeHandlers } from './challenges.js'
 
@@ -191,6 +192,7 @@ export function registerIpcHandlers(dependencies) {
   if (dependencies.stashValuation) registerStashValuationHandlers(dependencies.stashValuation, { getMainWindow, featureUsage, onboardingTelemetry })
   if (dependencies.valuableBases) registerValuableBasesHandlers(dependencies.valuableBases, { getMainWindow, onboardingTelemetry })
   if (dependencies.bossProfit) registerBossProfitHandlers(dependencies.bossProfit, { onboardingTelemetry })
+  if (dependencies.beastMarket) registerBeastMarketHandlers(dependencies.beastMarket, { getMainWindow, onboardingTelemetry })
   if (dependencies.atlasTreeVariantMarket) registerAtlasTreeHandlers(dependencies.atlasTreeVariantMarket, { getMainWindow })
   if (dependencies.challengeSync || dependencies.challengeMarket || clientEvents) {
     registerChallengeHandlers(dependencies.challengeSync, {

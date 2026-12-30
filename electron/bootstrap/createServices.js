@@ -96,6 +96,7 @@ import { StashValuationRepository } from '../modules/stashValuation/repository.j
 import { StashValuationService } from '../modules/stashValuation/service.js'
 import { ValuableBasesService, resolveValuableBasesPaths } from '../modules/valuableBases/service.js'
 import { BossProfitService, resolveBossProfitCacheFile } from '../modules/bossProfit/service.js'
+import { BeastMarketService, resolveBeastMarketCacheFile } from '../modules/beastMarket/service.js'
 import { AtlasTreeVariantMarketService } from '../modules/atlasTree/variantMarketService.js'
 import { ChallengeSyncService } from '../modules/challenges/syncService.js'
 import { ChallengeMarketQueryService } from '../modules/challenges/marketQueryService.js'
@@ -201,6 +202,7 @@ export async function createServices({
     stashValuationService: null,
     valuableBasesService: null,
     bossProfitService: null,
+    beastMarketService: null,
     atlasTreeVariantMarketService: null,
     challengeSyncService: null,
     challengeMarketQueryService: null,
@@ -1280,6 +1282,31 @@ export async function createServices({
     container.priceCheckService.setBossProfitService?.(container.bossProfitService)
   }
   void container.bossProfitService?.ensureTradeCacheLoaded?.().catch(() => {})
+
+  container.beastMarketService = new BeastMarketService({
+    server: serverMode.server,
+    cacheFile: resolveBeastMarketCacheFile(serverMode.dataPath()),
+    cnPriceDbProvider: sharedCnPriceDbProvider,
+    poeNinjaPriceProvider: sharedPoeNinjaPriceProvider,
+    tradeClient: priceCheckClient,
+    auth: chaosAuth,
+    priceCheckService: container.priceCheckService,
+    observationReporter: sharedCnPriceObservationReporter,
+    shell,
+    getLeague: (realm = serverMode.server.id) => {
+      if (realm && realm !== serverMode.server.id) return ''
+      const league = String(container.accountLeague || '').trim()
+      return league || String(container.priceCheckService?.getStatus?.()?.league || '').trim()
+    },
+    getDefaultIntlLeague: async () => {
+      if (serverMode.mode !== 'international') return ''
+      const state = await container.valuableBasesService?.getState?.().catch(() => null)
+      return String(state?.defaultNinjaLeague || '').trim()
+    }
+  })
+  app.once('will-quit', () => {
+    container.beastMarketService?.cancelBatchCheck?.()
+  })
 
   container.pobExport = new PobExportService({
     session: poeCnSession,

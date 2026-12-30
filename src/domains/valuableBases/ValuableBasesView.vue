@@ -23,7 +23,7 @@
       </div>
     </template>
 
-        <div v-if="activeTab !== 'boss-profit'" class="source-notice__body">
+        <div v-if="activeTab !== 'boss-profit' && activeTab !== 'beasts'" class="source-notice__body">
           <span>poe.ninja 提供国际服参考价，实际售价请用「本服核价」查询。</span>
           <el-button
             v-if="!canMarketCheck"
@@ -749,7 +749,7 @@
 
         <!-- Tab 3：Boss 利润 -->
         <BossProfitPanel
-          v-else
+          v-else-if="activeTab === 'boss-profit'"
           :server-id="serverState.serverId || currentServer.id"
           :server-label="serverLabel"
           :auth-league="authLeague"
@@ -759,6 +759,18 @@
           :focus-token="bossFocusToken"
           @rate-change="onBossProfitRateChange"
           @view-mode-change="onBossProfitViewModeChange"
+          @go-account-settings="goAccountSettings"
+        />
+
+        <!-- Tab 4：野兽行情 -->
+        <BeastMarketPanel
+          v-else
+          :server-id="serverState.serverId || currentServer.id"
+          :server-label="serverLabel"
+          :auth-league="authLeague"
+          :can-market-check="canMarketCheck"
+          :price-unit="priceUnit"
+          @rate-change="onBeastMarketRateChange"
           @go-account-settings="goAccountSettings"
         />
 
@@ -783,6 +795,7 @@ import { usePresetStore } from '@/stores/preset.js'
 import { useFeatureModulesStore } from '@/stores/featureModules.js'
 import { usePoeAccountStore } from '@/stores/poeAccount.js'
 import BossProfitPanel from './BossProfitPanel.vue'
+import BeastMarketPanel from './BeastMarketPanel.vue'
 import CustomAltComboDialog from './CustomAltComboDialog.vue'
 import { applyAltComboToPresetStore } from './craftTransfer.js'
 import {
@@ -820,7 +833,8 @@ const poeAccountStore = usePoeAccountStore()
 const VALUABLE_BASES_TABS = [
   { name: 'bases', label: '高价底材榜' },
   { name: 'alt-combos', label: '高价改造词缀组合' },
-  { name: 'boss-profit', label: 'Boss 利润' }
+  { name: 'boss-profit', label: 'Boss 利润' },
+  { name: 'beasts', label: '野兽行情' }
 ]
 const VALID_TAB_NAMES = new Set(VALUABLE_BASES_TABS.map((t) => t.name))
 const initialRouteTab = String(route.query?.tab || '').trim()
@@ -836,6 +850,7 @@ const pageShellRef = ref(null)
 const bossProfitViewMode = ref('detail')
 const isBossProfitSplitMode = computed(() => activeTab.value === 'boss-profit' && bossProfitViewMode.value === 'detail')
 const bossProfitChaosPerDivine = ref(0)
+const beastMarketChaosPerDivine = ref(0)
 const priceUnit = ref('auto')
 const pageError = ref('')
 
@@ -1021,6 +1036,9 @@ const headerChaosPerDivine = computed(() => {
   if (activeTab.value === 'boss-profit') {
     return bossProfitChaosPerDivine.value || altChaosPerDivine.value || marketChaosPerDivine.value
   }
+  if (activeTab.value === 'beasts') {
+    return beastMarketChaosPerDivine.value || altChaosPerDivine.value || (isInternational.value ? marketChaosPerDivine.value : 0)
+  }
   return activeTab.value === 'alt-combos'
     ? altChaosPerDivine.value
     : (marketChaosPerDivine.value || altChaosPerDivine.value)
@@ -1028,6 +1046,10 @@ const headerChaosPerDivine = computed(() => {
 
 function onBossProfitRateChange(payload) {
   bossProfitChaosPerDivine.value = Number(payload?.chaosPerDivine) || 0
+}
+
+function onBeastMarketRateChange(payload) {
+  beastMarketChaosPerDivine.value = Number(payload?.chaosPerDivine) || 0
 }
 
 watch(() => [route.query?.tab, route.query?.bossId, route.query?.focusSeq, route.query?.focusAt], ([tab, bossId]) => {

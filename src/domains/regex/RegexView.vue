@@ -21,11 +21,13 @@
 </template>
 
 <script setup>
-import { currentServer } from '../../utils/serverContext.js'
-const international = currentServer.id === 'international'
 import { defineAsyncComponent, ref, watch } from 'vue'
+import { useRoute } from 'vue-router'
+import { currentServer } from '../../utils/serverContext.js'
 import PrimaryPageShell from '@/components/Layout/PrimaryPageShell.vue'
 import { readPersistentTab, writePersistentTab } from '@/utils/tabPersistence.js'
+import { resolveRegexRouteTab } from '../valuableBases/beastMarketRegex.js'
+const international = currentServer.id === 'international'
 const BeastRegexPanel = defineAsyncComponent(() => import('./BeastRegexPanel.vue'))
 const MapRegexPanel = defineAsyncComponent(() => import('./MapRegexPanel.vue'))
 const VendorRegexPanel = defineAsyncComponent(() => import('./VendorRegexPanel.vue'))
@@ -36,8 +38,19 @@ const REGEX_TABS = [
   { name: 'beast', label: '野兽' }
 ]
 const TABS = ['vendor', 'map', 'beast']
+const route = useRoute()
 const page = ref(null)
-const activeTab = ref(readPersistentTab('regexActiveTab', TABS, 'vendor'))
+const initialRouteTab = resolveRegexRouteTab(route.query?.tab, TABS)
+const activeTab = ref(initialRouteTab || readPersistentTab('regexActiveTab', TABS, 'vendor'))
+if (initialRouteTab) {
+  writePersistentTab('regexActiveTab', initialRouteTab, TABS, 'vendor')
+}
+watch(() => route.query?.tab, (tab) => {
+  const resolved = resolveRegexRouteTab(tab, TABS)
+  if (resolved && activeTab.value !== resolved) {
+    activeTab.value = resolved
+  }
+})
 watch(activeTab, value => {
   page.value?.setScrollTop()
   activeTab.value = writePersistentTab('regexActiveTab', value, TABS, 'vendor')

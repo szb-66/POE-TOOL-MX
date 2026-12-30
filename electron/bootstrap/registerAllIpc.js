@@ -160,6 +160,7 @@ export function registerAllIpc({ BrowserWindow, ipcMain, lifecycle, services }) 
     stashValuation: services.stashValuationService,
     valuableBases: services.valuableBasesService,
     bossProfit: services.bossProfitService,
+    beastMarket: services.beastMarketService,
     atlasTreeVariantMarket: services.atlasTreeVariantMarketService,
     challengeSync: services.challengeSyncService,
     challengeMarket: services.challengeMarketQueryService,

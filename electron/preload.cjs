@@ -574,6 +574,19 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ['getSnapshot', 'boss-profit:get-snapshot'],
     ['checkMarketPrices', 'boss-profit:check-market-prices']
   ].map(([name, channel]) => [name, (payload) => ipcRenderer.invoke(channel, payload)])),
+  // 野兽行情与本服实价核查
+  beastMarket: Object.fromEntries([
+    ['getSnapshot', 'beast-market:get-snapshot'],
+    ['checkPrice', 'beast-market:check-price'],
+    ['batchCheck', 'beast-market:batch-check'],
+    ['cancelBatchCheck', 'beast-market:cancel-batch-check'],
+    ['openTrade', 'beast-market:open-trade']
+  ].map(([name, channel]) => [name, (payload) => ipcRenderer.invoke(channel, payload)])),
+  onBeastMarketBatchProgress: (callback) => {
+    const listener = (_event, payload) => callback(payload)
+    ipcRenderer.on('beast-market:batch-progress', listener)
+    return () => ipcRenderer.removeListener('beast-market:batch-progress', listener)
+  },
   updateJunfengRuntime: (runtime) => ipcRenderer.invoke('junfeng-runtime-update', runtime),
   previewJunfeng: () => ipcRenderer.invoke('junfeng-preview'),
   startJunfeng: () => ipcRenderer.invoke('junfeng-start'),
