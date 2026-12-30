@@ -165,6 +165,43 @@ const FORBIDDEN_TRUE_STATE_KEYS = [
   'mirrored', 'split', 'fractured', 'mutated', 'vestigial', 'synthesised', 'searing', 'tangled', 'crafted', 'veiled'
 ]
 
+const FALLBACK_STACKABLE_CURRENCY_LABELS = new Set([
+  '可堆叠通货',
+  '可堆疊通貨',
+  '通货',
+  '通貨',
+  'stackable currency',
+  'currency'
+])
+
+const FALLBACK_RESONATOR_LABELS = new Set([
+  '地心探索可堆叠可插入通货',
+  '掘獄可堆疊有插槽通貨',
+  '共振器',
+  '鑄新儀',
+  'delve stackable socketable currency'
+])
+
+function resolveObservationOfficialCategory({
+  officialCategory = '',
+  itemCategory = '',
+  categoryLabel = '',
+  identityName = '',
+  rarity = ''
+} = {}) {
+  const direct = String(officialCategory || '').trim()
+  if (direct) return direct
+  const isNonUniqueStandardRarity = !identityName && rarity !== '传奇' && rarity !== '稀有' && rarity !== '魔法'
+  if (!isNonUniqueStandardRarity) return ''
+  for (const rawLabel of [itemCategory, categoryLabel]) {
+    const labelKey = normKey(rawLabel)
+    if (!labelKey) continue
+    if (FALLBACK_RESONATOR_LABELS.has(labelKey)) return 'currency.resonator'
+    if (FALLBACK_STACKABLE_CURRENCY_LABELS.has(labelKey)) return 'currency'
+  }
+  return ''
+}
+
 function normKey(value) {
   return String(value || '').trim().replace(/\s+/g, ' ').toLowerCase()
 }
@@ -424,10 +461,16 @@ export function evaluateStandardObservationCandidate({
   const enabledProps = (Array.isArray(model.properties) ? model.properties : []).filter((p) => p?.enabled === true)
   const enabledPropIds = new Set(enabledProps.map((p) => String(p.id || '')))
   const rarity = String(model.item.rarity || '').replace(/\s/g, '')
-  const officialCategory = String(model.identity.category || '').trim()
-  const officialCategoryLower = officialCategory.toLowerCase()
   const identityName = String(model.identity.name || '').trim()
   const identityType = String(model.identity.type || '').trim()
+  const officialCategory = resolveObservationOfficialCategory({
+    officialCategory: model.identity.category,
+    itemCategory: model.item.category,
+    categoryLabel: model.identity.categoryLabel,
+    identityName,
+    rarity
+  })
+  const officialCategoryLower = officialCategory.toLowerCase()
   const discriminator = String(model.identity.discriminator || '').trim()
 
   if (
@@ -440,8 +483,9 @@ export function evaluateStandardObservationCandidate({
   }
 
   // 第 2 层：标准品类白名单与属性白名单
-  // 1) 唯一暗金（非地图、非标准 exact 品类如传奇已捕获野兽 monster.beast）
-  if (rarity === '传奇' && officialCategory !== 'map' && !ALLOWED_EXACT_OFFICIAL_CATEGORIES.has(officialCategoryLower)) {
+  // 1) 唯一暗金（非地图；仅跳过无 identityName 的单行类型传奇，如传奇已捕获野兽 monster.beast；带 identityName 的 currency.piece 与双行传奇通货走 unique 防撞键）
+  const isTypeOnlyExactUnique = !identityName && ALLOWED_EXACT_OFFICIAL_CATEGORIES.has(officialCategoryLower)
+  if (rarity === '传奇' && officialCategory !== 'map' && !isTypeOnlyExactUnique) {
     if (!identityName || !identityType) return null
     // 已鉴定高方差随机词缀暗金（守望之眼、禁断火/肉、无所遁形、希望之线等）严格拦截，禁止被动查价上报污染标准物价榜
     if (isHighVarianceUnique(identityName, identityType)) return null
@@ -615,6 +659,8 @@ export function evaluateStandardObservationCandidate({
   if (ALLOWED_EXACT_OFFICIAL_CATEGORIES.has(officialCategoryLower)) {
     if (!identityType || enabledPropIds.size > 0) return null
     if (facts.corrupted === true || stateFilters.corrupted === 'true') return null
+    // 防御：带独立 identityName 的双行物品不得静默丢弃名称碰撞到共享 baseType
+    if (identityName && normKey(identityName) !== normKey(identityType)) return null
     const category = mapExactOfficialCategory(officialCategoryLower, identityType)
     const meta = {
       kind: 'exact',

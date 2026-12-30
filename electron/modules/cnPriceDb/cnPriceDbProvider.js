@@ -296,13 +296,15 @@ export function buildCnPriceCatalogFromSnapshot(snapshot, {
     const mapped = mapCrowdsourcedEntry(raw)
     if (mapped) stashEntries.push(mapped)
   }
-  // 平滑过渡：itemsByLeague 中若同一野兽同时存在新键 exact:beast:* 与旧键 exact:invitation:*，确保新键优先被索引
+  // 平滑过渡：itemsByLeague 中若同一野兽同时存在派单键 beast:*、新键 exact:beast:* 与旧键 exact:invitation:*，确保高优先级键先被索引
   stashEntries.sort((a, b) => {
     const rank = (entry) => {
       if (entry.kind !== 'exact') return 0
       const id = String(entry.detailsId || '').toLowerCase()
-      if (entry.category === 'beast' || id.startsWith('beast:') || id.startsWith('exact:beast:')) return -2
+      if (id.startsWith('beast:')) return -3
+      if (entry.category === 'beast' || id.startsWith('exact:beast:')) return -2
       if (id.startsWith('exact:invitation:')) return 1
+      if (id.startsWith('exact:other:')) return 2
       return 0
     }
     return rank(a) - rank(b)
@@ -337,19 +339,20 @@ export function buildCnPriceCatalogFromSnapshot(snapshot, {
     }
   }
   // 同步将 crowdsourcedByKey 中派单野兽（beast:<slug>）及新旧 exact 野兽键回填至 exactByName（优先级：派单键 > 新键 > 旧键，绝不覆盖通货）
+  const beastExactPriority = (detailsId = '') => {
+    const id = String(detailsId || '').trim().toLowerCase()
+    if (id.startsWith('beast:')) return 0
+    if (id.startsWith('exact:beast:')) return 1
+    if (id.startsWith('exact:invitation:')) return 2
+    if (id.startsWith('exact:other:')) return 3
+    return 4
+  }
   const beastCrowdEntries = Object.values(crowdsourcedByKey).filter((entry) => {
     const key = String(entry?.itemKey || '').toLowerCase()
     return entry?.kind === 'beast' || entry?.category === 'beast' || key.startsWith('beast:') || key.startsWith('exact:beast:')
   })
-  beastCrowdEntries.sort((a, b) => {
-    const score = (entry) => {
-      const key = String(entry?.itemKey || '').toLowerCase()
-      if (key.startsWith('beast:')) return 0
-      if (key.startsWith('exact:beast:')) return 1
-      return 2
-    }
-    return score(a) - score(b)
-  })
+  beastCrowdEntries.sort((a, b) => beastExactPriority(a.itemKey) - beastExactPriority(b.itemKey))
+  const writtenByBeastCrowd = new Set()
   for (const rawBeast of beastCrowdEntries) {
     const mapped = {
       name: rawBeast.nameZh || rawBeast.nameEn,
@@ -379,12 +382,25 @@ export function buildCnPriceCatalogFromSnapshot(snapshot, {
       lastObservedAt: rawBeast.updatedAt || '',
       source: 'cn-price-db:crowdsourced'
     }
+    const incomingRank = beastExactPriority(mapped.detailsId)
     for (const candidateName of [rawBeast.nameZh, rawBeast.nameEn]) {
       const key = normalizeNameKey(candidateName)
       if (!key) continue
       const existing = exactByName[key]
-      if (!existing || (existing.source !== 'cn-price-db:currency' && String(existing.detailsId || '').toLowerCase().startsWith('exact:invitation:'))) {
+      if (!existing) {
         exactByName[key] = mapped
+        writtenByBeastCrowd.add(key)
+        continue
+      }
+      if (existing.source === 'cn-price-db:currency') continue
+      const existingRank = beastExactPriority(existing.detailsId)
+      const isBeastLikeExisting = existingRank <= 3 || existing.category === 'beast'
+      if (!isBeastLikeExisting) continue
+      const shouldReplace = incomingRank < existingRank
+        || (incomingRank === existingRank && !writtenByBeastCrowd.has(key))
+      if (shouldReplace) {
+        exactByName[key] = mapped
+        writtenByBeastCrowd.add(key)
       }
     }
   }

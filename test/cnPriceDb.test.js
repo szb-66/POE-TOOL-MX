@@ -2,6 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import os from 'node:os'
 import path from 'node:path'
+import { readFileSync } from 'node:fs'
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { getServer, featureAvailability, serverContext } from '../shared/serverMode.js'
 import { isChallengeCurrencyIsolatedLeague as sharedIsIsolatedLeague } from '../shared/leagueScope.js'
@@ -31,6 +32,10 @@ import {
   normalizeBlightType
 } from '../electron/modules/cnPriceDb/observationReporter.js'
 import { PriceCheckService } from '../electron/modules/priceCheck/service.js'
+import { parseItemInfo } from '../electron/modules/item/parser.js'
+import { createPriceCheckModel } from '../electron/modules/priceCheck/query/modelBuilder.js'
+import { buildOfficialTradeQuery } from '../electron/modules/priceCheck/query/tradeQuery.js'
+import { matchCnSnapshotBeastPrice } from '../electron/modules/beastMarket/service.js'
 import { matchSingleItem, valuateStashItems } from '../electron/modules/stashValuation/valuator.js'
 import { StashValuationRepository } from '../electron/modules/stashValuation/repository.js'
 import { StashValuationService } from '../electron/modules/stashValuation/service.js'
@@ -1980,4 +1985,370 @@ test('全量非定制化标准品众包口径对齐：15 分类白名单、野�
     })
     assert.equal(res, null, `定制化/异常物品「${tc.label}」必须严格拦截`)
   }
+})
+
+test('盲审 P1 回归：真实国服剪贴板 parseItemInfo -> createPriceCheckModel -> observationReporter 全链路与野兽覆盖防脑裂', async () => {
+  const cnCatalog = JSON.parse(readFileSync(new URL('../electron/modules/priceCheck/catalog.json', import.meta.url), 'utf8'))
+  const sampleListings = [
+    makeListing('r1', 'SellerAlpha', 'CharAlpha', 25, 'chaos'),
+    makeListing('r2', 'SellerBeta', 'CharBeta', 26, 'chaos'),
+    makeListing('r3', 'SellerGamma', 'CharGamma', 27, 'chaos')
+  ]
+
+  // 1) P1-1：全部先驱者传奇碎片（currency.piece）与双行传奇通货保留完整 identityName，绝不撞在共享 baseType 键上
+  const harbingerPieceTexts = [
+    { name: '秘法先驱者碎片I', base: '军团长剑(碎片)' },
+    { name: '秘法先驱者碎片II', base: '军团长剑(碎片)' },
+    { name: '秘法先驱者碎片III', base: '军团长剑(碎片)' },
+    { name: '不屈先驱者I', base: '威能鸢盾(碎片)' },
+    { name: '不屈先驱者II', base: '威能鸢盾(碎片)' },
+    { name: '不屈先驱者III', base: '威能鸢盾(碎片)' },
+    { name: '不屈先驱者IV', base: '威能鸢盾(碎片)' }
+  ]
+  const seenPieceKeys = new Set()
+  for (const piece of harbingerPieceTexts) {
+    const parsed = parseItemInfo(`物品类别: 传奇碎片
+稀 有 度: 传奇
+${piece.name}
+${piece.base}
+--------
+右击此物与其他先驱碎片组合。`)
+    const model = createPriceCheckModel(parsed, cnCatalog)
+    assert.equal(model.identity.category, 'currency.piece')
+    assert.equal(model.identity.name, piece.name)
+    assert.equal(model.identity.type, piece.base)
+    const effectiveQuery = buildOfficialTradeQuery(model, { status: 'available' })
+    const candidate = evaluateStandardObservationCandidate({
+      serverMode: 'cn',
+      league: 'S31赛季',
+      model,
+      effectiveQuery,
+      options: { currency: 'any', status: 'available' }
+    })
+    assert.ok(candidate, `先驱者传奇碎片 ${piece.name} 应通过标准品门禁`)
+    assert.equal(candidate.kind, 'unique')
+    assert.equal(candidate.category, 'unique')
+    assert.equal(candidate.name, piece.name, '不得丢弃 identityName')
+    assert.equal(candidate.baseType, piece.base)
+    assert.equal(candidate.itemKey, `unique:${piece.name.toLowerCase()}::${piece.base.toLowerCase()}:0l`)
+    assert.equal(seenPieceKeys.has(candidate.itemKey), false, `先驱者碎片键名不得碰撞: ${candidate.itemKey}`)
+    seenPieceKeys.add(candidate.itemKey)
+  }
+
+  // 全量校验 catalog.json 中所有 17 件先驱者传奇碎片 + 双行传奇通货均零键名碰撞
+  const allUniqueCurrencyCatalogItems = cnCatalog.items.filter((i) => i.unique && i.category === 'currency')
+  assert.ok(allUniqueCurrencyCatalogItems.length >= 25, 'catalog.json 应包含全部先驱者碎片与双行传奇通货')
+  const allUniqueCurrencyKeys = new Set()
+  for (const entry of allUniqueCurrencyCatalogItems) {
+    const itemClass = entry.baseType.includes('(碎片)') ? '传奇碎片' : '通货'
+    const parsed = parseItemInfo(`物品类别: ${itemClass}\n稀 有 度: 传奇\n${entry.name}\n${entry.baseType}\n--------`)
+    const model = createPriceCheckModel(parsed, cnCatalog)
+    const effectiveQuery = buildOfficialTradeQuery(model, { status: 'available' })
+    const candidate = evaluateStandardObservationCandidate({
+      serverMode: 'cn',
+      league: 'S31赛季',
+      model,
+      effectiveQuery,
+      options: { currency: 'any', status: 'available' }
+    })
+    assert.ok(candidate, `${entry.name} / ${entry.baseType} 应通过上报门禁`)
+    assert.equal(candidate.kind, 'unique')
+    assert.equal(candidate.name, entry.name)
+    assert.equal(allUniqueCurrencyKeys.has(candidate.itemKey), false, `唯一通货/碎片不得碰撞: ${candidate.itemKey}`)
+    allUniqueCurrencyKeys.add(candidate.itemKey)
+  }
+
+  // 双行传奇通货以「可堆叠通货」与「通货」两种物品类别进入均不碰撞
+  for (const [itemClass, name, base] of [
+    ['可堆叠通货', '同化奇珍', '始源碎片'],
+    ['通货', '同化奇珍', '始源碎片'],
+    ['通货', '噬灭奇珍', '始源碎片'],
+    ['通货', '求知', '瓦尔之相'],
+    ['通货', '合作', '瓦尔之相']
+  ]) {
+    const parsed = parseItemInfo(`物品类别: ${itemClass}\n稀 有 度: 传奇\n${name}\n${base}\n--------\n堆叠数量: 1 / 10`)
+    const model = createPriceCheckModel(parsed, cnCatalog)
+    const effectiveQuery = buildOfficialTradeQuery(model, { status: 'available' })
+    const candidate = evaluateStandardObservationCandidate({
+      serverMode: 'cn',
+      league: 'S31赛季',
+      model,
+      effectiveQuery,
+      options: { currency: 'any', status: 'available' }
+    })
+    assert.equal(candidate?.kind, 'unique')
+    assert.equal(candidate?.name, name)
+    assert.equal(candidate?.itemKey, `unique:${name.toLowerCase()}::${base.toLowerCase()}:0l`)
+  }
+
+  // 单行传奇已捕获野兽（无 identityName）仍正确走 exact:beast:<名>
+  const parsedMorrigan = parseItemInfo(`物品类别: 可堆叠通货
+稀 有 度: 传奇
+黑羽之莫丽根
+--------
+属类: 歌利亚
+组别: 超自然
+科目: 荒野
+--------
+物品等级: 83
+--------
+右键点击后加入你的猎魔笔记。`)
+  const morriganModel = createPriceCheckModel(parsedMorrigan, cnCatalog)
+  assert.equal(morriganModel.identity.category, 'monster.beast')
+  assert.equal(morriganModel.identity.name, '')
+  const morriganCandidate = evaluateStandardObservationCandidate({
+    serverMode: 'cn',
+    league: 'S31赛季',
+    model: morriganModel,
+    effectiveQuery: buildOfficialTradeQuery(morriganModel, { status: 'available' }),
+    options: { currency: 'any', status: 'available' }
+  })
+  assert.equal(morriganCandidate?.kind, 'exact')
+  assert.equal(morriganCandidate?.category, 'beast')
+  assert.equal(morriganCandidate?.itemKey, 'exact:beast:黑羽之莫丽根')
+
+  // 第 6 分支防御：若异常构造非传奇却携带独立 identityName 的 exact 模型，不得静默丢弃名称碰撞到 baseType
+  assert.equal(evaluateStandardObservationCandidate({
+    serverMode: 'cn',
+    league: 'S31赛季',
+    model: {
+      item: { rarity: '通货', name: '秘法先驱者碎片I', baseType: '军团长剑(碎片)', unidentified: false },
+      identity: { name: '秘法先驱者碎片I', type: '军团长剑(碎片)', category: 'currency.piece', nameEnabled: true },
+      facts: { identified: true, corrupted: false },
+      stateFilters: { corrupted: 'any' },
+      properties: [],
+      stats: []
+    },
+    effectiveQuery: { query: { status: { option: 'securable' }, filters: {} } },
+    options: { currency: 'any', status: 'available' }
+  }), null)
+
+  // 2) P1-2：真实国服剪贴板「可堆叠通货」（5 类耗材 + 常规通货）与「地心探索可堆叠可插入通货」（共振器）端到端上报
+  const realCnClipboardCases = [
+    {
+      label: '精华',
+      text: '物品类别: 可堆叠通货\n稀 有 度: 通货\n贪婪之破空精华\n--------\n堆叠数量: 1 / 9',
+      expectedCategory: 'essence',
+      expectedKey: 'exact:essence:贪婪之破空精华'
+    },
+    {
+      label: '化石',
+      text: '物品类别: 可堆叠通货\n稀 有 度: 通货\n原始化石\n--------\n堆叠数量: 1 / 20',
+      expectedCategory: 'fossil',
+      expectedKey: 'exact:fossil:原始化石'
+    },
+    {
+      label: '圣油',
+      text: '物品类别: 可堆叠通货\n稀 有 度: 通货\n金色圣油\n--------\n堆叠数量: 1 / 10',
+      expectedCategory: 'oil',
+      expectedKey: 'exact:oil:金色圣油'
+    },
+    {
+      label: '催化剂',
+      text: '物品类别: 可堆叠通货\n稀 有 度: 通货\n肥沃催化剂\n--------\n堆叠数量: 1 / 10',
+      expectedCategory: 'catalyst',
+      expectedKey: 'exact:catalyst:肥沃催化剂'
+    },
+    {
+      label: '雾魇宝珠',
+      text: '物品类别: 可堆叠通货\n稀 有 度: 通货\n精密的雾魇宝珠\n--------\n堆叠数量: 1 / 10',
+      expectedCategory: 'delirium',
+      expectedKey: 'exact:delirium:精密的雾魇宝珠'
+    },
+    {
+      label: '常规通货',
+      text: '物品类别: 可堆叠通货\n稀 有 度: 通货\n混沌石\n--------\n堆叠数量: 10 / 20',
+      expectedCategory: 'currency',
+      expectedKey: 'exact:currency:混沌石'
+    },
+    {
+      label: '共振器',
+      text: '物品类别: 地心探索可堆叠可插入通货\n稀 有 度: 通货\n巨能混乱共振器\n--------\n堆叠数量: 1 / 10',
+      expectedCategory: 'fossil',
+      expectedKey: 'exact:fossil:巨能混乱共振器'
+    }
+  ]
+  const postedPayloads = []
+  const reporter = new CnPriceObservationReporter({
+    cloudClient: {
+      request: async (_pathname, { body }) => {
+        postedPayloads.push(body)
+        return { ok: true }
+      }
+    },
+    runtimeMode: 'packaged',
+    appVersion: '2.6.4',
+    debounceMs: 60_000
+  })
+
+  for (const tc of realCnClipboardCases) {
+    const parsed = parseItemInfo(tc.text)
+    const model = createPriceCheckModel(parsed, cnCatalog)
+    assert.equal(model.identity.category, '', `${tc.label} 经 createPriceCheckModel 后 identity.category 确为空字符串，走兜底识别`)
+    const effectiveQuery = buildOfficialTradeQuery(model, { status: 'available' })
+    const candidate = evaluateStandardObservationCandidate({
+      serverMode: 'cn',
+      league: 'S31赛季',
+      model,
+      effectiveQuery,
+      options: { currency: 'any', status: 'available' }
+    })
+    assert.ok(candidate, `${tc.label} 真实国服剪贴板必须通过标准品上报门禁`)
+    assert.equal(candidate.kind, 'exact')
+    assert.equal(candidate.category, tc.expectedCategory)
+    assert.equal(candidate.itemKey, tc.expectedKey)
+
+    assert.equal(reporter.recordPriceCheck({
+      serverMode: 'cn',
+      league: 'S31赛季',
+      queryId: `q-e2e-${tc.label}`,
+      model,
+      effectiveQuery,
+      options: { currency: 'any', status: 'available' },
+      rawEntries: sampleListings,
+      total: 12
+    }), true, `${tc.label} 应成功入队上报`)
+  }
+
+  await reporter.flush()
+  reporter.stop()
+  assert.equal(postedPayloads.length, 1)
+  const wireByKey = new Map(postedPayloads[0].observations.map((obs) => [obs.item_key, obs]))
+  for (const tc of realCnClipboardCases) {
+    const wire = wireByKey.get(tc.expectedKey)
+    assert.ok(wire, `上报载荷应包含 ${tc.expectedKey}`)
+    assert.equal(wire.category, tc.expectedCategory)
+    assert.equal(wire.kind, 'exact')
+  }
+
+  // 3) P1-3：crowdsourcedByKey 中的 beast:<slug> 统一覆盖 itemsByLeague 的 exact:beast:<zh>，消除 exactByName 中英文脑裂
+  const splitBrainSnapshot = {
+    ...SAMPLE_SNAPSHOT,
+    crowdsourcedByKeyByLeague: {
+      'S31赛季': {
+        'beast:Black_Mórrigan': {
+          itemKey: 'beast:Black_Mórrigan',
+          kind: 'beast',
+          category: 'beast',
+          nameZh: '黑羽之莫丽根',
+          nameEn: 'Black Mórrigan',
+          chaosValue: 350,
+          divineValue: 0.89,
+          sellerCount: 15,
+          reporterCount: 5,
+          confidence: 'crowdsourced',
+          updatedAt: '2026-12-30T09:00:00Z'
+        },
+        'exact:beast:黑羽之莫丽根': {
+          itemKey: 'exact:beast:黑羽之莫丽根',
+          kind: 'exact',
+          category: 'beast',
+          nameZh: '黑羽之莫丽根',
+          nameEn: 'Black Mórrigan',
+          chaosValue: 320,
+          sellerCount: 10,
+          reporterCount: 3,
+          confidence: 'crowdsourced',
+          updatedAt: '2026-12-30T08:00:00Z'
+        },
+        'exact:beast:荒野母兽': {
+          itemKey: 'exact:beast:荒野母兽',
+          kind: 'exact',
+          category: 'beast',
+          nameZh: '荒野母兽',
+          nameEn: 'Wild Bristle Matron',
+          chaosValue: 215,
+          sellerCount: 12,
+          reporterCount: 4,
+          confidence: 'crowdsourced',
+          updatedAt: '2026-12-30T09:00:00Z'
+        },
+        'beast:Craicic_Chimeral': {
+          itemKey: 'beast:Craicic_Chimeral',
+          kind: 'beast',
+          category: 'beast',
+          nameZh: '深海奇美拉',
+          nameEn: 'Craicic Chimeral',
+          chaosValue: 140,
+          sellerCount: 11,
+          reporterCount: 3,
+          confidence: 'crowdsourced',
+          updatedAt: '2026-12-30T09:00:00Z'
+        },
+        // 极端防御：即使野兽名与通货重名，也不得覆盖 cn-price-db:currency
+        'beast:Fake_Divine_Collision': {
+          itemKey: 'beast:Fake_Divine_Collision',
+          kind: 'beast',
+          category: 'beast',
+          nameZh: '神圣石',
+          nameEn: 'Divine Orb',
+          chaosValue: 9,
+          sellerCount: 3,
+          reporterCount: 1,
+          confidence: 'crowdsourced',
+          updatedAt: '2026-12-30T09:00:00Z'
+        }
+      }
+    },
+    itemsByLeague: {
+      'S31赛季': {
+        entries: [
+          {
+            key: 'exact:beast:黑羽之莫丽根',
+            kind: 'exact',
+            category: 'beast',
+            name: '黑羽之莫丽根',
+            baseType: '黑羽之莫丽根',
+            chaos: 310,
+            samples: 9,
+            reporters: 3
+          },
+          {
+            key: 'exact:beast:荒野母兽',
+            kind: 'exact',
+            category: 'beast',
+            name: '荒野母兽',
+            baseType: '荒野母兽',
+            chaos: 180,
+            samples: 8,
+            reporters: 3
+          },
+          {
+            key: 'exact:other:深海奇美拉',
+            kind: 'exact',
+            category: 'other',
+            name: '深海奇美拉',
+            baseType: '深海奇美拉',
+            chaos: 90,
+            samples: 6,
+            reporters: 2
+          }
+        ]
+      }
+    }
+  }
+  const unifiedCatalog = buildCnPriceCatalogFromSnapshot(splitBrainSnapshot, { league: 'S31赛季' })
+  const morriganDirectMatch = matchCnSnapshotBeastPrice(
+    { id: 'Black_Mórrigan', cnName: '黑羽之莫丽根', enName: 'Black Mórrigan' },
+    { snapshot: splitBrainSnapshot, catalog: unifiedCatalog, league: 'S31赛季' }
+  )
+  assert.equal(morriganDirectMatch?.chaosValue, 350)
+  assert.equal(unifiedCatalog.indexes.exactByName['黑羽之莫丽根']?.chaosValue, 350, '派单键 beast:<slug> 必须覆盖 itemsByLeague 的 exact:beast:<zh>')
+  assert.equal(unifiedCatalog.indexes.exactByName['black mórrigan']?.chaosValue, 350, '中英文 exactByName 必须完全一致，禁止价格脑裂')
+  assert.equal(unifiedCatalog.indexes.exactByName['黑羽之莫丽根']?.detailsId, 'beast:Black_Mórrigan')
+  assert.equal(unifiedCatalog.indexes.exactByName['black mórrigan']?.detailsId, 'beast:Black_Mórrigan')
+
+  // 同为 exact:beast:* 时，crowdsourcedByKey 同样统一覆盖 itemsByLeague，避免中英文脑裂
+  assert.equal(unifiedCatalog.indexes.exactByName['荒野母兽']?.chaosValue, 215)
+  assert.equal(unifiedCatalog.indexes.exactByName['wild bristle matron']?.chaosValue, 215)
+
+  // beast:<slug> 覆盖历史 exact:other:* 兜底键
+  assert.equal(unifiedCatalog.indexes.exactByName['深海奇美拉']?.chaosValue, 140)
+  assert.equal(unifiedCatalog.indexes.exactByName['craicic chimeral']?.chaosValue, 140)
+  assert.equal(unifiedCatalog.indexes.exactByName['深海奇美拉']?.category, 'beast')
+
+  // 严守绝不覆盖通货原则
+  assert.equal(unifiedCatalog.indexes.exactByName['神圣石']?.chaosValue, 395)
+  assert.equal(unifiedCatalog.indexes.exactByName['divine orb']?.chaosValue, 395)
+  assert.equal(unifiedCatalog.indexes.exactByName['神圣石']?.source, 'cn-price-db:currency')
 })
