@@ -1876,3 +1876,263 @@ test('P1-1 回归：BossProfitService._querySingleItem 在缺 D:C 汇率且混�
   assert.match(bootstrapSrc, /new PriceTaskRunner\(\{[\s\S]*?cnPriceDbProvider:\s*sharedCnPriceDbProvider[\s\S]*?poeNinjaPriceProvider:\s*sharedPoeNinjaPriceProvider/)
   assert.match(bootstrapSrc, /sharedCnPriceDbProvider\?\.ensureDiskLoaded\?\.\(\)/)
 })
+
+test('核查本服实价防卡死回归：复用已有国服通货快照、浮士德碎片 0 挂单负缓存与准确提示', async () => {
+  let nowMs = 1_798_630_000_000
+  const queriedNames = []
+  const liveUpdates = []
+  const progressEvents = []
+
+  const snapshotCatalog = buildCnPriceCatalogFromSnapshot({
+    schemaVersion: 1,
+    generatedAt: '2026-12-30T11:18:37.628Z',
+    currency: {
+      scope: 'current_challenge',
+      divineChaosRate: 335,
+      items: [
+        { name: '知识碎片', engname: 'Fragment of Knowledge', chaos: 120, category: '碎片仓库' },
+        { name: '塑形碎片', engname: 'Fragment of Shape', chaos: 63, category: '碎片仓库' },
+        { name: '统御宝珠', engname: 'Orb of Dominance', chaos: 2556, category: '通货仓库' }
+      ]
+    },
+    itemsByLeague: { 'S31赛季': { entries: [] } }
+  }, { league: 'S31赛季' })
+
+  const service = new BossProfitService({
+    server: { id: 'cn' },
+    cnPriceDbProvider: {
+      fetchLeaguePrices: async () => snapshotCatalog,
+      getCachedCatalogSync: () => snapshotCatalog
+    },
+    tradeClient: {
+      isRateLimited: () => false,
+      getRecommendedDelayMs: () => 0,
+      search: async (_league, payload) => {
+        const label = payload?.query?.name || payload?.query?.type || ''
+        queriedNames.push(label)
+        if (label.startsWith('记忆碎片')) {
+          return { id: 'q-empty', total: 0, result: [] }
+        }
+        return { id: `q-${queriedNames.length}`, total: 20, result: ['id1', 'id2', 'id3'] }
+      },
+      fetch: async () => ({
+        result: [
+          { id: 'id1', listing: { price: { amount: 100, currency: 'chaos' }, account: { name: 's1' } } },
+          { id: 'id2', listing: { price: { amount: 105, currency: 'chaos' }, account: { name: 's2' } } },
+          { id: 'id3', listing: { price: { amount: 110, currency: 'chaos' }, account: { name: 's3' } } }
+        ]
+      })
+    },
+    auth: { getStatus: () => ({ authenticated: true, league: 'S31赛季', accountName: 'Me' }) },
+    getLeague: () => 'S31赛季',
+    waitImpl: async () => {},
+    now: () => nowMs
+  })
+
+  service.onPricesUpdated((ev) => liveUpdates.push(ev))
+  service.onCheckProgress((ev) => progressEvents.push(ev))
+
+  // 1. 首次整 Boss 核查塑界者：已有国服通货快照的 3 项（知识碎片/塑形碎片/统御宝珠）必须直接复用跳过
+  const first = await service.checkMarketPrices({ variantId: 'shaper:normal', chaosPerDivine: 335 })
+  assert.equal(first.skippedCatalogCount, 3, '已有国服通货快照价的 3 项碎片/通货不应发网页市集请求')
+  assert.equal(first.checkedCount, 5, '5 件暗金掉落应成功查出实价')
+  assert.equal(first.failedCount, 4, '4 张记忆碎片网页市集 0 挂单')
+  assert.ok(!queriedNames.includes('知识碎片'))
+  assert.ok(!queriedNames.includes('塑形碎片'))
+  assert.ok(!queriedNames.includes('统御宝珠'))
+  assert.equal(queriedNames.length, 9, '总网络搜索次数应从 12 次降至 9 次')
+  assert.equal(liveUpdates.length, 5, '每核完 1 项必须实时推送给前端上屏，不等整批结束')
+  assert.equal(progressEvents.at(-1)?.running, false)
+  assert.equal(progressEvents.at(-1)?.status, 'completed')
+
+  // 4 张记忆碎片必须标明走游戏内通货市集（浮士德）
+  const phoenixErr = first.errors['exact:fragment-of-the-phoenix']
+  assert.equal(phoenixErr?.details?.reason, 'no_listings')
+  assert.equal(phoenixErr?.details?.likelyCurrencyExchange, true)
+  assert.match(phoenixErr?.message || '', /游戏内通货市集/)
+
+  // 2. 2 分钟内重复点击塑界者核价：5 件暗金命中 30 分钟缓存 + 4 张记忆碎片命中 5 分钟无挂单负缓存 -> 0 次网络请求
+  nowMs += 2 * 60 * 1000
+  const callsBeforeSecond = queriedNames.length
+  const second = await service.checkMarketPrices({ variantId: 'shaper:normal', chaosPerDivine: 335 })
+  assert.equal(queriedNames.length, callsBeforeSecond, '重复点整 Boss 核价不得重复撞 0 挂单碎片')
+  assert.equal(second.cachedCount, 5)
+  assert.equal(second.skippedCatalogCount, 3)
+  assert.equal(second.skippedNoListingCount, 4)
+  assert.equal(second.errors['exact:fragment-of-the-phoenix']?.details?.fromNoListingCache, true)
+
+  // 3. 单行强制核价（force: true）仍可穿透负缓存实查
+  await service.checkMarketPrices({ itemKeys: ['exact:fragment-of-the-phoenix'], force: true, chaosPerDivine: 335 })
+  assert.equal(queriedNames.length, callsBeforeSecond + 1)
+})
+
+test('核查本服实价限流保护：连续多 Boss 触发限流窗口/429 时立即中止保留已查项、无双重等待、支持冷却后续查', async () => {
+  let nowMs = 1_798_630_100_000
+  const waitedDurations = []
+  const progressEvents = []
+  let rateLimitedMode = false
+  let searchCount = 0
+
+  const service = new BossProfitService({
+    server: { id: 'cn' },
+    tradeClient: {
+      isRateLimited: () => rateLimitedMode,
+      getRecommendedDelayMs: (group) => {
+        if (rateLimitedMode) return 60_000
+        return group === 'search' ? 3000 : 0
+      },
+      search: async () => {
+        searchCount += 1
+        // 第 3 次请求触发 429 惩罚窗口 45s
+        if (searchCount === 3) {
+          rateLimitedMode = true
+          throw new ChaosRecipeError(
+            CHAOS_ERROR_CODES.RATE_LIMITED,
+            '国服交易接口已限制请求频率，请在 45 秒后重试',
+            { retryAfter: 45, retryAt: nowMs + 45_000 }
+          )
+        }
+        return { id: `q-${searchCount}`, total: 12, result: ['id1', 'id2', 'id3'] }
+      },
+      fetch: async () => ({
+        result: [
+          { id: 'id1', listing: { price: { amount: 200, currency: 'chaos' }, account: { name: 'a' } } },
+          { id: 'id2', listing: { price: { amount: 210, currency: 'chaos' }, account: { name: 'b' } } },
+          { id: 'id3', listing: { price: { amount: 220, currency: 'chaos' }, account: { name: 'c' } } }
+        ]
+      })
+    },
+    auth: { getStatus: () => ({ authenticated: true, league: 'S31赛季', accountName: 'Me' }) },
+    getLeague: () => 'S31赛季',
+    waitImpl: async (ms) => { waitedDurations.push(ms) },
+    now: () => nowMs
+  })
+
+  service.onCheckProgress((ev) => progressEvents.push(ev))
+
+  // 1. 首次核查：前 2 项成功（验证无双重等待），第 3 项撞 429 -> 立刻中止并保留已查的 2 项
+  const res1 = await service.checkMarketPrices({ variantId: 'shaper:normal', chaosPerDivine: 335 })
+  assert.equal(res1.rateLimited, true)
+  assert.equal(res1.retryAfterSec, 45)
+  assert.equal(res1.checkedCount, 2, '遇限流中止必须保留前 2 项已查实价')
+  assert.ok(res1.remainingCount > 0, '必须准确报告剩余未核项数')
+  assert.equal(waitedDurations.length, 3, '每项仅等待 1 次 search 间隔，绝无 _runSerialTradeQueries + _querySingleItem 双重等待')
+  assert.ok(waitedDurations.every((ms) => ms === 3000), '平滑限流等待应为单次 3000ms')
+  assert.ok(progressEvents.some((ev) => ev.waitSeconds === 3), '限流排队超 1.2s 必须推送等待秒数给前端')
+  assert.equal(progressEvents.at(-1)?.running, false)
+  assert.equal(progressEvents.at(-1)?.status, 'rate_limited')
+
+  // 2. 仍在 60s 冷却惩罚窗口内再次点击其他 Boss：必须立刻返回限流，绝不干等 60000ms！
+  const waitsBeforeCooldownCall = waitedDurations.length
+  const resBlocked = await service.checkMarketPrices({ variantId: 'elder:normal', chaosPerDivine: 335 })
+  assert.equal(resBlocked.rateLimited, true)
+  assert.equal(resBlocked.retryAfterSec, 60)
+  assert.equal(waitedDurations.length, waitsBeforeCooldownCall, '处于本地限流冷却期时严禁静默 waitImpl 死等')
+
+  // 3. 冷却解除后续查塑界者：前 2 项自动命中缓存，仅补查剩余项
+  rateLimitedMode = false
+  nowMs += 65_000
+  const callsBeforeResume = searchCount
+  const resResume = await service.checkMarketPrices({ variantId: 'shaper:normal', chaosPerDivine: 335 })
+  assert.equal(resResume.rateLimited, false)
+  assert.equal(resResume.cachedCount, 2, '续查必须复用之前已保留的 2 项实价缓存')
+  assert.equal(resResume.checkedCount, res1.remainingCount, '续查应补齐全部剩余项')
+  assert.equal(searchCount - callsBeforeResume, res1.remainingCount)
+})
+
+test('核查本服实价取消、切 Boss 抢占与单项挂起超时兜底：绝不永久转圈', async () => {
+  // 1. 单项 search 永不 settle：必须由 singleItemTimeoutMs 兜底退出且进度必回收
+  const hungProgress = []
+  const hungService = new BossProfitService({
+    server: { id: 'cn' },
+    tradeClient: {
+      isRateLimited: () => false,
+      getRecommendedDelayMs: () => 0,
+      search: () => new Promise(() => {}), // 故意永不 settle
+      fetch: async () => ({ result: [] })
+    },
+    auth: { getStatus: () => ({ authenticated: true, league: 'S31赛季', accountName: 'Me' }) },
+    getLeague: () => 'S31赛季',
+    singleItemTimeoutMs: 40,
+    batchTimeoutMs: 120,
+    waitImpl: async () => {}
+  })
+  hungService.onCheckProgress((ev) => hungProgress.push(ev))
+
+  const hungRes = await hungService.checkMarketPrices({
+    itemKeys: ['unid:forbidden-flesh'],
+    chaosPerDivine: 335
+  })
+  assert.equal(hungRes.checkedCount, 0)
+  assert.equal(hungRes.failedCount, 1)
+  assert.equal(hungRes.errors['unid:forbidden-flesh']?.details?.timeout, true)
+
+  // 2. 用户中途取消 + 切换 Boss 发起新批次抢占旧批次：旧批次立刻取消并保留已查项，新批次正常完成不卡死
+  let resolveSlowSearch = null
+  let slowCallIndex = 0
+  const cancelService = new BossProfitService({
+    server: { id: 'cn' },
+    tradeClient: {
+      isRateLimited: () => false,
+      getRecommendedDelayMs: () => 0,
+      search: async (_league, payload, { signal } = {}) => {
+        slowCallIndex += 1
+        if (slowCallIndex === 2) {
+          return await new Promise((resolve, reject) => {
+            if (signal?.aborted) return reject(signal.reason || new DOMException('Aborted', 'AbortError'))
+            const onAbort = () => reject(signal.reason || new DOMException('Aborted', 'AbortError'))
+            signal?.addEventListener?.('abort', onAbort, { once: true })
+            resolveSlowSearch = () => {
+              signal?.removeEventListener?.('abort', onAbort)
+              resolve({ id: 'q-slow', total: 5, result: ['id1', 'id2', 'id3'] })
+            }
+          })
+        }
+        return { id: `q-${slowCallIndex}`, total: 10, result: ['id1', 'id2', 'id3'] }
+      },
+      fetch: async () => ({
+        result: [
+          { id: 'id1', listing: { price: { amount: 50, currency: 'chaos' }, account: { name: 'a' } } },
+          { id: 'id2', listing: { price: { amount: 55, currency: 'chaos' }, account: { name: 'b' } } },
+          { id: 'id3', listing: { price: { amount: 60, currency: 'chaos' }, account: { name: 'c' } } }
+        ]
+      })
+    },
+    auth: { getStatus: () => ({ authenticated: true, league: 'S31赛季', accountName: 'Me' }) },
+    getLeague: () => 'S31赛季',
+    waitImpl: async () => {}
+  })
+
+  const firstRun = cancelService.checkMarketPrices({ variantId: 'shaper:normal', chaosPerDivine: 335 })
+  // 等待第 1 项完成并进入第 2 项挂起态
+  await new Promise((r) => setTimeout(r, 25))
+  assert.ok(resolveSlowSearch, '第 2 项应已进入等待状态')
+
+  // 直接发起另一个 Boss 的核价：应自动取消旧批次并完成新批次，绝不在 tradeQueue 死锁
+  const secondRun = cancelService.checkMarketPrices({ variantId: 'shaper:uber', chaosPerDivine: 335 })
+  const [firstResult, secondResult] = await Promise.all([firstRun, secondRun])
+
+  assert.equal(firstResult.cancelled, true, '被新 Boss 抢占的旧批次应立即标记 cancelled')
+  assert.equal(firstResult.checkedCount, 1, '取消前已查出的第 1 项必须保留')
+  assert.equal(secondResult.cancelled, false)
+  assert.ok(secondResult.checkedCount > 0, '新 Boss 批次应不受旧批次阻塞而正常完成')
+
+  // 3. IPC / Preload / electronApi / BossProfitPanel 进度与取消契约校验
+  const ipcSrc = readFileSync(new URL('../electron/modules/ipc/bossProfit.js', import.meta.url), 'utf8')
+  const preloadSrc = readFileSync(new URL('../electron/preload.cjs', import.meta.url), 'utf8')
+  const apiSrc = readFileSync(new URL('../src/api/electron.js', import.meta.url), 'utf8')
+  const panelSrc = readFileSync(new URL('../src/domains/valuableBases/BossProfitPanel.vue', import.meta.url), 'utf8')
+
+  for (const channel of ['boss-profit:cancel-market-check', 'boss-profit:check-progress']) {
+    assert.ok(ipcSrc.includes(`'${channel}'`), `IPC 应注册 ${channel}`)
+    assert.ok(preloadSrc.includes(`'${channel}'`), `preload 应桥接 ${channel}`)
+  }
+  assert.equal(serverChannelFailure(serverContext('cn'), 'boss-profit:cancel-market-check', false), null)
+  assert.equal(serverChannelFailure(serverContext('international'), 'boss-profit:cancel-market-check', false), null)
+  assert.match(apiSrc, /cancelMarketCheck:/)
+  assert.match(apiSrc, /onCheckProgress:/)
+  assert.match(panelSrc, /cancelBossMarketCheck/)
+  assert.match(panelSrc, /marketCheckButtonLabel/)
+  assert.match(panelSrc, /startRateLimitCooldown/)
+  assert.match(panelSrc, /onCheckProgress/)
+})

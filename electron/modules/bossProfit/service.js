@@ -29,6 +29,10 @@ import {
 } from '../priceCheck/uniqueItemSnapshotCore.js'
 
 export const BOSS_PROFIT_TRADE_CACHE_TTL_MS = 30 * 60 * 1000
+export const BOSS_PROFIT_EMPTY_RESULT_TTL_MS = 5 * 60 * 1000
+const DEFAULT_MAX_AUTO_PACE_WAIT_MS = 12_000
+const DEFAULT_SINGLE_ITEM_TIMEOUT_MS = 30_000
+const DEFAULT_BATCH_TIMEOUT_MS = 90_000
 const THREAD_OF_HOPE_RING_STAT_ID = 'explicit.stat_3642528642'
 const THREAD_OF_HOPE_MASSIVE_OPTION = 5
 const STRICT_TRADE_ONLY_POLICIES = new Set(['trade_unidentified', 'trade_special'])
@@ -45,6 +49,72 @@ const T17_SHARED_CROWDSOURCED_KEYS = Object.freeze([
 const DEFAULT_COLD_START_BACKFILL_MAX_ITEMS = 6
 const DEFAULT_COLD_START_BACKFILL_DELAY_MS = 1500
 const COLD_START_USER_IDLE_MS = 15_000
+
+export function isLikelyCurrencyExchangeItem(item, serverId = 'cn') {
+  if (!item || typeof item !== 'object') return false
+  return serverId === 'cn' && String(item.pricingPolicy || 'catalog_exact') === 'catalog_exact' && !item.tradeFilter?.kind
+}
+
+function isAbortLikeError(error) {
+  return Boolean(error && (error.name === 'AbortError' || error.code === 'ABORT_ERR' || error.code === 'CANCELLED'))
+}
+
+function runWithAbortAndTimeout(taskFn, { signal = null, timeoutMs = 0, timeoutMessage = '本服市集核价超时，请稍后重试' } = {}) {
+  const effectiveTimeout = Number.isFinite(Number(timeoutMs)) && Number(timeoutMs) > 0 ? Number(timeoutMs) : 0
+  if (signal?.aborted) {
+    return Promise.reject(signal.reason || new DOMException('已取消核价', 'AbortError'))
+  }
+  const innerController = new AbortController()
+  const onParentAbort = () => {
+    try {
+      innerController.abort(signal?.reason || new DOMException('已取消核价', 'AbortError'))
+    } catch {
+      // ignore
+    }
+  }
+  signal?.addEventListener?.('abort', onParentAbort, { once: true })
+
+  let timer = null
+  let settled = false
+  return new Promise((resolve, reject) => {
+    const cleanup = () => {
+      if (timer) {
+        clearTimeout(timer)
+        timer = null
+      }
+      signal?.removeEventListener?.('abort', onParentAbort)
+    }
+    const finishResolve = (value) => {
+      if (settled) return
+      settled = true
+      cleanup()
+      resolve(value)
+    }
+    const finishReject = (err) => {
+      if (settled) return
+      settled = true
+      cleanup()
+      reject(err)
+    }
+
+    if (effectiveTimeout > 0) {
+      timer = setTimeout(() => {
+        const timeoutErr = new ChaosRecipeError(CHAOS_ERROR_CODES.NETWORK_ERROR, timeoutMessage, { timeout: true })
+        try {
+          innerController.abort(timeoutErr)
+        } catch {
+          // ignore
+        }
+        finishReject(timeoutErr)
+      }, effectiveTimeout)
+      timer.unref?.()
+    }
+
+    Promise.resolve()
+      .then(() => taskFn(innerController.signal))
+      .then(finishResolve, finishReject)
+  })
+}
 
 export function stripDisplayQualifier(name = '') {
   return String(name || '')
@@ -488,6 +558,10 @@ export class BossProfitService {
     uniqueItemImages = null,
     uniqueItemCatalog = null,
     tradeCacheTtlMs = BOSS_PROFIT_TRADE_CACHE_TTL_MS,
+    emptyResultTtlMs = BOSS_PROFIT_EMPTY_RESULT_TTL_MS,
+    maxAutoPaceWaitMs = DEFAULT_MAX_AUTO_PACE_WAIT_MS,
+    singleItemTimeoutMs = DEFAULT_SINGLE_ITEM_TIMEOUT_MS,
+    batchTimeoutMs = DEFAULT_BATCH_TIMEOUT_MS,
     coldStartBackfillMaxItems = DEFAULT_COLD_START_BACKFILL_MAX_ITEMS,
     coldStartBackfillDelayMs = DEFAULT_COLD_START_BACKFILL_DELAY_MS,
     waitImpl = waitWithAbort,
@@ -510,6 +584,10 @@ export class BossProfitService {
     this._cachedUniqueCatalogRef = null
     this._cachedUniqueIconIndex = null
     this.tradeCacheTtlMs = tradeCacheTtlMs
+    this.emptyResultTtlMs = Math.max(0, Number(emptyResultTtlMs) || 0)
+    this.maxAutoPaceWaitMs = Math.max(0, Number(maxAutoPaceWaitMs) || 0)
+    this.singleItemTimeoutMs = Math.max(0, Number(singleItemTimeoutMs) || 0)
+    this.batchTimeoutMs = Math.max(0, Number(batchTimeoutMs) || 0)
     this.coldStartBackfillMaxItems = Math.max(0, Math.trunc(Number(coldStartBackfillMaxItems) || 0))
     this.coldStartBackfillDelayMs = Math.max(0, Number(coldStartBackfillDelayMs) || 0)
     this.waitImpl = waitImpl
@@ -520,11 +598,14 @@ export class BossProfitService {
     )
     this.tradeCacheLoaded = false
     this.tradeCache = {} // { `${serverId}::${league}`: { [itemKey]: entry } }
+    this.noListingCache = new Map() // `${serverId}::${league}::${itemKey}` -> { checkedAtMs, message, likelyCurrencyExchange }
     this.tradeQueue = Promise.resolve()
     this.inFlightChecks = new Map()
+    this.activeBatchController = null
     this.backfillAbortController = null
     this.backfillPromise = null
     this.priceUpdateListeners = new Set()
+    this.checkProgressListeners = new Set()
     this.foregroundUnsub = typeof tradeClient?.onForegroundActivity === 'function'
       ? tradeClient.onForegroundActivity(() => this.cancelAutoBackfill('user_priority'))
       : null
@@ -542,6 +623,104 @@ export class BossProfitService {
         listener(payload)
       } catch {
         // 忽略单个监听器异常
+      }
+    }
+  }
+
+  onCheckProgress(listener) {
+    if (typeof listener !== 'function') return () => {}
+    this.checkProgressListeners.add(listener)
+    return () => this.checkProgressListeners.delete(listener)
+  }
+
+  _emitCheckProgress(payload) {
+    for (const listener of this.checkProgressListeners) {
+      try {
+        listener(payload)
+      } catch {
+        // 忽略单个监听器异常
+      }
+    }
+  }
+
+  cancelMarketPriceCheck(reason = '用户已取消核价') {
+    if (!this.activeBatchController) return false
+    const controller = this.activeBatchController
+    this.activeBatchController = null
+    try {
+      controller.abort(new DOMException(String(reason || '已取消核价'), 'AbortError'))
+    } catch {
+      // ignore abort error
+    }
+    return true
+  }
+
+  _noListingCacheKey(league, itemKey) {
+    return `${this.server.id}::${String(league || '').trim() || 'default'}::${String(itemKey || '').trim()}`
+  }
+
+  _getFreshNoListingEntry(league, itemKey) {
+    if (!(this.emptyResultTtlMs > 0)) return null
+    const key = this._noListingCacheKey(league, itemKey)
+    const entry = this.noListingCache.get(key)
+    if (!entry) return null
+    const age = this.now() - Number(entry.checkedAtMs || 0)
+    if (age >= 0 && age < this.emptyResultTtlMs) {
+      return entry
+    }
+    this.noListingCache.delete(key)
+    return null
+  }
+
+  _setNoListingEntry(league, itemKey, { message = '', likelyCurrencyExchange = false } = {}) {
+    if (!(this.emptyResultTtlMs > 0) || !itemKey) return
+    const key = this._noListingCacheKey(league, itemKey)
+    this.noListingCache.set(key, {
+      checkedAtMs: this.now(),
+      message: String(message || ''),
+      likelyCurrencyExchange: Boolean(likelyCurrencyExchange)
+    })
+  }
+
+  _clearNoListingEntry(league, itemKey) {
+    if (!itemKey) return
+    this.noListingCache.delete(this._noListingCacheKey(league, itemKey))
+  }
+
+  async _checkRateLimitOrWait({ group = 'search', signal = undefined, minDelayMs = 0, onWait = null } = {}) {
+    if (signal?.aborted) {
+      throw signal.reason || new DOMException('已取消核价', 'AbortError')
+    }
+
+    const nowMs = this.now()
+    const recommendedMs = Math.max(0, Number(this.tradeClient?.getRecommendedDelayMs?.(group)) || 0)
+    if (this.tradeClient?.isRateLimited?.(group)) {
+      const waitMs = Math.max(1000, recommendedMs)
+      const retryAfter = Math.max(1, Math.ceil(waitMs / 1000))
+      throw new ChaosRecipeError(
+        CHAOS_ERROR_CODES.RATE_LIMITED,
+        `${this.server.label}交易接口已限制请求频率，请在 ${retryAfter} 秒后重试`,
+        { retryAfter, retryAt: nowMs + retryAfter * 1000, localCooldown: true }
+      )
+    }
+
+    if (this.maxAutoPaceWaitMs > 0 && recommendedMs > this.maxAutoPaceWaitMs) {
+      const retryAfter = Math.max(1, Math.ceil(recommendedMs / 1000))
+      throw new ChaosRecipeError(
+        CHAOS_ERROR_CODES.RATE_LIMITED,
+        `${this.server.label}市集请求频率受限，请在 ${retryAfter} 秒后重试`,
+        { retryAfter, retryAt: nowMs + retryAfter * 1000, localCooldown: true }
+      )
+    }
+
+    const waitMs = Math.max(Math.max(0, Number(minDelayMs) || 0), recommendedMs)
+    if (waitMs > 0) {
+      if (waitMs > 1200) {
+        onWait?.(Math.ceil(waitMs / 1000))
+      }
+      await this.waitImpl(waitMs, signal)
+      if (signal?.aborted) {
+        throw signal.reason || new DOMException('已取消核价', 'AbortError')
       }
     }
   }
@@ -567,6 +746,7 @@ export class BossProfitService {
   }
 
   dispose() {
+    this.cancelMarketPriceCheck('dispose')
     this.cancelAutoBackfill('dispose')
     try {
       this.foregroundUnsub?.()
@@ -575,6 +755,7 @@ export class BossProfitService {
     }
     this.foregroundUnsub = null
     this.priceUpdateListeners.clear()
+    this.checkProgressListeners.clear()
   }
 
   async ingestExternalPriceResult({
@@ -1127,10 +1308,12 @@ export class BossProfitService {
           if (Number.isFinite(idleMs) && idleMs < COLD_START_USER_IDLE_MS) break
 
           if (queriedCount > 0) {
+            if (this.tradeClient.isRateLimited?.('search')) break
             const delayMs = Math.max(
               this.coldStartBackfillDelayMs,
               this.tradeClient.getRecommendedDelayMs?.('search') || this.coldStartBackfillDelayMs
             )
+            if (this.maxAutoPaceWaitMs > 0 && delayMs > this.maxAutoPaceWaitMs) break
             await this.waitImpl(delayMs, signal)
             if (signal.aborted) break
           }
@@ -1144,7 +1327,8 @@ export class BossProfitService {
               chaosPerDivine,
               catalog,
               signal,
-              background: true
+              background: true,
+              skipPreSearchWait: queriedCount > 0
             })
             queriedCount += 1
 
@@ -1445,23 +1629,47 @@ export class BossProfitService {
       )
     }
 
+    const requestedKeys = Array.isArray(itemKeys) ? itemKeys.map((k) => String(k || '').trim()).filter(Boolean) : []
+    const isBossBatch = Boolean(String(variantId || '').trim()) && requestedKeys.length === 0
     const targetItems = this._resolveCheckTargetItems({ variantId, itemKeys })
     if (!targetItems.length) {
       return {
+        variantId: String(variantId || ''),
         league: resolvedLeague,
+        chaosPerDivine: positiveNumber(chaosPerDivine) || 0,
+        totalTargetCount: 0,
         checkedCount: 0,
         cachedCount: 0,
+        skippedCatalogCount: 0,
+        skippedNoListingCount: 0,
         failedCount: 0,
+        remainingCount: 0,
+        rateLimited: false,
+        retryAfterSec: 0,
+        retryAtMs: 0,
+        cancelled: false,
+        timedOut: false,
         prices: {},
         errors: {}
       }
     }
 
-    const { catalog } = await this.loadPriceCatalog({ league: resolvedLeague, forceRefresh: false })
+    this.cancelAutoBackfill('manual_check')
+
+    const [{ catalog }, crowdsourcedResult] = await Promise.all([
+      this.loadPriceCatalog({ league: resolvedLeague, forceRefresh: false }),
+      isBossBatch && !force
+        ? this._loadCrowdsourcedLeagueItems({ league: resolvedLeague, forceRefresh: false })
+        : Promise.resolve({ itemsByKey: {}, chaosPerDivine: 0 })
+    ])
+    const crowdsourcedByKey = isBossBatch && !force
+      ? mergeCrowdsourcedMaps(catalog?.crowdsourcedByKey, crowdsourcedResult?.itemsByKey)
+      : {}
     const { chaosPerDivine: effectiveRate } = this.resolveChaosPerDivine({
       league: resolvedLeague,
       catalog,
-      explicitRate: chaosPerDivine
+      explicitRate: chaosPerDivine,
+      crowdsourcedChaosPerDivine: crowdsourcedResult?.chaosPerDivine || 0
     })
 
     const freshCache = this.getFreshTradeCacheMap(resolvedLeague)
@@ -1469,6 +1677,8 @@ export class BossProfitService {
     const errors = {}
     const toQuery = []
     let cachedCount = 0
+    let skippedCatalogCount = 0
+    let skippedNoListingCount = 0
 
     for (const item of targetItems) {
       const cached = freshCache[item.itemKey]
@@ -1487,24 +1697,99 @@ export class BossProfitService {
           fromCache: true
         }
         cachedCount += 1
-      } else {
-        toQuery.push(item)
+        continue
       }
+
+      // 整 Boss 非强制核价：已有价格库/众包价的通货/碎片项（如国服浮士德通货快照已收录的知识碎片、统御宝珠等）
+      // 直接复用快照价，避免无意义请求网页市集（网页市集通货/碎片几乎无挂单且白耗限流配额）。
+      if (isBossBatch && !force && item.pricingPolicy === 'catalog_exact' && !item.tradeFilter?.kind) {
+        const existingCrowd = matchCrowdsourcedPriceForItem(item, crowdsourcedByKey, { serverId: this.server.id })
+        const existingCatalog = existingCrowd || matchCatalogPriceForItem(item, catalog, { serverId: this.server.id })
+        if (existingCatalog) {
+          skippedCatalogCount += 1
+          continue
+        }
+
+        // 近期已核实网页市集 0 挂单的通货/碎片（如塑界记忆碎片、红门奉献碎片）在短期窗口内免重复撞墙
+        const noListing = this._getFreshNoListingEntry(resolvedLeague, item.itemKey)
+        if (noListing) {
+          skippedNoListingCount += 1
+          errors[item.itemKey] = {
+            code: CHAOS_ERROR_CODES.INVALID_REQUEST,
+            message: noListing.message || '当前网页市集暂无在售挂单',
+            details: {
+              reason: 'no_listings',
+              likelyCurrencyExchange: Boolean(noListing.likelyCurrencyExchange),
+              fromNoListingCache: true
+            }
+          }
+          continue
+        }
+      }
+
+      toQuery.push(item)
     }
 
     let checkedCount = 0
-    if (toQuery.length > 0) {
-      const flightKey = `${this.server.id}::${resolvedLeague}::${toQuery.map((i) => i.itemKey).sort().join(',')}`
-      const runBatch = () => this._runSerialTradeQueries({
-        items: toQuery,
-        league: resolvedLeague,
-        accountName: auth.accountName,
-        chaosPerDivine: effectiveRate,
-        catalog
-      })
+    let remainingCount = 0
+    let rateLimited = false
+    let retryAfterSec = 0
+    let retryAtMs = 0
+    let cancelled = false
+    let timedOut = false
 
+    if (toQuery.length > 0) {
+      const flightKey = `${this.server.id}::${resolvedLeague}::${isBossBatch ? `variant:${variantId}` : 'items'}::${toQuery.map((i) => i.itemKey).sort().join(',')}`
       let task = this.inFlightChecks.get(flightKey)
+
       if (!task) {
+        if (isBossBatch && this.activeBatchController) {
+          this.cancelMarketPriceCheck('superseded')
+        }
+        const batchController = isBossBatch ? new AbortController() : null
+        if (batchController) {
+          this.activeBatchController = batchController
+        }
+
+        const runBatch = async () => {
+          let batchTimedOut = false
+          let batchTimer = null
+          const effectiveBatchTimeoutMs = isBossBatch ? this.batchTimeoutMs : this.singleItemTimeoutMs
+          if (batchController && effectiveBatchTimeoutMs > 0) {
+            batchTimer = setTimeout(() => {
+              batchTimedOut = true
+              try {
+                batchController.abort(new DOMException('本服市集批量核价超时', 'AbortError'))
+              } catch {
+                // ignore
+              }
+            }, effectiveBatchTimeoutMs)
+            batchTimer.unref?.()
+          }
+
+          try {
+            return await this._runSerialTradeQueries({
+              items: toQuery,
+              variantId: isBossBatch ? String(variantId || '') : '',
+              emitProgress: isBossBatch,
+              league: resolvedLeague,
+              accountName: auth.accountName,
+              chaosPerDivine: effectiveRate,
+              catalog,
+              signal: batchController?.signal,
+              isBatchTimedOut: () => batchTimedOut
+            })
+          } finally {
+            if (batchTimer) {
+              clearTimeout(batchTimer)
+              batchTimer = null
+            }
+            if (batchController && this.activeBatchController === batchController) {
+              this.activeBatchController = null
+            }
+          }
+        }
+
         task = this.tradeQueue.then(runBatch, runBatch)
         this.tradeQueue = task.then(() => {}, () => {})
         this.inFlightChecks.set(flightKey, task)
@@ -1517,6 +1802,12 @@ export class BossProfitService {
 
       const batchResult = await task
       checkedCount = Number(batchResult.queriedCount) || 0
+      remainingCount = Number(batchResult.remainingCount) || 0
+      rateLimited = Boolean(batchResult.rateLimited)
+      retryAfterSec = Number(batchResult.retryAfterSec) || 0
+      retryAtMs = Number(batchResult.retryAtMs) || 0
+      cancelled = Boolean(batchResult.cancelled)
+      timedOut = Boolean(batchResult.timedOut)
       Object.assign(prices, batchResult.prices)
       Object.assign(errors, batchResult.errors)
 
@@ -1527,11 +1818,21 @@ export class BossProfitService {
     }
 
     return {
+      variantId: String(variantId || ''),
       league: resolvedLeague,
       chaosPerDivine: effectiveRate,
+      totalTargetCount: targetItems.length,
       checkedCount,
       cachedCount,
+      skippedCatalogCount,
+      skippedNoListingCount,
       failedCount: Object.keys(errors).length,
+      remainingCount,
+      rateLimited,
+      retryAfterSec,
+      retryAtMs,
+      cancelled,
+      timedOut,
       prices,
       errors
     }
@@ -1599,77 +1900,247 @@ export class BossProfitService {
     return siblings
   }
 
-  async _runSerialTradeQueries({ items, league, accountName, chaosPerDivine, catalog }) {
+  async _runSerialTradeQueries({
+    items,
+    variantId = '',
+    emitProgress = false,
+    league,
+    accountName,
+    chaosPerDivine,
+    catalog,
+    signal = undefined,
+    isBatchTimedOut = () => false
+  }) {
     const prices = {}
     const errors = {}
     const cacheEntries = {}
+    const total = items.length
+    let completed = 0
     let queriedCount = 0
+    let attemptedNetworkCount = 0
+    let remainingCount = 0
+    let rateLimited = false
+    let retryAfterSec = 0
+    let retryAtMs = 0
+    let cancelled = false
+    let timedOut = false
+    let finalStatus = 'completed'
 
-    for (let i = 0; i < items.length; i += 1) {
-      const item = items[i]
-      if (prices[item.itemKey]) continue
-      if (queriedCount > 0) {
-        const delayMs = Math.max(900, this.tradeClient.getRecommendedDelayMs?.('search') || 900)
-        await this.waitImpl(delayMs)
-      }
-
-      try {
-        const result = await this._querySingleItem({
-          item,
-          league,
-          accountName,
-          chaosPerDivine,
-          catalog
-        })
-        queriedCount += 1
-        prices[item.itemKey] = result.priceEntry
-        cacheEntries[item.itemKey] = result.cacheEntry
-
-        // 3.30 全部 5 张 T17 共享同一底材「梦魇地图 / Nightmare Map」，一次核价同步刷新 5 张门票实价与缓存，
-        // 同时按各自条目独立解析图标（保留各自官方图腾与离线兜底不掉图）。
-        for (const sibling of this._sharedTradeSiblingItems(item)) {
-          const { icon, fallbackIcon } = this.resolveItemIcons(sibling, catalog, result.tradeIcon)
-          const siblingCache = {
-            ...result.cacheEntry,
-            icon,
-            fallbackIcon
-          }
-          cacheEntries[sibling.itemKey] = siblingCache
-          prices[sibling.itemKey] = {
-            ...result.priceEntry,
-            icon,
-            fallbackIcon
-          }
-        }
-      } catch (error) {
-        errors[item.itemKey] = {
-          code: String(error?.code || 'CHECK_FAILED'),
-          message: String(error?.message || '市集核价失败'),
-          details: error?.details || {}
-        }
-        // 登录失效或限流严重时立刻停止队列，避免刷爆 429
-        if (error?.code === CHAOS_ERROR_CODES.SESSION_EXPIRED || error?.code === CHAOS_ERROR_CODES.UNAUTHENTICATED) {
-          break
-        }
-        if (error?.code === CHAOS_ERROR_CODES.RATE_LIMITED) {
-          const retryAfter = Number(error?.details?.retryAfter) || 0
-          if (retryAfter > 0 && retryAfter <= 12) {
-            await this.waitImpl(retryAfter * 1000 + 300)
-          } else {
-            break
-          }
-        }
-      }
+    const reportProgress = (extra = {}) => {
+      if (!emitProgress) return
+      this._emitCheckProgress({
+        serverId: this.server.id,
+        league,
+        variantId,
+        running: true,
+        completed,
+        total,
+        checkedCount: queriedCount,
+        failedCount: Object.keys(errors).length,
+        currentItemKey: '',
+        currentItemName: '',
+        waitSeconds: 0,
+        status: 'running',
+        retryAfterSec: 0,
+        ...extra
+      })
     }
 
-    return { prices, errors, cacheEntries, queriedCount }
+    try {
+      for (let i = 0; i < items.length; i += 1) {
+        if (signal?.aborted) {
+          if (isBatchTimedOut()) {
+            timedOut = true
+            finalStatus = 'timeout'
+          } else {
+            cancelled = true
+            finalStatus = 'cancelled'
+          }
+          remainingCount = Math.max(0, items.length - i)
+          break
+        }
+
+        const item = items[i]
+        const itemLabel = this.server.id === 'cn' ? (item.nameCn || item.nameEn || item.itemKey) : (item.nameEn || item.nameCn || item.itemKey)
+        if (prices[item.itemKey]) {
+          completed += 1
+          reportProgress({ currentItemKey: item.itemKey, currentItemName: itemLabel })
+          continue
+        }
+
+        reportProgress({
+          currentItemKey: item.itemKey,
+          currentItemName: itemLabel,
+          waitSeconds: 0
+        })
+
+        try {
+          await this._checkRateLimitOrWait({
+            group: 'search',
+            signal,
+            minDelayMs: attemptedNetworkCount > 0 ? 900 : 0,
+            onWait: (waitSeconds) => {
+              reportProgress({
+                currentItemKey: item.itemKey,
+                currentItemName: itemLabel,
+                waitSeconds
+              })
+            }
+          })
+
+          attemptedNetworkCount += 1
+          const result = await runWithAbortAndTimeout(
+            (itemSignal) => this._querySingleItem({
+              item,
+              league,
+              accountName,
+              chaosPerDivine,
+              catalog,
+              signal: itemSignal,
+              skipPreSearchWait: true,
+              onRateLimitWait: (waitSeconds) => {
+                reportProgress({
+                  currentItemKey: item.itemKey,
+                  currentItemName: itemLabel,
+                  waitSeconds
+                })
+              }
+            }),
+            {
+              signal,
+              timeoutMs: this.singleItemTimeoutMs,
+              timeoutMessage: `${this.server.label}市集核价超时（${itemLabel}），请稍后重试`
+            }
+          )
+
+          queriedCount += 1
+          completed += 1
+          prices[item.itemKey] = result.priceEntry
+          cacheEntries[item.itemKey] = result.cacheEntry
+
+          const liveCacheBatch = { [item.itemKey]: result.cacheEntry }
+          const livePriceBatch = { [item.itemKey]: result.priceEntry }
+
+          // 3.30 全部 5 张 T17 共享同一底材「梦魇地图 / Nightmare Map」，一次核价同步刷新 5 张门票实价与缓存，
+          // 同时按各自条目独立解析图标（保留各自官方图腾与离线兜底不掉图）。
+          for (const sibling of this._sharedTradeSiblingItems(item)) {
+            const { icon, fallbackIcon } = this.resolveItemIcons(sibling, catalog, result.tradeIcon)
+            const siblingCache = {
+              ...result.cacheEntry,
+              icon,
+              fallbackIcon
+            }
+            const siblingPrice = {
+              ...result.priceEntry,
+              icon,
+              fallbackIcon
+            }
+            cacheEntries[sibling.itemKey] = siblingCache
+            prices[sibling.itemKey] = siblingPrice
+            liveCacheBatch[sibling.itemKey] = siblingCache
+            livePriceBatch[sibling.itemKey] = siblingPrice
+          }
+
+          // 每核完一项立即写入内存缓存并推送给前端上屏，避免整批结束前界面毫无反馈
+          this.setTradeCacheEntries(league, liveCacheBatch)
+          this._emitPricesUpdated({
+            serverId: this.server.id,
+            league,
+            source: 'trade',
+            prices: livePriceBatch
+          })
+          reportProgress({
+            currentItemKey: item.itemKey,
+            currentItemName: itemLabel,
+            waitSeconds: 0
+          })
+        } catch (error) {
+          if (isAbortLikeError(error) || signal?.aborted) {
+            if (isBatchTimedOut()) {
+              timedOut = true
+              finalStatus = 'timeout'
+            } else {
+              cancelled = true
+              finalStatus = 'cancelled'
+            }
+            remainingCount = Math.max(0, items.length - i)
+            break
+          }
+
+          errors[item.itemKey] = {
+            code: String(error?.code || 'CHECK_FAILED'),
+            message: String(error?.message || '市集核价失败'),
+            details: error?.details || {}
+          }
+
+          // 登录失效时立即中止，避免无效重试
+          if (error?.code === CHAOS_ERROR_CODES.SESSION_EXPIRED || error?.code === CHAOS_ERROR_CODES.UNAUTHENTICATED) {
+            remainingCount = Math.max(0, items.length - i)
+            finalStatus = 'error'
+            break
+          }
+
+          // 遇限流惩罚立即中止并保留已查结果，绝不在后台静默死等 429 惩罚窗口
+          if (error?.code === CHAOS_ERROR_CODES.RATE_LIMITED) {
+            const rawRetry = Number(error?.details?.retryAfter) || Math.ceil((Number(this.tradeClient?.getRecommendedDelayMs?.('search')) || 0) / 1000)
+            retryAfterSec = Math.max(1, Number.isFinite(rawRetry) && rawRetry > 0 ? Math.ceil(rawRetry) : 10)
+            retryAtMs = Number(error?.details?.retryAt) || (this.now() + retryAfterSec * 1000)
+            rateLimited = true
+            remainingCount = Math.max(0, items.length - i)
+            finalStatus = 'rate_limited'
+            break
+          }
+
+          completed += 1
+          reportProgress({
+            currentItemKey: item.itemKey,
+            currentItemName: itemLabel,
+            waitSeconds: 0
+          })
+        }
+      }
+    } finally {
+      reportProgress({
+        running: false,
+        waitSeconds: 0,
+        status: finalStatus,
+        retryAfterSec
+      })
+    }
+
+    return {
+      prices,
+      errors,
+      cacheEntries,
+      queriedCount,
+      remainingCount,
+      rateLimited,
+      retryAfterSec,
+      retryAtMs,
+      cancelled,
+      timedOut
+    }
   }
 
-  async _querySingleItem({ item, league, accountName, chaosPerDivine, catalog, signal = undefined, background = false }) {
+  async _querySingleItem({
+    item,
+    league,
+    accountName,
+    chaosPerDivine,
+    catalog,
+    signal = undefined,
+    background = false,
+    skipPreSearchWait = false,
+    onRateLimitWait = null
+  }) {
     const queryPayload = buildBossItemTradeQuery(item, { serverId: this.server.id })
-    const searchWait = this.tradeClient.getRecommendedDelayMs?.('search') || 0
-    if (searchWait > 900) {
-      await this.waitImpl(searchWait, signal)
+    if (!skipPreSearchWait) {
+      await this._checkRateLimitOrWait({
+        group: 'search',
+        signal,
+        minDelayMs: 0,
+        onWait: onRateLimitWait
+      })
     }
 
     const searchResult = await this.tradeClient.search(league, queryPayload, { signal, background })
@@ -1683,13 +2154,23 @@ export class BossProfitService {
       : (searchResult.result && typeof searchResult.result === 'object' ? Object.keys(searchResult.result) : [])
     const ids = rawIds.slice(0, 10)
     if (!ids.length) {
-      throw new ChaosRecipeError(CHAOS_ERROR_CODES.INVALID_REQUEST, `当前「${league}」暂无在售挂单`)
+      const likelyCurrencyExchange = isLikelyCurrencyExchangeItem(item, this.server.id)
+      const message = likelyCurrencyExchange
+        ? '网页市集暂无挂单（此类通货/碎片主要在游戏内通货市集交易，可直接手动填价）'
+        : `当前「${league}」暂无在售挂单`
+      this._setNoListingEntry(league, item.itemKey, { message, likelyCurrencyExchange })
+      throw new ChaosRecipeError(CHAOS_ERROR_CODES.INVALID_REQUEST, message, {
+        reason: 'no_listings',
+        likelyCurrencyExchange
+      })
     }
 
-    const fetchWait = this.tradeClient.getRecommendedDelayMs?.('fetch') || 0
-    if (fetchWait > 400) {
-      await this.waitImpl(fetchWait, signal)
-    }
+    await this._checkRateLimitOrWait({
+      group: 'fetch',
+      signal,
+      minDelayMs: 0,
+      onWait: onRateLimitWait
+    })
     const fetched = await this.tradeClient.fetch(searchResult.id, ids, { signal, league, background })
     const rawEntries = (fetched?.result || []).filter(Boolean)
 
@@ -1800,6 +2281,8 @@ export class BossProfitService {
         // 众包上报异常不影响核价主流程
       }
     }
+
+    this._clearNoListingEntry(league, item.itemKey)
 
     const nowMs = this.now()
     const updatedAt = new Date(nowMs).toISOString()

@@ -579,12 +579,18 @@ contextBridge.exposeInMainWorld('electronAPI', {
   bossProfit: {
     ...Object.fromEntries([
       ['getSnapshot', 'boss-profit:get-snapshot'],
-      ['checkMarketPrices', 'boss-profit:check-market-prices']
+      ['checkMarketPrices', 'boss-profit:check-market-prices'],
+      ['cancelMarketCheck', 'boss-profit:cancel-market-check']
     ].map(([name, channel]) => [name, (payload) => ipcRenderer.invoke(channel, payload)])),
     onPricesUpdated: (callback) => {
       const listener = (_event, payload) => callback(payload)
       ipcRenderer.on('boss-profit:prices-updated', listener)
       return () => ipcRenderer.removeListener('boss-profit:prices-updated', listener)
+    },
+    onCheckProgress: (callback) => {
+      const listener = (_event, payload) => callback(payload)
+      ipcRenderer.on('boss-profit:check-progress', listener)
+      return () => ipcRenderer.removeListener('boss-profit:check-progress', listener)
     }
   },
   // 野兽行情与本服实价核查

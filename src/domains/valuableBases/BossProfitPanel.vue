@@ -289,10 +289,18 @@
               size="small"
               type="primary"
               :loading="checkingVariantId === selectedBoss.id"
-              :disabled="Boolean(checkingVariantId) || checkingItemKeys.size > 0"
+              :disabled="isMarketCheckDisabled(selectedBoss)"
               @click="checkBossMarketPrices(selectedBoss)"
             >
-              核查本服实价
+              {{ marketCheckButtonLabel(selectedBoss) }}
+            </el-button>
+            <el-button
+              v-if="Boolean(checkingVariantId)"
+              size="small"
+              plain
+              @click="cancelBossMarketCheck"
+            >
+              {{ checkingVariantId === selectedBoss.id ? '取消' : '取消核查' }}
             </el-button>
           </div>
         </div>
@@ -382,15 +390,15 @@
           </el-button>
         </div>
 
-        <!-- 核价错误反馈 -->
+        <!-- 核价状态/错误反馈 -->
         <el-alert
-          v-if="lastCheckMessage"
-          :type="lastCheckMessage.type"
-          :title="lastCheckMessage.text"
+          v-if="visibleCheckMessage"
+          :type="visibleCheckMessage.type"
+          :title="visibleCheckMessage.text"
           show-icon
           closable
           class="bp-compact-alert"
-          @close="lastCheckMessage = null"
+          @close="dismissCheckMessage"
         />
 
         <!-- 掉落明细 / 门票明细 切换 -->
@@ -843,7 +851,9 @@ const loadingSnapshot = ref(false)
 const snapshotError = ref('')
 const refreshCooldown = ref(0)
 let cooldownTimer = null
+let rateLimitTimer = null
 let unsubPricesUpdated = null
+let unsubCheckProgress = null
 let isUnmounted = false
 
 const snapshotMeta = reactive({
@@ -893,7 +903,130 @@ const durationDrafts = reactive({})
 const checkingVariantId = ref('')
 const checkingItemKeys = ref(new Set())
 const lastCheckMessage = ref(null)
+const checkProgress = reactive({
+  running: false,
+  variantId: '',
+  completed: 0,
+  total: 0,
+  waitSeconds: 0,
+  currentItemName: ''
+})
+const rateLimitState = reactive({
+  active: false,
+  variantId: '',
+  retryAtMs: 0,
+  countdownSec: 0,
+  remainingCount: 0,
+  checkedCount: 0
+})
 const failedIconUrls = ref(new Set())
+
+function resetCheckProgress() {
+  checkProgress.running = false
+  checkProgress.variantId = ''
+  checkProgress.completed = 0
+  checkProgress.total = 0
+  checkProgress.waitSeconds = 0
+  checkProgress.currentItemName = ''
+}
+
+function clearRateLimitCooldown() {
+  if (rateLimitTimer) {
+    clearInterval(rateLimitTimer)
+    rateLimitTimer = null
+  }
+  rateLimitState.active = false
+  rateLimitState.variantId = ''
+  rateLimitState.retryAtMs = 0
+  rateLimitState.countdownSec = 0
+  rateLimitState.remainingCount = 0
+  rateLimitState.checkedCount = 0
+}
+
+function startRateLimitCooldown({ variantId = '', retryAfterSec = 0, retryAtMs = 0, remainingCount = 0, checkedCount = 0 } = {}) {
+  if (rateLimitTimer) {
+    clearInterval(rateLimitTimer)
+    rateLimitTimer = null
+  }
+  const now = Date.now()
+  const sec = Math.max(1, Math.ceil(Number(retryAfterSec) || 10))
+  const targetAt = Number(retryAtMs) > now ? Number(retryAtMs) : (now + sec * 1000)
+
+  rateLimitState.active = true
+  rateLimitState.variantId = String(variantId || '')
+  rateLimitState.retryAtMs = targetAt
+  rateLimitState.countdownSec = Math.max(0, Math.ceil((targetAt - now) / 1000))
+  rateLimitState.remainingCount = Math.max(0, Number(remainingCount) || 0)
+  rateLimitState.checkedCount = Math.max(0, Number(checkedCount) || 0)
+
+  rateLimitTimer = setInterval(() => {
+    const remain = Math.max(0, Math.ceil((rateLimitState.retryAtMs - Date.now()) / 1000))
+    rateLimitState.countdownSec = remain
+    if (remain <= 0) {
+      clearInterval(rateLimitTimer)
+      rateLimitTimer = null
+    }
+  }, 500)
+}
+
+function isMarketCheckDisabled(boss) {
+  if (!boss?.id) return true
+  if (Boolean(checkingVariantId.value) || checkingItemKeys.value.size > 0) return true
+  if (rateLimitState.active && rateLimitState.variantId === boss.id && rateLimitState.countdownSec > 0) return true
+  return false
+}
+
+function marketCheckButtonLabel(boss) {
+  if (!boss?.id) return '核查本服实价'
+  if (checkingVariantId.value === boss.id) {
+    if (checkProgress.total > 0) {
+      const done = Math.min(checkProgress.completed, checkProgress.total)
+      if (checkProgress.waitSeconds > 0) {
+        return `核查中 ${done}/${checkProgress.total} · 等${checkProgress.waitSeconds}s`
+      }
+      return `核查中 ${done}/${checkProgress.total}`
+    }
+    return '核查中…'
+  }
+  if (checkingVariantId.value) {
+    return '核查中…'
+  }
+  if (rateLimitState.active && rateLimitState.variantId === boss.id) {
+    return rateLimitState.countdownSec > 0
+      ? `继续核查 (${rateLimitState.countdownSec}s)`
+      : '继续核查'
+  }
+  return '核查本服实价'
+}
+
+const visibleCheckMessage = computed(() => {
+  const activeId = selectedBoss.value?.id || ''
+  if (rateLimitState.active && (!rateLimitState.variantId || rateLimitState.variantId === activeId)) {
+    const keptText = rateLimitState.checkedCount > 0 ? `，已保留本次查到的 ${rateLimitState.checkedCount} 项实价` : ''
+    const remText = rateLimitState.remainingCount > 0 ? `补查剩余 ${rateLimitState.remainingCount} 项` : '重新核查'
+    if (rateLimitState.countdownSec > 0) {
+      return {
+        type: 'warning',
+        text: `市集请求限流${keptText}；请等待 ${rateLimitState.countdownSec}s 后点击「继续核查」${remText}`
+      }
+    }
+    return {
+      type: 'info',
+      text: `限流冷却已结束${keptText}，可点击「继续核查」${remText}`
+    }
+  }
+  if (lastCheckMessage.value && (!lastCheckMessage.value.variantId || lastCheckMessage.value.variantId === activeId)) {
+    return lastCheckMessage.value
+  }
+  return null
+})
+
+function dismissCheckMessage() {
+  if (rateLimitState.active && (!rateLimitState.variantId || rateLimitState.variantId === selectedBoss.value?.id)) {
+    clearRateLimitCooldown()
+  }
+  lastCheckMessage.value = null
+}
 
 function activeItemIcon(row) {
   return resolveBossItemIcon(row, failedIconUrls.value)
@@ -1103,6 +1236,7 @@ watch([activeChaosPerDivine, effectiveLeague], ([rate, league]) => {
 
 watch(() => props.authLeague, (next, prev) => {
   if (next && next !== prev) {
+    clearRateLimitCooldown()
     void loadSnapshot({ forceRefresh: false })
   }
 })
@@ -1466,9 +1600,23 @@ async function loadSnapshot({ forceRefresh = false } = {}) {
   }
 }
 
+async function cancelBossMarketCheck() {
+  if (!checkingVariantId.value) return
+  try {
+    await electronApi.bossProfit.cancelMarketCheck?.()
+  } catch {
+    // ignore cancel error
+  }
+}
+
 async function checkBossMarketPrices(boss) {
   if (!boss?.id || checkingVariantId.value) return
+  if (rateLimitState.active && rateLimitState.variantId === boss.id && rateLimitState.countdownSec > 0) return
   checkingVariantId.value = boss.id
+  clearRateLimitCooldown()
+  resetCheckProgress()
+  checkProgress.running = true
+  checkProgress.variantId = boss.id
   lastCheckMessage.value = null
   try {
     const res = await electronApi.bossProfit.checkMarketPrices({
@@ -1476,9 +1624,21 @@ async function checkBossMarketPrices(boss) {
       league: effectiveLeague.value,
       chaosPerDivine: activeChaosPerDivine.value
     })
+    if (isUnmounted) return
     if (!res?.success) {
       const classified = classifyMarketQuoteError(res?.error, '核查本服实价失败')
-      lastCheckMessage.value = { type: classified.kind === 'rate-limit' ? 'warning' : 'error', text: classified.message }
+      if (classified.kind === 'rate-limit') {
+        const retryAfterSec = Number(res?.error?.details?.retryAfter) || 15
+        startRateLimitCooldown({
+          variantId: boss.id,
+          retryAfterSec,
+          retryAtMs: Number(res?.error?.details?.retryAt) || 0,
+          remainingCount: 0,
+          checkedCount: 0
+        })
+      } else {
+        lastCheckMessage.value = { variantId: boss.id, type: 'error', text: classified.message }
+      }
       return
     }
     const data = res.data || {}
@@ -1489,34 +1649,94 @@ async function checkBossMarketPrices(boss) {
     }
     const bossItemKeys = new Set([...(boss.tickets || []), ...(boss.drops || [])].map((i) => i.itemKey))
     const okCount = Object.keys(updatedPrices).filter((key) => bossItemKeys.has(key)).length
-    const failCount = Object.keys(data.errors || {}).length
-    const firstErr = Object.values(data.errors || {})[0]
-    if (okCount > 0 && failCount === 0) {
+    const errorList = Object.values(data.errors || {})
+    const failCount = errorList.length
+    const firstErr = errorList[0]
+    const currencyExchangeFailCount = errorList.filter((err) => err?.details?.likelyCurrencyExchange).length
+
+    if (data.rateLimited) {
+      startRateLimitCooldown({
+        variantId: boss.id,
+        retryAfterSec: data.retryAfterSec || Number(firstErr?.details?.retryAfter) || 15,
+        retryAtMs: data.retryAtMs || Number(firstErr?.details?.retryAt) || 0,
+        remainingCount: data.remainingCount || 0,
+        checkedCount: okCount
+      })
+      return
+    }
+
+    if (data.cancelled) {
       lastCheckMessage.value = {
+        variantId: boss.id,
+        type: 'info',
+        text: okCount > 0
+          ? `已取消核查，已保留已查到的 ${okCount} 项实价`
+          : '已取消本服市集核查'
+      }
+      return
+    }
+
+    if (data.timedOut) {
+      lastCheckMessage.value = {
+        variantId: boss.id,
+        type: 'warning',
+        text: okCount > 0
+          ? `部分核查超时，已保留 ${okCount} 项实价，可再次点击续查剩余项`
+          : '本服市集核查超时，请稍后重试'
+      }
+      return
+    }
+
+    if (okCount > 0 && failCount === 0) {
+      const notes = []
+      if (data.cachedCount) notes.push(`${data.cachedCount} 项命中缓存`)
+      if (data.skippedCatalogCount) notes.push(`${data.skippedCatalogCount} 项复用通货快照`)
+      lastCheckMessage.value = {
+        variantId: boss.id,
         type: 'success',
-        text: `已更新 ${okCount} 项本服实价${data.cachedCount ? `（其中 ${data.cachedCount} 项命中 30 分钟缓存）` : ''}`
+        text: `已更新 ${okCount} 项本服实价${notes.length ? `（${notes.join('，')}）` : ''}`
       }
     } else if (okCount > 0 && failCount > 0) {
+      const failHint = currencyExchangeFailCount === failCount
+        ? `另有 ${failCount} 项主要在游戏内通货市集交易（网页市集暂无挂单，可手动填价）`
+        : `另有 ${failCount} 项未查到有效挂单（${firstErr?.message || '可手动填价'}）`
       lastCheckMessage.value = {
+        variantId: boss.id,
         type: 'warning',
-        text: `已更新 ${okCount} 项实价，另有 ${failCount} 项未查到有效挂单（${firstErr?.message || '可手动填价'}）`
+        text: `已更新 ${okCount} 项实价，${failHint}`
+      }
+    } else if (failCount > 0 && currencyExchangeFailCount === failCount) {
+      lastCheckMessage.value = {
+        variantId: boss.id,
+        type: 'warning',
+        text: `这 ${failCount} 项碎片/通货主要在游戏内通货市集交易，网页市集暂无挂单，可直接在单价列手动填价`
+      }
+    } else if (data.skippedCatalogCount > 0 && failCount === 0) {
+      lastCheckMessage.value = {
+        variantId: boss.id,
+        type: 'info',
+        text: `已复用 ${data.skippedCatalogCount} 项本服通货快照价，无需重复查询网页市集`
       }
     } else {
       lastCheckMessage.value = {
+        variantId: boss.id,
         type: 'warning',
         text: firstErr?.message || '本服市集暂未查到有效挂单，可直接在单价列手动填价'
       }
     }
   } catch (error) {
+    if (isUnmounted) return
     const classified = classifyMarketQuoteError(error, '核查本服实价失败')
-    lastCheckMessage.value = { type: 'error', text: classified.message }
+    lastCheckMessage.value = { variantId: boss.id, type: 'error', text: classified.message }
   } finally {
     checkingVariantId.value = ''
+    resetCheckProgress()
   }
 }
 
 async function checkSingleItem(item) {
   if (!item?.itemKey || checkingItemKeys.value.has(item.itemKey)) return
+  const activeVariantId = selectedBoss.value?.id || ''
   const next = new Set(checkingItemKeys.value)
   next.add(item.itemKey)
   checkingItemKeys.value = next
@@ -1528,9 +1748,10 @@ async function checkSingleItem(item) {
       force: true,
       chaosPerDivine: activeChaosPerDivine.value
     })
+    if (isUnmounted) return
     if (!res?.success) {
       const classified = classifyMarketQuoteError(res?.error, '单行核价失败')
-      lastCheckMessage.value = { type: classified.kind === 'rate-limit' ? 'warning' : 'error', text: classified.message }
+      lastCheckMessage.value = { variantId: activeVariantId, type: classified.kind === 'rate-limit' ? 'warning' : 'error', text: classified.message }
       return
     }
     const data = res.data || {}
@@ -1546,16 +1767,24 @@ async function checkSingleItem(item) {
         persistOverrides()
       }
       ElMessage.success(`${item.nameCn} 本服实价：${formatPriceCell(entry.chaosValue)}`)
+    } else if (data.rateLimited) {
+      lastCheckMessage.value = {
+        variantId: activeVariantId,
+        type: 'warning',
+        text: `市集请求限流，请在 ${data.retryAfterSec || 10} 秒后重试`
+      }
     } else {
       const err = data.errors?.[item.itemKey]
       lastCheckMessage.value = {
+        variantId: activeVariantId,
         type: 'warning',
         text: `${item.nameCn}：${err?.message || '暂未查到有效挂单'}`
       }
     }
   } catch (error) {
+    if (isUnmounted) return
     const classified = classifyMarketQuoteError(error, '单行核价失败')
-    lastCheckMessage.value = { type: 'error', text: classified.message }
+    lastCheckMessage.value = { variantId: activeVariantId, type: 'error', text: classified.message }
   } finally {
     const after = new Set(checkingItemKeys.value)
     after.delete(item.itemKey)
@@ -1584,7 +1813,26 @@ onMounted(() => {
       for (const [key, entry] of Object.entries(updated)) {
         if (!entry || typeof entry !== 'object') continue
         priceMap[key] = entry
+        delete priceDrafts[key]
       }
+    })
+  }
+  if (typeof electronApi.bossProfit?.onCheckProgress === 'function') {
+    unsubCheckProgress = electronApi.bossProfit.onCheckProgress((payload) => {
+      if (isUnmounted || !payload || typeof payload !== 'object') return
+      if (payload.serverId && payload.serverId !== props.serverId) return
+      if (!payload.running) {
+        if (!checkingVariantId.value || payload.variantId === checkingVariantId.value) {
+          resetCheckProgress()
+        }
+        return
+      }
+      checkProgress.running = true
+      checkProgress.variantId = String(payload.variantId || checkingVariantId.value || '')
+      checkProgress.completed = Math.max(0, Number(payload.completed) || 0)
+      checkProgress.total = Math.max(0, Number(payload.total) || 0)
+      checkProgress.waitSeconds = Math.max(0, Number(payload.waitSeconds) || 0)
+      checkProgress.currentItemName = String(payload.currentItemName || '')
     })
   }
   void loadSnapshot({ forceRefresh: false })
@@ -1596,6 +1844,10 @@ onUnmounted(() => {
     unsubPricesUpdated()
     unsubPricesUpdated = null
   }
+  if (typeof unsubCheckProgress === 'function') {
+    unsubCheckProgress()
+    unsubCheckProgress = null
+  }
   if (wideViewportMediaQuery) {
     if (typeof wideViewportMediaQuery.removeEventListener === 'function') {
       wideViewportMediaQuery.removeEventListener('change', handleWideViewportChange)
@@ -1605,6 +1857,7 @@ onUnmounted(() => {
     wideViewportMediaQuery = null
   }
   if (cooldownTimer) clearInterval(cooldownTimer)
+  if (rateLimitTimer) clearInterval(rateLimitTimer)
 })
 </script>
 

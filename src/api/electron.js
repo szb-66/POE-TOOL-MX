@@ -141,7 +141,9 @@ const mockApi = {
       success: false,
       error: { code: 'ELECTRON_REQUIRED', message: '请在桌面端中登录账号后核查本服市集实价' }
     }),
-    onPricesUpdated: () => () => {}
+    cancelMarketCheck: () => Promise.resolve({ success: true, data: { cancelled: false } }),
+    onPricesUpdated: () => () => {},
+    onCheckProgress: () => () => {}
   },
   beastMarket: {
     getSnapshot: () => {
@@ -2018,8 +2020,13 @@ export const electronApi = isElectron ? {
     return {
       getSnapshot: (payload) => invoke('getSnapshot', craftingIpcPayload(payload)),
       checkMarketPrices: (payload) => invoke('checkMarketPrices', craftingIpcPayload(payload)),
+      cancelMarketCheck: () => invoke('cancelMarketCheck'),
       onPricesUpdated: (callback) => {
         const fn = window.electronAPI.bossProfit?.onPricesUpdated
+        return typeof fn === 'function' ? fn(callback) : () => {}
+      },
+      onCheckProgress: (callback) => {
+        const fn = window.electronAPI.bossProfit?.onCheckProgress
         return typeof fn === 'function' ? fn(callback) : () => {}
       }
     }

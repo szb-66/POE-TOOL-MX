@@ -30,6 +30,16 @@ export function registerBossProfitHandlers(service, { getMainWindow = null, onbo
     })
   }
 
+  if (typeof service?.onCheckProgress === 'function' && typeof getMainWindow === 'function') {
+    service.onCheckProgress((payload) => {
+      const win = getMainWindow()
+      if (win && !win.isDestroyed() && !win.webContents.isDestroyed()) {
+        win.webContents.send('boss-profit:check-progress', payload)
+      }
+    })
+  }
+
   ipcMain.handle('boss-profit:get-snapshot', invoke((payload) => service.getSnapshot(payload)))
   ipcMain.handle('boss-profit:check-market-prices', invoke((payload) => service.checkMarketPrices(payload)))
+  ipcMain.handle('boss-profit:cancel-market-check', invoke(() => ({ cancelled: Boolean(service.cancelMarketPriceCheck?.()) })))
 }
