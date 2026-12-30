@@ -3,8 +3,35 @@ import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { FEEDBACK_CONFIG } from '../../electron/modules/feedback/config.js'
 import { DEFAULT_LOCALIZATION_RESOURCE_BASE_URL } from '../../electron/modules/localization/downloader.js'
+import { classifyReleaseVersion } from '../../shared/semver.js'
 
 const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '[::1]', '::1'])
+
+export function validateReleaseVersion(version) {
+  const info = classifyReleaseVersion(version)
+  if (!info) {
+    throw new Error(`package.json 版本不是受支持的发布 semver（仅支持 X.Y.Z、X.Y.Z-beta.N 或 X.Y.Z-rc.N）: ${version}`)
+  }
+  return info
+}
+
+export async function validateReleaseNotesFile({ projectRoot, version, fileSystem = { readFile } } = {}) {
+  const notesRelativePath = path.posix.join('docs', 'release-notes', `v${version}.md`)
+  const notesFullPath = path.join(projectRoot, 'docs', 'release-notes', `v${version}.md`)
+  let content = ''
+  try {
+    content = await fileSystem.readFile(notesFullPath, 'utf8')
+  } catch (error) {
+    if (error?.code === 'ENOENT') {
+      throw new Error(`缺少版本更新说明文件: ${notesRelativePath}`)
+    }
+    throw error
+  }
+  if (!String(content || '').trim()) {
+    throw new Error(`版本更新说明文件为空: ${notesRelativePath}`)
+  }
+  return notesRelativePath
+}
 
 export function validateReleaseFeedbackEndpoint({
   baseUrl = process.env.FEEDBACK_API_BASE_URL || FEEDBACK_CONFIG.baseUrl || '',
@@ -55,19 +82,19 @@ export function validateReleaseLocalizationEndpoint({
 async function main() {
   const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
   const packageConfig = JSON.parse(await readFile(path.join(projectRoot, 'package.json'), 'utf8'))
-  const version = String(packageConfig.version || '')
+  const version = String(packageConfig.version || '').trim()
+  const releaseInfo = validateReleaseVersion(version)
   const expectedTag = `v${version}`
   const tag = process.env.RELEASE_TAG || process.env.GITHUB_REF_NAME || ''
 
-  if (!/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(version)) {
-    throw new Error(`package.json 版本不是受支持的 semver: ${version}`)
-  }
   if (tag && tag !== expectedTag) {
     throw new Error(`版本标签不一致: ${tag} != ${expectedTag}`)
   }
   if (process.env.GITHUB_REF_TYPE === 'tag' && !tag) {
     throw new Error('标签发布缺少 GITHUB_REF_NAME')
   }
+
+  const notesFile = await validateReleaseNotesFile({ projectRoot, version })
 
   const strictFeedback = Boolean(tag) || process.env.GITHUB_REF_TYPE === 'tag' || process.env.RELEASE_STRICT_FEEDBACK === '1'
   const feedback = validateReleaseFeedbackEndpoint({ strict: strictFeedback })
@@ -83,7 +110,17 @@ async function main() {
     )
   }
 
-  process.stdout.write(`${JSON.stringify({ version, expectedTag, tag: tag || null, feedback, localization })}\n`)
+  process.stdout.write(`${JSON.stringify({
+    version,
+    expectedTag,
+    tag: tag || null,
+    channel: releaseInfo.channel,
+    metadataFile: releaseInfo.metadataFile,
+    prerelease: releaseInfo.prerelease,
+    notesFile,
+    feedback,
+    localization
+  })}\n`)
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

@@ -48,7 +48,19 @@ jobs:
         run: npm ci
 
       - name: Check tag and package versions
-        run: npm run release:check
+        id: release_meta
+        shell: pwsh
+        run: |
+          $raw = npm run --silent release:check
+          if ($LASTEXITCODE -ne 0) {
+            throw "release:check failed"
+          }
+          Write-Output $raw
+          $meta = $raw | ConvertFrom-Json
+          "version=$($meta.version)" >> $env:GITHUB_OUTPUT
+          "channel=$($meta.channel)" >> $env:GITHUB_OUTPUT
+          "metadata_file=$($meta.metadataFile)" >> $env:GITHUB_OUTPUT
+          "prerelease=$($meta.prerelease.ToString().ToLowerInvariant())" >> $env:GITHUB_OUTPUT
 
       - name: Prepare and verify runtimes
         run: |
@@ -63,7 +75,16 @@ jobs:
         run: npm run build
 
       - name: Build NSIS installer
-        run: npx electron-builder --win nsis --x64 --publish never
+        shell: pwsh
+        run: |
+          $builderArgs = @("electron-builder", "--win", "nsis", "--x64", "--publish", "never")
+          if ("${{ steps.release_meta.outputs.prerelease }}" -eq "true") {
+            $builderArgs += "-c.win.publish.channel=beta"
+          }
+          npx @builderArgs
+          if ($LASTEXITCODE -ne 0) {
+            throw "electron-builder failed"
+          }
 
       - name: Add release notes to update metadata
         run: npm run release:notes
@@ -78,10 +99,14 @@ jobs:
         id: assets
         shell: pwsh
         run: |
-          $version = node -p "require('./package.json').version"
+          $version = "${{ steps.release_meta.outputs.version }}"
+          $metadataFile = "${{ steps.release_meta.outputs.metadata_file }}"
+          if ($metadataFile -ne "latest.yml" -and $metadataFile -ne "beta.yml") {
+            throw "Unsupported metadata file: $metadataFile"
+          }
           $installer = "dist-electron/PoE-CN-Helper-$version-win-x64-setup.exe"
           $blockmap = "$installer.blockmap"
-          $updateMetadata = "dist-electron/latest.yml"
+          $updateMetadata = "dist-electron/$metadataFile"
           foreach ($asset in @($installer, $blockmap, $updateMetadata)) {
             if (-not (Test-Path -LiteralPath $asset)) {
               throw "Missing release asset: $asset"
@@ -90,17 +115,18 @@ jobs:
           $metadata = Get-Content -Raw -LiteralPath $updateMetadata
           $versionPattern = '(?m)^version:\s+' + [regex]::Escape($version) + '\r?$'
           if ($metadata -notmatch $versionPattern) {
-            throw "latest.yml version does not match package version"
+            throw "$metadataFile version does not match package version"
           }
           if ($metadata -notmatch "PoE-CN-Helper-$([regex]::Escape($version))-win-x64-setup.exe") {
-            throw "latest.yml does not reference the release installer"
+            throw "$metadataFile does not reference the release installer"
           }
           if ($metadata -notmatch '(?ms)^releaseNotes:\s*\|-\r?\n  \S') {
-            throw "latest.yml does not contain non-empty release notes"
+            throw "$metadataFile does not contain non-empty release notes"
           }
           "installer=$installer" >> $env:GITHUB_OUTPUT
           "blockmap=$blockmap" >> $env:GITHUB_OUTPUT
           "update_metadata=$updateMetadata" >> $env:GITHUB_OUTPUT
+          "metadata_file=$metadataFile" >> $env:GITHUB_OUTPUT
 
       - name: Generate build provenance
         uses: actions/attest-build-provenance@43d14bc2b83dec42d39ecae14e916627a18bb661 # v3
@@ -114,22 +140,30 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          $version = node -p "require('./package.json').version"
+          $version = "${{ steps.release_meta.outputs.version }}"
+          $isPrerelease = "${{ steps.release_meta.outputs.prerelease }}" -eq "true"
           $notesFile = "docs/release-notes/v$version.md"
-          $notesArgs = @("--generate-notes")
-          if (Test-Path -LiteralPath $notesFile) {
-            $notesArgs = @("--notes-file", $notesFile)
+          if (-not (Test-Path -LiteralPath $notesFile)) {
+            throw "Missing release notes file: $notesFile"
           }
+          $notesArgs = @("--notes-file", $notesFile)
+          $releaseFlags = @("--verify-tag", "--title", "流放助手 ${{ github.ref_name }}")
+          if ($isPrerelease) {
+            $releaseFlags += "--prerelease"
+          }
+          $releaseAssets = @(
+            "${{ steps.assets.outputs.installer }}",
+            "${{ steps.assets.outputs.blockmap }}",
+            "${{ steps.assets.outputs.update_metadata }}",
+            "dist-electron/SHA256SUMS.txt",
+            "THIRD_PARTY_NOTICES.md"
+          )
+
           $maxAttempts = 3
           for ($attempt = 1; $attempt -le $maxAttempts; $attempt++) {
             gh release create "${{ github.ref_name }}" `
-              "${{ steps.assets.outputs.installer }}" `
-              "${{ steps.assets.outputs.blockmap }}" `
-              "${{ steps.assets.outputs.update_metadata }}" `
-              "dist-electron/SHA256SUMS.txt" `
-              "THIRD_PARTY_NOTICES.md" `
-              --verify-tag `
-              --title "流放助手 ${{ github.ref_name }}" `
+              @releaseAssets `
+              @releaseFlags `
               @notesArgs
             if ($LASTEXITCODE -eq 0) { break }
             if ($attempt -eq $maxAttempts) {
@@ -143,6 +177,50 @@ jobs:
             Start-Sleep -Seconds 10
           }
 
+          if ($isPrerelease) {
+            git tag -f beta HEAD
+            if ($LASTEXITCODE -ne 0) { throw "Failed to update local rolling beta tag" }
+            git push --force origin "refs/tags/beta:refs/tags/beta"
+            if ($LASTEXITCODE -ne 0) { throw "Failed to push rolling beta tag to GitHub" }
+
+            for ($attempt = 1; $attempt -le $maxAttempts; $attempt++) {
+              $betaReleaseJson = gh release view beta --json assets 2>$null
+              if ($LASTEXITCODE -eq 0 -and $betaReleaseJson) {
+                $betaRelease = $betaReleaseJson | ConvertFrom-Json -ErrorAction SilentlyContinue
+                gh release edit beta `
+                  --prerelease `
+                  --latest=false `
+                  --target "${{ github.sha }}" `
+                  --title "流放助手 测试版 (${{ github.ref_name }})" `
+                  @notesArgs
+                if ($LASTEXITCODE -eq 0) {
+                  foreach ($oldAsset in @($betaRelease.assets)) {
+                    if ($oldAsset -and $oldAsset.name) {
+                      gh release delete-asset beta $oldAsset.name --yes
+                      if ($LASTEXITCODE -ne 0) { break }
+                    }
+                  }
+                }
+                if ($LASTEXITCODE -eq 0) {
+                  gh release upload beta @releaseAssets --clobber
+                }
+              } else {
+                gh release create beta `
+                  @releaseAssets `
+                  --verify-tag `
+                  --prerelease `
+                  --title "流放助手 测试版 (${{ github.ref_name }})" `
+                  @notesArgs
+              }
+              if ($LASTEXITCODE -eq 0) { break }
+              if ($attempt -eq $maxAttempts) {
+                throw "Updating rolling beta GitHub prerelease failed after $maxAttempts attempts"
+              }
+              Write-Warning "Updating rolling beta GitHub prerelease failed (attempt $attempt/$maxAttempts), retrying in 10s..."
+              Start-Sleep -Seconds 10
+            }
+          }
+
       - name: Sync release tag to CNB
         shell: pwsh
         env:
@@ -154,5 +232,28 @@ jobs:
           Write-Output "::add-mask::$basicCredential"
           $remote = "https://cnb.cool/Auto-Tool-MX/POE-TOOL-MX"
           $auth = "http.extraHeader=Authorization: Basic $basicCredential"
-          git -c $auth push $remote "HEAD:refs/heads/${{ github.event.repository.default_branch }}"
+          $defaultBranch = "${{ github.event.repository.default_branch }}"
+          $isPrerelease = "${{ steps.release_meta.outputs.prerelease }}" -eq "true"
+          $shouldPushDefaultBranch = -not $isPrerelease
+          if ($isPrerelease) {
+            $defaultRef = "refs/remotes/origin/$defaultBranch"
+            git rev-parse --verify --quiet $defaultRef *> $null
+            if ($LASTEXITCODE -eq 0) {
+              git merge-base --is-ancestor HEAD $defaultRef
+              if ($LASTEXITCODE -eq 0) {
+                $shouldPushDefaultBranch = $true
+              }
+            }
+          }
+          if ($shouldPushDefaultBranch) {
+            git -c $auth push $remote "HEAD:refs/heads/${{ github.event.repository.default_branch }}"
+            if ($LASTEXITCODE -ne 0) { throw "Failed to push default branch to CNB" }
+          } else {
+            Write-Output "Skipping CNB default branch push for prerelease tag outside $defaultBranch"
+          }
+          if ($isPrerelease) {
+            git -c $auth push --force $remote "refs/tags/beta:refs/tags/beta"
+            if ($LASTEXITCODE -ne 0) { throw "Failed to push rolling beta tag to CNB" }
+          }
           git -c $auth push --force $remote "refs/tags/${{ github.ref_name }}:refs/tags/${{ github.ref_name }}"
+          if ($LASTEXITCODE -ne 0) { throw "Failed to push release tag to CNB" }

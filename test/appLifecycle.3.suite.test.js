@@ -455,10 +455,12 @@ test('Windows CI 与标签发布固定 Action 提交并使用最小化权限', (
   assert.match(release, /attestations: write/)
   assert.match(release, /SHA256SUMS\.txt/)
   assert.match(release, /latest\.yml/)
+  assert.match(release, /beta\.yml/)
   assert.match(release, /\.blockmap/)
-  assert.match(release, /latest\.yml version does not match package version/)
+  assert.match(release, /\$metadataFile version does not match package version/)
   assert.match(release, /npm run release:notes/)
-  assert.match(release, /latest\.yml does not contain non-empty release notes/)
+  assert.match(release, /\$metadataFile does not contain non-empty release notes/)
+  assert.match(release, /--prerelease/)
   assert.match(release, /THIRD_PARTY_NOTICES\.md/)
   assert.match(release, /\$notesFile = "docs\/release-notes\/v\$version\.md"/)
   assert.match(release, /--notes-file", \$notesFile/)
@@ -466,10 +468,11 @@ test('Windows CI 与标签发布固定 Action 提交并使用最小化权限', (
   assert.doesNotMatch(`${ci}\n${release}`, /uses:\s+\S+@(v\d+|main|master)\s*$/m)
 })
 
-test('发布元数据脚本要求版本化说明并写入单一 latest.yml', () => {
+test('发布元数据脚本要求版本化说明并按通道写入 latest.yml 或 beta.yml', () => {
   const script = source('../scripts/release/injectReleaseNotes.js')
   assert.match(script, /docs', 'release-notes'/)
-  assert.match(script, /dist-electron', 'latest\.yml'/)
+  assert.match(script, /classifyReleaseVersion/)
+  assert.match(script, /releaseInfo\.metadataFile/)
   assert.match(script, /releaseNotes: \|-/)
   assert.match(script, /发布说明为空/)
 })
@@ -484,6 +487,7 @@ test('GitHub 正式发布后才同步 CNB 标签且凭据不进入远程地址',
 
   assert.ok(credentialIndex >= 0 && publishIndex > credentialIndex && syncIndex > publishIndex)
   assert.ok(branchPushIndex > syncIndex && tagPushIndex > branchPushIndex)
+  assert.match(release, /git merge-base --is-ancestor HEAD \$defaultRef/)
   assert.match(release, /CNB_TOKEN:\s*\$\{\{ secrets\.CNB_TOKEN \}\}/)
   assert.match(release, /https:\/\/cnb\.cool\/Auto-Tool-MX\/POE-TOOL-MX/)
   assert.match(release, /push --force \$remote "refs\/tags\//)
@@ -491,12 +495,13 @@ test('GitHub 正式发布后才同步 CNB 标签且凭据不进入远程地址',
   assert.doesNotMatch(release, /https:\/\/cnb:[^@\s]+@cnb\.cool/)
 })
 
-test('CNB 标签流水线只镜像并验证完整发布内容', () => {
+test('CNB 标签流水线只镜像并验证完整发布内容且双通道隔离 latest', () => {
   const pipeline = source('../.cnb.yml')
   const requiredAssets = [
     'PoE-CN-Helper-${version}-win-x64-setup.exe',
     '"$installer.blockmap"',
     'latest.yml',
+    'beta.yml',
     'SHA256SUMS.txt',
     'THIRD_PARTY_NOTICES.md'
   ]
@@ -508,15 +513,24 @@ test('CNB 标签流水线只镜像并验证完整发布内容', () => {
   const createIndex = pipeline.indexOf('name: Create CNB Release')
   const uploadIndex = pipeline.indexOf('name: Upload CNB Release assets')
   const latestIndex = pipeline.indexOf('name: Mark CNB Release as latest')
+  const createPreIndex = pipeline.indexOf('name: Create CNB Prerelease')
+  const rollingBetaIndex = pipeline.indexOf('name: Recreate CNB rolling beta Prerelease')
+  const uploadRollingBetaIndex = pipeline.indexOf('name: Upload CNB rolling beta assets')
   const notesIndex = pipeline.indexOf('notes="docs/release-notes/${tag}.md"')
   assert.ok(createIndex >= 0 && uploadIndex > createIndex && latestIndex > uploadIndex)
+  assert.ok(createPreIndex > latestIndex && rollingBetaIndex > createPreIndex && uploadRollingBetaIndex > rollingBetaIndex)
   assert.ok(notesIndex >= 0 && notesIndex < createIndex)
+  assert.match(pipeline, /^"v\*":/m)
+  assert.match(pipeline, /\^v\[0-9\]\+\\\.\[0-9\]\+\\\.\[0-9\]\+\(-\(beta\|rc\)\\\.\[0-9\]\+\)\?\$/)
   assert.match(pipeline, /sha256sum --check --strict SHA256SUMS\.txt/)
   assert.match(pipeline, /test -s "\$notes"/)
   assert.match(pipeline, /cp "\$notes" CNB_RELEASE_NOTES\.md/)
-  assert.equal((pipeline.match(/descriptionFromFile:\s*CNB_RELEASE_NOTES\.md/g) || []).length, 2)
+  assert.equal((pipeline.match(/descriptionFromFile:\s*CNB_RELEASE_NOTES\.md/g) || []).length, 4)
   assert.doesNotMatch(pipeline, /description:\s*"GitHub Release 国内同步镜像"/)
   assert.match(pipeline, /overlying:\s*true/)
+  assert.match(pipeline, /overlying:\s*false/)
+  assert.match(pipeline, /preRelease:\s*true/)
+  assert.match(pipeline, /tag:\s*beta/)
   assert.match(pipeline, /latest:\s*true/)
   assert.doesNotMatch(pipeline, /electron-builder|npm run build|CNB_TOKEN/)
 })

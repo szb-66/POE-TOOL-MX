@@ -1,12 +1,17 @@
-$:
+"v*":
   tag_push:
     - stages:
         - name: Download and validate GitHub Release assets
           script: |
             set -eu
             tag="$CNB_BRANCH"
-            printf '%s' "$tag" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$'
+            printf '%s' "$tag" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+(-(beta|rc)\.[0-9]+)?$'
             version="${tag#v}"
+            if printf '%s' "$tag" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+-(beta|rc)\.[0-9]+$'; then
+              metadata_file="beta.yml"
+            else
+              metadata_file="latest.yml"
+            fi
             notes="docs/release-notes/${tag}.md"
             test -s "$notes"
             cp "$notes" CNB_RELEASE_NOTES.md
@@ -16,7 +21,7 @@ $:
             for asset in \
               "$installer" \
               "$installer.blockmap" \
-              latest.yml \
+              "$metadata_file" \
               SHA256SUMS.txt \
               THIRD_PARTY_NOTICES.md
             do
@@ -24,27 +29,67 @@ $:
                 --output "release-assets/$asset" "$base_url/$asset"
             done
             cd release-assets
-            tr -d '\r' < latest.yml | grep -Fqx "version: $version"
-            grep -Fq "$installer" latest.yml
+            tr -d '\r' < "$metadata_file" | grep -Fqx "version: $version"
+            grep -Fq "$installer" "$metadata_file"
             sha256sum --check --strict SHA256SUMS.txt
 
         - name: Create CNB Release
+          if: printf '%s' "$CNB_BRANCH" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$'
           type: git:release
           options:
             title: "流放助手 ${CNB_BRANCH}"
             descriptionFromFile: CNB_RELEASE_NOTES.md
+            preRelease: false
             latest: false
 
         - name: Upload CNB Release assets
+          if: printf '%s' "$CNB_BRANCH" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$'
           image: cnbcool/attachments:latest
           settings:
             attachments:
               - "./release-assets/*"
 
         - name: Mark CNB Release as latest
+          if: printf '%s' "$CNB_BRANCH" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$'
           type: git:release
           options:
             overlying: true
             title: "流放助手 ${CNB_BRANCH}"
             descriptionFromFile: CNB_RELEASE_NOTES.md
+            preRelease: false
             latest: true
+
+        - name: Create CNB Prerelease
+          if: printf '%s' "$CNB_BRANCH" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+-(beta|rc)\.[0-9]+$'
+          type: git:release
+          options:
+            title: "流放助手 ${CNB_BRANCH}"
+            descriptionFromFile: CNB_RELEASE_NOTES.md
+            preRelease: true
+            latest: false
+
+        - name: Upload CNB Prerelease assets
+          if: printf '%s' "$CNB_BRANCH" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+-(beta|rc)\.[0-9]+$'
+          image: cnbcool/attachments:latest
+          settings:
+            attachments:
+              - "./release-assets/*"
+
+        - name: Recreate CNB rolling beta Prerelease
+          if: printf '%s' "$CNB_BRANCH" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+-(beta|rc)\.[0-9]+$'
+          type: git:release
+          options:
+            tag: beta
+            overlying: false
+            title: "流放助手 测试版 (${CNB_BRANCH})"
+            descriptionFromFile: CNB_RELEASE_NOTES.md
+            preRelease: true
+            latest: false
+
+        - name: Upload CNB rolling beta assets
+          if: printf '%s' "$CNB_BRANCH" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+-(beta|rc)\.[0-9]+$'
+          image: cnbcool/attachments:latest
+          settings:
+            tag: beta
+            attachments:
+              - "./release-assets/*"

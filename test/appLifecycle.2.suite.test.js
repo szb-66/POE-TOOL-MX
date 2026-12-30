@@ -1560,10 +1560,16 @@ test('待展示升级记录原子写入并仅匹配目标版本', async t => {
   const content = await readFile(repository.filePath, 'utf8')
   assert.match(content, /"targetVersion": "1\.2\.3"/)
 })
-test('记录校验拒绝非稳定版本和空内容', async t => {
+test('记录校验支持合法预发布 SemVer 并拒绝非法版本和空内容', async t => {
   const { root, repository } = await createRepository()
   t.after(() => rm(root, { recursive: true, force: true }))
-  await assert.rejects(repository.save({ targetVersion: '1.2.3-beta.1', releaseNotes: '内容' }), /版本无效/)
+  await repository.save({ targetVersion: '1.2.3-beta.1', releaseNotes: '测试版更新内容' })
+  assert.deepEqual(await repository.loadForVersion('1.2.3-beta.1'), {
+    targetVersion: '1.2.3-beta.1',
+    releaseNotes: '测试版更新内容'
+  })
+  await assert.rejects(repository.save({ targetVersion: 'not-a-version', releaseNotes: '内容' }), /版本无效/)
+  await assert.rejects(repository.save({ targetVersion: '1.2.3+build', releaseNotes: '内容' }), /版本无效/)
   await assert.rejects(repository.save({ targetVersion: '1.2.3', releaseNotes: '   ' }), /内容无效/)
 })
 

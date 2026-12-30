@@ -411,8 +411,22 @@ test('collectSubsystemStatuses / PriceCheckErrors / SettingsSnapshot 容错单�
   const elevated = await collectElevatedAutomationStatus({ platform: 'win32', connection: { closed: false }, accepting: true, active: new Map([['1', {}]]) })
   assert.deepEqual(elevated, { supported: true, connected: true, accepting: true, activeCount: 1 })
 
-  const update = await collectUpdateStatus({ state: { status: 'idle', mode: 'manual', source: 'cnb', supported: true } })
-  assert.equal(update.status, 'idle')
+  const update = await collectUpdateStatus({
+    state: {
+      status: 'available',
+      mode: 'manual',
+      source: 'cnb',
+      channel: 'beta',
+      supported: true,
+      availableVersion: '2.12.0-beta.1',
+      availableChannel: 'beta',
+      availableIsPrerelease: true
+    }
+  })
+  assert.equal(update.status, 'available')
+  assert.equal(update.channel, 'beta')
+  assert.equal(update.availableChannel, 'beta')
+  assert.equal(update.availableIsPrerelease, true)
 
   const pcErrors = await collectRecentPriceCheckErrors({
     getErrorLog: () => ({

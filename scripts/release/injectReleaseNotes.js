@@ -1,6 +1,7 @@
 import fs from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { classifyReleaseVersion } from '../../shared/semver.js'
 
 function normalizeText(value) {
   return String(value || '').replace(/\r\n?/g, '\n')
@@ -19,24 +20,57 @@ function withoutTopLevelReleaseNotes(metadata) {
   return lines.join('\n').replace(/\n+$/, '')
 }
 
-export function injectReleaseNotesText(metadata, releaseNotes, expectedVersion) {
+export function resolveReleaseMetadataFile(version) {
+  const info = classifyReleaseVersion(version)
+  if (!info) {
+    throw new Error(`无法确定版本对应的更新元数据文件: ${version}`)
+  }
+  return info.metadataFile
+}
+
+export function injectReleaseNotesText(metadata, releaseNotes, expectedVersion, metadataName = 'latest.yml') {
   const notes = normalizeText(releaseNotes).trim()
   if (!notes) throw new Error('发布说明为空')
   const actualVersion = metadataVersion(metadata)
   if (!actualVersion || actualVersion !== String(expectedVersion || '').trim()) {
-    throw new Error(`latest.yml 版本不匹配：期望 ${expectedVersion}，实际 ${actualVersion || '缺失'}`)
+    throw new Error(`${metadataName} 版本不匹配：期望 ${expectedVersion}，实际 ${actualVersion || '缺失'}`)
   }
   const base = withoutTopLevelReleaseNotes(metadata)
   const yamlNotes = notes.split('\n').map(line => `  ${line}`).join('\n')
   return `${base}\nreleaseNotes: |-\n${yamlNotes}\n`
 }
 
-export async function injectReleaseNotes({ metadataPath, notesPath, expectedVersion, fileSystem = fs }) {
+async function readMetadataWithFallback(metadataPath, fallbackMetadataPaths, fileSystem) {
+  try {
+    return await fileSystem.readFile(metadataPath, 'utf8')
+  } catch (error) {
+    if (error?.code !== 'ENOENT' || !Array.isArray(fallbackMetadataPaths) || !fallbackMetadataPaths.length) {
+      throw error
+    }
+    for (const fallbackPath of fallbackMetadataPaths) {
+      try {
+        return await fileSystem.readFile(fallbackPath, 'utf8')
+      } catch (fallbackError) {
+        if (fallbackError?.code !== 'ENOENT') throw fallbackError
+      }
+    }
+    throw error
+  }
+}
+
+export async function injectReleaseNotes({
+  metadataPath,
+  notesPath,
+  expectedVersion,
+  fileSystem = fs,
+  fallbackMetadataPaths = []
+}) {
   const [metadata, releaseNotes] = await Promise.all([
-    fileSystem.readFile(metadataPath, 'utf8'),
+    readMetadataWithFallback(metadataPath, fallbackMetadataPaths, fileSystem),
     fileSystem.readFile(notesPath, 'utf8')
   ])
-  const output = injectReleaseNotesText(metadata, releaseNotes, expectedVersion)
+  const metadataName = path.basename(metadataPath || 'latest.yml')
+  const output = injectReleaseNotesText(metadata, releaseNotes, expectedVersion, metadataName)
   await fileSystem.writeFile(metadataPath, output, 'utf8')
   return output
 }
@@ -45,12 +79,22 @@ async function main() {
   const repositoryRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
   const packageJson = JSON.parse(await fs.readFile(path.join(repositoryRoot, 'package.json'), 'utf8'))
   const version = String(packageJson.version || '').trim()
+  const releaseInfo = classifyReleaseVersion(version)
+  if (!releaseInfo) {
+    throw new Error(`package.json 版本不是受支持的发布 semver: ${version}`)
+  }
+  const metadataFile = releaseInfo.metadataFile
+  const distDir = path.join(repositoryRoot, 'dist-electron')
+  const fallbackMetadataPaths = releaseInfo.prerelease && releaseInfo.prereleaseTag && releaseInfo.prereleaseTag !== 'beta'
+    ? [path.join(distDir, `${releaseInfo.prereleaseTag}.yml`)]
+    : []
   await injectReleaseNotes({
     expectedVersion: version,
-    metadataPath: path.join(repositoryRoot, 'dist-electron', 'latest.yml'),
-    notesPath: path.join(repositoryRoot, 'docs', 'release-notes', `v${version}.md`)
+    metadataPath: path.join(distDir, metadataFile),
+    notesPath: path.join(repositoryRoot, 'docs', 'release-notes', `v${version}.md`),
+    fallbackMetadataPaths
   })
-  process.stdout.write(`Injected release notes for v${version}\n`)
+  process.stdout.write(`Injected release notes into ${metadataFile} for v${version}\n`)
 }
 
 const entryPath = process.argv[1] ? path.resolve(process.argv[1]) : ''
