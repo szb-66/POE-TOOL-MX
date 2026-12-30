@@ -1298,6 +1298,8 @@ export async function createServices({
     tradeClient: priceCheckClient,
     tradeAuth: chaosAuth,
     crowdsourcedPriceProvider: sharedCrowdsourcedPriceProvider,
+    cnPriceDbProvider: sharedCnPriceDbProvider,
+    poeNinjaPriceProvider: sharedPoeNinjaPriceProvider,
     bossProfitService: container.bossProfitService,
     appVersion: applicationVersion,
     runtimeMode: app.isPackaged ? 'packaged' : 'development',
@@ -1311,11 +1313,18 @@ export async function createServices({
       const league = String(container.accountLeague || '').trim()
       return league || String(container.priceCheckService?.getStatus?.()?.league || '').trim()
     },
-    getChaosPerDivine: (league = '') => {
+    getChaosPerDivine: async (league = '', { signal } = {}) => {
       const snap = container.bossProfitService?.getCachedSnapshotSync?.({ league })
       if (Number(snap?.chaosPerDivine) > 0) return Number(snap.chaosPerDivine)
       const dc = container.priceCheckService?.currentDcRate?.(league)
-      return Number(dc?.value) > 0 ? Number(dc.value) : 0
+      if (Number(dc?.value) > 0) return Number(dc.value)
+      if (signal?.aborted) return 0
+      if (serverMode.mode === 'international' && sharedInternationalDcRateService) {
+        const rate = await sharedInternationalDcRateService.fetchRate({ league, force: false }).catch(() => null)
+        const intlVal = Number(rate?.rawChaosPerDivine || rate?.chaosPerDivine)
+        if (Number.isFinite(intlVal) && intlVal > 0) return intlVal
+      }
+      return 0
     }
   })
   container.bossProfitService.setBackfillReporter(container.priceTaskRunner)
@@ -1332,6 +1341,8 @@ export async function createServices({
   }
   void container.bossProfitService?.ensureTradeCacheLoaded?.().catch(() => {})
   void sharedCrowdsourcedPriceProvider.ensureDiskLoaded().catch(() => {})
+  void sharedCnPriceDbProvider?.ensureDiskLoaded?.().catch(() => {})
+  void sharedInternationalDcRateService?.ensureLoaded?.().catch(() => {})
 
   container.beastMarketService = new BeastMarketService({
     server: serverMode.server,

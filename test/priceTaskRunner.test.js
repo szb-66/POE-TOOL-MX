@@ -17,6 +17,7 @@ import {
   buildTaskTradeQuery,
   summarizeTaskListings
 } from '../electron/modules/cnPriceDb/priceTaskRunner.js'
+import { PoeNinjaPriceProvider } from '../electron/modules/stashValuation/priceProvider.js'
 
 function makeListing(id, sellerAccount, charName, amount, currency = 'chaos') {
   return {
@@ -635,4 +636,293 @@ test('summarizeTaskListings 正确统计最多 10 个独立卖家样本并剔除
   assert.equal(summary.priceChaos, 135)
   assert.equal(summary.priceDivine, 0.675)
   assert.equal(summary.listingCount, 50)
+})
+
+test('P1-1 回归：summarizeTaskListings 在无 D:C 汇率且存在神圣石挂单时严禁污染或误报 empty', () => {
+  // 情形 A：前 10 条混入 3 条低价混沌石钓鱼单（100c/200c/300c）+ 7 条神圣石真实挂单（50D~56D）
+  const mixedEntries = [
+    makeListing('c1', 'Fish1', 'FishChar1', 100, 'chaos'),
+    makeListing('c2', 'Fish2', 'FishChar2', 200, 'chaos'),
+    makeListing('c3', 'Fish3', 'FishChar3', 300, 'chaos'),
+    ...Array.from({ length: 7 }, (_, i) => makeListing(`d${i}`, `DivSeller${i}`, `DivChar${i}`, 50 + i, 'divine'))
+  ]
+  const mixedRes = summarizeTaskListings(mixedEntries, {
+    chaosPerDivine: 0,
+    total: 85,
+    nowMs: Date.parse('2026-12-30T10:00:00.000Z')
+  })
+  assert.equal(mixedRes.status, 'error', '混入神圣石挂单且无汇率时严禁返回 ok 污染共享库')
+  assert.equal(mixedRes.errorReason, 'missing_dc_rate')
+  assert.equal(mixedRes.skippedDivineBecauseNoRate, 7)
+  assert.equal(mixedRes.priceChaos, null)
+  assert.equal(mixedRes.priceDivine, null)
+  assert.equal(mixedRes.samplePricesChaos, null)
+  assert.equal(mixedRes.sellerCount, null)
+
+  // 情形 B：全部为神圣石标价挂单（total=120）且无 D:C 汇率，严禁误报 status='empty' 触发服务端无货退避
+  const allDivineEntries = [
+    makeListing('d1', 'S1', 'C1', 50, 'divine'),
+    makeListing('d2', 'S2', 'C2', 52, 'divine'),
+    makeListing('d3', 'S3', 'C3', 55, 'divine')
+  ]
+  const allDivineRes = summarizeTaskListings(allDivineEntries, {
+    chaosPerDivine: 0,
+    total: 120,
+    nowMs: Date.parse('2026-12-30T10:00:00.000Z')
+  })
+  assert.equal(allDivineRes.status, 'error', '全神圣石挂单缺汇率时严禁误报 empty')
+  assert.equal(allDivineRes.errorReason, 'missing_dc_rate')
+  assert.equal(allDivineRes.skippedDivineBecauseNoRate, 3)
+  assert.equal(allDivineRes.priceChaos, null)
+  assert.equal(allDivineRes.samplePricesChaos, null)
+
+  // 情形 C：纯混沌石标价（或仅剔除本人神圣石挂单后其余均为混沌石）在无 D:C 汇率时仍可正常汇总
+  const pureChaosWithSelfDivine = [
+    makeListing('self1', 'SelfAcc', 'SelfChar', 10, 'divine'),
+    makeListing('c1', 'S1', 'C1', 100, 'chaos'),
+    makeListing('c2', 'S2', 'C2', 110, 'chaos'),
+    makeListing('c3', 'S3', 'C3', 120, 'chaos')
+  ]
+  const chaosOk = summarizeTaskListings(pureChaosWithSelfDivine, {
+    accountName: 'SelfAcc',
+    chaosPerDivine: 0,
+    total: 18,
+    nowMs: Date.parse('2026-12-30T10:00:00.000Z')
+  })
+  assert.equal(chaosOk.status, 'ok')
+  assert.equal(chaosOk.priceChaos, 110)
+  assert.equal(chaosOk.sellerCount, 3)
+})
+
+test('P1-1 回归：PriceTaskRunner 冷启动自动异步预热双服 D:C 汇率，并在仍无汇率时拒写共享库与本地缓存', async () => {
+  const nowMs = Date.parse('2026-12-30T11:00:00.000Z')
+  const makeTask = (leaseId = 'lease-warm-1') => ({
+    leaseId,
+    itemKey: 'unid:sublime-vision',
+    kind: 'unidentified_unique',
+    category: 'unique',
+    nameZh: '崇高愿景',
+    nameEn: 'Sublime Vision',
+    querySpec: {
+      strategy: 'trade_unidentified',
+      nameZh: '崇高愿景',
+      nameEn: 'Sublime Vision',
+      typeZh: '三相珠宝',
+      typeEn: 'Prismatic Jewel',
+      identified: false,
+      corrupted: false
+    }
+  })
+
+  // 1. 国服冷启动内存无 D:C 汇率 -> 自动轻拉 cnPriceDbProvider.fetchCurrencySummary 成功换算 50D~54D
+  let cnRateFetchCount = 0
+  const cnReports = []
+  const cnRunner = new PriceTaskRunner({
+    server: getServer('cn'),
+    cloudClient: {
+      request: async (pathname, { body }) => {
+        if (pathname === '/price-tasks/claim') {
+          return { ok: true, nextPollAfterSec: 900, tasks: [makeTask('lease-cn-1')] }
+        }
+        cnReports.push(body)
+        return { ok: true, accepted: 1, rejected: 0 }
+      }
+    },
+    tradeClient: {
+      getRecommendedDelayMs: () => 0,
+      isRateLimited: () => false,
+      search: async () => ({ id: 'qCn1', total: 30, result: ['r1', 'r2', 'r3'] }),
+      fetch: async () => ({
+        result: [
+          makeListing('r1', 'S1', 'C1', 50, 'divine'),
+          makeListing('r2', 'S2', 'C2', 52, 'divine'),
+          makeListing('r3', 'S3', 'C3', 54, 'divine')
+        ]
+      })
+    },
+    tradeAuth: { getStatus: () => ({ authenticated: true, league: 'S31赛季', accountName: 'Me' }) },
+    cnPriceDbProvider: {
+      fetchCurrencySummary: async ({ league }) => {
+        cnRateFetchCount += 1
+        assert.equal(league, 'S31赛季')
+        return { isolated: false, divineChaosRate: 320 }
+      }
+    },
+    getLeague: () => 'S31赛季',
+    getChaosPerDivine: () => 0,
+    enabledOverride: true,
+    deviceId: 'dev-cn-warm',
+    now: () => nowMs,
+    waitImpl: async () => {}
+  })
+  const cnRes = await cnRunner.runOnce()
+  assert.equal(cnRes.outcome, 'completed')
+  assert.equal(cnRes.completed, 1)
+  assert.equal(cnRateFetchCount, 1, '内存缺汇率时应自动异步轻拉一次国服价格库汇率')
+  assert.equal(cnReports[0].results[0].status, 'ok')
+  assert.equal(cnReports[0].results[0].chaosPerDivine, 320)
+  assert.equal(cnReports[0].results[0].priceChaos, 16640) // 52D * 320
+
+  // 2. 国服主库失败时降级 crowdsourcedPriceProvider.fetchLeagueItems 预热汇率
+  let crowdFallbackCalls = 0
+  const cnFallbackReports = []
+  const cnFallbackRunner = new PriceTaskRunner({
+    server: getServer('cn'),
+    cloudClient: {
+      request: async (pathname, { body }) => {
+        if (pathname === '/price-tasks/claim') {
+          return { ok: true, nextPollAfterSec: 900, tasks: [makeTask('lease-cn-2')] }
+        }
+        cnFallbackReports.push(body)
+        return { ok: true, accepted: 1, rejected: 0 }
+      }
+    },
+    tradeClient: {
+      getRecommendedDelayMs: () => 0,
+      isRateLimited: () => false,
+      search: async () => ({ id: 'qCn2', total: 20, result: ['r1', 'r2', 'r3'] }),
+      fetch: async () => ({
+        result: [
+          makeListing('r1', 'S1', 'C1', 10, 'divine'),
+          makeListing('r2', 'S2', 'C2', 11, 'divine'),
+          makeListing('r3', 'S3', 'C3', 12, 'divine')
+        ]
+      })
+    },
+    tradeAuth: { getStatus: () => ({ authenticated: true, league: 'S31赛季', accountName: 'Me' }) },
+    cnPriceDbProvider: {
+      fetchCurrencySummary: async () => { throw new Error('network error') }
+    },
+    crowdsourcedPriceProvider: {
+      fetchLeagueItems: async () => {
+        crowdFallbackCalls += 1
+        return { available: true, chaosPerDivine: 310, itemsByKey: {} }
+      }
+    },
+    getLeague: () => 'S31赛季',
+    getChaosPerDivine: () => 0,
+    enabledOverride: true,
+    deviceId: 'dev-cn-fallback',
+    now: () => nowMs,
+    waitImpl: async () => {}
+  })
+  const cnFallbackRes = await cnFallbackRunner.runOnce()
+  assert.equal(cnFallbackRes.completed, 1)
+  assert.equal(crowdFallbackCalls, 1)
+  assert.equal(cnFallbackReports[0].results[0].chaosPerDivine, 310)
+  assert.equal(cnFallbackReports[0].results[0].priceChaos, 3410) // 11D * 310
+
+  // 3. 国际服冷启动内存无汇率 -> 通过 PoeNinjaPriceProvider.fetchDivineChaosRate 仅发 1 次 Currency 轻请求
+  const ninjaUrls = []
+  const intlNinjaProvider = new PoeNinjaPriceProvider({
+    now: () => nowMs,
+    fetchImpl: async (url) => {
+      ninjaUrls.push(url)
+      return new Response(JSON.stringify({
+        core: { primary: 'chaos', rates: { divine: 1 / 215 } },
+        items: [{ id: 'divine', name: 'Divine Orb' }],
+        lines: [{ id: 'divine', primaryValue: 215 }]
+      }), { status: 200 })
+    }
+  })
+  const intlReports = []
+  const intlRunner = new PriceTaskRunner({
+    server: getServer('international'),
+    cloudClient: {
+      request: async (pathname, { body }) => {
+        if (pathname === '/price-tasks/claim') {
+          return { ok: true, nextPollAfterSec: 900, tasks: [makeTask('lease-intl-1')] }
+        }
+        intlReports.push(body)
+        return { ok: true, accepted: 1, rejected: 0 }
+      }
+    },
+    tradeClient: {
+      getRecommendedDelayMs: () => 0,
+      isRateLimited: () => false,
+      search: async () => ({ id: 'qIntl1', total: 40, result: ['r1', 'r2', 'r3'] }),
+      fetch: async () => ({
+        result: [
+          makeListing('r1', 'S1', 'C1', 20, 'divine'),
+          makeListing('r2', 'S2', 'C2', 22, 'divine'),
+          makeListing('r3', 'S3', 'C3', 24, 'divine')
+        ]
+      })
+    },
+    tradeAuth: { getStatus: () => ({ authenticated: true, league: 'Covens', accountName: 'IntlMe' }) },
+    poeNinjaPriceProvider: intlNinjaProvider,
+    getLeague: () => 'Covens',
+    getChaosPerDivine: () => 0,
+    enabledOverride: true,
+    deviceId: 'dev-intl-warm',
+    now: () => nowMs,
+    waitImpl: async () => {}
+  })
+  const intlRes = await intlRunner.runOnce()
+  assert.equal(intlRes.completed, 1)
+  assert.equal(ninjaUrls.length, 1, '国际服预热汇率仅发 1 次 Currency 轻请求，不得拉取全量端点')
+  assert.match(ninjaUrls[0], /type=Currency/)
+  assert.equal(intlReports[0].results[0].status, 'ok')
+  assert.equal(intlReports[0].results[0].chaosPerDivine, 215)
+  assert.equal(intlReports[0].results[0].priceChaos, 4730) // 22D * 215
+
+  // 4. 仍拿不到有效 D:C 汇率（如国服永久隔离赛季或全源不可达）且存在 divine + 低价 chaos 混合挂单：
+  // 必须上报 status='error'（绝不报 ok 或 empty），绝不写入本地众包缓存与 bossProfitService
+  let isolatedCnFetchCalled = false
+  const poisonedIngestCalls = []
+  const isolatedCrowdProvider = new CrowdsourcedPriceProvider({ realm: 'cn' })
+  const isolatedReports = []
+  const isolatedRunner = new PriceTaskRunner({
+    server: getServer('cn'),
+    cloudClient: {
+      request: async (pathname, { body }) => {
+        if (pathname === '/price-tasks/claim') {
+          return { ok: true, nextPollAfterSec: 900, tasks: [makeTask('lease-iso-1')] }
+        }
+        isolatedReports.push(body)
+        return { ok: true, accepted: 1, rejected: 0 }
+      }
+    },
+    tradeClient: {
+      getRecommendedDelayMs: () => 0,
+      isRateLimited: () => false,
+      search: async () => ({ id: 'qIso1', total: 50, result: ['c1', 'c2', 'd1', 'd2', 'd3'] }),
+      fetch: async () => ({
+        result: [
+          makeListing('c1', 'Fish1', 'FC1', 100, 'chaos'),
+          makeListing('c2', 'Fish2', 'FC2', 200, 'chaos'),
+          makeListing('d1', 'Div1', 'DC1', 50, 'divine'),
+          makeListing('d2', 'Div2', 'DC2', 52, 'divine'),
+          makeListing('d3', 'Div3', 'DC3', 54, 'divine')
+        ]
+      })
+    },
+    tradeAuth: { getStatus: () => ({ authenticated: true, league: '永久', accountName: 'Me' }) },
+    cnPriceDbProvider: {
+      fetchCurrencySummary: async () => {
+        isolatedCnFetchCalled = true
+        return { isolated: false, divineChaosRate: 330 }
+      }
+    },
+    crowdsourcedPriceProvider: isolatedCrowdProvider,
+    bossProfitService: {
+      ingestExternalPriceResult: async (payload) => { poisonedIngestCalls.push(payload) }
+    },
+    getLeague: () => '永久',
+    getChaosPerDivine: () => 0,
+    enabledOverride: true,
+    deviceId: 'dev-iso-guard',
+    now: () => nowMs,
+    waitImpl: async () => {}
+  })
+  const isoRes = await isolatedRunner.runOnce()
+  assert.equal(isoRes.outcome, 'completed')
+  assert.equal(isoRes.completed, 0, '缺汇率触发防污染守卫时不得计入 completed')
+  assert.equal(isolatedCnFetchCalled, false, '国服永久隔离赛季不得套用挑战赛季公共汇率')
+  assert.equal(isolatedReports.length, 1)
+  assert.equal(isolatedReports[0].results[0].status, 'error')
+  assert.equal(isolatedReports[0].results[0].priceChaos, null)
+  assert.equal(isolatedReports[0].results[0].samplePricesChaos, null)
+  assert.equal(isolatedCrowdProvider.getCachedLeagueItemsSync('永久').itemsByKey['unid:sublime-vision'], undefined)
+  assert.equal(poisonedIngestCalls.length, 0)
 })

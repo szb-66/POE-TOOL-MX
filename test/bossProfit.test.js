@@ -1792,3 +1792,87 @@ test('刷新行情冷启动自动补齐兜底：非阻塞返回快照、后台�
   assert.ok(preloadSrc.includes("'boss-profit:prices-updated'"))
   assert.match(apiSrc, /onPricesUpdated:/)
 })
+
+test('P1-1 回归：BossProfitService._querySingleItem 在缺 D:C 汇率且混有神圣石挂单时严禁以残余混沌价污染缓存与共享库', async () => {
+  const reportedBackfills = []
+  const directObservations = []
+  const pushedEvents = []
+  const crowdProvider = new CrowdsourcedPriceProvider({ realm: 'cn' })
+
+  const service = new BossProfitService({
+    server: { id: 'cn' },
+    cnPriceDbProvider: {
+      fetchLeaguePrices: async () => buildCnPriceCatalogFromSnapshot({
+        schemaVersion: 1,
+        generatedAt: '2026-12-30T08:30:00.000Z',
+        currency: { scope: 'current_challenge', divineChaosRate: 0, items: [] },
+        itemsByLeague: { '永久': { entries: [] } }
+      }, { league: '永久' })
+    },
+    crowdsourcedPriceProvider: crowdProvider,
+    tradeClient: {
+      getRecommendedDelayMs: () => 0,
+      isRateLimited: () => false,
+      isForegroundBusy: () => false,
+      msSinceForegroundActivity: () => 60_000,
+      search: async () => ({ id: 'q-mixed-no-dc', total: 40, result: ['c1', 'c2', 'c3', 'd1', 'd2', 'd3', 'd4'] }),
+      fetch: async () => ({
+        result: [
+          { id: 'c1', listing: { price: { amount: 100, currency: 'chaos' }, account: { name: 'fish1' } } },
+          { id: 'c2', listing: { price: { amount: 200, currency: 'chaos' }, account: { name: 'fish2' } } },
+          { id: 'c3', listing: { price: { amount: 300, currency: 'chaos' }, account: { name: 'fish3' } } },
+          { id: 'd1', listing: { price: { amount: 50, currency: 'divine' }, account: { name: 'div1' } } },
+          { id: 'd2', listing: { price: { amount: 52, currency: 'divine' }, account: { name: 'div2' } } },
+          { id: 'd3', listing: { price: { amount: 54, currency: 'divine' }, account: { name: 'div3' } } },
+          { id: 'd4', listing: { price: { amount: 56, currency: 'divine' }, account: { name: 'div4' } } }
+        ]
+      })
+    },
+    auth: { getStatus: () => ({ authenticated: true, league: '永久', accountName: 'Me' }) },
+    getLeague: () => '永久',
+    observationReporter: {
+      recordDirectObservation: (obs) => directObservations.push(obs)
+    },
+    backfillReporter: {
+      reportBackfillObservation: async (obs) => {
+        reportedBackfills.push(obs)
+        return true
+      }
+    },
+    coldStartBackfillMaxItems: 1,
+    coldStartBackfillDelayMs: 0,
+    waitImpl: async () => {}
+  })
+  service.onPricesUpdated((ev) => pushedEvents.push(ev))
+
+  // 1. 手动市集核价遇到缺汇率 + 神圣石/低价混沌石混合挂单：必须拒绝并返回 missing_dc_rate 错误，不得产出 200C 假价
+  const checked = await service.checkMarketPrices({
+    itemKeys: ['unid:sublime-vision'],
+    chaosPerDivine: 0,
+    force: true
+  })
+  assert.equal(checked.checkedCount, 0)
+  assert.equal(checked.failedCount, 1)
+  assert.equal(checked.prices['unid:sublime-vision'], undefined)
+  assert.equal(checked.errors['unid:sublime-vision']?.details?.reason, 'missing_dc_rate')
+  assert.equal(checked.errors['unid:sublime-vision']?.details?.skippedDivineBecauseNoRate, 4)
+  assert.equal(directObservations.length, 0)
+
+  // 2. 冷启动自动补齐遇到缺汇率 + 神圣石/低价混沌石混合挂单：静默跳过，严禁回写缓存、推送前端或上报共享库
+  const snap = await service.getSnapshot({
+    forceRefresh: true,
+    selectedVariantId: 'maven:uber',
+    autoBackfill: true
+  })
+  assert.equal(snap.chaosPerDivine, 0)
+  if (service.backfillPromise) await service.backfillPromise
+  assert.equal(reportedBackfills.length, 0, '缺汇率含神圣石挂单时严禁向共享众包库回传污染价')
+  assert.equal(pushedEvents.length, 0, '缺汇率含神圣石挂单时严禁推送污染价给前端')
+  assert.equal(Object.keys(service.getFreshTradeCacheMap('永久')).length, 0)
+  assert.equal(Object.keys(crowdProvider.getCachedLeagueItemsSync('永久').itemsByKey).length, 0)
+
+  // 3. 校验 createServices.js 已为 PriceTaskRunner 接入双服价格源与启动期本地缓存预热
+  const bootstrapSrc = readFileSync(new URL('../electron/bootstrap/createServices.js', import.meta.url), 'utf8')
+  assert.match(bootstrapSrc, /new PriceTaskRunner\(\{[\s\S]*?cnPriceDbProvider:\s*sharedCnPriceDbProvider[\s\S]*?poeNinjaPriceProvider:\s*sharedPoeNinjaPriceProvider/)
+  assert.match(bootstrapSrc, /sharedCnPriceDbProvider\?\.ensureDiskLoaded\?\.\(\)/)
+})

@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { getServer } from '../../../shared/serverMode.js'
+import { isChallengeCurrencyIsolatedLeague } from '../../../shared/leagueScope.js'
 import { FEEDBACK_CONFIG, feedbackApiUrl, isDailyUsageConfigured } from '../feedback/config.js'
 import { CHAOS_ERROR_CODES } from '../chaosRecipe/errors.js'
 import { encodeTradeQueryId } from '../priceCheck/queryId.js'
@@ -179,11 +180,13 @@ export function buildTaskTradeQuery(task, { serverId = 'cn' } = {}) {
   return { query, sort: { price: 'asc' } }
 }
 
-function extractDistinctSellerChaosPrices(rawEntries = [], { accountName = '', chaosPerDivine = 0 } = {}) {
+function analyzeDistinctSellerPrices(rawEntries = [], { accountName = '', chaosPerDivine = 0 } = {}) {
   const selfLower = String(accountName || '').trim().toLowerCase()
   const rate = positiveNumber(chaosPerDivine)
   const seenSellers = new Set()
   const prices = []
+  let skippedDivineBecauseNoRate = 0
+
   for (const entry of rawEntries || []) {
     const price = entry?.listing?.price
     const amount = positiveNumber(price?.amount)
@@ -196,14 +199,24 @@ function extractDistinctSellerChaosPrices(rawEntries = [], { accountName = '', c
     if (!sellerKey || seenSellers.has(sellerKey)) continue
     seenSellers.add(sellerKey)
 
-    let chaos = null
-    if (currency === 'chaos') chaos = amount
-    else if (currency === 'divine' && rate) chaos = amount * rate
-    if (chaos && chaos > 0) {
-      prices.push(Number(chaos.toFixed(2)))
+    if (currency === 'divine') {
+      if (!rate) {
+        skippedDivineBecauseNoRate += 1
+        continue
+      }
+      const chaos = amount * rate
+      if (chaos > 0) {
+        prices.push(Number(chaos.toFixed(2)))
+      }
+    } else if (currency === 'chaos') {
+      prices.push(Number(amount.toFixed(2)))
     }
   }
-  return prices.sort((a, b) => a - b).slice(0, 10)
+  return {
+    prices: prices.sort((a, b) => a - b).slice(0, 10),
+    skippedDivineBecauseNoRate,
+    totalObservedSellers: prices.length + skippedDivineBecauseNoRate
+  }
 }
 
 /**
@@ -222,12 +235,36 @@ export function summarizeTaskListings(rawEntries = [], {
     total,
     tradeUrl
   })
-  const samplePricesChaos = extractDistinctSellerChaosPrices(rawEntries, {
+  const {
+    prices: samplePricesChaos,
+    skippedDivineBecauseNoRate
+  } = analyzeDistinctSellerPrices(rawEntries, {
     accountName,
     chaosPerDivine
   })
 
   const rate = positiveNumber(chaosPerDivine)
+  const fetchedAt = new Date(nowMs).toISOString()
+
+  // 严格防污染守卫：查询结果中存在神圣石标价挂单且仍无有效 D:C 汇率时，
+  // 严禁忽略神圣石挂单仅拿残余低价混沌石算均价污染共享库，也严禁误报为 empty 触发无货退避。
+  if (skippedDivineBecauseNoRate > 0 && !rate) {
+    return {
+      status: 'error',
+      errorReason: 'missing_dc_rate',
+      skippedDivineBecauseNoRate,
+      priceChaos: null,
+      priceDivine: null,
+      chaosPerDivine: null,
+      sellerCount: null,
+      listingCount: Number(summary.totalListings) || null,
+      samplePricesChaos: null,
+      currency: null,
+      icon: summary.icon || '',
+      fetchedAt
+    }
+  }
+
   const priceChaos = positiveNumber(summary.medianChaos)
     ?? (positiveNumber(summary.medianDivine) && rate
       ? Number((summary.medianDivine * rate).toFixed(2))
@@ -238,7 +275,6 @@ export function summarizeTaskListings(rawEntries = [], {
 
   const sellerCount = samplePricesChaos.length
   const listingCount = Number(summary.totalListings) || sellerCount
-  const fetchedAt = new Date(nowMs).toISOString()
 
   return {
     status: priceChaos && sellerCount > 0 ? 'ok' : 'empty',
@@ -301,6 +337,8 @@ export class PriceTaskRunner {
     tradeClient = null,
     tradeAuth = null,
     crowdsourcedPriceProvider = null,
+    cnPriceDbProvider = null,
+    poeNinjaPriceProvider = null,
     bossProfitService = null,
     getLeague = null,
     getChaosPerDivine = null,
@@ -333,6 +371,8 @@ export class PriceTaskRunner {
     this.tradeClient = tradeClient
     this.tradeAuth = tradeAuth
     this.crowdsourcedPriceProvider = crowdsourcedPriceProvider
+    this.cnPriceDbProvider = cnPriceDbProvider
+    this.poeNinjaPriceProvider = poeNinjaPriceProvider
     this.bossProfitService = bossProfitService
     this.getLeague = typeof getLeague === 'function' ? getLeague : null
     this.getChaosPerDivine = typeof getChaosPerDivine === 'function' ? getChaosPerDivine : null
@@ -396,6 +436,116 @@ export class PriceTaskRunner {
     if (injected) return injected
     const authLeague = String(this.tradeAuth?.getStatus?.()?.league || '').trim()
     return authLeague
+  }
+
+  async resolveChaosPerDivine(league, { signal } = {}) {
+    const cleanLeague = String(league || '').trim()
+    if (!cleanLeague) return 0
+
+    // 1. 优先读取注入的 getChaosPerDivine（兼容同步内存缓存与异步轻拉实现）
+    if (typeof this.getChaosPerDivine === 'function') {
+      try {
+        const direct = positiveNumber(await this.getChaosPerDivine(cleanLeague, { signal }))
+        if (direct) return direct
+      } catch (error) {
+        if (signal?.aborted || error?.name === 'AbortError') throw error
+      }
+    }
+
+    if (signal?.aborted) {
+      throw signal.reason || new DOMException('已取消', 'AbortError')
+    }
+
+    // 国服永久/专家/无情等隔离赛季严禁套用挑战赛季公共汇率
+    if (this.realm === 'cn' && isChallengeCurrencyIsolatedLeague(cleanLeague)) {
+      return 0
+    }
+
+    // 2. 内存尚无有效汇率时，按区服轻拉一次实时 D:C 汇率（优先本服主行情源，其次众包共享快照）
+    if (this.realm === 'cn') {
+      if (this.cnPriceDbProvider) {
+        const cachedRate = positiveNumber(
+          this.cnPriceDbProvider.getCachedCurrencySummarySync?.(cleanLeague)?.divineChaosRate
+          ?? this.cnPriceDbProvider.getCachedCatalogSync?.(cleanLeague)?.chaosPerDivine
+        )
+        if (cachedRate) return cachedRate
+        try {
+          if (typeof this.cnPriceDbProvider.fetchCurrencySummary === 'function') {
+            const summary = await this.cnPriceDbProvider.fetchCurrencySummary({
+              league: cleanLeague,
+              force: false,
+              signal
+            })
+            const fetchedRate = !summary?.isolated ? positiveNumber(summary?.divineChaosRate) : null
+            if (fetchedRate) return fetchedRate
+          } else if (typeof this.cnPriceDbProvider.fetchLeaguePrices === 'function') {
+            const catalog = await this.cnPriceDbProvider.fetchLeaguePrices({
+              league: cleanLeague,
+              force: false,
+              signal
+            })
+            const fetchedRate = !catalog?.isolatedLeague ? positiveNumber(catalog?.chaosPerDivine) : null
+            if (fetchedRate) return fetchedRate
+          }
+        } catch (error) {
+          if (signal?.aborted || error?.name === 'AbortError') throw error
+        }
+      }
+    } else if (this.poeNinjaPriceProvider) {
+      const syncRate = positiveNumber(this.poeNinjaPriceProvider.getCachedCatalogSync?.(cleanLeague)?.chaosPerDivine)
+      if (syncRate) return syncRate
+      try {
+        if (typeof this.poeNinjaPriceProvider.loadCachedCatalog === 'function') {
+          const diskCatalog = await this.poeNinjaPriceProvider.loadCachedCatalog(cleanLeague)
+          const diskRate = positiveNumber(diskCatalog?.chaosPerDivine)
+          if (diskRate) return diskRate
+        }
+        if (typeof this.poeNinjaPriceProvider.fetchDivineChaosRate === 'function') {
+          const rate = positiveNumber(await this.poeNinjaPriceProvider.fetchDivineChaosRate({
+            league: cleanLeague,
+            force: false,
+            signal
+          }))
+          if (rate) return rate
+        } else if (typeof this.poeNinjaPriceProvider.fetchLeaguePrices === 'function') {
+          const catalog = await this.poeNinjaPriceProvider.fetchLeaguePrices({
+            league: cleanLeague,
+            force: false,
+            signal
+          })
+          const rate = positiveNumber(catalog?.chaosPerDivine)
+          if (rate) return rate
+        }
+      } catch (error) {
+        if (signal?.aborted || error?.name === 'AbortError') throw error
+      }
+    }
+
+    if (signal?.aborted) {
+      throw signal.reason || new DOMException('已取消', 'AbortError')
+    }
+
+    if (this.crowdsourcedPriceProvider) {
+      const syncCrowdRate = positiveNumber(
+        this.crowdsourcedPriceProvider.getCachedLeagueItemsSync?.(cleanLeague)?.chaosPerDivine
+      )
+      if (syncCrowdRate) return syncCrowdRate
+      if (typeof this.crowdsourcedPriceProvider.fetchLeagueItems === 'function') {
+        try {
+          const crowd = await this.crowdsourcedPriceProvider.fetchLeagueItems({
+            league: cleanLeague,
+            force: false,
+            signal
+          })
+          const crowdRate = positiveNumber(crowd?.chaosPerDivine)
+          if (crowdRate) return crowdRate
+        } catch (error) {
+          if (signal?.aborted || error?.name === 'AbortError') throw error
+        }
+      }
+    }
+
+    return 0
   }
 
   async resolveDeviceId() {
@@ -649,14 +799,22 @@ export class PriceTaskRunner {
     this.activeController = controller
     const signal = controller.signal
     const accountName = String(this.tradeAuth?.getStatus?.()?.accountName || '').trim()
-    const chaosPerDivine = positiveNumber(this.getChaosPerDivine?.(league)) || 0
 
     let completed = 0
     let rateLimited = false
     let preempted = false
 
     try {
-      for (let i = 0; i < tasks.length; i += 1) {
+      let chaosPerDivine = 0
+      try {
+        chaosPerDivine = await this.resolveChaosPerDivine(league, { signal })
+      } catch (error) {
+        if (signal.aborted || error?.name === 'AbortError') {
+          preempted = true
+        }
+      }
+
+      for (let i = 0; !preempted && i < tasks.length; i += 1) {
         if (signal.aborted || this.stopped || this.isUserCurrentlyBusy()) {
           preempted = true
           break

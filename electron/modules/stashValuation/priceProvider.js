@@ -466,6 +466,7 @@ export class PoeNinjaPriceProvider extends PriceProvider {
     this.forceCooldownMs = forceCooldownMs
     this.memoryCache = new Map()
     this.pairMemoryCache = new Map()
+    this.dcRateCache = new Map()
     this.inFlight = new Map()
   }
 
@@ -702,6 +703,48 @@ export class PoeNinjaPriceProvider extends PriceProvider {
     } catch {
       // 磁盘写缓存失败不影响内存返回
     }
+  }
+
+  async fetchDivineChaosRate({ league, force = false, signal } = {}) {
+    const leagueName = String(league || '').trim()
+    if (!leagueName) return 0
+
+    const cached = await this.loadCachedCatalog(leagueName)
+    const now = this.now()
+    const catalogAge = cached ? now - Number(cached.fetchedAt || 0) : Infinity
+    if (!force && positiveFinite(cached?.chaosPerDivine) && catalogAge >= 0 && catalogAge < this.cacheTtlMs) {
+      return Number(cached.chaosPerDivine)
+    }
+
+    const rateEntry = this.dcRateCache.get(leagueName)
+    const rateAge = rateEntry ? now - Number(rateEntry.fetchedAt || 0) : Infinity
+    if (!force && positiveFinite(rateEntry?.value) && rateAge >= 0 && rateAge < 5 * 60 * 1000) {
+      return Number(rateEntry.value)
+    }
+
+    const flightKey = `dc-rate:${leagueName}`
+    if (this.inFlight.has(flightKey)) return this.inFlight.get(flightKey)
+
+    const task = (async () => {
+      const url = `https://poe.ninja/poe1/api/economy/exchange/current/overview?league=${encodeURIComponent(leagueName)}&type=Currency`
+      try {
+        const payload = await fetchJson(this.fetchImpl, url, signal)
+        const parsed = parseExchangeOverview(payload, 'currency', 'Currency')
+        const value = positiveFinite(parsed?.chaosPerDivine)
+        if (value) {
+          this.dcRateCache.set(leagueName, { value, fetchedAt: this.now() })
+          return Number(value)
+        }
+      } catch (error) {
+        if (error?.name === 'AbortError' || signal?.aborted) throw error
+      }
+      return positiveFinite(rateEntry?.value) || positiveFinite(cached?.chaosPerDivine) || 0
+    })().finally(() => {
+      this.inFlight.delete(flightKey)
+    })
+
+    this.inFlight.set(flightKey, task)
+    return task
   }
 
   async fetchLeaguePrices({ league, force = false, signal, onProgress } = {}) {

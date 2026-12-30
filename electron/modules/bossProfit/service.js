@@ -1700,23 +1700,11 @@ export class BossProfitService {
       tradeUrl
     })
 
-    const chaosValue = positiveNumber(summary.medianChaos)
-      ?? (positiveNumber(summary.medianDivine) && chaosPerDivine > 0
-        ? Number((summary.medianDivine * chaosPerDivine).toFixed(2))
-        : null)
-
-    if (!chaosValue) {
-      throw new ChaosRecipeError(
-        CHAOS_ERROR_CODES.INVALID_REQUEST,
-        chaosPerDivine > 0
-          ? '市集前 10 条挂单中未能换算出有效混沌石价格'
-          : '挂单以神圣石标价，但当前缺少有效 D:C 汇率'
-      )
-    }
-
+    const rate = positiveNumber(chaosPerDivine)
     const selfLower = String(accountName || '').trim().toLowerCase()
     const seenSellers = new Set()
     const samplePricesChaos = []
+    let skippedDivineBecauseNoRate = 0
     for (const entry of rawEntries) {
       const price = entry?.listing?.price
       const amount = positiveNumber(price?.amount)
@@ -1728,10 +1716,39 @@ export class BossProfitService {
       const sellerKey = (sellerAcc || String(acc.lastCharacterName || '').trim() || String(entry?.id || '')).toLowerCase()
       if (!sellerKey || seenSellers.has(sellerKey)) continue
       seenSellers.add(sellerKey)
-      if (curr === 'chaos') samplePricesChaos.push(Number(amount.toFixed(2)))
-      else if (curr === 'divine' && chaosPerDivine > 0) samplePricesChaos.push(Number((amount * chaosPerDivine).toFixed(2)))
+      if (curr === 'divine') {
+        if (!rate) {
+          skippedDivineBecauseNoRate += 1
+          continue
+        }
+        samplePricesChaos.push(Number((amount * rate).toFixed(2)))
+      } else if (curr === 'chaos') {
+        samplePricesChaos.push(Number(amount.toFixed(2)))
+      }
     }
     samplePricesChaos.sort((a, b) => a - b)
+
+    if (skippedDivineBecauseNoRate > 0 && !rate) {
+      throw new ChaosRecipeError(
+        CHAOS_ERROR_CODES.INVALID_REQUEST,
+        '挂单包含神圣石标价，但当前缺少有效 D:C 汇率，已中止本次价格汇总以防失真',
+        { reason: 'missing_dc_rate', skippedDivineBecauseNoRate }
+      )
+    }
+
+    const chaosValue = positiveNumber(summary.medianChaos)
+      ?? (positiveNumber(summary.medianDivine) && rate
+        ? Number((summary.medianDivine * rate).toFixed(2))
+        : null)
+
+    if (!chaosValue) {
+      throw new ChaosRecipeError(
+        CHAOS_ERROR_CODES.INVALID_REQUEST,
+        rate
+          ? '市集前 10 条挂单中未能换算出有效混沌石价格'
+          : '挂单以神圣石标价，但当前缺少有效 D:C 汇率'
+      )
+    }
 
     // 国服纯净标准品顺带向众包价格库贡献匿名观测（严格排除未鉴定盲盒与特殊圈过滤项）
     if (
