@@ -357,3 +357,92 @@ cv2.imwrite(sys.argv[2], img)
   t.after(() => { try { badChild.kill('SIGTERM') } catch {} })
   await assert.rejects(waitForDetectionStartup(badChild, { timeoutMs: 5000 }), /界面标题模板无法加载/)
 })
+
+test('InterfaceDetectionCoordinator: 健康进程在重复注册、等价配置同步（含不同键序与无关字段）时跳过重启，配置变化/不健康态/显式 restart 正常重启', async (t) => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'poe-coord-noop-'))
+  t.after(() => fs.rmSync(tmpDir, { recursive: true, force: true }))
+
+  const children = []
+  const logs = []
+  const Coordinator = loadCoordinatorClass(() => {
+    const child = createMockDetectionChild({ autoReady: true })
+    children.push(child)
+    return child
+  })
+
+  const coordinator = new Coordinator({
+    python: { detectPythonPath: () => 'fake-python.exe' },
+    fileWatcher: { getFilePaths: () => ({ tempDir: tmpDir }) },
+    logger: { record: (entry) => logs.push(entry) },
+    titleRegistryPath: path.join(tmpDir, 'titles.json'),
+    initialReconcileDelayMs: 0
+  })
+  t.after(async () => {
+    coordinator.cleanup()
+    await coordinator.draining
+  })
+
+  const baseBagConfig = {
+    module_enabled: true,
+    match_threshold: 0.7,
+    speed_mode: 'adaptive',
+    blacklist: [{ keyword: '地图' }],
+    templates: {
+      stash_title: 'stash.png',
+      inventory_title: 'inv.png',
+      stash_region: { left: 10, top: 20, right: 200, bottom: 80 },
+      inventory_region: { left: 1000, top: 20, right: 1200, bottom: 80 },
+      stash_capture_game_bounds: { left: 0, top: 40, right: 3840, bottom: 2076 }
+    }
+  }
+
+  await coordinator.registerConsumer('bag', baseBagConfig)
+  assert.equal(children.length, 1, '首次注册应启动 1 个检测进程')
+  assert.equal(coordinator.getState().running, true)
+
+  // 1) 重复 registerConsumer（完全等价配置，仅嵌套键顺序、bounds 表示形式与无关字段不同）-> 不重启
+  await coordinator.registerConsumer('bag', {
+    module_enabled: true,
+    match_threshold: 0.7,
+    speed_mode: 'fixed',
+    blacklist: [{ keyword: '通货' }],
+    templates: {
+      inventory_title: 'inv.png',
+      stash_title: 'stash.png',
+      inventory_region: { bottom: 80, right: 1200, top: 20, left: 1000 },
+      stash_region: { right: 200, bottom: 80, left: 10, top: 20 },
+      stash_capture_game_bounds: { left: 0, top: 40, width: 3840, height: 2036 }
+    }
+  })
+  assert.equal(children.length, 1, '重复注册等价配置不应重启进程')
+
+  // 2) updateConfig(sameConfig, 'bag') -> 不重启
+  await coordinator.updateConfig({
+    ...baseBagConfig,
+    operation_delay_ms: 60
+  }, 'bag')
+  assert.equal(children.length, 1, '消费者等价 updateConfig 不应重启进程')
+
+  // 3) 全局 updateConfig 仅传入相同 match_threshold 且未显式传 templates -> 不应清空已有模板导致误重启
+  await coordinator.updateConfig({ match_threshold: 0.7 })
+  assert.equal(children.length, 1, '全局 updateConfig 传入相同阈值且未改模板时不应重启')
+  assert.equal(logs.some(e => e.reasonCode === 'config_restart'), false, '以上等价同步不应记录任何 config_restart')
+
+  // 4) 有效配置真正变化（阈值变化）-> 必须重启
+  await coordinator.updateConfig({ match_threshold: 0.85 })
+  assert.equal(children.length, 2, '阈值真正变化时应重启检测进程')
+  assert.equal(logs.some(e => e.reasonCode === 'config_restart'), true)
+
+  // 5) 进程虽存活但已进入不健康态（上报 detection-error 导致 state.reason 非空）-> 即使等价配置同步也应重启恢复
+  children[1].stdout.emit('data', 'EVENT {"event":"detection-error","reason":"模板读取异常","failureCode":"TEMPLATE_READ_ERROR"}\n')
+  assert.equal(coordinator.getState().reason, '模板读取异常')
+  assert.equal(coordinator.isChildHealthy(), false)
+  await coordinator.registerConsumer('bag', { ...baseBagConfig, match_threshold: 0.85 })
+  assert.equal(children.length, 3, '不健康态下等价配置同步应重启恢复进程')
+  assert.equal(coordinator.getState().reason, '')
+  assert.equal(coordinator.isChildHealthy(), true)
+
+  // 6) 显式调用 restart() 必须始终执行强制重启（不受配置未变短路影响）
+  await coordinator.restart()
+  assert.equal(children.length, 4, '显式 restart() 应始终强制重启检测进程')
+})

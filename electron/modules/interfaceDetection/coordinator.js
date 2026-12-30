@@ -120,6 +120,18 @@ function inferConsumerTargets(consumerId, config = {}) {
   return inferred
 }
 
+function canonicalizeValue(value) {
+  if (Array.isArray(value)) return value.map(canonicalizeValue)
+  if (!value || typeof value !== 'object') return value
+  const sorted = {}
+  for (const key of Object.keys(value).sort()) {
+    const entry = value[key]
+    if (entry === undefined) continue
+    sorted[key] = canonicalizeValue(entry)
+  }
+  return sorted
+}
+
 function stableConfig(config = {}) {
   const templates = normalizeTemplates(config.templates || {})
   const activeTargets = Array.isArray(config.active_targets) ? [...new Set(config.active_targets)].sort() : []
@@ -131,13 +143,13 @@ function stableConfig(config = {}) {
       if (Object.hasOwn(templates, key)) effectiveTemplates[key] = templates[key]
     }
   }
-  return JSON.stringify({
+  return JSON.stringify(canonicalizeValue({
     templates: effectiveTemplates,
     match_threshold: Number(config.match_threshold ?? config.matchThreshold ?? 0.8),
     inventory_only: config.inventory_only === true,
     active_targets: activeTargets,
     interface_titles: config.interface_titles || {}
-  })
+  }))
 }
 
 export class InterfaceDetectionCoordinator {
@@ -238,6 +250,16 @@ export class InterfaceDetectionCoordinator {
 
   isStarting() {
     return Boolean(this.pendingReconcile || this.pendingReconcileTimer || this.startingChild)
+  }
+
+  isChildAlive(child = this.child) {
+    return Boolean(child && !child.killed && child.exitCode === null && !child.signalCode)
+  }
+
+  isChildHealthy(child = this.child) {
+    if (!this.isChildAlive(child)) return false
+    if (this.state.reloading || this.state.reason) return false
+    return Boolean(this.state.running || this.startingChild === child)
   }
 
   getTitleConfig() {
@@ -383,8 +405,11 @@ export class InterfaceDetectionCoordinator {
     await this.draining
     if (this.consumers.size === 0) return this.getState()
     const fingerprint = stableConfig(this.effectiveConfig())
-    if (!this.child) await this.start()
-    else if (fingerprint !== this.configFingerprint) await this.restart()
+    if (!this.child) {
+      await this.start()
+    } else if (fingerprint !== this.configFingerprint || !this.isChildHealthy(this.child)) {
+      await this.restart()
+    }
     this.publish()
     return this.getState()
   }
@@ -518,8 +543,11 @@ export class InterfaceDetectionCoordinator {
       this.consumerConfigs.set(id, cloned)
       this.mergeLatestTemplates(cloned)
     } else {
-      // 全局更新（如用户修改了模板或阈值）时保留各消费者自身声明的 active_targets，同时更新共享模板与阈值。
-      const nextTemplates = normalizeTemplates(cloned.templates || {})
+      // 全局更新（如用户修改了模板或阈值）时保留各消费者自身声明的 active_targets，同时更新共享模板与阈值；
+      // 仅当调用方显式传入 templates 时才覆盖共享模板，避免单独修改阈值时清空已有模板导致误重启。
+      const nextTemplates = Object.hasOwn(cloned, 'templates')
+        ? normalizeTemplates(cloned.templates || {})
+        : normalizeTemplates(this.config?.templates || {})
       const hasAnyExplicitTargets = Object.hasOwn(cloned, 'module_enabled') ||
         Array.isArray(cloned.active_targets)
       if (hasAnyExplicitTargets && this.consumers.has('bag')) {
@@ -535,8 +563,8 @@ export class InterfaceDetectionCoordinator {
     return this.enqueue(() => this.reconcile())
   }
 
-  writeConfig() {
-    return writeTempJsonSync(this.fileWatcher, 'interface_detection_config.json', this.effectiveConfig())
+  writeConfig(effective = this.effectiveConfig()) {
+    return writeTempJsonSync(this.fileWatcher, 'interface_detection_config.json', effective)
   }
 
   async start() {
@@ -545,11 +573,13 @@ export class InterfaceDetectionCoordinator {
     const diagnostic = createDetectionProcessDiagnostics({ logger: this.logger, getConsumers: () => [...this.consumers] })
     diagnostic.record({ phase: 'interface-detection-start', outcome: 'started', reasonCode: 'spawn_requested' })
     let child
+    let effective
     try {
       const pythonExe = await this.resolvePythonPath()
       if (this.child || this.consumers.size === 0) return this.getState()
+      effective = this.effectiveConfig()
       child = spawn(pythonExe, [
-        this.scriptPath(), '--mode', 'detect', '--config', this.writeConfig()
+        this.scriptPath(), '--mode', 'detect', '--config', this.writeConfig(effective)
       ], {
         shell: false,
         windowsHide: true,
@@ -571,7 +601,7 @@ export class InterfaceDetectionCoordinator {
     child.once('spawn', () => diagnostic.record({ phase: 'interface-detection-start', outcome: 'succeeded', reasonCode: 'spawned' }))
     child.on('exit', (code, signal) => diagnostic.lifecycle('process-exit', `code=${code} signal=${signal || 'none'}`))
     this.child = child
-    this.configFingerprint = stableConfig(this.effectiveConfig())
+    this.configFingerprint = stableConfig(effective)
     const childFingerprint = this.configFingerprint
     let terminalReason = ''
     let stderr = ''

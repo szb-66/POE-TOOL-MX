@@ -707,8 +707,18 @@ onMounted(async () => {
   }
 
   .capsule-dot.is-pulse {
-    box-shadow: 0 0 0 0 color-mix(in srgb, var(--el-color-success) 55%, transparent);
-    animation: titlebar-pulse 2s ease-out infinite;
+    position: relative;
+
+    &::after {
+      content: '';
+      position: absolute;
+      inset: 0;
+      border-radius: 50%;
+      background: color-mix(in srgb, var(--el-color-success) 55%, transparent);
+      pointer-events: none;
+      will-change: transform, opacity;
+      animation: titlebar-pulse 2s ease-out infinite;
+    }
   }
 
   .update-entry {
@@ -1075,12 +1085,24 @@ onMounted(async () => {
 }
 
 @keyframes titlebar-pulse {
-  0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--el-color-success) 55%, transparent); }
-  70% { box-shadow: 0 0 0 5px transparent; }
-  100% { box-shadow: 0 0 0 0 transparent; }
+  0% {
+    transform: scale(1);
+    opacity: 1;
+  }
+  70% {
+    transform: scale(2.67);
+    opacity: 0;
+  }
+  100% {
+    transform: scale(2.67);
+    opacity: 0;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .capsule-dot.is-pulse { animation: none; }
+  .capsule-dot.is-pulse::after {
+    animation: none;
+    opacity: 0;
+  }
 }
 </style>

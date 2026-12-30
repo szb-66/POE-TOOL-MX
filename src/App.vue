@@ -42,8 +42,10 @@ import { useOnboardingStore } from './domains/onboarding/onboardingStore'
 const route = useRoute()
 const router = useRouter()
 let runtimeDispose = null
+let runtimeModuleDispose = null
 let chromeDispose = null
 let runtimeGeneration = 0
+let isUnmounted = false
 
 const appThemeClass = computed(() => `${resolveWindowTheme(route)}-window`)
 const featureModulesStore = useFeatureModulesStore()
@@ -58,6 +60,7 @@ if (import.meta.hot) {
 
 onMounted(() => {
   if (route.meta.noLayout) return
+  isUnmounted = false
   chromeDispose = installMainWindowChromeSync()
   const onboardingStore = useOnboardingStore()
   const existingProfileBeforeRuntime = onboardingStore.hasExistingUserProfile()
@@ -67,12 +70,18 @@ onMounted(() => {
   }
   const generation = ++runtimeGeneration
   void import('./startup/mainRuntime')
-    .then(({ initializeMainRuntime }) => initializeMainRuntime({ router }))
+    .then(({ initializeMainRuntime, disposeMainRuntime }) => {
+      if (isUnmounted || generation !== runtimeGeneration) return null
+      runtimeModuleDispose = disposeMainRuntime
+      return initializeMainRuntime({ router })
+    })
     .then((result) => {
-      if (generation !== runtimeGeneration) {
+      if (!result) return
+      if (isUnmounted || generation !== runtimeGeneration) {
         result.dispose?.()
         return
       }
+      if (result.cancelled) return
       runtimeDispose = result.dispose
       if (result.warnings.length) {
         reportStartupEvent('renderer-runtime-failed', result.warnings.map(item => item.name).join(','))
@@ -82,17 +91,21 @@ onMounted(() => {
       onboardingStore.evaluateStartupPrompt({ existingProfileDetected: existingProfileBeforeRuntime })
     })
     .catch((error) => {
+      if (isUnmounted || generation !== runtimeGeneration) return
       markMainRuntimeSettled([{ name: 'main-runtime', error: String(error?.message || error) }])
       reportStartupEvent('renderer-runtime-failed', error)
     })
 })
 
 onUnmounted(() => {
+  isUnmounted = true
   runtimeGeneration += 1
   chromeDispose?.()
   chromeDispose = null
-  runtimeDispose?.()
+  const dispose = runtimeDispose || runtimeModuleDispose
   runtimeDispose = null
+  runtimeModuleDispose = null
+  dispose?.()
 })
 </script>
 

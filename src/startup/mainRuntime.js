@@ -14,21 +14,59 @@ import { useChallengesStore } from '../stores/challenges'
 import { markMainRuntimeSettled, resetMainRuntimeReadiness } from './readiness'
 import { installFeatureRuntime } from '../features/installFeatureRuntime'
 
+export const MAIN_RUNTIME_GLOBAL_STATE_KEY = '__POE_EXILE_HELPER_MAIN_RUNTIME_STATE__'
+
 let initializationPromise = null
 let activeDisposers = []
+let activeGeneration = 0
 
-function addDisposer(candidate) {
-  if (typeof candidate === 'function') activeDisposers.push(candidate)
+function getGlobalMainRuntimeState() {
+  const root = globalThis
+  if (!root[MAIN_RUNTIME_GLOBAL_STATE_KEY] || typeof root[MAIN_RUNTIME_GLOBAL_STATE_KEY] !== 'object') {
+    root[MAIN_RUNTIME_GLOBAL_STATE_KEY] = {
+      generation: 0,
+      activeDispose: null,
+      activeInitialization: null
+    }
+  }
+  return root[MAIN_RUNTIME_GLOBAL_STATE_KEY]
+}
+
+function disposeCurrentModuleRuntime() {
+  disposeActiveRuntime()
+}
+
+function addDisposer(candidate, isStale = null) {
+  if (typeof candidate !== 'function') return candidate
+  if (typeof isStale === 'function' && isStale()) {
+    try { candidate() } catch {}
+    return candidate
+  }
+  activeDisposers.push(candidate)
   return candidate
 }
 
-function disposeActiveRuntime() {
+function disposeActiveRuntime({ expectedGeneration = null } = {}) {
+  const globalState = getGlobalMainRuntimeState()
+  if (expectedGeneration !== null && activeGeneration !== expectedGeneration) {
+    return
+  }
+  const previousGlobalDispose = globalState.activeDispose
+  if (expectedGeneration === null || globalState.generation === expectedGeneration) {
+    globalState.generation += 1
+    globalState.activeDispose = null
+    globalState.activeInitialization = null
+  }
   const disposers = activeDisposers.splice(0).reverse()
   for (const dispose of disposers) {
     try { dispose() } catch {}
   }
   initializationPromise = null
+  activeGeneration = 0
   resetMainRuntimeReadiness()
+  if (typeof previousGlobalDispose === 'function' && previousGlobalDispose !== disposeCurrentModuleRuntime) {
+    try { previousGlobalDispose() } catch {}
+  }
 }
 
 async function settleSubsystem(name, operation, warnings) {
@@ -39,7 +77,21 @@ async function settleSubsystem(name, operation, warnings) {
   }
 }
 
-async function startMainRuntime({ router }) {
+async function startMainRuntime({ router }, onGenerationAssigned = null) {
+  const globalState = getGlobalMainRuntimeState()
+  if (typeof globalState.activeDispose === 'function') {
+    try { globalState.activeDispose() } catch {}
+  }
+  const generation = globalState.generation + 1
+  globalState.generation = generation
+  globalState.activeDispose = disposeCurrentModuleRuntime
+  activeGeneration = generation
+  if (typeof onGenerationAssigned === 'function') onGenerationAssigned(generation)
+
+  const isStale = () => generation !== globalState.generation || activeGeneration !== generation
+  const registerDisposer = (candidate) => addDisposer(candidate, isStale)
+  const cancelledResult = () => ({ warnings: [], dispose: () => {}, cancelled: true })
+
   const warnings = []
   const backgroundReady = settleSubsystem('background-services', async () => {
     const result = await electronApi.mapTracker.getStatus({ waitForReady: true })
@@ -48,7 +100,7 @@ async function startMainRuntime({ router }) {
   const settingsStore = useSettingsStore()
   let closeChoiceOpen = false
 
-  addDisposer(electronApi.window.onCloseChoiceRequested(async () => {
+  registerDisposer(electronApi.window.onCloseChoiceRequested(async () => {
     if (closeChoiceOpen) return
     closeChoiceOpen = true
     const rememberChoice = ref(false)
@@ -100,10 +152,10 @@ async function startMainRuntime({ router }) {
   }))
 
   const serverMismatchStore = useServerMismatchStore()
-  addDisposer(electronApi.system.onGameServerMismatchChanged?.((state) => {
+  registerDisposer(electronApi.system.onGameServerMismatchChanged?.((state) => {
     serverMismatchStore.applyStatus(state)
   }))
-  addDisposer(electronApi.priceCheck.onNavigateMain?.((route) => {
+  registerDisposer(electronApi.priceCheck.onNavigateMain?.((route) => {
     if (route && router) void router.push(route)
   }))
 
@@ -125,7 +177,7 @@ async function startMainRuntime({ router }) {
     void syncGameWindowState({ force: true })
   }
   window.addEventListener('focus', refreshGameWindowOnFocus)
-  addDisposer(() => window.removeEventListener('focus', refreshGameWindowOnFocus))
+  registerDisposer(() => window.removeEventListener('focus', refreshGameWindowOnFocus))
 
   // 等待游戏连接期间、主窗口可见且未隐藏时，每 8 秒低频静默探测一次，真正实现“启动《流放之路》后自动连接”
   const GAME_WAIT_POLL_INTERVAL_MS = 8000
@@ -143,7 +195,7 @@ async function startMainRuntime({ router }) {
     }
   }
   const runWaitingPollTick = async () => {
-    if (waitingPollInFlight) return
+    if (waitingPollInFlight || isStale()) return
     if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return
     if (!isWaitingForGame()) return
     waitingPollInFlight = true
@@ -160,6 +212,7 @@ async function startMainRuntime({ router }) {
     }, GAME_WAIT_POLL_INTERVAL_MS)
   }
   const handleVisibilityChange = () => {
+    if (isStale()) return
     if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
       startWaitingPoll()
       if (isWaitingForGame()) void runWaitingPollTick()
@@ -170,22 +223,22 @@ async function startMainRuntime({ router }) {
   if (typeof document !== 'undefined') {
     if (document.visibilityState === 'visible') startWaitingPoll()
     document.addEventListener('visibilitychange', handleVisibilityChange)
-    addDisposer(() => document.removeEventListener('visibilitychange', handleVisibilityChange))
+    registerDisposer(() => document.removeEventListener('visibilitychange', handleVisibilityChange))
   } else {
     startWaitingPoll()
   }
-  addDisposer(stopWaitingPoll)
+  registerDisposer(stopWaitingPoll)
 
   // 先接收生命周期事件，再查询当前状态，避免同步期间漏掉进程事件。
   const accountStore = usePoeAccountStore()
-  addDisposer(accountStore.listenStatus())
+  registerDisposer(accountStore.listenStatus())
   const accountReady = settleSubsystem('account', () => accountStore.restore(), warnings)
   const featureRuntime = installFeatureRuntime({ router })
-  addDisposer(() => featureRuntime.dispose())
-  addDisposer(electronApi.window.onDevToolsVisibilityChanged?.((visible) => {
+  registerDisposer(() => featureRuntime.dispose())
+  registerDisposer(electronApi.window.onDevToolsVisibilityChanged?.((visible) => {
     settingsStore.updateDebugMode(visible)
   }))
-  addDisposer(electronApi.overlayFontScale?.onChanged?.((config) => {
+  registerDisposer(electronApi.overlayFontScale?.onChanged?.((config) => {
     settingsStore.applyOverlayFontScaleConfig(config, { persist: true })
   }))
 
@@ -202,8 +255,10 @@ async function startMainRuntime({ router }) {
     } catch (error) {
       warnings.push({ name: 'application-update-configure', error: String(error?.message || error) })
     }
+    if (isStale()) return
     try {
-      addDisposer(await applicationUpdateStore.initialize())
+      registerDisposer(await applicationUpdateStore.initialize())
+      if (isStale()) return
       if (updateConfigured) void applicationUpdateStore.startupCheck()
       void applicationUpdateStore.showInstalledUpdate(({ targetVersion, releaseNotes }) => ElMessageBox.alert(
         h(ReleaseNotesContent, { source: releaseNotes }),
@@ -222,7 +277,7 @@ async function startMainRuntime({ router }) {
   })()
 
   const notifyFeedbackReplies = items => {
-    if (!Array.isArray(items) || !items.length) return
+    if (isStale() || !Array.isArray(items) || !items.length) return
     const message = items.length === 1
       ? `反馈「${items[0].title}」有新回复，点击查看`
       : `${items.length} 条反馈有新回复，点击查看`
@@ -241,15 +296,15 @@ async function startMainRuntime({ router }) {
   void useFeedbackRepliesStore().startupCheck({
     notify: notifyFeedbackReplies
   })
-  addDisposer(useFeedbackRepliesStore().listenRealtime({
+  registerDisposer(useFeedbackRepliesStore().listenRealtime({
     notify: notifyFeedbackReplies
   }))
 
   // BD 优化建议全局任务监听：切页/最小化期间持续同步进度、阶段结果与断线恢复，完成轻提示不抢焦点。
   const pobAdvisorStore = usePobAdvisorStore()
-  addDisposer(pobAdvisorStore.installGlobalListeners({
+  registerDisposer(pobAdvisorStore.installGlobalListeners({
     onTaskFinishedNotify: finished => {
-      if (!finished || finished.cancelled) return
+      if (isStale() || !finished || finished.cancelled) return
       const isSuccess = Boolean(finished.success)
       const notification = ElNotification({
         title: isSuccess ? 'BD 优化计算完成' : 'BD 优化计算未完成',
@@ -269,14 +324,16 @@ async function startMainRuntime({ router }) {
 
   // 赛季挑战 /atlaspassives 全局常驻监听：任意页面下在游戏输入 /atlaspassives 或获得新异界点数均实时同步并落盘
   const challengesStore = useChallengesStore()
-  addDisposer(challengesStore.initGlobalAtlasPassivesListener())
+  registerDisposer(challengesStore.initGlobalAtlasPassivesListener())
 
   const titleSync = await settingsStore.syncGameWindowTitles()
+  if (isStale()) return cancelledResult()
   if (!titleSync.success) {
     warnings.push({ name: 'game-window-titles', error: titleSync.error })
     ElMessage.warning(`游戏窗口名称同步失败：${titleSync.error}`)
   }
   const processNameSync = await settingsStore.syncGameWindowProcessNames()
+  if (isStale()) return cancelledResult()
   if (!processNameSync.success) {
     warnings.push({ name: 'game-window-processes', error: processNameSync.error })
     ElMessage.warning(`游戏客户端进程名同步失败：${processNameSync.error}`)
@@ -289,6 +346,7 @@ async function startMainRuntime({ router }) {
     settleSubsystem('dpi', () => settingsStore.refreshDpiScale(), warnings),
     settleSubsystem('server-mismatch', () => serverMismatchStore.refresh(), warnings),
     (async () => {
+      if (isStale()) return
       // 快捷键可触发后台操作，必须在持久化功能配置恢复完成后注册；
       // 背包检测/玩法洗词等不依赖地图跟踪器或账号的模块无需被 backgroundReady/accountReady 阻塞。
       await settleSubsystem('feature-modules', async () => {
@@ -297,32 +355,55 @@ async function startMainRuntime({ router }) {
           waitForAccount: () => accountReady
         }))
       }, warnings)
-      addDisposer(() => disposeShortcuts())
+      if (isStale()) {
+        try { featureRuntime.dispose() } catch {}
+        return
+      }
+      registerDisposer(() => disposeShortcuts())
       await settleSubsystem('shortcuts', () => initShortcuts(), warnings)
+      if (isStale()) {
+        try { disposeShortcuts() } catch {}
+      }
     })(),
-    settleSubsystem('devtools', () => electronApi.window.setDevToolsVisible(settingsStore.debugMode), warnings),
-    settleSubsystem('overlay-font-scale', () => settingsStore.syncOverlayFontScale(), warnings),
-    settleSubsystem('window-close', () => electronApi.window.setCloseBehavior({
+    settleSubsystem('devtools', () => (isStale() ? undefined : electronApi.window.setDevToolsVisible(settingsStore.debugMode)), warnings),
+    settleSubsystem('overlay-font-scale', () => (isStale() ? undefined : settingsStore.syncOverlayFontScale()), warnings),
+    settleSubsystem('window-close', () => (isStale() ? undefined : electronApi.window.setCloseBehavior({
       behavior: settingsStore.windowCloseBehavior,
       promptSuppressed: settingsStore.windowClosePromptSuppressed
-    }), warnings)
+    })), warnings)
   ])
 
+  if (isStale()) return cancelledResult()
+
   markMainRuntimeSettled(warnings)
-  return { warnings, dispose: disposeActiveRuntime }
+  return {
+    warnings,
+    dispose: () => disposeActiveRuntime({ expectedGeneration: generation })
+  }
 }
 
 export function initializeMainRuntime(options) {
   if (!initializationPromise) {
-    initializationPromise = startMainRuntime(options).catch((error) => {
-      disposeActiveRuntime()
-      markMainRuntimeSettled([{ name: 'main-runtime', error: String(error?.message || error) }])
+    let runGeneration = 0
+    initializationPromise = startMainRuntime(options, (gen) => { runGeneration = gen }).catch((error) => {
+      const globalState = getGlobalMainRuntimeState()
+      if (runGeneration && globalState.generation === runGeneration && activeGeneration === runGeneration) {
+        disposeActiveRuntime({ expectedGeneration: runGeneration })
+        markMainRuntimeSettled([{ name: 'main-runtime', error: String(error?.message || error) }])
+      }
       throw error
     })
+    getGlobalMainRuntimeState().activeInitialization = initializationPromise
   }
   return initializationPromise
 }
 
 export function disposeMainRuntime() {
   disposeActiveRuntime()
+}
+
+if (import.meta.hot) {
+  import.meta.hot.dispose(() => {
+    disposeActiveRuntime()
+  })
 }
