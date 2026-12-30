@@ -8,6 +8,17 @@ import { isSmartExaltedEnabled } from '../../../shared/affixConfig.js'
 import { attachParseRequestId } from '../watcher/fileWatcher.js'
 import { itemFootprintRegistry } from '../items/footprintRegistry.js'
 
+const ITEM_CATEGORY_LINE_RE = /^(?:物品类别|物品種類|物品种类|物品類別|Item Class)\s*[:：]\s*(.+)$/i
+
+export function extractClipboardItemCategory(clipboardText) {
+  const lines = String(clipboardText ?? '').split(/\r?\n/)
+  for (let i = 0; i < lines.length && i < 8; i += 1) {
+    const match = lines[i].trim().match(ITEM_CATEGORY_LINE_RE)
+    if (match && match[1]) return match[1].trim().slice(0, 64)
+  }
+  return ''
+}
+
 export const isMapCategory = (category) => category === '异界地图' || category === '地图'
 export const isRollingCategory = (category) => isMapCategory(category) || ['海图', '契约', '蓝图'].includes(category)
 export const activeMapConfig = (map = {}) => {
@@ -224,12 +235,20 @@ export function evaluateClipboardItem({
       notifyOverlay: true
     }
   } catch (error) {
+    const unresolvedLines = Array.isArray(error?.details?.lines)
+      ? error.details.lines.filter(line => typeof line === 'string' && line.trim())
+      : []
+    const itemCategory = extractClipboardItemCategory(clipboardText)
     return {
       result: attachParseRequestId({
         error: error.message,
-        ...(error.code ? { errorCode: error.code } : {})
+        ...(error.code ? { errorCode: error.code } : {}),
+        ...(unresolvedLines.length ? { errorDetails: { lines: unresolvedLines } } : {})
       }, requestId),
-      notifyOverlay: false
+      notifyOverlay: false,
+      ...(error?.code ? { errorCode: error.code } : {}),
+      ...(unresolvedLines.length ? { unresolvedLines } : {}),
+      ...(itemCategory ? { itemCategory } : {})
     }
   }
 }

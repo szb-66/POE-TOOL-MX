@@ -1,0 +1,60 @@
+/**
+ * Purpose: 渲染进程轻量运行期报错上报助手，通过 telemetry:report-runtime-error IPC 静默送往主进程脱敏去重队列。
+ * Inputs: { moduleKey, errorCode, error, message, stage }。
+ * Outputs: fire-and-forget 异步上报，非 Electron 环境或预期取消/限流静默跳过，绝不抛出异常。
+ */
+
+const IGNORED_CODES = new Set([
+  'CANCELLED',
+  'CANCELED',
+  'ABORTED',
+  'USER_STOPPED',
+  'SCAN_CANCELLED',
+  'EMERGENCY_STOPPED',
+  'UNAUTHENTICATED',
+  'NEED_LOGIN',
+  'AUTH_REQUIRED',
+  'SESSION_EXPIRED',
+  'RATE_LIMITED',
+  'TRADE_RATE_LIMITED',
+  'SERVER_FEATURE_UNAVAILABLE',
+  'SERVER_SWITCHING',
+  'CONFIGURATION_REQUIRED'
+])
+
+export function extractRuntimeErrorPayload({
+  moduleKey = 'renderer_runtime',
+  errorCode = '',
+  error = null,
+  message = '',
+  stage = ''
+} = {}) {
+  if (error?.name === 'AbortError') return null
+  const rawCode = String(errorCode || error?.code || (error?.name && error.name !== 'Error' ? error.name : '') || '').trim().toUpperCase()
+  if (rawCode && IGNORED_CODES.has(rawCode)) return null
+  const rawMessage = String(
+    message
+    || error?.message
+    || (typeof error === 'string' ? error : '')
+  ).trim()
+  if (!rawMessage) return null
+  return {
+    moduleKey: String(moduleKey || 'renderer_runtime'),
+    errorCode: rawCode || 'RUNTIME_ERROR',
+    message: rawMessage.slice(0, 400),
+    stage: String(stage || '').slice(0, 64)
+  }
+}
+
+export function reportRuntimeError(input = {}) {
+  try {
+    const payload = extractRuntimeErrorPayload(input)
+    if (!payload) return false
+    const sender = typeof window !== 'undefined' ? window?.electronAPI?.reportRuntimeError : null
+    if (typeof sender !== 'function') return false
+    void Promise.resolve(sender(payload)).catch(() => {})
+    return true
+  } catch {
+    return false
+  }
+}

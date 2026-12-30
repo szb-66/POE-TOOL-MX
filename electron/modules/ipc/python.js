@@ -59,7 +59,7 @@ export function stopCurrentScript() {
   return stopScriptHandler()
 }
 
-export function registerPythonHandlers(python, window, fileWatcher, { server, localizationRuntime, crafting = null, shortcut = null, analysisRules = null, automationLock = null, gameWindowTitles = null, getGameClientBounds = null } = {}) {
+export function registerPythonHandlers(python, window, fileWatcher, { server, localizationRuntime, crafting = null, shortcut = null, analysisRules = null, automationLock = null, gameWindowTitles = null, getGameClientBounds = null, onboardingTelemetry = null, errorDiagnostics = null } = {}) {
   const {
     detectPythonPath,
     resolvePythonRuntime,
@@ -450,11 +450,25 @@ export function registerPythonHandlers(python, window, fileWatcher, { server, lo
       let runtimeConfigurationIssueId = ''
       let runtimeFailureDetail = null
       let errorStatusSent = false
+      let runtimeErrorReported = false
       let latestRecovery = null
       let latestMapStats = null
       let scriptTermination = null
       let manualStopNotified = false
       let localConfigPathToCleanup = null
+      const reportPythonScriptErrorOnce = (code, message, stage = 'python_script', configIssueId = '') => {
+        if (runtimeErrorReported || configIssueId) return
+        if (typeof errorDiagnostics?.recordRuntimeError !== 'function') return
+        runtimeErrorReported = true
+        try {
+          void errorDiagnostics.recordRuntimeError({
+            moduleKey: mode === 'map' ? 'map_roll' : 'item_craft',
+            errorCode: code || 'SCRIPT_ERROR',
+            message: message || '自动化脚本异常停机',
+            stage
+          })
+        } catch { /* ignore telemetry failure */ }
+      }
       const sendErrorStatusOnce = (payload) => {
         if (errorStatusSent) return
         errorStatusSent = true
@@ -560,10 +574,13 @@ export function registerPythonHandlers(python, window, fileWatcher, { server, lo
           if (handlePipeParseRequest({
             line,
             config: trusted.preset,
+            mode,
             localizationRuntime,
             crafting,
             mapStats: latestMapStats,
             analysisRules,
+            onboardingTelemetry,
+            errorDiagnostics,
             writeResponse: (payload) => {
               if (pythonProcess.stdin && !pythonProcess.stdin.destroyed && pythonProcess.stdin.writable) {
                 pythonProcess.stdin.write(payload, 'utf8')
@@ -675,6 +692,12 @@ export function registerPythonHandlers(python, window, fileWatcher, { server, lo
                 ? '游戏窗口运行中失去前台'
                 : '制作脚本启动失败')
           if (mode === 'items') batchRecoveryStore.markAbnormal({ reason: runtimeError, code: runtimeErrorCode })
+          reportPythonScriptErrorOnce(
+            runtimeErrorCode || runtimeFailureCode || 'SCRIPT_ERROR',
+            runtimeError,
+            scriptEvent.event || 'python_script',
+            runtimeConfigurationIssueId
+          )
           sendErrorStatusOnce({
             status: 'error',
             mode,
@@ -729,6 +752,7 @@ export function registerPythonHandlers(python, window, fileWatcher, { server, lo
         }
         fileWatcher.stopFileWatcher()
         if (wasCurrent && !intentionallyStopped.has(pythonProcess)) {
+          reportPythonScriptErrorOnce(err?.code || 'PROCESS_ERROR', err?.message || 'Python进程启动失败', 'process_error')
           sendErrorStatusOnce({
             status: 'error',
             mode,
@@ -770,6 +794,12 @@ export function registerPythonHandlers(python, window, fileWatcher, { server, lo
         if (wasCurrent && !wasIntentionallyStopped) {
           const failed = termination === 'abnormal'
           if (failed) {
+            reportPythonScriptErrorOnce(
+              runtimeErrorCode || runtimeFailureCode || 'SCRIPT_EXIT_FAILED',
+              runtimeError || stderr.trim() || `脚本异常退出，退出代码: ${code}`,
+              'process_close',
+              runtimeConfigurationIssueId
+            )
             sendErrorStatusOnce({
               status: 'error',
               mode,

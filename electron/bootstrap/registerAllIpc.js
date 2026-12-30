@@ -21,6 +21,7 @@ import { prewarmMechanicRollerAutomation, refreshMechanicRollerLanguage } from '
 import { registerLocalizationHandlers } from '../modules/ipc/localization.js'
 import { registerMarketLocalizationHandlers } from '../modules/marketLocalization/ipc.js'
 import { registerAnalysisRulesHandlers } from '../modules/ipc/analysisRules.js'
+import { installIpcErrorDiagnostics } from '../modules/telemetry/errorDiagnosticsReporter.js'
 import { createEmergencyStopCoordinator } from '../modules/ipc/emergencyStop.js'
 import { startForegroundWatcher } from '../modules/system/foregroundWatcher.js'
 import { registerUniqueItemImageProtocol } from '../modules/priceCheck/uniqueItemSnapshot.js'
@@ -41,6 +42,8 @@ function resolveForegroundWatcherScriptPath(app) {
 
 export function registerAllIpc({ BrowserWindow, ipcMain, lifecycle, services }) {
   const { serverMode, startupLog, startupDiagnostics, exitDiagnostics } = lifecycle
+
+  installIpcErrorDiagnostics(ipcMain, () => services?.errorDiagnosticsReporter)
 
   registerLocalizationHandlers(services.localization, getMainWindow, services.localizationRuntime, services.onboardingTelemetryService, services.localizationVersionMonitor)
   registerMarketLocalizationHandlers(services.marketLocalization, getMainWindow, ipcMain)
@@ -230,6 +233,7 @@ export function registerAllIpc({ BrowserWindow, ipcMain, lifecycle, services }) 
     feedback: services.feedbackService,
     featureUsage: services.featureUsageService,
     onboardingTelemetry: services.onboardingTelemetryService,
+    errorDiagnostics: services.errorDiagnosticsReporter,
     windowActivation: services.windowActivation,
     windowClose: services.applicationTray,
     exitDiagnostics,

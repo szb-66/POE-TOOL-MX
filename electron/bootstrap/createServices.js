@@ -124,6 +124,7 @@ import { FeedbackService } from '../modules/feedback/service.js'
 import { DailyUsageService } from '../modules/dailyUsage/service.js'
 import { FeatureUsageService } from '../modules/featureUsage/service.js'
 import { OnboardingTelemetryService } from '../modules/onboardingTelemetry/service.js'
+import { ErrorDiagnosticsReporter } from '../modules/telemetry/errorDiagnosticsReporter.js'
 import { PresenceService } from '../modules/presence/service.js'
 import { detectAdministrator } from '../modules/system/diagnostics.js'
 import { resolveEffectiveGameLanguage } from '../../shared/gameLanguage.js'
@@ -237,6 +238,7 @@ export async function createServices({
     dailyUsageService: null,
     featureUsageService: null,
     onboardingTelemetryService: null,
+    errorDiagnosticsReporter: null,
     presenceService: null,
     loadingFeedback: null,
     loadingFeedbackOverlay: null,
@@ -488,6 +490,20 @@ export async function createServices({
   container.cnPriceDbProvider = sharedCnPriceDbProvider
   container.crowdsourcedPriceProvider = sharedCrowdsourcedPriceProvider
   container.cnPriceObservationReporter = sharedCnPriceObservationReporter
+  container.errorDiagnosticsReporter = new ErrorDiagnosticsReporter({
+    userDataPath: app.getPath('userData'),
+    config: FEEDBACK_CONFIG,
+    auth: feedbackAuth,
+    fetchImpl: electronNetFetch,
+    appVersion: applicationVersion,
+    runtimeMode: app.isPackaged ? 'packaged' : 'development',
+    getServerMode: () => serverMode.mode,
+    getRuleSeq: () => container.analysisRules?.getVersionSummary?.()?.ruleSeq ?? 0,
+    getGameVersion: () => container.analysisRules?.getVersionSummary?.()?.gameVersion || '',
+    logger: startupLog
+  })
+  app.once('before-quit', () => container.errorDiagnosticsReporter?.stop())
+  app.once('will-quit', () => container.errorDiagnosticsReporter?.stop())
   if (app.isPackaged) {
     container.dailyUsageService = new DailyUsageService({
       config: FEEDBACK_CONFIG,
@@ -747,6 +763,7 @@ export async function createServices({
     loadingFeedback: container.loadingFeedback,
     interfaceDetection: container.interfaceDetection,
     automationLock: container.automationLock,
+    errorDiagnostics: container.errorDiagnosticsReporter,
     onStatusChange: () => container.bestiaryControlOverlay?.sync()
   })
   container.bestiaryControlOverlay.attachManager(container.bestiaryWithdraw)
@@ -778,6 +795,7 @@ export async function createServices({
     dcRateService: sharedFaustusDcRateService,
     server: serverMode.server,
     analysisRules: container.analysisRules,
+    errorDiagnostics: container.errorDiagnosticsReporter,
     localizationRuntime,
     localizationProvider: () => container.localization?.getReadOnlyEntries() || [],
     localizationRevisionProvider: () => container.localization?.getReadOnlyRevision() || '',
@@ -887,6 +905,7 @@ export async function createServices({
   container.priceCheckService = new PriceCheckService({
     appVersion: applicationVersion,
     analysisRules: container.analysisRules,
+    errorDiagnostics: container.errorDiagnosticsReporter,
     isHeavyWarmUpDeferred: () => Boolean(container.interfaceDetection?.isStarting?.()),
     observationReporter: sharedCnPriceObservationReporter,
     onTelemetryError: (code) => {

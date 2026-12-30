@@ -125,6 +125,7 @@ export class FaustusManager {
     localizationProvider = () => [], localizationRevisionProvider = () => '', localizationStatusProvider = null, ensureLocalization = null,
     workerIdleTimeoutMs = DEFAULT_WORKER_IDLE_TIMEOUT_MS, dcRateService = null,
     analysisRules = null, interfaceDetection = null, onStatusChange = null,
+    errorDiagnostics = null,
     getGameClientBounds = null,
     priceCheckService = null, localizationRuntime = null, bagScriptPath = null,
     batchScanProcessFactory = null, batchListProcessFactory = null
@@ -152,6 +153,7 @@ export class FaustusManager {
     this.dcRateService = dcRateService
     this.analysisRules = analysisRules
     this.interfaceDetection = interfaceDetection
+    this.errorDiagnostics = errorDiagnostics
     this.onStatusChange = typeof onStatusChange === 'function' ? onStatusChange : null
     this.getGameClientBounds = typeof getGameClientBounds === 'function' ? getGameClientBounds : null
     this.overlayRuntime = {
@@ -806,6 +808,14 @@ export class FaustusManager {
 
   fail(reasonCode, reason = '') {
     this.finish('failed', reasonCode)
+    try {
+      void this.errorDiagnostics?.recordRuntimeError?.({
+        moduleKey: 'faustus',
+        errorCode: reasonCode || 'SCRIPT_ERROR',
+        message: reason || reasonCode || '浮士德改价脚本异常停机',
+        stage: 'reprice_script'
+      })
+    } catch { /* ignore telemetry failure */ }
     if (reason) console.error('[浮士德改价]', safeText(reason, 300))
   }
 

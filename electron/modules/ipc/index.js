@@ -7,7 +7,7 @@
  * Errors: 无
  */
 
-import { app, screen } from 'electron'
+import { app, ipcMain, screen } from 'electron'
 import { registerWindowHandlers } from './window.js'
 import { registerPythonHandlers } from './python.js'
 import { registerFileHandlers } from './file.js'
@@ -51,14 +51,17 @@ import { registerBossProfitHandlers } from './bossProfit.js'
 import { registerBeastMarketHandlers } from './beastMarket.js'
 import { registerAtlasTreeHandlers } from './atlasTree.js'
 import { registerChallengeHandlers } from './challenges.js'
+import { registerTelemetryHandlers } from './telemetry.js'
 
 export function registerIpcHandlers(dependencies) {
   const {
     window, python, fileWatcher, itemParser, itemMatcher, shortcut, crafting, chaosRecipe, priceCheck,
     poeCnAccount, stashPickup, junfeng, bestiary, bestiaryOverlay, faustus, faustusOverlay, sanctum, analysisRules,
     interfaceDetection, automationLock, gameWindowTitles, diagnostics, startupDiagnostics, exitDiagnostics,
-    applicationUpdate, feedback, featureUsage, onboardingTelemetry, windowActivation, windowClose, loadingFeedback, mechanicFeedbackOverlay, clientEvents, mapTracker, mapTrackerOverlay, getMainWindow
+    applicationUpdate, feedback, featureUsage, onboardingTelemetry, errorDiagnostics, windowActivation, windowClose, loadingFeedback, mechanicFeedbackOverlay, clientEvents, mapTracker, mapTrackerOverlay, getMainWindow
   } = dependencies
+
+  registerTelemetryHandlers(errorDiagnostics, { ipcMain })
 
   registerWindowHandlers(window, {
     windowActivation,
@@ -77,10 +80,12 @@ export function registerIpcHandlers(dependencies) {
     shortcut,
     analysisRules,
     automationLock,
-    gameWindowTitles
+    gameWindowTitles,
+    onboardingTelemetry,
+    errorDiagnostics
   })
   registerStashTabHandlers(python, window, fileWatcher, { onboardingTelemetry })
-  registerFileHandlers(fileWatcher, itemParser, itemMatcher, window, crafting, dependencies.localizationRuntime, analysisRules, onboardingTelemetry)
+  registerFileHandlers(fileWatcher, itemParser, itemMatcher, window, crafting, dependencies.localizationRuntime, analysisRules, onboardingTelemetry, errorDiagnostics)
   const emergencyStop = registerEmergencyStopHandlers({ chaosRecipe, stashPickup, junfeng, bestiary, faustus, mapTracker, sanctum, getMainWindow })
   registerShortcutHandlers(shortcut, window, {
     onboardingTelemetry,
@@ -142,6 +147,7 @@ export function registerIpcHandlers(dependencies) {
     elevatedAutomation: dependencies.diagnosticProviders?.elevatedAutomation || null,
     featureUsage,
     onboardingTelemetry,
+    errorDiagnostics,
     affixPatch: dependencies.affixPatch || null,
     server: dependencies.server || null,
     canUseFeature: typeof dependencies.canUseCombatFeature === 'function' ? dependencies.canUseCombatFeature : null
@@ -165,6 +171,7 @@ export function registerIpcHandlers(dependencies) {
     userDataPath: dependencies.userDataPath,
     featureUsage,
     onboardingTelemetry,
+    errorDiagnostics,
     affixPatch: dependencies.affixPatch || null,
     localizationVersionMonitor: dependencies.localizationVersionMonitor || null
   })

@@ -228,6 +228,12 @@ async function triggerAction() {
     try {
       await electronApi.faustus.stopFromOverlay()
     } catch (error) {
+      void electronApi.system?.reportRuntimeError?.({
+        moduleKey: 'faustus',
+        errorCode: error?.code || 'RUNTIME_ERROR',
+        message: error?.message || String(error || '停止改价失败'),
+        stage: 'overlay_stop'
+      })?.catch?.(() => {})
       console.error('[浮士德悬浮窗] 停止改价失败:', error)
     }
     return
@@ -243,6 +249,12 @@ async function triggerAction() {
       }
     }
   } catch (error) {
+    void electronApi.system?.reportRuntimeError?.({
+      moduleKey: 'faustus',
+      errorCode: error?.code || 'RUNTIME_ERROR',
+      message: error?.message || String(error || '启动改价失败'),
+      stage: 'overlay_start'
+    })?.catch?.(() => {})
     console.error('[浮士德悬浮窗] 启动改价失败:', error)
     state.value = {
       ...state.value,
@@ -272,6 +284,12 @@ async function triggerBatchListScan() {
       }
     }
   } catch (error) {
+    void electronApi.system?.reportRuntimeError?.({
+      moduleKey: 'faustus',
+      errorCode: error?.code || 'RUNTIME_ERROR',
+      message: error?.message || String(error || '扫描背包失败'),
+      stage: 'overlay_batch_scan'
+    })?.catch?.(() => {})
     console.error('[浮士德悬浮窗] 触发批量上架扫描失败:', error)
     state.value = {
       ...state.value,

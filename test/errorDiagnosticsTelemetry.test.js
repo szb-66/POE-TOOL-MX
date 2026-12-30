@@ -1,0 +1,640 @@
+import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import fsp from 'node:fs/promises'
+import http from 'node:http'
+import os from 'node:os'
+import path from 'node:path'
+import test from 'node:test'
+
+import {
+  ErrorDiagnosticsReporter,
+  MAX_BODY_BYTES,
+  MAX_TEXT_LENGTH,
+  containsStrictPrivacyOrSecret,
+  installIpcErrorDiagnostics,
+  resolveModuleKeyForIpcChannel,
+  sanitizeRuntimeErrorMessage,
+  sanitizeUnmatchedCnLine,
+  shouldIgnoreRuntimeError
+} from '../electron/modules/telemetry/errorDiagnosticsReporter.js'
+import {
+  TELEMETRY_REPORT_RUNTIME_ERROR_CHANNEL,
+  registerTelemetryHandlers
+} from '../electron/modules/ipc/telemetry.js'
+import { serverChannelFailure } from '../electron/modules/app/serverIpcPolicy.js'
+import { evaluateClipboardItem } from '../electron/modules/item/evaluateClipboardItem.js'
+import { handlePipeParseRequest, PARSE_REQ_PREFIX, PARSE_RES_PREFIX } from '../electron/modules/python/parsePipe.js'
+import { PriceCheckService } from '../electron/modules/priceCheck/service.js'
+import { createCrashGuard } from '../electron/modules/system/crashGuard.js'
+import { runQuickSessionStart, runQuickSessionStop } from '../src/stores/quickSession.js'
+
+async function makeTempDir(prefix) {
+  return fsp.mkdtemp(path.join(os.tmpdir(), prefix))
+}
+
+test('脱敏与隐私硬拦截：路径/UNC/Users/Cookie/Token/~price/Note:/U+FFFD 拦截与动态内容归一化', () => {
+  // 1) 未匹配中文词缀行硬拦截
+  const blockedAffixLines = [
+    'C:\\Users\\alice\\AppData\\Local\\poe\\mod.txt',
+    'E:/WeGameApps/流放之路/stat.csd',
+    '\\\\fileserver\\share\\items.txt',
+    '/Users/bob/Library/poe.cfg',
+    '最大生命 +80 POESESSID=abcdef1234567890',
+    'Cookie: session=xyz123456',
+    'Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.payload.sig',
+    'access_token=supersecret999',
+    '联系 player.name@example.com',
+    '~price 10 chaos',
+    '~b/o 5 divine',
+    'Note: 固定 20c 出售',
+    '附加 15 至 30 点\uFFFD火焰伤害'
+  ]
+  for (const sample of blockedAffixLines) {
+    assert.equal(sanitizeUnmatchedCnLine(sample), null, `应硬拦截词缀行: ${sample}`)
+  }
+
+  // 正常中文词缀行：数值与区间归一化 + 限长 240
+  const okAffix = sanitizeUnmatchedCnLine('新赛季未知词缀：击中造成 18(15-20)% 额外混沌伤害，持续 4.5 秒')
+  assert.ok(okAffix)
+  assert.equal(okAffix.sampleRawLine, '新赛季未知词缀：击中造成 18(15-20)% 额外混沌伤害，持续 4.5 秒')
+  assert.equal(okAffix.normalizedLine, '新赛季未知词缀：击中造成 #% 额外混沌伤害，持续 # 秒')
+
+  const veryLongAffix = sanitizeUnmatchedCnLine(`词缀前缀_${'中文'.repeat(200)}`)
+  assert.ok(veryLongAffix)
+  assert.ok(veryLongAffix.sampleRawLine.length <= MAX_TEXT_LENGTH)
+  assert.ok(veryLongAffix.normalizedLine.length <= MAX_TEXT_LENGTH)
+
+  // 2) 运行期报错硬拦截（敏感凭证/交易备注/乱码）
+  const blockedErrors = [
+    'Request failed with Cookie: POESESSID=deadbeef1234',
+    'Auth header Authorization: Bearer mySecretToken123456',
+    'Failed for user test@domain.com',
+    'Item Note: ~price 5 divine',
+    'Clipboard corrupted \uFFFD sequence'
+  ]
+  for (const sample of blockedErrors) {
+    assert.equal(sanitizeRuntimeErrorMessage(sample), null, `应硬拦截错误文本: ${sample}`)
+  }
+
+  // 3) 运行期报错动态脱敏归一化（路径/URL/UUID/长十六进制/数字 -> 占位符，且不泄漏原始路径）
+  const errA = sanitizeRuntimeErrorMessage(
+    'ENOENT: open "C:\\Users\\alice\\AppData\\Local\\poe\\cache.json" from https://api.poetool.cn/v1/items?id=42 req=550e8400-e29b-41d4-a716-446655440000 hash=0123456789abcdef0123456789abcdef code 503'
+  )
+  const errB = sanitizeRuntimeErrorMessage(
+    'ENOENT: open "/Users/bob/app/other.json" from https://example.org/foo/bar req=123e4567-e89b-12d3-a456-426614174000 hash=fedcba9876543210fedcba9876543210 code 502'
+  )
+  assert.ok(errA && errB)
+  assert.equal(containsStrictPrivacyOrSecret(errA.sampleMessage), false)
+  assert.equal(containsStrictPrivacyOrSecret(errA.normalizedMessage), false)
+  assert.doesNotMatch(errA.sampleMessage, /C:\\Users|alice|https:\/\//i)
+  assert.match(errA.sampleMessage, /<path>/)
+  assert.match(errA.sampleMessage, /<url>/)
+  assert.equal(errA.normalizedMessage, errB.normalizedMessage)
+  assert.match(errA.normalizedMessage, /<uuid>/)
+  assert.match(errA.normalizedMessage, /<hex>/)
+  assert.match(errA.normalizedMessage, /#/)
+  assert.ok(errA.sampleMessage.length <= MAX_TEXT_LENGTH)
+  assert.ok(errA.normalizedMessage.length <= MAX_TEXT_LENGTH)
+
+  // UNC 路径同样被脱敏
+  const uncErr = sanitizeRuntimeErrorMessage('读取失败 \\\\fileserver\\poe\\cfg.json 退出码 2')
+  assert.ok(uncErr)
+  assert.equal(containsStrictPrivacyOrSecret(uncErr.sampleMessage), false)
+  assert.match(uncErr.sampleMessage, /<path>/)
+})
+
+test('ErrorDiagnosticsReporter：packaged 门控、归一化去重合并、持久化、401 重试、400 丢弃、503 退避与 32 KiB 分包', async () => {
+  const tempRoot = await makeTempDir('err-diag-telemetry-')
+  const requests = []
+  const statusQueue = []
+  let tokenVersion = 1
+  let invalidateCount = 0
+  let currentNow = Date.parse('2026-12-30T10:00:00.000Z')
+
+  const server = http.createServer((req, res) => {
+    const chunks = []
+    req.on('data', chunk => chunks.push(chunk))
+    req.on('end', () => {
+      const raw = Buffer.concat(chunks).toString('utf8')
+      const status = statusQueue.length ? statusQueue.shift() : 200
+      requests.push({
+        method: req.method,
+        url: req.url,
+        auth: req.headers.authorization,
+        byteLength: Buffer.byteLength(raw, 'utf8'),
+        status,
+        body: JSON.parse(raw)
+      })
+      res.writeHead(status, { 'Content-Type': 'application/json' })
+      res.end(JSON.stringify({ ok: status >= 200 && status < 300 }))
+    })
+  })
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+  const port = server.address().port
+
+  const config = {
+    baseUrl: `http://127.0.0.1:${port}`,
+    allowLoopbackHttp: true,
+    serviceId: 'test'
+  }
+  const auth = {
+    async getSession({ force = false } = {}) {
+      if (force) tokenVersion += 1
+      return { accessToken: `token-v${tokenVersion}` }
+    },
+    invalidate() {
+      invalidateCount += 1
+    }
+  }
+
+  let currentRuleSeq = 2026123001
+  const createReporter = (runtimeMode = 'packaged') => new ErrorDiagnosticsReporter({
+    userDataPath: tempRoot,
+    config,
+    auth,
+    appVersion: '2.9.0',
+    runtimeMode,
+    getServerMode: () => 'international',
+    getRuleSeq: () => currentRuleSeq,
+    getGameVersion: () => '3.30.0',
+    debounceMs: 10000,
+    retryBaseMs: 25,
+    dedupRetentionMs: 24 * 60 * 60 * 1000,
+    now: () => currentNow
+  })
+
+  try {
+    // 1) 开发态默认不外发
+    const devReporter = createReporter('development')
+    const devRes = await devReporter.recordUnmatchedCnLines({
+      lines: ['新词缀最大生命 +88'],
+      featureKey: 'item_craft',
+      itemCategory: '戒指',
+      errorCode: 'LOCALIZATION_UNRESOLVED'
+    })
+    assert.equal(devRes.scheduled, false)
+    const devFlush = await devReporter.flush()
+    assert.equal(devFlush.skipped, true)
+    assert.equal(requests.length, 0)
+    devReporter.stop()
+
+    // 2) packaged 模式：同签名多次命中自动聚合 hitCount，并检验 API 契约 + 401 自动刷新重试
+    const reporter = createReporter('packaged')
+    await reporter.recordUnmatchedCnLines({
+      lines: [
+        '新词缀造成 18(15-20)% 混沌伤害',
+        'C:\\Users\\secret\\bad.txt', // 应硬拦截
+        'Note: ~price 2 divine' // 应硬拦截
+      ],
+      featureKey: 'item_craft',
+      itemCategory: '戒指',
+      errorCode: 'LOCALIZATION_UNRESOLVED'
+    })
+    currentNow += 5000
+    await reporter.recordUnmatchedCnLines({
+      lines: ['新词缀造成 25(20-30)% 混沌伤害'],
+      featureKey: 'item_craft',
+      itemCategory: '戒指',
+      errorCode: 'LOCALIZATION_UNRESOLVED'
+    })
+
+    await reporter.recordRuntimeError({
+      moduleKey: 'map_roll',
+      errorCode: 'map_reread_failed',
+      message: '读取地图失败 C:\\Users\\alice\\item.txt 耗时 120ms',
+      stage: 'python_script'
+    })
+    currentNow += 3000
+    await reporter.recordRuntimeError({
+      moduleKey: 'map_roll',
+      errorCode: 'MAP_REREAD_FAILED',
+      message: '读取地图失败 D:\\poe\\item2.txt 耗时 340ms',
+      stage: 'python_script'
+    })
+
+    // 预期取消错误直接忽略
+    const ignored = await reporter.recordRuntimeError({
+      moduleKey: 'challenges',
+      errorCode: 'CANCELLED',
+      message: '用户取消同步'
+    })
+    assert.equal(ignored.queued, false)
+    assert.equal(ignored.reason, 'ignored')
+
+    // 第一次 unmatched 返回 401 -> 刷新 token 重试返回 200；紧接着 runtime-error 返回 200
+    statusQueue.push(401, 200, 200)
+    const flush1 = await reporter.flush()
+    assert.equal(flush1.unmatchedSent, 1)
+    assert.equal(flush1.runtimeErrorSent, 1)
+    assert.equal(invalidateCount, 1)
+    assert.equal(requests.length, 3)
+
+    // 检查 401 重试确实换了新 token
+    assert.equal(requests[0].url, '/api/client/v1/unmatched-cn-lines')
+    assert.equal(requests[0].status, 401)
+    assert.equal(requests[0].auth, 'Bearer token-v1')
+    assert.equal(requests[1].url, '/api/client/v1/unmatched-cn-lines')
+    assert.equal(requests[1].status, 200)
+    assert.equal(requests[1].auth, 'Bearer token-v2')
+
+    // 校验 unmatched-cn-lines 契约
+    const unmatchedBody = requests[1].body
+    assert.equal(unmatchedBody.runtimeMode, 'packaged')
+    assert.equal(unmatchedBody.clientVersion, '2.9.0')
+    assert.equal(unmatchedBody.gameVersion, '3.30.0')
+    assert.equal(unmatchedBody.serverMode, 'international')
+    assert.equal(unmatchedBody.ruleSeq, 2026123001)
+    assert.equal(unmatchedBody.items.length, 1)
+    assert.equal(unmatchedBody.items[0].normalizedLine, '新词缀造成 #% 混沌伤害')
+    assert.equal(unmatchedBody.items[0].featureKey, 'item_craft')
+    assert.equal(unmatchedBody.items[0].itemCategory, '戒指')
+    assert.equal(unmatchedBody.items[0].errorCode, 'LOCALIZATION_UNRESOLVED')
+    assert.equal(unmatchedBody.items[0].hitCount, 2)
+    assert.ok(unmatchedBody.items[0].firstSeenAt < unmatchedBody.items[0].lastSeenAt)
+
+    // 校验 runtime-error-reports 契约
+    const errReq = requests[2]
+    assert.equal(errReq.url, '/api/client/v1/runtime-error-reports')
+    assert.equal(errReq.body.runtimeMode, 'packaged')
+    assert.equal(errReq.body.clientVersion, '2.9.0')
+    assert.equal(errReq.body.items.length, 1)
+    assert.equal(errReq.body.items[0].moduleKey, 'map_roll')
+    assert.equal(errReq.body.items[0].errorCode, 'MAP_REREAD_FAILED')
+    assert.equal(errReq.body.items[0].normalizedMessage, '读取地图失败 <path> 耗时 #ms')
+    assert.equal(errReq.body.items[0].hitCount, 2)
+    assert.doesNotMatch(errReq.body.items[0].sampleMessage, /C:\\Users|alice/i)
+
+    // 3) 持久化去重：重启新实例后同签名被去重；ruleSeq 递增后重新上报
+    assert.equal(fs.existsSync(path.join(tempRoot, 'feedback', 'error-diagnostics-state.json')), true)
+    const reporter2 = createReporter('packaged')
+    const dupRes = await reporter2.recordUnmatchedCnLines({
+      lines: ['新词缀造成 99(80-100)% 混沌伤害'],
+      featureKey: 'item_craft',
+      errorCode: 'LOCALIZATION_UNRESOLVED'
+    })
+    assert.equal(dupRes.queuedCount, 0)
+    assert.equal(dupRes.deduplicatedCount, 1)
+
+    currentRuleSeq = 2026123002
+    const nextSeqRes = await reporter2.recordUnmatchedCnLines({
+      lines: ['新词缀造成 99(80-100)% 混沌伤害'],
+      featureKey: 'item_craft',
+      errorCode: 'LOCALIZATION_UNRESOLVED'
+    })
+    assert.equal(nextSeqRes.queuedCount, 1)
+
+    // 4) 503 保留队列并安排重试，恢复 200 后成功；400 直接丢弃
+    statusQueue.push(503)
+    const flush503 = await reporter2.flush()
+    assert.equal(flush503.retryScheduled, true)
+    assert.equal(reporter2.unmatchedPending.size, 1)
+
+    statusQueue.push(200)
+    const flushOk = await reporter2.flush()
+    assert.equal(flushOk.unmatchedSent, 1)
+    assert.equal(reporter2.unmatchedPending.size, 0)
+
+    await reporter2.recordRuntimeError({
+      moduleKey: 'faustus',
+      errorCode: 'BAD_PAYLOAD_TEST',
+      message: '测试 400 丢弃逻辑'
+    })
+    statusQueue.push(400)
+    const flush400 = await reporter2.flush()
+    assert.equal(flush400.runtimeErrorDropped, 1)
+    assert.equal(reporter2.runtimeErrorPending.size, 0)
+
+    // 5) 超过 32 KiB 时自动拆分为多个 <= 32768 字节请求
+    const requestsBeforeSplit = requests.length
+    for (let i = 0; i < 65; i += 1) {
+      const tag = String.fromCharCode(65 + Math.floor(i / 26)) + String.fromCharCode(65 + (i % 26))
+      await reporter2.recordUnmatchedCnLines({
+        lines: [`大包分片测试词缀_${tag}_${'甲乙丙丁戊己庚辛'.repeat(18)}`],
+        featureKey: 'price_check',
+        itemCategory: '珠宝',
+        errorCode: 'LOCALIZATION_STATS_PARTIAL'
+      })
+    }
+    const splitFlush = await reporter2.flush()
+    assert.equal(splitFlush.unmatchedSent, 65)
+    const splitReqs = requests.slice(requestsBeforeSplit)
+    assert.ok(splitReqs.length >= 2, `期望拆分为多包，实际仅 ${splitReqs.length} 包`)
+    for (const req of splitReqs) {
+      assert.ok(req.byteLength <= MAX_BODY_BYTES, `单包字节超限: ${req.byteLength}`)
+    }
+
+    reporter.stop()
+    reporter2.stop()
+  } finally {
+    await new Promise(resolve => server.close(resolve))
+    await fsp.rm(tempRoot, { recursive: true, force: true })
+  }
+})
+
+test('pipe 通道制作/洗图 LOCALIZATION_UNRESOLVED 透传 lines、上报未匹配行并补齐 onboardingTelemetry', async () => {
+  const unresolvedErr = Object.assign(
+    new Error('有 1 行中文未匹配当前汉化资源，已阻止省略条件查询：测试未知地图词缀 +25%'),
+    {
+      code: 'LOCALIZATION_UNRESOLVED',
+      details: { lines: ['测试未知地图词缀 +25%', '另一条未知词缀 +10%'] }
+    }
+  )
+  const fakeLocalizationRuntime = {
+    parseItem() {
+      throw unresolvedErr
+    }
+  }
+  const mapClipboard = '物品类别: 异界地图\n稀 有 度: 稀有\n测试地图\n--------\n测试未知地图词缀 +25%'
+
+  // 1) evaluateClipboardItem 保留并透传 error.details.lines
+  const evaluated = evaluateClipboardItem({
+    clipboardText: mapClipboard,
+    config: { map: { targetKind: 'atlas' } },
+    requestId: 7,
+    localizationRuntime: fakeLocalizationRuntime
+  })
+  assert.equal(evaluated.errorCode, 'LOCALIZATION_UNRESOLVED')
+  assert.deepEqual(evaluated.unresolvedLines, ['测试未知地图词缀 +25%', '另一条未知词缀 +10%'])
+  assert.deepEqual(evaluated.result.errorDetails?.lines, ['测试未知地图词缀 +25%', '另一条未知词缀 +10%'])
+  assert.equal(evaluated.itemCategory, '异界地图')
+
+  // 2) handlePipeParseRequest 在洗图与制作场景下上报对应 featureKey 并记录 onboardingTelemetry
+  const recordedUnmatched = []
+  const recordedOnboardingErrors = []
+  const responses = []
+
+  const reqLine = `${PARSE_REQ_PREFIX}${JSON.stringify({ kind: 'item', clipboard: mapClipboard, requestId: 8 })}`
+  const handledMap = handlePipeParseRequest({
+    line: reqLine,
+    mode: 'map',
+    config: { map: { targetKind: 'atlas' } },
+    localizationRuntime: fakeLocalizationRuntime,
+    onboardingTelemetry: { recordError: code => recordedOnboardingErrors.push(code) },
+    errorDiagnostics: { recordUnmatchedCnLines: payload => recordedUnmatched.push(payload) },
+    writeResponse: payload => responses.push(payload)
+  })
+  assert.equal(handledMap, true)
+  assert.equal(responses.length, 1)
+  assert.ok(responses[0].startsWith(PARSE_RES_PREFIX))
+  assert.deepEqual(recordedOnboardingErrors, ['LOCALIZATION_UNRESOLVED'])
+  assert.equal(recordedUnmatched.length, 1)
+  assert.equal(recordedUnmatched[0].featureKey, 'map_roll')
+  assert.equal(recordedUnmatched[0].errorCode, 'LOCALIZATION_UNRESOLVED')
+  assert.equal(recordedUnmatched[0].itemCategory, '异界地图')
+  assert.deepEqual(recordedUnmatched[0].lines, ['测试未知地图词缀 +25%', '另一条未知词缀 +10%'])
+
+  // 制作场景（mode: 'items'）+ LOCALIZATION_HEADER_UNRESOLVED
+  const headerErr = Object.assign(new Error('详细词缀头无法识别'), {
+    code: 'LOCALIZATION_HEADER_UNRESOLVED',
+    details: { lines: ['{ 未知词缀头 "测试" }'] }
+  })
+  handlePipeParseRequest({
+    line: `${PARSE_REQ_PREFIX}${JSON.stringify({ kind: 'item', clipboard: '物品类别: 戒指\n稀 有 度: 稀有\n测试环', requestId: 9 })}`,
+    mode: 'items',
+    config: { moduleTwo: { enabled: true } },
+    localizationRuntime: { parseItem() { throw headerErr } },
+    onboardingTelemetry: { recordError: code => recordedOnboardingErrors.push(code) },
+    errorDiagnostics: { recordUnmatchedCnLines: payload => recordedUnmatched.push(payload) },
+    writeResponse: () => {}
+  })
+  assert.deepEqual(recordedOnboardingErrors, ['LOCALIZATION_UNRESOLVED', 'LOCALIZATION_UNRESOLVED'])
+  assert.equal(recordedUnmatched.length, 2)
+  assert.equal(recordedUnmatched[1].featureKey, 'item_craft')
+  assert.equal(recordedUnmatched[1].errorCode, 'LOCALIZATION_HEADER_UNRESOLVED')
+  assert.equal(recordedUnmatched[1].itemCategory, '戒指')
+})
+
+test('查价器采集：身份区 LOCALIZATION_UNRESOLVED 与词缀区降级 unresolvedModifierLines 上报', async () => {
+  const catalog = JSON.parse(fs.readFileSync(new URL('../electron/modules/priceCheck/catalog.international.json', import.meta.url), 'utf8'))
+  const catalogStatus = { loaded: true, stale: false }
+  const recordedUnmatched = []
+  const errorDiagnostics = {
+    recordUnmatchedCnLines: payload => recordedUnmatched.push(payload),
+    recordRuntimeError: () => {}
+  }
+
+  // 1) 身份区抛出 LOCALIZATION_UNRESOLVED -> 上报 error.details.lines
+  const svcUnresolved = new PriceCheckService({
+    auth: { getStatus: () => ({ authenticated: true, accountName: 'tester' }) },
+    client: { server: { id: 'international', label: '国际服' } },
+    catalog,
+    catalogStatus,
+    localizationProvider: () => [{ id: 'dummy', en: 'Ring', cn: '戒指' }],
+    localizationRevisionProvider: () => 'rev-1',
+    errorDiagnostics
+  })
+  svcUnresolved.localizationResolver = {
+    resolve() {
+      throw Object.assign(new Error('身份区未匹配'), {
+        code: 'LOCALIZATION_UNRESOLVED',
+        details: { lines: ['未知传奇戒指底材'] }
+      })
+    }
+  }
+  assert.throws(() => {
+    svcUnresolved.parse('物品类别: 戒指\n稀 有 度: 传奇\n未知传奇戒指底材', {})
+  }, /身份区未匹配/)
+  assert.equal(recordedUnmatched.length, 1)
+  assert.equal(recordedUnmatched[0].featureKey, 'price_check')
+  assert.equal(recordedUnmatched[0].errorCode, 'LOCALIZATION_UNRESOLVED')
+  assert.equal(recordedUnmatched[0].itemCategory, '戒指')
+  assert.deepEqual(recordedUnmatched[0].lines, ['未知传奇戒指底材'])
+
+  // 2) 词缀区降级出现 unresolvedModifierLines -> 上报 LOCALIZATION_STATS_PARTIAL
+  const svcPartial = new PriceCheckService({
+    auth: { getStatus: () => ({ authenticated: true, accountName: 'tester' }) },
+    client: { server: { id: 'international', label: '国际服' } },
+    catalog,
+    catalogStatus,
+    localizationProvider: () => [{ id: 'dummy', en: 'Ring', cn: '戒指' }],
+    localizationRevisionProvider: () => 'rev-1',
+    errorDiagnostics
+  })
+  const englishRing = [
+    'Item Class: Rings',
+    'Rarity: Rare',
+    'Test Band',
+    'Iron Ring',
+    '--------',
+    'Item Level: 84',
+    '--------',
+    '+75 to maximum Life'
+  ].join('\n')
+  svcPartial.localizationResolver = {
+    resolve() {
+      return {
+        text: englishRing,
+        localized: true,
+        lineMappings: [],
+        unresolvedModifierLines: ['击中时附加 12 至 24 点未知新伤害'],
+        ambiguousLines: []
+      }
+    },
+    localize: text => text
+  }
+  const model = svcPartial.parse('物品类别: 戒指\n稀 有 度: 稀有\n测试环\n锻铁戒指\n--------\n击中时附加 12 至 24 点未知新伤害', {})
+  assert.ok(model)
+  assert.equal(recordedUnmatched.length, 2)
+  assert.equal(recordedUnmatched[1].featureKey, 'price_check')
+  assert.equal(recordedUnmatched[1].errorCode, 'LOCALIZATION_STATS_PARTIAL')
+  assert.deepEqual(recordedUnmatched[1].lines, ['击中时附加 12 至 24 点未知新伤害'])
+
+  // 3) 缺少本地汉化词库时转成 LOCALIZATION_UNAVAILABLE，不误报未匹配词缀行
+  const svcNoDict = new PriceCheckService({
+    auth: { getStatus: () => ({ authenticated: true, accountName: 'tester' }) },
+    client: { server: { id: 'international', label: '国际服' } },
+    catalog,
+    catalogStatus,
+    localizationProvider: () => [],
+    localizationRevisionProvider: () => '',
+    localizationStatusProvider: () => ({ applied: false, installed: false, source: 'none' }),
+    errorDiagnostics
+  })
+  svcNoDict.localizationResolver = {
+    resolve() {
+      throw Object.assign(new Error('未匹配'), {
+        code: 'LOCALIZATION_UNRESOLVED',
+        details: { lines: ['缺失词库不应上报'] }
+      })
+    }
+  }
+  assert.throws(() => {
+    svcNoDict.parse('物品类别: 戒指\n稀 有 度: 稀有\n测试环', {})
+  })
+  assert.equal(recordedUnmatched.length, 2)
+})
+
+test('渲染进程 IPC 上报、serverIpcPolicy 双服放行、统一 IPC 异常包装器、crashGuard 与 quickSession', async () => {
+  // 1) serverIpcPolicy 双服及切换期均放行 telemetry:report-runtime-error
+  assert.equal(serverChannelFailure({ id: 'cn', capabilities: {} }, TELEMETRY_REPORT_RUNTIME_ERROR_CHANNEL, false), null)
+  assert.equal(serverChannelFailure({ id: 'international', capabilities: {} }, TELEMETRY_REPORT_RUNTIME_ERROR_CHANNEL, false), null)
+  assert.equal(serverChannelFailure({ id: 'international', capabilities: {} }, TELEMETRY_REPORT_RUNTIME_ERROR_CHANNEL, true), null)
+
+  // 2) registerTelemetryHandlers + installIpcErrorDiagnostics
+  const handlers = new Map()
+  const fakeIpcMain = {
+    handle(channel, fn) {
+      handlers.set(channel, fn)
+    }
+  }
+  const captured = []
+  const fakeReporter = {
+    async recordRuntimeError(payload) {
+      captured.push(payload)
+      return { queued: true }
+    }
+  }
+
+  installIpcErrorDiagnostics(fakeIpcMain, () => fakeReporter)
+  registerTelemetryHandlers(fakeReporter, { ipcMain: fakeIpcMain })
+
+  // 渲染进程通过 telemetry:report-runtime-error 上报不会递归触发包装器
+  const telRes = await handlers.get(TELEMETRY_REPORT_RUNTIME_ERROR_CHANNEL)({}, {
+    moduleKey: 'boss_profit',
+    errorCode: 'SNAPSHOT_FAILED',
+    message: '获取行情失败',
+    stage: 'load_snapshot'
+  })
+  assert.equal(telRes.success, true)
+  assert.equal(captured.length, 1)
+  assert.equal(captured[0].moduleKey, 'boss_profit')
+
+  // 业务 IPC 抛错自动上报并继续向调用方抛出
+  fakeIpcMain.handle('faustus-start', async () => {
+    throw Object.assign(new Error('脚本启动失败'), { code: 'START_FAILED' })
+  })
+  await assert.rejects(() => handlers.get('faustus-start')({}), /脚本启动失败/)
+  assert.equal(captured.length, 2)
+  assert.equal(captured[1].moduleKey, 'faustus')
+  assert.equal(captured[1].errorCode, 'START_FAILED')
+
+  // 业务 IPC 返回 { success: false } 真实失败自动上报，取消类自动忽略
+  fakeIpcMain.handle('challenges:sync', async () => ({
+    ok: false,
+    code: 'SYNC_PARSE_ERROR',
+    message: '挑战 HTML 解析失败'
+  }))
+  fakeIpcMain.handle('challenges:sync-cancel', async () => ({
+    ok: false,
+    code: 'CANCELLED',
+    message: '用户取消'
+  }))
+  const failRes = await handlers.get('challenges:sync')({})
+  assert.equal(failRes.ok, false)
+  assert.equal(captured.length, 3)
+  assert.equal(captured[2].moduleKey, 'challenges')
+
+  await handlers.get('challenges:sync-cancel')({})
+  assert.equal(captured.length, 3)
+
+  assert.equal(resolveModuleKeyForIpcChannel('boss-profit:get-snapshot'), 'boss_profit')
+  assert.equal(resolveModuleKeyForIpcChannel('pob-advisor:analyze'), 'pob')
+  assert.equal(resolveModuleKeyForIpcChannel('combat-mechanic-roll-start'), 'mechanics_roll')
+  assert.equal(resolveModuleKeyForIpcChannel('combat-start-potion'), 'flask')
+  assert.equal(resolveModuleKeyForIpcChannel('generate-and-execute-script', [{ mode: 'map' }]), 'map_roll')
+  assert.equal(shouldIgnoreRuntimeError({ error: Object.assign(new Error('aborted'), { name: 'AbortError' }) }), true)
+
+  // 3) crashGuard 触发 uncaughtException 时回调 onFatalError
+  const fatalEvents = []
+  const listeners = new Map()
+  const fakeProcess = {
+    on(event, fn) { listeners.set(event, fn) },
+    removeListener(event) { listeners.delete(event) },
+    argv: []
+  }
+  const guard = createCrashGuard({
+    app: { on() {}, removeListener() {}, exit() {} },
+    processObject: fakeProcess,
+    onFatalError: (code, error) => fatalEvents.push({ code, message: error?.message })
+  })
+  guard.install()
+  listeners.get('uncaughtException')(new Error('boom fatal'))
+  guard.dispose()
+  assert.equal(fatalEvents.length, 1)
+  assert.equal(fatalEvents[0].code, 'uncaught_exception')
+  assert.equal(fatalEvents[0].message, 'boom fatal')
+
+  // 4) quickSession 启动/收工失败时上报 dashboard_quick_session
+  const rendererReported = []
+  const prevWindow = globalThis.window
+  globalThis.window = {
+    electronAPI: {
+      reportRuntimeError: payload => {
+        rendererReported.push(payload)
+        return Promise.resolve({ success: true })
+      }
+    }
+  }
+  try {
+    const startReport = await runQuickSessionStart({
+      selectedIds: ['combat'],
+      adapters: {
+        combat: {
+          label: '战斗喝药',
+          isRunning: () => false,
+          start: async () => ({ success: false, error: { code: 'COMBAT_BOOT_ERR', message: '无法启动战斗进程' } })
+        }
+      }
+    })
+    assert.equal(startReport.failed.length, 1)
+    const stopReport = await runQuickSessionStop({
+      selectedIds: ['bag'],
+      adapters: {
+        bag: {
+          label: '背包入库',
+          isRunning: () => true,
+          stop: async () => { throw new Error('停止背包超时') }
+        }
+      }
+    })
+    assert.equal(stopReport.failed.length, 1)
+    assert.equal(rendererReported.length, 2)
+    assert.equal(rendererReported[0].moduleKey, 'dashboard_quick_session')
+    assert.equal(rendererReported[0].errorCode, 'COMBAT_BOOT_ERR')
+    assert.equal(rendererReported[1].moduleKey, 'dashboard_quick_session')
+    assert.equal(rendererReported[1].errorCode, 'QUICK_SESSION_STOP_FAILED')
+  } finally {
+    if (prevWindow === undefined) delete globalThis.window
+    else globalThis.window = prevWindow
+  }
+})

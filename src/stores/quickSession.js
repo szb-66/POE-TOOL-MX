@@ -2,6 +2,7 @@ import { serverStorage as localStorage } from '../../shared/serverStorage.js'
 import { computed, ref, shallowRef } from 'vue'
 import { defineStore } from 'pinia'
 import { useFeatureModulesStore } from './featureModules.js'
+import { reportRuntimeError } from '../utils/runtimeErrorReporter.js'
 
 export const QUICK_SESSION_STORAGE_KEY = 'quickSession:v1'
 export const QUICK_SESSION_STORAGE_VERSION = 1
@@ -127,19 +128,34 @@ export async function runQuickSessionStart({ selectedIds = [], adapters = {} } =
           calibrate: typeof adapter.calibrate === 'function' ? adapter.calibrate : null
         })
       } else if (outcome === false || outcome?.success === false) {
+        const errMsg = String(outcome?.error?.message || outcome?.error || '启动失败').trim()
         failed.push({
           id,
           label,
-          error: String(outcome?.error?.message || outcome?.error || '启动失败').trim()
+          error: errMsg
+        })
+        reportRuntimeError({
+          moduleKey: 'dashboard_quick_session',
+          errorCode: outcome?.error?.code || 'QUICK_SESSION_START_FAILED',
+          message: `${id}: ${errMsg}`,
+          stage: `start:${id}`
         })
       } else {
         started.push({ id, label })
       }
     } catch (error) {
+      const errMsg = String(error?.message || error || '启动失败').trim()
       failed.push({
         id,
         label,
-        error: String(error?.message || error || '启动失败').trim()
+        error: errMsg
+      })
+      reportRuntimeError({
+        moduleKey: 'dashboard_quick_session',
+        errorCode: error?.code || 'QUICK_SESSION_START_FAILED',
+        error,
+        message: `${id}: ${errMsg}`,
+        stage: `start:${id}`
       })
     }
   }
@@ -166,19 +182,34 @@ export async function runQuickSessionStop({ selectedIds = [], adapters = {} } = 
     try {
       const outcome = await adapter.stop?.()
       if (outcome === false || outcome?.success === false) {
+        const errMsg = String(outcome?.error?.message || outcome?.error || '停止失败').trim()
         failed.push({
           id,
           label,
-          error: String(outcome?.error?.message || outcome?.error || '停止失败').trim()
+          error: errMsg
+        })
+        reportRuntimeError({
+          moduleKey: 'dashboard_quick_session',
+          errorCode: outcome?.error?.code || 'QUICK_SESSION_STOP_FAILED',
+          message: `${id}: ${errMsg}`,
+          stage: `stop:${id}`
         })
       } else {
         stopped.push({ id, label })
       }
     } catch (error) {
+      const errMsg = String(error?.message || error || '停止失败').trim()
       failed.push({
         id,
         label,
-        error: String(error?.message || error || '停止失败').trim()
+        error: errMsg
+      })
+      reportRuntimeError({
+        moduleKey: 'dashboard_quick_session',
+        errorCode: error?.code || 'QUICK_SESSION_STOP_FAILED',
+        error,
+        message: `${id}: ${errMsg}`,
+        stage: `stop:${id}`
       })
     }
   }

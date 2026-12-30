@@ -110,6 +110,7 @@ export function createApplicationLifecycle({
       () => services?.dailyUsageService?.stop(),
       () => services?.featureUsageService?.stop(),
       () => services?.onboardingTelemetryService?.stop(),
+      () => services?.errorDiagnosticsReporter?.stop(),
       () => services?.presenceService?.stop(),
       () => services?.feedbackEventStream?.stop?.(),
       () => services?.affixPatchService?.dispose?.(),
@@ -334,6 +335,16 @@ export function createApplicationLifecycle({
     startedAt: startupStartedAt,
     safeMode: startupSafeMode,
     onUnrecoverable: showStartupFailure,
+    onFatalError: (reasonCodeValue, error) => {
+      try {
+        void getServices()?.errorDiagnosticsReporter?.recordRuntimeError?.({
+          moduleKey: 'ipc_main',
+          errorCode: String(reasonCodeValue || 'UNCAUGHT_EXCEPTION').toUpperCase(),
+          error,
+          stage: 'main_process_fatal'
+        })
+      } catch { /* ignore telemetry failure */ }
+    },
     isShuttingDown: () => applicationShuttingDown
   })
   crashGuard.install()

@@ -55,6 +55,7 @@ export function createCrashGuard({
   graceMs = 30000,
   safeMode = false,
   onUnrecoverable = () => {},
+  onFatalError = null,
   isShuttingDown = () => false
 } = {}) {
   let installed = false
@@ -126,6 +127,11 @@ export function createCrashGuard({
     fatalExitRequested = true
     exitDiagnostics?.request(reasonCodeValue)
     record({ phase: 'main-process', outcome: 'failed', reasonCode: reasonCodeValue, error })
+    try {
+      onFatalError?.(reasonCodeValue, error)
+    } catch {
+      // 遥测上报异常不得干扰崩溃退出流程
+    }
     try {
       app?.exit?.(1)
     } catch {

@@ -748,6 +748,16 @@ export class FaustusBatchListingService {
           phase: '',
           reasonCode
         }
+        if (nextStatus === 'failed') {
+          try {
+            void this.manager?.errorDiagnostics?.recordRuntimeError?.({
+              moduleKey: 'faustus',
+              errorCode: reasonCode || 'SCRIPT_ERROR',
+              message: extra?.errorMessage || reasonCode || '浮士德批量上架脚本异常停机',
+              stage: 'batch_listing_script'
+            })
+          } catch { /* ignore telemetry failure */ }
+        }
         this.publishStatus()
         void this.manager?.windowActivation?.activateMain?.({ source: 'faustus-batch-list-finish' })
       }
@@ -821,7 +831,9 @@ export class FaustusBatchListingService {
           return
         }
         if (event.event === 'error') {
-          finalize('failed', String(event.reasonCode || 'script_error'))
+          finalize('failed', String(event.reasonCode || 'script_error'), {
+            ...(event.reason ? { errorMessage: safeText(event.reason, 200) } : {})
+          })
         }
       }, () => {}))
 

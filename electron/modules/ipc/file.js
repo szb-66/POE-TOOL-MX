@@ -17,9 +17,10 @@ import { evaluateAlterationPlan, matchAffixes, matchEldritchImplicits, matchSock
 import { evaluateSmartExaltedPlan } from '../crafting/exaltedAdvisor.js'
 import { isSmartExaltedEnabled } from '../../../shared/affixConfig.js'
 import { attachParseRequestId } from '../watcher/fileWatcher.js'
+import { extractClipboardItemCategory } from '../item/evaluateClipboardItem.js'
 import { itemFootprintRegistry } from '../items/footprintRegistry.js'
 
-export function registerFileHandlers(fileWatcher, itemParser, itemMatcher, window, crafting = null, localizationRuntime = null, analysisRules = null, onboardingTelemetry = null) {
+export function registerFileHandlers(fileWatcher, itemParser, itemMatcher, window, crafting = null, localizationRuntime = null, analysisRules = null, onboardingTelemetry = null, errorDiagnostics = null) {
   const { getMainWindow, getOverlayWindow } = window
   const runRule = (name, builtinFn) => (...args) => (
     analysisRules && typeof analysisRules.call === 'function'
@@ -293,6 +294,18 @@ export function registerFileHandlers(fileWatcher, itemParser, itemMatcher, windo
         try { onboardingTelemetry?.recordError?.('LOCALIZATION_UNAVAILABLE') } catch { /* ignore telemetry failure */ }
       } else if (error?.code === 'LOCALIZATION_UNRESOLVED' || error?.code === 'LOCALIZATION_HEADER_UNRESOLVED') {
         try { onboardingTelemetry?.recordError?.('LOCALIZATION_UNRESOLVED') } catch { /* ignore telemetry failure */ }
+        const lines = Array.isArray(error?.details?.lines) ? error.details.lines : []
+        if (lines.length && typeof errorDiagnostics?.recordUnmatchedCnLines === 'function') {
+          const featureKey = config?.map ? 'map_roll' : 'item_craft'
+          try {
+            void errorDiagnostics.recordUnmatchedCnLines({
+              lines,
+              featureKey,
+              itemCategory: extractClipboardItemCategory(clipboardText),
+              errorCode: error.code
+            })
+          } catch { /* ignore telemetry failure */ }
+        }
       }
       writeCurrentParseResult({
         error: error.message,

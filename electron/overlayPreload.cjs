@@ -8,6 +8,7 @@ function subscribe(channel, handler) {
 // 浮窗最小化 Preload：仅暴露浮窗展示、拖拽、启停与状态同步必需通道
 contextBridge.exposeInMainWorld('electronAPI', {
   serverContext: ipcRenderer.sendSync?.('server-mode:context'),
+  reportRuntimeError: (payload) => ipcRenderer.invoke('telemetry:report-runtime-error', payload),
 
   // 制作 / 洗图浮窗
   generateAndExecuteScript: (config) => ipcRenderer.invoke('generate-and-execute-script', config),

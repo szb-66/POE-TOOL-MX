@@ -189,6 +189,7 @@ import { ElMessage } from 'element-plus'
 import PrimaryPageShell from '@/components/Layout/PrimaryPageShell.vue'
 import { useChallengesStore } from '@/stores/challenges.js'
 import { usePoeAccountStore } from '@/stores/poeAccount.js'
+import { reportRuntimeError } from '@/utils/runtimeErrorReporter.js'
 import ChallengePreferencePopover from './components/ChallengePreferencePopover.vue'
 import ChallengeProgressList from './components/ChallengeProgressList.vue'
 import ChallengeQuickStepList from './components/ChallengeQuickStepList.vue'
@@ -264,15 +265,22 @@ function handleToggleChallenge(challengeIndex, completed) {
 }
 
 async function handleSync() {
-  const res = await store.syncFromOfficial({ interactive: true })
-  if (res?.ok) {
-    ElMessage.success(
-      isEn.value
-        ? `Synced ${res.completedCount}/${res.totalCount} challenges`
-        : `同步完成：已完成 ${res.completedCount} / ${res.totalCount} 项`
-    )
-  } else if (res?.code === 'CANCELLED') {
-    ElMessage.info(isEn.value ? 'Sync cancelled' : '已取消同步')
+  try {
+    const res = await store.syncFromOfficial({ interactive: true })
+    if (res?.ok) {
+      ElMessage.success(
+        isEn.value
+          ? `Synced ${res.completedCount}/${res.totalCount} challenges`
+          : `同步完成：已完成 ${res.completedCount} / ${res.totalCount} 项`
+      )
+    } else if (res?.code === 'CANCELLED') {
+      ElMessage.info(isEn.value ? 'Sync cancelled' : '已取消同步')
+    } else if (res && res.code && !['UNAUTHENTICATED', 'NEED_LOGIN', 'LOGIN_REQUIRED', 'RATE_LIMITED'].includes(res.code)) {
+      reportRuntimeError({ moduleKey: 'challenges', errorCode: res.code, message: res.error || res.message || '挑战同步失败', stage: 'sync' })
+    }
+  } catch (err) {
+    reportRuntimeError({ moduleKey: 'challenges', error: err, stage: 'sync' })
+    ElMessage.error(err?.message || '同步挑战进度失败')
   }
 }
 
@@ -281,6 +289,7 @@ async function handleOpenWebLogin() {
     await accountStore.openWebLogin()
     ElMessage.info(isEn.value ? 'Complete login in the window, then click Sync.' : '请在弹出窗口完成官网登录，完成后再次点击「同步进度」')
   } catch (err) {
+    reportRuntimeError({ moduleKey: 'challenges', error: err, stage: 'open_web_login' })
     ElMessage.error(err?.message || '无法打开官网登录窗口')
   }
 }
@@ -296,6 +305,9 @@ async function handleLoadAtlas(wave) {
     }
     await router.push({ path: '/map', query: { tab: 'atlas-tree' } })
     ElMessage.success(isEn.value ? 'Loaded wave board into Atlas Tree' : '已将波次联合天赋盘载入异界天赋大盘')
+  } catch (err) {
+    reportRuntimeError({ moduleKey: 'challenges', error: err, stage: 'load_atlas' })
+    ElMessage.error(err?.message || '载入波次天赋盘失败')
   } finally {
     busyWaveId.value = ''
     busyWaveAction.value = ''
@@ -313,6 +325,7 @@ async function handleOpenOverlay(wave) {
     }
     ElMessage.success(isEn.value ? 'Opened In-Game Atlas Reference Overlay' : '已推送波次天赋盘并打开游戏内悬浮参考窗')
   } catch (err) {
+    reportRuntimeError({ moduleKey: 'challenges', error: err, stage: 'open_overlay' })
     ElMessage.error(err?.message || '打开悬浮参考窗失败')
   } finally {
     busyWaveId.value = ''

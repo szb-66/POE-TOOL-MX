@@ -298,6 +298,7 @@ import { QuestionFilled } from '@element-plus/icons-vue'
 import { ElMessage } from 'element-plus'
 import { useFaustusStore } from './faustusStore.js'
 import { formatFaustusBatchReasonCode } from '../../../shared/faustusBatchListing.js'
+import { reportRuntimeError } from '@/utils/runtimeErrorReporter.js'
 
 const store = useFaustusStore()
 
@@ -359,6 +360,7 @@ async function onScanBackpack() {
     }
   } catch (error) {
     if (error?.code !== 'USER_STOPPED') {
+      reportRuntimeError({ moduleKey: 'faustus', error, stage: 'batch_scan' })
       ElMessage.error(error?.message || '扫描背包失败')
     }
   }
@@ -371,6 +373,7 @@ async function onPriceCheckRow(row) {
       ElMessage.success(`${row.itemName}：参考 ${res.suggestedPrice} ${res.suggestedCurrency === 'divine' ? '神圣石' : '混沌石'}`)
     }
   } catch (error) {
+    reportRuntimeError({ moduleKey: 'faustus', error, stage: 'batch_price_check' })
     ElMessage.warning(error?.message || '单件查价失败')
   }
 }
@@ -379,6 +382,7 @@ async function onStartBatchListing() {
   try {
     await store.startBatchListing()
   } catch (error) {
+    reportRuntimeError({ moduleKey: 'faustus', error, stage: 'batch_start' })
     ElMessage.error(error?.message || '启动批量上架失败')
   }
 }
@@ -391,6 +395,7 @@ async function onStopBatchListing() {
       await store.stopBatchListing()
     }
   } catch (error) {
+    reportRuntimeError({ moduleKey: 'faustus', error, stage: 'batch_stop' })
     ElMessage.error(error?.message || '停止失败')
   }
 }

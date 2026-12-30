@@ -87,6 +87,7 @@ export class BestiaryWithdrawManager {
     loadingFeedback,
     interfaceDetection,
     automationLock,
+    errorDiagnostics = null,
     onStatusChange,
     isPackaged = null,
     resourcesPath = null,
@@ -99,6 +100,7 @@ export class BestiaryWithdrawManager {
     this.loadingFeedback = loadingFeedback
     this.interfaceDetection = interfaceDetection
     this.automationLock = automationLock
+    this.errorDiagnostics = errorDiagnostics
     this.onStatusChange = onStatusChange
     this._isPackagedOverride = isPackaged
     this._resourcesPathOverride = resourcesPath
@@ -459,6 +461,16 @@ export class BestiaryWithdrawManager {
       const droppedCount = Number(
         event.droppedCount ?? (eventMode === 'drop-all' ? withdrawnCount : this.status.droppedCount) ?? 0
       )
+      if (event.event === 'error' && !event.configurationIssueId) {
+        try {
+          void this.errorDiagnostics?.recordRuntimeError?.({
+            moduleKey: 'bestiary',
+            errorCode: event.errorCode || event.failureCode || 'SCRIPT_ERROR',
+            message: event.reason || '魔物园脚本异常停机',
+            stage: 'bestiary_script'
+          })
+        } catch { /* ignore telemetry failure */ }
+      }
       this.updateStatus({
         status: event.event === 'completed' ? 'completed' : 'stopped',
         mode: eventMode,

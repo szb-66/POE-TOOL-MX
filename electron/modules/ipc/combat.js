@@ -663,7 +663,7 @@ function runOnce(pythonPath, scriptPath, mode, configPath, { timeoutMs = RUN_ONC
   })
 }
 
-export function registerCombatHandlers(python, window, fileWatcher, { clientEvents = null, automationLock = null, mechanicFeedbackOverlay = null, elevatedAutomation = null, featureUsage = null, onboardingTelemetry = null, affixPatch = null, server = null, canUseFeature = null } = {}) {
+export function registerCombatHandlers(python, window, fileWatcher, { clientEvents = null, automationLock = null, mechanicFeedbackOverlay = null, elevatedAutomation = null, featureUsage = null, onboardingTelemetry = null, errorDiagnostics = null, affixPatch = null, server = null, canUseFeature = null } = {}) {
   processTools = { python, window, fileWatcher }
   combatFeatureUsage = featureUsage || null
   combatServerProvider = server || null
@@ -697,6 +697,16 @@ export function registerCombatHandlers(python, window, fileWatcher, { clientEven
         ...(elevatedAutomation ? { elevatedAutomation } : {}),
         ...(resolvedCanUseFeature ? { canUseFeature: resolvedCanUseFeature } : {}),
         onStatus: payload => {
+          if (payload?.event === 'error') {
+            try {
+              void errorDiagnostics?.recordRuntimeError?.({
+                moduleKey: 'mechanics_roll',
+                errorCode: payload?.errorCode || payload?.stopCode || 'SCRIPT_ERROR',
+                message: payload?.error || payload?.reason || payload?.stopReason || '玩法洗词脚本异常停机',
+                stage: 'mechanic_roller_script'
+              })
+            } catch { /* ignore telemetry failure */ }
+          }
           if (payload?.event === 'error' && shouldRecordMechanicOcrFailure(payload)) {
             try {
               const reason = payload?.errorCode || payload?.stopCode || 'ocr_failed'
@@ -766,6 +776,14 @@ export function registerCombatHandlers(python, window, fileWatcher, { clientEven
         onFailed: (error, proc) => {
           if (potionProcess !== proc) return
           potionProcess = null
+          try {
+            void errorDiagnostics?.recordRuntimeError?.({
+              moduleKey: 'flask',
+              errorCode: error?.code || 'SCRIPT_ERROR',
+              error,
+              stage: 'potion_script'
+            })
+          } catch { /* ignore telemetry failure */ }
           sendStatus(window, { running: false, event: 'error', error: error.message })
         },
         onClosed: (code, proc) => {
@@ -880,6 +898,14 @@ export function registerCombatHandlers(python, window, fileWatcher, { clientEven
         onFailed: (error, proc) => {
           if (loopProcess !== proc) return
           loopProcess = null
+          try {
+            void errorDiagnostics?.recordRuntimeError?.({
+              moduleKey: 'flask',
+              errorCode: error?.code || 'SCRIPT_ERROR',
+              error,
+              stage: 'loop_script'
+            })
+          } catch { /* ignore telemetry failure */ }
           sendStatus(window, { running: false, origin: 'loop', event: 'error', error: error.message })
         },
         onClosed: (code, proc) => {

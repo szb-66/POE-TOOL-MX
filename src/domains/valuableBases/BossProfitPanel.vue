@@ -797,6 +797,7 @@ import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from
 import { ElMessage } from 'element-plus'
 import { InfoFilled, Search } from '@element-plus/icons-vue'
 import { electronApi } from '@/api/electron.js'
+import { reportRuntimeError } from '@/utils/runtimeErrorReporter.js'
 import { serverStorage } from '../../../shared/serverStorage.js'
 import { BOSS_CATEGORIES, BOSS_PROFIT_CATALOG, findBossVariantById } from '../../../shared/bossProfitCatalog.js'
 import {
@@ -1586,6 +1587,7 @@ async function loadSnapshot({ forceRefresh = false } = {}) {
     }
     if (isUnmounted) return
     const msg = String(error?.message || '获取 Boss 行情快照失败')
+    reportRuntimeError({ moduleKey: 'boss_profit', error, message: msg, stage: 'load_snapshot' })
     snapshotError.value = msg
     if (forceRefresh) {
       const feedback = buildMarketRefreshFeedback({}, {
@@ -1727,6 +1729,9 @@ async function checkBossMarketPrices(boss) {
   } catch (error) {
     if (isUnmounted) return
     const classified = classifyMarketQuoteError(error, '核查本服实价失败')
+    if (classified.kind !== 'rate-limit' && classified.kind !== 'auth') {
+      reportRuntimeError({ moduleKey: 'boss_profit', error, message: classified.message, stage: 'check_market_prices' })
+    }
     lastCheckMessage.value = { variantId: boss.id, type: 'error', text: classified.message }
   } finally {
     checkingVariantId.value = ''
@@ -1784,6 +1789,9 @@ async function checkSingleItem(item) {
   } catch (error) {
     if (isUnmounted) return
     const classified = classifyMarketQuoteError(error, '单行核价失败')
+    if (classified.kind !== 'rate-limit' && classified.kind !== 'auth') {
+      reportRuntimeError({ moduleKey: 'boss_profit', error, message: classified.message, stage: 'check_single_item' })
+    }
     lastCheckMessage.value = { variantId: activeVariantId, type: 'error', text: classified.message }
   } finally {
     const after = new Set(checkingItemKeys.value)

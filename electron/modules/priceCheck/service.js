@@ -1207,6 +1207,7 @@ export class PriceCheckService {
     analysisRules = null,
     observationReporter = null,
     affixPatchService = null,
+    errorDiagnostics = null,
     now = () => Date.now(),
     distributionWait = waitForDistributionBatch,
     slowQueryThresholdMs = SLOW_QUERY_THRESHOLD_MS,
@@ -1222,6 +1223,7 @@ export class PriceCheckService {
     this.analysisRules = analysisRules
     this.observationReporter = observationReporter
     this.affixPatchService = affixPatchService
+    this.errorDiagnostics = errorDiagnostics
     this.onTelemetryError = typeof onTelemetryError === 'function' ? onTelemetryError : null
     this.onPriceCheckFailure = typeof onPriceCheckFailure === 'function' ? onPriceCheckFailure : null
     this.detectServerMismatch = typeof detectServerMismatch === 'function' ? detectServerMismatch : null
@@ -1811,7 +1813,7 @@ export class PriceCheckService {
   }
 
   reportFailureTelemetry(stage, error, classified = null) {
-    if ((!this.onTelemetryError && !this.onPriceCheckFailure) || !error || error?.name === 'AbortError') return
+    if ((!this.onTelemetryError && !this.onPriceCheckFailure && !this.errorDiagnostics) || !error || error?.name === 'AbortError') return
     if (stage === 'stat-match' || stage === 'localization-partial') return
     const code = String(error?.code || '')
     if (code === 'PRICE_CHECK_DISABLED' || code === 'CANCELED') return
@@ -1828,12 +1830,20 @@ export class PriceCheckService {
         }
       } else {
         this.onTelemetryError?.('PRICE_CHECK_FAILED')
+        const resolved = classified || classifyPriceCheckFailure(error, { stage })
         if (this.onPriceCheckFailure) {
-          const resolved = classified || classifyPriceCheckFailure(error, { stage })
           this.onPriceCheckFailure({
             serverMode: this.client?.server?.id || 'cn',
             stage: resolved.stage,
             reason: resolved.reason
+          })
+        }
+        if (typeof this.errorDiagnostics?.recordRuntimeError === 'function') {
+          void this.errorDiagnostics.recordRuntimeError({
+            moduleKey: 'price_check',
+            errorCode: code || 'PRICE_CHECK_FAILED',
+            error,
+            stage: resolved.stage || stage
           })
         }
       }
@@ -3046,6 +3056,20 @@ export class PriceCheckService {
               throw formatMissingLocalizationError(error, status, { usage: 'priceCheck' })
             }
           }
+          if (
+            (error?.code === 'LOCALIZATION_UNRESOLVED' || error?.code === 'LOCALIZATION_HEADER_UNRESOLVED')
+            && Array.isArray(error?.details?.lines)
+            && error.details.lines.length
+          ) {
+            try {
+              void this.errorDiagnostics?.recordUnmatchedCnLines?.({
+                lines: error.details.lines,
+                featureKey: 'price_check',
+                itemCategory: extractQuickItemPreview(recoveredInput)?.itemClass || '',
+                errorCode: error.code
+              })
+            } catch { /* ignore telemetry failure */ }
+          }
           throw error
         }
         input = resolved.text
@@ -3058,6 +3082,16 @@ export class PriceCheckService {
     }
     const item = this.callRule('parseItemInfo', input)
     if (!item) throw new ChaosRecipeError(CHAOS_ERROR_CODES.INVALID_REQUEST, '剪贴板中没有可识别的物品')
+    if (this.lastUnresolvedLines.length && typeof this.errorDiagnostics?.recordUnmatchedCnLines === 'function') {
+      try {
+        void this.errorDiagnostics.recordUnmatchedCnLines({
+          lines: this.lastUnresolvedLines,
+          featureKey: 'price_check',
+          itemCategory: item.category || extractQuickItemPreview(recoveredInput)?.itemClass || '',
+          errorCode: 'LOCALIZATION_STATS_PARTIAL'
+        })
+      } catch { /* ignore telemetry failure */ }
+    }
     try {
       const model = this.modelFromItem(item, options)
       // Viscera already requires an exact category-scoped catalog base after removing a display grade.
@@ -4405,11 +4439,35 @@ export class PriceCheckService {
                 throw formatMissingLocalizationError(error, status, { usage: 'priceCheck' })
               }
             }
+            if (
+              (error?.code === 'LOCALIZATION_UNRESOLVED' || error?.code === 'LOCALIZATION_HEADER_UNRESOLVED')
+              && Array.isArray(error?.details?.lines)
+              && error.details.lines.length
+            ) {
+              try {
+                void this.errorDiagnostics?.recordUnmatchedCnLines?.({
+                  lines: error.details.lines,
+                  featureKey: 'price_check',
+                  itemCategory: extractQuickItemPreview(input)?.itemClass || '',
+                  errorCode: error.code
+                })
+              } catch { /* ignore telemetry failure */ }
+            }
             throw error
           }
           if (resolved?.text) {
             input = resolved.text
             lineMappings = resolved.lineMappings || []
+          }
+          if (Array.isArray(resolved?.unresolvedModifierLines) && resolved.unresolvedModifierLines.length) {
+            try {
+              void this.errorDiagnostics?.recordUnmatchedCnLines?.({
+                lines: resolved.unresolvedModifierLines,
+                featureKey: 'price_check',
+                itemCategory: extractQuickItemPreview(input)?.itemClass || '',
+                errorCode: 'LOCALIZATION_STATS_PARTIAL'
+              })
+            } catch { /* ignore telemetry failure */ }
           }
         }
       }

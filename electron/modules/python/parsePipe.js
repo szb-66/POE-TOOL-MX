@@ -65,10 +65,14 @@ export function normalizeMapStatsSnapshot(raw = null) {
 export function handlePipeParseRequest({
   line,
   config = null,
+  mode = '',
   localizationRuntime = null,
   crafting = null,
   mapStats = null,
   analysisRules = null,
+  onboardingTelemetry = null,
+  errorDiagnostics = null,
+  unmatchedCnLinesReporter = null,
   writeResponse,
   onResult
 } = {}) {
@@ -151,6 +155,27 @@ export function handlePipeParseRequest({
       mapStats: normalizeMapStatsSnapshot(mapStats),
       analysisRules
     })
+    const errorCode = evaluated?.errorCode || evaluated?.result?.errorCode || ''
+    if (errorCode === 'LOCALIZATION_UNAVAILABLE') {
+      try { onboardingTelemetry?.recordError?.('LOCALIZATION_UNAVAILABLE') } catch { /* ignore telemetry failure */ }
+    } else if (errorCode === 'LOCALIZATION_UNRESOLVED' || errorCode === 'LOCALIZATION_HEADER_UNRESOLVED') {
+      try { onboardingTelemetry?.recordError?.('LOCALIZATION_UNRESOLVED') } catch { /* ignore telemetry failure */ }
+      const lines = Array.isArray(evaluated?.unresolvedLines)
+        ? evaluated.unresolvedLines
+        : (Array.isArray(evaluated?.result?.errorDetails?.lines) ? evaluated.result.errorDetails.lines : [])
+      const reporter = unmatchedCnLinesReporter || errorDiagnostics
+      if (lines.length && typeof reporter?.recordUnmatchedCnLines === 'function') {
+        const featureKey = mode === 'map' || (!mode && Boolean(config?.map)) ? 'map_roll' : 'item_craft'
+        try {
+          void reporter.recordUnmatchedCnLines({
+            lines,
+            featureKey,
+            itemCategory: evaluated?.itemCategory || '',
+            errorCode
+          })
+        } catch { /* ignore telemetry failure */ }
+      }
+    }
   }
 
   try {
