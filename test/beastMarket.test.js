@@ -17,7 +17,8 @@ import {
   BeastMarketService,
   buildBeastTradeQuery,
   matchCnSnapshotBeastPrice,
-  matchIntlCatalogBeastPrice
+  matchIntlCatalogBeastPrice,
+  parseAllowedBeastTradeUrl
 } from '../electron/modules/beastMarket/service.js'
 import { buildPriceCatalog, normalizeNameKey } from '../electron/modules/stashValuation/priceProvider.js'
 import { buildCnPriceCatalogFromSnapshot } from '../electron/modules/cnPriceDb/cnPriceDbProvider.js'
@@ -426,6 +427,81 @@ test('serverIpcPolicy 双服放行 beast-market:* 且切服仅允许取消通道
 
   assert.equal(serverChannelFailure(intlCtx, 'beast-market:cancel-batch-check', true), null)
   assert.equal(serverChannelFailure(intlCtx, 'beast-market:get-snapshot', true)?.code, 'SERVER_SWITCHING')
+})
+
+test('openBeastTrade: 严格校验官方市集 URL，放行合法链接并拒绝伪造域名/userinfo/非 /trade/ 路径/跨服与非法 URL', async () => {
+  const cnOpened = []
+  let searchCalls = 0
+  const cnService = new BeastMarketService({
+    server: serverContext('cn'),
+    shell: { openExternal: async (url) => cnOpened.push(url) },
+    auth: { getStatus: () => ({ authenticated: true, league: 'S31赛季', accountName: 'me' }) },
+    tradeClient: {
+      async search() {
+        searchCalls += 1
+        return { id: 'generatedQuery123', result: [] }
+      },
+      async fetch() {
+        return { result: [] }
+      }
+    }
+  })
+
+  // 1. 合法国服交易链接放行，并传入规范化的 parsed.toString()
+  const validCnUrl = 'https://poe.game.qq.com/trade/search/S31%E8%B5%9B%E5%AD%A3/abc123'
+  const validRes = await cnService.openBeastTrade({ tradeUrl: `  ${validCnUrl}  ` })
+  assert.equal(validRes.tradeUrl, validCnUrl)
+  assert.deepEqual(cnOpened, [validCnUrl])
+  assert.equal(searchCalls, 0)
+
+  // 2. 恶意与非法 URL 全部拒绝，且绝不触发 openExternal 或 tradeClient.search
+  const rejectedOnCn = [
+    'https://poe.game.qq.com.evil.example/trade/search',
+    'https://poe.game.qq.com@evil.example/trade/search',
+    'https://user:pass@poe.game.qq.com/trade/search/S31/abc123',
+    'https://user@poe.game.qq.com/trade/search/S31/abc123',
+    'https://poe.game.qq.com/account/view-profile',
+    'https://poe.game.qq.com/trade',
+    'https://poe.game.qq.com/trade/../account',
+    'https://poe.game.qq.com:8443/trade/search/S31/abc123',
+    'http://poe.game.qq.com/trade/search/S31/abc123',
+    'https://www.pathofexile.com/trade/search/Covens/xyz789',
+    'javascript:alert(1)',
+    'not-a-valid-url'
+  ]
+  for (const badUrl of rejectedOnCn) {
+    assert.equal(parseAllowedBeastTradeUrl(badUrl, 'https://poe.game.qq.com'), '', `parseAllowedBeastTradeUrl 应拒绝: ${badUrl}`)
+    await assert.rejects(
+      () => cnService.openBeastTrade({ beastId: 'Black_Mórrigan', league: 'S31赛季', tradeUrl: badUrl }),
+      (err) => err?.code === 'INVALID_REQUEST',
+      `openBeastTrade 应拒绝非法链接: ${badUrl}`
+    )
+  }
+  assert.deepEqual(cnOpened, [validCnUrl], '被拒绝的链接绝不可触发 shell.openExternal')
+  assert.equal(searchCalls, 0, '显式传入非法 tradeUrl 时不应继续发起搜索')
+
+  // 3. 未传 tradeUrl 时按野兽生成合法官方市集链接并放行
+  const createdRes = await cnService.openBeastTrade({ beastId: 'Black_Mórrigan', league: 'S31赛季' })
+  assert.equal(searchCalls, 1)
+  assert.equal(createdRes.tradeUrl, 'https://poe.game.qq.com/trade/search/S31%E8%B5%9B%E5%AD%A3/generatedQuery123')
+  assert.equal(cnOpened[1], createdRes.tradeUrl)
+
+  // 4. 国际服仅放行国际服官方 /trade/ 链接，拒绝国服链接
+  const intlOpened = []
+  const intlService = new BeastMarketService({
+    server: serverContext('international'),
+    shell: { openExternal: async (url) => intlOpened.push(url) }
+  })
+  const validIntlUrl = 'https://www.pathofexile.com/trade/search/Covens/xyz789'
+  const intlRes = await intlService.openBeastTrade({ tradeUrl: validIntlUrl })
+  assert.equal(intlRes.tradeUrl, validIntlUrl)
+  assert.deepEqual(intlOpened, [validIntlUrl])
+
+  await assert.rejects(
+    () => intlService.openBeastTrade({ tradeUrl: validCnUrl }),
+    (err) => err?.code === 'INVALID_REQUEST'
+  )
+  assert.deepEqual(intlOpened, [validIntlUrl])
 })
 
 test('野兽正则联动：按阈值勾选（严禁勾选待核价）、留高价/清低价 ! 语法与 100 字符预警', () => {

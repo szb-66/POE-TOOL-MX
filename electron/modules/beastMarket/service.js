@@ -23,6 +23,24 @@ import {
 
 export const BEAST_MARKET_TRADE_CACHE_TTL_MS = 30 * 60 * 1000
 
+export function parseAllowedBeastTradeUrl(rawUrl, expectedOrigin) {
+  const cleanUrl = String(rawUrl || '').trim()
+  if (!cleanUrl || !expectedOrigin) return ''
+  let expected
+  let parsed
+  try {
+    expected = new URL(expectedOrigin)
+    parsed = new URL(cleanUrl)
+  } catch {
+    return ''
+  }
+  if (expected.protocol !== 'https:' || parsed.protocol !== 'https:') return ''
+  if (parsed.origin !== expected.origin) return ''
+  if (parsed.username !== '' || parsed.password !== '') return ''
+  if (!parsed.pathname.startsWith('/trade/')) return ''
+  return parsed.toString()
+}
+
 function positiveNumber(val) {
   const n = Number(val)
   return Number.isFinite(n) && n > 0 ? n : null
@@ -1171,11 +1189,15 @@ export class BeastMarketService {
 
   async openBeastTrade({ beastId = '', league = '', tradeUrl = '' } = {}) {
     const cleanUrl = String(tradeUrl || '').trim()
-    if (cleanUrl && cleanUrl.startsWith(this.server.origin)) {
-      if (this.shell?.openExternal) {
-        await this.shell.openExternal(cleanUrl)
+    if (cleanUrl) {
+      const safeUrl = parseAllowedBeastTradeUrl(cleanUrl, this.server.origin)
+      if (!safeUrl) {
+        throw new ChaosRecipeError(CHAOS_ERROR_CODES.INVALID_REQUEST, '仅允许打开当前服务器官方市集链接')
       }
-      return { tradeUrl: cleanUrl }
+      if (this.shell?.openExternal) {
+        await this.shell.openExternal(safeUrl)
+      }
+      return { tradeUrl: safeUrl }
     }
 
     this._ensureTradeReady(league)
@@ -1193,11 +1215,17 @@ export class BeastMarketService {
     const payload = buildBeastTradeQuery(beast, { serverId: this.server.id })
     const searchResult = await this.tradeClient.search(resolvedLeague, payload)
     const queryId = encodeTradeQueryId(searchResult?.id)
-    const url = `${this.server.origin}/trade/search/${encodeURIComponent(resolvedLeague)}/${queryId}`
-    if (this.shell?.openExternal) {
-      await this.shell.openExternal(url)
+    const safeUrl = parseAllowedBeastTradeUrl(
+      `${this.server.origin}/trade/search/${encodeURIComponent(resolvedLeague)}/${queryId}`,
+      this.server.origin
+    )
+    if (!safeUrl) {
+      throw new ChaosRecipeError(CHAOS_ERROR_CODES.API_INCOMPATIBLE, '无法构造有效的官方市集链接')
     }
-    return { tradeUrl: url, queryId }
+    if (this.shell?.openExternal) {
+      await this.shell.openExternal(safeUrl)
+    }
+    return { tradeUrl: safeUrl, queryId }
   }
 }
 
