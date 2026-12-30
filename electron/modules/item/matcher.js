@@ -10,6 +10,22 @@
 import { expandMapAffixTermForMatching } from '../../../shared/crossServerMapAffix.js'
 import { stripFixedValueAnnotation } from '../../../shared/itemModifierText.js'
 import { expandAffixPatternsForMatching, expandEldritchPatternsForMatching } from '../crafting/crossServerMap.js'
+import { toSimplifiedChinese } from '../localization/opencc.js'
+
+const CJK_RE = /[\u3400-\u9fff]/u
+
+function normalizeKeywordForMatch(value) {
+  const text = String(value || '')
+  if (!text) return ''
+  const lowered = text.toLocaleLowerCase('en-US')
+  return CJK_RE.test(lowered) ? toSimplifiedChinese(lowered, { from: 'tw', to: 'cn' }) : lowered
+}
+
+function textContainsKeyword(haystack, rawKeyword, normalizedKeyword) {
+  if (!haystack || !rawKeyword) return false
+  if (haystack.includes(rawKeyword)) return true
+  return normalizeKeywordForMatch(haystack).includes(normalizedKeyword)
+}
 
 function cleanEffectText(value = '') {
   return stripFixedValueAnnotation(String(value)).split('\n').map((line) => line.replace(/\s+/g, ' ').trim()).filter(Boolean).join('\n')
@@ -97,7 +113,7 @@ function candidateModifiers(itemInfo) {
   }
   addFlatMods(itemInfo.implicitMods, itemInfo.displayImplicitMods)
   addFlatMods(itemInfo.explicitMods, itemInfo.displayExplicitMods)
-  addFlatMods(itemInfo.craftedMods)
+  addFlatMods(itemInfo.craftedMods, itemInfo.displayCraftedMods)
 
   const coveredDisplayLines = new Set()
   for (const candidate of candidates) {
@@ -107,7 +123,11 @@ function candidateModifiers(itemInfo) {
       if (line) coveredDisplayLines.add(line)
     }
   }
-  for (const displayMod of [...(itemInfo.displayImplicitMods ?? []), ...(itemInfo.displayExplicitMods ?? [])]) {
+  for (const displayMod of [
+    ...(itemInfo.displayImplicitMods ?? []),
+    ...(itemInfo.displayExplicitMods ?? []),
+    ...(itemInfo.displayCraftedMods ?? [])
+  ]) {
     const displayNormalized = cleanEffectText(displayMod)
     if (!displayNormalized || coveredDisplayLines.has(displayNormalized)) continue
     candidates.push({
@@ -129,15 +149,16 @@ function matchCondition(conditionInput, candidates) {
   const patterns = condition.kind === 'catalog'
     ? expandAffixPatternsForMatching(condition).map(effectPatternRegex)
     : []
+  const normalizedKeyword = condition.kind === 'catalog' ? '' : normalizeKeywordForMatch(condition.keyword)
   const candidate = candidates.find((modifier) => {
     if (condition.kind === 'catalog' && modifier.displayOnly) return false
     const texts = patterns.length ? [modifier.text, ...(modifier.aliases ?? [])] : []
     const effectMatches = condition.kind === 'catalog'
       ? texts.some((text) => patterns.some((pattern) => pattern.test(text)))
-      : modifier.name.includes(condition.keyword)
-        || modifier.text.includes(condition.keyword)
-        || Boolean(modifier.displayText && modifier.displayText.includes(condition.keyword))
-        || Boolean(modifier.aliases?.some(value => value.includes(condition.keyword)))
+      : textContainsKeyword(modifier.name, condition.keyword, normalizedKeyword)
+        || textContainsKeyword(modifier.text, condition.keyword, normalizedKeyword)
+        || Boolean(modifier.displayText && textContainsKeyword(modifier.displayText, condition.keyword, normalizedKeyword))
+        || Boolean(modifier.aliases?.some(value => textContainsKeyword(value, condition.keyword, normalizedKeyword)))
     if (!effectMatches) return false
     return condition.minTier === null || (modifier.tier > 0 && modifier.tier <= condition.minTier)
   })
@@ -146,10 +167,17 @@ function matchCondition(conditionInput, candidates) {
 
 export function matchEldritchImplicits(itemInfo, targets = [], { naturalBaseImplicitTexts = [] } = {}) {
   const conditions = (Array.isArray(targets) ? targets : []).map(conditionValue).filter(Boolean)
-  const structured = (itemInfo?.modifiers ?? [])
+  const structuredMods = (itemInfo?.modifiers ?? [])
     .filter((modifier) => modifier.type === 'base' || modifier.type === 'implicit')
+  const structured = structuredMods
     .map((modifier) => cleanEffectText(modifier.text || modifier.lines?.join('\n') || ''))
   const candidates = (structured.length ? structured : (itemInfo?.implicitMods ?? []).map(cleanEffectText)).filter(Boolean)
+  const displayImplicitList = Array.isArray(itemInfo?.displayImplicitMods)
+    ? itemInfo.displayImplicitMods.map(cleanEffectText)
+    : []
+  const implicitList = Array.isArray(itemInfo?.implicitMods)
+    ? itemInfo.implicitMods.map(cleanEffectText)
+    : []
   for (const naturalText of naturalBaseImplicitTexts) {
     const patternText = naturalImplicitPattern(naturalText)
     if (!patternText) continue
@@ -161,10 +189,21 @@ export function matchEldritchImplicits(itemInfo, targets = [], { naturalBaseImpl
     const patterns = condition.kind === 'catalog' || condition.effectPattern || condition.canonicalKey || condition.familyId
       ? expandEldritchPatternsForMatching(condition).map(effectPatternRegex)
       : []
+    const normalizedKeyword = patterns.length ? '' : normalizeKeywordForMatch(condition.keyword)
     const matchedText = candidates.find((candidate) => {
-      const structured = (itemInfo.modifiers ?? []).find((modifier) => cleanEffectText(modifier.text || modifier.lines?.join('\n') || '') === candidate)
-      const texts = [candidate, ...(itemInfo.modTextAliases?.[candidate] || []), ...(structured?.textAliases || [])]
-      return patterns.length ? texts.some((text) => patterns.some((pattern) => pattern.test(text))) : texts.some((value) => value.includes(condition.keyword))
+      const matchedMod = structuredMods.find((modifier) => cleanEffectText(modifier.text || modifier.lines?.join('\n') || '') === candidate)
+      const implicitIdx = implicitList.indexOf(candidate)
+      const displayFallback = implicitIdx >= 0 ? displayImplicitList[implicitIdx] : ''
+      const canonicalTexts = [candidate, ...(itemInfo.modTextAliases?.[candidate] || []), ...(matchedMod?.textAliases || [])]
+      if (patterns.length) {
+        return canonicalTexts.some((text) => patterns.some((pattern) => pattern.test(text)))
+      }
+      const keywordTexts = [
+        ...canonicalTexts,
+        ...(matchedMod?.displayText ? [cleanEffectText(matchedMod.displayText)] : []),
+        ...(displayFallback ? [displayFallback] : [])
+      ]
+      return keywordTexts.some((value) => textContainsKeyword(value, condition.keyword, normalizedKeyword))
     })
     if (matchedText) {
       return {

@@ -29,6 +29,92 @@ export const activeMapConfig = (map = {}) => {
 }
 export const rollingTarget = (config) => activeMapConfig(config?.map || {}).targetKind
 
+function isEffectiveCraftingCondition(condition) {
+  if (typeof condition === 'string') return Boolean(condition.trim())
+  if (!condition || typeof condition !== 'object') return false
+  if (condition.enabled === false) return false
+  if (condition.kind === 'catalog') return true
+  return Boolean(String(
+    condition.keyword
+    || condition.displayName
+    || condition.effectPattern
+    || condition.canonicalPattern
+    || condition.modId
+    || condition.canonicalKey
+    || condition.familyId
+    || ''
+  ).trim())
+}
+
+function isPureKeywordCraftingCondition(condition) {
+  if (typeof condition === 'string') return Boolean(condition.trim())
+  if (!condition || typeof condition !== 'object') return false
+  if (condition.enabled === false) return true
+  if (condition.kind && condition.kind !== 'keyword') return false
+  if (
+    String(condition.effectPattern || '').trim() ||
+    String(condition.canonicalPattern || '').trim() ||
+    String(condition.modId || '').trim() ||
+    String(condition.canonicalKey || '').trim() ||
+    String(condition.familyId || '').trim()
+  ) {
+    return false
+  }
+  const minTier = Math.trunc(Number(condition.minTier))
+  if (minTier > 0) return false
+  return Boolean(String(condition.keyword || condition.displayName || '').trim())
+}
+
+/**
+ * 仅当本次制作启用的所有词缀达标条件均属于纯关键词匹配（不含目录词缀 ID/模板、
+ * 不含 T 级 minTier 要求、未启用智能崇高，且非洗图模式）时，才允许对未识别的第三方
+ * 词缀行温和放行；否则维持严格 LOCALIZATION_UNRESOLVED 保护高价值词缀不被误洗。
+ */
+export function isKeywordOnlyCraftingRules(config) {
+  if (!config || typeof config !== 'object') return false
+  if (config.map) return false
+  if (isSmartExaltedEnabled(config.moduleTwo)) return false
+
+  let activeConditionCount = 0
+
+  if (config.moduleTwo?.enabled) {
+    const groups = Array.isArray(config.moduleTwo.affixGroups)
+      ? config.moduleTwo.affixGroups.filter(group => group && group.enabled !== false)
+      : [{
+          requiredAffixes: config.moduleTwo.requiredAffixes || [],
+          selectedAffixes: config.moduleTwo.selectedAffixes || []
+        }]
+    let groupActiveCount = 0
+    for (const group of groups) {
+      const conditions = [
+        ...(Array.isArray(group.requiredAffixes) ? group.requiredAffixes : []),
+        ...(Array.isArray(group.selectedAffixes) ? group.selectedAffixes : [])
+      ]
+      for (const condition of conditions) {
+        if (!isEffectiveCraftingCondition(condition)) continue
+        if (!isPureKeywordCraftingCondition(condition)) return false
+        groupActiveCount += 1
+      }
+    }
+    if (groupActiveCount === 0) return false
+    activeConditionCount += groupActiveCount
+  }
+
+  if (config.moduleEldritch?.enabled) {
+    const targets = Array.isArray(config.moduleEldritch.targets) ? config.moduleEldritch.targets : []
+    let eldritchActiveCount = 0
+    for (const target of targets) {
+      if (!isEffectiveCraftingCondition(target)) continue
+      if (!isPureKeywordCraftingCondition(target)) return false
+      eldritchActiveCount += 1
+    }
+    if (eldritchActiveCount === 0) return false
+    activeConditionCount += eldritchActiveCount
+  }
+
+  return activeConditionCount > 0
+}
+
 export function evaluateClipboardItem({
   clipboardText,
   config = null,
@@ -55,8 +141,11 @@ export function evaluateClipboardItem({
   try {
     const normalizedClipboardText = recoverGbkSignedCharMojibake(String(clipboardText ?? ''))
     assertSupportedPoe1ItemText(normalizedClipboardText)
+    const allowUnresolvedModifiers = isKeywordOnlyCraftingRules(config)
     const itemInfo = localizationRuntime
-      ? localizationRuntime.parseItem(normalizedClipboardText, config?.localizationRevision)
+      ? (allowUnresolvedModifiers
+          ? localizationRuntime.parseItem(normalizedClipboardText, config?.localizationRevision, { allowUnresolvedModifiers: true })
+          : localizationRuntime.parseItem(normalizedClipboardText, config?.localizationRevision))
       : parseItem(normalizedClipboardText)
 
     if (!itemInfo) {
@@ -168,6 +257,9 @@ export function evaluateClipboardItem({
         })
       : { isMatch: false, matchedTargetName: '', matchedText: '' }
 
+    const unresolvedModifierLines = Array.isArray(itemInfo.unresolvedModifierLines)
+      ? itemInfo.unresolvedModifierLines.filter(line => typeof line === 'string' && line.trim())
+      : []
     const result = {
       originalText: itemInfo.originalText,
       modTextAliases: itemInfo.modTextAliases,
@@ -207,6 +299,7 @@ export function evaluateClipboardItem({
       influences: itemInfo.influences,
       isUnidentified: itemInfo.isUnidentified || false,
       affixFormatUnsupported: itemInfo.affixFormatUnsupported || false,
+      ...(unresolvedModifierLines.length ? { unresolvedModifierLines } : {}),
       affixMatch: affixMatchResult.isMatch,
       requiredAllMatched: affixMatchResult.requiredAllMatched,
       matchedSelectedCount: affixMatchResult.matchedSelectedCount,
@@ -230,9 +323,12 @@ export function evaluateClipboardItem({
         whitelistStats: { ...(mapStats?.whitelistStats || {}) }
       } : null
     }
+    const itemCategory = itemInfo.category || extractClipboardItemCategory(clipboardText)
     return {
       result: attachParseRequestId(result, requestId),
-      notifyOverlay: true
+      notifyOverlay: true,
+      ...(unresolvedModifierLines.length ? { unresolvedLines: unresolvedModifierLines } : {}),
+      ...(itemCategory ? { itemCategory } : {})
     }
   } catch (error) {
     const unresolvedLines = Array.isArray(error?.details?.lines)

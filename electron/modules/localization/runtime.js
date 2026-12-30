@@ -521,8 +521,9 @@ export class LocalizationRuntime {
     return formatMissingLocalizationError(error, status)
   }
 
-  parseItem(source, revision) {
+  parseItem(source, revision, options = {}) {
     this.assertRevision(revision)
+    const allowUnresolvedModifiers = Boolean(options?.allowUnresolvedModifiers)
     const originalText = recoverGbkSignedCharMojibake(String(source || ''))
     assertSupportedPoe1ItemText(originalText)
     const activeCatalog = typeof this.catalogProvider === 'function' ? this.catalogProvider() : this.catalogProvider
@@ -543,8 +544,12 @@ export class LocalizationRuntime {
       : null
     let resolved
     if (this.serverId === 'international') {
+      const resolveOptions = {
+        ...(activeCatalog ? { catalog: activeCatalog, resolveStatAmbiguity } : {}),
+        ...(allowUnresolvedModifiers ? { allowUnresolvedModifiers: true } : {})
+      }
       try {
-        resolved = this.dictionary.resolve(originalText, activeCatalog ? { catalog: activeCatalog, resolveStatAmbiguity } : {})
+        resolved = this.dictionary.resolve(originalText, resolveOptions)
       } catch (error) {
         if (error?.code === 'LOCALIZATION_UNRESOLVED' || error?.code === 'LOCALIZATION_HEADER_UNRESOLVED') {
           if (!this.current().revision) {
@@ -592,7 +597,7 @@ export class LocalizationRuntime {
       )
       const aliasesForModifier = (text, type) => {
         const baseAliases = aliasesForType(text, type)
-        if (!String(text || '').includes('\n') || baseAliases.some(value => CJK_RE.test(value))) {
+        if (!String(text || '').includes('\n') || baseAliases.some(value => value !== text && CJK_RE.test(value))) {
           return baseAliases
         }
         const lines = String(text).split(/\r?\n/).map(line => line.trim()).filter(Boolean)
@@ -606,7 +611,7 @@ export class LocalizationRuntime {
           for (let end = maxEnd; end > start; end -= 1) {
             if (start === 0 && end === lines.length) continue
             const chunk = lines.slice(start, end).join('\n')
-            const cjkAliases = aliasesForType(chunk, type).filter(value => CJK_RE.test(value))
+            const cjkAliases = aliasesForType(chunk, type).filter(value => value !== chunk && CJK_RE.test(value))
             if (cjkAliases.length) {
               matched = { end, options: [...new Set(cjkAliases)] }
               break
@@ -640,6 +645,9 @@ export class LocalizationRuntime {
           item.modTextAliases[text] = aliasesForType(text, type)
         }
       }
+    }
+    if (Array.isArray(resolved.unresolvedModifierLines) && resolved.unresolvedModifierLines.length) {
+      item.unresolvedModifierLines = [...resolved.unresolvedModifierLines]
     }
     return this.callRule('applyCraftingDisplay', item, { source: originalText, lineMappings: resolved.lineMappings, dictionary: this.dictionary })
   }

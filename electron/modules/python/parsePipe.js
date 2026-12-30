@@ -175,6 +175,22 @@ export function handlePipeParseRequest({
           })
         } catch { /* ignore telemetry failure */ }
       }
+    } else {
+      const partialLines = Array.isArray(evaluated?.unresolvedLines)
+        ? evaluated.unresolvedLines
+        : (Array.isArray(evaluated?.result?.unresolvedModifierLines) ? evaluated.result.unresolvedModifierLines : [])
+      const reporter = unmatchedCnLinesReporter || errorDiagnostics
+      if (partialLines.length && typeof reporter?.recordUnmatchedCnLines === 'function') {
+        const featureKey = mode === 'map' || (!mode && Boolean(config?.map)) ? 'map_roll' : 'item_craft'
+        try {
+          void reporter.recordUnmatchedCnLines({
+            lines: partialLines,
+            featureKey,
+            itemCategory: evaluated?.itemCategory || evaluated?.result?.category || '',
+            errorCode: 'LOCALIZATION_STATS_PARTIAL'
+          })
+        } catch { /* ignore telemetry failure */ }
+      }
     }
   }
 

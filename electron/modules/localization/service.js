@@ -20,6 +20,7 @@ import { isExcludedPoe2Path } from '../../../shared/gameServerMismatch.js'
 import { createInstalledLocalizationVerifier, resolveInstalledLocalizationRoot } from './installedState.js'
 import { readConfigLanguage } from './configLanguage.js'
 import {
+  CLIENT_DICTIONARY_ALIGNER_VERSION,
   ClientDictionaryOverlayController,
   alignClientDictionaryWithReady,
   applyClientDictionaryOverlay,
@@ -552,6 +553,7 @@ export class LocalizationService extends EventEmitter {
         datAligned: 0,
         csdAligned: 0,
         skippedTables: Array.isArray(result.skippedTables) ? result.skippedTables : [],
+        alignerVersion: Number(result.alignerVersion ?? result.overlay?.alignerVersion) || CLIENT_DICTIONARY_ALIGNER_VERSION,
         overlayFingerprint: result.fingerprint || '',
         fromCache: Boolean(result.fromCache),
         updatedAt: timestamp
@@ -572,6 +574,7 @@ export class LocalizationService extends EventEmitter {
       datAligned: Number(result.stats?.datAligned) || 0,
       csdAligned: Number(result.stats?.csdAligned) || 0,
       skippedTables: Array.isArray(result.skippedTables) ? result.skippedTables : [],
+      alignerVersion: Number(result.alignerVersion ?? result.overlay?.alignerVersion) || CLIENT_DICTIONARY_ALIGNER_VERSION,
       overlayFingerprint: result.fingerprint || '',
       fromCache: Boolean(result.fromCache),
       updatedAt: timestamp

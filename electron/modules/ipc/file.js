@@ -17,7 +17,7 @@ import { evaluateAlterationPlan, matchAffixes, matchEldritchImplicits, matchSock
 import { evaluateSmartExaltedPlan } from '../crafting/exaltedAdvisor.js'
 import { isSmartExaltedEnabled } from '../../../shared/affixConfig.js'
 import { attachParseRequestId } from '../watcher/fileWatcher.js'
-import { extractClipboardItemCategory } from '../item/evaluateClipboardItem.js'
+import { extractClipboardItemCategory, isKeywordOnlyCraftingRules } from '../item/evaluateClipboardItem.js'
 import { itemFootprintRegistry } from '../items/footprintRegistry.js'
 
 export function registerFileHandlers(fileWatcher, itemParser, itemMatcher, window, crafting = null, localizationRuntime = null, analysisRules = null, onboardingTelemetry = null, errorDiagnostics = null) {
@@ -68,8 +68,11 @@ export function registerFileHandlers(fileWatcher, itemParser, itemMatcher, windo
       const normalizedClipboardText = recoverGbkSignedCharMojibake(String(clipboardText ?? ''))
       assertSupportedPoe1ItemText(normalizedClipboardText)
       // 解析物品信息
+      const allowUnresolvedModifiers = isKeywordOnlyCraftingRules(config)
       const itemInfo = localizationRuntime
-        ? localizationRuntime.parseItem(normalizedClipboardText, config?.localizationRevision)
+        ? (allowUnresolvedModifiers
+            ? localizationRuntime.parseItem(normalizedClipboardText, config?.localizationRevision, { allowUnresolvedModifiers: true })
+            : localizationRuntime.parseItem(normalizedClipboardText, config?.localizationRevision))
         : runRule('parseItemInfo', parseItemInfo)(normalizedClipboardText)
       
       if (!itemInfo) {
@@ -215,6 +218,9 @@ export function registerFileHandlers(fileWatcher, itemParser, itemMatcher, windo
         // 忽略读取错误
       }
 
+      const unresolvedModifierLines = Array.isArray(itemInfo.unresolvedModifierLines)
+        ? itemInfo.unresolvedModifierLines.filter(line => typeof line === 'string' && line.trim())
+        : []
       const result = {
         originalText: itemInfo.originalText,
         modTextAliases: itemInfo.modTextAliases,
@@ -254,6 +260,7 @@ export function registerFileHandlers(fileWatcher, itemParser, itemMatcher, windo
         influences: itemInfo.influences,
         isUnidentified: itemInfo.isUnidentified || false,
         affixFormatUnsupported: itemInfo.affixFormatUnsupported || false,
+        ...(unresolvedModifierLines.length ? { unresolvedModifierLines } : {}),
         affixMatch: affixMatchResult.isMatch,
         requiredAllMatched: affixMatchResult.requiredAllMatched,
         matchedSelectedCount: affixMatchResult.matchedSelectedCount,
@@ -284,6 +291,17 @@ export function registerFileHandlers(fileWatcher, itemParser, itemMatcher, windo
             ? { ...scriptWhitelistStats } 
             : {}
         } : null
+      }
+      if (unresolvedModifierLines.length && typeof errorDiagnostics?.recordUnmatchedCnLines === 'function') {
+        const featureKey = config?.map ? 'map_roll' : 'item_craft'
+        try {
+          void errorDiagnostics.recordUnmatchedCnLines({
+            lines: unresolvedModifierLines,
+            featureKey,
+            itemCategory: itemInfo.category || extractClipboardItemCategory(clipboardText),
+            errorCode: 'LOCALIZATION_STATS_PARTIAL'
+          })
+        } catch { /* ignore telemetry failure */ }
       }
       const currentResult = attachParseRequestId(result, requestId)
       writeParseResult(currentResult)

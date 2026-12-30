@@ -617,6 +617,63 @@ function sanitizeElevatedAutomation(elevated = null) {
   }
 }
 
+const SAFE_PATCH_SIGNAL_TOKEN_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$/
+
+export function sanitizeClientDictionaryDiagnostic(raw) {
+  if (!raw || typeof raw !== 'object') return null
+  return {
+    status: safeShortString(raw.status, 40),
+    isEnglishOriginal: typeof raw.isEnglishOriginal === 'boolean' ? raw.isEnglishOriginal : null,
+    detectedSlot: safeShortString(raw.detectedSlot, 40),
+    detectedLanguage: safeShortString(raw.detectedLanguage, 40),
+    englishSlotHasCjk: typeof raw.englishSlotHasCjk === 'boolean' ? raw.englishSlotHasCjk : null,
+    configLanguage: safeShortString(raw.configLanguage, 40),
+    entryCount: safeNonNegativeInt(raw.entryCount) ?? 0,
+    datAligned: safeNonNegativeInt(raw.datAligned) ?? 0,
+    csdAligned: safeNonNegativeInt(raw.csdAligned) ?? 0,
+    skippedTableCount: Array.isArray(raw.skippedTables)
+      ? raw.skippedTables.length
+      : (safeNonNegativeInt(raw.skippedTableCount) ?? 0),
+    alignerVersion: safeNonNegativeInt(raw.alignerVersion),
+    fromCache: typeof raw.fromCache === 'boolean' ? raw.fromCache : null,
+    updatedAt: safeIsoTimestamp(raw.updatedAt)
+  }
+}
+
+export function sanitizeLocalizationDiagnosticStatus(loc) {
+  if (!loc || typeof loc !== 'object') return null
+  const rawSignals = Array.isArray(loc.thirdPartyPatchSignals)
+    ? loc.thirdPartyPatchSignals
+    : (Array.isArray(loc.scan?.thirdPartyPatchSignals) ? loc.scan.thirdPartyPatchSignals : [])
+  const thirdPartyPatchSignals = [...new Set(
+    rawSignals
+      .map(item => (typeof item === 'string' ? item.trim() : ''))
+      .filter(item => item && SAFE_PATCH_SIGNAL_TOKEN_RE.test(item))
+  )].slice(0, 16)
+  return {
+    serverId: VALID_SERVER_IDS.has(loc.serverId) ? loc.serverId : null,
+    mode: safeShortString(loc.mode, 40),
+    mappingState: safeShortString(loc.mappingState, 40),
+    helperAvailable: typeof loc.helperAvailable === 'boolean' ? loc.helperAvailable : null,
+    resourceVersion: safeShortString(loc.resourceVersion, 120),
+    readyVersion: safeShortString(loc.readyVersion, 120),
+    readOnlyRevision: safeShortString(loc.readOnlyRevision, 160),
+    readOnlyEntryCount: safeNonNegativeInt(loc.readOnlyEntryCount) ?? 0,
+    sourceGameVersion: safeShortString(loc.sourceGameVersion, 60),
+    entryCount: safeNonNegativeInt(loc.entryCount) ?? 0,
+    configLanguage: safeShortString(loc.configLanguage ?? loc.scan?.configLanguage, 40),
+    thirdPartyPatchSignals,
+    clientDictionary: sanitizeClientDictionaryDiagnostic(loc.clientDictionary),
+    busy: Boolean(loc.busy),
+    error: loc.error ? redactDiagnosticText(String(loc.error)).slice(0, 240) : null,
+    lastPhase: safeShortString(loc.lastPhase, 40),
+    lastErrorCode: safeShortString(loc.lastErrorCode, 80),
+    lastErrorReasonCode: safeShortString(loc.lastErrorReasonCode, 80),
+    lastErrorType: safeShortString(loc.lastErrorType, 80),
+    lastErrorAt: safeIsoTimestamp(loc.lastErrorAt)
+  }
+}
+
 function sanitizeSubsystems(subsystems = {}) {
   const input = subsystems && typeof subsystems === 'object' ? subsystems : {}
   const rules = input.analysisRules && typeof input.analysisRules === 'object' ? input.analysisRules : null
@@ -642,23 +699,7 @@ function sanitizeSubsystems(subsystems = {}) {
         Array.isArray(rules.quarantinedReleases) ? rules.quarantinedReleases.length : rules.quarantinedCount
       ) ?? 0
     } : null,
-    localization: loc ? {
-      serverId: VALID_SERVER_IDS.has(loc.serverId) ? loc.serverId : null,
-      mode: safeShortString(loc.mode, 40),
-      mappingState: safeShortString(loc.mappingState, 40),
-      helperAvailable: typeof loc.helperAvailable === 'boolean' ? loc.helperAvailable : null,
-      resourceVersion: safeShortString(loc.resourceVersion, 120),
-      readyVersion: safeShortString(loc.readyVersion, 120),
-      sourceGameVersion: safeShortString(loc.sourceGameVersion, 60),
-      entryCount: safeNonNegativeInt(loc.entryCount) ?? 0,
-      busy: Boolean(loc.busy),
-      error: loc.error ? redactDiagnosticText(String(loc.error)).slice(0, 240) : null,
-      lastPhase: safeShortString(loc.lastPhase, 40),
-      lastErrorCode: safeShortString(loc.lastErrorCode, 80),
-      lastErrorReasonCode: safeShortString(loc.lastErrorReasonCode, 80),
-      lastErrorType: safeShortString(loc.lastErrorType, 80),
-      lastErrorAt: safeIsoTimestamp(loc.lastErrorAt)
-    } : null,
+    localization: sanitizeLocalizationDiagnosticStatus(loc),
     marketLocalization: market ? {
       supported: typeof market.supported === 'boolean' ? market.supported : null,
       enabled: Boolean(market.enabled),

@@ -586,7 +586,8 @@ export class AffixPatchDetectionService extends EventEmitter {
         graceful ? '静默跳过包体补丁检测' : '词缀与画面补丁检测异常，已降级跳过',
         {
           code: error?.code || '',
-          reasonCode: error?.reasonCode || ''
+          reasonCode: error?.reasonCode || '',
+          ...(error?.name && !error?.code && !error?.reasonCode ? { errorType: String(error.name) } : {})
         }
       )
       // 无论优雅跳过还是超时/IO异常，均收敛为 ready（或保留 INI 检出项），避免 pending 状态下重复触发 30s 扫描

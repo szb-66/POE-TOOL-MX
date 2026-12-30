@@ -2,7 +2,11 @@ import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { extractForegroundDiagnosticFields } from '../../../shared/foregroundDiagnostic.js'
-import { redactDiagnosticText, sanitizeDiagnosticValue } from './diagnostics.js'
+import {
+  redactDiagnosticText,
+  sanitizeDiagnosticValue,
+  sanitizeLocalizationDiagnosticStatus
+} from './diagnostics.js'
 
 const DEFAULT_MAX_LOG_READ_BYTES = 512 * 1024
 const DEFAULT_PROBE_TIMEOUT_MS = 2500
@@ -416,23 +420,7 @@ export async function collectSubsystemStatuses(providers = {}, { homeDirectory =
         ? rulesRaw.quarantinedReleases.length
         : (Number(rulesRaw.quarantinedCount) || 0)
     } : null,
-    localization: localizationRaw ? {
-      serverId: localizationRaw.serverId ?? null,
-      mode: localizationRaw.mode ?? null,
-      mappingState: localizationRaw.mappingState ?? null,
-      helperAvailable: typeof localizationRaw.helperAvailable === 'boolean' ? localizationRaw.helperAvailable : null,
-      resourceVersion: localizationRaw.resourceVersion ?? null,
-      readyVersion: localizationRaw.readyVersion ?? null,
-      sourceGameVersion: localizationRaw.sourceGameVersion ?? null,
-      entryCount: Number(localizationRaw.entryCount) || 0,
-      busy: Boolean(localizationRaw.busy),
-      error: localizationRaw.error || null,
-      lastPhase: localizationRaw.lastPhase || null,
-      lastErrorCode: localizationRaw.lastErrorCode || null,
-      lastErrorReasonCode: localizationRaw.lastErrorReasonCode || null,
-      lastErrorType: localizationRaw.lastErrorType || null,
-      lastErrorAt: localizationRaw.lastErrorAt || null
-    } : null,
+    localization: sanitizeLocalizationDiagnosticStatus(localizationRaw),
     marketLocalization: marketRaw ? {
       supported: typeof marketRaw.supported === 'boolean' ? marketRaw.supported : null,
       enabled: Boolean(marketRaw.enabled),

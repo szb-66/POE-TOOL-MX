@@ -21,6 +21,61 @@ function safeToken(value, fallback) {
   return SAFE_TOKEN.test(token) ? token : fallback
 }
 
+function formatErrorDetail(error, maxLength = DEFAULT_MAX_MESSAGE_LENGTH) {
+  if (error == null) return ''
+  if (typeof error === 'string') return error
+  if (error instanceof Error) {
+    const meta = []
+    if (error.code) meta.push(`code=${String(error.code)}`)
+    if (error.reasonCode) meta.push(`reasonCode=${String(error.reasonCode)}`)
+    const base = error.stack || error.message || error.name || 'Error'
+    return (meta.length ? `${meta.join(' ')} ${base}` : base).slice(0, maxLength)
+  }
+  if (typeof error === 'object') {
+    if (typeof error.stack === 'string' && error.stack) return error.stack.slice(0, maxLength)
+    if (typeof error.message === 'string' && error.message) {
+      const meta = []
+      if (error.code) meta.push(`code=${String(error.code)}`)
+      if (error.reasonCode) meta.push(`reasonCode=${String(error.reasonCode)}`)
+      return (meta.length ? `${meta.join(' ')} ${error.message}` : error.message).slice(0, maxLength)
+    }
+    const seen = new WeakSet()
+    try {
+      const serialized = JSON.stringify(error, (_key, value) => {
+        if (typeof value === 'bigint') return String(value)
+        if (value instanceof Error) {
+          return {
+            name: value.name,
+            message: value.message,
+            ...(value.code ? { code: String(value.code) } : {}),
+            ...(value.reasonCode ? { reasonCode: String(value.reasonCode) } : {})
+          }
+        }
+        if (value && typeof value === 'object') {
+          if (seen.has(value)) return '[Circular]'
+          seen.add(value)
+        }
+        return value
+      })
+      if (serialized) return serialized.slice(0, maxLength)
+    } catch {
+      try {
+        const entries = Object.keys(error).slice(0, 16).map(key => {
+          try {
+            return `${key}=${String(error[key])}`
+          } catch {
+            return `${key}=[unreadable]`
+          }
+        })
+        if (entries.length) return `{${entries.join(', ')}}`.slice(0, maxLength)
+      } catch {
+        // 无法枚举属性时继续降级为 String
+      }
+    }
+  }
+  return String(error).slice(0, maxLength)
+}
+
 function removePreviousLog(fileSystem, previousPath) {
   try {
     if (typeof fileSystem.rmSync === 'function') fileSystem.rmSync(previousPath, { force: true })
@@ -68,7 +123,7 @@ export function createStartupLogger({
   }
 
   function sanitizeMessage(message, error) {
-    const errorText = error?.stack || error?.message || (error == null ? '' : String(error))
+    const errorText = formatErrorDetail(error, maxMessageLength)
     const combined = [message, errorText].filter(value => value != null && value !== '').join(' | ')
     return redactDiagnosticText(combined, homeDirectory)
       .replace(/\b(token|api[_-]?key)\s*["']?\s*[:=]\s*["']?[^"'\r\n,;}&\s]+/gi, '$1=[redacted]')
@@ -92,7 +147,7 @@ export function createStartupLogger({
         pid,
         phase: safeToken(candidate.phase, 'unknown'),
         outcome: safeToken(candidate.outcome, 'info'),
-        reasonCode: safeToken(candidate.reasonCode, 'none'),
+        reasonCode: safeToken(candidate.reasonCode ?? candidate.error?.reasonCode, 'none'),
         message: sanitizeMessage(candidate.message, candidate.error)
       }
       fileSystem.appendFileSync(filePath, `${JSON.stringify(event)}\n`, 'utf8')

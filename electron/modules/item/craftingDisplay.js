@@ -20,7 +20,11 @@ export function applyCraftingDisplay(item, { source, lineMappings = [], dictiona
     applyOriginalModifierText({ stats }, mappings)
     modifier.displayText = stats.map(stat => stat.displayText || stat.text).join('\n')
   }
-  for (const [canonical, display] of [['implicitMods', 'displayImplicitMods'], ['explicitMods', 'displayExplicitMods']]) {
+  for (const [canonical, display] of [
+    ['implicitMods', 'displayImplicitMods'],
+    ['explicitMods', 'displayExplicitMods'],
+    ['craftedMods', 'displayCraftedMods']
+  ]) {
     const stats = (item[canonical] || []).map(text => ({ text }))
     applyOriginalModifierText({ stats }, mappings)
     item[display] = stats.map(stat => stat.displayText || stat.text)
