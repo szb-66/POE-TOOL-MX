@@ -14,6 +14,54 @@ function resolveTargetServer(error, currentServerId = 'cn') {
 }
 
 /**
+ * 格式化限流倒计时：> 120 秒转为易读分钟格式（如「约 56 分钟（3348 秒）」），否则保留秒数。
+ */
+export function formatRateLimitDuration(retryAfterSec) {
+  const seconds = Math.max(0, Math.ceil(Number(retryAfterSec) || 0))
+  if (seconds > 120) {
+    const minutes = Math.max(1, Math.round(seconds / 60))
+    return `约 ${minutes} 分钟（${seconds} 秒）`
+  }
+  return `${seconds} 秒`
+}
+
+/**
+ * 格式化查价浮窗限流提示，区分国际服 IP 限流（建议切节点）与账号限流，保持文案简洁克制。
+ */
+export function formatPriceCheckRateLimit(error, { serverId = 'cn' } = {}) {
+  if (!error) return ''
+  const details = (error?.details && typeof error.details === 'object') ? error.details : {}
+  const rawRetry = details.retryAfter
+  const retryAfter = (rawRetry === undefined || rawRetry === null || rawRetry === '') ? NaN : Number(rawRetry)
+  const hasRetryAfter = Number.isFinite(retryAfter) && retryAfter >= 0
+  const seconds = hasRetryAfter ? Math.max(0, Math.ceil(retryAfter)) : null
+  const durationText = hasRetryAfter ? formatRateLimitDuration(seconds) : ''
+  const padSpace = hasRetryAfter && seconds <= 120 ? ' ' : ''
+
+  const rules = Array.isArray(details.rateLimitRules)
+    ? details.rateLimitRules.map((r) => String(r || '').trim().toLowerCase()).filter(Boolean)
+    : []
+  const scope = String(details.rateLimitScope || '').trim().toLowerCase()
+  const hasIp = scope === 'ip' || scope === 'mixed' || rules.includes('ip')
+  const hasAccount = scope === 'account' || scope === 'mixed' || rules.includes('account')
+  const isInternational = String(serverId || '').trim().toLowerCase() === 'international'
+
+  if (isInternational && (hasIp || (hasRetryAfter && seconds >= 300 && !hasAccount))) {
+    const base = '当前出口 IP 已被国际服市集限流（常见于共享加速器/代理节点），建议切换节点后重试'
+    return hasRetryAfter ? `${base}，或等待${padSpace}${durationText}` : base
+  }
+
+  if (hasAccount) {
+    const base = '当前账号短时间内请求过频，请稍后再试'
+    return hasRetryAfter ? `${base}（剩余${padSpace}${durationText}）` : base
+  }
+
+  return hasRetryAfter
+    ? `官方接口限制请求频率，请在${padSpace}${durationText}后重试`
+    : '官方接口限制请求频率，但未提供恢复时间'
+}
+
+/**
  * 返回浮窗错误态结构化展示：
  * - reason: 14 项标准子码之一
  * - message: 简洁明确的一句话原因（affix_patch_suspected 严守纯中性客观事实表述）

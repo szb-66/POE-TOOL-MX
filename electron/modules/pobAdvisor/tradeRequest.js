@@ -7,6 +7,7 @@ import { ADVISOR_ERROR_CODES } from '../../../shared/pobAdvisor.js'
 import { getServer } from '../../../shared/serverMode.js'
 import { CHAOS_ERROR_CODES, ChaosRecipeError } from '../chaosRecipe/errors.js'
 import { encodeTradeQueryId } from '../priceCheck/queryId.js'
+import { parseRateLimitHeaders, resolveRateLimitScope } from '../priceCheck/client.js'
 import { PobAdvisorError } from './runtime.js'
 
 const LOGIN_HTML_PATTERN = /<title>流放之路<\/title>|需要登录|\/login\?redir=|<title>[^<]*(?:log in|sign in)[^<]*<\/title>/i
@@ -186,12 +187,19 @@ function parseRetryAfterDetails(headers, now) {
     : { retryAfter, retryAt: now + retryAfter * 1000 }
 }
 
-function parseTradeJsonResponse(response, text, now, serverLabel = '官网') {
+function parseTradeJsonResponse(response, text, now, serverLabel = '官网', parsedRateLimit = null) {
   if (response.status === 401 || LOGIN_HTML_PATTERN.test(text)) {
     throw new ChaosRecipeError(CHAOS_ERROR_CODES.SESSION_EXPIRED, `${serverLabel}登录会话已失效`)
   }
   if (response.status === 429) {
-    const details = parseRetryAfterDetails(response.headers, now)
+    const rateLimit = parsedRateLimit || parseRateLimitHeaders(response.headers, now)
+    const rateLimitRules = Array.isArray(rateLimit?.activePenaltyRules) ? [...rateLimit.activePenaltyRules] : []
+    const rateLimitScope = resolveRateLimitScope(rateLimitRules)
+    const details = {
+      ...parseRetryAfterDetails(response.headers, now),
+      rateLimitRules,
+      rateLimitScope
+    }
     const message = details.retryAfter == null
       ? `${serverLabel}交易接口已限制请求频率，但未提供恢复时间`
       : `${serverLabel}交易接口已限制请求频率，请在 ${details.retryAfter} 秒后重试`
@@ -472,72 +480,82 @@ export function createPobTradeRequester({
   }
 
   async function requestViaSession(path, { method = 'GET', body, signal, league = '' } = {}) {
-    const session = getSession()
-    const origin = getOrigin()
-    const group = path.includes('/fetch/')
-      ? 'fetch'
-      : (path.includes('/search/') || path.includes('/exchange/'))
-        ? 'search'
-        : path.includes('/whisper')
-          ? 'whisper'
-          : 'other'
-
-    if (typeof tradeClient?.assertNotRateLimited === 'function') {
-      tradeClient.assertNotRateLimited(group)
-    }
-
-    const { signal: requestSignal, timeoutSignal } = combineRequestSignal(signal, getTimeoutMs())
-    let response
-    let now
-    let text
+    tradeClient?._beginForegroundActivity?.()
     try {
-      response = await session.fetch(`${origin}${path}`, {
-        method,
-        cache: 'no-store',
-        signal: requestSignal,
-        headers: buildPobTradeHeaders({
-          origin,
-          server,
-          league,
-          hasBody: body != null
-        }),
-        body: body == null ? undefined : JSON.stringify(body)
-      })
-      now = getNow()
-      if (typeof tradeClient?.recordRateLimitHeaders === 'function') {
-        tradeClient.recordRateLimitHeaders(group, response?.headers, now)
+      const session = getSession()
+      const origin = getOrigin()
+      const group = path.includes('/fetch/')
+        ? 'fetch'
+        : (path.includes('/search/') || path.includes('/exchange/'))
+          ? 'search'
+          : path.includes('/whisper')
+            ? 'whisper'
+            : 'other'
+
+      if (typeof tradeClient?.assertNotRateLimited === 'function') {
+        tradeClient.assertNotRateLimited(group)
       }
-      text = await readResponseText(response, requestSignal)
-    } catch (error) {
-      if (error?.name === 'AbortError' && signal?.aborted) throw error
-      if (error?.name === 'TimeoutError' || (timeoutSignal.aborted && !signal?.aborted)) {
+
+      const { signal: requestSignal, timeoutSignal } = combineRequestSignal(signal, getTimeoutMs())
+      let response
+      let now
+      let text
+      let parsedRateLimit = null
+      try {
+        response = await session.fetch(`${origin}${path}`, {
+          method,
+          cache: 'no-store',
+          signal: requestSignal,
+          headers: buildPobTradeHeaders({
+            origin,
+            server,
+            league,
+            hasBody: body != null
+          }),
+          body: body == null ? undefined : JSON.stringify(body)
+        })
+        now = getNow()
+        if (typeof tradeClient?.recordRateLimitHeaders === 'function') {
+          parsedRateLimit = tradeClient.recordRateLimitHeaders(group, response?.headers, now) || null
+        }
+        text = await readResponseText(response, requestSignal)
+      } catch (error) {
+        if (error?.name === 'AbortError' && signal?.aborted) throw error
+        if (error?.name === 'TimeoutError' || (timeoutSignal.aborted && !signal?.aborted)) {
+          throw new ChaosRecipeError(
+            CHAOS_ERROR_CODES.NETWORK_ERROR,
+            `连接${server.label}交易接口超时`,
+            { timeout: true, causeName: error?.name || 'TimeoutError', causeCode: error?.code || error?.cause?.code || '' },
+            { cause: error }
+          )
+        }
         throw new ChaosRecipeError(
           CHAOS_ERROR_CODES.NETWORK_ERROR,
-          `连接${server.label}交易接口超时`,
-          { timeout: true, causeName: error?.name || 'TimeoutError', causeCode: error?.code || error?.cause?.code || '' },
+          `无法连接${server.label}交易接口：${error?.message || '网络连接失败'}`,
+          {
+            rawMessage: String(error?.message || ''),
+            causeCode: error?.code || error?.cause?.code || '',
+            causeName: error?.cause?.name || error?.name || ''
+          },
           { cause: error }
         )
       }
-      throw new ChaosRecipeError(
-        CHAOS_ERROR_CODES.NETWORK_ERROR,
-        `无法连接${server.label}交易接口：${error?.message || '网络连接失败'}`,
-        {
-          rawMessage: String(error?.message || ''),
-          causeCode: error?.code || error?.cause?.code || '',
-          causeName: error?.cause?.name || error?.name || ''
-        },
-        { cause: error }
-      )
-    }
 
-    try {
-      return parseTradeJsonResponse(response, text, now, server.label)
-    } catch (error) {
-      const retryAt = Number(error?.details?.retryAt)
-      if (error?.code === CHAOS_ERROR_CODES.RATE_LIMITED && Number.isFinite(retryAt) && tradeClient?.blockedUntil?.set) {
-        tradeClient.blockedUntil.set(group, retryAt)
+      try {
+        return parseTradeJsonResponse(response, text, now, server.label, parsedRateLimit)
+      } catch (error) {
+        const retryAt = Number(error?.details?.retryAt)
+        if (error?.code === CHAOS_ERROR_CODES.RATE_LIMITED && Number.isFinite(retryAt)) {
+          if (typeof tradeClient?.recordRateLimitBlock === 'function') {
+            tradeClient.recordRateLimitBlock(group, retryAt, error?.details, now)
+          } else if (tradeClient?.blockedUntil?.set) {
+            tradeClient.blockedUntil.set(group, retryAt)
+          }
+        }
+        throw error
       }
-      throw error
+    } finally {
+      tradeClient?._endForegroundActivity?.()
     }
   }
 
@@ -588,6 +606,8 @@ export function createPobTradeRequester({
       if (cache) {
         const cached = cache.get(cacheKey)
         if (cached && getNow() - cached.createdAt < SEARCH_CACHE_TTL_MS) {
+          tradeClient?._beginForegroundActivity?.()
+          tradeClient?._endForegroundActivity?.()
           return structuredClone(cached.value)
         }
       }

@@ -189,12 +189,31 @@ function retryAfterDetails(headers, now) {
     : { retryAfter, retryAt: now + retryAfter * 1000 }
 }
 
-function parseJsonResponse(response, text, now, serverLabel = '国服') {
+export function resolveRateLimitScope(rules = []) {
+  const normalized = Array.isArray(rules)
+    ? [...new Set(rules.map((r) => String(r || '').trim().toLowerCase()).filter(Boolean))]
+    : []
+  const hasIp = normalized.includes('ip')
+  const hasAccount = normalized.includes('account')
+  if (hasIp && hasAccount) return 'mixed'
+  if (hasIp) return 'ip'
+  if (hasAccount) return 'account'
+  return 'unknown'
+}
+
+function parseJsonResponse(response, text, now, serverLabel = '国服', parsedRateLimit = null) {
   if (response.status === 401 || LOGIN_HTML_PATTERN.test(text)) {
     throw new ChaosRecipeError(CHAOS_ERROR_CODES.SESSION_EXPIRED, `${serverLabel}登录会话已失效`)
   }
   if (response.status === 429) {
-    const details = retryAfterDetails(response.headers, now)
+    const rateLimit = parsedRateLimit || parseRateLimitHeaders(response.headers, now)
+    const rateLimitRules = Array.isArray(rateLimit?.activePenaltyRules) ? [...rateLimit.activePenaltyRules] : []
+    const rateLimitScope = resolveRateLimitScope(rateLimitRules)
+    const details = {
+      ...retryAfterDetails(response.headers, now),
+      rateLimitRules,
+      rateLimitScope
+    }
     const message = details.retryAfter == null
       ? `${serverLabel}交易接口已限制请求频率，但未提供恢复时间`
       : `${serverLabel}交易接口已限制请求频率，请在 ${details.retryAfter} 秒后重试`
@@ -250,6 +269,7 @@ export function parseRateLimitHeaders(headers, now = Date.now()) {
   ruleNames.add('ip')
 
   const buckets = []
+  const activePenaltyRuleSet = new Set()
   let maxActivePenaltySec = 0
 
   for (const rule of ruleNames) {
@@ -268,6 +288,7 @@ export function parseRateLimitHeaders(headers, now = Date.now()) {
       const currentHits = st ? st.hits : 0
       const periodSec = (lim?.periodSec || st?.periodSec || 0)
       const activePenaltySec = st?.penaltySec || 0
+      if (activePenaltySec > 0) activePenaltyRuleSet.add(rule)
       if (activePenaltySec > maxActivePenaltySec) maxActivePenaltySec = activePenaltySec
       if (periodSec <= 0 && maxHits <= 0 && activePenaltySec <= 0) continue
       const remaining = maxHits > 0 ? Math.max(0, maxHits - currentHits) : null
@@ -286,9 +307,12 @@ export function parseRateLimitHeaders(headers, now = Date.now()) {
   }
 
   if (!buckets.length && maxActivePenaltySec <= 0) return null
+  const activePenaltyRules = [...activePenaltyRuleSet]
   return {
     updatedAt: now,
     maxActivePenaltySec,
+    activePenaltyRules,
+    rateLimitScope: resolveRateLimitScope(activePenaltyRules),
     buckets
   }
 }
@@ -317,6 +341,7 @@ export class PoeCnTradeClient {
       : DEFAULT_RETRY_DELAY_MS
     this.cache = new Map()
     this.blockedUntil = new Map()
+    this.blockedMeta = new Map()
     this.rateLimitState = new Map()
     this.activeForegroundCount = 0
     this.lastForegroundActivityAt = 0
@@ -357,16 +382,65 @@ export class PoeCnTradeClient {
 
   clearCache() { this.cache.clear() }
 
+  recordRateLimitBlock(group, retryAt, details = null, now = this.now()) {
+    if (!Number.isFinite(retryAt) || retryAt <= now) return
+    const existing = this.blockedUntil.get(group) || 0
+    const nextRetryAt = Math.max(existing, retryAt)
+    this.blockedUntil.set(group, nextRetryAt)
+    const incomingRules = Array.isArray(details?.rateLimitRules)
+      ? [...new Set(details.rateLimitRules.map((r) => String(r || '').trim().toLowerCase()).filter(Boolean))]
+      : []
+    const existingMeta = this.blockedMeta.get(group)
+    const fallbackRules = existingMeta && existingMeta.retryAt > now && Array.isArray(existingMeta.rateLimitRules)
+      ? existingMeta.rateLimitRules
+      : []
+    const effectiveRules = incomingRules.length > 0 ? incomingRules : fallbackRules
+    this.blockedMeta.set(group, {
+      retryAt: nextRetryAt,
+      rateLimitRules: [...effectiveRules],
+      rateLimitScope: resolveRateLimitScope(effectiveRules)
+    })
+  }
+
   recordRateLimitHeaders(group, headers, now = this.now()) {
     const parsed = parseRateLimitHeaders(headers, now)
-    if (!parsed) return
+    if (!parsed) return null
     this.rateLimitState.set(group, parsed)
     if (parsed.maxActivePenaltySec > 0) {
       const penaltyUntil = now + parsed.maxActivePenaltySec * 1000
-      const existing = this.blockedUntil.get(group) || 0
-      if (penaltyUntil > existing) {
-        this.blockedUntil.set(group, penaltyUntil)
+      this.recordRateLimitBlock(group, penaltyUntil, { rateLimitRules: parsed.activePenaltyRules }, now)
+    }
+    return parsed
+  }
+
+  getRateLimitCooldownInfo(group = 'search') {
+    const retryAt = this.blockedUntil.get(group) || 0
+    const now = this.now()
+    if (retryAt <= now) {
+      if (retryAt > 0) {
+        this.blockedUntil.delete(group)
+        this.blockedMeta.delete(group)
       }
+      return null
+    }
+    const meta = this.blockedMeta.get(group)
+    let rules = Array.isArray(meta?.rateLimitRules) ? [...meta.rateLimitRules] : []
+    if (!rules.length) {
+      const state = this.rateLimitState.get(group)
+      if (
+        state &&
+        state.maxActivePenaltySec > 0 &&
+        state.updatedAt + state.maxActivePenaltySec * 1000 > now &&
+        Array.isArray(state.activePenaltyRules)
+      ) {
+        rules = [...state.activePenaltyRules]
+      }
+    }
+    return {
+      retryAt,
+      retryAfter: Math.ceil((retryAt - now) / 1000),
+      rateLimitRules: rules,
+      rateLimitScope: resolveRateLimitScope(rules)
     }
   }
 
@@ -402,8 +476,10 @@ export class PoeCnTradeClient {
 
       const paceMs = windowMs > 0 ? Math.ceil(windowMs / Math.max(1, bucket.maxHits)) : baseDelay
       if (bucket.remaining !== null && bucket.remaining <= 0) {
-        // Bucket exhausted: wait a safe fraction of the window (capped to avoid UI freeze)
-        const wait = Math.min(Math.max(2500, Math.ceil(paceMs * 1.5)), Math.max(2500, windowMs - elapsedMs), 12000)
+        // 桶配额已耗尽：按真实剩余滑窗返回等待时间，避免 60s/300s 长滑窗被截断为 12 秒导致批量/后台任务直接撞 429
+        const wait = windowMs > 0
+          ? Math.max(baseDelay, windowMs - elapsedMs)
+          : Math.max(2500, Math.ceil(paceMs * 1.5))
         if (wait > recommended) recommended = wait
       } else if ((bucket.remaining !== null && bucket.remaining <= 1) || bucket.utilization >= 0.85) {
         const wait = Math.min(Math.max(baseDelay, Math.ceil(paceMs * 1.25)), 6000)
@@ -421,24 +497,28 @@ export class PoeCnTradeClient {
     const retryAt = this.blockedUntil.get(group) || 0
     const now = this.now()
     if (retryAt <= now) {
-      if (retryAt > 0) this.blockedUntil.delete(group)
+      if (retryAt > 0) {
+        this.blockedUntil.delete(group)
+        this.blockedMeta.delete(group)
+      }
       return false
     }
     return true
   }
 
   assertNotRateLimited(group) {
-    const retryAt = this.blockedUntil.get(group) || 0
-    const now = this.now()
-    if (retryAt <= now) {
-      this.blockedUntil.delete(group)
-      return
-    }
-    const retryAfter = Math.ceil((retryAt - now) / 1000)
+    const info = this.getRateLimitCooldownInfo(group)
+    if (!info) return
     throw new ChaosRecipeError(
       CHAOS_ERROR_CODES.RATE_LIMITED,
-      `${this.server.label}交易接口已限制请求频率，请在 ${retryAfter} 秒后重试`,
-      { retryAfter, retryAt, localCooldown: true }
+      `${this.server.label}交易接口已限制请求频率，请在 ${info.retryAfter} 秒后重试`,
+      {
+        retryAfter: info.retryAfter,
+        retryAt: info.retryAt,
+        localCooldown: true,
+        rateLimitRules: info.rateLimitRules,
+        rateLimitScope: info.rateLimitScope
+      }
     )
   }
 
@@ -471,6 +551,7 @@ export class PoeCnTradeClient {
       let response
       let now
       let text
+      let parsedRateLimit = null
       for (let attempt = 0; attempt <= retryLimit; attempt += 1) {
         this.assertNotRateLimited(group)
         if (signal?.aborted) {
@@ -486,7 +567,7 @@ export class PoeCnTradeClient {
             body: serializedBody
           })
           now = this.now()
-          this.recordRateLimitHeaders(group, response?.headers, now)
+          parsedRateLimit = this.recordRateLimitHeaders(group, response?.headers, now)
           text = await readResponseText(response, requestSignal)
           break
         } catch (error) {
@@ -514,11 +595,11 @@ export class PoeCnTradeClient {
         }
       }
       try {
-        return parseJsonResponse(response, text, now, this.server.label)
+        return parseJsonResponse(response, text, now, this.server.label, parsedRateLimit)
       } catch (error) {
         const retryAt = Number(error?.details?.retryAt)
         if (error?.code === CHAOS_ERROR_CODES.RATE_LIMITED && Number.isFinite(retryAt)) {
-          this.blockedUntil.set(group, retryAt)
+          this.recordRateLimitBlock(group, retryAt, error?.details, now)
         }
         throw error
       }

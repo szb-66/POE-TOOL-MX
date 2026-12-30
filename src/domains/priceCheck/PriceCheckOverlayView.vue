@@ -766,7 +766,7 @@ import PriceCheckSourceWing from './PriceCheckSourceWing.vue'
 import { serverStorage } from '../../../shared/serverStorage.js'
 import { SOURCE_WING_AUTO_EXPAND_STORAGE_KEY } from '../../../shared/itemSource.js'
 import { formatAnalysisRulesTag, normalizeAnalysisRulesInfo } from './priceCheckErrorReport.js'
-import { buildPriceCheckErrorGuide } from './priceCheckErrorGuide.js'
+import { buildPriceCheckErrorGuide, formatPriceCheckRateLimit } from './priceCheckErrorGuide.js'
 import { clearSelectionForStats, formatPropertyTooltip, formatStatTooltip, priceCheckHabitUi, restoreAutoSelectionForStats } from './priceCheckAutoSelectionUi.js'
 import { createDistributionLoadController, shouldShowManualDistributionLoad } from './priceCheckDistributionUi.js'
 import { resolvePriceCurrencyDefaultLabel, resolvePriceDisplay } from './priceCurrencyIcons.js'
@@ -1461,10 +1461,7 @@ const canToggleName = computed(() => Boolean(
 ))
 function formatRateLimit(error) {
   if (!error) return ''
-  const retryAfter = Number(error.details?.retryAfter)
-  return Number.isFinite(retryAfter)
-    ? `官方接口限制请求频率，请在 ${Math.max(0, Math.ceil(retryAfter))} 秒后重试`
-    : '官方接口限制请求频率，但未提供恢复时间'
+  return formatPriceCheckRateLimit(error, { serverId: currentServer.id }) || '官方接口限制请求频率，但未提供恢复时间'
 }
 const NON_REPORTABLE_ERROR_CODES = new Set([
   'RATE_LIMITED',

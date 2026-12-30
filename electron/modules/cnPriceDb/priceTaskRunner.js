@@ -360,6 +360,7 @@ export class PriceTaskRunner {
     userIdleThresholdMs = DEFAULT_USER_IDLE_THRESHOLD_MS,
     userBusyRetryMs = DEFAULT_USER_BUSY_RETRY_MS,
     interTaskDelayMs = DEFAULT_INTER_TASK_DELAY_MS,
+    maxAutoPaceWaitMs = 12_000,
     maxTasks = DEFAULT_MAX_TASKS,
     requestTimeoutMs = DEFAULT_REQUEST_TIMEOUT_MS
   } = {}) {
@@ -396,6 +397,7 @@ export class PriceTaskRunner {
     this.userIdleThresholdMs = Math.max(0, Number(userIdleThresholdMs) || 0)
     this.userBusyRetryMs = Math.max(1000, Number(userBusyRetryMs) || DEFAULT_USER_BUSY_RETRY_MS)
     this.interTaskDelayMs = Math.max(0, Number(interTaskDelayMs) || 0)
+    this.maxAutoPaceWaitMs = Math.max(0, Number(maxAutoPaceWaitMs) || 0)
     this.maxTasks = Math.min(2, Math.max(1, Math.trunc(Number(maxTasks) || DEFAULT_MAX_TASKS)))
     this.requestTimeoutMs = Math.max(1000, Number(requestTimeoutMs) || DEFAULT_REQUEST_TIMEOUT_MS)
 
@@ -764,6 +766,12 @@ export class PriceTaskRunner {
     if (this.tradeClient.isRateLimited?.('search') || this.tradeClient.isRateLimited?.('fetch')) {
       return { outcome: 'trade_rate_limited', nextDelayMs: this.rateLimitBackoffMs }
     }
+    const preClaimSearchWait = Number(this.tradeClient.getRecommendedDelayMs?.('search')) || 0
+    const preClaimFetchWait = Number(this.tradeClient.getRecommendedDelayMs?.('fetch')) || 0
+    const preClaimWait = Math.max(preClaimSearchWait, preClaimFetchWait)
+    if (this.maxAutoPaceWaitMs > 0 && preClaimWait > this.maxAutoPaceWaitMs) {
+      return { outcome: 'trade_rate_limited', nextDelayMs: Math.max(preClaimWait, this.userBusyRetryMs) }
+    }
 
     const league = this.resolveLeague()
     if (!league) {
@@ -821,9 +829,14 @@ export class PriceTaskRunner {
         }
 
         if (i > 0) {
+          const recommendedMs = Number(this.tradeClient.getRecommendedDelayMs?.('search')) || 0
+          if (this.tradeClient.isRateLimited?.('search') || (this.maxAutoPaceWaitMs > 0 && recommendedMs > this.maxAutoPaceWaitMs)) {
+            preempted = true
+            break
+          }
           const delayMs = Math.max(
             this.interTaskDelayMs,
-            this.tradeClient.getRecommendedDelayMs?.('search') || this.interTaskDelayMs
+            recommendedMs || this.interTaskDelayMs
           )
           try {
             await this.waitImpl(delayMs, signal)
@@ -926,7 +939,10 @@ export class PriceTaskRunner {
     }
 
     try {
-      const searchWait = this.tradeClient.getRecommendedDelayMs?.('search') || 0
+      const searchWait = Number(this.tradeClient.getRecommendedDelayMs?.('search')) || 0
+      if (this.tradeClient.isRateLimited?.('search') || (this.maxAutoPaceWaitMs > 0 && searchWait > this.maxAutoPaceWaitMs)) {
+        return { aborted: true, rateLimited: false, sessionExpired: false, reportItem: null }
+      }
       if (searchWait > 900) {
         await this.waitImpl(searchWait, signal)
       }
@@ -964,7 +980,10 @@ export class PriceTaskRunner {
         }
       }
 
-      const fetchWait = this.tradeClient.getRecommendedDelayMs?.('fetch') || 0
+      const fetchWait = Number(this.tradeClient.getRecommendedDelayMs?.('fetch')) || 0
+      if (this.tradeClient.isRateLimited?.('fetch') || (this.maxAutoPaceWaitMs > 0 && fetchWait > this.maxAutoPaceWaitMs)) {
+        return { aborted: true, rateLimited: false, sessionExpired: false, reportItem: null }
+      }
       if (fetchWait > 400) {
         await this.waitImpl(fetchWait, signal)
       }

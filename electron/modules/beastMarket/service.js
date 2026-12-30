@@ -325,6 +325,8 @@ export function matchIntlCatalogBeastPrice(beast, { catalog = null } = {}) {
   return null
 }
 
+const DEFAULT_MAX_AUTO_PACE_WAIT_MS = 12_000
+
 export class BeastMarketService {
   constructor({
     server = getServer('cn'),
@@ -339,6 +341,7 @@ export class BeastMarketService {
     observationReporter = null,
     shell = null,
     tradeCacheTtlMs = BEAST_MARKET_TRADE_CACHE_TTL_MS,
+    maxAutoPaceWaitMs = DEFAULT_MAX_AUTO_PACE_WAIT_MS,
     waitImpl = waitWithAbort,
     now = () => Date.now()
   } = {}) {
@@ -354,6 +357,7 @@ export class BeastMarketService {
     this.observationReporter = observationReporter
     this.shell = shell
     this.tradeCacheTtlMs = tradeCacheTtlMs
+    this.maxAutoPaceWaitMs = Math.max(0, Number(maxAutoPaceWaitMs) || 0)
     this.waitImpl = waitImpl
     this.now = now
 
@@ -793,9 +797,35 @@ export class BeastMarketService {
     return { auth, explicitLeague }
   }
 
+  _assertAutoPaceWithinLimit(group, waitMs) {
+    if (this.tradeClient?.isRateLimited?.(group)) {
+      const retryAfter = Math.max(1, Math.ceil(Math.max(1000, waitMs) / 1000))
+      const cooldownInfo = this.tradeClient?.getRateLimitCooldownInfo?.(group)
+      throw new ChaosRecipeError(
+        CHAOS_ERROR_CODES.RATE_LIMITED,
+        `${this.server.label}交易接口已限制请求频率，请在 ${retryAfter} 秒后重试`,
+        {
+          retryAfter,
+          retryAt: cooldownInfo?.retryAt || (this.now() + retryAfter * 1000),
+          localCooldown: true,
+          ...(cooldownInfo ? { rateLimitRules: cooldownInfo.rateLimitRules, rateLimitScope: cooldownInfo.rateLimitScope } : {})
+        }
+      )
+    }
+    if (this.maxAutoPaceWaitMs > 0 && waitMs > this.maxAutoPaceWaitMs) {
+      const retryAfter = Math.max(1, Math.ceil(waitMs / 1000))
+      throw new ChaosRecipeError(
+        CHAOS_ERROR_CODES.RATE_LIMITED,
+        `${this.server.label}市集请求频率受限，请在 ${retryAfter} 秒后重试`,
+        { retryAfter, retryAt: this.now() + retryAfter * 1000, localCooldown: true }
+      )
+    }
+  }
+
   async _querySingleBeast({ beast, league, accountName, chaosPerDivine, signal, onRateLimitWait } = {}) {
     const payload = buildBeastTradeQuery(beast, { serverId: this.server.id })
     const searchWait = this.tradeClient.getRecommendedDelayMs?.('search') || 0
+    this._assertAutoPaceWithinLimit('search', searchWait)
     if (searchWait > 950) {
       onRateLimitWait?.(Math.ceil(searchWait / 1000))
       await this.waitImpl(searchWait, signal)
@@ -816,6 +846,7 @@ export class BeastMarketService {
     }
 
     const fetchWait = this.tradeClient.getRecommendedDelayMs?.('fetch') || 0
+    this._assertAutoPaceWithinLimit('fetch', fetchWait)
     if (fetchWait > 450) {
       onRateLimitWait?.(Math.ceil(fetchWait / 1000))
       await this.waitImpl(fetchWait, signal)
@@ -1069,6 +1100,9 @@ export class BeastMarketService {
     const total = toQuery.length
     let completed = 0
     let checkedCount = 0
+    let rateLimited = false
+    let retryAfterSec = 0
+    let retryAtMs = 0
 
     try {
       for (let i = 0; i < toQuery.length; i += 1) {
@@ -1086,7 +1120,25 @@ export class BeastMarketService {
         })
 
         if (i > 0) {
-          const delayMs = Math.max(950, this.tradeClient.getRecommendedDelayMs?.('search') || 950)
+          const recommendedMs = this.tradeClient.getRecommendedDelayMs?.('search') || 0
+          const delayMs = Math.max(950, recommendedMs)
+          if (this.tradeClient.isRateLimited?.('search') || (this.maxAutoPaceWaitMs > 0 && recommendedMs > this.maxAutoPaceWaitMs)) {
+            retryAfterSec = Math.max(1, Math.ceil(delayMs / 1000))
+            const cooldownInfo = this.tradeClient.getRateLimitCooldownInfo?.('search')
+            retryAtMs = cooldownInfo?.retryAt || (this.now() + retryAfterSec * 1000)
+            rateLimited = true
+            errors[beast.id] = {
+              code: CHAOS_ERROR_CODES.RATE_LIMITED,
+              message: `${this.server.label}市集请求频率受限，请在 ${retryAfterSec} 秒后重试`,
+              details: {
+                retryAfter: retryAfterSec,
+                retryAt: retryAtMs,
+                localCooldown: true,
+                ...(cooldownInfo ? { rateLimitRules: cooldownInfo.rateLimitRules, rateLimitScope: cooldownInfo.rateLimitScope } : {})
+              }
+            }
+            break
+          }
           if (delayMs > 1200) {
             this.emitProgress({
               running: true,
@@ -1134,21 +1186,13 @@ export class BeastMarketService {
           ) {
             break
           }
+          // 遇任意 429 / RATE_LIMITED 立即中止当前批量循环，保留已核结果并返回倒计时，避免继续连打导致惩罚升级
           if (error?.code === CHAOS_ERROR_CODES.RATE_LIMITED) {
-            const retryAfter = Number(error?.details?.retryAfter) || 0
-            if (retryAfter > 0 && retryAfter <= 15) {
-              this.emitProgress({
-                running: true,
-                current: completed,
-                total,
-                currentId: beast.id,
-                currentTitle: displayTitle,
-                waitSeconds: retryAfter
-              })
-              await this.waitImpl(retryAfter * 1000 + 300, signal)
-            } else {
-              break
-            }
+            const rawRetry = Number(error?.details?.retryAfter) || Math.ceil((Number(this.tradeClient.getRecommendedDelayMs?.('search')) || 0) / 1000)
+            retryAfterSec = Math.max(1, Number.isFinite(rawRetry) && rawRetry > 0 ? Math.ceil(rawRetry) : 10)
+            retryAtMs = Number(error?.details?.retryAt) || (this.now() + retryAfterSec * 1000)
+            rateLimited = true
+            break
           }
         } finally {
           completed += 1
@@ -1177,6 +1221,9 @@ export class BeastMarketService {
       this.emitProgress({
         running: false,
         cancelled: signal.aborted,
+        rateLimited,
+        retryAfterSec,
+        retryAtMs,
         current: completed,
         total,
         waitSeconds: 0
@@ -1192,6 +1239,9 @@ export class BeastMarketService {
       cachedCount,
       failedCount: Object.keys(errors).length,
       cancelled: signal.aborted,
+      rateLimited,
+      retryAfterSec,
+      retryAtMs,
       results,
       errors
     }

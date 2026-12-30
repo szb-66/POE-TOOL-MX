@@ -517,6 +517,8 @@ export function waitWithAbort(ms, signal) {
   })
 }
 
+const DEFAULT_MAX_AUTO_PACE_WAIT_MS = 12_000
+
 export class ValuableBasesMarketPricer {
   constructor({
     client,
@@ -524,7 +526,8 @@ export class ValuableBasesMarketPricer {
     getAuthStatus = () => ({ authenticated: false, league: '', accountName: '' }),
     getLeague = null,
     getCatalog = () => null,
-    waitImpl = waitWithAbort
+    waitImpl = waitWithAbort,
+    maxAutoPaceWaitMs = DEFAULT_MAX_AUTO_PACE_WAIT_MS
   }) {
     this.client = client
     this.server = server
@@ -532,7 +535,33 @@ export class ValuableBasesMarketPricer {
     this.getLeague = getLeague
     this.getCatalog = getCatalog
     this.waitImpl = waitImpl
+    this.maxAutoPaceWaitMs = Math.max(0, Number(maxAutoPaceWaitMs) || 0)
     this.batchAbortController = null
+  }
+
+  _assertAutoPaceWithinLimit(group, waitMs) {
+    if (this.client?.isRateLimited?.(group)) {
+      const retryAfter = Math.max(1, Math.ceil(Math.max(1000, waitMs) / 1000))
+      const cooldownInfo = this.client?.getRateLimitCooldownInfo?.(group)
+      throw new ChaosRecipeError(
+        CHAOS_ERROR_CODES.RATE_LIMITED,
+        `${this.server.label}交易接口已限制请求频率，请在 ${retryAfter} 秒后重试`,
+        {
+          retryAfter,
+          retryAt: cooldownInfo?.retryAt || (Date.now() + retryAfter * 1000),
+          localCooldown: true,
+          ...(cooldownInfo ? { rateLimitRules: cooldownInfo.rateLimitRules, rateLimitScope: cooldownInfo.rateLimitScope } : {})
+        }
+      )
+    }
+    if (this.maxAutoPaceWaitMs > 0 && waitMs > this.maxAutoPaceWaitMs) {
+      const retryAfter = Math.max(1, Math.ceil(waitMs / 1000))
+      throw new ChaosRecipeError(
+        CHAOS_ERROR_CODES.RATE_LIMITED,
+        `${this.server.label}市集请求频率受限，请在 ${retryAfter} 秒后重试`,
+        { retryAfter, retryAt: Date.now() + retryAfter * 1000, localCooldown: true }
+      )
+    }
   }
 
   resolveLeagueAndAccount(options = {}) {
@@ -570,6 +599,7 @@ export class ValuableBasesMarketPricer {
     const { league, accountName } = this.resolveLeagueAndAccount({ league: explicitLeague })
 
     const searchWait = this.client.getRecommendedDelayMs?.('search') || 0
+    this._assertAutoPaceWithinLimit('search', searchWait)
     if (searchWait > 1200) {
       onRateLimitWait?.(Math.ceil(searchWait / 1000))
       await this.waitImpl(searchWait, signal)
@@ -612,6 +642,7 @@ export class ValuableBasesMarketPricer {
     }
 
     const fetchWait = this.client.getRecommendedDelayMs?.('fetch') || 0
+    this._assertAutoPaceWithinLimit('fetch', fetchWait)
     if (fetchWait > 450) {
       onRateLimitWait?.(Math.ceil(fetchWait / 1000))
       await this.waitImpl(fetchWait, signal)
@@ -692,6 +723,9 @@ export class ValuableBasesMarketPricer {
     const errors = {}
     const total = items.length
     let completed = 0
+    let rateLimited = false
+    let retryAfterSec = 0
+    let retryAtMs = 0
 
     try {
       for (let i = 0; i < items.length; i += 1) {
@@ -707,9 +741,27 @@ export class ValuableBasesMarketPricer {
           waitSeconds: 0
         })
 
-        // 串行队列安全间隔（遵循官方限流头）
+        // 串行队列安全间隔（遵循官方限流头；若已触发限流或长滑窗耗尽直接中止保护配额）
         if (i > 0) {
-          const delayMs = Math.max(950, this.client.getRecommendedDelayMs?.('search') || 950)
+          const recommendedMs = this.client.getRecommendedDelayMs?.('search') || 0
+          const delayMs = Math.max(950, recommendedMs)
+          if (this.client.isRateLimited?.('search') || (this.maxAutoPaceWaitMs > 0 && recommendedMs > this.maxAutoPaceWaitMs)) {
+            retryAfterSec = Math.max(1, Math.ceil(delayMs / 1000))
+            const cooldownInfo = this.client.getRateLimitCooldownInfo?.('search')
+            retryAtMs = cooldownInfo?.retryAt || (Date.now() + retryAfterSec * 1000)
+            rateLimited = true
+            errors[item.combo.id] = {
+              code: CHAOS_ERROR_CODES.RATE_LIMITED,
+              message: `${this.server.label}市集请求频率受限，请在 ${retryAfterSec} 秒后重试`,
+              details: {
+                retryAfter: retryAfterSec,
+                retryAt: retryAtMs,
+                localCooldown: true,
+                ...(cooldownInfo ? { rateLimitRules: cooldownInfo.rateLimitRules, rateLimitScope: cooldownInfo.rateLimitScope } : {})
+              }
+            }
+            break
+          }
           if (delayMs > 1200) {
             onProgress?.({
               running: true,
@@ -755,22 +807,13 @@ export class ValuableBasesMarketPricer {
           if (error?.code === CHAOS_ERROR_CODES.SESSION_EXPIRED || error?.code === CHAOS_ERROR_CODES.INVALID_REQUEST) {
             break
           }
-          // 遇到 429 限流时，如等待时间 <= 15s 自动等待后继续，否则停止后续项
+          // 遇任意 429 / RATE_LIMITED 立即中止当前批量循环，保留已核结果并返回倒计时，避免继续连打导致惩罚升级
           if (error?.code === CHAOS_ERROR_CODES.RATE_LIMITED) {
-            const retryAfter = Number(error?.details?.retryAfter) || 0
-            if (retryAfter > 0 && retryAfter <= 15) {
-              onProgress?.({
-                running: true,
-                current: completed,
-                total,
-                currentId: item.combo.id,
-                currentTitle: item.combo.title,
-                waitSeconds: retryAfter
-              })
-              await this.waitImpl(retryAfter * 1000 + 300, signal)
-            } else {
-              break
-            }
+            const rawRetry = Number(error?.details?.retryAfter) || Math.ceil((Number(this.client.getRecommendedDelayMs?.('search')) || 0) / 1000)
+            retryAfterSec = Math.max(1, Number.isFinite(rawRetry) && rawRetry > 0 ? Math.ceil(rawRetry) : 10)
+            retryAtMs = Number(error?.details?.retryAt) || (Date.now() + retryAfterSec * 1000)
+            rateLimited = true
+            break
           }
         } finally {
           completed += 1
@@ -795,6 +838,9 @@ export class ValuableBasesMarketPricer {
       onProgress?.({
         running: false,
         cancelled: signal.aborted,
+        rateLimited,
+        retryAfterSec,
+        retryAtMs,
         current: completed,
         total,
         waitSeconds: 0
@@ -806,7 +852,10 @@ export class ValuableBasesMarketPricer {
       errors,
       completed,
       total,
-      cancelled: signal.aborted
+      cancelled: signal.aborted,
+      rateLimited,
+      retryAfterSec,
+      retryAtMs
     }
   }
 }

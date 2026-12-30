@@ -10,7 +10,7 @@
  */
 
 import fs from 'node:fs'
-import { CHAOS_ERROR_CODES } from '../chaosRecipe/errors.js'
+import { CHAOS_ERROR_CODES, ChaosRecipeError } from '../chaosRecipe/errors.js'
 import { encodeTradeQueryId } from '../priceCheck/queryId.js'
 import { normalizeNameKey } from '../stashValuation/priceProvider.js'
 import { waitWithAbort } from '../valuableBases/marketPricing.js'
@@ -283,6 +283,7 @@ export class ChallengeMarketQueryService {
     shell = null,
     itemSourceCatalog = null,
     cacheTtlMs = CHALLENGE_MARKET_CACHE_TTL_MS,
+    maxAutoPaceWaitMs = 12_000,
     waitImpl = waitWithAbort,
     now = () => Date.now()
   } = {}) {
@@ -296,6 +297,7 @@ export class ChallengeMarketQueryService {
     this.shell = shell
     this._injectedItemSourceCatalog = itemSourceCatalog
     this.cacheTtlMs = Math.max(1000, Number(cacheTtlMs) || CHALLENGE_MARKET_CACHE_TTL_MS)
+    this.maxAutoPaceWaitMs = Math.max(0, Number(maxAutoPaceWaitMs) || 0)
     this.waitImpl = waitImpl
     this.now = now
 
@@ -1195,8 +1197,34 @@ export class ChallengeMarketQueryService {
       throw Object.assign(new Error('官方市集客户端未初始化'), { code: 'CLIENT_UNAVAILABLE' })
     }
 
+    const assertPaceWithinLimit = (group, delayMs) => {
+      if (this.tradeClient?.isRateLimited?.(group)) {
+        const retryAfter = Math.max(1, Math.ceil(Math.max(1000, delayMs) / 1000))
+        const cooldownInfo = this.tradeClient?.getRateLimitCooldownInfo?.(group)
+        throw new ChaosRecipeError(
+          CHAOS_ERROR_CODES.RATE_LIMITED,
+          `${this.getServerLabel()}官方市集请求限流，请在 ${retryAfter} 秒后重试`,
+          {
+            retryAfter,
+            retryAt: cooldownInfo?.retryAt || (this.now() + retryAfter * 1000),
+            localCooldown: true,
+            ...(cooldownInfo ? { rateLimitRules: cooldownInfo.rateLimitRules, rateLimitScope: cooldownInfo.rateLimitScope } : {})
+          }
+        )
+      }
+      if (this.maxAutoPaceWaitMs > 0 && delayMs > this.maxAutoPaceWaitMs) {
+        const retryAfter = Math.max(1, Math.ceil(delayMs / 1000))
+        throw new ChaosRecipeError(
+          CHAOS_ERROR_CODES.RATE_LIMITED,
+          `${this.getServerLabel()}官方市集请求频率受限，请在 ${retryAfter} 秒后重试`,
+          { retryAfter, retryAt: this.now() + retryAfter * 1000, localCooldown: true }
+        )
+      }
+    }
+
     const networkStepIndex = resumeStats ? resumeStats.fetchedCount : stepIndex
     const searchDelay = Math.max(0, Number(this.tradeClient.getRecommendedDelayMs?.('search')) || 0)
+    assertPaceWithinLimit('search', searchDelay)
     if (networkStepIndex > 0 && searchDelay > 0) {
       if (searchDelay > 1200) onRateLimitWait?.(Math.ceil(searchDelay / 1000))
       await this.waitImpl(searchDelay, signal)
@@ -1225,6 +1253,7 @@ export class ChallengeMarketQueryService {
       })
     } else {
       const fetchDelay = Math.max(0, Number(this.tradeClient.getRecommendedDelayMs?.('fetch')) || 0)
+      assertPaceWithinLimit('fetch', fetchDelay)
       if (fetchDelay > 0) {
         if (fetchDelay > 1200) onRateLimitWait?.(Math.ceil(fetchDelay / 1000))
         await this.waitImpl(fetchDelay, signal)

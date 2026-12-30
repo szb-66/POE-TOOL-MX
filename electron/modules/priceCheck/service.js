@@ -53,6 +53,8 @@ const HOTKEY_CAPTURE_TTL_MS = 3000
 const HOTKEY_CAPTURE_DEBOUNCE_MS = 150
 const DC_RATE_SUCCESS_TTL_MS = 15 * 60 * 1000
 const DC_RATE_FAILURE_COOLDOWN_MS = 60 * 1000
+const DC_RATE_TRADE_SAMPLE_FAILURE_COOLDOWN_MS = 10 * 60 * 1000
+const DC_RATE_SILENT_MAX_PACE_WAIT_MS = 12_000
 const SLOW_QUERY_THRESHOLD_MS = 5000
 const SLOW_QUERY_HINT_GENERIC = '官方市集当前响应较慢，可能处于高峰拥堵或受网络代理 / 加速器节点影响'
 
@@ -1293,6 +1295,7 @@ export class PriceCheckService {
     this.dcRatePending = null
     this.dcRateInFlight = new Map()
     this.dcRateFetchState = new Map()
+    this.dcRateTradeSampleFailedAt = new Map()
     this.autoDcRatesByLeague = new Map()
     this.sampledDcRates = new Map()
     this.loadSampledDcRates()
@@ -1310,6 +1313,17 @@ export class PriceCheckService {
     }
     this.overlay?.setOnClose?.(() => this.cancelActiveRequest())
     this.auth.registerCacheClearer?.(() => this.clear())
+    this.lastAuthAuthenticated = Boolean(this.auth?.getStatus?.()?.authenticated)
+    this.unsubscribeAuth = typeof this.auth?.subscribe === 'function'
+      ? this.auth.subscribe((status) => {
+          const nextAuthenticated = Boolean(status?.authenticated)
+          const wasAuthenticated = this.lastAuthAuthenticated
+          this.lastAuthAuthenticated = nextAuthenticated
+          if (!wasAuthenticated && nextAuthenticated && this.runtime.league) {
+            this.maybeTriggerBackgroundDcRefresh(this.runtime.league)
+          }
+        })
+      : null
   }
 
   setLocalPriceProvider({ catalogReader = null, warmCache = null } = {}) {
@@ -2224,6 +2238,7 @@ export class PriceCheckService {
   }
 
   updateRuntime(runtime = {}) {
+    const previousLeague = this.runtime.league
     const enabled = Boolean(runtime.enabled)
     const hasOptions = runtime.options && typeof runtime.options === 'object'
     const hasShortcut = Object.prototype.hasOwnProperty.call(runtime, 'shortcut')
@@ -2247,7 +2262,9 @@ export class PriceCheckService {
     }
     const nextLeague = this.runtime.league
     if (nextLeague) {
-      this.maybeTriggerBackgroundDcRefresh(nextLeague)
+      if (nextLeague !== previousLeague || !this.dcRateFetchState.has(this.dcRateKey(nextLeague))) {
+        this.maybeTriggerBackgroundDcRefresh(nextLeague)
+      }
       if (this.warmLocalPriceCache) {
         void Promise.resolve(this.warmLocalPriceCache(nextLeague)).catch(() => {})
       }
@@ -2439,9 +2456,6 @@ export class PriceCheckService {
 
   getStatus() {
     this.syncLocalizationRevision()
-    if (this.runtime.league) {
-      this.maybeTriggerBackgroundDcRefresh(this.runtime.league)
-    }
     return {
       enabled: this.runtime.enabled,
       league: this.runtime.league,
@@ -2559,21 +2573,13 @@ export class PriceCheckService {
   maybeTriggerBackgroundDcRefresh(league = this.runtime.league) {
     const targetLeague = String(league || this.runtime.league || '').trim()
     if (!targetLeague || typeof this.dcRateProvider !== 'function') return
-    const isolatedLeague = this.isIsolatedDcLeague(targetLeague)
-    if (isolatedLeague) {
-      if (!this.canSampleOfficialTradeDc()) return
-      const existing = this.sampledDcRates.get(targetLeague)
-      const state = this.dcRateFetchState.get(this.dcRateKey(targetLeague))
-      if (existing?.value > 0 && (!state || this.now() - state.fetchedAt < DC_RATE_SUCCESS_TTL_MS)) return
-      if (state?.failedAt && this.now() - state.failedAt < DC_RATE_FAILURE_COOLDOWN_MS) return
-      void this.refreshDcRate(targetLeague)
-      return
-    }
+    if (this.isIsolatedDcLeague(targetLeague)) return
     const state = this.dcRateFetchState.get(this.dcRateKey(targetLeague))
     const now = this.now()
     if (state?.fetchedAt && now - state.fetchedAt < DC_RATE_SUCCESS_TTL_MS) return
     if (state?.failedAt && now - state.failedAt < DC_RATE_FAILURE_COOLDOWN_MS) return
-    void this.refreshDcRate(targetLeague)
+    // 后台自动刷新关闭官方市集兜底采样，彻底杜绝 poe.ninja 不可达时静默消耗官方市集限流配额
+    void this.refreshDcRate(targetLeague, { allowTradeSampleFallback: false })
   }
 
   currentDcRate(league = this.runtime.league) {
@@ -2678,6 +2684,18 @@ export class PriceCheckService {
     const isolatedLeague = this.isIsolatedDcLeague(targetLeague)
     const hasAutoProvider = typeof this.dcRateProvider === 'function'
     const canFallbackSample = allowTradeSampleFallback && hasAutoProvider && Boolean(targetLeague) && this.canSampleOfficialTradeDc()
+    const isTradeSampleFallbackAllowedNow = () => {
+      if (!canFallbackSample) return false
+      if (this.client?.isRateLimited?.('search') || this.client?.isRateLimited?.('fetch')) return false
+      if (this.client?.isForegroundBusy?.()) return false
+      if (!force) {
+        const lastSampleFailedAt = this.dcRateTradeSampleFailedAt.get(key) || 0
+        if (lastSampleFailedAt > 0 && this.now() - lastSampleFailedAt < DC_RATE_TRADE_SAMPLE_FAILURE_COOLDOWN_MS) {
+          return false
+        }
+      }
+      return true
+    }
 
     if (this.dcRateInFlight.has(key)) {
       return this.dcRateInFlight.get(key)
@@ -2695,9 +2713,9 @@ export class PriceCheckService {
     }
 
     // 国服隔离赛季（永久 / 专家 / 无情 / 独狼）：严禁调用挑战赛季价格库，也不污染挑战赛季冷却；
-    // 仅在已登录且允许兜底采样时静默尝试本服官方市集自动采样。
+    // 仅在显式允许兜底采样、未限流且前台空闲时轻采样。
     if (isolatedLeague) {
-      if (!canFallbackSample) {
+      if (!isTradeSampleFallbackAllowedNow()) {
         return this.currentDcRate(targetLeague)
       }
       const task = (async () => {
@@ -2705,12 +2723,16 @@ export class PriceCheckService {
           const sampled = await this.sampleLeagueDcRate({ league: targetLeague, silent: true })
           const completedAt = this.now()
           if (sampled?.dcRate?.value > 0) {
+            this.dcRateTradeSampleFailedAt.delete(key)
             this.dcRateFetchState.set(key, { fetchedAt: completedAt, failedAt: 0 })
           } else {
+            this.dcRateTradeSampleFailedAt.set(key, completedAt)
             this.dcRateFetchState.set(key, { fetchedAt: 0, failedAt: completedAt })
           }
         } catch {
-          this.dcRateFetchState.set(key, { fetchedAt: 0, failedAt: this.now() })
+          const failedAt = this.now()
+          this.dcRateTradeSampleFailedAt.set(key, failedAt)
+          this.dcRateFetchState.set(key, { fetchedAt: 0, failedAt })
         }
         return this.currentDcRate(targetLeague)
       })().finally(() => {
@@ -2750,6 +2772,7 @@ export class PriceCheckService {
             this.persistSampledDcRates()
           }
           this.dcRateAttemptedAt = startedAt
+          this.dcRateTradeSampleFailedAt.delete(key)
           this.dcRateFetchState.set(key, { fetchedAt: this.now(), failedAt: 0 })
           resolved = true
         }
@@ -2757,14 +2780,18 @@ export class PriceCheckService {
         // 静默容错：自动行情源异常时自动进入市集采样兜底或沿用缓存
       }
 
-      if (!resolved && canFallbackSample) {
+      if (!resolved && isTradeSampleFallbackAllowedNow()) {
         try {
           const sampled = await this.sampleLeagueDcRate({ league: targetLeague, silent: true })
           if (sampled?.dcRate?.value > 0) {
+            this.dcRateTradeSampleFailedAt.delete(key)
             this.dcRateFetchState.set(key, { fetchedAt: this.now(), failedAt: 0 })
             resolved = true
+          } else {
+            this.dcRateTradeSampleFailedAt.set(key, this.now())
           }
         } catch {
+          this.dcRateTradeSampleFailedAt.set(key, this.now())
           // 静默容错
         }
       }
@@ -2845,16 +2872,21 @@ export class PriceCheckService {
     const fetchExchangeEntries = async (statusOption) => {
       if (!supportsExchange) return []
       const searchWait = this.client.getRecommendedDelayMs?.('search') || 0
+      if (silent && searchWait > DC_RATE_SILENT_MAX_PACE_WAIT_MS) return []
       if (searchWait > 1200) {
         await this.distributionWait(searchWait)
       }
-      const res = await this.client.exchange(targetLeague, buildExchangeQuery(statusOption))
+      const reqOpts = silent ? { background: true } : undefined
+      const res = reqOpts
+        ? await this.client.exchange(targetLeague, buildExchangeQuery(statusOption), reqOpts)
+        : await this.client.exchange(targetLeague, buildExchangeQuery(statusOption))
       if (res?.result && !Array.isArray(res.result) && typeof res.result === 'object') {
         const values = Object.values(res.result).filter((entry) => entry && typeof entry === 'object')
         if (values.length > 0 && values.some((entry) => entry.listing)) {
           return values.slice(0, 20)
         }
       }
+      if (silent) return []
       const ids = resultIds(res).slice(0, 20)
       if (!ids.length || typeof this.client?.fetch !== 'function') return []
       const entries = []
@@ -2876,17 +2908,24 @@ export class PriceCheckService {
     const fetchSamplesForStatus = async (statusOption) => {
       if (!supportsSearch) return []
       const searchWait = this.client.getRecommendedDelayMs?.('search') || 0
+      if (silent && searchWait > DC_RATE_SILENT_MAX_PACE_WAIT_MS) return []
       if (searchWait > 1200) {
         await this.distributionWait(searchWait)
       }
-      const search = await this.client.search(targetLeague, buildSearchQuery(statusOption))
-      const ids = resultIds(search).slice(0, 20)
+      const reqOpts = silent ? { background: true } : undefined
+      const search = reqOpts
+        ? await this.client.search(targetLeague, buildSearchQuery(statusOption), reqOpts)
+        : await this.client.search(targetLeague, buildSearchQuery(statusOption))
+      const ids = resultIds(search).slice(0, silent ? 10 : 20)
       if (!ids.length) return []
       const entries = []
       const firstBatch = ids.slice(0, 10)
       const firstWait = this.client.getRecommendedDelayMs?.('fetch') || 0
+      if (silent && firstWait > DC_RATE_SILENT_MAX_PACE_WAIT_MS) return []
       if (firstWait > 450) await this.distributionWait(firstWait)
-      const firstFetched = await this.client.fetch(search.id, firstBatch)
+      const firstFetched = reqOpts
+        ? await this.client.fetch(search.id, firstBatch, reqOpts)
+        : await this.client.fetch(search.id, firstBatch)
       entries.push(...(firstFetched?.result || []).filter(Boolean))
 
       const secondBatch = ids.slice(10, 20)
@@ -2900,6 +2939,9 @@ export class PriceCheckService {
     }
 
     const task = (async () => {
+      if (silent && (this.client?.isRateLimited?.('search') || this.client?.isRateLimited?.('fetch') || this.client?.isForegroundBusy?.())) {
+        return null
+      }
       const accountName = String(authStatus.accountName || '')
       let usedOfflineFallback = false
       let computed = null
@@ -2910,7 +2952,7 @@ export class PriceCheckService {
         try {
           const exchangeEntries = await fetchExchangeEntries('online')
           computed = computeRobustDcSampleRate(exchangeEntries, accountName)
-          if (!computed || computed.rawSampleCount < 3) {
+          if (!silent && (!computed || computed.rawSampleCount < 3)) {
             usedOfflineFallback = true
             const offlineExchangeEntries = await fetchExchangeEntries('any')
             const offlineComputed = computeRobustDcSampleRate(offlineExchangeEntries, accountName)
@@ -2925,8 +2967,8 @@ export class PriceCheckService {
         }
       }
 
-      // 2. 兜底普通市集搜索 /api/trade/search/{league}
-      if (!lastFatalError && supportsSearch && (!computed || computed.rawSampleCount < 3)) {
+      // 2. 兜底普通市集搜索 /api/trade/search/{league}（静默模式仅在不支持 exchange 时轻查 1 次，避免连发 12 请求风暴）
+      if (!lastFatalError && supportsSearch && (!silent || !supportsExchange) && (!computed || computed.rawSampleCount < 3)) {
         try {
           const searchEntries = await fetchSamplesForStatus('available')
           const searchComputed = computeRobustDcSampleRate(searchEntries, accountName)
@@ -2934,7 +2976,7 @@ export class PriceCheckService {
             computed = searchComputed
             usedOfflineFallback = false
           }
-          if (!computed || computed.rawSampleCount < 3) {
+          if (!silent && (!computed || computed.rawSampleCount < 3)) {
             usedOfflineFallback = true
             const fallbackEntries = await fetchSamplesForStatus('any')
             const fallbackComputed = computeRobustDcSampleRate(fallbackEntries, accountName)
@@ -4154,6 +4196,7 @@ export class PriceCheckService {
     const stopForFetchRateLimit = (recommendedDelay, fetchRateLimited) => {
       const retryAfter = recommendedDelay > 0 ? Math.max(1, Math.ceil(recommendedDelay / 1000)) : null
       const serverLabel = this.client.server?.label || '国服'
+      const cooldownInfo = fetchRateLimited ? this.client.getRateLimitCooldownInfo?.('fetch') : null
       const rateLimitError = new ChaosRecipeError(
         CHAOS_ERROR_CODES.RATE_LIMITED,
         retryAfter != null
@@ -4162,6 +4205,7 @@ export class PriceCheckService {
         {
           ...(retryAfter != null ? { retryAfter, retryAt: this.now() + recommendedDelay } : {}),
           localCooldown: true,
+          ...(cooldownInfo ? { rateLimitRules: cooldownInfo.rateLimitRules, rateLimitScope: cooldownInfo.rateLimitScope } : {}),
           ...(fetchRateLimited ? {} : { highWatermark: true })
         }
       )
