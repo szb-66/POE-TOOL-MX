@@ -317,8 +317,8 @@ test('国服单条核价、30分钟实价缓存优先、过期失效与匿名众
   assert.equal(check1.quote.chaosValue, 155)
   assert.equal(check1.quote.fromCache, false)
   assert.equal(reportedObservations.length, 1)
-  assert.equal(reportedObservations[0].candidate.itemKey, 'exact:invitation:黑羽之莫丽根')
-  assert.equal(reportedObservations[0].candidate.category, 'invitation')
+  assert.equal(reportedObservations[0].candidate.itemKey, 'exact:beast:黑羽之莫丽根')
+  assert.equal(reportedObservations[0].candidate.category, 'beast')
 
   // 30 分钟内再查命中本地实价缓存，且 snapshot 中实价覆盖众包旧价（155 覆盖 100）
   const check2 = await service.checkBeastPrice({ beastId: 'Black_Mórrigan', league: 'S31赛季' })
@@ -336,6 +336,125 @@ test('国服单条核价、30分钟实价缓存优先、过期失效与匿名众
   const morriganExpired = snapExpired.items.find((i) => i.id === 'Black_Mórrigan')
   assert.equal(morriganExpired.chaosValue, 100)
   assert.equal(morriganExpired.priceSource, 'crowdsourced')
+})
+
+test('matchCnSnapshotBeastPrice: 同时兼容派单键 beast:<slug>、新键 exact:beast:<中文名> 与旧键 exact:invitation:<中文名> 并严守优先级', () => {
+  const morrigan = findBeastCatalogEntry('Black_Mórrigan')
+  const matron = findBeastCatalogEntry('Wild_Bristle_Matron')
+  const croaker = findBeastCatalogEntry('Craicic_Croaker')
+  const vulture = findBeastCatalogEntry('Vivid_Vulture')
+
+  const snapshot = {
+    schemaVersion: 1,
+    generatedAt: '2026-12-30T09:00:00Z',
+    crowdsourcedByKeyByLeague: {
+      'S31赛季': {
+        'beast:Black_Mórrigan': {
+          itemKey: 'beast:Black_Mórrigan',
+          kind: 'beast',
+          category: 'beast',
+          nameZh: '黑羽之莫丽根',
+          nameEn: 'Black Mórrigan',
+          chaosValue: 350,
+          sellerCount: 16,
+          reporterCount: 5,
+          confidence: 'crowdsourced',
+          updatedAt: '2026-12-30T08:50:00Z'
+        },
+        'exact:beast:黑羽之莫丽根': {
+          itemKey: 'exact:beast:黑羽之莫丽根',
+          kind: 'exact',
+          category: 'beast',
+          nameZh: '黑羽之莫丽根',
+          nameEn: 'Black Mórrigan',
+          chaosValue: 310,
+          sellerCount: 10,
+          reporterCount: 3,
+          confidence: 'crowdsourced',
+          updatedAt: '2026-12-30T08:40:00Z'
+        },
+        'exact:invitation:黑羽之莫丽根': {
+          itemKey: 'exact:invitation:黑羽之莫丽根',
+          kind: 'exact',
+          category: 'invitation',
+          nameZh: '黑羽之莫丽根',
+          nameEn: 'Black Mórrigan',
+          chaosValue: 260,
+          sellerCount: 8,
+          reporterCount: 2,
+          confidence: 'crowdsourced',
+          updatedAt: '2026-12-30T08:30:00Z'
+        },
+        // 仅存在新键与旧键：新键 exact:beast:* 必须优先于旧键 exact:invitation:*
+        'exact:invitation:荒野母兽': {
+          itemKey: 'exact:invitation:荒野母兽',
+          kind: 'exact',
+          category: 'invitation',
+          nameZh: '荒野母兽',
+          nameEn: 'Wild Bristle Matron',
+          chaosValue: 160,
+          sellerCount: 9,
+          reporterCount: 2,
+          confidence: 'crowdsourced'
+        },
+        'exact:beast:荒野母兽': {
+          itemKey: 'exact:beast:荒野母兽',
+          kind: 'exact',
+          category: 'beast',
+          nameZh: '荒野母兽',
+          nameEn: 'Wild Bristle Matron',
+          chaosValue: 205,
+          sellerCount: 14,
+          reporterCount: 4,
+          confidence: 'crowdsourced'
+        }
+      }
+    },
+    itemsByLeague: {
+      'S31赛季': {
+        entries: [
+          // itemsByLeague 中旧键排在新键前面，验证依然优先命中新键 exact:beast:*
+          {
+            key: 'exact:invitation:深海鸣蛙',
+            kind: 'exact',
+            category: 'invitation',
+            name: '深海鸣蛙',
+            baseType: '深海鸣蛙',
+            chaos: 110,
+            samples: 8,
+            reporters: 2
+          },
+          {
+            key: 'exact:beast:深海鸣蛙',
+            kind: 'exact',
+            category: 'beast',
+            name: '深海鸣蛙',
+            baseType: '深海鸣蛙',
+            chaos: 145,
+            samples: 12,
+            reporters: 4
+          },
+          // 仅有旧键时平滑兼容零断裂
+          {
+            key: 'exact:invitation:活性匿者',
+            kind: 'exact',
+            category: 'invitation',
+            name: '活性匿者',
+            baseType: '活性匿者',
+            chaos: 88,
+            samples: 7,
+            reporters: 3
+          }
+        ]
+      }
+    }
+  }
+  const catalog = buildCnPriceCatalogFromSnapshot(snapshot, { league: 'S31赛季' })
+
+  assert.equal(matchCnSnapshotBeastPrice(morrigan, { snapshot, catalog, league: 'S31赛季' })?.chaosValue, 350, '派单键 beast:<slug> 优先级最高')
+  assert.equal(matchCnSnapshotBeastPrice(matron, { snapshot, catalog, league: 'S31赛季' })?.chaosValue, 205, '新键 exact:beast:<中文名> 应优先于旧键 exact:invitation:<中文名>')
+  assert.equal(matchCnSnapshotBeastPrice(croaker, { snapshot, catalog, league: 'S31赛季' })?.chaosValue, 145, 'itemsByLeague 中新键 exact:beast:<中文名> 应优先于旧键')
+  assert.equal(matchCnSnapshotBeastPrice(vulture, { snapshot, catalog, league: 'S31赛季' })?.chaosValue, 88, '仅有旧键 exact:invitation:<中文名> 时必须平滑兼容读取')
 })
 
 test('批量补齐热门缺价支持跳过已有价格、推送进度与中途取消', async () => {

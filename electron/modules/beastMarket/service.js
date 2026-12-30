@@ -94,6 +94,8 @@ function buildBeastCrowdsourcedKeys(beast) {
     idLower ? `beast:${idLower}` : '',
     cnKey ? `beast:${cnKey}` : '',
     enKey ? `beast:${enKey}` : '',
+    cnKey ? `exact:beast:${cnKey}` : '',
+    enKey ? `exact:beast:${enKey}` : '',
     cnKey ? `exact:invitation:${cnKey}` : '',
     enKey ? `exact:invitation:${enKey}` : '',
     cnKey ? `exact:other:${cnKey}` : '',
@@ -241,26 +243,34 @@ export function matchCnSnapshotBeastPrice(beast, { snapshot = null, catalog = nu
     }
   }
 
-  // 2) 兼容既有 snapshot.itemsByLeague 众包层
+  // 2) 兼容既有 snapshot.itemsByLeague 众包层（按派单键 > 新键 exact:beast:* > 旧键 exact:invitation:* > 名称兜底的优先级匹配）
   const leagueBucket = findLeagueBucket(snapshot?.itemsByLeague, league)
   if (leagueBucket) {
     const rawEntries = Array.isArray(leagueBucket.entries)
       ? leagueBucket.entries
       : (Array.isArray(leagueBucket) ? leagueBucket : [])
-    const candidateSet = new Set(candidateKeys.map((k) => k.toLowerCase()))
+    const byKeyLower = new Map()
     for (const raw of rawEntries) {
       if (!raw || typeof raw !== 'object') continue
       const rawKey = String(raw.key || raw.itemKey || '').trim().toLowerCase()
+      if (rawKey && !byKeyLower.has(rawKey)) byKeyLower.set(rawKey, raw)
+    }
+    for (const key of candidateKeys) {
+      const hit = byKeyLower.get(key.toLowerCase())
+      const formatted = formatCnCrowdsourcedEntry(hit, { fallbackUpdatedAt: snapshotUpdatedAt })
+      if (formatted) return formatted
+    }
+    for (const raw of rawEntries) {
+      if (!raw || typeof raw !== 'object') continue
       const kind = String(raw.kind || '').trim().toLowerCase()
       const nameKey = normalizeNameKey(raw.name || raw.nameZh)
       const baseKey = normalizeNameKey(raw.baseType)
       const enNameKey = normalizeNameKey(raw.nameEn)
-      const keyMatched = Boolean(rawKey && candidateSet.has(rawKey))
       const nameMatched = (!kind || kind === 'exact' || kind === 'beast') && (
         (cnKey && (nameKey === cnKey || baseKey === cnKey))
         || (enKey && (enNameKey === enKey || nameKey === enKey))
       )
-      if (keyMatched || nameMatched) {
+      if (nameMatched) {
         const formatted = formatCnCrowdsourcedEntry(raw, { fallbackUpdatedAt: snapshotUpdatedAt })
         if (formatted) return formatted
       }
@@ -835,7 +845,7 @@ export class BeastMarketService {
       )
     }
 
-    // 国服本服核价成功后匿名回传众包库反哺全服（沿用既有 exact:invitation:<中文名> 口径，≥3 独立卖家）
+    // 国服本服核价成功后匿名回传众包库反哺全服（使用标准 exact:beast:<中文名> 口径，≥3 独立卖家）
     if (this.server.id === 'cn' && this.observationReporter) {
       try {
         const dcRate = chaosPerDivine > 0 ? { value: chaosPerDivine, source: 'cn-price-db' } : null
@@ -844,7 +854,7 @@ export class BeastMarketService {
           const candidate = {
             league,
             kind: 'exact',
-            category: 'invitation',
+            category: 'beast',
             name: beast.cnName,
             baseType: beast.cnName,
             links: 0,

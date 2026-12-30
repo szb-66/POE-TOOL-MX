@@ -40,7 +40,7 @@ const CN_ORDERBOOK_RISK_SEVERITY = Object.freeze({
 })
 
 const EXCHANGE_EXCLUDED_NAMES = new Set(['chaos orb', 'divine orb', '混沌石', '神圣石'])
-const NON_EXCHANGE_CATEGORIES = new Set(['unique', 'gem', 'map', 'cluster', 'invitation', 'unpriced'])
+const NON_EXCHANGE_CATEGORIES = new Set(['unique', 'gem', 'map', 'cluster', 'invitation', 'beast', 'unpriced'])
 
 function safeFinite(value, fallback = 0) {
   const num = Number(value)

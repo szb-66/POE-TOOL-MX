@@ -13,25 +13,44 @@ const MAX_BODY_BYTES = 32 * 1024
 const MIN_DISTINCT_SELLERS = 3
 
 const ALLOWED_KINDS = new Set(['unique', 'unique_map', 'divination_card', 'map', 'gem', 'exact'])
-const ALLOWED_CATEGORIES = new Set([
-  'unique', 'divination', 'map', 'gem', 'fragment', 'scarab', 'currency', 'invitation', 'seasonal', 'other'
+export const ALLOWED_CATEGORIES = new Set([
+  'currency',
+  'fragment',
+  'invitation',
+  'scarab',
+  'divination',
+  'essence',
+  'fossil',
+  'oil',
+  'catalyst',
+  'delirium',
+  'seasonal',
+  'unique',
+  'gem',
+  'map',
+  'beast',
+  'other'
 ])
 
-// 高方差随机词缀暗金（如守望之眼、禁断火/肉、无所遁形、崇高愿景、命运的拘束、意义的光辉、再造恶意等）仅标记 low_confidence: true
+// 高方差随机词缀暗金（已鉴定形态词缀组合价差可达百倍，严格禁止通过被动查价上报污染榜单；未鉴定盲盒仍走主动派单 unid:* / special:*）
 export const HIGH_VARIANCE_UNIQUE_NAMES = new Set([
   '守望之眼',
   '守望者之眼',
+  '看守之眼',
   'watcher\'s eye',
   '禁断之火',
   '禁忌烈焰',
   '禁忌火焰',
+  '禁忌之火',
   'forbidden flame',
   '禁断之肉',
   '禁忌血肉',
+  '禁忌之肉',
   'forbidden flesh',
   '无所遁形',
   '不可能的逃脱',
   '逃脱不能',
+  '无路可逃',
   'impossible escape',
   '崇高愿景',
   'sublime vision',
@@ -42,32 +61,104 @@ export const HIGH_VARIANCE_UNIQUE_NAMES = new Set([
   '再造恶意',
   'reclaimed malevolence',
   '禁断的军帽',
+  '禁断的军帽【仿品】',
   'forbidden shako',
+  'replica forbidden shako',
   '君主之肤',
   'skin of the lords',
   '巨光谱',
+  '聚光之石',
   'grand spectrum',
   '先祖之声',
+  '天神之音',
   'voices',
   '妄想症',
   'megalomaniac',
   '分裂个性',
+  '人格分裂',
   'split personality',
+  '永恒珠宝',
+  'timeless jewel',
   '光彩夺目',
   'glorious vanity',
   '残酷的纪律',
+  '残酷的约束',
   'brutal restraint',
   '致命的骄傲',
   'lethal pride',
   '优雅的狂妄',
   'elegant hubris',
   '好战的信仰',
+  '激进的信仰',
   'militant faith',
+  '英勇悲剧',
+  'heroic tragedy',
   '帝王的纯熟',
+  'emperor\'s mastery',
   '那便是答案',
+  '被夺之物',
+  '剥夺之念',
   'that which was taken',
   '希望之线',
-  'thread of hope'
+  'thread of hope',
+  '恐惧之平衡',
+  '恐怖平衡',
+  'the balance of terror',
+  '先驱的纹章',
+  '先驱者徽记',
+  'precursor\'s emblem',
+  '浮华',
+  '璀璨之珠',
+  'the adorned',
+  '普兰德斯契约',
+  'the perandus pact',
+  '赌神芬多',
+  'ventor\'s gamble',
+  '悖论',
+  '悖论【仿品】',
+  'paradoxica',
+  'replica paradoxica'
+])
+
+const FORBIDDEN_OFFICIAL_CATEGORIES = new Set([
+  'chart',
+  'logbook',
+  'viscera',
+  'jewel.cluster',
+  'sanctum.relic',
+  'sanctum.research',
+  'idol',
+  'graft',
+  'enshrouded',
+  'leaguestone',
+  'currency.heistobjective'
+])
+
+const ALLOWED_EXACT_OFFICIAL_CATEGORIES = new Set([
+  'map.fragment',
+  'map.breachstone',
+  'map.invitation',
+  'map.scarab',
+  'monster.beast',
+  'currency',
+  'currency.incubator',
+  'currency.resonator',
+  'currency.piece',
+  'currency.fossil',
+  'currency.essence',
+  'currency.oil',
+  'currency.catalyst',
+  'currency.delirium',
+  'currency.omen',
+  'currency.tattoo',
+  'essence',
+  'fossil',
+  'oil',
+  'catalyst',
+  'delirium',
+  'memoryline',
+  'corpse',
+  'wombgift'
 ])
 
 const FORBIDDEN_TRUE_STATE_KEYS = [
@@ -94,6 +185,7 @@ export function isHighVarianceUnique(name = '', baseType = '') {
   const nameKey = normKey(name)
   const baseKey = normKey(baseType)
   if (nameKey && HIGH_VARIANCE_UNIQUE_NAMES.has(nameKey)) return true
+  if (nameKey.includes('永恒珠宝') || nameKey.includes('timeless jewel')) return true
   if (baseKey.includes('星团珠宝') || baseKey.includes('cluster jewel')) return true
   if (baseKey.includes('永恒珠宝') || baseKey.includes('timeless jewel')) return true
   return false
@@ -234,11 +326,50 @@ export function computeObservationPriceStats(rawEntries = [], {
   }
 }
 
-function mapExactOfficialCategory(officialCategory) {
-  if (officialCategory === 'map.fragment' || officialCategory === 'map.breachstone') return 'fragment'
-  if (officialCategory === 'map.scarab') return 'scarab'
-  if (officialCategory === 'map.invitation' || officialCategory === 'monster.beast') return 'invitation'
-  if (officialCategory === 'currency') return 'currency'
+function mapCurrencySubtypeByName(identityType = '') {
+  const name = normKey(identityType)
+  if (!name) return 'currency'
+  if (name.includes('催化剂') || name.endsWith('catalyst')) return 'catalyst'
+  if (name.includes('精华') || name.includes('精髓') || name.includes('essence of')) return 'essence'
+  if (name.includes('化石') || name.includes('共振器') || name.includes('fossil') || name.includes('resonator')) return 'fossil'
+  if (name.includes('圣油') || name.endsWith(' oil') || name.includes('oil extractor')) return 'oil'
+  if (name.includes('雾魇宝珠') || name.includes('delirium orb')) return 'delirium'
+  if (
+    name.includes('孕育石') || name.includes('培育器') || name.includes('incubator') ||
+    name.includes('丝线') || name.includes('星盘') || name.includes('纹身') || name.includes('文身') ||
+    name.includes('符文嵌板') || name.includes('符文之结') || name.includes('预兆') ||
+    name.includes('余烬') || name.includes('命能') ||
+    name.includes('thread') || name.includes('astrolabe') || name.includes('tattoo') ||
+    name.includes('omen') || name.includes('runegraft') || name.includes('allflame') || name.includes('lifeforce')
+  ) {
+    return 'seasonal'
+  }
+  return 'currency'
+}
+
+export function mapExactOfficialCategory(officialCategory, identityType = '') {
+  const cat = normKey(officialCategory)
+  if (cat === 'map.fragment' || cat === 'map.breachstone') return 'fragment'
+  if (cat === 'map.scarab') return 'scarab'
+  if (cat === 'map.invitation') return 'invitation'
+  if (cat === 'monster.beast') return 'beast'
+  if (cat === 'currency.resonator' || cat === 'currency.fossil' || cat === 'fossil') return 'fossil'
+  if (cat === 'currency.essence' || cat === 'essence') return 'essence'
+  if (cat === 'currency.oil' || cat === 'oil') return 'oil'
+  if (cat === 'currency.catalyst' || cat === 'catalyst') return 'catalyst'
+  if (cat === 'currency.delirium' || cat === 'delirium') return 'delirium'
+  if (
+    cat === 'currency.incubator' ||
+    cat === 'currency.omen' ||
+    cat === 'currency.tattoo' ||
+    cat === 'memoryline' ||
+    cat === 'corpse' ||
+    cat === 'wombgift'
+  ) {
+    return 'seasonal'
+  }
+  if (cat === 'currency.piece') return 'currency'
+  if (cat === 'currency') return mapCurrencySubtypeByName(identityType)
   return 'other'
 }
 
@@ -281,7 +412,7 @@ export function evaluateStandardObservationCandidate({
   const facts = model.facts || {}
   if (
     facts.mirrored || facts.split || facts.fractured || facts.mutated || facts.vestigial ||
-    facts.synthesised || facts.searing || facts.tangled
+    facts.synthesised || facts.searing || facts.tangled || facts.crafted || facts.veiled
   ) {
     return null
   }
@@ -294,19 +425,27 @@ export function evaluateStandardObservationCandidate({
   const enabledPropIds = new Set(enabledProps.map((p) => String(p.id || '')))
   const rarity = String(model.item.rarity || '').replace(/\s/g, '')
   const officialCategory = String(model.identity.category || '').trim()
+  const officialCategoryLower = officialCategory.toLowerCase()
   const identityName = String(model.identity.name || '').trim()
   const identityType = String(model.identity.type || '').trim()
   const discriminator = String(model.identity.discriminator || '').trim()
 
-  if (discriminator === 'mercenary_warrant' || officialCategory === 'chart' || officialCategory === 'logbook' || officialCategory === 'viscera') {
+  if (
+    discriminator === 'mercenary_warrant' ||
+    FORBIDDEN_OFFICIAL_CATEGORIES.has(officialCategoryLower) ||
+    officialCategoryLower.startsWith('heistequipment.') ||
+    officialCategoryLower.startsWith('heistmission.')
+  ) {
     return null
   }
 
   // 第 2 层：标准品类白名单与属性白名单
-  // 1) 唯一暗金（非地图）
-  if (rarity === '传奇' && officialCategory !== 'map') {
+  // 1) 唯一暗金（非地图、非标准 exact 品类如传奇已捕获野兽 monster.beast）
+  if (rarity === '传奇' && officialCategory !== 'map' && !ALLOWED_EXACT_OFFICIAL_CATEGORIES.has(officialCategoryLower)) {
     if (!identityName || !identityType) return null
-    if (stateFilters.corrupted === 'true') return null
+    // 已鉴定高方差随机词缀暗金（守望之眼、禁断火/肉、无所遁形、希望之线等）严格拦截，禁止被动查价上报污染标准物价榜
+    if (isHighVarianceUnique(identityName, identityType)) return null
+    if (facts.corrupted === true || stateFilters.corrupted === 'true') return null
     for (const id of enabledPropIds) {
       if (id !== 'socket.links') return null
     }
@@ -325,7 +464,7 @@ export function evaluateStandardObservationCandidate({
       corrupted: false,
       mapTier: null,
       blightType: null,
-      lowConfidence: isHighVarianceUnique(identityName, identityType)
+      lowConfidence: false
     }
     return { ...meta, league: targetLeague, itemKey: buildStandardItemKey(meta) }
   }
@@ -333,7 +472,7 @@ export function evaluateStandardObservationCandidate({
   // 2) 传奇地图（支持 3.30 无阶级传奇图如脑层 Cortex，也保留带阶传奇图未勾选 map.tier 的防串阶拦截）
   if (rarity === '传奇' && officialCategory === 'map') {
     if (!identityName) return null
-    if (stateFilters.corrupted === 'true') return null
+    if (facts.corrupted === true || stateFilters.corrupted === 'true') return null
     for (const id of enabledPropIds) {
       if (id !== 'map.tier') return null
     }
@@ -390,7 +529,7 @@ export function evaluateStandardObservationCandidate({
   // 4) 常规 / 菌潮 / 3.30 无阶级梦魇地图（T17）
   if (officialCategory === 'map' && rarity !== '传奇') {
     if (!identityType || identityType === '地图' || identityType === 'Map') return null
-    if (stateFilters.corrupted === 'true') return null
+    if (facts.corrupted === true || stateFilters.corrupted === 'true') return null
     for (const id of enabledPropIds) {
       if (id !== 'map.tier') return null
     }
@@ -472,10 +611,11 @@ export function evaluateStandardObservationCandidate({
     return { ...meta, league: targetLeague, itemKey: buildStandardItemKey(meta) }
   }
 
-  // 6) 固定门票 / 碎片 / 邀请 / 圣甲虫 / 通货 / 野兽
-  if (['map.fragment', 'map.breachstone', 'map.invitation', 'map.scarab', 'currency', 'monster.beast'].includes(officialCategory)) {
+  // 6) 固定门票 / 碎片 / 邀请 / 圣甲虫 / 通货与细分耗材 / 封印野兽 / 赛季标准品（孕育石、共振器、传奇碎片、回忆、灵柩、孕育赠礼）
+  if (ALLOWED_EXACT_OFFICIAL_CATEGORIES.has(officialCategoryLower)) {
     if (!identityType || enabledPropIds.size > 0) return null
-    const category = mapExactOfficialCategory(officialCategory)
+    if (facts.corrupted === true || stateFilters.corrupted === 'true') return null
+    const category = mapExactOfficialCategory(officialCategoryLower, identityType)
     const meta = {
       kind: 'exact',
       category,
@@ -651,6 +791,7 @@ export class CnPriceObservationReporter {
     dcRate = null
   } = {}) {
     if (!this.isEnabled() || serverMode !== 'cn' || !candidate) return false
+    if (candidate.kind === 'unique' && isHighVarianceUnique(candidate.name, candidate.baseType)) return false
     if (Number(total) > 0 && Number(total) < MIN_DISTINCT_SELLERS) return false
     const targetLeague = String(league || candidate.league || '').trim()
     if (!targetLeague) return false

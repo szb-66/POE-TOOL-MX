@@ -20,12 +20,14 @@ import {
   isChallengeCurrencyIsolatedLeague
 } from '../electron/modules/cnPriceDb/cnPriceDbProvider.js'
 import {
+  ALLOWED_CATEGORIES,
   CnPriceObservationReporter,
   HIGH_VARIANCE_UNIQUE_NAMES,
   buildStandardItemKey,
   computeObservationPriceStats,
   evaluateStandardObservationCandidate,
   isHighVarianceUnique,
+  mapExactOfficialCategory,
   normalizeBlightType
 } from '../electron/modules/cnPriceDb/observationReporter.js'
 import { PriceCheckService } from '../electron/modules/priceCheck/service.js'
@@ -473,7 +475,7 @@ test('匿名查价观测上报器：三层纯净度门禁、分布升级防重�
     effectiveQuery: {}, options: { currency: 'any', status: 'available' }
   }), null)
 
-  // 4. 高方差暗金标记 low_confidence: true
+  // 4. 已鉴定高方差暗金严格拦截，禁止被动查价上报污染标准物价榜
   const watchersEye = evaluateStandardObservationCandidate({
     serverMode: 'cn',
     league: 'S31赛季',
@@ -485,7 +487,7 @@ test('匿名查价观测上报器：三层纯净度门禁、分布升级防重�
     effectiveQuery: { query: { filters: {} } },
     options: { currency: 'any', status: 'available' }
   })
-  assert.equal(watchersEye?.lowConfidence, true)
+  assert.equal(watchersEye, null, '已鉴定守望者之眼严禁通过被动查价上报')
 
   // 5. 宝石按实际 effectiveQuery 归档，高等级未勾选等级筛选直接拒
   const gemModel = {
@@ -1650,4 +1652,332 @@ test('观测门禁放开 3.30 无阶级梦魇地图与无阶级传奇地图，�
   }, { league: 'S31赛季' })
   assert.equal(catalogWithCrowd.crowdsourcedByKey['unid:sublime-vision']?.chaosValue, 18500)
   assert.equal(catalogWithCrowd.indexes.uniques['崇高愿景'], undefined, '未鉴定盲盒不得混入普通 uniques 索引')
+})
+
+test('全量非定制化标准品众包口径对齐：15 分类白名单、野兽新旧键兼容、标准耗材放行与高方差/定制品严拦', async () => {
+  // 1. 15 大标准业务分类 + 兜底 other 严格对齐反馈后台 026 迁移
+  const expected15Categories = [
+    'currency', 'fragment', 'invitation', 'scarab', 'divination',
+    'essence', 'fossil', 'oil', 'catalyst', 'delirium',
+    'seasonal', 'unique', 'gem', 'map', 'beast', 'other'
+  ]
+  for (const cat of expected15Categories) {
+    assert.equal(ALLOWED_CATEGORIES.has(cat), true, `ALLOWED_CATEGORIES 应包含 ${cat}`)
+  }
+  assert.equal(ALLOWED_CATEGORIES.size, expected15Categories.length)
+
+  // 2. stashValuation/valuator.js 产出的 essence/fossil/oil/catalyst/delirium 不再被 observationReporter 静默降级为 other
+  const emptyCatalog = buildCnPriceCatalogFromSnapshot({ ...SAMPLE_SNAPSHOT, currency: { scope: 'current_challenge', items: [] }, itemsByLeague: {} }, { league: 'S31赛季' })
+  const stashSubtypeSamples = [
+    { baseType: '贪婪之破空精华', expectedCategory: 'essence' },
+    { baseType: '原始化石', expectedCategory: 'fossil' },
+    { baseType: '金色圣油', expectedCategory: 'oil' },
+    { baseType: '肥沃催化剂', expectedCategory: 'catalyst' },
+    { baseType: '精密的雾魇宝珠', expectedCategory: 'delirium' }
+  ]
+  const postedBatches = []
+  const reporter = new CnPriceObservationReporter({
+    cloudClient: {
+      request: async (_pathname, { body }) => {
+        postedBatches.push(body)
+        return { ok: true }
+      }
+    },
+    runtimeMode: 'packaged',
+    appVersion: '2.6.4',
+    debounceMs: 60_000
+  })
+  const sampleListings = [
+    makeListing('s1', 'SellerOne', 'C1', 15, 'chaos'),
+    makeListing('s2', 'SellerTwo', 'C2', 16, 'chaos'),
+    makeListing('s3', 'SellerThree', 'C3', 17, 'chaos')
+  ]
+  for (const { baseType, expectedCategory } of stashSubtypeSamples) {
+    const matched = matchSingleItem({
+      name: '',
+      baseType,
+      typeLine: baseType,
+      frameType: 5,
+      identified: true,
+      properties: []
+    }, emptyCatalog)
+    assert.equal(matched.category, expectedCategory)
+    assert.equal(matched.marketQuery?.category, expectedCategory)
+    assert.equal(
+      buildStandardItemKey({ kind: 'exact', category: matched.marketQuery.category, name: baseType }),
+      `exact:${expectedCategory}:${baseType}`
+    )
+    assert.equal(reporter.recordDirectObservation({
+      serverMode: 'cn',
+      league: 'S31赛季',
+      queryId: `q-${expectedCategory}`,
+      candidate: {
+        kind: matched.marketQuery.kind,
+        category: matched.marketQuery.category,
+        name: baseType,
+        baseType
+      },
+      rawEntries: sampleListings,
+      total: 10
+    }), true)
+  }
+
+  // 直接上报通道同样严格拦截已鉴定高方差暗金
+  assert.equal(reporter.recordDirectObservation({
+    serverMode: 'cn',
+    league: 'S31赛季',
+    queryId: 'q-high-var-direct',
+    candidate: { kind: 'unique', category: 'unique', name: '守望之眼', baseType: '三相珠宝', links: 0 },
+    rawEntries: sampleListings,
+    total: 10
+  }), false, 'recordDirectObservation 严禁上报已鉴定守望之眼')
+
+  await reporter.flush()
+  reporter.stop()
+  assert.equal(postedBatches.length, 1)
+  const reportedByName = new Map(postedBatches[0].observations.map((obs) => [obs.name, obs]))
+  for (const { baseType, expectedCategory } of stashSubtypeSamples) {
+    const obs = reportedByName.get(baseType)
+    assert.ok(obs, `应上报 ${baseType}`)
+    assert.equal(obs.category, expectedCategory, `${baseType} 不得降级为 other`)
+    assert.equal(obs.item_key, `exact:${expectedCategory}:${baseType}`)
+  }
+
+  // 3. monster.beast 准确归类为 beast（不再误归入 invitation），且 cnPriceDbProvider 兼容读取派单键/新键/旧键
+  const beastModel = {
+    item: { rarity: '传奇', name: '黑羽之莫丽根', baseType: '黑羽之莫丽根', unidentified: false },
+    identity: { name: '', type: '黑羽之莫丽根', category: 'monster.beast', nameEnabled: true },
+    facts: { identified: true, corrupted: false },
+    stateFilters: { corrupted: 'any' },
+    properties: [],
+    stats: []
+  }
+  const beastCandidate = evaluateStandardObservationCandidate({
+    serverMode: 'cn',
+    league: 'S31赛季',
+    model: beastModel,
+    effectiveQuery: { query: { status: { option: 'securable' }, filters: {} } },
+    options: { currency: 'chaos_divine', status: 'available' }
+  })
+  assert.equal(beastCandidate?.kind, 'exact')
+  assert.equal(beastCandidate?.category, 'beast')
+  assert.equal(beastCandidate?.itemKey, 'exact:beast:黑羽之莫丽根')
+  assert.equal(mapCnCurrencyCategory('封印野兽', '黑羽之莫丽根', 'Black Mórrigan'), 'beast')
+
+  // buildCnPriceCatalogFromSnapshot 同时兼容派单键 beast:<slug>、新键 exact:beast:<名> 与旧键 exact:invitation:<名>
+  const beastCompatCatalog = buildCnPriceCatalogFromSnapshot({
+    ...SAMPLE_SNAPSHOT,
+    crowdsourcedByKeyByLeague: {
+      'S31赛季': {
+        'beast:Black_Mórrigan': {
+          itemKey: 'beast:Black_Mórrigan',
+          kind: 'beast',
+          category: 'beast',
+          nameZh: '黑羽之莫丽根',
+          nameEn: 'Black Mórrigan',
+          chaosValue: 360,
+          divineValue: 0.91,
+          sellerCount: 14,
+          reporterCount: 4,
+          confidence: 'crowdsourced',
+          updatedAt: '2026-12-30T08:00:00Z'
+        }
+      }
+    },
+    itemsByLeague: {
+      'S31赛季': {
+        entries: [
+          // 故意将旧键排在新键前面，验证新键 exact:beast:* 优先于旧键 exact:invitation:*
+          {
+            key: 'exact:invitation:荒野母兽',
+            kind: 'exact',
+            category: 'invitation',
+            name: '荒野母兽',
+            baseType: '荒野母兽',
+            chaos: 150,
+            samples: 10,
+            reporters: 3
+          },
+          {
+            key: 'exact:beast:荒野母兽',
+            kind: 'exact',
+            category: 'beast',
+            name: '荒野母兽',
+            baseType: '荒野母兽',
+            chaos: 210,
+            samples: 12,
+            reporters: 4
+          },
+          // 仅有旧键时仍平滑兼容可读
+          {
+            key: 'exact:invitation:深海鸣蛙',
+            kind: 'exact',
+            category: 'invitation',
+            name: '深海鸣蛙',
+            baseType: '深海鸣蛙',
+            chaos: 125,
+            samples: 8,
+            reporters: 3
+          }
+        ]
+      }
+    }
+  }, { league: 'S31赛季' })
+  assert.equal(beastCompatCatalog.indexes.exactByName['黑羽之莫丽根']?.chaosValue, 360)
+  assert.equal(beastCompatCatalog.indexes.exactByName['黑羽之莫丽根']?.category, 'beast')
+  assert.equal(beastCompatCatalog.indexes.exactByName['black mórrigan']?.chaosValue, 360)
+  assert.equal(beastCompatCatalog.indexes.exactByName['荒野母兽']?.chaosValue, 210, '新键 exact:beast:* 应优先于旧键 exact:invitation:*')
+  assert.equal(beastCompatCatalog.indexes.exactByName['荒野母兽']?.category, 'beast')
+  assert.equal(beastCompatCatalog.indexes.exactByName['深海鸣蛙']?.chaosValue, 125, '仅存在旧键 exact:invitation:* 时应平滑兼容读取')
+
+  // 4. 放开被误拦的非定制化标准品被动上报 & 细分类别准确映射
+  const makeExactModel = (category, type, extra = {}) => ({
+    item: { rarity: extra.rarity || '普通', name: '', baseType: type, unidentified: false },
+    identity: { name: '', type, category, nameEnabled: true, discriminator: extra.discriminator || '' },
+    facts: { identified: true, corrupted: false, ...(extra.facts || {}) },
+    stateFilters: { corrupted: 'any', ...(extra.stateFilters || {}) },
+    properties: extra.properties || [],
+    stats: extra.stats || [],
+    mercenarySkillGroups: extra.mercenarySkillGroups || []
+  })
+
+  const allowedExactCases = [
+    { officialCategory: 'currency.incubator', type: '占卜师的孕育石', expectedCategory: 'seasonal' },
+    { officialCategory: 'currency.resonator', type: '威能混乱共振器', expectedCategory: 'fossil' },
+    { officialCategory: 'currency.piece', type: '先驱者之剑第一块碎片', expectedCategory: 'currency' },
+    { officialCategory: 'memoryline', type: '基拉克的回忆：幸存者的愧疚', expectedCategory: 'seasonal' },
+    { officialCategory: 'corpse', type: '完美海军军官', expectedCategory: 'seasonal' },
+    { officialCategory: 'wombgift', type: '丰裕孕育赠礼', expectedCategory: 'seasonal' },
+    { officialCategory: 'currency.fossil', type: '原始化石', expectedCategory: 'fossil' },
+    { officialCategory: 'essence', type: '尖啸恐惧精华', expectedCategory: 'essence' },
+    { officialCategory: 'fossil', type: '原始化石', expectedCategory: 'fossil' },
+    { officialCategory: 'oil', type: '金色圣油', expectedCategory: 'oil' },
+    { officialCategory: 'catalyst', type: '肥沃催化剂', expectedCategory: 'catalyst' },
+    { officialCategory: 'delirium', type: '精密的雾魇宝珠', expectedCategory: 'delirium' },
+    // Item Class 为 Stackable Currency（officialCategory === 'currency'）时按名称精准细分
+    { officialCategory: 'currency', type: '贪婪之破空精华', expectedCategory: 'essence' },
+    { officialCategory: 'currency', type: '原始化石', expectedCategory: 'fossil' },
+    { officialCategory: 'currency', type: '金色圣油', expectedCategory: 'oil' },
+    { officialCategory: 'currency', type: '肥沃催化剂', expectedCategory: 'catalyst' },
+    { officialCategory: 'currency', type: '精密的雾魇宝珠', expectedCategory: 'delirium' },
+    { officialCategory: 'currency', type: '魔镜碎片', expectedCategory: 'currency' }
+  ]
+  for (const tc of allowedExactCases) {
+    assert.equal(mapExactOfficialCategory(tc.officialCategory, tc.type), tc.expectedCategory)
+    const candidate = evaluateStandardObservationCandidate({
+      serverMode: 'cn',
+      league: 'S31赛季',
+      model: makeExactModel(tc.officialCategory, tc.type, { rarity: '通货' }),
+      effectiveQuery: { query: { status: { option: 'securable' }, filters: {} } },
+      options: { currency: 'any', status: 'available' }
+    })
+    assert.ok(candidate, `${tc.officialCategory} (${tc.type}) 应被放行`)
+    assert.equal(candidate.kind, 'exact')
+    assert.equal(candidate.category, tc.expectedCategory)
+    assert.equal(candidate.itemKey, `exact:${tc.expectedCategory}:${tc.type.toLowerCase()}`)
+  }
+
+  // 5. 已鉴定高方差随机词缀暗金严格拒绝被动上报（含现行简体/英文/永恒珠宝/星团暗金）
+  const rejectedHighVarianceUniques = [
+    { name: '守望之眼', baseType: '三相珠宝', category: 'jewel' },
+    { name: "Watcher's Eye", baseType: 'Prismatic Jewel', category: 'jewel' },
+    { name: '禁断之火', baseType: '赤红珠宝', category: 'jewel' },
+    { name: '禁断之肉', baseType: '钴蓝珠宝', category: 'jewel' },
+    { name: '希望之线', baseType: '赤红珠宝', category: 'jewel' },
+    { name: '无所遁形', baseType: '翠绿珠宝', category: 'jewel' },
+    { name: '崇高愿景', baseType: '三相珠宝', category: 'jewel' },
+    { name: '命运的拘束', baseType: '三相珠宝', category: 'jewel' },
+    { name: '意义的光辉', baseType: '三相珠宝', category: 'jewel' },
+    { name: '再造恶意', baseType: '聚合之凝珠宝', category: 'jewel' },
+    { name: '禁断的军帽', baseType: '强化巨盔', category: 'armour.helmet' },
+    { name: '君主之肤', baseType: '简易之袍', category: 'armour.chest' },
+    { name: '光彩夺目', baseType: '永恒珠宝', category: 'jewel' },
+    { name: '残酷的约束', baseType: '永恒珠宝', category: 'jewel' },
+    { name: '英勇悲剧', baseType: '永恒珠宝', category: 'jewel' },
+    { name: '妄想症', baseType: '中型星团珠宝', category: 'jewel.cluster' },
+    { name: '天神之音', baseType: '大型星团珠宝', category: 'jewel.cluster' },
+    { name: '先祖之声', baseType: '大型星团珠宝', category: 'jewel.cluster' },
+    { name: '巨光谱', baseType: '赤红珠宝', category: 'jewel' },
+    { name: '聚光之石', baseType: '赤红珠宝', category: 'jewel' },
+    { name: '恐惧之平衡', baseType: '钴蓝珠宝', category: 'jewel' }
+  ]
+  for (const item of rejectedHighVarianceUniques) {
+    assert.equal(isHighVarianceUnique(item.name, item.baseType), true, `isHighVarianceUnique 应命中 ${item.name}`)
+    const res = evaluateStandardObservationCandidate({
+      serverMode: 'cn',
+      league: 'S31赛季',
+      model: {
+        item: { rarity: '传奇', name: item.name, baseType: item.baseType, links: 0, unidentified: false, corrupted: false },
+        identity: { name: item.name, type: item.baseType, category: item.category, nameEnabled: true },
+        facts: { identified: true, corrupted: false },
+        stateFilters: { corrupted: 'false' },
+        properties: [],
+        stats: []
+      },
+      effectiveQuery: { query: { status: { option: 'securable' }, filters: {} } },
+      options: { currency: 'any', status: 'available' }
+    })
+    assert.equal(res, null, `已鉴定高方差暗金 ${item.name} 必须严格拦截`)
+  }
+
+  // 6. 定制化物品与异常态严格拦截
+  const rejectedCustomizedCases = [
+    { label: '稀有黄装', model: makeExactModel('armour.chest', '瓦尔法衣', { rarity: '稀有' }) },
+    { label: '魔法蓝装', model: makeExactModel('accessory.ring', '双玉戒指', { rarity: '魔法' }) },
+    { label: '白底星团珠宝', model: makeExactModel('jewel.cluster', '大型星团珠宝', { rarity: '普通' }) },
+    { label: '先祖日志', model: makeExactModel('logbook', '先祖秘藏日志') },
+    { label: '海图', model: makeExactModel('chart', '异界海图') },
+    { label: '佣兵凭证', model: makeExactModel('map.fragment', '佣兵凭证', { discriminator: 'mercenary_warrant' }) },
+    { label: '内脏', model: makeExactModel('viscera', '魔物内脏') },
+    { label: '盗贼装备', model: makeExactModel('heistequipment.heistweapon', '箭头') },
+    { label: '盗贼蓝图', model: makeExactModel('heistmission.blueprint', '蓝图：地下仓库') },
+    { label: '盗贼契约', model: makeExactModel('heistmission.contract', '契约：地下仓库') },
+    { label: '禁域圣物', model: makeExactModel('sanctum.relic', '圣坛遗物') },
+    { label: '禁域典籍', model: makeExactModel('sanctum.research', '禁域典籍') },
+    { label: '雕像', model: makeExactModel('idol', '小型雕像') },
+    { label: '移植物', model: makeExactModel('graft', '扭曲移植物') },
+    {
+      label: '工艺态暗金',
+      model: {
+        item: { rarity: '传奇', name: '猎首', baseType: '皮革腰带', unidentified: false },
+        identity: { name: '猎首', type: '皮革腰带', category: 'accessory.belt', nameEnabled: true },
+        facts: { identified: true, corrupted: false, crafted: true },
+        stateFilters: { corrupted: 'false', crafted: 'any' },
+        properties: [],
+        stats: []
+      }
+    },
+    {
+      label: 'facts.corrupted=true 暗金',
+      model: {
+        item: { rarity: '传奇', name: '猎首', baseType: '皮革腰带', unidentified: false },
+        identity: { name: '猎首', type: '皮革腰带', category: 'accessory.belt', nameEnabled: true },
+        facts: { identified: true, corrupted: true },
+        stateFilters: { corrupted: 'any' },
+        properties: [],
+        stats: []
+      }
+    },
+    {
+      label: '秽生暗金',
+      model: {
+        item: { rarity: '传奇', name: '猎首', baseType: '皮革腰带', unidentified: false },
+        identity: { name: '猎首', type: '皮革腰带', category: 'accessory.belt', nameEnabled: true },
+        facts: { identified: true, corrupted: false, mutated: true },
+        stateFilters: { corrupted: 'false' },
+        properties: [],
+        stats: []
+      }
+    }
+  ]
+  for (const tc of rejectedCustomizedCases) {
+    const res = evaluateStandardObservationCandidate({
+      serverMode: 'cn',
+      league: 'S31赛季',
+      model: tc.model,
+      effectiveQuery: { query: { status: { option: 'securable' }, filters: {} } },
+      options: { currency: 'any', status: 'available' }
+    })
+    assert.equal(res, null, `定制化/异常物品「${tc.label}」必须严格拦截`)
+  }
 })

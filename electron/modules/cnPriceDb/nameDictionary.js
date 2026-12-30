@@ -159,7 +159,10 @@ export function mapCnCurrencyCategory(rawCategory = '', name = '', engname = '')
   if (cat.includes('命运卡') || cat.includes('divination')) {
     return 'divination'
   }
-  if (cat.includes('邀请') || cat.includes('野兽') || cat.includes('invitation') || cn.includes('邀请')) {
+  if (cat.includes('野兽') || cat.includes('beast')) {
+    return 'beast'
+  }
+  if (cat.includes('邀请') || cat.includes('invitation') || cn.includes('邀请')) {
     return 'invitation'
   }
   if (

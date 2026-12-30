@@ -820,11 +820,11 @@ export class StashValuationService {
 
     const preferences = await this.repository.setOverride(resolvedLeague, key, displayStats.chaosValue)
 
-    // 仅当国服且满足纯净样本门槛时顺带喂给匿名观测上报器（非腐化暗金/传奇图/常规图）
+    // 仅当国服且满足纯净样本门槛时顺带喂给匿名观测上报器（非腐化暗金/传奇图/常规图，且严格排除已鉴定高方差随机暗金）
     let reported = false
     const isCleanForReport = this.server.id === 'cn' && Boolean(strictStats) && (
       mq.kind === 'gem' || mq.kind === 'divination_card' || mq.kind === 'exact' || !mq.corrupted
-    )
+    ) && !(mq.kind === 'unique' && isHighVarianceUnique(mq.name, mq.baseType))
     if (isCleanForReport && this.observationReporter) {
       const candidate = {
         league: resolvedLeague,
@@ -838,7 +838,7 @@ export class StashValuationService {
         corrupted: Boolean(mq.corrupted),
         mapTier: mq.mapTier ?? null,
         blightType: mq.blightType || null,
-        lowConfidence: mq.kind === 'unique' ? isHighVarianceUnique(mq.name, mq.baseType) : false
+        lowConfidence: false
       }
       candidate.itemKey = buildStandardItemKey(candidate)
       reported = Boolean(this.observationReporter.recordDirectObservation({

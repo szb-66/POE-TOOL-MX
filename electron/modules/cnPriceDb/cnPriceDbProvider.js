@@ -162,6 +162,9 @@ function mapCrowdsourcedEntry(raw) {
   if (kindRaw === 'divination_card') {
     return { ...common, kind: 'exact', category: 'divination', confidence: 'exact' }
   }
+  if (kindRaw === 'beast') {
+    return { ...common, kind: 'exact', category: 'beast', confidence: 'exact' }
+  }
   if (kindRaw === 'gem') {
     return { ...common, kind: 'gem', category: 'gem', confidence: 'estimated' }
   }
@@ -186,10 +189,14 @@ function mapCrowdsourcedEntry(raw) {
     }
     return { ...common, kind: 'map', category: 'map', confidence: 'estimated' }
   }
+  const rawKeyLower = String(raw.key || raw.itemKey || '').trim().toLowerCase()
+  const inferredCategory = rawKeyLower.startsWith('exact:beast:') || rawKeyLower.startsWith('beast:')
+    ? 'beast'
+    : (String(raw.category || 'other').trim() || 'other')
   return {
     ...common,
     kind: 'exact',
-    category: String(raw.category || 'other').trim() || 'other',
+    category: inferredCategory,
     confidence: 'exact'
   }
 }
@@ -289,8 +296,19 @@ export function buildCnPriceCatalogFromSnapshot(snapshot, {
     const mapped = mapCrowdsourcedEntry(raw)
     if (mapped) stashEntries.push(mapped)
   }
+  // 平滑过渡：itemsByLeague 中若同一野兽同时存在新键 exact:beast:* 与旧键 exact:invitation:*，确保新键优先被索引
+  stashEntries.sort((a, b) => {
+    const rank = (entry) => {
+      if (entry.kind !== 'exact') return 0
+      const id = String(entry.detailsId || '').toLowerCase()
+      if (entry.category === 'beast' || id.startsWith('beast:') || id.startsWith('exact:beast:')) return -2
+      if (id.startsWith('exact:invitation:')) return 1
+      return 0
+    }
+    return rank(a) - rank(b)
+  })
 
-  // 解析统一众包共享快照按 itemKey 索引的精准条目（涵盖 T17、脑层、缺失门票、未鉴定盲盒、强辅、高价暗金等）
+  // 解析统一众包共享快照按 itemKey 索引的精准条目（涵盖 T17、脑层、缺失门票、未鉴定盲盒、强辅、高价暗金、派单红兽等）
   const rawCrowdsourcedByKey = seasonMismatch
     ? null
     : findLeagueBucket(snapshot?.crowdsourcedByKeyByLeague, targetLeague)
@@ -316,6 +334,58 @@ export function buildCnPriceCatalogFromSnapshot(snapshot, {
   for (const { entry, aliasKeys } of aliasPairs) {
     for (const key of aliasKeys) {
       if (!exactByName[key]) exactByName[key] = entry
+    }
+  }
+  // 同步将 crowdsourcedByKey 中派单野兽（beast:<slug>）及新旧 exact 野兽键回填至 exactByName（优先级：派单键 > 新键 > 旧键，绝不覆盖通货）
+  const beastCrowdEntries = Object.values(crowdsourcedByKey).filter((entry) => {
+    const key = String(entry?.itemKey || '').toLowerCase()
+    return entry?.kind === 'beast' || entry?.category === 'beast' || key.startsWith('beast:') || key.startsWith('exact:beast:')
+  })
+  beastCrowdEntries.sort((a, b) => {
+    const score = (entry) => {
+      const key = String(entry?.itemKey || '').toLowerCase()
+      if (key.startsWith('beast:')) return 0
+      if (key.startsWith('exact:beast:')) return 1
+      return 2
+    }
+    return score(a) - score(b)
+  })
+  for (const rawBeast of beastCrowdEntries) {
+    const mapped = {
+      name: rawBeast.nameZh || rawBeast.nameEn,
+      baseType: rawBeast.nameZh || rawBeast.nameEn,
+      engname: rawBeast.nameEn || '',
+      kind: 'exact',
+      category: 'beast',
+      confidence: 'exact',
+      chaosValue: rawBeast.chaosValue,
+      divineValue: rawBeast.divineValue ?? null,
+      change7d: null,
+      sparkline: null,
+      icon: '',
+      detailsId: rawBeast.itemKey,
+      exchangeType: '',
+      links: 0,
+      variant: '',
+      gemLevel: null,
+      gemQuality: null,
+      corrupted: false,
+      mapTier: null,
+      levelRequired: null,
+      listingCount: rawBeast.sellerCount ?? rawBeast.reporterCount ?? null,
+      reporters: rawBeast.reporterCount ?? null,
+      samples: rawBeast.sellerCount ?? null,
+      lowConfidence: rawBeast.confidence === 'single_reporter' || rawBeast.confidence === 'low',
+      lastObservedAt: rawBeast.updatedAt || '',
+      source: 'cn-price-db:crowdsourced'
+    }
+    for (const candidateName of [rawBeast.nameZh, rawBeast.nameEn]) {
+      const key = normalizeNameKey(candidateName)
+      if (!key) continue
+      const existing = exactByName[key]
+      if (!existing || (existing.source !== 'cn-price-db:currency' && String(existing.detailsId || '').toLowerCase().startsWith('exact:invitation:'))) {
+        exactByName[key] = mapped
+      }
     }
   }
   // 同步对众包 exact 条目补充官方中文/英文别名索引
