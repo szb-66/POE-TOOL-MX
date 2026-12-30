@@ -14,6 +14,34 @@ import { solveWeightedAtlasPlan } from './atlasTree/solver.js'
 import { encodeAtlasTreeUrl } from './atlasTree/urlCodec.js'
 import { resolveAtlasMapSetup } from './atlasTreeMapSetup.js'
 import { ATLAS_THREAD_BY_ID } from './atlasTreeVariantPricing.js'
+import { ATLAS_CATEGORY_MAX, MAVEN_SPECIAL_GROUP_IDS } from './atlasPassivesParser.js'
+import { MAVEN_INVITATION_GROUP_BY_ID } from './challengeMarketSpecs.js'
+
+const FEARED_SUB_INDEX_TO_TARGET_ID = Object.freeze({
+  1: 'feared:sirus',
+  2: 'feared:elder',
+  6: 'feared:cortex',
+  7: 'feared:shaper',
+  8: 'feared:dread'
+})
+
+const GUARDIAN_SUB_ID_TO_MAVEN_TARGET = Object.freeze({
+  '30.1': Object.freeze({ groupId: 'formed', targetId: 'formed:minotaur' }),
+  '30.2': Object.freeze({ groupId: 'formed', targetId: 'formed:hydra' }),
+  '30.3': Object.freeze({ groupId: 'formed', targetId: 'formed:chimera' }),
+  '30.4': Object.freeze({ groupId: 'formed', targetId: 'formed:phoenix' }),
+  '30.5': Object.freeze({ groupId: 'twisted', targetId: 'twisted:constrictor' }),
+  '30.6': Object.freeze({ groupId: 'twisted', targetId: 'twisted:purifier' }),
+  '30.7': Object.freeze({ groupId: 'twisted', targetId: 'twisted:enslaver' }),
+  '30.8': Object.freeze({ groupId: 'twisted', targetId: 'twisted:eradicator' }),
+  '30.9': Object.freeze({ groupId: 'elderslayers', targetId: 'elderslayers:baran' }),
+  '30.10': Object.freeze({ groupId: 'elderslayers', targetId: 'elderslayers:veritania' }),
+  '30.11': Object.freeze({ groupId: 'elderslayers', targetId: 'elderslayers:drox' }),
+  '30.12': Object.freeze({ groupId: 'elderslayers', targetId: 'elderslayers:al_hezmin' })
+})
+
+const ATLAS_33_GUARDIAN_GROUP_IDS = Object.freeze(['formed', 'twisted', 'elderslayers', 'forgotten'])
+const ELDRITCH_PINNACLE_QUEST_IDS = Object.freeze(['eater', 'exarch', 'elder', 'mavenGame'])
 
 const THREAD_MECHANICS = [
   'ritual',
@@ -347,6 +375,195 @@ function buildRulesIndex(rulesDoc) {
   return { byIndex, subById }
 }
 
+function estimateMavenGroupRuns(groupId, witnessedMap = {}) {
+  const group = MAVEN_INVITATION_GROUP_BY_ID[groupId]
+  if (!group) return 4
+  const missing = group.targets.filter((t) => !witnessedMap[t.id]).map((t) => t.id)
+  if (missing.length === 0) return 1
+  if (groupId === 'feared' && missing.includes('feared:shaper') && missing.includes('feared:elder')) {
+    return Math.max(1, missing.length - 1)
+  }
+  return missing.length
+}
+
+function analyzeAtlas33State({ ch33, mergedByIndex, atlasProgress = null }) {
+  if (!ch33 || ch33.completed) {
+    return {
+      active: false,
+      hasData: false,
+      hasManualMavenInput: false,
+      completedMavenGroups: {},
+      witnessedMavenTargets: {},
+      pendingMavenGroupIds: [],
+      gapObj: 0,
+      gapUnique: 0,
+      gapNightmare: 0,
+      gapMaven: 0,
+      gapAtlasMaven: 0,
+      gapEldritch: 0,
+      gapOriginator: 0,
+      gapEldritchPinnacle: 0,
+      needAtlasObjectives: false,
+      needUniqueMaps: false,
+      needNightmareMaps: false,
+      needAtlasMaven: false,
+      needOriginator: false,
+      needEldritchPinnacle: false
+    }
+  }
+
+  const hasData = Boolean(atlasProgress?.hasData)
+  const completedMavenGroups =
+    atlasProgress?.completedMavenGroups && typeof atlasProgress.completedMavenGroups === 'object'
+      ? atlasProgress.completedMavenGroups
+      : {}
+  const witnessedMavenTargets =
+    atlasProgress?.witnessedMavenTargets && typeof atlasProgress.witnessedMavenTargets === 'object'
+      ? atlasProgress.witnessedMavenTargets
+      : {}
+  const hasManualMavenInput =
+    Object.keys(completedMavenGroups).length > 0 || Object.keys(witnessedMavenTargets).length > 0
+
+  const cats = hasData && atlasProgress?.categories ? atlasProgress.categories : null
+  const gapObj = cats
+    ? Math.max(0, (Number(cats.atlasObjectives?.max) || ATLAS_CATEGORY_MAX.atlasObjectives) - (Number(cats.atlasObjectives?.current) || 0))
+    : null
+  const gapUnique = cats
+    ? Math.max(0, (Number(cats.uniqueMaps?.max) || ATLAS_CATEGORY_MAX.uniqueMaps) - (Number(cats.uniqueMaps?.current) || 0))
+    : null
+  const gapNightmare = cats
+    ? Math.max(0, (Number(cats.nightmareMaps?.max) || ATLAS_CATEGORY_MAX.nightmareMaps) - (Number(cats.nightmareMaps?.current) || 0))
+    : null
+  const gapMaven = cats
+    ? Math.max(0, (Number(cats.mavenInvitations?.max) || ATLAS_CATEGORY_MAX.mavenInvitations) - (Number(cats.mavenInvitations?.current) || 0))
+    : null
+  const gapEldritch = cats
+    ? Math.max(0, (Number(cats.eldritchBosses?.max) || ATLAS_CATEGORY_MAX.eldritchBosses) - (Number(cats.eldritchBosses?.current) || 0))
+    : null
+
+  const pendingMavenGroupIds = hasData && gapMaven === 0
+    ? []
+    : MAVEN_SPECIAL_GROUP_IDS.filter((gid) => completedMavenGroups[gid] !== true)
+
+  let gapAtlasMaven = null
+  if (hasData) {
+    if (gapMaven === 0) {
+      gapAtlasMaven = 0
+    } else if (atlasProgress?.atlasMavenPoints && Number(atlasProgress.atlasMavenPoints.max) > 0) {
+      const rawAtlasMavenGap = Math.max(
+        0,
+        (Number(atlasProgress.atlasMavenPoints.max) || 5) - (Number(atlasProgress.atlasMavenPoints.current) || 0)
+      )
+      gapAtlasMaven = Math.min(gapMaven, rawAtlasMavenGap)
+    } else {
+      gapAtlasMaven = Math.max(0, gapMaven - pendingMavenGroupIds.length * 2)
+    }
+    if (gapMaven > 0 && pendingMavenGroupIds.length === 0 && gapAtlasMaven === 0) {
+      gapAtlasMaven = gapMaven
+    }
+  }
+
+  let gapOriginator = null
+  let gapEldritchPinnacle = null
+  if (hasData) {
+    if (gapEldritch === 0) {
+      gapOriginator = 0
+      gapEldritchPinnacle = 0
+    } else {
+      const eq = atlasProgress?.eldritchQuests && typeof atlasProgress.eldritchQuests === 'object'
+        ? atlasProgress.eldritchQuests
+        : {}
+      const hasQuestDetails = Object.keys(eq).length > 0
+      if (hasQuestDetails) {
+        const orig = eq.originator
+        gapOriginator = orig
+          ? Math.max(0, (Number(orig.max) || 6) - (Number(orig.current) || 0))
+          : 0
+        let pinGap = 0
+        for (const qid of ELDRITCH_PINNACLE_QUEST_IDS) {
+          const entry = eq[qid]
+          if (entry) {
+            pinGap += Math.max(0, (Number(entry.max) || 0) - (Number(entry.current) || 0))
+          }
+        }
+        gapEldritchPinnacle = pinGap
+        if (gapOriginator === 0 && gapEldritchPinnacle === 0 && gapEldritch > 0) {
+          gapEldritchPinnacle = gapEldritch
+        }
+      } else {
+        gapOriginator = Math.min(6, gapEldritch)
+        gapEldritchPinnacle = gapEldritch
+      }
+    }
+  }
+
+  const needAtlasObjectives = hasData
+    ? gapObj > 0
+    : !mergedByIndex.get(11)?.completed
+  const needUniqueMaps = hasData
+    ? gapUnique > 0
+    : !mergedByIndex.get(23)?.completed
+  const needNightmareMaps = hasData
+    ? gapNightmare > 0
+    : !mergedByIndex.get(37)?.completed
+  const needAtlasMaven = hasData
+    ? gapAtlasMaven > 0
+    : (!mergedByIndex.get(11)?.completed || pendingMavenGroupIds.length > 0)
+  const needOriginator = hasData
+    ? gapOriginator > 0
+    : !mergedByIndex.get(35)?.completed
+  const needEldritchPinnacle = hasData
+    ? gapEldritchPinnacle > 0
+    : !mergedByIndex.get(16)?.completed
+
+  return {
+    active: true,
+    hasData,
+    hasManualMavenInput,
+    completedMavenGroups,
+    witnessedMavenTargets,
+    pendingMavenGroupIds,
+    gapObj,
+    gapUnique,
+    gapNightmare,
+    gapMaven,
+    gapAtlasMaven,
+    gapEldritch,
+    gapOriginator,
+    gapEldritchPinnacle,
+    needAtlasObjectives,
+    needUniqueMaps,
+    needNightmareMaps,
+    needAtlasMaven,
+    needOriginator,
+    needEldritchPinnacle
+  }
+}
+
+function buildAtlasOverlap({
+  mavenGroupIds = [],
+  categories = [],
+  summaryTextCn = '',
+  summaryTextEn = '',
+  kiracReminder = false,
+  hasData = false,
+  lang = 'zh'
+} = {}) {
+  const uniqueGroups = [...new Set(mavenGroupIds.filter(Boolean))]
+  const uniqueCats = [...new Set(categories.filter(Boolean))]
+  if (uniqueGroups.length === 0 && uniqueCats.length === 0) return null
+  const isEn = lang === 'en'
+  return {
+    mavenGroupIds: uniqueGroups,
+    categories: uniqueCats,
+    summaryTextCn,
+    summaryTextEn,
+    summaryText: isEn ? (summaryTextEn || summaryTextCn) : (summaryTextCn || summaryTextEn),
+    kiracReminder: Boolean(kiracReminder && uniqueGroups.length > 0),
+    hasData: Boolean(hasData)
+  }
+}
+
 /**
  * 为全部未完成 N 选 K 多选挑战贪心锁定跨挑战重叠最高、已有进度优先、丝线更便宜的子项组合。
  */
@@ -355,13 +572,22 @@ function selectMultiChoiceTargets({
   rulesIndex,
   itemPrices,
   preferredSet,
-  excludedSet
+  excludedSet,
+  atlasProgress = null
 }) {
   const selectedByChallenge = new Map()
 
   const getCh = (idx) => mergedByIndex.get(idx)
   const getRule = (idx) => rulesIndex.byIndex.get(idx)
   const getSubRule = (subId) => rulesIndex.subById.get(subId)
+
+  const atlas33State = analyzeAtlas33State({
+    ch33: getCh(33),
+    mergedByIndex,
+    atlasProgress
+  })
+  const pendingMavenSet = new Set(atlas33State.pendingMavenGroupIds)
+  const witnessedTargets = atlas33State.witnessedMavenTargets
 
   const progressBonus = (sub) => {
     if (!sub || sub.completed || sub.current <= 0 || sub.target <= 0) return 0
@@ -553,6 +779,17 @@ function selectMultiChoiceTargets({
       if (inf === 'maven') {
         // 守卫/征服者波次开贤主毁灭游戏天然 2~4 首领/图，与 #30/#40.3 深度协同
         if ((ch30 && !ch30.completed) || (ch40 && !ch40.completed)) score += 110
+        // #33 未完成且有守卫/忆境/图鉴贤主缺口时适度向贤主见证倾斜（不压垮偏好/排除或已有高进度）
+        if (
+          atlas33State.active &&
+          (pendingMavenSet.has('formed') ||
+            pendingMavenSet.has('twisted') ||
+            pendingMavenSet.has('elderslayers') ||
+            pendingMavenSet.has('forgotten') ||
+            atlas33State.needAtlasMaven)
+        ) {
+          score += 45
+        }
         score += 20
       } else if (inf === 'eater') {
         // 丝线波次与梦魇波次默认偏蓝王
@@ -589,14 +826,20 @@ function selectMultiChoiceTargets({
   }
 
   // 5. #39（85 级巅峰 10 选 3）先选，再反馈覆盖 #34（普通巅峰 10 选 5）
+  // 当 #33 未完成且「恐惧 (feared)」未完成时，为尚未见证的恐惧 5 位首领施加适度正向加权（不硬锁，兼顾已有进度与难度平衡）
   const ch39 = getCh(39)
   const ch34 = getCh(34)
+  const fearedPending = atlas33State.active && pendingMavenSet.has('feared')
   if (ch39 && !ch39.completed) {
     const scored39 = ch39.subItems.map((sub) => {
       const sr = getSubRule(sub.id)
       const sub34 = ch34?.subItems[sub.index - 1]
       let score = progressBonus(sub) * 1.2 - (sr?.difficulty || 4) * 30
       if (ch34 && !ch34.completed && sub34 && !sub34.completed) score += 40
+      const fearedTargetId = FEARED_SUB_INDEX_TO_TARGET_ID[sub.index]
+      if (fearedPending && fearedTargetId && !witnessedTargets[fearedTargetId]) {
+        score += 22
+      }
       return { sub, score }
     })
     selectedByChallenge.set(39, pickTopK(ch39, scored39))
@@ -609,6 +852,10 @@ function selectMultiChoiceTargets({
       const sr = getSubRule(sub.id)
       let score = progressBonus(sub) * 1.2 - (sr?.difficulty || 3) * 25
       if (chosen39Indexes.has(sub.index)) score += 240 // 被 #39 免费覆盖
+      const fearedTargetId = FEARED_SUB_INDEX_TO_TARGET_ID[sub.index]
+      if (fearedPending && fearedTargetId && !witnessedTargets[fearedTargetId]) {
+        score += 32
+      }
       return { sub, score }
     })
     selectedByChallenge.set(34, pickTopK(ch34, scored34))
@@ -633,6 +880,15 @@ function selectMultiChoiceTargets({
       if (sr?.mapFilter?.mapPool === 'guardian_conqueror') score += 80
       // #30.13..17 对应 #37.1..5
       if (sub.index >= 13 && chosen37SubIdx.has(sub.index - 12)) score += 50
+      const guardianRef = GUARDIAN_SUB_ID_TO_MAVEN_TARGET[sub.id]
+      if (
+        atlas33State.active &&
+        guardianRef &&
+        pendingMavenSet.has(guardianRef.groupId) &&
+        !witnessedTargets[guardianRef.targetId]
+      ) {
+        score += 35
+      }
       return { sub, score }
     })
     selectedByChallenge.set(30, pickTopK(ch30, scored30))
@@ -1052,7 +1308,7 @@ export function buildChallengeGuidePlan({
   const mergedByIndex = new Map(mergedResult.challenges.map((c) => [c.index, c]))
 
   const maxTotalPoints = atlasGraph?.totalPoints || 150
-  const atlasProgressTotal = positiveFinite(atlasProgress?.totalPoints)
+  const atlasProgressTotal = atlasProgress?.hasData ? positiveFinite(atlasProgress?.totalPoints) : null
   let resolvedAtlasBudget = maxTotalPoints
   let budgetSource = 'default'
   if (positiveFinite(atlasBudget) !== null) {
@@ -1069,14 +1325,19 @@ export function buildChallengeGuidePlan({
   const preferredSet = new Set((preferredMechanics || []).filter(Boolean).map(String))
   const excludedSet = new Set((excludedMechanics || []).filter(Boolean).map(String))
 
-  // Step 1: 锁定所有未完成 N 选 K 挑战的最优子项
+  // Step 1: 锁定所有未完成 N 选 K 挑战的最优子项（感知 #33 异界与贤主进度）
   const selectedByChallenge = selectMultiChoiceTargets({
     mergedByIndex,
     rulesIndex,
     itemPrices,
     preferredSet,
-    excludedSet
+    excludedSet,
+    atlasProgress
   })
+
+  const ch33 = mergedByIndex.get(33)
+  const atlas33State = analyzeAtlas33State({ ch33, mergedByIndex, atlasProgress })
+  const pendingMavenSet = new Set(atlas33State.pendingMavenGroupIds)
 
   // 计算逐项单刷基准图数（用于量化展示合刷省图效果）
   let estimatedSoloMaps = 0
@@ -1156,7 +1417,8 @@ export function buildChallengeGuidePlan({
     influence = 'any',
     mapFilter,
     mapHintCn,
-    mapHintEn
+    mapHintEn,
+    atlasOverlap = null
   }) => {
     const safeObjectives = Array.isArray(objectives) ? objectives.filter(Boolean) : []
     const resolvedKind = waveKind || (safeObjectives.length > 0 ? 'mapping' : 'targeted')
@@ -1177,14 +1439,14 @@ export function buildChallengeGuidePlan({
       influence,
       mapFilter,
       mapHintCn,
-      mapHintEn
+      mapHintEn,
+      atlasOverlap
     })
   }
 
   // --- Wave 1: 开图自然推进（#11 非传奇图 / #10 命运首领 / #33 异界点数） ---
   const ch11 = mergedByIndex.get(11)
   const ch10 = mergedByIndex.get(10)
-  const ch33 = mergedByIndex.get(33)
   if ((ch11 && !ch11.completed) || (ch10 && !ch10.completed)) {
     const targets = []
     let estMaps = 0
@@ -1196,9 +1458,28 @@ export function buildChallengeGuidePlan({
       targets.push(buildTargetEntry(ch10, rulesIndex.byIndex.get(10), { role: ch11 && !ch11.completed ? 'synergy' : 'primary', rulesIndex, lang }))
       estMaps = Math.max(estMaps, ch10.remaining)
     }
+    const wave1Cats = []
+    if (atlas33State.active && atlas33State.needAtlasObjectives && ch11 && !ch11.completed) {
+      wave1Cats.push('atlasObjectives')
+    }
     if (ch33 && !ch33.completed) {
       targets.push(buildTargetEntry(ch33, rulesIndex.byIndex.get(33), { subIds: ['33.1'], role: 'synergy', rulesIndex, lang }))
     }
+    const wave1Overlap = buildAtlasOverlap({
+      categories: wave1Cats,
+      summaryTextCn: wave1Cats.includes('atlasObjectives')
+        ? (atlas33State.hasData
+            ? `非传奇图鉴差 ${atlas33State.gapObj} 点（随 #11 同步补齐）`
+            : '非传奇图鉴 100 点（随 #11 同步拿满）')
+        : '',
+      summaryTextEn: wave1Cats.includes('atlasObjectives')
+        ? (atlas33State.hasData
+            ? `${atlas33State.gapObj} non-unique Atlas pts left (covered by #11)`
+            : '100 non-unique Atlas pts (covered by #11)')
+        : '',
+      hasData: atlas33State.hasData,
+      lang
+    })
     const objectives = [
       buildAtlasObjectiveFromId('map_progression', 100),
       buildAtlasObjectiveFromId('map_sustain', 80),
@@ -1219,7 +1500,8 @@ export function buildChallengeGuidePlan({
       influence: 'any',
       mapFilter: { minTier: 1, minAtlasDrops: 0, mapPool: 'non_unique' },
       mapHintCn: '每张图点 1~3 阶命运再击杀首领',
-      mapHintEn: 'Invoke Tier 1-3 Fates before each map boss'
+      mapHintEn: 'Invoke Tier 1-3 Fates before each map boss',
+      atlasOverlap: wave1Overlap
     })
   }
 
@@ -1614,7 +1896,11 @@ export function buildChallengeGuidePlan({
   const sub40_3 = mergedByIndex.get(40)?.subItems.find((s) => s.id === '40.3')
   const sub32_3 = mergedByIndex.get(32)?.subItems.find((s) => s.id === '32.3')
 
-  if (guardian30Ids.length > 0 || needMaven || (need40_3 && sub40_3 && !sub40_3.completed)) {
+  const hasGuardianWave = Boolean(
+    guardian30Ids.length > 0 || needMaven || (need40_3 && sub40_3 && !sub40_3.completed)
+  )
+
+  if (hasGuardianWave) {
     const targets = []
     let estMaps = 0
 
@@ -1648,6 +1934,46 @@ export function buildChallengeGuidePlan({
       targets.push(buildTargetEntry(mergedByIndex.get(22), rulesIndex.byIndex.get(22), { role: 'synergy', rulesIndex, lang }))
     }
 
+    // #33 重叠绑定：塑界守卫 + 裂界守卫 + 裂界屠杀者 + 虚空忆境 + 异界图鉴贤主 5 点
+    const guardianMavenGroups = atlas33State.active
+      ? ATLAS_33_GUARDIAN_GROUP_IDS.filter((gid) => pendingMavenSet.has(gid))
+      : []
+    const guardianCats = []
+    if (atlas33State.active && atlas33State.needAtlasMaven) {
+      guardianCats.push('atlasMavenPoints')
+    }
+    const guardianOverlap = buildAtlasOverlap({
+      mavenGroupIds: guardianMavenGroups,
+      categories: guardianCats,
+      summaryTextCn: guardianCats.includes('atlasMavenPoints')
+        ? (atlas33State.hasData
+            ? `异界图鉴贤主多轮差 ${atlas33State.gapAtlasMaven} 点（开贤主见证同步推进）`
+            : '异界图鉴贤主多轮 5 点（开贤主见证同步推进）')
+        : '',
+      summaryTextEn: guardianCats.includes('atlasMavenPoints')
+        ? (atlas33State.hasData
+            ? `${atlas33State.gapAtlasMaven} Atlas Maven pts left (advance with Maven Witness)`
+            : '5 Atlas Maven pts (advance with Maven Witness)')
+        : '',
+      kiracReminder: guardianMavenGroups.length > 0,
+      hasData: atlas33State.hasData,
+      lang
+    })
+    if (guardianOverlap && ch33 && !ch33.completed) {
+      targets.push(buildTargetEntry(ch33, rulesIndex.byIndex.get(33), { subIds: ['33.1'], role: 'synergy', rulesIndex, lang }))
+    }
+
+    const guardianHintPartsCn = ['进图前开 3 阶命运', '触发毁灭游戏增援首领']
+    const guardianHintPartsEn = ['Invoke Tier 3 Fate', 'Clear mobs to trigger Destructive Play extra bosses']
+    if (guardianMavenGroups.includes('twisted') || guardianMavenGroups.includes('elderslayers')) {
+      guardianHintPartsCn.push('裂界/征服者优先选 T16 兼顾 #26/#30/#40.6')
+      guardianHintPartsEn.push('Pick T16 Elder/Conqueror maps for #26/#30/#40.6')
+    }
+    if (guardianMavenGroups.includes('forgotten')) {
+      guardianHintPartsCn.push('虚空忆境 4 张遥远回忆同开贤主见证（传奇图不可插丝线）')
+      guardianHintPartsEn.push('Witness all 4 Forgotten Distant Memories with Maven (Unique maps cannot use Threads)')
+    }
+
     const objectives = [
       buildAtlasObjectiveFromId('destructive_boss', 100),
       buildAtlasObjectiveFromId('guardian_boss_maps', 85),
@@ -1669,9 +1995,32 @@ export function buildChallengeGuidePlan({
       threadSpecs: [{ kind: 'cheapest', slots: 3, count: 1, whenMultiplying: true }],
       influence: 'maven',
       mapFilter: { minTier: 16, minAtlasDrops: 100, mapPool: 'guardian_conqueror' },
-      mapHintCn: '进图前开 3 阶命运 · 触发毁灭游戏增援首领',
-      mapHintEn: 'Invoke Tier 3 Fate · Clear mobs to trigger Destructive Play extra bosses'
+      mapHintCn: guardianHintPartsCn.join(' · '),
+      mapHintEn: guardianHintPartsEn.join(' · '),
+      atlasOverlap: guardianOverlap
     })
+  } else if (atlas33State.active && atlas33State.needAtlasMaven) {
+    // 若守卫波次已完成但开图波次仍在途，由开图波次顺带承接异界图鉴贤主 5 点
+    const atlasWaveDraft = draftWaves.find((w) => w.id === 'wave_atlas_progression')
+    if (atlasWaveDraft) {
+      const prevCats = atlasWaveDraft.atlasOverlap?.categories || []
+      const nextCats = [...new Set([...prevCats, 'atlasMavenPoints'])]
+      const partsCn = []
+      const partsEn = []
+      if (nextCats.includes('atlasObjectives')) {
+        partsCn.push(atlas33State.hasData ? `非传奇图鉴差 ${atlas33State.gapObj} 点` : '非传奇图鉴 100 点')
+        partsEn.push(atlas33State.hasData ? `${atlas33State.gapObj} Atlas pts` : '100 Atlas pts')
+      }
+      partsCn.push(atlas33State.hasData ? `异界图鉴贤主差 ${atlas33State.gapAtlasMaven} 点` : '异界图鉴贤主 5 点')
+      partsEn.push(atlas33State.hasData ? `${atlas33State.gapAtlasMaven} Atlas Maven pts` : '5 Atlas Maven pts')
+      atlasWaveDraft.atlasOverlap = buildAtlasOverlap({
+        categories: nextCats,
+        summaryTextCn: `${partsCn.join(' · ')}（推图阶段顺手补齐）`,
+        summaryTextEn: `${partsEn.join(' · ')} (advance during Atlas progression)`,
+        hasData: atlas33State.hasData,
+        lang
+      })
+    }
   }
 
   // --- Wave 5: 起源者影响图 & 沙海幻境专项波次（#35 / #21，按需生成） ---
@@ -1720,16 +2069,55 @@ export function buildChallengeGuidePlan({
       }
     }
 
+    const hasCh35InWave = Boolean(ch35 && !ch35.completed)
+    const origMavenGroups = (hasCh35InWave && atlas33State.active && pendingMavenSet.has('remembered'))
+      ? ['remembered']
+      : []
+    const origCats = (hasCh35InWave && atlas33State.active && atlas33State.needOriginator)
+      ? ['eldritchOriginator']
+      : []
+    const origOverlap = buildAtlasOverlap({
+      mavenGroupIds: origMavenGroups,
+      categories: origCats,
+      summaryTextCn: origCats.includes('eldritchOriginator')
+        ? (atlas33State.hasData
+            ? `起源者之丝缕任务差 ${atlas33State.gapOriginator} 点（推进起源者回忆链同步拿满）`
+            : '起源者之丝缕 6 点（推进起源者回忆链同步拿满）')
+        : '',
+      summaryTextEn: origCats.includes('eldritchOriginator')
+        ? (atlas33State.hasData
+            ? `${atlas33State.gapOriginator} Threads of the Originator pts left`
+            : '6 Threads of the Originator pts (advance via Memory chains)')
+        : '',
+      kiracReminder: origMavenGroups.length > 0,
+      hasData: atlas33State.hasData,
+      lang
+    })
+    if (origOverlap && ch33 && !ch33.completed) {
+      targets.push(buildTargetEntry(ch33, rulesIndex.byIndex.get(33), { subIds: ['33.1'], role: 'synergy', rulesIndex, lang }))
+    }
+
+    const origHintPartsCn = hasCh35InWave
+      ? ['优先瓦 8 词图（单图计 8 词）', '点满沙海幻境与外延词缀']
+      : ['速刷沙海幻境愿景', '遇到萨瑞斯顺手完成 #21.6 与 #28.11']
+    const origHintPartsEn = hasCh35InWave
+      ? ['Prioritize Vaal 8-mod maps (+8 mods/map)', 'Allocate Mirage & Explicit Mod Effect']
+      : ['Fast-farm Mirage Wishes', 'Kill Saresh for #21.6 & #28.11']
+    if (origMavenGroups.includes('remembered')) {
+      origHintPartsCn.push('回忆链终点图切换贤主见证（与红/蓝王互斥）；买「回忆」通货开链勿错买成「回响」门票')
+      origHintPartsEn.push('Switch to Maven Witness on final Memory map (mutually exclusive with Eater/Exarch); buy Memory currency, NOT Echo tickets')
+    }
+
     pushWave({
       id: 'wave_originator_mirage',
       stageType: 'originator_mirage',
       difficulty: 3,
-      titleCn: ch35 && !ch35.completed && ch21 && !ch21.completed
+      titleCn: hasCh35InWave && ch21 && !ch21.completed
         ? '起源者 8 词图 + 沙海幻境合刷'
-        : (ch35 && !ch35.completed ? '起源者影响 8 词地图波次' : '沙海幻境专项波次'),
-      titleEn: ch35 && !ch35.completed && ch21 && !ch21.completed
+        : (hasCh35InWave ? '起源者影响 8 词地图波次' : '沙海幻境专项波次'),
+      titleEn: hasCh35InWave && ch21 && !ch21.completed
         ? 'Originator 8-Mod Maps + Mirage Combo'
-        : (ch35 && !ch35.completed ? 'Originator Influenced 8-Mod Maps' : 'Mirage Encounters Wave'),
+        : (hasCh35InWave ? 'Originator Influenced 8-Mod Maps' : 'Mirage Encounters Wave'),
       subtitleCn: '瓦 8 词起源者图单图计 8 条外延词缀，同步收割沙海愿景',
       subtitleEn: '8-mod Originator maps grant +8 mods/map while clearing Mirage wishes',
       estimatedMaps: Math.max(1, estMaps),
@@ -1737,15 +2125,12 @@ export function buildChallengeGuidePlan({
       objectives,
       threadSpecs,
       influence: (needEater || needExarch) ? primaryEldritch : 'any',
-      mapFilter: ch35 && !ch35.completed
+      mapFilter: hasCh35InWave
         ? { minTier: 16, minAtlasDrops: 100, mapPool: 'originator' }
         : { minTier: 14, minAtlasDrops: 0, mapPool: 'red' },
-      mapHintCn: ch35 && !ch35.completed
-        ? '优先瓦 8 词图（单图计 8 词）· 点满沙海幻境与外延词缀'
-        : '速刷沙海幻境愿景 · 遇到萨瑞斯顺手完成 #21.6 与 #28.11',
-      mapHintEn: ch35 && !ch35.completed
-        ? 'Prioritize Vaal 8-mod maps (+8 mods/map) · Allocate Mirage & Explicit Mod Effect'
-        : 'Fast-farm Mirage Wishes · Kill Saresh for #21.6 & #28.11'
+      mapHintCn: origHintPartsCn.join(' · '),
+      mapHintEn: origHintPartsEn.join(' · '),
+      atlasOverlap: origOverlap
     })
   }
 
@@ -1777,6 +2162,24 @@ export function buildChallengeGuidePlan({
       targets.push(buildTargetEntry(ch21, rulesIndex.byIndex.get(21), { subIds: ['21.6'], role: 'synergy', rulesIndex, lang }))
     }
 
+    const hasUnique23InWave = Boolean(ch23 && !ch23.completed && sel23.length > 0)
+    const uniqueOverlap = (hasUnique23InWave && atlas33State.active && atlas33State.needUniqueMaps)
+      ? buildAtlasOverlap({
+          categories: ['uniqueMaps'],
+          summaryTextCn: atlas33State.hasData
+            ? `传奇地图差 ${atlas33State.gapUnique} 点（随 #23 同步拿满）`
+            : '传奇地图 10 点（随 #23 同步拿满）',
+          summaryTextEn: atlas33State.hasData
+            ? `${atlas33State.gapUnique} Unique Map pts left (covered by #23)`
+            : '10 Unique Map pts (covered by #23)',
+          hasData: atlas33State.hasData,
+          lang
+        })
+      : null
+    if (uniqueOverlap && ch33 && !ch33.completed) {
+      targets.push(buildTargetEntry(ch33, rulesIndex.byIndex.get(33), { subIds: ['33.1'], role: 'synergy', rulesIndex, lang }))
+    }
+
     pushWave({
       id: 'wave_unique_and_league_bosses',
       stageType: 'boss_unique',
@@ -1793,7 +2196,8 @@ export function buildChallengeGuidePlan({
       influence: 'any',
       mapFilter: { minTier: 14, minAtlasDrops: 0, mapPool: 'side_area' },
       mapHintCn: '无需改盘 · 跳过宗师大厅/多里亚尼迷城，法瑞尔与萨瑞斯一杀双吃',
-      mapHintEn: 'No Atlas changes · Skip HoGM/Machinarium; Farrul & Saresh double-dip'
+      mapHintEn: 'No Atlas changes · Skip HoGM/Machinarium; Farrul & Saresh double-dip',
+      atlasOverlap: uniqueOverlap
     })
   }
 
@@ -1831,6 +2235,43 @@ export function buildChallengeGuidePlan({
       ].filter(Boolean)
       : []
 
+    const needExtra2NightmareHint = Boolean(
+      atlas33State.active &&
+      atlas33State.needNightmareMaps &&
+      sel37.length < 5
+    )
+    const nightmareOverlap = (atlas33State.active && atlas33State.needNightmareMaps)
+      ? buildAtlasOverlap({
+          categories: ['nightmareMaps'],
+          summaryTextCn: needExtra2NightmareHint
+            ? (atlas33State.hasData
+                ? `T17 梦魇图差 ${atlas33State.gapNightmare} 点（#37 仅选 ${sel37.length} 种，另 ${5 - sel37.length} 种各补通 1 次拿满 5 点）`
+                : `T17 梦魇图 5 点（#37 仅选 ${sel37.length} 种，另 ${5 - sel37.length} 种各补通 1 次拿满）`)
+            : (atlas33State.hasData
+                ? `T17 梦魇图差 ${atlas33State.gapNightmare} 点（随 #37 同步补齐）`
+                : 'T17 梦魇图 5 点（随 #37 同步补齐）'),
+          summaryTextEn: needExtra2NightmareHint
+            ? (atlas33State.hasData
+                ? `${atlas33State.gapNightmare} Nightmare pts left (#37 picks ${sel37.length}; clear the other ${5 - sel37.length} once each for 5/5)`
+                : `5 Nightmare pts (#37 picks ${sel37.length}; clear the other ${5 - sel37.length} once each for 5/5)`)
+            : (atlas33State.hasData
+                ? `${atlas33State.gapNightmare} Nightmare pts left (covered by #37)`
+                : '5 Nightmare pts (covered by #37)'),
+          hasData: atlas33State.hasData,
+          lang
+        })
+      : null
+    if (nightmareOverlap && ch33 && !ch33.completed) {
+      targets.push(buildTargetEntry(ch33, rulesIndex.byIndex.get(33), { subIds: ['33.1'], role: 'synergy', rulesIndex, lang }))
+    }
+
+    const nmBaseHintCn = has40_5InNightmare
+      ? '洗掉致命词缀 · 顺手刷终极巅峰碎片供 #39 终极使命使用'
+      : '无需改异界盘 · 洗掉致命词缀稳过首领，顺手攒终极巅峰碎片供 #39 使用'
+    const nmBaseHintEn = has40_5InNightmare
+      ? 'Roll safe mods · Farm Uber fragments for #39 Ultimate Undertaking'
+      : 'No Atlas changes · Roll safe mods for boss kills and collect Uber fragments for #39'
+
     pushWave({
       id: 'wave_nightmare_t17',
       stageType: 'nightmare_t17',
@@ -1850,12 +2291,13 @@ export function buildChallengeGuidePlan({
       threadSpecs: has40_5InNightmare ? [{ kind: 'cheapest', slots: 3, count: 1 }] : [],
       influence: has40_5InNightmare ? primaryEldritch : 'any',
       mapFilter: { minTier: 17, minAtlasDrops: has40_5InNightmare ? 100 : 0, mapPool: 'nightmare' },
-      mapHintCn: has40_5InNightmare
-        ? '洗掉致命词缀 · 顺手刷终极巅峰碎片供 #39 终极使命使用'
-        : '无需改异界盘 · 洗掉致命词缀稳过首领，顺手攒终极巅峰碎片供 #39 使用',
-      mapHintEn: has40_5InNightmare
-        ? 'Roll safe mods · Farm Uber fragments for #39 Ultimate Undertaking'
-        : 'No Atlas changes · Roll safe mods for boss kills and collect Uber fragments for #39'
+      mapHintCn: needExtra2NightmareHint
+        ? `${nmBaseHintCn} · 另 2 种梦魇图各补通 1 次拿满 #33 梦魇 5 点`
+        : nmBaseHintCn,
+      mapHintEn: needExtra2NightmareHint
+        ? `${nmBaseHintEn} · Clear the other 2 Nightmare maps once each for 5/5 #33 Nightmare pts`
+        : nmBaseHintEn,
+      atlasOverlap: nightmareOverlap
     })
   }
 
@@ -1961,6 +2403,40 @@ export function buildChallengeGuidePlan({
       }
     }
 
+    const pinnacleMavenGroups = (atlas33State.active && pendingMavenSet.has('feared'))
+      ? ['feared']
+      : []
+    const pinnacleCats = (atlas33State.active && atlas33State.needEldritchPinnacle)
+      ? ['eldritchPinnacle']
+      : []
+    const pinnacleOverlap = buildAtlasOverlap({
+      mavenGroupIds: pinnacleMavenGroups,
+      categories: pinnacleCats,
+      summaryTextCn: pinnacleCats.includes('eldritchPinnacle')
+        ? (atlas33State.hasData
+            ? `古神首领任务差 ${atlas33State.gapEldritchPinnacle} 点（随巅峰/虚空石首领同步补齐）`
+            : '古神首领任务点数（随巅峰/虚空石首领同步拿满）')
+        : '',
+      summaryTextEn: pinnacleCats.includes('eldritchPinnacle')
+        ? (atlas33State.hasData
+            ? `${atlas33State.gapEldritchPinnacle} Eldritch Pinnacle quest pts left`
+            : 'Eldritch Pinnacle quest pts (covered by Voidstones/Pinnacles)')
+        : '',
+      kiracReminder: pinnacleMavenGroups.length > 0,
+      hasData: atlas33State.hasData,
+      lang
+    })
+    if (pinnacleOverlap && ch33 && !ch33.completed) {
+      targets.push(buildTargetEntry(ch33, rulesIndex.byIndex.get(33), { subIds: ['33.1'], role: 'synergy', rulesIndex, lang }))
+    }
+
+    const pinnacleHintPartsCn = ['务必激活对应凶险命运再开战', '#39 击杀的 3 位 85 级首领直接计入 #34']
+    const pinnacleHintPartsEn = ['Always invoke Grim Fates before fighting', 'Your 3 #39 Uber kills count directly towards #34']
+    if (pinnacleMavenGroups.includes('feared')) {
+      pinnacleHintPartsCn.push('进恐惧相关首领前同时开启贤主见证 + 对应凶险命运；终极裂界者开贤主见证可一次双吃塑界者+裂界者')
+      pinnacleHintPartsEn.push('Enable Maven Witness + Grim Fates before Feared bosses; Uber Elder with Maven witnesses both Shaper & Elder at once')
+    }
+
     pushWave({
       id: 'wave_pinnacle_finale',
       stageType: 'endgame_pinnacle',
@@ -1976,8 +2452,9 @@ export function buildChallengeGuidePlan({
       threadSpecs: [],
       influence: 'any',
       mapFilter: { minTier: 17, minAtlasDrops: 0, mapPool: 'uber_pinnacle' },
-      mapHintCn: '务必激活对应凶险命运再开战；#39 击杀的 3 位 85 级首领直接计入 #34',
-      mapHintEn: 'Always invoke Grim Fates before fighting; your 3 #39 Uber kills count directly towards #34'
+      mapHintCn: pinnacleHintPartsCn.join(' · '),
+      mapHintEn: pinnacleHintPartsEn.join(' · '),
+      atlasOverlap: pinnacleOverlap
     })
   }
 
@@ -2015,141 +2492,287 @@ export function buildChallengeGuidePlan({
     for (const s of targetEntry.subItems || []) coveredSubIds.add(s.id)
   }
 
-  // 4.1 仅剩 #33 异界圆满（#11/#10 已完成后），结合 /atlaspassives 5 大类明细动态修正进图前提
-  if (ch33 && !ch33.completed && !coveredIndices.has(33)) {
-    const sub33 = ch33.subItems?.[0]
-    const missingPts = Math.max(1, sub33 ? sub33.remaining : ch33.remaining)
-    const target33 = buildTargetEntry(ch33, rulesIndex.byIndex.get(33), {
-      subIds: sub33 ? [sub33.id] : null,
-      role: 'primary',
-      rulesIndex,
-      lang
-    })
-    markCovered(target33)
+  // 4.1 #33 异界圆满净残余审计：统计所有已被在途重叠波次吸收的类别与贤主之邀组；
+  // 无净残余时完全移除独立 wave_cleanup_atlas_33（消除重复算图与波次插队）；
+  // 仅有净残余时生成瘦身版 wave_cleanup_atlas_33（仅列净残余、按未见证目标估图、按阶段合理排序）。
+  if (atlas33State.active) {
+    const absorbedMavenGroups = new Set()
+    const absorbedCategories = new Set()
+    for (const w of draftWaves) {
+      if (!w.atlasOverlap) continue
+      for (const gid of w.atlasOverlap.mavenGroupIds || []) absorbedMavenGroups.add(gid)
+      for (const cid of w.atlasOverlap.categories || []) absorbedCategories.add(cid)
+    }
 
-    const cats = atlasProgress?.hasData && atlasProgress?.categories ? atlasProgress.categories : null
-    const gapObj = cats ? Math.max(0, (Number(cats.atlasObjectives?.max) || 100) - (Number(cats.atlasObjectives?.current) || 0)) : null
-    const gapUnique = cats ? Math.max(0, (Number(cats.uniqueMaps?.max) || 10) - (Number(cats.uniqueMaps?.current) || 0)) : null
-    const gapNightmare = cats ? Math.max(0, (Number(cats.nightmareMaps?.max) || 5) - (Number(cats.nightmareMaps?.current) || 0)) : null
-    const gapMaven = cats ? Math.max(0, (Number(cats.mavenInvitations?.max) || 17) - (Number(cats.mavenInvitations?.current) || 0)) : null
-    const gapEldritch = cats ? Math.max(0, (Number(cats.eldritchBosses?.max) || 18) - (Number(cats.eldritchBosses?.current) || 0)) : null
-
-    const onlyMavenMissing = Boolean(
-      cats &&
-      gapMaven > 0 &&
-      gapObj === 0 &&
-      gapUnique === 0 &&
-      gapNightmare === 0 &&
-      gapEldritch === 0
+    const residualMavenGroups = atlas33State.pendingMavenGroupIds.filter(
+      (gid) => !absorbedMavenGroups.has(gid)
     )
+    const anyAbsorbed = absorbedMavenGroups.size > 0 || absorbedCategories.size > 0
 
-    let cleanupTitleCn = '异界点数收尾：补齐图鉴与贤主邀请'
-    let cleanupTitleEn = 'Atlas Points Cleanup: Remaining Maps & Invitations'
-    let cleanupSubtitleCn = '无需改异界盘，按缺口补齐剩余异界图鉴、传奇图、贤主邀请或首领任务至 150 点'
-    let cleanupSubtitleEn = 'No Atlas respec required; clear remaining bonus objectives, Unique maps, and Maven invitations to hit 150 pts'
-    let cleanupInfluence = 'any'
-    let cleanupMapFilter = { minTier: 1, minAtlasDrops: 0, mapPool: 'non_unique' }
-    let cleanupHintCn = '无需改异界盘 · 检查异界图鉴缺口（非传奇图/传奇图/贤主邀请/终局首领任务）逐一补齐至 150 点'
-    let cleanupHintEn = 'No Atlas respec needed · Check missing Atlas objectives (maps, unique maps, Maven invitations, quest bosses) to reach 150 pts'
-    let cleanupEstMaps = Math.max(1, Math.ceil(missingPts / 2))
+    let resGapObj = 0
+    let resGapUnique = 0
+    let resGapNightmare = 0
+    let resGapAtlasMaven = 0
+    let resGapOriginator = 0
+    let resGapPinnacleQuest = 0
+    const residualCategories = []
 
-    if (onlyMavenMissing) {
-      const completedMap = atlasProgress?.completedMavenGroups || {}
-      const specialGroupsTotal = 6
-      const completedSpecialCount = Object.values(completedMap).filter(Boolean).length
-      const incompleteGroupCount = Math.max(1, Math.min(specialGroupsTotal, Math.ceil(gapMaven / 2)))
-      const unwitnessedEstimate = Math.max(1, (specialGroupsTotal - completedSpecialCount) > 0
-        ? Math.min(24, incompleteGroupCount * 4)
-        : incompleteGroupCount * 4)
-      cleanupTitleCn = '异界点数收尾：补齐贤主之邀'
-      cleanupTitleEn = 'Atlas Points Cleanup: Maven Invitations'
-      cleanupSubtitleCn = `当前仅差 ${gapMaven} 点贤主之邀，无需改异界盘，补齐未见证首领后找藏身处奇拉克免费领邀约`
-      cleanupSubtitleEn = `Only ${gapMaven} Maven invitation pts remaining; no Atlas respec needed—witness missing bosses then claim from Kirac`
-      cleanupInfluence = 'maven'
-      cleanupMapFilter = {
-        minTier: 14,
-        minAtlasDrops: 0,
-        mapPool: 'maven_invitations',
-        customPoolLabelCn: `还差 ${gapMaven} 点贤主之邀`,
-        customPoolLabelEn: `${gapMaven} Maven pts left`
+    if (atlas33State.hasData) {
+      if (atlas33State.gapObj > 0 && !absorbedCategories.has('atlasObjectives')) {
+        resGapObj = atlas33State.gapObj
+        residualCategories.push('atlasObjectives')
       }
-      cleanupHintCn = '无需改异界盘 · 补刷未完成特殊贤主之邀对应地图（开启贤主见证，集齐后找藏身处奇拉克免费领邀约，每组 +2 点）'
-      cleanupHintEn = 'No Atlas respec needed · Witness bosses for incomplete special Maven invitations (toggle Maven on Map Device, then claim free invitation from Kirac for +2 pts each)'
-      cleanupEstMaps = unwitnessedEstimate
-    } else if (cats) {
-      const missingPartsCn = []
-      const missingPartsEn = []
-      if (gapObj > 0) {
-        missingPartsCn.push(`图鉴目标差 ${gapObj}`)
-        missingPartsEn.push(`${gapObj} Atlas`)
+      if (atlas33State.gapUnique > 0 && !absorbedCategories.has('uniqueMaps')) {
+        resGapUnique = atlas33State.gapUnique
+        residualCategories.push('uniqueMaps')
       }
-      if (gapUnique > 0) {
-        missingPartsCn.push(`传奇图差 ${gapUnique}`)
-        missingPartsEn.push(`${gapUnique} Unique`)
+      if (atlas33State.gapNightmare > 0 && !absorbedCategories.has('nightmareMaps')) {
+        resGapNightmare = atlas33State.gapNightmare
+        residualCategories.push('nightmareMaps')
       }
-      if (gapNightmare > 0) {
-        missingPartsCn.push(`梦魇图差 ${gapNightmare}`)
-        missingPartsEn.push(`${gapNightmare} Nightmare`)
+      if (atlas33State.gapAtlasMaven > 0 && !absorbedCategories.has('atlasMavenPoints')) {
+        resGapAtlasMaven = atlas33State.gapAtlasMaven
+        residualCategories.push('atlasMavenPoints')
       }
-      if (gapMaven > 0) {
-        missingPartsCn.push(`贤主之邀差 ${gapMaven}`)
-        missingPartsEn.push(`${gapMaven} Maven`)
+      if (atlas33State.gapOriginator > 0 && !absorbedCategories.has('eldritchOriginator')) {
+        resGapOriginator = atlas33State.gapOriginator
+        residualCategories.push('eldritchOriginator')
       }
-      if (gapEldritch > 0) {
-        missingPartsCn.push(`古神首领差 ${gapEldritch}`)
-        missingPartsEn.push(`${gapEldritch} Pinnacle`)
+      if (atlas33State.gapEldritchPinnacle > 0 && !absorbedCategories.has('eldritchPinnacle')) {
+        resGapPinnacleQuest = atlas33State.gapEldritchPinnacle
+        residualCategories.push('eldritchPinnacle')
       }
-
-      if (missingPartsCn.length > 0) {
-        const soloObj = gapObj > 0 && gapUnique === 0 && gapNightmare === 0 && gapMaven === 0 && gapEldritch === 0
-        const soloUnique = gapUnique > 0 && gapObj === 0 && gapNightmare === 0 && gapMaven === 0 && gapEldritch === 0
-        const soloNightmare = gapNightmare > 0 && gapObj === 0 && gapUnique === 0 && gapMaven === 0 && gapEldritch === 0
-        const soloEldritch = gapEldritch > 0 && gapObj === 0 && gapUnique === 0 && gapNightmare === 0 && gapMaven === 0
-
-        if (soloObj) {
-          cleanupMapFilter = { minTier: 1, minAtlasDrops: 0, mapPool: 'non_unique' }
-        } else if (soloUnique) {
-          cleanupMapFilter = { minTier: 1, minAtlasDrops: 0, mapPool: 'unique_map' }
-        } else if (soloNightmare) {
-          cleanupMapFilter = { minTier: 17, minAtlasDrops: 0, mapPool: 'nightmare' }
-        } else if (soloEldritch) {
-          cleanupMapFilter = { minTier: 16, minAtlasDrops: 0, mapPool: 'pinnacle' }
-        } else {
-          cleanupMapFilter = {
-            minTier: gapMaven > 0 || gapNightmare > 0 ? 14 : 1,
-            minAtlasDrops: 0,
-            mapPool: 'atlas_mixed',
-            customPoolLabelCn: missingPartsCn.join(' · '),
-            customPoolLabelEn: missingPartsEn.join(' · ')
-          }
-        }
-        if (gapMaven > 0 && gapObj === 0) {
-          cleanupInfluence = 'maven'
-        }
-        cleanupHintCn = `按当前缺口补齐：${missingPartsCn.join('、')}（达成 150 满点）`
-        cleanupHintEn = `Complete remaining gaps: ${missingPartsEn.join(', ')} to reach 150 pts`
-        cleanupEstMaps = Math.max(1, (gapObj || 0) + (gapUnique || 0) + (gapNightmare || 0) + Math.ceil((gapMaven || 0) / 2) * 3 + Math.ceil((gapEldritch || 0) / 2))
+    } else {
+      if (atlas33State.needAtlasObjectives && !absorbedCategories.has('atlasObjectives')) {
+        residualCategories.push('atlasObjectives')
+      }
+      if (atlas33State.needUniqueMaps && !absorbedCategories.has('uniqueMaps')) {
+        residualCategories.push('uniqueMaps')
+      }
+      if (atlas33State.needNightmareMaps && !absorbedCategories.has('nightmareMaps')) {
+        residualCategories.push('nightmareMaps')
+      }
+      if (atlas33State.needOriginator && !absorbedCategories.has('eldritchOriginator')) {
+        residualCategories.push('eldritchOriginator')
+      }
+      if (atlas33State.needEldritchPinnacle && !absorbedCategories.has('eldritchPinnacle')) {
+        residualCategories.push('eldritchPinnacle')
+      }
+      if (atlas33State.needAtlasMaven && !absorbedCategories.has('atlasMavenPoints') && !anyAbsorbed) {
+        residualCategories.push('atlasMavenPoints')
       }
     }
 
-    pushWave({
-      id: 'wave_cleanup_atlas_33',
-      stageType: 'atlas_progression',
-      waveKind: 'targeted',
-      difficulty: 2,
-      titleCn: cleanupTitleCn,
-      titleEn: cleanupTitleEn,
-      subtitleCn: cleanupSubtitleCn,
-      subtitleEn: cleanupSubtitleEn,
-      estimatedMaps: cleanupEstMaps,
-      targets: [target33],
-      objectives: [],
-      threadSpecs: [],
-      influence: cleanupInfluence,
-      mapFilter: cleanupMapFilter,
-      mapHintCn: cleanupHintCn,
-      mapHintEn: cleanupHintEn
-    })
+    const residualMavenPoints = residualMavenGroups.length * 2 + resGapAtlasMaven
+    const residualEldritchPoints = resGapOriginator + resGapPinnacleQuest
+
+    const hasResidual33 =
+      residualMavenGroups.length > 0 ||
+      residualCategories.length > 0 ||
+      !anyAbsorbed
+
+    // 无论是否生成独立收尾卡，都已由在途波次或本兜底卡覆盖，防止 Step 4.4 误生成 wave_cleanup_ch_33
+    coveredIndices.add(33)
+    if (ch33.subItems?.[0]?.id) coveredSubIds.add(ch33.subItems[0].id)
+
+    if (hasResidual33) {
+      const sub33 = ch33.subItems?.[0]
+      const missingPts = Math.max(1, sub33 ? sub33.remaining : ch33.remaining)
+      const target33 = buildTargetEntry(ch33, rulesIndex.byIndex.get(33), {
+        subIds: sub33 ? [sub33.id] : null,
+        role: 'primary',
+        rulesIndex,
+        lang
+      })
+
+      const residualMavenEstMaps = residualMavenGroups.reduce(
+        (sum, gid) => sum + estimateMavenGroupRuns(gid, atlas33State.witnessedMavenTargets),
+        0
+      )
+
+      const onlyMavenResidual = Boolean(
+        (residualMavenGroups.length > 0 || resGapAtlasMaven > 0) &&
+        resGapObj === 0 &&
+        resGapUnique === 0 &&
+        resGapNightmare === 0 &&
+        residualEldritchPoints === 0 &&
+        !residualCategories.some((c) => c !== 'atlasMavenPoints')
+      )
+
+      const hasMidOrLateResidual = Boolean(
+        residualMavenGroups.length > 0 ||
+        residualCategories.some((c) => c !== 'atlasObjectives') ||
+        (!atlas33State.hasData && mergedByIndex.get(11)?.completed)
+      )
+      const hasHighEndResidual = Boolean(
+        residualCategories.includes('nightmareMaps') ||
+        residualCategories.includes('eldritchPinnacle') ||
+        (residualMavenGroups.length === 1 && residualMavenGroups[0] === 'feared')
+      )
+      const cleanupDifficulty = hasMidOrLateResidual ? (hasHighEndResidual ? 4 : 3) : 2
+
+      let cleanupTitleCn = '异界点数收尾：补齐净余缺口'
+      let cleanupTitleEn = 'Atlas Points Cleanup: Remaining Gaps'
+      let cleanupSubtitleCn = '无需改异界盘，仅补齐当前无在途波次承接的剩余异界点数'
+      let cleanupSubtitleEn = 'No Atlas respec required; finish remaining Atlas points not covered by active waves'
+      let cleanupInfluence = 'any'
+      let cleanupMapFilter = { minTier: 1, minAtlasDrops: 0, mapPool: 'non_unique' }
+      let cleanupHintCn = '无需改异界盘 · 按剩余缺口逐一补齐至 150 点'
+      let cleanupHintEn = 'No Atlas respec needed · Clear remaining Atlas gaps to reach 150 pts'
+      let cleanupEstMaps = Math.max(1, Math.ceil(missingPts / 2))
+      let summaryTextCn = ''
+      let summaryTextEn = ''
+
+      if (onlyMavenResidual) {
+        const displayMavenPts = atlas33State.hasData && residualMavenPoints > 0
+          ? residualMavenPoints
+          : residualMavenGroups.length * 2
+        const groupNamesCn = residualMavenGroups.map((gid) => MAVEN_INVITATION_GROUP_BY_ID[gid]?.shortNameCn || gid)
+        const groupNamesEn = residualMavenGroups.map((gid) => MAVEN_INVITATION_GROUP_BY_ID[gid]?.shortNameEn || gid)
+
+        cleanupTitleCn = '异界点数收尾：补齐贤主之邀'
+        cleanupTitleEn = 'Atlas Points Cleanup: Maven Invitations'
+        cleanupSubtitleCn = `当前净剩 ${displayMavenPts} 点贤主之邀，无需改异界盘，补齐未见证首领后找藏身处奇拉克免费领邀约`
+        cleanupSubtitleEn = `${displayMavenPts} Maven invitation pts left; no Atlas respec needed—witness missing bosses then claim from Kirac`
+        cleanupInfluence = 'maven'
+        cleanupMapFilter = {
+          minTier: 14,
+          minAtlasDrops: 0,
+          mapPool: 'maven_invitations',
+          customPoolLabelCn: `还差 ${displayMavenPts} 点贤主之邀`,
+          customPoolLabelEn: `${displayMavenPts} Maven pts left`
+        }
+        cleanupHintCn = groupNamesCn.length > 0 && groupNamesCn.length < 6
+          ? `无需改异界盘 · 仅补刷未承接的贤主之邀：${groupNamesCn.join(' / ')}（开启贤主见证，集齐后找藏身处奇拉克免费领邀约，每组 +2 点）`
+          : '无需改异界盘 · 补刷未完成特殊贤主之邀对应地图（开启贤主见证，集齐后找藏身处奇拉克免费领邀约，每组 +2 点）'
+        cleanupHintEn = groupNamesEn.length > 0 && groupNamesEn.length < 6
+          ? `No Atlas respec needed · Finish uncovered Maven groups: ${groupNamesEn.join(' / ')} (toggle Maven Witness, then claim free invitation from Kirac)`
+          : 'No Atlas respec needed · Witness bosses for incomplete special Maven invitations (toggle Maven on Map Device, then claim free invitation from Kirac for +2 pts each)'
+        const useDirectMavenCount = atlas33State.hasData || anyAbsorbed || atlas33State.hasManualMavenInput
+        cleanupEstMaps = useDirectMavenCount
+          ? Math.max(1, residualMavenEstMaps + (resGapAtlasMaven > 0 ? Math.ceil(resGapAtlasMaven * 2) : 0))
+          : Math.max(1, Math.ceil(missingPts / 2))
+        if (resGapAtlasMaven > 0) {
+          summaryTextCn = `异界图鉴贤主多轮差 ${resGapAtlasMaven} 点`
+          summaryTextEn = `${resGapAtlasMaven} Atlas Maven pts left`
+        }
+      } else if (atlas33State.hasData) {
+        const missingPartsCn = []
+        const missingPartsEn = []
+        if (resGapObj > 0) {
+          missingPartsCn.push(`图鉴目标差 ${resGapObj}`)
+          missingPartsEn.push(`${resGapObj} Atlas`)
+        }
+        if (resGapUnique > 0) {
+          missingPartsCn.push(`传奇图差 ${resGapUnique}`)
+          missingPartsEn.push(`${resGapUnique} Unique`)
+        }
+        if (resGapNightmare > 0) {
+          missingPartsCn.push(`梦魇图差 ${resGapNightmare}`)
+          missingPartsEn.push(`${resGapNightmare} Nightmare`)
+        }
+        if (residualMavenPoints > 0) {
+          missingPartsCn.push(`贤主之邀差 ${residualMavenPoints}`)
+          missingPartsEn.push(`${residualMavenPoints} Maven`)
+        }
+        if (residualEldritchPoints > 0) {
+          missingPartsCn.push(`古神首领差 ${residualEldritchPoints}`)
+          missingPartsEn.push(`${residualEldritchPoints} Pinnacle`)
+        }
+
+        if (missingPartsCn.length > 0) {
+          const soloObj = resGapObj > 0 && resGapUnique === 0 && resGapNightmare === 0 && residualMavenPoints === 0 && residualEldritchPoints === 0
+          const soloUnique = resGapUnique > 0 && resGapObj === 0 && resGapNightmare === 0 && residualMavenPoints === 0 && residualEldritchPoints === 0
+          const soloNightmare = resGapNightmare > 0 && resGapObj === 0 && resGapUnique === 0 && residualMavenPoints === 0 && residualEldritchPoints === 0
+          const soloEldritch = residualEldritchPoints > 0 && resGapObj === 0 && resGapUnique === 0 && resGapNightmare === 0 && residualMavenPoints === 0
+
+          if (soloObj) {
+            cleanupMapFilter = { minTier: 1, minAtlasDrops: 0, mapPool: 'non_unique' }
+          } else if (soloUnique) {
+            cleanupMapFilter = { minTier: 1, minAtlasDrops: 0, mapPool: 'unique_map' }
+          } else if (soloNightmare) {
+            cleanupMapFilter = { minTier: 17, minAtlasDrops: 0, mapPool: 'nightmare' }
+          } else if (soloEldritch) {
+            cleanupMapFilter = { minTier: 16, minAtlasDrops: 0, mapPool: 'pinnacle' }
+          } else {
+            cleanupMapFilter = {
+              minTier: residualMavenPoints > 0 || resGapNightmare > 0 ? 14 : 1,
+              minAtlasDrops: 0,
+              mapPool: 'atlas_mixed',
+              customPoolLabelCn: missingPartsCn.join(' · '),
+              customPoolLabelEn: missingPartsEn.join(' · ')
+            }
+          }
+          if (residualMavenPoints > 0 && resGapObj === 0) {
+            cleanupInfluence = 'maven'
+          }
+          summaryTextCn = missingPartsCn.join(' · ')
+          summaryTextEn = missingPartsEn.join(' · ')
+          cleanupHintCn = `无需改异界盘 · 仅补齐净余缺口：${missingPartsCn.join('、')}（达成 150 满点）`
+          cleanupHintEn = `No Atlas respec needed · Complete uncovered gaps: ${missingPartsEn.join(', ')} to reach 150 pts`
+          cleanupEstMaps = Math.max(
+            1,
+            resGapObj +
+              resGapUnique +
+              resGapNightmare +
+              residualMavenEstMaps +
+              (resGapAtlasMaven > 0 ? Math.ceil(resGapAtlasMaven * 2) : 0) +
+              resGapOriginator +
+              Math.ceil(resGapPinnacleQuest / 2)
+          )
+        }
+      } else {
+        const useDirectMavenCount = anyAbsorbed || atlas33State.hasManualMavenInput
+        if (residualMavenGroups.length > 0 && useDirectMavenCount) {
+          cleanupInfluence = 'maven'
+          cleanupMapFilter = {
+            minTier: 14,
+            minAtlasDrops: 0,
+            mapPool: 'maven_invitations',
+            customPoolLabelCn: `剩余 ${residualMavenGroups.length} 组贤主之邀`,
+            customPoolLabelEn: `${residualMavenGroups.length} Maven groups left`
+          }
+          cleanupEstMaps = Math.max(1, residualMavenEstMaps)
+        } else {
+          cleanupEstMaps = Math.max(1, Math.ceil(missingPts / 2))
+          if (mergedByIndex.get(11)?.completed) {
+            cleanupMapFilter = { minTier: 14, minAtlasDrops: 0, mapPool: 'atlas_mixed' }
+          }
+        }
+        cleanupHintCn = '无需改异界盘 · 检查剩余图鉴、传奇图、梦魇图或贤主之邀逐一补齐至 150 点'
+        cleanupHintEn = 'No Atlas respec needed · Clear remaining Atlas objectives, Unique/Nightmare maps, or Maven invitations to reach 150 pts'
+      }
+
+      const cleanupOverlap = buildAtlasOverlap({
+        mavenGroupIds: residualMavenGroups,
+        categories: residualCategories,
+        summaryTextCn,
+        summaryTextEn,
+        kiracReminder: residualMavenGroups.length > 0,
+        hasData: atlas33State.hasData,
+        lang
+      })
+
+      pushWave({
+        id: 'wave_cleanup_atlas_33',
+        stageType: 'atlas_progression',
+        waveKind: 'targeted',
+        difficulty: cleanupDifficulty,
+        titleCn: cleanupTitleCn,
+        titleEn: cleanupTitleEn,
+        subtitleCn: cleanupSubtitleCn,
+        subtitleEn: cleanupSubtitleEn,
+        estimatedMaps: cleanupEstMaps,
+        targets: [target33],
+        objectives: [],
+        threadSpecs: [],
+        influence: cleanupInfluence,
+        mapFilter: cleanupMapFilter,
+        mapHintCn: cleanupHintCn,
+        mapHintEn: cleanupHintEn,
+        atlasOverlap: cleanupOverlap
+      })
+    }
   }
 
   // 辅助函数：收集当前仍未覆盖的通用刷图收尾项（#14/#18/#26/#29/#31）
@@ -2497,6 +3120,7 @@ export function buildChallengeGuidePlan({
       reusedFromPrev,
       prevMappingWaveId: fromWaveId,
       targets: draft.targets,
+      atlasOverlap: draft.atlasOverlap || null,
       atlasPlan,
       mapSetup
     })

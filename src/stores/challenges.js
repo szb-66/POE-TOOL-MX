@@ -224,6 +224,17 @@ function normalizeAtlasProgressState(raw) {
   }
 }
 
+function hasEffectiveAtlasProgress(ap) {
+  if (!ap || typeof ap !== 'object') return false
+  if (ap.hasData) return true
+  if (ap.completedMavenGroups && Object.keys(ap.completedMavenGroups).length > 0) return true
+  if (ap.witnessedMavenTargets && Object.keys(ap.witnessedMavenTargets).length > 0) return true
+  if (ap.categories && Object.values(ap.categories).some((c) => Number(c?.current || 0) > 0)) return true
+  if (Number(ap.atlasMavenPoints?.current || 0) > 0) return true
+  if (ap.eldritchQuests && Object.values(ap.eldritchQuests).some((q) => Number(q?.current || 0) > 0)) return true
+  return false
+}
+
 function safeClone(val) {
   return JSON.parse(JSON.stringify(val))
 }
@@ -749,7 +760,7 @@ export const useChallengesStore = defineStore('challenges', () => {
       atlasGraph: atlasTreeStore.graph,
       itemPrices: itemPrices.value,
       atlasBudget: atlasBudgetOverride.value,
-      atlasProgress: atlasProgress.value?.hasData ? atlasProgress.value : null,
+      atlasProgress: hasEffectiveAtlasProgress(atlasProgress.value) ? atlasProgress.value : null,
       preferredMechanics: preferredMechanics.value,
       excludedMechanics: excludedMechanics.value,
       lang: lang.value,

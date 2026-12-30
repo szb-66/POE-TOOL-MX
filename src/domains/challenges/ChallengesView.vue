@@ -149,6 +149,15 @@
               </template>
             </div>
 
+            <ChallengeAtlasProgressPanel
+              v-if="showAtlasSummaryBar"
+              mode="summary"
+              scope="top-summary"
+              :challenge-current="ch33?.current ?? null"
+              :challenge-target="ch33?.target ?? 150"
+              @open-login="handleOpenWebLogin"
+            />
+
             <div class="guide-cards">
               <ChallengeQuickStepList
                 :steps="store.quickSteps"
@@ -190,6 +199,7 @@ import PrimaryPageShell from '@/components/Layout/PrimaryPageShell.vue'
 import { useChallengesStore } from '@/stores/challenges.js'
 import { usePoeAccountStore } from '@/stores/poeAccount.js'
 import { reportRuntimeError } from '@/utils/runtimeErrorReporter.js'
+import ChallengeAtlasProgressPanel from './components/ChallengeAtlasProgressPanel.vue'
 import ChallengePreferencePopover from './components/ChallengePreferencePopover.vue'
 import ChallengeProgressList from './components/ChallengeProgressList.vue'
 import ChallengeQuickStepList from './components/ChallengeQuickStepList.vue'
@@ -202,6 +212,8 @@ const accountStore = usePoeAccountStore()
 const isEn = computed(() => store.lang === 'en')
 const busyWaveId = ref('')
 const busyWaveAction = ref('')
+const ch33 = computed(() => store.challenges.find((c) => c.index === 33) || null)
+const showAtlasSummaryBar = computed(() => Boolean(ch33.value && !ch33.value.completed))
 
 const seasonTitle = computed(() => {
   const patch = store.catalog?.patch || '3.30'

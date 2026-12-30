@@ -192,12 +192,6 @@
           @open-login="emit('open-login')"
         />
 
-        <ChallengeAtlasProgressPanel
-          v-if="target.challengeIndex === 33"
-          :scope="waveScope"
-          @open-login="emit('open-login')"
-        />
-
         <div v-if="target.subItems.length > 0" class="wave-subitems">
           <div
             v-for="sub in target.subItems"
@@ -253,6 +247,20 @@
             />
           </div>
         </div>
+      </div>
+
+      <ChallengeAtlasProgressPanel
+        v-if="overlapMavenGroups.length > 0"
+        mode="embedded"
+        :scope="waveScope"
+        :filter-group-ids="overlapMavenGroups"
+        :show-kirac-reminder="Boolean(atlasOverlap?.kiracReminder)"
+        :extra-note="overlapSummaryText"
+        @open-login="emit('open-login')"
+      />
+      <div v-else-if="overlapSummaryText" class="wave-atlas-overlap-note">
+        <span class="wave-atlas-overlap-note__tag">#33</span>
+        <span class="wave-atlas-overlap-note__text">{{ overlapSummaryText }}</span>
       </div>
 
       <div v-if="synergyTargets.length > 0" class="wave-synergy-strip">
@@ -588,6 +596,10 @@ const synergyTargets = computed(() => {
   return primary.length > 0 ? all.filter((t) => t.role === 'synergy') : []
 })
 
+const atlasOverlap = computed(() => props.wave.atlasOverlap || null)
+const overlapMavenGroups = computed(() => atlasOverlap.value?.mavenGroupIds || [])
+const overlapSummaryText = computed(() => String(atlasOverlap.value?.summaryText || '').trim())
+
 const isTargeted = computed(() => (
   props.wave.waveKind === 'targeted' || !props.wave.atlasPlan
 ))
@@ -845,6 +857,30 @@ const activeMechanicSummary = computed(() => {
   font-style: normal;
   margin-left: 4px;
   color: var(--brand-color);
+}
+
+.wave-atlas-overlap-note {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding-top: 7px;
+  border-top: 1px dashed var(--border-lighter);
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--text-regular);
+}
+
+.wave-atlas-overlap-note__tag {
+  flex: 0 0 auto;
+  font-family: var(--font-numeric);
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.wave-atlas-overlap-note__text {
+  min-width: 0;
+  color: var(--text-regular);
 }
 
 .wave-synergy-strip {

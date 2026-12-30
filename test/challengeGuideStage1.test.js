@@ -918,22 +918,32 @@ test('实机回归: 真实官网 incomplete 模式 16/40 (#6/#16无detail完成�
   assert.equal(ch33.subItems[0].remaining, 14)
   assert.equal(ch33.subItems[0].completed, false)
 
-  const atlasCleanupWave = plan.waves.find((w) => w.id === 'wave_cleanup_atlas_33')
-  assert.ok(atlasCleanupWave, '#10/#11 已完成且 #33 为 136/150 时应生成异界点数收尾波次')
-  const target33 = atlasCleanupWave.targets.find((t) => t.challengeIndex === 33)
-  assert.ok(target33)
-  assert.equal(target33.current, 136)
-  assert.equal(target33.target, 150)
-  assert.equal(target33.remaining, 14)
-  assert.equal(target33.subItems[0].current, 136)
-  assert.equal(target33.subItems[0].target, 150)
-  assert.equal(target33.subItems[0].remaining, 14)
-  assert.equal(atlasCleanupWave.estimatedMaps, 7, '剩余 14 点应估算约 7 图而非 75 图')
-  assert.ok(atlasCleanupWave.estimatedMaps < 75)
+  // #33 136/150 在 16/40 场景下（守卫/起源者/传奇/梦魇/巅峰均在途）由各重叠波次吸收，不再生成重复算图的 wave_cleanup_atlas_33
+  assert.equal(plan.waves.some((w) => w.id === 'wave_cleanup_atlas_33'), false, '16/40 重叠波次均在途时应吸收移除独立 #33 兜底卡')
+  const guardianWave16 = plan.waves.find((w) => w.id === 'wave_guardian_maven')
+  const originatorWave16 = plan.waves.find((w) => w.id === 'wave_originator_mirage')
+  const pinnacleWave16 = plan.waves.find((w) => w.id === 'wave_pinnacle_finale')
+  assert.deepEqual(guardianWave16?.atlasOverlap?.mavenGroupIds, ['formed', 'twisted', 'elderslayers', 'forgotten'])
+  assert.deepEqual(originatorWave16?.atlasOverlap?.mavenGroupIds, ['remembered'])
+  assert.deepEqual(pinnacleWave16?.atlasOverlap?.mavenGroupIds, ['feared'])
+  const target33InGuardian = guardianWave16?.targets.find((t) => t.challengeIndex === 33)
+  assert.ok(target33InGuardian)
+  assert.equal(target33InGuardian.current, 136)
+  assert.equal(target33InGuardian.target, 150)
+  assert.equal(target33InGuardian.remaining, 14)
+  assert.equal(target33InGuardian.subItems[0].current, 136)
+  assert.equal(target33InGuardian.subItems[0].target, 150)
+  assert.equal(target33InGuardian.subItems[0].remaining, 14)
 
-  // 兼容旧版持久化同步数据（仅 synced.challenges['33'] = 136/150 而无 synced.subItems['33.1']）
+  // 兼容旧版持久化同步数据（仅 synced.challenges['33'] = 136/150 而无 synced.subItems['33.1']），在 39/40 仅剩 #33 时仍按 136/150 差 14 估 7 图
+  const doneExcept33Legacy = {}
+  for (const ch of CATALOG.challenges) {
+    doneExcept33Legacy[String(ch.index)] = ch.index === 33
+      ? { completed: false, current: 136, target: 150 }
+      : { completed: true, current: ch.requiredCount || 1, target: ch.requiredCount || 1 }
+  }
   const legacySyncedOnly = {
-    challenges: { ...parsed.synced.challenges },
+    challenges: doneExcept33Legacy,
     subItems: {},
     atlasPoints: 136
   }
@@ -950,7 +960,9 @@ test('实机回归: 真实官网 incomplete 模式 16/40 (#6/#16无detail完成�
   assert.equal(legacyCh33.target, 150)
   assert.equal(legacyCh33.subItems[0].current, 136)
   assert.equal(legacyCh33.subItems[0].remaining, 14)
-  assert.equal(legacyPlan.waves.find((w) => w.id === 'wave_cleanup_atlas_33')?.estimatedMaps, 7)
+  const legacyCleanup33 = legacyPlan.waves.find((w) => w.id === 'wave_cleanup_atlas_33')
+  assert.ok(legacyCleanup33, '39/40 仅剩 #33 时仍应生成 wave_cleanup_atlas_33')
+  assert.equal(legacyCleanup33.estimatedMaps, 7, '剩余 14 点无日志时应估算约 7 图而非 75 图')
 
   // 手动取消已同步完成的 #6/#16（手动覆盖优先）与重置后恢复同步态
   const unchecked = mergeChallengeProgress(CATALOG, {
@@ -1437,12 +1449,20 @@ test('Item 675 回归：区分刷图 vs 特定地图/首领(#33/#37单刷无天�
     lang: 'zh'
   })
 
-  // #33 异界圆满收尾与单刷 #37 梦魇巢穴均明确归类为 targeted 且无天赋盘
-  const wave33 = plan17.waves.find((w) => w.id === 'wave_cleanup_atlas_33')
-  assert.ok(wave33, '17/40 应生成 #33 收尾')
-  assert.equal(wave33.waveKind, 'targeted')
-  assert.equal(wave33.atlasPlan, null, '#33 异界圆满收尾不应推荐异界天赋盘')
-  assert.equal(wave33.mapSetup.influenceId, 'maven', '去掉天赋盘后仍须保留贤主进图前提')
+  // 17/40 仅差 12 点贤主之邀时，全部 6 组已被守卫/起源者/巅峰波次重叠吸收，不再生成重复算图的独立 wave_cleanup_atlas_33
+  assert.equal(plan17.waves.some((w) => w.id === 'wave_cleanup_atlas_33'), false, '17/40 全被重叠波次吸收时应完全移除 wave_cleanup_atlas_33')
+  assert.deepEqual(
+    plan17.waves.find((w) => w.id === 'wave_guardian_maven')?.atlasOverlap?.mavenGroupIds,
+    ['formed', 'twisted', 'elderslayers', 'forgotten']
+  )
+  assert.deepEqual(
+    plan17.waves.find((w) => w.id === 'wave_originator_mirage')?.atlasOverlap?.mavenGroupIds,
+    ['remembered']
+  )
+  assert.deepEqual(
+    plan17.waves.find((w) => w.id === 'wave_pinnacle_finale')?.atlasOverlap?.mavenGroupIds,
+    ['feared']
+  )
 
   for (const [label, plan] of [['0/40@150', plan0], ['17/40@138', plan17]]) {
     const nm = plan.waves.find((w) => w.id === 'wave_nightmare_t17')

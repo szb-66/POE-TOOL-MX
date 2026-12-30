@@ -1183,3 +1183,308 @@ test('全部 6 组 × 24 项贤主之邀结构完整性校验（回忆组使用�
     assert.equal(cnPayload.query.type, spec.nameCn)
   }
 })
+
+test('#33 异界天赋与贤主之邀重叠规划：0/40、17/40 全吸收移除兜底卡、39/40 净残余估算与部分残余不插队', () => {
+  const catalog = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, 'src/assets/data/challenges-3.30.json'), 'utf8'))
+  const rules = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, 'src/assets/data/challenge-rules-3.30.json'), 'utf8'))
+  const atlasRaw = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, 'src/assets/data/atlas-tree-3.30.json'), 'utf8'))
+  const atlasGraph = buildAtlasGraph(atlasRaw)
+
+  // 1. 0/40 场景：#33 重叠映射到开图/守卫/起源者/传奇/梦魇/巅峰 6 个在途波次，无重复算图、无 wave_cleanup_atlas_33
+  const plan0 = buildChallengeGuidePlan({
+    catalog,
+    rules,
+    progressState: {},
+    atlasGraph,
+    lang: 'zh'
+  })
+  assert.equal(plan0.waves.some((w) => w.id === 'wave_cleanup_atlas_33'), false, '0/40 不应生成独立 #33 兜底卡')
+  assert.deepEqual(plan0.waves.find((w) => w.id === 'wave_atlas_progression')?.atlasOverlap?.categories, ['atlasObjectives'])
+  assert.deepEqual(
+    plan0.waves.find((w) => w.id === 'wave_guardian_maven')?.atlasOverlap?.mavenGroupIds,
+    ['formed', 'twisted', 'elderslayers', 'forgotten']
+  )
+  assert.deepEqual(
+    plan0.waves.find((w) => w.id === 'wave_guardian_maven')?.atlasOverlap?.categories,
+    ['atlasMavenPoints']
+  )
+  assert.deepEqual(
+    plan0.waves.find((w) => w.id === 'wave_originator_mirage')?.atlasOverlap?.mavenGroupIds,
+    ['remembered']
+  )
+  assert.deepEqual(
+    plan0.waves.find((w) => w.id === 'wave_originator_mirage')?.atlasOverlap?.categories,
+    ['eldritchOriginator']
+  )
+  assert.deepEqual(
+    plan0.waves.find((w) => w.id === 'wave_unique_and_league_bosses')?.atlasOverlap?.categories,
+    ['uniqueMaps']
+  )
+  const nmWave0 = plan0.waves.find((w) => w.id === 'wave_nightmare_t17')
+  assert.deepEqual(nmWave0?.atlasOverlap?.categories, ['nightmareMaps'])
+  assert.match(nmWave0?.atlasOverlap?.summaryText || '', /另 2 种/)
+  assert.deepEqual(
+    plan0.waves.find((w) => w.id === 'wave_pinnacle_finale')?.atlasOverlap?.mavenGroupIds,
+    ['feared']
+  )
+  assert.deepEqual(
+    plan0.waves.find((w) => w.id === 'wave_pinnacle_finale')?.atlasOverlap?.categories,
+    ['eldritchPinnacle']
+  )
+  assert.ok(plan0.summary.savedMaps >= 0)
+
+  // 2. 17/40 典型实机场景（138/150 仅差 12 点贤主之邀）：wave_cleanup_atlas_33 被完全吸收移除，无波次 2 插队
+  const done17 = [1, 2, 3, 4, 5, 6, 7, 10, 11, 14, 15, 16, 17, 19, 20, 22, 25]
+  const synced17 = {
+    challenges: Object.fromEntries(done17.map((idx) => [String(idx), { completed: true, current: 1, target: 1 }])),
+    subItems: { '33.1': { completed: false, current: 138, target: 150 } },
+    atlasPoints: 138
+  }
+  const atlasMavenOnly = {
+    hasData: true,
+    ...parseLatestAtlasPassivesFromLogText(REAL_CN_330_SAMPLE.join('\n')),
+    completedMavenGroups: {},
+    witnessedMavenTargets: {}
+  }
+  const plan17 = buildChallengeGuidePlan({
+    catalog,
+    rules,
+    progressState: { synced: synced17 },
+    atlasProgress: atlasMavenOnly,
+    atlasGraph,
+    lang: 'zh'
+  })
+  assert.equal(plan17.waves.some((w) => w.id === 'wave_cleanup_atlas_33'), false, '17/40 全被吸收时应移除 wave_cleanup_atlas_33')
+  const g17 = plan17.waves.find((w) => w.id === 'wave_guardian_maven')
+  const o17 = plan17.waves.find((w) => w.id === 'wave_originator_mirage')
+  const p17 = plan17.waves.find((w) => w.id === 'wave_pinnacle_finale')
+  assert.deepEqual(g17?.atlasOverlap?.mavenGroupIds, ['formed', 'twisted', 'elderslayers', 'forgotten'])
+  assert.equal(g17?.atlasOverlap?.kiracReminder, true)
+  assert.deepEqual(o17?.atlasOverlap?.mavenGroupIds, ['remembered'])
+  assert.match(o17?.mapSetup?.mapHint || '', /回忆链终点图切换贤主见证/)
+  assert.match(o17?.mapSetup?.mapHint || '', /回响/)
+  assert.deepEqual(p17?.atlasOverlap?.mavenGroupIds, ['feared'])
+  assert.match(p17?.mapSetup?.mapHint || '', /贤主见证/)
+  assert.match(p17?.mapSetup?.mapHint || '', /终极裂界者/)
+  // 传奇与梦魇已满，不应误挂 atlasOverlap
+  assert.equal(plan17.waves.find((w) => w.id === 'wave_unique_and_league_bosses')?.atlasOverlap, null)
+  assert.equal(plan17.waves.find((w) => w.id === 'wave_nightmare_t17')?.atlasOverlap, null)
+  assert.ok(plan17.summary.estimatedTotalMaps < 210, `消除重复 24 图后总图数应显著下降，实际 ${plan17.summary.estimatedTotalMaps}`)
+
+  // 3. 39/40 仅剩 #33：wave_cleanup_atlas_33 正常生成（targeted, atlasPlan===null），且按未见证目标精确估算
+  const done39 = Object.fromEntries(
+    catalog.challenges
+      .filter((c) => c.index !== 33)
+      .map((c) => [String(c.index), { completed: true, current: c.requiredCount || 1, target: c.requiredCount || 1 }])
+  )
+  const plan39Full = buildChallengeGuidePlan({
+    catalog,
+    rules,
+    progressState: { synced: { challenges: done39, subItems: { '33.1': { completed: false, current: 138, target: 150 } }, atlasPoints: 138 } },
+    atlasProgress: atlasMavenOnly,
+    atlasGraph,
+    lang: 'zh'
+  })
+  const w39 = plan39Full.waves.find((w) => w.id === 'wave_cleanup_atlas_33')
+  assert.ok(w39)
+  assert.equal(w39.waveKind, 'targeted')
+  assert.equal(w39.atlasPlan, null)
+  assert.equal(w39.atlasOverlap?.mavenGroupIds?.length, 6)
+  assert.equal(w39.estimatedMaps, 23, '全未见证 6 组（恐惧终极裂界双吃减 1）应精确估 23 场')
+
+  const plan39Witnessed = buildChallengeGuidePlan({
+    catalog,
+    rules,
+    progressState: { synced: { challenges: done39, subItems: { '33.1': { completed: false, current: 138, target: 150 } }, atlasPoints: 138 } },
+    atlasProgress: {
+      ...atlasMavenOnly,
+      witnessedMavenTargets: {
+        'formed:hydra': true,
+        'formed:minotaur': true,
+        'forgotten:rewritten': true
+      }
+    },
+    atlasGraph,
+    lang: 'zh'
+  })
+  assert.equal(
+    plan39Witnessed.waves.find((w) => w.id === 'wave_cleanup_atlas_33')?.estimatedMaps,
+    20,
+    '勾选 3 个见证目标后估图数应精确减 3'
+  )
+
+  // 4. 部分重叠波次已完成但留有净残余（A：守卫波次已完成，仅剩 forgotten 残余，remembered/feared 仍被吸收）
+  const doneWithGuardianCleared = [...done17, 30, 32, 40]
+  const syncedGuardianDone = {
+    challenges: Object.fromEntries(doneWithGuardianCleared.map((idx) => [String(idx), { completed: true, current: 1, target: 1 }])),
+    subItems: { '33.1': { completed: false, current: 144, target: 150 } },
+    atlasPoints: 144
+  }
+  const atlasOnlyForgottenAndOthers = {
+    hasData: true,
+    totalPoints: 144,
+    categories: {
+      atlasObjectives: { current: 100, max: 100 },
+      uniqueMaps: { current: 10, max: 10 },
+      nightmareMaps: { current: 5, max: 5 },
+      mavenInvitations: { current: 11, max: 17 },
+      eldritchBosses: { current: 18, max: 18 }
+    },
+    atlasMavenPoints: { current: 5, max: 5 },
+    completedMavenGroups: { formed: true, twisted: true, elderslayers: true },
+    witnessedMavenTargets: {}
+  }
+  const planResidualForgotten = buildChallengeGuidePlan({
+    catalog,
+    rules,
+    progressState: { synced: syncedGuardianDone },
+    atlasProgress: atlasOnlyForgottenAndOthers,
+    atlasGraph,
+    lang: 'zh'
+  })
+  const wResForgotten = planResidualForgotten.waves.find((w) => w.id === 'wave_cleanup_atlas_33')
+  assert.ok(wResForgotten, '守卫波次完成后剩余 forgotten 应生成瘦身兜底卡')
+  assert.equal(wResForgotten.waveKind, 'targeted')
+  assert.equal(wResForgotten.atlasPlan, null)
+  assert.deepEqual(wResForgotten.atlasOverlap?.mavenGroupIds, ['forgotten'], '兜底卡只应包含未被吸收的 forgotten')
+  assert.equal(wResForgotten.estimatedMaps, 4, '仅剩 forgotten 4 图应估 4 图')
+  assert.ok(wResForgotten.difficulty >= 3, '中后期贤主残余 difficulty 必须 >= 3')
+  const firstThreadWaveIdx = planResidualForgotten.waves.findIndex((w) => w.stageType === 'thread_combo')
+  const cleanupIdx = planResidualForgotten.waves.findIndex((w) => w.id === 'wave_cleanup_atlas_33')
+  assert.ok(firstThreadWaveIdx >= 0 && cleanupIdx > firstThreadWaveIdx, '中后期残余兜底卡绝不可插队到 8 丝线波次之前')
+
+  // 4B. #37 梦魇波次已完成但仍差 2 张梦魇图（nightmareMaps = 3/5），其余已吸收或满点
+  const doneWithNightmareCleared = [...done17, 37]
+  const syncedNmDone = {
+    challenges: Object.fromEntries(doneWithNightmareCleared.map((idx) => [String(idx), { completed: true, current: 1, target: 1 }])),
+    subItems: { '33.1': { completed: false, current: 136, target: 150 } },
+    atlasPoints: 136
+  }
+  const atlasNmResidual = {
+    ...atlasMavenOnly,
+    totalPoints: 136,
+    categories: {
+      ...atlasMavenOnly.categories,
+      nightmareMaps: { current: 3, max: 5 }
+    }
+  }
+  const planResidualNm = buildChallengeGuidePlan({
+    catalog,
+    rules,
+    progressState: { synced: syncedNmDone },
+    atlasProgress: atlasNmResidual,
+    atlasGraph,
+    lang: 'zh'
+  })
+  const wResNm = planResidualNm.waves.find((w) => w.id === 'wave_cleanup_atlas_33')
+  assert.ok(wResNm, '#37 已完成但梦魇图 3/5 时应生成梦魇净残余兜底卡')
+  assert.deepEqual(wResNm.atlasOverlap?.mavenGroupIds, [], '6 组贤主已被在途波次吸收，兜底卡不应重复包含贤主组')
+  assert.deepEqual(wResNm.atlasOverlap?.categories, ['nightmareMaps'])
+  assert.equal(wResNm.estimatedMaps, 2, '仅差 2 张梦魇图应估 2 图')
+  assert.equal(wResNm.mapSetup.mapPool, 'nightmare')
+  assert.ok(wResNm.difficulty >= 3, '梦魇净残余不得插队到前期')
+  const firstThreadIdxNm = planResidualNm.waves.findIndex((w) => w.stageType === 'thread_combo')
+  const cleanupIdxNm = planResidualNm.waves.findIndex((w) => w.id === 'wave_cleanup_atlas_33')
+  assert.ok(cleanupIdxNm > firstThreadIdxNm, '梦魇净残余应排在 8 丝线刷图波次之后')
+})
+
+test('#34/#39 多选在恐惧(feared)未完成时适度正向加权且不硬锁（兼顾已见证与已有进度）', () => {
+  const catalog = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, 'src/assets/data/challenges-3.30.json'), 'utf8'))
+  const rules = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, 'src/assets/data/challenge-rules-3.30.json'), 'utf8'))
+
+  // 1. 默认 #33 未完成且恐惧未完成：#39 选 3 位难度 4 恐惧首领(裂界/维纳留斯/塑界)，#34 补齐希鲁斯与惊怖实现一战双吃/三吃
+  const planFearedPending = buildChallengeGuidePlan({
+    catalog,
+    rules,
+    progressState: {},
+    atlasProgress: { hasData: false, completedMavenGroups: {}, witnessedMavenTargets: {} }
+  })
+  assert.deepEqual(planFearedPending.selectedChoices[39], ['39.2', '39.6', '39.7'])
+  assert.deepEqual(new Set(planFearedPending.selectedChoices[34]), new Set(['34.1', '34.2', '34.6', '34.7', '34.8']))
+
+  // 2. 不硬锁校验 A：当恐惧已完成（completedMavenGroups.feared = true）时，恢复默认低难优先（不再强推希鲁斯/惊怖）
+  const planFearedDone = buildChallengeGuidePlan({
+    catalog,
+    rules,
+    progressState: {},
+    atlasProgress: { hasData: false, completedMavenGroups: { feared: true }, witnessedMavenTargets: {} }
+  })
+  assert.equal(planFearedDone.selectedChoices[34].includes('34.1'), false, '恐惧已完成后不应再推难度 4 希鲁斯')
+  assert.equal(planFearedDone.selectedChoices[34].includes('34.8'), false, '恐惧已完成后不应再推难度 4 惊怖化形')
+  assert.ok(planFearedDone.selectedChoices[34].includes('34.4') && planFearedDone.selectedChoices[34].includes('34.5'))
+
+  // 3. 不硬锁校验 B：单独勾选 feared:sirus 已见证后，#34 立即释放希鲁斯名额给更简单的焚界者(34.4)
+  const planSirusWitnessed = buildChallengeGuidePlan({
+    catalog,
+    rules,
+    progressState: {},
+    atlasProgress: { hasData: false, completedMavenGroups: {}, witnessedMavenTargets: { 'feared:sirus': true } }
+  })
+  assert.equal(planSirusWitnessed.selectedChoices[34].includes('34.1'), false, '希鲁斯已见证后应自动退让给更简单首领')
+  assert.ok(planSirusWitnessed.selectedChoices[34].includes('34.8'), '未见证的惊怖化形仍享正向加权')
+
+  // 4. 不硬锁校验 C：当用户已手动/同步完成非恐惧首领（如 39.5 灭界者完成、34.4 焚界者完成），绝不破坏已完成进度
+  const planWithDoneBosses = buildChallengeGuidePlan({
+    catalog,
+    rules,
+    progressState: {
+      synced: {
+        challenges: {},
+        subItems: {
+          '39.5': { completed: true, current: 1, target: 1 },
+          '34.4': { completed: true, current: 1, target: 1 },
+          '34.5': { completed: true, current: 1, target: 1 }
+        }
+      }
+    },
+    atlasProgress: { hasData: false, completedMavenGroups: {}, witnessedMavenTargets: {} }
+  })
+  assert.equal(planWithDoneBosses.selectedChoices[39].length, 2, '已有 1 个 85 巅峰完成时只再选 2 个')
+  assert.equal(planWithDoneBosses.selectedChoices[34].length, 3, '已有 2 个普通巅峰完成时只再选 3 个')
+})
+
+test('Pinia Store 边界修复：hasData=false 时手动勾选邀约组/见证目标仍实时传入规划器并重算波次', async () => {
+  setActivePinia(createPinia())
+  const catalogOverride = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, 'src/assets/data/challenges-3.30.json'), 'utf8'))
+  const rulesOverride = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, 'src/assets/data/challenge-rules-3.30.json'), 'utf8'))
+  const atlasRaw = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, 'src/assets/data/atlas-tree-3.30.json'), 'utf8'))
+  const graphOverride = buildAtlasGraph(atlasRaw)
+  const memory = new Map()
+  const storageOverride = {
+    getItem: (k) => memory.get(k) ?? null,
+    setItem: (k, v) => memory.set(k, String(v))
+  }
+  const store = useChallengesStore()
+  await store.ensureLoaded({
+    catalogOverride,
+    rulesOverride,
+    graphOverride,
+    skipAutoMarketLoad: true,
+    storageOverride
+  })
+
+  assert.equal(store.atlasProgress.hasData, false)
+  assert.deepEqual(
+    store.waves.find((w) => w.id === 'wave_guardian_maven')?.atlasOverlap?.mavenGroupIds,
+    ['formed', 'twisted', 'elderslayers', 'forgotten']
+  )
+
+  // 未读 /atlaspassives（hasData 仍为 false）时手动勾选塑界守卫完成 -> 守卫波次立即剔除 formed
+  store.toggleMavenGroupCompleted('formed', true)
+  assert.equal(store.atlasProgress.hasData, false)
+  assert.deepEqual(
+    store.waves.find((w) => w.id === 'wave_guardian_maven')?.atlasOverlap?.mavenGroupIds,
+    ['twisted', 'elderslayers', 'forgotten']
+  )
+
+  // 手动勾选恐惧组完成 -> 巅峰波次立即清空 feared，且 #34 多选立即取消恐惧加权
+  store.toggleMavenGroupCompleted('feared', true)
+  assert.deepEqual(store.waves.find((w) => w.id === 'wave_pinnacle_finale')?.atlasOverlap?.mavenGroupIds, [])
+  assert.equal(store.plan?.selectedChoices?.[34]?.includes('34.1'), false)
+
+  // 取消恐惧组完成并仅勾选 feared:sirus 已见证 -> 实时影响 #34 选择
+  store.toggleMavenGroupCompleted('feared', false)
+  assert.equal(store.plan?.selectedChoices?.[34]?.includes('34.1'), true)
+  store.toggleMavenTargetWitnessed('feared:sirus', true)
+  assert.equal(store.plan?.selectedChoices?.[34]?.includes('34.1'), false)
+})

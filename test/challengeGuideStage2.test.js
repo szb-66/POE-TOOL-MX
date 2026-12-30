@@ -502,19 +502,21 @@ test('Challenges Store 实机 16/40 回归: #6/#16 完成态保留、#33 136/150
   assert.equal(ch33.subItems[0].target, 150)
   assert.equal(ch33.subItems[0].remaining, 14)
 
-  const atlasWave = store.waves.find((w) => w.id === 'wave_cleanup_atlas_33')
-  assert.ok(atlasWave)
-  assert.equal(atlasWave.waveKind, 'targeted')
-  assert.equal(atlasWave.atlasPlan, null)
-  assert.equal(atlasWave.estimatedMaps, 7)
+  // 16/40 场景中守卫/起源者/传奇/梦魇/巅峰波次均在途，#33 被完全重叠吸收，不生成重复算图的 wave_cleanup_atlas_33
+  assert.equal(store.waves.some((w) => w.id === 'wave_cleanup_atlas_33'), false)
+  const guardianWave = store.waves.find((w) => w.id === 'wave_guardian_maven')
+  assert.ok(guardianWave)
+  assert.deepEqual(guardianWave.atlasOverlap?.mavenGroupIds, ['formed', 'twisted', 'elderslayers', 'forgotten'])
   assert.ok(store.summary.mappingWaveCount > 0)
   assert.ok(store.summary.targetedWaveCount > 0)
   assert.ok(store.summary.totalRespecPoints > 0 && store.summary.totalRespecPoints < 380)
-  assert.equal(atlasWave.targets[0].current, 136)
-  assert.equal(atlasWave.targets[0].target, 150)
-  assert.equal(atlasWave.targets[0].remaining, 14)
-  assert.equal(atlasWave.targets[0].subItems[0].current, 136)
-  assert.equal(atlasWave.targets[0].subItems[0].remaining, 14)
+  const target33InWave = guardianWave.targets.find((t) => t.challengeIndex === 33)
+  assert.ok(target33InWave)
+  assert.equal(target33InWave.current, 136)
+  assert.equal(target33InWave.target, 150)
+  assert.equal(target33InWave.remaining, 14)
+  assert.equal(target33InWave.subItems[0].current, 136)
+  assert.equal(target33InWave.subItems[0].remaining, 14)
 
   // 手动取消已完成的 #6/#16（手动覆盖优先）
   store.toggleChallenge(6, false)
@@ -530,13 +532,16 @@ test('Challenges Store 实机 16/40 回归: #6/#16 完成态保留、#33 136/150
   assert.equal(store.challenges.find((c) => c.index === 33).completed, true)
   assert.equal(store.challenges.find((c) => c.index === 33).current, 150)
   assert.equal(store.challenges.find((c) => c.index === 33).subItems[0].completed, true)
-  assert.equal(store.waves.some((w) => w.id === 'wave_cleanup_atlas_33'), false)
+  assert.equal(store.waves.some((w) => Boolean(w.atlasOverlap)), false, '#33 完成后所有波次的 atlasOverlap 应立即清空')
 
   store.toggleSubItem(33, '33.1', false)
   assert.equal(store.challenges.find((c) => c.index === 33).completed, false)
   assert.equal(store.challenges.find((c) => c.index === 33).current, 136)
   assert.equal(store.challenges.find((c) => c.index === 33).subItems[0].current, 136)
-  assert.equal(store.waves.find((w) => w.id === 'wave_cleanup_atlas_33')?.estimatedMaps, 7)
+  assert.deepEqual(
+    store.waves.find((w) => w.id === 'wave_guardian_maven')?.atlasOverlap?.mavenGroupIds,
+    ['formed', 'twisted', 'elderslayers', 'forgotten']
+  )
 
   store.resetAllManualOverrides()
   assert.equal(store.manualOverrideCount, 0)
@@ -683,4 +688,22 @@ test('Challenges Store Item 671 回归：含 #12.2 波次抬升 T16 且点出 40
   await store.syncFromOfficial({ syncImpl: async () => createSampleSyncedPayload() })
   assert.equal(store.effectiveAtlasBudget, 132)
   assertStoreWaves('16/40@132', 132)
+})
+
+test('前端方案 A 组件契约校验：右栏顶部 summary 总览条 + 波次内嵌 embedded 过滤模式且无重复 5 类头', () => {
+  const viewSrc = fs.readFileSync(path.join(ROOT_DIR, 'src/domains/challenges/ChallengesView.vue'), 'utf8')
+  const waveCardSrc = fs.readFileSync(path.join(ROOT_DIR, 'src/domains/challenges/components/ChallengeWaveCard.vue'), 'utf8')
+  const atlasPanelSrc = fs.readFileSync(path.join(ROOT_DIR, 'src/domains/challenges/components/ChallengeAtlasProgressPanel.vue'), 'utf8')
+
+  // ChallengesView 在右栏顶部渲染 mode="summary" + scope="top-summary"
+  assert.match(viewSrc, /<ChallengeAtlasProgressPanel[\s\S]*mode="summary"[\s\S]*scope="top-summary"/)
+  assert.match(viewSrc, /showAtlasSummaryBar/)
+
+  // ChallengeWaveCard 仅在波次内使用 mode="embedded" + filter-group-ids，不再对 target.challengeIndex === 33 渲染全量头
+  assert.match(waveCardSrc, /<ChallengeAtlasProgressPanel[\s\S]*mode="embedded"[\s\S]*:filter-group-ids="overlapMavenGroups"/)
+  assert.doesNotMatch(waveCardSrc, /v-if="target\.challengeIndex === 33"/)
+
+  // ChallengeAtlasProgressPanel 在 embedded 模式下跳过顶部 5 大类与刷新栏
+  assert.match(atlasPanelSrc, /v-if="!isEmbeddedMode"\s+class="atlas-bar"/)
+  assert.match(atlasPanelSrc, /filterGroupIds/)
 })

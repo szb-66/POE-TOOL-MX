@@ -1,8 +1,22 @@
 <template>
-  <section class="atlas-panel" :class="{ 'is-compact': compact }" :aria-label="isEn ? 'Atlas points breakdown and Maven invitations' : '异界点数明细与贤主之邀缺图查价'">
-    <!-- 顶部单行紧凑 5 类点数条 + 读日志 + 折叠展开开关 -->
-    <div class="atlas-bar">
+  <section
+    class="atlas-panel"
+    :class="{
+      'is-compact': compact,
+      'is-summary': isSummaryMode,
+      'is-embedded': isEmbeddedMode
+    }"
+    :aria-label="isEn ? 'Atlas points breakdown and Maven invitations' : '异界点数明细与贤主之邀缺图查价'"
+  >
+    <!-- 顶部单行紧凑 5 类点数条 + 读日志 + 折叠展开开关（embedded 模式绝不重复渲染） -->
+    <div v-if="!isEmbeddedMode" class="atlas-bar">
       <div class="atlas-bar__pills">
+        <span v-if="isSummaryMode" class="atlas-summary-tag">
+          <span class="atlas-summary-tag__idx">#33</span>
+          <span>{{ isEn ? 'Atlas' : '异界圆满' }}</span>
+          <strong class="atlas-summary-tag__pts">{{ summaryTotalText }}</strong>
+        </span>
+
         <template v-if="hasData">
           <el-popover
             v-for="cat in categoryItems"
@@ -41,8 +55,8 @@
         </template>
         <span v-else class="atlas-bar__empty">
           {{ isGameConnected
-            ? (isEn ? 'No Atlas breakdown yet — click Refresh.' : '未同步异界明细，点右侧刷新明细')
-            : (isEn ? 'Game offline — copy /atlaspassives to sync.' : '游戏未连接，复制 /atlaspassives 发送后自动同步') }}
+            ? (isEn ? 'Click Refresh to load /atlaspassives' : '点右侧刷新 /atlaspassives 明细')
+            : (isEn ? 'Copy /atlaspassives to sync breakdown' : '复制 /atlaspassives 到游戏自动同步明细') }}
         </span>
       </div>
 
@@ -54,7 +68,7 @@
           :show-after="180"
         >
           <span class="atlas-status-badge atlas-status-badge--stale">
-            {{ isEn ? 'New pts · Refresh' : '有新点数待刷新' }}
+            {{ isEn ? 'New pts' : '待刷新' }}
           </span>
         </el-tooltip>
 
@@ -88,29 +102,45 @@
           class="atlas-op-btn atlas-op-btn--toggle"
           @click="mavenExpanded = !mavenExpanded"
         >
-          <span>
-            {{ isEn
-              ? `Maven Missing (${incompleteGroupCount} left)`
-              : (incompleteGroupCount > 0 ? `贤主之邀缺图查价 (差 ${incompleteGroupCount} 组)` : '贤主之邀明细 (已全满)') }}
-          </span>
+          <span>{{ toggleMavenButtonLabel }}</span>
           <el-icon class="atlas-caret" :class="{ 'is-open': mavenExpanded }"><ArrowRight /></el-icon>
         </el-button>
       </div>
     </div>
 
-    <!-- 折叠展开的 6 组特殊贤主之邀 × 24 目标清单（默认收起，绝不撑臃肿波次卡） -->
-    <div v-if="mavenExpanded" class="maven-drawer">
-      <div class="maven-drawer__summary">
+    <!-- 波次内嵌模式紧凑标题行 -->
+    <div v-if="isEmbeddedMode && visibleMavenGroups.length > 0" class="atlas-embedded-head">
+      <div class="atlas-embedded-head__left">
+        <span class="atlas-embedded-head__tag">#33</span>
+        <span class="atlas-embedded-head__title">
+          {{ isEn ? 'Maven Witness Overlap' : '贤主之邀同步见证' }}
+        </span>
+        <span v-if="extraNote" class="atlas-embedded-head__extra">{{ extraNote }}</span>
+      </div>
+      <span v-if="showKiracReminder" class="atlas-embedded-head__kirac">
+        {{ isEn
+          ? 'Claim free invitation from Kirac in Hideout once witnessed (+2 pts)'
+          : '集齐本组见证后找藏身处奇拉克免费领邀约（+2 点）' }}
+      </span>
+    </div>
+
+    <!-- 贤主之邀分组列表：embedded 模式直接展示本波重叠组，full/summary 模式按需折叠展示全 6 组 -->
+    <div
+      v-if="isEmbeddedMode ? visibleMavenGroups.length > 0 : mavenExpanded"
+      class="maven-drawer"
+      :class="{ 'is-embedded': isEmbeddedMode }"
+    >
+      <div v-if="!isEmbeddedMode" class="maven-drawer__summary">
         <span class="maven-drawer__meta">
           {{ isEn
-            ? `The Atlas ${atlasMaven.current}/${atlasMaven.max} · Special Invitations: ${completedGroupCount}/6 done · Claim completed invitations free from Kirac in Hideout`
-            : `异界图鉴多轮 ${atlasMaven.current}/${atlasMaven.max} · 特殊邀约 ${completedGroupCount}/6 组已完成 · 集齐见证后找藏身处奇拉克免费领邀约（每组 +2 点）` }}
+            ? `The Atlas ${atlasMaven.current}/${atlasMaven.max} · Special Invitations: ${completedGroupCount}/6 done · Claim free from Kirac in Hideout (+2 pts)`
+            : `异界图鉴多轮 ${atlasMaven.current}/${atlasMaven.max} · 特殊邀约 ${completedGroupCount}/6 组已完成 · 集齐见证后找藏身处奇拉克免费领邀约（+2 点）` }}
         </span>
       </div>
 
       <div class="maven-groups">
         <div
-          v-for="group in MAVEN_INVITATION_GROUPS"
+          v-for="group in visibleMavenGroups"
           :key="group.id"
           class="maven-group"
           :class="{ 'is-done': isGroupCompleted(group.id) }"
@@ -240,6 +270,30 @@ const props = defineProps({
     type: String,
     default: 'wave'
   },
+  mode: {
+    type: String,
+    default: 'full'
+  },
+  filterGroupIds: {
+    type: Array,
+    default: null
+  },
+  showKiracReminder: {
+    type: Boolean,
+    default: true
+  },
+  extraNote: {
+    type: String,
+    default: ''
+  },
+  challengeCurrent: {
+    type: Number,
+    default: null
+  },
+  challengeTarget: {
+    type: Number,
+    default: 150
+  },
   compact: {
     type: Boolean,
     default: false
@@ -255,11 +309,46 @@ const emit = defineEmits(['open-login'])
 const store = useChallengesStore()
 const settingsStore = useSettingsStore()
 const isEn = computed(() => store.lang === 'en')
+const isSummaryMode = computed(() => props.mode === 'summary')
+const isEmbeddedMode = computed(() => props.mode === 'embedded')
 const mavenExpanded = ref(Boolean(props.defaultExpanded))
 const openGroups = ref({})
 
 const hasData = computed(() => Boolean(store.atlasProgress?.hasData))
 const atlasMaven = computed(() => store.atlasProgress?.atlasMavenPoints || { current: 0, max: 5 })
+
+const visibleMavenGroups = computed(() => {
+  if (Array.isArray(props.filterGroupIds) && props.filterGroupIds.length > 0) {
+    const byId = new Map(MAVEN_INVITATION_GROUPS.map((g) => [g.id, g]))
+    return props.filterGroupIds.map((id) => byId.get(id)).filter(Boolean)
+  }
+  return MAVEN_INVITATION_GROUPS
+})
+
+const summaryTotalText = computed(() => {
+  const target = Number(props.challengeTarget) || 150
+  const fromLog = hasData.value && Number.isFinite(Number(store.atlasProgress?.totalPoints))
+    ? Number(store.atlasProgress.totalPoints)
+    : null
+  const fromCh = Number.isFinite(Number(props.challengeCurrent)) ? Number(props.challengeCurrent) : null
+  const cur = Math.max(fromLog ?? 0, fromCh ?? 0)
+  return `${cur}/${target}`
+})
+
+const toggleMavenButtonLabel = computed(() => {
+  if (isSummaryMode.value) {
+    if (isEn.value) {
+      return incompleteGroupCount.value > 0 ? `6 Groups (${incompleteGroupCount.value} left)` : '6 Groups (Done)'
+    }
+    return incompleteGroupCount.value > 0 ? `6 组邀约 (差 ${incompleteGroupCount.value})` : '6 组邀约 (已满)'
+  }
+  if (isEn.value) {
+    return `Maven Missing (${incompleteGroupCount.value} left)`
+  }
+  return incompleteGroupCount.value > 0
+    ? `贤主之邀缺图查价 (差 ${incompleteGroupCount.value} 组)`
+    : '贤主之邀明细 (已全满)'
+})
 
 const isGameConnected = computed(() => {
   if (settingsStore.gameDiagnosticReason === 'server-mismatch' || settingsStore.poe2Detected) {
@@ -554,6 +643,89 @@ function handleOpenDirectTarget(target) {
     padding: 8px 10px;
     background: var(--surface-1, var(--bg-primary));
   }
+
+  &.is-summary {
+    flex: 0 0 auto;
+    padding: 7px 11px;
+    background: var(--surface-1, var(--bg-primary));
+    border: 1px solid var(--border-base);
+    border-radius: var(--border-radius-md);
+  }
+
+  &.is-embedded {
+    gap: 6px;
+    padding: 8px 0 0;
+    background: transparent;
+    border: none;
+    border-top: 1px dashed var(--border-lighter);
+    border-radius: 0;
+  }
+}
+
+.atlas-summary-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-primary);
+  white-space: nowrap;
+  margin-right: 2px;
+}
+
+.atlas-summary-tag__idx {
+  font-family: var(--font-numeric);
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
+.atlas-summary-tag__pts {
+  font-family: var(--font-numeric);
+  font-variant-numeric: tabular-nums;
+  font-size: 12px;
+  color: var(--brand-color);
+}
+
+.atlas-embedded-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 10px;
+  flex-wrap: wrap;
+}
+
+.atlas-embedded-head__left {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.atlas-embedded-head__tag {
+  font-family: var(--font-numeric);
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.atlas-embedded-head__title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.atlas-embedded-head__extra {
+  font-size: 11px;
+  color: var(--text-secondary);
+  padding: 1px 6px;
+  border-radius: 999px;
+  border: 1px solid var(--border-lighter);
+  background: var(--surface-1, var(--bg-primary));
+}
+
+.atlas-embedded-head__kirac {
+  font-size: 11px;
+  color: var(--text-secondary);
 }
 
 .atlas-bar {
@@ -696,6 +868,11 @@ function handleOpenDirectTarget(target) {
   gap: 6px;
   padding-top: 6px;
   border-top: 1px dashed var(--border-base);
+
+  &.is-embedded {
+    padding-top: 0;
+    border-top: none;
+  }
 }
 
 .maven-drawer__summary {
