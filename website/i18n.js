@@ -238,6 +238,13 @@
       "changelog.kind.fixed": "修复",
       "changelog.kind.hardened": "加固",
 
+      "changelog.v2110.summary": "3.30 40 挑战攻略与一键核价、查价物品来源伴随侧翼窗、国际服第三方汉化兼容与魔物园一键全丢",
+      "changelog.v2110.i1": "全新上线 3.30 40 挑战攻略页，支持双服官网进度与 /atlaspassives 异界天赋日志同步、分波次路线与天赋盘联动，并内置本服按需核价、6 组贤主缺图查价与一键直传藏身处。",
+      "changelog.v2110.i2": "悬停查价接入全量离线物品来源索引（对齐国服官译并含命运卡中文兑换），采用独立零焦点伴随侧翼窗彻底消除展开闪动，支持一键联动 Boss 利润计算器。",
+      "changelog.v2110.i3": "国际服全面兼容第三方汉化（双层只读词库识别与简繁双语适配，纯英文零影响）；魔物园自动取件新增「一键全丢」模式并加固 60fps 封印时序与空白页检测。",
+      "changelog.v2110.i4": "行情页 Boss 利润计算器与高价改造词缀组合全量接入真实物品图标并升级宽屏双栏独立滚动；国际服剧情技能优先中文展示与双语检索；自动喝药升级末端触发、弹窗内 5 槽画布手动对齐与按服持久化。",
+      "changelog.v2110.i5": "根治查价浮窗黑屏空白与连查通货串台并支持 3.30 雾隐物品双服查价；建立 PoB 构筑顾问三层权威机制判定修复 CI 与隐性基石误判；优化云端规则热更代理重试与玩法洗词异常提示。",
+
       "changelog.v2101.summary": "取消做装与玩法洗词次数上限、自动喝药视觉自动对齐、查价解析超时与洗图读取稳定性修复",
       "changelog.v2101.i1": "取消制作物品、自动洗图与玩法洗词的硬性操作次数上限，并补齐制作物品连续操作后文本无变化的安全停机兜底，长循环洗词不再中途被次数上限打断。",
       "changelog.v2101.i2": "5 槽自动喝药正式接入进度条视觉自动对齐，修复校准预览底边越界与手动框选外框拉伸问题，手动框选后同步刷新窗口坐标并自动微贴合。",
@@ -547,6 +554,13 @@
       "changelog.kind.upgraded": "Upgraded",
       "changelog.kind.fixed": "Fixed",
       "changelog.kind.hardened": "Hardened",
+
+      "changelog.v2110.summary": "3.30 40-Challenge Guide with live market lookup, Price Check item-source companion wing, Global third-party localization compatibility, and Bestiary one-click drop-all",
+      "changelog.v2110.i1": "Launched the standalone 3.30 40-Challenge Guide with dual-server web progress sync, /atlaspassives log parsing, wave-by-wave Atlas Tree linkage, on-demand market pricing, 6-group Maven missing-map checks, and one-click hideout teleport.",
+      "changelog.v2110.i2": "Integrated an offline full item-source index into Price Check (with official CN names and Divination Card rewards) displayed in a zero-focus companion side wing that eliminates window flicker and links directly to the Boss Profit Calculator.",
+      "changelog.v2110.i3": "Added two-layer read-only compatibility for third-party localization patches on Global realms (Simplified/Traditional bilingual support with zero regression on pure English); added a one-click drop-all mode to Bestiary auto-withdraw with hardened 60fps timing and blank-page detection.",
+      "changelog.v2110.i4": "Equipped the Boss Profit Calculator and High-Value Alteration Combos with real item icons and dual-pane independent scrolling; unified Global Campaign skill gems to Chinese-first display with bilingual search; upgraded auto-flask to end-of-bar triggering, in-dialog 5-slot canvas alignment, and per-server persistence.",
+      "changelog.v2110.i5": "Eliminated Price Check overlay blank frames and currency cross-talk while adding 3.30 Enshrouded item support; established 3-layer authoritative build mechanics in PoB Advisor for CI and hidden keystones; improved analysis-rule update retries and Mechanic Roller error diagnostics.",
 
       "changelog.v2101.summary": "Removed crafting & mechanic-rolling iteration caps, visual auto-flask alignment, Price Check timeout fix, and Map Rolling read stability",
       "changelog.v2101.i1": "Removed hard iteration limits across Item Crafting, Map Rolling, and Mechanic Rolling while adding a consecutive-unchanged safety stop for Item Crafting so long crafting runs finish without artificial interruption.",
