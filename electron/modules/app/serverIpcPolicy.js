@@ -7,7 +7,7 @@ const READ_ONLY_CHANNELS = new Set([
   'chaos-recipe-list-tabs', 'chaos-recipe-refresh', 'chaos-recipe-get-snapshot', 'chaos-recipe-automation-status',
   'price-check-status', 'price-check-catalog-retry', 'price-check-settings-update',
   'price-check-rerun', 'price-check-load-more', 'price-check-load-distribution', 'price-check-resolve-identity',
-  'price-check-resolve-stat-candidate', 'price-check-open-official', 'price-check-travel-to-hideout', 'price-check-overlay-state', 'price-check-overlay-side-wing', 'price-check-side-wing-state', 'price-check-side-wing-metrics', 'price-check-side-wing-auto-expand', 'price-check-report-error', 'price-check-open-main-route', 'price-check-retry-capture',
+  'price-check-resolve-stat-candidate', 'price-check-open-official', 'price-check-travel-to-hideout', 'price-check-overlay-state', 'price-check-overlay-rendered', 'price-check-overlay-loading-ready', 'price-check-overlay-side-wing', 'price-check-side-wing-state', 'price-check-side-wing-metrics', 'price-check-side-wing-auto-expand', 'price-check-report-error', 'price-check-open-main-route', 'price-check-retry-capture',
   'crafting-get-status', 'crafting-list-categories', 'crafting-search-bases', 'crafting-search-modifiers',
   'crafting-search-modifier-catalog', 'crafting-search-affix-suggestions', 'crafting-search-affix-aliases',
   'crafting-search-eldritch-implicit-suggestions', 'crafting-resolve-cross-server-conditions',
