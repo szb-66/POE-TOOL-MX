@@ -1194,7 +1194,7 @@ def wait_for_clipboard_change(before_seq, before_text, timeout_seconds, allow_un
                 adaptive_ctrl.record_anomaly("clipboard-timeout")
             return False
         return clipboard_text
-    time.sleep(max(0.0, timeout_seconds))
+    time.sleep(max(0.0, effective_timeout))
     if not is_running:
         return False
     clipboard_text = clipboard_changed(before_seq, before_text, allow_unchanged_text)

@@ -325,7 +325,7 @@ test('制作与地图脚本在固定等待后只检查一次剪贴板', () => {
     const content = source(key)
     assert.match(content, /def wait_for_clipboard_change\(before_seq, before_text, timeout_seconds, allow_unchanged_text=False\):/)
     assert.match(content, /def clipboard_changed\(before_seq, before_text, allow_unchanged_text=False\):/)
-    assert.match(content, /time\.sleep\(max\(0\.0, timeout_seconds\)\)/)
+    assert.match(content, /time\.sleep\(max\(0\.0, (?:timeout_seconds|effective_timeout)\)\)/)
     assert.doesNotMatch(content, /TIMING_MODE|ADAPTIVE_TIMEOUT|CLIPBOARD_POLL_INTERVAL_SECONDS/)
   }
 })

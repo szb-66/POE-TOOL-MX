@@ -1797,7 +1797,13 @@ test('P1-1 回归：BossProfitService._querySingleItem 在缺 D:C 汇率且混�
   const reportedBackfills = []
   const directObservations = []
   const pushedEvents = []
-  const crowdProvider = new CrowdsourcedPriceProvider({ realm: 'cn' })
+  const crowdProvider = new CrowdsourcedPriceProvider({
+    realm: 'cn',
+    fetchImpl: async () => new Response(JSON.stringify({ schemaVersion: 1, leagues: {} }), {
+      status: 200,
+      headers: { 'content-type': 'application/json' }
+    })
+  })
 
   const service = new BossProfitService({
     server: { id: 'cn' },
