@@ -630,4 +630,16 @@ test('Sidebar 隐藏原生滚动条、动态渐隐遮罩与居中对称性回归
   assert.match(sidebar, /-webkit-mask-image:\s*linear-gradient/)
   assert.match(sidebar, /mask-image:\s*linear-gradient/)
   assert.match(sidebar, /width:\s*100%;[\s\S]*?align-items:\s*center;[\s\S]*?justify-content:\s*center;/)
+
+  // 4. 外层包裹容器不受 mask-image 裁切，提供纯视觉上下微箭头（pointer-events: none、无点击事件、随 canScrollUp/canScrollDown 控制）
+  assert.match(sidebar, /<div class="sidebar-features-wrap">/)
+  assert.match(sidebar, /\.sidebar-features-wrap\s*\{[\s\S]*?position:\s*relative;/)
+  assert.match(sidebar, /sidebar-scroll-chevron--top[\s\S]*?:class="\{\s*'is-visible':\s*canScrollUp\s*\}"[\s\S]*?aria-hidden="true"/)
+  assert.match(sidebar, /sidebar-scroll-chevron--bottom[\s\S]*?:class="\{\s*'is-visible':\s*canScrollDown\s*\}"[\s\S]*?aria-hidden="true"/)
+  assert.match(sidebar, /\.sidebar-scroll-chevron\s*\{[\s\S]*?pointer-events:\s*none;[\s\S]*?user-select:\s*none;/)
+  const chevronSpans = sidebar.match(/<span[\s\S]*?sidebar-scroll-chevron[\s\S]*?<\/span>/g) || []
+  assert.equal(chevronSpans.length, 2)
+  for (const span of chevronSpans) {
+    assert.doesNotMatch(span, /@click|v-on:click|<button/i)
+  }
 })

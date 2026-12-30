@@ -5,24 +5,56 @@
         <el-icon><House /></el-icon><span>首页</span>
       </el-menu-item>
     </el-menu>
-    <el-menu
-      ref="featuresMenuRef"
-      :default-active="activeMenu"
-      class="sidebar-menu sidebar-menu--features"
-      :class="{ 'can-scroll-up': canScrollUp, 'can-scroll-down': canScrollDown }"
-      router
-    >
-      <el-menu-item
-        v-for="feature in navigationFeatures"
-        :key="feature.id"
-        :index="feature.route"
-        :title="featureTooltip(feature)"
-        @pointerenter="warmRoute(feature.route)"
-        @focusin="warmRoute(feature.route)"
+    <div class="sidebar-features-wrap">
+      <span
+        class="sidebar-scroll-chevron sidebar-scroll-chevron--top"
+        :class="{ 'is-visible': canScrollUp }"
+        aria-hidden="true"
       >
-        <el-icon><component :is="featureIcons[feature.icon]" /></el-icon><span>{{ feature.label }}</span>
-      </el-menu-item>
-    </el-menu>
+        <svg viewBox="0 0 12 8" width="12" height="8" fill="none" aria-hidden="true">
+          <path
+            d="M2 5.5L6 2L10 5.5"
+            stroke="currentColor"
+            stroke-width="1.6"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+          />
+        </svg>
+      </span>
+      <el-menu
+        ref="featuresMenuRef"
+        :default-active="activeMenu"
+        class="sidebar-menu sidebar-menu--features"
+        :class="{ 'can-scroll-up': canScrollUp, 'can-scroll-down': canScrollDown }"
+        router
+      >
+        <el-menu-item
+          v-for="feature in navigationFeatures"
+          :key="feature.id"
+          :index="feature.route"
+          :title="featureTooltip(feature)"
+          @pointerenter="warmRoute(feature.route)"
+          @focusin="warmRoute(feature.route)"
+        >
+          <el-icon><component :is="featureIcons[feature.icon]" /></el-icon><span>{{ feature.label }}</span>
+        </el-menu-item>
+      </el-menu>
+      <span
+        class="sidebar-scroll-chevron sidebar-scroll-chevron--bottom"
+        :class="{ 'is-visible': canScrollDown }"
+        aria-hidden="true"
+      >
+        <svg viewBox="0 0 12 8" width="12" height="8" fill="none" aria-hidden="true">
+          <path
+            d="M2 2.5L6 6L10 2.5"
+            stroke="currentColor"
+            stroke-width="1.6"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+          />
+        </svg>
+      </span>
+    </div>
     <el-menu :default-active="activeMenu" class="sidebar-menu sidebar-menu--footer">
       <el-menu-item
         v-if="currentServer.id === 'international'"
@@ -166,6 +198,33 @@ onUnmounted(() => {
   flex-direction: column;
   background-color: var(--nav-bg, transparent);
 }
+.sidebar-features-wrap {
+  position: relative;
+  display: flex;
+  flex: 1 1 auto;
+  min-height: 0;
+  flex-direction: column;
+}
+.sidebar-scroll-chevron {
+  position: absolute;
+  left: 50%;
+  z-index: 2;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 12px;
+  height: 8px;
+  color: var(--text-secondary);
+  opacity: 0;
+  pointer-events: none;
+  user-select: none;
+  transform: translateX(-50%);
+  transition: opacity .18s ease;
+
+  &--top { top: 1px; }
+  &--bottom { bottom: 1px; }
+  &.is-visible { opacity: 0.62; }
+}
 .sidebar-menu {
   width: 100%;
   border-right: none;
@@ -174,7 +233,8 @@ onUnmounted(() => {
   &:not(.sidebar-menu--features) { flex: 0 0 auto; }
   &--top { padding-bottom: 2px; }
   &--features {
-    --sidebar-fade-size: 22px;
+    --sidebar-fade-size: 28px;
+    --sidebar-fade-clear: 8px;
     flex: 1 1 auto;
     min-height: 0;
     overflow-x: hidden;
@@ -198,12 +258,14 @@ onUnmounted(() => {
         to bottom,
         #000 0,
         #000 calc(100% - var(--sidebar-fade-size)),
+        transparent calc(100% - var(--sidebar-fade-clear)),
         transparent 100%
       );
       mask-image: linear-gradient(
         to bottom,
         #000 0,
         #000 calc(100% - var(--sidebar-fade-size)),
+        transparent calc(100% - var(--sidebar-fade-clear)),
         transparent 100%
       );
     }
@@ -212,12 +274,14 @@ onUnmounted(() => {
       -webkit-mask-image: linear-gradient(
         to bottom,
         transparent 0,
+        transparent var(--sidebar-fade-clear),
         #000 var(--sidebar-fade-size),
         #000 100%
       );
       mask-image: linear-gradient(
         to bottom,
         transparent 0,
+        transparent var(--sidebar-fade-clear),
         #000 var(--sidebar-fade-size),
         #000 100%
       );
@@ -227,15 +291,19 @@ onUnmounted(() => {
       -webkit-mask-image: linear-gradient(
         to bottom,
         transparent 0,
+        transparent var(--sidebar-fade-clear),
         #000 var(--sidebar-fade-size),
         #000 calc(100% - var(--sidebar-fade-size)),
+        transparent calc(100% - var(--sidebar-fade-clear)),
         transparent 100%
       );
       mask-image: linear-gradient(
         to bottom,
         transparent 0,
+        transparent var(--sidebar-fade-clear),
         #000 var(--sidebar-fade-size),
         #000 calc(100% - var(--sidebar-fade-size)),
+        transparent calc(100% - var(--sidebar-fade-clear)),
         transparent 100%
       );
     }
