@@ -238,6 +238,13 @@
       "changelog.kind.fixed": "修复",
       "changelog.kind.hardened": "加固",
 
+      "changelog.v2130.summary": "3.30 异界 150 点一键刷新与波次联动、高价底材接入仓库估价、国际服限流切节点提示与做装/洗图稳健性升级",
+      "changelog.v2130.i1": "3.30 挑战攻略新增一键刷新 /atlaspassives 异界天赋明细、常驻点数监听与按服持久化，并将 #33 异界点数与 6 组贤主之邀自动叠加进对应刷图波次，大幅减少重复刷图与洗盘。",
+      "changelog.v2130.i2": "仓库资产正式接入高价底材估值与国服待核价底材高亮筛选，并支持表格内点击物品名一键复制；双服众包行情同步打通 PoB 宝石/暗金 0ms 估价、做装底材成本及 5 类标准品核价覆盖。",
+      "changelog.v2130.i3": "全模块补强国际服市集限流防护与长滑窗拦截，自动区分出口 IP 限流（提示切换加速器/代理节点）与账号限流并转为易读分钟倒计时。",
+      "changelog.v2130.i4": "物品制作升级共享自适应时序与 4 阶段读取恢复，纯关键词做装温和放行第三方未收录词缀；混沌石洗图改为按需预检重铸/点金石，耗尽不阻断稀有图洗练；国际服第三方汉化支持非中英槽位探测并严密排除 PoE2 目录。",
+      "changelog.v2130.i5": "修复查价浮窗状态同步竞态与自愈回包覆写、首页一键收工误报失败、洗图粘光标及顶栏动画重绘与热重载单例清理问题；新增未匹配词缀与运行期报错自动脱敏上报。",
+
       "changelog.v2120.summary": "浮士德背包批量上架、野兽行情与正则联动、应用更新双通道与 Boss 利润/挑战攻略优化",
       "changelog.v2120.i1": "浮士德商人商店新增「批量上架」标签页与游戏内悬浮快捷按钮，一键扫描背包待售物品并秒出本地参考价；支持自动估价（可配倍率、起勾与切 D 阈值）与固定价模式，高价值暗金/重宝默认警示不勾，上架逐件回读校验并在满页时安全停机保留余项。",
       "changelog.v2120.i2": "「行情」页新增「野兽行情」板块，支持双服野兽参考价浏览、热门野兽一键补齐、勾选批量核价（含限流倒计时与随时取消）及直达官方市集；内置最低价筛选与猎魔笔记包含/排除双模式正则生成，支持一键复制或同步至「正则 → 野兽」页。",
@@ -561,6 +568,13 @@
       "changelog.kind.upgraded": "Upgraded",
       "changelog.kind.fixed": "Fixed",
       "changelog.kind.hardened": "Hardened",
+
+      "changelog.v2130.summary": "One-click /atlaspassives refresh & wave overlap for 150 Atlas pts, valuable bases in Stash Valuation, Global rate-limit node-switch hints, and crafting/map-rolling stability upgrades",
+      "changelog.v2130.i1": "Added one-click /atlaspassives refresh, persistent per-server progress tracking, and background Atlas point listeners to the 3.30 Challenge Guide, automatically overlapping #33 Atlas objectives and 6 Maven invitations onto mapping waves.",
+      "changelog.v2130.i2": "Integrated high-value bases into Stash Valuation with CN pending-verification highlighting and click-to-copy item names; expanded dual-server crowdsourced pricing across PoB gem/unique 0ms quotes, crafting base costs, and 5 new standard-item strategies.",
+      "changelog.v2130.i3": "Hardened Global trade rate-limit guards with long-window pacing across Price Check, PoB Trade Advisor, Stash Valuation, and market pricing, distinguishing shared IP/proxy limits (with node-switch guidance) from account limits with readable minute countdowns.",
+      "changelog.v2130.i4": "Upgraded Item Crafting with hardened shared adaptive timing, 4-stage read recovery, and graceful handling of unresolved third-party lines in keyword-only crafting; switched Chaos map rolling to on-demand Scouring/Alchemy preflight; expanded Global third-party localization slot detection while strictly excluding PoE 2 directories.",
+      "changelog.v2130.i5": "Fixed Price Check overlay sync races and stale self-heal overwrites, Dashboard one-click stop false failure alerts, map-rolling stuck-cursor recovery, title-bar pulse compositing, and HMR runtime cleanup; added redacted diagnostics telemetry for unmatched modifiers and runtime errors.",
 
       "changelog.v2120.summary": "Faustus batch inventory listing, Bestiary Market & regex sync, dual update channels, and Boss Profit & Challenge route upgrades",
       "changelog.v2120.i1": "Added a Faustus Batch Listing tab and in-game floating trigger that scans inventory items against the local price database with instant reference quotes; supports Auto Pricing (custom multiplier, min-check, and Divine thresholds) and Fixed Pricing, warns on high-value/high-variance uniques, verifies every listed price, and safely pauses with remaining items queued when a merchant page fills up.",
