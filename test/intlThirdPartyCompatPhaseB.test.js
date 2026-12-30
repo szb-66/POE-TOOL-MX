@@ -1256,3 +1256,180 @@ test('多客户端共存与未注册目录自动发现：未手选目录时优�
   assert.equal(resNone.reason, 'missing_game_directory')
   assert.deepEqual(noneCalled, [])
 })
+
+test('P1 回归：真实 PoE 2 路径（Path of Exile 2 / PathOfExile2 / 流放之路2 / steam_appid 2694490 / 非 238960 Steam 清单）均严禁误判为 PoE 1，且已手选目录不被运行中进程覆盖', async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'poe-phaseB-poe2-guard-'))
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }))
+
+  const steamappsDir = path.join(root, 'steamapps')
+  const steamPoe2Dir = path.join(steamappsDir, 'common', 'Path of Exile 2')
+  const steamRenamedPoe2Dir = path.join(steamappsDir, 'common', 'CustomActionRPG')
+  const steamPoe1Dir = path.join(steamappsDir, 'common', 'Path of Exile')
+  const standalonePoe2Dir = path.join(root, 'Games', 'Path of Exile 2')
+  const compactPoe2Dir = path.join(root, 'Games', 'PathOfExile2')
+  const cnNamedPoe2Dir = path.join(root, 'Games', '流放之路2')
+  const appIdPoe2Dir = path.join(root, 'Games', 'CustomPoeFolder')
+  const manualPoe1Dir = path.join(root, 'ManualPoe1')
+
+  for (const dir of [steamPoe2Dir, steamRenamedPoe2Dir, steamPoe1Dir, appIdPoe2Dir, manualPoe1Dir]) {
+    fs.mkdirSync(path.join(dir, 'Bundles2'), { recursive: true })
+    fs.writeFileSync(path.join(dir, 'Bundles2', '_.index.bin'), Buffer.from(`idx-${path.basename(dir)}`))
+  }
+  fs.writeFileSync(path.join(steamPoe2Dir, 'PathOfExileSteam.exe'), '')
+  fs.writeFileSync(path.join(steamRenamedPoe2Dir, 'PathOfExileSteam.exe'), '')
+  fs.writeFileSync(path.join(steamPoe1Dir, 'PathOfExileSteam.exe'), '')
+  fs.writeFileSync(path.join(steamPoe1Dir, 'steam_appid.txt'), '238960\n')
+  fs.writeFileSync(
+    path.join(steamappsDir, 'appmanifest_238960.acf'),
+    '"AppState"\n{\n\t"appid"\t\t"238960"\n\t"installdir"\t\t"Path of Exile"\n\t"buildid"\t\t"18000000"\n\t"StateFlags"\t\t"4"\n}\n'
+  )
+  fs.writeFileSync(
+    path.join(steamappsDir, 'appmanifest_2694490.acf'),
+    '"AppState"\n{\n\t"appid"\t\t"2694490"\n\t"installdir"\t\t"Path of Exile 2"\n\t"buildid"\t\t"19000000"\n\t"StateFlags"\t\t"4"\n}\n'
+  )
+
+  for (const dir of [standalonePoe2Dir, compactPoe2Dir, cnNamedPoe2Dir]) {
+    fs.mkdirSync(dir, { recursive: true })
+    fs.writeFileSync(path.join(dir, 'Content.ggpk'), Buffer.from('synthetic-ggpk'))
+    fs.writeFileSync(path.join(dir, 'PathOfExile.exe'), '')
+    fs.writeFileSync(path.join(dir, 'PathOfExile_x64.exe'), '')
+  }
+
+  fs.writeFileSync(path.join(appIdPoe2Dir, 'PathOfExileSteam.exe'), '')
+  fs.writeFileSync(path.join(appIdPoe2Dir, 'steam_appid.txt'), '2694490\r\n')
+
+  const configPath = path.join(root, 'production_Config.ini')
+  fs.writeFileSync(configPath, '[LANGUAGE]\r\nlanguage=fr\r\n')
+  const readyBundle = { manifest: { releaseId: 'rel-poe2-guard-1', gameVersion: '3.30.0' }, entries: READY_ENTRIES }
+
+  const poe2ExecutableCases = [
+    path.join(steamPoe2Dir, 'PathOfExileSteam.exe'),
+    path.join(steamRenamedPoe2Dir, 'PathOfExileSteam.exe'),
+    path.join(standalonePoe2Dir, 'PathOfExile.exe'),
+    path.join(compactPoe2Dir, 'PathOfExile_x64.exe'),
+    path.join(cnNamedPoe2Dir, 'PathOfExile_x64.exe'),
+    path.join(appIdPoe2Dir, 'PathOfExileSteam.exe')
+  ]
+
+  // 1. 仅运行上述任意真实 PoE 2 客户端时，discovered 为空绝不得触发提取
+  for (let i = 0; i < poe2ExecutableCases.length; i += 1) {
+    const exePath = poe2ExecutableCases[i]
+    const calledDirs = []
+    const svc = new LocalizationService({
+      serverId: 'international',
+      storageRoot: path.join(root, `storage-poe2-${i}`),
+      configPath,
+      discover: async () => [],
+      probeClient: {
+        async detectSessions() {
+          return [{ id: 5000 + i, startedAt: null, executablePath: exePath }]
+        }
+      },
+      downloader: {
+        load(filename) { return filename === 'ready.json' ? readyBundle : null },
+        loadCachedHistory() { return null }
+      },
+      helper: {
+        available: () => true,
+        async run(op, input) {
+          calledDirs.push(input.gameDirectory)
+          return { isEnglishOriginal: true, indexHash: '0'.repeat(64) }
+        }
+      }
+    })
+    const res = await svc.refreshClientDictionaryOverlay({ allowDiscover: true })
+    assert.equal(res.ok, false, `PoE 2 进程 ${exePath} 不得命中 PoE 1 提取`)
+    assert.equal(res.skipped, true)
+    assert.equal(res.reason, 'missing_game_directory')
+    assert.deepEqual(calledDirs, [], `PoE 2 进程 ${exePath} 绝不应调用 helper`)
+  }
+
+  // 2. PoE 2 与合法 Steam PoE 1（appmanifest_238960.acf + steam_appid=238960）同时运行时，跳过全部 PoE 2 并精准命中 Steam PoE 1
+  const poe1Called = []
+  const svcWithRealPoe1 = new LocalizationService({
+    serverId: 'international',
+    storageRoot: path.join(root, 'storage-poe1-alongside-poe2'),
+    configPath,
+    discover: async () => [],
+    probeClient: {
+      async detectSessions() {
+        return [
+          ...poe2ExecutableCases.map((exePath, idx) => ({ id: 6000 + idx, startedAt: null, executablePath: exePath })),
+          { id: 6999, startedAt: null, executablePath: path.join(steamPoe1Dir, 'PathOfExileSteam.exe') }
+        ]
+      }
+    },
+    downloader: {
+      load(filename) { return filename === 'ready.json' ? readyBundle : null },
+      loadCachedHistory() { return null }
+    },
+    helper: {
+      available: () => true,
+      async run(op, input) {
+        assert.equal(op, 'extract-client-dictionary')
+        poe1Called.push(input.gameDirectory)
+        const indexHash = sha256(fs.readFileSync(path.join(input.gameDirectory, 'Bundles2', '_.index.bin')))
+        const payload = {
+          ...makeThirdPartyEnglishOverwritePayload(indexHash),
+          configLanguage: 'fr',
+          languagesDatSlot: 'French',
+          detectedSlot: 'French',
+          englishSlotHasCjk: false,
+          datEntries: [{ table: 'words', id: 'hash:mageblood', field: 'Text2', text: 'PoE1精准法血' }],
+          csdEntries: []
+        }
+        fs.writeFileSync(input.outputPath, JSON.stringify(payload), 'utf8')
+        return { isEnglishOriginal: false, indexHash, detectedSlot: 'French', outputPath: input.outputPath }
+      }
+    }
+  })
+  const resPoe1 = await svcWithRealPoe1.refreshClientDictionaryOverlay({ allowDiscover: true })
+  assert.equal(resPoe1.ok, true)
+  assert.deepEqual(poe1Called, [steamPoe1Dir])
+  assert.equal(svcWithRealPoe1.getReadOnlyEntries().find(e => e.id === 'hash:mageblood')?.client, 'PoE1精准法血')
+
+  // 3. 已手动配置游戏目录时，不触发运行中进程探测，也不被运行中的其他进程覆盖
+  let probeCalled = false
+  const manualCalled = []
+  const svcManual = new LocalizationService({
+    serverId: 'international',
+    storageRoot: path.join(root, 'storage-manual-priority'),
+    configPath,
+    discover: async () => [{ clientKind: 'steam', gameDirectory: steamPoe1Dir }],
+    probeClient: {
+      async detectSessions() {
+        probeCalled = true
+        return [{ id: 7001, startedAt: null, executablePath: path.join(steamPoe1Dir, 'PathOfExileSteam.exe') }]
+      }
+    },
+    downloader: {
+      load(filename) { return filename === 'ready.json' ? readyBundle : null },
+      loadCachedHistory() { return null }
+    },
+    helper: {
+      available: () => true,
+      async run(op, input) {
+        manualCalled.push(input.gameDirectory)
+        const indexHash = sha256(fs.readFileSync(path.join(input.gameDirectory, 'Bundles2', '_.index.bin')))
+        const payload = {
+          ...makeThirdPartyEnglishOverwritePayload(indexHash),
+          configLanguage: 'fr',
+          languagesDatSlot: 'French',
+          detectedSlot: 'French',
+          englishSlotHasCjk: false,
+          datEntries: [{ table: 'words', id: 'hash:mageblood', field: 'Text2', text: '手选目录法血' }],
+          csdEntries: []
+        }
+        fs.writeFileSync(input.outputPath, JSON.stringify(payload), 'utf8')
+        return { isEnglishOriginal: false, indexHash, detectedSlot: 'French', outputPath: input.outputPath }
+      }
+    }
+  })
+  svcManual.state.gameDirectory = manualPoe1Dir
+  const resManual = await svcManual.refreshClientDictionaryOverlay({ allowDiscover: true })
+  assert.equal(resManual.ok, true)
+  assert.equal(probeCalled, false, '已手选目录时不应触发运行中进程探测')
+  assert.deepEqual(manualCalled, [manualPoe1Dir])
+  assert.equal(svcManual.state.gameDirectory, manualPoe1Dir)
+  assert.equal(svcManual.getReadOnlyEntries().find(e => e.id === 'hash:mageblood')?.client, '手选目录法血')
+})

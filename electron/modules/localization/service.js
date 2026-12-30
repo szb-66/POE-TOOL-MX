@@ -14,6 +14,9 @@ import {
   detectClientExecutablePath,
   detectClientProcessSessions
 } from '../clientEvents/processDetection.js'
+import { STEAM_POE_APP_ID } from './steam.js'
+import { isExcludedPoe2ProcessName } from '../../../shared/gameWindowTitles.js'
+import { isExcludedPoe2Path } from '../../../shared/gameServerMismatch.js'
 import { createInstalledLocalizationVerifier, resolveInstalledLocalizationRoot } from './installedState.js'
 import { readConfigLanguage } from './configLanguage.js'
 import {
@@ -26,6 +29,50 @@ import {
 
 const SAFE_DIAGNOSTIC_TOKEN = /^[a-z0-9][a-z0-9._:-]{0,63}$/i
 const VALID_CLIENT_KINDS = ['standalone', 'steam']
+const STEAM_POE2_APP_ID = '2694490'
+
+function isSteamCommonGameDirectory(candidateDir) {
+  if (!candidateDir || !path.isAbsolute(candidateDir)) return false
+  const gameRoot = path.resolve(candidateDir)
+  const steamapps = path.resolve(gameRoot, '..', '..')
+  return (
+    path.basename(path.dirname(gameRoot)).toLowerCase() === 'common'
+    && path.basename(steamapps).toLowerCase() === 'steamapps'
+  )
+}
+
+function hasNonPoe1SteamAppIdFile(candidateDir) {
+  try {
+    const appIdPath = path.join(candidateDir, 'steam_appid.txt')
+    if (!fs.existsSync(appIdPath)) return false
+    const stat = fs.lstatSync(appIdPath)
+    if (stat.isSymbolicLink() || !stat.isFile() || stat.size > 64) return false
+    const raw = fs.readFileSync(appIdPath, 'utf8').trim()
+    if (!/^\d+$/.test(raw)) return false
+    return raw === STEAM_POE2_APP_ID || raw !== STEAM_POE_APP_ID
+  } catch {
+    return false
+  }
+}
+
+function isExcludedPoe2ClientTarget(candidateDir, executablePath = '') {
+  const exePath = normalizeDirectory(executablePath)
+  if (exePath) {
+    const exeBase = path.win32.basename(exePath).toLowerCase()
+    if (
+      isExcludedPoe2ProcessName(exePath)
+      || exeBase.includes('pathofexile_2')
+      || isExcludedPoe2Path(exePath)
+    ) {
+      return true
+    }
+  }
+  const dir = normalizeDirectory(candidateDir)
+  if (dir && (isExcludedPoe2Path(dir) || hasNonPoe1SteamAppIdFile(dir))) {
+    return true
+  }
+  return false
+}
 
 function normalizeClientKind(value) {
   return VALID_CLIENT_KINDS.includes(value) ? value : null
@@ -571,6 +618,9 @@ export class LocalizationService extends EventEmitter {
   }
   _isSupportedInternationalClientDirectory(candidateDir, executablePath = '') {
     if (!candidateDir || !path.isAbsolute(candidateDir)) return false
+    if (isExcludedPoe2ClientTarget(candidateDir, executablePath)) {
+      return false
+    }
     if (detectGameClientKind({ executablePath, gameDirectory: candidateDir }) === 'wegame_cn') {
       return false
     }
@@ -583,6 +633,9 @@ export class LocalizationService extends EventEmitter {
         return true
       }
     } catch {
+      if (isSteamCommonGameDirectory(candidateDir)) {
+        return false
+      }
       /* 便携版或非 Steam 清单目录回退只读核心容器检查 */
     }
     try {
@@ -609,10 +662,9 @@ export class LocalizationService extends EventEmitter {
 
     let fallbackValidDir = ''
     for (const exePath of executablePaths) {
-      const exeBase = path.win32.basename(exePath).toLowerCase()
-      if (exeBase.startsWith('pathofexile2') || exeBase.includes('pathofexile_2')) continue
       const candidateDir = path.dirname(path.resolve(exePath))
       if (!candidateDir) continue
+      if (isExcludedPoe2ClientTarget(candidateDir, exePath)) continue
       if (detectGameClientKind({ executablePath: exePath, gameDirectory: candidateDir }) === 'wegame_cn') {
         continue
       }

@@ -25,12 +25,19 @@ const INTERNATIONAL_ONLY_PROCESSES = new Set([
   'pathofexile_x64tw.exe'
 ])
 
-const POE2_PATH_PATTERNS = [
+export const POE2_PATH_PATTERNS = Object.freeze([
   /(?:^|[\\/])path\s+of\s+exile\s*2(?:[\\/]|$)/i,
+  /(?:^|[\\/])pathofexile[\s_-]*2(?:[\\/]|$)/i,
   /(?:^|[\\/])流放之路\s*[:：\-\s]*降[临臨](?:[\\/]|$)/,
   /(?:^|[\\/])流放之路\s*2(?:[\\/]|$)/,
   /(?:^|[\\/])流亡黯道\s*2(?:[\\/]|$)/
-]
+])
+
+export function isExcludedPoe2Path(targetPath) {
+  const value = String(targetPath || '').trim()
+  if (!value) return false
+  return POE2_PATH_PATTERNS.some(pattern => pattern.test(value))
+}
 
 const CN_PLATFORM_PATH_PATTERNS = [
   /(?:^|[\\/])wegame(?:apps)?(?:[\\/]|$)/i,
@@ -72,7 +79,7 @@ export function inferGameWindowServer(candidate, {
   const executablePath = String(candidate.executablePath || '').trim()
 
   if (isExcludedPoe2ProcessName(processName) || isExcludedPoe2WindowTitle(title)) return null
-  if (executablePath && POE2_PATH_PATTERNS.some(pattern => pattern.test(executablePath))) return null
+  if (isExcludedPoe2Path(executablePath)) return null
   if (!isGameWindowProcessName(processName, mergedProcesses)) return null
 
   if (CN_ONLY_PROCESSES.has(processName)) return 'cn'
