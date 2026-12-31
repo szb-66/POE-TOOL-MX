@@ -2336,3 +2336,148 @@ test('Boss 利润「无挂单 vs 待核价」闭环：消费 emptyByKey、本地
   assert.match(wingSrc, /noListingHighValueCount/)
   assert.match(wingSrc, /noListingTicketCount/)
 })
+
+test('Boss 利润图标零缺失回归：price-check-image 协议须在主窗口创建前注册，全量 36 Boss 双服多态（众包/无挂单/价格库/同步快照/远程失败降级）100% 命中真实图标', async () => {
+  // 1. 启动时序护栏：registerUniqueItemImageProtocol 必须在 createServices.js 中于 uniqueItemImages.load() 后立即注册
+  //    （与 crafting-image / exile-media 一致，在主窗口创建之前完成），严禁滞后于 schedulePostWindowServices 的 restoreAuth()
+  const createServicesSrc = readFileSync(new URL('../electron/bootstrap/createServices.js', import.meta.url), 'utf8')
+  const registerIpcSrc = readFileSync(new URL('../electron/bootstrap/registerAllIpc.js', import.meta.url), 'utf8')
+  const mainSrc = readFileSync(new URL('../electron/main.js', import.meta.url), 'utf8')
+  const loadIdx = createServicesSrc.indexOf('uniqueItemImages.load()')
+  const registerIdx = createServicesSrc.indexOf('registerUniqueItemImageProtocol({ protocol, net, repository: uniqueItemImages })')
+  assert.ok(loadIdx > 0 && registerIdx > loadIdx, 'createServices.js 必须在 uniqueItemImages.load() 之后立即注册 price-check-image 协议')
+  assert.ok(mainSrc.indexOf('createServices(') < mainSrc.indexOf('createApplicationWindow()'), 'createServices 必须在主窗口创建之前完成')
+  assert.doesNotMatch(registerIpcSrc, /registerUniqueItemImageProtocol\(/, 'registerAllIpc.js 不得将 price-check-image 协议注册延迟到 restoreAuth() 之后')
+
+  // 2. 国服全态（众包实价 + 无挂单 + 价格库 + 未核价）与纯内存同步快照：36 Boss × 267 槽位 100% 有真实图标
+  const uniqueCatalog = JSON.parse(
+    readFileSync(new URL('../electron/assets/unique-items/catalog.json', import.meta.url), 'utf8')
+  )
+  const cnCatalog = buildCnPriceCatalogFromSnapshot({
+    schemaVersion: 1,
+    generatedAt: '2026-12-31T14:41:41.357Z',
+    currency: {
+      scope: 'current_challenge',
+      divineChaosRate: 302,
+      isStale: true,
+      items: [
+        { name: '神圣石', engname: 'Divine Orb', chaos: 302 },
+        { name: '灭界碎片', engname: 'Devouring Fragment', chaos: 273 },
+        { name: '卓越古灵溶液', engname: 'Exceptional Eldritch Ichor', chaos: 153 },
+        { name: '冲突石', engname: 'Orb of Conflict', chaos: 1963 },
+        { name: '古灵混沌石', engname: 'Eldritch Chaos Orb', chaos: 67 },
+        { name: '古灵剥离石', engname: 'Eldritch Orb of Annulment', chaos: 84.5 },
+        { name: '古灵崇高石', engname: 'Eldritch Exalted Orb', chaos: 40 }
+      ]
+    },
+    itemsByLeague: { 'S31赛季': { entries: [] } },
+    crowdsourcedByKeyByLeague: {
+      'S31赛季': {
+        'unique:nimis': { itemKey: 'unique:nimis', nameZh: '尼米斯', nameEn: 'Nimis', chaosValue: 54765, updatedAt: '2026-12-31T12:00:00.000Z' },
+        'unique:ashes-of-the-stars': { itemKey: 'unique:ashes-of-the-stars', nameZh: '群星之灰', nameEn: 'Ashes of the Stars', chaosValue: 98.75, updatedAt: '2026-12-31T12:00:00.000Z' },
+        'unique:melding-of-the-flesh': { itemKey: 'unique:melding-of-the-flesh', nameZh: '血肉融合', nameEn: 'Melding of the Flesh', chaosValue: 21333, updatedAt: '2026-12-31T12:00:00.000Z' },
+        'unique_map:cortex': { itemKey: 'unique_map:cortex', nameZh: '脑层', nameEn: 'Cortex', chaosValue: 165, updatedAt: '2026-12-31T12:00:00.000Z' }
+      }
+    },
+    emptyByKeyByLeague: {
+      'S31赛季': {
+        'unid:forbidden-flesh': {
+          itemKey: 'unid:forbidden-flesh',
+          nameZh: '禁断之肉',
+          nameEn: 'Forbidden Flesh',
+          status: 'no_listings',
+          checkedAt: '2026-12-31T12:00:00.000Z',
+          expiresAt: '2027-01-01T12:00:00.000Z',
+          emptyCount: 4
+        }
+      }
+    }
+  }, { league: 'S31赛季', nowMs: Date.parse('2026-12-31T14:45:00.000Z') })
+
+  const cnService = new BossProfitService({
+    server: { id: 'cn' },
+    uniqueItemImages: { catalog: uniqueCatalog },
+    cnPriceDbProvider: {
+      fetchLeaguePrices: async () => cnCatalog,
+      getCachedCatalogSync: () => cnCatalog
+    },
+    getLeague: () => 'S31赛季',
+    now: () => Date.parse('2026-12-31T14:45:00.000Z')
+  })
+
+  const cnSnap = await cnService.getSnapshot({ forceRefresh: false })
+  const cnSyncSnap = cnService.getCachedSnapshotSync({ league: 'S31赛季' })
+  assert.equal(Object.keys(cnSyncSnap.iconMap || {}).length, 99, '同步快照必须完整下发 99 件传奇/盲盒/脑层离线图标映射')
+
+  for (const [label, snap] of [['async', cnSnap], ['sync', cnSyncSnap]]) {
+    const rows = calculateAllBossProfits(BOSS_PROFIT_CATALOG, {
+      priceMap: snap.priceMap,
+      iconMap: snap.iconMap,
+      chaosPerDivine: snap.chaosPerDivine
+    })
+    assert.equal(rows.length, 36, `${label} 应包含全部 36 个 Boss 变体`)
+    const missing = []
+    for (const boss of rows) {
+      if (!resolveBossPrimaryTicketIcon(boss)) missing.push(`primary:${boss.id}`)
+      for (const item of [...boss.tickets, ...boss.drops]) {
+        const icon = resolveBossItemIcon(item)
+        if (!icon) missing.push(`${boss.id}:${item.itemKey}`)
+      }
+    }
+    assert.deepEqual(missing, [], `CN ${label} 快照存在缺失图标：\n${missing.join('\n')}`)
+
+    // 精确校验截图反馈的「灭界者（终极）」前 4 项（尼米斯 / 禁断之肉 / 群星之灰 / 血肉融合）全部命中本地传奇快照
+    const eaterUber = rows.find((r) => r.id === 'eater:uber')
+    for (const key of ['unique:nimis', 'unid:forbidden-flesh', 'unique:ashes-of-the-stars', 'unique:melding-of-the-flesh']) {
+      const dropRow = eaterUber.drops.find((d) => d.itemKey === key)
+      assert.match(resolveBossItemIcon(dropRow), /^price-check-image:\/\/snapshot\/unique-[a-f0-9]{20}$/, `CN ${label} ${key} 必须命中有效传奇快照图标`)
+    }
+  }
+
+  // 3. 国际服远程图标加载失败时：全部 36 Boss × 全部门票/掉落 100% 优雅降级到本地离线图标（零空菱形）
+  const intlCatalog = buildPriceCatalog({
+    league: 'Covens',
+    provider: 'poe.ninja',
+    chaosPerDivine: 200,
+    exchangeEntries: [
+      { name: 'Devouring Fragment', category: 'fragment', chaosValue: 180, icon: 'https://web.poecdn.com/gen/image/blocked-devouring.png', source: 'poe.ninja:exchange' }
+    ],
+    stashEntries: [
+      { kind: 'unique', name: 'Nimis', baseType: 'Topaz Ring', chaosValue: 20000, links: 0, corrupted: false, icon: 'https://web.poecdn.com/gen/image/blocked-nimis.png' },
+      { kind: 'unique', name: 'Ashes of the Stars', baseType: 'Onyx Amulet', chaosValue: 200, links: 0, corrupted: false, icon: 'https://web.poecdn.com/gen/image/blocked-ashes.png' }
+    ]
+  })
+  const intlService = new BossProfitService({
+    server: { id: 'international' },
+    uniqueItemImages: { catalog: uniqueCatalog },
+    poeNinjaPriceProvider: { fetchLeaguePrices: async () => intlCatalog, getCachedCatalogSync: () => intlCatalog },
+    getLeague: () => 'Covens'
+  })
+  const intlSnap = await intlService.getSnapshot({ forceRefresh: false })
+  const intlRows = calculateAllBossProfits(BOSS_PROFIT_CATALOG, {
+    priceMap: intlSnap.priceMap,
+    iconMap: intlSnap.iconMap,
+    chaosPerDivine: intlSnap.chaosPerDivine
+  })
+  const blockedRemoteUrls = new Set([
+    'https://web.poecdn.com/gen/image/blocked-devouring.png',
+    'https://web.poecdn.com/gen/image/blocked-nimis.png',
+    'https://web.poecdn.com/gen/image/blocked-ashes.png'
+  ])
+  const intlMissingAfterBlock = []
+  for (const boss of intlRows) {
+    if (!resolveBossPrimaryTicketIcon(boss, blockedRemoteUrls)) intlMissingAfterBlock.push(`primary:${boss.id}`)
+    for (const item of [...boss.tickets, ...boss.drops]) {
+      if (!resolveBossItemIcon(item, blockedRemoteUrls)) intlMissingAfterBlock.push(`${boss.id}:${item.itemKey}`)
+    }
+  }
+  assert.deepEqual(intlMissingAfterBlock, [], `国际服远程图失效降级后存在缺失图标：\n${intlMissingAfterBlock.join('\n')}`)
+
+  // 4. BossProfitPanel.vue 前端图标自愈与增量同步契约
+  const panelSrc = readFileSync(new URL('../src/domains/valuableBases/BossProfitPanel.vue', import.meta.url), 'utf8')
+  assert.match(panelSrc, /function resetFailedIcons\(/)
+  assert.match(panelSrc, /function syncIconMapEntry\(/)
+  assert.match(panelSrc, /:key="activeItemIcon\(row\)"/)
+  assert.match(panelSrc, /:key="activeBossTicketIcon\(row\)"/)
+  assert.match(panelSrc, /@error="onItemIconError\(\$event, activeItemIcon\(row\)\)"/)
+})

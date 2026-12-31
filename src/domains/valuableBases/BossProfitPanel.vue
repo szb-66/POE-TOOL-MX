@@ -141,12 +141,13 @@
                 >
                   <img
                     v-if="activeBossTicketIcon(row)"
+                    :key="activeBossTicketIcon(row)"
                     :src="activeBossTicketIcon(row)"
                     :alt="row.primaryTicketNameCn || row.bossNameCn"
                     class="bp-item-icon-img"
                     loading="lazy"
                     decoding="async"
-                    @error="onItemIconError(activeBossTicketIcon(row))"
+                    @error="onItemIconError($event, activeBossTicketIcon(row))"
                   >
                   <span
                     v-else
@@ -251,11 +252,12 @@
             >
               <img
                 v-if="activeBossTicketIcon(selectedBoss)"
+                :key="activeBossTicketIcon(selectedBoss)"
                 :src="activeBossTicketIcon(selectedBoss)"
                 :alt="selectedBoss.primaryTicketNameCn || selectedBoss.bossNameCn"
                 class="bp-item-icon-img"
                 decoding="async"
-                @error="onItemIconError(activeBossTicketIcon(selectedBoss))"
+                @error="onItemIconError($event, activeBossTicketIcon(selectedBoss))"
               >
               <span
                 v-else
@@ -449,12 +451,13 @@
                 >
                   <img
                     v-if="activeItemIcon(row)"
+                    :key="activeItemIcon(row)"
                     :src="activeItemIcon(row)"
                     :alt="row.nameCn || row.nameEn"
                     class="bp-item-icon-img"
                     loading="lazy"
                     decoding="async"
-                    @error="onItemIconError(activeItemIcon(row))"
+                    @error="onItemIconError($event, activeItemIcon(row))"
                   >
                   <span
                     v-else
@@ -572,12 +575,13 @@
                 >
                   <img
                     v-if="activeItemIcon(row)"
+                    :key="activeItemIcon(row)"
                     :src="activeItemIcon(row)"
                     :alt="row.nameCn || row.nameEn"
                     class="bp-item-icon-img"
                     loading="lazy"
                     decoding="async"
-                    @error="onItemIconError(activeItemIcon(row))"
+                    @error="onItemIconError($event, activeItemIcon(row))"
                   >
                   <span
                     v-else
@@ -691,12 +695,13 @@
               >
                 <img
                   v-if="activeBossTicketIcon(row)"
+                  :key="activeBossTicketIcon(row)"
                   :src="activeBossTicketIcon(row)"
                   :alt="row.primaryTicketNameCn || row.bossNameCn"
                   class="bp-item-icon-img"
                   loading="lazy"
                   decoding="async"
-                  @error="onItemIconError(activeBossTicketIcon(row))"
+                  @error="onItemIconError($event, activeBossTicketIcon(row))"
                 >
                 <span
                   v-else
@@ -1086,12 +1091,45 @@ function bossTicketIconTitle(bossRow) {
   return count > 1 ? `主门票：${name} 等 ${count} 项` : `门票：${name}`
 }
 
-function onItemIconError(url) {
-  const clean = String(url || '').trim()
+function onItemIconError(eventOrUrl, fallbackUrl = '') {
+  const rawUrl = typeof eventOrUrl === 'string'
+    ? eventOrUrl
+    : (eventOrUrl?.target?.getAttribute?.('src') || fallbackUrl)
+  const clean = String(rawUrl || '').trim()
   if (!clean || failedIconUrls.value.has(clean)) return
   const next = new Set(failedIconUrls.value)
   next.add(clean)
   failedIconUrls.value = next
+}
+
+function resetFailedIcons({ localOnly = false } = {}) {
+  if (!failedIconUrls.value.size) return
+  if (!localOnly) {
+    failedIconUrls.value = new Set()
+    return
+  }
+  let changed = false
+  const next = new Set()
+  for (const url of failedIconUrls.value) {
+    if (url.startsWith('price-check-image://')) {
+      changed = true
+      continue
+    }
+    next.add(url)
+  }
+  if (changed) failedIconUrls.value = next
+}
+
+function syncIconMapEntry(itemKey, entry) {
+  if (!itemKey || !entry || typeof entry !== 'object') return
+  const icon = String(entry.icon || '').trim()
+  const fallbackIcon = String(entry.fallbackIcon || '').trim()
+  if (!icon && !fallbackIcon) return
+  const prev = iconMap[itemKey] || {}
+  iconMap[itemKey] = {
+    icon: icon || String(prev.icon || ''),
+    fallbackIcon: fallbackIcon || String(prev.fallbackIcon || '')
+  }
 }
 
 const isInternational = computed(() => props.serverId === 'international')
@@ -1279,7 +1317,14 @@ watch([activeChaosPerDivine, effectiveLeague], ([rate, league]) => {
 watch(() => props.authLeague, (next, prev) => {
   if (next && next !== prev) {
     clearRateLimitCooldown()
+    resetFailedIcons()
     void loadSnapshot({ forceRefresh: false })
+  }
+})
+
+watch(() => props.serverId, (next, prev) => {
+  if (next && next !== prev) {
+    resetFailedIcons()
   }
 })
 
@@ -1601,10 +1646,14 @@ async function loadSnapshot({ forceRefresh = false } = {}) {
       incomingData: data
     })
 
+    if (forceRefresh) {
+      resetFailedIcons()
+    } else {
+      resetFailedIcons({ localOnly: true })
+    }
+
     for (const [k, v] of incomingIcons) {
-      if (v && (v.icon || v.fallbackIcon)) {
-        iconMap[k] = v
-      }
+      syncIconMapEntry(k, v)
     }
 
     if (!keepPreviousOnHardFail) {
@@ -1709,11 +1758,13 @@ async function checkBossMarketPrices(boss) {
     const updatedNoListings = data.noListings || {}
     for (const [key, entry] of Object.entries(updatedPrices)) {
       priceMap[key] = entry
+      syncIconMapEntry(key, entry)
       delete priceDrafts[key]
     }
     for (const [key, entry] of Object.entries(updatedNoListings)) {
       if (!Object.hasOwn(updatedPrices, key)) {
         priceMap[key] = entry
+        syncIconMapEntry(key, entry)
         delete priceDrafts[key]
       }
     }
@@ -1832,11 +1883,13 @@ async function checkSingleItem(item) {
     const updatedNoListings = data.noListings || {}
     for (const [key, entry] of Object.entries(updatedPrices)) {
       priceMap[key] = entry
+      syncIconMapEntry(key, entry)
       delete priceDrafts[key]
     }
     for (const [key, entry] of Object.entries(updatedNoListings)) {
       if (!Object.hasOwn(updatedPrices, key)) {
         priceMap[key] = entry
+        syncIconMapEntry(key, entry)
         delete priceDrafts[key]
       }
     }
@@ -1896,6 +1949,7 @@ onMounted(() => {
       for (const [key, entry] of Object.entries(updated)) {
         if (!entry || typeof entry !== 'object') continue
         priceMap[key] = entry
+        syncIconMapEntry(key, entry)
         delete priceDrafts[key]
       }
     })
@@ -1906,6 +1960,7 @@ onMounted(() => {
       if (payload.serverId && payload.serverId !== props.serverId) return
       if (payload.lastNoListing?.itemKey && payload.lastNoListing?.entry) {
         priceMap[payload.lastNoListing.itemKey] = payload.lastNoListing.entry
+        syncIconMapEntry(payload.lastNoListing.itemKey, payload.lastNoListing.entry)
         delete priceDrafts[payload.lastNoListing.itemKey]
       }
       if (!payload.running) {

@@ -36,6 +36,7 @@ import {
 } from '../modules/priceCheck/catalog.js'
 import {
   enrichOfficialItemsWithImages,
+  registerUniqueItemImageProtocol,
   UniqueItemImageRepository
 } from '../modules/priceCheck/uniqueItemSnapshot.js'
 import { PoeCnTradeClient } from '../modules/priceCheck/client.js'
@@ -846,6 +847,9 @@ export async function createServices({
     uniqueItemImages.useFallback()
     uniqueImageWarning = `本地传奇图片与属性目录不可用：${error.message}`
   }
+  // 与 crafting-image / exile-media 一致，在主窗口创建前注册 price-check-image 协议，
+  // 避免窗口首屏加载 Boss 利润或查价浮层时因等待 restoreAuth 网络请求导致传奇图标全部报 ERR_UNKNOWN_URL_SCHEME。
+  registerUniqueItemImageProtocol({ protocol, net, repository: uniqueItemImages })
   container.uniqueImageWarning = uniqueImageWarning
 
   // 首次查价前先用本地传奇快照增强内置目录，官方目录仍在后台刷新后替换。

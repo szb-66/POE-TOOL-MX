@@ -24,7 +24,6 @@ import { registerAnalysisRulesHandlers } from '../modules/ipc/analysisRules.js'
 import { installIpcErrorDiagnostics } from '../modules/telemetry/errorDiagnosticsReporter.js'
 import { createEmergencyStopCoordinator } from '../modules/ipc/emergencyStop.js'
 import { startForegroundWatcher } from '../modules/system/foregroundWatcher.js'
-import { registerUniqueItemImageProtocol } from '../modules/priceCheck/uniqueItemSnapshot.js'
 import { resolveEffectiveGameLanguage } from '../../shared/gameLanguage.js'
 
 const bootstrapDir = path.dirname(fileURLToPath(import.meta.url))
@@ -572,7 +571,6 @@ export function schedulePostWindowServices({
   // 做装数据仅在首次使用相关 IPC 或图片协议时加载，避免启动阶段阻塞系统响应。
   void (async () => {
     await services.chaosRecipeService.restoreAuth()
-    registerUniqueItemImageProtocol({ protocol, net, repository: services.uniqueItemImages })
     try {
       await services.priceCheckService.refreshCatalog({ source: 'background' })
     } catch (error) {

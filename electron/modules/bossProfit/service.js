@@ -1144,15 +1144,21 @@ export class BossProfitService {
       : [...this.catalogItemsByKey.entries()]
 
     const priceMap = {}
+    const iconMap = {}
     for (const [itemKey, item] of targetEntries) {
       const cachedTrade = tradeCacheMap[itemKey]
-      const icon = pickIconFromCatalog(item, catalog)
       if (cachedTrade) {
+        const { icon, fallbackIcon } = this.resolveItemIcons(item, catalog, cachedTrade.icon)
+        const resolvedFallback = fallbackIcon || String(cachedTrade.fallbackIcon || '')
+        if (icon || resolvedFallback) {
+          iconMap[itemKey] = { icon, fallbackIcon: resolvedFallback }
+        }
         priceMap[itemKey] = {
           chaosValue: Number(cachedTrade.chaosValue),
           source: 'trade',
           provider: `${this.server.id}-trade`,
-          icon: cachedTrade.icon || icon,
+          icon,
+          fallbackIcon: resolvedFallback,
           listingCount: cachedTrade.listingCount ?? null,
           totalListings: cachedTrade.totalListings ?? null,
           tradeUrl: cachedTrade.tradeUrl || '',
@@ -1162,28 +1168,39 @@ export class BossProfitService {
       }
       const matchedCrowd = matchCrowdsourcedPriceForItem(item, crowdsourcedByKey, { serverId: this.server.id })
       if (matchedCrowd) {
+        const { icon, fallbackIcon } = this.resolveItemIcons(item, catalog, matchedCrowd.icon)
+        if (icon || fallbackIcon) {
+          iconMap[itemKey] = { icon, fallbackIcon }
+        }
         priceMap[itemKey] = {
           ...matchedCrowd,
-          icon: matchedCrowd.icon || icon
+          icon,
+          fallbackIcon
         }
         continue
       }
       const matched = matchCatalogPriceForItem(item, catalog, { serverId: this.server.id })
       if (matched) {
+        const { icon, fallbackIcon } = this.resolveItemIcons(item, catalog, matched.icon)
+        if (icon || fallbackIcon) {
+          iconMap[itemKey] = { icon, fallbackIcon }
+        }
         priceMap[itemKey] = {
           ...matched,
-          icon: matched.icon || icon
+          icon,
+          fallbackIcon
         }
         continue
       }
       const localNoListing = this._getFreshNoListingEntry(resolvedLeague, itemKey)
       const remoteNoListing = matchEmptyStatusForItem(item, emptyByKey, { serverId: this.server.id, nowMs })
       const resolvedNoListing = this._pickFresherNoListing(localNoListing, remoteNoListing)
+      const { icon, fallbackIcon } = this.resolveItemIcons(item, catalog)
+      if (icon || fallbackIcon) {
+        iconMap[itemKey] = { icon, fallbackIcon }
+      }
       if (resolvedNoListing) {
-        priceMap[itemKey] = {
-          ...this._buildNoListingPriceEntry(item, resolvedNoListing, catalog),
-          icon: icon || ''
-        }
+        priceMap[itemKey] = this._buildNoListingPriceEntry(item, resolvedNoListing, catalog)
       }
     }
 
@@ -1198,7 +1215,8 @@ export class BossProfitService {
       catalogAvailable: Boolean(catalog && catalog.snapshotAvailable !== false),
       catalogUpdatedAt,
       catalogStale: Boolean(catalog?.stale),
-      priceMap
+      priceMap,
+      iconMap
     }
   }
 
