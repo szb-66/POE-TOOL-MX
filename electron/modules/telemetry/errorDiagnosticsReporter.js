@@ -241,7 +241,9 @@ export function sanitizeRuntimeErrorMessage(rawMessage) {
 
 export function shouldIgnoreRuntimeError({ error = null, errorCode = '', message = '', result = null } = {}) {
   if (error?.name === 'AbortError') return true
+  if (error?.telemetryReported === true) return true
   if (result && typeof result === 'object') {
+    if (result.telemetryReported === true) return true
     if (result.cancelled === true || result.canceled === true) return true
     if (result.configurationRequired === true) return true
     if (result.busy === true) return true
@@ -266,7 +268,7 @@ export function resolveModuleKeyForIpcChannel(channel, args = []) {
   if (/^challenges:/.test(name)) return 'challenges'
   if (/^pob-/.test(name)) return 'pob'
   if (/^(?:bestiary-|beast-market:)/.test(name)) return 'bestiary'
-  if (/^combat-mechanic-roll-/.test(name)) return 'mechanics_roll'
+  if (/^combat-(?:.*-)?mechanic(?:-|$)/.test(name)) return 'mechanics_roll'
   if (/^combat-/.test(name)) return 'flask'
   if (/^price-check-/.test(name)) return 'price_check'
   if (/^localization:/.test(name)) return 'localization'

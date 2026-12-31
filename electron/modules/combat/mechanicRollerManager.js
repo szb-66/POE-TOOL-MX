@@ -25,7 +25,8 @@ import { getSharedPythonLogBuffer } from '../system/diagnosticCollectors.js'
 
 const moduleDir = path.dirname(fileURLToPath(import.meta.url))
 const LOCK_OWNER = 'map-mechanic-roller'
-const WORKER_READY_TIMEOUT_MS = 25000
+export const WORKER_READY_TIMEOUT_MS = 45000
+export const WORKER_PREWARM_READY_TIMEOUT_MS = 90000
 const STOP_GRACE_MS = 1800
 const DEFAULT_AUTO_REWARM_DELAY_MS = 600
 const MAX_CONSECUTIVE_AUTO_REWARMS = 3
@@ -147,6 +148,8 @@ export class MapMechanicRollerManager {
     pythonLogBuffer = null,
     autoRewarmDelayMs = DEFAULT_AUTO_REWARM_DELAY_MS,
     stopGraceMs = STOP_GRACE_MS,
+    workerReadyTimeoutMs = WORKER_READY_TIMEOUT_MS,
+    prewarmReadyTimeoutMs = WORKER_PREWARM_READY_TIMEOUT_MS,
     canUseFeature = null,
     appInfo = () => ({ isPackaged: false, resourcesPath: '', appPath: '' })
   } = {}) {
@@ -166,16 +169,23 @@ export class MapMechanicRollerManager {
     this.pythonLogBuffer = pythonLogBuffer
     this.autoRewarmDelayMs = Math.max(0, Number(autoRewarmDelayMs ?? DEFAULT_AUTO_REWARM_DELAY_MS))
     this.stopGraceMs = Math.max(30, Number(stopGraceMs ?? STOP_GRACE_MS))
+    this.workerReadyTimeoutMs = Math.max(10, Number(workerReadyTimeoutMs ?? WORKER_READY_TIMEOUT_MS))
+    this.prewarmReadyTimeoutMs = Math.max(this.workerReadyTimeoutMs, Number(prewarmReadyTimeoutMs ?? WORKER_PREWARM_READY_TIMEOUT_MS))
     this.canUseFeature = typeof canUseFeature === 'function' ? canUseFeature : null
     this.appInfo = appInfo
 
     this.worker = null
     this.retiredWorkers = new WeakSet()
+    this._killingWorkers = new Set()
     this.workerReady = false
     this.workerWarming = false
     this.workerReadyPromise = null
     this.resolveWorkerReady = null
     this.rejectWorkerReady = null
+    this._workerReadyTimer = null
+    this._workerReadyTimerChild = null
+    this._workerReadyStartedAt = 0
+    this._workerReadyTimeoutHandler = null
     this._ensureSeq = 0
     this.visionInitCount = 0
     this.visionProcessPrivilege = 'unknown' // standard | elevated_inherited | unknown
@@ -582,13 +592,20 @@ export class MapMechanicRollerManager {
     }
 
     try {
-      await this.ensureWorker({ pythonPath, expectedConfigGeneration: myConfigGen })
+      await this.ensureWorker({ pythonPath, expectedConfigGeneration: myConfigGen, prewarm: true })
       return {
         success: true,
         prewarmed: true
       }
     } catch (error) {
-      return { success: false, prewarmed: false, error: error?.message || String(error) }
+      const errorCode = String(error?.code || '').trim()
+      return {
+        success: false,
+        prewarmed: false,
+        error: error?.message || String(error),
+        ...(errorCode ? { code: errorCode, errorCode } : {}),
+        ...(error?.telemetryReported ? { telemetryReported: true } : {})
+      }
     }
   }
 
@@ -707,22 +724,23 @@ export class MapMechanicRollerManager {
 
   async ensureWorker({
     pythonPath: preResolvedPythonPath = '',
-    expectedConfigGeneration = null
+    expectedConfigGeneration = null,
+    prewarm = false
   } = {}) {
     this._cancelAutoRewarm()
     this._bindBrokerDisconnectedListener()
     const checkStaleConfig = () => {
       if (this._cleanedUp || this._shuttingDown) {
-        throw new Error('玩法洗词正在关闭，已取消启动工作进程')
+        throw Object.assign(new Error('玩法洗词正在关闭，已取消启动工作进程'), { code: 'CANCELLED' })
       }
       if (!this._isFeatureAuthorized()) {
-        throw new Error('当前状态未授权启用玩法洗词')
+        throw Object.assign(new Error('当前状态未授权启用玩法洗词'), { code: 'SERVER_FEATURE_UNAVAILABLE' })
       }
       if (expectedConfigGeneration !== null && this.configGeneration !== expectedConfigGeneration) {
-        throw new Error('配置代际已变更，已取消过期的启动或预热请求')
+        throw Object.assign(new Error('配置代际已变更，已取消过期的启动或预热请求'), { code: 'CANCELLED' })
       }
       if (!this._isRuntimeEnabled()) {
-        throw new Error('玩法洗词未启用或尚未同步启用配置，已取消启动或预热')
+        throw Object.assign(new Error('玩法洗词未启用或尚未同步启用配置，已取消启动或预热'), { code: 'DISABLED' })
       }
     }
     checkStaleConfig()
@@ -732,11 +750,28 @@ export class MapMechanicRollerManager {
       return this.worker
     }
 
+    const shouldRethrowJoinedInitError = (error) => {
+      if (!error) return false
+      if (error.code === 'OCR_INIT_TIMEOUT' || error.code === 'WARMUP_FAILED') return true
+      if (error.telemetryReported === true) return true
+      if (this._cleanedUp || this._shuttingDown || !this._isRuntimeEnabled() || !this._isFeatureAuthorized()) {
+        return true
+      }
+      return false
+    }
+
     if (this.workerReadyPromise) {
+      if (!prewarm) {
+        this._tightenWorkerReadyTimeoutForForegroundStart()
+      }
       try {
         await this.workerReadyPromise
-      } catch {
-        // 先前后台预热失败不应阻断本次重新拉起工作进程
+      } catch (error) {
+        // 正在汇合等待的预热若刚发生明确初始化失败（OCR_INIT_TIMEOUT / WARMUP_FAILED / 已上报冷启动异常），
+        // 直接透传避免连续等待两轮超时或无谓二次拉起必败 Worker；其他瞬态退出仍允许本次重试。
+        if (shouldRethrowJoinedInitError(error)) {
+          throw error
+        }
       }
       if (isAlive(this.worker) && this.workerReady) {
         return this.worker
@@ -758,7 +793,16 @@ export class MapMechanicRollerManager {
       return this.worker
     }
     if (this.workerReadyPromise) {
-      await this.workerReadyPromise
+      if (!prewarm) {
+        this._tightenWorkerReadyTimeoutForForegroundStart()
+      }
+      try {
+        await this.workerReadyPromise
+      } catch (error) {
+        if (shouldRethrowJoinedInitError(error)) {
+          throw error
+        }
+      }
       if (isAlive(this.worker) && this.workerReady) return this.worker
     }
 
@@ -823,25 +867,38 @@ export class MapMechanicRollerManager {
     this.worker = child
     this._emitStatus({ event: 'warming' })
 
-    const readyTimer = setTimeout(() => {
+    // 后台低优先级预热使用更宽容的冷启动超时（默认 90s），前台按热键冷启动默认 45s；
+    // 高配机就绪即刻 emit('ready') 并清定时器，零额外等待；若后台预热进行中触发前台 start()，将立即收紧至 45s 上限。
+    const readyTimeoutMs = prewarm ? this.prewarmReadyTimeoutMs : this.workerReadyTimeoutMs
+    const onReadyTimeout = () => {
       if (!this._isActiveWorker(child)) return
       if (!this.workerReady) {
         const err = new Error('玩法洗词引擎初始化超时（RapidOCR 启动超时）')
         err.code = 'OCR_INIT_TIMEOUT'
+        // 无论走本分支 _emitStatus 还是由在途 start() 的 catch 统一 _emitStatus，都会经 onStatus 上报一次，
+        // 标记 telemetryReported=true 防止 IPC 包装层重复二次上报。
+        err.telemetryReported = true
+        const isSilentPrewarm = this.status === 'idle'
+        const isStartInFlight = this.status === 'starting'
         this._retireWorker(child)
         this._resetWorkerState(err)
-        this._emitStatus({
-          event: 'error',
-          errorCode: 'OCR_INIT_TIMEOUT',
-          error: err.message
-        })
-        void this._killWorker(child)
+        if (!isStartInFlight) {
+          this.lastError = err.message
+          this._emitStatus({
+            event: 'error',
+            errorCode: 'OCR_INIT_TIMEOUT',
+            error: err.message,
+            ...(isSilentPrewarm ? { skipOverlayNotify: true, prewarm: true } : {})
+          })
+        }
+        void this._trackAndKillWorker(child)
       }
-    }, WORKER_READY_TIMEOUT_MS)
-    readyTimer.unref?.()
+    }
+    this._workerReadyStartedAt = Date.now()
+    this._armWorkerReadyTimer(child, readyTimeoutMs, onReadyTimeout)
 
     const parseOutput = createEventLineParser(
-      event => this._handleWorkerEvent(child, event, readyTimer),
+      event => this._handleWorkerEvent(child, event),
       () => {}
     )
     let workerStderrBuffer = ''
@@ -865,11 +922,11 @@ export class MapMechanicRollerManager {
       }
     })
     child.on('error', error => {
-      clearTimeout(readyTimer)
+      this._clearWorkerReadyTimer(child)
       this._handleWorkerExit(child, -1, error?.message || '玩法洗词进程启动失败', String(error?.code || ''))
     })
     child.on('close', code => {
-      clearTimeout(readyTimer)
+      this._clearWorkerReadyTimer(child)
       parseOutput.flush()
       this._handleWorkerExit(child, code, '', '')
     })
@@ -886,12 +943,12 @@ export class MapMechanicRollerManager {
         if (this.worker === child) {
           await this._terminateWorker()
         } else {
-          await this._killWorker(child)
+          await this._trackAndKillWorker(child)
         }
-        throw new Error('配置已关闭、未授权或代际变更，已回收过期工作进程')
+        throw Object.assign(new Error('配置已关闭、未授权或代际变更，已回收过期工作进程'), { code: 'CANCELLED' })
       }
     } finally {
-      clearTimeout(readyTimer)
+      this._clearWorkerReadyTimer(child)
     }
     return this.worker
   }
@@ -961,7 +1018,7 @@ export class MapMechanicRollerManager {
       // 禁用态同步置位 workerReady=false，并结算挂起中的预热 promise（绝不永远 pending），异步停止运行并回收常驻模型进程
       const hadActive = this.status !== 'idle' || isAlive(this.worker) || Boolean(this.workerReadyPromise)
       if (!isAlive(this.worker) && this.workerReadyPromise) {
-        this._resetWorkerState(new Error('玩法洗词已关闭，预热已取消'))
+        this._resetWorkerState(Object.assign(new Error('玩法洗词已关闭，预热已取消'), { code: 'DISABLED' }))
       } else {
         this.workerReady = false
         this.workerWarming = false
@@ -973,7 +1030,7 @@ export class MapMechanicRollerManager {
               await this.stop('shutdown')
             }
             if (this.runtimeConfig?.enabled === false) {
-              await this._terminateWorker(new Error('玩法洗词已关闭，预热已取消'))
+              await this._terminateWorker(Object.assign(new Error('玩法洗词已关闭，预热已取消'), { code: 'DISABLED' }))
             }
           } catch {
             // 忽略禁用清理异步异常
@@ -1015,7 +1072,50 @@ export class MapMechanicRollerManager {
     }
   }
 
+  _clearWorkerReadyTimer(expectedChild = null) {
+    if (expectedChild && this._workerReadyTimerChild && this._workerReadyTimerChild !== expectedChild) {
+      return
+    }
+    if (this._workerReadyTimer !== null) {
+      clearTimeout(this._workerReadyTimer)
+      this._workerReadyTimer = null
+    }
+    this._workerReadyTimerChild = null
+    this._workerReadyStartedAt = 0
+    this._workerReadyTimeoutHandler = null
+  }
+
+  _armWorkerReadyTimer(child, timeoutMs, onTimeout) {
+    if (this._workerReadyTimer !== null) {
+      clearTimeout(this._workerReadyTimer)
+      this._workerReadyTimer = null
+    }
+    const delay = Math.max(0, Number(timeoutMs) || 0)
+    this._workerReadyTimerChild = child
+    this._workerReadyTimeoutHandler = onTimeout
+    this._workerReadyTimer = setTimeout(() => {
+      if (this._workerReadyTimerChild === child) {
+        this._workerReadyTimer = null
+        this._workerReadyTimerChild = null
+        this._workerReadyStartedAt = 0
+        this._workerReadyTimeoutHandler = null
+      }
+      onTimeout()
+    }, delay)
+    this._workerReadyTimer.unref?.()
+    return this._workerReadyTimer
+  }
+
+  _tightenWorkerReadyTimeoutForForegroundStart() {
+    if (!this.workerReadyPromise || !this._workerReadyTimeoutHandler || !this._workerReadyTimerChild) return
+    const startedAt = this._workerReadyStartedAt || Date.now()
+    const elapsedMs = Math.max(0, Date.now() - startedAt)
+    const remainingMs = Math.max(0, this.workerReadyTimeoutMs - elapsedMs)
+    this._armWorkerReadyTimer(this._workerReadyTimerChild, remainingMs, this._workerReadyTimeoutHandler)
+  }
+
   _resetWorkerState(settleError = null) {
+    this._clearWorkerReadyTimer()
     const rejectPending = this.rejectWorkerReady
     this.workerReady = false
     this.workerWarming = false
@@ -1052,6 +1152,20 @@ export class MapMechanicRollerManager {
       try { target.kill() } catch { /* ignore */ }
       return !isAlive(target)
     }
+  }
+
+  _trackAndKillWorker(target) {
+    if (!target) return Promise.resolve(true)
+    const task = this._killWorker(target).finally(() => {
+      this._killingWorkers.delete(task)
+    })
+    this._killingWorkers.add(task)
+    return task
+  }
+
+  async _awaitPendingWorkerKills() {
+    if (!this._killingWorkers.size) return
+    await Promise.allSettled([...this._killingWorkers])
   }
 
   async _handleWorkerStepRequest(child, event = {}) {
@@ -1150,6 +1264,7 @@ export class MapMechanicRollerManager {
       (kind === 'stopped' && event.stopCode === 'matched'))) this._traceMatch(child, event)
     if (kind === 'ready') {
       if (readyTimer) clearTimeout(readyTimer)
+      this._clearWorkerReadyTimer(child)
       this.workerReady = true
       this.workerWarming = false
       this.visionInitCount += 1
@@ -1304,11 +1419,23 @@ export class MapMechanicRollerManager {
     }
     if (kind === 'error') {
       this.lastError = String(event.error || '玩法洗词执行错误')
+      const eventErrorCode = String(event.errorCode || '')
+      const isWarmupError = !this.workerReady
+      if (isWarmupError) {
+        child._warmupErrorCode = eventErrorCode
+        // 若正处于 start() 冷启动中，由 start() 的 catch 统一落盘状态、发一次 error 事件并通知浮窗，避免双重上报
+        if (this.status === 'starting') {
+          return
+        }
+        child._warmupTelemetryReported = true
+      }
+      const isSilentPrewarm = isWarmupError && this.status === 'idle'
       this._emitStatus({
         event: 'error',
         error: this.lastError,
-        errorCode: String(event.errorCode || ''),
-        stopCode: String(event.stopCode || '')
+        errorCode: eventErrorCode,
+        stopCode: String(event.stopCode || ''),
+        ...(isSilentPrewarm ? { skipOverlayNotify: true, prewarm: true } : {})
       })
       return
     }
@@ -1477,16 +1604,28 @@ export class MapMechanicRollerManager {
 
   _handleWorkerExit(child, code, errorMessage, errorCode = '') {
     if (!this._isActiveWorker(child)) return
+    this._clearWorkerReadyTimer(child)
     this._retireWorker(child)
     const wasReady = this.workerReady
     const wasWarming = this.workerWarming
+    const isColdStartInStart = !wasReady && this.status === 'starting' && !this.rollCommandSent
+    const resolvedErrorCode = String(errorCode || child._warmupErrorCode || '').trim()
     const readyError = !wasReady
       ? Object.assign(
           new Error(errorMessage || this.lastError || `玩法洗词工作进程异常退出（code=${code}）`),
-          errorCode ? { code: errorCode } : {}
+          resolvedErrorCode ? { code: resolvedErrorCode } : {},
+          (child._warmupTelemetryReported || isColdStartInStart) ? { telemetryReported: true } : {}
         )
       : null
     this._resetWorkerState(readyError)
+    if (isColdStartInStart) {
+      // 前台 start() 冷启动期间进程预热失败或异常退出：不递增 runGeneration、不抢发泛化 stopped，
+      // 交由在途 start() 的 catch 统一释放全局锁、置 idle、发出真实 error 事件/浮窗并准确上报 1 次遥测。
+      if (isAlive(child)) {
+        void this._trackAndKillWorker(child)
+      }
+      return
+    }
     this.runGeneration += 1
     this.rollCommandSent = false
 
@@ -1866,7 +2005,13 @@ export class MapMechanicRollerManager {
       const errorCode = String(error?.code || 'START_FAILED')
       this._releaseLock()
       this._emitStatus({ event: 'error', error: this.lastError, errorCode, stopCode: 'start_failed' })
-      return { success: false, error: this.lastError, errorCode }
+      return {
+        success: false,
+        error: this.lastError,
+        code: errorCode,
+        errorCode,
+        telemetryReported: true
+      }
     }
   }
 
@@ -2124,6 +2269,7 @@ export class MapMechanicRollerManager {
     try {
       await this.stop('shutdown')
       await this._terminateWorker()
+      await this._awaitPendingWorkerKills()
       try {
         this.feedbackOverlay?.hide?.()
       } catch {
@@ -2147,6 +2293,7 @@ export class MapMechanicRollerManager {
     this._boundBroker = null
     await this.stop('shutdown')
     await this._terminateWorker()
+    await this._awaitPendingWorkerKills()
     try {
       this.feedbackOverlay?.close?.()
     } catch {

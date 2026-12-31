@@ -27,7 +27,7 @@ export const MECHANIC_FEEDBACK_READY_CHANNEL = 'combat-mechanic-feedback-ready'
 export const DEFAULT_EMERGENCY_STOP_SHORTCUT = 'Alt+3'
 
 export const MECHANIC_FEEDBACK_DURATIONS = Object.freeze({
-  starting: 25000,
+  starting: 45000,
   started: 1600,
   matched: 4500,
   alert: 5000,

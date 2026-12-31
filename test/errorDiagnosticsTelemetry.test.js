@@ -43,6 +43,9 @@ import { createCrashGuard } from '../electron/modules/system/crashGuard.js'
 import { runQuickSessionStart, runQuickSessionStop } from '../src/stores/quickSession.js'
 import { extractRuntimeErrorPayload, reportRuntimeError } from '../src/utils/runtimeErrorReporter.js'
 import { isBenignResizeObserverError, isLocalOfflineNetworkError } from '../shared/runtimeErrorNoise.js'
+import { EventEmitter } from 'node:events'
+import { MapMechanicRollerManager } from '../electron/modules/combat/mechanicRollerManager.js'
+import { createDefaultMechanicRollerConfig } from '../shared/mapMechanicRoller.js'
 
 async function makeTempDir(prefix) {
   return fsp.mkdtemp(path.join(os.tmpdir(), prefix))
@@ -1274,4 +1277,132 @@ test('未选赛季前置缺失统一返回 NO_LEAGUE 且遥测豁免，真正参
     { stage: 'precondition', reason: 'league_missing' }
   )
   assert.equal(extractRuntimeErrorPayload({ moduleKey: 'stash_trade', errorCode: 'NO_LEAGUE', message: '请先选择国际服赛季' }), null)
+})
+
+test('Item 728：combat-*mechanic* 通道准确归类 mechanics_roll，RapidOCR 预热/启动超时透传 OCR_INIT_TIMEOUT 且绝不双重上报', async () => {
+  // 1) IPC 通道模块归类核查：玩法洗词相关通道归 mechanics_roll，喝药/循环/回城仍归 flask
+  for (const ch of [
+    'combat-prewarm-mechanic-roller',
+    'combat-mechanic-roll-start',
+    'combat-mechanic-roll-stop',
+    'combat-mechanic-roll-status',
+    'combat-mechanic-roll-shutdown',
+    'combat-mechanic-roll-sync-runtime',
+    'combat-mechanic-feedback-ready',
+    'combat-mechanic-feedback-frame'
+  ]) {
+    assert.equal(resolveModuleKeyForIpcChannel(ch), 'mechanics_roll', `${ch} 应归类为 mechanics_roll`)
+  }
+  for (const ch of [
+    'combat-start-potion',
+    'combat-stop-potion',
+    'combat-start-loop',
+    'combat-execute-portal',
+    'combat-sample-pixel'
+  ]) {
+    assert.equal(resolveModuleKeyForIpcChannel(ch), 'flask', `${ch} 仍应归类为 flask`)
+  }
+
+  // 2) 端到端验证：后台 prewarm 超时仅上报 1 次 mechanics_roll / OCR_INIT_TIMEOUT，不重复上报 IPC_FAILED
+  const handlers = new Map()
+  const fakeIpcMain = {
+    handle(channel, fn) {
+      handlers.set(channel, fn)
+    }
+  }
+  const captured = []
+  const fakeReporter = {
+    async recordRuntimeError(payload) {
+      captured.push(payload)
+      return { queued: true }
+    }
+  }
+  installIpcErrorDiagnostics(fakeIpcMain, () => fakeReporter)
+
+  const makeHangingChild = (pid) => {
+    const child = new EventEmitter()
+    child.pid = pid
+    child.killed = false
+    child.exitCode = null
+    child.stdout = new EventEmitter()
+    child.stderr = new EventEmitter()
+    child.stdin = { destroyed: false, write() {} }
+    child.kill = () => {
+      if (child.killed) return
+      child.killed = true
+      child.exitCode = 1
+      queueMicrotask(() => child.emit('close', 1))
+    }
+    return child
+  }
+
+  let pidSeed = 91000
+  let scriptAvailable = true
+  const cfg = createDefaultMechanicRollerConfig('zh')
+  cfg.enabled = true
+  const mgr = new MapMechanicRollerManager({
+    platform: 'win32',
+    elevatedAutomation: () => null,
+    python: { resolvePythonRuntimeAsync: async () => ({ ready: true, path: 'C:/fake/python.exe' }) },
+    resolveScriptPath: () => {
+      if (!scriptAvailable) throw new Error('玩法洗词脚本不存在')
+      return 'fake_mechanic.py'
+    },
+    spawnWorker: () => makeHangingChild(++pidSeed),
+    stopProcess: async child => { child.kill(); return true },
+    workerReadyTimeoutMs: 25,
+    prewarmReadyTimeoutMs: 35,
+    onStatus: payload => {
+      if (payload?.event === 'error') {
+        void fakeReporter.recordRuntimeError({
+          moduleKey: 'mechanics_roll',
+          errorCode: payload?.errorCode || payload?.stopCode || 'SCRIPT_ERROR',
+          message: payload?.error || payload?.reason || payload?.stopReason || '玩法洗词脚本异常停机',
+          stage: 'mechanic_roller_script'
+        })
+      }
+    }
+  })
+
+  fakeIpcMain.handle('combat-prewarm-mechanic-roller', async (_event, options = {}) => mgr.prewarm(options))
+  fakeIpcMain.handle('combat-mechanic-roll-start', async (_event, payload = {}) => mgr.start(payload))
+
+  try {
+    mgr.syncRuntimeConfig({ enabled: true, config: cfg, preset: cfg.presets[0], emergencyStopShortcut: 'Alt+3' })
+
+    // 2a) 后台预热超时 -> 仅上报 1 次 mechanics_roll / OCR_INIT_TIMEOUT（stage: mechanic_roller_script）
+    const prewarmRes = await handlers.get('combat-prewarm-mechanic-roller')({}, { primeOverlay: false, prewarmWorker: true })
+    assert.equal(prewarmRes.success, false)
+    assert.equal(prewarmRes.prewarmed, false)
+    assert.equal(prewarmRes.code, 'OCR_INIT_TIMEOUT')
+    assert.equal(prewarmRes.errorCode, 'OCR_INIT_TIMEOUT')
+    assert.equal(prewarmRes.telemetryReported, true)
+    assert.equal(captured.length, 1, '同一次后台预热超时绝不能双重上报')
+    assert.equal(captured[0].moduleKey, 'mechanics_roll')
+    assert.equal(captured[0].errorCode, 'OCR_INIT_TIMEOUT')
+    assert.equal(captured[0].stage, 'mechanic_roller_script')
+
+    // 2b) 用户主动按热键冷启动超时 -> 同样仅上报 1 次 mechanics_roll / OCR_INIT_TIMEOUT，不双重上报
+    const startRes = await handlers.get('combat-mechanic-roll-start')({}, { config: cfg, preset: cfg.presets[0], triggerSource: 'hotkey' })
+    assert.equal(startRes.success, false)
+    assert.equal(startRes.code, 'OCR_INIT_TIMEOUT')
+    assert.equal(startRes.errorCode, 'OCR_INIT_TIMEOUT')
+    assert.equal(startRes.telemetryReported, true)
+    assert.equal(captured.length, 2, '同一次 start() 冷启动超时绝不能双重上报')
+    assert.equal(captured[1].moduleKey, 'mechanics_roll')
+    assert.equal(captured[1].errorCode, 'OCR_INIT_TIMEOUT')
+    assert.equal(captured[1].stage, 'mechanic_roller_script')
+
+    // 2c) 早期未经过 onStatus 的真实故障（脚本不存在）-> 经 ipc:combat-prewarm-mechanic-roller 兜底上报 1 次且正确归类 mechanics_roll
+    scriptAvailable = false
+    const missingScriptRes = await handlers.get('combat-prewarm-mechanic-roller')({}, { primeOverlay: false, prewarmWorker: true })
+    assert.equal(missingScriptRes.success, false)
+    assert.equal(missingScriptRes.telemetryReported, undefined)
+    assert.equal(captured.length, 3, '未走 onStatus 的真实异常不应漏报')
+    assert.equal(captured[2].moduleKey, 'mechanics_roll')
+    assert.equal(captured[2].stage, 'ipc:combat-prewarm-mechanic-roller')
+    assert.match(captured[2].message, /玩法洗词脚本不存在/)
+  } finally {
+    await mgr.cleanup()
+  }
 })
