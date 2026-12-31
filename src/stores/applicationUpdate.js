@@ -7,6 +7,7 @@ function initialState() {
     mode: 'manual',
     source: 'cnb',
     channel: 'stable',
+    autoDownload: false,
     currentVersion: '',
     currentIsPrerelease: false,
     status: 'idle',

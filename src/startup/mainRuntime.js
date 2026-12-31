@@ -252,7 +252,8 @@ async function startMainRuntime({ router }, onGenerationAssigned = null) {
       await electronApi.update.configure({
         mode: settingsStore.updateMode,
         source: settingsStore.updateSource,
-        channel: settingsStore.updateChannel
+        channel: settingsStore.updateChannel,
+        autoDownload: settingsStore.updateAutoDownload
       })
       updateConfigured = true
     } catch (error) {

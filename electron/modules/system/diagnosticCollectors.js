@@ -558,6 +558,7 @@ export async function collectUpdateStatus(provider, { homeDirectory = os.homedir
       mode: raw.mode || null,
       source: raw.source || null,
       channel: raw.channel || null,
+      autoDownload: typeof raw.autoDownload === 'boolean' ? raw.autoDownload : null,
       supported: typeof raw.supported === 'boolean' ? raw.supported : null,
       availableVersion: raw.availableVersion || null,
       availableChannel: raw.availableChannel || null,
@@ -691,6 +692,7 @@ export async function collectRedactedSettingsSnapshot(providers = {}, {
     update: updateRaw ? {
       mode: updateRaw.mode || null,
       source: updateRaw.source || null,
+      autoDownload: typeof updateRaw.autoDownload === 'boolean' ? updateRaw.autoDownload : null,
       supported: updateRaw.supported
     } : null,
     gameWindow: (titleCount !== null || processNameCount !== null)

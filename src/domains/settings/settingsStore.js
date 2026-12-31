@@ -72,6 +72,8 @@ import {
   validateGameWindowTitles
 } from '../../../shared/gameWindowTitles.js'
 import {
+  DEFAULT_UPDATE_AUTO_DOWNLOAD,
+  normalizeUpdateAutoDownload,
   normalizeUpdateChannel,
   normalizeUpdateMode,
   normalizeUpdateSource,
@@ -180,6 +182,7 @@ export const useSettingsStore = defineStore('settings', () => {
   const updateMode = ref(UPDATE_MODE_MANUAL)
   const updateSource = ref(UPDATE_SOURCE_CNB)
   const updateChannel = ref(defaultUpdateChannel)
+  const updateAutoDownload = ref(DEFAULT_UPDATE_AUTO_DOWNLOAD)
   const windowCloseBehavior = ref(WINDOW_CLOSE_BEHAVIOR_EXIT)
   const windowClosePromptSuppressed = ref(false)
 
@@ -755,6 +758,7 @@ export const useSettingsStore = defineStore('settings', () => {
         updateMode: updateMode.value,
         updateSource: updateSource.value,
         updateChannel: updateChannel.value,
+        updateAutoDownload: updateAutoDownload.value,
         windowCloseBehavior: windowCloseBehavior.value,
         windowClosePromptSuppressed: windowClosePromptSuppressed.value,
         overlaySettings: overlaySettings.value,
@@ -856,6 +860,7 @@ export const useSettingsStore = defineStore('settings', () => {
         updateMode.value = normalizeUpdateMode(data.updateMode)
         updateSource.value = normalizeUpdateSource(data.updateSource)
         updateChannel.value = normalizeUpdateChannel(data.updateChannel, defaultUpdateChannel)
+        updateAutoDownload.value = normalizeUpdateAutoDownload(data.updateAutoDownload)
         windowCloseBehavior.value = normalizeWindowCloseBehavior(data.windowCloseBehavior)
         windowClosePromptSuppressed.value = data.windowClosePromptSuppressed === true
         if (data.overlaySettings) {
@@ -998,6 +1003,7 @@ export const useSettingsStore = defineStore('settings', () => {
     updateMode.value = UPDATE_MODE_MANUAL
     updateSource.value = UPDATE_SOURCE_CNB
     updateChannel.value = defaultUpdateChannel
+    updateAutoDownload.value = DEFAULT_UPDATE_AUTO_DOWNLOAD
     windowCloseBehavior.value = WINDOW_CLOSE_BEHAVIOR_EXIT
     windowClosePromptSuppressed.value = false
     overlaySettings.value = { ...defaultOverlaySettings }
@@ -1048,7 +1054,7 @@ export const useSettingsStore = defineStore('settings', () => {
       overrides: overlayFontScaleOverrides.value
     }))?.catch(warnResetSync('悬浮窗字号'))
     electronApi.window.setDevToolsVisible(false)
-    electronApi.update.configure({ mode: updateMode.value, source: updateSource.value, channel: updateChannel.value }).catch(warnResetSync('更新配置'))
+    electronApi.update.configure({ mode: updateMode.value, source: updateSource.value, channel: updateChannel.value, autoDownload: updateAutoDownload.value }).catch(warnResetSync('更新配置'))
     electronApi.window.setCloseBehavior({
       behavior: windowCloseBehavior.value,
       promptSuppressed: windowClosePromptSuppressed.value
@@ -1071,7 +1077,7 @@ export const useSettingsStore = defineStore('settings', () => {
     updateMode.value = normalizeUpdateMode(mode)
     saveSettings()
     try {
-      const state = await electronApi.update.configure({ mode: updateMode.value, source: updateSource.value, channel: updateChannel.value })
+      const state = await electronApi.update.configure({ mode: updateMode.value, source: updateSource.value, channel: updateChannel.value, autoDownload: updateAutoDownload.value })
       return { success: true, state }
     } catch (error) {
       updateMode.value = previous
@@ -1085,7 +1091,7 @@ export const useSettingsStore = defineStore('settings', () => {
     updateSource.value = normalizeUpdateSource(source)
     saveSettings()
     try {
-      const state = await electronApi.update.configure({ mode: updateMode.value, source: updateSource.value, channel: updateChannel.value })
+      const state = await electronApi.update.configure({ mode: updateMode.value, source: updateSource.value, channel: updateChannel.value, autoDownload: updateAutoDownload.value })
       return { success: true, state }
     } catch (error) {
       updateSource.value = previous
@@ -1099,12 +1105,26 @@ export const useSettingsStore = defineStore('settings', () => {
     updateChannel.value = normalizeUpdateChannel(channel, defaultUpdateChannel)
     saveSettings()
     try {
-      const state = await electronApi.update.configure({ mode: updateMode.value, source: updateSource.value, channel: updateChannel.value })
+      const state = await electronApi.update.configure({ mode: updateMode.value, source: updateSource.value, channel: updateChannel.value, autoDownload: updateAutoDownload.value })
       return { success: true, state }
     } catch (error) {
       updateChannel.value = previous
       saveSettings()
       return { success: false, error: error?.message || '更新通道同步失败' }
+    }
+  }
+
+  async function updateApplicationUpdateAutoDownload(enabled) {
+    const previous = updateAutoDownload.value
+    updateAutoDownload.value = normalizeUpdateAutoDownload(enabled)
+    saveSettings()
+    try {
+      const state = await electronApi.update.configure({ mode: updateMode.value, source: updateSource.value, channel: updateChannel.value, autoDownload: updateAutoDownload.value })
+      return { success: true, state }
+    } catch (error) {
+      updateAutoDownload.value = previous
+      saveSettings()
+      return { success: false, error: error?.message || '自动下载设置同步失败' }
     }
   }
 
@@ -1187,6 +1207,7 @@ export const useSettingsStore = defineStore('settings', () => {
     updateMode,
     updateSource,
     updateChannel,
+    updateAutoDownload,
     windowCloseBehavior,
     windowClosePromptSuppressed,
     overlaySettings,
@@ -1236,6 +1257,7 @@ export const useSettingsStore = defineStore('settings', () => {
     updateApplicationUpdateMode,
     updateApplicationUpdateSource,
     updateApplicationUpdateChannel,
+    updateApplicationUpdateAutoDownload,
     updateWindowCloseBehavior,
     rememberWindowCloseChoice,
     updateOverlaySettings,

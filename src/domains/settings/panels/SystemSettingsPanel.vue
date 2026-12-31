@@ -38,6 +38,15 @@
               </el-radio-group>
             </div>
           </el-form-item>
+          <el-form-item label="自动下载">
+            <div class="update-settings">
+              <el-checkbox
+                :model-value="settingsStore.updateAutoDownload"
+                :disabled="updateState.status === 'installing'"
+                @change="handleUpdateAutoDownloadChange"
+              >有新版本时自动下载</el-checkbox>
+            </div>
+          </el-form-item>
           <el-form-item label="版本状态">
             <div class="update-settings">
               <div class="update-version-row">
@@ -402,6 +411,12 @@ async function handleUpdateChannelChange(channel) {
   const result = await settingsStore.updateApplicationUpdateChannel(channel)
   if (!result.success) ElMessage.error(result.error)
   else applicationUpdate.applyState({ ...(result.state || {}), channel: settingsStore.updateChannel })
+}
+
+async function handleUpdateAutoDownloadChange(enabled) {
+  const result = await settingsStore.updateApplicationUpdateAutoDownload(enabled === true)
+  if (!result.success) ElMessage.error(result.error)
+  else applicationUpdate.applyState({ ...(result.state || {}), autoDownload: settingsStore.updateAutoDownload })
 }
 
 async function handleCheckUpdate() {

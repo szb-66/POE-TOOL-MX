@@ -190,11 +190,15 @@ export class ApplicationUpdateService extends EventEmitter {
     this.resumeTimer = null
     this.operation = null
     this.inFlightCheckPromise = null
+    this.inFlightDownloadPromise = null
+    this.activeDownloadAutomatic = false
     this.activeCheckContext = null
     this.activeProbe = null
     this.lastCheckedAt = 0
     this.installing = false
     this.downloadReady = false
+    this.downloadedVersion = ''
+    this.autoDownloadFailedKey = ''
     this.disposed = false
     this.windowDetacher = null
     this.powerMonitorDetacher = null
@@ -207,6 +211,7 @@ export class ApplicationUpdateService extends EventEmitter {
       mode: UPDATE_MODE_MANUAL,
       source: UPDATE_SOURCE_CNB,
       channel: this.defaultChannel,
+      autoDownload: false,
       currentVersion: String(currentVersion || ''),
       currentIsPrerelease: isPrereleaseVersion(currentVersion),
       status: 'idle',
@@ -217,7 +222,7 @@ export class ApplicationUpdateService extends EventEmitter {
       installedUpdate: installedUpdate || null
     }
 
-    // 铁律：运行期与启动自动检查仅提示新版本，绝不后台自动下载、退出自动安装或自动降级。
+    // 始终关闭 electron-updater 内置自动下载、退出自动安装与降级；自动下载仅在用户勾选后由本服务受控触发。
     this.updater.autoDownload = false
     this.updater.autoInstallOnAppQuit = false
     this.updater.allowDowngrade = false
@@ -292,6 +297,8 @@ export class ApplicationUpdateService extends EventEmitter {
         this.downloadReady = true
         const downloadedInfo = updateInfo(info, this.selectedUpdateFeedChannel || this.state.availableChannel)
         const availableVersion = downloadedInfo.availableVersion || this.state.availableVersion
+        this.downloadedVersion = availableVersion
+        this.autoDownloadFailedKey = ''
         const availableIsPrerelease = isPrereleaseVersion(availableVersion)
         const availableChannel = downloadedInfo.availableChannel
           || this.state.availableChannel
@@ -315,6 +322,9 @@ export class ApplicationUpdateService extends EventEmitter {
         }
         const failedOperation = this.operation
         const silentBackgroundCheck = failedOperation === 'check' && Boolean(this.activeCheckContext?.automatic)
+        if (failedOperation === 'download' && this.activeDownloadAutomatic) {
+          this.recordAutoDownloadFailure()
+        }
         this.operation = null
         if (silentBackgroundCheck) return
         this.patch({
@@ -342,12 +352,44 @@ export class ApplicationUpdateService extends EventEmitter {
     return snapshot
   }
 
+  currentAvailableTargetKey() {
+    const version = String(this.state.availableVersion || '')
+    if (!version) return ''
+    const channel = this.selectedUpdateFeedChannel || this.state.availableChannel || this.state.channel
+    return `${this.state.source}|${channel}|${version}`
+  }
+
+  recordAutoDownloadFailure() {
+    const key = this.currentAvailableTargetKey()
+    if (key) this.autoDownloadFailedKey = key
+  }
+
+  shouldAutoDownload() {
+    if (this.disposed || !this.state.supported || this.state.autoDownload !== true) return false
+    if (this.state.status !== 'available' || !this.state.availableVersion) return false
+    if (this.inFlightDownloadPromise || this.operation || this.installing) return false
+    if (this.downloadReady && this.downloadedVersion && this.downloadedVersion === this.state.availableVersion) return false
+    const targetKey = this.currentAvailableTargetKey()
+    if (targetKey && this.autoDownloadFailedKey === targetKey) return false
+    return true
+  }
+
+  triggerAutoDownload() {
+    if (!this.shouldAutoDownload()) return false
+    void this.download({ automatic: true }).catch(() => {})
+    return true
+  }
+
   configure(input = {}) {
     const mode = normalizedMode(input.mode)
     const source = normalizedSource(input.source)
     const channel = input.channel === undefined
       ? this.state.channel
       : normalizedChannel(input.channel, this.defaultChannel)
+    const previousAutoDownload = this.state.autoDownload === true
+    const autoDownload = input.autoDownload === undefined
+      ? previousAutoDownload
+      : input.autoDownload === true
     const feedTargetChanged = source !== this.state.source || channel !== this.state.channel
     if (feedTargetChanged && (this.operation || this.installing)) {
       throw new Error('更新操作进行中，无法切换下载源或更新通道')
@@ -357,6 +399,8 @@ export class ApplicationUpdateService extends EventEmitter {
     }
     if (feedTargetChanged) {
       this.downloadReady = false
+      this.downloadedVersion = ''
+      this.autoDownloadFailedKey = ''
       this.lastCheckedAt = 0
       this.selectedUpdateFeedChannel = null
       this.updater.downloadedUpdateHelper?.clear()?.catch?.(() => {})
@@ -373,13 +417,21 @@ export class ApplicationUpdateService extends EventEmitter {
     this.configured = true
     this.state.mode = mode
     this.state.channel = channel
-    // 始终保持关闭自动下载与降级，仅由用户主动确认后下载。
+    this.state.autoDownload = autoDownload
+    // 始终关闭 electron-updater 内置自动下载、退出自动安装与降级；自动下载由服务自身在检查完成后受控调度。
     this.updater.autoDownload = false
     this.updater.autoInstallOnAppQuit = false
     this.updater.allowDowngrade = false
     this.clearSchedule()
     if (this.state.supported && !this.disposed) this.schedulePeriodicChecks()
-    return this.patch({ mode, source, channel })
+    const snapshot = this.patch({ mode, source, channel, autoDownload })
+    if (!feedTargetChanged && autoDownload && !previousAutoDownload) {
+      this.autoDownloadFailedKey = ''
+      if (this.triggerAutoDownload()) {
+        return this.snapshot()
+      }
+    }
+    return snapshot
   }
 
   nextPeriodicDelayMs() {
@@ -630,6 +682,7 @@ export class ApplicationUpdateService extends EventEmitter {
     }
 
     const runCheck = (async () => {
+      let result
       try {
         if (this.state.channel === UPDATE_CHANNEL_BETA) {
           await this.runBetaChannelCheck()
@@ -644,14 +697,15 @@ export class ApplicationUpdateService extends EventEmitter {
           await this.updater.checkForUpdates()
         }
         this.lastCheckedAt = Number(this.now()) || this.lastCheckedAt
-        return { success: true, state: this.snapshot() }
+        result = { success: true, state: this.snapshot() }
       } catch (error) {
         this.lastCheckedAt = Number(this.now()) || this.lastCheckedAt
         this.operation = null
         if (automatic) {
-          return { success: false, silent: true, error: sanitizeUpdateError(error), state: this.snapshot() }
+          result = { success: false, silent: true, error: sanitizeUpdateError(error), state: this.snapshot() }
+        } else {
+          result = { success: false, state: this.patch({ status: 'error', error: sanitizeUpdateError(error) }) }
         }
-        return { success: false, state: this.patch({ status: 'error', error: sanitizeUpdateError(error) }) }
       } finally {
         if (hadOwnHeaders) this.updater.requestHeaders = previousHeaders
         else delete this.updater.requestHeaders
@@ -660,28 +714,45 @@ export class ApplicationUpdateService extends EventEmitter {
         this.activeCheckContext = null
         this.inFlightCheckPromise = null
       }
+      if (result.success && this.triggerAutoDownload()) {
+        result = { success: true, state: this.snapshot() }
+      }
+      return result
     })()
 
     this.inFlightCheckPromise = runCheck
     return runCheck
   }
 
-  async download() {
-    if (!this.state.supported) return { success: false, state: this.snapshot() }
-    if (this.operation || this.installing) return { success: false, busy: true, state: this.snapshot() }
+  async download({ automatic = false } = {}) {
+    if (this.disposed || !this.state.supported) return { success: false, state: this.snapshot() }
+    if (this.inFlightDownloadPromise || this.operation || this.installing) return { success: false, busy: true, state: this.snapshot() }
+    if (this.downloadReady && this.downloadedVersion && this.downloadedVersion === this.state.availableVersion) {
+      return { success: false, skipped: true, reason: 'already-downloaded', state: this.snapshot() }
+    }
     if (this.state.status !== 'available') return { success: false, state: this.snapshot() }
     this.updater.autoDownload = false
     this.updater.autoInstallOnAppQuit = false
     this.updater.allowDowngrade = false
     this.operation = 'download'
+    this.activeDownloadAutomatic = Boolean(automatic)
     this.patch({ status: 'downloading', error: '', progress: { percent: 0, transferred: 0, total: 0, bytesPerSecond: 0 } })
-    try {
-      await this.updater.downloadUpdate()
-      return { success: true, state: this.snapshot() }
-    } catch (error) {
-      this.operation = null
-      return { success: false, state: this.patch({ status: 'available', error: sanitizeUpdateError(error) }) }
-    }
+    const runDownload = (async () => {
+      try {
+        await this.updater.downloadUpdate()
+        return { success: true, state: this.snapshot() }
+      } catch (error) {
+        if (automatic) this.recordAutoDownloadFailure()
+        this.operation = null
+        return { success: false, state: this.patch({ status: 'available', error: sanitizeUpdateError(error) }) }
+      } finally {
+        if (this.operation === 'download') this.operation = null
+        this.activeDownloadAutomatic = false
+        this.inFlightDownloadPromise = null
+      }
+    })()
+    this.inFlightDownloadPromise = runDownload
+    return runDownload
   }
 
   async restartAndInstall() {

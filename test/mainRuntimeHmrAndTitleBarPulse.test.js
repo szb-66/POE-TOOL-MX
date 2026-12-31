@@ -158,6 +158,7 @@ function createRuntimeHarness(overrides = {}) {
       updateMode: 'manual',
       updateSource: 'cnb',
       updateChannel: 'stable',
+      updateAutoDownload: false,
       windowCloseBehavior: 'ask',
       windowClosePromptSuppressed: false,
       gameForeground: true,

@@ -21,10 +21,14 @@ export function registerApplicationUpdateHandlers(service, getMainWindow) {
     if (input?.channel !== undefined && !UPDATE_CHANNELS.has(input.channel)) {
       throw new Error('不支持的更新通道')
     }
+    if (input?.autoDownload !== undefined && typeof input.autoDownload !== 'boolean') {
+      throw new Error('不支持的自动下载配置')
+    }
     return service.configure({
       mode: input.mode,
       source: input.source,
-      ...(input?.channel !== undefined ? { channel: input.channel } : {})
+      ...(input?.channel !== undefined ? { channel: input.channel } : {}),
+      ...(input?.autoDownload !== undefined ? { autoDownload: input.autoDownload } : {})
     })
   }))
   ipcMain.handle('update-check', guarded((input = {}) => {
