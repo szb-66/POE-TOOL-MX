@@ -542,7 +542,7 @@ export function createLocalizationDictionary(entries = []) {
     return [normalized, ...lines]
   })
   const usageDescriptions = new Set(validated.filter(entry => entry.kind === 'dat' && entry.table.toLowerCase() === 'clientstrings' &&
-    /^ItemDescription/.test(entry.id) && !['ItemDescriptionGemQualityStatDivider', 'ItemDescriptionIncursionAccessibleRooms', 'ItemDescriptionIncursionInaccessibleRooms'].includes(entry.id))
+    /^ItemDescription/.test(entry.id) && !['ItemDescriptionGemQualityStatDivider', 'ItemDescriptionIncursionAccessibleRooms', 'ItemDescriptionIncursionInaccessibleRooms', 'ItemDescriptionItemisedCapturedMonster'].includes(entry.id))
     .flatMap(entry => withSimplifiedTw(entry, entry.en, entry.cn, entry.tw)).map(value => compact(displayText(value))))
   const itemNoteLabels = new Set()
   for (const entry of validated) {
@@ -1633,7 +1633,7 @@ export function createLocalizationDictionary(entries = []) {
         // instead of treating Rare beasts as modless Stackable Currency.
         if (stackableItem && index > headerEnd && !/^-{3,}$/.test(line) && !states.has(line) && ![...states.values()].includes(line) &&
             !/^(?:##\s*)?(?:Stack Size|Item Level|Quality|Requirements|Level|Limit|堆叠数量|堆疊數量|物品等级|物品等級|品质|品質|需求|需求條件|等级|等級|限制|上限|仅限)\s*[:：]/.test(line)) {
-          if (/(?:右键点击后加入你的猎魔笔记|右鍵點擊後加入你的獵魔筆記|點擊右鍵以將此加入你的狩獵誌|Right-click to add this to your bestiary)/i.test(line)) {
+          if (/(?:右键点击后加入你的猎魔笔记|右鍵點擊後加入你的獵魔筆記|點擊右鍵以將此加入你的狩獵誌|點擊右鍵將此加入你的獸獵寓言|点击右键将此加入你的兽猎寓言|Right-click to add this to your bestiary)/i.test(line)) {
             return 'Right-click to add this to your bestiary.'
           }
           return ''

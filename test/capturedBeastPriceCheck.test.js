@@ -1,5 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { parseItemInfo } from '../electron/modules/item/parser.js'
 import { createPriceCheckModel } from '../electron/modules/priceCheck/query/modelBuilder.js'
@@ -238,49 +239,120 @@ Stack Size: 10 / 20`)
   assert.equal(unidModel.identityResolution?.required, true)
 })
 
-test('国际服汉化稀有已捕获野兽（含 { 怪物属性 (等阶：#) } / { 怪物属性 }）保留野兽身份且不误报 unsupported_header', () => {
+test('国际服汉化稀有已捕获野兽（含 { 怪物属性 (等阶：#) } / { 怪物属性 } 与实机 ItemDescriptionItemisedCapturedMonster）保留野兽身份且不误报 unsupported_header', () => {
+  const bestiaryEn = 'Right-click to add this to your bestiary.'
   const dict = createLocalizationDictionary([
-    { kind: 'dat', table: 'monstervarieties', id: 'PlumedChimeral', field: 'Name', en: 'Plumed Chimeral', cn: '羽饰奇美拉' }
+    {
+      kind: 'dat',
+      table: 'monstervarieties',
+      id: 'Metadata/Monsters/GemMonster/Iguana',
+      field: 'Name',
+      en: 'Plumed Chimeral',
+      cn: '彩羽龙蜥',
+      tw: '彩羽龍蜥',
+      sourceHash: createHash('sha256').update('Plumed Chimeral').digest('hex')
+    },
+    {
+      kind: 'dat',
+      table: 'clientstrings',
+      id: 'ItemDescriptionItemisedCapturedMonster',
+      field: 'Text',
+      en: bestiaryEn,
+      cn: '右键点击后加入你的猎魔笔记。',
+      tw: '點擊右鍵將此加入你的獸獵寓言。',
+      sourceHash: createHash('sha256').update(bestiaryEn).digest('hex')
+    }
   ])
   const intlPatchSvc = new AffixPatchDetectionService({ serverId: 'international' })
 
-  for (const monsterHeader of ['{ 怪物属性 (等阶：1) }', '{ 怪物属性 }']) {
-    const rawCnText = [
-      '物品类别: 可堆叠通货',
-      '稀 有 度: 稀有',
-      '暗夜之爪',
-      '羽饰奇美拉',
-      '--------',
-      '属类: 两栖兽',
-      '组别: 深海',
-      '科目: 幽深',
-      '--------',
-      '物品等级: 83',
-      '--------',
-      monsterHeader,
-      '额外生命',
-      '--------',
-      '右键点击后加入你的猎魔笔记。'
-    ].join('\n')
+  const beastSamples = [
+    ...['{ 怪物属性 (等阶：1) }', '{ 怪物属性 }'].map((monsterHeader) => ({
+      label: `CN ${monsterHeader}`,
+      raw: [
+        '物品类别: 可堆叠通货',
+        '稀 有 度: 稀有',
+        '暗夜之爪',
+        '彩羽龙蜥',
+        '--------',
+        '属类: 两栖兽',
+        '组别: 深海',
+        '科目: 幽深',
+        '--------',
+        '物品等级: 83',
+        '--------',
+        monsterHeader,
+        '额外生命',
+        '--------',
+        '右键点击后加入你的猎魔笔记。'
+      ].join('\n')
+    })),
+    ...['{ 怪物屬性 (階層：1) }', '{ 怪物屬性 }'].map((monsterHeader) => ({
+      label: `TW ${monsterHeader}`,
+      raw: [
+        '物品種類: 可堆疊通貨',
+        '稀有度: 稀有',
+        '暗夜之爪',
+        '彩羽龍蜥',
+        '--------',
+        '物品等級: 83',
+        '--------',
+        monsterHeader,
+        '額外生命',
+        '--------',
+        '點擊右鍵將此加入你的獸獵寓言。'
+      ].join('\n')
+    })),
+    ...['{ Monster Modifier (Tier: 1) }', '{ Monster Modifier }'].map((monsterHeader) => ({
+      label: `EN ${monsterHeader}`,
+      raw: [
+        'Item Class: Stackable Currency',
+        'Rarity: Rare',
+        'Dreadmaw',
+        'Plumed Chimeral',
+        '--------',
+        'Item Level: 83',
+        '--------',
+        monsterHeader,
+        'Extra Life',
+        '--------',
+        bestiaryEn
+      ].join('\n')
+    }))
+  ]
 
-    const resolved = dict.resolve(rawCnText, {
+  for (const { label, raw } of beastSamples) {
+    const resolved = dict.resolve(raw, {
       normalizeStatSigns: true,
       catalog: intlCatalog,
       allowUnresolvedModifiers: true
     })
-    assert.ok(resolved.text.includes('Right-click to add this to your bestiary.'), monsterHeader)
+    assert.ok(resolved.text.includes(bestiaryEn), label)
 
     const parsed = parseItemInfo(resolved.text)
-    assert.equal(parsed.category, '已捕获野兽', monsterHeader)
-    assert.equal(parsed.affixFormatUnsupported, false, monsterHeader)
+    assert.equal(parsed.category, '已捕获野兽', label)
+    assert.equal(parsed.affixFormatUnsupported, false, label)
 
     const model = createPriceCheckModel(parsed, intlCatalog)
-    assert.equal(model.item.category, '已捕获野兽', monsterHeader)
-    assert.equal(model.identity.category, 'monster.beast', monsterHeader)
+    assert.equal(model.item.category, '已捕获野兽', label)
+    assert.equal(model.identity.category, 'monster.beast', label)
 
-    const hint = intlPatchSvc.analyzeRuntimeClipboard({ itemText: rawCnText, item: parsed, model })
-    assert.equal(hint, null, monsterHeader)
+    const hint = intlPatchSvc.analyzeRuntimeClipboard({ itemText: raw, item: parsed, model })
+    assert.equal(hint, null, label)
   }
+
+  // 直接 parseItemInfo 实机繁中说明行（不经 dict.resolve）同样识别为已捕获野兽
+  const directTwBeast = parseItemInfo([
+    '物品種類: 可堆疊通貨',
+    '稀有度: 稀有',
+    '暗夜之爪',
+    '彩羽龍蜥',
+    '--------',
+    '物品等級: 83',
+    '--------',
+    '點擊右鍵將此加入你的獸獵寓言。'
+  ].join('\n'))
+  assert.equal(directTwBeast.category, '已捕获野兽')
+  assert.equal(directTwBeast.affixFormatUnsupported, false)
 
   // 即使收到未保留野兽说明行的纯剥离稀有通货文本（旧链路/外部输入），也因通货跳过正文解析而豁免 affixFormatUnsupported
   const strippedRareBeast = parseItemInfo(`Item Class: Stackable Currency

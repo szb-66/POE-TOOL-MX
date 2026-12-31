@@ -35,7 +35,7 @@ const mercenaryName = /^(?:佣兵凭证|傭兵契約書|Mercenary Warrant)$/
 const capturedBeastClass = /^(?:(?:物品类别|物品种类|物品種類|物品類別)\s*[:：]\s*(?:可堆叠通货|通货|可堆疊通貨|通貨|物品化魔物|已捕获野兽)|Item Class\s*:\s*(?:Stackable Currency|Currency|Itemised Monsters))$/i
 const capturedBeastGenus = /^(?:属类|種類|Genus)\s*[:：]/i
 const capturedBeastGroupOrFamily = /^(?:组别|組別|屬類|Group|科目|科類|Family)\s*[:：]/i
-const capturedBeastInstruction = /(?:右键点击后加入你的猎魔笔记|右鍵點擊後加入你的獵魔筆記|點擊右鍵以將此加入你的狩獵誌|Right-click to add this to your bestiary)/i
+const capturedBeastInstruction = /(?:右键点击后加入你的猎魔笔记|右鍵點擊後加入你的獵魔筆記|點擊右鍵以將此加入你的狩獵誌|點擊右鍵將此加入你的獸獵寓言|点击右键将此加入你的兽猎寓言|Right-click to add this to your bestiary)/i
 
 function isCapturedBeastLines(lines) {
   const headerEnd = lines.indexOf('--------')
