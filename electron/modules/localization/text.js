@@ -755,6 +755,32 @@ export function createLocalizationDictionary(entries = []) {
   function resolveMagicBaseName(value, headers = [], extraBases = [], selectCandidate = null, allowedIdentities = null) {
     let name = normalizeIdentity(value)
     const word = value => /[\p{Script=Latin}\p{N}_]/u.test(value || '')
+    let headerItemClass = ''
+    for (const rawHeader of headers) {
+      const trimmed = String(rawHeader || '').trim()
+      if (/^-{3,}$/.test(trimmed)) break
+      const field = trimmed.match(/^([^:：]+)[:：]\s*(.*)$/u)
+      if (!field) continue
+      const key = field[1].replace(/\s+/g, '')
+      const canonicalField = labels.get(key) || (cjk.test(key) ? labels.get(fastSimplify(key)) : null) || field[1].trim()
+      if (canonicalField === 'Item Class') {
+        const rawClass = field[2].trim()
+        headerItemClass = canonicalAtlasMapClass(rawClass) || categories.get(rawClass) ||
+          (cjk.test(rawClass) ? categories.get(fastSimplify(rawClass)) : null) || rawClass
+        break
+      }
+    }
+    const isMapClass = headerItemClass === 'Maps'
+    const tierSuffixMatch = (!headerItemClass || isMapClass)
+      ? name.match(/\s*\(\s*(?:tier\s+(\d+)|(?:阶级|階級)\s*(\d+)|(\d+)\s*(?:阶|階))\s*\)$/u)
+      : null
+    const hasUnifiedMapBaseToken = Boolean(
+      tierSuffixMatch &&
+      /(?:(?<![\p{Script=Latin}\p{N}_])map(?![\p{Script=Latin}\p{N}_])|地图|地圖)/u.test(name.slice(0, tierSuffixMatch.index))
+    )
+    if (hasUnifiedMapBaseToken) {
+      name = name.slice(0, tierSuffixMatch.index).trim()
+    }
     const affixes = headers.map(line => line.trim())
       .filter(line => line.startsWith('{') && /\b(?:Prefix|Suffix) Modifier\b/.test(line))
       .map(line => line.match(/"([^"]+)"/)?.[1]).filter(value => modifierNames.has(compact(value)))
@@ -769,7 +795,15 @@ export function createLocalizationDictionary(entries = []) {
       name = (atStart ? name.slice(affix.length) : name.slice(0, -affix.length)).trim()
     }
     const matches = []
-    const matchers = [...baseMatchers, ...extraBases.filter(Boolean).map(base => ({ needle: normalizeIdentity(base), values: new Set([base]) }))]
+    const matchers = [
+      ...baseMatchers,
+      ...extraBases.filter(Boolean).map(base => ({ needle: normalizeIdentity(base), values: new Set([base]) })),
+      ...(hasUnifiedMapBaseToken ? [
+        { needle: 'map', values: new Set(['Map']) },
+        { needle: '地图', values: new Set(['Map']) },
+        { needle: '地圖', values: new Set(['Map']) }
+      ] : [])
+    ]
     for (const { needle, values } of matchers) {
       if (!needle) continue
       for (let start = name.indexOf(needle); start >= 0; start = name.indexOf(needle, start + 1)) {
@@ -784,6 +818,19 @@ export function createLocalizationDictionary(entries = []) {
       const key = normalizeIdentity(candidate)
       if (!candidates.has(key)) candidates.set(key, candidate)
     }
+    if (candidates.size > 1 && (isMapClass || hasUnifiedMapBaseToken)) {
+      const isMapBaseCandidate = (candidate) => {
+        const normalizedCandidate = normalizeIdentity(candidate)
+        if (normalizedCandidate === 'map' || normalizedCandidate.endsWith(' map')) return true
+        const entries = baseEntriesByEn.get(candidate) || []
+        return entries.some(entry => entry?.sourceHash && /^Metadata\/Items\/Maps\//.test(String(entry.id || '')))
+      }
+      const mapCandidates = [...candidates.entries()].filter(([, candidate]) => isMapBaseCandidate(candidate))
+      if (mapCandidates.length > 0 && mapCandidates.length < candidates.size) {
+        candidates.clear()
+        for (const [key, candidate] of mapCandidates) candidates.set(key, candidate)
+      }
+    }
     if (candidates.size > 1 && allowedIdentities?.size) {
       const allowed = [...candidates.entries()].filter(([, candidate]) => allowedIdentities.has(candidate))
       if (allowed.length > 0 && allowed.length < candidates.size) {
@@ -796,7 +843,7 @@ export function createLocalizationDictionary(entries = []) {
       if (selected && candidates.has(normalizeIdentity(selected))) return selected
     }
     if (candidates.size > 1) throw failure('LOCALIZATION_AMBIGUOUS', '魔法物品名称含多个底材候选，已停止解析', [value])
-    return candidates.values().next().value || value
+    return candidates.values().next().value || (hasUnifiedMapBaseToken ? 'Map' : value)
   }
   function fragmentApplies(entry, context) {
     if (!entry.fragmentOf) return true
@@ -1945,7 +1992,18 @@ export function createLocalizationDictionary(entries = []) {
         const resolved = resolveMagicBaseName(rawMagicLine, translated, [], selectDisambiguatedBase, identities)
         if (resolved !== rawMagicLine) {
           const hasVestigialPrefix = stripItemNameBasePrefixesWithMeta(rawMagicLine).matchedIds.includes('DivergentItem')
-          translated[nameIndexes[0].index] = hasVestigialPrefix ? `Vestigial ${resolved}` : resolved
+          let canonicalMagicLine = hasVestigialPrefix ? `Vestigial ${resolved}` : resolved
+          if (itemClass === 'Maps' && resolved === 'Map') {
+            const magicTierMatch = rawMagicLine.match(/[（(]\s*(?:(?:阶级|階級)\s*(\d+)|(\d+)\s*(?:阶|階)|Tier\s+(\d+))\s*[）)]\s*$/iu)
+            const tierNum = magicTierMatch && (magicTierMatch[1] || magicTierMatch[2] || magicTierMatch[3])
+            if (tierNum) {
+              const magicBlightPrefix = /(?:菌潮灭绝|菌潮滅絕|凋落蔓延的|\bBlight-ravaged\b)/iu.test(rawMagicLine)
+                ? 'Blight-ravaged '
+                : (/(?:菌潮|凋落的|\bBlighted\b)/iu.test(rawMagicLine) ? 'Blighted ' : '')
+              canonicalMagicLine = `${magicBlightPrefix}Map (Tier ${tierNum})`
+            }
+          }
+          translated[nameIndexes[0].index] = canonicalMagicLine
           magicBaseName = resolved
         }
       }

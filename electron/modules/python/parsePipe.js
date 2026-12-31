@@ -175,7 +175,7 @@ export function handlePipeParseRequest({
           })
         } catch { /* ignore telemetry failure */ }
       }
-    } else {
+    } else if (!errorCode && !evaluated?.result?.error) {
       const partialLines = Array.isArray(evaluated?.unresolvedLines)
         ? evaluated.unresolvedLines
         : (Array.isArray(evaluated?.result?.unresolvedModifierLines) ? evaluated.result.unresolvedModifierLines : [])

@@ -226,12 +226,13 @@ export function parseItemInfo(clipboardText) {
 
   let socketLine = ''
   const isMapCategory = (category) => category === '异界地图' || category === '地图' || category === '異界地圖' || category === '地圖'
-  const extractMapTier = (text) => {
+  const extractMapTier = (text, { inHeader = false } = {}) => {
     if (!text) return 0
 
     const tierPatterns = [
       /(?:地图阶级|地圖階級)\s*[:：]\s*(\d+)/,
       /Map \(Tier\s+(\d+)\)/i,
+      ...(inHeader ? [/\bMap\b[^()\r\n]*\(\s*Tier\s+(\d+)\s*\)\s*$/i] : []),
       /(?:地图|地圖)\s*[（(]\s*(?:(?:阶级|階級)\s*(\d+)|(\d+)\s*(?:阶|階))\s*[）)]/
     ]
 
@@ -485,8 +486,10 @@ export function parseItemInfo(clipboardText) {
     if (isMapCategory(itemInfo.category)) {
       const region = line.match(/^(?:##\s*)?地图区域[：:]\s*(.+)$/)
       if (region) { itemInfo.areaName = region[1].trim(); continue }
-      if (identityHeaderOpen && /^(?:(?:Superior|精良的)\s+)?(?:菌潮灭绝\s*地图|Blight-ravaged\s+Map)/i.test(line)) itemInfo.blightType = 'uberblighted'
-      else if (identityHeaderOpen && /^(?:(?:Superior|精良的)\s+)?(?:菌潮\s*地图|Blighted\s+Map)/i.test(line)) itemInfo.blightType = 'blighted'
+      if (identityHeaderOpen && !/[:：]/.test(line)) {
+        if (/(?:(?:菌潮灭绝|菌潮滅絕|凋落蔓延的).*(?:地图|地圖)|\bBlight-ravaged\s+Map\b)/i.test(line)) itemInfo.blightType = 'uberblighted'
+        else if (/(?:(?:菌潮|凋落的).*(?:地图|地圖)|\bBlighted\s+Map\b)/i.test(line)) itemInfo.blightType = 'blighted'
+      }
     }
 
     const chartShapeMatch = line.match(/^(?:海图形状|海圖形狀|Chart Shape)[：:]\s*(.+)$/)
@@ -599,7 +602,7 @@ export function parseItemInfo(clipboardText) {
     }
 
     if (line === '--------') {
-      if (itemInfo.name) identityHeaderOpen = false
+      if (itemInfo.name || itemInfo.baseName) identityHeaderOpen = false
       continue
     }
 
@@ -663,8 +666,9 @@ export function parseItemInfo(clipboardText) {
     else if (influenceLabels[line]) {
       if (!itemInfo.influences.includes(influenceLabels[line])) itemInfo.influences.push(influenceLabels[line])
     }
-    else if (isMapCategory(itemInfo.category) && extractMapTier(line) > 0) {
-      itemInfo.mapTier = extractMapTier(line)
+    else if (isMapCategory(itemInfo.category) && extractMapTier(line, { inHeader: identityHeaderOpen }) > 0) {
+      itemInfo.mapTier = extractMapTier(line, { inHeader: identityHeaderOpen })
+      if (identityHeaderOpen && !itemInfo.name) itemInfo.name = line
       itemInfo.baseName = '地图'
       continue
     }

@@ -114,11 +114,13 @@ export function parseItemInfo(clipboardText) {
     USAGE_NOTICE_RE.test(text) ||
     ignorePatterns.some(pattern => text.includes(pattern))
   )
-  const extractMapTier = (text) => {
+  const extractMapTier = (text, { inHeader: headerOpen = false } = {}) => {
     if (!text) return 0
 
     const tierPatterns = [
       /(?:地图阶级|地圖階級)\s*[:：]\s*(\d+)/,
+      /Map \(Tier\s+(\d+)\)/i,
+      ...(headerOpen ? [/\bMap\b[^()\r\n]*\(\s*Tier\s+(\d+)\s*\)\s*$/i] : []),
       /(?:地图|地圖)\s*[（(]\s*(?:(?:阶级|階級)\s*(\d+)|(\d+)\s*(?:阶|階))\s*[）)]/
     ]
 
@@ -178,9 +180,9 @@ export function parseItemInfo(clipboardText) {
     else if (isUnidentifiedStateLine(line)) {
       itemInfo.isUnidentified = true
     }
-    else if (isMapCategory(itemInfo.category) && extractMapTier(line) > 0) {
+    else if (isMapCategory(itemInfo.category) && extractMapTier(line, { inHeader }) > 0) {
       if (!itemInfo.mapTier) {
-        itemInfo.mapTier = extractMapTier(line)
+        itemInfo.mapTier = extractMapTier(line, { inHeader })
       }
       if (!baseNameFound) {
         itemInfo.baseName = line
