@@ -3406,6 +3406,7 @@ class MapMechanicRollerSession:
         bounds: dict[str, int],
         grabber=None,
         card_bottom: float | None = None,
+        card_region: dict[str, int] | None = None,
     ) -> bool:
         """fail-closed 实时微块在位复验（含首击与已锁槽）：强制核实卡底真实边界、通货槽框结构与目标中心，孤立图标必拒。"""
         if not currency_key or not isinstance(bounds, dict):
@@ -3431,13 +3432,44 @@ class MapMechanicRollerSession:
         if dy_target <= max(4.0, float(expected_sz) * 0.20) or dy_target > max(68.0, float(win_h) * 0.098):
             return False
 
-        # 对称以点击目标中心抓框（保证微块中心对准目标槽，且宽度 >= 3.3x 图标宽、上沿覆盖卡底之上 >=16px，
-        # 既满足微块居中不扩为整卡，又能实测卡底长水平边框与暗底，100% 拒绝孤立粘贴图标！）
+        # 以点击目标为中心抓局部微块（宽度 >= 3.3x 图标宽、上沿覆盖卡底之上 >= max(16, 0.55*icon)），
+        # 若调用方提供当前卡片几何区域，在窄卡外侧通货槽位（如 5 槽魔法卡最左改造石 / 最右瓦尔宝珠）
+        # 将卡底水平边框实测窗口向卡片内部对齐，避免对称裁切近半越出卡片左右边界把卡片外亮地图算入卡底梯度导致误拒；
+        # 同时硬性要求卡片内有效底边实测宽度 >= max(64, 2.2*icon)，确保孤立粘贴图标（含单槽框）仍 100% 拒认！
         half_icon = max(36, int(round(expected_sz * 1.05)))
         half_w = max(half_icon, int(round(expected_sz * 1.65)))
-        half_h = min(max(half_icon, int(round(dy_target)) + 16), max(half_icon, int(round(win_h * 0.14))))
+        top_pad = max(16, int(round(expected_sz * 0.55)))
+        half_h = min(max(half_icon, int(round(dy_target)) + top_pad), max(half_icon, int(round(win_h * 0.14))))
         left = max(win_l, int(click_abs_x) - half_w)
         right = min(win_r, int(click_abs_x) + half_w)
+        border_abs_l = left
+        border_abs_r = right
+        min_border_span = max(64, int(round(expected_sz * 2.2)))
+        if isinstance(card_region, dict):
+            try:
+                c_rel_x = float(card_region["x"])
+                c_rel_w = float(card_region["width"])
+            except (KeyError, TypeError, ValueError):
+                c_rel_x, c_rel_w = 0.0, 0.0
+            if math.isfinite(c_rel_x) and math.isfinite(c_rel_w) and c_rel_w > 0:
+                abs_card_l = max(win_l, win_l + int(round(c_rel_x)) + 4)
+                abs_card_r = min(win_r, win_l + int(round(c_rel_x + c_rel_w)) - 4)
+                card_inner_w = abs_card_r - abs_card_l
+                if card_inner_w >= min_border_span:
+                    desired_span = min(card_inner_w, max(half_w * 2, int(round(expected_sz * 3.3))))
+                    b_l = int(click_abs_x) - desired_span // 2
+                    b_r = b_l + desired_span
+                    if b_l < abs_card_l:
+                        b_l = abs_card_l
+                        b_r = min(abs_card_r, b_l + desired_span)
+                    elif b_r > abs_card_r:
+                        b_r = abs_card_r
+                        b_l = max(abs_card_l, b_r - desired_span)
+                    if b_r - b_l >= min_border_span:
+                        border_abs_l = b_l
+                        border_abs_r = b_r
+                        left = max(win_l, min(int(click_abs_x) - half_icon, border_abs_l))
+                        right = min(win_r, max(int(click_abs_x) + half_icon, border_abs_r))
         top = max(win_t, int(click_abs_y) - half_h)
         bottom = min(win_b, int(click_abs_y) + half_h)
         rw = right - left
@@ -3485,17 +3517,22 @@ class MapMechanicRollerSession:
             return False
 
         # 2. 实时核实宽卡底水平边框 + 上方正文暗底：
-        #    搜索区间限定在 [card_bottom - 10, 槽顶之前]，既兼容紧贴文字底边的短卡（真实卡底略低于 card_bottom），
+        #    搜索区间限定在 [card_bottom - pad, 槽顶之前]，既兼容紧贴文字底边的短卡与高分屏微小偏移，
         #    又严格止步于图标顶边之上，确保孤立图标（带或不带单槽框，宽仅 ~35%）100% 返回 False！
         strip_gray = cv2.cvtColor(strip, cv2.COLOR_BGR2GRAY)
         gy_abs = np.abs(cv2.Sobel(strip_gray, cv2.CV_32F, 0, 1, ksize=3))
         local_bot_y = abs_card_bot - top
         slot_top_local = (int(click_abs_y) - max(6, int(round(expected_sz * 0.52)))) - top
-        b_lo = max(2, local_bot_y - 10)
-        b_hi = min(rh - 2, max(local_bot_y + 11, slot_top_local + 1), slot_top_local + 2)
+        bot_search_pad = max(10, int(round(expected_sz * 0.28)))
+        b_lo = max(2, local_bot_y - bot_search_pad)
+        b_hi = min(rh - 2, max(local_bot_y + bot_search_pad + 1, slot_top_local + 1), slot_top_local + 2)
         if b_hi <= b_lo:
             return False
-        bot_band_gy = gy_abs[b_lo:b_hi, :]
+        b_x1 = max(0, border_abs_l - left)
+        b_x2 = min(rw, border_abs_r - left)
+        if b_x2 - b_x1 < min(rw, min_border_span):
+            b_x1, b_x2 = 0, rw
+        bot_band_gy = gy_abs[b_lo:b_hi, b_x1:b_x2]
         row_med_gy = np.median(bot_band_gy, axis=1)
         row_cov_gy = np.mean(bot_band_gy >= 14.0, axis=1)
         best_r = int(np.argmax(row_med_gy))
@@ -3504,7 +3541,7 @@ class MapMechanicRollerSession:
         actual_bot_local = b_lo + best_r
         above_y1 = max(0, actual_bot_local - max(8, int(round(expected_sz * 0.30))))
         above_y2 = max(above_y1 + 2, actual_bot_local - 1)
-        above_max = np.max(strip[above_y1:above_y2, :], axis=2)
+        above_max = np.max(strip[above_y1:above_y2, b_x1:b_x2], axis=2)
         if above_max.size == 0 or float(np.mean(above_max <= 64)) < 0.45:
             return False
         return True
@@ -4555,46 +4592,47 @@ class MapMechanicRollerSession:
                                         loc_status = str(loc.get("status") or "not_found")
                                         if loc_status == "unique" and isinstance(loc.get("card"), dict):
                                             loc_card = loc["card"]
-                                            if loc_card.get("screenClipped"):
+                                            if not _card_matches_locked_identity(loc_card, win_w, win_h):
+                                                # 双卡同屏且锁定卡被瞬时特效遮挡时，全屏重扫可能只看见另一张合法卡：
+                                                # 严禁静默换卡，同时不因单帧错检另一张卡直接零重试停机，交由标准 not_found_streak + fx_burst 复检！
+                                                fallback_stage = "steady_fallback_identity_mismatch"
+                                            elif loc_card.get("screenClipped"):
                                                 stop_code = "screen_clipped"
                                                 stop_reason = "卡片贴近屏幕边界导致文字裁切，为防止漏读词条已安全停止"
                                                 break
-                                            if not _card_matches_locked_identity(loc_card, win_w, win_h):
-                                                stop_code = "card_lost"
-                                                stop_reason = "锁定的玩法卡片已移位或切换，严禁静默换卡，已安全停止"
-                                                break
-                                            obs = _call_analyze_frame(
-                                                full_frame,
-                                                anchor=None,
-                                                engine=engine,
-                                                include_title_ocr=False,
-                                                fast_skip_body_ocr=True,
-                                                roi_offset=(0, 0),
-                                                full_frame_size=None,
-                                                hint_icon_size=locked_icon_size,
-                                                prelocated_card=loc_card,
-                                                preverified_currencies=loc_card.get("currencies"),
-                                            )
-                                            if obs.get("found"):
-                                                cr_f = obs["cardRegion"]
-                                                tray_f = obs.get("trayRegion") or {}
-                                                currs_f = list(obs.get("currencies") or [])
-                                                tray_yf = (
-                                                    float(np.median([float((c.get("center") or {}).get("y", 0)) for c in currs_f if isinstance(c.get("center"), dict)]))
-                                                    if currs_f
-                                                    else float((steady_prior or {}).get("trayY") or (cr_f["y"] + cr_f["height"] + 24))
+                                            else:
+                                                obs = _call_analyze_frame(
+                                                    full_frame,
+                                                    anchor=None,
+                                                    engine=engine,
+                                                    include_title_ocr=False,
+                                                    fast_skip_body_ocr=True,
+                                                    roi_offset=(0, 0),
+                                                    full_frame_size=None,
+                                                    hint_icon_size=locked_icon_size,
+                                                    prelocated_card=loc_card,
+                                                    preverified_currencies=loc_card.get("currencies"),
                                                 )
-                                                steady_prior = {
-                                                    "cardCx": float(cr_f["x"]) + float(cr_f["width"]) / 2.0,
-                                                    "cardBottom": float(cr_f["y"]) + float(cr_f["height"]),
-                                                    "trayY": tray_yf,
-                                                    "iconSize": int(_extract_locked_icon_size(obs) or locked_icon_size or 32),
-                                                    "cardRegion": dict(cr_f),
-                                                    "bodyRegion": dict(obs.get("bodyRegion") or cr_f),
-                                                    "trayRegion": dict(tray_f),
-                                                    "currencies": currs_f,
-                                                    "rarity": str(obs.get("rarity") or ""),
-                                                }
+                                                if obs.get("found"):
+                                                    cr_f = obs["cardRegion"]
+                                                    tray_f = obs.get("trayRegion") or {}
+                                                    currs_f = list(obs.get("currencies") or [])
+                                                    tray_yf = (
+                                                        float(np.median([float((c.get("center") or {}).get("y", 0)) for c in currs_f if isinstance(c.get("center"), dict)]))
+                                                        if currs_f
+                                                        else float((steady_prior or {}).get("trayY") or (cr_f["y"] + cr_f["height"] + 24))
+                                                    )
+                                                    steady_prior = {
+                                                        "cardCx": float(cr_f["x"]) + float(cr_f["width"]) / 2.0,
+                                                        "cardBottom": float(cr_f["y"]) + float(cr_f["height"]),
+                                                        "trayY": tray_yf,
+                                                        "iconSize": int(_extract_locked_icon_size(obs) or locked_icon_size or 32),
+                                                        "cardRegion": dict(cr_f),
+                                                        "bodyRegion": dict(obs.get("bodyRegion") or cr_f),
+                                                        "trayRegion": dict(tray_f),
+                                                        "currencies": currs_f,
+                                                        "rarity": str(obs.get("rarity") or ""),
+                                                    }
                     else:
                         if frame is None:
                             frame, roi_offset, full_frame_size, used_tracking_roi = self._capture_tracked_or_full(
@@ -4677,6 +4715,8 @@ class MapMechanicRollerSession:
                                     b_status = str(b_loc.get("status") or "not_found")
                                     if b_status == "unique" and isinstance(b_loc.get("card"), dict):
                                         b_card = b_loc["card"]
+                                        if not _card_matches_locked_identity(b_card, win_w, win_h):
+                                            continue
                                         if b_card.get("screenClipped"):
                                             stop_code = "screen_clipped"
                                             stop_reason = (
@@ -4685,15 +4725,6 @@ class MapMechanicRollerSession:
                                             )
                                             burst_aborted = True
                                             break
-                                        if locked_card_identity is not None:
-                                            bcr = b_card["cardRegion"]
-                                            b_cx = float(bcr["x"]) + float(bcr["width"]) / 2.0
-                                            b_bot = float(bcr["y"]) + float(bcr["height"])
-                                            if (
-                                                abs(b_cx - float(locked_card_identity["cardCx"])) > max(72.0, win_w * 0.065)
-                                                or abs(b_bot - float(locked_card_identity["cardBottom"])) > max(32.0, win_h * 0.035)
-                                            ):
-                                                continue
                                         burst_obs = _call_analyze_frame(
                                             burst_frame,
                                             anchor=None,
@@ -4854,26 +4885,26 @@ class MapMechanicRollerSession:
                                     fc_status = str(fc_loc.get("status") or "not_found")
                                     if fc_status == "unique" and isinstance(fc_loc.get("card"), dict):
                                         fc_card = fc_loc["card"]
-                                        if fc_card.get("screenClipped"):
+                                        if not _card_matches_locked_identity(fc_card, win_w, win_h):
+                                            # 严禁静默换卡，也避免单帧遮挡误把屏幕另一张卡当作锁定卡移位立刻停机；交由多帧复核继续校验
+                                            full_check_obs = {"found": False}
+                                        elif fc_card.get("screenClipped"):
                                             stop_code = "screen_clipped"
                                             stop_reason = "卡片贴近屏幕边界导致文字裁切，为防止漏读词条已安全停止"
                                             break
-                                        if not _card_matches_locked_identity(fc_card, win_w, win_h):
-                                            stop_code = "card_lost"
-                                            stop_reason = "缺货复核发现锁定卡片已移位或切换，严禁静默换卡，已安全停止"
-                                            break
-                                        full_check_obs = _call_analyze_frame(
-                                            full_check_frame,
-                                            anchor=None,
-                                            engine=engine,
-                                            include_title_ocr=False,
-                                            fast_skip_body_ocr=True,
-                                            roi_offset=(0, 0),
-                                            full_frame_size=None,
-                                            hint_icon_size=None,
-                                            prelocated_card=fc_card,
-                                            preverified_currencies=fc_card.get("currencies"),
-                                        )
+                                        else:
+                                            full_check_obs = _call_analyze_frame(
+                                                full_check_frame,
+                                                anchor=None,
+                                                engine=engine,
+                                                include_title_ocr=False,
+                                                fast_skip_body_ocr=True,
+                                                roi_offset=(0, 0),
+                                                full_frame_size=None,
+                                                hint_icon_size=None,
+                                                prelocated_card=fc_card,
+                                                preverified_currencies=fc_card.get("currencies"),
+                                            )
                             else:
                                 full_check_obs = _call_analyze_frame(
                                     full_check_frame,
@@ -5483,6 +5514,7 @@ class MapMechanicRollerSession:
                                     bounds=bounds,
                                     grabber=grabber,
                                     card_bottom=cur_card_b,
+                                    card_region=cr,
                                 )
                                 if still_at_locked:
                                     pre_verified_locked_slot = True
@@ -5542,6 +5574,7 @@ class MapMechanicRollerSession:
                                     bounds=bounds,
                                     grabber=grabber,
                                     card_bottom=cur_card_b,
+                                    card_region=cr,
                                 )
                                 if still_at_old:
                                     reused_rarity_in_place = True
@@ -5595,6 +5628,7 @@ class MapMechanicRollerSession:
                                                 bounds=bounds,
                                                 grabber=grabber,
                                                 card_bottom=cur_card_b,
+                                                card_region=cr,
                                             )
                                             if still_at_new:
                                                 new_layout_transition_verified = True
@@ -5703,6 +5737,7 @@ class MapMechanicRollerSession:
                             bounds=live_b,
                             grabber=grabber,
                             card_bottom=cur_card_b,
+                            card_region=cr,
                         ):
                             return False, "card_lost", "通货实时微块复验未确认目标在位，为防止误开启地图玩法已安全停止"
                         return True, "", ""
@@ -6022,26 +6057,26 @@ class MapMechanicRollerSession:
                                     r_st = str(r_loc.get("status") or "not_found")
                                     if r_st == "unique" and isinstance(r_loc.get("card"), dict):
                                         r_card = r_loc["card"]
-                                        if r_card.get("screenClipped"):
+                                        if not _card_matches_locked_identity(r_card, win_w, win_h):
+                                            # 富豪收尾轮询中若单帧遮挡导致仅见屏幕另一张卡，严禁采纳且允许剩余轮询窗口等待锁定卡恢复
+                                            next_obs = {"found": False}
+                                        elif r_card.get("screenClipped"):
                                             stop_code, stop_reason = "screen_clipped", "富豪石收尾后卡片贴边裁切，已安全停止"
                                             regal_aborted = True
                                             break
-                                        if not _card_matches_locked_identity(r_card, win_w, win_h):
-                                            stop_code, stop_reason = "card_lost", "富豪石收尾后锁定卡片移位或切换，已安全停止"
-                                            regal_aborted = True
-                                            break
-                                        next_obs = _call_analyze_frame(
-                                            next_frame,
-                                            anchor=None,
-                                            engine=engine,
-                                            include_title_ocr=False,
-                                            fast_skip_body_ocr=False,
-                                            roi_offset=(0, 0),
-                                            full_frame_size=None,
-                                            hint_icon_size=locked_icon_size,
-                                            prelocated_card=r_card,
-                                            preverified_currencies=r_card.get("currencies"),
-                                        )
+                                        else:
+                                            next_obs = _call_analyze_frame(
+                                                next_frame,
+                                                anchor=None,
+                                                engine=engine,
+                                                include_title_ocr=False,
+                                                fast_skip_body_ocr=False,
+                                                roi_offset=(0, 0),
+                                                full_frame_size=None,
+                                                hint_icon_size=locked_icon_size,
+                                                prelocated_card=r_card,
+                                                preverified_currencies=r_card.get("currencies"),
+                                            )
                             else:
                                 next_frame, next_offset, next_full_size, _used_roi = self._capture_tracked_or_full(
                                     bounds, tracked_card_region, grabber=grabber
@@ -6147,6 +6182,7 @@ class MapMechanicRollerSession:
                                     bounds=live_fb,
                                     grabber=grabber,
                                     card_bottom=fin_card_bottom,
+                                    card_region=fin_card_region,
                                 ):
                                     return False, "card_lost", "瓦尔收尾临按下前实时槽位复验未通过，已拒绝点击"
                                 return True, "", ""

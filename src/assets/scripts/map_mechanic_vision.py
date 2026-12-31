@@ -6656,8 +6656,10 @@ def predict_and_verify_steady_card(
     gy_abs = np.abs(cv2.Sobel(gray, cv2.CV_32F, 0, 1, ksize=3))
     gx_abs = np.abs(cv2.Sobel(gray, cv2.CV_32F, 1, 0, ksize=3))
 
-    # 1. 多列核对卡片正文底边 card_bottom（避免被单条竖线干扰）
-    core_hw = max(24, int(round(full_w * 0.045)))
+    # 1. 多列核对卡片正文底边 card_bottom（避免被单条竖线干扰；按 16:9 等效宽度缩放以防 21:9 带鱼屏窄卡越界）
+    ui_ref_steady_w = _ui_ref_width(full_w, full_h)
+    equiv_steady_w = _ui_equiv_16_9_width(full_h)
+    core_hw = max(24, int(round(ui_ref_steady_w * 0.045)))
     c_x1 = max(0, loc_cx - core_hw)
     c_x2 = min(sw_c, loc_cx + core_hw)
     if c_x2 - c_x1 < 24:
@@ -6718,7 +6720,7 @@ def predict_and_verify_steady_card(
             if hdr_bright < 0.12:
                 continue
             # 核对真实标题栏在横向更宽处仍具顶/底边框线（守卫行内部分隔线通常仅居中短线且上方两翼全黑无饰边）
-            wide_hw = max(core_hw + 24, int(round(full_w * 0.075)))
+            wide_hw = max(core_hw + 24, int(round(ui_ref_steady_w * 0.075)))
             wx1 = max(0, loc_cx - wide_hw)
             wx2 = min(sw_c, loc_cx + wide_hw)
             top_wide_gy = float(np.max(np.median(gy_abs[max(0, top_y - 3) : min(sh_c, top_y + 4), wx1:wx2], axis=1)))
@@ -6753,9 +6755,7 @@ def predict_and_verify_steady_card(
     core_p25 = float(np.percentile(core_body_luma, 25)) if core_body_luma.size else 18.0
     adaptive_dark_thr = max(26, min(62, int(round(core_p25 + 14))))
     col_dark_cov = np.mean(max_ch[best_body_y1:refined_bot, :] <= adaptive_dark_thr, axis=0)
-    ui_ref_steady_w = _ui_ref_width(full_w, full_h)
-    equiv_steady_w = _ui_equiv_16_9_width(full_h)
-    min_hw = max(64, int(round(ui_ref_steady_w * 0.055)))
+    min_hw = max(60, int(round(ui_ref_steady_w * 0.048)))
     max_hw = min(sw_c // 2 - 2, max(220, int(round(equiv_steady_w * 0.28))))
 
     def _find_side_edge(direction: int) -> tuple[int | None, float]:

@@ -1,0 +1,371 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { execFileSync } from 'node:child_process'
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
+const SCRIPTS_DIR = path.join(ROOT, 'src', 'assets', 'scripts')
+
+function resolveTestPython() {
+  if (process.env.POE_TEST_PYTHON && fs.existsSync(process.env.POE_TEST_PYTHON)) {
+    return process.env.POE_TEST_PYTHON
+  }
+  const candidates = [
+    path.join(ROOT, '.runtime/python-runtime/python.exe'),
+    path.resolve(ROOT, '../.runtime/python-runtime/python.exe')
+  ]
+  for (const p of candidates) {
+    if (fs.existsSync(p)) return p
+  }
+  try {
+    const gitCommonDir = execFileSync('git', ['rev-parse', '--git-common-dir'], {
+      cwd: ROOT,
+      encoding: 'utf8'
+    }).trim()
+    const mainRoot = path.resolve(ROOT, gitCommonDir, '..')
+    const mainPy = path.join(mainRoot, '.runtime/python-runtime/python.exe')
+    if (fs.existsSync(mainPy)) return mainPy
+  } catch {
+    // ignore
+  }
+  return 'python'
+}
+
+const PYTHON_EXE = resolveTestPython()
+
+function runPy(code) {
+  const preamble = `import sys\nsys.path.insert(0, ${JSON.stringify(SCRIPTS_DIR)})\n`
+  return execFileSync(PYTHON_EXE, ['-c', preamble + code], {
+    encoding: 'utf8',
+    env: {
+      ...process.env,
+      PYTHONUTF8: '1',
+      PYTHONIOENCODING: 'utf-8'
+    },
+    maxBuffer: 10 * 1024 * 1024
+  })
+}
+
+test('Strongbox card_lost #1: 窄保险箱外侧通货槽位（1080p/1440p）微块复验按卡内对齐不误拒，且孤立图标/伪造 card_region 仍 100% 拒认', () => {
+  const out = runPy(`
+import json, threading, time, cv2, numpy as np
+import map_mechanic_vision as v
+import map_mechanic_roller as mmr
+
+templates = {k: art for k, _n, art in v.load_currency_templates()}
+
+def paste_icon(img, key, cx, cy, icon_h, with_slot_box=True):
+    art = templates[key]
+    iw = int(round(icon_h * art.shape[1] / art.shape[0]))
+    scaled = cv2.resize(art, (iw, icon_h), interpolation=cv2.INTER_AREA)
+    x1 = cx - iw // 2
+    y1 = cy - icon_h // 2
+    if with_slot_box:
+        cv2.rectangle(img, (x1 - 4, y1 - 4), (x1 + iw + 4, y1 + icon_h + 4), (16, 16, 18), -1)
+        cv2.rectangle(img, (x1 - 4, y1 - 4), (x1 + iw + 4, y1 + icon_h + 4), (70, 70, 76), 1)
+    alpha = scaled[:, :, 3:4].astype(np.float32) / 255.0
+    roi = img[y1:y1 + icon_h, x1:x1 + iw].astype(np.float32)
+    img[y1:y1 + icon_h, x1:x1 + iw] = np.uint8(scaled[:, :, :3] * alpha + roi * (1.0 - alpha))
+
+def build_narrow_strongbox(W, H, cw_1080, currs, rarity='magic'):
+    scale = H / 1080.0
+    cw = int(round(cw_1080 * scale))
+    bh = int(round(56 * scale))
+    hdr_h = int(round(H * (0.0505 if rarity == 'rare' else 0.0295)))
+    cx, bot = W // 2, H // 2
+    x1 = cx - cw // 2
+    x2 = x1 + cw
+    by1 = bot - bh
+    ty1 = by1 - hdr_h
+    img = np.full((H, W, 3), (112, 120, 114), dtype=np.uint8)
+    cv2.rectangle(img, (x1, ty1), (x2, by1), (70, 42, 32), -1)
+    cv2.rectangle(img, (x1, ty1), (x2, by1), (190, 140, 100), 2)
+    cv2.rectangle(img, (x1, by1), (x2, bot), (14, 14, 16), -1)
+    cv2.rectangle(img, (x1, by1), (x2, bot), (92, 96, 102), 1)
+    icon_h = int(round(H * 0.0355))
+    step = int(round(icon_h * 1.28))
+    tray_y = bot + int(round(icon_h * 0.72))
+    start_x = cx - int(round((len(currs) - 1) * step / 2.0))
+    pts = {}
+    for i, k in enumerate(currs):
+        px = start_x + i * step
+        paste_icon(img, k, px, tray_y, icon_h)
+        pts[k] = (px, tray_y)
+    cr = {'x': x1, 'y': ty1, 'width': cw, 'height': bot - ty1}
+    return img, cr, bot, icon_h, pts
+
+elapsed_list = []
+for W, H in ((1920, 1080), (2560, 1440)):
+    currs = ['alteration', 'augmentation', 'regal', 'scouring', 'vaal']
+    img, cr, bot, icon_h, pts = build_narrow_strongbox(W, H, 185, currs, rarity='magic')
+    bounds = {'left': 0, 'top': 0, 'right': W, 'bottom': H}
+    sess = mmr.MapMechanicRollerSession(
+        {'preset': {'strategy': 'alteration', 'targetGroups': []}, 'playSoundOnStop': False},
+        stop_event=threading.Event(),
+        frame_capturer=lambda rect, grabber=None, im=img: im[rect['top']:rect['top']+rect['height'], rect['left']:rect['left']+rect['width']].copy(),
+    )
+    for k in currs:
+        px, py = pts[k]
+        t0 = time.perf_counter()
+        ok = sess._verify_target_still_present_before_click(
+            click_abs_x=px,
+            click_abs_y=py,
+            currency_key=k,
+            icon_size=icon_h,
+            bounds=bounds,
+            card_bottom=bot,
+            card_region=cr,
+        )
+        elapsed_list.append((time.perf_counter() - t0) * 1000.0)
+        assert ok is True, f'{W}x{H} narrow strongbox outer slot {k} must pass with card_region'
+
+# 对抗安全回归：孤立单图标（带或不带单槽框）即使伪造传入 card_region，也必须 100% 返回 False！
+for with_box in (False, True):
+    iso = np.full((1080, 1920, 3), (22, 22, 22), dtype=np.uint8)
+    paste_icon(iso, 'chaos', 960, 560, 38, with_slot_box=with_box)
+    bounds = {'left': 0, 'top': 0, 'right': 1920, 'bottom': 1080}
+    sess_iso = mmr.MapMechanicRollerSession(
+        {'preset': {'strategy': 'chaos', 'targetGroups': []}, 'playSoundOnStop': False},
+        stop_event=threading.Event(),
+        frame_capturer=lambda rect, grabber=None, im=iso: im[rect['top']:rect['top']+rect['height'], rect['left']:rect['left']+rect['width']].copy(),
+    )
+    spoof_cr = {'x': 860, 'y': 380, 'width': 200, 'height': 153}
+    assert sess_iso._verify_target_still_present_before_click(
+        click_abs_x=960,
+        click_abs_y=560,
+        currency_key='chaos',
+        icon_size=38,
+        bounds=bounds,
+        card_bottom=533,
+        card_region=spoof_cr,
+    ) is False, f'isolated icon (with_box={with_box}) must be rejected even with spoofed card_region'
+
+print(json.dumps({'ok': True, 'maxVerifyMs': round(max(elapsed_list), 2)}))
+`)
+  const parsed = JSON.parse(out.trim().split(/\r?\n/).at(-1))
+  assert.equal(parsed.ok, true)
+  assert.ok(parsed.maxVerifyMs < 50, `微块复验过慢: ${parsed.maxVerifyMs}ms`)
+})
+
+test('Strongbox card_lost #2: 双保险箱同屏时锁定卡单帧被遮挡不零重试误停，且永久消失/贴边他卡严禁静默换卡或误报 screen_clipped', () => {
+  const out = runPy(`
+import json, threading, cv2, numpy as np
+import map_mechanic_vision as v
+import map_mechanic_roller as mmr
+
+W, H = 1920, 1080
+bounds = {'left': 0, 'top': 0, 'right': W, 'bottom': H}
+templates = {k: art for k, _n, art in v.load_currency_templates()}
+
+def paste_icon(img, key, cx, cy, icon_h):
+    art = templates[key]
+    iw = int(round(icon_h * art.shape[1] / art.shape[0]))
+    scaled = cv2.resize(art, (iw, icon_h), interpolation=cv2.INTER_AREA)
+    x1 = cx - iw // 2
+    y1 = cy - icon_h // 2
+    cv2.rectangle(img, (x1 - 4, y1 - 4), (x1 + iw + 4, y1 + icon_h + 4), (16, 16, 18), -1)
+    cv2.rectangle(img, (x1 - 4, y1 - 4), (x1 + iw + 4, y1 + icon_h + 4), (70, 70, 76), 1)
+    alpha = scaled[:, :, 3:4].astype(np.float32) / 255.0
+    roi = img[y1:y1 + icon_h, x1:x1 + iw].astype(np.float32)
+    img[y1:y1 + icon_h, x1:x1 + iw] = np.uint8(scaled[:, :, :3] * alpha + roi * (1.0 - alpha))
+
+def draw_rare_box(img, card_cx, card_bot, cw=320, bh=100):
+    hdr_h = int(round(H * 0.0505))
+    x1, x2 = int(card_cx - cw // 2), int(card_cx + cw // 2)
+    by1, ty1 = card_bot - bh, card_bot - bh - hdr_h
+    cv2.rectangle(img, (x1, ty1), (x2, by1), (36, 62, 74), -1)
+    cv2.rectangle(img, (x1, ty1), (x2, by1), (95, 200, 235), 2)
+    cv2.rectangle(img, (x1, by1), (x2, card_bot), (14, 14, 16), -1)
+    cv2.rectangle(img, (x1, by1), (x2, card_bot), (90, 95, 100), 1)
+    icon_h = int(round(H * 0.0355))
+    step = int(round(icon_h * 1.28))
+    tray_y = card_bot + int(round(icon_h * 0.72))
+    currs = ['scouring', 'chaos', 'exalted', 'vaal']
+    start_x = card_cx - int(round((len(currs) - 1) * step / 2.0))
+    pts = {}
+    for i, k in enumerate(currs):
+        px = start_x + i * step
+        paste_icon(img, k, px, tray_y, icon_h)
+        pts[k] = (px, tray_y)
+    return {'x': x1, 'y': ty1, 'width': cw, 'height': card_bot - ty1}, icon_h, pts
+
+frame_clear = np.full((H, W, 3), (42, 46, 44), dtype=np.uint8)
+cr_a, icon_h, pts_a = draw_rare_box(frame_clear, 620, 520)
+cr_b, _, pts_b = draw_rare_box(frame_clear, 1340, 520)
+frame_occluded = frame_clear.copy()
+cv2.rectangle(frame_occluded, (420, 320), (820, 620), (215, 235, 245), -1)
+
+preset = {
+    'strategy': 'chaos',
+    'targetGroups': [{
+        'id': 'g1', 'name': '保险箱数量', 'enabled': True, 'matchMode': 'all',
+        'rules': [{'enabled': True, 'keyword': '物品数量提高', 'operator': '>=', 'value': 40}],
+    }],
+    'blacklist': [],
+}
+
+card_a_payload = {
+    'cardRegion': dict(cr_a),
+    'bodyRegion': {'x': cr_a['x'], 'y': cr_a['y'] + 55, 'width': cr_a['width'], 'height': 100},
+    'trayRegion': {'x': cr_a['x'] - 24, 'y': 516, 'width': cr_a['width'] + 48, 'height': 76},
+    'rarity': 'rare',
+    'currencies': [
+        {'key': 'chaos', 'name': '混沌石', 'confidence': 0.96, 'iconSize': icon_h, 'center': {'x': pts_a['chaos'][0], 'y': pts_a['chaos'][1]}, 'region': {'x': pts_a['chaos'][0] - icon_h // 2, 'y': pts_a['chaos'][1] - icon_h // 2, 'width': icon_h, 'height': icon_h}},
+    ],
+}
+card_b_payload = {
+    'cardRegion': dict(cr_b),
+    'bodyRegion': {'x': cr_b['x'], 'y': cr_b['y'] + 55, 'width': cr_b['width'], 'height': 100},
+    'trayRegion': {'x': cr_b['x'] - 24, 'y': 516, 'width': cr_b['width'] + 48, 'height': 76},
+    'rarity': 'rare',
+    'screenClipped': True,
+    'clipReason': 'right_edge',
+    'currencies': [
+        {'key': 'chaos', 'name': '混沌石', 'confidence': 0.96, 'iconSize': icon_h, 'center': {'x': pts_b['chaos'][0], 'y': pts_b['chaos'][1]}, 'region': {'x': pts_b['chaos'][0] - icon_h // 2, 'y': pts_b['chaos'][1] - icon_h // 2, 'width': icon_h, 'height': icon_h}},
+    ],
+}
+
+orig_full_loc = mmr.locate_unique_mechanic_card_full_client
+orig_near_loc = mmr.locate_mechanic_card_near_cursor
+orig_steady = mmr.predict_and_verify_steady_card
+orig_call_analyze = mmr._call_analyze_frame
+
+# 场景 A：第 1 轮锁定 A 并点击混沌石 -> 第 2 轮 A 被遮挡 1 帧（全屏仅检出贴边他卡 B）-> 第 3 轮 A 恢复且达标 -> 应平滑恢复 matched！
+state_a = {'round': 0, 'clicks': []}
+def fake_near_a(frame, pt, **kw):
+    if state_a['round'] == 0:
+        return {'status': 'unique', 'card': dict(card_a_payload)}
+    if state_a['round'] == 1:
+        return {'status': 'not_found', 'card': None}
+    return {'status': 'unique', 'card': dict(card_a_payload)}
+
+def fake_steady_a(frame, prior, **kw):
+    if state_a['round'] == 1:
+        return None
+    return {'status': 'ok', 'card': dict(card_a_payload)}
+
+def fake_full_a(frame, **kw):
+    if state_a['round'] == 1:
+        state_a['round'] = 2
+        return {'status': 'unique', 'card': dict(card_b_payload)}
+    return {'status': 'unique', 'card': dict(card_a_payload)}
+
+def fake_call_analyze_a(frame, **kw):
+    card = kw.get('prelocated_card') or dict(card_a_payload)
+    lines = ['物品数量提高 15%'] if len(state_a['clicks']) == 0 else ['物品数量提高 52%']
+    return {
+        'found': True,
+        'rarity': 'rare',
+        'cardRegion': dict(card['cardRegion']),
+        'bodyRegion': dict(card['bodyRegion']),
+        'trayRegion': dict(card['trayRegion']),
+        'titleLines': ['奥术师的保险箱'],
+        'guardLines': ['被怪物守护着'],
+        'affixLines': lines,
+        'currencies': list(card['currencies']),
+        'currencyKeys': [c['key'] for c in card['currencies']],
+        'metrics': {'locateMs': 5.0, 'ocrMs': 10.0},
+    }
+
+mmr.locate_mechanic_card_near_cursor = fake_near_a
+mmr.predict_and_verify_steady_card = fake_steady_a
+mmr.locate_unique_mechanic_card_full_client = fake_full_a
+mmr._call_analyze_frame = fake_call_analyze_a
+try:
+    cur_a = {'p': (620, 480)}
+    def click_a(_h, _r):
+        state_a['clicks'].append(cur_a['p'])
+        state_a['round'] = 1
+        return True
+    sess_a = mmr.MapMechanicRollerSession(
+        {'preset': preset, 'playSoundOnStop': False, 'stopOnMouseMove': False, 'afterClickDelayMs': 0, 'inFlightRttGuardMs': 0, 'matchSteadyVerifyMs': 0},
+        stop_event=threading.Event(),
+        engine=object(),
+        emit_fn=lambda *_a, **_kw: None,
+        foreground_reader=lambda: (True, '流放之路', 'fg', 'PathOfExile_x64Tencent.exe', bounds),
+        poe2_checker=lambda: (False, ''),
+        cursor_getter=lambda: cur_a['p'],
+        cursor_setter=lambda x, y: (cur_a.__setitem__('p', (x, y)), True)[1],
+        click_sender=click_a,
+        frame_capturer=lambda rect, grabber=None: (frame_occluded if state_a['round'] == 1 else frame_clear)[rect['top']:rect['top']+rect['height'], rect['left']:rect['left']+rect['width']].copy(),
+    )
+    sess_a._interruptible_sleep = lambda _s: (True, None, None)
+    sess_a._verify_target_still_present_before_click = lambda **kw: True
+    res_a = sess_a.run_roll()
+finally:
+    mmr.locate_unique_mechanic_card_full_client = orig_full_loc
+    mmr.locate_mechanic_card_near_cursor = orig_near_loc
+    mmr.predict_and_verify_steady_card = orig_steady
+    mmr._call_analyze_frame = orig_call_analyze
+
+assert res_a['stopCode'] == 'matched' and res_a['operations'] == 1, (res_a, state_a)
+assert len(state_a['clicks']) == 1 and abs(state_a['clicks'][0][0] - pts_a['chaos'][0]) <= 2, state_a
+
+# 场景 B：锁定 A 永久消失，全屏持续只检出贴边他卡 B -> 严禁误报 screen_clipped，严禁点击 B，最终安全停机 card_lost！
+state_b = {'clicked': False, 'clicks': []}
+mmr.locate_mechanic_card_near_cursor = lambda frame, pt, **kw: ({'status': 'unique', 'card': dict(card_a_payload)} if not state_b['clicked'] else {'status': 'not_found', 'card': None})
+mmr.predict_and_verify_steady_card = lambda frame, prior, **kw: None
+mmr.locate_unique_mechanic_card_full_client = lambda frame, **kw: ({'status': 'unique', 'card': dict(card_a_payload)} if not state_b['clicked'] else {'status': 'unique', 'card': dict(card_b_payload)})
+mmr._call_analyze_frame = fake_call_analyze_a
+state_a['clicks'] = []
+try:
+    cur_b = {'p': (620, 480)}
+    def click_b(_h, _r):
+        state_b['clicked'] = True
+        state_b['clicks'].append(cur_b['p'])
+        return True
+    sess_b = mmr.MapMechanicRollerSession(
+        {'preset': preset, 'playSoundOnStop': False, 'stopOnMouseMove': False, 'afterClickDelayMs': 0, 'inFlightRttGuardMs': 0, 'matchSteadyVerifyMs': 0},
+        stop_event=threading.Event(),
+        engine=object(),
+        emit_fn=lambda *_a, **_kw: None,
+        foreground_reader=lambda: (True, '流放之路', 'fg', 'PathOfExile_x64Tencent.exe', bounds),
+        poe2_checker=lambda: (False, ''),
+        cursor_getter=lambda: cur_b['p'],
+        cursor_setter=lambda x, y: (cur_b.__setitem__('p', (x, y)), True)[1],
+        click_sender=click_b,
+        frame_capturer=lambda rect, grabber=None: frame_clear[rect['top']:rect['top']+rect['height'], rect['left']:rect['left']+rect['width']].copy(),
+    )
+    sess_b._interruptible_sleep = lambda _s: (True, None, None)
+    sess_b._verify_target_still_present_before_click = lambda **kw: True
+    res_b = sess_b.run_roll()
+finally:
+    mmr.locate_unique_mechanic_card_full_client = orig_full_loc
+    mmr.locate_mechanic_card_near_cursor = orig_near_loc
+    mmr.predict_and_verify_steady_card = orig_steady
+    mmr._call_analyze_frame = orig_call_analyze
+
+assert res_b['stopCode'] == 'card_lost' and res_b['operations'] == 1, (res_b, state_b)
+assert len(state_b['clicks']) == 1 and abs(state_b['clicks'][0][0] - pts_a['chaos'][0]) <= 2, state_b
+
+# 场景 C：21:9 带鱼屏 (3440x1440) 窄白保险箱（cw=276px）稳态预测 predict_and_verify_steady_card 正常命中
+W_uw, H_uw = 3440, 1440
+img_uw = np.full((H_uw, W_uw, 3), (95, 102, 98), dtype=np.uint8)
+cw_uw, bh_uw = 276, 68
+hdr_uw = int(round(H_uw * 0.0295))
+cx_uw, bot_uw = W_uw // 2, H_uw // 2
+x1_uw, x2_uw = cx_uw - cw_uw // 2, cx_uw + cw_uw // 2
+by1_uw, ty1_uw = bot_uw - bh_uw, bot_uw - bh_uw - hdr_uw
+cv2.rectangle(img_uw, (x1_uw, ty1_uw), (x2_uw, by1_uw), (58, 58, 62), -1)
+cv2.rectangle(img_uw, (x1_uw, ty1_uw), (x2_uw, by1_uw), (160, 160, 168), 2)
+cv2.putText(img_uw, 'Strongbox', (x1_uw + 36, by1_uw - 12), cv2.FONT_HERSHEY_SIMPLEX, 0.72, (230, 230, 230), 2, cv2.LINE_AA)
+cv2.rectangle(img_uw, (x1_uw, by1_uw), (x2_uw, bot_uw), (14, 14, 16), -1)
+cv2.rectangle(img_uw, (x1_uw, by1_uw), (x2_uw, bot_uw), (96, 100, 104), 1)
+ic_uw = int(round(H_uw * 0.0355))
+st_uw = v.predict_and_verify_steady_card(
+    img_uw,
+    {'cardCx': float(cx_uw), 'cardBottom': float(bot_uw), 'trayY': float(bot_uw + int(round(ic_uw * 0.72))), 'iconSize': ic_uw},
+    roi_offset=(0, 0),
+    full_frame_size=(W_uw, H_uw),
+)
+assert isinstance(st_uw, dict) and st_uw.get('status') == 'ok', st_uw
+
+print(json.dumps({'ok': True, 'recoveryStopCode': res_a['stopCode'], 'permanentShiftStopCode': res_b['stopCode']}))
+`)
+  const parsed = JSON.parse(out.trim().split(/\r?\n/).at(-1))
+  assert.equal(parsed.ok, true)
+  assert.equal(parsed.recoveryStopCode, 'matched')
+  assert.equal(parsed.permanentShiftStopCode, 'card_lost')
+})
