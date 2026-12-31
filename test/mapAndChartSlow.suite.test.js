@@ -981,10 +981,12 @@ def apply_currency_and_read(currency, _x, _y):
 fractured_six = fill_rare_map_affixes(item(5, extra_fractured=True), 10, 20)
 fractured_calls = list(calls)
 
-# 2. 崇高返回 unchanged，但复读确认已经变成 6 词 → 无缝成功
+# 2. 崇高返回 unchanged，但复读确认已经变成 6 词 → 无缝成功，且复读透传 currencies_to_verify=('exalted',)
 calls = []
+recheck_kwargs = []
 recheck_target = [item(6)]
 def read_current_rolling_target(_x, _y, **kwargs):
+    recheck_kwargs.append(kwargs)
     return recheck_target[0]
 recovered = fill_rare_map_affixes(item(5), 10, 20)
 
@@ -992,11 +994,21 @@ recovered = fill_rare_map_affixes(item(5), 10, 20)
 recheck_target[0] = {"unchanged": True}
 still_unchanged = fill_rare_map_affixes(item(5), 10, 20)
 
+# 4. 崇高返回 unchanged 且复读明确失败（如剪贴板占用 / 移鼠失败 / 崇高耗尽）→ 精准透传细分子码，不吞成裸 MAP_EXALTED_READ_FAILED
+recheck_target[0] = {"error": "复制当前目标失败（系统剪贴板持续被其他软件占用）", "errorCode": "CLIPBOARD_LOCKED"}
+recheck_locked = fill_rare_map_affixes(item(5), 10, 20)
+
+recheck_target[0] = {"error": "崇高石已用完", "errorCode": "CURRENCY_DEPLETED"}
+recheck_depleted = fill_rare_map_affixes(item(5), 10, 20)
+
 print(json.dumps({
     "fracturedSix": fractured_six,
     "fracturedCalls": fractured_calls,
     "recovered": recovered,
     "stillUnchanged": still_unchanged,
+    "recheckLocked": recheck_locked,
+    "recheckDepleted": recheck_depleted,
+    "recheckVerifyArgs": [list(kw.get("currencies_to_verify") or []) for kw in recheck_kwargs],
     "bumpedCount": len(bumped)
 }, ensure_ascii=False))
 `)
@@ -1007,6 +1019,12 @@ print(json.dumps({
   assert.equal(result.recovered.result.detailedMods.length, 6)
   assert.equal(result.stillUnchanged.ok, false)
   assert.equal(result.stillUnchanged.code, 'MAP_EXALTED_AFFIX_COUNT_NOT_INCREASED')
+  assert.equal(result.recheckLocked.ok, false)
+  assert.equal(result.recheckLocked.code, 'CLIPBOARD_LOCKED')
+  assert.equal(result.recheckDepleted.ok, false)
+  assert.equal(result.recheckDepleted.code, 'CURRENCY_DEPLETED')
+  assert.equal(result.recheckVerifyArgs.length >= 4, true)
+  assert.equal(result.recheckVerifyArgs.every(arr => arr.length === 1 && arr[0] === 'exalted'), true)
   assert.ok(result.bumpedCount >= 2)
 })
 

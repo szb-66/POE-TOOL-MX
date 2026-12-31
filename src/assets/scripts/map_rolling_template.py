@@ -2320,10 +2320,17 @@ def fill_rare_map_affixes(result, slot_x, slot_y):
                 bump = globals().get("record_stale_copy_recheck_update")
                 if bump:
                     bump()
-                rechecked = reader(
-                    slot_x, slot_y, attempts=2,
-                    allow_unchanged_text=True, verify_freshness=False
-                )
+                try:
+                    rechecked = reader(
+                        slot_x, slot_y, attempts=2,
+                        allow_unchanged_text=True, verify_freshness=False,
+                        currencies_to_verify=("exalted",)
+                    )
+                except TypeError:
+                    rechecked = reader(
+                        slot_x, slot_y, attempts=2,
+                        allow_unchanged_text=True, verify_freshness=False
+                    )
                 if isinstance(rechecked, dict) and not rechecked.get("unchanged"):
                     next_result = rechecked
             if isinstance(next_result, dict) and next_result.get("unchanged"):

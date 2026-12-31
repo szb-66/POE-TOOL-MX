@@ -1,12 +1,13 @@
 import { ipcMain, shell } from 'electron'
 import { serializeAdvisorError } from '../pobAdvisor/runtime.js'
+import { openExternalUrl } from '../window/externalLinks.js'
 
 export function registerPobAdvisorHandlers(service, getMainWindow, { featureUsage = null, onboardingTelemetry = null, openTradeWindow = null } = {}) {
   const openOfficialTrade = async (text) => {
     if (typeof openTradeWindow === 'function') {
       return await openTradeWindow(text)
     }
-    await shell.openExternal(text)
+    await openExternalUrl((target) => shell.openExternal(target), text)
     return { opened: true, url: text, mode: 'external' }
   }
   const operations = {

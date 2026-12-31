@@ -43,7 +43,11 @@ import { createListingLocalizer } from './listingLocalizer.js'
 import { buildListingItemPreview, cleanTradeDisplayText } from './listingPreview.js'
 import { toSimplifiedChinese } from '../localization/opencc.js'
 import { translateAffixFallback, translateResourceName } from '../crafting/manualLocalization.js'
-import { validateSafeExternalUrl } from '../window/externalLinks.js'
+import {
+  DEFAULT_BROWSER_NOT_FOUND_MESSAGE,
+  openExternalUrl,
+  validateSafeExternalUrl
+} from '../window/externalLinks.js'
 import {
   buildOfficialTradeQuery,
   createPriceCheckModel,
@@ -4526,7 +4530,18 @@ export class PriceCheckService {
       if (this.openTradeWindow) {
         await this.openTradeWindow(url)
       } else {
-        await this.shell.openExternal(url)
+        await openExternalUrl(
+          (target) => this.shell.openExternal(target),
+          url,
+          {
+            createError: (cause) => new ChaosRecipeError(
+              CHAOS_ERROR_CODES.DEFAULT_BROWSER_NOT_FOUND,
+              DEFAULT_BROWSER_NOT_FOUND_MESSAGE,
+              {},
+              { cause }
+            )
+          }
+        )
       }
     } catch (error) {
       this.recordFailure?.('official', error, {

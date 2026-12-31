@@ -9,6 +9,7 @@ import {
   findBeastCatalogEntry
 } from '../../../shared/beastMarketCatalog.js'
 import { CHAOS_ERROR_CODES, ChaosRecipeError } from '../chaosRecipe/errors.js'
+import { DEFAULT_BROWSER_NOT_FOUND_MESSAGE, openExternalUrl } from '../window/externalLinks.js'
 import { normalizeNameKey, resolveIconUrl } from '../stashValuation/priceProvider.js'
 import {
   resolveTradeStatusOption,
@@ -1741,7 +1742,18 @@ export class BeastMarketService {
         throw new ChaosRecipeError(CHAOS_ERROR_CODES.INVALID_REQUEST, '仅允许打开当前服务器官方市集链接')
       }
       if (this.shell?.openExternal) {
-        await this.shell.openExternal(safeUrl)
+        await openExternalUrl(
+          (target) => this.shell.openExternal(target),
+          safeUrl,
+          {
+            createError: (cause) => new ChaosRecipeError(
+              CHAOS_ERROR_CODES.DEFAULT_BROWSER_NOT_FOUND,
+              DEFAULT_BROWSER_NOT_FOUND_MESSAGE,
+              {},
+              { cause }
+            )
+          }
+        )
       }
       return { tradeUrl: safeUrl }
     }
@@ -1769,7 +1781,18 @@ export class BeastMarketService {
       throw new ChaosRecipeError(CHAOS_ERROR_CODES.API_INCOMPATIBLE, '无法构造有效的官方市集链接')
     }
     if (this.shell?.openExternal) {
-      await this.shell.openExternal(safeUrl)
+      await openExternalUrl(
+        (target) => this.shell.openExternal(target),
+        safeUrl,
+        {
+          createError: (cause) => new ChaosRecipeError(
+            CHAOS_ERROR_CODES.DEFAULT_BROWSER_NOT_FOUND,
+            DEFAULT_BROWSER_NOT_FOUND_MESSAGE,
+            {},
+            { cause }
+          )
+        }
+      )
     }
     return { tradeUrl: safeUrl, queryId }
   }

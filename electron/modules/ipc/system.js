@@ -1,5 +1,9 @@
 import { app, dialog, ipcMain, screen, shell } from 'electron'
-import { validateSafeExternalUrl } from '../window/externalLinks.js'
+import {
+  createDefaultBrowserNotFoundError,
+  isDefaultBrowserNotFoundError,
+  validateSafeExternalUrl
+} from '../window/externalLinks.js'
 import { createCachedGameDpiDetector, detectGameDpi } from '../system/gameDpi.js'
 import {
   collectDeviceInfoAsync,
@@ -442,7 +446,14 @@ export function registerSystemHandlers(
   })
   ipcMain.handle('system-open-external', async (_event, url) => {
     const safeUrl = validateSafeExternalUrl(url)
-    await shell.openExternal(safeUrl)
+    try {
+      await shell.openExternal(safeUrl)
+    } catch (error) {
+      if (isDefaultBrowserNotFoundError(error)) {
+        throw createDefaultBrowserNotFoundError(error)
+      }
+      throw error
+    }
     return { opened: true, url: safeUrl, mode: 'external' }
   })
   ipcMain.handle('system-export-diagnostics', (_event, payload) => exportDiagnosticsFile({

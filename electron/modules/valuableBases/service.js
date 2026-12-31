@@ -25,6 +25,8 @@ import {
   searchAltCraftableBases
 } from './altCostEstimator.js'
 import { ValuableBasesMarketPricer } from './marketPricing.js'
+import { CHAOS_ERROR_CODES, ChaosRecipeError } from '../chaosRecipe/errors.js'
+import { DEFAULT_BROWSER_NOT_FOUND_MESSAGE, openExternalUrl } from '../window/externalLinks.js'
 import { isAllowedOfficialTradeUrl } from '../window/tradeBrowserWindow.js'
 
 export function buildNinjaBaseIconMap(snapshot) {
@@ -1060,7 +1062,18 @@ export class ValuableBasesService extends EventEmitter {
     if (this.openTradeWindow) {
       return await this.openTradeWindow(raw)
     }
-    await this.shell?.openExternal?.(raw)
+    await openExternalUrl(
+      (target) => this.shell?.openExternal?.(target),
+      raw,
+      {
+        createError: (cause) => new ChaosRecipeError(
+          CHAOS_ERROR_CODES.DEFAULT_BROWSER_NOT_FOUND,
+          DEFAULT_BROWSER_NOT_FOUND_MESSAGE,
+          {},
+          { cause }
+        )
+      }
+    )
     return { opened: true, url: raw, mode: 'external' }
   }
 

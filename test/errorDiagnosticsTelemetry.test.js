@@ -2907,3 +2907,201 @@ test('INVENTORY_GRID_INVALID 预期配置前置态双端遥测豁免，真实背
   assert.equal(captured.length, 1, '真实背包扫描故障仍须保留上报')
   assert.equal(captured[0].errorCode, 'POINTER_MOVE_FAILED')
 })
+
+test('未设置 Windows 默认浏览器 (0x800401F5) 归类为 DEFAULT_BROWSER_NOT_FOUND 清晰提示且双端遥测豁免，真实网络/参数错误保留上报', async (t) => {
+  const {
+    DEFAULT_BROWSER_NOT_FOUND_CODE,
+    DEFAULT_BROWSER_NOT_FOUND_MESSAGE,
+    createDefaultBrowserNotFoundError,
+    isDefaultBrowserNotFoundError,
+    openExternalUrl
+  } = await import('../electron/modules/window/externalLinks.js')
+  const { CHAOS_ERROR_CODES, serializeChaosError } = await import('../electron/modules/chaosRecipe/errors.js')
+  const { ValuableBasesService } = await import('../electron/modules/valuableBases/service.js')
+  const { BeastMarketService } = await import('../electron/modules/beastMarket/service.js')
+  const { ChallengeMarketQueryService } = await import('../electron/modules/challenges/marketQueryService.js')
+  const { PriceCheckService } = await import('../electron/modules/priceCheck/service.js')
+
+  const tempRoot = await makeTempDir('poe-default-browser-missing-')
+  t.after(() => fs.rmSync(tempRoot, { recursive: true, force: true }))
+
+  // 1) 精准识别 0x800401F5 / 未关联默认浏览器信号，拒绝误判真实网络/参数/通用故障
+  for (const err of [
+    new Error('Failed to open: 找不到应用程序 (0x800401F5)'),
+    new Error('Failed to open: 找不到應用程式 (0x800401f5)'),
+    new Error('Failed to open: No application is associated with the specified file for this operation.'),
+    new Error('Failed to open: Application not found'),
+    new Error('CO_E_APPNOTFOUND')
+  ]) {
+    assert.equal(isDefaultBrowserNotFoundError(err), true, `应识别未设置默认浏览器错误: ${err.message}`)
+    const serialized = serializeChaosError(err)
+    assert.equal(serialized.code, CHAOS_ERROR_CODES.DEFAULT_BROWSER_NOT_FOUND)
+    assert.equal(serialized.message, DEFAULT_BROWSER_NOT_FOUND_MESSAGE)
+  }
+  for (const realErr of [
+    new Error('fetch failed: ECONNREFUSED'),
+    new Error('net::ERR_CONNECTION_TIMED_OUT'),
+    new Error('仅允许打开官方市集链接'),
+    new Error('browser unavailable'),
+    new Error('EACCES: permission denied')
+  ]) {
+    assert.equal(isDefaultBrowserNotFoundError(realErr), false, `不得误判普通错误为未设置默认浏览器: ${realErr.message}`)
+    const serialized = serializeChaosError(realErr)
+    assert.equal(serialized.code, CHAOS_ERROR_CODES.NETWORK_ERROR)
+  }
+
+  // 2) 主进程与渲染端双端遥测豁免 DEFAULT_BROWSER_NOT_FOUND
+  assert.equal(
+    shouldIgnoreRuntimeError({ errorCode: DEFAULT_BROWSER_NOT_FOUND_CODE, message: DEFAULT_BROWSER_NOT_FOUND_MESSAGE }),
+    true
+  )
+  assert.equal(
+    extractRuntimeErrorPayload({
+      moduleKey: 'stash_trade',
+      errorCode: DEFAULT_BROWSER_NOT_FOUND_CODE,
+      message: DEFAULT_BROWSER_NOT_FOUND_MESSAGE
+    }),
+    null
+  )
+
+  const reporter = new ErrorDiagnosticsReporter({
+    userDataPath: path.join(tempRoot, 'ud'),
+    runtimeMode: 'packaged',
+    appVersion: '2.13.4',
+    getServerMode: () => 'cn'
+  })
+  t.after(() => reporter.stop())
+  const ignoredRes = await reporter.recordRuntimeError({
+    moduleKey: 'stash_trade',
+    errorCode: DEFAULT_BROWSER_NOT_FOUND_CODE,
+    message: DEFAULT_BROWSER_NOT_FOUND_MESSAGE,
+    stage: 'ipc:valuable-bases:open-base-trade'
+  })
+  assert.equal(ignoredRes.queued, false)
+  assert.equal(ignoredRes.reason, 'ignored')
+
+  // 3) 端到端 IPC 链路验证：valuable-bases / beast-market / challenges / price-check / system-open-external 全部 0 上报
+  const captured = []
+  const fakeReporter = {
+    async recordRuntimeError(payload) {
+      captured.push(payload)
+      return { queued: true }
+    }
+  }
+  const handlers = new Map()
+  const fakeIpcMain = {
+    handle(channel, fn) {
+      handlers.set(channel, fn)
+    }
+  }
+  installIpcErrorDiagnostics(fakeIpcMain, () => fakeReporter)
+
+  const missingBrowserShell = {
+    openExternal: async () => {
+      throw new Error('Failed to open: 找不到应用程序 (0x800401F5)')
+    }
+  }
+  const wrapChaosIpc = (fn) => async (_event, ...args) => {
+    try {
+      return { success: true, data: await fn(...args) }
+    } catch (error) {
+      return { success: false, error: serializeChaosError(error) }
+    }
+  }
+
+  // 3a) valuable-bases:open-base-trade
+  const vbService = new ValuableBasesService({
+    dataRoot: path.join(tempRoot, 'vb'),
+    shell: missingBrowserShell
+  })
+  fakeIpcMain.handle('valuable-bases:open-base-trade', wrapChaosIpc((payload) => vbService.openBaseTrade(payload)))
+  const vbRes = await handlers.get('valuable-bases:open-base-trade')({}, {
+    tradeUrl: 'https://poe.game.qq.com/trade/search/S30/abc123'
+  })
+  assert.equal(vbRes.success, false)
+  assert.equal(vbRes.error.code, 'DEFAULT_BROWSER_NOT_FOUND')
+  assert.equal(vbRes.error.message, DEFAULT_BROWSER_NOT_FOUND_MESSAGE)
+  assert.equal(captured.length, 0, 'valuable-bases:open-base-trade 缺少默认浏览器不得上报 runtime_error')
+
+  // 3b) beast-market:open-trade
+  const beastService = new BeastMarketService({
+    dataRoot: path.join(tempRoot, 'beast'),
+    server: { id: 'cn', label: '国服', origin: 'https://poe.game.qq.com' },
+    shell: missingBrowserShell
+  })
+  fakeIpcMain.handle('beast-market:open-trade', wrapChaosIpc((payload) => beastService.openBeastTrade(payload)))
+  const beastRes = await handlers.get('beast-market:open-trade')({}, {
+    tradeUrl: 'https://poe.game.qq.com/trade/search/S30/beast01'
+  })
+  assert.equal(beastRes.success, false)
+  assert.equal(beastRes.error.code, 'DEFAULT_BROWSER_NOT_FOUND')
+  assert.equal(beastRes.error.message, DEFAULT_BROWSER_NOT_FOUND_MESSAGE)
+  assert.equal(captured.length, 0, 'beast-market:open-trade 缺少默认浏览器不得上报 runtime_error')
+
+  // 3c) challenges:open-trade-url
+  const challengeService = new ChallengeMarketQueryService({
+    server: { id: 'cn', label: '国服', origin: 'https://poe.game.qq.com' },
+    shell: missingBrowserShell
+  })
+  fakeIpcMain.handle('challenges:open-trade-url', async (_event, url) => challengeService.openTradeUrl(url))
+  const chRes = await handlers.get('challenges:open-trade-url')({}, 'https://poe.game.qq.com/trade/search/S30/ch01')
+  assert.equal(chRes.ok, false)
+  assert.equal(chRes.code, 'DEFAULT_BROWSER_NOT_FOUND')
+  assert.equal(chRes.message, DEFAULT_BROWSER_NOT_FOUND_MESSAGE)
+  assert.equal(captured.length, 0, 'challenges:open-trade-url 缺少默认浏览器不得误报 INVALID_URL 或上报 runtime_error')
+
+  // 3d) price-check-open-official（不关闭浮窗、返回清晰中文提示、不触发上报）
+  let overlayClosed = false
+  fakeIpcMain.handle('price-check-open-official', wrapChaosIpc(() => PriceCheckService.prototype.openOfficial.call({
+    assertEnabled() {},
+    syncLocalizationRevision() {},
+    latest: { league: 'S30', result: { queryId: 'a1b2c3d4e5' } },
+    client: { origin: 'https://poe.game.qq.com' },
+    overlay: { preserveForExternalAction() {} },
+    shell: missingBrowserShell,
+    closeOverlay() { overlayClosed = true }
+  })))
+  const pcRes = await handlers.get('price-check-open-official')({})
+  assert.equal(pcRes.success, false)
+  assert.equal(pcRes.error.code, 'DEFAULT_BROWSER_NOT_FOUND')
+  assert.equal(pcRes.error.message, DEFAULT_BROWSER_NOT_FOUND_MESSAGE)
+  assert.equal(overlayClosed, false)
+  assert.equal(captured.length, 0, 'price-check-open-official 缺少默认浏览器不得上报 runtime_error')
+
+  // 3e) system-open-external（直接抛出带 code 的环境前置错误，IPC 诊断自动豁免）
+  fakeIpcMain.handle('system-open-external', async (_event, url) => {
+    await openExternalUrl((u) => missingBrowserShell.openExternal(u), url)
+    return { opened: true, url, mode: 'external' }
+  })
+  await assert.rejects(
+    () => handlers.get('system-open-external')({}, 'https://poe.game.qq.com/trade/search/S30/sys01'),
+    (err) => err?.code === 'DEFAULT_BROWSER_NOT_FOUND' && err?.message === DEFAULT_BROWSER_NOT_FOUND_MESSAGE
+  )
+  assert.equal(captured.length, 0, 'system-open-external 缺少默认浏览器不得上报 runtime_error')
+
+  // 4) 反向守卫：真实网络错误与参数校验错误绝不被误吞
+  const realNetworkVb = new ValuableBasesService({
+    dataRoot: path.join(tempRoot, 'vb-net'),
+    pricer: {
+      createBaseTradeUrl: async () => {
+        throw new Error('fetch failed: ECONNREFUSED')
+      }
+    },
+    shell: { openExternal: async () => {} }
+  })
+  fakeIpcMain.handle('valuable-bases:open-base-trade-net', wrapChaosIpc((payload) => realNetworkVb.openBaseTrade(payload)))
+  const netRes = await handlers.get('valuable-bases:open-base-trade-net')({}, { entry: { name: 'Test' }, league: 'S30' })
+  assert.equal(netRes.success, false)
+  assert.equal(netRes.error.code, 'NETWORK_ERROR')
+  assert.equal(captured.length, 1, '真实网络错误仍须保留上报')
+  assert.equal(captured[0].errorCode, 'NETWORK_ERROR')
+
+  const badUrlRes = await handlers.get('valuable-bases:open-base-trade')({}, {
+    tradeUrl: 'https://evil.example.com/trade/search/S30/bad'
+  })
+  assert.equal(badUrlRes.success, false)
+  assert.equal(captured.length, 2, '非官方链接/未知参数异常不得被误吞')
+
+  const unknownShellErr = createDefaultBrowserNotFoundError(new Error('0x800401F5'))
+  assert.equal(unknownShellErr.code, 'DEFAULT_BROWSER_NOT_FOUND')
+})

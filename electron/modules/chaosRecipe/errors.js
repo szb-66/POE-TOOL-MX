@@ -1,3 +1,9 @@
+import {
+  DEFAULT_BROWSER_NOT_FOUND_CODE,
+  DEFAULT_BROWSER_NOT_FOUND_MESSAGE,
+  isDefaultBrowserNotFoundError
+} from '../window/externalLinks.js'
+
 export const CHAOS_ERROR_CODES = Object.freeze({
   UNAUTHENTICATED: 'UNAUTHENTICATED',
   SESSION_EXPIRED: 'SESSION_EXPIRED',
@@ -18,7 +24,8 @@ export const CHAOS_ERROR_CODES = Object.freeze({
   NETWORK_ERROR: 'NETWORK_ERROR',
   PLAYER_NOT_IN_LEAGUE: 'PLAYER_NOT_IN_LEAGUE',
   HIDEOUT_TRAVEL_PRECONDITION: 'HIDEOUT_TRAVEL_PRECONDITION',
-  LISTING_UNAVAILABLE: 'LISTING_UNAVAILABLE'
+  LISTING_UNAVAILABLE: 'LISTING_UNAVAILABLE',
+  DEFAULT_BROWSER_NOT_FOUND: DEFAULT_BROWSER_NOT_FOUND_CODE
 })
 
 export class ChaosRecipeError extends Error {
@@ -36,6 +43,13 @@ export class ChaosRecipeError extends Error {
 
 export function serializeChaosError(error) {
   if (error instanceof ChaosRecipeError) return error.toJSON()
+  if (isDefaultBrowserNotFoundError(error)) {
+    return {
+      code: CHAOS_ERROR_CODES.DEFAULT_BROWSER_NOT_FOUND,
+      message: DEFAULT_BROWSER_NOT_FOUND_MESSAGE,
+      details: {}
+    }
+  }
   return {
     code: CHAOS_ERROR_CODES.NETWORK_ERROR,
     message: error?.message || '国服混沌配方服务发生未知错误',

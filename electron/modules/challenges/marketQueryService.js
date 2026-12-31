@@ -19,7 +19,12 @@ import {
 import { encodeTradeQueryId } from '../priceCheck/queryId.js'
 import { normalizeNameKey } from '../stashValuation/priceProvider.js'
 import { waitWithAbort } from '../valuableBases/marketPricing.js'
-import { validateSafeExternalUrl } from '../window/externalLinks.js'
+import {
+  DEFAULT_BROWSER_NOT_FOUND_CODE,
+  DEFAULT_BROWSER_NOT_FOUND_MESSAGE,
+  isDefaultBrowserNotFoundError,
+  validateSafeExternalUrl
+} from '../window/externalLinks.js'
 import {
   CHALLENGE_STRATEGY_SPECS,
   CHALLENGE_ITEM_SPECS,
@@ -401,6 +406,13 @@ export class ChallengeMarketQueryService {
       await this.shell.openExternal(safeUrl)
       return { ok: true, url: safeUrl }
     } catch (error) {
+      if (isDefaultBrowserNotFoundError(error)) {
+        return {
+          ok: false,
+          code: DEFAULT_BROWSER_NOT_FOUND_CODE,
+          message: DEFAULT_BROWSER_NOT_FOUND_MESSAGE
+        }
+      }
       return {
         ok: false,
         code: 'INVALID_URL',
