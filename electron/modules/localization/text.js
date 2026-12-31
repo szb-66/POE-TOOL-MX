@@ -570,13 +570,30 @@ export function createLocalizationDictionary(entries = []) {
   const addUsageDescription = (rawValue) => {
     const text = compact(displayText(rawValue))
     if (!text) return
-    usageDescriptions.add(text)
+    const register = (candidate) => {
+      if (!candidate) return
+      usageDescriptions.add(candidate)
+      if (cjk.test(candidate)) {
+        const simplified = compact(fastSimplify(candidate))
+        if (simplified) usageDescriptions.add(simplified)
+      }
+    }
+    register(text)
     const withoutPinpoint = stripAtlasPinpointSuffix(text)
-    if (withoutPinpoint && withoutPinpoint !== text) usageDescriptions.add(withoutPinpoint)
+    if (withoutPinpoint && withoutPinpoint !== text) register(withoutPinpoint)
   }
+  const extraUsageDescriptionClientStringIds = new Set([
+    'ItemisedTempleDescriptionText',
+    'UltimatumItemisedTrialDescriptionText',
+    'ItemDisplayReliquaryMapDescriptionOverride',
+    'MapSuperUpgradeDescriptionText',
+    'MapUpgradeDescriptionText',
+    'MemoryLinesDescription',
+    'VeiledModItemInformation'
+  ])
   for (const entry of validated) {
     if (entry.kind !== 'dat' || entry.table.toLowerCase() !== 'clientstrings' ||
-      !/^Item(?:Description|Function)/.test(entry.id) ||
+      (!/^Item(?:Description|Function)/.test(entry.id) && !extraUsageDescriptionClientStringIds.has(entry.id)) ||
       ['ItemDescriptionGemQualityStatDivider', 'ItemDescriptionIncursionAccessibleRooms', 'ItemDescriptionIncursionInaccessibleRooms', 'ItemDescriptionItemisedCapturedMonster'].includes(entry.id)) continue
     for (const value of withSimplifiedTw(entry, entry.en, entry.cn, entry.tw)) addUsageDescription(value)
   }
@@ -614,12 +631,17 @@ export function createLocalizationDictionary(entries = []) {
     'ItemPopupHunterItem', 'ItemPopupWarlordItem', 'ItemPopupSearingExarchItem', 'ItemPopupEaterofWorldsItem'
   ])
   const popupNoteIds = new Set([
+    'ItemDisplayStackDescription',
     'ItemPopupDroppedInMaps', 'ItemPopupCannotUseItem', 'ItemPopupStolenAdvancedDescription',
     'ItemPopupDredgedAdvancedDescription', 'ItemPopupHinekorasLockFunctionText',
     'ItemPopupTradeMarketUnlistedDueToSocketedItems', 'ItemPopupViewCrucibleWeaponTreeInstruction',
     'ItemPopupItemExpired', 'ItemPopupEffectExpired', 'ItemPopupReportItemInstruction'
   ])
-  const clipboardNotes = new Set()
+  const clipboardNotes = new Set([
+    'Shift click to unstack.',
+    '按住 Shift 點擊以分開堆疊',
+    '按住 Shift 点击以分开堆叠'
+  ])
   const multilineClipboardNotes = new Map()
   const addMultilineNote = (rawLines) => {
     const lines = rawLines.map(normalizeClipboardNote).filter(Boolean)

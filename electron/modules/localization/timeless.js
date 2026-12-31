@@ -11,18 +11,150 @@ const compact = (value) => {
 }
 
 // PoE 3.29+ 运行时会在可于舆图定位的地图碎片/宝库钥匙使用说明末尾动态拼接该提示句，
-// 且部分官繁 ClientStrings 残留 <<xbox_button_a>> 占位符而非“右鍵點擊”。
-const ATLAS_PINPOINT_SUFFIX_RE = /\s*(?:While viewing your Atlas,\s*(?:Right-click|<<[^<>]+>>)\s*this item to pinpoint its location\.?|在[檢检][視视]你的[輿舆][圖图][時时][，,]\s*(?:右[鍵键][點点][擊击]|<<[^<>]+>>)此物品以定位其所在[。.]?|在查看[異异]界[圖图][鑒鉴][時时][，,]\s*(?:右[鍵键][點点][擊击]|<<[^<>]+>>)[該该此]物品可精[確确]定位其所在[。.]?)\s*$/iu
+// 且部分官繁 ClientStrings 残留 <<xbox_button_a>> 占位符而非“右鍵點擊”，
+// 3.30 部分碎片（如 Cursed Poppet / Mercenary Warrant）还存在“查看輿圖時，右鍵點擊此物品即可定位其位置。”等官方措辞变体。
+const ATLAS_PINPOINT_SUFFIX_RE = /\s*(?:While viewing your Atlas,\s*(?:Right-click|<<[^<>]+>>)\s*this item to pinpoint its location\.?|在[檢检][視视]你的[輿舆][圖图][時时][，,]\s*(?:右[鍵键][點点][擊击]|<<[^<>]+>>)此物品以定位其所在[。.]?|查看[輿舆][圖图][時时][，,]\s*(?:右[鍵键][點点][擊击]|<<[^<>]+>>)此物品(?:即可定位其位置|以[標标][記记]其位置)[。.]?|(?:在)?查看[異异]界[圖图][鑒鉴][時时][，,]\s*(?:右[鍵键][點点][擊击]|<<[^<>]+>>)[該该此]物品(?:可精[確确]定位其所在|可定位其位置)[。.]?)\s*$/iu
 
+// PoE CurrencyItems.dat 中未导出进 clientstrings 的官方地图碎片（Map Fragments）底部使用说明原句（EN / 官繁 / 国服简中）。
+// 仅收录官方原版完整说明句，供 usageDescriptions 与 parser 精确整句过滤，绝不做宽泛子串匹配以免误伤真实词缀。
 export const KNOWN_MAP_FRAGMENT_USAGE_DESCRIPTIONS = Object.freeze([
+  // 通用地图碎片（含 CurrencyItems.dat 国服“可在私人地图装置中使用。”变体）
+  'Can be used in a personal Map Device.',
+  '可以透過個人的地圖裝置來使用此物品。',
+  '可以在私人地图装置中使用。',
+  '可在私人地图装置中使用。',
+
+  // 五军徽印（Timeless * Emblem）
   'Place two or more different Emblems in a Map Device to access the Domain of Timeless Conflict. Can only be used once.',
   '放置兩個以上不同的徽印在地圖裝置中，可以前往永恆爭鬥之域。僅可被使用一次。',
   '放置两个以上不同的徽印在地图装置中，可以前往永恒争斗之域。仅可被使用一次。',
-  '将两种或两种以上的不同印记放进地图装置，进入永战之域。只能使用一次。'
+  '将两种或两种以上的不同印记放进地图装置，进入永战之域。只能使用一次。',
+
+  // 幻像異界 / 梦魇拟像（Simulacrum）
+  'Open a Delirium portal by using this item in a personal Map Device. Can only be used once.',
+  '在個人地圖裝置使用此物品開啟譫妄異域時空之門。僅可被使用一次。',
+  '在私人地图装置中使用，开启一个惊悸迷雾时空之门。只能使用一次。',
+
+  // 釋界之令 / 贤主敕令（The Maven's Writ）
+  'Open a portal to Absence of Mercy and Empathy by using this item in a personal Map Device. Can only be used once.',
+  '在個人地圖裝置使用此物品開啟前往無悲憫與同情之地的時空之門。僅可被使用一次。',
+  '在私人地图装置中使用，开启一个通向断情绝境的传送门。只能使用一次。',
+
+  // 神聖之花 / 神圣之花（Sacred Blossom）
+  'Open a portal to the Sacred Grove by using this item in a personal Map Device. Can only be used once.',
+  '透過個人的地圖裝置來使用此道具前往聖殿密園。僅可被使用一次。',
+  '在私人地图装置中使用，开启一个通向古灵庄园的时空之门。只能使用一次。',
+
+  // 謁見國王 / 谒王之约（An Audience With The King）
+  'Open a portal to the Crux of Nothingness by using this item in a personal Map Device. Can only be used once.',
+  '透過個人的地圖裝置來使用此道具前往無量困境。僅可被使用一次。',
+  '在私人地图装置中使用该物品，开启通向虚无症结的时空之门。只能使用一次。',
+
+  // 密教獎章 / 辛迪加徽章（Syndicate Medallion）
+  "Open a portal to the Mastermind's Lair by using this item in a personal Map Device. Can only be used once.",
+  '在個人地圖裝置使用此物品可開啟策劃者藏身處的傳送門。僅可被使用一次。',
+  '在私人地图装置中使用该物品，开启通向主脑之巢的时空之门。只能使用一次。',
+
+  // 巢裔主腦腺體 / 虫脑腺体（Hivebrain Gland）
+  'Open a portal to the Hive Colony by using this item in a personal Map Device. Can only be used once.',
+  '在個人地圖裝置使用此物品以開啟前往巢裔群集的時空之門。僅可被使用一次。',
+  '在私人地图装置中使用，开启一个通向裂隙巢穴群落的时空之门。只能使用一次。',
+
+  // 漆黑巨靈之幣 / 漆黑巴雅（The Black Barya）
+  'Open a portal into the Black Barya by using this item in a personal Map Device. Can only be used once.',
+  '在個人地圖裝置使用此物品以開啟前往漆黑巨靈的時空之門。僅可被使用一次。',
+  '在私人地图装置中使用，开启一个通向漆黑巴雅的时空之门。只能使用一次。',
+
+  // 詛咒魔偶 / 诅咒宝宝（Cursed Poppet）
+  'Open a portal to Tenebria by using this item in a personal Map Device. Can only be used once.',
+  '在個人地圖裝置使用此物品以開啟通往特內布里亞的傳送門。只能使用一次。',
+  '在私人地图装置中使用，开启一个通往漆黑之地的传送门。只能使用一次。',
+
+  // T17 终极首领碎片（Uber Boss Fragments）
+  "Use four of these in a personal Map Device to open Portals to The Shaper's Realm. Can only be used once.",
+  '透過個人地圖裝置來使用四個此道具以開啟通往塑者之界的傳送門。僅可被使用一次。',
+  '在地图装置中使用 4 个碎片，可以打开通往创世之境的时空之门。仅能使用一次。',
+  'Use four of these in a personal Map Device to open Portals to The Eye of the Storm. Can only be used once.',
+  '透過個人地圖裝置來使用四個此道具以開啟通往暴風之眼的傳送門。僅可被使用一次。',
+  '在地图装置中使用 4 个碎片，可以打开通往风暴之眼的时空之门。仅能使用一次。',
+  'Use four of these in a personal Map Device to open Portals to The Cortex. Can only be used once.',
+  '透過個人地圖裝置來使用四個此道具以開啟通往深沉記憶的傳送門。僅可被使用一次。',
+  '在地图装置中使用 4 个碎片，可以打开通往脑层的时空之门。仅能使用一次。',
+  'Use four of these in a personal Map Device to open Portals to The Absence of Mercy and Empathy. Can only be used once.',
+  '透過個人地圖裝置來使用四個此道具以開啟通往無悲憫與同情之地的傳送門。僅可被使用一次。',
+  '在地图装置中使用 4 个碎片，可以打开通往断情绝境的时空之门。仅能使用一次。',
+  'Use four of these in a personal Map Device to open Portals to The Absence of Symmetry and Harmony. Can only be used once.',
+  '透過個人地圖裝置來使用四個此道具以開啟通往扭曲不諧之地的傳送門。僅可被使用一次。',
+  '在地图装置中使用 4 个碎片，可以打开通往无和亦无谐的时空之门。仅能使用一次。',
+  'Use four of these in a personal Map Device to open Portals to The Absence of Patience and Wisdom. Can only be used once.',
+  '透過個人地圖裝置來使用四個此道具以開啟通往躁動失智之地的傳送門。僅可被使用一次。',
+  '在地图装置中使用 4 个碎片，可以打开通往无耐亦无智的时空之门。仅能使用一次。',
+  'Use four of these in a personal Map Device to open Portals to The Moment of Trauma. Can only be used once.',
+  '透過個人地圖裝置來使用四個此道具以開啟通往創傷時刻的時空之門。僅可使用一次。',
+  '在个人地图装置中使用 4 个碎片，可以打开通往创伤之时的时空之门。仅能使用一次。',
+  'Use four of these in a personal Map Device to open Portals to The Moment of Reverence. Can only be used once.',
+  '透過個人地圖裝置來使用四個此道具以開啟通往敬畏時刻的時空之門。僅可使用一次。',
+  '在个人地图装置中使用 4 个碎片，可以打开通往敬仰之时的时空之门。仅能使用一次。',
+  'Use four of these in a personal Map Device to open Portals to The Moment of Loneliness. Can only be used once.',
+  '透過個人地圖裝置來使用四個此道具以開啟通往孤獨時刻的時空之門。僅可使用一次。',
+  '在个人地图装置中使用 4 个碎片，可以打开通往孤寂之时的时空之门。仅能使用一次。',
+
+  // 3.30 机制丝线 / 綢帶（* Thread）
+  'Can be used in a personal Map Device to add content to a Map.',
+  '可在個人的地圖裝置中使用，為地圖增加內容。',
+  '可在私人地图装置中使用，为地图添加内容。',
+
+  // 浸血碑器 / 浸血法器（Blood-filled Vessel）
+  'Can be used in a personal Map Device alongside a Map with Ritual Threads applied to add the monsters stored from a previous Ritual Altar to a Ritual Altar in that Map.',
+  '可於個人地圖裝置中與已套用祭祀綢帶的地圖一同使用，將你之前祭祀神壇保存的怪物加入至該地圖的祭祀神壇中。',
+  '可以在私人地图装置中同已编织仪式丝线的地图一起使用，将之前存放于驱灵祭坛中的怪物添加到该地图中的驱灵祭坛。',
+
+  // 女神祭品 / 獻禮 / 之贈 / 奉獻（Offering / Tribute / Gift / Dedication to the Goddess）
+  "Travel to the Aspirants' Plaza and spend this item to open the Eternal Labyrinth.",
+  '前往試練者廣場使用此物品進入帝王迷宮。',
+  '前往升华试炼广场使用该物品，打开终极帝王迷宫。',
+  "Travel to the Aspirants' Plaza and spend this item to open the Eternal Labyrinth of Fortune.",
+  '前往試練者廣場使用此物品進入命定之帝王迷宮。',
+  '前往升华试炼广场使用该物品，打开命运终极帝王迷宫。',
+  "Travel to the Aspirants' Plaza and spend this item to open the Eternal Labyrinth of Opportunity.",
+  '前往試練者廣場使用此物品進入機運之帝王迷宮。',
+  '前往升华试炼广场使用该物品，打开机遇终极帝王迷宫。',
+  "Travel to the Aspirants' Plaza and spend this item to open the Eternal Labyrinth of Potential.",
+  '前往試練者廣場使用此物品進入潛在之帝王迷宮。',
+  '前往升华试炼广场使用该物品，打开潜能终极帝王迷宫。',
+
+  // 3.30 旧裂痕石兑换说明（Breachstones）
+  'Can be traded to a vendor for a Hivebrain Gland.',
+  '可以被商人交易來獲得巢裔主腦腺體。',
+  '可交易给商人以换取一个虫脑腺体。',
+
+  // 旧瓦尔奉献碎片不可用说明（Sacrifice at *）
+  'This item is no longer usable.',
+  '此物品不再能夠使用。',
+  '该物品已无法使用。',
+
+  // 3.30 眾神聖器 / 禁灵之瓶（Divine Vessel，含折行空格与无空格紧凑态）
+  'Right click this item then left click a non-Unique Map item to use.',
+  '右鍵點擊此物品，再左鍵點擊 一件非傳奇的地圖物品來使用。',
+  '右鍵點擊此物品，再左鍵點擊一件非傳奇的地圖物品來使用。',
+  '右键点击该物品，然后左键点击 一张非传奇地图物品以使用。',
+  '右键点击该物品，然后左键点击一张非传奇地图物品以使用。'
 ])
+
+const KNOWN_MAP_FRAGMENT_USAGE_DESCRIPTION_SET = new Set(
+  KNOWN_MAP_FRAGMENT_USAGE_DESCRIPTIONS.map(compact).filter(Boolean)
+)
 
 export function stripAtlasPinpointSuffix(value) {
   return compact(String(value || '').replace(ATLAS_PINPOINT_SUFFIX_RE, ''))
+}
+
+export function isKnownMapFragmentUsageDescription(value) {
+  const text = compact(value)
+  if (!text) return false
+  if (KNOWN_MAP_FRAGMENT_USAGE_DESCRIPTION_SET.has(text)) return true
+  const stripped = stripAtlasPinpointSuffix(text)
+  return Boolean(stripped && stripped !== text && KNOWN_MAP_FRAGMENT_USAGE_DESCRIPTION_SET.has(stripped))
 }
 
 // PoE 3.29+ 将无尽五军徽印合并入常规五军徽印后，徽印卡片展示的是与 map_stat_descriptions 措辞不同的

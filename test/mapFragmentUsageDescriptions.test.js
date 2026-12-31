@@ -1,0 +1,407 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
+import { existsSync, readFileSync } from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { createLocalizationDictionary } from '../electron/modules/localization/text.js'
+import { LocalizationDownloader } from '../electron/modules/localization/downloader.js'
+import { parseItemInfo } from '../electron/modules/item/parser.js'
+import { PriceCheckService } from '../electron/modules/priceCheck/service.js'
+import { bundleAnalysisEngine } from '../scripts/rules/packAndSign.js'
+import { loadSandboxedAnalysisEngine } from '../electron/modules/analysisRules/sandbox.js'
+
+const catalog = JSON.parse(
+  readFileSync(new URL('../electron/modules/priceCheck/catalog.international.json', import.meta.url), 'utf8')
+)
+
+const sha = (value) => createHash('sha256').update(value).digest('hex')
+const dat = (table, id, field, en, tw, cn = '') => ({
+  kind: 'dat',
+  table,
+  id,
+  field,
+  en,
+  ...(tw ? { tw } : {}),
+  ...(cn ? { cn } : {}),
+  sourceHash: sha(en)
+})
+
+const FIXTURE_ENTRIES = [
+  dat('itemclasses', 'MapFragment', 'Name', 'Map Fragments', '地圖碎片', '地图碎片'),
+  dat('itemclasses', 'MiscMapItem', 'Name', 'Misc Map Items', '其它', '其它地图物品'),
+  dat('baseitemtypes', 'Metadata/Items/MapFragments/CurrencyAfflictionFragment', 'Name', 'Simulacrum', '幻像異界', '梦魇拟像'),
+  dat('baseitemtypes', 'Metadata/Items/MapFragments/CurrencyMavenKey', 'Name', "The Maven's Writ", '釋界之令', '贤主敕令'),
+  dat('baseitemtypes', 'Metadata/Items/MapFragments/CurrencyHarvestBossKey', 'Name', 'Sacred Blossom', '神聖之花', '神圣之花'),
+  dat('baseitemtypes', 'Metadata/Items/MapFragments/RitualBossFragment', 'Name', 'An Audience With The King', '謁見國王', '谒王之约'),
+  dat('baseitemtypes', 'Metadata/Items/MapFragments/CurrencyMastermindsLair', 'Name', 'Syndicate Medallion', '密教獎章', '辛迪加徽章'),
+  dat('baseitemtypes', 'Metadata/Items/MapFragments/CurrencyBrequelBossKey', 'Name', 'Hivebrain Gland', '巢裔主腦腺體', '虫脑腺体'),
+  dat('baseitemtypes', 'Metadata/Items/MapFragments/CurrencyFaridunBossKey', 'Name', 'The Black Barya', '漆黑巨靈之幣', '漆黑巴雅'),
+  dat('baseitemtypes', 'Metadata/Items/MapFragments/CurrencyAuguryBossKey', 'Name', 'Cursed Poppet', '詛咒魔偶', '诅咒宝宝'),
+  dat('baseitemtypes', 'Metadata/Items/MapFragments/CurrencyUberBossKeyShaper', 'Name', 'Cosmic Fragment', '宇宙碎片', '寰宇碎片'),
+  dat('baseitemtypes', 'Metadata/Items/MapFragments/CurrencyUberBossKeyAnger', 'Name', 'Traumatic Fragment', '創傷碎片', '创痛碎片'),
+  dat('baseitemtypes', 'Metadata/Items/MapFragments/RitualFragment', 'Name', 'Blood-filled Vessel', '浸血碑器', '浸血法器'),
+  dat('baseitemtypes', 'Metadata/Items/MapFragments/CurrencyOfferingToTheGoddess', 'Name', 'Offering to the Goddess', '女神祭品', '女神祭品'),
+  dat('baseitemtypes', 'Metadata/Items/MapFragments/CurrencyFragmentPantheonFlask', 'Name', 'Divine Vessel', '眾神聖器', '禁灵之瓶'),
+  dat('baseitemtypes', 'Metadata/Items/MapFragments/BreachFragmentChaos', 'Name', "Chayula's Breachstone", '夏烏拉裂痕石', '夏乌拉裂隙石'),
+  dat('baseitemtypes', 'Metadata/Items/MapFragments/CurrencyVaalFragment1_1', 'Name', 'Sacrifice at Midnight', '午夜的奉獻', '午夜的奉献'),
+  dat('baseitemtypes', 'Metadata/Items/MapFragments/CurrencyShaperFragment1', 'Name', 'Fragment of the Phoenix', '鳳凰斷片', '记忆碎片(不死鸟)'),
+  dat('baseitemtypes', 'Metadata/Items/MapFragments/ExpeditionThread', 'Name', 'Expedition Thread', '探險綢帶', '先祖秘藏丝线'),
+  dat('baseitemtypes', 'Metadata/Items/MapFragments/IncursionTemple', 'Name', 'Chronicle of Atzoatl', '阿茲瓦特史記', '阿佐亚特编年史'),
+  dat('baseitemtypes', 'Metadata/Items/MapFragments/InscribedUltimatum', 'Name', 'Inscribed Ultimatum', '最後通牒雕刻', '铭刻通牒'),
+  dat('worldareas', 'AnyAfflictionEndgameArea', 'Name', 'Simulacrum', '幻像異界', '梦魇拟像'),
+  dat('flavourtext', 'SimulacrumFlavour', 'Text', 'How do you defeat the demon that lives in your mind?', '你該如何打倒住在你內心的心魔呢？', '如何才能击败深藏你内心的恶魔？'),
+  dat(
+    'clientstrings',
+    'ItemDisplayStackDescription',
+    'Text',
+    'Shift click to unstack.',
+    '按住 Shift 點擊以分開堆疊',
+    '按住 Shift 点击以分开堆叠'
+  ),
+  dat(
+    'clientstrings',
+    'ItemisedTempleDescriptionText',
+    'Text',
+    'Right click this item to view the Temple of Atzoatl.\r\nCan be used in a personal Map Device to open portals to the Temple of Atzoatl in the present day.',
+    '右鍵點擊此物品來檢視阿茲瓦特神廟。\r\n可以使用於個人地圖裝置以開啟前往現今阿茲瓦特神廟的傳送門。',
+    '右键单击此项可查看阿佐亚特神庙。\r\n可以在私人地图装置中使用，在当天开启一扇通向阿佐亚特神庙的传送门。'
+  ),
+  dat(
+    'clientstrings',
+    'UltimatumItemisedTrialDescriptionText',
+    'Text',
+    "Can be used in a personal map device to open portals to the Trialmaster's Domain and attempt his challenge. Portals will close once the challenge begins. While viewing your Atlas, Right-click this item to pinpoint its location.",
+    '可以使用於個人地圖裝置以開啟前往試煉大師地盤的傳送門，並完成他的挑戰。挑戰開始時傳送門就會關閉。在檢視你的輿圖時，右鍵點擊此物品以定位其所在。',
+    '可以在私人地图装置中使用，开启一扇通向试炼使者领域的传送门接受挑战。传送门会在挑战开始后关闭。在查看异界图鉴时，右键点击此物品可精确定位其所在。'
+  )
+]
+
+function createIntlService(entries = FIXTURE_ENTRIES) {
+  const unmatchedReports = []
+  const service = new PriceCheckService({
+    catalog,
+    localizationProvider: () => entries,
+    localizationRevisionProvider: () => 'test-map-fragment-usage-v1',
+    errorDiagnostics: {
+      recordUnmatchedCnLines(payload) {
+        unmatchedReports.push(payload)
+      }
+    },
+    auth: { getStatus: () => ({ authenticated: true }) },
+    client: {
+      server: { id: 'international', label: '国际服' },
+      clearCache() {},
+      search: async () => ({ id: 'test-search', total: 0, result: [] }),
+      fetch: async () => ({ result: [] })
+    }
+  })
+  service.runtime.enabled = true
+  return { service, unmatchedReports }
+}
+
+test('线上回归 unmatched_cn_line:11339edb：国际服繁中幻像異界 Simulacrum 完整还原且零 unmatched_cn_line', () => {
+  const { service, unmatchedReports } = createIntlService()
+  const twSimulacrum = [
+    '物品種類: 地圖碎片',
+    '稀 有 度: 普通',
+    '幻像異界',
+    '--------',
+    '時空之門: 幻像異界',
+    '區域等級: 75',
+    '--------',
+    '你該如何打倒住在你內心的心魔呢？',
+    '--------',
+    '在個人地圖裝置使用此物品開啟譫妄異域時空之門。僅可被使用一次。在檢視你的輿圖時，右鍵點擊此物品以定位其所在。'
+  ].join('\n')
+
+  const model = service.parse(twSimulacrum, { initialSelection: 'none' })
+  assert.equal(model.identity.type, 'Simulacrum')
+  assert.equal(
+    model.unknownStats.some((s) => /地圖裝置|Map Device|譫妄異域|Delirium|定位其所在/.test(`${s.text} ${s.displayText || ''}`)),
+    false
+  )
+  assert.deepEqual(unmatchedReports, [])
+
+  const twSimulacrumNoFlavour = [
+    '物品種類: 地圖碎片',
+    '稀 有 度: 普通',
+    '幻像異界',
+    '--------',
+    '時空之門: 幻像異界',
+    '區域等級: 75',
+    '--------',
+    '在個人地圖裝置使用此物品開啟譫妄異域時空之門。僅可被使用一次。在檢視你的輿圖時，右鍵點擊此物品以定位其所在。'
+  ].join('\n')
+  const parsedDirect = parseItemInfo(twSimulacrumNoFlavour)
+  assert.equal(parsedDirect.areaLevel, 75)
+  assert.deepEqual(parsedDirect.explicitMods, [])
+  assert.deepEqual(parsedDirect.implicitMods, [])
+})
+
+test('同家族官方地图碎片使用说明（EN/官繁/国服简中，含 Atlas 定位后缀变体与 Shift 分堆行）全覆盖过滤', () => {
+  const dict = createLocalizationDictionary(FIXTURE_ENTRIES)
+  const cases = [
+    {
+      label: 'Simulacrum (CN)',
+      twOrCn: 'cn',
+      name: '梦魇拟像',
+      desc: '在私人地图装置中使用，开启一个惊悸迷雾时空之门。只能使用一次。在查看异界图鉴时，右键点击该物品可精确定位其所在。'
+    },
+    {
+      label: "The Maven's Writ (TW)",
+      twOrCn: 'tw',
+      name: '釋界之令',
+      desc: '在個人地圖裝置使用此物品開啟前往無悲憫與同情之地的時空之門。僅可被使用一次。在檢視你的輿圖時，右鍵點擊此物品以定位其所在。'
+    },
+    {
+      label: 'Sacred Blossom (TW)',
+      twOrCn: 'tw',
+      name: '神聖之花',
+      desc: '透過個人的地圖裝置來使用此道具前往聖殿密園。僅可被使用一次。在檢視你的輿圖時，右鍵點擊此物品以定位其所在。'
+    },
+    {
+      label: 'An Audience With The King (TW)',
+      twOrCn: 'tw',
+      name: '謁見國王',
+      desc: '透過個人的地圖裝置來使用此道具前往無量困境。僅可被使用一次。在檢視你的輿圖時，右鍵點擊此物品以定位其所在。'
+    },
+    {
+      label: 'Syndicate Medallion (TW)',
+      twOrCn: 'tw',
+      name: '密教獎章',
+      desc: '在個人地圖裝置使用此物品可開啟策劃者藏身處的傳送門。僅可被使用一次。在檢視你的輿圖時，右鍵點擊此物品以定位其所在。'
+    },
+    {
+      label: 'Hivebrain Gland (TW)',
+      twOrCn: 'tw',
+      name: '巢裔主腦腺體',
+      desc: '在個人地圖裝置使用此物品以開啟前往巢裔群集的時空之門。僅可被使用一次。在檢視你的輿圖時，右鍵點擊此物品以定位其所在。'
+    },
+    {
+      label: 'The Black Barya (TW)',
+      twOrCn: 'tw',
+      name: '漆黑巨靈之幣',
+      desc: '在個人地圖裝置使用此物品以開啟前往漆黑巨靈的時空之門。僅可被使用一次。在檢視你的輿圖時，右鍵點擊此物品以定位其所在。'
+    },
+    {
+      label: 'Cursed Poppet (TW with 即可定位其位置 suffix)',
+      twOrCn: 'tw',
+      name: '詛咒魔偶',
+      desc: '在個人地圖裝置使用此物品以開啟通往特內布里亞的傳送門。只能使用一次。查看輿圖時，右鍵點擊此物品即可定位其位置。'
+    },
+    {
+      label: 'Cosmic Fragment (TW)',
+      twOrCn: 'tw',
+      name: '宇宙碎片',
+      desc: '透過個人地圖裝置來使用四個此道具以開啟通往塑者之界的傳送門。僅可被使用一次。'
+    },
+    {
+      label: 'Cosmic Fragment (CN)',
+      twOrCn: 'cn',
+      name: '寰宇碎片',
+      desc: '在地图装置中使用 4 个碎片，可以打开通往创世之境的时空之门。仅能使用一次。'
+    },
+    {
+      label: 'Traumatic Fragment (TW)',
+      twOrCn: 'tw',
+      name: '創傷碎片',
+      desc: '透過個人地圖裝置來使用四個此道具以開啟通往創傷時刻的時空之門。僅可使用一次。'
+    },
+    {
+      label: 'Traumatic Fragment (CN)',
+      twOrCn: 'cn',
+      name: '创痛碎片',
+      desc: '在个人地图装置中使用 4 个碎片，可以打开通往创伤之时的时空之门。仅能使用一次。'
+    },
+    {
+      label: 'Expedition Thread (TW + Shift unstack)',
+      twOrCn: 'tw',
+      name: '探險綢帶',
+      desc: '可在個人的地圖裝置中使用，為地圖增加內容。\n按住 Shift 點擊以分開堆疊'
+    },
+    {
+      label: 'Expedition Thread (CN + Shift unstack)',
+      twOrCn: 'cn',
+      name: '先祖秘藏丝线',
+      desc: '可在私人地图装置中使用，为地图添加内容。\n按住 Shift 点击以分开堆叠'
+    },
+    {
+      label: 'Fragment of the Phoenix (CN + Shift unstack)',
+      twOrCn: 'cn',
+      name: '记忆碎片(不死鸟)',
+      desc: '可在私人地图装置中使用。\n按住 Shift 点击以分开堆叠'
+    },
+    {
+      label: 'Blood-filled Vessel (TW)',
+      twOrCn: 'tw',
+      name: '浸血碑器',
+      desc: '可於個人地圖裝置中與已套用祭祀綢帶的地圖一同使用，將你之前祭祀神壇保存的怪物加入至該地圖的祭祀神壇中。'
+    },
+    {
+      label: 'Offering to the Goddess (TW)',
+      twOrCn: 'tw',
+      name: '女神祭品',
+      desc: '前往試練者廣場使用此物品進入帝王迷宮。'
+    },
+    {
+      label: "Chayula's Breachstone 3.30 (TW)",
+      twOrCn: 'tw',
+      name: '夏烏拉裂痕石',
+      desc: '可以被商人交易來獲得巢裔主腦腺體。'
+    },
+    {
+      label: 'Sacrifice at Midnight legacy (TW + Shift unstack)',
+      twOrCn: 'tw',
+      name: '午夜的奉獻',
+      desc: '此物品不再能夠使用。\n按住 Shift 點擊以分開堆疊'
+    },
+    {
+      label: 'Divine Vessel 3.30 (TW multiline + Shift unstack)',
+      twOrCn: 'tw',
+      name: '眾神聖器',
+      desc: '右鍵點擊此物品，再左鍵點擊\n一件非傳奇的地圖物品來使用。\n按住 Shift 點擊以分開堆疊'
+    }
+  ]
+
+  for (const item of cases) {
+    const text = [
+      item.twOrCn === 'tw' ? '物品種類: 地圖碎片' : '物品类别: 地图碎片',
+      '稀 有 度: 普通',
+      item.name,
+      '--------',
+      item.desc
+    ].join('\n')
+    const resolved = dict.resolve(text, { normalizeStatSigns: true, catalog, allowUnresolvedModifiers: true })
+    assert.equal(resolved.unresolvedModifierLines, undefined, `${item.label} 不应产生 unresolvedModifierLines`)
+    const parsedAfter = parseItemInfo(resolved.text)
+    assert.deepEqual(parsedAfter.explicitMods, [], `${item.label} 还原后不应有残留 explicitMods`)
+    if (!item.label.includes('Divine Vessel')) {
+      const parsedDirect = parseItemInfo(text)
+      assert.deepEqual(parsedDirect.explicitMods, [], `${item.label} 直接 parseItemInfo 不应泄露为 explicitMods`)
+    }
+  }
+})
+
+test('clientstrings 扩展非 ItemDescription/ItemFunction 官方说明条目（阿兹瓦特史记与最后通牒雕刻）可正确过滤', () => {
+  const dict = createLocalizationDictionary(FIXTURE_ENTRIES)
+  const chronicle = [
+    '物品種類: 其它',
+    '稀 有 度: 普通',
+    '阿茲瓦特史記',
+    '--------',
+    '右鍵點擊此物品來檢視阿茲瓦特神廟。',
+    '可以使用於個人地圖裝置以開啟前往現今阿茲瓦特神廟的傳送門。'
+  ].join('\n')
+  const chronicleRes = dict.resolve(chronicle, { normalizeStatSigns: true, catalog, allowUnresolvedModifiers: true })
+  assert.equal(chronicleRes.unresolvedModifierLines, undefined)
+
+  const ultimatum = [
+    '物品種類: 其它',
+    '稀 有 度: 普通',
+    '最後通牒雕刻',
+    '--------',
+    '可以使用於個人地圖裝置以開啟前往試煉大師地盤的傳送門，並完成他的挑戰。挑戰開始時傳送門就會關閉。在檢視你的輿圖時，右鍵點擊此物品以定位其所在。'
+  ].join('\n')
+  const ultimatumRes = dict.resolve(ultimatum, { normalizeStatSigns: true, catalog, allowUnresolvedModifiers: true })
+  assert.equal(ultimatumRes.unresolvedModifierLines, undefined)
+})
+
+test('严格护栏：含“地图装置/Map Device”的真实词缀不被误吞，伪造非官方说明行不放行', () => {
+  const dict = createLocalizationDictionary(FIXTURE_ENTRIES)
+
+  for (const [cls, mod] of [
+    ['Item Class: Map Fragments', 'Map Device has 20% chance not to consume Scarabs'],
+    ['物品種類: 地圖碎片', '地圖裝置有 20% 機率不消耗聖甲蟲'],
+    ['物品类别: 地图碎片', '地图装置有 20% 几率不消耗丝线']
+  ]) {
+    const parsed = parseItemInfo(`${cls}\nRarity: Normal\nSimulacrum\n--------\n${mod}`)
+    assert.ok(parsed.explicitMods.includes(mod), `真实词缀不应被 parser 误滤：${mod}`)
+  }
+
+  const forged = [
+    '物品種類: 地圖碎片',
+    '稀 有 度: 普通',
+    '幻像異界',
+    '--------',
+    '在個人地圖裝置使用此物品開啟魔改秘境時空之門。僅可被使用一次。在檢視你的輿圖時，右鍵點擊此物品以定位其所在。'
+  ].join('\n')
+  const res = dict.resolve(forged, { normalizeStatSigns: true, catalog, allowUnresolvedModifiers: true })
+  assert.deepEqual(res.unresolvedModifierLines, [
+    '在個人地圖裝置使用此物品開啟魔改秘境時空之門。僅可被使用一次。在檢視你的輿圖時，右鍵點擊此物品以定位其所在。'
+  ])
+})
+
+test('云端 analysisRules VM 沙箱打包后与内置引擎一致过滤幻像異界及同家族地图碎片说明行', async () => {
+  const { code } = await bundleAnalysisEngine()
+  const sandbox = loadSandboxedAnalysisEngine({ code })
+  const dict = sandbox.createLocalizationDictionary(FIXTURE_ENTRIES)
+  const twSimulacrum = [
+    '物品種類: 地圖碎片',
+    '稀 有 度: 普通',
+    '幻像異界',
+    '--------',
+    '時空之門: 幻像異界',
+    '區域等級: 75',
+    '--------',
+    '在個人地圖裝置使用此物品開啟譫妄異域時空之門。僅可被使用一次。在檢視你的輿圖時，右鍵點擊此物品以定位其所在。'
+  ].join('\n')
+
+  const resolved = dict.resolve(twSimulacrum, { normalizeStatSigns: true, catalog, allowUnresolvedModifiers: true })
+  assert.equal(resolved.unresolvedModifierLines, undefined)
+  assert.match(resolved.text, /Simulacrum/)
+  assert.doesNotMatch(resolved.text, /譫妄異域/)
+
+  const parsed = sandbox.parseItemInfo(twSimulacrum)
+  assert.deepEqual(parsed.explicitMods, [])
+})
+
+test('真实 ready.json 回归：幻像異界与同家族碎片在真实签名国际服词库下零未匹配', (t) => {
+  const storageRoot = path.join(
+    process.env.APPDATA || path.join(os.homedir(), 'AppData/Roaming'),
+    '流放助手/servers/international/localization'
+  )
+  if (!existsSync(path.join(storageRoot, 'ready.json'))) {
+    t.skip(`本机未安装签名 ready.json（${storageRoot}），跳过真实现场校验`)
+    return
+  }
+  const downloader = new LocalizationDownloader({
+    storageRoot,
+    publicKeyFile: path.resolve('electron/assets/localization-public-key.pem')
+  })
+  const bundle = downloader.load('ready.json')
+  const { service, unmatchedReports } = createIntlService(bundle.entries)
+
+  const twSimulacrum = [
+    '物品種類: 地圖碎片',
+    '稀 有 度: 普通',
+    '幻像異界',
+    '--------',
+    '時空之門: 幻像異界',
+    '區域等級: 75',
+    '--------',
+    '你該如何打倒住在你內心的心魔呢？',
+    '--------',
+    '在個人地圖裝置使用此物品開啟譫妄異域時空之門。僅可被使用一次。在檢視你的輿圖時，右鍵點擊此物品以定位其所在。'
+  ].join('\n')
+
+  const m1 = service.parse(twSimulacrum, { initialSelection: 'none' })
+  assert.equal(m1.identity.type, 'Simulacrum')
+  assert.equal(
+    m1.unknownStats.some((s) => /地圖裝置|Map Device|譫妄異域|Delirium|定位其所在/.test(`${s.text} ${s.displayText || ''}`)),
+    false
+  )
+
+  const twCursedPoppet = [
+    '物品種類: 地圖碎片',
+    '稀 有 度: 普通',
+    '詛咒魔偶',
+    '--------',
+    '在個人地圖裝置使用此物品以開啟通往特內布里亞的傳送門。只能使用一次。查看輿圖時，右鍵點擊此物品即可定位其位置。'
+  ].join('\n')
+  const m2 = service.parse(twCursedPoppet, { initialSelection: 'none' })
+  assert.equal(m2.identity.type, 'Cursed Poppet')
+  assert.deepEqual(m2.unknownStats, [])
+
+  assert.deepEqual(unmatchedReports, [])
+})
