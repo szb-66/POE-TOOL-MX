@@ -4,7 +4,8 @@ import {
   getCnMapAffixEquivalentTerms
 } from './mapAffixCnAliases.js'
 
-const VARIABLE_NUMBER = /[+-]?\(?[+-]?\d+(?:\.\d+)?(?:\s*[—–-]\s*[+-]?\d+(?:\.\d+)?)?\)?%?/g
+const VARIABLE_NUMBER = /[+-]?\(?[+-]?\d+(?:\.\d+)?(?:\s*[—–-]\s*[+-]?\d+(?:\.\d+)?)?\)?/g
+const UNSIGNED_HASH_RE = /(?<![+-])#/g
 
 function normalizeText(value) {
   return String(value ?? '').replace(/\s+/g, ' ').trim()
@@ -14,10 +15,30 @@ function shapeText(value) {
   return normalizeText(value)
     .replace(/\(-([\d.]+)[—–-]-([\d.]+)\)/g, '-($1—$2)')
     .replace(VARIABLE_NUMBER, '#')
+    .replace(/[+-]#/g, '#')
 }
 
 function isTemplateOrNumberless(text) {
   return text.includes('#') || !/\d/.test(text)
+}
+
+function expandUnsignedHashSigns(term) {
+  if (typeof term !== 'string' || !term.includes('#')) return []
+  const matches = [...term.matchAll(UNSIGNED_HASH_RE)]
+  if (!matches.length || matches.length > 2) return []
+  let variants = ['']
+  let lastIndex = 0
+  for (const match of matches) {
+    const prefix = term.slice(lastIndex, match.index)
+    const next = []
+    for (const base of variants) {
+      next.push(`${base}${prefix}#`, `${base}${prefix}+#`, `${base}${prefix}-#`)
+    }
+    variants = next
+    lastIndex = match.index + 1
+  }
+  const tail = term.slice(lastIndex)
+  return variants.map(variant => `${variant}${tail}`).filter(variant => variant !== term)
 }
 
 function buildKindIndex(rows) {
@@ -31,15 +52,21 @@ function buildKindIndex(rows) {
     if (!lookup.has(exactKey)) lookup.set(exactKey, id)
   }
 
-  const registerTemplate = (text, id) => {
+  const registerShapeOnly = (text, id) => {
     const cleaned = normalizeText(text)
     if (!cleaned) return
-    registerExact(cleaned, id)
     const shaped = shapeText(cleaned)
     if (shaped && shaped !== '#') {
       const shapeKey = `shape:${shaped.toLocaleLowerCase('zh-CN')}`
       if (!lookup.has(shapeKey)) lookup.set(shapeKey, id)
     }
+  }
+
+  const registerTemplate = (text, id) => {
+    const cleaned = normalizeText(text)
+    if (!cleaned) return
+    registerExact(cleaned, id)
+    registerShapeOnly(cleaned, id)
   }
 
   for (const row of rows) {
@@ -52,8 +79,17 @@ function buildKindIndex(rows) {
     for (const alias of expandCnMapAffixAliasesForTerm(row.cn)) {
       registerTemplate(alias, row.id)
     }
+    registerShapeOnly(row.cnExample, row.id)
+    registerShapeOnly(row.cnUberExample, row.id)
+    for (const variant of row.cnVariants || []) {
+      registerShapeOnly(variant, row.id)
+    }
     registerTemplate(row.en, row.id)
     registerTemplate(row.enPattern, row.id)
+    registerShapeOnly(row.enUberExample, row.id)
+    for (const variant of row.enVariants || []) {
+      registerShapeOnly(variant, row.id)
+    }
   }
 
   return { byId, lookup }
@@ -119,12 +155,13 @@ export function translateMapAffixList(terms, targetKind = 'atlas', targetLanguag
 export function expandMapAffixTermForMatching(term, targetKind = 'atlas') {
   if (!term) return []
   const cnAliases = expandCnMapAffixAliasesForTerm(term)
+  const signedVariants = expandUnsignedHashSigns(term)
   const index = getIndex(targetKind)
-  if (!index) return [...new Set([term, ...cnAliases].filter(Boolean))]
+  if (!index) return [...new Set([term, ...cnAliases, ...signedVariants].filter(Boolean))]
   const canonicalId = findCanonicalMapAffixId(term, targetKind)
-  if (!canonicalId) return [...new Set([term, ...cnAliases].filter(Boolean))]
+  if (!canonicalId) return [...new Set([term, ...cnAliases, ...signedVariants].filter(Boolean))]
   const row = index.byId.get(canonicalId)
-  if (!row) return [...new Set([term, ...cnAliases].filter(Boolean))]
+  if (!row) return [...new Set([term, ...cnAliases, ...signedVariants].filter(Boolean))]
   const rowCnAliases = expandCnMapAffixAliasesForTerm(row.cn)
-  return [...new Set([term, row.cn, ...cnAliases, ...rowCnAliases, row.enPattern, row.en].filter(Boolean))]
+  return [...new Set([term, row.cn, ...cnAliases, ...rowCnAliases, row.enPattern, row.en, ...signedVariants].filter(Boolean))]
 }

@@ -64,15 +64,24 @@ function shapeMapLine(value) {
   return String(value ?? '')
     .replace(/\s+/g, ' ')
     .trim()
-    .replace(/\(-([\d.]+)[—–-]-([\d.]+)\)/g, '-($1—$2)')
-    .replace(/(\d+(?:\.\d+)?)\(\d+(?:\.\d+)?\s*[—–-]\s*\d+(?:\.\d+)?\)/g, '$1')
+    .replace(/([+-]?\d+(?:\.\d+)?)\([+-]?\d+(?:\.\d+)?\s*[—–-]\s*[+-]?\d+(?:\.\d+)?\)/g, '$1')
+    .replace(/\(-(\d+(?:\.\d+)?)\s*[—–-]\s*-(\d+(?:\.\d+)?)\)/g, '-#')
+    .replace(/\(\+(\d+(?:\.\d+)?)\s*[—–-]\s*\+(\d+(?:\.\d+)?)\)/g, '+#')
     .replace(/\(?\d+(?:\.\d+)?(?:\s*[—–-]\s*\d+(?:\.\d+)?)?\)?/g, '#')
 }
 
 function matchMapLine(line, term) {
   if (!term) return false
   if (!term.includes('#')) return line.includes(term)
-  return shapeMapLine(line) === shapeMapLine(term)
+  const lineShape = shapeMapLine(line)
+  const termShape = shapeMapLine(term)
+  if (lineShape === termShape) return true
+  if (!/(?<![+-])#/.test(termShape)) return false
+  const regexSource = termShape
+    .split(/([+-]?#)/g)
+    .map((part) => (part === '#' ? '[+-]?#' : part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')))
+    .join('')
+  return new RegExp(`^${regexSource}$`, 'u').test(lineShape)
 }
 
 function expandTermWithAliases(term, kind, termAliases = null) {

@@ -2908,15 +2908,40 @@ def map_term_matches(mod, term, aliases=None, _regex_cache={}):
         return term in mod
     if not _regex_cache:
         import re
-        _regex_cache["range"] = re.compile(r'(\d+(?:\.\d+)?)\(\d+(?:\.\d+)?\s*[—–-]\s*\d+(?:\.\d+)?\)')
+        _regex_cache["range"] = re.compile(r'([+-]?\d+(?:\.\d+)?)\([+-]?\d+(?:\.\d+)?\s*[—–-]\s*[+-]?\d+(?:\.\d+)?\)')
+        _regex_cache["neg_range"] = re.compile(r'\(-(\d+(?:\.\d+)?)\s*[—–-]\s*-(\d+(?:\.\d+)?)\)')
+        _regex_cache["pos_range"] = re.compile(r'\(\+(\d+(?:\.\d+)?)\s*[—–-]\s*\+(\d+(?:\.\d+)?)\)')
         _regex_cache["num"] = re.compile(r'\(?\d+(?:\.\d+)?(?:\s*[—–-]\s*\d+(?:\.\d+)?)?\)?')
+        _regex_cache["unsigned_hash"] = re.compile(r'(?<![+-])#')
+        _regex_cache["token_split"] = re.compile(r'([+-]?#)')
+        _regex_cache["term_regex"] = {}
     range_re = _regex_cache["range"]
+    neg_range_re = _regex_cache["neg_range"]
+    pos_range_re = _regex_cache["pos_range"]
     num_re = _regex_cache["num"]
     def shape(value):
         value = ' '.join(str(value).split())
         value = range_re.sub(r'\1', value)
+        value = neg_range_re.sub('-#', value)
+        value = pos_range_re.sub('+#', value)
         return num_re.sub('#', value)
-    return shape(mod) == shape(term)
+    mod_shape = shape(mod)
+    term_shape = shape(term)
+    if mod_shape == term_shape:
+        return True
+    if not _regex_cache["unsigned_hash"].search(term_shape):
+        return False
+    term_regex_cache = _regex_cache["term_regex"]
+    compiled = term_regex_cache.get(term_shape)
+    if compiled is None:
+        import re
+        parts = _regex_cache["token_split"].split(term_shape)
+        pattern = ''.join('[+-]?#' if part == '#' else re.escape(part) for part in parts)
+        compiled = re.compile(f'^{pattern}$')
+        if len(term_regex_cache) >= 512:
+            term_regex_cache.clear()
+        term_regex_cache[term_shape] = compiled
+    return bool(compiled.match(mod_shape))
 
 def expanded_map_terms(term):
     if not term:

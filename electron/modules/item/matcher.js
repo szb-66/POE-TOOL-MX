@@ -39,13 +39,26 @@ function effectPatternRegex(pattern) {
   return new RegExp(`^${source}$`, 'u')
 }
 
+function shapeMapTermValue(value) {
+  return cleanEffectText(value)
+    .replace(/([+-]?\d+(?:\.\d+)?)\([+-]?\d+(?:\.\d+)?\s*[—–-]\s*[+-]?\d+(?:\.\d+)?\)/g, '$1')
+    .replace(/\(-(\d+(?:\.\d+)?)\s*[—–-]\s*-(\d+(?:\.\d+)?)\)/g, '-#')
+    .replace(/\(\+(\d+(?:\.\d+)?)\s*[—–-]\s*\+(\d+(?:\.\d+)?)\)/g, '+#')
+    .replace(/\(?\d+(?:\.\d+)?(?:\s*[—–-]\s*\d+(?:\.\d+)?)?\)?/g, '#')
+}
+
 export function matchMapTerm(mod, term) {
   if (!term) return false
   if (!term.includes('#')) return mod.includes(term)
-  const shape = value => cleanEffectText(value)
-    .replace(/(\d+(?:\.\d+)?)\(\d+(?:\.\d+)?\s*[—–-]\s*\d+(?:\.\d+)?\)/g, '$1')
-    .replace(/\(?\d+(?:\.\d+)?(?:\s*[—–-]\s*\d+(?:\.\d+)?)?\)?/g, '#')
-  return shape(mod) === shape(term)
+  const modShape = shapeMapTermValue(mod)
+  const termShape = shapeMapTermValue(term)
+  if (modShape === termShape) return true
+  if (!/(?<![+-])#/.test(termShape)) return false
+  const regexSource = termShape
+    .split(/([+-]?#)/g)
+    .map((part) => (part === '#' ? '[+-]?#' : part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')))
+    .join('')
+  return new RegExp(`^${regexSource}$`, 'u').test(modShape)
 }
 
 function naturalImplicitPattern(text) {
