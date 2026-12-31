@@ -584,9 +584,10 @@ async function handleRelocate() {
 }
 
 async function handleOpenLocalization() {
-  const response = await electronApi.window.openOverlayMainRoute?.('localization')
-  if (response && !response.success) {
-    stopReason.value = response?.error?.message || '无法打开游戏汉化页面'
+  try {
+    await electronApi.window.openOverlayMainRoute?.('localization')
+  } catch {
+    // 跳转失败时不覆盖原有制作/洗图停止报错，保留当前排查上下文
   }
 }
 

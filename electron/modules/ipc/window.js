@@ -106,7 +106,7 @@ export function registerWindowHandlers(window, { windowActivation, windowClose, 
     if (!route) {
       return { success: false, error: { code: 'INVALID_ROUTE', message: '目标页面无效' } }
     }
-    if (rawTarget === 'localization' && server?.id && server.id !== 'international') {
+    if (rawTarget === 'localization' && server?.id !== 'international') {
       return { success: false, error: { code: 'SERVER_FEATURE_UNAVAILABLE', message: '游戏汉化仅适用于国际服客户端' } }
     }
     const mainWindow = getMainWindow()

@@ -27,6 +27,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
   closeOverlayWindow: () => ipcRenderer.invoke('close-overlay-window'),
   armOverlayOutsideClickClose: () => ipcRenderer.invoke('arm-overlay-outside-click-close'),
   disarmOverlayOutsideClickClose: () => ipcRenderer.invoke('disarm-overlay-outside-click-close'),
+  openOverlayMainRoute: (target) => ipcRenderer.invoke(
+    'window-overlay-open-main-route',
+    typeof target === 'string' ? target : (target && typeof target === 'object' ? { ...target } : '')
+  ),
   setIgnoreMouseEvents: (ignore, options) => ipcRenderer.send('set-ignore-mouse-events', ignore, options),
   syncCraftingOverlayInteractiveState: (state) => ipcRenderer.send('crafting-overlay-interactive-state', state),
   moveCraftingOverlay: (drag) => ipcRenderer.send('crafting-overlay-move', drag),

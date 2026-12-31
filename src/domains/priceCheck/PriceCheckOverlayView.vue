@@ -1618,7 +1618,9 @@ const showErrorCardLocalizationHint = computed(() => (
   state.value?.status === 'error' && shouldShowBuiltinLocalizationHint({
     serverId: currentServer.id,
     ownLocalizationApplied: state.value?.ownLocalizationApplied === true,
+    isErrorContext: true,
     failureReason: errorGuide.value.reason,
+    failureStage: state.value?.failureStage || '',
     errorCode: state.value?.error?.code || '',
     hasAffixPatchHint: Boolean(affixPatchHintText.value)
   })
@@ -1629,6 +1631,7 @@ const showTopPatchHintLocalizationTip = computed(() => (
   && shouldShowBuiltinLocalizationHint({
     serverId: currentServer.id,
     ownLocalizationApplied: state.value?.ownLocalizationApplied === true,
+    isErrorContext: false,
     hasAffixPatchHint: true
   })
 ))

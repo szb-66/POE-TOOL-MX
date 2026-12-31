@@ -20,6 +20,7 @@ export const THIRD_PARTY_AFFIX_ERROR_CODES = Object.freeze([
 ])
 
 const THIRD_PARTY_AFFIX_ERROR_CODE_SET = new Set(THIRD_PARTY_AFFIX_ERROR_CODES)
+const PARSE_FAILURE_STAGES = new Set(['parse', 'model', 'resolve'])
 
 function unwrapLocalizationStatus(input) {
   if (!input || typeof input !== 'object') return null
@@ -73,22 +74,73 @@ export function isThirdPartyAffixErrorCode(errorCode) {
 }
 
 /**
- * 统一判定是否应在报错信息下方展示「自带游戏汉化」轻量提示。
+ * 统一判定是否应在报错信息或补丁提示下方展示「自带游戏汉化」轻量提示。
+ *
+ * 当 isErrorContext 为 true（报错卡片上下文）时：
+ * - 明确归因于 affix_patch_suspected 或命中 THIRD_PARTY_AFFIX_ERROR_CODES 时展示；
+ * - 仅当 failureStage 属于 parse/model/resolve 且存在 affixPatchHint 时才借用补丁线索；
+ * - 若为市集查询/限流/网络/鉴权/条件过复杂等非解析报错，绝不在错误卡片误显（由顶部补丁条独立展示）。
  */
 export function shouldShowBuiltinLocalizationHint({
   serverId = '',
   ownLocalizationApplied = null,
   localizationStatus = null,
   failureReason = '',
+  failureStage = '',
   errorCode = '',
-  hasAffixPatchHint = false
+  hasAffixPatchHint = false,
+  isErrorContext = false
 } = {}) {
   if (String(serverId || '').trim().toLowerCase() !== 'international') return false
   if (ownLocalizationApplied === true) return false
   if (localizationStatus != null && isOwnBuiltinLocalizationApplied(localizationStatus)) return false
 
-  if (hasAffixPatchHint === true) return true
   if (String(failureReason || '').trim().toLowerCase() === 'affix_patch_suspected') return true
   if (isThirdPartyAffixErrorCode(errorCode)) return true
+
+  if (hasAffixPatchHint === true) {
+    if (!isErrorContext) return true
+    const normalizedStage = String(failureStage || '').trim().toLowerCase()
+    return PARSE_FAILURE_STAGES.has(normalizedStage)
+  }
   return false
+}
+
+/**
+ * 主窗口查价页（PriceCheckView）轻量提示判定：
+ * 以当前 store.failure / store.error 为准，仅当 overlayState 处于 error 态且与当前报错同源时，
+ * 才读取 overlayState 的 failureReason / failureStage / affixPatchHint，避免陈旧 overlayState 污染新报错。
+ */
+export function shouldShowPriceCheckViewLocalizationHint({
+  serverId = '',
+  localizationStatus = null,
+  error = '',
+  failure = null,
+  overlayState = null
+} = {}) {
+  const currentErrorCode = String(failure?.failureCode || failure?.code || '').trim()
+  const currentErrorMessage = String(failure?.message || error || '').trim()
+  if (!currentErrorCode && !currentErrorMessage) return false
+
+  const overlayErrorCode = String(overlayState?.error?.code || '').trim()
+  const overlayErrorMessage = String(overlayState?.error?.message || '').trim()
+  const overlayMatchesCurrentFailure = Boolean(
+    overlayState?.status === 'error'
+    && (
+      (currentErrorCode && overlayErrorCode && currentErrorCode.toUpperCase() === overlayErrorCode.toUpperCase())
+      || (!currentErrorCode && currentErrorMessage && overlayErrorMessage && currentErrorMessage === overlayErrorMessage)
+    )
+    && (!currentErrorMessage || !overlayErrorMessage || currentErrorMessage === overlayErrorMessage)
+  )
+
+  return shouldShowBuiltinLocalizationHint({
+    serverId,
+    localizationStatus,
+    isErrorContext: true,
+    errorCode: currentErrorCode || (overlayMatchesCurrentFailure ? overlayErrorCode : ''),
+    failureReason: overlayMatchesCurrentFailure ? (overlayState?.failureReason || '') : '',
+    failureStage: overlayMatchesCurrentFailure ? (overlayState?.failureStage || '') : '',
+    hasAffixPatchHint: overlayMatchesCurrentFailure
+      && Boolean(overlayState?.affixPatchHint?.message || overlayState?.model?.affixPatchHint?.message)
+  })
 }

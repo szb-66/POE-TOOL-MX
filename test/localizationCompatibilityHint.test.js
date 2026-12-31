@@ -14,7 +14,8 @@ import {
   BUILTIN_LOCALIZATION_LINK_LABEL,
   isOwnBuiltinLocalizationApplied,
   isThirdPartyAffixErrorCode,
-  shouldShowBuiltinLocalizationHint
+  shouldShowBuiltinLocalizationHint,
+  shouldShowPriceCheckViewLocalizationHint
 } from '../shared/localizationCompatibilityHint.js'
 import { PriceCheckService } from '../electron/modules/priceCheck/service.js'
 import { loadTradeCatalog } from '../electron/modules/priceCheck/catalog.js'
@@ -367,6 +368,146 @@ test('price-check-open-main-route 与 window-overlay-open-main-route 严格白�
   const cnWinDenied = await cnWin.handler(cnWin.overlayEvent, 'localization')
   assert.equal(cnWinDenied.success, false)
   assert.equal(cnWinDenied.error.code, 'SERVER_FEATURE_UNAVAILABLE')
+
+  // P0 回归：server 未传入时同样严格拒绝 localization 路由，避免默认放行
+  const missingServerWin = createWinHarness(undefined)
+  const missingServerDenied = await missingServerWin.handler(missingServerWin.overlayEvent, 'localization')
+  assert.equal(missingServerDenied.success, false)
+  assert.equal(missingServerDenied.error.code, 'SERVER_FEATURE_UNAVAILABLE')
+
+  // P0 回归：真实执行 electron/overlayPreload.cjs，核验制作/洗图浮窗暴露 openOverlayMainRoute 并正确转发 IPC
+  const overlayPreloadSrc = readRepo('electron/overlayPreload.cjs')
+  let exposedName = ''
+  let exposedApi = null
+  const invokeCalls = []
+  const mockElectron = {
+    contextBridge: {
+      exposeInMainWorld: (name, api) => {
+        exposedName = name
+        exposedApi = api
+      }
+    },
+    ipcRenderer: {
+      sendSync: () => ({ id: 'international' }),
+      send: () => {},
+      on: () => {},
+      removeListener: () => {},
+      invoke: async (channel, ...args) => {
+        invokeCalls.push({ channel, args })
+        return { success: true }
+      }
+    }
+  }
+  vm.runInNewContext(`(function(require) { ${overlayPreloadSrc} })`)((id) => {
+    if (id === 'electron') return mockElectron
+    throw new Error(`unexpected require: ${id}`)
+  })
+  assert.equal(exposedName, 'electronAPI')
+  assert.equal(typeof exposedApi?.openOverlayMainRoute, 'function')
+  const preloadRes = await exposedApi.openOverlayMainRoute('localization')
+  assert.equal(preloadRes.success, true)
+  assert.deepEqual(JSON.parse(JSON.stringify(invokeCalls)), [
+    { channel: 'window-overlay-open-main-route', args: ['localization'] }
+  ])
+})
+
+test('P1 回归：错误卡阶段门控与 PriceCheckView 防陈旧 overlayState 污染', () => {
+  // 1) 错误卡片上下文（isErrorContext: true）带 affixPatchHint 时仅允许 parse/model/resolve 阶段触发
+  for (const stage of ['parse', 'model', 'resolve']) {
+    assert.equal(shouldShowBuiltinLocalizationHint({
+      serverId: 'international',
+      ownLocalizationApplied: false,
+      isErrorContext: true,
+      failureStage: stage,
+      failureReason: 'parse_failed',
+      hasAffixPatchHint: true
+    }), true, `解析阶段 ${stage} 带 affixPatchHint 应在错误卡片下展示提示`)
+  }
+  for (const [stage, reason, code] of [
+    ['query', 'unknown', 'RATE_LIMITED'],
+    ['query', 'network_error', 'NETWORK_ERROR'],
+    ['query', 'trade_api_timeout', 'TIMEOUT'],
+    ['query', 'session_expired', 'SESSION_EXPIRED'],
+    ['precondition', 'unauthenticated', 'UNAUTHENTICATED'],
+    ['query', 'query_too_complex', 'QUERY_TOO_COMPLEX']
+  ]) {
+    assert.equal(shouldShowBuiltinLocalizationHint({
+      serverId: 'international',
+      ownLocalizationApplied: false,
+      isErrorContext: true,
+      failureStage: stage,
+      failureReason: reason,
+      errorCode: code,
+      hasAffixPatchHint: true
+    }), false, `非解析阶段报错 ${code}/${reason} 绝不应在错误卡片下误显提示`)
+  }
+
+  // 2) PriceCheckView 存在旧 overlayState 时触发无关报错（NO_LEAGUE / PRICE_CHECK_DISABLED / updateSetting）不误显
+  const staleAffixOverlay = {
+    status: 'error',
+    failureReason: 'affix_patch_suspected',
+    failureStage: 'parse',
+    error: { code: 'INVALID_REQUEST', message: '中文物品身份未匹配国际服交易目录' },
+    affixPatchHint: { message: '检测到未适配的词缀格式修改' }
+  }
+  const notAppliedLoc = { supported: true, mode: null, mappingState: 'none', thirdPartyPatchSignals: [] }
+
+  assert.equal(shouldShowPriceCheckViewLocalizationHint({
+    serverId: 'international',
+    localizationStatus: notAppliedLoc,
+    error: '请选择国际服赛季',
+    failure: { failureCode: 'NO_LEAGUE', message: '请选择国际服赛季' },
+    overlayState: staleAffixOverlay
+  }), false)
+
+  assert.equal(shouldShowPriceCheckViewLocalizationHint({
+    serverId: 'international',
+    localizationStatus: notAppliedLoc,
+    error: '查价器尚未启用',
+    failure: { failureCode: 'PRICE_CHECK_DISABLED', message: '查价器尚未启用' },
+    overlayState: staleAffixOverlay
+  }), false)
+
+  assert.equal(shouldShowPriceCheckViewLocalizationHint({
+    serverId: 'international',
+    localizationStatus: notAppliedLoc,
+    error: '查价设置同步失败',
+    failure: { failureCode: '', message: '查价设置同步失败' },
+    overlayState: staleAffixOverlay
+  }), false)
+
+  // 同源 parse 阶段报错（与 overlayState 匹配）-> 精准展示
+  assert.equal(shouldShowPriceCheckViewLocalizationHint({
+    serverId: 'international',
+    localizationStatus: notAppliedLoc,
+    error: '中文物品身份未匹配国际服交易目录',
+    failure: { failureCode: 'INVALID_REQUEST', message: '中文物品身份未匹配国际服交易目录' },
+    overlayState: staleAffixOverlay
+  }), true)
+
+  // 同源 query 阶段限流报错（即使 overlayState 带 affixPatchHint）-> 不误显
+  assert.equal(shouldShowPriceCheckViewLocalizationHint({
+    serverId: 'international',
+    localizationStatus: notAppliedLoc,
+    error: '官方接口限制请求频率',
+    failure: { failureCode: 'RATE_LIMITED', message: '官方接口限制请求频率' },
+    overlayState: {
+      status: 'error',
+      failureReason: 'unknown',
+      failureStage: 'query',
+      error: { code: 'RATE_LIMITED', message: '官方接口限制请求频率' },
+      affixPatchHint: { message: '检测到词缀存在未适配标记' }
+    }
+  }), false)
+
+  // 直接 LOCALIZATION_UNRESOLVED 报错（不依赖 overlayState）-> 精准展示
+  assert.equal(shouldShowPriceCheckViewLocalizationHint({
+    serverId: 'international',
+    localizationStatus: notAppliedLoc,
+    error: '有 1 行中文未匹配当前汉化资源',
+    failure: { failureCode: 'LOCALIZATION_UNRESOLVED', message: '有 1 行中文未匹配当前汉化资源' },
+    overlayState: null
+  }), true)
 })
 
 test('SSR 渲染验证：PriceCheckOverlayView 与 OverlayFailureBanner 轻量提示展示边界与不重复渲染', async () => {
@@ -442,10 +583,39 @@ test('SSR 渲染验证：PriceCheckOverlayView 与 OverlayFailureBanner 轻量�
       const $netErr = await renderPriceOverlay({
         status: 'error',
         failureReason: 'network_error',
+        failureStage: 'query',
         ownLocalizationApplied: false,
         error: { code: 'NETWORK_ERROR', message: '无法连接市集' }
       })
       assert.equal($netErr('.builtin-localization-hint').length, 0)
+
+      // 5b) P1 回归：携带 affixPatchHint 但市集查询报 RATE_LIMITED / network_error / trade_api_timeout -> 错误卡不显示，仅顶部补丁条显示
+      for (const queryErr of [
+        { failureReason: 'unknown', failureStage: 'query', error: { code: 'RATE_LIMITED', message: '请求过频', details: { retryAfter: 30 } } },
+        { failureReason: 'network_error', failureStage: 'query', error: { code: 'NETWORK_ERROR', message: '无法连接市集' } },
+        { failureReason: 'trade_api_timeout', failureStage: 'query', error: { code: 'TIMEOUT', message: '请求超时' } }
+      ]) {
+        const $queryErrWithPatch = await renderPriceOverlay({
+          status: 'error',
+          ownLocalizationApplied: false,
+          affixPatchHint: { message: '检测到词缀存在未适配标记或格式修改' },
+          ...queryErr
+        })
+        assert.equal($queryErrWithPatch('.error-state-card .builtin-localization-hint').length, 0, `${queryErr.error.code} 查询报错时错误卡不应显示自带汉化提示`)
+        assert.equal($queryErrWithPatch('.affix-patch-hint .builtin-localization-hint').length, 1, `${queryErr.error.code} 查询报错时应由顶部补丁提示条独立展示`)
+      }
+
+      // 5c) P1 回归：携带 affixPatchHint 且解析阶段（parse）报错 -> 仅错误卡显示，顶部条不重复
+      const $parseStageWithPatch = await renderPriceOverlay({
+        status: 'error',
+        failureReason: 'parse_failed',
+        failureStage: 'parse',
+        ownLocalizationApplied: false,
+        affixPatchHint: { message: '检测到物品或底材名称存在未适配修改' },
+        error: { code: 'INVALID_REQUEST', message: '中文物品身份未匹配国际服交易目录' }
+      })
+      assert.equal($parseStageWithPatch('.error-state-card .builtin-localization-hint').length, 1)
+      assert.equal($parseStageWithPatch('.affix-patch-hint .builtin-localization-hint').length, 0)
 
       // 6) 国服 -> 绝不渲染轻提示
       currentServer.id = 'cn'
@@ -500,6 +670,9 @@ test('源码契约校验：OverlayView/python IPC/MapMechanicRollerTab 完整透
   assert.match(overlayView, /stopErrorCode/)
   assert.match(overlayView, /ownLocalizationApplied/)
   assert.match(overlayView, /openOverlayMainRoute\?\.\('localization'\)/)
+  const openLocFnMatch = overlayView.match(/async function handleOpenLocalization\(\)\s*\{[\s\S]*?\n\}/)
+  assert.ok(openLocFnMatch, 'OverlayView 应定义 handleOpenLocalization')
+  assert.doesNotMatch(openLocFnMatch[0], /stopReason\.value\s*=/)
 
   const mechanicTab = readRepo('src/domains/combat/MapMechanicRollerTab.vue')
   assert.match(mechanicTab, /showAffixPatchLocalizationHint/)

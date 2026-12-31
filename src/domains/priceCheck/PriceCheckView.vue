@@ -255,7 +255,7 @@ import { OVERLAY_FONT_SCALE_PRESETS } from '../../../shared/overlayFontScale.js'
 import {
   BUILTIN_LOCALIZATION_HINT_TEXT,
   BUILTIN_LOCALIZATION_LINK_LABEL,
-  shouldShowBuiltinLocalizationHint
+  shouldShowPriceCheckViewLocalizationHint
 } from '../../../shared/localizationCompatibilityHint.js'
 import { useGameLanguage } from '@/utils/gameLanguageState'
 import { CRAFTING_TOPICS, moduleHelpTopicsById } from '@/domains/help/helpContent.js'
@@ -279,12 +279,12 @@ const { localizationStatus } = useGameLanguage()
 const errorLogVisible = ref(false)
 const statusReadError = ref('')
 
-const showPriceCheckLocalizationHint = computed(() => shouldShowBuiltinLocalizationHint({
+const showPriceCheckLocalizationHint = computed(() => shouldShowPriceCheckViewLocalizationHint({
   serverId: currentServer.id,
   localizationStatus: localizationStatus.value,
-  failureReason: store.overlayState?.failureReason || '',
-  errorCode: store.failure?.failureCode || store.failure?.code || store.overlayState?.error?.code || '',
-  hasAffixPatchHint: Boolean(store.overlayState?.affixPatchHint?.message || store.overlayState?.model?.affixPatchHint?.message)
+  error: store.error,
+  failure: store.failure,
+  overlayState: store.overlayState
 }))
 
 const authText = computed(() => account.status.authenticated ? account.status.accountName : '未登录')
