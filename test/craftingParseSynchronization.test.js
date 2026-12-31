@@ -4088,3 +4088,151 @@ print(json.dumps({
   assert.equal(result.probeLockedCounts.alchemy, 50, '剪贴板锁死探针绝不得清零通货库存')
   assert.equal(result.probeLockedAnomalies, 0, '通货探测模式不得污染自适应异常计数')
 })
+
+test('Item 806 回归：ITEM_PARSE_INCOMPLETE 重试执行退避与 force_hover 回位唤醒，且移鼠回位失败绝不原地误读通货', () => {
+  const result = runPython(`
+import json
+import crafting_template as mod
+
+orig = {k: getattr(mod, k) for k in (
+    "move_mouse", "read_clipboard_to_file", "wait_for_parse_result",
+    "get_cursor_pos_windows_api", "_probe_and_clear_stuck_currency_cursor",
+)}
+orig_sleep = mod.time.sleep
+
+def reset_state():
+    mod.crafting_options["affix"]["enabled"] = True
+    mod.crafting_options["eldritch"]["enabled"] = False
+    mod.is_running = True
+    mod.fatal_error_reason = None
+    mod.use_windows_api = True
+    mod.item_position = {"x": 500, "y": 600}
+    mod.last_applied_currency_pos = {"x": 120, "y": 220, "currency": "alteration"}
+    mod._last_clipboard_failure_info = None
+    mod._clipboard_copy_min_timeout_seconds = None
+    mod._clipboard_copy_had_retry = False
+
+try:
+    # 1. attempt=0 误读通货（ITEM_PARSE_INCOMPLETE）-> attempt=1 退避 + force_hover 回位目标装备并成功恢复，且不误触发通货格探活
+    reset_state()
+    sleeps_1 = []
+    moves_1 = []
+    probes_1 = []
+    cursor_1 = [500, 600]
+    hover_refreshed = {"ok": False}
+    mod.time.sleep = lambda s: sleeps_1.append(round(float(s), 4))
+    mod.get_cursor_pos_windows_api = lambda: tuple(cursor_1)
+    mod._probe_and_clear_stuck_currency_cursor = lambda pos: (probes_1.append(pos), "cursor-clean")[1]
+    def fake_move_1(x, y, force_hover=False):
+        moves_1.append((int(x), int(y), bool(force_hover)))
+        cursor_1[0], cursor_1[1] = int(x), int(y)
+        if force_hover and (int(x), int(y)) == (500, 600):
+            hover_refreshed["ok"] = True
+        return True
+    mod.move_mouse = fake_move_1
+    copy_calls_1 = []
+    def fake_copy_1(allow_unchanged_text=False, verify_freshness=False):
+        copy_calls_1.append({"allowUnchanged": bool(allow_unchanged_text), "refreshed": hover_refreshed["ok"]})
+        return len(copy_calls_1)
+    mod.read_clipboard_to_file = fake_copy_1
+    mod.wait_for_parse_result = lambda req_id=None: (
+        {"category": "戒指", "rarity": "魔法", "affixMatch": True}
+        if hover_refreshed["ok"]
+        else {"category": "可堆叠通货", "rarity": "通货"}
+    )
+    recovered_1 = mod.read_current_item()
+
+    # 2. 持续 4 次均读到非装备/通货文本 -> 必须做 3 次退避与 force_hover，并最终准确返回 ITEM_PARSE_INCOMPLETE（不误判 unchanged）
+    reset_state()
+    sleeps_2 = []
+    moves_2 = []
+    mod.time.sleep = lambda s: sleeps_2.append(round(float(s), 4))
+    mod.get_cursor_pos_windows_api = lambda: (500, 600)
+    mod.move_mouse = lambda x, y, force_hover=False: (moves_2.append((int(x), int(y), bool(force_hover))), True)[1]
+    mod.read_clipboard_to_file = lambda **_kw: 1
+    mod.wait_for_parse_result = lambda _req_id=None: {"category": "可堆叠通货", "rarity": "通货"}
+    failed_2 = mod.read_current_item()
+
+    # 3. attempt=2 探活通货格后若回位目标格 move_mouse 失败 -> 跳过在通货格原地 Ctrl+C，在 attempt=3 重新移回后恢复
+    reset_state()
+    sleeps_3 = []
+    cursor_3 = [500, 600]
+    copy_positions_3 = []
+    move_step_3 = {"n": 0}
+    mod.time.sleep = lambda s: sleeps_3.append(round(float(s), 4))
+    mod.get_cursor_pos_windows_api = lambda: tuple(cursor_3)
+    def fake_probe_3(pos):
+        cursor_3[0], cursor_3[1] = int(pos["x"]), int(pos["y"])
+        return "cursor-clean"
+    mod._probe_and_clear_stuck_currency_cursor = fake_probe_3
+    def fake_move_3(x, y, force_hover=False):
+        move_step_3["n"] += 1
+        # 第 2 次移鼠即 attempt=2 探活后的回位，故意模拟失败（光标仍停留在通货格 120,220）
+        if move_step_3["n"] == 2:
+            return False
+        cursor_3[0], cursor_3[1] = int(x), int(y)
+        return True
+    mod.move_mouse = fake_move_3
+    def fake_copy_3(**_kw):
+        pos = tuple(cursor_3)
+        copy_positions_3.append(pos)
+        if len(copy_positions_3) <= 2:
+            mod._last_clipboard_failure_info = {"reason": "sequence-unchanged"}
+            return False
+        return len(copy_positions_3)
+    mod.read_clipboard_to_file = fake_copy_3
+    mod.wait_for_parse_result = lambda _req_id=None: (
+        {"category": "戒指", "rarity": "稀有"} if tuple(cursor_3) == (500, 600) else {"category": "可堆叠通货", "rarity": "通货"}
+    )
+    recovered_3 = mod.read_current_item()
+
+    # 4. 光标偏离且移鼠持续失败 -> 精确返回 ITEM_MOVE_FAILED，且全程零 Ctrl+C
+    reset_state()
+    copy_calls_4 = []
+    mod.time.sleep = lambda _s: None
+    mod.get_cursor_pos_windows_api = lambda: (120, 220)
+    mod.move_mouse = lambda *_a, **_kw: False
+    mod.read_clipboard_to_file = lambda **_kw: (copy_calls_4.append(1), 1)[1]
+    failed_4 = mod.read_current_item()
+finally:
+    for k, v in orig.items():
+        setattr(mod, k, v)
+    mod.time.sleep = orig_sleep
+
+print(json.dumps({
+    "recovered1": recovered_1,
+    "sleeps1": sleeps_1,
+    "moves1": moves_1,
+    "probes1": len(probes_1),
+    "copyCalls1": copy_calls_1,
+    "failed2": failed_2,
+    "sleeps2": sleeps_2,
+    "moves2": moves_2,
+    "recovered3": recovered_3,
+    "copyPositions3": copy_positions_3,
+    "failed4": failed_4,
+    "copyCalls4": len(copy_calls_4),
+}, ensure_ascii=False))
+`)
+
+  assert.equal(result.recovered1.rarity, '魔法')
+  assert.equal(result.recovered1.affixMatch, true)
+  assert.deepEqual(result.sleeps1, [0.08], 'ITEM_PARSE_INCOMPLETE 后首次重试应退避 0.08s')
+  assert.deepEqual(result.moves1, [[500, 600, true]], 'ITEM_PARSE_INCOMPLETE 后应以 force_hover=True 回位目标格刷新悬停')
+  assert.equal(result.probes1, 0, '已复制到内容但缺品质时不应误触发通货格探活')
+  assert.equal(result.copyCalls1.length, 2)
+
+  assert.equal(result.failed2.errorCode, 'ITEM_PARSE_INCOMPLETE')
+  assert.deepEqual(result.sleeps2, [0.08, 0.16, 0.26])
+  assert.deepEqual(result.moves2, [[500, 600, true], [500, 600, true], [500, 600, true]])
+
+  assert.equal(result.recovered3.rarity, '稀有')
+  assert.ok(
+    result.copyPositions3.every(([x, y]) => x === 500 && y === 600),
+    `探活后回位失败时绝不得在通货格原地 Ctrl+C，实际复制坐标: ${JSON.stringify(result.copyPositions3)}`
+  )
+  assert.equal(result.copyPositions3.length, 3)
+
+  assert.equal(result.failed4.errorCode, 'ITEM_MOVE_FAILED')
+  assert.equal(result.copyCalls4, 0, '移鼠全部失败时全程不得在错误位置执行 Ctrl+C')
+})

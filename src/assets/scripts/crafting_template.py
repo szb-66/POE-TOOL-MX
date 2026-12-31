@@ -3572,6 +3572,7 @@ def read_current_item(attempts=4, allow_unchanged_text=False, verify_freshness=N
     last_error_code = ""
     last_dispatched = False
     last_copy_failed = False
+    last_parse_incomplete = False
     saw_copy_failure = False
     copied_any = False
     cursor_probe_done = False
@@ -3591,10 +3592,21 @@ def read_current_item(attempts=4, allow_unchanged_text=False, verify_freshness=N
                 if current_pos is not None and (
                     abs(current_pos[0] - target_x) > 2 or abs(current_pos[1] - target_y) > 2
                 ):
-                    _move_mouse_compat(target_x, target_y, force_hover=False)
+                    moved = _move_mouse_compat(target_x, target_y, force_hover=False)
                     if not is_running:
                         return {"error": "循环已停止"}
-        elif last_copy_failed:
+                    if not moved:
+                        last_dispatched = False
+                        last_copy_failed = True
+                        last_parse_incomplete = False
+                        saw_copy_failure = True
+                        last_copy_failure_reason = "move-failed"
+                        last_error = fatal_error_reason or "无法移动到目标物品位置"
+                        last_error_code = ""
+                        if attempt + 1 < total_attempts and is_running:
+                            print(f"[重试] {last_error}，重新复制当前物品（不重复使用通货）")
+                        continue
+        elif last_copy_failed or last_parse_incomplete:
             had_retry = True
             if attempt == 1:
                 retry_backoff = 0.08
@@ -3608,7 +3620,7 @@ def read_current_item(attempts=4, allow_unchanged_text=False, verify_freshness=N
             time.sleep(retry_backoff)
             if not is_running:
                 return {"error": "循环已停止"}
-            if attempt == 2 and not copied_any and not cursor_probe_done:
+            if last_copy_failed and attempt == 2 and not copied_any and not cursor_probe_done:
                 cursor_probe_done = True
                 currency_pos = globals().get("last_applied_currency_pos")
                 if (
@@ -3623,9 +3635,20 @@ def read_current_item(attempts=4, allow_unchanged_text=False, verify_freshness=N
                     if not is_running:
                         return {"error": "循环已停止"}
             if has_valid_target:
-                _move_mouse_compat(target_x, target_y, force_hover=True)
+                moved = _move_mouse_compat(target_x, target_y, force_hover=True)
                 if not is_running:
                     return {"error": "循环已停止"}
+                if not moved:
+                    last_dispatched = False
+                    last_copy_failed = True
+                    last_parse_incomplete = False
+                    saw_copy_failure = True
+                    last_copy_failure_reason = "move-failed"
+                    last_error = fatal_error_reason or "无法移动到目标物品位置"
+                    last_error_code = ""
+                    if attempt + 1 < total_attempts and is_running:
+                        print(f"[重试] {last_error}，重新复制当前物品（不重复使用通货）")
+                    continue
 
         _prev_min_timeout = globals().get("_clipboard_copy_min_timeout_seconds")
         _prev_had_retry = globals().get("_clipboard_copy_had_retry", False)
@@ -3645,6 +3668,7 @@ def read_current_item(attempts=4, allow_unchanged_text=False, verify_freshness=N
         if request_id == "unchanged":
             last_dispatched = False
             last_copy_failed = False
+            last_parse_incomplete = False
             last_error = "剪贴板文本未变化"
             last_error_code = ""
         elif request_id:
@@ -3681,12 +3705,14 @@ def read_current_item(attempts=4, allow_unchanged_text=False, verify_freshness=N
                 return result
             last_error = result.get("error") if isinstance(result, dict) else "无效解析结果"
             last_error_code = str(result.get("errorCode") or "") if isinstance(result, dict) else ""
+            last_parse_incomplete = last_error_code == "ITEM_PARSE_INCOMPLETE"
             if last_error_code.startswith("LOCALIZATION_"):
                 last_error = f"当前物品汉化解析失败：{last_error}"
                 break
         else:
             last_dispatched = False
             last_copy_failed = True
+            last_parse_incomplete = False
             saw_copy_failure = True
             fail_info = globals().get("_last_clipboard_failure_info")
             if isinstance(fail_info, dict) and fail_info.get("reason"):
@@ -3711,7 +3737,10 @@ def read_current_item(attempts=4, allow_unchanged_text=False, verify_freshness=N
         return {"unchanged": True}
 
     if not copied_any and not fatal_error_reason and not last_error_code:
-        if saw_clipboard_locked or last_copy_failure_reason == "clipboard-locked":
+        if last_copy_failure_reason == "move-failed":
+            last_error = "无法移动到目标物品位置，请检查游戏窗口与鼠标状态"
+            last_error_code = "ITEM_MOVE_FAILED"
+        elif saw_clipboard_locked or last_copy_failure_reason == "clipboard-locked":
             last_error = "读取物品信息失败（系统剪贴板持续被其他软件占用，请暂时关闭剪贴板同步/历史工具后重试）"
         elif last_copy_failure_reason == "clipboard-empty":
             last_error = "读取物品信息失败（剪贴板写入为空，请确认鼠标悬停在目标物品上且游戏未卡顿）"
