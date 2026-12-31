@@ -2318,3 +2318,140 @@ test('古灵手套怒火基底与在场条件前缀在国际服简繁、国服�
     assert.deepEqual(matchedStat.values, expectedVal)
   }
 })
+
+test('古灵在场歧义词缀保留完整在场前缀候选且不通过裸目录回退绕过真实 implicit 歧义 (Item 730 P1)', () => {
+  const makeEntry = (kind, table, id, field, en, cn, tw, stats = null) => ({
+    kind,
+    table,
+    id,
+    field,
+    en,
+    cn,
+    tw,
+    sourceHash: createHash('sha256').update(en).digest('hex'),
+    ...(stats ? { stats } : {})
+  })
+  const entries = [
+    makeEntry('dat', 'baseitemtypes', 'Metadata/Items/Armours/Gloves/GlovesStr10', 'Name', 'Titan Gauntlets', '巨人护手', '巨人護手'),
+    makeEntry('stat', 'metadata/statdescriptions/stat_descriptions.csd', 'base_maximum_life', 'variant:0', '{0:+d} to maximum Life', '{0:+d} 最大生命', '{0:+d} 最大生命', {
+      ids: ['base_maximum_life'],
+      variants: [{ condition: '#', handlers: '', placeholders: ['{0:+d}'] }]
+    }),
+    // P1-1: 真实繁中撞车词缀（生命再生率 vs 生命恢复率在繁中同译为「增加 {0}% 生命恢復率」）
+    makeEntry('stat', 'metadata/statdescriptions/stat_descriptions.csd', 'life_regeneration_rate_+%_p1', 'variant:0', '{0}% increased Life Regeneration rate', '生命再生率提高 {0}%', '增加 {0}% 生命恢復率', {
+      ids: ['life_regeneration_rate_+%'],
+      variants: [{ condition: '1|#', handlers: '', placeholders: ['%', '{0}'] }]
+    }),
+    makeEntry('stat', 'metadata/statdescriptions/stat_descriptions.csd', 'life_recovery_rate_+%_p1', 'variant:0', '{0}% increased Life Recovery rate', '生命回复率提高 {0}%', '增加 {0}% 生命恢復率', {
+      ids: ['life_recovery_rate_+%'],
+      variants: [{ condition: '1|#', handlers: '', placeholders: ['%', '{0}'] }]
+    }),
+    // P1-2: 两者都在传奇在场 implicit 目录存在，但裸内层仅前者存在于 explicit 目录
+    makeEntry('stat', 'metadata/statdescriptions/stat_descriptions.csd', 'minion_damage_+%_p1', 'variant:0', 'Minions deal {0}% increased Damage', '在场撞车测试词缀 {0}%', '在場撞車測試詞綴 {0}%', {
+      ids: ['minion_damage_+%'],
+      variants: [{ condition: '1|#', handlers: '', placeholders: ['%', '{0}'] }]
+    }),
+    makeEntry('stat', 'metadata/statdescriptions/stat_descriptions.csd', 'attack_critical_strike_chance_+%_p1', 'variant:0', '{0}% increased Critical Strike Chance for Attacks', '在场撞车测试词缀 {0}%', '在場撞車測試詞綴 {0}%', {
+      ids: ['attack_critical_strike_chance_+%'],
+      variants: [{ condition: '1|#', handlers: '', placeholders: ['%', '{0}'] }]
+    }),
+    makeEntry('dat', 'clientstrings', 'InfluenceStatConditionPresenceUniqueMonster', 'Text', 'While a Unique Enemy is in your Presence, {0}', '有一个传奇怪物出现在你面前：{0}', '在傳奇頭目面前時，{0}'),
+    makeEntry('dat', 'clientstrings', 'InfluenceStatConditionPresenceCelestialBoss', 'Text', 'While a Pinnacle Atlas Boss is in your Presence, {0}', '有一个异界图鉴最终首领出现在你面前：{0}', '在巔峰頭目面前時，{0}')
+  ]
+
+  const resolveStatAmbiguity = (candidates, { type }) => {
+    const matched = []
+    for (const candidate of candidates) {
+      const resolved = resolveCatalogStat(catalog, candidate, type)
+      if (resolved.candidates.length > 0) matched.push({ candidate, ids: resolved.candidates.map((item) => item.id) })
+    }
+    if (matched.length === 1) return matched[0].candidate
+    if (matched.length > 1) {
+      const uniqueIds = new Set(matched.flatMap((item) => item.ids))
+      if (uniqueIds.size === 1) return matched[0].candidate
+    }
+    return null
+  }
+
+  const dict = createLocalizationDictionary(entries)
+  const { service } = createIntlFixture(entries, catalog, 'presence-ambiguity-p1')
+
+  // P1-1: 详细复制（无 (implicit) 尾标）下繁中撞车在场词缀抛出 LOCALIZATION_AMBIGUOUS 时候选全部保留完整在场前缀
+  const twBossPresenceDetailed = [
+    '物品種類: 手套',
+    '稀有度: 稀有',
+    '範例手套',
+    '巨人護手',
+    '--------',
+    '物品等級: 85',
+    '--------',
+    '{ 灼烙總督固定屬性 (低階) }',
+    '在巔峰頭目面前時，增加 10% 生命恢復率',
+    '--------',
+    '+80 最大生命',
+    '--------',
+    '灼烙總督物品'
+  ].join('\n')
+
+  assert.throws(
+    () => dict.resolve(twBossPresenceDetailed, { catalog, normalizeStatSigns: true, resolveStatAmbiguity }),
+    (error) => {
+      assert.equal(error?.code, 'LOCALIZATION_AMBIGUOUS')
+      assert.deepEqual(
+        [...(error.candidates || [])].sort(),
+        [
+          'While a Pinnacle Atlas Boss is in your Presence, 10% increased Life Recovery rate',
+          'While a Pinnacle Atlas Boss is in your Presence, 10% increased Life Regeneration rate'
+        ]
+      )
+      return true
+    }
+  )
+
+  const twParsed = service.parse(twBossPresenceDetailed)
+  assert.equal(twParsed.unknownStats.length, 1)
+  const twCandidateIds = (twParsed.unknownStats[0].candidates || []).map((item) => item.id).sort()
+  assert.deepEqual(twCandidateIds, ['implicit.stat_2761472996', 'implicit.stat_498250787'])
+  assert.equal(twCandidateIds.includes('implicit.stat_44972811'), false)
+  assert.equal(twCandidateIds.includes('implicit.stat_3240073117'), false)
+
+  // P1-2: 两条候选均命中官方传奇在场 implicit 目录时，禁止回退查裸 explicit 目录绕过歧义拦截
+  const cnUniquePresenceCollision = [
+    '物品类别: 手套',
+    '稀 有 度: 稀有',
+    '示例手套',
+    '巨人护手',
+    '--------',
+    '物品等级: 85',
+    '--------',
+    '{ 焚界者基底属性 (次级) }',
+    '有一个传奇怪物出现在你面前：在场撞车测试词缀 15%',
+    '--------',
+    '+80 最大生命',
+    '--------',
+    '焚界者物品'
+  ].join('\n')
+
+  assert.throws(
+    () => dict.resolve(cnUniquePresenceCollision, { catalog, normalizeStatSigns: true, resolveStatAmbiguity }),
+    (error) => {
+      assert.equal(error?.code, 'LOCALIZATION_AMBIGUOUS')
+      assert.deepEqual(
+        [...(error.candidates || [])].sort(),
+        [
+          'While a Unique Enemy is in your Presence, 15% increased Critical Strike Chance for Attacks',
+          'While a Unique Enemy is in your Presence, Minions deal 15% increased Damage'
+        ]
+      )
+      return true
+    }
+  )
+
+  const cnParsed = service.parse(cnUniquePresenceCollision)
+  assert.equal(cnParsed.stats.some((stat) => stat.id === 'implicit.stat_4189960647' || stat.id === 'implicit.stat_3710240762'), false)
+  assert.equal(cnParsed.unknownStats.length, 1)
+  assert.deepEqual(
+    (cnParsed.unknownStats[0].candidates || []).map((item) => item.id).sort(),
+    ['implicit.stat_3710240762', 'implicit.stat_4189960647']
+  )
+})

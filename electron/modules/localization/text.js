@@ -1785,12 +1785,18 @@ export function createLocalizationDictionary(entries = []) {
                     candidates.map(candidate => `${englishPrefix}${candidate}`),
                     { type: lineType }
                   )
-                  if (selected?.startsWith(englishPrefix)) return selected.slice(englishPrefix.length)
-                  return resolveStatAmbiguity(candidates, { type: lineType }) ||
-                    resolveStatAmbiguity(candidates, { type: 'explicit' })
+                  return selected?.startsWith(englishPrefix) ? selected.slice(englishPrefix.length) : null
                 }
               : null
-            const translatedInner = translate(inner, null, null, selectPresenceInner, statScope(lineType), { lines: input, index }, { preferItemStats: true, approximate: true, approximateBudget })
+            let translatedInner
+            try {
+              translatedInner = translate(inner, null, null, selectPresenceInner, statScope(lineType), { lines: input, index }, { preferItemStats: true, approximate: true, approximateBudget })
+            } catch (error) {
+              if (error?.code === 'LOCALIZATION_AMBIGUOUS' && Array.isArray(error.candidates)) {
+                error.candidates = error.candidates.map(candidate => `${englishPrefix}${candidate}`)
+              }
+              throw error
+            }
             if (translatedInner && translatedInner !== inner && !cjk.test(translatedInner)) {
               return `${englishPrefix}${translatedInner}${tail}`
             }
