@@ -15,7 +15,7 @@ import { WINDOW_ACTIVATION_CODES } from '../window/activation.js'
 export const ATLAS_PASSIVES_CHAT_COMMAND = '/atlaspassives'
 export const DEFAULT_POST_ACTIVATE_DELAY_MS = 80
 export const DEFAULT_POST_PASTE_RESTORE_DELAY_MS = 60
-export const DEFAULT_RESPONSE_TIMEOUT_MS = 4500
+export const DEFAULT_RESPONSE_TIMEOUT_MS = 6000
 
 const CHAT_PASTE_OPERATION_ID = 'price.copy-item'
 

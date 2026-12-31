@@ -1860,13 +1860,18 @@ export class PriceCheckService {
             reason: resolved.reason
           })
         }
-        if (typeof this.errorDiagnostics?.recordRuntimeError === 'function') {
+        if (typeof this.errorDiagnostics?.recordRuntimeError === 'function' && error?.telemetryReported !== true) {
           void this.errorDiagnostics.recordRuntimeError({
             moduleKey: 'price_check',
             errorCode: code || 'PRICE_CHECK_FAILED',
             error,
             stage: resolved.stage || stage
           })
+          try {
+            if (error && typeof error === 'object') {
+              error.telemetryReported = true
+            }
+          } catch { /* 冻结的错误对象不影响主流程 */ }
         }
       }
     } catch { /* 匿名错误统计不影响查价主流程 */ }

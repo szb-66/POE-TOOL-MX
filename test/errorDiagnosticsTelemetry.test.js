@@ -5,6 +5,7 @@ import http from 'node:http'
 import os from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
+import vm from 'node:vm'
 
 import {
   ErrorDiagnosticsReporter,
@@ -1711,4 +1712,95 @@ test('Item 733：连字符错误码统一归一化、可纠偏启动配置豁免
   )
   assert.match(pythonIpcSource, /const resolvedStartupErrorCode = runtimeErrorCode \|\| abnormalFailureFields\.failureCode \|\| ''/)
   assert.match(pythonIpcSource, /\.\.\.\(runtimeErrorReported \? \{ telemetryReported: true \} : \{\}\)/)
+})
+
+test('price-check-catalog-retry 网络超时仅上报 1 次，绝不在 catalog 与 ipc:price-check-catalog-retry 重复双报', async () => {
+  const ipcSource = fs.readFileSync(
+    new URL('../electron/modules/ipc/priceCheck.js', import.meta.url),
+    'utf8'
+  )
+
+  const mountPriceCheckIpc = (service, reporter) => {
+    const handlers = new Map()
+    const fakeIpcMain = {
+      on() {},
+      handle(channel, fn) {
+        handlers.set(channel, fn)
+      }
+    }
+    installIpcErrorDiagnostics(fakeIpcMain, () => reporter)
+    const context = vm.createContext({
+      BrowserWindow: { getAllWindows: () => [] },
+      ipcMain: fakeIpcMain,
+      CHAOS_ERROR_CODES,
+      isExpectedHideoutTravelError: () => false,
+      serializeChaosError,
+      PRICE_CHECK_OVERLAY_CLOSE_REASONS: { USER_DISMISS: 'user-dismiss' },
+      reportPriceCheckError: async () => ({ success: false })
+    })
+    vm.runInContext(
+      ipcSource.replace(/^import[\s\S]*?from\s+['"][^'"]+['"]\s*$/gm, '').replace('export function', 'function'),
+      context
+    )
+    context.registerPriceCheckHandlers(service)
+    return handlers
+  }
+
+  // 场景 1：真实 PriceCheckService + ErrorDiagnosticsReporter + installIpcErrorDiagnostics
+  const reporter1 = new ErrorDiagnosticsReporter({
+    appVersion: '2.13.0',
+    runtimeMode: 'packaged',
+    getServerMode: () => 'international',
+    debounceMs: 60_000
+  })
+  const serviceWithDiag = new PriceCheckService({
+    catalog: { items: [{ type: 'Divine Orb' }], stats: [], currencyLabels: {} },
+    auth: { getStatus: () => ({ authenticated: true }) },
+    client: { server: { id: 'international', label: '国际服' }, clearCache() {} },
+    catalogRefresher: async () => { throw new Error('net::ERR_CONNECTION_TIMED_OUT') },
+    errorDiagnostics: reporter1
+  })
+  const handlers1 = mountPriceCheckIpc(serviceWithDiag, reporter1)
+  const retryResult1 = await handlers1.get('price-check-catalog-retry')({})
+  // 等待异步 recordRuntimeError 完成入队
+  await new Promise((r) => setTimeout(r, 20))
+
+  assert.equal(retryResult1.success, false)
+  assert.equal(retryResult1.error.code, CHAOS_ERROR_CODES.NETWORK_ERROR)
+  assert.equal(retryResult1.error.message, 'net::ERR_CONNECTION_TIMED_OUT')
+  assert.equal(retryResult1.telemetryReported, true, 'service.recordFailure 已通过 errorDiagnostics 上报时，IPC 返回必须带 telemetryReported=true')
+  assert.equal(reporter1.runtimeErrorPending.size, 1, '同一次 net::ERR_CONNECTION_TIMED_OUT 必须且只能上报 1 次')
+  const [entry1] = [...reporter1.runtimeErrorPending.values()]
+  assert.equal(entry1.item.moduleKey, 'price_check')
+  assert.equal(entry1.item.stage, 'catalog')
+  assert.equal(entry1.item.hitCount, 1)
+  assert.equal(entry1.item.sampleMessage, 'net::ERR_CONNECTION_TIMED_OUT')
+  reporter1.stop()
+
+  // 场景 2：当 service 未注入 errorDiagnostics 时，外层 installIpcErrorDiagnostics 仍兜底准确上报 1 次（绝不漏报）
+  const reporter2 = new ErrorDiagnosticsReporter({
+    appVersion: '2.13.0',
+    runtimeMode: 'packaged',
+    getServerMode: () => 'international',
+    debounceMs: 60_000
+  })
+  const serviceWithoutDiag = new PriceCheckService({
+    catalog: { items: [{ type: 'Divine Orb' }], stats: [], currencyLabels: {} },
+    auth: { getStatus: () => ({ authenticated: true }) },
+    client: { server: { id: 'international', label: '国际服' }, clearCache() {} },
+    catalogRefresher: async () => { throw new Error('net::ERR_CONNECTION_TIMED_OUT') }
+  })
+  const handlers2 = mountPriceCheckIpc(serviceWithoutDiag, reporter2)
+  const retryResult2 = await handlers2.get('price-check-catalog-retry')({})
+  await new Promise((r) => setTimeout(r, 20))
+
+  assert.equal(retryResult2.success, false)
+  assert.equal(retryResult2.telemetryReported, undefined)
+  assert.equal(reporter2.runtimeErrorPending.size, 1, 'service 未上报时外层 IPC 包装器必须兜底准确上报 1 次')
+  const [entry2] = [...reporter2.runtimeErrorPending.values()]
+  assert.equal(entry2.item.moduleKey, 'price_check')
+  assert.equal(entry2.item.errorCode, 'NETWORK_ERROR')
+  assert.equal(entry2.item.stage, 'ipc:price-check-catalog-retry')
+  assert.equal(entry2.item.hitCount, 1)
+  reporter2.stop()
 })

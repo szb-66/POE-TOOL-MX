@@ -1488,3 +1488,176 @@ test('Pinia Store 边界修复：hasData=false 时手动勾选邀约组/见证�
   store.toggleMavenTargetWitnessed('feared:sirus', true)
   assert.equal(store.plan?.selectedChoices?.[34]?.includes('34.1'), false)
 })
+
+test('国际服三语 /atlaspassives 完整回归：官方英文 Map Completion、官方繁体中文（zh-TW）与第三方繁转简汉化（舆图/释界）', async () => {
+  // 1) 国际服官方英文真实 ClientStrings（Unique Map Completion / Nightmare Map Completion）
+  const officialEnSample = [
+    '2026/12/31 10:55:50 123456 2eb0cd90 [INFO Client 30001] : 144 total Atlas Passive Skill points (144 allocated)',
+    '2026/12/31 10:55:50 123456 2eb0cd90 [INFO Client 30001] : 100/100 points from Atlas Bonus Objectives',
+    '2026/12/31 10:55:50 123456 2eb0cd90 [INFO Client 30001] : 10/10 points from Unique Map Completion',
+    '2026/12/31 10:55:50 123456 2eb0cd90 [INFO Client 30001] : 5/5 points from Nightmare Map Completion',
+    '2026/12/31 10:55:50 123456 2eb0cd90 [INFO Client 30001] : 29/35 points from quests:',
+    '2026/12/31 10:55:50 123456 2eb0cd90 [INFO Client 30001] : (3/3 from The Eater of Worlds)',
+    '2026/12/31 10:55:50 123456 2eb0cd90 [INFO Client 30001] : (3/3 from The Searing Exarch)',
+    '2026/12/31 10:55:50 123456 2eb0cd90 [INFO Client 30001] : (4/4 from The Elder)',
+    "2026/12/31 10:55:50 123456 2eb0cd90 [INFO Client 30001] : (5/5 from Maven's Invitation: The Atlas)",
+    "2026/12/31 10:55:50 123456 2eb0cd90 [INFO Client 30001] : (2/2 from Maven's Invitation: The Formed)",
+    "2026/12/31 10:55:50 123456 2eb0cd90 [INFO Client 30001] : (2/2 from Maven's Invitation: The Twisted)",
+    "2026/12/31 10:55:50 123456 2eb0cd90 [INFO Client 30001] : (2/2 from Maven's Invitation: The Forgotten)",
+    "2026/12/31 10:55:50 123456 2eb0cd90 [INFO Client 30001] : (0/2 from Maven's Invitation: The Remembered)",
+    "2026/12/31 10:55:50 123456 2eb0cd90 [INFO Client 30001] : (0/2 from Maven's Invitation: The Feared)",
+    "2026/12/31 10:55:50 123456 2eb0cd90 [INFO Client 30001] : (0/2 from Maven's Invitation: The Elderslayers)",
+    "2026/12/31 10:55:50 123456 2eb0cd90 [INFO Client 30001] : (2/2 from The Maven's Game)",
+    '2026/12/31 10:55:50 123456 2eb0cd90 [INFO Client 30001] : (6/6 from Threads of the Originator)'
+  ]
+  const parsedEn = parseLatestAtlasPassivesFromLogText(officialEnSample.join('\n'))
+  assert.ok(parsedEn)
+  assert.equal(parsedEn.totalPoints, 144)
+  assert.deepEqual(parsedEn.categories.atlasObjectives, { current: 100, max: 100 })
+  assert.deepEqual(parsedEn.categories.uniqueMaps, { current: 10, max: 10 })
+  assert.deepEqual(parsedEn.categories.nightmareMaps, { current: 5, max: 5 })
+  assert.deepEqual(parsedEn.categories.mavenInvitations, { current: 11, max: 17 })
+  assert.deepEqual(parsedEn.categories.eldritchBosses, { current: 18, max: 18 })
+  assert.deepEqual(parsedEn.completedMavenGroups, ['formed', 'twisted', 'forgotten'])
+
+  // 2) 国际服官方繁体中文（zh-TW）真实 ClientStrings 17 行
+  const officialTwSample = [
+    '2026/12/31 10:55:51 123456 2eb0cd90 [INFO Client 30002] : 140 總輿圖天賦點（139 點已分配）',
+    '2026/12/31 10:55:51 123456 2eb0cd90 [INFO Client 30002] : 100/100 點來自輿圖特殊目標',
+    '2026/12/31 10:55:51 123456 2eb0cd90 [INFO Client 30002] : 10/10 來自完成傳奇地圖的點數',
+    '2026/12/31 10:55:51 123456 2eb0cd90 [INFO Client 30002] : 5/5 來自完成夢魘地圖的點數',
+    '2026/12/31 10:55:51 123456 2eb0cd90 [INFO Client 30002] : 25/35 點來自任務：',
+    '2026/12/31 10:55:51 123456 2eb0cd90 [INFO Client 30002] : (3/3 來自 吞噬天地)',
+    '2026/12/31 10:55:51 123456 2eb0cd90 [INFO Client 30002] : (3/3 來自 灼烙總督)',
+    '2026/12/31 10:55:51 123456 2eb0cd90 [INFO Client 30002] : (4/4 來自 異界尊師)',
+    '2026/12/31 10:55:51 123456 2eb0cd90 [INFO Client 30002] : (5/5 來自 釋界之邀：輿圖)',
+    '2026/12/31 10:55:51 123456 2eb0cd90 [INFO Client 30002] : (2/2 來自 釋界之邀：塑型)',
+    '2026/12/31 10:55:51 123456 2eb0cd90 [INFO Client 30002] : (0/2 來自 釋界之邀：扭曲)',
+    '2026/12/31 10:55:51 123456 2eb0cd90 [INFO Client 30002] : (0/2 來自 釋界之邀：遺忘)',
+    '2026/12/31 10:55:51 123456 2eb0cd90 [INFO Client 30002] : (0/2 來自 釋界之邀：返憶)',
+    '2026/12/31 10:55:51 123456 2eb0cd90 [INFO Client 30002] : (0/2 來自 釋界之邀：恐懼)',
+    '2026/12/31 10:55:51 123456 2eb0cd90 [INFO Client 30002] : (0/2 來自 釋界之邀：尊師殺手)',
+    '2026/12/31 10:55:51 123456 2eb0cd90 [INFO Client 30002] : (2/2 來自 釋界的遊戲)',
+    '2026/12/31 10:55:51 123456 2eb0cd90 [INFO Client 30002] : (6/6 來自 開創者綢帶)'
+  ]
+  const parsedTw = parseLatestAtlasPassivesFromLogText(officialTwSample.join('\n'))
+  assert.ok(parsedTw)
+  assert.equal(parsedTw.totalPoints, 140)
+  assert.equal(parsedTw.allocatedPoints, 139)
+  assert.deepEqual(parsedTw.categories.atlasObjectives, { current: 100, max: 100 })
+  assert.deepEqual(parsedTw.categories.uniqueMaps, { current: 10, max: 10 })
+  assert.deepEqual(parsedTw.categories.nightmareMaps, { current: 5, max: 5 })
+  assert.deepEqual(parsedTw.categories.mavenInvitations, { current: 7, max: 17 })
+  assert.deepEqual(parsedTw.categories.eldritchBosses, { current: 18, max: 18 })
+  assert.deepEqual(parsedTw.completedMavenGroups, ['formed'])
+  assert.deepEqual(parsedTw.incompleteMavenGroups, ['twisted', 'forgotten', 'remembered', 'feared', 'elderslayers'])
+  assert.deepEqual(parsedTw.eldritchQuests, {
+    eater: { current: 3, max: 3 },
+    exarch: { current: 3, max: 3 },
+    elder: { current: 4, max: 4 },
+    mavenGame: { current: 2, max: 2 },
+    originator: { current: 6, max: 6 }
+  })
+
+  // 3) 国际服第三方繁转简汉化（zh-CN 编年史简转：舆图天赋点 / 释界之邀 / 吞噬天地 / 灼烙总督 / 异界尊师 / 开创者绸带）
+  const intlSimplifiedPatchSample = [
+    '2026/12/31 10:55:52 123456 2eb0cd90 [INFO Client 30003] : 146 总舆图天赋点（146 点已分配）',
+    '2026/12/31 10:55:52 123456 2eb0cd90 [INFO Client 30003] : 100/100 点来自舆图特殊目标',
+    '2026/12/31 10:55:52 123456 2eb0cd90 [INFO Client 30003] : 10/10 来自完成传奇地图的点数',
+    '2026/12/31 10:55:52 123456 2eb0cd90 [INFO Client 30003] : 5/5 来自完成梦魇地图的点数',
+    '2026/12/31 10:55:52 123456 2eb0cd90 [INFO Client 30003] : 31/35 点来自任务：',
+    '2026/12/31 10:55:52 123456 2eb0cd90 [INFO Client 30003] : (3/3 来自 吞噬天地)',
+    '2026/12/31 10:55:52 123456 2eb0cd90 [INFO Client 30003] : (3/3 来自 灼烙总督)',
+    '2026/12/31 10:55:52 123456 2eb0cd90 [INFO Client 30003] : (4/4 来自 异界尊师)',
+    '2026/12/31 10:55:52 123456 2eb0cd90 [INFO Client 30003] : (5/5 来自 释界之邀：舆图)',
+    '2026/12/31 10:55:52 123456 2eb0cd90 [INFO Client 30003] : (2/2 来自 释界之邀：塑型)',
+    '2026/12/31 10:55:52 123456 2eb0cd90 [INFO Client 30003] : (2/2 来自 释界之邀：扭曲)',
+    '2026/12/31 10:55:52 123456 2eb0cd90 [INFO Client 30003] : (2/2 来自 释界之邀：遗忘)',
+    '2026/12/31 10:55:52 123456 2eb0cd90 [INFO Client 30003] : (2/2 来自 释界之邀：返忆)',
+    '2026/12/31 10:55:52 123456 2eb0cd90 [INFO Client 30003] : (0/2 来自 释界之邀：恐惧)',
+    '2026/12/31 10:55:52 123456 2eb0cd90 [INFO Client 30003] : (0/2 来自 释界之邀：尊师杀手)',
+    '2026/12/31 10:55:52 123456 2eb0cd90 [INFO Client 30003] : (2/2 来自 释界的游戏)',
+    '2026/12/31 10:55:52 123456 2eb0cd90 [INFO Client 30003] : (6/6 来自 开创者绸带)'
+  ]
+  const parsedIntlZh = parseLatestAtlasPassivesFromLogText(intlSimplifiedPatchSample.join('\n'))
+  assert.ok(parsedIntlZh)
+  assert.equal(parsedIntlZh.totalPoints, 146)
+  assert.deepEqual(parsedIntlZh.categories.mavenInvitations, { current: 13, max: 17 })
+  assert.deepEqual(parsedIntlZh.categories.eldritchBosses, { current: 18, max: 18 })
+  assert.deepEqual(parsedIntlZh.completedMavenGroups, ['formed', 'twisted', 'forgotten', 'remembered'])
+  assert.deepEqual(parsedIntlZh.incompleteMavenGroups, ['feared', 'elderslayers'])
+
+  // 4) 繁体/简转伪造聊天一律拒收
+  assert.equal(
+    parseAtlasPassivesLine('2026/12/31 10:55:52 123456 2eb0cd90 [INFO Client 30003] #BadGuy: 150 總輿圖天賦點（150 點已分配）'),
+    null
+  )
+  assert.equal(
+    parseAtlasPassivesLine('2026/12/31 10:55:52 123456 2eb0cd90 [INFO Client 30003] @From Fake: 150 总舆图天赋点（150 点已分配）'),
+    null
+  )
+
+  // 5) 真实 Client.txt 追加写入 -> ClientLogTailer 轮询 -> ClientEventsService 组装 -> AtlasPassivesRefreshService 实时返回成功
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'atlas-passives-intl-test-'))
+  const logPath = path.join(tmpDir, 'Client.txt')
+  fs.writeFileSync(logPath, '', 'utf8')
+  const eventsService = new ClientEventsService({
+    settings: {
+      async get() { return { version: 1, enabled: true, logPath } },
+      async save(v) { return { version: 1, enabled: true, logPath, ...v } }
+    },
+    selectFile: async () => ''
+  })
+  try {
+    const refreshService = new AtlasPassivesRefreshService({
+      platform: 'win32',
+      clipboard: { readText: () => '', writeText: () => {} },
+      clientEvents: eventsService,
+      pythonPathProvider: () => 'C:\\python.exe',
+      waitImpl: async () => {},
+      postActivateDelayMs: 0,
+      postPasteRestoreDelayMs: 0,
+      responseTimeoutMs: 2500,
+      windowActivation: {
+        async activateGame() { return { success: true, code: 'game-activated' } },
+        async activateMain() { return { success: true, code: 'main-activated' } },
+        gameFailureMessage: () => 'err'
+      },
+      execChatPaste: async () => {
+        setTimeout(() => {
+          fs.appendFileSync(logPath, intlSimplifiedPatchSample.join('\n') + '\n', 'utf8')
+        }, 30)
+        return { ok: true, channel: 'local' }
+      }
+    })
+    const refreshRes = await refreshService.refreshAtlasPassives()
+    assert.equal(refreshRes.ok, true, `国际服繁转简汉化输出应被实时解析并返回成功，不再报 TIMEOUT: ${JSON.stringify(refreshRes)}`)
+    assert.equal(refreshRes.data.totalPoints, 146)
+    assert.deepEqual(refreshRes.data.completedMavenGroups, ['formed', 'twisted', 'forgotten', 'remembered'])
+  } finally {
+    await eventsService.stop(false)
+    fs.rmSync(tmpDir, { recursive: true, force: true })
+  }
+
+  // 6) 获得异界/舆图天赋点三语官方通知解析与伪造拒收
+  assert.deepEqual(
+    parseClientLogLine('2026/12/31 10:56:00 123456 2eb0cd90 [INFO Client 30001] : You have received an Atlas Skill Point.'),
+    { type: 'atlas-passives-awarded', logTime: '2026/12/31 10:56:00', points: 1 }
+  )
+  assert.deepEqual(
+    parseClientLogLine('2026/12/31 10:56:01 123456 2eb0cd90 [INFO Client 30001] : You have received 2 Atlas Skill Points.'),
+    { type: 'atlas-passives-awarded', logTime: '2026/12/31 10:56:01', points: 2 }
+  )
+  assert.deepEqual(
+    parseClientLogLine('2026/12/31 10:56:02 123456 2eb0cd90 [INFO Client 30002] : 你收到 1 點輿圖天賦點。'),
+    { type: 'atlas-passives-awarded', logTime: '2026/12/31 10:56:02', points: 1 }
+  )
+  assert.deepEqual(
+    parseClientLogLine('2026/12/31 10:56:03 123456 2eb0cd90 [INFO Client 30003] : 你收到 2 点舆图天赋点。'),
+    { type: 'atlas-passives-awarded', logTime: '2026/12/31 10:56:03', points: 2 }
+  )
+  assert.equal(
+    parseClientLogLine('2026/12/31 10:56:04 123456 2eb0cd90 [INFO Client 30003] #Troll: 你收到 2 點輿圖天賦點。'),
+    null
+  )
+})

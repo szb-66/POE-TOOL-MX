@@ -60,7 +60,11 @@ export function registerPriceCheckHandlers(
       if (error?.code === CHAOS_ERROR_CODES.SESSION_EXPIRED) {
         await service.auth.expire?.().catch(() => service.clear())
       }
-      return { success: false, error: serializeChaosError(error) }
+      return {
+        success: false,
+        error: serializeChaosError(error),
+        ...(error?.telemetryReported === true ? { telemetryReported: true } : {})
+      }
     }
   }
 

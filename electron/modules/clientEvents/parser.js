@@ -54,10 +54,11 @@ export function parseClientLogLine(line) {
   if (/^[#%@&$]|[:：]/.test(message)) return null
   if (hasSystemColon) {
     const awardMatch =
-      message.match(/^你[获獲]得了\s*(\d+)\s*[点點][异異]界天[赋賦][点點][.!。]?$/) ||
-      message.match(/^You have been awarded\s+(\d+)\s+Atlas Passive Skill points?[.!]?$/i)
+      message.match(/^你(?:收到|已?[获獲]得了?)\s*(\d+)\s*[点點](?:[异異]界|[舆輿][图圖])天[赋賦][点點][.!。]?$/) ||
+      message.match(/^You have (?:been awarded|received)\s+(an?|\d+)\s+Atlas(?:\s+Passive)?\s+Skill\s+points?[.!]?$/i)
     if (awardMatch) {
-      const points = Number(awardMatch[1])
+      const rawPoints = String(awardMatch[1] || '').trim().toLowerCase()
+      const points = rawPoints === 'a' || rawPoints === 'an' ? 1 : Number(rawPoints)
       if (Number.isInteger(points) && points > 0) {
         return { type: 'atlas-passives-awarded', logTime: timestamp, points }
       }

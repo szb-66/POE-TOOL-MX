@@ -26,56 +26,68 @@ export const MAVEN_SPECIAL_GROUP_IDS = Object.freeze([
 
 // 严格匹配系统冒号行：YYYY/MM/DD HH:MM:SS <ms> <hex> [INFO Client <pid>] : <body>
 const SYSTEM_COLON_LINE_RE =
-  /^(\d{4}\/\d{2}\/\d{2} \d{2}:\d{2}:\d{2})\s+\d+\s+[0-9a-fA-F]+\s+\[INFO Client(?:\s+(\d+))?\]\s+:\s+(.+)$/
+  /^(\d{4}\/\d{2}\/\d{2} \d{2}:\d{2}:\d{2})\s+\d+\s+[0-9a-fA-F]+\s+\[INFO Client(?:\s+(\d+))?\]\s+:\s*(.+)$/
 
 // 拒绝任何聊天频道符号或带玩家名冒号前缀（玩家私聊/公会/队伍/世界频道）
 const CHAT_PREFIX_RE = /^[#%@&$]/
 
 // 1. 头部总计行
 // CN 实机：总共 138 个异界天赋点（已配置 138 个）
-const HEADER_CN_RE = /^总共\s*(\d+)\s*个异界天赋点\s*[（(]\s*已(?:配置|分配)\s*(\d+)\s*个\s*[)）]\s*$/
-// EN 兼容：138 total Atlas Passive Skill points (138 allocated)
+const HEADER_CN_RE = /^(?:[总總]共|[总總][计計])\s*(\d+)\s*[个個点點]?(?:[异異]界|[舆輿][图圖])天[赋賦][点點][数數]?\s*[（(]\s*(?:已(?:配置|分配)\s*(\d+)\s*[个個点點]?|(\d+)\s*[个個点點]?\s*已(?:配置|分配))\s*[)）]\s*$/
+// TW 国际服官方繁中 & 第三方简转：138 總輿圖天賦點（138 點已分配） / 138 总舆图天赋点（138 点已分配）
+const HEADER_TW_RE = /^(\d+)\s*[总總](?:[异異]界|[舆輿][图圖])天[赋賦][点點][数數]?\s*[（(]\s*(?:(\d+)\s*[个個点點]?\s*已(?:分配|配置)|已(?:分配|配置)\s*(\d+)\s*[个個点點]?)\s*[)）]\s*$/
+// EN 国际服官方英文：138 total Atlas Passive Skill points (138 allocated)
 const HEADER_EN_RE = /^(\d+)\s+total\s+Atlas\s+Passive\s+Skill\s+points?\s*\(\s*(\d+)\s+allocated\s*\)\s*$/i
 
 // 2. 四项汇总行
 // CN 实机：从异界奖励目标获得的点数：100/100
-const OBJECTIVES_CN_RE = /^从异界(?:奖励|图鉴)目标获得的点数\s*[：:]\s*(\d+)(?:\s*\/\s*(\d+))?\s*$/
+const OBJECTIVES_CN_RE = /^[从從](?:[异異]界|[舆輿][图圖])(?:[奖獎][励勵]|[图圖][鉴鑑]|特殊)目[标標][获獲]得的[点點][数數]\s*[：:]\s*(\d+)(?:\s*\/\s*(\d+))?\s*$/
+// TW 国际服官方繁中 & 简转：100/100 點來自輿圖特殊目標 / 100/100 点来自舆图特殊目标
+const OBJECTIVES_TW_RE = /^(\d+)(?:\s*\/\s*(\d+))?\s*[点點]?[来來]自(?:[异異]界|[舆輿][图圖])(?:特殊|[奖獎][励勵]|[图圖][鉴鑑])目[标標](?:的[点點][数數])?\s*$/
 const OBJECTIVES_EN_RE = /^(?:(\d+)(?:\s*\/\s*(\d+))?\s+points?\s+from\s+Atlas\s+Bonus\s+Objectives|Points?\s+from\s+Atlas\s+Bonus\s+Objectives\s*:\s*(\d+)(?:\s*\/\s*(\d+))?)\s*$/i
 
 // CN 实机：从完成的传奇地图中获得的点数：10/10
-const UNIQUE_MAPS_CN_RE = /^从完成的传奇地图中?获得的点数\s*[：:]\s*(\d+)(?:\s*\/\s*(\d+))?\s*$/
-const UNIQUE_MAPS_EN_RE = /^(?:(\d+)(?:\s*\/\s*(\d+))?\s+points?\s+from\s+(?:completed\s+)?Unique\s+Maps?|Points?\s+from\s+(?:completed\s+)?Unique\s+Maps?\s*:\s*(\d+)(?:\s*\/\s*(\d+))?)\s*$/i
+const UNIQUE_MAPS_CN_RE = /^[从從]完成的[传傳]奇地[图圖]中?[获獲]得的[点點][数數]\s*[：:]\s*(\d+)(?:\s*\/\s*(\d+))?\s*$/
+// TW 国际服官方繁中 & 简转：10/10 來自完成傳奇地圖的點數 / 10/10 来自完成传奇地图的点数
+const UNIQUE_MAPS_TW_RE = /^(\d+)(?:\s*\/\s*(\d+))?\s*[点點]?[来來]自(?:完成)?[传傳]奇地[图圖](?:的[点點][数數])?\s*$/
+// EN 国际服官方英文：10/10 points from Unique Map Completion（兼容旧版 completed Unique Maps）
+const UNIQUE_MAPS_EN_RE = /^(?:(\d+)(?:\s*\/\s*(\d+))?\s+points?\s+from\s+(?:completed\s+)?Unique\s+Maps?(?:\s+Completion)?|Points?\s+from\s+(?:completed\s+)?Unique\s+Maps?(?:\s+Completion)?\s*:\s*(\d+)(?:\s*\/\s*(\d+))?)\s*$/i
 
 // CN 实机：从完成的梦魇地图中获得的点数：5/5
-const NIGHTMARE_MAPS_CN_RE = /^从完成的梦魇地图中?获得的点数\s*[：:]\s*(\d+)(?:\s*\/\s*(\d+))?\s*$/
-const NIGHTMARE_MAPS_EN_RE = /^(?:(\d+)(?:\s*\/\s*(\d+))?\s+points?\s+from\s+(?:completed\s+)?Nightmare\s+Maps?|Points?\s+from\s+(?:completed\s+)?Nightmare\s+Maps?\s*:\s*(\d+)(?:\s*\/\s*(\d+))?)\s*$/i
+const NIGHTMARE_MAPS_CN_RE = /^[从從]完成的(?:[梦夢][魇魘]|[恶惡][梦夢])地[图圖]中?[获獲]得的[点點][数數]\s*[：:]\s*(\d+)(?:\s*\/\s*(\d+))?\s*$/
+// TW 国际服官方繁中 & 简转：5/5 來自完成夢魘地圖的點數 / 5/5 来自完成梦魇地图的点数
+const NIGHTMARE_MAPS_TW_RE = /^(\d+)(?:\s*\/\s*(\d+))?\s*[点點]?[来來]自(?:完成)?(?:[梦夢][魇魘]|[恶惡][梦夢])地[图圖](?:的[点點][数數])?\s*$/
+// EN 国际服官方英文：5/5 points from Nightmare Map Completion（兼容旧版 completed Nightmare Maps）
+const NIGHTMARE_MAPS_EN_RE = /^(?:(\d+)(?:\s*\/\s*(\d+))?\s+points?\s+from\s+(?:completed\s+)?Nightmare\s+Maps?(?:\s+Completion)?|Points?\s+from\s+(?:completed\s+)?Nightmare\s+Maps?(?:\s+Completion)?\s*:\s*(\d+)(?:\s*\/\s*(\d+))?)\s*$/i
 
 // CN 实机：从任务获得的点数：23/35
-const QUESTS_CN_RE = /^从任务获得的点数\s*[：:]\s*(\d+)(?:\s*\/\s*(\d+))?\s*$/
+const QUESTS_CN_RE = /^[从從]任[务務][获獲]得的[点點][数數]\s*[：:]\s*(\d+)(?:\s*\/\s*(\d+))?\s*$/
+// TW 国际服官方繁中 & 简转：23/35 點來自任務： / 23/35 点来自任务：
+const QUESTS_TW_RE = /^(\d+)(?:\s*\/\s*(\d+))?\s*[点點]?[来來]自任[务務](?:的[点點][数數])?\s*[：:]?\s*$/
 const QUESTS_EN_RE = /^(?:(\d+)(?:\s*\/\s*(\d+))?\s+points?\s+from\s+quests?\s*:?|Points?\s+from\s+quests?\s*:\s*(\d+)(?:\s*\/\s*(\d+))?)\s*$/i
 
 // 3. 任务明细括号行
-// CN 实机：(0/2来自贤主之邀：塑界守卫) / (3/3来自灭界者)
-const QUEST_ITEM_CN_RE = /^[（(]\s*(\d+)(?:\s*\/\s*(\d+))?\s*来自\s*(.+?)\s*[)）]\s*$/
+// CN 实机：(0/2来自贤主之邀：塑界守卫) / TW 实机：(0/2 來自 釋界之邀：塑型)
+const QUEST_ITEM_CN_RE = /^[（(]\s*(\d+)(?:\s*\/\s*(\d+))?\s*[来來]自\s*(.+?)\s*[)）]\s*$/
 // EN 兼容：(0/2 from Maven's Invitation: The Formed) / (5 from Maven's Invitation: The Atlas)
 const QUEST_ITEM_EN_RE = /^\(\s*(\d+)(?:\s*\/\s*(\d+))?\s+from\s+(.+?)\s*\)\s*$/i
 
 const MAVEN_QUEST_RULES = Object.freeze([
-  { id: 'atlas', kind: 'maven_atlas', defaultMax: 5, re: /^(?:贤主之邀\s*[：:]\s*异界图鉴|Maven'?s\s+Invitation\s*:\s*The\s+Atlas)$/i },
-  { id: 'formed', kind: 'maven_special', defaultMax: 2, re: /^(?:贤主之邀\s*[：:]\s*塑界守卫|Maven'?s\s+Invitation\s*:\s*The\s+Formed)$/i },
-  { id: 'twisted', kind: 'maven_special', defaultMax: 2, re: /^(?:贤主之邀\s*[：:]\s*裂界守卫|Maven'?s\s+Invitation\s*:\s*The\s+Twisted)$/i },
-  { id: 'forgotten', kind: 'maven_special', defaultMax: 2, re: /^(?:贤主之邀\s*[：:]\s*虚空忆境|Maven'?s\s+Invitation\s*:\s*The\s+Forgotten)$/i },
-  { id: 'remembered', kind: 'maven_special', defaultMax: 2, re: /^(?:贤主之邀\s*[：:]\s*回忆|Maven'?s\s+Invitation\s*:\s*The\s+Remembered)$/i },
-  { id: 'feared', kind: 'maven_special', defaultMax: 2, re: /^(?:贤主之邀\s*[：:]\s*恐惧|Maven'?s\s+Invitation\s*:\s*The\s+Feared)$/i },
-  { id: 'elderslayers', kind: 'maven_special', defaultMax: 2, re: /^(?:贤主之邀\s*[：:]\s*裂界屠杀者|Maven'?s\s+Invitation\s*:\s*The\s+Elderslayers)$/i }
+  { id: 'atlas', kind: 'maven_atlas', defaultMax: 5, re: /^(?:[贤賢]主之邀\s*[：:]\s*[异異]界[图圖][鉴鑑]|[释釋]界之邀\s*[：:]\s*[舆輿][图圖]|Maven'?s\s+Invitation\s*:\s*The\s+Atlas)$/i },
+  { id: 'formed', kind: 'maven_special', defaultMax: 2, re: /^(?:[贤賢]主之邀\s*[：:]\s*塑界守[卫衛]|[释釋]界之邀\s*[：:]\s*塑型|Maven'?s\s+Invitation\s*:\s*The\s+Formed)$/i },
+  { id: 'twisted', kind: 'maven_special', defaultMax: 2, re: /^(?:[贤賢]主之邀\s*[：:]\s*裂界守[卫衛]|[释釋]界之邀\s*[：:]\s*扭曲|Maven'?s\s+Invitation\s*:\s*The\s+Twisted)$/i },
+  { id: 'forgotten', kind: 'maven_special', defaultMax: 2, re: /^(?:[贤賢]主之邀\s*[：:]\s*[虚虛]空[忆憶]境|[释釋]界之邀\s*[：:]\s*[遗遺]忘|Maven'?s\s+Invitation\s*:\s*The\s+Forgotten)$/i },
+  { id: 'remembered', kind: 'maven_special', defaultMax: 2, re: /^(?:[贤賢]主之邀\s*[：:]\s*回[忆憶]|[释釋]界之邀\s*[：:]\s*返[忆憶]|Maven'?s\s+Invitation\s*:\s*The\s+Remembered)$/i },
+  { id: 'feared', kind: 'maven_special', defaultMax: 2, re: /^(?:(?:[贤賢]主|[释釋]界)之邀\s*[：:]\s*恐[惧懼]|Maven'?s\s+Invitation\s*:\s*The\s+Feared)$/i },
+  { id: 'elderslayers', kind: 'maven_special', defaultMax: 2, re: /^(?:[贤賢]主之邀\s*[：:]\s*裂界屠[杀殺]者|[释釋]界之邀\s*[：:]\s*尊[师師][杀殺]手|Maven'?s\s+Invitation\s*:\s*The\s+Elderslayers)$/i }
 ])
 
 const ELDRITCH_QUEST_RULES = Object.freeze([
-  { id: 'eater', defaultMax: 3, re: /^(?:灭界者|(?:The\s+)?Eater\s+of\s+Worlds)$/i },
-  { id: 'exarch', defaultMax: 3, re: /^(?:焚界者|(?:The\s+)?Searing\s+Exarch)$/i },
-  { id: 'elder', defaultMax: 4, re: /^(?:裂界者|(?:The\s+)?Elder)$/i },
-  { id: 'mavenGame', defaultMax: 2, re: /^(?:贤主的游戏|(?:The\s+)?Maven'?s\s+Game|The\s+Maven)$/i },
-  { id: 'originator', defaultMax: 6, re: /^(?:起源者之丝缕|Threads?\s+of\s+the\s+Originator)$/i }
+  { id: 'eater', defaultMax: 3, re: /^(?:[灭滅]界者|吞噬天地|(?:The\s+)?Eater\s+of\s+Worlds)$/i },
+  { id: 'exarch', defaultMax: 3, re: /^(?:焚界者|[灼卓]烙[总總]督|(?:The\s+)?Searing\s+Exarch)$/i },
+  { id: 'elder', defaultMax: 4, re: /^(?:裂界者|(?:[异異]界)?尊[师師]|(?:The\s+)?Elder)$/i },
+  { id: 'mavenGame', defaultMax: 2, re: /^(?:[贤賢]主的[游遊][戏戲]|[释釋]界(?:的[游遊][戏戲])?|(?:The\s+)?Maven'?s\s+Game|The\s+Maven)$/i },
+  { id: 'originator', defaultMax: 6, re: /^(?:起源者之[丝絲][缕縷]|[开開][创創]者[绸綢][带帶]|Threads?\s+of\s+the\s+Originator)$/i }
 ])
 
 function toNonNegInt(raw, fallback = 0) {
@@ -118,18 +130,19 @@ export function parseAtlasPassivesLine(rawLine) {
   const body = sysMatch[3].trim()
   if (!body || CHAT_PREFIX_RE.test(body)) return null
 
-  let m = body.match(HEADER_CN_RE) || body.match(HEADER_EN_RE)
+  let m = body.match(HEADER_CN_RE) || body.match(HEADER_TW_RE) || body.match(HEADER_EN_RE)
   if (m) {
+    const allocated = m[2] !== undefined ? m[2] : m[3]
     return {
       logTime,
       pid,
       kind: 'header',
       totalPoints: toNonNegInt(m[1], 0),
-      allocatedPoints: toNonNegInt(m[2], 0)
+      allocatedPoints: toNonNegInt(allocated, 0)
     }
   }
 
-  m = body.match(OBJECTIVES_CN_RE)
+  m = body.match(OBJECTIVES_CN_RE) || body.match(OBJECTIVES_TW_RE)
   if (m) {
     return {
       logTime,
@@ -152,7 +165,7 @@ export function parseAtlasPassivesLine(rawLine) {
     }
   }
 
-  m = body.match(UNIQUE_MAPS_CN_RE)
+  m = body.match(UNIQUE_MAPS_CN_RE) || body.match(UNIQUE_MAPS_TW_RE)
   if (m) {
     return {
       logTime,
@@ -175,7 +188,7 @@ export function parseAtlasPassivesLine(rawLine) {
     }
   }
 
-  m = body.match(NIGHTMARE_MAPS_CN_RE)
+  m = body.match(NIGHTMARE_MAPS_CN_RE) || body.match(NIGHTMARE_MAPS_TW_RE)
   if (m) {
     return {
       logTime,
@@ -198,7 +211,7 @@ export function parseAtlasPassivesLine(rawLine) {
     }
   }
 
-  m = body.match(QUESTS_CN_RE)
+  m = body.match(QUESTS_CN_RE) || body.match(QUESTS_TW_RE)
   if (m) {
     return {
       logTime,
