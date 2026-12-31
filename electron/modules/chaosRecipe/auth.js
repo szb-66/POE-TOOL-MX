@@ -301,8 +301,8 @@ export class PoeCnAuthService {
     try {
       await window.loadURL(`${this.server.origin}/login`)
     } catch (error) {
-      if (isLoadUrlAbortedError(error)) {
-        const closed = window.isDestroyed() || this.loginWindow !== window
+      const closed = window.isDestroyed() || this.loginWindow !== window
+      if (isLoadUrlAbortedError(error) || closed) {
         return { opened: !closed, existing: false, aborted: true }
       }
       if (!window.isDestroyed()) window.close()

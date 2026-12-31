@@ -301,7 +301,7 @@ async function handleOpenWebLogin() {
     await accountStore.openWebLogin()
     ElMessage.info(isEn.value ? 'Complete login in the window, then click Sync.' : '请在弹出窗口完成官网登录，完成后再次点击「同步进度」')
   } catch (err) {
-    reportRuntimeError({ moduleKey: 'challenges', error: err, stage: 'open_web_login' })
+    // poe-account-open-web IPC 已由主进程 installIpcErrorDiagnostics 统一采集失败，避免双端重复上报。
     ElMessage.error(err?.message || '无法打开官网登录窗口')
   }
 }

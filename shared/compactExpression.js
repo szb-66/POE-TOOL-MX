@@ -38,10 +38,36 @@ function hanFragments(source, minimum) {
   return fragments
 }
 
-function isSafe(expression, positives, negatives) {
-  return positives.length > 0
-    && positives.every(value => expressionMatches(expression, value))
-    && negatives.every(value => !expressionMatches(expression, value))
+const LINE_BREAK_RE = /[\r\n\u2028\u2029]/
+
+function compileExpression(expression) {
+  try {
+    return new RegExp(expression, 'u')
+  } catch {
+    return null
+  }
+}
+
+function isSafeWithCompiled(expression, positives, negatives) {
+  if (positives.length === 0) return false
+  const regex = compileExpression(expression)
+  if (!regex) return false
+  return positives.every(value => regex.test(value))
+    && negatives.every(value => !regex.test(value))
+}
+
+function matchesOrderedPair(value, hasLineBreak, firstText, secondText) {
+  if (!hasLineBreak) {
+    const start = value.indexOf(firstText)
+    return start !== -1 && value.indexOf(secondText, start + firstText.length) !== -1
+  }
+  const lines = value.split(LINE_BREAK_RE)
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i]
+    const start = line.indexOf(firstText)
+    if (start !== -1 && line.indexOf(secondText, start + firstText.length) !== -1) return true
+  }
+  return false
 }
 
 function withRequiredPattern(expression, requiredPattern) {
@@ -58,36 +84,136 @@ export function shortestSafeExpression({
 }) {
   const positiveValues = [...new Set((positives || []).map(String).filter(Boolean))]
   const negativeValues = [...new Set((negatives || []).map(String).filter(Boolean))]
-  const fragments = hanFragments(source, minimumHanLength)
+  const fallback = String(fallbackExpression || escapeRegexText(source))
+  if (positiveValues.length === 0) return fallback
 
-  for (const fragment of fragments) {
-    const expression = withRequiredPattern(escapeRegexText(fragment.text), requiredPattern)
-    if (isSafe(expression, positiveValues, negativeValues)) return expression
+  const fragments = hanFragments(source, minimumHanLength)
+  // Any Han fragment absent from a positive value cannot match that positive alone,
+  // anchored, or as part of an ordered pair.
+  const positiveFragments = fragments.filter(fragment =>
+    positiveValues.every(value => value.includes(fragment.text))
+  )
+
+  if (!requiredPattern) {
+    for (const fragment of positiveFragments) {
+      if (negativeValues.every(value => !value.includes(fragment.text))) {
+        return escapeRegexText(fragment.text)
+      }
+    }
+
+    for (const fragment of positiveFragments) {
+      if (
+        positiveValues.every(value => value.startsWith(fragment.text))
+        && negativeValues.every(value => !value.startsWith(fragment.text))
+      ) {
+        return `^${escapeRegexText(fragment.text)}`
+      }
+      if (
+        positiveValues.every(value => value.endsWith(fragment.text))
+        && negativeValues.every(value => !value.endsWith(fragment.text))
+      ) {
+        return `${escapeRegexText(fragment.text)}$`
+      }
+    }
+
+    let bestLength = fallback.length
+    let shortestPair = ''
+    const minPairLength = minimumHanLength * 2 + 2
+    if (minPairLength < bestLength && positiveFragments.length > 1) {
+      const positiveHasBreak = positiveValues.map(value => LINE_BREAK_RE.test(value))
+      const negativeHasBreak = negativeValues.map(value => LINE_BREAK_RE.test(value))
+      const pairCandidates = positiveFragments.filter(
+        fragment => fragment.text.length + minimumHanLength + 2 < bestLength
+      )
+      const negativeHitsByFragment = new Map()
+      const getNegativeHits = (fragment) => {
+        let hits = negativeHitsByFragment.get(fragment.text)
+        if (hits) return hits
+        hits = []
+        for (let i = 0; i < negativeValues.length; i += 1) {
+          if (negativeValues[i].includes(fragment.text)) hits.push(i)
+        }
+        negativeHitsByFragment.set(fragment.text, hits)
+        return hits
+      }
+
+      for (let i = 0; i < pairCandidates.length; i += 1) {
+        const first = pairCandidates[i]
+        // pairCandidates is sorted by fragment.text.length ascending.
+        if (first.text.length + minimumHanLength + 2 >= bestLength) break
+        const firstNegHits = getNegativeHits(first)
+        for (let j = 0; j < pairCandidates.length; j += 1) {
+          const second = pairCandidates[j]
+          const candidateLength = first.text.length + second.text.length + 2
+          if (candidateLength >= bestLength) break
+          if (first.end > second.start) continue
+
+          let positiveOk = true
+          for (let p = 0; p < positiveValues.length; p += 1) {
+            if (!matchesOrderedPair(positiveValues[p], positiveHasBreak[p], first.text, second.text)) {
+              positiveOk = false
+              break
+            }
+          }
+          if (!positiveOk) continue
+
+          const secondNegHits = getNegativeHits(second)
+          const scanHits = firstNegHits.length <= secondNegHits.length ? firstNegHits : secondNegHits
+          let negativeBlocked = false
+          for (let k = 0; k < scanHits.length; k += 1) {
+            const negIndex = scanHits[k]
+            if (matchesOrderedPair(negativeValues[negIndex], negativeHasBreak[negIndex], first.text, second.text)) {
+              negativeBlocked = true
+              break
+            }
+          }
+          if (negativeBlocked) continue
+
+          shortestPair = `${escapeRegexText(first.text)}.*${escapeRegexText(second.text)}`
+          bestLength = shortestPair.length
+          break
+        }
+        if (bestLength <= minPairLength) break
+      }
+    }
+
+    return shortestPair && shortestPair.length < fallback.length ? shortestPair : fallback
   }
 
-  for (const fragment of fragments) {
+  for (const fragment of positiveFragments) {
+    const expression = withRequiredPattern(escapeRegexText(fragment.text), requiredPattern)
+    if (isSafeWithCompiled(expression, positiveValues, negativeValues)) return expression
+  }
+
+  for (const fragment of positiveFragments) {
     for (const expression of [
       withRequiredPattern(`^${escapeRegexText(fragment.text)}`, requiredPattern),
       withRequiredPattern(`${escapeRegexText(fragment.text)}$`, requiredPattern)
     ]) {
-      if (isSafe(expression, positiveValues, negativeValues)) return expression
+      if (isSafeWithCompiled(expression, positiveValues, negativeValues)) return expression
     }
   }
 
+  let bestLength = fallback.length
   let shortestPair = ''
-  for (const first of fragments) {
-    for (const second of fragments) {
+  const requiredSuffixLength = requiredPattern.length + 2
+  for (const first of positiveFragments) {
+    if (first.text.length + minimumHanLength + 2 + requiredSuffixLength >= bestLength) break
+    for (const second of positiveFragments) {
+      const candidateLength = first.text.length + second.text.length + 2 + requiredSuffixLength
+      if (candidateLength >= bestLength) break
       if (first.end > second.start) continue
       const expression = withRequiredPattern(
         `${escapeRegexText(first.text)}.*${escapeRegexText(second.text)}`,
         requiredPattern
       )
-      if (!isSafe(expression, positiveValues, negativeValues)) continue
-      if (!shortestPair || expression.length < shortestPair.length) shortestPair = expression
+      if (!isSafeWithCompiled(expression, positiveValues, negativeValues)) continue
+      shortestPair = expression
+      bestLength = expression.length
+      break
     }
   }
 
-  const fallback = String(fallbackExpression || escapeRegexText(source))
   return shortestPair && shortestPair.length < fallback.length ? shortestPair : fallback
 }
 

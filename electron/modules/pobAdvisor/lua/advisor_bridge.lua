@@ -6400,9 +6400,56 @@ local function sanitizeBuildSkillParts(b, rawBySet)
 	return changed
 end
 
+local function findUnsupportedTreeVersionInXml(xmlText)
+	if type(xmlText) ~= "string" or type(treeVersions) ~= "table" then
+		return nil
+	end
+	for specTag in xmlText:gmatch("<Spec%s[^>]->") do
+		local tv = specTag:match('treeVersion="([^"]+)"') or specTag:match("treeVersion='([^']+)'")
+		if tv and tv ~= "" and not treeVersions[tv] then
+			return tv
+		end
+	end
+	return nil
+end
+
 local function loadPlayerBuildCore(xmlText, configOverrides, mainSocketGroup, skillOverrides, minionConfig, mainActiveSkill, fullDpsGroupIndices, mercenaryConfig, mainSkillPart)
 	local cleanXml, rawBySet = preprocessXmlSkillParts(xmlText)
-	main:SetMode("BUILD", false, "AdvisorBuild", cleanXml)
+	local unsupportedTreeVer = findUnsupportedTreeVersionInXml(cleanXml)
+	if unsupportedTreeVer then
+		local latestVer = tostring(latestTreeVersion or "")
+		local pobVer = tostring(launch and launch.versionNumber or "")
+		error("POB_TREE_VERSION_UNSUPPORTED|" .. unsupportedTreeVer .. "|" .. latestVer .. "|" .. pobVer)
+	end
+	local capturedPopup = nil
+	local origOpenMessagePopup = main and main.OpenMessagePopup or nil
+	if main and type(origOpenMessagePopup) == "function" then
+		main.OpenMessagePopup = function(self, title, msg, ...)
+			if not capturedPopup then
+				local cleanTitle = StripEscapes(tostring(title or "")):gsub("%s+", " ")
+				local cleanMsg = StripEscapes(tostring(msg or "")):gsub("%s+", " ")
+				capturedPopup = (cleanTitle ~= "" and (cleanTitle .. ": ") or "") .. cleanMsg
+			end
+			return origOpenMessagePopup(self, title, msg, ...)
+		end
+	end
+	local setModeOk, setModeErr = pcall(function()
+		main:SetMode("BUILD", false, "AdvisorBuild", cleanXml)
+	end)
+	if main and origOpenMessagePopup then
+		main.OpenMessagePopup = origOpenMessagePopup
+	end
+	if not setModeOk then
+		error(setModeErr)
+	end
+	local preFrameBuild = getBuild()
+	-- When Build:Init aborts early (e.g. unsupported tree/build XML), b.abortSave stays true and
+	-- UpdateClassDropdowns() never ran; calling runFrames() under launch.devMode=true would crash
+	-- inside Classes/DropDownControl.lua:GetSelValueByKey on an empty classDrop.list.
+	if preFrameBuild and preFrameBuild.abortSave then
+		local detail = capturedPopup or "Build initialization aborted by PoB"
+		error("POB_BUILD_LOAD_ABORTED|" .. detail)
+	end
 	runFrames(2)
 	local b = getBuild()
 	if not b or not b.calcsTab then

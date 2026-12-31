@@ -26,6 +26,44 @@ export class PobAdvisorError extends Error {
   }
 }
 
+function formatTreeVersionLabel(raw) {
+  const text = String(raw || '').trim()
+  if (!text) return ''
+  return text.replace(/_/g, '.')
+}
+
+export function classifyHeadlessLuaError(rawError, pobVersion = '') {
+  const text = String(rawError || '').trim()
+  const outdatedMatch = text.match(/POB_TREE_VERSION_UNSUPPORTED\|([^|\r\n]*)\|([^|\r\n]*)\|([^|\r\n]*)/)
+  if (outdatedMatch) {
+    const requestedTreeVersion = String(outdatedMatch[1] || '').trim()
+    const latestSupportedTreeVersion = String(outdatedMatch[2] || '').trim()
+    const detectedPobVersion = String(outdatedMatch[3] || pobVersion || '').trim()
+    const versionPart = detectedPobVersion ? `（v${detectedPobVersion.replace(/^v/i, '')}）` : ''
+    const supportedPart = latestSupportedTreeVersion ? `，当前仅支持至 ${formatTreeVersionLabel(latestSupportedTreeVersion)}` : ''
+    const requestedPart = requestedTreeVersion ? `（${formatTreeVersionLabel(requestedTreeVersion)}）` : ''
+    return new PobAdvisorError(
+      ADVISOR_ERROR_CODES.POB_VERSION_OUTDATED,
+      `当前本地 Path of Building${versionPart}尚未支持该构筑的天赋树版本${requestedPart}${supportedPart}，请先在「角色导出与启动」中更新本地 PoB，或切换为在线计算模式`,
+      {
+        requestedTreeVersion,
+        latestSupportedTreeVersion,
+        pobVersion: detectedPobVersion
+      }
+    )
+  }
+  const abortedMatch = text.match(/POB_BUILD_LOAD_ABORTED\|([^\r\n]+)/)
+  if (abortedMatch) {
+    const detail = String(abortedMatch[1] || '').trim()
+    return new PobAdvisorError(
+      ADVISOR_ERROR_CODES.INVALID_BUILD_INPUT,
+      `本地 PoB 无法加载该构筑档案：${detail}`,
+      { pobDetail: detail }
+    )
+  }
+  return new PobAdvisorError(ADVISOR_ERROR_CODES.ENGINE_UNAVAILABLE, text || 'PoB 计算失败')
+}
+
 export function serializeAdvisorError(error) {
   if (error instanceof PobAdvisorError) {
     return { code: error.code, message: error.message, details: error.details || {} }
@@ -240,7 +278,7 @@ export class HeadlessPobRuntime {
           if (msg.ok) {
             entry.resolve(msg.result)
           } else {
-            entry.reject(new PobAdvisorError(ADVISOR_ERROR_CODES.ENGINE_UNAVAILABLE, msg.error || 'PoB 计算失败'))
+            entry.reject(classifyHeadlessLuaError(msg.error, this.pobVersion))
           }
         }
       })

@@ -845,7 +845,9 @@ def preflight_batch_targets():
     if not batch_config.get("enabled"):
         return True
     if batch_config.get("mode") == "auto-scan":
-        return bool(batch_config.get("categoryIds"))
+        if not batch_config.get("categoryIds"):
+            return fail_batch_preflight(None, "自动扫包批量制作至少需要选择一个目标类别", "BATCH_CONFIG_INVALID")
+        return True
     handled = set(batch_completed_ids) | set(batch_skipped_ids)
     targets = [
         target for target in list(batch_config.get("targets") or [])
@@ -1007,9 +1009,17 @@ def _run_crafting():
 
     # 检查物品位置是否配置（批量模式下由各格坐标决定）
     if not batch_config.get("enabled") and item_position['x'] == 0 and item_position['y'] == 0:
-        print("[错误] 物品位置未配置，请先在设置中配置物品位置坐标")
+        fatal_error_reason = "物品位置未配置，请先在设置中配置物品位置坐标"
         is_running = False
-        return
+        release_all_keys()
+        print("EVENT " + json.dumps({
+            "event": "crafting-startup-failed", "mode": "items",
+            "craftingKind": globals().get("crafting_kind", "general"),
+            "termination": "abnormal", "code": "CONFIGURATION_MISSING",
+            "reason": fatal_error_reason
+        }, ensure_ascii=False), flush=True)
+        print(f"[错误] {fatal_error_reason}")
+        return False
 
     if not batch_config.get("enabled") and (item_position['x'] > 5000 or item_position['y'] > 5000):
         print(f"[警告] 物品位置坐标异常: ({item_position['x']}, {item_position['y']})")
@@ -1025,9 +1035,17 @@ def _run_crafting():
     print(f"[配置] 古灵隐式模块: {'启用' if eldritch_enabled else '禁用'}")
     
     if not affix_enabled and not socket_enabled and not eldritch_enabled:
-        print("[错误] 请至少启用一个制作模块")
+        fatal_error_reason = "请至少启用一个制作模块"
         is_running = False
-        return
+        release_all_keys()
+        print("EVENT " + json.dumps({
+            "event": "crafting-startup-failed", "mode": "items",
+            "craftingKind": globals().get("crafting_kind", "general"),
+            "termination": "abnormal", "code": "CONFIGURATION_MISSING",
+            "reason": fatal_error_reason
+        }, ensure_ascii=False), flush=True)
+        print(f"[错误] {fatal_error_reason}")
+        return False
 
     if crafting_kind == "general":
         if not preflight_batch_targets():
@@ -1200,19 +1218,22 @@ def augment_single_affix_if_needed(result):
                 print(f"[跳过增幅] {skip_reason}")
             return True, result
         if plan_decision is None:
-            print("[错误] 无法从结构化解析结果确认显式词缀数量，已停止以避免错误跳过增幅石")
+            fail_item_runtime("无法从结构化解析结果确认显式词缀数量，已停止以避免错误跳过增幅石", "AFFIX_COUNT_UNAVAILABLE")
             return False, result
     else:
         affix_count = explicit_affix_count(result)
         if affix_count is None:
-            print("[错误] 无法从结构化解析结果确认显式词缀数量，已停止以避免错误跳过增幅石")
+            fail_item_runtime("无法从结构化解析结果确认显式词缀数量，已停止以避免错误跳过增幅石", "AFFIX_COUNT_UNAVAILABLE")
             return False, result
         if affix_count != 1:
             return True, result
 
     print(f"[提示] 检测到单词缀且存在达标可能，先使用增幅石（explicitMods: {len(result.get('explicitMods') or [])}, detailedMods: {len(result.get('detailedMods') or [])}）...")
     if not apply_currency("augmentation"):
-        print("[错误] 使用增幅石失败")
+        if is_running and not fatal_error_reason and not globals().get("last_currency_error"):
+            fail_item_runtime("使用增幅石失败，请检查通货坐标或游戏窗口状态", "CURRENCY_APPLY_FAILED")
+        else:
+            print("[错误] 使用增幅石失败")
         return False, result
 
     refreshed_result = read_current_item()
@@ -1265,7 +1286,10 @@ def regal_magic_item_if_needed(result):
     else:
         print("[提示] 当前魔法物品距离达标仅差 1 条词缀，使用富豪石尝试达标...")
     if not apply_currency("regal"):
-        print("[错误] 使用富豪石失败")
+        if is_running and not fatal_error_reason and not globals().get("last_currency_error"):
+            fail_item_runtime("使用富豪石失败，请检查通货坐标或游戏窗口状态", "CURRENCY_APPLY_FAILED")
+        else:
+            print("[错误] 使用富豪石失败")
         return False, result
 
     refreshed_result = read_current_item()
@@ -1350,7 +1374,10 @@ def exalted_rare_item_if_needed(result):
                 break
             if globals().get("last_currency_error"):
                 return False, result
-            print("[错误] 使用崇高石失败")
+            if is_running and not fatal_error_reason:
+                fail_item_runtime("使用崇高石失败，请检查通货坐标或游戏窗口状态", "CURRENCY_APPLY_FAILED")
+            else:
+                print("[错误] 使用崇高石失败")
             return False, result
 
         refreshed_result = read_current_item()
@@ -1406,6 +1433,8 @@ def finish_affix_match(result, iteration=0):
     if affix_cfg.get("mode") == "chaos" and affix_cfg.get("enableExalted"):
         print("[操作] 使用崇高石")
         if not apply_currency("exalted"):
+            if is_running and not fatal_error_reason and not globals().get("last_currency_error"):
+                return fail_item_runtime("使用崇高石失败，请检查通货坐标或游戏窗口状态", "CURRENCY_APPLY_FAILED")
             print("[错误] 使用崇高石失败")
             return False
     print("[完成] 词缀制作完成！")
@@ -1422,8 +1451,7 @@ def craft_affixes(initial_result=None):
     try:
         print("[开始] 词缀匹配流程")
         if not isinstance(initial_result, dict):
-            print("[错误] 缺少制作前物品读取结果")
-            return False
+            return fail_item_runtime("缺少制作前物品读取结果", "ITEM_PREPARATION_MISSING")
         result = initial_result
 
         if result.get("isLegendary", False):
@@ -1482,11 +1510,15 @@ def craft_affixes(initial_result=None):
             if action_needed == "transmutation":
                 print("[预处理] 普通物品 -> 使用蜕变石")
                 if not apply_currency("transmutation"):
+                    if is_running and not fatal_error_reason and not globals().get("last_currency_error"):
+                        return fail_item_runtime("预处理使用蜕变石失败，请检查通货坐标或游戏窗口状态", "CURRENCY_APPLY_FAILED")
                     print("[错误] 使用蜕变石失败")
                     return False
             elif action_needed == "alchemy":
                 print("[预处理] 普通物品 -> 使用点金石")
                 if not apply_currency("alchemy"):
+                    if is_running and not fatal_error_reason and not globals().get("last_currency_error"):
+                        return fail_item_runtime("预处理使用点金石失败，请检查通货坐标或游戏窗口状态", "CURRENCY_APPLY_FAILED")
                     print("[错误] 使用点金石失败")
                     return False
             elif action_needed == "scouring":
@@ -1499,6 +1531,8 @@ def craft_affixes(initial_result=None):
                     return False
                 print(f"[预处理] {rarity}物品 -> 使用重铸石")
                 if not apply_currency("scouring"):
+                    if is_running and not fatal_error_reason and not globals().get("last_currency_error"):
+                        return fail_item_runtime("预处理使用重铸石失败，请检查通货坐标或游戏窗口状态", "CURRENCY_APPLY_FAILED")
                     print("[错误] 使用重铸石失败")
                     return False
 
@@ -1740,7 +1774,7 @@ def craft_affixes(initial_result=None):
         print(f"词缀制作过程出错: {type(e).__name__}: {e}")
         import traceback
         traceback.print_exc()
-        return False
+        return fail_item_runtime(f"词缀制作过程异常：{type(e).__name__}: {e}", "CRAFT_AFFIX_EXCEPTION")
 
 
 def preflight_specialized_action():

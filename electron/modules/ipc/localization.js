@@ -94,16 +94,27 @@ export function registerLocalizationHandlers(service, getMainWindow, runtime = n
         ? (status.mappingState === 'active' ? 'active' : 'readonly')
         : (status.mappingState === 'unavailable' ? 'none' : (status.mappingState || 'none'))
       const preferClientOnly = status.clientDictionary?.status === 'ready' && status.mappingState !== 'active'
-      return {
-        revision,
-        mappingState: effectiveMappingState,
-        ...(revision && status.mappingState !== 'active' ? { readOnlyFallback: true } : {}),
-        aliases: input.texts.map(text => ({
+      const aliases = []
+      const yieldBudgetMs = 12
+      let sliceStart = Date.now()
+      for (let i = 0; i < input.texts.length; i += 1) {
+        const text = input.texts[i]
+        aliases.push({
           text,
           aliases: runtime?.dictionary.aliasesFor(text, { preferClientOnly }) || [text],
           displayText: runtime?.dictionary.localize(text) || text,
           ...(input.match === 'contains' ? { searchExpression: localizedSearchExpression(runtime?.dictionary, text) } : {})
-        }))
+        })
+        if (input.match === 'contains' && i + 1 < input.texts.length && Date.now() - sliceStart >= yieldBudgetMs) {
+          await new Promise(resolve => setImmediate(resolve))
+          sliceStart = Date.now()
+        }
+      }
+      return {
+        revision,
+        mappingState: effectiveMappingState,
+        ...(revision && status.mappingState !== 'active' ? { readOnlyFallback: true } : {}),
+        aliases
       }
     }
   }
