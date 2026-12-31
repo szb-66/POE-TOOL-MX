@@ -3674,3 +3674,197 @@ print(json.dumps({
   assert.equal(result.essence_locked.ok, false)
   assert.equal(result.essence_locked.event.code, 'CLIPBOARD_LOCKED')
 })
+
+test('洗图 apply_currency 瞬态移鼠短重试不重复取通货、真实输入失败不再误归类为 MAP_REREAD_FAILED，且手动停止收尾不误报异常停机', () => {
+  const result = runPython(`
+import io, json, types
+from contextlib import redirect_stdout
+import map_rolling_template as mod
+
+rare_bad = {
+    "category": "地图", "rarity": "稀有", "quality": 0, "mapTier": 16,
+    "isCorrupted": False, "isUnmodifiable": False, "isLegendary": False,
+    "explicitMods": ["反伤"], "good": False,
+}
+rare_good = {**rare_bad, "explicitMods": ["安全"], "good": True}
+
+def reset_env():
+    mod.is_running = True
+    mod.fatal_error_reason = None
+    mod.manual_stopped = False
+    mod.last_currency_error = None
+    mod.is_shift_held = False
+    mod.verified_currency_types = {"chaos", "scouring", "alchemy"}
+    mod.currency_positions = {"chaos": {"x": 100, "y": 200}, "scouring": {"x": 110, "y": 200}, "alchemy": {"x": 120, "y": 200}}
+    mod.currency_remaining_counts = {"chaos": 50, "scouring": 50, "alchemy": 50}
+    mod.map_config = {"targetKind": "atlas", "method": "chaos", "autoStash": False, "exalted": {"enabled": False}, "vaal": {"enabled": False}, "match": {}}
+    mod.MAP_APPLY_MOVE_MAX_ATTEMPTS = 3
+    mod.ACTION_RETRY_BACKOFF_SECONDS = 0.12
+    mod.emit_crafting_operation = lambda *_a, **_kw: None
+    mod.record_currency_usage = lambda *_a, **_kw: True
+    mod.wait_after_currency_apply = lambda: None
+    mod.release_shift_if_held = lambda: None
+    mod.ensure_currency_available = lambda _c: True
+    mod.require_game_foreground = lambda: True
+    mod.check_map_base = lambda c: bool(c.get("good"))
+    mod.check_map_mods = lambda c: bool(c.get("good"))
+    mod.evaluate_map_requirements = lambda c: {"passed": bool(c.get("good")), "viaWhitelist": False, "reason": "all" if c.get("good") else "mods"}
+
+orig = {k: getattr(mod, k) for k in (
+    "right_click_currency", "move_mouse", "click_mouse", "read_current_rolling_target",
+    "apply_currency", "emit_crafting_operation", "record_currency_usage",
+    "wait_after_currency_apply", "release_shift_if_held", "ensure_currency_available",
+    "require_game_foreground", "check_map_base", "check_map_mods", "evaluate_map_requirements",
+    "is_game_foreground", "select_currency_stash_tab", "preflight_required_currencies",
+    "update_map_recovery_checkpoint", "count_affix_stats", "update_map_stats",
+    "play_success_sound", "play_error_sound", "release_all_keys",
+)}
+orig_sleep = mod.time.sleep
+
+try:
+    # 1. 取通货阶段瞬态移鼠失败 1 次后恢复，成功消耗混沌石
+    reset_env()
+    sleeps = []
+    mod.time.sleep = lambda s: sleeps.append(round(float(s), 3))
+    pick_calls = []
+    def pick_recover(cur):
+        pick_calls.append(cur)
+        return len(pick_calls) >= 2
+    mod.right_click_currency = pick_recover
+    mod.move_mouse = lambda _x, _y, force_hover=False: True
+    mod.click_mouse = lambda _btn="left": True
+    pick_recover_ok = mod.apply_currency("chaos", 500, 600)
+    pick_recover_res = {"ok": pick_recover_ok, "picks": len(pick_calls), "sleeps": list(sleeps), "lastErr": mod.last_currency_error}
+
+    # 2. 右键取通货已成功后，移往目标格瞬态失败 1 次：仅重试 move_mouse(force_hover=True)，绝不再次右键取通货
+    reset_env()
+    sleeps = []
+    mod.time.sleep = lambda s: sleeps.append(round(float(s), 3))
+    pick_calls = []
+    move_calls = []
+    mod.right_click_currency = lambda cur: (pick_calls.append(cur), True)[1]
+    def target_move_recover(x, y, force_hover=False):
+        move_calls.append({"x": x, "y": y, "force_hover": bool(force_hover)})
+        return len(move_calls) >= 2
+    mod.move_mouse = target_move_recover
+    mod.click_mouse = lambda _btn="left": True
+    target_recover_ok = mod.apply_currency("chaos", 500, 600)
+    target_recover_res = {"ok": target_recover_ok, "picks": len(pick_calls), "moves": list(move_calls), "sleeps": list(sleeps)}
+
+    # 3. 持续取通货移鼠失败 -> CURRENCY_PICK_FAILED（非 MAP_REREAD_FAILED）
+    reset_env()
+    mod.time.sleep = lambda _s: None
+    mod.right_click_currency = lambda _c: False
+    mod.move_mouse = lambda _x, _y, force_hover=False: True
+    mod.click_mouse = lambda _btn="left": True
+    pick_fail_outcome = mod.process_single_map(dict(rare_bad), 500, 600)
+
+    # 4. 持续移往目标格失败 -> ITEM_MOVE_FAILED（非 MAP_REREAD_FAILED），且右键仅调用 1 次
+    reset_env()
+    mod.time.sleep = lambda _s: None
+    pick_calls_4 = []
+    mod.right_click_currency = lambda cur: (pick_calls_4.append(cur), True)[1]
+    mod.move_mouse = lambda _x, _y, force_hover=False: False
+    mod.click_mouse = lambda _btn="left": True
+    move_fail_outcome = mod.process_single_map(dict(rare_bad), 500, 600)
+
+    # 5. apply_currency 抛异常 -> CURRENCY_APPLY_FAILED（含异常类名，非 MAP_REREAD_FAILED）
+    reset_env()
+    mod.time.sleep = lambda _s: None
+    mod.right_click_currency = lambda _c: (_ for _ in ()).throw(RuntimeError("boom"))
+    exc_fail_outcome = mod.process_single_map(dict(rare_bad), 500, 600)
+
+    # 6. apply_currency 返回 False 且未写 last_currency_error（混沌 & 重铸点金流水线）-> MAP_CURRENCY_FAILED（非 MAP_REREAD_FAILED）
+    reset_env()
+    mod.apply_currency = lambda *_a, **_kw: False
+    chaos_fallback_outcome = mod.process_single_map(dict(rare_bad), 500, 600)
+    mod.map_config["method"] = "alchemy"
+    alch_fallback_outcome = mod.process_single_map(dict(rare_bad), 500, 600)
+
+    # 7. apply_currency 成功但后续读取地图失败 -> 仍精确归类为 MAP_REREAD_FAILED
+    reset_env()
+    mod.apply_currency = lambda *_a, **_kw: True
+    mod.read_current_rolling_target = lambda *_a, **_kw: {"error": "复制当前目标失败"}
+    reread_fail_outcome = mod.process_single_map(dict(rare_bad), 500, 600)
+
+    # 8. 运行中手动停止（manual_stopped=True, is_running=False）导致 apply_currency 返回 False：
+    #    _run_map_rolling 绝不得补发 crafting-runtime-stopped 或 crafting-completed
+    reset_env()
+    mod.apply_currency = orig["apply_currency"]
+    mod.time.sleep = lambda _s: None
+    mod.grid_config = {"startX": 500, "startY": 600, "offsetX": 1, "offsetY": 1, "rows": 1, "cols": 1, "emptySlotThreshold": 1}
+    mod.recovery_config = {}
+    mod.is_game_foreground = lambda: True
+    mod.select_currency_stash_tab = lambda _m: True
+    mod.preflight_required_currencies = lambda: True
+    mod.update_map_recovery_checkpoint = lambda *_a: None
+    mod.count_affix_stats = lambda _r: ({}, {})
+    mod.update_map_stats = lambda *_a: None
+    mod.play_success_sound = lambda: None
+    mod.play_error_sound = lambda: None
+    mod.release_all_keys = lambda: None
+    mod.read_current_rolling_target = lambda *_a, **_kw: dict(rare_bad)
+    def stop_during_pick(_cur):
+        mod.manual_stopped = True
+        mod.is_running = False
+        return False
+    mod.right_click_currency = stop_during_pick
+    mod.move_mouse = lambda _x, _y, force_hover=False: True
+    buf = io.StringIO()
+    with redirect_stdout(buf):
+        manual_run_ok = mod._run_map_rolling()
+    manual_events = [json.loads(line[6:]) for line in buf.getvalue().splitlines() if line.startswith("EVENT ")]
+finally:
+    for k, v in orig.items():
+        setattr(mod, k, v)
+    mod.time.sleep = orig_sleep
+
+print(json.dumps({
+    "pickRecover": pick_recover_res,
+    "targetRecover": target_recover_res,
+    "pickFail": pick_fail_outcome,
+    "moveFail": move_fail_outcome,
+    "moveFailPicks": len(pick_calls_4),
+    "excFail": exc_fail_outcome,
+    "chaosFallback": chaos_fallback_outcome,
+    "alchFallback": alch_fallback_outcome,
+    "rereadFail": reread_fail_outcome,
+    "manualRunOk": manual_run_ok,
+    "manualEvents": [e.get("event") for e in manual_events],
+    "manualFatal": mod.fatal_error_reason,
+}, ensure_ascii=False))
+`)
+
+  assert.equal(result.pickRecover.ok, true)
+  assert.equal(result.pickRecover.picks, 2)
+  assert.deepEqual(result.pickRecover.sleeps, [0.12])
+  assert.equal(result.pickRecover.lastErr, null)
+
+  assert.equal(result.targetRecover.ok, true)
+  assert.equal(result.targetRecover.picks, 1, '已右键取到通货后仅重试目标格移鼠，绝不可二次右键取消通货')
+  assert.equal(result.targetRecover.moves.length, 2)
+  assert.equal(result.targetRecover.moves[1].force_hover, true)
+  assert.deepEqual(result.targetRecover.sleeps, [0.12])
+
+  assert.equal(result.pickFail.status, 'failed')
+  assert.equal(result.pickFail.code, 'CURRENCY_PICK_FAILED')
+  assert.match(result.pickFail.reason, /未能移动到混沌石位置/)
+
+  assert.equal(result.moveFail.status, 'failed')
+  assert.equal(result.moveFail.code, 'ITEM_MOVE_FAILED')
+  assert.equal(result.moveFailPicks, 1)
+  assert.match(result.moveFail.reason, /使用混沌石时未能移动到当前目标格/)
+
+  assert.equal(result.excFail.status, 'failed')
+  assert.equal(result.excFail.code, 'CURRENCY_APPLY_FAILED')
+  assert.match(result.excFail.reason, /RuntimeError/)
+
+  assert.equal(result.chaosFallback.code, 'MAP_CURRENCY_FAILED')
+  assert.equal(result.alchFallback.code, 'MAP_CURRENCY_FAILED')
+  assert.equal(result.rereadFail.code, 'MAP_REREAD_FAILED')
+
+  assert.equal(result.manualRunOk, false)
+  assert.equal(result.manualFatal, null)
+  assert.ok(!result.manualEvents.includes('crafting-runtime-stopped'), '手动停止收尾绝不得补发 crafting-runtime-stopped')
+  assert.ok(!result.manualEvents.includes('crafting-completed'), '手动停止收尾绝不得误发 crafting-completed')
+})

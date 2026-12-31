@@ -148,6 +148,8 @@ INTL_POST_CURRENCY_SETTLE_MIN_SECONDS = 0.11
 INTL_POST_CURRENCY_SETTLE_MAX_SECONDS = 0.32
 POST_CURRENCY_SETTLE_STEP_SECONDS = 0.03
 SCOUR_FRAME_DISPATCH_RESERVE_SECONDS = 0.025
+ACTION_RETRY_BACKOFF_SECONDS = 0.12
+MAP_APPLY_MOVE_MAX_ATTEMPTS = 3
 _post_currency_settle_seconds = None
 # 自动模式单帧边界保护底线（60Hz 单帧 ~16.7ms，4K 场景偶发 20~33ms 帧抖动）：
 # 防止悬停/按键保持/点击释放后移鼠压穿单帧边界导致点击延迟结算、通货粘在光标或 Ctrl+C 丢键。
@@ -178,6 +180,7 @@ currency_remaining_counts = {}
 conditional_currency_preflight_issues = {}
 last_currency_error = None
 fatal_error_reason = None
+manual_stopped = False
 foreground_failure_emitted = False
 crafting_operation_session_id = f"map-{os.getpid()}-{time.time_ns()}"
 stash_tab_selection = {"enabled": False}
@@ -1087,6 +1090,7 @@ def require_game_foreground():
     return False
 
 def right_click_currency(currency):
+    global last_currency_error
     currency_name = CURRENCY_NAMES.get(currency, currency)
     if currency not in verified_currency_types:
         return fail_currency_preflight(
@@ -1096,6 +1100,11 @@ def right_click_currency(currency):
     
     if currency not in currency_positions:
         print(f"[错误] 未配置通货坐标: {currency}")
+        last_currency_error = {
+            "code": "CONFIGURATION_MISSING",
+            "reason": f"未配置{currency_name}坐标",
+            "currency": currency,
+        }
         return False
         
     pos = currency_positions[currency]
@@ -1160,17 +1169,71 @@ def apply_currency(currency_type, target_x, target_y, wait_after_apply=True):
     if callable(ensure_fn) and not ensure_fn(currency_type):
         return False
     emit_crafting_operation("input", currency_type, "started", summary=f"准备使用{currency_name}")
+    max_attempts = max(1, int(globals().get("MAP_APPLY_MOVE_MAX_ATTEMPTS", 3) or 1))
+    retry_backoff = max(0.0, float(globals().get("ACTION_RETRY_BACKOFF_SECONDS", 0.12) or 0.0))
+    _time_mod = globals().get("time")
     try:
         if globals().get("is_shift_held"):
             release_shift_if_held()
-        if not right_click_currency(currency_type):
+        picked = False
+        for attempt in range(max_attempts):
+            if right_click_currency(currency_type):
+                picked = True
+                break
+            if not globals().get("is_running") or globals().get("fatal_error_reason") or last_currency_error:
+                break
+            if attempt + 1 < max_attempts:
+                print(f"  > [重试] 未能移动到{currency_name}位置 ({attempt + 1}/{max_attempts})，短退避后重试")
+                if _time_mod is not None and retry_backoff > 0:
+                    _time_mod.sleep(retry_backoff)
+                if not globals().get("is_running") or globals().get("fatal_error_reason"):
+                    break
+        if not picked:
             emit_crafting_operation("input", currency_type, "failed", "CURRENCY_PICK_FAILED", f"未能取得{currency_name}")
+            if globals().get("is_running") and not globals().get("fatal_error_reason") and not last_currency_error:
+                last_currency_error = {
+                    "code": "CURRENCY_PICK_FAILED",
+                    "reason": f"未能移动到{currency_name}位置（请勿在洗图时移动鼠标，或检查窗口权限与坐标）",
+                    "currency": currency_type,
+                }
             return False
-        if not move_mouse(target_x, target_y):
+        # 右键取通货已成功（通货已在光标上），若移往目标格因瞬态鼠标偏移失败，仅重试移往目标格，绝不重复右键通货以免取消挂载。
+        moved_to_target = False
+        for attempt in range(max_attempts):
+            if attempt == 0:
+                moved_to_target = bool(move_mouse(target_x, target_y))
+            else:
+                try:
+                    moved_to_target = bool(move_mouse(target_x, target_y, force_hover=True))
+                except TypeError:
+                    moved_to_target = bool(move_mouse(target_x, target_y))
+            if moved_to_target:
+                break
+            if not globals().get("is_running") or globals().get("fatal_error_reason"):
+                break
+            if attempt + 1 < max_attempts:
+                print(f"  > [重试] 使用{currency_name}时未能移动到当前格 ({attempt + 1}/{max_attempts})，短退避后重试")
+                if _time_mod is not None and retry_backoff > 0:
+                    _time_mod.sleep(retry_backoff)
+                if not globals().get("is_running") or globals().get("fatal_error_reason"):
+                    break
+        if not moved_to_target:
             emit_crafting_operation("input", currency_type, "failed", "ITEM_MOVE_FAILED", "未能移动到当前格")
+            if globals().get("is_running") and not globals().get("fatal_error_reason") and not last_currency_error:
+                last_currency_error = {
+                    "code": "ITEM_MOVE_FAILED",
+                    "reason": f"使用{currency_name}时未能移动到当前目标格（请勿在洗图时移动鼠标，或检查窗口权限）",
+                    "currency": currency_type,
+                }
             return False
         if not click_mouse("left"):
             emit_crafting_operation("input", currency_type, "failed", "ITEM_CLICK_FAILED", f"{currency_name}目标点击失败")
+            if globals().get("is_running") and not globals().get("fatal_error_reason") and not last_currency_error:
+                last_currency_error = {
+                    "code": "ITEM_CLICK_FAILED",
+                    "reason": f"使用{currency_name}时目标点击失败",
+                    "currency": currency_type,
+                }
             return False
         record_currency_usage(currency_type)
         counts = globals().get("currency_remaining_counts")
@@ -1184,6 +1247,12 @@ def apply_currency(currency_type, target_x, target_y, wait_after_apply=True):
     except Exception as e:
         print(f"[错误] 应用通货失败: {e}")
         emit_crafting_operation("input", currency_type, "failed", "CURRENCY_APPLY_FAILED", f"使用{currency_name}时发生异常")
+        if not globals().get("fatal_error_reason") and not last_currency_error:
+            last_currency_error = {
+                "code": "CURRENCY_APPLY_FAILED",
+                "reason": f"使用{currency_name}时发生异常（{type(e).__name__}）",
+                "currency": currency_type,
+            }
         release_shift_if_held()
         return False
 
@@ -1820,7 +1889,7 @@ def apply_currency_and_read(currency_type, x, y):
         err = globals().get("last_currency_error")
         if isinstance(err, dict) and err.get("reason"):
             return {"error": err["reason"], "errorCode": err.get("code") or "MAP_CURRENCY_FAILED"}
-        return {"error": f"使用{CURRENCY_NAMES.get(currency_type, currency_type)}失败"}
+        return {"error": f"使用{CURRENCY_NAMES.get(currency_type, currency_type)}失败", "errorCode": "MAP_CURRENCY_FAILED"}
     try:
         return read_current_rolling_target(x, y, currencies_to_verify=(currency_type,))
     except TypeError:
@@ -1875,8 +1944,9 @@ def _run_map_rolling():
     Preconditions: 游戏窗口前置且坐标正确；前端文件监听正常；pynput 可用。
     Edge cases: 剪贴板序列号不可用时拒绝同文本补读；快捷键注册失败仅告警；读取/解析三次失败后安全停止。
     """
-    global is_running, fatal_error_reason, _post_currency_settle_seconds, last_currency_error
+    global is_running, fatal_error_reason, manual_stopped, _post_currency_settle_seconds, last_currency_error
     is_running = True
+    manual_stopped = False
     _post_currency_settle_seconds = None
     last_currency_error = None
     if "verified_currency_types" in globals():
@@ -1910,7 +1980,8 @@ def _run_map_rolling():
     if _enable_pynput_hotkey:
         try:
             def on_stop():
-                global is_running
+                global is_running, manual_stopped
+                manual_stopped = True
                 print("\n[快捷键] 停止脚本")
                 stop_payload = {
                     "event": "crafting-manual-stopped", "mode": "map",
@@ -2054,6 +2125,8 @@ def _run_map_rolling():
         # 已复制到内容，解析失败不是空格，必须停留当前格等待恢复。
         consecutive_empty_slots = 0
         if result.get("error"):
+            if globals().get("manual_stopped") or not is_running:
+                break
             if result.get("isLegendary"):
                 print("[提示] 检测到传奇地图，跳过")
             else:
@@ -2084,7 +2157,7 @@ def _run_map_rolling():
         map_blacklist_stats, map_whitelist_stats = count_affix_stats(result)
         map_result = process_single_map(result, slot_x, slot_y)
         if map_result.get("status") == "failed":
-            if not fatal_error_reason:
+            if not fatal_error_reason and not globals().get("manual_stopped") and is_running:
                 fail_map_runtime(
                     map_result.get("reason") or f"当前{target_label}处理失败",
                     map_result.get("code") or "MAP_PROCESSING_FAILED"
@@ -2107,7 +2180,7 @@ def _run_map_rolling():
             current_row = 0
             current_col += 1
                 
-    if fatal_error_reason:
+    if fatal_error_reason or globals().get("manual_stopped") or not is_running:
         return False
 
     if is_running and processed_count == 0:
@@ -2370,7 +2443,7 @@ def process_single_map(initial_result, slot_x, slot_y):
                 cname = CURRENCY_NAMES.get(target_alchemy_currency, target_alchemy_currency) if "CURRENCY_NAMES" in globals() else target_alchemy_currency
                 return _currency_failure_payload(f"{cname}已用完，已自动停止地图制作", "CURRENCY_DEPLETED")
         if not apply_fn("scouring", slot_x, slot_y, wait_after_apply=False):
-            return _currency_failure_payload("使用重铸石失败", "MAP_REREAD_FAILED")
+            return _currency_failure_payload("使用重铸石失败", "MAP_CURRENCY_FAILED")
         settle_fn = globals().get("current_post_currency_settle_seconds")
         needed_settle = float(settle_fn()) if callable(settle_fn) else float(globals().get("POST_CURRENCY_SETTLE_MIN_SECONDS", 0.08))
         # 下一步点金石会经历：移向点金石 + 右键点击 + 移回地图格，天然覆盖绝大部分服务端重铸回包时间，
@@ -2402,7 +2475,7 @@ def process_single_map(initial_result, slot_x, slot_y):
             time.sleep(extra_wait)
         if not apply_fn(target_alchemy_currency, slot_x, slot_y, wait_after_apply=True):
             cname = CURRENCY_NAMES.get(target_alchemy_currency, target_alchemy_currency) if "CURRENCY_NAMES" in globals() else target_alchemy_currency
-            return _currency_failure_payload(f"使用{cname}失败", "MAP_REREAD_FAILED")
+            return _currency_failure_payload(f"使用{cname}失败", "MAP_CURRENCY_FAILED")
         cname = CURRENCY_NAMES.get(target_alchemy_currency, target_alchemy_currency) if "CURRENCY_NAMES" in globals() else target_alchemy_currency
         try:
             read_res = reader_fn(slot_x, slot_y, currencies_to_verify=("scouring", target_alchemy_currency))

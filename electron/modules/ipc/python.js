@@ -687,6 +687,7 @@ export function registerPythonHandlers(python, window, fileWatcher, { server, lo
             continue
           }
           if (!['crafting-startup-failed', 'crafting-runtime-stopped', 'currency-preflight-failed', 'stash-tab-selection-failed', 'crafting-batch-preflight-failed'].includes(scriptEvent?.event)) continue
+          if (scriptTermination === 'manual' || intentionallyStopped.has(pythonProcess)) continue
           scriptTermination = 'abnormal'
           latestRecovery = scriptEvent.recovery || latestRecovery
           runtimeErrorCode = scriptEvent.code || scriptEvent.failureCode || runtimeErrorCode

@@ -184,6 +184,34 @@ function buildItemRequest() {
   }
 }
 
+function buildMapRequest() {
+  return {
+    mode: 'map',
+    preset: {
+      map: {
+        targetKind: 'atlas',
+        method: 'chaos',
+        autoStash: false,
+        exalted: { enabled: true, timing: 'afterMatch' },
+        vaal: { enabled: false },
+        match: { blacklist: [], whitelist: [], requiredMods: [], mandatoryStats: {}, optionalStats: {}, selectedCount: 1 }
+      }
+    },
+    generationConfig: {
+      globalShortcuts: { end: 'Alt+3' },
+      currencyPositions: {
+        wisdom: { x: 80, y: 200 },
+        scouring: { x: 100, y: 200 },
+        alchemy: { x: 120, y: 200 },
+        chaos: { x: 140, y: 200 },
+        exalted: { x: 160, y: 200 }
+      },
+      inventory: { startPos: { x: 500, y: 500 }, slotSize: 50, rows: 5, cols: 12 },
+      dpiScale: 1
+    }
+  }
+}
+
 test('浮窗重试：通货 A 失败后重试卡在通货 B，必须保留通货 B 详情与重定位目标而非回滚通货 A', () => {
   const currencyADetail = {
     failureCode: 'CURRENCY_TYPE_MISMATCH',
@@ -1035,4 +1063,113 @@ test('Item 742 端到端：python.js + ErrorDiagnosticsReporter 对通货耗尽�
   runChild.emit('close', 2)
   await new Promise((resolve) => setTimeout(resolve, 20))
   assert.equal(depletedReporter.runtimeErrorPending.size, 0, 'CURRENCY_DEPLETED 正常自动停机不得上报为运行期报错')
+
+  // 4) 洗图通货预检空槽/错位（CURRENCY_NOT_FOUND / CURRENCY_TYPE_MISMATCH）与手动停止后尾随 crafting-runtime-stopped：均 0 遥测上报
+  const mapPreflightCases = [
+    {
+      currency: 'exalted',
+      expected: '崇高石',
+      actual: '未检测到物品',
+      code: 'CURRENCY_NOT_FOUND',
+      reason: '崇高石位置未检测到物品（可能已用完或未切到通货仓库页）'
+    },
+    {
+      currency: 'alchemy',
+      expected: '点金石',
+      actual: '点金石碎片',
+      code: 'CURRENCY_TYPE_MISMATCH',
+      reason: '通货位置错误：需要点金石，实际检测到点金石碎片'
+    },
+    {
+      currency: 'wisdom',
+      expected: '知识卷轴',
+      actual: '创伤之回忆',
+      code: 'CURRENCY_TYPE_MISMATCH',
+      reason: '通货位置错误：需要知识卷轴，实际检测到创伤之回忆'
+    }
+  ]
+
+  for (const preflightCase of mapPreflightCases) {
+    const mapPreflightReporter = new ErrorDiagnosticsReporter({
+      appVersion: '2.13.1',
+      runtimeMode: 'packaged',
+      getServerMode: () => 'cn',
+      debounceMs: 60_000
+    })
+    t.after(() => mapPreflightReporter.stop())
+    const mapHarness = createPythonIpcHarness(t, { errorDiagnostics: mapPreflightReporter, wrapIpcDiagnostics: true })
+    const mapPending = mapHarness.handlers.get('generate-and-execute-script')(
+      { sender: mapHarness.overlayWin.webContents },
+      buildMapRequest()
+    )
+    const mapChild = await mapHarness.childReady
+    await new Promise((resolve) => setImmediate(resolve))
+    mapChild.stdout.emit('data', Buffer.from(`EVENT ${JSON.stringify({
+      event: 'currency-preflight-failed',
+      mode: 'map',
+      termination: 'abnormal',
+      currency: preflightCase.currency,
+      expected: preflightCase.expected,
+      actual: preflightCase.actual,
+      position: { x: 100, y: 200 },
+      code: preflightCase.code,
+      failureCode: preflightCase.code,
+      configurationIssueId: `currency.${preflightCase.currency}`,
+      reason: preflightCase.reason
+    })}\n`, 'utf8'))
+    mapChild.exitCode = 2
+    mapChild.emit('close', 2)
+    const mapRes = await mapPending
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    assert.equal(mapRes.success, false)
+    assert.equal(mapRes.code, preflightCase.code)
+    assert.equal(mapRes.errorCode, preflightCase.code)
+    assert.equal(mapRes.failureCode, preflightCase.code)
+    assert.equal(mapRes.configurationIssueId, `currency.${preflightCase.currency}`)
+    assert.equal(mapPreflightReporter.runtimeErrorPending.size, 0, `${preflightCase.code} 预期通货预检提示不得上报 IPC_FAILED`)
+  }
+
+  // 5) 手动停止（crafting-manual-stopped）后若脚本收尾误吐 crafting-runtime-stopped，主进程不得覆盖为 abnormal 也不得上报遥测
+  const manualStopReporter = new ErrorDiagnosticsReporter({
+    appVersion: '2.13.1',
+    runtimeMode: 'packaged',
+    getServerMode: () => 'cn',
+    debounceMs: 60_000
+  })
+  t.after(() => manualStopReporter.stop())
+  const manualHarness = createPythonIpcHarness(t, { errorDiagnostics: manualStopReporter, wrapIpcDiagnostics: true })
+  const manualStartPending = manualHarness.handlers.get('generate-and-execute-script')(
+    { sender: manualHarness.overlayWin.webContents },
+    buildMapRequest()
+  )
+  const manualChild = await manualHarness.childReady
+  await new Promise((resolve) => setImmediate(resolve))
+  manualChild.stdout.emit('data', Buffer.from(`EVENT ${JSON.stringify({
+    event: 'crafting-startup-succeeded',
+    mode: 'map'
+  })}\n`, 'utf8'))
+  const manualStartRes = await manualStartPending
+  assert.equal(manualStartRes.success, true)
+
+  manualChild.stdout.emit('data', Buffer.from(`EVENT ${JSON.stringify({
+    event: 'crafting-manual-stopped',
+    mode: 'map',
+    termination: 'manual',
+    reason: '用户主动停止地图或海图洗练'
+  })}\n`, 'utf8'))
+  manualChild.stdout.emit('data', Buffer.from(`EVENT ${JSON.stringify({
+    event: 'crafting-runtime-stopped',
+    mode: 'map',
+    termination: 'abnormal',
+    code: 'MAP_REREAD_FAILED',
+    failureCode: 'MAP_REREAD_FAILED',
+    reason: '使用混沌石失败'
+  })}\n`, 'utf8'))
+  manualChild.exitCode = 0
+  manualChild.emit('close', 0)
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  assert.equal(manualStopReporter.runtimeErrorPending.size, 0, '手动停止后的尾随 crafting-runtime-stopped 不得上报遥测')
+  const stoppedEvents = manualHarness.overlayWin.sent.filter((entry) => entry.channel === 'script-stopped')
+  assert.equal(stoppedEvents.length, 1, '手动停止后不应再重复发送异常 script-stopped')
+  assert.equal(stoppedEvents[0].payload.termination, 'manual')
 })
