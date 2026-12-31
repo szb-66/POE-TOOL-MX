@@ -2018,14 +2018,14 @@ print(json.dumps({
 }, ensure_ascii=False))
 `)
 
-  // 1. 全局 OpenClipboard 异常：必须忠实报“复制当前目标失败”，不得误报 CURRENCY_DEPLETED，不得清零库存
-  assert.equal(result.openclip.outcome.error, '复制当前目标失败')
-  assert.equal(result.openclip.outcome.errorCode, undefined)
+  // 1. 全局 OpenClipboard 异常：准确归类为 CLIPBOARD_LOCKED，不得误报 CURRENCY_DEPLETED，不得清零库存
+  assert.equal(result.openclip.outcome.errorCode, 'CLIPBOARD_LOCKED')
+  assert.match(result.openclip.outcome.error, /系统剪贴板持续被其他软件占用/)
   assert.deepEqual(result.openclip.counts, { scouring: 500, alchemy: 500, chaos: 500 })
   assert.equal(result.openclip.last_currency_error, null)
 
-  // 2. 全局序列号不变化：必须忠实报“复制当前目标失败”，不得误报 CURRENCY_DEPLETED，不得清零库存
-  assert.equal(result.seq_unchanged.outcome.error, '复制当前目标失败')
+  // 2. 全局序列号不变化：保留默认错误码归因（无 errorCode 覆盖）并附带可操作诊断说明，不得误报 CURRENCY_DEPLETED，不得清零库存
+  assert.match(result.seq_unchanged.outcome.error, /^复制当前目标失败（多次重试后游戏仍未响应 Ctrl\+C/)
   assert.equal(result.seq_unchanged.outcome.errorCode, undefined)
   assert.deepEqual(result.seq_unchanged.counts, { scouring: 500, alchemy: 500, chaos: 500 })
   assert.equal(result.seq_unchanged.last_currency_error, null)
@@ -3867,4 +3867,224 @@ print(json.dumps({
   assert.equal(result.manualFatal, null)
   assert.ok(!result.manualEvents.includes('crafting-runtime-stopped'), '手动停止收尾绝不得补发 crafting-runtime-stopped')
   assert.ok(!result.manualEvents.includes('crafting-completed'), '手动停止收尾绝不得误发 crafting-completed')
+})
+
+test('洗图重读与鉴定后读取：区分移鼠失败/剪贴板锁死/空剪贴板，自适应释放卡键并跨帧微移且零拖慢正常快路径', () => {
+  const result = runPython(`
+import json
+import map_rolling_template as mod
+import poe_runtime_common as common
+
+rare_bad = {
+    "category": "地图", "rarity": "稀有", "quality": 0, "mapTier": 16,
+    "isCorrupted": False, "isUnmodifiable": False, "isLegendary": False,
+    "explicitMods": ["反伤"], "good": False,
+}
+unidentified_map = {
+    "category": "地图", "rarity": "稀有", "quality": 0, "mapTier": 16,
+    "isCorrupted": False, "isUnmodifiable": False, "isLegendary": False,
+    "isUnidentified": True, "explicitMods": [],
+}
+
+orig = {k: getattr(mod, k) for k in (
+    "move_mouse", "click_mouse", "release_all_keys", "read_clipboard_to_file",
+    "wait_for_parse_result", "detect_depleted_currency", "clear_stuck_currency_cursor",
+    "apply_currency", "require_game_foreground", "emit_crafting_operation",
+    "get_cursor_pos_windows_api", "set_cursor_pos_windows_api", "nudge_mouse_hover",
+    "GetClipboardSequenceNumber", "pyperclip", "send_copy_command",
+    "check_map_base", "check_map_mods", "evaluate_map_requirements",
+    "wait_for_clipboard_sequence_change",
+)}
+orig_sleep = mod.time.sleep
+
+def base_reset():
+    mod.is_running = True
+    mod.fatal_error_reason = None
+    mod.manual_stopped = False
+    mod.last_currency_error = None
+    mod._last_clipboard_failure_info = None
+    mod.use_windows_api = True
+    mod._adaptive_hover_controller = None
+    mod.mouse_move_delay = 0.04
+    mod.RELEASE_SETTLE_SECONDS = 0.01
+    mod.verified_currency_types = {"wisdom", "scouring", "alchemy", "chaos"}
+    mod.currency_positions = {
+        "wisdom": {"x": 90, "y": 200},
+        "scouring": {"x": 110, "y": 200},
+        "alchemy": {"x": 120, "y": 200},
+        "chaos": {"x": 130, "y": 200},
+    }
+    mod.currency_remaining_counts = {"wisdom": 40, "scouring": 50, "alchemy": 50, "chaos": 50}
+    mod.map_config = {"targetKind": "atlas", "method": "chaos", "autoStash": False, "exalted": {"enabled": False}, "vaal": {"enabled": False}, "match": {}}
+    mod.require_game_foreground = lambda: True
+    mod.emit_crafting_operation = lambda *_a, **_kw: None
+    mod.click_mouse = lambda _btn="left": True
+    mod.release_all_keys = lambda: None
+    mod.check_map_base = lambda c: bool(c.get("good"))
+    mod.check_map_mods = lambda c: bool(c.get("good"))
+    mod.evaluate_map_requirements = lambda c: {"passed": bool(c.get("good")), "viaWhitelist": False, "reason": "all" if c.get("good") else "mods"}
+
+try:
+    # 1. 重读阶段 move_mouse 失败 -> 精确归类 ITEM_MOVE_FAILED（绝不误报 MAP_REREAD_FAILED，也不触发清光标与通货耗尽探针）
+    base_reset()
+    mod.time.sleep = lambda _s: None
+    mod.move_mouse = lambda *_a, **_kw: False
+    clear_calls_1 = []
+    depleted_calls_1 = []
+    mod.clear_stuck_currency_cursor = lambda *a: (clear_calls_1.append(a), True)[1]
+    mod.detect_depleted_currency = lambda *a, **kw: (depleted_calls_1.append(a), None)[1]
+    mod.apply_currency = lambda *_a, **_kw: True
+    move_reread_outcome = mod.process_single_map(dict(rare_bad), 500, 600)
+    clear_calls_1_count = len(clear_calls_1)
+    depleted_calls_1_count = len(depleted_calls_1)
+    mod.clear_stuck_currency_cursor = orig["clear_stuck_currency_cursor"]
+    mod.detect_depleted_currency = orig["detect_depleted_currency"]
+
+    # 2. 鉴定后读取阶段 move_mouse 失败 -> ITEM_MOVE_FAILED，且不误加「鉴定后读取失败：」前缀
+    base_reset()
+    mod.time.sleep = lambda _s: None
+    mod.move_mouse = lambda *_a, **_kw: False
+    mod.apply_currency = lambda *_a, **_kw: True
+    identify_move_outcome = mod.process_single_map(dict(unidentified_map), 500, 600)
+
+    # 3. 鉴定后读取阶段 clipboard-locked -> CLIPBOARD_LOCKED（跳过通货耗尽探针、不误加「鉴定后读取失败：」）
+    base_reset()
+    mod.time.sleep = lambda _s: None
+    mod.move_mouse = lambda *_a, **_kw: True
+    depleted_calls_3 = []
+    mod.detect_depleted_currency = lambda *a, **kw: (depleted_calls_3.append(a), None)[1]
+    def locked_copy(*_a, **_kw):
+        mod._last_clipboard_failure_info = {"reason": "clipboard-locked"}
+        return False
+    mod.read_clipboard_to_file = locked_copy
+    mod.apply_currency = lambda *_a, **_kw: True
+    identify_locked_outcome = mod.process_single_map(dict(unidentified_map), 500, 600)
+
+    # 4. 重读阶段 clipboard-empty（且非通货耗尽）-> CLIPBOARD_COPY_FAILED
+    base_reset()
+    mod.time.sleep = lambda _s: None
+    mod.move_mouse = lambda *_a, **_kw: True
+    mod.detect_depleted_currency = lambda *_a, **_kw: None
+    def empty_copy(*_a, **_kw):
+        mod._last_clipboard_failure_info = {"reason": "clipboard-empty"}
+        return False
+    mod.read_clipboard_to_file = empty_copy
+    mod.apply_currency = lambda *_a, **_kw: True
+    empty_reread_outcome = mod.process_single_map(dict(rare_bad), 500, 600)
+
+    # 5. 鉴定后读取阶段真实 sequence-unchanged -> 保留 MAP_IDENTIFY_READ_FAILED 与诊断详情，且重试调用 release_all_keys + clear_stuck_currency_cursor（含跨帧微移 >=22ms 与右键后等待 >=45ms）
+    base_reset()
+    sleeps_5 = []
+    release_calls_5 = []
+    right_clicks_5 = []
+    cursor_5 = [500, 600]
+    mod.time.sleep = lambda s: sleeps_5.append(round(float(s), 4))
+    mod.move_mouse = orig["move_mouse"]
+    mod.clear_stuck_currency_cursor = orig["clear_stuck_currency_cursor"]
+    mod.get_cursor_pos_windows_api = lambda: tuple(cursor_5)
+    def fake_set_5(x, y):
+        cursor_5[0], cursor_5[1] = x, y
+        return True
+    mod.set_cursor_pos_windows_api = fake_set_5
+    mod.nudge_mouse_hover = lambda *_a, **_kw: True
+    mod.release_all_keys = lambda: release_calls_5.append(1)
+    mod.click_mouse = lambda btn="left": (right_clicks_5.append(btn), True)[1]
+    mod.detect_depleted_currency = lambda *_a, **_kw: None
+    def seq_unchanged_copy(*_a, **_kw):
+        mod._last_clipboard_failure_info = {"reason": "sequence-unchanged"}
+        return False
+    mod.read_clipboard_to_file = seq_unchanged_copy
+    mod.apply_currency = lambda *_a, **_kw: True
+    identify_seq_outcome = mod.process_single_map(dict(unidentified_map), 500, 600)
+
+    # 6. 高配正常快路径（第 1 次即成功）：零 release_all_keys、零 jiggle 睡眠、零 clear_stuck_currency_cursor
+    base_reset()
+    fast_sleeps = []
+    fast_releases = []
+    fast_clears = []
+    cursor_6 = [500, 600]
+    mod.time.sleep = lambda s: fast_sleeps.append(round(float(s), 4))
+    mod.move_mouse = orig["move_mouse"]
+    mod.get_cursor_pos_windows_api = lambda: tuple(cursor_6)
+    mod.set_cursor_pos_windows_api = lambda x, y: (cursor_6.__setitem__(0, x), cursor_6.__setitem__(1, y), True)[2]
+    mod.nudge_mouse_hover = lambda *_a, **_kw: True
+    mod.release_all_keys = lambda: fast_releases.append(1)
+    mod.clear_stuck_currency_cursor = lambda *a: (fast_clears.append(a), True)[1]
+    mod.read_clipboard_to_file = lambda *_a, **_kw: 99
+    mod.wait_for_parse_result = lambda _req_id=None: dict(rare_bad, good=True)
+    fast_res = mod.read_current_rolling_target(500, 600, attempts=4, currencies_to_verify=("chaos",))
+
+    # 7. verify_currency_available 遇到 clipboard-locked：判 uncertain=True，不误判耗尽、不清零库存、不污染自适应异常计数
+    base_reset()
+    mod.time.sleep = lambda _s: None
+    ctrl = common.AdaptiveHoverController(operation_delay_ms=40.0, min_move_delay_ms=22.0, default_start_move_delay_ms=28.0)
+    mod._adaptive_hover_controller = ctrl
+    mod.move_mouse = lambda *_a, **_kw: True
+    mod.GetClipboardSequenceNumber = lambda: 100
+    mod.pyperclip = type("C", (), {"paste": staticmethod(lambda: "OLD")})
+    def locked_probe(*_a, **_kw):
+        mod._last_clipboard_failure_info = {"reason": "clipboard-locked"}
+        return False
+    mod.send_copy_command = locked_probe
+    probe_locked_status = mod.verify_currency_available("alchemy", update_counts=True)
+    probe_locked_counts = dict(mod.currency_remaining_counts)
+    probe_locked_anomalies = ctrl.anomaly_count
+finally:
+    for k, v in orig.items():
+        setattr(mod, k, v)
+    mod.time.sleep = orig_sleep
+
+print(json.dumps({
+    "moveReread": move_reread_outcome,
+    "clearCalls1": clear_calls_1_count,
+    "depletedCalls1": depleted_calls_1_count,
+    "identifyMove": identify_move_outcome,
+    "identifyLocked": identify_locked_outcome,
+    "depletedCalls3": len(depleted_calls_3),
+    "emptyReread": empty_reread_outcome,
+    "identifySeq": identify_seq_outcome,
+    "sleeps5": sleeps_5,
+    "releaseCalls5": len(release_calls_5),
+    "rightClicks5": right_clicks_5,
+    "fastResOk": bool(fast_res.get("good")),
+    "fastSleeps": fast_sleeps,
+    "fastReleases": len(fast_releases),
+    "fastClears": len(fast_clears),
+    "probeLockedStatus": probe_locked_status,
+    "probeLockedCounts": probe_locked_counts,
+    "probeLockedAnomalies": probe_locked_anomalies,
+}, ensure_ascii=False))
+`)
+
+  assert.equal(result.moveReread.code, 'ITEM_MOVE_FAILED')
+  assert.match(result.moveReread.reason, /未能移动到当前目标格/)
+  assert.equal(result.clearCalls1, 0, '移鼠失败时绝不应误发送右键清光标通货')
+  assert.equal(result.depletedCalls1, 0, '移鼠失败时绝不应执行通货耗尽探针')
+
+  assert.equal(result.identifyMove.code, 'ITEM_MOVE_FAILED')
+  assert.ok(!result.identifyMove.reason.startsWith('鉴定后读取失败：'), '非 MAP_IDENTIFY_READ_FAILED 错误码不应强行拼接鉴定后读取失败前缀')
+
+  assert.equal(result.identifyLocked.code, 'CLIPBOARD_LOCKED')
+  assert.match(result.identifyLocked.reason, /系统剪贴板持续被其他软件占用/)
+  assert.equal(result.depletedCalls3, 0, '剪贴板锁死时应跳过通货耗尽探针')
+
+  assert.equal(result.emptyReread.code, 'CLIPBOARD_COPY_FAILED')
+  assert.match(result.emptyReread.reason, /剪贴板写入为空/)
+
+  assert.equal(result.identifySeq.code, 'MAP_IDENTIFY_READ_FAILED')
+  assert.match(result.identifySeq.reason, /^鉴定后读取失败：复制当前目标失败（多次重试后游戏仍未响应 Ctrl\+C/)
+  assert.ok(result.releaseCalls5 >= 3, `重试与清光标通货前应释放可能卡住的修饰键，实际 ${result.releaseCalls5}`)
+  assert.deepEqual(result.rightClicks5, ['right'])
+  assert.ok(result.sleeps5.some((s) => s >= 0.022 && s <= 0.045), `force_hover 微移等待应跨过 60Hz 单帧边界 (>=22ms)，实际 ${JSON.stringify(result.sleeps5)}`)
+  assert.ok(result.sleeps5.some((s) => s >= 0.045 && s < 0.08), `clear_stuck_currency_cursor 右键后应等待 >=45ms，实际 ${JSON.stringify(result.sleeps5)}`)
+
+  assert.equal(result.fastResOk, true)
+  assert.deepEqual(result.fastSleeps, [], '正常快路径第 1 次命中必须零额外等待')
+  assert.equal(result.fastReleases, 0)
+  assert.equal(result.fastClears, 0)
+
+  assert.equal(result.probeLockedStatus.uncertain, true)
+  assert.equal(result.probeLockedStatus.depleted, false)
+  assert.equal(result.probeLockedCounts.alchemy, 50, '剪贴板锁死探针绝不得清零通货库存')
+  assert.equal(result.probeLockedAnomalies, 0, '通货探测模式不得污染自适应异常计数')
 })
