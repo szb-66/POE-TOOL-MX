@@ -356,7 +356,14 @@ test('渲染层防闪烁契约：水合门控不依赖 rAF、隐藏态不把按�
     assert.match(src, /data-hydrated/, `${name} 应具备首帧水合显隐属性，避免冷启动空态闪帧`)
     assert.match(src, /fontScale\.ready/, `${name} 应并行等待字号倍率就绪后再完成首帧尺寸上报`)
     assert.match(src, /lastReportedWidth/, `${name} 应对尺寸回传做去重，避免冗余 resize IPC`)
-    assert.doesNotMatch(src, /requestAnimationFrame/, `${name} 严禁使用 rAF 门控显隐`)
+    // 仅豁免不等待、不写状态的双帧绘制通知。水合、显隐、点击和几何同步仍禁止依赖帧回调。
+    const paintOnly = [
+      'void nextTick(() => requestAnimationFrame(() => requestAnimationFrame(() => {',
+      'if (!unmounted && state.value.visible) window.electronAPI?.bagPainted?.()',
+      '})))'
+    ].join(' ')
+    const behavior = name === 'BagStashOverlayView' ? src.replace(/\s+/g, ' ').replace(paintOnly, '') : src
+    assert.doesNotMatch(behavior, /requestAnimationFrame/, `${name} 严禁使用 rAF 门控显隐`)
   }
 
   // 隐藏态保活：visible === false 时不将按钮刷成灰暗禁用态
