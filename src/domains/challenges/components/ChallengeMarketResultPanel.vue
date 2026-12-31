@@ -610,7 +610,13 @@
 import { computed, onUnmounted, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import { ArrowDown, Close, InfoFilled, Refresh, Warning, WarningFilled } from '@element-plus/icons-vue'
-import { CLASSIC_INFLUENCES, CHALLENGE_STRATEGY_SPECS } from '../../../../shared/challengeMarketSpecs.js'
+import {
+  CLASSIC_INFLUENCES,
+  CHALLENGE_STRATEGY_SPECS,
+  formatChallengePickItemPrice,
+  formatChallengePickItemMeta,
+  formatCorruptedCardSummaryLine
+} from '../../../../shared/challengeMarketSpecs.js'
 import { useChallengesStore } from '@/stores/challenges.js'
 
 const props = defineProps({
@@ -846,21 +852,7 @@ const pickSummaryLine = computed(() => {
       : '先打 85 级终极巅峰可同步点亮 #34 对应普通巅峰，省一套普通门票'
   }
   if (effectiveStrategyId.value === 'ch19_25_corrupted_card') {
-    if (res.allEmpty) {
-      const probed = Number(res.probedCount) || (res.items || []).length
-      return isEn.value
-        ? `Checked ${probed} common corrupted div cards — no active listings right now. Open Trade ↗ to relax filters or buy via Faustus Currency Exchange.`
-        : `已核验 ${probed} 张常见腐化命运卡，当前市集均无在售挂单（可点「市集 ↗」调整条件，或直接在游戏内浮士德通货交易所收购）`
-    }
-    const skipped = Number(res.skippedEmptyCount) || 0
-    if (skipped > 0) {
-      return isEn.value
-        ? `Ranked from ${res.totalPoolCount || 109} corrupted-reward div cards (skipped ${skipped} out-of-stock · progresses #25.5 x15 & #19.2 x50).`
-        : `从 ${res.totalPoolCount || 109} 张腐化奖励命运卡中优选（已自动跳过 ${skipped} 张市集无货卡 · 同时推进 #25.5 ×15 与 #19.2 ×50）`
-    }
-    return isEn.value
-      ? `Ranked from ${res.totalPoolCount || 109} corrupted-reward div cards (progresses #25.5 x15 & #19.2 x50).`
-      : `从 ${res.totalPoolCount || 109} 张腐化奖励命运卡中优选（同时推进 #25.5 ×15 与 #19.2 ×50）`
+    return formatCorruptedCardSummaryLine(res, { isEn: isEn.value })
   }
   if (effectiveStrategyId.value === 'ch15_currency') {
     return isEn.value
@@ -930,38 +922,17 @@ function formatPartPrice(part) {
 }
 
 function formatPickItemPrice(item) {
-  if (item.setChaos != null) return `${formatChaos(item.setChaos)} C/套`
-  if (item.totalChaos != null) return `${formatChaos(item.totalChaos)} C`
-  if (item.robustChaos != null) return `${formatChaos(item.robustChaos)} C`
-  if (item.l1SetChaos != null) return `~${formatChaos(item.l1SetChaos)} C/套`
-  if (item.l1TotalChaos != null) return `~${formatChaos(item.l1TotalChaos)} C`
-  if (item.l1Chaos != null) return `~${formatChaos(item.l1Chaos)} C`
-  if (item.tradeable === false) return isEn.value ? 'Self-farm' : '无门票'
-  const isVerifiedEmpty = item.noListings === true ||
-    item.verified === true ||
-    (displayResult.value?.tier === 'L2' && item.verified !== false)
-  if (isVerifiedEmpty) return isEn.value ? 'No listings' : '暂无挂单'
-  return isEn.value ? 'N/A' : '待查'
+  return formatChallengePickItemPrice(item, {
+    isEn: isEn.value,
+    resultTier: displayResult.value?.tier || ''
+  })
 }
 
 function itemExtraMeta(item) {
-  if (item.stackSize && (item.x15Chaos != null || item.l1X15Chaos != null)) {
-    const x15 = item.x15Chaos ?? item.l1X15Chaos
-    return isEn.value
-      ? `${item.stackSize}/set · 15 sets ~${formatChaos(x15)}C`
-      : `${item.stackSize}张/套 · 15套 ~${formatChaos(x15)}C`
-  }
-  if (item.stackSize && effectiveStrategyId.value === 'ch19_25_corrupted_card') {
-    return isEn.value ? `${item.stackSize}/set` : `${item.stackSize}张/套`
-  }
-  if (item.quantity > 1 && (effectiveStrategyId.value === 'ch25_tainted_currency' || effectiveStrategyId.value === 'maven_invitation_missing')) {
-    const unit = item.unitChaos ?? item.l1UnitChaos
-    return unit != null ? `×${item.quantity}（单价 ${formatChaos(unit)}C）` : `×${item.quantity}`
-  }
-  if (item.noteCn || item.noteEn) {
-    return isEn.value ? (item.noteEn || item.noteCn) : (item.noteCn || item.noteEn)
-  }
-  return ''
+  return formatChallengePickItemMeta(item, {
+    strategyId: effectiveStrategyId.value,
+    isEn: isEn.value
+  })
 }
 
 function formatOfferPrice(offer) {

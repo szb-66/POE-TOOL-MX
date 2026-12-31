@@ -27,7 +27,10 @@ import {
   buildTradeQueryPayload,
   buildInfluencedSlotQueryPayload,
   buildDirectTradeUrl,
-  summarizePurchaseListings
+  summarizePurchaseListings,
+  formatChallengePickItemPrice,
+  formatChallengePickItemMeta,
+  formatCorruptedCardSummaryLine
 } from '../shared/challengeMarketSpecs.js'
 import { ChallengeMarketQueryService } from '../electron/modules/challenges/marketQueryService.js'
 import { PRICE_CHECK_CATEGORIES, PRICE_CHECK_RARITY_VALUES } from '../shared/priceCheckMetadata.js'
@@ -1616,4 +1619,232 @@ test('#19.2/#25.5 腐化命运卡：国服 L1 缺低价卡时采用高供给兜�
   assert.equal(allEmptyClient.searchCalls.length, 8)
   assert.equal(emptyRes.items.length, 4)
   assert.ok(emptyRes.items.every((c) => c.verified === true && c.noListings === true && c.setChaos === null))
+})
+
+test('#19.2/#25.5 腐化命运卡 P1 回归：首项/中途 429 与取消不误置 allEmpty、断点续查零重查、实查无货不被 L1 估价覆盖', async () => {
+  const cnHighOnlyCatalog = {
+    provider: 'cn-price-db',
+    chaosPerDivine: 300,
+    indexes: {
+      exactByName: {
+        '劣魔': { chaosValue: 912.75 },
+        'the fiend': { chaosValue: 912.75 }
+      },
+      uniques: {},
+      uniqueMaps: {},
+      maps: {},
+      gems: {}
+    }
+  }
+
+  // 1. 首项即 429：不返回 partialResult，绝不误置 allEmpty: true
+  const first429Client = createMockTradeClient({
+    search() {
+      throw new ChaosRecipeError(CHAOS_ERROR_CODES.RATE_LIMITED, '官方市集请求频率受限', { retryAfter: 12 })
+    }
+  })
+  const first429Service = new ChallengeMarketQueryService({
+    server: { id: 'cn', label: '国服', origin: 'https://poe.game.qq.com' },
+    tradeClient: first429Client,
+    auth: { getStatus: () => ({ authenticated: true, league: 'S31赛季', accountName: '' }) },
+    cnPriceDbProvider: { getCachedCatalogSync: () => cnHighOnlyCatalog },
+    waitImpl: async () => {}
+  })
+  const progressEventsFirst429 = []
+  const first429Res = await first429Service.runMarketQuery({
+    strategyId: 'ch19_25_corrupted_card',
+    topK: 4,
+    onProgress: (p) => progressEventsFirst429.push(p)
+  })
+  assert.equal(first429Res.ok, false)
+  assert.equal(first429Res.code, 'RATE_LIMITED')
+  assert.equal(first429Res.partialResult, undefined, '首项即 429 不得返回空 partialResult')
+  assert.ok(progressEventsFirst429.every((p) => p.partialResult === undefined))
+
+  // 2. 首项即取消（CANCELLED）：同样不得返回空 partialResult
+  let cancelTrigger = null
+  const firstCancelClient = createMockTradeClient({
+    search({ opts }) {
+      const signal = opts?.signal
+      return new Promise((_resolve, reject) => {
+        const onAbort = () => reject(signal.reason || new DOMException('已取消', 'AbortError'))
+        if (signal?.aborted) return onAbort()
+        signal?.addEventListener('abort', onAbort, { once: true })
+        cancelTrigger?.()
+      })
+    }
+  })
+  const firstCancelService = new ChallengeMarketQueryService({
+    server: { id: 'cn', label: '国服', origin: 'https://poe.game.qq.com' },
+    tradeClient: firstCancelClient,
+    auth: { getStatus: () => ({ authenticated: true, league: 'S31赛季', accountName: '' }) },
+    cnPriceDbProvider: { getCachedCatalogSync: () => cnHighOnlyCatalog },
+    waitImpl: async () => {}
+  })
+  cancelTrigger = () => firstCancelService.cancelQuery('ch19_25_corrupted_card')
+  const cancelRes = await firstCancelService.runMarketQuery({ strategyId: 'ch19_25_corrupted_card', topK: 4 })
+  assert.equal(cancelRes.ok, false)
+  assert.equal(cancelRes.code, 'CANCELLED')
+  assert.equal(cancelRes.partialResult, undefined, '首项即取消不得返回空 partialResult')
+
+  // 3. 中途 429（前 2 张均无货后第 3 张 429）：返回 partialResult 但 allEmpty 必须为 false；续查零重查
+  let allowAfter429 = false
+  const midSearchedTypes = []
+  const midEmptyTypes = new Set(['典狱长', '背叛者'])
+  const midQueryMap = new Map()
+  const mid429Client = createMockTradeClient({
+    search({ query, seq }) {
+      const cardType = String(query?.query?.type || '')
+      midSearchedTypes.push(cardType)
+      if (!allowAfter429 && cardType === '绅士之风') {
+        throw new ChaosRecipeError(CHAOS_ERROR_CODES.RATE_LIMITED, '官方市集请求限流', { retryAfter: 8 })
+      }
+      if (midEmptyTypes.has(cardType)) {
+        return { id: `m_empty_${seq}`, total: 0, result: [] }
+      }
+      const id = `m_ok_${seq}`
+      midQueryMap.set(id, cardType)
+      return { id, total: 5, result: ['k1', 'k2', 'k3', 'k4', 'k5'] }
+    },
+    fetch({ queryId }) {
+      const cardType = midQueryMap.get(queryId)
+      const price = cardType === '绅士之风' ? 1 : 2
+      return {
+        result: [1, 2, 3, 4, 5].map((n) => makeListingEntry(`k${n}`, price, 'chaos', { hideoutToken: `ht_${queryId}_${n}` }))
+      }
+    }
+  })
+  const midService = new ChallengeMarketQueryService({
+    server: { id: 'cn', label: '国服', origin: 'https://poe.game.qq.com' },
+    tradeClient: mid429Client,
+    auth: { getStatus: () => ({ authenticated: true, league: 'S31赛季', accountName: '' }) },
+    cnPriceDbProvider: { getCachedCatalogSync: () => cnHighOnlyCatalog },
+    waitImpl: async () => {}
+  })
+  const midProgress = []
+  const midInterrupted = await midService.runMarketQuery({
+    strategyId: 'ch19_25_corrupted_card',
+    topK: 4,
+    onProgress: (p) => midProgress.push(p)
+  })
+  assert.equal(midInterrupted.ok, false)
+  assert.equal(midInterrupted.code, 'RATE_LIMITED')
+  assert.ok(midInterrupted.partialResult, '已查 2 张后中断应保留 partialResult')
+  assert.equal(midInterrupted.partialResult.probedCount, 2)
+  assert.equal(midInterrupted.partialResult.skippedEmptyCount, 2)
+  assert.equal(midInterrupted.partialResult.allEmpty, false, '中途 429 即使已查项全无货也绝不可置 allEmpty: true')
+  assert.ok(midProgress.filter((p) => p.partialResult).every((p) => p.partialResult.allEmpty === false))
+  assert.deepEqual(midSearchedTypes, ['典狱长', '背叛者', '绅士之风'])
+
+  // 续查（forceRefresh: false）：前 2 张 0 挂单槽位直接复用 subQueryCache，零重复请求
+  allowAfter429 = true
+  const resumed = await midService.runMarketQuery({
+    strategyId: 'ch19_25_corrupted_card',
+    topK: 4,
+    resume: true
+  })
+  assert.equal(resumed.ok, true)
+  assert.equal(resumed.reusedSubQueryCount, 2, '已核验的 2 张 0 挂单槽位续查必须命中缓存零重查')
+  assert.equal(resumed.allEmpty, false)
+  assert.equal(resumed.skippedEmptyCount, 2)
+  assert.equal(resumed.items.length, 4)
+  assert.deepEqual(
+    midSearchedTypes,
+    ['典狱长', '背叛者', '绅士之风', '绅士之风', '听天由命', '金刚狼', '盛宴']
+  )
+
+  // 4. P1-2：有 L1 估价但实查无货（noListings: true）不得被 L1 估价或 L1 15套/单价覆盖
+  const cardWithL1ButNoListings = {
+    nameCn: '典狱长',
+    nameEn: 'The Warden',
+    stackSize: 4,
+    l1UnitChaos: 0.5,
+    l1SetChaos: 2,
+    l1X15Chaos: 30,
+    verified: true,
+    noListings: true,
+    setChaos: null,
+    x15Chaos: null
+  }
+  assert.equal(formatChallengePickItemPrice(cardWithL1ButNoListings, { isEn: false, resultTier: 'L2' }), '暂无挂单')
+  assert.equal(formatChallengePickItemPrice(cardWithL1ButNoListings, { isEn: true, resultTier: 'L2' }), 'No listings')
+  assert.equal(formatChallengePickItemMeta(cardWithL1ButNoListings, { strategyId: 'ch19_25_corrupted_card', isEn: false }), '4张/套')
+  assert.equal(formatChallengePickItemMeta(cardWithL1ButNoListings, { strategyId: 'ch19_25_corrupted_card', isEn: true }), '4/set')
+
+  const taintedWithL1ButNoListings = {
+    nameCn: '污秽护甲片',
+    quantity: 20,
+    l1UnitChaos: 1.5,
+    l1TotalChaos: 30,
+    verified: true,
+    noListings: true,
+    unitChaos: null,
+    totalChaos: null
+  }
+  assert.equal(formatChallengePickItemPrice(taintedWithL1ButNoListings, { isEn: false, resultTier: 'L2' }), '暂无挂单')
+  assert.equal(formatChallengePickItemMeta(taintedWithL1ButNoListings, { strategyId: 'ch25_tainted_currency', isEn: false }), '×20')
+
+  // 未核验项（verified: false）仍正常回退展示 L1 参考价
+  const unverifiedMapWithL1 = {
+    nameCn: '阿兹里的秘宝库',
+    l1Chaos: 6,
+    verified: false,
+    robustChaos: null
+  }
+  assert.equal(formatChallengePickItemPrice(unverifiedMapWithL1, { isEn: false, resultTier: 'L2' }), '~6 C')
+
+  // 摘要行防冲突校验：partial 或 probedCount === 0 绝不显示「均无在售挂单」
+  const partialSummary = formatCorruptedCardSummaryLine({
+    totalPoolCount: 109,
+    probedCount: 2,
+    skippedEmptyCount: 2,
+    allEmpty: true,
+    partial: true
+  })
+  assert.ok(!partialSummary.includes('均无在售挂单'))
+  const zeroProbedSummary = formatCorruptedCardSummaryLine({
+    totalPoolCount: 109,
+    probedCount: 0,
+    allEmpty: true,
+    partial: false
+  })
+  assert.ok(!zeroProbedSummary.includes('均无在售挂单'))
+  const fullEmptySummary = formatCorruptedCardSummaryLine({
+    totalPoolCount: 109,
+    probedCount: 8,
+    allEmpty: true,
+    partial: false
+  })
+  assert.ok(fullEmptySummary.includes('已核验 8 张常见腐化命运卡'))
+
+  // 5. P2-1 + 国际服全量 L1 排序回归：低价卡严格按整套价升序，高价无张数卡（The Fiend 912C）垫底不在前排
+  const intlCatalog = {
+    provider: 'poe.ninja',
+    chaosPerDivine: 150,
+    indexes: {
+      exactByName: {
+        'the explorer': { chaosValue: 0.25 }, // 6张 -> 1.5C/套
+        'the warden': { chaosValue: 0.5 },    // 4张 -> 2C/套
+        'the gentleman': { chaosValue: 0.6 }, // 4张 -> 2.4C/套
+        'the fiend': { chaosValue: 912.75 }   // 无张数但单张 > 40C -> 桶 3 垫底
+      },
+      uniques: {},
+      uniqueMaps: {},
+      maps: {},
+      gems: {}
+    }
+  }
+  const intlService = new ChallengeMarketQueryService({
+    server: { id: 'international', label: '国际服', origin: 'https://www.pathofexile.com' },
+    poeNinjaPriceProvider: { getCachedCatalogSync: () => intlCatalog },
+    auth: { getStatus: () => ({ authenticated: true, league: 'Covens', accountName: '' }) },
+    waitImpl: async () => {}
+  })
+  const intlL1 = await intlService.getL1Overview({ strategyId: 'ch19_25_corrupted_card', lang: 'en' })
+  assert.equal(intlL1.ok, true)
+  assert.deepEqual(
+    intlL1.items.slice(0, 3).map((c) => c.nameEn),
+    ['The Explorer', 'The Warden', 'The Gentleman']
+  )
+  assert.ok(!intlL1.items.some((c) => c.nameEn === 'The Fiend'))
 })

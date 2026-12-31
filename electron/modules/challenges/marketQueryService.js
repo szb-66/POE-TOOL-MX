@@ -788,20 +788,24 @@ export class ChallengeMarketQueryService {
 
       // 四桶优先级：
       // 0: L1 明确廉价卡（整套 <= 40C，按整套价升序；国际服等全量行情下精确按价排序）
-      // 1: L1 缺价但属于高供给常见腐化卡兜底清单（国服等无低价命运卡 L1 时优先探测市集实际有货卡）
+      // 1: L1 缺价（且单张不高于 40C）且属于高供给常见腐化卡兜底清单（国服等无低价命运卡 L1 时优先探测市集实际有货卡）
       // 2: L1 缺价的其他腐化卡（按掉落区域广度降序、整套张数升序）
-      // 3: L1 明确昂贵卡（整套 > 40C，按整套价升序垫底，避免高价命运卡挤占前排）
+      // 3: L1 明确昂贵卡（整套 > 40C 或无张数但单张 > 40C，按价格升序垫底，避免高价命运卡挤占前排）
       const cardBucket = (c) => {
         if (c.l1SetChaos != null && c.l1SetChaos <= 40) return 0
-        if (c.l1SetChaos == null && Number.isFinite(c._commonRank)) return 1
-        if (c.l1SetChaos == null) return 2
-        return 3
+        if (c.l1SetChaos != null && c.l1SetChaos > 40) return 3
+        if (c.l1UnitChaos != null && c.l1UnitChaos > 40) return 3
+        if (Number.isFinite(c._commonRank)) return 1
+        return 2
       }
       scored.sort((a, b) => {
         const ba = cardBucket(a)
         const bb = cardBucket(b)
         if (ba !== bb) return ba - bb
-        if (ba === 0 || ba === 3) return a.l1SetChaos - b.l1SetChaos
+        if (ba === 0) return a.l1SetChaos - b.l1SetChaos
+        if (ba === 3) {
+          return (a.l1SetChaos ?? a.l1UnitChaos ?? Infinity) - (b.l1SetChaos ?? b.l1UnitChaos ?? Infinity)
+        }
         if (ba === 1) return a._commonRank - b._commonRank
         if ((b._dropAreaCount || 0) !== (a._dropAreaCount || 0)) {
           return (b._dropAreaCount || 0) - (a._dropAreaCount || 0)
@@ -2191,14 +2195,14 @@ export class ChallengeMarketQueryService {
               `正在核验腐化命运卡：${card.nameCn} (${i + 1}/${plannedTotal})`,
               `${card.nameCn} (${i + 1}/${plannedTotal})`
             ),
-            ...(available.length || emptyVerified.length
+            ...(probedCount > 0
               ? {
                   partialResult: {
                     totalPoolCount: l1.totalPoolCount,
                     items: buildCurrentItems(),
                     skippedEmptyCount: emptyVerified.length,
                     probedCount,
-                    allEmpty: available.length === 0,
+                    allEmpty: false,
                     l1Items: l1.items
                   }
                 }
@@ -2241,7 +2245,7 @@ export class ChallengeMarketQueryService {
         items: finalItems,
         skippedEmptyCount: emptyVerified.length,
         probedCount,
-        allEmpty: available.length === 0,
+        allEmpty: probedCount > 0 && available.length === 0,
         l1Items: l1.items
       }
       emitProgress({
@@ -2258,14 +2262,18 @@ export class ChallengeMarketQueryService {
         ...finalPayload
       }
     } catch (error) {
-      return this._normalizeErrorResult(error, queryKey, {
-        totalPoolCount: l1.totalPoolCount,
-        items: buildCurrentItems(),
-        skippedEmptyCount: emptyVerified.length,
-        probedCount,
-        allEmpty: available.length === 0,
-        l1Items: l1.items
-      })
+      // 仅在至少完成 1 次有效核验时透出局部结果，且中断分支绝不可置 allEmpty: true
+      const partialResult = probedCount > 0
+        ? {
+            totalPoolCount: l1.totalPoolCount,
+            items: buildCurrentItems(),
+            skippedEmptyCount: emptyVerified.length,
+            probedCount,
+            allEmpty: false,
+            l1Items: l1.items
+          }
+        : null
+      return this._normalizeErrorResult(error, queryKey, partialResult)
     }
   }
 

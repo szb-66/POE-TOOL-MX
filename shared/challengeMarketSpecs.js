@@ -2082,3 +2082,84 @@ export function summarizePurchaseListings(
     listings: topListings
   }
 }
+
+function formatChaosBrief(val) {
+  const n = Number(val)
+  if (!Number.isFinite(n)) return '-'
+  if (n >= 100) return String(Math.round(n))
+  return n.toFixed(1).replace(/\.0$/, '')
+}
+
+/**
+ * 挑战比价 N 选 K 列表单行价格标签纯函数：
+ * 实查价 > 不可交易(无门票) > 实查无货(noListings/已核验空) > L1 参考估价 > 待查。
+ * 严禁 L1 估价覆盖已实查确认无货（noListings: true）的条目。
+ */
+export function formatChallengePickItemPrice(item, { isEn = false, resultTier = '' } = {}) {
+  if (!item || typeof item !== 'object') return isEn ? 'N/A' : '待查'
+  if (item.setChaos != null) return `${formatChaosBrief(item.setChaos)} C/套`
+  if (item.totalChaos != null) return `${formatChaosBrief(item.totalChaos)} C`
+  if (item.robustChaos != null) return `${formatChaosBrief(item.robustChaos)} C`
+  if (item.tradeable === false) return isEn ? 'Self-farm' : '无门票'
+  if (item.noListings === true || item.verified === true) {
+    return isEn ? 'No listings' : '暂无挂单'
+  }
+  if (item.l1SetChaos != null) return `~${formatChaosBrief(item.l1SetChaos)} C/套`
+  if (item.l1TotalChaos != null) return `~${formatChaosBrief(item.l1TotalChaos)} C`
+  if (item.l1Chaos != null) return `~${formatChaosBrief(item.l1Chaos)} C`
+  if (resultTier === 'L2' && item.verified !== false) {
+    return isEn ? 'No listings' : '暂无挂单'
+  }
+  return isEn ? 'N/A' : '待查'
+}
+
+/**
+ * 挑战比价 N 选 K 列表单行补充元信息纯函数：
+ * 实查无货（noListings: true 或已核验无实价）绝不回退展示过期的 L1 15套/单价估算。
+ */
+export function formatChallengePickItemMeta(item, { strategyId = '', isEn = false } = {}) {
+  if (!item || typeof item !== 'object') return ''
+  const isVerifiedEmpty = item.noListings === true || (item.verified === true && item.setChaos == null && item.totalChaos == null && item.robustChaos == null)
+  if (item.stackSize) {
+    const x15 = isVerifiedEmpty ? null : (item.x15Chaos ?? item.l1X15Chaos)
+    if (x15 != null) {
+      return isEn
+        ? `${item.stackSize}/set · 15 sets ~${formatChaosBrief(x15)}C`
+        : `${item.stackSize}张/套 · 15套 ~${formatChaosBrief(x15)}C`
+    }
+    if (strategyId === 'ch19_25_corrupted_card') {
+      return isEn ? `${item.stackSize}/set` : `${item.stackSize}张/套`
+    }
+  }
+  if (item.quantity > 1 && (strategyId === 'ch25_tainted_currency' || strategyId === 'maven_invitation_missing')) {
+    const unit = isVerifiedEmpty ? null : (item.unitChaos ?? item.l1UnitChaos)
+    return unit != null ? `×${item.quantity}（单价 ${formatChaosBrief(unit)}C）` : `×${item.quantity}`
+  }
+  if (item.noteCn || item.noteEn) {
+    return isEn ? (item.noteEn || item.noteCn) : (item.noteCn || item.noteEn)
+  }
+  return ''
+}
+
+/**
+ * #19.2/#25.5 腐化命运卡结果摘要纯函数：
+ * 仅在整轮完整探测结束（!res.partial）、probed > 0 且 allEmpty === true 时渲染「均无在售挂单」提示。
+ */
+export function formatCorruptedCardSummaryLine(res, { isEn = false } = {}) {
+  if (!res || typeof res !== 'object') return ''
+  const probed = Number(res.probedCount) || 0
+  if (res.allEmpty === true && !res.partial && probed > 0) {
+    return isEn
+      ? `Checked ${probed} common corrupted div cards — no active listings right now. Open Trade ↗ to relax filters or buy via Faustus Currency Exchange.`
+      : `已核验 ${probed} 张常见腐化命运卡，当前市集均无在售挂单（可点「市集 ↗」调整条件，或直接在游戏内浮士德通货交易所收购）`
+  }
+  const skipped = Number(res.skippedEmptyCount) || 0
+  if (skipped > 0) {
+    return isEn
+      ? `Ranked from ${res.totalPoolCount || 109} corrupted-reward div cards (skipped ${skipped} out-of-stock · progresses #25.5 x15 & #19.2 x50).`
+      : `从 ${res.totalPoolCount || 109} 张腐化奖励命运卡中优选（已自动跳过 ${skipped} 张市集无货卡 · 同时推进 #25.5 ×15 与 #19.2 ×50）`
+  }
+  return isEn
+    ? `Ranked from ${res.totalPoolCount || 109} corrupted-reward div cards (progresses #25.5 x15 & #19.2 x50).`
+    : `从 ${res.totalPoolCount || 109} 张腐化奖励命运卡中优选（同时推进 #25.5 ×15 与 #19.2 ×50）`
+}
