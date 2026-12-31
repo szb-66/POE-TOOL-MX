@@ -350,6 +350,18 @@ export class AnalysisRulesManager extends EventEmitter {
     this.status = 'idle'
     this._checkingPromise = null
     this._pobAdvisorPatchCache = null
+    this._localizationDictCache = new WeakMap()
+    this._localizationDictInFlight = new WeakMap()
+    this._localizationDictActiveStates = new Set()
+  }
+
+  _resetLocalizationDictState() {
+    for (const state of this._localizationDictActiveStates) {
+      state.cancelled = true
+    }
+    this._localizationDictActiveStates.clear()
+    this._localizationDictCache = new WeakMap()
+    this._localizationDictInFlight = new WeakMap()
   }
 
   _loadStateFromDisk() {
@@ -406,6 +418,7 @@ export class AnalysisRulesManager extends EventEmitter {
     this.state.fallbackReason = fallbackReason
     if (clearEtag) this.state.etag = null
     this._pobAdvisorPatchCache = null
+    this._resetLocalizationDictState()
   }
 
   _activateCloudEngine(manifest, engine, catalogPatches, { status = 'updated', etag = undefined } = {}) {
@@ -419,6 +432,7 @@ export class AnalysisRulesManager extends EventEmitter {
     this.state.lastError = null
     if (etag !== undefined) this.state.etag = etag
     this._pobAdvisorPatchCache = null
+    this._resetLocalizationDictState()
   }
 
   _migrateLegacyTimeoutFallback() {
@@ -768,6 +782,18 @@ export class AnalysisRulesManager extends EventEmitter {
   }
 
   call(methodName, ...args) {
+    if (
+      methodName === 'createLocalizationDictionary'
+      && args.length === 1
+      && Array.isArray(args[0])
+      && args[0].length >= 200
+    ) {
+      return this.getLocalizationDictionary(args[0])
+    }
+    return this._invokeEngineMethod(methodName, ...args)
+  }
+
+  _invokeEngineMethod(methodName, ...args) {
     const engine = this.activeEngine
     const fn = engine?.[methodName]
     if (typeof fn !== 'function') {
@@ -788,6 +814,178 @@ export class AnalysisRulesManager extends EventEmitter {
       }
       throw error
     }
+  }
+
+  getLocalizationDictionary(entries = [], { revision = '' } = {}) {
+    const list = Array.isArray(entries) ? entries : []
+    const rev = String(revision || '')
+    const canCache = list.length >= 200
+    if (canCache) {
+      const cached = this._localizationDictCache.get(list)
+      if (
+        cached
+        && cached.engine === this.activeEngine
+        && cached.length === list.length
+        && (!rev || !cached.revision || cached.revision === rev)
+      ) {
+        if (rev && !cached.revision) cached.revision = rev
+        return cached.dictionary
+      }
+      const inFlight = this._localizationDictInFlight.get(list)
+      if (
+        inFlight
+        && !inFlight.cancelled
+        && inFlight.engine === this.activeEngine
+        && inFlight.length === list.length
+        && typeof inFlight.finishSync === 'function'
+      ) {
+        return inFlight.finishSync(rev)
+      }
+    }
+    const dictionary = this._invokeEngineMethod('createLocalizationDictionary', list)
+    if (canCache) {
+      this._localizationDictCache.set(list, {
+        engine: this.activeEngine,
+        length: list.length,
+        revision: rev,
+        dictionary
+      })
+    }
+    return dictionary
+  }
+
+  async ensureLocalizationDictionaryAsync(entries = [], { revision = '', sliceItems = 800, yieldFn = null } = {}) {
+    const list = Array.isArray(entries) ? entries : []
+    const rev = String(revision || '')
+    if (list.length < 200) {
+      return this._invokeEngineMethod('createLocalizationDictionary', list)
+    }
+    const cached = this._localizationDictCache.get(list)
+    if (
+      cached
+      && cached.engine === this.activeEngine
+      && cached.length === list.length
+      && (!rev || !cached.revision || cached.revision === rev)
+    ) {
+      if (rev && !cached.revision) cached.revision = rev
+      return cached.dictionary
+    }
+    const existing = this._localizationDictInFlight.get(list)
+    if (
+      existing
+      && !existing.cancelled
+      && existing.engine === this.activeEngine
+      && existing.length === list.length
+    ) {
+      return existing.promise
+    }
+
+    const engineAtStart = this.activeEngine
+    if (typeof engineAtStart?.createLocalizationDictionaryBuilder !== 'function') {
+      return this.getLocalizationDictionary(list, { revision: rev })
+    }
+
+    const yieldNextTick = typeof yieldFn === 'function'
+      ? yieldFn
+      : () => new Promise((resolve) => setImmediate(resolve))
+    const stepLimit = Number.isFinite(sliceItems) && sliceItems > 0 ? Math.trunc(sliceItems) : 800
+
+    let builder
+    try {
+      builder = this._invokeEngineMethod('createLocalizationDictionaryBuilder', list)
+    } catch {
+      return this.getLocalizationDictionary(list, { revision: rev })
+    }
+    // _invokeEngineMethod 可能触发熔断回退到 builtinEngine，因此以当前 activeEngine 为准
+    const boundEngine = this.activeEngine
+    const state = {
+      engine: boundEngine,
+      length: list.length,
+      revision: rev,
+      builder,
+      cancelled: false,
+      finished: false,
+      dictionary: null,
+      promise: null,
+      finishSync: null
+    }
+
+    const commitDictionary = (dictionary, commitRevision = rev) => {
+      state.finished = true
+      state.dictionary = dictionary
+      this._localizationDictActiveStates.delete(state)
+      if (this._localizationDictInFlight.get(list) === state) {
+        this._localizationDictInFlight.delete(list)
+      }
+      if (this.activeEngine === boundEngine) {
+        this._localizationDictCache.set(list, {
+          engine: boundEngine,
+          length: list.length,
+          revision: commitRevision || state.revision,
+          dictionary
+        })
+      }
+      return dictionary
+    }
+
+    state.finishSync = (syncRev = '') => {
+      if (state.finished) return state.dictionary
+      try {
+        const dictionary = builder.finish()
+        return commitDictionary(dictionary, syncRev || rev)
+      } catch (error) {
+        state.cancelled = true
+        this._localizationDictActiveStates.delete(state)
+        if (this._localizationDictInFlight.get(list) === state) {
+          this._localizationDictInFlight.delete(list)
+        }
+        if (this.activeSource === 'cloud' && shouldTripCircuitBreaker(error)) {
+          this.tripCircuitBreaker(error, { methodName: 'createLocalizationDictionaryBuilder' })
+          return this.getLocalizationDictionary(list, { revision: syncRev || rev })
+        }
+        throw error
+      }
+    }
+
+    this._localizationDictActiveStates.add(state)
+    const promise = (async () => {
+      try {
+        let stepResult = { done: false }
+        while (!stepResult.done) {
+          if (state.finished) return state.dictionary
+          if (state.cancelled || this.activeEngine !== boundEngine) {
+            return this.ensureLocalizationDictionaryAsync(list, { revision: rev, sliceItems: stepLimit, yieldFn })
+          }
+          try {
+            stepResult = builder.step(stepLimit)
+          } catch (error) {
+            if (this.activeSource === 'cloud' && shouldTripCircuitBreaker(error)) {
+              this.tripCircuitBreaker(error, { methodName: 'createLocalizationDictionaryBuilder' })
+              return this.ensureLocalizationDictionaryAsync(list, { revision: rev, sliceItems: stepLimit, yieldFn })
+            }
+            throw error
+          }
+          if (state.finished) return state.dictionary
+          if (!stepResult.done) {
+            await yieldNextTick()
+          }
+        }
+        if (state.finished) return state.dictionary
+        if (state.cancelled || this.activeEngine !== boundEngine) {
+          return this.ensureLocalizationDictionaryAsync(list, { revision: rev, sliceItems: stepLimit, yieldFn })
+        }
+        return commitDictionary(stepResult.dictionary, rev)
+      } finally {
+        this._localizationDictActiveStates.delete(state)
+        if (this._localizationDictInFlight.get(list) === state) {
+          this._localizationDictInFlight.delete(list)
+        }
+      }
+    })()
+
+    state.promise = promise
+    this._localizationDictInFlight.set(list, state)
+    return promise
   }
 
   callOptional(methodName, ...args) {

@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { createLocalizationDictionary, localizationStructureAliases, visibleText } from './text.js'
+import { createLocalizationDictionary, createLocalizationDictionaryBuilder, localizationStructureAliases, visibleText } from './text.js'
 import { toSimplifiedChinese } from './opencc.js'
 import { parseItemInfo } from '../item/parser.js'
 import { recoverGbkSignedCharMojibake } from '../../../shared/gbkMojibake.js'
@@ -64,6 +64,7 @@ const STRUCTURE_CLIENT_STRING_IDS = new Set([
 ])
 const BUILTIN_RULES = {
   createLocalizationDictionary,
+  createLocalizationDictionaryBuilder,
   localizationStructureAliases,
   visibleText,
   visceraNameTemplates,
@@ -173,12 +174,18 @@ export class LocalizationRuntime {
     this.snapshotValue = null
     this.value = null
     this.dictionary = null
+    this._readyPromise = null
+    this._readyPromiseRevision = null
+    this._rulesEpoch = 0
     this.onAnalysisRulesUpdated = () => {
+      this._rulesEpoch += 1
       this.cachedRevision = null
       this.snapshotRevision = null
       this.snapshotValue = null
       this.value = null
       this.dictionary = null
+      this._readyPromise = null
+      this._readyPromiseRevision = null
     }
     if (this.analysisRules && typeof this.analysisRules.on === 'function') {
       this.analysisRules.on('updated', this.onAnalysisRulesUpdated)
@@ -484,11 +491,45 @@ export class LocalizationRuntime {
     return true
   }
 
-  current() {
+  async _buildDictionaryAsync(rawEntries, revision, { sliceItems = 800 } = {}) {
+    if (this.analysisRules && typeof this.analysisRules.ensureLocalizationDictionaryAsync === 'function') {
+      return this.analysisRules.ensureLocalizationDictionaryAsync(rawEntries, { revision, sliceItems })
+    }
+    if (!this.analysisRules && Array.isArray(rawEntries) && rawEntries.length >= 200) {
+      const builder = createLocalizationDictionaryBuilder(rawEntries)
+      let res = { done: false }
+      while (!res.done) {
+        res = builder.step(sliceItems)
+        if (!res.done) await new Promise((resolve) => setImmediate(resolve))
+      }
+      return res.dictionary
+    }
+    return this.callRule('createLocalizationDictionary', rawEntries)
+  }
+
+  async ensureReadyAsync(options = {}) {
     const revision = this.serverId === 'international' ? String(this.revisionProvider() || '') : ''
-    if (this.cachedRevision !== revision) {
-      const entries = this.serverId === 'international' && revision ? (this.entriesProvider() || []).filter(validEntry) : []
-      this.dictionary = this.callRule('createLocalizationDictionary', entries)
+    if (this.cachedRevision === revision && this.value && this.dictionary) {
+      return this.value
+    }
+    if (this.serverId !== 'international' || !revision) {
+      return this.current()
+    }
+    if (this._readyPromise && this._readyPromiseRevision === revision) {
+      return this._readyPromise
+    }
+    const epochAtStart = this._rulesEpoch
+    const task = (async () => {
+      const rawEntries = this.entriesProvider() || []
+      const dictionary = await this._buildDictionaryAsync(rawEntries, revision, options)
+      const latestRevision = String(this.revisionProvider() || '')
+      if (epochAtStart !== this._rulesEpoch || latestRevision !== revision) {
+        return this.ensureReadyAsync(options)
+      }
+      if (this.cachedRevision === revision && this.value && this.dictionary) {
+        return this.value
+      }
+      this.dictionary = dictionary
       if (this.snapshotRevision === revision && this.snapshotValue) {
         this.value = {
           ...this.snapshotValue,
@@ -496,7 +537,38 @@ export class LocalizationRuntime {
           pythonRules: this._buildPythonRulesSnapshot()
         }
       } else {
-        this.value = this._buildSnapshotValue(revision, entries, { dictionary: this.dictionary, alreadyValidated: true })
+        this.value = this._buildSnapshotValue(revision, rawEntries, { dictionary: this.dictionary, alreadyValidated: false })
+      }
+      this.cachedRevision = revision
+      this.snapshotRevision = revision
+      this.snapshotValue = this.value
+      return this.value
+    })().finally(() => {
+      if (this._readyPromise === task) {
+        this._readyPromise = null
+        this._readyPromiseRevision = null
+      }
+    })
+    this._readyPromise = task
+    this._readyPromiseRevision = revision
+    return task
+  }
+
+  current() {
+    const revision = this.serverId === 'international' ? String(this.revisionProvider() || '') : ''
+    if (this.cachedRevision !== revision) {
+      const rawEntries = this.serverId === 'international' && revision ? (this.entriesProvider() || []) : []
+      this.dictionary = (this.analysisRules && typeof this.analysisRules.getLocalizationDictionary === 'function')
+        ? this.analysisRules.getLocalizationDictionary(rawEntries, { revision })
+        : this.callRule('createLocalizationDictionary', rawEntries)
+      if (this.snapshotRevision === revision && this.snapshotValue) {
+        this.value = {
+          ...this.snapshotValue,
+          structureAliases: this.callRule('localizationStructureAliases', this.dictionary),
+          pythonRules: this._buildPythonRulesSnapshot()
+        }
+      } else {
+        this.value = this._buildSnapshotValue(revision, rawEntries, { dictionary: this.dictionary, alreadyValidated: false })
       }
       this.cachedRevision = revision
       this.snapshotRevision = revision

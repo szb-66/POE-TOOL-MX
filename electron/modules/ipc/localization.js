@@ -69,7 +69,14 @@ export function registerLocalizationHandlers(service, getMainWindow, runtime = n
           }))
         }
       }
-      if (!runtime?.current().revision) {
+      const ensureRuntimeReady = async () => {
+        if (typeof runtime?.ensureReadyAsync === 'function') {
+          return runtime.ensureReadyAsync()
+        }
+        return runtime?.current?.() || null
+      }
+      const initialCurrent = await ensureRuntimeReady()
+      if (!initialCurrent?.revision) {
         try {
           if (typeof runtime?.ensureDictionary === 'function') {
             await runtime.ensureDictionary()
@@ -80,7 +87,8 @@ export function registerLocalizationHandlers(service, getMainWindow, runtime = n
           /* 离线拉取只读词库失败时不阻断英文目录返回 */
         }
       }
-      const revision = runtime?.current().revision || ''
+      const finalCurrent = await ensureRuntimeReady()
+      const revision = finalCurrent?.revision || ''
       const status = service.getStatus()
       const effectiveMappingState = revision
         ? (status.mappingState === 'active' ? 'active' : 'readonly')

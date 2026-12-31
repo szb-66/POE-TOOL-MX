@@ -17,7 +17,7 @@ import { stripItemNameBasePrefixesWithMeta } from '../../../shared/itemNamePrefi
 import { stripItemNameDecorations } from '../../../shared/itemNameDecoration.js'
 import { findVaalGemBodySection, hasVaalSkillPrefix } from '../../../shared/vaalGemRules.js'
 import { toSimplifiedChinese } from './opencc.js'
-import { createApproximateStatIndex } from './approximateStat.js'
+import { createApproximateStatIndexBuilder } from './approximateStat.js'
 import { extractObservedBaseFeatures, selectBaseItemCandidate } from './baseDisambiguation.js'
 import { CHART_BASE_TYPES, CHART_REGION_ALIASES, resolveChartShape } from '../priceCheck/chartRegions.js'
 import { resolveChartRegion } from '../priceCheck/catalogCore.js'
@@ -253,23 +253,56 @@ function failure(code, message, lines = []) {
   return new ChaosRecipeError(code, message, { lines: lines.slice(0, 8).map(line => String(line).slice(0, 300)) })
 }
 
+function compileTemplateExpression(text) {
+  const parts = []
+  let cursor = 0
+  placeholders.lastIndex = 0
+  let match
+  while ((match = placeholders.exec(text)) !== null) {
+    parts.push(escape(text.slice(cursor, match.index)))
+    parts.push(numeric)
+    cursor = match.index + match[0].length
+  }
+  parts.push(escape(text.slice(cursor)))
+  return new RegExp(`^${parts.join('')}$`, 'u')
+}
+
+function patternExpression(pattern) {
+  if (!pattern._expression) {
+    pattern._expression = compileTemplateExpression(pattern.text)
+  }
+  return pattern._expression
+}
+
+function templateTokenKeys(tokens) {
+  if (tokens.length === 1) return String(tokens[0].key)
+  if (tokens.length === 2) {
+    const a = tokens[0].key
+    const b = tokens[1].key
+    if (a === b) return String(a)
+    return String(a) < String(b) ? `${a},${b}` : `${b},${a}`
+  }
+  return [...new Set(tokens.map(({ key }) => key))].sort().join(',')
+}
+
 function template(value) {
   const text = compact(value)
   if (!text || (!text.includes('#') && !text.includes('{'))) return null
-  const parts = []
   const tokens = []
   let cursor = 0
   let sequential = 0
-  for (const match of text.matchAll(placeholders)) {
-    parts.push(escape(text.slice(cursor, match.index)))
-    parts.push(numeric)
+  placeholders.lastIndex = 0
+  let match
+  while ((match = placeholders.exec(text)) !== null) {
+    const seg = text.slice(cursor, match.index)
+    if (seg.includes('{') || seg.includes('}')) return null
     const indexed = match[0] !== '#' && match[1] !== ''
     tokens.push({ key: indexed ? Number(match[1]) : sequential++, format: match[2] || '' })
     cursor = match.index + match[0].length
   }
-  parts.push(escape(text.slice(cursor)))
-  if (!tokens.length || /[{}]/.test(text.replace(placeholders, ''))) return null
-  return { expression: new RegExp(`^${parts.join('')}$`, 'u'), tokens, text }
+  const tail = text.slice(cursor)
+  if (!tokens.length || tail.includes('{') || tail.includes('}')) return null
+  return { _expression: null, tokens, text }
 }
 
 function render(text, values) {
@@ -410,7 +443,8 @@ function normalizeHeader(line) {
 }
 
 /** Translate only exact aliases and verified numeric templates, never fuzzy-match item identity. */
-export function createLocalizationDictionary(entries = []) {
+export function createLocalizationDictionaryBuilder(entries = []) {
+  const sourceEntries = Array.isArray(entries) ? entries : []
   const aliases = new Map()
   const punctuationAliases = new Map()
   const bases = new Map()
@@ -473,127 +507,27 @@ export function createLocalizationDictionary(entries = []) {
     }
     return [...new Set(out.filter(Boolean))]
   }
-  const validated = entries.filter(entry => {
-    if (!entry?.table || !entry.id || !entry.field) return false
-    if (entry.kind !== 'dat' && entry.kind !== 'stat') return false
-    return !entry.sourceHash || entry.sourceHash === hashOf(String(entry.en))
-  })
-  const modifierNames = new Set(validated.filter(entry => entry.kind === 'dat' && entry.field === 'Name' &&
-    /(?:^|[/\\])mods(?:\.datc?64)?$/i.test(entry.table))
-    .flatMap(entry => withSimplifiedTw(entry, entry.en, entry.cn, entry.tw)).map(value => compact(displayText(value))))
-  const fixedValueAnnotationLabels = [...new Set(validated
-    .filter(entry => entry.kind === 'dat' && /^clientstrings(?:\.datc?64)?$/i.test(entry.table) &&
-      entry.id === 'DescriptionLabelFixedValueStat' && entry.field === 'Text' &&
-      Boolean(entry.sourceHash) &&
-      extractFixedValueAnnotationLabel(visibleText(entry.en)).toLowerCase() === 'unscalable value')
-    .flatMap(entry => withSimplifiedTw(entry, entry.en, entry.cn, entry.tw))
-    .map(value => extractFixedValueAnnotationLabel(visibleText(value)))
-    .filter(Boolean))]
-  const stripFixedValue = createFixedValueAnnotationStripper(fixedValueAnnotationLabels)
-  const structure = createItemStructureResolver(validated,{visibleText,translate:(...args)=>translate(...args),failure,simplify:fastSimplify})
-  const uniqueName = createUniqueNameResolver(validated)
-  const supportGem = createSupportGemResolver(validated, { stripFixedValue })
-  const visceraNames = visceraNameTemplates(validated)
-  const itemNamePrefixes = itemNamePrefixTemplates(validated)
-  const alternateQualityLabels = new Set(validated
-    .filter(entry => entry.kind === 'dat' && /^alternatequalitytypes(?:\.datc?64)?$/i.test(entry.table) &&
-      entry.field === 'Description' && entry.sourceHash)
-    .map(entry => visibleText(entry.en))
-    .filter(value => /^Quality \(.+\)$/.test(value)))
-  const divergentPrefixes = [...new Set(validated
-    .filter(entry => entry.kind === 'dat' && /^clientstrings(?:\.datc?64)?$/i.test(entry.table) &&
-      entry.id === 'DivergentItem' && entry.field === 'Text' && entry.en === 'Vestigial {0}' &&
-      entry.sourceHash === sha256Hex('Vestigial {0}'))
-    .flatMap(entry => withSimplifiedTw(entry, entry.cn, entry.tw)).map(visibleText)
-    .filter(value => value.endsWith('{0}')).map(value => value.slice(0, -3).trim()).filter(Boolean))]
-  const clusterSmallPassivePrefixes = [...new Set(validated
-    .filter(entry => entry.kind === 'dat' && /^clientstrings(?:\.datc?64)?$/i.test(entry.table) &&
-      entry.id === 'StatDescripotionTreeExpansionJewelGrantedSmallStat' && entry.field === 'Text' &&
-      entry.en === 'Added Small Passive Skills grant: {0}' &&
-      entry.sourceHash === sha256Hex('Added Small Passive Skills grant: {0}'))
-    .flatMap(entry => withSimplifiedTw(entry, entry.cn, entry.tw, '附加的小型天賦給予：{0}', '附加的小天賦給予：{0}', '附加的小型天赋给予：{0}', '附加的小天赋给予：{0}')).map(visibleText)
-    .filter(value => value.endsWith('{0}')).map(value => value.slice(0, -3).trim()).filter(Boolean))]
-  const eldritchPresencePrefixes = (() => {
-    const prefixes = []
-    const seen = new Set()
-    for (const spec of ELDRITCH_PRESENCE_PREFIX_SPECS) {
-      const expectedHash = sha256Hex(spec.en)
-      const englishPrefix = spec.en.slice(0, -3)
-      const matchedEntries = validated.filter(entry => entry.kind === 'dat' &&
-        /^clientstrings(?:\.datc?64)?$/i.test(entry.table) &&
-        entry.id === spec.id && entry.field === 'Text' &&
-        entry.en === spec.en && entry.sourceHash === expectedHash)
-      for (const entry of matchedEntries) {
-        for (const rawValue of withSimplifiedTw(entry, entry.cn, entry.tw).map(visibleText)) {
-          if (!rawValue.endsWith('{0}')) continue
-          const basePrefix = rawValue.slice(0, -3).trim()
-          if (!basePrefix) continue
-          const variants = new Set([basePrefix])
-          if (basePrefix.endsWith('：')) variants.add(`${basePrefix.slice(0, -1)}:`)
-          else if (basePrefix.endsWith(':')) variants.add(`${basePrefix.slice(0, -1)}：`)
-          if (basePrefix.endsWith('，')) variants.add(`${basePrefix.slice(0, -1)},`)
-          else if (basePrefix.endsWith(',')) variants.add(`${basePrefix.slice(0, -1)}，`)
-          for (const prefix of variants) {
-            const key = `${prefix}\0${englishPrefix}`
-            if (seen.has(key)) continue
-            seen.add(key)
-            prefixes.push({ prefix, englishPrefix })
-          }
-        }
-      }
-    }
-    return prefixes.sort((left, right) => right.prefix.length - left.prefix.length)
-  })()
-  const heistEquipmentUserHeaders = new Set(validated
-    .filter(entry => entry.kind === 'dat' && /^clientstrings(?:\.datc?64)?$/i.test(entry.table) &&
-      entry.id === 'ItemDisplayHeistEquipmentUsers' && entry.field === 'Text' &&
-      entry.en === 'This item can be equipped by:\n{0}' &&
-      entry.sourceHash === sha256Hex('This item can be equipped by:\n{0}'))
-    .flatMap(entry => withSimplifiedTw(entry, entry.en, entry.cn, entry.tw))
-    .map(value => visibleText(value).split('\n')[0]).filter(Boolean))
-  const isDeprecatedNamedDatEntry = entry => entry.kind === 'dat' && entry.field === 'Name' &&
-    /(?:^|[/\\])(?:baseitemtypes|deepwaterrooms)(?:\.datc?64)?$/i.test(entry.table) &&
-    /^\[(?:DO NOT USE|DNT|UNUSED)\]/i.test(String(entry.en || '').trim())
-  const isFixedValueAnnotationEntry = entry => entry.kind === 'dat' &&
-    /^clientstrings(?:\.datc?64)?$/i.test(entry.table) &&
-    entry.id === 'DescriptionLabelFixedValueStat' && entry.field === 'Text'
-  const displayed = validated.flatMap(entry => {
-    if (isDeprecatedNamedDatEntry(entry) || isFixedValueAnnotationEntry(entry)) return []
-    const normalized = {
-      ...entry,
-      en: visibleText(entry.en),
-      cn: visibleText(entry.cn),
-      tw: visibleText(entry.tw),
-      ...(entry.client ? { client: visibleText(entry.client) } : {})
-    }
-    const sourceLines = normalized.en.split('\n')
-    if (sourceLines.length === 1) return [normalized]
-    // A line alias is safe only when its numbered parameters remain on the same line.
-    const keys = text => [...String(text).matchAll(placeholders)].map(match => (match[1] === '' || match[1] == null) ? '#' : match[1]).sort().join(',')
-    const lines = sourceLines.map((en, index) => ({ ...entry, en, fragmentOf: normalized, fragmentIndex: index,
-      ...Object.fromEntries(['cn', 'tw', ...(normalized.client ? ['client'] : [])].map(locale => {
-        const values = normalized[locale].split('\n')
-        return [locale, values.length === sourceLines.length && keys(values[index]) === keys(en) ? values[index] : '']
-      }))
-    }))
-    return [normalized, ...lines]
-  })
-  const usageDescriptions = new Set()
-  const addUsageDescription = (rawValue) => {
-    const text = compact(displayText(rawValue))
-    if (!text) return
-    const register = (candidate) => {
-      if (!candidate) return
-      usageDescriptions.add(candidate)
-      if (cjk.test(candidate)) {
-        const simplified = compact(fastSimplify(candidate))
-        if (simplified) usageDescriptions.add(simplified)
-      }
-    }
-    register(text)
-    const withoutPinpoint = stripAtlasPinpointSuffix(text)
-    if (withoutPinpoint && withoutPinpoint !== text) register(withoutPinpoint)
-  }
+
+  const MODS_TABLE_RE = /(?:^|[/\\])mods(?:\.datc?64)?$/i
+  const CLIENT_STRINGS_TABLE_RE = /^clientstrings(?:\.datc?64)?$/i
+  const WORDS_TABLE_RE = /^words(?:\.datc?64)?$/i
+  const ALT_QUALITY_TABLE_RE = /^alternatequalitytypes(?:\.datc?64)?$/i
+  const ALT_TREE_VERSIONS_TABLE_RE = /(?:^|[/\\])alternatetreeversions(?:\.datc?64)?$/i
+  const REMINDER_TEXT_TABLE_RE = /(?:^|[/\\])remindertext(?:\.datc?64)?$/i
+  const BASE_OR_MONSTER_TABLE_RE = /(?:^|[/\\])(?:baseitemtypes|monstervarieties)(?:\.[a-z0-9]+)?$/i
+  const BASE_ITEM_TYPES_TABLE_RE = /(?:^|[/\\])baseitemtypes(?:\.[a-z0-9]+)?$/i
+  const SUPPORT_GEM_DAT_TABLE_RE = /(?:^|[/\\])(?:grantedeffects|baseitemtypes|activeskills|passiveskills|atlasexiles|elderguardians|miniondoublingstattypes|clientstrings)(?:\.datc?64)?$/i
+  const SUPPORT_GEM_STAT_TABLE_RE = /^metadata[/\\]statdescriptions[/\\]/i
+  const DEPRECATED_NAMED_TABLE_RE = /(?:^|[/\\])(?:baseitemtypes|deepwaterrooms)(?:\.datc?64)?$/i
+  const DEPRECATED_NAMED_EN_RE = /^\[(?:DO NOT USE|DNT|UNUSED)\]/i
+  const DIVERGENT_HASH = hashOf('Vestigial {0}')
+  const CLUSTER_SMALL_HASH = hashOf('Added Small Passive Skills grant: {0}')
+  const HEIST_EQUIP_HASH = hashOf('This item can be equipped by:\n{0}')
+  const ITEM_NOTE_HASH = hashOf('Note')
+  const ELDRITCH_PRESENCE_BY_ID = new Map(ELDRITCH_PRESENCE_PREFIX_SPECS.map(spec => [
+    spec.id,
+    { ...spec, expectedHash: hashOf(spec.en), englishPrefix: spec.en.slice(0, -3) }
+  ]))
   const extraUsageDescriptionClientStringIds = new Set([
     'ItemisedTempleDescriptionText',
     'UltimatumItemisedTrialDescriptionText',
@@ -603,37 +537,12 @@ export function createLocalizationDictionary(entries = []) {
     'MemoryLinesDescription',
     'VeiledModItemInformation'
   ])
-  for (const entry of validated) {
-    if (entry.kind !== 'dat' || entry.table.toLowerCase() !== 'clientstrings' ||
-      (!/^Item(?:Description|Function)/.test(entry.id) && !extraUsageDescriptionClientStringIds.has(entry.id)) ||
-      ['ItemDescriptionGemQualityStatDivider', 'ItemDescriptionIncursionAccessibleRooms', 'ItemDescriptionIncursionInaccessibleRooms', 'ItemDescriptionItemisedCapturedMonster'].includes(entry.id)) continue
-    for (const value of withSimplifiedTw(entry, entry.en, entry.cn, entry.tw)) addUsageDescription(value)
-  }
-  for (const value of KNOWN_MAP_FRAGMENT_USAGE_DESCRIPTIONS) addUsageDescription(value)
-  for (const value of INCURSION_TEMPLE_USAGE_DESCRIPTIONS) addUsageDescription(value)
-  const alternateTreeVersions = new Map()
-  for (const entry of validated) {
-    if (entry.kind !== 'dat' || entry.field !== 'Name' ||
-      !/(?:^|[/\\])alternatetreeversions(?:\.datc?64)?$/i.test(entry.table)) continue
-    const canonicalName = visibleText(entry.en)
-    if (!canonicalName || cjk.test(canonicalName)) continue
-    for (const value of withSimplifiedTw(entry, entry.en, entry.cn, entry.tw)) {
-      const key = compact(fastSimplify(visibleText(value))).toLowerCase()
-      if (key && !alternateTreeVersions.has(key)) alternateTreeVersions.set(key, canonicalName)
-    }
-  }
-  const itemNoteLabels = new Set()
-  for (const entry of validated) {
-    if (entry.kind !== 'dat' || !/^clientstrings(?:\.datc?64)?$/i.test(entry.table) ||
-      entry.id !== 'ItemDisplayStringNote' || entry.field !== 'Text' || entry.en !== 'Note' ||
-      entry.sourceHash !== sha256Hex('Note')) continue
-    for (const value of withSimplifiedTw(entry, entry.en, entry.cn, entry.tw)) {
-      const label = visibleText(value).replace(/\s+/g, '').toLocaleLowerCase('en-US')
-      if (label) itemNoteLabels.add(label)
-    }
-  }
-  const normalizeClipboardNote = value => compact(displayText(value)).replace(/^（/, '(').replace(/）$/, ')')
-  const dynamicStates = new Map()
+  const excludedUsageDescriptionClientStringIds = new Set([
+    'ItemDescriptionGemQualityStatDivider',
+    'ItemDescriptionIncursionAccessibleRooms',
+    'ItemDescriptionIncursionInaccessibleRooms',
+    'ItemDescriptionItemisedCapturedMonster'
+  ])
   const popupStateIds = new Set([
     'ItemPopupUnmodifiable', 'ItemPopupUnmodifiableExceptChaosOrbs', 'ItemPopupCannotTradeOrModify',
     'ItemPopupLockedToAccount', 'ItemPopupStolen', 'ItemPopupDredged', 'ItemPopupHellscaped',
@@ -650,12 +559,32 @@ export function createLocalizationDictionary(entries = []) {
     'ItemPopupTradeMarketUnlistedDueToSocketedItems', 'ItemPopupViewCrucibleWeaponTreeInstruction',
     'ItemPopupItemExpired', 'ItemPopupEffectExpired', 'ItemPopupReportItemInstruction'
   ])
+
+  const validated = []
+  const displayed = []
+  const clientStringTextEntries = []
+  const uniqueNameEntries = []
+  const supportGemEntries = []
+  const modifierNames = new Set()
+  const fixedValueAnnotationLabelSet = new Set()
+  const alternateQualityLabels = new Set()
+  const divergentPrefixSet = new Set()
+  const clusterSmallPassivePrefixSet = new Set()
+  const eldritchPresencePrefixSeen = new Set()
+  const eldritchPresencePrefixes = []
+  const heistEquipmentUserHeaders = new Set()
+  const usageDescriptions = new Set()
+  const alternateTreeVersions = new Map()
+  const itemNoteLabels = new Set()
+  const dynamicStates = new Map()
   const clipboardNotes = new Set([
     'Shift click to unstack.',
     '按住 Shift 點擊以分開堆疊',
     '按住 Shift 点击以分开堆叠'
   ])
   const multilineClipboardNotes = new Map()
+
+  const normalizeClipboardNote = value => compact(displayText(value)).replace(/^（/, '(').replace(/）$/, ')')
   const addMultilineNote = (rawLines) => {
     const lines = rawLines.map(normalizeClipboardNote).filter(Boolean)
     if (lines.length < 2) return
@@ -666,47 +595,235 @@ export function createLocalizationDictionary(entries = []) {
       existing.push(lines)
     }
   }
-  for (const entry of validated) {
-    if (entry.kind !== 'dat' || !entry.sourceHash || entry.field !== 'Text') continue
-    const isClientStrings = /^clientstrings(?:\.datc?64)?$/i.test(entry.table)
-    if (isClientStrings && popupStateIds.has(entry.id)) {
-      const canonicalState = visibleText(entry.en)
-      if (canonicalState && !canonicalState.includes('\n')) {
-        for (const value of withSimplifiedTw(entry, entry.cn, entry.tw)) {
-          const alias = visibleText(value)
-          if (alias && alias !== canonicalState && !alias.includes('\n') && !dynamicStates.has(alias)) {
-            dynamicStates.set(alias, canonicalState)
+  const addUsageDescription = (rawValue) => {
+    const text = compact(displayText(rawValue))
+    if (!text) return
+    const register = (candidate) => {
+      if (!candidate) return
+      usageDescriptions.add(candidate)
+      if (cjk.test(candidate)) {
+        const simplified = compact(fastSimplify(candidate))
+        if (simplified) usageDescriptions.add(simplified)
+      }
+    }
+    register(text)
+    const withoutPinpoint = stripAtlasPinpointSuffix(text)
+    if (withoutPinpoint && withoutPinpoint !== text) register(withoutPinpoint)
+  }
+  for (const value of KNOWN_MAP_FRAGMENT_USAGE_DESCRIPTIONS) addUsageDescription(value)
+  for (const value of INCURSION_TEMPLE_USAGE_DESCRIPTIONS) addUsageDescription(value)
+
+  const linePlaceholderKeys = text => [...String(text).matchAll(placeholders)]
+    .map(match => (match[1] === '' || match[1] == null) ? '#' : match[1])
+    .sort()
+    .join(',')
+
+  const processRawEntry = (entry) => {
+    if (!entry?.table || !entry.id || !entry.field) return
+    if (entry.kind !== 'dat' && entry.kind !== 'stat') return
+    if (entry.sourceHash && entry.sourceHash !== hashOf(String(entry.en))) return
+    validated.push(entry)
+
+    const isDat = entry.kind === 'dat'
+    let isDeprecated = false
+    let isFixedValueEntry = false
+
+    if (isDat) {
+      const table = entry.table
+      const field = entry.field
+      const isClientStrings = CLIENT_STRINGS_TABLE_RE.test(table)
+      if (isClientStrings || WORDS_TABLE_RE.test(table)) {
+        uniqueNameEntries.push(entry)
+      }
+      if (SUPPORT_GEM_DAT_TABLE_RE.test(table)) {
+        supportGemEntries.push(entry)
+      }
+      if (isClientStrings && field === 'Text') {
+        clientStringTextEntries.push(entry)
+        if (entry.id === 'DescriptionLabelFixedValueStat') {
+          isFixedValueEntry = true
+          if (entry.sourceHash && extractFixedValueAnnotationLabel(visibleText(entry.en)).toLowerCase() === 'unscalable value') {
+            for (const value of withSimplifiedTw(entry, entry.en, entry.cn, entry.tw)) {
+              const label = extractFixedValueAnnotationLabel(visibleText(value))
+              if (label) fixedValueAnnotationLabelSet.add(label)
+            }
+          }
+        } else if (entry.id === 'DivergentItem' && entry.en === 'Vestigial {0}' && entry.sourceHash === DIVERGENT_HASH) {
+          for (const rawValue of withSimplifiedTw(entry, entry.cn, entry.tw)) {
+            const val = visibleText(rawValue)
+            if (val.endsWith('{0}')) {
+              const trimmed = val.slice(0, -3).trim()
+              if (trimmed) divergentPrefixSet.add(trimmed)
+            }
+          }
+        } else if (entry.id === 'StatDescripotionTreeExpansionJewelGrantedSmallStat' &&
+          entry.en === 'Added Small Passive Skills grant: {0}' && entry.sourceHash === CLUSTER_SMALL_HASH) {
+          for (const rawValue of withSimplifiedTw(entry, entry.cn, entry.tw, '附加的小型天賦給予：{0}', '附加的小天賦給予：{0}', '附加的小型天赋给予：{0}', '附加的小天赋给予：{0}')) {
+            const val = visibleText(rawValue)
+            if (val.endsWith('{0}')) {
+              const trimmed = val.slice(0, -3).trim()
+              if (trimmed) clusterSmallPassivePrefixSet.add(trimmed)
+            }
+          }
+        } else if (entry.id === 'ItemDisplayHeistEquipmentUsers' && entry.en === 'This item can be equipped by:\n{0}' && entry.sourceHash === HEIST_EQUIP_HASH) {
+          for (const rawValue of withSimplifiedTw(entry, entry.en, entry.cn, entry.tw)) {
+            const firstLine = visibleText(rawValue).split('\n')[0]
+            if (firstLine) heistEquipmentUserHeaders.add(firstLine)
+          }
+        } else if (entry.id === 'ItemDisplayStringNote' && entry.en === 'Note' && entry.sourceHash === ITEM_NOTE_HASH) {
+          for (const value of withSimplifiedTw(entry, entry.en, entry.cn, entry.tw)) {
+            const label = visibleText(value).replace(/\s+/g, '').toLocaleLowerCase('en-US')
+            if (label) itemNoteLabels.add(label)
           }
         }
+        const eldritchSpec = ELDRITCH_PRESENCE_BY_ID.get(entry.id)
+        if (eldritchSpec && entry.en === eldritchSpec.en && entry.sourceHash === eldritchSpec.expectedHash) {
+          for (const rawValue of withSimplifiedTw(entry, entry.cn, entry.tw)) {
+            const vis = visibleText(rawValue)
+            if (!vis.endsWith('{0}')) continue
+            const basePrefix = vis.slice(0, -3).trim()
+            if (!basePrefix) continue
+            const variants = new Set([basePrefix])
+            if (basePrefix.endsWith('：')) variants.add(`${basePrefix.slice(0, -1)}:`)
+            else if (basePrefix.endsWith(':')) variants.add(`${basePrefix.slice(0, -1)}：`)
+            if (basePrefix.endsWith('，')) variants.add(`${basePrefix.slice(0, -1)},`)
+            else if (basePrefix.endsWith(',')) variants.add(`${basePrefix.slice(0, -1)}，`)
+            for (const prefix of variants) {
+              const key = `${prefix}\0${eldritchSpec.englishPrefix}`
+              if (eldritchPresencePrefixSeen.has(key)) continue
+              eldritchPresencePrefixSeen.add(key)
+              eldritchPresencePrefixes.push({ prefix, englishPrefix: eldritchSpec.englishPrefix })
+            }
+          }
+        }
+        if (entry.sourceHash) {
+          if (popupStateIds.has(entry.id)) {
+            const canonicalState = visibleText(entry.en)
+            if (canonicalState && !canonicalState.includes('\n')) {
+              for (const value of withSimplifiedTw(entry, entry.cn, entry.tw)) {
+                const alias = visibleText(value)
+                if (alias && alias !== canonicalState && !alias.includes('\n') && !dynamicStates.has(alias)) {
+                  dynamicStates.set(alias, canonicalState)
+                }
+              }
+            }
+          } else if (popupNoteIds.has(entry.id)) {
+            for (const value of withSimplifiedTw(entry, entry.en, entry.cn, entry.tw)) {
+              const visible = visibleText(value)
+              if (!visible) continue
+              const lines = visible.split('\n')
+              if (lines.length > 1) addMultilineNote(lines)
+              else {
+                const text = normalizeClipboardNote(visible)
+                if (text) clipboardNotes.add(text)
+              }
+            }
+          }
+        }
+      } else if (field === 'Text' && entry.sourceHash && REMINDER_TEXT_TABLE_RE.test(table)) {
+        const verifiedReminder = /^\(.+\)$/su.test(visibleText(entry.en).replace(/^（/, '(').replace(/）$/, ')'))
+        for (const value of withSimplifiedTw(entry, entry.en, entry.cn, entry.tw)) {
+          const visible = visibleText(value)
+          if (!visible) continue
+          const lines = visible.split('\n')
+          if (lines.length > 1) {
+            if (verifiedReminder) addMultilineNote(lines)
+          } else {
+            const text = normalizeClipboardNote(visible)
+            if (text && (verifiedReminder || /^\(.+\)$/u.test(text))) clipboardNotes.add(text)
+          }
+        }
+      } else if (field === 'Name') {
+        if (MODS_TABLE_RE.test(table)) {
+          for (const value of withSimplifiedTw(entry, entry.en, entry.cn, entry.tw)) {
+            modifierNames.add(compact(displayText(value)))
+          }
+        } else if (ALT_TREE_VERSIONS_TABLE_RE.test(table)) {
+          const canonicalName = visibleText(entry.en)
+          if (canonicalName && !cjk.test(canonicalName)) {
+            for (const value of withSimplifiedTw(entry, entry.en, entry.cn, entry.tw)) {
+              const key = compact(fastSimplify(visibleText(value))).toLowerCase()
+              if (key && !alternateTreeVersions.has(key)) alternateTreeVersions.set(key, canonicalName)
+            }
+          }
+        }
+        if (DEPRECATED_NAMED_TABLE_RE.test(table) && DEPRECATED_NAMED_EN_RE.test(String(entry.en || '').trim())) {
+          isDeprecated = true
+        }
+      } else if (field === 'Description' && entry.sourceHash && ALT_QUALITY_TABLE_RE.test(table)) {
+        const val = visibleText(entry.en)
+        if (/^Quality \(.+\)$/.test(val)) alternateQualityLabels.add(val)
       }
-      continue
+
+      if (table.toLowerCase() === 'clientstrings' &&
+        (/^Item(?:Description|Function)/.test(entry.id) || extraUsageDescriptionClientStringIds.has(entry.id)) &&
+        !excludedUsageDescriptionClientStringIds.has(entry.id)) {
+        for (const value of withSimplifiedTw(entry, entry.en, entry.cn, entry.tw)) addUsageDescription(value)
+      }
+    } else if (SUPPORT_GEM_STAT_TABLE_RE.test(entry.table)) {
+      supportGemEntries.push(entry)
     }
-    const reminder = /(?:^|[/\\])remindertext(?:\.datc?64)?$/i.test(entry.table)
-    const popupNote = isClientStrings && popupNoteIds.has(entry.id)
-    if (!reminder && !popupNote) continue
-    const enNote = normalizeClipboardNote(entry.en)
-    const verifiedReminder = reminder && /^\(.+\)$/su.test(visibleText(entry.en).replace(/^（/, '(').replace(/）$/, ')'))
-    for (const value of withSimplifiedTw(entry, entry.en, entry.cn, entry.tw)) {
-      const visible = visibleText(value)
-      if (!visible) continue
-      const lines = visible.split('\n')
-      if (lines.length > 1) {
-        if (popupNote || verifiedReminder) addMultilineNote(lines)
-      } else {
-        const text = normalizeClipboardNote(visible)
-        if (text && (popupNote || verifiedReminder || /^\(.+\)$/u.test(text))) clipboardNotes.add(text)
+
+    if (isDeprecated || isFixedValueEntry) return
+
+    const visEn = visibleText(entry.en)
+    const visCn = visibleText(entry.cn)
+    const visTw = visibleText(entry.tw)
+    const visClient = entry.client ? visibleText(entry.client) : undefined
+    const unchanged = visEn === entry.en && visCn === entry.cn && visTw === entry.tw &&
+      (!entry.client || visClient === entry.client)
+    const normalized = unchanged
+      ? entry
+      : {
+          ...entry,
+          en: visEn,
+          cn: visCn,
+          tw: visTw,
+          ...(entry.client ? { client: visClient } : {})
+        }
+    displayed.push(normalized)
+    if (visEn.includes('\n')) {
+      const sourceLines = visEn.split('\n')
+      const locales = normalized.client ? ['cn', 'tw', 'client'] : ['cn', 'tw']
+      const splitLocales = locales.map(locale => [locale, String(normalized[locale] || '').split('\n')])
+      for (let index = 0; index < sourceLines.length; index += 1) {
+        const enLine = sourceLines[index]
+        const enKey = linePlaceholderKeys(enLine)
+        const fragment = { ...entry, en: enLine, fragmentOf: normalized, fragmentIndex: index }
+        for (let l = 0; l < splitLocales.length; l += 1) {
+          const [locale, values] = splitLocales[l]
+          fragment[locale] = values.length === sourceLines.length && linePlaceholderKeys(values[index]) === enKey
+            ? values[index]
+            : ''
+        }
+        displayed.push(fragment)
       }
     }
   }
+
+  let stripFixedValue = null
+  let structure = null
+  let uniqueName = null
+  let supportGem = null
+  let visceraNames = null
+  let itemNamePrefixes = null
+  let divergentPrefixes = null
+  let clusterSmallPassivePrefixes = null
+
   const statGroups = new Map()
   const abstractRows = new Map()
   const primaryItemStatEntries = []
   const mapMaxEndurancePatternKeys = new Set()
-  for (const entry of displayed) {
+
+  const processDisplayedEntry = (entry) => {
     if (entry.kind === 'stat') {
       const group = `${entry.table}\0${entry.id}`
-      if (!statGroups.has(group)) statGroups.set(group, [])
-      statGroups.get(group).push(entry)
+      let statBucket = statGroups.get(group)
+      if (!statBucket) {
+        statBucket = []
+        statGroups.set(group, statBucket)
+      }
+      statBucket.push(entry)
       if (!entry.fragmentOf && entry.sourceHash && isPrimaryItemStatEntry(entry)) {
         primaryItemStatEntries.push(entry)
       }
@@ -719,49 +836,79 @@ export function createLocalizationDictionary(entries = []) {
     }
     const shape = abstractTemplate(entry.en)
     if (shape) {
-      if (!abstractRows.has(shape)) abstractRows.set(shape, [])
-      abstractRows.get(shape).push(entry)
+      let shapeBucket = abstractRows.get(shape)
+      if (!shapeBucket) {
+        shapeBucket = []
+        abstractRows.set(shape, shapeBucket)
+      }
+      shapeBucket.push(entry)
     }
-  }
-  for (const entry of displayed) {
+
     const en = entry.en
-    if (!en || en.length > 8192) continue
+    if (!en || en.length > 8192) return
     const target = template(en)
-    const values = [...new Set([entry.client, en, entry.cn, entry.tw].filter(Boolean))]
+    const values = []
+    if (entry.client) values.push(entry.client)
+    if (en && !values.includes(en)) values.push(en)
+    if (entry.cn && !values.includes(entry.cn)) values.push(entry.cn)
+    if (entry.tw && !values.includes(entry.tw)) values.push(entry.tw)
+
     const englishKey = compact(en)
-    if (!english.has(englishKey)) english.set(englishKey, new Set())
-    for (const value of values) english.get(englishKey).add(value)
+    let engSet = english.get(englishKey)
+    if (!engSet) {
+      engSet = new Set()
+      english.set(englishKey, engSet)
+    }
+    for (let i = 0; i < values.length; i += 1) engSet.add(values[i])
     if (entry.client) {
-      if (!englishClient.has(englishKey)) englishClient.set(englishKey, new Set())
-      englishClient.get(englishKey).add(entry.client)
+      let clientSet = englishClient.get(englishKey)
+      if (!clientSet) {
+        clientSet = new Set()
+        englishClient.set(englishKey, clientSet)
+      }
+      clientSet.add(entry.client)
     }
     if (target) {
       const key = patternKey(en)
-      if (!englishPatterns.has(key)) englishPatterns.set(key, [])
-      englishPatterns.get(key).push({ ...target, values, clientValue: entry.client || '', entry })
+      let engPats = englishPatterns.get(key)
+      if (!engPats) {
+        engPats = []
+        englishPatterns.set(key, engPats)
+      }
+      engPats.push({ _expression: null, tokens: target.tokens, text: target.text, values, clientValue: entry.client || '', entry })
     }
     const simplifiedClient = entry.client && entry.client !== entry.cn && cjk.test(entry.client) ? fastSimplify(entry.client) : ''
     const hasDistinctSimplifiedClient = Boolean(simplifiedClient && simplifiedClient !== entry.client && simplifiedClient !== entry.cn && simplifiedClient !== entry.tw)
     const simplifiedTw = entry.tw && entry.tw !== entry.cn && cjk.test(entry.tw) ? fastSimplify(entry.tw) : ''
     const hasDistinctSimplifiedTw = Boolean(simplifiedTw && simplifiedTw !== entry.tw && simplifiedTw !== entry.cn && simplifiedTw !== entry.client)
-    if (!target && entry.kind === 'dat' && entry.field === 'Name' && /(?:^|[/\\])(?:baseitemtypes|monstervarieties)(?:\.[a-z0-9]+)?$/i.test(entry.table)) {
-      if (!baseEntriesByEn.has(en)) baseEntriesByEn.set(en, [])
-      baseEntriesByEn.get(en).push(entry)
-      if (/(?:^|[/\\])baseitemtypes(?:\.[a-z0-9]+)?$/i.test(entry.table)) {
+    if (!target && entry.kind === 'dat' && entry.field === 'Name' && BASE_OR_MONSTER_TABLE_RE.test(entry.table)) {
+      let byEn = baseEntriesByEn.get(en)
+      if (!byEn) {
+        byEn = []
+        baseEntriesByEn.set(en, byEn)
+      }
+      byEn.push(entry)
+      if (BASE_ITEM_TYPES_TABLE_RE.test(entry.table)) {
         const baseValues = [...values]
         if (hasDistinctSimplifiedClient) baseValues.push(simplifiedClient)
         if (hasDistinctSimplifiedTw) baseValues.push(simplifiedTw)
-        for (const value of baseValues.map(compact)) {
-          if (!bases.has(value)) bases.set(value, new Set())
-          bases.get(value).add(en)
+        for (let i = 0; i < baseValues.length; i += 1) {
+          const value = compact(baseValues[i])
+          let bSet = bases.get(value)
+          if (!bSet) {
+            bSet = new Set()
+            bases.set(value, bSet)
+          }
+          bSet.add(en)
         }
       }
     }
     const localizedSources = []
-    const seenLocalized = new Set()
     const pushLocalized = (value, tier) => {
-      if (!value || seenLocalized.has(value)) return
-      seenLocalized.add(value)
+      if (!value) return
+      for (let i = 0; i < localizedSources.length; i += 1) {
+        if (localizedSources[i].value === value) return
+      }
       localizedSources.push({ value, tier })
     }
     if (entry.client) pushLocalized(entry.client, 'client')
@@ -769,7 +916,9 @@ export function createLocalizationDictionary(entries = []) {
     if (entry.cn) pushLocalized(entry.cn, 'direct')
     if (hasDistinctSimplifiedClient) pushLocalized(simplifiedClient, 'derived')
     if (hasDistinctSimplifiedTw) pushLocalized(simplifiedTw, 'derived')
-    for (const { value, tier } of localizedSources) {
+    const targetTokenKey = target ? templateTokenKeys(target.tokens) : ''
+    for (let s = 0; s < localizedSources.length; s += 1) {
+      const { value, tier } = localizedSources[s]
       const alias = compact(value)
       if (!alias || alias === en || alias.length > 8192 || !cjk.test(alias)) continue
       const isClient = tier === 'client'
@@ -777,47 +926,63 @@ export function createLocalizationDictionary(entries = []) {
       const localized = template(alias)
       if (target || localized) {
         if (!target || !localized) continue
-        const keys = values => [...new Set(values.map(({ key }) => key))].sort().join(',')
-        if (keys(target.tokens) !== keys(localized.tokens)) continue
+        if (targetTokenKey !== templateTokenKeys(localized.tokens)) continue
         const key = patternKey(alias)
-        if (!patterns.has(key)) patterns.set(key, new Map())
+        let patMap = patterns.get(key)
+        if (!patMap) {
+          patMap = new Map()
+          patterns.set(key, patMap)
+        }
         const identity = `${alias}\0${en}`
-        const current = patterns.get(key).get(identity)
+        const current = patMap.get(identity)
         if (current) {
           current.entries.push(entry)
           if (isClient) current.hasClient = true
           if (isDirect) current.hasDirect = true
         } else {
-          patterns.get(key).set(identity, { ...localized, en, entries: [entry], hasClient: isClient, hasDirect: isDirect })
+          patMap.set(identity, { _expression: null, tokens: localized.tokens, text: localized.text, en, entries: [entry], hasClient: isClient, hasDirect: isDirect })
         }
       } else {
-        if (!aliases.has(alias)) aliases.set(alias, new Map())
-        const bucket = aliases.get(alias).get(en)
+        let aliasMap = aliases.get(alias)
+        if (!aliasMap) {
+          aliasMap = new Map()
+          aliases.set(alias, aliasMap)
+        }
+        const bucket = aliasMap.get(en)
         if (bucket) {
           bucket.entries.push(entry)
           if (isClient) bucket.hasClient = true
           if (isDirect) bucket.hasDirect = true
         } else {
-          aliases.get(alias).set(en, { entries: [entry], hasClient: isClient, hasDirect: isDirect })
+          aliasMap.set(en, { entries: [entry], hasClient: isClient, hasDirect: isDirect })
         }
         if (hasCjkPunctuationVariant(alias)) {
           const puncKey = normalizeCjkPunctuation(alias)
           if (puncKey) {
-            if (!punctuationAliases.has(puncKey)) punctuationAliases.set(puncKey, new Map())
-            const puncBucket = punctuationAliases.get(puncKey).get(en)
+            let puncMap = punctuationAliases.get(puncKey)
+            if (!puncMap) {
+              puncMap = new Map()
+              punctuationAliases.set(puncKey, puncMap)
+            }
+            const puncBucket = puncMap.get(en)
             if (puncBucket) {
               puncBucket.entries.push(entry)
               if (isClient) puncBucket.hasClient = true
               if (isDirect) puncBucket.hasDirect = true
             } else {
-              punctuationAliases.get(puncKey).set(en, { entries: [entry], hasClient: isClient, hasDirect: isDirect })
+              puncMap.set(en, { entries: [entry], hasClient: isClient, hasDirect: isDirect })
             }
           }
         }
       }
     }
   }
-  const baseMatchers = [...bases].map(([alias, values]) => ({ needle: normalizeIdentity(alias), values }))
+
+  let baseMatchers = null
+  let approximateIndex = null
+  let approxBuilder = null
+  let builtDictionary = null
+
   function resolveMagicBaseName(value, headers = [], extraBases = [], selectCandidate = null, allowedIdentities = null) {
     let name = normalizeIdentity(value)
     const word = value => /[\p{Script=Latin}\p{N}_]/u.test(value || '')
@@ -926,7 +1091,7 @@ export function createLocalizationDictionary(entries = []) {
       let matched = false
       for (const lines of alternatives) {
         const pattern = template(lines[offset])
-        const match = pattern && raw.match(pattern.expression)
+        const match = pattern && raw.match(patternExpression(pattern))
         const values = match && numberValues(match, pattern.tokens)
         if (!(pattern ? values : raw === compact(lines[offset]))) continue
         if (values && [...values].some(([key, value]) => captured.has(key) && statNumber(captured.get(key)) !== statNumber(value))) continue
@@ -940,14 +1105,6 @@ export function createLocalizationDictionary(entries = []) {
   }
   const APPROXIMATE_RESOLVE_BUDGET_MS = 80
   const approximateMatches = new Set()
-  // 在词典构建阶段（HEAVY_ENGINE_EXPORTS 15s 超时保护、后台预热执行）预建近似索引，
-  // 避免首次在 1.5s 超时限制的 resolve() 中同步建索引导致慢核 CPU 超时死循环。
-  const approximateIndex = createApproximateStatIndex({
-    entries: primaryItemStatEntries,
-    simplify: fastSimplify,
-    template,
-    isItemStat: isPrimaryItemStatEntry
-  })
   const approximateStats = () => approximateIndex
   function translate(value, tables = null, identities = null, selectCandidate = null, allowEntry = () => true, context = null, { preferItemStats = false, approximate = false, approximateBudget = null, allowFragmentWithoutContext = false } = {}) {
     const text = compact(displayText(value))
@@ -971,7 +1128,7 @@ export function createLocalizationDictionary(entries = []) {
         if (matching.length) record(en, matching, bucket.hasDirect, bucket.hasClient)
       }
       for (const pattern of patterns.get(patternKey(query))?.values() || []) {
-        const match = query.match(pattern.expression)
+        const match = query.match(patternExpression(pattern))
         if (!match) continue
         const values = numberValues(match, pattern.tokens)
         const matching = values && pattern.entries.filter(entry => applicable(entry) && statVariantApplies(entry, values) !== false)
@@ -1132,7 +1289,7 @@ export function createLocalizationDictionary(entries = []) {
       for (const pattern of englishPatterns.get(patternKey(bodyText)) || []) {
         const entry = pattern.entry
         if (entry.kind !== 'stat' || !entry.sourceHash || (matchers && matchers.has(abstractTemplate(entry.en)))) continue
-        const match = bodyText.match(pattern.expression)
+        const match = bodyText.match(patternExpression(pattern))
         const values = match && numberValues(match, pattern.tokens)
         if (!values || statVariantApplies(entry, values) !== true) continue
         if (matchers) for (const sibling of statGroups.get(`${entry.table}\0${entry.id}`) || []) {
@@ -1203,7 +1360,7 @@ export function createLocalizationDictionary(entries = []) {
         for (const alias of patternValues) result.add(abstract(alias))
         continue
       }
-      const match = text.match(pattern.expression)
+      const match = text.match(patternExpression(pattern))
       if (!match) continue
       const values = numberValues(match, pattern.tokens)
       if (values && statVariantApplies(pattern.entry, values) !== false) {
@@ -1295,7 +1452,7 @@ export function createLocalizationDictionary(entries = []) {
       else if (text.includes('#')) add(entry, null, true)
     }
     for (const pattern of englishPatterns.get(patternKey(text)) || []) {
-      const match = text.match(pattern.expression)
+      const match = text.match(patternExpression(pattern))
       if (!match || !allowed(pattern.entry)) continue
       const values = numberValues(match, pattern.tokens)
       if (values && statVariantApplies(pattern.entry, values) !== false) add(pattern.entry, values)
@@ -1312,7 +1469,7 @@ export function createLocalizationDictionary(entries = []) {
     }
     return out
   }
-  return {
+  const buildDictionaryObject = () => ({
     resolveMagicBaseName,
     toEnglish(value, { strict = false } = {}) {
       const translated = translate(value)
@@ -1605,7 +1762,7 @@ export function createLocalizationDictionary(entries = []) {
           if (!verified) {
             for (const pattern of englishPatterns.get(patternKey(cleanCandidate)) || []) {
               if (pattern.entry.kind !== 'stat') continue
-              const m = cleanCandidate.match(pattern.expression)
+              const m = cleanCandidate.match(patternExpression(pattern))
               if (!m) continue
               const values = numberValues(m, pattern.tokens)
               if (values && statVariantApplies(pattern.entry, values) !== false) {
@@ -2246,7 +2403,168 @@ export function createLocalizationDictionary(entries = []) {
         ...(approximateMatches.size ? { approximateLines: [...approximateMatches] } : {})
       }
     }
+  })
+
+  // 五阶段可中断增量构建：
+  // 0: 校验 entries + 单遍收集元信息 + 构造 displayed
+  // 1: 构建小型子解析器（ClientStrings/Words/SupportGem）
+  // 2: 索引 displayed 到精确/模板/英文反向表
+  // 3: 分块构建近似匹配索引
+  // 4: 分块构建 baseMatchers 并返回最终词典对象
+  let phase = 0
+  let rawCursor = 0
+  let displayedCursor = 0
+  let baseIterator = null
+  let baseMatchersCursor = 0
+
+  const finalizeMetadata = () => {
+    stripFixedValue = createFixedValueAnnotationStripper([...fixedValueAnnotationLabelSet])
+    structure = createItemStructureResolver(clientStringTextEntries, {
+      visibleText,
+      translate: (...args) => translate(...args),
+      failure,
+      simplify: fastSimplify
+    })
+    uniqueName = createUniqueNameResolver(uniqueNameEntries)
+    supportGem = createSupportGemResolver(supportGemEntries, { stripFixedValue })
+    visceraNames = visceraNameTemplates(clientStringTextEntries)
+    itemNamePrefixes = itemNamePrefixTemplates(clientStringTextEntries)
+    divergentPrefixes = [...divergentPrefixSet]
+    clusterSmallPassivePrefixes = [...clusterSmallPassivePrefixSet]
+    eldritchPresencePrefixes.sort((left, right) => right.prefix.length - left.prefix.length)
   }
+
+  const finalizeDictionary = () => {
+    if (builtDictionary) return builtDictionary
+    if (!baseMatchers) {
+      baseMatchers = []
+      for (const [alias, values] of bases) {
+        baseMatchers.push({ needle: normalizeIdentity(alias), values })
+      }
+    }
+    builtDictionary = buildDictionaryObject()
+    return builtDictionary
+  }
+
+  const step = (maxItems = 2500) => {
+    if (builtDictionary) return { done: true, dictionary: builtDictionary }
+    const limit = Number.isFinite(maxItems) && maxItems > 0 ? Math.trunc(maxItems) : 2500
+
+    if (phase === 0) {
+      const end = Math.min(sourceEntries.length, rawCursor + limit)
+      for (; rawCursor < end; rawCursor += 1) {
+        processRawEntry(sourceEntries[rawCursor])
+      }
+      if (rawCursor >= sourceEntries.length) {
+        phase = 1
+      }
+      return { done: false, phase: 'validate', processed: rawCursor, total: sourceEntries.length }
+    }
+
+    if (phase === 1) {
+      finalizeMetadata()
+      phase = 2
+      return { done: false, phase: 'metadata', processed: 1, total: 1 }
+    }
+
+    if (phase === 2) {
+      const end = Math.min(displayed.length, displayedCursor + limit)
+      for (; displayedCursor < end; displayedCursor += 1) {
+        processDisplayedEntry(displayed[displayedCursor])
+      }
+      if (displayedCursor >= displayed.length) {
+        approxBuilder = createApproximateStatIndexBuilder({
+          entries: primaryItemStatEntries,
+          simplify: fastSimplify,
+          template,
+          isItemStat: isPrimaryItemStatEntry
+        })
+        phase = 3
+      }
+      return { done: false, phase: 'index', processed: displayedCursor, total: displayed.length }
+    }
+
+    if (phase === 3) {
+      const res = approxBuilder.step(limit)
+      if (res.done) {
+        approximateIndex = res.index
+        baseMatchers = []
+        baseIterator = bases.entries()
+        baseMatchersCursor = 0
+        phase = 4
+      }
+      return { done: false, phase: 'approximate', processed: res.processed ?? primaryItemStatEntries.length, total: primaryItemStatEntries.length }
+    }
+
+    if (phase === 4) {
+      let processedInStep = 0
+      while (processedInStep < limit) {
+        const next = baseIterator.next()
+        if (next.done) {
+          phase = 5
+          return { done: true, dictionary: finalizeDictionary() }
+        }
+        const [alias, values] = next.value
+        baseMatchers.push({ needle: normalizeIdentity(alias), values })
+        baseMatchersCursor += 1
+        processedInStep += 1
+      }
+      return { done: false, phase: 'baseMatchers', processed: baseMatchersCursor, total: bases.size }
+    }
+
+    return { done: true, dictionary: finalizeDictionary() }
+  }
+
+  const finish = () => {
+    if (builtDictionary) return builtDictionary
+    if (phase === 0) {
+      for (; rawCursor < sourceEntries.length; rawCursor += 1) {
+        processRawEntry(sourceEntries[rawCursor])
+      }
+      phase = 1
+    }
+    if (phase === 1) {
+      finalizeMetadata()
+      phase = 2
+    }
+    if (phase === 2) {
+      for (; displayedCursor < displayed.length; displayedCursor += 1) {
+        processDisplayedEntry(displayed[displayedCursor])
+      }
+      approxBuilder = createApproximateStatIndexBuilder({
+        entries: primaryItemStatEntries,
+        simplify: fastSimplify,
+        template,
+        isItemStat: isPrimaryItemStatEntry
+      })
+      phase = 3
+    }
+    if (phase === 3) {
+      approximateIndex = approxBuilder.finish()
+      phase = 4
+    }
+    if (phase === 4) {
+      if (!baseMatchers) {
+        baseMatchers = []
+        baseIterator = bases.entries()
+      }
+      if (baseIterator) {
+        let next
+        while (!(next = baseIterator.next()).done) {
+          const [alias, values] = next.value
+          baseMatchers.push({ needle: normalizeIdentity(alias), values })
+        }
+      }
+      phase = 5
+    }
+    return finalizeDictionary()
+  }
+
+  return { step, finish }
+}
+
+export function createLocalizationDictionary(entries = []) {
+  return createLocalizationDictionaryBuilder(entries).finish()
 }
 
 export const createLocalizationTextResolver = createLocalizationDictionary

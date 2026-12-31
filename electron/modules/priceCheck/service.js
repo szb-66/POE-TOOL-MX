@@ -10,7 +10,7 @@ import {
   toHideoutTravelChaosError
 } from '../chaosRecipe/errors.js'
 import { PRICE_CHECK_OVERLAY_CLOSE_REASONS } from './overlayFocus.js'
-import { createLocalizationTextResolver } from './localizationText.js'
+import { createLocalizationTextResolver, createLocalizationDictionaryBuilder } from './localizationText.js'
 import { formatMissingLocalizationError } from '../localization/runtime.js'
 import {
   UNSUPPORTED_POE2_ITEM_CODE,
@@ -1266,6 +1266,8 @@ export class PriceCheckService {
     this.hotkeyResultListeners = new Set()
     this.localizationRevision = String(localizationRevisionProvider() || '')
     this.localizationResolver = null
+    this.localizationResolverPromise = null
+    this.localizationResolverEpoch = 0
     this.listingLocalizer = null
     this.lastParseUsedLocalization = false
     this.localizedCurrencyCache = new Map()
@@ -1689,7 +1691,9 @@ export class PriceCheckService {
   }
 
   applyAnalysisRulesUpdate() {
+    this.localizationResolverEpoch += 1
     this.localizationResolver = null
+    this.localizationResolverPromise = null
     this.listingLocalizer = null
     this.mercenaryResolver = null
     this.localizedCurrencyCache.clear()
@@ -2071,6 +2075,54 @@ export class PriceCheckService {
     this.overlay?.update?.(this.overlaySnapshot(snapshot))
   }
 
+  _getLocalizationResolverSync(entriesOverride = null) {
+    if (this.localizationResolver) return this.localizationResolver
+    const entries = entriesOverride !== null ? entriesOverride : (this.localizationProvider?.() || [])
+    const resolver = (this.analysisRules && typeof this.analysisRules.getLocalizationDictionary === 'function')
+      ? this.analysisRules.getLocalizationDictionary(entries, { revision: this.localizationRevision })
+      : this.callRule('createLocalizationDictionary', entries)
+    this.localizationResolver = resolver
+    return resolver
+  }
+
+  async ensureLocalizationResolverAsync(entriesOverride = null, { sliceItems = 800 } = {}) {
+    if (this.client?.server?.id !== 'international') return null
+    if (this.localizationResolver) return this.localizationResolver
+    if (this.localizationResolverPromise) return this.localizationResolverPromise
+    const epochAtStart = this.localizationResolverEpoch
+    const revisionAtStart = this.localizationRevision
+    const entries = entriesOverride !== null ? entriesOverride : (this.localizationProvider?.() || [])
+    const task = (async () => {
+      let resolver
+      if (this.analysisRules && typeof this.analysisRules.ensureLocalizationDictionaryAsync === 'function') {
+        resolver = await this.analysisRules.ensureLocalizationDictionaryAsync(entries, {
+          revision: revisionAtStart,
+          sliceItems
+        })
+      } else if (!this.analysisRules && Array.isArray(entries) && entries.length >= 200) {
+        const builder = createLocalizationDictionaryBuilder(entries)
+        let res = { done: false }
+        while (!res.done) {
+          res = builder.step(sliceItems)
+          if (!res.done) await new Promise((resolve) => setImmediate(resolve))
+        }
+        resolver = res.dictionary
+      } else {
+        resolver = this.callRule('createLocalizationDictionary', entries)
+      }
+      if (epochAtStart === this.localizationResolverEpoch && revisionAtStart === this.localizationRevision) {
+        this.localizationResolver = resolver
+      }
+      return this.localizationResolver || resolver
+    })().finally(() => {
+      if (this.localizationResolverPromise === task) {
+        this.localizationResolverPromise = null
+      }
+    })
+    this.localizationResolverPromise = task
+    return task
+  }
+
   scheduleLocalizationWarmUp(delayMs = this.localizationWarmUpDelayMs) {
     if (!this.runtime.enabled || this.client?.server?.id !== 'international') return
     if (this.localizationResolver && this.listingLocalizer) return
@@ -2093,14 +2145,16 @@ export class PriceCheckService {
         if (!entries.length) return
         if (!this.listingLocalizer) {
           this.listingLocalizer = createListingLocalizer(entries)
-          if (!this.localizationResolver) {
+          if (!this.localizationResolver && !this.localizationResolverPromise) {
             // 将 listingLocalizer 与重型 createLocalizationDictionary 拆分到相邻事件循环，避免单次连续长阻塞。
             this.scheduleLocalizationWarmUp(50)
             return
           }
         }
-        if (!this.localizationResolver) {
-          this.localizationResolver = this.callRule('createLocalizationDictionary', entries)
+        if (!this.localizationResolver && !this.localizationResolverPromise) {
+          void this.ensureLocalizationResolverAsync(entries).catch(() => {
+            /* 汉化索引预热失败不影响后续按需构建 */
+          })
         }
       } catch { /* 汉化索引预热失败不影响后续按需构建 */ }
     }, waitMs)
@@ -3111,7 +3165,7 @@ export class PriceCheckService {
     let lineMappings = []
     let ambiguousLines = []
     if (this.client.server?.id === 'international') {
-      this.localizationResolver ||= this.callRule('createLocalizationDictionary', this.localizationProvider())
+      this._getLocalizationResolverSync()
       if (!this.callRule('isMercenaryWarrantText', input)) {
         let resolved
         try {
@@ -3317,7 +3371,9 @@ export class PriceCheckService {
     if (revision === this.localizationRevision) return
     const previousRevision = this.localizationRevision
     this.localizationRevision = revision
+    this.localizationResolverEpoch += 1
     this.localizationResolver = null
+    this.localizationResolverPromise = null
     this.listingLocalizer = null
     this.mercenaryResolver = null
     this.localizedCurrencyCache.clear()
@@ -3465,6 +3521,33 @@ export class PriceCheckService {
       this.syncLocalizationRevision({ resetActiveSession: false })
       localizationRevision = this.localizationRevision
     }
+    const shouldBuildResolverAsync = Boolean(
+      this.client.server?.id === 'international'
+      && !this.localizationResolver
+      && (
+        model
+        || (
+          rawItemText
+          && !isClipboardCaptureSentinel(rawItemText)
+          && !isIrreversibleClipboardMojibake(rawItemText)
+          && !detectPoe2ItemText(rawItemText)
+        )
+      )
+      && (
+        this.localizationResolverPromise
+        || (this.localizationProvider?.()?.length || 0) >= 200
+      )
+    )
+    if (shouldBuildResolverAsync) {
+      try {
+        await this.ensureLocalizationResolverAsync()
+      } catch {
+        // 交由下方 parse / applyGameTextPresentation 走统一错误上报与浮窗提示链路
+      }
+      if (controller.signal.aborted || requestSequence !== this.requestSequence) {
+        throw new DOMException('查询已取消', 'AbortError')
+      }
+    }
     try {
       currentModel = model
         ? this.callRule(
@@ -3480,7 +3563,7 @@ export class PriceCheckService {
         requestUsedLocalization = Boolean(this.lastParseUsedLocalization)
       }
       if (model && this.client.server?.id === 'international') {
-        this.localizationResolver ||= this.callRule('createLocalizationDictionary', this.localizationProvider())
+        this._getLocalizationResolverSync()
         this.callRule('applyGameTextPresentation', currentModel, {
           resolver: this.localizationResolver,
           catalog: this.catalog,
@@ -4458,7 +4541,12 @@ export class PriceCheckService {
   async _ensureHeadlessLocalization(rawTexts = []) {
     if (this.client?.server?.id !== 'international') return false
     this.syncLocalizationRevision({ resetActiveSession: false })
-    if (this.localizationRevision || (this.localizationProvider?.()?.length > 0)) return true
+    if (this.localizationRevision || (this.localizationProvider?.()?.length > 0)) {
+      if (!this.localizationResolver) {
+        await this.ensureLocalizationResolverAsync()
+      }
+      return true
+    }
     if (typeof this.ensurePriceCheckLocalization !== 'function') return false
     const texts = Array.isArray(rawTexts) ? rawTexts : [rawTexts]
     const needsDict = texts.some(raw => {
@@ -4474,7 +4562,11 @@ export class PriceCheckService {
     if (!needsDict) return false
     await this.ensurePriceCheckLocalization()
     this.syncLocalizationRevision({ resetActiveSession: false })
-    return Boolean(this.localizationRevision || (this.localizationProvider?.()?.length > 0))
+    const ready = Boolean(this.localizationRevision || (this.localizationProvider?.()?.length > 0))
+    if (ready && !this.localizationResolver) {
+      await this.ensureLocalizationResolverAsync()
+    }
+    return ready
   }
 
   _parseHeadless(rawText, options = {}) {
@@ -4499,7 +4591,9 @@ export class PriceCheckService {
       const revision = String(this.localizationRevisionProvider?.() || '')
       if (revision !== this.localizationRevision) {
         this.localizationRevision = revision
+        this.localizationResolverEpoch += 1
         this.localizationResolver = null
+        this.localizationResolverPromise = null
         this.listingLocalizer = null
         this.mercenaryResolver = null
         this.localizedCurrencyCache.clear()
@@ -4509,7 +4603,7 @@ export class PriceCheckService {
         if (!entries.length && typeof this.ensurePriceCheckLocalization === 'function') {
           void this.ensurePriceCheckLocalization().catch(() => {})
         }
-        this.localizationResolver ||= this.callRule('createLocalizationDictionary', entries)
+        this._getLocalizationResolverSync(entries)
         if (!this.callRule('isMercenaryWarrantText', input)) {
           let resolved
           try {

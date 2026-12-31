@@ -11,7 +11,8 @@ import {
   computePatchSignatureHash,
   deriveAffectedModules,
   describeIssueFlags,
-  evaluatePatchInspection
+  evaluatePatchInspection,
+  evaluatePatchInspectionAsync
 } from './evaluator.js'
 import {
   sanitizeRuntimeHeaderShape,
@@ -612,7 +613,7 @@ export class AffixPatchDetectionService extends EventEmitter {
       })
     }
 
-    const evaluation = evaluatePatchInspection(raw, {
+    const evaluation = await evaluatePatchInspectionAsync(raw, {
       serverMode: this.serverId,
       catalog: this._getCatalog(),
       mapMechanicCatalog: this._getMapMechanicCatalog(),

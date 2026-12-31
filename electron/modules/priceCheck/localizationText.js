@@ -1,1 +1,1 @@
-export { createLocalizationTextResolver, createLocalizationDictionary } from '../localization/text.js'
+export { createLocalizationTextResolver, createLocalizationDictionary, createLocalizationDictionaryBuilder } from '../localization/text.js'

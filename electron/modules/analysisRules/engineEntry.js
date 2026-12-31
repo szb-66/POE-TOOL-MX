@@ -32,6 +32,7 @@ import { applyOriginalModifierText } from '../priceCheck/displayText.js'
 import { createMercenaryWarrantResolver } from '../priceCheck/mercenary.js'
 import {
   createLocalizationDictionary,
+  createLocalizationDictionaryBuilder,
   localizationStructureAliases,
   visibleText
 } from '../localization/text.js'
@@ -83,6 +84,7 @@ export {
   applyOriginalModifierText,
   createMercenaryWarrantResolver,
   createLocalizationDictionary,
+  createLocalizationDictionaryBuilder,
   localizationStructureAliases,
   visibleText,
   visceraNameTemplates,

@@ -45,7 +45,8 @@ export const OPTIONAL_ENGINE_EXPORTS = Object.freeze([
   'evaluateEssenceIdentity',
   'getPythonRulesSnapshot',
   'getPobExportPatchSnapshot',
-  'getPobAdvisorPatchSnapshot'
+  'getPobAdvisorPatchSnapshot',
+  'createLocalizationDictionaryBuilder'
 ])
 
 // 全量词库/目录构建方法接收数万条条目，给予独立的批处理超时上限；
@@ -161,7 +162,7 @@ function unwrapSandboxArgument(value, hostToSandbox, depth = 0) {
   return value
 }
 
-function normalizeCrossRealmValue(value, context, timeoutMs, seen, hostToSandbox) {
+function normalizeCrossRealmValue(value, context, timeoutMs, seen, hostToSandbox, memberTimeouts = null) {
   if (!value || typeof value !== 'object') return value
   if (seen.has(value)) return seen.get(value)
 
@@ -236,8 +237,11 @@ function normalizeCrossRealmValue(value, context, timeoutMs, seen, hostToSandbox
   seen.set(value, out)
   for (const key of keys) {
     const member = value[key]
+    const keyTimeout = memberTimeouts && typeof memberTimeouts[key] === 'number'
+      ? memberTimeouts[key]
+      : timeoutMs
     out[key] = typeof member === 'function'
-      ? wrapSandboxedFunction(member, context, timeoutMs, timeoutMs, hostToSandbox)
+      ? wrapSandboxedFunction(member, context, keyTimeout, timeoutMs, hostToSandbox)
       : normalizeCrossRealmValue(member, context, timeoutMs, seen, hostToSandbox)
   }
   if (hasFn && hostToSandbox) {
@@ -246,7 +250,7 @@ function normalizeCrossRealmValue(value, context, timeoutMs, seen, hostToSandbox
   return out
 }
 
-function wrapSandboxedFunction(fn, context, timeoutMs, memberTimeoutMs = timeoutMs, hostToSandbox = null) {
+function wrapSandboxedFunction(fn, context, timeoutMs, memberTimeoutMs = timeoutMs, hostToSandbox = null, memberTimeouts = null) {
   if (typeof fn !== 'function') return fn
   const invoke = (...args) => {
     const prevFrame = context.__ANALYSIS_INVOKE_FRAME__
@@ -256,7 +260,7 @@ function wrapSandboxedFunction(fn, context, timeoutMs, memberTimeoutMs = timeout
     context.__ANALYSIS_INVOKE_FRAME__ = { fn, args: unwrappedArgs }
     try {
       const result = INVOKE_SCRIPT.runInContext(context, { timeout: timeoutMs })
-      return normalizeCrossRealmValue(result, context, memberTimeoutMs, new WeakMap(), hostToSandbox)
+      return normalizeCrossRealmValue(result, context, memberTimeoutMs, new WeakMap(), hostToSandbox, memberTimeouts)
     } finally {
       context.__ANALYSIS_INVOKE_FRAME__ = prevFrame
     }
@@ -360,7 +364,10 @@ export function loadSandboxedAnalysisEngine({
   for (const name of OPTIONAL_ENGINE_EXPORTS) {
     if (typeof rawExports[name] === 'function') {
       const callTimeout = HEAVY_ENGINE_EXPORTS.has(name) ? effectiveHeavyTimeout : effectiveTimeout
-      engine[name] = wrapSandboxedFunction(rawExports[name], context, callTimeout, effectiveTimeout, hostToSandbox)
+      const memberTimeouts = name === 'createLocalizationDictionaryBuilder'
+        ? { finish: effectiveHeavyTimeout }
+        : null
+      engine[name] = wrapSandboxedFunction(rawExports[name], context, callTimeout, effectiveTimeout, hostToSandbox, memberTimeouts)
     }
   }
 

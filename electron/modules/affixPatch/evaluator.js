@@ -294,10 +294,10 @@ function buildMechanicPatternSet(mapMechanicCatalog) {
   return { exact, keywords }
 }
 
-function matchesCatalogOrMechanic(cleanedLine, file, catalog, resolveStatFn, mechanicPatterns) {
+function matchesCatalogOrMechanic(cleanedLine, file, catalog, resolveStatFn, mechanicPatterns, catalogMatchCache = null) {
   const candidates = [cleanedLine]
   if (cleanedLine.includes('+10')) candidates.push(cleanedLine.replace(/\+10/g, '10'))
-  if (cleanedLine.includes('10%')) candidates.push(cleanedLine.replace(/10%/g, '+10%'))
+  if (/(?<!\+)10%/.test(cleanedLine)) candidates.push(cleanedLine.replace(/(?<!\+)10%/g, '+10%'))
 
   if (mechanicPatterns) {
     for (const cand of candidates) {
@@ -310,14 +310,26 @@ function matchesCatalogOrMechanic(cleanedLine, file, catalog, resolveStatFn, mec
 
   if (catalog) {
     for (const cand of candidates) {
+      if (catalogMatchCache && catalogMatchCache.has(cand)) {
+        if (catalogMatchCache.get(cand)) return true
+        continue
+      }
+      let matched = false
       for (const statType of CATALOG_VERIFY_STAT_TYPES) {
         try {
           const res = resolveStatFn(catalog, cand, statType)
           if (res?.match || (Array.isArray(res?.candidates) && res.candidates.length > 0)) {
-            return true
+            matched = true
+            break
+          }
+          // resolveCatalogStat 明确返回 not-found 表示目录索引中无任何词缀文案命中，其余 statType 无需重复跨 VM 探测。
+          if (res?.reason === 'not-found') {
+            break
           }
         } catch { /* ignore individual match error */ }
       }
+      if (catalogMatchCache) catalogMatchCache.set(cand, matched)
+      if (matched) return true
     }
   }
   return false
@@ -329,10 +341,10 @@ function matchesCatalogOrMechanic(cleanedLine, file, catalog, resolveStatFn, mec
  * （如 stat_descriptions.csd 中的宝箱/伊恩哈尔/怪物等非装备词缀），
  * 则不将其视为正文改写错配，避免对原版非交易目录词缀误报 csd_text_rewritten。
  */
-function isVerifiableInCatalogOrMechanic({ en, file, statIds, catalog, resolveStatFn, mechanicPatterns }) {
+function isVerifiableInCatalogOrMechanic({ en, file, statIds, catalog, resolveStatFn, mechanicPatterns, catalogMatchCache = null }) {
   const renderedEn = en ? renderCsdTemplateToText(en).replace(/#/g, '10').trim() : ''
   if (/[A-Za-z]{2,}/.test(renderedEn)) {
-    return matchesCatalogOrMechanic(renderedEn, file, catalog, resolveStatFn, mechanicPatterns)
+    return matchesCatalogOrMechanic(renderedEn, file, catalog, resolveStatFn, mechanicPatterns, catalogMatchCache)
   }
   if (
     file === 'stat_descriptions.csd'
@@ -545,10 +557,7 @@ function collectGraphicsFindings(rawGraphicsMods, iniGraphicsMod) {
   }
 }
 
-/**
- * 综合评估 inspect-patches 原始输出与 INI 画面配置，返回统一判定结果与严格对齐契约 v1.1 的脱敏样本。
- */
-export function evaluatePatchInspection(raw, {
+function createPatchInspectionEvaluator(raw, {
   serverMode = 'cn',
   catalog = null,
   mapMechanicCatalog = null,
@@ -613,8 +622,29 @@ export function evaluatePatchInspection(raw, {
   let hasCompatibleTextPatch = false
   let hasAffixIssue = false
 
-  if (!isOwnManagedLocalization) {
-    // 第二关：未支持的颜色 / 字号样式标签检测
+  const seenCsdKeys = new Set()
+  const addCsdMismatch = (entry) => {
+    const key = `${entry.file}|${(entry.statIds || []).join(',')}|${entry.cnCleaned}`
+    if (seenCsdKeys.has(key) || samples.csdMismatches.length >= 20) return
+    seenCsdKeys.add(key)
+    samples.csdMismatches.push(entry)
+  }
+
+  const canVerifyCatalogText = effectiveServer === 'cn' && Boolean(catalog || mapMechanicCatalog)
+  const mechanicPatterns = (!isOwnManagedLocalization && canVerifyCatalogText && rawCsdSamples.length > 0)
+    ? buildMechanicPatternSet(mapMechanicCatalog)
+    : null
+  const catalogMatchCache = new Map()
+  let checkedCount = 0
+  const rewriteMismatches = []
+
+  const catalogBaseNames = (!isOwnManagedLocalization && effectiveServer === 'cn' && catalog)
+    ? buildCatalogBaseNameSet(catalog)
+    : null
+  let baseRewriteCount = 0
+  const baseRewriteCandidates = []
+
+  const processColorTags = () => {
     for (const item of rawColorTags) {
       const file = sanitizeFileName(item?.file)
       const tag = trunc(String(item?.tag || '').trim(), 64)
@@ -633,234 +663,235 @@ export function evaluatePatchInspection(raw, {
         samples.colorTags.push({ file, tag, count, sampleCn })
       }
     }
+  }
 
-    // 第三关：ClientStrings 词缀头试跑（先无损解包合法 PoE 富文本标签，再复用 parser.js / 活跃 analysisRules）
-    for (const header of rawHeaders) {
-      const id = trunc(String(header?.id || '').trim(), 80)
-      const en = trunc(String(header?.en || '').trim(), 160)
-      const cn = trunc(String(header?.cn || '').trim(), 160)
-      if (!id || !cn) continue
+  const processHeader = (header) => {
+    const id = trunc(String(header?.id || '').trim(), 80)
+    const en = trunc(String(header?.en || '').trim(), 160)
+    const cn = trunc(String(header?.cn || '').trim(), 160)
+    if (!id || !cn) return
 
-      const unwrappedCn = unwrapPoeRichTextMarkup(cn, { allowDoubleBraces: true }).trim()
+    const unwrappedCn = unwrapPoeRichTextMarkup(cn, { allowDoubleBraces: true }).trim()
 
-      if (hasLeakedMarkup(unwrappedCn)) {
-        issueFlags.add('raw_markup_leaked')
-        issueFlags.add('unsupported_header')
-        if (samples.headers.length < 10) samples.headers.push({ id, en, cn })
-        continue
-      }
-
-      if (!PRIMARY_HEADER_IDS.has(id)) continue
-
-      const syntheticItem = buildSyntheticHeaderItem(id, unwrappedCn)
-      let parsed = null
-      try {
-        parsed = parseFn(syntheticItem)
-      } catch {
-        parsed = null
-      }
-
-      const ok = Boolean(parsed && !parsed.affixFormatUnsupported && Array.isArray(parsed.modifiers) && parsed.modifiers.length > 0)
-      if (!ok) {
-        issueFlags.add('unsupported_header')
-        if (samples.headers.length < 10) {
-          samples.headers.push({ id, en, cn })
-        }
-      } else if (
-        (/[▲▽★☆✿◆]|词缀/.test(unwrappedCn) && id === 'ModDescriptionLinePrefix')
-        || (unwrappedCn !== cn && RAW_MARKUP_RE.test(cn))
-      ) {
-        hasCompatibleTextPatch = true
-      }
+    if (hasLeakedMarkup(unwrappedCn)) {
+      issueFlags.add('raw_markup_leaked')
+      issueFlags.add('unsupported_header')
+      if (samples.headers.length < 10) samples.headers.push({ id, en, cn })
+      return
     }
 
-    // 第四关：.csd 装饰符清洗试跑 + 正文缩写/改写抽样比对
-    const seenCsdKeys = new Set()
-    const addCsdMismatch = (entry) => {
-      const key = `${entry.file}|${(entry.statIds || []).join(',')}|${entry.cnCleaned}`
-      if (seenCsdKeys.has(key) || samples.csdMismatches.length >= 20) return
-      seenCsdKeys.add(key)
-      samples.csdMismatches.push(entry)
+    if (!PRIMARY_HEADER_IDS.has(id)) return
+
+    const syntheticItem = buildSyntheticHeaderItem(id, unwrappedCn)
+    let parsed = null
+    try {
+      parsed = parseFn(syntheticItem)
+    } catch {
+      parsed = null
     }
 
-    for (const susp of rawCsdSuspicious) {
-      const file = sanitizeFileName(susp?.file)
-      const statIds = Array.isArray(susp?.statIds) ? susp.statIds.slice(0, 6).map(s => trunc(s, 96)) : []
-      const en = trunc(String(susp?.en || ''), 240)
-      const cnRaw = trunc(String(susp?.cn || ''), 240)
-      const extraNewline = Boolean(susp?.extraNewline)
-      if (!cnRaw) continue
-
-      const renderedCn = renderCsdTemplateToText(cnRaw)
-      const firstLine = renderedCn.split('\n')[0] || ''
-      const cnCleaned = trunc(cleanLineViaParser(firstLine, parseFn), 240)
-
-      if (hasLeakedMarkup(renderedCn)) {
-        issueFlags.add('raw_markup_leaked')
-        addCsdMismatch({ file, statIds, en, cnRaw, cnCleaned })
+    const ok = Boolean(parsed && !parsed.affixFormatUnsupported && Array.isArray(parsed.modifiers) && parsed.modifiers.length > 0)
+    if (!ok) {
+      issueFlags.add('unsupported_header')
+      if (samples.headers.length < 10) {
+        samples.headers.push({ id, en, cn })
       }
+    } else if (
+      (/[▲▽★☆✿◆]|词缀/.test(unwrappedCn) && id === 'ModDescriptionLinePrefix')
+      || (unwrappedCn !== cn && RAW_MARKUP_RE.test(cn))
+    ) {
+      hasCompatibleTextPatch = true
+    }
+  }
 
-      const hadStrippableDecoration = firstLine !== cnCleaned
-      const stillHasSymbol = UNSTRIPPED_CSD_DECORATION_RE.test(cnCleaned)
-      const stillHasBracket = NON_LINK_BRACKET_RE.test(cnCleaned) && !NON_LINK_BRACKET_RE.test(en)
-      const suspiciousMultiLine = extraNewline && (
-        Number(csdSummary.extraNewlineBlocks || 0) >= 15
-        || renderedCn.split('\n').slice(1).some(line => EXTRA_NEWLINE_ANNOTATION_RE.test(line))
-      )
+  const processCsdSuspicious = (susp) => {
+    const file = sanitizeFileName(susp?.file)
+    const statIds = Array.isArray(susp?.statIds) ? susp.statIds.slice(0, 6).map(s => trunc(s, 96)) : []
+    const en = trunc(String(susp?.en || ''), 240)
+    const cnRaw = trunc(String(susp?.cn || ''), 240)
+    const extraNewline = Boolean(susp?.extraNewline)
+    if (!cnRaw) return
 
-      if (stillHasSymbol || stillHasBracket || suspiciousMultiLine) {
-        issueFlags.add('unstripped_decoration')
-        addCsdMismatch({ file, statIds, en, cnRaw, cnCleaned })
-      } else if (hadStrippableDecoration) {
-        hasCompatibleTextPatch = true
-      }
+    const renderedCn = renderCsdTemplateToText(cnRaw)
+    const firstLine = renderedCn.split('\n')[0] || ''
+    const cnCleaned = trunc(cleanLineViaParser(firstLine, parseFn), 240)
+
+    if (hasLeakedMarkup(renderedCn)) {
+      issueFlags.add('raw_markup_leaked')
+      addCsdMismatch({ file, statIds, en, cnRaw, cnCleaned })
     }
 
-    const canVerifyCatalogText = effectiveServer === 'cn' && Boolean(catalog || mapMechanicCatalog)
-    if (canVerifyCatalogText && rawCsdSamples.length > 0) {
-      const mechanicPatterns = buildMechanicPatternSet(mapMechanicCatalog)
-      let checkedCount = 0
-      const rewriteMismatches = []
+    const hadStrippableDecoration = firstLine !== cnCleaned
+    const stillHasSymbol = UNSTRIPPED_CSD_DECORATION_RE.test(cnCleaned)
+    const stillHasBracket = NON_LINK_BRACKET_RE.test(cnCleaned) && !NON_LINK_BRACKET_RE.test(en)
+    const suspiciousMultiLine = extraNewline && (
+      Number(csdSummary.extraNewlineBlocks || 0) >= 15
+      || renderedCn.split('\n').slice(1).some(line => EXTRA_NEWLINE_ANNOTATION_RE.test(line))
+    )
 
-      for (const sample of rawCsdSamples) {
-        const file = sanitizeFileName(sample?.file)
-        if (file === 'chest_stat_descriptions.csd' && !mapMechanicCatalog) continue
-        const statIds = Array.isArray(sample?.statIds) ? sample.statIds.slice(0, 6).map(s => trunc(s, 96)) : []
-        const en = trunc(String(sample?.en || ''), 240)
-        const cnRaw = trunc(String(sample?.cn || ''), 240)
-        if (!cnRaw) continue
-        if (cnRaw.includes('\\n') || /\{[2-9]/.test(cnRaw)) continue
+    if (stillHasSymbol || stillHasBracket || suspiciousMultiLine) {
+      issueFlags.add('unstripped_decoration')
+      addCsdMismatch({ file, statIds, en, cnRaw, cnCleaned })
+    } else if (hadStrippableDecoration) {
+      hasCompatibleTextPatch = true
+    }
+  }
 
-        const renderedCn = renderCsdTemplateToText(cnRaw)
-        const cnCleaned = trunc(cleanLineViaParser(renderedCn, parseFn), 240)
-        if (!cnCleaned || !/[\u4e00-\u9fff]/.test(cnCleaned)) continue
+  const processCsdSample = (sample) => {
+    const file = sanitizeFileName(sample?.file)
+    if (file === 'chest_stat_descriptions.csd' && !mapMechanicCatalog) return
+    const statIds = Array.isArray(sample?.statIds) ? sample.statIds.slice(0, 6).map(s => trunc(s, 96)) : []
+    const en = trunc(String(sample?.en || ''), 240)
+    const cnRaw = trunc(String(sample?.cn || ''), 240)
+    if (!cnRaw) return
+    if (cnRaw.includes('\\n') || /\{[2-9]/.test(cnRaw)) return
 
-        if (hasLeakedMarkup(renderedCn)) {
-          issueFlags.add('raw_markup_leaked')
-          addCsdMismatch({ file, statIds, en, cnRaw, cnCleaned })
-          continue
-        }
+    const renderedCn = renderCsdTemplateToText(cnRaw)
+    const cnCleaned = trunc(cleanLineViaParser(renderedCn, parseFn), 240)
+    if (!cnCleaned || !/[\u4e00-\u9fff]/.test(cnCleaned)) return
 
-        const matched = matchesCatalogOrMechanic(cnCleaned, file, catalog, resolveStatFn, mechanicPatterns)
-        if (matched) {
-          checkedCount += 1
-          continue
-        }
-
-        if (!isVerifiableInCatalogOrMechanic({ en, file, statIds, catalog, resolveStatFn, mechanicPatterns })) {
-          continue
-        }
-
-        checkedCount += 1
-        rewriteMismatches.push({ file, statIds, en, cnRaw, cnCleaned })
-      }
-
-      const mismatchRatio = checkedCount > 0 ? rewriteMismatches.length / checkedCount : 0
-      if (rewriteMismatches.length >= 5 && mismatchRatio >= 0.35) {
-        issueFlags.add('csd_text_rewritten')
-        for (const item of rewriteMismatches) {
-          addCsdMismatch(item)
-        }
-      }
+    if (hasLeakedMarkup(renderedCn)) {
+      issueFlags.add('raw_markup_leaked')
+      addCsdMismatch({ file, statIds, en, cnRaw, cnCleaned })
+      return
     }
 
-    // 第五关：BaseItemTypes 通货/地图/装备底材名检查（复用 stripItemNameDecorations）
-    const catalogBaseNames = effectiveServer === 'cn' && catalog ? buildCatalogBaseNameSet(catalog) : null
-    let baseRewriteCount = 0
-    const baseRewriteCandidates = []
-
-    for (const base of rawBaseItems) {
-      const itemId = trunc(String(base?.itemId || '').trim(), 120)
-      const en = trunc(String(base?.en || '').trim(), 120)
-      const cnRaw = trunc(String(base?.cn || '').trim(), 120)
-      const kind = String(base?.kind || 'equipment')
-      if (!itemId || !cnRaw) continue
-
-      if (RAW_MARKUP_RE.test(cnRaw)) {
-        issueFlags.add('raw_markup_leaked')
-        issueFlags.add('base_name_rewritten')
-        if (samples.baseItems.length < 15) {
-          samples.baseItems.push({ itemId, en, cnRaw, cnCleaned: cnRaw })
-        }
-        continue
-      }
-
-      const cnCleaned = trunc(stripNameDecorationsFn(cnRaw, {
-        stripFullwidthBrackets: kind === 'currency',
-        rules: decorationRules || null
-      }), 120)
-
-      const stillDecorated = BASE_NAME_UNSTRIPPED_RE.test(cnCleaned) && !BASE_NAME_UNSTRIPPED_RE.test(en)
-      if (stillDecorated) {
-        issueFlags.add('base_name_rewritten')
-        if (samples.baseItems.length < 15) {
-          samples.baseItems.push({ itemId, en, cnRaw, cnCleaned })
-        }
-        continue
-      }
-
-      if (cnCleaned !== cnRaw) {
-        hasCompatibleTextPatch = true
-      }
-
-      if (catalogBaseNames && catalogBaseNames.size > 0 && (kind === 'currency' || kind === 'equipment')) {
-        if (!catalogBaseNames.has(cnCleaned)) {
-          baseRewriteCount += 1
-          baseRewriteCandidates.push({ itemId, en, cnRaw, cnCleaned })
-        }
-      }
+    const matched = matchesCatalogOrMechanic(cnCleaned, file, catalog, resolveStatFn, mechanicPatterns, catalogMatchCache)
+    if (matched) {
+      checkedCount += 1
+      return
     }
 
-    if (baseRewriteCount >= 3) {
+    if (!isVerifiableInCatalogOrMechanic({ en, file, statIds, catalog, resolveStatFn, mechanicPatterns, catalogMatchCache })) {
+      return
+    }
+
+    checkedCount += 1
+    rewriteMismatches.push({ file, statIds, en, cnRaw, cnCleaned })
+  }
+
+  const finalizeCsdSamples = () => {
+    const mismatchRatio = checkedCount > 0 ? rewriteMismatches.length / checkedCount : 0
+    if (rewriteMismatches.length >= 5 && mismatchRatio >= 0.35) {
+      issueFlags.add('csd_text_rewritten')
+      for (const item of rewriteMismatches) {
+        addCsdMismatch(item)
+      }
+    }
+  }
+
+  const processBaseItem = (base) => {
+    const itemId = trunc(String(base?.itemId || '').trim(), 120)
+    const en = trunc(String(base?.en || '').trim(), 120)
+    const cnRaw = trunc(String(base?.cn || '').trim(), 120)
+    const kind = String(base?.kind || 'equipment')
+    if (!itemId || !cnRaw) return
+
+    if (RAW_MARKUP_RE.test(cnRaw)) {
+      issueFlags.add('raw_markup_leaked')
       issueFlags.add('base_name_rewritten')
-      for (const item of baseRewriteCandidates) {
-        if (samples.baseItems.length < 15) samples.baseItems.push(item)
+      if (samples.baseItems.length < 15) {
+        samples.baseItems.push({ itemId, en, cnRaw, cnCleaned: cnRaw })
       }
+      return
     }
 
-    hasAffixIssue = [...issueFlags].some(flag => AFFIX_ISSUE_FLAG_SET.has(flag))
-  }
+    const cnCleaned = trunc(stripNameDecorationsFn(cnRaw, {
+      stripFullwidthBrackets: kind === 'currency',
+      rules: decorationRules || null
+    }), 120)
 
-  // 合并画面修改标志
-  for (const flag of graphics.flags) {
-    issueFlags.add(flag)
-  }
-
-  const orderedFlags = ALLOWED_ISSUE_FLAGS.filter(flag => issueFlags.has(flag))
-  const needsAttention = hasAffixIssue || graphics.hasAttentionGraphics
-  const defaultClientKind = isOwnManagedLocalization ? 'steam' : 'unknown'
-  const clientKind = raw?.clientKind || defaultClientKind
-  const gameVersion = String(raw?.gameVersion || '').slice(0, 32)
-  const detectionSource = !hasAffixIssue && !graphics.hasBundleGraphics && graphics.hasConfigGraphics
-    ? 'static_config'
-    : 'static_bundle'
-
-  // 无任何告警级修改：区分纯原版、自有汉化、兼容文本补丁、以及仅无害画面特效精简
-  if (!needsAttention) {
-    if (graphics.hasHarmlessSmoother) {
-      const smootherText = isOwnManagedLocalization
-        ? '已检测到流放助手内置汉化，同时检测到画面特效精简修改'
-        : '已检测到画面特效精简修改'
-      return {
-        status: 'ready',
-        compatibility: 'graphics_smoother_only',
-        source: detectionSource,
-        serverMode: effectiveServer,
-        clientKind,
-        gameVersion,
-        issueFlags: orderedFlags,
-        affectedModules: [],
-        issueLabels: describeIssueFlags(orderedFlags, samples.graphicsMods),
-        patchSignatureHash: '',
-        text: smootherText,
-        samples
+    const stillDecorated = BASE_NAME_UNSTRIPPED_RE.test(cnCleaned) && !BASE_NAME_UNSTRIPPED_RE.test(en)
+    if (stillDecorated) {
+      issueFlags.add('base_name_rewritten')
+      if (samples.baseItems.length < 15) {
+        samples.baseItems.push({ itemId, en, cnRaw, cnCleaned })
       }
+      return
     }
 
-    if (isOwnManagedLocalization) {
+    if (cnCleaned !== cnRaw) {
+      hasCompatibleTextPatch = true
+    }
+
+    if (catalogBaseNames && catalogBaseNames.size > 0 && (kind === 'currency' || kind === 'equipment')) {
+      if (!catalogBaseNames.has(cnCleaned)) {
+        baseRewriteCount += 1
+        baseRewriteCandidates.push({ itemId, en, cnRaw, cnCleaned })
+      }
+    }
+  }
+
+  const finalize = () => {
+    if (!isOwnManagedLocalization) {
+      if (canVerifyCatalogText && rawCsdSamples.length > 0) {
+        finalizeCsdSamples()
+      }
+      if (baseRewriteCount >= 3) {
+        issueFlags.add('base_name_rewritten')
+        for (const item of baseRewriteCandidates) {
+          if (samples.baseItems.length < 15) samples.baseItems.push(item)
+        }
+      }
+      hasAffixIssue = [...issueFlags].some(flag => AFFIX_ISSUE_FLAG_SET.has(flag))
+    }
+
+    // 合并画面修改标志
+    for (const flag of graphics.flags) {
+      issueFlags.add(flag)
+    }
+
+    const orderedFlags = ALLOWED_ISSUE_FLAGS.filter(flag => issueFlags.has(flag))
+    const needsAttention = hasAffixIssue || graphics.hasAttentionGraphics
+    const defaultClientKind = isOwnManagedLocalization ? 'steam' : 'unknown'
+    const clientKind = raw?.clientKind || defaultClientKind
+    const gameVersion = String(raw?.gameVersion || '').slice(0, 32)
+    const detectionSource = !hasAffixIssue && !graphics.hasBundleGraphics && graphics.hasConfigGraphics
+      ? 'static_config'
+      : 'static_bundle'
+
+    // 无任何告警级修改：区分纯原版、自有汉化、兼容文本补丁、以及仅无害画面特效精简
+    if (!needsAttention) {
+      if (graphics.hasHarmlessSmoother) {
+        const smootherText = isOwnManagedLocalization
+          ? '已检测到流放助手内置汉化，同时检测到画面特效精简修改'
+          : '已检测到画面特效精简修改'
+        return {
+          status: 'ready',
+          compatibility: 'graphics_smoother_only',
+          source: detectionSource,
+          serverMode: effectiveServer,
+          clientKind,
+          gameVersion,
+          issueFlags: orderedFlags,
+          affectedModules: [],
+          issueLabels: describeIssueFlags(orderedFlags, samples.graphicsMods),
+          patchSignatureHash: '',
+          text: smootherText,
+          samples
+        }
+      }
+
+      if (isOwnManagedLocalization) {
+        return {
+          status: 'ready',
+          compatibility: 'official_localization',
+          source: 'static_bundle',
+          serverMode: effectiveServer,
+          clientKind,
+          gameVersion,
+          issueFlags: [],
+          affectedModules: [],
+          issueLabels: [],
+          patchSignatureHash: '',
+          text: '已检测到流放助手内置汉化（受支持）',
+          samples
+        }
+      }
+
       return {
         status: 'ready',
-        compatibility: 'official_localization',
+        compatibility: hasCompatibleTextPatch ? 'compatible_patch' : 'vanilla',
         source: 'static_bundle',
         serverMode: effectiveServer,
         clientKind,
@@ -869,46 +900,107 @@ export function evaluatePatchInspection(raw, {
         affectedModules: [],
         issueLabels: [],
         patchSignatureHash: '',
-        text: '已检测到流放助手内置汉化（受支持）',
+        text: hasCompatibleTextPatch
+          ? '检测到已兼容的纯文本词缀修改'
+          : '未检测到影响识别的词缀或画面修改',
         samples
       }
     }
 
+    const affectedModules = deriveAffectedModules(orderedFlags, samples.graphicsMods)
+    const issueLabels = describeIssueFlags(orderedFlags, samples.graphicsMods)
+    const patchSignatureHash = computePatchSignatureHash({ issueFlags: orderedFlags, samples })
+    const text = formatObjectiveAttentionText(orderedFlags, samples.graphicsMods, affectedModules)
+
     return {
-      status: 'ready',
-      compatibility: hasCompatibleTextPatch ? 'compatible_patch' : 'vanilla',
-      source: 'static_bundle',
+      status: 'attention',
+      compatibility: 'unsupported_patch',
+      source: detectionSource,
       serverMode: effectiveServer,
       clientKind,
       gameVersion,
-      issueFlags: [],
-      affectedModules: [],
-      issueLabels: [],
-      patchSignatureHash: '',
-      text: hasCompatibleTextPatch
-        ? '检测到已兼容的纯文本词缀修改'
-        : '未检测到影响识别的词缀或画面修改',
+      issueFlags: orderedFlags,
+      affectedModules,
+      issueLabels,
+      patchSignatureHash,
+      text,
       samples
     }
   }
 
-  const affectedModules = deriveAffectedModules(orderedFlags, samples.graphicsMods)
-  const issueLabels = describeIssueFlags(orderedFlags, samples.graphicsMods)
-  const patchSignatureHash = computePatchSignatureHash({ issueFlags: orderedFlags, samples })
-  const text = formatObjectiveAttentionText(orderedFlags, samples.graphicsMods, affectedModules)
-
   return {
-    status: 'attention',
-    compatibility: 'unsupported_patch',
-    source: detectionSource,
-    serverMode: effectiveServer,
-    clientKind,
-    gameVersion,
-    issueFlags: orderedFlags,
-    affectedModules,
-    issueLabels,
-    patchSignatureHash,
-    text,
-    samples
+    isOwnManagedLocalization,
+    canVerifyCatalogText,
+    rawHeaders,
+    rawCsdSuspicious,
+    rawCsdSamples,
+    rawBaseItems,
+    processColorTags,
+    processHeader,
+    processCsdSuspicious,
+    processCsdSample,
+    processBaseItem,
+    finalize
   }
+}
+
+/**
+ * 综合评估 inspect-patches 原始输出与 INI 画面配置，返回统一判定结果与严格对齐契约 v1.1 的脱敏样本。
+ */
+export function evaluatePatchInspection(raw, options = {}) {
+  const evaluator = createPatchInspectionEvaluator(raw, options)
+  if (!evaluator.isOwnManagedLocalization) {
+    evaluator.processColorTags()
+    for (const header of evaluator.rawHeaders) evaluator.processHeader(header)
+    for (const susp of evaluator.rawCsdSuspicious) evaluator.processCsdSuspicious(susp)
+    if (evaluator.canVerifyCatalogText && evaluator.rawCsdSamples.length > 0) {
+      for (const sample of evaluator.rawCsdSamples) evaluator.processCsdSample(sample)
+    }
+    for (const base of evaluator.rawBaseItems) evaluator.processBaseItem(base)
+  }
+  return evaluator.finalize()
+}
+
+/**
+ * 异步时间片版补丁评估：按 yieldBudgetMs 协作让出主进程事件循环，避免后台包体检测阶段触发 MAIN_LOOP_STALL。
+ */
+export async function evaluatePatchInspectionAsync(raw, options = {}) {
+  const evaluator = createPatchInspectionEvaluator(raw, options)
+  const yieldBudgetMs = Number.isFinite(Number(options?.yieldBudgetMs)) && Number(options.yieldBudgetMs) > 0
+    ? Number(options.yieldBudgetMs)
+    : 12
+  const yieldNextTick = typeof options?.yieldFn === 'function'
+    ? options.yieldFn
+    : () => new Promise((resolve) => setImmediate(resolve))
+
+  let sliceStartedAt = Date.now()
+  const maybeYield = async () => {
+    if (Date.now() - sliceStartedAt >= yieldBudgetMs) {
+      await yieldNextTick()
+      sliceStartedAt = Date.now()
+    }
+  }
+
+  if (!evaluator.isOwnManagedLocalization) {
+    evaluator.processColorTags()
+    for (const header of evaluator.rawHeaders) {
+      evaluator.processHeader(header)
+      await maybeYield()
+    }
+    for (const susp of evaluator.rawCsdSuspicious) {
+      evaluator.processCsdSuspicious(susp)
+      await maybeYield()
+    }
+    if (evaluator.canVerifyCatalogText && evaluator.rawCsdSamples.length > 0) {
+      for (const sample of evaluator.rawCsdSamples) {
+        evaluator.processCsdSample(sample)
+        await maybeYield()
+      }
+    }
+    for (const base of evaluator.rawBaseItems) {
+      evaluator.processBaseItem(base)
+      await maybeYield()
+    }
+  }
+  return evaluator.finalize()
 }
