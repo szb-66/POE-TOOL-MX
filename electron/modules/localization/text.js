@@ -20,6 +20,12 @@ import { createApproximateStatIndex } from './approximateStat.js'
 import { extractObservedBaseFeatures, selectBaseItemCandidate } from './baseDisambiguation.js'
 import { CHART_BASE_TYPES, CHART_REGION_ALIASES, resolveChartShape } from '../priceCheck/chartRegions.js'
 import { resolveChartRegion } from '../priceCheck/catalogCore.js'
+import {
+  KNOWN_MAP_FRAGMENT_USAGE_DESCRIPTIONS,
+  resolveTimelessEmblemModifier,
+  resolveTimelessJewelModifier,
+  stripAtlasPinpointSuffix
+} from './timeless.js'
 
 const cjk = /[\u3400-\u9fff]/u
 const simplify = value => toSimplifiedChinese(value, { from: 'tw', to: 'cn' })
@@ -151,6 +157,7 @@ for (const [canonical, aliases] of Object.entries({
   'Limit': ['限制', '上限', '仅限'],
   'Radius': ['范围', '範圍'],
   'Map Area': ['地图区域', '地圖區域'],
+  'Portal': ['传送门', '傳送門', '時空之門', '时空之门'],
   'Corpse Level': ['灵柩等级', '屍體等級'],
   'Monster Category': ['怪物类型', '怪物種類'],
   'Dead Man\'s Sulphur': ['亡者硫磺', '亡者硫酸'],
@@ -558,9 +565,32 @@ export function createLocalizationDictionary(entries = []) {
     }))
     return [normalized, ...lines]
   })
-  const usageDescriptions = new Set(validated.filter(entry => entry.kind === 'dat' && entry.table.toLowerCase() === 'clientstrings' &&
-    /^ItemDescription/.test(entry.id) && !['ItemDescriptionGemQualityStatDivider', 'ItemDescriptionIncursionAccessibleRooms', 'ItemDescriptionIncursionInaccessibleRooms', 'ItemDescriptionItemisedCapturedMonster'].includes(entry.id))
-    .flatMap(entry => withSimplifiedTw(entry, entry.en, entry.cn, entry.tw)).map(value => compact(displayText(value))))
+  const usageDescriptions = new Set()
+  const addUsageDescription = (rawValue) => {
+    const text = compact(displayText(rawValue))
+    if (!text) return
+    usageDescriptions.add(text)
+    const withoutPinpoint = stripAtlasPinpointSuffix(text)
+    if (withoutPinpoint && withoutPinpoint !== text) usageDescriptions.add(withoutPinpoint)
+  }
+  for (const entry of validated) {
+    if (entry.kind !== 'dat' || entry.table.toLowerCase() !== 'clientstrings' ||
+      !/^Item(?:Description|Function)/.test(entry.id) ||
+      ['ItemDescriptionGemQualityStatDivider', 'ItemDescriptionIncursionAccessibleRooms', 'ItemDescriptionIncursionInaccessibleRooms', 'ItemDescriptionItemisedCapturedMonster'].includes(entry.id)) continue
+    for (const value of withSimplifiedTw(entry, entry.en, entry.cn, entry.tw)) addUsageDescription(value)
+  }
+  for (const value of KNOWN_MAP_FRAGMENT_USAGE_DESCRIPTIONS) addUsageDescription(value)
+  const alternateTreeVersions = new Map()
+  for (const entry of validated) {
+    if (entry.kind !== 'dat' || entry.field !== 'Name' ||
+      !/(?:^|[/\\])alternatetreeversions(?:\.datc?64)?$/i.test(entry.table)) continue
+    const canonicalName = visibleText(entry.en)
+    if (!canonicalName || cjk.test(canonicalName)) continue
+    for (const value of withSimplifiedTw(entry, entry.en, entry.cn, entry.tw)) {
+      const key = compact(fastSimplify(visibleText(value))).toLowerCase()
+      if (key && !alternateTreeVersions.has(key)) alternateTreeVersions.set(key, canonicalName)
+    }
+  }
   const itemNoteLabels = new Set()
   for (const entry of validated) {
     if (entry.kind !== 'dat' || !/^clientstrings(?:\.datc?64)?$/i.test(entry.table) ||
@@ -1365,9 +1395,14 @@ export function createLocalizationDictionary(entries = []) {
             }
             const nonEmpty = rawLines.filter(Boolean)
             const blockText = compact(rawLines.join('\n'))
+            const strippedBlockText = stripAtlasPinpointSuffix(blockText)
             const isUsageBlock = Boolean(catalog) && (
               usageDescriptions.has(blockText) ||
-              (cjk.test(blockText) && usageDescriptions.has(compact(simplify(blockText))))
+              (strippedBlockText && usageDescriptions.has(strippedBlockText)) ||
+              (cjk.test(blockText) && (
+                usageDescriptions.has(compact(fastSimplify(blockText))) ||
+                (strippedBlockText && usageDescriptions.has(compact(fastSimplify(strippedBlockText))))
+              ))
             )
             if ((nonEmpty.length === 1 && isItemNoteLine(nonEmpty[0], itemNoteLabels)) || isUsageBlock) {
               projected.fill('', start, index)
@@ -1923,6 +1958,8 @@ export function createLocalizationDictionary(entries = []) {
         }
         const translated = lookupState(body) || (!suffix && index > headerEnd && lookupState(marked)) ||
           supportGem.resolve(body, { catalog, type: lineType }) ||
+          (index > headerEnd && itemClass === 'Map Fragments' ? resolveTimelessEmblemModifier(body, fastSimplify) : null) ||
+          (index > headerEnd && itemClass === 'Jewels' ? resolveTimelessJewelModifier(body, { simplify: fastSimplify, alternateTreeVersions }) : null) ||
           translate(body, null, null, index > headerEnd ? candidates => resolveStatAmbiguity?.(candidates, { type: lineType }) : null, statScope(lineType), lineContext(index), { preferItemStats: index > headerEnd, approximate: index > headerEnd, approximateBudget })
         return (index === uniqueNameIndex && translated === body ? uniqueName(body, translate) || translated : translated) + tail
       }
@@ -1947,6 +1984,8 @@ export function createLocalizationDictionary(entries = []) {
           let resolvedBlock
           try {
             resolvedBlock = supportGem.resolve(block, { catalog, type: statType }) ||
+              (itemClass === 'Map Fragments' ? resolveTimelessEmblemModifier(block, fastSimplify) : null) ||
+              (itemClass === 'Jewels' ? resolveTimelessJewelModifier(block, { simplify: fastSimplify, alternateTreeVersions }) : null) ||
               translate(block, null, null, chooseStat, statScope(statType), lineContext(index), { preferItemStats: true })
           } catch (error) {
             // 多行合并尝试出现歧义时退回更短的块/单行解析，而不是让整件物品失败。

@@ -28,7 +28,7 @@ const ORIGINAL_UNIQUE_RE = /^(?:原初传奇物品|原初傳奇物品|原始傳�
 const stripInjectedNameTags = (value, options) => stripItemNameDecorations(value, options)
 const stripMercenaryDecorations = (value) => stripInjectedNameTags(value, { stripFullwidthBrackets: true })
 
-const HEADER_PROPERTY_KEY_RE = /^(?:##\s*)?(?:物品类别|物品种类|物品種類|物品類別|Item Class|稀\s*有\s*度|Rarity|物品阶级|物品階級|Item Tier|海图形状|海圖形狀|Chart Shape|地图区域|地圖區域|Map Region|Map Area|地图阶级|地圖階級|Map Tier|品质|品質|Quality(?:\s*[（(][^（）()]+[）)])?|物品等级|Item Level|区域等级|Area Level|怪物等级|Monster Level|等级|Level|需求|Requirements|插槽|Sockets|堆叠数量|堆疊數量|Stack Size|回忆束丝|Memory Strands|异界掉落|異界掉落|輿圖掉落物|輿圖掉落|Atlas Drops|物品数量|Item Quantity|物品稀有度|Item Rarity|怪物群大小|Monster Pack Size|亡者硫磺|Dead Man's Sulphur|更多地图|更多圣甲虫|更多丝线|更多通货|更多命运卡|出售获得通货|奖励|限制|上限|仅限|范围|魔符阶级|魔符等级|灵柩等级|怪物类型|BD构建|流派|Build|佣兵等级|傭兵等級|Mercenary Level|原初传奇物品|原初傳奇物品|原始傳奇|原始传奇|Original Unique)\s*[:：]/iu
+const HEADER_PROPERTY_KEY_RE = /^(?:##\s*)?(?:物品类别|物品种类|物品種類|物品類別|Item Class|稀\s*有\s*度|Rarity|物品阶级|物品階級|Item Tier|海图形状|海圖形狀|Chart Shape|地图区域|地圖區域|Map Region|Map Area|地图阶级|地圖階級|Map Tier|传送门|傳送門|時空之門|时空之门|Portal|品质|品質|Quality(?:\s*[（(][^（）()]+[）)])?|物品等级|Item Level|区域等级|Area Level|怪物等级|Monster Level|等级|Level|需求|Requirements|插槽|Sockets|堆叠数量|堆疊數量|Stack Size|回忆束丝|Memory Strands|异界掉落|異界掉落|輿圖掉落物|輿圖掉落|Atlas Drops|物品数量|Item Quantity|物品稀有度|Item Rarity|怪物群大小|Monster Pack Size|亡者硫磺|Dead Man's Sulphur|更多地图|更多圣甲虫|更多丝线|更多通货|更多命运卡|出售获得通货|奖励|限制|上限|仅限|范围|魔符阶级|魔符等级|灵柩等级|怪物类型|BD构建|流派|Build|佣兵等级|傭兵等級|Mercenary Level|原初传奇物品|原初傳奇物品|原始傳奇|原始传奇|Original Unique)\s*[:：]/iu
 
 const mercenaryClass = /^(?:(?:物品类别|物品种类|物品種類|物品類別)\s*[:：]\s*(?:地图碎片|地圖碎片)|Item Class\s*:\s*Map Fragments)$/
 const mercenaryName = /^(?:佣兵凭证|傭兵契約書|Mercenary Warrant)$/
@@ -317,6 +317,15 @@ export function parseItemInfo(clipboardText) {
     '产生的区域不受你的异界天赋树影响',
     '只能被使用一次',
     '只能使用',
+    '僅可被使用一次',
+    '仅可被使用一次',
+    'Can only be used once',
+    'Place two or more different Emblems',
+    'Portal:',
+    '传送门:',
+    '傳送門:',
+    '時空之門:',
+    '时空之门:',
     '无法使用',
     '无法拥有',
     '地图阶级:', // 地图阶级不是词缀
