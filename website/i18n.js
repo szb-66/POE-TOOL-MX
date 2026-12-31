@@ -231,7 +231,9 @@
 
       "changelog.kicker": "RELEASE CHRONICLES",
       "changelog.title": "版本更新历程",
-      "changelog.desc": "整理自仓库真实发布日志，点击版本展开详情。",
+      "changelog.desc": "整理自仓库真实发布日志，仅展示最近 10 个版本，点击展开详情。",
+      "changelog.moreNote": "此处仅保留最近 10 个版本记录",
+      "changelog.moreLink": "查看更多历史版本记录 → GitHub Releases",
       "changelog.kind.added": "新增",
       "changelog.kind.improved": "优化",
       "changelog.kind.upgraded": "升级",
@@ -301,57 +303,6 @@
       "changelog.v270.i2": "正式支持国际服官网独立版内置汉化与一键还原，目录支持官网版 / Steam 版切换与独立记忆（市集翻译暂仅支持 Steam 版）。",
       "changelog.v270.i3": "悬停查价重构为按键即刻弹窗并支持随时切查，新增挂单词缀悬停预览、传奇奇术之尘估算与一键进藏身处，接入国服价格库快照并优化高价改造词缀三列排序。",
       "changelog.v270.i4": "接入高权限原生热键桥接、急停直连与一键入库后台预热；补齐 3.30 地图「仅限稀有」等详细词缀头解析并修复做装续做通货回滚；优化玩法洗词 4K 悬浮体验与实用工具站 QQ 群入口。",
-
-      "changelog.v264.summary": "国服自动价格库与全自动 D:C 汇率、免重登内置市集窗口与全站交互精简",
-      "changelog.v264.i1": "接入统一国服价格库与全自动 D:C 汇率获取，打通查价、刷图收益、仓库资产、做装模拟、浮士德、高价底材与 PoB 成本估算，并为国服开放仓库资产统计与一键查实价。",
-      "changelog.v264.i2": "修复高价底材国服核价无挂单问题并新增共享登录态内置官方市集窗口（点击直达不再跳登录页）；修复国服地图与蓝图词缀英文残留并支持存量自动自愈；修复主窗口圆角裁剪、深浅色底色与最大化/全屏态同步。",
-      "changelog.v264.i3": "玩法洗词升级保留最近 10 次识别回显；制作页重构必选/挑选词缀双栏面板；存取页新增快捷重校准背包网格入口；全站接入 14 处高清中文实机校准示例与灯箱大图并精简多处冗余按钮与弹窗。",
-
-      "changelog.v263.summary": "修复正式安装包开启国际服市集翻译误报错与发版冒烟校验加固",
-      "changelog.v263.i1": "修正正式安装包下内置市集词库完整性校验逻辑，彻底解决 Steam 国际服开启「市集翻译」必报「校验期间市集组件或词库发生变化，请重新启用」且开关回退的问题。",
-      "changelog.v263.i2": "实机确认 Steam 国际服 3.30.0f 兼容匹配，并将安装版市集翻译启用校验纳入发版冒烟门禁。",
-
-      "changelog.v262.summary": "PoB 构筑诊断与抄作业路线升级、13 页界面焕新与运行期静默版本检测",
-      "changelog.v262.i1": "全面重构 PoB 构筑诊断与换装优化：支持 poe.ninja / pobb.in 等链接直导与 3.30 适配、多技能联合输出与高阶体检、每 D 性价比排序与低成本自改、守望之眼三相与珠宝市集试算，以及参考 PoB 三步走抄作业路线。",
-      "changelog.v262.i2": "统一全站骨架并打磨 13 个核心页面布局与操作动线，补齐 175 个做装材料真实图标；首次启动精简为单步区服确认，支持游戏窗口比例自动定位与可视化框选示意。",
-      "changelog.v262.i3": "运行期静默版本检测：定时及切回窗口时后台检测更新，仅在顶栏轻量提示，绝不偷跑下载或抢占游戏焦点。",
-      "changelog.v262.i4": "修复传奇已捕获野兽查价、价格补丁尾缀导致洗图通货预检误拦、查价悬浮窗焦点恢复与刷图战绩分页越界，加固玩法洗词校验并细化云电脑/虚拟盘汉化诊断。",
-
-      "changelog.v261.summary": "窗口检测加固、全局热键自愈与冲突管理、词缀联想与一键入库修复",
-      "changelog.v261.i1": "等待游戏连接时每 8 秒自动检测。快捷键设置会高亮冲突，支持一键清空。",
-      "changelog.v261.i2": "切屏或休眠唤醒后自动重试注册热键。改进窗口检测、区服错配提示与一键入库的网格对齐和光标停靠。",
-      "changelog.v261.i3": "解决先开助手再开游戏时的窗口缓存问题，以及国际服汉化环境下做装模拟词缀联想卡死或崩溃的问题。",
-
-      "changelog.v260.summary": "十章开荒攻略与自动跳步、玩法洗词提速与 PoB 光环配置",
-      "changelog.v260.i1": "全面升级开荒剧情助手：内置默认十章攻略与三套开荒技能预设，支持 Client.txt 进图自动跳步、十章分段计时与浮窗语义高亮。",
-      "changelog.v260.i2": "玩法洗词精简交互并大幅提速：取消常驻悬浮按钮与后台全屏监控、消除光标闪动，增强战斗光影抗干扰、多帧缺通货复核与失败留证。",
-      "changelog.v260.i3": "PoB 构筑诊断加入独立光环与战斗配置面板。",
-      "changelog.v260.i4": "移除强辅技能石推荐，完善自动洗图网格防错预览、国服永久区 D:C 比与双服市集词缀匹配。",
-
-      "changelog.v250.summary": "地图玩法自动洗词、高价底材榜与 PoB 诊断改版",
-      "changelog.v250.i1": "保险箱与花园根须全屏识别卡片、悬浮一键洗词及命中词缀原位高亮。",
-      "changelog.v250.i2": "双服高价装备底材与改造词缀速查，方便刷图拾取与做装选材。",
-      "changelog.v250.i3": "改版 PoB 构筑诊断并联动市集寻装，优化一键入库启动速度与查价稳定性。",
-
-      "changelog.v240.summary": "手动作装模拟器全面重塑与云端规则热更升级",
-      "changelog.v240.i1": "手动作装模拟器支持游戏内 Ctrl+C 双向导入、实时属性与 DPS 计算及完整工艺还原。",
-      "changelog.v240.i2": "兼容词缀补丁装饰符清洗，常用识别规则接入云端零重启热更新。",
-      "changelog.v240.i3": "增强国际服汉化查价的忆境底材与重名传奇识别准确度。",
-
-      "changelog.v230.summary": "本地 PoB 构筑提升顾问、规则热更新与一键开刷",
-      "changelog.v230.i1": "本地 PoB 构筑提升顾问，支持宝石、涂油、天赋与市集换装性价比推荐。",
-      "changelog.v230.i2": "推出云端分析规则热更新与查价选词习惯自动学习。",
-      "changelog.v230.i3": "首页一键开刷启动台、全局快捷命令面板与 3 步新手向导。",
-
-      "changelog.v220.summary": "国际服仓库资产统计与浮士德低价自动取出",
-      "changelog.v220.i1": "国际服接入 poe.ninja 行情一键盘点仓库资产，支持 D/C 切换与历史对比。",
-      "changelog.v220.i2": "浮士德改价新增低价阈值自动取出与连续无缝分段降价。",
-      "changelog.v220.i3": "大幅精简安装包体积并升级本地配置容错保护。",
-
-      "changelog.v200.summary": "双服切换、Steam 国际服汉化与安全区暂停",
-      "changelog.v200.i1": "正式引入国服 / 国际服双服切换，账号与赛季按服保存。",
-      "changelog.v200.i2": "支持 Steam 国际服一键简繁汉化、自动备份还原与游戏内市集翻译。",
-      "changelog.v200.i3": "默认普通权限运行，战斗辅助新增城镇与藏身处安全区自动暂停。",
 
       "faq.kicker": "FAQ",
       "faq.title": "常见问题",
@@ -568,7 +519,9 @@
 
       "changelog.kicker": "RELEASE CHRONICLES",
       "changelog.title": "Release Changelog",
-      "changelog.desc": "Curated directly from repository release notes. Click any version to expand.",
+      "changelog.desc": "Curated from repository release notes — showing the latest 10 versions. Click any version to expand.",
+      "changelog.moreNote": "Showing the latest 10 releases here",
+      "changelog.moreLink": "View full release history → GitHub Releases",
       "changelog.kind.added": "Added",
       "changelog.kind.improved": "Improved",
       "changelog.kind.upgraded": "Upgraded",
@@ -638,57 +591,6 @@
       "changelog.v270.i2": "Added built-in Chinese localization and one-click restore for the standalone Global client with separate Steam and standalone directory memory (in-game trade translation remains Steam-only).",
       "changelog.v270.i3": "Rebuilt Hover Price Check for instant hotkey popups and rapid item switching, adding hover affix previews on listings, Unique Thaumaturgic Dust estimates, one-click hideout teleport, CN price snapshots, and 3-column Alteration mod sorting.",
       "changelog.v270.i4": "Added an elevated native hotkey bridge, direct emergency-stop wiring, and background warm-up for Inventory Dumping; added 3.30 Rare-only map mod header parsing, crafting resume currency rollback fixes, 4K mechanic-rolling overlay polish, and community links.",
-
-      "changelog.v264.summary": "Automated CN price catalog & live Divine:Chaos ratio, built-in shared-session trade browser, and streamlined UI",
-      "changelog.v264.i1": "Integrated a unified CN price catalog with automatic Divine-to-Chaos exchange rates across Price Check, Map Profit, Stash Valuation, Crafting Simulator, Faustus, High-Value Bases, and PoB cost estimation, unlocking CN stash valuation and live checks.",
-      "changelog.v264.i2": "Fixed missing CN trade listings for high-value bases and added a built-in official trade window sharing your login session; cleaned lingering English mods in CN map/blueprint lists with auto-healing; fixed window rounded clipping, theme backgrounds, and maximized/fullscreen state sync.",
-      "changelog.v264.i3": "Mechanic Rolling now retains the last 10 OCR reads; Crafting split required vs. optional affixes into dual columns; Stash Pickup added quick grid recalibration; added 14 high-resolution calibration examples with lightbox previews and trimmed redundant dialogs.",
-
-      "changelog.v263.summary": "Fixed false integrity error on Steam Global Trade Translation in release installers and strengthened release smoke tests",
-      "changelog.v263.i1": "Corrected built-in trade dictionary integrity verification for packaged installers, resolving the false mismatch error that forced Steam Global Trade Translation to toggle back off.",
-      "changelog.v263.i2": "Verified compatibility against Steam Global 3.30.0f on live hardware and added packaged Trade Translation verification to the release smoke gate.",
-
-      "changelog.v262.summary": "PoB Build Diagnostics & upgrade roadmap overhaul, 13-page UI refresh, and silent runtime update checks",
-      "changelog.v262.i1": "Overhauled PoB diagnostics and gear optimization with direct poe.ninja and pobb.in imports, 3.30 compatibility, multi-skill combined DPS, per-Divine efficiency ranking, low-cost self-crafting suggestions, Watcher's Eye & Jewel trade simulation, and a 3-step reference build roadmap.",
-      "changelog.v262.i2": "Unified layout architecture across 13 core pages and added 175 authentic crafting material icons; simplified first launch to a single realm confirmation step with proportional window auto-positioning and visual box calibration guides.",
-      "changelog.v262.i3": "Added silent background version checks on schedule and window focus, showing only a subtle header badge without auto-downloading or stealing game focus.",
-      "changelog.v262.i4": "Fixed Unique itemized Beast pricing, map currency pre-check false blocks from price-patch suffixes, overlay focus restoration, and run-history pagination bounds; hardened mechanic rolling and cloud-PC/virtual-drive patch diagnostics.",
-
-      "changelog.v261.summary": "Hardened window detection, self-healing global hotkeys & conflict detection, affix autocomplete, and stash dump fixes",
-      "changelog.v261.i1": "Polls every 8 seconds while waiting for the game window; hotkey settings now highlight conflicts and support one-click clearing.",
-      "changelog.v261.i2": "Automatically re-registers global hotkeys after Alt-Tab or sleep wake; improved window detection, realm mismatch warnings, inventory grid alignment, and cursor parking.",
-      "changelog.v261.i3": "Fixed stale window caching when launching Exile Helper before the game, and resolved crafting simulator affix autocomplete freezes under patched Global clients.",
-
-      "changelog.v260.summary": "10-Act campaign guide with auto-advance, faster Mechanic Rolling, and PoB Aura configuration",
-      "changelog.v260.i1": "Upgraded the campaign leveling overlay with a built-in 10-Act route, three starter gem presets, Client.txt auto-advance on zone change, per-act split timers, and semantic highlighting.",
-      "changelog.v260.i2": "Streamlined and accelerated Mechanic Rolling by removing the persistent floating trigger and full-screen polling, eliminating cursor flicker, improving combat lighting resilience, multi-frame currency verification, and failure snapshots.",
-      "changelog.v260.i3": "Added dedicated Aura and Combat Configuration panels to PoB Build Diagnostics.",
-      "changelog.v260.i4": "Removed outdated Awakened gem recommendations and refined map-rolling grid previews, CN Standard Divine:Chaos ratios, and cross-realm trade mod matching.",
-
-      "changelog.v250.summary": "Automated in-map mechanic rolling, high-value base rankings, and redesigned PoB Diagnostics",
-      "changelog.v250.i1": "Added full-screen Strongbox and Harvest crop card detection, hover one-click rolling, and in-place mod hit highlighting.",
-      "changelog.v250.i2": "Added dual-realm high-value base item and Orb of Alteration affix tables for faster looting and crafting base selection.",
-      "changelog.v250.i3": "Redesigned PoB Build Diagnostics with direct trade item search and improved Inventory Dumping startup speed and Price Check stability.",
-
-      "changelog.v240.summary": "Rebuilt Manual Crafting Simulator and zero-restart cloud analysis rule hot-updates",
-      "changelog.v240.i1": "Rebuilt the Manual Crafting Simulator with two-way in-game Ctrl+C import/export, live item stats & DPS previews, and faithful crafting mechanics.",
-      "changelog.v240.i2": "Added mod-patch decorator cleanup and zero-restart cloud hot-updates for item analysis rules.",
-      "changelog.v240.i3": "Improved Synthesised base and duplicate-name Unique recognition when price-checking patched Global clients.",
-
-      "changelog.v230.summary": "Local PoB Upgrade Advisor, cloud rule hot-updates, and One-Click Mapping launchpad",
-      "changelog.v230.i1": "Introduced the local PoB Build Upgrade Advisor recommending cost-effective gems, anoints, passives, and trade upgrades.",
-      "changelog.v230.i2": "Launched signed cloud analysis rule hot-updates and automatic price-check affix selection learning.",
-      "changelog.v230.i3": "Added the Home One-Click Mapping launchpad, Ctrl+K command palette, and 3-step onboarding wizard.",
-
-      "changelog.v220.summary": "Global Stash valuation via poe.ninja and Faustus low-price auto-withdrawal",
-      "changelog.v220.i1": "Integrated poe.ninja market data for one-click Global Stash valuation with Divine/Chaos toggle and history diffs.",
-      "changelog.v220.i2": "Added low-price threshold auto-withdrawal and seamless tiered markdowns for Faustus repricing.",
-      "changelog.v220.i3": "Significantly reduced installer size and strengthened local config recovery safeguards.",
-
-      "changelog.v200.summary": "Dual-realm switching, Steam Global Chinese localization, and safe-zone combat pause",
-      "changelog.v200.i1": "Introduced Global / CN dual-realm switching with isolated per-realm accounts and leagues.",
-      "changelog.v200.i2": "Added one-click Simplified/Traditional Chinese patching, automatic backup/restore, and in-game trade translation for Steam Global.",
-      "changelog.v200.i3": "Switched to standard user privileges by default and added automatic flask pause in towns and hideouts.",
 
       "faq.kicker": "FAQ",
       "faq.title": "Frequently Asked Questions",

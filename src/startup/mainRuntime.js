@@ -270,7 +270,10 @@ async function startMainRuntime({ router }, onGenerationAssigned = null) {
       registerDisposer(disposeUpdate)
       if (updateConfigured) void applicationUpdateStore.startupCheck()
       void applicationUpdateStore.showInstalledUpdate(({ targetVersion, releaseNotes }) => ElMessageBox.alert(
-        h(ReleaseNotesContent, { source: releaseNotes }),
+        h(ReleaseNotesContent, {
+          source: releaseNotes || '本版本暂无更新说明',
+          version: targetVersion || ''
+        }),
         `已更新至 v${targetVersion}`,
         {
           confirmButtonText: '我知道了',

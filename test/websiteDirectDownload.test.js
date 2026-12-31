@@ -193,9 +193,60 @@ test('website 静态直链保底、发布页入口、时间线隔离与备案信
   assert.equal(changelogSection.includes('data-config-version'), false)
   assert.match(changelogSection, new RegExp(`<span class="ver-pill ver-pill--latest">v${pkg.version.replace(/\./g, '\\.')}<\\/span>`))
 
+  // 官网版本记录限保留最近 10 条，底部引导去 GitHub Releases 查看更多
+  const timelineItems = changelogSection.match(/<article\b[^>]*class="[^"]*\btimeline-item\b[^"]*"/g) || []
+  assert.equal(timelineItems.length, 10, '官网版本更新历程应严格保留最近 10 条')
+  assert.equal(changelogSection.includes('>v2.6.4<'), false, '超过 10 条的旧版本不应继续堆叠在官网')
+  assert.equal(changelogSection.includes('>v2.0.0<'), false, '超过 10 条的旧版本不应继续堆叠在官网')
+  assert.equal(siteConfig.githubAllReleasesUrl, 'https://github.com/szb-66/POE-TOOL-MX/releases')
+
+  const moreReleaseLinks = extractAnchorsWithAttr(changelogSection, 'data-github-all-releases-link')
+  assert.equal(moreReleaseLinks.length, 1, '版本更新历程底部应包含 1 处 GitHub Releases 查看更多入口')
+  assert.equal(moreReleaseLinks[0].attrs.href, 'https://github.com/szb-66/POE-TOOL-MX/releases')
+  assert.equal(moreReleaseLinks[0].attrs.target, '_blank')
+  assert.equal(moreReleaseLinks[0].attrs.rel, 'noopener noreferrer')
+  assert.match(moreReleaseLinks[0].text, /GitHub Releases/)
+
   // 备案信息保持原样
   assert.match(html, /id="icpLink"[^>]*>[\s\S]*?闽ICP备2026048714号-1[\s\S]*?<\/a>/)
   assert.match(html, /id="mpsText">闽公网安备35020602004073号<\/span>/)
+})
+
+test('enforceChangelogLimit 在运行时兜底截断超过 10 条的历史版本条目', () => {
+  const utils = loadReleaseUtils()
+  assert.equal(utils.MAX_CHANGELOG_ITEMS, 10)
+  assert.equal(utils.DEFAULT_GITHUB_ALL_RELEASES_URL, 'https://github.com/szb-66/POE-TOOL-MX/releases')
+
+  const removedIds = []
+  const itemsWithRemove = Array.from({ length: 12 }, (_, idx) => ({
+    id: `v${idx}`,
+    remove() {
+      removedIds.push(this.id)
+    }
+  }))
+  const trimmedCount = utils.enforceChangelogLimit({
+    querySelectorAll(sel) {
+      return sel === '#changelog .timeline .timeline-item' ? itemsWithRemove : []
+    }
+  })
+  assert.equal(trimmedCount, 2)
+  assert.deepEqual(removedIds, ['v10', 'v11'])
+
+  // 仅支持 setAttribute 的轻量 DOM 适配器回退为 hidden 属性
+  const hiddenIds = []
+  const itemsWithHidden = Array.from({ length: 11 }, (_, idx) => ({
+    id: `h${idx}`,
+    setAttribute(name) {
+      if (name === 'hidden') hiddenIds.push(this.id)
+    }
+  }))
+  const trimmedHidden = utils.enforceChangelogLimit({
+    querySelectorAll(sel) {
+      return sel === '#changelog .timeline .timeline-item' ? itemsWithHidden : []
+    }
+  }, 10)
+  assert.equal(trimmedHidden, 1)
+  assert.deepEqual(hiddenIds, ['h10'])
 })
 
 test('parseLatestYml 正确解析顶层字段并忽略缩进与 releaseNotes 内容', () => {

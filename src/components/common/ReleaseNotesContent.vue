@@ -1,41 +1,114 @@
 <template>
   <div class="release-notes-content">
-    <template v-for="(block, blockIndex) in blocks" :key="blockIndex">
-      <component :is="`h${block.level}`" v-if="block.type === 'heading'">
-        <InlineContent :nodes="block.children" />
-      </component>
-      <p v-else-if="block.type === 'paragraph'">
-        <InlineContent :nodes="block.children" />
-      </p>
-      <component
-        :is="block.ordered ? 'ol' : 'ul'"
-        v-else-if="block.type === 'list'"
-        :start="block.ordered ? block.start : undefined"
+    <div v-if="hasMetaHeader" class="release-notes-meta">
+      <div class="release-notes-meta__left">
+        <span v-if="viewModel.version" class="release-notes-version">{{ viewModel.version }}</span>
+        <span v-if="viewModel.isPrerelease" class="release-notes-beta">Beta</span>
+      </div>
+      <span v-if="viewModel.releaseDate" class="release-notes-date">{{ viewModel.releaseDate }}</span>
+    </div>
+
+    <p v-if="viewModel.summary.length" class="release-notes-summary">
+      <InlineContent :nodes="viewModel.summary" />
+    </p>
+
+    <ul v-if="viewModel.items.length" class="release-notes-list">
+      <li
+        v-for="(item, itemIndex) in viewModel.items"
+        :key="itemIndex"
+        class="release-notes-item"
       >
-        <li v-for="(item, itemIndex) in block.items" :key="itemIndex">
-          <InlineContent :nodes="item" />
-        </li>
-      </component>
-    </template>
+        <span class="release-notes-kind" :class="`release-notes-kind--${item.kind}`">
+          {{ item.kindLabel }}
+        </span>
+        <div class="release-notes-item__content">
+          <div v-if="item.title.length && item.body.length" class="release-notes-item__line">
+            <strong class="release-notes-item__title"><InlineContent :nodes="item.title" /></strong>
+            <span class="release-notes-item__sep">：</span>
+            <span class="release-notes-item__body"><InlineContent :nodes="item.body" /></span>
+          </div>
+          <div v-else-if="item.title.length" class="release-notes-item__title-only">
+            <InlineContent :nodes="item.title" />
+          </div>
+          <div v-else-if="item.body.length" class="release-notes-item__line">
+            <InlineContent :nodes="item.body" />
+          </div>
+
+          <ul v-if="item.details.length" class="release-notes-details">
+            <li
+              v-for="(detail, detailIndex) in item.details"
+              :key="detailIndex"
+              class="release-notes-detail"
+            >
+              <InlineContent :nodes="detail" />
+            </li>
+          </ul>
+        </div>
+      </li>
+    </ul>
+
+    <div v-if="viewModel.paragraphs.length" class="release-notes-paragraphs">
+      <p v-for="(paragraph, paragraphIndex) in viewModel.paragraphs" :key="paragraphIndex">
+        <InlineContent :nodes="paragraph" />
+      </p>
+    </div>
   </div>
 </template>
 
 <script setup>
 import { computed, h } from 'vue'
-import { parseReleaseNotesMarkdown } from '@/utils/releaseNotesMarkdown.js'
+import {
+  buildReleaseNotesViewModel,
+  parseReleaseNotesMarkdown
+} from '@/utils/releaseNotesMarkdown.js'
 
 const props = defineProps({
   source: {
     type: String,
     default: ''
+  },
+  version: {
+    type: String,
+    default: ''
+  },
+  releaseDate: {
+    type: String,
+    default: ''
+  },
+  isPrerelease: {
+    type: Boolean,
+    default: false
   }
 })
 
-const blocks = computed(() => parseReleaseNotesMarkdown(props.source))
+const viewModel = computed(() => buildReleaseNotesViewModel(props.source, {
+  version: props.version,
+  releaseDate: props.releaseDate,
+  isPrerelease: props.isPrerelease,
+  parseMarkdown: parseReleaseNotesMarkdown
+}))
+
+const hasMetaHeader = computed(() => Boolean(viewModel.value.version || viewModel.value.releaseDate))
+
+function renderInlineCodeSegments(text, keyPrefix) {
+  const raw = String(text || '')
+  if (!raw.includes('`')) return raw
+  const parts = raw.split(/(`[^`\n]+`)/g).filter(Boolean)
+  return parts.map((part, idx) => {
+    if (part.length >= 2 && part.startsWith('`') && part.endsWith('`')) {
+      return h('code', { key: `${keyPrefix}-c-${idx}` }, part.slice(1, -1))
+    }
+    return part
+  })
+}
 
 const InlineContent = (inlineProps) => inlineProps.nodes.map((node, index) => {
-  if (node.type === 'strong') return h('strong', { key: index }, node.value)
-  if (node.type === 'emphasis') return h('em', { key: index }, node.value)
+  if (node.type === 'strong') {
+    return h('strong', { key: index }, renderInlineCodeSegments(node.value, `s-${index}`))
+  }
+  if (node.type === 'emphasis') {
+    return h('em', { key: index }, renderInlineCodeSegments(node.value, `e-${index}`))
+  }
   if (node.type === 'code') return h('code', { key: index }, node.value)
   if (node.type === 'link') {
     return h('a', {
@@ -58,61 +131,212 @@ InlineContent.props = {
 <style scoped lang="less">
 .release-notes-content {
   min-width: 0;
-  color: inherit;
-  line-height: 1.65;
+  color: var(--text-regular, var(--el-text-color-regular));
+  font-size: 13px;
+  line-height: 1.6;
+  text-align: left;
+  white-space: normal;
   overflow-wrap: anywhere;
 
-  h1,
-  h2,
-  h3,
-  h4,
-  h5,
-  h6 {
-    margin: 1em 0 .45em;
+  .release-notes-meta {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding-bottom: 10px;
+    margin-bottom: 10px;
+    border-bottom: 1px solid var(--border-lighter, var(--el-border-color-lighter));
+  }
+
+  .release-notes-meta__left {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+  }
+
+  .release-notes-version {
+    display: inline-flex;
+    align-items: center;
+    height: 22px;
+    padding: 0 8px;
+    border-radius: var(--status-radius, 4px);
+    border: 1px solid color-mix(in srgb, var(--brand-color, var(--el-color-primary)) 42%, var(--border-base, var(--el-border-color)));
+    background: color-mix(in srgb, var(--brand-color, var(--el-color-primary)) 12%, var(--surface-2, var(--bg-tertiary, transparent)));
     color: var(--text-primary, var(--el-text-color-primary));
+    font-family: var(--font-numeric);
+    font-size: 12px;
     font-weight: 650;
-    line-height: 1.35;
-
-    &:first-child { margin-top: 0; }
+    line-height: 1;
+    white-space: nowrap;
   }
 
-  h1 { font-size: 1.35em; }
-  h2 { font-size: 1.2em; }
-  h3 { font-size: 1.1em; }
-  h4,
-  h5,
-  h6 { font-size: 1em; }
-
-  p {
-    margin: .5em 0;
-    white-space: pre-wrap;
+  .release-notes-beta {
+    display: inline-flex;
+    align-items: center;
+    height: 20px;
+    padding: 0 6px;
+    border-radius: var(--status-radius, 4px);
+    border: 1px solid color-mix(in srgb, var(--warning-color, var(--el-color-warning)) 42%, transparent);
+    background: color-mix(in srgb, var(--warning-color, var(--el-color-warning)) 10%, transparent);
+    color: var(--warning-color, var(--el-color-warning));
+    font-size: 11px;
+    font-weight: 600;
+    line-height: 1;
+    white-space: nowrap;
   }
 
-  ul,
-  ol {
-    margin: .5em 0;
-    padding-left: 1.6em;
+  .release-notes-date {
+    color: var(--text-secondary, var(--el-text-color-secondary));
+    font-family: var(--font-numeric);
+    font-size: 12px;
+    white-space: nowrap;
   }
 
-  li + li { margin-top: .25em; }
+  .release-notes-summary {
+    margin: 0 0 10px;
+    color: var(--text-primary, var(--el-text-color-primary));
+    font-weight: 500;
+    line-height: 1.55;
+  }
 
-  strong { color: var(--text-primary, var(--el-text-color-primary)); }
+  .release-notes-list {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+
+  .release-notes-item {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    align-items: start;
+    gap: 10px;
+  }
+
+  .release-notes-kind {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 38px;
+    height: 20px;
+    margin-top: 1px;
+    padding: 0 6px;
+    border-radius: var(--status-radius, 4px);
+    border: 1px solid var(--border-base, var(--el-border-color));
+    background: var(--surface-2, var(--bg-tertiary, var(--el-fill-color-light)));
+    color: var(--text-secondary, var(--el-text-color-secondary));
+    font-size: 11px;
+    font-weight: 600;
+    line-height: 1;
+    white-space: nowrap;
+    user-select: none;
+  }
+
+  .release-notes-kind--added {
+    color: var(--success-color, var(--el-color-success));
+    border-color: color-mix(in srgb, var(--success-color, var(--el-color-success)) 42%, transparent);
+    background: color-mix(in srgb, var(--success-color, var(--el-color-success)) 10%, transparent);
+  }
+
+  .release-notes-kind--improved,
+  .release-notes-kind--upgraded,
+  .release-notes-kind--hardened {
+    color: var(--info-color, var(--el-color-info));
+    border-color: color-mix(in srgb, var(--info-color, var(--el-color-info)) 42%, transparent);
+    background: color-mix(in srgb, var(--info-color, var(--el-color-info)) 10%, transparent);
+  }
+
+  .release-notes-kind--fixed {
+    color: var(--warning-color, var(--el-color-warning));
+    border-color: color-mix(in srgb, var(--warning-color, var(--el-color-warning)) 42%, transparent);
+    background: color-mix(in srgb, var(--warning-color, var(--el-color-warning)) 10%, transparent);
+  }
+
+  .release-notes-item__content {
+    min-width: 0;
+  }
+
+  .release-notes-item__title-only {
+    color: var(--text-primary, var(--el-text-color-primary));
+    font-weight: 600;
+    line-height: 1.5;
+  }
+
+  .release-notes-item__title {
+    color: var(--text-primary, var(--el-text-color-primary));
+    font-weight: 600;
+  }
+
+  .release-notes-item__sep {
+    color: var(--text-secondary, var(--el-text-color-secondary));
+  }
+
+  .release-notes-details {
+    list-style: none;
+    margin: 4px 0 0;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+
+  .release-notes-detail {
+    position: relative;
+    padding-left: 11px;
+    color: var(--text-regular, var(--el-text-color-regular));
+    line-height: 1.55;
+
+    &::before {
+      content: '·';
+      position: absolute;
+      left: 0;
+      top: 0;
+      color: var(--text-secondary, var(--el-text-color-secondary));
+      font-weight: 700;
+    }
+  }
+
+  .release-notes-paragraphs {
+    margin-top: 10px;
+
+    &:first-child {
+      margin-top: 0;
+    }
+
+    p {
+      margin: 0;
+      white-space: pre-wrap;
+    }
+
+    p + p {
+      margin-top: 6px;
+    }
+  }
+
+  strong {
+    color: var(--text-primary, var(--el-text-color-primary));
+  }
 
   code {
-    padding: .1em .35em;
+    padding: 1px 5px;
     border: 1px solid var(--border-base, var(--el-border-color));
     border-radius: 4px;
     background: var(--bg-tertiary, var(--el-fill-color-light));
-    color: inherit;
+    color: var(--text-primary, var(--el-text-color-primary));
     font-family: var(--font-numeric);
-    font-size: .92em;
+    font-size: 0.9em;
   }
 
   a {
     color: var(--brand-color, var(--el-color-primary));
     text-decoration: none;
 
-    &:hover { text-decoration: underline; }
+    &:hover {
+      text-decoration: underline;
+    }
   }
 }
 </style>

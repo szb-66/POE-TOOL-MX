@@ -1683,6 +1683,46 @@ html[lang="en"] .btn {
 .improved { color: #8dc4ff; }
 .fixed { color: #f3ac73; }
 
+.timeline-more {
+  max-width: 840px;
+  margin: 24px auto 0;
+  padding: 16px 22px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px 18px;
+  border: 1px solid rgba(200, 160, 90, 0.22);
+  border-radius: 6px;
+  background: linear-gradient(160deg, rgba(22, 19, 27, 0.86), rgba(12, 11, 16, 0.94));
+}
+
+.timeline-more-note {
+  font-size: 0.88rem;
+  color: var(--text-muted);
+}
+
+.timeline-more-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-family: var(--font-serif);
+  font-size: 0.92rem;
+  font-weight: 700;
+  color: var(--gold-bright);
+  padding: 7px 14px;
+  border-radius: 4px;
+  border: 1px solid rgba(200, 160, 90, 0.38);
+  background: rgba(200, 160, 90, 0.1);
+  transition: border-color 0.2s ease, background-color 0.2s ease, transform 0.2s var(--ease-out);
+}
+
+.timeline-more-link:hover {
+  border-color: var(--gold-bright);
+  background: rgba(200, 160, 90, 0.2);
+  transform: translateY(-1px);
+}
+
 .faq-grid { max-width: 840px; margin: 0 auto; display: flex; flex-direction: column; gap: 14px; }
 
 .faq-item {
@@ -1998,6 +2038,8 @@ html[lang="en"] .btn {
   .timeline { padding-left: 26px; }
   .timeline-node { left: -22px; }
   .timeline-toggle { padding: 16px 18px; }
+  .timeline-more { padding: 14px 16px; flex-direction: column; align-items: flex-start; }
+  .timeline-more-link { width: 100%; justify-content: center; }
 }
 
 /* ==========================================================================

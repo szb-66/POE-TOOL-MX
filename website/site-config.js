@@ -6,6 +6,7 @@ window.POETOOL_SITE_CONFIG = {
   cnbDirectDownloadUrl: "https://cnb.cool/Auto-Tool-MX/POE-TOOL-MX/-/releases/download/v2.13.1/PoE-CN-Helper-2.13.1-win-x64-setup.exe",
   cnbLatestYmlUrl: "/latest.yml",
   githubReleasesUrl: "https://github.com/szb-66/POE-TOOL-MX/releases/latest",
+  githubAllReleasesUrl: "https://github.com/szb-66/POE-TOOL-MX/releases",
   githubRepoUrl: "https://github.com/szb-66/POE-TOOL-MX",
   bilibiliUrl: "https://space.bilibili.com/268636758",
   licenseUrl: "https://github.com/szb-66/POE-TOOL-MX/blob/master/LICENSE.md",

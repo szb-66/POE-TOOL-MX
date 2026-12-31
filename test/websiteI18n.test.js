@@ -489,6 +489,12 @@ test('端到端双语切换：默认中文 / ?lang=en / navigator.language=en-US
   assert.match(zhBoot.doc.title, /流放助手/)
   assert.match(zhBoot.doc.$('.hero-title').text(), /繁琐交给助手/)
   assert.match(zhBoot.doc.$('#showcaseTooltipInner').text(), /魔血/)
+  assert.equal(zhBoot.doc.$('#changelog .timeline-item').length, 10)
+  assert.match(zhBoot.doc.$('[data-github-all-releases-link]').text(), /查看更多历史版本记录 → GitHub Releases/)
+  assert.equal(
+    zhBoot.doc.$('[data-github-all-releases-link]').attr('href'),
+    'https://github.com/szb-66/POE-TOOL-MX/releases'
+  )
 
   // 2) 无参数但英文浏览器环境自动切 English
   const autoEnBoot = bootWebsiteInVm({ navigatorLanguage: 'en-US' })
@@ -507,6 +513,8 @@ test('端到端双语切换：默认中文 / ?lang=en / navigator.language=en-US
   assert.equal(enBoot.doc.documentElement.getAttribute('lang'), 'en')
   assert.match(enBoot.doc.$('#showcaseTooltipInner').text(), /Mageblood/)
   assert.match(enBoot.doc.$('#showcaseMeta').text(), /43 online listings/)
+  assert.equal(enBoot.doc.$('#changelog .timeline-item').length, 10)
+  assert.match(enBoot.doc.$('[data-github-all-releases-link]').text(), /View full release history → GitHub Releases/)
 
   // 提取全页 body 文本（去除 script/style 以及语言按钮中的「中文」字样）检查无遗漏未翻译的中文
   const $clone = cheerio.load(enBoot.doc.$.html())

@@ -3,7 +3,9 @@
 
   const DEFAULT_CNB_RELEASES_URL = "https://cnb.cool/Auto-Tool-MX/POE-TOOL-MX/-/releases";
   const DEFAULT_CNB_DOWNLOAD_BASE_URL = "https://cnb.cool/Auto-Tool-MX/POE-TOOL-MX/-/releases/download";
+  const DEFAULT_GITHUB_ALL_RELEASES_URL = "https://github.com/szb-66/POE-TOOL-MX/releases";
   const DEFAULT_LATEST_YML_URL = "/latest.yml";
+  const MAX_CHANGELOG_ITEMS = 10;
   const LATEST_YML_TIMEOUT_MS = 5000;
   const LATEST_YML_MAX_BYTES = 262144;
   const SAFE_VERSION_RE = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/;
@@ -534,10 +536,30 @@
     };
   }
 
+  function enforceChangelogLimit(doc, maxItems = MAX_CHANGELOG_ITEMS) {
+    if (!doc || typeof doc.querySelectorAll !== "function") return 0;
+    const limit = Number.isInteger(maxItems) && maxItems > 0 ? maxItems : MAX_CHANGELOG_ITEMS;
+    const items = Array.from(doc.querySelectorAll("#changelog .timeline .timeline-item"));
+    let trimmed = 0;
+    for (let i = limit; i < items.length; i++) {
+      const item = items[i];
+      if (!item) continue;
+      if (typeof item.remove === "function") {
+        item.remove();
+      } else if (typeof item.setAttribute === "function") {
+        item.setAttribute("hidden", "");
+      }
+      trimmed += 1;
+    }
+    return trimmed;
+  }
+
   const releaseUtils = Object.freeze({
     SAFE_VERSION_RE,
     SAFE_INSTALLER_PATH_RE,
     LATEST_YML_TIMEOUT_MS,
+    MAX_CHANGELOG_ITEMS,
+    DEFAULT_GITHUB_ALL_RELEASES_URL,
     parseLatestYml,
     isSafeCnbDownloadUrl,
     isSafeBilibiliUrl,
@@ -546,6 +568,7 @@
     resolveLatestYmlRequestUrl,
     applyReleaseMetadata,
     applyBilibiliLinks,
+    enforceChangelogLimit,
     syncLatestRelease
   });
 
@@ -661,9 +684,18 @@
     if (config.githubReleasesUrl) {
       document.querySelectorAll("[data-github-release-link]").forEach((el) => { el.href = config.githubReleasesUrl; });
     }
+    const githubAllReleasesUrl = config.githubAllReleasesUrl || DEFAULT_GITHUB_ALL_RELEASES_URL;
+    if (githubAllReleasesUrl) {
+      document.querySelectorAll("[data-github-all-releases-link]").forEach((el) => {
+        el.href = githubAllReleasesUrl;
+        el.setAttribute("target", "_blank");
+        el.setAttribute("rel", "noopener noreferrer");
+      });
+    }
     if (config.githubRepoUrl) {
       document.querySelectorAll("[data-github-repo-link]").forEach((el) => { el.href = config.githubRepoUrl; });
     }
+    enforceChangelogLimit(document, MAX_CHANGELOG_ITEMS);
     applyBilibiliLinks(config, document);
     if (config.licenseUrl) {
       document.querySelectorAll("[data-license-link]").forEach((el) => { el.href = config.licenseUrl; });

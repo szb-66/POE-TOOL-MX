@@ -282,11 +282,18 @@ html:is(.app-dark-theme, .app-light-theme) {
   .el-message, .el-notification, .el-dialog, .el-message-box, .el-popper { border-color: var(--border-base); background: var(--surface-2); color: var(--text-primary); }
 }
 
-/* 升级说明保持纯文本换行，过长内容在弹窗内滚动。 */
-.installed-update-dialog .el-message-box__message {
-  max-height: 50vh;
-  overflow-y: auto;
-  white-space: pre-wrap;
+/* 应用更新弹窗与升级完成弹窗：舒适宽度 + 列表独立滚动，对齐官网简洁风格。 */
+.application-update-dialog,
+.installed-update-dialog {
+  width: min(560px, calc(100vw - 32px));
+  max-width: 560px;
+
+  .el-message-box__message {
+    width: 100%;
+    max-height: 55vh;
+    overflow-y: auto;
+    white-space: normal;
+  }
 }
 
 html.app-dark-theme {

@@ -487,36 +487,27 @@ async function handleUpdateEntry() {
   }
 }
 
-function formatUpdateDate(value) {
-  if (!value) return '未知'
-  const date = new Date(value)
-  return Number.isNaN(date.getTime()) ? String(value) : date.toLocaleString('zh-CN')
-}
-
 async function confirmApplicationUpdate(update) {
   const releaseNotes = update.releaseNotes || '本版本暂无更新说明'
   const isBetaUpdate = Boolean(update.availableIsPrerelease) || isPrereleaseVersion(update.availableVersion)
-  const message = h('div', { style: { textAlign: 'left' } }, [
-    h('p', { style: { margin: '0 0 6px' } }, `目标版本：v${update.availableVersion || '未知'}${isBetaUpdate ? '（测试版）' : ''}`),
-    h('p', { style: { margin: '0 0 12px', color: 'var(--text-secondary, #909399)' } }, `发布时间：${formatUpdateDate(update.releaseDate)}`),
-    h('div', { style: { marginBottom: '6px', fontWeight: '600' } }, '更新内容'),
-    h(ReleaseNotesContent, {
-      source: releaseNotes,
-      style: {
-        margin: '0',
-        maxHeight: '280px',
-        overflow: 'auto',
-        overflowWrap: 'anywhere'
-      }
-    })
-  ])
+  const message = h(ReleaseNotesContent, {
+    source: releaseNotes,
+    version: update.availableVersion || '',
+    releaseDate: update.releaseDate || '',
+    isPrerelease: isBetaUpdate,
+    style: {
+      margin: '0',
+      overflowWrap: 'anywhere'
+    }
+  })
   try {
     await ElMessageBox.confirm(message, '发现新版本', {
       confirmButtonText: update.status === 'downloaded' ? '重启并安装' : '下载更新',
       cancelButtonText: '暂不更新',
       closeOnClickModal: false,
       distinguishCancelAndClose: true,
-      dangerouslyUseHTMLString: false
+      dangerouslyUseHTMLString: false,
+      customClass: 'application-update-dialog'
     })
     return true
   } catch (action) {

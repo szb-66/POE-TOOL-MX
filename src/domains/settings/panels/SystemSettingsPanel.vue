@@ -498,10 +498,10 @@ async function handleWindowCloseBehaviorChange(behavior) {
 
 .update-release-notes {
   width: 100%;
-  max-height: 240px;
+  max-height: 280px;
   box-sizing: border-box;
   margin: 0;
-  padding: 12px;
+  padding: 12px 14px;
   overflow: auto;
   overflow-wrap: anywhere;
   border: 1px solid var(--border-base);
