@@ -999,7 +999,8 @@ def _run_crafting():
         print("EVENT " + json.dumps({
             "event": "crafting-startup-failed", "mode": "items",
             "craftingKind": globals().get("crafting_kind", "general"),
-            "termination": "abnormal", "reason": fatal_error_reason
+            "termination": "abnormal", "code": "GAME_NOT_FOREGROUND",
+            "reason": fatal_error_reason
         }, ensure_ascii=False), flush=True)
         print(f"[停止] {fatal_error_reason}")
         return False

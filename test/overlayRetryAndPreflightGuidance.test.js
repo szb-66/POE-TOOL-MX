@@ -15,7 +15,14 @@ import { createPinia, setActivePinia } from 'pinia'
 import * as operationLog from '../src/domains/overlay/craftingOperationLog.js'
 import { extractFailureDetail, resolveRetryFailureState } from '../src/domains/overlay/overlayRetryState.js'
 import { sanitizeOverlayGuideRequest } from '../shared/configurationGuideRequest.js'
-import { suspectedCurrencyIssue } from '../src/domains/configurationGuide/configurationIssues.js'
+import {
+  CONFIGURATION_ACTIONS,
+  CONFIGURATION_MODULES,
+  suspectedCurrencyIssue,
+  suspectedInventoryGridIssue,
+  suspectedStashTabIssue
+} from '../src/domains/configurationGuide/configurationIssues.js'
+import { isCorrectableConfigurationFailure } from '../src/domains/configurationGuide/configurationFailures.js'
 import { createDiagnosticsSnapshot } from '../electron/modules/system/diagnostics.js'
 import { parseScriptEventLine, waitForScriptStartup } from '../electron/modules/python/scriptEvents.js'
 import { CraftingCurrencyUsageLedger } from '../electron/modules/python/currencyUsageLedger.js'
@@ -605,6 +612,237 @@ test('OverlayFailureBanner SSR 渲染在通货定位失败时展示预期/实际
   })
   assert.doesNotMatch(gridHtml, /通货仓库页/)
   assert.match(gridHtml, /重新定位背包网格/)
+
+  const stashTabHtml = await renderBanner({
+    stopReason: '未找到通货仓库页；请确认已返回根目录且名称映射正确',
+    failureDetail: {
+      failureCode: 'target-not-found',
+      configurationIssueId: 'stash-tab.currency'
+    },
+    isStopped: true,
+    canRelocate: true,
+    canRetry: true
+  })
+  assert.match(stashTabHtml, /检查仓库页设置/)
+})
+
+test('Item 733 P1 端到端闭环：浮窗点击检查仓库页设置 -> IPC 白名单放行 -> ConfigurationGuideDialog 打开 stash-tab.currency 引导', async (t) => {
+  // 1) sanitizeOverlayGuideRequest 放行 stash-tab.currency 与 5 类可纠偏仓库页失败码（自动将连字符归一化）
+  for (const [rawCode, normalized] of [
+    ['target-not-found', 'TARGET_NOT_FOUND'],
+    ['target-name-empty', 'TARGET_NAME_EMPTY'],
+    ['target-not-unique', 'TARGET_NOT_UNIQUE'],
+    ['display-environment-changed', 'DISPLAY_ENVIRONMENT_CHANGED'],
+    ['dpi-environment-changed', 'DPI_ENVIRONMENT_CHANGED'],
+    ['TARGET_NOT_FOUND', 'TARGET_NOT_FOUND']
+  ]) {
+    const sanitized = sanitizeOverlayGuideRequest({
+      moduleId: 'map',
+      actionId: 'start',
+      focusIssueId: 'stash-tab.currency',
+      failureCode: rawCode,
+      reason: '未找到通货仓库页；请确认已返回根目录且名称映射正确'
+    })
+    assert.deepEqual(sanitized, {
+      moduleId: 'map',
+      actionId: 'start',
+      focusIssueId: 'stash-tab.currency',
+      failureCode: normalized,
+      reason: '未找到通货仓库页；请确认已返回根目录且名称映射正确'
+    })
+  }
+  assert.equal(
+    sanitizeOverlayGuideRequest({ moduleId: 'map', actionId: 'start', focusIssueId: 'stash-tab.invalid' }),
+    null
+  )
+
+  // 2) 真实挂载 configurationGuide IPC + OverlayView + ConfigurationGuideDialog 走通全链路
+  const ipcHandlers = new Map()
+  const mainWin = createWindowStub()
+  mainWin.minimize = () => { mainWin.minimized = true }
+  const overlayWin = createWindowStub()
+  overlayWin.hidden = false
+  overlayWin.shown = false
+  overlayWin.hide = () => { overlayWin.hidden = true }
+  overlayWin.show = () => { overlayWin.shown = true }
+  overlayWin.focus = () => {}
+
+  const guideIpcSource = readSource('../electron/modules/ipc/configurationGuide.js')
+    .replace(/^import\s+[\s\S]*?\sfrom\s+['"][^'"]+['"]\r?\n/gm, '')
+    .replace(/\bexport\s+(?=(?:async\s+)?function)/g, '')
+  const guideSandbox = {
+    ipcMain: { handle: (channel, fn) => ipcHandlers.set(channel, fn) },
+    sanitizeOverlayGuideRequest
+  }
+  vm.runInNewContext(`${guideIpcSource}\nglobalThis.register = registerConfigurationGuideHandlers`, guideSandbox)
+  guideSandbox.register(
+    { getMainWindow: () => mainWin, getOverlayWindow: () => overlayWin },
+    { windowActivation: { activateMain: async () => ({ success: true }) } }
+  )
+
+  // 3) 挂载 OverlayView 接收 stash-tab-selection-failed 并点击「检查仓库页设置」
+  const overlaySource = readSource('../src/domains/overlay/OverlayView.vue')
+  const overlayBody = parse(overlaySource).descriptor.scriptSetup.content
+    .replace(/^import[\s\S]*?from\s+['"][^'"]+['"]\s*;?\s*$/gm, '')
+  const overlayScope = effectScope()
+  const overlayEvents = {}
+  let overlayMounted
+  const openFromOverlayHandler = ipcHandlers.get('configuration-guide:open-from-overlay')
+  const returnToOverlayHandler = ipcHandlers.get('configuration-guide:return-to-overlay')
+
+  const overlayState = overlayScope.run(() => vm.runInNewContext(
+    `${overlayBody}\n;({failureDetail,stopReason,canRelocate,handleRelocate})`,
+    {
+      computed,
+      ref,
+      watch,
+      onMounted: (cb) => { overlayMounted = cb },
+      onBeforeUnmount: () => {},
+      electronApi: {
+        window: { armOverlayOutsideClickClose: () => {}, disarmOverlayOutsideClickClose: () => {} },
+        batchCrafting: { getRecovery: async () => ({ success: true, checkpoint: null }) },
+        configurationGuide: {
+          openFromOverlay: async (req) => openFromOverlayHandler({ sender: overlayWin.webContents }, req)
+        },
+        events: {
+          onUpdateOverlay: (cb) => { overlayEvents.update = cb },
+          onScriptStopped: (cb) => { overlayEvents.stop = cb },
+          onPythonOutput: (cb) => { overlayEvents.output = cb }
+        }
+      },
+      useSettingsStore: () => ({ overlaySettings: {}, loadSettings: () => {} }),
+      usePresetStore: () => ({ loadPresets: () => {} }),
+      useOverlayFontScale: () => ({ scaleFactor: ref(1), scalePercent: ref(100) }),
+      resolveCraftingOverlayLogHeights: () => ({ collapsed: 30, expanded: 156 }),
+      normalizeCurrencyUsage: (v) => v,
+      isCorrectableConfigurationFailure,
+      ...operationLog,
+      extractFailureDetail,
+      resolveRetryFailureState,
+      retryAutomationWithLatestConfig: async () => ({ success: false }),
+      startCrafting: () => {},
+      startMapRolling: () => {}
+    }
+  ))
+  t.after(() => overlayScope.stop())
+  await overlayMounted()
+
+  // 4) 挂载 ConfigurationGuideDialog 监听主窗口收到的 configuration-guide:requested
+  const dialogSource = readSource('../src/domains/configurationGuide/ConfigurationGuideDialog.vue')
+  const dialogBody = parse(dialogSource).descriptor.scriptSetup.content
+    .replace(/^import[\s\S]*?from\s+['"][^'"]+['"]\s*;?\s*$/gm, '')
+  const dialogScope = effectScope()
+  const openedGuides = []
+  let onRequestedCb = null
+  let dialogMounted
+
+  dialogScope.run(() => vm.runInNewContext(
+    `${dialogBody}\n;({openOverlayCorrectionGuide})`,
+    {
+      computed,
+      defineAsyncComponent: () => ({}),
+      onMounted: (cb) => { dialogMounted = cb },
+      onUnmounted: () => {},
+      watch,
+      Check: {},
+      useConfigurationGuideStore: () => ({
+        visible: false,
+        busy: false,
+        displayIssues: [],
+        issues: [],
+        focusedIssueId: '',
+        totalCount: 0,
+        completedCount: 0,
+        open: (payload) => openedGuides.push(payload),
+        cancel: async () => {},
+        markIssueConfigured: () => {},
+        refresh: () => {}
+      }),
+      electronApi: {
+        configurationGuide: {
+          onRequested: (cb) => { onRequestedCb = cb; return () => {} },
+          returnToOverlay: async () => returnToOverlayHandler({ sender: mainWin.webContents })
+        }
+      },
+      useSettingsStore: () => ({
+        itemPosition: {},
+        inventory: {},
+        currencyPositions: {},
+        stashTabSelection: { enabled: true, names: { currency: '通货' } }
+      }),
+      usePresetStore: () => ({
+        mapRollingKind: 'atlas',
+        currentItemPreset: null,
+        currentMapPreset: null,
+        currentHeistPreset: null
+      }),
+      usePoeAccountStore: () => ({
+        status: { authenticated: true, accountName: 'tester' },
+        settings: { league: 'S30' }
+      }),
+      getActiveMapRollingConfig: () => null,
+      getActiveServerContext: () => ({ id: 'cn' }),
+      collectCraftingConfigurationIssues: () => ({ ok: true, issues: [] }),
+      collectMapConfigurationIssues: () => ({ ok: true, issues: [] }),
+      suspectedCurrencyIssue,
+      suspectedInventoryGridIssue,
+      suspectedStashTabIssue,
+      CONFIGURATION_ACTIONS,
+      CONFIGURATION_MODULES
+    }
+  ))
+  t.after(() => dialogScope.stop())
+  dialogMounted()
+
+  // 触发地图制作 stash-tab-selection-failed（target-not-found）
+  const stashFailEvent = {
+    event: 'stash-tab-selection-failed',
+    mode: 'map',
+    termination: 'abnormal',
+    code: 'target-not-found',
+    failureCode: 'target-not-found',
+    configurationIssueId: 'stash-tab.currency',
+    reason: '未找到通货仓库页；请确认已返回根目录且名称映射正确'
+  }
+  overlayEvents.output({ type: 'stdout', data: `EVENT ${JSON.stringify(stashFailEvent)}\n` })
+  await overlayEvents.stop({
+    mode: 'map',
+    termination: 'abnormal',
+    errorCode: 'target-not-found',
+    failureCode: 'target-not-found',
+    configurationIssueId: 'stash-tab.currency',
+    error: stashFailEvent.reason
+  })
+  await nextTick()
+
+  assert.equal(overlayState.failureDetail.value?.configurationIssueId, 'stash-tab.currency')
+  assert.equal(overlayState.canRelocate.value, true)
+
+  // 点击浮窗「检查仓库页设置」按钮
+  await overlayState.handleRelocate()
+  assert.equal(overlayWin.hidden, true, 'IPC 放行后应隐藏浮窗')
+  assert.equal(overlayState.stopReason.value, stashFailEvent.reason, '不应被 GUIDE_REQUEST_REJECTED 覆盖')
+
+  const requestedMsgs = mainWin.sent.filter((item) => item.channel === 'configuration-guide:requested')
+  assert.equal(requestedMsgs.length, 1, '应向主窗口下发 1 次 configuration-guide:requested')
+  assert.equal(requestedMsgs[0].payload.focusIssueId, 'stash-tab.currency')
+  assert.equal(requestedMsgs[0].payload.failureCode, 'TARGET_NOT_FOUND')
+
+  // 主窗口 ConfigurationGuideDialog 收到事件后弹出通货仓库页纠偏引导
+  onRequestedCb(requestedMsgs[0].payload)
+  assert.equal(openedGuides.length, 1, 'ConfigurationGuideDialog 必须打开 stash-tab.currency 引导而非丢弃')
+  assert.equal(openedGuides[0].title, '检查通货仓库页识别设置')
+  assert.equal(openedGuides[0].focusIssueId, 'stash-tab.currency')
+  assert.equal(openedGuides[0].forcedIssues.length, 1)
+  assert.equal(openedGuides[0].forcedIssues[0].id, 'stash-tab.currency')
+  assert.equal(openedGuides[0].forcedIssues[0].editorId, 'stash-tab.currency')
+  assert.equal(openedGuides[0].forcedIssues[0].state, 'suspect')
+  assert.match(openedGuides[0].forcedIssues[0].message, /未找到通货仓库页/)
+
+  // 引导完成/取消返回浮窗
+  const retRes = await openedGuides[0].execute()
+  assert.equal(retRes.success, true)
+  assert.equal(overlayWin.shown, true)
 })
 
 test('useDashboard moduleDiagnosticReason 与 diagnostics 去重：items 错误态不再派生 unknown_failure 噪音', async (t) => {

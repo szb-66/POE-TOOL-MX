@@ -546,3 +546,24 @@ export function suspectedCurrencyIssue(moduleId, actionId, currency, context = n
 export function suspectedInventoryGridIssue(moduleId, actionId) {
   return inventoryGridIssue(moduleId, actionId, null, 'suspect')
 }
+
+export function suspectedStashTabIssue(moduleId, actionId, context = null) {
+  const detail = normalizeIssueDetail(context)
+  const reason = text(context?.reason)
+  const message = reason
+    ? (reason.includes('名称映射')
+      ? `${reason}，或重新框选根目录仓库列表区域`
+      : `${reason}；请核对通货仓库页名称映射与根目录仓库列表框选区域`)
+    : '请确认游戏已打开仓库并返回根目录，核对通货仓库页名称映射与根目录仓库列表框选区域'
+  return createConfigurationIssue({
+    id: 'stash-tab.currency',
+    moduleId,
+    actionId,
+    kind: 'region',
+    title: '通货仓库页识别设置',
+    message,
+    editorId: 'stash-tab.currency',
+    state: 'suspect',
+    ...(detail ? { detail } : {})
+  })
+}

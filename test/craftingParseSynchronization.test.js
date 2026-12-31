@@ -3484,4 +3484,8 @@ print(json.dumps({
   assert.equal(result.stash_events.map_not_found.event.failureCode, 'target-not-found')
   assert.equal(result.stash_events.map_ocr_failed.event.configurationIssueId, undefined)
   assert.equal(result.stash_events.craft_not_found.event.configurationIssueId, 'stash-tab.currency')
+
+  // 5. 做装与洗图启动前台检查失败事件均带 GAME_NOT_FOREGROUND，避免回落为 SCRIPT_ERROR
+  assert.match(craftingTemplate, /"event": "crafting-startup-failed", "mode": "items",[\s\S]{0,120}"code": "GAME_NOT_FOREGROUND"/)
+  assert.match(mapTemplate, /"event": "crafting-startup-failed", "mode": "map",[\s\S]{0,120}"code": "GAME_NOT_FOREGROUND"/)
 })

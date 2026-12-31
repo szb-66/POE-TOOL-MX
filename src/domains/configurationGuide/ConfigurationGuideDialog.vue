@@ -108,6 +108,7 @@ import {
   collectMapConfigurationIssues,
   suspectedCurrencyIssue,
   suspectedInventoryGridIssue,
+  suspectedStashTabIssue,
   CONFIGURATION_ACTIONS,
   CONFIGURATION_MODULES
 } from './configurationIssues.js'
@@ -177,30 +178,40 @@ function openOverlayCorrectionGuide(request = {}) {
   const focusIssueId = String(request.focusIssueId || '')
   const isCurrencyIssue = focusIssueId.startsWith('currency.')
   const isInventoryGridIssue = focusIssueId === 'inventory.grid'
+  const isStashTabIssue = focusIssueId === 'stash-tab.currency'
   if (![CONFIGURATION_MODULES.items, CONFIGURATION_MODULES.map].includes(request.moduleId) ||
       request.actionId !== CONFIGURATION_ACTIONS.start ||
-      (!isCurrencyIssue && !isInventoryGridIssue)) return
+      (!isCurrencyIssue && !isInventoryGridIssue && !isStashTabIssue)) return
   if (store.visible || store.busy) {
     void electronApi.configurationGuide.returnToOverlay()
     return
   }
   const forcedIssue = isInventoryGridIssue
     ? suspectedInventoryGridIssue(request.moduleId, request.actionId)
-    : suspectedCurrencyIssue(
-      request.moduleId,
-      request.actionId,
-      focusIssueId.slice('currency.'.length),
-      {
-        failureCode: request.failureCode,
-        expected: request.expected,
-        actual: request.actual,
-        reason: request.reason
-      }
-    )
+    : isStashTabIssue
+      ? suspectedStashTabIssue(request.moduleId, request.actionId, {
+          failureCode: request.failureCode,
+          reason: request.reason
+        })
+      : suspectedCurrencyIssue(
+          request.moduleId,
+          request.actionId,
+          focusIssueId.slice('currency.'.length),
+          {
+            failureCode: request.failureCode,
+            expected: request.expected,
+            actual: request.actual,
+            reason: request.reason
+          }
+        )
   store.open({
     moduleId: request.moduleId,
     actionId: request.actionId,
-    title: isInventoryGridIssue ? '重新定位背包网格' : '重新定位制作通货',
+    title: isInventoryGridIssue
+      ? '重新定位背包网格'
+      : isStashTabIssue
+        ? '检查通货仓库页识别设置'
+        : '重新定位制作通货',
     actionLabel: '返回浮窗',
     returnToSource: true,
     source: 'crafting-overlay',
