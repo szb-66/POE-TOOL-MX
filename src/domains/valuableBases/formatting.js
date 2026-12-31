@@ -195,45 +195,198 @@ export function sortAltComboRows(combos = [], { sortProp = '', sortOrder = '', q
   return decorated.map((entry) => entry.item)
 }
 
-export function filterBaseMarketItems(items = [], filters = {}) {
+export function resolveBaseRowEffectivePrice(row, {
+  isInternational = false,
+  localQuote = null,
+  cnChaosPerDivine = 0,
+  marketChaosPerDivine = 0
+} = {}) {
+  const ninjaChaos = Number(row?.chaosValue)
+  const validNinjaChaos = Number.isFinite(ninjaChaos) && ninjaChaos > 0 ? ninjaChaos : 0
+  const marketRate = Number(marketChaosPerDivine) > 0 ? Number(marketChaosPerDivine) : 0
+  const cnRate = Number(cnChaosPerDivine) > 0 ? Number(cnChaosPerDivine) : 0
+
+  // 国际服模式保持原有 poe.ninja 参考价行为不变
+  if (isInternational) {
+    return {
+      chaosValue: validNinjaChaos,
+      rateChaosPerDivine: marketRate,
+      source: validNinjaChaos > 0 ? 'ninja' : 'none',
+      sourceLabel: validNinjaChaos > 0 ? '国际服参考' : '',
+      hasCnRealPrice: false,
+      ninjaChaosValue: validNinjaChaos,
+      sellerCount: null,
+      reporterCount: null,
+      totalListings: Number(row?.listingCount) || 0,
+      updatedAt: '',
+      confidence: ''
+    }
+  }
+
+  // 国服模式优先级 1：用户本次本服核价结果
+  const localChaos = resolveMarketQuoteChaos(localQuote, cnRate)
+  if (localChaos !== null && localChaos > 0) {
+    return {
+      chaosValue: localChaos,
+      rateChaosPerDivine: cnRate,
+      source: 'local',
+      sourceLabel: '本服实价',
+      hasCnRealPrice: true,
+      ninjaChaosValue: validNinjaChaos,
+      sellerCount: Number(localQuote?.sampleCount) || null,
+      reporterCount: null,
+      totalListings: Number(localQuote?.totalListings) || 0,
+      updatedAt: String(localQuote?.checkedAt || ''),
+      confidence: 'local_verified'
+    }
+  }
+
+  // 国服模式优先级 2：国服价格库 crowdsourcedQuote
+  const crowd = row?.crowdsourcedQuote
+  const crowdChaos = Number(crowd?.chaosValue)
+  if (Number.isFinite(crowdChaos) && crowdChaos > 0) {
+    const confidence = String(crowd?.confidence || 'crowdsourced').trim() || 'crowdsourced'
+    return {
+      chaosValue: crowdChaos,
+      rateChaosPerDivine: cnRate,
+      source: 'crowdsourced',
+      sourceLabel: confidence === 'local_verified' ? '本服实价' : '国服众包',
+      hasCnRealPrice: true,
+      ninjaChaosValue: validNinjaChaos,
+      sellerCount: crowd?.sellerCount ?? null,
+      reporterCount: crowd?.reporterCount ?? null,
+      totalListings: crowd?.sellerCount ?? 0,
+      updatedAt: String(crowd?.updatedAt || ''),
+      confidence
+    }
+  }
+
+  // 国服模式优先级 3：poe.ninja 国际服参考价兜底
+  if (validNinjaChaos > 0) {
+    return {
+      chaosValue: validNinjaChaos,
+      rateChaosPerDivine: marketRate,
+      source: 'ninja',
+      sourceLabel: '国际服参考',
+      hasCnRealPrice: false,
+      ninjaChaosValue: validNinjaChaos,
+      sellerCount: null,
+      reporterCount: null,
+      totalListings: Number(row?.listingCount) || 0,
+      updatedAt: '',
+      confidence: ''
+    }
+  }
+
+  return {
+    chaosValue: 0,
+    rateChaosPerDivine: 0,
+    source: 'none',
+    sourceLabel: '',
+    hasCnRealPrice: false,
+    ninjaChaosValue: 0,
+    sellerCount: null,
+    reporterCount: null,
+    totalListings: 0,
+    updatedAt: '',
+    confidence: ''
+  }
+}
+
+export function countBaseRowsWithCnRealPrice(items = [], { baseQuotes = {}, cnChaosPerDivine = 0 } = {}) {
+  let count = 0
+  for (const item of Array.isArray(items) ? items : []) {
+    const eff = resolveBaseRowEffectivePrice(item, {
+      isInternational: false,
+      localQuote: baseQuotes?.[item?.id],
+      cnChaosPerDivine
+    })
+    if (eff.hasCnRealPrice) count += 1
+  }
+  return count
+}
+
+export function buildBaseMarketNoticeText({
+  isInternational = false,
+  cnRealPriceCount = 0,
+  totalCount = 0,
+  cnLeague = ''
+} = {}) {
+  if (isInternational) {
+    return 'poe.ninja 提供国际服参考价，实际售价请用「本服核价」查询。'
+  }
+  const hitCount = Math.max(0, Math.trunc(Number(cnRealPriceCount) || 0))
+  const total = Math.max(0, Math.trunc(Number(totalCount) || 0))
+  const leagueTag = String(cnLeague || '').trim()
+  if (hitCount > 0) {
+    return `国服优先展示国服价格库实价（${leagueTag ? `${leagueTag} ` : ''}已命中 ${hitCount} 条），其余以国际服参考价兜底，可点「本服核价」查实价。`
+  }
+  if (total > 0) {
+    return '当前暂未命中该赛季国服底材实价，暂以国际服参考价兜底，可点「本服核价」查实价。'
+  }
+  return '国服优先展示国服价格库实价，其余以国际服参考价兜底，可点「本服核价」查实价。'
+}
+
+export function filterBaseMarketItems(items = [], filters = {}, options = {}) {
   const minItemLevel = Number(filters.minItemLevel) || 0
   const category = String(filters.category || 'all')
   const influenceMode = String(filters.influenceMode || 'all')
   const minChaos = Number(filters.minChaos) || 0
   const hideLowConfidence = filters.hideLowConfidence !== false
+  const isInternational = Boolean(options?.isInternational)
+  const cnRealPriceOnly = !isInternational && Boolean(filters.cnRealPriceOnly)
+  const baseQuotes = options?.baseQuotes && typeof options.baseQuotes === 'object' ? options.baseQuotes : {}
+  const cnChaosPerDivine = Number(options?.cnChaosPerDivine) || 0
+  const marketChaosPerDivine = Number(options?.marketChaosPerDivine) || 0
   const query = String(filters.query || '').trim().toLowerCase()
   const sortBy = String(filters.sortBy || 'chaosDesc')
 
-  const filtered = (Array.isArray(items) ? items : []).filter((item) => {
-    if (hideLowConfidence && item.lowConfidence) return false
-    if (minItemLevel > 0 && (Number(item.itemLevel) || 0) < minItemLevel) return false
-    if (category && category !== 'all' && item.category !== category) return false
-    if (minChaos > 0 && (Number(item.chaosValue) || 0) < minChaos) return false
+  const decorated = []
+  for (const item of Array.isArray(items) ? items : []) {
+    const eff = resolveBaseRowEffectivePrice(item, {
+      isInternational,
+      localQuote: baseQuotes[item?.id],
+      cnChaosPerDivine,
+      marketChaosPerDivine
+    })
+
+    if (cnRealPriceOnly && !eff.hasCnRealPrice) continue
+
+    // 国服模式下，命中国服实价或国服独有的底材不受 poe.ninja「国际服挂单 < 5」低样本过滤误杀
+    const bypassLowConfidence = !isInternational && (eff.hasCnRealPrice || Boolean(item?.cnOnly))
+    if (hideLowConfidence && item.lowConfidence && !bypassLowConfidence) continue
+
+    if (minItemLevel > 0 && (Number(item.itemLevel) || 0) < minItemLevel) continue
+    if (category && category !== 'all' && item.category !== category) continue
+    if (minChaos > 0 && eff.chaosValue < minChaos) continue
 
     const influences = Array.isArray(item.influences) ? item.influences : []
     if (influenceMode === 'none') {
-      if (influences.length > 0) return false
+      if (influences.length > 0) continue
     } else if (influenceMode === 'any') {
-      if (influences.length === 0) return false
+      if (influences.length === 0) continue
     } else if (influenceMode && influenceMode !== 'all') {
-      if (!influences.includes(influenceMode)) return false
+      if (!influences.includes(influenceMode)) continue
     }
 
     if (query) {
       const hay = item.searchText || `${item.displayNameCn || ''} ${item.displayNameEn || ''}`.toLowerCase()
       const tokens = query.split(/\s+/).filter(Boolean)
-      if (!tokens.every((token) => hay.includes(token))) return false
+      if (!tokens.every((token) => hay.includes(token))) continue
     }
-    return true
+
+    decorated.push({ item, effectiveChaosValue: eff.chaosValue, sampleMetric: eff.hasCnRealPrice ? (eff.sellerCount || eff.totalListings || 0) : (item.listingCount || 0) })
+  }
+
+  decorated.sort((a, b) => {
+    if (sortBy === 'chaosAsc') return a.effectiveChaosValue - b.effectiveChaosValue
+    if (sortBy === 'ilvlDesc') return (b.item.itemLevel || 0) - (a.item.itemLevel || 0) || b.effectiveChaosValue - a.effectiveChaosValue
+    if (sortBy === 'changeDesc') return (b.item.change7d ?? -999999) - (a.item.change7d ?? -999999) || b.effectiveChaosValue - a.effectiveChaosValue
+    if (sortBy === 'listingDesc') return (b.item.listingCount || 0) - (a.item.listingCount || 0) || b.effectiveChaosValue - a.effectiveChaosValue
+    return b.effectiveChaosValue - a.effectiveChaosValue || b.sampleMetric - a.sampleMetric
   })
 
-  return [...filtered].sort((a, b) => {
-    if (sortBy === 'chaosAsc') return (a.chaosValue || 0) - (b.chaosValue || 0)
-    if (sortBy === 'ilvlDesc') return (b.itemLevel || 0) - (a.itemLevel || 0) || (b.chaosValue || 0) - (a.chaosValue || 0)
-    if (sortBy === 'changeDesc') return (b.change7d ?? -999999) - (a.change7d ?? -999999) || (b.chaosValue || 0) - (a.chaosValue || 0)
-    if (sortBy === 'listingDesc') return (b.listingCount || 0) - (a.listingCount || 0) || (b.chaosValue || 0) - (a.chaosValue || 0)
-    return (b.chaosValue || 0) - (a.chaosValue || 0) || (b.listingCount || 0) - (a.listingCount || 0)
-  })
+  return decorated.map((entry) => entry.item)
 }
 
 export function formatValuableBasesError(error, fallback = '操作失败，请稍后重试') {
@@ -292,7 +445,8 @@ export function resolveMarketEmptyState({
   hasLoaded = false,
   totalItems = 0,
   filteredItems = 0,
-  league = ''
+  league = '',
+  cnRealPriceOnly = false
 } = {}) {
   const errorText = String(error || '').trim()
   if (errorText) {
@@ -325,8 +479,10 @@ export function resolveMarketEmptyState({
   if (Number(filteredItems) <= 0) {
     return {
       kind: 'filtered-empty',
-      title: '当前筛选条件下暂无匹配底材',
-      description: `当前赛季已加载 ${totalItems} 条行情，可放宽物等、最低参考价或取消低样本过滤`,
+      title: cnRealPriceOnly ? '当前筛选条件下暂无国服实价底材' : '当前筛选条件下暂无匹配底材',
+      description: cnRealPriceOnly
+        ? `当前共加载 ${totalItems} 条底材，可关闭「仅看国服实价」或放宽物等、最低价格筛选`
+        : `当前赛季已加载 ${totalItems} 条行情，可放宽物等、最低参考价或取消低样本过滤`,
       showRetry: false,
       showResetFilters: true
     }

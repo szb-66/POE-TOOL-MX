@@ -24,7 +24,7 @@
     </template>
 
         <div v-if="activeTab !== 'boss-profit' && activeTab !== 'beasts'" class="source-notice__body">
-          <span>poe.ninja 提供国际服参考价，实际售价请用「本服核价」查询。</span>
+          <span>{{ activeTab === 'bases' ? baseMarketNoticeText : '改造期望基于本服通货汇率估算，实际售价请用「核价」查询。' }}</span>
           <el-button
             v-if="!canMarketCheck"
             link
@@ -76,7 +76,18 @@
                   </el-tag>
                 </div>
                 <div class="market-status-row__right">
-                  <el-checkbox v-model="filters.hideLowConfidence" size="small">
+                  <el-checkbox
+                    v-if="!isInternational"
+                    v-model="filters.cnRealPriceOnly"
+                    size="small"
+                  >
+                    仅看国服实价<span v-if="cnRealPriceTotalCount > 0" class="mono-num muted"> ({{ cnRealPriceTotalCount }})</span>
+                  </el-checkbox>
+                  <el-checkbox
+                    v-model="filters.hideLowConfidence"
+                    size="small"
+                    :title="isInternational ? '' : '隐藏国际服挂单 < 5 的参考条目（不影响已命中国服实价的底材）'"
+                  >
                     隐藏低样本（挂单 &lt; 5）
                   </el-checkbox>
                   <el-button
@@ -152,13 +163,13 @@
                 </div>
 
                 <div class="filter-group">
-                  <span class="filter-group__label">最低参考价</span>
+                  <span class="filter-group__label">{{ isInternational ? '最低参考价' : '最低价格' }}</span>
                   <el-select v-model="minPricePreset" size="small" class="compact-select" @change="onMinPricePresetChange">
                     <el-option value="0" label="不限" />
                     <el-option value="10" label="≥ 10 C" />
                     <el-option value="30" label="≥ 30 C" />
                     <el-option value="100" label="≥ 100 C" />
-                    <el-option value="1d" :label="`≥ 1 D (${Math.round(marketChaosPerDivine || 150)} C)`" />
+                    <el-option value="1d" :label="`≥ 1 D (${Math.round(minPriceDivineRate)} C)`" />
                     <el-option value="custom" label="自定义 C" />
                   </el-select>
                   <el-input-number
@@ -175,9 +186,9 @@
                 <div class="filter-group">
                   <span class="filter-group__label">排序</span>
                   <el-select v-model="filters.sortBy" size="small" class="compact-select">
-                    <el-option value="chaosDesc" label="参考价降序" />
+                    <el-option value="chaosDesc" :label="isInternational ? '参考价降序' : '价格降序'" />
                     <el-option value="ilvlDesc" label="物等降序" />
-                    <el-option value="changeDesc" label="7日涨幅降序" />
+                    <el-option value="changeDesc" :label="isInternational ? '7日涨幅降序' : '国际服7日涨幅'" />
                     <el-option value="listingDesc" label="挂单数降序" />
                   </el-select>
                 </div>
@@ -243,14 +254,44 @@
                   </template>
                 </el-table-column>
 
-                <el-table-column label="poe.ninja 参考价" width="110" align="right">
+                <el-table-column :label="isInternational ? 'poe.ninja 参考价' : '价格'" :width="isInternational ? 110 : 136" align="right">
                   <template #default="{ row }">
-                    <div class="price-cell mono-num">
+                    <div v-if="isInternational" class="price-cell mono-num">
                       <strong class="price-cell__primary">
                         {{ formatPrimaryPrice(row.chaosValue, marketChaosPerDivine, priceUnit) }}
                       </strong>
                       <span v-if="formatSecondaryPrice(row.chaosValue, marketChaosPerDivine, priceUnit)" class="price-cell__sub">
                         {{ formatSecondaryPrice(row.chaosValue, marketChaosPerDivine, priceUnit) }}
+                      </span>
+                    </div>
+                    <div
+                      v-else
+                      class="price-cell mono-num"
+                      :title="formatBasePriceTooltip(row, effectiveBasePrice(row))"
+                    >
+                      <div class="price-cell__head">
+                        <span
+                          v-if="effectiveBasePrice(row).sourceLabel"
+                          class="price-source-badge"
+                          :class="`is-${effectiveBasePrice(row).source}`"
+                        >
+                          {{ effectiveBasePrice(row).sourceLabel }}
+                        </span>
+                        <strong class="price-cell__primary">
+                          {{ formatPrimaryPrice(effectiveBasePrice(row).chaosValue, effectiveBasePrice(row).rateChaosPerDivine, priceUnit) }}
+                        </strong>
+                      </div>
+                      <span
+                        v-if="formatSecondaryPrice(effectiveBasePrice(row).chaosValue, effectiveBasePrice(row).rateChaosPerDivine, priceUnit)"
+                        class="price-cell__sub"
+                      >
+                        {{ formatSecondaryPrice(effectiveBasePrice(row).chaosValue, effectiveBasePrice(row).rateChaosPerDivine, priceUnit) }}
+                      </span>
+                      <span
+                        v-else-if="effectiveBasePrice(row).hasCnRealPrice && effectiveBasePrice(row).sellerCount"
+                        class="price-cell__sub"
+                      >
+                        {{ effectiveBasePrice(row).sellerCount }} 卖家
                       </span>
                     </div>
                   </template>
@@ -279,11 +320,31 @@
                   </template>
                 </el-table-column>
 
-                <el-table-column label="7日涨跌 / 挂单" width="92" align="right">
+                <el-table-column :label="isInternational ? '7日涨跌 / 挂单' : '国际7日 / 样本'" :width="isInternational ? 92 : 104" align="right">
                   <template #default="{ row }">
-                    <div class="trend-cell mono-num">
+                    <div v-if="isInternational" class="trend-cell mono-num">
                       <span :class="changeClass(row.change7d)">{{ formatChange7d(row.change7d) }}</span>
                       <span class="trend-cell__count">{{ row.listingCount }} 挂单</span>
+                    </div>
+                    <div v-else class="trend-cell mono-num">
+                      <span v-if="row.hasNinjaReference === false" class="muted">国服独有</span>
+                      <span
+                        v-else
+                        :class="changeClass(row.change7d)"
+                        title="poe.ninja 国际服 7 日趋势（仅供参考，非国服涨跌）"
+                      >
+                        {{ formatChange7d(row.change7d) }}
+                      </span>
+                      <span v-if="effectiveBasePrice(row).source === 'local'" class="trend-cell__count">
+                        本服 {{ effectiveBasePrice(row).totalListings || effectiveBasePrice(row).sellerCount || 0 }} 挂单
+                      </span>
+                      <span v-else-if="effectiveBasePrice(row).source === 'crowdsourced' && effectiveBasePrice(row).sellerCount" class="trend-cell__count">
+                        国服 {{ effectiveBasePrice(row).sellerCount }} 卖家
+                      </span>
+                      <span v-else-if="row.hasNinjaReference !== false" class="trend-cell__count">
+                        国际 {{ row.listingCount }} 挂单
+                      </span>
+                      <span v-else class="trend-cell__count">国服实价</span>
                     </div>
                   </template>
                 </el-table-column>
@@ -292,7 +353,7 @@
                   <template #default="{ row }">
                     <div v-if="baseQuotes[row.id]" class="market-quote-cell">
                       <template v-if="baseQuotes[row.id].sampleCount > 0">
-                        <strong class="mono-num quote-main">
+                        <strong v-if="isInternational" class="mono-num quote-main">
                           中位 {{ formatQuotePrice(baseQuotes[row.id]) }}
                         </strong>
                         <span class="quote-sub mono-num">
@@ -340,13 +401,13 @@
                       </span>
                     </div>
                     <div v-else-if="row.crowdsourcedQuote" class="market-quote-cell">
-                      <strong class="mono-num quote-main">
+                      <strong v-if="isInternational" class="mono-num quote-main">
                         {{ formatPrimaryPrice(row.crowdsourcedQuote.chaosValue, altChaosPerDivine, priceUnit) }}
                       </strong>
                       <span class="quote-sub mono-num">
-                        {{ row.crowdsourcedQuote.confidence === 'local_verified' ? '本地已核' : '众包参考' }}
-                        <template v-if="row.crowdsourcedQuote.sellerCount">
-                          · {{ row.crowdsourcedQuote.sellerCount }} 卖家
+                        {{ row.crowdsourcedQuote.confidence === 'local_verified' ? '本地已核' : '价格库已收录' }}
+                        <template v-if="row.crowdsourcedQuote.updatedAt">
+                          · {{ formatShortTime(row.crowdsourcedQuote.updatedAt) }}
                         </template>
                       </span>
                       <el-button
@@ -819,11 +880,13 @@ import BeastMarketPanel from './BeastMarketPanel.vue'
 import CustomAltComboDialog from './CustomAltComboDialog.vue'
 import { applyAltComboToPresetStore } from './craftTransfer.js'
 import {
+  buildBaseMarketNoticeText,
   buildMarketBaseIconLookup,
   buildMarketRateSignature,
   buildMarketRefreshFeedback,
   classifyMarketQuoteError,
   computeEstimatedMargin,
+  countBaseRowsWithCnRealPrice,
   ensureMinLoadingDuration,
   filterBaseMarketItems,
   formatChange7d,
@@ -837,6 +900,7 @@ import {
   formatValuableBasesError,
   resolveAltComboIconCandidates,
   resolveAltComboPlaceholderKind,
+  resolveBaseRowEffectivePrice,
   resolveMarketEmptyState,
   resolveMarketQuoteChaos,
   resolveValuableBasesChaosPerDivine,
@@ -920,6 +984,9 @@ const marketMeta = reactive({
   stale: false,
   chaosPerDivine: 0,
   currencyRates: null,
+  cnLeague: '',
+  cnChaosPerDivine: 0,
+  cnUpdatedAt: '',
   warnings: []
 })
 const refreshCooldown = ref(0)
@@ -941,6 +1008,7 @@ const filters = reactive({
   influenceMode: 'all',
   minChaos: 10,
   hideLowConfidence: true,
+  cnRealPriceOnly: false,
   sortBy: 'chaosDesc'
 })
 const minPricePreset = ref('10')
@@ -1052,6 +1120,16 @@ const altChaosPerDivine = computed(() =>
   })
 )
 
+const cnBaseChaosPerDivine = computed(() => {
+  if (isInternational.value) return 0
+  return altChaosPerDivine.value || (Number(marketMeta.cnChaosPerDivine) > 0 ? Number(marketMeta.cnChaosPerDivine) : 0)
+})
+
+const minPriceDivineRate = computed(() => {
+  if (isInternational.value) return marketChaosPerDivine.value || 150
+  return cnBaseChaosPerDivine.value || marketChaosPerDivine.value || 150
+})
+
 const headerChaosPerDivine = computed(() => {
   if (activeTab.value === 'boss-profit') {
     return bossProfitChaosPerDivine.value || altChaosPerDivine.value || marketChaosPerDivine.value
@@ -1059,9 +1137,12 @@ const headerChaosPerDivine = computed(() => {
   if (activeTab.value === 'beasts') {
     return beastMarketChaosPerDivine.value || altChaosPerDivine.value || (isInternational.value ? marketChaosPerDivine.value : 0)
   }
-  return activeTab.value === 'alt-combos'
-    ? altChaosPerDivine.value
-    : (marketChaosPerDivine.value || altChaosPerDivine.value)
+  if (activeTab.value === 'alt-combos') {
+    return altChaosPerDivine.value
+  }
+  return isInternational.value
+    ? (marketChaosPerDivine.value || altChaosPerDivine.value)
+    : (cnBaseChaosPerDivine.value || marketChaosPerDivine.value)
 })
 
 function onBossProfitRateChange(payload) {
@@ -1082,11 +1163,44 @@ watch(() => [route.query?.tab, route.query?.bossId, route.query?.focusSeq, route
   }
 })
 
-const filteredBaseItems = computed(() => filterBaseMarketItems(baseItems.value, filters))
+const cnRealPriceTotalCount = computed(() => {
+  if (isInternational.value) return 0
+  return countBaseRowsWithCnRealPrice(baseItems.value, {
+    baseQuotes: { ...baseQuotes },
+    cnChaosPerDivine: cnBaseChaosPerDivine.value
+  })
+})
+
+const baseMarketNoticeText = computed(() => buildBaseMarketNoticeText({
+  isInternational: isInternational.value,
+  cnRealPriceCount: cnRealPriceTotalCount.value,
+  totalCount: baseItems.value.length,
+  cnLeague: marketMeta.cnLeague || authLeague.value
+}))
+
+const filteredBaseItems = computed(() => filterBaseMarketItems(baseItems.value, filters, {
+  isInternational: isInternational.value,
+  baseQuotes: { ...baseQuotes },
+  cnChaosPerDivine: cnBaseChaosPerDivine.value,
+  marketChaosPerDivine: marketChaosPerDivine.value
+}))
 const marketBaseIconLookup = computed(() => buildMarketBaseIconLookup(baseItems.value))
 const pagedBaseItems = computed(() => {
   const start = (currentPage.value - 1) * pageSize.value
   return filteredBaseItems.value.slice(start, start + pageSize.value)
+})
+const pagedEffectivePriceMap = computed(() => {
+  const map = new Map()
+  const quotesSnapshot = { ...baseQuotes }
+  for (const row of pagedBaseItems.value) {
+    map.set(row.id, resolveBaseRowEffectivePrice(row, {
+      isInternational: isInternational.value,
+      localQuote: quotesSnapshot[row.id],
+      cnChaosPerDivine: cnBaseChaosPerDivine.value,
+      marketChaosPerDivine: marketChaosPerDivine.value
+    }))
+  }
+  return map
 })
 const marketEmptyState = computed(() => resolveMarketEmptyState({
   loading: loadingMarket.value,
@@ -1094,7 +1208,8 @@ const marketEmptyState = computed(() => resolveMarketEmptyState({
   hasLoaded: hasLoadedMarket.value,
   totalItems: baseItems.value.length,
   filteredItems: filteredBaseItems.value.length,
-  league: marketMeta.league || selectedNinjaLeague.value
+  league: marketMeta.league || selectedNinjaLeague.value,
+  cnRealPriceOnly: !isInternational.value && Boolean(filters.cnRealPriceOnly)
 }))
 
 const filteredAltCombos = computed(() => {
@@ -1182,9 +1297,49 @@ function formatTime(iso) {
   return date.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', second: '2-digit' })
 }
 
+function formatShortTime(iso) {
+  if (!iso) return ''
+  const date = new Date(iso)
+  if (Number.isNaN(date.getTime())) return ''
+  const mm = String(date.getMonth() + 1).padStart(2, '0')
+  const dd = String(date.getDate()).padStart(2, '0')
+  const hh = String(date.getHours()).padStart(2, '0')
+  const mi = String(date.getMinutes()).padStart(2, '0')
+  return `${mm}-${dd} ${hh}:${mi}`
+}
+
+function effectiveBasePrice(row) {
+  return pagedEffectivePriceMap.value.get(row?.id) || resolveBaseRowEffectivePrice(row, {
+    isInternational: isInternational.value,
+    localQuote: baseQuotes[row?.id],
+    cnChaosPerDivine: cnBaseChaosPerDivine.value,
+    marketChaosPerDivine: marketChaosPerDivine.value
+  })
+}
+
+function formatBasePriceTooltip(row, eff) {
+  if (!eff) return ''
+  const parts = []
+  if (eff.source === 'local') {
+    parts.push('来源：本次本服市集核价实价')
+    if (eff.totalListings > 0) parts.push(`在售挂单：${eff.totalListings} 条`)
+    if (eff.updatedAt) parts.push(`核价时间：${formatShortTime(eff.updatedAt)}`)
+  } else if (eff.source === 'crowdsourced') {
+    parts.push(`来源：国服价格库${eff.confidence === 'local_verified' ? '（本地已核）' : '众包实价'}`)
+    if (eff.sellerCount) parts.push(`卖家样本：${eff.sellerCount}`)
+    if (eff.updatedAt) parts.push(`更新时间：${formatShortTime(eff.updatedAt)}`)
+  } else if (eff.source === 'ninja') {
+    parts.push('来源：poe.ninja 国际服参考价（当前无国服实价）')
+  }
+  if (eff.hasCnRealPrice && eff.ninjaChaosValue > 0) {
+    parts.push(`国际服参考：${formatPrimaryPrice(eff.ninjaChaosValue, marketChaosPerDivine.value, priceUnit.value)}`)
+  }
+  return parts.join(' | ')
+}
+
 function formatQuotePrice(quote) {
   if (!quote) return '--'
-  const rate = altChaosPerDivine.value
+  const rate = isInternational.value ? altChaosPerDivine.value : cnBaseChaosPerDivine.value
   const chaos = resolveMarketQuoteChaos(quote, rate)
   if (chaos !== null && chaos > 0) {
     return formatPrimaryPrice(chaos, rate, priceUnit.value)
@@ -1255,7 +1410,7 @@ function startAltCooldown(seconds) {
 
 function onMinPricePresetChange(value) {
   if (value === '1d') {
-    filters.minChaos = Math.round(marketChaosPerDivine.value || 150)
+    filters.minChaos = Math.round(minPriceDivineRate.value || 150)
   } else if (value !== 'custom') {
     filters.minChaos = Number(value) || 0
   }
@@ -1272,6 +1427,7 @@ function resetBaseFilters() {
   filters.influenceMode = 'all'
   filters.minChaos = 0
   filters.hideLowConfidence = false
+  filters.cnRealPriceOnly = false
   filters.sortBy = 'chaosDesc'
   minPricePreset.value = '0'
   currentPage.value = 1
@@ -1396,6 +1552,9 @@ async function loadMarket({ force = false, clearLeagueOnFallback = false } = {})
     marketMeta.stale = Boolean(data.stale)
     marketMeta.chaosPerDivine = Number(data.chaosPerDivine) || 0
     marketMeta.currencyRates = data.currencyRates && typeof data.currencyRates === 'object' ? data.currencyRates : null
+    marketMeta.cnLeague = String(data.cnLeague || '')
+    marketMeta.cnChaosPerDivine = Number(data.cnChaosPerDivine) || 0
+    marketMeta.cnUpdatedAt = String(data.cnUpdatedAt || '')
     marketMeta.warnings = Array.isArray(data.warnings) ? data.warnings : []
     leaguesFallback.value = Boolean(data.leaguesFallback)
     hasLoadedMarket.value = true
@@ -2105,6 +2264,48 @@ onUnmounted(() => {
   flex-direction: column;
   align-items: flex-end;
   line-height: 1.35;
+}
+
+.price-cell__head {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 5px;
+  max-width: 100%;
+}
+
+.price-source-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 4px;
+  height: 16px;
+  border-radius: 3px;
+  font-size: 10px;
+  line-height: 1;
+  font-weight: 500;
+  white-space: nowrap;
+  flex-shrink: 0;
+  border: 1px solid var(--border-base);
+  color: var(--text-secondary);
+  background: var(--bg-secondary);
+
+  &.is-local {
+    color: #10b981;
+    border-color: color-mix(in srgb, #10b981 36%, var(--border-base));
+    background: color-mix(in srgb, #10b981 10%, transparent);
+  }
+
+  &.is-crowdsourced {
+    color: #3b82f6;
+    border-color: color-mix(in srgb, #3b82f6 36%, var(--border-base));
+    background: color-mix(in srgb, #3b82f6 10%, transparent);
+  }
+
+  &.is-ninja {
+    color: var(--text-secondary);
+    border-color: var(--border-base);
+    background: var(--bg-secondary);
+  }
 }
 
 .price-cell__primary {

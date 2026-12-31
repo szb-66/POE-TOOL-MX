@@ -52,16 +52,19 @@ import {
   buildItemPresetPatchFromAltCombo
 } from '../src/domains/valuableBases/craftTransfer.js'
 import {
+  buildBaseMarketNoticeText,
   buildMarketBaseIconLookup,
   buildMarketRateSignature,
   classifyMarketQuoteError,
   computeEstimatedMargin,
+  countBaseRowsWithCnRealPrice,
   filterBaseMarketItems,
   formatPrimaryPrice,
   formatSignedPriceDiff,
   formatValuableBasesError,
   resolveAltComboIconCandidates,
   resolveAltComboPlaceholderKind,
+  resolveBaseRowEffectivePrice,
   resolveMarketEmptyState,
   resolveMarketQuoteChaos,
   resolveValuableBasesChaosPerDivine,
@@ -2150,6 +2153,401 @@ test('buildCleanBaseTradeQuery 与 ValuableBasesService 众包底材价格展示
     assert.equal(synced.confidence, 'local_verified')
     assert.equal(backfillCalls.length, 1)
     assert.equal(backfillCalls[0].itemKey, 'base:twilight-regalia:ilvl86:shaper')
+  } finally {
+    await fs.rm(tmpDir, { recursive: true, force: true })
+  }
+})
+
+test('高价底材榜国服混合优先模式：有效价优先级、排序/最低价筛选联动、仅看国服实价与国际服不回归', () => {
+  const rows = [
+    {
+      id: 'base:opal-ring-84',
+      kind: 'baseType',
+      baseTypeEn: 'Opal Ring',
+      baseTypeCn: '蛋白石戒指',
+      displayNameCn: '蛋白石戒指',
+      displayNameEn: 'Opal Ring',
+      itemLevel: 84,
+      category: 'accessory',
+      influences: [],
+      chaosValue: 40, // 国际服参考价较低
+      listingCount: 2, // 国际服挂单 < 5（低样本）
+      lowConfidence: true,
+      hasNinjaReference: true,
+      change7d: 5,
+      crowdsourcedQuote: {
+        itemKey: 'base:opal-ring:ilvl84',
+        chaosValue: 260,
+        sellerCount: 9,
+        confidence: 'crowdsourced',
+        updatedAt: '2026-12-30T10:00:00.000Z'
+      }
+    },
+    {
+      id: 'base:twilight-regalia-86-shaper',
+      kind: 'baseType',
+      baseTypeEn: 'Twilight Regalia',
+      baseTypeCn: '暮光法衣',
+      displayNameCn: '暮光法衣',
+      displayNameEn: 'Twilight Regalia',
+      itemLevel: 86,
+      category: 'armour',
+      influences: ['shaper'],
+      chaosValue: 180,
+      listingCount: 25,
+      lowConfidence: false,
+      hasNinjaReference: true,
+      change7d: -3.2,
+      crowdsourcedQuote: {
+        itemKey: 'base:twilight-regalia:ilvl86:shaper',
+        chaosValue: 150,
+        sellerCount: 5,
+        confidence: 'crowdsourced',
+        updatedAt: '2026-12-30T09:00:00.000Z'
+      }
+    },
+    {
+      id: 'base:helical-ring-85',
+      kind: 'baseType',
+      baseTypeEn: 'Helical Ring',
+      baseTypeCn: '螺纹戒指',
+      displayNameCn: '螺纹戒指',
+      displayNameEn: 'Helical Ring',
+      itemLevel: 85,
+      category: 'accessory',
+      influences: [],
+      chaosValue: 500,
+      listingCount: 80,
+      lowConfidence: false,
+      hasNinjaReference: true,
+      change7d: 12.1
+    },
+    {
+      id: 'cn-only:base:stygian-vise:ilvl86',
+      kind: 'baseType',
+      baseTypeEn: 'Stygian Vise',
+      baseTypeCn: '深渊腰带',
+      displayNameCn: '深渊腰带',
+      displayNameEn: 'Stygian Vise',
+      itemLevel: 86,
+      category: 'accessory',
+      influences: [],
+      chaosValue: 0,
+      listingCount: 0,
+      lowConfidence: false,
+      hasNinjaReference: false,
+      cnOnly: true,
+      change7d: null,
+      crowdsourcedQuote: {
+        itemKey: 'base:stygian-vise:ilvl86',
+        chaosValue: 95,
+        sellerCount: 11,
+        confidence: 'crowdsourced',
+        updatedAt: '2026-12-30T10:05:00.000Z'
+      }
+    },
+    {
+      id: 'base:low-sample-intl',
+      kind: 'baseType',
+      baseTypeEn: 'Fishing Rod',
+      baseTypeCn: '鱼竿',
+      displayNameCn: '鱼竿',
+      displayNameEn: 'Fishing Rod',
+      itemLevel: 86,
+      category: 'other',
+      influences: [],
+      chaosValue: 900,
+      listingCount: 2,
+      lowConfidence: true,
+      hasNinjaReference: true,
+      change7d: 0
+    }
+  ]
+
+  const localQuotes = {
+    'base:twilight-regalia-86-shaper': {
+      sampleCount: 6,
+      totalListings: 14,
+      medianChaos: 620,
+      checkedAt: '2026-12-30T10:20:00.000Z'
+    }
+  }
+
+  // 1. 国服优先级：本次本服核价 (620C) > 国服众包 (260C) > 国际服参考 (500C)，且汇率隔离
+  const effLocal = resolveBaseRowEffectivePrice(rows[1], {
+    isInternational: false,
+    localQuote: localQuotes[rows[1].id],
+    cnChaosPerDivine: 320,
+    marketChaosPerDivine: 150
+  })
+  assert.equal(effLocal.source, 'local')
+  assert.equal(effLocal.sourceLabel, '本服实价')
+  assert.equal(effLocal.chaosValue, 620)
+  assert.equal(effLocal.rateChaosPerDivine, 320)
+  assert.equal(effLocal.hasCnRealPrice, true)
+
+  const effCrowd = resolveBaseRowEffectivePrice(rows[0], {
+    isInternational: false,
+    localQuote: null,
+    cnChaosPerDivine: 320,
+    marketChaosPerDivine: 150
+  })
+  assert.equal(effCrowd.source, 'crowdsourced')
+  assert.equal(effCrowd.sourceLabel, '国服众包')
+  assert.equal(effCrowd.chaosValue, 260)
+  assert.equal(effCrowd.rateChaosPerDivine, 320)
+  assert.equal(effCrowd.hasCnRealPrice, true)
+
+  const effNinja = resolveBaseRowEffectivePrice(rows[2], {
+    isInternational: false,
+    localQuote: null,
+    cnChaosPerDivine: 320,
+    marketChaosPerDivine: 150
+  })
+  assert.equal(effNinja.source, 'ninja')
+  assert.equal(effNinja.sourceLabel, '国际服参考')
+  assert.equal(effNinja.chaosValue, 500)
+  assert.equal(effNinja.rateChaosPerDivine, 150)
+  assert.equal(effNinja.hasCnRealPrice, false)
+
+  // 国服统计命中国服实价条目数
+  assert.equal(countBaseRowsWithCnRealPrice(rows, { baseQuotes: localQuotes, cnChaosPerDivine: 320 }), 3)
+
+  // 2. 国服排序与最低价筛选联动 + 跳过“国际服挂单 < 5 隐藏”对国服实价/独有条目的误杀
+  const cnDefaultSorted = filterBaseMarketItems(
+    rows,
+    { hideLowConfidence: true, minChaos: 80, sortBy: 'chaosDesc', cnRealPriceOnly: false },
+    { isInternational: false, baseQuotes: localQuotes, cnChaosPerDivine: 320, marketChaosPerDivine: 150 }
+  )
+  // 鱼竿（无国服实价且 lowConfidence=true）应被隐藏；蛋白石戒指（有国服众包 260C 即使国际服挂单 < 5）和深渊腰带（国服独有 95C）必须保留！
+  assert.deepEqual(
+    cnDefaultSorted.map((r) => r.id),
+    [
+      'base:twilight-regalia-86-shaper', // 620C 本服实价
+      'base:helical-ring-85', // 500C 国际服参考
+      'base:opal-ring-84', // 260C 国服众包（不受国际服 lowConfidence 误杀，且通过 >= 80C 筛选）
+      'cn-only:base:stygian-vise:ilvl86' // 95C 国服独有
+    ]
+  )
+
+  // 最低价 >= 200C 应按有效主价过滤（保留 620 / 500 / 260，排除 95）
+  const cnMin200 = filterBaseMarketItems(
+    rows,
+    { hideLowConfidence: true, minChaos: 200, sortBy: 'chaosDesc', cnRealPriceOnly: false },
+    { isInternational: false, baseQuotes: localQuotes, cnChaosPerDivine: 320, marketChaosPerDivine: 150 }
+  )
+  assert.deepEqual(
+    cnMin200.map((r) => r.id),
+    ['base:twilight-regalia-86-shaper', 'base:helical-ring-85', 'base:opal-ring-84']
+  )
+
+  // 3. 开启「仅看国服实价」：仅展示命中本服核价或国服价格库的条目，且无视国际服低样本过滤
+  const cnRealOnly = filterBaseMarketItems(
+    rows,
+    { hideLowConfidence: true, minChaos: 0, sortBy: 'chaosDesc', cnRealPriceOnly: true },
+    { isInternational: false, baseQuotes: localQuotes, cnChaosPerDivine: 320, marketChaosPerDivine: 150 }
+  )
+  assert.deepEqual(
+    cnRealOnly.map((r) => r.id),
+    [
+      'base:twilight-regalia-86-shaper',
+      'base:opal-ring-84',
+      'cn-only:base:stygian-vise:ilvl86'
+    ]
+  )
+
+  // 4. 国际服行为不回归：忽略 crowdsourcedQuote / localQuotes / cnRealPriceOnly，完全沿用 poe.ninja chaosValue 与 lowConfidence
+  const intlEffective = resolveBaseRowEffectivePrice(rows[1], {
+    isInternational: true,
+    localQuote: localQuotes[rows[1].id],
+    cnChaosPerDivine: 320,
+    marketChaosPerDivine: 150
+  })
+  assert.equal(intlEffective.source, 'ninja')
+  assert.equal(intlEffective.chaosValue, 180)
+  assert.equal(intlEffective.rateChaosPerDivine, 150)
+
+  const intlList = filterBaseMarketItems(
+    rows,
+    { hideLowConfidence: true, minChaos: 50, sortBy: 'chaosDesc', cnRealPriceOnly: true },
+    { isInternational: true, baseQuotes: localQuotes, cnChaosPerDivine: 320, marketChaosPerDivine: 150 }
+  )
+  assert.deepEqual(
+    intlList.map((r) => r.id),
+    ['base:helical-ring-85', 'base:twilight-regalia-86-shaper']
+  )
+
+  // 5. 动态提示文案与空态提示
+  const cnNoticeHit = buildBaseMarketNoticeText({ isInternational: false, cnRealPriceCount: 132, totalCount: 11200, cnLeague: 'S31赛季' })
+  assert.match(cnNoticeHit, /132/)
+  assert.match(cnNoticeHit, /S31赛季/)
+  assert.match(cnNoticeHit, /国服价格库/)
+
+  const intlNotice = buildBaseMarketNoticeText({ isInternational: true, cnRealPriceCount: 0, totalCount: 11200 })
+  assert.match(intlNotice, /poe\.ninja 提供国际服参考价/)
+
+  const cnEmpty = resolveMarketEmptyState({ loading: false, hasLoaded: true, totalItems: 100, filteredItems: 0, cnRealPriceOnly: true })
+  assert.equal(cnEmpty.kind, 'filtered-empty')
+  assert.match(cnEmpty.title, /国服实价/)
+  assert.equal(cnEmpty.showResetFilters, true)
+})
+
+test('ValuableBasesService 国服未手选赛季自动兜底当前活动挑战赛季、严格隔离永久区并补入国服独有 base:* 底材', async () => {
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'vb-cn-default-league-'))
+  try {
+    // 场景 A：用户未在设置中选赛季（getLeague/auth 均为空），自动从国服价格库/众包快照识别当前挑战赛季 S31赛季（跳过永久区），并补入国服独有 base:* 底材
+    const crowdProvider = new CrowdsourcedPriceProvider({
+      realm: 'cn',
+      fetchImpl: async () => new Response(JSON.stringify({
+        schemaVersion: 1,
+        generatedAt: '2026-12-30T11:00:00.000Z',
+        realms: {
+          cn: {
+            leagues: {
+              '永久区': {
+                updatedAt: '2026-12-30T12:00:00.000Z',
+                chaosPerDivine: 999,
+                itemsByKey: {
+                  'base:opal-ring:ilvl84': {
+                    itemKey: 'base:opal-ring:ilvl84',
+                    kind: 'base',
+                    category: 'base',
+                    nameZh: '蛋白石戒指',
+                    nameEn: 'Opal Ring',
+                    chaosValue: 888,
+                    sellerCount: 10,
+                    updatedAt: '2026-12-30T12:00:00.000Z'
+                  }
+                }
+              },
+              'S31赛季': {
+                updatedAt: '2026-12-30T10:30:00.000Z',
+                chaosPerDivine: 315,
+                itemsByKey: {
+                  'base:opal-ring:ilvl84': {
+                    itemKey: 'base:opal-ring:ilvl84',
+                    kind: 'base',
+                    category: 'base',
+                    nameZh: '蛋白石戒指',
+                    nameEn: 'Opal Ring',
+                    chaosValue: 75,
+                    sellerCount: 8,
+                    reporterCount: 3,
+                    confidence: 'crowdsourced',
+                    updatedAt: '2026-12-30T10:20:00.000Z'
+                  },
+                  // poe.ninja 未收录的国服独有底材
+                  'base:stygian-vise:ilvl86:elder': {
+                    itemKey: 'base:stygian-vise:ilvl86:elder',
+                    kind: 'base',
+                    category: 'base',
+                    nameZh: '深渊腰带',
+                    nameEn: 'Stygian Vise',
+                    chaosValue: 210,
+                    sellerCount: 6,
+                    reporterCount: 2,
+                    confidence: 'crowdsourced',
+                    updatedAt: '2026-12-30T10:25:00.000Z'
+                  },
+                  // 缺少名称与映射的非法条目应安全忽略不报错
+                  'base:unknown-phantom-item-xyz:ilvl86': {
+                    itemKey: 'base:unknown-phantom-item-xyz:ilvl86',
+                    kind: 'base',
+                    category: 'base',
+                    chaosValue: 50,
+                    sellerCount: 3,
+                    updatedAt: '2026-12-30T10:25:00.000Z'
+                  },
+                  // 非 base:* 条目（野兽）不应混入底材榜
+                  'beast:craicic-chimeral': {
+                    itemKey: 'beast:craicic-chimeral',
+                    kind: 'beast',
+                    category: 'beast',
+                    nameZh: '深海奇美拉',
+                    nameEn: 'Craicic Chimeral',
+                    chaosValue: 350,
+                    sellerCount: 12,
+                    updatedAt: '2026-12-30T10:25:00.000Z'
+                  }
+                }
+              }
+            }
+          }
+        }
+      }), { status: 200 })
+    })
+
+    const svcNoLeague = new ValuableBasesService({
+      server: { id: 'cn' },
+      cacheDir: path.join(tmpDir, 'cache-a'),
+      customPresetsFile: path.join(tmpDir, 'custom-a.json'),
+      getLeague: () => '',
+      auth: { getStatus: () => ({ authenticated: false, league: '', accountName: '' }) },
+      crowdsourcedPriceProvider: crowdProvider,
+      fetchImpl: async (url) => {
+        if (url.includes('/economy/leagues')) return jsonResponse([{ id: 'Covens', name: 'Covens' }])
+        if (url.includes('type=BaseType')) {
+          return jsonResponse({
+            lines: [
+              { name: 'Opal Ring', levelRequired: 84, variant: '', itemType: 'Ring', chaosValue: 40, listingCount: 50 }
+            ]
+          })
+        }
+        if (url.includes('type=ClusterJewel')) return jsonResponse({ lines: [] })
+        return jsonResponse({ core: { primary: 'chaos', rates: { divine: 1 / 160 } }, items: [], lines: [] })
+      }
+    })
+
+    const market = await svcNoLeague.fetchBaseMarket({ league: 'Covens' })
+    assert.equal(market.cnLeague, 'S31赛季', '未选赛季应自动命中当前挑战赛季，严禁命中永久区')
+    assert.equal(market.cnChaosPerDivine, 315, '应回传国服当前挑战赛季 D:C 汇率，严禁串用永久区 999 或国际服 160')
+    assert.equal(market.chaosPerDivine, 160, 'poe.ninja 国际服参考汇率字段保持独立不被污染')
+    assert.equal(market.cnCrowdsourcedCount, 2)
+
+    const opal = market.items.find((i) => i.baseTypeEn === 'Opal Ring')
+    assert.ok(opal)
+    assert.equal(opal.hasNinjaReference, true)
+    assert.equal(opal.crowdsourcedQuote.chaosValue, 75)
+
+    const cnOnlyVise = market.items.find((i) => i.id === 'cn-only:base:stygian-vise:ilvl86:elder')
+    assert.ok(cnOnlyVise, 'poe.ninja 未收录的国服独有 base:* 底材应补入列表')
+    assert.equal(cnOnlyVise.baseTypeCn, '深渊腰带')
+    assert.equal(cnOnlyVise.category, 'accessory')
+    assert.equal(cnOnlyVise.itemLevel, 86)
+    assert.deepEqual(cnOnlyVise.influences, ['elder'])
+    assert.equal(cnOnlyVise.hasNinjaReference, false)
+    assert.equal(cnOnlyVise.cnOnly, true)
+    assert.equal(cnOnlyVise.chaosValue, 0)
+    assert.equal(cnOnlyVise.change7d, null)
+    assert.equal(cnOnlyVise.crowdsourcedQuote.chaosValue, 210)
+    assert.equal(cnOnlyVise.crowdsourcedQuote.sellerCount, 6)
+
+    assert.equal(market.items.some((i) => i.itemKey === 'base:unknown-phantom-item-xyz:ilvl86'), false, '缺失基本映射的条目应安全忽略')
+    assert.equal(market.items.some((i) => i.itemKey === 'beast:craicic-chimeral'), false, '非底材条目不得混入高价底材榜')
+
+    // 场景 B：用户显式选择永久区时，严禁回退挑战赛季或串用挑战赛季汇率
+    const svcPermanent = new ValuableBasesService({
+      server: { id: 'cn' },
+      cacheDir: path.join(tmpDir, 'cache-b'),
+      customPresetsFile: path.join(tmpDir, 'custom-b.json'),
+      getLeague: () => '永久区',
+      crowdsourcedPriceProvider: crowdProvider,
+      fetchImpl: async (url) => {
+        if (url.includes('/economy/leagues')) return jsonResponse([{ id: 'Covens', name: 'Covens' }])
+        if (url.includes('type=BaseType')) {
+          return jsonResponse({
+            lines: [
+              { name: 'Opal Ring', levelRequired: 84, variant: '', itemType: 'Ring', chaosValue: 40, listingCount: 50 }
+            ]
+          })
+        }
+        return jsonResponse({ lines: [], items: [] })
+      }
+    })
+    const permMarket = await svcPermanent.fetchBaseMarket({ league: 'Covens' })
+    assert.equal(permMarket.cnLeague, '永久区')
+    assert.equal(permMarket.cnChaosPerDivine, 0, '隔离赛季（永久区）不得套用挑战赛季或自动 D:C 汇率')
+    assert.equal(permMarket.items.find((i) => i.baseTypeEn === 'Opal Ring')?.crowdsourcedQuote?.chaosValue, 888)
   } finally {
     await fs.rm(tmpDir, { recursive: true, force: true })
   }

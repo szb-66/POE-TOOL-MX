@@ -2,8 +2,8 @@ import { EventEmitter } from 'node:events'
 import path from 'node:path'
 import { getServer } from '../../../shared/serverMode.js'
 import { isChallengeCurrencyIsolatedLeague } from '../../../shared/leagueScope.js'
-import { buildBaseItemKey, parseBaseItemKey } from '../../../shared/stashValuation.js'
-import { mergeCrowdsourcedMaps } from '../cnPriceDb/crowdsourcedPriceProvider.js'
+import { buildBaseItemKey, parseBaseItemKey, slugifyBaseTypeEn } from '../../../shared/stashValuation.js'
+import { extractCrowdsourcedLeagueBucket, mergeCrowdsourcedMaps } from '../cnPriceDb/crowdsourcedPriceProvider.js'
 import { pickDefaultInternationalLeague } from '../faustus/internationalDcRate.js'
 import { ValuableBasesNinjaClient } from './ninjaClient.js'
 import {
@@ -49,6 +49,139 @@ const DEFAULT_FALLBACK_CURRENCY_PRICES = Object.freeze({
   augmentationChaos: 0.02,
   chaosPerDivine: 150
 })
+
+const mapperSlugIndexCache = new WeakMap()
+
+function getMapperBaseBySlug(mapper) {
+  if (!mapper || typeof mapper !== 'object') return new Map()
+  if (mapperSlugIndexCache.has(mapper)) return mapperSlugIndexCache.get(mapper)
+  const bySlug = new Map()
+  if (mapper.baseByEn instanceof Map) {
+    for (const entry of mapper.baseByEn.values()) {
+      const slug = slugifyBaseTypeEn(entry?.en || '')
+      if (slug && !bySlug.has(slug)) {
+        bySlug.set(slug, entry)
+      }
+    }
+  }
+  mapperSlugIndexCache.set(mapper, bySlug)
+  return bySlug
+}
+
+function pickFirstActiveCnChallengeLeague(candidates = []) {
+  for (const raw of candidates) {
+    const name = String(typeof raw === 'object' ? (raw?.id || raw?.name || '') : (raw || '')).trim()
+    if (!name) continue
+    if (isChallengeCurrencyIsolatedLeague(name)) continue
+    return name
+  }
+  return ''
+}
+
+function pickActiveCnChallengeLeagueFromCrowdsourcedSnapshot(snapshot) {
+  const leaguesMap = snapshot?.realms?.cn?.leagues
+  if (!leaguesMap || typeof leaguesMap !== 'object') return ''
+  const candidates = []
+  for (const [leagueName, bucket] of Object.entries(leaguesMap)) {
+    const clean = String(leagueName || '').trim()
+    if (!clean || isChallengeCurrencyIsolatedLeague(clean)) continue
+    if (!bucket || typeof bucket !== 'object') continue
+    const itemCount = bucket.itemsByKey && typeof bucket.itemsByKey === 'object'
+      ? Object.keys(bucket.itemsByKey).length
+      : 0
+    const ts = Date.parse(String(bucket.updatedAt || snapshot?.generatedAt || '')) || 0
+    candidates.push({ leagueName: clean, itemCount, ts })
+  }
+  if (!candidates.length) return ''
+  candidates.sort((a, b) => (b.itemCount > 0) - (a.itemCount > 0) || b.ts - a.ts || b.itemCount - a.itemCount)
+  return candidates[0].leagueName
+}
+
+function buildCnOnlyBaseEntry(itemKey, crowd, { mapper, ninjaIconByEn, cnChaosPerDivine = 0 } = {}) {
+  const parsed = parseBaseItemKey(itemKey)
+  if (!parsed) return null
+  const bySlug = getMapperBaseBySlug(mapper)
+  const enLookupKey = String(crowd?.nameEn || '').trim().toLowerCase()
+  const cnLookupKey = String(crowd?.nameZh || '').trim().toLowerCase()
+  const baseLookup = (enLookupKey && mapper?.baseByEn?.get(enLookupKey))
+    || (cnLookupKey && mapper?.baseByCn?.get(cnLookupKey))
+    || bySlug.get(parsed.slug)
+    || null
+
+  const baseTypeEn = String(baseLookup?.en || crowd?.nameEn || '').trim()
+  const baseTypeCn = String(baseLookup?.cn || crowd?.nameZh || '').trim()
+  if (!baseTypeEn && !baseTypeCn) return null
+
+  const canonicalEn = baseTypeEn || baseTypeCn
+  const canonicalCn = baseTypeCn || baseTypeEn
+  const localIcon = resolveBaseIconFromMapper(mapper, {
+    baseId: baseLookup?.baseId || '',
+    baseNameCn: canonicalCn,
+    baseNameEn: canonicalEn
+  })
+  const marketIcon = baseTypeEn ? (ninjaIconByEn?.get(baseTypeEn.toLowerCase()) || '') : ''
+  const variant = parsed.influences
+    .map((inf) => INFLUENCE_LABELS[inf]?.en || inf)
+    .join('/')
+
+  const mapped = mapValuableBaseEntry({
+    id: `cn-only:${itemKey}`,
+    kind: 'baseType',
+    nameEn: canonicalEn,
+    baseTypeEn: canonicalEn,
+    itemType: baseLookup?.itemClass || '',
+    itemLevel: parsed.minIlvl,
+    variant,
+    influences: parsed.influences,
+    chaosValue: 0,
+    divineValue: null,
+    change7d: null,
+    listingCount: 0,
+    count: 0,
+    lowConfidence: false,
+    icon: localIcon || marketIcon || '',
+    detailsId: itemKey,
+    passiveCount: null,
+    enchantOptionId: null,
+    enchantTextEn: '',
+    tradeInfo: [],
+    source: 'cn-price-db:base-only'
+  }, { mapper, chaosPerDivine: 0 })
+
+  const finalCn = baseLookup?.cn || canonicalCn
+  const finalEn = baseLookup?.en || canonicalEn
+  const searchText = [
+    finalCn,
+    finalEn,
+    ...(mapped.influenceBadges || []).flatMap((inf) => [inf.cn, inf.en])
+  ].filter(Boolean).join(' ').toLowerCase()
+
+  return {
+    ...mapped,
+    baseTypeCn: finalCn,
+    baseTypeEn: finalEn,
+    displayNameCn: finalCn,
+    displayNameEn: finalEn,
+    chaosValue: 0,
+    divineValue: null,
+    change7d: null,
+    listingCount: 0,
+    lowConfidence: false,
+    hasNinjaReference: false,
+    cnOnly: true,
+    itemKey,
+    searchText,
+    crowdsourcedQuote: {
+      itemKey: crowd.itemKey,
+      chaosValue: crowd.chaosValue,
+      divineValue: crowd.divineValue ?? (cnChaosPerDivine > 0 ? Number((crowd.chaosValue / cnChaosPerDivine).toFixed(2)) : null),
+      sellerCount: crowd.sellerCount ?? null,
+      reporterCount: crowd.reporterCount ?? null,
+      confidence: crowd.confidence || 'crowdsourced',
+      updatedAt: crowd.updatedAt || ''
+    }
+  }
+}
 
 export class ValuableBasesService extends EventEmitter {
   constructor({
@@ -103,26 +236,196 @@ export class ValuableBasesService extends EventEmitter {
     this.backfillReporter = reporter || null
   }
 
-  async _loadCrowdsourcedBaseMap({ league = '', force = false } = {}) {
-    const activeLeague = this.resolveLeague(league, this.server.id)
-    if (!activeLeague) return {}
-    const fromCnSnapshot = this.server.id === 'cn'
-      ? (this.cnPriceDbProvider?.getCachedCatalogSync?.(activeLeague)?.crowdsourcedByKey || {})
-      : {}
-    let fromProvider = {}
-    if (this.crowdsourcedPriceProvider) {
+  _resolveDefaultCnChallengeLeagueSync({ cnSnapshot = null, crowdSnapshot = null } = {}) {
+    if (this.server.id !== 'cn') return ''
+    const fromProviderSeason = pickFirstActiveCnChallengeLeague([
+      this.cnPriceDbProvider?.season?.leagueId,
+      cnSnapshot?.season?.leagueId
+    ])
+    if (fromProviderSeason) return fromProviderSeason
+
+    const fromCnSnapshotLeagues = pickFirstActiveCnChallengeLeague(
+      this.cnPriceDbProvider?.listSnapshotLeagues?.() || []
+    )
+    if (fromCnSnapshotLeagues) return fromCnSnapshotLeagues
+
+    if (cnSnapshot && typeof cnSnapshot === 'object') {
+      const snapLeagues = [
+        ...Object.keys(cnSnapshot.crowdsourcedByKeyByLeague || {}),
+        ...Object.keys(cnSnapshot.itemsByLeague || {})
+      ]
+      const picked = pickFirstActiveCnChallengeLeague(snapLeagues)
+      if (picked) return picked
+    }
+
+    const fromCrowdArg = pickActiveCnChallengeLeagueFromCrowdsourcedSnapshot(crowdSnapshot)
+    if (fromCrowdArg) return fromCrowdArg
+
+    const fromCrowdCached = pickActiveCnChallengeLeagueFromCrowdsourcedSnapshot(
+      this.crowdsourcedPriceProvider?.cachedEnvelope?.snapshot
+    )
+    if (fromCrowdCached) return fromCrowdCached
+
+    return ''
+  }
+
+  async _loadCrowdsourcedBaseData({ league = '', force = false } = {}) {
+    const explicitOrConfigured = this.resolveLeague(league, this.server.id)
+    let activeLeague = explicitOrConfigured
+    let cnSnapshot = null
+    let cnCatalog = null
+    let crowdSnapshot = null
+    let crowdFetched = null
+
+    if (this.server.id !== 'cn') {
+      if (!activeLeague) {
+        return { activeLeague: '', itemsByKey: {}, cnChaosPerDivine: 0, cnUpdatedAt: '' }
+      }
+      let fromProvider = {}
+      if (this.crowdsourcedPriceProvider) {
+        try {
+          const fetched = typeof this.crowdsourcedPriceProvider.fetchLeagueItems === 'function'
+            ? await this.crowdsourcedPriceProvider.fetchLeagueItems({ league: activeLeague, force: Boolean(force) })
+            : this.crowdsourcedPriceProvider.getCachedLeagueItemsSync?.(activeLeague)
+          if (fetched?.itemsByKey && typeof fetched.itemsByKey === 'object') {
+            fromProvider = fetched.itemsByKey
+          }
+        } catch {
+          fromProvider = this.crowdsourcedPriceProvider.getCachedLeagueItemsSync?.(activeLeague)?.itemsByKey || {}
+        }
+      }
+      return { activeLeague, itemsByKey: mergeCrowdsourcedMaps({}, fromProvider), cnChaosPerDivine: 0, cnUpdatedAt: '' }
+    }
+
+    // 国服未手选赛季时，先尝试同步识别国服当前活动挑战赛季（严禁串用永久区/独狼/专家/无情）
+    if (!activeLeague) {
+      activeLeague = this._resolveDefaultCnChallengeLeagueSync()
+    }
+
+    // 并发准备国服价格库快照与众包快照，避免冷启动未选赛季时两者都为空
+    const cnTask = (async () => {
+      if (!this.cnPriceDbProvider) return
+      if (activeLeague && isChallengeCurrencyIsolatedLeague(activeLeague)) return
       try {
-        const fetched = typeof this.crowdsourcedPriceProvider.fetchLeagueItems === 'function'
-          ? await this.crowdsourcedPriceProvider.fetchLeagueItems({ league: activeLeague, force: Boolean(force) })
-          : this.crowdsourcedPriceProvider.getCachedLeagueItemsSync?.(activeLeague)
-        if (fetched?.itemsByKey && typeof fetched.itemsByKey === 'object') {
-          fromProvider = fetched.itemsByKey
+        if (activeLeague) {
+          cnCatalog = this.cnPriceDbProvider.getCachedCatalogSync?.(activeLeague) || null
+          if (!cnCatalog && typeof this.cnPriceDbProvider.loadCachedCatalog === 'function') {
+            cnCatalog = await this.cnPriceDbProvider.loadCachedCatalog(activeLeague)
+          }
+          if ((!cnCatalog || force) && typeof this.cnPriceDbProvider.fetchLeaguePrices === 'function') {
+            cnCatalog = await this.cnPriceDbProvider.fetchLeaguePrices({ league: activeLeague, force: Boolean(force) })
+          }
+        } else {
+          if (typeof this.cnPriceDbProvider.ensureDiskLoaded === 'function') {
+            await this.cnPriceDbProvider.ensureDiskLoaded()
+          }
+          const diskLeague = this._resolveDefaultCnChallengeLeagueSync()
+          if (diskLeague) {
+            cnCatalog = this.cnPriceDbProvider.getCachedCatalogSync?.(diskLeague) || null
+          }
+          if ((!cnCatalog || force) && typeof this.cnPriceDbProvider.fetchSnapshot === 'function') {
+            const res = await this.cnPriceDbProvider.fetchSnapshot({ league: diskLeague || '', force: Boolean(force) })
+            cnSnapshot = res?.snapshot || null
+          } else if (!cnCatalog && typeof this.cnPriceDbProvider.fetchLeaguePrices === 'function') {
+            cnCatalog = await this.cnPriceDbProvider.fetchLeaguePrices({ league: diskLeague || '', force: Boolean(force) })
+          }
         }
       } catch {
-        fromProvider = this.crowdsourcedPriceProvider.getCachedLeagueItemsSync?.(activeLeague)?.itemsByKey || {}
+        // 忽略国服价格库拉取异常，继续尝试众包源
+      }
+    })()
+
+    const crowdTask = (async () => {
+      if (!this.crowdsourcedPriceProvider) return
+      try {
+        if (activeLeague && typeof this.crowdsourcedPriceProvider.fetchLeagueItems === 'function') {
+          crowdFetched = await this.crowdsourcedPriceProvider.fetchLeagueItems({ league: activeLeague, force: Boolean(force) })
+        } else if (typeof this.crowdsourcedPriceProvider.fetchSnapshot === 'function') {
+          const res = await this.crowdsourcedPriceProvider.fetchSnapshot({ force: Boolean(force) })
+          crowdSnapshot = res?.snapshot || null
+        } else if (activeLeague && typeof this.crowdsourcedPriceProvider.getCachedLeagueItemsSync === 'function') {
+          crowdFetched = this.crowdsourcedPriceProvider.getCachedLeagueItemsSync(activeLeague)
+        }
+      } catch {
+        // 忽略众包拉取异常，后续尝试读取缓存
+      }
+    })()
+
+    await Promise.all([cnTask, crowdTask])
+
+    if (!activeLeague) {
+      activeLeague = this._resolveDefaultCnChallengeLeagueSync({ cnSnapshot, crowdSnapshot })
+    }
+    if (!activeLeague) {
+      return { activeLeague: '', itemsByKey: {}, cnChaosPerDivine: 0, cnUpdatedAt: '' }
+    }
+
+    const isolatedLeague = isChallengeCurrencyIsolatedLeague(activeLeague)
+    if (!isolatedLeague && !cnCatalog && this.cnPriceDbProvider) {
+      cnCatalog = this.cnPriceDbProvider.getCachedCatalogSync?.(activeLeague) || null
+      if (!cnCatalog && typeof this.cnPriceDbProvider.loadCachedCatalog === 'function') {
+        cnCatalog = await this.cnPriceDbProvider.loadCachedCatalog(activeLeague).catch(() => null)
+      }
+      if (!cnCatalog && typeof this.cnPriceDbProvider.fetchLeaguePrices === 'function') {
+        cnCatalog = await this.cnPriceDbProvider.fetchLeaguePrices({ league: activeLeague, force: Boolean(force) }).catch(() => null)
       }
     }
-    return mergeCrowdsourcedMaps(fromCnSnapshot, fromProvider)
+
+    if (!crowdFetched && !crowdSnapshot && this.crowdsourcedPriceProvider && typeof this.crowdsourcedPriceProvider.fetchLeagueItems === 'function') {
+      crowdFetched = await this.crowdsourcedPriceProvider.fetchLeagueItems({
+        league: activeLeague,
+        force: Boolean(force)
+      }).catch(() => null)
+    }
+
+    const fromCnSnapshot = cnCatalog?.crowdsourcedByKey || {}
+    let fromProvider = {}
+    let crowdChaosPerDivine = 0
+    let crowdUpdatedAt = ''
+
+    if (crowdFetched?.itemsByKey && typeof crowdFetched.itemsByKey === 'object') {
+      fromProvider = crowdFetched.itemsByKey
+      crowdChaosPerDivine = Number(crowdFetched.chaosPerDivine) || 0
+      crowdUpdatedAt = String(crowdFetched.updatedAt || crowdFetched.generatedAt || '')
+    } else if (this.crowdsourcedPriceProvider) {
+      if (typeof this.crowdsourcedPriceProvider.getCachedLeagueItemsSync === 'function') {
+        const cachedCrowd = this.crowdsourcedPriceProvider.getCachedLeagueItemsSync(activeLeague)
+        if (cachedCrowd?.itemsByKey && typeof cachedCrowd.itemsByKey === 'object') {
+          fromProvider = cachedCrowd.itemsByKey
+          crowdChaosPerDivine = Number(cachedCrowd.chaosPerDivine) || 0
+          crowdUpdatedAt = String(cachedCrowd.updatedAt || cachedCrowd.generatedAt || '')
+        }
+      }
+      if (!Object.keys(fromProvider).length && crowdSnapshot) {
+        const extracted = extractCrowdsourcedLeagueBucket(crowdSnapshot, {
+          realm: 'cn',
+          league: activeLeague
+        })
+        fromProvider = extracted.itemsByKey || {}
+        crowdChaosPerDivine = Number(extracted.chaosPerDivine) || 0
+        crowdUpdatedAt = String(extracted.updatedAt || extracted.generatedAt || '')
+      }
+    }
+
+    const cnCatalogRate = !isolatedLeague && Number(cnCatalog?.chaosPerDivine) > 0
+      ? Number(cnCatalog.chaosPerDivine)
+      : 0
+    const cnChaosPerDivine = !isolatedLeague
+      ? (cnCatalogRate || crowdChaosPerDivine || 0)
+      : 0
+    const cnUpdatedAt = crowdUpdatedAt || String(cnCatalog?.updatedAt || '')
+
+    return {
+      activeLeague,
+      itemsByKey: mergeCrowdsourcedMaps(fromCnSnapshot, fromProvider),
+      cnChaosPerDivine,
+      cnUpdatedAt
+    }
+  }
+
+  async _loadCrowdsourcedBaseMap({ league = '', force = false } = {}) {
+    const data = await this._loadCrowdsourcedBaseData({ league, force })
+    return data.itemsByKey
   }
 
   resolveLeague(explicitLeague = '', realm = this.server.id) {
@@ -211,7 +514,13 @@ export class ValuableBasesService extends EventEmitter {
 
     // 1. 国服优先读取共享国服价格库（CnPriceDbProvider），再按赛季隔离规则决定是否回退 craftingService
     if (this.server.id === 'cn') {
-      const league = this.resolveLeague(explicitLeague, 'cn')
+      let league = this.resolveLeague(explicitLeague, 'cn')
+      if (!league) {
+        if (typeof this.cnPriceDbProvider?.ensureDiskLoaded === 'function') {
+          await this.cnPriceDbProvider.ensureDiskLoaded().catch(() => {})
+        }
+        league = this._resolveDefaultCnChallengeLeagueSync()
+      }
       priceMeta.league = league
       isolatedLeague = isChallengeCurrencyIsolatedLeague(league)
       priceMeta.isolated = isolatedLeague
@@ -228,6 +537,13 @@ export class ValuableBasesService extends EventEmitter {
             }
             if (!catalog && typeof this.cnPriceDbProvider.fetchLeaguePrices === 'function') {
               catalog = await this.cnPriceDbProvider.fetchLeaguePrices({ league, force: false })
+            }
+          }
+          if (!league) {
+            const inferredLeague = this._resolveDefaultCnChallengeLeagueSync()
+            if (inferredLeague) {
+              league = inferredLeague
+              priceMeta.league = inferredLeague
             }
           }
           if (catalog) {
@@ -415,23 +731,37 @@ export class ValuableBasesService extends EventEmitter {
   }
 
   async fetchBaseMarket({ league = '', force = false } = {}) {
-    const [snapshot, crowdsourcedMap] = await Promise.all([
+    const [snapshot, crowdsourcedData] = await Promise.all([
       this.ninjaClient.fetchSnapshot({ league, force }),
-      this._loadCrowdsourcedBaseMap({ force }).catch(() => ({}))
+      this._loadCrowdsourcedBaseData({ force }).catch(() => ({
+        activeLeague: '',
+        itemsByKey: {},
+        cnChaosPerDivine: 0,
+        cnUpdatedAt: ''
+      }))
     ])
+    const crowdsourcedMap = crowdsourcedData.itemsByKey || {}
     this.lastNinjaSnapshot = snapshot
     const mapper = getValuableBaseMapper()
+    const existingBaseKeys = new Set()
     const mappedItems = (snapshot.items || []).map((item) => {
       const mapped = mapValuableBaseEntry(item, { mapper, chaosPerDivine: snapshot.chaosPerDivine })
-      if (mapped.kind !== 'baseType') return mapped
+      if (mapped.kind !== 'baseType') {
+        return {
+          ...mapped,
+          hasNinjaReference: true
+        }
+      }
       const itemKey = buildBaseItemKey({
         baseTypeEn: mapped.baseTypeEn,
         minIlvl: mapped.itemLevel,
         influences: mapped.influences
       })
+      if (itemKey) existingBaseKeys.add(itemKey)
       const crowd = itemKey ? crowdsourcedMap[itemKey] : null
       return {
         ...mapped,
+        hasNinjaReference: true,
         itemKey,
         ...(crowd && crowd.chaosValue > 0
           ? {
@@ -448,6 +778,27 @@ export class ValuableBasesService extends EventEmitter {
           : {})
       }
     })
+
+    if (this.server.id === 'cn' && crowdsourcedMap && typeof crowdsourcedMap === 'object') {
+      const ninjaIconByEn = buildNinjaBaseIconMap(snapshot)
+      for (const [key, crowd] of Object.entries(crowdsourcedMap)) {
+        if (!key.startsWith('base:') || existingBaseKeys.has(key)) continue
+        if (!(Number(crowd?.chaosValue) > 0)) continue
+        const cnOnlyRow = buildCnOnlyBaseEntry(key, crowd, {
+          mapper,
+          ninjaIconByEn,
+          cnChaosPerDivine: crowdsourcedData.cnChaosPerDivine || 0
+        })
+        if (!cnOnlyRow) continue
+        existingBaseKeys.add(key)
+        mappedItems.push(cnOnlyRow)
+      }
+    }
+
+    const cnCrowdsourcedCount = this.server.id === 'cn'
+      ? mappedItems.filter((row) => Number(row?.crowdsourcedQuote?.chaosValue) > 0).length
+      : 0
+
     return {
       league: snapshot.league,
       leagues: snapshot.leagues || [],
@@ -462,6 +813,10 @@ export class ValuableBasesService extends EventEmitter {
       cooldownRemainingSec: Number(snapshot.cooldownRemainingSec) || 0,
       chaosPerDivine: snapshot.chaosPerDivine || 0,
       currencyRates: snapshot.currencyRates || {},
+      cnLeague: this.server.id === 'cn' ? String(crowdsourcedData.activeLeague || '') : '',
+      cnChaosPerDivine: this.server.id === 'cn' ? (Number(crowdsourcedData.cnChaosPerDivine) || 0) : 0,
+      cnUpdatedAt: this.server.id === 'cn' ? String(crowdsourcedData.cnUpdatedAt || '') : '',
+      cnCrowdsourcedCount,
       stats: snapshot.stats || {},
       warnings: snapshot.warnings || [],
       items: mappedItems
