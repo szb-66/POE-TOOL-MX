@@ -665,33 +665,31 @@ function updateAutoFlaskCalibration(nextCalibration) {
 }
 
 function saveCombatConfig({ immediateLocalPersist = false } = {}) {
+  inFlightSaves += 1
   const run = (async () => {
-    inFlightSaves += 1
-    try {
-      const candidate = JSON.parse(JSON.stringify(config))
-      if (combatStore.active) {
-        const hotError = validateHotToggleCandidate(candidate)
-        if (hotError) {
-          replaceLocalConfig(settingsStore.combatAssist)
-          ElMessage.warning(`${hotError}，请先完成配置后再开启`)
-          return false
-        }
-      }
-      const result = await settingsStore.updateCombatAssist(candidate, { immediateLocalPersist })
-      if (!result.success) {
+    const candidate = JSON.parse(JSON.stringify(config))
+    if (combatStore.active) {
+      const hotError = validateHotToggleCandidate(candidate)
+      if (hotError) {
         replaceLocalConfig(settingsStore.combatAssist)
-        ElMessage.error(result.error)
+        ElMessage.warning(`${hotError}，请先完成配置后再开启`)
         return false
       }
-      if (combatStore.active) {
-        await syncRunningCombatAssist()
-      }
-      return true
-    } finally {
-      inFlightSaves -= 1
-      if (activeSavePromise === run) activeSavePromise = null
     }
-  })()
+    const result = await settingsStore.updateCombatAssist(candidate, { immediateLocalPersist })
+    if (!result.success) {
+      replaceLocalConfig(settingsStore.combatAssist)
+      ElMessage.error(result.error)
+      return false
+    }
+    if (combatStore.active) {
+      await syncRunningCombatAssist()
+    }
+    return true
+  })().finally(() => {
+    inFlightSaves -= 1
+    if (activeSavePromise === run) activeSavePromise = null
+  })
   activeSavePromise = run
   return run
 }

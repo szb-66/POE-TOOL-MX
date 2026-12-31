@@ -1300,92 +1300,90 @@ export class BossProfitService {
 
     const run = (async () => {
       let queriedCount = 0
-      try {
-        for (let i = 0; i < items.length; i += 1) {
+      for (let i = 0; i < items.length; i += 1) {
+        if (signal.aborted) break
+        if (this.isManualCheckBusy() || this.tradeClient.isForegroundBusy?.()) break
+        const idleMs = this.tradeClient.msSinceForegroundActivity?.()
+        if (Number.isFinite(idleMs) && idleMs < COLD_START_USER_IDLE_MS) break
+
+        if (queriedCount > 0) {
+          if (this.tradeClient.isRateLimited?.('search')) break
+          const delayMs = Math.max(
+            this.coldStartBackfillDelayMs,
+            this.tradeClient.getRecommendedDelayMs?.('search') || this.coldStartBackfillDelayMs
+          )
+          if (this.maxAutoPaceWaitMs > 0 && delayMs > this.maxAutoPaceWaitMs) break
+          await this.waitImpl(delayMs, signal)
           if (signal.aborted) break
-          if (this.isManualCheckBusy() || this.tradeClient.isForegroundBusy?.()) break
-          const idleMs = this.tradeClient.msSinceForegroundActivity?.()
-          if (Number.isFinite(idleMs) && idleMs < COLD_START_USER_IDLE_MS) break
+        }
 
-          if (queriedCount > 0) {
-            if (this.tradeClient.isRateLimited?.('search')) break
-            const delayMs = Math.max(
-              this.coldStartBackfillDelayMs,
-              this.tradeClient.getRecommendedDelayMs?.('search') || this.coldStartBackfillDelayMs
-            )
-            if (this.maxAutoPaceWaitMs > 0 && delayMs > this.maxAutoPaceWaitMs) break
-            await this.waitImpl(delayMs, signal)
-            if (signal.aborted) break
+        const item = items[i]
+        try {
+          const result = await this._querySingleItem({
+            item,
+            league,
+            accountName: auth.accountName,
+            chaosPerDivine,
+            catalog,
+            signal,
+            background: true,
+            skipPreSearchWait: queriedCount > 0
+          })
+          queriedCount += 1
+
+          const cacheBatch = { [item.itemKey]: result.cacheEntry }
+          const priceBatch = { [item.itemKey]: result.priceEntry }
+          for (const sibling of this._sharedTradeSiblingItems(item)) {
+            const { icon, fallbackIcon } = this.resolveItemIcons(sibling, catalog, result.tradeIcon)
+            cacheBatch[sibling.itemKey] = {
+              ...result.cacheEntry,
+              icon,
+              fallbackIcon
+            }
+            priceBatch[sibling.itemKey] = {
+              ...result.priceEntry,
+              icon,
+              fallbackIcon
+            }
           }
 
-          const item = items[i]
-          try {
-            const result = await this._querySingleItem({
-              item,
-              league,
-              accountName: auth.accountName,
-              chaosPerDivine,
-              catalog,
-              signal,
-              background: true,
-              skipPreSearchWait: queriedCount > 0
-            })
-            queriedCount += 1
+          this.setTradeCacheEntries(league, cacheBatch)
+          await this.persistTradeCache()
 
-            const cacheBatch = { [item.itemKey]: result.cacheEntry }
-            const priceBatch = { [item.itemKey]: result.priceEntry }
-            for (const sibling of this._sharedTradeSiblingItems(item)) {
-              const { icon, fallbackIcon } = this.resolveItemIcons(sibling, catalog, result.tradeIcon)
-              cacheBatch[sibling.itemKey] = {
-                ...result.cacheEntry,
-                icon,
-                fallbackIcon
-              }
-              priceBatch[sibling.itemKey] = {
-                ...result.priceEntry,
-                icon,
-                fallbackIcon
-              }
-            }
+          // 同步更新本机众包叠加层，并按服务端冷启动白名单规则回传共享（leaseId: null 且 sellerCount >= 3）
+          this._syncCrowdsourcedBackfill({
+            league,
+            item,
+            result,
+            chaosPerDivine
+          })
 
-            this.setTradeCacheEntries(league, cacheBatch)
-            await this.persistTradeCache()
-
-            // 同步更新本机众包叠加层，并按服务端冷启动白名单规则回传共享（leaseId: null 且 sellerCount >= 3）
-            this._syncCrowdsourcedBackfill({
-              league,
-              item,
-              result,
-              chaosPerDivine
-            })
-
-            this._emitPricesUpdated({
-              serverId: this.server.id,
-              league,
-              source: 'auto-backfill',
-              prices: priceBatch
-            })
-          } catch (error) {
-            if (error?.name === 'AbortError' || signal.aborted) break
-            if (
-              error?.code === CHAOS_ERROR_CODES.RATE_LIMITED ||
-              error?.code === CHAOS_ERROR_CODES.SESSION_EXPIRED ||
-              error?.code === CHAOS_ERROR_CODES.UNAUTHENTICATED
-            ) {
-              break
-            }
-            // 单项冷启动补齐失败静默跳过，继续处理下一项
+          this._emitPricesUpdated({
+            serverId: this.server.id,
+            league,
+            source: 'auto-backfill',
+            prices: priceBatch
+          })
+        } catch (error) {
+          if (error?.name === 'AbortError' || signal.aborted) break
+          if (
+            error?.code === CHAOS_ERROR_CODES.RATE_LIMITED ||
+            error?.code === CHAOS_ERROR_CODES.SESSION_EXPIRED ||
+            error?.code === CHAOS_ERROR_CODES.UNAUTHENTICATED
+          ) {
+            break
           }
-        }
-      } finally {
-        if (this.backfillAbortController === controller) {
-          this.backfillAbortController = null
-        }
-        if (this.backfillPromise === run) {
-          this.backfillPromise = null
+          // 单项冷启动补齐失败静默跳过，继续处理下一项
         }
       }
-    })()
+    })().finally(() => {
+      if (this.backfillAbortController === controller) {
+        this.backfillAbortController = null
+      }
+      if (this.backfillPromise === run) {
+        this.backfillPromise = null
+      }
+    })
 
     this.backfillPromise = run
     return run

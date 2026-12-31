@@ -2142,3 +2142,30 @@ test('核查本服实价取消、切 Boss 抢占与单项挂起超时兜底：�
   assert.match(panelSrc, /startRateLimitCooldown/)
   assert.match(panelSrc, /onCheckProgress/)
 })
+
+test('BossProfitService _startColdStartBackfill 首次循环同步提前退出时不触发 run TDZ 且正确清空 backfillPromise', async () => {
+  const service = new BossProfitService({
+    server: { id: 'international' },
+    isManualCheckBusy: () => true,
+    tradeClient: {
+      isForegroundBusy: () => false,
+      msSinceForegroundActivity: () => 0,
+      isRateLimited: () => false,
+      getRecommendedDelayMs: () => 0
+    },
+    auth: { getStatus: () => ({ authenticated: true, league: 'Covens', accountName: 'Me' }) },
+    getLeague: () => 'Covens',
+    waitImpl: async () => {}
+  })
+
+  const run = service._startColdStartBackfill({
+    items: [{ itemKey: 'unique:test-item', nameEn: 'Test Item', nameCn: '测试物品' }],
+    league: 'Covens',
+    chaosPerDivine: 200,
+    catalog: null
+  })
+  assert.ok(run, '应返回回填 Promise')
+  await assert.doesNotReject(run)
+  assert.equal(service.backfillPromise, null, '同步早退结束后必须清空 backfillPromise')
+  assert.equal(service.backfillAbortController, null, '同步早退结束后必须清空 backfillAbortController')
+})

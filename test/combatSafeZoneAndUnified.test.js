@@ -1332,3 +1332,88 @@ test('combatService.executePortalAssist 在安全区静默跳过时不弹报错�
   const combatView = readSource('src/domains/combat/CombatView.vue')
   assert.match(combatView, /data-module="portal"[\s\S]*?非安全区时生效[\s\S]*?安全区自动跳过/)
 })
+
+test('CombatView saveCombatConfig 在运行中热切换校验失败同步早退时不触发 run TDZ，且正确清理 activeSavePromise', async () => {
+  const combatView = readSource('src/domains/combat/CombatView.vue')
+  const fnMatch = combatView.match(/function saveCombatConfig\([\s\S]*?\n\}\r?\n(?=\r?\nasync function pickCoordinate)/)
+  assert.ok(fnMatch, '应能在 CombatView.vue 中找到 saveCombatConfig 定义')
+  const flushMatch = combatView.match(/async function flushCombatSave\([\s\S]*?\n\}/)
+  assert.ok(flushMatch, '应能在 CombatView.vue 中找到 flushCombatSave 定义')
+
+  const warnings = []
+  const errors = []
+  const replaced = []
+  let updateCallCount = 0
+  let resolveFirstUpdate = null
+  let syncCallCount = 0
+
+  const scope = {
+    JSON,
+    Promise,
+    clearTimeout() {},
+    config: { loop: { items: [{ id: '1', key: '', enabled: true }] } },
+    combatStore: { active: true },
+    settingsStore: {
+      combatAssist: { loop: { items: [{ id: '1', key: '2', enabled: true }] } },
+      updateCombatAssist: async () => {
+        updateCallCount += 1
+        if (updateCallCount === 1) {
+          return await new Promise(resolve => { resolveFirstUpdate = () => resolve({ success: true }) })
+        }
+        return { success: true }
+      }
+    },
+    validateHotToggleCandidate: candidate => (
+      candidate.loop.items.some(item => item.enabled && !item.key) ? '请先选择主动触发按键' : ''
+    ),
+    replaceLocalConfig: next => replaced.push(next),
+    syncRunningCombatAssist: async () => { syncCallCount += 1 },
+    ElMessage: {
+      warning: text => warnings.push(text),
+      error: text => errors.push(text)
+    }
+  }
+
+  vm.runInNewContext(
+    `let saveTimer = null
+let inFlightSaves = 0
+let activeSavePromise = null
+${flushMatch[0]}
+${fnMatch[0]}
+globalThis.saveCombatConfig = saveCombatConfig
+globalThis.flushCombatSave = flushCombatSave
+globalThis.getState = () => ({ inFlightSaves, activeSavePromise })`,
+    scope
+  )
+
+  // 1. 运行中热切换校验失败（首个 await 前同步 return false）：绝不可抛出 ReferenceError: Cannot access 'run' before initialization
+  const earlyResult = await scope.saveCombatConfig()
+  assert.equal(earlyResult, false)
+  assert.equal(updateCallCount, 0)
+  assert.equal(replaced.length, 1)
+  assert.deepEqual(warnings, ['请先选择主动触发按键，请先完成配置后再开启'])
+  assert.deepEqual(errors, [])
+  assert.equal(scope.getState().inFlightSaves, 0)
+  assert.equal(scope.getState().activeSavePromise, null)
+
+  // 2. 随后调用 flushCombatSave 应直接正常结束，不存在残留 activeSavePromise
+  await scope.flushCombatSave()
+  assert.equal(scope.getState().inFlightSaves, 0)
+  assert.equal(scope.getState().activeSavePromise, null)
+
+  // 3. 并发连续两次异步保存时，先完成的旧任务不得误清正在进行的新 activeSavePromise
+  scope.config = { loop: { items: [{ id: '1', key: '2', enabled: true }] } }
+  const firstRun = scope.saveCombatConfig()
+  const secondRun = scope.saveCombatConfig()
+  assert.equal(scope.getState().inFlightSaves, 2)
+  assert.equal(scope.getState().activeSavePromise, secondRun)
+  assert.equal(await secondRun, true)
+  // secondRun 先结束，清空 activeSavePromise；firstRun 仍在飞行
+  assert.equal(scope.getState().inFlightSaves, 1)
+  assert.equal(scope.getState().activeSavePromise, null)
+  resolveFirstUpdate()
+  assert.equal(await firstRun, true)
+  assert.equal(scope.getState().inFlightSaves, 0)
+  assert.equal(scope.getState().activeSavePromise, null)
+  assert.equal(syncCallCount, 2)
+})
