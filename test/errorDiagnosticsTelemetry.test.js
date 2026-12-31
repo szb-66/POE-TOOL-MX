@@ -2039,7 +2039,7 @@ test('POB_NOT_INSTALLED 预期前置态主进程/渲染端均豁免，pob-launch
   assert.equal(extractRuntimeErrorPayload({ moduleKey: 'pob', errorCode: 'POB_NOT_INSTALLED', message: notInstalledMsg }), null)
 
   // 反向守卫：真实 PoB 崩溃/超时/解析失败/网络故障绝不得被豁免
-  for (const code of ['ENGINE_UNAVAILABLE', 'ENGINE_TIMEOUT', 'XML_INVALID', 'NETWORK_ERROR', 'AI_REQUEST_FAILED', 'POB_SERVICE_UNAVAILABLE']) {
+  for (const code of ['ENGINE_UNAVAILABLE', 'ENGINE_TIMEOUT', 'XML_INVALID', 'NETWORK_ERROR', 'POB_SERVICE_UNAVAILABLE']) {
     assert.equal(shouldIgnoreRuntimeError({ errorCode: code, message: '真实 PoB 故障' }), false, `主进程不得豁免 ${code}`)
     assert.ok(extractRuntimeErrorPayload({ moduleKey: 'pob', errorCode: code, message: '真实 PoB 故障' }), `渲染端不得豁免 ${code}`)
   }
@@ -2509,4 +2509,128 @@ test('crafting-apply-manual-edit 预期业务校验（前缀已达上限 3 条�
   assert.equal(captured[1].moduleKey, 'item_craft')
   assert.equal(captured[1].errorCode, 'IPC_EXCEPTION')
   assert.equal(captured[1].stage, 'ipc:crafting-apply-manual-edit')
+})
+
+test('GAME_WINDOW_MINIMIZED 与 BYOK AI_REQUEST_FAILED 双端遥测豁免，真实异常继续上报', async (t) => {
+  const { AiExplainerService } = await import('../electron/modules/pobAdvisor/aiExplainer.js')
+  const { serializeAdvisorError } = await import('../electron/modules/pobAdvisor/runtime.js')
+
+  const tempRoot = await makeTempDir('poe-minimized-ai-telemetry-')
+  t.after(() => fsp.rm(tempRoot, { recursive: true, force: true }))
+
+  // 1) GAME_WINDOW_MINIMIZED 双端豁免
+  const minimizedMsg = '检测到游戏窗口已最小化或尺寸异常，请先还原《流放之路 1》并置于桌面可见状态'
+  assert.equal(shouldIgnoreRuntimeError({ errorCode: 'GAME_WINDOW_MINIMIZED', message: minimizedMsg }), true)
+  assert.equal(extractRuntimeErrorPayload({ moduleKey: 'ipc_main', errorCode: 'GAME_WINDOW_MINIMIZED', message: minimizedMsg }), null)
+
+  // 2) AI_REQUEST_FAILED（404 模型名错 / 403 地区限制 / fetch failed）双端豁免
+  for (const sampleMsg of [
+    '未找到模型「ollama」（HTTP 404），请填写服务商实际支持的模型名或本地 Ollama 已拉取的具体模型名（如 qwen2.5:7b，而非 ollama）',
+    '当前网络地区不受该 AI 服务商支持（HTTP 403），请切换支持当前地区的服务商（如 DeepSeek、本地 Ollama）或在设置中填写可用的中转 API Base URL',
+    '无法连接 AI 接口（fetch failed），请检查 API Base URL、网络或代理设置'
+  ]) {
+    assert.equal(shouldIgnoreRuntimeError({ errorCode: 'AI_REQUEST_FAILED', message: sampleMsg }), true)
+    assert.equal(extractRuntimeErrorPayload({ moduleKey: 'pob', errorCode: 'AI_REQUEST_FAILED', message: sampleMsg }), null)
+  }
+
+  // 3) 经由 installIpcErrorDiagnostics 验证 window-get-game-client-bounds 与 pob-advisor:ai-ask 链路
+  const captured = []
+  const fakeReporter = {
+    async recordRuntimeError(payload) {
+      captured.push(payload)
+      return { queued: true }
+    }
+  }
+  const handlers = new Map()
+  const fakeIpcMain = {
+    handle(channel, fn) {
+      handlers.set(channel, fn)
+    }
+  }
+  installIpcErrorDiagnostics(fakeIpcMain, () => fakeReporter)
+
+  let boundsBehavior = 'minimized'
+  fakeIpcMain.handle('window-get-game-client-bounds', async () => {
+    if (boundsBehavior === 'minimized') {
+      return { success: false, code: 'GAME_WINDOW_MINIMIZED', error: minimizedMsg }
+    }
+    return { success: false, code: 'DPI_PROBE_ERROR', error: '探测游戏窗口发生内部异常' }
+  })
+
+  const minRes = await handlers.get('window-get-game-client-bounds')({})
+  assert.equal(minRes.success, false)
+  assert.equal(minRes.code, 'GAME_WINDOW_MINIMIZED')
+  assert.equal(captured.length, 0, 'GAME_WINDOW_MINIMIZED 预期前置态不得触发运行期报错上报')
+
+  boundsBehavior = 'unexpected'
+  const failBoundsRes = await handlers.get('window-get-game-client-bounds')({})
+  assert.equal(failBoundsRes.success, false)
+  assert.equal(captured.length, 1, '非预期窗口探测失败仍须保留上报')
+  assert.equal(captured[0].errorCode, 'DPI_PROBE_ERROR')
+  assert.equal(captured[0].stage, 'ipc:window-get-game-client-bounds')
+
+  let nextFetchImpl = async () => ({
+    ok: false,
+    status: 404,
+    async text() {
+      return JSON.stringify({ error: { message: "model 'ollama' not found", type: 'not_found_error' } })
+    }
+  })
+  const explainer = new AiExplainerService({
+    userData: path.join(tempRoot, 'ai-ud'),
+    fetchImpl: (...args) => nextFetchImpl(...args)
+  })
+  await explainer.saveConfig({ enabled: true, baseUrl: 'http://127.0.0.1:11434/v1', model: 'ollama', apiKey: 'sk-local' })
+
+  let crashInternal = false
+  fakeIpcMain.handle('pob-advisor:ai-ask', async () => {
+    if (crashInternal) {
+      throw new TypeError("Cannot read properties of undefined (reading 'metrics')")
+    }
+    try {
+      const data = await explainer.ask({
+        session: { snapshot: { summary: { level: 90 }, metrics: {} }, diagnostics: { findings: [] } },
+        mode: 'summary'
+      })
+      return { success: true, data }
+    } catch (error) {
+      return { success: false, error: serializeAdvisorError(error) }
+    }
+  })
+
+  const aiScenarios = [
+    async () => ({
+      ok: false,
+      status: 404,
+      async text() {
+        return JSON.stringify({ error: { message: "model 'ollama' not found", type: 'not_found_error' } })
+      }
+    }),
+    async () => ({
+      ok: false,
+      status: 403,
+      async text() {
+        return JSON.stringify({ error: { code: 'unsupported_country_region_territory', message: 'Country, region, or territory not supported' } })
+      }
+    }),
+    async () => {
+      throw new TypeError('fetch failed')
+    }
+  ]
+
+  for (const impl of aiScenarios) {
+    nextFetchImpl = impl
+    const res = await handlers.get('pob-advisor:ai-ask')({})
+    assert.equal(res.success, false)
+    assert.equal(res.error.code, 'AI_REQUEST_FAILED')
+  }
+  assert.equal(captured.length, 1, 'BYOK AI_REQUEST_FAILED（404/403/fetch failed）不得触发运行期报错上报')
+
+  // 反向守卫：客户端自身未捕获 TypeError 仍须作为 IPC_EXCEPTION 上报
+  crashInternal = true
+  await assert.rejects(() => handlers.get('pob-advisor:ai-ask')({}), /Cannot read properties of undefined/)
+  assert.equal(captured.length, 2, '真实内部 TypeError 必须继续上报')
+  assert.equal(captured[1].moduleKey, 'pob')
+  assert.equal(captured[1].errorCode, 'IPC_EXCEPTION')
+  assert.equal(captured[1].stage, 'ipc:pob-advisor:ai-ask')
 })

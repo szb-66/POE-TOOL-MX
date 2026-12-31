@@ -167,6 +167,53 @@ export function buildAiSystemPrompt(facts = {}) {
   ].join('\n')
 }
 
+function formatAiNetworkError(error) {
+  const causeCode = String(error?.cause?.code || error?.code || '').trim().toUpperCase()
+  const causeMsg = String(error?.cause?.message || '').trim()
+  const rawMsg = String(error?.message || '').trim()
+  if (error?.name === 'TimeoutError' || /TIMEOUT/.test(causeCode)) {
+    return '连接 AI 接口超时，请检查网络连通性、代理设置或 API Base URL 是否可访问'
+  }
+  if (causeCode === 'ECONNREFUSED') {
+    return '无法连接 AI 接口（连接被拒绝），若使用本地 Ollama 等服务请确认服务已启动且端口正确'
+  }
+  if (causeCode === 'ENOTFOUND' || causeCode === 'EAI_AGAIN') {
+    return '无法连接 AI 接口（域名解析失败），请检查 API Base URL 拼写与网络/DNS 设置'
+  }
+  const detail = causeCode || causeMsg || rawMsg || '网络错误'
+  return `无法连接 AI 接口（${detail}），请检查 API Base URL、网络或代理设置`
+}
+
+function formatAiHttpError(status, errBody, model) {
+  const bodyText = String(errBody || '').trim()
+  let apiCode = ''
+  let apiMessage = ''
+  if (bodyText) {
+    try {
+      const parsed = JSON.parse(bodyText)
+      apiCode = String(parsed?.error?.code || parsed?.code || '').trim()
+      apiMessage = String(parsed?.error?.message || parsed?.message || '').trim()
+    } catch { /* 非 JSON 错误体直接走原文匹配 */ }
+  }
+  const combined = `${apiCode} ${apiMessage} ${bodyText}`
+  if (
+    status === 403
+    && (/unsupported_country_region_territory/i.test(combined) || /country,\s*region,\s*or\s*territory\s*not\s*supported/i.test(combined))
+  ) {
+    return '当前网络地区不受该 AI 服务商支持（HTTP 403），请切换支持当前地区的服务商（如 DeepSeek、本地 Ollama）或在设置中填写可用的中转 API Base URL'
+  }
+  if (
+    status === 404
+    && (/model_not_found/i.test(combined) || /model\s+['"]?[^'"]+['"]?\s+not\s+found/i.test(combined))
+  ) {
+    return `未找到模型「${model}」（HTTP 404），请填写服务商实际支持的模型名或本地 Ollama 已拉取的具体模型名（如 qwen2.5:7b，而非 ollama）`
+  }
+  if (status === 401) {
+    return 'AI 接口鉴权失败（HTTP 401），请检查 API Key 是否正确或已过期'
+  }
+  return `AI 接口返回 HTTP ${status}${bodyText ? `：${bodyText.slice(0, 200)}` : ''}`
+}
+
 export class AiExplainerService {
   constructor({ userData, fetchImpl = fetch }) {
     this.configFile = path.join(userData, CONFIG_FILENAME)
@@ -265,18 +312,26 @@ export class AiExplainerService {
         })
       })
     } catch (error) {
-      throw new PobAdvisorError(ADVISOR_ERROR_CODES.AI_REQUEST_FAILED, `无法连接 AI 接口：${error.message}`)
+      throw new PobAdvisorError(ADVISOR_ERROR_CODES.AI_REQUEST_FAILED, formatAiNetworkError(error))
     }
 
     if (!response.ok) {
       const errBody = await response.text().catch(() => '')
       throw new PobAdvisorError(
         ADVISOR_ERROR_CODES.AI_REQUEST_FAILED,
-        `AI 接口返回 HTTP ${response.status}${errBody ? `：${errBody.slice(0, 200)}` : ''}`
+        formatAiHttpError(response.status, errBody, model)
       )
     }
 
-    const payload = await response.json()
+    let payload
+    try {
+      payload = await response.json()
+    } catch {
+      throw new PobAdvisorError(
+        ADVISOR_ERROR_CODES.AI_REQUEST_FAILED,
+        'AI 接口返回了非 JSON 响应，请检查 API Base URL 是否指向兼容 OpenAI 的接口地址'
+      )
+    }
     const content = payload?.choices?.[0]?.message?.content
     if (!content) {
       throw new PobAdvisorError(ADVISOR_ERROR_CODES.AI_REQUEST_FAILED, 'AI 接口未返回有效内容')

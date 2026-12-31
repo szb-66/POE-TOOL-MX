@@ -18,7 +18,7 @@
               <el-input v-model="form.baseUrl" placeholder="https://api.openai.com/v1" />
             </el-form-item>
             <el-form-item label="Model 名称">
-              <el-input v-model="form.model" placeholder="gpt-4o-mini / deepseek-chat" />
+              <el-input v-model="form.model" placeholder="gpt-4o-mini / deepseek-chat / qwen2.5:7b" />
             </el-form-item>
             <el-form-item :label="store.status.aiConfig.hasApiKey ? 'API Key（已加密保存，留空则保持不变）' : 'API Key'">
               <el-input v-model="form.apiKey" type="password" show-password placeholder="sk-..." />

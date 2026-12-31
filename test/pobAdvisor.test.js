@@ -2544,6 +2544,93 @@ test('aiExplainer prompt and cached session restoration enforce level 100 and at
   }
 })
 
+test('AiExplainerService formats user-friendly messages for 404 model, 403 region, 401 auth, network failures, and non-JSON', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'poe-advisor-ai-errors-'))
+  try {
+    let nextImpl = null
+    const explainer = new AiExplainerService({
+      userData: tmpDir,
+      fetchImpl: (...args) => nextImpl(...args)
+    })
+    await explainer.saveConfig({ enabled: true, baseUrl: 'http://127.0.0.1:11434/v1', model: 'ollama', apiKey: 'sk-test' })
+    const session = { snapshot: { summary: { level: 92 }, metrics: {} }, diagnostics: { findings: [] } }
+
+    nextImpl = async () => ({
+      ok: false,
+      status: 404,
+      async text() {
+        return JSON.stringify({ error: { message: "model 'ollama' not found", type: 'not_found_error' } })
+      }
+    })
+    await assert.rejects(
+      () => explainer.ask({ session }),
+      err => err?.code === 'AI_REQUEST_FAILED' && /未找到模型「ollama」（HTTP 404）/.test(err.message) && /而非 ollama/.test(err.message)
+    )
+
+    nextImpl = async () => ({
+      ok: false,
+      status: 403,
+      async text() {
+        return JSON.stringify({ error: { code: 'unsupported_country_region_territory', message: 'Country, region, or territory not supported' } })
+      }
+    })
+    await assert.rejects(
+      () => explainer.ask({ session }),
+      err => err?.code === 'AI_REQUEST_FAILED' && /当前网络地区不受该 AI 服务商支持（HTTP 403）/.test(err.message)
+    )
+
+    nextImpl = async () => ({
+      ok: false,
+      status: 401,
+      async text() {
+        return JSON.stringify({ error: { message: 'Incorrect API key provided' } })
+      }
+    })
+    await assert.rejects(
+      () => explainer.ask({ session }),
+      err => err?.code === 'AI_REQUEST_FAILED' && /AI 接口鉴权失败（HTTP 401）/.test(err.message)
+    )
+
+    nextImpl = async () => {
+      throw Object.assign(new TypeError('fetch failed'), { cause: Object.assign(new Error('connect ECONNREFUSED'), { code: 'ECONNREFUSED' }) })
+    }
+    await assert.rejects(
+      () => explainer.ask({ session }),
+      err => err?.code === 'AI_REQUEST_FAILED' && /连接被拒绝/.test(err.message) && /本地 Ollama/.test(err.message)
+    )
+
+    nextImpl = async () => {
+      throw new DOMException('The operation was aborted due to timeout', 'TimeoutError')
+    }
+    await assert.rejects(
+      () => explainer.ask({ session }),
+      err => err?.code === 'AI_REQUEST_FAILED' && /连接 AI 接口超时/.test(err.message)
+    )
+
+    nextImpl = async () => {
+      throw new TypeError('fetch failed')
+    }
+    await assert.rejects(
+      () => explainer.ask({ session }),
+      err => err?.code === 'AI_REQUEST_FAILED' && /无法连接 AI 接口（fetch failed）/.test(err.message) && /请检查 API Base URL/.test(err.message)
+    )
+
+    nextImpl = async () => ({
+      ok: true,
+      status: 200,
+      async json() {
+        throw new SyntaxError('Unexpected token < in JSON')
+      }
+    })
+    await assert.rejects(
+      () => explainer.ask({ session }),
+      err => err?.code === 'AI_REQUEST_FAILED' && /非 JSON 响应/.test(err.message)
+    )
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true })
+  }
+})
+
 test('removed Awakened support gems are completely filtered across optimizers, referenceDiff, cache restore, Top 3, and AI prompt', async () => {
   // 1. Name & card detectors
   assert.equal(isAwakenedGemName('Awakened Minion Damage Support'), true)
