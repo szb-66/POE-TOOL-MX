@@ -141,6 +141,36 @@ export function resolveTrackedItemBaseValuation(event = {}, { catalog = null, en
   }
 }
 
+function selectLeague(adapter, league) {
+  if (league !== adapter.league) {
+    adapter.catalog = null
+    adapter.lastError = ''
+    adapter.refreshing = false
+    adapter.league = league
+  }
+}
+
+// 仅在一次同步汇总或查询内复用。下一批重新读取本地报价、过期空项和翻译版本。
+function createBatchDecorator(adapter) {
+  const { catalog, crowdsourcedPriceProvider: crowd, serverId } = adapter
+  const realm = crowd?.realm === 'international' ? 'international' : 'cn'
+  const context = {
+    catalog: attachCrowdsourcedToCatalog(
+      catalog,
+      realm === serverId ? crowd : null,
+      adapter.league || catalog?.league || ''
+    ),
+    enToZhMap: adapter.getEnToZhMap?.() || null
+  }
+  return (event = {}) => {
+    const valuation = resolveTrackedItemBaseValuation(event, context)
+    if (serverId === 'cn' && !valuation.unitChaos && !valuation.unpricedReason) {
+      valuation.unpricedReason = '国服价格库暂无报价，可手动设置单价'
+    }
+    return { ...event, ...valuation }
+  }
+}
+
 /**
  * 国际服价格适配器：直接复用 poe.ninja 行情提供器与共享缓存。
  */
@@ -198,11 +228,12 @@ export class InternationalPoeNinjaPriceAdapter {
   async loadCached(league = '') {
     const targetLeague = String(league || this.league || '').trim()
     if (!targetLeague || !this.priceProvider) return null
-    this.league = targetLeague
+    selectLeague(this, targetLeague)
     const [cached] = await Promise.all([
       this.priceProvider.loadCachedCatalog(targetLeague).catch(() => null),
       this.crowdsourcedPriceProvider?.ensureDiskLoaded?.().catch(() => null)
     ])
+    if (this.league !== targetLeague) return null
     if (cached) {
       this.catalog = cached
       this.lastError = ''
@@ -218,7 +249,7 @@ export class InternationalPoeNinjaPriceAdapter {
     if (!this.priceProvider) {
       throw new Error('国际服行情服务未初始化')
     }
-    this.league = targetLeague
+    selectLeague(this, targetLeague)
     this.refreshing = true
     this.lastError = ''
     try {
@@ -226,13 +257,13 @@ export class InternationalPoeNinjaPriceAdapter {
         this.priceProvider.fetchLeaguePrices({ league: targetLeague, force }),
         this.crowdsourcedPriceProvider?.fetchSnapshot?.({ force: Boolean(force) }).catch(() => null)
       ])
-      this.catalog = catalog
+      if (this.league === targetLeague) this.catalog = catalog
       return this.getStatus()
     } catch (error) {
-      this.lastError = String(error?.message || '拉取 poe.ninja 行情失败')
+      if (this.league === targetLeague) this.lastError = String(error?.message || '拉取 poe.ninja 行情失败')
       throw error
     } finally {
-      this.refreshing = false
+      if (this.league === targetLeague) this.refreshing = false
     }
   }
 
@@ -267,17 +298,12 @@ export class InternationalPoeNinjaPriceAdapter {
     }
   }
 
+  createEventDecorator() {
+    return createBatchDecorator(this)
+  }
+
   decorateEvent(event = {}) {
-    const effectiveCatalog = attachCrowdsourcedToCatalog(
-      this.catalog,
-      this.crowdsourcedPriceProvider,
-      this.league || this.catalog?.league || ''
-    )
-    const valuation = resolveTrackedItemBaseValuation(event, {
-      catalog: effectiveCatalog,
-      enToZhMap: this.getEnToZhMap()
-    })
-    return { ...event, ...valuation }
+    return this.createEventDecorator()(event)
   }
 }
 
@@ -347,11 +373,12 @@ export class CnPriceDbAdapter {
   async loadCached(league = '') {
     const targetLeague = await this._resolveTargetLeague(league)
     if (!this.priceProvider) return null
-    if (targetLeague) this.league = targetLeague
+    selectLeague(this, targetLeague)
     const [cached] = await Promise.all([
       this.priceProvider.loadCachedCatalog(targetLeague).catch(() => null),
       this.crowdsourcedPriceProvider?.ensureDiskLoaded?.().catch(() => null)
     ])
+    if (this.league !== targetLeague) return null
     if (cached) {
       this.catalog = cached
       this.lastError = ''
@@ -364,7 +391,7 @@ export class CnPriceDbAdapter {
     if (!this.priceProvider) {
       throw new Error('国服价格库服务未初始化')
     }
-    if (targetLeague) this.league = targetLeague
+    selectLeague(this, targetLeague)
     this.refreshing = true
     this.lastError = ''
     try {
@@ -372,13 +399,13 @@ export class CnPriceDbAdapter {
         this.priceProvider.fetchLeaguePrices({ league: targetLeague, force }),
         this.crowdsourcedPriceProvider?.fetchSnapshot?.({ force: Boolean(force) }).catch(() => null)
       ])
-      this.catalog = catalog
+      if (this.league === targetLeague) this.catalog = catalog
       return this.getStatus()
     } catch (error) {
-      this.lastError = String(error?.message || '拉取国服价格库行情失败')
+      if (this.league === targetLeague) this.lastError = String(error?.message || '拉取国服价格库行情失败')
       throw error
     } finally {
-      this.refreshing = false
+      if (this.league === targetLeague) this.refreshing = false
     }
   }
 
@@ -397,21 +424,12 @@ export class CnPriceDbAdapter {
     return merged
   }
 
+  createEventDecorator() {
+    return createBatchDecorator(this)
+  }
+
   decorateEvent(event = {}) {
-    const effectiveCatalog = attachCrowdsourcedToCatalog(
-      this.catalog,
-      this.crowdsourcedPriceProvider,
-      this.league || this.catalog?.league || ''
-    )
-    const valuation = resolveTrackedItemBaseValuation(event, {
-      catalog: effectiveCatalog,
-      enToZhMap: null
-    })
-    return {
-      ...event,
-      ...valuation,
-      unpricedReason: valuation.unitChaos > 0 ? '' : (valuation.unpricedReason || '国服价格库暂无报价，可手动设置单价')
-    }
+    return this.createEventDecorator()(event)
   }
 }
 

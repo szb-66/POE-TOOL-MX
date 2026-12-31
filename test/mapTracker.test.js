@@ -848,3 +848,101 @@ test('Item 708 Slice A: mapTracker 双服 Adapter 注入 crowdsourcedPriceProvid
   })
   assert.equal(intlEv.unitChaos, 14000)
 })
+
+test('刷图看板、入库发布与历史查询每批只合并一次行情，下一批立即使用新报价', async (t) => {
+  let now = Date.parse('2026-12-31T10:00:59Z')
+  const league = 'S31赛季'
+  const crowd = new CrowdsourcedPriceProvider({ now: () => now })
+  const reads = t.mock.method(crowd, 'getCachedLeagueItemsSync')
+  const adapter = new CnPriceDbAdapter({ crowdsourcedPriceProvider: crowd })
+  adapter.league = league
+  const run = { id: 'map', startedAt: new Date(now - 100000).toISOString(), endedAt: new Date(now).toISOString() }
+  const service = new MapTrackerService({
+    now: () => now,
+    priceAdapter: adapter,
+    repository: {
+      saveStashEvent: async event => event,
+      all: async () => ({ runs: [run], errors: [] }),
+      getStashEventsForRuns: async () => ({ events: service.stashEvents, errors: [] })
+    }
+  })
+  service.settings.enabled = true
+  service.machine = { lastSettledRun: run }
+  service.dashboardRuns = [run]
+  service.snapshot()
+  assert.equal(reads.mock.callCount(), 0)
+  const quote = chaosValue => crowd.mergeLocalObservation(league, {
+    itemKey: 'unid:sublime-vision', kind: 'unidentified_unique', category: 'unique', chaosValue
+  })
+  quote(10)
+  service.stashEvents = Array.from({ length: 30 }, (_, i) => ({
+    id: String(i), runId: run.id, recordedAt: run.endedAt, quantity: 1,
+    name: '崇高愿景', baseType: '三相珠宝', rarity: 'Unique', isUnidentified: true
+  }))
+  service.invalidateSummary()
+  assert.equal(service.snapshot().summary.todayGrossChaos, 300)
+  service.snapshot()
+  assert.equal(reads.mock.callCount(), 1)
+  now += 2000
+  quote(11)
+  assert.equal(service.snapshot().summary.todayGrossChaos, 330)
+  assert.equal(reads.mock.callCount(), 2)
+  quote(12)
+  await service.recordStashedItem({ name: 'Chaos Orb', quantity: 2 }, 'extra')
+  assert.equal(service.snapshot().summary.todayGrossChaos, 362)
+  assert.equal(reads.mock.callCount(), 3)
+  quote(13)
+  assert.equal((await service.query()).summary.grossChaos, 392)
+  assert.equal(reads.mock.callCount(), 4)
+})
+
+test('双服估值批内保持一致，跨批处理报价过期、切服误配和切赛季缓存未命中', async () => {
+  for (const Adapter of [CnPriceDbAdapter, InternationalPoeNinjaPriceAdapter]) {
+    let now = 10000
+    const adapter = new Adapter({ priceProvider: { loadCachedCatalog: async () => null } })
+    const crowd = new CrowdsourcedPriceProvider({ realm: adapter.serverId, now: () => now, localOverlayTtlMs: 100 })
+    const item = { name: 'Sublime Vision', baseType: 'Prismatic Jewel', rarity: 'Unique', isUnidentified: true }
+    const quote = chaosValue => crowd.mergeLocalObservation('A', {
+      itemKey: 'unid:sublime-vision', kind: 'unidentified_unique', category: 'unique', chaosValue
+    })
+    adapter.league = 'A'
+    adapter.crowdsourcedPriceProvider = crowd
+    quote(10)
+    const decorate = adapter.createEventDecorator()
+    assert.equal(decorate(item).unitChaos, 10)
+    quote(20)
+    assert.equal(decorate(item).unitChaos, 10)
+    assert.equal(adapter.decorateEvent(item).unitChaos, 20)
+    const other = new (Adapter === CnPriceDbAdapter ? InternationalPoeNinjaPriceAdapter : CnPriceDbAdapter)({
+      crowdsourcedPriceProvider: crowd
+    })
+    other.league = 'A'
+    assert.equal(other.decorateEvent(item).unitChaos, 0)
+    now += 100
+    assert.equal(adapter.decorateEvent(item).unitChaos, 0)
+    assert.equal(adapter.decorateEvent({ name: 'Chaos Orb' }).unitChaos, 1)
+    quote(30)
+    adapter.catalog = { league: 'A', provider: adapter.provider, chaosPerDivine: 150, crowdsourcedByKey: crowd.getCachedLeagueItemsSync('A').itemsByKey }
+    await adapter.loadCached('B')
+    assert.equal(adapter.getStatus().chaosPerDivine, 0)
+    assert.equal(adapter.decorateEvent(item).unitChaos, 0)
+  }
+})
+
+test('上个赛季的异步行情晚到时不能覆盖当前赛季', async () => {
+  for (const Adapter of [CnPriceDbAdapter, InternationalPoeNinjaPriceAdapter]) {
+    let finish
+    const adapter = new Adapter({
+      priceProvider: {
+        fetchLeaguePrices: () => new Promise(resolve => { finish = resolve }),
+        loadCachedCatalog: async league => ({ league, chaosPerDivine: 120 })
+      }
+    })
+    const pending = adapter.refreshPrices({ league: 'A' })
+    await adapter.loadCached('B')
+    finish({ league: 'A', chaosPerDivine: 200 })
+    await pending
+    assert.equal(adapter.getStatus().league, 'B')
+    assert.equal(adapter.getStatus().chaosPerDivine, 120)
+  }
+})

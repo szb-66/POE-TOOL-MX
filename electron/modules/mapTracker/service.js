@@ -91,6 +91,11 @@ function activeRunStructuralKey(run) {
   ])
 }
 
+function batchDecorator(adapter, events) {
+  if (events.length && adapter.createEventDecorator) return adapter.createEventDecorator()
+  return (event) => adapter.decorateEvent(event)
+}
+
 export class MapTrackerService {
   constructor({
     repository,
@@ -425,7 +430,7 @@ export class MapTrackerService {
       return this.cachedSummary
     }
 
-    const decoratedEvents = this.stashEvents.map((event) => this.priceAdapter.decorateEvent(event))
+    const decoratedEvents = this.stashEvents.map(batchDecorator(this.priceAdapter, this.stashEvents))
     const summary = buildDashboardSummary({
       runs: this.dashboardRuns,
       activeRun: active,
@@ -891,8 +896,9 @@ export class MapTrackerService {
       chaosPerDivine
     }
     const byRun = new Map()
+    const decorate = batchDecorator(this.priceAdapter, events)
     for (const raw of events) {
-      const decorated = this.priceAdapter.decorateEvent(raw)
+      const decorated = decorate(raw)
       const resolved = resolveTrackedLootEntry(decorated, resolveOptions)
       if (!resolved.runId) continue
       let list = byRun.get(resolved.runId)
