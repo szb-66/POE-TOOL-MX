@@ -13,10 +13,21 @@ import {
   summarize
 } from './sessionState.js'
 
+const ELDRITCH_COMPATIBLE_INFLUENCES = new Set(['searing-exarch', 'eater-of-worlds'])
+
+function hasIncompatibleEldritchInfluence(influences = []) {
+  return (Array.isArray(influences) ? influences : []).some(
+    (entry) => Boolean(entry) && !ELDRITCH_COMPATIBLE_INFLUENCES.has(String(entry))
+  )
+}
+
 function eldritchCommonUnavailableReason(session, base) {
   if (!['Helmet', 'Gloves', 'Boots', 'BodyArmour'].includes(base.itemClass)) return '古灵通货只能用于头盔、手套、鞋子或身体护甲'
   if (session.state.corrupted) return '已腐化物品不能使用古灵通货'
-  if (session.state.influences.length || session.variant.influences?.length) return '塑界、裂界或征服者势力物品不能使用古灵通货'
+  if (session.state.mirrored) return '镜像物品不能使用古灵通货'
+  if (hasIncompatibleEldritchInfluence(session.state.influences) || hasIncompatibleEldritchInfluence(session.variant?.influences)) {
+    return '塑界、裂界或征服者势力物品不能使用古灵通货'
+  }
   if (session.variant?.kind === 'synthesized') return '追忆（综合）底材不能使用古灵通货'
   return ''
 }

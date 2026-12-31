@@ -78,7 +78,8 @@ export function influenceExaltedUnavailableReason(dataset, session, influence) {
   if (session.state.split) return '已分裂物品不能添加势力'
   if (session.state.rarity !== 'rare') return '势力崇高石只能用于稀有物品'
   if (itemInfluences(session).length || session.variant.kind === 'influenced') return '已有势力的物品不能再次使用势力崇高石'
-  if (session.variant.kind === 'fractured') return '破裂物品不能添加势力'
+  const hasFracturedAffix = [...(session.state.prefixes ?? []), ...(session.state.suffixes ?? [])].some((entry) => entry.fractured)
+  if (session.variant.kind === 'fractured' || hasFracturedAffix) return '破裂物品不能添加势力'
   if (session.variant.kind === 'synthesized') return '综合物品不能添加势力'
   if (session.variant.kind === 'eldritch' || session.state.eldritchImplicits?.exarch || session.state.eldritchImplicits?.eater) return '带异界固定词缀的物品不能添加势力'
   const base = findBaseById(dataset, session.baseId)
@@ -345,7 +346,14 @@ export function awakenersOrbUnavailableReason(dataset, receiver, donor) {
   if (receiverBase.itemClass !== donorBase.itemClass) return '供体与受体必须属于相同装备类型'
   if (receiver.state.corrupted || donor.state.corrupted) return '已腐化装备不能使用觉醒者之石'
   if (receiver.state.split || donor.state.split) return '已分裂装备不能使用觉醒者之石'
-  if (['fractured', 'synthesized', 'eldritch'].includes(receiver.variant.kind) || ['fractured', 'synthesized', 'eldritch'].includes(donor.variant.kind)) return '破裂、综合或异界底材不能用于觉醒者之石'
+  const receiverHasFractured = [...(receiver.state.prefixes ?? []), ...(receiver.state.suffixes ?? [])].some((entry) => entry.fractured)
+  const donorHasFractured = [...(donor.state.prefixes ?? []), ...(donor.state.suffixes ?? [])].some((entry) => entry.fractured)
+  if (
+    ['fractured', 'synthesized', 'eldritch'].includes(receiver.variant.kind)
+    || ['fractured', 'synthesized', 'eldritch'].includes(donor.variant.kind)
+    || receiverHasFractured
+    || donorHasFractured
+  ) return '破裂、综合或异界底材不能用于觉醒者之石'
   const receiverInfluences = itemInfluences(receiver)
   const donorInfluences = itemInfluences(donor)
   if (receiverInfluences.length !== 1 || donorInfluences.length !== 1) return '供体与受体必须各自恰好具有一种势力'

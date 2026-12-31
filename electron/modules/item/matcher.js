@@ -191,12 +191,19 @@ export function matchEldritchImplicits(itemInfo, targets = [], { naturalBaseImpl
   const implicitList = Array.isArray(itemInfo?.implicitMods)
     ? itemInfo.implicitMods.map(cleanEffectText)
     : []
-  for (const naturalText of naturalBaseImplicitTexts) {
-    const patternText = naturalImplicitPattern(naturalText)
-    if (!patternText) continue
-    const pattern = effectPatternRegex(patternText)
-    const index = candidates.findIndex((candidate) => pattern.test(candidate))
-    if (index >= 0) candidates.splice(index, 1)
+  const hasEldritchInfluence = Array.isArray(itemInfo?.influences)
+    && itemInfo.influences.some((inf) => inf === 'searing-exarch' || inf === 'eater-of-worlds')
+  const hasEldritchStructuredImplicit = structuredMods.some(
+    (modifier) => modifier.sourceSubtype === 'searing-exarch' || modifier.sourceSubtype === 'eater-of-worlds'
+  )
+  if (!hasEldritchInfluence && !hasEldritchStructuredImplicit) {
+    for (const naturalText of naturalBaseImplicitTexts) {
+      const patternText = naturalImplicitPattern(naturalText)
+      if (!patternText) continue
+      const pattern = effectPatternRegex(patternText)
+      const index = candidates.findIndex((candidate) => pattern.test(candidate))
+      if (index >= 0) candidates.splice(index, 1)
+    }
   }
   for (const condition of conditions) {
     const patterns = condition.kind === 'catalog' || condition.effectPattern || condition.canonicalKey || condition.familyId

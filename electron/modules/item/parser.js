@@ -430,15 +430,22 @@ export function parseItemInfo(clipboardText) {
     ...CLASSIC_INFLUENCE_LABELS,
     '塑者之物': 'shaper',
     '尊師之物': 'elder',
+    '聖戰者物品': 'crusader',
     '聖戰軍王物品': 'crusader',
     '救贖者物品': 'redeemer',
     '狩獵者物品': 'hunter',
+    '督軍物品': 'warlord',
     '總督軍物品': 'warlord',
     '忆境物品': 'synthesised',
+    '憶境物品': 'synthesised',
+    '追忆之物': 'synthesised',
     '追憶之物': 'synthesised',
     '焚界者物品': 'searing-exarch',
+    '灼烙总督物品': 'searing-exarch',
+    '灼烙總督物品': 'searing-exarch',
     '卓烙總督物品': 'searing-exarch',
     '灭界者物品': 'eater-of-worlds',
+    '滅界者物品': 'eater-of-worlds',
     '吞噬天地物品': 'eater-of-worlds'
   }
   const parseNumber = (value) => Number(String(value || '').replace(/[+,％%]/g, ''))

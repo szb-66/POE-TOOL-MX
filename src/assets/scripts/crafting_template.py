@@ -1892,6 +1892,22 @@ def fail_eldritch_crafting(reason, code="ELDRITCH_CRAFTING_FAILED", skippable=Fa
     return False
 
 
+ELDRITCH_COMPATIBLE_INFLUENCES = frozenset({"searing-exarch", "eater-of-worlds"})
+ELDRITCH_SUPPORTED_CATEGORIES = frozenset({"头部", "頭部", "头盔", "頭盔", "手套", "鞋子", "靴子", "胸甲", "身体护甲", "身體護甲"})
+
+
+def _incompatible_eldritch_influences(influences):
+    if not influences:
+        return []
+    values = [influences] if isinstance(influences, str) else influences
+    incompatible = []
+    for entry in values:
+        normalized = str(entry or "").strip().lower()
+        if normalized and normalized not in ELDRITCH_COMPATIBLE_INFLUENCES:
+            incompatible.append(normalized)
+    return incompatible
+
+
 def craft_eldritch_implicits(initial_result=None):
     eldritch_cfg = crafting_options.get("eldritch", {})
     if not eldritch_cfg.get("enabled"):
@@ -1910,9 +1926,9 @@ def craft_eldritch_implicits(initial_result=None):
             return fail_eldritch_crafting("已腐化物品不能使用古灵直接通货", "ELDRITCH_CORRUPTED", skippable=True)
         if result.get("isMirrored") or result.get("isUnmodifiable"):
             return fail_eldritch_crafting("不可改变或镜像物品不能进行古灵制作", "ELDRITCH_UNMODIFIABLE", skippable=True)
-        if category not in {"头部", "头盔", "手套", "鞋子", "靴子", "胸甲", "身体护甲"}:
+        if category not in ELDRITCH_SUPPORTED_CATEGORIES:
             return fail_eldritch_crafting("古灵直接通货只能用于头盔、手套、鞋子或胸甲", "ELDRITCH_UNSUPPORTED_BASE", skippable=True)
-        if result.get("influences"):
+        if _incompatible_eldritch_influences(result.get("influences")):
             return fail_eldritch_crafting("势力或忆境物品不能使用古灵直接通货", "ELDRITCH_INFLUENCED", skippable=True)
 
         if check_initial and result.get("eldritchImplicitMatch"):

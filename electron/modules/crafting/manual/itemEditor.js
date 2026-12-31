@@ -548,7 +548,10 @@ export function executeManualEdit(dataset, inputSession, editOp) {
       if (editOp.clear || (!editOp.familyId && !editOp.tierId)) {
         state.eldritchImplicits[source] = null
         if (!state.eldritchImplicits.exarch && !state.eldritchImplicits.eater && session.variant.kind === 'eldritch') {
-          session.variant = normalizeVariant({ kind: 'normal' })
+          const remainingFractured = [...state.prefixes, ...state.suffixes].find((entry) => entry.fractured)
+          session.variant = remainingFractured && (!base.allowedVariants || base.allowedVariants.includes('fractured'))
+            ? normalizeVariant({ kind: 'fractured', fracturedTierId: remainingFractured.tierId })
+            : normalizeVariant({ kind: 'normal' })
         }
         actionName = '清除古灵隐式'
         summary = `自由编辑：清除${ELDRITCH_SOURCE_LABELS[source]}隐式`
