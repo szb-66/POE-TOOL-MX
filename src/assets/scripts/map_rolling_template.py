@@ -804,6 +804,13 @@ def evaluate_currency_clipboard(currency, clipboard_text):
 def currency_expected_label(currency):
     return _common_currency_expected_label(currency, globals().get("currency_expected_names", {}), CURRENCY_NAMES)
 
+_CONFIGURABLE_PREFLIGHT_FAILURE_CODES = (
+    "CONFIGURATION_MISSING",
+    "CURRENCY_NOT_FOUND",
+    "CURRENCY_TYPE_MISMATCH",
+)
+
+
 def fail_currency_preflight(currency, reason, actual="未检测到物品", failure_code="CONFIGURATION_MISSING"):
     global is_running, fatal_error_reason
     expected = currency_expected_label(currency)
@@ -820,10 +827,12 @@ def fail_currency_preflight(currency, reason, actual="未检测到物品", failu
         "expected": expected,
         "actual": actual,
         "position": {"x": int(pos.get("x", 0)), "y": int(pos.get("y", 0))},
+        "code": failure_code,
         "failureCode": failure_code,
-        "configurationIssueId": f"currency.{currency}",
         "reason": reason
     }
+    if failure_code in _CONFIGURABLE_PREFLIGHT_FAILURE_CODES:
+        payload["configurationIssueId"] = f"currency.{currency}"
     print("EVENT " + json.dumps(payload, ensure_ascii=False), flush=True)
     print(f"[停止] {reason}")
     play_error_sound()
@@ -906,6 +915,7 @@ def preflight_required_currencies():
             before_text = str(pyperclip.paste() or "")
         except Exception:
             before_text = ""
+        globals()["_last_clipboard_failure_info"] = None
         if is_conditional:
             _prev_expected = globals().get("_clipboard_copy_expected_non_empty", True)
             globals()["_clipboard_copy_expected_non_empty"] = False
@@ -944,6 +954,7 @@ def preflight_required_currencies():
                             before_text = str(pyperclip.paste() or "")
                         except Exception:
                             before_text = ""
+                        globals()["_last_clipboard_failure_info"] = None
                         _prev_min_timeout = globals().get("_clipboard_copy_min_timeout_seconds")
                         _prev_had_retry = globals().get("_clipboard_copy_had_retry", False)
                         globals()["_clipboard_copy_min_timeout_seconds"] = 0.24
@@ -960,6 +971,22 @@ def preflight_required_currencies():
         if not is_running:
             return False
         if not clipboard_text:
+            copy_fail = globals().get("_last_clipboard_failure_info")
+            copy_fail_reason = str(copy_fail.get("reason") or "") if isinstance(copy_fail, dict) else ""
+            if copy_fail_reason == "clipboard-locked":
+                return fail_currency_preflight(
+                    currency,
+                    f"系统剪贴板持续被其他软件占用，无法验证{expected}位置，请暂时关闭剪贴板同步/历史工具后重试",
+                    actual="剪贴板被占用",
+                    failure_code="CLIPBOARD_LOCKED",
+                )
+            if copy_fail_reason == "clipboard-empty":
+                return fail_currency_preflight(
+                    currency,
+                    f"验证{expected}位置时剪贴板写入为空，请确认游戏未卡顿或关闭剪贴板监控工具后重试",
+                    actual="剪贴板为空",
+                    failure_code="CLIPBOARD_COPY_FAILED",
+                )
             if is_conditional:
                 _record_conditional_unavailable(
                     currency,
@@ -968,7 +995,11 @@ def preflight_required_currencies():
                     mark_depleted=True,
                 )
                 continue
-            return fail_currency_preflight(currency, f"无法复制{expected}位置的物品信息", failure_code="CURRENCY_NOT_FOUND")
+            return fail_currency_preflight(
+                currency,
+                f"{expected}位置未检测到物品（可能已用完或未切到通货仓库页）",
+                failure_code="CURRENCY_NOT_FOUND",
+            )
         try:
             sequence_after = GetClipboardSequenceNumber()
         except Exception:

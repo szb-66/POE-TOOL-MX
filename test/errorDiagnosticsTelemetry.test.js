@@ -1915,3 +1915,110 @@ test('PoB 导入遥测边界：用户输入校验与 PoE2 构筑豁免上报，�
   assert.equal(captured.length, 4, 'pathofexile.com 网关 HTML 404 必须保持 XML_INVALID 上报')
   assert.equal(captured[3].errorCode, 'XML_INVALID')
 })
+
+test('Item 742：做装/洗图正常业务停机码与通货空槽前置码主进程/渲染端均豁免，真实剪贴板锁死与运行期故障保留上报', async () => {
+  const expectedBusinessStopCodes = [
+    'CURRENCY_DEPLETED',
+    'CURRENCY_NOT_FOUND',
+    'CURRENCY_TYPE_MISMATCH',
+    'ESSENCE_NOT_FOUND',
+    'ESSENCE_TYPE_MISMATCH',
+    'CONFIGURATION_MISSING',
+    'AFFIX_ITEM_LEVEL_INSUFFICIENT',
+    'ITEM_LEGENDARY',
+    'ITEM_CORRUPTED',
+    'ITEM_UNMODIFIABLE',
+    'ITEM_UNIDENTIFIED',
+    'FRACTURED_ITEM_PREPARATION_UNSUPPORTED',
+    'ELDRITCH_UNSUPPORTED_RARITY',
+    'ELDRITCH_CORRUPTED',
+    'ELDRITCH_UNMODIFIABLE',
+    'ELDRITCH_UNSUPPORTED_BASE',
+    'ELDRITCH_INFLUENCED',
+    'BATCH_EMPTY',
+    'BATCH_CONFIG_INVALID',
+    'MAP_SELECTION_COUNT_INVALID',
+    'MAP_NOT_FOUND_IN_INVENTORY'
+  ]
+
+  for (const code of expectedBusinessStopCodes) {
+    assert.equal(
+      shouldIgnoreRuntimeError({ errorCode: code, message: '正常业务停机或前置拦截' }),
+      true,
+      `主进程应豁免正常业务停机/前置码: ${code}`
+    )
+    assert.equal(
+      extractRuntimeErrorPayload({ moduleKey: 'item_craft', errorCode: code, message: '正常业务停机或前置拦截' }),
+      null,
+      `渲染进程应豁免正常业务停机/前置码: ${code}`
+    )
+  }
+
+  // 反向守卫：真实剪贴板锁死/写入为空/不可用、读取失败、OCR 失败、进程启动失败等绝不能被误吞
+  const realFaultCodes = [
+    'CLIPBOARD_LOCKED',
+    'CLIPBOARD_COPY_FAILED',
+    'CLIPBOARD_UNAVAILABLE',
+    'ITEM_READ_FAILED',
+    'MAP_REREAD_FAILED',
+    'ACTION_RETRY_LIMIT_EXCEEDED',
+    'CRAFT_ITEM_UNCHANGED',
+    'OCR_FAILED',
+    'PROCESS_START_FAILED',
+    'SCRIPT_ERROR',
+    'PYTHON_RUNTIME_MISSING'
+  ]
+
+  for (const code of realFaultCodes) {
+    assert.equal(
+      shouldIgnoreRuntimeError({ errorCode: code, message: '真实运行期故障' }),
+      false,
+      `主进程绝不得误吞真实故障码: ${code}`
+    )
+    assert.ok(
+      extractRuntimeErrorPayload({ moduleKey: 'item_craft', errorCode: code, message: '真实运行期故障' }),
+      `渲染进程绝不得误吞真实故障码: ${code}`
+    )
+  }
+
+  const reporter = new ErrorDiagnosticsReporter({
+    appVersion: '2.13.1',
+    runtimeMode: 'packaged',
+    getServerMode: () => 'cn',
+    debounceMs: 60_000
+  })
+
+  try {
+    const depletedRes = await reporter.recordRuntimeError({
+      moduleKey: 'item_craft',
+      errorCode: 'CURRENCY_DEPLETED',
+      message: '改造石已用完，已自动停止制作',
+      stage: 'crafting-runtime-stopped'
+    })
+    assert.equal(depletedRes.queued, false)
+    assert.equal(depletedRes.reason, 'ignored')
+
+    const emptySlotRes = await reporter.recordRuntimeError({
+      moduleKey: 'item_craft',
+      errorCode: 'CURRENCY_NOT_FOUND',
+      message: '改造石位置未检测到物品（可能已用完或未切到通货仓库页）',
+      stage: 'ipc:generate-and-execute-script'
+    })
+    assert.equal(emptySlotRes.queued, false)
+    assert.equal(emptySlotRes.reason, 'ignored')
+
+    const lockedRes = await reporter.recordRuntimeError({
+      moduleKey: 'item_craft',
+      errorCode: 'CLIPBOARD_LOCKED',
+      message: '系统剪贴板持续被其他软件占用，无法验证改造石位置，请暂时关闭剪贴板同步/历史工具后重试',
+      stage: 'currency-preflight-failed'
+    })
+    assert.equal(lockedRes.queued, true)
+    assert.equal(reporter.runtimeErrorPending.size, 1)
+    const [entry] = [...reporter.runtimeErrorPending.values()]
+    assert.equal(entry.item.errorCode, 'CLIPBOARD_LOCKED')
+    assert.equal(entry.item.stage, 'currency-preflight-failed')
+  } finally {
+    reporter.stop()
+  }
+})

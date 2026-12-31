@@ -306,9 +306,14 @@ export function registerPythonHandlers(python, window, fileWatcher, { server, lo
       try {
         // Environment validation must not interrupt a task that is already running.
         pythonPath = await resolveCraftingPythonAsync(python, trusted.requireStashTabOcr)
-        if (!pythonPath) return { success: false, error: trusted.requireStashTabOcr
-          ? '未找到同时具备 pynput、pyperclip、rapidocr、onnxruntime、cv2、mss、numpy 的 Python 3'
-          : '未找到同时具备 pynput 和 pyperclip 的 Python 3，请先安装制作脚本依赖' }
+        if (!pythonPath) return {
+          success: false,
+          code: 'PYTHON_RUNTIME_MISSING',
+          errorCode: 'PYTHON_RUNTIME_MISSING',
+          error: trusted.requireStashTabOcr
+            ? '未找到同时具备 pynput、pyperclip、rapidocr、onnxruntime、cv2、mss、numpy 的 Python 3'
+            : '未找到同时具备 pynput 和 pyperclip 的 Python 3，请先安装制作脚本依赖'
+        }
       } catch (error) {
         return { success: false, error: error.message, code: error.code || 'INVALID_SCRIPT_REQUEST' }
       }
@@ -374,7 +379,14 @@ export function registerPythonHandlers(python, window, fileWatcher, { server, lo
 
       if (config?.batchRecoveryContext) {
         const checkpoint = batchRecoveryStore.begin(config.batchRecoveryContext, config.usageSessionId)
-        if (!checkpoint.valid) return { success: false, error: checkpoint.error }
+        if (!checkpoint.valid) {
+          return {
+            success: false,
+            code: 'BATCH_RECOVERY_INVALID',
+            errorCode: 'BATCH_RECOVERY_INVALID',
+            error: checkpoint.error
+          }
+        }
       } else if (mode === 'items') {
         batchRecoveryStore.clear()
       }
@@ -677,7 +689,7 @@ export function registerPythonHandlers(python, window, fileWatcher, { server, lo
           if (!['crafting-startup-failed', 'crafting-runtime-stopped', 'currency-preflight-failed', 'stash-tab-selection-failed', 'crafting-batch-preflight-failed'].includes(scriptEvent?.event)) continue
           scriptTermination = 'abnormal'
           latestRecovery = scriptEvent.recovery || latestRecovery
-          runtimeErrorCode = scriptEvent.code || runtimeErrorCode
+          runtimeErrorCode = scriptEvent.code || scriptEvent.failureCode || runtimeErrorCode
           runtimeFailureCode = scriptEvent.failureCode || scriptEvent.code || runtimeFailureCode
           runtimeConfigurationIssueId = scriptEvent.configurationIssueId || runtimeConfigurationIssueId
           const parsedFailureDetail = normalizeFailureDetail(scriptEvent)
@@ -923,6 +935,7 @@ export function registerPythonHandlers(python, window, fileWatcher, { server, lo
         fileWatcher.stopFileWatcher()
         const abnormalFailureFields = buildAbnormalFailureFields()
         const resolvedStartupErrorCode = runtimeErrorCode || abnormalFailureFields.failureCode || ''
+        const finalStartupErrorCode = resolvedStartupErrorCode || error?.code || 'PROCESS_START_FAILED'
         sendErrorStatusOnce({
           status: 'error',
           mode,
@@ -930,7 +943,7 @@ export function registerPythonHandlers(python, window, fileWatcher, { server, lo
           processId: pythonProcess.pid ?? null,
           exitCode: pythonProcess.exitCode ?? null,
           error: startupError,
-          errorCode: resolvedStartupErrorCode || 'PROCESS_START_FAILED'
+          errorCode: finalStartupErrorCode
         })
         overlayDispatcher.send('script-stopped', {
           code: pythonProcess.exitCode ?? null,
@@ -938,7 +951,7 @@ export function registerPythonHandlers(python, window, fileWatcher, { server, lo
           craftingKind,
           batchMode,
           termination: 'abnormal',
-          errorCode: resolvedStartupErrorCode || 'PROCESS_START_FAILED',
+          errorCode: finalStartupErrorCode,
           ...abnormalFailureFields,
           error: startupError,
           recovery: null,
@@ -948,7 +961,8 @@ export function registerPythonHandlers(python, window, fileWatcher, { server, lo
         return {
           success: false,
           error: startupError,
-          ...(resolvedStartupErrorCode ? { errorCode: resolvedStartupErrorCode } : {}),
+          code: finalStartupErrorCode,
+          errorCode: finalStartupErrorCode,
           ...(abnormalFailureFields.failureCode ? { failureCode: abnormalFailureFields.failureCode } : {}),
           ...(abnormalFailureFields.configurationIssueId ? { configurationIssueId: abnormalFailureFields.configurationIssueId } : {}),
           ...(runtimeErrorReported ? { telemetryReported: true } : {}),
@@ -975,7 +989,8 @@ export function registerPythonHandlers(python, window, fileWatcher, { server, lo
       fileWatcher.stopFileWatcher()
       clearCurrentScriptProcess()
       releaseScriptLock(myLockToken)
-      return { success: false, error: error.message }
+      const fallbackCode = error?.code || 'SCRIPT_START_FAILED'
+      return { success: false, error: error.message, code: fallbackCode, errorCode: fallbackCode }
     } finally {
       if (myLockToken !== null && !lockHandedOffToProcess) {
         releaseScriptLock(myLockToken)

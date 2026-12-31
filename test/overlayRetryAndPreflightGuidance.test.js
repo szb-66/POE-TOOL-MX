@@ -22,7 +22,8 @@ import {
   suspectedInventoryGridIssue,
   suspectedStashTabIssue
 } from '../src/domains/configurationGuide/configurationIssues.js'
-import { isCorrectableConfigurationFailure } from '../src/domains/configurationGuide/configurationFailures.js'
+import { isCorrectableConfigurationFailure, configurationIssuesFromFailure } from '../src/domains/configurationGuide/configurationFailures.js'
+import { ErrorDiagnosticsReporter, installIpcErrorDiagnostics } from '../electron/modules/telemetry/errorDiagnosticsReporter.js'
 import { createDiagnosticsSnapshot } from '../electron/modules/system/diagnostics.js'
 import { parseScriptEventLine, waitForScriptStartup } from '../electron/modules/python/scriptEvents.js'
 import { CraftingCurrencyUsageLedger } from '../electron/modules/python/currencyUsageLedger.js'
@@ -51,7 +52,7 @@ function createWindowStub() {
   }
 }
 
-function createPythonIpcHarness(t) {
+function createPythonIpcHarness(t, { errorDiagnostics = null, wrapIpcDiagnostics = false } = {}) {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'poe-python-ipc-preflight-'))
   t.after(() => fs.rmSync(directory, { recursive: true, force: true }))
   const files = {
@@ -62,6 +63,10 @@ function createPythonIpcHarness(t) {
   const mainWin = createWindowStub()
   const overlayWin = createWindowStub()
   const handlers = new Map()
+  const fakeIpcMain = { handle: (channel, fn) => handlers.set(channel, fn) }
+  if (wrapIpcDiagnostics && errorDiagnostics) {
+    installIpcErrorDiagnostics(fakeIpcMain, () => errorDiagnostics)
+  }
   let current = null
   let lastChild = null
   let resolveChildReady
@@ -77,7 +82,7 @@ function createPythonIpcHarness(t) {
     clearTimeout,
     Promise,
     WeakSet,
-    ipcMain: { handle: (channel, fn) => handlers.set(channel, fn) },
+    ipcMain: fakeIpcMain,
     parseScriptEventLine,
     waitForScriptStartup,
     CraftingCurrencyUsageLedger,
@@ -148,7 +153,7 @@ function createPythonIpcHarness(t) {
       startFileWatcher: () => {},
       stopFileWatcher: () => {}
     },
-    { server: getServer('cn') }
+    { server: getServer('cn'), ...(errorDiagnostics ? { errorDiagnostics } : {}) }
   )
 
   return {
@@ -902,4 +907,132 @@ test('useDashboard moduleDiagnosticReason 与 diagnostics 去重：items 错误�
   assert.equal(itemsFindings[0].reasonCode, 'process_exit')
   assert.equal(itemsFindings[0].confidence, 'direct')
   assert.equal(snapshot.findings.some((item) => item.reasonCode === 'unknown_failure'), false)
+})
+
+test('Item 742 端到端：python.js + ErrorDiagnosticsReporter 对通货耗尽与空槽 0 上报，真实剪贴板锁死精准单次上报且不误导重定位', async (t) => {
+  // 1) 空槽预检失败（CURRENCY_NOT_FOUND + configurationIssueId）：IPC 透传结构化 code/errorCode/failureCode 且 0 遥测上报
+  const emptyReporter = new ErrorDiagnosticsReporter({
+    appVersion: '2.13.1',
+    runtimeMode: 'packaged',
+    getServerMode: () => 'cn',
+    debounceMs: 60_000
+  })
+  t.after(() => emptyReporter.stop())
+  const emptyHarness = createPythonIpcHarness(t, { errorDiagnostics: emptyReporter, wrapIpcDiagnostics: true })
+  const emptyPending = emptyHarness.handlers.get('generate-and-execute-script')(
+    { sender: emptyHarness.overlayWin.webContents },
+    buildItemRequest()
+  )
+  const emptyChild = await emptyHarness.childReady
+  await new Promise((resolve) => setImmediate(resolve))
+  emptyChild.stdout.emit('data', Buffer.from(`EVENT ${JSON.stringify({
+    event: 'currency-preflight-failed',
+    mode: 'items',
+    craftingKind: 'general',
+    termination: 'abnormal',
+    currency: 'alteration',
+    expected: '改造石',
+    actual: '未检测到物品',
+    position: { x: 100, y: 200 },
+    code: 'CURRENCY_NOT_FOUND',
+    failureCode: 'CURRENCY_NOT_FOUND',
+    configurationIssueId: 'currency.alteration',
+    reason: '改造石位置未检测到物品（可能已用完或未切到通货仓库页）'
+  })}\n`, 'utf8'))
+  const emptyRes = await emptyPending
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  assert.equal(emptyRes.success, false)
+  assert.equal(emptyRes.code, 'CURRENCY_NOT_FOUND')
+  assert.equal(emptyRes.errorCode, 'CURRENCY_NOT_FOUND')
+  assert.equal(emptyRes.failureCode, 'CURRENCY_NOT_FOUND')
+  assert.equal(emptyRes.configurationIssueId, 'currency.alteration')
+  assert.equal(emptyReporter.runtimeErrorPending.size, 0, '改造石空槽预检失败不得误报为 IPC_FAILED 或运行期故障')
+
+  // 2) 真实剪贴板锁死（CLIPBOARD_LOCKED，无 configurationIssueId）：精准上报 1 次、不双报、且不误导重新定位坐标
+  const lockedReporter = new ErrorDiagnosticsReporter({
+    appVersion: '2.13.1',
+    runtimeMode: 'packaged',
+    getServerMode: () => 'cn',
+    debounceMs: 60_000
+  })
+  t.after(() => lockedReporter.stop())
+  const lockedHarness = createPythonIpcHarness(t, { errorDiagnostics: lockedReporter, wrapIpcDiagnostics: true })
+  const lockedPending = lockedHarness.handlers.get('generate-and-execute-script')(
+    { sender: lockedHarness.overlayWin.webContents },
+    buildItemRequest()
+  )
+  const lockedChild = await lockedHarness.childReady
+  await new Promise((resolve) => setImmediate(resolve))
+  lockedChild.stdout.emit('data', Buffer.from(`EVENT ${JSON.stringify({
+    event: 'currency-preflight-failed',
+    mode: 'items',
+    craftingKind: 'general',
+    termination: 'abnormal',
+    currency: 'alteration',
+    expected: '改造石',
+    actual: '剪贴板被占用',
+    position: { x: 100, y: 200 },
+    code: 'CLIPBOARD_LOCKED',
+    failureCode: 'CLIPBOARD_LOCKED',
+    reason: '系统剪贴板持续被其他软件占用，无法验证改造石位置，请暂时关闭剪贴板同步/历史工具后重试'
+  })}\n`, 'utf8'))
+  const lockedRes = await lockedPending
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  assert.equal(lockedRes.success, false)
+  assert.equal(lockedRes.code, 'CLIPBOARD_LOCKED')
+  assert.equal(lockedRes.errorCode, 'CLIPBOARD_LOCKED')
+  assert.equal(lockedRes.failureCode, 'CLIPBOARD_LOCKED')
+  assert.equal(lockedRes.configurationIssueId, undefined)
+  assert.equal(lockedRes.telemetryReported, true)
+  assert.equal(lockedReporter.runtimeErrorPending.size, 1, '真实剪贴板锁死必须且只能上报 1 次')
+  const [lockedEntry] = [...lockedReporter.runtimeErrorPending.values()]
+  assert.equal(lockedEntry.item.errorCode, 'CLIPBOARD_LOCKED')
+  assert.equal(lockedEntry.item.stage, 'currency-preflight-failed')
+  assert.deepEqual(
+    configurationIssuesFromFailure({
+      moduleId: 'items',
+      actionId: 'start',
+      failureCode: 'CLIPBOARD_LOCKED',
+      configurationIssueId: 'currency.alteration',
+      message: lockedRes.error
+    }),
+    [],
+    'CLIPBOARD_LOCKED 属于系统临时故障，纵深防御不得映射为可重定位配置问题'
+  )
+
+  // 3) 运行期通货耗尽停机（crafting-runtime-stopped + CURRENCY_DEPLETED）：0 遥测上报
+  const depletedReporter = new ErrorDiagnosticsReporter({
+    appVersion: '2.13.1',
+    runtimeMode: 'packaged',
+    getServerMode: () => 'cn',
+    debounceMs: 60_000
+  })
+  t.after(() => depletedReporter.stop())
+  const depletedHarness = createPythonIpcHarness(t, { errorDiagnostics: depletedReporter, wrapIpcDiagnostics: true })
+  const startPending = depletedHarness.handlers.get('generate-and-execute-script')(
+    { sender: depletedHarness.overlayWin.webContents },
+    buildItemRequest()
+  )
+  const runChild = await depletedHarness.childReady
+  await new Promise((resolve) => setImmediate(resolve))
+  runChild.stdout.emit('data', Buffer.from(`EVENT ${JSON.stringify({
+    event: 'crafting-startup-succeeded',
+    mode: 'items',
+    craftingKind: 'general'
+  })}\n`, 'utf8'))
+  const startRes = await startPending
+  assert.equal(startRes.success, true)
+
+  runChild.stdout.emit('data', Buffer.from(`EVENT ${JSON.stringify({
+    event: 'crafting-runtime-stopped',
+    mode: 'items',
+    craftingKind: 'general',
+    termination: 'abnormal',
+    code: 'CURRENCY_DEPLETED',
+    reason: '改造石已用完，已自动停止制作'
+  })}\n`, 'utf8'))
+  runChild.exitCode = 2
+  runChild.emit('close', 2)
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  assert.equal(depletedReporter.runtimeErrorPending.size, 0, 'CURRENCY_DEPLETED 正常自动停机不得上报为运行期报错')
 })

@@ -3489,3 +3489,188 @@ print(json.dumps({
   assert.match(craftingTemplate, /"event": "crafting-startup-failed", "mode": "items",[\s\S]{0,120}"code": "GAME_NOT_FOREGROUND"/)
   assert.match(mapTemplate, /"event": "crafting-startup-failed", "mode": "map",[\s\S]{0,120}"code": "GAME_NOT_FOREGROUND"/)
 })
+
+test('Item 742 回归：做装/洗图与精华预检区分空槽（CURRENCY_NOT_FOUND/ESSENCE_NOT_FOUND）与剪贴板锁死/空写（CLIPBOARD_LOCKED/CLIPBOARD_COPY_FAILED）', () => {
+  const result = runPython(`
+import io
+import json
+from contextlib import redirect_stdout
+import crafting_template as craft_mod
+import map_rolling_template as map_mod
+
+def run_currency_preflight_case(mod, fail_reason):
+    mod.is_running = True
+    mod.fatal_error_reason = None
+    mod.required_currency_types = ["alteration"]
+    mod.currency_positions = {"alteration": {"x": 200, "y": 300}}
+    mod.currency_expected_names = {"alteration": ["改造石"]}
+    mod.verified_currency_types = set()
+    if hasattr(mod, "stash_tab_selection"):
+        mod.stash_tab_selection = {"enabled": False}
+    if hasattr(mod, "map_config"):
+        mod.map_config = {"method": "alchemy"}
+    move_calls = []
+    copy_calls = []
+    seq = {"n": 20}
+    orig_move = mod.move_mouse
+    orig_send = mod.send_copy_command
+    orig_seq = mod.GetClipboardSequenceNumber
+    orig_clip = mod.pyperclip
+    orig_sleep = mod.time.sleep
+    orig_sound = mod.play_error_sound
+    orig_rel = mod.release_all_keys
+    buf = io.StringIO()
+    try:
+        mod.time.sleep = lambda _s: None
+        mod.play_error_sound = lambda: None
+        mod.release_all_keys = lambda: None
+        mod.GetClipboardSequenceNumber = lambda: seq["n"]
+        mod.pyperclip = type("Clip", (), {"paste": staticmethod(lambda: "OLD")})
+        def fake_move(x, y, force_hover=False):
+            move_calls.append({"x": x, "y": y, "force_hover": bool(force_hover)})
+            return True
+        def fake_send(_seq_before, _before_text, allow_unchanged_text=False):
+            copy_calls.append({
+                "min_timeout": mod.__dict__.get("_clipboard_copy_min_timeout_seconds"),
+                "had_retry": bool(mod.__dict__.get("_clipboard_copy_had_retry", False)),
+            })
+            if fail_reason is not None:
+                mod._last_clipboard_failure_info = {"reason": fail_reason}
+            return False
+        mod.move_mouse = fake_move
+        mod.send_copy_command = fake_send
+        with redirect_stdout(buf):
+            ok = mod.preflight_required_currencies()
+        events = [json.loads(line[6:]) for line in buf.getvalue().splitlines() if line.startswith("EVENT ")]
+        return {
+            "ok": ok,
+            "move_calls": move_calls,
+            "copy_calls": copy_calls,
+            "event": events[-1] if events else None,
+        }
+    finally:
+        mod.move_mouse = orig_move
+        mod.send_copy_command = orig_send
+        mod.GetClipboardSequenceNumber = orig_seq
+        mod.pyperclip = orig_clip
+        mod.time.sleep = orig_sleep
+        mod.play_error_sound = orig_sound
+        mod.release_all_keys = orig_rel
+
+def run_essence_preflight_case(mode):
+    craft_mod.is_running = True
+    craft_mod.fatal_error_reason = None
+    craft_mod.crafting_kind = "essence"
+    craft_mod.action_position = {"x": 260, "y": 340}
+    move_calls = []
+    copy_calls = []
+    seq = {"n": 30}
+    orig_move = craft_mod.move_mouse
+    orig_send = craft_mod.send_copy_command
+    orig_seq = craft_mod.GetClipboardSequenceNumber
+    orig_clip = craft_mod.pyperclip
+    orig_eval = craft_mod.evaluate_essence_clipboard
+    orig_sleep = craft_mod.time.sleep
+    orig_sound = craft_mod.play_error_sound
+    orig_rel = craft_mod.release_all_keys
+    buf = io.StringIO()
+    try:
+        craft_mod.time.sleep = lambda _s: None
+        craft_mod.play_error_sound = lambda: None
+        craft_mod.release_all_keys = lambda: None
+        craft_mod.GetClipboardSequenceNumber = lambda: seq["n"]
+        craft_mod.pyperclip = type("Clip", (), {"paste": staticmethod(lambda: "OLD")})
+        def fake_move(x, y, force_hover=False):
+            move_calls.append({"x": x, "y": y, "force_hover": bool(force_hover)})
+            return True
+        def fake_send(_seq_before, _before_text, allow_unchanged_text=False):
+            copy_calls.append({
+                "min_timeout": craft_mod.__dict__.get("_clipboard_copy_min_timeout_seconds"),
+                "had_retry": bool(craft_mod.__dict__.get("_clipboard_copy_had_retry", False)),
+            })
+            if mode == "recover_on_retry" and len(copy_calls) == 2:
+                seq["n"] += 1
+                return "物品类别: 可堆叠通货\\n贪婪的咆哮精华\\n堆叠数量: 5/9"
+            if mode == "locked":
+                craft_mod._last_clipboard_failure_info = {"reason": "clipboard-locked"}
+            elif mode == "empty_slot":
+                craft_mod._last_clipboard_failure_info = {"reason": "sequence-unchanged"}
+            return False
+        craft_mod.move_mouse = fake_move
+        craft_mod.send_copy_command = fake_send
+        craft_mod.evaluate_essence_clipboard = lambda _txt, **_kw: {"matched": True, "normalizedName": "贪婪的咆哮精华", "stackSize": 5}
+        with redirect_stdout(buf):
+            ok = craft_mod.preflight_specialized_action()
+        events = [json.loads(line[6:]) for line in buf.getvalue().splitlines() if line.startswith("EVENT ")]
+        return {
+            "ok": ok,
+            "move_calls": move_calls,
+            "copy_calls": copy_calls,
+            "event": events[-1] if events else None,
+        }
+    finally:
+        craft_mod.crafting_kind = "general"
+        craft_mod.move_mouse = orig_move
+        craft_mod.send_copy_command = orig_send
+        craft_mod.GetClipboardSequenceNumber = orig_seq
+        craft_mod.pyperclip = orig_clip
+        craft_mod.evaluate_essence_clipboard = orig_eval
+        craft_mod.time.sleep = orig_sleep
+        craft_mod.play_error_sound = orig_sound
+        craft_mod.release_all_keys = orig_rel
+
+print(json.dumps({
+    "craft_empty": run_currency_preflight_case(craft_mod, "sequence-unchanged"),
+    "craft_locked": run_currency_preflight_case(craft_mod, "clipboard-locked"),
+    "craft_cb_empty": run_currency_preflight_case(craft_mod, "clipboard-empty"),
+    "map_empty": run_currency_preflight_case(map_mod, "sequence-unchanged"),
+    "map_locked": run_currency_preflight_case(map_mod, "clipboard-locked"),
+    "map_cb_empty": run_currency_preflight_case(map_mod, "clipboard-empty"),
+    "essence_recover": run_essence_preflight_case("recover_on_retry"),
+    "essence_empty": run_essence_preflight_case("empty_slot"),
+    "essence_locked": run_essence_preflight_case("locked"),
+}, ensure_ascii=False))
+`)
+
+  // 1. 做装 & 洗图空槽：均短重试 1 次后清晰归类为 CURRENCY_NOT_FOUND + code + configurationIssueId
+  for (const key of ['craft_empty', 'map_empty']) {
+    const item = result[key]
+    assert.equal(item.ok, false)
+    assert.equal(item.copy_calls.length, 2, `${key} 首次复制失败后应做 1 次 force_hover 短重试防抖`)
+    assert.equal(item.move_calls[1].force_hover, true)
+    assert.equal(item.copy_calls[1].min_timeout, 0.24)
+    assert.equal(item.event.code, 'CURRENCY_NOT_FOUND')
+    assert.equal(item.event.failureCode, 'CURRENCY_NOT_FOUND')
+    assert.equal(item.event.configurationIssueId, 'currency.alteration')
+    assert.match(item.event.reason, /改造石位置未检测到物品.*可能已用完或未切到通货仓库页/)
+  }
+
+  // 2. 做装 & 洗图真实剪贴板锁死：归类为 CLIPBOARD_LOCKED，且绝不附带 configurationIssueId
+  for (const key of ['craft_locked', 'map_locked']) {
+    const item = result[key]
+    assert.equal(item.ok, false)
+    assert.equal(item.event.code, 'CLIPBOARD_LOCKED')
+    assert.equal(item.event.failureCode, 'CLIPBOARD_LOCKED')
+    assert.equal(item.event.configurationIssueId, undefined, `${key} 为真实剪贴板占用，不得伪装为通货坐标配置问题`)
+    assert.match(item.event.reason, /系统剪贴板持续被其他软件占用/)
+  }
+
+  // 3. 做装 & 洗图剪贴板写入为空：归类为 CLIPBOARD_COPY_FAILED，且不附带 configurationIssueId
+  for (const key of ['craft_cb_empty', 'map_cb_empty']) {
+    const item = result[key]
+    assert.equal(item.ok, false)
+    assert.equal(item.event.code, 'CLIPBOARD_COPY_FAILED')
+    assert.equal(item.event.failureCode, 'CLIPBOARD_COPY_FAILED')
+    assert.equal(item.event.configurationIssueId, undefined)
+    assert.match(item.event.reason, /剪贴板写入为空/)
+  }
+
+  // 4. 精华制作预检：支持短重试防抖恢复，且区分空槽 ESSENCE_NOT_FOUND 与锁死 CLIPBOARD_LOCKED
+  assert.equal(result.essence_recover.ok, true)
+  assert.equal(result.essence_recover.copy_calls.length, 2)
+  assert.equal(result.essence_recover.move_calls[1].force_hover, true)
+  assert.equal(result.essence_empty.ok, false)
+  assert.equal(result.essence_empty.event.code, 'ESSENCE_NOT_FOUND')
+  assert.equal(result.essence_locked.ok, false)
+  assert.equal(result.essence_locked.event.code, 'CLIPBOARD_LOCKED')
+})
