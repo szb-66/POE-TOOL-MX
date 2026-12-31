@@ -79,6 +79,14 @@ const ARMOUR_LOCAL_STAT_SUFFIXES = new Set([
   'stat_3523867985'  // 该装备的护甲、闪避和能量护盾提高 #% (区域)
 ])
 
+// PoE 3.25 怒火重做后，旧版固定 1 点怒火的古灵手套基底被现行 # 点怒火词缀替代；
+// 中文下两者在数值为 1 时文案重合，仅当成对同时命中时优先保留现行词缀（英文原句仍各自精确匹配）。
+const SUPERSEDED_LEGACY_CATALOG_STAT_PAIRS = new Map([
+  ['implicit.stat_2802161115', 'implicit.stat_2676601655'],
+  ['implicit.stat_996960575', 'implicit.stat_2206516141'],
+  ['implicit.stat_1774362541', 'implicit.stat_3344624374']
+])
+
 export function isCatalogEntryAvailableForProvider(catalog, entry) {
   if (!entry || typeof entry !== 'object') return false
   const provider = compact(catalog?.provider)
@@ -1351,6 +1359,16 @@ export function resolveCatalogStat(catalog, text, type = 'explicit', context = {
     ))
     if (primaryExact.length === 1 && !hasExtremeZeroArityCandidate) {
       resolved = primaryExact
+    }
+  }
+  if (resolved.length > 1) {
+    const resolvedIds = new Set(resolved.map((candidate) => candidate.id))
+    const currentOnly = resolved.filter((candidate) => {
+      const replacement = SUPERSEDED_LEGACY_CATALOG_STAT_PAIRS.get(candidate.id)
+      return !(replacement && resolvedIds.has(replacement))
+    })
+    if (currentOnly.length > 0 && currentOnly.length < resolved.length) {
+      resolved = currentOnly
     }
   }
   let match = resolved.length === 1 ? resolved[0] : null

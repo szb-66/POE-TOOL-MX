@@ -87,6 +87,15 @@ const sameStatIdentifiers = (left, right) => {
     other.every((id, index) => id === ids[index])
 }
 const itemRarityStats = new Set(['base_item_found_rarity_+%', 'item_found_rarity_+%', 'map_implicit_item_drop_rarity_+%'])
+// PoE 3.25 怒火重做将旧版固定 1 点怒火的带冷却手套古灵基底替换为按击中获得 {0} 点怒火；
+// 两者简/繁译文在数值为 1 时完全相同，仅当现行词条与旧版词条同时命中时优先保留现行词缀。
+const SUPERSEDED_LEGACY_STAT_IDS = new Map([
+  ['glove_implicit_gain_rage_on_attack_hit_cooldown_ms', 'gain_x_rage_on_attack_hit']
+])
+const ELDRITCH_PRESENCE_PREFIX_SPECS = [
+  { id: 'InfluenceStatConditionPresenceUniqueMonster', en: 'While a Unique Enemy is in your Presence, {0}' },
+  { id: 'InfluenceStatConditionPresenceCelestialBoss', en: 'While a Pinnacle Atlas Boss is in your Presence, {0}' }
+]
 
 // These are clipboard structure tokens, not item identities or translated stat names.
 const labels = new Map(Object.entries({
@@ -467,6 +476,37 @@ export function createLocalizationDictionary(entries = []) {
       entry.sourceHash === sha256Hex('Added Small Passive Skills grant: {0}'))
     .flatMap(entry => withSimplifiedTw(entry, entry.cn, entry.tw, '附加的小型天賦給予：{0}', '附加的小天賦給予：{0}', '附加的小型天赋给予：{0}', '附加的小天赋给予：{0}')).map(visibleText)
     .filter(value => value.endsWith('{0}')).map(value => value.slice(0, -3).trim()).filter(Boolean))]
+  const eldritchPresencePrefixes = (() => {
+    const prefixes = []
+    const seen = new Set()
+    for (const spec of ELDRITCH_PRESENCE_PREFIX_SPECS) {
+      const expectedHash = sha256Hex(spec.en)
+      const englishPrefix = spec.en.slice(0, -3)
+      const matchedEntries = validated.filter(entry => entry.kind === 'dat' &&
+        /^clientstrings(?:\.datc?64)?$/i.test(entry.table) &&
+        entry.id === spec.id && entry.field === 'Text' &&
+        entry.en === spec.en && entry.sourceHash === expectedHash)
+      for (const entry of matchedEntries) {
+        for (const rawValue of withSimplifiedTw(entry, entry.cn, entry.tw).map(visibleText)) {
+          if (!rawValue.endsWith('{0}')) continue
+          const basePrefix = rawValue.slice(0, -3).trim()
+          if (!basePrefix) continue
+          const variants = new Set([basePrefix])
+          if (basePrefix.endsWith('：')) variants.add(`${basePrefix.slice(0, -1)}:`)
+          else if (basePrefix.endsWith(':')) variants.add(`${basePrefix.slice(0, -1)}：`)
+          if (basePrefix.endsWith('，')) variants.add(`${basePrefix.slice(0, -1)},`)
+          else if (basePrefix.endsWith(',')) variants.add(`${basePrefix.slice(0, -1)}，`)
+          for (const prefix of variants) {
+            const key = `${prefix}\0${englishPrefix}`
+            if (seen.has(key)) continue
+            seen.add(key)
+            prefixes.push({ prefix, englishPrefix })
+          }
+        }
+      }
+    }
+    return prefixes.sort((left, right) => right.prefix.length - left.prefix.length)
+  })()
   const heistEquipmentUserHeaders = new Set(validated
     .filter(entry => entry.kind === 'dat' && /^clientstrings(?:\.datc?64)?$/i.test(entry.table) &&
       entry.id === 'ItemDisplayHeistEquipmentUsers' && entry.field === 'Text' &&
@@ -862,6 +902,23 @@ export function createLocalizationDictionary(entries = []) {
       const primary = new Set([...candidates].filter(candidate =>
         (candidateEntries.get(candidate) || []).some(isPrimaryItemStatEntry)))
       if (primary.size > 0 && primary.size < candidates.size) candidates = primary
+    }
+    if (candidates.size > 1) {
+      const presentStatIds = new Set()
+      for (const candidate of candidates) {
+        for (const entry of candidateEntries.get(candidate) || []) {
+          if (entry?.kind === 'stat' && entry.id) presentStatIds.add(entry.id)
+        }
+      }
+      const active = new Set([...candidates].filter(candidate => {
+        const entriesForCandidate = candidateEntries.get(candidate) || []
+        if (!entriesForCandidate.length || !entriesForCandidate.every(entry => entry?.kind === 'stat')) return true
+        return !entriesForCandidate.every(entry => {
+          const replacement = SUPERSEDED_LEGACY_STAT_IDS.get(entry.id)
+          return Boolean(replacement && presentStatIds.has(replacement))
+        })
+      }))
+      if (active.size > 0 && active.size < candidates.size) candidates = active
     }
     if (candidates.size > 1 && identities) {
       const known = [...candidates].filter(candidate => identities.has(candidate))
@@ -1714,6 +1771,28 @@ export function createLocalizationDictionary(entries = []) {
             const translatedInner = translate(inner, null, null, selectClusterInner, statScope(lineType), { lines: input, index }, { preferItemStats: true })
             if (translatedInner && translatedInner !== inner && !cjk.test(translatedInner)) {
               return `${clusterPrefix}${translatedInner}${tail}`
+            }
+          }
+        }
+        if (lineType === 'implicit' && index > headerEnd && eldritchPresencePrefixes.length) {
+          for (const { prefix, englishPrefix } of eldritchPresencePrefixes) {
+            if (!body.startsWith(prefix)) continue
+            const inner = body.slice(prefix.length).trim()
+            if (!inner) continue
+            const selectPresenceInner = resolveStatAmbiguity
+              ? candidates => {
+                  const selected = resolveStatAmbiguity(
+                    candidates.map(candidate => `${englishPrefix}${candidate}`),
+                    { type: lineType }
+                  )
+                  if (selected?.startsWith(englishPrefix)) return selected.slice(englishPrefix.length)
+                  return resolveStatAmbiguity(candidates, { type: lineType }) ||
+                    resolveStatAmbiguity(candidates, { type: 'explicit' })
+                }
+              : null
+            const translatedInner = translate(inner, null, null, selectPresenceInner, statScope(lineType), { lines: input, index }, { preferItemStats: true, approximate: true, approximateBudget })
+            if (translatedInner && translatedInner !== inner && !cjk.test(translatedInner)) {
+              return `${englishPrefix}${translatedInner}${tail}`
             }
           }
         }

@@ -2161,3 +2161,160 @@ test('国际服与国服辅助宝石全半角标点变体（含工单 FB-2026123
     assert.equal(cnQuery.query.type, expectedCn)
   }
 })
+
+test('古灵手套怒火基底与在场条件前缀在国际服简繁、国服及 VM 沙箱中稳定消歧为现行词缀 (Item 730)', async () => {
+  const makeEntry = (kind, table, id, field, en, cn, tw, stats = null) => ({
+    kind,
+    table,
+    id,
+    field,
+    en,
+    cn,
+    tw,
+    sourceHash: createHash('sha256').update(en).digest('hex'),
+    ...(stats ? { stats } : {})
+  })
+  const entries = [
+    makeEntry('dat', 'baseitemtypes', 'Metadata/Items/Armours/Gloves/GlovesStr10', 'Name', 'Titan Gauntlets', '巨人护手', '巨人護手'),
+    makeEntry('stat', 'metadata/statdescriptions/stat_descriptions.csd', 'gain_x_rage_on_attack_hit', 'variant:0', 'Gain {0} Rage on Attack Hit', '攻击击中时获得 {0} 点怒火', '攻擊擊中時獲得 {0} 層盛怒', {
+      ids: ['gain_x_rage_on_attack_hit'],
+      variants: [{ condition: '#', handlers: 'reminderstring ReminderTextRage reminderstring ReminderTextRageOnHit', placeholders: ['{0}'] }]
+    }),
+    makeEntry('stat', 'metadata/statdescriptions/stat_descriptions.csd', 'glove_implicit_gain_rage_on_attack_hit_cooldown_ms', 'variant:0', 'Gain 1 Rage on Hit with Attacks', '攻击击中时获得 1 点怒火', '攻擊擊中時獲得 1 層盛怒', {
+      ids: ['glove_implicit_gain_rage_on_attack_hit_cooldown_ms'],
+      variants: [{ condition: '#', handlers: 'reminderstring ReminderTextRage reminderstring ReminderTextRageOnHit', placeholders: [] }]
+    }),
+    makeEntry('stat', 'metadata/statdescriptions/stat_descriptions.csd', 'base_maximum_life', 'variant:0', '{0:+d} to maximum Life', '{0:+d} 最大生命', '{0:+d} 最大生命', {
+      ids: ['base_maximum_life'],
+      variants: [{ condition: '#', handlers: '', placeholders: ['{0:+d}'] }]
+    }),
+    makeEntry('dat', 'clientstrings', 'InfluenceStatConditionPresenceUniqueMonster', 'Text', 'While a Unique Enemy is in your Presence, {0}', '有一个传奇怪物出现在你面前：{0}', '在傳奇頭目面前時，{0}'),
+    makeEntry('dat', 'clientstrings', 'InfluenceStatConditionPresenceCelestialBoss', 'Text', 'While a Pinnacle Atlas Boss is in your Presence, {0}', '有一个异界图鉴最终首领出现在你面前：{0}', '在巔峰頭目面前時，{0}')
+  ]
+
+  const buildGloves = (implicitBlock, { tw = false } = {}) => (tw
+    ? [
+        '物品種類: 手套',
+        '稀有度: 稀有',
+        '範例手套',
+        '巨人護手',
+        '--------',
+        '物品等級: 85',
+        '--------',
+        implicitBlock,
+        '--------',
+        '+80 最大生命',
+        '--------',
+        '灼烙總督物品'
+      ].join('\n')
+    : [
+        '物品类别: 手套',
+        '稀 有 度: 稀有',
+        '示例手套',
+        '巨人护手',
+        '--------',
+        '物品等级: 85',
+        '--------',
+        implicitBlock,
+        '--------',
+        '+80 最大生命',
+        '--------',
+        '焚界者物品'
+      ].join('\n'))
+
+  const { service, requests } = createIntlFixture(entries, catalog, 'glove-rage-implicit')
+
+  // 1. 简中 1 点怒火（普通复制 + Ctrl+Alt+C 带范围括号 + 2 点怒火）
+  const cn1Text = buildGloves('攻击击中时获得 1 点怒火 (implicit)')
+  const cn1Res = await service.check({ text: cn1Text, league: 'Covens', options: { initialSelection: 'all' } })
+  assert.deepEqual(cn1Res.model.unknownStats, [])
+  const cn1Stat = cn1Res.model.stats.find((stat) => stat.id === 'implicit.stat_2676601655')
+  assert.ok(cn1Stat, '应解析为现行 implicit.stat_2676601655')
+  assert.deepEqual(cn1Stat.values, [1])
+  assert.equal(cn1Res.model.stats.some((stat) => stat.id === 'implicit.stat_2802161115'), false)
+  const sentFilters = requests[0].query.query.stats.flatMap((group) => group.filters)
+  assert.equal(sentFilters.find((filter) => filter.id === 'implicit.stat_2676601655')?.value?.min, 1)
+
+  const cn1Advanced = service.parse(buildGloves('{ 焚界者基底属性 (次级) — 攻击 }\n攻击击中时获得 1(1-1) 点怒火 (implicit)'))
+  assert.deepEqual(cn1Advanced.unknownStats, [])
+  assert.deepEqual(cn1Advanced.stats.find((stat) => stat.id === 'implicit.stat_2676601655')?.values, [1])
+
+  const cn2 = service.parse(buildGloves('攻击击中时获得 2 点怒火 (implicit)'))
+  assert.deepEqual(cn2.unknownStats, [])
+  assert.deepEqual(cn2.stats.find((stat) => stat.id === 'implicit.stat_2676601655')?.values, [2])
+
+  // 2. 繁中 1 層盛怒
+  const tw1 = service.parse(buildGloves('攻擊擊中時獲得 1 層盛怒 (implicit)', { tw: true }))
+  assert.deepEqual(tw1.unknownStats, [])
+  assert.deepEqual(tw1.stats.find((stat) => stat.id === 'implicit.stat_2676601655')?.values, [1])
+
+  // 3. 同类古灵在场条件（Unique Enemy / Pinnacle Atlas Boss，简繁与全半角标点）
+  const uniquePresenceCn = service.parse(buildGloves('有一个传奇怪物出现在你面前：攻击击中时获得 1 点怒火 (implicit)'))
+  assert.deepEqual(uniquePresenceCn.unknownStats, [])
+  assert.deepEqual(uniquePresenceCn.stats.find((stat) => stat.id === 'implicit.stat_2206516141')?.values, [1])
+
+  const uniquePresenceTw = service.parse(buildGloves('在傳奇頭目面前時，攻擊擊中時獲得 2 層盛怒 (implicit)', { tw: true }))
+  assert.deepEqual(uniquePresenceTw.unknownStats, [])
+  assert.deepEqual(uniquePresenceTw.stats.find((stat) => stat.id === 'implicit.stat_2206516141')?.values, [2])
+
+  const bossPresenceCn = service.parse(buildGloves('有一个异界图鉴最终首领出现在你面前：攻击击中时获得 3 点怒火 (implicit)'))
+  assert.deepEqual(bossPresenceCn.unknownStats, [])
+  assert.deepEqual(bossPresenceCn.stats.find((stat) => stat.id === 'implicit.stat_3344624374')?.values, [3])
+
+  // 4. 英文客户端永久区旧手套保持原 stat ID，不受中文消歧影响
+  const legacyEnModel = service.parse([
+    'Item Class: Gloves',
+    'Rarity: Rare',
+    'Legacy Gloves',
+    'Titan Gauntlets',
+    '--------',
+    'Item Level: 85',
+    '--------',
+    'Gain 1 Rage on Hit with Attacks (implicit)',
+    '--------',
+    '+80 to maximum Life',
+    '--------',
+    'Searing Exarch Item'
+  ].join('\n'))
+  assert.deepEqual(legacyEnModel.unknownStats, [])
+  assert.ok(legacyEnModel.stats.some((stat) => stat.id === 'implicit.stat_2802161115'))
+  assert.equal(legacyEnModel.stats.some((stat) => stat.id === 'implicit.stat_2676601655'), false)
+
+  // 5. 词库仅存在旧版条目（无现行词条）时仍正常命中旧版，未签名 Presence 前缀不生效
+  const legacyOnlyDict = createLocalizationDictionary([entries[0], entries[2], entries[3]])
+  assert.equal(legacyOnlyDict.toEnglish('攻击击中时获得 1 点怒火'), 'Gain 1 Rage on Hit with Attacks')
+  const unsignedPresenceEntries = entries.map((item) => (
+    item.id === 'InfluenceStatConditionPresenceUniqueMonster' ? { ...item, sourceHash: '' } : item
+  ))
+  const unsignedPresenceDict = createLocalizationDictionary(unsignedPresenceEntries)
+  const unsignedRes = unsignedPresenceDict.resolve(
+    buildGloves('有一个传奇怪物出现在你面前：攻击击中时获得 1 点怒火 (implicit)'),
+    { catalog, allowUnresolvedModifiers: true }
+  )
+  assert.ok(unsignedRes.unresolvedModifierLines?.length === 1)
+
+  // 6. 国服官方目录同样精确消歧为现行怒火基底与在场条件词缀
+  const cnCatalog = JSON.parse(readFileSync(new URL('../electron/modules/priceCheck/catalog.json', import.meta.url), 'utf8'))
+  assert.equal(resolveCatalogStat(cnCatalog, '攻击击中时获得 1 点怒火', 'implicit').match?.id, 'implicit.stat_2676601655')
+  assert.deepEqual(resolveCatalogStat(cnCatalog, '攻击击中时获得 1 点怒火', 'implicit').match?.values, [1])
+  assert.equal(resolveCatalogStat(cnCatalog, '有一个传奇怪物出现在你面前：攻击击中时获得 1 点怒火', 'implicit').match?.id, 'implicit.stat_2206516141')
+  assert.equal(resolveCatalogStat(cnCatalog, '有一个异界图鉴最终首领出现在你面前：攻击击中时获得 1 点怒火', 'implicit').match?.id, 'implicit.stat_3344624374')
+
+  // 7. 云端 analysisRules VM 沙箱端到端验真
+  const { code } = await bundleAnalysisEngine()
+  const vmEngine = loadSandboxedAnalysisEngine({ code, timeoutMs: 2500, heavyTimeoutMs: 15000 })
+  const vmDict = vmEngine.createLocalizationDictionary(entries)
+  for (const [text, expectedId, expectedVal] of [
+    [cn1Text, 'implicit.stat_2676601655', [1]],
+    [buildGloves('有一個傳奇頭目出現在你面前：攻擊擊中時獲得 1 層盛怒 (implicit)', { tw: true }).replace('有一個傳奇頭目出現在你面前：', '在傳奇頭目面前時，'), 'implicit.stat_2206516141', [1]],
+    [buildGloves('有一个异界图鉴最终首领出现在你面前：攻击击中时获得 3 点怒火 (implicit)'), 'implicit.stat_3344624374', [3]]
+  ]) {
+    const resolved = vmDict.resolve(text, { normalizeStatSigns: true, catalog, allowUnresolvedModifiers: true })
+    assert.equal(resolved.unresolvedModifierLines, undefined)
+    const vmModel = vmEngine.createPriceCheckModel(vmEngine.parseItemInfo(resolved.text), catalog)
+    assert.deepEqual(vmModel.unknownStats, [])
+    const matchedStat = vmModel.stats.find((stat) => stat.id === expectedId)
+    assert.ok(matchedStat, `VM 沙箱应命中 ${expectedId}`)
+    assert.deepEqual(matchedStat.values, expectedVal)
+  }
+})
