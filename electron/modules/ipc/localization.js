@@ -1,6 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { ipcMain, dialog, shell } from 'electron'
+import { withStallMonitorPaused } from '../telemetry/stallMonitor.js'
 import { localizedSearchExpression } from '../localization/searchExpression.js'
 import { resolveEffectiveGameLanguage } from '../../../shared/gameLanguage.js'
 
@@ -163,7 +164,7 @@ export function registerLocalizationHandlers(service, getMainWindow, runtime = n
         : input?.clientKind === 'steam'
           ? '选择 Steam 国际服游戏安装目录'
           : '选择国际服游戏安装目录（Steam 或官网独立客户端）'
-      const result = await dialog.showOpenDialog(owner, { title, properties: ['openDirectory'] })
+      const result = await withStallMonitorPaused('native-dialog', () => dialog.showOpenDialog(owner, { title, properties: ['openDirectory'] }))
       return { success: true, canceled: result.canceled, gameDirectory: result.filePaths[0] || '' }
     } catch (error) { return { success: false, error: { message: error.message } } }
   })

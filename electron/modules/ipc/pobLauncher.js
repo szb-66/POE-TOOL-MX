@@ -1,9 +1,10 @@
 import { ipcMain, dialog } from 'electron'
+import { withStallMonitorPaused } from '../telemetry/stallMonitor.js'
 import { errorMessage, resolvePobLauncherErrorCode } from '../pobLauncher/errors.js'
 
 export function registerPobLauncherHandlers(service, getMainWindow, { featureUsage = null } = {}) {
   const pick = async () => {
-    const result = await dialog.showOpenDialog(getMainWindow(), { title: '选择 PoB / PoeCharm 安装目录', properties: ['openDirectory', 'createDirectory'] })
+    const result = await withStallMonitorPaused('native-dialog', () => dialog.showOpenDialog(getMainWindow(), { title: '选择 PoB / PoeCharm 安装目录', properties: ['openDirectory', 'createDirectory'] }))
     return result.canceled ? null : result.filePaths[0]
   }
   const parseInstallOptions = input => {

@@ -1,4 +1,5 @@
 import { app, dialog, ipcMain, screen, shell } from 'electron'
+import { withStallMonitorPaused } from '../telemetry/stallMonitor.js'
 import {
   createDefaultBrowserNotFoundError,
   isDefaultBrowserNotFoundError,
@@ -457,7 +458,7 @@ export function registerSystemHandlers(
     return { opened: true, url: safeUrl, mode: 'external' }
   })
   ipcMain.handle('system-export-diagnostics', (_event, payload) => exportDiagnosticsFile({
-    showSaveDialog: options => dialog.showSaveDialog(options),
+    showSaveDialog: options => withStallMonitorPaused('native-dialog', () => dialog.showSaveDialog(options)),
     buildSnapshot: () => snapshot(
       Array.isArray(payload)
         ? { tier: 'detailed', modules: payload }

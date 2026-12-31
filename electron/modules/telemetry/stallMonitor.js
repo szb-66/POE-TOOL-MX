@@ -7,6 +7,17 @@ let monitor
 export function beginMapSummary(stage, rows) { return monitor?.beginMap(stage, rows) }
 export function observeStallWindow(win, overlay = false) { monitor?.observe(win, overlay) }
 export function observeStallMenu(menu) { return monitor?.observeMenu?.(menu) || (() => {}) }
+export function pauseStallMonitor(reason = 'modal') { return monitor?.pause?.(reason) || (() => {}) }
+export async function withStallMonitorPaused(reason, task) {
+  const fn = typeof reason === 'function' ? reason : task
+  const label = typeof reason === 'function' ? 'modal' : reason
+  const release = pauseStallMonitor(label)
+  try {
+    return await fn()
+  } finally {
+    release()
+  }
+}
 export function disposeStallMonitor() { monitor?.dispose?.() }
 export function bagDisplay(visible) { monitor?.display(visible) }
 export function bagClick(sender, timing) { return monitor?.click(sender, timing) }
@@ -38,8 +49,9 @@ export function installStallMonitor({ app, powerMonitor, reporter, isShuttingDow
   }
   const pauseReasons = new Set()
   const modalMenus = new Set()
+  const modalScopes = new Set()
   const menuDisposers = new Set()
-  const isPaused = () => pauseReasons.size > 0 || modalMenus.size > 0
+  const isPaused = () => pauseReasons.size > 0 || modalMenus.size > 0 || modalScopes.size > 0
   let stopped = false
   let page = 'other'
   let bag
@@ -246,6 +258,20 @@ export function installStallMonitor({ app, powerMonitor, reporter, isShuttingDow
     return release
   }
 
+  function pause(reason = 'modal') {
+    if (stopped) return () => {}
+    const token = { reason: String(reason || 'modal') }
+    modalScopes.add(token)
+    resetWatchdog()
+    let released = false
+    return () => {
+      if (released) return
+      released = true
+      modalScopes.delete(token)
+      if (!stopped) resetWatchdog()
+    }
+  }
+
   const onSuspend = () => { pauseReasons.add('suspend'); clear() }
   const onResume = () => { pauseReasons.delete('suspend'); clear() }
   const onLockScreen = () => { pauseReasons.add('lock-screen'); clear() }
@@ -282,6 +308,7 @@ export function installStallMonitor({ app, powerMonitor, reporter, isShuttingDow
     clearInterval(timer)
     for (const release of [...menuDisposers]) release()
     modalMenus.clear()
+    modalScopes.clear()
     pauseReasons.clear()
     powerMonitor?.off?.('suspend', onSuspend)
     powerMonitor?.off?.('resume', onResume)
@@ -292,7 +319,7 @@ export function installStallMonitor({ app, powerMonitor, reporter, isShuttingDow
     void worker.terminate()
   }
   app.once('before-quit', dispose)
-  monitor = { observe, observeMenu, display, click, beginMap, dispose }
+  monitor = { observe, observeMenu, pause, display, click, beginMap, dispose }
   return dispose
 }
 

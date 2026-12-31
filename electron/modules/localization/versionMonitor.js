@@ -4,7 +4,7 @@ import path from 'node:path'
 import { createHash } from 'node:crypto'
 import { inspectGameClient, isTencentCnDirectory } from './clientInstallation.js'
 import { resolveInstalledLocalizationRoot } from './installedState.js'
-import { hashGgpkIndex } from './ggpkReader.js'
+import { hashGgpkIndexAsync } from './ggpkReader.js'
 import { STEAM_POE_APP_ID } from './steam.js'
 import {
   compareBuildId,
@@ -126,7 +126,7 @@ export class LocalizationVersionMonitor {
     marketProfilePath = '',
     telemetryReporter = null,
     inspect = inspectGameClient,
-    hashGgpkIndexImpl = hashGgpkIndex,
+    hashGgpkIndexImpl = hashGgpkIndexAsync,
     readLogVersion = createGameLogVersionReader(),
     cloudCheckCooldownMs = DEFAULT_CLOUD_CHECK_COOLDOWN_MS,
     probeDeferredCooldownMs = DEFAULT_PROBE_DEFERRED_COOLDOWN_MS,
@@ -204,12 +204,12 @@ export class LocalizationVersionMonitor {
     }
   }
 
-  _hashGgpkIndexCached(ggpkPath, statInfo) {
+  async _hashGgpkIndexCached(ggpkPath, statInfo) {
     if (!ggpkPath || !statInfo) return null
     const key = `ggpk|${ggpkPath.toLowerCase()}|${statInfo.identity}`
     if (this.fileHashCache.has(key)) return this.fileHashCache.get(key)
     try {
-      const info = this.hashGgpkIndexImpl(ggpkPath)
+      const info = await this.hashGgpkIndexImpl(ggpkPath)
       if (!info?.indexHash || !HASH64_RE.test(info.indexHash)) return null
       const result = {
         indexHash: info.indexHash,
@@ -542,7 +542,7 @@ export class LocalizationVersionMonitor {
     if (clientKind === 'steam') {
       currentIndexHash = await this._hashFileCached(game.indexPath, indexStat)
     } else {
-      const ggpkInfo = this._hashGgpkIndexCached(game.ggpkPath, ggpkStat)
+      const ggpkInfo = await this._hashGgpkIndexCached(game.ggpkPath, ggpkStat)
       currentIndexHash = ggpkInfo?.indexHash || null
       hasPoeHelperDir = Boolean(ggpkInfo?.hasPoeHelperDir)
     }

@@ -76,14 +76,22 @@ export async function decodeObjectAsync(bytes, descriptor) {
     throw invalidObject('资源对象内容无效')
   }
   const seen = new Set()
-  return value.entries.map((item) => {
-    const entry = validateEntry(item)
+  const entries = new Array(value.entries.length)
+  const yieldBudgetMs = 12
+  let sliceStart = Date.now()
+  for (let i = 0; i < value.entries.length; i += 1) {
+    const entry = validateEntry(value.entries[i])
     const key = entryKey(entry)
     const bucket = descriptor.bucket.length === 2 ? sha256(key).slice(0, 2) : entryBucket(entry)
     if (seen.has(key) || bucket !== descriptor.bucket) throw invalidObject('资源分桶或重复条目无效')
     seen.add(key)
-    return entry
-  })
+    entries[i] = entry
+    if (i > 0 && i % 500 === 0 && i + 1 < value.entries.length && Date.now() - sliceStart >= yieldBudgetMs) {
+      await new Promise(resolve => setImmediate(resolve))
+      sliceStart = Date.now()
+    }
+  }
+  return entries
 }
 
 async function readBounded(response, limit) {
@@ -252,6 +260,11 @@ export class LocalizationDownloader {
     const bundle = this.load(`releases/${releaseId}.json`)
     return bundle?.manifest.releaseId === releaseId ? bundle : null
   }
+  async loadRevisionAsync(releaseId) {
+    if (typeof releaseId !== 'string' || !/^[a-zA-Z0-9._-]{1,80}$/.test(releaseId)) return null
+    const bundle = await this.loadAsync(`releases/${releaseId}.json`)
+    return bundle?.manifest.releaseId === releaseId ? bundle : null
+  }
   loadCachedHistory() {
     let files
     try { files = fs.readdirSync(path.join(this.storageRoot, 'releases'), { withFileTypes: true }) }
@@ -268,6 +281,26 @@ export class LocalizationDownloader {
     candidates.sort((a, b) => createdAt(b) - createdAt(a) || a.manifest.releaseId.localeCompare(b.manifest.releaseId))
     for (const candidate of candidates) {
       try { return this.loadBundle(candidate) }
+      catch { /* 缓存对象不完整，检查下一个历史版本 */ }
+    }
+    return null
+  }
+  async loadCachedHistoryAsync() {
+    let files
+    try { files = await fsp.readdir(path.join(this.storageRoot, 'releases'), { withFileTypes: true }) }
+    catch { return null }
+    const candidates = []
+    for (const file of files) {
+      if (!file.isFile() || !/^[a-zA-Z0-9._-]{1,80}\.json$/.test(file.name)) continue
+      try {
+        const candidate = await this.readEnvelopeAsync(path.join('releases', file.name))
+        if (file.name === `${candidate.manifest.releaseId}.json`) candidates.push(candidate)
+      } catch { /* 跳过不可信的历史清单 */ }
+    }
+    const createdAt = candidate => Date.parse(candidate.manifest.createdAt) || 0
+    candidates.sort((a, b) => createdAt(b) - createdAt(a) || a.manifest.releaseId.localeCompare(b.manifest.releaseId))
+    for (const candidate of candidates) {
+      try { return await this.loadBundleAsync(candidate) }
       catch { /* 缓存对象不完整，检查下一个历史版本 */ }
     }
     return null

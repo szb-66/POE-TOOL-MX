@@ -1,12 +1,13 @@
 import fs from 'node:fs'
+import fsp from 'node:fs/promises'
 import path from 'node:path'
 import { createHash, randomUUID } from 'node:crypto'
 import { sha256Hex } from '../../../shared/pureSha256.js'
 import { visibleText } from './text.js'
 import { toSimplifiedChinese } from './opencc.js'
 import { readConfigLanguage } from './configLanguage.js'
-import { hashGgpkIndex } from './ggpkReader.js'
-import { writeJsonAtomic } from './downloader.js'
+import { hashGgpkIndex, hashGgpkIndexAsync } from './ggpkReader.js'
+import { writeJsonAtomic, writeJsonAtomicAsync } from './downloader.js'
 
 export const CLIENT_DICTIONARY_ALIGNER_VERSION = 2
 export const CLIENT_OVERLAY_SCHEMA_VERSION = 1
@@ -75,6 +76,24 @@ function hashFileSync(filePath) {
   }
 }
 
+async function hashFileAsync(filePath) {
+  const hash = createHash('sha256')
+  const buffer = Buffer.allocUnsafe(1024 * 1024)
+  const fh = await fsp.open(filePath, 'r')
+  try {
+    let position = 0
+    while (true) {
+      const { bytesRead } = await fh.read(buffer, 0, buffer.length, position)
+      if (bytesRead <= 0) break
+      hash.update(buffer.subarray(0, bytesRead))
+      position += bytesRead
+    }
+    return hash.digest('hex')
+  } finally {
+    await fh.close()
+  }
+}
+
 /**
  * 纯只读快速计算游戏客户端索引指纹（< 5ms，带 stat 内存缓存），绝不修改游戏文件。
  */
@@ -114,6 +133,56 @@ export function readClientIndexFingerprint(gameDirectory) {
     const indexHash = clientType === 'standalone'
       ? hashGgpkIndex(targetPath).indexHash
       : hashFileSync(targetPath)
+
+    if (indexHashMemo.size >= 32) {
+      indexHashMemo.delete(indexHashMemo.keys().next().value)
+    }
+    indexHashMemo.set(memoKey, { statKey, indexHash })
+    return { clientType, indexHash }
+  } catch {
+    return null
+  }
+}
+
+/**
+ * 异步只读计算游戏客户端索引指纹（避免在主进程事件循环中同步读取 Content.ggpk / _.index.bin）。
+ */
+export async function readClientIndexFingerprintAsync(gameDirectory) {
+  const trimmed = typeof gameDirectory === 'string' ? gameDirectory.trim() : ''
+  if (!trimmed) return null
+  try {
+    const fullDir = path.resolve(trimmed)
+    if (!fs.existsSync(fullDir) || !isOrdinaryPathSafe(fullDir)) return null
+
+    const steamIndex = path.join(fullDir, 'Bundles2', '_.index.bin')
+    const standaloneGgpk = path.join(fullDir, 'Content.ggpk')
+    let targetPath = ''
+    let clientType = ''
+
+    if (fs.existsSync(steamIndex)) {
+      targetPath = steamIndex
+      clientType = 'steam'
+    } else if (fs.existsSync(standaloneGgpk)) {
+      targetPath = standaloneGgpk
+      clientType = 'standalone'
+    } else {
+      return null
+    }
+
+    if (!isOrdinaryPathSafe(targetPath)) return null
+    const info = await fsp.stat(targetPath)
+    if (!info.isFile()) return null
+
+    const statKey = `${info.size}:${info.mtimeMs}:${info.ctimeMs}`
+    const memoKey = normalizeDirectoryKey(targetPath)
+    const cached = indexHashMemo.get(memoKey)
+    if (cached && cached.statKey === statKey) {
+      return { clientType, indexHash: cached.indexHash }
+    }
+
+    const indexHash = clientType === 'standalone'
+      ? (await hashGgpkIndexAsync(targetPath)).indexHash
+      : await hashFileAsync(targetPath)
 
     if (indexHashMemo.size >= 32) {
       indexHashMemo.delete(indexHashMemo.keys().next().value)
@@ -623,6 +692,24 @@ export function loadCachedClientOverlay({ storageRoot, fingerprint } = {}) {
   }
 }
 
+export async function loadCachedClientOverlayAsync({ storageRoot, fingerprint } = {}) {
+  if (!storageRoot || !fingerprint || !/^[a-f0-9]{64}$/i.test(fingerprint)) return null
+  try {
+    const filePath = overlayCacheFile(storageRoot, fingerprint)
+    if (!fs.existsSync(filePath) || !isOrdinaryPathSafe(filePath)) return null
+    const info = await fsp.stat(filePath)
+    if (!info.isFile() || info.size <= 0 || info.size > MAX_CACHE_FILE_BYTES) return null
+    const parsed = JSON.parse(await fsp.readFile(filePath, 'utf8'))
+    if (!parsed || typeof parsed !== 'object') return null
+    if (parsed.schemaVersion !== CLIENT_OVERLAY_SCHEMA_VERSION) return null
+    if (parsed.alignerVersion !== CLIENT_DICTIONARY_ALIGNER_VERSION) return null
+    if (parsed.fingerprint !== fingerprint) return null
+    return parsed
+  } catch {
+    return null
+  }
+}
+
 export function saveCachedClientOverlay({ storageRoot, fingerprint, overlay } = {}) {
   if (!storageRoot || !fingerprint || !overlay || typeof overlay !== 'object') return false
   try {
@@ -637,6 +724,27 @@ export function saveCachedClientOverlay({ storageRoot, fingerprint, overlay } = 
       cachedAt: new Date().toISOString()
     }
     writeJsonAtomic(overlayCacheFile(storageRoot, fingerprint), record)
+    pruneOverlayCache(dir, `${fingerprint}.json`)
+    return true
+  } catch {
+    return false
+  }
+}
+
+export async function saveCachedClientOverlayAsync({ storageRoot, fingerprint, overlay } = {}) {
+  if (!storageRoot || !fingerprint || !overlay || typeof overlay !== 'object') return false
+  try {
+    const dir = overlayCacheDir(storageRoot)
+    await fsp.mkdir(dir, { recursive: true })
+    if (!isOrdinaryPathSafe(dir)) return false
+    const record = {
+      ...overlay,
+      schemaVersion: CLIENT_OVERLAY_SCHEMA_VERSION,
+      alignerVersion: CLIENT_DICTIONARY_ALIGNER_VERSION,
+      fingerprint,
+      cachedAt: new Date().toISOString()
+    }
+    await writeJsonAtomicAsync(overlayCacheFile(storageRoot, fingerprint), record)
     pruneOverlayCache(dir, `${fingerprint}.json`)
     return true
   } catch {
@@ -680,6 +788,7 @@ export class ClientDictionaryOverlayController {
     configPath = '',
     timeoutMs = DEFAULT_EXTRACT_TIMEOUT_MS,
     readIndexFingerprint = readClientIndexFingerprint,
+    readIndexFingerprintAsync = null,
     readConfigLang = readConfigLanguage,
     logger = null
   } = {}) {
@@ -688,6 +797,8 @@ export class ClientDictionaryOverlayController {
     this.configPath = configPath
     this.timeoutMs = Math.max(1000, Number(timeoutMs) || DEFAULT_EXTRACT_TIMEOUT_MS)
     this.readIndexFingerprint = readIndexFingerprint
+    this.readIndexFingerprintAsync = readIndexFingerprintAsync
+      || (readIndexFingerprint === readClientIndexFingerprint ? readClientIndexFingerprintAsync : readIndexFingerprint)
     this.readConfigLang = readConfigLang
     this.logger = logger
     this.inFlight = new Map()
@@ -756,7 +867,7 @@ export class ClientDictionaryOverlayController {
     const readyEntries = Array.isArray(readyBundle?.entries) ? readyBundle.entries : []
     const readyReleaseId = String(readyBundle?.manifest?.releaseId || '')
     const configLanguage = this.readConfigLang(this.configPath) || 'missing'
-    const idx = this.readIndexFingerprint(gameDirectory)
+    const idx = await this.readIndexFingerprintAsync(gameDirectory)
 
     if (!force && idx?.indexHash) {
       const fingerprint = computeClientOverlayFingerprint({
@@ -765,7 +876,7 @@ export class ClientDictionaryOverlayController {
         configLanguage,
         readyReleaseId
       })
-      let cached = loadCachedClientOverlay({ storageRoot: this.storageRoot, fingerprint })
+      let cached = await loadCachedClientOverlayAsync({ storageRoot: this.storageRoot, fingerprint })
       let resolvedFingerprint = fingerprint
       if (!cached && readyReleaseId) {
         const probeFp = computeClientOverlayFingerprint({
@@ -774,7 +885,7 @@ export class ClientDictionaryOverlayController {
           configLanguage,
           readyReleaseId: ''
         })
-        const probeCached = loadCachedClientOverlay({ storageRoot: this.storageRoot, fingerprint: probeFp })
+        const probeCached = await loadCachedClientOverlayAsync({ storageRoot: this.storageRoot, fingerprint: probeFp })
         if (probeCached?.isEnglishOriginal === true) {
           cached = probeCached
           resolvedFingerprint = probeFp
@@ -827,7 +938,7 @@ export class ClientDictionaryOverlayController {
     const cacheDir = overlayCacheDir(this.storageRoot)
     const tempOutputPath = path.join(cacheDir, `tmp-extract-${randomUUID()}.json`)
     try {
-      fs.mkdirSync(cacheDir, { recursive: true })
+      await fsp.mkdir(cacheDir, { recursive: true })
       const helperInput = {
         gameDirectory,
         ...(this.configPath ? { configPath: this.configPath } : {}),
@@ -842,9 +953,9 @@ export class ClientDictionaryOverlayController {
       if (rawResponse && typeof rawResponse === 'object' && Array.isArray(rawResponse.datEntries)) {
         extracted = rawResponse
       } else if (fs.existsSync(tempOutputPath) && isOrdinaryPathSafe(tempOutputPath)) {
-        const info = fs.statSync(tempOutputPath)
+        const info = await fsp.stat(tempOutputPath)
         if (info.isFile() && info.size > 0 && info.size <= MAX_CACHE_FILE_BYTES * 2) {
-          extracted = JSON.parse(fs.readFileSync(tempOutputPath, 'utf8'))
+          extracted = JSON.parse(await fsp.readFile(tempOutputPath, 'utf8'))
         }
       } else if (rawResponse && typeof rawResponse === 'object' && typeof rawResponse.isEnglishOriginal === 'boolean') {
         extracted = rawResponse
@@ -870,7 +981,7 @@ export class ClientDictionaryOverlayController {
       // 若尚未下载 ready.json 且非纯英文，暂不把空 overlay 写成 ready 缓存，返回 rawExtracted 供 ready.json 到达后立即对齐。
       const shouldCache = Boolean(fingerprint) && (aligned.isEnglishOriginal || readyEntries.length > 0)
       if (shouldCache) {
-        saveCachedClientOverlay({
+        await saveCachedClientOverlayAsync({
           storageRoot: this.storageRoot,
           fingerprint,
           overlay: aligned

@@ -1,4 +1,5 @@
 import { dialog, ipcMain, screen } from 'electron'
+import { withStallMonitorPaused } from '../telemetry/stallMonitor.js'
 import { getFixedOverlayDragBounds } from '../window/overlayDrag.js'
 import { MAP_TRACKER_OVERLAY_SIZE } from '../mapTracker/overlay.js'
 import {
@@ -79,11 +80,11 @@ export function registerMapTrackerHandlers(service, { getMainWindow = () => null
     return service.deleteRun(text(id, 80))
   }))
   ipcMain.handle('map-tracker:export', ready(async (filters) => {
-    const result = await dialog.showSaveDialog(getMainWindow(), {
+    const result = await withStallMonitorPaused('native-dialog', () => dialog.showSaveDialog(getMainWindow(), {
       title: '导出地图记录',
       defaultPath: 'map-tracker.csv',
       filters: [{ name: 'CSV', extensions: ['csv'] }]
-    })
+    }))
     if (result.canceled || !result.filePath) return { canceled: true, count: 0 }
     return { canceled: false, ...await service.exportCsv(sanitizeMapTrackerQuery(filters), result.filePath) }
   }))

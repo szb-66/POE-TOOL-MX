@@ -8,6 +8,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { getMainWindow } from '../modules/window/manager.js'
+import { withStallMonitorPaused } from '../modules/telemetry/stallMonitor.js'
 import * as windowManager from '../modules/window/manager.js'
 import { registerLocalMediaProtocol } from '../modules/window/localMediaProtocol.js'
 import * as pythonManager from '../modules/python/process.js'
@@ -1083,11 +1084,11 @@ export async function createServices({
       processNames: container.gameWindowTitles?.getProcessNames?.()
     }),
     selectFile: async () => {
-      const result = await dialog.showOpenDialog(getMainWindow(), {
+      const result = await withStallMonitorPaused('native-dialog', () => dialog.showOpenDialog(getMainWindow(), {
         title: '选择 Client.txt',
         properties: ['openFile'],
         filters: [{ name: 'Path of Exile Client.txt', extensions: ['txt'] }]
-      })
+      }))
       return result.canceled ? '' : String(result.filePaths[0] || '')
     }
   })

@@ -25,7 +25,7 @@ import {
   alignClientDictionaryWithReady,
   applyClientDictionaryOverlay,
   computeClientOverlayFingerprint,
-  saveCachedClientOverlay
+  saveCachedClientOverlayAsync
 } from './clientDictionaryAligner.js'
 
 const SAFE_DIAGNOSTIC_TOKEN = /^[a-z0-9][a-z0-9._:-]{0,63}$/i
@@ -812,7 +812,7 @@ export class LocalizationService extends EventEmitter {
                 })
               : ''
             if (fingerprint) {
-              saveCachedClientOverlay({
+              await saveCachedClientOverlayAsync({
                 storageRoot: this.storageRoot,
                 fingerprint,
                 overlay: aligned
@@ -1447,7 +1447,9 @@ export class LocalizationService extends EventEmitter {
     return this.perform('download', async () => {
       const result = await this.enqueueDownloaderTask(async () => {
         const downloaded = await this.downloader.download(this.progress)
-        this.ready = this.downloader.load('ready.json')
+        this.ready = typeof this.downloader.loadAsync === 'function'
+          ? await this.downloader.loadAsync('ready.json')
+          : this.downloader.load('ready.json')
         if (!this.ready) throw new Error('下载的翻译资源校验失败，未更改活动资源')
         return downloaded
       })
@@ -1484,19 +1486,30 @@ export class LocalizationService extends EventEmitter {
             if (update.missingObjects > 0) this.publish({ phase: 'download', progress: null })
             // A fully cached release still needs signature/object checks and a ready.json commit.
             const download = await this.downloader.download(this.progress, checkedEnvelope ? { envelope: checkedEnvelope } : undefined)
-            this.ready = this.downloader.load('ready.json')
+            this.ready = typeof this.downloader.loadAsync === 'function'
+              ? await this.downloader.loadAsync('ready.json')
+              : this.downloader.load('ready.json')
             if (!this.ready || this.ready.manifest.releaseId !== update.releaseId) throw new Error('下载的翻译资源校验失败，未应用汉化')
             bundle = this.ready
             this.publish({ download, update: { ...update, downloadBytes: 0, missingObjects: 0 } })
           } catch (error) {
             if (error.code !== 'LOCALIZATION_RESOURCE_UNAVAILABLE') throw error
             // Reload signed data from disk; a remembered in-memory bundle is not proof that its cache is intact.
-            bundle = this.downloader.load('ready.json') || this.downloader.load()
+            const loadDiskBundle = async (file) => (
+              typeof this.downloader.loadAsync === 'function'
+                ? await this.downloader.loadAsync(file)
+                : this.downloader.load(file)
+            )
+            bundle = (await loadDiskBundle('ready.json')) || (await loadDiskBundle())
             for (const releaseId of cachedReleaseIds) {
               if (bundle) break
-              bundle = this.downloader.loadRevision?.(releaseId)
+              bundle = typeof this.downloader.loadRevisionAsync === 'function'
+                ? await this.downloader.loadRevisionAsync(releaseId)
+                : (this.downloader.loadRevision?.(releaseId) || null)
             }
-            bundle ||= this.downloader.loadCachedHistory?.()
+            bundle ||= typeof this.downloader.loadCachedHistoryAsync === 'function'
+              ? await this.downloader.loadCachedHistoryAsync()
+              : (this.downloader.loadCachedHistory?.() || null)
             if (!bundle) throw error
             this.ready = bundle
             this.publish({ resourceWarning: `资源服务暂不可用，已复用本地 ${bundle.manifest.gameVersion} 词库；仅应用与当前游戏匹配的译文，未匹配内容保留繁体或英文。`, download: { releaseId: bundle.manifest.releaseId, downloadedBytes: 0, downloadedObjects: 0 }, update: null })

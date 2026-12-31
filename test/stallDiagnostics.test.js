@@ -11,7 +11,9 @@ import {
   disposeStallMonitor,
   installStallMonitor,
   observeStallMenu,
-  observeStallWindow
+  observeStallWindow,
+  pauseStallMonitor,
+  withStallMonitorPaused
 } from '../electron/modules/telemetry/stallMonitor.js'
 
 const example = { kind: 'RENDERER_STALL', at: Date.now(), ms: 4400, page: 'challenges' }
@@ -162,4 +164,59 @@ test('installStallMonitor：锁屏/托盘原生菜单/窗口拖拽模态事件�
   assert.equal(powerMonitor.listenerCount('unlock-screen'), 0)
   assert.equal(powerMonitor.listenerCount('shutdown'), 0)
   assert.deepEqual(recorded, [])
+})
+
+test('withStallMonitorPaused / pauseStallMonitor：支持嵌套模态对话框暂停、异常必释放且全仓 showOpenDialog/showSaveDialog 均已接入守卫', async t => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'stall-modal-pause-'))
+  t.after(async () => {
+    disposeStallMonitor()
+    await rm(dir, { force: true, recursive: true })
+  })
+
+  // 未安装 monitor 时调用应安全透传结果与异常
+  assert.equal(await withStallMonitorPaused('native-dialog', async () => 'uninstalled-ok'), 'uninstalled-ok')
+  await assert.rejects(() => withStallMonitorPaused('native-dialog', async () => { throw new Error('boom') }), /boom/)
+
+  const appEmitter = new EventEmitter()
+  const fakeApp = Object.assign(appEmitter, { getPath: () => dir, getAppPath: () => dir })
+  const powerMonitor = new EventEmitter()
+  const reporter = { isEnabled: () => true, recordRuntimeError: async () => ({ queued: true }) }
+  installStallMonitor({ app: fakeApp, powerMonitor, reporter, isShuttingDown: () => false })
+
+  // 嵌套并发暂停与幂等释放不应抛错
+  const releaseOuter = pauseStallMonitor('native-dialog')
+  const innerValue = await withStallMonitorPaused('native-dialog', async () => {
+    const releaseNested = pauseStallMonitor('native-dialog')
+    releaseNested()
+    releaseNested()
+    return 42
+  })
+  assert.equal(innerValue, 42)
+  await assert.rejects(
+    () => withStallMonitorPaused('native-dialog', async () => { throw new Error('dialog-failed') }),
+    /dialog-failed/
+  )
+  releaseOuter()
+  releaseOuter()
+
+  // 核验全仓关键原生文件/目录模态对话框均经过 withStallMonitorPaused 包裹
+  const guardedFiles = [
+    'electron/modules/ipc/localization.js',
+    'electron/modules/ipc/pobLauncher.js',
+    'electron/modules/ipc/configTransfer.js',
+    'electron/modules/ipc/feedback.js',
+    'electron/modules/ipc/mapTracker.js',
+    'electron/modules/ipc/window.js',
+    'electron/modules/ipc/system.js',
+    'electron/bootstrap/createServices.js'
+  ]
+  for (const rel of guardedFiles) {
+    const source = await readFile(path.resolve(rel), 'utf8')
+    const lines = source.split(/\r?\n/)
+    for (const line of lines) {
+      if (/dialog\.show(?:Open|Save|Message)Dialog/.test(line)) {
+        assert.match(line, /withStallMonitorPaused/, `${rel} 存在未接入 stallMonitor 暂停守卫的原生对话框调用：${line.trim()}`)
+      }
+    }
+  }
 })

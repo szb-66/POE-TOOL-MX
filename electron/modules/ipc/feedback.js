@@ -1,4 +1,5 @@
 import { BrowserWindow, dialog, ipcMain } from 'electron'
+import { withStallMonitorPaused } from '../telemetry/stallMonitor.js'
 import { submitFeedbackWithDiagnostics } from '../feedback/submission.js'
 
 const ATTACHMENT_FILTERS = [
@@ -35,7 +36,7 @@ export function registerFeedbackHandlers(feedback, { buildDiagnostics, diagnosti
         properties: ['openFile', 'multiSelections'],
         filters: ATTACHMENT_FILTERS
       }
-      const result = owner ? await dialog.showOpenDialog(owner, options) : await dialog.showOpenDialog(options)
+      const result = await withStallMonitorPaused('native-dialog', () => (owner ? dialog.showOpenDialog(owner, options) : dialog.showOpenDialog(options)))
       if (result.canceled) return { success: true, canceled: true, attachments: [] }
       const attachments = await feedback.registerAttachments(result.filePaths)
       return { success: true, canceled: false, attachments }
@@ -93,7 +94,7 @@ export function registerFeedbackHandlers(feedback, { buildDiagnostics, diagnosti
     try {
       const owner = BrowserWindow.fromWebContents(event.sender)
       const options = { title: '选择回复附件', properties: ['openFile', 'multiSelections'], filters: ATTACHMENT_FILTERS }
-      const result = owner ? await dialog.showOpenDialog(owner, options) : await dialog.showOpenDialog(options)
+      const result = await withStallMonitorPaused('native-dialog', () => (owner ? dialog.showOpenDialog(owner, options) : dialog.showOpenDialog(options)))
       if (result.canceled) return { success: true, canceled: true, attachments: [] }
       return { success: true, canceled: false, attachments: await feedback.registerAttachments(result.filePaths) }
     } catch (error) { return safeFailure(error) }

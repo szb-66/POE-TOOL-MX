@@ -8,6 +8,7 @@
  */
 
 import { ipcMain, BrowserWindow, dialog, app } from 'electron'
+import { withStallMonitorPaused } from '../telemetry/stallMonitor.js'
 import { saveWindowState } from '../window/state.js'
 import { importOverlayBackgroundAsync } from '../window/backgroundImport.js'
 import { OverlayDragSession } from '../window/overlayDrag.js'
@@ -261,13 +262,13 @@ export function registerWindowHandlers(window, { windowActivation, windowClose, 
   ipcMain.handle('select-overlay-background', async () => {
     const mainWindow = getMainWindow()
     const parent = mainWindow && !mainWindow.isDestroyed() ? mainWindow : undefined
-    const result = await dialog.showOpenDialog(parent, {
+    const result = await withStallMonitorPaused('native-dialog', () => dialog.showOpenDialog(parent, {
       properties: ['openFile'],
       filters: [
         { name: 'Images/Videos', extensions: ['jpg', 'jpeg', 'png', 'gif', 'webp', 'mp4', 'webm', 'ogg', 'mov'] },
         { name: 'All Files', extensions: ['*'] }
       ]
-    })
+    }))
 
     if (result.canceled || result.filePaths.length === 0) return { success: false, canceled: true }
     return { ...(await importBackground(result.filePaths[0])), canceled: false }
