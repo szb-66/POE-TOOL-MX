@@ -1,5 +1,5 @@
 import { getServer, SERVERS } from '../../../shared/serverMode.js'
-import { CHAOS_ERROR_CODES, ChaosRecipeError, parsePoeApiErrorPayload } from './errors.js'
+import { CHAOS_ERROR_CODES, ChaosRecipeError, parsePoeApiErrorPayload, resolveOfficialHttpErrorCode } from './errors.js'
 
 const LOGIN_HTML_PATTERN = /<title>流放之路<\/title>|需要登录|\/login\?redir=|<title>[^<]*(?:log in|sign in)[^<]*<\/title>/i
 const DEFAULT_REQUEST_TIMEOUT_MS = 15_000
@@ -100,7 +100,7 @@ export async function requestPoeCnJson(session, url, { signal, headers = {}, met
   if (!response.ok) {
     const apiError = parsePoeApiErrorPayload(text)
     throw new ChaosRecipeError(
-      CHAOS_ERROR_CODES.API_INCOMPATIBLE,
+      resolveOfficialHttpErrorCode(response.status),
       `${serverLabel}接口返回 HTTP ${response.status}`,
       {
         status: response.status,

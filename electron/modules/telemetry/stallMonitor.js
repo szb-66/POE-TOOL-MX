@@ -6,6 +6,8 @@ import { pages, phases, rendererFrames, stallReport } from './stallEvidence.js'
 let monitor
 export function beginMapSummary(stage, rows) { return monitor?.beginMap(stage, rows) }
 export function observeStallWindow(win, overlay = false) { monitor?.observe(win, overlay) }
+export function observeStallMenu(menu) { return monitor?.observeMenu?.(menu) || (() => {}) }
+export function disposeStallMonitor() { monitor?.dispose?.() }
 export function bagDisplay(visible) { monitor?.display(visible) }
 export function bagClick(sender, timing) { return monitor?.click(sender, timing) }
 
@@ -34,7 +36,10 @@ export function installStallMonitor({ app, powerMonitor, reporter, isShuttingDow
       } })
     })
   }
-  let suspended = false
+  const pauseReasons = new Set()
+  const modalMenus = new Set()
+  const menuDisposers = new Set()
+  const isPaused = () => pauseReasons.size > 0 || modalMenus.size > 0
   let stopped = false
   let page = 'other'
   let bag
@@ -55,7 +60,7 @@ export function installStallMonitor({ app, powerMonitor, reporter, isShuttingDow
   })
 
   function beginMap(stage, rows) {
-    if (suspended || stopped) return
+    if (isPaused() || stopped) return
     const at = Date.now()
     post({ type: 'mapStart', at, stage, rows })
     return () => post({ type: 'mapEnd', at: Date.now() })
@@ -75,7 +80,7 @@ export function installStallMonitor({ app, powerMonitor, reporter, isShuttingDow
     return { page, times }
   }
   function emit(kind, ms, extra) {
-    if (!suspended && !isShuttingDown()) {
+    if (!isPaused() && !isShuttingDown()) {
       const data = { ...context(), kind, ms, at: Date.now(), ...extra }
       if (kind.startsWith('BAG_')) data.page = 'bag-stash-overlay'
       post({ type: 'event', data })
@@ -83,7 +88,7 @@ export function installStallMonitor({ app, powerMonitor, reporter, isShuttingDow
   }
 
   function display(visible) {
-    if (suspended || Boolean(visible) === Boolean(bag)) return
+    if (isPaused() || Boolean(visible) === Boolean(bag)) return
     bag = visible ? { request: Date.now() } : undefined
     updateContext()
   }
@@ -183,8 +188,9 @@ export function installStallMonitor({ app, powerMonitor, reporter, isShuttingDow
     })
     contents.on('did-finish-load', () => { w.ready = true })
     for (const name of ['hide', 'minimize', 'restore', 'show']) win.on(name, () => reset(w))
+    for (const name of ['will-move', 'moved', 'will-resize', 'resized']) win.on(name, resetWatchdog)
     win.on('unresponsive', () => {
-      if (!suspended && Date.now() - lastTick < 1500 && !isShuttingDown()) {
+      if (!isPaused() && Date.now() - lastTick < 1500 && !isShuttingDown()) {
         const at = Date.now()
         w.ping ??= { at, id: ++sequence }
         w.native = true
@@ -202,19 +208,56 @@ export function installStallMonitor({ app, powerMonitor, reporter, isShuttingDow
     })
   }
 
-  function clear() {
-    bag = undefined
+  function resetWatchdog() {
     windows.forEach(reset)
     post({ type: 'reset' })
     lastTick = Date.now()
   }
-  const suspend = () => { suspended = true; clear() }
-  const resume = () => { suspended = false; clear() }
-  powerMonitor.on('suspend', suspend)
-  powerMonitor.on('resume', resume)
+
+  function clear() {
+    bag = undefined
+    resetWatchdog()
+  }
+
+  function observeMenu(menu) {
+    if (stopped || !menu || typeof menu.on !== 'function') return () => {}
+    const onShow = () => {
+      modalMenus.add(menu)
+      resetWatchdog()
+    }
+    const onClose = () => {
+      modalMenus.delete(menu)
+      resetWatchdog()
+    }
+    menu.on('menu-will-show', onShow)
+    menu.on('menu-will-close', onClose)
+    let released = false
+    const release = () => {
+      if (released) return
+      released = true
+      modalMenus.delete(menu)
+      menuDisposers.delete(release)
+      menu.off?.('menu-will-show', onShow)
+      menu.off?.('menu-will-close', onClose)
+      menu.removeListener?.('menu-will-show', onShow)
+      menu.removeListener?.('menu-will-close', onClose)
+    }
+    menuDisposers.add(release)
+    return release
+  }
+
+  const onSuspend = () => { pauseReasons.add('suspend'); clear() }
+  const onResume = () => { pauseReasons.delete('suspend'); clear() }
+  const onLockScreen = () => { pauseReasons.add('lock-screen'); clear() }
+  const onUnlockScreen = () => { pauseReasons.delete('lock-screen'); clear() }
+  powerMonitor?.on?.('suspend', onSuspend)
+  powerMonitor?.on?.('resume', onResume)
+  powerMonitor?.on?.('lock-screen', onLockScreen)
+  powerMonitor?.on?.('unlock-screen', onUnlockScreen)
+  powerMonitor?.on?.('shutdown', dispose)
   const timer = setInterval(() => {
     if (isShuttingDown() || !reporter.isEnabled()) return dispose()
-    if (suspended) return
+    if (isPaused()) return
     const at = Date.now()
     if (at - lastTick > 1500 || at < lastTick) windows.forEach(reset)
     lastTick = at
@@ -237,13 +280,19 @@ export function installStallMonitor({ app, powerMonitor, reporter, isShuttingDow
     stopped = true
     monitor = undefined
     clearInterval(timer)
-    powerMonitor.off('suspend', suspend)
-    powerMonitor.off('resume', resume)
+    for (const release of [...menuDisposers]) release()
+    modalMenus.clear()
+    pauseReasons.clear()
+    powerMonitor?.off?.('suspend', onSuspend)
+    powerMonitor?.off?.('resume', onResume)
+    powerMonitor?.off?.('lock-screen', onLockScreen)
+    powerMonitor?.off?.('unlock-screen', onUnlockScreen)
+    powerMonitor?.off?.('shutdown', dispose)
     for (const session of sessions) session.webRequest.onHeadersReceived(null)
     void worker.terminate()
   }
   app.once('before-quit', dispose)
-  monitor = { observe, display, click, beginMap }
+  monitor = { observe, observeMenu, display, click, beginMap, dispose }
   return dispose
 }
 

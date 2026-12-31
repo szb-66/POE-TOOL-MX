@@ -16,6 +16,7 @@ import {
   installIpcErrorDiagnostics,
   shouldIgnoreRuntimeError
 } from '../electron/modules/telemetry/errorDiagnosticsReporter.js'
+import { classifyPriceCheckFailure } from '../shared/priceCheckFailure.js'
 import { ADVISOR_ERROR_CODES } from '../shared/pobAdvisor.js'
 
 const INTL_SERVER = { id: 'international', label: '国际服', origin: 'https://www.pathofexile.com', language: 'en' }
@@ -34,7 +35,7 @@ function makeJsonResponse(payload, status = 200) {
   }
 }
 
-test('PoeCnTradeClient.travelToHideout：精确翻译 HTTP 400/404 预期业务拒绝，普通 400/500 保持 API_INCOMPATIBLE', async () => {
+test('PoeCnTradeClient.travelToHideout：精确翻译 HTTP 400/404 预期业务拒绝，普通 400/404 保持 API_INCOMPATIBLE，HTTP 5xx 归类为 UPSTREAM_UNAVAILABLE', async () => {
   const cases = [
     {
       status: 400,
@@ -102,16 +103,14 @@ test('PoeCnTradeClient.travelToHideout：精确翻译 HTTP 400/404 预期业务�
     )
   }
 
-  // 普通未识别 HTTP 400/404（例如令牌过期、未知参数、裸 404）与 HTTP 500 必须保持 API_INCOMPATIBLE，绝不误吞
-  const passthroughCases = [
+  // 普通未识别 HTTP 400/404（例如令牌过期、未知参数、裸 404）保持 API_INCOMPATIBLE，绝不误吞
+  const passthrough4xxCases = [
     { status: 400, payload: { error: { code: 2, message: 'Invalid query; Token has expired' } } },
     { status: 400, payload: { error: { code: 2, message: 'Invalid query; Unknown parameter foo' } } },
-    { status: 404, payload: { error: { code: 1, message: 'Not Found' } } },
-    { status: 500, payload: { error: { code: 0, message: SAMPLE_NOT_IN_LEAGUE_MSG } } },
-    { status: 502, payload: { error: { code: 0, message: 'Bad Gateway' } } }
+    { status: 404, payload: { error: { code: 1, message: 'Not Found' } } }
   ]
 
-  for (const item of passthroughCases) {
+  for (const item of passthrough4xxCases) {
     const client = new PoeCnTradeClient({
       server: INTL_SERVER,
       session: {
@@ -131,9 +130,50 @@ test('PoeCnTradeClient.travelToHideout：精确翻译 HTTP 400/404 预期业务�
     )
   }
 
+  // 上游 5xx（含线上 HTTP 503 Temporarily Unavailable、500/502/504）归类为 UPSTREAM_UNAVAILABLE，而非误报 API_INCOMPATIBLE
+  const upstream5xxCases = [
+    { status: 500, payload: { error: { code: 0, message: SAMPLE_NOT_IN_LEAGUE_MSG } } },
+    { status: 502, payload: { error: { code: 0, message: 'Bad Gateway' } } },
+    {
+      status: 503,
+      payload: {
+        error: {
+          code: 0,
+          message: 'Temporarily Unavailable; We could not complete your request at this time'
+        }
+      }
+    },
+    { status: 504, payload: { error: { code: 0, message: 'Gateway Timeout' } } }
+  ]
+
+  for (const item of upstream5xxCases) {
+    const client = new PoeCnTradeClient({
+      server: INTL_SERVER,
+      session: {
+        async fetch() {
+          return makeJsonResponse(item.payload, item.status)
+        }
+      }
+    })
+    await assert.rejects(
+      () => client.travelToHideout('tok_upstream_5xx'),
+      (error) => {
+        assert.equal(error instanceof ChaosRecipeError, true)
+        assert.equal(error.code, CHAOS_ERROR_CODES.UPSTREAM_UNAVAILABLE)
+        assert.equal(error.details?.status, item.status)
+        return true
+      }
+    )
+  }
+
   // 直接校验 classifyHideoutTravelError 对非 400/404 与非业务错误返回 null
   assert.equal(classifyHideoutTravelError(new ChaosRecipeError(CHAOS_ERROR_CODES.RATE_LIMITED, SAMPLE_NOT_IN_LEAGUE_MSG, { status: 429 })), null)
-  assert.equal(classifyHideoutTravelError(new ChaosRecipeError(CHAOS_ERROR_CODES.API_INCOMPATIBLE, SAMPLE_NOT_IN_LEAGUE_MSG, { status: 500 })), null)
+  assert.equal(classifyHideoutTravelError(new ChaosRecipeError(CHAOS_ERROR_CODES.UPSTREAM_UNAVAILABLE, SAMPLE_NOT_IN_LEAGUE_MSG, { status: 500 })), null)
+  assert.equal(classifyHideoutTravelError(new ChaosRecipeError(CHAOS_ERROR_CODES.UPSTREAM_UNAVAILABLE, 'Temporarily Unavailable', { status: 503 })), null)
+  assert.deepEqual(
+    classifyPriceCheckFailure(new ChaosRecipeError(CHAOS_ERROR_CODES.UPSTREAM_UNAVAILABLE, '国际服交易接口返回 HTTP 503：Temporarily Unavailable', { status: 503 })),
+    { stage: 'query', reason: 'trade_api_http_error' }
+  )
 })
 
 test('TradeAdvisor.travelToHideout：未在线/跨赛季与挂单失效不再误报 ENGINE_UNAVAILABLE，普通 400/500 保留上报', async () => {
@@ -277,12 +317,12 @@ test('PriceCheckService & ChallengeMarketQueryService：全仓藏身处入口对
   assert.deepEqual(pcTelemetryErrors, [])
   assert.deepEqual(pcDiagnosticsRecorded, [])
 
-  // HTTP 500 仍保留 API_INCOMPATIBLE、不触发 token 刷新且记入遥测
+  // HTTP 500 归类为 UPSTREAM_UNAVAILABLE、不触发 token 刷新且记入遥测
   pcMode = 'server_500'
   await assert.rejects(
     () => pcService.travelToHideout({ listingId: 'l_pc', queryId: 'q_pc' }),
     (error) => {
-      assert.equal(error.code, CHAOS_ERROR_CODES.API_INCOMPATIBLE)
+      assert.equal(error.code, CHAOS_ERROR_CODES.UPSTREAM_UNAVAILABLE)
       pcService.recordFailure('ipc', error)
       return true
     }
@@ -304,6 +344,14 @@ test('PriceCheckService & ChallengeMarketQueryService：全仓藏身处入口对
         }
         if (chMode === 'not_in_league') {
           return makeJsonResponse({ error: { code: 2, message: SAMPLE_NOT_IN_LEAGUE_MSG } }, 400)
+        }
+        if (chMode === 'server_503') {
+          return makeJsonResponse({
+            error: {
+              code: 0,
+              message: 'Temporarily Unavailable; We could not complete your request at this time'
+            }
+          }, 503)
         }
         return makeJsonResponse({ error: { code: 0, message: 'Server Error' } }, 500)
       }
@@ -333,7 +381,19 @@ test('PriceCheckService & ChallengeMarketQueryService：全仓藏身处入口对
     listingId: 'l_ch'
   })
   assert.equal(chServer500.ok, false)
-  assert.equal(chServer500.code, CHAOS_ERROR_CODES.API_INCOMPATIBLE)
+  assert.equal(chServer500.code, CHAOS_ERROR_CODES.UPSTREAM_UNAVAILABLE)
+  assert.equal(chFetchCalls, 0)
+
+  // 线上回归样本：国际服 /api/trade/whisper 返回 HTTP 503 Temporarily Unavailable -> 归类 UPSTREAM_UNAVAILABLE 且零无效令牌刷新
+  chMode = 'server_503'
+  const chServer503 = await chService.teleportToHideout({
+    hideoutToken: 'tok_ch',
+    queryId: 'q_ch',
+    listingId: 'l_ch'
+  })
+  assert.equal(chServer503.ok, false)
+  assert.equal(chServer503.code, CHAOS_ERROR_CODES.UPSTREAM_UNAVAILABLE)
+  assert.match(chServer503.message, /HTTP 503：Temporarily Unavailable/)
   assert.equal(chFetchCalls, 0)
 
   // 3) 国服 HTTP 404「Resource not found; 道具不可用」：三处藏身处入口均归类为 LISTING_UNAVAILABLE + 友好提示 + 零无效刷新重试
@@ -421,6 +481,7 @@ test('installIpcErrorDiagnostics：藏身处预期业务拒绝被遥测豁免，
   assert.equal(shouldIgnoreRuntimeError({ errorCode: 'LISTING_GONE', message: '该挂单已售出' }), true)
   assert.equal(shouldIgnoreRuntimeError({ errorCode: 'ENGINE_UNAVAILABLE', message: 'PoB 引擎启动失败' }), false)
   assert.equal(shouldIgnoreRuntimeError({ errorCode: 'API_INCOMPATIBLE', message: '国际服交易接口返回 HTTP 400：Malformed' }), false)
+  assert.equal(shouldIgnoreRuntimeError({ errorCode: 'UPSTREAM_UNAVAILABLE', message: '国际服交易接口返回 HTTP 503：Temporarily Unavailable' }), false)
 
   const recorded = []
   const handlers = new Map()
@@ -485,7 +546,7 @@ test('installIpcErrorDiagnostics：藏身处预期业务拒绝被遥测豁免，
     return {
       success: false,
       error: serializeChaosError(new ChaosRecipeError(
-        CHAOS_ERROR_CODES.API_INCOMPATIBLE,
+        CHAOS_ERROR_CODES.UPSTREAM_UNAVAILABLE,
         '国际服交易接口返回 HTTP 500：Internal Server Error',
         { status: 500 }
       ))
@@ -509,8 +570,8 @@ test('installIpcErrorDiagnostics：藏身处预期业务拒绝被遥测豁免，
     }
     return {
       ok: false,
-      code: CHAOS_ERROR_CODES.API_INCOMPATIBLE,
-      message: '国际服交易接口返回 HTTP 500：Internal Server Error'
+      code: CHAOS_ERROR_CODES.UPSTREAM_UNAVAILABLE,
+      message: '国际服交易接口返回 HTTP 503：Temporarily Unavailable; We could not complete your request at this time'
     }
   })
 
@@ -524,7 +585,7 @@ test('installIpcErrorDiagnostics：藏身处预期业务拒绝被遥测豁免，
   await handlers.get('pob-advisor:travel-to-hideout')({}, 'generic_400')
   await handlers.get('pob-advisor:travel-to-hideout')({}, 'engine_uninitialized')
   await handlers.get('price-check-travel-to-hideout')({}, 'server_500')
-  await handlers.get('challenges:teleport-hideout')({}, 'server_500')
+  await handlers.get('challenges:teleport-hideout')({}, 'server_503')
 
   assert.equal(recorded.length, 4)
   assert.deepEqual(
@@ -532,8 +593,8 @@ test('installIpcErrorDiagnostics：藏身处预期业务拒绝被遥测豁免，
     [
       { moduleKey: 'pob', errorCode: 'ENGINE_UNAVAILABLE', stage: 'ipc:pob-advisor:travel-to-hideout' },
       { moduleKey: 'pob', errorCode: 'ENGINE_UNAVAILABLE', stage: 'ipc:pob-advisor:travel-to-hideout' },
-      { moduleKey: 'price_check', errorCode: 'API_INCOMPATIBLE', stage: 'ipc:price-check-travel-to-hideout' },
-      { moduleKey: 'challenges', errorCode: 'API_INCOMPATIBLE', stage: 'ipc:challenges:teleport-hideout' }
+      { moduleKey: 'price_check', errorCode: 'UPSTREAM_UNAVAILABLE', stage: 'ipc:price-check-travel-to-hideout' },
+      { moduleKey: 'challenges', errorCode: 'UPSTREAM_UNAVAILABLE', stage: 'ipc:challenges:teleport-hideout' }
     ]
   )
 })

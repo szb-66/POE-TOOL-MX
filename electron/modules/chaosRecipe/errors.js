@@ -9,6 +9,7 @@ export const CHAOS_ERROR_CODES = Object.freeze({
   SESSION_EXPIRED: 'SESSION_EXPIRED',
   NO_LEAGUE: 'NO_LEAGUE',
   API_INCOMPATIBLE: 'API_INCOMPATIBLE',
+  UPSTREAM_UNAVAILABLE: 'UPSTREAM_UNAVAILABLE',
   STASH_NOT_FOUND: 'STASH_NOT_FOUND',
   RATE_LIMITED: 'RATE_LIMITED',
   UNSUPPORTED_TAB: 'UNSUPPORTED_TAB',
@@ -140,6 +141,17 @@ export function assertNoStashPayloadError(payload, { serverLabel = '官网', lea
   }
 }
 
+export function isUpstreamHttpUnavailableStatus(status) {
+  const code = Number(status)
+  return Number.isInteger(code) && code >= 500 && code < 600
+}
+
+export function resolveOfficialHttpErrorCode(status) {
+  return isUpstreamHttpUnavailableStatus(status)
+    ? CHAOS_ERROR_CODES.UPSTREAM_UNAVAILABLE
+    : CHAOS_ERROR_CODES.API_INCOMPATIBLE
+}
+
 export const HIDEOUT_EXPECTED_ERROR_CODES = Object.freeze(new Set([
   CHAOS_ERROR_CODES.PLAYER_NOT_IN_LEAGUE,
   CHAOS_ERROR_CODES.HIDEOUT_TRAVEL_PRECONDITION,
@@ -155,6 +167,7 @@ const HIDEOUT_NON_BUSINESS_ERROR_CODES = new Set([
   'ACCESS_DENIED',
   'CANCELLED',
   'CANCELED',
+  CHAOS_ERROR_CODES.UPSTREAM_UNAVAILABLE,
   CHAOS_ERROR_CODES.NETWORK_ERROR
 ])
 

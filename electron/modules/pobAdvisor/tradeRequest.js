@@ -5,7 +5,7 @@
  */
 import { ADVISOR_ERROR_CODES } from '../../../shared/pobAdvisor.js'
 import { getServer } from '../../../shared/serverMode.js'
-import { CHAOS_ERROR_CODES, ChaosRecipeError } from '../chaosRecipe/errors.js'
+import { CHAOS_ERROR_CODES, ChaosRecipeError, resolveOfficialHttpErrorCode } from '../chaosRecipe/errors.js'
 import { encodeTradeQueryId } from '../priceCheck/queryId.js'
 import { parseRateLimitHeaders, resolveRateLimitScope } from '../priceCheck/client.js'
 import { PobAdvisorError } from './runtime.js'
@@ -79,6 +79,7 @@ const NON_RETRYABLE_ERROR_CODES = new Set([
   CHAOS_ERROR_CODES.RATE_LIMITED,
   CHAOS_ERROR_CODES.SESSION_EXPIRED,
   CHAOS_ERROR_CODES.API_INCOMPATIBLE,
+  CHAOS_ERROR_CODES.UPSTREAM_UNAVAILABLE,
   CHAOS_ERROR_CODES.INVALID_REQUEST,
   'ACCESS_DENIED'
 ])
@@ -218,7 +219,7 @@ function parseTradeJsonResponse(response, text, now, serverLabel = '官网', par
     }
     const detail = officialMessage ? `：${officialMessage}` : ''
     throw new ChaosRecipeError(
-      CHAOS_ERROR_CODES.API_INCOMPATIBLE,
+      resolveOfficialHttpErrorCode(response.status),
       `${serverLabel}交易接口返回 HTTP ${response.status}${detail}`,
       { status: response.status, officialMessage }
     )

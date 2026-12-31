@@ -163,12 +163,21 @@ export function registerWindowHandlers(window, { windowActivation, windowClose, 
     return { visible: window.getDevToolsVisible() }
   })
 
+  const resolvePythonPathAsync = async () => {
+    if (typeof python?.resolvePythonRuntimeAsync === 'function') {
+      const runtime = await python.resolvePythonRuntimeAsync()
+      if (runtime?.ready && runtime?.path) return runtime.path
+      return null
+    }
+    return python?.detectPythonPath?.() || null
+  }
+
   ipcMain.handle('pick-screen-coordinate', async (_event, options = null) => {
     const result = await window.pickScreenCoordinate()
     if (!result || result.canceled || result.success === false) return result
     try {
       const bounds = await getGameClientPhysicalBounds({
-        pythonPath: python?.detectPythonPath?.(),
+        pythonPath: await resolvePythonPathAsync(),
         gameWindowTitles: gameWindowTitles?.getTitles?.(),
         gameWindowProcessNames: gameWindowTitles?.getProcessNames?.(),
         currentServerId: server?.id || server?.mode || ''
@@ -200,7 +209,7 @@ export function registerWindowHandlers(window, { windowActivation, windowClose, 
 
   ipcMain.handle('window-get-game-client-bounds', async (_event, options = null) => {
     return getGameClientPhysicalBounds({
-      pythonPath: python?.detectPythonPath?.(),
+      pythonPath: await resolvePythonPathAsync(),
       gameWindowTitles: gameWindowTitles?.getTitles?.(),
       gameWindowProcessNames: gameWindowTitles?.getProcessNames?.(),
       currentServerId: server?.id || server?.mode || '',

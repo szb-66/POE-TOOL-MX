@@ -10,7 +10,8 @@ import {
   assertNoStashPayloadError,
   createStashNotFoundError,
   isStashNotFoundHttpError,
-  parsePoeApiErrorPayload
+  parsePoeApiErrorPayload,
+  resolveOfficialHttpErrorCode
 } from '../chaosRecipe/errors.js'
 
 const LOGIN_HTML_PATTERN = /<title>流放之路<\/title>|需要登录|\/login\?redir=|<title>[^<]*(?:log in|sign in)[^<]*<\/title>/i
@@ -347,7 +348,7 @@ export class StashValuationClient {
     if (!response.ok) {
       const apiError = parsePoeApiErrorPayload(text)
       throw new ChaosRecipeError(
-        CHAOS_ERROR_CODES.API_INCOMPATIBLE,
+        resolveOfficialHttpErrorCode(response.status),
         `${this.server.label}仓库接口返回 HTTP ${response.status}`,
         {
           status: response.status,

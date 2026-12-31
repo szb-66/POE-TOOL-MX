@@ -169,6 +169,7 @@ export function classifyPriceCheckFailure(error, context = {}) {
   if (
     upperCode === 'ACCESS_DENIED'
     || upperCode === 'API_INCOMPATIBLE'
+    || upperCode === 'UPSTREAM_UNAVAILABLE'
     || (Number.isInteger(status) && status >= 400 && status !== 401 && status !== 429)
     || /HTTP\s*[45]\d\d|拒绝访问|没有返回可识别的\s*JSON|响应结构不兼容|响应缺少查询编号/i.test(message)
   ) {

@@ -1417,3 +1417,19 @@ globalThis.getState = () => ({ inFlightSaves, activeSavePromise })`,
   assert.equal(scope.getState().activeSavePromise, null)
   assert.equal(syncCallCount, 2)
 })
+
+test('combat 与 window 坐标/bounds IPC 优先使用 resolvePythonRuntimeAsync，避免同步 execFileSync 阻塞主进程事件循环', () => {
+  const combatIpcSrc = fs.readFileSync(path.join(ROOT, 'electron/modules/ipc/combat.js'), 'utf8')
+  const windowIpcSrc = fs.readFileSync(path.join(ROOT, 'electron/modules/ipc/window.js'), 'utf8')
+
+  assert.match(combatIpcSrc, /async function resolvePythonPathAsync\(python\)/)
+  assert.match(combatIpcSrc, /await python\.resolvePythonRuntimeAsync\(\)/)
+  assert.doesNotMatch(combatIpcSrc, /ipcMain\.handle\('combat-sample-pixel'[\s\S]{0,600}python\.detectPythonPath\(\)/)
+  assert.doesNotMatch(combatIpcSrc, /ipcMain\.handle\('combat-execute-portal'[\s\S]{0,1200}python\.detectPythonPath\(\)/)
+  assert.match(combatIpcSrc, /ipcMain\.handle\('combat-start-potion'[\s\S]{0,1600}await resolvePythonPathAsync\(processTools\?\.python\)/)
+  assert.match(combatIpcSrc, /ipcMain\.handle\('combat-start-loop'[\s\S]{0,1600}await resolvePythonPathAsync\(processTools\?\.python\)/)
+
+  assert.match(windowIpcSrc, /await python\.resolvePythonRuntimeAsync\(\)/)
+  assert.doesNotMatch(windowIpcSrc, /ipcMain\.handle\('pick-screen-coordinate'[\s\S]{0,600}python\?\.detectPythonPath\?\.\(\)/)
+  assert.doesNotMatch(windowIpcSrc, /ipcMain\.handle\('window-get-game-client-bounds'[\s\S]{0,400}python\?\.detectPythonPath\?\.\(\)/)
+})

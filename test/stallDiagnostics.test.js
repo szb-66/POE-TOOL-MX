@@ -3,11 +3,16 @@ import assert from 'node:assert/strict'
 import { mkdtemp, rm, readFile, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
-import { once } from 'node:events'
+import { EventEmitter, once } from 'node:events'
 import { Worker } from 'node:worker_threads'
 import { ErrorDiagnosticsReporter } from '../electron/modules/telemetry/errorDiagnosticsReporter.js'
 import { cleanEvidence, rendererFrames, stallReport } from '../electron/modules/telemetry/stallEvidence.js'
-import { installStallMonitor } from '../electron/modules/telemetry/stallMonitor.js'
+import {
+  disposeStallMonitor,
+  installStallMonitor,
+  observeStallMenu,
+  observeStallWindow
+} from '../electron/modules/telemetry/stallMonitor.js'
 
 const example = { kind: 'RENDERER_STALL', at: Date.now(), ms: 4400, page: 'challenges' }
 
@@ -79,4 +84,82 @@ test('仅 HTTP 成功后确认本地证据，离线重试和 24 小时去重沿�
   await reporter.flush()
   assert.equal(receipts, 1)
   assert.equal((await reporter.recordRuntimeError(report)).reason, 'deduplicated')
+})
+
+test('installStallMonitor：锁屏/托盘原生菜单/窗口拖拽模态事件与提前退出清理均安全暂停或停止监控且完整解绑', async t => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'stall-monitor-lifecycle-'))
+  t.after(async () => {
+    disposeStallMonitor()
+    await rm(dir, { force: true, recursive: true })
+  })
+
+  const appEmitter = new EventEmitter()
+  const fakeApp = Object.assign(appEmitter, {
+    getPath: () => dir,
+    getAppPath: () => dir
+  })
+  const powerMonitor = new EventEmitter()
+  const recorded = []
+  const reporter = {
+    isEnabled: () => true,
+    recordRuntimeError: async payload => {
+      recorded.push(payload)
+      return { queued: true }
+    }
+  }
+
+  const dispose = installStallMonitor({
+    app: fakeApp,
+    powerMonitor,
+    reporter,
+    isShuttingDown: () => false
+  })
+  assert.equal(typeof dispose, 'function')
+  assert.equal(powerMonitor.listenerCount('suspend'), 1)
+  assert.equal(powerMonitor.listenerCount('resume'), 1)
+  assert.equal(powerMonitor.listenerCount('lock-screen'), 1)
+  assert.equal(powerMonitor.listenerCount('unlock-screen'), 1)
+  assert.equal(powerMonitor.listenerCount('shutdown'), 1)
+
+  const menu = new EventEmitter()
+  const unwatchMenu = observeStallMenu(menu)
+  assert.equal(menu.listenerCount('menu-will-show'), 1)
+  assert.equal(menu.listenerCount('menu-will-close'), 1)
+  menu.emit('menu-will-show')
+  menu.emit('menu-will-close')
+
+  const win = new EventEmitter()
+  const contents = new EventEmitter()
+  contents.ipc = new EventEmitter()
+  contents.session = { webRequest: { onHeadersReceived() {} } }
+  contents.id = 1
+  contents.isDestroyed = () => false
+  contents.send = () => {}
+  win.webContents = contents
+  win.isDestroyed = () => false
+  win.isVisible = () => true
+  win.isMinimized = () => false
+  observeStallWindow(win, false)
+  assert.equal(win.listenerCount('will-move'), 1)
+  assert.equal(win.listenerCount('moved'), 1)
+  assert.equal(win.listenerCount('will-resize'), 1)
+  assert.equal(win.listenerCount('resized'), 1)
+  win.emit('will-move')
+  win.emit('moved')
+
+  powerMonitor.emit('lock-screen')
+  powerMonitor.emit('unlock-screen')
+
+  // 托盘菜单销毁与 disposeStallMonitor 均应清理全部监听器，且不残留未确认误报
+  unwatchMenu()
+  assert.equal(menu.listenerCount('menu-will-show'), 0)
+  assert.equal(menu.listenerCount('menu-will-close'), 0)
+
+  disposeStallMonitor()
+  assert.equal(powerMonitor.listenerCount('suspend'), 0)
+  assert.equal(powerMonitor.listenerCount('resume'), 0)
+  assert.equal(powerMonitor.listenerCount('lock-screen'), 0)
+  assert.equal(powerMonitor.listenerCount('unlock-screen'), 0)
+  assert.equal(powerMonitor.listenerCount('shutdown'), 0)
+  assert.deepEqual(recorded, [])
 })

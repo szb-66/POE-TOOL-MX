@@ -1,5 +1,10 @@
 import { getServer } from '../../../shared/serverMode.js'
-import { CHAOS_ERROR_CODES, ChaosRecipeError, toHideoutTravelChaosError } from '../chaosRecipe/errors.js'
+import {
+  CHAOS_ERROR_CODES,
+  ChaosRecipeError,
+  resolveOfficialHttpErrorCode,
+  toHideoutTravelChaosError
+} from '../chaosRecipe/errors.js'
 import { encodeTradeQueryId } from './queryId.js'
 
 const ORIGIN = 'https://poe.game.qq.com'
@@ -40,6 +45,7 @@ const NON_RETRYABLE_ERROR_CODES = new Set([
   CHAOS_ERROR_CODES.SESSION_EXPIRED,
   CHAOS_ERROR_CODES.NO_LEAGUE,
   CHAOS_ERROR_CODES.API_INCOMPATIBLE,
+  CHAOS_ERROR_CODES.UPSTREAM_UNAVAILABLE,
   CHAOS_ERROR_CODES.INVALID_REQUEST,
   CHAOS_ERROR_CODES.PLAYER_NOT_IN_LEAGUE,
   CHAOS_ERROR_CODES.HIDEOUT_TRAVEL_PRECONDITION,
@@ -234,7 +240,7 @@ function parseJsonResponse(response, text, now, serverLabel = '国服', parsedRa
     }
     const detail = officialMessage ? `：${officialMessage}` : ''
     throw new ChaosRecipeError(
-      CHAOS_ERROR_CODES.API_INCOMPATIBLE,
+      resolveOfficialHttpErrorCode(response.status),
       `${serverLabel}交易接口返回 HTTP ${response.status}${detail}`,
       { status: response.status, officialMessage }
     )

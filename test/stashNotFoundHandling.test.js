@@ -76,7 +76,7 @@ test('PoeCnStashClient：国际服 get-stash-items 返回 HTTP 404 时映射为 
   )
 })
 
-test('PoeCnStashClient：fetchTab 404 与 HTTP 200 内嵌 Resource not found 均映射为 STASH_NOT_FOUND，HTTP 500 保持 API_INCOMPATIBLE', async () => {
+test('PoeCnStashClient：fetchTab 404 与 HTTP 200 内嵌 Resource not found 均映射为 STASH_NOT_FOUND，HTTP 500 归类 UPSTREAM_UNAVAILABLE', async () => {
   let mode = 'tab404'
   const session = fakeSession(async () => {
     if (mode === 'tab404') {
@@ -113,7 +113,7 @@ test('PoeCnStashClient：fetchTab 404 与 HTTP 200 内嵌 Resource not found 均
   await assert.rejects(
     client.listTabs('Covens'),
     (error) => {
-      assert.equal(error.code, CHAOS_ERROR_CODES.API_INCOMPATIBLE)
+      assert.equal(error.code, CHAOS_ERROR_CODES.UPSTREAM_UNAVAILABLE)
       assert.equal(error.details?.status, 500)
       assert.equal(error.details?.apiErrorCode, 99)
       return true
@@ -151,7 +151,7 @@ test('StashValuationClient：同步对齐国际服不覆写 User-Agent 与 HTTP 
 
   await assert.rejects(
     intlClient.listTabs('Broken502'),
-    (error) => error.code === CHAOS_ERROR_CODES.API_INCOMPATIBLE && error.details?.status === 502
+    (error) => error.code === CHAOS_ERROR_CODES.UPSTREAM_UNAVAILABLE && error.details?.status === 502
   )
 
   const cnCalls = []
@@ -193,7 +193,7 @@ test('ErrorDiagnosticsReporter 与配置纠错：STASH_NOT_FOUND 归类为预期
     true
   )
   assert.equal(
-    shouldIgnoreRuntimeError({ errorCode: 'API_INCOMPATIBLE', message: '国际服接口返回 HTTP 500' }),
+    shouldIgnoreRuntimeError({ errorCode: 'UPSTREAM_UNAVAILABLE', message: '国际服接口返回 HTTP 500' }),
     false
   )
 
@@ -217,7 +217,7 @@ test('ErrorDiagnosticsReporter 与配置纠错：STASH_NOT_FOUND 归类为预期
     }
     return {
       success: false,
-      error: { code: CHAOS_ERROR_CODES.API_INCOMPATIBLE, message: '国际服接口返回 HTTP 500' }
+      error: { code: CHAOS_ERROR_CODES.UPSTREAM_UNAVAILABLE, message: '国际服接口返回 HTTP 500' }
     }
   })
 
@@ -226,7 +226,7 @@ test('ErrorDiagnosticsReporter 与配置纠错：STASH_NOT_FOUND 归类为预期
 
   await handlers.get('chaos-recipe-list-tabs')({}, 'Broken')
   assert.equal(recorded.length, 1)
-  assert.equal(recorded[0].errorCode, 'API_INCOMPATIBLE')
+  assert.equal(recorded[0].errorCode, 'UPSTREAM_UNAVAILABLE')
   assert.equal(recorded[0].moduleKey, 'stash_trade')
 
   const issue = configurationIssueFromFailure({

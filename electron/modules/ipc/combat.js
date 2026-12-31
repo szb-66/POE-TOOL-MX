@@ -338,13 +338,21 @@ function syncAreaGate({ forceEmit = false, rewriteConfigs = true } = {}) {
   return nextGate
 }
 
-function spawnCombatProcess({ mode, config, suffix, origin, forceElevated = false, onStatus, onFailed, onClosed }) {
-  const pythonPath = processTools.python.detectPythonPath()
-  if (!pythonPath) throw new Error('未找到Python可执行文件')
+async function resolvePythonPathAsync(python) {
+  if (typeof python?.resolvePythonRuntimeAsync === 'function') {
+    const runtime = await python.resolvePythonRuntimeAsync()
+    return runtime?.ready && runtime?.path ? runtime.path : null
+  }
+  return python?.detectPythonPath?.() || null
+}
+
+function spawnCombatProcess({ pythonPath = '', mode, config, suffix, origin, forceElevated = false, onStatus, onFailed, onClosed }) {
+  const resolvedPythonPath = pythonPath || processTools.python.detectPythonPath()
+  if (!resolvedPythonPath) throw new Error('未找到Python可执行文件')
   const { scriptPath, configPath } = prepareFiles(processTools.fileWatcher, config, suffix)
   const child = spawnOperationProcess({
     operationId: 'combat.assist',
-    pythonPath,
+    pythonPath: resolvedPythonPath,
     scriptPath,
     args: ['--mode', mode, '--config', configPath],
     env: { ...process.env, PYTHONIOENCODING: 'utf-8', PYTHONUNBUFFERED: '1' },
@@ -406,10 +414,14 @@ async function hotUpgradeCombatProcess({
     })
     // 若热升级期间用户已主动停止，则不再拉起新进程
     if (getProcess() !== current) return false
+    const pythonPath = await resolvePythonPathAsync(processTools?.python)
+    if (getProcess() !== current) return false
+    if (!pythonPath) throw new Error('未找到Python可执行文件')
     const effectiveConfig = getLatestConfig() || config
     const areaGate = syncAreaGate({ rewriteConfigs: false })
     const window = processTools.window
     const handle = spawnCombatProcess({
+      pythonPath,
       mode,
       config: combatRuntimeConfig(effectiveConfig, latestAutomationTiming, areaGate),
       suffix,
@@ -819,6 +831,11 @@ export function registerCombatHandlers(python, window, fileWatcher, { clientEven
       if (isAlive(potionProcess)) {
         return { success: true, alreadyRunning: true, processId: potionProcess.pid, areaGate: syncAreaGate({ rewriteConfigs: false }) }
       }
+      const pythonPath = await resolvePythonPathAsync(processTools?.python)
+      if (startToken.cancelled) {
+        return { success: false, cancelled: true, code: 'EMERGENCY_STOPPED', error: '自动喝药已停止' }
+      }
+      if (!pythonPath) throw new Error('未找到Python可执行文件')
       // 等待期间若并发收到 combat-update-potion-config，优先采用最新配置，避免旧启动参数反写覆盖
       const config = potionConfigRevision > startRevision && latestPotionConfig
         ? normalizeValidPotionConfig(latestPotionConfig)
@@ -826,6 +843,7 @@ export function registerCombatHandlers(python, window, fileWatcher, { clientEven
       autoPauseInSafeZone = config.autoPauseInSafeZone !== false
       const areaGate = syncAreaGate({ forceEmit: true, rewriteConfigs: false })
       const handle = spawnCombatProcess({
+        pythonPath,
         mode: 'potion',
         config: combatRuntimeConfig(config, latestAutomationTiming, areaGate),
         suffix: 'potion',
@@ -938,6 +956,11 @@ export function registerCombatHandlers(python, window, fileWatcher, { clientEven
       if (isAlive(loopProcess)) {
         return { success: true, alreadyRunning: true, processId: loopProcess.pid, areaGate: syncAreaGate({ rewriteConfigs: false }) }
       }
+      const pythonPath = await resolvePythonPathAsync(processTools?.python)
+      if (startToken.cancelled) {
+        return { success: false, cancelled: true, code: 'EMERGENCY_STOPPED', error: '循环按键已停止' }
+      }
+      if (!pythonPath) throw new Error('未找到Python可执行文件')
       // 等待期间若并发收到 combat-update-loop-config，优先采用最新配置，避免旧启动参数反写覆盖
       const config = loopConfigRevision > startRevision && latestLoopConfig
         ? normalizeValidLoopConfig(latestLoopConfig)
@@ -947,6 +970,7 @@ export function registerCombatHandlers(python, window, fileWatcher, { clientEven
       autoPauseInSafeZone = config.autoPauseInSafeZone !== false
       const areaGate = syncAreaGate({ forceEmit: true, rewriteConfigs: false })
       const handle = spawnCombatProcess({
+        pythonPath,
         mode: 'loop',
         config: combatRuntimeConfig(config, latestAutomationTiming, areaGate),
         suffix: 'loop',
@@ -1038,7 +1062,7 @@ export function registerCombatHandlers(python, window, fileWatcher, { clientEven
     try {
       const point = { x: Number(payload?.point?.x), y: Number(payload?.point?.y) }
       if (!Number.isFinite(point.x) || !Number.isFinite(point.y)) return { success: false, error: '采样坐标无效' }
-      const pythonPath = python.detectPythonPath()
+      const pythonPath = await resolvePythonPathAsync(python)
       if (!pythonPath) return { success: false, error: '未找到Python可执行文件' }
       const activation = await window.activateGameWindow('combat-sample-pixel')
       if (!activation.success) return { success: false, error: activation.message || window.describeGameActivationFailure(activation), errorCode: activation.code }
@@ -1075,8 +1099,6 @@ export function registerCombatHandlers(python, window, fileWatcher, { clientEven
         areaGate: portalGate.areaGate
       }
     }
-    const pythonPath = python.detectPythonPath()
-    if (!pythonPath) return { success: false, error: '未找到Python可执行文件' }
     const lockGate = automationLock?.acquire?.(PORTAL_LOCK_OWNER) || { success: true }
     if (!lockGate.success) {
       return {
@@ -1090,6 +1112,9 @@ export function registerCombatHandlers(python, window, fileWatcher, { clientEven
     const request = { cancelled: false }
     startingPortal = request
     try {
+      const pythonPath = await resolvePythonPathAsync(python)
+      if (request.cancelled) return { success: false, code: 'EMERGENCY_STOPPED', error: '回城已停止' }
+      if (!pythonPath) return { success: false, error: '未找到Python可执行文件' }
       const activation = await window.activateGameWindow('combat-portal')
       if (request.cancelled) return { success: false, code: 'EMERGENCY_STOPPED', error: '回城已停止' }
       if (!activation.success) return { success: false, error: activation.message || window.describeGameActivationFailure(activation), errorCode: activation.code }

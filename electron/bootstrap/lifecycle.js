@@ -28,7 +28,7 @@ import {
 import { disposeWindowsClipboardHelper } from '../modules/priceCheck/clipboardCapture.js'
 import { createStartupLogger } from '../modules/system/startupLog.js'
 import { createExitDiagnostics } from '../modules/system/exitDiagnostics.js'
-import { observeStallWindow } from '../modules/telemetry/stallMonitor.js'
+import { disposeStallMonitor, observeStallWindow } from '../modules/telemetry/stallMonitor.js'
 import { createCrashGuard } from '../modules/system/crashGuard.js'
 import { internationalVerificationFeatures } from '../../shared/serverMode.js'
 import { createDevelopmentStartupTrace } from '../../shared/developmentStartupTrace.js'
@@ -103,6 +103,7 @@ export function createApplicationLifecycle({
   }
 
   async function cleanupApplicationResources() {
+    disposeStallMonitor()
     const services = getServices()
     const errors = []
 
@@ -357,6 +358,7 @@ export function createApplicationLifecycle({
   })
 
   function exitApplicationImmediately(code) {
+    disposeStallMonitor()
     const services = getServices()
     applicationShuttingDown = true
     try { services?.applicationUpdate?.dispose() } catch { /* 立即退出路径忽略更新器清理异常 */ }

@@ -3,6 +3,7 @@ import {
   WINDOW_CLOSE_BEHAVIOR_TRAY,
   normalizeWindowCloseBehavior
 } from '../../../shared/windowCloseBehavior.js'
+import { observeStallMenu } from '../telemetry/stallMonitor.js'
 
 export function createApplicationTrayController({
   app,
@@ -21,6 +22,7 @@ export function createApplicationTrayController({
   let promptSuppressed = false
   let closeChoicePending = false
   let tray = null
+  let disposeMenuObserver = null
 
   const normalizedServerLabel = typeof serverLabel === 'string' ? serverLabel.trim() : ''
 
@@ -49,6 +51,8 @@ export function createApplicationTrayController({
   }
 
   const destroyTray = () => {
+    disposeMenuObserver?.()
+    disposeMenuObserver = null
     if (!tray) return
     tray.destroy()
     tray = null
@@ -63,12 +67,15 @@ export function createApplicationTrayController({
     if (tray) return tray
     tray = createTray(icon)
     tray.setToolTip(normalizedServerLabel ? `流放助手（${normalizedServerLabel}）` : '流放助手')
-    tray.setContextMenu(createMenu([
+    const contextMenu = createMenu([
       { label: '显示主窗口', click: () => { void showMainWindow() } },
       { label: '紧急停止全部任务', click: () => { void triggerEmergencyStop() } },
       { type: 'separator' },
       { label: '退出应用', click: () => requestQuit() }
-    ]))
+    ])
+    disposeMenuObserver?.()
+    disposeMenuObserver = observeStallMenu(contextMenu)
+    tray.setContextMenu(contextMenu)
     tray.on('click', () => { void showMainWindow() })
     return tray
   }
