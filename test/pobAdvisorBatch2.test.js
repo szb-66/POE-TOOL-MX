@@ -410,6 +410,67 @@ test('P2-1b: poe.ninja profile/legacy/raw URL compat, PoE 2 build/link detection
     }),
     err => err?.code === ADVISOR_ERROR_CODES.XML_INVALID
   )
+
+  // 5. P1-1 regression: valid PoE 1 XML mentioning <PathOfBuilding2> in comments/Notes/CDATA or with BOM/prolog MUST succeed
+  const poe1WithPoe2InNotes = [
+    '\uFEFF<?xml version="1.0" encoding="UTF-8"?>',
+    '<!-- Not a <PathOfBuilding2> file, just comparing with PoE 2 -->',
+    '<PathOfBuilding>',
+    '\t<Build level="95" targetVersion="3_0" className="Witch" ascendClassName="Necromancer"/>',
+    '\t<Notes><![CDATA[Migrated note mentioning <PathOfBuilding2> root tag]]></Notes>',
+    '</PathOfBuilding>'
+  ].join('\n')
+  const poe1WithPoe2InNotesCode = deflateSync(Buffer.from(poe1WithPoe2InNotes, 'utf8')).toString('base64').replace(/\+/g, '-').replace(/\//g, '_')
+  const decodedRawPoe1 = await resolveBuildCodeOrLink(poe1WithPoe2InNotes)
+  assert.match(decodedRawPoe1.xml, /<PathOfBuilding>/)
+  const decodedCodePoe1 = await resolveBuildCodeOrLink(poe1WithPoe2InNotesCode)
+  assert.match(decodedCodePoe1.xml, /<PathOfBuilding>/)
+
+  // True PoE 2 root after BOM + declaration + comment MUST still return POE2_UNSUPPORTED
+  const poe2WithProlog = '\uFEFF<?xml version="1.0" encoding="UTF-8"?>\n<!-- PoE 2 build -->\n<PathOfBuilding2><Build/></PathOfBuilding2>'
+  await assert.rejects(
+    () => resolveBuildCodeOrLink(poe2WithProlog),
+    err => err?.code === ADVISOR_ERROR_CODES.POE2_UNSUPPORTED
+  )
+
+  // Non-PoB outer root wrapping a nested <PathOfBuilding> tag MUST NOT be misclassified as valid PoE 1
+  const nestedFakePob = '<?xml version="1.0"?><Wrapper><PathOfBuilding/></Wrapper>'
+  await assert.rejects(
+    () => resolveBuildCodeOrLink(nestedFakePob),
+    err => err?.code === ADVISOR_ERROR_CODES.INVALID_BUILD_INPUT
+  )
+
+  // 6. P1-2 regression: pathofexile.com Cloudflare/gateway HTML 403/404 or non-JSON 403/404 MUST keep XML_INVALID (never swallowed as private/not_found)
+  await assert.rejects(
+    () => resolveBuildCodeOrLink('https://poe.ninja/poe1/builds/covens/character/DrUser-0416/DrStrangeLove', {
+      fetchImpl: async () => ({
+        ok: false,
+        status: 403,
+        text: async () => '<!DOCTYPE html><html><head><title>Just a moment...</title></head><body>Cloudflare challenge</body></html>'
+      })
+    }),
+    err => err?.code === ADVISOR_ERROR_CODES.XML_INVALID && /访问防护/.test(err.message)
+  )
+  await assert.rejects(
+    () => resolveBuildCodeOrLink('https://poe.ninja/poe1/builds/covens/character/DrUser-0416/DrStrangeLove', {
+      fetchImpl: async () => ({
+        ok: false,
+        status: 404,
+        text: async () => '<html><body><h1>404 Not Found</h1><p>nginx</p></body></html>'
+      })
+    }),
+    err => err?.code === ADVISOR_ERROR_CODES.XML_INVALID
+  )
+  await assert.rejects(
+    () => resolveBuildCodeOrLink('https://poe.ninja/poe1/builds/covens/character/DrUser-0416/DrStrangeLove', {
+      fetchImpl: async () => ({
+        ok: false,
+        status: 403,
+        text: async () => 'Forbidden'
+      })
+    }),
+    err => err?.code === ADVISOR_ERROR_CODES.XML_INVALID
+  )
 })
 
 // ===========================================================================

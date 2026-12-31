@@ -1877,4 +1877,41 @@ test('PoB 导入遥测边界：用户输入校验与 PoE2 构筑豁免上报，�
   assert.equal(r6.error.code, 'XML_INVALID')
   assert.equal(captured.length, 2)
   assert.equal(captured[1].errorCode, 'XML_INVALID')
+
+  // P1-2 遥测边界：pathofexile.com 返回真实 JSON forbidden（私密资料）-> INVALID_BUILD_INPUT 豁免；
+  // 返回 Cloudflare HTML 403 或网关 HTML 404 -> XML_INVALID 照常上报，绝不吞掉
+  const r7 = await analyze({}, {
+    code: 'https://poe.ninja/poe1/builds/covens/character/PrivateGuy-1111/HiddenChar',
+    fetchImpl: async () => ({
+      ok: false,
+      status: 403,
+      text: async () => JSON.stringify({ error: { code: 6, message: 'Forbidden' } })
+    })
+  })
+  assert.equal(r7.error.code, 'INVALID_BUILD_INPUT')
+  assert.equal(captured.length, 2, '真实 JSON 官网私密资料不得触发运行期报错上报')
+
+  const r8 = await analyze({}, {
+    code: 'https://poe.ninja/poe1/builds/covens/character/DrUser-0416/DrStrangeLove',
+    fetchImpl: async () => ({
+      ok: false,
+      status: 403,
+      text: async () => '<!DOCTYPE html><html><title>Just a moment...</title></html>'
+    })
+  })
+  assert.equal(r8.error.code, 'XML_INVALID')
+  assert.equal(captured.length, 3, 'pathofexile.com Cloudflare HTML 403 必须保持 XML_INVALID 上报')
+  assert.equal(captured[2].errorCode, 'XML_INVALID')
+
+  const r9 = await analyze({}, {
+    code: 'https://poe.ninja/poe1/builds/covens/character/DrUser-0416/DrStrangeLove',
+    fetchImpl: async () => ({
+      ok: false,
+      status: 404,
+      text: async () => '<html><body>404 Not Found</body></html>'
+    })
+  })
+  assert.equal(r9.error.code, 'XML_INVALID')
+  assert.equal(captured.length, 4, 'pathofexile.com 网关 HTML 404 必须保持 XML_INVALID 上报')
+  assert.equal(captured[3].errorCode, 'XML_INVALID')
 })

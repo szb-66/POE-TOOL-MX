@@ -5,19 +5,93 @@ import { ADVISOR_ERROR_CODES } from '../../../shared/pobAdvisor.js'
 import { resolvePobLayout } from '../pobLauncher/layout.js'
 import { PobAdvisorError } from './runtime.js'
 
-const POE2_XML_ROOT_RE = /<PathOfBuilding2[\s>]/i
 const POE2_BUILD_UNSUPPORTED_MESSAGE = '检测到《流放之路 2》构筑（Path of Building 2），当前构筑分析仅支持《流放之路 1》'
 
+/**
+ * Extract the document's true root element tag name after skipping optional BOM,
+ * whitespace, XML declarations / processing instructions, leading comments, and DOCTYPE.
+ */
+export function extractXmlRootTagName(xml) {
+  const str = String(xml || '')
+  let pos = 0
+  if (str.charCodeAt(0) === 0xfeff) pos = 1
+
+  const len = str.length
+  while (pos < len) {
+    while (pos < len && /\s/.test(str[pos])) pos += 1
+    if (pos >= len) return ''
+
+    if (str.startsWith('<?', pos)) {
+      const end = str.indexOf('?>', pos + 2)
+      if (end === -1) return ''
+      pos = end + 2
+      continue
+    }
+
+    if (str.startsWith('<!--', pos)) {
+      const end = str.indexOf('-->', pos + 4)
+      if (end === -1) return ''
+      pos = end + 3
+      continue
+    }
+
+    if (/^<!DOCTYPE(?:[\s\[>]|$)/i.test(str.slice(pos, pos + 12))) {
+      pos += 9
+      let bracketDepth = 0
+      let quote = ''
+      let closed = false
+      while (pos < len) {
+        if (!quote && str.startsWith('<!--', pos)) {
+          const endComment = str.indexOf('-->', pos + 4)
+          if (endComment === -1) return ''
+          pos = endComment + 3
+          continue
+        }
+        const ch = str[pos]
+        if (quote) {
+          if (ch === quote) quote = ''
+        } else if (ch === '"' || ch === "'") {
+          quote = ch
+        } else if (ch === '[') {
+          bracketDepth += 1
+        } else if (ch === ']' && bracketDepth > 0) {
+          bracketDepth -= 1
+        } else if (ch === '>' && bracketDepth === 0) {
+          pos += 1
+          closed = true
+          break
+        }
+        pos += 1
+      }
+      if (!closed) return ''
+      continue
+    }
+
+    break
+  }
+
+  const rootMatch = str.slice(pos).match(/^<([A-Za-z_][A-Za-z0-9_.:-]*)(?=[\s/>])/)
+  return rootMatch ? rootMatch[1] : ''
+}
+
+function inspectPobXmlRoot(xml) {
+  const rootTag = extractXmlRootTagName(xml).toLowerCase()
+  if (rootTag === 'pathofbuilding') return 'poe1'
+  if (rootTag === 'pathofbuilding2') return 'poe2'
+  return 'invalid'
+}
+
 export function decodePobCode(input, { invalidCode = ADVISOR_ERROR_CODES.XML_INVALID } = {}) {
-  const raw = String(input || '').trim()
+  const raw = String(input || '').replace(/^\uFEFF/, '').trim()
   if (!raw) {
     throw new PobAdvisorError(invalidCode, '请提供有效的 PoB 构筑码、XML 或构筑分享链接')
   }
   if (raw.startsWith('<')) {
-    if (POE2_XML_ROOT_RE.test(raw)) {
+    const rootKind = inspectPobXmlRoot(raw)
+    if (rootKind === 'poe2') {
       throw new PobAdvisorError(ADVISOR_ERROR_CODES.POE2_UNSUPPORTED, POE2_BUILD_UNSUPPORTED_MESSAGE)
     }
-    if (!/<PathOfBuilding[\s>]/i.test(raw)) {
+    if (rootKind !== 'poe1') {
       throw new PobAdvisorError(invalidCode, 'XML 内容不是有效的 Path of Building 构筑文件')
     }
     return raw
@@ -32,10 +106,11 @@ export function decodePobCode(input, { invalidCode = ADVISOR_ERROR_CODES.XML_INV
   try {
     const buffer = Buffer.from(normalized, 'base64')
     const xml = inflateSync(buffer).toString('utf8')
-    if (POE2_XML_ROOT_RE.test(xml)) {
+    const rootKind = inspectPobXmlRoot(xml)
+    if (rootKind === 'poe2') {
       throw new PobAdvisorError(ADVISOR_ERROR_CODES.POE2_UNSUPPORTED, POE2_BUILD_UNSUPPORTED_MESSAGE)
     }
-    if (!/<PathOfBuilding[\s>]/i.test(xml)) {
+    if (rootKind !== 'poe1') {
       throw new Error('缺少 PathOfBuilding 根节点')
     }
     return xml
@@ -242,10 +317,11 @@ export async function readLocalBuild(pobDirOrLayout, relativePath, options = {})
       throw new PobAdvisorError(ADVISOR_ERROR_CODES.XML_INVALID, '本地 PoB 存档不存在')
     }
     const xml = await fs.readFile(target, 'utf8')
-    if (POE2_XML_ROOT_RE.test(xml)) {
+    const rootKind = inspectPobXmlRoot(xml)
+    if (rootKind === 'poe2') {
       throw new PobAdvisorError(ADVISOR_ERROR_CODES.POE2_UNSUPPORTED, POE2_BUILD_UNSUPPORTED_MESSAGE)
     }
-    if (!/<PathOfBuilding[\s>]/i.test(xml)) {
+    if (rootKind !== 'poe1') {
       throw new PobAdvisorError(ADVISOR_ERROR_CODES.XML_INVALID, '该文件不是有效的 PoB 构筑 XML')
     }
     return xml

@@ -552,25 +552,50 @@ async function fetchInternationalCharacterWindowJson(endpoint, accountName, char
     )
   }
 
+  const trimmedText = String(text || '').trim()
   let data = null
   try {
-    data = JSON.parse(text)
+    data = JSON.parse(trimmedText)
   } catch {
     data = null
   }
 
-  const errCode = data?.error?.code
-  const errMsg = String(data?.error?.message || '')
-  if (response.status === 403 || errCode === 6 || /private|hidden|forbidden/i.test(errMsg)) {
-    return { status: 'private' }
+  const isJsonObject = Boolean(data && typeof data === 'object' && !Array.isArray(data))
+  const isHtmlOrCloudflare = !isJsonObject && (
+    HTML_DOC_RE.test(trimmedText) || CLOUDFLARE_HTML_RE.test(trimmedText)
+  )
+
+  if (isHtmlOrCloudflare) {
+    if (response.status === 403 || CLOUDFLARE_HTML_RE.test(trimmedText)) {
+      throw new PobAdvisorError(
+        ADVISOR_ERROR_CODES.XML_INVALID,
+        `国际服官网触发访问防护（HTTP ${response.status}），请在忍者网页面点击「Copy PoB code」复制构筑码粘贴导入`
+      )
+    }
+    throw new PobAdvisorError(
+      ADVISOR_ERROR_CODES.XML_INVALID,
+      `国际服官网返回异常（HTTP ${response.status}），请在忍者网页面点击「Copy PoB code」复制构筑码粘贴导入`
+    )
   }
-  if (response.status === 404 || errCode === 1 || /not found|does not exist/i.test(errMsg)) {
-    return { status: 'not_found' }
+
+  const errObj = isJsonObject && data.error && typeof data.error === 'object' ? data.error : null
+  const errCode = errObj?.code
+  const errMsg = String(errObj?.message || (isJsonObject && typeof data.error === 'string' ? data.error : ''))
+  const hasJsonErrorBody = Boolean(errObj || (isJsonObject && typeof data.error === 'string' && data.error.trim()))
+
+  if (hasJsonErrorBody) {
+    if (errCode === 6 || /private|hidden|forbidden/i.test(errMsg) || (response.status === 403 && (errCode != null || Boolean(errMsg)))) {
+      return { status: 'private' }
+    }
+    if (errCode === 1 || /not found|does not exist/i.test(errMsg) || (response.status === 404 && (errCode != null || Boolean(errMsg)))) {
+      return { status: 'not_found' }
+    }
   }
+
   if (response.status === 429) {
     throw new PobAdvisorError(ADVISOR_ERROR_CODES.RATE_LIMITED, '国际服官网接口请求过于频繁，请稍后重试')
   }
-  if (!response.ok || !data || data.error) {
+  if (!response.ok || !isJsonObject || data.error) {
     throw new PobAdvisorError(
       ADVISOR_ERROR_CODES.XML_INVALID,
       `国际服官网返回异常（HTTP ${response.status}），请在忍者网页面点击「Copy PoB code」复制构筑码粘贴导入`
