@@ -5,6 +5,7 @@ import path from 'node:path'
 import { mkdtemp, rm } from 'node:fs/promises'
 
 import { getServer } from '../shared/serverMode.js'
+import { isChallengeCurrencyIsolatedLeague, isSsfLeague } from '../shared/leagueScope.js'
 import { CHAOS_ERROR_CODES, ChaosRecipeError } from '../electron/modules/chaosRecipe/errors.js'
 import { PoeCnTradeClient } from '../electron/modules/priceCheck/client.js'
 import {
@@ -14,6 +15,7 @@ import {
   normalizeCrowdsourcedEntry
 } from '../electron/modules/cnPriceDb/crowdsourcedPriceProvider.js'
 import {
+  DEFAULT_POLL_INTERVAL_MS,
   DEFAULT_RATE_LIMIT_BACKOFF_MS,
   PriceTaskRunner,
   SUPPORTED_PRICE_TASK_KINDS,
@@ -874,27 +876,27 @@ test('P1-1 回归：PriceTaskRunner 冷启动自动异步预热双服 D:C 汇率
   assert.equal(intlReports[0].results[0].chaosPerDivine, 215)
   assert.equal(intlReports[0].results[0].priceChaos, 4730) // 22D * 215
 
-  // 4. 仍拿不到有效 D:C 汇率（如国服永久隔离赛季或全源不可达）且存在 divine + 低价 chaos 混合挂单：
+  // 4. 普通挑战赛季全源不可达仍拿不到有效 D:C 汇率，且存在 divine + 低价 chaos 混合挂单：
   // 必须上报 status='error'（绝不报 ok 或 empty），绝不写入本地众包缓存与 bossProfitService
-  let isolatedCnFetchCalled = false
   const poisonedIngestCalls = []
-  const isolatedCrowdProvider = new CrowdsourcedPriceProvider({ realm: 'cn' })
-  const isolatedReports = []
-  const isolatedRunner = new PriceTaskRunner({
+  const unreachableCrowdProvider = new CrowdsourcedPriceProvider({ realm: 'cn' })
+  unreachableCrowdProvider.fetchLeagueItems = async () => ({ available: false, chaosPerDivine: 0, itemsByKey: {} })
+  const unreachableReports = []
+  const unreachableRunner = new PriceTaskRunner({
     server: getServer('cn'),
     cloudClient: {
       request: async (pathname, { body }) => {
         if (pathname === '/price-tasks/claim') {
-          return { ok: true, nextPollAfterSec: 900, tasks: [makeTask('lease-iso-1')] }
+          return { ok: true, nextPollAfterSec: 900, tasks: [makeTask('lease-norate-1')] }
         }
-        isolatedReports.push(body)
+        unreachableReports.push(body)
         return { ok: true, accepted: 1, rejected: 0 }
       }
     },
     tradeClient: {
       getRecommendedDelayMs: () => 0,
       isRateLimited: () => false,
-      search: async () => ({ id: 'qIso1', total: 50, result: ['c1', 'c2', 'd1', 'd2', 'd3'] }),
+      search: async () => ({ id: 'qNoRate1', total: 50, result: ['c1', 'c2', 'd1', 'd2', 'd3'] }),
       fetch: async () => ({
         result: [
           makeListing('c1', 'Fish1', 'FC1', 100, 'chaos'),
@@ -905,34 +907,279 @@ test('P1-1 回归：PriceTaskRunner 冷启动自动异步预热双服 D:C 汇率
         ]
       })
     },
-    tradeAuth: { getStatus: () => ({ authenticated: true, league: '永久', accountName: 'Me' }) },
+    tradeAuth: { getStatus: () => ({ authenticated: true, league: 'S31赛季', accountName: 'Me' }) },
     cnPriceDbProvider: {
-      fetchCurrencySummary: async () => {
-        isolatedCnFetchCalled = true
-        return { isolated: false, divineChaosRate: 330 }
-      }
+      fetchCurrencySummary: async () => { throw new Error('network down') }
     },
-    crowdsourcedPriceProvider: isolatedCrowdProvider,
+    crowdsourcedPriceProvider: unreachableCrowdProvider,
     bossProfitService: {
       ingestExternalPriceResult: async (payload) => { poisonedIngestCalls.push(payload) }
     },
-    getLeague: () => '永久',
+    getLeague: () => 'S31赛季',
     getChaosPerDivine: () => 0,
     enabledOverride: true,
-    deviceId: 'dev-iso-guard',
+    deviceId: 'dev-norate-guard',
     now: () => nowMs,
     waitImpl: async () => {}
   })
-  const isoRes = await isolatedRunner.runOnce()
-  assert.equal(isoRes.outcome, 'completed')
-  assert.equal(isoRes.completed, 0, '缺汇率触发防污染守卫时不得计入 completed')
-  assert.equal(isolatedCnFetchCalled, false, '国服永久隔离赛季不得套用挑战赛季公共汇率')
-  assert.equal(isolatedReports.length, 1)
-  assert.equal(isolatedReports[0].results[0].status, 'error')
-  assert.equal(isolatedReports[0].results[0].priceChaos, null)
-  assert.equal(isolatedReports[0].results[0].samplePricesChaos, null)
-  assert.equal(isolatedCrowdProvider.getCachedLeagueItemsSync('永久').itemsByKey['unid:sublime-vision'], undefined)
+  const noRateRes = await unreachableRunner.runOnce()
+  assert.equal(noRateRes.outcome, 'completed')
+  assert.equal(noRateRes.completed, 0, '缺汇率触发防污染守卫时不得计入 completed')
+  assert.equal(unreachableReports.length, 1)
+  assert.equal(unreachableReports[0].results[0].status, 'error')
+  assert.equal(unreachableReports[0].results[0].priceChaos, null)
+  assert.equal(unreachableReports[0].results[0].samplePricesChaos, null)
+  assert.equal(unreachableCrowdProvider.getCachedLeagueItemsSync('S31赛季').itemsByKey['unid:sublime-vision'], undefined)
   assert.equal(poisonedIngestCalls.length, 0)
+})
+
+test('isSsfLeague 与 PriceTaskRunner 领单前守卫：拦截独狼赛季与无本区汇率隔离赛季', async () => {
+  // 1. isSsfLeague 覆盖中/繁/英独狼赛季且不误伤普通挑战/非独狼永久/专家赛季
+  for (const ssfLeague of [
+    'S31赛季（独狼）',
+    'S31賽季（獨狼）',
+    '永久（独狼）',
+    'SSF Standard',
+    'SSF Hardcore',
+    'SSF Covens',
+    'HC SSF Settlers',
+    'Solo Self-Found'
+  ]) {
+    assert.equal(isSsfLeague(ssfLeague), true, `${ssfLeague} 必须识别为独狼赛季`)
+    assert.equal(isChallengeCurrencyIsolatedLeague(ssfLeague), true, `${ssfLeague} 必须同时属于隔离赛季`)
+  }
+  for (const nonSsfLeague of [
+    '',
+    null,
+    undefined,
+    'S31赛季',
+    '永久',
+    '永久区',
+    '标准区',
+    'S31专家赛季',
+    'S31无情赛季',
+    'Standard',
+    'Hardcore',
+    'Ruthless',
+    'Covens',
+    'Crossfire'
+  ]) {
+    assert.equal(isSsfLeague(nonSsfLeague), false, `${String(nonSsfLeague)} 不应误判为独狼赛季`)
+  }
+
+  const nowMs = Date.parse('2026-12-31T05:00:00.000Z')
+  const makeTask = (leaseId = 'lease-guard-1') => ({
+    leaseId,
+    itemKey: 'unid:sublime-vision',
+    kind: 'unidentified_unique',
+    category: 'unique',
+    nameZh: '崇高愿景',
+    nameEn: 'Sublime Vision',
+    querySpec: {
+      strategy: 'trade_unidentified',
+      nameZh: '崇高愿景',
+      nameEn: 'Sublime Vision',
+      typeZh: '三相珠宝',
+      typeEn: 'Prismatic Jewel',
+      identified: false,
+      corrupted: false
+    }
+  })
+
+  // 2. 国服与国际服独狼赛季：直接跳过领单，不调用 claim/trade/getChaosPerDivine，也不回传 backfill
+  for (const { serverId, league } of [
+    { serverId: 'cn', league: 'S31赛季（独狼）' },
+    { serverId: 'cn', league: 'S31賽季（獨狼）' },
+    { serverId: 'international', league: 'SSF Covens' },
+    { serverId: 'international', league: 'Solo Self-Found' }
+  ]) {
+    let claimCalls = 0
+    let searchCalls = 0
+    let rateCalls = 0
+    const ssfRunner = new PriceTaskRunner({
+      server: getServer(serverId),
+      cloudClient: {
+        request: async () => {
+          claimCalls += 1
+          return { ok: true, tasks: [makeTask()] }
+        }
+      },
+      tradeClient: {
+        getRecommendedDelayMs: () => 0,
+        isRateLimited: () => false,
+        search: async () => {
+          searchCalls += 1
+          return { id: 'never', total: 0, result: [] }
+        },
+        fetch: async () => ({ result: [] })
+      },
+      tradeAuth: { getStatus: () => ({ authenticated: true, league, accountName: 'SsfPlayer' }) },
+      getLeague: () => league,
+      getChaosPerDivine: () => {
+        rateCalls += 1
+        return 300
+      },
+      enabledOverride: true,
+      deviceId: `dev-ssf-${serverId}`,
+      now: () => nowMs,
+      waitImpl: async () => {}
+    })
+
+    const res = await ssfRunner.runOnce()
+    assert.equal(res.outcome, 'unsupported_league', `${league} 必须直接跳过`)
+    assert.equal(res.nextDelayMs, DEFAULT_POLL_INTERVAL_MS)
+    assert.equal(claimCalls, 0, `${league} 严禁发起 /price-tasks/claim`)
+    assert.equal(searchCalls, 0, `${league} 严禁发起市集查询`)
+    assert.equal(rateCalls, 0, `${league} 无需解析汇率`)
+
+    const backfillOk = await ssfRunner.reportBackfillObservation({
+      league,
+      itemKey: 'unique_map:cortex',
+      priceChaos: 60,
+      sellerCount: 5
+    })
+    assert.equal(backfillOk, false, `${league} 不得回传共享市集观测`)
+    assert.equal(claimCalls, 0)
+  }
+
+  // 3. 国服隔离赛季（永久 / 专家）无有效本区汇率：领单前直接跳过，不调用 claim 也不套用挑战区汇率
+  for (const isolatedLeague of ['永久', 'S31专家赛季']) {
+    let claimCalls = 0
+    let searchCalls = 0
+    let cnFetchCalls = 0
+    const noRateIsolatedRunner = new PriceTaskRunner({
+      server: getServer('cn'),
+      cloudClient: {
+        request: async () => {
+          claimCalls += 1
+          return { ok: true, tasks: [makeTask()] }
+        }
+      },
+      tradeClient: {
+        getRecommendedDelayMs: () => 0,
+        isRateLimited: () => false,
+        search: async () => {
+          searchCalls += 1
+          return { id: 'never', total: 0, result: [] }
+        },
+        fetch: async () => ({ result: [] })
+      },
+      tradeAuth: { getStatus: () => ({ authenticated: true, league: isolatedLeague, accountName: 'IsoPlayer' }) },
+      cnPriceDbProvider: {
+        fetchCurrencySummary: async () => {
+          cnFetchCalls += 1
+          return { isolated: false, divineChaosRate: 330 }
+        }
+      },
+      getLeague: () => isolatedLeague,
+      getChaosPerDivine: () => 0,
+      enabledOverride: true,
+      deviceId: 'dev-iso-skip',
+      now: () => nowMs,
+      waitImpl: async () => {}
+    })
+
+    const res = await noRateIsolatedRunner.runOnce()
+    assert.equal(res.outcome, 'missing_dc_rate', `${isolatedLeague} 无本区汇率时应在领单前跳过`)
+    assert.equal(res.nextDelayMs, DEFAULT_POLL_INTERVAL_MS)
+    assert.equal(claimCalls, 0, `${isolatedLeague} 无有效汇率时严禁调用 /price-tasks/claim`)
+    assert.equal(searchCalls, 0, `${isolatedLeague} 无有效汇率时严禁查市集`)
+    assert.equal(cnFetchCalls, 0, `${isolatedLeague} 严禁套用挑战赛季公共汇率`)
+  }
+
+  // 4. 国服隔离赛季（永久）存在有效本区正数汇率（如本地采样/手动 > 0）：允许正常领单、查价并回传
+  let permClaimCalls = 0
+  let permRateCalls = 0
+  const permReports = []
+  const permWithRateRunner = new PriceTaskRunner({
+    server: getServer('cn'),
+    cloudClient: {
+      request: async (pathname, { body }) => {
+        if (pathname === '/price-tasks/claim') {
+          permClaimCalls += 1
+          return { ok: true, nextPollAfterSec: 600, tasks: [makeTask('lease-perm-ok')] }
+        }
+        permReports.push(body)
+        return { ok: true, accepted: 1, rejected: 0 }
+      }
+    },
+    tradeClient: {
+      getRecommendedDelayMs: () => 0,
+      isRateLimited: () => false,
+      search: async () => ({ id: 'qPerm1', total: 15, result: ['d1', 'd2', 'd3'] }),
+      fetch: async () => ({
+        result: [
+          makeListing('d1', 'S1', 'C1', 10, 'divine'),
+          makeListing('d2', 'S2', 'C2', 11, 'divine'),
+          makeListing('d3', 'S3', 'C3', 12, 'divine')
+        ]
+      })
+    },
+    tradeAuth: { getStatus: () => ({ authenticated: true, league: '永久', accountName: 'Me' }) },
+    getLeague: () => '永久',
+    getChaosPerDivine: () => {
+      permRateCalls += 1
+      return 280
+    },
+    enabledOverride: true,
+    deviceId: 'dev-perm-ok',
+    now: () => nowMs,
+    waitImpl: async () => {}
+  })
+  const permOkRes = await permWithRateRunner.runOnce()
+  assert.equal(permOkRes.outcome, 'completed')
+  assert.equal(permOkRes.completed, 1)
+  assert.equal(permClaimCalls, 1)
+  assert.equal(permRateCalls, 1, '领单前解析出的有效本区汇率应在执行阶段直接复用，避免重复解析')
+  assert.equal(permReports.length, 1)
+  assert.equal(permReports[0].league, '永久')
+  assert.equal(permReports[0].results[0].status, 'ok')
+  assert.equal(permReports[0].results[0].chaosPerDivine, 280)
+  assert.equal(permReports[0].results[0].priceChaos, 3080) // 11D * 280
+
+  // 5. 普通挑战赛季（S31赛季）：不受拦截影响，正常领单与回报
+  let normalClaimCalls = 0
+  const normalReports = []
+  const normalRunner = new PriceTaskRunner({
+    server: getServer('cn'),
+    cloudClient: {
+      request: async (pathname, { body }) => {
+        if (pathname === '/price-tasks/claim') {
+          normalClaimCalls += 1
+          return { ok: true, nextPollAfterSec: 600, tasks: [makeTask('lease-s31-ok')] }
+        }
+        normalReports.push(body)
+        return { ok: true, accepted: 1, rejected: 0 }
+      }
+    },
+    tradeClient: {
+      getRecommendedDelayMs: () => 0,
+      isRateLimited: () => false,
+      search: async () => ({ id: 'qS31', total: 20, result: ['d1', 'd2', 'd3'] }),
+      fetch: async () => ({
+        result: [
+          makeListing('d1', 'S1', 'C1', 20, 'divine'),
+          makeListing('d2', 'S2', 'C2', 21, 'divine'),
+          makeListing('d3', 'S3', 'C3', 22, 'divine')
+        ]
+      })
+    },
+    tradeAuth: { getStatus: () => ({ authenticated: true, league: 'S31赛季', accountName: 'Me' }) },
+    getLeague: () => 'S31赛季',
+    getChaosPerDivine: () => 350,
+    enabledOverride: true,
+    deviceId: 'dev-s31-ok',
+    now: () => nowMs,
+    waitImpl: async () => {}
+  })
+  const normalRes = await normalRunner.runOnce()
+  assert.equal(normalRes.outcome, 'completed')
+  assert.equal(normalRes.completed, 1)
+  assert.equal(normalClaimCalls, 1)
+  assert.equal(normalReports.length, 1)
+  assert.equal(normalReports[0].league, 'S31赛季')
+  assert.equal(normalReports[0].results[0].status, 'ok')
+  assert.equal(normalReports[0].results[0].priceChaos, 7350) // 21D * 350
 })
 
 test('PriceTaskRunner: base_type 洁净查询（势力排他 + 非腐化/分裂/追忆/镜像）与领单回传 + mergeLocalObservation 闭环', async () => {

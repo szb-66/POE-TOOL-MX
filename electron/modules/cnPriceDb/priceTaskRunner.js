@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { getServer } from '../../../shared/serverMode.js'
-import { isChallengeCurrencyIsolatedLeague } from '../../../shared/leagueScope.js'
+import { isChallengeCurrencyIsolatedLeague, isSsfLeague } from '../../../shared/leagueScope.js'
 import { parseBaseItemKey } from '../../../shared/stashValuation.js'
 import { FEEDBACK_CONFIG, feedbackApiUrl, isDailyUsageConfigured } from '../feedback/config.js'
 import { CHAOS_ERROR_CODES } from '../chaosRecipe/errors.js'
@@ -834,7 +834,7 @@ export class PriceTaskRunner {
     const cleanLeague = String(league || this.resolveLeague()).trim()
     const validChaos = positiveNumber(priceChaos)
     const validSellers = Number(sellerCount) || 0
-    if (!cleanLeague || !itemKey || !validChaos || validSellers < 3) return false
+    if (!cleanLeague || isSsfLeague(cleanLeague) || !itemKey || !validChaos || validSellers < 3) return false
     try {
       await this._reportResults({
         league: cleanLeague,
@@ -908,6 +908,42 @@ export class PriceTaskRunner {
     if (!league) {
       return { outcome: 'no_league', nextDelayMs: this.defaultPollIntervalMs }
     }
+    if (isSsfLeague(league)) {
+      return { outcome: 'unsupported_league', nextDelayMs: this.defaultPollIntervalMs }
+    }
+
+    let preClaimChaosPerDivine = 0
+    if (isChallengeCurrencyIsolatedLeague(league)) {
+      const preClaimController = new AbortController()
+      this.activeController = preClaimController
+      try {
+        preClaimChaosPerDivine = positiveNumber(
+          await this.resolveChaosPerDivine(league, { signal: preClaimController.signal })
+        ) || 0
+      } catch (error) {
+        if (preClaimController.signal.aborted || error?.name === 'AbortError') {
+          return {
+            outcome: 'preempted',
+            nextDelayMs: Math.min(this.defaultPollIntervalMs, this.userBusyRetryMs),
+            completed: 0
+          }
+        }
+        preClaimChaosPerDivine = 0
+      } finally {
+        if (this.activeController === preClaimController) {
+          this.activeController = null
+        }
+      }
+      if (!(preClaimChaosPerDivine > 0)) {
+        return { outcome: 'missing_dc_rate', nextDelayMs: this.defaultPollIntervalMs }
+      }
+      if (this.stopped) {
+        return { outcome: 'disabled', nextDelayMs: this.defaultPollIntervalMs }
+      }
+      if (this.isUserCurrentlyBusy()) {
+        return { outcome: 'user_busy', nextDelayMs: Math.min(this.defaultPollIntervalMs, this.userBusyRetryMs) }
+      }
+    }
 
     const deviceId = await this.resolveDeviceId()
     let claimResponse
@@ -946,12 +982,14 @@ export class PriceTaskRunner {
     let preempted = false
 
     try {
-      let chaosPerDivine = 0
-      try {
-        chaosPerDivine = await this.resolveChaosPerDivine(league, { signal })
-      } catch (error) {
-        if (signal.aborted || error?.name === 'AbortError') {
-          preempted = true
+      let chaosPerDivine = preClaimChaosPerDivine
+      if (!(chaosPerDivine > 0)) {
+        try {
+          chaosPerDivine = await this.resolveChaosPerDivine(league, { signal })
+        } catch (error) {
+          if (signal.aborted || error?.name === 'AbortError') {
+            preempted = true
+          }
         }
       }
 
