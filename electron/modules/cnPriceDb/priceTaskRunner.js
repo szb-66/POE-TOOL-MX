@@ -1062,6 +1062,12 @@ export class PriceTaskRunner {
             tradeUrl: outcome.tradeUrl,
             icon: outcome.icon
           })
+        } else if (outcome.reportItem?.status === 'empty') {
+          await this._writeBackLocalEmptyCache({
+            league,
+            task,
+            reportItem: outcome.reportItem
+          })
         }
       }
     } finally {
@@ -1275,6 +1281,45 @@ export class PriceTaskRunner {
           icon,
           updatedAt: reportItem.fetchedAt,
           source: 'crowdsourced'
+        })
+      } catch {
+        // 本地缓存同步异常不影响后台调度
+      }
+    }
+  }
+
+  async _writeBackLocalEmptyCache({ league, task, reportItem }) {
+    const itemKey = String(reportItem?.itemKey || '').trim()
+    if (!itemKey || !league) return
+    const nowMs = this.now()
+    const checkedAt = String(reportItem?.fetchedAt || new Date(nowMs).toISOString())
+    const spec = task?.querySpec && typeof task.querySpec === 'object' ? task.querySpec : {}
+    const nameZh = String(task?.nameZh || spec.nameZh || spec.typeZh || '').trim()
+    const nameEn = String(task?.nameEn || spec.nameEn || spec.typeEn || '').trim()
+    const emptyTtlMs = 30 * 60 * 1000
+    const expiresAt = new Date(nowMs + emptyTtlMs).toISOString()
+
+    if (this.crowdsourcedPriceProvider?.mergeLocalEmptyObservation) {
+      this.crowdsourcedPriceProvider.mergeLocalEmptyObservation(league, {
+        itemKey,
+        kind: task?.kind || '',
+        category: task?.category || '',
+        nameZh,
+        nameEn,
+        status: 'no_listings',
+        checkedAt,
+        expiresAt,
+        emptyCount: 1
+      })
+    }
+    if (this.bossProfitService?.ingestExternalEmptyResult) {
+      try {
+        await this.bossProfitService.ingestExternalEmptyResult({
+          league,
+          itemKey,
+          checkedAt,
+          expiresAt,
+          emptyCount: 1
         })
       } catch {
         // 本地缓存同步异常不影响后台调度

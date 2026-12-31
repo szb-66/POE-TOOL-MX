@@ -20,9 +20,10 @@ import {
   buildStandardItemKey,
   computeObservationPriceStats
 } from '../cnPriceDb/observationReporter.js'
-import { mergeCrowdsourcedMaps } from '../cnPriceDb/crowdsourcedPriceProvider.js'
+import { mergeCrowdsourcedMaps, mergeEmptyMaps } from '../cnPriceDb/crowdsourcedPriceProvider.js'
 
 export const BEAST_MARKET_TRADE_CACHE_TTL_MS = 30 * 60 * 1000
+export const BEAST_MARKET_EMPTY_RESULT_TTL_MS = 30 * 60 * 1000
 
 const BEAST_SERVER_SLUG_OVERRIDES = Object.freeze({
   Craicic_Croaker: 'craicic-chimeral'
@@ -424,6 +425,60 @@ function matchIntlCrowdsourcedBeastPrice(beast, { crowdsourcedByKey = null } = {
   return null
 }
 
+function formatEmptyBeastHit(raw, { nowMs = Date.now(), provider = '' } = {}) {
+  if (!raw || typeof raw !== 'object') return null
+  const expiresAt = String(raw.expiresAt || '').trim()
+  if (expiresAt) {
+    const expMs = Date.parse(expiresAt)
+    if (Number.isFinite(expMs) && expMs <= nowMs) return null
+  }
+  const checkedAt = String(raw.checkedAt || raw.updatedAt || '').trim()
+  return {
+    checkedAt,
+    expiresAt,
+    emptyCount: Number(raw.emptyCount) > 0 ? Math.trunc(Number(raw.emptyCount)) : 1,
+    message: String(raw.message || '').trim(),
+    provider: String(raw.provider || provider || '')
+  }
+}
+
+export function matchEmptyBeastStatus(beast, {
+  snapshot = null,
+  catalog = null,
+  league = '',
+  emptyByKey = null,
+  serverId = 'cn',
+  nowMs = Date.now()
+} = {}) {
+  if (!beast || typeof beast !== 'object') return null
+  const snapshotBucket = serverId === 'cn' ? findLeagueBucket(snapshot?.emptyByKeyByLeague, league) : null
+  const mergedFromCatalog = mergeEmptyMaps(snapshotBucket || {}, catalog?.emptyByKey || {}, { nowMs })
+  const merged = mergeEmptyMaps(mergedFromCatalog, emptyByKey || {}, { nowMs })
+  if (Object.keys(merged).length === 0) return null
+
+  const keyMap = normalizeCrowdsourcedKeyMap(merged)
+  const candidateKeys = buildBeastCrowdsourcedKeys(beast)
+  const defaultProvider = serverId === 'cn' ? 'cn-price-db' : 'crowdsourced'
+  for (const key of candidateKeys) {
+    const hit = keyMap.get(key) || keyMap.get(key.toLowerCase())
+    const formatted = formatEmptyBeastHit(hit, { nowMs, provider: defaultProvider })
+    if (formatted) return formatted
+  }
+  const cnKey = normalizeNameKey(beast.cnName)
+  const enKey = normalizeNameKey(beast.enName)
+  for (const entry of new Set(keyMap.values())) {
+    const kind = String(entry?.kind || '').trim().toLowerCase()
+    if (kind && kind !== 'beast' && kind !== 'exact') continue
+    const entryZh = normalizeNameKey(entry?.nameZh || entry?.name)
+    const entryEn = normalizeNameKey(entry?.nameEn)
+    if ((cnKey && entryZh === cnKey) || (enKey && (entryEn === enKey || entryZh === enKey))) {
+      const formatted = formatEmptyBeastHit(entry, { nowMs, provider: defaultProvider })
+      if (formatted) return formatted
+    }
+  }
+  return null
+}
+
 const DEFAULT_MAX_AUTO_PACE_WAIT_MS = 12_000
 
 export class BeastMarketService {
@@ -442,6 +497,7 @@ export class BeastMarketService {
     observationReporter = null,
     shell = null,
     tradeCacheTtlMs = BEAST_MARKET_TRADE_CACHE_TTL_MS,
+    emptyResultTtlMs = BEAST_MARKET_EMPTY_RESULT_TTL_MS,
     maxAutoPaceWaitMs = DEFAULT_MAX_AUTO_PACE_WAIT_MS,
     waitImpl = waitWithAbort,
     now = () => Date.now()
@@ -460,14 +516,64 @@ export class BeastMarketService {
     this.observationReporter = observationReporter
     this.shell = shell
     this.tradeCacheTtlMs = tradeCacheTtlMs
+    this.emptyResultTtlMs = Math.max(0, Number(emptyResultTtlMs) || 0)
     this.maxAutoPaceWaitMs = Math.max(0, Number(maxAutoPaceWaitMs) || 0)
     this.waitImpl = waitImpl
     this.now = now
 
     this.tradeCacheLoaded = false
     this.tradeCache = {}
+    this.noListingCache = new Map()
     this.batchAbortController = null
     this.progressListeners = new Set()
+  }
+
+  _noListingCacheKey(league, beastId) {
+    return `${this.server.id}::${String(league || '').trim() || 'default'}::${String(beastId || '').trim()}`
+  }
+
+  _getFreshNoListingEntry(league, beastId) {
+    if (!(this.emptyResultTtlMs > 0) || !beastId) return null
+    const key = this._noListingCacheKey(league, beastId)
+    const entry = this.noListingCache.get(key)
+    if (!entry) return null
+    const nowMs = this.now()
+    const age = nowMs - Number(entry.checkedAtMs || 0)
+    const expMs = entry.expiresAt ? Date.parse(entry.expiresAt) : Number.NaN
+    const withinExpires = !Number.isFinite(expMs) || expMs > nowMs
+    if (age >= 0 && age < this.emptyResultTtlMs && withinExpires) {
+      return entry
+    }
+    this.noListingCache.delete(key)
+    return null
+  }
+
+  _setNoListingEntry(league, beastId, { checkedAt = '', expiresAt = '', emptyCount = 1, message = '', provider = '' } = {}) {
+    if (!(this.emptyResultTtlMs > 0) || !beastId) return null
+    const nowMs = this.now()
+    const record = {
+      checkedAtMs: nowMs,
+      checkedAt: String(checkedAt || new Date(nowMs).toISOString()),
+      expiresAt: String(expiresAt || new Date(nowMs + this.emptyResultTtlMs).toISOString()),
+      emptyCount: Number(emptyCount) > 0 ? Math.trunc(Number(emptyCount)) : 1,
+      message: String(message || ''),
+      provider: String(provider || `${this.server.id}-trade`)
+    }
+    this.noListingCache.set(this._noListingCacheKey(league, beastId), record)
+    return record
+  }
+
+  _clearNoListingEntry(league, beastId) {
+    if (!beastId) return
+    this.noListingCache.delete(this._noListingCacheKey(league, beastId))
+  }
+
+  _pickFresherNoListing(localEntry, remoteEntry) {
+    if (!localEntry) return remoteEntry || null
+    if (!remoteEntry) return localEntry
+    const localTs = Date.parse(localEntry.checkedAt || '') || Number(localEntry.checkedAtMs) || 0
+    const remoteTs = Date.parse(remoteEntry.checkedAt || '') || 0
+    return localTs >= remoteTs ? localEntry : remoteEntry
   }
 
   setBackfillReporter(reporter) {
@@ -482,7 +588,7 @@ export class BeastMarketService {
 
   async _loadCrowdsourcedItems({ league = '', forceRefresh = false } = {}) {
     if (!this._isCrowdsourcedProviderSameRealm()) {
-      return { itemsByKey: {}, chaosPerDivine: null }
+      return { itemsByKey: {}, emptyByKey: {}, chaosPerDivine: null }
     }
     try {
       if (typeof this.crowdsourcedPriceProvider.fetchLeagueItems === 'function') {
@@ -492,18 +598,21 @@ export class BeastMarketService {
         })
         return {
           itemsByKey: res?.itemsByKey && typeof res.itemsByKey === 'object' ? res.itemsByKey : {},
+          emptyByKey: res?.emptyByKey && typeof res.emptyByKey === 'object' ? res.emptyByKey : {},
           chaosPerDivine: positiveNumber(res?.chaosPerDivine)
         }
       }
       const sync = this.crowdsourcedPriceProvider.getCachedLeagueItemsSync?.(league)
       return {
         itemsByKey: sync?.itemsByKey && typeof sync.itemsByKey === 'object' ? sync.itemsByKey : {},
+        emptyByKey: sync?.emptyByKey && typeof sync.emptyByKey === 'object' ? sync.emptyByKey : {},
         chaosPerDivine: positiveNumber(sync?.chaosPerDivine)
       }
     } catch {
       const sync = this.crowdsourcedPriceProvider.getCachedLeagueItemsSync?.(league)
       return {
         itemsByKey: sync?.itemsByKey && typeof sync.itemsByKey === 'object' ? sync.itemsByKey : {},
+        emptyByKey: sync?.emptyByKey && typeof sync.emptyByKey === 'object' ? sync.emptyByKey : {},
         chaosPerDivine: positiveNumber(sync?.chaosPerDivine)
       }
     }
@@ -632,10 +741,11 @@ export class BeastMarketService {
 
   async loadPriceSource({ league = '', forceRefresh = false } = {}) {
     const crowdPending = this._loadCrowdsourcedItems({ league, forceRefresh })
-    const formatMeta = (catalog, snapshot = null, crowd = { itemsByKey: {}, chaosPerDivine: null }) => ({
+    const formatMeta = (catalog, snapshot = null, crowd = { itemsByKey: {}, emptyByKey: {}, chaosPerDivine: null }) => ({
       catalog: catalog || null,
       snapshot: snapshot || catalog?.snapshot || null,
       crowdsourcedByKey: crowd?.itemsByKey || {},
+      emptyByKey: crowd?.emptyByKey || {},
       crowdsourcedChaosPerDivine: crowd?.chaosPerDivine || null,
       fromCache: Boolean(catalog?.fromCache),
       notModified: Boolean(catalog?.notModified),
@@ -645,7 +755,12 @@ export class BeastMarketService {
       refreshFailed: Boolean(catalog?.refreshFailed),
       refreshError: String(catalog?.refreshError || ''),
       cooldownRemainingSec: Number(catalog?.cooldownRemainingSec) || 0,
-      snapshotAvailable: Boolean(snapshot || (catalog && catalog.snapshotAvailable !== false) || Object.keys(crowd?.itemsByKey || {}).length > 0),
+      snapshotAvailable: Boolean(
+        snapshot
+        || (catalog && catalog.snapshotAvailable !== false)
+        || Object.keys(crowd?.itemsByKey || {}).length > 0
+        || Object.keys(crowd?.emptyByKey || {}).length > 0
+      ),
       warnings: Array.isArray(catalog?.warnings) ? [...catalog.warnings] : []
     })
 
@@ -657,6 +772,7 @@ export class BeastMarketService {
           catalog: null,
           snapshot: null,
           crowdsourcedByKey: crowd.itemsByKey,
+          emptyByKey: crowd.emptyByKey,
           crowdsourcedChaosPerDivine: crowd.chaosPerDivine,
           fromCache: true,
           notModified: false,
@@ -666,7 +782,7 @@ export class BeastMarketService {
           refreshFailed: true,
           refreshError: '国服共享价格库未就绪',
           cooldownRemainingSec: 0,
-          snapshotAvailable: Object.keys(crowd.itemsByKey).length > 0,
+          snapshotAvailable: Object.keys(crowd.itemsByKey).length > 0 || Object.keys(crowd.emptyByKey).length > 0,
           warnings: ['国服共享价格库未就绪']
         }
       }
@@ -709,6 +825,7 @@ export class BeastMarketService {
           catalog: null,
           snapshot: null,
           crowdsourcedByKey: crowd.itemsByKey,
+          emptyByKey: crowd.emptyByKey,
           crowdsourcedChaosPerDivine: crowd.chaosPerDivine,
           fromCache: true,
           notModified: false,
@@ -718,7 +835,7 @@ export class BeastMarketService {
           refreshFailed: true,
           refreshError: errMsg,
           cooldownRemainingSec: 0,
-          snapshotAvailable: Object.keys(crowd.itemsByKey).length > 0,
+          snapshotAvailable: Object.keys(crowd.itemsByKey).length > 0 || Object.keys(crowd.emptyByKey).length > 0,
           warnings: [`国服价格库加载失败：${errMsg}`]
         }
       }
@@ -731,6 +848,7 @@ export class BeastMarketService {
         catalog: null,
         snapshot: null,
         crowdsourcedByKey: crowd.itemsByKey,
+        emptyByKey: crowd.emptyByKey,
         crowdsourcedChaosPerDivine: crowd.chaosPerDivine,
         fromCache: true,
         notModified: false,
@@ -740,7 +858,7 @@ export class BeastMarketService {
         refreshFailed: true,
         refreshError: '国际服 poe.ninja 价格库未就绪',
         cooldownRemainingSec: 0,
-        snapshotAvailable: Object.keys(crowd.itemsByKey).length > 0,
+        snapshotAvailable: Object.keys(crowd.itemsByKey).length > 0 || Object.keys(crowd.emptyByKey).length > 0,
         warnings: ['国际服 poe.ninja 价格库未就绪']
       }
     }
@@ -762,6 +880,7 @@ export class BeastMarketService {
         catalog: null,
         snapshot: null,
         crowdsourcedByKey: crowd.itemsByKey,
+        emptyByKey: crowd.emptyByKey,
         crowdsourcedChaosPerDivine: crowd.chaosPerDivine,
         fromCache: true,
         notModified: false,
@@ -771,7 +890,7 @@ export class BeastMarketService {
         refreshFailed: true,
         refreshError: errMsg,
         cooldownRemainingSec: 0,
-        snapshotAvailable: Object.keys(crowd.itemsByKey).length > 0,
+        snapshotAvailable: Object.keys(crowd.itemsByKey).length > 0 || Object.keys(crowd.emptyByKey).length > 0,
         warnings: [`poe.ninja 野兽行情加载失败：${errMsg}`]
       }
     }
@@ -803,13 +922,14 @@ export class BeastMarketService {
     return { chaosPerDivine: 0, source: 'unavailable' }
   }
 
-  _buildRowFromSources(beast, { tradeCacheEntry = null, sourceMatch = null, chaosPerDivine = 0 } = {}) {
+  _buildRowFromSources(beast, { tradeCacheEntry = null, sourceMatch = null, emptyMatch = null, chaosPerDivine = 0 } = {}) {
     if (tradeCacheEntry && positiveNumber(tradeCacheEntry.chaosValue)) {
       const chaosValue = Number(tradeCacheEntry.chaosValue)
       const divineValue = chaosPerDivine > 0 ? Number((chaosValue / chaosPerDivine).toFixed(2)) : null
       return {
         ...beast,
         isPriced: true,
+        isNoListings: false,
         chaosValue,
         divineValue,
         change7d: sourceMatch?.change7d ?? null,
@@ -824,6 +944,9 @@ export class BeastMarketService {
         tradeUrl: tradeCacheEntry.tradeUrl || '',
         priceSource: 'trade',
         provider: `${this.server.id}-trade`,
+        checkedAt: tradeCacheEntry.updatedAt || '',
+        expiresAt: '',
+        emptyCount: 0,
         updatedAt: tradeCacheEntry.updatedAt || ''
       }
     }
@@ -834,6 +957,7 @@ export class BeastMarketService {
       return {
         ...beast,
         isPriced: true,
+        isNoListings: false,
         chaosValue,
         divineValue,
         change7d: sourceMatch.change7d ?? null,
@@ -848,13 +972,44 @@ export class BeastMarketService {
         tradeUrl: '',
         priceSource: sourceMatch.source,
         provider: sourceMatch.provider || (this.server.id === 'cn' ? 'cn-price-db' : 'poe.ninja'),
+        checkedAt: sourceMatch.updatedAt || '',
+        expiresAt: '',
+        emptyCount: 0,
         updatedAt: sourceMatch.updatedAt || ''
+      }
+    }
+
+    if (emptyMatch) {
+      const checkedAt = String(emptyMatch.checkedAt || emptyMatch.updatedAt || '')
+      return {
+        ...beast,
+        isPriced: false,
+        isNoListings: true,
+        chaosValue: null,
+        divineValue: null,
+        change7d: null,
+        listingCount: 0,
+        totalListings: 0,
+        sellerCount: 0,
+        reporterCount: null,
+        confidence: 'no_listings',
+        lowConfidence: false,
+        icon: '',
+        baseType: '',
+        tradeUrl: '',
+        priceSource: 'no_listings',
+        provider: emptyMatch.provider || (this.server.id === 'cn' ? 'cn-price-db' : 'crowdsourced'),
+        checkedAt,
+        expiresAt: String(emptyMatch.expiresAt || ''),
+        emptyCount: Number(emptyMatch.emptyCount) > 0 ? Math.trunc(Number(emptyMatch.emptyCount)) : 1,
+        updatedAt: checkedAt
       }
     }
 
     return {
       ...beast,
       isPriced: false,
+      isNoListings: false,
       chaosValue: null,
       divineValue: null,
       change7d: null,
@@ -869,6 +1024,9 @@ export class BeastMarketService {
       tradeUrl: '',
       priceSource: 'unpriced',
       provider: '',
+      checkedAt: '',
+      expiresAt: '',
+      emptyCount: 0,
       updatedAt: ''
     }
   }
@@ -886,6 +1044,7 @@ export class BeastMarketService {
       snapshot: loaded.snapshot
     })
     const tradeCacheMap = this.getFreshTradeCacheMap(resolvedLeague)
+    const nowMs = this.now()
 
     const items = BEAST_MARKET_CATALOG.map((beast) => {
       const tradeCacheEntry = tradeCacheMap[beast.id] || null
@@ -898,18 +1057,31 @@ export class BeastMarketService {
           })
         : (matchIntlCatalogBeastPrice(beast, { catalog: loaded.catalog })
           || matchIntlCrowdsourcedBeastPrice(beast, { crowdsourcedByKey: loaded.crowdsourcedByKey }))
+      const localNoListing = this._getFreshNoListingEntry(resolvedLeague, beast.id)
+      const remoteNoListing = matchEmptyBeastStatus(beast, {
+        snapshot: loaded.snapshot,
+        catalog: loaded.catalog,
+        league: resolvedLeague,
+        emptyByKey: loaded.emptyByKey,
+        serverId: this.server.id,
+        nowMs
+      })
+      const emptyMatch = this._pickFresherNoListing(localNoListing, remoteNoListing)
 
       return this._buildRowFromSources(beast, {
         tradeCacheEntry,
         sourceMatch,
+        emptyMatch,
         chaosPerDivine
       })
     })
 
     const pricedCount = items.filter((item) => item.isPriced).length
+    const noListingCount = items.filter((item) => item.isNoListings).length
+    const unpricedCount = items.length - pricedCount - noListingCount
     const hotMissingIds = HOT_BEAST_IDS.filter((id) => {
       const row = items.find((item) => item.id === id)
-      return row && !row.isPriced
+      return row && !row.isPriced && !row.isNoListings
     })
     const catalogUpdatedAt = String(loaded.catalog?.updatedAt || loaded.snapshot?.generatedAt || '')
     const effectiveUpdatedAt = catalogUpdatedAt || (loaded.catalog || loaded.snapshot ? new Date(this.now()).toISOString() : '')
@@ -937,7 +1109,8 @@ export class BeastMarketService {
       auth: this.resolveAuthStatus(),
       totalCount: items.length,
       pricedCount,
-      unpricedCount: items.length - pricedCount,
+      noListingCount,
+      unpricedCount,
       hotMissingIds,
       hotMissingCount: hotMissingIds.length,
       items
@@ -1003,7 +1176,42 @@ export class BeastMarketService {
       : (searchResult.result && typeof searchResult.result === 'object' ? Object.keys(searchResult.result) : [])
     const ids = rawIds.slice(0, 10)
     if (!ids.length) {
-      throw new ChaosRecipeError(CHAOS_ERROR_CODES.INVALID_REQUEST, `当前「${league}」暂无在售挂单`)
+      const message = `当前「${league}」暂无在售挂单`
+      const nowMs = this.now()
+      const checkedAt = new Date(nowMs).toISOString()
+      const expiresAt = new Date(nowMs + Math.max(this.emptyResultTtlMs, 30 * 60 * 1000)).toISOString()
+      this._setNoListingEntry(league, beast.id, {
+        checkedAt,
+        expiresAt,
+        emptyCount: 1,
+        message,
+        provider: `${this.server.id}-trade`
+      })
+      const canonicalItemKey = resolveBeastCrowdsourcedItemKey(beast)
+      if (this._isCrowdsourcedProviderSameRealm() && this.crowdsourcedPriceProvider?.mergeLocalEmptyObservation && canonicalItemKey) {
+        try {
+          this.crowdsourcedPriceProvider.mergeLocalEmptyObservation(league, {
+            itemKey: canonicalItemKey,
+            kind: 'beast',
+            category: 'beast',
+            nameZh: beast.cnName,
+            nameEn: beast.enName,
+            status: 'no_listings',
+            checkedAt,
+            expiresAt,
+            emptyCount: 1,
+            message
+          })
+        } catch {
+          // 忽略本地叠加层写入异常
+        }
+      }
+      throw new ChaosRecipeError(CHAOS_ERROR_CODES.INVALID_REQUEST, message, {
+        reason: 'no_listings',
+        checkedAt,
+        expiresAt,
+        emptyCount: 1
+      })
     }
 
     const fetchWait = this.tradeClient.getRecommendedDelayMs?.('fetch') || 0
@@ -1040,6 +1248,7 @@ export class BeastMarketService {
     const nowMs = this.now()
     const updatedAt = new Date(nowMs).toISOString()
     const tradeIcon = resolveIconUrl(rawEntries.find((entry) => entry?.item?.icon)?.item?.icon || '')
+    this._clearNoListingEntry(league, beast.id)
 
     const cacheEntry = {
       chaosValue: Number(chaosValue.toFixed(2)),
@@ -1198,20 +1407,43 @@ export class BeastMarketService {
       }
     }
 
-    const { cacheEntry, priceEntry } = await this._querySingleBeast({
-      beast,
-      league: resolvedLeague,
-      accountName: auth.accountName,
-      chaosPerDivine: effectiveRate
-    })
-    this.setTradeCacheEntries(resolvedLeague, { [beast.id]: cacheEntry })
-    await this.persistTradeCache()
+    try {
+      const { cacheEntry, priceEntry } = await this._querySingleBeast({
+        beast,
+        league: resolvedLeague,
+        accountName: auth.accountName,
+        chaosPerDivine: effectiveRate
+      })
+      this.setTradeCacheEntries(resolvedLeague, { [beast.id]: cacheEntry })
+      await this.persistTradeCache()
 
-    return {
-      beastId: beast.id,
-      league: resolvedLeague,
-      chaosPerDivine: effectiveRate,
-      quote: priceEntry
+      return {
+        beastId: beast.id,
+        league: resolvedLeague,
+        chaosPerDivine: effectiveRate,
+        quote: priceEntry,
+        noListing: null
+      }
+    } catch (error) {
+      if (error?.details?.reason === 'no_listings') {
+        const checkedAt = String(error.details.checkedAt || new Date(this.now()).toISOString())
+        return {
+          beastId: beast.id,
+          league: resolvedLeague,
+          chaosPerDivine: effectiveRate,
+          quote: null,
+          noListing: {
+            priceSource: 'no_listings',
+            isNoListings: true,
+            checkedAt,
+            expiresAt: String(error.details.expiresAt || ''),
+            emptyCount: Number(error.details.emptyCount) || 1,
+            provider: `${this.server.id}-trade`,
+            message: String(error.message || `当前「${resolvedLeague}」暂无在售挂单`)
+          }
+        }
+      }
+      throw error
     }
   }
 
@@ -1259,6 +1491,7 @@ export class BeastMarketService {
         }
       }
     } else if (mode === 'hot-missing') {
+      const nowMs = this.now()
       for (const id of HOT_BEAST_IDS) {
         const beast = findBeastCatalogEntry(id)
         if (!beast) continue
@@ -1273,11 +1506,24 @@ export class BeastMarketService {
           : (matchIntlCatalogBeastPrice(beast, { catalog: loaded.catalog })
             || matchIntlCrowdsourcedBeastPrice(beast, { crowdsourcedByKey: loaded.crowdsourcedByKey }))
         if (!force && matched) continue
+        const emptyHit = !force && (
+          this._getFreshNoListingEntry(resolvedLeague, beast.id)
+          || matchEmptyBeastStatus(beast, {
+            snapshot: loaded.snapshot,
+            catalog: loaded.catalog,
+            league: resolvedLeague,
+            emptyByKey: loaded.emptyByKey,
+            serverId: this.server.id,
+            nowMs
+          })
+        )
+        if (emptyHit) continue
         targets.push(beast)
       }
     }
 
     const results = {}
+    const noListings = {}
     const errors = {}
     const cacheEntries = {}
     let cachedCount = 0
@@ -1308,9 +1554,11 @@ export class BeastMarketService {
         completed: targets.length,
         checkedCount: 0,
         cachedCount,
+        noListingCount: 0,
         failedCount: 0,
         cancelled: false,
         results,
+        noListings,
         errors
       }
     }
@@ -1398,10 +1646,22 @@ export class BeastMarketService {
           checkedCount += 1
         } catch (error) {
           if (error?.name === 'AbortError' || signal.aborted) throw error
-          errors[beast.id] = {
-            code: String(error?.code || 'CHECK_FAILED'),
-            message: String(error?.message || '野兽核价失败'),
-            details: error?.details || {}
+          if (error?.details?.reason === 'no_listings') {
+            noListings[beast.id] = {
+              priceSource: 'no_listings',
+              isNoListings: true,
+              checkedAt: String(error.details.checkedAt || new Date(this.now()).toISOString()),
+              expiresAt: String(error.details.expiresAt || ''),
+              emptyCount: Number(error.details.emptyCount) || 1,
+              provider: `${this.server.id}-trade`,
+              message: String(error.message || `当前「${resolvedLeague}」暂无在售挂单`)
+            }
+          } else {
+            errors[beast.id] = {
+              code: String(error?.code || 'CHECK_FAILED'),
+              message: String(error?.message || '野兽核价失败'),
+              details: error?.details || {}
+            }
           }
           if (
             error?.code === CHAOS_ERROR_CODES.SESSION_EXPIRED ||
@@ -1427,6 +1687,7 @@ export class BeastMarketService {
             currentTitle: displayTitle,
             waitSeconds: 0,
             lastResult: results[beast.id] ? { id: beast.id, quote: results[beast.id] } : null,
+            lastNoListing: noListings[beast.id] ? { id: beast.id, noListing: noListings[beast.id] } : null,
             lastError: errors[beast.id] ? { id: beast.id, error: errors[beast.id] } : null
           })
         }
@@ -1460,12 +1721,14 @@ export class BeastMarketService {
       completed: cachedCount + completed,
       checkedCount,
       cachedCount,
+      noListingCount: Object.keys(noListings).length,
       failedCount: Object.keys(errors).length,
       cancelled: signal.aborted,
       rateLimited,
       retryAfterSec,
       retryAtMs,
       results,
+      noListings,
       errors
     }
   }

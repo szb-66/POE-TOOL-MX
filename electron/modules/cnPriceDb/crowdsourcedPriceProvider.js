@@ -93,13 +93,78 @@ export function normalizeCrowdsourcedMap(rawMap) {
   return out
 }
 
-export function extractCrowdsourcedLeagueBucket(snapshot, { realm = 'cn', league = '' } = {}) {
+const VALID_EMPTY_STATUSES = new Set(['', 'no_listings', 'empty'])
+
+export function normalizeEmptyEntry(raw, fallbackKey = '', { nowMs = Date.now() } = {}) {
+  if (!raw || typeof raw !== 'object') return null
+  const itemKey = String(raw.itemKey || fallbackKey || '').trim()
+  if (!itemKey) return null
+  const rawStatus = String(raw.status || '').trim().toLowerCase()
+  if (!VALID_EMPTY_STATUSES.has(rawStatus)) return null
+  const expiresAt = String(raw.expiresAt || '').trim()
+  if (expiresAt) {
+    const expiresAtMs = parseTimestampMs(expiresAt)
+    if (expiresAtMs > 0 && expiresAtMs <= nowMs) return null
+  }
+  const checkedAt = String(raw.checkedAt || raw.updatedAt || '').trim()
+  const rawCount = finiteNumber(raw.emptyCount, 1)
+  const emptyCount = rawCount !== null && rawCount >= 1 ? Math.trunc(rawCount) : 1
+  const message = String(raw.message || '').trim()
+  return {
+    itemKey,
+    kind: String(raw.kind || '').trim(),
+    category: String(raw.category || '').trim(),
+    nameZh: String(raw.nameZh || '').trim(),
+    nameEn: String(raw.nameEn || '').trim(),
+    status: 'no_listings',
+    checkedAt,
+    expiresAt,
+    emptyCount,
+    ...(raw.likelyCurrencyExchange ? { likelyCurrencyExchange: true } : {}),
+    ...(message ? { message } : {})
+  }
+}
+
+export function normalizeEmptyMap(rawMap, { nowMs = Date.now(), pricedItemsByKey = null } = {}) {
+  const out = {}
+  if (!rawMap || typeof rawMap !== 'object') return out
+  for (const [key, raw] of Object.entries(rawMap)) {
+    const normalized = normalizeEmptyEntry(raw, key, { nowMs })
+    if (!normalized) continue
+    if (pricedItemsByKey && positiveFinite(pricedItemsByKey[normalized.itemKey]?.chaosValue)) {
+      continue
+    }
+    out[normalized.itemKey] = normalized
+  }
+  return out
+}
+
+export function mergeEmptyMaps(primaryMap = {}, secondaryMap = {}, { nowMs = Date.now(), pricedItemsByKey = null } = {}) {
+  const merged = { ...normalizeEmptyMap(primaryMap, { nowMs, pricedItemsByKey }) }
+  const secondary = normalizeEmptyMap(secondaryMap, { nowMs, pricedItemsByKey })
+  for (const [key, entry] of Object.entries(secondary)) {
+    const existing = merged[key]
+    if (!existing) {
+      merged[key] = entry
+      continue
+    }
+    const existingTs = parseTimestampMs(existing.checkedAt)
+    const incomingTs = parseTimestampMs(entry.checkedAt)
+    if (incomingTs >= existingTs) {
+      merged[key] = entry
+    }
+  }
+  return merged
+}
+
+export function extractCrowdsourcedLeagueBucket(snapshot, { realm = 'cn', league = '', nowMs = Date.now() } = {}) {
   if (!snapshot || typeof snapshot !== 'object' || snapshot.schemaVersion !== 1) {
     return {
       generatedAt: '',
       updatedAt: '',
       chaosPerDivine: null,
-      itemsByKey: {}
+      itemsByKey: {},
+      emptyByKey: {}
     }
   }
   const safeRealm = realm === 'international' ? 'international' : 'cn'
@@ -110,14 +175,18 @@ export function extractCrowdsourcedLeagueBucket(snapshot, { realm = 'cn', league
       generatedAt: String(snapshot.generatedAt || ''),
       updatedAt: '',
       chaosPerDivine: null,
-      itemsByKey: {}
+      itemsByKey: {},
+      emptyByKey: {}
     }
   }
+  const itemsByKey = normalizeCrowdsourcedMap(bucket.itemsByKey)
+  const emptyByKey = normalizeEmptyMap(bucket.emptyByKey, { nowMs, pricedItemsByKey: itemsByKey })
   return {
     generatedAt: String(snapshot.generatedAt || ''),
     updatedAt: String(bucket.updatedAt || snapshot.generatedAt || ''),
     chaosPerDivine: positiveFinite(bucket.chaosPerDivine),
-    itemsByKey: normalizeCrowdsourcedMap(bucket.itemsByKey)
+    itemsByKey,
+    emptyByKey
   }
 }
 
@@ -169,8 +238,16 @@ export function attachCrowdsourcedToCatalog(catalog, crowdsourcedProvider, leagu
   const incomingMap = crowdSync?.itemsByKey && typeof crowdSync.itemsByKey === 'object'
     ? crowdSync.itemsByKey
     : {}
+  const incomingEmptyMap = crowdSync?.emptyByKey && typeof crowdSync.emptyByKey === 'object'
+    ? crowdSync.emptyByKey
+    : {}
+  const nowMs = typeof crowdsourcedProvider.now === 'function' ? crowdsourcedProvider.now() : Date.now()
   const mergedCrowd = mergeCrowdsourcedMaps(catalog?.crowdsourcedByKey || {}, incomingMap)
-  const hasAnyCrowd = Object.keys(mergedCrowd).length > 0
+  const mergedEmpty = mergeEmptyMaps(catalog?.emptyByKey || {}, incomingEmptyMap, {
+    nowMs,
+    pricedItemsByKey: mergedCrowd
+  })
+  const hasAnyCrowd = Object.keys(mergedCrowd).length > 0 || Object.keys(mergedEmpty).length > 0
 
   if (!catalog) {
     if (!hasAnyCrowd) return null
@@ -180,14 +257,16 @@ export function attachCrowdsourcedToCatalog(catalog, crowdsourcedProvider, leagu
       chaosPerDivine: positiveFinite(crowdSync?.chaosPerDivine) || 0,
       updatedAt: String(crowdSync?.updatedAt || crowdSync?.generatedAt || ''),
       indexes: {},
-      crowdsourcedByKey: mergedCrowd
+      crowdsourcedByKey: mergedCrowd,
+      emptyByKey: mergedEmpty
     }
   }
 
   return {
     ...catalog,
     chaosPerDivine: positiveFinite(catalog.chaosPerDivine) || positiveFinite(crowdSync?.chaosPerDivine) || 0,
-    crowdsourcedByKey: mergedCrowd
+    crowdsourcedByKey: mergedCrowd,
+    emptyByKey: mergedEmpty
   }
 }
 
@@ -218,6 +297,7 @@ export class CrowdsourcedPriceProvider {
     this.diskLoadPromise = null
     this.inFlight = null
     this.localOverlayByLeague = new Map()
+    this.localEmptyOverlayByLeague = new Map()
   }
 
   cacheFilePath() {
@@ -289,6 +369,31 @@ export class CrowdsourcedPriceProvider {
       },
       recordedAtMs: this.now()
     })
+    // 写入正价时自动清除同 key 的本地无挂单覆盖态
+    this.localEmptyOverlayByLeague.get(leagueKey)?.delete(normalized.itemKey)
+    return true
+  }
+
+  mergeLocalEmptyObservation(league, rawEntry) {
+    const leagueKey = normalizeLeagueLookupKey(league)
+    const nowMs = this.now()
+    const normalized = normalizeEmptyEntry(rawEntry, '', { nowMs })
+    if (!leagueKey || !normalized) return false
+    let bucket = this.localEmptyOverlayByLeague.get(leagueKey)
+    if (!bucket) {
+      bucket = new Map()
+      this.localEmptyOverlayByLeague.set(leagueKey, bucket)
+    }
+    const checkedAt = normalized.checkedAt || new Date(nowMs).toISOString()
+    const expiresAt = normalized.expiresAt || new Date(nowMs + this.localOverlayTtlMs).toISOString()
+    bucket.set(normalized.itemKey, {
+      entry: {
+        ...normalized,
+        checkedAt,
+        expiresAt
+      },
+      recordedAtMs: nowMs
+    })
     return true
   }
 
@@ -310,19 +415,48 @@ export class CrowdsourcedPriceProvider {
     return out
   }
 
+  _collectFreshLocalEmptyOverlay(league) {
+    const leagueKey = normalizeLeagueLookupKey(league)
+    if (!leagueKey) return {}
+    const bucket = this.localEmptyOverlayByLeague.get(leagueKey)
+    if (!bucket || bucket.size === 0) return {}
+    const nowMs = this.now()
+    const out = {}
+    for (const [itemKey, record] of bucket.entries()) {
+      const age = nowMs - Number(record.recordedAtMs || 0)
+      const expiresAtMs = parseTimestampMs(record.entry?.expiresAt)
+      const withinTtl = age >= 0 && age < this.localOverlayTtlMs
+      const withinExpires = !expiresAtMs || expiresAtMs > nowMs
+      if (withinTtl && withinExpires) {
+        out[itemKey] = record.entry
+      } else {
+        bucket.delete(itemKey)
+      }
+    }
+    return out
+  }
+
   getCachedLeagueItemsSync(league = '') {
+    const nowMs = this.now()
     const extracted = extractCrowdsourcedLeagueBucket(this.cachedEnvelope?.snapshot, {
       realm: this.realm,
-      league
+      league,
+      nowMs
     })
     const localOverlay = this._collectFreshLocalOverlay(league)
+    const localEmptyOverlay = this._collectFreshLocalEmptyOverlay(league)
     const itemsByKey = mergeCrowdsourcedMaps(extracted.itemsByKey, localOverlay)
+    const emptyByKey = mergeEmptyMaps(extracted.emptyByKey, localEmptyOverlay, {
+      nowMs,
+      pricedItemsByKey: itemsByKey
+    })
     return {
-      available: Boolean(this.cachedEnvelope?.snapshot) || Object.keys(localOverlay).length > 0,
+      available: Boolean(this.cachedEnvelope?.snapshot) || Object.keys(localOverlay).length > 0 || Object.keys(localEmptyOverlay).length > 0,
       generatedAt: extracted.generatedAt,
       updatedAt: extracted.updatedAt,
       chaosPerDivine: extracted.chaosPerDivine,
-      itemsByKey
+      itemsByKey,
+      emptyByKey
     }
   }
 
@@ -449,21 +583,29 @@ export class CrowdsourcedPriceProvider {
 
   async fetchLeagueItems({ league = '', force = false, signal } = {}) {
     const res = await this.fetchSnapshot({ force, signal })
+    const nowMs = this.now()
     const extracted = extractCrowdsourcedLeagueBucket(res.snapshot, {
       realm: this.realm,
-      league
+      league,
+      nowMs
     })
     const localOverlay = this._collectFreshLocalOverlay(league)
+    const localEmptyOverlay = this._collectFreshLocalEmptyOverlay(league)
     const itemsByKey = mergeCrowdsourcedMaps(extracted.itemsByKey, localOverlay)
+    const emptyByKey = mergeEmptyMaps(extracted.emptyByKey, localEmptyOverlay, {
+      nowMs,
+      pricedItemsByKey: itemsByKey
+    })
     return {
-      available: Boolean(res.snapshot) || Object.keys(localOverlay).length > 0,
+      available: Boolean(res.snapshot) || Object.keys(localOverlay).length > 0 || Object.keys(localEmptyOverlay).length > 0,
       fromCache: Boolean(res.fromCache),
       notModified: Boolean(res.notModified),
       stale: Boolean(res.stale),
       generatedAt: extracted.generatedAt,
       updatedAt: extracted.updatedAt,
       chaosPerDivine: extracted.chaosPerDivine,
-      itemsByKey
+      itemsByKey,
+      emptyByKey
     }
   }
 }

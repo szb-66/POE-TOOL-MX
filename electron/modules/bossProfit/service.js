@@ -21,7 +21,7 @@ import {
   computeObservationPriceStats,
   isHighVarianceUnique
 } from '../cnPriceDb/observationReporter.js'
-import { mergeCrowdsourcedMaps } from '../cnPriceDb/crowdsourcedPriceProvider.js'
+import { mergeCrowdsourcedMaps, mergeEmptyMaps } from '../cnPriceDb/crowdsourcedPriceProvider.js'
 import {
   UNIQUE_ITEM_PLACEHOLDER_ID,
   safeUniqueItemImageId,
@@ -29,7 +29,7 @@ import {
 } from '../priceCheck/uniqueItemSnapshotCore.js'
 
 export const BOSS_PROFIT_TRADE_CACHE_TTL_MS = 30 * 60 * 1000
-export const BOSS_PROFIT_EMPTY_RESULT_TTL_MS = 5 * 60 * 1000
+export const BOSS_PROFIT_EMPTY_RESULT_TTL_MS = 30 * 60 * 1000
 const DEFAULT_MAX_AUTO_PACE_WAIT_MS = 12_000
 const DEFAULT_SINGLE_ITEM_TIMEOUT_MS = 30_000
 const DEFAULT_BATCH_TIMEOUT_MS = 90_000
@@ -426,6 +426,47 @@ export function matchCrowdsourcedPriceForItem(item, crowdsourcedByKey, { serverI
 }
 
 /**
+ * 从价格库近期空单映射中按 itemKey（含 T17 共享键）匹配「近期已查无挂单」状态。
+ */
+export function matchEmptyStatusForItem(item, emptyByKey, { serverId = 'cn', nowMs = Date.now() } = {}) {
+  if (!item || !emptyByKey || typeof emptyByKey !== 'object') return null
+  const itemKey = String(item.itemKey || '').trim()
+  if (!itemKey) return null
+
+  let entry = emptyByKey[itemKey] || null
+  if (!entry && item.tradeFilter?.kind === 'map_t17') {
+    for (const sharedKey of T17_SHARED_CROWDSOURCED_KEYS) {
+      if (emptyByKey[sharedKey]) {
+        entry = emptyByKey[sharedKey]
+        break
+      }
+    }
+  }
+  if (!entry || typeof entry !== 'object') return null
+  const expiresAt = String(entry.expiresAt || '').trim()
+  if (expiresAt) {
+    const expMs = Date.parse(expiresAt)
+    if (Number.isFinite(expMs) && expMs <= nowMs) return null
+  }
+  const checkedAt = String(entry.checkedAt || entry.updatedAt || '').trim()
+  return {
+    chaosValue: null,
+    source: 'no_listings',
+    provider: `${serverId}-crowdsourced`,
+    icon: '',
+    listingCount: 0,
+    totalListings: 0,
+    tradeUrl: '',
+    checkedAt,
+    updatedAt: checkedAt,
+    expiresAt,
+    emptyCount: Number(entry.emptyCount) > 0 ? Math.trunc(Number(entry.emptyCount)) : 1,
+    likelyCurrencyExchange: Boolean(entry.likelyCurrencyExchange),
+    message: String(entry.message || '')
+  }
+}
+
+/**
  * 构造本服官方 Trade API 查询载荷：
  * - `trade_unidentified`: `identified: false`, `corrupted: false`（守望之眼附带 ilvl 过滤）
  * - `catalog_gem_lv1`: `gem_level: { min: 1, max: 1 }`, `corrupted: false`
@@ -664,22 +705,71 @@ export class BossProfitService {
     const key = this._noListingCacheKey(league, itemKey)
     const entry = this.noListingCache.get(key)
     if (!entry) return null
-    const age = this.now() - Number(entry.checkedAtMs || 0)
-    if (age >= 0 && age < this.emptyResultTtlMs) {
+    const nowMs = this.now()
+    const age = nowMs - Number(entry.checkedAtMs || 0)
+    const expMs = entry.expiresAt ? Date.parse(entry.expiresAt) : Number.NaN
+    const withinExpires = !Number.isFinite(expMs) || expMs > nowMs
+    if (age >= 0 && age < this.emptyResultTtlMs && withinExpires) {
       return entry
     }
     this.noListingCache.delete(key)
     return null
   }
 
-  _setNoListingEntry(league, itemKey, { message = '', likelyCurrencyExchange = false } = {}) {
-    if (!(this.emptyResultTtlMs > 0) || !itemKey) return
-    const key = this._noListingCacheKey(league, itemKey)
-    this.noListingCache.set(key, {
-      checkedAtMs: this.now(),
+  _setNoListingEntry(league, itemKey, {
+    message = '',
+    likelyCurrencyExchange = false,
+    checkedAt = '',
+    expiresAt = '',
+    emptyCount = 1,
+    provider = ''
+  } = {}) {
+    if (!(this.emptyResultTtlMs > 0) || !itemKey) return null
+    const nowMs = this.now()
+    const effectiveCheckedAt = String(checkedAt || new Date(nowMs).toISOString())
+    const effectiveExpiresAt = String(expiresAt || new Date(nowMs + this.emptyResultTtlMs).toISOString())
+    const record = {
+      checkedAtMs: nowMs,
+      checkedAt: effectiveCheckedAt,
+      expiresAt: effectiveExpiresAt,
+      emptyCount: Number(emptyCount) > 0 ? Math.trunc(Number(emptyCount)) : 1,
+      provider: String(provider || `${this.server.id}-trade`),
       message: String(message || ''),
       likelyCurrencyExchange: Boolean(likelyCurrencyExchange)
-    })
+    }
+    const key = this._noListingCacheKey(league, itemKey)
+    this.noListingCache.set(key, record)
+    return record
+  }
+
+  _buildNoListingPriceEntry(item, noListing, catalog = null) {
+    if (!item || !noListing) return null
+    const { icon, fallbackIcon } = this.resolveItemIcons(item, catalog)
+    const checkedAt = String(noListing.checkedAt || noListing.updatedAt || '')
+    return {
+      chaosValue: null,
+      source: 'no_listings',
+      provider: String(noListing.provider || `${this.server.id}-trade`),
+      icon,
+      fallbackIcon,
+      listingCount: 0,
+      totalListings: 0,
+      tradeUrl: '',
+      checkedAt,
+      updatedAt: checkedAt,
+      expiresAt: String(noListing.expiresAt || ''),
+      emptyCount: Number(noListing.emptyCount) > 0 ? Math.trunc(Number(noListing.emptyCount)) : 1,
+      likelyCurrencyExchange: Boolean(noListing.likelyCurrencyExchange),
+      message: String(noListing.message || '')
+    }
+  }
+
+  _pickFresherNoListing(localEntry, remoteEntry) {
+    if (!localEntry) return remoteEntry || null
+    if (!remoteEntry) return localEntry
+    const localTs = Date.parse(localEntry.checkedAt || '') || Number(localEntry.checkedAtMs) || 0
+    const remoteTs = Date.parse(remoteEntry.checkedAt || '') || 0
+    return localTs >= remoteTs ? localEntry : remoteEntry
   }
 
   _clearNoListingEntry(league, itemKey) {
@@ -801,7 +891,9 @@ export class BossProfitService {
 
     const cacheBatch = { [cleanKey]: cacheEntry }
     const priceBatch = { [cleanKey]: priceEntry }
+    this._clearNoListingEntry(resolvedLeague, cleanKey)
     for (const sibling of this._sharedTradeSiblingItems(item)) {
+      this._clearNoListingEntry(resolvedLeague, sibling.itemKey)
       const siblingIcons = this.resolveItemIcons(sibling, catalog, icon)
       cacheBatch[sibling.itemKey] = {
         ...cacheEntry,
@@ -824,6 +916,56 @@ export class BossProfitService {
       serverId: this.server.id,
       league: resolvedLeague,
       source: priceEntry.source,
+      prices: priceBatch
+    })
+    return true
+  }
+
+  async ingestExternalEmptyResult({
+    league = '',
+    itemKey = '',
+    checkedAt = '',
+    expiresAt = '',
+    emptyCount = 1,
+    message = '',
+    likelyCurrencyExchange = false
+  } = {}) {
+    const cleanKey = String(itemKey || '').trim()
+    const resolvedLeague = String(league || '').trim() || this.resolveEffectiveLeagueSync('')
+    if (!cleanKey || !resolvedLeague) return false
+    const item = this.catalogItemsByKey.get(cleanKey)
+    if (!item) return false
+
+    await this.ensureTradeCacheLoaded()
+    const freshTrade = this.getFreshTradeCacheMap(resolvedLeague)
+    if (freshTrade[cleanKey]) return false
+
+    const catalog = this.server.id === 'cn'
+      ? (this.cnPriceDbProvider?.getCachedCatalogSync?.(resolvedLeague) || null)
+      : (this.poeNinjaPriceProvider?.getCachedCatalogSync?.(resolvedLeague) || null)
+
+    const priceBatch = {}
+    const targets = [item, ...this._sharedTradeSiblingItems(item)]
+    for (const target of targets) {
+      if (freshTrade[target.itemKey]) continue
+      const record = this._setNoListingEntry(resolvedLeague, target.itemKey, {
+        message: message || `当前「${resolvedLeague}」暂无在售挂单`,
+        likelyCurrencyExchange: likelyCurrencyExchange || isLikelyCurrencyExchangeItem(target, this.server.id),
+        checkedAt,
+        expiresAt,
+        emptyCount,
+        provider: `${this.server.id}-crowdsourced`
+      })
+      if (record) {
+        priceBatch[target.itemKey] = this._buildNoListingPriceEntry(target, record, catalog)
+      }
+    }
+
+    if (Object.keys(priceBatch).length === 0) return false
+    this._emitPricesUpdated({
+      serverId: this.server.id,
+      league: resolvedLeague,
+      source: 'no_listings',
       prices: priceBatch
     })
     return true
@@ -967,10 +1109,16 @@ export class BossProfitService {
       catalog = null
     }
 
+    const nowMs = this.now()
     const crowdsourcedCached = this.crowdsourcedPriceProvider?.getCachedLeagueItemsSync?.(resolvedLeague) || null
     const crowdsourcedByKey = mergeCrowdsourcedMaps(
       catalog?.crowdsourcedByKey,
       crowdsourcedCached?.itemsByKey
+    )
+    const emptyByKey = mergeEmptyMaps(
+      catalog?.emptyByKey,
+      crowdsourcedCached?.emptyByKey,
+      { nowMs, pricedItemsByKey: crowdsourcedByKey }
     )
 
     const { chaosPerDivine, source: dcRateSource } = this.resolveChaosPerDivine({
@@ -1025,6 +1173,16 @@ export class BossProfitService {
         priceMap[itemKey] = {
           ...matched,
           icon: matched.icon || icon
+        }
+        continue
+      }
+      const localNoListing = this._getFreshNoListingEntry(resolvedLeague, itemKey)
+      const remoteNoListing = matchEmptyStatusForItem(item, emptyByKey, { serverId: this.server.id, nowMs })
+      const resolvedNoListing = this._pickFresherNoListing(localNoListing, remoteNoListing)
+      if (resolvedNoListing) {
+        priceMap[itemKey] = {
+          ...this._buildNoListingPriceEntry(item, resolvedNoListing, catalog),
+          icon: icon || ''
         }
       }
     }
@@ -1209,15 +1367,20 @@ export class BossProfitService {
 
   async _loadCrowdsourcedLeagueItems({ league = '', forceRefresh = false } = {}) {
     if (!this.crowdsourcedPriceProvider || typeof this.crowdsourcedPriceProvider.fetchLeagueItems !== 'function') {
-      return { available: false, updatedAt: '', chaosPerDivine: null, itemsByKey: {} }
+      return { available: false, updatedAt: '', chaosPerDivine: null, itemsByKey: {}, emptyByKey: {} }
     }
     try {
-      return await this.crowdsourcedPriceProvider.fetchLeagueItems({
+      const res = await this.crowdsourcedPriceProvider.fetchLeagueItems({
         league,
         force: Boolean(forceRefresh)
       })
+      return {
+        ...res,
+        itemsByKey: res?.itemsByKey && typeof res.itemsByKey === 'object' ? res.itemsByKey : {},
+        emptyByKey: res?.emptyByKey && typeof res.emptyByKey === 'object' ? res.emptyByKey : {}
+      }
     } catch {
-      return { available: false, updatedAt: '', chaosPerDivine: null, itemsByKey: {} }
+      return { available: false, updatedAt: '', chaosPerDivine: null, itemsByKey: {}, emptyByKey: {} }
     }
   }
 
@@ -1248,8 +1411,10 @@ export class BossProfitService {
       return Boolean(entry && (entry.source === 'trade' || entry.source === 'crowdsourced' || entry.source === 'catalog') && positiveNumber(entry.chaosValue))
     }
 
+    const isKnownNoListings = (itemKey) => Boolean(priceMap?.[itemKey]?.source === 'no_listings')
+
     const pushIfMissing = (item) => {
-      if (!item?.itemKey || seen.has(item.itemKey) || isPriced(item.itemKey)) return
+      if (!item?.itemKey || seen.has(item.itemKey) || isPriced(item.itemKey) || isKnownNoListings(item.itemKey)) return
       if (item.tradeFilter?.kind === 'map_t17') {
         if (hasT17Queued) return
         hasT17Queued = true
@@ -1373,6 +1538,23 @@ export class BossProfitService {
           ) {
             break
           }
+          if (error?.details?.reason === 'no_listings') {
+            const emptyBatch = {}
+            for (const target of [item, ...this._sharedTradeSiblingItems(item)]) {
+              const noListingRec = this._getFreshNoListingEntry(league, target.itemKey)
+              if (noListingRec) {
+                emptyBatch[target.itemKey] = this._buildNoListingPriceEntry(target, noListingRec, catalog)
+              }
+            }
+            if (Object.keys(emptyBatch).length > 0) {
+              this._emitPricesUpdated({
+                serverId: this.server.id,
+                league,
+                source: 'no_listings',
+                prices: emptyBatch
+              })
+            }
+          }
           // 单项冷启动补齐失败静默跳过，继续处理下一项
         }
       }
@@ -1464,9 +1646,15 @@ export class BossProfitService {
       warnings
     } = catalogResult
 
+    const nowMs = this.now()
     const crowdsourcedByKey = mergeCrowdsourcedMaps(
       catalog?.crowdsourcedByKey,
       crowdsourcedResult?.itemsByKey
+    )
+    const emptyByKey = mergeEmptyMaps(
+      catalog?.emptyByKey,
+      crowdsourcedResult?.emptyByKey,
+      { nowMs, pricedItemsByKey: crowdsourcedByKey }
     )
 
     const { chaosPerDivine, source: dcRateSource } = this.resolveChaosPerDivine({
@@ -1478,7 +1666,7 @@ export class BossProfitService {
 
     const priceMap = {}
     const iconMap = {}
-    const hasValidCatalog = Boolean(catalog && snapshotAvailable) || Object.keys(crowdsourcedByKey).length > 0
+    const hasValidCatalog = Boolean(catalog && snapshotAvailable) || Object.keys(crowdsourcedByKey).length > 0 || Object.keys(emptyByKey).length > 0
     for (const [itemKey, item] of this.catalogItemsByKey.entries()) {
       const cachedTrade = tradeCacheMap[itemKey]
       if (cachedTrade) {
@@ -1527,23 +1715,28 @@ export class BossProfitService {
           fallbackIcon
         }
       } else {
+        const localNoListing = this._getFreshNoListingEntry(resolvedLeague, itemKey)
+        const remoteNoListing = matchEmptyStatusForItem(item, emptyByKey, { serverId: this.server.id, nowMs })
+        const resolvedNoListing = this._pickFresherNoListing(localNoListing, remoteNoListing)
         const { icon, fallbackIcon } = this.resolveItemIcons(item, catalog)
         if (icon || fallbackIcon) {
           iconMap[itemKey] = { icon, fallbackIcon }
+        }
+        if (resolvedNoListing && !refreshFailed) {
+          priceMap[itemKey] = this._buildNoListingPriceEntry(item, resolvedNoListing, catalog)
+        } else if ((icon || fallbackIcon) && hasValidCatalog && !refreshFailed) {
           // 仅当价格目录有效且未处于刷新失败空目录态时才将无价图标条目附入 priceMap，
           // 彻底解耦纯图标映射与有效价格目录/缓存保留判定。
-          if (hasValidCatalog && !refreshFailed) {
-            priceMap[itemKey] = {
-              chaosValue: null,
-              source: 'unpriced',
-              provider: '',
-              icon,
-              fallbackIcon,
-              listingCount: null,
-              totalListings: null,
-              tradeUrl: '',
-              updatedAt: ''
-            }
+          priceMap[itemKey] = {
+            chaosValue: null,
+            source: 'unpriced',
+            provider: '',
+            icon,
+            fallbackIcon,
+            listingCount: null,
+            totalListings: null,
+            tradeUrl: '',
+            updatedAt: ''
           }
         }
       }
@@ -1589,8 +1782,9 @@ export class BossProfitService {
       refreshFailed: Boolean(refreshFailed),
       refreshError: String(refreshError || ''),
       cooldownRemainingSec: Number(cooldownRemainingSec) || 0,
-      snapshotAvailable: Boolean(snapshotAvailable || Object.keys(crowdsourcedByKey).length > 0),
+      snapshotAvailable: Boolean(snapshotAvailable || Object.keys(crowdsourcedByKey).length > 0 || Object.keys(emptyByKey).length > 0),
       crowdsourcedCount: Object.keys(crowdsourcedByKey).length,
+      emptyCount: Object.keys(emptyByKey).length,
       backfillPendingCount,
       warnings,
       tradeCacheTtlMs: this.tradeCacheTtlMs,
@@ -1648,6 +1842,7 @@ export class BossProfitService {
         cancelled: false,
         timedOut: false,
         prices: {},
+        noListings: {},
         errors: {}
       }
     }
@@ -1672,6 +1867,7 @@ export class BossProfitService {
 
     const freshCache = this.getFreshTradeCacheMap(resolvedLeague)
     const prices = {}
+    const noListings = {}
     const errors = {}
     const toQuery = []
     let cachedCount = 0
@@ -1712,13 +1908,15 @@ export class BossProfitService {
         const noListing = this._getFreshNoListingEntry(resolvedLeague, item.itemKey)
         if (noListing) {
           skippedNoListingCount += 1
+          noListings[item.itemKey] = this._buildNoListingPriceEntry(item, noListing, catalog)
           errors[item.itemKey] = {
             code: CHAOS_ERROR_CODES.INVALID_REQUEST,
             message: noListing.message || '当前网页市集暂无在售挂单',
             details: {
               reason: 'no_listings',
               likelyCurrencyExchange: Boolean(noListing.likelyCurrencyExchange),
-              fromNoListingCache: true
+              fromNoListingCache: true,
+              checkedAt: noListing.checkedAt || ''
             }
           }
           continue
@@ -1807,6 +2005,7 @@ export class BossProfitService {
       cancelled = Boolean(batchResult.cancelled)
       timedOut = Boolean(batchResult.timedOut)
       Object.assign(prices, batchResult.prices)
+      Object.assign(noListings, batchResult.noListings || {})
       Object.assign(errors, batchResult.errors)
 
       if (Object.keys(batchResult.cacheEntries).length > 0) {
@@ -1832,6 +2031,7 @@ export class BossProfitService {
       cancelled,
       timedOut,
       prices,
+      noListings,
       errors
     }
   }
@@ -1910,6 +2110,7 @@ export class BossProfitService {
     isBatchTimedOut = () => false
   }) {
     const prices = {}
+    const noListings = {}
     const errors = {}
     const cacheEntries = {}
     const total = items.length
@@ -2071,6 +2272,20 @@ export class BossProfitService {
             details: error?.details || {}
           }
 
+          let lastNoListing = null
+          if (error?.details?.reason === 'no_listings') {
+            for (const target of [item, ...this._sharedTradeSiblingItems(item)]) {
+              const noListingRec = this._getFreshNoListingEntry(league, target.itemKey)
+              if (noListingRec) {
+                const entry = this._buildNoListingPriceEntry(target, noListingRec, catalog)
+                noListings[target.itemKey] = entry
+                if (target.itemKey === item.itemKey) {
+                  lastNoListing = { itemKey: target.itemKey, entry }
+                }
+              }
+            }
+          }
+
           // 登录失效时立即中止，避免无效重试
           if (error?.code === CHAOS_ERROR_CODES.SESSION_EXPIRED || error?.code === CHAOS_ERROR_CODES.UNAUTHENTICATED) {
             remainingCount = Math.max(0, items.length - i)
@@ -2093,7 +2308,8 @@ export class BossProfitService {
           reportProgress({
             currentItemKey: item.itemKey,
             currentItemName: itemLabel,
-            waitSeconds: 0
+            waitSeconds: 0,
+            ...(lastNoListing ? { lastNoListing } : {})
           })
         }
       }
@@ -2108,6 +2324,7 @@ export class BossProfitService {
 
     return {
       prices,
+      noListings,
       errors,
       cacheEntries,
       queriedCount,
@@ -2156,10 +2373,38 @@ export class BossProfitService {
       const message = likelyCurrencyExchange
         ? '网页市集暂无挂单（此类通货/碎片主要在游戏内通货市集交易，可直接手动填价）'
         : `当前「${league}」暂无在售挂单`
-      this._setNoListingEntry(league, item.itemKey, { message, likelyCurrencyExchange })
+      const nowMs = this.now()
+      const checkedAt = new Date(nowMs).toISOString()
+      const expiresAt = new Date(nowMs + Math.max(this.emptyResultTtlMs, 30 * 60 * 1000)).toISOString()
+      const targets = [item, ...this._sharedTradeSiblingItems(item)]
+      for (const target of targets) {
+        this._setNoListingEntry(league, target.itemKey, {
+          message,
+          likelyCurrencyExchange,
+          checkedAt,
+          expiresAt,
+          emptyCount: 1,
+          provider: `${this.server.id}-trade`
+        })
+        if (this.crowdsourcedPriceProvider?.mergeLocalEmptyObservation) {
+          this.crowdsourcedPriceProvider.mergeLocalEmptyObservation(league, {
+            itemKey: target.itemKey,
+            nameZh: target.nameCn || '',
+            nameEn: target.nameEn || '',
+            status: 'no_listings',
+            checkedAt,
+            expiresAt,
+            emptyCount: 1,
+            likelyCurrencyExchange,
+            message
+          })
+        }
+      }
       throw new ChaosRecipeError(CHAOS_ERROR_CODES.INVALID_REQUEST, message, {
         reason: 'no_listings',
-        likelyCurrencyExchange
+        likelyCurrencyExchange,
+        checkedAt,
+        expiresAt
       })
     }
 

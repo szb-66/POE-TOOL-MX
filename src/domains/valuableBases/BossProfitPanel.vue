@@ -166,11 +166,14 @@
                       {{ row.variantLabelCn }}
                     </el-tag>
                     <el-tooltip
-                      v-if="row.unpricedHighValueCount > 0"
-                      :content="`含 ${row.unpricedHighValueCount} 项未核价高价值/盲盒掉落（当前按 0 计入）`"
+                      v-if="row.unpricedHighValueCount > 0 || row.noListingHighValueCount > 0"
+                      :content="bossHighValueTooltip(row)"
                       placement="top"
                     >
-                      <span class="bp-unpriced-dot" aria-label="含未核价高价值掉落" />
+                      <span
+                        :class="row.unpricedHighValueCount > 0 ? 'bp-unpriced-dot' : 'bp-nolisting-dot'"
+                        :aria-label="row.unpricedHighValueCount > 0 ? '含未核价高价值掉落' : '含近期无挂单高价值掉落'"
+                      />
                     </el-tooltip>
                   </div>
                   <span class="bp-boss-cell__sub">{{ row.bossNameEn }}</span>
@@ -313,8 +316,14 @@
             <span class="bp-metric-box__label">门票成本</span>
             <strong class="bp-metric-box__val mono-num">{{ formatPriceCell(selectedBoss.ticketCostChaos) }}</strong>
             <span class="bp-metric-box__sub mono-num">
-              <template v-if="selectedBoss.unpricedTicketCount > 0">
+              <template v-if="selectedBoss.unpricedTicketCount > 0 && selectedBoss.noListingTicketCount > 0">
+                含 {{ selectedBoss.unpricedTicketCount }} 项待核价 · {{ selectedBoss.noListingTicketCount }} 项无挂单
+              </template>
+              <template v-else-if="selectedBoss.unpricedTicketCount > 0">
                 含 {{ selectedBoss.unpricedTicketCount }} 项待核价
+              </template>
+              <template v-else-if="selectedBoss.noListingTicketCount > 0">
+                含 {{ selectedBoss.noListingTicketCount }} 项无挂单
               </template>
               <template v-else>
                 {{ formatSubPrice(selectedBoss.ticketCostChaos) || `${selectedBoss.tickets.length} 项门票` }}
@@ -374,10 +383,22 @@
           </div>
         </div>
 
-        <!-- 未核价高价值盲盒提示条 -->
-        <div v-if="selectedBoss.unpricedHighValueCount > 0" class="bp-unpriced-banner">
+        <!-- 未核价 / 无挂单高价值盲盒提示条 -->
+        <div
+          v-if="selectedBoss.unpricedHighValueCount > 0 || selectedBoss.noListingHighValueCount > 0"
+          class="bp-unpriced-banner"
+          :class="{ 'bp-unpriced-banner--neutral': selectedBoss.unpricedHighValueCount === 0 }"
+        >
           <span>
-            含 <strong>{{ selectedBoss.unpricedHighValueCount }}</strong> 项未核价高价值/盲盒掉落（已按 0 计入，不套用已鉴定地板价）
+            <template v-if="selectedBoss.unpricedHighValueCount > 0 && selectedBoss.noListingHighValueCount > 0">
+              含 <strong>{{ selectedBoss.unpricedHighValueCount }}</strong> 项未核价、<strong>{{ selectedBoss.noListingHighValueCount }}</strong> 项暂无挂单高价值/盲盒掉落（已按 0 计入，不套用已鉴定地板价）
+            </template>
+            <template v-else-if="selectedBoss.unpricedHighValueCount > 0">
+              含 <strong>{{ selectedBoss.unpricedHighValueCount }}</strong> 项未核价高价值/盲盒掉落（已按 0 计入，不套用已鉴定地板价）
+            </template>
+            <template v-else>
+              含 <strong>{{ selectedBoss.noListingHighValueCount }}</strong> 项高价值/盲盒掉落近期核查暂无在售挂单（已按 0 计入，可随时点击核价重查或手动填价）
+            </template>
           </span>
           <el-button
             v-if="!canMarketCheck"
@@ -480,8 +501,12 @@
                 :model-value="priceDraft(row)"
                 size="small"
                 class="bp-num-input bp-price-input"
-                :class="{ 'is-overridden': row.isManualPrice, 'is-unpriced': !row.isPriced }"
-                placeholder="待核价"
+                :class="{
+                  'is-overridden': row.isManualPrice,
+                  'is-unpriced': !row.isPriced && !row.isNoListings,
+                  'is-no-listings': row.isNoListings
+                }"
+                :placeholder="row.priceSource === 'no_listings' ? '无挂单' : '待核价'"
                 @update:model-value="(val) => { priceDrafts[row.itemKey] = val }"
                 @blur="commitItemPrice(row)"
                 @keydown.enter.prevent="commitItemPrice(row)"
@@ -500,14 +525,20 @@
           <el-table-column label="来源 / 核价" width="106" align="right" class-name="bp-action-col">
             <template #default="{ row }">
               <div class="bp-source-actions">
-                <el-tag
-                  size="small"
-                  effect="plain"
-                  :type="priceSourceTagType(row.priceSource)"
-                  class="bp-source-tag"
+                <el-tooltip
+                  :disabled="row.priceSource !== 'no_listings'"
+                  :content="noListingsTooltip(row)"
+                  placement="top"
                 >
-                  {{ priceSourceLabel(row.priceSource) }}
-                </el-tag>
+                  <el-tag
+                    size="small"
+                    effect="plain"
+                    :type="priceSourceTagType(row.priceSource)"
+                    class="bp-source-tag"
+                  >
+                    {{ priceSourceLabel(row.priceSource) }}
+                  </el-tag>
+                </el-tooltip>
                 <el-button
                   link
                   type="primary"
@@ -584,8 +615,12 @@
                 :model-value="priceDraft(row)"
                 size="small"
                 class="bp-num-input bp-price-input"
-                :class="{ 'is-overridden': row.isManualPrice, 'is-unpriced': !row.isPriced }"
-                placeholder="待核价"
+                :class="{
+                  'is-overridden': row.isManualPrice,
+                  'is-unpriced': !row.isPriced && !row.isNoListings,
+                  'is-no-listings': row.isNoListings
+                }"
+                :placeholder="row.priceSource === 'no_listings' ? '无挂单' : '待核价'"
                 @update:model-value="(val) => { priceDrafts[row.itemKey] = val }"
                 @blur="commitItemPrice(row)"
                 @keydown.enter.prevent="commitItemPrice(row)"
@@ -602,14 +637,20 @@
           <el-table-column label="来源 / 核价" width="106" align="right" class-name="bp-action-col">
             <template #default="{ row }">
               <div class="bp-source-actions">
-                <el-tag
-                  size="small"
-                  effect="plain"
-                  :type="priceSourceTagType(row.priceSource)"
-                  class="bp-source-tag"
+                <el-tooltip
+                  :disabled="row.priceSource !== 'no_listings'"
+                  :content="noListingsTooltip(row)"
+                  placement="top"
                 >
-                  {{ priceSourceLabel(row.priceSource) }}
-                </el-tag>
+                  <el-tag
+                    size="small"
+                    effect="plain"
+                    :type="priceSourceTagType(row.priceSource)"
+                    class="bp-source-tag"
+                  >
+                    {{ priceSourceLabel(row.priceSource) }}
+                  </el-tag>
+                </el-tooltip>
                 <el-button
                   link
                   type="primary"
@@ -675,11 +716,11 @@
                     {{ row.variantLabelCn }}
                   </el-tag>
                   <el-tooltip
-                    v-if="row.unpricedHighValueCount > 0"
-                    :content="`含 ${row.unpricedHighValueCount} 项未核价高价值掉落`"
+                    v-if="row.unpricedHighValueCount > 0 || row.noListingHighValueCount > 0"
+                    :content="bossHighValueTooltip(row)"
                     placement="top"
                   >
-                    <span class="bp-unpriced-dot" />
+                    <span :class="row.unpricedHighValueCount > 0 ? 'bp-unpriced-dot' : 'bp-nolisting-dot'" />
                   </el-tooltip>
                 </div>
                 <span class="bp-boss-cell__sub">{{ row.bossNameEn }}</span>
@@ -1320,6 +1361,7 @@ function priceSourceLabel(source) {
   if (source === 'trade') return '本服实价'
   if (source === 'crowdsourced') return '众包实价'
   if (source === 'catalog') return '价格库'
+  if (source === 'no_listings') return '无挂单'
   return '待核价'
 }
 
@@ -1328,7 +1370,26 @@ function priceSourceTagType(source) {
   if (source === 'trade') return 'success'
   if (source === 'crowdsourced') return 'success'
   if (source === 'catalog') return 'info'
+  if (source === 'no_listings') return 'info'
   return 'warning'
+}
+
+function noListingsTooltip(row) {
+  const checkedText = row?.checkedAt ? `于 ${formatTime(row.checkedAt)} ` : '近期'
+  const extra = row?.likelyCurrencyExchange ? '（主要在游戏内通货市集交易）' : ''
+  return `价格库${checkedText}核查暂无在售挂单${extra}，可点击「核价」重查或直接手动填价`
+}
+
+function bossHighValueTooltip(row) {
+  const unpriced = Number(row?.unpricedHighValueCount) || 0
+  const noListings = Number(row?.noListingHighValueCount) || 0
+  if (unpriced > 0 && noListings > 0) {
+    return `含 ${unpriced} 项未核价、${noListings} 项暂无挂单高价值/盲盒掉落（当前按 0 计入）`
+  }
+  if (unpriced > 0) {
+    return `含 ${unpriced} 项未核价高价值/盲盒掉落（当前按 0 计入）`
+  }
+  return `含 ${noListings} 项高价值/盲盒掉落近期暂无挂单（当前按 0 计入）`
 }
 
 // ---------- 原地编辑逻辑 ----------
@@ -1645,9 +1706,16 @@ async function checkBossMarketPrices(boss) {
     }
     const data = res.data || {}
     const updatedPrices = data.prices || {}
+    const updatedNoListings = data.noListings || {}
     for (const [key, entry] of Object.entries(updatedPrices)) {
       priceMap[key] = entry
       delete priceDrafts[key]
+    }
+    for (const [key, entry] of Object.entries(updatedNoListings)) {
+      if (!Object.hasOwn(updatedPrices, key)) {
+        priceMap[key] = entry
+        delete priceDrafts[key]
+      }
     }
     const bossItemKeys = new Set([...(boss.tickets || []), ...(boss.drops || [])].map((i) => i.itemKey))
     const okCount = Object.keys(updatedPrices).filter((key) => bossItemKeys.has(key)).length
@@ -1761,9 +1829,16 @@ async function checkSingleItem(item) {
     }
     const data = res.data || {}
     const updatedPrices = data.prices || {}
+    const updatedNoListings = data.noListings || {}
     for (const [key, entry] of Object.entries(updatedPrices)) {
       priceMap[key] = entry
       delete priceDrafts[key]
+    }
+    for (const [key, entry] of Object.entries(updatedNoListings)) {
+      if (!Object.hasOwn(updatedPrices, key)) {
+        priceMap[key] = entry
+        delete priceDrafts[key]
+      }
     }
     const entry = updatedPrices[item.itemKey]
     if (entry) {
@@ -1829,6 +1904,10 @@ onMounted(() => {
     unsubCheckProgress = electronApi.bossProfit.onCheckProgress((payload) => {
       if (isUnmounted || !payload || typeof payload !== 'object') return
       if (payload.serverId && payload.serverId !== props.serverId) return
+      if (payload.lastNoListing?.itemKey && payload.lastNoListing?.entry) {
+        priceMap[payload.lastNoListing.itemKey] = payload.lastNoListing.entry
+        delete priceDrafts[payload.lastNoListing.itemKey]
+      }
       if (!payload.running) {
         if (!checkingVariantId.value || payload.variantId === checkingVariantId.value) {
           resetCheckProgress()
@@ -2202,6 +2281,15 @@ onUnmounted(() => {
   background: var(--warning-color);
 }
 
+.bp-nolisting-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex: 0 0 auto;
+  background: var(--text-secondary);
+  opacity: 0.72;
+}
+
 .bp-detail-head {
   flex: 0 0 auto;
   display: flex;
@@ -2346,6 +2434,12 @@ onUnmounted(() => {
   background: color-mix(in srgb, var(--warning-color) 10%, var(--bg-primary));
   font-size: 12px;
   color: var(--text-regular);
+}
+
+.bp-unpriced-banner--neutral {
+  border-color: var(--border-base);
+  background: var(--bg-secondary);
+  color: var(--text-secondary);
 }
 
 .bp-detail-tabs-bar {
@@ -2506,6 +2600,16 @@ onUnmounted(() => {
 .is-unpriced {
   :deep(.el-input__wrapper) {
     box-shadow: 0 0 0 1px color-mix(in srgb, var(--warning-color) 55%, var(--border-base)) inset;
+  }
+}
+
+.is-no-listings {
+  :deep(.el-input__wrapper) {
+    box-shadow: 0 0 0 1px var(--border-base) inset;
+  }
+
+  :deep(.el-input__inner::placeholder) {
+    color: var(--text-secondary);
   }
 }
 

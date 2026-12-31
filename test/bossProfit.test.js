@@ -2169,3 +2169,170 @@ test('BossProfitService _startColdStartBackfill 首次循环同步提前退出�
   assert.equal(service.backfillPromise, null, '同步早退结束后必须清空 backfillPromise')
   assert.equal(service.backfillAbortController, null, '同步早退结束后必须清空 backfillAbortController')
 })
+
+test('Boss 利润「无挂单 vs 待核价」闭环：消费 emptyByKey、本地核价即时切态、统计拆分、跳过冷启动补齐与重查恢复', async () => {
+  let nowMs = Date.parse('2026-12-31T08:00:00.000Z')
+  let tradeSearchMode = 'empty'
+  const queriedNames = []
+  const crowdProvider = new CrowdsourcedPriceProvider({
+    realm: 'cn',
+    now: () => nowMs,
+    fetchImpl: async () => new Response(JSON.stringify({
+      schemaVersion: 1,
+      generatedAt: '2026-12-31T07:55:00.000Z',
+      realms: {
+        cn: {
+          leagues: {
+            'S31赛季': {
+              updatedAt: '2026-12-31T07:55:00.000Z',
+              chaosPerDivine: 210,
+              itemsByKey: {},
+              emptyByKey: {
+                'unid:impossible-escape': {
+                  itemKey: 'unid:impossible-escape',
+                  kind: 'unidentified_unique',
+                  category: 'unique',
+                  nameZh: '无所遁形',
+                  nameEn: 'Impossible Escape',
+                  status: 'no_listings',
+                  checkedAt: '2026-12-31T07:45:00.000Z',
+                  expiresAt: '2026-12-31T09:45:00.000Z',
+                  emptyCount: 2
+                }
+              }
+            }
+          }
+        }
+      }
+    }), { status: 200, headers: { etag: '"bp-empty-1"' } })
+  })
+
+  const service = new BossProfitService({
+    server: { id: 'cn' },
+    cnPriceDbProvider: {
+      fetchLeaguePrices: async () => ({
+        provider: 'cn-price-db',
+        league: 'S31赛季',
+        chaosPerDivine: 210,
+        updatedAt: '2026-12-31T07:55:00.000Z',
+        indexes: { exactByName: {}, uniquesByName: {}, gemsByName: {}, mapsByName: {} },
+        crowdsourcedByKey: {},
+        emptyByKey: {},
+        snapshotAvailable: true
+      }),
+      getCachedCatalogSync: () => ({
+        provider: 'cn-price-db',
+        league: 'S31赛季',
+        chaosPerDivine: 210,
+        updatedAt: '2026-12-31T07:55:00.000Z',
+        indexes: { exactByName: {}, uniquesByName: {}, gemsByName: {}, mapsByName: {} },
+        crowdsourcedByKey: {},
+        emptyByKey: {},
+        snapshotAvailable: true
+      })
+    },
+    crowdsourcedPriceProvider: crowdProvider,
+    tradeClient: {
+      isRateLimited: () => false,
+      getRecommendedDelayMs: () => 0,
+      isForegroundBusy: () => false,
+      msSinceForegroundActivity: () => 60_000,
+      search: async (_league, payload) => {
+        queriedNames.push(payload?.query?.name || payload?.query?.type || '')
+        if (tradeSearchMode === 'empty') {
+          return { id: 'q-empty-ie', total: 0, result: [] }
+        }
+        return { id: 'q-priced-ie', total: 8, result: ['l1', 'l2', 'l3'] }
+      },
+      fetch: async () => ({
+        result: [
+          { id: 'l1', listing: { price: { amount: 15, currency: 'divine' }, account: { name: 'a1' } } },
+          { id: 'l2', listing: { price: { amount: 16, currency: 'divine' }, account: { name: 'a2' } } },
+          { id: 'l3', listing: { price: { amount: 17, currency: 'divine' }, account: { name: 'a3' } } }
+        ]
+      })
+    },
+    auth: { getStatus: () => ({ authenticated: true, league: 'S31赛季', accountName: 'Me' }) },
+    getLeague: () => 'S31赛季',
+    waitImpl: async () => {},
+    now: () => nowMs
+  })
+
+  // 1. 快照与纯内存同步快照均消费 emptyByKey，将「无所遁形」映射为 source: 'no_listings'
+  const snap = await service.getSnapshot({ league: 'S31赛季' })
+  assert.equal(snap.priceMap['unid:impossible-escape']?.source, 'no_listings')
+  assert.equal(snap.priceMap['unid:impossible-escape']?.checkedAt, '2026-12-31T07:45:00.000Z')
+  assert.equal(snap.priceMap['unid:impossible-escape']?.emptyCount, 2)
+
+  const syncSnap = service.getCachedSnapshotSync({ league: 'S31赛季', variantIds: ['maven:uber'] })
+  assert.equal(syncSnap.priceMap['unid:impossible-escape']?.source, 'no_listings')
+
+  // 2. 纯计算层拆分 noListingHighValueCount 与 unpricedHighValueCount，且手改价仍优先覆盖 no_listings
+  const uberMaven = findBossVariantById('maven:uber', BOSS_PROFIT_CATALOG)
+  const profit = calculateBossVariantProfit(uberMaven, { priceMap: snap.priceMap, chaosPerDivine: 210 })
+  const ieDrop = profit.drops.find((d) => d.itemKey === 'unid:impossible-escape')
+  assert.equal(ieDrop?.priceSource, 'no_listings')
+  assert.equal(ieDrop?.isNoListings, true)
+  assert.equal(ieDrop?.isPriced, false)
+  assert.equal(profit.noListingHighValueCount, 1)
+  assert.equal(profit.noListingCount, 1)
+  assert.ok(profit.unpricedHighValueCount >= 0)
+  assert.equal(
+    profit.drops.filter((d) => !d.isPriced && !d.isNoListings && (d.highValue || d.pricingPolicy === 'trade_unidentified' || d.pricingPolicy === 'trade_special')).length,
+    profit.unpricedHighValueCount,
+    'unpricedHighValueCount 不得把已确认无挂单条目算作待核价'
+  )
+
+  const manualProfit = calculateBossVariantProfit(uberMaven, {
+    priceMap: snap.priceMap,
+    overrides: { itemPrices: { 'unid:impossible-escape': 2500 } },
+    chaosPerDivine: 210
+  })
+  const manualIe = manualProfit.drops.find((d) => d.itemKey === 'unid:impossible-escape')
+  assert.equal(manualIe?.priceSource, 'manual')
+  assert.equal(manualIe?.isPriced, true)
+  assert.equal(manualProfit.noListingHighValueCount, 0)
+
+  // 3. 冷启动补齐跳过已确认近期无挂单条目
+  const backfillItems = service._selectColdStartBackfillItems({
+    priceMap: snap.priceMap,
+    selectedVariantId: 'maven:uber'
+  })
+  assert.equal(
+    backfillItems.some((item) => item.itemKey === 'unid:impossible-escape'),
+    false,
+    '冷启动自动补齐必须跳过已标记 no_listings 的物品'
+  )
+
+  // 4. 手动点击单行核价（force: true）查出 0 挂单：即时返回 noListings 并写本地缓存；再次点击核价查出挂单时恢复 trade
+  const checkEmpty = await service.checkMarketPrices({
+    itemKeys: ['unid:impossible-escape'],
+    league: 'S31赛季',
+    force: true,
+    chaosPerDivine: 210
+  })
+  assert.equal(checkEmpty.noListings['unid:impossible-escape']?.source, 'no_listings')
+  assert.equal(checkEmpty.errors['unid:impossible-escape']?.details?.reason, 'no_listings')
+
+  tradeSearchMode = 'priced'
+  const checkPriced = await service.checkMarketPrices({
+    itemKeys: ['unid:impossible-escape'],
+    league: 'S31赛季',
+    force: true,
+    chaosPerDivine: 210
+  })
+  assert.equal(checkPriced.prices['unid:impossible-escape']?.source, 'trade')
+  assert.equal(checkPriced.prices['unid:impossible-escape']?.chaosValue, 3360)
+  assert.equal(service._getFreshNoListingEntry('S31赛季', 'unid:impossible-escape'), null, '重查出挂单后必须清除本地无挂单缓存')
+
+  // 5. BossProfitPanel.vue 与 PriceCheckSourceWing.vue UI 契约校验
+  const panelSrc = readFileSync(new URL('../src/domains/valuableBases/BossProfitPanel.vue', import.meta.url), 'utf8')
+  const wingSrc = readFileSync(new URL('../src/domains/priceCheck/PriceCheckSourceWing.vue', import.meta.url), 'utf8')
+  assert.match(panelSrc, /row\.priceSource === 'no_listings' \? '无挂单' : '待核价'/)
+  assert.match(panelSrc, /if \(source === 'no_listings'\) return '无挂单'/)
+  assert.match(panelSrc, /noListingsTooltip/)
+  assert.match(panelSrc, /noListingHighValueCount/)
+  assert.match(panelSrc, /data\.noListings/)
+  assert.match(wingSrc, /noListingHighValueCount/)
+  assert.match(wingSrc, /noListingTicketCount/)
+})

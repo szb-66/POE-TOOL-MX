@@ -1527,3 +1527,183 @@ test('Item 708 Slice A: 5 项新派单策略能力声明、精确 Trade API 载�
   const crossServerBlocked = attachCrowdsourcedToCatalog(intlCatalog, crowdCn, 'S31赛季')
   assert.equal(crossServerBlocked.crowdsourcedByKey['sanctum:forbidden-tome:83'], undefined, '国际服 catalog 严禁合并 cn provider')
 })
+
+test('CrowdsourcedPriceProvider & PriceTaskRunner: emptyByKey 解析、过期过滤、正价覆盖与主动派单 empty 本地写回', async () => {
+  let nowMs = Date.parse('2026-12-31T08:00:00.000Z')
+  const snapshotPayload = {
+    schemaVersion: 1,
+    generatedAt: '2026-12-31T07:59:00.000Z',
+    realms: {
+      cn: {
+        leagues: {
+          'S31赛季': {
+            updatedAt: '2026-12-31T07:58:00.000Z',
+            chaosPerDivine: 210,
+            itemsByKey: {
+              'unid:sublime-vision': {
+                itemKey: 'unid:sublime-vision',
+                kind: 'unidentified_unique',
+                category: 'unique',
+                nameZh: '崇高愿景',
+                nameEn: 'Sublime Vision',
+                chaosValue: 18000,
+                divineValue: 85.71,
+                sellerCount: 6,
+                reporterCount: 2,
+                confidence: 'crowdsourced',
+                updatedAt: '2026-12-31T07:50:00.000Z'
+              }
+            },
+            emptyByKey: {
+              'unid:impossible-escape': {
+                itemKey: 'unid:impossible-escape',
+                kind: 'unidentified_unique',
+                category: 'unique',
+                nameZh: '无所遁形',
+                nameEn: 'Impossible Escape',
+                status: 'no_listings',
+                checkedAt: '2026-12-31T07:40:00.000Z',
+                expiresAt: '2026-12-31T09:40:00.000Z',
+                emptyCount: 2
+              },
+              'unid:expired-item': {
+                itemKey: 'unid:expired-item',
+                kind: 'unidentified_unique',
+                category: 'unique',
+                nameZh: '过期空单',
+                nameEn: 'Expired Empty',
+                status: 'no_listings',
+                checkedAt: '2026-12-31T05:00:00.000Z',
+                expiresAt: '2026-12-31T07:00:00.000Z',
+                emptyCount: 1
+              },
+              'unid:sublime-vision': {
+                itemKey: 'unid:sublime-vision',
+                kind: 'unidentified_unique',
+                category: 'unique',
+                nameZh: '崇高愿景',
+                nameEn: 'Sublime Vision',
+                status: 'no_listings',
+                checkedAt: '2026-12-31T07:45:00.000Z',
+                expiresAt: '2026-12-31T09:45:00.000Z',
+                emptyCount: 1
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
+  const provider = new CrowdsourcedPriceProvider({
+    realm: 'cn',
+    now: () => nowMs,
+    fetchImpl: async () => new Response(JSON.stringify(snapshotPayload), {
+      status: 200,
+      headers: { etag: '"crowd-empty-1"' }
+    })
+  })
+
+  const res = await provider.fetchLeagueItems({ league: 'S31赛季', force: true })
+  assert.equal(res.emptyByKey['unid:impossible-escape']?.status, 'no_listings')
+  assert.equal(res.emptyByKey['unid:impossible-escape']?.emptyCount, 2)
+  assert.equal(res.emptyByKey['unid:expired-item'], undefined, '超过 expiresAt 的无挂单条目应自动过滤')
+  assert.equal(res.emptyByKey['unid:sublime-vision'], undefined, '已有有效正价的条目不得同时出现在 emptyByKey')
+
+  // 本地 mergeLocalEmptyObservation 30m TTL + 写正价自动清除
+  assert.equal(provider.mergeLocalEmptyObservation('S31赛季', {
+    itemKey: 'unid:progenesis',
+    nameZh: '原初之源',
+    nameEn: 'Progenesis',
+    status: 'no_listings'
+  }), true)
+  const syncWithLocalEmpty = provider.getCachedLeagueItemsSync('S31赛季')
+  assert.equal(syncWithLocalEmpty.emptyByKey['unid:progenesis']?.status, 'no_listings')
+
+  const attached = attachCrowdsourcedToCatalog(
+    { provider: 'cn-price-db', league: 'S31赛季', chaosPerDivine: 210, indexes: {}, crowdsourcedByKey: {} },
+    provider,
+    'S31赛季'
+  )
+  assert.equal(attached.emptyByKey['unid:impossible-escape']?.status, 'no_listings')
+  assert.equal(attached.emptyByKey['unid:progenesis']?.status, 'no_listings')
+
+  // 写入正价时自动清除同 key 的本地空单覆盖与快照空单
+  provider.mergeLocalObservation('S31赛季', {
+    itemKey: 'unid:progenesis',
+    chaosValue: 12000,
+    sellerCount: 5
+  })
+  const syncAfterPriced = provider.getCachedLeagueItemsSync('S31赛季')
+  assert.equal(syncAfterPriced.itemsByKey['unid:progenesis']?.chaosValue, 12000)
+  assert.equal(syncAfterPriced.emptyByKey['unid:progenesis'], undefined, '写入正价后必须自动清除同 key 的无挂单状态')
+
+  // 推进时间超过 2 小时，后端下发的 unid:impossible-escape（expiresAt=09:40）自动失效
+  nowMs = Date.parse('2026-12-31T09:45:00.000Z')
+  assert.equal(provider.getCachedLeagueItemsSync('S31赛季').emptyByKey['unid:impossible-escape'], undefined)
+
+  // PriceTaskRunner 主动派单查出 0 挂单（status === 'empty'）同步写回 crowdsourcedPriceProvider 与 bossProfitService
+  const bossEmptyIngests = []
+  const reportedPayloads = []
+  const runner = new PriceTaskRunner({
+    server: getServer('cn'),
+    cloudClient: {
+      request: async (pathname, { body }) => {
+        if (pathname === '/price-tasks/claim') {
+          return {
+            ok: true,
+            nextPollAfterSec: 600,
+            tasks: [{
+              leaseId: 'lease-empty-1',
+              itemKey: 'unid:impossible-escape',
+              kind: 'unidentified_unique',
+              category: 'unique',
+              nameZh: '无所遁形',
+              nameEn: 'Impossible Escape',
+              querySpec: {
+                strategy: 'trade_unidentified',
+                nameZh: '无所遁形',
+                nameEn: 'Impossible Escape',
+                typeZh: '翠绿珠宝',
+                typeEn: 'Viridian Jewel',
+                identified: false,
+                corrupted: false
+              }
+            }]
+          }
+        }
+        reportedPayloads.push(body)
+        return { ok: true, accepted: 1, rejected: 0 }
+      }
+    },
+    tradeClient: {
+      getRecommendedDelayMs: () => 0,
+      isRateLimited: () => false,
+      search: async () => ({ id: 'q-empty-dispatch', total: 0, result: [] }),
+      fetch: async () => ({ result: [] })
+    },
+    tradeAuth: { getStatus: () => ({ authenticated: true, league: 'S31赛季', accountName: 'Me' }) },
+    crowdsourcedPriceProvider: provider,
+    bossProfitService: {
+      ingestExternalEmptyResult: async (payload) => { bossEmptyIngests.push(payload) }
+    },
+    getLeague: () => 'S31赛季',
+    getChaosPerDivine: () => 210,
+    enabledOverride: true,
+    deviceId: 'dev-empty-1',
+    now: () => nowMs,
+    waitImpl: async () => {}
+  })
+
+  const runRes = await runner.runOnce()
+  assert.equal(runRes.outcome, 'completed')
+  assert.equal(reportedPayloads.length, 1)
+  assert.equal(reportedPayloads[0].results[0].status, 'empty')
+  assert.equal(provider.getCachedLeagueItemsSync('S31赛季').emptyByKey['unid:impossible-escape']?.status, 'no_listings')
+  assert.equal(bossEmptyIngests.length, 1)
+  assert.equal(bossEmptyIngests[0].itemKey, 'unid:impossible-escape')
+
+  // 推进 31 分钟，本地 empty overlay 自动过期
+  nowMs += 31 * 60 * 1000
+  assert.equal(provider.getCachedLeagueItemsSync('S31赛季').emptyByKey['unid:impossible-escape'], undefined)
+})

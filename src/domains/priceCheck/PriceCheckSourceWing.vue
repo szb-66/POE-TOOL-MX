@@ -100,13 +100,24 @@
           当前区服暂无价格库缓存，打开行情页可拉取实时门票与收益
         </div>
 
-        <div v-if="entry.profitReady && entry.profit && (entry.profit.unpricedHighValueCount > 0 || entry.profit.unpricedTicketCount > 0)" class="boss-unpriced-hint">
+        <div
+          v-if="entry.profitReady && entry.profit && (entry.profit.unpricedHighValueCount > 0 || entry.profit.noListingHighValueCount > 0 || entry.profit.unpricedTicketCount > 0 || entry.profit.noListingTicketCount > 0)"
+          class="boss-unpriced-hint"
+        >
           <template v-if="entry.profit.unpricedTicketCount > 0">
             含 {{ entry.profit.unpricedTicketCount }} 项未计价门票
-            <template v-if="entry.profit.unpricedHighValueCount > 0"> · </template>
+            <template v-if="entry.profit.noListingTicketCount > 0 || entry.profit.unpricedHighValueCount > 0 || entry.profit.noListingHighValueCount > 0"> · </template>
+          </template>
+          <template v-if="entry.profit.noListingTicketCount > 0">
+            含 {{ entry.profit.noListingTicketCount }} 项无挂单门票
+            <template v-if="entry.profit.unpricedHighValueCount > 0 || entry.profit.noListingHighValueCount > 0"> · </template>
           </template>
           <template v-if="entry.profit.unpricedHighValueCount > 0">
             含 {{ entry.profit.unpricedHighValueCount }} 项未核价盲盒/高价掉落（按 0 计）
+            <template v-if="entry.profit.noListingHighValueCount > 0"> · </template>
+          </template>
+          <template v-if="entry.profit.noListingHighValueCount > 0">
+            含 {{ entry.profit.noListingHighValueCount }} 项无挂单盲盒/高价掉落（按 0 计）
           </template>
         </div>
 

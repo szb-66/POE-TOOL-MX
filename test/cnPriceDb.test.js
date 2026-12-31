@@ -2352,3 +2352,86 @@ ${piece.base}
   assert.equal(unifiedCatalog.indexes.exactByName['divine orb']?.chaosValue, 395)
   assert.equal(unifiedCatalog.indexes.exactByName['神圣石']?.source, 'cn-price-db:currency')
 })
+
+test('CnPriceDbProvider & buildCnPriceCatalogFromSnapshot: 解析 emptyByKeyByLeague、自动过滤过期条目与正价优先压制', async () => {
+  let nowMs = Date.parse('2026-12-31T08:00:00.000Z')
+  const snapshotWithEmpty = {
+    ...SAMPLE_SNAPSHOT,
+    crowdsourcedByKeyByLeague: {
+      'S31赛季': {
+        'unid:sublime-vision': {
+          itemKey: 'unid:sublime-vision',
+          kind: 'unidentified_unique',
+          category: 'unique',
+          nameZh: '崇高愿景',
+          nameEn: 'Sublime Vision',
+          chaosValue: 18500,
+          divineValue: 46.8,
+          sellerCount: 6,
+          reporterCount: 2,
+          confidence: 'crowdsourced',
+          updatedAt: '2026-12-31T07:50:00.000Z'
+        }
+      }
+    },
+    emptyByKeyByLeague: {
+      'S31赛季': {
+        'unid:impossible-escape': {
+          itemKey: 'unid:impossible-escape',
+          kind: 'unidentified_unique',
+          category: 'unique',
+          nameZh: '无所遁形',
+          nameEn: 'Impossible Escape',
+          status: 'no_listings',
+          checkedAt: '2026-12-31T07:45:00.000Z',
+          expiresAt: '2026-12-31T09:45:00.000Z',
+          emptyCount: 2
+        },
+        'unid:expired-escape': {
+          itemKey: 'unid:expired-escape',
+          kind: 'unidentified_unique',
+          category: 'unique',
+          nameZh: '已过期空单',
+          nameEn: 'Expired Escape',
+          status: 'no_listings',
+          checkedAt: '2026-12-31T05:00:00.000Z',
+          expiresAt: '2026-12-31T07:00:00.000Z',
+          emptyCount: 1
+        },
+        'unid:sublime-vision': {
+          itemKey: 'unid:sublime-vision',
+          kind: 'unidentified_unique',
+          category: 'unique',
+          nameZh: '崇高愿景',
+          nameEn: 'Sublime Vision',
+          status: 'no_listings',
+          checkedAt: '2026-12-31T07:40:00.000Z',
+          expiresAt: '2026-12-31T09:40:00.000Z',
+          emptyCount: 1
+        }
+      }
+    }
+  }
+
+  const built = buildCnPriceCatalogFromSnapshot(snapshotWithEmpty, { league: 'S31赛季', nowMs })
+  assert.equal(built.emptyByKey['unid:impossible-escape']?.status, 'no_listings')
+  assert.equal(built.emptyByKey['unid:impossible-escape']?.emptyCount, 2)
+  assert.equal(built.emptyByKey['unid:expired-escape'], undefined, '超过 expiresAt 的条目必须自动剔除')
+  assert.equal(built.emptyByKey['unid:sublime-vision'], undefined, '已有有效众包价的条目不得同时作为 emptyByKey 下发')
+
+  const provider = new CnPriceDbProvider({
+    season: null,
+    now: () => nowMs,
+    fetchImpl: async () => new Response(JSON.stringify(snapshotWithEmpty), {
+      status: 200,
+      headers: { etag: '"cn-empty-1"' }
+    })
+  })
+  const fetchedCatalog = await provider.fetchLeaguePrices({ league: 'S31赛季', force: true })
+  assert.equal(fetchedCatalog.emptyByKey['unid:impossible-escape']?.status, 'no_listings')
+
+  // 推进时间超过 expiresAt，getCachedCatalogSync 必须实时淘汰过期空单
+  nowMs = Date.parse('2026-12-31T09:50:00.000Z')
+  const afterExpire = provider.getCachedCatalogSync('S31赛季')
+  assert.equal(afterExpire.emptyByKey['unid:impossible-escape'], undefined)
+})

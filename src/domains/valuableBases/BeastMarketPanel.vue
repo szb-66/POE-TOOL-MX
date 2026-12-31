@@ -15,8 +15,11 @@
           <el-tag size="small" effect="plain" type="info" class="mono-num">
             已定价 {{ pricedCount }} / {{ items.length }}
           </el-tag>
-          <el-tag v-if="unpricedCount > 0" size="small" effect="plain" type="info" class="mono-num">
+          <el-tag v-if="unpricedCount > 0" size="small" effect="plain" type="warning" class="mono-num">
             待核价 {{ unpricedCount }}
+          </el-tag>
+          <el-tag v-if="noListingCount > 0" size="small" effect="plain" type="info" class="mono-num">
+            无挂单 {{ noListingCount }}
           </el-tag>
           <el-button
             v-if="!canMarketCheck"
@@ -245,6 +248,7 @@
           <el-radio-button value="all">全部 ({{ items.length }})</el-radio-button>
           <el-radio-button value="priced">已定价 ({{ pricedCount }})</el-radio-button>
           <el-radio-button value="unpriced">待核价 ({{ unpricedCount }})</el-radio-button>
+          <el-radio-button value="no_listings">无挂单 ({{ noListingCount }})</el-radio-button>
           <el-radio-button value="hot">热门 Top 16</el-radio-button>
         </el-radio-group>
       </div>
@@ -335,9 +339,15 @@
                 {{ formatSecondaryPrice(row.chaosValue, effectiveChaosPerDivine, priceUnit) }}
               </span>
             </div>
+            <div v-else-if="row.isNoListings" class="bm-unpriced-cell">
+              <span class="bm-muted mono-num">--</span>
+              <el-tooltip :content="noListingsTooltip(row)" placement="top">
+                <el-tag size="small" effect="plain" type="info">无挂单</el-tag>
+              </el-tooltip>
+            </div>
             <div v-else class="bm-unpriced-cell">
               <span class="bm-muted mono-num">--</span>
-              <el-tag size="small" effect="plain" type="info">待核价</el-tag>
+              <el-tag size="small" effect="plain" type="warning">待核价</el-tag>
             </div>
           </template>
         </el-table-column>
@@ -361,13 +371,19 @@
         <el-table-column label="来源 / 市集" width="128">
           <template #default="{ row }">
             <div class="bm-source-cell">
-              <el-tag
-                size="small"
-                effect="plain"
-                :type="sourceTagType(row.priceSource)"
+              <el-tooltip
+                :disabled="row.priceSource !== 'no_listings'"
+                :content="noListingsTooltip(row)"
+                placement="top"
               >
-                {{ sourceLabel(row.priceSource) }}
-              </el-tag>
+                <el-tag
+                  size="small"
+                  effect="plain"
+                  :type="sourceTagType(row.priceSource)"
+                >
+                  {{ sourceLabel(row.priceSource) }}
+                </el-tag>
+              </el-tooltip>
               <el-button
                 link
                 type="primary"
@@ -462,6 +478,7 @@ const items = ref(
   BEAST_MARKET_CATALOG.map((beast) => ({
     ...beast,
     isPriced: false,
+    isNoListings: false,
     chaosValue: null,
     divineValue: null,
     change7d: null,
@@ -476,6 +493,9 @@ const items = ref(
     tradeUrl: '',
     priceSource: 'unpriced',
     provider: '',
+    checkedAt: '',
+    expiresAt: '',
+    emptyCount: 0,
     updatedAt: ''
   }))
 )
@@ -527,12 +547,13 @@ const hasManualSelection = ref(false)
 const effectiveLeague = computed(() => String(snapshotMeta.league || props.authLeague || '').trim())
 const effectiveChaosPerDivine = computed(() => Number(snapshotMeta.chaosPerDivine) || 0)
 const pricedCount = computed(() => items.value.filter((item) => item.isPriced).length)
-const unpricedCount = computed(() => items.value.length - pricedCount.value)
+const noListingCount = computed(() => items.value.filter((item) => item.isNoListings).length)
+const unpricedCount = computed(() => items.value.filter((item) => !item.isPriced && !item.isNoListings).length)
 const hotMissingIds = computed(() => {
   const byId = new Map(items.value.map((item) => [item.id, item]))
   return HOT_BEAST_IDS.filter((id) => {
     const row = byId.get(id)
-    return row && !row.isPriced
+    return row && !row.isPriced && !row.isNoListings
   })
 })
 const hotMissingCount = computed(() => hotMissingIds.value.length)
@@ -557,7 +578,8 @@ const filteredRows = computed(() => {
   return items.value.filter((row) => {
     if (familyFilter.value !== 'all' && row.family !== familyFilter.value) return false
     if (statusFilter.value === 'priced' && !row.isPriced) return false
-    if (statusFilter.value === 'unpriced' && row.isPriced) return false
+    if (statusFilter.value === 'unpriced' && (row.isPriced || row.isNoListings)) return false
+    if (statusFilter.value === 'no_listings' && !row.isNoListings) return false
     if (statusFilter.value === 'hot' && !row.isHot) return false
     if (!q) return true
     const hay = `${row.cnName} ${row.enName} ${row.familyLabel}`.toLowerCase()
@@ -707,12 +729,20 @@ function sourceLabel(source) {
   if (source === 'trade') return '实价'
   if (source === 'crowdsourced') return '众包'
   if (source === 'poe.ninja') return 'poe.ninja'
+  if (source === 'no_listings') return '无挂单'
   return '待核价'
 }
 
 function sourceTagType(source) {
   if (source === 'trade') return 'success'
-  return 'info'
+  if (source === 'no_listings') return 'info'
+  if (source === 'crowdsourced' || source === 'poe.ninja') return 'info'
+  return 'warning'
+}
+
+function noListingsTooltip(row) {
+  const checkedText = row?.checkedAt ? `于 ${formatTime(row.checkedAt)} ` : '近期'
+  return `价格库${checkedText}核查暂无在售挂单，可随时点击「核价」重查`
 }
 
 function onSortChange({ prop, order } = {}) {
@@ -771,6 +801,7 @@ function applySingleQuoteToItem(beastId, quote) {
   const next = {
     ...current,
     isPriced: true,
+    isNoListings: false,
     chaosValue: Number(quote.chaosValue),
     divineValue: quote.divineValue ?? (effectiveChaosPerDivine.value > 0
       ? Number((Number(quote.chaosValue) / effectiveChaosPerDivine.value).toFixed(2))
@@ -782,7 +813,37 @@ function applySingleQuoteToItem(beastId, quote) {
     tradeUrl: quote.tradeUrl || current.tradeUrl,
     priceSource: 'trade',
     provider: quote.provider || `${props.serverId}-trade`,
+    checkedAt: quote.updatedAt || new Date().toISOString(),
+    expiresAt: '',
+    emptyCount: 0,
     updatedAt: quote.updatedAt || new Date().toISOString()
+  }
+  items.value.splice(index, 1, next)
+  delete rowErrors[beastId]
+}
+
+function applyNoListingToItem(beastId, noListing) {
+  if (!beastId || !noListing) return
+  const index = items.value.findIndex((item) => item.id === beastId)
+  if (index < 0) return
+  const current = items.value[index]
+  const checkedAt = String(noListing.checkedAt || new Date().toISOString())
+  const next = {
+    ...current,
+    isPriced: false,
+    isNoListings: true,
+    chaosValue: null,
+    divineValue: null,
+    listingCount: 0,
+    totalListings: 0,
+    sellerCount: 0,
+    confidence: 'no_listings',
+    priceSource: 'no_listings',
+    provider: noListing.provider || `${props.serverId}-trade`,
+    checkedAt,
+    expiresAt: String(noListing.expiresAt || ''),
+    emptyCount: Number(noListing.emptyCount) || 1,
+    updatedAt: checkedAt
   }
   items.value.splice(index, 1, next)
   delete rowErrors[beastId]
@@ -890,6 +951,12 @@ async function checkSingleBeast(row) {
         applyThresholdSelection()
       }
       ElMessage.success(`${primaryBeastName(row)} 本服实价：${formatPrimaryPrice(quote.chaosValue, effectiveChaosPerDivine.value, props.priceUnit)}`)
+    } else if (res.data?.noListing) {
+      applyNoListingToItem(row.id, res.data.noListing)
+      if (!hasManualSelection.value) {
+        applyThresholdSelection()
+      }
+      ElMessage.info(`${primaryBeastName(row)}：${res.data.noListing.message || '当前暂无在售挂单'}`)
     }
   } catch (error) {
     const classified = classifyMarketQuoteError(error, '野兽核价失败')
@@ -927,6 +994,9 @@ async function runBatchCheck({ beastIds = [], mode = 'hot-missing', force = fals
     for (const [id, quote] of Object.entries(data.results || {})) {
       applySingleQuoteToItem(id, quote)
     }
+    for (const [id, noListing] of Object.entries(data.noListings || {})) {
+      applyNoListingToItem(id, noListing)
+    }
     for (const [id, err] of Object.entries(data.errors || {})) {
       rowErrors[id] = classifyMarketQuoteError(err, '野兽核价失败')
     }
@@ -937,8 +1007,12 @@ async function runBatchCheck({ beastIds = [], mode = 'hot-missing', force = fals
       ElMessage.info(`已取消批量核价（已完成 ${data.completed}/${data.total} 只）`)
     } else {
       const okCount = Object.keys(data.results || {}).length
+      const emptyCount = Object.keys(data.noListings || {}).length
       const errCount = Object.keys(data.errors || {}).length
-      ElMessage.success(`野兽核价完成：更新 ${okCount} 只${errCount ? `，失败 ${errCount} 只` : ''}`)
+      const parts = [`更新 ${okCount} 只`]
+      if (emptyCount) parts.push(`${emptyCount} 只暂无挂单`)
+      if (errCount) parts.push(`失败 ${errCount} 只`)
+      ElMessage.success(`野兽核价完成：${parts.join('，')}`)
     }
   } catch (error) {
     ElMessage.warning(formatValuableBasesError(error, '批量核价失败'))
@@ -1035,6 +1109,9 @@ onMounted(() => {
     batchProgress.waitSeconds = Number(progress.waitSeconds) || 0
     if (progress.lastResult?.id && progress.lastResult.quote) {
       applySingleQuoteToItem(progress.lastResult.id, progress.lastResult.quote)
+    }
+    if (progress.lastNoListing?.id && progress.lastNoListing.noListing) {
+      applyNoListingToItem(progress.lastNoListing.id, progress.lastNoListing.noListing)
     }
     if (progress.lastError?.id && progress.lastError.error) {
       rowErrors[progress.lastError.id] = classifyMarketQuoteError(progress.lastError.error, '野兽核价失败')

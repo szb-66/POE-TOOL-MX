@@ -6,7 +6,7 @@ import { FEEDBACK_CONFIG, feedbackBaseUrl } from '../feedback/config.js'
 import { isChallengeCurrencyIsolatedLeague } from '../../../shared/leagueScope.js'
 import { PriceProvider, buildPriceCatalog, normalizeNameKey } from '../stashValuation/priceProvider.js'
 import { getCnPriceNameDictionary, mapCnCurrencyCategory } from './nameDictionary.js'
-import { normalizeCrowdsourcedMap } from './crowdsourcedPriceProvider.js'
+import { normalizeCrowdsourcedMap, normalizeEmptyMap } from './crowdsourcedPriceProvider.js'
 
 export { isChallengeCurrencyIsolatedLeague }
 
@@ -204,6 +204,7 @@ function mapCrowdsourcedEntry(raw) {
 export function buildCnPriceCatalogFromSnapshot(snapshot, {
   league = '',
   fetchedAt = Date.now(),
+  nowMs = Date.now(),
   warnings = [],
   dictionary = getCnPriceNameDictionary()
 } = {}) {
@@ -315,6 +316,13 @@ export function buildCnPriceCatalogFromSnapshot(snapshot, {
     ? null
     : findLeagueBucket(snapshot?.crowdsourcedByKeyByLeague, targetLeague)
   const crowdsourcedByKey = normalizeCrowdsourcedMap(rawCrowdsourcedByKey)
+  const rawEmptyByKey = seasonMismatch
+    ? null
+    : findLeagueBucket(snapshot?.emptyByKeyByLeague, targetLeague)
+  const emptyByKey = normalizeEmptyMap(rawEmptyByKey, {
+    nowMs,
+    pricedItemsByKey: crowdsourcedByKey
+  })
 
   const snapshotTime = Date.parse(snapshot?.generatedAt || snapshot?.currency?.cleanedAt || '')
   const effectiveFetchedAt = Number.isFinite(fetchedAt) && fetchedAt > 0
@@ -426,6 +434,7 @@ export function buildCnPriceCatalogFromSnapshot(snapshot, {
   }
   catalog.isolatedLeague = isolated
   catalog.crowdsourcedByKey = crowdsourcedByKey
+  catalog.emptyByKey = emptyByKey
   catalog.snapshotGeneratedAt = String(snapshot?.generatedAt || '')
   catalog.currencyCleanedAt = String(snapshot?.currency?.cleanedAt || '')
   catalog.currencyUpstreamUpdatedAt = String(snapshot?.currency?.upstreamUpdatedAt || '')
@@ -566,10 +575,26 @@ export class CnPriceDbProvider extends PriceProvider {
   getCachedCatalogSync(league = '') {
     const key = String(league || '').trim()
     if (!this.matchingEnvelope(key)) return null
-    if (this.catalogCache.has(key)) return this.catalogCache.get(key)
+    const nowMs = this.now()
+    if (this.catalogCache.has(key)) {
+      const cached = this.catalogCache.get(key)
+      if (cached?.emptyByKey && Object.keys(cached.emptyByKey).length > 0) {
+        const freshEmpty = normalizeEmptyMap(cached.emptyByKey, {
+          nowMs,
+          pricedItemsByKey: cached.crowdsourcedByKey
+        })
+        if (Object.keys(freshEmpty).length !== Object.keys(cached.emptyByKey).length) {
+          const updated = { ...cached, emptyByKey: freshEmpty }
+          this.catalogCache.set(key, updated)
+          return updated
+        }
+      }
+      return cached
+    }
     const catalog = buildCnPriceCatalogFromSnapshot(this.cachedEnvelope.snapshot, {
       league: key,
-      fetchedAt: this.cachedEnvelope.fetchedAt || this.now(),
+      fetchedAt: this.cachedEnvelope.fetchedAt || nowMs,
+      nowMs,
       dictionary: this.dictionary
     })
     this.catalogCache.set(key, catalog)
@@ -803,6 +828,7 @@ export class CnPriceDbProvider extends PriceProvider {
     const catalog = buildCnPriceCatalogFromSnapshot(result.snapshot, {
       league: targetLeague,
       fetchedAt: result.fetchedAt,
+      nowMs: this.now(),
       warnings: result.warnings,
       dictionary: this.dictionary
     })
@@ -874,7 +900,8 @@ export class CnPriceDbProvider extends PriceProvider {
     const names = new Set()
     for (const source of [
       this.cachedEnvelope?.snapshot?.itemsByLeague,
-      this.cachedEnvelope?.snapshot?.crowdsourcedByKeyByLeague
+      this.cachedEnvelope?.snapshot?.crowdsourcedByKeyByLeague,
+      this.cachedEnvelope?.snapshot?.emptyByKeyByLeague
     ]) {
       if (!source || typeof source !== 'object') continue
       for (const name of Object.keys(source)) {

@@ -126,7 +126,7 @@ export function evaluateBossSnapshotUpdate({ existingPriceMap = {}, incomingData
 
 /**
  * 解析单件物品的最终生效单价与来源标签：
- * 优先级：manual（本地手改） > trade（本机 30 分钟实价缓存） > crowdsourced（服务端按 itemKey 共享众包实价） > catalog（基础价格库，盲盒/特例禁用） > unpriced（待核价）。
+ * 优先级：manual（本地手改） > trade（本机 30 分钟实价缓存） > crowdsourced（服务端按 itemKey 共享众包实价） > catalog（基础价格库，盲盒/特例禁用） > no_listings（近期已查无在售挂单） > unpriced（待核价）。
  */
 export function resolveItemEffectivePrice(item, { priceMap = {}, itemPrices = {}, iconMap = {} } = {}) {
   const itemKey = String(item?.itemKey || '')
@@ -143,6 +143,11 @@ export function resolveItemEffectivePrice(item, { priceMap = {}, itemPrices = {}
       priceSource: 'manual',
       isManualPrice: true,
       isPriced: true,
+      isNoListings: false,
+      checkedAt: String(quote?.checkedAt || quote?.updatedAt || ''),
+      expiresAt: String(quote?.expiresAt || ''),
+      emptyCount: 0,
+      likelyCurrencyExchange: false,
       listingCount: quote?.listingCount ?? null,
       totalListings: quote?.totalListings ?? null,
       updatedAt: quote?.updatedAt || '',
@@ -162,9 +167,34 @@ export function resolveItemEffectivePrice(item, { priceMap = {}, itemPrices = {}
         priceSource: src,
         isManualPrice: false,
         isPriced: true,
+        isNoListings: false,
+        checkedAt: String(quote.checkedAt || quote.updatedAt || ''),
+        expiresAt: '',
+        emptyCount: 0,
+        likelyCurrencyExchange: false,
         listingCount: quote.listingCount ?? null,
         totalListings: quote.totalListings ?? null,
         updatedAt: quote.updatedAt || '',
+        tradeUrl: quote.tradeUrl || '',
+        icon: resolvedIcon,
+        fallbackIcon: resolvedFallbackIcon
+      }
+    }
+    if (src === 'no_listings') {
+      const checkedAt = String(quote.checkedAt || quote.updatedAt || '')
+      return {
+        unitChaos: null,
+        priceSource: 'no_listings',
+        isManualPrice: false,
+        isPriced: false,
+        isNoListings: true,
+        checkedAt,
+        expiresAt: String(quote.expiresAt || ''),
+        emptyCount: Number(quote.emptyCount) > 0 ? Math.trunc(Number(quote.emptyCount)) : 1,
+        likelyCurrencyExchange: Boolean(quote.likelyCurrencyExchange),
+        listingCount: 0,
+        totalListings: 0,
+        updatedAt: checkedAt,
         tradeUrl: quote.tradeUrl || '',
         icon: resolvedIcon,
         fallbackIcon: resolvedFallbackIcon
@@ -177,6 +207,11 @@ export function resolveItemEffectivePrice(item, { priceMap = {}, itemPrices = {}
     priceSource: 'unpriced',
     isManualPrice: false,
     isPriced: false,
+    isNoListings: false,
+    checkedAt: '',
+    expiresAt: '',
+    emptyCount: 0,
+    likelyCurrencyExchange: false,
     listingCount: quote?.listingCount ?? null,
     totalListings: quote?.totalListings ?? null,
     updatedAt: quote?.updatedAt || '',
@@ -205,6 +240,7 @@ export function calculateBossVariantProfit(variant, {
 
   let ticketCostChaos = 0
   let unpricedTicketCount = 0
+  let noListingTicketCount = 0
   let hasManualOverrides = false
 
   const tickets = (variant.tickets || []).map((t) => {
@@ -215,7 +251,10 @@ export function calculateBossVariantProfit(variant, {
     const resolved = resolveItemEffectivePrice(t, { priceMap, itemPrices, iconMap })
     const totalChaos = resolved.isPriced ? round(resolved.unitChaos * amount, 4) : 0
 
-    if (!resolved.isPriced && amount > 0) unpricedTicketCount += 1
+    if (!resolved.isPriced && amount > 0) {
+      if (resolved.isNoListings) noListingTicketCount += 1
+      else unpricedTicketCount += 1
+    }
     if (resolved.isManualPrice || isManualAmount) hasManualOverrides = true
     ticketCostChaos += totalChaos
 
@@ -229,6 +268,11 @@ export function calculateBossVariantProfit(variant, {
       priceSource: resolved.priceSource,
       isManualPrice: resolved.isManualPrice,
       isPriced: resolved.isPriced,
+      isNoListings: resolved.isNoListings,
+      checkedAt: resolved.checkedAt,
+      expiresAt: resolved.expiresAt,
+      emptyCount: resolved.emptyCount,
+      likelyCurrencyExchange: resolved.likelyCurrencyExchange,
       listingCount: resolved.listingCount,
       totalListings: resolved.totalListings,
       updatedAt: resolved.updatedAt,
@@ -240,7 +284,9 @@ export function calculateBossVariantProfit(variant, {
 
   let expectedValueChaos = 0
   let unpricedCount = 0
+  let noListingCount = 0
   let unpricedHighValueCount = 0
+  let noListingHighValueCount = 0
   let ignoredDropCount = 0
 
   const drops = (variant.drops || []).map((d) => {
@@ -250,12 +296,16 @@ export function calculateBossVariantProfit(variant, {
     const effectiveDropRatePct = isManualRate ? customRate : Number(d.dropRatePct || 0)
     const resolved = resolveItemEffectivePrice(d, { priceMap, itemPrices, iconMap })
     const ignoredByThreshold = Boolean(threshold > 0 && resolved.isPriced && resolved.unitChaos < threshold)
+    const isHighValueDrop = Boolean(d.highValue || STRICT_TRADE_ONLY_POLICIES.has(d.pricingPolicy))
 
     if (resolved.isManualPrice || isManualRate) hasManualOverrides = true
     if (!resolved.isPriced) {
-      unpricedCount += 1
-      if (d.highValue || STRICT_TRADE_ONLY_POLICIES.has(d.pricingPolicy)) {
-        unpricedHighValueCount += 1
+      if (resolved.isNoListings) {
+        noListingCount += 1
+        if (isHighValueDrop) noListingHighValueCount += 1
+      } else {
+        unpricedCount += 1
+        if (isHighValueDrop) unpricedHighValueCount += 1
       }
     }
     if (ignoredByThreshold) {
@@ -278,6 +328,11 @@ export function calculateBossVariantProfit(variant, {
       priceSource: resolved.priceSource,
       isManualPrice: resolved.isManualPrice,
       isPriced: resolved.isPriced,
+      isNoListings: resolved.isNoListings,
+      checkedAt: resolved.checkedAt,
+      expiresAt: resolved.expiresAt,
+      emptyCount: resolved.emptyCount,
+      likelyCurrencyExchange: resolved.likelyCurrencyExchange,
       listingCount: resolved.listingCount,
       totalListings: resolved.totalListings,
       updatedAt: resolved.updatedAt,
@@ -331,8 +386,11 @@ export function calculateBossVariantProfit(variant, {
     divinesPerHour,
     chaosPerDivine: effectiveRate,
     unpricedTicketCount,
+    noListingTicketCount,
     unpricedCount,
+    noListingCount,
     unpricedHighValueCount,
+    noListingHighValueCount,
     ignoredDropCount,
     hasManualOverrides
   }

@@ -930,3 +930,139 @@ test('Item 708 Slice A: 51/51 野兽 slug 规范对齐服务端目录，且支�
   assert.equal(overlayVulture.chaosValue, 92.5)
   assert.equal(backfillCalls.length, 1, 'sellerCount < 3 绝不能调用 reportBackfillObservation')
 })
+
+test('野兽行情「无挂单 vs 待核价」闭环：消费 emptyByKey/emptyByKeyByLeague、本地核价无挂单即时态与重查恢复', async () => {
+  let nowMs = Date.parse('2026-12-31T08:00:00.000Z')
+  let tradeMode = 'empty'
+
+  const crowdProvider = new CrowdsourcedPriceProvider({
+    realm: 'cn',
+    now: () => nowMs,
+    fetchImpl: async () => new Response(JSON.stringify({
+      schemaVersion: 1,
+      generatedAt: '2026-12-31T07:55:00.000Z',
+      realms: {
+        cn: {
+          leagues: {
+            'S31赛季': {
+              updatedAt: '2026-12-31T07:55:00.000Z',
+              chaosPerDivine: 210,
+              itemsByKey: {},
+              emptyByKey: {
+                'beast:craicic-chimeral': {
+                  itemKey: 'beast:craicic-chimeral',
+                  kind: 'beast',
+                  category: 'beast',
+                  nameZh: '深海奇美拉',
+                  nameEn: 'Craicic Chimeral',
+                  status: 'no_listings',
+                  checkedAt: '2026-12-31T07:45:00.000Z',
+                  expiresAt: '2026-12-31T10:45:00.000Z',
+                  emptyCount: 2
+                }
+              }
+            }
+          }
+        }
+      }
+    }), { status: 200, headers: { etag: '"bm-empty-1"' } })
+  })
+
+  const cnSnap = {
+    schemaVersion: 1,
+    generatedAt: '2026-12-31T07:55:00.000Z',
+    currency: { scope: 'current_challenge', divineChaosRate: 210, items: [{ name: '神圣石', engname: 'Divine Orb', chaos: 210 }] },
+    itemsByLeague: {},
+    crowdsourcedByKeyByLeague: {},
+    emptyByKeyByLeague: {
+      'S31赛季': {
+        'beast:vivid-vulture': {
+          itemKey: 'beast:vivid-vulture',
+          kind: 'beast',
+          category: 'beast',
+          nameZh: '活性匿者',
+          nameEn: 'Vivid Vulture',
+          status: 'no_listings',
+          checkedAt: '2026-12-31T07:50:00.000Z',
+          expiresAt: '2026-12-31T10:50:00.000Z',
+          emptyCount: 1
+        }
+      }
+    }
+  }
+  const cnCatalog = buildCnPriceCatalogFromSnapshot(cnSnap, { league: 'S31赛季', nowMs })
+
+  const service = new BeastMarketService({
+    server: { id: 'cn' },
+    cnPriceDbProvider: {
+      fetchLeaguePrices: async () => cnCatalog,
+      getCachedSnapshotSync: () => cnSnap
+    },
+    crowdsourcedPriceProvider: crowdProvider,
+    tradeClient: {
+      isRateLimited: () => false,
+      getRecommendedDelayMs: () => 0,
+      search: async () => {
+        if (tradeMode === 'empty') return { id: 'q-beast-empty', total: 0, result: [] }
+        return { id: 'q-beast-ok', total: 6, result: ['b1', 'b2', 'b3', 'b4'] }
+      },
+      fetch: async () => ({ result: createTradeEntries([160, 170, 180, 190]) })
+    },
+    auth: { getStatus: () => ({ authenticated: true, league: 'S31赛季', accountName: 'Me' }) },
+    getLeague: () => 'S31赛季',
+    waitImpl: async () => {},
+    now: () => nowMs
+  })
+
+  // 1. 快照正确识别来自 crowdsourced.json 与 snapshot.json 的无挂单红兽，且不计入 unpricedCount 与 hotMissingIds
+  const snap = await service.getSnapshot({ league: 'S31赛季' })
+  const chimeral = snap.items.find((i) => i.id === 'Craicic_Croaker')
+  const vulture = snap.items.find((i) => i.id === 'Vivid_Vulture')
+  assert.equal(chimeral?.priceSource, 'no_listings')
+  assert.equal(chimeral?.isNoListings, true)
+  assert.equal(vulture?.priceSource, 'no_listings')
+  assert.equal(vulture?.isNoListings, true)
+  assert.equal(snap.noListingCount, 2)
+  assert.equal(snap.pricedCount + snap.noListingCount + snap.unpricedCount, snap.totalCount)
+  assert.equal(snap.hotMissingIds.includes('Craicic_Croaker'), false)
+  assert.equal(snap.hotMissingIds.includes('Vivid_Vulture'), false)
+
+  // 2. 单条核价查出 0 挂单：不抛异常，返回 noListing 并写本地缓存
+  const emptyCheck = await service.checkBeastPrice({ beastId: 'Black_Mórrigan', league: 'S31赛季', force: true })
+  assert.equal(emptyCheck.quote, null)
+  assert.equal(emptyCheck.noListing?.priceSource, 'no_listings')
+  assert.equal(emptyCheck.noListing?.isNoListings, true)
+  assert.equal(
+    crowdProvider.getCachedLeagueItemsSync('S31赛季').emptyByKey['beast:black-morrigan']?.status,
+    'no_listings'
+  )
+
+  // 3. 批量核价遇 0 挂单归入 noListings 且通过进度事件 lastNoListing 通知，不误归 errors
+  const progressEvents = []
+  service.onProgress((ev) => progressEvents.push(ev))
+  const batchEmpty = await service.batchCheckBeasts({
+    beastIds: ['Wild_Bristle_Matron'],
+    league: 'S31赛季',
+    force: true
+  })
+  assert.equal(batchEmpty.failedCount, 0)
+  assert.equal(batchEmpty.noListingCount, 1)
+  assert.equal(batchEmpty.noListings.Wild_Bristle_Matron?.priceSource, 'no_listings')
+  assert.ok(progressEvents.some((ev) => ev.lastNoListing?.id === 'Wild_Bristle_Matron'))
+
+  // 4. 再次点击单行核价（force: true）且市集出现挂单：恢复为 trade 并清掉无挂单缓存
+  tradeMode = 'ok'
+  const pricedCheck = await service.checkBeastPrice({ beastId: 'Black_Mórrigan', league: 'S31赛季', force: true })
+  assert.equal(pricedCheck.quote?.priceSource, 'trade')
+  assert.equal(pricedCheck.quote?.chaosValue, 175)
+  assert.equal(pricedCheck.noListing, null)
+  assert.equal(service._getFreshNoListingEntry('S31赛季', 'Black_Mórrigan'), null)
+  assert.equal(crowdProvider.getCachedLeagueItemsSync('S31赛季').emptyByKey['beast:black-morrigan'], undefined)
+
+  // 5. BeastMarketPanel.vue 源码契约：区分「无挂单」与「待核价」
+  const panelSrc = readFileSync(new URL('../src/domains/valuableBases/BeastMarketPanel.vue', import.meta.url), 'utf8')
+  assert.match(panelSrc, /无挂单 \{\{ noListingCount \}\}/)
+  assert.match(panelSrc, /value="no_listings"/)
+  assert.match(panelSrc, /if \(source === 'no_listings'\) return '无挂单'/)
+  assert.match(panelSrc, /applyNoListingToItem/)
+})
