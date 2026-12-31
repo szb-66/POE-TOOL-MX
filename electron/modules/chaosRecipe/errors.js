@@ -161,10 +161,11 @@ const HIDEOUT_LISTING_RESERVED_PATTERNS = [
 const HIDEOUT_LISTING_SOLD_PATTERNS = [
   /\b(?:item|listing)\s+(?:is\s+)?no\s+longer\s+(?:available|listed|exists?)\b/i,
   /\bno\s+longer\s+available(?:\s+for\s+purchase)?\b/i,
+  /\b(?:item|listing)\s+(?:is\s+)?(?:not\s+available|unavailable|not\s+found)\b/i,
   /\b(?:item|listing)\s+(?:has\s+)?already\s+(?:been\s+)?sold\b/i,
   /\blisting\s+(?:was\s+)?not\s+found\b/i,
   /\bcannot\s+be\s+(?:secured|purchased)\b/i,
-  /物品已售出|挂单已售出|已下架|挂单已失效|该物品不再可用/i
+  /(?:该)?(?:道具|物品|商品|挂单)(?:已)?(?:不可用|不再可用|已售出|已下架|已失效|不存在)|已下架/i
 ]
 
 const HIDEOUT_SELLER_OFFLINE_PATTERNS = [

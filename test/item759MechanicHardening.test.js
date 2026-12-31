@@ -53,11 +53,33 @@ const {
 const { ErrorDiagnosticsReporter } = await import('../electron/modules/telemetry/errorDiagnosticsReporter.js')
 
 const SCRIPTS_DIR = path.join(ROOT, 'src', 'assets', 'scripts')
-const PYTHON_EXE = process.env.POE_TEST_PYTHON || (
-  fs.existsSync(path.join(ROOT, '.runtime/python-runtime/python.exe'))
-    ? path.join(ROOT, '.runtime/python-runtime/python.exe')
-    : 'python'
-)
+
+function resolveTestPython() {
+  if (process.env.POE_TEST_PYTHON && fs.existsSync(process.env.POE_TEST_PYTHON)) {
+    return process.env.POE_TEST_PYTHON
+  }
+  const candidates = [
+    path.join(ROOT, '.runtime/python-runtime/python.exe'),
+    path.resolve(ROOT, '../.runtime/python-runtime/python.exe')
+  ]
+  for (const p of candidates) {
+    if (fs.existsSync(p)) return p
+  }
+  try {
+    const gitCommonDir = execFileSync('git', ['rev-parse', '--git-common-dir'], {
+      cwd: ROOT,
+      encoding: 'utf8'
+    }).trim()
+    const mainRoot = path.resolve(ROOT, gitCommonDir, '..')
+    const mainPy = path.join(mainRoot, '.runtime/python-runtime/python.exe')
+    if (fs.existsSync(mainPy)) return mainPy
+  } catch {
+    // ignore
+  }
+  return 'python'
+}
+
+const PYTHON_EXE = resolveTestPython()
 
 test.after(() => {
   fs.rmSync(MOCK_USER_DATA_DIR, { recursive: true, force: true })
@@ -499,4 +521,136 @@ test('Item 759 #6: 玩法洗词异常停机码复用现有低基数遥测通道�
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true })
   }
+})
+
+test('frame_expired 第 1 次重试保留紧凑 tracking ROI 抓取新鲜帧，仅第 2 次仍超期才退回全屏并保持连续 3 次超期安全停机', () => {
+  const out = runPy(`
+import json
+import threading
+import time
+import numpy as np
+import map_mechanic_roller as mmr
+
+bounds = {"left": 0, "top": 0, "right": 1920, "bottom": 1080, "width": 1920, "height": 1080}
+preset = {
+    "strategy": "chaos",
+    "targetGroups": [
+        {"name": "目标", "enabled": True, "matchMode": "all", "rules": [{"enabled": True, "keyword": "生成率提高", "operator": ">=", "value": 90}]}
+    ],
+    "blacklist": [],
+}
+
+def make_obs(affixes):
+    return {
+        "found": True,
+        "rarity": "rare",
+        "unidentified": False,
+        "corrupted": False,
+        "detectedLanguage": "zh-CN",
+        "titleLines": ["鲜活根须"],
+        "guardLines": ["由神圣动物守卫"],
+        "statusLines": [],
+        "affixLines": list(affixes),
+        "affixLineItems": [{"text": t, "region": {"x": 760, "y": 420 + i * 28, "width": 260, "height": 22}} for i, t in enumerate(affixes)],
+        "cardRegion": {"x": 720, "y": 320, "width": 420, "height": 200},
+        "titleRegion": {"x": 720, "y": 320, "width": 420, "height": 42},
+        "bodyRegion": {"x": 720, "y": 362, "width": 420, "height": 158},
+        "trayRegion": {"x": 700, "y": 518, "width": 460, "height": 80},
+        "currencies": [
+            {"key": "chaos", "name": "混沌石", "confidence": 0.96, "iconSize": 38, "center": {"x": 880, "y": 546}, "region": {"x": 861, "y": 527, "width": 38, "height": 38}},
+            {"key": "scouring", "name": "重铸石", "confidence": 0.95, "iconSize": 38, "center": {"x": 930, "y": 546}, "region": {"x": 911, "y": 527, "width": 38, "height": 38}},
+        ],
+        "currencyKeys": ["chaos", "scouring"],
+    }
+
+frame_full = np.full((1080, 1920, 3), 24, dtype=np.uint8)
+orig_analyze = mmr.analyze_mechanic_frame
+try:
+    # 场景 1：第 1 次点击触发 frame_expired 后，第 1 次重试必须保留紧凑 ROI（而非误清 tracked_card_region 退回全屏）并成功点击命中
+    capture_sizes_1 = []
+    exec_attempts_1 = {"n": 0}
+    clicked_ok_1 = {"done": False}
+
+    def fake_analyze_1(frame, **kwargs):
+        if clicked_ok_1["done"]:
+            return make_obs(["神圣动物生成率提高 96%"])
+        return make_obs(["物品稀有度提高 40%"])
+
+    class ExpireOnceExecutor:
+        def execute_step(self, req):
+            exec_attempts_1["n"] += 1
+            now = time.monotonic()
+            if exec_attempts_1["n"] == 1:
+                return mmr.ActionStepReceipt(seq=req.seq, state=mmr.STEP_STATE_NOT_DISPATCHED, error_code="frame_expired", error_message="首帧超时")
+            clicked_ok_1["done"] = True
+            return mmr.ActionStepReceipt(seq=req.seq, state=mmr.STEP_STATE_PARKED, pressed_at=now, released_at=now, parked_at=now)
+
+    def capturer_1(rect, grabber=None):
+        capture_sizes_1.append((int(rect["width"]), int(rect["height"])))
+        return frame_full[:rect["height"], :rect["width"]].copy()
+
+    mmr.analyze_mechanic_frame = fake_analyze_1
+    s1 = mmr.MapMechanicRollerSession(
+        {"preset": preset, "playSoundOnStop": False, "stopOnMouseMove": False, "afterClickDelayMs": 20, "inFlightRttGuardMs": 0, "matchSteadyVerifyMs": 0},
+        stop_event=threading.Event(),
+        engine=object(),
+        emit_fn=lambda ev, **kw: None,
+        foreground_reader=lambda: (True, "Path of Exile", "ok", "PathOfExile.exe", bounds),
+        poe2_checker=lambda: (False, ""),
+        cursor_getter=lambda: (400, 400),
+        cursor_setter=lambda x, y: True,
+        click_sender=lambda h, r: True,
+        frame_capturer=capturer_1,
+        step_executor=ExpireOnceExecutor(),
+    )
+    s1._wait_after_click = lambda **kw: (True, None, None)
+    s1._verify_target_still_present_before_click = lambda **kw: True
+    res1 = s1.run_roll()
+    assert res1["stopCode"] == "matched", res1
+    assert exec_attempts_1["n"] == 2, exec_attempts_1
+    # 第 1 帧全屏定位 (1920x1080)，第 2 帧（第 1 次 frame_expired 重试）必须保留紧凑 ROI（宽 < 1920 或高 < 1080）
+    assert len(capture_sizes_1) >= 2 and capture_sizes_1[0] == (1920, 1080), capture_sizes_1
+    assert capture_sizes_1[1][0] < 1920 and capture_sizes_1[1][1] < 1080, f"1st frame_expired retry should keep compact tracking ROI, got {capture_sizes_1}"
+
+    # 场景 2：连续 3 帧都触发 frame_expired 时，第 1 次重试保留紧凑 ROI、第 2 次重试清空 ROI 退回全屏兜底、第 3 次仍超期安全停机
+    capture_sizes_2 = []
+    exec_attempts_2 = {"n": 0}
+
+    class AlwaysExpireExecutor:
+        def execute_step(self, req):
+            exec_attempts_2["n"] += 1
+            return mmr.ActionStepReceipt(seq=req.seq, state=mmr.STEP_STATE_NOT_DISPATCHED, error_code="frame_expired", error_message="帧超时")
+
+    def capturer_2(rect, grabber=None):
+        capture_sizes_2.append((int(rect["width"]), int(rect["height"])))
+        return frame_full[:rect["height"], :rect["width"]].copy()
+
+    mmr.analyze_mechanic_frame = lambda frame, **kw: make_obs(["物品稀有度提高 40%"])
+    s2 = mmr.MapMechanicRollerSession(
+        {"preset": preset, "playSoundOnStop": False, "stopOnMouseMove": False, "afterClickDelayMs": 20, "inFlightRttGuardMs": 0, "matchSteadyVerifyMs": 0},
+        stop_event=threading.Event(),
+        engine=object(),
+        emit_fn=lambda ev, **kw: None,
+        foreground_reader=lambda: (True, "Path of Exile", "ok", "PathOfExile.exe", bounds),
+        poe2_checker=lambda: (False, ""),
+        cursor_getter=lambda: (400, 400),
+        cursor_setter=lambda x, y: True,
+        click_sender=lambda h, r: True,
+        frame_capturer=capturer_2,
+        step_executor=AlwaysExpireExecutor(),
+    )
+    s2._verify_target_still_present_before_click = lambda **kw: True
+    res2 = s2.run_roll()
+    assert res2["stopCode"] == "frame_expired", res2
+    assert exec_attempts_2["n"] == 3, exec_attempts_2
+    assert capture_sizes_2[0] == (1920, 1080), capture_sizes_2
+    assert capture_sizes_2[1][0] < 1920 and capture_sizes_2[1][1] < 1080, f"1st retry must use compact ROI: {capture_sizes_2}"
+    assert capture_sizes_2[2] == (1920, 1080), f"2nd retry must fallback to full window: {capture_sizes_2}"
+finally:
+    mmr.analyze_mechanic_frame = orig_analyze
+
+print(json.dumps({"ok": True, "cap1": capture_sizes_1, "cap2": capture_sizes_2}))
+`)
+  const parsed = JSON.parse(out.trim().split(/\r?\n/).at(-1))
+  assert.equal(parsed.ok, true)
 })

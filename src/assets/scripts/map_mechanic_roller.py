@@ -5773,10 +5773,13 @@ class MapMechanicRollerSession:
                             stop_code, stop_reason = click_code or "user_stopped", click_msg or "已停止"
                             break
                         if click_code == "frame_expired":
-                            # 尚未按下且帧因首帧冷定位等原因超过硬截止：允许有限次（<=2）丢弃旧帧重新采集新鲜帧重试
+                            # 尚未按下且帧因 OCR/重扫或瞬时抖动超过硬截止：允许有限次（<=2）丢弃旧帧重新采集新鲜帧重试。
+                            # 第 1 次重试保留已知卡片 tracked_card_region，走紧凑 ROI 极速复采避免误退全屏放大耗时；
+                            # 仅第 2 次仍超期时才清空 tracked_card_region 退回全窗口兜底。
                             frame_expired_retry_streak += 1
-                            tracked_card_region = None
                             self._prefetched_roi_frame = None
+                            if frame_expired_retry_streak >= 2:
+                                tracked_card_region = None
                             if frame_expired_retry_streak <= 2:
                                 continue
                             stop_code, stop_reason = click_code, click_msg or "连续多帧超过有效期限，已安全停止"

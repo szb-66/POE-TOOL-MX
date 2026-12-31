@@ -65,6 +65,18 @@ test('PoeCnTradeClient.travelToHideout：精确翻译 HTTP 400/404 预期业务�
       payload: { error: { code: 2, message: 'Hideout is full' } },
       expectedCode: CHAOS_ERROR_CODES.HIDEOUT_TRAVEL_PRECONDITION,
       messageRe: /目标区域已满/
+    },
+    {
+      status: 404,
+      payload: { error: { code: 1, message: 'Resource not found; 道具不可用' } },
+      expectedCode: CHAOS_ERROR_CODES.LISTING_UNAVAILABLE,
+      messageRe: /已售出或已下架/
+    },
+    {
+      status: 404,
+      payload: { error: { code: 1, message: 'Resource not found; Item not available' } },
+      expectedCode: CHAOS_ERROR_CODES.LISTING_UNAVAILABLE,
+      messageRe: /已售出或已下架/
     }
   ]
 
@@ -90,10 +102,11 @@ test('PoeCnTradeClient.travelToHideout：精确翻译 HTTP 400/404 预期业务�
     )
   }
 
-  // 普通未识别 HTTP 400（例如令牌过期、未知参数）与 HTTP 500 必须保持 API_INCOMPATIBLE，绝不误吞
+  // 普通未识别 HTTP 400/404（例如令牌过期、未知参数、裸 404）与 HTTP 500 必须保持 API_INCOMPATIBLE，绝不误吞
   const passthroughCases = [
     { status: 400, payload: { error: { code: 2, message: 'Invalid query; Token has expired' } } },
     { status: 400, payload: { error: { code: 2, message: 'Invalid query; Unknown parameter foo' } } },
+    { status: 404, payload: { error: { code: 1, message: 'Not Found' } } },
     { status: 500, payload: { error: { code: 0, message: SAMPLE_NOT_IN_LEAGUE_MSG } } },
     { status: 502, payload: { error: { code: 0, message: 'Bad Gateway' } } }
   ]
@@ -322,6 +335,83 @@ test('PriceCheckService & ChallengeMarketQueryService：全仓藏身处入口对
   assert.equal(chServer500.ok, false)
   assert.equal(chServer500.code, CHAOS_ERROR_CODES.API_INCOMPATIBLE)
   assert.equal(chFetchCalls, 0)
+
+  // 3) 国服 HTTP 404「Resource not found; 道具不可用」：三处藏身处入口均归类为 LISTING_UNAVAILABLE + 友好提示 + 零无效刷新重试
+  const CN_SERVER = { id: 'cn', label: '国服', origin: 'https://poe.game.qq.com', language: 'zh' }
+  let cnFetchCalls = 0
+  const cnClient = new PoeCnTradeClient({
+    server: CN_SERVER,
+    session: {
+      async fetch(url) {
+        if (String(url).includes('/api/trade/fetch/')) {
+          cnFetchCalls += 1
+          return makeJsonResponse({ result: [] }, 200)
+        }
+        return makeJsonResponse({ error: { code: 1, message: 'Resource not found; 道具不可用' } }, 404)
+      }
+    }
+  })
+
+  const cnChallengeService = new ChallengeMarketQueryService({
+    server: CN_SERVER,
+    tradeClient: cnClient,
+    auth: { getStatus: () => ({ authenticated: true, league: 'S28', accountName: 'ExileCN' }) }
+  })
+  const cnChallengeRes = await cnChallengeService.teleportToHideout({
+    hideoutToken: 'tok_cn_404',
+    queryId: 'q_cn',
+    listingId: 'l_cn'
+  })
+  assert.equal(cnChallengeRes.ok, false)
+  assert.equal(cnChallengeRes.code, CHAOS_ERROR_CODES.LISTING_UNAVAILABLE)
+  assert.match(cnChallengeRes.message, /已售出或已下架/)
+  assert.equal(cnFetchCalls, 0)
+
+  const cnPcTelemetry = []
+  const cnPcDiags = []
+  const cnPcService = new PriceCheckService({
+    auth: { getStatus: () => ({ authenticated: true, accountName: 'ExileCN' }) },
+    client: cnClient,
+    catalog: { items: [], stats: [], currencyLabels: { chaos: '混沌石', divine: '神圣石' } },
+    catalogStatus: { provider: 'official', gameVersion: '3.30.0', counts: { stats: 0 } },
+    onTelemetryError: (code) => cnPcTelemetry.push(code),
+    errorDiagnostics: { recordRuntimeError: (payload) => cnPcDiags.push(payload) }
+  })
+  cnPcService.updateRuntime({ enabled: true, league: 'S28' })
+  cnPcService.latest = {
+    league: 'S28',
+    result: { queryId: 'q_cn' },
+    rawEntries: [{ id: 'l_cn', listing: { hideout_token: 'tok_cn_404' } }]
+  }
+  await assert.rejects(
+    () => cnPcService.travelToHideout({ listingId: 'l_cn', queryId: 'q_cn' }),
+    (error) => {
+      assert.equal(error.code, CHAOS_ERROR_CODES.LISTING_UNAVAILABLE)
+      assert.match(error.message, /已售出或已下架/)
+      cnPcService.recordFailure('ipc', error)
+      return true
+    }
+  )
+  assert.deepEqual(cnPcTelemetry, [])
+  assert.deepEqual(cnPcDiags, [])
+
+  const cnAdvisor = new TradeAdvisor({
+    server: CN_SERVER,
+    priceCheckService: { getStatus: () => ({ league: 'S28', dcRate: 150 }) },
+    auth: null,
+    tradeClient: cnClient,
+    retryDelaysMs: [0]
+  })
+  await assert.rejects(
+    () => cnAdvisor.travelToHideout({ hideoutToken: 'tok_cn_404', queryId: 'q_cn', listingId: 'l_cn' }),
+    (error) => {
+      assert.equal(error instanceof PobAdvisorError, true)
+      assert.equal(error.code, ADVISOR_ERROR_CODES.LISTING_UNAVAILABLE)
+      assert.match(error.message, /已售出或已下架/)
+      return true
+    }
+  )
+  assert.equal(cnFetchCalls, 0)
 })
 
 test('installIpcErrorDiagnostics：藏身处预期业务拒绝被遥测豁免，普通 HTTP 400/500 与真正 ENGINE_UNAVAILABLE 仍上报', async () => {
@@ -410,6 +500,13 @@ test('installIpcErrorDiagnostics：藏身处预期业务拒绝被遥测豁免，
         message: '需要先在游戏内登录并进入同赛季角色，才能直接前往卖家藏身处'
       }
     }
+    if (kind === 'listing_unavailable') {
+      return {
+        ok: false,
+        code: CHAOS_ERROR_CODES.LISTING_UNAVAILABLE,
+        message: '该挂单已售出或已下架，请重新搜索后选择其他挂单'
+      }
+    }
     return {
       ok: false,
       code: CHAOS_ERROR_CODES.API_INCOMPATIBLE,
@@ -421,6 +518,7 @@ test('installIpcErrorDiagnostics：藏身处预期业务拒绝被遥测豁免，
   await handlers.get('pob-advisor:travel-to-hideout')({}, 'listing_unavailable')
   await handlers.get('price-check-travel-to-hideout')({}, 'not_in_league')
   await handlers.get('challenges:teleport-hideout')({}, 'not_in_league')
+  await handlers.get('challenges:teleport-hideout')({}, 'listing_unavailable')
   assert.equal(recorded.length, 0, '三处藏身处入口的预期业务拒绝均应豁免运行期报错上报')
 
   await handlers.get('pob-advisor:travel-to-hideout')({}, 'generic_400')
