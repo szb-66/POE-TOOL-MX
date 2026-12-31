@@ -1387,7 +1387,19 @@ test('国服高价底材全链路：无本服价严格不混入总资产（pendi
     assert.equal(cnBaseQ.query.filters.misc_filters.filters.split.option, 'false')
     assert.equal(cnBaseQ.query.stats.find((g) => g.type === 'not')?.filters?.length, 6)
 
-    const crowdProvider = new CrowdsourcedPriceProvider({ realm: 'cn' })
+    const crowdProvider = new CrowdsourcedPriceProvider({
+      realm: 'cn',
+      fetchImpl: async () => ({
+        ok: true,
+        status: 200,
+        headers: { get: () => '' },
+        json: async () => ({
+          schemaVersion: 1,
+          generatedAt: '2026-12-30T10:00:00.000Z',
+          realms: { cn: { leagues: {} } }
+        })
+      })
+    })
     // 预先写入一条已有国服众包实价的高价底材（深渊腰带 ilvl 86）
     crowdProvider.mergeLocalObservation('S31赛季', {
       itemKey: 'base:stygian-vise:ilvl86',
