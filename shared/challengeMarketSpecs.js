@@ -483,6 +483,38 @@ export const CORRUPTED_CARD_STACK_SIZES = Object.freeze({
 })
 
 /**
+ * 当本地 L1 行情库缺失低价命运卡价格（如国服仅收录高价命运卡）时的高供给常见腐化奖励卡兜底优先序。
+ * 优先选择异界多图高频掉落、低价易买的腐化奖励卡，避免纯按整套张数最少盲选到冷门单图/剧情限定卡
+ * （如仅第三章图书馆掉落的「忍辱」或极少挂单的「王座」「意外收获」「萨博辛之智」）。
+ */
+export const CORRUPTED_CARD_COMMON_FALLBACK_ORDER = Object.freeze([
+  'the warden',
+  'the traitor',
+  'the gentleman',
+  'left to fate',
+  'the wolverine',
+  'the feast',
+  'the fletcher',
+  'the fox in the brambles',
+  'the mercenary',
+  'the explorer',
+  'the easy stroll',
+  'dialla\'s subjugation',
+  'the ruthless ceinture',
+  'the encroaching darkness',
+  'arrogance of the vaal',
+  'volatile power',
+  'the trial',
+  'the bones',
+  'the skeleton',
+  'vanity'
+])
+
+export const CORRUPTED_CARD_COMMON_FALLBACK_RANK = Object.freeze(
+  Object.fromEntries(CORRUPTED_CARD_COMMON_FALLBACK_ORDER.map((key, idx) => [key, idx]))
+)
+
+/**
  * #23 无双传奇（18 选 15）全部 18 张传奇图映射表（内置国服/国际服 4 处官方市集真实译名纠偏）。
  */
 export const CH23_UNIQUE_MAPS = Object.freeze([

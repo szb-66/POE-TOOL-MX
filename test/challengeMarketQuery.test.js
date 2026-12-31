@@ -10,6 +10,8 @@ import {
   CH20_UNIQUE_THREE_FOR_ONE_FALLBACKS,
   CH20_FIXED_UNIQUE_RECIPES,
   CH20_INFLUENCE_RECIPES,
+  CORRUPTED_CARD_STACK_SIZES,
+  CORRUPTED_CARD_COMMON_FALLBACK_ORDER,
   CH23_UNIQUE_MAPS,
   CH22_VISCERA_ITEMS,
   CH25_TAINTED_CURRENCIES,
@@ -1487,4 +1489,131 @@ test('双服官方交易目录静态交叉校验：全部策略与单品 100% �
   assert.equal(emittedCategories.has('weapon.two'), false, '绝不可发出非法分类 weapon.two')
 
   assert.deepEqual(errors, [], `双服官方交易目录静态交叉校验发现漂移项：\n${errors.join('\n')}`)
+})
+
+test('#19.2/#25.5 腐化命运卡：国服 L1 缺低价卡时采用高供给兜底序，L2 遇无货卡自动顺延补查并过滤', async () => {
+  // 1. 静态核对高供给常见腐化卡兜底表均在权威张数表与 3.30 腐化命运卡池及国服官方目录中
+  const srcCatalog = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, 'electron/modules/priceCheck/itemSourceCatalog.json'), 'utf8'))
+  const cnOfficial = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, 'electron/modules/priceCheck/catalog.json'), 'utf8'))
+  const cnOfficialCards = new Set((cnOfficial.items || []).filter((i) => i?.category === 'card').map((i) => i.baseType))
+  const corruptedByEn = new Map()
+  for (const item of srcCatalog.items || []) {
+    if (item?.kind === 'divination_card' && /corrupted|已腐化/i.test(`${item.rewardText || ''} ${item.rewardTextCn || ''}`)) {
+      corruptedByEn.set(String(item.en || '').toLowerCase(), item)
+    }
+  }
+  for (const key of CORRUPTED_CARD_COMMON_FALLBACK_ORDER) {
+    assert.ok(CORRUPTED_CARD_STACK_SIZES[key] > 0, `常见腐化卡 ${key} 必须具备权威整套张数`)
+    const meta = corruptedByEn.get(key)
+    assert.ok(meta, `常见腐化卡 ${key} 必须存在于 3.30 腐化奖励命运卡池`)
+    assert.ok(cnOfficialCards.has(meta.cn), `常见腐化卡 ${meta.cn} (${key}) 必须存在于国服官方 catalog.json`)
+  }
+
+  // 2. 模拟真实国服 L1 快照（仅有高价命运卡如 劣魔 912C、王座 50C 昂贵离群，无低价命运卡）
+  const cnHighOnlyCatalog = {
+    provider: 'cn-price-db',
+    chaosPerDivine: 300,
+    indexes: {
+      exactByName: {
+        '劣魔': { chaosValue: 912.75 },
+        'the fiend': { chaosValue: 912.75 },
+        '王座': { chaosValue: 50 } // 整套 100C > 40C，应归入昂贵桶垫底
+      },
+      uniques: {},
+      uniqueMaps: {},
+      maps: {},
+      gems: {}
+    }
+  }
+
+  // 前 2 张（典狱长、背叛者）模拟市集 0 挂单，后续 4 张有货且价格不同
+  const emptyTypes = new Set(['典狱长', '背叛者'])
+  const priceByType = {
+    '绅士之风': 1,     // 4张 -> 4C/套
+    '听天由命': 2,     // 4张 -> 8C/套
+    '金刚狼': 1.5,     // 4张 -> 6C/套
+    '盛宴': 1          // 5张 -> 5C/套
+  }
+  const searchedTypes = []
+  const queryIdToType = new Map()
+  const tradeClient = createMockTradeClient({
+    search({ query, seq }) {
+      const cardType = String(query?.query?.type || '')
+      searchedTypes.push(cardType)
+      if (emptyTypes.has(cardType)) {
+        return { id: `empty_${seq}`, total: 0, result: [] }
+      }
+      const id = `ok_${seq}`
+      queryIdToType.set(id, cardType)
+      return { id, total: 6, result: ['c1', 'c2', 'c3', 'c4', 'c5'] }
+    },
+    fetch({ queryId }) {
+      const cardType = queryIdToType.get(queryId)
+      const unit = priceByType[cardType] ?? 2
+      return {
+        result: [1, 2, 3, 4, 5].map((n) => makeListingEntry(`c${n}`, unit, 'chaos', { hideoutToken: `ht_${queryId}_${n}` }))
+      }
+    }
+  })
+
+  const cnService = new ChallengeMarketQueryService({
+    server: { id: 'cn', label: '国服', origin: 'https://poe.game.qq.com' },
+    tradeClient,
+    auth: { getStatus: () => ({ authenticated: true, league: 'S31赛季', accountName: '' }) },
+    cnPriceDbProvider: { getCachedCatalogSync: () => cnHighOnlyCatalog },
+    waitImpl: async () => {}
+  })
+
+  // L1 概览验证：前 4 位为高供给常见腐化卡，绝不再退化为 王座/意外收获/萨博辛之智/忍辱
+  const l1 = await cnService.getL1Overview({ strategyId: 'ch19_25_corrupted_card' })
+  assert.equal(l1.ok, true)
+  assert.deepEqual(
+    l1.items.slice(0, 4).map((c) => c.nameCn),
+    ['典狱长', '背叛者', '绅士之风', '听天由命']
+  )
+  assert.ok(!l1.items.slice(0, 10).some((c) => ['王座', '意外收获', '萨博辛之智', '忍辱', '劣魔'].includes(c.nameCn)))
+
+  // L2 实查验证：自动跳过 2 张无货卡并顺延补查到 4 张全部有货的卡，按实查整套价升序排列
+  const l2 = await cnService.runMarketQuery({ strategyId: 'ch19_25_corrupted_card', topK: 4 })
+  assert.equal(l2.ok, true)
+  assert.equal(l2.allEmpty, false)
+  assert.equal(l2.skippedEmptyCount, 2)
+  assert.equal(l2.probedCount, 6)
+  assert.deepEqual(searchedTypes, ['典狱长', '背叛者', '绅士之风', '听天由命', '金刚狼', '盛宴'])
+  assert.equal(l2.items.length, 4)
+  assert.deepEqual(
+    l2.items.map((c) => ({ name: c.nameCn, setChaos: c.setChaos, noListings: c.noListings })),
+    [
+      { name: '绅士之风', setChaos: 4, noListings: false },
+      { name: '盛宴', setChaos: 5, noListings: false },
+      { name: '金刚狼', setChaos: 6, noListings: false },
+      { name: '听天由命', setChaos: 8, noListings: false }
+    ]
+  )
+  assert.ok(l2.items.every((c) => c.verified === true && c.listings.length > 0 && c.listings[0].canTeleport))
+
+  // 3. 全部候选均无货时，必须在探测上限 (maxProbeCount = 8) 停止保护限流，并标注 verified/noListings
+  const allEmptyClient = createMockTradeClient({
+    search({ seq }) {
+      return { id: `none_${seq}`, total: 0, result: [] }
+    },
+    fetch() {
+      return { result: [] }
+    }
+  })
+  const emptyService = new ChallengeMarketQueryService({
+    server: { id: 'cn', label: '国服', origin: 'https://poe.game.qq.com' },
+    tradeClient: allEmptyClient,
+    auth: { getStatus: () => ({ authenticated: true, league: 'S31赛季', accountName: '' }) },
+    cnPriceDbProvider: { getCachedCatalogSync: () => cnHighOnlyCatalog },
+    waitImpl: async () => {}
+  })
+  const emptyRes = await emptyService.runMarketQuery({ strategyId: 'ch19_25_corrupted_card', topK: 4 })
+  assert.equal(emptyRes.ok, true)
+  assert.equal(emptyRes.allEmpty, true)
+  assert.equal(emptyRes.probedCount, 8)
+  assert.equal(emptyRes.skippedEmptyCount, 8)
+  assert.equal(allEmptyClient.searchCalls.length, 8)
+  assert.equal(emptyRes.items.length, 4)
+  assert.ok(emptyRes.items.every((c) => c.verified === true && c.noListings === true && c.setChaos === null))
 })

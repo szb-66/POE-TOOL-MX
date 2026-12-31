@@ -31,6 +31,7 @@ import {
   CH20_INFLUENCE_RECIPES,
   CH20_INFLUENCE_PITFALL_NOTE,
   CORRUPTED_CARD_STACK_SIZES,
+  CORRUPTED_CARD_COMMON_FALLBACK_RANK,
   CH23_UNIQUE_MAPS,
   CH25_TAINTED_CURRENCIES,
   CH28_LEAGUE_BOSSES,
@@ -122,12 +123,16 @@ function extractCorruptedDivCards(itemSourceCatalog) {
     const cn = String(item.cn || '').trim()
     if (!en && !cn) continue
     const knownStack = CORRUPTED_CARD_STACK_SIZES[en.toLowerCase()] || null
+    const commonRank = CORRUPTED_CARD_COMMON_FALLBACK_RANK[en.toLowerCase()]
+    const dropAreaCount = Array.isArray(item.dropAreas) ? item.dropAreas.length : 0
     cards.push({
       nameCn: cn || en,
       nameEn: en || cn,
       rewardText: String(item.rewardText || '').trim(),
       rewardTextCn: String(item.rewardTextCn || '').trim(),
-      knownStackSize: knownStack
+      knownStackSize: knownStack,
+      commonRank: Number.isFinite(commonRank) ? commonRank : Infinity,
+      dropAreaCount
     })
   }
   return cards
@@ -775,21 +780,39 @@ export class ChallengeMarketQueryService {
           l1SetChaos: setChaos,
           l1X15Chaos: setChaos != null ? roundChaos(setChaos * 15) : null,
           l1X50Chaos: setChaos != null ? roundChaos(setChaos * 50) : null,
+          _commonRank: card.commonRank,
+          _dropAreaCount: card.dropAreaCount,
           tradeUrl: buildDirectTradeUrl({ serverId, league, queryPayload: payload })
         }
       })
 
+      // 四桶优先级：
+      // 0: L1 明确廉价卡（整套 <= 40C，按整套价升序；国际服等全量行情下精确按价排序）
+      // 1: L1 缺价但属于高供给常见腐化卡兜底清单（国服等无低价命运卡 L1 时优先探测市集实际有货卡）
+      // 2: L1 缺价的其他腐化卡（按掉落区域广度降序、整套张数升序）
+      // 3: L1 明确昂贵卡（整套 > 40C，按整套价升序垫底，避免高价命运卡挤占前排）
+      const cardBucket = (c) => {
+        if (c.l1SetChaos != null && c.l1SetChaos <= 40) return 0
+        if (c.l1SetChaos == null && Number.isFinite(c._commonRank)) return 1
+        if (c.l1SetChaos == null) return 2
+        return 3
+      }
       scored.sort((a, b) => {
-        if (a.l1SetChaos != null && b.l1SetChaos != null) return a.l1SetChaos - b.l1SetChaos
-        if (a.l1SetChaos != null) return -1
-        if (b.l1SetChaos != null) return 1
+        const ba = cardBucket(a)
+        const bb = cardBucket(b)
+        if (ba !== bb) return ba - bb
+        if (ba === 0 || ba === 3) return a.l1SetChaos - b.l1SetChaos
+        if (ba === 1) return a._commonRank - b._commonRank
+        if ((b._dropAreaCount || 0) !== (a._dropAreaCount || 0)) {
+          return (b._dropAreaCount || 0) - (a._dropAreaCount || 0)
+        }
         return (a.stackSize ?? 99) - (b.stackSize ?? 99)
       })
 
       return {
         meta: strategyMeta,
         totalPoolCount: pool.length,
-        items: scored.slice(0, 20)
+        items: scored.slice(0, 20).map(({ _commonRank, _dropAreaCount, ...rest }) => rest)
       }
     }
 
@@ -2130,13 +2153,22 @@ export class ChallengeMarketQueryService {
   async _runCh1925CorruptedCard(ctx) {
     const { serverId, league, catalog, chaosPerDivine, accountName, topK, forceRefresh, resumeStats, signal, emitProgress, queryKey, lang } = ctx
     const l1 = this._buildStrategyL1('ch19_25_corrupted_card', { serverId, league, catalog, completedSet: new Set(), lang })
-    const verifyCount = Math.min(topK || 4, l1.items.length)
-    const targets = l1.items.slice(0, verifyCount)
-    const verified = []
+    const desiredCount = Math.min(topK || 4, l1.items.length)
+    // 遇到市集 0 挂单的冷门卡时自动向后顺延补查，最多探测 maxProbeCount 张以兼顾有货率与限流预算
+    const maxProbeCount = Math.min(Math.max(desiredCount * 2, 8), l1.items.length)
+    const available = []
+    const emptyVerified = []
+    let probedCount = 0
+
+    const buildCurrentItems = () => (
+      available.length > 0
+        ? available.slice(0, desiredCount)
+        : emptyVerified.slice(0, desiredCount)
+    )
 
     try {
-      for (let i = 0; i < targets.length; i += 1) {
-        const card = targets[i]
+      for (let i = 0; i < maxProbeCount && available.length < desiredCount; i += 1) {
+        const card = l1.items[i]
         const payload = buildTradeQueryPayload({
           serverId,
           spec: { typeCn: card.nameCn, typeEn: card.nameEn }
@@ -2147,17 +2179,30 @@ export class ChallengeMarketQueryService {
           quantity: 1,
           accountName
         })
+        const remainingNeeded = desiredCount - available.length
+        const plannedTotal = Math.min(maxProbeCount, i + remainingNeeded)
         if (!isCached) {
           emitProgress({
             stage: 'verifying_cards',
             current: i,
-            total: targets.length,
+            total: plannedTotal,
             message: this._formatProgressMessage(
               ctx,
-              `正在核验腐化命运卡：${card.nameCn} (${i + 1}/${targets.length})`,
-              `${card.nameCn} (${i + 1}/${targets.length})`
+              `正在核验腐化命运卡：${card.nameCn} (${i + 1}/${plannedTotal})`,
+              `${card.nameCn} (${i + 1}/${plannedTotal})`
             ),
-            ...(verified.length ? { partialResult: { items: [...verified], l1Items: l1.items } } : {})
+            ...(available.length || emptyVerified.length
+              ? {
+                  partialResult: {
+                    totalPoolCount: l1.totalPoolCount,
+                    items: buildCurrentItems(),
+                    skippedEmptyCount: emptyVerified.length,
+                    probedCount,
+                    allEmpty: available.length === 0,
+                    l1Items: l1.items
+                  }
+                }
+              : {})
           })
         }
         const summary = await this._executeSearchAndFetch(payload, {
@@ -2170,34 +2215,57 @@ export class ChallengeMarketQueryService {
           forceRefresh,
           resumeStats
         })
+        probedCount += 1
         const stack = card.stackSize || 1
-        const setChaos = summary.unitChaos != null ? roundChaos(summary.unitChaos * stack) : null
-        verified.push({
+        const hasListings = summary.unitChaos != null && Number(summary.sampleCount) > 0
+        const setChaos = hasListings ? roundChaos(summary.unitChaos * stack) : null
+        const entry = {
           ...card,
           ...summary,
+          verified: true,
+          noListings: !hasListings,
           setChaos,
           x15Chaos: setChaos != null ? roundChaos(setChaos * 15) : null,
           x50Chaos: setChaos != null ? roundChaos(setChaos * 50) : null
-        })
-        verified.sort((a, b) => (a.setChaos ?? Infinity) - (b.setChaos ?? Infinity))
+        }
+        if (hasListings) {
+          available.push(entry)
+          available.sort((a, b) => (a.setChaos ?? Infinity) - (b.setChaos ?? Infinity))
+        } else {
+          emptyVerified.push(entry)
+        }
+      }
+      const finalItems = buildCurrentItems()
+      const finalPayload = {
+        totalPoolCount: l1.totalPoolCount,
+        items: finalItems,
+        skippedEmptyCount: emptyVerified.length,
+        probedCount,
+        allEmpty: available.length === 0,
+        l1Items: l1.items
       }
       emitProgress({
         stage: 'done',
-        current: targets.length,
-        total: targets.length,
-        message: '腐化命运卡核验完成',
-        partialResult: { items: verified, l1Items: l1.items }
+        current: probedCount,
+        total: Math.max(probedCount, desiredCount),
+        message: available.length > 0 ? '腐化命运卡核验完成' : '已核验常见腐化命运卡（当前暂无在售挂单）',
+        partialResult: finalPayload
       })
       return {
         ok: true,
         strategyId: 'ch19_25_corrupted_card',
         kind: 'pick_cheapest_k',
-        totalPoolCount: l1.totalPoolCount,
-        items: verified,
-        l1Items: l1.items
+        ...finalPayload
       }
     } catch (error) {
-      return this._normalizeErrorResult(error, queryKey, { items: verified, l1Items: l1.items })
+      return this._normalizeErrorResult(error, queryKey, {
+        totalPoolCount: l1.totalPoolCount,
+        items: buildCurrentItems(),
+        skippedEmptyCount: emptyVerified.length,
+        probedCount,
+        allEmpty: available.length === 0,
+        l1Items: l1.items
+      })
     }
   }
 
@@ -2333,6 +2401,8 @@ export class ChallengeMarketQueryService {
         verified.push({
           ...curr,
           ...summary,
+          verified: true,
+          noListings: !(summary.unitChaos != null && Number(summary.sampleCount) > 0),
           totalChaos: summary.unitChaos != null ? roundChaos(summary.unitChaos * 20) : null
         })
         verified.sort((a, b) => (a.totalChaos ?? Infinity) - (b.totalChaos ?? Infinity))
