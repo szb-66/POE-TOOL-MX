@@ -2795,3 +2795,115 @@ test('并发自动化锁与汉化预期前置条件（游戏运行中 / 旧补�
   assert.equal(captured[0].errorCode, 'LOCALIZATION_FAILED')
   assert.equal(captured[0].stage, 'ipc:localization:apply')
 })
+
+test('INVENTORY_GRID_INVALID 预期配置前置态双端遥测豁免，真实背包扫描故障保留上报', async (t) => {
+  const { BagRuntimeController } = await import('../electron/modules/bag/sessionController.js')
+
+  const tempRoot = await makeTempDir('poe-inv-grid-invalid-')
+  t.after(() => fs.rmSync(tempRoot, { recursive: true, force: true }))
+
+  // 1) 主进程与渲染端均豁免 INVENTORY_GRID_INVALID
+  for (const msg of [
+    '请先配置背包网格',
+    '无法定位原生 12×5 背包网格，请先打开游戏或在设置中自动定位背包网格'
+  ]) {
+    assert.equal(
+      shouldIgnoreRuntimeError({ errorCode: 'INVENTORY_GRID_INVALID', message: msg }),
+      true,
+      `主进程应豁免 INVENTORY_GRID_INVALID: ${msg}`
+    )
+    assert.equal(
+      extractRuntimeErrorPayload({ moduleKey: 'item_craft', errorCode: 'INVENTORY_GRID_INVALID', message: msg }),
+      null,
+      `渲染端应豁免 INVENTORY_GRID_INVALID: ${msg}`
+    )
+  }
+
+  // 2) ErrorDiagnosticsReporter.recordRuntimeError 静默忽略
+  const reporter = new ErrorDiagnosticsReporter({
+    userDataPath: path.join(tempRoot, 'ud'),
+    runtimeMode: 'packaged',
+    appVersion: '2.13.4',
+    getServerMode: () => 'cn'
+  })
+  t.after(() => reporter.stop())
+
+  const ignoredRes = await reporter.recordRuntimeError({
+    moduleKey: 'item_craft',
+    errorCode: 'INVENTORY_GRID_INVALID',
+    message: '请先配置背包网格',
+    stage: 'ipc:batch-crafting-scan-inventory'
+  })
+  assert.equal(ignoredRes.queued, false)
+  assert.equal(ignoredRes.reason, 'ignored')
+
+  // 3) 端到端 ipc:batch-crafting-scan-inventory（BagRuntimeController.startBatchInventoryScan）与浮士德前置拦截均 0 上报
+  const captured = []
+  const fakeReporter = {
+    async recordRuntimeError(payload) {
+      captured.push(payload)
+      return { queued: true }
+    }
+  }
+  const handlers = new Map()
+  const fakeIpcMain = {
+    handle(channel, fn) {
+      handlers.set(channel, fn)
+    }
+  }
+  installIpcErrorDiagnostics(fakeIpcMain, () => fakeReporter)
+
+  const bagController = new BagRuntimeController({
+    app: { isPackaged: false, getAppPath: () => tempRoot, getPath: () => tempRoot },
+    nativeImage: {},
+    screen: {}
+  })
+  bagController.bindDependencies({
+    window: {},
+    shared: { automationLock: new AutomationLock() }
+  })
+
+  fakeIpcMain.handle('batch-crafting-scan-inventory', async (_event, config = {}) => (
+    bagController.startBatchInventoryScan({}, {}, config)
+  ))
+  const scanRes = await handlers.get('batch-crafting-scan-inventory')({}, { inventory: {} })
+  assert.equal(scanRes.success, false)
+  assert.equal(scanRes.errorCode, 'INVENTORY_GRID_INVALID')
+  assert.equal(scanRes.error, '请先配置背包网格')
+  assert.equal(captured.length, 0, '未配置背包网格触发 batch-crafting-scan-inventory 不得上报遥测')
+
+  fakeIpcMain.handle('faustus:batch-listing:scan-inventory', async () => ({
+    success: false,
+    error: {
+      code: 'INVENTORY_GRID_INVALID',
+      message: '无法定位原生 12×5 背包网格，请先打开游戏或在设置中自动定位背包网格'
+    }
+  }))
+  const faustusRes = await handlers.get('faustus:batch-listing:scan-inventory')({})
+  assert.equal(faustusRes.success, false)
+  assert.equal(faustusRes.error.code, 'INVENTORY_GRID_INVALID')
+  assert.equal(captured.length, 0, '浮士德未定位背包网格前置提示不得上报遥测')
+
+  // 4) 反向守卫：真实背包扫描进程/输入故障绝不得被误吞
+  for (const code of ['SCAN_FAILED', 'SCAN_PROCESS_EXITED', 'SCAN_PROCESS_ERROR', 'POINTER_MOVE_FAILED']) {
+    assert.equal(
+      shouldIgnoreRuntimeError({ errorCode: code, message: '真实背包扫描故障' }),
+      false,
+      `主进程不得误吞真实故障码: ${code}`
+    )
+    assert.ok(
+      extractRuntimeErrorPayload({ moduleKey: 'item_craft', errorCode: code, message: '真实背包扫描故障' }),
+      `渲染端不得误吞真实故障码: ${code}`
+    )
+  }
+
+  fakeIpcMain.handle('batch-crafting-scan-inventory-real-fault', async () => ({
+    success: false,
+    error: '无法定位第 1 列第 1 行',
+    errorCode: 'POINTER_MOVE_FAILED'
+  }))
+  const faultRes = await handlers.get('batch-crafting-scan-inventory-real-fault')({})
+  assert.equal(faultRes.success, false)
+  assert.equal(captured.length, 1, '真实背包扫描故障仍须保留上报')
+  assert.equal(captured[0].errorCode, 'POINTER_MOVE_FAILED')
+})
