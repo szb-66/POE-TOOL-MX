@@ -158,6 +158,9 @@ async function startMainRuntime({ router }, onGenerationAssigned = null) {
   registerDisposer(electronApi.priceCheck.onNavigateMain?.((route) => {
     if (route && router) void router.push(route)
   }))
+  registerDisposer(electronApi.window.onNavigateMain?.((route) => {
+    if (route && router) void router.push(route)
+  }))
 
   const syncGameWindowState = async ({ force = false, silent = false } = {}) => {
     try {

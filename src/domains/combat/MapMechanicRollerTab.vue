@@ -59,7 +59,18 @@
           show-icon
           closable
           @close="store.clearAffixPatchHint()"
-        />
+        >
+          <template v-if="showAffixPatchLocalizationHint" #default>
+            <div class="builtin-localization-hint">
+              <span>{{ BUILTIN_LOCALIZATION_HINT_TEXT }}</span>
+              <button
+                type="button"
+                class="builtin-localization-link"
+                @click="router.push('/localization')"
+              >{{ BUILTIN_LOCALIZATION_LINK_LABEL }}</button>
+            </div>
+          </template>
+        </el-alert>
       </div>
 
       <details class="roller-help">
@@ -904,6 +915,7 @@
 
 <script setup>
 import { computed, onActivated, onMounted, ref, watch } from 'vue'
+import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { ArrowRight, CopyDocument, Delete, Plus, QuestionFilled } from '@element-plus/icons-vue'
 import PresetBar from '@/components/common/PresetBar.vue'
@@ -930,6 +942,11 @@ import {
   searchMechanicAffixSuggestions
 } from '@/utils/mapMechanicAffixSuggestions'
 import { useGameLanguage } from '@/utils/gameLanguageState'
+import {
+  BUILTIN_LOCALIZATION_HINT_TEXT,
+  BUILTIN_LOCALIZATION_LINK_LABEL,
+  shouldShowBuiltinLocalizationHint
+} from '../../../shared/localizationCompatibilityHint.js'
 import { electronApi } from '@/api/electron'
 import { runWithConfigurationGuide } from '@/domains/configurationGuide/configurationGuideStore.js'
 import {
@@ -954,9 +971,20 @@ const RECOMMENDED_DISABLED_GAME_SETTINGS = Object.freeze([
 
 const togglingEnabled = ref(false)
 
+const router = useRouter()
 const settingsStore = useSettingsStore()
 const store = useMapMechanicRollerStore()
-const { effectiveGameLanguage, effectiveGameLanguageLabel } = useGameLanguage()
+const { serverId, localizationStatus, effectiveGameLanguage, effectiveGameLanguageLabel } = useGameLanguage()
+
+const showAffixPatchLocalizationHint = computed(() => (
+  Boolean(store.affixPatchHint?.message)
+  && shouldShowBuiltinLocalizationHint({
+    serverId: serverId.value,
+    localizationStatus: localizationStatus.value,
+    errorCode: store.affixPatchHint?.code || '',
+    hasAffixPatchHint: true
+  })
+))
 
 const shortcuts = computed(() => settingsStore.globalShortcuts)
 const emergencyShortcut = computed(() => settingsStore.globalShortcuts.end || 'Alt+3')
@@ -2130,5 +2158,34 @@ async function copyAffixLine(line) {
   font-size: 11px;
   color: var(--brand-color, var(--el-color-primary));
   opacity: 0.88;
+}
+
+.builtin-localization-hint {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 6px;
+  margin-top: 2px;
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.builtin-localization-link {
+  padding: 0;
+  margin: 0;
+  border: 0;
+  background: transparent;
+  color: var(--brand-color, var(--el-color-primary));
+  font-size: inherit;
+  font-weight: 500;
+  line-height: inherit;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+
+  &:hover {
+    opacity: 0.85;
+  }
 }
 </style>

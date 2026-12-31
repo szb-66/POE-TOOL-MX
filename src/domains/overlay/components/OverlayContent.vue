@@ -56,6 +56,8 @@
     <div class="craft-body">
       <OverlayFailureBanner
         :stop-reason="stopReason"
+        :stop-error-code="stopErrorCode"
+        :show-builtin-localization-hint="showBuiltinLocalizationHint"
         :failure-detail="failureDetail"
         :is-stopped="isStopped"
         :is-restarting="isRestarting"
@@ -67,6 +69,7 @@
         @retry="$emit('retry')"
         @resume-batch="$emit('resume-batch')"
         @rescan="$emit('rescan')"
+        @open-localization="$emit('open-localization')"
         @close="$emit('close')"
       />
 
@@ -244,13 +247,15 @@ const props = defineProps({
   canRelocate: { type: Boolean, default: false },
   failureDetail: { type: Object, default: null },
   stopReason: { type: String, default: '' },
+  stopErrorCode: { type: String, default: '' },
+  showBuiltinLocalizationHint: { type: Boolean, default: false },
   allowDrag: { type: Boolean, default: false },
   mapStats: { type: Object, default: null },
   batchProgress: { type: Object, default: null },
   emergencyStopShortcut: { type: String, default: 'Alt+3' }
 })
 
-defineEmits(['confirm', 'restart', 'retry', 'resume-batch', 'rescan', 'relocate', 'toggle-operation-log', 'close'])
+defineEmits(['confirm', 'restart', 'retry', 'resume-batch', 'rescan', 'relocate', 'open-localization', 'toggle-operation-log', 'close'])
 
 const drag = createOverlayDrag((message) => electronApi.window.moveOverlay(message))
 

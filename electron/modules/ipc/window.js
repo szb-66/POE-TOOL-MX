@@ -90,6 +90,40 @@ export function registerWindowHandlers(window, { windowActivation, windowClose, 
     return { success: true }
   })
 
+  const OVERLAY_MAIN_ROUTE_MAP = Object.freeze({
+    localization: { path: '/localization' }
+  })
+
+  ipcMain.handle('window-overlay-open-main-route', async (event, payload) => {
+    const overlay = getOverlayWindow()
+    if (!overlay || overlay.isDestroyed() || event.sender !== overlay.webContents) {
+      return { success: false, error: { code: 'OVERLAY_SENDER_REJECTED', message: '仅制作浮窗可请求跳转主窗口' } }
+    }
+    const rawTarget = typeof payload === 'string'
+      ? payload.trim()
+      : String(payload?.target || '').trim()
+    const route = OVERLAY_MAIN_ROUTE_MAP[rawTarget]
+    if (!route) {
+      return { success: false, error: { code: 'INVALID_ROUTE', message: '目标页面无效' } }
+    }
+    if (rawTarget === 'localization' && server?.id && server.id !== 'international') {
+      return { success: false, error: { code: 'SERVER_FEATURE_UNAVAILABLE', message: '游戏汉化仅适用于国际服客户端' } }
+    }
+    const mainWindow = getMainWindow()
+    if (!mainWindow || mainWindow.isDestroyed()) {
+      return { success: false, error: { code: 'MAIN_UNAVAILABLE', message: '主窗口不可用' } }
+    }
+    const activation = await windowActivation?.activateMain?.({ source: 'crafting-overlay-route-link' })
+    if (activation && activation.success === false) {
+      return { success: false, error: { code: activation.code || 'ACTIVATION_UNAVAILABLE', message: '无法恢复主窗口' } }
+    }
+    if (!mainWindow.isDestroyed() && !mainWindow.webContents.isDestroyed()) {
+      mainWindow.webContents.send('window:navigate-main', route)
+    }
+    closeOverlayWindow()
+    return { success: true }
+  })
+
   ipcMain.handle('window-toggle-always-on-top', () => {
     const mainWindow = getMainWindow()
     if (mainWindow && !mainWindow.isDestroyed()) {

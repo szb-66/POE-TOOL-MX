@@ -884,6 +884,8 @@ const mockApi = {
     resolveCloseChoice: (input) => Promise.resolve({ success: true, ...input }),
     cancelCloseChoice: () => Promise.resolve({ success: true }),
     onCloseChoiceRequested: () => () => {},
+    openOverlayMainRoute: () => Promise.resolve({ success: false, error: { code: 'ELECTRON_REQUIRED', message: '仅 Electron 客户端支持切换主窗口' } }),
+    onNavigateMain: () => () => {},
     toggleAlwaysOnTop: () => Promise.resolve(false),
     isAlwaysOnTop: () => Promise.resolve(false),
     getState: () => Promise.resolve({ isMaximized: false, isFullScreen: false }),
@@ -1509,6 +1511,10 @@ export const electronApi = isElectron ? {
     closeOverlay: () => window.electronAPI.closeOverlayWindow(),
     armOverlayOutsideClickClose: () => window.electronAPI.armOverlayOutsideClickClose?.(),
     disarmOverlayOutsideClickClose: () => window.electronAPI.disarmOverlayOutsideClickClose?.(),
+    openOverlayMainRoute: (target) => window.electronAPI.openOverlayMainRoute?.(
+      typeof target === 'string' ? target : craftingIpcPayload(target)
+    ) || Promise.resolve({ success: false, error: { code: 'ELECTRON_REQUIRED', message: '仅 Electron 客户端支持切换主窗口' } }),
+    onNavigateMain: (callback) => window.electronAPI.onWindowNavigateMain?.(callback) || (() => {}),
     toggleAlwaysOnTop: () => window.electronAPI.toggleAlwaysOnTop(),
     isAlwaysOnTop: () => window.electronAPI.isAlwaysOnTop(),
     getState: () => window.electronAPI.getWindowState?.() || Promise.resolve({ isMaximized: false, isFullScreen: false }),

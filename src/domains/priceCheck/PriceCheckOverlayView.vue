@@ -175,7 +175,18 @@
 
       <div v-if="affixPatchHintText" class="affix-patch-hint" role="note" aria-live="polite">
         <span class="affix-patch-hint-badge">补丁提示</span>
-        <span class="affix-patch-hint-text">{{ affixPatchHintText }}</span>
+        <div class="affix-patch-hint-body">
+          <span class="affix-patch-hint-text">{{ affixPatchHintText }}</span>
+          <div v-if="showTopPatchHintLocalizationTip" class="builtin-localization-hint builtin-localization-hint--inline">
+            <span>{{ BUILTIN_LOCALIZATION_HINT_TEXT }}</span>
+            <button
+              type="button"
+              class="builtin-localization-link"
+              :disabled="props.previewMode || errorActionPending"
+              @click="openGameLocalization"
+            >{{ BUILTIN_LOCALIZATION_LINK_LABEL }}</button>
+          </div>
+        </div>
       </div>
 
       <section v-if="state.status === 'identity-required'" class="panel identity-resolver">
@@ -452,6 +463,15 @@
         <div class="error-state-head">
           <span class="error-state-dot" aria-hidden="true" />
           <div class="error-state-text">{{ stateErrorText }}</div>
+        </div>
+        <div v-if="showErrorCardLocalizationHint" class="builtin-localization-hint" role="note">
+          <span>{{ BUILTIN_LOCALIZATION_HINT_TEXT }}</span>
+          <button
+            type="button"
+            class="builtin-localization-link"
+            :disabled="props.previewMode || errorActionPending"
+            @click="openGameLocalization"
+          >{{ BUILTIN_LOCALIZATION_LINK_LABEL }}</button>
         </div>
         <div v-if="errorGuide.primaryAction || errorGuide.secondaryAction" class="error-recovery-actions">
           <button
@@ -767,6 +787,7 @@ import { serverStorage } from '../../../shared/serverStorage.js'
 import { SOURCE_WING_AUTO_EXPAND_STORAGE_KEY } from '../../../shared/itemSource.js'
 import { formatAnalysisRulesTag, normalizeAnalysisRulesInfo } from './priceCheckErrorReport.js'
 import { buildPriceCheckErrorGuide, formatPriceCheckRateLimit } from './priceCheckErrorGuide.js'
+import { BUILTIN_LOCALIZATION_HINT_TEXT, BUILTIN_LOCALIZATION_LINK_LABEL, shouldShowBuiltinLocalizationHint } from '../../../shared/localizationCompatibilityHint.js'
 import { clearSelectionForStats, formatPropertyTooltip, formatStatTooltip, priceCheckHabitUi, restoreAutoSelectionForStats } from './priceCheckAutoSelectionUi.js'
 import { createDistributionLoadController, shouldShowManualDistributionLoad } from './priceCheckDistributionUi.js'
 import { resolvePriceCurrencyDefaultLabel, resolvePriceDisplay } from './priceCurrencyIcons.js'
@@ -1593,6 +1614,24 @@ const errorGuide = computed(() => {
 const stateErrorText = computed(() => state.value?.error?.code === 'RATE_LIMITED'
   ? formatRateLimit(state.value.error)
   : (errorGuide.value.message || state.value?.error?.message || ''))
+const showErrorCardLocalizationHint = computed(() => (
+  state.value?.status === 'error' && shouldShowBuiltinLocalizationHint({
+    serverId: currentServer.id,
+    ownLocalizationApplied: state.value?.ownLocalizationApplied === true,
+    failureReason: errorGuide.value.reason,
+    errorCode: state.value?.error?.code || '',
+    hasAffixPatchHint: Boolean(affixPatchHintText.value)
+  })
+))
+const showTopPatchHintLocalizationTip = computed(() => (
+  Boolean(affixPatchHintText.value)
+  && !showErrorCardLocalizationHint.value
+  && shouldShowBuiltinLocalizationHint({
+    serverId: currentServer.id,
+    ownLocalizationApplied: state.value?.ownLocalizationApplied === true,
+    hasAffixPatchHint: true
+  })
+))
 const isSubtleReportButton = computed(() => (
   state.value?.status === 'error' && errorGuide.value.preferReport === false
 ))
@@ -1639,6 +1678,22 @@ const overlayRulesText = computed(() => {
   return info ? formatAnalysisRulesTag(info) : ''
 })
 const rateLimitText = computed(() => formatRateLimit(state.value?.rateLimit))
+
+async function openGameLocalization() {
+  if (props.previewMode || errorActionPending.value) return
+  actionError.value = ''
+  errorActionPending.value = true
+  try {
+    const result = await electronApi.priceCheck.openMainRoute('localization')
+    if (result && !result.success) {
+      actionError.value = result?.error?.message || '无法切回主窗口'
+    }
+  } catch (error) {
+    actionError.value = error?.message || '操作失败，请重试'
+  } finally {
+    errorActionPending.value = false
+  }
+}
 
 async function runErrorGuideAction(action) {
   if (!action || errorActionPending.value) return
@@ -2788,7 +2843,13 @@ button:disabled { opacity: .45; cursor: default; }
 .rate-limit-warning { margin: 0 4px; }
 .affix-patch-hint { display: flex; align-items: flex-start; gap: 7px; padding: 7px 9px; border: 1px solid color-mix(in srgb, var(--warning-color) 48%, var(--border-base)); border-radius: var(--overlay-radius-sm); background: color-mix(in srgb, var(--warning-color) 11%, var(--surface-1)); color: var(--text-primary); font-size: var(--overlay-font-size-xs); line-height: 1.5; }
 .affix-patch-hint-badge { flex: 0 0 auto; padding: 1px 6px; border-radius: 3px; border: 1px solid color-mix(in srgb, var(--warning-color) 55%, var(--border-base)); background: color-mix(in srgb, var(--warning-color) 18%, var(--surface-2)); color: var(--warning-color); font-size: var(--overlay-font-size-2xs); font-weight: 700; line-height: 1.4; }
+.affix-patch-hint-body { min-width: 0; flex: 1; display: flex; flex-direction: column; gap: 3px; }
 .affix-patch-hint-text { min-width: 0; flex: 1; color: var(--text-primary); overflow-wrap: anywhere; }
+.builtin-localization-hint { display: inline-flex; flex-wrap: wrap; align-items: baseline; justify-content: center; gap: 4px 6px; color: var(--text-secondary); font-size: var(--overlay-font-size-2xs); line-height: 1.45; text-align: left; }
+.builtin-localization-hint--inline { justify-content: flex-start; }
+.builtin-localization-link { display: inline; padding: 0; margin: 0; min-height: auto; border: 0; background: transparent; color: color-mix(in srgb, var(--brand-color) 76%, var(--text-primary)); font-size: inherit; font-weight: 500; line-height: inherit; text-decoration: underline; text-underline-offset: 2px; cursor: pointer; }
+.builtin-localization-link:hover:not(:disabled) { color: var(--brand-color); background: transparent; border-color: transparent; }
+.builtin-localization-link:disabled { opacity: 0.6; cursor: default; }
 .result-heading { display: flex; justify-content: center; align-items: baseline; gap: 8px; padding: 5px; font-size: var(--overlay-font-size-lg); }
 .listing-head, .listing { display: grid; grid-template-columns: minmax(0, 1.4fr) minmax(0, .58fr) minmax(0, 1.05fr) minmax(0, .83fr) minmax(0, 1.38fr) minmax(0, 1.13fr); gap: 4px; align-items: center; padding: 5px; }
 .listing-head { color: var(--text-secondary); background: var(--app-bg); font-weight: 700; font-size: var(--overlay-font-size-xs); }

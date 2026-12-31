@@ -92,7 +92,18 @@
           <el-button plain :loading="store.loading" @click="retryCatalog">重试官方目录</el-button>
         </div>
         <div v-if="store.error" class="price-check-error configuration-correction-alert">
-          <el-alert :title="store.error" type="error" :closable="false" show-icon />
+          <el-alert :title="store.error" type="error" :closable="false" show-icon>
+            <template v-if="showPriceCheckLocalizationHint" #default>
+              <div class="builtin-localization-hint">
+                <span>{{ BUILTIN_LOCALIZATION_HINT_TEXT }}</span>
+                <button
+                  type="button"
+                  class="builtin-localization-link"
+                  @click="router.push('/localization')"
+                >{{ BUILTIN_LOCALIZATION_LINK_LABEL }}</button>
+              </div>
+            </template>
+          </el-alert>
           <el-button v-if="priceCorrectionIssue" type="warning" plain @click="openPriceCorrection">
             重新配置
           </el-button>
@@ -236,10 +247,17 @@ import AnalysisRulesStatusCard from '@/components/common/AnalysisRulesStatusCard
 import KeyCaptureInput from '@/components/common/KeyCaptureInput.vue'
 import { currentServer } from '../../utils/serverContext.js'
 import { computed, onMounted, ref } from 'vue'
+import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { QuestionFilled } from '@element-plus/icons-vue'
 import { resolveDisplayDcRate } from '../../utils/priceCheckSettings.js'
 import { OVERLAY_FONT_SCALE_PRESETS } from '../../../shared/overlayFontScale.js'
+import {
+  BUILTIN_LOCALIZATION_HINT_TEXT,
+  BUILTIN_LOCALIZATION_LINK_LABEL,
+  shouldShowBuiltinLocalizationHint
+} from '../../../shared/localizationCompatibilityHint.js'
+import { useGameLanguage } from '@/utils/gameLanguageState'
 import { CRAFTING_TOPICS, moduleHelpTopicsById } from '@/domains/help/helpContent.js'
 import { usePriceCheckStore } from '@/stores/priceCheck'
 import { usePoeAccountStore } from '@/stores/poeAccount'
@@ -253,11 +271,21 @@ import { openConfigurationCorrectionGuide } from '@/domains/configurationGuide/c
 const CRAFTING_PRICE_CHECK_TOPIC = CRAFTING_TOPICS.find(topic => topic.id === 'crafting-price-check')
 const helpTopics = [...moduleHelpTopicsById('price-check'), CRAFTING_PRICE_CHECK_TOPIC].filter(Boolean)
 
+const router = useRouter()
 const store = usePriceCheckStore()
 const account = usePoeAccountStore()
 const appSettings = useSettingsStore()
+const { localizationStatus } = useGameLanguage()
 const errorLogVisible = ref(false)
 const statusReadError = ref('')
+
+const showPriceCheckLocalizationHint = computed(() => shouldShowBuiltinLocalizationHint({
+  serverId: currentServer.id,
+  localizationStatus: localizationStatus.value,
+  failureReason: store.overlayState?.failureReason || '',
+  errorCode: store.failure?.failureCode || store.failure?.code || store.overlayState?.error?.code || '',
+  hasAffixPatchHint: Boolean(store.overlayState?.affixPatchHint?.message || store.overlayState?.model?.affixPatchHint?.message)
+}))
 
 const authText = computed(() => account.status.authenticated ? account.status.accountName : '未登录')
 const leagueText = computed(() => account.leagues.find(item => item.id === account.settings.league)?.name || account.settings.league || '未设置')
@@ -445,6 +473,9 @@ onMounted(() => {
 .analysis-rules-strip { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--el-border-color-lighter, var(--border-base)); }
 .configuration-correction-alert { margin-top: 12px; display: flex; align-items: center; gap: 10px; }
 .configuration-correction-alert :deep(.el-alert) { min-width: 0; flex: 1; }
+.builtin-localization-hint { display: inline-flex; flex-wrap: wrap; align-items: baseline; gap: 4px 6px; margin-top: 2px; color: var(--el-text-color-secondary); font-size: 12px; line-height: 1.5; }
+.builtin-localization-link { padding: 0; margin: 0; border: 0; background: transparent; color: var(--el-color-primary); font-size: inherit; font-weight: 500; line-height: inherit; text-decoration: underline; text-underline-offset: 2px; cursor: pointer; }
+.builtin-localization-link:hover { opacity: 0.85; }
 .price-check-content .el-form .el-select { width: 280px; }
 .price-check-content .el-form :deep(.el-form-item:last-child) { margin-bottom: 0; }
 .label-with-help { display: inline-flex; align-items: center; gap: 5px; }

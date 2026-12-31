@@ -30,6 +30,7 @@ import { isClipboardCaptureSentinel, recoverGbkSignedCharMojibake } from './clip
 import { isIrreversibleClipboardMojibake } from '../../../shared/gbkMojibake.js'
 import { createRuntimeErrorFeedbackCounter } from '../../../shared/errorFeedbackPolicy.js'
 import { classifyPriceCheckFailure } from '../../../shared/priceCheckFailure.js'
+import { isOwnBuiltinLocalizationApplied } from '../../../shared/localizationCompatibilityHint.js'
 import { unwrapPoeRichTextTags } from '../../../shared/itemNameDecoration.js'
 import { sanitizeForegroundDiagnostic } from '../../../shared/foregroundDiagnostic.js'
 import { syncModelHabitMetadata } from './autoSelect.js'
@@ -1984,6 +1985,18 @@ export class PriceCheckService {
     return this.emitHabitsChanged(snapshot)
   }
 
+  isOwnLocalizationApplied() {
+    if (this.client?.server?.id !== 'international') return false
+    try {
+      const status = typeof this.localizationStatusProvider === 'function'
+        ? this.localizationStatusProvider()
+        : this.localizationStatusProvider
+      return isOwnBuiltinLocalizationApplied(status)
+    } catch {
+      return false
+    }
+  }
+
   overlaySnapshot(snapshot = {}) {
     const { rawEntries: _ignoredRawEntries, ...rest } = snapshot || {}
     const rules = this.analysisRules?.getVersionSummary?.()
@@ -2044,6 +2057,7 @@ export class PriceCheckService {
       ...sourceMeta,
       ...errorMeta,
       ...progressMeta,
+      ownLocalizationApplied: this.isOwnLocalizationApplied(),
       shortcut: this.runtime.shortcut,
       ...(rules ? { rules } : {})
     }

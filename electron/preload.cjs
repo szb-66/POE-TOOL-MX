@@ -283,6 +283,15 @@ contextBridge.exposeInMainWorld('electronAPI', {
   closeOverlayWindow: () => ipcRenderer.invoke('close-overlay-window'),
   armOverlayOutsideClickClose: () => ipcRenderer.invoke('arm-overlay-outside-click-close'),
   disarmOverlayOutsideClickClose: () => ipcRenderer.invoke('disarm-overlay-outside-click-close'),
+  openOverlayMainRoute: (target) => ipcRenderer.invoke(
+    'window-overlay-open-main-route',
+    typeof target === 'string' ? target : (target && typeof target === 'object' ? { ...target } : '')
+  ),
+  onWindowNavigateMain: (callback) => {
+    const listener = (_event, route) => callback(route)
+    ipcRenderer.on('window:navigate-main', listener)
+    return () => ipcRenderer.removeListener('window:navigate-main', listener)
+  },
   toggleAlwaysOnTop: () => ipcRenderer.invoke('window-toggle-always-on-top'),
   isAlwaysOnTop: () => ipcRenderer.invoke('window-is-always-on-top'),
   getWindowState: () => ipcRenderer.invoke('window-get-state'),

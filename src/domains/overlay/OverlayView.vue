@@ -14,6 +14,8 @@
       :can-rescan="canRescan"
       :can-relocate="canRelocate"
       :stop-reason="stopReason"
+      :stop-error-code="stopErrorCode"
+      :show-builtin-localization-hint="showBuiltinLocalizationHint"
       :failure-detail="failureDetail"
       :allow-drag="true"
       :map-stats="mapStats"
@@ -25,6 +27,7 @@
       @resume-batch="handleBatchResume"
       @rescan="handleBatchRescan"
       @relocate="handleRelocate"
+      @open-localization="handleOpenLocalization"
       @toggle-operation-log="operationLogExpanded = !operationLogExpanded"
       @close="handleClose"
     />
@@ -49,6 +52,8 @@ import {
 import { extractFailureDetail, resolveRetryFailureState } from './overlayRetryState.js'
 import { useOverlayFontScale } from '@/composables/useOverlayFontScale'
 import { resolveCraftingOverlayLogHeights } from '../../../shared/overlayFontScale.js'
+import { currentServer } from '@/utils/serverContext.js'
+import { shouldShowBuiltinLocalizationHint } from '../../../shared/localizationCompatibilityHint.js'
 
 const settingsStore = useSettingsStore()
 const presetStore = usePresetStore()
@@ -75,6 +80,8 @@ const isCompleted = ref(false) // 是否制作完成
 const isStopped = ref(false) // 是否已停止
 const isRestarting = ref(false) // 是否正在重新启动制作
 const stopReason = ref('') // 结构化运行失败原因
+const stopErrorCode = ref('')
+const ownLocalizationApplied = ref(null)
 const stopMode = ref(null)
 const stopCraftingKind = ref(null)
 const stopTermination = ref(null)
@@ -99,6 +106,14 @@ const canRelocate = computed(() => canRetry.value && isCorrectableConfigurationF
   actionId: 'start',
   ...failureDetail.value
 }))
+const showBuiltinLocalizationHint = computed(() => (
+  ownLocalizationApplied.value === false
+  && shouldShowBuiltinLocalizationHint({
+    serverId: currentServer.id,
+    ownLocalizationApplied: false,
+    errorCode: stopErrorCode.value || failureDetail.value?.failureCode || ''
+  })
+))
 
 function mergeMapStats(previousStats, incomingStats) {
   if (!incomingStats) {
@@ -130,6 +145,8 @@ function resetOverlayState({ resetCurrencyUsage = true, resetOutputBuffer = true
   isCompleted.value = false
   isStopped.value = false
   stopReason.value = ''
+  stopErrorCode.value = ''
+  ownLocalizationApplied.value = null
   stopMode.value = null
   stopCraftingKind.value = null
   stopTermination.value = null
@@ -246,6 +263,7 @@ function applyStructuredScriptEvent(line) {
       stopCraftingKind.value = event.craftingKind || stopCraftingKind.value
       stopTermination.value = 'manual'
       stopReason.value = event.reason || '用户主动停止制作'
+      stopErrorCode.value = ''
       isStopped.value = true
       isCompleted.value = false
       batchRecoveryCheckpoint.value = null
@@ -279,6 +297,10 @@ function applyStructuredScriptEvent(line) {
     stopTermination.value = 'abnormal'
     recoveryCheckpoint.value = event.recovery || recoveryCheckpoint.value
     failureDetail.value = extractFailureDetail(event)
+    stopErrorCode.value = String(event.errorCode || event.failureCode || event.code || stopErrorCode.value || '').trim()
+    if (typeof event.ownLocalizationApplied === 'boolean') {
+      ownLocalizationApplied.value = event.ownLocalizationApplied
+    }
     stopReason.value = event.reason || (event.event === 'stash-tab-selection-failed'
       ? '仓库页自动选择失败'
       : event.event === 'currency-preflight-failed'
@@ -356,6 +378,8 @@ function stoppedSnapshot() {
     batchRecovery: batchRecoveryCheckpoint.value,
     batchProgress: batchProgress.value,
     failureDetail: failureDetail.value ? { ...failureDetail.value } : null,
+    errorCode: stopErrorCode.value,
+    ownLocalizationApplied: ownLocalizationApplied.value,
     reason: stopReason.value
   }
 }
@@ -374,6 +398,10 @@ function restoreStoppedState(snapshot, error) {
   batchProgress.value = snapshot.batchProgress
   batchRecoveryChecked.value = true
   failureDetail.value = snapshot.failureDetail
+  stopErrorCode.value = String(snapshot.errorCode || '').trim()
+  if (typeof snapshot.ownLocalizationApplied === 'boolean' || snapshot.ownLocalizationApplied === null) {
+    ownLocalizationApplied.value = snapshot.ownLocalizationApplied
+  }
   stopReason.value = error || snapshot.reason || '重新启动制作失败'
   isCompleted.value = false
   isStopped.value = true
@@ -433,11 +461,17 @@ async function handleRetry() {
         receivedNewReset: overlayRunResetCount > resetCountBefore,
         receivedNewFailure: overlayFailureEventCount > failureCountBefore
       })
-      restoreStoppedState(nextFailure.snapshot, nextFailure.stopReason)
+      const nextSnapshot = {
+        ...nextFailure.snapshot,
+        errorCode: String(result?.errorCode || result?.failureCode || result?.code || nextFailure.snapshot?.errorCode || '').trim(),
+        ...(typeof result?.ownLocalizationApplied === 'boolean' ? { ownLocalizationApplied: result.ownLocalizationApplied } : {})
+      }
+      restoreStoppedState(nextSnapshot, nextFailure.stopReason)
       return
     }
     if (overlayFailureEventCount === failureCountBefore) {
       stopReason.value = ''
+      stopErrorCode.value = ''
       stopTermination.value = null
       isStopped.value = false
     }
@@ -491,13 +525,19 @@ async function handleBatchResume() {
         receivedNewReset: overlayRunResetCount > resetCountBefore,
         receivedNewFailure: overlayFailureEventCount > failureCountBefore
       })
-      restoreStoppedState(nextFailure.snapshot, nextFailure.stopReason)
+      const nextSnapshot = {
+        ...nextFailure.snapshot,
+        errorCode: String(result?.errorCode || result?.failureCode || result?.code || nextFailure.snapshot?.errorCode || '').trim(),
+        ...(typeof result?.ownLocalizationApplied === 'boolean' ? { ownLocalizationApplied: result.ownLocalizationApplied } : {})
+      }
+      restoreStoppedState(nextSnapshot, nextFailure.stopReason)
       return
     }
     batchRecoveryCheckpoint.value = null
     batchRecoveryChecked.value = false
     if (overlayFailureEventCount === failureCountBefore) {
       stopReason.value = ''
+      stopErrorCode.value = ''
       stopTermination.value = null
       isStopped.value = false
     }
@@ -540,6 +580,13 @@ async function handleRelocate() {
   })
   if (!response?.success) {
     stopReason.value = response?.error?.message || '无法打开重新定位引导'
+  }
+}
+
+async function handleOpenLocalization() {
+  const response = await electronApi.window.openOverlayMainRoute?.('localization')
+  if (response && !response.success) {
+    stopReason.value = response?.error?.message || '无法打开游戏汉化页面'
   }
 }
 
@@ -651,6 +698,15 @@ onMounted(async () => {
       const nextFailureDetail = extractFailureDetail(data)
       if (nextFailureDetail) {
         failureDetail.value = nextFailureDetail
+      }
+      if (typeof data.ownLocalizationApplied === 'boolean') {
+        ownLocalizationApplied.value = data.ownLocalizationApplied
+      }
+      const nextStopErrorCode = String(data.errorCode || data.failureCode || '').trim()
+      if (nextStopErrorCode) {
+        stopErrorCode.value = nextStopErrorCode
+      } else if (isCompleted.value || stopTermination.value !== 'abnormal') {
+        stopErrorCode.value = ''
       }
 
       if (!isCompleted.value && (data.error || stopTermination.value === 'abnormal')) {

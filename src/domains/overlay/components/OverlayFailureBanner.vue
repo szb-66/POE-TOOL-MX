@@ -9,6 +9,15 @@
     <div v-if="isCurrencyIssue" class="failure-hint">
       {{ currencyHintText }}
     </div>
+    <div v-if="showBuiltinLocalizationHint" class="failure-hint failure-localization-hint" role="note">
+      <span>{{ BUILTIN_LOCALIZATION_HINT_TEXT }}</span>
+      <button
+        type="button"
+        class="failure-localization-link"
+        :disabled="isRestarting"
+        @click="$emit('open-localization')"
+      >{{ BUILTIN_LOCALIZATION_LINK_LABEL }}</button>
+    </div>
     <div v-if="isStopped" class="failure-actions">
       <el-button v-if="canRelocate" type="warning" size="small" :disabled="isRestarting" @click="$emit('relocate')">
         {{ failureDetail?.configurationIssueId === 'inventory.grid'
@@ -35,9 +44,15 @@
 
 <script setup>
 import { computed } from 'vue'
+import {
+  BUILTIN_LOCALIZATION_HINT_TEXT,
+  BUILTIN_LOCALIZATION_LINK_LABEL
+} from '../../../../shared/localizationCompatibilityHint.js'
 
 const props = defineProps({
   stopReason: { type: String, default: '' },
+  stopErrorCode: { type: String, default: '' },
+  showBuiltinLocalizationHint: { type: Boolean, default: false },
   failureDetail: { type: Object, default: null },
   isStopped: { type: Boolean, default: false },
   isRestarting: { type: Boolean, default: false },
@@ -47,7 +62,7 @@ const props = defineProps({
   canRescan: { type: Boolean, default: false }
 })
 
-defineEmits(['relocate', 'retry', 'resume-batch', 'rescan', 'close'])
+defineEmits(['relocate', 'retry', 'resume-batch', 'rescan', 'open-localization', 'close'])
 
 const isCurrencyIssue = computed(() => String(props.failureDetail?.configurationIssueId || '').startsWith('currency.'))
 const showFailureDetail = computed(() => {
@@ -111,6 +126,38 @@ const currencyHintText = computed(() => (
     font-size: var(--overlay-font-size-xs);
     line-height: 1.4;
     word-break: break-word;
+  }
+
+  .failure-localization-hint {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 4px 6px;
+    pointer-events: auto;
+  }
+
+  .failure-localization-link {
+    display: inline;
+    padding: 0;
+    margin: 0;
+    border: 0;
+    background: transparent;
+    color: #e2be84;
+    font-size: inherit;
+    font-weight: 500;
+    line-height: inherit;
+    text-decoration: underline;
+    text-underline-offset: 2px;
+    cursor: pointer;
+
+    &:hover:not(:disabled) {
+      color: #ffe2ad;
+    }
+
+    &:disabled {
+      opacity: 0.6;
+      cursor: default;
+    }
   }
 
   .failure-actions {

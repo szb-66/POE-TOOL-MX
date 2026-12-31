@@ -20,6 +20,7 @@ import { createDistributionLoadController as _m1_createDistributionLoadControlle
 import { resolvePriceCurrencyDefaultLabel as _m1_resolvePriceCurrencyDefaultLabel, resolvePriceDisplay as _m1_resolvePriceDisplay } from '../src/domains/priceCheck/priceCurrencyIcons.js'
 import { formatAnalysisRulesTag as _m1_formatAnalysisRulesTag, normalizeAnalysisRulesInfo as _m1_normalizeAnalysisRulesInfo } from '../src/domains/priceCheck/priceCheckErrorReport.js'
 import { buildPriceCheckErrorGuide as _m1_buildPriceCheckErrorGuide } from '../src/domains/priceCheck/priceCheckErrorGuide.js'
+import { BUILTIN_LOCALIZATION_HINT_TEXT as _m1_BUILTIN_LOCALIZATION_HINT_TEXT, BUILTIN_LOCALIZATION_LINK_LABEL as _m1_BUILTIN_LOCALIZATION_LINK_LABEL, shouldShowBuiltinLocalizationHint as _m1_shouldShowBuiltinLocalizationHint } from '../shared/localizationCompatibilityHint.js'
 import { currentServer as _m1_currentServer } from '../src/utils/serverContext.js'
 import { shouldShowErrorFeedbackButton as _m1_shouldShowErrorFeedbackButton } from '../shared/errorFeedbackPolicy.js'
 import { PRICE_CHECK_RARITY_OPTIONS as _m1_PRICE_CHECK_RARITY_OPTIONS, PRICE_CHECK_STATE_FILTERS as _m1_PRICE_CHECK_STATE_FILTERS, PRICE_CHECK_STAT_TYPES as _m1_PRICE_CHECK_STAT_TYPES } from '../shared/priceCheckMetadata.js'
@@ -701,6 +702,7 @@ async function mountOverlay(openOfficial, initialSnapshot = null) {
     'Vue', 'useSettingsStore', 'useOverlayFontScale', 'OVERLAY_FONT_SCALE_PRESETS', 'resolveOverlayFontScaleFactor',
     'electronApi', 'ArrowDown', 'thaumaturgicDustIcon', 'currentServer', 'shouldShowErrorFeedbackButton',
     'ListingItemPreviewCard', 'formatAnalysisRulesTag', 'normalizeAnalysisRulesInfo', 'buildPriceCheckErrorGuide',
+    'BUILTIN_LOCALIZATION_HINT_TEXT', 'BUILTIN_LOCALIZATION_LINK_LABEL', 'shouldShowBuiltinLocalizationHint',
     'resolvePriceCurrencyDefaultLabel', 'resolvePriceDisplay',
     'PRICE_CHECK_RARITY_OPTIONS', 'PRICE_CHECK_STATE_FILTERS', 'PRICE_CHECK_STAT_TYPES',
     'clearSelectionForStats', 'formatPropertyTooltip', 'formatStatTooltip', 'priceCheckHabitUi', 'restoreAutoSelectionForStats',
@@ -710,6 +712,7 @@ async function mountOverlay(openOfficial, initialSnapshot = null) {
     Vue, () => ({ globalShortcuts: {} }), useOverlayFontScale, OVERLAY_FONT_SCALE_PRESETS, resolveOverlayFontScaleFactor,
     api, { render: () => null }, thaumaturgicDustIcon, currentServer, shouldShowErrorFeedbackButton,
     ListingItemPreviewCard, formatAnalysisRulesTag, normalizeAnalysisRulesInfo, buildPriceCheckErrorGuide,
+    _m1_BUILTIN_LOCALIZATION_HINT_TEXT, _m1_BUILTIN_LOCALIZATION_LINK_LABEL, _m1_shouldShowBuiltinLocalizationHint,
     resolvePriceCurrencyDefaultLabel, resolvePriceDisplay,
     PRICE_CHECK_RARITY_OPTIONS, PRICE_CHECK_STATE_FILTERS, PRICE_CHECK_STAT_TYPES,
     clearSelectionForStats, formatPropertyTooltip, formatStatTooltip, priceCheckHabitUi, restoreAutoSelectionForStats,

@@ -27,6 +27,7 @@ import {
   hasRelativeCraftingPositions
 } from '../../../shared/craftingRuntimeConfig.js'
 import { getGameClientPhysicalBounds } from '../system/gameDpi.js'
+import { isOwnBuiltinLocalizationApplied } from '../../../shared/localizationCompatibilityHint.js'
 
 const MAX_OUTPUT_TAIL_CHARS = 64 * 1024
 const MAX_STDOUT_LINE_BUFFER_CHARS = 1024 * 1024
@@ -59,7 +60,7 @@ export function stopCurrentScript() {
   return stopScriptHandler()
 }
 
-export function registerPythonHandlers(python, window, fileWatcher, { server, localizationRuntime, crafting = null, shortcut = null, analysisRules = null, automationLock = null, gameWindowTitles = null, getGameClientBounds = null, onboardingTelemetry = null, errorDiagnostics = null } = {}) {
+export function registerPythonHandlers(python, window, fileWatcher, { server, localizationRuntime, localizationStatusProvider = null, crafting = null, shortcut = null, analysisRules = null, automationLock = null, gameWindowTitles = null, getGameClientBounds = null, onboardingTelemetry = null, errorDiagnostics = null } = {}) {
   const {
     detectPythonPath,
     resolvePythonRuntime,
@@ -92,6 +93,20 @@ export function registerPythonHandlers(python, window, fileWatcher, { server, lo
     const mainWindow = getMainWindow()
     if (!mainWindow || mainWindow.isDestroyed()) return
     mainWindow.webContents.send('script-status-changed', payload)
+  }
+
+  const readOwnLocalizationApplied = () => {
+    if (server?.id !== 'international') return false
+    try {
+      const status = typeof localizationStatusProvider === 'function'
+        ? localizationStatusProvider()
+        : (typeof localizationRuntime?.statusProvider === 'function'
+            ? localizationRuntime.statusProvider()
+            : (localizationRuntime?.statusProvider || null))
+      return isOwnBuiltinLocalizationApplied(status)
+    } catch {
+      return false
+    }
   }
 
   // 停止脚本执行
@@ -484,7 +499,10 @@ export function registerPythonHandlers(python, window, fileWatcher, { server, lo
       const sendErrorStatusOnce = (payload) => {
         if (errorStatusSent) return
         errorStatusSent = true
-        sendScriptStatus(payload)
+        sendScriptStatus({
+          ownLocalizationApplied: readOwnLocalizationApplied(),
+          ...payload
+        })
       }
       const normalizeFailureDetail = (eventPayload) => {
         const configurationIssueId = String(eventPayload?.configurationIssueId || '').trim()
@@ -878,6 +896,7 @@ export function registerPythonHandlers(python, window, fileWatcher, { server, lo
             errorCode: termination === 'abnormal' ? runtimeErrorCode : null,
             ...abnormalFailureFields,
             error: termination === 'abnormal' ? runtimeError : null,
+            ownLocalizationApplied: readOwnLocalizationApplied(),
             recovery: latestRecovery,
             ...currencyUsageLedger.snapshot(),
             mapStats: hasMapConfig ? finalMapStats : null
@@ -946,6 +965,7 @@ export function registerPythonHandlers(python, window, fileWatcher, { server, lo
           error: startupError,
           errorCode: finalStartupErrorCode
         })
+        const ownLocalizationApplied = readOwnLocalizationApplied()
         overlayDispatcher.send('script-stopped', {
           code: pythonProcess.exitCode ?? null,
           mode,
@@ -955,6 +975,7 @@ export function registerPythonHandlers(python, window, fileWatcher, { server, lo
           errorCode: finalStartupErrorCode,
           ...abnormalFailureFields,
           error: startupError,
+          ownLocalizationApplied,
           recovery: null,
           ...currencyUsageLedger.snapshot(),
           mapStats: null
@@ -964,6 +985,7 @@ export function registerPythonHandlers(python, window, fileWatcher, { server, lo
           error: startupError,
           code: finalStartupErrorCode,
           errorCode: finalStartupErrorCode,
+          ownLocalizationApplied,
           ...(abnormalFailureFields.failureCode ? { failureCode: abnormalFailureFields.failureCode } : {}),
           ...(abnormalFailureFields.configurationIssueId ? { configurationIssueId: abnormalFailureFields.configurationIssueId } : {}),
           ...(runtimeErrorReported ? { telemetryReported: true } : {}),

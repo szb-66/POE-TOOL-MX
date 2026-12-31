@@ -174,6 +174,7 @@ export function registerPriceCheckHandlers(
     const ROUTE_MAP = {
       account: { path: '/settings', query: { tab: 'general', section: 'account' } },
       league: { path: '/price-check' },
+      localization: { path: '/localization' },
       bossProfit: {
         path: '/valuable-bases',
         query: {
@@ -184,12 +185,18 @@ export function registerPriceCheckHandlers(
     }
     const route = ROUTE_MAP[rawTarget]
     if (!route) return { success: false, error: { code: 'INVALID_ROUTE', message: '目标页面无效' } }
+    if (rawTarget === 'localization' && typeof service?.serverMode === 'function' && service.serverMode() !== 'international') {
+      return { success: false, error: { code: 'SERVER_FEATURE_UNAVAILABLE', message: '游戏汉化仅适用于国际服客户端' } }
+    }
     try { service.closeOverlay(PRICE_CHECK_OVERLAY_CLOSE_REASONS.USER_DISMISS) } catch { /* ignore */ }
     const mainWindow = getMainWindow?.()
     if (!mainWindow || mainWindow.isDestroyed()) {
       return { success: false, error: { code: 'MAIN_UNAVAILABLE', message: '主窗口不可用' } }
     }
-    await windowActivation?.activateMain?.({ source: rawTarget === 'bossProfit' ? 'price-check-boss-profit-link' : 'price-check-error-action' })
+    const activationSource = rawTarget === 'bossProfit'
+      ? 'price-check-boss-profit-link'
+      : (rawTarget === 'localization' ? 'price-check-localization-link' : 'price-check-error-action')
+    await windowActivation?.activateMain?.({ source: activationSource })
     if (!mainWindow.isDestroyed() && !mainWindow.webContents.isDestroyed()) {
       mainWindow.webContents.send('price-check:navigate-main', route)
     }
