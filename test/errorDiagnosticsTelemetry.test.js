@@ -2213,3 +2213,171 @@ test('POB_NOT_INSTALLED 预期前置态主进程/渲染端均豁免，pob-launch
   assert.equal(captured.at(-1).errorCode, 'POB_PROCESS_CHECK_FAILED')
   assert.equal(captured.at(-1).stage, 'ipc:pob-launcher:install')
 })
+
+test('poe-account-open-web 吞并 ERR_ABORTED (-3) 不报 NETWORK_ERROR，且 PRIVATE_PROFILE 双端遥测豁免（Item 756）', async () => {
+  const { PoeCnAuthService } = await import('../electron/modules/chaosRecipe/auth.js')
+  const { PobExportService } = await import('../electron/modules/pobExport/service.js')
+  const { serializePobError } = await import('../electron/modules/pobExport/errors.js')
+
+  const captured = []
+  const fakeReporter = {
+    async recordRuntimeError(payload) {
+      captured.push(payload)
+      return { queued: true }
+    }
+  }
+  const handlers = new Map()
+  const fakeIpcMain = {
+    handle(channel, fn) {
+      handlers.set(channel, fn)
+    }
+  }
+  installIpcErrorDiagnostics(fakeIpcMain, () => fakeReporter)
+
+  // 1) 真实挂载 registerPoeCnAccountHandlers + PoeCnAuthService
+  const accountIpcSource = fs.readFileSync(
+    new URL('../electron/modules/ipc/poeCnAccount.js', import.meta.url),
+    'utf8'
+  ).replace(/^import .*$/gm, '').replace('export function', 'function')
+
+  let loadBehavior = 'redirect-abort'
+  class MockWebLoginWindow extends EventEmitter {
+    constructor() {
+      super()
+      this.destroyed = false
+      this.closeCalls = 0
+      this.webContents = new EventEmitter()
+      this.webContents.setWindowOpenHandler = () => {}
+      this.webContents.getURL = () => ''
+    }
+    removeMenu() {}
+    show() {}
+    focus() {}
+    isDestroyed() { return this.destroyed }
+    close() {
+      if (this.destroyed) return
+      this.closeCalls += 1
+      this.destroyed = true
+      this.emit('closed')
+    }
+    async loadURL(url) {
+      if (loadBehavior === 'redirect-abort') {
+        throw Object.assign(new Error(`ERR_ABORTED (-3) loading '${url}'`), { code: 'ERR_ABORTED', errno: -3 })
+      }
+      if (loadBehavior === 'early-close-abort') {
+        this.close()
+        throw Object.assign(new Error(`ERR_ABORTED (-3) loading '${url}'`), { code: 'ERR_ABORTED', errno: -3 })
+      }
+      if (loadBehavior === 'dns-fail') {
+        throw Object.assign(new Error(`ERR_NAME_NOT_RESOLVED (-105) loading '${url}'`), { code: 'ERR_NAME_NOT_RESOLVED', errno: -105 })
+      }
+    }
+  }
+
+  const fakeSession = {
+    cookies: Object.assign(new EventEmitter(), {
+      get: async () => [],
+      set: async () => {},
+      remove: async () => {}
+    }),
+    fetch: async () => new Response('{}', { status: 200 }),
+    clearStorageData: async () => {},
+    clearCache: async () => {}
+  }
+  const auth = new PoeCnAuthService({
+    session: fakeSession,
+    server: getServer('cn'),
+    BrowserWindow: MockWebLoginWindow,
+    webLoginDebounceMs: 0
+  })
+  const accountVmContext = {
+    ipcMain: fakeIpcMain,
+    CHAOS_ERROR_CODES,
+    serializeChaosError
+  }
+  vm.runInNewContext(`${accountIpcSource}\nregisterPoeCnAccountHandlers`, accountVmContext)(
+    { auth, listLeagues: async () => [], setLeague: () => {} },
+    { getMainWindow: () => null }
+  )
+
+  // 1a) 302/SSO 重定向触发 ERR_ABORTED (-3)：IPC 返回 success: true，不关闭窗口，0 上报
+  loadBehavior = 'redirect-abort'
+  const redirectRes = await handlers.get('poe-account-open-web')({})
+  assert.equal(redirectRes.success, true)
+  assert.deepEqual(redirectRes.data, { opened: true, existing: false, aborted: true })
+  assert.equal(auth.loginWindow.isDestroyed(), false)
+  assert.equal(captured.length, 0, 'ERR_ABORTED (-3) 预期重定向不得上报 NETWORK_ERROR')
+  auth.loginWindow.close()
+
+  // 1b) 用户提前关窗触发 ERR_ABORTED (-3)：IPC 返回 success: true, opened=false，0 上报
+  loadBehavior = 'early-close-abort'
+  const earlyCloseRes = await handlers.get('poe-account-open-web')({})
+  assert.equal(earlyCloseRes.success, true)
+  assert.deepEqual(earlyCloseRes.data, { opened: false, existing: false, aborted: true })
+  assert.equal(captured.length, 0, '早关窗引发的 ERR_ABORTED (-3) 不得上报 NETWORK_ERROR')
+
+  // 1c) 真实 DNS 失败（ERR_NAME_NOT_RESOLVED）：必须返回失败并保留 NETWORK_ERROR 上报
+  loadBehavior = 'dns-fail'
+  const dnsFailRes = await handlers.get('poe-account-open-web')({})
+  assert.equal(dnsFailRes.success, false)
+  assert.equal(dnsFailRes.error.code, 'NETWORK_ERROR')
+  assert.match(dnsFailRes.error.message, /ERR_NAME_NOT_RESOLVED/)
+  assert.equal(captured.length, 1, '真实 DNS/连接失败仍须正常上报')
+  assert.equal(captured[0].moduleKey, 'ipc_main')
+  assert.equal(captured[0].errorCode, 'NETWORK_ERROR')
+  assert.equal(captured[0].stage, 'ipc:poe-account-open-web')
+
+  // 2) PRIVATE_PROFILE 主进程与渲染端双端豁免，真实 PoB 导出故障仍保留上报
+  const privateMsg = '该账号不存在或角色资料未公开，请检查论坛 ID 和官网隐私设置'
+  assert.equal(shouldIgnoreRuntimeError({ errorCode: 'PRIVATE_PROFILE', message: privateMsg }), true)
+  assert.equal(extractRuntimeErrorPayload({ moduleKey: 'pob', errorCode: 'PRIVATE_PROFILE', message: privateMsg }), null)
+
+  const pobExportIpcSource = fs.readFileSync(
+    new URL('../electron/modules/ipc/pobExport.js', import.meta.url),
+    'utf8'
+  ).replace(/^import .*$/gm, '').replace('export function', 'function')
+
+  let nextExportResponse = { error: { code: 6, message: 'Forbidden' } }
+  const pobExportService = new PobExportService({
+    session: fakeSession,
+    auth: {
+      getStatus: () => ({ authenticated: true, accountName: 'TestExile' }),
+      subscribe: () => () => {},
+      expire: async () => {}
+    },
+    request: async () => {
+      if (nextExportResponse instanceof Error) throw nextExportResponse
+      return nextExportResponse
+    },
+    server: getServer('cn')
+  })
+  const pobExportVmContext = {
+    ipcMain: fakeIpcMain,
+    serializePobError
+  }
+  vm.runInNewContext(`${pobExportIpcSource}\nregisterPobExportHandlers`, pobExportVmContext)(pobExportService)
+
+  const countBeforePrivate = captured.length
+  const privateRes = await handlers.get('pob-export-list-characters')({}, { source: 'other', forumId: 'HiddenExile' })
+  assert.equal(privateRes.success, false)
+  assert.equal(privateRes.error.code, 'PRIVATE_PROFILE')
+  assert.equal(privateRes.error.message, privateMsg)
+  assert.equal(captured.length, countBeforePrivate, 'PRIVATE_PROFILE 预期隐私拦截不得触发运行期报错上报')
+
+  // 反向守卫：官网 403 -> PRIVATE_PROFILE 同样 0 上报
+  nextExportResponse = Object.assign(new Error('HTTP 403'), { details: { status: 403 } })
+  const private403Res = await handlers.get('pob-export-list-characters')({}, { source: 'other', forumId: 'HiddenExile403' })
+  assert.equal(private403Res.success, false)
+  assert.equal(private403Res.error.code, 'PRIVATE_PROFILE')
+  assert.equal(captured.length, countBeforePrivate, 'HTTP 403 转换的 PRIVATE_PROFILE 不得触发上报')
+
+  // 反向守卫：官网返回非法结构 API_INCOMPATIBLE 仍须保留上报
+  nextExportResponse = { unexpected: true }
+  const incompatibleRes = await handlers.get('pob-export-list-characters')({}, { source: 'other', forumId: 'BrokenPayload' })
+  assert.equal(incompatibleRes.success, false)
+  assert.equal(incompatibleRes.error.code, 'API_INCOMPATIBLE')
+  assert.equal(captured.length, countBeforePrivate + 1, '真实 API_INCOMPATIBLE 故障仍须上报')
+  assert.equal(captured.at(-1).moduleKey, 'pob')
+  assert.equal(captured.at(-1).errorCode, 'API_INCOMPATIBLE')
+  assert.equal(captured.at(-1).stage, 'ipc:pob-export-list-characters')
+})

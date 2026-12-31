@@ -7,6 +7,7 @@ import { createPinia, setActivePinia } from 'pinia'
 import { getServer, serverContext } from '../shared/serverMode.js'
 import {
   PoeCnAuthService,
+  isLoadUrlAbortedError,
   isMatchingServerCookieDomain,
   shouldValidateWebLoginNavigation
 } from '../electron/modules/chaosRecipe/auth.js'
@@ -717,4 +718,98 @@ test('首页一键收工：悬停查价正常关闭不误报失败，已关闭�
   assert.deepEqual(priceFailReport.stopped.map(item => item.id), ['mapTracker'])
   assert.deepEqual(priceFailReport.failed.map(item => item.id), ['priceCheck'])
   assert.match(priceFailReport.failed[0].error, /关闭查价运行时失败/)
+})
+
+test('openWebLogin 正确吞并 302/SSO 重定向或早关窗引发的 ERR_ABORTED (-3)，且不误吞真实连接/DNS 失败', async () => {
+  // 1) isLoadUrlAbortedError 边界判定
+  assert.equal(isLoadUrlAbortedError(Object.assign(new Error("ERR_ABORTED (-3) loading 'https://poe.game.qq.com/login'"), { code: 'ERR_ABORTED', errno: -3 })), true)
+  assert.equal(isLoadUrlAbortedError(Object.assign(new Error('load aborted'), { errno: -3 })), true)
+  assert.equal(isLoadUrlAbortedError(new Error("ERR_ABORTED (-3) loading 'https://poe.game.qq.com/login'")), true)
+  assert.equal(isLoadUrlAbortedError(Object.assign(new Error("ERR_NAME_NOT_RESOLVED (-105) loading 'https://poe.game.qq.com/login'"), { code: 'ERR_NAME_NOT_RESOLVED', errno: -105 })), false)
+  assert.equal(isLoadUrlAbortedError(Object.assign(new Error("ERR_CONNECTION_REFUSED (-102) loading 'https://poe.game.qq.com/login'"), { code: 'ERR_CONNECTION_REFUSED', errno: -102 })), false)
+  assert.equal(isLoadUrlAbortedError(Object.assign(new Error("ERR_CONNECTION_TIMED_OUT (-118) loading 'https://poe.game.qq.com/login'"), { code: 'ERR_CONNECTION_TIMED_OUT', errno: -118 })), false)
+  assert.equal(isLoadUrlAbortedError(Object.assign(new Error("ERR_CONNECTION_ABORTED (-103) loading 'https://poe.game.qq.com/login'"), { code: 'ERR_CONNECTION_ABORTED', errno: -103 })), false)
+  assert.equal(isLoadUrlAbortedError(Object.assign(new Error('socket aborted'), { code: 'ECONNABORTED' })), false)
+  assert.equal(isLoadUrlAbortedError(null), false)
+
+  // 2) 302/SSO 重定向引发 ERR_ABORTED (-3)：不弹错、不关窗，且后续 Cookie 登录验证仍可正常完成
+  FakeLoginWindow.instances.length = 0
+  class RedirectAbortWindow extends FakeLoginWindow {
+    async loadURL(url) {
+      this.currentUrl = url
+      throw Object.assign(new Error(`ERR_ABORTED (-3) loading '${url}'`), { code: 'ERR_ABORTED', errno: -3 })
+    }
+  }
+  let profileCalls = 0
+  const session = createFakeSession(async () => {
+    profileCalls += 1
+    return jsonResponse({ profile: { name: '国服重定向流放者' } })
+  })
+  const auth = new PoeCnAuthService({
+    session,
+    server: getServer('cn'),
+    BrowserWindow: RedirectAbortWindow,
+    webLoginDebounceMs: 0
+  })
+
+  const openRes = await auth.openWebLogin()
+  assert.deepEqual(openRes, { opened: true, existing: false, aborted: true })
+  const win = FakeLoginWindow.instances[0]
+  assert.equal(win.isDestroyed(), false)
+  assert.equal(win.closeCalls, 0)
+  assert.equal(session.cookies.listenerCount('changed'), 1)
+
+  // 后续重定向页面完成登录写入 POESESSID -> 仍能自动校验登录成功并关窗
+  session.cookies.emit('changed', {}, {
+    name: 'POESESSID',
+    domain: '.poe.game.qq.com',
+    value: 'cn-login-token'
+  }, 'explicit', false)
+  await flushTimers()
+  assert.equal(profileCalls, 1)
+  assert.equal(win.closeCalls, 1)
+  assert.deepEqual(auth.getStatus(), { authenticated: true, mode: 'web', accountName: '国服重定向流放者' })
+  assert.equal(session.cookies.listenerCount('changed'), 0)
+
+  // 3) 用户在 loadURL 完成前手动关闭窗口导致 ERR_ABORTED (-3)：返回 opened=false 且不抛错不泄漏监听
+  FakeLoginWindow.instances.length = 0
+  class EarlyCloseWindow extends FakeLoginWindow {
+    async loadURL(url) {
+      this.currentUrl = url
+      this.close()
+      throw Object.assign(new Error(`ERR_ABORTED (-3) loading '${url}'`), { code: 'ERR_ABORTED', errno: -3 })
+    }
+  }
+  const earlyCloseSession = createFakeSession(async () => jsonResponse({ profile: { name: 'NeverUsed' } }))
+  const earlyCloseAuth = new PoeCnAuthService({
+    session: earlyCloseSession,
+    server: getServer('cn'),
+    BrowserWindow: EarlyCloseWindow,
+    webLoginDebounceMs: 0
+  })
+  const earlyCloseRes = await earlyCloseAuth.openWebLogin()
+  assert.deepEqual(earlyCloseRes, { opened: false, existing: false, aborted: true })
+  assert.equal(FakeLoginWindow.instances[0].closeCalls, 1)
+  assert.equal(earlyCloseSession.cookies.listenerCount('changed'), 0)
+
+  // 4) 真实 DNS / 连接失败（非 ERR_ABORTED）：必须关闭窗口并继续抛出错误，绝不误吞
+  FakeLoginWindow.instances.length = 0
+  class DnsFailWindow extends FakeLoginWindow {
+    async loadURL(url) {
+      this.currentUrl = url
+      throw Object.assign(new Error(`ERR_NAME_NOT_RESOLVED (-105) loading '${url}'`), { code: 'ERR_NAME_NOT_RESOLVED', errno: -105 })
+    }
+  }
+  const dnsFailAuth = new PoeCnAuthService({
+    session: createFakeSession(async () => jsonResponse({})),
+    server: getServer('cn'),
+    BrowserWindow: DnsFailWindow,
+    webLoginDebounceMs: 0
+  })
+  await assert.rejects(
+    () => dnsFailAuth.openWebLogin(),
+    (err) => err?.code === 'ERR_NAME_NOT_RESOLVED' && /ERR_NAME_NOT_RESOLVED/.test(err.message)
+  )
+  assert.equal(FakeLoginWindow.instances[0].isDestroyed(), true)
+  assert.equal(FakeLoginWindow.instances[0].closeCalls, 1)
 })

@@ -141,6 +141,7 @@ const IGNORED_RUNTIME_ERROR_CODES = new Set([
   'INVALID_BUILD_INPUT',
   'POB_NOT_INSTALLED',
   'POB_ALREADY_RUNNING',
+  'PRIVATE_PROFILE',
   // 做装/洗图正常业务停机、通货/精华空槽与物品本身不可制作拦截（真实剪贴板锁死/读失败/OCR异常仍保留上报）
   'CURRENCY_DEPLETED',
   'CURRENCY_NOT_FOUND',

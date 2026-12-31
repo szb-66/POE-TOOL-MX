@@ -27,6 +27,18 @@ export function shouldValidateWebLoginNavigation(value, server = getServer()) {
   }
 }
 
+export function isLoadUrlAbortedError(error) {
+  if (!error || typeof error !== 'object') return false
+  const code = typeof error.code === 'string' ? error.code.trim().toUpperCase() : ''
+  if (code) return code === 'ERR_ABORTED'
+  const errno = error.errno
+  if (errno !== undefined && errno !== null && errno !== '') {
+    return Number(errno) === -3
+  }
+  const message = String(error.message || '')
+  return /\bERR_ABORTED\b/i.test(message)
+}
+
 function profileSummary(payload, mode, serverLabel = '官网') {
   const profile = payload?.profile || payload
   const uuid = String(profile?.uuid || '').trim()
@@ -289,6 +301,10 @@ export class PoeCnAuthService {
     try {
       await window.loadURL(`${this.server.origin}/login`)
     } catch (error) {
+      if (isLoadUrlAbortedError(error)) {
+        const closed = window.isDestroyed() || this.loginWindow !== window
+        return { opened: !closed, existing: false, aborted: true }
+      }
       if (!window.isDestroyed()) window.close()
       throw error
     }
