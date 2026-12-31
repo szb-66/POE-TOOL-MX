@@ -1,4 +1,4 @@
-import { computed, onMounted, reactive, ref, watch } from 'vue'
+import { computed, onActivated, onDeactivated, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { currentServer } from '../../utils/serverContext.js'
 import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
@@ -1213,8 +1213,21 @@ export function useDashboard({ openHelp = () => {} } = {}) {
   }
 
   onMounted(() => {
+    electronApi.mapTracker.setSummaryVisible?.(true)
     ensureAffixPatchListener()
     void mapTrackerStore.initialize().finally(refresh)
+  })
+
+  onActivated(() => {
+    electronApi.mapTracker.setSummaryVisible?.(true)
+  })
+
+  onDeactivated(() => {
+    electronApi.mapTracker.setSummaryVisible?.(false)
+  })
+
+  onUnmounted(() => {
+    electronApi.mapTracker.setSummaryVisible?.(false)
   })
 
   return {

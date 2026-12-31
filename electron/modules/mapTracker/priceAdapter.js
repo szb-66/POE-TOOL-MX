@@ -1,7 +1,7 @@
 import { getServer } from '../../../shared/serverMode.js'
 import { attachCrowdsourcedToCatalog } from '../cnPriceDb/crowdsourcedPriceProvider.js'
 import { normalizeNameKey, resolveIconUrl } from '../stashValuation/priceProvider.js'
-import { buildEnToZhNameMap, matchSingleItem } from '../stashValuation/valuator.js'
+import { buildEnToZhNameMap, createValuationBatchContext, matchSingleItem } from '../stashValuation/valuator.js'
 
 const LEAGUE_LIST_URL = 'https://www.pathofexile.com/api/leagues?type=main&realm=pc'
 const LEAGUE_REQUEST_TIMEOUT_MS = 10_000
@@ -74,7 +74,7 @@ export function buildFallbackValuationKey(event = {}) {
 /**
  * 使用指定价格目录为单条入库事件解析基础估价元信息（不处理用户覆盖，覆盖由聚合层统一应用）。
  */
-export function resolveTrackedItemBaseValuation(event = {}, { catalog = null, enToZhMap = null } = {}) {
+export function resolveTrackedItemBaseValuation(event = {}, { catalog = null, enToZhMap = null, batchContext = null } = {}) {
   const rawName = String(event.name || event.baseType || '未知物品').trim()
   const rawBase = String(event.baseType || '').trim()
   const rawZhName = String(event.zhName || '').trim()
@@ -102,7 +102,7 @@ export function resolveTrackedItemBaseValuation(event = {}, { catalog = null, en
 
   if (catalog && (catalog.indexes || catalog.crowdsourcedByKey)) {
     const item = trackedStashEventToValuationItem(event)
-    const matched = matchSingleItem(item, catalog)
+    const matched = matchSingleItem(item, catalog, batchContext ? { batchContext } : null)
     const lookupZh = (candidateName, candidateBase) => {
       if (rawZhName) return rawZhName
       if (!(enToZhMap instanceof Map) || enToZhMap.size === 0) return ''
@@ -150,22 +150,62 @@ function selectLeague(adapter, league) {
   }
 }
 
+function buildBatchMemoKey(event = {}) {
+  if (
+    (Array.isArray(event.factions) && event.factions.length > 0)
+    || (Array.isArray(event.logbookMods) && event.logbookMods.length > 0)
+    || (Array.isArray(event.explicitMods) && event.explicitMods.length > 0)
+  ) {
+    return null
+  }
+  return [
+    event.name || '',
+    event.baseType || '',
+    event.baseName || '',
+    event.zhName || '',
+    event.rarity || '',
+    event.category || '',
+    event.mapTier || '',
+    event.areaLevel || '',
+    event.gemLevel || '',
+    event.gemQuality || '',
+    event.maxLinks || '',
+    event.itemLevel || '',
+    event.isCorrupted === true ? '1' : '0',
+    event.isUnidentified === true ? '1' : '0',
+    event.replica === true ? '1' : '0',
+    event.icon || '',
+    event.descrText || ''
+  ].join('\u001f')
+}
+
 // 仅在一次同步汇总或查询内复用。下一批重新读取本地报价、过期空项和翻译版本。
 function createBatchDecorator(adapter) {
   const { catalog, crowdsourcedPriceProvider: crowd, serverId } = adapter
   const realm = crowd?.realm === 'international' ? 'international' : 'cn'
+  const effectiveCatalog = attachCrowdsourcedToCatalog(
+    catalog,
+    realm === serverId ? crowd : null,
+    adapter.league || catalog?.league || ''
+  )
+  const batchContext = effectiveCatalog && (effectiveCatalog.indexes || effectiveCatalog.crowdsourcedByKey)
+    ? createValuationBatchContext(effectiveCatalog)
+    : null
   const context = {
-    catalog: attachCrowdsourcedToCatalog(
-      catalog,
-      realm === serverId ? crowd : null,
-      adapter.league || catalog?.league || ''
-    ),
-    enToZhMap: adapter.getEnToZhMap?.() || null
+    catalog: effectiveCatalog,
+    enToZhMap: adapter.getEnToZhMap?.() || null,
+    batchContext
   }
+  const memo = new Map()
   return (event = {}) => {
-    const valuation = resolveTrackedItemBaseValuation(event, context)
-    if (serverId === 'cn' && !valuation.unitChaos && !valuation.unpricedReason) {
-      valuation.unpricedReason = '国服价格库暂无报价，可手动设置单价'
+    const memoKey = buildBatchMemoKey(event)
+    let valuation = memoKey !== null ? memo.get(memoKey) : undefined
+    if (!valuation) {
+      valuation = resolveTrackedItemBaseValuation(event, context)
+      if (serverId === 'cn' && !valuation.unitChaos && !valuation.unpricedReason) {
+        valuation.unpricedReason = '国服价格库暂无报价，可手动设置单价'
+      }
+      if (memoKey !== null) memo.set(memoKey, valuation)
     }
     return { ...event, ...valuation }
   }

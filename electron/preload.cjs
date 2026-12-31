@@ -744,6 +744,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   removeMapTrackerManualLoot: (runId, entryId) => ipcRenderer.invoke('map-tracker:manual-loot-remove', runId, entryId),
   controlMapTrackerOverlay: (action) => ipcRenderer.invoke('map-tracker:overlay', action),
   moveMapTrackerOverlay: (point) => ipcRenderer.send('map-tracker:overlay-move', point),
+  setMapTrackerSummaryVisible: (visible) => ipcRenderer.send('map-tracker:summary-visible', Boolean(visible)),
   onMapTrackerSnapshot: (callback) => {
     const listener = (_event, snapshot) => callback(snapshot)
     ipcRenderer.on('map-tracker:snapshot', listener)

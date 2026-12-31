@@ -10,6 +10,12 @@ const moduleDir = path.dirname(fileURLToPath(import.meta.url))
 // 固定尺寸常量：拖动钳制必须使用确定性目标尺寸而非 getBounds()，否则 Windows DPI 往返漂移会让窗口越拖越大
 export const MAP_TRACKER_OVERLAY_SIZE = BASE_MAP_TRACKER_OVERLAY_SIZE
 
+function buildOverlaySnapshot(snapshot) {
+  if (!snapshot || typeof snapshot !== 'object') return null
+  const { summary: _omitSummary, ...light } = snapshot
+  return light
+}
+
 export class MapTrackerOverlayManager {
   constructor({ service } = {}) { this.service = service; this.window = null; this.snapshot = null; this.loaded = false; this.fontScaleFactor = 1; this.dragSession = new OverlayDragSession(); this.unsubscribe = service.onSnapshot((value) => this.update(value)) }
   getOverlaySize() { return resolveMapTrackerOverlaySize(this.fontScaleFactor) }
@@ -53,7 +59,7 @@ export class MapTrackerOverlayManager {
   shouldShow() { return shouldShowMapTrackerOverlay(this.snapshot) }
   send() { if (this.loaded && this.window && !this.window.isDestroyed()) this.window.webContents.send('map-tracker:snapshot', this.snapshot) }
   update(snapshot) {
-    this.snapshot = structuredClone(snapshot)
+    this.snapshot = structuredClone(buildOverlaySnapshot(snapshot))
     this.send()
     if (this.shouldShow()) {
       const win = this.ensureWindow()
@@ -68,7 +74,7 @@ export class MapTrackerOverlayManager {
     }
   }
   async control(action) {
-    if (action === 'show') this.update(this.service.snapshot())
+    if (action === 'show') this.update(this.service.snapshot({ allowStaleSummary: true }))
     else if (action === 'hide') { this.dragPassthrough?.stop(); this.window?.hide() }
     else if (action === 'reset') { const bounds = this.defaultBounds(); this.ensureWindow().setBounds(bounds); await this.service.updateSettings({ overlay: { ...this.snapshot.settings.overlay, x: bounds.x, y: bounds.y } }) }
     return { available: true, visible: Boolean(this.window?.isVisible()) }

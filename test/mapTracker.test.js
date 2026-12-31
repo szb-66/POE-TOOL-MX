@@ -4,18 +4,22 @@ import { mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from 'node:f
 import os from 'node:os'
 import path from 'node:path'
 import { readFileSync } from 'node:fs'
+import { performance } from 'node:perf_hooks'
 import { classifyArea } from '../electron/modules/mapTracker/areaCatalog.js'
 import { sanitizeMapTrackerPatch, sanitizeMapTrackerQuery } from '../electron/modules/ipc/mapTrackerValidation.js'
 import { createMapRun, normalizeMapTrackerSettings } from '../electron/modules/mapTracker/model.js'
 import { MapTrackerRepository, atomicWrite, runsToCsv, writeJson } from '../electron/modules/mapTracker/repository.js'
 import { MapTrackerService } from '../electron/modules/mapTracker/service.js'
+import { MapTrackerStateMachine } from '../electron/modules/mapTracker/stateMachine.js'
 import {
   CnPlaceholderPriceAdapter,
   CnPriceDbAdapter,
   InternationalPoeNinjaPriceAdapter,
-  createMapTrackerPriceAdapter
+  createMapTrackerPriceAdapter,
+  trackedStashEventToValuationItem
 } from '../electron/modules/mapTracker/priceAdapter.js'
 import { CrowdsourcedPriceProvider } from '../electron/modules/cnPriceDb/crowdsourcedPriceProvider.js'
+import { createValuationBatchContext, matchSingleItem } from '../electron/modules/stashValuation/valuator.js'
 import { buildDashboardSummary } from '../shared/mapTrackerDashboard.js'
 import { localDateRangeToIso } from '../src/domains/mapTracker/formatters.js'
 
@@ -945,4 +949,299 @@ test('上个赛季的异步行情晚到时不能覆盖当前赛季', async () =>
     assert.equal(adapter.getStatus().league, 'B')
     assert.equal(adapter.getStatus().chaosPerDivine, 120)
   }
+})
+
+test('5052 行大行数刷图统计在国服全品类价格库下与逐条估价完全等价且无秒级卡顿', () => {
+  const exactByName = {}
+  for (let i = 0; i < 800; i++) {
+    exactByName[`currency item ${i}`] = { name: `通货${i}`, category: 'currency', chaosValue: 1 + (i % 50) }
+  }
+  exactByName['混沌石'] = { name: '混沌石', category: 'currency', chaosValue: 1 }
+  exactByName['神圣石'] = { name: '神圣石', category: 'currency', chaosValue: 180 }
+
+  const crowdsourcedByKey = {
+    'unid:sublime-vision': { itemKey: 'unid:sublime-vision', kind: 'unidentified_unique', category: 'unique', nameZh: '崇高愿景', nameEn: 'Sublime Vision', chaosValue: 1200, updatedAt: '2026-12-31T10:00:00Z' },
+    'unique6l:shavronnes-wrappings': { itemKey: 'unique6l:shavronnes-wrappings', kind: 'unique', category: 'unique', nameZh: '薛朗的护身长袍', nameEn: "Shavronne's Wrappings", chaosValue: 350, updatedAt: '2026-12-31T10:00:00Z' },
+    'unique_map:the-putrid-cloister': { itemKey: 'unique_map:the-putrid-cloister', kind: 'unique_map', category: 'map', nameZh: '腐臭回廊', nameEn: 'The Putrid Cloister', chaosValue: 80, updatedAt: '2026-12-31T10:00:00Z' },
+    'map:fortress': { itemKey: 'map:fortress', kind: 'map', category: 'map', nameZh: '堡垒', nameEn: 'Fortress Map', chaosValue: 65, updatedAt: '2026-12-31T10:00:00Z' },
+    'map:blighted:t16': { itemKey: 'map:blighted:t16', kind: 'map', category: 'map', nameZh: '菌潮地图', nameEn: 'Blighted Map', chaosValue: 18, updatedAt: '2026-12-31T10:00:00Z' },
+    'beast:craicic-chimeral': { itemKey: 'beast:craicic-chimeral', kind: 'beast', category: 'beast', nameZh: '深海鸣蛙', nameEn: 'Craicic Chimeral', chaosValue: 220, updatedAt: '2026-12-31T10:00:00Z' },
+    'sanctum:forbidden-tome:83': { itemKey: 'sanctum:forbidden-tome:83', kind: 'seasonal', category: 'seasonal', nameZh: '禁域典籍', nameEn: 'Forbidden Tome', chaosValue: 15, updatedAt: '2026-12-31T10:00:00Z' },
+    'logbook:83:knights': { itemKey: 'logbook:83:knights', kind: 'seasonal', category: 'seasonal', nameZh: '先祖秘藏日志', nameEn: 'Expedition Logbook', chaosValue: 45, updatedAt: '2026-12-31T10:00:00Z' },
+    'gem1:awakened-multistrike-support': { itemKey: 'gem1:awakened-multistrike-support', kind: 'gem', category: 'gem', nameZh: '多重打击(强辅)', nameEn: 'Awakened Multistrike Support', chaosValue: 9000, updatedAt: '2026-12-31T10:00:00Z' },
+    'gem:arc:l20:q20:c0:dalt_x': { itemKey: 'gem:arc:l20:q20:c0:dalt_x', kind: 'gem', category: 'gem', nameZh: '振荡电弧', nameEn: 'Arc of Oscillating', chaosValue: 95, updatedAt: '2026-12-31T10:00:00Z' },
+    'base:vaal-regalia:ilvl86': { itemKey: 'base:vaal-regalia:ilvl86', kind: 'base', category: 'base', nameZh: '瓦尔法衣', nameEn: 'Vaal Regalia', chaosValue: 55, updatedAt: '2026-12-31T10:00:00Z' }
+  }
+  for (let i = 0; i < 600; i++) {
+    const key = `base:hubris-circlet-${i}:ilvl86`
+    crowdsourcedByKey[key] = { itemKey: key, kind: 'base', category: 'base', nameZh: `灵主之环${i}`, nameEn: `Hubris Circlet ${i}`, chaosValue: 30 + (i % 100), updatedAt: '2026-12-31T10:00:00Z' }
+  }
+  for (let i = 0; i < 300; i++) {
+    const key = `unique:unique-item-${i}`
+    crowdsourcedByKey[key] = { itemKey: key, kind: 'unique', category: 'unique', nameZh: `暗金装备${i}`, nameEn: `Unique Item ${i}`, chaosValue: 5 + i, updatedAt: '2026-12-31T10:00:00Z' }
+  }
+  for (let i = 0; i < 300; i++) {
+    const key = `gem:skill-gem-${i}:l20:q20:c0`
+    crowdsourcedByKey[key] = { itemKey: key, kind: 'gem', category: 'gem', nameZh: `技能宝石${i}`, nameEn: `Skill Gem ${i}`, chaosValue: 10 + i, updatedAt: '2026-12-31T10:00:00Z' }
+  }
+  const basesIndex = {}
+  for (let i = 0; i < 500; i++) {
+    basesIndex[`base ${i}`] = [{ kind: 'base', baseTypeEn: `Vaal Regalia ${i}`, baseTypeCn: `瓦尔法衣${i}`, minIlvl: 86, influences: [], chaosValue: 25 + (i % 80) }]
+  }
+
+  const catalog = {
+    league: 'S31赛季',
+    provider: 'cn-price-db',
+    chaosPerDivine: 180,
+    updatedAt: '2026-12-31T10:00:00Z',
+    indexes: { exactByName, uniques: {}, uniqueMaps: {}, gems: {}, maps: {}, clusters: {}, bases: basesIndex },
+    crowdsourcedByKey
+  }
+
+  const specialTemplates = [
+    { name: '崇高愿景', baseType: '三相珠宝', rarity: 'Unique', isUnidentified: true, quantity: 1 },
+    { name: '薛朗的护身长袍', baseType: '秘术长衣', rarity: 'Unique', maxLinks: 6, quantity: 1 },
+    { name: '腐臭回廊', baseType: '博物馆地图', rarity: 'Unique', mapTier: 16, quantity: 1 },
+    { name: '堡垒', baseType: '堡垒', rarity: 'Normal', category: 'map', quantity: 1 },
+    { name: '菌潮海滩地图', baseType: '海滩地图', rarity: 'Normal', mapTier: 16, quantity: 1 },
+    { name: '深海鸣蛙', baseType: '深海鸣蛙', rarity: 'Unique', category: 'beast', quantity: 1 },
+    { name: '禁域典籍', baseType: '禁域典籍', rarity: 'Normal', areaLevel: 83, quantity: 1 },
+    { name: '先祖秘藏日志', baseType: '先祖秘藏日志', rarity: 'Normal', areaLevel: 83, factions: ['烈日骑士'], quantity: 1 },
+    { name: '多重打击(强辅)', baseType: '多重打击(强辅)', rarity: 'Gem', gemLevel: 1, gemQuality: 0, quantity: 1 },
+    { name: '振荡电弧', baseType: '振荡电弧', rarity: 'Gem', gemLevel: 20, gemQuality: 20, quantity: 1 },
+    { name: '电弧', baseType: '电弧', rarity: 'Gem', gemLevel: 20, gemQuality: 20, quantity: 1 },
+    { name: '洁净底材', baseType: '瓦尔法衣', rarity: 'Normal', itemLevel: 86, quantity: 1 },
+    { name: '随机稀有装', baseType: '瓦尔法衣', rarity: 'Rare', itemLevel: 84, quantity: 1 },
+    { name: '无物等稀有装', baseType: '瓦尔法衣', rarity: 'Rare', quantity: 1 },
+    { name: '未知通货', baseType: '未知通货', rarity: 'Currency', quantity: 3 }
+  ]
+
+  // 1. 校验批处理索引上下文与单条 matchSingleItem 结果逐项严格等价
+  const batchContext = createValuationBatchContext(catalog)
+  for (const template of specialTemplates) {
+    const item = trackedStashEventToValuationItem(template)
+    assert.deepEqual(
+      matchSingleItem(item, catalog, { batchContext }),
+      matchSingleItem(item, catalog),
+      `批处理与单条匹配结果不一致：${template.name}`
+    )
+  }
+
+  // 2. 构造 100 局地图 + 5052 条混合入库事件并验证 MapTrackerService.snapshot() 耗时与口径
+  const now = Date.parse('2026-12-31T12:00:00Z')
+  const runs = Array.from({ length: 100 }, (_, i) => ({
+    id: `run-${i}`,
+    league: 'S31赛季',
+    areaId: 'MapWorldsStrand',
+    areaName: '海滩地图',
+    mapTier: 16,
+    startedAt: new Date(now - (100 - i) * 300_000 - 180_000).toISOString(),
+    endedAt: new Date(now - (100 - i) * 300_000).toISOString(),
+    activeDurationMs: 120_000 + (i % 60) * 1000,
+    deaths: i % 10 === 0 ? 1 : 0,
+    portalsUsed: 1,
+    costChaos: 5,
+    manualAdjustments: []
+  }))
+  const stashEvents = []
+  for (let i = 0; i < 5052; i++) {
+    const runId = i % 25 === 0 ? null : runs[i % runs.length].id
+    const recordedAt = runs[i % runs.length].endedAt
+    if (i < specialTemplates.length) {
+      stashEvents.push({ id: `ev-${i}`, runId, recordedAt, ...specialTemplates[i] })
+      continue
+    }
+    const bucket = i % 20
+    if (bucket < 8) {
+      stashEvents.push({ id: `ev-${i}`, runId, recordedAt, quantity: 1 + (i % 5), name: `Currency Item ${i % 100}`, baseType: `Currency Item ${i % 100}`, rarity: 'Currency', category: 'currency' })
+    } else if (bucket < 10) {
+      stashEvents.push({ id: `ev-${i}`, runId, recordedAt, quantity: 1, name: `未知通货${i % 30}`, baseType: `未知通货${i % 30}`, rarity: 'Currency', category: 'currency' })
+    } else if (bucket < 12) {
+      stashEvents.push({ id: `ev-${i}`, runId, recordedAt, quantity: 1, name: `暗金装备${i % 50}`, baseType: '黄金护甲', rarity: 'Unique', category: 'unique' })
+    } else if (bucket < 13) {
+      stashEvents.push({ id: `ev-${i}`, runId, recordedAt, quantity: 1, name: `技能宝石${i % 40}`, baseType: `技能宝石${i % 40}`, rarity: 'Gem', category: 'gem', gemLevel: 20, gemQuality: 20 })
+    } else if (bucket < 15) {
+      stashEvents.push({ id: `ev-${i}`, runId, recordedAt, quantity: 1, name: '海滩地图', baseType: '海滩地图', rarity: 'Normal', category: 'map', mapTier: 16 })
+    } else {
+      stashEvents.push({ id: `ev-${i}`, runId, recordedAt, quantity: 1, name: `随机稀有装${i % 200}`, baseType: '瓦尔法衣', rarity: 'Rare', category: 'armour', itemLevel: 84 })
+    }
+  }
+
+  const crowd = new CrowdsourcedPriceProvider({ realm: 'cn', now: () => now })
+  crowd.cachedEnvelope = {
+    version: 1,
+    etag: 'e1',
+    fetchedAt: now,
+    snapshot: {
+      schemaVersion: 1,
+      generatedAt: '2026-12-31T10:00:00Z',
+      realms: {
+        cn: {
+          leagues: {
+            'S31赛季': { updatedAt: '2026-12-31T10:00:00Z', chaosPerDivine: 180, itemsByKey: crowdsourcedByKey, emptyByKey: {} }
+          }
+        }
+      }
+    }
+  }
+  const adapter = new CnPriceDbAdapter({ crowdsourcedPriceProvider: crowd })
+  adapter.league = 'S31赛季'
+  adapter.catalog = catalog
+  const service = new MapTrackerService({ now: () => now, priceAdapter: adapter })
+  service.settings.enabled = true
+  service.settings.valuation = {
+    ...service.settings.valuation,
+    league: 'S31赛季',
+    overrides: { 'item:未知通货': { chaosValue: 2.5 } },
+    excludedKeys: ['exact:通货0'],
+    minUnitChaos: 2
+  }
+  service.dashboardRuns = runs
+  service.stashEvents = stashEvents
+
+  // 预热底材映射缓存（模拟应用已启动后的稳态）
+  service.snapshot()
+  service.invalidateSummary('revision')
+
+  const startedAt = performance.now()
+  const snap = service.snapshot()
+  const elapsedMs = performance.now() - startedAt
+
+  assert.equal(snap.summary.todayCount, 100)
+  assert.ok(snap.summary.todayGrossChaos > 10_000)
+  assert.equal(snap.summary.windows[24].count, 100)
+  assert.ok(elapsedMs < 500, `5052 行重算耗时应远低于秒级卡顿阈值，实际 ${elapsedMs.toFixed(2)}ms`)
+})
+
+test('无关客户端日志事件不触发 map=revision 全量重算，状态真实变化时才刷新', async (t) => {
+  let now = Date.parse('2026-12-31T10:00:00Z')
+  const savedRuns = []
+  let activeWrites = 0
+  const repository = {
+    saveRun: async (run) => { savedRuns.push(run); return run },
+    saveActiveRun: async (run) => { activeWrites += 1; return run },
+    clearActiveRun: async () => {},
+    recentRuns: async () => ({ runs: [...savedRuns], errors: [] }),
+    getStashEvents: async () => ({ events: [], errors: [] })
+  }
+  const service = new MapTrackerService({ now: () => now, repository })
+  service.settings.enabled = true
+  service.machine = new MapTrackerStateMachine({ now: () => now })
+  service.machine.setEnabled(true, now)
+  service.machine.setForeground(true, now)
+  service.stashEvents = Array.from({ length: 100 }, (_, i) => ({
+    id: `ev-${i}`, runId: null, recordedAt: new Date(now).toISOString(), quantity: 1, name: 'Chaos Orb'
+  }))
+
+  const rebuildSpy = t.mock.method(service, 'rebuildSummary')
+  service.snapshot()
+  assert.equal(rebuildSpy.mock.callCount(), 1)
+
+  // 藏身处加载/进入、非地图事件、重复前台设置均不应触发全量重算
+  await service.handleEvent({ type: 'area-entered', areaId: 'HideoutHideout', loading: true })
+  await service.handleEvent({ type: 'area-entered', areaId: 'HideoutHideout', loading: false })
+  await service.handleEvent({ type: 'atlas-passives', data: {} })
+  service.setForeground(false)
+  service.setForeground(false)
+  assert.equal(rebuildSpy.mock.callCount(), 1)
+  assert.equal(activeWrites, 0)
+  assert.equal(service.liveGameState, 'in-game')
+
+  // 真正进入地图：activeRun 结构变化触发一次重算
+  now += 5000
+  service.setForeground(true)
+  await service.handleEvent({ type: 'area-entered', areaId: 'MapWorldsStrand', seed: 's1', loading: false })
+  assert.equal(service.machine.activeRun?.areaId, 'MapWorldsStrand')
+  assert.equal(rebuildSpy.mock.callCount(), 2)
+
+  // 进图后回到藏身处结算：结算刷新一次
+  now += 15_000
+  await service.handleEvent({ type: 'area-entered', areaId: 'HideoutHideout', loading: false })
+  assert.equal(service.machine.activeRun, null)
+  assert.equal(savedRuns.length, 1)
+  assert.equal(rebuildSpy.mock.callCount(), 3)
+})
+
+test('非看板页与关闭态跳过后台 map=minute 与存包同步重算，切回看板页立即补算', async (t) => {
+  let now = Date.parse('2026-12-31T10:00:50Z')
+  const savedEvents = []
+  const repository = {
+    saveStashEvent: async (event) => { savedEvents.push(event); return event },
+    saveActiveRun: async (run) => run,
+    clearActiveRun: async () => {},
+    recentRuns: async () => ({ runs: [], errors: [] }),
+    getStashEvents: async () => ({ events: [...savedEvents], errors: [] })
+  }
+  const service = new MapTrackerService({ now: () => now, repository })
+  service.settings.enabled = true
+  service.summaryDate = new Date(now).toDateString()
+  service.machine = new MapTrackerStateMachine({ now: () => now })
+  service.machine.setEnabled(true, now)
+  service.machine.setForeground(true, now)
+
+  const rebuildSpy = t.mock.method(service, 'rebuildSummary')
+  const published = []
+  service.onSnapshot((snap) => published.push(snap))
+
+  // 初始构建一次
+  service.snapshot()
+  assert.equal(rebuildSpy.mock.callCount(), 1)
+
+  // 离开首页（如切到 bag / settings / 最小化玩游戏弹出一键存包浮窗）
+  service.setSummaryVisible(false)
+
+  // 跨越整分钟 tick：不触发 map=minute 重算，也不广播
+  now += 20_000
+  await service.processTick()
+  assert.equal(rebuildSpy.mock.callCount(), 1)
+  assert.equal(published.length, 0)
+
+  // 后台一键存包 10 件：全部落盘入内存，但不触发全量重算与主进程广播
+  for (let i = 0; i < 10; i++) {
+    await service.recordStashedItem({ name: 'Chaos Orb', quantity: 2 }, `stash-${i}`)
+  }
+  assert.equal(savedEvents.length, 10)
+  assert.equal(service.stashEvents.length, 10)
+  assert.equal(rebuildSpy.mock.callCount(), 1)
+  assert.equal(published.length, 0)
+
+  // 期间进图并计时：浮窗/标题栏仍实时收到 activeRun 更新，但仍不触发全量 summary 重算
+  await service.handleEvent({ type: 'area-entered', areaId: 'MapWorldsStrand', seed: 's2', loading: false })
+  now += 3000
+  await service.processTick()
+  assert.equal(rebuildSpy.mock.callCount(), 1)
+  assert.ok(published.length >= 2)
+  assert.equal(published.at(-1).activeRun?.activeDurationMs, 3000)
+
+  // 切回首页：立即补算一次最新完整 summary 并推送
+  const flushed = service.setSummaryVisible(true)
+  assert.equal(flushed, true)
+  assert.equal(rebuildSpy.mock.callCount(), 2)
+  assert.equal(published.at(-1).summary.todayLoot, 20)
+  assert.equal(published.at(-1).summary.todayGrossChaos, 20)
+
+  // 地图追踪关闭态：即使停留在首页，跨分钟也不执行后台重算
+  service.settings.enabled = false
+  service.machine.finish('disabled', now)
+  service.machine.completed.length = 0
+  service.snapshot()
+  const countBeforeDisabledMinute = rebuildSpy.mock.callCount()
+  now += 120_000
+  await service.processTick()
+  assert.equal(rebuildSpy.mock.callCount(), countBeforeDisabledMinute)
+})
+
+test('IPC 广播仅投递主窗口且浮窗剥离重型 summary，首页生命周期联动 summary 可见性', () => {
+  const ipcSource = source('electron/modules/ipc/mapTracker.js')
+  const overlaySource = source('electron/modules/mapTracker/overlay.js')
+  const dashboardSource = source('src/domains/dashboard/useDashboard.js')
+
+  assert.equal(/BrowserWindow\.getAllWindows\(\)/.test(ipcSource), false)
+  assert.match(ipcSource, /map-tracker:summary-visible/)
+  assert.match(ipcSource, /setSummaryVisible/)
+  assert.match(overlaySource, /buildOverlaySnapshot/)
+  assert.equal(/summary:\s*snapshot\.summary/.test(overlaySource), false)
+  assert.match(dashboardSource, /onActivated/)
+  assert.match(dashboardSource, /onDeactivated/)
+  assert.match(dashboardSource, /setSummaryVisible/)
 })

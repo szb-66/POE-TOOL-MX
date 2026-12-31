@@ -1128,6 +1128,7 @@ const mockApi = {
     remove: () => Promise.reject(new Error('仅 Electron 客户端支持地图跟踪')),
     exportCsv: () => Promise.reject(new Error('仅 Electron 客户端支持地图跟踪')),
     controlOverlay: () => Promise.resolve({ success: true, data: { available: false } }),
+    setSummaryVisible: () => {},
     onSnapshot: () => () => {}
   },
   combat: {
@@ -1803,6 +1804,7 @@ export const electronApi = isElectron ? {
     removeManualLoot: (runId, entryId) => window.electronAPI.removeMapTrackerManualLoot?.(String(runId || ''), String(entryId || '')),
     controlOverlay: (action) => window.electronAPI.controlMapTrackerOverlay?.(String(action || '')),
     moveOverlay: (drag) => window.electronAPI.moveMapTrackerOverlay?.(craftingIpcPayload(drag)),
+    setSummaryVisible: (visible) => window.electronAPI.setMapTrackerSummaryVisible?.(Boolean(visible)),
     onSnapshot: (callback) => window.electronAPI.onMapTrackerSnapshot?.(callback) || (() => {})
   },
 

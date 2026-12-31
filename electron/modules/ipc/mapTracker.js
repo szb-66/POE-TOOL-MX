@@ -1,4 +1,4 @@
-import { BrowserWindow, dialog, ipcMain, screen } from 'electron'
+import { dialog, ipcMain, screen } from 'electron'
 import { getFixedOverlayDragBounds } from '../window/overlayDrag.js'
 import { MAP_TRACKER_OVERLAY_SIZE } from '../mapTracker/overlay.js'
 import {
@@ -29,13 +29,45 @@ export function registerMapTrackerHandlers(service, { getMainWindow = () => null
     await service.whenReady()
     return handler(...args)
   })
+
+  let routeSummaryVisible = true
+  let observedMainWindow = null
+  const isMainWindowVisible = (win) => Boolean(
+    win && !win.isDestroyed() && (typeof win.isVisible !== 'function' || win.isVisible()) && (typeof win.isMinimized !== 'function' || !win.isMinimized())
+  )
+  const syncSummaryVisibility = () => {
+    const win = getMainWindow?.()
+    if (win && !win.isDestroyed() && win !== observedMainWindow) {
+      observedMainWindow = win
+      const onVisibilityChange = () => syncSummaryVisibility()
+      for (const eventName of ['show', 'restore', 'hide', 'minimize']) {
+        win.on?.(eventName, onVisibilityChange)
+      }
+      win.once?.('closed', () => {
+        if (observedMainWindow === win) observedMainWindow = null
+        service.setSummaryVisible?.(false)
+      })
+    }
+    const visible = Boolean(routeSummaryVisible && (!win || isMainWindowVisible(win)))
+    service.setSummaryVisible?.(visible)
+  }
+
   service.onSnapshot((snapshot) => {
-    for (const window of BrowserWindow.getAllWindows()) {
-      if (!window.isDestroyed()) window.webContents.send('map-tracker:snapshot', snapshot)
+    const mainWindow = getMainWindow?.()
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('map-tracker:snapshot', snapshot)
     }
   })
 
+  ipcMain.on('map-tracker:summary-visible', (event, visible) => {
+    const mainWindow = getMainWindow?.()
+    if (mainWindow && !mainWindow.isDestroyed() && event.sender !== mainWindow.webContents) return
+    routeSummaryVisible = visible === true
+    syncSummaryVisibility()
+  })
+
   ipcMain.handle('map-tracker:status', invoke(async (options) => {
+    syncSummaryVisibility()
     if (options?.waitForReady === true) await service.whenReady()
     return service.snapshot()
   }))
@@ -92,7 +124,8 @@ export function registerMapTrackerHandlers(service, { getMainWindow = () => null
       if (!session.end(event.sender.id)) return
       overlay.setDragging(false)
       const bounds = win.getBounds()
-      service.updateSettings({ overlay: { ...service.snapshot().settings.overlay, x: bounds.x, y: bounds.y } }).catch(() => {})
+      const currentOverlay = service.settings?.overlay || service.snapshot({ allowStaleSummary: true }).settings.overlay
+      service.updateSettings({ overlay: { ...currentOverlay, x: bounds.x, y: bounds.y } }).catch(() => {})
       return
     }
     if (point.phase !== 'move') return

@@ -107,11 +107,17 @@ export function resolveTrackedLootEntry(raw = {}, {
   overrides = {},
   excludedKeys = [],
   minUnitChaos = 0,
-  chaosPerDivine = 0
+  chaosPerDivine = 0,
+  hasOverrides = null
 } = {}) {
   const excludedSet = excludedKeys instanceof Set
     ? excludedKeys
     : new Set(Array.isArray(excludedKeys) ? excludedKeys : [])
+  const overridesObj = overrides && typeof overrides === 'object' ? overrides : null
+  const checkOverrides = hasOverrides !== null
+    ? Boolean(hasOverrides)
+    : Boolean(overridesObj && Object.keys(overridesObj).length > 0)
+  const checkExcluded = excludedSet.size > 0
   const name = String(raw.displayName || raw.name || raw.baseType || '未知物品').trim()
   const baseType = String(raw.baseType || '').trim()
   const zhName = String(raw.zhName || '').trim()
@@ -119,43 +125,48 @@ export function resolveTrackedLootEntry(raw = {}, {
     || (baseType && normalizeKeyPart(baseType) !== normalizeKeyPart(name)
       ? `item:${normalizeKeyPart(name)}:${normalizeKeyPart(baseType)}`
       : `item:${normalizeKeyPart(name)}`)
-  // 向后兼容国服旧版占位适配器以 item:<name> / item:<name>:<base> 保存的手动覆盖与排除键
-  const legacyFallbackKeys = []
-  const pushLegacy = (candidate) => {
-    if (candidate && candidate !== valuationKey && !legacyFallbackKeys.includes(candidate)) {
-      legacyFallbackKeys.push(candidate)
-    }
-  }
-  const nName = normalizeKeyPart(name)
-  const nBase = normalizeKeyPart(baseType)
-  const nZh = normalizeKeyPart(zhName)
-  const nRawName = normalizeKeyPart(raw.name)
-  if (nName && nBase && nBase !== nName) pushLegacy(`item:${nName}:${nBase}`)
-  if (nName) pushLegacy(`item:${nName}`)
-  if (nZh && nBase && nBase !== nZh) pushLegacy(`item:${nZh}:${nBase}`)
-  if (nZh) pushLegacy(`item:${nZh}`)
-  if (nRawName && nBase && nBase !== nRawName) pushLegacy(`item:${nRawName}:${nBase}`)
-  if (nRawName) pushLegacy(`item:${nRawName}`)
 
-  const qty = safeQuantity(raw)
-  let rawOverride = overrides && typeof overrides === 'object' ? overrides[valuationKey] : null
-  if (rawOverride == null && overrides && typeof overrides === 'object') {
-    for (const legacyKey of legacyFallbackKeys) {
-      if (overrides[legacyKey] != null) {
-        rawOverride = overrides[legacyKey]
-        break
+  let rawOverride = checkOverrides ? overridesObj[valuationKey] : null
+  let excluded = checkExcluded && Boolean(valuationKey && excludedSet.has(valuationKey))
+
+  // 向后兼容国服旧版占位适配器以 item:<name> / item:<name>:<base> 保存的手动覆盖与排除键
+  if ((checkOverrides && rawOverride == null) || (checkExcluded && !excluded)) {
+    const legacyFallbackKeys = []
+    const pushLegacy = (candidate) => {
+      if (candidate && candidate !== valuationKey && !legacyFallbackKeys.includes(candidate)) {
+        legacyFallbackKeys.push(candidate)
       }
     }
+    const nName = normalizeKeyPart(name)
+    const nBase = normalizeKeyPart(baseType)
+    const nZh = normalizeKeyPart(zhName)
+    const nRawName = normalizeKeyPart(raw.name)
+    if (nName && nBase && nBase !== nName) pushLegacy(`item:${nName}:${nBase}`)
+    if (nName) pushLegacy(`item:${nName}`)
+    if (nZh && nBase && nBase !== nZh) pushLegacy(`item:${nZh}:${nBase}`)
+    if (nZh) pushLegacy(`item:${nZh}`)
+    if (nRawName && nBase && nBase !== nRawName) pushLegacy(`item:${nRawName}:${nBase}`)
+    if (nRawName) pushLegacy(`item:${nRawName}`)
+
+    if (checkOverrides && rawOverride == null) {
+      for (const legacyKey of legacyFallbackKeys) {
+        if (overridesObj[legacyKey] != null) {
+          rawOverride = overridesObj[legacyKey]
+          break
+        }
+      }
+    }
+    if (checkExcluded && !excluded) {
+      excluded = legacyFallbackKeys.some((legacyKey) => excludedSet.has(legacyKey))
+    }
   }
+
+  const qty = safeQuantity(raw)
   const overrideChaos = positiveFinite(typeof rawOverride === 'object' ? rawOverride?.chaosValue : rawOverride)
   const baseUnitChaos = positiveFinite(raw.unitChaos)
   const effectiveUnitChaos = overrideChaos ?? baseUnitChaos ?? 0
   const hasPrice = effectiveUnitChaos > 0
   const overridden = overrideChaos !== null
-  const excluded = Boolean(
-    (valuationKey && excludedSet.has(valuationKey)) ||
-    legacyFallbackKeys.some((legacyKey) => excludedSet.has(legacyKey))
-  )
   const confidence = overridden
     ? 'exact'
     : hasPrice
@@ -227,13 +238,17 @@ function aggregateLootItems(entries = [], chaosPerDivine = 0) {
       })
     } else {
       existing.quantity += entry.quantity
-      existing.totalChaos = round4(existing.totalChaos + entry.effectiveTotalChaos)
-      existing.totalDivine = rate > 0 ? round4(existing.totalChaos / rate) : 0
+      existing.totalChaos += entry.effectiveTotalChaos
       if (!existing.icon && entry.icon) existing.icon = entry.icon
       if (!existing.zhName && entry.zhName) existing.zhName = entry.zhName
     }
   }
-  return [...map.values()].sort((a, b) =>
+  const list = [...map.values()]
+  for (const item of list) {
+    item.totalChaos = round4(item.totalChaos)
+    item.totalDivine = rate > 0 && item.totalChaos > 0 ? round4(item.totalChaos / rate) : 0
+  }
+  return list.sort((a, b) =>
     Number(a.excluded) - Number(b.excluded)
     || b.totalChaos - a.totalChaos
     || b.quantity - a.quantity
@@ -308,19 +323,23 @@ function chooseBucketMs(start, end) {
   return HOUR
 }
 
-function aggregateWindow(completedRuns, resolvedEntries, start, end, bucketMs, chaosPerDivine) {
+function aggregateWindow(completedRuns, resolvedEntries, start, end, bucketMs, chaosPerDivine, precomputed = null) {
   const rate = positiveFinite(chaosPerDivine) || 0
   const toDivine = (chaos) => (rate > 0 ? round2(chaos / rate) : 0)
 
-  const runsInWindow = completedRuns
-    .filter((run) => {
-      const ended = parseTime(run.endedAt)
-      return Number.isFinite(ended) && ended >= start && ended <= end
-    })
-    .sort((a, b) => parseTime(b.endedAt) - parseTime(a.endedAt))
+  const runsWithEnded = []
+  for (const run of completedRuns) {
+    const ended = precomputed?.runEndedMs?.get(run.id) ?? parseTime(run.endedAt)
+    if (Number.isFinite(ended) && ended >= start && ended <= end) {
+      runsWithEnded.push({ run, ended })
+    }
+  }
+  runsWithEnded.sort((a, b) => b.ended - a.ended)
+  const runsInWindow = runsWithEnded.map((item) => item.run)
 
   const runMap = new Map(runsInWindow.map((run) => [run.id, run]))
-  const entriesByRun = new Map()
+  const entriesByRun = precomputed?.entriesByRun || new Map()
+  const usePrecomputedEntries = Boolean(precomputed?.entriesByRun)
   const unassignedEntries = []
   const windowEntries = []
 
@@ -328,12 +347,14 @@ function aggregateWindow(completedRuns, resolvedEntries, start, end, bucketMs, c
     const inRun = entry.runId && runMap.has(entry.runId)
     const inTime = Number.isFinite(entry.at) && entry.at >= start && entry.at <= end
     if (inRun) {
-      let list = entriesByRun.get(entry.runId)
-      if (!list) {
-        list = []
-        entriesByRun.set(entry.runId, list)
+      if (!usePrecomputedEntries) {
+        let list = entriesByRun.get(entry.runId)
+        if (!list) {
+          list = []
+          entriesByRun.set(entry.runId, list)
+        }
+        list.push(entry)
       }
-      list.push(entry)
       windowEntries.push(entry)
     } else if (inTime && !entry.runId) {
       unassignedEntries.push(entry)
@@ -361,9 +382,18 @@ function aggregateWindow(completedRuns, resolvedEntries, start, end, bucketMs, c
     return buckets[idx] || null
   }
 
-  const runDetails = runsInWindow.map((run) =>
-    buildRunValuationDetail(run, entriesByRun.get(run.id) || [], rate)
-  )
+  const runDetailCache = precomputed?.runDetailCache || null
+  const runDetails = runsInWindow.map((run) => {
+    if (runDetailCache) {
+      let cached = runDetailCache.get(run.id)
+      if (!cached) {
+        cached = buildRunValuationDetail(run, entriesByRun.get(run.id) || [], rate)
+        runDetailCache.set(run.id, cached)
+      }
+      return cached
+    }
+    return buildRunValuationDetail(run, entriesByRun.get(run.id) || [], rate)
+  })
 
   let totalDurationMs = 0
   let totalRunGrossChaos = 0
@@ -555,17 +585,45 @@ export function buildDashboardSummary({
   const { runs: completed, aliases } = mergeDashboardRunsWithAliases(completedRaw)
 
   const chaosPerDivine = resolveEffectiveChaosPerDivine({ priceStatus, valuation })
+  const overrides = valuation?.overrides || {}
+  const excludedSet = valuation?.excludedKeys instanceof Set
+    ? valuation.excludedKeys
+    : new Set(Array.isArray(valuation?.excludedKeys) ? valuation.excludedKeys : [])
   const resolveOptions = {
-    overrides: valuation?.overrides || {},
-    excludedKeys: valuation?.excludedKeys || [],
+    overrides,
+    excludedKeys: excludedSet,
+    hasOverrides: Boolean(overrides && typeof overrides === 'object' && Object.keys(overrides).length > 0),
     minUnitChaos: valuation?.minUnitChaos || 0,
     chaosPerDivine
   }
 
+  const entriesByRun = new Map()
   const resolvedEntries = (Array.isArray(stashEvents) ? stashEvents : []).map((raw) => {
     const mappedRunId = raw?.runId ? (aliases.get(raw.runId) || raw.runId) : null
-    return resolveTrackedLootEntry({ ...raw, runId: mappedRunId }, resolveOptions)
+    const entry = resolveTrackedLootEntry(
+      mappedRunId === raw?.runId ? raw : { ...raw, runId: mappedRunId },
+      resolveOptions
+    )
+    if (entry.runId) {
+      let list = entriesByRun.get(entry.runId)
+      if (!list) {
+        list = []
+        entriesByRun.set(entry.runId, list)
+      }
+      list.push(entry)
+    }
+    return entry
   })
+
+  const runEndedMs = new Map()
+  for (const run of completed) {
+    runEndedMs.set(run.id, parseTime(run.endedAt))
+  }
+  const precomputed = {
+    entriesByRun,
+    runEndedMs,
+    runDetailCache: new Map()
+  }
 
   const todayStart = new Date(now)
   todayStart.setHours(0, 0, 0, 0)
@@ -575,33 +633,34 @@ export function buildDashboardSummary({
     ? Math.min(now, parsedSessionStart)
     : todayStartMs
 
-  const today = aggregateWindow(completed, resolvedEntries, todayStartMs, now, null, chaosPerDivine)
-  const session = aggregateWindow(completed, resolvedEntries, sessionStartMs, now, null, chaosPerDivine)
+  const today = aggregateWindow(completed, resolvedEntries, todayStartMs, now, null, chaosPerDivine, precomputed)
+  const session = aggregateWindow(completed, resolvedEntries, sessionStartMs, now, null, chaosPerDivine, precomputed)
   const windows = {
     session,
     today,
-    1: aggregateWindow(completed, resolvedEntries, now - 1 * HOUR, now, HOUR / 12, chaosPerDivine),
-    6: aggregateWindow(completed, resolvedEntries, now - 6 * HOUR, now, HOUR / 4, chaosPerDivine),
-    24: aggregateWindow(completed, resolvedEntries, now - 24 * HOUR, now, HOUR, chaosPerDivine)
+    1: aggregateWindow(completed, resolvedEntries, now - 1 * HOUR, now, HOUR / 12, chaosPerDivine, precomputed),
+    6: aggregateWindow(completed, resolvedEntries, now - 6 * HOUR, now, HOUR / 4, chaosPerDivine, precomputed),
+    24: aggregateWindow(completed, resolvedEntries, now - 24 * HOUR, now, HOUR, chaosPerDivine, precomputed)
   }
 
   // 进行中局与刚结束局的实时收益摘要（用于首页顶部实时状态条）
   let activeRunSummary = null
   if (activeRun && activeRun.id) {
     const activeTargetId = aliases.get(activeRun.id) || activeRun.id
-    const activeEntries = resolvedEntries.filter((entry) => entry.runId === activeTargetId)
+    const activeEntries = entriesByRun.get(activeTargetId) || []
     activeRunSummary = buildRunValuationDetail(activeRun, activeEntries, chaosPerDivine)
   }
 
   let recentRunSummary = null
-  const recentCandidate = lastSettledRun || completed.slice().sort((a, b) => parseTime(b.endedAt) - parseTime(a.endedAt))[0] || null
+  const recentCandidate = lastSettledRun || completed.slice().sort((a, b) => (runEndedMs.get(b.id) ?? 0) - (runEndedMs.get(a.id) ?? 0))[0] || null
   if (recentCandidate && recentCandidate.endedAt) {
-    const endedMs = parseTime(recentCandidate.endedAt)
+    const endedMs = runEndedMs.get(recentCandidate.id) ?? parseTime(recentCandidate.endedAt)
     const canonicalId = aliases.get(recentCandidate.id) || recentCandidate.id
     const matchedRun = completed.find((item) => item.id === canonicalId) || recentCandidate
-    const recentEntries = resolvedEntries.filter((entry) => entry.runId === canonicalId)
+    const cachedDetail = precomputed.runDetailCache.get(canonicalId)
+    const recentDetail = cachedDetail || buildRunValuationDetail(matchedRun, entriesByRun.get(canonicalId) || [], chaosPerDivine)
     recentRunSummary = {
-      ...buildRunValuationDetail(matchedRun, recentEntries, chaosPerDivine),
+      ...recentDetail,
       acceptingLoot: !activeRun
         && Boolean(lastSettledRun?.id && lastSettledRun.id === recentCandidate.id)
         && Number.isFinite(endedMs)

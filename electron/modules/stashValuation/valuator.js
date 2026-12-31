@@ -305,7 +305,117 @@ export function resolveUnidentifiedUniqueBlindboxKey(item = {}) {
   return null
 }
 
-function matchCrowdsourcedUniqueByPrefix(crowdsourcedByKey, { prefix = 'unique:', name = '', baseType = '' } = {}) {
+const CROWDSOURCED_UNIQUE_PREFIXES = Object.freeze(['unique:', 'unique6l:', 'unique_map:'])
+
+function buildCrowdsourcedLookupIndex(crowdsourcedByKey) {
+  if (!crowdsourcedByKey || typeof crowdsourcedByKey !== 'object') return null
+  const uniqueByPrefix = new Map(CROWDSOURCED_UNIQUE_PREFIXES.map((prefix) => [prefix, new Map()]))
+  const gem1BySlug = new Map()
+  const gem1ByName = new Map()
+  const gemVariantsByName = new Map()
+  const gemVariantsBySlug = new Map()
+  const beastByName = new Map()
+
+  const pushBucket = (map, key, item) => {
+    if (!key) return
+    let list = map.get(key)
+    if (!list) {
+      list = []
+      map.set(key, list)
+    }
+    list.push(item)
+  }
+
+  let order = 0
+  for (const [key, raw] of Object.entries(crowdsourcedByKey)) {
+    if (!raw || typeof raw !== 'object') continue
+    const idx = order++
+
+    for (const prefix of CROWDSOURCED_UNIQUE_PREFIXES) {
+      if (!key.startsWith(prefix)) continue
+      const zh = normalizeNameKey(raw.nameZh)
+      const en = normalizeNameKey(raw.nameEn)
+      if (zh || en) {
+        const entry = formatCrowdsourcedValuatorEntry(raw, 'unique')
+        if (entry) {
+          const hit = { itemKey: raw.itemKey || key, entry }
+          const bucket = uniqueByPrefix.get(prefix)
+          if (zh && !bucket.has(zh)) bucket.set(zh, hit)
+          if (en && !bucket.has(en)) bucket.set(en, hit)
+        }
+      }
+      break
+    }
+
+    if (key.startsWith('gem1:')) {
+      const entry = formatCrowdsourcedValuatorEntry(raw, 'gem')
+      if (entry) {
+        const rec = { order: idx, itemKey: raw.itemKey || key, entry }
+        const entrySlug = key.slice(5).toLowerCase()
+        if (entrySlug && !gem1BySlug.has(entrySlug)) gem1BySlug.set(entrySlug, rec)
+        const keys = [
+          normalizeNameKey(raw.nameZh),
+          normalizeNameKey(stripGemDisplayQualifier(raw.nameZh)),
+          normalizeNameKey(raw.nameEn),
+          normalizeNameKey(stripGemDisplayQualifier(raw.nameEn))
+        ]
+        for (const nameKey of keys) {
+          if (nameKey && !gem1ByName.has(nameKey)) gem1ByName.set(nameKey, rec)
+        }
+      }
+    } else {
+      const m = key.match(GEM_VARIANT_KEY_RE)
+      if (m) {
+        const entry = formatCrowdsourcedValuatorEntry(raw, 'gem')
+        if (entry) {
+          const [, entrySlug, lvStr, qStr, cStr, entryDisc] = m
+          const rec = {
+            order: idx,
+            itemKey: raw.itemKey || key,
+            entry,
+            entryLevel: Number(lvStr),
+            entryQuality: Number(qStr),
+            entryCorrupted: cStr === '1',
+            entryDisc: entryDisc || ''
+          }
+          const nameKeys = new Set([
+            normalizeNameKey(raw.nameZh),
+            normalizeNameKey(stripGemDisplayQualifier(raw.nameZh)),
+            normalizeNameKey(raw.nameEn),
+            normalizeNameKey(stripGemDisplayQualifier(raw.nameEn))
+          ])
+          for (const nameKey of nameKeys) pushBucket(gemVariantsByName, nameKey, rec)
+          if (!entryDisc) pushBucket(gemVariantsBySlug, entrySlug.toLowerCase(), rec)
+        }
+      }
+    }
+
+    const keyLower = key.toLowerCase()
+    if (keyLower.startsWith('beast:') || raw.kind === 'beast' || raw.category === 'beast') {
+      const zh = normalizeNameKey(raw.nameZh)
+      const en = normalizeNameKey(raw.nameEn)
+      if (zh || en) {
+        const entry = formatCrowdsourcedValuatorEntry(raw, 'beast')
+        if (entry) {
+          const rec = { order: idx, itemKey: raw.itemKey || key, entry }
+          if (zh && !beastByName.has(zh)) beastByName.set(zh, rec)
+          if (en && !beastByName.has(en)) beastByName.set(en, rec)
+        }
+      }
+    }
+  }
+
+  return {
+    uniqueByPrefix,
+    gem1BySlug,
+    gem1ByName,
+    gemVariantsByName,
+    gemVariantsBySlug,
+    beastByName
+  }
+}
+
+function matchCrowdsourcedUniqueByPrefix(crowdsourcedByKey, { prefix = 'unique:', name = '', baseType = '' } = {}, crowdsourcedIndex = null) {
   if (!crowdsourcedByKey || typeof crowdsourcedByKey !== 'object') return null
   const nameKey = normalizeNameKey(name)
   const slug = slugifyCrowdsourcedPart(name)
@@ -315,6 +425,10 @@ function matchCrowdsourcedUniqueByPrefix(crowdsourcedByKey, { prefix = 'unique:'
     if (entry) return { itemKey: raw.itemKey || `${prefix}${slug}`, entry }
   }
   if (!nameKey) return null
+  const indexedBucket = crowdsourcedIndex?.uniqueByPrefix?.get(prefix)
+  if (indexedBucket) {
+    return indexedBucket.get(nameKey) || null
+  }
   for (const [key, raw] of Object.entries(crowdsourcedByKey)) {
     if (!key.startsWith(prefix)) continue
     const zh = normalizeNameKey(raw?.nameZh)
@@ -363,7 +477,7 @@ function pickConservativeCandidate(candidates) {
   return sorted[0]
 }
 
-function matchUniqueItem(item, catalog, crowdsourcedByKey = null) {
+function matchUniqueItem(item, catalog, crowdsourcedByKey = null, crowdsourcedIndex = null) {
   if (!item.identified) {
     const unidKey = resolveUnidentifiedUniqueBlindboxKey(item)
     const crowdHit = unidKey && crowdsourcedByKey
@@ -423,7 +537,7 @@ function matchUniqueItem(item, catalog, crowdsourcedByKey = null) {
         prefix: 'unique_map:',
         name: item.name,
         baseType: item.baseType || item.typeLine
-      })
+      }, crowdsourcedIndex)
       if (crowdMapHit) {
         return {
           matched: true,
@@ -463,7 +577,7 @@ function matchUniqueItem(item, catalog, crowdsourcedByKey = null) {
       prefix: 'unique6l:',
       name: item.name,
       baseType: item.baseType || item.typeLine
-    })
+    }, crowdsourcedIndex)
     if (crowd6L) {
       const variantParts = [
         item.baseType && item.baseType !== item.name ? item.baseType : '',
@@ -507,7 +621,7 @@ function matchUniqueItem(item, catalog, crowdsourcedByKey = null) {
         prefix: 'unique:',
         name: item.name,
         baseType: item.baseType || item.typeLine
-      })
+      }, crowdsourcedIndex)
     : null
 
   if (!rawCandidates.length) {
@@ -590,9 +704,33 @@ function stripGemDisplayQualifier(raw = '') {
     .trim()
 }
 
-function matchCrowdsourcedSkillGem(item, crowdsourcedByKey, { gemName, nameKey, level, quality, corrupted }) {
+function matchCrowdsourcedSkillGem(item, crowdsourcedByKey, { gemName, nameKey, level, quality, corrupted }, crowdsourcedIndex = null) {
   if (!crowdsourcedByKey || typeof crowdsourcedByKey !== 'object') return null
   const slug = slugifyCrowdsourcedPart(gemName)
+  if (crowdsourcedIndex) {
+    let best = null
+    const consider = (rec) => {
+      if (rec && (!best || rec.order < best.order)) best = rec
+    }
+    if (level === 1 && !corrupted) {
+      if (slug) consider(crowdsourcedIndex.gem1BySlug.get(slug))
+      if (nameKey) consider(crowdsourcedIndex.gem1ByName.get(nameKey))
+    }
+    const inspectVariants = (list) => {
+      if (!list) return
+      for (const rec of list) {
+        if (best && rec.order >= best.order) continue
+        if (rec.entryCorrupted !== corrupted || rec.entryLevel !== level) continue
+        const qualityMatched = rec.entryQuality === quality
+          || (rec.entryQuality === 0 && (quality === 0 || rec.entryLevel <= 5))
+          || (rec.entryQuality === 20 && quality >= 20 && quality < 23)
+        if (qualityMatched) best = rec
+      }
+    }
+    if (nameKey) inspectVariants(crowdsourcedIndex.gemVariantsByName.get(nameKey))
+    if (slug) inspectVariants(crowdsourcedIndex.gemVariantsBySlug.get(slug))
+    return best ? { itemKey: best.itemKey, entry: best.entry } : null
+  }
   for (const [key, raw] of Object.entries(crowdsourcedByKey)) {
     if (!raw || typeof raw !== 'object') continue
     if (key.startsWith('gem1:')) {
@@ -643,7 +781,7 @@ function matchCrowdsourcedSkillGem(item, crowdsourcedByKey, { gemName, nameKey, 
   return null
 }
 
-function matchSkillGem(item, catalog, crowdsourcedByKey = null) {
+function matchSkillGem(item, catalog, crowdsourcedByKey = null, crowdsourcedIndex = null) {
   const gemName = item.baseType || item.typeLine || item.name
   const nameKey = normalizeNameKey(gemName)
   const level = readPropertyNumber(item.properties, LEVEL_PROP_NAMES) ?? 1
@@ -657,7 +795,7 @@ function matchSkillGem(item, catalog, crowdsourcedByKey = null) {
     level,
     quality,
     corrupted
-  })
+  }, crowdsourcedIndex)
 
   const candidates = catalog.indexes?.gems?.[nameKey] || []
   if (!candidates.length) {
@@ -905,7 +1043,7 @@ function matchMapItem(item, catalog, crowdsourcedByKey = null) {
   }
 }
 
-function matchCapturedBeastItem(item, catalog, crowdsourcedByKey = null) {
+function matchCapturedBeastItem(item, catalog, crowdsourcedByKey = null, crowdsourcedIndex = null) {
   const nameCandidates = [item.baseType, item.typeLine, item.name].filter(Boolean)
   let beastEntry = null
   for (const cand of nameCandidates) {
@@ -962,22 +1100,42 @@ function matchCapturedBeastItem(item, catalog, crowdsourcedByKey = null) {
       normalizedSet.add(normalizeNameKey(beastEntry.cnName))
       normalizedSet.add(normalizeNameKey(beastEntry.enName))
     }
-    for (const [key, raw] of Object.entries(crowdsourcedByKey)) {
-      const keyLower = key.toLowerCase()
-      if (!keyLower.startsWith('beast:') && raw?.kind !== 'beast' && raw?.category !== 'beast') continue
-      const zh = normalizeNameKey(raw?.nameZh)
-      const en = normalizeNameKey(raw?.nameEn)
-      if ((zh && normalizedSet.has(zh)) || (en && normalizedSet.has(en))) {
-        const entry = formatCrowdsourcedValuatorEntry(raw, 'beast')
-        if (entry) {
-          return {
-            matched: true,
-            entry,
-            category: 'beast',
-            confidence: 'exact',
-            valuationKey: raw.itemKey || key,
-            displayName: beastEntry ? (catalog?.provider === 'poe.ninja' ? beastEntry.enName : beastEntry.cnName) : (entry.name || nameCandidates[0]),
-            displayVariant: ''
+    if (crowdsourcedIndex?.beastByName) {
+      let best = null
+      for (const norm of normalizedSet) {
+        if (!norm) continue
+        const rec = crowdsourcedIndex.beastByName.get(norm)
+        if (rec && (!best || rec.order < best.order)) best = rec
+      }
+      if (best) {
+        return {
+          matched: true,
+          entry: best.entry,
+          category: 'beast',
+          confidence: 'exact',
+          valuationKey: best.itemKey,
+          displayName: beastEntry ? (catalog?.provider === 'poe.ninja' ? beastEntry.enName : beastEntry.cnName) : (best.entry.name || nameCandidates[0]),
+          displayVariant: ''
+        }
+      }
+    } else {
+      for (const [key, raw] of Object.entries(crowdsourcedByKey)) {
+        const keyLower = key.toLowerCase()
+        if (!keyLower.startsWith('beast:') && raw?.kind !== 'beast' && raw?.category !== 'beast') continue
+        const zh = normalizeNameKey(raw?.nameZh)
+        const en = normalizeNameKey(raw?.nameEn)
+        if ((zh && normalizedSet.has(zh)) || (en && normalizedSet.has(en))) {
+          const entry = formatCrowdsourcedValuatorEntry(raw, 'beast')
+          if (entry) {
+            return {
+              matched: true,
+              entry,
+              category: 'beast',
+              confidence: 'exact',
+              valuationKey: raw.itemKey || key,
+              displayName: beastEntry ? (catalog?.provider === 'poe.ninja' ? beastEntry.enName : beastEntry.cnName) : (entry.name || nameCandidates[0]),
+              displayVariant: ''
+            }
           }
         }
       }
@@ -1447,14 +1605,65 @@ function matchBaseItem(item, baseContext) {
   }
 }
 
+function isEligibleForBaseValuation(item) {
+  if (!item) return false
+  if (item.frameType !== 0 && item.frameType !== 1 && item.frameType !== 2) return false
+  if (item.corrupted || item.mirrored || item.fractured || item.synthesised || item.split) return false
+  const ilvl = Math.trunc(Number(item.ilvl) || 0)
+  if (ilvl <= 0) return false
+  const rawBase = String(item.baseType || item.typeLine || '').trim()
+  if (!rawBase || CLUSTER_BASES.has(normalizeNameKey(rawBase))) return false
+  return true
+}
+
+/**
+ * 批量估值前一次性预建共享上下文（底材索引 + 众包 O(1) 查表索引），
+ * 供 valuateStashItems 与 MapTracker 批处理复用，彻底消除逐件 O(M) 重建热点。
+ */
+export function createValuationBatchContext(catalog, options = null) {
+  const catalogCrowd = catalog?.crowdsourcedByKey && typeof catalog.crowdsourcedByKey === 'object'
+    ? catalog.crowdsourcedByKey
+    : null
+  const extraCrowd = options?.crowdsourcedByKey && typeof options.crowdsourcedByKey === 'object'
+    ? options.crowdsourcedByKey
+    : null
+  const mergedCrowdsourcedByKey = extraCrowd
+    ? (extraCrowd === catalogCrowd ? catalogCrowd : mergeCrowdsourcedMaps(catalogCrowd || {}, extraCrowd))
+    : catalogCrowd
+  const baseContext = (
+    catalog?.indexes?.bases || mergedCrowdsourcedByKey || options?.referenceBaseEntries
+  )
+    ? buildBaseValuationContext({
+        catalog,
+        serverId: options?.serverId,
+        crowdsourcedByKey: mergedCrowdsourcedByKey,
+        referenceBaseEntries: options?.referenceBaseEntries,
+        baseMapper: options?.baseMapper,
+        minBaseChaos: options?.minBaseChaos
+      })
+    : null
+  const crowdsourcedIndex = mergedCrowdsourcedByKey
+    ? buildCrowdsourcedLookupIndex(mergedCrowdsourcedByKey)
+    : null
+  return {
+    mergedCrowdsourcedByKey,
+    baseContext,
+    crowdsourcedIndex
+  }
+}
+
 export function matchSingleItem(item, catalog, options = null) {
   const exactMap = catalog.indexes?.exactByName || {}
-  const mergedCrowdsourcedByKey = options?.crowdsourcedByKey
-    ? mergeCrowdsourcedMaps(catalog?.crowdsourcedByKey || {}, options.crowdsourcedByKey)
-    : (catalog?.crowdsourcedByKey && typeof catalog.crowdsourcedByKey === 'object' ? catalog.crowdsourcedByKey : null)
+  const batchContext = options?.batchContext || null
+  const mergedCrowdsourcedByKey = batchContext
+    ? batchContext.mergedCrowdsourcedByKey
+    : (options?.crowdsourcedByKey
+        ? mergeCrowdsourcedMaps(catalog?.crowdsourcedByKey || {}, options.crowdsourcedByKey)
+        : (catalog?.crowdsourcedByKey && typeof catalog.crowdsourcedByKey === 'object' ? catalog.crowdsourcedByKey : null))
+  const crowdsourcedIndex = batchContext?.crowdsourcedIndex || options?.crowdsourcedIndex || null
 
   // 0. 已捕获红兽（可能为 frameType 3 传奇或 2 稀有，优先于普通暗金/非标分支）
-  const beastResult = matchCapturedBeastItem(item, catalog, mergedCrowdsourcedByKey)
+  const beastResult = matchCapturedBeastItem(item, catalog, mergedCrowdsourcedByKey, crowdsourcedIndex)
   if (beastResult) return beastResult
 
   // 1. 优先尝试精确标准化物品（通货/精华/碎片/圣甲虫/命运卡/化石/圣油/雾玉/纹身/预兆/邀请/野兽等）
@@ -1478,12 +1687,12 @@ export function matchSingleItem(item, catalog, options = null) {
 
   // 2. 暗金装备 / 烫金暗金（含可 100% 唯一确定的未鉴定盲盒、6L 暗金与众包暗金）
   if (item.frameType === 3 || item.frameType === 9) {
-    return matchUniqueItem(item, catalog, mergedCrowdsourcedByKey)
+    return matchUniqueItem(item, catalog, mergedCrowdsourcedByKey, crowdsourcedIndex)
   }
 
   // 3. 技能宝石（含众包变体宝石）
   if (item.frameType === 4) {
-    return matchSkillGem(item, catalog, mergedCrowdsourcedByKey)
+    return matchSkillGem(item, catalog, mergedCrowdsourcedByKey, crowdsourcedIndex)
   }
 
   // 4. 异界地图（含 3.30 无阶级 T17 梦魇地图与菌潮/毁灭地图）
@@ -1498,21 +1707,23 @@ export function matchSingleItem(item, catalog, options = null) {
   const clusterResult = matchClusterJewel(item, catalog)
   if (clusterResult) return clusterResult
 
-  // 6. 洁净高价装备底材（仅 frameType ∈ {0,1,2} 且无腐化/镜像/分裂/追忆/已分裂）
-  const baseContext = options?.baseContext || (
-    (catalog?.indexes?.bases || catalog?.crowdsourcedByKey || options?.crowdsourcedByKey || options?.referenceBaseEntries)
-      ? buildBaseValuationContext({
-          catalog,
-          serverId: options?.serverId,
-          crowdsourcedByKey: options?.crowdsourcedByKey,
-          referenceBaseEntries: options?.referenceBaseEntries,
-          baseMapper: options?.baseMapper,
-          minBaseChaos: options?.minBaseChaos
-        })
-      : null
-  )
-  const baseResult = matchBaseItem(item, baseContext)
-  if (baseResult) return baseResult
+  // 6. 洁净高价装备底材（先 O(1) 守卫拦截不合格物品，再复用批内 baseContext）
+  if (isEligibleForBaseValuation(item)) {
+    const baseContext = batchContext?.baseContext ?? options?.baseContext ?? (
+      (catalog?.indexes?.bases || mergedCrowdsourcedByKey || options?.referenceBaseEntries)
+        ? buildBaseValuationContext({
+            catalog,
+            serverId: options?.serverId,
+            crowdsourcedByKey: options?.crowdsourcedByKey,
+            referenceBaseEntries: options?.referenceBaseEntries,
+            baseMapper: options?.baseMapper,
+            minBaseChaos: options?.minBaseChaos
+          })
+        : null
+    )
+    const baseResult = matchBaseItem(item, baseContext)
+    if (baseResult) return baseResult
+  }
 
   // 7. 未命中物品（命运卡 / 固定通货碎片可按需查实价；稀有/魔法装备不自动估价）
   const fallbackName = item.name || item.baseType || item.typeLine || 'Unknown Item'
@@ -1615,18 +1826,13 @@ export function valuateStashItems({
   const catalog = priceCatalog || { chaosPerDivine: 0, indexes: { exactByName: {} } }
   const chaosPerDivine = Number(catalog.chaosPerDivine) || 0
   const aggregated = new Map()
-  const baseContext = (
-    catalog?.indexes?.bases || catalog?.crowdsourcedByKey || crowdsourcedByKey || referenceBaseEntries
-  )
-    ? buildBaseValuationContext({
-        catalog,
-        serverId,
-        crowdsourcedByKey,
-        referenceBaseEntries,
-        baseMapper,
-        minBaseChaos
-      })
-    : null
+  const batchContext = createValuationBatchContext(catalog, {
+    serverId,
+    crowdsourcedByKey,
+    referenceBaseEntries,
+    baseMapper,
+    minBaseChaos
+  })
 
   const lookupZh = (name, baseType) => {
     if (!(enToZhMap instanceof Map) || enToZhMap.size === 0) return ''
@@ -1635,15 +1841,7 @@ export function valuateStashItems({
       || ''
   }
 
-  const mergedCrowdForValuate = crowdsourcedByKey
-    ? mergeCrowdsourcedMaps(catalog?.crowdsourcedByKey || {}, crowdsourcedByKey)
-    : (catalog?.crowdsourcedByKey || null)
-  const matchOptions = (baseContext || mergedCrowdForValuate)
-    ? {
-        ...(baseContext ? { baseContext } : {}),
-        ...(mergedCrowdForValuate ? { crowdsourcedByKey: mergedCrowdForValuate } : {})
-      }
-    : null
+  const matchOptions = { batchContext }
 
   for (const result of Array.isArray(tabResults) ? tabResults : []) {
     const tab = result?.tab || {}

@@ -156,13 +156,16 @@ export class MapTrackerService {
     this.initializationPromise = null
     this.initializationState = 'pending'
 
-    // 性能优化：active-run 节流写盘 + 看板 summary 脏标记缓存
+    // 性能优化：active-run 节流写盘 + 看板 summary 脏标记缓存 + 非看板页按需延迟重算
     this.lastActivePersistAt = 0
     this.lastActivePersistKey = ''
     this.lastActivePersistFailed = false
     this.summaryRevision = 0
     this.cachedSummary = null
     this.cachedSummaryMeta = null
+    this.lastBuiltSummary = null
+    this.summaryVisible = true
+    this.summaryDirty = false
 
     if (this.repository && typeof this.repository.setCorruptHandler === 'function' && !this.repository.onCorrupt) {
       this.repository.setCorruptHandler((event) => {
@@ -200,6 +203,25 @@ export class MapTrackerService {
     this.summaryRevision += 1
     this.cachedSummary = null
     this.cachedSummaryMeta = null
+    if (!this.summaryVisible) this.summaryDirty = true
+  }
+
+  setSummaryVisible(visible) {
+    const next = visible === true
+    if (this.summaryVisible === next) return false
+    this.summaryVisible = next
+    if (next && !this.stopping && this.machine) {
+      const now = this.now()
+      const minuteStale = !this.cachedSummaryMeta
+        || this.cachedSummaryMeta.minuteBucket !== Math.floor(now / 60_000)
+        || this.cachedSummaryMeta.revision !== this.summaryRevision
+      if (this.summaryDirty || !this.cachedSummary || minuteStale) {
+        this.summaryDirty = false
+        this.publish({ forceSummary: true })
+        return true
+      }
+    }
+    return false
   }
 
   syncErrors() {
@@ -410,7 +432,7 @@ export class MapTrackerService {
     this.setErrorSlot(slot, [error], { publish: true })
   }
 
-  computeSummary(active, now) {
+  computeSummary(active, now, { allowStale = false } = {}) {
     const minuteBucket = Math.floor(now / 60_000)
     const activeKey = activeRunStructuralKey(active)
     const activeReentryDuration = active && this.dashboardRuns.some((run) => run.id === active.id)
@@ -430,6 +452,17 @@ export class MapTrackerService {
         this.cachedSummary.activeRunSummary.activeDurationMs = active.activeDurationMs
       }
       return this.cachedSummary
+    }
+
+    if (allowStale) {
+      this.summaryDirty = true
+      const stale = this.cachedSummary || this.lastBuiltSummary
+      if (stale) {
+        if (active && stale.activeRunSummary && stale.activeRunSummary.id === active.id) {
+          stale.activeRunSummary.activeDurationMs = active.activeDurationMs
+        }
+        return stale
+      }
     }
 
     const stage = this.cachedSummaryMeta
@@ -456,6 +489,8 @@ export class MapTrackerService {
       now
     })
     this.cachedSummary = summary
+    this.lastBuiltSummary = summary
+    this.summaryDirty = false
     this.cachedSummaryMeta = {
       revision: this.summaryRevision,
       minuteBucket,
@@ -466,10 +501,10 @@ export class MapTrackerService {
     return summary
   }
 
-  snapshot() {
+  snapshot({ allowStaleSummary = false } = {}) {
     const now = this.now()
     const active = this.machine?.activeRun ? structuredClone(this.machine.activeRun) : null
-    const dashboard = this.computeSummary(active, now)
+    const dashboard = this.computeSummary(active, now, { allowStale: allowStaleSummary })
     return structuredClone({
       settings: this.settings,
       initializationState: this.initializationState,
@@ -484,8 +519,9 @@ export class MapTrackerService {
     })
   }
 
-  publish() {
-    const value = this.snapshot()
+  publish({ forceSummary = false } = {}) {
+    const allowStaleSummary = !forceSummary && !this.summaryVisible
+    const value = this.snapshot({ allowStaleSummary })
     for (const listener of this.listeners) listener(value)
     return value
   }
@@ -611,9 +647,16 @@ export class MapTrackerService {
     await this.persistCurrentTransition({ forceActiveWrite: hasCompleted })
     const hadRuntimeError = this.errorSlots.runtime.length > 0
     if (hadRuntimeError) this.clearErrorSlot('runtime', { publish: false })
-    const durationChanged = this.machine.activeRun?.activeDurationMs !== prevDuration
-    const minuteChanged = this.cachedSummaryMeta && this.cachedSummaryMeta.minuteBucket !== Math.floor(now / 60_000)
-    if (hadRuntimeError || durationChanged || hasCompleted || dateRolled || minuteChanged || (wasRunning !== Boolean(this.machine.activeRun))) {
+    const durationChanged = (this.machine.activeRun?.activeDurationMs ?? null) !== prevDuration
+    const minuteBucketChanged = Boolean(
+      this.cachedSummaryMeta && this.cachedSummaryMeta.minuteBucket !== Math.floor(now / 60_000)
+    )
+    const minuteChanged = Boolean(this.settings.enabled && this.summaryVisible && minuteBucketChanged)
+    if (minuteBucketChanged && !minuteChanged) {
+      this.summaryDirty = true
+    }
+    const shouldPublishDateRoll = Boolean(dateRolled && (this.settings.enabled || this.summaryVisible))
+    if (hadRuntimeError || durationChanged || hasCompleted || shouldPublishDateRoll || minuteChanged || (wasRunning !== Boolean(this.machine.activeRun))) {
       this.publish()
     }
   }
@@ -625,6 +668,7 @@ export class MapTrackerService {
       if (this.seenEvents.size > 4096) this.seenEvents.delete(this.seenEvents.values().next().value)
     }
     const at = this.now()
+    const prevLiveGameState = this.liveGameState
     if (event.type === 'area-entered' || event.type === 'game-state' || (event.type === 'client-state' && event.state !== 'started')) {
       this.liveGameState = event.type === 'area-entered'
         ? (event.loading ? 'loading' : 'in-game')
@@ -632,19 +676,33 @@ export class MapTrackerService {
           ? event.state
           : 'unknown'
     }
-    return this.enqueue(() => this.processEvent(event, at))
+    const stateChanged = this.liveGameState !== prevLiveGameState
+    return this.enqueue(() => this.processEvent(event, at, stateChanged))
   }
 
-  async processEvent(event, at) {
+  async processEvent(event, at, stateChanged = false) {
     if (!this.machine) return
+    const prevActiveKey = activeRunStructuralKey(this.machine.activeRun)
+    const prevDuration = this.machine.activeRun?.activeDurationMs ?? null
+    const prevLastSettledId = this.machine.lastSettledRun?.id || ''
     const transition = this.machine.handleEvent(event, at)
     if (transition?.action === 'started' && !event?.recovered) {
       try { this.onFeatureUsed?.() } catch { /* ignore telemetry failure */ }
     }
-    this.invalidateSummary()
-    await this.persistCurrentTransition({ forceActiveWrite: true })
-    if (this.errorSlots.runtime.length > 0) this.clearErrorSlot('runtime', { publish: false })
-    this.publish()
+    const hasCompleted = this.machine.completed.length > 0
+    const nextActiveKey = activeRunStructuralKey(this.machine.activeRun)
+    const nextDuration = this.machine.activeRun?.activeDurationMs ?? null
+    const nextLastSettledId = this.machine.lastSettledRun?.id || ''
+    const activeChanged = nextActiveKey !== prevActiveKey || nextLastSettledId !== prevLastSettledId
+    const durationChanged = nextDuration !== prevDuration
+    if (hasCompleted || activeChanged || (this.machine.activeRun && transition) || this.lastActivePersistFailed) {
+      await this.persistCurrentTransition({ forceActiveWrite: true })
+    }
+    const hadRuntimeError = this.errorSlots.runtime.length > 0
+    if (hadRuntimeError) this.clearErrorSlot('runtime', { publish: false })
+    if (hasCompleted || activeChanged || durationChanged || stateChanged || hadRuntimeError) {
+      this.publish()
+    }
   }
 
   async updateSettings(patch = {}) {
@@ -709,12 +767,19 @@ export class MapTrackerService {
     if (enabling) this.restoreClientContext()
     this.invalidateSummary()
     await this.persistCurrentTransition({ forceActiveWrite: true })
-    return this.publish()
+    return this.publish({ forceSummary: true })
   }
 
   setForeground(value) {
-    this.foreground = value === true
+    const next = value === true
+    const prevForeground = this.foreground
+    const prevDuration = this.machine?.activeRun?.activeDurationMs ?? null
+    this.foreground = next
     this.machine?.setForeground(this.foreground, this.now())
+    const durationChanged = (this.machine?.activeRun?.activeDurationMs ?? null) !== prevDuration
+    if (prevForeground === next && !durationChanged) {
+      return this.snapshot({ allowStaleSummary: !this.summaryVisible })
+    }
     return this.publish()
   }
 
@@ -755,7 +820,7 @@ export class MapTrackerService {
       const saved = await this.repository.saveStashEvent(event)
       if (!this.stashEvents.some((entry) => entry.id === saved.id)) this.stashEvents.push(saved)
       this.invalidateSummary('stash')
-      this.publish()
+      if (this.summaryVisible) this.publish()
       return true
     })
     this.pendingStashEvents.set(eventId, pending)
@@ -772,7 +837,7 @@ export class MapTrackerService {
         sessionStartedAt: at
       })
       this.invalidateSummary()
-      return this.publish()
+      return this.publish({ forceSummary: true })
     })
   }
 
@@ -784,7 +849,7 @@ export class MapTrackerService {
     }
     const status = await this.priceAdapter.refreshPrices({ league: targetLeague, force })
     this.invalidateSummary('prices')
-    this.publish()
+    this.publish({ forceSummary: true })
     return status
   }
 
@@ -903,9 +968,12 @@ export class MapTrackerService {
       priceStatus: this.priceAdapter.getStatus(),
       valuation: this.settings.valuation
     })
+    const overrides = this.settings.valuation?.overrides || {}
+    const excludedSet = new Set(Array.isArray(this.settings.valuation?.excludedKeys) ? this.settings.valuation.excludedKeys : [])
     const resolveOptions = {
-      overrides: this.settings.valuation?.overrides || {},
-      excludedKeys: this.settings.valuation?.excludedKeys || [],
+      overrides,
+      excludedKeys: excludedSet,
+      hasOverrides: Boolean(overrides && typeof overrides === 'object' && Object.keys(overrides).length > 0),
       minUnitChaos: this.settings.valuation?.minUnitChaos || 0,
       chaosPerDivine
     }
