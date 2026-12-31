@@ -1629,8 +1629,15 @@ export function createLocalizationDictionary(entries = []) {
         if (gem && index > headerEnd && !/^-{3,}$/.test(line) && !states.has(line) && ![...states.values()].includes(line) &&
             !/^(?:##\s*)?(?:Level|Quality|Requirements|等级|等級|品质|品質|需求|需求條件)\s*[:：]/.test(line) && !/^(?:Transfigured|改造|變異)$/.test(line)) return ''
         // Currency and divination card descriptions/instructions are not trade stat filters.
+        // Preserve the captured-beast instruction so downstream parsing recognizes Itemised Beasts
+        // instead of treating Rare beasts as modless Stackable Currency.
         if (stackableItem && index > headerEnd && !/^-{3,}$/.test(line) && !states.has(line) && ![...states.values()].includes(line) &&
-            !/^(?:##\s*)?(?:Stack Size|Item Level|Quality|Requirements|Level|Limit|堆叠数量|堆疊數量|物品等级|物品等級|品质|品質|需求|需求條件|等级|等級|限制|上限|仅限)\s*[:：]/.test(line)) return ''
+            !/^(?:##\s*)?(?:Stack Size|Item Level|Quality|Requirements|Level|Limit|堆叠数量|堆疊數量|物品等级|物品等級|品质|品質|需求|需求條件|等级|等級|限制|上限|仅限)\s*[:：]/.test(line)) {
+          if (/(?:右键点击后加入你的猎魔笔记|右鍵點擊後加入你的獵魔筆記|點擊右鍵以將此加入你的狩獵誌|Right-click to add this to your bestiary)/i.test(line)) {
+            return 'Right-click to add this to your bestiary.'
+          }
+          return ''
+        }
         if (itemClass === 'Enshrouded Items' && index > headerEnd && (ENSHROUDED_INSTRUCTION_ALIASES.has(line) || ENSHROUDED_INSTRUCTION_ALIASES.has(simplify(line)))) {
           return 'Enshrouded items can be transformed within the Domain of Timeless Conflict.'
         }

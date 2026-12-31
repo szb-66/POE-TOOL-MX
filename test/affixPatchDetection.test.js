@@ -37,6 +37,8 @@ import {
   readIniGraphicsConfig
 } from '../electron/modules/affixPatch/iniInspector.js'
 import { loadTradeCatalog } from '../electron/modules/priceCheck/catalog.js'
+import { parseItemInfo } from '../electron/modules/item/parser.js'
+import { createPriceCheckModel } from '../electron/modules/priceCheck/query/modelBuilder.js'
 import { PriceCheckService } from '../electron/modules/priceCheck/service.js'
 import { healthActionForItem } from '../src/domains/dashboard/healthActions.js'
 
@@ -1109,4 +1111,127 @@ test('P1-2: 原版 stat_descriptions.csd 非装备/非交易目录词缀零误�
   assert.ok(realRewritePatch.samples.csdMismatches.length >= 5)
   assert.ok(realRewritePatch.affectedModules.includes('查价'))
   assert.ok(realRewritePatch.affectedModules.includes('玩法洗词'))
+})
+
+test('官方怪物词缀头（{ 怪物属性 (等阶：#) } / { 怪物属性 } / ModDescriptionLineMonster）正常解析且零误报', async () => {
+  const { catalog } = await loadTradeCatalog()
+  const mapMechanicCatalog = JSON.parse(
+    fs.readFileSync(path.resolve('shared/mapMechanicAffixCatalog.json'), 'utf8')
+  )
+
+  for (const [header, expectedTier] of [
+    ['{ 怪物属性 (等阶：2) }', 2],
+    ['{ 怪物属性 }', 0],
+    ['{ 怪物詞綴 (階層：1) }', 1],
+    ['{ Monster Modifier (Tier: 3) — Speed }', 3]
+  ]) {
+    const parsed = parseItemInfo([
+      '物品类别: 灵柩',
+      '稀 有 度: 普通',
+      '测试灵柩',
+      '--------',
+      '物品等级: 83',
+      '--------',
+      header,
+      '额外生命'
+    ].join('\n'))
+    assert.equal(parsed.affixFormatUnsupported, false, header)
+    assert.equal(parsed.modifiers.length, 1, header)
+    assert.equal(parsed.modifiers[0].type, 'monster', header)
+    assert.equal(parsed.modifiers[0].tier, expectedTier, header)
+  }
+
+  // 首页静态扫包：原版 ModDescriptionLineMonster 零误报；第三方改写仍检出
+  const vanillaMonsterHeader = evaluatePatchInspection({
+    clientKind: 'standalone',
+    gameVersion: '3.30.0f',
+    managed: { hasPoEHelper: false, hasLibGgpk3: false, targetFilesInPoEHelper: 0 },
+    colorTags: [],
+    headerSamples: [
+      { id: 'ModDescriptionLineMonster', en: 'Monster Modifier', cn: '怪物属性' }
+    ],
+    csdSuspicious: [],
+    csdSamples: [],
+    baseItemSamples: []
+  }, { serverMode: 'international', catalog, mapMechanicCatalog })
+  assert.equal(vanillaMonsterHeader.status, 'ready')
+  assert.equal(vanillaMonsterHeader.issueFlags.includes('unsupported_header'), false)
+
+  const rewrittenMonsterHeader = evaluatePatchInspection({
+    clientKind: 'wegame_cn',
+    gameVersion: '3.30.0f',
+    managed: { hasPoEHelper: false, hasLibGgpk3: false, targetFilesInPoEHelper: 0 },
+    colorTags: [],
+    headerSamples: [
+      { id: 'ModDescriptionLineMonster', en: 'Monster Modifier', cn: '未知魔怪词条' }
+    ],
+    csdSuspicious: [],
+    csdSamples: [],
+    baseItemSamples: []
+  }, { serverMode: 'cn', catalog, mapMechanicCatalog })
+  assert.equal(rewrittenMonsterHeader.status, 'attention')
+  assert.ok(rewrittenMonsterHeader.issueFlags.includes('unsupported_header'))
+})
+
+test('阿佐亚特编年史：纯净原版“开启的房间：”零误报；第三方房间备注补丁上报真实命中行而非冒号引导头', async () => {
+  const { catalog } = await loadTradeCatalog()
+  const svc = new AffixPatchDetectionService({ serverId: 'cn' })
+
+  const cleanChronicle = [
+    '物品类别: 裂隙之石',
+    '稀 有 度: 普通',
+    '阿佐亚特编年史',
+    '--------',
+    '区域等级: 83',
+    '--------',
+    '开启的房间：',
+    '腐化风暴 (等阶:3)',
+    '勘查员的学习室 (等阶:1)',
+    '闪光大厅 (等阶:3)',
+    '--------',
+    '在您的藏身处里把它交给丹宁，开启传送门前往阿佐亚特神庙。'
+  ].join('\n')
+  const parsedClean = parseItemInfo(cleanChronicle)
+  const modelClean = createPriceCheckModel(parsedClean, catalog)
+  assert.equal(parsedClean.affixFormatUnsupported, false)
+  assert.equal(svc.analyzeRuntimeClipboard({ itemText: cleanChronicle, item: parsedClean, model: modelClean }), null)
+
+  const patchedChronicle = [
+    '物品类别: 裂隙之石',
+    '稀 有 度: 普通',
+    '阿佐亚特编年史',
+    '--------',
+    '区域等级: 83',
+    '--------',
+    '开启的房间：',
+    '腐化风暴[风暴室Ⅲ] (等阶:3)',
+    '勘查员的学习室[地图室Ⅰ] (等阶:1)',
+    '闪光大厅[饰品室Ⅲ] (等阶:3)',
+    '--------',
+    '在您的藏身处里把它交给丹宁，开启传送门前往阿佐亚特神庙。'
+  ].join('\n')
+  const parsedPatched = parseItemInfo(patchedChronicle)
+  const modelPatched = createPriceCheckModel(parsedPatched, catalog)
+  const hint = svc.analyzeRuntimeClipboard({ itemText: patchedChronicle, item: parsedPatched, model: modelPatched })
+  assert.ok(hint)
+  assert.deepEqual(hint.issueFlags, ['unstripped_decoration'])
+  assert.equal(hint.samples.runtimeUnknowns[0].modPattern, '腐化风暴[风暴室Ⅲ] (等阶:#)')
+  assert.equal(hint.samples.runtimeUnknowns.some(item => item.modPattern === '开启的房间：'), false)
+})
+
+test('analyzeRuntimeClipboard 纵深防线：不可逆乱码直接跳过，GBK 符号扩展乱码先还原再采样', () => {
+  const svc = new AffixPatchDetectionService({ serverId: 'cn' })
+  const irrev = svc.analyzeRuntimeClipboard({
+    itemText: '{ ????ﾗ ??, ??, ???? }',
+    item: { category: 'unknown', affixFormatUnsupported: true }
+  })
+  assert.equal(irrev, null)
+
+  const gbkGarbledHeader = '{ \uFFBB\uFFF9\uFFB5\uFFD7\uFFCA\uFFF4\uFFD0\uFFD4 }'
+  const recoveredHint = svc.analyzeRuntimeClipboard({
+    itemText: gbkGarbledHeader,
+    item: { category: '戒指', affixFormatUnsupported: true }
+  })
+  assert.ok(recoveredHint)
+  assert.equal(recoveredHint.samples.runtimeUnknowns[0].headerShape, '{ 基底属性 }')
 })

@@ -17,6 +17,10 @@ import {
   sanitizeRuntimeHeaderShape,
   sanitizeRuntimeModPattern
 } from './telemetryReporter.js'
+import {
+  isIrreversibleClipboardMojibake,
+  recoverGbkSignedCharMojibake
+} from '../../../shared/gbkMojibake.js'
 
 const moduleDir = path.dirname(fileURLToPath(import.meta.url))
 const DEFAULT_MAP_MECHANIC_CATALOG_PATH = path.resolve(moduleDir, '../../../shared/mapMechanicAffixCatalog.json')
@@ -34,6 +38,12 @@ const LOCKED_OR_UNSUPPORTED_REASON_CODES = new Set([
 ])
 
 const ITEM_CLASS_LINE_RE = /^(?:物品类别|Item\s+Class)\s*[:：]\s*(.+)$/i
+const RUNTIME_DECORATED_UNKNOWN_RE = /[【】★☆✿◆●■▲▽※\uE000-\uF8FF]|<(?:rgba?\(|size:|#[0-9a-f]{3,8})|\[[^\[\]|]+\]/iu
+
+function extractDecoratedUnknownLine(text) {
+  const parts = String(text || '').split(/\r?\n/).map(part => part.trim()).filter(Boolean)
+  return parts.find(part => RUNTIME_DECORATED_UNKNOWN_RE.test(part)) || ''
+}
 
 async function writeJsonAtomic(filePath, value) {
   await fsp.mkdir(path.dirname(filePath), { recursive: true })
@@ -87,7 +97,7 @@ function isGracefulHelperError(error) {
 }
 
 function resolveRuntimeItemCategory({ item = null, model = null, lines = [] } = {}) {
-  const direct = String(item?.category || model?.item?.category || model?.identity?.category || '').trim()
+  const direct = String(model?.item?.category || item?.category || model?.identity?.category || '').trim()
   if (direct) return direct.slice(0, 64)
   for (const line of lines.slice(0, 8)) {
     const match = String(line || '').match(ITEM_CLASS_LINE_RE)
@@ -691,7 +701,11 @@ export class AffixPatchDetectionService extends EventEmitter {
    * 识别 affixFormatUnsupported、多条带装饰符/<...>未知词缀、或底材/名称被未适配补丁改写触发 INVALID_REQUEST。
    */
   analyzeRuntimeClipboard({ itemText = '', item = null, model = null, error = null } = {}) {
-    const rawText = String(itemText || '')
+    const rawInput = String(itemText || '')
+    if (error?.details?.clipboardMojibake === true || isIrreversibleClipboardMojibake(rawInput)) {
+      return null
+    }
+    const rawText = recoverGbkSignedCharMojibake(rawInput)
     const lines = rawText.split(/\r?\n/).map(line => line.trim()).filter(Boolean)
     const issueFlags = new Set()
     const runtimeUnknowns = []
@@ -713,14 +727,13 @@ export class AffixPatchDetectionService extends EventEmitter {
     }
 
     const unknownStats = Array.isArray(model?.unknownStats) ? model.unknownStats : []
-    const suspiciousUnknowns = unknownStats.filter(entry => {
-      const t = String(entry?.text || '')
-      return /[【】★☆✿◆●■▲▽※\uE000-\uF8FF]|<(?:rgba?\(|size:|#[0-9a-f]{3,8})|\[[^\[\]|]+\]/iu.test(t)
-    })
-    if (suspiciousUnknowns.length >= 2 || (suspiciousUnknowns.length >= 1 && hasRawMarkup)) {
+    const suspiciousUnknownLines = unknownStats
+      .map(entry => extractDecoratedUnknownLine(entry?.text))
+      .filter(Boolean)
+    if (suspiciousUnknownLines.length >= 2 || (suspiciousUnknownLines.length >= 1 && hasRawMarkup)) {
       issueFlags.add('unstripped_decoration')
-      for (const entry of suspiciousUnknowns.slice(0, 8)) {
-        const modPattern = sanitizeRuntimeModPattern(entry.text)
+      for (const matchedLine of suspiciousUnknownLines.slice(0, 8)) {
+        const modPattern = sanitizeRuntimeModPattern(matchedLine)
         if (modPattern) {
           runtimeUnknowns.push({ category, headerShape: sampleHeaderShape, modPattern })
         }

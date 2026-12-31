@@ -64,6 +64,7 @@ const PRIMARY_HEADER_IDS = new Set([
   'ModDescriptionLineFractured',
   'ModDescriptionLineDesecrated',
   'ModDescriptionLineUnique',
+  'ModDescriptionLineMonster',
   'ModDescriptionLineHellscape',
   'ModDescriptionLineBrequelMutated',
   'ModDescriptionLineWeaponPassiveTreeAllocated',

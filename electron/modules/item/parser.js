@@ -526,6 +526,7 @@ export function parseItemInfo(clipboardText) {
         [/灌注|注能|\bImbued\b/i, 'imbued'],
         [/(?:异度天[灾災]|天[灾災]|[灾災][魇魘])(?:[属屬]性|[词詞][缀綴])?|\bScourge\b/i, 'scourge'],
         [/[佣傭]兵|雇[佣傭]兵|\bMercenary\b/i, 'mercenary'],
+        [/怪物(?:[属屬]性|[词詞][缀綴])|\bMonster Modifier\b/i, 'monster'],
         [/地心|掘[狱獄]|\bDelve\b/i, 'delve'],
         [/致命[贪貪]婪|最[后後]通牒|\bUltimatum\b/i, 'ultimatum'],
         [/禁域|[圣聖]域|\bSanctum\b/i, 'sanctum'],
@@ -918,10 +919,14 @@ export function parseItemInfo(clipboardText) {
   }
   itemInfo.isFractured ||= itemInfo.modifiers.some((modifier) => modifier.type === 'fractured')
   // 词缀补丁未适配检测：有词缀头但零结构化词缀（头部措辞未识别），或魔法/稀有物品未识别出任何词缀
+  // 主动跳过正文词缀解析的类别（已捕获野兽/通货/命运卡/宝石）按设计不采集词缀，豁免该判定。
+  const isBodySkippedCategory = isCapturedBeast ||
+    ['通货', '可堆叠通货', '通貨', '可堆疊通貨', '命运卡', '命運卡'].includes(itemInfo.category) ||
+    itemInfo.category.includes('宝石')
   const affixBearingRarity = ['魔法', '稀有'].includes(itemInfo.rarity.replace(/\s/g, ''))
   const hasStructuredMods = itemInfo.modifiers.length > 0 || itemInfo.detailedMods.length > 0
   const hasAnyMods = hasStructuredMods || itemInfo.explicitMods.length > 0
-  itemInfo.affixFormatUnsupported = !isCapturedBeast && (
+  itemInfo.affixFormatUnsupported = !isBodySkippedCategory && (
     (sawAffixHeader && !hasStructuredMods) ||
     (affixBearingRarity && !itemInfo.isUnidentified && !hasAnyMods)
   )

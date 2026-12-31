@@ -6,6 +6,8 @@ import { createPriceCheckModel } from '../electron/modules/priceCheck/query/mode
 import { buildOfficialTradeQuery } from '../electron/modules/priceCheck/query/tradeQuery.js'
 import { sanitizePriceCheckModel } from '../electron/modules/priceCheck/query/sanitizer.js'
 import { applyCatalogPatch } from '../electron/modules/priceCheck/catalogCore.js'
+import { createLocalizationDictionary } from '../electron/modules/localization/text.js'
+import { AffixPatchDetectionService } from '../electron/modules/affixPatch/service.js'
 import catalogPatches from '../electron/modules/analysisRules/catalogPatches.json' with { type: 'json' }
 
 const cnCatalog = JSON.parse(readFileSync(new URL('../electron/modules/priceCheck/catalog.json', import.meta.url), 'utf8'))
@@ -234,4 +236,62 @@ Stack Size: 10 / 20`)
 未鉴定`)
   const unidModel = createPriceCheckModel(unidUnique, cnCatalog)
   assert.equal(unidModel.identityResolution?.required, true)
+})
+
+test('国际服汉化稀有已捕获野兽（含 { 怪物属性 (等阶：#) } / { 怪物属性 }）保留野兽身份且不误报 unsupported_header', () => {
+  const dict = createLocalizationDictionary([
+    { kind: 'dat', table: 'monstervarieties', id: 'PlumedChimeral', field: 'Name', en: 'Plumed Chimeral', cn: '羽饰奇美拉' }
+  ])
+  const intlPatchSvc = new AffixPatchDetectionService({ serverId: 'international' })
+
+  for (const monsterHeader of ['{ 怪物属性 (等阶：1) }', '{ 怪物属性 }']) {
+    const rawCnText = [
+      '物品类别: 可堆叠通货',
+      '稀 有 度: 稀有',
+      '暗夜之爪',
+      '羽饰奇美拉',
+      '--------',
+      '属类: 两栖兽',
+      '组别: 深海',
+      '科目: 幽深',
+      '--------',
+      '物品等级: 83',
+      '--------',
+      monsterHeader,
+      '额外生命',
+      '--------',
+      '右键点击后加入你的猎魔笔记。'
+    ].join('\n')
+
+    const resolved = dict.resolve(rawCnText, {
+      normalizeStatSigns: true,
+      catalog: intlCatalog,
+      allowUnresolvedModifiers: true
+    })
+    assert.ok(resolved.text.includes('Right-click to add this to your bestiary.'), monsterHeader)
+
+    const parsed = parseItemInfo(resolved.text)
+    assert.equal(parsed.category, '已捕获野兽', monsterHeader)
+    assert.equal(parsed.affixFormatUnsupported, false, monsterHeader)
+
+    const model = createPriceCheckModel(parsed, intlCatalog)
+    assert.equal(model.item.category, '已捕获野兽', monsterHeader)
+    assert.equal(model.identity.category, 'monster.beast', monsterHeader)
+
+    const hint = intlPatchSvc.analyzeRuntimeClipboard({ itemText: rawCnText, item: parsed, model })
+    assert.equal(hint, null, monsterHeader)
+  }
+
+  // 即使收到未保留野兽说明行的纯剥离稀有通货文本（旧链路/外部输入），也因通货跳过正文解析而豁免 affixFormatUnsupported
+  const strippedRareBeast = parseItemInfo(`Item Class: Stackable Currency
+Rarity: Rare
+Dreadmaw
+Plumed Chimeral
+--------
+Item Level: 83`)
+  assert.equal(strippedRareBeast.category, '通货')
+  assert.equal(strippedRareBeast.affixFormatUnsupported, false)
+  const strippedRareModel = createPriceCheckModel(strippedRareBeast, intlCatalog)
+  assert.equal(strippedRareModel.item.category, '已捕获野兽')
+  assert.equal(strippedRareModel.identity.category, 'monster.beast')
 })
