@@ -3,7 +3,14 @@ import { CHART_SHAPES, resolveChartShape } from '../chartRegions.js'
 import { applyAutoSelection } from '../autoSelect.js'
 import { createPseudoStats } from '../pseudo.js'
 import { DEFAULT_VISCERA_NAME_TEMPLATES, splitVisceraName } from '../../localization/viscera.js'
-import { addLogbookStats, isLogbookStat, resolveSpecialItemIdentity } from '../specialItems.js'
+import {
+  addChronicleRoomStats,
+  addLogbookStats,
+  isLogbookStat,
+  isTempleRoomStat,
+  resolveSpecialItemIdentity
+} from '../specialItems.js'
+import { isChronicleOfAtzoatlName } from '../../../../shared/incursionTempleRooms.js'
 import {
   PRICE_CHECK_CLASSIC_INFLUENCES,
   createPriceCheckRarityFilter,
@@ -102,6 +109,7 @@ export function refreshPseudoStats(model, catalog, options = {}) {
   const rewardStats = (model.stats || []).filter((stat) => MAP_REWARD_STAT_IDS.has(stat.id))
   const alternateQualityStats = (model.stats || []).filter(isAlternateQualityStat)
   const logbookStats = (model.stats || []).filter(isLogbookStat)
+  const templeRoomStats = (model.stats || []).filter(isTempleRoomStat)
   const previous = new Map((model.stats || []).filter((stat) => stat.type === 'pseudo').map((stat) => [stat.id, stat]))
   const protectedKeys = new Set(rawStats
     .filter((stat) => stat.sourceSubtype === 'foulborn' || stat.type === 'fractured')
@@ -124,7 +132,7 @@ export function refreshPseudoStats(model, catalog, options = {}) {
   for (const stat of rawStats) {
     if (absorbedKeys.has(stat.key) && !protectedKeys.has(stat.key)) stat.enabled = false
   }
-  model.stats = [...generated.stats, ...rewardStats, ...alternateQualityStats, ...influenceStats, ...rawStats, ...logbookStats]
+  model.stats = [...generated.stats, ...rewardStats, ...alternateQualityStats, ...influenceStats, ...rawStats, ...logbookStats, ...templeRoomStats]
   return model
 }
 
@@ -176,8 +184,11 @@ export function createPriceCheckModel(item, catalog, options = {}, mercenaryReso
     isStackableCurrencyLike && !specialIdentity && !mercenaryWarrant && !isViscera && !isEnshrouded && !isChart && !isMap &&
     isCatalogMonsterBaseType(catalog, copiedBaseType, identityDiscriminator)
   )
+  const isChronicle = Boolean(item.chronicleRooms) || isChronicleOfAtzoatlName(copiedBaseType)
   const effectiveCategory = isMonsterBeast ? '已捕获野兽' : category
-  const effectiveOfficialCategory = isMonsterBeast ? resolvePriceCheckCategory('已捕获野兽') : officialCategory
+  const effectiveOfficialCategory = isMonsterBeast
+    ? resolvePriceCheckCategory('已捕获野兽')
+    : (isChronicle && officialCategory?.category === 'map.breachstone' ? null : officialCategory)
   const baseType = !isMap && !isChart && !specialIdentity && !mercenaryWarrant && !isViscera && !isEnshrouded && !isMonsterBeast
     ? resolveUniqueCatalogBaseType(item, catalog, copiedBaseType)
     : copiedBaseType
@@ -623,6 +634,7 @@ export function createPriceCheckModel(item, catalog, options = {}, mercenaryReso
   }
   refreshPseudoStats(model, catalog, options)
   if (isLogbook) addLogbookStats(model, item.logbookRegions, catalog, options.initialSelection !== 'none')
+  if (isChronicle) addChronicleRoomStats(model, item.chronicleRooms, catalog, options.initialSelection !== 'none')
   model.stats.push(...createClassicInfluenceStats(item.influences, catalog))
   applyAutoSelection(model, options, habitProfile)
   return resolveUnidentifiedUnique(model, catalog)

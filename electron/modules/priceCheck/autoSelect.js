@@ -32,7 +32,8 @@ import {
   resolveStatTypeHabitKey
 } from '../../../shared/priceCheckSelectionHabits.js'
 import { decideLearnedBoolean, decideLearnedRarityValue, decideLearnedStateValue } from './selectionHabitsCore.js'
-import { isLogbookStat } from './specialItems.js'
+import { isLogbookStat, isTempleRoomStat } from './specialItems.js'
+import { HIGH_VALUE_TEMPLE_ROOM_STAT_IDS } from '../../../shared/incursionTempleRooms.js'
 
 const CLASSIC_INFLUENCE_STAT_IDS = new Set(PRICE_CHECK_CLASSIC_INFLUENCES.map(({ statId }) => statId))
 const MAP_REWARD_STAT_IDS = new Set([
@@ -793,6 +794,14 @@ export function applyAutoSelection(model, options = {}, habitProfile = null) {
     }
     if (isLogbookStat(stat)) {
       mustKeep.push({ stat, reason: '先祖秘藏日志区域/派系' })
+      continue
+    }
+    if (isTempleRoomStat(stat)) {
+      if (HIGH_VALUE_TEMPLE_ROOM_STAT_IDS.has(stat.id)) {
+        mustKeep.push({ stat, reason: '高价值神庙 3 阶房间' })
+      } else {
+        setAutoMeta(stat, false, '普通神庙房间默认不勾选')
+      }
       continue
     }
     if (CLASSIC_INFLUENCE_STAT_IDS.has(stat.id)) {

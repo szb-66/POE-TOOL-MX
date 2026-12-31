@@ -324,4 +324,34 @@ test('云端 analysisRules 沙箱打包校验：v2.13.1 客户端经热更规则
   )
   assert.equal(parsedTw.baseName, 'Map')
   assert.equal(parsedTw.mapTier, 16)
+
+  // 回归校验线上诊断 e0791035：Fleet Map of Temporal Chains (Tier 16)
+  const fleetMap = [
+    'Item Class: Maps',
+    'Rarity: Magic',
+    'Fleet Map of Temporal Chains (Tier 16)',
+    '--------',
+    'Item Level: 83',
+    '--------',
+    'Players are Cursed with Temporal Chains'
+  ].join('\n')
+  const parsedFleet = sandboxRuntime.parseItem(fleetMap, 'rev-sandbox')
+  assert.equal(parsedFleet.baseName, 'Map')
+  assert.equal(parsedFleet.mapTier, 16)
+
+  const fleetPipeResponses = []
+  const fleetUnmatched = []
+  handlePipeParseRequest({
+    line: `${PARSE_REQ_PREFIX}${JSON.stringify({ clipboard: fleetMap, requestId: 760 })}`,
+    config: { map: { targetKind: 'atlas', method: 'alchemy', match: {} } },
+    mode: 'map',
+    localizationRuntime: sandboxRuntime,
+    errorDiagnostics: { recordUnmatchedCnLines: (payload) => fleetUnmatched.push(payload) },
+    writeResponse: (payload) => fleetPipeResponses.push(payload)
+  })
+  const fleetPipeResult = JSON.parse(fleetPipeResponses[0].slice(PARSE_RES_PREFIX.length))
+  assert.equal(fleetPipeResult.errorCode, undefined)
+  assert.equal(fleetPipeResult.baseName, 'Map')
+  assert.equal(fleetPipeResult.mapTier, 16)
+  assert.deepEqual(fleetUnmatched, [])
 })

@@ -1,9 +1,14 @@
-import { resolveCatalogStat } from './catalogCore.js'
+import {
+  isCatalogEntryAvailableForProvider,
+  isCatalogStatQueryable,
+  resolveCatalogStat
+} from './catalogCore.js'
 import { resolvePriceCheckCategory } from '../../../shared/priceCheckMetadata.js'
 import { isTrarthusGemName, normalizeGemIdentityKey, resolveCnGemActiveSkillAlias } from '../../../shared/vaalGemRules.js'
 
 export const SPECIAL_DISCRIMINATORS = ['alt_x', 'alt_y', 'alt_z', 'blighted', 'uberblighted', 'scrying_orb']
 export const isLogbookStat = (stat) => /^pseudo\.pseudo_logbook_(?:area|faction)_/.test(stat.id)
+export const isTempleRoomStat = (stat) => /^pseudo\.pseudo_temple_/.test(String(stat?.id || ''))
 
 export function resolveSpecialItemIdentity(item, catalog) {
   const category = resolvePriceCheckCategory(item.category)?.category
@@ -63,5 +68,66 @@ export function addLogbookStats(model, regions, catalog, enabled) {
       model.stats.push({ key: match.id, id: match.id, type: 'pseudo', text: kind === '区域' ? text : label,
         label, enabled, values: [], valueMultiplier: 1, sources: [], refs: match.refs || [] })
     }
+  }
+}
+
+function findCatalogPseudoStatById(catalog, id) {
+  if (!catalog || !id) return null
+  for (const entry of catalog.stats || []) {
+    if (!isCatalogEntryAvailableForProvider(catalog, entry)) continue
+    const ids = Array.isArray(entry.ids?.pseudo) ? entry.ids.pseudo : [entry.ids?.pseudo]
+    if (ids.includes(id) && isCatalogStatQueryable(catalog, id, catalog.provider, catalog.gameVersion, entry)) {
+      return entry
+    }
+  }
+  return null
+}
+
+export function addChronicleRoomStats(model, chronicleRooms, catalog, enabled) {
+  if (!chronicleRooms) return
+  const seen = new Set()
+  const english = catalog?.locale === 'en'
+  for (const room of chronicleRooms.open || []) {
+    if (!room?.resolved) {
+      if (!room?.text || seen.has(`unknown:${room.text}`)) continue
+      seen.add(`unknown:${room.text}`)
+      model.unknownStats.push({
+        key: `temple:${room.text}`,
+        type: 'pseudo',
+        text: room.text,
+        reason: '官方交易目录无法唯一映射该阿佐亚特神庙房间',
+        candidates: []
+      })
+      continue
+    }
+    if (!room.id) continue
+    if (seen.has(room.id)) continue
+    seen.add(room.id)
+    const entry = findCatalogPseudoStatById(catalog, room.id)
+    if (catalog && !entry) {
+      model.unknownStats.push({
+        key: `temple:${room.text}`,
+        type: 'pseudo',
+        text: room.text,
+        reason: '当前交易目录缺少该阿佐亚特神庙房间过滤项',
+        candidates: []
+      })
+      continue
+    }
+    const label = entry?.label || (english
+      ? `Has Room: ${room.tier > 0 ? `${room.en} (Tier ${room.tier})` : room.en}`
+      : `内有房间：${room.cn}${room.tier > 0 ? `（${room.tier} 阶）` : ''}`)
+    model.stats.push({
+      key: room.id,
+      id: room.id,
+      type: 'pseudo',
+      text: room.text,
+      label,
+      enabled,
+      values: [],
+      valueMultiplier: 1,
+      sources: [],
+      refs: entry?.refs || []
+    })
   }
 }

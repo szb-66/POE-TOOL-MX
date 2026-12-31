@@ -7,7 +7,9 @@ import { stripFixedValueAnnotation } from '../../../shared/itemModifierText.js'
 import { enrichMapItemModTextAliases } from '../../../shared/mapAffixCnAliases.js'
 import { parseHeistMetadata } from './heist.js'
 import { parseLogbookMetadata } from './logbook.js'
+import { parseChronicleMetadata } from './chronicle.js'
 import { isKnownMapFragmentUsageDescription } from '../localization/timeless.js'
+import { isIncursionTempleUsageDescription } from '../../../shared/incursionTempleRooms.js'
 import { PRICE_CHECK_CLASSIC_INFLUENCES } from '../../../shared/priceCheckMetadata.js'
 
 const CLASSIC_INFLUENCE_LABELS = Object.freeze(Object.fromEntries(
@@ -157,6 +159,7 @@ export function parseItemInfo(clipboardText) {
   const isCapturedBeast = isCapturedBeastLines(lines)
   const heist = parseHeistMetadata(lines)
   const logbook = parseLogbookMetadata(lines)
+  const chronicle = parseChronicleMetadata(lines)
   
   const itemInfo = {
     itemTextLanguage,
@@ -171,6 +174,7 @@ export function parseItemInfo(clipboardText) {
     gemVariant: false,
     blightType: '',
     logbookRegions: logbook?.regions || [],
+    chronicleRooms: chronicle ? { open: chronicle.openRooms, obstructed: chronicle.obstructedRooms } : null,
     sockets: '',
     socketsCount: 0,
     socketsColors: {
@@ -410,6 +414,7 @@ export function parseItemInfo(clipboardText) {
     const body = stripFixedValueAnnotation(text)
     return ignorePatterns.some(pattern => body.includes(pattern)) ||
       isKnownMapFragmentUsageDescription(body) ||
+      isIncursionTempleUsageDescription(body) ||
       isItemNoteLine(body) ||
       isClusterJewelDescriptionLine(body) ||
       /^(?:Quality|品质|品質)\s*[（(][^（）()]+[）)]\s*[:：]/u.test(body) ||
@@ -457,6 +462,7 @@ export function parseItemInfo(clipboardText) {
     if (mercenaryVoucher?.consumedIndexes.has(i)) continue
     if (heist?.consumedIndexes.has(i)) { flushModifier(); continue }
     if (logbook?.consumedIndexes.has(i)) { flushModifier(); continue }
+    if (chronicle?.consumedIndexes.has(i)) { flushModifier(); continue }
     if (itemInfo.category === '内脏' && !identityHeaderOpen &&
         ((i === slotLineIndex && VISCERA_SLOTS.has(line)) || VISCERA_INSTRUCTIONS.has(line))) continue
     if (ENSHROUDED_CATEGORIES.has(itemInfo.category) && !identityHeaderOpen) {

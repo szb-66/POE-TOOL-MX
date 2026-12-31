@@ -1,4 +1,5 @@
 import { createAwakenedTradeRequest } from '../awakenedTrade.js'
+import { isChronicleOfAtzoatlName } from '../../../../shared/incursionTempleRooms.js'
 import {
   PRICE_CHECK_STATE_FILTERS,
   resolvePriceCheckCategory,
@@ -18,7 +19,12 @@ export function buildOfficialTradeQuery(model, options = {}) {
   if (model.identityPrecision?.requiresConsent && !model.identityPrecision.allowNameOnly) throw new Error(model.identityPrecision.message)
   if (model.identityResolution?.required) throw new Error(model.identityResolution.message || '请先选择未鉴定传奇名称')
   const category = safeText(model.item.category)
-  const officialCategory = resolvePriceCheckCategory(category)
+  const rawOfficialCategory = resolvePriceCheckCategory(category)
+  const normalizedName = safeText(model.identity.name)
+  const normalizedType = safeText(model.identity.type)
+  const officialCategory = isChronicleOfAtzoatlName(normalizedType) && rawOfficialCategory?.category === 'map.breachstone'
+    ? null
+    : rawOfficialCategory
   const nameEnabled = model.identity.nameEnabled !== false
   if (!nameEnabled && !officialCategory) throw new Error('物品大类无法识别，不能取消具体名称')
   const stateFilters = sanitizePriceCheckStateFilters(model.stateFilters, model.facts)
@@ -27,8 +33,6 @@ export function buildOfficialTradeQuery(model, options = {}) {
     category: officialCategory?.category || '',
     hasIdentityDiscriminator: IDENTITY_DISCRIMINATORS.has(officialCategory?.category)
   })
-  const normalizedName = safeText(model.identity.name)
-  const normalizedType = safeText(model.identity.type)
   const rawQueryName = safeQueryIdentityText(model.identity.queryName)
   const rawQueryType = safeQueryIdentityText(model.identity.queryType)
   const effectiveName = rawQueryName && rawQueryName.trim() === normalizedName ? rawQueryName : normalizedName

@@ -28,6 +28,15 @@ import {
   resolveTimelessJewelModifier,
   stripAtlasPinpointSuffix
 } from './timeless.js'
+import {
+  INCURSION_TEMPLE_USAGE_DESCRIPTIONS,
+  formatCanonicalIncursionRoomLine,
+  isChronicleOfAtzoatlName,
+  isIncursionTempleUsageDescription,
+  parseIncursionRoomSectionHeader,
+  resolveIncursionRoom,
+  splitIncursionRoomLine
+} from '../../../shared/incursionTempleRooms.js'
 
 const cjk = /[\u3400-\u9fff]/u
 const simplify = value => toSimplifiedChinese(value, { from: 'tw', to: 'cn' })
@@ -213,7 +222,9 @@ for (const [canonical, aliases] of Object.entries({
   Trinkets: ['饰品', '飾品'], Tinctures: ['酊剂', '萃取物'], Viscera: ['内脏', '臟器'],
   'Cluster Jewels': ['星团珠宝', '星團珠寶'], 'Warstaves': ['战杖', '戰杖', '征戰長杖'],
   Charts: ['海图', '海圖'], Relics: ['圣物', '聖物', '遗物'], 'Large Relics': ['大型圣物', '大型聖物'],
-  'Enshrouded Items': ['雾隐物品', '壟罩物品']
+  'Enshrouded Items': ['雾隐物品', '壟罩物品'],
+  'Misc Map Items': ['其它', '其他', '其它地图物品', '其他地图物品', '一般地图物品', '一般地圖物品', '杂项地图物品', '雜項地圖物品'],
+  'Incursion Items': ['穿越物品']
 })) for (const alias of aliases) categories.set(alias, canonical)
 const ENSHROUDED_BASE_FALLBACKS = new Map(Object.entries({
   '雾隐胸甲': 'Enshrouded Body Armour', '壟罩的胸甲': 'Enshrouded Body Armour', '笼罩的胸甲': 'Enshrouded Body Armour',
@@ -599,6 +610,7 @@ export function createLocalizationDictionary(entries = []) {
     for (const value of withSimplifiedTw(entry, entry.en, entry.cn, entry.tw)) addUsageDescription(value)
   }
   for (const value of KNOWN_MAP_FRAGMENT_USAGE_DESCRIPTIONS) addUsageDescription(value)
+  for (const value of INCURSION_TEMPLE_USAGE_DESCRIPTIONS) addUsageDescription(value)
   const alternateTreeVersions = new Map()
   for (const entry of validated) {
     if (entry.kind !== 'dat' || entry.field !== 'Name' ||
@@ -1801,6 +1813,9 @@ export function createLocalizationDictionary(entries = []) {
             const splitUnique = uniqueName(line, value => translate(value, ['words'], scopedIdentities))
             if (splitUnique) return splitUnique
           }
+          if (resolved === line && cjk.test(line) && isChronicleOfAtzoatlName(line)) {
+            return 'Chronicle of Atzoatl'
+          }
           // 仅在常规翻译与前缀剥离（如“忆境 Heavy Belt”/“残存 ...”）均未命中时，才启用双语并排快通道，严禁吞掉前缀。
           if (resolved === line && cjk.test(line)) {
             const bilingualIdentity = matchBilingualIdentity(line, { tables, scopedIdentities, namedUnique })
@@ -1856,6 +1871,52 @@ export function createLocalizationDictionary(entries = []) {
         }
         if (itemClass === 'Enshrouded Items' && index > headerEnd && (ENSHROUDED_INSTRUCTION_ALIASES.has(line) || ENSHROUDED_INSTRUCTION_ALIASES.has(simplify(line)))) {
           return 'Enshrouded items can be transformed within the Domain of Timeless Conflict.'
+        }
+        if (index > headerEnd && isChronicleOfAtzoatl()) {
+          if (/^-{3,}$/.test(line)) {
+            chronicleRoomSection = ''
+            return line
+          }
+          const sectionHeader = parseIncursionRoomSectionHeader(marked)
+          if (sectionHeader) {
+            chronicleRoomSection = sectionHeader
+            return sectionHeader === 'open' ? 'Open Rooms:' : 'Obstructed Rooms:'
+          }
+          if (isIncursionTempleUsageDescription(marked) || isIncursionTempleUsageDescription(stripAtlasPinpointSuffix(marked))) {
+            return ''
+          }
+          if (chronicleRoomSection) {
+            const splitRoom = splitIncursionRoomLine(marked)
+            if (splitRoom?.rawName) {
+              let translatedRoomName = ''
+              if (!cjk.test(splitRoom.rawName)) {
+                const knownEn = resolveIncursionRoom(splitRoom.rawName, splitRoom.tier)
+                if (knownEn) translatedRoomName = knownEn.en
+              } else {
+                try {
+                  const fromDict = translate(
+                    splitRoom.rawName,
+                    ['incursionrooms'],
+                    null,
+                    null,
+                    entry => entry.sourceHash && entry.field === 'Name'
+                  )
+                  if (fromDict && fromDict !== splitRoom.rawName && !cjk.test(fromDict)) {
+                    translatedRoomName = fromDict
+                  }
+                } catch { /* fall through to static 87-room table */ }
+                if (!translatedRoomName) {
+                  const staticRoom = resolveIncursionRoom(splitRoom.rawName, splitRoom.tier, { simplify: fastSimplify })
+                  if (staticRoom) translatedRoomName = staticRoom.en
+                }
+              }
+              if (translatedRoomName) {
+                return formatCanonicalIncursionRoomLine(translatedRoomName, splitRoom.tier)
+              }
+              // 含第三方备注装饰或未收录房间行保持原文，交由后续未知词缀与补丁检测准确识别。
+              return line
+            }
+          }
         }
         // The repeated class in the properties block is metadata, not an item identity.
         if (itemClass && index > headerEnd && index < propertiesEnd && (lookupCategory(line) === itemClass || line === classField?.[2])) return itemClass
@@ -2039,6 +2100,10 @@ export function createLocalizationDictionary(entries = []) {
         return (index === uniqueNameIndex && translatedLine === body ? uniqueName(body, translate) || translatedLine : translatedLine) + tail
       }
       const translated = []
+      let chronicleRoomSection = ''
+      const isChronicleOfAtzoatl = () => identityIndexes.some(idx =>
+        isChronicleOfAtzoatlName(translated[idx]) || isChronicleOfAtzoatlName(input[idx])
+      )
       const isTimelessEmblem = () => itemClass === 'Map Fragments' &&
         identityIndexes.some(idx => isTimelessEmblemBaseName(translated[idx]))
       const ambiguousLines = []
@@ -2053,7 +2118,7 @@ export function createLocalizationDictionary(entries = []) {
       }
       for (let index = 0; index < input.length; index++) {
         let end = index + 1
-        if (!gem && !stackableItem && index > headerEnd && !boundary(input[index])) while (end < input.length && end - index < 32 && !boundary(input[end])) end++
+        if (!gem && !stackableItem && !isChronicleOfAtzoatl() && index > headerEnd && !boundary(input[index])) while (end < input.length && end - index < 32 && !boundary(input[end])) end++
         let consumed = false
         for (let stop = end; stop > index + 1; stop--) {
           const block = input.slice(index, stop).join('\n')

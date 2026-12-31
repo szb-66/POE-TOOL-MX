@@ -2,7 +2,8 @@ import { deepClone } from '../../../../shared/deepClone.js'
 import { stripItemNameBasePrefixesWithMeta } from '../../../../shared/itemNamePrefixes.js'
 import { isTradeStatId } from '../catalogCore.js'
 import { CHART_SHAPES } from '../chartRegions.js'
-import { SPECIAL_DISCRIMINATORS, isLogbookStat } from '../specialItems.js'
+import { SPECIAL_DISCRIMINATORS, isLogbookStat, isTempleRoomStat } from '../specialItems.js'
+import { isChronicleOfAtzoatlName } from '../../../../shared/incursionTempleRooms.js'
 import {
   PRICE_CHECK_RARITY_VALUES,
   PRICE_CHECK_STATE_FILTERS,
@@ -200,8 +201,8 @@ export function sanitizePriceCheckModel(value, catalog = null, trustedFacts = nu
       enabled: Boolean(stat.enabled),
       values,
       valueMultiplier,
-      min: isLogbookStat(stat) ? undefined : safeDisplayBoundary(stat.min, valueMultiplier),
-      max: isLogbookStat(stat) ? undefined : safeDisplayBoundary(stat.max, valueMultiplier),
+      min: (isLogbookStat(stat) || isTempleRoomStat(stat)) ? undefined : safeDisplayBoundary(stat.min, valueMultiplier),
+      max: (isLogbookStat(stat) || isTempleRoomStat(stat)) ? undefined : safeDisplayBoundary(stat.max, valueMultiplier),
       sources: Array.isArray(stat.sources)
         ? stat.sources.slice(0, 48).map((source) => {
             const sourceId = safeText(source.id, 80)
@@ -329,7 +330,10 @@ export function sanitizePriceCheckModel(value, catalog = null, trustedFacts = nu
   if (hasLegacyVestigialType) facts.vestigial = true
   const flags = { ...legacyFlags, ...facts, unidentified: !facts.identified }
   const sourceCategory = safeText(trustedCategory ?? value.item?.category)
-  const officialCategory = resolvePriceCheckCategory(sourceCategory)
+  const rawOfficialCategory = resolvePriceCheckCategory(sourceCategory)
+  const officialCategory = isChronicleOfAtzoatlName(resolvedType) && rawOfficialCategory?.category === 'map.breachstone'
+    ? null
+    : rawOfficialCategory
   const trustedDiscriminator = safeText(trustedModel?.identity?.discriminator, 40)
   const submittedDiscriminator = safeText(value.identity?.discriminator, 40)
   const catalogSpecialIdentity = SPECIAL_DISCRIMINATORS.includes(submittedDiscriminator) &&
