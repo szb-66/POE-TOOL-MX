@@ -421,3 +421,22 @@ html:is(.app-dark-theme, .app-light-theme, .business-overlay-theme) {
     }
   }
 }
+
+/*
+ * 自适应高度表格（未声明 height / max-height）由外层页面容器负责纵向滚动：
+ * Element Plus 内部 el-scrollbar 在小数像素行高（常见于 Windows DPI 缩放）下会因
+ * offsetHeight(round) 与 scrollHeight(ceil) 的 1px 差值误渲染出近乎占满全高的无效垂直滚动条，
+ * 紧贴并遮挡最右列。仅对未显式设置 height / max-height 的表格禁用内部纵向滚动与垂直轨道，
+ * 保留窄屏横向滚动以及固定高度 / max-height 表格的正常纵向滚动。
+ */
+.el-table:not(.el-table--fluid-height):not([style*="height"]) {
+  > .el-table__inner-wrapper > .el-table__body-wrapper > .el-scrollbar {
+    > .el-scrollbar__wrap {
+      overflow-y: hidden;
+    }
+
+    > .el-scrollbar__bar.is-vertical {
+      display: none !important;
+    }
+  }
+}

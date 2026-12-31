@@ -443,3 +443,19 @@ test('全站开关（Toggle Switch）样式与尺寸一致性回归守卫', () =
   }
   assert.ok(totalSwitches >= 60, `全站应扫描到全部 <el-switch> 实例（当前 ${totalSwitches}）`)
 })
+
+test('自适应高度 el-table 禁用内部无效垂直滚动条且保留固定高度表格滚动', () => {
+  const elementOverride = readRepo('src/styles/element-override.less')
+  const itemTable = readRepo('src/domains/stashValuation/components/ValuationItemTable.vue')
+
+  assert.match(
+    elementOverride,
+    /\.el-table:not\(\.el-table--fluid-height\):not\(\[style\*="height"\]\)\s*\{[\s\S]*?>\s*\.el-table__inner-wrapper\s*>\s*\.el-table__body-wrapper\s*>\s*\.el-scrollbar\s*\{[\s\S]*?>\s*\.el-scrollbar__wrap\s*\{\s*overflow-y:\s*hidden;\s*\}[\s\S]*?>\s*\.el-scrollbar__bar\.is-vertical\s*\{\s*display:\s*none\s*!important;\s*\}/,
+    'element-override.less 应对未设置 height / max-height 的自适应高度 el-table 禁用内部纵向滚动与垂直滚动条轨道'
+  )
+  assert.doesNotMatch(
+    itemTable,
+    /<el-table\b[^>]*\b(?:max-)?height=/,
+    'ValuationItemTable 应保持自适应高度由外层 PrimaryPageShell 统一纵向滚动，避免双滚动条'
+  )
+})
