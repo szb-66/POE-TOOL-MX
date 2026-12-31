@@ -24,6 +24,8 @@ const ALLOWED_DOWNLOAD_HOSTS = new Set([
 
 const UNSUPPORTED_URL_MESSAGE =
   '暂不支持该链接格式。支持粘贴 PoB 构筑码、XML，或 pobb.in 链接、poe.ninja 角色页 / 短链、poedb.tw / maxroll.gg / pob.codes / pastebin.com 构筑分享链接。'
+const POE2_LINK_UNSUPPORTED_MESSAGE =
+  '检测到《流放之路 2》链接（poe.ninja/poe2），当前构筑分析仅支持《流放之路 1》'
 
 const CLOUDFLARE_HTML_RE = /just a moment|cf-browser-verification|challenge-platform|cloudflare|attention required/i
 const HTML_DOC_RE = /^\s*(?:<!doctype\s+html|<html\b)/i
@@ -91,12 +93,16 @@ function normalizeUrlInput(raw) {
 function parsePobProtocolUri(raw) {
   const match = raw.match(/^pob:\/\/([a-z0-9._-]+)\/(.+)$/i)
   if (!match) {
-    throw new PobAdvisorError(ADVISOR_ERROR_CODES.XML_INVALID, UNSUPPORTED_URL_MESSAGE)
+    throw new PobAdvisorError(ADVISOR_ERROR_CODES.INVALID_BUILD_INPUT, UNSUPPORTED_URL_MESSAGE)
   }
   const siteId = match[1].toLowerCase()
   const rest = match[2].replace(/[?#].*$/, '').replace(/^\/+|\/+$/g, '')
   if (!rest || hasUnsafePathChars(rest)) {
-    throw new PobAdvisorError(ADVISOR_ERROR_CODES.XML_INVALID, UNSUPPORTED_URL_MESSAGE)
+    throw new PobAdvisorError(ADVISOR_ERROR_CODES.INVALID_BUILD_INPUT, UNSUPPORTED_URL_MESSAGE)
+  }
+
+  if (siteId === 'poeninja2' || siteId === 'poe2ninja') {
+    throw new PobAdvisorError(ADVISOR_ERROR_CODES.POE2_UNSUPPORTED, POE2_LINK_UNSUPPORTED_MESSAGE)
   }
 
   if (siteId === 'pobbin') {
@@ -169,7 +175,7 @@ function parsePobProtocolUri(raw) {
     }
   }
 
-  throw new PobAdvisorError(ADVISOR_ERROR_CODES.XML_INVALID, UNSUPPORTED_URL_MESSAGE)
+  throw new PobAdvisorError(ADVISOR_ERROR_CODES.INVALID_BUILD_INPUT, UNSUPPORTED_URL_MESSAGE)
 }
 
 /**
@@ -209,17 +215,17 @@ export function parseBuildLink(input) {
   try {
     parsed = new URL(normalized)
   } catch {
-    throw new PobAdvisorError(ADVISOR_ERROR_CODES.XML_INVALID, UNSUPPORTED_URL_MESSAGE)
+    throw new PobAdvisorError(ADVISOR_ERROR_CODES.INVALID_BUILD_INPUT, UNSUPPORTED_URL_MESSAGE)
   }
 
   if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
-    throw new PobAdvisorError(ADVISOR_ERROR_CODES.XML_INVALID, UNSUPPORTED_URL_MESSAGE)
+    throw new PobAdvisorError(ADVISOR_ERROR_CODES.INVALID_BUILD_INPUT, UNSUPPORTED_URL_MESSAGE)
   }
   if (parsed.username || parsed.password || parsed.port) {
-    throw new PobAdvisorError(ADVISOR_ERROR_CODES.XML_INVALID, UNSUPPORTED_URL_MESSAGE)
+    throw new PobAdvisorError(ADVISOR_ERROR_CODES.INVALID_BUILD_INPUT, UNSUPPORTED_URL_MESSAGE)
   }
   if (hasUnsafePathChars(parsed.pathname)) {
-    throw new PobAdvisorError(ADVISOR_ERROR_CODES.XML_INVALID, UNSUPPORTED_URL_MESSAGE)
+    throw new PobAdvisorError(ADVISOR_ERROR_CODES.INVALID_BUILD_INPUT, UNSUPPORTED_URL_MESSAGE)
   }
 
   const host = parsed.hostname.toLowerCase().replace(/^www\./, '')
@@ -253,29 +259,56 @@ export function parseBuildLink(input) {
         label: `pobb.in (${idMatch[1]})`
       }
     }
-    throw new PobAdvisorError(ADVISOR_ERROR_CODES.XML_INVALID, 'pobb.in 链接格式无效，示例：https://pobb.in/<构筑ID> 或 https://pobb.in/u/<作者>/<构筑ID>')
+    throw new PobAdvisorError(ADVISOR_ERROR_CODES.INVALID_BUILD_INPUT, 'pobb.in 链接格式无效，示例：https://pobb.in/<构筑ID> 或 https://pobb.in/u/<作者>/<构筑ID>')
   }
 
   // 2. poe.ninja (PoB short link OR character page)
   if (host === 'poe.ninja') {
-    const pobShortMatch = pathname.match(/^\/(?:poe1\/)?pob\/(?:raw\/)?([^/]+)$/)
-    if (pobShortMatch && SAFE_ID_RE.test(pobShortMatch[1])) {
+    if (/^\/poe2(?:\/|$)/i.test(pathname)) {
+      throw new PobAdvisorError(ADVISOR_ERROR_CODES.POE2_UNSUPPORTED, POE2_LINK_UNSUPPORTED_MESSAGE)
+    }
+
+    const pobShortMatch = pathname.match(/^\/(?:poe1\/)?pob\/(?:raw\/([^/]+)|([^/]+)(?:\/raw)?)$/i)
+    const pobShortId = pobShortMatch ? (pobShortMatch[1] || pobShortMatch[2] || '') : ''
+    if (pobShortId && pobShortId.toLowerCase() !== 'raw' && SAFE_ID_RE.test(pobShortId)) {
       return {
         kind: 'rawCode',
         site: 'poe.ninja',
-        id: pobShortMatch[1],
-        downloadUrl: `https://poe.ninja/poe1/pob/raw/${pobShortMatch[1]}`,
-        label: `poe.ninja (${pobShortMatch[1]})`
+        id: pobShortId,
+        downloadUrl: `https://poe.ninja/poe1/pob/raw/${pobShortId}`,
+        label: `poe.ninja (${pobShortId})`
       }
     }
 
-    const charMatch = pathname.match(/^\/(?:poe1\/)?builds\/([^/]+)\/character\/([^/]+)\/([^/]+)$/)
-    if (charMatch) {
-      const leagueSlug = safeDecodeSegment(charMatch[1])
-      const accountCandidates = buildNinjaAccountCandidates(charMatch[2])
-      const characterName = safeDecodeSegment(charMatch[3])
+    const buildsCharMatch = pathname.match(/^\/(?:poe1\/)?builds\/([^/]+)\/character\/([^/]+)\/([^/]+)$/i)
+    const profileCharMatch = !buildsCharMatch
+      ? pathname.match(/^\/(?:poe1\/)?profile\/([^/]+)\/character\/([^/]+)$/i)
+      : null
+    const legacyCharMatch = !buildsCharMatch && !profileCharMatch
+      ? pathname.match(/^\/([^/]+)\/builds\/char\/([^/]+)\/([^/]+)$/i)
+      : null
+
+    let leagueSlug = ''
+    let accountSegment = ''
+    let characterSegment = ''
+    if (buildsCharMatch) {
+      leagueSlug = safeDecodeSegment(buildsCharMatch[1])
+      accountSegment = buildsCharMatch[2]
+      characterSegment = buildsCharMatch[3]
+    } else if (profileCharMatch) {
+      leagueSlug = ''
+      accountSegment = profileCharMatch[1]
+      characterSegment = profileCharMatch[2]
+    } else if (legacyCharMatch && !/^poe[12]$/i.test(legacyCharMatch[1])) {
+      leagueSlug = safeDecodeSegment(legacyCharMatch[1])
+      accountSegment = legacyCharMatch[2]
+      characterSegment = legacyCharMatch[3]
+    }
+
+    if (accountSegment && characterSegment) {
+      const accountCandidates = buildNinjaAccountCandidates(accountSegment)
+      const characterName = safeDecodeSegment(characterSegment)
       if (
-        leagueSlug &&
         accountCandidates.length > 0 &&
         characterName &&
         characterName.length <= 200 &&
@@ -293,8 +326,8 @@ export function parseBuildLink(input) {
       }
     }
     throw new PobAdvisorError(
-      ADVISOR_ERROR_CODES.XML_INVALID,
-      'poe.ninja 链接格式无法识别，支持角色详情页（poe.ninja/poe1/builds/.../character/<账号>/<角色名>）或 PoB 短链（poe.ninja/poe1/pob/<ID>）'
+      ADVISOR_ERROR_CODES.INVALID_BUILD_INPUT,
+      'poe.ninja 链接格式无法识别，支持角色详情页（poe.ninja/poe1/builds/.../character/<账号>/<角色名> 或 poe.ninja/poe1/profile/<账号>/character/<角色名>）或 PoB 短链（poe.ninja/poe1/pob/<ID>）'
     )
   }
 
@@ -310,7 +343,7 @@ export function parseBuildLink(input) {
         label: `poedb.tw (${m[1]})`
       }
     }
-    throw new PobAdvisorError(ADVISOR_ERROR_CODES.XML_INVALID, UNSUPPORTED_URL_MESSAGE)
+    throw new PobAdvisorError(ADVISOR_ERROR_CODES.INVALID_BUILD_INPUT, UNSUPPORTED_URL_MESSAGE)
   }
 
   // 4. maxroll.gg
@@ -325,7 +358,7 @@ export function parseBuildLink(input) {
         label: `maxroll.gg (${m[1]})`
       }
     }
-    throw new PobAdvisorError(ADVISOR_ERROR_CODES.XML_INVALID, UNSUPPORTED_URL_MESSAGE)
+    throw new PobAdvisorError(ADVISOR_ERROR_CODES.INVALID_BUILD_INPUT, UNSUPPORTED_URL_MESSAGE)
   }
 
   // 5. pob.codes
@@ -340,7 +373,7 @@ export function parseBuildLink(input) {
         label: `pob.codes (${m[1]})`
       }
     }
-    throw new PobAdvisorError(ADVISOR_ERROR_CODES.XML_INVALID, UNSUPPORTED_URL_MESSAGE)
+    throw new PobAdvisorError(ADVISOR_ERROR_CODES.INVALID_BUILD_INPUT, UNSUPPORTED_URL_MESSAGE)
   }
 
   // 6. pastebin.com
@@ -355,7 +388,7 @@ export function parseBuildLink(input) {
         label: `pastebin.com (${m[1]})`
       }
     }
-    throw new PobAdvisorError(ADVISOR_ERROR_CODES.XML_INVALID, UNSUPPORTED_URL_MESSAGE)
+    throw new PobAdvisorError(ADVISOR_ERROR_CODES.INVALID_BUILD_INPUT, UNSUPPORTED_URL_MESSAGE)
   }
 
   // 7. rentry.co
@@ -370,10 +403,10 @@ export function parseBuildLink(input) {
         label: `rentry.co (${m[1]})`
       }
     }
-    throw new PobAdvisorError(ADVISOR_ERROR_CODES.XML_INVALID, UNSUPPORTED_URL_MESSAGE)
+    throw new PobAdvisorError(ADVISOR_ERROR_CODES.INVALID_BUILD_INPUT, UNSUPPORTED_URL_MESSAGE)
   }
 
-  throw new PobAdvisorError(ADVISOR_ERROR_CODES.XML_INVALID, UNSUPPORTED_URL_MESSAGE)
+  throw new PobAdvisorError(ADVISOR_ERROR_CODES.INVALID_BUILD_INPUT, UNSUPPORTED_URL_MESSAGE)
 }
 
 function assertAllowedUrl(urlString) {
@@ -438,13 +471,13 @@ async function fetchRawBuildCode(descriptor, { fetchImpl, signal } = {}) {
   }
   if (response.status === 404) {
     throw new PobAdvisorError(
-      ADVISOR_ERROR_CODES.XML_INVALID,
+      ADVISOR_ERROR_CODES.INVALID_BUILD_INPUT,
       `未找到该 ${descriptor.site} 构筑链接（HTTP 404），请确认链接未过期且复制完整`
     )
   }
   if (response.status === 429) {
     throw new PobAdvisorError(
-      ADVISOR_ERROR_CODES.XML_INVALID,
+      ADVISOR_ERROR_CODES.RATE_LIMITED,
       `${descriptor.site} 请求过于频繁，请稍后重试`
     )
   }
@@ -535,7 +568,7 @@ async function fetchInternationalCharacterWindowJson(endpoint, accountName, char
     return { status: 'not_found' }
   }
   if (response.status === 429) {
-    throw new PobAdvisorError(ADVISOR_ERROR_CODES.XML_INVALID, '国际服官网接口请求过于频繁，请稍后重试')
+    throw new PobAdvisorError(ADVISOR_ERROR_CODES.RATE_LIMITED, '国际服官网接口请求过于频繁，请稍后重试')
   }
   if (!response.ok || !data || data.error) {
     throw new PobAdvisorError(
@@ -566,13 +599,13 @@ async function fetchPoeNinjaCharacterBuild(descriptor, { fetchImpl, convertBuild
 
   if (sawPrivate) {
     throw new PobAdvisorError(
-      ADVISOR_ERROR_CODES.XML_INVALID,
+      ADVISOR_ERROR_CODES.INVALID_BUILD_INPUT,
       '该玩家的官网角色资料未公开，请在忍者网页面点击「Copy PoB code」复制构筑码粘贴导入'
     )
   }
   if (!items) {
     throw new PobAdvisorError(
-      ADVISOR_ERROR_CODES.XML_INVALID,
+      ADVISOR_ERROR_CODES.INVALID_BUILD_INPUT,
       `未在国际服官网找到角色「${descriptor.characterName}」（可能已改名或未公开），请在忍者网页面点击「Copy PoB code」复制构筑码粘贴导入`
     )
   }
@@ -580,7 +613,7 @@ async function fetchPoeNinjaCharacterBuild(descriptor, { fetchImpl, convertBuild
   const passiveRes = await fetchInternationalCharacterWindowJson('get-passive-skills', matchedAccount, descriptor.characterName, { fetchImpl, signal })
   if (passiveRes.status === 'private') {
     throw new PobAdvisorError(
-      ADVISOR_ERROR_CODES.XML_INVALID,
+      ADVISOR_ERROR_CODES.INVALID_BUILD_INPUT,
       '该玩家的官网角色资料未公开，请在忍者网页面点击「Copy PoB code」复制构筑码粘贴导入'
     )
   }
@@ -625,12 +658,12 @@ async function fetchPoeNinjaCharacterBuild(descriptor, { fetchImpl, convertBuild
 export async function resolveBuildCodeOrLink(input, options = {}) {
   const raw = String(input || '').trim()
   if (!raw) {
-    throw new PobAdvisorError(ADVISOR_ERROR_CODES.XML_INVALID, '请提供有效的 PoB 构筑码、XML 或构筑分享链接')
+    throw new PobAdvisorError(ADVISOR_ERROR_CODES.INVALID_BUILD_INPUT, '请提供有效的 PoB 构筑码、XML 或构筑分享链接')
   }
 
   const descriptor = parseBuildLink(raw)
   if (!descriptor) {
-    const xml = decodePobCode(raw)
+    const xml = decodePobCode(raw, { invalidCode: ADVISOR_ERROR_CODES.INVALID_BUILD_INPUT })
     return {
       xml,
       label: '',

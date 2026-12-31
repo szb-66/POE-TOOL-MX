@@ -5,20 +5,26 @@ import { ADVISOR_ERROR_CODES } from '../../../shared/pobAdvisor.js'
 import { resolvePobLayout } from '../pobLauncher/layout.js'
 import { PobAdvisorError } from './runtime.js'
 
-export function decodePobCode(input) {
+const POE2_XML_ROOT_RE = /<PathOfBuilding2[\s>]/i
+const POE2_BUILD_UNSUPPORTED_MESSAGE = '检测到《流放之路 2》构筑（Path of Building 2），当前构筑分析仅支持《流放之路 1》'
+
+export function decodePobCode(input, { invalidCode = ADVISOR_ERROR_CODES.XML_INVALID } = {}) {
   const raw = String(input || '').trim()
   if (!raw) {
-    throw new PobAdvisorError(ADVISOR_ERROR_CODES.XML_INVALID, '请提供有效的 PoB 构筑码、XML 或构筑分享链接')
+    throw new PobAdvisorError(invalidCode, '请提供有效的 PoB 构筑码、XML 或构筑分享链接')
   }
   if (raw.startsWith('<')) {
+    if (POE2_XML_ROOT_RE.test(raw)) {
+      throw new PobAdvisorError(ADVISOR_ERROR_CODES.POE2_UNSUPPORTED, POE2_BUILD_UNSUPPORTED_MESSAGE)
+    }
     if (!/<PathOfBuilding[\s>]/i.test(raw)) {
-      throw new PobAdvisorError(ADVISOR_ERROR_CODES.XML_INVALID, 'XML 内容不是有效的 Path of Building 构筑文件')
+      throw new PobAdvisorError(invalidCode, 'XML 内容不是有效的 Path of Building 构筑文件')
     }
     return raw
   }
   if (/^(?:[a-z][a-z0-9+.-]*:\/\/|www\.|(?:pobb\.in|poe\.ninja|poedb\.tw|maxroll\.gg|pob\.codes|pastebin\.com|rentry\.co)\/)/i.test(raw)) {
     throw new PobAdvisorError(
-      ADVISOR_ERROR_CODES.XML_INVALID,
+      invalidCode,
       '检测到构筑链接输入，请使用支持链接导入的入口（支持 pobb.in、poe.ninja 角色页/短链等白名单链接）或直接粘贴 PoB 构筑码'
     )
   }
@@ -26,12 +32,16 @@ export function decodePobCode(input) {
   try {
     const buffer = Buffer.from(normalized, 'base64')
     const xml = inflateSync(buffer).toString('utf8')
+    if (POE2_XML_ROOT_RE.test(xml)) {
+      throw new PobAdvisorError(ADVISOR_ERROR_CODES.POE2_UNSUPPORTED, POE2_BUILD_UNSUPPORTED_MESSAGE)
+    }
     if (!/<PathOfBuilding[\s>]/i.test(xml)) {
       throw new Error('缺少 PathOfBuilding 根节点')
     }
     return xml
   } catch (error) {
-    throw new PobAdvisorError(ADVISOR_ERROR_CODES.XML_INVALID, `无法解析 PoB 构筑码：请确认内容为完整的 PoB 导入码或支持的构筑链接（${error.message}）`)
+    if (error instanceof PobAdvisorError) throw error
+    throw new PobAdvisorError(invalidCode, `无法解析 PoB 构筑码：请确认内容为完整的 PoB 导入码或支持的构筑链接（${error.message}）`)
   }
 }
 
@@ -232,6 +242,9 @@ export async function readLocalBuild(pobDirOrLayout, relativePath, options = {})
       throw new PobAdvisorError(ADVISOR_ERROR_CODES.XML_INVALID, '本地 PoB 存档不存在')
     }
     const xml = await fs.readFile(target, 'utf8')
+    if (POE2_XML_ROOT_RE.test(xml)) {
+      throw new PobAdvisorError(ADVISOR_ERROR_CODES.POE2_UNSUPPORTED, POE2_BUILD_UNSUPPORTED_MESSAGE)
+    }
     if (!/<PathOfBuilding[\s>]/i.test(xml)) {
       throw new PobAdvisorError(ADVISOR_ERROR_CODES.XML_INVALID, '该文件不是有效的 PoB 构筑 XML')
     }

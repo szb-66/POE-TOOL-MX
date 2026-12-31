@@ -33,7 +33,8 @@ const IGNORED_CODES = new Set([
   'GUIDE_OVERLAY_UNAVAILABLE',
   'POE2_UNSUPPORTED',
   'AI_NOT_CONFIGURED',
-  'BUILD_NOT_LOADED'
+  'BUILD_NOT_LOADED',
+  'INVALID_BUILD_INPUT'
 ])
 
 export function extractRuntimeErrorPayload({

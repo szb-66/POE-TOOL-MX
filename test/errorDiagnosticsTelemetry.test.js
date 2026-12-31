@@ -1804,3 +1804,77 @@ test('price-check-catalog-retry 网络超时仅上报 1 次，绝不在 catalog 
   assert.equal(entry2.item.hitCount, 1)
   reporter2.stop()
 })
+
+test('PoB 导入遥测边界：用户输入校验与 PoE2 构筑豁免上报，真实服务端/HTML/解析器 XML_INVALID 保持上报', async () => {
+  const { resolveBuildCodeOrLink } = await import('../electron/modules/pobAdvisor/buildLinkImport.js')
+  const { serializeAdvisorError } = await import('../electron/modules/pobAdvisor/runtime.js')
+  const { deflateSync } = await import('node:zlib')
+
+  // 1) INVALID_BUILD_INPUT 与 POE2_UNSUPPORTED 在主进程与渲染端均豁免；XML_INVALID 绝不豁免
+  for (const code of ['INVALID_BUILD_INPUT', 'POE2_UNSUPPORTED', 'RATE_LIMITED']) {
+    assert.equal(shouldIgnoreRuntimeError({ errorCode: code, message: '预期用户输入校验' }), true, `主进程应豁免 ${code}`)
+    assert.equal(extractRuntimeErrorPayload({ moduleKey: 'pob', errorCode: code, message: '预期用户输入校验' }), null, `渲染端应豁免 ${code}`)
+  }
+  assert.equal(shouldIgnoreRuntimeError({ errorCode: 'XML_INVALID', message: 'pobb.in 未返回有效的 PoB 构筑码' }), false)
+  assert.ok(extractRuntimeErrorPayload({ moduleKey: 'pob', errorCode: 'XML_INVALID', message: 'pobb.in 未返回有效的 PoB 构筑码' }))
+
+  // 2) 通过 installIpcErrorDiagnostics 模拟真实 pob-advisor:analyze IPC 调用
+  const handlers = new Map()
+  const fakeIpcMain = {
+    handle(channel, listener) {
+      handlers.set(channel, listener)
+    }
+  }
+  const captured = []
+  const fakeReporter = {
+    recordRuntimeError(payload) {
+      captured.push(payload)
+      return Promise.resolve({ queued: true })
+    }
+  }
+  installIpcErrorDiagnostics(fakeIpcMain, () => fakeReporter)
+
+  fakeIpcMain.handle('pob-advisor:analyze', async (_event, { code, fetchImpl }) => {
+    try {
+      const data = await resolveBuildCodeOrLink(code, { fetchImpl })
+      return { success: true, data }
+    } catch (error) {
+      return { success: false, error: serializeAdvisorError(error) }
+    }
+  })
+
+  const analyze = handlers.get('pob-advisor:analyze')
+  const poe2Code = deflateSync(Buffer.from('<PathOfBuilding2><Build/></PathOfBuilding2>', 'utf8')).toString('base64')
+  const nonPobCode = deflateSync(Buffer.from('<Unexpected/>', 'utf8')).toString('base64')
+
+  // 用户粘贴无效构筑码 / 非角色 poe.ninja 页 / PoE2 构筑码与链接 -> 返回对应清晰错误但 0 上报
+  const r1 = await analyze({}, { code: nonPobCode })
+  const r2 = await analyze({}, { code: 'https://poe.ninja/poe1/builds/covens' })
+  const r3 = await analyze({}, { code: poe2Code })
+  const r4 = await analyze({}, { code: 'https://poe.ninja/poe2/builds/dawn/character/Acc-0001/Hero' })
+  assert.equal(r1.error.code, 'INVALID_BUILD_INPUT')
+  assert.equal(r2.error.code, 'INVALID_BUILD_INPUT')
+  assert.equal(r3.error.code, 'POE2_UNSUPPORTED')
+  assert.equal(r4.error.code, 'POE2_UNSUPPORTED')
+  assert.equal(captured.length, 0, '用户输入校验错误与 PoE2 构筑不得上报运行期故障')
+
+  // 合法 pobb.in 链接返回 HTML（站点改版/解析失败）-> XML_INVALID 照常上报
+  const r5 = await analyze({}, {
+    code: 'https://pobb.in/ValidId999',
+    fetchImpl: async (url) => ({ ok: true, status: 200, url, text: async () => '<html><body>Unexpected</body></html>' })
+  })
+  assert.equal(r5.error.code, 'XML_INVALID')
+  assert.equal(captured.length, 1)
+  assert.equal(captured[0].moduleKey, 'pob')
+  assert.equal(captured[0].errorCode, 'XML_INVALID')
+  assert.equal(captured[0].stage, 'ipc:pob-advisor:analyze')
+
+  // 合法 pobb.in 链接返回 200 但无法解码为 PoB1（非 PoE2）-> XML_INVALID 照常上报
+  const r6 = await analyze({}, {
+    code: 'https://pobb.in/ValidId888',
+    fetchImpl: async (url) => ({ ok: true, status: 200, url, text: async () => nonPobCode })
+  })
+  assert.equal(r6.error.code, 'XML_INVALID')
+  assert.equal(captured.length, 2)
+  assert.equal(captured[1].errorCode, 'XML_INVALID')
+})

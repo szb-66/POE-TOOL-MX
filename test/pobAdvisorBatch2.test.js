@@ -2,6 +2,8 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
 import test from 'node:test'
+import { deflateSync } from 'node:zlib'
+import { ADVISOR_ERROR_CODES } from '../shared/pobAdvisor.js'
 import {
   buildNinjaAccountCandidates,
   isBuildUrlInput,
@@ -240,10 +242,173 @@ test('P2-1: resolveBuildCodeOrLink fetches pobb.in, handles CF 403 / private pro
       })
     }),
     err => {
+      assert.equal(err.code, ADVISOR_ERROR_CODES.INVALID_BUILD_INPUT)
       assert.match(err.message, /该玩家的官网角色资料未公开/)
       assert.match(err.message, /Copy PoB code/)
       return true
     }
+  )
+})
+
+test('P2-1b: poe.ninja profile/legacy/raw URL compat, PoE 2 build/link detection, and user-input vs parser/network failure error code split', async () => {
+  const sampleXml = buildTestXml({ level: 97, ascendClassName: 'Trickster' })
+  const sampleCode = encodePobCode(sampleXml)
+  const poe2Xml = '<?xml version="1.0" encoding="UTF-8"?><PathOfBuilding2><Build level="90" className="Monk"/></PathOfBuilding2>'
+  const poe2Code = deflateSync(Buffer.from(poe2Xml, 'utf8')).toString('base64').replace(/\+/g, '-').replace(/\//g, '_')
+  const nonPobZlibCode = deflateSync(Buffer.from('<OtherRoot><Data/></OtherRoot>', 'utf8')).toString('base64').replace(/\+/g, '-').replace(/\//g, '_')
+
+  // 1. Additional valid PoE 1 poe.ninja URL formats
+  const prof1 = parseBuildLink('https://poe.ninja/poe1/profile/DrUser-0416/character/DrStrangeLove?i=0#tree')
+  assert.equal(prof1.kind, 'poeNinjaCharacter')
+  assert.equal(prof1.leagueSlug, '')
+  assert.equal(prof1.accountName, 'DrUser#0416')
+  assert.deepEqual(prof1.accountCandidates, ['DrUser#0416', 'DrUser-0416'])
+  assert.equal(prof1.characterName, 'DrStrangeLove')
+
+  const prof2 = parseBuildLink('poe.ninja/profile/SoloAcct-7788/character/MyChar/')
+  assert.equal(prof2.kind, 'poeNinjaCharacter')
+  assert.equal(prof2.accountName, 'SoloAcct#7788')
+  assert.equal(prof2.characterName, 'MyChar')
+
+  const legacy1 = parseBuildLink('https://poe.ninja/challenge/builds/char/OldAcc-1234/OldHero')
+  assert.equal(legacy1.kind, 'poeNinjaCharacter')
+  assert.equal(legacy1.leagueSlug, 'challenge')
+  assert.equal(legacy1.accountName, 'OldAcc#1234')
+  assert.equal(legacy1.characterName, 'OldHero')
+
+  const shortRaw1 = parseBuildLink('https://poe.ninja/poe1/pob/7a8b9c0d/raw')
+  assert.equal(shortRaw1.kind, 'rawCode')
+  assert.equal(shortRaw1.downloadUrl, 'https://poe.ninja/poe1/pob/raw/7a8b9c0d')
+
+  const shortRaw2 = parseBuildLink('https://poe.ninja/POB/7a8b9c0d/RAW')
+  assert.equal(shortRaw2.kind, 'rawCode')
+  assert.equal(shortRaw2.downloadUrl, 'https://poe.ninja/poe1/pob/raw/7a8b9c0d')
+
+  // Profile URL end-to-end import via GGG API (league filled from GGG character payload)
+  const profImported = await resolveBuildCodeOrLink('https://poe.ninja/poe1/profile/DrUser-0416/character/DrStrangeLove', {
+    fetchImpl: async (url) => {
+      if (url.endsWith('/get-items')) {
+        return {
+          ok: true,
+          status: 200,
+          text: async () => JSON.stringify({
+            character: { name: 'DrStrangeLove', league: 'Mirage', level: 97, class: 'Trickster' },
+            items: []
+          })
+        }
+      }
+      return {
+        ok: true,
+        status: 200,
+        text: async () => JSON.stringify({ hashes: [], hashes_ex: [], items: [] })
+      }
+    },
+    convertBuild: async () => ({ code: sampleCode, warnings: [] })
+  })
+  assert.equal(profImported.label, 'DrStrangeLove (Mirage)')
+  assert.equal(profImported.league, 'Mirage')
+  assert.match(profImported.xml, /ascendClassName="Trickster"/)
+
+  // 2. PoE 2 links and PoB2 codes/XML -> POE2_UNSUPPORTED
+  for (const poe2Url of [
+    'https://poe.ninja/poe2/builds/dawn/character/Player-0001/MonkHero',
+    'https://poe.ninja/poe2/profile/Player-0001/character/MonkHero',
+    'https://poe.ninja/poe2/pob/AbCd1234',
+    'https://poe.ninja/poe2/builds/dawn',
+    'pob://poeninja2/AbCd1234'
+  ]) {
+    assert.throws(
+      () => parseBuildLink(poe2Url),
+      err => err?.code === ADVISOR_ERROR_CODES.POE2_UNSUPPORTED && /流放之路 2/.test(err.message),
+      `PoE2 链接应返回 POE2_UNSUPPORTED: ${poe2Url}`
+    )
+  }
+
+  for (const poe2Input of [poe2Xml, poe2Code]) {
+    await assert.rejects(
+      () => resolveBuildCodeOrLink(poe2Input),
+      err => err?.code === ADVISOR_ERROR_CODES.POE2_UNSUPPORTED && /Path of Building 2/.test(err.message)
+    )
+  }
+
+  // Valid pobb.in link serving a PoE 2 build code -> POE2_UNSUPPORTED
+  await assert.rejects(
+    () => resolveBuildCodeOrLink('https://pobb.in/Poe2Share123', {
+      fetchImpl: async (url) => ({ ok: true, status: 200, url, text: async () => poe2Code })
+    }),
+    err => err?.code === ADVISOR_ERROR_CODES.POE2_UNSUPPORTED && /Path of Building 2/.test(err.message)
+  )
+
+  // 3. Expected user input validation failures -> INVALID_BUILD_INPUT (not runtime crash)
+  for (const invalidInput of [
+    '',
+    'just random pasted text',
+    '<NotPob><Foo/></NotPob>',
+    nonPobZlibCode,
+    'https://poe.ninja/poe1/builds/covens',
+    'https://poe.ninja/poe1/profile/DrUser-0416',
+    'https://poe.ninja/poe1/pob/raw',
+    'https://poe.ninja/poe1/builds/char/Acc/Char',
+    'https://pobb.in/about',
+    'https://evil.example.com/build'
+  ]) {
+    await assert.rejects(
+      () => resolveBuildCodeOrLink(invalidInput),
+      err => err?.code === ADVISOR_ERROR_CODES.INVALID_BUILD_INPUT,
+      `用户输入无效/不支持链接应返回 INVALID_BUILD_INPUT: ${invalidInput}`
+    )
+  }
+
+  // 404 expired build link & missing character -> INVALID_BUILD_INPUT; 429 -> RATE_LIMITED
+  await assert.rejects(
+    () => resolveBuildCodeOrLink('https://pobb.in/Missing123', {
+      fetchImpl: async (url) => ({ ok: false, status: 404, url, text: async () => 'Not Found' })
+    }),
+    err => err?.code === ADVISOR_ERROR_CODES.INVALID_BUILD_INPUT
+  )
+  await assert.rejects(
+    () => resolveBuildCodeOrLink('https://pobb.in/RateLim123', {
+      fetchImpl: async (url) => ({ ok: false, status: 429, url, text: async () => 'Too Many Requests' })
+    }),
+    err => err?.code === ADVISOR_ERROR_CODES.RATE_LIMITED
+  )
+  await assert.rejects(
+    () => resolveBuildCodeOrLink('https://poe.ninja/poe1/builds/covens/character/NoSuchAcc-0001/NoChar', {
+      fetchImpl: async () => ({ ok: false, status: 404, text: async () => JSON.stringify({ error: { code: 1, message: 'Resource not found' } }) })
+    }),
+    err => err?.code === ADVISOR_ERROR_CODES.INVALID_BUILD_INPUT
+  )
+
+  // 4. Reverse guards: real network/upstream/HTML/parser failures MUST keep XML_INVALID
+  await assert.rejects(
+    () => resolveBuildCodeOrLink('https://pobb.in/HtmlBroken1', {
+      fetchImpl: async (url) => ({ ok: true, status: 200, url, text: async () => '<!doctype html><html><body>Unexpected markup</body></html>' })
+    }),
+    err => err?.code === ADVISOR_ERROR_CODES.XML_INVALID
+  )
+  await assert.rejects(
+    () => resolveBuildCodeOrLink('https://pobb.in/CorruptCode1', {
+      fetchImpl: async (url) => ({ ok: true, status: 200, url, text: async () => nonPobZlibCode })
+    }),
+    err => err?.code === ADVISOR_ERROR_CODES.XML_INVALID
+  )
+  await assert.rejects(
+    () => resolveBuildCodeOrLink('https://pobb.in/Server500', {
+      fetchImpl: async (url) => ({ ok: false, status: 500, url, text: async () => 'Internal Server Error' })
+    }),
+    err => err?.code === ADVISOR_ERROR_CODES.XML_INVALID
+  )
+  await assert.rejects(
+    () => resolveBuildCodeOrLink('https://poe.ninja/poe1/builds/covens/character/DrUser-0416/DrStrangeLove', {
+      fetchImpl: async (url) => {
+        if (url.endsWith('/get-items')) {
+          return { ok: true, status: 200, text: async () => JSON.stringify({ character: { name: 'DrStrangeLove', league: 'Covens' }, items: [] }) }
+        }
+        return { ok: true, status: 200, text: async () => JSON.stringify({ hashes: [] }) }
+      },
+      convertBuild: async () => ({ code: nonPobZlibCode, warnings: [] })
+    }),
+    err => err?.code === ADVISOR_ERROR_CODES.XML_INVALID
   )
 })
 

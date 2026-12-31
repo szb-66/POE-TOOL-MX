@@ -1398,7 +1398,7 @@ export class PobAdvisorService extends EventEmitter {
   async parseMercenaryInput({ text = '', preferredRole = null } = {}) {
     const raw = String(text || '').trim()
     if (!raw) {
-      throw new PobAdvisorError(ADVISOR_ERROR_CODES.XML_INVALID, '请粘贴游戏内佣兵凭证文本、佣兵技能清单，或佣兵 PoB 构筑码 / pobb.in 链接')
+      throw new PobAdvisorError(ADVISOR_ERROR_CODES.INVALID_BUILD_INPUT, '请粘贴游戏内佣兵凭证文本、佣兵技能清单，或佣兵 PoB 构筑码 / pobb.in 链接')
     }
     // 1. Try in-game Mercenary Warrant or Notes "Merc Skills" text first
     if (!isBuildUrlInput(raw) && !raw.startsWith('<')) {
@@ -1423,7 +1423,7 @@ export class PobAdvisorService extends EventEmitter {
       preferredRole: preferredRole || 'carry'
     })
     if (!parsed) {
-      throw new PobAdvisorError(ADVISOR_ERROR_CODES.XML_INVALID, '未能识别该佣兵构筑内容，请确认文本或 PoB 链接完整有效')
+      throw new PobAdvisorError(ADVISOR_ERROR_CODES.INVALID_BUILD_INPUT, '未能识别该佣兵构筑内容，请确认文本或 PoB 链接完整有效')
     }
     return {
       kind: 'pob',
@@ -3117,7 +3117,7 @@ export class PobAdvisorService extends EventEmitter {
       throw new PobAdvisorError(ADVISOR_ERROR_CODES.BUILD_NOT_LOADED, '请先分析角色构筑')
     }
     if (!Array.isArray(patches) || patches.length === 0) {
-      throw new PobAdvisorError(ADVISOR_ERROR_CODES.XML_INVALID, '请至少勾选 1 条提升方案进行组合试算')
+      throw new PobAdvisorError(ADVISOR_ERROR_CODES.INVALID_BUILD_INPUT, '请至少勾选 1 条提升方案进行组合试算')
     }
 
     await this.loadSettingsIfNeeded()
