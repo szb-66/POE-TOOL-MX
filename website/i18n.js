@@ -238,6 +238,12 @@
       "changelog.kind.fixed": "修复",
       "changelog.kind.hardened": "加固",
 
+      "changelog.v2131.summary": "国际服 /atlaspassives 同步与腐化命运卡优选、PoB 链接兼容、洗图/洗词稳健性增强与多处国际服查价修复",
+      "changelog.v2131.i1": "3.30 挑战攻略「刷新异界天赋明细」支持国际服繁体与英文客户端日志解析；腐化命运卡比价优先推荐高供给常见卡并自动跳过无货冷门卡，同步修复中途取消误报无货与旧参考价覆盖无货状态的问题。",
+      "changelog.v2131.i2": "PoB 构筑顾问补齐 poe.ninja 角色页与短链兼容，自动识别《流放之路 2》链接与构筑码并给出明确提示，改善分享页失效或受限时的错误说明。",
+      "changelog.v2131.i3": "加固自动洗图与物品制作预检重试与剪贴板占锁区分，减少误报通货耗尽，补齐游戏内浮窗「通货页定位」一键纠偏引导；放宽玩法洗词识别引擎预热超时，提升中低配设备首次启动成功率。",
+      "changelog.v2131.i4": "修复国际服汉化辅助宝石标点变体、手套怒火基底、古灵「面前」前缀及繁体客户端已捕获野兽查价识别问题；修复战斗辅助与 Boss 利润偶发异常、Steam 目录探测报错，并优化未选区服/仓库缺失/直传被拒提示。",
+
       "changelog.v2130.summary": "3.30 异界 150 点一键刷新与波次联动、高价底材接入仓库估价、国际服限流切节点提示与做装/洗图稳健性升级",
       "changelog.v2130.i1": "3.30 挑战攻略新增一键刷新 /atlaspassives 异界天赋明细、常驻点数监听与按服持久化，并将 #33 异界点数与 6 组贤主之邀自动叠加进对应刷图波次，大幅减少重复刷图与洗盘。",
       "changelog.v2130.i2": "仓库资产正式接入高价底材估值与国服待核价底材高亮筛选，并支持表格内点击物品名一键复制；双服众包行情同步打通 PoB 宝石/暗金 0ms 估价、做装底材成本及 5 类标准品核价覆盖。",
@@ -568,6 +574,12 @@
       "changelog.kind.upgraded": "Upgraded",
       "changelog.kind.fixed": "Fixed",
       "changelog.kind.hardened": "Hardened",
+
+      "changelog.v2131.summary": "Global /atlaspassives sync & corrupted div-card ranking, PoB link compatibility, map/mechanic rolling stability, and Global Price Check fixes",
+      "changelog.v2131.i1": "Added Traditional Chinese and English client log parsing for /atlaspassives in the 3.30 Challenge Guide; prioritized high-supply common corrupted divination cards while skipping zero-listing cards, and fixed false all-empty banners on cancel or stale reference prices overriding out-of-stock results.",
+      "changelog.v2131.i2": "Expanded poe.ninja character page and short-link support in PoB Advisor, added clear detection for Path of Exile 2 links and build codes, and improved messages when external share links fail or are blocked.",
+      "changelog.v2131.i3": "Hardened preflight retries and distinguished empty currency slots from transient clipboard locks during crafting and map rolling, completed the in-game overlay currency stash-tab correction flow, and relaxed OCR prewarm timeouts for mechanic rolling on slower machines.",
+      "changelog.v2131.i4": "Fixed Global localized Price Check matching for CJK punctuation variants on support gems, glove Rage implicits, eldritch Presence prefixes, and Traditional Chinese captured beasts; fixed early-exit errors in Combat Assist and Boss Profit, Steam folder probing, and clearer league/stash/whisper rejection messages.",
 
       "changelog.v2130.summary": "One-click /atlaspassives refresh & wave overlap for 150 Atlas pts, valuable bases in Stash Valuation, Global rate-limit node-switch hints, and crafting/map-rolling stability upgrades",
       "changelog.v2130.i1": "Added one-click /atlaspassives refresh, persistent per-server progress tracking, and background Atlas point listeners to the 3.30 Challenge Guide, automatically overlapping #33 Atlas objectives and 6 Maven invitations onto mapping waves.",
