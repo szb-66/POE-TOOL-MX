@@ -46,7 +46,16 @@ const FIXTURE_ENTRIES = [
   dat('baseitemtypes', 'Metadata/Items/MapFragments/BreachFragmentChaos', 'Name', "Chayula's Breachstone", '夏烏拉裂痕石', '夏乌拉裂隙石'),
   dat('baseitemtypes', 'Metadata/Items/MapFragments/CurrencyVaalFragment1_1', 'Name', 'Sacrifice at Midnight', '午夜的奉獻', '午夜的奉献'),
   dat('baseitemtypes', 'Metadata/Items/MapFragments/CurrencyShaperFragment1', 'Name', 'Fragment of the Phoenix', '鳳凰斷片', '记忆碎片(不死鸟)'),
-  dat('baseitemtypes', 'Metadata/Items/MapFragments/ExpeditionThread', 'Name', 'Expedition Thread', '探險綢帶', '先祖秘藏丝线'),
+  dat('baseitemtypes', 'Metadata/Items/Threads/ThreadAbyss', 'Name', 'Abyss Thread', '深淵綢帶', '深渊丝线'),
+  dat('baseitemtypes', 'Metadata/Items/Threads/ThreadBestiary', 'Name', 'Bestiary Thread', '獸獵綢帶', '猎魔丝线'),
+  dat('baseitemtypes', 'Metadata/Items/Threads/ThreadBetrayal', 'Name', 'Betrayal Thread', '反叛綢帶', '背叛者丝线'),
+  dat('baseitemtypes', 'Metadata/Items/Threads/ThreadBlight', 'Name', 'Blight Thread', '凋落綢帶', '菌潮丝线'),
+  dat('baseitemtypes', 'Metadata/Items/Threads/ThreadBreach', 'Name', 'Breach Thread', '裂痕綢帶', '裂隙丝线'),
+  dat('baseitemtypes', 'Metadata/Items/Threads/ThreadExpedition', 'Name', 'Expedition Thread', '探險綢帶', '先祖秘藏丝线'),
+  dat('baseitemtypes', 'Metadata/Items/Threads/ThreadIncursion', 'Name', 'Incursion Thread', '穿越綢帶', '穿越丝线'),
+  dat('baseitemtypes', 'Metadata/Items/Threads/ThreadLegion', 'Name', 'Legion Thread', '戰亂綢帶', '军团丝线'),
+  dat('baseitemtypes', 'Metadata/Items/Threads/ThreadRitual', 'Name', 'Ritual Thread', '祭祀綢帶', '仪式丝线'),
+  dat('baseitemtypes', 'Metadata/Items/Threads/ThreadUltimatum', 'Name', 'Ultimatum Thread', '通牒綢帶', '致命贪婪丝线'),
   dat('baseitemtypes', 'Metadata/Items/MapFragments/IncursionTemple', 'Name', 'Chronicle of Atzoatl', '阿茲瓦特史記', '阿佐亚特编年史'),
   dat('baseitemtypes', 'Metadata/Items/MapFragments/InscribedUltimatum', 'Name', 'Inscribed Ultimatum', '最後通牒雕刻', '铭刻通牒'),
   dat('worldareas', 'AnyAfflictionEndgameArea', 'Name', 'Simulacrum', '幻像異界', '梦魇拟像'),
@@ -283,6 +292,166 @@ test('同家族官方地图碎片使用说明（EN/官繁/国服简中，含 Atl
   }
 })
 
+const THREAD_FIXTURES = [
+  {
+    enName: 'Abyss Thread',
+    twName: '深淵綢帶',
+    cnName: '深渊丝线',
+    enLine: 'Threads Abysses into an Area',
+    twLine: '綢帶將深淵編入區域內',
+    cnLine: '将深渊编织进一个区域'
+  },
+  {
+    enName: 'Bestiary Thread',
+    twName: '獸獵綢帶',
+    cnName: '猎魔丝线',
+    enLine: 'Threads capturable Beasts into an Area',
+    twLine: '綢帶將可捕捉的野獸編入區域內',
+    cnLine: '将可捕获的魔物编织进一个区域'
+  },
+  {
+    enName: 'Betrayal Thread',
+    twName: '反叛綢帶',
+    cnName: '背叛者丝线',
+    enLine: 'Threads the Immortal Syndicate into an Area',
+    twLine: '綢帶將永生密教編入區域內',
+    cnLine: '将不朽辛迪加编织进一个区域'
+  },
+  {
+    enName: 'Blight Thread',
+    twName: '凋落綢帶',
+    cnName: '菌潮丝线',
+    enLine: 'Threads a Blight Encounter into an Area',
+    twLine: '綢帶將一支凋落遭遇編入區域內',
+    cnLine: '将一场菌潮遭遇战编织进一个区域'
+  },
+  {
+    enName: 'Breach Thread',
+    twName: '裂痕綢帶',
+    cnName: '裂隙丝线',
+    enLine: 'Threads Breaches into an Area',
+    twLine: '綢帶將裂痕編入區域內',
+    cnLine: '将裂隙编织进一个区域'
+  },
+  {
+    enName: 'Expedition Thread',
+    twName: '探險綢帶',
+    cnName: '先祖秘藏丝线',
+    enLine: 'Threads an Expedition Encounter into an Area',
+    twLine: '綢帶將一支探險遭遇編入區域內',
+    cnLine: '将一场先祖秘藏遭遇战编织进一个区域'
+  },
+  {
+    enName: 'Incursion Thread',
+    twName: '穿越綢帶',
+    cnName: '穿越丝线',
+    enLine: 'Threads Temporal Incursions into an Area',
+    twLine: '綢帶將短暫的穿越編入區域內',
+    cnLine: '将时空穿越编织进一个区域'
+  },
+  {
+    enName: 'Legion Thread',
+    twName: '戰亂綢帶',
+    cnName: '军团丝线',
+    enLine: 'Threads Legion Encounters into an Area',
+    twLine: '綢帶將戰亂遭遇編入區域內',
+    cnLine: '将军团遭遇战编织进一个区域'
+  },
+  {
+    enName: 'Ritual Thread',
+    twName: '祭祀綢帶',
+    cnName: '仪式丝线',
+    enLine: 'Threads Ritual Altars into an Area',
+    twLine: '綢帶將祭祀神壇編入區域內',
+    cnLine: '将驱灵祭坛编织进一个区域'
+  },
+  {
+    enName: 'Ultimatum Thread',
+    twName: '通牒綢帶',
+    cnName: '致命贪婪丝线',
+    enLine: 'Threads an Ultimatum Encounter into an Area',
+    twLine: '綢帶將一支通牒遭遇編入區域內',
+    cnLine: '将一场致命贪婪遭遇战编织进一个区域'
+  }
+]
+
+test('线上回归 Item 803：3.30 全部 10 种丝线/綢帶说明行（EN/官繁/繁转简/国服简中）全覆盖且零 unmatched_cn_line', () => {
+  const { service, unmatchedReports } = createIntlService()
+  const dict = createLocalizationDictionary(FIXTURE_ENTRIES)
+
+  for (const item of THREAD_FIXTURES) {
+    const twClip = [
+      '物品種類: 地圖碎片',
+      '稀 有 度: 普通',
+      item.twName,
+      '--------',
+      '堆疊數量: 1/100',
+      '--------',
+      item.twLine,
+      '--------',
+      '可在個人的地圖裝置中使用，為地圖增加內容。',
+      '按住 Shift 點擊以分開堆疊'
+    ].join('\n')
+    const twModel = service.parse(twClip, { initialSelection: 'none' })
+    assert.equal(twModel.identity.type, item.enName, `${item.twName} 应精确还原底材`)
+    assert.deepEqual(twModel.unknownStats, [], `${item.twName} 不应残留 unknownStats`)
+    assert.deepEqual(parseItemInfo(twClip).explicitMods, [], `${item.twName} 直接解析不应泄露 explicitMods`)
+
+    const cnClip = [
+      '物品类别: 地图碎片',
+      '稀 有 度: 普通',
+      item.cnName,
+      '--------',
+      '堆叠数量: 1/100',
+      '--------',
+      item.cnLine,
+      '--------',
+      '可在私人地图装置中使用，为地图添加内容。',
+      '按住 Shift 点击以分开堆叠'
+    ].join('\n')
+    const cnModel = service.parse(cnClip, { initialSelection: 'none' })
+    assert.equal(cnModel.identity.type, item.enName, `${item.cnName} 应精确还原底材`)
+    assert.deepEqual(cnModel.unknownStats, [], `${item.cnName} 不应残留 unknownStats`)
+    assert.deepEqual(parseItemInfo(cnClip).explicitMods, [], `${item.cnName} 直接解析不应泄露 explicitMods`)
+
+    const enClip = [
+      'Item Class: Map Fragments',
+      'Rarity: Normal',
+      item.enName,
+      '--------',
+      'Stack Size: 1/100',
+      '--------',
+      item.enLine,
+      '--------',
+      'Can be used in a personal Map Device to add content to a Map.',
+      'Shift click to unstack.'
+    ].join('\n')
+    const enModel = service.parse(enClip, { initialSelection: 'none' })
+    assert.equal(enModel.identity.type, item.enName)
+    assert.deepEqual(enModel.unknownStats, [], `${item.enName} 英文原版不应残留 unknownStats`)
+    assert.deepEqual(parseItemInfo(enClip).explicitMods, [], `${item.enName} 英文直接解析不应泄露 explicitMods`)
+  }
+
+  // 繁转简形态同样通过 dict.resolve(usageDescriptions) 自动过滤
+  const simplifiedTwClip = [
+    '物品种类: 地图碎片',
+    '稀 有 度: 普通',
+    '深渊绸带',
+    '--------',
+    '堆叠数量: 1/100',
+    '--------',
+    '绸带将深渊编入区域内',
+    '--------',
+    '可在个人的地图装置中使用，为地图增加内容。',
+    '按住 Shift 点击以分开堆叠'
+  ].join('\n')
+  const simplifiedRes = dict.resolve(simplifiedTwClip, { normalizeStatSigns: true, catalog, allowUnresolvedModifiers: true })
+  assert.equal(simplifiedRes.unresolvedModifierLines, undefined)
+  assert.doesNotMatch(simplifiedRes.text, /编入区域内/)
+
+  assert.deepEqual(unmatchedReports, [])
+})
+
 test('clientstrings 扩展非 ItemDescription/ItemFunction 官方说明条目（阿兹瓦特史记与最后通牒雕刻）可正确过滤', () => {
   const dict = createLocalizationDictionary(FIXTURE_ENTRIES)
   const chronicle = [
@@ -330,6 +499,16 @@ test('严格护栏：含“地图装置/Map Device”的真实词缀不被误吞
   assert.deepEqual(res.unresolvedModifierLines, [
     '在個人地圖裝置使用此物品開啟魔改秘境時空之門。僅可被使用一次。在檢視你的輿圖時，右鍵點擊此物品以定位其所在。'
   ])
+
+  const forgedThread = [
+    '物品種類: 地圖碎片',
+    '稀 有 度: 普通',
+    '深淵綢帶',
+    '--------',
+    '綢帶將魔改秘境編入區域內'
+  ].join('\n')
+  const forgedThreadRes = dict.resolve(forgedThread, { normalizeStatSigns: true, catalog, allowUnresolvedModifiers: true })
+  assert.deepEqual(forgedThreadRes.unresolvedModifierLines, ['綢帶將魔改秘境編入區域內'])
 })
 
 test('云端 analysisRules VM 沙箱打包后与内置引擎一致过滤幻像異界及同家族地图碎片说明行', async () => {
@@ -354,6 +533,24 @@ test('云端 analysisRules VM 沙箱打包后与内置引擎一致过滤幻像�
 
   const parsed = sandbox.parseItemInfo(twSimulacrum)
   assert.deepEqual(parsed.explicitMods, [])
+
+  const twAbyssThread = [
+    '物品種類: 地圖碎片',
+    '稀 有 度: 普通',
+    '深淵綢帶',
+    '--------',
+    '堆疊數量: 1/100',
+    '--------',
+    '綢帶將深淵編入區域內',
+    '--------',
+    '可在個人的地圖裝置中使用，為地圖增加內容。',
+    '按住 Shift 點擊以分開堆疊'
+  ].join('\n')
+  const resolvedThread = dict.resolve(twAbyssThread, { normalizeStatSigns: true, catalog, allowUnresolvedModifiers: true })
+  assert.equal(resolvedThread.unresolvedModifierLines, undefined)
+  assert.match(resolvedThread.text, /Abyss Thread/)
+  assert.doesNotMatch(resolvedThread.text, /編入區域內/)
+  assert.deepEqual(sandbox.parseItemInfo(twAbyssThread).explicitMods, [])
 })
 
 test('真实 ready.json 回归：幻像異界与同家族碎片在真实签名国际服词库下零未匹配', (t) => {
@@ -402,6 +599,40 @@ test('真实 ready.json 回归：幻像異界与同家族碎片在真实签名�
   const m2 = service.parse(twCursedPoppet, { initialSelection: 'none' })
   assert.equal(m2.identity.type, 'Cursed Poppet')
   assert.deepEqual(m2.unknownStats, [])
+
+  for (const item of THREAD_FIXTURES) {
+    const twClip = [
+      '物品種類: 地圖碎片',
+      '稀 有 度: 普通',
+      item.twName,
+      '--------',
+      '堆疊數量: 1/100',
+      '--------',
+      item.twLine,
+      '--------',
+      '可在個人的地圖裝置中使用，為地圖增加內容。',
+      '按住 Shift 點擊以分開堆疊'
+    ].join('\n')
+    const twModel = service.parse(twClip, { initialSelection: 'none' })
+    assert.equal(twModel.identity.type, item.enName)
+    assert.deepEqual(twModel.unknownStats, [])
+
+    const cnClip = [
+      '物品类别: 地图碎片',
+      '稀 有 度: 普通',
+      item.cnName,
+      '--------',
+      '堆叠数量: 1/100',
+      '--------',
+      item.cnLine,
+      '--------',
+      '可在私人地图装置中使用，为地图添加内容。',
+      '按住 Shift 点击以分开堆叠'
+    ].join('\n')
+    const cnModel = service.parse(cnClip, { initialSelection: 'none' })
+    assert.equal(cnModel.identity.type, item.enName)
+    assert.deepEqual(cnModel.unknownStats, [])
+  }
 
   assert.deepEqual(unmatchedReports, [])
 })
