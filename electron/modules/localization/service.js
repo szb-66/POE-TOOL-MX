@@ -163,6 +163,9 @@ function mapLocalizationDiagnosticReason(reasonCode, errorCode) {
     case 'reparse_point_unsupported':
     case 'standalone_external_restored':
     case 'standalone_integrity_reverted':
+    case 'game_running':
+    case 'steam_updating':
+    case 'legacy_patch_repair_required':
     case 'localization_user_error': return 'invalid_configuration'
     case 'resource_unavailable': return 'network_unavailable'
     case 'helper_timeout':
@@ -1615,7 +1618,7 @@ export class LocalizationService extends EventEmitter {
         if (/退出流放之路|运行中|PackCheck/.test(message)) {
           throw Object.assign(
             new Error('请先完全关闭游戏（及官网更新器/PackCheck），否则游戏退出时会把旧语言写回配置文件'),
-            { code: 'LOCALIZATION_FAILED', reasonCode: 'game_running', phase: 'reset', cause: error }
+            { code: 'LOCALIZATION_PRECONDITION', reasonCode: 'game_running', phase: 'reset', cause: error }
           )
         }
         throw error

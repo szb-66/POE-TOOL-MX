@@ -8,7 +8,14 @@ export class AutomationLock {
     const normalized = String(owner || '')
     if (!normalized) return { success: false, owner: this.owner, error: '自动化所有者不能为空' }
     if (this.owner && this.owner !== normalized) {
-      return { success: false, owner: this.owner, error: `另一项自动化正在运行：${this.owner}` }
+      return {
+        success: false,
+        busy: true,
+        code: 'AUTOMATION_LOCK_BUSY',
+        owner: this.owner,
+        lockOwner: this.owner,
+        error: `另一项自动化正在运行：${this.owner}`
+      }
     }
     this.owner = normalized
     this.publish()

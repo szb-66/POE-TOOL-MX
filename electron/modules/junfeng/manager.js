@@ -288,7 +288,7 @@ export class JunfengHighlightManager {
     if (this.child) throw new Error('君锋镇高亮取件正在运行')
     this.ensureReady()
     const gate = this.automationLock?.acquire(OWNER) || { success: true }
-    if (!gate.success) throw new Error(gate.error)
+    if (!gate.success) throw Object.assign(new Error(gate.error), { code: gate.code || 'AUTOMATION_LOCK_BUSY', busy: true })
     const activation = await this.windowActivation?.activateGame({ source: 'junfeng-pickup-start' })
     if (!activation?.success) {
       this.automationLock?.release(OWNER)

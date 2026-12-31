@@ -352,7 +352,7 @@ export class BestiaryWithdrawManager {
     const mode = normalizeBestiaryMode(typeof options === 'string' ? options : options?.mode)
     this.ensureReady(mode)
     const gate = this.automationLock?.acquire(OWNER) || { success: true }
-    if (!gate.success) throw new Error(gate.error)
+    if (!gate.success) throw Object.assign(new Error(gate.error), { code: gate.code || 'AUTOMATION_LOCK_BUSY', busy: true })
     const runToken = ++this.startToken
     this.starting = true
     this.activeMode = mode

@@ -1906,7 +1906,13 @@ export class MapMechanicRollerManager {
           emergencyStopShortcut: payload.emergencyStopShortcut,
           emitStatus: true
         })
-        return { success: false, busy: true, error: message }
+        return {
+          success: false,
+          busy: true,
+          code: lock.code || 'AUTOMATION_LOCK_BUSY',
+          lockOwner: lock.lockOwner || lock.owner || '',
+          error: message
+        }
       }
       this.lockHeld = true
     }

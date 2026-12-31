@@ -206,7 +206,7 @@ export class FaustusBatchListingService {
 
   acquireLock(owner) {
     const gate = this.manager?.automationLock?.acquire?.(owner) || { success: true }
-    if (!gate.success) throw new Error(gate.error || '其他自动化正在运行')
+    if (!gate.success) throw Object.assign(new Error(gate.error || '其他自动化正在运行'), { code: gate.code || 'AUTOMATION_LOCK_BUSY', busy: true })
     this.activeLockOwner = owner
   }
 

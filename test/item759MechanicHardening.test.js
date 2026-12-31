@@ -450,10 +450,12 @@ print(json.dumps({"ok": True, "w21_9": box_21_9[2] - box_21_9[0], "w16_10": box_
 })
 
 test('Item 759 #6: 玩法洗词异常停机码复用现有低基数遥测通道，严格排除正常停机码且零隐私泄漏', async () => {
-  // 1. 推断玩法类型准确（庄园 / 保险箱 / 精华 / 未知）
+  // 1. 推断玩法类型准确（庄园 / 保险箱 / 精华 / 未知），包含滚动期间 titleLines 为空时依靠正文/守卫行归因保险箱
   assert.equal(inferMechanicKindFromStatus({ observation: { titleLines: ['活性根须'], guardLines: ['由神圣动物守卫'] } }), 'harvest')
   assert.equal(inferMechanicKindFromStatus({ lastObservation: { titleLines: ['Sacred Flora'] } }), 'harvest')
   assert.equal(inferMechanicKindFromStatus({ observation: { titleLines: ['奥术师的保险箱'] } }), 'strongbox')
+  assert.equal(inferMechanicKindFromStatus({ observation: { titleLines: [], guardLines: ['由 3 群魔法怪物守卫'], affixLines: ['内含物品的数量提高 45%'] } }), 'strongbox')
+  assert.equal(inferMechanicKindFromStatus({ observation: { titleLines: [], guardLines: ['Guarded by a Rogue Exile'], affixLines: ['Contains 2 additional Items'] } }), 'strongbox')
   assert.equal(inferMechanicKindFromStatus({ observation: { titleLines: ['尖啸的贪婪精髓'] } }), 'essence')
   assert.equal(inferMechanicKindFromStatus({ observation: { titleLines: ['随机未知标题 C:\\Users\\secret'] } }), 'unknown')
 

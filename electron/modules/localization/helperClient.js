@@ -4,10 +4,38 @@ import { spawn } from 'node:child_process'
 const MAX_STDERR_BYTES = 4096
 const MAX_STDERR_SUMMARY_LENGTH = 240
 const SAFE_SHORT_TOKEN = /^[a-z0-9][a-z0-9._:-]{0,63}$/i
+const GAME_RUNNING_PRECONDITION_RE = /^请先(?:完全)?退出流放之路/
+const LEGACY_PATCH_REPAIR_PRECONDITION_RE = /^旧汉化补丁(?:缺少可靠恢复依据|记录缺失或损坏)，请先(?:运行游戏目录内的 PackCheck\.exe|使用 Steam 验证游戏文件完整性)/
 
 function safeToken(value) {
   const token = typeof value === 'string' ? value.trim() : ''
   return SAFE_SHORT_TOKEN.test(token) ? token : null
+}
+
+/**
+ * 将原生汉化组件返回的两类明确用户前置条件提示（游戏/PackCheck 未退出、旧补丁缺少可靠恢复依据需修复）
+ * 归类为预期前置码 LOCALIZATION_PRECONDITION；其余所有真实写包/校验/文件异常保持 LOCALIZATION_FAILED。
+ */
+export function classifyHelperPreconditionError(errorPayload, rawMessage = '') {
+  const message = String(rawMessage || errorPayload?.message || '').trim()
+  if (!message) return null
+  const code = safeToken(errorPayload?.code)
+  if (code && code !== 'LOCALIZATION_FAILED') return null
+  const reasonCode = safeToken(errorPayload?.reasonCode)
+  const errorType = safeToken(errorPayload?.errorType)
+  const isUserPreconditionCandidate =
+    errorType === 'UserError'
+    || reasonCode === 'localization_user_error'
+    || reasonCode === 'game_running'
+    || reasonCode === 'legacy_patch_repair_required'
+  if (!isUserPreconditionCandidate) return null
+  if (GAME_RUNNING_PRECONDITION_RE.test(message)) {
+    return { code: 'LOCALIZATION_PRECONDITION', reasonCode: 'game_running' }
+  }
+  if (LEGACY_PATCH_REPAIR_PRECONDITION_RE.test(message)) {
+    return { code: 'LOCALIZATION_PRECONDITION', reasonCode: 'legacy_patch_repair_required' }
+  }
+  return null
 }
 
 export function sanitizeHelperStderr(rawText) {
@@ -136,8 +164,11 @@ export class LocalizationHelperClient {
         if (buffer.trim()) return finish(attachErrorMeta(new Error('汉化组件响应不完整'), { code: 'LOCALIZATION_HELPER_PROTOCOL', reasonCode: 'helper_incomplete_response', exitCode }))
         if (!result) return finish(attachErrorMeta(new Error('汉化组件未返回完整结果，请重试刚才的操作以确认状态'), { code: 'LOCALIZATION_HELPER_EXIT', reasonCode: 'helper_no_result', exitCode }))
         if (code !== 0 || result.success !== true) {
-          return finish(attachErrorMeta(new Error(result.error?.message || '汉化资源处理失败'), {
-            code: safeToken(result.error?.code) || 'LOCALIZATION_HELPER_ERROR',
+          const rawMessage = result.error?.message || '汉化资源处理失败'
+          const precondition = classifyHelperPreconditionError(result.error, rawMessage)
+          return finish(attachErrorMeta(new Error(rawMessage), {
+            code: precondition?.code || safeToken(result.error?.code) || 'LOCALIZATION_HELPER_ERROR',
+            ...(precondition?.reasonCode ? { reasonCode: precondition.reasonCode } : {}),
             exitCode
           }))
         }

@@ -368,9 +368,24 @@ export async function assertSteamWritable(gameDirectory, { platform = process.pl
   const game = inspect(gameDirectory)
   const processes = await processProbe()
   if (!Array.isArray(processes)) throw new Error('无法确认游戏进程状态，请重试；未修改游戏文件')
-  if (processes.length) throw new Error('请先完全退出流放之路再应用或还原汉化')
-  if (game.stateFlags !== 4) throw new Error('Steam 正在更新、验证或游戏安装状态不明，请等待完成')
+  if (processes.length) {
+    throw Object.assign(new Error('请先完全退出流放之路再应用或还原汉化'), {
+      code: 'LOCALIZATION_PRECONDITION',
+      reasonCode: 'game_running'
+    })
+  }
+  if (game.stateFlags !== 4) {
+    throw Object.assign(new Error('Steam 正在更新、验证或游戏安装状态不明，请等待完成'), {
+      code: 'LOCALIZATION_PRECONDITION',
+      reasonCode: 'steam_updating'
+    })
+  }
   const steamapps = path.dirname(game.manifestPath)
-  if (exists(path.join(steamapps, 'downloading', STEAM_POE_APP_ID)) || exists(path.join(steamapps, 'temp', STEAM_POE_APP_ID))) throw new Error('检测到 Steam 更新暂存目录，请等待更新完成')
+  if (exists(path.join(steamapps, 'downloading', STEAM_POE_APP_ID)) || exists(path.join(steamapps, 'temp', STEAM_POE_APP_ID))) {
+    throw Object.assign(new Error('检测到 Steam 更新暂存目录，请等待更新完成'), {
+      code: 'LOCALIZATION_PRECONDITION',
+      reasonCode: 'steam_updating'
+    })
+  }
   return game
 }

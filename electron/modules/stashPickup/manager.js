@@ -206,7 +206,7 @@ export class StashPickupManager {
     if (this.status.status === 'running') throw new Error('仓库自动取件正在运行')
     this.ensureReady({ requireForeground: false })
     const gate = this.automationLock?.acquire(OWNER) || { success: true }
-    if (!gate.success) throw new Error(gate.error)
+    if (!gate.success) throw Object.assign(new Error(gate.error), { code: gate.code || 'AUTOMATION_LOCK_BUSY', busy: true })
     const activation = await this.windowActivation?.activateGame({ source: 'stash-pickup-start' })
     if (!activation?.success) {
       this.automationLock?.release(OWNER)

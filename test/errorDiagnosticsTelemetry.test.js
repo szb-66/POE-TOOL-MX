@@ -49,7 +49,10 @@ import { EventEmitter } from 'node:events'
 import { MapMechanicRollerManager } from '../electron/modules/combat/mechanicRollerManager.js'
 import { createDefaultMechanicRollerConfig } from '../shared/mapMechanicRoller.js'
 import { LocalizationService } from '../electron/modules/localization/service.js'
-import { inspectGameClient } from '../electron/modules/localization/clientInstallation.js'
+import { assertGameClientWritable, inspectGameClient } from '../electron/modules/localization/clientInstallation.js'
+import { assertSteamWritable } from '../electron/modules/localization/steam.js'
+import { classifyHelperPreconditionError } from '../electron/modules/localization/helperClient.js'
+import { AutomationLock } from '../electron/modules/automation/lock.js'
 import { MarketLocalizationService } from '../electron/modules/marketLocalization/service.js'
 import { registerMarketLocalizationHandlers } from '../electron/modules/marketLocalization/ipc.js'
 
@@ -2633,4 +2636,162 @@ test('GAME_WINDOW_MINIMIZED 与 BYOK AI_REQUEST_FAILED 双端遥测豁免，真�
   assert.equal(captured[1].moduleKey, 'pob')
   assert.equal(captured[1].errorCode, 'IPC_EXCEPTION')
   assert.equal(captured[1].stage, 'ipc:pob-advisor:ai-ask')
+})
+
+test('并发自动化锁与汉化预期前置条件（游戏运行中 / 旧补丁需 PackCheck）双端去噪，真实 LOCALIZATION_FAILED 仍保留上报', async (t) => {
+  const tempRoot = await makeTempDir('poe-lock-loc-precond-')
+  t.after(() => fs.rmSync(tempRoot, { recursive: true, force: true }))
+
+  // 1) AutomationLock 并发锁返回结构化 busy + AUTOMATION_LOCK_BUSY + lockOwner（兼容 owner）
+  const lock = new AutomationLock()
+  assert.equal(lock.acquire('地图制作').success, true)
+  const denied = lock.acquire('自动入库')
+  assert.equal(denied.success, false)
+  assert.equal(denied.busy, true)
+  assert.equal(denied.code, 'AUTOMATION_LOCK_BUSY')
+  assert.equal(denied.owner, '地图制作')
+  assert.equal(denied.lockOwner, '地图制作')
+  assert.equal(denied.error, '另一项自动化正在运行：地图制作')
+
+  // 2) LOCK_BUSY / AUTOMATION_LOCK_BUSY / AUTOMATION_RUNNING / LOCALIZATION_PRECONDITION 双端遥测豁免
+  for (const code of ['LOCK_BUSY', 'AUTOMATION_LOCK_BUSY', 'AUTOMATION_RUNNING', 'LOCALIZATION_PRECONDITION']) {
+    assert.equal(shouldIgnoreRuntimeError({ errorCode: code, message: '预期前置提示' }), true, `主进程应豁免 ${code}`)
+    assert.equal(extractRuntimeErrorPayload({ moduleKey: 'other', errorCode: code, message: '预期前置提示' }), null, `渲染端应豁免 ${code}`)
+  }
+
+  const reporter = new ErrorDiagnosticsReporter({
+    userDataPath: path.join(tempRoot, 'ud'),
+    runtimeMode: 'packaged',
+    appVersion: '2.13.4',
+    getServerMode: () => 'cn'
+  })
+  t.after(() => reporter.stop())
+
+  const lockBusyRecord = await reporter.recordRuntimeError({
+    moduleKey: 'mechanics_roll',
+    errorCode: 'lock_busy',
+    message: '另一项自动化正在运行：一键回城',
+    stage: 'mechanic_roller_script'
+  })
+  assert.equal(lockBusyRecord.queued, false)
+  assert.equal(lockBusyRecord.reason, 'ignored')
+
+  // 3) ipc:start-bag-stash 返回 AutomationLock 失败结果不再退化为 IPC_FAILED，且 0 上报
+  const captured = []
+  const fakeReporter = {
+    async recordRuntimeError(payload) {
+      captured.push(payload)
+      return { queued: true }
+    }
+  }
+  const handlers = new Map()
+  const fakeIpcMain = {
+    handle(channel, fn) {
+      handlers.set(channel, fn)
+    }
+  }
+  installIpcErrorDiagnostics(fakeIpcMain, () => fakeReporter)
+
+  fakeIpcMain.handle('start-bag-stash', async () => lock.acquire('自动入库'))
+  const bagLockRes = await handlers.get('start-bag-stash')({})
+  assert.equal(bagLockRes.success, false)
+  assert.equal(bagLockRes.busy, true)
+  assert.equal(bagLockRes.code, 'AUTOMATION_LOCK_BUSY')
+  assert.equal(captured.length, 0, 'start-bag-stash 并发锁冲突不得上报为 IPC_FAILED')
+
+  // 4) 汉化前置校验：游戏/PackCheck 运行中、Steam 更新中 -> LOCALIZATION_PRECONDITION
+  const standaloneDir = path.join(tempRoot, 'StandalonePoE')
+  fs.mkdirSync(standaloneDir, { recursive: true })
+  fs.writeFileSync(path.join(standaloneDir, 'Content.ggpk'), 'ggpk')
+  fs.writeFileSync(path.join(standaloneDir, 'PathOfExile_x64.exe'), 'exe')
+  await assert.rejects(
+    () => assertGameClientWritable(standaloneDir, { platform: 'win32', standaloneProcessProbe: async () => [4242] }),
+    (err) => err?.code === 'LOCALIZATION_PRECONDITION' && err?.reasonCode === 'game_running' && /退出流放之路（及 PackCheck）/.test(err.message)
+  )
+
+  const steamDir = path.join(tempRoot, 'Steam', 'steamapps', 'common', 'Path of Exile')
+  fs.mkdirSync(path.join(steamDir, 'Bundles2'), { recursive: true })
+  fs.writeFileSync(path.join(steamDir, 'Bundles2', '_.index.bin'), 'index')
+  fs.writeFileSync(path.join(steamDir, 'PathOfExileSteam.exe'), 'exe')
+  fs.writeFileSync(
+    path.join(tempRoot, 'Steam', 'steamapps', 'appmanifest_238960.acf'),
+    '"AppState" { "appid" "238960" "installdir" "Path of Exile" "buildid" "12345" "StateFlags" "4" }'
+  )
+  await assert.rejects(
+    () => assertSteamWritable(steamDir, { platform: 'win32', processProbe: async () => [999] }),
+    (err) => err?.code === 'LOCALIZATION_PRECONDITION' && err?.reasonCode === 'game_running' && /退出流放之路/.test(err.message)
+  )
+
+  // 5) 原生 helper 返回的两类明确 UserError 前置条件归类为 LOCALIZATION_PRECONDITION，真实故障保持 LOCALIZATION_FAILED
+  const legacyRepairErr = classifyHelperPreconditionError({
+    code: 'LOCALIZATION_FAILED',
+    reasonCode: 'localization_user_error',
+    errorType: 'UserError',
+    message: '旧汉化补丁缺少可靠恢复依据，请先运行游戏目录内的 PackCheck.exe 修复后重试'
+  })
+  assert.deepEqual(legacyRepairErr, { code: 'LOCALIZATION_PRECONDITION', reasonCode: 'legacy_patch_repair_required' })
+
+  const helperGameRunningErr = classifyHelperPreconditionError({
+    code: 'LOCALIZATION_FAILED',
+    reasonCode: 'localization_user_error',
+    errorType: 'UserError',
+    message: '请先退出流放之路（及官网更新器/PackCheck），再应用或恢复汉化'
+  })
+  assert.deepEqual(helperGameRunningErr, { code: 'LOCALIZATION_PRECONDITION', reasonCode: 'game_running' })
+
+  // 反向守卫：真实写包/权限/索引损坏/非前置 UserError 绝不得误归为 LOCALIZATION_PRECONDITION
+  assert.equal(classifyHelperPreconditionError({
+    code: 'LOCALIZATION_FAILED',
+    reasonCode: 'access_denied',
+    errorType: 'UnauthorizedAccessException',
+    message: '访问游戏目录或汉化缓存权限不足'
+  }), null)
+  assert.equal(classifyHelperPreconditionError({
+    code: 'LOCALIZATION_FAILED',
+    reasonCode: 'localization_user_error',
+    errorType: 'UserError',
+    message: '本机汉化事务记录损坏，请保留诊断并修复'
+  }), null)
+
+  // 6) 端到端 ipc:localization:apply：两类前置条件 0 上报，真实 LOCALIZATION_FAILED 正常上报
+  let locMode = 'game_running'
+  fakeIpcMain.handle('localization:apply', async () => {
+    try {
+      if (locMode === 'game_running') {
+        await assertGameClientWritable(standaloneDir, { platform: 'win32', standaloneProcessProbe: async () => [4242] })
+      } else if (locMode === 'legacy_repair') {
+        throw Object.assign(
+          new Error('旧汉化补丁缺少可靠恢复依据，请先运行游戏目录内的 PackCheck.exe 修复后重试'),
+          { code: 'LOCALIZATION_PRECONDITION', reasonCode: 'legacy_patch_repair_required' }
+        )
+      } else {
+        throw Object.assign(new Error('写入 Content.ggpk 索引失败：权限被拒绝'), { code: 'LOCALIZATION_FAILED', reasonCode: 'access_denied' })
+      }
+      return { success: true }
+    } catch (error) {
+      return {
+        success: false,
+        error: {
+          code: error.code || 'LOCALIZATION_FAILED',
+          message: error.message,
+          ...(error?.reasonCode ? { reasonCode: error.reasonCode } : {})
+        }
+      }
+    }
+  })
+
+  const gameRunningRes = await handlers.get('localization:apply')({})
+  assert.equal(gameRunningRes.error.code, 'LOCALIZATION_PRECONDITION')
+  locMode = 'legacy_repair'
+  const legacyRepairRes = await handlers.get('localization:apply')({})
+  assert.equal(legacyRepairRes.error.code, 'LOCALIZATION_PRECONDITION')
+  assert.equal(captured.length, 0, '汉化前置校验（游戏未退出 / 旧补丁缺恢复依据）不得触发运行期报错上报')
+
+  locMode = 'real_failure'
+  const realLocRes = await handlers.get('localization:apply')({})
+  assert.equal(realLocRes.error.code, 'LOCALIZATION_FAILED')
+  assert.equal(captured.length, 1, '真实 LOCALIZATION_FAILED 仍须保留上报')
+  assert.equal(captured[0].moduleKey, 'localization')
+  assert.equal(captured[0].errorCode, 'LOCALIZATION_FAILED')
+  assert.equal(captured[0].stage, 'ipc:localization:apply')
 })

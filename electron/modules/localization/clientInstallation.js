@@ -377,6 +377,11 @@ export async function assertGameClientWritable(gameDirectory, {
   const probe = standaloneProcessProbe || (processProbe !== probeGameProcesses ? processProbe : probeStandaloneBlockingProcesses)
   const processes = await probe()
   if (!Array.isArray(processes)) throw new Error('无法确认游戏或修复工具进程状态，请重试；未修改游戏文件')
-  if (processes.length) throw new Error('请先完全退出流放之路（及 PackCheck）再应用或还原汉化')
+  if (processes.length) {
+    throw Object.assign(new Error('请先完全退出流放之路（及 PackCheck）再应用或还原汉化'), {
+      code: 'LOCALIZATION_PRECONDITION',
+      reasonCode: 'game_running'
+    })
+  }
   return game
 }
