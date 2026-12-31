@@ -62,7 +62,7 @@
           <button class="lang-switch-btn is-active" type="button" data-lang-option="zh-CN" aria-pressed="true">中文</button>
           <button class="lang-switch-btn" type="button" data-lang-option="en" aria-pressed="false">EN</button>
         </div>
-        <a class="btn btn-forged btn-sm" data-cnb-download-link data-site-action="download_cnb_header" href="https://cnb.cool/Auto-Tool-MX/POE-TOOL-MX/-/releases/download/v2.13.3/PoE-CN-Helper-2.13.3-win-x64-setup.exe">
+        <a class="btn btn-forged btn-sm" data-cnb-download-link data-site-action="download_cnb_header" href="https://cnb.cool/Auto-Tool-MX/POE-TOOL-MX/-/releases/download/v2.13.4/PoE-CN-Helper-2.13.4-win-x64-setup.exe">
           <span data-i18n="nav.downloadNow">立即下载</span>
         </a>
         <button class="nav-toggle" id="navToggle" type="button" aria-label="展开导航菜单" data-i18n-aria-label="nav.toggleAria" aria-expanded="false" aria-controls="mainNav">
@@ -129,7 +129,7 @@
             <div class="emblem-medallion" title="流放助手" data-i18n-title="hero.emblemTitle">
               <img id="layerEmblem" src="assets/layers-processed/emblem.webp" alt="流放助手纹章" data-i18n-alt="hero.emblemAlt">
             </div>
-            <p class="hero-kicker">PATH OF EXILE COMPANION · <span data-config-version>v2.13.3</span></p>
+            <p class="hero-kicker">PATH OF EXILE COMPANION · <span data-config-version>v2.13.4</span></p>
           </div>
 
           <h1 class="hero-title hero-anim hero-anim-2">
@@ -142,7 +142,7 @@
           </p>
 
           <div class="hero-actions hero-anim hero-anim-4">
-            <a class="btn btn-forged btn-lg" data-cnb-download-link data-site-action="download_cnb_hero" href="https://cnb.cool/Auto-Tool-MX/POE-TOOL-MX/-/releases/download/v2.13.3/PoE-CN-Helper-2.13.3-win-x64-setup.exe">
+            <a class="btn btn-forged btn-lg" data-cnb-download-link data-site-action="download_cnb_hero" href="https://cnb.cool/Auto-Tool-MX/POE-TOOL-MX/-/releases/download/v2.13.4/PoE-CN-Helper-2.13.4-win-x64-setup.exe">
               <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true">
                 <path d="M12 3v12m0 0l-4.5-4.5M12 15l4.5-4.5M4 17v2a2 2 0 002 2h12a2 2 0 002-2v-2"/>
               </svg>
@@ -488,12 +488,35 @@
             <div class="timeline-card is-open">
               <button class="timeline-toggle" type="button" aria-expanded="true">
                 <span class="timeline-head-left">
-                  <span class="ver-pill ver-pill--latest">v2.13.3</span>
-                  <span class="timeline-summary" data-i18n="changelog.v2133.summary">刷图统计卡顿修复、自动诊断、更新下载设置与国服查价优化</span>
+                  <span class="ver-pill ver-pill--latest">v2.13.4</span>
+                  <span class="timeline-summary" data-i18n="changelog.v2134.summary">刷图与汉化防卡顿、编年史/瓦尔宝石查价、古灵分裂装做装与洗词洗图稳定性修复</span>
                 </span>
                 <svg class="timeline-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
               </button>
               <div class="timeline-body">
+                <ul class="timeline-list">
+                  <li><span class="change-kind improved" data-i18n="changelog.kind.improved">优化</span><span data-i18n="changelog.v2134.i1">消除刷图统计高负载估值、国际服汉化词典构建及词缀检测导致的界面卡顿，连续刷图与悬停查价响应更流畅。</span></li>
+                  <li><span class="change-kind fixed" data-i18n="changelog.kind.fixed">修复</span><span data-i18n="changelog.v2134.i2">悬停查价与国际服汉化支持「阿佐亚特编年史」全部 87 种神庙房间、双技能瓦尔宝石及国服主动技能别名，并过滤 3.30 地图碎片说明行避免误报。</span></li>
+                  <li><span class="change-kind fixed" data-i18n="changelog.kind.fixed">修复</span><span data-i18n="changelog.v2134.i3">悬停查价本地参考价与仓库估价不再将技能宝石向上误套高档价格，严格区分已腐化与未腐化宝石估价。</span></li>
+                  <li><span class="change-kind fixed" data-i18n="changelog.kind.fixed">修复</span><span data-i18n="changelog.v2134.i4">装备制作支持对带分裂词缀的古灵影响防具使用古灵通货；修复国际服带正负号地图词缀在洗图黑白名单中的匹配漏判。</span></li>
+                  <li><span class="change-kind improved" data-i18n="changelog.kind.improved">优化</span><span data-i18n="changelog.v2134.i5">加固自动洗图与玩法洗词稳定性，改善窄型保险箱在 1080p/1440p/21:9 画面下的外侧通货复验与特效遮挡恢复，减少误停。</span></li>
+                  <li><span class="change-kind fixed" data-i18n="changelog.kind.fixed">修复</span><span data-i18n="changelog.v2134.i6">修复首领收益页面物品图标偶发丢失与表格多余纵向滚动条问题，并优化物品已下架直传、未设默认浏览器打开外链及 PoB AI 异常时的提示文案。</span></li>
+                </ul>
+              </div>
+            </div>
+          </article>
+
+          <article class="timeline-item">
+            <span class="timeline-node" aria-hidden="true"></span>
+            <div class="timeline-card">
+              <button class="timeline-toggle" type="button" aria-expanded="false">
+                <span class="timeline-head-left">
+                  <span class="ver-pill">v2.13.3</span>
+                  <span class="timeline-summary" data-i18n="changelog.v2133.summary">刷图统计卡顿修复、自动诊断、更新下载设置与国服查价优化</span>
+                </span>
+                <svg class="timeline-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
+              </button>
+              <div class="timeline-body" inert>
                 <ul class="timeline-list">
                   <li><span class="change-kind fixed" data-i18n="changelog.kind.fixed">修复</span><span data-i18n="changelog.v2133.i1">修复刷图统计重复计算价格导致的界面卡顿，改善连续入库和查看历史记录时的响应速度。</span></li>
                   <li><span class="change-kind added" data-i18n="changelog.kind.added">新增</span><span data-i18n="changelog.v2133.i2">新增卡顿自动诊断与上报。</span></li>
@@ -679,26 +702,6 @@
             </div>
           </article>
 
-          <article class="timeline-item">
-            <span class="timeline-node" aria-hidden="true"></span>
-            <div class="timeline-card">
-              <button class="timeline-toggle" type="button" aria-expanded="false">
-                <span class="timeline-head-left">
-                  <span class="ver-pill">v2.9.0</span>
-                  <span class="timeline-summary" data-i18n="changelog.v290.summary">查价浮窗原生风格重塑、魔物园自动取件、浮士德改价浮窗、做装性价比模式与全自动自适应时序</span>
-                </span>
-                <svg class="timeline-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
-              </button>
-              <div class="timeline-body" inert>
-                <ul class="timeline-list">
-                  <li><span class="change-kind improved" data-i18n="changelog.kind.upgraded">升级</span><span data-i18n="changelog.v290.i1">市集查价浮窗全面重塑为游戏原生风格，价格与奇术之尘改用图标展示、挂单详情分组并还原原生 Alt 样式；支持全局及四大核心浮窗自定义字号倍率，独立操作悬浮按钮同步换装原生风格。</span></li>
-                  <li><span class="change-kind added" data-i18n="changelog.kind.added">新增</span><span data-i18n="changelog.v290.i2">新增魔物园猎魔笔记自动封印取件、浮士德商人面板识别与游戏内改价浮窗、改造/点金智能崇高石选项、国际服一键重置英文原版与第三方补丁残留精准诊断。</span></li>
-                  <li><span class="change-kind improved" data-i18n="changelog.kind.upgraded">升级</span><span data-i18n="changelog.v290.i3">做装规划器新增性价比模式、低物等底材断点比价与预设持久化，并补齐重铸台独占垫词、花园同类倾向、抗性互换与野兽真实价源；PoB 构筑诊断新增召唤物生存体检；全自动操作全面接入自适应时序。</span></li>
-                  <li><span class="change-kind improved" data-i18n="changelog.kind.improved">优化</span><span data-i18n="changelog.v290.i4">商店配方合入存取取件、侧边栏取消分区并支持拖拽排序、界面模板入口全局统一、国服资产出售建议与剧情浮窗聚焦优化；修复守望之眼寻优偏差、3.30 灌注负面辅助导出、未鉴定带前缀装备占位、仓库多格取件跳过与玩法洗词误中止等问题。</span></li>
-                </ul>
-              </div>
-            </div>
-          </article>
         </div>
 
         <div class="timeline-more reveal-cinematic" data-reveal>
@@ -817,8 +820,8 @@
           <div class="vault-main">
             <div>
               <div class="vault-title-row">
-                <h3><span data-i18n="download.vaultAppName">流放助手</span> <span data-config-version>v2.13.3</span></h3>
-                <code id="installerFileName">PoE-CN-Helper-2.13.3-win-x64-setup.exe</code>
+                <h3><span data-i18n="download.vaultAppName">流放助手</span> <span data-config-version>v2.13.4</span></h3>
+                <code id="installerFileName">PoE-CN-Helper-2.13.4-win-x64-setup.exe</code>
               </div>
               <p class="vault-note">
                 <span data-i18n="download.vaultNote">首次运行若遇 Windows SmartScreen 蓝色提示，请核对校验值后点击「更多信息 → 仍要运行」。</span>
@@ -826,7 +829,7 @@
               </p>
             </div>
             <div class="vault-actions">
-              <a class="btn btn-forged" data-cnb-download-link data-site-action="download_cnb_vault" data-i18n="download.cnbBtn" href="https://cnb.cool/Auto-Tool-MX/POE-TOOL-MX/-/releases/download/v2.13.3/PoE-CN-Helper-2.13.3-win-x64-setup.exe">
+              <a class="btn btn-forged" data-cnb-download-link data-site-action="download_cnb_vault" data-i18n="download.cnbBtn" href="https://cnb.cool/Auto-Tool-MX/POE-TOOL-MX/-/releases/download/v2.13.4/PoE-CN-Helper-2.13.4-win-x64-setup.exe">
                 国内直连下载（CNB）
               </a>
               <a class="btn btn-iron" data-github-release-link data-site-action="download_github_release" data-i18n="download.githubBtn" href="https://github.com/szb-66/POE-TOOL-MX/releases/latest" target="_blank" rel="noopener noreferrer">
@@ -836,8 +839,8 @@
           </div>
 
           <div class="checksum-bar">
-            <pre><code id="checksumCode">Get-FileHash .\PoE-CN-Helper-2.13.3-win-x64-setup.exe -Algorithm SHA256</code></pre>
-            <button class="copy-cmd-btn" id="copyChecksumBtn" type="button" data-site-action="copy_sha256" data-i18n="download.copyBtn" data-copy="Get-FileHash .\PoE-CN-Helper-2.13.3-win-x64-setup.exe -Algorithm SHA256">
+            <pre><code id="checksumCode">Get-FileHash .\PoE-CN-Helper-2.13.4-win-x64-setup.exe -Algorithm SHA256</code></pre>
+            <button class="copy-cmd-btn" id="copyChecksumBtn" type="button" data-site-action="copy_sha256" data-i18n="download.copyBtn" data-copy="Get-FileHash .\PoE-CN-Helper-2.13.4-win-x64-setup.exe -Algorithm SHA256">
               复制 SHA-256 校验命令
             </button>
           </div>

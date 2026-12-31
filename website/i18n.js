@@ -240,6 +240,13 @@
       "changelog.kind.fixed": "修复",
       "changelog.kind.hardened": "加固",
 
+      "changelog.v2134.summary": "刷图与汉化防卡顿、编年史/瓦尔宝石查价、古灵分裂装做装与洗词洗图稳定性修复",
+      "changelog.v2134.i1": "消除刷图统计高负载估值、国际服汉化词典构建及词缀检测导致的界面卡顿，连续刷图与悬停查价响应更流畅。",
+      "changelog.v2134.i2": "悬停查价与国际服汉化支持「阿佐亚特编年史」全部 87 种神庙房间、双技能瓦尔宝石及国服主动技能别名，并过滤 3.30 地图碎片说明行避免误报。",
+      "changelog.v2134.i3": "悬停查价本地参考价与仓库估价不再将技能宝石向上误套高档价格，严格区分已腐化与未腐化宝石估价。",
+      "changelog.v2134.i4": "装备制作支持对带分裂词缀的古灵影响防具使用古灵通货；修复国际服带正负号地图词缀在洗图黑白名单中的匹配漏判。",
+      "changelog.v2134.i5": "加固自动洗图与玩法洗词稳定性，改善窄型保险箱在 1080p/1440p/21:9 画面下的外侧通货复验与特效遮挡恢复，减少误停。",
+      "changelog.v2134.i6": "修复首领收益页面物品图标偶发丢失与表格多余纵向滚动条问题，并优化物品已下架直传、未设默认浏览器打开外链及 PoB AI 异常时的提示文案。",
       "changelog.v2133.summary": "刷图统计卡顿修复、自动诊断、更新下载设置与国服查价优化",
       "changelog.v2133.i1": "修复刷图统计重复计算价格导致的界面卡顿，改善连续入库和查看历史记录时的响应速度。",
       "changelog.v2133.i2": "新增卡顿自动诊断与上报。",
@@ -299,12 +306,6 @@
       "changelog.v291.i2": "修复玩法洗词在暗色调地图下的粘连丢卡、反复全图回退与识别超时问题，显著提升启动及连续洗词速度；同步修复亮白雪地与暗树根背景下的魔法/未鉴定/稀有卡片截断、粘连误判与假字符干扰。",
       "changelog.v291.i3": "取消单独的刷图计时暂停开关，统一由「地图追踪」控制计时与掉落记录；全局急停不再误暂停计时，隐藏浮窗不影响后台统计，老配置升级后自动平滑恢复。",
       "changelog.v291.i4": "补齐国服 3.30 官方地图词缀 4 组双文案兼容（含「怪物生命总增 / 怪物的生命总增」等）并优化对应仓库过滤正则，杜绝洗图黑白名单漏判。",
-
-      "changelog.v290.summary": "查价浮窗原生风格重塑、魔物园自动取件、浮士德改价浮窗、做装性价比模式与全自动自适应时序",
-      "changelog.v290.i1": "市集查价浮窗全面重塑为游戏原生风格，价格与奇术之尘改用图标展示、挂单详情分组并还原原生 Alt 样式；支持全局及四大核心浮窗自定义字号倍率，独立操作悬浮按钮同步换装原生风格。",
-      "changelog.v290.i2": "新增魔物园猎魔笔记自动封印取件、浮士德商人面板识别与游戏内改价浮窗、改造/点金智能崇高石选项、国际服一键重置英文原版与第三方补丁残留精准诊断。",
-      "changelog.v290.i3": "做装规划器新增性价比模式、低物等底材断点比价与预设持久化，并补齐重铸台独占垫词、花园同类倾向、抗性互换与野兽真实价源；PoB 构筑诊断新增召唤物生存体检；全自动操作全面接入自适应时序。",
-      "changelog.v290.i4": "商店配方合入存取取件、侧边栏取消分区并支持拖拽排序、界面模板入口全局统一、国服资产出售建议与剧情浮窗聚焦优化；修复守望之眼寻优偏差、3.30 灌注负面辅助导出、未鉴定带前缀装备占位、仓库多格取件跳过与玩法洗词误中止等问题。",
 
 
       "faq.kicker": "FAQ",
@@ -531,6 +532,13 @@
       "changelog.kind.fixed": "Fixed",
       "changelog.kind.hardened": "Hardened",
 
+      "changelog.v2134.summary": "Stall fixes for Map Tracker & localization, Chronicle/Vaal gem Price Check, fractured Eldritch crafting, and rolling stability",
+      "changelog.v2134.i1": "Eliminated UI stalls caused by high-load Map Tracker valuation, Global localization dictionary builds, and affix-patch checks for smoother mapping and hover Price Check.",
+      "changelog.v2134.i2": "Added full 87-room Chronicle of Atzoatl support, dual-skill Vaal gem and CN active skill alias Price Check, and 3.30 map fragment usage-line filtering.",
+      "changelog.v2134.i3": "Stopped local Price Check quotes and Stash Valuation from falling back to higher skill gem tiers and enforced strict corrupted vs. uncorrupted gem price isolation.",
+      "changelog.v2134.i4": "Allowed Eldritch currency on fractured Eldritch-influenced armour in Crafting, and fixed signed Global map modifier matching in Map Rolling whitelists and blacklists.",
+      "changelog.v2134.i5": "Hardened Map Rolling and Mechanic Rolling stability with tighter narrow strongbox outer-slot checks across 1080p/1440p/21:9 and better VFX occlusion recovery.",
+      "changelog.v2134.i6": "Fixed intermittent missing Boss Profit item icons and phantom vertical table scrollbars, and clarified error hints for sold-out hideout travels, missing default browsers, and PoB AI failures.",
       "changelog.v2133.summary": "Map Tracker performance, automatic diagnostics, update downloads and CN pricing",
       "changelog.v2133.i1": "Fixed interface stalls caused by repeated price calculations in Map Tracker. Consecutive stash deposits and history browsing are now more responsive.",
       "changelog.v2133.i2": "Added automatic stall diagnostics and reporting.",
@@ -590,12 +598,6 @@
       "changelog.v291.i2": "Fixed card merging, dropped detections, repeated full-screen fallbacks, and OCR timeouts on dark maps for dramatically faster startup and rolling; also resolved Magic, Unidentified, and Rare card clipping and false characters over bright snow or dark root terrain.",
       "changelog.v291.i3": "Removed the standalone map timer pause toggle so Map Tracker serves as the single control for timing and loot tracking; global emergency stop no longer pauses map timers, hiding the overlay keeps background tracking running, and legacy configs migrate cleanly.",
       "changelog.v291.i4": "Added dual-wording compatibility for 4 CN 3.30 official map modifier pairs and tuned stash filter regexes so whitelist and blacklist rolling rules never miss.",
-
-      "changelog.v290.summary": "Native PoE-style Price Check overlay, Bestiary auto-sealing, Faustus repricing overlay, value-mode crafting, and adaptive automation timing",
-      "changelog.v290.i1": "Redesigned the Price Check overlay in authentic in-game styling with currency and Thaumaturgic Dust icons, grouped listing details, native Alt-inspect layout, per-overlay font scaling, and matching floating action buttons.",
-      "changelog.v290.i2": "Added Menagerie Bestiary auto-sealing pickup, Faustus merchant detection with in-game repricing overlay, smart Exalted Orb option for Alteration/Alchemy rolling, one-click Global English reset, and third-party patch residue diagnostics.",
-      "changelog.v290.i3": "Added Value Mode, low-iLvl base breakpoint comparison, and persistent presets to the Crafting Planner alongside Recombinator exclusive blockers, Harvest tag weighting, resistance swaps, and live Bestiary pricing; added minion survivability checks to PoB diagnostics and adaptive timing across automation modules.",
-      "changelog.v290.i4": "Merged Chaos Recipe into Stash Pickup, unified drag-and-drop sidebar ordering and template entry points, and refined CN liquidation tips and campaign overlay focus; fixed Watcher's Eye optimization drift, 3.30 infused negative support exports, unidentified prefixed item spacing, multi-cell pickup skips, and mechanic-rolling false aborts.",
 
 
       "faq.kicker": "FAQ",
