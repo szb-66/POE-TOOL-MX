@@ -38,6 +38,7 @@ const RETRYABLE_ERROR_NAMES = new Set([
 const NON_RETRYABLE_ERROR_CODES = new Set([
   CHAOS_ERROR_CODES.RATE_LIMITED,
   CHAOS_ERROR_CODES.SESSION_EXPIRED,
+  CHAOS_ERROR_CODES.NO_LEAGUE,
   CHAOS_ERROR_CODES.API_INCOMPATIBLE,
   CHAOS_ERROR_CODES.INVALID_REQUEST,
   'ACCESS_DENIED'
@@ -612,7 +613,8 @@ export class PoeCnTradeClient {
 
   async search(league, query, { signal, background = false } = {}) {
     const safeLeague = String(league || '').trim()
-    if (!safeLeague || safeLeague.length > 80) throw new ChaosRecipeError(CHAOS_ERROR_CODES.INVALID_REQUEST, `请选择有效${this.server.label}赛季`)
+    if (!safeLeague) throw new ChaosRecipeError(CHAOS_ERROR_CODES.NO_LEAGUE, `请选择有效${this.server.label}赛季`)
+    if (safeLeague.length > 80) throw new ChaosRecipeError(CHAOS_ERROR_CODES.INVALID_REQUEST, `请选择有效${this.server.label}赛季`)
     const cacheKey = JSON.stringify([safeLeague, query])
     const cached = this.cache.get(cacheKey)
     if (cached && this.now() - cached.createdAt < CACHE_TTL_MS) {
@@ -640,7 +642,8 @@ export class PoeCnTradeClient {
 
   async exchange(league, query, { signal, background = false } = {}) {
     const safeLeague = String(league || '').trim()
-    if (!safeLeague || safeLeague.length > 80) throw new ChaosRecipeError(CHAOS_ERROR_CODES.INVALID_REQUEST, `请选择有效${this.server.label}赛季`)
+    if (!safeLeague) throw new ChaosRecipeError(CHAOS_ERROR_CODES.NO_LEAGUE, `请选择有效${this.server.label}赛季`)
+    if (safeLeague.length > 80) throw new ChaosRecipeError(CHAOS_ERROR_CODES.INVALID_REQUEST, `请选择有效${this.server.label}赛季`)
     const cacheKey = JSON.stringify(['exchange', safeLeague, query])
     const cached = this.cache.get(cacheKey)
     if (cached && this.now() - cached.createdAt < CACHE_TTL_MS) {

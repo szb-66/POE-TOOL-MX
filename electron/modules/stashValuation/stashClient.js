@@ -369,7 +369,7 @@ export class StashValuationClient {
     const auth = this.assertReady()
     const league = String(leagueInput || '').trim()
     if (!league) {
-      throw new ChaosRecipeError(CHAOS_ERROR_CODES.INVALID_REQUEST, `请先选择${this.server.label}赛季`)
+      throw new ChaosRecipeError(CHAOS_ERROR_CODES.NO_LEAGUE, `请先选择${this.server.label}赛季`)
     }
     const query = new URLSearchParams({
       accountName: auth.accountName,
@@ -457,7 +457,7 @@ export class StashValuationClient {
     const auth = this.assertReady()
     const league = String(leagueInput || '').trim()
     if (!league) {
-      throw new ChaosRecipeError(CHAOS_ERROR_CODES.INVALID_REQUEST, `请先选择${this.server.label}赛季`)
+      throw new ChaosRecipeError(CHAOS_ERROR_CODES.NO_LEAGUE, `请先选择${this.server.label}赛季`)
     }
     const tabs = await this.listTabs(league, { signal })
     const idSet = new Set((Array.isArray(selectedTabIds) ? selectedTabIds : []).map(String))

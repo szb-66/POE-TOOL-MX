@@ -1440,7 +1440,7 @@ export class PriceCheckService {
     }
     const targetLeague = String(league || this.runtime.league || '').trim()
     if (!targetLeague) {
-      throw new ChaosRecipeError(CHAOS_ERROR_CODES.INVALID_REQUEST, `请先选择${this.client.server?.label || '当前服'}赛季`)
+      throw new ChaosRecipeError(CHAOS_ERROR_CODES.NO_LEAGUE, `请先选择${this.client.server?.label || '当前服'}赛季`)
     }
     if (!this.auth.getStatus().authenticated) {
       throw new ChaosRecipeError(CHAOS_ERROR_CODES.UNAUTHENTICATED, `请先登录${this.client.server?.label || '当前服'}账号后再单件查价`)
@@ -2821,7 +2821,7 @@ export class PriceCheckService {
     const serverLabel = this.client?.server?.label || '国服'
     if (!targetLeague) {
       if (silent) return null
-      throw new ChaosRecipeError(CHAOS_ERROR_CODES.INVALID_REQUEST, `请先在「设置 → 账号与赛季」选择目标${serverLabel}赛季后再获取 D:C 比`)
+      throw new ChaosRecipeError(CHAOS_ERROR_CODES.NO_LEAGUE, `请先在「设置 → 账号与赛季」选择目标${serverLabel}赛季后再获取 D:C 比`)
     }
     const authStatus = this.auth?.getStatus?.() || {}
     if (!authStatus.authenticated) {
@@ -3371,7 +3371,7 @@ export class PriceCheckService {
     this.controller = controller
     const requestSequence = ++this.requestSequence
     if (!String(league || '').trim()) {
-      const error = new ChaosRecipeError(CHAOS_ERROR_CODES.INVALID_REQUEST, `请选择${this.client.server?.label || '国服'}赛季`)
+      const error = new ChaosRecipeError(CHAOS_ERROR_CODES.NO_LEAGUE, `请选择${this.client.server?.label || '国服'}赛季`)
       this.recordFailure('precondition', error, { league, options, itemText, model, source })
       throw error
     }

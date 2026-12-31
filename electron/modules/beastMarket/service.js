@@ -1167,7 +1167,7 @@ export class BeastMarketService {
     const resolvedLeague = await this.resolveEffectiveLeague(league)
     if (!resolvedLeague) {
       throw new ChaosRecipeError(
-        CHAOS_ERROR_CODES.INVALID_REQUEST,
+        CHAOS_ERROR_CODES.NO_LEAGUE,
         `请先在「设置 → 账号与赛季」中选择${this.server.label}赛季后再核查本服实价`
       )
     }
@@ -1234,7 +1234,7 @@ export class BeastMarketService {
     const resolvedLeague = await this.resolveEffectiveLeague(league)
     if (!resolvedLeague) {
       throw new ChaosRecipeError(
-        CHAOS_ERROR_CODES.INVALID_REQUEST,
+        CHAOS_ERROR_CODES.NO_LEAGUE,
         `请先在「设置 → 账号与赛季」中选择${this.server.label}赛季后再批量核价`
       )
     }
@@ -1491,7 +1491,7 @@ export class BeastMarketService {
     const resolvedLeague = await this.resolveEffectiveLeague(league)
     if (!resolvedLeague) {
       throw new ChaosRecipeError(
-        CHAOS_ERROR_CODES.INVALID_REQUEST,
+        CHAOS_ERROR_CODES.NO_LEAGUE,
         `请先在「设置 → 账号与赛季」中选择${this.server.label}赛季后再打开市集`
       )
     }

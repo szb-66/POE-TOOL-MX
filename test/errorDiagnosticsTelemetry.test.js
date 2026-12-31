@@ -25,9 +25,20 @@ import { serverChannelFailure } from '../electron/modules/app/serverIpcPolicy.js
 import { evaluateClipboardItem } from '../electron/modules/item/evaluateClipboardItem.js'
 import { handlePipeParseRequest, PARSE_REQ_PREFIX, PARSE_RES_PREFIX } from '../electron/modules/python/parsePipe.js'
 import { PriceCheckService } from '../electron/modules/priceCheck/service.js'
+import { PoeCnTradeClient } from '../electron/modules/priceCheck/client.js'
 import { registerCraftingHandlers } from '../electron/modules/ipc/crafting.js'
-import { CHAOS_ERROR_CODES, ChaosRecipeError } from '../electron/modules/chaosRecipe/errors.js'
+import { CHAOS_ERROR_CODES, ChaosRecipeError, serializeChaosError } from '../electron/modules/chaosRecipe/errors.js'
 import { InternationalPoeNinjaPriceAdapter } from '../electron/modules/mapTracker/priceAdapter.js'
+import { ValuableBasesService } from '../electron/modules/valuableBases/service.js'
+import { BossProfitService } from '../electron/modules/bossProfit/service.js'
+import { BeastMarketService } from '../electron/modules/beastMarket/service.js'
+import { StashValuationService } from '../electron/modules/stashValuation/service.js'
+import { StashValuationClient } from '../electron/modules/stashValuation/stashClient.js'
+import { PoeNinjaPriceProvider } from '../electron/modules/stashValuation/priceProvider.js'
+import { PoeCnStashClient } from '../electron/modules/chaosRecipe/stashClient.js'
+import { getServer } from '../shared/serverMode.js'
+import { classifyPriceCheckFailure } from '../shared/priceCheckFailure.js'
+import { configurationIssuesFromFailure } from '../src/domains/configurationGuide/configurationFailures.js'
 import { createCrashGuard } from '../electron/modules/system/crashGuard.js'
 import { runQuickSessionStart, runQuickSessionStop } from '../src/stores/quickSession.js'
 import { extractRuntimeErrorPayload, reportRuntimeError } from '../src/utils/runtimeErrorReporter.js'
@@ -990,4 +1001,277 @@ test('Item 726：做装市集询价未登录/未选赛季/限流/取消与同源
     () => priceAdapter.refreshPrices({ league: '' }),
     (err) => err?.code === 'CONFIGURATION_REQUIRED' && /选择国际服赛季/.test(err?.message || '')
   )
+})
+
+test('未选赛季前置缺失统一返回 NO_LEAGUE 且遥测豁免，真正参数非法仍保持 INVALID_REQUEST 正常上报（Item 727）', async () => {
+  const captured = []
+  const fakeReporter = {
+    recordRuntimeError(entry) {
+      captured.push(entry)
+    }
+  }
+  const handlers = new Map()
+  const fakeIpcMain = {
+    handle(channel, listener) {
+      handlers.set(channel, listener)
+    }
+  }
+  installIpcErrorDiagnostics(fakeIpcMain, fakeReporter)
+
+  const wrapChaosIpc = (handler) => async (_event, ...args) => {
+    try {
+      return { success: true, data: await handler(...args) }
+    } catch (error) {
+      return { success: false, error: serializeChaosError(error) }
+    }
+  }
+
+  const dummyTradeClient = {
+    server: getServer('international'),
+    search: async () => ({ id: 'q1', result: [] }),
+    fetch: async () => ({ result: [] })
+  }
+  const intlServer = getServer('international')
+
+  // 1) valuableBases: 未选赛季 openBaseTrade / checkBaseMarketPrice / batchCheckAltCombos 均返回 NO_LEAGUE 且不触发上报
+  const vbService = new ValuableBasesService({
+    server: intlServer,
+    tradeClient: dummyTradeClient,
+    auth: { server: intlServer, getStatus: () => ({ authenticated: true, accountName: 'IntlExile', league: '' }) },
+    getLeague: () => ''
+  })
+  vbService.pricer.waitImpl = async () => {}
+
+  fakeIpcMain.handle('valuable-bases:open-base-trade', wrapChaosIpc((payload) => vbService.openBaseTrade(payload)))
+  fakeIpcMain.handle('valuable-bases:check-base-price', wrapChaosIpc((payload) => vbService.checkBaseMarketPrice(payload)))
+  fakeIpcMain.handle('valuable-bases:batch-check-alt-combos', wrapChaosIpc((payload) => vbService.pricer.runBatchAltChecks(payload)))
+
+  const validBaseEntry = { kind: 'baseType', baseTypeEn: 'Twilight Regalia', baseTypeCn: '暮光法衣', itemLevel: 86, influences: [] }
+  const openBaseNoLeague = await handlers.get('valuable-bases:open-base-trade')({}, { entry: validBaseEntry, league: '' })
+  assert.equal(openBaseNoLeague.success, false)
+  assert.equal(openBaseNoLeague.error.code, CHAOS_ERROR_CODES.NO_LEAGUE)
+  assert.equal(openBaseNoLeague.error.message, '请先在「设置 → 账号与赛季」中选择国际服赛季后再进行本服核价')
+  assert.equal(captured.length, 0, 'valuable-bases:open-base-trade 未选赛季不应触发自动上报')
+
+  const checkBaseNoLeague = await handlers.get('valuable-bases:check-base-price')({}, { entry: validBaseEntry, league: '' })
+  assert.equal(checkBaseNoLeague.success, false)
+  assert.equal(checkBaseNoLeague.error.code, CHAOS_ERROR_CODES.NO_LEAGUE)
+  assert.equal(captured.length, 0)
+
+  // 批量核价遇 NO_LEAGUE 应立即短路中止队列（不继续循环后续项）
+  vbService.pricer.getCatalog = () => ({
+    stats: [{
+      ids: { explicit: 'explicit.stat_3299347043' },
+      label: '+# to maximum Life',
+      matchers: ['+# to maximum Life']
+    }]
+  })
+  const batchItems = [
+    {
+      combo: { id: 'combo-1', title: 'Combo 1', baseNameEn: 'Twilight Regalia', minItemLevel: 86 },
+      resolvedTargets: [{ effectKey: '+# to maximum Life', enEffectKey: '+# to maximum Life', minValue: 80 }],
+      itemClass: 'Body Armours'
+    },
+    {
+      combo: { id: 'combo-2', title: 'Combo 2', baseNameEn: 'Twilight Regalia', minItemLevel: 86 },
+      resolvedTargets: [{ effectKey: '+# to maximum Life', enEffectKey: '+# to maximum Life', minValue: 80 }],
+      itemClass: 'Body Armours'
+    }
+  ]
+  const batchRes = await handlers.get('valuable-bases:batch-check-alt-combos')({}, { items: batchItems, league: '' })
+  assert.equal(batchRes.success, true)
+  assert.equal(batchRes.data.completed, 1, '批量核价遇 NO_LEAGUE 应在首项即中止')
+  assert.equal(batchRes.data.errors['combo-1']?.code, CHAOS_ERROR_CODES.NO_LEAGUE)
+  assert.equal(batchRes.data.errors['combo-2'], undefined)
+
+  // 真正非法参数（缺少底材查询对象 / 跨服 realm）仍返回 INVALID_REQUEST 并正常触发上报
+  const invalidBaseRes = await handlers.get('valuable-bases:open-base-trade')({}, { entry: null, league: 'Standard' })
+  assert.equal(invalidBaseRes.success, false)
+  assert.equal(invalidBaseRes.error.code, CHAOS_ERROR_CODES.INVALID_REQUEST)
+  assert.equal(captured.length, 1)
+  assert.equal(captured[0].moduleKey, 'stash_trade')
+  assert.equal(captured[0].errorCode, 'INVALID_REQUEST')
+  assert.equal(captured[0].stage, 'ipc:valuable-bases:open-base-trade')
+  assert.throws(
+    () => vbService.pricer.resolveLeagueAndAccount({ realm: 'cn' }),
+    (err) => err?.code === CHAOS_ERROR_CODES.INVALID_REQUEST
+  )
+
+  // 2) bossProfit: 国服未选赛季返回 NO_LEAGUE 且豁免；真正非法/不支持场景保持 INVALID_REQUEST
+  const cnServer = getServer('cn')
+  const bossService = new BossProfitService({
+    server: cnServer,
+    tradeClient: dummyTradeClient,
+    auth: { server: cnServer, getStatus: () => ({ authenticated: true, accountName: 'CnExile', league: '' }) },
+    getLeague: () => ''
+  })
+  fakeIpcMain.handle('boss-profit:check-market-prices', wrapChaosIpc((payload) => bossService.checkMarketPrices(payload)))
+  const bossNoLeague = await handlers.get('boss-profit:check-market-prices')({}, { itemKeys: ['exact:divine-orb'], league: '' })
+  assert.equal(bossNoLeague.success, false)
+  assert.equal(bossNoLeague.error.code, CHAOS_ERROR_CODES.NO_LEAGUE)
+  assert.match(bossNoLeague.error.message, /选择国服赛季/)
+  assert.equal(captured.length, 1)
+
+  const bossNoClient = new BossProfitService({
+    server: cnServer,
+    tradeClient: null,
+    auth: { server: cnServer, getStatus: () => ({ authenticated: true, accountName: 'CnExile', league: 'S31赛季' }) },
+    getLeague: () => 'S31赛季'
+  })
+  fakeIpcMain.handle('boss-profit:check-market-prices-invalid', wrapChaosIpc((payload) => bossNoClient.checkMarketPrices(payload)))
+  const bossInvalid = await handlers.get('boss-profit:check-market-prices-invalid')({}, { itemKeys: ['exact:divine-orb'], league: 'S31赛季' })
+  assert.equal(bossInvalid.success, false)
+  assert.equal(bossInvalid.error.code, CHAOS_ERROR_CODES.INVALID_REQUEST)
+  assert.equal(captured.length, 2)
+  assert.equal(captured[1].moduleKey, 'boss_profit')
+  assert.equal(captured[1].errorCode, 'INVALID_REQUEST')
+
+  // 3) beastMarket: checkBeastPrice / batchCheckBeasts / openBeastTrade 未选赛季返回 NO_LEAGUE 且豁免；未知野兽保持 INVALID_REQUEST
+  const beastService = new BeastMarketService({
+    server: cnServer,
+    tradeClient: dummyTradeClient,
+    auth: { server: cnServer, getStatus: () => ({ authenticated: true, accountName: 'CnExile', league: '' }) },
+    getLeague: () => ''
+  })
+  fakeIpcMain.handle('beast-market:check-price', wrapChaosIpc((payload) => beastService.checkBeastPrice(payload)))
+  fakeIpcMain.handle('beast-market:batch-check', wrapChaosIpc((payload) => beastService.batchCheckBeasts(payload)))
+  fakeIpcMain.handle('beast-market:open-trade', wrapChaosIpc((payload) => beastService.openBeastTrade(payload)))
+
+  for (const [channel, payload] of [
+    ['beast-market:check-price', { beastId: 'Black_Mórrigan', league: '' }],
+    ['beast-market:batch-check', { beastIds: ['Black_Mórrigan'], league: '' }],
+    ['beast-market:open-trade', { beastId: 'Black_Mórrigan', league: '' }]
+  ]) {
+    const res = await handlers.get(channel)({}, payload)
+    assert.equal(res.success, false)
+    assert.equal(res.error.code, CHAOS_ERROR_CODES.NO_LEAGUE, `${channel} 未选赛季应返回 NO_LEAGUE`)
+    assert.match(res.error.message, /选择国服赛季/)
+  }
+  assert.equal(captured.length, 2)
+
+  const beastInvalid = await handlers.get('beast-market:check-price')({}, { beastId: 'no-such-beast', league: 'Standard' })
+  assert.equal(beastInvalid.success, false)
+  assert.equal(beastInvalid.error.code, CHAOS_ERROR_CODES.INVALID_REQUEST)
+  assert.equal(captured.length, 3)
+  assert.equal(captured[2].moduleKey, 'bestiary')
+  assert.equal(captured[2].errorCode, 'INVALID_REQUEST')
+
+  // 4) stashValuation: scan / fetchSellComparison / queryItemMarketPrice / listTabs / priceProvider 经 serializeChaosError 后均保留 NO_LEAGUE 且豁免
+  const valClient = new StashValuationClient({
+    server: intlServer,
+    session: {},
+    getAuthStatus: () => ({ authenticated: true, accountName: 'IntlExile' })
+  })
+  const ninjaProvider = new PoeNinjaPriceProvider({ cacheDir: '', fetchImpl: async () => { throw new Error('unexpected') } })
+  const svService = new StashValuationService({
+    server: intlServer,
+    stashClient: valClient,
+    priceProvider: ninjaProvider,
+    tradeClient: dummyTradeClient,
+    auth: { server: intlServer, getStatus: () => ({ authenticated: true, accountName: 'IntlExile', league: '' }) }
+  })
+  fakeIpcMain.handle('stash-valuation:scan', wrapChaosIpc((payload) => svService.scan(payload)))
+  fakeIpcMain.handle('stash-valuation:fetch-sell-comparison', wrapChaosIpc((payload) => svService.fetchSellComparison(payload)))
+  fakeIpcMain.handle('stash-valuation:query-item-market-price', wrapChaosIpc((payload) => svService.queryItemMarketPrice(payload)))
+  fakeIpcMain.handle('stash-valuation:list-tabs', wrapChaosIpc((payload) => svService.listTabs(payload)))
+  fakeIpcMain.handle('stash-valuation:refresh-prices', wrapChaosIpc((payload) => svService.refreshPrices(payload)))
+
+  for (const [channel, payload] of [
+    ['stash-valuation:scan', { league: '' }],
+    ['stash-valuation:fetch-sell-comparison', { league: '' }],
+    ['stash-valuation:query-item-market-price', { league: '', valuationKey: 'unique:headhunter' }],
+    ['stash-valuation:list-tabs', { league: '' }],
+    ['stash-valuation:refresh-prices', { league: '' }]
+  ]) {
+    const res = await handlers.get(channel)({}, payload)
+    assert.equal(res.success, false)
+    assert.equal(res.error.code, CHAOS_ERROR_CODES.NO_LEAGUE, `${channel} 未选赛季经 IPC 序列化后必须保持 NO_LEAGUE`)
+  }
+  await assert.rejects(
+    () => ninjaProvider.fetchExchangePairQuotes({ league: '' }),
+    (err) => err instanceof ChaosRecipeError && err.code === CHAOS_ERROR_CODES.NO_LEAGUE
+  )
+  await assert.rejects(
+    () => valClient.fetchTabs('', ['t1']),
+    (err) => err instanceof ChaosRecipeError && err.code === CHAOS_ERROR_CODES.NO_LEAGUE
+  )
+  assert.equal(captured.length, 3, 'stashValuation 各接口未选赛季不应触发上报')
+
+  const svInvalid = await handlers.get('stash-valuation:query-item-market-price')({}, null)
+  assert.equal(svInvalid.success, false)
+  assert.equal(svInvalid.error.code, CHAOS_ERROR_CODES.INVALID_REQUEST)
+  assert.equal(captured.length, 4)
+  assert.equal(captured[3].errorCode, 'INVALID_REQUEST')
+
+  // 5) chaosRecipe & priceCheck: 未选赛季返回 NO_LEAGUE；超长赛季名等真正非法参数仍返回 INVALID_REQUEST
+  const chaosStash = new PoeCnStashClient({
+    server: intlServer,
+    session: {},
+    getAuthStatus: () => ({ authenticated: true, accountName: 'IntlExile' })
+  })
+  await assert.rejects(
+    () => chaosStash.listTabs(''),
+    (err) => err instanceof ChaosRecipeError && err.code === CHAOS_ERROR_CODES.NO_LEAGUE && err.message === '请选择国际服赛季'
+  )
+
+  const tradeClient = new PoeCnTradeClient({ session: {}, server: intlServer })
+  await assert.rejects(
+    () => tradeClient.search('', {}),
+    (err) => err instanceof ChaosRecipeError && err.code === CHAOS_ERROR_CODES.NO_LEAGUE
+  )
+  await assert.rejects(
+    () => tradeClient.exchange('', {}),
+    (err) => err instanceof ChaosRecipeError && err.code === CHAOS_ERROR_CODES.NO_LEAGUE
+  )
+  await assert.rejects(
+    () => tradeClient.search('x'.repeat(81), {}),
+    (err) => err instanceof ChaosRecipeError && err.code === CHAOS_ERROR_CODES.INVALID_REQUEST
+  )
+  await assert.rejects(
+    () => tradeClient.exchange('x'.repeat(81), {}),
+    (err) => err instanceof ChaosRecipeError && err.code === CHAOS_ERROR_CODES.INVALID_REQUEST
+  )
+
+  const pcService = new PriceCheckService({
+    auth: { getStatus: () => ({ authenticated: true, accountName: 'IntlExile', league: '' }), expire: async () => {}, registerCacheClearer() {} },
+    client: dummyTradeClient
+  })
+  pcService.updateRuntime({ enabled: true, league: '' })
+  await assert.rejects(
+    () => pcService.quoteSingleItemHeadless({ text: 'Item Class: Rings\nRarity: Rare\nTest\nIron Ring', league: '' }),
+    (err) => err instanceof ChaosRecipeError && err.code === CHAOS_ERROR_CODES.NO_LEAGUE
+  )
+  await assert.rejects(
+    () => pcService.sampleLeagueDcRate({ league: '' }),
+    (err) => err instanceof ChaosRecipeError && err.code === CHAOS_ERROR_CODES.NO_LEAGUE
+  )
+  await assert.rejects(
+    () => pcService.check({ text: 'Item Class: Rings\nRarity: Rare\nTest\nIron Ring', league: '' }),
+    (err) => err instanceof ChaosRecipeError && err.code === CHAOS_ERROR_CODES.NO_LEAGUE
+  )
+
+  // 6) 前端配置引导与查价失败分类契约：NO_LEAGUE 精准映射至 account.league 与 league_missing，且渲染端豁免上报
+  const priceCheckIssues = configurationIssuesFromFailure({
+    moduleId: 'price-check',
+    actionId: 'capture',
+    failureCode: 'NO_LEAGUE',
+    message: '请选择国际服赛季'
+  })
+  assert.equal(priceCheckIssues.length, 1)
+  assert.equal(priceCheckIssues[0].id, 'account.league')
+
+  const shopIssues = configurationIssuesFromFailure({
+    moduleId: 'shop',
+    actionId: 'start',
+    failureCode: 'NO_LEAGUE',
+    message: '请选择国服赛季'
+  })
+  assert.equal(shopIssues.length, 1)
+  assert.equal(shopIssues[0].id, 'account.league')
+
+  assert.deepEqual(
+    classifyPriceCheckFailure({ code: 'NO_LEAGUE', message: '任意未选赛季提示' }),
+    { stage: 'precondition', reason: 'league_missing' }
+  )
+  assert.equal(extractRuntimeErrorPayload({ moduleKey: 'stash_trade', errorCode: 'NO_LEAGUE', message: '请先选择国际服赛季' }), null)
 })

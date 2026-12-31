@@ -69,7 +69,7 @@ test('PoeCnStashClient：国际服 get-stash-items 返回 HTTP 404 时映射为 
   await assert.rejects(
     client.listTabs(''),
     (error) => {
-      assert.equal(error.code, CHAOS_ERROR_CODES.INVALID_REQUEST)
+      assert.equal(error.code, CHAOS_ERROR_CODES.NO_LEAGUE)
       assert.equal(error.message, '请选择国际服赛季')
       return true
     }

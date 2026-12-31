@@ -692,7 +692,7 @@ export class StashValuationService {
   } = {}) {
     const resolvedLeague = String(league || '').trim()
     if (!resolvedLeague) {
-      throw Object.assign(new Error(`请先在设置中选择${this.server.label}赛季`), { code: 'INVALID_REQUEST' })
+      throw new ChaosRecipeError(CHAOS_ERROR_CODES.NO_LEAGUE, `请先在设置中选择${this.server.label}赛季`)
     }
     if (this.activeScanController) {
       throw Object.assign(new Error('当前已有正在进行的仓库扫描，请先等待完成或取消'), { code: 'SCAN_IN_PROGRESS' })
@@ -871,8 +871,11 @@ export class StashValuationService {
     }
     const resolvedLeague = String(payload.league || '').trim()
     const key = String(payload.valuationKey || '').trim()
-    if (!resolvedLeague || !key) {
+    if (!key) {
       throw new ChaosRecipeError(CHAOS_ERROR_CODES.INVALID_REQUEST, '缺少赛季或物品标识')
+    }
+    if (!resolvedLeague) {
+      throw new ChaosRecipeError(CHAOS_ERROR_CODES.NO_LEAGUE, `请先在设置中选择${this.server.label}赛季`)
     }
     if (!this.tradeClient || typeof this.tradeClient.search !== 'function' || typeof this.tradeClient.fetch !== 'function') {
       throw new ChaosRecipeError(CHAOS_ERROR_CODES.INVALID_REQUEST, '当前环境不支持本服市集查实价')
@@ -1131,7 +1134,7 @@ export class StashValuationService {
     this.assertSellComparisonSupported()
     const resolvedLeague = String(league || '').trim()
     if (!resolvedLeague) {
-      throw Object.assign(new Error('请先在设置中选择国际服赛季'), { code: 'INVALID_REQUEST' })
+      throw new ChaosRecipeError(CHAOS_ERROR_CODES.NO_LEAGUE, '请先在设置中选择国际服赛季')
     }
     if (typeof this.priceProvider.fetchExchangePairQuotes !== 'function') {
       throw Object.assign(new Error('当前行情源不支持双通货交易对查询'), { code: 'PRICE_SOURCE_UNAVAILABLE' })

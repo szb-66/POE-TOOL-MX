@@ -48,6 +48,7 @@ const DEFAULT_ISSUE_BY_FAILURE = Object.freeze({
   AUTHENTICATION_EXPIRED: 'account.poe-cn',
   AUTHENTICATION_INVALID: 'account.poe-cn',
   LEAGUE_REQUIRED: 'account.league',
+  NO_LEAGUE: 'account.league',
   LEAGUE_INVALID: 'account.league',
   STASH_NOT_FOUND: 'account.league',
   CALIBRATION_REQUIRED: 'stash-grid.any',

@@ -116,7 +116,7 @@ export class PoeCnStashClient {
     const auth = this.assertAuthenticated()
     this.useAccount(auth.accountName)
     const league = String(leagueInput || '').trim()
-    if (!league) throw new ChaosRecipeError(CHAOS_ERROR_CODES.INVALID_REQUEST, `请选择${this.server.label}赛季`)
+    if (!league) throw new ChaosRecipeError(CHAOS_ERROR_CODES.NO_LEAGUE, `请选择${this.server.label}赛季`)
     const tabs = await this.tryLegacyTabs(league, auth.accountName)
     this.tabsByLeague.set(league, tabs)
     return tabs

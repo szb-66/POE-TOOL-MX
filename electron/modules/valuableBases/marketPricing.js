@@ -663,7 +663,7 @@ export class ValuableBasesMarketPricer {
     ).trim()
     if (!league) {
       throw new ChaosRecipeError(
-        CHAOS_ERROR_CODES.INVALID_REQUEST,
+        CHAOS_ERROR_CODES.NO_LEAGUE,
         `请先在「设置 → 账号与赛季」中选择${this.server.label}赛季后再进行本服核价`
       )
     }
@@ -885,7 +885,11 @@ export class ValuableBasesMarketPricer {
             details: error?.details || {}
           }
           // 遇到登录失效或缺失赛季直接中止批量队列，避免无效重复请求
-          if (error?.code === CHAOS_ERROR_CODES.SESSION_EXPIRED || error?.code === CHAOS_ERROR_CODES.INVALID_REQUEST) {
+          if (
+            error?.code === CHAOS_ERROR_CODES.SESSION_EXPIRED ||
+            error?.code === CHAOS_ERROR_CODES.NO_LEAGUE ||
+            error?.code === CHAOS_ERROR_CODES.INVALID_REQUEST
+          ) {
             break
           }
           // 遇任意 429 / RATE_LIMITED 立即中止当前批量循环，保留已核结果并返回倒计时，避免继续连打导致惩罚升级

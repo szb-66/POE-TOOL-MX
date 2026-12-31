@@ -920,7 +920,7 @@ test('P0 #1: 真实 PoeCnAuthService.getStatus() 无 league 字段时，从赛�
     assert.equal(clearedState.auth.league, '')
     await assert.rejects(
       () => cnService.checkBaseMarketPrice({ entry: { kind: 'baseType', baseTypeCn: '暮光法衣', baseTypeEn: 'Twilight Regalia', itemLevel: 86, influences: [] } }),
-      /选择国服赛季/
+      (err) => err?.code === 'NO_LEAGUE' && /选择国服赛季/.test(err?.message || '')
     )
 
     // 2. 国际服通过 priceCheckService.getStatus().league 读取 Mirage，且无须 auth.league 字段
@@ -960,8 +960,14 @@ test('P0 #1: 真实 PoeCnAuthService.getStatus() 无 league 字段时，从赛�
       fetchImpl: async () => jsonResponse([{ id: 'Mirage', name: 'Mirage' }])
     })
     assert.equal((await mismatchedIntl.getState()).auth.league, '')
-    assert.throws(() => mismatchedIntl.pricer.resolveLeagueAndAccount(), /选择国际服赛季/)
-    assert.throws(() => mismatchedIntl.pricer.resolveLeagueAndAccount('cn'), /跨服核价/)
+    assert.throws(
+      () => mismatchedIntl.pricer.resolveLeagueAndAccount(),
+      (err) => err?.code === 'NO_LEAGUE' && /选择国际服赛季/.test(err?.message || '')
+    )
+    assert.throws(
+      () => mismatchedIntl.pricer.resolveLeagueAndAccount('cn'),
+      (err) => err?.code === 'INVALID_REQUEST' && /跨服核价/.test(err?.message || '')
+    )
 
     const mismatchedCn = new ValuableBasesService({
       server: { id: 'cn' },

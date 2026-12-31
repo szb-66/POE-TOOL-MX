@@ -6,6 +6,7 @@ import {
   normalizeClassicInfluences,
   slugifyBaseTypeEn
 } from '../../../shared/stashValuation.js'
+import { CHAOS_ERROR_CODES, ChaosRecipeError } from '../chaosRecipe/errors.js'
 
 const CLASSIC_INFLUENCE_SET = new Set(CLASSIC_INFLUENCE_KEYS)
 
@@ -613,7 +614,7 @@ export class PoeNinjaPriceProvider extends PriceProvider {
   async fetchExchangePairQuotes({ league, targets = [], force = false, signal, onProgress } = {}) {
     const leagueName = String(league || '').trim()
     if (!leagueName) {
-      throw Object.assign(new Error('请先选择国际服赛季'), { code: 'INVALID_REQUEST' })
+      throw new ChaosRecipeError(CHAOS_ERROR_CODES.NO_LEAGUE, '请先选择国际服赛季')
     }
 
     const deduped = []
@@ -820,7 +821,7 @@ export class PoeNinjaPriceProvider extends PriceProvider {
   async fetchLeaguePrices({ league, force = false, signal, onProgress } = {}) {
     const leagueName = String(league || '').trim()
     if (!leagueName) {
-      throw Object.assign(new Error('请先选择国际服赛季'), { code: 'INVALID_REQUEST' })
+      throw new ChaosRecipeError(CHAOS_ERROR_CODES.NO_LEAGUE, '请先选择国际服赛季')
     }
 
     const cached = await this.loadCachedCatalog(leagueName)

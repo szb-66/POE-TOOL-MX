@@ -109,6 +109,7 @@ export function classifyPriceCheckFailure(error, context = {}) {
   }
   if (
     upperCode === 'LEAGUE_MISSING'
+    || upperCode === 'NO_LEAGUE'
     || (stage === 'precondition' && /选择.*赛季|缺少.*赛季|尚未选择.*赛季|有效.*赛季/.test(message))
     || /请选择有效.*赛季|请选择(?:国服|国际服)?赛季/.test(message)
   ) {
