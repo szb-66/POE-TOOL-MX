@@ -75,8 +75,15 @@ export class CraftingDataUpdater {
       for (let index = 0; index < POEDB_MODIFIER_PAGES.length; index += 1) {
         const page = POEDB_MODIFIER_PAGES[index]
         const url = `https://poedb.tw/cn/${page}`
-        const modifiers = parsePoedbModifiers(await (await fetchOrThrow(this.fetchImpl, url, signal)).text(), { profileId: page })
-        if (!modifiers.length) throw new Error(`${page} 词缀解析结果为空`)
+        const html = await (await fetchOrThrow(this.fetchImpl, url, signal)).text()
+        const modifiers = parsePoedbModifiers(html, { profileId: page })
+        if (!modifiers.length) {
+          if (page === 'Hybrid_Flasks') {
+            if (!/复合药剂\s*物品\s*\/\s*\d+/.test(html)) throw new Error('Hybrid_Flasks 页面缺少复合药剂底材哨兵')
+          } else {
+            throw new Error(`${page} 词缀解析结果为空`)
+          }
+        }
         modifierResults.push({ url, modifiers })
         onProgress({ phase: 'modifiers', completed: index + 1, total: POEDB_MODIFIER_PAGES.length, label: page })
       }
