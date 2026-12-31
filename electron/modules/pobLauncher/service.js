@@ -4,7 +4,7 @@ import { spawn, execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { EventEmitter } from 'node:events'
 import { randomUUID } from 'node:crypto'
-import { PHASES, errorMessage, diagnostic } from './errors.js'
+import { PHASES, errorMessage, diagnostic, resolvePobLauncherErrorCode } from './errors.js'
 import { MANAGEMENT, stat, readJson, writeJson, safePath, joinRelativePrefix, listFiles, isUserFile, recover, commitFiles } from './files.js'
 import { resolveRelease, download, extractArchive, createElectronNetFetch } from './download.js'
 import {
@@ -19,6 +19,10 @@ export { createElectronNetFetch }
 
 export const PROGRAMS = { charm: 'PoeCharm3.exe', pob: `${STANDARD_PORTABLE_DIR}/Path of Building.exe` }
 const exec = promisify(execFile)
+
+function createCodeError(code, message) {
+  return Object.assign(new Error(message), { code })
+}
 
 function isPathInsideAnyDir(file, dirs) {
   const normalizedFile = file.toLowerCase()
@@ -124,6 +128,7 @@ export class PobLauncherService extends EventEmitter {
       progress: null,
       message: '',
       error: '',
+      errorCode: '',
       warning: '',
       operationId: '',
       operation: '',
@@ -229,9 +234,9 @@ export class PobLauncherService extends EventEmitter {
     if (this.state.busy) return { success: false, error: '已有操作进行中，请稍候', state: this.snapshot() }
     this.controller = new AbortController()
     const signal = this.controller.signal
-    const outcome = preserveOutcome ? { phase: this.state.phase, error: this.state.error,
+    const outcome = preserveOutcome ? { phase: this.state.phase, error: this.state.error, errorCode: this.state.errorCode,
       operationId: this.state.operationId, operation: this.state.operation } : null
-    this.patch(preserveOutcome ? { busy: true } : { busy: true, error: '', warning: '', progress: null, operation: kind,
+    this.patch(preserveOutcome ? { busy: true } : { busy: true, error: '', errorCode: '', warning: '', progress: null, operation: kind,
       operationId: randomUUID(), stopping: false, cancellable: Boolean(kind), phase: 'idle' })
     try {
       await this.load()
@@ -240,15 +245,23 @@ export class PobLauncherService extends EventEmitter {
     } catch (error) {
       this.report(error)
       const cancelled = signal.aborted && error?.name === 'AbortError'
-      const formattedError = errorMessage(error, { phase: this.state.phase })
-      const message = kind ? `${PHASES[this.state.phase] || '操作'}失败：${formattedError}` : formattedError
-      this.patch(cancelled ? { phase: 'cancelled', progress: null, message: '已停止，原安装和用户文件已保留', error: '' } :
-        { phase: 'error', progress: null, error: message })
+      const phase = this.state.phase
+      const formattedError = errorMessage(error, { phase })
+      const message = kind ? `${PHASES[phase] || '操作'}失败：${formattedError}` : formattedError
+      const errorCode = cancelled ? '' : resolvePobLauncherErrorCode(error, { phase })
+      this.patch(cancelled ? { phase: 'cancelled', progress: null, message: '已停止，原安装和用户文件已保留', error: '', errorCode: '' } :
+        { phase: 'error', progress: null, error: message, errorCode })
     } finally {
       this.patch({ busy: false, stopping: false, cancellable: false })
       this.controller = null
     }
-    return { success: this.state.phase === 'idle', cancelled: this.state.phase === 'cancelled', error: this.state.error, state: this.snapshot() }
+    return {
+      success: this.state.phase === 'idle',
+      cancelled: this.state.phase === 'cancelled',
+      error: this.state.error,
+      ...(this.state.errorCode ? { code: this.state.errorCode, errorCode: this.state.errorCode } : {}),
+      state: this.snapshot()
+    }
   }
   async getState() {
     if (this.state.busy) return { success: true, state: this.snapshot() }
@@ -290,13 +303,13 @@ export class PobLauncherService extends EventEmitter {
       if (effectiveTarget === 'auto') {
         if (this.state.charm.installed && this.state.pob.installed) effectiveTarget = 'charm'
         else if (this.state.pob.installed) effectiveTarget = 'pob'
-        else if (this.state.charm.installed) throw new Error('缺少 PoB 组件，请先点击「补装 PoB」')
-        else throw new Error('请先安装或关联 PoB / PoeCharm 目录')
+        else if (this.state.charm.installed) throw createCodeError('POB_NOT_INSTALLED', '缺少 PoB 组件，请先点击「补装 PoB」')
+        else throw createCodeError('POB_NOT_INSTALLED', '请先安装或关联 PoB / PoeCharm 目录')
       } else if (effectiveTarget === 'charm') {
         if (!this.state.charm.installed) throw new Error('当前目录未安装 PoeCharm，请先安装中文版或启动英文原版 PoB')
-        if (!this.state.pob.installed) throw new Error('缺少 PoB 组件，请先点击「补装 PoB」')
+        if (!this.state.pob.installed) throw createCodeError('POB_NOT_INSTALLED', '缺少 PoB 组件，请先点击「补装 PoB」')
       } else if (effectiveTarget === 'pob') {
-        if (!this.state.pob.installed) throw new Error('当前目录未安装 Path of Building，请先安装或关联目录')
+        if (!this.state.pob.installed) throw createCodeError('POB_NOT_INSTALLED', '当前目录未安装 Path of Building，请先安装或关联目录')
       }
       if (await this.running(this.state.directory, { layout: this._layout, target: effectiveTarget })) {
         this.patch({ message: '此目录中的 PoB 已在运行' })
@@ -340,7 +353,7 @@ export class PobLauncherService extends EventEmitter {
 
       if (mode === 'update') {
         if (!this.state.pob.installed) {
-          throw new Error(this.state.charm.installed ? '请先点击补装 PoB 补齐组件' : '请先点击安装补齐组件')
+          throw createCodeError('POB_NOT_INSTALLED', this.state.charm.installed ? '请先点击补装 PoB 补齐组件' : '请先点击安装补齐组件')
         }
         if (!this.state.pob.updatable) {
           throw new Error('官方安装版请使用 PoB 内置更新，暂不支持用便携版覆盖更新')

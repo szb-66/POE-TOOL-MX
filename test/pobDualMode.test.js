@@ -16,7 +16,7 @@ import {
 } from '../electron/modules/pobLauncher/layout.js'
 import { PobLauncherService, PROGRAMS } from '../electron/modules/pobLauncher/service.js'
 import { commitFiles, joinRelativePrefix, safePath } from '../electron/modules/pobLauncher/files.js'
-import { errorMessage } from '../electron/modules/pobLauncher/errors.js'
+import { errorMessage, resolvePobLauncherErrorCode } from '../electron/modules/pobLauncher/errors.js'
 import { HeadlessPobRuntime, resolvePobPortableDir } from '../electron/modules/pobAdvisor/runtime.js'
 import { listLocalBuilds, readLocalBuild } from '../electron/modules/pobAdvisor/xmlCodec.js'
 import { PobChineseLocalizer } from '../electron/modules/pobAdvisor/localizer.js'
@@ -452,6 +452,7 @@ test('IPC handler 白名单透传 install/start target，拒绝未授权字段',
   }
   const context = {
     errorMessage,
+    resolvePobLauncherErrorCode,
     ipcMain: { handle: (channel, fn) => handlers.set(channel, fn) },
     dialog: { showOpenDialog: async () => ({ canceled: true }) }
   }

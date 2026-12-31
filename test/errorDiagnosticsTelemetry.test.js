@@ -2022,3 +2022,166 @@ test('Item 742：做装/洗图正常业务停机码与通货空槽前置码主�
     reporter.stop()
   }
 })
+
+test('POB_NOT_INSTALLED 预期前置态主进程/渲染端均豁免，pob-launcher 网络失败归类为 NETWORK_ERROR 且真实 PoB 故障保留上报', async (t) => {
+  const { PobLauncherService } = await import('../electron/modules/pobLauncher/service.js')
+  const { createElectronNetFetch } = await import('../electron/modules/pobLauncher/download.js')
+  const { errorMessage, resolvePobLauncherErrorCode } = await import('../electron/modules/pobLauncher/errors.js')
+  const { PobAdvisorService } = await import('../electron/modules/pobAdvisor/service.js')
+  const { serializeAdvisorError } = await import('../electron/modules/pobAdvisor/runtime.js')
+
+  const tempRoot = await makeTempDir('poe-pob-telemetry-')
+  t.after(() => fsp.rm(tempRoot, { recursive: true, force: true }))
+
+  // 1) POB_NOT_INSTALLED 在主进程与渲染端均豁免
+  const notInstalledMsg = '尚未检测到可用的本地 Path of Building，请先在「角色导出与启动」中安装或关联目录，或手动切换至在线 PoB 模式'
+  assert.equal(shouldIgnoreRuntimeError({ errorCode: 'POB_NOT_INSTALLED', message: notInstalledMsg }), true)
+  assert.equal(extractRuntimeErrorPayload({ moduleKey: 'pob', errorCode: 'POB_NOT_INSTALLED', message: notInstalledMsg }), null)
+
+  // 反向守卫：真实 PoB 崩溃/超时/解析失败/网络故障绝不得被豁免
+  for (const code of ['ENGINE_UNAVAILABLE', 'ENGINE_TIMEOUT', 'XML_INVALID', 'NETWORK_ERROR', 'AI_REQUEST_FAILED', 'POB_SERVICE_UNAVAILABLE']) {
+    assert.equal(shouldIgnoreRuntimeError({ errorCode: code, message: '真实 PoB 故障' }), false, `主进程不得豁免 ${code}`)
+    assert.ok(extractRuntimeErrorPayload({ moduleKey: 'pob', errorCode: code, message: '真实 PoB 故障' }), `渲染端不得豁免 ${code}`)
+  }
+
+  // 2) 挂载真实 pob-launcher IPC 与 pob-advisor:analyze，经由 installIpcErrorDiagnostics 验证上报分类
+  const captured = []
+  const fakeReporter = {
+    async recordRuntimeError(payload) {
+      captured.push(payload)
+      return { queued: true }
+    }
+  }
+  const handlers = new Map()
+  const fakeIpcMain = {
+    handle(channel, fn) {
+      handlers.set(channel, fn)
+    }
+  }
+  installIpcErrorDiagnostics(fakeIpcMain, () => fakeReporter)
+
+  // 2a) pob-advisor:analyze 在未安装本地 PoB 时抛出 POB_NOT_INSTALLED -> 返回清晰错误且 0 上报
+  const advisorService = new PobAdvisorService({
+    userData: path.join(tempRoot, 'advisor-ud'),
+    runtime: {
+      async inspectEnvironment() {
+        return { pobInstalled: false, pobDir: '', pobVersion: '', pythonReady: true, ready: false, directory: '' }
+      }
+    }
+  })
+  fakeIpcMain.handle('pob-advisor:analyze', async (_event, input) => {
+    try {
+      const data = await advisorService.analyze(input)
+      return { success: true, data }
+    } catch (error) {
+      return { success: false, error: serializeAdvisorError(error) }
+    }
+  })
+  const analyzeRes = await handlers.get('pob-advisor:analyze')({}, { source: 'code', code: 'dummy' })
+  assert.equal(analyzeRes.success, false)
+  assert.equal(analyzeRes.error.code, 'POB_NOT_INSTALLED')
+  assert.equal(analyzeRes.error.message, notInstalledMsg)
+  assert.equal(captured.length, 0, 'POB_NOT_INSTALLED 预期前置态不得触发运行期报错上报')
+
+  // 2b) 真实挂载 registerPobLauncherHandlers + PobLauncherService
+  const launcherIpcSource = fs.readFileSync(
+    new URL('../electron/modules/ipc/pobLauncher.js', import.meta.url),
+    'utf8'
+  ).replace(/^import .*$/gm, '').replace('export function', 'function')
+  const owner = { isDestroyed: () => false, webContents: { mainFrame: {}, isDestroyed: () => false, send() {} } }
+  const trustedEvent = { sender: owner.webContents, senderFrame: owner.webContents.mainFrame }
+
+  let nextNetError = new Error('net::ERR_CONNECTION_RESET')
+  const fakeNet = {
+    request() {
+      const req = new EventEmitter()
+      req.setHeader = () => {}
+      req.abort = () => {}
+      req.end = () => {
+        queueMicrotask(() => {
+          if (nextNetError === 'aborted-closed') {
+            const res = new EventEmitter()
+            res.statusCode = 200
+            req.emit('response', res)
+            res.emit('aborted')
+            return
+          }
+          req.emit('error', nextNetError)
+        })
+      }
+      return req
+    },
+    async fetch() {
+      throw nextNetError
+    }
+  }
+
+  const installDir = path.join(tempRoot, 'pob-install-dir')
+  await fsp.mkdir(installDir, { recursive: true })
+  const launcherService = new PobLauncherService({
+    userData: path.join(tempRoot, 'launcher-ud'),
+    fetchImpl: createElectronNetFetch(fakeNet),
+    running: async () => false,
+    detectDefaultInstall: () => null
+  })
+  await launcherService.setDirectory(installDir)
+
+  const vmContext = {
+    errorMessage,
+    resolvePobLauncherErrorCode,
+    ipcMain: fakeIpcMain,
+    dialog: { showOpenDialog: async () => ({ canceled: true }) }
+  }
+  vm.runInNewContext(`${launcherIpcSource}\nregisterPobLauncherHandlers`, vmContext)(launcherService, () => owner)
+
+  // 未安装 PoB 时调用 pob-launcher:start / pob-launcher:update -> POB_NOT_INSTALLED 且 0 上报
+  const startNoPob = await handlers.get('pob-launcher:start')(trustedEvent)
+  assert.equal(startNoPob.success, false)
+  assert.equal(startNoPob.code, 'POB_NOT_INSTALLED')
+  assert.equal(startNoPob.errorCode, 'POB_NOT_INSTALLED')
+  const updateNoPob = await handlers.get('pob-launcher:update')(trustedEvent)
+  assert.equal(updateNoPob.success, false)
+  assert.equal(updateNoPob.code, 'POB_NOT_INSTALLED')
+  assert.equal(updateNoPob.errorCode, 'POB_NOT_INSTALLED')
+  assert.equal(captured.length, 0, 'pobLauncher 未安装本地 PoB 前置拦截不得上报')
+
+  // GitHub 版本查询遇 net::ERR_CONNECTION_RESET / net::ERR_CONNECTION_CLOSED / TimeoutError -> 归类为 NETWORK_ERROR（不再退化为 IPC_FAILED）
+  const networkFailureCases = [
+    ['net::ERR_CONNECTION_RESET', new Error('net::ERR_CONNECTION_RESET'), /连接被中断，net::ERR_CONNECTION_RESET/],
+    ['net::ERR_CONNECTION_CLOSED', 'aborted-closed', /连接被中断，net::ERR_CONNECTION_CLOSED/],
+    ['TimeoutError', new DOMException('The operation was aborted due to timeout', 'TimeoutError'), /连接超时，TimeoutError/]
+  ]
+  for (const [label, errSpec, pattern] of networkFailureCases) {
+    const beforeCount = captured.length
+    nextNetError = errSpec
+    const res = await handlers.get('pob-launcher:install')(trustedEvent)
+    assert.equal(res.success, false, label)
+    assert.equal(res.code, 'NETWORK_ERROR', `${label} 应返回结构化 NETWORK_ERROR`)
+    assert.equal(res.errorCode, 'NETWORK_ERROR', `${label} 应返回 errorCode=NETWORK_ERROR`)
+    assert.equal(typeof res.error, 'string', '必须保持 error 为可读字符串以兼容前端展示')
+    assert.match(res.error, /^查询版本失败：无法连接海外下载源（GitHub）/, label)
+    assert.match(res.error, pattern, label)
+    assert.equal(captured.length, beforeCount + 1, `${label} 真实网络故障仍须正常上报`)
+    assert.equal(captured.at(-1).moduleKey, 'pob')
+    assert.equal(captured.at(-1).errorCode, 'NETWORK_ERROR')
+    assert.equal(captured.at(-1).stage, 'ipc:pob-launcher:install')
+    assert.match(captured.at(-1).message, pattern)
+  }
+
+  // 失败后调用 pob-launcher:state（preserveOutcome=true）同样保持 NETWORK_ERROR，不退化为 IPC_FAILED
+  const stateAfterNetFail = await handlers.get('pob-launcher:state')(trustedEvent)
+  assert.equal(stateAfterNetFail.success, false)
+  assert.equal(stateAfterNetFail.code, 'NETWORK_ERROR')
+  assert.equal(stateAfterNetFail.errorCode, 'NETWORK_ERROR')
+  assert.equal(captured.at(-1).errorCode, 'NETWORK_ERROR')
+  assert.equal(captured.at(-1).stage, 'ipc:pob-launcher:state')
+
+  // 本机断网 net::ERR_INTERNET_DISCONNECTED -> 返回 NETWORK_ERROR 但仍由本机离线去噪过滤，不新增上报
+  const countBeforeOffline = captured.length
+  nextNetError = new Error('net::ERR_INTERNET_DISCONNECTED')
+  const offlineInstall = await handlers.get('pob-launcher:install')(trustedEvent)
+  assert.equal(offlineInstall.success, false)
+  assert.equal(offlineInstall.code, 'NETWORK_ERROR')
+  assert.match(offlineInstall.error, /net::ERR_INTERNET_DISCONNECTED/)
+  assert.equal(captured.length, countBeforeOffline, '本机断网仍应被 isLocalOfflineNetworkError 过滤')
+})

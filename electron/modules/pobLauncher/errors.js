@@ -179,6 +179,17 @@ export function isNetworkError(error, context = {}) {
   return Boolean(classifyNetworkFailure(error, context))
 }
 
+export function resolvePobLauncherErrorCode(error, context = {}) {
+  if (isNetworkError(error, context)) return 'NETWORK_ERROR'
+  const nodes = collectErrorChain(error)
+  const localFsCode = nodes
+    .map(node => (typeof node.code === 'string' ? node.code.trim() : ''))
+    .find(code => LOCAL_FS_CODES.has(code))
+  if (localFsCode) return localFsCode
+  const directCode = typeof error?.code === 'string' ? error.code.trim() : ''
+  return directCode || ''
+}
+
 export function errorMessage(error, context = {}) {
   const nodes = collectErrorChain(error)
   const localFsCode = nodes.map(node => (typeof node.code === 'string' ? node.code.trim() : '')).find(code => LOCAL_FS_CODES.has(code))

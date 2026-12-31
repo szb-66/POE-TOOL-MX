@@ -49,7 +49,7 @@ import _m5_assert from 'node:assert/strict'
 import _m5_fs from 'node:fs/promises'
 import _m5_vm from 'node:vm'
 import { EventEmitter as _m5_EventEmitter } from 'node:events'
-import { errorMessage as _m5_errorMessage, isNetworkError as _m5_isNetworkError, diagnostic as _m5_diagnostic } from '../electron/modules/pobLauncher/errors.js'
+import { errorMessage as _m5_errorMessage, isNetworkError as _m5_isNetworkError, diagnostic as _m5_diagnostic, resolvePobLauncherErrorCode as _m5_resolvePobLauncherErrorCode } from '../electron/modules/pobLauncher/errors.js'
 import _m6_test from 'node:test'
 import _m6_assert from 'node:assert/strict'
 import { readFileSync as _m6_readFileSync } from 'node:fs'
@@ -1830,18 +1830,25 @@ test('网络错误准确识别并给出网络代理/加速器兜底提示，保�
   }
   const checkFailed = await service.install('install')
   assert.equal(checkFailed.success, false)
+  assert.equal(checkFailed.code, 'NETWORK_ERROR')
+  assert.equal(checkFailed.errorCode, 'NETWORK_ERROR')
+  assert.equal(checkFailed.state.errorCode, 'NETWORK_ERROR')
   assert.match(checkFailed.error, /^查询版本失败：.*网络代理 \/ 加速器.*ECONNRESET/)
   assert.doesNotMatch(checkFailed.error, forbiddenWording)
 
   globalThis.fetch = async () => ({ ok: false, status: 503 })
   const gatewayFailed = await service.install('install')
   assert.equal(gatewayFailed.success, false)
+  assert.equal(gatewayFailed.code, 'NETWORK_ERROR')
+  assert.equal(gatewayFailed.errorCode, 'NETWORK_ERROR')
   assert.match(gatewayFailed.error, /^查询版本失败：.*网络代理 \/ 加速器.*HTTP 503/)
 
   service.resolve = async component => ({ component, version: `${component}-v1`, url: 'https://example.invalid/pob.zip' })
   service.fetchArchive = async () => { throw Object.assign(new Error('ENOSPC: no space left'), { code: 'ENOSPC' }) }
   const diskFull = await service.install('install')
   assert.equal(diskFull.success, false)
+  assert.equal(diskFull.code, 'ENOSPC')
+  assert.equal(diskFull.errorCode, 'ENOSPC')
   assert.match(diskFull.error, /^下载失败：磁盘空间不足（ENOSPC）/)
   assert.doesNotMatch(diskFull.error, /网络代理 \/ 加速器/)
 })
@@ -1980,6 +1987,9 @@ test('Electron net.fetch 注入链路贯通版本查询、流式下载与进度�
     await errSvc.setDirectory(errRoot)
     const result = await errSvc.install('install')
     assert.equal(result.success, false)
+    assert.equal(result.code, 'NETWORK_ERROR', netErrMsg)
+    assert.equal(result.errorCode, 'NETWORK_ERROR', netErrMsg)
+    assert.equal(result.state.errorCode, 'NETWORK_ERROR', netErrMsg)
     assert.match(result.error, /网络代理 \/ 加速器/, result.error)
     assert.match(result.error, pattern, result.error)
     assert.doesNotMatch(result.error, /文件操作失败|VPN|科学上网|梯子/i, result.error)
@@ -2104,6 +2114,7 @@ await (async () => {
   const vm = _m5_vm
   const EventEmitter = _m5_EventEmitter
   const errorMessage = _m5_errorMessage
+  const resolvePobLauncherErrorCode = _m5_resolvePobLauncherErrorCode
 test('启动助手 IPC 只允许主窗口主 frame，并固定分派安装更新', async () => {
   const source = (await fs.readFile(new URL('../electron/modules/ipc/pobLauncher.js', import.meta.url), 'utf8'))
     .replace(/^import .*$/gm, '').replace('export function', 'function')
@@ -2113,7 +2124,7 @@ test('启动助手 IPC 只允许主窗口主 frame，并固定分派安装更新
   for (const method of ['getState', 'setDirectory', 'pickDirectory', 'install', 'start', 'stop']) {
     service[method] = async (...args) => { calls.push([method, ...args]); return { success: true } }
   }
-  const context = { errorMessage, ipcMain: { handle: (channel, fn) => handlers.set(channel, fn) }, dialog: { showOpenDialog: async () => ({ canceled: true }) } }
+  const context = { errorMessage, resolvePobLauncherErrorCode, ipcMain: { handle: (channel, fn) => handlers.set(channel, fn) }, dialog: { showOpenDialog: async () => ({ canceled: true }) } }
   vm.runInNewContext(`${source}\nregisterPobLauncherHandlers`, context)(service, () => owner)
   const trusted = { sender: owner.webContents, senderFrame: owner.webContents.mainFrame }
   assert.equal(handlers.size, 7)
@@ -2136,8 +2147,16 @@ test('启动助手 IPC 只允许主窗口主 frame，并固定分派安装更新
   assert.doesNotThrow(() => service.emit('state', { busy: true }))
   assert.equal(diagnostics[0][1], 'notification')
   service.start = async () => { throw new Error('injected IPC failure') }
-  assert.equal((await handlers.get('pob-launcher:start')(trusted)).success, false)
+  const ipcFail = await handlers.get('pob-launcher:start')(trusted)
+  assert.equal(ipcFail.success, false)
+  assert.equal(ipcFail.errorCode, undefined)
   assert.equal(diagnostics.at(-1)[1], 'ipc')
+  service.install = async () => { throw new Error('net::ERR_CONNECTION_RESET') }
+  const ipcNetFail = await handlers.get('pob-launcher:install')(trusted)
+  assert.equal(ipcNetFail.success, false)
+  assert.equal(ipcNetFail.code, 'NETWORK_ERROR')
+  assert.equal(ipcNetFail.errorCode, 'NETWORK_ERROR')
+  assert.match(ipcNetFail.error, /net::ERR_CONNECTION_RESET/)
 })
 
 test('preload 仅暴露固定频道，状态订阅解除后不再通知', async () => {
@@ -2238,6 +2257,8 @@ test('正常态保持精简且不含敏感措辞，网络失败时展示精准�
     onState: () => () => {},
     install: async () => ({
       success: false,
+      code: 'NETWORK_ERROR',
+      errorCode: 'NETWORK_ERROR',
       error: networkFallback,
       state: snapshot({
         revision: 2,
@@ -2245,6 +2266,7 @@ test('正常态保持精简且不含敏感措辞，网络失败时展示精准�
         pob: { installed: false, version: '' },
         phase: 'error',
         error: networkFallback,
+        errorCode: 'NETWORK_ERROR',
         busy: false
       })
     })

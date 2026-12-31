@@ -1,5 +1,5 @@
 import { ipcMain, dialog } from 'electron'
-import { errorMessage } from '../pobLauncher/errors.js'
+import { errorMessage, resolvePobLauncherErrorCode } from '../pobLauncher/errors.js'
 
 export function registerPobLauncherHandlers(service, getMainWindow, { featureUsage = null } = {}) {
   const pick = async () => {
@@ -45,7 +45,13 @@ export function registerPobLauncherHandlers(service, getMainWindow, { featureUsa
       }
       catch (error) {
         service.report(error, 'ipc')
-        return { success: false, error: `PoB 操作失败：${errorMessage(error)}`, state: service.snapshot() }
+        const code = resolvePobLauncherErrorCode(error)
+        return {
+          success: false,
+          error: `PoB 操作失败：${errorMessage(error)}`,
+          ...(code ? { code, errorCode: code } : {}),
+          state: service.snapshot()
+        }
       }
     })
   }
