@@ -1,5 +1,6 @@
 import { resolveCatalogStat } from './catalogCore.js'
 import { resolvePriceCheckCategory } from '../../../shared/priceCheckMetadata.js'
+import { isTrarthusGemName, normalizeGemIdentityKey, resolveCnGemActiveSkillAlias } from '../../../shared/vaalGemRules.js'
 
 export const SPECIAL_DISCRIMINATORS = ['alt_x', 'alt_y', 'alt_z', 'blighted', 'uberblighted', 'scrying_orb']
 export const isLogbookStat = (stat) => /^pseudo\.pseudo_logbook_(?:area|faction)_/.test(stat.id)
@@ -14,16 +15,28 @@ export function resolveSpecialItemIdentity(item, catalog) {
 
   const displayNames = new Set([item.baseName, item.name].filter(Boolean))
   let displayName = item.baseName || item.name
+  if (catalogCategory === 'gem') {
+    if (item.vaalBaseSkillName && displayName && !/[（(]/.test(displayName)) {
+      displayNames.add(`${displayName} (${item.vaalBaseSkillName})`)
+    }
+    for (const candidate of [...displayNames]) {
+      const aliased = resolveCnGemActiveSkillAlias(candidate)
+      if (aliased) displayNames.add(aliased)
+    }
+  }
   if (catalogCategory === 'map' && item.blightType) {
     displayName = `${item.blightType === 'uberblighted' ? '菌潮灭绝' : '菌潮'}地图（${item.areaName || '未知'}）`
     displayNames.add(displayName)
     displayNames.add(`${item.blightType === 'uberblighted' ? 'Blight-ravaged' : 'Blighted'} Map (${item.areaName || 'Unknown'})`)
   }
+  const normalizedDisplayNames = catalogCategory === 'gem'
+    ? new Set([...displayNames].map(normalizeGemIdentityKey).filter(Boolean))
+    : null
   const candidates = (catalog.items || []).filter((entry) => entry.category === catalogCategory &&
     allowed.includes(entry.discriminator) && (!item.blightType || entry.discriminator === item.blightType) &&
-    displayNames.has(entry.text))
+    (displayNames.has(entry.text) || (normalizedDisplayNames && normalizedDisplayNames.has(normalizeGemIdentityKey(entry.text)))))
   if (!candidates.length && !item.blightType &&
-    !(catalogCategory === 'gem' && (item.gemVariant || /^特拉特斯之/.test(displayName)))) return null
+    !(catalogCategory === 'gem' && (item.gemVariant || [...displayNames].some(isTrarthusGemName)))) return null
   const unique = [...new Map(candidates.map((entry) => [`${entry.baseType}\0${entry.discriminator}`, entry])).values()]
   if (unique.length !== 1) throw new Error(`无法唯一识别特殊物品“${displayName}”，已阻止按普通版本误查`)
   return { type: unique[0].baseType, discriminator: unique[0].discriminator, displayName: unique[0].text }

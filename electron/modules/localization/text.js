@@ -15,6 +15,7 @@ import { splitVisceraName, visceraNameTemplates } from './viscera.js'
 import { itemNamePrefixTemplates, resolvePrefixedItemName } from './itemNamePrefixes.js'
 import { stripItemNameBasePrefixesWithMeta } from '../../../shared/itemNamePrefixes.js'
 import { stripItemNameDecorations } from '../../../shared/itemNameDecoration.js'
+import { findVaalGemBodySection, hasVaalSkillPrefix } from '../../../shared/vaalGemRules.js'
 import { toSimplifiedChinese } from './opencc.js'
 import { createApproximateStatIndex } from './approximateStat.js'
 import { extractObservedBaseFeatures, selectBaseItemCandidate } from './baseDisambiguation.js'
@@ -1521,6 +1522,7 @@ export function createLocalizationDictionary(entries = []) {
       const hasAbyssProperty = itemClass === 'Abyss Jewels' && propertiesEnd > headerEnd &&
         input.slice(headerEnd + 1, propertiesEnd).filter(line => line.trim()).length === 1
       const gem = ['Skill Gems', 'Active Skill Gems', 'Support Gems'].includes(itemClass)
+      const vaalGemBody = gem && headerEnd >= 0 ? findVaalGemBodySection(input, headerEnd) : null
       const stackableItem = ['Stackable Currency', 'Divination Cards'].includes(itemClass)
       const flask = ['Life Flasks', 'Mana Flasks', 'Hybrid Flasks', 'Utility Flasks', 'Critical Utility Flasks'].includes(itemClass)
       const tincture = itemClass === 'Tinctures'
@@ -1537,7 +1539,10 @@ export function createLocalizationDictionary(entries = []) {
       }
       const knownLabels = new Set([...labels.values(),...structure.canonicalFields])
       const originalLines = [...input]
-      for (let index = headerEnd + 1; index < input.length; index++) input[index] = stripFixedValue(input[index])
+      if (vaalGemBody) input[vaalGemBody.nameIndex] = stripItemNameDecorations(input[vaalGemBody.nameIndex])
+      for (let index = headerEnd + 1; index < input.length; index++) {
+        if (index !== vaalGemBody?.nameIndex) input[index] = stripFixedValue(input[index])
+      }
       const rarityField = input.slice(0, headerEnd).map(line => line.match(/^([^:：]+)[:：]\s*(.*)$/))
         .find(field => field && (lookupLabel(field[1]) || field[1]) === 'Rarity')
       const unique = rarityField && (lookupRarity(rarityField[2]) || rarityField[2]) === 'Unique'
@@ -1772,9 +1777,24 @@ export function createLocalizationDictionary(entries = []) {
             }
             if (prefixAmbiguousError) throw prefixAmbiguousError
           }
+          const translateGemIdentity = (candidate) => {
+            const direct = translate(candidate, tables, identities)
+            if (direct !== candidate || !cjk.test(candidate) || !hasVaalSkillPrefix(candidate)) return direct
+            for (const prefix of ['瓦尔：', '瓦爾．']) {
+              const normalized = candidate.replace(/^(?:瓦尔|瓦爾)\s*[:：．・·]?\s*/u, prefix)
+              if (normalized === candidate) continue
+              const hit = translate(normalized, tables, identities)
+              if (hit !== normalized && !cjk.test(hit)) return hit
+            }
+            return direct
+          }
+          if (gem && resolved === line && cjk.test(line) && hasVaalSkillPrefix(line)) {
+            const vaalResolved = translateGemIdentity(line)
+            if (vaalResolved !== line) return vaalResolved
+          }
           const combination = gem && resolved === line && line.match(/^(.+?)\s*[（(](.+)[）)]$/u)
           if (combination) {
-            const name = `${translate(combination[1], tables, identities)} (${translate(combination[2], tables, identities)})`
+            const name = `${translateGemIdentity(combination[1])} (${translateGemIdentity(combination[2])})`
             if (catalog?.items?.some(entry => entry.category === 'gem' && entry.text === name)) return name
           }
           if (namedUnique && resolved === line) {
@@ -1790,6 +1810,36 @@ export function createLocalizationDictionary(entries = []) {
             if (bilingualIdentity) return bilingualIdentity
           }
           return resolved
+        }
+        if (vaalGemBody && index === vaalGemBody.nameIndex) {
+          const gemTables = ['baseitemtypes', 'activeskills', 'gemeffects']
+          let resolved = translate(line, gemTables, identities)
+          if (resolved === line && cjk.test(line) && hasVaalSkillPrefix(line)) {
+            for (const prefix of ['瓦尔：', '瓦爾．']) {
+              const normalized = line.replace(/^(?:瓦尔|瓦爾)\s*[:：．・·]?\s*/u, prefix)
+              if (normalized === line) continue
+              const hit = translate(normalized, gemTables, identities)
+              if (hit !== normalized && !cjk.test(hit)) {
+                resolved = hit
+                break
+              }
+            }
+          }
+          if (resolved === line && cjk.test(line)) {
+            const bilingualIdentity = matchBilingualIdentity(line, { tables: gemTables, scopedIdentities: identities })
+              || (originalLines[index] && originalLines[index] !== line
+                ? matchBilingualIdentity(originalLines[index], { tables: gemTables, scopedIdentities: identities })
+                : null)
+            if (bilingualIdentity) return bilingualIdentity
+          }
+          return resolved
+        }
+        if (vaalGemBody && vaalGemBody.soulLineIndex >= 0 && index === vaalGemBody.soulLineIndex) {
+          const count = line.match(/\d+/)?.[0]
+          return count ? `Souls Per Use: ${count}` : 'Souls Per Use: 1'
+        }
+        if (vaalGemBody && vaalGemBody.soulLineIndex < 0 && vaalGemBody.tagLineIndex >= 0 && index === vaalGemBody.tagLineIndex) {
+          return 'Vaal'
         }
         // Gem descriptions and granted skill effects are not trade stat filters.
         if (gem && index > headerEnd && !/^-{3,}$/.test(line) && !states.has(line) && ![...states.values()].includes(line) &&
@@ -2116,7 +2166,9 @@ export function createLocalizationDictionary(entries = []) {
       // 由查价层显式提示“未加入本次查询”，而不是让整件物品无法查价（需调用方显式开启）。
       const modifierBlockLines = new Set()
       if (allowUnresolvedModifiers && separator >= 0) {
-        translated.forEach((line, index) => { if (index > separator) modifierBlockLines.add(index) })
+        translated.forEach((line, index) => {
+          if (index > separator && index !== vaalGemBody?.nameIndex) modifierBlockLines.add(index)
+        })
       }
       const unresolved = unresolvedIndexes.filter(index => !modifierBlockLines.has(index)).map(index => translated[index])
       if (unresolved.length) throw failure('LOCALIZATION_UNRESOLVED', `有 ${unresolved.length} 行中文未匹配当前汉化资源，已阻止省略条件查询：${unresolved[0].slice(0, 120)}`, unresolved)

@@ -1,6 +1,7 @@
 import { resolveCatalogStat } from '../catalogCore.js'
 import { stripItemNameDecorations } from '../../../../shared/itemNameDecoration.js'
 import { stripItemNameBasePrefixes } from '../../../../shared/itemNamePrefixes.js'
+import { normalizeGemIdentityKey, resolveCnGemActiveSkillAlias } from '../../../../shared/vaalGemRules.js'
 import { resolvePriceCheckCategory } from '../../../../shared/priceCheckMetadata.js'
 import { safeUniqueItemImageId, uniqueItemImageUrl } from '../uniqueItemSnapshotCore.js'
 import { MERCENARY_WARRANT_DISCRIMINATOR, safeQueryIdentityText, safeText } from './constants.js'
@@ -185,6 +186,25 @@ export function resolveNonUniqueBaseType(item, catalog) {
       }
       if (matched && !ambiguous) return matched
     }
+    if (family === 'gem') {
+      for (const candidate of nameCandidates) {
+        const normalizedKey = normalizeGemIdentityKey(candidate)
+        if (!normalizedKey) continue
+        let matched = ''
+        let ambiguous = false
+        for (const baseType of pool) {
+          if (normalizeGemIdentityKey(baseType) !== normalizedKey) continue
+          if (matched && matched !== baseType) {
+            ambiguous = true
+            break
+          }
+          matched = baseType
+        }
+        if (matched && !ambiguous) return matched
+        const aliased = resolveCnGemActiveSkillAlias(candidate)
+        if (aliased && pool.has(aliased)) return aliased
+      }
+    }
     return ''
   }
   const affixNames = normalizedRarity === '魔法'
@@ -271,6 +291,9 @@ export function resolveNonUniqueBaseType(item, catalog) {
   )
 
   if (family && familyBaseTypes.size > 0) {
+    if (family === 'gem') {
+      return matchExact(familyBaseTypes) || fallback
+    }
     const inFamily = resolveInPool(familyBaseTypes, { allowLeadingMagic: true })
     if (inFamily) return inFamily
     // 明确大类且目录已存在同大类底材时，魔法物品严禁跨大类用词头/词尾误配命运卡或技能宝石短名。

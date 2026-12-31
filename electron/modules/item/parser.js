@@ -2,6 +2,7 @@ import { isItemNoteLine, isUnidentifiedStateLine, normalizeItemTextLanguage } fr
 import { recoverGbkSignedCharMojibake } from '../../../shared/gbkMojibake.js'
 import { stripItemNameBasePrefixesWithMeta } from '../../../shared/itemNamePrefixes.js'
 import { stripItemNameDecorations } from '../../../shared/itemNameDecoration.js'
+import { findVaalGemBodySection, hasVaalSkillPrefix, isTrarthusGemName } from '../../../shared/vaalGemRules.js'
 import { stripFixedValueAnnotation } from '../../../shared/itemModifierText.js'
 import { enrichMapItemModTextAliases } from '../../../shared/mapAffixCnAliases.js'
 import { parseHeistMetadata } from './heist.js'
@@ -477,16 +478,16 @@ export function parseItemInfo(clipboardText) {
 
     // Gem body lines describe the skill, not equipment modifiers. Requirements
     // have their own level and must never overwrite the gem's level.
-    if (itemInfo.category.includes('宝石') && !identityHeaderOpen) {
+    if (/(?:宝石|寶石)/.test(itemInfo.category) && !identityHeaderOpen) {
       const previousSeparator = lines.lastIndexOf('--------', i - 1)
       const section = lines.slice(previousSeparator + 1, i)
-      if (/^等级:\s*\d+/.test(line) && !section.some((text) => /^需求:/.test(text))) {
+      if (/^(?:##\s*)?(?:等级|等級|Level):\s*\d+/.test(line) && !section.some((text) => /^(?:需求|Requirements):/.test(text))) {
         itemInfo.gemLevel ||= Number(line.match(/\d+/)[0])
       }
-      if (/^(?:##\s*)?品质:/.test(line)) itemInfo.quality = Number(line.match(/\d+/)?.[0]) || 0
-      if (/^(?:##\s*)?改造$/.test(line)) itemInfo.gemVariant = true
-      if (line === '已腐化' || line === '二次腐化' || line === '二次汙染' || line === '二次污染' || line === 'Twice Corrupted') itemInfo.isCorrupted = true
-      if (!/^物品类别:|^稀\s*有\s*度:/.test(line)) continue
+      if (/^(?:##\s*)?(?:品质|品質|Quality):/.test(line)) itemInfo.quality = Number(line.match(/\d+/)?.[0]) || 0
+      if (/^(?:##\s*)?(?:改造|變異|Transfigured)$/.test(line)) itemInfo.gemVariant = true
+      if (line === '已腐化' || line === '已汙染' || line === '已污染' || line === '二次腐化' || line === '二次汙染' || line === '二次污染' || line === 'Twice Corrupted') itemInfo.isCorrupted = true
+      if (!/^(?:物品类别|物品种类|物品種類|物品類別):|^稀\s*有\s*度:/.test(line)) continue
     }
 
     // Stackable currency and divination card body lines are descriptions/instructions, not equipment modifiers.
@@ -886,6 +887,16 @@ export function parseItemInfo(clipboardText) {
     }
     if (matchedIds.includes('DivergentItem')) {
       itemInfo.isVestigial = true
+    }
+  }
+  if (/(?:宝石|寶石)/.test(itemInfo.category) && headerEnd >= 0 && itemInfo.name && !hasVaalSkillPrefix(itemInfo.name)) {
+    const vaalSection = findVaalGemBodySection(lines, headerEnd)
+    if (vaalSection?.name && vaalSection.name !== itemInfo.name) {
+      const primarySkillName = itemInfo.name
+      itemInfo.vaalBaseSkillName = primarySkillName
+      itemInfo.name = (itemInfo.gemVariant || isTrarthusGemName(primarySkillName))
+        ? `${vaalSection.name} (${primarySkillName})`
+        : vaalSection.name
     }
   }
   const normalizedRarity = itemInfo.rarity.replace(/\s/g, '')
