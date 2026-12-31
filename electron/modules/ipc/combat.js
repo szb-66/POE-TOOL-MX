@@ -27,6 +27,56 @@ const moduleDir = path.dirname(fileURLToPath(import.meta.url))
 const AUTO_PAUSE_START_WAIT_MS = 800
 const RUN_ONCE_TIMEOUT_MS = 15000
 
+const MECHANIC_ABNORMAL_STOP_CODES = new Set([
+  'card_lost',
+  'stagnant',
+  'screen_clipped',
+  'frame_expired',
+  'result_unknown',
+  'missing_currency',
+  'occlusion_conflict',
+  'ambiguous_cards',
+  'window_changed',
+  'cursor_read_failed',
+  'ocr_failed',
+  'runtime_error',
+  'unexpected_decision',
+  'process_exited'
+])
+
+const MECHANIC_HARVEST_KIND_RE = /根[须鬚]|原始|[鲜鮮]活|活性|野性|荒野|灌木|[丛叢]|[种種]子|花园|花園|庄园|莊園|神[圣聖][动動植]物|命能|花[苞蕾]|藤蔓|harvest|primal|vivid|wild|brambles?|plot|seed|pod|bulb|grain|maw|vine|crop|grove|sacred\s*(?:fauna|flora)|lifeforce|flora/i
+const MECHANIC_STRONGBOX_KIND_RE = /保[险險]箱|[宝寶]箱|箱子|藏[宝寶]|强[盜盗]|奥术|奧術|制图|製圖|珠宝|珠寶|命运|命運|锁箱|strongbox|lockbox|arcanist|artisan|cartographer|diviner|gemcutter|jeweller|ornate|armourer|blacksmith|chest|coffer|cache|vault/i
+const MECHANIC_ESSENCE_KIND_RE = /精髓|精华|精華|essence|remnant/i
+
+export function inferMechanicKindFromStatus(payload = {}) {
+  const obs = payload?.observation || payload?.lastObservation || null
+  if (!obs || typeof obs !== 'object') return 'unknown'
+  const lines = [
+    ...(Array.isArray(obs.titleLines) ? obs.titleLines : []),
+    ...(Array.isArray(obs.guardLines) ? obs.guardLines : []),
+    ...(Array.isArray(obs.affixLines) ? obs.affixLines : [])
+  ]
+  const joined = lines.filter(Boolean).join(' ')
+  if (!joined) return 'unknown'
+  if (MECHANIC_HARVEST_KIND_RE.test(joined)) return 'harvest'
+  if (MECHANIC_STRONGBOX_KIND_RE.test(joined)) return 'strongbox'
+  if (MECHANIC_ESSENCE_KIND_RE.test(joined)) return 'essence'
+  return 'unknown'
+}
+
+export function buildMechanicStopTelemetryPayload(payload = {}) {
+  if (!payload || payload.event !== 'stopped') return null
+  const rawCode = String(payload.stopCode || payload.lastStopCode || '').trim().toLowerCase()
+  if (!rawCode || !MECHANIC_ABNORMAL_STOP_CODES.has(rawCode)) return null
+  const mechanicKind = inferMechanicKindFromStatus(payload)
+  return {
+    moduleKey: 'mechanics_roll',
+    errorCode: `MECHANIC_STOP_${rawCode.toUpperCase()}`,
+    message: `玩法洗词异常停机 [stopCode=${rawCode}, mechanic=${mechanicKind}]`,
+    stage: 'mechanic_roller_stop'
+  }
+}
+
 let potionProcess = null
 let loopProcess = null
 let portalProcess = null
@@ -705,6 +755,13 @@ export function registerCombatHandlers(python, window, fileWatcher, { clientEven
                 message: payload?.error || payload?.reason || payload?.stopReason || '玩法洗词脚本异常停机',
                 stage: 'mechanic_roller_script'
               })
+            } catch { /* ignore telemetry failure */ }
+          } else if (payload?.event === 'stopped') {
+            try {
+              const stopTelemetry = buildMechanicStopTelemetryPayload(payload)
+              if (stopTelemetry) {
+                void errorDiagnostics?.recordRuntimeError?.(stopTelemetry)
+              }
             } catch { /* ignore telemetry failure */ }
           }
           if (payload?.event === 'error' && shouldRecordMechanicOcrFailure(payload)) {

@@ -1250,6 +1250,54 @@ def _is_in_hud_exclusion(cx: float, cy: float, x2: float, width: int, height: in
     return False
 
 
+def _ui_ref_width(full_w: int, full_h: int) -> int:
+    """按 PoE 1 高度等比缩放规律计算 16:9 等效参考宽度（21:9 带鱼屏回落至 H*16/9，防窄白卡被宽屏 min_valid_w 误拒）。"""
+    return max(1, min(int(full_w), int(round(float(full_h) * 16.0 / 9.0))))
+
+
+def _ui_equiv_16_9_width(full_h: int) -> int:
+    """按高度 H 计算等效 16:9 UI 参考宽度（16:10 / 窗口化窄屏允许宽庄园卡突破 full_w * 0.40 上限）。"""
+    return max(1, int(round(float(full_h) * 16.0 / 9.0)))
+
+
+def _compute_solid_green_bar_mask(
+    green_raw: np.ndarray,
+    *,
+    ref_height: int | None = None,
+) -> np.ndarray:
+    """结合细长实心水平条形态学开运算与连通域长宽比/高度约束识别真召唤物绿血条，
+    严格保护染色补丁绿字（镂空细笔画）与庄园绿地透底（大面积/非细长条色块）不被误涂黑。"""
+    if green_raw is None or green_raw.size == 0 or not np.any(green_raw):
+        return np.zeros_like(green_raw, dtype=bool)
+    bh = green_raw.shape[0]
+    scale_h = float(ref_height) if (ref_height and ref_height > 0) else float(max(bh * 4, 480))
+    min_bar_w = max(12, int(round(scale_h * 0.013)))
+    max_bar_h = max(14, int(round(scale_h * 0.018)))
+    k_open = cv2.getStructuringElement(cv2.MORPH_RECT, (min_bar_w, 2))
+    raw_u8 = green_raw.view(np.uint8) * 255
+    # 偶数核高 (2) 必须显式对称 anchor=(0,0) 腐蚀 + anchor=(min_bar_w-1,1) 膨胀，避免 OpenCV MORPH_OPEN 默认锚点引发 1px 下移啃噬邻接词缀
+    eroded = cv2.erode(raw_u8, k_open, anchor=(0, 0))
+    opened = cv2.dilate(eroded, k_open, anchor=(min_bar_w - 1, 1))
+    if int(np.count_nonzero(opened)) < max(24, min_bar_w * 2):
+        return np.zeros_like(green_raw, dtype=bool)
+    num_labels, labels, stats, _ = cv2.connectedComponentsWithStats(opened, connectivity=8)
+    out = np.zeros_like(green_raw, dtype=bool)
+    for idx in range(1, num_labels):
+        x = int(stats[idx, cv2.CC_STAT_LEFT])
+        y = int(stats[idx, cv2.CC_STAT_TOP])
+        cw = int(stats[idx, cv2.CC_STAT_WIDTH])
+        ch = int(stats[idx, cv2.CC_STAT_HEIGHT])
+        area = int(stats[idx, cv2.CC_STAT_AREA])
+        if (
+            cw >= min_bar_w
+            and ch <= max_bar_h
+            and cw >= max(min_bar_w, int(round(ch * 1.8)))
+            and area >= min_bar_w * 2
+        ):
+            out[y : y + ch, x : x + cw] |= (labels[y : y + ch, x : x + cw] == idx) & green_raw[y : y + ch, x : x + cw]
+    return out
+
+
 def _compute_solid_red_bar_mask(
     red_seed: np.ndarray,
     max_ch: np.ndarray,
@@ -1343,8 +1391,9 @@ def _compute_body_color_masks(image_bgr: np.ndarray, *, ref_height: int | None =
     # 1. 标准蓝紫 / 浅蓝工艺色词缀
     blue_text = (b >= 100) & (b_sub_r >= 12) & (b_sub_g >= 12)
 
-    # 2. 外部干扰血条：召唤物绿血条、紧邻护盾条/实心青条、敌方实心水平红血条
-    green_bar = (g >= 85) & (g_sub_r >= 18) & (g_sub_b >= 6)
+    # 2. 外部干扰血条：召唤物细长实心绿血条、紧邻护盾条/实心青条、敌方实心水平红血条
+    green_raw = (g >= 85) & (g_sub_r >= 18) & (g_sub_b >= 6)
+    green_bar = _compute_solid_green_bar_mask(green_raw, ref_height=ref_height)
     # 红色低绿种子：真敌方红血条（含暗红/半透明红）与「未鉴定/已腐化」鲜红字均满足低绿分量（G/R <= 0.58 且 G-B <= 30），
     # 彻底排除九头蛇等金/橙高价值词缀（如 R=188, G=145, B=70 -> G/R=0.77, G-B=75）！
     r_i16 = r.astype(np.int16)
@@ -1405,7 +1454,9 @@ def _compute_body_color_masks(image_bgr: np.ndarray, *, ref_height: int | None =
         & (cv2.subtract(max_ch, min_ch) <= 32)
         & not_bar
     )
-    special_color_text = (gold_text | orange_text | purple_text | cyan_text | white_text) & not_bar
+    # 非细长血条的绿色像素（如染色补丁绿字、庄园绿地透底）不涂黑，纳入 special_color_text 正常参与切行与 OCR
+    green_text = green_raw & not_bar
+    special_color_text = (gold_text | orange_text | purple_text | cyan_text | white_text | green_text) & not_bar
     body_text_union = (blue_text | red_text | special_color_text) & not_bar
 
     return {
@@ -1421,6 +1472,7 @@ def _compute_body_color_masks(image_bgr: np.ndarray, *, ref_height: int | None =
         "purple_text": purple_text,
         "cyan_text": cyan_text,
         "white_text": white_text,
+        "green_text": green_text,
         "special_color_text": special_color_text,
         "body_text_union": body_text_union,
         "green_bar": green_bar,
@@ -2018,6 +2070,7 @@ def _extract_body_box(
         | masks["white_text"]
         | masks["cyan_text"]
         | masks["purple_text"]
+        | masks["green_text"]
     )
     if np.any(terrain_special_text):
         terrain_blob = cv2.morphologyEx(np.uint8(terrain_special_text) * 255, cv2.MORPH_OPEN, blob_kernel) > 0
@@ -2061,8 +2114,10 @@ def _extract_body_box(
     h_kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (h_kernel_w, 1))
     filled = cv2.morphologyEx(np.uint8(body_pix) * 255, cv2.MORPH_CLOSE, h_kernel) > 0
 
-    min_valid_w = max(90, int(round(img_w * 0.10)))
-    max_valid_w = int(round(img_w * 0.40))
+    ui_ref_w = _ui_ref_width(img_w, img_h)
+    equiv_16_9_w = _ui_equiv_16_9_width(img_h)
+    min_valid_w = max(90, int(round(ui_ref_w * 0.10)))
+    max_valid_w = max(min_valid_w + 16, min(int(round(img_w * 0.82)), int(round(equiv_16_9_w * 0.42))))
 
     def _anchor_body_via_header_band() -> tuple[int, int, int, int] | None:
         """全暗黑地图兜底：当卡片纯黑正文盒与暗黑地面无缝粘连时，通过高对比度标题栏水平带定位真实左右与顶边界。"""
@@ -3078,6 +3133,9 @@ def locate_mechanic_cards(
     wh, ww = work.shape[:2]
     full_ww = max(1, int(round(full_w * scale)))
     full_wh = max(1, int(round(full_h * scale)))
+    ui_ref_full_w = _ui_ref_width(full_w, full_h)
+    ui_ref_ww = _ui_ref_width(full_ww, full_wh)
+    equiv_ww = _ui_equiv_16_9_width(full_wh)
     ox_s = ox * scale
     oy_s = oy * scale
     is_full_window_scan = ox == 0 and oy == 0 and full_frame_size is None
@@ -3129,7 +3187,7 @@ def locate_mechanic_cards(
         fx2 = min(roi_w, int(round(bx2 / scale)))
         fy2 = min(roi_h, int(round(by2 / scale)))
         fw = fx2 - fx1
-        if fw < int(full_w * 0.10):
+        if fw < int(round(ui_ref_full_w * 0.10)):
             return None
 
         single_h = max(20, int(round(full_h * 0.0295)))
@@ -3459,7 +3517,7 @@ def locate_mechanic_cards(
 
     for cnt in contours:
         x, y, w, h = cv2.boundingRect(cnt)
-        if w < full_ww * 0.095 or h < full_wh * 0.024:
+        if w < ui_ref_ww * 0.095 or h < full_wh * 0.024:
             continue
         if w > full_ww * 0.72 or h > full_wh * 0.85:
             # 暗黑地图导致整片地面连成超大暗轮廓：仅保留紧邻暗底的亮标题框/边框做局部聚类提取卡片候选子框
@@ -3473,7 +3531,7 @@ def locate_mechanic_cards(
                 b_contours, _ = cv2.findContours(b_closed, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
                 for bcnt in b_contours:
                     bx, by, bw_s, bh_s = cv2.boundingRect(bcnt)
-                    if bw_s < full_ww * 0.08 or bw_s > full_ww * 0.45:
+                    if bw_s < ui_ref_ww * 0.08 or bw_s > min(full_ww * 0.82, equiv_ww * 0.45):
                         continue
                     if bh_s < max(10, int(full_wh * 0.012)) or bh_s > full_wh * 0.55:
                         continue
@@ -3493,7 +3551,7 @@ def locate_mechanic_cards(
         cx = x + w / 2.0 + ox_s
         cy = y + h / 2.0 + oy_s
         # 若粗轮廓因地面阴影拉大，先不过早按粗中心排除，交给 _extract_body_box 精确提取正文盒后再做 HUD 排除
-        if w <= full_ww * 0.42 and h <= full_wh * 0.55 and _hud_excluded(cx, cy, x + w + ox_s):
+        if w <= min(full_ww * 0.82, equiv_ww * 0.44) and h <= full_wh * 0.55 and _hud_excluded(cx, cy, x + w + ox_s):
             continue
         dark_coarse_boxes.append((x, y, x + w, y + h))
 
@@ -3586,7 +3644,11 @@ def locate_mechanic_cards(
         area_c = max(1, (cb_x2 - cb_x1) * (cb_y2 - cb_y1))
         dark_ratio_c = d_px / float(area_c)
         cb_w, cb_h = cb_x2 - cb_x1, cb_y2 - cb_y1
-        card_shape_bonus = 1200.0 if (full_ww * 0.10 <= cb_w <= full_ww * 0.42 and full_wh * 0.025 <= cb_h <= full_wh * 0.45) else 0.0
+        card_shape_bonus = (
+            1200.0
+            if (ui_ref_ww * 0.10 <= cb_w <= min(full_ww * 0.82, equiv_ww * 0.44) and full_wh * 0.025 <= cb_h <= full_wh * 0.45)
+            else 0.0
+        )
         # 桶 A 纯结构分：按暗底紧实度 + 亮边框 + 卡片几何比例排序，纯白卡(br_px==0)与蓝/黄卡完全平等竞争
         dark_score = (
             dark_ratio_c * 2400.0
@@ -4326,7 +4388,7 @@ _LEGAL_CURRENCY_GROUPS = (
     frozenset({"chaos", "scouring", "exalted", "vaal"}),
 )
 
-_PROPOSAL_TEMPLATE_KEYS = ("chaos", "scouring", "alchemy", "alteration", "wisdom")
+_PROPOSAL_TEMPLATE_KEYS = ("chaos", "scouring", "alchemy", "alteration", "transmutation", "wisdom")
 
 
 def validate_currency_combination(
@@ -4552,6 +4614,8 @@ def propose_card_rois_540p(
     else:
         small = image_bgr
     sh, sw = small.shape[:2]
+    ui_ref_sw = _ui_ref_width(sw, sh)
+    equiv_sw = _ui_equiv_16_9_width(sh)
     inv_sx = w / float(max(1, sw))
     inv_sy = h / float(max(1, sh))
     small_gray = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY)
@@ -4704,7 +4768,7 @@ def propose_card_rois_540p(
     h_lines_u8 = cv2.morphologyEx(
         h_edge_u8,
         cv2.MORPH_OPEN,
-        cv2.getStructuringElement(cv2.MORPH_RECT, (max(24, int(round(sw * 0.055))), 1)),
+        cv2.getStructuringElement(cv2.MORPH_RECT, (max(24, int(round(ui_ref_sw * 0.055))), 1)),
     )
     h_contours, _ = cv2.findContours(h_lines_u8, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
     slot_dark_u8 = np.uint8(max_ch_s <= 68) * 255
@@ -4722,7 +4786,7 @@ def propose_card_rois_540p(
     header_lines: list[tuple[int, int, int, int, float]] = []
     for hcnt in h_contours:
         hx, hy, hw_s, hh_s = cv2.boundingRect(hcnt)
-        if hw_s < sw * 0.075 or hw_s > sw * 0.46 or hh_s > max(12, int(sh * 0.035)):
+        if hw_s < ui_ref_sw * 0.075 or hw_s > min(sw * 0.82, equiv_sw * 0.46) or hh_s > max(12, int(sh * 0.035)):
             continue
         h_cx = hx + hw_s / 2.0
         header_lines.append((hx, hy, hw_s, hh_s, h_cx))
@@ -4799,11 +4863,11 @@ def propose_card_rois_540p(
             tk_s = cv2.getStructuringElement(cv2.MORPH_RECT, (max(15, sw // 42), max(9, sh // 45)))
             td_s = cv2.morphologyEx(chroma_on_dark_s, cv2.MORPH_CLOSE, tk_s)
             td_cnts, _ = cv2.findContours(td_s, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-            min_tw_s = max(14, int(sw * 0.025))
+            min_tw_s = max(14, int(ui_ref_sw * 0.025))
             min_th_s = max(4, int(sh * 0.009))
             for cnt in td_cnts:
                 cx_t, cy_t, bw_t, bh_t = cv2.boundingRect(cnt)
-                if bw_t < min_tw_s or bh_t < min_th_s or bw_t > sw * 0.45 or bh_t > sh * 0.45:
+                if bw_t < min_tw_s or bh_t < min_th_s or bw_t > min(sw * 0.82, equiv_sw * 0.45) or bh_t > sh * 0.45:
                     continue
                 # 要求文字簇本身坐落在高纯度纯黑正文底框内（排除蓝紫墙面光效邻接灰暗阴影）
                 if float(np.mean(max_ch_s[cy_t : cy_t + bh_t, cx_t : cx_t + bw_t] <= 26)) < 0.35:
@@ -4813,7 +4877,7 @@ def propose_card_rois_540p(
                 hdr_probe_y2 = min(sh, cy_t + max(8, int(round(sh * 0.02))))
                 hdr_probe_x1 = max(0, cx_t - max(12, bw_t // 4))
                 hdr_probe_x2 = min(sw, cx_t + bw_t + max(12, bw_t // 4))
-                if int(cv2.countNonZero(h_lines_u8[hdr_probe_y1:hdr_probe_y2, hdr_probe_x1:hdr_probe_x2])) < max(16, int(sw * 0.025)):
+                if int(cv2.countNonZero(h_lines_u8[hdr_probe_y1:hdr_probe_y2, hdr_probe_x1:hdr_probe_x2])) < max(16, int(ui_ref_sw * 0.025)):
                     continue
                 pad_x_s = max(48, int(round(bw_t * 0.38)), int(round(sw * 0.08)))
                 pad_top_s = max(44, int(round(sh * 0.10)))
@@ -4912,20 +4976,22 @@ def _compute_card_body_wide_dark_mask(
     sub_bgr: np.ndarray,
     full_w: int,
     *,
+    full_h: int | None = None,
     dark_threshold: int = 44,
 ) -> np.ndarray:
-    """提取卡片正文连续宽暗底掩膜：兼容亮地面半透明白卡(<=44)并水平桥接单行细字笔画，不误连离散地面碎石。"""
+    """提取卡片正文连续宽暗底掩膜：兼容亮地面半透明白卡(<=44)与亮透底庄园卡(<=64)并水平桥接单行细字笔画，不误连离散地面碎石。"""
     max_ch = np.max(sub_bgr, axis=2)
     dark_u8 = np.uint8(max_ch <= int(dark_threshold)) * 255
+    ui_ref_w = _ui_ref_width(full_w, full_h) if (full_h is not None and int(full_h) > 0) else int(full_w)
     # 小宽度水平闭运算桥接正文内部单行文字笔画断裂（如单行白卡「由神圣动物守卫」横穿 39px 矮正文盒），
     # 随后再做宽水平开运算，确保零碎暗岩/草丛不会连成假宽带。
-    bridge_w = max(15, int(round(full_w * 0.010)))
+    bridge_w = max(15, int(round(ui_ref_w * 0.010)))
     bridged = cv2.morphologyEx(
         dark_u8,
         cv2.MORPH_CLOSE,
         cv2.getStructuringElement(cv2.MORPH_RECT, (bridge_w, 1)),
     )
-    open_k = cv2.getStructuringElement(cv2.MORPH_RECT, (max(72, int(round(full_w * 0.055))), 1))
+    open_k = cv2.getStructuringElement(cv2.MORPH_RECT, (max(72, int(round(ui_ref_w * 0.055))), 1))
     return cv2.morphologyEx(bridged, cv2.MORPH_OPEN, open_k)
 
 
@@ -5019,6 +5085,7 @@ def _refine_card_above_tray_seed(
     *,
     roi_offset: tuple[int, int],
     full_frame_size: tuple[int, int],
+    allow_bright_fallback: bool = True,
 ) -> list[dict[str, Any]]:
     """以 540p 独立托盘/卡片种子向上反推精确卡片框（返回全部紧邻候选，严禁因位置落入 HUD 角丢弃候选）。"""
     if image_bgr is None or image_bgr.size == 0:
@@ -5026,12 +5093,14 @@ def _refine_card_above_tray_seed(
     ih, iw = image_bgr.shape[:2]
     ox, oy = int(roi_offset[0]), int(roi_offset[1])
     full_w, full_h = int(full_frame_size[0]), int(full_frame_size[1])
+    ui_ref_w = _ui_ref_width(full_w, full_h)
+    equiv_w = _ui_equiv_16_9_width(full_h)
     sx = int(seed_point[0]) - ox
     sy = int(seed_point[1]) - oy
     if not (0 <= sx < iw and 0 <= sy < ih):
         return []
 
-    half_w = max(220, int(round(full_w * 0.155)))
+    half_w = max(220, int(round(equiv_w * 0.17)))
     up_h = max(180, int(round(full_h * 0.34)))
     icon_est = max(20, int(round(full_h * 0.0355)))
     sub_x1 = max(0, sx - half_w)
@@ -5041,16 +5110,28 @@ def _refine_card_above_tray_seed(
     if sub_x2 - sub_x1 < 80 or sub_y2 - sub_y1 < 60:
         return []
     sub = image_bgr[sub_y1:sub_y2, sub_x1:sub_x2]
-    # 亚毫秒连续宽黑带早筛：卡片正文必然包含宽度 >= 0.055*W、连续多行的暗底矩形；
-    # 使用与 _card_foreground_mask 一致的 <=44 半透明暗底阈值 + 细字笔画桥接，避免单行普通白卡在亮沙地上被误拒触发慢扫！
-    min_seed_dark_px = max(320, int(round(full_w * 0.055 * full_h * 0.014)))
-    if int(np.count_nonzero(np.max(sub, axis=2) <= 44)) < min_seed_dark_px:
-        return []
-    wide_dark = _compute_card_body_wide_dark_mask(sub, full_w, dark_threshold=44)
-    if (
-        int(np.count_nonzero(np.any(wide_dark > 0, axis=1))) < max(10, int(round(full_h * 0.011)))
-        or int(cv2.countNonZero(wide_dark)) < min_seed_dark_px
-    ):
+    # 亚毫秒连续宽黑带早筛：第一档 <=44 常规暗底 0ms 零额外开销直接放行；
+    # 若第一档未过且为高置信通货种子，补一次 dark_threshold=64 宽暗带复检，放行亮透底庄园卡进入 locate_mechanic_cards。
+    min_seed_dark_px = max(320, int(round(ui_ref_w * 0.055 * full_h * 0.014)))
+    min_seed_dark_rows = max(10, int(round(full_h * 0.011)))
+    sub_max_ch = np.max(sub, axis=2)
+    passed_seed_dark = False
+    if int(np.count_nonzero(sub_max_ch <= 44)) >= min_seed_dark_px:
+        wide_dark = _compute_card_body_wide_dark_mask(sub, full_w, full_h=full_h, dark_threshold=44)
+        if (
+            int(np.count_nonzero(np.any(wide_dark > 0, axis=1))) >= min_seed_dark_rows
+            and int(cv2.countNonZero(wide_dark)) >= min_seed_dark_px
+        ):
+            passed_seed_dark = True
+    if not passed_seed_dark and allow_bright_fallback:
+        if int(np.count_nonzero(sub_max_ch <= 64)) >= min_seed_dark_px:
+            wide_dark_64 = _compute_card_body_wide_dark_mask(sub, full_w, full_h=full_h, dark_threshold=64)
+            if (
+                int(np.count_nonzero(np.any(wide_dark_64 > 0, axis=1))) >= min_seed_dark_rows
+                and int(cv2.countNonZero(wide_dark_64)) >= min_seed_dark_px
+            ):
+                passed_seed_dark = True
+    if not passed_seed_dark:
         return []
     def _filter_cards_for_seed(raw_cards: list[dict[str, Any]]) -> list[dict[str, Any]]:
         out: list[dict[str, Any]] = []
@@ -5160,11 +5241,12 @@ _NON_MECHANIC_TITLE_BLACKLIST_RE = re.compile(
 )
 
 _MECHANIC_TITLE_POSITIVE_RE = re.compile(
-    r"(?:保[险險]箱|[宝寶]箱|根[须鬚]|原始|[鲜鮮]活|荒野|灌木|[丛叢]|[种種]子|花园|花園|精髓|神[龛龕]|"
+    r"(?:保[险險]箱|[宝寶]箱|根[须鬚]|原始|[鲜鮮]活|活性|野性|荒野|灌木|[丛叢]|[种種]子|花园|花園|精髓|神[龛龕]|"
+    r"神[圣聖]植物|命能|花[苞蕾]|藤蔓|"
     r"强盗|强[盜盗]|藏[宝寶]|箱子|祭[坛壇]|异界|異界|[战戰]利品|遗物|遺物|圣[坛壇]|聖[壇坛]|"
     r"扭曲|植株|枯萎|凋零|[远遠]征|庄园|莊園|奥术|奧術|制图|製圖|珠宝|珠寶|命运|命運|"
     r"strongbox|chest|cache|coffer|vault|roots?|primal|vivid|wild|brambles?|harvest|plot|seed|pod|bulb|"
-    r"grain|maw|vine|crop|grove|essence|shrine|altar|relic|lockbox|arcanist|artisan|cartographer|diviner|"
+    r"grain|maw|vine|crop|grove|flora|essence|shrine|altar|relic|lockbox|arcanist|artisan|cartographer|diviner|"
     r"gemcutter|jeweller|ornate|armourer|blacksmith|remnant|runic|monolith)",
     re.IGNORECASE,
 )
@@ -5586,7 +5668,7 @@ def _verify_card_candidate_joint(
     side_min = float(hq.get("sideMin") or 0.0)
     top_edge = float(hq.get("topEdge") or 0.0)
     bot_edge = float(hq.get("botEdge") or 0.0)
-    if body_dark < 0.28 or border_ratio < 0.09:
+    if body_dark < 0.22 or border_ratio < 0.09:
         return "rejected", card
     if side_min < 0.04 and min(top_edge, bot_edge) < 0.45:
         return "rejected", card
@@ -6114,8 +6196,9 @@ def locate_unique_mechanic_card_full_client(
     propose_ms = float((proposal_res.get("metrics") or {}).get("proposeMs") or 0.0)
     t_ver = time.perf_counter()
 
-    min_card_dark_px = max(360, int(round(full_w * 0.075 * full_h * 0.016)))
-    dark_open_k = cv2.getStructuringElement(cv2.MORPH_RECT, (max(72, int(round(full_w * 0.055))), 1))
+    ui_ref_full_w = _ui_ref_width(full_w, full_h)
+    min_card_dark_px = max(360, int(round(ui_ref_full_w * 0.075 * full_h * 0.016)))
+    dark_open_k = cv2.getStructuringElement(cv2.MORPH_RECT, (max(72, int(round(ui_ref_full_w * 0.055))), 1))
     icon_est_full = int(hint_icon_size) if (hint_icon_size and int(hint_icon_size) >= 16) else max(20, int(round(full_h * 0.0355)))
     raw_located: list[dict[str, Any]] = []
     for prop in proposal_res.get("proposals") or []:
@@ -6162,13 +6245,18 @@ def locate_unique_mechanic_card_full_client(
             if seed_valid:
                 sub_cards.extend(
                     _refine_card_above_tray_seed(
-                        sub, seed_pt, roi_offset=(rx1, ry1), full_frame_size=(full_w, full_h)
+                        sub,
+                        seed_pt,
+                        roi_offset=(rx1, ry1),
+                        full_frame_size=(full_w, full_h),
+                        allow_bright_fallback=(prop.get("source") == "template_540p"),
                     )
                 )
             should_scan_roi = False
         else:
-            # 2. 对无种子 ROI 做亚毫秒连续宽黑带 + 长水平边框线早筛（兼容半透明白卡<=44与单行细字桥接，保留真卡片矩形并过滤零碎暗岩石）
-            sub_dark = np.max(sub, axis=2) <= 44
+            # 2. 对无种子 ROI 做亚毫秒连续宽黑带 + 长水平边框线早筛（常规 <=44 零额外开销放行；未过时补一次 <=64 亮透底兜底）
+            sub_max_ch = np.max(sub, axis=2)
+            excl_mask = np.ones(sub_max_ch.shape, dtype=bool)
             if raw_located:
                 for existing in raw_located:
                     ecr = existing["cardRegion"]
@@ -6177,38 +6265,45 @@ def locate_unique_mechanic_card_full_client(
                     ix1, iy1 = max(rx1, ex1), max(ry1, ey1)
                     ix2, iy2 = min(rx2, ex2), min(ry2, ey2)
                     if ix2 > ix1 and iy2 > iy1:
-                        sub_dark[max(0, iy1 - ry1) : min(sub.shape[0], iy2 - ry1), max(0, ix1 - rx1) : min(sub.shape[1], ix2 - rx1)] = False
-            if int(np.count_nonzero(sub_dark)) < min_card_dark_px:
-                should_scan_roi = False
-            else:
-                bridge_w = max(15, int(round(full_w * 0.010)))
-                bridged_dark = cv2.morphologyEx(
-                    sub_dark.view(np.uint8) * 255,
-                    cv2.MORPH_CLOSE,
-                    cv2.getStructuringElement(cv2.MORPH_RECT, (bridge_w, 1)),
-                )
+                        excl_mask[max(0, iy1 - ry1) : min(sub.shape[0], iy2 - ry1), max(0, ix1 - rx1) : min(sub.shape[1], ix2 - rx1)] = False
+            bridge_w = max(15, int(round(ui_ref_full_w * 0.010)))
+            bridge_k = cv2.getStructuringElement(cv2.MORPH_RECT, (bridge_w, 1))
+            min_wide_rows = max(10, int(round(full_h * 0.011)))
+            min_hl_px = max(72, int(round(ui_ref_full_w * 0.055)))
+            hl_below_cache: np.ndarray | None = None
+            hl_checked = False
+            hl_ok = False
+            should_scan_roi = False
+            for roi_dark_thr in (44, 64):
+                sub_dark = (sub_max_ch <= roi_dark_thr) & excl_mask
+                if int(np.count_nonzero(sub_dark)) < min_card_dark_px:
+                    continue
+                bridged_dark = cv2.morphologyEx(sub_dark.view(np.uint8) * 255, cv2.MORPH_CLOSE, bridge_k)
                 wide_dark = cv2.morphologyEx(bridged_dark, cv2.MORPH_OPEN, dark_open_k)
                 wide_rows = int(np.count_nonzero(np.any(wide_dark > 0, axis=1)))
-                should_scan_roi = wide_rows >= max(10, int(round(full_h * 0.011))) and int(np.count_nonzero(wide_dark)) >= min_card_dark_px
-                if should_scan_roi:
-                    # 要求该无种子 ROI 内同时具备卡片水平的顶/底边框梯度，且该水平边框紧贴在连续宽黑带正上方（排除纯黑岩石/冰柱噪声）
+                if wide_rows < min_wide_rows or int(np.count_nonzero(wide_dark)) < min_card_dark_px:
+                    continue
+                # 要求该无种子 ROI 内同时具备卡片水平的顶/底边框梯度，且该水平边框紧贴在连续宽黑带正上方（排除纯黑岩石/冰柱与亮地面噪声）
+                if not hl_checked:
+                    hl_checked = True
                     sub_gray = cv2.cvtColor(sub, cv2.COLOR_BGR2GRAY)
                     sub_gy = np.abs(cv2.Sobel(sub_gray, cv2.CV_16S, 0, 1, ksize=3))
                     hline_u8 = np.uint8(sub_gy >= 36) * 255
                     wide_hl = cv2.morphologyEx(hline_u8, cv2.MORPH_OPEN, dark_open_k)
-                    min_hl_px = max(72, int(round(full_w * 0.055)))
-                    if int(cv2.countNonZero(wide_hl)) < min_hl_px:
-                        should_scan_roi = False
-                    else:
-                        # 边框线下方 2..14px 内必须紧贴宽黑正文带
+                    if int(cv2.countNonZero(wide_hl)) >= min_hl_px:
                         hl_below = np.zeros_like(wide_hl)
                         if wide_hl.shape[0] > 4:
                             hl_below[3:, :] = cv2.dilate(
                                 wide_hl[:-3, :],
                                 cv2.getStructuringElement(cv2.MORPH_RECT, (1, 12)),
                             )
-                        if int(cv2.countNonZero(cv2.bitwise_and(hl_below, wide_dark))) < min_hl_px:
-                            should_scan_roi = False
+                        hl_below_cache = hl_below
+                        hl_ok = True
+                if not hl_ok or hl_below_cache is None:
+                    break
+                if int(cv2.countNonZero(cv2.bitwise_and(hl_below_cache, wide_dark))) >= min_hl_px:
+                    should_scan_roi = True
+                    break
         if should_scan_roi:
             sub_cards = locate_mechanic_cards(
                 sub,
@@ -6578,7 +6673,7 @@ def predict_and_verify_steady_card(
         return None
     refined_bot = bot_search_lo + best_bot_off
     above_bot_patch = max_ch[max(0, refined_bot - 16) : refined_bot, c_x1:c_x2]
-    if above_bot_patch.size == 0 or float(np.mean(above_bot_patch <= 52)) < 0.45:
+    if above_bot_patch.size == 0 or float(np.mean(above_bot_patch <= 64)) < 0.45:
         return None
 
     # 2. 向上多列核对标题底线 body_y1（跳过短卡内部分隔线：上方须符合单/双行标题边框，下方须暗底）
@@ -6602,7 +6697,7 @@ def predict_and_verify_steady_card(
     # 候选按从上到下排序，确保外部真实标题底线优先于正文内部分隔线（如守卫行下方细横线）
     for off in cand_rows:
         cand_y = y_scan_top + int(off)
-        below_dark = float(np.mean(max_ch[cand_y + 2 : min(refined_bot, cand_y + 20), c_x1:c_x2] <= 55))
+        below_dark = float(np.mean(max_ch[cand_y + 2 : min(refined_bot, cand_y + 20), c_x1:c_x2] <= 64))
         if below_dark < 0.48:
             continue
         # 若上方 2..20px 也是高占比纯黑正文底（说明是正文内部分隔线而非标题底边），严格跳过
@@ -6653,13 +6748,15 @@ def predict_and_verify_steady_card(
     if body_h_cur < min_body_h:
         return None
     col_gx_med = np.median(gx_abs[best_body_y1:refined_bot, :], axis=0)
-    # 统计正文内部自适应暗底分位（兼容暗青地图与普通亮地）
+    # 统计正文内部自适应暗底分位（兼容暗青地图、普通亮地与亮透底庄园卡）
     core_body_luma = max_ch[best_body_y1:refined_bot, c_x1:c_x2]
     core_p25 = float(np.percentile(core_body_luma, 25)) if core_body_luma.size else 18.0
-    adaptive_dark_thr = max(26, min(46, int(round(core_p25 + 14))))
+    adaptive_dark_thr = max(26, min(62, int(round(core_p25 + 14))))
     col_dark_cov = np.mean(max_ch[best_body_y1:refined_bot, :] <= adaptive_dark_thr, axis=0)
-    min_hw = max(64, int(round(full_w * 0.055)))
-    max_hw = min(sw_c // 2 - 2, max(220, int(round(full_w * 0.28))))
+    ui_ref_steady_w = _ui_ref_width(full_w, full_h)
+    equiv_steady_w = _ui_equiv_16_9_width(full_h)
+    min_hw = max(64, int(round(ui_ref_steady_w * 0.055)))
+    max_hw = min(sw_c // 2 - 2, max(220, int(round(equiv_steady_w * 0.28))))
 
     def _find_side_edge(direction: int) -> tuple[int | None, float]:
         best_x = None

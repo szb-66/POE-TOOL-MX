@@ -61,6 +61,7 @@ from poe_runtime_common import (  # noqa: E402
     window_title,
 )
 from map_mechanic_vision import (  # noqa: E402
+    _compute_solid_green_bar_mask,
     analyze_mechanic_frame,
     decide_next_action,
     detect_currency_icons_in_tray,
@@ -404,6 +405,7 @@ MECHANIC_STEP_PROTOCOL_VERSION = 1
 _WORKER_OCR_INIT_COUNT = 0
 
 DEFAULT_FRAME_TTL_MS = 1200.0
+FIRST_CLICK_FRAME_TTL_MS = 2200.0
 DEFAULT_PACER_INITIAL_BEAT_MS = 320.0
 DEFAULT_PACER_MIN_BEAT_MS = 220.0
 DEFAULT_PACER_MAX_BEAT_MS = 900.0
@@ -475,8 +477,9 @@ def _compute_body_repaint_thumb(patch_bgr: np.ndarray) -> np.ndarray | None:
     r = patch_bgr[:, :, 2].astype(np.int16)
     gray = cv2.cvtColor(patch_bgr, cv2.COLOR_BGR2GRAY)
 
-    # 屏蔽绿血条、紧邻青护盾条与真敌方低绿实心红血条
-    green_bar = (g >= 85) & ((g - r) >= 18) & ((g - b) >= 6)
+    # 屏蔽细长实心召唤物绿血条与真敌方低绿实心红血条（非血条绿字/庄园绿地透底不涂黑，正常参与重绘探针）
+    green_raw = (g >= 85) & ((g - r) >= 18) & ((g - b) >= 6)
+    green_bar = _compute_solid_green_bar_mask(green_raw)
     red_seed = (r >= 105) & ((r - g) >= 42) & ((r - b) >= 42) & ((g - b) <= 30) & ((g * 100) <= (r * 58))
     if np.any(red_seed):
         solid_red_bar = (
@@ -491,7 +494,7 @@ def _compute_body_repaint_thumb(patch_bgr: np.ndarray) -> np.ndarray | None:
         solid_red_bar = np.zeros_like(red_seed)
     bar_mask = green_bar | solid_red_bar
 
-    # 1. 全色域词缀通道：蓝紫(B-max(R,G))、鲜红(低绿红字)、金橙(min(R,G)-B 且 R>=G-15)
+    # 1. 全色域词缀通道：蓝紫(B-max(R,G))、鲜红(低绿红字)、金橙(min(R,G)-B 且 R>=G-15)、非血条绿字
     blue_ex = np.clip(b - np.maximum(r, g), 0, 255).astype(np.uint8)
     red_ex = np.where(red_seed & (~solid_red_bar), np.clip(r - np.maximum(g, b), 0, 255), 0).astype(np.uint8)
     gold_ex = np.where(
@@ -499,7 +502,8 @@ def _compute_body_repaint_thumb(patch_bgr: np.ndarray) -> np.ndarray | None:
         np.clip(np.minimum(r, g) - b, 0, 255),
         0,
     ).astype(np.uint8)
-    chroma = np.maximum(np.maximum(blue_ex, red_ex), gold_ex)
+    green_ex = np.where(green_raw & (~green_bar), np.clip(g - np.maximum(r, b), 0, 255), 0).astype(np.uint8)
+    chroma = np.maximum(np.maximum(blue_ex, red_ex), np.maximum(gold_ex, green_ex))
     chroma[bar_mask] = 0
 
     # 2. Top-Hat 亮白字通道（剥离透底闪电光晕，并过滤极细长水平/竖直线）
@@ -2816,7 +2820,7 @@ class MapMechanicRollerSession:
         stagnant_streak: int = 0,
         currency_key: str = "",
         frame_captured_at: float | None = None,
-        frame_ttl_ms: float = DEFAULT_FRAME_TTL_MS,
+        frame_ttl_ms: float | None = None,
         pre_press_verifier: Callable[[], tuple[bool, str, str]] | None = None,
         allowed_bounds: tuple[int, int, int, int] | None = None,
     ) -> tuple[bool, str | None, str | None]:
@@ -2836,8 +2840,13 @@ class MapMechanicRollerSession:
         )
         now = time.monotonic()
         cap_at = float(frame_captured_at) if frame_captured_at is not None else now
+        eff_ttl_ms = (
+            float(frame_ttl_ms)
+            if frame_ttl_ms is not None
+            else (FIRST_CLICK_FRAME_TTL_MS if self.operations == 0 else DEFAULT_FRAME_TTL_MS)
+        )
         # 严格保留原始采集帧硬截止 TTL（绝不按 now 取 max 续期陈旧帧！）
-        deadline = cap_at + max(0.05, float(frame_ttl_ms) / 1000.0)
+        deadline = cap_at + max(0.05, eff_ttl_ms / 1000.0)
         if not self.current_window_generation:
             ok_env, _b_env, env_code, env_msg = self._check_environment()
             if not ok_env:
@@ -5321,10 +5330,12 @@ class MapMechanicRollerSession:
                         break
 
                     # === 轻量高速刷新确认（去除了拖速的抖动二次复读与 6 秒 result_unknown 停机）===
-                    # 画面已刷新或词条/稀有度已变化 -> 立即放行进入下一击；
-                    # 仅在未检测到重绘且词条与点击前完全一致时，在轻量 RTT 窗口内短等一拍，超时则交由常规 stagnant_streak 计数。
+                    # 仅词条/稀有度实际变化才立即放行（0ms 额外等待）；
+                    # 若词条与点击前完全一致（same_as_clicked），绝不因重绘探针假唤醒短路 RTT 保护或清零 stagnant_streak，
+                    # 连续同文/卡顿时 RTT 保护从 260ms 温和退避至 420ms，防止回包未到即抢点过洗。
                     cur_text_key = _normalized_affix_text_key(obs)
                     is_post_match_preview = bool(decision.get("postMatchAction"))
+                    same_as_clicked_after_roll = False
                     if (
                         self.operations > 0
                         and not is_post_match_preview
@@ -5333,16 +5344,21 @@ class MapMechanicRollerSession:
                         same_as_clicked = bool(cur_text_key and last_clicked_text_key and cur_text_key == last_clicked_text_key)
                         if (
                             same_as_clicked
-                            and not self._last_wait_detected_repaint
                             and self.in_flight_rtt_guard_ms > 0
                             and "_interruptible_sleep" not in self.__dict__
                             and last_clicked_currency
                             in ("chaos", "alteration", "scouring", "alchemy", "transmutation", "augmentation", "wisdom")
                         ):
+                            base_rtt_ms = float(self.in_flight_rtt_guard_ms)
+                            effective_rtt_guard_ms = (
+                                min(420.0, base_rtt_ms + min(2, max(0, stagnant_streak)) * 80.0)
+                                if base_rtt_ms < 420.0
+                                else base_rtt_ms
+                            )
                             elapsed_since_click_ms = (time.monotonic() - last_click_monotonic) * 1000.0
-                            if elapsed_since_click_ms < float(self.in_flight_rtt_guard_ms):
+                            if elapsed_since_click_ms < effective_rtt_guard_ms:
                                 self._prefetched_roi_frame = None
-                                remain_sec = (float(self.in_flight_rtt_guard_ms) - elapsed_since_click_ms) / 1000.0
+                                remain_sec = (effective_rtt_guard_ms - elapsed_since_click_ms) / 1000.0
                                 slept_ok, s_code, s_msg = self._interruptible_sleep(
                                     min(0.030, max(0.012, remain_sec))
                                 )
@@ -5352,7 +5368,8 @@ class MapMechanicRollerSession:
                                 continue
                         self.confirm_state = CONFIRM_STATE_CONFIRMED
                         pending_jitter_key = None
-                        if not same_as_clicked or self._last_wait_detected_repaint:
+                        same_as_clicked_after_roll = same_as_clicked
+                        if not same_as_clicked:
                             stagnant_streak = 0
                             strategy_key = str(self.preset.get("strategy") or "chaos").strip().lower()
                             if strategy_key == "scour_alch":
@@ -5362,7 +5379,7 @@ class MapMechanicRollerSession:
                                 self.completed_rounds += 1
 
                     sig = _observation_signature(obs, frame, roi_offset=roi_offset)
-                    if self.operations > 0 and sig == last_signature:
+                    if self.operations > 0 and (sig == last_signature or same_as_clicked_after_roll):
                         stagnant_streak += 1
                         if stagnant_streak >= self.max_stagnant_rounds:
                             stop_code = "stagnant"
@@ -5702,6 +5719,7 @@ class MapMechanicRollerSession:
                             ty_a1 + int(tray_reg_now["height"]) + 24,
                         )
 
+                    click_frame_ttl_ms = FIRST_CLICK_FRAME_TTL_MS if self.operations == 0 else DEFAULT_FRAME_TTL_MS
                     clicked_ok, click_code, click_msg = self._execute_currency_click(
                         click_abs_x,
                         click_abs_y,
@@ -5710,6 +5728,7 @@ class MapMechanicRollerSession:
                         stagnant_streak=stagnant_streak,
                         currency_key=target_currency_key,
                         frame_captured_at=frame_captured_at,
+                        frame_ttl_ms=click_frame_ttl_ms,
                         pre_press_verifier=_pre_press_recheck,
                         allowed_bounds=allowed_slot_box,
                     )
