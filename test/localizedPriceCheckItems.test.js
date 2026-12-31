@@ -2293,12 +2293,25 @@ test('古灵手套怒火基底与在场条件前缀在国际服简繁、国服�
   )
   assert.ok(unsignedRes.unresolvedModifierLines?.length === 1)
 
-  // 6. 国服官方目录同样精确消歧为现行怒火基底与在场条件词缀
+  // 6. 国服官方目录同样精确消歧为现行怒火基底与在场条件词缀，同时保留完整候选集以维持目录回放契约
   const cnCatalog = JSON.parse(readFileSync(new URL('../electron/modules/priceCheck/catalog.json', import.meta.url), 'utf8'))
-  assert.equal(resolveCatalogStat(cnCatalog, '攻击击中时获得 1 点怒火', 'implicit').match?.id, 'implicit.stat_2676601655')
-  assert.deepEqual(resolveCatalogStat(cnCatalog, '攻击击中时获得 1 点怒火', 'implicit').match?.values, [1])
-  assert.equal(resolveCatalogStat(cnCatalog, '有一个传奇怪物出现在你面前：攻击击中时获得 1 点怒火', 'implicit').match?.id, 'implicit.stat_2206516141')
-  assert.equal(resolveCatalogStat(cnCatalog, '有一个异界图鉴最终首领出现在你面前：攻击击中时获得 1 点怒火', 'implicit').match?.id, 'implicit.stat_3344624374')
+  const cnBaseRage = resolveCatalogStat(cnCatalog, '攻击击中时获得 1 点怒火', 'implicit')
+  assert.equal(cnBaseRage.match?.id, 'implicit.stat_2676601655')
+  assert.deepEqual(cnBaseRage.match?.values, [1])
+  assert.equal(cnBaseRage.reason, null)
+  assert.deepEqual(cnBaseRage.candidates.map((item) => item.id).sort(), ['implicit.stat_2676601655', 'implicit.stat_2802161115'])
+
+  const cnUniqueRage = resolveCatalogStat(cnCatalog, '有一个传奇怪物出现在你面前：攻击击中时获得 1 点怒火', 'implicit')
+  assert.equal(cnUniqueRage.match?.id, 'implicit.stat_2206516141')
+  assert.deepEqual(cnUniqueRage.match?.values, [1])
+  assert.equal(cnUniqueRage.reason, null)
+  assert.deepEqual(cnUniqueRage.candidates.map((item) => item.id).sort(), ['implicit.stat_2206516141', 'implicit.stat_996960575'])
+
+  const cnBossRage = resolveCatalogStat(cnCatalog, '有一个异界图鉴最终首领出现在你面前：攻击击中时获得 1 点怒火', 'implicit')
+  assert.equal(cnBossRage.match?.id, 'implicit.stat_3344624374')
+  assert.deepEqual(cnBossRage.match?.values, [1])
+  assert.equal(cnBossRage.reason, null)
+  assert.deepEqual(cnBossRage.candidates.map((item) => item.id).sort(), ['implicit.stat_1774362541', 'implicit.stat_3344624374'])
 
   // 7. 云端 analysisRules VM 沙箱端到端验真
   const { code } = await bundleAnalysisEngine()

@@ -1361,17 +1361,17 @@ export function resolveCatalogStat(catalog, text, type = 'explicit', context = {
       resolved = primaryExact
     }
   }
-  if (resolved.length > 1) {
+  let match = resolved.length === 1 ? resolved[0] : null
+  if (!match && resolved.length > 1) {
     const resolvedIds = new Set(resolved.map((candidate) => candidate.id))
     const currentOnly = resolved.filter((candidate) => {
       const replacement = SUPERSEDED_LEGACY_CATALOG_STAT_PAIRS.get(candidate.id)
       return !(replacement && resolvedIds.has(replacement))
     })
-    if (currentOnly.length > 0 && currentOnly.length < resolved.length) {
-      resolved = currentOnly
+    if (currentOnly.length === 1) {
+      match = currentOnly[0]
     }
   }
-  let match = resolved.length === 1 ? resolved[0] : null
   if (!match && resolved.length > 1) {
     const equivalenceIndex = buildEquivalenceIndex(catalog)
     const groups = resolved.map((candidate) => equivalenceIndex.get(
