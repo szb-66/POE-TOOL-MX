@@ -240,6 +240,14 @@
       "changelog.kind.fixed": "修复",
       "changelog.kind.hardened": "加固",
 
+      "changelog.v2132.summary": "国际服汉化报错轻量引导、玩法洗词亮透底与宽屏适配、软件内更新日志改版、自动洗图/PoB 稳定性增强及多处国际服词缀解析修复",
+      "changelog.v2132.i1": "国际服自带汉化轻量提示：国际服使用第三方汉化遇到词缀解析报错时，在报错下方提供轻量提示与一键跳转「游戏汉化」入口。",
+      "changelog.v2132.i2": "玩法洗词识别与防过洗：优化亮透底庄园卡片自适应识别，精准过滤召唤物绿血条并保留绿色词缀文字，按屏幕高度适配 21:9 带鱼屏与 16:10 窗口画面，加固高延迟防过洗与首击超时容错，并在提示中补充画面修改对识别准确率的影响说明。",
+      "changelog.v2132.i3": "软件内更新内容展示：更新弹窗与设置页发布说明改为简洁明了的标签列表形式，与官网版本历程保持一致（官网同步精简为仅保留最近 10 条，更多记录可前往 GitHub 查看）。",
+      "changelog.v2132.i4": "自动洗图与 PoB 启动器稳定性：洗图通货点击增加瞬态短重试并修复手动停止收尾误报；PoB 运行状态检测升级为多级回退方案，减少系统进程查询受限时的误报错并细化网络异常提示。",
+      "changelog.v2132.i5": "国际服词缀与地图解析：修复繁体五军徽印、地图碎片舆图定位说明句、永恒珠宝种子/征服者词缀、3.30 魔法分级地图底材消歧，以及繁体地图耐力球词缀冲突。",
+      "changelog.v2132.i6": "其他细节问题：修复做装数据在线更新遇复合药剂空词缀页报错、账号网页登录跳转中止偶发误报错，以及独狼/无本区汇率隔离赛季参与后台查价领单的问题。",
+
       "changelog.v2131.summary": "国际服 /atlaspassives 同步与腐化命运卡优选、PoB 链接兼容、洗图/洗词稳健性增强与多处国际服查价修复",
       "changelog.v2131.i1": "3.30 挑战攻略「刷新异界天赋明细」支持国际服繁体与英文客户端日志解析；腐化命运卡比价优先推荐高供给常见卡并自动跳过无货冷门卡，同步修复中途取消误报无货与旧参考价覆盖无货状态的问题。",
       "changelog.v2131.i2": "PoB 构筑顾问补齐 poe.ninja 角色页与短链兼容，自动识别《流放之路 2》链接与构筑码并给出明确提示，改善分享页失效或受限时的错误说明。",
@@ -297,12 +305,6 @@
       "changelog.v280.i2": "一键入库新增视觉判空模式并支持 3.30「内脏」2×2 占位；首页新增词缀与画面修改兼容性只读检测；支持国际服新版本兼容探测、首次启动区服确认与热键一键切换安全键。",
       "changelog.v280.i3": "游戏进程与 Client.txt 探测迁入轻量常驻 Win32 探针并移除浮窗全局鼠标钩子，彻底消除长时间运行卡顿；细分 14 类查价异常引导、地图 18 条跨阶词缀双档展示、仓库 OCR 提速与 PoB 永恒珠宝预解压 LUT 加速。",
       "changelog.v280.i4": "修复 PoB 永恒珠宝抄作业重算偏差与 27 个转化基石黑名单、国际服同名底材多维消歧、价格补丁比较符尾缀（如 =<1C）、玩法洗词透底漏检、刷图记录原子落盘及做装规划器多项边界问题。",
-
-      "changelog.v270.summary": "PoB 在线云端计算与 3.30 佣兵 BD、国际服官网版内置汉化、极速查价浮窗与高权限热键加固",
-      "changelog.v270.i1": "PoB 构筑顾问新增在线云端计算模式（无需安装本机 PoB），全链路适配 3.30 佣兵主力输出 BD，并接入构筑健康评分、换装风险提示与市集排序免重扫。",
-      "changelog.v270.i2": "正式支持国际服官网独立版内置汉化与一键还原，目录支持官网版 / Steam 版切换与独立记忆（市集翻译暂仅支持 Steam 版）。",
-      "changelog.v270.i3": "悬停查价重构为按键即刻弹窗并支持随时切查，新增挂单词缀悬停预览、传奇奇术之尘估算与一键进藏身处，接入国服价格库快照并优化高价改造词缀三列排序。",
-      "changelog.v270.i4": "接入高权限原生热键桥接、急停直连与一键入库后台预热；补齐 3.30 地图「仅限稀有」等详细词缀头解析并修复做装续做通货回滚；优化玩法洗词 4K 悬浮体验与实用工具站 QQ 群入口。",
 
       "faq.kicker": "FAQ",
       "faq.title": "常见问题",
@@ -528,6 +530,14 @@
       "changelog.kind.fixed": "Fixed",
       "changelog.kind.hardened": "Hardened",
 
+      "changelog.v2132.summary": "Global built-in localization hint, bright Harvest & ultrawide Mechanic Rolling upgrades, streamlined in-app release notes, Map Rolling/PoB launcher stability, and Global affix/map parsing fixes",
+      "changelog.v2132.i1": "Global built-in localization hint: displays a lightweight notice with a one-click jump to the Game Localization page when third-party Global patches hit modifier parse errors.",
+      "changelog.v2132.i2": "Mechanic Rolling vision & anti-overroll: improved adaptive detection for bright transparent Harvest cards, filtered minion green health bars while preserving green modifier text, adapted card widths by screen height for 21:9 ultrawide and 16:10 windows, hardened high-latency anti-overroll and first-click timeout tolerance, and documented graphics-mod impact on accuracy.",
+      "changelog.v2132.i3": "In-app release notes display: redesigned the update dialog and Settings release notes into clean tagged lists aligned with the website changelog (website now keeps the latest 10 releases with older history on GitHub).",
+      "changelog.v2132.i4": "Map Rolling & PoB launcher stability: added transient short retries for currency clicks and fixed false errors on manual stop teardown; upgraded PoB running-state detection to a multi-tier fallback to reduce restricted process-query errors and clarify network failure hints.",
+      "changelog.v2132.i5": "Global affix & map parsing: fixed Traditional Chinese Legion Timeless Emblems, Atlas pinpoint usage lines on map fragments, Timeless Jewel seed/conqueror mods, 3.30 magic tiered map base disambiguation, and Traditional Chinese Endurance Charge map-mod collisions.",
+      "changelog.v2132.i6": "Other fixes: resolved online crafting data update failures on empty Hybrid Flask modifier pages, intermittent false errors when aborting web login redirects, and SSF or rate-isolated leagues joining background crowd-pricing tasks.",
+
       "changelog.v2131.summary": "Global /atlaspassives sync & corrupted div-card ranking, PoB link compatibility, map/mechanic rolling stability, and Global Price Check fixes",
       "changelog.v2131.i1": "Added Traditional Chinese and English client log parsing for /atlaspassives in the 3.30 Challenge Guide; prioritized high-supply common corrupted divination cards while skipping zero-listing cards, and fixed false all-empty banners on cancel or stale reference prices overriding out-of-stock results.",
       "changelog.v2131.i2": "Expanded poe.ninja character page and short-link support in PoB Advisor, added clear detection for Path of Exile 2 links and build codes, and improved messages when external share links fail or are blocked.",
@@ -585,12 +595,6 @@
       "changelog.v280.i2": "Added visual empty-slot detection to Inventory Dumping with 3.30 2×2 organ item footprint support; added read-only mod/visual patch compatibility checks on the home page, Global patch probing, first-run realm confirmation, and one-click safe hotkey switching.",
       "changelog.v280.i3": "Migrated game process and Client.txt monitoring to a lightweight resident Win32 probe and removed the global overlay mouse hook to eliminate long-session stutter; split 14 price-check error guides, added dual-tier display for 18 cross-tier map mods, accelerated Stash OCR, and pre-decompressed PoB Timeless Jewel LUTs.",
       "changelog.v280.i4": "Fixed PoB Timeless Jewel recalculation drift and 27 keystone conversion blacklist entries, Global same-name base disambiguation, price-patch comparator suffixes (e.g. =<1C), transparent mechanic-rolling misses, atomic map-log writes, and Crafting Planner edge cases.",
-
-      "changelog.v270.summary": "Cloud PoB calculation & 3.30 Mercenary builds, standalone Global client localization, instant Price Check popup, and elevated hotkey bridge",
-      "changelog.v270.i1": "Added online cloud calculation mode to the PoB Build Advisor (no local PoB required) with full 3.30 Mercenary DPS build support, build health scores, swap risk alerts, and trade re-sorting without re-scanning.",
-      "changelog.v270.i2": "Added built-in Chinese localization and one-click restore for the standalone Global client with separate Steam and standalone directory memory (in-game trade translation remains Steam-only).",
-      "changelog.v270.i3": "Rebuilt Hover Price Check for instant hotkey popups and rapid item switching, adding hover affix previews on listings, Unique Thaumaturgic Dust estimates, one-click hideout teleport, CN price snapshots, and 3-column Alteration mod sorting.",
-      "changelog.v270.i4": "Added an elevated native hotkey bridge, direct emergency-stop wiring, and background warm-up for Inventory Dumping; added 3.30 Rare-only map mod header parsing, crafting resume currency rollback fixes, 4K mechanic-rolling overlay polish, and community links.",
 
       "faq.kicker": "FAQ",
       "faq.title": "Frequently Asked Questions",
