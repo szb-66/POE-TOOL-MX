@@ -2483,12 +2483,22 @@ def select_currency_stash_tab(mode):
             print(f"[仓库页识别诊断] {response['diagnostic']}", file=sys.stderr, flush=True)
         is_running = False
         release_all_keys()
-        print("EVENT " + json.dumps({
+        failure_code = str(response.get("code") or "selection-failed")
+        event_payload = {
             "event": "stash-tab-selection-failed", "mode": mode,
             "craftingKind": globals().get("crafting_kind", "general"),
             "termination": "abnormal",
-            "code": response.get("code", "selection-failed"), "reason": fatal_error_reason
-        }, ensure_ascii=False), flush=True)
+            "code": failure_code, "failureCode": failure_code, "reason": fatal_error_reason
+        }
+        if failure_code in (
+            "target-not-found",
+            "target-name-empty",
+            "target-not-unique",
+            "display-environment-changed",
+            "dpi-environment-changed",
+        ):
+            event_payload["configurationIssueId"] = "stash-tab.currency"
+        print("EVENT " + json.dumps(event_payload, ensure_ascii=False), flush=True)
         print(f"[停止] {fatal_error_reason}")
         play_error_sound()
         return False
@@ -2671,6 +2681,39 @@ def preflight_required_currencies():
                 before_text,
                 allow_unchanged_text=True
             )
+            if clipboard_text is False and is_running:
+                time.sleep(0.06)
+                if is_running:
+                    try:
+                        retry_moved = move_mouse(int(pos["x"]), int(pos["y"]), force_hover=True)
+                    except TypeError:
+                        retry_moved = move_mouse(int(pos["x"]), int(pos["y"]))
+                    if retry_moved and is_running:
+                        try:
+                            sequence_before = GetClipboardSequenceNumber()
+                        except Exception:
+                            return fail_currency_preflight(
+                                currency,
+                                f"无法读取{expected}复制前的剪贴板序列号，已停止制作",
+                                failure_code="CLIPBOARD_UNAVAILABLE"
+                            )
+                        try:
+                            before_text = str(pyperclip.paste() or "")
+                        except Exception:
+                            before_text = ""
+                        _prev_min_timeout = globals().get("_clipboard_copy_min_timeout_seconds")
+                        _prev_had_retry = globals().get("_clipboard_copy_had_retry", False)
+                        globals()["_clipboard_copy_min_timeout_seconds"] = 0.24
+                        globals()["_clipboard_copy_had_retry"] = True
+                        try:
+                            clipboard_text = send_copy_command(
+                                sequence_before,
+                                before_text,
+                                allow_unchanged_text=True
+                            )
+                        finally:
+                            globals()["_clipboard_copy_min_timeout_seconds"] = _prev_min_timeout
+                            globals()["_clipboard_copy_had_retry"] = _prev_had_retry
         if not is_running:
             return False
         if not clipboard_text:
@@ -2867,59 +2910,69 @@ def move_mouse(x, y, force_hover=False):
         if abs(x) > 10000 or abs(y) > 10000:
             print(f"[警告] 坐标值异常大: ({x}, {y})，可能配置错误")
 
-        # 执行移动（优先使用Windows API）
-        if use_windows_api:
-            current_pos = get_cursor_pos_windows_api()
-            in_target_vicinity = bool(current_pos and abs(current_pos[0] - x) <= 2 and abs(current_pos[1] - y) <= 2)
-            if not force_hover and in_target_vicinity:
-                return True
-            if force_hover and in_target_vicinity:
-                # 光标已在目标格原位时，零位移 SetCursorPos/nudge 可能被 PoE 忽略；
-                # 在格内先微移 2px 再回中心，保证产生真实非零像素位移以重新触发 UI 悬停命中。
-                jiggle_x = x - 2 if x >= 2 else x + 2
-                if set_cursor_pos_windows_api(jiggle_x, y):
+        def _perform_move(apply_force_hover):
+            # 执行移动（优先使用Windows API）
+            if use_windows_api:
+                current_pos = get_cursor_pos_windows_api()
+                in_target_vicinity = bool(current_pos and abs(current_pos[0] - x) <= 2 and abs(current_pos[1] - y) <= 2)
+                if not apply_force_hover and in_target_vicinity:
+                    return True
+                if apply_force_hover and in_target_vicinity:
+                    # 光标已在目标格原位时，零位移 SetCursorPos/nudge 可能被 PoE 忽略；
+                    # 在格内先微移 2px 再回中心，保证产生真实非零像素位移以重新触发 UI 悬停命中。
+                    jiggle_x = x - 2 if x >= 2 else x + 2
+                    if set_cursor_pos_windows_api(jiggle_x, y):
+                        nudge_fn = globals().get("nudge_mouse_hover")
+                        if callable(nudge_fn):
+                            try:
+                                nudge_fn(jiggle_x, y)
+                            except Exception:
+                                pass
+                        time.sleep(0.012)
+                success = set_cursor_pos_windows_api(x, y)
+                if success:
                     nudge_fn = globals().get("nudge_mouse_hover")
                     if callable(nudge_fn):
                         try:
-                            nudge_fn(jiggle_x, y)
+                            nudge_fn(x, y)
                         except Exception:
                             pass
-                    time.sleep(0.012)
-            success = set_cursor_pos_windows_api(x, y)
-            if success:
-                nudge_fn = globals().get("nudge_mouse_hover")
-                if callable(nudge_fn):
-                    try:
-                        nudge_fn(x, y)
-                    except Exception:
-                        pass
+                else:
+                    mouse_controller.position = (int(x / dpi_scale_factor), int(y / dpi_scale_factor))
             else:
                 mouse_controller.position = (int(x / dpi_scale_factor), int(y / dpi_scale_factor))
-        else:
-            mouse_controller.position = (int(x / dpi_scale_factor), int(y / dpi_scale_factor))
 
-        adaptive_ctrl = globals().get("_adaptive_hover_controller")
-        hover_wait = adaptive_ctrl.move_delay_seconds() if adaptive_ctrl is not None else mouse_move_delay
-        time.sleep(hover_wait)
+            adaptive_ctrl = globals().get("_adaptive_hover_controller")
+            hover_wait = adaptive_ctrl.move_delay_seconds() if adaptive_ctrl is not None else mouse_move_delay
+            time.sleep(hover_wait)
 
-        # 验证鼠标位置（使用Windows API和pynput对比）
-        if use_windows_api:
-            actual_pos_win = get_cursor_pos_windows_api()
-            if actual_pos_win:
-                actual_pos = actual_pos_win
+            # 验证鼠标位置（使用Windows API和pynput对比）
+            if use_windows_api:
+                actual_pos_win = get_cursor_pos_windows_api()
+                if actual_pos_win:
+                    actual_pos = actual_pos_win
+                    dx = abs(actual_pos[0] - x)
+                    dy = abs(actual_pos[1] - y)
+                    if dx > 5 or dy > 5:
+                        return False
+            else:
+                actual_pos_raw = mouse_controller.position
+                actual_pos = (int(actual_pos_raw[0] * dpi_scale_factor), int(actual_pos_raw[1] * dpi_scale_factor))
                 dx = abs(actual_pos[0] - x)
                 dy = abs(actual_pos[1] - y)
-                if dx > 5 or dy > 5:
+                if dx > 10 or dy > 10:
                     return False
-        else:
-            actual_pos_raw = mouse_controller.position
-            actual_pos = (int(actual_pos_raw[0] * dpi_scale_factor), int(actual_pos_raw[1] * dpi_scale_factor))
-            dx = abs(actual_pos[0] - x)
-            dy = abs(actual_pos[1] - y)
-            if dx > 10 or dy > 10:
-                return False
 
-        return True
+            return True
+
+        if _perform_move(force_hover):
+            return True
+        if not is_running or not require_game_foreground():
+            return False
+        time.sleep(0.02)
+        if not is_running or not require_game_foreground():
+            return False
+        return _perform_move(True)
     except Exception as e:
         print(f"[警告] 移动鼠标出错: {e}")
         return False

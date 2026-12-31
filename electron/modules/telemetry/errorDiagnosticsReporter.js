@@ -170,7 +170,7 @@ export function deepContainsStrictPrivacy(node) {
 export function normalizeErrorCode(rawCode, fallback = 'RUNTIME_ERROR') {
   const raw = String(rawCode ?? '').trim().toUpperCase()
   if (!raw) return fallback
-  const cleaned = raw.replace(/[^A-Z0-9_.-]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 64)
+  const cleaned = raw.replace(/[^A-Z0-9_.]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 64)
   if (!cleaned || !ERROR_CODE_RE.test(cleaned)) return fallback
   return cleaned
 }
@@ -254,6 +254,7 @@ export function shouldIgnoreRuntimeError({ error = null, errorCode = '', message
     if (result.telemetryReported === true) return true
     if (result.cancelled === true || result.canceled === true) return true
     if (result.configurationRequired === true) return true
+    if (typeof result.configurationIssueId === 'string' && result.configurationIssueId.trim()) return true
     if (result.busy === true) return true
   }
   const code = normalizeErrorCode(errorCode || error?.code || '', '')
@@ -319,7 +320,7 @@ export function installIpcErrorDiagnostics(ipcMain, getReporter) {
       if (!value || typeof value !== 'object') return
       if (value.success !== false && value.ok !== false) return
       const errObj = value.error && typeof value.error === 'object' ? value.error : null
-      const code = errObj?.code || value.errorCode || value.code || ''
+      const code = errObj?.code || value.errorCode || value.code || value.failureCode || ''
       const message = errObj?.message || (typeof value.error === 'string' ? value.error : '') || value.message || ''
       if (!message) return
       reportFailure({ errorCode: code || 'IPC_FAILED', message, result: value })

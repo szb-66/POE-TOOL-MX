@@ -282,7 +282,7 @@ CLIPBOARD_TEXT_UNCHANGED = "__CLIPBOARD_TEXT_UNCHANGED__"
 is_running = True
 fatal_error_reason = None
 calls = []
-outcomes = ["unchanged", "unchanged", "unchanged"]
+outcomes = ["unchanged", "unchanged", "unchanged", "unchanged"]
 def read_and_parse(_x, _y, allow_unchanged_text=False, **_kwargs):
     calls.append(bool(allow_unchanged_text))
     return outcomes.pop(0)
@@ -293,7 +293,7 @@ result = read_current_rolling_target(1, 2)
 print(json.dumps({"result": result, "calls": calls}, ensure_ascii=False))
 `)
   assert.deepEqual(result.result, { unchanged: true })
-  assert.deepEqual(result.calls, [false, false, false])
+  assert.deepEqual(result.calls, [false, false, false, false])
 })
 
 test('地图模板读取在未变化后重试拒收同文本直至取得新文本', () => {
@@ -1062,7 +1062,7 @@ for (const [targetKind, category] of [['atlas', '地图'], ['chart', '海图']])
     assert.equal(outcome.result.status, 'completed-qualified')
   })
 
-  test(`点金模式在${category}三次解析均失败后停留当前格且不重复使用通货`, () => {
+  test(`点金模式在${category}四次解析均失败后停留当前格且不重复使用通货`, () => {
     const outcome = runSingleTarget({
       method: 'alchemy',
       targetKind,
@@ -1070,11 +1070,12 @@ for (const [targetKind, category] of [['atlas', '地图'], ['chart', '海图']])
       parsedResults: [
         { error: '等待超时' },
         { error: '等待超时' },
+        { error: '等待超时' },
         { error: '等待超时' }
       ]
     })
     assert.deepEqual(outcome.currencies, ['alchemy'])
-    assert.equal(outcome.copies.length, 3)
+    assert.equal(outcome.copies.length, 4)
     assert.equal(outcome.result.status, 'failed')
     assert.match(outcome.result.reason, /等待超时/)
   })
@@ -3235,4 +3236,252 @@ print(json.dumps({
   assert.equal(result.map_glitch_anomalies, 1, '洗图单次抖动恢复不得重复叠加 record_anomaly')
   assert.deepEqual(result.map_glitch_phys, [25, 24, 24, 20], '洗图单次抖动应停在 L1 而非跳入 L2')
   assert.ok(result.map_settle_after_ms > result.map_settle_before_ms)
+})
+
+test('Item 733 回归：洗图 4 级自适应读取恢复闭环、move_mouse 瞬态纠偏重试、必选通货预检补读与仓库页可纠偏配置标注', () => {
+  const result = runPython(`
+import io
+import json
+from contextlib import redirect_stdout
+import map_rolling_template as map_mod
+import crafting_template as craft_mod
+
+# 1. 洗图 4 级自适应读取恢复闭环：前 3 次失败后第 4 次（260ms 退避 + 600ms 超时）兜底恢复；
+#    且 clipboard-locked 时绝不误触发右键脱困
+def run_map_4stage(scenario):
+    map_mod.is_running = True
+    map_mod.fatal_error_reason = None
+    map_mod.map_config = {"targetKind": "atlas", "method": "chaos"}
+    map_mod.use_windows_api = True
+    map_mod._adaptive_hover_controller = None
+    map_mod.mouse_move_delay = 0.0
+    map_mod._last_clipboard_failure_info = {}
+    sleeps = []
+    timeouts = []
+    right_clicks = []
+    attempts_seen = {"n": 0}
+    orig_sleep = map_mod.time.sleep
+    orig_read_parse = map_mod.read_and_parse
+    orig_wait_parse = map_mod.wait_for_parse_result
+    orig_clear = map_mod.clear_stuck_currency_cursor
+    orig_detect = map_mod.detect_depleted_currency
+    try:
+        map_mod.time.sleep = lambda s: sleeps.append(round(float(s), 4))
+        def fake_read_parse(_x, _y, allow_unchanged_text=False, verify_freshness=None, force_hover=False):
+            attempts_seen["n"] += 1
+            timeouts.append(map_mod.__dict__.get("_clipboard_copy_min_timeout_seconds"))
+            if scenario == "recover_on_4th":
+                if attempts_seen["n"] < 4:
+                    map_mod._last_clipboard_failure_info = {"reason": "sequence-unchanged"}
+                    return False
+                return 404
+            if scenario == "clipboard_locked_no_right_click":
+                map_mod._last_clipboard_failure_info = {"reason": "clipboard-locked"}
+                return False
+            return False
+        map_mod.read_and_parse = fake_read_parse
+        map_mod.wait_for_parse_result = lambda _req_id=None: {"category": "异界地图", "rarity": "稀有", "name": "第四轮恢复图", "itemTier": 16}
+        map_mod.clear_stuck_currency_cursor = lambda x, y: (right_clicks.append((x, y)), True)[1]
+        map_mod.detect_depleted_currency = lambda *_a, **_kw: None
+        out = map_mod.read_current_rolling_target(500, 600, currencies_to_verify=("chaos",))
+        return {
+            "out": out,
+            "attempts": attempts_seen["n"],
+            "sleeps": sleeps,
+            "timeouts": timeouts,
+            "right_clicks": right_clicks,
+        }
+    finally:
+        map_mod.time.sleep = orig_sleep
+        map_mod.read_and_parse = orig_read_parse
+        map_mod.wait_for_parse_result = orig_wait_parse
+        map_mod.clear_stuck_currency_cursor = orig_clear
+        map_mod.detect_depleted_currency = orig_detect
+
+stage4_recover = run_map_4stage("recover_on_4th")
+stage4_locked = run_map_4stage("clipboard_locked_no_right_click")
+
+# 2. move_mouse 瞬态偏离单次自动纠偏重试（洗图 + 做装），真实越界仍返回 False
+def run_move_retry(mod, mode):
+    mod.is_running = True
+    mod.use_windows_api = True
+    mod._adaptive_hover_controller = None
+    mod.mouse_move_delay = 0.0
+    calls = {"set": 0, "get": 0}
+    orig_fg = mod.require_game_foreground
+    orig_get = mod.get_cursor_pos_windows_api
+    orig_set = mod.set_cursor_pos_windows_api
+    orig_nudge = mod.nudge_mouse_hover
+    orig_sleep = mod.time.sleep
+    try:
+        mod.require_game_foreground = lambda: True
+        mod.nudge_mouse_hover = lambda *_a, **_kw: True
+        mod.time.sleep = lambda _s: None
+        def fake_set(x, y):
+            calls["set"] += 1
+            return True
+        def fake_get():
+            calls["get"] += 1
+            # 第 1 次 get 是检查 in_target_vicinity，第 2 次是首次校验（模拟用户手微动偏离到 900,900）
+            if calls["get"] == 1:
+                return (100, 100)
+            if calls["get"] == 2:
+                return (900, 900)
+            if mode == "transient_glitch":
+                # 重试阶段：第 3 次检查 in_target_vicinity 返回偏离值，第 4 次复核命中目标
+                return (900, 900) if calls["get"] == 3 else (320, 440)
+            return (900, 900)
+        mod.set_cursor_pos_windows_api = fake_set
+        mod.get_cursor_pos_windows_api = fake_get
+        return {"ok": mod.move_mouse(320, 440), "set_calls": calls["set"]}
+    finally:
+        mod.require_game_foreground = orig_fg
+        mod.get_cursor_pos_windows_api = orig_get
+        mod.set_cursor_pos_windows_api = orig_set
+        mod.nudge_mouse_hover = orig_nudge
+        mod.time.sleep = orig_sleep
+
+move_results = {
+    "map_transient": run_move_retry(map_mod, "transient_glitch"),
+    "map_unreachable": run_move_retry(map_mod, "unreachable"),
+    "craft_transient": run_move_retry(craft_mod, "transient_glitch"),
+    "craft_unreachable": run_move_retry(craft_mod, "unreachable"),
+}
+
+# 3. preflight_required_currencies 必选通货首次复制超时自动 force_hover + 240ms 补读 1 次
+def run_preflight_retry(mod, fail_both=False):
+    mod.is_running = True
+    mod.fatal_error_reason = None
+    mod.required_currency_types = ["wisdom"]
+    mod.currency_positions = {"wisdom": {"x": 200, "y": 300}}
+    mod.currency_expected_names = {"wisdom": ["知识卷轴"]}
+    mod.verified_currency_types = set()
+    if hasattr(mod, "stash_tab_selection"):
+        mod.stash_tab_selection = {"enabled": False}
+    if hasattr(mod, "map_config"):
+        mod.map_config = {"method": "alchemy"}
+    move_calls = []
+    copy_calls = []
+    seq = {"n": 10}
+    orig_move = mod.move_mouse
+    orig_send = mod.send_copy_command
+    orig_seq = mod.GetClipboardSequenceNumber
+    orig_clip = mod.pyperclip
+    orig_eval = mod.evaluate_currency_clipboard
+    orig_sleep = mod.time.sleep
+    orig_sound = mod.play_error_sound
+    orig_rel = mod.release_all_keys
+    buf = io.StringIO()
+    try:
+        mod.time.sleep = lambda _s: None
+        mod.play_error_sound = lambda: None
+        mod.release_all_keys = lambda: None
+        mod.GetClipboardSequenceNumber = lambda: seq["n"]
+        mod.pyperclip = type("Clip", (), {"paste": staticmethod(lambda: "OLD")})
+        def fake_move(x, y, force_hover=False):
+            move_calls.append({"x": x, "y": y, "force_hover": bool(force_hover)})
+            return True
+        def fake_send(_seq_before, _before_text, allow_unchanged_text=False):
+            copy_calls.append({
+                "min_timeout": mod.__dict__.get("_clipboard_copy_min_timeout_seconds"),
+                "had_retry": bool(mod.__dict__.get("_clipboard_copy_had_retry", False)),
+            })
+            if fail_both or len(copy_calls) == 1:
+                return False
+            seq["n"] += 1
+            return "物品类别: 可堆叠通货\\n知识卷轴\\n堆叠数量: 40/40"
+        mod.move_mouse = fake_move
+        mod.send_copy_command = fake_send
+        mod.evaluate_currency_clipboard = lambda _cur, _txt: {"matched": True, "rawName": "知识卷轴", "stackSize": 40}
+        with redirect_stdout(buf):
+            ok = mod.preflight_required_currencies()
+        events = [json.loads(line[6:]) for line in buf.getvalue().splitlines() if line.startswith("EVENT ")]
+        return {"ok": ok, "move_calls": move_calls, "copy_calls": copy_calls, "events": events}
+    finally:
+        mod.move_mouse = orig_move
+        mod.send_copy_command = orig_send
+        mod.GetClipboardSequenceNumber = orig_seq
+        mod.pyperclip = orig_clip
+        mod.evaluate_currency_clipboard = orig_eval
+        mod.time.sleep = orig_sleep
+        mod.play_error_sound = orig_sound
+        mod.release_all_keys = orig_rel
+
+preflight_results = {
+    "map_recover": run_preflight_retry(map_mod, fail_both=False),
+    "map_fail": run_preflight_retry(map_mod, fail_both=True),
+    "craft_recover": run_preflight_retry(craft_mod, fail_both=False),
+}
+
+# 4. select_currency_stash_tab 对可纠偏配置失败附带 configurationIssueId='stash-tab.currency'，真实 OCR 失败不附带
+def run_stash_event(mod, mode, code, reason):
+    mod.is_running = True
+    mod.fatal_error_reason = None
+    mod.stash_tab_selection = {"enabled": True, "names": {"currency": "通货"}}
+    mod.required_currency_types = []
+    orig_runner = mod.run_stash_tab_selector_subprocess
+    orig_sound = mod.play_error_sound
+    orig_rel = mod.release_all_keys
+    buf = io.StringIO()
+    try:
+        mod.play_error_sound = lambda: None
+        mod.release_all_keys = lambda: None
+        mod.run_stash_tab_selector_subprocess = lambda **_kw: {"success": False, "code": code, "reason": reason}
+        with redirect_stdout(buf):
+            ok = mod.select_currency_stash_tab(mode)
+        events = [json.loads(line[6:]) for line in buf.getvalue().splitlines() if line.startswith("EVENT ")]
+        return {"ok": ok, "event": events[-1] if events else None}
+    finally:
+        mod.run_stash_tab_selector_subprocess = orig_runner
+        mod.play_error_sound = orig_sound
+        mod.release_all_keys = orig_rel
+
+stash_events = {
+    "map_not_found": run_stash_event(map_mod, "map", "target-not-found", "未找到通货仓库页；请确认已返回根目录且名称映射正确"),
+    "map_ocr_failed": run_stash_event(map_mod, "map", "ocr-failed", "仓库页文字识别失败"),
+    "craft_not_found": run_stash_event(craft_mod, "items", "target-not-found", "未找到通货仓库页；请确认已返回根目录且名称映射正确"),
+}
+
+print(json.dumps({
+    "stage4_recover": stage4_recover,
+    "stage4_locked": stage4_locked,
+    "move_results": move_results,
+    "preflight_results": preflight_results,
+    "stash_events": stash_events,
+}, ensure_ascii=False))
+`)
+
+  // 1. 洗图 4 级自适应读取恢复闭环
+  assert.equal(result.stage4_recover.out.name, '第四轮恢复图')
+  assert.equal(result.stage4_recover.attempts, 4)
+  assert.deepEqual(result.stage4_recover.sleeps, [0.08, 0.16, 0.26])
+  assert.deepEqual(result.stage4_recover.timeouts, [null, 0.26, 0.42, 0.6])
+  assert.deepEqual(result.stage4_recover.right_clicks, [[500, 600]], 'sequence-unchanged 在第 3 轮应执行 1 次粘滞脱困，且第 4 轮兜底成功')
+  assert.equal(result.stage4_locked.attempts, 4)
+  assert.deepEqual(result.stage4_locked.right_clicks, [], 'clipboard-locked 绝不得误触右键脱困')
+
+  // 2. move_mouse 瞬态偏离单次自动纠偏重试
+  assert.equal(result.move_results.map_transient.ok, true)
+  assert.equal(result.move_results.map_transient.set_calls, 2)
+  assert.equal(result.move_results.map_unreachable.ok, false)
+  assert.equal(result.move_results.map_unreachable.set_calls, 2)
+  assert.equal(result.move_results.craft_transient.ok, true)
+  assert.equal(result.move_results.craft_unreachable.ok, false)
+
+  // 3. preflight_required_currencies 必选通货首次复制超时自动 force_hover 补读
+  assert.equal(result.preflight_results.map_recover.ok, true)
+  assert.equal(result.preflight_results.map_recover.copy_calls.length, 2)
+  assert.equal(result.preflight_results.map_recover.move_calls[1].force_hover, true)
+  assert.equal(result.preflight_results.map_recover.copy_calls[1].min_timeout, 0.24)
+  assert.equal(result.preflight_results.map_recover.copy_calls[1].had_retry, true)
+  assert.equal(result.preflight_results.map_fail.ok, false)
+  assert.equal(result.preflight_results.map_fail.events[0].failureCode, 'CURRENCY_NOT_FOUND')
+  assert.equal(result.preflight_results.map_fail.events[0].configurationIssueId, 'currency.wisdom')
+  assert.equal(result.preflight_results.craft_recover.ok, true)
+
+  // 4. select_currency_stash_tab 可纠偏配置归类
+  assert.equal(result.stash_events.map_not_found.event.configurationIssueId, 'stash-tab.currency')
+  assert.equal(result.stash_events.map_not_found.event.failureCode, 'target-not-found')
+  assert.equal(result.stash_events.map_ocr_failed.event.configurationIssueId, undefined)
+  assert.equal(result.stash_events.craft_not_found.event.configurationIssueId, 'stash-tab.currency')
 })

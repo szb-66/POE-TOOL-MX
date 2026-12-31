@@ -922,6 +922,7 @@ export function registerPythonHandlers(python, window, fileWatcher, { server, lo
         releaseScriptLock(myLockToken)
         fileWatcher.stopFileWatcher()
         const abnormalFailureFields = buildAbnormalFailureFields()
+        const resolvedStartupErrorCode = runtimeErrorCode || abnormalFailureFields.failureCode || ''
         sendErrorStatusOnce({
           status: 'error',
           mode,
@@ -929,7 +930,7 @@ export function registerPythonHandlers(python, window, fileWatcher, { server, lo
           processId: pythonProcess.pid ?? null,
           exitCode: pythonProcess.exitCode ?? null,
           error: startupError,
-          errorCode: runtimeErrorCode || runtimeFailureCode || 'PROCESS_START_FAILED'
+          errorCode: resolvedStartupErrorCode || 'PROCESS_START_FAILED'
         })
         overlayDispatcher.send('script-stopped', {
           code: pythonProcess.exitCode ?? null,
@@ -937,7 +938,7 @@ export function registerPythonHandlers(python, window, fileWatcher, { server, lo
           craftingKind,
           batchMode,
           termination: 'abnormal',
-          errorCode: runtimeErrorCode || 'PROCESS_START_FAILED',
+          errorCode: resolvedStartupErrorCode || 'PROCESS_START_FAILED',
           ...abnormalFailureFields,
           error: startupError,
           recovery: null,
@@ -947,9 +948,10 @@ export function registerPythonHandlers(python, window, fileWatcher, { server, lo
         return {
           success: false,
           error: startupError,
-          ...(runtimeErrorCode ? { errorCode: runtimeErrorCode } : {}),
+          ...(resolvedStartupErrorCode ? { errorCode: resolvedStartupErrorCode } : {}),
           ...(abnormalFailureFields.failureCode ? { failureCode: abnormalFailureFields.failureCode } : {}),
           ...(abnormalFailureFields.configurationIssueId ? { configurationIssueId: abnormalFailureFields.configurationIssueId } : {}),
+          ...(runtimeErrorReported ? { telemetryReported: true } : {}),
           ...(runtimeFailureDetail ? {
             currency: runtimeFailureDetail.currency,
             expected: runtimeFailureDetail.expected,

@@ -306,49 +306,61 @@ def move_mouse(x, y, force_hover=False):
         if not require_game_foreground():
             return False
         x, y = int(x), int(y)
-        if use_windows_api:
-            # 光标已在目标格（误差 <= 2px）且未要求强制刷新悬停时免除冗余移动与悬停空等，避免每步重复白等 mouse_move_delay。
-            current_pos = get_cursor_pos_windows_api()
-            in_target_vicinity = bool(current_pos and abs(current_pos[0] - x) <= 2 and abs(current_pos[1] - y) <= 2)
-            if not force_hover and in_target_vicinity:
-                return True
-            if force_hover and in_target_vicinity:
-                # 光标已在目标格原位时，零位移 SetCursorPos/nudge 可能被 PoE 忽略；
-                # 在格内先微移 2px 再回中心，保证产生真实非零像素位移以重新触发 UI 悬停命中。
-                jiggle_x = x - 2 if x >= 2 else x + 2
-                if set_cursor_pos_windows_api(jiggle_x, y):
+
+        def _perform_move(apply_force_hover):
+            if use_windows_api:
+                # 光标已在目标格（误差 <= 2px）且未要求强制刷新悬停时免除冗余移动与悬停空等，避免每步重复白等 mouse_move_delay。
+                current_pos = get_cursor_pos_windows_api()
+                in_target_vicinity = bool(current_pos and abs(current_pos[0] - x) <= 2 and abs(current_pos[1] - y) <= 2)
+                if not apply_force_hover and in_target_vicinity:
+                    return True
+                if apply_force_hover and in_target_vicinity:
+                    # 光标已在目标格原位时，零位移 SetCursorPos/nudge 可能被 PoE 忽略；
+                    # 在格内先微移 2px 再回中心，保证产生真实非零像素位移以重新触发 UI 悬停命中。
+                    jiggle_x = x - 2 if x >= 2 else x + 2
+                    if set_cursor_pos_windows_api(jiggle_x, y):
+                        nudge_fn = globals().get("nudge_mouse_hover")
+                        if callable(nudge_fn):
+                            try:
+                                nudge_fn(jiggle_x, y)
+                            except Exception:
+                                pass
+                        time.sleep(0.012)
+                success = set_cursor_pos_windows_api(x, y)
+                if success:
                     nudge_fn = globals().get("nudge_mouse_hover")
                     if callable(nudge_fn):
                         try:
-                            nudge_fn(jiggle_x, y)
+                            nudge_fn(x, y)
                         except Exception:
                             pass
-                    time.sleep(0.012)
-            success = set_cursor_pos_windows_api(x, y)
-            if success:
-                nudge_fn = globals().get("nudge_mouse_hover")
-                if callable(nudge_fn):
-                    try:
-                        nudge_fn(x, y)
-                    except Exception:
-                        pass
+                else:
+                    mouse_controller.position = (int(x / dpi_scale_factor), int(y / dpi_scale_factor))
             else:
                 mouse_controller.position = (int(x / dpi_scale_factor), int(y / dpi_scale_factor))
-        else:
-            mouse_controller.position = (int(x / dpi_scale_factor), int(y / dpi_scale_factor))
-        adaptive_ctrl = globals().get("_adaptive_hover_controller")
-        hover_wait = adaptive_ctrl.move_delay_seconds() if adaptive_ctrl is not None else mouse_move_delay
-        time.sleep(hover_wait)
-        if use_windows_api:
-            actual_pos = get_cursor_pos_windows_api()
-            if actual_pos and (abs(actual_pos[0] - x) > 5 or abs(actual_pos[1] - y) > 5):
-                return False
-        else:
-            actual_pos_raw = mouse_controller.position
-            actual_pos = (int(actual_pos_raw[0] * dpi_scale_factor), int(actual_pos_raw[1] * dpi_scale_factor))
-            if abs(actual_pos[0] - x) > 10 or abs(actual_pos[1] - y) > 10:
-                return False
-        return True
+            adaptive_ctrl = globals().get("_adaptive_hover_controller")
+            hover_wait = adaptive_ctrl.move_delay_seconds() if adaptive_ctrl is not None else mouse_move_delay
+            time.sleep(hover_wait)
+            if use_windows_api:
+                actual_pos = get_cursor_pos_windows_api()
+                if actual_pos and (abs(actual_pos[0] - x) > 5 or abs(actual_pos[1] - y) > 5):
+                    return False
+            else:
+                actual_pos_raw = mouse_controller.position
+                actual_pos = (int(actual_pos_raw[0] * dpi_scale_factor), int(actual_pos_raw[1] * dpi_scale_factor))
+                if abs(actual_pos[0] - x) > 10 or abs(actual_pos[1] - y) > 10:
+                    return False
+            return True
+
+        if _perform_move(force_hover):
+            return True
+        # 启动瞬间手微动鼠标或窗口刚切前景导致瞬态偏离时，自动短退避并重试定位 1 次
+        if not is_running or not require_game_foreground():
+            return False
+        time.sleep(0.02)
+        if not is_running or not require_game_foreground():
+            return False
+        return _perform_move(True)
     except Exception:
         return False
 
@@ -705,11 +717,21 @@ def select_currency_stash_tab(mode):
             print(f"[仓库页识别诊断] {response['diagnostic']}", file=sys.stderr, flush=True)
         is_running = False
         release_all_keys()
-        print("EVENT " + json.dumps({
+        failure_code = str(response.get("code") or "selection-failed")
+        event_payload = {
             "event": "stash-tab-selection-failed", "mode": mode,
             "termination": "abnormal", "recovery": globals().get("current_recovery_checkpoint"),
-            "code": response.get("code", "selection-failed"), "reason": fatal_error_reason
-        }, ensure_ascii=False), flush=True)
+            "code": failure_code, "failureCode": failure_code, "reason": fatal_error_reason
+        }
+        if failure_code in (
+            "target-not-found",
+            "target-name-empty",
+            "target-not-unique",
+            "display-environment-changed",
+            "dpi-environment-changed",
+        ):
+            event_payload["configurationIssueId"] = "stash-tab.currency"
+        print("EVENT " + json.dumps(event_payload, ensure_ascii=False), flush=True)
         print(f"[停止] {fatal_error_reason}")
         play_error_sound()
         return False
@@ -901,6 +923,40 @@ def preflight_required_currencies():
                 before_text,
                 allow_unchanged_text=True
             )
+            if clipboard_text is False and is_running:
+                # 刚切前景或首次悬停 tooltip 尚未弹出时，自动退避并 force_hover 补读 1 次，避免误判缺通货
+                time.sleep(0.06)
+                if is_running:
+                    try:
+                        retry_moved = move_mouse(int(pos["x"]), int(pos["y"]), force_hover=True)
+                    except TypeError:
+                        retry_moved = move_mouse(int(pos["x"]), int(pos["y"]))
+                    if retry_moved and is_running:
+                        try:
+                            sequence_before = GetClipboardSequenceNumber()
+                        except Exception:
+                            return fail_currency_preflight(
+                                currency,
+                                f"无法读取{expected}复制前的剪贴板序列号，已停止地图制作",
+                                failure_code="CLIPBOARD_UNAVAILABLE"
+                            )
+                        try:
+                            before_text = str(pyperclip.paste() or "")
+                        except Exception:
+                            before_text = ""
+                        _prev_min_timeout = globals().get("_clipboard_copy_min_timeout_seconds")
+                        _prev_had_retry = globals().get("_clipboard_copy_had_retry", False)
+                        globals()["_clipboard_copy_min_timeout_seconds"] = 0.24
+                        globals()["_clipboard_copy_had_retry"] = True
+                        try:
+                            clipboard_text = send_copy_command(
+                                sequence_before,
+                                before_text,
+                                allow_unchanged_text=True
+                            )
+                        finally:
+                            globals()["_clipboard_copy_min_timeout_seconds"] = _prev_min_timeout
+                            globals()["_clipboard_copy_had_retry"] = _prev_had_retry
         if not is_running:
             return False
         if not clipboard_text:
@@ -1157,11 +1213,14 @@ def clipboard_changed(before_seq, before_text, allow_unchanged_text=False):
 def wait_for_clipboard_change(before_seq, before_text, timeout_seconds, allow_unchanged_text=False):
     expected_non_empty = bool(globals().get("_clipboard_copy_expected_non_empty", True))
     had_retry = bool(globals().get("_clipboard_copy_had_retry", False))
+    probe_mode = bool(globals().get("_clipboard_copy_probe_mode", False))
     adaptive_ctrl = globals().get("_adaptive_hover_controller")
     effective_timeout = max(0.0, float(timeout_seconds))
     min_timeout_override = globals().get("_clipboard_copy_min_timeout_seconds")
     if isinstance(min_timeout_override, (int, float)) and min_timeout_override > 0:
         effective_timeout = max(effective_timeout, float(min_timeout_override))
+    failure_info = {}
+    globals()["_last_clipboard_failure_info"] = failure_info
     if GetClipboardSequenceNumber is not None and before_seq is not None:
         if adaptive_ctrl is not None:
             dynamic_timeout = max(
@@ -1175,22 +1234,40 @@ def wait_for_clipboard_change(before_seq, before_text, timeout_seconds, allow_un
         else:
             manual_floor = 0.12 if expected_non_empty else 0.06
             dynamic_timeout = max(effective_timeout, manual_floor)
-        clipboard_text = wait_for_clipboard_sequence_change(
-            before_seq,
-            before_text,
-            pyperclip,
-            get_seq_fn=GetClipboardSequenceNumber,
-            timeout_seconds=dynamic_timeout,
-            allow_unchanged_text=allow_unchanged_text,
-            is_running_fn=lambda: is_running,
-            is_foreground_fn=require_game_foreground,
-            adaptive_controller=adaptive_ctrl,
-            had_retry=had_retry,
-            sleep_fn=time.sleep,
-            clock_fn=time.monotonic,
-        )
+        try:
+            clipboard_text = wait_for_clipboard_sequence_change(
+                before_seq,
+                before_text,
+                pyperclip,
+                get_seq_fn=GetClipboardSequenceNumber,
+                timeout_seconds=dynamic_timeout,
+                allow_unchanged_text=allow_unchanged_text,
+                is_running_fn=lambda: is_running,
+                is_foreground_fn=require_game_foreground,
+                adaptive_controller=adaptive_ctrl,
+                had_retry=had_retry,
+                record_sample=not probe_mode,
+                sleep_fn=time.sleep,
+                clock_fn=time.monotonic,
+                failure_info=failure_info,
+            )
+        except TypeError:
+            clipboard_text = wait_for_clipboard_sequence_change(
+                before_seq,
+                before_text,
+                pyperclip,
+                get_seq_fn=GetClipboardSequenceNumber,
+                timeout_seconds=dynamic_timeout,
+                allow_unchanged_text=allow_unchanged_text,
+                is_running_fn=lambda: is_running,
+                is_foreground_fn=require_game_foreground,
+                adaptive_controller=adaptive_ctrl,
+                had_retry=had_retry,
+                sleep_fn=time.sleep,
+                clock_fn=time.monotonic,
+            )
         if clipboard_text is None:
-            if adaptive_ctrl is not None and expected_non_empty and is_running:
+            if adaptive_ctrl is not None and expected_non_empty and not probe_mode and is_running:
                 adaptive_ctrl.record_anomaly("clipboard-timeout")
             return False
         return clipboard_text
@@ -1510,7 +1587,7 @@ def clear_stuck_currency_cursor(x, y):
     time.sleep(max(0.03, settle))
     return True
 
-def read_current_rolling_target(x, y, attempts=3, allow_unchanged_text=False, empty_on_copy_failure=False, verify_freshness=None, currencies_to_verify=None):
+def read_current_rolling_target(x, y, attempts=4, allow_unchanged_text=False, empty_on_copy_failure=False, verify_freshness=None, currencies_to_verify=None):
     operation_logger = globals().get("emit_crafting_operation")
     if operation_logger:
         operation_logger("confirmation", "read-current-item", "started", summary=f"开始读取当前{rolling_target_label()}")
@@ -1524,26 +1601,40 @@ def read_current_rolling_target(x, y, attempts=3, allow_unchanged_text=False, em
     last_copy_failed = False
     saw_copy_failure = False
     cursor_cleared_once = False
+    last_copy_failure_reason = ""
     for attempt in range(attempts):
         if not is_running:
             break
         retry_force_hover = attempt > 0 and last_copy_failed
         retry_timeout = None
         if retry_force_hover and not empty_on_copy_failure:
-            retry_backoff = min(0.18, 0.06 * attempt)
+            if attempt == 1:
+                retry_backoff = 0.08
+                retry_timeout = 0.26
+            elif attempt == 2:
+                retry_backoff = 0.16
+                retry_timeout = 0.42
+            else:
+                retry_backoff = 0.26
+                retry_timeout = 0.60
             _time_mod = globals().get("time")
             if _time_mod is not None and retry_backoff > 0:
                 _time_mod.sleep(retry_backoff)
                 if not is_running:
                     break
-            if attempt >= 2 and currencies_to_verify and not copied_any and not cursor_cleared_once:
+            if (
+                attempt >= 2
+                and currencies_to_verify
+                and not copied_any
+                and not cursor_cleared_once
+                and last_copy_failure_reason != "clipboard-locked"
+            ):
                 cursor_cleared_once = True
                 clear_fn = globals().get("clear_stuck_currency_cursor")
                 if callable(clear_fn):
                     clear_fn(x, y)
                     if not is_running:
                         break
-            retry_timeout = max(0.18, 0.12 + 0.06 * attempt)
         # 同文本重发仅用于解析分发后的补发；复制未取得新文本时不得接受旧 tooltip。
         _prev_expected = globals().get("_clipboard_copy_expected_non_empty", True)
         _prev_min_timeout = globals().get("_clipboard_copy_min_timeout_seconds")
@@ -1617,10 +1708,14 @@ def read_current_rolling_target(x, y, attempts=3, allow_unchanged_text=False, em
             last_dispatched = False
             last_copy_failed = True
             saw_copy_failure = True
+            fail_info = globals().get("_last_clipboard_failure_info")
+            if isinstance(fail_info, dict) and fail_info.get("reason"):
+                last_copy_failure_reason = str(fail_info["reason"])
             last_error = fatal_error_reason or "复制当前目标失败"
             last_error_code = ""
         if attempt + 1 < attempts and is_running:
-            print(f"  > [重试] {last_error}，重新复制当前格（不重复使用通货）")
+            detail_hint = f"（{last_copy_failure_reason}）" if (last_copy_failed and last_copy_failure_reason) else ""
+            print(f"  > [重试] {last_error}{detail_hint}，重新复制当前格（不重复使用通货）")
     if saw_unchanged and not copied_any:
         if saw_copy_failure and currencies_to_verify:
             bump = globals().get("record_stale_copy_recheck_update")
@@ -1849,7 +1944,8 @@ def _run_map_rolling():
         release_all_keys()
         print("EVENT " + json.dumps({
             "event": "crafting-startup-failed", "mode": "map",
-            "termination": "abnormal", "reason": fatal_error_reason,
+            "termination": "abnormal", "code": "GAME_NOT_FOREGROUND",
+            "reason": fatal_error_reason,
             "recovery": current_recovery_checkpoint
         }, ensure_ascii=False), flush=True)
         print(f"[停止] {fatal_error_reason}")

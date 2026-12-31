@@ -22,6 +22,7 @@ const TEMPORARY_FAILURE_CODES = new Set([
 const ISSUE_DEFINITIONS = Object.freeze({
   'item.position': ['coordinate', '制作物品位置', 'item.position'],
   'inventory.grid': ['region', '背包网格', 'inventory.grid'],
+  'stash-tab.currency': ['region', '通货仓库页识别设置', 'stash-tab.currency'],
   'template.stash-title': ['template', '仓库标题模板', 'template.stash-title'],
   'template.inventory-title': ['template', '背包标题模板', 'template.inventory-title'],
   'template.junfeng-reward-title': ['template', '君锋镇奖励标题模板', 'template.junfeng-reward-title'],

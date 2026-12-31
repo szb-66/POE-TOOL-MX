@@ -12,6 +12,7 @@ import {
   MAX_TEXT_LENGTH,
   containsStrictPrivacyOrSecret,
   installIpcErrorDiagnostics,
+  normalizeErrorCode,
   resolveModuleKeyForIpcChannel,
   sanitizeRuntimeErrorMessage,
   sanitizeUnmatchedCnLine,
@@ -1596,4 +1597,118 @@ test('Item 731：国际服汉化 appmanifest ENOENT 修复与 6 类预期前置�
   assert.equal(captured[2].moduleKey, 'pob')
   assert.equal(captured[2].errorCode, 'ENOENT')
   assert.equal(captured[2].stage, 'ipc:pob-advisor:load-corrupt-asset')
+})
+
+test('Item 733：连字符错误码统一归一化、可纠偏启动配置豁免遥测、IPC failureCode 透传且杜绝 stash-tab 双重上报', async () => {
+  // 1) 连字符 kebab-case 码统一转为 UPPER_SNAKE_CASE，不再绕过 IGNORED_RUNTIME_ERROR_CODES
+  assert.equal(normalizeErrorCode('target-not-found'), 'TARGET_NOT_FOUND')
+  assert.equal(normalizeErrorCode('game-not-foreground'), 'GAME_NOT_FOREGROUND')
+  assert.equal(normalizeErrorCode('ocr-failed'), 'OCR_FAILED')
+  assert.equal(
+    shouldIgnoreRuntimeError({ errorCode: 'game-not-foreground', message: '游戏不在前台，已停止仓库页选择' }),
+    true,
+    '带连字符的 game-not-foreground 必须命中 GAME_NOT_FOREGROUND 豁免'
+  )
+
+  // 2) 携带 configurationIssueId 的 IPC 失败返回值属于可纠偏配置引导，绝不以 IPC_FAILED 误报遥测
+  assert.equal(
+    shouldIgnoreRuntimeError({
+      errorCode: 'CURRENCY_NOT_FOUND',
+      message: '无法复制知识卷轴位置的物品信息',
+      result: {
+        success: false,
+        error: '无法复制知识卷轴位置的物品信息',
+        failureCode: 'CURRENCY_NOT_FOUND',
+        configurationIssueId: 'currency.wisdom'
+      }
+    }),
+    true
+  )
+
+  // 3) stash-tab.currency 配置引导映射可正确生成可纠偏 issue
+  const stashIssues = configurationIssuesFromFailure({
+    moduleId: 'map',
+    actionId: 'start',
+    failureCode: 'target-not-found',
+    configurationIssueId: 'stash-tab.currency',
+    message: '未找到通货仓库页；请确认已返回根目录且名称映射正确'
+  })
+  assert.equal(stashIssues.length, 1)
+  assert.equal(stashIssues[0].id, 'stash-tab.currency')
+  assert.equal(stashIssues[0].editorId, 'stash-tab.currency')
+
+  // 4) installIpcErrorDiagnostics 对 generate-and-execute-script 启动失败的过滤、failureCode 透传与去重验证
+  const handlers = new Map()
+  const fakeIpcMain = { handle(channel, fn) { handlers.set(channel, fn) } }
+  const captured = []
+  const fakeReporter = {
+    async recordRuntimeError(payload) {
+      captured.push(payload)
+      return { queued: true }
+    }
+  }
+  installIpcErrorDiagnostics(fakeIpcMain, () => fakeReporter)
+
+  fakeIpcMain.handle('generate-and-execute-script', async (_event, config) => {
+    if (config.case === 'wisdom-preflight') {
+      return {
+        success: false,
+        error: '无法复制知识卷轴位置的物品信息',
+        errorCode: 'CURRENCY_NOT_FOUND',
+        failureCode: 'CURRENCY_NOT_FOUND',
+        configurationIssueId: 'currency.wisdom'
+      }
+    }
+    if (config.case === 'stash-not-found') {
+      return {
+        success: false,
+        error: '未找到通货仓库页；请确认已返回根目录且名称映射正确',
+        errorCode: 'target-not-found',
+        failureCode: 'target-not-found',
+        configurationIssueId: 'stash-tab.currency'
+      }
+    }
+    if (config.case === 'stash-ocr-failed-reported') {
+      await fakeReporter.recordRuntimeError({
+        moduleKey: 'map_roll',
+        errorCode: 'ocr-failed',
+        message: '仓库页文字识别失败',
+        stage: 'stash-tab-selection-failed'
+      })
+      return {
+        success: false,
+        error: '仓库页文字识别失败',
+        errorCode: 'ocr-failed',
+        failureCode: 'ocr-failed',
+        telemetryReported: true
+      }
+    }
+    return {
+      success: false,
+      error: '未知启动异常',
+      failureCode: 'CUSTOM_LAUNCH_ERROR'
+    }
+  })
+
+  const invoke = handlers.get('generate-and-execute-script')
+  await invoke({}, { mode: 'map', case: 'wisdom-preflight' })
+  await invoke({}, { mode: 'map', case: 'stash-not-found' })
+  assert.equal(captured.length, 0, '可纠偏的通货预检与仓库页未找到失败不得作为 IPC_FAILED 误报')
+
+  await invoke({}, { mode: 'map', case: 'stash-ocr-failed-reported' })
+  assert.equal(captured.length, 1, '已通过事件路径上报的真实 OCR 失败，IPC 返回带 telemetryReported=true 时绝不二次重复上报')
+  assert.equal(captured[0].stage, 'stash-tab-selection-failed')
+
+  await invoke({}, { mode: 'map', case: 'unknown-failure-code-only' })
+  assert.equal(captured.length, 2)
+  assert.equal(captured[1].moduleKey, 'map_roll')
+  assert.equal(captured[1].errorCode, 'CUSTOM_LAUNCH_ERROR', 'observeResult 应读取 failureCode 而非退化为泛化 IPC_FAILED')
+
+  // 5) 源码守卫：确认 electron/modules/ipc/python.js 启动失败返回体透传 failureCode 至 errorCode 并附带 telemetryReported
+  const pythonIpcSource = fs.readFileSync(
+    new URL('../electron/modules/ipc/python.js', import.meta.url),
+    'utf8'
+  )
+  assert.match(pythonIpcSource, /const resolvedStartupErrorCode = runtimeErrorCode \|\| abnormalFailureFields\.failureCode \|\| ''/)
+  assert.match(pythonIpcSource, /\.\.\.\(runtimeErrorReported \? \{ telemetryReported: true \} : \{\}\)/)
 })

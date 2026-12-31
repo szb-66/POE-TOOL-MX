@@ -11,7 +11,11 @@
     </div>
     <div v-if="isStopped" class="failure-actions">
       <el-button v-if="canRelocate" type="warning" size="small" :disabled="isRestarting" @click="$emit('relocate')">
-        {{ failureDetail?.configurationIssueId === 'inventory.grid' ? '重新定位背包网格' : '重新定位' }}
+        {{ failureDetail?.configurationIssueId === 'inventory.grid'
+          ? '重新定位背包网格'
+          : failureDetail?.configurationIssueId === 'stash-tab.currency'
+            ? '检查仓库页设置'
+            : '重新定位' }}
       </el-button>
       <el-button v-if="canRetry" type="primary" size="small" :loading="isRestarting" @click="$emit('retry')">
         重试
