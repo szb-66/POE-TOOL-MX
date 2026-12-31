@@ -947,8 +947,17 @@ export class AnalysisRulesManager extends EventEmitter {
       }
     }
 
+    let resolvePromise
+    let rejectPromise
+    const promise = new Promise((resolve, reject) => {
+      resolvePromise = resolve
+      rejectPromise = reject
+    })
+    state.promise = promise
     this._localizationDictActiveStates.add(state)
-    const promise = (async () => {
+    this._localizationDictInFlight.set(list, state)
+
+    ;(async () => {
       try {
         let stepResult = { done: false }
         while (!stepResult.done) {
@@ -981,10 +990,8 @@ export class AnalysisRulesManager extends EventEmitter {
           this._localizationDictInFlight.delete(list)
         }
       }
-    })()
+    })().then(resolvePromise, rejectPromise)
 
-    state.promise = promise
-    this._localizationDictInFlight.set(list, state)
     return promise
   }
 

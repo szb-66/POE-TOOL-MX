@@ -239,6 +239,148 @@ test('AnalysisRulesManager: 并发异步构建共享单次在途任务、同步�
   assert.equal(builderCreateCount, 3)
 })
 
+test('AnalysisRulesManager: 首步云端熔断回退 builtin 时保留新在途态（并发合流与同步接管零重复构建）', async () => {
+  const entries = buildLargeEntries(600)
+  let builtinBuilderCalls = 0
+  let builtinSyncCalls = 0
+  const builtinDict = builtinEngine.createLocalizationDictionary(entries)
+
+  let releaseFirstBuiltinYield
+  const firstBuiltinYieldEntered = new Promise((resolve) => { releaseFirstBuiltinYield = resolve })
+  let resumeBuiltinYield
+  const controlledYield = () => new Promise((resolve) => {
+    if (releaseFirstBuiltinYield) {
+      const done = releaseFirstBuiltinYield
+      releaseFirstBuiltinYield = null
+      done()
+    }
+    resumeBuiltinYield = resolve
+  })
+
+  const customBuiltinEngine = {
+    ...builtinEngine,
+    createLocalizationDictionary: (list) => {
+      builtinSyncCalls += 1
+      return builtinEngine.createLocalizationDictionary(list)
+    },
+    createLocalizationDictionaryBuilder: () => {
+      builtinBuilderCalls += 1
+      let stepped = false
+      return {
+        step: () => {
+          if (!stepped) {
+            stepped = true
+            return { done: false, phase: 'validate', processed: 100, total: entries.length }
+          }
+          return { done: true, dictionary: builtinDict }
+        },
+        finish: () => builtinDict
+      }
+    }
+  }
+
+  const failingCloudEngine = {
+    ...builtinEngine,
+    createLocalizationDictionaryBuilder: () => ({
+      step: () => {
+        const timeoutErr = new Error('Script execution timed out after 1500ms')
+        timeoutErr.code = 'ERR_SCRIPT_EXECUTION_TIMEOUT'
+        throw timeoutErr
+      },
+      finish: () => {
+        throw new Error('should not finish tripped cloud builder')
+      }
+    })
+  }
+
+  const manager = new AnalysisRulesManager({
+    builtinEngine: customBuiltinEngine,
+    logger: { info() {}, warn() {}, error() {} }
+  })
+  manager._activateCloudEngine(
+    { releaseId: 'cloud-bad-first-step', ruleSeq: 9999999999 },
+    failingCloudEngine,
+    builtinEngine.DEFAULT_CATALOG_PATCHES
+  )
+
+  // 1) 首步即触发云端熔断并同步递归启动 builtin 构建，此时在途表必须指向新的 builtin state 而非已取消的旧云端 state
+  const p1 = manager.ensureLocalizationDictionaryAsync(entries, {
+    revision: 'rev-fallback',
+    sliceItems: 100,
+    yieldFn: controlledYield
+  })
+  await firstBuiltinYieldEntered
+  assert.equal(manager.activeSource, 'builtin')
+  assert.equal(builtinBuilderCalls, 1)
+
+  const inFlightEntry = manager._localizationDictInFlight.get(entries)
+  assert.ok(inFlightEntry, 'builtin 在途构建态必须保留在 _localizationDictInFlight 中')
+  assert.equal(inFlightEntry.cancelled, false)
+  assert.equal(inFlightEntry.engine, customBuiltinEngine)
+
+  // 2) 并发到达的异步调用必须合流到同一个 builtin 在途构建，零重复创建
+  const p2 = manager.ensureLocalizationDictionaryAsync(entries, {
+    revision: 'rev-fallback',
+    sliceItems: 100
+  })
+  assert.equal(builtinBuilderCalls, 1)
+
+  // 3) 同步接管必须命中同一 builtin 在途构建（不触发全量同步重建），且三方拿到同一词典实例
+  const syncResult = manager.getLocalizationDictionary(entries, { revision: 'rev-fallback' })
+  resumeBuiltinYield()
+  const [r1, r2] = await Promise.all([p1, p2])
+  assert.equal(syncResult, builtinDict)
+  assert.equal(r1, builtinDict)
+  assert.equal(r2, builtinDict)
+  assert.equal(builtinBuilderCalls, 1)
+  assert.equal(builtinSyncCalls, 0)
+})
+
+test('AnalysisRulesManager: 首步非熔断异常与首步即完成均绝不毒化或滞留 _localizationDictInFlight', async () => {
+  const entries = buildLargeEntries(600)
+  const expectedDict = builtinEngine.createLocalizationDictionary(entries)
+  let stepAttempts = 0
+  let finishAttempts = 0
+
+  const transientErrorEngine = {
+    ...builtinEngine,
+    createLocalizationDictionaryBuilder: () => ({
+      step: () => {
+        stepAttempts += 1
+        if (stepAttempts === 1) {
+          throw new Error('transient non-circuit-breaker error')
+        }
+        return { done: true, dictionary: expectedDict }
+      },
+      finish: () => {
+        finishAttempts += 1
+        return expectedDict
+      }
+    })
+  }
+
+  const manager = new AnalysisRulesManager({
+    builtinEngine: transientErrorEngine,
+    logger: { info() {}, warn() {}, error() {} }
+  })
+
+  // 1) 首步抛出非熔断异常后，_localizationDictInFlight 必须保持干净，绝不滞留 rejected state
+  await assert.rejects(
+    () => manager.ensureLocalizationDictionaryAsync(entries, { revision: 'rev-err', sliceItems: 100 }),
+    /transient non-circuit-breaker error/
+  )
+  assert.equal(stepAttempts, 1)
+  assert.equal(manager._localizationDictInFlight.has(entries), false)
+
+  // 2) 后续重试可正常重新执行并成功返回（且首步即 done 时同样不滞留在途表）
+  const recovered = await manager.ensureLocalizationDictionaryAsync(entries, { revision: 'rev-err', sliceItems: 100 })
+  assert.equal(recovered, expectedDict)
+  assert.equal(stepAttempts, 2)
+  assert.equal(finishAttempts, 0)
+  assert.equal(manager._localizationDictInFlight.has(entries), false)
+  assert.equal(manager.getLocalizationDictionary(entries, { revision: 'rev-err' }), expectedDict)
+})
+
 test('affixPatch/evaluator: not-found 短路避免 5x 冗余跨 VM 调用，type-mismatch 保留探测，异步评估协作让出且结果完全一致', async () => {
   const { code } = await bundleAnalysisEngine()
   const patches = JSON.parse(fs.readFileSync(path.join(repoRoot, 'electron/modules/analysisRules/catalogPatches.json'), 'utf8'))
