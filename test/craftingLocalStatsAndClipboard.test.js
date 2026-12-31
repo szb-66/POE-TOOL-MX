@@ -29,6 +29,7 @@ import { optimizeFinishedEquipment } from '../electron/modules/crafting/planner/
 import { CraftingService } from '../electron/modules/crafting/service.js'
 import { LocalizationRuntime } from '../electron/modules/localization/runtime.js'
 import {
+  CRAFTING_VALIDATION_ERROR_CODE,
   MANUAL_EDIT_TYPES,
   executeManualEdit
 } from '../electron/modules/crafting/manual/itemEditor.js'
@@ -1084,13 +1085,13 @@ describe('manual/itemEditor 自由捏胚子', () => {
     }).session
     assert.deepEqual(session.state.prefixes[0].rolledValues, [t1.values[0].min])
 
-    // 超出范围应报错
+    // 超出范围应报错且携带结构化校验码
     assert.throws(() => executeManualEdit(cnDataset, session, {
       type: 'updateAffixValues',
       affixType: 'prefix',
       index: 0,
       rolledValues: [t1.values[0].max + 999]
-    }), /超出合法区间/)
+    }), (err) => /超出合法区间/.test(err?.message) && err?.code === CRAFTING_VALIDATION_ERROR_CODE)
 
     session = executeManualEdit(cnDataset, session, { type: 'toggleAffixFractured', affixType: 'prefix', index: 0, fractured: true }).session
     assert.equal(session.state.prefixes[0].fractured, true)
@@ -1147,6 +1148,88 @@ describe('manual/itemEditor 自由捏胚子', () => {
     const redone2 = redoManualAction(cnDataset, redone1.session)
     assert.equal(redone2.session.itemLevel, 90, 'redoManualAction 必须恢复 itemLevelAfter')
     assert.equal(redone2.session.history.length, 2)
+  })
+
+  test('手动编辑预期业务校验（前缀/后缀上限、互斥词缀组等）携带 CRAFTING_VALIDATION_ERROR，内部契约异常保持普通 Error', () => {
+    const body = cnDataset.bases.find((b) => b.itemClass === 'BodyArmour' && b.socketLimit === 6)
+    assert.ok(body)
+    let session = createManualSession(cnDataset, { baseId: body.id, itemLevel: 86, variant: { kind: 'normal' }, seed: 607 })
+
+    const pickDistinctByGroup = (affixType, count) => {
+      const seen = new Set()
+      const picked = []
+      for (const mod of cnDataset.modifiers) {
+        if (mod.modifierProfileId !== body.modifierProfileId || mod.source !== 'natural' || mod.affixType !== affixType) continue
+        if (!mod.tiers?.length || seen.has(mod.groupId)) continue
+        seen.add(mod.groupId)
+        picked.push(mod)
+        if (picked.length >= count) break
+      }
+      return picked
+    }
+
+    const prefixes = pickDistinctByGroup('prefix', 4)
+    const suffixes = pickDistinctByGroup('suffix', 4)
+    assert.equal(prefixes.length, 4)
+    assert.equal(suffixes.length, 4)
+
+    for (let i = 0; i < 3; i += 1) {
+      session = executeManualEdit(cnDataset, session, {
+        type: 'addAffix',
+        modifierId: prefixes[i].id,
+        tierId: prefixes[i].tiers[0].id
+      }).session
+    }
+
+    assert.throws(
+      () => executeManualEdit(cnDataset, session, {
+        type: 'addAffix',
+        modifierId: prefixes[3].id,
+        tierId: prefixes[3].tiers[0].id
+      }),
+      (err) => err?.message === '前缀已达上限 3 条' && err?.code === CRAFTING_VALIDATION_ERROR_CODE
+    )
+
+    // 同组互斥词缀冲突（腾出一个前缀槽后重复添加相同 groupId）
+    const removedOne = executeManualEdit(cnDataset, session, {
+      type: 'removeAffix',
+      affixType: 'prefix',
+      index: 2
+    }).session
+    assert.throws(
+      () => executeManualEdit(cnDataset, removedOne, {
+        type: 'addAffix',
+        modifierId: prefixes[0].id,
+        tierId: prefixes[0].tiers[0].id
+      }),
+      (err) => /互斥词缀组/.test(err?.message) && err?.code === CRAFTING_VALIDATION_ERROR_CODE
+    )
+
+    for (let i = 0; i < 3; i += 1) {
+      session = executeManualEdit(cnDataset, session, {
+        type: 'addAffix',
+        modifierId: suffixes[i].id,
+        tierId: suffixes[i].tiers[0].id
+      }).session
+    }
+    assert.throws(
+      () => executeManualEdit(cnDataset, session, {
+        type: 'addAffix',
+        modifierId: suffixes[3].id,
+        tierId: suffixes[3].tiers[0].id
+      }),
+      (err) => err?.message === '后缀已达上限 3 条' && err?.code === CRAFTING_VALIDATION_ERROR_CODE
+    )
+
+    // 内部契约/数据异常不携带 CRAFTING_VALIDATION_ERROR，以便遥测捕获真实 Bug
+    assert.throws(
+      () => executeManualEdit(cnDataset, session, { type: 'unknownOp' }),
+      (err) => /不支持的自由编辑操作类型/.test(err?.message) && err?.code === undefined
+    )
+    assert.throws(
+      () => executeManualEdit(cnDataset, session, { type: 'addAffix', modifierId: 'mod:does-not-exist' }),
+      (err) => /未在数据集中找到指定词缀/.test(err?.message) && err?.code === undefined
+    )
   })
 })
 

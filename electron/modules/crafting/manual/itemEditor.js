@@ -15,6 +15,14 @@ import { captureSessionAux, normalizeSessionAux, normalizeVariant, recombinatorD
 const VALID_INFLUENCES = new Set(Object.keys(INFLUENCE_LABELS))
 const VALID_SOCKET_COLORS = new Set(['R', 'G', 'B', 'W'])
 
+export const CRAFTING_VALIDATION_ERROR_CODE = 'CRAFTING_VALIDATION_ERROR'
+
+export function createCraftingValidationError(message) {
+  return Object.assign(new Error(String(message || '手动编辑校验未通过')), {
+    code: CRAFTING_VALIDATION_ERROR_CODE
+  })
+}
+
 export const MANUAL_EDIT_TYPES = Object.freeze([
   'setItemLevel',
   'setRarity',
@@ -57,13 +65,13 @@ function validateRolledValues(ranges = [], values = null, allowOutOfRange = fals
   }
   return values.map((raw, index) => {
     const num = Number(raw)
-    if (!Number.isFinite(num)) throw new Error(`第 ${index + 1} 个词缀数值无效`)
+    if (!Number.isFinite(num)) throw createCraftingValidationError(`第 ${index + 1} 个词缀数值无效`)
     const min = Number(ranges[index].min)
     const max = Number(ranges[index].max)
     const low = Math.min(min, max)
     const high = Math.max(min, max)
     if (!allowOutOfRange && (num < low - 1e-9 || num > high + 1e-9)) {
-      throw new Error(`第 ${index + 1} 个词缀数值 ${num} 超出合法区间 [${low}, ${high}]`)
+      throw createCraftingValidationError(`第 ${index + 1} 个词缀数值 ${num} 超出合法区间 [${low}, ${high}]`)
     }
     return num
   })
@@ -144,7 +152,7 @@ function normalizeManualSocketsAndLinks(editOp, base) {
         const groupIds = []
         for (const token of group.split('-').filter(Boolean)) {
           const color = token.toUpperCase()
-          if (!VALID_SOCKET_COLORS.has(color)) throw new Error(`无效插槽颜色：${token}`)
+          if (!VALID_SOCKET_COLORS.has(color)) throw createCraftingValidationError(`无效插槽颜色：${token}`)
           idx += 1
           const id = `socket:${idx}`
           sockets.push({ id, color })
@@ -157,7 +165,7 @@ function normalizeManualSocketsAndLinks(editOp, base) {
   } else if (Array.isArray(editOp.sockets)) {
     sockets = editOp.sockets.map((entry, index) => {
       const color = String(typeof entry === 'string' ? entry : entry?.color || '').toUpperCase()
-      if (!VALID_SOCKET_COLORS.has(color)) throw new Error(`第 ${index + 1} 个插槽颜色无效：${color}`)
+      if (!VALID_SOCKET_COLORS.has(color)) throw createCraftingValidationError(`第 ${index + 1} 个插槽颜色无效：${color}`)
       return { id: (typeof entry === 'object' && entry?.id) ? String(entry.id) : `socket:${index + 1}`, color }
     })
   } else {
@@ -165,7 +173,7 @@ function normalizeManualSocketsAndLinks(editOp, base) {
   }
 
   if (sockets.length > maxSockets) {
-    throw new Error(`插槽数量 ${sockets.length} 超过底材上限 ${maxSockets}`)
+    throw createCraftingValidationError(`插槽数量 ${sockets.length} 超过底材上限 ${maxSockets}`)
   }
 
   if (editOp.links != null) {
@@ -176,7 +184,7 @@ function normalizeManualSocketsAndLinks(editOp, base) {
       let cursor = 0
       for (const size of editOp.links) {
         const count = Math.trunc(Number(size))
-        if (count < 1 || cursor + count > sockets.length) throw new Error('连接组大小与插槽数量不匹配')
+        if (count < 1 || cursor + count > sockets.length) throw createCraftingValidationError('连接组大小与插槽数量不匹配')
         groups.push(sockets.slice(cursor, cursor + count).map((s) => s.id))
         cursor += count
       }
@@ -220,7 +228,7 @@ export function executeManualEdit(dataset, inputSession, editOp) {
 
   const session = normalizeSessionAux(structuredClone(inputSession))
   const destroyedReason = recombinatorDestroyedReason(session)
-  if (destroyedReason) throw new Error(destroyedReason)
+  if (destroyedReason) throw createCraftingValidationError(destroyedReason)
   const base = dataset?.bases?.find((entry) => entry.id === session.baseId) || session.base
   if (!base) throw new Error('所选底材不存在')
 
@@ -237,10 +245,10 @@ export function executeManualEdit(dataset, inputSession, editOp) {
     case 'setItemLevel': {
       const nextLevel = Math.trunc(Number(editOp.itemLevel))
       if (!Number.isInteger(nextLevel) || nextLevel < 1 || nextLevel > 100) {
-        throw new Error('物品等级必须是 1 到 100 的整数')
+        throw createCraftingValidationError('物品等级必须是 1 到 100 的整数')
       }
       if (nextLevel < base.requiredLevel) {
-        throw new Error(`物品等级不能低于底材需求等级 ${base.requiredLevel}`)
+        throw createCraftingValidationError(`物品等级不能低于底材需求等级 ${base.requiredLevel}`)
       }
       session.itemLevel = nextLevel
       actionName = '修改物品等级'
@@ -277,7 +285,7 @@ export function executeManualEdit(dataset, inputSession, editOp) {
       const maxQuality = Math.trunc(Number(editOp.maxQuality) || 30)
       const nextQuality = Math.trunc(Number(editOp.quality))
       if (!Number.isInteger(nextQuality) || nextQuality < 0 || nextQuality > maxQuality) {
-        throw new Error(`品质必须是 0 到 ${maxQuality} 之间的整数`)
+        throw createCraftingValidationError(`品质必须是 0 到 ${maxQuality} 之间的整数`)
       }
       const prevQuality = state.quality
       state.quality = nextQuality
@@ -292,13 +300,13 @@ export function executeManualEdit(dataset, inputSession, editOp) {
       const type = rawType ? String(rawType) : null
       const amount = type ? Math.trunc(Number(rawAmount ?? 0)) : 0
       if (type && !JEWELLERY_ITEM_CLASSES.includes(base.itemClass)) {
-        throw new Error('催化剂品质只能设置给戒指、项链或腰带')
+        throw createCraftingValidationError('催化剂品质只能设置给戒指、项链或腰带')
       }
       if (type && !NON_TAINTED_CATALYST_TYPES.includes(type)) {
         throw new Error(`未知催化剂类型：${type}`)
       }
       if (!Number.isInteger(amount) || amount < 0 || amount > 20) {
-        throw new Error('催化剂品质必须是 0 到 20 之间的整数')
+        throw createCraftingValidationError('催化剂品质必须是 0 到 20 之间的整数')
       }
       state.catalystQuality = (type && amount > 0) ? { type, amount } : { type: null, amount: 0 }
       actionName = '修改催化剂品质'
@@ -310,11 +318,11 @@ export function executeManualEdit(dataset, inputSession, editOp) {
 
     case 'setBaseDefencePercentile': {
       if (!hasVariableBaseDefences(state.baseStats)) {
-        throw new Error('当前底材没有可变基础防御范围')
+        throw createCraftingValidationError('当前底材没有可变基础防御范围')
       }
       const percentile = Math.trunc(Number(editOp.percentile))
       if (!Number.isInteger(percentile) || percentile < 0 || percentile > 100) {
-        throw new Error('基础防御百分比必须是 0 到 100 之间的整数')
+        throw createCraftingValidationError('基础防御百分比必须是 0 到 100 之间的整数')
       }
       const ratio = percentile / 100
       state.baseStats.forEach((entry) => {
@@ -364,11 +372,11 @@ export function executeManualEdit(dataset, inputSession, editOp) {
 
     case 'setInfluences': {
       const next = [...new Set((Array.isArray(editOp.influences) ? editOp.influences : []).map(String).filter(Boolean))]
-      if (next.length > 2) throw new Error('装备最多只能拥有 2 种经典势力')
+      if (next.length > 2) throw createCraftingValidationError('装备最多只能拥有 2 种经典势力')
       const invalid = next.filter((entry) => !VALID_INFLUENCES.has(entry))
       if (invalid.length) throw new Error(`未知势力：${invalid.join('、')}`)
       if (next.length && base.allowedVariants && !base.allowedVariants.includes('influenced')) {
-        throw new Error(`${base.displayName || base.name} 不支持势力状态`)
+        throw createCraftingValidationError(`${base.displayName || base.name} 不支持势力状态`)
       }
       state.influences = next
       if (next.length) {
@@ -455,10 +463,10 @@ export function executeManualEdit(dataset, inputSession, editOp) {
       const key = affix.affixType === 'prefix' ? 'prefixes' : 'suffixes'
       const maxSlots = base.maxAffixes?.[affix.affixType] ?? 3
       if (state[key].length >= maxSlots) {
-        throw new Error(`${affix.affixType === 'prefix' ? '前缀' : '后缀'}已达上限 ${maxSlots} 条`)
+        throw createCraftingValidationError(`${affix.affixType === 'prefix' ? '前缀' : '后缀'}已达上限 ${maxSlots} 条`)
       }
       if ([...state.prefixes, ...state.suffixes].some((entry) => entry.groupId === affix.groupId)) {
-        throw new Error(`该词缀与已有词缀属于互斥词缀组：${affix.groupId}`)
+        throw createCraftingValidationError(`该词缀与已有词缀属于互斥词缀组：${affix.groupId}`)
       }
 
       state[key].push(affix)
@@ -506,13 +514,13 @@ export function executeManualEdit(dataset, inputSession, editOp) {
       const nextFractured = editOp.fractured != null ? Boolean(editOp.fractured) : !target.entry.fractured
       if (nextFractured) {
         if (state.influences.length || session.variant.kind === 'influenced') {
-          throw new Error('势力装备不能设置破裂词缀')
+          throw createCraftingValidationError('势力装备不能设置破裂词缀')
         }
         if (session.variant.kind === 'synthesized') {
-          throw new Error('追忆装备不能设置破裂词缀')
+          throw createCraftingValidationError('追忆装备不能设置破裂词缀')
         }
         if (base.allowedVariants && !base.allowedVariants.includes('fractured')) {
-          throw new Error(`${base.displayName || base.name} 不支持破裂状态`)
+          throw createCraftingValidationError(`${base.displayName || base.name} 不支持破裂状态`)
         }
         if (!editOp.allowMultiple) {
           ;[...state.prefixes, ...state.suffixes].forEach((entry) => {
@@ -548,10 +556,10 @@ export function executeManualEdit(dataset, inputSession, editOp) {
       }
 
       if (!ELDRITCH_ITEM_CLASSES.includes(base.itemClass)) {
-        throw new Error('古灵隐式只能设置给头盔、手套、鞋子或身体护甲')
+        throw createCraftingValidationError('古灵隐式只能设置给头盔、手套、鞋子或身体护甲')
       }
       if (state.influences.length || session.variant.kind === 'influenced' || session.variant.kind === 'synthesized') {
-        throw new Error('势力或追忆装备不能设置古灵隐式')
+        throw createCraftingValidationError('势力或追忆装备不能设置古灵隐式')
       }
 
       const families = dataset?.eldritchImplicitFamilies ?? []
@@ -563,7 +571,7 @@ export function executeManualEdit(dataset, inputSession, editOp) {
       }
       if (!family) throw new Error('未找到指定的古灵隐式家族')
       if (!family.itemClasses.includes(base.itemClass)) {
-        throw new Error('该古灵隐式不适用于当前底材类型')
+        throw createCraftingValidationError('该古灵隐式不适用于当前底材类型')
       }
 
       const tierObj = editOp.tierId
@@ -598,10 +606,10 @@ export function executeManualEdit(dataset, inputSession, editOp) {
 
     case 'setSynthesizedImplicits': {
       const implicits = [...new Set((Array.isArray(editOp.implicits) ? editOp.implicits : []).map((line) => String(line || '').trim()).filter(Boolean))]
-      if (implicits.length > 3) throw new Error('追忆隐式最多设置 3 条')
+      if (implicits.length > 3) throw createCraftingValidationError('追忆隐式最多设置 3 条')
       if (implicits.length) {
         if (base.allowedVariants && !base.allowedVariants.includes('synthesized')) {
-          throw new Error(`${base.displayName || base.name} 不支持追忆状态`)
+          throw createCraftingValidationError(`${base.displayName || base.name} 不支持追忆状态`)
         }
         state.baseImplicits = []
         state.eldritchImplicits = { exarch: null, eater: null }

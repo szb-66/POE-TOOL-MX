@@ -163,7 +163,9 @@ const IGNORED_RUNTIME_ERROR_CODES = new Set([
   'BATCH_EMPTY',
   'BATCH_CONFIG_INVALID',
   'MAP_SELECTION_COUNT_INVALID',
-  'MAP_NOT_FOUND_IN_INVENTORY'
+  'MAP_NOT_FOUND_IN_INVENTORY',
+  // 做装模拟器手动编辑预期业务/输入校验（如前缀/后缀上限、互斥词缀组、底材/范围约束）
+  'CRAFTING_VALIDATION_ERROR'
 ])
 
 function trunc(value, maxLen = MAX_TEXT_LENGTH) {

@@ -2381,3 +2381,132 @@ test('poe-account-open-web 吞并 ERR_ABORTED (-3) 不报 NETWORK_ERROR，且 PR
   assert.equal(captured.at(-1).errorCode, 'API_INCOMPATIBLE')
   assert.equal(captured.at(-1).stage, 'ipc:pob-export-list-characters')
 })
+
+test('crafting-apply-manual-edit 预期业务校验（前缀已达上限 3 条等）保持原提示且 0 遥测上报，真实内部异常仍报 IPC_EXCEPTION', async () => {
+  const { registerCraftingHandlers } = await import('../electron/modules/ipc/crafting.js')
+  const { ManualSessionManager } = await import('../electron/modules/crafting/manualSessionManager.js')
+  const { normalizeCraftingDataset } = await import('../electron/modules/crafting/model.js')
+  const { CRAFTING_VALIDATION_ERROR_CODE } = await import('../electron/modules/crafting/manual/itemEditor.js')
+
+  const dataset = normalizeCraftingDataset(
+    JSON.parse(fs.readFileSync(path.resolve('electron/assets/crafting-data/dataset.json'), 'utf8'))
+  )
+  const body = dataset.bases.find((b) => b.itemClass === 'BodyArmour' && b.socketLimit === 6)
+  assert.ok(body)
+
+  const pickDistinctByGroup = (affixType, count) => {
+    const seen = new Set()
+    const picked = []
+    for (const mod of dataset.modifiers) {
+      if (mod.modifierProfileId !== body.modifierProfileId || mod.source !== 'natural' || mod.affixType !== affixType) continue
+      if (!mod.tiers?.length || seen.has(mod.groupId)) continue
+      seen.add(mod.groupId)
+      picked.push(mod)
+      if (picked.length >= count) break
+    }
+    return picked
+  }
+  const prefixes = pickDistinctByGroup('prefix', 4)
+  assert.equal(prefixes.length, 4)
+
+  // 1) 主进程与渲染端均豁免 CRAFTING_VALIDATION_ERROR
+  assert.equal(
+    shouldIgnoreRuntimeError({ errorCode: CRAFTING_VALIDATION_ERROR_CODE, message: '前缀已达上限 3 条' }),
+    true
+  )
+  assert.equal(
+    extractRuntimeErrorPayload({ moduleKey: 'item_craft', errorCode: CRAFTING_VALIDATION_ERROR_CODE, message: '前缀已达上限 3 条' }),
+    null
+  )
+
+  // 2) 真实挂载 registerCraftingHandlers + installIpcErrorDiagnostics
+  const captured = []
+  const fakeReporter = {
+    async recordRuntimeError(payload) {
+      captured.push(payload)
+      return { queued: true }
+    }
+  }
+  const handlers = new Map()
+  const fakeIpcMain = {
+    handle(channel, fn) {
+      handlers.set(channel, fn)
+    }
+  }
+  installIpcErrorDiagnostics(fakeIpcMain, () => fakeReporter)
+
+  const manager = new ManualSessionManager({ dataset })
+  let injectInternalCrash = null
+  const fakeService = {
+    async initialize() {},
+    createManualSessionV2: (input) => manager.createSession(input),
+    applyManualEdit: (sessionId, editOp, options) => {
+      if (injectInternalCrash) {
+        const err = injectInternalCrash
+        injectInternalCrash = null
+        throw err
+      }
+      return manager.applyEdit(sessionId, editOp, options)
+    }
+  }
+  registerCraftingHandlers(fakeService, { ipcMain: fakeIpcMain })
+
+  const createHandler = handlers.get('crafting-create-manual-session-v2')
+  const editHandler = handlers.get('crafting-apply-manual-edit')
+  const created = await createHandler({}, { baseId: body.id, itemLevel: 86, variant: { kind: 'normal' }, seed: 707 })
+  const sessionId = created.sessionId
+
+  // 填满 3 条前缀
+  for (let i = 0; i < 3; i += 1) {
+    await editHandler({}, sessionId, {
+      type: 'addAffix',
+      modifierId: prefixes[i].id,
+      tierId: prefixes[i].tiers[0].id
+    })
+  }
+  assert.equal(captured.length, 0)
+
+  // 3) 添加第 4 条前缀：抛出「前缀已达上限 3 条」，前端提示不变，且 0 遥测上报
+  await assert.rejects(
+    () => editHandler({}, sessionId, {
+      type: 'addAffix',
+      modifierId: prefixes[3].id,
+      tierId: prefixes[3].tiers[0].id
+    }),
+    (err) => err?.message === '前缀已达上限 3 条' && err?.code === CRAFTING_VALIDATION_ERROR_CODE
+  )
+  assert.equal(captured.length, 0, '预期业务校验「前缀已达上限 3 条」绝不得上报为 IPC_EXCEPTION')
+
+  // 4) 其他手动编辑预期校验（如低于底材需求等级）同样 0 上报
+  if (body.requiredLevel > 1) {
+    await assert.rejects(
+      () => editHandler({}, sessionId, {
+        type: 'setItemLevel',
+        itemLevel: body.requiredLevel - 1
+      }),
+      (err) => /物品等级不能低于底材需求等级/.test(err?.message) && err?.code === CRAFTING_VALIDATION_ERROR_CODE
+    )
+    assert.equal(captured.length, 0, '低于底材需求等级预期校验绝不得上报')
+  }
+
+  // 5) 反向守卫：真实内部异常（TypeError 与未知运行期异常）必须继续作为 IPC_EXCEPTION 上报
+  injectInternalCrash = new TypeError("Cannot read properties of undefined (reading 'prefixes')")
+  await assert.rejects(
+    () => editHandler({}, sessionId, { type: 'setQuality', quality: 20 }),
+    /Cannot read properties of undefined/
+  )
+  assert.equal(captured.length, 1, '真实 TypeError 必须继续上报')
+  assert.equal(captured[0].moduleKey, 'item_craft')
+  assert.equal(captured[0].errorCode, 'IPC_EXCEPTION')
+  assert.equal(captured[0].stage, 'ipc:crafting-apply-manual-edit')
+
+  // 反向守卫：非法 editOp 契约错误（不带 CRAFTING_VALIDATION_ERROR）同样保留 IPC_EXCEPTION 上报
+  await assert.rejects(
+    () => editHandler({}, sessionId, { type: 'notARealEditOp' }),
+    /不支持的自由编辑操作类型/
+  )
+  assert.equal(captured.length, 2, '非法编辑操作契约异常应继续上报 IPC_EXCEPTION')
+  assert.equal(captured[1].moduleKey, 'item_craft')
+  assert.equal(captured[1].errorCode, 'IPC_EXCEPTION')
+  assert.equal(captured[1].stage, 'ipc:crafting-apply-manual-edit')
+})
