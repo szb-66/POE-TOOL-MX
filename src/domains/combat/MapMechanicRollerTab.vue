@@ -99,7 +99,7 @@
                 size="small"
                 effect="plain"
                 class="accuracy-tip-chip"
-              >{{ settingName }}</el-tag>，减少血条遮挡与画面抖动以提高识别准确率。
+              >{{ settingName }}</el-tag>，减少血条遮挡与画面抖动以提高识别准确率；去黑暗等影响游戏画面效果的修改，极大概率会影响识别效果。
             </div>
           </template>
         </el-alert>

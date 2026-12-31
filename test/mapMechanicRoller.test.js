@@ -4413,9 +4413,16 @@ test('玩法洗词页面与帮助文档完整展示识别准确率优化设置�
   assert.ok(hotkeyIndex > tipIndex, '.accuracy-tip-strip 应位于 .hotkey-form 上方')
   assert.match(tabSrc, /识别率优化提示/)
 
+  const graphicsImpactTip = '去黑暗等影响游戏画面效果的修改，极大概率会影响识别效果'
+  const prescriptiveRe = /建议还原|请还原|还原|停用|更换|卸载/
+
   for (const settingName of requiredSettings) {
     assert.ok(tabSrc.includes(settingName), `MapMechanicRollerTab.vue 缺少游戏设置提示原名：${settingName}`)
   }
+  const tipContentMatch = tabSrc.match(/<div class="accuracy-tip-content">([\s\S]*?)<\/div>/)
+  assert.ok(tipContentMatch, 'MapMechanicRollerTab.vue 应包含 .accuracy-tip-content')
+  assert.ok(tipContentMatch[1].includes(graphicsImpactTip), 'MapMechanicRollerTab.vue 识别率优化提示应包含画面修改影响识别说明')
+  assert.doesNotMatch(tipContentMatch[1], prescriptiveRe, 'MapMechanicRollerTab.vue 画面修改提示应保持中性事实陈述')
 
   const helpSrc = readRepo('src/domains/help/helpContent.js')
   const combatHelpMatch = helpSrc.match(/moduleTopic\(\{\s*id:\s*'combat'[\s\S]*?\}\)/)
@@ -4423,6 +4430,8 @@ test('玩法洗词页面与帮助文档完整展示识别准确率优化设置�
   for (const settingName of requiredSettings) {
     assert.ok(combatHelpMatch[0].includes(settingName), `helpContent.js combat 主题缺少游戏设置提示原名：${settingName}`)
   }
+  assert.ok(combatHelpMatch[0].includes(graphicsImpactTip), 'helpContent.js combat 主题应包含画面修改影响识别说明')
+  assert.doesNotMatch(combatHelpMatch[0], prescriptiveRe, 'helpContent.js combat 主题画面修改提示应保持中性事实陈述')
 })
 
 test('JS 与 Python 双端中文量词（一个/一叠/两只）与英文单数冠词（a/an）# 模板等价匹配及 + 目标 快捷反查', () => {
