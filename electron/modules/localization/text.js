@@ -92,6 +92,23 @@ const itemRarityStats = new Set(['base_item_found_rarity_+%', 'item_found_rarity
 const SUPERSEDED_LEGACY_STAT_IDS = new Map([
   ['glove_implicit_gain_rage_on_attack_hit_cooldown_ms', 'gain_x_rage_on_attack_hit']
 ])
+const MAP_ENDURANCE_ON_HIT_STAT_ID = 'map_monsters_add_endurance_charge_on_hit_%'
+const MAP_ENDURANCE_WHEN_HIT_STAT_ID = 'map_monster_chance_to_gain_endurance_charge_when_hit_%'
+const MAP_MAX_ENDURANCE_CHARGES_STAT_ID = 'map_monster_maximum_endurance_charges'
+// 国际服官繁将 map_monster_chance_to_gain_endurance_charge_when_hit_% 漏译“被”字，
+// 使其 100% 与 #% 概率两档均与 map_monsters_add_endurance_charge_on_hit_% 同译为「怪物擊中時(有 #% 機率)獲得 1 顆耐力球」。
+// 仅在地图/海图/劫盗契约蓝图等区域物品上下文下消歧，绝不放宽普通装备与独立文本的严格歧义拦截：
+// - PoE 仅 T17 灾厄复合词缀 MapUberModEnduranceCharges 生成 when_hit，且必然同词缀伴随 map_monster_maximum_endurance_charges；
+// - 常规 T1-T16 地图、T17 条件词缀 MapUberWeakMonstersEnduranceChargeOnHit、契约、蓝图、海图、日志等均只生成 on_hit。
+const MAP_ENDURANCE_CHARGE_ITEM_CLASSES = new Set([
+  'Maps',
+  'Charts',
+  'Contracts',
+  'Blueprints',
+  'Expedition Logbooks',
+  'Map Fragments',
+  'Breachstones'
+])
 const ELDRITCH_PRESENCE_PREFIX_SPECS = [
   { id: 'InfluenceStatConditionPresenceUniqueMonster', en: 'While a Unique Enemy is in your Presence, {0}' },
   { id: 'InfluenceStatConditionPresenceCelestialBoss', en: 'While a Pinnacle Atlas Boss is in your Presence, {0}' }
@@ -618,6 +635,7 @@ export function createLocalizationDictionary(entries = []) {
   const statGroups = new Map()
   const abstractRows = new Map()
   const primaryItemStatEntries = []
+  const mapMaxEndurancePatternKeys = new Set()
   for (const entry of displayed) {
     if (entry.kind === 'stat') {
       const group = `${entry.table}\0${entry.id}`
@@ -625,6 +643,12 @@ export function createLocalizationDictionary(entries = []) {
       statGroups.get(group).push(entry)
       if (!entry.fragmentOf && entry.sourceHash && isPrimaryItemStatEntry(entry)) {
         primaryItemStatEntries.push(entry)
+      }
+      if (!entry.fragmentOf && entry.id === MAP_MAX_ENDURANCE_CHARGES_STAT_ID) {
+        for (const value of withSimplifiedTw(entry, entry.en, entry.cn, entry.tw)) {
+          const key = patternKey(value)
+          if (key) mapMaxEndurancePatternKeys.add(key)
+        }
       }
     }
     const shape = abstractTemplate(entry.en)
@@ -919,6 +943,24 @@ export function createLocalizationDictionary(entries = []) {
         })
       }))
       if (active.size > 0 && active.size < candidates.size) candidates = active
+    }
+    if (candidates.size > 1 && context?.itemClass && MAP_ENDURANCE_CHARGE_ITEM_CLASSES.has(context.itemClass)) {
+      const presentStatIds = new Set()
+      for (const candidate of candidates) {
+        for (const entry of candidateEntries.get(candidate) || []) {
+          if (entry?.kind === 'stat' && entry.id) presentStatIds.add(entry.id)
+        }
+      }
+      if (presentStatIds.has(MAP_ENDURANCE_ON_HIT_STAT_ID) && presentStatIds.has(MAP_ENDURANCE_WHEN_HIT_STAT_ID)) {
+        const preferWhenHit = context.itemClass === 'Maps' && Boolean(context.hasMonsterMaxEnduranceCharges?.())
+        const suppressedStatId = preferWhenHit ? MAP_ENDURANCE_ON_HIT_STAT_ID : MAP_ENDURANCE_WHEN_HIT_STAT_ID
+        const scoped = new Set([...candidates].filter(candidate => {
+          const entriesForCandidate = candidateEntries.get(candidate) || []
+          if (!entriesForCandidate.length || !entriesForCandidate.every(entry => entry?.kind === 'stat')) return true
+          return !entriesForCandidate.every(entry => entry.id === suppressedStatId)
+        }))
+        if (scoped.size > 0 && scoped.size < candidates.size) candidates = scoped
+      }
     }
     if (candidates.size > 1 && identities) {
       const known = [...candidates].filter(candidate => identities.has(candidate))
@@ -1469,6 +1511,25 @@ export function createLocalizationDictionary(entries = []) {
       // Equipment and map implicit rarity have identical Chinese text but distinct game stats.
       const statScope = type => entry => type !== 'implicit' || !itemClass || !itemRarityStats.has(entry.id) ||
         (entry.id === 'map_implicit_item_drop_rarity_+%') === (itemClass === 'Maps')
+      let monsterMaxEnduranceChargesPresent = null
+      const hasMonsterMaxEnduranceCharges = () => {
+        if (monsterMaxEnduranceChargesPresent !== null) return monsterMaxEnduranceChargesPresent
+        monsterMaxEnduranceChargesPresent = false
+        if (itemClass !== 'Maps' || !mapMaxEndurancePatternKeys.size || headerEnd < 0) return false
+        for (let lineIndex = headerEnd + 1; lineIndex < input.length; lineIndex++) {
+          const trimmed = compact(displayText(input[lineIndex])).replace(/^##\s+/, '')
+          if (!trimmed || /^-{3,}$|^\{.*\}$/.test(trimmed)) continue
+          const stripped = trimmed.replace(/\s*[（(](?:implicit|crafted|enchant|fractured|augmented|unmet|gem|jewel|固定|隐式|隱式|工艺|工藝|附魔|破碎|破裂|增幅|未满足|未滿足|宝石|寶石|珠宝|珠寶)[）)]$/i, '')
+          const key = patternKey(stripped)
+          if (mapMaxEndurancePatternKeys.has(key) ||
+              (cjk.test(stripped) && mapMaxEndurancePatternKeys.has(patternKey(fastSimplify(stripped))))) {
+            monsterMaxEnduranceChargesPresent = true
+            break
+          }
+        }
+        return monsterMaxEnduranceChargesPresent
+      }
+      const lineContext = index => ({ lines: input, index, itemClass, hasMonsterMaxEnduranceCharges })
       let observedBaseFeatures = null
       const getObservedBaseFeatures = () => (observedBaseFeatures ||= extractObservedBaseFeatures(originalLines, {
         headerEnd,
@@ -1775,7 +1836,7 @@ export function createLocalizationDictionary(entries = []) {
                   return resolveStatAmbiguity(candidates, { type: 'explicit' })
                 }
               : null
-            const translatedInner = translate(inner, null, null, selectClusterInner, statScope(lineType), { lines: input, index }, { preferItemStats: true })
+            const translatedInner = translate(inner, null, null, selectClusterInner, statScope(lineType), lineContext(index), { preferItemStats: true })
             if (translatedInner && translatedInner !== inner && !cjk.test(translatedInner)) {
               return `${clusterPrefix}${translatedInner}${tail}`
             }
@@ -1797,7 +1858,7 @@ export function createLocalizationDictionary(entries = []) {
               : null
             let translatedInner
             try {
-              translatedInner = translate(inner, null, null, selectPresenceInner, statScope(lineType), { lines: input, index }, { preferItemStats: true, approximate: true, approximateBudget })
+              translatedInner = translate(inner, null, null, selectPresenceInner, statScope(lineType), lineContext(index), { preferItemStats: true, approximate: true, approximateBudget })
             } catch (error) {
               if (error?.code === 'LOCALIZATION_AMBIGUOUS' && Array.isArray(error.candidates)) {
                 error.candidates = error.candidates.map(candidate => `${englishPrefix}${candidate}`)
@@ -1815,7 +1876,7 @@ export function createLocalizationDictionary(entries = []) {
         }
         const translated = lookupState(body) || (!suffix && index > headerEnd && lookupState(marked)) ||
           supportGem.resolve(body, { catalog, type: lineType }) ||
-          translate(body, null, null, index > headerEnd ? candidates => resolveStatAmbiguity?.(candidates, { type: lineType }) : null, statScope(lineType), { lines: input, index }, { preferItemStats: index > headerEnd, approximate: index > headerEnd, approximateBudget })
+          translate(body, null, null, index > headerEnd ? candidates => resolveStatAmbiguity?.(candidates, { type: lineType }) : null, statScope(lineType), lineContext(index), { preferItemStats: index > headerEnd, approximate: index > headerEnd, approximateBudget })
         return (index === uniqueNameIndex && translated === body ? uniqueName(body, translate) || translated : translated) + tail
       }
       const translated = []
@@ -1839,7 +1900,7 @@ export function createLocalizationDictionary(entries = []) {
           let resolvedBlock
           try {
             resolvedBlock = supportGem.resolve(block, { catalog, type: statType }) ||
-              translate(block, null, null, chooseStat, statScope(statType), { lines: input, index }, { preferItemStats: true })
+              translate(block, null, null, chooseStat, statScope(statType), lineContext(index), { preferItemStats: true })
           } catch (error) {
             // 多行合并尝试出现歧义时退回更短的块/单行解析，而不是让整件物品失败。
             if (allowUnresolvedModifiers && error?.code === 'LOCALIZATION_AMBIGUOUS') continue

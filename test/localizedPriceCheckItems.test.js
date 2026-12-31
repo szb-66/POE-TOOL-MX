@@ -1,11 +1,16 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { readFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
 import { createLocalizationDictionary, createLocalizationTextResolver } from '../electron/modules/localization/text.js'
+import { LocalizationDownloader } from '../electron/modules/localization/downloader.js'
+import { LocalizationRuntime } from '../electron/modules/localization/runtime.js'
 import { sameGuaranteedChanceFamily, signedVariantMultiplier } from '../electron/modules/localization/statVariants.js'
 import { resolveCatalogStat } from '../electron/modules/priceCheck/catalog.js'
 import { parseItemInfo } from '../electron/modules/item/parser.js'
+import { matchMapRequirements } from '../electron/modules/item/matcher.js'
 import { PriceCheckService } from '../electron/modules/priceCheck/service.js'
 import { loadSandboxedAnalysisEngine } from '../electron/modules/analysisRules/sandbox.js'
 import { bundleAnalysisEngine } from '../scripts/rules/packAndSign.js'
@@ -2466,5 +2471,381 @@ test('古灵在场歧义词缀保留完整在场前缀候选且不通过裸目�
   assert.deepEqual(
     (cnParsed.unknownStats[0].candidates || []).map((item) => item.id).sort(),
     ['implicit.stat_3710240762', 'implicit.stat_4189960647']
+  )
+})
+
+test('国际服繁中地图/海图/契约耐力球词缀按区域与 T17 上限伴随词缀精准消歧，且普通装备与第三方撞车保留严格拦截', () => {
+  const hash = (text) => createHash('sha256').update(text).digest('hex')
+  const statEntry = (id, variants, index, en, cn, tw) => ({
+    kind: 'stat',
+    table: 'metadata/statdescriptions/stat_descriptions.csd',
+    id,
+    field: `variant:${index}`,
+    en,
+    cn,
+    tw,
+    sourceHash: hash(en),
+    stats: { ids: [id], variants }
+  })
+  const datEntry = (table, id, field, en, cn, tw) => ({
+    kind: 'dat', table, id, field, en, cn, tw, sourceHash: hash(en)
+  })
+  const chanceVariants = [
+    { condition: '1|99', handlers: '', placeholders: ['%', '{0}'] },
+    { condition: '100|#', handlers: '', placeholders: [] }
+  ]
+  const entries = [
+    datEntry('baseitemtypes', 'Metadata/Items/Rings/Ring1', 'Name', 'Coral Ring', '珊瑚戒指', '珊瑚戒指'),
+    datEntry('baseitemtypes', 'Metadata/Items/Heist/HeistContract1', 'Name', 'Contract: Bunker', '契约：地堡', '契約書：碉堡'),
+    datEntry('baseitemtypes', 'Metadata/Items/Charts/Chart1', 'Name', 'Sandy Seabed Chart', '沙质海床海图', '沙質海床海圖'),
+    datEntry('deepwaterrooms', 'AbyssalPlain', 'Name', 'Abyssal Plain', '深海平原', '深海平原'),
+    statEntry('map_monsters_add_endurance_charge_on_hit_%', chanceVariants, 0,
+      'Monsters have {0}% chance to gain an Endurance Charge on Hit',
+      '怪物有 {0}% 的几率在击中时获得耐力球',
+      '怪物擊中時有 {0}% 機率獲得 1 顆耐力球'),
+    statEntry('map_monsters_add_endurance_charge_on_hit_%', chanceVariants, 1,
+      'Monsters gain an Endurance Charge on Hit',
+      '怪物在击中时获得耐力球',
+      '怪物擊中時獲得 1 顆耐力球'),
+    statEntry('map_monster_chance_to_gain_endurance_charge_when_hit_%', chanceVariants, 0,
+      'Monsters have a {0}% chance to gain an Endurance Charge when hit',
+      '怪物被击中时有 {0}% 的几率获得一个耐力球',
+      '怪物擊中時有 {0}% 機率獲得 1 顆耐力球'),
+    statEntry('map_monster_chance_to_gain_endurance_charge_when_hit_%', chanceVariants, 1,
+      'Monsters gain an Endurance Charge when hit',
+      '怪物被击中时获得一个耐力球',
+      '怪物擊中時獲得 1 顆耐力球'),
+    statEntry('map_monster_maximum_endurance_charges', [{ condition: '#', handlers: '', placeholders: ['{0:+d}'] }], 0,
+      'Monsters have {0:+d} to Maximum Endurance Charges',
+      '怪物的耐力球上限 {0:+d}',
+      '怪物耐力球上限 {0:+d}'),
+    statEntry('map_monsters_add_frenzy_charge_on_hit_%', chanceVariants, 0,
+      'Monsters have {0}% chance to gain a Frenzy Charge on Hit',
+      '怪物有 {0}% 的几率在击中时获得狂怒球',
+      '怪物擊中時有 {0}% 機率獲得 1 顆狂怒球'),
+    statEntry('map_monsters_add_frenzy_charge_on_hit_%', chanceVariants, 1,
+      'Monsters gain a Frenzy Charge on Hit',
+      '怪物在击中时获得狂怒球',
+      '怪物擊中時獲得 1 顆狂怒球'),
+    statEntry('map_monsters_add_power_charge_on_hit_%', chanceVariants, 0,
+      'Monsters have {0}% chance to gain a Power Charge on Hit',
+      '怪物有 {0}% 的几率在击中时获得暴击球',
+      '怪物擊中時有 {0}% 機率獲得 1 顆暴擊球'),
+    statEntry('map_monsters_add_power_charge_on_hit_%', chanceVariants, 1,
+      'Monsters gain a Power Charge on Hit',
+      '怪物在击中时获得暴击球',
+      '怪物擊中時獲得 1 顆暴擊球')
+  ]
+
+  const runtime = new LocalizationRuntime({
+    serverId: 'international',
+    entries: () => entries,
+    revision: () => 'map-endurance-fixture',
+    catalog: () => catalog
+  })
+  const dict = createLocalizationDictionary(entries)
+  const { service } = createIntlFixture(entries, catalog, 'map-endurance')
+
+  // 1. 常规 T1-T16 繁中地图：无上限伴随词缀 -> 唯一归入 on Hit（explicit.stat_687813731）
+  const twT16Map = [
+    '物品種類: 地圖',
+    '稀有度: 稀有',
+    '測試 地圖',
+    '地圖 (階級 16)',
+    '--------',
+    '地圖階級: 16',
+    '--------',
+    '物品等級: 83',
+    '--------',
+    '怪物擊中時獲得 1 顆耐力球',
+    '怪物擊中時獲得 1 顆狂怒球',
+    '怪物擊中時獲得 1 顆暴擊球'
+  ].join('\n')
+  const parsedT16 = runtime.parseItem(twT16Map, 'map-endurance-fixture')
+  assert.deepEqual(parsedT16.explicitMods, [
+    'Monsters gain an Endurance Charge on Hit',
+    'Monsters gain a Frenzy Charge on Hit',
+    'Monsters gain a Power Charge on Hit'
+  ])
+  assert.equal(matchMapRequirements(parsedT16, { targetKind: 'atlas', match: { blacklist: ['Monsters gain an Endurance Charge on Hit'] } }).isMatch, false)
+  assert.equal(matchMapRequirements(parsedT16, { targetKind: 'atlas', match: { blacklist: ['Monsters gain an Endurance Charge when hit'] } }).isMatch, true)
+  const pcT16 = service.parse(twT16Map, { initialSelection: 'none' })
+  assert.equal(pcT16.unknownStats.length, 0)
+  assert.ok(pcT16.stats.some((stat) => stat.id === 'explicit.stat_687813731' && stat.min === 100))
+  assert.equal(pcT16.stats.some((stat) => stat.id === 'explicit.stat_3707756896'), false)
+
+  // 2. T17 灾厄复合词缀（MapUberModEnduranceCharges，含 +1 耐力球上限，含破裂尾标）-> 唯一归入 when hit（explicit.stat_3707756896）
+  const twT17UberMap = [
+    '物品種類: 地圖',
+    '稀有度: 稀有',
+    '測試 災厄地圖',
+    '地圖 (階級 17)',
+    '--------',
+    '地圖階級: 17',
+    '--------',
+    '物品等級: 84',
+    '--------',
+    '怪物耐力球上限 +1',
+    '怪物擊中時獲得 1 顆耐力球'
+  ].join('\n')
+  const parsedT17Uber = runtime.parseItem(twT17UberMap, 'map-endurance-fixture')
+  assert.deepEqual(parsedT17Uber.explicitMods, [
+    'Monsters have +1 to Maximum Endurance Charges',
+    'Monsters gain an Endurance Charge when hit'
+  ])
+  assert.equal(matchMapRequirements(parsedT17Uber, { targetKind: 'atlas', match: { blacklist: ['Monsters gain an Endurance Charge when hit'] } }).isMatch, false)
+  assert.equal(matchMapRequirements(parsedT17Uber, { targetKind: 'atlas', match: { blacklist: ['Monsters gain an Endurance Charge on Hit'] } }).isMatch, true)
+  const pcT17Uber = service.parse(twT17UberMap, { initialSelection: 'none' })
+  assert.equal(pcT17Uber.unknownStats.length, 0)
+  assert.ok(pcT17Uber.stats.some((stat) => stat.id === 'explicit.stat_3707756896' && stat.min === 100))
+  assert.equal(pcT17Uber.stats.some((stat) => stat.id === 'explicit.stat_687813731'), false)
+
+  // 2b. T16.5 起源者地图（阶级 16 但携带灾厄复合词缀，含常规与破裂尾标两种形态）-> 依然精准归入 when hit
+  const twT165Map = [
+    '物品種類: 地圖',
+    '稀有度: 稀有',
+    '測試 起源地圖',
+    '地圖 (階級 16)',
+    '--------',
+    '地圖階級: 16',
+    '--------',
+    '物品等級: 83',
+    '--------',
+    '怪物耐力球上限 +1',
+    '怪物擊中時獲得 1 顆耐力球'
+  ].join('\n')
+  const parsedT165 = runtime.parseItem(twT165Map, 'map-endurance-fixture')
+  assert.ok(parsedT165.explicitMods.includes('Monsters gain an Endurance Charge when hit'))
+
+  const twT165FracturedMap = [
+    '物品種類: 地圖',
+    '稀有度: 稀有',
+    '測試 起源地圖',
+    '地圖 (階級 16)',
+    '--------',
+    '地圖階級: 16',
+    '--------',
+    '物品等級: 83',
+    '--------',
+    '怪物耐力球上限 +1 (破裂)',
+    '怪物擊中時獲得 1 顆耐力球 (破裂)'
+  ].join('\n')
+  const resolvedT165Fractured = dict.resolve(twT165FracturedMap, { catalog })
+  assert.ok(resolvedT165Fractured.text.includes('Monsters gain an Endurance Charge when hit (fractured)'))
+  const pcT165Fractured = service.parse(twT165FracturedMap, { initialSelection: 'none' })
+  assert.equal(pcT165Fractured.unknownStats.length, 0)
+  assert.ok(pcT165Fractured.stats.some((stat) => stat.id === 'fractured.stat_3707756896' && stat.min === 100))
+
+  // 2c. T17 条件弱化词缀（MapUberWeakMonstersEnduranceChargeOnHit，无 +1 上限）-> 归入 on Hit
+  const twT17WeakMap = [
+    '物品種類: 地圖',
+    '稀有度: 稀有',
+    '測試 災厄地圖',
+    '地圖 (階級 17)',
+    '--------',
+    '地圖階級: 17',
+    '--------',
+    '物品等級: 84',
+    '--------',
+    '怪物擊中時獲得 1 顆耐力球'
+  ].join('\n')
+  const parsedT17Weak = runtime.parseItem(twT17WeakMap, 'map-endurance-fixture')
+  assert.deepEqual(parsedT17Weak.explicitMods, ['Monsters gain an Endurance Charge on Hit'])
+
+  // 3. 繁中海图与劫盗契约（#% 概率档与 100% 档）-> 全部归入 on Hit
+  const twChart = [
+    '物品種類: 海圖',
+    '稀有度: 稀有',
+    '測試 海圖',
+    '沙質海床海圖',
+    '--------',
+    '深海平原',
+    '區域等級: 83',
+    '--------',
+    '物品等級: 83',
+    '--------',
+    '怪物擊中時有 50% 機率獲得 1 顆耐力球'
+  ].join('\n')
+  assert.deepEqual(runtime.parseItem(twChart, 'map-endurance-fixture').explicitMods, [
+    'Monsters have 50% chance to gain an Endurance Charge on Hit'
+  ])
+
+  const twContract = [
+    '物品種類: 契約書',
+    '稀有度: 稀有',
+    '測試 契約',
+    '契約書：碉堡',
+    '--------',
+    '區域等級: 83',
+    '--------',
+    '物品等級: 83',
+    '--------',
+    '怪物擊中時有 45% 機率獲得 1 顆耐力球'
+  ].join('\n')
+  assert.deepEqual(runtime.parseItem(twContract, 'map-endurance-fixture').explicitMods, [
+    'Monsters have 45% chance to gain an Endurance Charge on Hit'
+  ])
+
+  // 4. 简体单行「被击中」即使无 +1 上限也绝不误伤，直接解析为 when hit
+  const cnWhenHitSingle = [
+    '物品类别: 异界地图',
+    '稀有度: 稀有',
+    '测试 地图',
+    '地图 (阶级 17)',
+    '--------',
+    '地图阶级: 17',
+    '--------',
+    '物品等级: 84',
+    '--------',
+    '怪物被击中时获得一个耐力球'
+  ].join('\n')
+  assert.deepEqual(runtime.parseItem(cnWhenHitSingle, 'map-endurance-fixture').explicitMods, [
+    'Monsters gain an Endurance Charge when hit'
+  ])
+
+  // 5. 安全护栏：普通装备（戒指）与独立文本查询必须继续严格抛出 LOCALIZATION_AMBIGUOUS
+  const twRing = [
+    '物品種類: 戒指',
+    '稀有度: 稀有',
+    '測試 戒指',
+    '珊瑚戒指',
+    '--------',
+    '物品等級: 85',
+    '--------',
+    '怪物擊中時獲得 1 顆耐力球'
+  ].join('\n')
+  assert.throws(
+    () => runtime.parseItem(twRing, 'map-endurance-fixture'),
+    (error) => error?.code === 'LOCALIZATION_AMBIGUOUS'
+  )
+  assert.throws(
+    () => dict.toEnglish('怪物擊中時獲得 1 顆耐力球'),
+    (error) => error?.code === 'LOCALIZATION_AMBIGUOUS'
+  )
+
+  // 6. 安全护栏：若出现第三条未知同译词缀碰撞，绝不静默掩盖
+  const threeWayRuntime = new LocalizationRuntime({
+    serverId: 'international',
+    entries: () => [
+      ...entries,
+      statEntry('synthetic_third_collision_stat', [{ condition: '#', handlers: '', placeholders: [] }], 0,
+        'Monsters gain a Synthetic Charge on Hit',
+        '合成测试词缀',
+        '怪物擊中時獲得 1 顆耐力球')
+    ],
+    revision: () => 'map-endurance-three-way',
+    catalog: () => catalog
+  })
+  assert.throws(
+    () => threeWayRuntime.parseItem(twT16Map, 'map-endurance-three-way'),
+    (error) => error?.code === 'LOCALIZATION_AMBIGUOUS'
+  )
+})
+
+test('真实 ready.json 回归：繁中/简中地图三球词缀在洗图与查价链路全部无歧义通过，普通装备保留歧义护栏', (t) => {
+  const storageRoot = path.join(
+    process.env.APPDATA || path.join(os.homedir(), 'AppData/Roaming'),
+    '流放助手/servers/international/localization'
+  )
+  if (!existsSync(path.join(storageRoot, 'ready.json'))) {
+    t.skip(`本机未安装签名 ready.json（${storageRoot}），跳过真实现场校验`)
+    return
+  }
+  const downloader = new LocalizationDownloader({
+    storageRoot,
+    publicKeyFile: path.resolve('electron/assets/localization-public-key.pem')
+  })
+  const bundle = downloader.load('ready.json')
+  const runtime = new LocalizationRuntime({
+    serverId: 'international',
+    entries: () => bundle.entries,
+    revision: () => bundle.manifest.releaseId,
+    catalog: () => catalog
+  })
+  const { service } = createIntlFixture(bundle.entries, catalog, 'ready-json-map-charges')
+
+  // 常规繁中 T16 地图（包含线上真实触发样本「怪物擊中時獲得 1 顆耐力球」与同族狂怒球/暴擊球）
+  const twT16 = [
+    '物品種類: 地圖',
+    '稀有度: 稀有',
+    '測試 地圖',
+    '地圖 (階級 16)',
+    '--------',
+    '地圖階級: 16',
+    '--------',
+    '物品等級: 83',
+    '--------',
+    '怪物擊中時獲得 1 顆耐力球',
+    '怪物擊中時獲得 1 顆狂怒球',
+    '怪物擊中時獲得 1 顆暴擊球'
+  ].join('\n')
+  const parsedT16 = runtime.parseItem(twT16, bundle.manifest.releaseId)
+  assert.deepEqual(parsedT16.explicitMods, [
+    'Monsters gain an Endurance Charge on Hit',
+    'Monsters gain a Frenzy Charge on Hit',
+    'Monsters gain a Power Charge on Hit'
+  ])
+  const pcT16 = service.parse(twT16, { initialSelection: 'none' })
+  assert.equal(pcT16.unknownStats.length, 0)
+  assert.deepEqual(
+    pcT16.stats.map((stat) => stat.id).sort(),
+    ['explicit.stat_1742567045', 'explicit.stat_406353061', 'explicit.stat_687813731']
+  )
+
+  // T17 繁中灾厄地图（MapUberModEnduranceCharges 伴随 +1 上限）
+  const twT17 = [
+    '物品種類: 地圖',
+    '稀有度: 稀有',
+    '測試 地圖',
+    '地圖 (階級 17)',
+    '--------',
+    '地圖階級: 17',
+    '--------',
+    '物品等級: 84',
+    '--------',
+    '怪物耐力球上限 +1',
+    '怪物擊中時獲得 1 顆耐力球'
+  ].join('\n')
+  const parsedT17 = runtime.parseItem(twT17, bundle.manifest.releaseId)
+  assert.deepEqual(parsedT17.explicitMods, [
+    'Monsters have +1 to Maximum Endurance Charges',
+    'Monsters gain an Endurance Charge when hit'
+  ])
+  const pcT17 = service.parse(twT17, { initialSelection: 'none' })
+  assert.equal(pcT17.unknownStats.length, 0)
+  assert.ok(pcT17.stats.some((stat) => stat.id === 'explicit.stat_3707756896' && stat.min === 100))
+
+  // 海图 #% 概率档
+  const twChart = [
+    '物品種類: 海圖',
+    '稀有度: 稀有',
+    '測試 海圖',
+    '沙質海床海圖',
+    '--------',
+    '深海平原',
+    '區域等級: 83',
+    '--------',
+    '物品等級: 83',
+    '--------',
+    '怪物擊中時有 50% 機率獲得 1 顆耐力球'
+  ].join('\n')
+  assert.deepEqual(runtime.parseItem(twChart, bundle.manifest.releaseId).explicitMods, [
+    'Monsters have 50% chance to gain an Endurance Charge on Hit'
+  ])
+
+  // 非地图装备继续保留严格歧义护栏
+  const twRing = [
+    '物品種類: 戒指',
+    '稀有度: 稀有',
+    '測試 戒指',
+    '珊瑚戒指',
+    '--------',
+    '物品等級: 85',
+    '--------',
+    '怪物擊中時獲得 1 顆耐力球'
+  ].join('\n')
+  assert.throws(
+    () => runtime.parseItem(twRing, bundle.manifest.releaseId),
+    (error) => error?.code === 'LOCALIZATION_AMBIGUOUS'
   )
 })
