@@ -1,5 +1,5 @@
 import { getServer } from '../../../shared/serverMode.js'
-import { CHAOS_ERROR_CODES, ChaosRecipeError } from '../chaosRecipe/errors.js'
+import { CHAOS_ERROR_CODES, ChaosRecipeError, toHideoutTravelChaosError } from '../chaosRecipe/errors.js'
 import { encodeTradeQueryId } from './queryId.js'
 
 const ORIGIN = 'https://poe.game.qq.com'
@@ -41,6 +41,9 @@ const NON_RETRYABLE_ERROR_CODES = new Set([
   CHAOS_ERROR_CODES.NO_LEAGUE,
   CHAOS_ERROR_CODES.API_INCOMPATIBLE,
   CHAOS_ERROR_CODES.INVALID_REQUEST,
+  CHAOS_ERROR_CODES.PLAYER_NOT_IN_LEAGUE,
+  CHAOS_ERROR_CODES.HIDEOUT_TRAVEL_PRECONDITION,
+  CHAOS_ERROR_CODES.LISTING_UNAVAILABLE,
   'ACCESS_DENIED'
 ])
 
@@ -709,12 +712,18 @@ export class PoeCnTradeClient {
     if (!safeToken) {
       throw new ChaosRecipeError(CHAOS_ERROR_CODES.INVALID_REQUEST, '缺少有效的前往藏身处令牌')
     }
-    return await this.request('/api/trade/whisper', {
-      method: 'POST',
-      body: { token: safeToken },
-      signal,
-      retryable: false
-    })
+    try {
+      return await this.request('/api/trade/whisper', {
+        method: 'POST',
+        body: { token: safeToken },
+        signal,
+        retryable: false
+      })
+    } catch (error) {
+      const classified = toHideoutTravelChaosError(error)
+      if (classified) throw classified
+      throw error
+    }
   }
 }
 

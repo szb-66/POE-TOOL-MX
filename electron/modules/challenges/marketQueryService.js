@@ -10,7 +10,12 @@
  */
 
 import fs from 'node:fs'
-import { CHAOS_ERROR_CODES, ChaosRecipeError } from '../chaosRecipe/errors.js'
+import {
+  CHAOS_ERROR_CODES,
+  ChaosRecipeError,
+  classifyHideoutTravelError,
+  isRecoverableHideoutTokenError
+} from '../chaosRecipe/errors.js'
 import { encodeTradeQueryId } from '../priceCheck/queryId.js'
 import { normalizeNameKey } from '../stashValuation/priceProvider.js'
 import { waitWithAbort } from '../valuableBases/marketPricing.js'
@@ -452,7 +457,7 @@ export class ChallengeMarketQueryService {
       if (!token) {
         return {
           ok: false,
-          code: 'INVALID_TOKEN',
+          code: CHAOS_ERROR_CODES.LISTING_UNAVAILABLE,
           message: '该挂单已售出或暂不支持直接前往藏身处，请重新查价或点击去市集页'
         }
       }
@@ -485,12 +490,16 @@ export class ChallengeMarketQueryService {
             message: error?.message || '官方市集拒绝访问，请检查账号会话或网络代理'
           }
         }
+        const hideoutRejected = classifyHideoutTravelError(error)
+        if (hideoutRejected) {
+          return {
+            ok: false,
+            code: hideoutRejected.code,
+            message: hideoutRejected.message
+          }
+        }
 
-        const status = Number(error?.details?.status ?? error?.status)
-        const isRecoverable =
-          error?.code === CHAOS_ERROR_CODES.API_INCOMPATIBLE ||
-          status === 400 ||
-          status === 404
+        const isRecoverable = isRecoverableHideoutTokenError(error)
 
         if (!refreshedToken && isRecoverable && qId && lId) {
           const freshToken = await this._fetchLatestHideoutToken(qId, lId)
@@ -501,8 +510,20 @@ export class ChallengeMarketQueryService {
               message: '该挂单已售出或令牌已失效，请点击下一条挂单或重新查价'
             }
           }
-          await this.tradeClient.travelToHideout(freshToken)
-          return { ok: true, travelled: true, refreshedToken: true }
+          try {
+            await this.tradeClient.travelToHideout(freshToken)
+            return { ok: true, travelled: true, refreshedToken: true }
+          } catch (retryError) {
+            const retryRejected = classifyHideoutTravelError(retryError)
+            if (retryRejected) {
+              return {
+                ok: false,
+                code: retryRejected.code,
+                message: retryRejected.message
+              }
+            }
+            return this._normalizeErrorResult(retryError, '')
+          }
         }
 
         return this._normalizeErrorResult(error, '')

@@ -15,7 +15,10 @@ export const CHAOS_ERROR_CODES = Object.freeze({
   AUTOMATION_RUNNING: 'AUTOMATION_RUNNING',
   INVALID_REQUEST: 'INVALID_REQUEST',
   QUERY_TOO_COMPLEX: 'QUERY_TOO_COMPLEX',
-  NETWORK_ERROR: 'NETWORK_ERROR'
+  NETWORK_ERROR: 'NETWORK_ERROR',
+  PLAYER_NOT_IN_LEAGUE: 'PLAYER_NOT_IN_LEAGUE',
+  HIDEOUT_TRAVEL_PRECONDITION: 'HIDEOUT_TRAVEL_PRECONDITION',
+  LISTING_UNAVAILABLE: 'LISTING_UNAVAILABLE'
 })
 
 export class ChaosRecipeError extends Error {
@@ -121,4 +124,166 @@ export function assertNoStashPayloadError(payload, { serverLabel = '官网', lea
       ...(message ? { apiErrorMessage: message } : {})
     })
   }
+}
+
+export const HIDEOUT_EXPECTED_ERROR_CODES = Object.freeze(new Set([
+  CHAOS_ERROR_CODES.PLAYER_NOT_IN_LEAGUE,
+  CHAOS_ERROR_CODES.HIDEOUT_TRAVEL_PRECONDITION,
+  CHAOS_ERROR_CODES.LISTING_UNAVAILABLE
+]))
+
+const HIDEOUT_NON_BUSINESS_ERROR_CODES = new Set([
+  CHAOS_ERROR_CODES.RATE_LIMITED,
+  'TRADE_RATE_LIMITED',
+  CHAOS_ERROR_CODES.SESSION_EXPIRED,
+  CHAOS_ERROR_CODES.UNAUTHENTICATED,
+  'TRADE_UNAUTHENTICATED',
+  'ACCESS_DENIED',
+  'CANCELLED',
+  'CANCELED',
+  CHAOS_ERROR_CODES.NETWORK_ERROR
+])
+
+const HIDEOUT_PLAYER_NOT_IN_LEAGUE_PATTERNS = [
+  /\byou\s+must\s+be\s+online\s+in\s+the\s+same\s+league\b/i,
+  /\bmust\s+be\s+(?:logged\s+in|online)\b.{0,40}\bsame\s+league\b/i,
+  /\byou\s+must\s+be\s+(?:online|in[- ]game)\b.{0,60}\b(?:secure|purchase|buy|travel|hideout|whisper)\b/i,
+  /\bnot\s+online\s+in\s+the\s+same\s+league\b/i,
+  /\byou\s+are\s+not\s+(?:currently\s+)?(?:online|in[- ]game)\b/i,
+  /必须(?:在游戏内)?(?:登录|在线).{0,20}(?:同(?:一)?赛季|相同赛季)|(?:当前角色)?未在(?:游戏内)?在线|未进入同(?:一)?赛季/i
+]
+
+const HIDEOUT_LISTING_RESERVED_PATTERNS = [
+  /\b(?:currently\s+being\s+purchased|already\s+(?:been\s+)?secured|currently\s+reserved|item\s+is\s+reserved)\b/i,
+  /正在被(?:其他玩家)?购买|已被锁定|正在交易中/i
+]
+
+const HIDEOUT_LISTING_SOLD_PATTERNS = [
+  /\b(?:item|listing)\s+(?:is\s+)?no\s+longer\s+(?:available|listed|exists?)\b/i,
+  /\bno\s+longer\s+available(?:\s+for\s+purchase)?\b/i,
+  /\b(?:item|listing)\s+(?:has\s+)?already\s+(?:been\s+)?sold\b/i,
+  /\blisting\s+(?:was\s+)?not\s+found\b/i,
+  /\bcannot\s+be\s+(?:secured|purchased)\b/i,
+  /物品已售出|挂单已售出|已下架|挂单已失效|该物品不再可用/i
+]
+
+const HIDEOUT_SELLER_OFFLINE_PATTERNS = [
+  /\b(?:seller|player|target\s+player|account)\s+is\s+(?:currently\s+)?(?:not\s+online|offline)\b/i,
+  /卖家(?:当前)?不在线|对方(?:当前)?不在线|玩家(?:当前)?不在线/i
+]
+
+const HIDEOUT_AREA_UNAVAILABLE_PATTERNS = [
+  /\b(?:hideout|area|instance)\s+is\s+full\b/i,
+  /\bcannot\s+(?:travel\s+to|enter|join)\s+(?:this\s+|the\s+)?hideout\b/i,
+  /\byou\s+do\s+not\s+have\s+permission\s+to\s+(?:enter|travel|visit)\b/i,
+  /藏身处已满|区域已满|无法进入(?:该|卖家)?藏身处|不允许进入藏身处/i
+]
+
+export function isExpectedHideoutTravelError(error) {
+  return Boolean(error && HIDEOUT_EXPECTED_ERROR_CODES.has(String(error.code || '').trim()))
+}
+
+/**
+ * 识别 `/api/trade/whisper`（前往卖家藏身处 / 异步市集购买）返回的明确预期业务拒绝（HTTP 400/404），
+ * 转换为准确的业务错误码与中文用户提示。
+ * 对未识别的普通 HTTP 400/404、令牌过期、5xx、网络错误等一律返回 null，确保真实故障不被误吞。
+ */
+export function classifyHideoutTravelError(error) {
+  if (!error || typeof error !== 'object') return null
+  const rawCode = String(error.code || '').trim()
+  if (HIDEOUT_EXPECTED_ERROR_CODES.has(rawCode)) {
+    return {
+      code: rawCode,
+      message: String(error.message || '').trim() || '当前无法前往卖家藏身处',
+      reason: String(error.details?.hideoutPrecondition || rawCode.toLowerCase()),
+      details: error.details && typeof error.details === 'object' ? { ...error.details } : {}
+    }
+  }
+  if (error.name === 'AbortError' || HIDEOUT_NON_BUSINESS_ERROR_CODES.has(rawCode)) {
+    return null
+  }
+
+  const rawStatus = error?.details?.status ?? error?.status
+  const status = rawStatus === undefined || rawStatus === null || rawStatus === '' ? null : Number(rawStatus)
+  if (status !== null && Number.isFinite(status) && status !== 400 && status !== 404) {
+    return null
+  }
+
+  const officialMessage = String(
+    error?.details?.officialMessage ||
+    error?.details?.apiErrorMessage ||
+    ''
+  ).trim()
+  const message = String(error?.message || '').trim()
+  const combined = [officialMessage, message].filter(Boolean).join('\n')
+  if (!combined) return null
+
+  const buildResult = (code, friendlyMessage, reason) => ({
+    code,
+    message: friendlyMessage,
+    reason,
+    details: {
+      ...(error.details && typeof error.details === 'object' ? error.details : {}),
+      ...(status !== null && Number.isFinite(status) ? { status } : {}),
+      ...(officialMessage ? { officialMessage } : {}),
+      hideoutPrecondition: reason
+    }
+  })
+
+  if (HIDEOUT_PLAYER_NOT_IN_LEAGUE_PATTERNS.some((re) => re.test(combined))) {
+    return buildResult(
+      CHAOS_ERROR_CODES.PLAYER_NOT_IN_LEAGUE,
+      '需要先在游戏内登录并进入同赛季角色，才能直接前往卖家藏身处',
+      'player_not_in_league'
+    )
+  }
+  if (HIDEOUT_LISTING_RESERVED_PATTERNS.some((re) => re.test(combined))) {
+    return buildResult(
+      CHAOS_ERROR_CODES.LISTING_UNAVAILABLE,
+      '该挂单正在被其他玩家购买或已被锁定，请尝试其他挂单',
+      'listing_reserved'
+    )
+  }
+  if (HIDEOUT_LISTING_SOLD_PATTERNS.some((re) => re.test(combined))) {
+    return buildResult(
+      CHAOS_ERROR_CODES.LISTING_UNAVAILABLE,
+      '该挂单已售出或已下架，请重新搜索后选择其他挂单',
+      'listing_sold_or_removed'
+    )
+  }
+  if (HIDEOUT_SELLER_OFFLINE_PATTERNS.some((re) => re.test(combined))) {
+    return buildResult(
+      CHAOS_ERROR_CODES.HIDEOUT_TRAVEL_PRECONDITION,
+      '卖家当前不在线，暂时无法前往其藏身处',
+      'seller_offline'
+    )
+  }
+  if (HIDEOUT_AREA_UNAVAILABLE_PATTERNS.some((re) => re.test(combined))) {
+    return buildResult(
+      CHAOS_ERROR_CODES.HIDEOUT_TRAVEL_PRECONDITION,
+      '暂时无法进入该卖家藏身处（目标区域已满或卖家限制访问），请稍后重试或选择其他挂单',
+      'hideout_unavailable'
+    )
+  }
+  return null
+}
+
+export function toHideoutTravelChaosError(error) {
+  if (error instanceof ChaosRecipeError && isExpectedHideoutTravelError(error)) {
+    return error
+  }
+  const classified = classifyHideoutTravelError(error)
+  if (!classified) return null
+  return new ChaosRecipeError(classified.code, classified.message, classified.details, { cause: error })
+}
+
+export function isRecoverableHideoutTokenError(error) {
+  if (!error || typeof error !== 'object') return false
+  if (classifyHideoutTravelError(error)) return false
+  const rawStatus = error?.details?.status ?? error?.status
+  const status = rawStatus === undefined || rawStatus === null || rawStatus === '' ? null : Number(rawStatus)
+  if (status !== null && Number.isFinite(status) && status > 0) {
+    return status === 400 || status === 404
+  }
+  return error.code === CHAOS_ERROR_CODES.API_INCOMPATIBLE
 }

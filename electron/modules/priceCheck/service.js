@@ -1,7 +1,14 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { isMercenaryWarrantText, parseItemInfo } from '../item/parser.js'
-import { CHAOS_ERROR_CODES, ChaosRecipeError, serializeChaosError } from '../chaosRecipe/errors.js'
+import {
+  CHAOS_ERROR_CODES,
+  ChaosRecipeError,
+  HIDEOUT_EXPECTED_ERROR_CODES,
+  isRecoverableHideoutTokenError,
+  serializeChaosError,
+  toHideoutTravelChaosError
+} from '../chaosRecipe/errors.js'
 import { PRICE_CHECK_OVERLAY_CLOSE_REASONS } from './overlayFocus.js'
 import { createLocalizationTextResolver } from './localizationText.js'
 import { formatMissingLocalizationError } from '../localization/runtime.js'
@@ -1831,6 +1838,7 @@ export class PriceCheckService {
     if (stage === 'stat-match' || stage === 'localization-partial') return
     const code = String(error?.code || '')
     if (code === 'PRICE_CHECK_DISABLED' || code === 'CANCELED') return
+    if (HIDEOUT_EXPECTED_ERROR_CODES.has(code)) return
     // 已由窗口激活或提权代理记入 GAME_NOT_DETECTED / ELEVATION_BLOCKED，避免重复计入查价失败
     if (code === 'game-not-found' || code === 'elevation-blocked' || code === 'ELEVATION_BLOCKED_BY_AV') return
     try {
@@ -4355,7 +4363,7 @@ export class PriceCheckService {
       if (token) refreshedToken = true
     }
     if (!token) {
-      throw new ChaosRecipeError(CHAOS_ERROR_CODES.INVALID_REQUEST, '该挂单已售出或暂不支持直接前往藏身处')
+      throw new ChaosRecipeError(CHAOS_ERROR_CODES.LISTING_UNAVAILABLE, '该挂单已售出或暂不支持直接前往藏身处')
     }
 
     const executeTravel = async (activeToken) => {
@@ -4366,6 +4374,8 @@ export class PriceCheckService {
         if (error?.code === CHAOS_ERROR_CODES.SESSION_EXPIRED) {
           await this.auth.expire?.()
         }
+        const classified = toHideoutTravelChaosError(error)
+        if (classified) throw classified
         throw error
       }
     }
@@ -4376,16 +4386,16 @@ export class PriceCheckService {
       if (
         error?.code === CHAOS_ERROR_CODES.RATE_LIMITED ||
         error?.code === CHAOS_ERROR_CODES.SESSION_EXPIRED ||
-        error?.code === 'ACCESS_DENIED'
+        error?.code === 'ACCESS_DENIED' ||
+        HIDEOUT_EXPECTED_ERROR_CODES.has(error?.code)
       ) {
         throw error
       }
-      const status = Number(error?.details?.status ?? error?.status)
-      const isTokenRecoverable = error?.code === CHAOS_ERROR_CODES.API_INCOMPATIBLE || status === 400 || status === 404
+      const isTokenRecoverable = isRecoverableHideoutTokenError(error)
       if (!refreshedToken && isTokenRecoverable && targetQueryId) {
         const freshToken = await this.fetchLatestHideoutToken(targetQueryId, targetListingId)
         if (!freshToken) {
-          throw new ChaosRecipeError(CHAOS_ERROR_CODES.INVALID_REQUEST, '该挂单已售出或令牌已失效，请重新搜索')
+          throw new ChaosRecipeError(CHAOS_ERROR_CODES.LISTING_UNAVAILABLE, '该挂单已售出或令牌已失效，请重新搜索')
         }
         refreshedToken = true
         await executeTravel(freshToken)

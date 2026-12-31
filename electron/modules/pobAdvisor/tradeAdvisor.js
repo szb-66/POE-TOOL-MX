@@ -1,4 +1,5 @@
 import { ADVISOR_ERROR_CODES, TRADE_SORT_MODES, isJewelSlotName, normalizeBudget, normalizeSortMode, resolveAnimateGuardianEffects, slotLabel, toLuaMercenaryConfig } from '../../../shared/pobAdvisor.js'
+import { classifyHideoutTravelError, isRecoverableHideoutTokenError } from '../chaosRecipe/errors.js'
 import { translateOfficialItemToPobText } from '../pobExport/converter.js'
 import { resolveBuildMechanics } from './buildMechanics.js'
 import { annotateAsymptoticEhpDelta, attachValueMetrics, evaluateConstraints } from './constraintGuard.js'
@@ -2236,6 +2237,10 @@ export class TradeAdvisor {
         error.details
       )
     }
+    const hideoutRejected = classifyHideoutTravelError(error)
+    if (hideoutRejected) {
+      return new PobAdvisorError(hideoutRejected.code, hideoutRejected.message, hideoutRejected.details)
+    }
     return mapTradeRequestError(error, {
       server: this.server,
       cancelMessage: '前往藏身处操作已取消',
@@ -2282,7 +2287,7 @@ export class TradeAdvisor {
         refreshedToken = true
       } else {
         throw new PobAdvisorError(
-          ADVISOR_ERROR_CODES.ENGINE_UNAVAILABLE,
+          ADVISOR_ERROR_CODES.LISTING_UNAVAILABLE,
           '该挂单已售出或暂不支持直接前往藏身处，请重新试算市集'
         )
       }
@@ -2297,22 +2302,19 @@ export class TradeAdvisor {
         error?.code === ADVISOR_ERROR_CODES.CANCELLED ||
         error?.code === 'RATE_LIMITED' ||
         error?.code === 'SESSION_EXPIRED' ||
-        error?.code === 'ACCESS_DENIED'
+        error?.code === 'ACCESS_DENIED' ||
+        classifyHideoutTravelError(error)
       ) {
         throw this.mapHideoutError(error)
       }
 
-      const status = Number(error?.details?.status ?? error?.status)
-      const isTokenRecoverable =
-        error?.code === 'API_INCOMPATIBLE' ||
-        status === 400 ||
-        status === 404
+      const isTokenRecoverable = isRecoverableHideoutTokenError(error)
 
       if (!refreshedToken && isTokenRecoverable && queryId && listingId) {
         const freshToken = await this.fetchLatestHideoutToken(queryId, listingId, { signal })
         if (!freshToken) {
           throw new PobAdvisorError(
-            ADVISOR_ERROR_CODES.ENGINE_UNAVAILABLE,
+            ADVISOR_ERROR_CODES.LISTING_UNAVAILABLE,
             '该挂单已售出或暂不支持直接前往藏身处，请重新试算市集'
           )
         }

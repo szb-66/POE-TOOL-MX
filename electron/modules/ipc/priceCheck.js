@@ -1,5 +1,5 @@
 import { BrowserWindow, ipcMain } from 'electron'
-import { CHAOS_ERROR_CODES, serializeChaosError } from '../chaosRecipe/errors.js'
+import { CHAOS_ERROR_CODES, isExpectedHideoutTravelError, serializeChaosError } from '../chaosRecipe/errors.js'
 import { PRICE_CHECK_OVERLAY_CLOSE_REASONS } from '../priceCheck/overlayFocus.js'
 import { reportPriceCheckError } from '../priceCheck/errorReport.js'
 
@@ -50,7 +50,7 @@ export function registerPriceCheckHandlers(
       if (error?.name === 'AbortError') {
         return { success: false, error: { code: 'CANCELED', message: '查价已取消', details: {} } }
       }
-      if (!error?.priceCheckErrorLogged) {
+      if (!error?.priceCheckErrorLogged && !isExpectedHideoutTravelError(error)) {
         service.recordFailure?.('ipc', error, {
           league: args[0]?.league,
           options: args[0]?.options,
