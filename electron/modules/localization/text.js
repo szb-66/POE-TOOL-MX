@@ -22,6 +22,7 @@ import { CHART_BASE_TYPES, CHART_REGION_ALIASES, resolveChartShape } from '../pr
 import { resolveChartRegion } from '../priceCheck/catalogCore.js'
 import {
   KNOWN_MAP_FRAGMENT_USAGE_DESCRIPTIONS,
+  isTimelessEmblemBaseName,
   resolveTimelessEmblemModifier,
   resolveTimelessJewelModifier,
   stripAtlasPinpointSuffix
@@ -1956,14 +1957,18 @@ export function createLocalizationDictionary(entries = []) {
           const bilingualStat = matchBilingualStat(body, lineType)
           if (bilingualStat) return bilingualStat + tail
         }
-        const translated = lookupState(body) || (!suffix && index > headerEnd && lookupState(marked)) ||
+        const baseTranslated = lookupState(body) || (!suffix && index > headerEnd && lookupState(marked)) ||
           supportGem.resolve(body, { catalog, type: lineType }) ||
-          (index > headerEnd && itemClass === 'Map Fragments' ? resolveTimelessEmblemModifier(body, fastSimplify) : null) ||
           (index > headerEnd && itemClass === 'Jewels' ? resolveTimelessJewelModifier(body, { simplify: fastSimplify, alternateTreeVersions }) : null) ||
           translate(body, null, null, index > headerEnd ? candidates => resolveStatAmbiguity?.(candidates, { type: lineType }) : null, statScope(lineType), lineContext(index), { preferItemStats: index > headerEnd, approximate: index > headerEnd, approximateBudget })
-        return (index === uniqueNameIndex && translated === body ? uniqueName(body, translate) || translated : translated) + tail
+        const translatedLine = (index > headerEnd && cjk.test(baseTranslated) && isTimelessEmblem())
+          ? (resolveTimelessEmblemModifier(body, fastSimplify) || baseTranslated)
+          : baseTranslated
+        return (index === uniqueNameIndex && translatedLine === body ? uniqueName(body, translate) || translatedLine : translatedLine) + tail
       }
       const translated = []
+      const isTimelessEmblem = () => itemClass === 'Map Fragments' &&
+        identityIndexes.some(idx => isTimelessEmblemBaseName(translated[idx]))
       const ambiguousLines = []
       const lineMappings = []
       const boundary = value => {
@@ -1984,9 +1989,11 @@ export function createLocalizationDictionary(entries = []) {
           let resolvedBlock
           try {
             resolvedBlock = supportGem.resolve(block, { catalog, type: statType }) ||
-              (itemClass === 'Map Fragments' ? resolveTimelessEmblemModifier(block, fastSimplify) : null) ||
               (itemClass === 'Jewels' ? resolveTimelessJewelModifier(block, { simplify: fastSimplify, alternateTreeVersions }) : null) ||
               translate(block, null, null, chooseStat, statScope(statType), lineContext(index), { preferItemStats: true })
+            if (resolvedBlock === compact(block) && isTimelessEmblem()) {
+              resolvedBlock = resolveTimelessEmblemModifier(block, fastSimplify) || resolvedBlock
+            }
           } catch (error) {
             // 多行合并尝试出现歧义时退回更短的块/单行解析，而不是让整件物品失败。
             if (allowUnresolvedModifiers && error?.code === 'LOCALIZATION_AMBIGUOUS') continue

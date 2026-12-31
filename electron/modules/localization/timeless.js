@@ -27,11 +27,17 @@ export function stripAtlasPinpointSuffix(value) {
 
 // PoE 3.29+ 将无尽五军徽印合并入常规五军徽印后，徽印卡片展示的是与 map_stat_descriptions 措辞不同的
 // 官方固定展示文本（其中圣宗元素抗性穿透与瓦尔物理转混沌在英文与官繁中为两行折行）。
-// 以下所有模式均针对繁转简后的规范化文本匹配，仅在 Item Class === 'Map Fragments' 时启用。
+// 以下所有模式均针对繁转简后的规范化文本匹配，仅在五军徽印（Timeless * Emblem）上作为后置兜底启用。
+const TIMELESS_EMBLEM_BASE_NAME_RE = /^(?:Unrelenting )?Timeless (?:Eternal|Karui|Maraketh|Templar|Vaal) Emblem$/i
+
+export function isTimelessEmblemBaseName(name) {
+  return TIMELESS_EMBLEM_BASE_NAME_RE.test(compact(name))
+}
+
 const TIMELESS_EMBLEM_MOD_RULES = [
   {
     pattern: /^(?:增加\s*(\d+)%\s*经验获取|经验值获取提高\s*(\d+)%)$/u,
-    render: (n) => `${n}% increased Experience Gain`
+    render: (n) => `${n}% increased Experience gain`
   },
   {
     pattern: /^(?:增加\s*(\d+)%\s*来自击杀怪物获取的进度|怪物击杀提供的奖励进度提高\s*(\d+)%)$/u,
@@ -109,15 +115,15 @@ const CONQUEROR_TABLES = Object.freeze({
   vaal: {
     Xibaqua: ['Xibaqua', '夏巴夸亚', '赛巴昆'],
     Doryani: ['Doryani', '多里亚尼'],
-    Ahuana: ['Ahuana', '阿华纳', '阿呼阿娜'],
-    Mazcotl: ['Mazcotl'],
+    // PoE 3.22+ 将 Ahuana 更名为 Mazcotl（官繁：瑪茲科特爾、国服：马兹科特），国际服交易目录 matcher 为 Mazcotl
+    Mazcotl: ['Mazcotl', 'Ahuana', '玛兹科特尔', '马兹科特', '阿华纳', '阿呼阿娜'],
     Zerphi: ['Zerphi', '泽佛伊', '泽佛依']
   },
   karui: {
     Kaom: ['Kaom', '冈姆'],
     Rakiata: ['Rakiata', '拉凯尔塔', '拉其塔', '莱基亚塔'],
     Akoya: ['Akoya', '阿寇亚', '阿克雅', '艾古亚'],
-    Kiloava: ['Kiloava', '克洛瓦', '基洛瓦']
+    Kiloava: ['Kiloava', '克洛瓦', '基洛瓦', '基洛阿瓦']
   },
   maraketh: {
     Asenath: ['Asenath', '安赛娜丝'],
@@ -126,14 +132,14 @@ const CONQUEROR_TABLES = Object.freeze({
     Deshret: ['Deshret', '迪虚瑞特']
   },
   templar: {
-    'High Templar Dominus': ['High Templar Dominus', 'Dominus', '神主多米纳斯', '高阶圣宗多米纳斯', '神主'],
+    'High Templar Dominus': ['High Templar Dominus', 'Dominus', '神主多米纳斯', '高阶圣宗多米纳斯', '神主', '多米纳斯'],
     'High Templar Avarius': ['High Templar Avarius', 'Avarius', '神主阿瓦留斯', '神主阿瓦里奥斯', '圣宗伊尔莉斯', '伊尔莉斯', '阿瓦留斯'],
     'High Templar Maxarius': ['High Templar Maxarius', 'Maxarius', '神主玛萨留斯', '圣宗玛萨里欧斯', '玛萨里欧斯', '玛萨留斯'],
-    'High Templar Venarius': ['High Templar Venarius', 'Venarius', '神主维纳瑞斯', '神主维纳留斯', '圣宗维那利斯', '维纳瑞斯']
+    'High Templar Venarius': ['High Templar Venarius', 'Venarius', '神主维纳瑞斯', '神主维纳留斯', '圣宗维那利斯', '维纳瑞斯', '维纳留斯', '维那利斯']
   },
   kalguur: {
     Vorana: ['Vorana', '沃拉娜'],
-    Uhtred: ['Uhtred', '欧罗什', '乌特雷', '乌特雷德'],
+    Uhtred: ['Uhtred', '欧罗什', '乌特雷', '乌特雷德', '乌崔德'],
     Medved: ['Medved', '梅德维德', '梅德伟']
   },
   abyssal: {
@@ -173,9 +179,10 @@ const DEFAULT_CIVILIZATION_ALIASES = new Map([
   ['卡古兰', 'Kalguur'],
   ['卡尔葛', 'Kalguur'],
   ['卡葛尔', 'Kalguur'],
-  ['abyssals', 'Abyssals'],
-  ['深渊', 'Abyssals'],
-  ['深渊族', 'Abyssals']
+  ['abyssal', 'Abyssal'],
+  ['abyssals', 'Abyssal'],
+  ['深渊', 'Abyssal'],
+  ['深渊族', 'Abyssal']
 ])
 
 const TIMELESS_JEWEL_LEAD_RULES = [

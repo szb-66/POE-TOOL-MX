@@ -46,6 +46,7 @@ const FIXTURE_ENTRIES = [
   dat('baseitemtypes', 'Metadata/Items/MapFragments/CurrencyLegionVaalFragment', 'Name', 'Timeless Vaal Emblem', '永恆瓦爾徽印', '永恒瓦尔印记'),
   dat('baseitemtypes', 'Metadata/Items/MapFragments/CurrencyLegionEternalFragment', 'Name', 'Timeless Eternal Emblem', '永恆不朽帝國徽印', '永恒帝国印记'),
   dat('baseitemtypes', 'Metadata/Items/MapFragments/CurrencyLegionKaruiFragment', 'Name', 'Timeless Karui Emblem', '永恆卡魯徽印', '永恒卡鲁印记'),
+  dat('baseitemtypes', 'Metadata/Items/MapFragments/CurrencyBreachFragmentChaosUber', 'Name', "Chayula's Flawless Breachstone", '夏烏拉無暇裂痕石', '夏乌拉的无暇裂隙石'),
   dat('baseitemtypes', 'Metadata/Items/MapFragments/VaultKeys/TimewornReliquaryKey', 'Name', 'Timeworn Reliquary Key', '古朽遺鑰', '尘封圣物厅钥匙'),
   dat('baseitemtypes', 'Metadata/Items/Jewels/JewelTimeless', 'Name', 'Timeless Jewel', '永恆珠寶', '永恒珠宝'),
   dat('words', 'UniqueNameElegantHubris', 'Text', 'Elegant Hubris', '優雅的高傲', '优雅的狂妄'),
@@ -77,7 +78,7 @@ const FIXTURE_ENTRIES = [
   dat('alternatetreeversions', 'Kalguur', 'Name', 'Kalguur', '卡爾葛', '卡古兰'),
   stat('local_is_alternate_tree_jewel', 'Historic', '威宏史觀', '史实'),
   stat('uber_domain_monster_tankiness_+%_per_revival', 'Monsters have {0}% increased Toughness for each time they have been Revived', '怪物每被復活一次，即增加 {0}% 堅韌', '怪物每被复活一次，韧性提高 {0}%', 'metadata/statdescriptions/map_stat_descriptions.csd'),
-  stat('map_experience_gain_+%', '{0}% increased Experience gain', '增加 {0}% 經驗獲得', '经验值加成提高 {0}%', 'metadata/statdescriptions/map_stat_descriptions.csd'),
+  stat('map_experience_gain_+%', '{0}% increased Experience gain', '增加 {0}% 經驗獲得', '经验值获取提高 {0}%', 'metadata/statdescriptions/map_stat_descriptions.csd'),
   stat('uber_domain_monster_attack_and_cast_speed_+%_per_revival', 'Monsters gain {0}% increased Attack and Cast Speed each time they are Revived', '怪物每次復活時，增加 {0}% 攻擊和施放速度', '怪物的攻击和施法速度在每次再生时加快 {0}%', 'metadata/statdescriptions/map_stat_descriptions.csd'),
   stat('uber_domain_monster_penetrate_all_resistances_%_per_revival', 'Monsters Penetrate {0}% of Enemy Elemental Resistances for each time they have been Revived', '怪物每被復活一次，即穿透 {0}% 敵人的元素抗性', '怪物每被复活一次，穿透敌人 {0}% 元素抗性', 'metadata/statdescriptions/map_stat_descriptions.csd'),
   stat('uber_domain_monster_power_added_to_cocooned_items_+%', '{0}% increased Reward progress from Monster Kills', '增加 {0}% 來自擊殺怪物的獎勵累積', '击败怪物获得的奖励进度提高 {0}%', 'metadata/statdescriptions/map_stat_descriptions.csd'),
@@ -329,6 +330,54 @@ test('B 组：国际服优雅的狂妄 Elegant Hubris（自带简中模板 + 繁
       lines: ['緬懷由4888(100-8000)位沃拉娜(...)血脈所傳誦的壯舉', '範圍內的天賦臣服於卡爾葛'],
       expectedStatId: 'explicit.pseudo_timeless_jewel_vorana',
       expectedValue: 4888
+    },
+    {
+      name: '光彩奪目',
+      lines: ['浸泡在以瑪茲科特爾(...)之名獻祭的4321(100-8000)條生命中', '範圍內的天賦臣服於瓦爾'],
+      expectedStatId: 'explicit.pseudo_timeless_jewel_ahuana',
+      expectedValue: 4321
+    },
+    {
+      name: '光彩夺目',
+      lines: ['以 马兹科特(...) 的名义用 4321(100-8000) 名祭品之血浸染', '范围内的天赋被 瓦尔 抑制'],
+      expectedStatId: 'explicit.pseudo_timeless_jewel_ahuana',
+      expectedValue: 4321
+    },
+    {
+      name: '光彩夺目',
+      lines: ['以 阿华纳(...) 的名义用 4321(100-8000) 名祭品之血浸染', '范围内的天赋被 瓦尔 抑制'],
+      expectedStatId: 'explicit.pseudo_timeless_jewel_ahuana',
+      expectedValue: 4321
+    },
+    {
+      name: '光彩奪目',
+      lines: ['浸泡在以阿呼阿娜(...)之名獻祭的4321(100-8000)條生命中', '範圍內的天賦臣服於瓦爾'],
+      expectedStatId: 'explicit.pseudo_timeless_jewel_ahuana',
+      expectedValue: 4321
+    },
+    {
+      name: '致命的骄傲',
+      lines: ['获得 基洛阿瓦(...) 麾下 12345(10000-18000) 名武士的领导权', '范围内的天赋被 卡鲁 抑制'],
+      expectedStatId: 'explicit.pseudo_timeless_jewel_kiloava',
+      expectedValue: 12345
+    },
+    {
+      name: '英雄悲剧',
+      lines: ['纪念 4888(100-8000) 件 乌崔德(...) 世系值得传唱的事迹', '范围内的天赋被 卡古兰 抑制'],
+      expectedStatId: 'explicit.pseudo_timeless_jewel_uhtred',
+      expectedValue: 4888
+    },
+    {
+      name: '好战的信仰',
+      lines: ['赞美 5123(2000-10000) 名被 多米纳斯(...) 转化的新信徒', '范围内的天赋被 圣堂教团 抑制'],
+      expectedStatId: 'explicit.pseudo_timeless_jewel_dominus',
+      expectedValue: 5123
+    },
+    {
+      name: '好战的信仰',
+      lines: ['赞美 5123(2000-10000) 名被 维那利斯(...) 转化的新信徒', '范围内的天赋被 圣堂教团 抑制'],
+      expectedStatId: 'explicit.pseudo_timeless_jewel_venarius',
+      expectedValue: 5123
     }
   ]
 
@@ -354,6 +403,51 @@ test('B 组：国际服优雅的狂妄 Elegant Hubris（自带简中模板 + 繁
   }
 
   assert.deepEqual(unmatchedReports, [])
+})
+
+test('P1-1 回归护栏：夏乌拉的无暇裂隙石经验词缀与五军徽印均保持小写 Experience gain，非五军地图碎片不被徽印规则抢先劫持', () => {
+  const { service, unmatchedReports } = createIntlService()
+  const flawlessBreachstone = [
+    '物品类别: 地图碎片',
+    '稀 有 度: 普通',
+    '夏乌拉的无暇裂隙石',
+    '--------',
+    '区域等级: 84',
+    '--------',
+    '经验值获取提高 50%'
+  ].join('\n')
+
+  const model = service.parse(flawlessBreachstone, { initialSelection: 'all' })
+  assert.equal(model.identity.type, "Chayula's Flawless Breachstone")
+  assert.deepEqual(model.unknownStats, [])
+  assert.ok(
+    model.stats.some((s) => s.id === 'explicit.stat_3666934677' && s.values[0] === 50),
+    `应命中 explicit.stat_3666934677 (50)，实际：${JSON.stringify(model.stats)}`
+  )
+  assert.deepEqual(unmatchedReports, [])
+
+  // 非五军徽印的地图碎片上绝不启用五军徽印专属兜底规则
+  const dict = createLocalizationDictionary(FIXTURE_ENTRIES)
+  const nonEmblemFragment = [
+    '物品種類: 地圖碎片',
+    '稀 有 度: 普通',
+    '夏烏拉無暇裂痕石',
+    '--------',
+    '增加 20% 來自擊殺怪物獲取的進度'
+  ].join('\n')
+  const resNonEmblem = dict.resolve(nonEmblemFragment, { catalog, allowUnresolvedModifiers: true })
+  assert.deepEqual(resNonEmblem.unresolvedModifierLines, ['增加 20% 來自擊殺怪物獲取的進度'])
+
+  // 五军徽印自身的经验获取词缀也统一为小写 gain
+  const twEmblemExp = [
+    '物品種類: 地圖碎片',
+    '稀 有 度: 普通',
+    '永恆聖宗徽印',
+    '--------',
+    '增加 10% 經驗獲取'
+  ].join('\n')
+  const resEmblemExp = dict.resolve(twEmblemExp, { catalog, allowUnresolvedModifiers: true })
+  assert.match(resEmblemExp.text, /10% increased Experience gain/)
 })
 
 test('严格护栏：不为第三方改字补丁做别名兜底，且严格限定物品类别上下文', () => {
@@ -542,5 +636,48 @@ test('真实 ready.json 回归：全部 9 条线上遥测样本在真实签名�
   const m4 = service.parse(hubrisVictario, { initialSelection: 'none' })
   assert.equal(m4.identity.name, 'Elegant Hubris')
   assert.ok(m4.stats.some((s) => s.id === 'explicit.pseudo_timeless_jewel_victario' && s.values[0] === 54660))
+
+  // P1-1 / P1-2 在真实 ready.json 177k 词库下的端到端回归
+  const flawlessBreachstone = [
+    '物品类别: 地图碎片',
+    '稀 有 度: 普通',
+    '夏乌拉的无暇裂隙石',
+    '--------',
+    '区域等级: 84',
+    '--------',
+    '经验值获取提高 50%'
+  ].join('\n')
+  const m5 = service.parse(flawlessBreachstone, { initialSelection: 'all' })
+  assert.equal(m5.identity.type, "Chayula's Flawless Breachstone")
+  assert.deepEqual(m5.unknownStats, [])
+  assert.ok(m5.stats.some((s) => s.id === 'explicit.stat_3666934677' && s.values[0] === 50))
+
+  for (const vanityLine of [
+    '浸泡在以瑪茲科特爾(...)之名獻祭的4321(100-8000)條生命中',
+    '以 阿华纳(...) 的名义用 4321(100-8000) 名祭品之血浸染',
+    '浸泡在以阿呼阿娜(...)之名獻祭的4321(100-8000)條生命中'
+  ]) {
+    const gvText = [
+      '物品種類: 珠寶',
+      '稀 有 度: 傳奇',
+      '光彩奪目',
+      '永恆珠寶',
+      '--------',
+      '物品等級: 84',
+      '--------',
+      '{ 傳奇詞綴 }',
+      vanityLine,
+      '範圍內的天賦臣服於瓦爾',
+      '{ 傳奇詞綴 }',
+      '威宏史觀'
+    ].join('\n')
+    const gvModel = service.parse(gvText, { initialSelection: 'none' })
+    assert.equal(gvModel.identity.name, 'Glorious Vanity')
+    assert.ok(
+      gvModel.stats.some((s) => s.id === 'explicit.pseudo_timeless_jewel_ahuana' && s.values[0] === 4321),
+      `真实 ready.json 下 ${vanityLine} 应命中 explicit.pseudo_timeless_jewel_ahuana (4321)`
+    )
+  }
+
   assert.deepEqual(unmatchedReports, [])
 })
