@@ -240,6 +240,12 @@
       "changelog.kind.fixed": "修复",
       "changelog.kind.hardened": "加固",
 
+      "changelog.v2133.summary": "刷图统计卡顿修复、自动诊断、更新下载设置与国服查价优化",
+      "changelog.v2133.i1": "修复刷图统计重复计算价格导致的界面卡顿，改善连续入库和查看历史记录时的响应速度。",
+      "changelog.v2133.i2": "新增卡顿自动诊断与上报。",
+      "changelog.v2133.i3": "新增「有新版本时自动下载」选项，默认关闭，可在系统设置中开启。",
+      "changelog.v2133.i4": "国服高价底材榜优先显示国服实价，支持「仅看国服实价」筛选，并修正神圣石与混沌石的汇率换算。",
+      "changelog.v2133.i5": "价格库、首领收益和野兽市场区分「无挂单」和「待核价」。",
       "changelog.v2132.summary": "国际服汉化报错轻量引导、玩法洗词亮透底与宽屏适配、软件内更新日志改版、自动洗图/PoB 稳定性增强及多处国际服词缀解析修复",
       "changelog.v2132.i1": "国际服自带汉化轻量提示：国际服使用第三方汉化遇到词缀解析报错时，在报错下方提供轻量提示与一键跳转「游戏汉化」入口。",
       "changelog.v2132.i2": "玩法洗词识别与防过洗：优化亮透底庄园卡片自适应识别，精准过滤召唤物绿血条并保留绿色词缀文字，按屏幕高度适配 21:9 带鱼屏与 16:10 窗口画面，加固高延迟防过洗与首击超时容错，并在提示中补充画面修改对识别准确率的影响说明。",
@@ -300,11 +306,6 @@
       "changelog.v290.i3": "做装规划器新增性价比模式、低物等底材断点比价与预设持久化，并补齐重铸台独占垫词、花园同类倾向、抗性互换与野兽真实价源；PoB 构筑诊断新增召唤物生存体检；全自动操作全面接入自适应时序。",
       "changelog.v290.i4": "商店配方合入存取取件、侧边栏取消分区并支持拖拽排序、界面模板入口全局统一、国服资产出售建议与剧情浮窗聚焦优化；修复守望之眼寻优偏差、3.30 灌注负面辅助导出、未鉴定带前缀装备占位、仓库多格取件跳过与玩法洗词误中止等问题。",
 
-      "changelog.v280.summary": "3.30 做装最优路径与君锋镇重铸台、视觉判空一键入库、Win32 常驻探针去卡顿与多模块体验修复",
-      "changelog.v280.i1": "做装规划器全面升级 3.30 精确最优路径试算，新增君锋镇重铸台双模式、目标词缀匹配池与官方市集联动估价（AND + COUNT）及耗材覆盖价偏离提醒。",
-      "changelog.v280.i2": "一键入库新增视觉判空模式并支持 3.30「内脏」2×2 占位；首页新增词缀与画面修改兼容性只读检测；支持国际服新版本兼容探测、首次启动区服确认与热键一键切换安全键。",
-      "changelog.v280.i3": "游戏进程与 Client.txt 探测迁入轻量常驻 Win32 探针并移除浮窗全局鼠标钩子，彻底消除长时间运行卡顿；细分 14 类查价异常引导、地图 18 条跨阶词缀双档展示、仓库 OCR 提速与 PoB 永恒珠宝预解压 LUT 加速。",
-      "changelog.v280.i4": "修复 PoB 永恒珠宝抄作业重算偏差与 27 个转化基石黑名单、国际服同名底材多维消歧、价格补丁比较符尾缀（如 =<1C）、玩法洗词透底漏检、刷图记录原子落盘及做装规划器多项边界问题。",
 
       "faq.kicker": "FAQ",
       "faq.title": "常见问题",
@@ -530,6 +531,12 @@
       "changelog.kind.fixed": "Fixed",
       "changelog.kind.hardened": "Hardened",
 
+      "changelog.v2133.summary": "Map Tracker performance, automatic diagnostics, update downloads and CN pricing",
+      "changelog.v2133.i1": "Fixed interface stalls caused by repeated price calculations in Map Tracker. Consecutive stash deposits and history browsing are now more responsive.",
+      "changelog.v2133.i2": "Added automatic stall diagnostics and reporting.",
+      "changelog.v2133.i3": "Automatic downloads for new versions are off by default. Enable them in System Settings.",
+      "changelog.v2133.i4": "The CN valuable bases list now prioritizes local prices and can show only bases with CN prices. Fixed Divine Orb to Chaos Orb conversions.",
+      "changelog.v2133.i5": "The price database, boss profits and beast market now distinguish items with no listings from items awaiting valuation.",
       "changelog.v2132.summary": "Global built-in localization hint, bright Harvest & ultrawide Mechanic Rolling upgrades, streamlined in-app release notes, Map Rolling/PoB launcher stability, and Global affix/map parsing fixes",
       "changelog.v2132.i1": "Global built-in localization hint: displays a lightweight notice with a one-click jump to the Game Localization page when third-party Global patches hit modifier parse errors.",
       "changelog.v2132.i2": "Mechanic Rolling vision & anti-overroll: improved adaptive detection for bright transparent Harvest cards, filtered minion green health bars while preserving green modifier text, adapted card widths by screen height for 21:9 ultrawide and 16:10 windows, hardened high-latency anti-overroll and first-click timeout tolerance, and documented graphics-mod impact on accuracy.",
@@ -590,11 +597,6 @@
       "changelog.v290.i3": "Added Value Mode, low-iLvl base breakpoint comparison, and persistent presets to the Crafting Planner alongside Recombinator exclusive blockers, Harvest tag weighting, resistance swaps, and live Bestiary pricing; added minion survivability checks to PoB diagnostics and adaptive timing across automation modules.",
       "changelog.v290.i4": "Merged Chaos Recipe into Stash Pickup, unified drag-and-drop sidebar ordering and template entry points, and refined CN liquidation tips and campaign overlay focus; fixed Watcher's Eye optimization drift, 3.30 infused negative support exports, unidentified prefixed item spacing, multi-cell pickup skips, and mechanic-rolling false aborts.",
 
-      "changelog.v280.summary": "3.30 optimal crafting paths & Kingsmarch Recombinator, visual empty-slot dumping, resident Win32 probe, and stability fixes",
-      "changelog.v280.i1": "Upgraded the Crafting Planner for 3.30 exact optimal path calculation with dual-mode Kingsmarch Recombinator support, target affix matching pools, official trade valuation (AND + COUNT), and material price override alerts.",
-      "changelog.v280.i2": "Added visual empty-slot detection to Inventory Dumping with 3.30 2×2 organ item footprint support; added read-only mod/visual patch compatibility checks on the home page, Global patch probing, first-run realm confirmation, and one-click safe hotkey switching.",
-      "changelog.v280.i3": "Migrated game process and Client.txt monitoring to a lightweight resident Win32 probe and removed the global overlay mouse hook to eliminate long-session stutter; split 14 price-check error guides, added dual-tier display for 18 cross-tier map mods, accelerated Stash OCR, and pre-decompressed PoB Timeless Jewel LUTs.",
-      "changelog.v280.i4": "Fixed PoB Timeless Jewel recalculation drift and 27 keystone conversion blacklist entries, Global same-name base disambiguation, price-patch comparator suffixes (e.g. =<1C), transparent mechanic-rolling misses, atomic map-log writes, and Crafting Planner edge cases.",
 
       "faq.kicker": "FAQ",
       "faq.title": "Frequently Asked Questions",
