@@ -2184,4 +2184,32 @@ test('POB_NOT_INSTALLED 预期前置态主进程/渲染端均豁免，pob-launch
   assert.equal(offlineInstall.code, 'NETWORK_ERROR')
   assert.match(offlineInstall.error, /net::ERR_INTERNET_DISCONNECTED/)
   assert.equal(captured.length, countBeforeOffline, '本机断网仍应被 isLocalOfflineNetworkError 过滤')
+
+  // POB_ALREADY_RUNNING 属于用户未关闭 PoB 的预期前置拦截，主进程与渲染端均豁免上报
+  assert.equal(shouldIgnoreRuntimeError({ errorCode: 'POB_ALREADY_RUNNING', message: '操作失败：请先关闭此目录中的 PoeCharm、PoB 和更新程序，再重试' }), true)
+  assert.equal(extractRuntimeErrorPayload({ moduleKey: 'pob', errorCode: 'POB_ALREADY_RUNNING', message: '操作失败：请先关闭此目录中的 PoeCharm、PoB 和更新程序，再重试' }), null)
+  const countBeforeRunning = captured.length
+  launcherService.running = async () => true
+  const runningInstall = await handlers.get('pob-launcher:install')(trustedEvent)
+  assert.equal(runningInstall.success, false)
+  assert.equal(runningInstall.code, 'POB_ALREADY_RUNNING')
+  assert.equal(runningInstall.errorCode, 'POB_ALREADY_RUNNING')
+  assert.equal(captured.length, countBeforeRunning, 'POB_ALREADY_RUNNING 预期前置态不得触发运行期报错上报')
+
+  // POB_PROCESS_CHECK_FAILED 属于真实进程探测环境故障：须保留上报且携带结构化错误码，不再退化为 IPC_FAILED
+  const countBeforeProbeFail = captured.length
+  launcherService.running = async () => {
+    throw Object.assign(new Error('无法检查 PoB 运行状态，请稍后重试', {
+      cause: Object.assign(new Error('spawn powershell.exe ENOENT'), { code: 'ENOENT' })
+    }), { code: 'POB_PROCESS_CHECK_FAILED' })
+  }
+  const probeFailInstall = await handlers.get('pob-launcher:install')(trustedEvent)
+  assert.equal(probeFailInstall.success, false)
+  assert.equal(probeFailInstall.code, 'POB_PROCESS_CHECK_FAILED')
+  assert.equal(probeFailInstall.errorCode, 'POB_PROCESS_CHECK_FAILED')
+  assert.equal(probeFailInstall.error, '操作失败：无法检查 PoB 运行状态，请稍后重试')
+  assert.equal(captured.length, countBeforeProbeFail + 1, 'POB_PROCESS_CHECK_FAILED 真实故障仍须上报')
+  assert.equal(captured.at(-1).moduleKey, 'pob')
+  assert.equal(captured.at(-1).errorCode, 'POB_PROCESS_CHECK_FAILED')
+  assert.equal(captured.at(-1).stage, 'ipc:pob-launcher:install')
 })

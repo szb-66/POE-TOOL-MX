@@ -437,14 +437,26 @@ export function detectClientProcessSessions({
   execFileImpl = null,
   pythonPath = '',
   scriptPath = '',
-  probeClient = null
+  probeClient = null,
+  processNames = null
 } = {}) {
   if (platform !== 'win32') return Promise.resolve(null)
-  if (probeClient && !execFileImpl) return probeClient.detectSessions()
+  const normalizedNames = Array.isArray(processNames)
+    ? processNames.filter(name => typeof name === 'string' && name.trim()).map(name => name.trim())
+    : []
+  if (probeClient && !execFileImpl) {
+    return normalizedNames.length > 0
+      ? probeClient.detectSessions(normalizedNames)
+      : probeClient.detectSessions()
+  }
   const hasCustomExecFile = typeof execFileImpl === 'function'
   const executable = resolveExecutable(pythonPath, hasCustomExecFile)
   const resolvedScript = String(scriptPath || '').trim() || resolveClientProcessProbeScriptPath()
-  return queryJson(executable, [resolvedScript, '--mode', 'sessions'], execFileImpl || execFile, parseSessionsPayload)
+  const args = [resolvedScript, '--mode', 'sessions']
+  for (const name of normalizedNames) {
+    args.push('--process-name', name)
+  }
+  return queryJson(executable, args, execFileImpl || execFile, parseSessionsPayload)
 }
 
 // Independent PID presence check: no StartTime access and no focus inference.

@@ -40,7 +40,8 @@ import _m4_path from 'node:path'
 import _m4_os from 'node:os'
 import { randomUUID as _m4_randomUUID, createHash as _m4_createHash } from 'node:crypto'
 import { deflateSync as _m4_deflateSync } from 'node:zlib'
-import { PobLauncherService as _m4_PobLauncherService, PROGRAMS as _m4_PROGRAMS } from '../electron/modules/pobLauncher/service.js'
+import { PobLauncherService as _m4_PobLauncherService, PROGRAMS as _m4_PROGRAMS, isRunning as _m4_isRunning, POB_PROCESS_NAMES as _m4_POB_PROCESS_NAMES } from '../electron/modules/pobLauncher/service.js'
+import { detectClientProcessSessions as _m4_detectClientProcessSessions } from '../electron/modules/clientEvents/processDetection.js'
 import { commitFiles as _m4_commitFiles, recover as _m4_recover, MANAGEMENT as _m4_MANAGEMENT, writeJson as _m4_writeJson, stat as _m4_stat } from '../electron/modules/pobLauncher/files.js'
 import { extractArchive as _m4_extractArchive, resolveRelease as _m4_resolveRelease, download as _m4_download, createElectronNetFetch as _m4_createElectronNetFetch, toNodeReadable as _m4_toNodeReadable } from '../electron/modules/pobLauncher/download.js'
 import { createZipStreamMeter as _m4_createZipStreamMeter, parseBloblessTreePack as _m4_parseBloblessTreePack, resolveGithubArchiveUncompressedTotal as _m4_resolveGithubArchiveUncompressedTotal } from '../electron/modules/pobLauncher/archiveProgress.js'
@@ -1637,12 +1638,186 @@ test('运行中阻止更新，重复启动不产生进程，启动错误如实�
   const { service, root } = await fixture(t, { running: async () => true, launch: async () => { launches++ } })
   for (const program of Object.values(PROGRAMS)) await write(root, program)
   await service.setDirectory(root)
-  assert.equal((await service.install('update')).success, false)
+  const blocked = await service.install('update')
+  assert.equal(blocked.success, false)
+  assert.equal(blocked.code, 'POB_ALREADY_RUNNING')
+  assert.equal(blocked.errorCode, 'POB_ALREADY_RUNNING')
   await service.start()
   assert.equal(launches, 0)
   service.running = async () => false
   service.launch = async selected => { assert.equal(selected, root); throw new Error('启动被拒绝') }
   assert.equal((await service.start()).error, '启动被拒绝')
+})
+test('isRunning 多级探测：Win32 探针优先、tasklist 零 PowerShell 预检、绝对路径 PowerShell 与写锁兜底', async t => {
+  const isRunning = _m4_isRunning
+  const POB_PROCESS_NAMES = _m4_POB_PROCESS_NAMES
+  const errorMessage = _m5_errorMessage
+  const diagnostic = _m5_diagnostic
+  const resolvePobLauncherErrorCode = _m5_resolvePobLauncherErrorCode
+
+  const { root } = await fixture(t)
+  const pobExe = path.join(root, PROGRAMS.pob)
+  const charmExe = path.join(root, PROGRAMS.charm)
+
+  // 1) Tier 1: 常驻 probeClient 零 PowerShell 命中目录内 / 排除目录外
+  const requestedNames = []
+  let execCalled = 0
+  const fakeExecShouldNotRun = async () => { execCalled++; throw new Error('should not call external shell') }
+  assert.equal(await isRunning(root, {
+    platform: 'win32',
+    probeClient: {
+      detectSessions: async names => {
+        requestedNames.push(names)
+        return [{ id: 101, startedAt: null, executablePath: 'E:\\OtherPoB\\Path of Building.exe' }]
+      }
+    },
+    execFileImpl: fakeExecShouldNotRun
+  }), false)
+  assert.deepEqual(requestedNames[0], POB_PROCESS_NAMES)
+  assert.equal(execCalled, 0)
+
+  assert.equal(await isRunning(root, {
+    platform: 'win32',
+    probeClient: {
+      detectSessions: async () => [{ id: 102, startedAt: null, executablePath: pobExe }]
+    },
+    execFileImpl: fakeExecShouldNotRun
+  }), true)
+
+  // 1b) 提权其他软件 Update.exe 导致 executablePath 为空：目标空目录写锁验证无锁定 -> 不误报阻断
+  assert.equal(await isRunning(root, {
+    platform: 'win32',
+    probeClient: {
+      detectSessions: async () => [{ id: 103, startedAt: null, executablePath: null }]
+    },
+    execFileImpl: fakeExecShouldNotRun
+  }), false)
+
+  // 2) Tier 2: Win32 探针不可用时降级 tasklist.exe（优先 SystemRoot 绝对路径），无同名进程直接返回 false 不调 PowerShell
+  const tier2Calls = []
+  assert.equal(await isRunning(root, {
+    platform: 'win32',
+    probeClient: { detectSessions: async () => { throw new Error('python unavailable') } },
+    env: { SystemRoot: 'C:\\Windows' },
+    existsSyncImpl: p => p === 'C:\\Windows\\System32\\tasklist.exe',
+    execFileImpl: async (file, args) => {
+      tier2Calls.push({ file, args })
+      return { stdout: Buffer.from('"System Idle Process","0","Services","0","8 K"\r\n"explorer.exe","2048","Console","1","80,000 K"\r\n', 'utf8') }
+    }
+  }), false)
+  assert.equal(tier2Calls.length, 1)
+  assert.equal(tier2Calls[0].file, 'C:\\Windows\\System32\\tasklist.exe')
+
+  // 3) Tier 3: tasklist 发现同名进程 -> 走加固版 PowerShell（绝对路径 + BOM 容错）精确判定目录归属
+  const tier3Calls = []
+  assert.equal(await isRunning(root, {
+    platform: 'win32',
+    env: { SystemRoot: 'C:\\Windows' },
+    existsSyncImpl: p => p.endsWith('tasklist.exe') || p.endsWith('powershell.exe'),
+    execFileImpl: async (file, args) => {
+      tier3Calls.push({ file, args })
+      if (file.endsWith('tasklist.exe')) {
+        return { stdout: Buffer.from('"Path of Building.exe","4321","Console","1","90,000 K"\r\n', 'utf8') }
+      }
+      return { stdout: Buffer.from(`\uFEFF${JSON.stringify([{ ExecutablePath: pobExe }])}`, 'utf8') }
+    }
+  }), true)
+  assert.equal(tier3Calls.length, 2)
+  assert.equal(tier3Calls[1].file, 'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe')
+  assert.match(tier3Calls[1].args.join(' '), /Get-Process/)
+
+  // 4) Tier 4: Win32 探针 + tasklist + PowerShell 全部失败时的目标目录写锁兜底
+  const failAllExec = async () => { throw Object.assign(new Error('spawn ENOENT'), { code: 'ENOENT' }) }
+  // 4a) 全新空目录无可执行文件 -> 安全放行返回 false，不再阻断安装
+  assert.equal(await isRunning(root, {
+    platform: 'win32',
+    probeClient: { detectSessions: async () => { throw new Error('probe failed') } },
+    execFileImpl: failAllExec
+  }), false)
+
+  // 4b) 已存在可执行文件但未锁定 -> open('r+') 成功并立即关闭，返回 false
+  await write(root, PROGRAMS.charm, 'MZ-charm')
+  await write(root, PROGRAMS.pob, 'MZ-pob')
+  assert.equal(await isRunning(root, {
+    platform: 'win32',
+    probeClient: { detectSessions: async () => { throw new Error('probe failed') } },
+    execFileImpl: failAllExec
+  }), false)
+
+  // 4c) 目标可执行文件返回 EBUSY -> 确认为运行中，返回 true
+  assert.equal(await isRunning(root, {
+    platform: 'win32',
+    probeClient: { detectSessions: async () => { throw new Error('probe failed') } },
+    execFileImpl: failAllExec,
+    openFileImpl: async target => {
+      if (target.toLowerCase() === charmExe.toLowerCase()) {
+        throw Object.assign(new Error('resource busy'), { code: 'EBUSY' })
+      }
+      return { close: async () => {} }
+    }
+  }), true)
+
+  // 4d) 目标可执行文件权限受限 EACCES（inconclusive）且外部探针全失败 -> 抛结构化 POB_PROCESS_CHECK_FAILED 且不被 cause.code 劫持
+  let checkErr = null
+  try {
+    await isRunning(root, {
+      platform: 'win32',
+      probeClient: { detectSessions: async () => { throw Object.assign(new Error('timed out'), { code: 'ETIMEDOUT' }) } },
+      execFileImpl: failAllExec,
+      openFileImpl: async () => { throw Object.assign(new Error('permission denied'), { code: 'EACCES' }) }
+    })
+  } catch (error) {
+    checkErr = error
+  }
+  assert.ok(checkErr)
+  assert.equal(checkErr.code, 'POB_PROCESS_CHECK_FAILED')
+  assert.equal(resolvePobLauncherErrorCode(checkErr), 'POB_PROCESS_CHECK_FAILED')
+  assert.equal(errorMessage(checkErr), '无法检查 PoB 运行状态，请稍后重试')
+  assert.equal(diagnostic(checkErr).code, 'POB_PROCESS_CHECK_FAILED')
+  assert.equal(diagnostic(checkErr).causeCode, 'EACCES')
+
+  // 4e) 提权同名进程缺少路径且目标 exe 权限受限 -> 抛 POB_PROCESS_PATH_UNRESOLVED 且不退化为本地 FS 报错
+  let pathErr = null
+  try {
+    await isRunning(root, {
+      platform: 'win32',
+      probeClient: { detectSessions: async () => [{ id: 109, startedAt: null, executablePath: null }] },
+      openFileImpl: async () => { throw Object.assign(new Error('permission denied'), { code: 'EPERM' }) }
+    })
+  } catch (error) {
+    pathErr = error
+  }
+  assert.ok(pathErr)
+  assert.equal(pathErr.code, 'POB_PROCESS_PATH_UNRESOLVED')
+  assert.equal(resolvePobLauncherErrorCode(pathErr), 'POB_PROCESS_PATH_UNRESOLVED')
+  assert.equal(errorMessage(pathErr), '无法确认进程路径，请关闭 PoB 后重试')
+
+  // 5) PobLauncherService 构造注入 probeClient 时透传给 running
+  let forwardedProbe = null
+  const { service: wiredService, root: wiredRoot } = await fixture(t, {
+    probeClient: { detectSessions: async () => [] },
+    running: async (_dir, opts) => { forwardedProbe = opts?.probeClient || null; return false }
+  })
+  await wiredService.setDirectory(wiredRoot)
+  assert.equal((await wiredService.install()).success, true)
+  assert.ok(forwardedProbe && typeof forwardedProbe.detectSessions === 'function')
+
+  // 6) detectClientProcessSessions 支持透传 processNames 给单次探针 CLI 与 probeClient
+  let capturedCliArgs = null
+  await _m4_detectClientProcessSessions({
+    platform: 'win32',
+    processNames: POB_PROCESS_NAMES,
+    execFileImpl: (_exe, args, _opts, cb) => {
+      capturedCliArgs = args
+      cb(null, '[]')
+    }
+  })
+  assert.deepEqual(capturedCliArgs.slice(1), [
+    '--mode', 'sessions',
+    '--process-name', 'PoeCharm3.exe',
+    '--process-name', 'Path of Building.exe',
+    '--process-name', 'Update.exe'
+  ])
 })
 test('操作互斥锁在第一个异步点前生效，目录和选择器都被锁定', async t => {
   let release

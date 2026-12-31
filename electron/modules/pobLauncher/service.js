@@ -1,9 +1,11 @@
+import fsSync from 'node:fs'
 import fs from 'node:fs/promises'
 import path from 'node:path'
 import { spawn, execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { EventEmitter } from 'node:events'
 import { randomUUID } from 'node:crypto'
+import { detectClientProcessSessions } from '../clientEvents/processDetection.js'
 import { PHASES, errorMessage, diagnostic, resolvePobLauncherErrorCode } from './errors.js'
 import { MANAGEMENT, stat, readJson, writeJson, safePath, joinRelativePrefix, listFiles, isUserFile, recover, commitFiles } from './files.js'
 import { resolveRelease, download, extractArchive, createElectronNetFetch } from './download.js'
@@ -18,36 +20,313 @@ import {
 export { createElectronNetFetch }
 
 export const PROGRAMS = { charm: 'PoeCharm3.exe', pob: `${STANDARD_PORTABLE_DIR}/Path of Building.exe` }
+export const POB_PROCESS_NAMES = Object.freeze(['PoeCharm3.exe', 'Path of Building.exe', 'Update.exe'])
+const POB_PROCESS_NAME_SET = new Set(POB_PROCESS_NAMES.map(name => name.toLowerCase()))
+const IGNORED_LOCK_SCAN_DIRS = new Set([
+  MANAGEMENT.toLowerCase(),
+  'data',
+  'builds',
+  'build',
+  'logs',
+  'screenshots',
+  'user',
+  'profiles',
+  'node_modules',
+  '.git'
+])
+const UTF8_STRICT_DECODER = new TextDecoder('utf-8', { fatal: true })
+const POWERSHELL_PROCESS_QUERY =
+  "$ErrorActionPreference='SilentlyContinue'; try { [Console]::OutputEncoding=[System.Text.Encoding]::UTF8 } catch {}; $items=@(); try { $items=@(Get-CimInstance Win32_Process -Filter \"Name='PoeCharm3.exe' OR Name='Path of Building.exe' OR Name='Update.exe'\" -ErrorAction Stop | Select-Object ExecutablePath) } catch { $items=@(Get-Process -Name 'PoeCharm3','Path of Building','Update' -ErrorAction SilentlyContinue | ForEach-Object { $p=$null; try { $p=$_.Path } catch {}; [pscustomobject]@{ ExecutablePath=$p } }) }; ConvertTo-Json -InputObject @($items) -Compress"
 const exec = promisify(execFile)
 
-function createCodeError(code, message) {
-  return Object.assign(new Error(message), { code })
+function createCodeError(code, message, options = undefined) {
+  return Object.assign(new Error(message, options), { code })
 }
 
 function isPathInsideAnyDir(file, dirs) {
-  const normalizedFile = file.toLowerCase()
+  const normalizedFile = path.resolve(String(file || '')).toLowerCase()
   return dirs.some(dir => {
     if (!dir) return false
-    const relative = path.relative(dir.toLowerCase(), normalizedFile)
-    return relative && relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative)
+    const relative = path.relative(path.resolve(dir).toLowerCase(), normalizedFile)
+    return Boolean(relative && relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative))
   })
 }
 
-export async function isRunning(root, { layout = null } = {}) {
-  if (process.platform !== 'win32') throw new Error('PoB 启动助手仅支持 Windows')
-  let output
+function decodeWithEncoding(bytes, encoding) {
   try {
-    output = await exec('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
-      "$ErrorActionPreference='Stop'; [Console]::OutputEncoding=[System.Text.Encoding]::UTF8; @(Get-CimInstance Win32_Process -Filter \"Name='PoeCharm3.exe' OR Name='Path of Building.exe' OR Name='Update.exe'\" | Select-Object ExecutablePath) | ConvertTo-Json -Compress"],
-    { windowsHide: true, timeout: 15000 })
-  } catch { throw new Error('无法检查 PoB 运行状态，请稍后重试') }
-  const paths = output.stdout.trim() ? JSON.parse(output.stdout) : []
+    return new TextDecoder(encoding, { fatal: false }).decode(bytes)
+  } catch {
+    return null
+  }
+}
+
+function decodeWindowsCommandOutput(stdout) {
+  if (typeof stdout === 'string') return stdout.replace(/^\uFEFF/, '')
+  if (!stdout || !(Buffer.isBuffer(stdout) || stdout instanceof Uint8Array)) {
+    return String(stdout ?? '').replace(/^\uFEFF/, '')
+  }
+  const bytes = Buffer.isBuffer(stdout)
+    ? stdout
+    : Buffer.from(stdout.buffer, stdout.byteOffset, stdout.byteLength)
+  try {
+    return UTF8_STRICT_DECODER.decode(bytes).replace(/^\uFEFF/, '')
+  } catch {
+    const decoded = decodeWithEncoding(bytes, 'gb18030') ?? decodeWithEncoding(bytes, 'big5') ?? bytes.toString('utf8')
+    return decoded.replace(/^\uFEFF/, '')
+  }
+}
+
+function resolveWindowsSystemBinary(subpath, fallback, { env = process.env, existsSyncImpl = fsSync.existsSync } = {}) {
+  const systemRoot = String(env?.SystemRoot || env?.SYSTEMROOT || env?.windir || env?.WINDIR || '').trim()
+  if (systemRoot) {
+    const candidate = path.win32.join(systemRoot, subpath)
+    try {
+      if (existsSyncImpl(candidate)) return candidate
+    } catch { /* fallback to PATH command */ }
+  }
+  return fallback
+}
+
+function parseTasklistMatches(stdout) {
+  const text = decodeWindowsCommandOutput(stdout).trim()
+  if (!text) return null
+  let validRows = 0
+  const matched = new Set()
+  for (const rawLine of text.split(/\r?\n/)) {
+    const line = rawLine.trim()
+    if (!line) continue
+    const match = line.match(/^"([^"]+)","(\d+)"(?:,|$)/)
+    if (!match) continue
+    validRows += 1
+    const imageName = match[1].trim().toLowerCase()
+    if (POB_PROCESS_NAME_SET.has(imageName)) matched.add(imageName)
+  }
+  return validRows > 0 ? [...matched] : null
+}
+
+function parsePowerShellProcessOutput(stdout) {
+  const text = decodeWindowsCommandOutput(stdout).trim()
+  if (!text) return []
+  const parsed = JSON.parse(text)
+  if (!parsed || typeof parsed !== 'object') {
+    throw new Error('unexpected powershell process payload')
+  }
+  const items = Array.isArray(parsed) ? parsed : [parsed]
+  return items
+    .filter(item => item && typeof item === 'object')
+    .map(item => ({
+      executablePath: typeof item.ExecutablePath === 'string' ? item.ExecutablePath.trim() : ''
+    }))
+}
+
+async function collectTargetExecutableCandidates(root, { layout = null, watchDirs = [], readdirImpl = fs.readdir } = {}) {
+  const candidateDirs = [...watchDirs]
+  if (root) {
+    candidateDirs.push(path.join(root, STANDARD_PORTABLE_DIR))
+    try {
+      const entries = await readdirImpl(root, { withFileTypes: true })
+      for (const entry of entries) {
+        if (!entry?.isDirectory?.() || entry?.isSymbolicLink?.()) continue
+        const name = String(entry.name || '')
+        if (!name || name.startsWith('.') || IGNORED_LOCK_SCAN_DIRS.has(name.toLowerCase())) continue
+        candidateDirs.push(path.join(root, name))
+      }
+    } catch { /* ignore unreadable root listing; watchDirs still checked directly */ }
+  }
+  const files = []
+  const seen = new Set()
+  const addFile = candidate => {
+    const trimmed = String(candidate || '').trim()
+    if (!trimmed) return
+    const resolved = path.resolve(trimmed)
+    const key = resolved.toLowerCase()
+    if (seen.has(key)) return
+    seen.add(key)
+    files.push(resolved)
+  }
+  addFile(layout?.charm?.exePath)
+  addFile(layout?.pob?.exePath)
+  for (const dir of candidateDirs) {
+    if (!dir) continue
+    for (const exeName of POB_PROCESS_NAMES) {
+      addFile(path.join(dir, exeName))
+    }
+  }
+  return files
+}
+
+async function probeTargetExecutableLocks(root, {
+  layout = null,
+  watchDirs = [],
+  lstatImpl = fs.lstat,
+  readdirImpl = fs.readdir,
+  openFileImpl = fs.open
+} = {}) {
+  const candidates = await collectTargetExecutableCandidates(root, { layout, watchDirs, readdirImpl })
+  let checkedCount = 0
+  let inconclusive = false
+  let lastError = null
+  for (const candidate of candidates) {
+    let info
+    try {
+      info = await lstatImpl(candidate)
+    } catch (error) {
+      if (error?.code === 'ENOENT' || error?.code === 'ENOTDIR') continue
+      inconclusive = true
+      lastError = error
+      continue
+    }
+    if (!info || info.isSymbolicLink?.() || !info.isFile?.()) continue
+    checkedCount += 1
+    let handle = null
+    try {
+      handle = await openFileImpl(candidate, 'r+')
+    } catch (error) {
+      if (error?.code === 'EBUSY') return { status: 'locked', file: candidate }
+      if (error?.code === 'ENOENT') continue
+      inconclusive = true
+      lastError = error
+    } finally {
+      if (handle && typeof handle.close === 'function') {
+        try { await handle.close() } catch { /* ignore close failure */ }
+      }
+    }
+  }
+  if (inconclusive) return { status: 'inconclusive', error: lastError, checkedCount }
+  return { status: 'unlocked', checkedCount }
+}
+
+async function evaluateProcessEntries(entries, watchDirs, lockProbe) {
+  let hasUnresolvedPath = false
+  for (const processInfo of entries) {
+    const file = typeof processInfo?.executablePath === 'string'
+      ? processInfo.executablePath.trim()
+      : (typeof processInfo?.ExecutablePath === 'string' ? processInfo.ExecutablePath.trim() : '')
+    if (!file) {
+      hasUnresolvedPath = true
+      continue
+    }
+    if (isPathInsideAnyDir(file, watchDirs)) return true
+  }
+  if (!hasUnresolvedPath) return false
+  const lockResult = await lockProbe()
+  if (lockResult.status === 'locked') return true
+  if (lockResult.status === 'unlocked') return false
+  throw createCodeError(
+    'POB_PROCESS_PATH_UNRESOLVED',
+    '无法确认进程路径，请关闭 PoB 后重试',
+    lockResult.error ? { cause: lockResult.error } : undefined
+  )
+}
+
+export async function isRunning(root, {
+  layout = null,
+  probeClient = null,
+  detectSessionsImpl = null,
+  execFileImpl = null,
+  openFileImpl = fs.open,
+  lstatImpl = fs.lstat,
+  readdirImpl = fs.readdir,
+  existsSyncImpl = fsSync.existsSync,
+  platform = process.platform,
+  env = process.env
+} = {}) {
+  if (platform !== 'win32') throw new Error('PoB 启动助手仅支持 Windows')
   const watchDirs = [...new Set([root, layout?.pob?.exeDir, layout?.pob?.dataDir].filter(Boolean))]
-  return (Array.isArray(paths) ? paths : [paths]).some(processInfo => {
-    const file = processInfo?.ExecutablePath
-    if (!file) throw new Error('无法确认进程路径，请关闭 PoB 后重试')
-    return isPathInsideAnyDir(file, watchDirs)
-  })
+  let cachedLockResult = null
+  const lockProbe = async () => {
+    if (!cachedLockResult) {
+      cachedLockResult = await probeTargetExecutableLocks(root, {
+        layout,
+        watchDirs,
+        lstatImpl,
+        readdirImpl,
+        openFileImpl
+      })
+    }
+    return cachedLockResult
+  }
+
+  let lastProbeError = null
+
+  // 1. 优先复用轻量 Win32 进程探针（CreateToolhelp32Snapshot + QueryFullProcessImageNameW，零 PowerShell/WMI）
+  if (typeof detectSessionsImpl === 'function') {
+    try {
+      const sessions = await detectSessionsImpl(POB_PROCESS_NAMES)
+      if (Array.isArray(sessions)) return await evaluateProcessEntries(sessions, watchDirs, lockProbe)
+    } catch (error) {
+      if (error?.code === 'POB_PROCESS_PATH_UNRESOLVED') throw error
+      lastProbeError = error
+    }
+  } else if (probeClient && typeof probeClient.detectSessions === 'function') {
+    try {
+      const sessions = await probeClient.detectSessions(POB_PROCESS_NAMES)
+      if (Array.isArray(sessions)) return await evaluateProcessEntries(sessions, watchDirs, lockProbe)
+    } catch (error) {
+      if (error?.code === 'POB_PROCESS_PATH_UNRESOLVED') throw error
+      lastProbeError = error
+    }
+  } else if (!execFileImpl) {
+    try {
+      const sessions = await detectClientProcessSessions({ platform, processNames: POB_PROCESS_NAMES })
+      if (Array.isArray(sessions)) return await evaluateProcessEntries(sessions, watchDirs, lockProbe)
+    } catch (error) {
+      if (error?.code === 'POB_PROCESS_PATH_UNRESOLVED') throw error
+      lastProbeError = error
+    }
+  }
+
+  const runExec = execFileImpl || exec
+
+  // 2. 原生 tasklist.exe 轻量存在性预检（零 PowerShell、零 WMI；无同名进程直接判定未运行）
+  try {
+    const tasklistExe = resolveWindowsSystemBinary('System32\\tasklist.exe', 'tasklist.exe', { env, existsSyncImpl })
+    const output = await runExec(tasklistExe, ['/FO', 'CSV', '/NH'], {
+      windowsHide: true,
+      timeout: 8000,
+      encoding: 'buffer',
+      maxBuffer: 4 * 1024 * 1024
+    })
+    const matched = parseTasklistMatches(output?.stdout)
+    if (Array.isArray(matched)) {
+      if (matched.length === 0) return false
+    } else {
+      lastProbeError = new Error('tasklist output unrecognized')
+    }
+  } catch (error) {
+    lastProbeError = error
+  }
+
+  // 3. 加固版 PowerShell 路径查询（绝对路径回退 + ConstrainedLanguageMode 容错 + Get-CimInstance/Get-Process 双通道）
+  try {
+    const powershellExe = resolveWindowsSystemBinary(
+      'System32\\WindowsPowerShell\\v1.0\\powershell.exe',
+      'powershell.exe',
+      { env, existsSyncImpl }
+    )
+    const output = await runExec(
+      powershellExe,
+      ['-NoProfile', '-NonInteractive', '-Command', POWERSHELL_PROCESS_QUERY],
+      { windowsHide: true, timeout: 15000, encoding: 'buffer', maxBuffer: 4 * 1024 * 1024 }
+    )
+    const entries = parsePowerShellProcessOutput(output?.stdout)
+    return await evaluateProcessEntries(entries, watchDirs, lockProbe)
+  } catch (error) {
+    if (error?.code === 'POB_PROCESS_PATH_UNRESOLVED') throw error
+    lastProbeError = error
+  }
+
+  // 4. 目标目录可执行文件写锁兜底探测（纯 fs，抗 WMI 损坏、PATH 缺失与杀软拦截外部进程）
+  const lockResult = await lockProbe()
+  if (lockResult.status === 'locked') return true
+  if (lockResult.status === 'unlocked') return false
+
+  const cause = lockResult.error || lastProbeError
+  throw createCodeError(
+    'POB_PROCESS_CHECK_FAILED',
+    '无法检查 PoB 运行状态，请稍后重试',
+    cause ? { cause } : undefined
+  )
 }
 
 export function launchProgram(root, { target = 'charm', executable = '', cwd = '' } = {}) {
@@ -88,7 +367,8 @@ function normalizeInstallTarget(options) {
 export class PobLauncherService extends EventEmitter {
   constructor({ userData, fetchImpl, resolve, fetchArchive, extract = extractArchive,
     running = isRunning, launch = launchProgram, beforeWrite,
-    layoutOptions = undefined, detectDefaultInstall = detectDefaultPobInstall } = {}) {
+    layoutOptions = undefined, detectDefaultInstall = detectDefaultPobInstall,
+    probeClient = null } = {}) {
     super()
     this.configFile = path.join(userData, 'pob-launcher.json')
     this.logFile = path.join(userData, 'logs', 'pob-launcher.log')
@@ -106,7 +386,8 @@ export class PobLauncherService extends EventEmitter {
       launch,
       beforeWrite,
       layoutOptions,
-      detectDefaultInstall
+      detectDefaultInstall,
+      probeClient
     })
     this._layout = createEmptyPobLayout('')
     this.directoryCleared = false
@@ -290,8 +571,12 @@ export class PobLauncherService extends EventEmitter {
     })
   }
   async assertStopped() {
-    if (await this.running(this.state.directory, { layout: this._layout })) {
-      throw new Error('请先关闭此目录中的 PoeCharm、PoB 和更新程序，再重试')
+    const runningOptions = {
+      layout: this._layout,
+      ...(this.probeClient ? { probeClient: this.probeClient } : {})
+    }
+    if (await this.running(this.state.directory, runningOptions)) {
+      throw createCodeError('POB_ALREADY_RUNNING', '请先关闭此目录中的 PoeCharm、PoB 和更新程序，再重试')
     }
   }
   async start(targetInput = 'auto') {
@@ -311,7 +596,11 @@ export class PobLauncherService extends EventEmitter {
       } else if (effectiveTarget === 'pob') {
         if (!this.state.pob.installed) throw createCodeError('POB_NOT_INSTALLED', '当前目录未安装 Path of Building，请先安装或关联目录')
       }
-      if (await this.running(this.state.directory, { layout: this._layout, target: effectiveTarget })) {
+      if (await this.running(this.state.directory, {
+        layout: this._layout,
+        target: effectiveTarget,
+        ...(this.probeClient ? { probeClient: this.probeClient } : {})
+      })) {
         this.patch({ message: '此目录中的 PoB 已在运行' })
         return
       }

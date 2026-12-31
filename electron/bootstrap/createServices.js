@@ -1452,7 +1452,11 @@ export async function createServices({
   })
   // 优先使用 Electron Chromium 网络栈（net.fetch + net.request 重定向追踪），自动继承 Windows 系统代理/PAC
   const pobLauncherFetch = createElectronNetFetch(net)
-  container.pobLauncher = new PobLauncherService({ userData: app.getPath('userData'), fetchImpl: pobLauncherFetch })
+  container.pobLauncher = new PobLauncherService({
+    userData: app.getPath('userData'),
+    fetchImpl: pobLauncherFetch,
+    probeClient: clientProcessProbe
+  })
   container.pobAdvisor = new PobAdvisorService({
     pobExport: container.pobExport,
     pobLauncher: container.pobLauncher,

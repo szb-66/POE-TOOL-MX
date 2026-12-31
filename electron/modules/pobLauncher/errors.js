@@ -24,6 +24,12 @@ const INTERRUPTED_CODES = new Set([
 const UNREACHABLE_CODES = new Set(['ENETUNREACH', 'EHOSTUNREACH', 'ENETDOWN', 'EHOSTDOWN'])
 const NETWORK_PHASES = new Set(['checking', 'downloading'])
 const ARCHIVE_CORRUPT_RE = /end of central directory|invalid signature|invalid relative path|invalid comment length|compressed\/uncompressed size mismatch|not enough bytes in the stream/i
+const DIRECT_LAUNCHER_ERROR_CODES = new Set([
+  'POB_NOT_INSTALLED',
+  'POB_ALREADY_RUNNING',
+  'POB_PROCESS_CHECK_FAILED',
+  'POB_PROCESS_PATH_UNRESOLVED'
+])
 
 function sanitizeText(value) {
   return String(value ?? '')
@@ -180,17 +186,22 @@ export function isNetworkError(error, context = {}) {
 }
 
 export function resolvePobLauncherErrorCode(error, context = {}) {
+  const directCode = typeof error?.code === 'string' ? error.code.trim() : ''
+  if (directCode && DIRECT_LAUNCHER_ERROR_CODES.has(directCode)) return directCode
   if (isNetworkError(error, context)) return 'NETWORK_ERROR'
   const nodes = collectErrorChain(error)
   const localFsCode = nodes
     .map(node => (typeof node.code === 'string' ? node.code.trim() : ''))
     .find(code => LOCAL_FS_CODES.has(code))
   if (localFsCode) return localFsCode
-  const directCode = typeof error?.code === 'string' ? error.code.trim() : ''
   return directCode || ''
 }
 
 export function errorMessage(error, context = {}) {
+  const directCode = typeof error?.code === 'string' ? error.code.trim() : ''
+  if (directCode && DIRECT_LAUNCHER_ERROR_CODES.has(directCode)) {
+    return sanitizeText(error?.message || error || '未知错误')
+  }
   const nodes = collectErrorChain(error)
   const localFsCode = nodes.map(node => (typeof node.code === 'string' ? node.code.trim() : '')).find(code => LOCAL_FS_CODES.has(code))
   if (localFsCode) {
