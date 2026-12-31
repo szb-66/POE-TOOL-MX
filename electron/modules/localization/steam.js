@@ -29,18 +29,166 @@ export function parseValveKeyValues(text) {
   return read(false)
 }
 
-export function inspectSteamGame(gameDirectory, { readFile = fs.readFileSync, exists = fs.existsSync } = {}) {
-  if (typeof gameDirectory !== 'string' || !path.isAbsolute(gameDirectory)) throw new Error('请选择有效的 Steam 游戏安装目录')
+function configurationRequiredError(message, extra = {}) {
+  return Object.assign(new Error(message), {
+    code: 'CONFIGURATION_REQUIRED',
+    ...extra
+  })
+}
+
+function hasSteamGameResources(gameRoot, exists) {
+  const indexPath = path.join(gameRoot, 'Bundles2', '_.index.bin')
+  const hasSteamExe = exists(path.join(gameRoot, 'PathOfExileSteam.exe'))
+    || exists(path.join(gameRoot, 'PathOfExile_x64Steam.exe'))
+  return { indexPath, valid: exists(indexPath) && hasSteamExe }
+}
+
+function safeRealpath(targetPath, realpath) {
+  if (typeof realpath !== 'function') return ''
+  try {
+    return path.resolve(realpath(targetPath)).toLowerCase()
+  } catch {
+    return ''
+  }
+}
+
+function isSameDirectory(first, second, realpath) {
+  const normA = path.resolve(first).toLowerCase()
+  const normB = path.resolve(second).toLowerCase()
+  if (normA === normB) return true
+  const realA = safeRealpath(first, realpath)
+  const realB = safeRealpath(second, realpath)
+  return Boolean(realA && realB && realA === realB)
+}
+
+function readSteamManifest(manifestPath, { readFile, exists }) {
+  if (!exists(manifestPath)) return { missing: true, app: null }
+  let raw
+  try {
+    raw = readFile(manifestPath, 'utf8')
+  } catch (error) {
+    if (error?.code === 'ENOENT') return { missing: true, app: null }
+    throw error
+  }
+  const app = parseValveKeyValues(raw).AppState
+  return { missing: false, app }
+}
+
+function collectLibraryRootsFromAncestors(gameRoot, { readFile, exists }) {
+  const vdfPaths = new Set()
+  let current = gameRoot
+  for (let depth = 0; depth < 8; depth++) {
+    if (path.basename(current).toLowerCase() === 'steamapps') {
+      vdfPaths.add(path.join(current, 'libraryfolders.vdf'))
+    } else {
+      vdfPaths.add(path.join(current, 'steamapps', 'libraryfolders.vdf'))
+    }
+    const parent = path.dirname(current)
+    if (parent === current) break
+    current = parent
+  }
+  const libraries = new Set()
+  for (const vdfPath of vdfPaths) {
+    if (!exists(vdfPath)) continue
+    try {
+      const parsed = parseValveKeyValues(readFile(vdfPath, 'utf8')).libraryfolders
+      for (const folder of Object.values(parsed || {})) {
+        if (typeof folder?.path === 'string' && folder.path.trim()) {
+          libraries.add(path.resolve(folder.path.trim()))
+        } else if (typeof folder === 'string' && folder.trim() && path.isAbsolute(folder.trim())) {
+          libraries.add(path.resolve(folder.trim()))
+        }
+      }
+    } catch { /* 单个 libraryfolders.vdf 损坏或不可读时不中断 */ }
+  }
+  return [...libraries]
+}
+
+export function inspectSteamGame(gameDirectory, { readFile = fs.readFileSync, exists = fs.existsSync, realpath = fs.realpathSync } = {}) {
+  if (typeof gameDirectory !== 'string' || !path.isAbsolute(gameDirectory)) {
+    throw configurationRequiredError('请选择有效的 Steam 游戏安装目录')
+  }
   const gameRoot = path.resolve(gameDirectory)
   const steamapps = path.resolve(gameRoot, '..', '..')
-  if (path.basename(path.dirname(gameRoot)).toLowerCase() !== 'common' || path.basename(steamapps).toLowerCase() !== 'steamapps') throw new Error('请选择 Steam steamapps/common 下的 Path of Exile 安装目录')
-  const manifestPath = path.join(steamapps, `appmanifest_${STEAM_POE_APP_ID}.acf`)
-  const app = parseValveKeyValues(readFile(manifestPath, 'utf8')).AppState
-  if (!app || app.appid !== STEAM_POE_APP_ID || !app.installdir || path.resolve(steamapps, 'common', app.installdir).toLowerCase() !== gameRoot.toLowerCase()) throw new Error('该目录与 Steam 的流放之路安装清单不一致')
+  const isStandardSteamLayout = (
+    path.basename(path.dirname(gameRoot)).toLowerCase() === 'common'
+    && path.basename(steamapps).toLowerCase() === 'steamapps'
+  )
+
+  let resolvedGameRoot = gameRoot
+  let resolvedSteamapps = steamapps
+  let manifestPath = path.join(steamapps, `appmanifest_${STEAM_POE_APP_ID}.acf`)
+  let manifestResult = isStandardSteamLayout
+    ? readSteamManifest(manifestPath, { readFile, exists })
+    : { missing: true, app: null }
+
+  const alternateGameDirectories = []
+  if (manifestResult.missing) {
+    const libraries = collectLibraryRootsFromAncestors(gameRoot, { readFile, exists })
+    for (const library of libraries) {
+      const candidateSteamapps = path.join(library, 'steamapps')
+      const candidateManifest = path.join(candidateSteamapps, `appmanifest_${STEAM_POE_APP_ID}.acf`)
+      let candidate
+      try {
+        candidate = readSteamManifest(candidateManifest, { readFile, exists })
+      } catch {
+        continue
+      }
+      if (candidate.missing || !candidate.app || candidate.app.appid !== STEAM_POE_APP_ID || !candidate.app.installdir) {
+        continue
+      }
+      const candidateGameRoot = path.resolve(candidateSteamapps, 'common', candidate.app.installdir)
+      if (isSameDirectory(candidateGameRoot, gameRoot, realpath)) {
+        resolvedGameRoot = candidateGameRoot
+        resolvedSteamapps = candidateSteamapps
+        manifestPath = candidateManifest
+        manifestResult = candidate
+        break
+      }
+      if (/^\d+$/.test(candidate.app.buildid || '') && hasSteamGameResources(candidateGameRoot, exists).valid) {
+        alternateGameDirectories.push(candidateGameRoot)
+      }
+    }
+  }
+
+  if (manifestResult.missing) {
+    if (!isStandardSteamLayout) {
+      throw configurationRequiredError('请选择 Steam steamapps/common 下的 Path of Exile 安装目录')
+    }
+    const suggestedGameDirectories = [...new Set(alternateGameDirectories)]
+    if (suggestedGameDirectories.length > 0) {
+      throw configurationRequiredError(
+        '未在所选 Steam 目录找到安装清单（appmanifest_238960.acf），检测到游戏已安装在其他 Steam 库，请重新选择正确的 Steam 游戏安装目录',
+        { reasonCode: 'steam_manifest_missing', suggestedGameDirectories }
+      )
+    }
+    throw configurationRequiredError(
+      '未在所选 Steam 目录找到安装清单（appmanifest_238960.acf），请确认已在 Steam 中安装《流放之路 1》或重新选择正确的游戏安装目录',
+      { reasonCode: 'steam_manifest_missing' }
+    )
+  }
+
+  const app = manifestResult.app
+  if (
+    !app
+    || app.appid !== STEAM_POE_APP_ID
+    || !app.installdir
+    || !isSameDirectory(path.resolve(resolvedSteamapps, 'common', app.installdir), resolvedGameRoot, realpath)
+  ) {
+    throw configurationRequiredError('该目录与 Steam 的流放之路安装清单不一致')
+  }
   if (!/^\d+$/.test(app.buildid || '')) throw new Error('无法确定 Steam 游戏版本')
-  const indexPath = path.join(gameRoot, 'Bundles2', '_.index.bin')
-  if (!exists(indexPath) || !exists(path.join(gameRoot, 'PathOfExileSteam.exe'))) throw new Error('Steam 国际服游戏资源不完整')
-  return { clientKind: 'steam', gameDirectory: gameRoot, indexPath, manifestPath, buildId: app.buildid, stateFlags: Number(app.StateFlags), appId: STEAM_POE_APP_ID }
+  const { indexPath, valid } = hasSteamGameResources(resolvedGameRoot, exists)
+  if (!valid) throw configurationRequiredError('Steam 国际服游戏资源不完整')
+  return {
+    clientKind: 'steam',
+    gameDirectory: resolvedGameRoot,
+    indexPath,
+    manifestPath,
+    buildId: app.buildid,
+    stateFlags: Number(app.StateFlags),
+    appId: STEAM_POE_APP_ID
+  }
 }
 
 export async function discoverSteamGames({ platform = process.platform, execFileImpl = runFile, exists = fs.existsSync, readFile = fs.readFileSync } = {}) {

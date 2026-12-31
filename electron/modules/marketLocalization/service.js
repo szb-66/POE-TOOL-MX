@@ -11,6 +11,7 @@ import { writeJsonAtomicAsync } from '../localization/downloader.js'
 import { validateMarketCatalogSource, validateMarketStructureProfile } from '../../../shared/marketCompatibilityProfile.js'
 
 const unavailable = message => Object.assign(new Error(message), { code: 'MARKET_UNAVAILABLE' })
+const preconditionError = (code, message) => Object.assign(new Error(message), { code })
 const REQUIRED_RUNTIME_FILES = ['MarketLocalizationHook.dll', 'market-dependencies.json', 'market-compatibility.json']
 const require = createRequire(import.meta.url)
 
@@ -311,7 +312,9 @@ export class MarketLocalizationService extends EventEmitter {
     return true
   }
   requireInternational() {
-    if (this.serverId !== 'international' || this.platform !== 'win32') throw unavailable('市集翻译仅支持 Windows Steam 国际服')
+    if (this.serverId !== 'international' || this.platform !== 'win32') {
+      throw preconditionError('SERVER_FEATURE_UNAVAILABLE', '市集翻译仅支持 Windows Steam 国际服')
+    }
   }
   async checkHelperAvailable() {
     if (!this.executable || !this.catalogPath) {
@@ -343,14 +346,16 @@ export class MarketLocalizationService extends EventEmitter {
   }
   managedState() {
     const state = this.localization.getStatus()
-    if (state.busy || state.closing) throw unavailable('游戏汉化操作正在进行，请完成后再启用市集翻译')
+    if (state.busy || state.closing) throw preconditionError('BUSY', '游戏汉化操作正在进行，请完成后再启用市集翻译')
     let clientKind = state.clientKind || state.scan?.clientKind || null
     if (!clientKind && state.gameDirectory && path.isAbsolute(state.gameDirectory)) {
       try { clientKind = inspectGameClient(state.gameDirectory).clientKind } catch { /* fall through */ }
     }
-    if (clientKind === 'standalone') throw unavailable('官网独立客户端暂不支持市集翻译，仅支持 Steam 版国际服')
+    if (clientKind === 'standalone') throw preconditionError('CONFIGURATION_REQUIRED', '官网独立客户端暂不支持市集翻译，仅支持 Steam 版国际服')
     if (!['simplified', 'traditional'].includes(state.mode) || state.mappingState === 'unavailable'
-      || !state.gameDirectory || !path.isAbsolute(state.gameDirectory)) throw unavailable('请先完成简体或繁体游戏汉化，再启用市集翻译')
+      || !state.gameDirectory || !path.isAbsolute(state.gameDirectory)) {
+      throw preconditionError('CONFIGURATION_REQUIRED', '请先完成简体或繁体游戏汉化，再启用市集翻译')
+    }
     return { gameDirectory: state.gameDirectory, mode: state.mode, resourceVersion: state.resourceVersion || '' }
   }
   async fileIdentities() {

@@ -641,6 +641,116 @@ test('Steam清单验证appid与目录；写入时游戏进程或更新不明确�
   assert.equal(await probeGameProcesses({ execFileImpl: async () => ({ stdout: 'invalid' }) }), null)
 })
 
+test('Item 731：Steam 清单缺失或多盘 SteamLibrary 场景不抛裸 ENOENT，支持 libraryfolders.vdf 定位与旧路径安全回退', async t => {
+  const root = temporary(t)
+  // 1) 主 Steam 目录下仅有残留 Path of Exile 目录但缺少 appmanifest_238960.acf，真实游戏安装在另一 SteamLibrary
+  const staleSteamRoot = path.join(root, 'Steam')
+  const staleSteamapps = path.join(staleSteamRoot, 'steamapps')
+  const staleGame = path.join(staleSteamapps, 'common', 'Path of Exile')
+  fs.mkdirSync(path.join(staleGame, 'Bundles2'), { recursive: true })
+  fs.writeFileSync(path.join(staleGame, 'Bundles2', '_.index.bin'), 'stale-index')
+  fs.writeFileSync(path.join(staleGame, 'PathOfExileSteam.exe'), 'stale-exe')
+
+  const otherLibraryRoot = path.join(root, 'SteamLibrary')
+  const otherSteamapps = path.join(otherLibraryRoot, 'steamapps')
+  const otherGame = path.join(otherSteamapps, 'common', 'Path of Exile')
+  fs.mkdirSync(path.join(otherGame, 'Bundles2'), { recursive: true })
+  fs.writeFileSync(path.join(otherGame, 'Bundles2', '_.index.bin'), 'real-index')
+  fs.writeFileSync(path.join(otherGame, 'PathOfExileSteam.exe'), 'real-exe')
+  fs.writeFileSync(
+    path.join(otherSteamapps, 'appmanifest_238960.acf'),
+    '"AppState" { "appid" "238960" "installdir" "Path of Exile" "buildid" "987654" "StateFlags" "4" }'
+  )
+
+  // 1a) 无 libraryfolders.vdf 且无 appmanifest_238960.acf -> 抛结构化 CONFIGURATION_REQUIRED，绝不抛裸 ENOENT
+  assert.throws(
+    () => inspectSteamGame(staleGame),
+    (err) => err?.code === 'CONFIGURATION_REQUIRED'
+      && err?.reasonCode === 'steam_manifest_missing'
+      && err?.code !== 'ENOENT'
+      && /appmanifest_238960\.acf/.test(err?.message || '')
+  )
+
+  // 1b) readFile 竞态抛 ENOENT 时同样降级为 CONFIGURATION_REQUIRED，而真实 EACCES 权限错误不吞掉
+  assert.throws(
+    () => inspectSteamGame(staleGame, {
+      exists: () => true,
+      readFile: () => { throw Object.assign(new Error('ENOENT: no such file'), { code: 'ENOENT' }) }
+    }),
+    (err) => err?.code === 'CONFIGURATION_REQUIRED' && err?.reasonCode === 'steam_manifest_missing'
+  )
+  assert.throws(
+    () => inspectSteamGame(staleGame, {
+      exists: () => true,
+      readFile: () => { throw Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES' }) }
+    }),
+    (err) => err?.code === 'EACCES'
+  )
+
+  // 1c) 写入 libraryfolders.vdf 指向另一 SteamLibrary：inspectSteamGame 提示其他 Steam 库候选；
+  //     若 realpath 解析为同一物理目录（如挂载点/junction），则直接定位该库下的 appmanifest_238960.acf
+  const escapedLib = otherLibraryRoot.replace(/\\/g, '\\\\')
+  fs.writeFileSync(
+    path.join(staleSteamapps, 'libraryfolders.vdf'),
+    `"libraryfolders" { "0" { "path" "${staleSteamRoot.replace(/\\/g, '\\\\')}" } "1" { "path" "${escapedLib}" } }`
+  )
+  assert.throws(
+    () => inspectSteamGame(staleGame),
+    (err) => err?.code === 'CONFIGURATION_REQUIRED'
+      && err?.reasonCode === 'steam_manifest_missing'
+      && Array.isArray(err?.suggestedGameDirectories)
+      && err.suggestedGameDirectories[0]?.toLowerCase() === path.resolve(otherGame).toLowerCase()
+  )
+  const viaRealpath = inspectSteamGame(staleGame, {
+    realpath: (target) => {
+      const normalized = path.resolve(target).toLowerCase()
+      if (normalized === path.resolve(staleGame).toLowerCase()) return path.resolve(otherGame)
+      return path.resolve(target)
+    }
+  })
+  assert.equal(viaRealpath.buildId, '987654')
+  assert.equal(viaRealpath.manifestPath, path.join(otherSteamapps, 'appmanifest_238960.acf'))
+
+  // 2) LocalizationService.apply：历史保存的旧 Steam 目录缺少 appmanifest_238960.acf 时，
+  //    通过 libraryfolders.vdf / discover 自动回退到其他盘有效 Steam 库并完成汉化
+  const storageRoot = path.join(root, 'storage')
+  fs.mkdirSync(storageRoot, { recursive: true })
+  fs.writeFileSync(
+    path.join(storageRoot, 'settings.json'),
+    JSON.stringify({ clientKind: 'steam', gameDirectory: staleGame, gameDirectories: { standalone: '', steam: staleGame } })
+  )
+  const appliedDirs = []
+  const service = new LocalizationService({
+    serverId: 'international',
+    storageRoot,
+    downloader: { load: () => null, activate: () => {} },
+    helper: {
+      available: () => true,
+      run: async (op, payload) => {
+        if (op === 'scan') return { applied: false, clientKind: 'steam' }
+        appliedDirs.push(payload.gameDirectory)
+        return { applied: true, mode: 'traditional', resourceVersion: 'native-tw', clientKind: 'steam' }
+      }
+    },
+    discover: async () => [],
+    assertWritable: async (dir) => inspectSteamGame(dir),
+    verifyInstalled: () => ({ ready: false, reason: 'none' })
+  })
+  const applied = await service.apply({ clientKind: 'steam', gameDirectory: staleGame, mode: 'traditional' })
+  assert.equal(applied.gameDirectory.toLowerCase(), path.resolve(otherGame).toLowerCase())
+  assert.deepEqual(appliedDirs.map(d => d.toLowerCase()), [path.resolve(otherGame).toLowerCase()])
+
+  // 3) 用户手选全新的无 appmanifest 目录（不等于历史路径）时不越权切换，抛 CONFIGURATION_REQUIRED 而非 ENOENT
+  const manualStale = path.join(root, 'ManualSteam', 'steamapps', 'common', 'Path of Exile')
+  fs.mkdirSync(path.join(manualStale, 'Bundles2'), { recursive: true })
+  fs.writeFileSync(path.join(manualStale, 'Bundles2', '_.index.bin'), 'x')
+  fs.writeFileSync(path.join(manualStale, 'PathOfExileSteam.exe'), 'x')
+  await assert.rejects(
+    () => service.apply({ clientKind: 'steam', gameDirectory: manualStale, mode: 'traditional' }),
+    (err) => err?.code === 'CONFIGURATION_REQUIRED' && err?.code !== 'ENOENT'
+  )
+})
+
 test('游戏进程查询优先复用常驻轻量探针且彻底移除powershell，结果异常或查询失败保持未知', async () => {
   const probeClientCalls = []
   const fromClient = await probeGameProcesses({

@@ -46,6 +46,10 @@ import { isBenignResizeObserverError, isLocalOfflineNetworkError } from '../shar
 import { EventEmitter } from 'node:events'
 import { MapMechanicRollerManager } from '../electron/modules/combat/mechanicRollerManager.js'
 import { createDefaultMechanicRollerConfig } from '../shared/mapMechanicRoller.js'
+import { LocalizationService } from '../electron/modules/localization/service.js'
+import { inspectGameClient } from '../electron/modules/localization/clientInstallation.js'
+import { MarketLocalizationService } from '../electron/modules/marketLocalization/service.js'
+import { registerMarketLocalizationHandlers } from '../electron/modules/marketLocalization/ipc.js'
 
 async function makeTempDir(prefix) {
   return fsp.mkdtemp(path.join(os.tmpdir(), prefix))
@@ -1405,4 +1409,191 @@ test('Item 728：combat-*mechanic* 通道准确归类 mechanics_roll，RapidOCR 
   } finally {
     await mgr.cleanup()
   }
+})
+
+test('Item 731：国际服汉化 appmanifest ENOENT 修复与 6 类预期前置状态遥测去噪（真实 LOCALIZATION_FAILED / MARKET_UNAVAILABLE / ENOENT 仍正常上报）', async (t) => {
+  const root = await makeTempDir('poe-item731-')
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }))
+
+  const captured = []
+  const fakeReporter = {
+    async recordRuntimeError(payload) {
+      captured.push(payload)
+      return { queued: true }
+    }
+  }
+  const handlers = new Map()
+  const fakeIpcMain = {
+    handle(channel, fn) {
+      handlers.set(channel, fn)
+    }
+  }
+  installIpcErrorDiagnostics(fakeIpcMain, () => fakeReporter)
+
+  // 1) 模拟 ipc:localization:apply（复刻 registerLocalizationHandlers 的错误包装逻辑）
+  const storageRoot = path.join(root, 'loc-storage')
+  fs.mkdirSync(storageRoot, { recursive: true })
+  let helperFailure = null
+  const locService = new LocalizationService({
+    serverId: 'international',
+    storageRoot,
+    downloader: { load: () => null, activate: () => {} },
+    helper: {
+      available: () => true,
+      run: async () => {
+        if (helperFailure) throw helperFailure
+        return { applied: false }
+      }
+    },
+    discover: async () => [],
+    verifyInstalled: () => ({ ready: false, reason: 'none' })
+  })
+
+  fakeIpcMain.handle('localization:apply', async (_event, input) => {
+    try {
+      locService.requireInternational()
+      const data = await locService.apply(input)
+      return { success: true, data }
+    } catch (error) {
+      return {
+        success: false,
+        error: {
+          code: error.code || 'LOCALIZATION_FAILED',
+          message: error.message,
+          ...(error?.reasonCode ? { reasonCode: error.reasonCode } : {})
+        }
+      }
+    }
+  })
+
+  // 1a) 无 appmanifest_238960.acf 的 Steam 目录 -> 返回 CONFIGURATION_REQUIRED，不抛裸 ENOENT，不触发上报
+  const missingManifestDir = path.join(root, 'Steam', 'steamapps', 'common', 'Path of Exile')
+  fs.mkdirSync(path.join(missingManifestDir, 'Bundles2'), { recursive: true })
+  fs.writeFileSync(path.join(missingManifestDir, 'Bundles2', '_.index.bin'), 'index')
+  fs.writeFileSync(path.join(missingManifestDir, 'PathOfExileSteam.exe'), 'exe')
+  const missingManifestRes = await handlers.get('localization:apply')({}, { clientKind: 'steam', gameDirectory: missingManifestDir, mode: 'traditional' })
+  assert.equal(missingManifestRes.success, false)
+  assert.equal(missingManifestRes.error.code, 'CONFIGURATION_REQUIRED')
+  assert.equal(missingManifestRes.error.reasonCode, 'steam_manifest_missing')
+  assert.doesNotMatch(missingManifestRes.error.message, /ENOENT/)
+  assert.equal(captured.length, 0)
+
+  // 1b) 所选空目录 -> 未找到有效国际服目录 -> CONFIGURATION_REQUIRED，不触发上报
+  const emptyDir = path.join(root, 'empty-dir')
+  fs.mkdirSync(emptyDir, { recursive: true })
+  const emptyDirRes = await handlers.get('localization:apply')({}, { clientKind: 'steam', gameDirectory: emptyDir, mode: 'traditional' })
+  assert.equal(emptyDirRes.success, false)
+  assert.equal(emptyDirRes.error.code, 'CONFIGURATION_REQUIRED')
+  assert.match(emptyDirRes.error.message, /未在所选目录找到有效的/)
+  assert.equal(captured.length, 0)
+
+  // 1c) 自动探测未检测到 Steam 游戏目录 -> CONFIGURATION_REQUIRED，不触发上报
+  const notFoundRes = await handlers.get('localization:apply')({}, { clientKind: 'steam', gameDirectory: '', mode: 'traditional' })
+  assert.equal(notFoundRes.success, false)
+  assert.equal(notFoundRes.error.code, 'CONFIGURATION_REQUIRED')
+  assert.match(notFoundRes.error.message, /未检测到 Steam 版国际服游戏/)
+  assert.equal(captured.length, 0)
+
+  // 2) 市集翻译：未先完成汉化 -> 拆分为 CONFIGURATION_REQUIRED 且豁免；真实市集组件故障保持 MARKET_UNAVAILABLE 正常上报
+  const mainFrame = {}
+  const owner = { webContents: { mainFrame, isDestroyed: () => false, send() {} }, isDestroyed: () => false }
+  const marketStorage = path.join(root, 'market-storage')
+  fs.mkdirSync(marketStorage, { recursive: true })
+  const marketService = new MarketLocalizationService({
+    executable: path.join(root, 'missing-helper.exe'),
+    catalogPath: path.join(root, 'missing-catalog.json'),
+    storageRoot: marketStorage,
+    localization: { getStatus: () => ({ busy: false, closing: false, clientKind: 'steam', mode: null, mappingState: 'none', gameDirectory: '' }) },
+    serverId: 'international',
+    platform: 'win32',
+    processProbe: async () => []
+  })
+  t.after(() => marketService.shutdown())
+  registerMarketLocalizationHandlers(marketService, () => owner, fakeIpcMain)
+
+  const marketPreconditionRes = await handlers.get('localization:market-enable')({ sender: owner.webContents, senderFrame: mainFrame })
+  assert.equal(marketPreconditionRes.success, false)
+  assert.equal(marketPreconditionRes.error.code, 'CONFIGURATION_REQUIRED')
+  assert.match(marketPreconditionRes.error.message, /请先完成简体或繁体游戏汉化/)
+  assert.equal(captured.length, 0)
+
+  // 已完成汉化但市集运行组件缺失（真实故障）-> 仍为 MARKET_UNAVAILABLE 且正常上报
+  const validSteamDir = path.join(root, 'ValidSteam', 'steamapps', 'common', 'Path of Exile')
+  fs.mkdirSync(path.join(validSteamDir, 'Bundles2'), { recursive: true })
+  fs.writeFileSync(path.join(validSteamDir, 'Bundles2', '_.index.bin'), 'index')
+  fs.writeFileSync(path.join(validSteamDir, 'PathOfExileSteam.exe'), 'exe')
+  fs.writeFileSync(
+    path.join(root, 'ValidSteam', 'steamapps', 'appmanifest_238960.acf'),
+    '"AppState" { "appid" "238960" "installdir" "Path of Exile" "buildid" "12345" "StateFlags" "4" }'
+  )
+  marketService.localization = {
+    getStatus: () => ({ busy: false, closing: false, clientKind: 'steam', mode: 'simplified', mappingState: 'active', gameDirectory: validSteamDir })
+  }
+  const marketRealFailRes = await handlers.get('localization:market-enable')({ sender: owner.webContents, senderFrame: mainFrame })
+  assert.equal(marketRealFailRes.success, false)
+  assert.equal(marketRealFailRes.error.code, 'MARKET_UNAVAILABLE')
+  assert.equal(captured.length, 1)
+  assert.equal(captured[0].moduleKey, 'localization')
+  assert.equal(captured[0].errorCode, 'MARKET_UNAVAILABLE')
+  assert.equal(captured[0].stage, 'ipc:localization:market-enable')
+
+  // 3) 4 类预期用户状态/前置码（GUIDE_OVERLAY_UNAVAILABLE / POE2_UNSUPPORTED / AI_NOT_CONFIGURED / BUILD_NOT_LOADED）在主进程与渲染端均豁免
+  for (const code of [
+    'GUIDE_OVERLAY_UNAVAILABLE',
+    'POE2_UNSUPPORTED',
+    'AI_NOT_CONFIGURED',
+    'BUILD_NOT_LOADED'
+  ]) {
+    assert.equal(shouldIgnoreRuntimeError({ errorCode: code, message: '预期前置拦截' }), true, `主进程应豁免 ${code}`)
+    assert.equal(extractRuntimeErrorPayload({ moduleKey: 'other', errorCode: code, message: '预期前置拦截' }), null, `渲染端应豁免 ${code}`)
+  }
+
+  fakeIpcMain.handle('configuration-guide:return-to-overlay', async () => ({
+    success: false,
+    error: { code: 'GUIDE_OVERLAY_UNAVAILABLE', message: '制作浮窗已关闭' }
+  }))
+  fakeIpcMain.handle('capture-bag-templates-auto', async () => ({
+    success: false,
+    code: 'POE2_UNSUPPORTED',
+    error: '检测到正在运行《流放之路 2 / 降临》，当前流放助手仅支持《流放之路 1》'
+  }))
+  fakeIpcMain.handle('pob-advisor:ai-ask', async (_e, mode) => (
+    mode === 'no-key'
+      ? { success: false, error: { code: 'AI_NOT_CONFIGURED', message: '请先在 AI 解读设置中启用并填入你的 API Key' } }
+      : { success: false, error: { code: 'BUILD_NOT_LOADED', message: '请先分析角色构筑后再使用 AI 解读' } }
+  ))
+  await handlers.get('configuration-guide:return-to-overlay')({})
+  await handlers.get('capture-bag-templates-auto')({})
+  await handlers.get('pob-advisor:ai-ask')({}, 'no-key')
+  await handlers.get('pob-advisor:ai-ask')({}, 'no-build')
+  assert.equal(captured.length, 1, '4 类预期用户状态/前置拦截绝不应触发运行期报错上报')
+
+  // 4) 反向守卫：真实 LOCALIZATION_FAILED 与普通 ENOENT 绝不能被豁免，必须照常上报
+  assert.equal(shouldIgnoreRuntimeError({ errorCode: 'LOCALIZATION_FAILED', message: '写包失败' }), false)
+  assert.equal(shouldIgnoreRuntimeError({ errorCode: 'MARKET_UNAVAILABLE', message: '市集组件崩溃' }), false)
+  assert.equal(shouldIgnoreRuntimeError({ errorCode: 'ENOENT', message: 'ENOENT: no such file or directory, open data.bin' }), false)
+  assert.ok(extractRuntimeErrorPayload({ moduleKey: 'localization', errorCode: 'LOCALIZATION_FAILED', message: '写包失败' }))
+  assert.ok(extractRuntimeErrorPayload({ moduleKey: 'localization', errorCode: 'MARKET_UNAVAILABLE', message: '市集组件崩溃' }))
+  assert.ok(extractRuntimeErrorPayload({ moduleKey: 'other', errorCode: 'ENOENT', message: 'ENOENT: missing asset' }))
+
+  // 4a) 真实 LOCALIZATION_FAILED（helper 写包/执行失败）通过 localization:apply 正常上报
+  locService.assertWritable = async (dir) => inspectGameClient(dir)
+  helperFailure = Object.assign(new Error('写入 Bundles2 索引失败：权限被拒绝'), { code: 'LOCALIZATION_FAILED', reasonCode: 'access_denied' })
+  const realLocFail = await handlers.get('localization:apply')({}, { clientKind: 'steam', gameDirectory: validSteamDir, mode: 'traditional' })
+  assert.equal(realLocFail.success, false)
+  assert.equal(realLocFail.error.code, 'LOCALIZATION_FAILED')
+  assert.equal(captured.length, 2)
+  assert.equal(captured[1].moduleKey, 'localization')
+  assert.equal(captured[1].errorCode, 'LOCALIZATION_FAILED')
+  assert.equal(captured[1].stage, 'ipc:localization:apply')
+
+  // 4b) 普通 ENOENT 文件损坏/缺失异常通过 IPC 仍照常上报
+  fakeIpcMain.handle('pob-advisor:load-corrupt-asset', async () => {
+    throw Object.assign(new Error('ENOENT: no such file or directory, open C:\\game\\corrupt.dat'), { code: 'ENOENT' })
+  })
+  await assert.rejects(() => handlers.get('pob-advisor:load-corrupt-asset')({}), /ENOENT/)
+  assert.equal(captured.length, 3)
+  assert.equal(captured[2].moduleKey, 'pob')
+  assert.equal(captured[2].errorCode, 'ENOENT')
+  assert.equal(captured[2].stage, 'ipc:pob-advisor:load-corrupt-asset')
 })

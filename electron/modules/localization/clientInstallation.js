@@ -251,19 +251,23 @@ export async function discoverCnGames({
   return [...new Map(games.map(game => [game.gameDirectory.toLowerCase(), game])).values()]
 }
 
+function configurationRequiredError(message) {
+  return Object.assign(new Error(message), { code: 'CONFIGURATION_REQUIRED' })
+}
+
 export function inspectStandaloneGame(gameDirectory, { exists = fs.existsSync, stat = fs.statSync } = {}) {
   if (typeof gameDirectory !== 'string' || !path.isAbsolute(gameDirectory)) {
-    throw new Error('请选择有效的国际服官网独立客户端安装目录')
+    throw configurationRequiredError('请选择有效的国际服官网独立客户端安装目录')
   }
   const gameRoot = path.resolve(gameDirectory)
   if (isTencentCnDirectory(gameRoot, { exists })) {
-    throw new Error('所选目录为国服客户端，游戏汉化仅支持国际服客户端')
+    throw configurationRequiredError('所选目录为国服客户端，游戏汉化仅支持国际服客户端')
   }
   if (isSteamDirectoryLayout(gameRoot, exists)) {
-    throw new Error('所选目录为 Steam 国际服客户端，请按 Steam 模式检测')
+    throw configurationRequiredError('所选目录为 Steam 国际服客户端，请按 Steam 模式检测')
   }
   const ggpkPath = path.join(gameRoot, 'Content.ggpk')
-  if (!exists(ggpkPath)) throw new Error('官网独立客户端目录缺少 Content.ggpk')
+  if (!exists(ggpkPath)) throw configurationRequiredError('官网独立客户端目录缺少 Content.ggpk')
   let ggpkStat
   try {
     ggpkStat = stat(ggpkPath)
@@ -274,7 +278,7 @@ export function inspectStandaloneGame(gameDirectory, { exists = fs.existsSync, s
   const primaryExe = path.join(gameRoot, 'PathOfExile.exe')
   const fallbackExe = path.join(gameRoot, 'PathOfExile_x64.exe')
   const executablePath = exists(primaryExe) ? primaryExe : exists(fallbackExe) ? fallbackExe : ''
-  if (!executablePath) throw new Error('官网独立客户端缺少 PathOfExile.exe')
+  if (!executablePath) throw configurationRequiredError('官网独立客户端缺少 PathOfExile.exe')
   return {
     clientKind: 'standalone',
     gameDirectory: gameRoot,
@@ -284,24 +288,24 @@ export function inspectStandaloneGame(gameDirectory, { exists = fs.existsSync, s
   }
 }
 
-export function inspectGameClient(gameDirectory, { readFile = fs.readFileSync, exists = fs.existsSync, stat = fs.statSync } = {}) {
+export function inspectGameClient(gameDirectory, { readFile = fs.readFileSync, exists = fs.existsSync, stat = fs.statSync, realpath = fs.realpathSync } = {}) {
   if (typeof gameDirectory !== 'string' || !path.isAbsolute(gameDirectory)) {
-    throw new Error('请选择有效的国际服游戏安装目录（Steam 或官网独立客户端）')
+    throw configurationRequiredError('请选择有效的国际服游戏安装目录（Steam 或官网独立客户端）')
   }
   const gameRoot = path.resolve(gameDirectory)
   if (isTencentCnDirectory(gameRoot, { exists })) {
-    throw new Error('所选目录为国服客户端，游戏汉化仅支持国际服客户端')
+    throw configurationRequiredError('所选目录为国服客户端，游戏汉化仅支持国际服客户端')
   }
   if (isSteamDirectoryLayout(gameRoot, exists)) {
-    return { clientKind: 'steam', ...inspectSteamGame(gameRoot, { readFile, exists }) }
+    return { clientKind: 'steam', ...inspectSteamGame(gameRoot, { readFile, exists, realpath }) }
   }
   if (exists(path.join(gameRoot, 'Content.ggpk'))) {
     return inspectStandaloneGame(gameRoot, { exists, stat })
   }
   if (exists(path.join(gameRoot, 'Bundles2', '_.index.bin'))) {
-    return { clientKind: 'steam', ...inspectSteamGame(gameRoot, { readFile, exists }) }
+    return { clientKind: 'steam', ...inspectSteamGame(gameRoot, { readFile, exists, realpath }) }
   }
-  throw new Error('未在所选目录找到有效的 Steam 国际服（Bundles2/_.index.bin）或官网独立客户端（Content.ggpk）')
+  throw configurationRequiredError('未在所选目录找到有效的 Steam 国际服（Bundles2/_.index.bin）或官网独立客户端（Content.ggpk）')
 }
 
 export async function discoverStandaloneGames({

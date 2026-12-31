@@ -93,32 +93,36 @@ function otherClientKind(kind) {
   return kind === 'standalone' ? 'steam' : kind === 'steam' ? 'standalone' : null
 }
 
+function configurationRequiredError(message) {
+  return Object.assign(new Error(message), { code: 'CONFIGURATION_REQUIRED' })
+}
+
 function clientKindMissingError(kind) {
-  if (kind === 'standalone') return new Error('未检测到官网版国际服游戏，请先选择官网版游戏安装目录')
-  if (kind === 'steam') return new Error('未检测到 Steam 版国际服游戏，请先选择 Steam 版游戏安装目录')
-  return new Error('未检测到国际服游戏，请先选择游戏安装目录')
+  if (kind === 'standalone') return configurationRequiredError('未检测到官网版国际服游戏，请先选择官网版游戏安装目录')
+  if (kind === 'steam') return configurationRequiredError('未检测到 Steam 版国际服游戏，请先选择 Steam 版游戏安装目录')
+  return configurationRequiredError('未检测到国际服游戏，请先选择游戏安装目录')
 }
 
 function clientKindAmbiguousError(kind) {
-  if (kind === 'standalone') return new Error('检测到多个官网版国际服游戏目录，请先手动选择要汉化的目录')
-  if (kind === 'steam') return new Error('检测到多个 Steam 版国际服游戏目录，请先手动选择要汉化的目录')
-  return new Error('检测到多个国际服游戏目录，请先选择要汉化的目录')
+  if (kind === 'standalone') return configurationRequiredError('检测到多个官网版国际服游戏目录，请先手动选择要汉化的目录')
+  if (kind === 'steam') return configurationRequiredError('检测到多个 Steam 版国际服游戏目录，请先手动选择要汉化的目录')
+  return configurationRequiredError('检测到多个国际服游戏目录，请先选择要汉化的目录')
 }
 
 function clientKindRequiredError(kind) {
-  if (kind === 'standalone') return new Error('请先选择官网版游戏安装目录')
-  if (kind === 'steam') return new Error('请先选择 Steam 版游戏安装目录')
-  return new Error('请先选择国际服游戏安装目录')
+  if (kind === 'standalone') return configurationRequiredError('请先选择官网版游戏安装目录')
+  if (kind === 'steam') return configurationRequiredError('请先选择 Steam 版游戏安装目录')
+  return configurationRequiredError('请先选择国际服游戏安装目录')
 }
 
 function clientKindMismatchError(requestedKind, actualKind) {
   if (requestedKind === 'standalone' && actualKind === 'steam') {
-    return new Error('当前选择的是官网版，所选目录为 Steam 版国际服；请切换到 Steam 版或重新选择官网版目录')
+    return configurationRequiredError('当前选择的是官网版，所选目录为 Steam 版国际服；请切换到 Steam 版或重新选择官网版目录')
   }
   if (requestedKind === 'steam' && actualKind === 'standalone') {
-    return new Error('当前选择的是 Steam 版，所选目录为官网独立客户端；请切换到官网版或重新选择 Steam 版目录')
+    return configurationRequiredError('当前选择的是 Steam 版，所选目录为官网独立客户端；请切换到官网版或重新选择 Steam 版目录')
   }
-  return new Error('所选目录与当前选择的客户端版本不匹配')
+  return configurationRequiredError('所选目录与当前选择的客户端版本不匹配')
 }
 
 function safeDiagnosticToken(value) {
@@ -1369,7 +1373,29 @@ export class LocalizationService extends EventEmitter {
       }
       directory = candidates[0].gameDirectory
     }
-    let game = this.selectedGame({ ...input, clientKind: requestedKind, gameDirectory: directory })
+    let game
+    try {
+      game = this.selectedGame({ ...input, clientKind: requestedKind, gameDirectory: directory })
+    } catch (error) {
+      const isStaleSteamManifest = (
+        error?.reasonCode === 'steam_manifest_missing'
+        && (!requestedKind || requestedKind === 'steam')
+        && (
+          !hasExplicitDirectory
+          || (this.gameDirectories.steam && directoryCacheKey(directory) === directoryCacheKey(this.gameDirectories.steam))
+        )
+      )
+      if (!isStaleSteamManifest) throw error
+      const steamCandidates = this.matchingGamesForKind('steam', { allowUntaggedSteamFallback: true })
+      const suggested = Array.isArray(error?.suggestedGameDirectories) ? error.suggestedGameDirectories : []
+      const fallbackDir = steamCandidates.length === 1
+        ? steamCandidates[0].gameDirectory
+        : (steamCandidates.length === 0 && suggested.length === 1 ? suggested[0] : '')
+      if (!fallbackDir || directoryCacheKey(fallbackDir) === directoryCacheKey(directory)) {
+        throw error
+      }
+      game = this.selectedGame({ ...input, clientKind: 'steam', gameDirectory: fallbackDir })
+    }
     if (writable) game = await this.assertWritable(game.gameDirectory)
     const scanPayload = {
       ...this.helperInput(game, null),
