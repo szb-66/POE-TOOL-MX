@@ -598,6 +598,7 @@ export function resolveConfidenceForEntry(entry, {
   corrupted = false,
   unidentifiedBlindbox = false,
   approximateMatch = false,
+  approximateVariantLabel = '',
   now = Date.now()
 } = {}) {
   const source = String(entry?.source || '')
@@ -660,7 +661,9 @@ export function resolveConfidenceForEntry(entry, {
       return {
         level: 'low',
         label: '低置信',
-        reason: approximateMatch ? '按相近档位估算，样本有限' : '众包观测样本较少，建议以实时挂单为准'
+        reason: approximateMatch
+          ? (approximateVariantLabel ? `按 ${approximateVariantLabel} 估算` : '按相近档位估算，样本有限')
+          : '众包观测样本较少，建议以实时挂单为准'
       }
     }
     if (kind === 'stackable' && ((sampleCount !== null && sampleCount >= 10) || (reporters !== null && reporters >= 5))) {
@@ -684,7 +687,9 @@ export function resolveConfidenceForEntry(entry, {
     return {
       level: 'low',
       label: '低置信',
-      reason: approximateMatch ? '按相近等级/品质档位估算' : '在售样本较少，价格波动可能较大'
+      reason: approximateMatch
+        ? (approximateVariantLabel ? `按 ${approximateVariantLabel} 估算` : '按相近等级/品质档位估算')
+        : '在售样本较少，价格波动可能较大'
     }
   }
   if (kind === 'stackable' && (listingCount === null || listingCount >= 10)) {
@@ -762,6 +767,7 @@ function buildQuoteResult({
   corrupted = false,
   unidentifiedBlindbox = false,
   approximateMatch = false,
+  approximateVariantLabel = '',
   autoSkippedOfficialQuery = false,
   now = Date.now()
 }) {
@@ -784,6 +790,7 @@ function buildQuoteResult({
     corrupted,
     unidentifiedBlindbox,
     approximateMatch,
+    approximateVariantLabel,
     now
   })
   const providerId = entry?.source === 'crowdsourced'
@@ -819,6 +826,8 @@ function buildQuoteResult({
     isStale: Boolean(catalog?.currencyIsStale),
     highVolatility: Boolean(highVolatility),
     volatilityHint,
+    approximateMatch: Boolean(approximateMatch),
+    approximateVariantLabel: approximateMatch ? String(approximateVariantLabel || '').trim() : '',
     autoSkippedOfficialQuery: Boolean(autoSkippedOfficialQuery)
   }
 }
@@ -1071,6 +1080,58 @@ function stripGemDisplayQualifier(raw = '') {
     .trim()
 }
 
+function formatGemTierLabel(entry) {
+  if (!entry || typeof entry !== 'object') return ''
+  const lvl = finiteNumber(entry.gemLevel, null)
+  const qual = finiteNumber(entry.gemQuality, null)
+  if (lvl === null && qual === null) return ''
+  const safeLvl = lvl !== null ? Math.max(1, Math.trunc(lvl)) : 1
+  const safeQual = qual !== null ? Math.max(0, Math.trunc(qual)) : 0
+  return `${safeLvl}/${safeQual}${entry.corrupted ? 'c' : ''}`
+}
+
+function selectGemIndexCandidate(candidates, { level, quality, corrupted }) {
+  if (!Array.isArray(candidates) || candidates.length === 0) return null
+
+  // 1. 严格腐化态隔离：未腐化同档通常显著贵于腐化档，绝不跨腐化回退
+  const sameCorrupt = candidates.filter((entry) => Boolean(entry.corrupted) === corrupted)
+  if (sameCorrupt.length === 0) return null
+
+  // 2. 先匹配精确档位，再在同档位内优先 !lowConfidence，防止精确低置信条目被高阶条目反杀
+  const exactMatches = sameCorrupt.filter(
+    (entry) => (Number(entry.gemLevel) || 1) === level && (Number(entry.gemQuality) || 0) === quality
+  )
+  if (exactMatches.length > 0) {
+    const reliableExact = exactMatches.filter((entry) => !entry.lowConfidence)
+    const exactPool = reliableExact.length > 0 ? reliableExact : exactMatches
+    exactPool.sort((a, b) => {
+      const listDiff = (b.listingCount || 0) - (a.listingCount || 0)
+      if (listDiff !== 0) return listDiff
+      return (a.chaosValue || 0) - (b.chaosValue || 0)
+    })
+    return { entry: exactPool[0], approximateMatch: false }
+  }
+
+  // 3. 无精确档位时仅允许同腐化态内向下保守匹配（<= level && <= quality），彻底禁止向上跨级/跨品回退
+  const eligible = sameCorrupt.filter(
+    (entry) => (Number(entry.gemLevel) || 1) <= level && (Number(entry.gemQuality) || 0) <= quality
+  )
+  if (eligible.length === 0) return null
+
+  const reliableEligible = eligible.filter((entry) => !entry.lowConfidence)
+  const eligiblePool = reliableEligible.length > 0 ? reliableEligible : eligible
+  eligiblePool.sort((a, b) => {
+    const lvlDiff = (Number(b.gemLevel) || 1) - (Number(a.gemLevel) || 1)
+    if (lvlDiff !== 0) return lvlDiff
+    const qualDiff = (Number(b.gemQuality) || 0) - (Number(a.gemQuality) || 0)
+    if (qualDiff !== 0) return qualDiff
+    const listDiff = (b.listingCount || 0) - (a.listingCount || 0)
+    if (listDiff !== 0) return listDiff
+    return (a.chaosValue || 0) - (b.chaosValue || 0)
+  })
+  return { entry: eligiblePool[0], approximateMatch: true }
+}
+
 function matchCrowdsourcedGem(model, catalog, nameKeys) {
   const crowdMap = getCrowdsourcedMap(catalog)
   if (!crowdMap) return null
@@ -1108,6 +1169,9 @@ function matchCrowdsourcedGem(model, catalog, nameKeys) {
       ) {
         const adapted = adaptCrowdsourcedEntry(raw, 'gem')
         if (adapted) {
+          adapted.gemLevel = 1
+          adapted.gemQuality = 0
+          adapted.corrupted = false
           bestExact = adapted
           break
         }
@@ -1144,6 +1208,9 @@ function matchCrowdsourcedGem(model, catalog, nameKeys) {
 
     const adapted = adaptCrowdsourcedEntry(raw, 'gem')
     if (!adapted) continue
+    adapted.gemLevel = entryLevel
+    adapted.gemQuality = entryQuality
+    adapted.corrupted = entryCorrupted
 
     if (entryQuality === quality || (entryQuality === 0 && quality === 0)) {
       bestExact = adapted
@@ -1175,8 +1242,17 @@ function matchCrowdsourcedGem(model, catalog, nameKeys) {
 function matchModelGem(model, catalog, nameKeys) {
   const crowdMatch = matchCrowdsourcedGem(model, catalog, nameKeys)
 
+  const discriminator = String(model?.identity?.discriminator || '').trim().toLowerCase()
+  const isTransfigured = discriminator === 'alt_x' || discriminator === 'alt_y' || discriminator === 'alt_z'
+  const transfiguredDisplayKeys = isTransfigured
+    ? collectNameKeys([model?.identity?.displayName, model?.identity?.name, model?.item?.name])
+    : []
+  const indexLookupKeys = isTransfigured && transfiguredDisplayKeys.length > 0
+    ? transfiguredDisplayKeys
+    : nameKeys
+
   let candidates = []
-  for (const key of nameKeys) {
+  for (const key of indexLookupKeys) {
     const hit = catalog.indexes?.gems?.[key]
     if (hit?.length) {
       candidates = hit
@@ -1188,39 +1264,10 @@ function matchModelGem(model, catalog, nameKeys) {
   const level = Number(model?.item?.gemLevel) || 1
   const quality = Number(model?.item?.quality) || 0
   const corrupted = Boolean(model?.facts?.corrupted ?? model?.item?.corrupted)
-  const reliable = candidates.filter((entry) => !entry.lowConfidence)
-  const pool = reliable.length > 0 ? reliable : candidates
-  const sameCorrupt = pool.filter((entry) => Boolean(entry.corrupted) === corrupted)
-  const corruptPool = sameCorrupt.length > 0 ? sameCorrupt : pool.filter((entry) => !entry.corrupted)
-  const searchPool = corruptPool.length > 0 ? corruptPool : pool
-
-  let indexMatch = null
-  const exact = searchPool.find((entry) => (entry.gemLevel || 1) === level && (entry.gemQuality || 0) === quality)
-  if (exact) {
-    indexMatch = { entry: exact, kind: 'gem', category: 'gem', approximateMatch: false }
-  } else {
-    const eligible = searchPool.filter((entry) => (entry.gemLevel || 1) <= level && (entry.gemQuality || 0) <= quality)
-    if (eligible.length > 0) {
-      eligible.sort((a, b) => {
-        const lvlDiff = (b.gemLevel || 1) - (a.gemLevel || 1)
-        if (lvlDiff !== 0) return lvlDiff
-        const qualDiff = (b.gemQuality || 0) - (a.gemQuality || 0)
-        if (qualDiff !== 0) return qualDiff
-        return (b.listingCount || 0) - (a.listingCount || 0)
-      })
-      indexMatch = { entry: eligible[0], kind: 'gem', category: 'gem', approximateMatch: true }
-    } else {
-      const sorted = [...searchPool].sort((a, b) => {
-        const distA = Math.abs((a.gemLevel || 1) - level) * 10 + Math.abs((a.gemQuality || 0) - quality)
-        const distB = Math.abs((b.gemLevel || 1) - level) * 10 + Math.abs((b.gemQuality || 0) - quality)
-        if (distA !== distB) return distA - distB
-        return a.chaosValue - b.chaosValue
-      })
-      indexMatch = sorted[0]
-        ? { entry: sorted[0], kind: 'gem', category: 'gem', approximateMatch: true }
-        : null
-    }
-  }
+  const selected = selectGemIndexCandidate(candidates, { level, quality, corrupted })
+  const indexMatch = selected
+    ? { entry: selected.entry, kind: 'gem', category: 'gem', approximateMatch: selected.approximateMatch }
+    : null
 
   if (crowdMatch && (!indexMatch || (!crowdMatch.approximateMatch && (indexMatch.approximateMatch || parseEntryTimestampMs(crowdMatch.entry) >= parseEntryTimestampMs(indexMatch.entry))))) {
     return crowdMatch
@@ -1514,6 +1561,9 @@ export function resolveLocalPriceQuote({
   if (isGemModel(model)) {
     const matched = matchModelGem(model, catalog, nameKeys)
     if (!matched) return null
+    const approximateVariantLabel = matched.approximateMatch
+      ? formatGemTierLabel(matched.entry)
+      : ''
     return buildQuoteResult({
       entry: matched.entry,
       kind: 'gem',
@@ -1525,6 +1575,7 @@ export function resolveLocalPriceQuote({
       dcRate,
       corrupted,
       approximateMatch: matched.approximateMatch,
+      approximateVariantLabel,
       autoSkippedOfficialQuery: false,
       now
     })

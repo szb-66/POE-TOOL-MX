@@ -49,9 +49,12 @@ import {
 import { CrowdsourcedPriceProvider } from '../electron/modules/cnPriceDb/crowdsourcedPriceProvider.js'
 import {
   buildEnToZhNameMap,
+  createValuationBatchContext,
+  matchSingleItem,
   resolveUnidentifiedUniqueBlindboxKey,
   valuateStashItems
 } from '../electron/modules/stashValuation/valuator.js'
+import { resolveTrackedItemBaseValuation } from '../electron/modules/mapTracker/priceAdapter.js'
 import { StashValuationRepository } from '../electron/modules/stashValuation/repository.js'
 import {
   StashValuationService,
@@ -1897,4 +1900,135 @@ test('Item 713：资产页点击物品名称复制纯名称逻辑、划选防护
 
   assert.match(sellSrc, /@click\.stop="onCopyItemName\(row\)"/, '盘口风险/出售建议点击名称应阻止冒泡')
   assert.match(sellSrc, /copyStashItemName/, '盘口风险/出售建议应复用统一物品名复制工具与划选防护')
+})
+
+test('技能宝石资产估价防向上错配：1/0c 瓦尔宝石与转质宝石标 unpriced、低置信精确档不被高阶反杀、近似降档强制低置信且与批处理索引完全等价', () => {
+  const updatedAt = '2026-12-31T04:09:09.352Z'
+  const catalog = buildPriceCatalog({
+    league: 'S31赛季',
+    provider: 'cn-price-db',
+    chaosPerDivine: 301.5,
+    stashEntries: [
+      { kind: 'gem', name: '瓦尔：绝命之镰', category: 'gem', confidence: 'estimated', chaosValue: 9888.1, gemLevel: 21, gemQuality: 20, corrupted: true, listingCount: 6, lowConfidence: false, lastObservedAt: updatedAt },
+      { kind: 'gem', name: '瓦尔：优雅', category: 'gem', confidence: 'estimated', chaosValue: 9127.5, gemLevel: 21, gemQuality: 20, corrupted: true, listingCount: 5, lowConfidence: false, lastObservedAt: updatedAt },
+      { kind: 'gem', name: '冰爆之冰霜闪现', category: 'gem', confidence: 'estimated', chaosValue: 4259.5, gemLevel: 20, gemQuality: 20, corrupted: false, listingCount: 8, lowConfidence: false, lastObservedAt: updatedAt },
+      { kind: 'gem', name: '冰爆之冰霜闪现', category: 'gem', confidence: 'estimated', chaosValue: 7910.5, gemLevel: 21, gemQuality: 20, corrupted: true, listingCount: 4, lowConfidence: false, lastObservedAt: updatedAt },
+      { kind: 'gem', name: '启蒙（辅）', category: 'gem', confidence: 'estimated', chaosValue: 10, gemLevel: 1, gemQuality: 0, corrupted: true, listingCount: 2, lowConfidence: true, lastObservedAt: updatedAt },
+      { kind: 'gem', name: '启蒙（辅）', category: 'gem', confidence: 'estimated', chaosValue: 1331.87, gemLevel: 4, gemQuality: 0, corrupted: true, listingCount: 15, lowConfidence: false, lastObservedAt: updatedAt },
+      { kind: 'gem', name: '元素净化', category: 'gem', confidence: 'estimated', chaosValue: 19.5, gemLevel: 1, gemQuality: 0, corrupted: false, listingCount: 40, lowConfidence: false, lastObservedAt: updatedAt },
+      { kind: 'gem', name: '元素净化', category: 'gem', confidence: 'estimated', chaosValue: 350, gemLevel: 21, gemQuality: 20, corrupted: true, listingCount: 10, lowConfidence: false, lastObservedAt: updatedAt },
+      { kind: 'gem', name: '电弧', category: 'gem', confidence: 'estimated', chaosValue: 12, gemLevel: 20, gemQuality: 0, corrupted: false, listingCount: 30, lowConfidence: false, lastObservedAt: updatedAt },
+      { kind: 'gem', name: '电弧', category: 'gem', confidence: 'estimated', chaosValue: 300, gemLevel: 21, gemQuality: 20, corrupted: true, listingCount: 12, lowConfidence: false, lastObservedAt: updatedAt }
+    ]
+  })
+  const crowdsourcedByKey = {
+    'gem:vaal-reap:l21:q20:c1': {
+      itemKey: 'gem:vaal-reap:l21:q20:c1',
+      kind: 'gem',
+      category: 'gem',
+      nameZh: '瓦尔：绝命之镰',
+      nameEn: 'Vaal Reap',
+      chaosValue: 9888.1,
+      sellerCount: 4,
+      reporterCount: 1,
+      confidence: 'single_reporter',
+      updatedAt
+    }
+  }
+  const mkGem = (name, level, quality, corrupted) => ({
+    name: '',
+    baseType: name,
+    typeLine: name,
+    frameType: 4,
+    corrupted,
+    stackSize: 1,
+    properties: [
+      { name: '等级', values: [String(level)] },
+      ...(quality > 0 ? [{ name: '品质', values: [`+${quality}%`] }] : [])
+    ]
+  })
+
+  const gems = [
+    mkGem('瓦尔：绝命之镰', 1, 0, true),
+    mkGem('瓦尔：优雅', 1, 0, true),
+    mkGem('冰爆之冰霜闪现', 1, 0, true),
+    mkGem('冰爆之冰霜闪现', 1, 0, false),
+    mkGem('启蒙（辅）', 1, 0, true),
+    mkGem('元素净化', 1, 0, true),
+    mkGem('元素净化', 1, 0, false),
+    mkGem('瓦尔：绝命之镰', 21, 20, true),
+    mkGem('电弧', 20, 20, false)
+  ]
+
+  // 验证无批处理索引与 createValuationBatchContext（buildCrowdsourcedLookupIndex）完全等价
+  const batchContext = createValuationBatchContext(catalog, { crowdsourcedByKey })
+  for (const gem of gems) {
+    const direct = matchSingleItem(gem, catalog, { crowdsourcedByKey })
+    const batched = matchSingleItem(gem, catalog, { batchContext })
+    assert.deepEqual(batched, direct, `批处理索引与直查结果必须完全一致: ${gem.baseType}`)
+  }
+
+  const res = valuateStashItems({
+    priceCatalog: catalog,
+    crowdsourcedByKey,
+    tabResults: [{ tab: { id: 'gems', name: 'Gems' }, items: gems }]
+  })
+
+  const findRow = (name, variant) => res.items.find((i) => i.name === name && i.displayVariant === variant)
+
+  // 1. 1/0c 瓦尔：绝命之镰 / 瓦尔：优雅 / 冰爆之冰霜闪现(1/0c & 1/0) / 元素净化(1/0c) 均标 unpriced 且支持查实价
+  for (const [name, variant] of [
+    ['瓦尔：绝命之镰', '1/0c'],
+    ['瓦尔：优雅', '1/0c'],
+    ['冰爆之冰霜闪现', '1/0c'],
+    ['冰爆之冰霜闪现', '1/0'],
+    ['元素净化', '1/0c']
+  ]) {
+    const row = findRow(name, variant)
+    assert.ok(row, `应产出 ${name} (${variant}) 明细行`)
+    assert.equal(row.confidence, 'unpriced', `${name} (${variant}) 绝不可向上错配`)
+    assert.equal(row.unitChaos, 0)
+    assert.equal(row.totalChaos, 0)
+    assert.equal(isLiveMarketLookupSupportedItem(row), true, `${name} (${variant}) 应保留查实价能力`)
+  }
+
+  // 2. 启蒙（辅）1/0c 命中精确 10 C（保留 lowConfidence: true），不被 4/0c 反杀
+  const enlighten1c = findRow('启蒙（辅）', '1/0c')
+  assert.equal(enlighten1c?.confidence, 'estimated')
+  assert.equal(enlighten1c?.unitChaos, 10)
+  assert.equal(enlighten1c?.lowConfidence, true)
+
+  // 3. 元素净化 1/0（未腐化）正常精确命中 19.5 C
+  const purity1 = findRow('元素净化', '1/0')
+  assert.equal(purity1?.confidence, 'estimated')
+  assert.equal(purity1?.unitChaos, 19.5)
+  assert.equal(purity1?.lowConfidence, false)
+
+  // 4. 瓦尔：绝命之镰 21/20c 正常精确命中 9888.1 C，且同时间戳优先保留众包 single_reporter 的 lowConfidence: true
+  const vaalReap21 = findRow('瓦尔：绝命之镰', '21/20c')
+  assert.equal(vaalReap21?.confidence, 'estimated')
+  assert.equal(vaalReap21?.unitChaos, 9888.1)
+  assert.equal(vaalReap21?.lowConfidence, true)
+
+  // 5. 电弧 20/20 向下保守匹配 20/0 (12 C)，必须强制置 lowConfidence: true
+  const arc2020 = findRow('电弧', '20/20')
+  assert.equal(arc2020?.confidence, 'estimated')
+  assert.equal(arc2020?.unitChaos, 12)
+  assert.equal(arc2020?.lowConfidence, true, '近似降档匹配的宝石必须强制标 lowConfidence: true')
+
+  // 6. MapTracker priceAdapter 同样遵守近似降档 lowConfidence 保护与禁止向上回退
+  const catalogWithCrowd = { ...catalog, crowdsourcedByKey }
+  const trackerVaalReap1c = resolveTrackedItemBaseValuation(
+    { name: '瓦尔：绝命之镰', baseType: '瓦尔：绝命之镰', rarity: '宝石', gemLevel: 1, gemQuality: 0, isCorrupted: true },
+    { catalog: catalogWithCrowd, batchContext }
+  )
+  assert.equal(trackerVaalReap1c.confidence, 'unpriced')
+  assert.equal(trackerVaalReap1c.unitChaos, 0)
+
+  const trackerArc2020 = resolveTrackedItemBaseValuation(
+    { name: '电弧', baseType: '电弧', rarity: '宝石', gemLevel: 20, gemQuality: 20, isCorrupted: false },
+    { catalog: catalogWithCrowd, batchContext }
+  )
+  assert.equal(trackerArc2020.unitChaos, 12)
+  assert.equal(trackerArc2020.lowConfidence, true)
 })

@@ -119,7 +119,7 @@ export function resolveTrackedItemBaseValuation(event = {}, { catalog = null, en
       displayVariant: matched.displayVariant || '',
       category: matched.category || 'unpriced',
       confidence: matched.matched && unitChaos > 0 ? (matched.confidence || 'exact') : 'unpriced',
-      lowConfidence: Boolean(matched.entry?.lowConfidence),
+      lowConfidence: Boolean(matched.lowConfidence || matched.approximateMatch || matched.entry?.lowConfidence),
       unitChaos: unitChaos > 0 ? Number(unitChaos.toFixed(4)) : 0,
       icon: resolveIconUrl(matched.entry?.icon || ''),
       unpricedReason: matched.matched && unitChaos > 0 ? '' : (matched.unpricedReason || '暂无报价')

@@ -781,6 +781,48 @@ function matchCrowdsourcedSkillGem(item, crowdsourcedByKey, { gemName, nameKey, 
   return null
 }
 
+function selectGemIndexCandidate(candidates, { level, quality, corrupted }) {
+  if (!Array.isArray(candidates) || candidates.length === 0) return null
+
+  // 1. 严格腐化态隔离：绝不跨腐化匹配（未腐化同档通常显著贵于腐化档，跨腐化易高估废瓦宝石）
+  const sameCorrupt = candidates.filter((entry) => Boolean(entry.corrupted) === corrupted)
+  if (sameCorrupt.length === 0) return null
+
+  // 2. 先匹配精确档位，再在同档位内优先 !lowConfidence，避免精确低置信条目被高阶条目反杀
+  const exactMatches = sameCorrupt.filter(
+    (entry) => (Number(entry.gemLevel) || 1) === level && (Number(entry.gemQuality) || 0) === quality
+  )
+  if (exactMatches.length > 0) {
+    const reliableExact = exactMatches.filter((entry) => !entry.lowConfidence)
+    const exactPool = reliableExact.length > 0 ? reliableExact : exactMatches
+    exactPool.sort((a, b) => {
+      const listDiff = (b.listingCount || 0) - (a.listingCount || 0)
+      if (listDiff !== 0) return listDiff
+      return (a.chaosValue || 0) - (b.chaosValue || 0)
+    })
+    return { entry: exactPool[0], approximateMatch: false }
+  }
+
+  // 3. 无精确档位时，仅允许同腐化态内向下保守匹配（<= level && <= quality），彻底禁止向上跨级/跨品回退
+  const eligible = sameCorrupt.filter(
+    (entry) => (Number(entry.gemLevel) || 1) <= level && (Number(entry.gemQuality) || 0) <= quality
+  )
+  if (eligible.length === 0) return null
+
+  const reliableEligible = eligible.filter((entry) => !entry.lowConfidence)
+  const eligiblePool = reliableEligible.length > 0 ? reliableEligible : eligible
+  eligiblePool.sort((a, b) => {
+    const lvlDiff = (Number(b.gemLevel) || 1) - (Number(a.gemLevel) || 1)
+    if (lvlDiff !== 0) return lvlDiff
+    const qualDiff = (Number(b.gemQuality) || 0) - (Number(a.gemQuality) || 0)
+    if (qualDiff !== 0) return qualDiff
+    const listDiff = (b.listingCount || 0) - (a.listingCount || 0)
+    if (listDiff !== 0) return listDiff
+    return (a.chaosValue || 0) - (b.chaosValue || 0)
+  })
+  return { entry: eligiblePool[0], approximateMatch: true }
+}
+
 function matchSkillGem(item, catalog, crowdsourcedByKey = null, crowdsourcedIndex = null) {
   const gemName = item.baseType || item.typeLine || item.name
   const nameKey = normalizeNameKey(gemName)
@@ -788,6 +830,36 @@ function matchSkillGem(item, catalog, crowdsourcedByKey = null, crowdsourcedInde
   const quality = readPropertyNumber(item.properties, QUALITY_PROP_NAMES) ?? 0
   const corrupted = Boolean(item.corrupted)
   const variantLabel = `${level}/${quality}${corrupted ? 'c' : ''}`
+
+  const buildUnpricedGemResult = (reason = '价格库暂无该技能宝石报价') => ({
+    matched: false,
+    category: 'gem',
+    valuationKey: `unpriced:gem:${nameKey}:${variantLabel}`,
+    displayName: gemName,
+    displayVariant: variantLabel,
+    unpricedReason: reason,
+    marketQuery: gemName ? {
+      kind: 'gem',
+      category: 'gem',
+      name: gemName,
+      baseType: gemName,
+      gemLevel: level,
+      gemQuality: quality,
+      corrupted
+    } : null
+  })
+
+  const buildCrowdGemResult = (hit) => ({
+    matched: true,
+    entry: hit.entry,
+    category: 'gem',
+    confidence: 'estimated',
+    approximateMatch: false,
+    lowConfidence: Boolean(hit.entry?.lowConfidence),
+    valuationKey: hit.itemKey,
+    displayName: gemName,
+    displayVariant: variantLabel
+  })
 
   const crowdHit = matchCrowdsourcedSkillGem(item, crowdsourcedByKey, {
     gemName,
@@ -799,109 +871,47 @@ function matchSkillGem(item, catalog, crowdsourcedByKey = null, crowdsourcedInde
 
   const candidates = catalog.indexes?.gems?.[nameKey] || []
   if (!candidates.length) {
-    if (crowdHit) {
-      return {
-        matched: true,
-        entry: crowdHit.entry,
-        category: 'gem',
-        confidence: 'estimated',
-        valuationKey: crowdHit.itemKey,
-        displayName: gemName,
-        displayVariant: variantLabel
-      }
-    }
-    return {
-      matched: false,
-      category: 'gem',
-      valuationKey: `unpriced:gem:${nameKey}:${variantLabel}`,
-      displayName: gemName,
-      displayVariant: variantLabel,
-      unpricedReason: '价格库暂无该技能宝石报价',
-      marketQuery: gemName ? {
-        kind: 'gem',
-        category: 'gem',
-        name: gemName,
-        baseType: gemName,
-        gemLevel: level,
-        gemQuality: quality,
-        corrupted
-      } : null
-    }
+    return crowdHit ? buildCrowdGemResult(crowdHit) : buildUnpricedGemResult()
   }
 
-  const reliable = candidates.filter((entry) => !entry.lowConfidence)
-  const pool = reliable.length > 0 ? reliable : candidates
+  const selected = selectGemIndexCandidate(candidates, { level, quality, corrupted })
 
-  // 优先精确匹配腐化状态，再按最接近且不超过当前等级/品质的档位匹配
-  const sameCorrupt = pool.filter((entry) => Boolean(entry.corrupted) === corrupted)
-  const corruptPool = sameCorrupt.length > 0 ? sameCorrupt : pool.filter((entry) => !entry.corrupted)
-  const searchPool = corruptPool.length > 0 ? corruptPool : pool
-
-  const exact = searchPool.find(
-    (entry) => (entry.gemLevel || 1) === level && (entry.gemQuality || 0) === quality
-  )
-  let picked = exact || null
-
-  if (!picked && crowdHit) {
+  if (selected && !selected.approximateMatch) {
+    if (crowdHit && parseEntryTimestampMs(crowdHit.entry) >= parseEntryTimestampMs(selected.entry)) {
+      return buildCrowdGemResult(crowdHit)
+    }
     return {
       matched: true,
-      entry: crowdHit.entry,
+      entry: selected.entry,
       category: 'gem',
       confidence: 'estimated',
-      valuationKey: crowdHit.itemKey,
+      approximateMatch: false,
+      lowConfidence: Boolean(selected.entry?.lowConfidence),
+      valuationKey: `gem:${nameKey}:${level}:${quality}:${corrupted ? 1 : 0}`,
       displayName: gemName,
       displayVariant: variantLabel
     }
   }
 
-  if (!picked) {
-    const eligible = searchPool.filter(
-      (entry) => (entry.gemLevel || 1) <= level && (entry.gemQuality || 0) <= quality
-    )
-    if (eligible.length > 0) {
-      eligible.sort((a, b) => {
-        const lvlDiff = (b.gemLevel || 1) - (a.gemLevel || 1)
-        if (lvlDiff !== 0) return lvlDiff
-        const qualDiff = (b.gemQuality || 0) - (a.gemQuality || 0)
-        if (qualDiff !== 0) return qualDiff
-        return (b.listingCount || 0) - (a.listingCount || 0)
-      })
-      picked = eligible[0]
-    }
+  if (crowdHit) {
+    return buildCrowdGemResult(crowdHit)
   }
 
-  if (!picked) {
-    // 仍无更低档位时（例如 1 级无品质宝石），仅当存在低价基础档（<= 1级或 <= 20级最低价）才取最低档
-    const sorted = [...searchPool].sort((a, b) => {
-      const distA = Math.abs((a.gemLevel || 1) - level) * 10 + Math.abs((a.gemQuality || 0) - quality)
-      const distB = Math.abs((b.gemLevel || 1) - level) * 10 + Math.abs((b.gemQuality || 0) - quality)
-      if (distA !== distB) return distA - distB
-      return a.chaosValue - b.chaosValue
-    })
-    picked = sorted[0]
-  }
-
-  if (crowdHit && picked && parseEntryTimestampMs(crowdHit.entry) > parseEntryTimestampMs(picked)) {
+  if (selected) {
     return {
       matched: true,
-      entry: crowdHit.entry,
+      entry: selected.entry,
       category: 'gem',
       confidence: 'estimated',
-      valuationKey: crowdHit.itemKey,
+      approximateMatch: true,
+      lowConfidence: true,
+      valuationKey: `gem:${nameKey}:${level}:${quality}:${corrupted ? 1 : 0}`,
       displayName: gemName,
       displayVariant: variantLabel
     }
   }
 
-  return {
-    matched: Boolean(picked),
-    entry: picked,
-    category: 'gem',
-    confidence: 'estimated',
-    valuationKey: `gem:${nameKey}:${level}:${quality}:${corrupted ? 1 : 0}`,
-    displayName: gemName,
-    displayVariant: variantLabel
-  }
+  return buildUnpricedGemResult('价格库暂无该档位技能宝石报价')
 }
 
 function matchMapItem(item, catalog, crowdsourcedByKey = null) {
@@ -1872,7 +1882,7 @@ export function valuateStashItems({
           displayVariant: matched.displayVariant || '',
           category: matched.category || 'unpriced',
           confidence: matched.matched ? (matched.confidence || 'exact') : 'unpriced',
-          lowConfidence: Boolean(matched.entry?.lowConfidence),
+          lowConfidence: Boolean(matched.lowConfidence || matched.approximateMatch || matched.entry?.lowConfidence),
           listingCount: matched.entry?.listingCount ?? null,
           unpricedReason: matched.matched ? '' : (matched.unpricedReason || '暂无报价'),
           icon: resolveIconUrl(matched.entry?.icon || matched.iconOverride || rawItem.icon || ''),

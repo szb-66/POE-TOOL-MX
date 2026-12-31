@@ -896,3 +896,313 @@ test('Item 708 Slice A 盲审 P1-1 回归：真实 parseItemInfo -> createPriceC
   const logbookQuote = resolveLocalPriceQuote({ model: logbookModel, rawItemText: logbookText, catalog: priceCatalog })
   assert.equal(logbookQuote?.unitChaos, 55)
 })
+
+test('技能宝石参考价严禁向上跨级/跨品/跨腐化错配，并修复 lowConfidence 排序与近似档位标注', () => {
+  const updatedAt = '2026-12-31T04:09:09.352Z'
+  const catalog = {
+    provider: 'cn-price-db',
+    league: 'S31赛季',
+    chaosPerDivine: 301.5,
+    updatedAt,
+    indexes: {
+      exactByName: {},
+      uniques: {},
+      maps: {},
+      gems: {
+        '瓦尔：绝命之镰': [
+          {
+            name: '瓦尔：绝命之镰',
+            category: 'gem',
+            chaosValue: 9888.1,
+            gemLevel: 21,
+            gemQuality: 20,
+            corrupted: true,
+            listingCount: 6,
+            reporters: 1,
+            samples: 6,
+            lowConfidence: false,
+            lastObservedAt: updatedAt,
+            source: 'cn-price-db:crowdsourced'
+          }
+        ],
+        '瓦尔：优雅': [
+          {
+            name: '瓦尔：优雅',
+            category: 'gem',
+            chaosValue: 9127.5,
+            gemLevel: 21,
+            gemQuality: 20,
+            corrupted: true,
+            listingCount: 5,
+            reporters: 1,
+            samples: 5,
+            lowConfidence: false,
+            lastObservedAt: updatedAt,
+            source: 'cn-price-db:crowdsourced'
+          }
+        ],
+        '冰霜闪现': [
+          {
+            name: '冰霜闪现',
+            category: 'gem',
+            chaosValue: 1,
+            gemLevel: 1,
+            gemQuality: 0,
+            corrupted: false,
+            listingCount: 80,
+            reporters: 5,
+            samples: 80,
+            lowConfidence: false,
+            lastObservedAt: updatedAt,
+            source: 'cn-price-db:crowdsourced'
+          }
+        ],
+        '冰爆之冰霜闪现': [
+          {
+            name: '冰爆之冰霜闪现',
+            category: 'gem',
+            chaosValue: 4259.5,
+            gemLevel: 20,
+            gemQuality: 20,
+            corrupted: false,
+            listingCount: 8,
+            reporters: 2,
+            samples: 8,
+            lowConfidence: false,
+            lastObservedAt: updatedAt,
+            source: 'cn-price-db:crowdsourced'
+          },
+          {
+            name: '冰爆之冰霜闪现',
+            category: 'gem',
+            chaosValue: 7910.5,
+            gemLevel: 21,
+            gemQuality: 20,
+            corrupted: true,
+            listingCount: 4,
+            reporters: 1,
+            samples: 4,
+            lowConfidence: false,
+            lastObservedAt: updatedAt,
+            source: 'cn-price-db:crowdsourced'
+          }
+        ],
+        '启蒙（辅）': [
+          {
+            name: '启蒙（辅）',
+            category: 'gem',
+            chaosValue: 10,
+            gemLevel: 1,
+            gemQuality: 0,
+            corrupted: true,
+            listingCount: 2,
+            reporters: 1,
+            samples: 2,
+            lowConfidence: true,
+            lastObservedAt: updatedAt,
+            source: 'cn-price-db:crowdsourced'
+          },
+          {
+            name: '启蒙（辅）',
+            category: 'gem',
+            chaosValue: 1331.87,
+            gemLevel: 4,
+            gemQuality: 0,
+            corrupted: true,
+            listingCount: 15,
+            reporters: 3,
+            samples: 15,
+            lowConfidence: false,
+            lastObservedAt: updatedAt,
+            source: 'cn-price-db:crowdsourced'
+          }
+        ],
+        '元素净化': [
+          {
+            name: '元素净化',
+            category: 'gem',
+            chaosValue: 19.5,
+            gemLevel: 1,
+            gemQuality: 0,
+            corrupted: false,
+            listingCount: 40,
+            reporters: 4,
+            samples: 40,
+            lowConfidence: false,
+            lastObservedAt: updatedAt,
+            source: 'cn-price-db:crowdsourced'
+          },
+          {
+            name: '元素净化',
+            category: 'gem',
+            chaosValue: 350,
+            gemLevel: 21,
+            gemQuality: 20,
+            corrupted: true,
+            listingCount: 10,
+            reporters: 2,
+            samples: 10,
+            lowConfidence: false,
+            lastObservedAt: updatedAt,
+            source: 'cn-price-db:crowdsourced'
+          }
+        ],
+        '电弧': [
+          {
+            name: '电弧',
+            category: 'gem',
+            chaosValue: 12,
+            gemLevel: 20,
+            gemQuality: 0,
+            corrupted: false,
+            listingCount: 30,
+            reporters: 4,
+            samples: 30,
+            lowConfidence: false,
+            lastObservedAt: updatedAt,
+            source: 'cn-price-db:crowdsourced'
+          },
+          {
+            name: '电弧',
+            category: 'gem',
+            chaosValue: 300,
+            gemLevel: 21,
+            gemQuality: 20,
+            corrupted: true,
+            listingCount: 12,
+            reporters: 3,
+            samples: 12,
+            lowConfidence: false,
+            lastObservedAt: updatedAt,
+            source: 'cn-price-db:crowdsourced'
+          }
+        ],
+        '瓦尔：惩击': [
+          {
+            name: '瓦尔：惩击',
+            category: 'gem',
+            chaosValue: 2434,
+            gemLevel: 20,
+            gemQuality: 20,
+            corrupted: true,
+            listingCount: 10,
+            reporters: 3,
+            samples: 10,
+            lowConfidence: false,
+            lastObservedAt: updatedAt,
+            source: 'cn-price-db:crowdsourced'
+          }
+        ]
+      }
+    },
+    crowdsourcedByKey: {
+      'gem:vaal-reap:l21:q20:c1': {
+        itemKey: 'gem:vaal-reap:l21:q20:c1',
+        kind: 'gem',
+        category: 'gem',
+        nameZh: '瓦尔：绝命之镰',
+        nameEn: 'Vaal Reap',
+        chaosValue: 9888.1,
+        sellerCount: 4,
+        reporterCount: 1,
+        confidence: 'single_reporter',
+        updatedAt
+      }
+    }
+  }
+
+  const mkGemModel = ({ name, displayName = name, level = 1, quality = 0, corrupted = false, discriminator = undefined }) => ({
+    item: { rarity: '技能宝石', baseType: name, gemLevel: level, quality },
+    identity: { type: name, displayName, ...(discriminator ? { discriminator } : {}), category: 'gem.activegem' },
+    facts: { corrupted }
+  })
+
+  // 1. 1/0c 瓦尔：绝命之镰 与 瓦尔：优雅 绝不得向上错配 21/20c
+  assert.equal(
+    resolveLocalPriceQuote({ model: mkGemModel({ name: '瓦尔：绝命之镰', level: 1, quality: 0, corrupted: true }), catalog }),
+    null,
+    '1/0c 瓦尔：绝命之镰 严禁向上错配 21/20c'
+  )
+  assert.equal(
+    resolveLocalPriceQuote({ model: mkGemModel({ name: '瓦尔：优雅', level: 1, quality: 0, corrupted: true }), catalog }),
+    null,
+    '1/0c 瓦尔：优雅 严禁向上错配 21/20c'
+  )
+
+  // 2. 转质宝石 冰爆之冰霜闪现 1/0c 与 1/0 均不得向上错配 20/20 / 21/20c，亦不得退回原版 冰霜闪现 1/0
+  assert.equal(
+    resolveLocalPriceQuote({
+      model: mkGemModel({ name: '冰霜闪现', displayName: '冰爆之冰霜闪现', level: 1, quality: 0, corrupted: true, discriminator: 'alt_x' }),
+      catalog
+    }),
+    null,
+    '冰爆之冰霜闪现 1/0c 不得向上错配 21/20c'
+  )
+  assert.equal(
+    resolveLocalPriceQuote({
+      model: mkGemModel({ name: '冰霜闪现', displayName: '冰爆之冰霜闪现', level: 1, quality: 0, corrupted: false, discriminator: 'alt_x' }),
+      catalog
+    }),
+    null,
+    '冰爆之冰霜闪现 1/0 不得向上错配 20/20 或错落原版冰霜闪现'
+  )
+
+  // 3. 启蒙（辅）1/0c 精确命中低置信 10 C，不被可靠 4/0c (1331.87 C) 反杀
+  const enlighten1c = resolveLocalPriceQuote({
+    model: mkGemModel({ name: '启蒙（辅）', level: 1, quality: 0, corrupted: true }),
+    catalog
+  })
+  assert.equal(enlighten1c?.unitChaos, 10)
+  assert.equal(enlighten1c?.approximateMatch, false)
+  assert.equal(enlighten1c?.confidence?.level, 'low')
+
+  // 4. 元素净化 1/0c 严格腐化隔离：不向上跳 21/20c，也不把废瓦 1/0c 错按未腐化 1/0 估价；未腐化 1/0 仍精确命中
+  assert.equal(
+    resolveLocalPriceQuote({ model: mkGemModel({ name: '元素净化', level: 1, quality: 0, corrupted: true }), catalog }),
+    null,
+    '元素净化 1/0c 不得向上跳 21/20c 或跨腐化套用未腐化 1/0'
+  )
+  const purity1 = resolveLocalPriceQuote({
+    model: mkGemModel({ name: '元素净化', level: 1, quality: 0, corrupted: false }),
+    catalog
+  })
+  assert.equal(purity1?.unitChaos, 19.5)
+  assert.equal(purity1?.approximateMatch, false)
+
+  // 5. 正常 21/20c 精确命中
+  const vaalReap21 = resolveLocalPriceQuote({
+    model: mkGemModel({ name: '瓦尔：绝命之镰', level: 21, quality: 20, corrupted: true }),
+    catalog
+  })
+  assert.equal(vaalReap21?.unitChaos, 9888.1)
+  assert.equal(vaalReap21?.approximateMatch, false)
+  assert.equal(vaalReap21?.approximateVariantLabel, '')
+  assert.equal(vaalReap21?.confidence?.level, 'low', 'single_reporter 众包 21/20c 应保留低置信')
+
+  // 6. 合理向下档位保守估值：20/20 命中 20/0，21/20c 命中 20/20c，并携带近似档位标签
+  const arc2020 = resolveLocalPriceQuote({
+    model: mkGemModel({ name: '电弧', level: 20, quality: 20, corrupted: false }),
+    catalog
+  })
+  assert.equal(arc2020?.unitChaos, 12)
+  assert.equal(arc2020?.approximateMatch, true)
+  assert.equal(arc2020?.approximateVariantLabel, '20/0')
+  assert.equal(arc2020?.confidence?.level, 'low')
+  assert.match(arc2020?.confidence?.reason || '', /按 20\/0 估算/)
+
+  const vaalSmite21 = resolveLocalPriceQuote({
+    model: mkGemModel({ name: '瓦尔：惩击', level: 21, quality: 20, corrupted: true }),
+    catalog
+  })
+  assert.equal(vaalSmite21?.unitChaos, 2434)
+  assert.equal(vaalSmite21?.approximateMatch, true)
+  assert.equal(vaalSmite21?.approximateVariantLabel, '20/20c')
+  assert.equal(vaalSmite21?.confidence?.level, 'low')
+
+  // 7. 前端 PriceCheckOverlayView 简洁展示近似档位元信息
+  const vueSource = readFileSync(
+    new URL('../src/domains/priceCheck/PriceCheckOverlayView.vue', import.meta.url),
+    'utf8'
+  )
+  assert.match(vueSource, /quote\.approximateMatch[\s\S]*?按 \$\{quote\.approximateVariantLabel\} 估算/, '非精确参考价应在参考价元信息中简洁标明参考档位')
+})

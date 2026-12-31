@@ -1265,9 +1265,13 @@ const localPriceCard = computed(() => {
   const confidenceReason = String(quote.confidence?.reason || confidenceLabel)
 
   const updatedPart = quote.updatedAt ? `更新于 ${relativeTime(quote.updatedAt)}` : ''
+  const approxPart = quote.approximateMatch
+    ? (quote.approximateVariantLabel ? `按 ${quote.approximateVariantLabel} 估算` : '近似档位估算')
+    : ''
   const sourceMetaText = [
     `来源：${quote.sourceLabel || (quote.source === 'poe.ninja' ? 'poe.ninja' : '国服价格库')}`,
-    updatedPart
+    updatedPart,
+    approxPart
   ].filter(Boolean).join(' · ')
 
   const hintParts = []
