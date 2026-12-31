@@ -28,6 +28,7 @@ import {
 import { disposeWindowsClipboardHelper } from '../modules/priceCheck/clipboardCapture.js'
 import { createStartupLogger } from '../modules/system/startupLog.js'
 import { createExitDiagnostics } from '../modules/system/exitDiagnostics.js'
+import { observeStallWindow } from '../modules/telemetry/stallMonitor.js'
 import { createCrashGuard } from '../modules/system/crashGuard.js'
 import { internationalVerificationFeatures } from '../../shared/serverMode.js'
 import { createDevelopmentStartupTrace } from '../../shared/developmentStartupTrace.js'
@@ -464,6 +465,7 @@ export function createApplicationLifecycle({
       beforeLoad: mainWindow => {
         // 在 loadURL/loadFile 前安装主窗口外链策略；国服登录窗保留独立 Session 导航。
         installExternalLinkPolicy(mainWindow.webContents, (url) => shell.openExternal(url))
+        observeStallWindow(mainWindow)
         crashGuard.observeWindow(mainWindow)
         if (mainWindow.isVisible()) startupTrace.record('window-visible')
         else mainWindow.once('show', () => startupTrace.record('window-visible'))

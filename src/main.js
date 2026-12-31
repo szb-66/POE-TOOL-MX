@@ -56,6 +56,9 @@ const bootstrap = async () => {
   }
 
   app.use(pinia)
+  router.beforeEach(to => {
+    window.electronAPI?.stallPage?.(to.path.slice(1) || 'dashboard')
+  })
   app.use(router)
   await router.isReady()
   syncMainWindowTheme(router.currentRoute.value)

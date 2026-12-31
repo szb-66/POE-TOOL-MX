@@ -1575,7 +1575,7 @@ export const electronApi = isElectron ? {
   bag: {
     startDetection: (config) => window.electronAPI.startBagDetection?.(craftingIpcPayload(config)),
     stopDetection: () => window.electronAPI.stopBagDetection?.(),
-    startStash: () => window.electronAPI.startBagStash?.(),
+    startStash: input => window.electronAPI.startBagStash?.(input),
     stopStash: () => window.electronAPI.stopBagStash?.(),
     updateOperationDelay: (operationDelayMs) => window.electronAPI.updateBagOperationDelay?.(operationDelayMs),
     updateEmptySlotThreshold: (emptySlotThreshold) => window.electronAPI.updateBagEmptySlotThreshold?.(emptySlotThreshold),

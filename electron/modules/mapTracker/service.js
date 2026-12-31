@@ -5,6 +5,7 @@ import {
   normalizeMapTrackerSettings,
   normalizeTrackedStashEvent
 } from './model.js'
+import { beginMapSummary } from '../telemetry/stallMonitor.js'
 import { createMapTrackerPriceAdapter } from './priceAdapter.js'
 import {
   buildDashboardSummary,
@@ -189,7 +190,8 @@ export class MapTrackerService {
     }
   }
 
-  invalidateSummary() {
+  invalidateSummary(stage = 'revision') {
+    this.summaryTrigger = stage
     this.summaryRevision += 1
     this.cachedSummary = null
     this.cachedSummaryMeta = null
@@ -425,6 +427,18 @@ export class MapTrackerService {
       return this.cachedSummary
     }
 
+    const stage = this.cachedSummaryMeta
+      ? (this.cachedSummaryMeta.minuteBucket !== minuteBucket ? 'minute' : 'run')
+      : (this.summaryTrigger || 'initial')
+    const finish = beginMapSummary(stage, this.stashEvents.length)
+    try {
+      return this.rebuildSummary(active, now, minuteBucket, activeKey, activeReentryDuration, lastSettledId)
+    } finally {
+      finish?.()
+    }
+  }
+
+  rebuildSummary(active, now, minuteBucket, activeKey, activeReentryDuration, lastSettledId) {
     const decoratedEvents = this.stashEvents.map((event) => this.priceAdapter.decorateEvent(event))
     const summary = buildDashboardSummary({
       runs: this.dashboardRuns,
@@ -735,7 +749,7 @@ export class MapTrackerService {
     const pending = this.enqueue(async () => {
       const saved = await this.repository.saveStashEvent(event)
       if (!this.stashEvents.some((entry) => entry.id === saved.id)) this.stashEvents.push(saved)
-      this.invalidateSummary()
+      this.invalidateSummary('stash')
       this.publish()
       return true
     })
@@ -764,7 +778,7 @@ export class MapTrackerService {
       await this.updateSettings({ valuation: { league: targetLeague } })
     }
     const status = await this.priceAdapter.refreshPrices({ league: targetLeague, force })
-    this.invalidateSummary()
+    this.invalidateSummary('prices')
     this.publish()
     return status
   }

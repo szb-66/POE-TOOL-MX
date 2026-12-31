@@ -9,7 +9,10 @@ function deliverShortcut(callback, key, id) {
 }
 
 // 暴露安全的API给渲染进程
+ipcRenderer.on('stall:ping', (_event, id) => ipcRenderer.send('stall:pong', id))
+
 contextBridge.exposeInMainWorld('electronAPI', {
+  stallPage: page => ipcRenderer.send('stall:page', page),
   marketLocalization: {
     status: () => ipcRenderer.invoke('localization:market-status'),
     enable: () => ipcRenderer.invoke('localization:market-enable'),

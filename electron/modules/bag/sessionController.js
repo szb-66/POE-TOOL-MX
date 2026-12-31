@@ -864,7 +864,7 @@ export class BagRuntimeController {
     return { success: true, stopped }
   }
 
-  async startStashProcess(python, fileWatcher) {
+  async startStashProcess(python, fileWatcher, mark) {
     const gate = this.session.beginManual()
     if (!gate.success) return gate
     const automationGate = this.automationLock?.acquire('自动入库') || { success: true }
@@ -950,6 +950,7 @@ export class BagRuntimeController {
     let activation
     try {
       activation = await this.bagWindowApi.activateGameWindow('bag-auto-stash')
+      mark?.('active')
     } catch (error) {
       return abortBeforeLaunch({ success: false, error: error?.message || '启动自动入库失败' }, { notify: true })
     }
@@ -990,6 +991,7 @@ export class BagRuntimeController {
       error => this.mapTracker?.report(error)
     )
     const sendTerminal = (channel, event) => {
+      mark?.('cancel')
       const payload = { ...event }
       if (channel === 'bag-stash-completed' && event?.speedProfileSummary) {
         payload.speedProfile = profileStore.record(environmentKey, event.speedProfileSummary)
@@ -1006,6 +1008,7 @@ export class BagRuntimeController {
       if (event.event === 'stash-item-transferred') {
         statistics.record(event.item)
       } else if (event.event === 'stash-progress') {
+        mark?.('progress')
         this.send('bag-stash-progress', event)
       } else if (event.event === 'stash-completed') {
         terminalEventSent = true
@@ -1044,6 +1047,7 @@ export class BagRuntimeController {
     // 优先使用按需常驻预热 Worker（若同权限 warmup 正在后台进行则直接 await 复用），消除解释器与空格模型冷启动；
     // 仅在进程真正异常退出或确定僵死时才降级一次性子进程，提权取消/杀软拦截直接返回避免二次触发 UAC。
     try {
+      mark?.('launch')
       const worker = this.ensureStashWorker(python)
       this.stashWorkerRunActive = true
       this.syncBagOverlay()

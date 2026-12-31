@@ -26,6 +26,7 @@ import * as pythonDetector from './modules/python/detector.js'
 import { acquireCrossProcessInstanceLock } from './modules/app/singleInstance.js'
 import { waitForDevServerReady } from '../shared/devServerReady.js'
 import { createApplicationLifecycle, developmentFaultEnabled } from './bootstrap/lifecycle.js'
+import { installStallMonitor } from './modules/telemetry/stallMonitor.js'
 import { createServices } from './bootstrap/createServices.js'
 import { registerAllIpc, schedulePostWindowServices } from './bootstrap/registerAllIpc.js'
 
@@ -130,6 +131,9 @@ async function startApplication() {
     }
   }
 
+  installStallMonitor({
+    app, powerMonitor, reporter: services.errorDiagnosticsReporter, isShuttingDown: lifecycle.isShuttingDown
+  })
   lifecycle.createApplicationWindow()
   schedulePostWindowServices({ app, BrowserWindow, powerMonitor, protocol, net, lifecycle, services, ipcHandles })
   lifecycle.registerAppLifecycleHooks()

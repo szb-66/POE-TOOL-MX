@@ -6,7 +6,10 @@ function subscribe(channel, handler) {
 }
 
 // 浮窗最小化 Preload：仅暴露浮窗展示、拖拽、启停与状态同步必需通道
+ipcRenderer.on('stall:ping', (_event, id) => ipcRenderer.send('stall:pong', id))
+
 contextBridge.exposeInMainWorld('electronAPI', {
+  bagPainted: () => ipcRenderer.send('stall:paint'),
   serverContext: ipcRenderer.sendSync?.('server-mode:context'),
   reportRuntimeError: (payload) => ipcRenderer.invoke('telemetry:report-runtime-error', payload),
 
@@ -49,7 +52,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   onUpdateDebugOverlay: (callback) => subscribe('update-debug-overlay', (_event, data) => callback(data)),
 
   // 背包自动入库浮窗
-  startBagStash: () => ipcRenderer.invoke('start-bag-stash'),
+  startBagStash: input => ipcRenderer.invoke('start-bag-stash', { input, click: Date.now() }),
   stopBagStash: () => ipcRenderer.invoke('stop-bag-stash'),
   getBagStashOverlayState: () => ipcRenderer.invoke('get-bag-stash-overlay-state'),
   onBagStashOverlayState: (callback) => subscribe('bag-stash-overlay-state', (_event, data) => callback(data)),
