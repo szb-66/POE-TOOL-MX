@@ -901,6 +901,7 @@ import {
   resolveAltComboIconCandidates,
   resolveAltComboPlaceholderKind,
   resolveBaseRowEffectivePrice,
+  resolveCnBaseChaosPerDivine,
   resolveMarketEmptyState,
   resolveMarketQuoteChaos,
   resolveValuableBasesChaosPerDivine,
@@ -1120,10 +1121,14 @@ const altChaosPerDivine = computed(() =>
   })
 )
 
-const cnBaseChaosPerDivine = computed(() => {
-  if (isInternational.value) return 0
-  return altChaosPerDivine.value || (Number(marketMeta.cnChaosPerDivine) > 0 ? Number(marketMeta.cnChaosPerDivine) : 0)
-})
+const cnBaseChaosPerDivine = computed(() =>
+  resolveCnBaseChaosPerDivine({
+    isInternational: isInternational.value,
+    marketCnChaosPerDivine: marketMeta.cnChaosPerDivine,
+    altChaosPerDivine: altChaosPerDivine.value,
+    altPriceSource: altCurrencyPrices.value?.source
+  })
+)
 
 const minPriceDivineRate = computed(() => {
   if (isInternational.value) return marketChaosPerDivine.value || 150

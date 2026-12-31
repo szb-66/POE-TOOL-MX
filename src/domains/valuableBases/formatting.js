@@ -76,6 +76,25 @@ export function resolveValuableBasesChaosPerDivine({
   return altRate > 0 ? altRate : (marketRate > 0 ? marketRate : 0)
 }
 
+export function resolveCnBaseChaosPerDivine({
+  isInternational = false,
+  marketCnChaosPerDivine = 0,
+  altChaosPerDivine = 0,
+  altPriceSource = ''
+} = {}) {
+  if (isInternational) return 0
+  const marketCnRate = Number(marketCnChaosPerDivine)
+  if (Number.isFinite(marketCnRate) && marketCnRate > 0) {
+    return marketCnRate
+  }
+  const source = String(altPriceSource || '').trim()
+  if (!source || source === 'fallback') {
+    return 0
+  }
+  const altRate = Number(altChaosPerDivine)
+  return Number.isFinite(altRate) && altRate > 0 ? altRate : 0
+}
+
 const CN_ALT_COMBO_PRICE_SOURCES = new Set(['cn-currency', 'cn-price-db', 'crafting-override'])
 
 export function shouldRefreshAltCombosAfterMarket(currentCurrencyPrices, marketData, { isInternational = true } = {}) {

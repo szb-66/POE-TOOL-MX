@@ -65,6 +65,7 @@ import {
   resolveAltComboIconCandidates,
   resolveAltComboPlaceholderKind,
   resolveBaseRowEffectivePrice,
+  resolveCnBaseChaosPerDivine,
   resolveMarketEmptyState,
   resolveMarketQuoteChaos,
   resolveValuableBasesChaosPerDivine,
@@ -2551,4 +2552,86 @@ test('ValuableBasesService 国服未手选赛季自动兜底当前活动挑战�
   } finally {
     await fs.rm(tmpDir, { recursive: true, force: true })
   }
+})
+
+test('resolveCnBaseChaosPerDivine: 优先 marketCnRate、屏蔽 fallback:150 并在隔离区手配 crafting-override 正常生效', () => {
+  // 1. 挑战赛季优先采用 marketMeta.cnChaosPerDivine（Tab 1 刷新后立即生效，不被旧 altChaosPerDivine 短路）
+  assert.equal(
+    resolveCnBaseChaosPerDivine({
+      isInternational: false,
+      marketCnChaosPerDivine: 315,
+      altChaosPerDivine: 340,
+      altPriceSource: 'cn-price-db'
+    }),
+    315
+  )
+
+  // 2. 仅众包提供真实国服 D:C 汇率时，不被 listAltCombos 的 fallback:150 覆盖
+  assert.equal(
+    resolveCnBaseChaosPerDivine({
+      isInternational: false,
+      marketCnChaosPerDivine: 295,
+      altChaosPerDivine: 150,
+      altPriceSource: 'fallback'
+    }),
+    295
+  )
+
+  // 3. 永久区/隔离赛季（marketCnRate = 0）且 alt 来源为 fallback（默认 150）时，必须返回 0 以保持原 C 展示
+  assert.equal(
+    resolveCnBaseChaosPerDivine({
+      isInternational: false,
+      marketCnChaosPerDivine: 0,
+      altChaosPerDivine: 150,
+      altPriceSource: 'fallback'
+    }),
+    0
+  )
+  assert.equal(
+    resolveCnBaseChaosPerDivine({
+      isInternational: false,
+      marketCnChaosPerDivine: 0,
+      altChaosPerDivine: 150,
+      altPriceSource: ''
+    }),
+    0
+  )
+  // 确认 rate = 0 时 formatPrimaryPrice 安全回退为 C 展示而非错算为 D
+  assert.equal(formatPrimaryPrice(888, 0, 'auto'), '888 C')
+  assert.equal(formatPrimaryPrice(888, 0, 'divine'), '888 C')
+
+  // 4. 永久区/隔离赛季手配 crafting-override 或实时采样 trade-sample 时，在 marketCnRate = 0 下正常回退生效
+  assert.equal(
+    resolveCnBaseChaosPerDivine({
+      isInternational: false,
+      marketCnChaosPerDivine: 0,
+      altChaosPerDivine: 420,
+      altPriceSource: 'crafting-override'
+    }),
+    420
+  )
+  assert.equal(
+    resolveCnBaseChaosPerDivine({
+      isInternational: false,
+      marketCnChaosPerDivine: 0,
+      altChaosPerDivine: 380,
+      altPriceSource: 'trade-sample'
+    }),
+    380
+  )
+
+  // 5. 国际服模式恒返回 0，绝不串用
+  assert.equal(
+    resolveCnBaseChaosPerDivine({
+      isInternational: true,
+      marketCnChaosPerDivine: 315,
+      altChaosPerDivine: 340,
+      altPriceSource: 'cn-price-db'
+    }),
+    0
+  )
+
+  // 6. ValuableBasesView 接入校验：调用 resolveCnBaseChaosPerDivine 并传入 marketMeta.cnChaosPerDivine 与 altCurrencyPrices.source
+  const viewSrc = readFileSync(path.resolve('src/domains/valuableBases/ValuableBasesView.vue'), 'utf8')
+  assert.match(viewSrc, /resolveCnBaseChaosPerDivine\(\{[\s\S]*?marketCnChaosPerDivine:\s*marketMeta\.cnChaosPerDivine[\s\S]*?altPriceSource:\s*altCurrencyPrices\.value\?\.source/)
 })
