@@ -1,0 +1,252 @@
+import { Worker } from 'node:worker_threads'
+import { pathToFileURL } from 'node:url'
+import path from 'node:path'
+import { pages, phases, rendererFrames, stallReport } from './stallEvidence.js'
+
+let monitor
+export function beginMapSummary(stage, rows) { return monitor?.beginMap(stage, rows) }
+export function observeStallWindow(win, overlay = false) { monitor?.observe(win, overlay) }
+export function bagDisplay(visible) { monitor?.display(visible) }
+export function bagClick(sender, timing) { return monitor?.click(sender, timing) }
+
+export function installStallMonitor({ app, powerMonitor, reporter, isShuttingDown }) {
+  if (!reporter?.isEnabled()) return
+  let worker
+  try {
+    worker = new Worker(new URL('./stallWorker.js', import.meta.url), {
+      workerData: { file: path.join(app.getPath('userData'), 'stall-pending.json') }
+    })
+  } catch { return }
+  const windows = new Set()
+  const sessions = new Set()
+  const indexUrl = pathToFileURL(path.join(app.getAppPath(), 'dist', 'index.html')).href
+  // Electron supports one onHeadersReceived listener per session. Keep this as the
+  // shared registration point. Opt in only the two monitored local main frames.
+  function allowStacks(session) {
+    if (sessions.has(session)) return
+    sessions.add(session)
+    session.webRequest.onHeadersReceived({ urls: ['file://*/*'], types: ['mainFrame'] }, (details, callback) => {
+      if (details.url.split('#')[0] !== indexUrl || ![...windows].some(w => w.contents.id === details.webContentsId)) {
+        return callback({})
+      }
+      callback({ responseHeaders: {
+        ...details.responseHeaders, 'Document-Policy': ['include-js-call-stacks-in-crash-reports']
+      } })
+    })
+  }
+  let suspended = false
+  let stopped = false
+  let page = 'other'
+  let bag
+  let lastTick = Date.now()
+  let sequence = 0
+  const post = msg => {
+    if (!stopped) worker.postMessage(msg)
+  }
+  worker.unref()
+  worker.on('error', dispose)
+  worker.on('message', async ({ data, replay }) => {
+    if (!reporter.isEnabled() || isShuttingDown()) return
+    const report = stallReport(data, replay)
+    if (!report) return
+    const ack = () => post({ type: 'ack', at: data.at })
+    const result = await reporter.recordRuntimeError({ ...report, onDelivered: ack })
+    if (result.reason === 'deduplicated') ack()
+  })
+
+  function beginMap(stage, rows) {
+    if (suspended || stopped) return
+    const at = Date.now()
+    post({ type: 'mapStart', at, stage, rows })
+    return () => post({ type: 'mapEnd', at: Date.now() })
+  }
+
+  function updateContext() {
+    post({ type: 'context', context: context() })
+  }
+
+  function context() {
+    const times = {}
+    if (bag) {
+      for (const key of phases) {
+        if (Number.isFinite(bag[key])) times[key] = Math.max(0, bag[key] - bag.request)
+      }
+    }
+    return { page, times }
+  }
+  function emit(kind, ms, extra) {
+    if (!suspended && !isShuttingDown()) {
+      const data = { ...context(), kind, ms, at: Date.now(), ...extra }
+      if (kind.startsWith('BAG_')) data.page = 'bag-stash-overlay'
+      post({ type: 'event', data })
+    }
+  }
+
+  function display(visible) {
+    if (suspended || Boolean(visible) === Boolean(bag)) return
+    bag = visible ? { request: Date.now() } : undefined
+    updateContext()
+  }
+
+  function click(sender, timing) {
+    if (!bag || ![...windows].some(w => w.overlay && w.contents === sender)) return
+    const ipc = Date.now()
+    const click = validTime(timing?.click, bag.request, ipc)
+    const input = validTime(timing?.input, bag.request, click)
+    const run = bag = { request: bag.request, show: bag.show, paint: bag.paint, input, click, ipc }
+    updateContext()
+    return phase => {
+      if (run !== bag || run.progress || run.cancelled) return
+      if (phase === 'cancel') {
+        run.cancelled = true
+        return
+      }
+      run[phase] = Date.now()
+      updateContext()
+      if (phase === 'progress' && (run.progress - input >= 4000 || ipc - input >= 3000)) {
+        emit('BAG_START_SLOW', run.progress - input)
+      }
+    }
+  }
+
+  function reset(w) {
+    w.ping = null
+    w.reported = false
+    w.native = false
+  }
+
+  function check(w, at) {
+    const { win, contents, overlay } = w
+    if (win.isDestroyed() || contents.isDestroyed() || !win.isVisible() || win.isMinimized() || !w.ready) {
+      reset(w)
+      return
+    }
+    if (!w.ping) {
+      const id = ++sequence
+      w.ping = { id, at }
+      try { contents.send('stall:ping', id) } catch { reset(w) }
+      return
+    }
+    const ping = w.ping
+    const ms = at - ping.at
+    if (w.reported || (!w.native && ms < 4000)) return
+    w.reported = true
+    const kind = w.native ? 'RENDERER_UNRESPONSIVE' : 'RENDERER_STALL'
+    const location = overlay ? 'bag-stash-overlay' : page
+    let done = false
+    const finish = stack => {
+      if (done || w.ping !== ping || stopped) return
+      done = true
+      emit(kind, ms, { page: location, frames: rendererFrames(stack) })
+    }
+    ping.finish = finish
+    setTimeout(finish, 500).unref()
+    try {
+      Promise.resolve(contents.mainFrame.collectJavaScriptCallStack()).then(finish, () => finish())
+    } catch { finish() }
+  }
+
+  function observe(win, overlay) {
+    const contents = win.webContents
+    const w = { win, contents, overlay, ready: false }
+    windows.add(w)
+    allowStacks(contents.session)
+    contents.ipc.on('stall:pong', (event, id) => {
+      if (event.senderFrame !== contents.mainFrame || !w.ping || w.ping.id !== id) return
+      w.ping.finish?.()
+      reset(w)
+    })
+    if (!overlay) {
+      contents.ipc.on('stall:page', (event, value) => {
+        if (event.senderFrame !== contents.mainFrame) return
+        page = pages.includes(value) ? value : 'other'
+        updateContext()
+      })
+    } else {
+      win.on('show', () => {
+        if (!bag) return
+        bag.show = Date.now()
+        updateContext()
+      })
+      contents.ipc.on('stall:paint', event => {
+        if (!bag || bag.paint || event.senderFrame !== contents.mainFrame) return
+        bag.paint = Date.now()
+        updateContext()
+        if (bag.paint - bag.request >= 3000) emit('BAG_DISPLAY_SLOW', bag.paint - bag.request)
+      })
+    }
+    contents.on('did-start-navigation', (details) => {
+      if (details.isMainFrame && !details.isSameDocument) {
+        w.ready = false
+        reset(w)
+      }
+    })
+    contents.on('did-finish-load', () => { w.ready = true })
+    for (const name of ['hide', 'minimize', 'restore', 'show']) win.on(name, () => reset(w))
+    win.on('unresponsive', () => {
+      if (!suspended && Date.now() - lastTick < 1500 && !isShuttingDown()) {
+        const at = Date.now()
+        w.ping ??= { at, id: ++sequence }
+        w.native = true
+        check(w, at)
+      }
+    })
+    win.on('responsive', () => {
+      w.ping?.finish?.()
+      reset(w)
+    })
+    win.once('closed', () => {
+      reset(w)
+      windows.delete(w)
+      if (overlay) bag = undefined
+    })
+  }
+
+  function clear() {
+    bag = undefined
+    windows.forEach(reset)
+    post({ type: 'reset' })
+    lastTick = Date.now()
+  }
+  const suspend = () => { suspended = true; clear() }
+  const resume = () => { suspended = false; clear() }
+  powerMonitor.on('suspend', suspend)
+  powerMonitor.on('resume', resume)
+  const timer = setInterval(() => {
+    if (isShuttingDown() || !reporter.isEnabled()) return dispose()
+    if (suspended) return
+    const at = Date.now()
+    if (at - lastTick > 1500 || at < lastTick) windows.forEach(reset)
+    lastTick = at
+    post({ type: 'heartbeat', at, context: context() })
+    for (const w of windows) check(w, at)
+    if (bag && !bag.paint && !bag.displayLate && at - bag.request >= 12000) {
+      bag.displayLate = true
+      emit('BAG_DISPLAY_SLOW', at - bag.request)
+    }
+    // Prefer the actual first progress over a partial sample at the 4s threshold.
+    // Still report a missing response if the worker never sends one.
+    if (bag?.input && !bag.progress && !bag.startLate && !bag.cancelled && at - bag.input >= 12000) {
+      emit('BAG_START_SLOW', at - bag.input)
+      bag.startLate = true
+    }
+  }, 750)
+  timer.unref()
+  function dispose() {
+    if (stopped) return
+    stopped = true
+    monitor = undefined
+    clearInterval(timer)
+    powerMonitor.off('suspend', suspend)
+    powerMonitor.off('resume', resume)
+    for (const session of sessions) session.webRequest.onHeadersReceived(null)
+    void worker.terminate()
+  }
+  app.once('before-quit', dispose)
+  monitor = { observe, display, click, beginMap }
+  return dispose
+}
+
+function validTime(value, min, max) {
+  return Number.isSafeInteger(value) && value >= min && value <= max ? value : max
+}

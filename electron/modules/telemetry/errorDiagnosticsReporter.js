@@ -682,6 +682,7 @@ export class ErrorDiagnosticsReporter {
     errorCode = '',
     message = '',
     error = null,
+    onDelivered = null,
     stage = '',
     serverMode = null,
     ruleSeq = null,
@@ -747,6 +748,11 @@ export class ErrorDiagnosticsReporter {
         })
       }
 
+      if (typeof onDelivered === 'function') {
+        const entry = this.runtimeErrorPending.get(key)
+        entry.receipts ??= new Set()
+        entry.receipts.add(onDelivered)
+      }
       if (!this.isEnabled()) {
         return { queued: true, scheduled: false, reason: 'disabled', key }
       }
@@ -889,6 +895,9 @@ export class ErrorDiagnosticsReporter {
       if (outcome.ok) {
         const ts = this.now()
         for (const key of batchKeys) {
+          for (const acknowledge of pendingMap.get(key)?.receipts || []) {
+            try { acknowledge() } catch { /* optional local journal */ }
+          }
           pendingMap.delete(key)
           sentMap.set(key, ts)
         }

@@ -170,6 +170,11 @@ function applyState(snapshot) {
     if (hydrated.value && wasStashing) void nextTick(syncGeometry)
     return
   }
+  if (snapshot.visible && !state.value.visible) {
+    void nextTick(() => requestAnimationFrame(() => requestAnimationFrame(() => {
+      if (!unmounted && state.value.visible) window.electronAPI?.bagPainted?.()
+    })))
+  }
   state.value = { ...state.value, ...snapshot }
   if (!state.value.visible) {
     hovered.value = false
@@ -187,12 +192,12 @@ watch([starting, buttonText], () => {
   void nextTick(syncGeometry)
 })
 
-async function startStash() {
+async function startStash(input) {
   if (!state.value.visible || state.value.disabled || starting.value) return
   starting.value = true
   lastStartError.value = ''
   try {
-    const result = await electronApi.bag.startStash()
+    const result = await electronApi.bag.startStash(input)
     if (!result?.success) {
       const message = result?.error || '启动入库失败'
       lastStartError.value = message
@@ -207,7 +212,7 @@ async function startStash() {
 }
 
 function startStashFromPointer(event) {
-  if (event.button === 0) void startStash()
+  if (event.button === 0) void startStash(Math.round(performance.timeOrigin + event.timeStamp))
 }
 
 onMounted(async () => {

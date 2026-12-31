@@ -1,6 +1,7 @@
 /**
  * Purpose: 背包一键入库浮窗尺寸计算、多分辨率自适应定位与窗口生命周期控制器（纯几何函数无 Electron 顶层依赖，可在 Node 单测直接导入）。
  */
+import { bagDisplay, observeStallWindow } from '../telemetry/stallMonitor.js'
 import {
   POE_HUD_INVENTORY_GOLD_TOP,
   POE_HUD_INVENTORY_PANEL_LEFT_FROM_RIGHT,
@@ -296,6 +297,7 @@ export function createBagOverlayController({
     installExternalLinkPolicy(bagStashOverlayWindow.webContents, () => {})
     bagStashOverlayWindow.setAlwaysOnTop(true, 'screen-saver')
     bagStashOverlayWindow.setContentProtection?.(true)
+    observeStallWindow(bagStashOverlayWindow, true)
     loadAppRoute(bagStashOverlayWindow, { hash: '/bag-stash-overlay' })
 
     bagStashOverlayWindow.webContents.once('did-finish-load', () => {
@@ -342,6 +344,7 @@ export function createBagOverlayController({
   function updateBagStashOverlay(snapshot, options = {}) {
     bagStashOverlaySnapshot = snapshot ? { ...snapshot } : null
     if (options && Object.hasOwn(options, 'gameBounds')) latestGameBounds = options.gameBounds || null
+    bagDisplay(snapshot?.visible)
     if (!snapshot) return false
     if ((!bagStashOverlayWindow || bagStashOverlayWindow.isDestroyed()) && !snapshot.visible) {
       return true

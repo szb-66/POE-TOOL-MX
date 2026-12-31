@@ -1,6 +1,7 @@
 /** 背包模块薄 IPC 绑定层：将全部状态与流程编排委派给 BagRuntimeController。 */
 
 import { app, ipcMain, nativeImage, screen } from 'electron'
+import { bagClick } from '../telemetry/stallMonitor.js'
 import { BagRuntimeController } from '../bag/sessionController.js'
 
 const controller = new BagRuntimeController({ app, nativeImage, screen })
@@ -22,7 +23,16 @@ export function registerBagHandlers(python, window, fileWatcher, shared = {}) {
 
   ipcMain.handle('start-bag-detection', async (_event, config) => controller.startDetection(python, config))
   ipcMain.handle('stop-bag-detection', async () => controller.stopDetection())
-  ipcMain.handle('start-bag-stash', async () => controller.startStashProcess(python, fileWatcher))
+  ipcMain.handle('start-bag-stash', async (event, timing) => {
+    const mark = bagClick(event.sender, timing)
+    let result
+    try {
+      result = await controller.startStashProcess(python, fileWatcher, mark)
+      return result
+    } finally {
+      if (!result?.success) mark?.('cancel')
+    }
+  })
 
   ipcMain.handle('batch-crafting-scan-inventory', async (event, config = {}) => {
     if (!controller.isMainWindowSender(event)) return { success: false, error: '仅主窗口可启动背包扫描' }
