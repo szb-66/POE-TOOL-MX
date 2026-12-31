@@ -4,18 +4,31 @@ import {
   getCnMapAffixEquivalentTerms
 } from './mapAffixCnAliases.js'
 
-const VARIABLE_NUMBER = /[+-]?\(?[+-]?\d+(?:\.\d+)?(?:\s*[—–-]\s*[+-]?\d+(?:\.\d+)?)?\)?/g
 const UNSIGNED_HASH_RE = /(?<![+-])#/g
+const SIGNED_PLACEHOLDER_RE = /[+-]?#/g
 
 function normalizeText(value) {
   return String(value ?? '').replace(/\s+/g, ' ').trim()
 }
 
-function shapeText(value) {
+function shapeSignedText(value) {
   return normalizeText(value)
-    .replace(/\(-([\d.]+)[—–-]-([\d.]+)\)/g, '-($1—$2)')
-    .replace(VARIABLE_NUMBER, '#')
-    .replace(/[+-]#/g, '#')
+    .replace(/([+-]?\d+(?:\.\d+)?)\([+-]?\d+(?:\.\d+)?\s*[—–-]\s*[+-]?\d+(?:\.\d+)?\)/g, '$1')
+    .replace(/\(-(\d+(?:\.\d+)?)\s*[—–-]\s*-(\d+(?:\.\d+)?)\)/g, '-#')
+    .replace(/\(\+(\d+(?:\.\d+)?)\s*[—–-]\s*\+(\d+(?:\.\d+)?)\)/g, '+#')
+    .replace(/\(?\d+(?:\.\d+)?(?:\s*[—–-]\s*\d+(?:\.\d+)?)?\)?/g, '#')
+}
+
+function isSignedShapeCompatible(querySigned, candidateSigned) {
+  if (querySigned === candidateSigned) return true
+  const queryTokens = querySigned.match(SIGNED_PLACEHOLDER_RE) || []
+  const candidateTokens = candidateSigned.match(SIGNED_PLACEHOLDER_RE) || []
+  if (queryTokens.length !== candidateTokens.length) return false
+  for (let i = 0; i < queryTokens.length; i += 1) {
+    const token = queryTokens[i]
+    if (token !== '#' && token !== candidateTokens[i]) return false
+  }
+  return true
 }
 
 function isTemplateOrNumberless(text) {
@@ -43,22 +56,29 @@ function expandUnsignedHashSigns(term) {
 
 function buildKindIndex(rows) {
   const byId = new Map()
-  const lookup = new Map()
+  const exactLookup = new Map()
+  const shapeBuckets = new Map()
 
   const registerExact = (text, id) => {
     const cleaned = normalizeText(text)
     if (!cleaned) return
-    const exactKey = `exact:${cleaned.toLocaleLowerCase('zh-CN')}`
-    if (!lookup.has(exactKey)) lookup.set(exactKey, id)
+    const exactKey = cleaned.toLocaleLowerCase('zh-CN')
+    if (!exactLookup.has(exactKey)) exactLookup.set(exactKey, id)
   }
 
   const registerShapeOnly = (text, id) => {
     const cleaned = normalizeText(text)
     if (!cleaned) return
-    const shaped = shapeText(cleaned)
-    if (shaped && shaped !== '#') {
-      const shapeKey = `shape:${shaped.toLocaleLowerCase('zh-CN')}`
-      if (!lookup.has(shapeKey)) lookup.set(shapeKey, id)
+    const signedShape = shapeSignedText(cleaned).toLocaleLowerCase('zh-CN')
+    const unsignedShape = signedShape.replace(/[+-]#/g, '#')
+    if (!unsignedShape || unsignedShape === '#') return
+    let bucket = shapeBuckets.get(unsignedShape)
+    if (!bucket) {
+      bucket = []
+      shapeBuckets.set(unsignedShape, bucket)
+    }
+    if (!bucket.some(entry => entry.id === id && entry.signedShape === signedShape)) {
+      bucket.push({ id, signedShape })
     }
   }
 
@@ -92,7 +112,20 @@ function buildKindIndex(rows) {
     }
   }
 
-  return { byId, lookup }
+  return { byId, exactLookup, shapeBuckets }
+}
+
+function lookupInIndex(index, text) {
+  const cleaned = normalizeText(text)
+  if (!cleaned) return ''
+  const exactHit = index.exactLookup.get(cleaned.toLocaleLowerCase('zh-CN'))
+  if (exactHit) return exactHit
+  const querySigned = shapeSignedText(cleaned).toLocaleLowerCase('zh-CN')
+  const unsignedKey = querySigned.replace(/[+-]#/g, '#')
+  const bucket = index.shapeBuckets.get(unsignedKey)
+  if (!bucket) return ''
+  const matched = bucket.find(entry => isSignedShapeCompatible(querySigned, entry.signedShape))
+  return matched ? matched.id : ''
 }
 
 const INDEX_CACHE = Object.create(null)
@@ -112,19 +145,24 @@ export function findCanonicalMapAffixId(term, targetKind = 'atlas', localizedCat
   if (!cleaned) return ''
   // Concrete fixed-number terms (e.g. "Monsters fire 2 additional Projectiles") must NOT be widened to "#".
   if (!isTemplateOrNumberless(cleaned)) return ''
-  const exactHit = index.lookup.get(`exact:${cleaned.toLocaleLowerCase('zh-CN')}`)
-  if (exactHit) return exactHit
-  const shapeHit = index.lookup.get(`shape:${shapeText(cleaned).toLocaleLowerCase('zh-CN')}`)
-  if (shapeHit) return shapeHit
+  const directHit = lookupInIndex(index, cleaned)
+  if (directHit) return directHit
 
   if (localizedCatalog && localizedCatalog.size > 0) {
     const lower = cleaned.toLocaleLowerCase('zh-CN')
-    const shaped = shapeText(cleaned).toLocaleLowerCase('zh-CN')
+    const querySigned = shapeSignedText(cleaned).toLocaleLowerCase('zh-CN')
+    const unsignedKey = querySigned.replace(/[+-]#/g, '#')
     for (const [enText, meta] of localizedCatalog.entries()) {
       const candidates = [meta?.displayText, ...(meta?.aliases || [])].filter(Boolean)
-      if (candidates.some(text => normalizeText(text).toLocaleLowerCase('zh-CN') === lower || shapeText(text).toLocaleLowerCase('zh-CN') === shaped)) {
-        const hit = index.lookup.get(`exact:${normalizeText(enText).toLocaleLowerCase('zh-CN')}`)
-          || index.lookup.get(`shape:${shapeText(enText).toLocaleLowerCase('zh-CN')}`)
+      const matchedCandidate = candidates.some((text) => {
+        const candidateLower = normalizeText(text).toLocaleLowerCase('zh-CN')
+        if (candidateLower === lower) return true
+        const candidateSigned = shapeSignedText(text).toLocaleLowerCase('zh-CN')
+        if (candidateSigned.replace(/[+-]#/g, '#') !== unsignedKey) return false
+        return isSignedShapeCompatible(querySigned, candidateSigned)
+      })
+      if (matchedCandidate) {
+        const hit = lookupInIndex(index, enText)
         if (hit) return hit
       }
     }

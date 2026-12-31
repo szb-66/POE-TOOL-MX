@@ -277,3 +277,160 @@ test('全量 atlas / heist 带符号词缀的无符号中文模板均能解析 c
   assert.equal(cnTemplateResult.overall.passProbability, enResult.overall.passProbability)
   assert.equal(cnTemplateResult.overall.passProbability < 1, true)
 })
+
+test('P1 回归：真实词典词条的显式反符号模板绝不折叠到反符号词缀（JS / localizedCatalog / Python / mapFeasibility 全链路）', () => {
+  // 1) 同符号显式模板正常解析，反符号显式模板全部拒绝（含混合占位符与无符号位强加正号）
+  assert.equal(findCanonicalMapAffixId('Players have -#% to all maximum Resistances', 'atlas'), 'atlas:63e2abf18a0ad3ae')
+  assert.equal(findCanonicalMapAffixId('玩家的所有抗性上限为 -#%', 'atlas'), 'atlas:63e2abf18a0ad3ae')
+  assert.equal(findCanonicalMapAffixId('+#% Monster Chaos Resistance', 'atlas'), 'atlas:fea0a5ddc2f8a26d')
+  assert.equal(findCanonicalMapAffixId('+#% 怪物的混沌抗性', 'atlas'), 'atlas:fea0a5ddc2f8a26d')
+  assert.equal(findCanonicalMapAffixId('每 25% 警报等级使玩家的抗性上限 -#%', 'heist'), 'heist:6871fac7bd2cac12')
+  assert.equal(findCanonicalMapAffixId('每 #% 警报等级使玩家的抗性上限 -#%', 'heist'), 'heist:6871fac7bd2cac12')
+
+  const localizedCatalog = new Map([
+    [
+      'Players have -#% to all maximum Resistances',
+      {
+        displayText: '玩家的所有抗性上限为 #%',
+        aliases: ['玩家 #% 全部最大抗性', '玩家 -10% 全部最大抗性']
+      }
+    ],
+    [
+      '+#% Monster Chaos Resistance',
+      {
+        displayText: '#% 怪物的混沌抗性',
+        aliases: ['+25% 怪物的混沌抗性']
+      }
+    ]
+  ])
+
+  // localizedCatalog 无符号繁体正常命中，但显式反符号必须被拒绝
+  assert.equal(findCanonicalMapAffixId('玩家 #% 全部最大抗性', 'atlas', localizedCatalog), 'atlas:63e2abf18a0ad3ae')
+  assert.equal(findCanonicalMapAffixId('玩家 -#% 全部最大抗性', 'atlas', localizedCatalog), 'atlas:63e2abf18a0ad3ae')
+
+  const oppositeAtlasTerms = [
+    'Players have +#% to all maximum Resistances',
+    '玩家的所有抗性上限为 +#%',
+    '玩家 +#% 全部最大抗性',
+    '-#% Monster Chaos Resistance',
+    '-#% 怪物的混沌抗性'
+  ]
+  for (const term of oppositeAtlasTerms) {
+    assert.equal(findCanonicalMapAffixId(term, 'atlas'), '', `atlas 直接索引不得命中反符号: ${term}`)
+    assert.equal(findCanonicalMapAffixId(term, 'atlas', localizedCatalog), '', `atlas localizedCatalog 不得命中反符号: ${term}`)
+    assert.deepEqual(expandMapAffixTermForMatching(term, 'atlas'), [term], `反符号显式模板不得展开: ${term}`)
+  }
+
+  const oppositeHeistTerms = [
+    '每 25% 警报等级使玩家的抗性上限 +#%',
+    '每 #% 警报等级使玩家的抗性上限 +#%',
+    '每 +25% 警报等级使玩家的抗性上限 -#%',
+    '+#% maximum Player Resistances per #% Alert Level'
+  ]
+  for (const term of oppositeHeistTerms) {
+    assert.equal(findCanonicalMapAffixId(term, 'heist'), '', `heist 不得命中反符号: ${term}`)
+  }
+
+  // 2) JS matchMapRequirements：含 -10% 抗性上限与 +25% 怪物混沌抗性的地图，不被显式反符号黑名单误拦截
+  const atlasItem = {
+    category: '异界地图',
+    explicitMods: [
+      'Players have -10% to all maximum Resistances',
+      '+25% Monster Chaos Resistance'
+    ],
+    modTextAliases: {
+      'Players have -10% to all maximum Resistances': ['玩家的所有抗性上限为 -10%', '玩家 -10% 全部最大抗性'],
+      '+25% Monster Chaos Resistance': ['+25% 怪物的混沌抗性']
+    }
+  }
+  for (const term of oppositeAtlasTerms) {
+    const res = matchMapRequirements(atlasItem, {
+      targetKind: 'atlas',
+      match: { listPriority: 'blacklist', blacklist: [term], whitelist: [] }
+    })
+    assert.equal(res.isMatch, true, `JS matchMapRequirements 不得被反符号黑名单误拦: ${term}`)
+  }
+
+  const heistItem = {
+    category: '契约',
+    explicitMods: ['-4% maximum Player Resistances per 25% Alert Level'],
+    modTextAliases: {
+      '-4% maximum Player Resistances per 25% Alert Level': ['每 25% 警报等级使玩家的抗性上限 -4%']
+    }
+  }
+  for (const term of oppositeHeistTerms) {
+    const res = matchMapRequirements(heistItem, {
+      targetKind: 'heist',
+      match: { listPriority: 'blacklist', blacklist: [term], whitelist: [] }
+    })
+    assert.equal(res.isMatch, true, `JS heist matchMapRequirements 不得被反符号黑名单误拦: ${term}`)
+  }
+
+  // 3) Python map_rolling_template.py（含 buildMapRollingRuntimeConfig 下发的 termExpansions）不得误拦截
+  const runtimeCfg = buildMapRollingRuntimeConfig({
+    serverId: 'international',
+    globalShortcuts: { end: 'F4' },
+    mapConfig: {
+      targetKind: 'atlas',
+      match: {
+        listPriority: 'blacklist',
+        blacklist: oppositeAtlasTerms,
+        whitelist: []
+      }
+    }
+  })
+  const pyHelpers = extractPythonBlock(mapTemplateSource, 'def map_term_matches(', 'def check_map_requirements(')
+  const pyRes = runPythonJson(`
+import json
+${pyHelpers}
+map_config = json.loads(${JSON.stringify(JSON.stringify(runtimeCfg.mapConfig))})
+item = json.loads(${JSON.stringify(JSON.stringify(atlasItem))})
+print(json.dumps({
+  'passed': check_map_mods(item),
+  'bl': has_map_blacklist_match(item),
+  'stats': count_affix_stats(item)[0]
+}, ensure_ascii=False))
+`)
+  assert.deepEqual(pyRes, { passed: true, bl: false, stats: {} })
+
+  // 4) 前端 mapFeasibility.js：显式反符号黑名单不得错误拉低通过概率
+  for (const term of ['Players have +#% to all maximum Resistances', '玩家的所有抗性上限为 +#%', '-#% Monster Chaos Resistance', '-#% 怪物的混沌抗性']) {
+    const feas = analyzeMapStatDistributions({
+      kind: 'atlas',
+      serverId: 'international',
+      catalog: intlFeasibilityCatalog,
+      referenceTier: 'top',
+      profile: { match: { blacklist: [term] } }
+    })
+    assert.equal(feas.overall.passProbability, 1, `mapFeasibility 不得被反符号黑名单拉低概率: ${term}`)
+  }
+
+  // 5) 全库 23 条真实带符号词缀（atlas + heist）：逐条将 [+-]# 取反后均 0 泄露
+  const flipSign = value => value.replace(/([+-])#/g, (_, sign) => (sign === '+' ? '-#' : '+#'))
+  let checkedSignedRows = 0
+  for (const kind of ['atlas', 'heist']) {
+    for (const row of crossServerMapAffixData[kind]) {
+      const samples = [...new Set([row.en, row.enPattern, row.cnExample, row.cnUberExample, ...(row.cnVariants || [])].filter(Boolean))]
+      let hasSigned = false
+      for (const sample of samples) {
+        const concrete = sample.replace(/\((-?\d+(?:\.\d+)?)\s*[—–-]\s*(-?\d+(?:\.\d+)?)\)/g, '$1')
+        const signedTpl = concrete
+          .replace(/\(-(\d+(?:\.\d+)?)\s*[—–-]\s*-(\d+(?:\.\d+)?)\)/g, '-#')
+          .replace(/\(\+(\d+(?:\.\d+)?)\s*[—–-]\s*\+(\d+(?:\.\d+)?)\)/g, '+#')
+          .replace(/\(?\d+(?:\.\d+)?(?:\s*[—–-]\s*\d+(?:\.\d+)?)?\)?/g, '#')
+        if (!/[+-]#/.test(signedTpl)) continue
+        hasSigned = true
+        const flipped = flipSign(signedTpl)
+        assert.equal(findCanonicalMapAffixId(flipped, kind), '', `${kind} ${row.id} 取反不得命中: ${flipped}`)
+        const flippedExpanded = expandMapAffixTermForMatching(flipped, kind)
+        assert.equal(
+          flippedExpanded.some(candidate => matchMapTerm(concrete, candidate)),
+          false,
+          `${kind} ${row.id} 取反展开不得匹配 ${concrete}`
+        )
+      }
+      if (hasSigned) checkedSignedRows += 1
+    }
+  }
+  assert.equal(checkedSignedRows, 23)
+})
