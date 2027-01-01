@@ -7,7 +7,10 @@ import {
   DEFAULT_CHECK_INTERVAL_MS,
   DEFAULT_CHECK_JITTER_MS,
   DEFAULT_RESUME_COOLDOWN_MS,
-  UPDATE_CHECK_NO_CACHE_HEADERS
+  UPDATE_CHECK_NO_CACHE_HEADERS,
+  classifyUpdateErrorCode,
+  isFallbackEligibleUpdateError,
+  sanitizeUpdateError
 } from '../electron/modules/update/service.js'
 import { serverChannelFailure } from '../electron/modules/app/serverIpcPolicy.js'
 
@@ -428,4 +431,165 @@ test('生命周期接线、门禁与渲染层轻量提示契约完备', () => {
       assert.equal(serverChannelFailure(context, channel, false, []), null)
     }
   }
+})
+
+test('Item 812：update-check 遇到 net::ERR_CONNECTION_CLOSED / HTTP 5xx 时自动回退备用更新源并保留首选配置', async () => {
+  const cnbUrl = 'https://cnb.cool/Auto-Tool-MX/POE-TOOL-MX/-/releases/latest/download'
+  const githubUrl = 'https://github.com/szb-66/POE-TOOL-MX/releases/latest/download'
+
+  // 1) 主源 CNB 连接中断 -> 自动回退 GitHub 源并检出新版本，且不闪现 error 状态
+  const updater = new FakeUpdater()
+  const downloadedUrls = []
+  let activeUrl = ''
+  updater.setFeedURL = (options) => {
+    activeUrl = options.url
+    updater.feedURLs.push(options)
+  }
+  updater.checkImplementation = async () => {
+    if (activeUrl === cnbUrl) {
+      const err = new Error('net::ERR_CONNECTION_CLOSED')
+      updater.emit('error', err)
+      throw err
+    }
+    updater.emit('update-available', { version: '2.13.4', releaseNotes: '修复更新回退' })
+  }
+  updater.downloadImplementation = async () => {
+    downloadedUrls.push(activeUrl)
+    updater.emit('update-downloaded', { version: '2.13.4' })
+  }
+
+  const service = new ApplicationUpdateService({
+    updater,
+    scheduler: createFakeScheduler(),
+    currentVersion: '2.13.3',
+    isPackaged: true,
+    cleanup: async () => {}
+  })
+  const observedStatuses = []
+  service.on('state-changed', snapshot => observedStatuses.push(snapshot.status))
+  service.configure({ mode: 'manual', source: 'cnb', channel: 'stable' })
+
+  const res = await service.check({ automatic: false, trigger: 'manual' })
+  assert.equal(res.success, true)
+  assert.equal(res.fallbackSource, 'github')
+  assert.equal(updater.checkCalls, 2)
+  assert.equal(service.snapshot().status, 'available')
+  assert.equal(service.snapshot().availableVersion, '2.13.4')
+  assert.equal(service.snapshot().source, 'cnb')
+  assert.equal(service.snapshot().error, '')
+  assert.equal(observedStatuses.includes('error'), false)
+
+  // 后续下载直接复用已命中的备用源 GitHub，无源不一致竞态
+  const dl = await service.download()
+  assert.equal(dl.success, true)
+  assert.deepEqual(downloadedUrls, [githubUrl])
+  service.dispose()
+
+  // 2) 主源 GitHub HTTP 502 -> 自动回退 CNB 源成功
+  const updater2 = new FakeUpdater()
+  let activeUrl2 = ''
+  updater2.setFeedURL = (options) => {
+    activeUrl2 = options.url
+    updater2.feedURLs.push(options)
+  }
+  updater2.checkImplementation = async () => {
+    if (activeUrl2 === githubUrl) {
+      const err = Object.assign(new Error('HttpError: 502 Bad Gateway'), { statusCode: 502 })
+      updater2.emit('error', err)
+      throw err
+    }
+    updater2.emit('update-not-available', { version: '2.13.4' })
+  }
+  const service2 = new ApplicationUpdateService({
+    updater: updater2,
+    scheduler: createFakeScheduler(),
+    currentVersion: '2.13.4',
+    isPackaged: true,
+    cleanup: async () => {}
+  })
+  service2.configure({ mode: 'manual', source: 'github', channel: 'stable' })
+  const res2 = await service2.check({ automatic: true, trigger: 'startup' })
+  assert.equal(res2.success, true)
+  assert.equal(res2.fallbackSource, 'cnb')
+  assert.equal(updater2.checkCalls, 2)
+  assert.equal(service2.snapshot().status, 'not-available')
+  assert.equal(service2.snapshot().source, 'github')
+  service2.dispose()
+})
+
+test('Item 812：双源均失败时恢复主源配置、输出标准错误码与友好中文提示；本机断网/解析异常不无效回退', async () => {
+  const cnbUrl = 'https://cnb.cool/Auto-Tool-MX/POE-TOOL-MX/-/releases/latest/download'
+  const githubUrl = 'https://github.com/szb-66/POE-TOOL-MX/releases/latest/download'
+
+  // 1) 主备双源均网络失败 -> 归类 NETWORK_ERROR、恢复主源 feed、UI 展示中文提示并保留诊断 token
+  const updater = new FakeUpdater()
+  let activeUrl = ''
+  updater.setFeedURL = (options) => {
+    activeUrl = options.url
+    updater.feedURLs.push(options)
+  }
+  updater.checkImplementation = async () => {
+    const err = activeUrl === cnbUrl
+      ? new Error('net::ERR_CONNECTION_CLOSED')
+      : new Error('net::ERR_TIMED_OUT')
+    updater.emit('error', err)
+    throw err
+  }
+  const service = new ApplicationUpdateService({
+    updater,
+    scheduler: createFakeScheduler(),
+    currentVersion: '2.13.3',
+    isPackaged: true,
+    cleanup: async () => {}
+  })
+  service.configure({ mode: 'manual', source: 'cnb', channel: 'stable' })
+
+  const manualRes = await service.check({ automatic: false, trigger: 'manual' })
+  assert.equal(manualRes.success, false)
+  assert.equal(manualRes.code, 'NETWORK_ERROR')
+  assert.equal(manualRes.errorCode, 'NETWORK_ERROR')
+  assert.equal(manualRes.fallbackAttempted, true)
+  assert.equal(updater.checkCalls, 2)
+  assert.equal(activeUrl, cnbUrl, '双源失败后应恢复首选源 feed')
+  assert.match(manualRes.error, /连接更新源中断.*切换下载源.*net::ERR_CONNECTION_CLOSED/)
+  assert.equal(service.snapshot().status, 'error')
+  assert.equal(service.snapshot().error, manualRes.error)
+
+  // 2) 本机断网 ERR_INTERNET_DISCONNECTED -> 不尝试备用源，保留 token 供遥测离线去噪
+  const offlineUpdater = new FakeUpdater()
+  offlineUpdater.checkImplementation = async () => {
+    const err = new Error('net::ERR_INTERNET_DISCONNECTED')
+    offlineUpdater.emit('error', err)
+    throw err
+  }
+  const offlineSvc = new ApplicationUpdateService({
+    updater: offlineUpdater,
+    scheduler: createFakeScheduler(),
+    currentVersion: '2.13.3',
+    isPackaged: true,
+    cleanup: async () => {}
+  })
+  offlineSvc.configure({ mode: 'manual', source: 'cnb', channel: 'stable' })
+  const offlineRes = await offlineSvc.check({ automatic: true, trigger: 'startup' })
+  assert.equal(offlineRes.success, false)
+  assert.equal(offlineRes.silent, true)
+  assert.equal(offlineRes.errorCode, 'NETWORK_ERROR')
+  assert.equal(offlineRes.fallbackAttempted, undefined)
+  assert.equal(offlineUpdater.checkCalls, 1)
+  assert.match(offlineRes.error, /网络连接已断开.*net::ERR_INTERNET_DISCONNECTED/)
+
+  // 3) 非网络/5xx 解析错误 -> 不触发回退，归类 UPDATE_CHECK_FAILED 且保留脱敏原消息
+  const parseErr = new Error('Cannot parse latest.yml: unexpected token')
+  assert.equal(isFallbackEligibleUpdateError(parseErr), false)
+  assert.equal(classifyUpdateErrorCode(parseErr, 'UPDATE_CHECK_FAILED'), 'UPDATE_CHECK_FAILED')
+  assert.equal(sanitizeUpdateError(parseErr), 'Cannot parse latest.yml: unexpected token')
+
+  // 4) HTTP 503 -> 归类 UPSTREAM_UNAVAILABLE 并给出中文提示
+  const upstreamErr = Object.assign(new Error('HttpError: 503 Service Unavailable'), { statusCode: 503 })
+  assert.equal(isFallbackEligibleUpdateError(upstreamErr), true)
+  assert.equal(classifyUpdateErrorCode(upstreamErr), 'UPSTREAM_UNAVAILABLE')
+  assert.match(sanitizeUpdateError(upstreamErr), /更新源服务暂时不可用.*HTTP 503/)
+
+  service.dispose()
+  offlineSvc.dispose()
 })

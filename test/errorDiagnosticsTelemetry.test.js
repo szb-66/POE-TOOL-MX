@@ -3134,3 +3134,110 @@ test('GGPK 容器校验细化子因在 runtime_error 脱敏与去重中无隐私
   }
   assert.equal(normalizedSet.size, subReasons.length, '每个 GGPK 校验细化子因都应聚合为独立 runtime_error 键')
 })
+
+test('Item 812：update-check 接入真实 ApplicationUpdateService 与 installIpcErrorDiagnostics 后精确归类 NETWORK_ERROR / UPSTREAM_UNAVAILABLE 且离线仍静默去噪', async () => {
+  const { EventEmitter } = await import('node:events')
+  const { ApplicationUpdateService } = await import('../electron/modules/update/service.js')
+
+  const handlers = new Map()
+  const fakeIpcMain = {
+    handle(channel, fn) {
+      handlers.set(channel, fn)
+    }
+  }
+  const captured = []
+  const fakeReporter = {
+    async recordRuntimeError(payload) {
+      captured.push(payload)
+      return { queued: true }
+    }
+  }
+  installIpcErrorDiagnostics(fakeIpcMain, () => fakeReporter)
+
+  class FakeUpdater extends EventEmitter {
+    constructor() {
+      super()
+      this.currentUrl = ''
+      this.checkImpl = async () => {}
+    }
+    setFeedURL(options) { this.currentUrl = options.url }
+    checkForUpdates() { return this.checkImpl(this.currentUrl) }
+    downloadUpdate() { return Promise.resolve() }
+    quitAndInstall() {}
+  }
+
+  const updater = new FakeUpdater()
+  const noopScheduler = {
+    setTimeout: () => ({ unref() {} }),
+    clearTimeout() {},
+    setInterval() {},
+    clearInterval() {}
+  }
+  const service = new ApplicationUpdateService({
+    updater,
+    scheduler: noopScheduler,
+    currentVersion: '2.13.3',
+    isPackaged: true,
+    cleanup: async () => {}
+  })
+  service.configure({ mode: 'manual', source: 'cnb', channel: 'stable' })
+
+  fakeIpcMain.handle('update-check', (_event, input = {}) => {
+    const trigger = input?.trigger === 'startup' ? 'startup' : 'manual'
+    return service.check({ automatic: trigger === 'startup', trigger })
+  })
+
+  // 1) 主源 ERR_CONNECTION_CLOSED 但备用源成功 -> 0 上报
+  updater.checkImpl = async (url) => {
+    if (url.includes('cnb.cool')) {
+      const err = new Error('net::ERR_CONNECTION_CLOSED')
+      updater.emit('error', err)
+      throw err
+    }
+    updater.emit('update-not-available', { version: '2.13.3' })
+  }
+  const recovered = await handlers.get('update-check')({}, { trigger: 'startup' })
+  assert.equal(recovered.success, true)
+  assert.equal(captured.length, 0)
+
+  // 2) 双源均 ERR_CONNECTION_CLOSED -> 上报 NETWORK_ERROR（绝不再归为 IPC_FAILED）
+  updater.checkImpl = async () => {
+    const err = new Error('net::ERR_CONNECTION_CLOSED')
+    updater.emit('error', err)
+    throw err
+  }
+  const failedNet = await handlers.get('update-check')({}, { trigger: 'startup' })
+  assert.equal(failedNet.success, false)
+  assert.equal(failedNet.errorCode, 'NETWORK_ERROR')
+  assert.equal(captured.length, 1)
+  assert.equal(captured[0].moduleKey, 'ipc_main')
+  assert.equal(captured[0].stage, 'ipc:update-check')
+  assert.equal(captured[0].errorCode, 'NETWORK_ERROR')
+  assert.match(captured[0].message, /net::ERR_CONNECTION_CLOSED/)
+
+  // 3) 双源均 HTTP 502 -> 上报 UPSTREAM_UNAVAILABLE（非 IPC_FAILED）
+  updater.checkImpl = async () => {
+    const err = Object.assign(new Error('HttpError: 502 Bad Gateway'), { statusCode: 502 })
+    updater.emit('error', err)
+    throw err
+  }
+  const failed502 = await handlers.get('update-check')({}, { trigger: 'manual' })
+  assert.equal(failed502.success, false)
+  assert.equal(failed502.errorCode, 'UPSTREAM_UNAVAILABLE')
+  assert.equal(captured.length, 2)
+  assert.equal(captured[1].errorCode, 'UPSTREAM_UNAVAILABLE')
+  assert.match(captured[1].message, /HTTP 502/)
+
+  // 4) 本机断网 ERR_INTERNET_DISCONNECTED -> 仍被离线去噪过滤（0 新增上报）
+  updater.checkImpl = async () => {
+    const err = new Error('net::ERR_INTERNET_DISCONNECTED')
+    updater.emit('error', err)
+    throw err
+  }
+  const offline = await handlers.get('update-check')({}, { trigger: 'startup' })
+  assert.equal(offline.success, false)
+  assert.equal(offline.errorCode, 'NETWORK_ERROR')
+  assert.equal(captured.length, 2)
+
+  service.dispose()
+})

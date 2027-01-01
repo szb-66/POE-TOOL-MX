@@ -568,3 +568,43 @@ test('界面接线与简洁护栏：通道切换同步主进程且 Beta 标识�
   assert.match(titleBar, /beta-badge/)
   assert.match(titleBar, /update-entry-beta/)
 })
+
+test('Beta 通道主源连接中断时自动回退备用更新源并无竞态下载', async () => {
+  const cnbStableUrl = 'https://cnb.cool/Auto-Tool-MX/POE-TOOL-MX/-/releases/latest/download'
+  const cnbBetaUrl = 'https://cnb.cool/Auto-Tool-MX/POE-TOOL-MX/-/releases/download/beta'
+  const ghStableUrl = 'https://github.com/szb-66/POE-TOOL-MX/releases/latest/download'
+  const ghBetaUrl = 'https://github.com/szb-66/POE-TOOL-MX/releases/download/beta'
+
+  const updater = new RealisticDualChannelUpdater({
+    [`${cnbStableUrl}|latest`]: new Error('net::ERR_CONNECTION_CLOSED'),
+    [`${cnbBetaUrl}|beta`]: new Error('net::ERR_CONNECTION_CLOSED'),
+    [`${ghStableUrl}|latest`]: { available: false, info: { version: '2.13.3' } },
+    [`${ghBetaUrl}|beta`]: { available: true, info: { version: '2.13.5-beta.1', releaseNotes: 'Beta 备用源' } }
+  })
+
+  const service = new ApplicationUpdateService({
+    updater,
+    scheduler: createNoopScheduler(),
+    currentVersion: '2.13.4',
+    isPackaged: true,
+    cleanup: async () => {}
+  })
+  service.configure({ mode: 'manual', source: 'cnb', channel: 'beta' })
+
+  const checked = await service.check()
+  assert.equal(checked.success, true)
+  assert.equal(checked.fallbackSource, 'github')
+  assert.equal(checked.state.status, 'available')
+  assert.equal(checked.state.availableVersion, '2.13.5-beta.1')
+  assert.equal(checked.state.source, 'cnb')
+
+  await service.download()
+  assert.deepEqual(updater.downloadedTargets, [{
+    url: ghBetaUrl,
+    channel: 'beta',
+    version: '2.13.5-beta.1',
+    allowDowngrade: false,
+    autoDownload: false
+  }])
+  service.dispose()
+})

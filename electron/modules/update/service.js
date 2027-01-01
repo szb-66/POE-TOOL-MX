@@ -1,6 +1,7 @@
 import { EventEmitter } from 'node:events'
 import { runStrictCleanup } from '../lifecycle/strictCleanup.js'
 import { compareSemver, isPrereleaseVersion, parseSemver } from '../../../shared/semver.js'
+import { isLocalOfflineNetworkError } from '../../../shared/runtimeErrorNoise.js'
 
 export const UPDATE_MODE_MANUAL = 'manual'
 export const UPDATE_MODE_AUTOMATIC = 'automatic'
@@ -52,6 +53,12 @@ function normalizedMode(mode) {
 
 function normalizedSource(source) {
   return source === UPDATE_SOURCE_GITHUB ? UPDATE_SOURCE_GITHUB : UPDATE_SOURCE_CNB
+}
+
+export function alternateUpdateSource(source) {
+  return normalizedSource(source) === UPDATE_SOURCE_GITHUB
+    ? UPDATE_SOURCE_CNB
+    : UPDATE_SOURCE_GITHUB
 }
 
 export function defaultUpdateChannelForVersion(version) {
@@ -113,15 +120,213 @@ export function normalizeReleaseNotes(notes) {
   return typeof notes === 'string' ? notes.trim() : ''
 }
 
-export function sanitizeUpdateError(error) {
-  let message = String(error?.message || error || '更新操作失败')
-  message = message
+const UPDATE_NET_ERROR_TOKEN_RE = /\bnet::ERR_[A-Z0-9_]+\b/i
+const UPDATE_HTTP_5XX_RE = /\b(?:HttpError|HTTP)\s*[: ]\s*(5\d{2})\b/i
+const UPDATE_ERROR_CODE_RE = /^[A-Z0-9_.-]{1,64}$/
+const UPDATE_DNS_CODES = new Set(['ENOTFOUND', 'EAI_AGAIN', 'EAI_FAIL', 'EAI_NODATA', 'EAI_NONAME'])
+const UPDATE_TIMEOUT_CODES = new Set([
+  'ETIMEDOUT',
+  'UND_ERR_CONNECT_TIMEOUT',
+  'UND_ERR_HEADERS_TIMEOUT',
+  'UND_ERR_BODY_TIMEOUT',
+  'ERR_SOCKET_TIMEOUT'
+])
+const UPDATE_PROXY_OR_REFUSED_CODES = new Set(['ECONNREFUSED', 'UND_ERR_PROXY_RESPONSE'])
+const UPDATE_INTERRUPTED_CODES = new Set([
+  'ECONNRESET',
+  'ECONNABORTED',
+  'EPIPE',
+  'ESHUTDOWN',
+  'ENOTCONN',
+  'ERR_SOCKET_CLOSED',
+  'ERR_STREAM_PREMATURE_CLOSE',
+  'UND_ERR_SOCKET',
+  'UND_ERR_CLOSED',
+  'UND_ERR_DESTROYED',
+  'UND_ERR_ABORTED',
+  'ERR_HTTP2_SESSION_ERROR',
+  'ERR_HTTP2_STREAM_ERROR'
+])
+const UPDATE_UNREACHABLE_CODES = new Set(['ENETUNREACH', 'EHOSTUNREACH', 'ENETDOWN', 'EHOSTDOWN'])
+const UPDATE_TLS_CODES = new Set([
+  'EPROTO',
+  'ERR_TLS_CERT_ALTNAME_INVALID',
+  'ERR_TLS_HANDSHAKE_TIMEOUT',
+  'DEPTH_ZERO_SELF_SIGNED_CERT',
+  'SELF_SIGNED_CERT_IN_CHAIN',
+  'UNABLE_TO_VERIFY_LEAF_SIGNATURE',
+  'UNABLE_TO_GET_ISSUER_CERT',
+  'UNABLE_TO_GET_ISSUER_CERT_LOCALLY',
+  'CERT_HAS_EXPIRED',
+  'CERT_NOT_YET_VALID'
+])
+
+function collectUpdateErrorNodes(error) {
+  const nodes = []
+  const visited = new Set()
+  const walk = (item, depth) => {
+    if (!item || typeof item !== 'object' || visited.has(item) || depth > 4) return
+    visited.add(item)
+    nodes.push(item)
+    if (item.cause && typeof item.cause === 'object') walk(item.cause, depth + 1)
+  }
+  walk(error, 0)
+  return nodes
+}
+
+function redactUpdateErrorText(raw) {
+  return String(raw || '更新操作失败')
     .replace(/https?:\/\/[^\s?#]+(?:\?[^\s#]*)?/gi, '[update-source]')
     .replace(/(?:[A-Za-z]:\\|\\\\)[^\r\n"']+/g, '[local-path]')
     .replace(/\b(token|authorization|bearer|password)=?\s*[^\s,;]+/gi, '$1=[redacted]')
     .replace(/\s+/g, ' ')
     .trim()
-  return message.slice(0, 240) || '更新操作失败'
+}
+
+function inspectUpdateTransportError(error) {
+  const nodes = collectUpdateErrorNodes(error)
+  const codes = nodes
+    .map(node => (typeof node.code === 'string' ? node.code.trim() : ''))
+    .filter(Boolean)
+  const names = nodes
+    .map(node => (typeof node.name === 'string' ? node.name.trim() : ''))
+    .filter(Boolean)
+  const messages = nodes
+    .map(node => (typeof node.message === 'string' ? node.message.trim() : ''))
+    .filter(Boolean)
+  if (!messages.length && typeof error === 'string' && error.trim()) {
+    messages.push(error.trim())
+  }
+  const combined = [...codes, ...names, ...messages].join(' | ')
+
+  for (const node of nodes) {
+    const status = Number(node.statusCode ?? node.status)
+    if (Number.isInteger(status) && status >= 500 && status < 600) {
+      return { errorCode: 'UPSTREAM_UNAVAILABLE', kind: 'upstream', token: `HTTP ${status}` }
+    }
+  }
+  const http5xx = combined.match(UPDATE_HTTP_5XX_RE)
+  if (http5xx) {
+    return { errorCode: 'UPSTREAM_UNAVAILABLE', kind: 'upstream', token: `HTTP ${http5xx[1]}` }
+  }
+
+  const netMatch = combined.match(UPDATE_NET_ERROR_TOKEN_RE)
+  if (netMatch) {
+    const token = netMatch[0]
+    if (/ERR_INTERNET_DISCONNECTED|ERR_NETWORK_CHANGED|ERR_NETWORK_IO_SUSPENDED/i.test(token)) {
+      return { errorCode: 'NETWORK_ERROR', kind: 'offline', token }
+    }
+    if (/ERR_(?:CONNECTION_)?TIMED_OUT/i.test(token)) {
+      return { errorCode: 'NETWORK_ERROR', kind: 'timeout', token }
+    }
+    if (/ERR_NAME_NOT_RESOLVED|ERR_DNS_/i.test(token)) {
+      return { errorCode: 'NETWORK_ERROR', kind: 'dns', token }
+    }
+    if (/ERR_SSL_|ERR_CERT_/i.test(token)) {
+      return { errorCode: 'NETWORK_ERROR', kind: 'tls', token }
+    }
+    if (/ERR_PROXY_|ERR_MANDATORY_PROXY_|ERR_TUNNEL_|ERR_SOCKS_|ERR_CONNECTION_REFUSED/i.test(token)) {
+      return { errorCode: 'NETWORK_ERROR', kind: 'proxy', token }
+    }
+    if (/ERR_CONNECTION_CLOSED|ERR_CONNECTION_RESET|ERR_CONNECTION_ABORTED|ERR_EMPTY_RESPONSE|ERR_HTTP2_|ERR_INCOMPLETE_CHUNKED_ENCODING/i.test(token)) {
+      return { errorCode: 'NETWORK_ERROR', kind: 'interrupted', token }
+    }
+    return { errorCode: 'NETWORK_ERROR', kind: 'generic', token }
+  }
+
+  for (const code of codes) {
+    const upper = code.toUpperCase()
+    if (UPDATE_TIMEOUT_CODES.has(upper)) return { errorCode: 'NETWORK_ERROR', kind: 'timeout', token: upper }
+    if (UPDATE_DNS_CODES.has(upper) || upper.startsWith('ERR_DNS_')) return { errorCode: 'NETWORK_ERROR', kind: 'dns', token: upper }
+    if (UPDATE_TLS_CODES.has(upper) || upper.startsWith('ERR_TLS_') || upper.startsWith('ERR_SSL_')) return { errorCode: 'NETWORK_ERROR', kind: 'tls', token: upper }
+    if (UPDATE_PROXY_OR_REFUSED_CODES.has(upper)) return { errorCode: 'NETWORK_ERROR', kind: 'proxy', token: upper }
+    if (UPDATE_INTERRUPTED_CODES.has(upper) || upper.startsWith('ERR_HTTP2_') || upper.startsWith('ERR_SOCKET_')) return { errorCode: 'NETWORK_ERROR', kind: 'interrupted', token: upper }
+    if (UPDATE_UNREACHABLE_CODES.has(upper) || upper.startsWith('UND_ERR_')) return { errorCode: 'NETWORK_ERROR', kind: 'generic', token: upper }
+  }
+
+  for (const name of names) {
+    if (name === 'TimeoutError' || name === 'ConnectTimeoutError' || name === 'HeadersTimeoutError' || name === 'BodyTimeoutError') {
+      return { errorCode: 'NETWORK_ERROR', kind: 'timeout', token: name }
+    }
+    if (name === 'SocketError') {
+      return { errorCode: 'NETWORK_ERROR', kind: 'interrupted', token: name }
+    }
+  }
+
+  if (/before secure TLS connection|TLS connection|SSL routines|handshake failure/i.test(combined)) {
+    return { errorCode: 'NETWORK_ERROR', kind: 'tls', token: 'TLS handshake failed' }
+  }
+  if (/getaddrinfo|dns lookup/i.test(combined)) {
+    return { errorCode: 'NETWORK_ERROR', kind: 'dns', token: 'DNS lookup failed' }
+  }
+  if (/socket hang up|other side closed|connection reset|connection closed|premature close/i.test(combined)) {
+    return { errorCode: 'NETWORK_ERROR', kind: 'interrupted', token: 'connection interrupted' }
+  }
+  if (/tunneling socket|proxy connection/i.test(combined)) {
+    return { errorCode: 'NETWORK_ERROR', kind: 'proxy', token: 'proxy error' }
+  }
+  if (/timed?\s*out/i.test(combined)) {
+    return { errorCode: 'NETWORK_ERROR', kind: 'timeout', token: 'timeout' }
+  }
+  if (/fetch failed|failed to fetch|\bnetwork\s+(?:error|failed)\b/i.test(combined)) {
+    return { errorCode: 'NETWORK_ERROR', kind: 'generic', token: redactUpdateErrorText(messages[0] || 'network failed').slice(0, 60) }
+  }
+
+  return null
+}
+
+export function classifyUpdateErrorCode(error, fallback = 'UPDATE_CHECK_FAILED') {
+  const transport = inspectUpdateTransportError(error)
+  if (transport?.errorCode) return transport.errorCode
+  const rawCode = typeof error?.code === 'string' ? error.code.trim().toUpperCase() : ''
+  if (rawCode && UPDATE_ERROR_CODE_RE.test(rawCode)) return rawCode
+  return fallback
+}
+
+export function isFallbackEligibleUpdateError(error) {
+  if (!error || isLocalOfflineNetworkError(error)) return false
+  const transport = inspectUpdateTransportError(error)
+  if (!transport) return false
+  return transport.errorCode === 'UPSTREAM_UNAVAILABLE' ||
+    (transport.errorCode === 'NETWORK_ERROR' && transport.kind !== 'offline')
+}
+
+export function sanitizeUpdateError(error) {
+  const sanitized = redactUpdateErrorText(error?.message || error || '更新操作失败')
+  const transport = inspectUpdateTransportError(error)
+  if (transport && !/[\u4e00-\u9fff]/.test(sanitized)) {
+    const token = redactUpdateErrorText(transport.token).slice(0, 64)
+    const suffix = token ? `（${token}）` : ''
+    let formatted = ''
+    switch (transport.kind) {
+      case 'offline':
+        formatted = `网络连接已断开，请检查本机网络后重试${suffix}`
+        break
+      case 'upstream':
+        formatted = `更新源服务暂时不可用，请稍后重试或切换下载源${suffix}`
+        break
+      case 'timeout':
+        formatted = `连接更新源超时，请检查网络代理 / 加速器或切换下载源后重试${suffix}`
+        break
+      case 'dns':
+        formatted = `无法解析更新源域名，请检查网络设置或切换下载源后重试${suffix}`
+        break
+      case 'tls':
+        formatted = `更新源安全连接握手失败，请检查网络代理 / 加速器或切换下载源后重试${suffix}`
+        break
+      case 'proxy':
+        formatted = `连接更新源被拒绝或代理异常，请检查网络代理 / 加速器或切换下载源后重试${suffix}`
+        break
+      case 'interrupted':
+        formatted = `连接更新源中断，请检查网络代理 / 加速器或切换下载源后重试${suffix}`
+        break
+      default:
+        formatted = `连接更新源失败，请检查网络或切换下载源后重试${suffix}`
+        break
+    }
+    return formatted.slice(0, 240)
+  }
+  return sanitized.slice(0, 240) || '更新操作失败'
 }
 
 function updateInfo(info = {}, feedChannel = '') {
@@ -194,6 +399,8 @@ export class ApplicationUpdateService extends EventEmitter {
     this.activeDownloadAutomatic = false
     this.activeCheckContext = null
     this.activeProbe = null
+    this.suppressUpdaterErrorEvent = false
+    this.suppressedUpdaterError = null
     this.lastCheckedAt = 0
     this.installing = false
     this.downloadReady = false
@@ -318,6 +525,10 @@ export class ApplicationUpdateService extends EventEmitter {
       error: error => {
         if (this.activeProbe) {
           this.activeProbe.error = error
+          return
+        }
+        if (this.suppressUpdaterErrorEvent) {
+          this.suppressedUpdaterError = error
           return
         }
         const failedOperation = this.operation
@@ -547,8 +758,15 @@ export class ApplicationUpdateService extends EventEmitter {
     )
   }
 
-  async probeFeed(source, feedChannel) {
-    this.applyUpdaterFeed(source, feedChannel)
+  async probeFeed(source, feedChannel, { reuseFeed = false } = {}) {
+    if (reuseFeed) {
+      this.updater.allowDowngrade = false
+      this.updater.allowPrerelease = feedChannel === UPDATE_CHANNEL_BETA
+      this.updater.autoDownload = false
+      this.updater.autoInstallOnAppQuit = false
+    } else {
+      this.applyUpdaterFeed(source, feedChannel)
+    }
     const probe = {
       feedChannel,
       event: null,
@@ -570,8 +788,32 @@ export class ApplicationUpdateService extends EventEmitter {
     return probe
   }
 
-  async runBetaChannelCheck() {
-    const source = this.state.source
+  async runStableChannelCheck(source = this.state.source) {
+    const reuseFeed = this.feedConfigured
+      && this.activeFeedSource === source
+      && this.activeFeedChannel === UPDATE_CHANNEL_STABLE
+    if (reuseFeed) {
+      this.updater.allowDowngrade = false
+      this.updater.allowPrerelease = false
+      this.updater.autoDownload = false
+      this.updater.autoInstallOnAppQuit = false
+    } else {
+      this.applyUpdaterFeed(source, UPDATE_CHANNEL_STABLE)
+    }
+    this.suppressUpdaterErrorEvent = true
+    this.suppressedUpdaterError = null
+    try {
+      await this.updater.checkForUpdates()
+      if (this.suppressedUpdaterError) {
+        throw this.suppressedUpdaterError
+      }
+    } finally {
+      this.suppressUpdaterErrorEvent = false
+      this.suppressedUpdaterError = null
+    }
+  }
+
+  async runBetaChannelCheck(source = this.state.source) {
     const currentVersion = this.state.currentVersion
 
     // 先检查稳定版源（latest.yml），再检查测试版源（beta.yml）：
@@ -640,6 +882,14 @@ export class ApplicationUpdateService extends EventEmitter {
     this.patch({ status: 'not-available', ...EMPTY_UPDATE_INFO, progress: null, error: '' })
   }
 
+  async runCheckForSource(source) {
+    if (this.state.channel === UPDATE_CHANNEL_BETA) {
+      await this.runBetaChannelCheck(source)
+      return
+    }
+    await this.runStableChannelCheck(source)
+  }
+
   async check({ automatic = false, respectCooldown = false, trigger = automatic ? 'automatic' : 'manual' } = {}) {
     if (this.disposed) return { success: false, skipped: true, reason: 'disposed', state: this.snapshot() }
     if (!this.state.supported) {
@@ -683,34 +933,70 @@ export class ApplicationUpdateService extends EventEmitter {
 
     const runCheck = (async () => {
       let result
+      let fallbackSource = ''
+      let fallbackAttempted = false
       try {
-        if (this.state.channel === UPDATE_CHANNEL_BETA) {
-          await this.runBetaChannelCheck()
-        } else {
-          if (!this.feedConfigured || this.activeFeedSource !== this.state.source || this.activeFeedChannel !== UPDATE_CHANNEL_STABLE) {
-            this.applyUpdaterFeed(this.state.source, UPDATE_CHANNEL_STABLE)
+        const primarySource = this.state.source
+        try {
+          await this.runCheckForSource(primarySource)
+        } catch (primaryError) {
+          if (!this.disposed && isFallbackEligibleUpdateError(primaryError)) {
+            const candidateFallback = alternateUpdateSource(primarySource)
+            if (candidateFallback && candidateFallback !== primarySource) {
+              fallbackAttempted = true
+              try {
+                await this.runCheckForSource(candidateFallback)
+                fallbackSource = candidateFallback
+              } catch {
+                // 备用源同样失败时恢复首选源配置并保留主源原始错误，避免覆盖根因。
+                this.applyUpdaterFeed(primarySource, this.state.channel)
+                throw primaryError
+              }
+            } else {
+              throw primaryError
+            }
           } else {
-            this.updater.allowDowngrade = false
-            this.updater.allowPrerelease = false
-            this.updater.autoDownload = false
+            throw primaryError
           }
-          await this.updater.checkForUpdates()
         }
         this.lastCheckedAt = Number(this.now()) || this.lastCheckedAt
-        result = { success: true, state: this.snapshot() }
+        result = {
+          success: true,
+          ...(fallbackSource ? { fallbackSource } : {}),
+          state: this.snapshot()
+        }
       } catch (error) {
         this.lastCheckedAt = Number(this.now()) || this.lastCheckedAt
         this.operation = null
+        const errorCode = classifyUpdateErrorCode(error, 'UPDATE_CHECK_FAILED')
+        const safeError = sanitizeUpdateError(error)
         if (automatic) {
-          result = { success: false, silent: true, error: sanitizeUpdateError(error), state: this.snapshot() }
+          result = {
+            success: false,
+            silent: true,
+            code: errorCode,
+            errorCode,
+            error: safeError,
+            ...(fallbackAttempted ? { fallbackAttempted: true } : {}),
+            state: this.snapshot()
+          }
         } else {
-          result = { success: false, state: this.patch({ status: 'error', error: sanitizeUpdateError(error) }) }
+          result = {
+            success: false,
+            code: errorCode,
+            errorCode,
+            error: safeError,
+            ...(fallbackAttempted ? { fallbackAttempted: true } : {}),
+            state: this.patch({ status: 'error', error: safeError })
+          }
         }
       } finally {
         if (hadOwnHeaders) this.updater.requestHeaders = previousHeaders
         else delete this.updater.requestHeaders
         if (this.operation === 'check') this.operation = null
         this.activeProbe = null
+        this.suppressUpdaterErrorEvent = false
+        this.suppressedUpdaterError = null
         this.activeCheckContext = null
         this.inFlightCheckPromise = null
       }
@@ -744,7 +1030,15 @@ export class ApplicationUpdateService extends EventEmitter {
       } catch (error) {
         if (automatic) this.recordAutoDownloadFailure()
         this.operation = null
-        return { success: false, state: this.patch({ status: 'available', error: sanitizeUpdateError(error) }) }
+        const errorCode = classifyUpdateErrorCode(error, 'UPDATE_DOWNLOAD_FAILED')
+        const safeError = sanitizeUpdateError(error)
+        return {
+          success: false,
+          code: errorCode,
+          errorCode,
+          error: safeError,
+          state: this.patch({ status: 'available', error: safeError })
+        }
       } finally {
         if (this.operation === 'download') this.operation = null
         this.activeDownloadAutomatic = false
