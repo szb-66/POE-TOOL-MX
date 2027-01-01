@@ -3,6 +3,7 @@ import { ChaosRecipeError } from '../chaosRecipe/errors.js'
 import { ATLAS_MAP_CLASS_ALIASES, canonicalAtlasMapClass } from '../../../shared/mapItemClasses.js'
 import { isItemNoteLine, parseUnidentifiedTier } from '../../../shared/itemTextLanguage.js'
 import { createItemStructureResolver } from './itemStructure.js'
+import { OFFICIAL_DUPLICATE_CSD_STAT_GROUPS, normalizeStatTableBasename } from './duplicateCsdStats.js'
 import { sameGuaranteedChanceFamily, sameStatPluralFamily, sameStatPresenceFamily, signedVariantMultiplier, statNumber, statVariantApplies } from './statVariants.js'
 import {
   UNRESOLVED_MODIFIER_HEADER,
@@ -93,6 +94,7 @@ const NON_ITEM_STAT_TABLES = new Set([
   'active_skill_gem_stat_descriptions',
   'gem_stat_descriptions',
   'minion_skill_stat_descriptions',
+  'offering_skill_stat_descriptions',
   'advanced_mod_stat_descriptions'
 ])
 const isPrimaryItemStatEntry = entry => entry?.kind === 'stat' &&
@@ -616,6 +618,9 @@ export function createLocalizationDictionaryBuilder(entries = []) {
 
   const validated = []
   const displayed = []
+  const seenStatTables = new Set()
+  const seenStatGroupKeys = new Set()
+  let supplementedDuplicateCsdStats = false
   const clientStringTextEntries = []
   const uniqueNameEntries = []
   const supportGemEntries = []
@@ -816,6 +821,13 @@ export function createLocalizationDictionaryBuilder(entries = []) {
       }
     } else if (SUPPORT_GEM_STAT_TABLE_RE.test(entry.table)) {
       supportGemEntries.push(entry)
+    }
+    if (!isDat) {
+      const tableBasename = normalizeStatTableBasename(entry.table)
+      if (tableBasename) {
+        seenStatTables.add(tableBasename)
+        seenStatGroupKeys.add(`${tableBasename}\0${entry.id}`)
+      }
     }
 
     if (isDeprecated || isFixedValueEntry) return
@@ -2609,6 +2621,16 @@ export function createLocalizationDictionaryBuilder(entries = []) {
   let baseIterator = null
   let baseMatchersCursor = 0
 
+  const supplementMissingDuplicateCsdStats = () => {
+    if (supplementedDuplicateCsdStats) return
+    supplementedDuplicateCsdStats = true
+    if (!seenStatTables.size) return
+    for (const group of OFFICIAL_DUPLICATE_CSD_STAT_GROUPS) {
+      if (!seenStatTables.has(group.tableBasename) || seenStatGroupKeys.has(group.key)) continue
+      for (const entry of group.entries) processRawEntry(entry)
+    }
+  }
+
   const finalizeMetadata = () => {
     stripFixedValue = createFixedValueAnnotationStripper([...fixedValueAnnotationLabelSet])
     structure = createItemStructureResolver(clientStringTextEntries, {
@@ -2648,6 +2670,7 @@ export function createLocalizationDictionaryBuilder(entries = []) {
         processRawEntry(sourceEntries[rawCursor])
       }
       if (rawCursor >= sourceEntries.length) {
+        supplementMissingDuplicateCsdStats()
         phase = 1
       }
       return { done: false, phase: 'validate', processed: rawCursor, total: sourceEntries.length }
@@ -2713,6 +2736,7 @@ export function createLocalizationDictionaryBuilder(entries = []) {
       for (; rawCursor < sourceEntries.length; rawCursor += 1) {
         processRawEntry(sourceEntries[rawCursor])
       }
+      supplementMissingDuplicateCsdStats()
       phase = 1
     }
     if (phase === 1) {
