@@ -1409,7 +1409,7 @@ test('原生 LocalizationHelper.exe 在隔离合成 GGPK 夹具上完成 LibGGPK
   const client = new LocalizationHelperClient({ executable, timeoutMs: 120000 })
   const selfTest = await client.run('self-test', {})
   assert.equal(selfTest.passed, true)
-  assert.ok(selfTest.errorCases >= 27, `expected errorCases >= 27, got ${selfTest.errorCases}`)
+  assert.ok(selfTest.errorCases >= 30, `expected errorCases >= 30, got ${selfTest.errorCases}`)
   assert.ok(selfTest.ggpkCases >= 10, `expected ggpkCases >= 10, got ${selfTest.ggpkCases}`)
   assert.ok(selfTest.transaction.standaloneCases >= 14, `expected standaloneCases >= 14, got ${selfTest.transaction.standaloneCases}`)
 

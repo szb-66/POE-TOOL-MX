@@ -421,7 +421,8 @@ export function parseItemInfo(clipboardText) {
       /^(?:Quality|品质|品質)\s*[（(][^（）()]+[）)]\s*[:：]/u.test(body) ||
       /^(?:Weapon Range|武器范围|武器範圍|武器距离|武器距離|攻击距离|攻擊距離)\s*[:：]/i.test(body) ||
       /^(?:仅能使用|僅能使用|可通过限定通货调整|可透過限定通貨調整|无法被交易或修改属性|無法被交易或修改屬性)/.test(body) ||
-      /^(?:Right click (?:to|this)|Shift click to|Place (?:this|into)|Travel to this Map|Can only (?:be used|be modified|hold)|Modifiable (?:with limited currency|only with )|Cannot be traded or modified|You can only have|This item can be used)/.test(body)
+      /^(?:(?:此物品能夠透過|此物品能够透过|此物品能够通过|该物品可通过|該物品可透過).+的祝福改造|此物品可被卡西亞抹油|此物品可被卡西亚抹油|卡西娅修女可以为该物品涂膏|该物品可以被卡西娅涂膏|(?:此物品可以在商人那與|此物品可以在商人那与|这个物品能够在商贩处用).+(?:戒指合成|戒指融铸)[。.]?)$/.test(body) ||
+      /^(?:Right click (?:to|this)|Shift click to|Place (?:this|into)|Travel to this Map|Can only (?:be used|be modified|hold)|Modifiable (?:with limited currency|only with )|Cannot be traded or modified|You can only have|This item can be (?:used|anointed by Cassia|combined with a .+ at a Vendor\.|transformed with a Blessing of ))/.test(body)
   }
   const isExplanationLine = (text) => /^[（(].*[）)]$/.test(text)
   const itemStateLines = new Set(['已腐化', '二次腐化', '二次汙染', '二次污染', 'Twice Corrupted', '未鉴定', '不可改变', '不可調整的', '已复制', '镜像复制', '已分裂', '分裂', '分化', '分裂物品',

@@ -100,7 +100,14 @@ public static class Program {
                     safePhase,
                     errorType);
             }
-            if (msg.Contains("bundle", StringComparison.OrdinalIgnoreCase) || msg.Contains("index", StringComparison.OrdinalIgnoreCase) || msg.StartsWith("Directory path", StringComparison.Ordinal)) {
+            if (
+                msg.Contains("bundle", StringComparison.OrdinalIgnoreCase)
+                || msg.Contains("index", StringComparison.OrdinalIgnoreCase)
+                || msg.StartsWith("Directory path", StringComparison.Ordinal)
+                || msg.StartsWith("Parsing path failed", StringComparison.Ordinal)
+                || msg == "Negative path prefix reference"
+                || msg == "Reconstructed directory path exceeds supported limits"
+            ) {
                 return new("LOCALIZATION_FAILED", "游戏资源索引或资源包格式校验失败（文件可能损坏或被第三方修改），请先在 Steam 验证游戏文件完整性或运行官网版 PackCheck.exe 修复后重试", "bundle_format_invalid", safePhase, errorType);
             }
             return new("LOCALIZATION_FAILED", "游戏资源读取或格式校验失败，请查看本机诊断并验证游戏文件", "data_invalid", safePhase, errorType);
@@ -366,6 +373,9 @@ public static class Program {
             (new InvalidDataException("DAT full-string probe mismatch"), "scan", "LOCALIZATION_FAILED", "dat_probe_mismatch"),
             (new InvalidDataException("DAT schema row size does not match file"), "scan", "LOCALIZATION_FAILED", "dat_schema_mismatch"),
             (new InvalidDataException("Truncated bundle header"), "scan", "LOCALIZATION_FAILED", "bundle_format_invalid"),
+            (new InvalidDataException("Parsing path failed for 12 files"), "scan", "LOCALIZATION_FAILED", "bundle_format_invalid"),
+            (new InvalidDataException("Negative path prefix reference"), "scan", "LOCALIZATION_FAILED", "bundle_format_invalid"),
+            (new InvalidDataException("Reconstructed directory path exceeds supported limits"), "scan", "LOCALIZATION_FAILED", "bundle_format_invalid"),
             (new InvalidDataException("GGPK file is truncated"), "scan", "LOCALIZATION_FAILED", "ggpk_format_invalid:truncated"),
             (new InvalidDataException("GGPK container header or root directory is invalid"), "scan", "LOCALIZATION_FAILED", "ggpk_format_invalid:bad_header"),
             (new InvalidDataException("GGPK version 4 is not supported"), "scan", "LOCALIZATION_FAILED", "ggpk_format_invalid:unsupported_version"),

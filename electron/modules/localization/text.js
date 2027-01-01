@@ -67,8 +67,9 @@ const displayText = value => {
     .replace(/\[([^\]|]+)\|([^\]]*)\]/g, '$2').replace(/\[([^\]]+)\]/g, '$1')
   for (let pass = 0; pass < 4 && text.includes('<') && text.includes('{'); pass++) {
     const next = text
-      .replace(/<[^<>]+>\{\{([^{}]*)\}\}/g, '$1')
+      .replace(/<[^<>]+>[ \t]*\{\{([^{}]*)\}\}/g, '$1')
       .replace(/<[^<>]+>\{([^{}]*)\}/g, '$1')
+      .replace(/<[^<>]+>[ \t]+\{(?!\d+(?::[^{}]+)?\})([^{}]*)\}/g, '$1')
     if (next === text) break
     text = next
   }
@@ -553,6 +554,7 @@ export function createLocalizationDictionaryBuilder(entries = []) {
   const ALT_TREE_VERSIONS_TABLE_RE = /(?:^|[/\\])alternatetreeversions(?:\.datc?64)?$/i
   const REMINDER_TEXT_TABLE_RE = /(?:^|[/\\])remindertext(?:\.datc?64)?$/i
   const FLAVOUR_TEXT_TABLE_RE = /(?:^|[/\\])flavourtext(?:\.datc?64)?$/i
+  const FLAVOUR_DEFAULT_HINT_RE = /(?:\r?\n[ \t]*){2,}<default>[ \t]*\{([^{}\r\n]+)\}[ \t]*$/i
   // flavourtext 是纯叙事风味文本，其 `#`（如仿品传奇的 `Attempt #120:` / `測試 #120：` / `原型 #282`）
   // 属于字面编号而非数值占位符，严禁按 stat 模板编译或丢弃无 `#` 的简中对照。
   const isLiteralFlavourEntry = entry => entry?.kind === 'dat' && FLAVOUR_TEXT_TABLE_RE.test(String(entry.table || ''))
@@ -824,15 +826,15 @@ export function createLocalizationDictionaryBuilder(entries = []) {
           ...(entry.client ? { client: visClient } : {})
         }
     displayed.push(normalized)
-    if (visEn.includes('\n')) {
-      const isLiteralEntry = isLiteralFlavourEntry(normalized)
-      const sourceLines = visEn.split('\n')
-      const locales = normalized.client ? ['cn', 'tw', 'client'] : ['cn', 'tw']
-      const splitLocales = locales.map(locale => [locale, String(normalized[locale] || '').split('\n')])
+    const pushSplitFragments = (parent, isLiteralEntry) => {
+      if (!parent.en.includes('\n')) return
+      const sourceLines = parent.en.split('\n')
+      const locales = parent.client ? ['cn', 'tw', 'client'] : ['cn', 'tw']
+      const splitLocales = locales.map(locale => [locale, String(parent[locale] || '').split('\n')])
       for (let index = 0; index < sourceLines.length; index += 1) {
         const enLine = sourceLines[index]
         const enKey = isLiteralEntry ? '' : linePlaceholderKeys(enLine)
-        const fragment = { ...entry, en: enLine, fragmentOf: normalized, fragmentIndex: index }
+        const fragment = { ...entry, en: enLine, fragmentOf: parent, fragmentIndex: index }
         for (let l = 0; l < splitLocales.length; l += 1) {
           const [locale, values] = splitLocales[l]
           fragment[locale] = values.length === sourceLines.length && (isLiteralEntry || linePlaceholderKeys(values[index]) === enKey)
@@ -840,6 +842,58 @@ export function createLocalizationDictionaryBuilder(entries = []) {
             : ''
         }
         displayed.push(fragment)
+      }
+    }
+    const isLiteralEntry = isLiteralFlavourEntry(normalized)
+    pushSplitFragments(normalized, isLiteralEntry)
+    if (isLiteralEntry) {
+      // flavourtext 尾部可能附带 `<default>{...}` 物品改造/涂油/合成提示（如裂隙传奇官繁仍保留
+      // `<default>{此物品能夠透過艾許的祝福改造}`，而官英/官简已移除；以及凋落传奇涂膏/商人合成戒指）。
+      // 拆分为独立风味正文与提示行：有英文对照的提示行按字面翻译，仅非英文端残留的孤儿提示行归入
+      // clipboardNotes 精准剥离，确保正文与提示行在空行、分隔线或独立出现时均零未匹配。
+      const locales = entry.client ? ['en', 'cn', 'tw', 'client'] : ['en', 'cn', 'tw']
+      const extracted = {}
+      let hasTrailingHint = false
+      for (const locale of locales) {
+        const rawValue = typeof entry[locale] === 'string' ? entry[locale] : ''
+        const match = rawValue.match(FLAVOUR_DEFAULT_HINT_RE)
+        if (match) {
+          hasTrailingHint = true
+          extracted[locale] = {
+            poem: visibleText(rawValue.slice(0, match.index)),
+            hint: visibleText(match[1])
+          }
+        } else {
+          extracted[locale] = {
+            poem: locale === 'en' ? visEn : locale === 'cn' ? visCn : locale === 'tw' ? visTw : visClient,
+            hint: ''
+          }
+        }
+      }
+      if (hasTrailingHint) {
+        if (extracted.en.poem) {
+          const poemEntry = {
+            ...entry,
+            en: extracted.en.poem,
+            cn: extracted.cn.poem,
+            tw: extracted.tw.poem,
+            ...(entry.client ? { client: extracted.client.poem } : {})
+          }
+          displayed.push(poemEntry)
+          pushSplitFragments(poemEntry, true)
+        }
+        // `<default>{...}` 尾部提示（祝福改造/涂膏/商人合成）全部属于非词缀说明行，
+        // 统一归入 clipboardNotes 剥离（同时规避官简 9 枚商人合成戒指文案复用引发的多英文候选歧义）。
+        for (const locale of locales) {
+          if (!extracted[locale].hint) continue
+          const note = normalizeClipboardNote(extracted[locale].hint)
+          if (!note) continue
+          clipboardNotes.add(note)
+          if (cjk.test(note)) {
+            const simplified = normalizeClipboardNote(fastSimplify(note))
+            if (simplified) clipboardNotes.add(simplified)
+          }
+        }
       }
     }
   }
@@ -2397,6 +2451,26 @@ export function createLocalizationDictionaryBuilder(entries = []) {
             index = stop - 1
             consumed = true
             break
+          }
+        }
+        if (!consumed && !gem && !stackableItem && !isChronicleOfAtzoatl() && index > headerEnd && !boundary(input[index]) && end < input.length && !input[end].trim()) {
+          let sectionEnd = end
+          while (sectionEnd < input.length && sectionEnd - index < 32 && (!input[sectionEnd].trim() || !boundary(input[sectionEnd]))) sectionEnd++
+          while (sectionEnd > end && !input[sectionEnd - 1].trim()) sectionEnd--
+          if (sectionEnd > end) {
+            const sectionBlock = input.slice(index, sectionEnd).join('\n')
+            if (cjk.test(sectionBlock)) {
+              try {
+                const resolvedFlavour = translate(sectionBlock, ['flavourtext'], null, null, isLiteralFlavourEntry)
+                const result = canonical(resolvedFlavour)
+                if (result !== compact(sectionBlock) && !cjk.test(result)) {
+                  translated.push(...result.split('\n'))
+                  lineMappings.push({ original: originalLines.slice(index, sectionEnd).join('\n'), canonical: result })
+                  index = sectionEnd - 1
+                  consumed = true
+                }
+              } catch { /* 非唯一风味文本块继续按常规单段/单行解析 */ }
+            }
           }
         }
         if (!consumed) {
