@@ -7,6 +7,7 @@ export const pages = [
 export const phases = ['request', 'show', 'paint', 'input', 'click', 'ipc', 'active', 'launch', 'progress']
 export const kinds = ['MAIN_LOOP_STALL', 'RENDERER_STALL', 'RENDERER_UNRESPONSIVE', 'BAG_DISPLAY_SLOW', 'BAG_START_SLOW']
 const integer = n => Number.isSafeInteger(n) && n >= 0 && n <= 86400000
+const versionRe = /^[0-9A-Za-z._-]{1,32}$/
 
 // Short stable source ID plus line/column. Resolve against the same build with sourceId(basename).
 export function sourceId(url) {
@@ -30,10 +31,14 @@ export function cleanEvidence(raw) {
   const map = raw.map
   const validMap = ['minute', 'stash', 'initial', 'prices', 'run', 'revision'].includes(map?.stage)
     && [map.rows, map.count, map.total].every(integer)
+  const clientVersion = typeof raw.clientVersion === 'string' && versionRe.test(raw.clientVersion)
+    ? raw.clientVersion
+    : undefined
   return {
     map: validMap ? { stage: map.stage, rows: map.rows, count: map.count, total: map.total, running: map.running === true } : undefined,
     kind: raw.kind, at: raw.at, ms: raw.ms, times,
     page: pages.includes(raw.page) ? raw.page : 'other',
+    ...(clientVersion ? { clientVersion } : {}),
     frames: Array.isArray(raw.frames)
       ? raw.frames.filter(f => typeof f === 'string' && /^[a-f0-9]{8}:\d{1,8}:\d{1,8}$/.test(f)).slice(0, 4) : []
   }

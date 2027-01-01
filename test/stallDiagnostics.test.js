@@ -220,3 +220,151 @@ test('withStallMonitorPaused / pauseStallMonitor：支持嵌套模态对话框�
     }
   }
 })
+
+test('stallWorker 仅回放同一客户端版本的持久化记录，升级后旧版或无版本记录自动清理不误报', async t => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'stall-version-replay-'))
+  const file = path.join(dir, 'stall-pending.json')
+  const spawn = (clientVersion) => new Worker(
+    new URL('../electron/modules/telemetry/stallWorker.js', import.meta.url),
+    { workerData: { file, clientVersion } }
+  )
+  let worker
+  t.after(async () => {
+    await worker?.terminate()
+    await rm(dir, { force: true, recursive: true })
+  })
+
+  const now = Date.now()
+  await writeFile(file, JSON.stringify([
+    { kind: 'MAIN_LOOP_STALL', at: now - 30000, ms: 3541, page: 'dashboard' },
+    { kind: 'MAIN_LOOP_STALL', at: now - 20000, ms: 3600, page: 'dashboard', clientVersion: '2.13.4' },
+    { kind: 'MAIN_LOOP_STALL', at: now - 10000, ms: 3700, page: 'dashboard', clientVersion: '2.13.5' }
+  ]))
+
+  worker = spawn('2.13.5')
+  const [replay] = await once(worker, 'message')
+  assert.equal(replay.replay, true)
+  assert.equal(replay.data.ms, 3700)
+  assert.equal(replay.data.clientVersion, '2.13.5')
+
+  // 验证非法 clientVersion 在 cleanEvidence 中被过滤
+  const badVer = cleanEvidence({ ...example, clientVersion: '2.13.5/../../evil' })
+  assert.equal(badVer.clientVersion, undefined)
+
+  // 发送 shutdown 并确认持久化文件已裁剪掉无版本及旧版本条目
+  worker.postMessage({ type: 'shutdown', discardIncident: false })
+  await once(worker, 'exit')
+  worker = null
+
+  const remaining = JSON.parse(await readFile(file, 'utf8'))
+  assert.deepEqual(remaining.map(x => [x.ms, x.clientVersion]), [[3700, '2.13.5']])
+})
+
+test('stallMonitor：Windows 原生系统菜单与窗口拖拽/缩放模态循环接入暂停守卫，且关机时丢弃未恢复 incident', async t => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'stall-win32-modal-'))
+  t.after(async () => {
+    disposeStallMonitor()
+    await rm(dir, { force: true, recursive: true })
+  })
+
+  const appEmitter = new EventEmitter()
+  const fakeApp = Object.assign(appEmitter, {
+    getPath: () => dir,
+    getAppPath: () => dir,
+    getVersion: () => '2.13.6'
+  })
+  const powerMonitor = new EventEmitter()
+  const reporter = {
+    clientVersion: '2.13.6',
+    isEnabled: () => true,
+    recordRuntimeError: async () => ({ queued: true })
+  }
+
+  installStallMonitor({
+    app: fakeApp,
+    powerMonitor,
+    reporter,
+    isShuttingDown: () => false
+  })
+
+  const hooked = new Map()
+  const win = new EventEmitter()
+  const contents = new EventEmitter()
+  contents.ipc = new EventEmitter()
+  contents.session = { webRequest: { onHeadersReceived() {} } }
+  contents.id = 2
+  contents.isDestroyed = () => false
+  contents.send = () => {}
+  win.webContents = contents
+  win.isDestroyed = () => false
+  win.isVisible = () => true
+  win.isMinimized = () => false
+  win.isWindowMessageHooked = msg => hooked.has(msg)
+  win.hookWindowMessage = (msg, cb) => hooked.set(msg, cb)
+  win.unhookWindowMessage = msg => hooked.delete(msg)
+
+  observeStallWindow(win, false)
+  assert.equal(win.listenerCount('system-context-menu'), 1)
+  assert.equal(hooked.has(0x0231), true, '应监听 WM_ENTERSIZEMOVE')
+  assert.equal(hooked.has(0x0232), true, '应监听 WM_EXITSIZEMOVE')
+  assert.equal(hooked.has(0x0211), true, '应监听 WM_ENTERMENULOOP')
+  assert.equal(hooked.has(0x0212), true, '应监听 WM_EXITMENULOOP')
+
+  // 触发原生系统菜单、进入/退出拖拽缩放和菜单模态循环均不应抛错
+  win.emit('system-context-menu')
+  hooked.get(0x0231)()
+  hooked.get(0x0231)()
+  hooked.get(0x0232)()
+  hooked.get(0x0211)()
+  hooked.get(0x0212)()
+
+  // 窗口关闭后应完整卸载原生消息钩子与事件监听
+  win.emit('closed')
+  assert.equal(hooked.size, 0)
+  assert.equal(win.listenerCount('system-context-menu'), 0)
+
+  // powerMonitor shutdown 事件应干净释放监控器与 before-quit 监听
+  powerMonitor.emit('shutdown')
+  assert.equal(powerMonitor.listenerCount('shutdown'), 0)
+  assert.equal(fakeApp.listenerCount('before-quit'), 0)
+})
+
+test('stallWorker：shutdown(discardIncident=true) 仅清理未恢复 incident，保留已恢复待上报条目', async t => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'stall-shutdown-discard-'))
+  const file = path.join(dir, 'stall-pending.json')
+  const worker = new Worker(
+    new URL('../electron/modules/telemetry/stallWorker.js', import.meta.url),
+    { workerData: { file, clientVersion: '2.13.6' } }
+  )
+  t.after(async () => {
+    await worker.terminate().catch(() => {})
+    await rm(dir, { force: true, recursive: true })
+  })
+
+  // 先写入一条已触发的普通事件（模拟已恢复/实时上报但尚未收到 HTTP ack 的条目）
+  const firstDelivered = once(worker, 'message')
+  worker.postMessage({ type: 'event', data: { kind: 'BAG_START_SLOW', at: Date.now(), ms: 4200, page: 'dashboard' } })
+  await firstDelivered
+
+  // 模拟一个超过 3.5s 的未恢复 MAIN_LOOP_STALL incident（发送过期 4s 的 heartbeat，等待 500ms tick 落盘）
+  worker.postMessage({ type: 'heartbeat', at: Date.now() - 4000, context: { page: 'dashboard', times: {} } })
+  await new Promise(resolve => setTimeout(resolve, 650))
+
+  const beforeShutdown = JSON.parse(await readFile(file, 'utf8'))
+  assert.equal(beforeShutdown.some(x => x.kind === 'MAIN_LOOP_STALL'), true, '未恢复 incident 应先写入临时日志')
+
+  // 触发关机/暂停退出丢弃未恢复 incident
+  const exited = once(worker, 'exit')
+  worker.postMessage({ type: 'shutdown', discardIncident: true })
+  await exited
+
+  const afterShutdown = JSON.parse(await readFile(file, 'utf8'))
+  assert.deepEqual(afterShutdown.map(x => x.kind), ['BAG_START_SLOW'])
+})
+
+test('system IPC detectDpi 优先走异步 resolvePythonRuntimeAsync，不触发主线程同步探测', async () => {
+  const source = await readFile(path.resolve('electron/modules/ipc/system.js'), 'utf8')
+  const detectDpiSection = source.match(/const resolvePythonPathAsync = async[\s\S]*?const detectDpi = createCachedGameDpiDetector\([\s\S]*?detectGameDpi\(\{[\s\S]*?\}\)/)
+  assert.ok(detectDpiSection, '应存在 resolvePythonPathAsync 与 detectDpi 定义')
+  assert.match(detectDpiSection[0], /pythonPath:\s*await resolvePythonPathAsync\(\)/)
+})

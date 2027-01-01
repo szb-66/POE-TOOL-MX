@@ -159,11 +159,19 @@ export function registerSystemHandlers(
     ])
     return maybeRecordMismatchTelemetry(lastServerMismatch, signature)
   }
+  const resolvePythonPathAsync = async () => {
+    if (typeof python?.resolvePythonRuntimeAsync === 'function') {
+      const runtime = await python.resolvePythonRuntimeAsync()
+      if (runtime?.ready && runtime?.path) return runtime.path
+      return null
+    }
+    return python?.detectPythonPath?.() || null
+  }
   const detectDpi = createCachedGameDpiDetector(async () => {
     const primaryScaleFactor = Number(screen.getPrimaryDisplay()?.scaleFactor) || 1
     const effectiveServer = resolveServerInfo()
     const result = await detectGameDpi({
-      pythonPath: python.detectPythonPath?.(),
+      pythonPath: await resolvePythonPathAsync(),
       gameWindowTitles: gameWindowTitles?.getTitles?.(),
       gameWindowProcessNames: gameWindowTitles?.getProcessNames?.(),
       currentServerId: effectiveServer?.id || effectiveServer?.mode || ''

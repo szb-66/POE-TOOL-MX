@@ -3,6 +3,7 @@ import fs from 'node:fs'
 import { cleanEvidence, sourceId } from './stallEvidence.js'
 
 const file = workerData.file
+const clientVersion = typeof workerData.clientVersion === 'string' ? workerData.clientVersion.trim() : ''
 const pending = new Map()
 const last = new Map()
 const now = Date.now
@@ -21,14 +22,20 @@ function deliver(data, replay = false) {
 
 try {
   if (fs.statSync(file).size <= 32768) {
-    for (const raw of JSON.parse(fs.readFileSync(file, 'utf8')).slice(-12)) {
+    const rawEntries = JSON.parse(fs.readFileSync(file, 'utf8')).slice(-12)
+    let pruned = false
+    for (const raw of rawEntries) {
       const data = cleanEvidence(raw)
-      if (data && data.at <= now() && now() - data.at < 86400000) {
+      const versionMatches = !clientVersion || data?.clientVersion === clientVersion
+      if (data && versionMatches && data.at <= now() && now() - data.at < 86400000) {
         pending.set(data.at, data)
         last.set(data.kind, data.at)
         deliver(data, true)
+      } else {
+        pruned = true
       }
     }
+    if (pruned) save()
   }
 } catch { /* missing or corrupt journal */ }
 
@@ -41,7 +48,11 @@ function summary(at) {
 }
 
 function record(raw, defer = false) {
-  const data = cleanEvidence({ ...raw, map: summary(now()) })
+  const data = cleanEvidence({
+    ...raw,
+    ...(clientVersion ? { clientVersion } : {}),
+    map: summary(now())
+  })
   if (!data || now() - (last.get(data.kind) || 0) < cooldown) return
   last.set(data.kind, now())
   while (pending.has(data.at)) data.at++
@@ -119,15 +130,29 @@ parentPort.on('message', msg => {
       save()
       incident = null
     }
+  } else if (msg.type === 'shutdown') {
+    if (msg.discardIncident && incident) {
+      pending.delete(incident.at)
+      save()
+      incident = null
+    }
+    clearInterval(watchdogTimer)
+    parentPort.close()
+    process.exit(0)
   }
 })
 
-setInterval(() => {
+const watchdogTimer = setInterval(() => {
   const at = now()
   // Both threads late indicates sleep/system suspension, not evidence of a blocked main.
   if (at - tick > 1500 || at < tick) {
     beat = 0
     burst = null
+    if (incident) {
+      pending.delete(incident.at)
+      save()
+      incident = null
+    }
   }
   tick = at
   if (!beat || incident || at - beat < 3500) return

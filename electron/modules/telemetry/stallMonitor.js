@@ -3,6 +3,11 @@ import { pathToFileURL } from 'node:url'
 import path from 'node:path'
 import { pages, phases, rendererFrames, stallReport } from './stallEvidence.js'
 
+const WM_ENTERMENULOOP = 0x0211
+const WM_EXITMENULOOP = 0x0212
+const WM_ENTERSIZEMOVE = 0x0231
+const WM_EXITSIZEMOVE = 0x0232
+
 let monitor
 export function beginMapSummary(stage, rows) { return monitor?.beginMap(stage, rows) }
 export function observeStallWindow(win, overlay = false) { monitor?.observe(win, overlay) }
@@ -24,10 +29,16 @@ export function bagClick(sender, timing) { return monitor?.click(sender, timing)
 
 export function installStallMonitor({ app, powerMonitor, reporter, isShuttingDown }) {
   if (!reporter?.isEnabled()) return
+  const clientVersion = typeof reporter.clientVersion === 'string' && reporter.clientVersion.trim()
+    ? reporter.clientVersion.trim()
+    : (typeof app?.getVersion === 'function' ? String(app.getVersion() || '').trim() : '')
   let worker
   try {
     worker = new Worker(new URL('./stallWorker.js', import.meta.url), {
-      workerData: { file: path.join(app.getPath('userData'), 'stall-pending.json') }
+      workerData: {
+        file: path.join(app.getPath('userData'), 'stall-pending.json'),
+        clientVersion
+      }
     })
   } catch { return }
   const windows = new Set()
@@ -51,6 +62,7 @@ export function installStallMonitor({ app, powerMonitor, reporter, isShuttingDow
   const modalMenus = new Set()
   const modalScopes = new Set()
   const menuDisposers = new Set()
+  const windowDisposers = new Set()
   const isPaused = () => pauseReasons.size > 0 || modalMenus.size > 0 || modalScopes.size > 0
   let stopped = false
   let page = 'other'
@@ -200,7 +212,56 @@ export function installStallMonitor({ app, powerMonitor, reporter, isShuttingDow
     })
     contents.on('did-finish-load', () => { w.ready = true })
     for (const name of ['hide', 'minimize', 'restore', 'show']) win.on(name, () => reset(w))
-    for (const name of ['will-move', 'moved', 'will-resize', 'resized']) win.on(name, resetWatchdog)
+    let sizeMoveRelease = null
+    let menuLoopRelease = null
+    const enterSizeMove = () => {
+      if (!sizeMoveRelease) sizeMoveRelease = pause('win32-sizemove')
+      else resetWatchdog()
+    }
+    const exitSizeMove = () => {
+      if (sizeMoveRelease) {
+        const release = sizeMoveRelease
+        sizeMoveRelease = null
+        release()
+      } else {
+        resetWatchdog()
+      }
+    }
+    const enterMenuLoop = () => {
+      if (!menuLoopRelease) menuLoopRelease = pause('win32-menuloop')
+      else resetWatchdog()
+    }
+    const exitMenuLoop = () => {
+      if (menuLoopRelease) {
+        const release = menuLoopRelease
+        menuLoopRelease = null
+        release()
+      } else {
+        resetWatchdog()
+      }
+    }
+    const onWillMoveOrResize = () => resetWatchdog()
+    const onMovedOrResized = () => exitSizeMove()
+    const onSystemContextMenu = () => resetWatchdog()
+    win.on('will-move', onWillMoveOrResize)
+    win.on('will-resize', onWillMoveOrResize)
+    win.on('moved', onMovedOrResized)
+    win.on('resized', onMovedOrResized)
+    win.on('system-context-menu', onSystemContextMenu)
+    const hookedMessages = []
+    if (typeof win.hookWindowMessage === 'function') {
+      const hookMessage = (message, handler) => {
+        try {
+          if (typeof win.isWindowMessageHooked === 'function' && win.isWindowMessageHooked(message)) return
+          win.hookWindowMessage(message, handler)
+          hookedMessages.push(message)
+        } catch { /* non-Windows or destroyed native handle */ }
+      }
+      hookMessage(WM_ENTERSIZEMOVE, enterSizeMove)
+      hookMessage(WM_EXITSIZEMOVE, exitSizeMove)
+      hookMessage(WM_ENTERMENULOOP, enterMenuLoop)
+      hookMessage(WM_EXITMENULOOP, exitMenuLoop)
+    }
     win.on('unresponsive', () => {
       if (!isPaused() && Date.now() - lastTick < 1500 && !isShuttingDown()) {
         const at = Date.now()
@@ -213,11 +274,39 @@ export function installStallMonitor({ app, powerMonitor, reporter, isShuttingDow
       w.ping?.finish?.()
       reset(w)
     })
-    win.once('closed', () => {
+    let cleanedUp = false
+    const cleanupWindow = () => {
+      if (cleanedUp) return
+      cleanedUp = true
+      windowDisposers.delete(cleanupWindow)
+      if (sizeMoveRelease) {
+        const release = sizeMoveRelease
+        sizeMoveRelease = null
+        release()
+      }
+      if (menuLoopRelease) {
+        const release = menuLoopRelease
+        menuLoopRelease = null
+        release()
+      }
+      for (const message of hookedMessages.splice(0)) {
+        try {
+          if (!win.isDestroyed?.() && typeof win.unhookWindowMessage === 'function') {
+            win.unhookWindowMessage(message)
+          }
+        } catch { /* ignore native unhook errors on teardown */ }
+      }
+      win.off?.('will-move', onWillMoveOrResize)
+      win.off?.('will-resize', onWillMoveOrResize)
+      win.off?.('moved', onMovedOrResized)
+      win.off?.('resized', onMovedOrResized)
+      win.off?.('system-context-menu', onSystemContextMenu)
       reset(w)
       windows.delete(w)
       if (overlay) bag = undefined
-    })
+    }
+    windowDisposers.add(cleanupWindow)
+    win.once('closed', cleanupWindow)
   }
 
   function resetWatchdog() {
@@ -276,11 +365,13 @@ export function installStallMonitor({ app, powerMonitor, reporter, isShuttingDow
   const onResume = () => { pauseReasons.delete('suspend'); clear() }
   const onLockScreen = () => { pauseReasons.add('lock-screen'); clear() }
   const onUnlockScreen = () => { pauseReasons.delete('lock-screen'); clear() }
+  const onShutdown = () => dispose({ discardIncident: true })
+  const onBeforeQuit = () => dispose()
   powerMonitor?.on?.('suspend', onSuspend)
   powerMonitor?.on?.('resume', onResume)
   powerMonitor?.on?.('lock-screen', onLockScreen)
   powerMonitor?.on?.('unlock-screen', onUnlockScreen)
-  powerMonitor?.on?.('shutdown', dispose)
+  powerMonitor?.on?.('shutdown', onShutdown)
   const timer = setInterval(() => {
     if (isShuttingDown() || !reporter.isEnabled()) return dispose()
     if (isPaused()) return
@@ -301,12 +392,14 @@ export function installStallMonitor({ app, powerMonitor, reporter, isShuttingDow
     }
   }, 750)
   timer.unref()
-  function dispose() {
+  function dispose({ discardIncident = false } = {}) {
     if (stopped) return
+    const shouldDiscardIncident = Boolean(discardIncident || isPaused())
     stopped = true
     monitor = undefined
     clearInterval(timer)
     for (const release of [...menuDisposers]) release()
+    for (const cleanupWindow of [...windowDisposers]) cleanupWindow()
     modalMenus.clear()
     modalScopes.clear()
     pauseReasons.clear()
@@ -314,11 +407,23 @@ export function installStallMonitor({ app, powerMonitor, reporter, isShuttingDow
     powerMonitor?.off?.('resume', onResume)
     powerMonitor?.off?.('lock-screen', onLockScreen)
     powerMonitor?.off?.('unlock-screen', onUnlockScreen)
-    powerMonitor?.off?.('shutdown', dispose)
+    powerMonitor?.off?.('shutdown', onShutdown)
+    app?.off?.('before-quit', onBeforeQuit)
+    app?.removeListener?.('before-quit', onBeforeQuit)
     for (const session of sessions) session.webRequest.onHeadersReceived(null)
-    void worker.terminate()
+    if (shouldDiscardIncident) {
+      try {
+        worker.postMessage({ type: 'shutdown', discardIncident: true })
+        const killTimer = setTimeout(() => { void worker.terminate() }, 250)
+        killTimer.unref?.()
+      } catch {
+        void worker.terminate()
+      }
+    } else {
+      void worker.terminate()
+    }
   }
-  app.once('before-quit', dispose)
+  app.once('before-quit', onBeforeQuit)
   monitor = { observe, observeMenu, pause, display, click, beginMap, dispose }
   return dispose
 }
