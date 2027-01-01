@@ -136,7 +136,7 @@ function expression(value, keys) {
     let result = ''
     for (const token of tokens) {
       result += escape(text.slice(cursor, token.index))
-      result += Number(token[1]) === keys.level ? '(?<level>\\d+(?:[（(]\\d+[-–—]\\d+[）)])?)' : '(?<name>.+?)'
+      result += Number(token[1]) === keys.level ? '(?<level>\\d+(?:[（(]\\d+(?:[-–—]\\d+)?[）)])?)' : '(?<name>.+?)'
       cursor = token.index + token[0].length
     }
     result += escape(text.slice(cursor))

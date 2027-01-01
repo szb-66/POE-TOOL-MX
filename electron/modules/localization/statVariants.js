@@ -3,13 +3,14 @@ const singularize = value => value.replace(/\b([A-Za-z]{2,})s\b/g, '$1')
 
 export function statNumber(value) {
   const text = String(value).replaceAll('（', '(').replaceAll('）', ')')
-  const match = text.match(/^([+-]?\d+(?:\.\d+)?)(?:\(([+-]?\d+(?:\.\d+)?)[—–-]([+-]?\d+(?:\.\d+)?)\))?$/)
+  const match = text.match(/^([+-]?\d+(?:\.\d+)?)(?:\(([+-]?\d+(?:\.\d+)?)(?:[—–-]([+-]?\d+(?:\.\d+)?))?\))?$/)
   if (!match || !Number.isFinite(Number(match[1]))) return null
   const number = Number(match[1])
   if (match[2] !== undefined) {
-    // Detailed tooltips print the unmodified base tier range in parentheses;
+    // Detailed tooltips print either the unmodified base tier range `(min-max)`
+    // or a single unmodified base value `(base)` for scaled fixed-roll modifiers;
     // mirrored/reflected, catalyzed, enchanted, and legacy rolls can legitimately sit outside it.
-    const bounds = [Number(match[2]), Number(match[3])]
+    const bounds = match[3] !== undefined ? [Number(match[2]), Number(match[3])] : [Number(match[2])]
     if (!bounds.every(Number.isFinite)) return null
   }
   return number

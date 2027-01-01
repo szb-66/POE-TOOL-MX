@@ -1,5 +1,5 @@
 import { isCatalogEntryAvailableForProvider, isCatalogStatQueryable, resolveCatalogStat } from '../catalogCore.js'
-import { stripFixedValueAnnotation } from '../../../../shared/itemModifierText.js'
+import { stripDetailedNumericAnnotation, stripFixedValueAnnotation } from '../../../../shared/itemModifierText.js'
 import { SPECIAL_DISCRIMINATORS } from '../specialItems.js'
 import { PRICE_CHECK_CLASSIC_INFLUENCES } from '../../../../shared/priceCheckMetadata.js'
 
@@ -200,7 +200,7 @@ export function isTwoValueFlatDamageStat(values, statContext) {
   if (!all.some((text) => FLAT_DAMAGE_KEYWORD_RE.test(text))) return false
   if (all.some((text) => FLAT_DAMAGE_TEMPLATE_RANGE_RE.test(text))) return true
   return all.some((text) => {
-    const cleaned = tradeStatText(text).replace(ALT_ROLL_BRACKET_RE, '')
+    const cleaned = stripDetailedNumericAnnotation(tradeStatText(text)).replace(ALT_ROLL_BRACKET_RE, '')
     return FLAT_DAMAGE_TEXT_RANGE_RE.test(cleaned) && !NON_RANGE_DURATION_RE.test(cleaned)
   })
 }

@@ -65,3 +65,11 @@ export function createFixedValueAnnotationStripper(extraLabels = []) {
 export function stripFixedValueAnnotation(value) {
   return stripWithPattern(value, DEFAULT_FIXED_VALUE_ANNOTATION_RE)
 }
+
+// Ctrl+Alt+C 详细词缀会在数值后紧跟括号标注基础区间 (min-max) 或固定值被品质/附魔缩放前的原值 (base)，
+// 例如 18(15-20)%、24(20)%、784(700)%。仅剥离紧贴数值右侧的括号标注，避免误伤正文中独立的括号数字。
+export const DETAILED_NUMERIC_ANNOTATION_RE = /([+-]?\d+(?:\.\d+)?)[（(][+-]?\d+(?:\.\d+)?(?:\s*[-–—]\s*[+-]?\d+(?:\.\d+)?)?[）)]/g
+
+export function stripDetailedNumericAnnotation(value) {
+  return String(value || '').replace(DETAILED_NUMERIC_ANNOTATION_RE, '$1')
+}

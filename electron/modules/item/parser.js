@@ -3,7 +3,7 @@ import { recoverGbkSignedCharMojibake } from '../../../shared/gbkMojibake.js'
 import { stripItemNameBasePrefixesWithMeta } from '../../../shared/itemNamePrefixes.js'
 import { stripItemNameDecorations } from '../../../shared/itemNameDecoration.js'
 import { findVaalGemBodySection, hasVaalSkillPrefix, isTrarthusGemName } from '../../../shared/vaalGemRules.js'
-import { stripFixedValueAnnotation, UNRESOLVED_MODIFIER_HEADER } from '../../../shared/itemModifierText.js'
+import { stripDetailedNumericAnnotation, stripFixedValueAnnotation, UNRESOLVED_MODIFIER_HEADER } from '../../../shared/itemModifierText.js'
 import { enrichMapItemModTextAliases } from '../../../shared/mapAffixCnAliases.js'
 import { parseHeistMetadata } from './heist.js'
 import { parseLogbookMetadata } from './logbook.js'
@@ -259,10 +259,11 @@ export function parseItemInfo(clipboardText) {
   let activeModifier = null;
   let identityHeaderOpen = true;
 
-  const cleanModifierLine = (text) => text
-    .replace(/^[▲▽]\s*/, '')
-    .replace(/(?:\s*(?:\[[^\]]*\]|\([^()\]]*★[^()\]]*\)))+\s*$/g, '')
-    .replace(/(-?\d+(?:\.\d+)?)[（(](-?\d+(?:\.\d+)?)\s*[-–—]\s*(-?\d+(?:\.\d+)?)[）)]/g, '$1')
+  const cleanModifierLine = (text) => stripDetailedNumericAnnotation(
+    text
+      .replace(/^[▲▽]\s*/, '')
+      .replace(/(?:\s*(?:\[[^\]]*\]|\([^()\]]*★[^()\]]*\)))+\s*$/g, '')
+  )
     .replace(/[（(](-?\d+(?:\.\d+)?)\s*[-–—]\s*(-?\d+(?:\.\d+)?)[）)]/g, '')
     .replace(/[（(](?:\.\.\.|…)[）)]/g, '')
     .trim()

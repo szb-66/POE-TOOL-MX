@@ -8,6 +8,7 @@ import {
   UNRESOLVED_MODIFIER_HEADER,
   createFixedValueAnnotationStripper,
   extractFixedValueAnnotationLabel,
+  stripDetailedNumericAnnotation,
   stripFixedValueAnnotation
 } from '../../../shared/itemModifierText.js'
 import { createUniqueNameResolver } from './uniqueName.js'
@@ -81,9 +82,9 @@ export const visibleText = value => {
 }
 const escape = value => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 const placeholders = /\{(\d*)(?::([^}]+))?\}|#/g
-const numeric = '([+-]?\\d+(?:\\.\\d+)?(?:[（(][+-]?\\d+(?:\\.\\d+)?[-–—][+-]?\\d+(?:\\.\\d+)?[）)])?)'
+const numeric = '([+-]?\\d+(?:\\.\\d+)?(?:[（(][+-]?\\d+(?:\\.\\d+)?(?:[-–—][+-]?\\d+(?:\\.\\d+)?)?[）)])?)'
 const patternKey = value => compact(value).replace(placeholders, '#')
-  .replace(/[+-]?\d+(?:\.\d+)?(?:[（(][+-]?\d+(?:\.\d+)?[-–—][+-]?\d+(?:\.\d+)?[）)])?/g, '#').replace(/[+-]#/g, '#')
+  .replace(/[+-]?\d+(?:\.\d+)?(?:[（(][+-]?\d+(?:\.\d+)?(?:[-–—][+-]?\d+(?:\.\d+)?)?[）)])?/g, '#').replace(/[+-]#/g, '#')
 const abstractTemplate = value => compact(value).replace(placeholders, '#').replace(/[+-]#/g, '#')
 const NON_ITEM_STAT_TABLES = new Set([
   'monster_stat_descriptions',
@@ -353,7 +354,7 @@ function numberValues(match, tokens) {
 const KNOWN_HEADER_BRACKET_RE = /[【\[]\s*((?:前[缀綴]|[后後][缀綴]|基底|[隐隱]式|固定|工[艺藝]|附魔|破碎|破裂|分裂|[传傳]奇|[隐隱]匿|影匿|加密|制[作]|製作)(?:[属屬]性|[词詞][缀綴])?|T\d+)\s*[】\]]/giu
 
 const countBilingualNumbers = (value, stripFixed = stripFixedValueAnnotation) => {
-  const cleaned = stripFixed(String(value || ''))
+  const cleaned = stripDetailedNumericAnnotation(stripFixed(String(value || '')))
     .replace(/[（(][+-]?\d+(?:\.\d+)?\s*[-–—]\s*[+-]?\d+(?:\.\d+)?[）)]/g, '')
   return (cleaned.match(/[+-]?\d+(?:\.\d+)?/g) || []).length
 }

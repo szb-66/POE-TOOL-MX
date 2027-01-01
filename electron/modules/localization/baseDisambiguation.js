@@ -1,5 +1,5 @@
 import baseItemProfiles from './baseItemProfiles.json' with { type: 'json' }
-import { stripFixedValueAnnotation } from '../../../shared/itemModifierText.js'
+import { stripDetailedNumericAnnotation, stripFixedValueAnnotation } from '../../../shared/itemModifierText.js'
 
 const CJK_RE = /[\u3400-\u9fff]/u
 const SPECIAL_IMPLICIT_HEADER_RE = /\b(?:Corruption|Corrupted|Searing Exarch|Eater of Worlds|Vestigial|Enchant(?:ment)?|Scourge)\b|腐化|瓦[尔爾]|已?[污汙]染|焚界|[灼卓]烙|灭界|滅界|吞噬|退化|[残殘]存|附魔|天[灾災]|[灾災][魇魘]/iu
@@ -115,9 +115,7 @@ function entryItemClasses(entry) {
 }
 
 function normalizeImplicitTemplate(text) {
-  return String(text || '')
-    .trim()
-    .replace(/\s+/g, ' ')
+  return stripDetailedNumericAnnotation(String(text || '').trim().replace(/\s+/g, ' '))
     .replace(/[（(][+-]?\d+(?:\.\d+)?\s*[-–—]\s*[+-]?\d+(?:\.\d+)?[）)]/g, '#')
     .replace(/[+-]?\d+(?:\.\d+)?\s*[-–—]\s*[+-]?\d+(?:\.\d+)?/g, '#')
     .replace(/[+-]?\d+(?:\.\d+)?/g, '#')
@@ -126,7 +124,7 @@ function normalizeImplicitTemplate(text) {
 
 function extractNumericTokens(text) {
   const tokens = []
-  const re = /([+-]?\d+(?:\.\d+)?)(?:\s*[（(]([+-]?\d+(?:\.\d+)?)\s*[-–—]\s*([+-]?\d+(?:\.\d+)?)[）)])?/g
+  const re = /([+-]?\d+(?:\.\d+)?)(?:(?:\s*[（(]([+-]?\d+(?:\.\d+)?)\s*[-–—]\s*([+-]?\d+(?:\.\d+)?)[）)])|(?:[（(]([+-]?\d+(?:\.\d+)?)[）)]))?/g
   for (const match of String(text || '').matchAll(re)) {
     const value = Number(match[1])
     if (!Number.isFinite(value)) continue
@@ -137,6 +135,11 @@ function extractNumericTokens(text) {
       if (Number.isFinite(low) && Number.isFinite(high)) {
         range = low <= high ? [low, high] : [high, low]
       }
+    } else if (match[4] !== undefined) {
+      const base = Number(match[4])
+      if (Number.isFinite(base)) {
+        range = [base, base]
+      }
     }
     tokens.push({ value, range })
   }
@@ -144,7 +147,9 @@ function extractNumericTokens(text) {
 }
 
 function stripRollRangeAnnotation(text) {
-  return String(text || '').replace(/([+-]?\d+(?:\.\d+)?)\s*[（(][+-]?\d+(?:\.\d+)?\s*[-–—]\s*[+-]?\d+(?:\.\d+)?[）)]/g, '$1')
+  return stripDetailedNumericAnnotation(
+    String(text || '').replace(/([+-]?\d+(?:\.\d+)?)\s*[（(][+-]?\d+(?:\.\d+)?\s*[-–—]\s*[+-]?\d+(?:\.\d+)?[）)]/g, '$1')
+  )
 }
 
 function canonicalLabelOf(rawLabel, labels) {

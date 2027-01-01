@@ -33,6 +33,7 @@ import { createRuntimeErrorFeedbackCounter } from '../../../shared/errorFeedback
 import { classifyPriceCheckFailure } from '../../../shared/priceCheckFailure.js'
 import { isOwnBuiltinLocalizationApplied } from '../../../shared/localizationCompatibilityHint.js'
 import { unwrapPoeRichTextTags } from '../../../shared/itemNameDecoration.js'
+import { stripDetailedNumericAnnotation } from '../../../shared/itemModifierText.js'
 import { sanitizeForegroundDiagnostic } from '../../../shared/foregroundDiagnostic.js'
 import { syncModelHabitMetadata } from './autoSelect.js'
 import { PriceCheckSelectionHabitStore } from './selectionHabits.js'
@@ -3178,7 +3179,7 @@ export class PriceCheckService {
             resolveStatAmbiguity: (candidates, { type }) => {
               const matched = []
               for (const candidate of candidates) {
-                const text = candidate.replace(/(-?\d+(?:\.\d+)?)[（(](-?\d+(?:\.\d+)?)\s*[-–—]\s*(-?\d+(?:\.\d+)?)[）)]/g, '$1')
+                const text = stripDetailedNumericAnnotation(candidate)
                 const resolved = this.callRule('resolveCatalogStat', this.catalog, text, type)
                 if (resolved.candidates.length > 0) matched.push({ candidate, ids: resolved.candidates.map(item => item.id) })
               }
@@ -3364,8 +3365,7 @@ export class PriceCheckService {
 
   // 繁体/简体译文一句对应多条英文时，把各英文候选映射到官方过滤项，交给界面“使用 …”按钮由用户选择。
   attachAmbiguousCandidates(model, ambiguousLines) {
-    const normalize = value => String(value || '')
-      .replace(/(-?\d+(?:\.\d+)?)[（(](-?\d+(?:\.\d+)?)\s*[-–—]\s*(-?\d+(?:\.\d+)?)[）)]/g, '$1').replace(/\s+/g, '')
+    const normalize = value => stripDetailedNumericAnnotation(value).replace(/\s+/g, '')
     for (const unknown of model.unknownStats || []) {
       if (unknown.candidates?.length) continue
       const line = ambiguousLines.find(item => normalize(item.text) === normalize(unknown.text))

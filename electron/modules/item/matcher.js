@@ -8,7 +8,7 @@
  */
 
 import { expandMapAffixTermForMatching } from '../../../shared/crossServerMapAffix.js'
-import { stripFixedValueAnnotation } from '../../../shared/itemModifierText.js'
+import { stripDetailedNumericAnnotation, stripFixedValueAnnotation } from '../../../shared/itemModifierText.js'
 import { expandAffixPatternsForMatching, expandEldritchPatternsForMatching } from '../crafting/crossServerMap.js'
 import { toSimplifiedChinese } from '../localization/opencc.js'
 
@@ -40,8 +40,7 @@ function effectPatternRegex(pattern) {
 }
 
 function shapeMapTermValue(value) {
-  return cleanEffectText(value)
-    .replace(/([+-]?\d+(?:\.\d+)?)\([+-]?\d+(?:\.\d+)?\s*[—–-]\s*[+-]?\d+(?:\.\d+)?\)/g, '$1')
+  return stripDetailedNumericAnnotation(cleanEffectText(value))
     .replace(/\(-(\d+(?:\.\d+)?)\s*[—–-]\s*-(\d+(?:\.\d+)?)\)/g, '-#')
     .replace(/\(\+(\d+(?:\.\d+)?)\s*[—–-]\s*\+(\d+(?:\.\d+)?)\)/g, '+#')
     .replace(/\(?\d+(?:\.\d+)?(?:\s*[—–-]\s*\d+(?:\.\d+)?)?\)?/g, '#')

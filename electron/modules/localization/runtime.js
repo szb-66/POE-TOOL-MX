@@ -10,10 +10,11 @@ import { DEFAULT_ITEM_NAME_PREFIX_TEMPLATES, stripItemNameBasePrefixes } from '.
 import { getPythonRulesSnapshot, sanitizePythonRulesSnapshot } from '../../../shared/currencyIdentityRules.js'
 import { assertSupportedPoe1ItemText } from '../../../shared/poe2ItemDetection.js'
 import { resolveEffectiveGameLanguage } from '../../../shared/gameLanguage.js'
+import { stripDetailedNumericAnnotation } from '../../../shared/itemModifierText.js'
 import { resolveCatalogStat } from '../priceCheck/catalog.js'
 
 const validEntry = entry => entry?.en && (!entry.sourceHash || entry.sourceHash === createHash('sha256').update(entry.en).digest('hex'))
-const stripRangeAnnotation = value => String(value || '').replace(/(-?\d+(?:\.\d+)?)[（(](-?\d+(?:\.\d+)?)\s*[-–—]\s*(-?\d+(?:\.\d+)?)[）)]/g, '$1')
+const stripRangeAnnotation = value => stripDetailedNumericAnnotation(value)
 const SPECIAL_VISIBLE_TEXT_RE = /[\\\[<\r\n\t\v\f\u00a0\u3000\u200b-\u200d\ufeff]|^\s|\s$| {2,}/u
 const BASE_ITEM_TYPES_TABLE_RE = /(?:^|[/\\])baseitemtypes(?:\.[a-z0-9]+)?$/i
 const CLIENT_STRINGS_TABLE_RE = /^clientstrings(?:\.datc?64)?$/i

@@ -1,7 +1,10 @@
-const modifierKey = value => String(value || '')
-  .replace(/^[▲▽]\s*/gm, '')
-  .replace(/(?:\s*(?:\[[^\]]*\]|\([^()\]]*★[^()\]]*\)))+\s*$/gm, '')
-  .replace(/(-?\d+(?:\.\d+)?)[（(](-?\d+(?:\.\d+)?)\s*[-–—]\s*(-?\d+(?:\.\d+)?)[）)]/g, '$1')
+import { stripDetailedNumericAnnotation } from '../../../shared/itemModifierText.js'
+
+const modifierKey = value => stripDetailedNumericAnnotation(
+  String(value || '')
+    .replace(/^[▲▽]\s*/gm, '')
+    .replace(/(?:\s*(?:\[[^\]]*\]|\([^()\]]*★[^()\]]*\)))+\s*$/gm, '')
+)
   .replace(/[（(](-?\d+(?:\.\d+)?)\s*[-–—]\s*(-?\d+(?:\.\d+)?)[）)]/g, '')
   .replace(/[（(](?:\.\.\.|…)[）)]/g, '')
   .replace(/\s*\((?:implicit|crafted|enchant|fractured)\)\s*$/gim, '')

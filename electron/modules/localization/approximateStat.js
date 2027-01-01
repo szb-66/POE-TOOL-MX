@@ -4,7 +4,7 @@
 // 安全约束：要求高相似度、足够长度，且次优候选若属于不同词缀组则视为歧义并放弃匹配。
 
 const PLACEHOLDERS = /\{(\d*)(?::([^}]+))?\}|#/g
-const NUMBER = /[+-]?\d+(?:\.\d+)?(?:[（(][+-]?\d+(?:\.\d+)?\s*[-–—]\s*[+-]?\d+(?:\.\d+)?[）)])?/g
+const NUMBER = /[+-]?\d+(?:\.\d+)?(?:[（(][+-]?\d+(?:\.\d+)?(?:\s*[-–—]\s*[+-]?\d+(?:\.\d+)?)?[）)])?/g
 const NOISE = /[\s，。,.、:：;；!！?？"“”'‘’（）()[\]【】「」『』…—–-]/g
 const CANONICAL_CLAUSE_GUARD = /[，。,.、:：;；!！?？#%\d]|如果|若|当|每|时|则|或|且|与|并/u
 const CANONICAL_SUBJECT_RE = /^[\u3400-\u9fff]{2,18}$/u
@@ -29,8 +29,8 @@ export function statSkeleton(value) {
 export function canonicalOrderSkeleton(value) {
   const normalized = String(value || '')
     .replace(/\{(\d*)(?::([^}]+))?\}/g, (_, _idx, fmt) => (fmt && fmt.includes('+') ? '+#' : '#'))
-    .replace(/([+-])\d+(?:\.\d+)?(?:[（(][+-]?\d+(?:\.\d+)?\s*[-–—]\s*[+-]?\d+(?:\.\d+)?[）)])?/g, '$1#')
-    .replace(/\d+(?:\.\d+)?(?:[（(][+-]?\d+(?:\.\d+)?\s*[-–—]\s*[+-]?\d+(?:\.\d+)?[）)])?/g, '#')
+    .replace(/([+-])\d+(?:\.\d+)?(?:[（(][+-]?\d+(?:\.\d+)?(?:\s*[-–—]\s*[+-]?\d+(?:\.\d+)?)?[）)])?/g, '$1#')
+    .replace(/\d+(?:\.\d+)?(?:[（(][+-]?\d+(?:\.\d+)?(?:\s*[-–—]\s*[+-]?\d+(?:\.\d+)?)?[）)])?/g, '#')
     .replace(/\s+/g, '')
     .trim()
   if (!normalized || (normalized.match(/#/g) || []).length !== 1) return ''

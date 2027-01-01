@@ -1,4 +1,5 @@
 import data from './crossServerMapAffixData.js'
+import { stripDetailedNumericAnnotation } from './itemModifierText.js'
 import {
   expandCnMapAffixAliasesForTerm,
   getCnMapAffixEquivalentTerms
@@ -12,8 +13,7 @@ function normalizeText(value) {
 }
 
 function shapeSignedText(value) {
-  return normalizeText(value)
-    .replace(/([+-]?\d+(?:\.\d+)?)\([+-]?\d+(?:\.\d+)?\s*[—–-]\s*[+-]?\d+(?:\.\d+)?\)/g, '$1')
+  return stripDetailedNumericAnnotation(normalizeText(value))
     .replace(/\(-(\d+(?:\.\d+)?)\s*[—–-]\s*-(\d+(?:\.\d+)?)\)/g, '-#')
     .replace(/\(\+(\d+(?:\.\d+)?)\s*[—–-]\s*\+(\d+(?:\.\d+)?)\)/g, '+#')
     .replace(/\(?\d+(?:\.\d+)?(?:\s*[—–-]\s*\d+(?:\.\d+)?)?\)?/g, '#')

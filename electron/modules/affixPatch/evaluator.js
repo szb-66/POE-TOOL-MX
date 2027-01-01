@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto'
 import { parseItemInfo } from '../item/parser.js'
 import { resolveCatalogStat } from '../priceCheck/catalogCore.js'
 import { stripItemNameDecorations } from '../../../shared/itemNameDecoration.js'
+import { stripDetailedNumericAnnotation } from '../../../shared/itemModifierText.js'
 
 export const AFFIX_PATCH_DETECTOR_VERSION = 3
 
@@ -241,10 +242,11 @@ function cleanLineViaParser(rawLine, parseFn) {
   } catch {
     // 兜底使用与 parser.js 一致的等价清洗
   }
-  return singleLine
-    .replace(/^[▲▽]\s*/, '')
-    .replace(/(?:\s*(?:\[[^\]]*\]|\([^()\]]*★[^()\]]*\)))+\s*$/g, '')
-    .replace(/(-?\d+(?:\.\d+)?)[（(](-?\d+(?:\.\d+)?)\s*[-–—]\s*(-?\d+(?:\.\d+)?)[）)]/g, '$1')
+  return stripDetailedNumericAnnotation(
+    singleLine
+      .replace(/^[▲▽]\s*/, '')
+      .replace(/(?:\s*(?:\[[^\]]*\]|\([^()\]]*★[^()\]]*\)))+\s*$/g, '')
+  )
     .replace(/[（(](-?\d+(?:\.\d+)?)\s*[-–—]\s*(-?\d+(?:\.\d+)?)[）)]/g, '')
     .replace(/[（(](?:\.\.\.|…)[）)]/g, '')
     .trim()
