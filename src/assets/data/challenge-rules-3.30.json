@@ -202,6 +202,10 @@
           "threadReq": null,
           "influenceReq": null,
           "mapFilter": { "minTier": 1, "minAtlasDrops": 0, "mapPool": "any" },
+          "mapConstraints": { "minTier": 1, "rarity": "any", "mapPool": "any" },
+          "inMapActions": [
+            { "key": "clear_ore_deposits", "textCn": "顺路采集并完成图内矿脉遭遇", "textEn": "Activate and complete Ore Deposits", "priority": 55 }
+          ],
           "atlasBinding": { "strategyId": "settlers", "secondaryModuleIds": [], "extraNodeIds": [], "variants": {} },
           "ratePerMap": 2,
           "synergyLinks": [{ "targetIndex": 12, "targetSubId": "12.1", "relation": "shares_mechanic" }],
@@ -215,6 +219,10 @@
           "threadReq": null,
           "influenceReq": null,
           "mapFilter": { "minTier": 1, "minAtlasDrops": 0, "mapPool": "any" },
+          "mapConstraints": { "minTier": 1, "rarity": "any", "mapPool": "any" },
+          "inMapActions": [
+            { "key": "open_strongboxes", "textCn": "顺路开启图内所有保险箱", "textEn": "Open all Strongboxes in the map", "priority": 60 }
+          ],
           "atlasBinding": { "strategyId": "strongboxes", "secondaryModuleIds": ["strongboxes_utility"], "extraNodeIds": [], "variants": {} },
           "ratePerMap": 5,
           "synergyLinks": [
@@ -231,6 +239,10 @@
           "threadReq": null,
           "influenceReq": null,
           "mapFilter": { "minTier": 1, "minAtlasDrops": 0, "mapPool": "any" },
+          "mapConstraints": { "minTier": 1, "rarity": "any", "mapPool": "any" },
+          "inMapActions": [
+            { "key": "defeat_mercenaries", "textCn": "每图挑战并击败佣兵堆高恶名", "textEn": "Duel and defeat Mercenaries each map", "priority": 55 }
+          ],
           "atlasBinding": { "strategyId": "mercenaries", "secondaryModuleIds": [], "extraNodeIds": [], "variants": {} },
           "ratePerMap": 1,
           "synergyLinks": [{ "targetIndex": 12, "targetSubId": "12.3", "relation": "shares_mechanic" }],
@@ -244,6 +256,10 @@
           "threadReq": null,
           "influenceReq": null,
           "mapFilter": { "minTier": 1, "minAtlasDrops": 0, "mapPool": "any" },
+          "mapConstraints": { "minTier": 1, "rarity": "any", "mapPool": "any" },
+          "inMapActions": [
+            { "key": "kill_rogue_exiles", "textCn": "击杀图内盗贼流放者（优先附身后击杀）", "textEn": "Defeat Rogue Exiles (let spirits possess first)", "priority": 58 }
+          ],
           "atlasBinding": { "strategyId": "rogue_exiles", "secondaryModuleIds": ["torment_utility"], "extraNodeIds": [], "variants": {} },
           "ratePerMap": 4,
           "synergyLinks": [
@@ -260,6 +276,10 @@
           "threadReq": null,
           "influenceReq": null,
           "mapFilter": { "minTier": 1, "minAtlasDrops": 0, "mapPool": "any" },
+          "mapConstraints": { "minTier": 1, "rarity": "any", "mapPool": "any" },
+          "inMapActions": [
+            { "key": "activate_shrines", "textCn": "顺路点亮全图神龛（留意幽灵/进化神龛）", "textEn": "Activate all Shrines (watch for Apparition/Evolving)", "priority": 60 }
+          ],
           "atlasBinding": { "strategyId": "shrines", "secondaryModuleIds": ["shrines_utility"], "extraNodeIds": [], "variants": {} },
           "ratePerMap": 4,
           "synergyLinks": [
@@ -276,6 +296,10 @@
           "threadReq": null,
           "influenceReq": null,
           "mapFilter": { "minTier": 1, "minAtlasDrops": 0, "mapPool": "any" },
+          "mapConstraints": { "minTier": 1, "rarity": "any", "mapPool": "any" },
+          "inMapActions": [
+            { "key": "kill_essences", "textCn": "击杀图内被囚禁精华怪物", "textEn": "Defeat imprisoned Essence monsters", "priority": 60 }
+          ],
           "atlasBinding": { "strategyId": "essence", "secondaryModuleIds": ["essence_utility"], "extraNodeIds": [], "variants": {} },
           "ratePerMap": 5,
           "synergyLinks": [
@@ -292,6 +316,10 @@
           "threadReq": null,
           "influenceReq": null,
           "mapFilter": { "minTier": 1, "minAtlasDrops": 0, "mapPool": "any" },
+          "mapConstraints": { "minTier": 1, "rarity": "any", "mapPool": "any" },
+          "inMapActions": [
+            { "key": "kill_possessed_monsters", "textCn": "击杀被罪魂附身的稀有怪与地图首领", "textEn": "Defeat Torment-possessed rares and map bosses", "priority": 58 }
+          ],
           "atlasBinding": { "strategyId": "torment", "secondaryModuleIds": ["torment_utility"], "extraNodeIds": [], "variants": {} },
           "ratePerMap": 5,
           "synergyLinks": [
@@ -308,6 +336,10 @@
           "threadReq": null,
           "influenceReq": null,
           "mapFilter": { "minTier": 1, "minAtlasDrops": 0, "mapPool": "any" },
+          "mapConstraints": { "minTier": 1, "rarity": "any", "mapPool": "any" },
+          "inMapActions": [
+            { "key": "clear_sacred_flora", "textCn": "触发神圣植物散播鬼灵并击杀首领", "textEn": "Trigger Sacred Flora wisps and kill grove bosses", "priority": 58 }
+          ],
           "atlasBinding": { "strategyId": "sacred_flora", "secondaryModuleIds": [], "extraNodeIds": [], "variants": {} },
           "ratePerMap": 3,
           "synergyLinks": [
@@ -347,6 +379,10 @@
           "threadReq": { "id": "ritual", "minCount": 8 },
           "influenceReq": null,
           "mapFilter": { "minTier": 14, "minAtlasDrops": 100, "mapPool": "t16" },
+          "mapConstraints": { "minTier": 14, "rarity": "any", "mapPool": "t16" },
+          "inMapActions": [
+            { "key": "run_rituals", "textCn": "打完图内全部 4 座驱灵仪式祭坛", "textEn": "Complete all 4 Ritual altars in the map", "priority": 72 }
+          ],
           "atlasBinding": { "strategyId": "ritual", "secondaryModuleIds": [], "extraNodeIds": ["11313"], "variants": {} },
           "ratePerMap": 4,
           "synergyLinks": [
@@ -363,6 +399,10 @@
           "threadReq": { "id": "ultimatum", "minCount": 8 },
           "influenceReq": null,
           "mapFilter": { "minTier": 14, "minAtlasDrops": 100, "mapPool": "t16" },
+          "mapConstraints": { "minTier": 14, "rarity": "any", "mapPool": "t16" },
+          "inMapActions": [
+            { "key": "finish_ultimatum_10", "textCn": "打满 10 轮致命贪婪，勿中途领奖退出", "textEn": "Complete all 10 Ultimatum waves without cashing out early", "priority": 74 }
+          ],
           "atlasBinding": { "strategyId": "ultimatum", "secondaryModuleIds": [], "extraNodeIds": ["38764"], "variants": {} },
           "ratePerMap": 10,
           "synergyLinks": [
@@ -379,6 +419,10 @@
           "threadReq": { "id": "incursion", "minCount": 8 },
           "influenceReq": null,
           "mapFilter": { "minTier": 14, "minAtlasDrops": 100, "mapPool": "t16" },
+          "mapConstraints": { "minTier": 14, "rarity": "any", "mapPool": "t16" },
+          "inMapActions": [
+            { "key": "kill_incursion_architects", "textCn": "进阿瓦穿越门击杀房间建筑师", "textEn": "Enter Alva incursions and kill Architects", "priority": 70 }
+          ],
           "atlasBinding": { "strategyId": "incursion", "secondaryModuleIds": [], "extraNodeIds": [], "variants": {} },
           "ratePerMap": 4,
           "synergyLinks": [
@@ -395,6 +439,10 @@
           "threadReq": { "id": "expedition", "minCount": 8 },
           "influenceReq": null,
           "mapFilter": { "minTier": 14, "minAtlasDrops": 100, "mapPool": "t16" },
+          "mapConstraints": { "minTier": 14, "rarity": "any", "mapPool": "t16" },
+          "inMapActions": [
+            { "key": "run_expedition", "textCn": "布雷引爆先祖秘藏残骸（避开免疫词缀）", "textEn": "Detonate Expedition remnants (check immunities)", "priority": 70 }
+          ],
           "atlasBinding": { "strategyId": "expedition", "secondaryModuleIds": [], "extraNodeIds": [], "variants": {} },
           "ratePerMap": 2,
           "synergyLinks": [
@@ -411,6 +459,10 @@
           "threadReq": { "id": "breach", "minCount": 8 },
           "influenceReq": null,
           "mapFilter": { "minTier": 14, "minAtlasDrops": 100, "mapPool": "t16" },
+          "mapConstraints": { "minTier": 14, "rarity": "any", "mapPool": "t16" },
+          "inMapActions": [
+            { "key": "run_breach_hives", "textCn": "清不稳定裂隙/虫巢堡垒并击杀裂隙元帅", "textEn": "Clear Unstable Breaches/Hives and kill Marshals", "priority": 72 }
+          ],
           "atlasBinding": { "strategyId": "breach", "secondaryModuleIds": [], "extraNodeIds": [], "variants": {} },
           "ratePerMap": 4,
           "synergyLinks": [
@@ -427,6 +479,10 @@
           "threadReq": { "id": "legion", "minCount": 8 },
           "influenceReq": null,
           "mapFilter": { "minTier": 14, "minAtlasDrops": 100, "mapPool": "t16" },
+          "mapConstraints": { "minTier": 14, "rarity": "any", "mapPool": "t16" },
+          "inMapActions": [
+            { "key": "run_legion", "textCn": "点击军团柱子破冰并清空军团遭遇", "textEn": "Break out and clear Legion monolith encounters", "priority": 70 }
+          ],
           "atlasBinding": { "strategyId": "legion", "secondaryModuleIds": [], "extraNodeIds": [], "variants": {} },
           "ratePerMap": 3,
           "synergyLinks": [
@@ -443,6 +499,10 @@
           "threadReq": { "id": "betrayal", "minCount": 8 },
           "influenceReq": null,
           "mapFilter": { "minTier": 14, "minAtlasDrops": 100, "mapPool": "t16" },
+          "mapConstraints": { "minTier": 14, "rarity": "any", "mapPool": "t16" },
+          "inMapActions": [
+            { "key": "run_betrayal_safehouse", "textCn": "辛迪加优先审讯攒情报，满格即开安全屋", "textEn": "Interrogate Syndicate members and run Safehouses", "priority": 72 }
+          ],
           "atlasBinding": { "strategyId": "betrayal", "secondaryModuleIds": [], "extraNodeIds": [], "variants": {} },
           "ratePerMap": 6,
           "synergyLinks": [
@@ -459,6 +519,10 @@
           "threadReq": { "id": "blight", "minCount": 8 },
           "influenceReq": null,
           "mapFilter": { "minTier": 14, "minAtlasDrops": 100, "mapPool": "t16" },
+          "mapConstraints": { "minTier": 14, "rarity": "any", "mapPool": "t16" },
+          "inMapActions": [
+            { "key": "run_blight", "textCn": "守完图内菌潮遭遇并开启菌潮宝箱", "textEn": "Complete map Blight encounters and loot chests", "priority": 70 }
+          ],
           "atlasBinding": { "strategyId": "blight", "secondaryModuleIds": [], "extraNodeIds": [], "variants": {} },
           "ratePerMap": 2.5,
           "synergyLinks": [
@@ -475,6 +539,10 @@
           "threadReq": { "id": "bestiary", "minCount": 8 },
           "influenceReq": null,
           "mapFilter": { "minTier": 14, "minAtlasDrops": 100, "mapPool": "t16" },
+          "mapConstraints": { "minTier": 14, "rarity": "any", "mapPool": "t16" },
+          "inMapActions": [
+            { "key": "capture_red_beasts", "textCn": "顺路击杀图内红野兽自动捕获", "textEn": "Kill Red Beasts along your route to capture", "priority": 68 }
+          ],
           "atlasBinding": { "strategyId": "bestiary", "secondaryModuleIds": [], "extraNodeIds": [], "variants": {} },
           "ratePerMap": 6,
           "synergyLinks": [
@@ -491,6 +559,10 @@
           "threadReq": { "id": "abyss", "minCount": 8 },
           "influenceReq": null,
           "mapFilter": { "minTier": 14, "minAtlasDrops": 100, "mapPool": "t16" },
+          "mapConstraints": { "minTier": 14, "rarity": "any", "mapPool": "t16" },
+          "inMapActions": [
+            { "key": "run_abyss_depths", "textCn": "跟完深渊巨坑，出绿门必进绝望深渊", "textEn": "Follow Abysses and enter Abyssal Depths portals", "priority": 72 }
+          ],
           "atlasBinding": { "strategyId": "abyss", "secondaryModuleIds": [], "extraNodeIds": ["9856"], "variants": {} },
           "ratePerMap": 3,
           "synergyLinks": [
@@ -514,6 +586,10 @@
       "threadReq": null,
       "influenceReq": null,
       "mapFilter": { "minTier": 1, "minAtlasDrops": 0, "mapPool": "any" },
+      "mapConstraints": { "minTier": 1, "rarity": "any", "mapPool": "any" },
+      "inMapActions": [
+        { "key": "invoke_fate_any", "textCn": "打地图首领前先在巫会雕像激活 1~3 阶命运", "textEn": "Invoke Tier 1-3 Fates before killing map boss", "priority": 78 }
+      ],
       "atlasBinding": { "strategyId": "map_progression", "secondaryModuleIds": [], "extraNodeIds": [], "variants": {} },
       "ratePerMap": 1,
       "synergyLinks": [
@@ -533,6 +609,10 @@
       "threadReq": null,
       "influenceReq": null,
       "mapFilter": { "minTier": 1, "minAtlasDrops": 0, "mapPool": "non_unique" },
+      "mapConstraints": { "minTier": 1, "rarity": "any", "mapPool": "non_unique" },
+      "inMapActions": [
+        { "key": "clear_uncompleted_atlas", "textCn": "优先刷未点亮的异界图鉴非传奇地图", "textEn": "Prioritize uncompleted non-unique Atlas maps", "priority": 82 }
+      ],
       "atlasBinding": { "strategyId": "map_progression", "secondaryModuleIds": ["map_sustain"], "extraNodeIds": [], "variants": {} },
       "ratePerMap": 1,
       "synergyLinks": [
@@ -567,6 +647,10 @@
           "threadReq": null,
           "influenceReq": null,
           "mapFilter": { "minTier": 1, "minAtlasDrops": 0, "mapPool": "any" },
+          "mapConstraints": { "minTier": 1, "rarity": "any", "mapPool": "any" },
+          "inMapActions": [
+            { "key": "claim_atlas_runners", "textCn": "君锋镇持续派冒险者跑稀有白图并领奖", "textEn": "Run Kingsmarch Atlas Runners on rare maps and claim", "priority": 55 }
+          ],
           "atlasBinding": { "strategyId": "settlers", "secondaryModuleIds": [], "extraNodeIds": [], "variants": {} },
           "ratePerMap": 3,
           "synergyLinks": [{ "targetIndex": 8, "targetSubId": "8.1", "relation": "shares_mechanic" }],
@@ -580,6 +664,10 @@
           "threadReq": null,
           "influenceReq": null,
           "mapFilter": { "minTier": 16, "minAtlasDrops": 0, "mapPool": "red" },
+          "mapConstraints": { "minTier": 16, "rarity": "any", "mapPool": "red" },
+          "inMapActions": [
+            { "key": "open_unique_strongboxes", "textCn": "全开保险箱触发 T16 传奇箱（也可刷 2 张欧霸逃课）", "textEn": "Open all boxes for T16 Unique Strongboxes (or 2x Oba's)", "priority": 75 }
+          ],
           "atlasBinding": { "strategyId": "strongboxes", "secondaryModuleIds": ["strongboxes_utility"], "extraNodeIds": ["40754", "4908"], "variants": {} },
           "ratePerMap": 0.5,
           "synergyLinks": [
@@ -596,6 +684,10 @@
           "threadReq": null,
           "influenceReq": null,
           "mapFilter": { "minTier": 14, "minAtlasDrops": 0, "mapPool": "red" },
+          "mapConstraints": { "minTier": 14, "rarity": "any", "mapPool": "red" },
+          "inMapActions": [
+            { "key": "defeat_mercenaries", "textCn": "每图挑战佣兵堆高恶名并击败恶名佣兵", "textEn": "Stack Mercenary infamy and defeat Infamous Mercenaries", "priority": 65 }
+          ],
           "atlasBinding": { "strategyId": "mercenaries", "secondaryModuleIds": [], "extraNodeIds": [], "variants": {} },
           "ratePerMap": 0.25,
           "synergyLinks": [{ "targetIndex": 8, "targetSubId": "8.3", "relation": "shares_mechanic" }],
@@ -609,6 +701,10 @@
           "threadReq": null,
           "influenceReq": null,
           "mapFilter": { "minTier": 1, "minAtlasDrops": 0, "mapPool": "any" },
+          "mapConstraints": { "minTier": 1, "rarity": "any", "mapPool": "any" },
+          "inMapActions": [
+            { "key": "kill_rogue_exiles", "textCn": "等罪魂附身盗贼流放者后再击杀", "textEn": "Defeat Torment-possessed Rogue Exiles", "priority": 68 }
+          ],
           "atlasBinding": { "strategyId": "rogue_exiles", "secondaryModuleIds": ["torment_utility"], "extraNodeIds": [], "variants": {} },
           "ratePerMap": 1.5,
           "synergyLinks": [
@@ -625,6 +721,10 @@
           "threadReq": null,
           "influenceReq": null,
           "mapFilter": { "minTier": 1, "minAtlasDrops": 0, "mapPool": "any" },
+          "mapConstraints": { "minTier": 1, "rarity": "any", "mapPool": "any" },
+          "inMapActions": [
+            { "key": "activate_shrines", "textCn": "顺路点亮全图神龛（留意幽灵/进化神龛）", "textEn": "Activate all Shrines (watch for Apparition/Evolving)", "priority": 65 }
+          ],
           "atlasBinding": { "strategyId": "shrines", "secondaryModuleIds": ["shrines_utility"], "extraNodeIds": [], "variants": {} },
           "ratePerMap": 1,
           "synergyLinks": [{ "targetIndex": 8, "targetSubId": "8.5", "relation": "shares_mechanic" }],
@@ -638,6 +738,13 @@
           "threadReq": null,
           "influenceReq": null,
           "mapFilter": { "minTier": 1, "minAtlasDrops": 0, "mapPool": "any" },
+          "mapConstraints": { "minTier": 1, "rarity": "any", "mapPool": "any" },
+          "prepItems": [
+            { "id": "remnant_of_corruption", "labelCn": "腐化遗珍", "labelEn": "Remnant of Corruption", "mode": "carry", "marketSpecId": "sub:12.6" }
+          ],
+          "inMapActions": [
+            { "key": "corrupt_meds_essence", "textCn": "遇悲惨/忌惮/蔑视/嫉妒紫精华丢腐化遗珍再杀", "textEn": "Use Remnant of Corruption on Misery/Envy/Dread/Scorn essences", "priority": 86 }
+          ],
           "atlasBinding": { "strategyId": "essence", "secondaryModuleIds": ["essence_utility"], "extraNodeIds": [], "variants": {} },
           "ratePerMap": 0.5,
           "synergyLinks": [{ "targetIndex": 8, "targetSubId": "8.6", "relation": "shares_mechanic" }],
@@ -651,6 +758,10 @@
           "threadReq": null,
           "influenceReq": null,
           "mapFilter": { "minTier": 1, "minAtlasDrops": 0, "mapPool": "any" },
+          "mapConstraints": { "minTier": 1, "rarity": "any", "mapPool": "any" },
+          "inMapActions": [
+            { "key": "kill_possessed_monsters", "textCn": "击杀被罪魂附身的稀有怪与地图首领", "textEn": "Defeat Torment-possessed rares and map bosses", "priority": 65 }
+          ],
           "atlasBinding": { "strategyId": "torment", "secondaryModuleIds": ["torment_utility"], "extraNodeIds": [], "variants": {} },
           "ratePerMap": 1,
           "synergyLinks": [{ "targetIndex": 8, "targetSubId": "8.7", "relation": "shares_mechanic" }],
@@ -664,6 +775,10 @@
           "threadReq": null,
           "influenceReq": null,
           "mapFilter": { "minTier": 14, "minAtlasDrops": 0, "mapPool": "red" },
+          "mapConstraints": { "minTier": 14, "rarity": "any", "mapPool": "red" },
+          "inMapActions": [
+            { "key": "clear_sacred_flora", "textCn": "触发神圣植物并击杀生成的 T4 首领", "textEn": "Trigger Sacred Flora and defeat T4 grove bosses", "priority": 66 }
+          ],
           "atlasBinding": { "strategyId": "sacred_flora", "secondaryModuleIds": [], "extraNodeIds": [], "variants": {} },
           "ratePerMap": 0.25,
           "synergyLinks": [{ "targetIndex": 8, "targetSubId": "8.8", "relation": "shares_mechanic" }],
@@ -697,6 +812,13 @@
           "threadReq": { "id": "ritual", "minCount": 8 },
           "influenceReq": null,
           "mapFilter": { "minTier": 14, "minAtlasDrops": 100, "mapPool": "t16" },
+          "mapConstraints": { "minTier": 14, "minAreaLevel": 81, "rarity": "any", "mapPool": "t16" },
+          "prepItems": [
+            { "id": "blood_filled_vessel", "labelCn": "浸血法器", "labelEn": "Blood-filled Vessel", "countPerMap": 1, "mode": "per_map", "marketSpecId": "sub:13.1" }
+          ],
+          "inMapActions": [
+            { "key": "ritual_with_vessel", "textCn": "地图仪放 1 个浸血法器并打完全部仪式", "textEn": "Socket 1 Blood-filled Vessel and clear all Rituals", "priority": 88 }
+          ],
           "atlasBinding": { "strategyId": "ritual", "secondaryModuleIds": [], "extraNodeIds": ["11313"], "variants": {} },
           "ratePerMap": 1,
           "synergyLinks": [{ "targetIndex": 36, "targetSubId": "36.1", "relation": "shares_mechanic" }],
@@ -710,6 +832,10 @@
           "threadReq": { "id": "ultimatum", "minCount": 8 },
           "influenceReq": null,
           "mapFilter": { "minTier": 14, "minAtlasDrops": 100, "mapPool": "t16" },
+          "mapConstraints": { "minTier": 14, "minAreaLevel": 81, "rarity": "any", "mapPool": "t16" },
+          "inMapActions": [
+            { "key": "finish_ultimatum_10", "textCn": "打满 10 轮致命贪婪，勿中途领奖退出", "textEn": "Complete all 10 Ultimatum waves without cashing out early", "priority": 82 }
+          ],
           "atlasBinding": { "strategyId": "ultimatum", "secondaryModuleIds": [], "extraNodeIds": [], "variants": {} },
           "ratePerMap": 1,
           "synergyLinks": [{ "targetIndex": 36, "targetSubId": "36.2", "relation": "shares_mechanic" }],
@@ -723,6 +849,13 @@
           "threadReq": null,
           "influenceReq": null,
           "mapFilter": { "minTier": 14, "minAtlasDrops": 0, "mapPool": "side_area" },
+          "mapConstraints": { "minAreaLevel": 81, "rarity": "any", "mapPool": "side_area" },
+          "prepItems": [
+            { "id": "chronicle_atziri", "labelCn": "81+ 皇室会议厅编年史", "labelEn": "ilvl 81+ Chronicle (Atziri)", "mode": "ticket", "marketSpecId": "sub:13.3" }
+          ],
+          "inMapActions": [
+            { "key": "kill_temple_atziri", "textCn": "进神庙击杀阿兹里女王（备防反伤）", "textEn": "Kill Queen Atziri in Temple (watch reflect)", "priority": 75 }
+          ],
           "atlasBinding": { "strategyId": "incursion", "secondaryModuleIds": [], "extraNodeIds": [], "variants": {} },
           "ratePerMap": 1,
           "synergyLinks": [{ "targetIndex": 36, "targetSubId": "36.3", "relation": "shares_mechanic" }],
@@ -736,6 +869,13 @@
           "threadReq": null,
           "influenceReq": null,
           "mapFilter": { "minTier": 14, "minAtlasDrops": 0, "mapPool": "side_area" },
+          "mapConstraints": { "minAreaLevel": 81, "rarity": "any", "mapPool": "side_area" },
+          "prepItems": [
+            { "id": "expedition_logbook", "labelCn": "81+ 先祖秘藏日志", "labelEn": "ilvl 81+ Logbook", "mode": "ticket", "marketSpecId": "sub:13.4" }
+          ],
+          "inMapActions": [
+            { "key": "logbook_10_remnants", "textCn": "日志炸药串连至少 10 个残骸（避免疫词缀）", "textEn": "Chain >=10 Remnants in Logbook (check immunities)", "priority": 75 }
+          ],
           "atlasBinding": { "strategyId": "expedition", "secondaryModuleIds": [], "extraNodeIds": [], "variants": {} },
           "ratePerMap": 1,
           "synergyLinks": [{ "targetIndex": 36, "targetSubId": "36.4", "relation": "shares_mechanic" }],
@@ -749,6 +889,10 @@
           "threadReq": { "id": "breach", "minCount": 8 },
           "influenceReq": null,
           "mapFilter": { "minTier": 14, "minAtlasDrops": 100, "mapPool": "t16" },
+          "mapConstraints": { "minTier": 14, "minAreaLevel": 81, "rarity": "any", "mapPool": "t16" },
+          "inMapActions": [
+            { "key": "run_breach_hives", "textCn": "清裂隙巢穴堡垒并击杀裂隙元帅", "textEn": "Complete Hive Fortresses and defeat Breach Marshals", "priority": 80 }
+          ],
           "atlasBinding": { "strategyId": "breach", "secondaryModuleIds": [], "extraNodeIds": [], "variants": {} },
           "ratePerMap": 0.6,
           "synergyLinks": [{ "targetIndex": 36, "targetSubId": "36.5", "relation": "shares_mechanic" }],
@@ -762,6 +906,13 @@
           "threadReq": null,
           "influenceReq": null,
           "mapFilter": { "minTier": 14, "minAtlasDrops": 0, "mapPool": "side_area" },
+          "mapConstraints": { "minAreaLevel": 81, "rarity": "any", "mapPool": "side_area" },
+          "prepItems": [
+            { "id": "legion_emblems", "labelCn": "81+ 军团徽章", "labelEn": "ilvl 81+ Legion Emblems", "mode": "ticket", "marketSpecId": "sub:13.6" }
+          ],
+          "inMapActions": [
+            { "key": "domain_25_rewards", "textCn": "永战之域至少击碎 25 个奖励水晶", "textEn": "Shatter >=25 reward crystals in Domain of Timeless Conflict", "priority": 75 }
+          ],
           "atlasBinding": { "strategyId": "legion", "secondaryModuleIds": [], "extraNodeIds": [], "variants": {} },
           "ratePerMap": 1,
           "synergyLinks": [{ "targetIndex": 36, "targetSubId": "36.6", "relation": "shares_mechanic" }],
@@ -775,6 +926,10 @@
           "threadReq": { "id": "betrayal", "minCount": 8 },
           "influenceReq": null,
           "mapFilter": { "minTier": 14, "minAtlasDrops": 100, "mapPool": "t16" },
+          "mapConstraints": { "minTier": 14, "minAreaLevel": 81, "rarity": "any", "mapPool": "t16" },
+          "inMapActions": [
+            { "key": "run_betrayal_safehouse", "textCn": "辛迪加优先审讯攒情报，满格即开 81+ 安全屋", "textEn": "Interrogate Syndicate for intel and clear ilvl 81+ Safehouses", "priority": 82 }
+          ],
           "atlasBinding": { "strategyId": "betrayal", "secondaryModuleIds": [], "extraNodeIds": [], "variants": {} },
           "ratePerMap": 0.5,
           "synergyLinks": [{ "targetIndex": 36, "targetSubId": "36.7", "relation": "shares_mechanic" }],
@@ -788,6 +943,13 @@
           "threadReq": null,
           "influenceReq": null,
           "mapFilter": { "minTier": 14, "minAtlasDrops": 0, "mapPool": "side_area" },
+          "mapConstraints": { "minTier": 14, "minAreaLevel": 81, "rarity": "any", "mapPool": "side_area" },
+          "prepItems": [
+            { "id": "blighted_map", "labelCn": "T14+ 菌潮图（涂 3 琥珀油）", "labelEn": "T14+ Blighted Map (3x Amber)", "mode": "ticket", "marketSpecId": "sub:13.8" }
+          ],
+          "inMapActions": [
+            { "key": "clear_blighted_map", "textCn": "冰冻+流星塔控场通关 T14+ 菌潮图", "textEn": "Clear T14+ Blighted Maps with Freeze + Meteor towers", "priority": 74 }
+          ],
           "atlasBinding": { "strategyId": "blight", "secondaryModuleIds": [], "extraNodeIds": [], "variants": {} },
           "ratePerMap": 1,
           "synergyLinks": [{ "targetIndex": 36, "targetSubId": "36.8", "relation": "shares_mechanic" }],
@@ -801,6 +963,13 @@
           "threadReq": null,
           "influenceReq": null,
           "mapFilter": { "minTier": 14, "minAtlasDrops": 0, "mapPool": "side_area" },
+          "mapConstraints": { "minAreaLevel": 81, "rarity": "any", "mapPool": "side_area" },
+          "prepItems": [
+            { "id": "bestiary_boss_beast", "labelCn": "81+ 猎魔首领野兽", "labelEn": "ilvl 81+ Bestiary Boss Beast", "mode": "ticket", "marketSpecId": "sub:13.9" }
+          ],
+          "inMapActions": [
+            { "key": "run_menagerie_boss", "textCn": "鲜血祭坛开 81+ 猎魔首领（法瑞尔同步 #28.8）", "textEn": "Run ilvl 81+ Menagerie boss portals (Farrul also #28.8)", "priority": 74 }
+          ],
           "atlasBinding": { "strategyId": "bestiary", "secondaryModuleIds": [], "extraNodeIds": [], "variants": {} },
           "ratePerMap": 1,
           "synergyLinks": [
@@ -817,6 +986,10 @@
           "threadReq": { "id": "abyss", "minCount": 8 },
           "influenceReq": null,
           "mapFilter": { "minTier": 14, "minAtlasDrops": 100, "mapPool": "t16" },
+          "mapConstraints": { "minTier": 14, "minAreaLevel": 81, "rarity": "any", "mapPool": "t16" },
+          "inMapActions": [
+            { "key": "run_abyss_depths", "textCn": "深渊出绿色地底入口必进并清完绝望深渊", "textEn": "Enter green Abyssal Depths portals and clear", "priority": 82 }
+          ],
           "atlasBinding": { "strategyId": "abyss", "secondaryModuleIds": [], "extraNodeIds": ["9856"], "variants": {} },
           "ratePerMap": 0.6,
           "synergyLinks": [{ "targetIndex": 36, "targetSubId": "36.10", "relation": "shares_mechanic" }],
@@ -836,6 +1009,10 @@
       "threadReq": null,
       "influenceReq": null,
       "mapFilter": { "minTier": 11, "minAtlasDrops": 0, "mapPool": "red" },
+      "mapConstraints": { "minTier": 11, "rarity": "any", "mapPool": "red" },
+      "inMapActions": [
+        { "key": "invoke_fate_tier3", "textCn": "同图选 2 张相同命运卡升 3 阶再击杀首领", "textEn": "Pick 2 matching Fate cards for Tier 3 before map boss", "priority": 90 }
+      ],
       "atlasBinding": null,
       "ratePerMap": 3,
       "synergyLinks": [
@@ -937,6 +1114,10 @@
       "threadReq": null,
       "influenceReq": null,
       "mapFilter": { "minTier": 11, "minAtlasDrops": 0, "mapPool": "red" },
+      "mapConstraints": { "minTier": 11, "rarity": "any", "mapPool": "red" },
+      "inMapActions": [
+        { "key": "pick_needed_fate_reward", "textCn": "点命运时优先挑选 #18 尚未满 30 次的奖励类型", "textEn": "Pick Fate reward types still below 30 for #18", "priority": 64 }
+      ],
       "atlasBinding": null,
       "ratePerMap": 2,
       "synergyLinks": [
@@ -1037,6 +1218,7 @@
       "threadReq": null,
       "influenceReq": null,
       "mapFilter": { "minTier": 11, "minAtlasDrops": 0, "mapPool": "red" },
+      "mapConstraints": { "minTier": 11, "rarity": "any", "mapPool": "red" },
       "atlasBinding": { "strategyId": null, "secondaryModuleIds": ["mirage"], "extraNodeIds": [], "variants": { "712": 8618 } },
       "ratePerMap": 0.8,
       "synergyLinks": [
@@ -1045,17 +1227,73 @@
       "tipCn": "异界盘勾选「沙海幻境」副模块（含外来实体 712 偏向沙海）或直买带「区域内有一个沙海幻境」词缀地图，选愿景 x30 + 单印记 x10 + 买「漆黑巴雅」击败萨瑞斯(同步 #28.11)最快。",
       "tipEn": "Add the Mirage secondary module (712 -> Mirage) or buy maps with 'Area contains a Mirage'; pick Wishes x30 + one Sigil x10 + Saresh via The Black Barya (also clears #28.11).",
       "subRules": [
-        { "subId": "21.1", "mechanicId": "mirage", "difficulty": 2, "ratePerMap": 1, "atlasBinding": { "strategyId": null, "secondaryModuleIds": ["mirage"], "extraNodeIds": [], "variants": { "712": 8618 } } },
-        { "subId": "21.2", "mechanicId": "mirage", "difficulty": 2, "ratePerMap": 0.5, "atlasBinding": { "strategyId": null, "secondaryModuleIds": ["mirage"], "extraNodeIds": [], "variants": { "712": 8618 } } },
-        { "subId": "21.3", "mechanicId": "mirage", "difficulty": 2, "ratePerMap": 0.5, "atlasBinding": { "strategyId": null, "secondaryModuleIds": ["mirage"], "extraNodeIds": [], "variants": { "712": 8618 } } },
-        { "subId": "21.4", "mechanicId": "mirage", "difficulty": 2, "ratePerMap": 0.5, "atlasBinding": { "strategyId": null, "secondaryModuleIds": ["mirage"], "extraNodeIds": [], "variants": { "712": 8618 } } },
-        { "subId": "21.5", "mechanicId": "mirage", "difficulty": 3, "ratePerMap": 1, "atlasBinding": { "strategyId": null, "secondaryModuleIds": ["mirage"], "extraNodeIds": [], "variants": { "712": 8618 } } },
+        {
+          "subId": "21.1",
+          "mechanicId": "mirage",
+          "difficulty": 2,
+          "ratePerMap": 1,
+          "mapConstraints": { "minTier": 11, "rarity": "any", "mapPool": "red" },
+          "inMapActions": [
+            { "key": "mirage_choose_wish", "textCn": "进入沙海幻境并选择愿景（遇萨瑞斯顺手击杀）", "textEn": "Enter Mirage and choose a Wish", "priority": 82 }
+          ],
+          "atlasBinding": { "strategyId": null, "secondaryModuleIds": ["mirage"], "extraNodeIds": [], "variants": { "712": 8618 } }
+        },
+        {
+          "subId": "21.2",
+          "mechanicId": "mirage",
+          "difficulty": 2,
+          "ratePerMap": 0.5,
+          "mapConstraints": { "minTier": 11, "rarity": "any", "mapPool": "red" },
+          "inMapActions": [
+            { "key": "mirage_sigil_navira", "textCn": "沙海幻境选愿景时优先选「纳薇拉印记」", "textEn": "Choose Wishes with Sigils of Navira in Mirage", "priority": 85 }
+          ],
+          "atlasBinding": { "strategyId": null, "secondaryModuleIds": ["mirage"], "extraNodeIds": [], "variants": { "712": 8618 } }
+        },
+        {
+          "subId": "21.3",
+          "mechanicId": "mirage",
+          "difficulty": 2,
+          "ratePerMap": 0.5,
+          "mapConstraints": { "minTier": 11, "rarity": "any", "mapPool": "red" },
+          "inMapActions": [
+            { "key": "mirage_sigil_ruzhan", "textCn": "沙海幻境选愿景时优先选「鲁詹印记」", "textEn": "Choose Wishes with Sigils of Ruzhan in Mirage", "priority": 85 }
+          ],
+          "atlasBinding": { "strategyId": null, "secondaryModuleIds": ["mirage"], "extraNodeIds": [], "variants": { "712": 8618 } }
+        },
+        {
+          "subId": "21.4",
+          "mechanicId": "mirage",
+          "difficulty": 2,
+          "ratePerMap": 0.5,
+          "mapConstraints": { "minTier": 11, "rarity": "any", "mapPool": "red" },
+          "inMapActions": [
+            { "key": "mirage_sigil_kelari", "textCn": "沙海幻境选愿景时优先选「凯拉里印记」", "textEn": "Choose Wishes with Sigils of Kelari in Mirage", "priority": 85 }
+          ],
+          "atlasBinding": { "strategyId": null, "secondaryModuleIds": ["mirage"], "extraNodeIds": [], "variants": { "712": 8618 } }
+        },
+        {
+          "subId": "21.5",
+          "mechanicId": "mirage",
+          "difficulty": 3,
+          "ratePerMap": 1,
+          "mapConstraints": { "minTier": 11, "rarity": "any", "mapPool": "red" },
+          "inMapActions": [
+            { "key": "mirage_kill_boss", "textCn": "进入沙海幻境区域并击杀幻境地图首领", "textEn": "Defeat the Map Boss inside the Miraged area", "priority": 84 }
+          ],
+          "atlasBinding": { "strategyId": null, "secondaryModuleIds": ["mirage"], "extraNodeIds": [], "variants": { "712": 8618 } }
+        },
         {
           "subId": "21.6",
           "mechanicId": "mirage",
           "difficulty": 3,
           "phaseGroup": "boss_unique",
           "ratePerMap": 1,
+          "prepItems": [
+            { "id": "black_barya", "labelCn": "漆黑巴雅（萨瑞斯门票）", "labelEn": "The Black Barya (Saresh)", "mode": "ticket", "marketSpecId": "sub:21.6" }
+          ],
+          "inMapActions": [
+            { "key": "kill_saresh", "textCn": "开启「漆黑巴雅」击败萨瑞斯（同步 #28.11）", "textEn": "Run The Black Barya and defeat Saresh (also #28.11)", "priority": 80 }
+          ],
           "atlasBinding": { "strategyId": null, "secondaryModuleIds": ["mirage"], "extraNodeIds": [], "variants": { "712": 8618 } },
           "synergyLinks": [{ "targetIndex": 28, "targetSubId": "28.11", "relation": "exact_overlap" }]
         }
@@ -1072,6 +1310,9 @@
       "threadReq": null,
       "influenceReq": null,
       "mapFilter": null,
+      "inMapActions": [
+        { "key": "collect_viscera_heads", "textCn": "捡起掉落的守卫/梦魇首领头颅放入柳条人", "textEn": "Loot Guardian/Nightmare boss Viscera and slot in Wickerman", "priority": 52 }
+      ],
       "atlasBinding": null,
       "synergyLinks": [
         { "targetIndex": 30, "relation": "fed_by", "noteCn": "刷 #30 守卫/征服者/梦魇首领会直接掉落对应内脏", "noteEn": "Guardian/Conqueror/Nightmare bosses in #30 drop these Viscera" },
@@ -1129,6 +1370,10 @@
       "threadReq": { "id": "any", "minCount": 24 },
       "influenceReq": null,
       "mapFilter": { "minTier": 14, "minAtlasDrops": 100, "mapPool": "t16" },
+      "mapConstraints": { "minTier": 14, "rarity": "any", "mapPool": "t16" },
+      "inMapActions": [
+        { "key": "kill_map_boss_threads", "textCn": "击杀地图首领完成地图（仅冲丝线时机制可跳过）", "textEn": "Kill the Map Boss to complete map (Threads credit on boss kill)", "priority": 56 }
+      ],
       "atlasBinding": { "strategyId": null, "secondaryModuleIds": ["threads_drop"], "extraNodeIds": [], "variants": {} },
       "ratePerMap": 24,
       "synergyLinks": [
@@ -1181,6 +1426,11 @@
       "threadReq": null,
       "influenceReq": null,
       "mapFilter": { "minTier": 16, "minAtlasDrops": 100, "mapPool": "t16" },
+      "mapConstraints": { "minTier": 16, "rarity": "any", "minAtlasDrops": 100, "mapPool": "t16" },
+      "inMapActions": [
+        { "key": "invoke_fate_tier3", "textCn": "同图选 2 张相同命运卡升 3 阶再击杀首领", "textEn": "Pick 2 matching Fate cards for Tier 3 before map boss", "priority": 90 },
+        { "key": "pick_new_tier3_fate", "textCn": "优先挑 #26 尚未点亮的不同 3 阶命运种类", "textEn": "Prioritize distinct uncompleted Tier 3 Fate types for #26", "priority": 74 }
+      ],
       "atlasBinding": { "strategyId": null, "secondaryModuleIds": ["explicit_mod_effect"], "extraNodeIds": [], "variants": {} },
       "ratePerMap": 1,
       "synergyLinks": [
@@ -1215,6 +1465,10 @@
           "mechanicId": "ritual",
           "difficulty": 3,
           "threadReq": { "id": "ritual", "minCount": 1 },
+          "mapConstraints": { "minTier": 14, "rarity": "any", "mapPool": "t16" },
+          "inMapActions": [
+            { "key": "cc_ritual_flora", "textCn": "在驱灵仪式圈内击杀受滋养的稀有神圣生灵", "textEn": "Kill a Rare Sacred Fauna inside Ritual ground", "priority": 84 }
+          ],
           "atlasBinding": { "strategyId": "ritual", "secondaryModuleIds": [], "extraNodeIds": ["54874", "45664"], "variants": {} },
           "ratePerMap": 0.5,
           "tipCn": "仪式+神圣植物同盘，在祭坛圈内清掉神圣生灵即可触发。"
@@ -1224,6 +1478,10 @@
           "mechanicId": "ultimatum",
           "difficulty": 3,
           "threadReq": { "id": "ultimatum", "minCount": 1 },
+          "mapConstraints": { "minTier": 14, "rarity": "any", "mapPool": "t16" },
+          "inMapActions": [
+            { "key": "cc_ultimatum_exile", "textCn": "击败获得混沌赐福的盗贼流放者", "textEn": "Defeat a Chaos-Blessed Rogue Exile", "priority": 84 }
+          ],
           "atlasBinding": { "strategyId": "ultimatum", "secondaryModuleIds": [], "extraNodeIds": ["43976", "29452"], "variants": {} },
           "ratePerMap": 0.5,
           "tipCn": "致命贪婪+盗贼流放者同盘，击败获得混沌赐福的流放者。"
@@ -1233,6 +1491,10 @@
           "mechanicId": "incursion",
           "difficulty": 3,
           "threadReq": { "id": "incursion", "minCount": 1 },
+          "mapConstraints": { "minTier": 14, "rarity": "any", "mapPool": "t16" },
+          "inMapActions": [
+            { "key": "cc_incursion_tempest", "textCn": "在受到风暴影响时击杀穿越建筑师", "textEn": "Kill an Incursion Architect while affected by Tempest", "priority": 84 }
+          ],
           "atlasBinding": { "strategyId": "incursion", "secondaryModuleIds": [], "extraNodeIds": [], "variants": {} },
           "ratePerMap": 0.5,
           "tipCn": "穿越搭配带风暴词缀的地图或风暴房间击杀建筑师。"
@@ -1242,6 +1504,10 @@
           "mechanicId": "expedition",
           "difficulty": 2,
           "threadReq": { "id": "expedition", "minCount": 1 },
+          "mapConstraints": { "minTier": 14, "rarity": "any", "mapPool": "t16" },
+          "inMapActions": [
+            { "key": "cc_expedition_torment", "textCn": "让罪魂附身先祖符纹怪物后再击杀", "textEn": "Defeat a Torment-possessed Runic monster", "priority": 84 }
+          ],
           "atlasBinding": { "strategyId": "expedition", "secondaryModuleIds": ["torment_utility"], "extraNodeIds": [], "variants": {} },
           "ratePerMap": 0.8,
           "tipCn": "先祖秘藏+罪魂副模块(降灵 5239)同盘，极易附身符纹稀有怪。"
@@ -1251,6 +1517,13 @@
           "mechanicId": "breach",
           "difficulty": 2,
           "threadReq": { "id": "breach", "minCount": 1 },
+          "mapConstraints": { "minTier": 14, "rarity": "any", "mapPool": "t16" },
+          "prepItems": [
+            { "id": "delirium_orb", "labelCn": "雾魇宝珠（可选保底迷雾）", "labelEn": "Delirium Orb (optional)", "countPerMap": 1, "mode": "per_map", "optional": true, "marketSpecId": "sub:27.5" }
+          ],
+          "inMapActions": [
+            { "key": "cc_breach_delirium", "textCn": "先开迷雾镜（或贴雾魇宝珠）亢奋下杀裂隙元帅", "textEn": "Defeat a Breach Marshal while Delirious", "priority": 86 }
+          ],
           "atlasBinding": { "strategyId": "breach", "secondaryModuleIds": ["delirium"], "extraNodeIds": [], "variants": { "712": 17864 } },
           "ratePerMap": 0.7,
           "tipCn": "裂隙+惊悸迷雾副模块（或贴 1 颗迷雾宝珠）在亢奋下击杀裂隙元帅。"
@@ -1260,6 +1533,10 @@
           "mechanicId": "legion",
           "difficulty": 2,
           "threadReq": { "id": "legion", "minCount": 1 },
+          "mapConstraints": { "minTier": 14, "rarity": "any", "mapPool": "t16" },
+          "inMapActions": [
+            { "key": "cc_legion_sentinel", "textCn": "用近卫哨兵标记破冰后的军团将军再击杀", "textEn": "Tag a broken-out Legion General with Sentinel then kill", "priority": 86 }
+          ],
           "atlasBinding": { "strategyId": "legion", "secondaryModuleIds": ["sentinels"], "extraNodeIds": [], "variants": { "712": 50999 } },
           "ratePerMap": 0.7,
           "tipCn": "军团+近卫副模块，用埋藏护卫扫过刚破冰的军团将军后击杀。"
@@ -1269,6 +1546,10 @@
           "mechanicId": "betrayal",
           "difficulty": 1,
           "threadReq": { "id": "betrayal", "minCount": 1 },
+          "mapConstraints": { "minTier": 14, "rarity": "any", "mapPool": "t16" },
+          "inMapActions": [
+            { "key": "cc_betrayal_shrine", "textCn": "先吃神龛 Buff 再击杀不朽辛迪加成员", "textEn": "Activate a Shrine then kill a Syndicate member", "priority": 86 }
+          ],
           "atlasBinding": { "strategyId": "betrayal", "secondaryModuleIds": ["shrines_utility"], "extraNodeIds": [], "variants": {} },
           "ratePerMap": 1,
           "tipCn": "背叛者+神龛副模块，吃到神龛 Buff 后再击杀辛迪加成员即可，1 图必成。"
@@ -1278,6 +1559,10 @@
           "mechanicId": "blight",
           "difficulty": 2,
           "threadReq": { "id": "blight", "minCount": 1 },
+          "mapConstraints": { "minTier": 14, "rarity": "any", "mapPool": "t16" },
+          "inMapActions": [
+            { "key": "cc_blight_strongbox", "textCn": "开启菌潮通道旁刷出的菌潮保险箱", "textEn": "Open a Blighted Strongbox near Blight lanes", "priority": 84 }
+          ],
           "atlasBinding": { "strategyId": "blight", "secondaryModuleIds": ["strongboxes_utility"], "extraNodeIds": [], "variants": {} },
           "ratePerMap": 0.7,
           "tipCn": "菌潮+保险箱副模块，打开菌潮通道旁的菌潮保险箱。"
@@ -1287,6 +1572,10 @@
           "mechanicId": "bestiary",
           "difficulty": 1,
           "threadReq": { "id": "bestiary", "minCount": 1 },
+          "mapConstraints": { "minTier": 14, "rarity": "any", "mapPool": "t16" },
+          "inMapActions": [
+            { "key": "cc_bestiary_essence", "textCn": "击杀并捕获携带精华词缀的野兽", "textEn": "Capture a Beast holding an Essence", "priority": 84 }
+          ],
           "atlasBinding": { "strategyId": "bestiary", "secondaryModuleIds": ["essence_utility"], "extraNodeIds": [], "variants": {} },
           "ratePerMap": 1,
           "tipCn": "猎魔+精华副模块，极高概率出携带精华的野兽，1~2 图搞定。"
@@ -1296,6 +1585,13 @@
           "mechanicId": "abyss",
           "difficulty": 1,
           "threadReq": { "id": "abyss", "minCount": 1 },
+          "mapConstraints": { "minTier": 14, "rarity": "any", "mapPool": "t16" },
+          "prepItems": [
+            { "id": "chaplain_warrant", "labelCn": "佣兵凭证（魂井牧师 · 可选逃课）", "labelEn": "Mercenary Warrant (Chaplain · optional)", "mode": "ticket", "optional": true, "marketSpecId": "sub:27.10" }
+          ],
+          "inMapActions": [
+            { "key": "cc_abyss_chaplain", "textCn": "深渊遭遇魂井牧师击杀（或买凭证直接逃课）", "textEn": "Defeat Chaplain of the Well (or use Warrant)", "priority": 84 }
+          ],
           "atlasBinding": { "strategyId": "abyss", "secondaryModuleIds": [], "extraNodeIds": ["50374"], "variants": {} },
           "ratePerMap": 0.8,
           "tipCn": "3.30 深渊×佣兵专属：点佣兵几率(50374)+深渊丝线触发，或直接市集买「佣兵凭证（魂井牧师）」进图速杀逃课。",
@@ -1323,7 +1619,21 @@
       "tipCn": "12 选 7 优先选门票便宜、无需漫长前置的：法瑞尔、欧莱娜、卡塔莉娜、迷雾之王、萨瑞斯（可交易碎片「漆黑巴雅」）、欧罗什或莉西娅；试炼使者由地图 10 轮致命贪婪刷出（贪婪战书不出首领）。",
       "tipEn": "Pick the 7 fastest/cheapest bosses: Farrul, Oshabi, Catarina, King in the Mists, Saresh (tradeable The Black Barya), Olroth/Lycia; Trialmaster spawns from map 10-round Ultimatums (Inscribed Ultimatums do not spawn him).",
       "subRules": [
-        { "subId": "28.1", "mechanicId": "ultimatum", "difficulty": 3, "ratePerMap": 1, "tipCn": "地图 10 轮致命贪婪最后一轮刷出（贪婪战书不出首领）；放多根致命贪婪丝线 + 点「勇闯高塔(38764)」提高出现几率", "tipEn": "Spawns on round 10 of map Ultimatums (Inscribed Ultimatums do not spawn him); stack Ultimatum Threads + Brave The Tower (38764)" },
+        {
+          "subId": "28.1",
+          "mechanicId": "ultimatum",
+          "difficulty": 4,
+          "threadReq": { "id": "ultimatum", "minCount": 8 },
+          "mapFilter": { "minTier": 14, "minAtlasDrops": 0, "mapPool": "t16" },
+          "mapConstraints": { "minTier": 14, "rarity": "any", "mapPool": "t16" },
+          "inMapActions": [
+            { "key": "kill_trialmaster_map", "textCn": "地图打满 10 轮致命贪婪刷试炼使者（战书不出）", "textEn": "Finish 10-round map Ultimatums for Trialmaster (not Inscribed)", "priority": 85 }
+          ],
+          "atlasBinding": { "strategyId": "ultimatum", "secondaryModuleIds": [], "extraNodeIds": ["38764"], "variants": {} },
+          "ratePerMap": 0.3,
+          "tipCn": "地图 10 轮致命贪婪最后一轮刷出（贪婪战书不出首领）；放多根致命贪婪丝线 + 点「勇闯高塔(38764)」提高出现几率",
+          "tipEn": "Spawns on round 10 of map Ultimatums (Inscribed Ultimatums do not spawn him); stack Ultimatum Threads + Brave The Tower (38764)"
+        },
         { "subId": "28.2", "mechanicId": "ritual", "difficulty": 2, "ratePerMap": 1 },
         { "subId": "28.3", "mechanicId": "sacred_flora", "difficulty": 2, "ratePerMap": 1 },
         { "subId": "28.4", "mechanicId": "betrayal", "difficulty": 2, "ratePerMap": 1 },
@@ -1333,7 +1643,21 @@
         { "subId": "28.8", "mechanicId": "bestiary", "difficulty": 2, "ratePerMap": 1, "synergyLinks": [{ "targetIndex": 13, "targetSubId": "13.9", "relation": "feeds" }] },
         { "subId": "28.9", "mechanicId": "delirium", "difficulty": 4, "ratePerMap": 1 },
         { "subId": "28.10", "mechanicId": "breach", "difficulty": 3, "ratePerMap": 1 },
-        { "subId": "28.11", "mechanicId": "mirage", "difficulty": 2, "ratePerMap": 1, "synergyLinks": [{ "targetIndex": 21, "targetSubId": "21.6", "relation": "exact_overlap" }], "tipCn": "市集直买可交易碎片「漆黑巴雅」开启，一杀同步完成 #21.6", "tipEn": "Buy tradeable fragment The Black Barya to open directly (also completes #21.6)" },
+        {
+          "subId": "28.11",
+          "mechanicId": "mirage",
+          "difficulty": 2,
+          "ratePerMap": 1,
+          "prepItems": [
+            { "id": "black_barya", "labelCn": "漆黑巴雅（萨瑞斯门票）", "labelEn": "The Black Barya (Saresh)", "mode": "ticket", "marketSpecId": "sub:21.6" }
+          ],
+          "inMapActions": [
+            { "key": "kill_saresh", "textCn": "开启「漆黑巴雅」击败萨瑞斯（同步 #21.6）", "textEn": "Run The Black Barya and defeat Saresh (also #21.6)", "priority": 80 }
+          ],
+          "synergyLinks": [{ "targetIndex": 21, "targetSubId": "21.6", "relation": "exact_overlap" }],
+          "tipCn": "市集直买可交易碎片「漆黑巴雅」开启，一杀同步完成 #21.6",
+          "tipEn": "Buy tradeable fragment The Black Barya to open directly (also completes #21.6)"
+        },
         { "subId": "28.12", "mechanicId": null, "difficulty": 4, "ratePerMap": 1 }
       ]
     },
@@ -1348,6 +1672,10 @@
       "threadReq": null,
       "influenceReq": null,
       "mapFilter": { "minTier": 11, "minAtlasDrops": 0, "mapPool": "red" },
+      "mapConstraints": { "minTier": 11, "rarity": "any", "mapPool": "red" },
+      "inMapActions": [
+        { "key": "clear_atlas_anomalies", "textCn": "顺路触发并完成图内出现的异界异象", "textEn": "Enter and complete Atlas Anomalies encountered in maps", "priority": 66 }
+      ],
       "atlasBinding": { "strategyId": null, "secondaryModuleIds": ["atlas_anomalies"], "extraNodeIds": ["64222"], "variants": {} },
       "ratePerMap": 0.5,
       "synergyLinks": [],
@@ -1365,6 +1693,11 @@
       "threadReq": null,
       "influenceReq": "maven",
       "mapFilter": { "minTier": 16, "minAtlasDrops": 100, "mapPool": "guardian_conqueror" },
+      "mapConstraints": { "minTier": 16, "rarity": "rare", "minAtlasDrops": 100, "mapPool": "guardian_conqueror" },
+      "inMapActions": [
+        { "key": "invoke_fate_tier3", "textCn": "同图选 2 张相同命运卡升 3 阶再击杀首领", "textEn": "Pick 2 matching Fate cards for Tier 3 before map boss", "priority": 90 },
+        { "key": "maven_destructive_play", "textCn": "清至低残怪进首领房，触发贤主毁灭游戏增援首领", "textEn": "Clear map before boss to trigger Destructive Play extra bosses", "priority": 88 }
+      ],
       "atlasBinding": { "strategyId": "destructive_boss", "secondaryModuleIds": ["guardian_boss_maps", "explicit_mod_effect"], "extraNodeIds": [], "variants": {} },
       "ratePerMap": 1,
       "synergyLinks": [
@@ -1408,6 +1741,10 @@
       "threadReq": null,
       "influenceReq": null,
       "mapFilter": { "minTier": 14, "minAtlasDrops": 100, "mapPool": "t16" },
+      "mapConstraints": { "minTier": 14, "rarity": "any", "minAtlasDrops": 100, "mapPool": "t16" },
+      "inMapActions": [
+        { "key": "complete_high_drops_map", "textCn": "击杀首领完成高异界掉落%地图（顺带累计 #31）", "textEn": "Kill boss to complete high Atlas Drops % maps for #31", "priority": 48 }
+      ],
       "atlasBinding": { "strategyId": null, "secondaryModuleIds": ["explicit_mod_effect"], "extraNodeIds": [], "variants": {} },
       "ratePerMap": 150,
       "synergyLinks": [],
@@ -1439,6 +1776,10 @@
           "difficulty": 3,
           "influenceReq": "eater",
           "mapFilter": { "minTier": 14, "minAtlasDrops": 100, "mapPool": "t16" },
+          "mapConstraints": { "minTier": 14, "rarity": "any", "mapPool": "t16" },
+          "inMapActions": [
+            { "key": "click_eater_altars", "textCn": "将图内遇到的灭界者（蓝王）祭坛全部打开", "textEn": "Activate every Eater of Worlds altar spawned in map", "priority": 83 }
+          ],
           "atlasBinding": { "strategyId": null, "secondaryModuleIds": ["eater_of_worlds"], "extraNodeIds": [], "variants": {} },
           "ratePerMap": 4,
           "tipCn": "点满蓝王祭坛+高怪群每图约 3~5 座祭坛。"
@@ -1449,6 +1790,10 @@
           "difficulty": 3,
           "influenceReq": "exarch",
           "mapFilter": { "minTier": 14, "minAtlasDrops": 100, "mapPool": "t16" },
+          "mapConstraints": { "minTier": 14, "rarity": "any", "mapPool": "t16" },
+          "inMapActions": [
+            { "key": "click_exarch_altars", "textCn": "将图内遇到的焚界者（红王）祭坛全部打开", "textEn": "Activate every Searing Exarch altar spawned in map", "priority": 83 }
+          ],
           "atlasBinding": { "strategyId": null, "secondaryModuleIds": ["searing_exarch"], "extraNodeIds": [], "variants": {} },
           "ratePerMap": 4,
           "tipCn": "点黎明之光(55003)首群 50% 立即刷红王祭坛，单图约 3~5 座。"
@@ -1459,6 +1804,10 @@
           "difficulty": 2,
           "influenceReq": "maven",
           "mapFilter": { "minTier": 14, "minAtlasDrops": 100, "mapPool": "guardian_conqueror" },
+          "mapConstraints": { "minTier": 14, "rarity": "any", "mapPool": "guardian_conqueror" },
+          "inMapActions": [
+            { "key": "maven_destructive_play", "textCn": "清至低残怪进首领房，触发贤主毁灭游戏增援首领", "textEn": "Clear map before boss to trigger Destructive Play extra bosses", "priority": 88 }
+          ],
           "atlasBinding": { "strategyId": "destructive_boss", "secondaryModuleIds": ["maven_witness"], "extraNodeIds": ["34384"], "variants": {} },
           "ratePerMap": 3.5,
           "synergyLinks": [
@@ -1529,6 +1878,10 @@
       "threadReq": null,
       "influenceReq": null,
       "mapFilter": { "minTier": 16, "minAtlasDrops": 100, "mapPool": "originator" },
+      "mapConstraints": { "minTier": 16, "rarity": "rare", "minExplicitMods": 8, "mapPool": "originator" },
+      "inMapActions": [
+        { "key": "run_8mod_originator", "textCn": "刷瓦 8 词起源者影响图并击杀首领（单图计 8 词）", "textEn": "Clear 8-mod Originator maps (+8 explicit mods/map)", "priority": 86 }
+      ],
       "atlasBinding": { "strategyId": null, "secondaryModuleIds": ["atlas_memories", "explicit_mod_effect"], "extraNodeIds": [], "variants": {} },
       "ratePerMap": 8,
       "synergyLinks": [
@@ -1548,6 +1901,10 @@
       "threadReq": { "id": "any", "minCount": 8 },
       "influenceReq": null,
       "mapFilter": { "minTier": 14, "minAtlasDrops": 100, "mapPool": "t16" },
+      "mapConstraints": { "minTier": 14, "rarity": "rare", "minAtlasDrops": 100, "mapPool": "t16" },
+      "inMapActions": [
+        { "key": "kill_map_boss_threads", "textCn": "击杀地图首领完成地图（仅冲 8 丝线时机制可跳过）", "textEn": "Kill the Map Boss to complete map (8-Thread credit on boss kill)", "priority": 60 }
+      ],
       "atlasBinding": null,
       "synergyLinks": [
         { "targetIndex": 9, "relation": "shared_pool", "noteCn": "与 #9 异界霸权 10 项一一对应，同步完成", "noteEn": "1:1 match with #9 Atlas Authorities" },
@@ -1581,6 +1938,10 @@
       "threadReq": null,
       "influenceReq": "eater",
       "mapFilter": { "minTier": 17, "minAtlasDrops": 100, "mapPool": "nightmare" },
+      "mapConstraints": { "minTier": 17, "rarity": "rare", "mapPool": "nightmare" },
+      "inMapActions": [
+        { "key": "roll_safe_t17", "textCn": "洗掉致命 T17 词缀稳杀梦魇首领并攒终极碎片", "textEn": "Roll safe T17 mods, kill Nightmare boss & collect Uber fragments", "priority": 84 }
+      ],
       "atlasBinding": { "strategyId": "nightmare_boss_rush", "secondaryModuleIds": ["explicit_mod_effect", "eater_of_worlds"], "extraNodeIds": [], "variants": {} },
       "ratePerMap": 1,
       "synergyLinks": [
@@ -1609,6 +1970,12 @@
       "threadReq": null,
       "influenceReq": null,
       "mapFilter": { "minTier": 16, "minAtlasDrops": 0, "mapPool": "pinnacle" },
+      "prepItems": [
+        { "id": "cursed_poppet", "labelCn": "诅咒宝宝（巫会女王门票）", "labelEn": "Cursed Poppet (Coven Queen)", "mode": "ticket", "marketSpecId": "challenge:38" }
+      ],
+      "inMapActions": [
+        { "key": "kill_coven_queen", "textCn": "按 4 选 3 机制规避条件击败巫会女王（可分次）", "textEn": "Defeat Coven Queen meeting 3 of 4 conditional rules", "priority": 84 }
+      ],
       "atlasBinding": null,
       "ratePerMap": 1,
       "synergyLinks": [],
@@ -1698,6 +2065,10 @@
           "phaseGroup": "mapping_mechanic",
           "influenceReq": "maven",
           "mapFilter": { "minTier": 16, "minAtlasDrops": 100, "mapPool": "guardian_conqueror" },
+          "mapConstraints": { "minTier": 16, "rarity": "rare", "minAtlasDrops": 100, "mapPool": "guardian_conqueror" },
+          "inMapActions": [
+            { "key": "maven_destructive_play", "textCn": "清至低残怪进首领房，触发贤主毁灭游戏增援首领", "textEn": "Clear map before boss to trigger Destructive Play extra bosses", "priority": 88 }
+          ],
           "atlasBinding": { "strategyId": "destructive_boss", "secondaryModuleIds": ["guardian_boss_maps", "explicit_mod_effect"], "extraNodeIds": [], "variants": {} },
           "ratePerMap": 1,
           "synergyLinks": [
@@ -1714,6 +2085,10 @@
           "phaseGroup": "mapping_mechanic",
           "threadReq": { "id": "any", "minCount": 24 },
           "mapFilter": { "minTier": 16, "minAtlasDrops": 100, "mapPool": "t16" },
+          "mapConstraints": { "minTier": 16, "rarity": "rare", "minAtlasDrops": 100, "mapPool": "t16" },
+          "inMapActions": [
+            { "key": "kill_map_boss_threads", "textCn": "击杀地图首领完成地图（仅冲 8 丝线时机制可跳过）", "textEn": "Kill the Map Boss to complete map (8-Thread credit on boss kill)", "priority": 60 }
+          ],
           "atlasBinding": { "strategyId": "rare_stacking", "secondaryModuleIds": ["explicit_mod_effect"], "extraNodeIds": [], "variants": {} },
           "ratePerMap": 3,
           "synergyLinks": [
@@ -1729,6 +2104,10 @@
           "difficulty": 3,
           "phaseGroup": "mapping_mechanic",
           "mapFilter": { "minTier": 16, "minAtlasDrops": 100, "mapPool": "t16" },
+          "mapConstraints": { "minTier": 16, "minAreaLevel": 83, "rarity": "rare", "mapPool": "t16" },
+          "inMapActions": [
+            { "key": "kill_6mod_rares", "textCn": "顺手击杀 83+ 级带 6 词缀稀有怪（已点无序 13833）", "textEn": "Kill ilvl 83+ 6-mod Rare monsters (Unruly 13833 allocated)", "priority": 76 }
+          ],
           "atlasBinding": { "strategyId": "rare_stacking", "secondaryModuleIds": ["monster_pack_boost"], "extraNodeIds": ["13833"], "variants": {} },
           "ratePerMap": 4,
           "synergyLinks": [
@@ -1742,6 +2121,10 @@
           "difficulty": 3,
           "phaseGroup": "mapping_mechanic",
           "mapFilter": { "minTier": 16, "minAtlasDrops": 100, "mapPool": "t16" },
+          "mapConstraints": { "minTier": 16, "rarity": "rare", "minAtlasDrops": 100, "mapPool": "t16" },
+          "inMapActions": [
+            { "key": "invoke_fate_tier3", "textCn": "同图选 2 张相同命运卡升 3 阶再击杀首领", "textEn": "Pick 2 matching Fate cards for Tier 3 before map boss", "priority": 90 }
+          ],
           "atlasBinding": null,
           "ratePerMap": 1.5,
           "synergyLinks": [

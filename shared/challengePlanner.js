@@ -56,6 +56,51 @@ const THREAD_MECHANICS = [
   'abyss'
 ]
 
+/**
+ * 静态异界树方位亲和顺序：用于丝线/无丝线分桶切块，彻底消除因刷图进度微调导致的拆桶重组与换名。
+ */
+const STATIC_THREAD_AFFINITY_ORDER = Object.freeze([
+  'bestiary',
+  'betrayal',
+  'ritual',
+  'incursion',
+  'ultimatum',
+  'expedition',
+  'breach',
+  'abyss',
+  'blight',
+  'legion'
+])
+
+const STATIC_NON_THREAD_AFFINITY_ORDER = Object.freeze([
+  'strongboxes',
+  'essence',
+  'shrines',
+  'torment',
+  'rogue_exiles',
+  'settlers',
+  'mercenaries',
+  'sacred_flora'
+])
+
+const STAGE_BONE_ORDER = Object.freeze({
+  atlas_progression: 10,
+  non_thread_combo: 20,
+  thread_combo: 30,
+  endgame_grind: 40,
+  eldritch_cleanup: 50,
+  mapping_cleanup: 60,
+  originator_mirage: 70,
+  nightmare_t17: 80,
+  challenge_cleanup: 85,
+  guardian_maven: 90
+})
+
+function staticIndex(orderList, id) {
+  const idx = orderList.indexOf(id)
+  return idx >= 0 ? idx : 999
+}
+
 const NON_THREAD_MECHANICS = [
   'settlers',
   'strongboxes',
@@ -589,12 +634,11 @@ function selectMultiChoiceTargets({
   const pendingMavenSet = new Set(atlas33State.pendingMavenGroupIds)
   const witnessedTargets = atlas33State.witnessedMavenTargets
 
+  // 连续平滑的进度收尾加分（消除 0.5 / 0.8 处阶跃跳变导致的刷新换选）
   const progressBonus = (sub) => {
     if (!sub || sub.completed || sub.current <= 0 || sub.target <= 0) return 0
-    const ratio = sub.current / sub.target
-    if (ratio >= 0.8) return 240 + ratio * 160
-    if (ratio >= 0.5) return 140 + ratio * 140
-    return 60 + ratio * 120
+    const ratio = Math.max(0, Math.min(1, sub.current / sub.target))
+    return Math.round(60 + Math.pow(ratio, 1.35) * 320)
   }
 
   const pickTopK = (ch, scoredItems) => {
@@ -645,17 +689,18 @@ function selectMultiChoiceTargets({
     score += progressBonus(sub13) * 0.85
     score += progressBonus(sub27) * 0.5
 
-    // 实时丝线成本惩罚
+    // 实时丝线成本惩罚（适度平滑，避免市价小幅波动引起整套机制翻选）
     const threadPrice = readThreadPrice(itemPrices, mech)
     if (threadPrice !== null) {
-      score -= Math.min(90, threadPrice * 3.0)
+      score -= Math.min(45, threadPrice * 1.5)
     }
 
-    // 难度与单刷图数惩罚
+    // 难度与静态单刷基准图数惩罚（避免因推进少量进度而引发换机制）
     const rule9 = sub9 ? getSubRule(sub9.id) : null
     const diff = Number(rule9?.difficulty || 2)
-    const maps9 = sub9 ? estimateSubMaps(sub9, rule9) : 10
-    score -= diff * 14 + maps9 * 1.4
+    const baseRate9 = positiveFinite(rule9?.ratePerMap) || 1
+    const baseMaps9 = sub9 ? Math.max(1, Math.ceil((sub9.target || 30) / baseRate9)) : 10
+    score -= diff * 14 + baseMaps9 * 1.1
 
     threadMechScore.set(mech, score)
   }
@@ -735,11 +780,11 @@ function selectMultiChoiceTargets({
     const sr8 = sub8 ? getSubRule(sub8.id) : null
     const sr12 = sub12 ? getSubRule(sub12.id) : null
     const diff = ((sr8?.difficulty || 2) + (sr12?.difficulty || 2)) / 2
-    const maps = Math.max(
-      sub8 ? estimateSubMaps(sub8, sr8) : 0,
-      sub12 ? estimateSubMaps(sub12, sr12) : 0
+    const baseMaps = Math.max(
+      sub8 ? Math.ceil((sub8.target || 30) / (positiveFinite(sr8?.ratePerMap) || 1)) : 0,
+      sub12 ? Math.ceil((sub12.target || 10) / (positiveFinite(sr12?.ratePerMap) || 1)) : 0
     )
-    score -= diff * 18 + maps * 2.2
+    score -= diff * 18 + baseMaps * 1.8
     nonThreadScore.set(mech, score)
   }
 
@@ -908,6 +953,7 @@ function selectMultiChoiceTargets({
       if (idx === 21 && sub.id === '21.6' && !getCh(28)?.completed) score += 50
       if (idx === 28 && sub.id === '28.11' && !getCh(21)?.completed) score += 60
       if (idx === 28 && sub.id === '28.8' && sel13.includes('13.9')) score += 60
+      if (idx === 28 && sub.id === '28.1' && chosenThreadMechs.has('ultimatum')) score += 90
       // #23 避开宗师大厅/多里亚尼迷城等最后 3 项高难高价图
       if (idx === 23 && sub.index >= 16) score -= 40
       return { sub, score }
@@ -1128,166 +1174,843 @@ function needsAtlasPlanForCleanup(ch, rule, subIds, rulesIndex) {
 }
 
 /**
- * 保层级（「从易到难」）+ 势力连续性 + 节点骨架对称差最小汉密尔顿路径排序。
- * 仅重排 T16 刷图波次（difficulty >= 3），保持 difficulty <= 2 的开图/无丝线波次在最前。
+ * 确定性阶段骨序 + 势力连续性 + 可选黏性保序（`preferredWaveOrder`）。
+ * - 未传入 `preferredWaveOrder` 时：严格按阶段骨序（开荒/无丝线 → 主势力终局 → 贤主守卫）排布，
+ *   消除无锚点非对称 TSP 导致的「波次 1 ↔ 波次 5」剧烈跳变与 DFS/贪心分支突变；
+ * - 传入 `preferredWaveOrder` 时：存量刷图波次严格保留相对顺序，已完成波次自然移出，
+ *   新冒出的波次温和追加到对应同势力段末尾（绝不插到当前排第 1 的进行中波次之前）。
  */
-function orderMappingDraftsMinimizingRespec(mappingDrafts, atlasGraph, budget) {
-  const tierFront = mappingDrafts
-    .filter((w) => (w.difficulty || 3) <= 2)
-    .sort((a, b) => (a.difficulty || 2) - (b.difficulty || 2))
-  const tierT16 = mappingDrafts.filter((w) => (w.difficulty || 3) >= 3)
-
+function orderMappingDraftsMinimizingRespec(mappingDrafts, atlasGraph, budget, preferredWaveOrder = []) {
   const skeletonById = new Map()
-  if (!atlasGraph) {
-    return { orderedMapping: [...tierFront, ...tierT16], skeletonById }
-  }
-
-  const solveSkeleton = (draft) => {
-    const fixedThreadIds = (draft.threadSpecs || [])
-      .filter((t) => t?.kind === 'fixed' && t.id)
-      .map((t) => t.id)
-    const sol = solveWeightedAtlasPlan(atlasGraph, {
-      budget,
-      objectives: draft.objectives || [],
-      multiThread: fixedThreadIds.length >= 2,
-      threadIds: fixedThreadIds,
-      respecMode: 'none'
-    })
-    skeletonById.set(draft.id, sol.allocatedNodeIds)
-    return new Set(sol.allocatedNodeIds)
-  }
-
-  const frontSets = tierFront.map(solveSkeleton)
-  const t16Sets = tierT16.map(solveSkeleton)
-
-  if (tierT16.length <= 1) {
-    return { orderedMapping: [...tierFront, ...tierT16], skeletonById }
-  }
-
-  const INFLUENCE_SWITCH_PENALTY = 20
-  const calcPairCost = (setA, infA, setB, infB) => {
-    let diff = 0
-    for (const id of setA) {
-      if (!setB.has(id)) diff += 1
+  if (atlasGraph) {
+    for (const draft of mappingDrafts) {
+      const fixedThreadIds = (draft.threadSpecs || [])
+        .filter((t) => t?.kind === 'fixed' && t.id)
+        .map((t) => t.id)
+      const sol = solveWeightedAtlasPlan(atlasGraph, {
+        budget,
+        objectives: draft.objectives || [],
+        multiThread: fixedThreadIds.length >= 2,
+        threadIds: fixedThreadIds,
+        respecMode: 'none'
+      })
+      skeletonById.set(draft.id, sol.allocatedNodeIds)
     }
-    const switchPenalty = (infA && infB && infA !== 'any' && infB !== 'any' && infA !== infB)
-      ? INFLUENCE_SWITCH_PENALTY
-      : 0
-    return diff + switchPenalty
   }
 
-  const anchorSet = frontSets.length > 0 ? frontSets[frontSets.length - 1] : null
-  const anchorInf = tierFront.length > 0 ? (tierFront[tierFront.length - 1].influence || 'any') : 'any'
-
-  // 终局补差与残余收尾波次语义上依赖 8 丝线波次消耗后的残余，禁止排在任意 thread_combo 之前
-  const threadComboIndices = []
-  for (let i = 0; i < tierT16.length; i += 1) {
-    if (tierT16[i].stageType === 'thread_combo') threadComboIndices.push(i)
+  if (mappingDrafts.length <= 1) {
+    return { orderedMapping: [...mappingDrafts], skeletonById }
   }
-  const isPostThreadCleanup = (stageType) =>
-    stageType === 'endgame_grind' ||
-    stageType === 'eldritch_cleanup' ||
-    stageType === 'mapping_cleanup'
 
-  const m = tierT16.length
-  const distMat = Array.from({ length: m }, (_, i) =>
-    Array.from({ length: m }, (_, j) => (
-      i === j
-        ? 0
-        : calcPairCost(
-          t16Sets[i],
-          tierT16[i].influence || 'any',
-          t16Sets[j],
-          tierT16[j].influence || 'any'
-        )
-    ))
+  const stageRank = (draft) => STAGE_BONE_ORDER[draft.stageType] ?? 75
+  const isFrontStage = (draft) => (
+    draft.stageType === 'atlas_progression' || draft.stageType === 'non_thread_combo'
+  )
+  const isMavenWave = (draft) => (
+    draft.stageType === 'guardian_maven' || draft.influence === 'maven'
   )
 
-  let orderedT16 = tierT16
-  if (m <= 7) {
-    let bestPerm = null
-    let bestScore = Infinity
-    const used = new Uint8Array(m)
-    const perm = []
-
-    const dfs = (depth, acc) => {
-      if (acc >= bestScore) return
-      if (depth === m) {
-        bestScore = acc
-        bestPerm = [...perm]
-        return
-      }
-      for (let i = 0; i < m; i += 1) {
-        if (used[i]) continue
-        if (isPostThreadCleanup(tierT16[i].stageType) && threadComboIndices.some((ti) => !used[ti])) {
-          continue
-        }
-        let step = 0
-        if (depth === 0) {
-          if (anchorSet) {
-            step = calcPairCost(anchorSet, anchorInf, t16Sets[i], tierT16[i].influence || 'any')
-          } else {
-            step = (tierT16[i].difficulty || 3) * 2
-          }
-        } else {
-          step = distMat[perm[depth - 1]][i]
-        }
-        used[i] = 1
-        perm.push(i)
-        dfs(depth + 1, acc + step)
-        perm.pop()
-        used[i] = 0
-      }
+  // 同步让 2-机制的 thread_combo 排在 3-机制之后，以便后续零散蓝王收尾波次（沙海/终局/梦魇/祭坛）直接无缝并入较宽松的那套蓝王盘，进一步压低总套盘数
+  const deterministicCompare = (a, b) => {
+    const ra = stageRank(a)
+    const rb = stageRank(b)
+    if (ra !== rb) return ra - rb
+    if (a.stageType === 'thread_combo' && b.stageType === 'thread_combo') {
+      const aPrimaryCount = (a.threadSpecs || []).length
+      const bPrimaryCount = (b.threadSpecs || []).length
+      const aCoreCount = collectRequiredCoreNodes([a]).size
+      const bCoreCount = collectRequiredCoreNodes([b]).size
+      if (bCoreCount !== aCoreCount) return bCoreCount - aCoreCount
+      if (bPrimaryCount !== aPrimaryCount) return bPrimaryCount - aPrimaryCount
     }
-    dfs(0, 0)
-    if (bestPerm) {
-      orderedT16 = bestPerm.map((idx) => tierT16[idx])
-    }
-  } else {
-    // 超过 7 个 T16 刷图波次时走最近邻贪心，保证毫秒级
-    const used = new Uint8Array(m)
-    const picked = []
-    let prevSet = anchorSet
-    let prevInf = anchorInf
-    for (let step = 0; step < m; step += 1) {
-      let bestIdx = -1
-      let bestCost = Infinity
-      for (let i = 0; i < m; i += 1) {
-        if (used[i]) continue
-        if (isPostThreadCleanup(tierT16[i].stageType) && threadComboIndices.some((ti) => !used[ti])) {
-          continue
-        }
-        const c = prevSet
-          ? calcPairCost(prevSet, prevInf, t16Sets[i], tierT16[i].influence || 'any')
-          : (tierT16[i].difficulty || 3)
-        if (c < bestCost) {
-          bestCost = c
-          bestIdx = i
-        }
-      }
-      used[bestIdx] = 1
-      picked.push(tierT16[bestIdx])
-      prevSet = t16Sets[bestIdx]
-      prevInf = tierT16[bestIdx].influence || 'any'
-    }
-    orderedT16 = picked
+    return String(a.id).localeCompare(String(b.id))
   }
 
-  // 若多个 8 丝线波次在重排后先后顺序变化，同步将标题中的波次字母重排为连续 A / B / C
-  let threadLetterIdx = 0
-  for (const w of orderedT16) {
-    if (w.stageType === 'thread_combo') {
-      const letter = String.fromCharCode(65 + threadLetterIdx)
-      threadLetterIdx += 1
-      w.titleCn = w.titleCn.replace(/^8 丝线合刷波次 [A-Z]：/, `8 丝线合刷波次 ${letter}：`)
-      w.titleEn = w.titleEn.replace(/^8-Thread Combo Wave [A-Z]: /, `8-Thread Combo Wave ${letter}: `)
+  const sortDeterministic = (drafts) => {
+    const front = drafts.filter(isFrontStage).sort(deterministicCompare)
+    const maven = drafts.filter((w) => !isFrontStage(w) && isMavenWave(w)).sort(deterministicCompare)
+    const main = drafts.filter((w) => !isFrontStage(w) && !isMavenWave(w))
+
+    // 主势力段按显式势力（eater / exarch）连续聚合，保证势力切换次数最少
+    const hasEater = main.some((w) => w.influence === 'eater')
+    const hasExarch = main.some((w) => w.influence === 'exarch')
+    let orderedMain = []
+    if (hasEater && hasExarch) {
+      const eaterGroup = main.filter((w) => w.influence === 'eater').sort(deterministicCompare)
+      const exarchGroup = main.filter((w) => w.influence === 'exarch').sort(deterministicCompare)
+      const anyGroup = main.filter((w) => w.influence !== 'eater' && w.influence !== 'exarch').sort(deterministicCompare)
+      orderedMain = [...eaterGroup, ...exarchGroup, ...anyGroup]
+    } else {
+      orderedMain = [...main].sort(deterministicCompare)
     }
+
+    return [...front, ...orderedMain, ...maven]
+  }
+
+  const cleanPinned = Array.isArray(preferredWaveOrder)
+    ? preferredWaveOrder.map((id) => String(id || '').trim()).filter(Boolean)
+    : []
+
+  if (cleanPinned.length === 0) {
+    return {
+      orderedMapping: sortDeterministic(mappingDrafts),
+      skeletonById
+    }
+  }
+
+  const pinnedRank = new Map(cleanPinned.map((id, idx) => [id, idx]))
+  const existing = mappingDrafts
+    .filter((w) => pinnedRank.has(w.id))
+    .sort((a, b) => pinnedRank.get(a.id) - pinnedRank.get(b.id))
+  const newlyAdded = sortDeterministic(mappingDrafts.filter((w) => !pinnedRank.has(w.id)))
+
+  if (existing.length === 0) {
+    return {
+      orderedMapping: newlyAdded,
+      skeletonById
+    }
+  }
+
+  const result = [...existing]
+  for (const w of newlyAdded) {
+    // 绝不把新冒出的波次插到排第 1 的进行中波次之前（除非当前排第 1 已经是更后期的贤主波次且新波次是前期开图）
+    if (isMavenWave(w)) {
+      let insertAt = result.length
+      for (let i = result.length - 1; i >= 0; i -= 1) {
+        if (isMavenWave(result[i])) {
+          insertAt = i + 1
+          break
+        }
+      }
+      result.splice(insertAt, 0, w)
+      continue
+    }
+
+    if (isFrontStage(w)) {
+      let lastFrontIdx = -1
+      for (let i = 0; i < result.length; i += 1) {
+        if (isFrontStage(result[i])) lastFrontIdx = i
+      }
+      if (lastFrontIdx >= 0) {
+        result.splice(lastFrontIdx + 1, 0, w)
+      } else {
+        // 已有进行中的非前期波次时，追到首个贤主波次前，不抢占波次 1
+        const firstMavenIdx = result.findIndex(isMavenWave)
+        const insertAt = firstMavenIdx >= 0 ? Math.max(1, firstMavenIdx) : result.length
+        result.splice(insertAt, 0, w)
+      }
+      continue
+    }
+
+    // 主势力段新波次（如残余估算冒出的 cleanup/endgame）：追加到同势力最后一个存量波次之后
+    const targetInf = w.influence && w.influence !== 'any' ? w.influence : null
+    let insertAt = -1
+    if (targetInf) {
+      for (let i = result.length - 1; i >= 0; i -= 1) {
+        if (result[i].influence === targetInf) {
+          insertAt = i + 1
+          break
+        }
+      }
+    }
+    if (insertAt < 0) {
+      const firstMavenIdx = result.findIndex(isMavenWave)
+      insertAt = firstMavenIdx >= 0 ? firstMavenIdx : result.length
+    }
+    // 严格保护排第 1 的进行中波次不被挤走
+    insertAt = Math.max(1, insertAt)
+    result.splice(insertAt, 0, w)
   }
 
   return {
-    orderedMapping: [...tierFront, ...orderedT16],
+    orderedMapping: result,
     skeletonById
   }
+}
+
+function mergeObjectivesForBoardGroup(waveDrafts, { compact = false } = {}) {
+  const byId = new Map()
+  for (const draft of waveDrafts) {
+    for (const obj of draft.objectives || []) {
+      if (!obj || !obj.id) continue
+      const existing = byId.get(obj.id)
+      if (!existing) {
+        byId.set(obj.id, {
+          id: obj.id,
+          name: obj.name,
+          categoryId: obj.categoryId || null,
+          categoryIds: [...(obj.categoryIds || [])],
+          smallPoolMode: obj.smallPoolMode || null,
+          weight: Number(obj.weight || 50),
+          coreNodeIds: [...new Set(obj.coreNodeIds || [])],
+          recommendedNodeIds: [...new Set(obj.recommendedNodeIds || [])],
+          optionalNodeIds: [...new Set(obj.optionalNodeIds || [])],
+          defaultVariants: { ...(obj.defaultVariants || {}) }
+        })
+      } else {
+        existing.coreNodeIds = [...new Set([...existing.coreNodeIds, ...(obj.coreNodeIds || [])])]
+        existing.recommendedNodeIds = [...new Set([...existing.recommendedNodeIds, ...(obj.recommendedNodeIds || [])])]
+        existing.optionalNodeIds = [...new Set([...existing.optionalNodeIds, ...(obj.optionalNodeIds || [])])]
+        if (Number(obj.weight || 50) > existing.weight) {
+          existing.weight = Number(obj.weight || 50)
+          existing.defaultVariants = { ...existing.defaultVariants, ...(obj.defaultVariants || {}) }
+        } else {
+          existing.defaultVariants = { ...(obj.defaultVariants || {}), ...existing.defaultVariants }
+        }
+      }
+    }
+  }
+
+  const merged = [...byId.values()].sort((a, b) => b.weight - a.weight || a.id.localeCompare(b.id))
+  if (!compact) return merged
+  // 精简合盘模式：保证全部核心节点（core + extraNodeIds）100% 保留，适当压缩次要 recommended/optional 以便装下同势力多波次
+  return merged.map((obj) => ({
+    ...obj,
+    smallPoolMode: 'none',
+    recommendedNodeIds: [],
+    optionalNodeIds: []
+  }))
+}
+
+function collectRequiredCoreNodes(waveDrafts, { essentialOnly = false } = {}) {
+  const required = new Set()
+  const SOFT_SECONDARY_IDS = new Set([
+    'map_sustain',
+    'shrines_utility',
+    'strongboxes_utility',
+    'essence_utility',
+    'torment_utility'
+  ])
+  for (const draft of waveDrafts) {
+    for (const obj of draft.objectives || []) {
+      if (!obj) continue
+      if (essentialOnly && SOFT_SECONDARY_IDS.has(obj.id) && Number(obj.weight || 0) < 70) {
+        continue
+      }
+      for (const nid of obj.coreNodeIds || []) {
+        if (nid) required.add(String(nid))
+      }
+    }
+  }
+  return required
+}
+
+function collectGroupThreadMeta(waveDrafts) {
+  const threadIds = new Set()
+  let multiThread = false
+  for (const draft of waveDrafts) {
+    const fixed = (draft.threadSpecs || [])
+      .filter((t) => t?.kind === 'fixed' && t.id)
+      .map((t) => t.id)
+    if (fixed.length >= 2) multiThread = true
+    for (const id of fixed) threadIds.add(id)
+  }
+  if (threadIds.size >= 2) multiThread = true
+  return { multiThread, threadIds: [...threadIds] }
+}
+
+function resolveGroupInfluence(waveDrafts) {
+  const explicit = new Set()
+  for (const draft of waveDrafts) {
+    if (draft.influence && draft.influence !== 'any') explicit.add(draft.influence)
+  }
+  if (explicit.size === 0) return 'any'
+  if (explicit.size === 1) return [...explicit][0]
+  return 'conflict'
+}
+
+function hasAllRequiredNodes(allocatedNodeIds, requiredCoreNodes) {
+  const allocSet = new Set((allocatedNodeIds || []).map(String))
+  for (const nid of requiredCoreNodes) {
+    if (!allocSet.has(nid)) return false
+  }
+  return true
+}
+
+function buildBoardGroupTitle(groupWaves, groupInfluence, sameInfIndex, sameInfTotal, lang = 'zh') {
+  const isEn = lang === 'en'
+  const isEarly = groupWaves.every(
+    (w) => w.stageType === 'atlas_progression' || w.stageType === 'non_thread_combo'
+  )
+  const suffix = sameInfTotal > 1 ? ` ${String.fromCharCode(65 + sameInfIndex)}` : ''
+  if (isEarly) {
+    return isEn ? `Early Atlas & Zero-Thread Board${suffix}` : `前期开图与无丝线盘${suffix}`
+  }
+  if (groupInfluence === 'maven') {
+    return isEn ? `Maven Destructive Play Board${suffix}` : `贤主守卫盘${suffix}`
+  }
+  if (groupInfluence === 'eater') {
+    return isEn ? `Eater of Worlds Core Board${suffix}` : `蓝王主力盘${suffix}`
+  }
+  if (groupInfluence === 'exarch') {
+    return isEn ? `Searing Exarch Core Board${suffix}` : `红王主力盘${suffix}`
+  }
+  return isEn ? `General Mapping Board${suffix}` : `综合刷图盘${suffix}`
+}
+
+/**
+ * 甜点合盘：沿已稳定排序的刷图波次做连续贪心装箱（同势力隔离 + 核心节点 100% 不裁），
+ * 组内所有波次共用同一套异界天赋盘（盘内 0 洗点），组间执行序列感知求解最小化换盘洗点。
+ */
+function packAndSolveAtlasBoardGroups({
+  orderedMapping,
+  atlasGraph,
+  budget,
+  serverId = 'cn',
+  lang = 'zh'
+}) {
+  if (!orderedMapping || orderedMapping.length === 0) {
+    return { boardGroups: [], atlasPlanByWaveId: new Map(), groupMetaByWaveId: new Map() }
+  }
+
+  const isFrontStage = (w) => (
+    w.stageType === 'atlas_progression' || w.stageType === 'non_thread_combo'
+  )
+
+  const canMergeIntoGroup = (groupWaves, candidate) => {
+    if (!atlasGraph) return false
+    // 前期无丝线盘与终局丝线/守卫盘分盘，避免前期 5 无丝线机制与终局丝线互相挤占点数
+    if (isFrontStage(groupWaves[0]) !== isFrontStage(candidate)) return false
+
+    const combined = [...groupWaves, candidate]
+    if (resolveGroupInfluence(combined) === 'conflict') return false
+
+    const requiredCoreNodes = collectRequiredCoreNodes(combined, { essentialOnly: false })
+    const essentialCoreNodes = collectRequiredCoreNodes(combined, { essentialOnly: true })
+    const { multiThread, threadIds } = collectGroupThreadMeta(combined)
+
+    // 先尝试完整模式（保留 recommended/optional）
+    const fullObjectives = mergeObjectivesForBoardGroup(combined, { compact: false })
+    const fullSol = solveWeightedAtlasPlan(atlasGraph, {
+      budget,
+      objectives: fullObjectives,
+      multiThread,
+      threadIds,
+      respecMode: 'none'
+    })
+    if (fullSol.usedPoints <= budget && hasAllRequiredNodes(fullSol.allocatedNodeIds, requiredCoreNodes)) {
+      return { ok: true, compact: false, skeleton: fullSol.allocatedNodeIds }
+    }
+
+    // 再尝试精简核心模式（压缩次要 optional/recommended，严守全部主攻与关键核心节点 100% 命中）
+    const compactObjectives = mergeObjectivesForBoardGroup(combined, { compact: true })
+    const compactSol = solveWeightedAtlasPlan(atlasGraph, {
+      budget,
+      objectives: compactObjectives,
+      multiThread,
+      threadIds,
+      respecMode: 'none'
+    })
+    if (compactSol.usedPoints <= budget && hasAllRequiredNodes(compactSol.allocatedNodeIds, essentialCoreNodes)) {
+      return { ok: true, compact: true, skeleton: compactSol.allocatedNodeIds }
+    }
+
+    return { ok: false }
+  }
+
+  // Step A: 连续区间贪心装箱
+  const rawGroups = []
+  for (const draft of orderedMapping) {
+    if (rawGroups.length === 0) {
+      rawGroups.push({ waves: [draft], compact: false, skeleton: null })
+      continue
+    }
+    const current = rawGroups[rawGroups.length - 1]
+    const mergedCheck = canMergeIntoGroup(current.waves, draft)
+    if (mergedCheck.ok) {
+      current.waves.push(draft)
+      current.compact = mergedCheck.compact
+      current.skeleton = mergedCheck.skeleton
+    } else {
+      rawGroups.push({ waves: [draft], compact: false, skeleton: null })
+    }
+  }
+
+  // Step B: 预计算每组无约束骨架（供相邻组 lookahead 前瞻复用）
+  for (const g of rawGroups) {
+    g.influence = resolveGroupInfluence(g.waves)
+    g.requiredCoreNodes = collectRequiredCoreNodes(g.waves, { essentialOnly: g.compact })
+    g.objectives = mergeObjectivesForBoardGroup(g.waves, { compact: g.compact })
+    const meta = collectGroupThreadMeta(g.waves)
+    g.multiThread = meta.multiThread
+    g.threadIds = meta.threadIds
+    if (atlasGraph && !g.skeleton && g.objectives.length > 0) {
+      const sk = solveWeightedAtlasPlan(atlasGraph, {
+        budget,
+        objectives: g.objectives,
+        multiThread: g.multiThread,
+        threadIds: g.threadIds,
+        respecMode: 'none'
+      })
+      g.skeleton = sk.allocatedNodeIds
+    }
+  }
+
+  // 统计同类方案组数量以便按需标注 A / B
+  const bucketTotals = new Map()
+  const bucketKeyOf = (g) => {
+    const isEarly = g.waves.every(isFrontStage)
+    return isEarly ? 'early' : (g.influence || 'any')
+  }
+  for (const g of rawGroups) {
+    const key = bucketKeyOf(g)
+    bucketTotals.set(key, (bucketTotals.get(key) || 0) + 1)
+  }
+  const bucketCursors = new Map()
+
+  // Step C: 方案组之间执行序列感知求解，透出方案组级洗点并校验核心节点 100% 命中
+  const boardGroups = []
+  const atlasPlanByWaveId = new Map()
+  const groupMetaByWaveId = new Map()
+  let prevAllocated = null
+  let prevGroupId = null
+
+  for (let i = 0; i < rawGroups.length; i += 1) {
+    const g = rawGroups[i]
+    const nextSkeleton = i < rawGroups.length - 1 ? (rawGroups[i + 1].skeleton || []) : []
+    const preferKeepNodeIds = prevAllocated || []
+    const hasSeqContext = preferKeepNodeIds.length > 0 || nextSkeleton.length > 0
+
+    let atlasPlan = null
+    if (atlasGraph && g.objectives.length > 0) {
+      let solved = solveWeightedAtlasPlan(atlasGraph, {
+        budget,
+        objectives: g.objectives,
+        multiThread: g.multiThread,
+        threadIds: g.threadIds,
+        preferKeepNodeIds,
+        lookaheadNodeIds: nextSkeleton,
+        respecMode: hasSeqContext ? 'conserve' : 'none'
+      })
+      // 安全兜底：若序列保守权重挤掉了任意必需核心节点，自动回退为标准求解保证 100% 核心不丢
+      if (hasSeqContext && !hasAllRequiredNodes(solved.allocatedNodeIds, g.requiredCoreNodes)) {
+        solved = solveWeightedAtlasPlan(atlasGraph, {
+          budget,
+          objectives: g.objectives,
+          multiThread: g.multiThread,
+          threadIds: g.threadIds,
+          respecMode: 'none'
+        })
+      }
+      const encoded = encodeAtlasTreeUrl({
+        allocatedNodeIds: solved.allocatedNodeIds,
+        variants: solved.variants,
+        serverId
+      })
+      atlasPlan = {
+        allocatedNodeIds: solved.allocatedNodeIds,
+        variants: solved.variants,
+        usedPoints: solved.usedPoints,
+        budget: solved.budget,
+        remainingPoints: solved.remainingPoints,
+        officialUrl: encoded.url,
+        cnUrl: encoded.cnUrl,
+        intlUrl: encoded.intlUrl,
+        hash: encoded.hash,
+        activeMechanics: solved.activeObjectives,
+        activeModules: solved.activeModules,
+        conflictNotes: solved.conflictNotes,
+        riskWarnings: solved.riskWarnings,
+        statsSummary: solved.statsSummary,
+        solveMs: solved.solveMs
+      }
+    }
+
+    let respecFromPrev = null
+    let reusedFromPrev = null
+    let fromBoardGroupId = null
+    if (atlasPlan) {
+      if (prevAllocated) {
+        const currSet = new Set(atlasPlan.allocatedNodeIds)
+        let reused = 0
+        for (const nid of prevAllocated) {
+          if (currSet.has(nid)) reused += 1
+        }
+        reusedFromPrev = reused
+        respecFromPrev = prevAllocated.length - reused
+        fromBoardGroupId = prevGroupId
+      }
+      prevAllocated = atlasPlan.allocatedNodeIds
+    }
+
+    const bKey = bucketKeyOf(g)
+    const sameIdx = bucketCursors.get(bKey) || 0
+    bucketCursors.set(bKey, sameIdx + 1)
+    const sameTotal = bucketTotals.get(bKey) || 1
+    const titleCn = buildBoardGroupTitle(g.waves, g.influence, sameIdx, sameTotal, 'zh')
+    const titleEn = buildBoardGroupTitle(g.waves, g.influence, sameIdx, sameTotal, 'en')
+    const groupId = `board_${g.waves.map((w) => w.id).join('__')}`
+    prevGroupId = groupId
+
+    const groupObj = {
+      id: groupId,
+      order: i + 1,
+      titleCn,
+      titleEn,
+      title: lang === 'en' ? titleEn : titleCn,
+      influence: g.influence,
+      compactMode: g.compact,
+      respecFromPrev,
+      reusedFromPrev,
+      fromBoardGroupId,
+      atlasTree: atlasPlan,
+      atlasPlan,
+      waveIds: g.waves.map((w) => w.id),
+      waves: []
+    }
+    boardGroups.push(groupObj)
+
+    for (let wi = 0; wi < g.waves.length; wi += 1) {
+      const w = g.waves[wi]
+      atlasPlanByWaveId.set(w.id, atlasPlan)
+      groupMetaByWaveId.set(w.id, {
+        groupObj,
+        boardGroupId: groupId,
+        boardOrder: i + 1,
+        indexInBoard: wi,
+        sharedAtlasBoard: g.waves.length > 1,
+        sameBoardAsPrev: wi > 0
+      })
+    }
+  }
+
+  return { boardGroups, atlasPlanByWaveId, groupMetaByWaveId }
+}
+
+/**
+ * 从波次实际挂载的全部未完成目标（含主攻与所有顺带目标）自动编译三段式执行指引（准备什么 / 打什么图 / 怎么去打），
+ * 并带每条来源的挑战编号溯源（sourceRefs），确保 100% 覆盖主攻与顺带目标的局内动作与进图前提。
+ */
+function compileWaveExecutionGuide({ draft, mapSetup, rulesIndex, lang = 'zh' }) {
+  const isEn = lang === 'en'
+  const targets = Array.isArray(draft?.targets) ? draft.targets : []
+
+  // 1. 收集波次内所有未完成目标（primary + synergy）对应的规则项与溯源标签
+  const ruleEntries = []
+  const waveHasCoreMechanicClear = targets.some((t) => [9, 13].includes(t.challengeIndex))
+
+  for (const target of targets) {
+    const parentRule = rulesIndex.byIndex.get(target.challengeIndex)
+    const activeSubs = Array.isArray(target.subItems)
+      ? target.subItems.filter((s) => !s.completed)
+      : []
+
+    if (activeSubs.length > 0) {
+      for (const sub of activeSubs) {
+        const sr = rulesIndex.subById.get(sub.id)
+        const ref = `#${sub.id}`
+        if (sr) {
+          ruleEntries.push({
+            ref,
+            challengeIndex: target.challengeIndex,
+            subId: sub.id,
+            role: target.role,
+            rule: sr,
+            parentRule
+          })
+        } else if (parentRule) {
+          ruleEntries.push({
+            ref,
+            challengeIndex: target.challengeIndex,
+            subId: sub.id,
+            role: target.role,
+            rule: parentRule,
+            parentRule: null
+          })
+        }
+      }
+    } else if (parentRule) {
+      ruleEntries.push({
+        ref: `#${target.challengeIndex}`,
+        challengeIndex: target.challengeIndex,
+        subId: null,
+        role: target.role,
+        rule: parentRule,
+        parentRule: null
+      })
+    }
+  }
+
+  const pushUniqueRef = (arr, ref) => {
+    if (ref && !arr.includes(ref)) arr.push(ref)
+  }
+
+  // 2. 合并地图硬约束（取所有挂载目标的最严交集）
+  let minTier = Number(mapSetup?.minTier || draft?.mapFilter?.minTier || 1)
+  let minAreaLevel = Number(mapSetup?.minAreaLevel || 0)
+  let rarity = mapSetup?.rarity || 'any'
+  let minAtlasDrops = Number(mapSetup?.minAtlasDrops || draft?.mapFilter?.minAtlasDrops || 0)
+  let minExplicitMods = Number(mapSetup?.minExplicitMods || 0)
+  const mapPool = mapSetup?.mapPool || draft?.mapFilter?.mapPool || 'any'
+  const constraintSources = {
+    tier: [],
+    rarity: [],
+    atlasDrops: [],
+    areaLevel: [],
+    explicitMods: [],
+    influence: []
+  }
+
+  const applyConstraint = (mc, ref) => {
+    if (!mc || typeof mc !== 'object') return
+    if (Number(mc.minTier) > 0) {
+      if (Number(mc.minTier) > minTier) minTier = Number(mc.minTier)
+      if (Number(mc.minTier) >= minTier) pushUniqueRef(constraintSources.tier, ref)
+    }
+    if (Number(mc.minAreaLevel) > 0) {
+      if (Number(mc.minAreaLevel) > minAreaLevel) minAreaLevel = Number(mc.minAreaLevel)
+      pushUniqueRef(constraintSources.areaLevel, ref)
+    }
+    if (mc.rarity === 'rare') {
+      rarity = 'rare'
+      pushUniqueRef(constraintSources.rarity, ref)
+    }
+    if (Number(mc.minAtlasDrops) > 0) {
+      if (Number(mc.minAtlasDrops) > minAtlasDrops) minAtlasDrops = Number(mc.minAtlasDrops)
+      pushUniqueRef(constraintSources.atlasDrops, ref)
+    }
+    if (Number(mc.minExplicitMods) > 0) {
+      if (Number(mc.minExplicitMods) > minExplicitMods) minExplicitMods = Number(mc.minExplicitMods)
+      pushUniqueRef(constraintSources.explicitMods, ref)
+    }
+  }
+
+  for (const entry of ruleEntries) {
+    // 子规则优先，同时继承父规则的通用地图约束（例如 #36、#30、#37）
+    if (entry.parentRule?.mapConstraints) {
+      applyConstraint(entry.parentRule.mapConstraints, entry.ref)
+    }
+    if (entry.rule?.mapConstraints) {
+      applyConstraint(entry.rule.mapConstraints, entry.ref)
+    }
+    const infReq = entry.rule?.influenceReq || entry.parentRule?.influenceReq
+    if (infReq && infReq === mapSetup?.influenceId) {
+      pushUniqueRef(constraintSources.influence, entry.ref)
+    }
+  }
+
+  // 同步回写最严地图硬门槛到 mapSetup（保证卡片胶囊与单测一致）
+  const nextMapSetup = {
+    ...mapSetup,
+    minTier,
+    minAreaLevel,
+    rarity,
+    minAtlasDrops,
+    minExplicitMods
+  }
+
+  // 3. 合并「准备什么」：丝线（附溯源）+ 非丝线必备耗材/门票（按 id 去重）
+  const threadSourcesById = new Map()
+  const anyThreadSources = []
+  for (const entry of ruleEntries) {
+    const req = entry.rule?.threadReq || entry.parentRule?.threadReq
+    if (!req) continue
+    if (req.id === 'any') {
+      pushUniqueRef(anyThreadSources, entry.ref)
+    } else if (req.id) {
+      if (!threadSourcesById.has(req.id)) threadSourcesById.set(req.id, [])
+      pushUniqueRef(threadSourcesById.get(req.id), entry.ref)
+    }
+  }
+
+  const prepThreads = (nextMapSetup.threads || []).map((t) => {
+    const refs = [...(threadSourcesById.get(t.id) || [])]
+    if ((t.count || 0) >= 8 || refs.length === 0) {
+      for (const r of anyThreadSources) pushUniqueRef(refs, r)
+    }
+    if (refs.length === 0 && t.autoPicked) {
+      pushUniqueRef(refs, isEn ? '30266 Multiplying' : '30266 倍增词缀')
+    }
+    return {
+      ...t,
+      sourceRefs: refs
+    }
+  })
+
+  const consumableMap = new Map()
+  const registerConsumable = (item, ref) => {
+    if (!item || !item.id) return
+    const existing = consumableMap.get(item.id)
+    if (!existing) {
+      consumableMap.set(item.id, {
+        id: item.id,
+        labelCn: item.labelCn || item.shortLabel || item.name || item.id,
+        labelEn: item.labelEn || item.shortLabel || item.name || item.id,
+        label: isEn
+          ? (item.labelEn || item.shortLabel || item.name || item.id)
+          : (item.labelCn || item.shortLabel || item.name || item.id),
+        countPerMap: item.countPerMap ?? item.count ?? null,
+        mode: item.mode || 'carry',
+        optional: Boolean(item.optional),
+        marketSpecId: item.marketSpecId || null,
+        priceText: item.priceText || '',
+        sourceRefs: ref ? [ref] : []
+      })
+    } else {
+      if (item.countPerMap && (!existing.countPerMap || item.countPerMap > existing.countPerMap)) {
+        existing.countPerMap = item.countPerMap
+      }
+      if (!item.optional) existing.optional = false
+      if (!existing.marketSpecId && item.marketSpecId) existing.marketSpecId = item.marketSpecId
+      if (ref) pushUniqueRef(existing.sourceRefs, ref)
+    }
+  }
+
+  for (const extra of nextMapSetup.extras || []) {
+    registerConsumable(extra, null)
+  }
+  for (const entry of ruleEntries) {
+    for (const p of entry.parentRule?.prepItems || []) {
+      registerConsumable(p, entry.ref)
+    }
+    for (const p of entry.rule?.prepItems || []) {
+      registerConsumable(p, entry.ref)
+    }
+  }
+
+  const prepConsumables = [...consumableMap.values()].sort((a, b) => {
+    if (Boolean(a.optional) !== Boolean(b.optional)) return a.optional ? 1 : -1
+    return a.id.localeCompare(b.id)
+  })
+
+  // 4. 合并「怎么去打」：100% 涵盖主攻与全部顺带目标的局内动作，按 key 去重合并溯源编号，绝不截断
+  const actionMap = new Map()
+  const registerAction = (act, ref) => {
+    if (!act || !act.key) return
+    let textCn = act.textCn || ''
+    let textEn = act.textEn || textCn
+    if (act.key === 'kill_map_boss_threads' && waveHasCoreMechanicClear) {
+      textCn = '击杀地图首领完成地图（仅冲 #36/#24/#40.4 时机制可跳过）'
+      textEn = 'Kill Map Boss to complete map (mechanics skippable once #9/#13 are done)'
+    }
+    const existing = actionMap.get(act.key)
+    if (!existing) {
+      actionMap.set(act.key, {
+        key: act.key,
+        textCn,
+        textEn,
+        text: isEn ? textEn : textCn,
+        priority: Number(act.priority || 50),
+        sourceRefs: ref ? [ref] : []
+      })
+    } else {
+      if (Number(act.priority || 50) > existing.priority) {
+        existing.priority = Number(act.priority || 50)
+        existing.textCn = textCn
+        existing.textEn = textEn
+        existing.text = isEn ? textEn : textCn
+      }
+      if (ref) pushUniqueRef(existing.sourceRefs, ref)
+    }
+  }
+
+  for (const entry of ruleEntries) {
+    // 子规则有专属动作时，连同父规则的通用局内动作一并收集（按 key 自动去重，绝不漏掉 #36/#30/#37 等父级要求）
+    for (const act of entry.parentRule?.inMapActions || []) {
+      registerAction(act, entry.ref)
+    }
+    for (const act of entry.rule?.inMapActions || []) {
+      registerAction(act, entry.ref)
+    }
+  }
+
+  // 补充 #33 异界点数 / 贤主之邀重叠顺带动作，确保「怎么去打」与 mapHint 均不丢失见证与回忆链提醒
+  const overlap = draft?.atlasOverlap
+  if (overlap && typeof overlap === 'object') {
+    const mavenGroups = Array.isArray(overlap.mavenGroupIds) ? overlap.mavenGroupIds : []
+    if (mavenGroups.includes('remembered')) {
+      registerAction({
+        key: 'atlas_overlap_remembered_maven',
+        textCn: '回忆链终点图切换贤主见证（买「回忆」通货开链勿错买成「回响」门票）',
+        textEn: 'Switch to Maven Witness on final Memory map (buy Memory currency, NOT Echo tickets)',
+        priority: 82
+      }, '#33')
+    }
+    if (overlap.kiracReminder) {
+      registerAction({
+        key: 'atlas_overlap_kirac_witness',
+        textCn: '每组守卫凑齐 4 次贤主见证后立刻打邀约拿 #33 天赋点',
+        textEn: 'Run each Guardian Maven Invitation right after 4 witnesses for #33 points',
+        priority: 78
+      }, '#33')
+    }
+    if (Array.isArray(overlap.categories) && overlap.categories.includes('nightmareMaps') && /另\s*\d+\s*种/.test(overlap.summaryTextCn || '')) {
+      registerAction({
+        key: 'atlas_overlap_nightmare_extra',
+        textCn: '另 2 种 T17 梦魇图各补通 1 次拿满梦魇 5 点',
+        textEn: 'Clear the other 2 T17 Nightmare maps once each for 5/5 Nightmare pts',
+        priority: 76
+      }, '#33')
+    }
+  }
+
+  const compactSourceRefs = (refs) => {
+    const byParent = new Map()
+    const ordered = []
+    for (const r of refs) {
+      const m = String(r).match(/^#(\d+)\.\d+$/)
+      if (m) {
+        const parent = `#${m[1]}`
+        if (!byParent.has(parent)) byParent.set(parent, [])
+        byParent.get(parent).push(r)
+      }
+      ordered.push(r)
+    }
+    const collapsedParents = new Set()
+    for (const [parent, children] of byParent.entries()) {
+      if (children.length >= 3) collapsedParents.add(parent)
+    }
+    const out = []
+    for (const r of ordered) {
+      const m = String(r).match(/^#(\d+)\.\d+$/)
+      const normalized = m && collapsedParents.has(`#${m[1]}`) ? `#${m[1]}` : r
+      if (!out.includes(normalized)) out.push(normalized)
+    }
+    return out
+  }
+
+  const actions = [...actionMap.values()]
+    .map((act) => ({
+      ...act,
+      sourceRefs: compactSourceRefs(act.sourceRefs)
+    }))
+    .sort((a, b) => {
+      if (b.priority !== a.priority) return b.priority - a.priority
+      return a.key.localeCompare(b.key)
+    })
+
+  // 5. 生成兼容的 mapSetup.mapHint（无硬门槛重复前缀，直接派生自编译后的局内动作并保留关键 #33 重叠提醒）
+  if (draft?.waveKind === 'mapping' && actions.length > 0) {
+    const hintActions = actions.slice(0, 3)
+    for (const act of actions) {
+      if (act.key.startsWith('atlas_overlap_') && !hintActions.includes(act)) {
+        hintActions.push(act)
+      }
+    }
+    nextMapSetup.mapHint = hintActions.map((a) => a.text).join(' · ')
+  }
+
+  const executionGuide = {
+    prep: {
+      threads: prepThreads,
+      consumables: prepConsumables
+    },
+    map: {
+      influenceId: nextMapSetup.influenceId || 'any',
+      influenceLabel: nextMapSetup.influenceLabel || '',
+      minTier,
+      minAreaLevel,
+      rarity,
+      minAtlasDrops,
+      minExplicitMods,
+      mapPool,
+      mapPoolLabel: nextMapSetup.mapPoolLabel || mapPoolLabel(mapPool, lang),
+      sources: constraintSources
+    },
+    actions
+  }
+
+  return { executionGuide, mapSetup: nextMapSetup }
 }
 
 /**
@@ -1303,6 +2026,7 @@ export function buildChallengeGuidePlan({
   atlasProgress = null,
   preferredMechanics = [],
   excludedMechanics = [],
+  preferredWaveOrder = [],
   lang = 'zh',
   serverId = 'cn'
 } = {}) {
@@ -1592,15 +2316,17 @@ export function buildChallengeGuidePlan({
   }
 
   if (nonThreadMechsNeeded.size > 0) {
-    const mechRows = [...nonThreadMechsNeeded.values()].sort((a, b) => b.weight - a.weight || b.maps - a.maps)
+    // 静态异界树亲和排序切桶 + 内容语义 ID，防止刷新进度时拆组重排
+    const mechRows = [...nonThreadMechsNeeded.values()].sort(
+      (a, b) => staticIndex(STATIC_NON_THREAD_AFFINITY_ORDER, a.mech) - staticIndex(STATIC_NON_THREAD_AFFINITY_ORDER, b.mech)
+    )
     // 低预算（< 110 点）每波最多打包 3 个无丝线机制，高预算打包最多 5 个，确保核心点能装下
     const maxPerWave = resolvedAtlasBudget < 110 ? 3 : 5
     for (let i = 0; i < mechRows.length; i += maxPerWave) {
       const batch = mechRows.slice(i, i + maxPerWave)
-      const batchIdx = Math.floor(i / maxPerWave)
-      const suffix = mechRows.length > maxPerWave ? ` ${String.fromCharCode(65 + batchIdx)}` : ''
       const namesCn = batch.map((b) => mechanicLabel(b.mech, 'zh')).join(' + ')
       const namesEn = batch.map((b) => mechanicLabel(b.mech, 'en')).join(' + ')
+      const semanticId = `wave_non_thread:${batch.map((b) => b.mech).sort().join('+')}`
 
       const estMaps = Math.max(1, ...batch.map((b) => b.maps))
       const waveMinTier = Math.max(14, ...batch.map((b) => b.minTier || 14))
@@ -1651,11 +2377,11 @@ export function buildChallengeGuidePlan({
       }
 
       pushWave({
-        id: `wave_non_thread_${batchIdx + 1}`,
+        id: semanticId,
         stageType: 'non_thread_combo',
         difficulty: 2,
-        titleCn: `无丝线多机制合刷${suffix}：${namesCn}`,
-        titleEn: `Zero-Thread Combo${suffix}: ${namesEn}`,
+        titleCn: `无丝线多机制合刷：${namesCn}`,
+        titleEn: `Zero-Thread Combo: ${namesEn}`,
         subtitleCn: '零丝线门槛，一盘同步收割 #8 异界挑战与 #12 难缠冤家',
         subtitleEn: 'Zero thread cost; clear #8 Atlas Additions & #12 Agonising Adversaries together',
         estimatedMaps: estMaps,
@@ -1693,6 +2419,7 @@ export function buildChallengeGuidePlan({
         sub36Ids: [],
         sub13Ids: [],
         sub27Ids: [],
+        sub28Ids: [],
         minThreadCount: 1,
         maps: 0,
         weight: 0,
@@ -1756,23 +2483,38 @@ export function buildChallengeGuidePlan({
     for (const modId of sr.atlasBinding?.secondaryModuleIds || []) b.partnerSecondaryIds.add(modId)
     Object.assign(b.partnerVariants, sr.atlasBinding?.variants || {})
   }
+  // #28.1 试炼使者须在地图 10 轮致命贪婪触发（贪婪战书不出首领），若入选则并入致命贪婪丝线刷图桶而非「无需改盘」波次
+  const ch28Early = mergedByIndex.get(28)
+  const sel28Early = selectedByChallenge.get(28) || []
+  if (ch28Early && !ch28Early.completed && sel28Early.includes('28.1')) {
+    const sub28_1 = ch28Early.subItems.find((s) => s.id === '28.1')
+    const sr28_1 = rulesIndex.subById.get('28.1')
+    if (sub28_1 && !sub28_1.completed) {
+      const b = ensureThreadBucket('ultimatum')
+      b.sub28Ids.push('28.1')
+      b.minThreadCount = Math.max(b.minThreadCount, sr28_1?.threadReq?.minCount || 8)
+      b.maps = Math.max(b.maps, estimateSubMaps(sub28_1, sr28_1))
+      b.weight += 65
+      for (const nid of sr28_1?.atlasBinding?.extraNodeIds || []) b.extraNodeIds.add(nid)
+    }
+  }
 
   if (threadMechBuckets.size > 0) {
-    // 按需求图数与权重降序排列，按每波次最多 3 种丝线打包（3 + 2 经典最省图切分）
+    // 按静态异界树方位亲和顺序切桶（每波至多 3 种丝线），彻底消除刷新进度时的拆组重组与改名
     const allBuckets = [...threadMechBuckets.values()].sort(
-      (a, b) => b.maps - a.maps || b.weight - a.weight
+      (a, b) => staticIndex(STATIC_THREAD_AFFINITY_ORDER, a.mech) - staticIndex(STATIC_THREAD_AFFINITY_ORDER, b.mech)
     )
     const threadBatches = []
     for (let i = 0; i < allBuckets.length; i += 3) {
       threadBatches.push(allBuckets.slice(i, i + 3))
     }
 
-    // 决定每波次施加的势力（若红蓝王都需要，则波次 A 挂蓝王、波次 B 挂红王，实现 0 互斥同时推进！）
+    // 决定每波次施加的势力（若红蓝王都需要，则奇偶交替分配蓝王/红王，0 互斥同时推进）
     for (let batchIdx = 0; batchIdx < threadBatches.length; batchIdx += 1) {
       const batch = threadBatches[batchIdx]
-      const letter = String.fromCharCode(65 + batchIdx)
       const namesCn = batch.map((b) => mechanicLabel(b.mech, 'zh')).join(' + ')
       const namesEn = batch.map((b) => mechanicLabel(b.mech, 'en')).join(' + ')
+      const semanticId = `wave_thread_combo:${batch.map((b) => b.mech).sort().join('+')}`
 
       let waveInfluence = 'any'
       let waveInfluenceMod = null
@@ -1793,7 +2535,8 @@ export function buildChallengeGuidePlan({
       const b9 = batch.flatMap((b) => b.sub9Ids)
       const b13 = batch.flatMap((b) => b.sub13Ids)
       const b27 = batch.flatMap((b) => b.sub27Ids)
-      const hasCoreThreadPrimary = b36.length > 0 || b9.length > 0 || b13.length > 0
+      const b28 = batch.flatMap((b) => b.sub28Ids)
+      const hasCoreThreadPrimary = b36.length > 0 || b9.length > 0 || b13.length > 0 || b28.length > 0
 
       if (b36.length > 0 && ch36) {
         targets.push(buildTargetEntry(ch36, rulesIndex.byIndex.get(36), { subIds: b36, role: 'primary', rulesIndex, lang }))
@@ -1803,6 +2546,9 @@ export function buildChallengeGuidePlan({
       }
       if (b13.length > 0 && ch13) {
         targets.push(buildTargetEntry(ch13, rulesIndex.byIndex.get(13), { subIds: b13, role: 'primary', rulesIndex, lang }))
+      }
+      if (b28.length > 0 && ch28Early) {
+        targets.push(buildTargetEntry(ch28Early, rulesIndex.byIndex.get(28), { subIds: b28, role: 'primary', rulesIndex, lang }))
       }
       if (b27.length > 0 && ch27) {
         targets.push(buildTargetEntry(ch27, rulesIndex.byIndex.get(27), {
@@ -1880,8 +2626,17 @@ export function buildChallengeGuidePlan({
 
       const objectives = []
       batch.forEach((b, idx) => {
-        const obj = buildAtlasObjectiveFromId(b.mech, 100 - idx * 8, b.partnerVariants, [...b.extraNodeIds])
-        if (obj) objectives.push(obj)
+        const isPrimaryMech = b.sub36Ids.length > 0 || b.sub9Ids.length > 0 || b.sub13Ids.length > 0 || b.sub28Ids.length > 0
+        const baseObj = buildAtlasObjectiveFromId(b.mech, (isPrimaryMech ? 100 : 72) - idx * 6, b.partnerVariants, [...b.extraNodeIds])
+        if (baseObj) {
+          // 若某丝线机制在本波仅用于 #27 交叉污染（无需刷 30~100 次遭遇），仅保留首个核心节点与额外指定节点，避免白占 45 点挤压合盘空间
+          if (!isPrimaryMech) {
+            baseObj.coreNodeIds = [...new Set([...(baseObj.coreNodeIds || []).slice(0, 1), ...b.extraNodeIds])]
+            baseObj.recommendedNodeIds = []
+            baseObj.optionalNodeIds = []
+          }
+          objectives.push(baseObj)
+        }
       })
       if (waveInfluenceMod) {
         const infObj = buildAtlasObjectiveFromId(waveInfluenceMod, 68)
@@ -1909,11 +2664,11 @@ export function buildChallengeGuidePlan({
       }
 
       pushWave({
-        id: `wave_thread_combo_${batchIdx + 1}`,
+        id: semanticId,
         stageType: 'thread_combo',
         difficulty: 3,
-        titleCn: `8 丝线合刷波次 ${letter}：${namesCn}`,
-        titleEn: `8-Thread Combo Wave ${letter}: ${namesEn}`,
+        titleCn: `8 丝线合刷：${namesCn}`,
+        titleEn: `8-Thread Combo: ${namesEn}`,
         subtitleCn: hasCoreThreadPrimary
           ? `单图 ${threadsPerMap} 根丝线，同步推进 #36/#9/#24/#40.4${b27.length ? '/#27' : ''}`
           : `单图 ${threadsPerMap} 根丝线，主攻 #27 交叉污染并顺带推进共享计数项`,
@@ -2192,11 +2947,12 @@ export function buildChallengeGuidePlan({
     })
   }
 
-  // --- Wave 6: 传奇图与机制首领 / 边区收尾（#23 / #13 边区 / #28 / #21.6） ---
+  // --- Wave 6: 传奇图与机制首领 / 边区收尾（#23 / #13 边区 / #28 门票首领 / #21.6） ---
   const ch23 = mergedByIndex.get(23)
   const ch28 = mergedByIndex.get(28)
   const sel23 = selectedByChallenge.get(23) || []
-  const sel28 = selectedByChallenge.get(28) || []
+  // #28.1 试炼使者已归入地图 10 轮致命贪婪刷图桶，不误塞进「无需改盘」的门票首领卡
+  const sel28 = (selectedByChallenge.get(28) || []).filter((id) => id !== '28.1')
   const has21_6 = !ch21?.completed && (selectedByChallenge.get(21) || []).includes('21.6')
 
   if ((ch23 && !ch23.completed && sel23.length > 0) || sideArea13Ids.length > 0 || (ch28 && !ch28.completed && sel28.length > 0) || has21_6) {
@@ -2299,14 +3055,15 @@ export function buildChallengeGuidePlan({
       applyEldritchSynergy(wave7Inf, wave7Maps, targets)
     }
 
+    // 顺手把未覆盖或仍有残余的常规命运/异象/图词缀收尾项（#14/#18/#26/#29/#31）并入同一波次减少总图数
     const extra40_5Nodes = has40_5InNightmare
       ? (rulesIndex.subById.get('40.5')?.atlasBinding?.extraNodeIds || [])
       : []
     const nightmareObjectives = has40_5InNightmare
       ? [
-        buildAtlasObjectiveFromId('nightmare_boss_rush', 100, null, extra40_5Nodes),
-        buildAtlasObjectiveFromId('explicit_mod_effect', 75),
-        buildAtlasObjectiveFromId(wave7InfMod, 65)
+        buildAtlasObjectiveFromId('monster_pack_boost', 95, null, extra40_5Nodes),
+        buildAtlasObjectiveFromId('explicit_mod_effect', 80),
+        buildAtlasObjectiveFromId(wave7InfMod, 75)
       ].filter(Boolean)
       : []
 
@@ -2404,37 +3161,48 @@ export function buildChallengeGuidePlan({
       remainingShared.ch29 = Math.max(0, remainingShared.ch29 - Math.floor(leftoverGrindMaps * rate29))
     }
 
-    const cheapest3 = THREAD_MECHANICS
-      .filter((m) => !excludedSet.has(m))
-      .sort((a, b) => (readThreadPrice(itemPrices, a) ?? 9999) - (readThreadPrice(itemPrices, b) ?? 9999))
-      .slice(0, 3)
+    const needsEndgameThreads = remainingShared.ch24 > 0 || remainingShared.ch40_4 > 0
+    const cheapest3 = needsEndgameThreads
+      ? THREAD_MECHANICS
+          .filter((m) => !excludedSet.has(m))
+          .sort((a, b) => (readThreadPrice(itemPrices, a) ?? 9999) - (readThreadPrice(itemPrices, b) ?? 9999))
+          .slice(0, 3)
+      : []
 
     const extra40_5Nodes = leftover40Ids.includes('40.5')
       ? (rulesIndex.subById.get('40.5')?.atlasBinding?.extraNodeIds || [])
       : []
+    const has40_5Leftover = leftover40Ids.includes('40.5')
     const objectives = [
-      buildAtlasObjectiveFromId('rare_stacking', 100, null, extra40_5Nodes),
-      buildAtlasObjectiveFromId('monster_pack_boost', 75),
-      buildAtlasObjectiveFromId('explicit_mod_effect', 65),
-      buildAtlasObjectiveFromId(wave8InfMod, 60)
+      ...(has40_5Leftover ? [buildAtlasObjectiveFromId('monster_pack_boost', 95, null, extra40_5Nodes)] : []),
+      buildAtlasObjectiveFromId('explicit_mod_effect', 85),
+      buildAtlasObjectiveFromId(wave8InfMod, 80)
     ].filter(Boolean)
 
     pushWave({
       id: 'wave_endgame_thread_finish',
       stageType: 'endgame_grind',
       difficulty: 4,
-      titleCn: '3×8 便宜丝线 + 稀有怪堆叠冲刺收尾',
-      titleEn: '3x8 Budget Threads + Rare Stacking Finale',
-      subtitleCn: '用当前市价最便宜的 3 种×8 丝线（24 根/图）极速清零 #24/#40 剩余计数',
-      subtitleEn: 'Run the 3 cheapest 8-Thread sets (24/map) to finish remaining #24/#40 counters fast',
+      titleCn: needsEndgameThreads ? '3×8 便宜丝线 + 稀有怪堆叠冲刺收尾' : 'T16 3 阶命运与高词缀稀有怪冲刺收尾',
+      titleEn: needsEndgameThreads ? '3x8 Budget Threads + Rare Stacking Finale' : 'T16 Tier 3 Fates & 6-Mod Rares Finale',
+      subtitleCn: needsEndgameThreads
+        ? '用当前市价最便宜的 3 种×8 丝线（24 根/图）极速清零 #24/#40 剩余计数'
+        : '无需额外丝线，高词缀 T16 速刷清零剩余 3 阶命运与 6 词稀有怪计数',
+      subtitleEn: needsEndgameThreads
+        ? 'Run the 3 cheapest 8-Thread sets (24/map) to finish remaining #24/#40 counters fast'
+        : 'No extra threads needed; clear remaining Tier 3 Fates & 6-mod rares in T16 maps',
       estimatedMaps: leftoverGrindMaps,
       targets,
       objectives,
       threadSpecs: cheapest3.map((m) => ({ kind: 'fixed', id: m, count: 8 })),
       influence: wave8Inf,
       mapFilter: { minTier: 16, minAtlasDrops: 100, mapPool: 't16' },
-      mapHintCn: '插满 3 种最便宜 ×8 丝线 + 3 阶命运，单图同时推进 #24 (+24)、#40.4 (+3)、#40.5 与 #40.6',
-      mapHintEn: 'Socket 3 cheapest x8 Threads + Tier 3 Fate: +24 #24, +3 #40.4, plus #40.5 & #40.6 per map'
+      mapHintCn: needsEndgameThreads
+        ? '插满 3 种最便宜 ×8 丝线 + 3 阶命运，单图同步清零剩余 #24/#40 计数'
+        : '无需丝线，开 3 阶命运速刷清零剩余 #40 计数',
+      mapHintEn: needsEndgameThreads
+        ? 'Socket 3 cheapest x8 Threads + Tier 3 Fate to clear remaining #24/#40 counters'
+        : 'No threads needed; run Tier 3 Fates to finish remaining #40 counters'
     })
   }
 
@@ -3014,7 +3782,7 @@ export function buildChallengeGuidePlan({
     pushWave({
       id: 'wave_cleanup_general_mapping',
       stageType: 'mapping_cleanup',
-      difficulty: has26 || has31 || hasResidual29 ? 3 : 2,
+      difficulty: 3,
       titleCn: `刷图收尾波次：${titlePartsCn.join(' + ') || '常规异界刷图'}`,
       titleEn: `Mapping Cleanup Wave: ${titlePartsEn.join(' + ') || 'General Atlas Mapping'}`,
       subtitleCn: '零丝线速刷收尾剩余命运、异象或高词缀刷图进度',
@@ -3101,17 +3869,26 @@ export function buildChallengeGuidePlan({
     })
   }
 
-  // Step 5: 保层级最优排序（刷图波次按路线重合 + 势力连续性最小化洗点，特定地图/首领自然穿插）
+  // Step 5: 确定性阶段骨序 + 可选黏性保序 + 甜点合盘（同势力 + 核心 100% 不裁，组内 0 洗点，组间序列感知省洗点）
   const mappingDrafts = draftWaves.filter((w) => w.waveKind === 'mapping')
   const targetedDrafts = draftWaves
     .filter((w) => w.waveKind === 'targeted')
     .sort((a, b) => (a.difficulty || 3) - (b.difficulty || 3))
 
-  const { orderedMapping, skeletonById } = orderMappingDraftsMinimizingRespec(
+  const { orderedMapping } = orderMappingDraftsMinimizingRespec(
     mappingDrafts,
     atlasGraph,
-    resolvedAtlasBudget
+    resolvedAtlasBudget,
+    preferredWaveOrder
   )
+
+  const { boardGroups, atlasPlanByWaveId, groupMetaByWaveId } = packAndSolveAtlasBoardGroups({
+    orderedMapping,
+    atlasGraph,
+    budget: resolvedAtlasBudget,
+    serverId,
+    lang
+  })
 
   const earlyMapping = orderedMapping.filter((w) => (w.difficulty || 3) <= 2)
   const endgameMapping = orderedMapping.filter((w) => (w.difficulty || 3) >= 3)
@@ -3125,13 +3902,7 @@ export function buildChallengeGuidePlan({
     ...endgameTargeted
   ]
 
-  // 预先索引每个刷图波次的下一刷图波次 ID（供序列感知 lookahead 前瞻复用）
-  const nextMappingIdById = new Map()
-  for (let i = 0; i < orderedMapping.length - 1; i += 1) {
-    nextMappingIdById.set(orderedMapping[i].id, orderedMapping[i + 1].id)
-  }
-
-  // Step 6: 按最终顺序执行序列感知求解，透出相邻刷图波次洗点数 respecFromPrev / reusedFromPrev
+  // Step 6: 为每个波次挂载所属方案组共享天赋盘、解析丝线/耗材并自动编译三段式执行指引（100% 覆盖主攻 + 全部顺带目标）
   const waves = []
   let prevMappingAllocated = null
   let prevMappingWaveId = null
@@ -3142,27 +3913,37 @@ export function buildChallengeGuidePlan({
   for (let idx = 0; idx < orderedDrafts.length; idx += 1) {
     const draft = orderedDrafts[idx]
     const isMapping = draft.waveKind === 'mapping' && draft.objectives.length > 0
-    const nextMappingId = isMapping ? nextMappingIdById.get(draft.id) : null
-    const lookaheadNodeIds = nextMappingId ? (skeletonById.get(nextMappingId) || []) : []
-    const preferKeepNodeIds = isMapping && prevMappingAllocated ? prevMappingAllocated : []
-    const hasSeqContext = isMapping && (preferKeepNodeIds.length > 0 || lookaheadNodeIds.length > 0)
+    const atlasPlan = isMapping ? (atlasPlanByWaveId.get(draft.id) || null) : null
+    const groupMeta = isMapping ? (groupMetaByWaveId.get(draft.id) || null) : null
 
-    const { atlasPlan, mapSetup } = solveWaveAtlasAndSetup({
-      atlasGraph,
-      objectives: isMapping ? draft.objectives : [],
-      budget: resolvedAtlasBudget,
-      threadSpecs: draft.threadSpecs,
-      extras: draft.extras,
-      influence: draft.influence,
-      mapFilter: draft.mapFilter,
-      mapHintCn: draft.mapHintCn,
-      mapHintEn: draft.mapHintEn,
+    const resolvedSetup = resolveAtlasMapSetup({
+      customMapSetup: {
+        threads: draft.threadSpecs || [],
+        extras: draft.extras || [],
+        influence: draft.influence || 'any',
+        mapHint: draft.mapHintCn || '',
+        mapHintEn: draft.mapHintEn || draft.mapHintCn || ''
+      },
+      allocatedNodeIds: atlasPlan?.allocatedNodeIds || [],
       itemPrices,
-      serverId,
-      lang,
-      preferKeepNodeIds,
-      lookaheadNodeIds,
-      respecMode: hasSeqContext ? 'conserve' : 'none'
+      lang
+    })
+
+    const baseMapSetup = {
+      ...resolvedSetup,
+      minTier: draft.mapFilter?.minTier ?? 1,
+      minAtlasDrops: draft.mapFilter?.minAtlasDrops ?? 0,
+      mapPool: draft.mapFilter?.mapPool || 'any',
+      mapPoolLabel:
+        (lang === 'en' ? draft.mapFilter?.customPoolLabelEn : draft.mapFilter?.customPoolLabelCn) ||
+        mapPoolLabel(draft.mapFilter?.mapPool || 'any', lang)
+    }
+
+    const { executionGuide, mapSetup } = compileWaveExecutionGuide({
+      draft,
+      mapSetup: baseMapSetup,
+      rulesIndex,
+      lang
     })
 
     let respecFromPrev = null
@@ -3199,13 +3980,18 @@ export function buildChallengeGuidePlan({
       ? Number((perMapChaos * draft.estimatedMaps).toFixed(2))
       : null
 
-    waves.push({
+    const waveObj = {
       id: draft.id,
       order: idx + 1,
       stageType: draft.stageType,
       waveKind: isMapping ? 'mapping' : 'targeted',
       mappingOrder,
       targetedOrder,
+      boardGroupId: groupMeta?.boardGroupId || null,
+      boardOrder: groupMeta?.boardOrder || null,
+      indexInBoard: groupMeta ? groupMeta.indexInBoard : null,
+      sharedAtlasBoard: Boolean(groupMeta?.sharedAtlasBoard),
+      sameBoardAsPrev: Boolean(groupMeta?.sameBoardAsPrev),
       difficulty: draft.difficulty,
       titleCn: draft.titleCn,
       titleEn: draft.titleEn,
@@ -3222,8 +4008,14 @@ export function buildChallengeGuidePlan({
       targets: draft.targets,
       atlasOverlap: draft.atlasOverlap || null,
       atlasPlan,
-      mapSetup
-    })
+      mapSetup,
+      executionGuide
+    }
+
+    waves.push(waveObj)
+    if (groupMeta?.groupObj) {
+      groupMeta.groupObj.waves.push(waveObj)
+    }
   }
 
   const estimatedTotalMaps = waves.reduce((sum, w) => sum + (w.estimatedMaps || 0), 0)
@@ -3247,6 +4039,7 @@ export function buildChallengeGuidePlan({
       budgetSource,
       quickStepCount: quickSteps.length,
       waveCount: waves.length,
+      boardGroupCount: boardGroups.length,
       mappingWaveCount: mappingCounter,
       targetedWaveCount: targetedCounter,
       totalRespecPoints,
@@ -3258,6 +4051,7 @@ export function buildChallengeGuidePlan({
     challenges: mergedResult.challenges,
     selectedChoices,
     quickSteps,
+    boardGroups,
     waves
   }
 }

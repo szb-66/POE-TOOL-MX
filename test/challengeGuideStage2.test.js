@@ -144,6 +144,7 @@ test('挑战页 Vue 组件严格遵守设计红线：无原生表单控件、使
   const challengesDir = path.join(ROOT_DIR, 'src/domains/challenges')
   const vueFiles = [
     path.join(challengesDir, 'ChallengesView.vue'),
+    path.join(challengesDir, 'components/ChallengeBoardGroup.vue'),
     path.join(challengesDir, 'components/ChallengePreferencePopover.vue'),
     path.join(challengesDir, 'components/ChallengeProgressList.vue'),
     path.join(challengesDir, 'components/ChallengeQuickStepList.vue'),
@@ -158,26 +159,40 @@ test('挑战页 Vue 组件严格遵守设计红线：无原生表单控件、使
       /<input[^>]+type=["']checkbox["']/i,
       `${path.basename(file)} 禁止使用原生 checkbox`
     )
+    assert.doesNotMatch(content, /预设槽/, `${path.basename(file)} 禁止假设玩家多预设槽`)
   }
 
   const mainView = fs.readFileSync(path.join(challengesDir, 'ChallengesView.vue'), 'utf8')
   assert.match(mainView, /<PrimaryPageShell/)
   assert.match(mainView, /help-page-id="challenges"/)
   assert.match(mainView, /guide-summary__respec/, 'ChallengesView 顶部摘要应展示预计总洗点数')
+  assert.match(mainView, /boardGroupCount/, 'ChallengesView 顶部摘要应展示异界天赋方案组数')
   assert.match(mainView, /mappingWaveCount/, 'ChallengesView 顶部摘要应拆分展示刷图波次数')
   assert.match(mainView, /targetedWaveCount/, 'ChallengesView 顶部摘要应拆分展示特定地图/首领组数')
+  assert.match(mainView, /handleReplanOrder/, 'ChallengesView 工具栏应提供轻量手动重排顺序入口')
+  assert.match(mainView, /<ChallengeBoardGroup/, 'ChallengesView 应按异界天赋方案组渲染刷图波次')
+
+  const boardGroupSrc = fs.readFileSync(path.join(challengesDir, 'components/ChallengeBoardGroup.vue'), 'utf8')
+  assert.match(boardGroupSrc, /盘内 0 洗点/, 'ChallengeBoardGroup 应展示同盘多波次 0 洗点提示')
+  assert.match(boardGroupSrc, /较上套需洗/, 'ChallengeBoardGroup 应展示相邻方案组洗点数')
+  assert.match(boardGroupSrc, /app-light-theme/, 'ChallengeBoardGroup 应适配浅色主题配色')
 
   const waveCardSrc = fs.readFileSync(path.join(challengesDir, 'components/ChallengeWaveCard.vue'), 'utf8')
   assert.match(waveCardSrc, /wave-card--targeted/, 'ChallengeWaveCard 应对特定地图/首领卡片提供独立样式修饰类')
   assert.match(waveCardSrc, /wave-card__kind-tag--targeted/, 'ChallengeWaveCard 应展示特定地图/首领分类标识')
   assert.match(waveCardSrc, /无需改异界盘/, 'ChallengeWaveCard 应对特定地图/首领展示无需改异界盘提示')
-  assert.match(waveCardSrc, /wave-atlas__respec/, 'ChallengeWaveCard 应在刷图波次异界盘栏展示较上波洗点提示')
-  assert.match(waveCardSrc, /class="wave-prereq"/, 'ChallengeWaveCard 应渲染高亮进图前提容器')
+  assert.match(waveCardSrc, /wave-atlas__respec/, 'ChallengeWaveCard 应在独立波次异界盘栏展示较上波洗点提示')
+  assert.match(waveCardSrc, /class="wave-exec-row\b/, 'ChallengeWaveCard 应渲染三段式准备什么行')
+  assert.match(waveCardSrc, /class="wave-prereq"/, 'ChallengeWaveCard 应渲染高亮打什么图容器')
   assert.match(waveCardSrc, /class="wave-prereq__chips"/, 'ChallengeWaveCard 应以胶囊结构渲染硬性前置条件')
   assert.match(waveCardSrc, /class="wave-prereq__note"/, 'ChallengeWaveCard 应渲染去重后的核心前置动作要点')
+  assert.match(waveCardSrc, /class="wave-actions"/, 'ChallengeWaveCard 应渲染怎么去打行动清单')
   assert.match(waveCardSrc, /app-light-theme/, 'ChallengeWaveCard 进图前提条应适配浅色主题高对比度配色')
-  assert.match(waveCardSrc, /class="wave-target-group__desc"/, 'ChallengeWaveCard 应在主推进标题下方渲染挑战简介')
-  assert.match(waveCardSrc, /\{\{\s*target\.description\s*\}\}/, 'ChallengeWaveCard 应直接展示 target.description')
+  assert.match(
+    waveCardSrc,
+    /<el-tooltip[\s\S]*?:disabled="!target\.description"[\s\S]*?target\.description[\s\S]*?wave-target-group__name/,
+    'ChallengeWaveCard 应精简行内冗长官方说明并通过标题悬停展示 target.description'
+  )
   assert.match(
     waveCardSrc,
     /<el-tooltip[\s\S]*?:disabled="!target\.description"[\s\S]*?wave-synergy-item__text/,

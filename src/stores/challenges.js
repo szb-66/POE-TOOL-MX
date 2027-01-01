@@ -6,7 +6,7 @@
  *   一键载入异界天赋大盘、打开游戏内只读悬浮天赋窗与复制官方 v6 链接。
  */
 
-import { computed, ref, shallowRef } from 'vue'
+import { computed, ref, shallowRef, watch } from 'vue'
 import { defineStore } from 'pinia'
 import { CRAFTING_SEASON_BASELINE } from '../../shared/seasonBaseline.js'
 import { serverStorage } from '../../shared/serverStorage.js'
@@ -363,6 +363,7 @@ export const useChallengesStore = defineStore('challenges', () => {
   const atlasClientGameState = ref('unknown')
   const preferredMechanics = ref([])
   const excludedMechanics = ref([])
+  const pinnedWaveOrder = ref([])
 
   // 按需市集比价/查价状态（绝对手动点击触发，按 queryKey 索引）
   const marketQueries = ref({})
@@ -401,7 +402,8 @@ export const useChallengesStore = defineStore('challenges', () => {
       atlasBudgetOverride: atlasBudgetOverride.value,
       atlasProgress: atlasProgress.value,
       preferredMechanics: preferredMechanics.value,
-      excludedMechanics: excludedMechanics.value
+      excludedMechanics: excludedMechanics.value,
+      pinnedWaveOrder: pinnedWaveOrder.value
     }
   }
 
@@ -443,6 +445,9 @@ export const useChallengesStore = defineStore('challenges', () => {
       : []
     excludedMechanics.value = Array.isArray(parsed.excludedMechanics)
       ? [...new Set(parsed.excludedMechanics.map(String).filter(Boolean))]
+      : []
+    pinnedWaveOrder.value = Array.isArray(parsed.pinnedWaveOrder)
+      ? [...new Set(parsed.pinnedWaveOrder.map(String).filter(Boolean))]
       : []
     return true
   }
@@ -626,6 +631,11 @@ export const useChallengesStore = defineStore('challenges', () => {
       preferredMechanics.value = preHydrate.preferredMechanics
       excludedMechanics.value = preHydrate.excludedMechanics
     }
+    if (dirtyDomains.has('waveOrder')) {
+      pinnedWaveOrder.value = Array.isArray(preHydrate.pinnedWaveOrder)
+        ? [...new Set(preHydrate.pinnedWaveOrder.map(String).filter(Boolean))]
+        : []
+    }
   }
 
   async function hydratePersistedState({
@@ -717,6 +727,7 @@ export const useChallengesStore = defineStore('challenges', () => {
       } else if (!skipAutoMarketLoad && !atlasTreeStore.variantMarket?.ready) {
         void atlasTreeStore.loadVariantMarketPrices({ force: false })
       }
+      syncPinnedWaveOrderFromPlan({ pruneCompleted: false, replaceAll: false, persist: false })
       return true
     }
 
@@ -736,6 +747,7 @@ export const useChallengesStore = defineStore('challenges', () => {
       catalog.value = catMod?.default || catMod
       rules.value = rulesMod?.default || rulesMod
       loaded.value = true
+      syncPinnedWaveOrderFromPlan({ pruneCompleted: false, replaceAll: false, persist: false })
       return true
     } catch (error) {
       loadError.value = error?.message || '加载 3.30 赛季挑战数据失败'
@@ -763,6 +775,7 @@ export const useChallengesStore = defineStore('challenges', () => {
       atlasProgress: hasEffectiveAtlasProgress(atlasProgress.value) ? atlasProgress.value : null,
       preferredMechanics: preferredMechanics.value,
       excludedMechanics: excludedMechanics.value,
+      preferredWaveOrder: pinnedWaveOrder.value,
       lang: lang.value,
       serverId: resolveAtlasServerId()
     })
@@ -770,7 +783,9 @@ export const useChallengesStore = defineStore('challenges', () => {
 
   const challenges = computed(() => plan.value?.challenges || [])
   const quickSteps = computed(() => plan.value?.quickSteps || [])
+  const boardGroups = computed(() => plan.value?.boardGroups || [])
   const waves = computed(() => plan.value?.waves || [])
+  const targetedWaves = computed(() => waves.value.filter((w) => w.waveKind === 'targeted'))
   const summary = computed(() => plan.value?.summary || {
     totalChallenges: 40,
     completedChallenges: 0,
@@ -779,6 +794,7 @@ export const useChallengesStore = defineStore('challenges', () => {
     budgetSource: 'default',
     quickStepCount: 0,
     waveCount: 0,
+    boardGroupCount: 0,
     mappingWaveCount: 0,
     targetedWaveCount: 0,
     totalRespecPoints: 0,
@@ -787,6 +803,70 @@ export const useChallengesStore = defineStore('challenges', () => {
     savedMaps: 0,
     totalEstimatedThreadChaos: null
   })
+
+  function sameStringArray(a, b) {
+    if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false
+    for (let i = 0; i < a.length; i += 1) {
+      if (a[i] !== b[i]) return false
+    }
+    return true
+  }
+
+  function syncPinnedWaveOrderFromPlan({ pruneCompleted = false, replaceAll = false, persist = true } = {}) {
+    if (!loaded.value || !stateHydrated || !plan.value) return
+    const activeMappingIds = (plan.value.waves || [])
+      .filter((w) => w.waveKind === 'mapping')
+      .map((w) => String(w.id))
+
+    if (replaceAll || pinnedWaveOrder.value.length === 0) {
+      if (!sameStringArray(pinnedWaveOrder.value, activeMappingIds)) {
+        pinnedWaveOrder.value = [...activeMappingIds]
+        if (persist) persistState('waveOrder')
+      }
+      return
+    }
+
+    if (pruneCompleted) {
+      if (!sameStringArray(pinnedWaveOrder.value, activeMappingIds)) {
+        pinnedWaveOrder.value = [...activeMappingIds]
+        if (persist) persistState('waveOrder')
+      }
+      return
+    }
+
+    // 增量同步：保留所有历史锁定顺序（防止临时手勾再取消时顺序错位），仅把新冒出的波次 ID 合入对应位置
+    const activeSet = new Set(activeMappingIds)
+    const knownSet = new Set(pinnedWaveOrder.value)
+    const newlyAdded = activeMappingIds.filter((id) => !knownSet.has(id))
+    if (newlyAdded.length === 0) return
+
+    const nextPinned = [...pinnedWaveOrder.value]
+    for (const newId of newlyAdded) {
+      const idxInActive = activeMappingIds.indexOf(newId)
+      let insertAt = nextPinned.length
+      for (let j = idxInActive - 1; j >= 0; j -= 1) {
+        const prevId = activeMappingIds[j]
+        const pos = nextPinned.indexOf(prevId)
+        if (pos >= 0 && activeSet.has(prevId)) {
+          insertAt = pos + 1
+          break
+        }
+      }
+      nextPinned.splice(insertAt, 0, newId)
+    }
+    if (!sameStringArray(pinnedWaveOrder.value, nextPinned)) {
+      pinnedWaveOrder.value = nextPinned
+      if (persist) persistState('waveOrder')
+    }
+  }
+
+  watch(
+    () => (plan.value?.waves || []).filter((w) => w.waveKind === 'mapping').map((w) => w.id),
+    () => {
+      syncPinnedWaveOrderFromPlan({ pruneCompleted: false, replaceAll: false })
+    },
+    { flush: 'sync' }
+  )
 
   const effectiveAtlasBudget = computed(() => summary.value.resolvedAtlasBudget)
   const syncedAtlasPoints = computed(() => {
@@ -1423,13 +1503,25 @@ export const useChallengesStore = defineStore('challenges', () => {
     else if (mode === 'excluded') nextExcl.push(id)
     preferredMechanics.value = nextPref
     excludedMechanics.value = nextExcl
+    // 玩法偏好变更时解除旧顺序锁定并按新组合重新规划省洗点顺序
+    pinnedWaveOrder.value = []
     persistState('preferences')
+    syncPinnedWaveOrderFromPlan({ replaceAll: true })
   }
 
   function clearMechanicPreferences() {
     preferredMechanics.value = []
     excludedMechanics.value = []
+    pinnedWaveOrder.value = []
     persistState('preferences')
+    syncPinnedWaveOrderFromPlan({ replaceAll: true })
+  }
+
+  function replanWaveOrder() {
+    pinnedWaveOrder.value = []
+    persistState('waveOrder')
+    syncPinnedWaveOrderFromPlan({ replaceAll: true })
+    return [...pinnedWaveOrder.value]
   }
 
   async function syncFromOfficial({ interactive = true, syncImpl = null } = {}) {
@@ -1465,6 +1557,7 @@ export const useChallengesStore = defineStore('challenges', () => {
                 : null)
         }
         persistState('synced')
+        syncPinnedWaveOrderFromPlan({ pruneCompleted: true, replaceAll: false })
         return res
       }
 
@@ -1483,6 +1576,47 @@ export const useChallengesStore = defineStore('challenges', () => {
     } finally {
       syncing.value = false
       syncStatusText.value = ''
+    }
+  }
+
+  async function loadBoardGroupIntoAtlasTree(group) {
+    const atlasPlan = group?.atlasPlan || group?.atlasTree
+    if (!atlasPlan?.allocatedNodeIds?.length) {
+      return { ok: false, error: '该方案组无可用异界天赋盘' }
+    }
+    const primaryWave = Array.isArray(group?.waves) && group.waves.length > 0 ? group.waves[0] : null
+    await atlasTreeStore.ensureLoaded()
+    return atlasTreeStore.applyExternalPlan({
+      name: `挑战 · ${group.title || group.titleCn || '刷图方案'}`,
+      allocatedNodeIds: atlasPlan.allocatedNodeIds,
+      variants: atlasPlan.variants || {},
+      budget: atlasPlan.budget || effectiveAtlasBudget.value,
+      customMapSetup: primaryWave ? buildWaveCustomMapSetup(primaryWave) : null,
+      sourceLabel: `挑战跟跑 · 方案 ${group.order || 1}`
+    })
+  }
+
+  async function openBoardGroupInAtlasOverlay(group) {
+    const applied = await loadBoardGroupIntoAtlasTree(group)
+    if (!applied?.ok) return applied
+    await atlasTreeStore.openOverlay()
+    return { ok: true, ...applied }
+  }
+
+  async function copyBoardGroupOfficialUrl(group) {
+    const atlasPlan = group?.atlasPlan || group?.atlasTree
+    const url = String(atlasPlan?.officialUrl || '').trim()
+    if (!url) return false
+    try {
+      await electronApi.writeClipboardText(url)
+      return true
+    } catch {
+      try {
+        await navigator?.clipboard?.writeText?.(url)
+        return true
+      } catch {
+        return false
+      }
     }
   }
 
@@ -2055,6 +2189,7 @@ export const useChallengesStore = defineStore('challenges', () => {
     atlasClientGameState,
     preferredMechanics,
     excludedMechanics,
+    pinnedWaveOrder,
     marketQueries,
     expandedKey,
     openMarketKeys,
@@ -2065,7 +2200,9 @@ export const useChallengesStore = defineStore('challenges', () => {
     plan,
     challenges,
     quickSteps,
+    boardGroups,
     waves,
+    targetedWaves,
     summary,
     effectiveAtlasBudget,
     syncedAtlasPoints,
@@ -2099,7 +2236,11 @@ export const useChallengesStore = defineStore('challenges', () => {
     getMechanicPreference,
     setMechanicPreference,
     clearMechanicPreferences,
+    replanWaveOrder,
     syncFromOfficial,
+    loadBoardGroupIntoAtlasTree,
+    openBoardGroupInAtlasOverlay,
+    copyBoardGroupOfficialUrl,
     loadWaveIntoAtlasTree,
     openWaveInAtlasOverlay,
     copyWaveOfficialUrl,

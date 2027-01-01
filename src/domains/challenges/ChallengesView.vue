@@ -43,6 +43,22 @@
 
           <ChallengePreferencePopover />
 
+          <el-tooltip
+            :content="isEn
+              ? 'Re-optimize mapping board & wave order from current progress'
+              : '按当前进度重新计算最省洗点方案与波次顺序'"
+            placement="bottom"
+            :show-after="200"
+          >
+            <el-button
+              size="small"
+              class="replan-btn"
+              @click="handleReplanOrder"
+            >
+              {{ isEn ? 'Re-order' : '重排顺序' }}
+            </el-button>
+          </el-tooltip>
+
           <el-button
             type="primary"
             size="small"
@@ -106,7 +122,9 @@
               <template v-if="store.summary.mappingWaveCount > 0">
                 <span class="guide-summary__sep">·</span>
                 <span class="guide-summary__item">
-                  {{ isEn ? `${store.summary.mappingWaveCount} mapping waves` : `${store.summary.mappingWaveCount} 个刷图波次` }}
+                  {{ isEn
+                    ? `${store.summary.boardGroupCount || 1} Atlas boards (${store.summary.mappingWaveCount} waves)`
+                    : `${store.summary.boardGroupCount || 1} 套天赋方案（${store.summary.mappingWaveCount} 个刷图波次）` }}
                 </span>
               </template>
               <template v-if="store.summary.targetedWaveCount > 0">
@@ -166,16 +184,26 @@
                 @open-login="handleOpenWebLogin"
               />
 
-              <ChallengeWaveCard
-                v-for="wave in store.waves"
-                :key="wave.id"
-                :wave="wave"
-                :busy-action="busyWaveId === wave.id ? busyWaveAction : ''"
-                @load-atlas="handleLoadAtlas"
-                @open-overlay="handleOpenOverlay"
-                @copy-url="handleCopyUrl"
-                @open-login="handleOpenWebLogin"
-              />
+              <template v-for="section in guideSections" :key="section.key">
+                <ChallengeBoardGroup
+                  v-if="section.kind === 'board_group'"
+                  :group="section.group"
+                  :busy-action="busyWaveId === section.group.id ? busyWaveAction : ''"
+                  @load-board="handleLoadBoardGroup"
+                  @open-overlay="handleOpenBoardOverlay"
+                  @copy-url="handleCopyBoardUrl"
+                  @open-login="handleOpenWebLogin"
+                />
+                <ChallengeWaveCard
+                  v-else
+                  :wave="section.wave"
+                  :busy-action="busyWaveId === section.wave.id ? busyWaveAction : ''"
+                  @load-atlas="handleLoadAtlas"
+                  @open-overlay="handleOpenOverlay"
+                  @copy-url="handleCopyUrl"
+                  @open-login="handleOpenWebLogin"
+                />
+              </template>
             </div>
           </template>
 
@@ -203,6 +231,7 @@ import ChallengeAtlasProgressPanel from './components/ChallengeAtlasProgressPane
 import ChallengePreferencePopover from './components/ChallengePreferencePopover.vue'
 import ChallengeProgressList from './components/ChallengeProgressList.vue'
 import ChallengeQuickStepList from './components/ChallengeQuickStepList.vue'
+import ChallengeBoardGroup from './components/ChallengeBoardGroup.vue'
 import ChallengeWaveCard from './components/ChallengeWaveCard.vue'
 
 const router = useRouter()
@@ -229,8 +258,27 @@ const completionPercent = computed(() => {
 })
 
 const stageCount = computed(() => (
-  (store.quickSteps.length > 0 ? 1 : 0) + store.waves.length
+  (store.quickSteps.length > 0 ? 1 : 0) + store.boardGroups.length + store.targetedWaves.length
 ))
+
+const guideSections = computed(() => {
+  const sections = []
+  const earlyBoards = []
+  const endgameBoards = []
+  for (const g of store.boardGroups) {
+    const isEarly = (g.waves || []).every((w) => (w.difficulty || 3) <= 2)
+    if (isEarly) earlyBoards.push(g)
+    else endgameBoards.push(g)
+  }
+  const earlyTargeted = store.targetedWaves.filter((w) => (w.difficulty || 3) <= 2)
+  const endgameTargeted = store.targetedWaves.filter((w) => (w.difficulty || 3) >= 3)
+
+  for (const g of earlyBoards) sections.push({ kind: 'board_group', key: g.id, group: g })
+  for (const w of earlyTargeted) sections.push({ kind: 'targeted_wave', key: w.id, wave: w })
+  for (const g of endgameBoards) sections.push({ kind: 'board_group', key: g.id, group: g })
+  for (const w of endgameTargeted) sections.push({ kind: 'targeted_wave', key: w.id, wave: w })
+  return sections
+})
 
 const syncedTimeLabel = computed(() => {
   if (!store.syncedAt) return ''
@@ -276,6 +324,15 @@ function handleToggleChallenge(challengeIndex, completed) {
   store.toggleChallenge(challengeIndex, completed)
 }
 
+function handleReplanOrder() {
+  store.replanWaveOrder()
+  ElMessage.success(
+    isEn.value
+      ? 'Re-optimized board & wave order for minimal respecs'
+      : '已按当前进度重新排定最省洗点方案顺序'
+  )
+}
+
 async function handleSync() {
   try {
     const res = await store.syncFromOfficial({ interactive: true })
@@ -303,6 +360,54 @@ async function handleOpenWebLogin() {
   } catch (err) {
     // poe-account-open-web IPC 已由主进程 installIpcErrorDiagnostics 统一采集失败，避免双端重复上报。
     ElMessage.error(err?.message || '无法打开官网登录窗口')
+  }
+}
+
+async function handleLoadBoardGroup(group) {
+  busyWaveId.value = group.id
+  busyWaveAction.value = 'board'
+  try {
+    const res = await store.loadBoardGroupIntoAtlasTree(group)
+    if (!res?.ok) {
+      ElMessage.warning(res?.error || '无法载入该方案天赋盘')
+      return
+    }
+    await router.push({ path: '/map', query: { tab: 'atlas-tree' } })
+    ElMessage.success(isEn.value ? 'Loaded Atlas board into Atlas Tree' : '已将该方案异界天赋盘载入异界天赋大盘')
+  } catch (err) {
+    reportRuntimeError({ moduleKey: 'challenges', error: err, stage: 'load_atlas' })
+    ElMessage.error(err?.message || '载入方案天赋盘失败')
+  } finally {
+    busyWaveId.value = ''
+    busyWaveAction.value = ''
+  }
+}
+
+async function handleOpenBoardOverlay(group) {
+  busyWaveId.value = group.id
+  busyWaveAction.value = 'overlay'
+  try {
+    const res = await store.openBoardGroupInAtlasOverlay(group)
+    if (!res?.ok) {
+      ElMessage.warning(res?.error || '无法打开游戏内天赋参考窗')
+      return
+    }
+    ElMessage.success(isEn.value ? 'Opened In-Game Atlas Reference Overlay' : '已推送方案天赋盘并打开游戏内悬浮参考窗')
+  } catch (err) {
+    reportRuntimeError({ moduleKey: 'challenges', error: err, stage: 'open_overlay' })
+    ElMessage.error(err?.message || '打开悬浮参考窗失败')
+  } finally {
+    busyWaveId.value = ''
+    busyWaveAction.value = ''
+  }
+}
+
+async function handleCopyBoardUrl(group) {
+  const ok = await store.copyBoardGroupOfficialUrl(group)
+  if (ok) {
+    ElMessage.success(isEn.value ? 'Copied official Atlas v6 URL' : '已复制官方 v6 异界天赋链接')
+  } else {
+    ElMessage.warning(isEn.value ? 'Failed to copy URL' : '复制链接失败')
   }
 }
 
