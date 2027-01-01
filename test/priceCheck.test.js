@@ -3720,6 +3720,34 @@ test('国服目录严格隔离 international 独有词缀、清洗残缺标签�
   assert.equal(refreshed.catalog.stats.some((s) => s.ids?.explicit === liveCnEntries[0].id), true)
 })
 
+test('国服靴子勾选护甲百分比时按区域词缀查询，保留传奇名称和下限', async () => {
+  const { catalog } = await loadTradeCatalog(catalogPath)
+  const item = parseItemInfo(`物品类别: 靴子
+稀 有 度: 传奇
+卡胡图罗阿之确信
+远古胫甲
+--------
+护甲: 360 (augmented)
+--------
+物品等级: 85
+--------
+该装备的护甲提高 128%
+移动速度减慢 5%
+晕眩回复和格挡回复提高 188%
+不受伤害异常状态影响`)
+  const trusted = createPriceCheckModel(item, catalog)
+  const submitted = structuredClone(trusted)
+  const armour = submitted.stats.find(stat => stat.text === '该装备的护甲提高 128%')
+  armour.enabled = !armour.enabled
+  const clean = sanitizePriceCheckModel(submitted, catalog, trusted.facts, trusted.item.category, trusted)
+  const { query } = JSON.parse(JSON.stringify(buildOfficialTradeQuery(clean)))
+  assert.equal(query.name, '卡胡图罗阿之确信')
+  assert.equal(query.type, '远古胫甲')
+  assert.deepEqual(query.stats[0].filters, [
+    { id: 'explicit.stat_1062208444', value: { min: 128 }, disabled: false }
+  ])
+})
+
 test('武器/护甲/盾牌/长杖/药剂区域词缀精确分域与官方原生优先、国服负值与国际服 reduced 负向全覆盖', async () => {
   const { catalog } = await loadTradeCatalog(catalogPath)
   const { catalog: intlCatalog } = await loadTradeCatalog(path.resolve('electron/modules/priceCheck/catalog.international.json'))

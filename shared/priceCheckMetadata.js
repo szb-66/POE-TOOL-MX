@@ -76,7 +76,7 @@ const PRICE_CHECK_CATEGORY_ENTRIES = Object.freeze([
   [['法杖'], 'weapon.wand', '法杖'],
   [['钓鱼竿', '鱼竿', '钓竿', '釣竿'], 'weapon.rod', '钓鱼竿'],
   [['胸甲'], 'armour.chest', '胸甲'],
-  [['鞋子', '长靴'], 'armour.boots', '鞋子'],
+  [['鞋子', '长靴', '靴子'], 'armour.boots', '鞋子'],
   [['手套'], 'armour.gloves', '手套'],
   [['头盔', '头部'], 'armour.helmet', '头盔'],
   [['盾', '盾牌'], 'armour.shield', '盾'],
