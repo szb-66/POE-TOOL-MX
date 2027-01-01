@@ -1260,6 +1260,7 @@ export class PriceCheckOverlayManager {
 
   getState() { return this.snapshot ? structuredClone(this.snapshot) : null }
   getPresentation() {
+    if (!this.snapshot && !this.presentation?.isVisible()) return { parked: true }
     return this.snapshot && Number.isSafeInteger(this.displayGeneration)
       ? { generation: this.displayGeneration, version: this.snapshotVersion, sideWingSessionId: this.sideWingSessionId }
       : null

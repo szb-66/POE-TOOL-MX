@@ -1800,7 +1800,7 @@ test('查价独立浮窗保留专用启动占位，其他独立窗口继续移�
   const priceCheck = startupPage('#/price-check-overlay?source=shortcut')
   assert.equal(priceCheck.dataset.startupWindow, 'standalone')
   assert.equal(priceCheck.removed, false)
-  assert.equal(priceCheck.loadingText.textContent, '正在启动查价器…')
+  assert.match(indexHtml, /class="market-start"[\s\S]*市集查价[\s\S]*状态过滤[\s\S]*<button disabled>搜索/)
   for (const hash of ['#/overlay', '#/coordinate-picker', '#/story-overlay']) {
     const page = startupPage(hash)
     assert.equal(page.removed, true, hash)
@@ -1834,7 +1834,7 @@ test('查价静态占位经过首帧后通知主进程，Vue接管后不发送�
 })
 
 test('查价静态占位固定使用业务浮窗深色，不跟随主窗口浅色偏好', () => {
-  assert.match(indexHtml, /html\[data-startup-price-check="true"\] #app-loading\s*\{[^}]*background:\s*#0E1013;[^}]*color:\s*#AEB4BD;/)
+  assert.match(indexHtml, /html\[data-startup-price-check="true"\] #app-loading\s*\{[^}]*background:\s*#070809[^}]*color:\s*#e4d6b9;/)
   assert.match(indexHtml, /html\[data-startup-window="standalone"\]:not\(\[data-startup-price-check="true"\]\) #app-loading\s*\{\s*display:\s*none;/)
 })
 })()

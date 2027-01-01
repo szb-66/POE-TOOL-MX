@@ -145,6 +145,7 @@ test('主进程防空窗：close/prepareForRecapture 清空 loadingRendered，�
 
   manager.prepareForRecapture()
   assert.equal(win.isVisible(), false)
+  assert.equal(manager.getPresentation().parked, true)
   assert.equal(manager.loadingRendered, false, 'prepareForRecapture 必须清零 loadingRendered')
 
   // 再次进入 loadingReady，然后 close() 也必须清零 loadingRendered
@@ -419,6 +420,18 @@ test('前端端到端挂载：主进程先显示后写入、多轮短间隔自�
     return { app, container }
   }
 
+  // 预热、停泊时即使 Chromium 仍报告可见，也不应启动补拉或显示故障。
+  let parkedPulls = 0
+  getStateImpl = async () => {
+    parkedPulls += 1
+    return { success: true, data: null, presentation: { parked: true } }
+  }
+  const parked = mountView()
+  await new Promise((r) => setTimeout(r, 140))
+  assert.equal(parkedPulls, 1)
+  assert.doesNotMatch(collectText(parked.container), /同步|重试/)
+  parked.app.unmount()
+
   // 场景 A：主进程先展示窗口，首次 load() 与第 1 次短间隔拉取时 snapshot 尚未写入，第 2 次自动拉取成功恢复
   let pullCount = 0
   getStateImpl = async () => {
@@ -442,11 +455,15 @@ test('前端端到端挂载：主进程先显示后写入、多轮短间隔自�
   }
 
   const { app: appA, container: containerA } = mountView()
+  const assertInitialLayout = () => {
+    assert.match(collectText(containerA), /状态过滤.*搜索.*网页市集/s)
+    assert.doesNotMatch(collectText(containerA), /同步|重试|关闭返回游戏|猎首|魔血/)
+  }
+  assertInitialLayout()
   await flushMicrotasks()
   // 首次 load() 拿空后立即进入自动同步周期，不闪烁“查价内容尚未同步”
   assert.equal(pullCount, 1)
-  assert.match(collectText(containerA), /正在同步查价状态/)
-  assert.doesNotMatch(collectText(containerA), /查价内容尚未同步/)
+  assertInitialLayout()
 
   // 等待第 1 轮(80ms) + 第 2 轮(200ms) 自动短间隔拉取完成 -> 自动恢复为猎首并上报 rendered(2)
   await new Promise((r) => setTimeout(r, 420))
@@ -471,16 +488,19 @@ test('前端端到端挂载：主进程先显示后写入、多轮短间隔自�
   }, { generation: null, version: 7, sideWingSessionId: 3, reset: true })
   await new Promise((r) => setTimeout(r, 40))
   await flushMicrotasks()
+  assertInitialLayout()
   stalePushCount = renderedCalls.filter((g) => g === 5).length
   assert.equal(stalePushCount, 0, 'idle reset 必须递增 renderGeneration 作废挂起中的旧帧 rendered(5) 回执')
 
-  // 模拟隐藏后再恢复可见，且主进程此时持续返回 null 直至 4 轮自动重试耗尽 -> 显示“查价内容尚未同步”
+  // 模拟隐藏后再恢复可见，且主进程此时持续抛错 直至 4 轮自动重试耗尽 -> 显示“查价内容尚未同步”
   mockDocument.hidden = true
   mockDocument.emit('visibilitychange')
-  getStateImpl = async () => ({ success: true, data: null, presentation: null })
+  getStateImpl = async () => { throw new Error('IPC failed') }
   mockDocument.hidden = false
   mockDocument.emit('visibilitychange')
-  await new Promise((r) => setTimeout(r, 1750))
+  await new Promise((r) => setTimeout(r, 350))
+  assertInitialLayout()
+  await new Promise((r) => setTimeout(r, 1400))
   await flushMicrotasks()
   assert.match(collectText(containerA), /查价内容尚未同步/)
 

@@ -39,11 +39,33 @@
       }
       html[data-startup-window="standalone"]:not([data-startup-price-check="true"]) #app-loading { display: none; }
       html[data-startup-price-check="true"] #app-loading {
-        background: #0E1013;
-        color: #AEB4BD;
-        --startup-border: #2C333D;
-        --startup-brand: #C5A46D;
+        display: block;
+        background: #070809 url('/src/domains/priceCheck/art/bottom-ornament.png') center bottom / 100% auto no-repeat;
+        color: #e4d6b9;
+        border: 1px solid #846037;
+        font-size: 14px;
       }
+      .market-start { display: none; }
+      html[data-startup-price-check="true"] #app-loading > :not(.market-start) { display: none; }
+      html[data-startup-price-check="true"] .market-start { display: block; }
+      .market-start header {
+        aspect-ratio: 1246 / 188;
+        background: url('/src/domains/priceCheck/art/market.png') center / 100% 100%;
+        display: grid;
+        place-items: center;
+        color: #241607;
+        font: bold min(3.65vw, 19px) 'Microsoft YaHei UI', sans-serif;
+        letter-spacing: .1em;
+      }
+      .market-start header strong { transform: translateY(65%); }
+      .market-start section { margin: 6px; padding: 8px; border: 1px solid #51402c; background: #141311; }
+      .market-start .loading-text { color: #ffe581; background: linear-gradient(110deg, #352417, #161413 64%); border: 3px double #836038; font-size: 16px; font-weight: bold; }
+      .market-start .fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(132px, 1fr)); gap: 5px 8px; }
+      .market-start .filter-title { padding: 3px 7px; background: url('/src/domains/priceCheck/art/group.png') center / 100% 100%; font-weight: bold; }
+      .market-start i { height: 24px; background: linear-gradient(90deg, #30281f 42%, transparent 42% 48%, #231f19 48%); }
+      .market-start footer { display: flex; gap: 6px; margin: 12px 6px; }
+      .market-start button { flex: 1; height: 36px; border: 0; border-image: url('/src/domains/priceCheck/art/amber.png') 0 42 fill / 0 16px stretch; background: transparent; color: #ffca80; font-size: 16px; font-weight: bold; filter: grayscale(.65); opacity: .5; }
+      .market-start button:first-child { flex: 1.3; }
       #app-loading {
         position: fixed;
         inset: 0;
@@ -82,6 +104,18 @@
   <body>
     <div id="app">
       <div id="app-loading">
+        <div class="market-start" aria-busy="true">
+          <header><strong>市集查价</strong></header>
+          <section class="loading-text">正在加载查价内容…</section>
+          <section>
+            <div class="filter-title">状态过滤</div>
+            <div class="fields" aria-hidden="true">
+              <i></i><i></i><i></i><i></i><i></i><i></i><i></i>
+              <i></i><i></i><i></i><i></i><i></i><i></i>
+            </div>
+          </section>
+          <footer><button disabled>搜索</button><button disabled>折叠过滤器</button><button disabled>网页市集</button></footer>
+        </div>
         <div class="loading-spinner" aria-hidden="true"></div>
         <div class="loading-text">正在加载…</div>
       </div>
@@ -90,7 +124,6 @@
       // 查价冷启动先显示静态占位，其他独立浮窗保持透明。
       if (document.documentElement.dataset.startupPriceCheck === 'true') {
         const loading = document.getElementById('app-loading')
-        loading.querySelector('.loading-text').textContent = '正在启动查价器…'
         let notified = false
         const notifyLoadingReady = () => {
           if (notified) return

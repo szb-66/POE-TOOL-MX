@@ -347,7 +347,8 @@ test('overlay: create 等待渲染握手绝不揭幕空窗，关闭与 prepareFo
   assert.equal(parsingDom('.parsing-title').text().trim(), '猎首')
   assert.equal(parsingDom('.parsing-subtitle').text().trim(), '皮革腰带')
   assert.match(parsingDom('.parsing-status').text(), /正在加载汉化词库并识别物品/)
-  assert.equal(parsingDom('.action-row').length, 0)
+  assert.equal(parsingDom('.action-row button:disabled').length, 3)
+  assert.equal(parsingDom('.state-filter-panel').length, 1)
 
   const idleDom = await renderState({ status: 'idle', shortcut: 'Ctrl+D' })
   assert.equal(idleDom('main.content').length, 0, 'idle 重置态应彻底清空主内容 DOM 避免残影')

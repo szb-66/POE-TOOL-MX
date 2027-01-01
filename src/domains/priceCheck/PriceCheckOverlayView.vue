@@ -15,33 +15,36 @@
       <button class="close-button" aria-label="关闭" :disabled="props.previewMode" :title="props.previewMode ? '预览模式不会关闭真实浮窗' : '关闭'" @click="close"></button>
     </div>
 
-    <main v-if="state && state.status !== 'idle'" class="content">
-      <section v-if="state.status === 'parsing' && !state.model" class="panel parsing-skeleton" aria-live="polite">
-        <div class="parsing-header">
-          <strong class="parsing-title">{{ state.preview?.title || '正在读取物品…' }}</strong>
-          <span v-if="state.preview?.subtitle" class="parsing-subtitle">{{ state.preview.subtitle }}</span>
-        </div>
-        <div class="parsing-status">
-          {{ state.dictionaryWarming ? '正在加载汉化词库并识别物品…' : '正在识别物品与词缀…' }}
-        </div>
-        <div class="parsing-bars" aria-hidden="true">
-          <div class="parsing-bar parsing-bar-lg"></div>
-          <div class="parsing-bar parsing-bar-md"></div>
-          <div class="parsing-bar parsing-bar-sm"></div>
+    <main v-if="showInitialLayout" class="content parsing-skeleton" aria-busy="true">
+      <section class="panel identity" aria-live="polite">
+        <div class="identity-main">
+          <strong class="parsing-title">{{ state?.preview?.title || '正在加载查价内容…' }}</strong>
+          <span v-if="state?.preview?.subtitle" class="parsing-subtitle">{{ state.preview.subtitle }}</span>
+          <span v-if="state?.status === 'parsing'" class="parsing-status">
+            {{ state.dictionaryWarming ? '正在加载汉化词库并识别物品…' : '正在识别物品与词缀…' }}
+          </span>
         </div>
       </section>
-      <section
-        v-else-if="!state.model && state.status !== 'error' && !state.result"
-        class="panel parsing-skeleton"
-        aria-live="polite"
-      >
-        <div class="parsing-header">
-          <strong class="parsing-title">{{ state.preview?.title || '正在加载查价内容…' }}</strong>
-          <span v-if="state.preview?.subtitle" class="parsing-subtitle">{{ state.preview.subtitle }}</span>
+      <section v-if="!filtersCollapsed" class="panel state-filter-panel">
+        <div class="panel-heading"><span class="panel-heading-title">状态过滤</span></div>
+        <div class="state-filter-grid" aria-hidden="true">
+          <label><span>稀有度</span><span class="parsing-field"></span></label>
+          <label v-for="definition in stateDefinitions" :key="definition.key">
+            <span>{{ definition.label }}</span><span class="parsing-field"></span>
+          </label>
         </div>
-        <div class="parsing-status">若未自动刷新，请回到游戏重新按查价快捷键重试。</div>
       </section>
-
+      <section class="action-row">
+        <button class="primary" disabled>搜索</button>
+        <button class="secondary" disabled>{{ filtersCollapsed ? '展开过滤器' : '折叠过滤器' }}</button>
+        <button class="secondary" disabled>网页市集</button>
+      </section>
+      <div v-if="state?.status === 'loading'" class="state-message" aria-live="polite">
+        <div class="loading-progress-primary">{{ loadingProgressText }}</div>
+        <div v-if="loadingSlowHint" class="loading-slow-hint">{{ loadingSlowHint }}</div>
+      </div>
+    </main>
+    <main v-else-if="state && state.status !== 'idle'" class="content">
       <section v-if="state.model" class="panel identity">
         <div class="identity-main">
           <div v-if="toggleableIdentityName" class="identity-name-row" :class="habitRowClasses(state.model.identityAutoSelection)" @contextmenu.prevent="canToggleName && openHabitMenu($event, buildIdentityHabitTarget())">
@@ -700,10 +703,10 @@
         <span class="disclaimer">挂单参考，不代表成交价</span>
       </footer>
     </main>
-    <div v-else-if="!props.previewMode && (visibleIdleFallback || idleSelfHealPending || idleSelfHealRetrying)" class="content overlay-empty-fallback" aria-live="polite">
-      <section class="panel parsing-skeleton">
+    <div v-else-if="!props.previewMode && visibleIdleFallback" class="content overlay-empty-fallback" aria-live="polite">
+      <section class="panel sync-failure">
         <div class="parsing-header">
-          <strong class="parsing-title">{{ (idleSelfHealPending || idleSelfHealRetrying) ? '正在同步查价状态…' : '查价内容尚未同步' }}</strong>
+          <strong class="parsing-title">查价内容尚未同步</strong>
         </div>
         <div class="parsing-status">若未自动刷新，请回到游戏重新按查价快捷键重试。</div>
         <div class="error-recovery-actions">
@@ -901,7 +904,10 @@ let receivedOverlayPush = false
 let isUnmounted = false
 const visibleIdleFallback = ref(false)
 const idleSelfHealPending = ref(false)
-const idleSelfHealRetrying = ref(false)
+const showInitialLayout = computed(() => {
+  if (isIdleOverlayState()) return !props.previewMode && !visibleIdleFallback.value
+  return !state.value.model && !state.value.result && state.value.status !== 'error'
+})
 const IDLE_SELF_HEAL_RETRY_DELAYS_MS = [80, 200, 400, 800]
 let idleSelfHealTimer = null
 let idleSelfHealAttemptCount = 0
@@ -911,7 +917,6 @@ function clearIdleSelfHealTimer() {
     clearTimeout(idleSelfHealTimer)
     idleSelfHealTimer = null
   }
-  idleSelfHealRetrying.value = false
 }
 
 function resetVisibleIdleFallback() {
@@ -933,6 +938,7 @@ async function triggerIdleSelfHeal({ manual = false } = {}) {
   if (props.previewMode || isUnmounted || idleSelfHealPending.value) return
   clearIdleSelfHealTimer()
   if (manual) {
+    visibleIdleFallback.value = false
     idleSelfHealAttemptCount = 0
   }
   const startSeq = snapshotMutationSeq
@@ -947,6 +953,11 @@ async function triggerIdleSelfHeal({ manual = false } = {}) {
     // 在途期间已有实时推送或显式 idle reset 到达，绝不可用滞后的 getOverlayState 回包覆写或复活旧状态。
     if (snapshotMutationSeq !== startSeq || !isIdleOverlayState()) {
       if (!isIdleOverlayState()) resetVisibleIdleFallback()
+      return
+    }
+    // 停泊窗可能仍被 Chromium 视为可见，预热空快照无需重试。
+    if (response?.presentation?.parked) {
+      resetVisibleIdleFallback()
       return
     }
     if (response?.success && response.data && response.data.status !== 'idle') {
@@ -967,36 +978,14 @@ async function triggerIdleSelfHeal({ manual = false } = {}) {
         return
       }
     }
-    if (!isUnmounted && typeof document !== 'undefined' && !document.hidden && isIdleOverlayState()) {
-      if (!manual && idleSelfHealAttemptCount < IDLE_SELF_HEAL_RETRY_DELAYS_MS.length) {
-        visibleIdleFallback.value = true
-        scheduleVisibleIdleSelfHeal()
-        return
-      }
-      visibleIdleFallback.value = true
-    }
-  } catch (error) {
-    if (isUnmounted) return
-    if (isDocumentHidden()) {
-      resetVisibleIdleFallback()
-      return
-    }
-    if (snapshotMutationSeq !== startSeq || !isIdleOverlayState()) {
-      if (!isIdleOverlayState()) resetVisibleIdleFallback()
-      return
-    }
-    actionError.value = error?.message || '读取查价浮窗状态失败'
-    if (typeof document !== 'undefined' && !document.hidden && isIdleOverlayState()) {
-      if (!manual && idleSelfHealAttemptCount < IDLE_SELF_HEAL_RETRY_DELAYS_MS.length) {
-        visibleIdleFallback.value = true
-        scheduleVisibleIdleSelfHeal()
-        return
-      }
-      visibleIdleFallback.value = true
-    }
+  } catch {
+    // IPC 失败与暂时没有快照共用有限重试，避免错误残留到下一件物品。
   } finally {
-    idleSelfHealPending.value = false
+    if (snapshotMutationSeq === startSeq) idleSelfHealPending.value = false
   }
+  if (isUnmounted || isDocumentHidden() || snapshotMutationSeq !== startSeq || !isIdleOverlayState()) return
+  if (manual) visibleIdleFallback.value = true
+  else scheduleVisibleIdleSelfHeal()
 }
 
 function scheduleVisibleIdleSelfHeal() {
@@ -1006,16 +995,13 @@ function scheduleVisibleIdleSelfHeal() {
     return
   }
   if (idleSelfHealAttemptCount >= IDLE_SELF_HEAL_RETRY_DELAYS_MS.length) {
-    idleSelfHealRetrying.value = false
     visibleIdleFallback.value = true
     return
   }
   if (idleSelfHealTimer) return
   const delayMs = IDLE_SELF_HEAL_RETRY_DELAYS_MS[idleSelfHealAttemptCount]
-  idleSelfHealRetrying.value = true
   idleSelfHealTimer = setTimeout(() => {
     idleSelfHealTimer = null
-    idleSelfHealRetrying.value = false
     if (isUnmounted || document.hidden || !isIdleOverlayState()) {
       resetVisibleIdleFallback()
       return
@@ -1028,11 +1014,12 @@ function scheduleVisibleIdleSelfHeal() {
 function handleDocumentVisibilityChange() {
   if (isUnmounted || typeof document === 'undefined') return
   if (document.hidden) {
+    if (isIdleOverlayState()) snapshotMutationSeq += 1
     resetVisibleIdleFallback()
     return
   }
   if (isIdleOverlayState()) {
-    idleSelfHealAttemptCount = 0
+    resetVisibleIdleFallback()
     scheduleVisibleIdleSelfHeal()
   }
 }
@@ -1860,6 +1847,7 @@ async function applySnapshot(snapshot, presentation = null, { fromLoad = false, 
     clearHoverPreviewImmediately()
     lastSourceSignature = ''
     sideWingExpanded.value = false
+    resetVisibleIdleFallback()
     scheduleVisibleIdleSelfHeal()
     return true
   }
@@ -1910,7 +1898,7 @@ async function load() {
     const response = await electronApi.priceCheck.getOverlayState()
     if (isUnmounted) return
     if (response?.success && response.data && response.data.status !== 'idle') {
-      if (snapshotMutationSeq === startSeq || !isIdleOverlayState()) {
+      if (snapshotMutationSeq === startSeq) {
         const applied = await applySnapshot(response.data, response.presentation, { fromLoad: true })
         if (
           !applied
@@ -1928,11 +1916,10 @@ async function load() {
       }
     } else {
       electronApi.priceCheck.rendered(null)
-      scheduleVisibleIdleSelfHeal()
+      if (!response?.presentation?.parked) scheduleVisibleIdleSelfHeal()
     }
-  } catch (error) {
-    if (isUnmounted) return
-    actionError.value = error?.message || '读取查价浮窗状态失败'
+  } catch {
+    if (isUnmounted || snapshotMutationSeq !== startSeq) return
     electronApi.priceCheck.rendered(null)
     scheduleVisibleIdleSelfHeal()
   }
@@ -2656,16 +2643,12 @@ onUnmounted(() => {
 .close-button { -webkit-app-region: no-drag; margin-left: 6px; padding: 0 5px; border: 0; background: transparent; font-size: calc(20px * var(--overlay-font-scale)); }
 .content { flex: 1 1 auto; min-height: 0; overflow: auto; padding: var(--overlay-space-2); }
 .panel { margin-bottom: var(--overlay-space-1); padding: var(--overlay-space-2); background: var(--surface-1); border: 1px solid var(--border-base); border-radius: var(--overlay-radius-md); }
-.parsing-skeleton { display: flex; flex-direction: column; gap: 8px; padding: 12px 10px; }
+.sync-failure { display: flex; flex-direction: column; gap: 8px; padding: 12px 10px; }
 .parsing-header { display: flex; flex-direction: column; gap: 3px; }
 .parsing-title { color: color-mix(in srgb, var(--brand-color) 80%, white); font-size: var(--overlay-font-size-md); }
 .parsing-subtitle { color: var(--text-secondary); font-size: var(--overlay-font-size-xs); }
 .parsing-status { color: var(--text-regular); font-size: var(--overlay-font-size-xs); }
-.parsing-bars { display: flex; flex-direction: column; gap: 6px; margin-top: 2px; }
-.parsing-bar { height: 10px; border-radius: 3px; background: var(--surface-2); opacity: 0.72; }
-.parsing-bar-lg { width: 88%; }
-.parsing-bar-md { width: 68%; }
-.parsing-bar-sm { width: 52%; }
+.parsing-field { height: 24px; border: 1px solid var(--border-base); background: var(--app-bg); }
 .check-label { display: inline-flex; align-items: center; gap: 7px; color: var(--text-regular); }
 .check-label input[type="checkbox"] { appearance: none; flex: none; width: 18px; height: 18px; margin: 0; border-radius: 50%; cursor: pointer; background: var(--unchecked) center / contain; }
 .check-label input[type="checkbox"]:checked { background-image: var(--checked); }
