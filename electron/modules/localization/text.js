@@ -297,12 +297,34 @@ function template(value) {
     const seg = text.slice(cursor, match.index)
     if (seg.includes('{') || seg.includes('}')) return null
     const indexed = match[0] !== '#' && match[1] !== ''
-    tokens.push({ key: indexed ? Number(match[1]) : sequential++, format: match[2] || '' })
+    const format = match[2] || ''
+    const prevChar = match.index > 0 ? text[match.index - 1] : ''
+    tokens.push({
+      key: indexed ? Number(match[1]) : sequential++,
+      format,
+      requiresSign: format.includes('+'),
+      hasLiteralSign: prevChar === '+' || prevChar === '-'
+    })
     cursor = match.index + match[0].length
   }
   const tail = text.slice(cursor)
   if (!tokens.length || tail.includes('{') || tail.includes('}')) return null
   return { _expression: null, tokens, text }
+}
+
+function patternSignMatches(match, tokens) {
+  for (let index = 0; index < tokens.length; index++) {
+    const rawValue = match[index + 1]
+    const token = tokens[index]
+    if (token.requiresSign) {
+      if (!/^[+-]/.test(rawValue)) return false
+    } else if (token.hasLiteralSign) {
+      if (/^[+-]/.test(rawValue)) return false
+    } else if (/^\+/.test(rawValue)) {
+      return false
+    }
+  }
+  return true
 }
 
 function render(text, values) {
@@ -1114,33 +1136,38 @@ export function createLocalizationDictionaryBuilder(entries = []) {
       const candidates = new Set()
       const clientCandidates = new Set()
       const directCandidates = new Set()
+      const exactSignCandidates = new Set()
       const candidateEntries = new Map()
-      const record = (en, entries, hasDirect = true, hasClient = false) => {
+      const record = (en, entries, hasDirect = true, hasClient = false, hasExactSign = true) => {
         candidates.add(en)
         if (hasClient) clientCandidates.add(en)
         if (hasDirect) directCandidates.add(en)
+        if (hasExactSign) exactSignCandidates.add(en)
         if (!candidateEntries.has(en)) candidateEntries.set(en, [])
         candidateEntries.get(en).push(...entries)
         if (context && entries.some(entry => entry.fragmentOf)) contextual.add(en)
       }
       for (const [en, bucket] of aliases.get(query) || []) {
         const matching = bucket.entries.filter(applicable)
-        if (matching.length) record(en, matching, bucket.hasDirect, bucket.hasClient)
+        if (matching.length) record(en, matching, bucket.hasDirect, bucket.hasClient, true)
       }
       for (const pattern of patterns.get(patternKey(query))?.values() || []) {
         const match = query.match(patternExpression(pattern))
         if (!match) continue
         const values = numberValues(match, pattern.tokens)
         const matching = values && pattern.entries.filter(entry => applicable(entry) && statVariantApplies(entry, values) !== false)
-        if (matching?.length) record(render(pattern.en, values), matching, pattern.hasDirect, pattern.hasClient)
+        if (matching?.length) {
+          record(render(pattern.en, values), matching, pattern.hasDirect, pattern.hasClient, patternSignMatches(match, pattern.tokens))
+        }
       }
-      return { contextual, candidates, clientCandidates, directCandidates, candidateEntries }
+      return { contextual, candidates, clientCandidates, directCandidates, exactSignCandidates, candidateEntries }
     }
     const collectPunctuation = (query) => {
       const contextual = new Set()
       const candidates = new Set()
       const clientCandidates = new Set()
       const directCandidates = new Set()
+      const exactSignCandidates = new Set()
       const candidateEntries = new Map()
       const puncKey = normalizeCjkPunctuation(query)
       for (const [en, bucket] of punctuationAliases.get(puncKey) || []) {
@@ -1149,22 +1176,23 @@ export function createLocalizationDictionaryBuilder(entries = []) {
         candidates.add(en)
         if (bucket.hasClient) clientCandidates.add(en)
         if (bucket.hasDirect) directCandidates.add(en)
+        exactSignCandidates.add(en)
         if (!candidateEntries.has(en)) candidateEntries.set(en, [])
         candidateEntries.get(en).push(...matching)
         if (context && matching.some(entry => entry.fragmentOf)) contextual.add(en)
       }
-      return { contextual, candidates, clientCandidates, directCandidates, candidateEntries }
+      return { contextual, candidates, clientCandidates, directCandidates, exactSignCandidates, candidateEntries }
     }
-    let { contextual, candidates, clientCandidates, directCandidates, candidateEntries } = collect(text)
+    let { contextual, candidates, clientCandidates, directCandidates, exactSignCandidates, candidateEntries } = collect(text)
     let simplified = ''
     if (!candidates.size && cjk.test(text)) {
       simplified = compact(fastSimplify(text))
-      if (simplified && simplified !== text) ({ contextual, candidates, clientCandidates, directCandidates, candidateEntries } = collect(simplified))
+      if (simplified && simplified !== text) ({ contextual, candidates, clientCandidates, directCandidates, exactSignCandidates, candidateEntries } = collect(simplified))
     }
     if (!candidates.size && cjk.test(text) && hasCjkPunctuationVariant(text)) {
-      ({ contextual, candidates, clientCandidates, directCandidates, candidateEntries } = collectPunctuation(text))
+      ({ contextual, candidates, clientCandidates, directCandidates, exactSignCandidates, candidateEntries } = collectPunctuation(text))
       if (!candidates.size && simplified && simplified !== text) {
-        ({ contextual, candidates, clientCandidates, directCandidates, candidateEntries } = collectPunctuation(simplified))
+        ({ contextual, candidates, clientCandidates, directCandidates, exactSignCandidates, candidateEntries } = collectPunctuation(simplified))
       }
     }
     if (!candidates.size && approximate && cjk.test(text)) {
@@ -1192,6 +1220,12 @@ export function createLocalizationDictionaryBuilder(entries = []) {
       }
     }
     if (contextual.size) candidates = contextual
+    if (candidates.size > 1 && exactSignCandidates.size > 0) {
+      const exactSignRemaining = [...candidates].filter(candidate => exactSignCandidates.has(candidate))
+      if (exactSignRemaining.length > 0 && exactSignRemaining.length < candidates.size) {
+        candidates = new Set(exactSignRemaining)
+      }
+    }
     if (preferItemStats && candidates.size > 1) {
       const primary = new Set([...candidates].filter(candidate =>
         (candidateEntries.get(candidate) || []).some(isPrimaryItemStatEntry)))
@@ -1588,14 +1622,21 @@ export function createLocalizationDictionaryBuilder(entries = []) {
             }
             const nonEmpty = rawLines.filter(Boolean)
             const blockText = compact(rawLines.join('\n'))
-            const strippedBlockText = stripAtlasPinpointSuffix(blockText)
+            const isKnownUsageText = (candidate) => {
+              if (!candidate) return false
+              if (usageDescriptions.has(candidate)) return true
+              const stripped = stripAtlasPinpointSuffix(candidate)
+              if (stripped && usageDescriptions.has(stripped)) return true
+              if (cjk.test(candidate)) {
+                const simplified = compact(fastSimplify(candidate))
+                if (usageDescriptions.has(simplified)) return true
+                if (stripped && usageDescriptions.has(compact(fastSimplify(stripped)))) return true
+              }
+              return false
+            }
             const isUsageBlock = Boolean(catalog) && (
-              usageDescriptions.has(blockText) ||
-              (strippedBlockText && usageDescriptions.has(strippedBlockText)) ||
-              (cjk.test(blockText) && (
-                usageDescriptions.has(compact(fastSimplify(blockText))) ||
-                (strippedBlockText && usageDescriptions.has(compact(fastSimplify(strippedBlockText))))
-              ))
+              isKnownUsageText(blockText) ||
+              (nonEmpty.length > 0 && nonEmpty.every(isKnownUsageText))
             )
             if ((nonEmpty.length === 1 && isItemNoteLine(nonEmpty[0], itemNoteLabels)) || isUsageBlock) {
               projected.fill('', start, index)

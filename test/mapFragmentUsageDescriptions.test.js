@@ -39,7 +39,15 @@ const FIXTURE_ENTRIES = [
   dat('baseitemtypes', 'Metadata/Items/MapFragments/CurrencyFaridunBossKey', 'Name', 'The Black Barya', '漆黑巨靈之幣', '漆黑巴雅'),
   dat('baseitemtypes', 'Metadata/Items/MapFragments/CurrencyAuguryBossKey', 'Name', 'Cursed Poppet', '詛咒魔偶', '诅咒宝宝'),
   dat('baseitemtypes', 'Metadata/Items/MapFragments/CurrencyUberBossKeyShaper', 'Name', 'Cosmic Fragment', '宇宙碎片', '寰宇碎片'),
+  dat('baseitemtypes', 'Metadata/Items/MapFragments/CurrencyUberBossKeyUberElder', 'Name', 'Decaying Fragment', '腐朽碎片', '枯败碎片'),
+  dat('baseitemtypes', 'Metadata/Items/MapFragments/CurrencyUberBossKeyMaven', 'Name', 'Reality Fragment', '現實碎片', '现实碎片'),
+  dat('baseitemtypes', 'Metadata/Items/MapFragments/CurrencyUberBossKeySirus', 'Name', 'Awakening Fragment', '覺醒碎片', '觉醒碎片'),
+  dat('baseitemtypes', 'Metadata/Items/MapFragments/CurrencyUberBossKeyEater', 'Name', 'Devouring Fragment', '吞噬碎片', '灭界碎片'),
+  dat('baseitemtypes', 'Metadata/Items/MapFragments/CurrencyUberBossKeyExarch', 'Name', 'Blazing Fragment', '熾熱碎片', '焚焰碎片'),
+  dat('baseitemtypes', 'Metadata/Items/MapFragments/CurrencyUberBossKeyCortex', 'Name', 'Synthesising Fragment', '追憶碎片', '追忆碎片'),
   dat('baseitemtypes', 'Metadata/Items/MapFragments/CurrencyUberBossKeyAnger', 'Name', 'Traumatic Fragment', '創傷碎片', '创痛碎片'),
+  dat('baseitemtypes', 'Metadata/Items/MapFragments/CurrencyUberBossKeyBenevolence', 'Name', 'Reverent Fragment', '敬畏碎片', '虔敬碎片'),
+  dat('baseitemtypes', 'Metadata/Items/MapFragments/CurrencyUberBossKeyIgnorance', 'Name', 'Lonely Fragment', '孤獨碎片', '孤寂碎片'),
   dat('baseitemtypes', 'Metadata/Items/MapFragments/RitualFragment', 'Name', 'Blood-filled Vessel', '浸血碑器', '浸血法器'),
   dat('baseitemtypes', 'Metadata/Items/MapFragments/CurrencyOfferingToTheGoddess', 'Name', 'Offering to the Goddess', '女神祭品', '女神祭品'),
   dat('baseitemtypes', 'Metadata/Items/MapFragments/CurrencyFragmentPantheonFlask', 'Name', 'Divine Vessel', '眾神聖器', '禁灵之瓶'),
@@ -634,5 +642,231 @@ test('真实 ready.json 回归：幻像異界与同家族碎片在真实签名�
     assert.deepEqual(cnModel.unknownStats, [])
   }
 
+  assert.deepEqual(unmatchedReports, [])
+})
+
+const UBER_BOSS_FRAGMENT_FIXTURES = [
+  {
+    enName: 'Cosmic Fragment',
+    twName: '宇宙碎片',
+    cnName: '寰宇碎片',
+    enLines: ["The Shaper's Realm is level 85", "The Shaper's full power is unleashed in The Shaper's Realm"],
+    twLines: ['塑者之界等級為 85', '塑界者的全力在塑者之域爆發'],
+    cnLines: ['创世之境为 85 级', '塑界者会在创世之境中释放全部实力'],
+    enUsage: "Use four of these in a personal Map Device to open Portals to The Shaper's Realm. Can only be used once.",
+    twUsage: '透過個人地圖裝置來使用四個此道具以開啟通往塑者之界的傳送門。僅可被使用一次。',
+    cnUsage: '在地图装置中使用 4 个碎片，可以打开通往创世之境的时空之门。仅能使用一次。'
+  },
+  {
+    enName: 'Decaying Fragment',
+    twName: '腐朽碎片',
+    cnName: '枯败碎片',
+    enLines: ["The Shaper's Realm is level 85", "The Shaper's and The Elder's full power are unleashed in The Shaper's Realm"],
+    twLines: ['塑者之界等級為 85', '塑界者和異界尊師的全力在塑者之域爆發'],
+    cnLines: ['创世之境为 85 级', '塑界者和裂界者会在创世之境中释放全部实力'],
+    enUsage: "Use four of these in a personal Map Device to open Portals to The Shaper's Realm. Can only be used once.",
+    twUsage: '透過個人地圖裝置來使用四個此道具以開啟通往塑者之界的傳送門。僅可被使用一次。',
+    cnUsage: '在地图装置中使用 4 个碎片，可以打开通往创世之境的时空之门。仅能使用一次。'
+  },
+  {
+    enName: 'Reality Fragment',
+    twName: '現實碎片',
+    cnName: '现实碎片',
+    enLines: ['The Absence of Mercy and Empathy is level 85', "The Maven's full power is unleashed in The Absence of Mercy and Empathy"],
+    twLines: ['無悲憫與同情之地等級為 85', '釋界的全力在無悲憫與同情之地爆發'],
+    cnLines: ['断情绝境为 85 级', '贤主会在断情绝境中释放全部实力'],
+    enUsage: 'Use four of these in a personal Map Device to open Portals to The Absence of Mercy and Empathy. Can only be used once.',
+    twUsage: '透過個人地圖裝置來使用四個此道具以開啟通往無悲憫與同情之地的傳送門。僅可被使用一次。',
+    cnUsage: '在地图装置中使用 4 个碎片，可以打开通往断情绝境的时空之门。仅能使用一次。'
+  },
+  {
+    enName: 'Awakening Fragment',
+    twName: '覺醒碎片',
+    cnName: '觉醒碎片',
+    enLines: ['The Eye of the Storm is level 85', "Sirus' full power is unleashed in The Eye of the Storm"],
+    twLines: ['暴風之眼等級為 85', '賽勒斯的全力在暴風之眼爆發'],
+    cnLines: ['风暴之眼为 85 级', '希鲁斯会在风暴之眼中释放全部实力'],
+    enUsage: 'Use four of these in a personal Map Device to open Portals to The Eye of the Storm. Can only be used once.',
+    twUsage: '透過個人地圖裝置來使用四個此道具以開啟通往暴風之眼的傳送門。僅可被使用一次。',
+    cnUsage: '在地图装置中使用 4 个碎片，可以打开通往风暴之眼的时空之门。仅能使用一次。'
+  },
+  {
+    enName: 'Devouring Fragment',
+    twName: '吞噬碎片',
+    cnName: '灭界碎片',
+    enLines: ['The Absence of Symmetry and Harmony is level 85', "The Eater of Worlds' full power is unleashed in The Absence of Symmetry and Harmony"],
+    twLines: ['扭曲不諧之地等級為 85', '吞噬天地的全力在扭曲不諧之地爆發'],
+    cnLines: ['无和亦无谐为 85 级', '灭界者会在无和亦无谐中释放全部实力'],
+    enUsage: 'Use four of these in a personal Map Device to open Portals to The Absence of Symmetry and Harmony. Can only be used once.',
+    twUsage: '透過個人地圖裝置來使用四個此道具以開啟通往扭曲不諧之地的傳送門。僅可被使用一次。',
+    cnUsage: '在地图装置中使用 4 个碎片，可以打开通往无和亦无谐的时空之门。仅能使用一次。'
+  },
+  {
+    enName: 'Blazing Fragment',
+    twName: '熾熱碎片',
+    cnName: '焚焰碎片',
+    enLines: ['The Absence of Patience and Wisdom is level 85', "The Searing Exarch's full power is unleashed in The Absence of Patience and Wisdom"],
+    twLines: ['躁動失智之地等級為 85', '灼烙總督的全力在躁動失智之地之地爆發'],
+    cnLines: ['无耐亦无智为 85 级', '焚界者会在无耐亦无智中释放全部实力'],
+    enUsage: 'Use four of these in a personal Map Device to open Portals to The Absence of Patience and Wisdom. Can only be used once.',
+    twUsage: '透過個人地圖裝置來使用四個此道具以開啟通往躁動失智之地的傳送門。僅可被使用一次。',
+    cnUsage: '在地图装置中使用 4 个碎片，可以打开通往无耐亦无智的时空之门。仅能使用一次。'
+  },
+  {
+    enName: 'Synthesising Fragment',
+    twName: '追憶碎片',
+    cnName: '追忆碎片',
+    enLines: ['The Cortex is level 85', "Venarius' full power is unleashed in the Cortex"],
+    twLines: ['深沉記憶等級為 85', '維那利斯的全力在深沉記憶爆發'],
+    cnLines: ['脑层为 85 级', '维纳留斯会在脑层中释放全部实力'],
+    enUsage: 'Use four of these in a personal Map Device to open Portals to The Cortex. Can only be used once.',
+    twUsage: '透過個人地圖裝置來使用四個此道具以開啟通往深沉記憶的傳送門。僅可被使用一次。',
+    cnUsage: '在地图装置中使用 4 个碎片，可以打开通往脑层的时空之门。仅能使用一次。'
+  },
+  {
+    enName: 'Traumatic Fragment',
+    twName: '創傷碎片',
+    cnName: '创痛碎片',
+    enLines: ['The Moment of Trauma is level 85', "The Incarnation of Fear's full power is unleashed in The Moment of Trauma"],
+    twLines: ['創傷時刻的地圖等級為 85', '恐懼化身在此創傷時刻中解放其完整力量'],
+    cnLines: ['创伤之时为等级 85 区域', '畏惧化形会在创伤之时中释放全部实力'],
+    enUsage: 'Use four of these in a personal Map Device to open Portals to The Moment of Trauma. Can only be used once.',
+    twUsage: '透過個人地圖裝置來使用四個此道具以開啟通往創傷時刻的時空之門。僅可使用一次。',
+    cnUsage: '在个人地图装置中使用 4 个碎片，可以打开通往创伤之时的时空之门。仅能使用一次。'
+  },
+  {
+    enName: 'Reverent Fragment',
+    twName: '敬畏碎片',
+    cnName: '虔敬碎片',
+    enLines: ['The Moment of Reverence is level 85', "The Incarnation of Dread's full power is unleashed in The Moment of Reverence"],
+    twLines: ['敬畏時刻的地圖等級為 85', '恐慌化身在此敬畏時刻中解放其完整力量'],
+    cnLines: ['敬仰之时为等级 85 区域', '惊怖化形会在敬仰之时中释放全部实力'],
+    enUsage: 'Use four of these in a personal Map Device to open Portals to The Moment of Reverence. Can only be used once.',
+    twUsage: '透過個人地圖裝置來使用四個此道具以開啟通往敬畏時刻的時空之門。僅可使用一次。',
+    cnUsage: '在个人地图装置中使用 4 个碎片，可以打开通往敬仰之时的时空之门。仅能使用一次。'
+  },
+  {
+    enName: 'Lonely Fragment',
+    twName: '孤獨碎片',
+    cnName: '孤寂碎片',
+    enLines: ['The Moment of Loneliness is level 85', "The Incarnation of Neglect's full power is unleashed in The Moment of Loneliness"],
+    twLines: ['孤獨時刻的地圖等級為 85', '漠視化身在此敬畏時刻中解放其完整力量'],
+    cnLines: ['孤寂之时为等级 85 区域', '漠视化形会在孤寂之时中释放全部实力'],
+    enUsage: 'Use four of these in a personal Map Device to open Portals to The Moment of Loneliness. Can only be used once.',
+    twUsage: '透過個人地圖裝置來使用四個此道具以開啟通往孤獨時刻的時空之門。僅可使用一次。',
+    cnUsage: '在个人地图装置中使用 4 个碎片，可以打开通往孤寂之时的时空之门。仅能使用一次。'
+  }
+]
+
+test('线上回归 Item 819：全部 10 个官方终极首领碎片（EN/官繁/简中）两行区域等级与全力解放说明均准确过滤', async () => {
+  const { service, unmatchedReports } = createIntlService()
+  const dict = createLocalizationDictionary(FIXTURE_ENTRIES)
+
+  for (const item of UBER_BOSS_FRAGMENT_FIXTURES) {
+    const twClip = [
+      '物品種類: 地圖碎片',
+      '稀 有 度: 普通',
+      item.twName,
+      '--------',
+      ...item.twLines,
+      '--------',
+      item.twUsage
+    ].join('\n')
+    const twModel = service.parse(twClip, { initialSelection: 'none' })
+    assert.equal(twModel.identity.type, item.enName, `${item.enName} 官繁识别异常`)
+    assert.deepEqual(twModel.unknownStats, [], `${item.enName} 官繁不应产生 unknownStats`)
+
+    const cnClip = [
+      '物品类别: 地图碎片',
+      '稀 有 度: 普通',
+      item.cnName,
+      '--------',
+      ...item.cnLines,
+      '--------',
+      item.cnUsage
+    ].join('\n')
+    const cnModel = service.parse(cnClip, { initialSelection: 'none' })
+    assert.equal(cnModel.identity.type, item.enName, `${item.enName} 国服简中识别异常`)
+    assert.deepEqual(cnModel.unknownStats, [], `${item.enName} 国服简中不应产生 unknownStats`)
+
+    const enClip = [
+      'Item Class: Map Fragments',
+      'Rarity: Normal',
+      item.enName,
+      '--------',
+      ...item.enLines,
+      '--------',
+      item.enUsage
+    ].join('\n')
+    const enModel = service.parse(enClip, { initialSelection: 'none' })
+    assert.equal(enModel.identity.type, item.enName, `${item.enName} 英文识别异常`)
+    assert.deepEqual(enModel.unknownStats, [], `${item.enName} 英文不应产生 unknownStats`)
+    assert.deepEqual(parseItemInfo(enClip).explicitMods, [], `${item.enName} 英文直接解析不应泄露 explicitMods`)
+  }
+
+  // 严格护栏：同区块混入未知/魔改文本时绝不整块误吞
+  const mixedForged = [
+    '物品種類: 地圖碎片',
+    '稀 有 度: 普通',
+    '孤獨碎片',
+    '--------',
+    '孤獨時刻的地圖等級為 85',
+    '魔改頭目掉落額外神聖石'
+  ].join('\n')
+  const mixedRes = dict.resolve(mixedForged, { normalizeStatSigns: true, catalog, allowUnresolvedModifiers: true })
+  assert.ok(
+    Array.isArray(mixedRes.unresolvedModifierLines) && mixedRes.unresolvedModifierLines.includes('魔改頭目掉落額外神聖石'),
+    '混入未知行时不应整块误吞'
+  )
+
+  // 沙箱规则引擎回归
+  const { code } = await bundleAnalysisEngine()
+  const sandbox = loadSandboxedAnalysisEngine({ code })
+  const sandboxDict = sandbox.createLocalizationDictionary(FIXTURE_ENTRIES)
+  const twLonely = [
+    '物品種類: 地圖碎片',
+    '稀 有 度: 普通',
+    '孤獨碎片',
+    '--------',
+    '孤獨時刻的地圖等級為 85',
+    '漠視化身在此敬畏時刻中解放其完整力量',
+    '--------',
+    '透過個人地圖裝置來使用四個此道具以開啟通往孤獨時刻的時空之門。僅可使用一次。'
+  ].join('\n')
+  const sandboxRes = sandboxDict.resolve(twLonely, { normalizeStatSigns: true, catalog, allowUnresolvedModifiers: true })
+  assert.equal(sandboxRes.unresolvedModifierLines, undefined)
+  assert.match(sandboxRes.text, /Lonely Fragment/)
+  assert.deepEqual(sandbox.parseItemInfo(twLonely).explicitMods, [])
+
+  assert.deepEqual(unmatchedReports, [])
+})
+
+test('真实 ready.json 回归 Item 819：全部 10 个官方终极首领碎片（EN/官繁/简中）零未匹配且零 unknownStats', (t) => {
+  const storageRoot = path.join(
+    process.env.APPDATA || path.join(os.homedir(), 'AppData/Roaming'),
+    '流放助手/servers/international/localization'
+  )
+  if (!existsSync(path.join(storageRoot, 'ready.json'))) {
+    t.skip(`本机未安装签名 ready.json（${storageRoot}），跳过真实现场校验`)
+    return
+  }
+  const downloader = new LocalizationDownloader({
+    storageRoot,
+    publicKeyFile: path.resolve('electron/assets/localization-public-key.pem')
+  })
+  const bundle = downloader.load('ready.json')
+  const { service, unmatchedReports } = createIntlService(bundle.entries)
+
+  for (const item of UBER_BOSS_FRAGMENT_FIXTURES) {
+    for (const [lang, clip] of [
+      ['TW', ['物品種類: 地圖碎片', '稀 有 度: 普通', item.twName, '--------', ...item.twLines, '--------', item.twUsage].join('\n')],
+      ['CN', ['物品类别: 地图碎片', '稀 有 度: 普通', item.cnName, '--------', ...item.cnLines, '--------', item.cnUsage].join('\n')],
+      ['EN', ['Item Class: Map Fragments', 'Rarity: Normal', item.enName, '--------', ...item.enLines, '--------', item.enUsage].join('\n')]
+    ]) {
+      const model = service.parse(clip, { initialSelection: 'none' })
+      assert.equal(model.identity.type, item.enName, `${item.enName} (${lang}) 识别异常`)
+      assert.deepEqual(model.unknownStats, [], `${item.enName} (${lang}) 不应产生 unknownStats`)
+    }
+  }
   assert.deepEqual(unmatchedReports, [])
 })
