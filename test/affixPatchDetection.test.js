@@ -1235,3 +1235,32 @@ test('analyzeRuntimeClipboard 纵深防线：不可逆乱码直接跳过，GBK �
   assert.ok(recoveredHint)
   assert.equal(recoveredHint.samples.runtimeUnknowns[0].headerShape, '{ 基底属性 }')
 })
+
+test('analyzeRuntimeClipboard 纵深防线：无 PoE 物品头结构的短乱码/私用区字符不误报 base_name_rewritten，真实改写底材仍精准检出', () => {
+  const svc = new AffixPatchDetectionService({ serverId: 'cn' })
+  const invalidErr = { code: 'INVALID_REQUEST', message: '剪贴板物品无法用于查价' }
+
+  // 线上真实误报样本：3 字符乱码含私用区 U+ED1F，不含任何 PoE 物品头结构
+  assert.equal(
+    svc.analyzeRuntimeClipboard({ itemText: '⏠\uED1Fʩ', error: invalidErr }),
+    null
+  )
+  assert.equal(
+    svc.analyzeRuntimeClipboard({ itemText: '普通聊天文本 ★ 含装饰符', error: invalidErr }),
+    null
+  )
+
+  // 真实具备 PoE 物品头部结构的底材改写仍精准检出
+  const realPatchedBase = [
+    '物品类别: 戒指',
+    '稀 有 度: 稀有',
+    '测试名称',
+    '★紫晶戒指★',
+    '--------',
+    '物品等级: 84'
+  ].join('\n')
+  const detected = svc.analyzeRuntimeClipboard({ itemText: realPatchedBase, error: invalidErr })
+  assert.ok(detected)
+  assert.deepEqual(detected.issueFlags, ['base_name_rewritten'])
+  assert.equal(detected.samples.runtimeUnknowns[0].modPattern, '★紫晶戒指★')
+})

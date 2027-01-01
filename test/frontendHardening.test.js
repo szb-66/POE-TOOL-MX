@@ -491,3 +491,15 @@ test('Wave 2A: 前端巨型组件/Store 拆分、Shadow State 消除、死代码
     assert.doesNotMatch(src, /\.catch\(\s*\(\s*\)\s*=>\s*\{\s*\}\s*\)/, `${rel} 不应包含裸空 .catch(() => {})`)
   }
 })
+
+test('PriceCheckView.vue 赛季刷新调用 poeAccount.loadLeagues 且不再引用不存在的 refreshLeagues/loadingLeagues', () => {
+  const viewSrc = readFileSync(new URL('../src/domains/priceCheck/PriceCheckView.vue', import.meta.url), 'utf8')
+  const storeSrc = readFileSync(new URL('../src/stores/poeAccount.js', import.meta.url), 'utf8')
+
+  assert.match(storeSrc, /\bloadLeagues\b/)
+  assert.doesNotMatch(storeSrc, /\brefreshLeagues\b/)
+  assert.doesNotMatch(viewSrc, /\baccount\.refreshLeagues\b/, 'PriceCheckView 不得调用不存在的 account.refreshLeagues()')
+  assert.doesNotMatch(viewSrc, /\baccount\.loadingLeagues\b/, 'PriceCheckView 不得绑定不存在的 account.loadingLeagues')
+  assert.match(viewSrc, /await\s+account\.loadLeagues\(\)/)
+  assert.match(viewSrc, /account\.loadLeagues\(\)\.catch\(/)
+})

@@ -38,7 +38,8 @@ const LOCKED_OR_UNSUPPORTED_REASON_CODES = new Set([
   'data_invalid'
 ])
 
-const ITEM_CLASS_LINE_RE = /^(?:物品类别|Item\s+Class)\s*[:：]\s*(.+)$/i
+const ITEM_CLASS_LINE_RE = /^(?:物品类别|物品种类|物品種類|物品類別|Item\s+Class)\s*[:：]\s*(.+)$/i
+const POE_ITEM_HEADER_KEY_RE = /^(?:物品类别|物品种类|物品種類|物品類別|Item\s+Class|稀\s*有\s*度|Rarity)\s*[:：]/i
 const RUNTIME_DECORATED_UNKNOWN_RE = /[【】★☆✿◆●■▲▽※\uE000-\uF8FF]|<(?:rgba?\(|size:|#[0-9a-f]{3,8})|\[[^\[\]|]+\]/iu
 
 function extractDecoratedUnknownLine(text) {
@@ -749,10 +750,13 @@ export class AffixPatchDetectionService extends EventEmitter {
     if (identityError && rawText) {
       const separatorIdx = lines.indexOf('--------')
       const headerBlock = separatorIdx > 0 ? lines.slice(0, separatorIdx) : lines.slice(0, 5)
-      const decoratedNameLine = headerBlock.find(line => (
-        !/[:：]/.test(line)
-        && (/[【】★☆✿◆●■▲▽※\uE000-\uF8FF]|<(?:rgba?\(|size:|#[0-9a-f]{3,8})/iu.test(line))
-      ))
+      const hasPoeHeaderStructure = separatorIdx > 0 || headerBlock.some(line => POE_ITEM_HEADER_KEY_RE.test(line))
+      const decoratedNameLine = hasPoeHeaderStructure
+        ? headerBlock.find(line => (
+            !/[:：]/.test(line)
+            && (/[【】★☆✿◆●■▲▽※\uE000-\uF8FF]|<(?:rgba?\(|size:|#[0-9a-f]{3,8})/iu.test(line))
+          ))
+        : null
       if (decoratedNameLine) {
         issueFlags.add('base_name_rewritten')
         const modPattern = sanitizeRuntimeModPattern(decoratedNameLine)

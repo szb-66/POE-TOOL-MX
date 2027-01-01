@@ -10,6 +10,7 @@ import {
 import { PoeCnTradeClient } from '../electron/modules/priceCheck/client.js'
 import { PriceCheckService } from '../electron/modules/priceCheck/service.js'
 import { TradeAdvisor } from '../electron/modules/pobAdvisor/tradeAdvisor.js'
+import { mapTradeRequestError } from '../electron/modules/pobAdvisor/tradeRequest.js'
 import { PobAdvisorError, serializeAdvisorError } from '../electron/modules/pobAdvisor/runtime.js'
 import { ChallengeMarketQueryService } from '../electron/modules/challenges/marketQueryService.js'
 import {
@@ -248,14 +249,14 @@ test('TradeAdvisor.travelToHideout：未在线/跨赛季与挂单失效不再误
     }
   )
 
-  // 4) HTTP 500：保留 ENGINE_UNAVAILABLE，且不误触发令牌刷新重试
+  // 4) HTTP 500：精确归类为 UPSTREAM_UNAVAILABLE（与 priceCheck/challenges 对齐，不再误报为 ENGINE_UNAVAILABLE），且不误触发令牌刷新重试
   mode = 'server_500'
   const fetchBefore500 = fetchRefreshCount
   await assert.rejects(
     () => advisor.travelToHideout({ hideoutToken: 'tok_500', queryId: 'q1', listingId: 'L1' }),
     (error) => {
       assert.equal(error instanceof PobAdvisorError, true)
-      assert.equal(error.code, ADVISOR_ERROR_CODES.ENGINE_UNAVAILABLE)
+      assert.equal(error.code, ADVISOR_ERROR_CODES.UPSTREAM_UNAVAILABLE)
       assert.match(error.message, /HTTP 500/)
       return true
     }
@@ -597,4 +598,48 @@ test('installIpcErrorDiagnostics：藏身处预期业务拒绝被遥测豁免，
       { moduleKey: 'challenges', errorCode: 'UPSTREAM_UNAVAILABLE', stage: 'ipc:challenges:teleport-hideout' }
     ]
   )
+})
+
+test('TradeAdvisor.travelToHideout 与 mapTradeRequestError：上游 HTTP 503 精确归类为 UPSTREAM_UNAVAILABLE（非 ENGINE_UNAVAILABLE）且零无效 token 刷新', async () => {
+  const upstream503 = new ChaosRecipeError(
+    CHAOS_ERROR_CODES.UPSTREAM_UNAVAILABLE,
+    '国服交易接口返回 HTTP 503：Temporarily Unavailable; 目前我们无法完成您的请求',
+    { status: 503 }
+  )
+
+  const mapped = mapTradeRequestError(upstream503, {
+    server: { id: 'cn', label: '国服', origin: 'https://poe.game.qq.com' },
+    operationLabel: '前往藏身处'
+  })
+  assert.ok(mapped instanceof PobAdvisorError)
+  assert.equal(mapped.code, ADVISOR_ERROR_CODES.UPSTREAM_UNAVAILABLE)
+  assert.match(mapped.message, /HTTP 503/)
+
+  let fetchCount = 0
+  let travelCount = 0
+  const advisor = new TradeAdvisor({
+    server: { id: 'cn', label: '国服', origin: 'https://poe.game.qq.com' },
+    tradeClient: {
+      async travelToHideout() {
+        travelCount += 1
+        throw upstream503
+      },
+      async fetch() {
+        fetchCount += 1
+        return { result: [{ listing: { hideout_token: 'fresh-tok' } }] }
+      }
+    }
+  })
+
+  await assert.rejects(
+    () => advisor.travelToHideout({ hideoutToken: 'tok-503', queryId: 'q1', listingId: 'l1' }),
+    (err) => {
+      assert.ok(err instanceof PobAdvisorError)
+      assert.equal(err.code, ADVISOR_ERROR_CODES.UPSTREAM_UNAVAILABLE)
+      assert.equal(err.details?.status, 503)
+      return true
+    }
+  )
+  assert.equal(travelCount, 1)
+  assert.equal(fetchCount, 0, '上游 HTTP 503 不得触发无效 hideout_token 刷新重试')
 })

@@ -10,6 +10,7 @@ import {
   CATEGORY_LABELS,
   INFLUENCE_LABELS,
   getValuableBaseMapper,
+  getValuableBaseMapperAsync,
   mapValuableBaseEntry,
   resolveBaseIconFromMapper
 } from './baseMapper.js'
@@ -21,7 +22,9 @@ import {
 import {
   estimateAlterationCost,
   listNaturalAltModifiersForBase,
+  loadCraftingDatasetAsync,
   loadCraftingDatasetSync,
+  preloadAltCostEstimatorAssetsAsync,
   searchAltCraftableBases
 } from './altCostEstimator.js'
 import { ValuableBasesMarketPricer } from './marketPricing.js'
@@ -489,6 +492,16 @@ export class ValuableBasesService extends EventEmitter {
     return loadCraftingDatasetSync(this.server.id)
   }
 
+  async getDatasetAsync() {
+    try {
+      const loaded = this.craftingService?.repository?.getDataset?.()
+      if (loaded?.bases?.length) return loaded
+    } catch {
+      // 未初始化时回退工作线程异步加载离线快照，避免主线程同步阻塞
+    }
+    return await loadCraftingDatasetAsync(this.server.id)
+  }
+
   async resolveCurrencyPricesWithMeta({ force = false, league: explicitLeague = '' } = {}) {
     let chaosPerDivine = 0
     let alterationChaos = 0
@@ -733,18 +746,18 @@ export class ValuableBasesService extends EventEmitter {
   }
 
   async fetchBaseMarket({ league = '', force = false } = {}) {
-    const [snapshot, crowdsourcedData] = await Promise.all([
+    const [snapshot, crowdsourcedData, mapper] = await Promise.all([
       this.ninjaClient.fetchSnapshot({ league, force }),
       this._loadCrowdsourcedBaseData({ force }).catch(() => ({
         activeLeague: '',
         itemsByKey: {},
         cnChaosPerDivine: 0,
         cnUpdatedAt: ''
-      }))
+      })),
+      getValuableBaseMapperAsync()
     ])
     const crowdsourcedMap = crowdsourcedData.itemsByKey || {}
     this.lastNinjaSnapshot = snapshot
-    const mapper = getValuableBaseMapper()
     const existingBaseKeys = new Set()
     const mappedItems = (snapshot.items || []).map((item) => {
       const mapped = mapValuableBaseEntry(item, { mapper, chaosPerDivine: snapshot.chaosPerDivine })
@@ -826,18 +839,32 @@ export class ValuableBasesService extends EventEmitter {
   }
 
   async listAltCombos({ force = false, league = '' } = {}) {
-    const dataset = this.getDataset()
-    const { currencyPrices, priceMeta } = await this.resolveCurrencyPricesWithMeta({
-      force: Boolean(force),
-      league
-    })
-    const customList = await this.customPresets.list()
+    const [dataset, mapper, { currencyPrices, priceMeta }, customList, ninjaSnapshot] = await Promise.all([
+      this.getDatasetAsync(),
+      getValuableBaseMapperAsync(),
+      this.resolveCurrencyPricesWithMeta({
+        force: Boolean(force),
+        league
+      }),
+      this.customPresets.list(),
+      this.lastNinjaSnapshot
+        ? Promise.resolve(this.lastNinjaSnapshot)
+        : this.ninjaClient.loadLatestCachedSnapshot().catch(() => null),
+      preloadAltCostEstimatorAssetsAsync({
+        serverId: this.server.id,
+        includeEnFallback: true,
+        includeCnFallback: this.server.id === 'international'
+      })
+    ])
     const allPresets = [...customList, ...BUILTIN_ALT_PRESETS]
-    const mapper = getValuableBaseMapper()
-    const ninjaSnapshot = this.lastNinjaSnapshot || await this.ninjaClient.loadLatestCachedSnapshot().catch(() => null)
     const ninjaIconByEn = buildNinjaBaseIconMap(ninjaSnapshot)
 
-    const items = allPresets.map((preset) => {
+    const items = []
+    for (let idx = 0; idx < allPresets.length; idx += 1) {
+      if (idx > 0 && idx % 2 === 0) {
+        await new Promise((resolve) => setImmediate(resolve))
+      }
+      const preset = allPresets[idx]
       const evaluated = estimateAlterationCost({
         dataset,
         baseId: preset.baseId,
@@ -862,7 +889,7 @@ export class ValuableBasesService extends EventEmitter {
       const marketIcon = baseEnKey ? (ninjaIconByEn.get(baseEnKey) || '') : ''
       const icon = localIcon || marketIcon || ''
       const fallbackIcon = localIcon && marketIcon && localIcon !== marketIcon ? marketIcon : ''
-      return {
+      items.push({
         ...preset,
         valid: evaluated.valid,
         errors: evaluated.errors || [],
@@ -872,8 +899,8 @@ export class ValuableBasesService extends EventEmitter {
         poolStats: evaluated.poolStats || null,
         resolvedTargets: evaluated.resolvedTargets || [],
         estimate: evaluated.estimate || null
-      }
-    })
+      })
+    }
 
     return {
       serverId: this.server.id,
@@ -885,8 +912,16 @@ export class ValuableBasesService extends EventEmitter {
   }
 
   async saveCustomAltCombo(input) {
-    const dataset = this.getDataset()
-    const currencyPrices = await this.resolveCurrencyPrices()
+    const [dataset, mapper, currencyPrices] = await Promise.all([
+      this.getDatasetAsync(),
+      getValuableBaseMapperAsync(),
+      this.resolveCurrencyPrices(),
+      preloadAltCostEstimatorAssetsAsync({
+        serverId: this.server.id,
+        includeEnFallback: true,
+        includeCnFallback: this.server.id === 'international'
+      })
+    ])
     const evaluated = estimateAlterationCost({
       dataset,
       baseId: input?.baseId,
@@ -899,7 +934,6 @@ export class ValuableBasesService extends EventEmitter {
     if (!evaluated.valid) {
       throw new Error(evaluated.errors.join('；') || '所选底材与词缀组合不合法')
     }
-    const mapper = getValuableBaseMapper()
     const baseInfo = mapper.baseById.get(evaluated.base.id)
     const enrichedTargets = (input.targets || []).map((target, idx) => {
       const resolved = evaluated.resolvedTargets[idx]
@@ -938,14 +972,46 @@ export class ValuableBasesService extends EventEmitter {
     return { items: searchAltCraftableBases(this.getDataset(), input) }
   }
 
+  async searchCraftableBasesAsync(input = {}) {
+    const [dataset] = await Promise.all([
+      this.getDatasetAsync(),
+      preloadAltCostEstimatorAssetsAsync({
+        serverId: this.server.id,
+        includeEnFallback: true,
+        includeCnFallback: false
+      })
+    ])
+    return { items: searchAltCraftableBases(dataset, input) }
+  }
+
   listBaseAltModifiers(input = {}) {
     return listNaturalAltModifiersForBase(this.getDataset(), input)
   }
 
+  async listBaseAltModifiersAsync(input = {}) {
+    const [dataset] = await Promise.all([
+      this.getDatasetAsync(),
+      preloadAltCostEstimatorAssetsAsync({
+        serverId: this.server.id,
+        includeEnFallback: true,
+        includeCnFallback: this.server.id === 'international'
+      })
+    ])
+    return listNaturalAltModifiersForBase(dataset, input)
+  }
+
   async previewAltEstimate(input = {}) {
-    const currencyPrices = await this.resolveCurrencyPrices()
+    const [dataset, currencyPrices] = await Promise.all([
+      this.getDatasetAsync(),
+      this.resolveCurrencyPrices(),
+      preloadAltCostEstimatorAssetsAsync({
+        serverId: this.server.id,
+        includeEnFallback: true,
+        includeCnFallback: this.server.id === 'international'
+      })
+    ])
     return estimateAlterationCost({
-      dataset: this.getDataset(),
+      dataset,
       ...input,
       currencyPrices
     })

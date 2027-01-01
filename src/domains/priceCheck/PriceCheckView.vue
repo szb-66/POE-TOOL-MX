@@ -49,7 +49,7 @@
               class="status-league-select"
               size="small"
               :model-value="account.settings.league"
-              :loading="account.loadingLeagues"
+              :loading="loadingLeagues"
               placeholder="选择赛季"
               @change="handleLeagueChange"
             >
@@ -66,7 +66,7 @@
                 v-if="account.status.authenticated"
                 size="small"
                 plain
-                :loading="account.loadingLeagues"
+                :loading="loadingLeagues"
                 @click="refreshLeagues"
               >
                 加载赛季
@@ -278,6 +278,7 @@ const appSettings = useSettingsStore()
 const { localizationStatus } = useGameLanguage()
 const errorLogVisible = ref(false)
 const statusReadError = ref('')
+const loadingLeagues = ref(false)
 
 const showPriceCheckLocalizationHint = computed(() => shouldShowPriceCheckViewLocalizationHint({
   serverId: currentServer.id,
@@ -425,10 +426,13 @@ async function handleLeagueChange(leagueId) {
 }
 
 async function refreshLeagues() {
+  loadingLeagues.value = true
   try {
-    await account.refreshLeagues()
+    await account.loadLeagues()
   } catch (error) {
     ElMessage.error(error?.message || '加载赛季列表失败')
+  } finally {
+    loadingLeagues.value = false
   }
 }
 
@@ -449,7 +453,10 @@ onMounted(() => {
   store.refreshErrorLog().catch(() => {})
   store.refreshHabits().catch(() => {})
   if (account.status.authenticated && account.leagues.length === 0) {
-    account.refreshLeagues().catch(() => {})
+    loadingLeagues.value = true
+    account.loadLeagues().catch(() => {}).finally(() => {
+      loadingLeagues.value = false
+    })
   }
 })
 </script>

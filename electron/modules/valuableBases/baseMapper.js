@@ -1,11 +1,17 @@
 import { seasonAsset } from '../season.js'
 import fs from 'node:fs'
+import fsp from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { getLoadedCraftingDataset } from '../crafting/dataRepository.js'
+import { getCachedTradeCatalog } from '../priceCheck/catalog.js'
+import { runValuableBasesAssetWorker } from './assetWorkerClient.js'
 
 const dirname = path.dirname(fileURLToPath(import.meta.url))
-const CN_DATASET_PATH = path.join(seasonAsset('cn', 'crafting', path.resolve(dirname, '../../assets/crafting-data')), 'dataset.json')
-const EN_DATASET_PATH = path.join(seasonAsset('international', 'crafting', path.resolve(dirname, '../../assets/crafting-data-international')), 'dataset.json')
+const CN_DATASET_ROOT = seasonAsset('cn', 'crafting', path.resolve(dirname, '../../assets/crafting-data'))
+const EN_DATASET_ROOT = seasonAsset('international', 'crafting', path.resolve(dirname, '../../assets/crafting-data-international'))
+const CN_DATASET_PATH = path.join(CN_DATASET_ROOT, 'dataset.json')
+const EN_DATASET_PATH = path.join(EN_DATASET_ROOT, 'dataset.json')
 const CN_PRICE_CATALOG_PATH = seasonAsset('cn', 'trade', path.resolve(dirname, '../priceCheck/catalog.json'))
 
 export const INFLUENCE_LABELS = Object.freeze({
@@ -117,6 +123,7 @@ export function classifyValuableBaseCategory({ kind = '', itemClass = '', itemTy
 }
 
 let cachedMapper = null
+let pendingMapperPromise = null
 
 function buildCraftingImageUrl(imageId, imagesMap) {
   const id = String(imageId || '').trim()
@@ -125,10 +132,26 @@ function buildCraftingImageUrl(imageId, imagesMap) {
   return `crafting-image://snapshot/${encodeURIComponent(id)}`
 }
 
-function buildMapperFromAssets({
-  cnDatasetPath = CN_DATASET_PATH,
-  enDatasetPath = EN_DATASET_PATH,
-  cnCatalogPath = CN_PRICE_CATALOG_PATH
+function extractEnchantStatsFromCatalog(cnCatalog) {
+  const enchantStats = []
+  for (const stat of cnCatalog?.stats || []) {
+    const enchantId = stat?.ids?.enchant
+    if (!enchantId || !enchantId.startsWith('enchant.stat_3948993189|')) continue
+    enchantStats.push({
+      enchantId,
+      label: stat.label,
+      refs: Array.isArray(stat.refs) ? stat.refs : [],
+      matchers: Array.isArray(stat.matchers) ? stat.matchers : []
+    })
+  }
+  return enchantStats
+}
+
+function buildMapperFromExtractedAssets({
+  cnBases = [],
+  cnImages = null,
+  enBases = [],
+  enchantStats = []
 } = {}) {
   const baseByEn = new Map()
   const baseByCn = new Map()
@@ -137,72 +160,65 @@ function buildMapperFromAssets({
   const enchantByEnText = new Map()
   const enchantOptionByEnText = new Map()
 
-  try {
-    const cnDs = JSON.parse(fs.readFileSync(cnDatasetPath, 'utf8'))
-    const enDs = JSON.parse(fs.readFileSync(enDatasetPath, 'utf8'))
-    const cnImages = cnDs?.images && typeof cnDs.images === 'object' ? cnDs.images : null
-    const cnById = new Map()
-    const cnImageByName = new Map()
-    for (const base of cnDs.bases || []) {
-      cnById.set(base.id, base)
-      const iconUrl = buildCraftingImageUrl(base.imageId, cnImages)
-      const cnKey = String(base.name || '').trim().toLowerCase()
-      if (cnKey && iconUrl && !cnImageByName.has(cnKey)) {
-        cnImageByName.set(cnKey, { imageId: base.imageId, icon: iconUrl })
-      }
+  const cnById = new Map()
+  const cnImageByName = new Map()
+  for (const base of cnBases || []) {
+    cnById.set(base.id, base)
+    const iconUrl = buildCraftingImageUrl(base.imageId, cnImages)
+    const cnKey = String(base.name || '').trim().toLowerCase()
+    if (cnKey && iconUrl && !cnImageByName.has(cnKey)) {
+      cnImageByName.set(cnKey, { imageId: base.imageId, icon: iconUrl })
     }
+  }
 
-    for (const enBase of enDs.bases || []) {
-      const cnBase = cnById.get(enBase.id)
-      const extra = EXTRA_BASE_TRANSLATIONS[enBase.name]
-      const cnName = cnBase?.name || extra?.cn || enBase.name
-      const directIcon = buildCraftingImageUrl(cnBase?.imageId, cnImages)
-      const namedImage = !directIcon ? cnImageByName.get(String(cnName || '').trim().toLowerCase()) : null
-      const imageId = directIcon ? cnBase.imageId : (namedImage?.imageId || '')
-      const icon = directIcon || namedImage?.icon || ''
-      const entry = {
-        baseId: enBase.id,
-        en: enBase.name,
-        cn: cnName,
+  for (const enBase of enBases || []) {
+    const cnBase = cnById.get(enBase.id)
+    const extra = EXTRA_BASE_TRANSLATIONS[enBase.name]
+    const cnName = cnBase?.name || extra?.cn || enBase.name
+    const directIcon = buildCraftingImageUrl(cnBase?.imageId, cnImages)
+    const namedImage = !directIcon ? cnImageByName.get(String(cnName || '').trim().toLowerCase()) : null
+    const imageId = directIcon ? cnBase.imageId : (namedImage?.imageId || '')
+    const icon = directIcon || namedImage?.icon || ''
+    const entry = {
+      baseId: enBase.id,
+      en: enBase.name,
+      cn: cnName,
+      itemClass: enBase.itemClass || cnBase?.itemClass || extra?.itemClass || '',
+      imageId,
+      icon,
+      category: classifyValuableBaseCategory({
         itemClass: enBase.itemClass || cnBase?.itemClass || extra?.itemClass || '',
-        imageId,
-        icon,
-        category: classifyValuableBaseCategory({
-          itemClass: enBase.itemClass || cnBase?.itemClass || extra?.itemClass || '',
-          baseTypeEn: enBase.name
-        })
-      }
-      baseById.set(entry.baseId, entry)
-      baseByEn.set(entry.en.toLowerCase(), entry)
-      const cnKey = entry.cn.toLowerCase()
-      if (!baseByCn.has(cnKey) || (!baseByCn.get(cnKey)?.icon && entry.icon)) {
-        baseByCn.set(cnKey, entry)
-      }
+        baseTypeEn: enBase.name
+      })
     }
+    baseById.set(entry.baseId, entry)
+    baseByEn.set(entry.en.toLowerCase(), entry)
+    const cnKey = entry.cn.toLowerCase()
+    if (!baseByCn.has(cnKey) || (!baseByCn.get(cnKey)?.icon && entry.icon)) {
+      baseByCn.set(cnKey, entry)
+    }
+  }
 
-    for (const cnBase of cnDs.bases || []) {
-      if (baseById.has(cnBase.id)) continue
-      const icon = buildCraftingImageUrl(cnBase.imageId, cnImages)
-      const entry = {
-        baseId: cnBase.id,
-        en: cnBase.name,
-        cn: cnBase.name,
+  for (const cnBase of cnBases || []) {
+    if (baseById.has(cnBase.id)) continue
+    const icon = buildCraftingImageUrl(cnBase.imageId, cnImages)
+    const entry = {
+      baseId: cnBase.id,
+      en: cnBase.name,
+      cn: cnBase.name,
+      itemClass: cnBase.itemClass || '',
+      imageId: icon ? cnBase.imageId : '',
+      icon,
+      category: classifyValuableBaseCategory({
         itemClass: cnBase.itemClass || '',
-        imageId: icon ? cnBase.imageId : '',
-        icon,
-        category: classifyValuableBaseCategory({
-          itemClass: cnBase.itemClass || '',
-          baseTypeEn: cnBase.name
-        })
-      }
-      baseById.set(entry.baseId, entry)
-      const cnKey = entry.cn.toLowerCase()
-      if (!baseByCn.has(cnKey) || (!baseByCn.get(cnKey)?.icon && entry.icon)) {
-        baseByCn.set(cnKey, entry)
-      }
+        baseTypeEn: cnBase.name
+      })
     }
-  } catch {
-    // 离线资产不可读时回退内置映射表
+    baseById.set(entry.baseId, entry)
+    const cnKey = entry.cn.toLowerCase()
+    if (!baseByCn.has(cnKey) || (!baseByCn.get(cnKey)?.icon && entry.icon)) {
+      baseByCn.set(cnKey, entry)
+    }
   }
 
   for (const [enName, extra] of Object.entries(EXTRA_BASE_TRANSLATIONS)) {
@@ -220,32 +236,27 @@ function buildMapperFromAssets({
     }
   }
 
-  try {
-    const cnCatalog = JSON.parse(fs.readFileSync(cnCatalogPath, 'utf8'))
-    for (const stat of cnCatalog.stats || []) {
-      const enchantId = stat?.ids?.enchant
-      if (!enchantId || !enchantId.startsWith('enchant.stat_3948993189|')) continue
-      const option = enchantId.split('|')[1]
-      const cnClean = String(stat.label || '')
-        .replace(/^增加的小天赋获得：/, '')
+  for (const stat of enchantStats || []) {
+    const enchantId = stat?.enchantId || stat?.ids?.enchant
+    if (!enchantId || !enchantId.startsWith('enchant.stat_3948993189|')) continue
+    const option = enchantId.split('|')[1]
+    const cnClean = String(stat.label || '')
+      .replace(/^增加的小天赋获得：/, '')
+      .trim()
+    if (!cnClean) continue
+    if (option) enchantByOption.set(String(option), cnClean)
+    for (const ref of [...(stat.refs || []), ...(stat.matchers || [])]) {
+      const enClean = String(ref || '')
+        .replace(/^Added Small Passive Skills grant:\s*/i, '')
         .trim()
-      if (!cnClean) continue
-      if (option) enchantByOption.set(String(option), cnClean)
-      for (const ref of [...(stat.refs || []), ...(stat.matchers || [])]) {
-        const enClean = String(ref || '')
-          .replace(/^Added Small Passive Skills grant:\s*/i, '')
-          .trim()
-          .toLowerCase()
-        if (enClean && !enchantByEnText.has(enClean)) {
-          enchantByEnText.set(enClean, cnClean)
-        }
-        if (enClean && option && !enchantOptionByEnText.has(enClean)) {
-          enchantOptionByEnText.set(enClean, String(option))
-        }
+        .toLowerCase()
+      if (enClean && !enchantByEnText.has(enClean)) {
+        enchantByEnText.set(enClean, cnClean)
+      }
+      if (enClean && option && !enchantOptionByEnText.has(enClean)) {
+        enchantOptionByEnText.set(enClean, String(option))
       }
     }
-  } catch {
-    // 忽略目录不可读
   }
 
   return {
@@ -258,10 +269,115 @@ function buildMapperFromAssets({
   }
 }
 
+function buildMapperFromAssets({
+  cnDatasetPath = CN_DATASET_PATH,
+  enDatasetPath = EN_DATASET_PATH,
+  cnCatalogPath = CN_PRICE_CATALOG_PATH
+} = {}) {
+  let cnBases = []
+  let cnImages = null
+  let enBases = []
+  let enchantStats = []
+
+  try {
+    const cnDs = cnDatasetPath === CN_DATASET_PATH
+      ? (getLoadedCraftingDataset(CN_DATASET_ROOT) || JSON.parse(fs.readFileSync(cnDatasetPath, 'utf8')))
+      : JSON.parse(fs.readFileSync(cnDatasetPath, 'utf8'))
+    const enDs = enDatasetPath === EN_DATASET_PATH
+      ? (getLoadedCraftingDataset(EN_DATASET_ROOT) || JSON.parse(fs.readFileSync(enDatasetPath, 'utf8')))
+      : JSON.parse(fs.readFileSync(enDatasetPath, 'utf8'))
+    cnBases = cnDs?.bases || []
+    cnImages = cnDs?.images && typeof cnDs.images === 'object' ? cnDs.images : null
+    enBases = enDs?.bases || []
+  } catch {
+    // 离线资产不可读时回退内置映射表
+  }
+
+  try {
+    const cnCatalog = cnCatalogPath === CN_PRICE_CATALOG_PATH
+      ? (getCachedTradeCatalog(cnCatalogPath) || JSON.parse(fs.readFileSync(cnCatalogPath, 'utf8')))
+      : JSON.parse(fs.readFileSync(cnCatalogPath, 'utf8'))
+    enchantStats = extractEnchantStatsFromCatalog(cnCatalog)
+  } catch {
+    // 忽略目录不可读
+  }
+
+  return buildMapperFromExtractedAssets({ cnBases, cnImages, enBases, enchantStats })
+}
+
+async function readJsonAsyncSafe(filePath) {
+  try {
+    const raw = await fsp.readFile(filePath, 'utf8')
+    await new Promise((resolve) => setImmediate(resolve))
+    return JSON.parse(raw)
+  } catch {
+    return null
+  }
+}
+
+async function buildMapperFromAssetsAsync({
+  cnDatasetPath = CN_DATASET_PATH,
+  enDatasetPath = EN_DATASET_PATH,
+  cnCatalogPath = CN_PRICE_CATALOG_PATH
+} = {}) {
+  const isDefaultPaths = cnDatasetPath === CN_DATASET_PATH
+    && enDatasetPath === EN_DATASET_PATH
+    && cnCatalogPath === CN_PRICE_CATALOG_PATH
+  if (isDefaultPaths) {
+    const loadedCn = getLoadedCraftingDataset(CN_DATASET_ROOT)
+    const loadedEn = getLoadedCraftingDataset(EN_DATASET_ROOT)
+    const loadedCat = getCachedTradeCatalog(cnCatalogPath)
+    if (loadedCn && loadedEn && loadedCat) {
+      return buildMapperFromExtractedAssets({
+        cnBases: loadedCn.bases || [],
+        cnImages: loadedCn.images && typeof loadedCn.images === 'object' ? loadedCn.images : null,
+        enBases: loadedEn.bases || [],
+        enchantStats: extractEnchantStatsFromCatalog(loadedCat)
+      })
+    }
+  }
+
+  try {
+    const extracted = await runValuableBasesAssetWorker({
+      task: 'extractMapperAssets',
+      cnDatasetPath,
+      enDatasetPath,
+      cnCatalogPath
+    })
+    return buildMapperFromExtractedAssets(extracted)
+  } catch {
+    const cnDs = await readJsonAsyncSafe(cnDatasetPath)
+    const enDs = await readJsonAsyncSafe(enDatasetPath)
+    const cnCatalog = await readJsonAsyncSafe(cnCatalogPath)
+    return buildMapperFromExtractedAssets({
+      cnBases: cnDs?.bases || [],
+      cnImages: cnDs?.images && typeof cnDs.images === 'object' ? cnDs.images : null,
+      enBases: enDs?.bases || [],
+      enchantStats: extractEnchantStatsFromCatalog(cnCatalog)
+    })
+  }
+}
+
 export function getValuableBaseMapper(options = null) {
   if (options) return buildMapperFromAssets(options)
   if (!cachedMapper) cachedMapper = buildMapperFromAssets()
   return cachedMapper
+}
+
+export async function getValuableBaseMapperAsync(options = null) {
+  if (options) return await buildMapperFromAssetsAsync(options)
+  if (cachedMapper) return cachedMapper
+  if (pendingMapperPromise) return pendingMapperPromise
+  const task = buildMapperFromAssetsAsync()
+    .then((mapper) => {
+      cachedMapper = mapper
+      return mapper
+    })
+    .finally(() => {
+      if (pendingMapperPromise === task) pendingMapperPromise = null
+    })
+  pendingMapperPromise = task
+  return task
 }
 
 export function resolveBaseIconFromMapper(mapper, { baseId = '', baseNameCn = '', baseNameEn = '' } = {}) {

@@ -2230,6 +2230,13 @@ export class TradeAdvisor {
     if (error?.code === 'RATE_LIMITED') {
       return new PobAdvisorError(ADVISOR_ERROR_CODES.TRADE_RATE_LIMITED, error.message, error.details)
     }
+    if (error?.code === 'UPSTREAM_UNAVAILABLE' || error?.code === ADVISOR_ERROR_CODES.UPSTREAM_UNAVAILABLE) {
+      return new PobAdvisorError(
+        ADVISOR_ERROR_CODES.UPSTREAM_UNAVAILABLE,
+        error.message || `${this.server?.label || ''}交易接口暂时不可用，请稍后重试`,
+        error.details
+      )
+    }
     if (error?.code === 'SESSION_EXPIRED' || error?.code === 'ACCESS_DENIED') {
       return new PobAdvisorError(
         ADVISOR_ERROR_CODES.TRADE_UNAUTHENTICATED,
@@ -2263,6 +2270,8 @@ export class TradeAdvisor {
         error?.code === ADVISOR_ERROR_CODES.CANCELLED ||
         error?.code === 'RATE_LIMITED' ||
         error?.code === ADVISOR_ERROR_CODES.TRADE_RATE_LIMITED ||
+        error?.code === 'UPSTREAM_UNAVAILABLE' ||
+        error?.code === ADVISOR_ERROR_CODES.UPSTREAM_UNAVAILABLE ||
         error?.code === 'SESSION_EXPIRED' ||
         error?.code === ADVISOR_ERROR_CODES.TRADE_UNAUTHENTICATED ||
         error?.code === 'ACCESS_DENIED'
@@ -2301,6 +2310,8 @@ export class TradeAdvisor {
         error?.name === 'AbortError' ||
         error?.code === ADVISOR_ERROR_CODES.CANCELLED ||
         error?.code === 'RATE_LIMITED' ||
+        error?.code === 'UPSTREAM_UNAVAILABLE' ||
+        error?.code === ADVISOR_ERROR_CODES.UPSTREAM_UNAVAILABLE ||
         error?.code === 'SESSION_EXPIRED' ||
         error?.code === 'ACCESS_DENIED' ||
         classifyHideoutTravelError(error)

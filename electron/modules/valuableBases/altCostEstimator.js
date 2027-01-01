@@ -1,16 +1,20 @@
 import { seasonAsset } from '../season.js'
 import fs from 'node:fs'
+import fsp from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import {
   DEFAULT_BUILTIN_ROOT,
-  DEFAULT_INTERNATIONAL_BUILTIN_ROOT
+  DEFAULT_INTERNATIONAL_BUILTIN_ROOT,
+  getLoadedCraftingDataset
 } from '../crafting/dataRepository.js'
+import { getCachedTradeCatalog } from '../priceCheck/catalog.js'
 import { eligibleModifierTiers } from '../crafting/craftState.js'
 import { findBaseById, findBaseByName } from '../crafting/datasetIndex.js'
 import { canonicalAffixPattern } from '../crafting/crossServerMap.js'
 import { translateAffixFallback } from '../crafting/manualLocalization.js'
-import { EXTRA_BASE_TRANSLATIONS, getValuableBaseMapper } from './baseMapper.js'
+import { EXTRA_BASE_TRANSLATIONS, getValuableBaseMapper, getValuableBaseMapperAsync } from './baseMapper.js'
+import { runValuableBasesAssetWorker } from './assetWorkerClient.js'
 
 const dirname = path.dirname(fileURLToPath(import.meta.url))
 const CN_DATASET_FILE = path.join(DEFAULT_BUILTIN_ROOT, 'dataset.json')
@@ -61,8 +65,10 @@ const FLASK_PROFILE_MAP = Object.freeze({
 })
 
 const datasetCache = new Map()
+const datasetPendingCache = new Map()
 const cnPoolLookupCache = new Map()
 let cnCatalogCache = undefined
+let cnCatalogPending = null
 
 function hasCjk(value = '') {
   return CJK_RE.test(String(value || ''))
@@ -70,12 +76,50 @@ function hasCjk(value = '') {
 
 function getCnCatalogSync() {
   if (cnCatalogCache !== undefined) return cnCatalogCache
+  const shared = getCachedTradeCatalog(CN_PRICE_CATALOG_FILE)
+  if (shared) {
+    cnCatalogCache = shared
+    return cnCatalogCache
+  }
   try {
     cnCatalogCache = JSON.parse(fs.readFileSync(CN_PRICE_CATALOG_FILE, 'utf8'))
   } catch {
     cnCatalogCache = null
   }
   return cnCatalogCache
+}
+
+export async function loadCnCatalogAsync() {
+  if (cnCatalogCache !== undefined) return cnCatalogCache
+  const shared = getCachedTradeCatalog(CN_PRICE_CATALOG_FILE)
+  if (shared) {
+    cnCatalogCache = shared
+    return cnCatalogCache
+  }
+  if (cnCatalogPending) return cnCatalogPending
+  const task = (async () => {
+    try {
+      const loaded = await runValuableBasesAssetWorker({
+        task: 'loadCnCatalog',
+        cnCatalogPath: CN_PRICE_CATALOG_FILE
+      })
+      cnCatalogCache = loaded || null
+      return cnCatalogCache
+    } catch {
+      try {
+        const raw = await fsp.readFile(CN_PRICE_CATALOG_FILE, 'utf8')
+        await new Promise((resolve) => setImmediate(resolve))
+        cnCatalogCache = JSON.parse(raw)
+      } catch {
+        cnCatalogCache = null
+      }
+      return cnCatalogCache
+    }
+  })().finally(() => {
+    if (cnCatalogPending === task) cnCatalogPending = null
+  })
+  cnCatalogPending = task
+  return task
 }
 
 function stripLocalQualifier(text = '') {
@@ -202,10 +246,76 @@ function flattenDataset(raw) {
 export function loadCraftingDatasetSync(serverId = 'cn') {
   const key = serverId === 'international' ? 'international' : 'cn'
   if (datasetCache.has(key)) return datasetCache.get(key)
+  const root = key === 'international' ? DEFAULT_INTERNATIONAL_BUILTIN_ROOT : DEFAULT_BUILTIN_ROOT
+  const loaded = getLoadedCraftingDataset(root)
+  if (loaded) {
+    const flattened = flattenDataset(loaded)
+    datasetCache.set(key, flattened)
+    return flattened
+  }
   const file = key === 'international' ? EN_DATASET_FILE : CN_DATASET_FILE
   const parsed = flattenDataset(JSON.parse(fs.readFileSync(file, 'utf8')))
   datasetCache.set(key, parsed)
   return parsed
+}
+
+export async function loadCraftingDatasetAsync(serverId = 'cn') {
+  const key = serverId === 'international' ? 'international' : 'cn'
+  if (datasetCache.has(key)) return datasetCache.get(key)
+  const root = key === 'international' ? DEFAULT_INTERNATIONAL_BUILTIN_ROOT : DEFAULT_BUILTIN_ROOT
+  const loaded = getLoadedCraftingDataset(root)
+  if (loaded) {
+    const flattened = flattenDataset(loaded)
+    datasetCache.set(key, flattened)
+    return flattened
+  }
+  if (datasetPendingCache.has(key)) return datasetPendingCache.get(key)
+  const file = key === 'international' ? EN_DATASET_FILE : CN_DATASET_FILE
+  const task = (async () => {
+    try {
+      const workerResult = await runValuableBasesAssetWorker({
+        task: 'loadAltDataset',
+        datasetPath: file
+      })
+      const parsed = flattenDataset(workerResult)
+      if (parsed?.bases?.length) {
+        datasetCache.set(key, parsed)
+        return parsed
+      }
+    } catch {
+      // 工作线程不可用时平滑降级到异步读盘，避免阻塞事件循环
+    }
+    const raw = await fsp.readFile(file, 'utf8')
+    await new Promise((resolve) => setImmediate(resolve))
+    const parsed = flattenDataset(JSON.parse(raw))
+    datasetCache.set(key, parsed)
+    return parsed
+  })().finally(() => {
+    if (datasetPendingCache.get(key) === task) datasetPendingCache.delete(key)
+  })
+  datasetPendingCache.set(key, task)
+  return task
+}
+
+export async function preloadAltCostEstimatorAssetsAsync({
+  serverId = 'cn',
+  includeEnFallback = false,
+  includeCnFallback = false
+} = {}) {
+  const tasks = [
+    loadCraftingDatasetAsync(serverId),
+    getValuableBaseMapperAsync()
+  ]
+  if (includeEnFallback && serverId !== 'international') {
+    tasks.push(loadCraftingDatasetAsync('international'))
+  }
+  if (includeCnFallback || serverId === 'international') {
+    if (serverId === 'international') {
+      tasks.push(loadCraftingDatasetAsync('cn'))
+    }
+    tasks.push(loadCnCatalogAsync())
+  }
+  await Promise.all(tasks)
 }
 
 function normalizeEffectKey(value = '') {

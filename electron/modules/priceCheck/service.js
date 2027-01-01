@@ -3347,7 +3347,8 @@ export class PriceCheckService {
         const lines = rawText.split(/\r?\n/).map(line => line.trim()).filter(Boolean)
         const sep = lines.indexOf('--------')
         const headerBlock = sep > 0 ? lines.slice(0, sep) : lines.slice(0, 5)
-        if (headerBlock.some(line => !/[:：]/.test(line) && /[【】★☆✿◆●■▲▽※\uE000-\uF8FF]|<(?:rgba?\(|size:|#[0-9a-f]{3,8})/iu.test(line))) {
+        const hasPoeHeaderStructure = sep > 0 || headerBlock.some(line => /^(?:物品类别|物品种类|物品種類|物品類別|Item\s+Class|稀\s*有\s*度|Rarity)\s*[:：]/i.test(line))
+        if (hasPoeHeaderStructure && headerBlock.some(line => !/[:：]/.test(line) && /[【】★☆✿◆●■▲▽※\uE000-\uF8FF]|<(?:rgba?\(|size:|#[0-9a-f]{3,8})/iu.test(line))) {
           return {
             message: '检测到物品或底材名称存在未适配修改，可能导致市集目录无法识别。',
             issueFlags: ['base_name_rewritten'],

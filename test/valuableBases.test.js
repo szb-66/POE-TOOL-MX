@@ -18,6 +18,7 @@ import {
 import {
   filterAndSortValuableBases,
   getValuableBaseMapper,
+  getValuableBaseMapperAsync,
   mapValuableBaseEntry,
   resolveBaseIconFromMapper
 } from '../electron/modules/valuableBases/baseMapper.js'
@@ -29,6 +30,7 @@ import {
 import {
   estimateAlterationCost,
   listNaturalAltModifiersForBase,
+  loadCraftingDatasetAsync,
   loadCraftingDatasetSync,
   searchAltCraftableBases
 } from '../electron/modules/valuableBases/altCostEstimator.js'
@@ -2634,4 +2636,30 @@ test('resolveCnBaseChaosPerDivine: 优先 marketCnRate、屏蔽 fallback:150 并
   // 6. ValuableBasesView 接入校验：调用 resolveCnBaseChaosPerDivine 并传入 marketMeta.cnChaosPerDivine 与 altCurrencyPrices.source
   const viewSrc = readFileSync(path.resolve('src/domains/valuableBases/ValuableBasesView.vue'), 'utf8')
   assert.match(viewSrc, /resolveCnBaseChaosPerDivine\(\{[\s\S]*?marketCnChaosPerDivine:\s*marketMeta\.cnChaosPerDivine[\s\S]*?altPriceSource:\s*altCurrencyPrices\.value\?\.source/)
+})
+
+test('valuableBases 异步工作线程资产加载与 IPC 入口去同步化：getValuableBaseMapperAsync / loadCraftingDatasetAsync / searchCraftableBasesAsync / listBaseAltModifiersAsync 结果一致', async () => {
+  const [asyncMapper, enAsyncDs] = await Promise.all([
+    getValuableBaseMapperAsync(),
+    loadCraftingDatasetAsync('international')
+  ])
+  assert.ok(asyncMapper.baseByEn.size > 500)
+  assert.ok(asyncMapper.enchantByOption.size > 20)
+  assert.ok(enAsyncDs.bases.length > 500)
+  assert.ok(enAsyncDs.modifiers.length > 1000)
+
+  const intlSvc = new ValuableBasesService({
+    server: serverContext('international'),
+    fetchImpl: async () => new Response(JSON.stringify({ lines: [] }), { status: 200 })
+  })
+  const [basesRes, modsRes] = await Promise.all([
+    intlSvc.searchCraftableBasesAsync({ query: '暮光法衣', limit: 20 }),
+    intlSvc.listBaseAltModifiersAsync({ baseId: 'base:628f5c4217a8591d', itemLevel: 86, query: '能量护盾' })
+  ])
+  assert.ok(basesRes.items.some((item) => item.baseNameCn.includes('暮光法衣')))
+  assert.ok(modsRes.prefixes.length > 0 || modsRes.suffixes.length > 0)
+
+  const ipcSrc = readFileSync(path.resolve('electron/modules/ipc/valuableBases.js'), 'utf8')
+  assert.match(ipcSrc, /service\.searchCraftableBasesAsync\(payload\)/)
+  assert.match(ipcSrc, /service\.listBaseAltModifiersAsync\(payload\)/)
 })

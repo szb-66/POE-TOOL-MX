@@ -405,6 +405,9 @@ export function mapTradeRequestError(error, {
   if (error?.code === CHAOS_ERROR_CODES.SESSION_EXPIRED || error?.code === ADVISOR_ERROR_CODES.TRADE_UNAUTHENTICATED) {
     return new PobAdvisorError(ADVISOR_ERROR_CODES.TRADE_UNAUTHENTICATED, error.message, error.details)
   }
+  if (error?.code === CHAOS_ERROR_CODES.UPSTREAM_UNAVAILABLE || error?.code === ADVISOR_ERROR_CODES.UPSTREAM_UNAVAILABLE) {
+    return new PobAdvisorError(ADVISOR_ERROR_CODES.UPSTREAM_UNAVAILABLE, error.message || fallbackMessage, error.details)
+  }
   if (error?.code === 'ACCESS_DENIED') {
     const serverLabel = server?.label || ''
     const message = server?.id === 'international'
