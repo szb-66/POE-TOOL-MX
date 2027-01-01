@@ -183,6 +183,11 @@ test('挑战页 Vue 组件严格遵守设计红线：无原生表单控件、使
     /<el-tooltip[\s\S]*?:disabled="!target\.description"[\s\S]*?wave-synergy-item__text/,
     'ChallengeWaveCard 应为底部顺带推进项补充 el-tooltip 显示简介'
   )
+  assert.match(
+    waveCardSrc,
+    /<el-tooltip[\s\S]*?:disabled="synergyTargets\.length === 0"[\s\S]*?:content="mapsTooltipText"[\s\S]*?wave-card__maps/,
+    'ChallengeWaveCard 应在存在顺带推进项时为顶部约 X 图胶囊补充 el-tooltip 提示主攻估算口径'
+  )
 
   const quickStepSrc = fs.readFileSync(path.join(challengesDir, 'components/ChallengeQuickStepList.vue'), 'utf8')
   assert.match(quickStepSrc, /class="quick-target-group__desc"/, 'ChallengeQuickStepList 应渲染挑战简介')

@@ -1179,11 +1179,15 @@ function orderMappingDraftsMinimizingRespec(mappingDrafts, atlasGraph, budget) {
   const anchorSet = frontSets.length > 0 ? frontSets[frontSets.length - 1] : null
   const anchorInf = tierFront.length > 0 ? (tierFront[tierFront.length - 1].influence || 'any') : 'any'
 
-  // 终局补差波次（endgame_grind）语义上依赖 8 丝线波次消耗后的残余，禁止排在任意 thread_combo 之前
+  // 终局补差与残余收尾波次语义上依赖 8 丝线波次消耗后的残余，禁止排在任意 thread_combo 之前
   const threadComboIndices = []
   for (let i = 0; i < tierT16.length; i += 1) {
     if (tierT16[i].stageType === 'thread_combo') threadComboIndices.push(i)
   }
+  const isPostThreadCleanup = (stageType) =>
+    stageType === 'endgame_grind' ||
+    stageType === 'eldritch_cleanup' ||
+    stageType === 'mapping_cleanup'
 
   const m = tierT16.length
   const distMat = Array.from({ length: m }, (_, i) =>
@@ -1215,7 +1219,7 @@ function orderMappingDraftsMinimizingRespec(mappingDrafts, atlasGraph, budget) {
       }
       for (let i = 0; i < m; i += 1) {
         if (used[i]) continue
-        if (tierT16[i].stageType === 'endgame_grind' && threadComboIndices.some((ti) => !used[ti])) {
+        if (isPostThreadCleanup(tierT16[i].stageType) && threadComboIndices.some((ti) => !used[ti])) {
           continue
         }
         let step = 0
@@ -1250,7 +1254,7 @@ function orderMappingDraftsMinimizingRespec(mappingDrafts, atlasGraph, budget) {
       let bestCost = Infinity
       for (let i = 0; i < m; i += 1) {
         if (used[i]) continue
-        if (tierT16[i].stageType === 'endgame_grind' && threadComboIndices.some((ti) => !used[ti])) {
+        if (isPostThreadCleanup(tierT16[i].stageType) && threadComboIndices.some((ti) => !used[ti])) {
           continue
         }
         const c = prevSet
@@ -1383,9 +1387,13 @@ export function buildChallengeGuidePlan({
   const needExarch = !mergedByIndex.get(32)?.completed && sel32.includes('32.2')
   const needMaven = !mergedByIndex.get(32)?.completed && sel32.includes('32.3')
   const primaryEldritch = needEater ? 'eater' : (needExarch ? 'exarch' : 'eater')
-  const primaryEldritchMod = primaryEldritch === 'exarch' ? 'searing_exarch' : 'eater_of_worlds'
+  const rate32_1 = positiveFinite(rulesIndex.subById.get('32.1')?.ratePerMap) || 4
+  const rate32_2 = positiveFinite(rulesIndex.subById.get('32.2')?.ratePerMap) || 4
+  const rate29 = positiveFinite(rulesIndex.byIndex.get(29)?.ratePerMap) || 0.5
+  const sub32_1 = mergedByIndex.get(32)?.subItems.find((s) => s.id === '32.1')
+  const sub32_2 = mergedByIndex.get(32)?.subItems.find((s) => s.id === '32.2')
 
-  // 跟踪跨波次共享计数型挑战的预计残余进度（#24 缠结丝线、#40.4 8丝线T16、#35 起源者等）
+  // 跟踪跨波次共享计数型挑战的预计残余进度（#24 缠结丝线、#40.4/.5/.6、#29 异界异象、#32.1/.2 古灵祭坛）
   const remainingShared = {
     ch24: mergedByIndex.get(24)?.completed ? 0 : (mergedByIndex.get(24)?.remaining || 0),
     ch40_4: (!mergedByIndex.get(40)?.completed && sel40.includes('40.4'))
@@ -1397,7 +1405,36 @@ export function buildChallengeGuidePlan({
     ch40_6: (!mergedByIndex.get(40)?.completed && sel40.includes('40.6'))
       ? (mergedByIndex.get(40)?.subItems.find((s) => s.id === '40.6')?.remaining || 0)
       : 0,
-    ch29: mergedByIndex.get(29)?.completed ? 0 : (mergedByIndex.get(29)?.remaining || 0)
+    ch29: mergedByIndex.get(29)?.completed ? 0 : (mergedByIndex.get(29)?.remaining || 0),
+    ch32_1: (needEater && sub32_1 && !sub32_1.completed) ? sub32_1.remaining : 0,
+    ch32_2: (needExarch && sub32_2 && !sub32_2.completed) ? sub32_2.remaining : 0
+  }
+
+  const resolveActiveEldritch = () => {
+    if (needEater && remainingShared.ch32_1 > 0) return 'eater'
+    if (needExarch && remainingShared.ch32_2 > 0) return 'exarch'
+    return null
+  }
+
+  const applyEldritchSynergy = (waveInf, estMaps, targets) => {
+    if (mergedByIndex.get(32)?.completed || estMaps <= 0) return
+    if (waveInf === 'eater' && remainingShared.ch32_1 > 0) {
+      targets.push(buildTargetEntry(mergedByIndex.get(32), rulesIndex.byIndex.get(32), {
+        subIds: ['32.1'],
+        role: 'synergy',
+        rulesIndex,
+        lang
+      }))
+      remainingShared.ch32_1 = Math.max(0, remainingShared.ch32_1 - Math.round(estMaps * rate32_1))
+    } else if (waveInf === 'exarch' && remainingShared.ch32_2 > 0) {
+      targets.push(buildTargetEntry(mergedByIndex.get(32), rulesIndex.byIndex.get(32), {
+        subIds: ['32.2'],
+        role: 'synergy',
+        rulesIndex,
+        lang
+      }))
+      remainingShared.ch32_2 = Math.max(0, remainingShared.ch32_2 - Math.round(estMaps * rate32_2))
+    }
   }
 
   const pushWave = ({
@@ -1565,6 +1602,13 @@ export function buildChallengeGuidePlan({
       const namesCn = batch.map((b) => mechanicLabel(b.mech, 'zh')).join(' + ')
       const namesEn = batch.map((b) => mechanicLabel(b.mech, 'en')).join(' + ')
 
+      const estMaps = Math.max(1, ...batch.map((b) => b.maps))
+      const waveMinTier = Math.max(14, ...batch.map((b) => b.minTier || 14))
+      const waveInf = resolveActiveEldritch() || 'any'
+      const waveInfMod = waveInf === 'exarch'
+        ? 'searing_exarch'
+        : (waveInf === 'eater' ? 'eater_of_worlds' : null)
+
       const targets = []
       const batch8Ids = batch.flatMap((b) => b.sub8Ids)
       const batch12Ids = batch.flatMap((b) => b.sub12Ids)
@@ -1574,8 +1618,10 @@ export function buildChallengeGuidePlan({
       if (batch12Ids.length > 0 && ch12) {
         targets.push(buildTargetEntry(ch12, rulesIndex.byIndex.get(12), { subIds: batch12Ids, role: 'primary', rulesIndex, lang }))
       }
-      if (remainingShared.ch29 > 0) {
+      const had29InNonThread = remainingShared.ch29 > 0
+      if (had29InNonThread) {
         targets.push(buildTargetEntry(mergedByIndex.get(29), rulesIndex.byIndex.get(29), { role: 'synergy', rulesIndex, lang }))
+        remainingShared.ch29 = Math.max(0, remainingShared.ch29 - Math.floor(estMaps * rate29))
       }
       if (!mergedByIndex.get(14)?.completed) {
         targets.push(buildTargetEntry(mergedByIndex.get(14), rulesIndex.byIndex.get(14), { role: 'synergy', rulesIndex, lang }))
@@ -1585,20 +1631,17 @@ export function buildChallengeGuidePlan({
       if (ch18NonThread && !ch18NonThread.completed && sel18NonThread.length > 0) {
         targets.push(buildTargetEntry(ch18NonThread, rulesIndex.byIndex.get(18), { subIds: sel18NonThread, role: 'synergy', rulesIndex, lang }))
       }
-      if ((needEater || needExarch) && !mergedByIndex.get(32)?.completed) {
-        const infSubId = primaryEldritch === 'exarch' ? '32.2' : '32.1'
-        targets.push(buildTargetEntry(mergedByIndex.get(32), rulesIndex.byIndex.get(32), { subIds: [infSubId], role: 'synergy', rulesIndex, lang }))
-      }
+      applyEldritchSynergy(waveInf, estMaps, targets)
 
       const objectives = batch
         .map((b, idx) => buildAtlasObjectiveFromId(b.mech, 100 - idx * 8, b.variants, [...b.extraNodeIds]))
         .filter(Boolean)
-      if (remainingShared.ch29 > 0) {
+      if (had29InNonThread) {
         const anomObj = buildAtlasObjectiveFromId('atlas_anomalies', 45)
         if (anomObj) objectives.push(anomObj)
       }
-      if (needEater || needExarch) {
-        const infObj = buildAtlasObjectiveFromId(primaryEldritchMod, 55)
+      if (waveInfMod) {
+        const infObj = buildAtlasObjectiveFromId(waveInfMod, 55)
         if (infObj) objectives.push(infObj)
       }
       // 盗贼流放者 #12.4 需要罪魂附身
@@ -1606,10 +1649,6 @@ export function buildChallengeGuidePlan({
         const tObj = buildAtlasObjectiveFromId('torment_utility', 70)
         if (tObj) objectives.push(tObj)
       }
-
-      const estMaps = Math.max(1, ...batch.map((b) => b.maps))
-      const waveMinTier = Math.max(14, ...batch.map((b) => b.minTier || 14))
-      remainingShared.ch29 = Math.max(0, remainingShared.ch29 - Math.floor(estMaps * 0.5))
 
       pushWave({
         id: `wave_non_thread_${batchIdx + 1}`,
@@ -1623,12 +1662,12 @@ export function buildChallengeGuidePlan({
         targets,
         objectives,
         threadSpecs: [],
-        influence: (needEater || needExarch) ? primaryEldritch : 'any',
+        influence: waveInf,
         mapFilter: { minTier: waveMinTier, minAtlasDrops: 0, mapPool: 'red' },
-        mapHintCn: (needEater || needExarch)
+        mapHintCn: waveInf !== 'any'
           ? '点金速刷 · 顺手开 3 阶命运与对应古灵祭坛'
           : '点金速刷 · 顺手开 3 阶命运',
-        mapHintEn: (needEater || needExarch)
+        mapHintEn: waveInf !== 'any'
           ? 'Alch & go · Invoke Tier 3 Fates and Eldritch altars'
           : 'Alch & go · Invoke Tier 3 Fates'
       })
@@ -1737,22 +1776,24 @@ export function buildChallengeGuidePlan({
 
       let waveInfluence = 'any'
       let waveInfluenceMod = null
-      if (needEater && needExarch) {
+      const activeEater = needEater && remainingShared.ch32_1 > 0
+      const activeExarch = needExarch && remainingShared.ch32_2 > 0
+      if (activeEater && activeExarch) {
         waveInfluence = batchIdx % 2 === 0 ? 'eater' : 'exarch'
-        waveInfluenceMod = waveInfluence === 'eater' ? 'eater_of_worlds' : 'searing_exarch'
-      } else if (needEater) {
+      } else if (activeEater) {
         waveInfluence = 'eater'
-        waveInfluenceMod = 'eater_of_worlds'
-      } else if (needExarch) {
+      } else if (activeExarch) {
         waveInfluence = 'exarch'
-        waveInfluenceMod = 'searing_exarch'
       }
+      if (waveInfluence === 'eater') waveInfluenceMod = 'eater_of_worlds'
+      else if (waveInfluence === 'exarch') waveInfluenceMod = 'searing_exarch'
 
       const targets = []
       const b36 = batch.flatMap((b) => b.sub36Ids)
       const b9 = batch.flatMap((b) => b.sub9Ids)
       const b13 = batch.flatMap((b) => b.sub13Ids)
       const b27 = batch.flatMap((b) => b.sub27Ids)
+      const hasCoreThreadPrimary = b36.length > 0 || b9.length > 0 || b13.length > 0
 
       if (b36.length > 0 && ch36) {
         targets.push(buildTargetEntry(ch36, rulesIndex.byIndex.get(36), { subIds: b36, role: 'primary', rulesIndex, lang }))
@@ -1764,7 +1805,12 @@ export function buildChallengeGuidePlan({
         targets.push(buildTargetEntry(ch13, rulesIndex.byIndex.get(13), { subIds: b13, role: 'primary', rulesIndex, lang }))
       }
       if (b27.length > 0 && ch27) {
-        targets.push(buildTargetEntry(ch27, rulesIndex.byIndex.get(27), { subIds: b27, role: 'synergy', rulesIndex, lang }))
+        targets.push(buildTargetEntry(ch27, rulesIndex.byIndex.get(27), {
+          subIds: b27,
+          role: hasCoreThreadPrimary ? 'synergy' : 'primary',
+          rulesIndex,
+          lang
+        }))
       }
 
       const threadSpecs = batch.map((b) => {
@@ -1822,17 +1868,15 @@ export function buildChallengeGuidePlan({
       if (ch18Thread && !ch18Thread.completed && sel18Thread.length > 0) {
         targets.push(buildTargetEntry(ch18Thread, rulesIndex.byIndex.get(18), { subIds: sel18Thread, role: 'synergy', rulesIndex, lang }))
       }
-      if (remainingShared.ch29 > 0) {
+      const had29InThread = remainingShared.ch29 > 0
+      if (had29InThread) {
         targets.push(buildTargetEntry(mergedByIndex.get(29), rulesIndex.byIndex.get(29), { role: 'synergy', rulesIndex, lang }))
-        remainingShared.ch29 = Math.max(0, remainingShared.ch29 - Math.floor(estMaps * 0.5))
+        remainingShared.ch29 = Math.max(0, remainingShared.ch29 - Math.floor(estMaps * rate29))
       }
       if (!mergedByIndex.get(31)?.completed) {
         targets.push(buildTargetEntry(mergedByIndex.get(31), rulesIndex.byIndex.get(31), { role: 'synergy', rulesIndex, lang }))
       }
-      if (waveInfluenceMod && !mergedByIndex.get(32)?.completed) {
-        const subId32 = waveInfluence === 'exarch' ? '32.2' : '32.1'
-        targets.push(buildTargetEntry(mergedByIndex.get(32), rulesIndex.byIndex.get(32), { subIds: [subId32], role: 'synergy', rulesIndex, lang }))
-      }
+      applyEldritchSynergy(waveInfluence, estMaps, targets)
 
       const objectives = []
       batch.forEach((b, idx) => {
@@ -1850,7 +1894,7 @@ export function buildChallengeGuidePlan({
         const packObj = buildAtlasObjectiveFromId('monster_pack_boost', 64, null, extra40_5Nodes)
         if (packObj) objectives.push(packObj)
       }
-      if (remainingShared.ch29 > 0) {
+      if (had29InThread) {
         const anomObj = buildAtlasObjectiveFromId('atlas_anomalies', 42)
         if (anomObj) objectives.push(anomObj)
       }
@@ -1870,8 +1914,12 @@ export function buildChallengeGuidePlan({
         difficulty: 3,
         titleCn: `8 丝线合刷波次 ${letter}：${namesCn}`,
         titleEn: `8-Thread Combo Wave ${letter}: ${namesEn}`,
-        subtitleCn: `单图 ${threadsPerMap} 根丝线，同步推进 #36/#9/#24/#40.4${b27.length ? '/#27' : ''}`,
-        subtitleEn: `${threadsPerMap} Threads/map advancing #36/#9/#24/#40.4${b27.length ? '/#27' : ''} together`,
+        subtitleCn: hasCoreThreadPrimary
+          ? `单图 ${threadsPerMap} 根丝线，同步推进 #36/#9/#24/#40.4${b27.length ? '/#27' : ''}`
+          : `单图 ${threadsPerMap} 根丝线，主攻 #27 交叉污染并顺带推进共享计数项`,
+        subtitleEn: hasCoreThreadPrimary
+          ? `${threadsPerMap} Threads/map advancing #36/#9/#24/#40.4${b27.length ? '/#27' : ''} together`
+          : `${threadsPerMap} Threads/map focusing on #27 Cross Contamination while progressing shared counters`,
         estimatedMaps: estMaps,
         targets,
         objectives,
@@ -2045,11 +2093,21 @@ export function buildChallengeGuidePlan({
       const mirObj = buildAtlasObjectiveFromId('mirage', 90, { '712': 8618 })
       if (mirObj) objectives.push(mirObj)
     }
+    const wave5Maps = Math.max(1, estMaps)
+    const wave5Inf = resolveActiveEldritch() || 'any'
+    const wave5InfMod = wave5Inf === 'exarch'
+      ? 'searing_exarch'
+      : (wave5Inf === 'eater' ? 'eater_of_worlds' : null)
     const expObj = buildAtlasObjectiveFromId('explicit_mod_effect', 70)
     if (expObj) objectives.push(expObj)
-    if (needEater || needExarch) {
-      const infObj = buildAtlasObjectiveFromId(primaryEldritchMod, 60)
+    if (wave5InfMod) {
+      const infObj = buildAtlasObjectiveFromId(wave5InfMod, 60)
       if (infObj) objectives.push(infObj)
+    }
+    applyEldritchSynergy(wave5Inf, wave5Maps, targets)
+    if (remainingShared.ch29 > 0) {
+      targets.push(buildTargetEntry(mergedByIndex.get(29), rulesIndex.byIndex.get(29), { role: 'synergy', rulesIndex, lang }))
+      remainingShared.ch29 = Math.max(0, remainingShared.ch29 - Math.floor(wave5Maps * rate29))
     }
     // 顺手补完剩余 #24 / #40.4
     const threadSpecs = []
@@ -2061,11 +2119,11 @@ export function buildChallengeGuidePlan({
       for (const m of cheapest3) threadSpecs.push({ kind: 'fixed', id: m, count: 8 })
       if (remainingShared.ch24 > 0) {
         targets.push(buildTargetEntry(mergedByIndex.get(24), rulesIndex.byIndex.get(24), { role: 'synergy', rulesIndex, lang }))
-        remainingShared.ch24 = Math.max(0, remainingShared.ch24 - estMaps * 24)
+        remainingShared.ch24 = Math.max(0, remainingShared.ch24 - wave5Maps * 24)
       }
       if (remainingShared.ch40_4 > 0) {
         targets.push(buildTargetEntry(mergedByIndex.get(40), rulesIndex.byIndex.get(40), { subIds: ['40.4'], role: 'synergy', rulesIndex, lang }))
-        remainingShared.ch40_4 = Math.max(0, remainingShared.ch40_4 - estMaps * 3)
+        remainingShared.ch40_4 = Math.max(0, remainingShared.ch40_4 - wave5Maps * 3)
       }
     }
 
@@ -2120,11 +2178,11 @@ export function buildChallengeGuidePlan({
         : (hasCh35InWave ? 'Originator Influenced 8-Mod Maps' : 'Mirage Encounters Wave'),
       subtitleCn: '瓦 8 词起源者图单图计 8 条外延词缀，同步收割沙海愿景',
       subtitleEn: '8-mod Originator maps grant +8 mods/map while clearing Mirage wishes',
-      estimatedMaps: Math.max(1, estMaps),
+      estimatedMaps: wave5Maps,
       targets,
       objectives,
       threadSpecs,
-      influence: (needEater || needExarch) ? primaryEldritch : 'any',
+      influence: wave5Inf,
       mapFilter: hasCh35InWave
         ? { minTier: 16, minAtlasDrops: 100, mapPool: 'originator' }
         : { minTier: 14, minAtlasDrops: 0, mapPool: 'red' },
@@ -2158,8 +2216,18 @@ export function buildChallengeGuidePlan({
       targets.push(buildTargetEntry(ch28, rulesIndex.byIndex.get(28), { subIds: sel28, role: 'primary', rulesIndex, lang }))
       estRuns += sel28.length
     }
+    const hasPrimaryBossTarget = Boolean(
+      (ch23 && !ch23.completed && sel23.length > 0) ||
+      sideArea13Ids.length > 0 ||
+      (ch28 && !ch28.completed && sel28.length > 0)
+    )
     if (has21_6 && ch21) {
-      targets.push(buildTargetEntry(ch21, rulesIndex.byIndex.get(21), { subIds: ['21.6'], role: 'synergy', rulesIndex, lang }))
+      targets.push(buildTargetEntry(ch21, rulesIndex.byIndex.get(21), {
+        subIds: ['21.6'],
+        role: hasPrimaryBossTarget ? 'synergy' : 'primary',
+        rulesIndex,
+        lang
+      }))
     }
 
     const hasUnique23InWave = Boolean(ch23 && !ch23.completed && sel23.length > 0)
@@ -2218,10 +2286,17 @@ export function buildChallengeGuidePlan({
     if (nightmare30Ids.length > 0 && ch30 && !ch30.completed) {
       targets.push(buildTargetEntry(ch30, rulesIndex.byIndex.get(30), { subIds: nightmare30Ids, role: 'synergy', rulesIndex, lang }))
     }
+    const wave7Maps = Math.max(1, estMaps)
     const has40_5InNightmare = remainingShared.ch40_5 > 0
     if (has40_5InNightmare) {
       targets.push(buildTargetEntry(mergedByIndex.get(40), rulesIndex.byIndex.get(40), { subIds: ['40.5'], role: 'synergy', rulesIndex, lang }))
-      remainingShared.ch40_5 = Math.max(0, remainingShared.ch40_5 - estMaps * 5)
+      remainingShared.ch40_5 = Math.max(0, remainingShared.ch40_5 - wave7Maps * 5)
+    }
+
+    const wave7Inf = has40_5InNightmare ? (resolveActiveEldritch() || primaryEldritch) : 'any'
+    const wave7InfMod = wave7Inf === 'exarch' ? 'searing_exarch' : 'eater_of_worlds'
+    if (has40_5InNightmare) {
+      applyEldritchSynergy(wave7Inf, wave7Maps, targets)
     }
 
     const extra40_5Nodes = has40_5InNightmare
@@ -2231,7 +2306,7 @@ export function buildChallengeGuidePlan({
       ? [
         buildAtlasObjectiveFromId('nightmare_boss_rush', 100, null, extra40_5Nodes),
         buildAtlasObjectiveFromId('explicit_mod_effect', 75),
-        buildAtlasObjectiveFromId(primaryEldritchMod, 65)
+        buildAtlasObjectiveFromId(wave7InfMod, 65)
       ].filter(Boolean)
       : []
 
@@ -2285,11 +2360,11 @@ export function buildChallengeGuidePlan({
       subtitleEn: has40_5InNightmare
         ? 'Favor Fortress/Citadel/Sanctuary with Unruly (13833) for #40.5'
         : 'No Atlas respec required; clear Fortress/Citadel/Sanctuary directly and collect Uber fragments',
-      estimatedMaps: Math.max(1, estMaps),
+      estimatedMaps: wave7Maps,
       targets,
       objectives: nightmareObjectives,
       threadSpecs: has40_5InNightmare ? [{ kind: 'cheapest', slots: 3, count: 1 }] : [],
-      influence: has40_5InNightmare ? primaryEldritch : 'any',
+      influence: wave7Inf,
       mapFilter: { minTier: 17, minAtlasDrops: has40_5InNightmare ? 100 : 0, mapPool: 'nightmare' },
       mapHintCn: needExtra2NightmareHint
         ? `${nmBaseHintCn} · 另 2 种梦魇图各补通 1 次拿满 #33 梦魇 5 点`
@@ -2321,6 +2396,14 @@ export function buildChallengeGuidePlan({
       targets.push(buildTargetEntry(mergedByIndex.get(40), rulesIndex.byIndex.get(40), { subIds: leftover40Ids, role: 'primary', rulesIndex, lang }))
     }
 
+    const wave8Inf = resolveActiveEldritch() || primaryEldritch
+    const wave8InfMod = wave8Inf === 'exarch' ? 'searing_exarch' : 'eater_of_worlds'
+    applyEldritchSynergy(wave8Inf, leftoverGrindMaps, targets)
+    if (remainingShared.ch29 > 0) {
+      targets.push(buildTargetEntry(mergedByIndex.get(29), rulesIndex.byIndex.get(29), { role: 'synergy', rulesIndex, lang }))
+      remainingShared.ch29 = Math.max(0, remainingShared.ch29 - Math.floor(leftoverGrindMaps * rate29))
+    }
+
     const cheapest3 = THREAD_MECHANICS
       .filter((m) => !excludedSet.has(m))
       .sort((a, b) => (readThreadPrice(itemPrices, a) ?? 9999) - (readThreadPrice(itemPrices, b) ?? 9999))
@@ -2333,7 +2416,7 @@ export function buildChallengeGuidePlan({
       buildAtlasObjectiveFromId('rare_stacking', 100, null, extra40_5Nodes),
       buildAtlasObjectiveFromId('monster_pack_boost', 75),
       buildAtlasObjectiveFromId('explicit_mod_effect', 65),
-      buildAtlasObjectiveFromId(primaryEldritchMod, 60)
+      buildAtlasObjectiveFromId(wave8InfMod, 60)
     ].filter(Boolean)
 
     pushWave({
@@ -2348,7 +2431,7 @@ export function buildChallengeGuidePlan({
       targets,
       objectives,
       threadSpecs: cheapest3.map((m) => ({ kind: 'fixed', id: m, count: 8 })),
-      influence: primaryEldritch,
+      influence: wave8Inf,
       mapFilter: { minTier: 16, minAtlasDrops: 100, mapPool: 't16' },
       mapHintCn: '插满 3 种最便宜 ×8 丝线 + 3 阶命运，单图同时推进 #24 (+24)、#40.4 (+3)、#40.5 与 #40.6',
       mapHintEn: 'Socket 3 cheapest x8 Threads + Tier 3 Fate: +24 #24, +3 #40.4, plus #40.5 & #40.6 per map'
@@ -2775,25 +2858,30 @@ export function buildChallengeGuidePlan({
     }
   }
 
-  // 辅助函数：收集当前仍未覆盖的通用刷图收尾项（#14/#18/#26/#29/#31）
+  // 辅助函数：收集当前仍未覆盖的通用刷图收尾项（#14/#18/#26/#29/#31），并对 #29 额外检查跨波次残余
   const collectUncoveredGeneralMapping = () => {
     const list = []
     for (const idx of [14, 18, 26, 29, 31]) {
       const ch = mergedByIndex.get(idx)
-      if (!ch || ch.completed || coveredIndices.has(idx)) continue
+      if (!ch || ch.completed) continue
+      const isResidual29 = idx === 29 && remainingShared.ch29 > 0
+      if (coveredIndices.has(idx) && !isResidual29) continue
       const rule = rulesIndex.byIndex.get(idx)
       const subIds = getSelectedSubIdsForCleanup(ch, rule)
-      list.push({ ch, rule, subIds })
+      list.push({ ch, rule, subIds, isResidual29 })
     }
     return list
   }
 
-  // 4.2 仅剩 #32.1（蓝王祭坛）或 #32.2（红王祭坛）未被任何丝线/无丝线波次覆盖时，各自生成独立古灵祭坛收尾波次（0 势力互斥）
+  // 4.2 #32.1（蓝王祭坛）或 #32.2（红王祭坛）在前置刷图波次扣减后仍有残余时，生成独立零丝线古灵祭坛收尾波次（0 势力互斥）
   const ch32 = mergedByIndex.get(32)
   if (ch32 && !ch32.completed) {
     const eldritchCleanupPlans = [
       {
-        needed: needEater && !coveredSubIds.has('32.1'),
+        needed: needEater && remainingShared.ch32_1 > 0,
+        remainingCount: remainingShared.ch32_1,
+        ratePerMap: rate32_1,
+        sharedKey: 'ch32_1',
         subId: '32.1',
         influence: 'eater',
         modId: 'eater_of_worlds',
@@ -2806,7 +2894,10 @@ export function buildChallengeGuidePlan({
         hintEn: 'Trigger Eldritch altars on first packs · Stack pack size for fast clear'
       },
       {
-        needed: needExarch && !coveredSubIds.has('32.2'),
+        needed: needExarch && remainingShared.ch32_2 > 0,
+        remainingCount: remainingShared.ch32_2,
+        ratePerMap: rate32_2,
+        sharedKey: 'ch32_2',
         subId: '32.2',
         influence: 'exarch',
         modId: 'searing_exarch',
@@ -2827,7 +2918,8 @@ export function buildChallengeGuidePlan({
       const targets = [
         buildTargetEntry(ch32, rulesIndex.byIndex.get(32), { subIds: [cfg.subId], role: 'primary', rulesIndex, lang })
       ]
-      let estMaps = estimateSubMaps(sub, rulesIndex.subById.get(cfg.subId))
+      let estMaps = Math.max(1, Math.ceil(cfg.remainingCount / cfg.ratePerMap))
+      remainingShared[cfg.sharedKey] = 0
       const objectives = [
         buildAtlasObjectiveFromId(cfg.modId, 100),
         buildAtlasObjectiveFromId('monster_pack_boost', 80),
@@ -2835,15 +2927,19 @@ export function buildChallengeGuidePlan({
         buildAtlasObjectiveFromId('map_sustain', 50)
       ].filter(Boolean)
 
-      // 顺手把未覆盖的常规命运/异象/图词缀收尾项（#14/#18/#26/#29/#31）并入同一波次减少总图数
+      // 顺手把未覆盖或仍有残余的常规命运/异象/图词缀收尾项（#14/#18/#26/#29/#31）并入同一波次减少总图数
       for (const extra of collectUncoveredGeneralMapping()) {
         const entry = buildTargetEntry(extra.ch, extra.rule, { subIds: extra.subIds, role: 'synergy', rulesIndex, lang })
         targets.push(entry)
         markCovered(entry)
-        estMaps = Math.max(estMaps, estimateChallengeMaps(extra.ch, extra.rule))
         if (extra.ch.index === 29) {
+          const maps29 = Math.max(1, Math.ceil(remainingShared.ch29 / rate29))
+          estMaps = Math.max(estMaps, maps29)
+          remainingShared.ch29 = Math.max(0, remainingShared.ch29 - Math.floor(estMaps * rate29))
           const anomObj = buildAtlasObjectiveFromId('atlas_anomalies', 65, null, ['64222'])
           if (anomObj) objectives.push(anomObj)
+        } else {
+          estMaps = Math.max(estMaps, estimateChallengeMaps(extra.ch, extra.rule))
         }
       }
 
@@ -2874,6 +2970,7 @@ export function buildChallengeGuidePlan({
     const targets = []
     let estMaps = 1
     const has29 = remainingGeneral.some((g) => g.ch.index === 29)
+    const hasResidual29 = remainingGeneral.some((g) => g.isResidual29 && coveredIndices.has(29))
     const has26 = remainingGeneral.some((g) => g.ch.index === 26)
     const has31 = remainingGeneral.some((g) => g.ch.index === 31)
     const hasFate = remainingGeneral.some((g) => [14, 18, 26].includes(g.ch.index))
@@ -2882,7 +2979,10 @@ export function buildChallengeGuidePlan({
       const entry = buildTargetEntry(item.ch, item.rule, { subIds: item.subIds, role: 'primary', rulesIndex, lang })
       targets.push(entry)
       markCovered(entry)
-      if (item.subIds && item.subIds.length > 0 && item.rule?.selectableMode === 'pick_k') {
+      if (item.ch.index === 29) {
+        estMaps = Math.max(estMaps, Math.max(1, Math.ceil(remainingShared.ch29 / rate29)))
+        remainingShared.ch29 = 0
+      } else if (item.subIds && item.subIds.length > 0 && item.rule?.selectableMode === 'pick_k') {
         estMaps = Math.max(estMaps, Math.ceil(item.subIds.length / (positiveFinite(item.rule?.ratePerMap) || 1)))
       } else {
         estMaps = Math.max(estMaps, estimateChallengeMaps(item.ch, item.rule))
@@ -2914,7 +3014,7 @@ export function buildChallengeGuidePlan({
     pushWave({
       id: 'wave_cleanup_general_mapping',
       stageType: 'mapping_cleanup',
-      difficulty: has26 || has31 ? 3 : 2,
+      difficulty: has26 || has31 || hasResidual29 ? 3 : 2,
       titleCn: `刷图收尾波次：${titlePartsCn.join(' + ') || '常规异界刷图'}`,
       titleEn: `Mapping Cleanup Wave: ${titlePartsEn.join(' + ') || 'General Atlas Mapping'}`,
       subtitleCn: '零丝线速刷收尾剩余命运、异象或高词缀刷图进度',

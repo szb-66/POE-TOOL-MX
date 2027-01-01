@@ -1574,3 +1574,282 @@ test('Item 675 回归：区分刷图 vs 特定地图/首领(#33/#37单刷无天�
     }
   }
 })
+
+test('波次主目标角色归属与 #32.1/#32.2/#29 跨波次残余收尾回归（截图复现 + 残余防吞 + 边界校验）', () => {
+  const makeBaseDoneExcept = (openIndices) => {
+    const openSet = new Set(openIndices)
+    const map = {}
+    for (const ch of CATALOG.challenges) {
+      if (openSet.has(ch.index)) continue
+      map[String(ch.index)] = { completed: true, current: ch.requiredCount, target: ch.requiredCount }
+    }
+    return map
+  }
+
+  // 1. 截图复现场景：#27(仅剩军团 27.6 + 背叛者 27.7) + #24(416/1000) + #40(40.4 26/150, 40.5 13/100) + #18(25/30) + #29(8/30) + #32(32.3已完成, 32.1 88/250差162)
+  const doneSubs27ExceptLegionBetrayal = {
+    '27.1': { completed: true, current: 1, target: 1 },
+    '27.2': { completed: true, current: 1, target: 1 },
+    '27.3': { completed: true, current: 1, target: 1 },
+    '27.4': { completed: true, current: 1, target: 1 },
+    '27.6': { completed: false, current: 0, target: 1 },
+    '27.7': { completed: false, current: 0, target: 1 }
+  }
+  const screenshotPlan = buildChallengeGuidePlan({
+    catalog: CATALOG,
+    rules: RULES,
+    progressState: {
+      synced: {
+        challenges: {
+          ...makeBaseDoneExcept([18, 24, 27, 29, 32, 40]),
+          '18': { completed: false, current: 9, target: 10 },
+          '24': { completed: false, current: 416, target: 1000 },
+          '27': { completed: false, current: 4, target: 6 },
+          '29': { completed: false, current: 8, target: 30 },
+          '32': { completed: false, current: 1, target: 2 },
+          '40': { completed: false, current: 2, target: 4 }
+        },
+        subItems: {
+          ...doneSubs27ExceptLegionBetrayal,
+          '18.1': { completed: true, current: 30, target: 30 },
+          '18.2': { completed: true, current: 30, target: 30 },
+          '18.3': { completed: true, current: 30, target: 30 },
+          '18.4': { completed: true, current: 30, target: 30 },
+          '18.5': { completed: true, current: 30, target: 30 },
+          '18.6': { completed: true, current: 30, target: 30 },
+          '18.7': { completed: true, current: 30, target: 30 },
+          '18.8': { completed: true, current: 30, target: 30 },
+          '18.9': { completed: true, current: 30, target: 30 },
+          '18.10': { completed: false, current: 25, target: 30 },
+          '32.1': { completed: false, current: 88, target: 250 },
+          '32.3': { completed: true, current: 200, target: 200 },
+          '40.3': { completed: true, current: 50, target: 50 },
+          '40.4': { completed: false, current: 26, target: 150 },
+          '40.5': { completed: false, current: 13, target: 100 },
+          '40.6': { completed: true, current: 100, target: 100 }
+        }
+      }
+    },
+    atlasGraph: ATLAS_GRAPH,
+    itemPrices: SAMPLE_THREAD_PRICES,
+    atlasBudget: 150,
+    lang: 'zh'
+  })
+
+  const waveThread27 = screenshotPlan.waves.find((w) => w.stageType === 'thread_combo')
+  assert.ok(waveThread27, '截图场景应生成 8 丝线合刷波次')
+  assert.equal(waveThread27.estimatedMaps, 2, '仅由 #27.6(0.7/图=2) 与 #27.7(1/图=1) 决定本波为 2 图')
+  const primaryInWave27 = waveThread27.targets.filter((t) => t.role !== 'synergy')
+  const synergyInWave27 = waveThread27.targets.filter((t) => t.role === 'synergy')
+  assert.deepEqual(
+    primaryInWave27.map((t) => t.challengeIndex),
+    [27],
+    '无 #36/#9/#13 时主目标必须且仅为 #27，绝不可全员 synergy 导致前端全部平铺展开'
+  )
+  assert.ok(
+    synergyInWave27.some((t) => t.challengeIndex === 32 && t.subItems.some((s) => s.id === '32.1')),
+    '#32.1 应落入底部顺带推进列表'
+  )
+  for (const idx of [24, 40, 18, 29]) {
+    assert.ok(synergyInWave27.some((t) => t.challengeIndex === idx), `#${idx} 应归入顺带推进列表`)
+  }
+
+  const waveEndgame = screenshotPlan.waves.find((w) => w.id === 'wave_endgame_thread_finish')
+  assert.ok(waveEndgame, '#24/#40 残余应生成 Wave 8 终局冲刺波次')
+  // #40.4 剩 124 - 2*3 = 118 -> ceil(118/3) = 40 图；Wave 8 挂蓝王 40*4 = 160 >= 154，覆盖完 #32.1
+  assert.equal(waveEndgame.estimatedMaps, 40)
+  assert.equal(waveEndgame.mapSetup.influenceId, 'eater')
+  assert.ok(
+    waveEndgame.targets.some((t) => t.challengeIndex === 32 && t.role === 'synergy' && t.subItems.some((s) => s.id === '32.1')),
+    'Wave 8 挂载蓝王且 #32.1 有残余时应将 #32.1 以 synergy 列入 targets'
+  )
+  assert.equal(
+    screenshotPlan.waves.some((w) => w.id === 'wave_cleanup_eater_32'),
+    false,
+    'Wave 8 40 图已完全覆盖剩余 154 座祭坛，不应多余生成 wave_cleanup_eater_32'
+  )
+  // #29 剩 22 - floor(2*0.5) - floor(40*0.5) = 1 -> 需收尾 2 图
+  const waveCleanup29InScreenshot = screenshotPlan.waves.find((w) => w.id === 'wave_cleanup_general_mapping')
+  assert.ok(waveCleanup29InScreenshot, '#29 经前置波次扣减后仍剩 1 个，应生成收尾波次')
+  assert.equal(waveCleanup29InScreenshot.estimatedMaps, 2)
+
+  // 2a. #24/#40/#29 已完成，仅剩 #27(2图) + #32.1(88/250 差 162)：Wave B 扣 8 座剩 154 -> Step 4.2 生成零丝线 wave_cleanup_eater_32 (ceil(154/4)=39 图)
+  const eaterResidualPlan = buildChallengeGuidePlan({
+    catalog: CATALOG,
+    rules: RULES,
+    progressState: {
+      synced: {
+        challenges: {
+          ...makeBaseDoneExcept([27, 32]),
+          '27': { completed: false, current: 4, target: 6 },
+          '32': { completed: false, current: 1, target: 2 }
+        },
+        subItems: {
+          ...doneSubs27ExceptLegionBetrayal,
+          '32.1': { completed: false, current: 88, target: 250 },
+          '32.3': { completed: true, current: 200, target: 200 }
+        }
+      }
+    },
+    atlasGraph: ATLAS_GRAPH,
+    itemPrices: SAMPLE_THREAD_PRICES,
+    atlasBudget: 150,
+    lang: 'zh'
+  })
+
+  const eaterThreadIdx = eaterResidualPlan.waves.findIndex((w) => w.stageType === 'thread_combo')
+  const eaterCleanupIdx = eaterResidualPlan.waves.findIndex((w) => w.id === 'wave_cleanup_eater_32')
+  assert.ok(eaterThreadIdx >= 0 && eaterCleanupIdx > eaterThreadIdx, '蓝王祭坛收尾波次必须排在 8 丝线波次之后')
+  assert.equal(eaterResidualPlan.waves[eaterThreadIdx].estimatedMaps, 2)
+  const eaterCleanup = eaterResidualPlan.waves[eaterCleanupIdx]
+  assert.equal(eaterCleanup.estimatedMaps, 39, '162 扣减前置 2 图(8 座)后剩 154 座，应准确估算 39 图')
+  assert.equal(eaterCleanup.mapSetup.threads.length, 0, '独立祭坛收尾波次应为零丝线低成本刷图')
+  assert.equal(eaterCleanup.mapSetup.influenceId, 'eater')
+  assert.equal(isConnectedToStart(ATLAS_GRAPH, eaterCleanup.atlasPlan.allocatedNodeIds), true)
+  assertNoInfluenceConflict(eaterCleanup.atlasPlan.allocatedNodeIds, 'wave_cleanup_eater_32')
+  assert.equal(
+    eaterResidualPlan.waves.some((w) => w.id === 'wave_cleanup_exarch_32'),
+    false,
+    '仅需 32.1 时不得误生成红王收尾波次'
+  )
+
+  // 2b. #24 仅剩少量(240 根) + #27(2 图) + #32.1(差 162)：Wave B 扣 48 丝线/8 祭坛 -> Wave 8 仅刷 8 图扣 32 祭坛(不因 #32 抬高昂贵丝线图数) -> Step 4.2 补剩余 122 祭坛 (31 图)
+  const eaterPartialEndgamePlan = buildChallengeGuidePlan({
+    catalog: CATALOG,
+    rules: RULES,
+    progressState: {
+      synced: {
+        challenges: {
+          ...makeBaseDoneExcept([24, 27, 32]),
+          '24': { completed: false, current: 760, target: 1000 },
+          '27': { completed: false, current: 4, target: 6 },
+          '32': { completed: false, current: 1, target: 2 }
+        },
+        subItems: {
+          ...doneSubs27ExceptLegionBetrayal,
+          '32.1': { completed: false, current: 88, target: 250 },
+          '32.3': { completed: true, current: 200, target: 200 }
+        }
+      }
+    },
+    atlasGraph: ATLAS_GRAPH,
+    itemPrices: SAMPLE_THREAD_PRICES,
+    atlasBudget: 150,
+    lang: 'zh'
+  })
+  const partialEndgameWave = eaterPartialEndgamePlan.waves.find((w) => w.id === 'wave_endgame_thread_finish')
+  const partialEaterCleanup = eaterPartialEndgamePlan.waves.find((w) => w.id === 'wave_cleanup_eater_32')
+  assert.equal(partialEndgameWave?.estimatedMaps, 8, 'Wave 8 仅按 #24 残余(192/24=8图)估算，不因 #32 抬高丝线图数')
+  assert.ok(partialEndgameWave.targets.some((t) => t.challengeIndex === 32 && t.role === 'synergy'))
+  assert.ok(partialEaterCleanup, 'Wave 8 刷完后 #32.1 仍剩 122 座祭坛，应生成零丝线蓝王收尾波次')
+  assert.equal(partialEaterCleanup.estimatedMaps, 31, '162 - 8 - 32 = 122 -> ceil(122/4) = 31 图')
+
+  // 3a. #32.2 红王祭坛残余收尾（32.3 已完成，32.2 100/250 差 150 + #27 2 图 -> 剩 142 座 -> 36 图）
+  const exarchResidualPlan = buildChallengeGuidePlan({
+    catalog: CATALOG,
+    rules: RULES,
+    progressState: {
+      synced: {
+        challenges: {
+          ...makeBaseDoneExcept([27, 32]),
+          '27': { completed: false, current: 4, target: 6 },
+          '32': { completed: false, current: 1, target: 2 }
+        },
+        subItems: {
+          ...doneSubs27ExceptLegionBetrayal,
+          '32.2': { completed: false, current: 100, target: 250 },
+          '32.3': { completed: true, current: 200, target: 200 }
+        }
+      }
+    },
+    atlasGraph: ATLAS_GRAPH,
+    itemPrices: SAMPLE_THREAD_PRICES,
+    atlasBudget: 150,
+    lang: 'zh'
+  })
+  const exarchCleanup = exarchResidualPlan.waves.find((w) => w.id === 'wave_cleanup_exarch_32')
+  assert.ok(exarchCleanup, '红王祭坛残余 142 座应生成 wave_cleanup_exarch_32')
+  assert.equal(exarchCleanup.estimatedMaps, 36, '150 - 2*4 = 142 -> ceil(142/4) = 36 图')
+  assert.equal(exarchCleanup.mapSetup.influenceId, 'exarch')
+  assert.equal(exarchResidualPlan.waves.some((w) => w.id === 'wave_cleanup_eater_32'), false)
+
+  // 3b. #29 毗邻异常残余收尾（#27 2 图 + #29 8/30 差 22 -> 波次 B 扣 1 剩 21 -> Step 4.3 估算 42 图且排在丝线波次后）
+  const ch29ResidualPlan = buildChallengeGuidePlan({
+    catalog: CATALOG,
+    rules: RULES,
+    progressState: {
+      synced: {
+        challenges: {
+          ...makeBaseDoneExcept([27, 29]),
+          '27': { completed: false, current: 4, target: 6 },
+          '29': { completed: false, current: 8, target: 30 }
+        },
+        subItems: { ...doneSubs27ExceptLegionBetrayal }
+      }
+    },
+    atlasGraph: ATLAS_GRAPH,
+    itemPrices: SAMPLE_THREAD_PRICES,
+    atlasBudget: 150,
+    lang: 'zh'
+  })
+  const ch29ThreadIdx = ch29ResidualPlan.waves.findIndex((w) => w.stageType === 'thread_combo')
+  const ch29CleanupIdx = ch29ResidualPlan.waves.findIndex((w) => w.id === 'wave_cleanup_general_mapping')
+  assert.ok(ch29ThreadIdx >= 0 && ch29CleanupIdx > ch29ThreadIdx, '#29 残余收尾波次应生成并排在 8 丝线波次之后')
+  assert.equal(ch29ResidualPlan.waves[ch29CleanupIdx].estimatedMaps, 42, '22 - floor(2*0.5) = 21 -> ceil(21/0.5) = 42 图')
+
+  // 3c. #32 已满 2/2（32.2 + 32.3 完成，即使 32.1 未满也不得误生收尾波次或写入 targets）
+  const ch32CompletedPlan = buildChallengeGuidePlan({
+    catalog: CATALOG,
+    rules: RULES,
+    progressState: {
+      synced: {
+        challenges: {
+          ...makeBaseDoneExcept([27]),
+          '27': { completed: false, current: 4, target: 6 },
+          '32': { completed: true, current: 2, target: 2 }
+        },
+        subItems: {
+          ...doneSubs27ExceptLegionBetrayal,
+          '32.1': { completed: false, current: 88, target: 250 },
+          '32.2': { completed: true, current: 250, target: 250 },
+          '32.3': { completed: true, current: 200, target: 200 }
+        }
+      }
+    },
+    atlasGraph: ATLAS_GRAPH,
+    itemPrices: SAMPLE_THREAD_PRICES,
+    atlasBudget: 150,
+    lang: 'zh'
+  })
+  assert.equal(ch32CompletedPlan.waves.some((w) => w.id === 'wave_cleanup_eater_32' || w.id === 'wave_cleanup_exarch_32'), false)
+  assert.equal(ch32CompletedPlan.waves.some((w) => w.targets.some((t) => t.challengeIndex === 32)), false)
+
+  // 3d. Wave 6 仅剩 #21.6 时主目标应为 primary（杜绝全员 synergy）
+  const only21_6Plan = buildChallengeGuidePlan({
+    catalog: CATALOG,
+    rules: RULES,
+    progressState: {
+      synced: {
+        challenges: {
+          ...makeBaseDoneExcept([21]),
+          '21': { completed: false, current: 4, target: 5 }
+        },
+        subItems: {
+          '21.1': { completed: true, current: 1, target: 1 },
+          '21.2': { completed: true, current: 1, target: 1 },
+          '21.3': { completed: true, current: 1, target: 1 },
+          '21.4': { completed: true, current: 1, target: 1 },
+          '21.6': { completed: false, current: 0, target: 1 }
+        }
+      }
+    },
+    atlasGraph: ATLAS_GRAPH,
+    itemPrices: SAMPLE_THREAD_PRICES,
+    atlasBudget: 150,
+    preferredMechanics: ['mirage'],
+    lang: 'zh'
+  })
+  for (const w of only21_6Plan.waves) {
+    assert.ok(w.targets.some((t) => t.role !== 'synergy'), `${w.id} 必须至少包含一个 primary 主目标`)
+  }
+})

@@ -21,9 +21,20 @@
       </div>
 
       <div class="wave-card__stats">
-        <span v-if="wave.estimatedMaps > 0" class="wave-card__maps">
-          {{ isEn ? `~${wave.estimatedMaps} maps` : `约 ${wave.estimatedMaps} 图` }}
-        </span>
+        <el-tooltip
+          v-if="wave.estimatedMaps > 0"
+          :disabled="synergyTargets.length === 0"
+          :content="mapsTooltipText"
+          placement="top"
+          :show-after="180"
+        >
+          <span
+            class="wave-card__maps"
+            :class="{ 'has-tooltip': synergyTargets.length > 0 }"
+          >
+            {{ isEn ? `~${wave.estimatedMaps} maps` : `约 ${wave.estimatedMaps} 图` }}
+          </span>
+        </el-tooltip>
         <span v-if="waveCostText" class="wave-card__cost">
           {{ waveCostText }}
         </span>
@@ -596,6 +607,12 @@ const synergyTargets = computed(() => {
   return primary.length > 0 ? all.filter((t) => t.role === 'synergy') : []
 })
 
+const mapsTooltipText = computed(() => (
+  isEn.value
+    ? 'Estimated from this wave’s primary targets; “Also progresses” items advance alongside and finish in later waves'
+    : '按本波主攻目标估算图数；下方顺带推进项仅同步累计进度，剩余次数由后续波次收尾'
+))
+
 const atlasOverlap = computed(() => props.wave.atlasOverlap || null)
 const overlapMavenGroups = computed(() => atlasOverlap.value?.mavenGroupIds || [])
 const overlapSummaryText = computed(() => String(atlasOverlap.value?.summaryText || '').trim())
@@ -745,6 +762,10 @@ const activeMechanicSummary = computed(() => {
 .wave-card__maps {
   font-weight: 600;
   color: var(--text-primary);
+
+  &.has-tooltip {
+    cursor: default;
+  }
 }
 
 .wave-card__cost {
