@@ -1803,7 +1803,12 @@ def preflight_specialized_action():
         return True
     if GetClipboardSequenceNumber is None:
         return fail_item_runtime("无法验证目标精华位置", "CLIPBOARD_UNAVAILABLE")
-    if not move_mouse(int(action_position["x"]), int(action_position["y"])):
+    ax, ay = int(action_position["x"]), int(action_position["y"])
+    if not _retry_move_mouse(ax, ay, retry_label="目标精华位置"):
+        if not is_running or fatal_error_reason:
+            return False
+        if _is_sustained_user_mouse_move(ax, ay):
+            return fail_item_runtime("检测到制作过程中鼠标持续移动，已安全停止（如需继续请勿移动鼠标）", "USER_MOUSE_MOVED")
         return fail_item_runtime("无法移动到目标精华位置", "ESSENCE_POSITION_FAILED")
     started_running = bool(is_running)
     before_seq = GetClipboardSequenceNumber()
@@ -1910,47 +1915,71 @@ def craft_specialized(initial_result=None):
         if retry_click:
             globals()["_recovery_click_min_hold_seconds"] = 0.036
         try:
+            ax, ay = int(action_position["x"]), int(action_position["y"])
+            ix, iy = int(item_position["x"]), int(item_position["y"])
             if is_essence:
                 ensure_essence = globals().get("ensure_specialized_essence_available")
                 if callable(ensure_essence) and not ensure_essence():
                     return False
-                moved_action = (
-                    _move_mouse_compat(int(action_position["x"]), int(action_position["y"]), force_hover=True)
-                    if retry_click
-                    else move_mouse(int(action_position["x"]), int(action_position["y"]))
+                moved_action = _retry_move_mouse(
+                    int(action_position["x"]), int(action_position["y"]), force_hover_first=retry_click, retry_label="目标精华位置"
                 )
-                if not moved_action or not click_mouse("right"):
+                if not moved_action:
+                    if not is_running or fatal_error_reason:
+                        return False
+                    if _is_sustained_user_mouse_move(ax, ay):
+                        return fail_item_runtime("检测到制作过程中鼠标持续移动，已安全停止（如需继续请勿移动鼠标）", "USER_MOUSE_MOVED")
+                    return fail_item_runtime("无法取得目标精华", "SPECIALIZED_ACTION_FAILED")
+                if not click_mouse("right"):
+                    if not is_running or fatal_error_reason:
+                        return False
                     return fail_item_runtime("无法取得目标精华", "SPECIALIZED_ACTION_FAILED")
                 globals()["last_applied_currency_pos"] = {
-                    "x": int(action_position["x"]),
-                    "y": int(action_position["y"]),
+                    "x": ax,
+                    "y": ay,
                     "currency": "essence",
                 }
-                moved_item = (
-                    _move_mouse_compat(int(item_position["x"]), int(item_position["y"]), force_hover=True)
-                    if retry_click
-                    else move_mouse(int(item_position["x"]), int(item_position["y"]))
+                # 右键取得精华已成功（精华已在光标上），移往目标物品失败时仅重试 move_mouse，绝不重复右键精华以免取消挂载
+                moved_item = _retry_move_mouse(
+                    int(item_position["x"]), int(item_position["y"]), force_hover_first=retry_click, retry_label="目标物品位置"
                 )
-                if not moved_item or not click_mouse("left"):
+                if not moved_item:
+                    globals()["_cursor_currency_uncertain"] = True
+                    if not is_running or fatal_error_reason:
+                        return False
+                    if _is_sustained_user_mouse_move(ix, iy):
+                        return fail_item_runtime("检测到制作过程中鼠标持续移动，已安全停止（如需继续请勿移动鼠标）", "USER_MOUSE_MOVED")
                     return fail_item_runtime("无法将精华用于目标物品", "SPECIALIZED_ACTION_FAILED")
+                if not click_mouse("left"):
+                    globals()["_cursor_currency_uncertain"] = True
+                    if not is_running or fatal_error_reason:
+                        return False
+                    return fail_item_runtime("无法将精华用于目标物品", "SPECIALIZED_ACTION_FAILED")
+                globals()["_cursor_currency_uncertain"] = False
                 record_essence = globals().get("record_specialized_essence_usage")
                 if callable(record_essence):
                     record_essence()
             else:
                 globals()["last_applied_currency_pos"] = None
-                moved_action = (
-                    _move_mouse_compat(int(action_position["x"]), int(action_position["y"]), force_hover=True)
-                    if retry_click
-                    else move_mouse(int(action_position["x"]), int(action_position["y"]))
+                moved_action = _retry_move_mouse(
+                    int(action_position["x"]), int(action_position["y"]), force_hover_first=retry_click, retry_label="花园工艺按钮"
                 )
-                if not moved_action or not click_mouse("left"):
+                if not moved_action:
+                    if not is_running or fatal_error_reason:
+                        return False
+                    if _is_sustained_user_mouse_move(ax, ay):
+                        return fail_item_runtime("检测到制作过程中鼠标持续移动，已安全停止（如需继续请勿移动鼠标）", "USER_MOUSE_MOVED")
                     return fail_item_runtime("无法点击花园工艺按钮", "SPECIALIZED_ACTION_FAILED")
-                moved_item = (
-                    _move_mouse_compat(int(item_position["x"]), int(item_position["y"]), force_hover=True)
-                    if retry_click
-                    else move_mouse(int(item_position["x"]), int(item_position["y"]))
-                )
+                if not click_mouse("left"):
+                    if not is_running or fatal_error_reason:
+                        return False
+                    return fail_item_runtime("无法点击花园工艺按钮", "SPECIALIZED_ACTION_FAILED")
+                moved_item = _retry_move_mouse(int(item_position["x"]), int(item_position["y"]), force_hover_first=retry_click, retry_label="花园工艺物品")
                 if not moved_item:
+                    if not is_running or fatal_error_reason:
+                        return False
+                    if _is_sustained_user_mouse_move(ix, iy):
+                        return fail_item_runtime("检测到制作过程中鼠标持续移动，已安全停止（如需继续请勿移动鼠标）", "USER_MOUSE_MOVED")
                     return fail_item_runtime("无法移动到花园工艺物品", "ITEM_POSITION_FAILED")
         finally:
             if retry_click:
@@ -1962,6 +1991,8 @@ def craft_specialized(initial_result=None):
         prev_identical_reads = int(globals().get("_consecutive_identical_item_reads", 0))
         read_result = read_current_item(verify_freshness=True)
         if not isinstance(read_result, dict) or read_result.get("error"):
+            if not is_running or fatal_error_reason:
+                return False
             reason = read_result.get("error") if isinstance(read_result, dict) else "无效解析结果"
             error_code = read_result.get("errorCode") if isinstance(read_result, dict) else None
             return fail_item_runtime(f"{label}后无法读取物品：{reason}", error_code or "ITEM_READ_FAILED")
@@ -1984,6 +2015,8 @@ def craft_specialized(initial_result=None):
                 except TypeError:
                     rechecked = read_current_item(verify_freshness=False)
                 if not isinstance(rechecked, dict) or rechecked.get("error"):
+                    if not is_running or fatal_error_reason:
+                        return False
                     reason = rechecked.get("error") if isinstance(rechecked, dict) else "无效解析结果"
                     error_code = rechecked.get("errorCode") if isinstance(rechecked, dict) else None
                     return fail_item_runtime(f"{label}后无法读取物品：{reason}", error_code or "ITEM_READ_FAILED")
@@ -3244,6 +3277,7 @@ def apply_currency(currency_type):
         # 1. 移动到通货位置并右键点击 (Pick)；仅失败时短退避重试，正常首中零额外开销
         picked = False
         for attempt in range(max_attempts):
+            globals()["_last_move_drift_after_set_ok"] = False
             if right_click_currency(currency_type):
                 picked = True
                 break
@@ -3264,6 +3298,18 @@ def apply_currency(currency_type):
                 if not globals().get("is_running") or globals().get("fatal_error_reason"):
                     break
         if not picked:
+            cur_pos_fail = (globals().get("currency_positions") or {}).get(currency_type)
+            user_moved_pick = bool(
+                globals().get("is_running")
+                and not globals().get("fatal_error_reason")
+                and not globals().get("last_currency_error")
+                and isinstance(cur_pos_fail, dict)
+                and _is_sustained_user_mouse_move(cur_pos_fail.get("x", 0), cur_pos_fail.get("y", 0))
+            )
+            if user_moved_pick:
+                emit_crafting_operation("input", currency_type, "failed", "USER_MOUSE_MOVED", f"检测到制作过程中鼠标持续移动，未能移动到{currency_name}位置")
+                fail_item_runtime("检测到制作过程中鼠标持续移动，已安全停止（如需继续请勿移动鼠标）", "USER_MOUSE_MOVED")
+                return False
             if not globals().get("last_currency_error"):
                 emit_crafting_operation("input", currency_type, "failed", "CURRENCY_PICK_FAILED", f"未能取得{currency_name}")
             return False
@@ -3280,6 +3326,7 @@ def apply_currency(currency_type):
         target_y = int(item_position['y'])
         moved_to_target = False
         for attempt in range(max_attempts):
+            globals()["_last_move_drift_after_set_ok"] = False
             if attempt == 0:
                 moved_to_target = bool(move_mouse(target_x, target_y))
             else:
@@ -3299,6 +3346,15 @@ def apply_currency(currency_type):
                     break
         if not moved_to_target:
             globals()["_cursor_currency_uncertain"] = True
+            user_moved_target = bool(
+                globals().get("is_running")
+                and not globals().get("fatal_error_reason")
+                and _is_sustained_user_mouse_move(target_x, target_y)
+            )
+            if user_moved_target:
+                emit_crafting_operation("input", currency_type, "failed", "USER_MOUSE_MOVED", "检测到制作过程中鼠标持续移动，未能移动到目标物品")
+                fail_item_runtime("检测到制作过程中鼠标持续移动，已安全停止（如需继续请勿移动鼠标）", "USER_MOUSE_MOVED")
+                return False
             emit_crafting_operation("input", currency_type, "failed", "ITEM_MOVE_FAILED", "未能移动到目标物品")
             return False
 
@@ -3838,6 +3894,29 @@ def _move_mouse_compat(x, y, force_hover=False):
     return bool(move_fn(x, y))
 
 
+def _retry_move_mouse(x, y, force_hover_first=False, max_attempts=None, retry_backoff=None, retry_label=""):
+    """仅在首次移鼠失败且仍在运行时做有限短退避重试；正常首中零额外等待与开销。"""
+    tx, ty = int(x), int(y)
+    attempts = max(1, int(max_attempts if max_attempts is not None else (globals().get("CRAFT_APPLY_MOVE_MAX_ATTEMPTS", 3) or 1)))
+    backoff = max(0.0, float(retry_backoff if retry_backoff is not None else (globals().get("ACTION_RETRY_BACKOFF_SECONDS", 0.12) or 0.0)))
+    _time_mod = globals().get("time")
+    for attempt in range(attempts):
+        globals()["_last_move_drift_after_set_ok"] = False
+        use_force = bool(force_hover_first) if attempt == 0 else True
+        if _move_mouse_compat(tx, ty, force_hover=use_force):
+            return True
+        if not globals().get("is_running") or globals().get("fatal_error_reason"):
+            return False
+        if attempt + 1 < attempts:
+            if retry_label:
+                print(f"[重试] 未能移动到{retry_label} ({attempt + 1}/{attempts})，短退避后重试")
+            if _time_mod is not None and backoff > 0:
+                _time_mod.sleep(backoff * (attempt + 1))
+            if not globals().get("is_running") or globals().get("fatal_error_reason"):
+                return False
+    return False
+
+
 def _probe_and_clear_stuck_currency_cursor(currency_pos):
     """通货格探活安全脱困：仅在通货格严格无剪贴板序列号响应（sequence-unchanged）时，在通货格原位右键取消粘滞光标。
 
@@ -3996,6 +4075,21 @@ def read_current_item(attempts=4, allow_unchanged_text=False, verify_freshness=N
                         last_copy_failure_reason = "clipboard-locked"
                     if not is_running:
                         return {"error": "循环已停止"}
+                elif (
+                    last_copy_failure_reason == "sequence-unchanged"
+                    and has_valid_target
+                    and globals().get("crafting_kind") == "harvest"
+                ):
+                    # 花园工艺不使用通货（last_applied_currency_pos=None），连续 2 次无响应时借工艺按钮坐标做一次
+                    # 无点击跨格移出，配合紧随其后的 force_hover=True 回位强制触发 MouseLeave->MouseEnter。
+                    action_pos = globals().get("action_position")
+                    if isinstance(action_pos, dict):
+                        ax = int(action_pos.get("x", 0))
+                        ay = int(action_pos.get("y", 0))
+                        if (ax != 0 or ay != 0) and (abs(ax - target_x) > 40 or abs(ay - target_y) > 40):
+                            _move_mouse_compat(ax, ay, force_hover=False)
+                            if not is_running:
+                                return {"error": "循环已停止"}
             if has_valid_target:
                 globals()["_last_move_drift_after_set_ok"] = False
                 moved = _move_mouse_compat(target_x, target_y, force_hover=True)
@@ -4140,11 +4234,18 @@ def prepare_item_for_crafting(identify_unidentified=True):
     global last_applied_currency_pos, _cursor_currency_uncertain
     last_applied_currency_pos = None
     _cursor_currency_uncertain = False
-    if not move_mouse(item_position['x'], item_position['y']):
+    ix, iy = int(item_position['x']), int(item_position['y'])
+    if not _retry_move_mouse(ix, iy, retry_label="待制作物品位置"):
+        if not is_running or fatal_error_reason:
+            return None
+        if _is_sustained_user_mouse_move(ix, iy):
+            return fail_item_preparation("检测到制作过程中鼠标持续移动，已安全停止（如需继续请勿移动鼠标）", "USER_MOUSE_MOVED")
         return fail_item_preparation("无法移动到待制作物品位置", "ITEM_POSITION_FAILED")
     # 剪贴板可能残留用户手动复制的同一物品文本；最多读取三次且不使用通货。
     result = read_current_item(allow_unchanged_text=True)
     if result.get("error"):
+        if not is_running or fatal_error_reason:
+            return None
         return fail_item_preparation(
             f"无法读取待制作物品：{result.get('error')}",
             result.get("errorCode") or "ITEM_READ_FAILED"

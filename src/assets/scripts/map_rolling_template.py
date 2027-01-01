@@ -1885,14 +1885,17 @@ def read_current_rolling_target(x, y, attempts=4, allow_unchanged_text=False, em
     saw_unchanged = False
     last_dispatched = False
     last_copy_failed = False
+    last_target_mismatch = False
     saw_copy_failure = False
+    saw_target_mismatch = False
     cursor_cleared_once = False
+    mismatch_excursion_done = False
     saw_clipboard_locked = False
     last_copy_failure_reason = ""
     for attempt in range(attempts):
         if not is_running:
             break
-        retry_force_hover = attempt > 0 and last_copy_failed
+        retry_force_hover = attempt > 0 and (last_copy_failed or last_target_mismatch)
         retry_timeout = None
         if retry_force_hover and not empty_on_copy_failure:
             if attempt == 1:
@@ -1909,12 +1912,13 @@ def read_current_rolling_target(x, y, attempts=4, allow_unchanged_text=False, em
                 _time_mod.sleep(retry_backoff)
                 if not is_running:
                     break
-            if last_copy_failure_reason in ("", "sequence-unchanged"):
+            if last_target_mismatch or last_copy_failure_reason in ("", "sequence-unchanged"):
                 release_fn = globals().get("release_all_keys")
                 if callable(release_fn):
                     release_fn()
             if (
                 attempt >= 2
+                and last_copy_failed
                 and currencies_to_verify
                 and not copied_any
                 and not cursor_cleared_once
@@ -1927,6 +1931,24 @@ def read_current_rolling_target(x, y, attempts=4, allow_unchanged_text=False, em
                         clear_fn(x, y, excursion_currencies=currencies_to_verify)
                     except TypeError:
                         clear_fn(x, y)
+                    if not is_running:
+                        break
+            elif (
+                attempt >= 2
+                and last_target_mismatch
+                and not mismatch_excursion_done
+            ):
+                # 连续读到错类（如通货格悬停 tooltip 残留）时，无点击移出至远处通货格再配合紧随其后的
+                # force_hover=True 回位强制触发 MouseLeave->MouseEnter，绝不右键点击。
+                mismatch_excursion_done = True
+                excursion_resolver = globals().get("_resolve_hover_excursion_pos")
+                excursion_pos = (
+                    excursion_resolver(x, y, currencies_to_verify=currencies_to_verify)
+                    if callable(excursion_resolver)
+                    else None
+                )
+                if excursion_pos is not None:
+                    move_mouse(excursion_pos[0], excursion_pos[1])
                     if not is_running:
                         break
         # 同文本重发仅用于解析分发后的补发；复制未取得新文本时不得接受旧 tooltip。
@@ -1967,9 +1989,14 @@ def read_current_rolling_target(x, y, attempts=4, allow_unchanged_text=False, em
         if request_id == "unchanged":
             last_dispatched = False
             last_copy_failed = False
-            saw_unchanged = True
-            last_error = "剪贴板文本未变化"
-            last_error_code = ""
+            if last_target_mismatch and not empty_on_copy_failure:
+                last_error = f"解析类别不是当前目标 {rolling_target_label()}"
+                last_error_code = ""
+            else:
+                last_target_mismatch = False
+                saw_unchanged = True
+                last_error = "剪贴板文本未变化"
+                last_error_code = ""
         elif request_id:
             copied_any = True
             last_dispatched = True
@@ -1979,10 +2006,11 @@ def read_current_rolling_target(x, y, attempts=4, allow_unchanged_text=False, em
                 result = {"error": "无效解析结果"}
             last_error_code = str(result.get("errorCode") or "")
             if result.get("error") and last_error_code.startswith("LOCALIZATION_"):
+                last_target_mismatch = False
                 last_error = f"当前{rolling_target_label()}汉化解析失败：{result.get('error')}"
                 break
             if not result.get("error") and item_matches_rolling_target(result):
-                if saw_copy_failure and currencies_to_verify:
+                if (saw_copy_failure or saw_target_mismatch) and currencies_to_verify:
                     bump = globals().get("record_stale_copy_recheck_update")
                     if callable(bump):
                         try:
@@ -1998,10 +2026,17 @@ def read_current_rolling_target(x, y, attempts=4, allow_unchanged_text=False, em
                 if operation_logger:
                     operation_logger("confirmation", "read-current-item", "confirmed", summary="当前目标为传奇物品")
                 return result
+            if not result.get("error") and not empty_on_copy_failure:
+                last_target_mismatch = True
+                saw_target_mismatch = True
+                last_dispatched = False
+            else:
+                last_target_mismatch = False
             last_error = result.get("error") or f"解析类别不是当前目标 {rolling_target_label()}"
         else:
             last_dispatched = False
             last_copy_failed = True
+            last_target_mismatch = False
             saw_copy_failure = True
             fail_info = globals().get("_last_clipboard_failure_info")
             current_fail_reason = str(fail_info.get("reason") or "") if isinstance(fail_info, dict) else ""
@@ -2029,6 +2064,21 @@ def read_current_rolling_target(x, y, attempts=4, allow_unchanged_text=False, em
         if operation_logger:
             operation_logger("confirmation", "read-current-item", "failed", "ROLLING_TARGET_EMPTY", "当前格没有可读取目标")
         return {"empty": True}
+    if (
+        not empty_on_copy_failure
+        and copied_any
+        and last_copy_failed
+        and last_copy_failure_reason == "move-failed"
+        and is_running
+        and not fatal_error_reason
+        and not last_error_code
+    ):
+        if _is_sustained_user_mouse_move(x, y):
+            last_error_code = "USER_MOUSE_MOVED"
+            last_error = "检测到洗图过程中鼠标持续移动，已安全停止（如需继续请勿移动鼠标）"
+        else:
+            last_error_code = "ITEM_MOVE_FAILED"
+            last_error = "重新读取当前目标时未能移动到当前目标格（请勿在洗图时移动鼠标，或检查窗口权限）"
     if not empty_on_copy_failure and not copied_any and is_running and not fatal_error_reason and not last_error_code:
         if last_copy_failure_reason == "move-failed":
             if _is_sustained_user_mouse_move(x, y):

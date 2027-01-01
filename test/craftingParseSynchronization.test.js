@@ -5585,3 +5585,398 @@ print(json.dumps({
   assert.equal(result.p2Ok, true)
   assert.equal(result.p2Sleeps[0], 0.022, `检测到残留 Ctrl 后应先等待 22ms 跨帧结算，实际 ${JSON.stringify(result.p2Sleeps)}`)
 })
+
+test('专精制作（花园工艺/精华）与启动移鼠加固：瞬态重试、USER_MOUSE_MOVED 分流、失焦不覆写与花园工艺跨格悬停刷新（快路径零额外等待）', () => {
+  const result = runPython(`
+import json
+import crafting_template as mod
+
+orig = {k: getattr(mod, k, None) for k in (
+    "is_running", "fatal_error_reason", "crafting_kind", "crafting_options",
+    "action_position", "item_position", "use_windows_api", "is_shift_held",
+    "CRAFT_APPLY_MOVE_MAX_ATTEMPTS", "ACTION_RETRY_BACKOFF_SECONDS",
+    "_last_move_drift_after_set_ok", "_cursor_currency_uncertain",
+    "last_applied_currency_pos", "last_currency_error", "currency_positions",
+    "verified_currency_types",
+    "move_mouse", "click_mouse", "wait_after_currency_apply", "read_current_item",
+    "read_clipboard_to_file", "wait_for_parse_result",
+    "fail_item_runtime", "fail_item_preparation", "release_all_keys",
+    "get_win32_api", "get_cursor_pos_windows_api", "set_cursor_pos_windows_api",
+    "nudge_mouse_hover", "require_game_foreground", "emit_crafting_operation",
+    "preflight_specialized_action", "ensure_specialized_essence_available",
+    "record_specialized_essence_usage", "right_click_currency",
+    "record_currency_usage", "ensure_currency_available",
+)}
+orig_sleep = mod.time.sleep
+
+def reset_craft(kind="harvest"):
+    mod.is_running = True
+    mod.fatal_error_reason = None
+    mod.crafting_kind = kind
+    mod.crafting_options = {"checkInitialItem": False, "affix": {"enabled": True}, "eldritch": {"enabled": False}}
+    mod.action_position = {"x": 300, "y": 400}
+    mod.item_position = {"x": 100, "y": 200}
+    mod.use_windows_api = True
+    mod.is_shift_held = False
+    mod.CRAFT_APPLY_MOVE_MAX_ATTEMPTS = 3
+    mod.ACTION_RETRY_BACKOFF_SECONDS = 0.12
+    mod._last_move_drift_after_set_ok = False
+    mod._cursor_currency_uncertain = False
+    mod.last_applied_currency_pos = None
+    mod.last_currency_error = None
+    mod.currency_positions = {"chaos": {"x": 350, "y": 450}}
+    mod.verified_currency_types = {"chaos"}
+    mod.require_game_foreground = lambda: True
+    mod.release_all_keys = lambda: None
+    mod.emit_crafting_operation = lambda *_a, **_kw: None
+    mod.preflight_specialized_action = lambda: True
+    mod.ensure_specialized_essence_available = lambda: True
+    mod.record_specialized_essence_usage = lambda: None
+    mod.wait_after_currency_apply = lambda: None
+    mod.get_win32_api = lambda: type("Api", (), {"user32": type("U", (), {"GetAsyncKeyState": staticmethod(lambda _vk: 0)})()})()
+
+try:
+    # 1. 花园工艺按钮首次移鼠瞬态失败 -> 短退避 + force_hover=True 重试成功，仅点击 1 次并命中
+    reset_craft("harvest")
+    sleeps_1 = []
+    moves_1 = []
+    clicks_1 = []
+    action_calls = {"n": 0}
+    mod.time.sleep = lambda s: sleeps_1.append(round(float(s), 4))
+    def fake_move_1(x, y, force_hover=False):
+        moves_1.append((int(x), int(y), bool(force_hover)))
+        if (int(x), int(y)) == (300, 400):
+            action_calls["n"] += 1
+            return action_calls["n"] >= 2
+        return True
+    mod.move_mouse = fake_move_1
+    mod.click_mouse = lambda btn: (clicks_1.append(btn), True)[1]
+    mod.read_current_item = lambda **_kw: {"rarity": "稀有", "affixMatch": True, "matchedGroupName": "瞬态重试命中"}
+    ok_transient = mod.craft_specialized({"rarity": "稀有", "affixMatch": False})
+
+    # 2. 花园工艺按钮移鼠持续被用户拉偏 -> 归类 USER_MOUSE_MOVED，绝不误报 SPECIALIZED_ACTION_FAILED
+    reset_craft("harvest")
+    failures_2 = []
+    cursor_2 = [100, 200]
+    mod.time.sleep = lambda _s: None
+    mod.get_cursor_pos_windows_api = lambda: tuple(cursor_2)
+    def fake_set_2(x, y):
+        cursor_2[0], cursor_2[1] = int(x), int(y)
+        return True
+    mod.set_cursor_pos_windows_api = fake_set_2
+    def fake_move_drift_2(x, y, force_hover=False):
+        mod._last_move_drift_after_set_ok = True
+        return False
+    mod.move_mouse = fake_move_drift_2
+    mod.click_mouse = lambda _btn: True
+    mod.fail_item_runtime = lambda reason, code="ITEM_READ_FAILED": (setattr(mod, "is_running", False), failures_2.append({"reason": reason, "code": code}), False)[2]
+    ok_user_moved = mod.craft_specialized({"rarity": "稀有", "affixMatch": False})
+
+    # 3. 花园工艺按钮 SetCursorPos 被权限拦截（无 drift 标志）-> 仍精准保留 SPECIALIZED_ACTION_FAILED
+    reset_craft("harvest")
+    failures_3 = []
+    mod.time.sleep = lambda _s: None
+    mod.move_mouse = lambda x, y, force_hover=False: False
+    mod.click_mouse = lambda _btn: True
+    mod.fail_item_runtime = lambda reason, code="ITEM_READ_FAILED": (setattr(mod, "is_running", False), failures_3.append({"reason": reason, "code": code}), False)[2]
+    ok_perm_blocked = mod.craft_specialized({"rarity": "稀有", "affixMatch": False})
+
+    # 4. 花园工艺点击按钮期间游戏失焦（require_game_foreground 已停机）-> 绝不二次调用 fail_item_runtime 覆写事件
+    reset_craft("harvest")
+    failures_4 = []
+    mod.time.sleep = lambda _s: None
+    def fake_move_lost_focus_4(x, y, force_hover=False):
+        mod.is_running = False
+        mod.fatal_error_reason = "游戏窗口运行中失去前台，制作已安全停止"
+        return False
+    mod.move_mouse = fake_move_lost_focus_4
+    mod.fail_item_runtime = lambda reason, code="ITEM_READ_FAILED": (failures_4.append({"reason": reason, "code": code}), False)[1]
+    ok_lost_focus = mod.craft_specialized({"rarity": "稀有", "affixMatch": False})
+
+    # 5. 精华分支：右键取精华成功后移往物品格首跳失败 -> 仅重试 move_mouse，绝不重复右键精华
+    reset_craft("essence")
+    clicks_5 = []
+    item_moves_5 = {"n": 0}
+    mod.time.sleep = lambda _s: None
+    def fake_move_5(x, y, force_hover=False):
+        if (int(x), int(y)) == (100, 200):
+            item_moves_5["n"] += 1
+            return item_moves_5["n"] >= 2
+        return True
+    mod.move_mouse = fake_move_5
+    mod.click_mouse = lambda btn: (clicks_5.append(btn), True)[1]
+    mod.read_current_item = lambda **_kw: {"rarity": "稀有", "affixMatch": True, "matchedGroupName": "精华重试命中"}
+    ok_essence_retry = mod.craft_specialized({"rarity": "稀有", "affixMatch": False})
+
+    # 6. 启动 prepare_item_for_crafting：持续用户挪鼠 -> 归类 USER_MOUSE_MOVED
+    reset_craft("harvest")
+    prep_failures_6 = []
+    cursor_6 = [50, 50]
+    mod.time.sleep = lambda _s: None
+    mod.get_cursor_pos_windows_api = lambda: tuple(cursor_6)
+    mod.set_cursor_pos_windows_api = lambda x, y: (cursor_6.__setitem__(0, int(x)), cursor_6.__setitem__(1, int(y)), True)[2]
+    def fake_move_drift_6(x, y, force_hover=False):
+        mod._last_move_drift_after_set_ok = True
+        return False
+    mod.move_mouse = fake_move_drift_6
+    mod.fail_item_preparation = lambda reason, code="ITEM_PREPARATION_FAILED": (setattr(mod, "is_running", False), prep_failures_6.append({"reason": reason, "code": code}), None)[2]
+    prep_res_6 = mod.prepare_item_for_crafting()
+
+    # 7. 花园工艺后 read_current_item 连续 2 次 sequence-unchanged -> 第 3 轮无点击借 action_position 跨格离槽刷新悬停恢复读回
+    reset_craft("harvest")
+    mod.read_current_item = orig["read_current_item"]
+    mod.time.sleep = lambda _s: None
+    cursor_7 = [100, 200]
+    visited_7 = []
+    clicks_7 = []
+    exited_slot_7 = {"ok": False}
+    mod.get_cursor_pos_windows_api = lambda: tuple(cursor_7)
+    def fake_move_7(x, y, force_hover=False):
+        cursor_7[0], cursor_7[1] = int(x), int(y)
+        visited_7.append((int(x), int(y), bool(force_hover)))
+        if abs(int(x) - 100) > 40 or abs(int(y) - 200) > 40:
+            exited_slot_7["ok"] = True
+        return True
+    mod.move_mouse = fake_move_7
+    mod.click_mouse = lambda btn: (clicks_7.append(btn), True)[1]
+    def fake_read_clip_7(*_a, **_kw):
+        if exited_slot_7["ok"] and tuple(cursor_7) == (100, 200):
+            return 777
+        mod._last_clipboard_failure_info = {"reason": "sequence-unchanged"}
+        return False
+    mod.read_clipboard_to_file = fake_read_clip_7
+    mod.wait_for_parse_result = lambda _id=None: {"rarity": "稀有", "affixMatch": True, "matchedGroupName": "跨格刷新恢复"}
+    harvest_read_recovered = mod.read_current_item(attempts=4, verify_freshness=True)
+
+    # 8. 普通做装 apply_currency：用户持续挪鼠导致无法移到目标物品 -> 归类 USER_MOUSE_MOVED 并停机
+    reset_craft("general")
+    failures_8 = []
+    cursor_8 = [350, 450]
+    mod.time.sleep = lambda _s: None
+    mod.right_click_currency = lambda _cur: True
+    mod.get_cursor_pos_windows_api = lambda: tuple(cursor_8)
+    mod.set_cursor_pos_windows_api = lambda x, y: (cursor_8.__setitem__(0, int(x)), cursor_8.__setitem__(1, int(y)), True)[2]
+    def fake_move_drift_8(x, y, force_hover=False):
+        mod._last_move_drift_after_set_ok = True
+        return False
+    mod.move_mouse = fake_move_drift_8
+    mod.fail_item_runtime = lambda reason, code="ITEM_READ_FAILED": (setattr(mod, "is_running", False), failures_8.append({"reason": reason, "code": code}), False)[2]
+    ok_apply_user_moved = mod.apply_currency("chaos")
+finally:
+    for k, v in orig.items():
+        setattr(mod, k, v)
+    mod.time.sleep = orig_sleep
+
+print(json.dumps({
+    "okTransient": ok_transient,
+    "sleeps1": sleeps_1,
+    "moves1": moves_1,
+    "clicks1": clicks_1,
+    "okUserMoved": ok_user_moved,
+    "failures2": failures_2,
+    "okPermBlocked": ok_perm_blocked,
+    "failures3": failures_3,
+    "okLostFocus": ok_lost_focus,
+    "failures4": failures_4,
+    "okEssenceRetry": ok_essence_retry,
+    "clicks5": clicks_5,
+    "itemMoves5": item_moves_5["n"],
+    "prepRes6": prep_res_6,
+    "prepFailures6": prep_failures_6,
+    "harvestReadRecovered": harvest_read_recovered,
+    "visited7": visited_7,
+    "clicks7": clicks_7,
+    "okApplyUserMoved": ok_apply_user_moved,
+    "failures8": failures_8,
+}, ensure_ascii=False))
+`)
+
+  // 1. 花园工艺按钮瞬态抖动短退避重试恢复
+  assert.equal(result.okTransient, true)
+  assert.deepEqual(result.sleeps1, [0.12])
+  assert.deepEqual(result.clicks1, ['left'], '移鼠瞬态失败恢复后仅执行 1 次左键点击')
+  assert.deepEqual(result.moves1.slice(0, 2), [[300, 400, false], [300, 400, true]])
+
+  // 2. 花园工艺按钮用户持续挪鼠 -> USER_MOUSE_MOVED
+  assert.equal(result.okUserMoved, false)
+  assert.equal(result.failures2.length, 1)
+  assert.equal(result.failures2[0].code, 'USER_MOUSE_MOVED')
+
+  // 3. 权限/系统拦截无漂移标志 -> 保留 SPECIALIZED_ACTION_FAILED
+  assert.equal(result.okPermBlocked, false)
+  assert.equal(result.failures3.length, 1)
+  assert.equal(result.failures3[0].code, 'SPECIALIZED_ACTION_FAILED')
+
+  // 4. 游戏失焦后绝不二次调用 fail_item_runtime 覆写事件
+  assert.equal(result.okLostFocus, false)
+  assert.deepEqual(result.failures4, [])
+
+  // 5. 精华分支右键成功后移向物品格仅重试 move_mouse，不重复右键精华
+  assert.equal(result.okEssenceRetry, true)
+  assert.deepEqual(result.clicks5, ['right', 'left'], '右键取精华成功后移向物品格重试绝不得重复右键精华')
+  assert.equal(result.itemMoves5, 2)
+
+  // 6. prepare_item_for_crafting 用户持续挪鼠 -> USER_MOUSE_MOVED
+  assert.equal(result.prepRes6, null)
+  assert.equal(result.prepFailures6.length, 1)
+  assert.equal(result.prepFailures6[0].code, 'USER_MOUSE_MOVED')
+
+  // 7. 花园工艺 read_current_item 连续 2 次无响应 -> 无点击跨格离槽刷新悬停恢复
+  assert.equal(result.harvestReadRecovered.affixMatch, true)
+  assert.ok(result.visited7.some(([x, y]) => x === 300 && y === 400), '花园工艺连续 2 次无响应时应无点击移至工艺按钮坐标触发真实 MouseLeave')
+  assert.deepEqual(result.clicks7, [], '跨格悬停刷新绝不得执行任何点击')
+
+  // 8. 普通做装 apply_currency 用户持续挪鼠 -> USER_MOUSE_MOVED
+  assert.equal(result.okApplyUserMoved, false)
+  assert.equal(result.failures8.length, 1)
+  assert.equal(result.failures8[0].code, 'USER_MOUSE_MOVED')
+})
+
+test('洗图 read_current_rolling_target 错类重读恢复：首读误读非地图时退避+force_hover+无点击跨格刷新悬停（快路径零开销，真非地图仍停机）', () => {
+  const result = runPython(`
+import json
+import map_rolling_template as mod
+
+orig = {k: getattr(mod, k, None) for k in (
+    "is_running", "fatal_error_reason", "map_config", "currency_positions",
+    "required_currency_types", "_post_currency_settle_seconds",
+    "move_mouse", "click_mouse", "release_all_keys", "read_and_parse",
+    "wait_for_parse_result", "emit_crafting_operation",
+    "clear_stuck_currency_cursor", "record_stale_copy_recheck_update",
+)}
+orig_sleep = mod.time.sleep
+
+def reset_map():
+    mod.is_running = True
+    mod.fatal_error_reason = None
+    mod.map_config = {"targetKind": "atlas", "method": "chaos"}
+    mod.currency_positions = {"chaos": {"x": 130, "y": 230}}
+    mod.required_currency_types = ["chaos"]
+    mod._post_currency_settle_seconds = 0.08
+    mod.emit_crafting_operation = lambda *_a, **_kw: None
+    mod.release_all_keys = lambda: None
+    mod.record_stale_copy_recheck_update = orig["record_stale_copy_recheck_update"]
+
+try:
+    # 1. 正常快路径：首读即匹配地图，零退避、零 force_hover、零额外移鼠
+    reset_map()
+    sleeps_1 = []
+    calls_1 = []
+    mod.time.sleep = lambda s: sleeps_1.append(round(float(s), 4))
+    mod.read_and_parse = lambda x, y, allow_unchanged_text=False, verify_freshness=None, force_hover=False: (
+        calls_1.append({"allow": allow_unchanged_text, "force": force_hover}), 101
+    )[1]
+    mod.wait_for_parse_result = lambda _id=None: {"category": "异界地图", "rarity": "稀有", "name": "正常快路径图"}
+    fast_res = mod.read_current_rolling_target(500, 600, attempts=4, currencies_to_verify=("chaos",))
+
+    # 2. 首读残留通货 tooltip（类别=可堆叠通货）-> 第 2 轮退避 0.08s + force_hover=True + allow_unchanged=False 恢复读回地图并上调生效等待
+    reset_map()
+    sleeps_2 = []
+    calls_2 = []
+    req_2 = {"n": 0}
+    mod.time.sleep = lambda s: sleeps_2.append(round(float(s), 4))
+    def fake_rp_2(x, y, allow_unchanged_text=False, verify_freshness=None, force_hover=False):
+        req_2["n"] += 1
+        calls_2.append({"allow": allow_unchanged_text, "force": force_hover})
+        return req_2["n"]
+    mod.read_and_parse = fake_rp_2
+    mod.wait_for_parse_result = lambda rid=None: (
+        {"category": "可堆叠通货", "rarity": "通货", "name": "混沌石"}
+        if rid == 1
+        else {"category": "异界地图", "rarity": "稀有", "name": "重悬停恢复图"}
+    )
+    recovered_2 = mod.read_current_rolling_target(500, 600, attempts=4, currencies_to_verify=("chaos",))
+    settle_after_2 = mod._post_currency_settle_seconds
+
+    # 3. 首读通货 -> 第 2 轮仍停留在旧通货返回 unchanged（不误判为地图未变）-> 第 3 轮无点击跨格离槽移出再回位恢复地图，绝不调用右键清光标
+    reset_map()
+    sleeps_3 = []
+    moves_3 = []
+    clicks_3 = []
+    clears_3 = []
+    calls_3 = []
+    exited_3 = {"ok": False}
+    mod.time.sleep = lambda s: sleeps_3.append(round(float(s), 4))
+    def fake_move_3(x, y, force_hover=False):
+        moves_3.append((int(x), int(y), bool(force_hover)))
+        if abs(int(x) - 500) > 40 or abs(int(y) - 600) > 40:
+            exited_3["ok"] = True
+        return True
+    mod.move_mouse = fake_move_3
+    mod.click_mouse = lambda btn="right": (clicks_3.append(btn), True)[1]
+    mod.clear_stuck_currency_cursor = lambda *a, **kw: (clears_3.append(True), True)[1]
+    attempt_3 = {"n": 0}
+    def fake_rp_3(x, y, allow_unchanged_text=False, verify_freshness=None, force_hover=False):
+        attempt_3["n"] += 1
+        calls_3.append({"allow": allow_unchanged_text, "force": force_hover, "exited": exited_3["ok"]})
+        if attempt_3["n"] == 1:
+            return 301
+        if attempt_3["n"] == 2:
+            return "unchanged"
+        if exited_3["ok"]:
+            return 303
+        return "unchanged"
+    mod.read_and_parse = fake_rp_3
+    mod.wait_for_parse_result = lambda rid=None: (
+        {"category": "可堆叠通货", "rarity": "通货", "name": "混沌石"}
+        if rid == 301
+        else {"category": "异界地图", "rarity": "稀有", "name": "跨格解冻恢复图"}
+    )
+    recovered_3 = mod.read_current_rolling_target(500, 600, attempts=4, currencies_to_verify=("chaos",))
+
+    # 4. 格内真实为非地图物品（全部 4 轮均错类）-> 仍精准报错「解析类别不是当前目标 地图」保护性停机
+    reset_map()
+    mod.time.sleep = lambda _s: None
+    mod.move_mouse = lambda *_a, **_kw: True
+    mod.read_and_parse = lambda *_a, **_kw: 401
+    mod.wait_for_parse_result = lambda _rid=None: {"category": "可堆叠通货", "rarity": "通货", "name": "混沌石"}
+    failed_4 = mod.read_current_rolling_target(500, 600, attempts=4, currencies_to_verify=("chaos",))
+finally:
+    for k, v in orig.items():
+        setattr(mod, k, v)
+    mod.time.sleep = orig_sleep
+
+print(json.dumps({
+    "fastRes": fast_res,
+    "sleeps1": sleeps_1,
+    "calls1": calls_1,
+    "recovered2": recovered_2,
+    "sleeps2": sleeps_2,
+    "calls2": calls_2,
+    "settleAfter2": round(float(settle_after_2 or 0), 4),
+    "recovered3": recovered_3,
+    "sleeps3": sleeps_3,
+    "moves3": moves_3,
+    "clicks3": clicks_3,
+    "clears3": clears_3,
+    "calls3": calls_3,
+    "failed4": failed_4,
+}, ensure_ascii=False))
+`)
+
+  // 1. 正常快路径零开销
+  assert.equal(result.fastRes.name, '正常快路径图')
+  assert.deepEqual(result.sleeps1, [])
+  assert.deepEqual(result.calls1, [{ allow: false, force: false }])
+
+  // 2. 错类残留 -> 退避 + force_hover=True + allow_unchanged=False 恢复
+  assert.equal(result.recovered2.name, '重悬停恢复图')
+  assert.deepEqual(result.sleeps2, [0.08])
+  assert.deepEqual(result.calls2, [
+    { allow: false, force: false },
+    { allow: false, force: true },
+  ])
+  assert.ok(result.settleAfter2 > 0.08, `错类恢复后应单调抬升会话生效等待，实际 ${result.settleAfter2}`)
+
+  // 3. 错类 + unchanged -> 保持错类重试态 -> 第 3 轮无点击跨格离槽恢复且零右键
+  assert.equal(result.recovered3.name, '跨格解冻恢复图')
+  assert.deepEqual(result.sleeps3, [0.08, 0.16])
+  assert.ok(result.moves3.some(([x, y]) => x === 130 && y === 230), '持续错类时第 3 轮应无点击移出至远处通货格触发 MouseLeave')
+  assert.deepEqual(result.clicks3, [], '错类跨格刷新悬停绝不得右键点击')
+  assert.deepEqual(result.clears3, [], '错类读回说明光标未粘滞，绝不得触发 clear_stuck_currency_cursor')
+  assert.equal(result.calls3[2].force, true)
+  assert.equal(result.calls3[2].exited, true)
+
+  // 4. 真实非地图物品仍精准报错停机
+  assert.equal(result.failed4.error, '解析类别不是当前目标 地图')
+})
