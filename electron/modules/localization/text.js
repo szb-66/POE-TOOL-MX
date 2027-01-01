@@ -552,6 +552,10 @@ export function createLocalizationDictionaryBuilder(entries = []) {
   const ALT_QUALITY_TABLE_RE = /^alternatequalitytypes(?:\.datc?64)?$/i
   const ALT_TREE_VERSIONS_TABLE_RE = /(?:^|[/\\])alternatetreeversions(?:\.datc?64)?$/i
   const REMINDER_TEXT_TABLE_RE = /(?:^|[/\\])remindertext(?:\.datc?64)?$/i
+  const FLAVOUR_TEXT_TABLE_RE = /(?:^|[/\\])flavourtext(?:\.datc?64)?$/i
+  // flavourtext 是纯叙事风味文本，其 `#`（如仿品传奇的 `Attempt #120:` / `測試 #120：` / `原型 #282`）
+  // 属于字面编号而非数值占位符，严禁按 stat 模板编译或丢弃无 `#` 的简中对照。
+  const isLiteralFlavourEntry = entry => entry?.kind === 'dat' && FLAVOUR_TEXT_TABLE_RE.test(String(entry.table || ''))
   const BASE_OR_MONSTER_TABLE_RE = /(?:^|[/\\])(?:baseitemtypes|monstervarieties)(?:\.[a-z0-9]+)?$/i
   const BASE_ITEM_TYPES_TABLE_RE = /(?:^|[/\\])baseitemtypes(?:\.[a-z0-9]+)?$/i
   const SUPPORT_GEM_DAT_TABLE_RE = /(?:^|[/\\])(?:grantedeffects|baseitemtypes|activeskills|passiveskills|atlasexiles|elderguardians|miniondoublingstattypes|clientstrings)(?:\.datc?64)?$/i
@@ -821,16 +825,17 @@ export function createLocalizationDictionaryBuilder(entries = []) {
         }
     displayed.push(normalized)
     if (visEn.includes('\n')) {
+      const isLiteralEntry = isLiteralFlavourEntry(normalized)
       const sourceLines = visEn.split('\n')
       const locales = normalized.client ? ['cn', 'tw', 'client'] : ['cn', 'tw']
       const splitLocales = locales.map(locale => [locale, String(normalized[locale] || '').split('\n')])
       for (let index = 0; index < sourceLines.length; index += 1) {
         const enLine = sourceLines[index]
-        const enKey = linePlaceholderKeys(enLine)
+        const enKey = isLiteralEntry ? '' : linePlaceholderKeys(enLine)
         const fragment = { ...entry, en: enLine, fragmentOf: normalized, fragmentIndex: index }
         for (let l = 0; l < splitLocales.length; l += 1) {
           const [locale, values] = splitLocales[l]
-          fragment[locale] = values.length === sourceLines.length && linePlaceholderKeys(values[index]) === enKey
+          fragment[locale] = values.length === sourceLines.length && (isLiteralEntry || linePlaceholderKeys(values[index]) === enKey)
             ? values[index]
             : ''
         }
@@ -884,7 +889,8 @@ export function createLocalizationDictionaryBuilder(entries = []) {
 
     const en = entry.en
     if (!en || en.length > 8192) return
-    const target = template(en)
+    const isLiteralEntry = isLiteralFlavourEntry(entry)
+    const target = isLiteralEntry ? null : template(en)
     const values = []
     if (entry.client) values.push(entry.client)
     if (en && !values.includes(en)) values.push(en)
@@ -961,7 +967,7 @@ export function createLocalizationDictionaryBuilder(entries = []) {
       if (!alias || alias === en || alias.length > 8192 || !cjk.test(alias)) continue
       const isClient = tier === 'client'
       const isDirect = tier !== 'derived'
-      const localized = template(alias)
+      const localized = isLiteralEntry ? null : template(alias)
       if (target || localized) {
         if (!target || !localized) continue
         if (targetTokenKey !== templateTokenKeys(localized.tokens)) continue
@@ -1116,6 +1122,7 @@ export function createLocalizationDictionaryBuilder(entries = []) {
   }
   function matchFragmentContext(entry, context) {
     const parent = entry.fragmentOf
+    const isLiteralParent = isLiteralFlavourEntry(parent)
     const count = parent.en.split('\n').length
     const start = context.index - entry.fragmentIndex
     if (start < 0 || start + count > context.lines.length) return null
@@ -1126,7 +1133,7 @@ export function createLocalizationDictionaryBuilder(entries = []) {
         .replace(/\s*[（(](?:implicit|crafted|enchant|fractured|固定|隐式|隱式|工艺|工藝|附魔|破碎|破裂)[）)]$/i, '')
       let matched = false
       for (const lines of alternatives) {
-        const pattern = template(lines[offset])
+        const pattern = isLiteralParent ? null : template(lines[offset])
         const match = pattern && raw.match(patternExpression(pattern))
         const values = match && numberValues(match, pattern.tokens)
         if (!(pattern ? values : raw === compact(lines[offset]))) continue
@@ -1445,7 +1452,8 @@ export function createLocalizationDictionaryBuilder(entries = []) {
     }
     const filtered = [...result].filter(alias => {
       if (!cjk.test(alias) || field || states.get(alias) === text || dynamicStates.get(alias) === text) return true
-      if (alias.includes('#') || /\{\d/.test(alias)) {
+      const normalizedAlias = compact(displayText(alias))
+      if ((alias.includes('#') || /\{\d/.test(alias)) && !aliases.has(normalizedAlias)) {
         const candidates = new Set([...(patterns.get(patternKey(alias))?.values() || [])]
           .filter(pattern => abstract(pattern.text) === abstract(alias)).map(pattern => abstract(pattern.en)))
         const target = abstract(text)
@@ -1453,7 +1461,6 @@ export function createLocalizationDictionaryBuilder(entries = []) {
         return candidates.has(target) && [...candidates].every(candidate => candidate === target || (abstractRows.get(candidate) || []).some(entry => family.some(other => sameStatPluralFamily(entry, other))))
       }
       try {
-        const normalizedAlias = compact(displayText(alias))
         const translated = compact(translate(alias, null, null, resolveStatAmbiguity))
         if (translated === text) return true
         // 仅在非 fragment 主翻译未命中时，对多行 stat 拆出的 fragmentOf 单行条目做别名反查，
@@ -1522,7 +1529,7 @@ export function createLocalizationDictionaryBuilder(entries = []) {
     }
     for (const entry of abstractRows.get(abstractTemplate(text)) || []) {
       if (compact(entry.en) === text) add(entry)
-      else if (text.includes('#')) add(entry, null, true)
+      else if (text.includes('#') && !isLiteralFlavourEntry(entry)) add(entry, null, true)
     }
     for (const pattern of englishPatterns.get(patternKey(text)) || []) {
       const match = text.match(patternExpression(pattern))
