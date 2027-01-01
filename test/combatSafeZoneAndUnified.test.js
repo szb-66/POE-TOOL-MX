@@ -1433,3 +1433,84 @@ test('combat 与 window 坐标/bounds IPC 优先使用 resolvePythonRuntimeAsync
   assert.doesNotMatch(windowIpcSrc, /ipcMain\.handle\('pick-screen-coordinate'[\s\S]{0,600}python\?\.detectPythonPath\?\.\(\)/)
   assert.doesNotMatch(windowIpcSrc, /ipcMain\.handle\('window-get-game-client-bounds'[\s\S]{0,400}python\?\.detectPythonPath\?\.\(\)/)
 })
+
+test('combat_assist_template 完整支持前端 KeyCaptureInput 可录入的所有导航/功能/小键盘按键（含 End 回城键）', async () => {
+  const { keyboardEventToActionKey } = await import('../src/utils/keyCapture.js')
+  const capturedActionKeys = [
+    { key: 'End', code: 'End' },
+    { key: 'Home', code: 'Home' },
+    { key: 'Insert', code: 'Insert' },
+    { key: 'PageUp', code: 'PageUp' },
+    { key: 'PageDown', code: 'PageDown' },
+    { key: 'ArrowUp', code: 'ArrowUp' },
+    { key: 'ArrowDown', code: 'ArrowDown' },
+    { key: 'ArrowLeft', code: 'ArrowLeft' },
+    { key: 'ArrowRight', code: 'ArrowRight' },
+    { key: ' ', code: 'Space' },
+    { key: 'Enter', code: 'Enter' },
+    { key: 'Tab', code: 'Tab' },
+    { key: 'F1', code: 'F1' },
+    { key: 'F12', code: 'F12' },
+    { key: 'F24', code: 'F24' },
+    { key: '0', code: 'Numpad0' },
+    { key: '9', code: 'Numpad9' },
+    { key: 't', code: 'KeyT' },
+    { key: '5', code: 'Digit5' }
+  ].map(evt => keyboardEventToActionKey(evt))
+
+  assert.equal(capturedActionKeys.every(Boolean), true)
+  assert.equal(capturedActionKeys[0], 'End')
+
+  const extraAliasKeys = ['Delete', 'Del', 'Backspace', 'num0', 'num9', 'NumpadDivide', 'NumpadAdd', 'CapsLock', 'NumLock']
+  const allKeys = [...capturedActionKeys, ...extraAliasKeys]
+
+  const script = `
+import importlib.util, io, json, contextlib
+spec = importlib.util.spec_from_file_location("combat_assist", r"${path.join(ROOT, 'src/assets/scripts/combat_assist_template.py')}")
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+
+keys = json.loads(${JSON.stringify(JSON.stringify(allKeys))})
+resolved = {k: mod.key_to_virtual_code(k) for k in keys}
+
+# 验证 run_portal 使用 End 作为 openKey 时能完成发键与点击，不抛 ValueError("不支持的按键: End")
+sent = []
+clicked = []
+mod.is_game_foreground = lambda: True
+mod.click_point = lambda pt: (clicked.append(pt), True)[1]
+orig_send_sequence = mod.send_sequence
+def wrapped_send_sequence(ks, **kwargs):
+    return orig_send_sequence(
+        ks,
+        foreground_check=lambda: True,
+        key_event_sender=lambda vk, sc, flags, extra: sent.append((vk, flags, vk in mod._EXTENDED_VIRTUAL_CODES)),
+        modifier_check=lambda: False,
+    )
+mod.send_sequence = wrapped_send_sequence
+buf = io.StringIO()
+with contextlib.redirect_stdout(buf):
+    rc = mod.run_portal({
+        "portal": {"openKey": "End", "clickPoint": {"x": 960, "y": 540}, "waitMs": 0},
+        "fixed_timing": {"key_hold_ms": 0, "button_hold_ms": 0, "release_settle_ms": 0},
+    })
+print(json.dumps({"resolved": resolved, "rc": rc, "out": json.loads(buf.getvalue().strip()), "sent": sent, "clicked": clicked}))
+`
+  const output = execFileSync(PYTHON_EXE, ['-c', script], { encoding: 'utf8' })
+  const payload = JSON.parse(output.trim())
+  assert.equal(payload.resolved.End, 0x23)
+  assert.equal(payload.resolved.Home, 0x24)
+  assert.equal(payload.resolved.Insert, 0x2D)
+  assert.equal(payload.resolved.Delete, 0x2E)
+  assert.equal(payload.resolved.PageUp, 0x21)
+  assert.equal(payload.resolved.PageDown, 0x22)
+  assert.equal(payload.resolved.Backspace, 0x08)
+  assert.equal(payload.resolved.Numpad0, 0x60)
+  assert.equal(payload.resolved.num9, 0x69)
+  assert.equal(payload.rc, 0)
+  assert.deepEqual(payload.out, { success: true })
+  assert.deepEqual(payload.sent, [
+    [0x23, 0, true],
+    [0x23, 0x0002, true]
+  ])
+  assert.deepEqual(payload.clicked, [{ x: 960, y: 540 }])
+})

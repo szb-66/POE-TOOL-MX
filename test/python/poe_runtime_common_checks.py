@@ -83,6 +83,29 @@ def test_combat_vk_key_scan_rejects_unmappable():
     assert combat_assist_template.key_to_virtual_code("a") == ord("A")
     assert combat_assist_template.key_to_virtual_code("1") == ord("1")
     assert combat_assist_template.key_to_virtual_code("f2") == 0x71
+    expected_special = {
+        "End": 0x23,
+        "Home": 0x24,
+        "Insert": 0x2D,
+        "Delete": 0x2E,
+        "PageUp": 0x21,
+        "PageDown": 0x22,
+        "Backspace": 0x08,
+        "Spacebar": 0x20,
+        "ArrowUp": 0x26,
+        "ArrowDown": 0x28,
+        "ArrowLeft": 0x25,
+        "ArrowRight": 0x27,
+        "Numpad0": 0x60,
+        "num9": 0x69,
+        "NumpadDivide": 0x6F,
+        "NumLock": 0x90,
+        "PrintScreen": 0x2C,
+    }
+    for key_name, expected_vk in expected_special.items():
+        assert combat_assist_template.key_to_virtual_code(key_name) == expected_vk, key_name
+    for ext_vk in (0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27, 0x28, 0x2C, 0x2D, 0x2E, 0x6F, 0x90):
+        assert ext_vk in combat_assist_template._EXTENDED_VIRTUAL_CODES, hex(ext_vk)
     try:
         combat_assist_template.key_to_virtual_code("中")
         raise AssertionError("expected ValueError for unmappable character")

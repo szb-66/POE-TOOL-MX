@@ -60,7 +60,7 @@ _KEYEVENTF_KEYUP = 0x0002
 _EXTENDED_VIRTUAL_CODES = frozenset({
     0x21, 0x22, 0x23, 0x24,
     0x25, 0x26, 0x27, 0x28,
-    0x2D, 0x2E, 0x6F, 0x90,
+    0x2C, 0x2D, 0x2E, 0x6F, 0x90,
 })
 _ULONG_PTR = ctypes.c_uint64 if ctypes.sizeof(ctypes.c_void_p) == 8 else ctypes.c_uint32
 _process_name_cache = {}
@@ -405,9 +405,26 @@ def key_to_virtual_code(name):
     lower = value.lower()
     aliases = {
         "ctrl": 0x11, "control": 0x11, "alt": 0x12, "shift": 0x10,
-        "enter": 0x0D, "return": 0x0D, "esc": 0x1B, "escape": 0x1B,
-        "space": 0x20, "tab": 0x09, "up": 0x26, "down": 0x28,
-        "left": 0x25, "right": 0x27
+        "enter": 0x0D, "return": 0x0D, "numpadenter": 0x0D,
+        "esc": 0x1B, "escape": 0x1B,
+        "space": 0x20, "spacebar": 0x20, "tab": 0x09,
+        "backspace": 0x08, "back": 0x08,
+        "pageup": 0x21, "pgup": 0x21, "prior": 0x21,
+        "pagedown": 0x22, "pgdn": 0x22, "next": 0x22,
+        "end": 0x23, "home": 0x24,
+        "left": 0x25, "arrowleft": 0x25,
+        "up": 0x26, "arrowup": 0x26,
+        "right": 0x27, "arrowright": 0x27,
+        "down": 0x28, "arrowdown": 0x28,
+        "insert": 0x2D, "ins": 0x2D,
+        "delete": 0x2E, "del": 0x2E,
+        "capslock": 0x14, "numlock": 0x90, "scrolllock": 0x91,
+        "pause": 0x13, "printscreen": 0x2C, "prtsc": 0x2C,
+        "numpadmultiply": 0x6A, "nummult": 0x6A,
+        "numpadadd": 0x6B, "numadd": 0x6B,
+        "numpadsubtract": 0x6D, "numsub": 0x6D,
+        "numpaddecimal": 0x6E, "numdec": 0x6E,
+        "numpaddivide": 0x6F, "numdiv": 0x6F,
     }
     if lower in aliases:
         return aliases[lower]
@@ -417,6 +434,10 @@ def key_to_virtual_code(name):
             return 0x70 + number - 1
     if lower.startswith("numpad") and lower[6:].isdigit():
         number = int(lower[6:])
+        if 0 <= number <= 9:
+            return 0x60 + number
+    if lower.startswith("num") and lower[3:].isdigit():
+        number = int(lower[3:])
         if 0 <= number <= 9:
             return 0x60 + number
     if len(value) == 1:
