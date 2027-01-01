@@ -1707,3 +1707,45 @@ test('CrowdsourcedPriceProvider & PriceTaskRunner: emptyByKey 解析、过期过
   nowMs += 31 * 60 * 1000
   assert.equal(provider.getCachedLeagueItemsSync('S31赛季').emptyByKey['unid:impossible-escape'], undefined)
 })
+
+test('buildTaskTradeQuery 自动修正 8 项天生腐化未鉴定盲盒及临峰的 corrupted=true 过滤', () => {
+  const corruptedUnidTasks = [
+    ['unid:impossible-escape', '无所遁形', 'Impossible Escape'],
+    ['unid:forbidden-flesh', '禁断之肉', 'Forbidden Flesh'],
+    ['unid:forbidden-flame', '禁断之火', 'Forbidden Flame'],
+    ['unid:skin-of-the-lords', '君主之肤', 'Skin of the Lords'],
+    ['unid:voices', '天神之音', 'Voices'],
+    ['unid:megalomaniac', '妄想症', 'Megalomaniac'],
+    ['unid:split-personality', '人格分裂', 'Split Personality'],
+    ['unid:the-adorned', '浮华', 'The Adorned']
+  ]
+  for (const [itemKey, nameZh, nameEn] of corruptedUnidTasks) {
+    // 即使旧版后台 querySpec 误传 corrupted: false，客户端仍必须自动修正为 corrupted: 'true'
+    const q = buildTaskTradeQuery({
+      itemKey,
+      nameZh,
+      nameEn,
+      querySpec: { strategy: 'trade_unidentified', nameZh, nameEn, identified: false, corrupted: false }
+    }, { serverId: 'cn' })
+    assert.equal(q.query.filters.misc_filters.filters.identified.option, 'false', `${itemKey} 必须未鉴定`)
+    assert.equal(q.query.filters.misc_filters.filters.corrupted.option, 'true', `${itemKey} 必须自动修正为 corrupted=true`)
+  }
+
+  // 非天生腐化盲盒（如崇高愿景）保持 corrupted: 'false'
+  const sublimeQ = buildTaskTradeQuery({
+    itemKey: 'unid:sublime-vision',
+    nameZh: '崇高愿景',
+    nameEn: 'Sublime Vision',
+    querySpec: { strategy: 'trade_unidentified', nameZh: '崇高愿景', nameEn: 'Sublime Vision', identified: false, corrupted: false }
+  }, { serverId: 'cn' })
+  assert.equal(sublimeQ.query.filters.misc_filters.filters.corrupted.option, 'false')
+
+  // 天生腐化传奇临峰自动修正为 corrupted: 'true'
+  const utmostQ = buildTaskTradeQuery({
+    itemKey: 'unique:the-utmost',
+    nameZh: '临峰',
+    nameEn: 'The Utmost',
+    querySpec: { strategy: 'catalog_unique', nameZh: '临峰', nameEn: 'The Utmost', corrupted: false }
+  }, { serverId: 'cn' })
+  assert.equal(utmostQ.query.filters.misc_filters.filters.corrupted.option, 'true')
+})

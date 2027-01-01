@@ -92,13 +92,13 @@ export const BOSS_PROFIT_LOCAL_ICON_MAP = Object.freeze({
   'map:sanctuary': new URL('../../assets/images/boss-profit/sanctuary.png', import.meta.url).href,
   'map:fortress': new URL('../../assets/images/boss-profit/fortress.png', import.meta.url).href,
 
-  // 强辅技能石（Lv1 Boss 专属掉落）
+  // 强辅 / 3.30 卓越辅助技能石（Lv1 Boss 专属掉落）
   'gem1:awakened-enlighten-support': new URL('../../assets/images/boss-profit/awakened-enlighten-support.png', import.meta.url).href,
   'gem1:awakened-empower-support': new URL('../../assets/images/boss-profit/awakened-empower-support.png', import.meta.url).href,
   'gem1:awakened-enhance-support': new URL('../../assets/images/boss-profit/awakened-enhance-support.png', import.meta.url).href,
-  'gem1:awakened-multistrike-support': new URL('../../assets/images/boss-profit/awakened-multistrike-support.png', import.meta.url).href,
-  'gem1:awakened-spell-echo-support': new URL('../../assets/images/boss-profit/awakened-spell-echo-support.png', import.meta.url).href,
-  'gem1:awakened-gmp-support': new URL('../../assets/images/boss-profit/awakened-gmp-support.png', import.meta.url).href
+  'gem1:eclipse-support': new URL('../../assets/images/boss-profit/eclipse-support.png', import.meta.url).href,
+  'gem1:annihilation-support': new URL('../../assets/images/boss-profit/annihilation-support.png', import.meta.url).href,
+  'gem1:greater-spell-echo-support': new URL('../../assets/images/boss-profit/greater-spell-echo-support.png', import.meta.url).href
 })
 
 export const BOSS_PROFIT_LOCAL_ICON_URLS = Object.freeze(Object.values(BOSS_PROFIT_LOCAL_ICON_MAP))

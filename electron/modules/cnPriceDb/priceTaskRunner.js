@@ -11,7 +11,11 @@ import {
   summarizeMarketListings,
   waitWithAbort
 } from '../valuableBases/marketPricing.js'
-import { stripDisplayQualifier } from '../bossProfit/service.js'
+import {
+  INHERENTLY_CORRUPTED_UNID_KEYS,
+  INHERENTLY_CORRUPTED_UNIQUE_KEYS,
+  stripDisplayQualifier
+} from '../bossProfit/service.js'
 
 export const DEFAULT_INITIAL_DELAY_MS = 2 * 60 * 1000
 export const DEFAULT_POLL_INTERVAL_MS = 15 * 60 * 1000
@@ -122,9 +126,12 @@ export function buildTaskTradeQuery(task, { serverId = 'cn' } = {}) {
     query.name = queryName
     if (queryType) query.type = queryType
     filters.type_filters = { filters: { rarity: { option: 'unique' } } }
+    const taskItemKey = String(task?.itemKey || '').trim()
+    const isInherentlyCorrupted = spec.corrupted === true
+      || INHERENTLY_CORRUPTED_UNID_KEYS.has(taskItemKey)
     const misc = {
       identified: { option: spec.identified === true ? 'true' : 'false' },
-      corrupted: { option: spec.corrupted === true ? 'true' : 'false' }
+      corrupted: { option: isInherentlyCorrupted ? 'true' : 'false' }
     }
     if (positiveNumber(spec.ilvlMin) || positiveNumber(spec.ilvlMax)) {
       misc.ilvl = {
@@ -263,10 +270,13 @@ export function buildTaskTradeQuery(task, { serverId = 'cn' } = {}) {
     if (!queryName) return null
     query.name = queryName
     if (queryType) query.type = queryType
+    const taskItemKey = String(task?.itemKey || '').trim()
+    const isInherentlyCorrupted = spec.corrupted === true
+      || INHERENTLY_CORRUPTED_UNIQUE_KEYS.has(taskItemKey)
     filters.type_filters = { filters: { rarity: { option: 'unique' } } }
     filters.misc_filters = {
       filters: {
-        corrupted: { option: spec.corrupted === true ? 'true' : 'false' }
+        corrupted: { option: isInherentlyCorrupted ? 'true' : 'false' }
       }
     }
   } else if (strategy === 'unique_map') {

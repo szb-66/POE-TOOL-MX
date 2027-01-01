@@ -36,6 +36,21 @@ const DEFAULT_BATCH_TIMEOUT_MS = 90_000
 const THREAD_OF_HOPE_RING_STAT_ID = 'explicit.stat_3642528642'
 const THREAD_OF_HOPE_MASSIVE_OPTION = 5
 const STRICT_TRADE_ONLY_POLICIES = new Set(['trade_unidentified', 'trade_special'])
+// 天生掉落即必然已腐化的未鉴定盲盒暗金（若误传 corrupted: false 会 100% 返回 0 挂单）
+export const INHERENTLY_CORRUPTED_UNID_KEYS = Object.freeze(new Set([
+  'unid:impossible-escape',
+  'unid:forbidden-flesh',
+  'unid:forbidden-flame',
+  'unid:skin-of-the-lords',
+  'unid:voices',
+  'unid:megalomaniac',
+  'unid:split-personality',
+  'unid:the-adorned'
+]))
+// 天生必然已腐化的常规暗金（如 4 奇珍拼合的临峰）
+export const INHERENTLY_CORRUPTED_UNIQUE_KEYS = Object.freeze(new Set([
+  'unique:the-utmost'
+]))
 const T17_SHARED_CROWDSOURCED_KEYS = Object.freeze([
   'map:ziggurat',
   'map:abomination',
@@ -505,9 +520,11 @@ export function buildBossItemTradeQuery(item, { serverId = 'cn' } = {}) {
     query.name = queryName
     if (queryBaseType) query.type = queryBaseType
     filters.type_filters = { filters: { rarity: { option: 'unique' } } }
+    const isInherentlyCorrupted = item.tradeFilter?.corrupted === true
+      || (item.tradeFilter?.corrupted !== false && INHERENTLY_CORRUPTED_UNID_KEYS.has(String(item.itemKey || '')))
     const misc = {
       identified: { option: 'false' },
-      corrupted: { option: 'false' }
+      corrupted: { option: isInherentlyCorrupted ? 'true' : 'false' }
     }
     if (Number(item.tradeFilter?.ilvlMin) > 0 || Number(item.tradeFilter?.ilvlMax) > 0) {
       misc.ilvl = {
@@ -560,8 +577,10 @@ export function buildBossItemTradeQuery(item, { serverId = 'cn' } = {}) {
   } else if (policy === 'catalog_unique') {
     query.name = queryName
     if (queryBaseType) query.type = queryBaseType
+    const isInherentlyCorrupted = item.tradeFilter?.corrupted === true
+      || (item.tradeFilter?.corrupted !== false && INHERENTLY_CORRUPTED_UNIQUE_KEYS.has(String(item.itemKey || '')))
     filters.type_filters = { filters: { rarity: { option: 'unique' } } }
-    filters.misc_filters = { filters: { corrupted: { option: 'false' } } }
+    filters.misc_filters = { filters: { corrupted: { option: isInherentlyCorrupted ? 'true' : 'false' } } }
   } else if (item.tradeFilter?.kind === 'unique_map') {
     query.name = queryName
     filters.type_filters = { filters: { rarity: { option: 'unique' } } }
@@ -943,11 +962,22 @@ export class BossProfitService {
     const catalog = this.server.id === 'cn'
       ? (this.cnPriceDbProvider?.getCachedCatalogSync?.(resolvedLeague) || null)
       : (this.poeNinjaPriceProvider?.getCachedCatalogSync?.(resolvedLeague) || null)
+    const crowdsourcedCached = this.crowdsourcedPriceProvider?.getCachedLeagueItemsSync?.(resolvedLeague) || null
+    const crowdsourcedByKey = mergeCrowdsourcedMaps(
+      catalog?.crowdsourcedByKey,
+      crowdsourcedCached?.itemsByKey
+    )
+
+    const hasExistingValidPrice = (target) => Boolean(
+      freshTrade[target.itemKey]
+      || matchCrowdsourcedPriceForItem(target, crowdsourcedByKey, { serverId: this.server.id })
+      || matchCatalogPriceForItem(target, catalog, { serverId: this.server.id })
+    )
 
     const priceBatch = {}
     const targets = [item, ...this._sharedTradeSiblingItems(item)]
     for (const target of targets) {
-      if (freshTrade[target.itemKey]) continue
+      if (hasExistingValidPrice(target)) continue
       const record = this._setNoListingEntry(resolvedLeague, target.itemKey, {
         message: message || `当前「${resolvedLeague}」暂无在售挂单`,
         likelyCurrencyExchange: likelyCurrencyExchange || isLikelyCurrencyExchangeItem(target, this.server.id),
@@ -1161,6 +1191,8 @@ export class BossProfitService {
           fallbackIcon: resolvedFallback,
           listingCount: cachedTrade.listingCount ?? null,
           totalListings: cachedTrade.totalListings ?? null,
+          minChaos: positiveNumber(cachedTrade.minChaos),
+          maxChaos: positiveNumber(cachedTrade.maxChaos),
           tradeUrl: cachedTrade.tradeUrl || '',
           updatedAt: cachedTrade.updatedAt || ''
         }
@@ -1701,6 +1733,8 @@ export class BossProfitService {
           fallbackIcon: resolvedFallback,
           listingCount: cachedTrade.listingCount ?? null,
           totalListings: cachedTrade.totalListings ?? null,
+          minChaos: positiveNumber(cachedTrade.minChaos),
+          maxChaos: positiveNumber(cachedTrade.maxChaos),
           tradeUrl: cachedTrade.tradeUrl || '',
           updatedAt: cachedTrade.updatedAt || ''
         }
@@ -1867,15 +1901,22 @@ export class BossProfitService {
 
     this.cancelAutoBackfill('manual_check')
 
-    const [{ catalog }, crowdsourcedResult] = await Promise.all([
-      this.loadPriceCatalog({ league: resolvedLeague, forceRefresh: false }),
-      isBossBatch && !force
-        ? this._loadCrowdsourcedLeagueItems({ league: resolvedLeague, forceRefresh: false })
-        : Promise.resolve({ itemsByKey: {}, chaosPerDivine: 0 })
+    const hasSingleCurrencyExchangeTarget = !isBossBatch && targetItems.some(
+      (item) => isLikelyCurrencyExchangeItem(item, this.server.id)
+    )
+
+    const [catalogLoadResult, crowdsourcedResult] = await Promise.all([
+      this.loadPriceCatalog({ league: resolvedLeague, forceRefresh: hasSingleCurrencyExchangeTarget }),
+      this._loadCrowdsourcedLeagueItems({ league: resolvedLeague, forceRefresh: false })
     ])
-    const crowdsourcedByKey = isBossBatch && !force
-      ? mergeCrowdsourcedMaps(catalog?.crowdsourcedByKey, crowdsourcedResult?.itemsByKey)
-      : {}
+    let catalog = catalogLoadResult?.catalog || null
+    if (!catalog && hasSingleCurrencyExchangeTarget) {
+      const cachedCatalog = this.server.id === 'cn'
+        ? (this.cnPriceDbProvider?.getCachedCatalogSync?.(resolvedLeague) || null)
+        : (this.poeNinjaPriceProvider?.getCachedCatalogSync?.(resolvedLeague) || null)
+      if (cachedCatalog) catalog = cachedCatalog
+    }
+    const crowdsourcedByKey = mergeCrowdsourcedMaps(catalog?.crowdsourcedByKey, crowdsourcedResult?.itemsByKey)
     const { chaosPerDivine: effectiveRate } = this.resolveChaosPerDivine({
       league: resolvedLeague,
       catalog,
@@ -1888,12 +1929,36 @@ export class BossProfitService {
     const noListings = {}
     const errors = {}
     const toQuery = []
+    const existingPricedKeys = new Set()
     let cachedCount = 0
     let skippedCatalogCount = 0
     let skippedNoListingCount = 0
 
     for (const item of targetItems) {
       const cached = freshCache[item.itemKey]
+      const existingCrowd = matchCrowdsourcedPriceForItem(item, crowdsourcedByKey, { serverId: this.server.id })
+      const existingCatalog = existingCrowd || matchCatalogPriceForItem(item, catalog, { serverId: this.server.id })
+      if (cached || existingCatalog) {
+        existingPricedKeys.add(item.itemKey)
+        for (const sibling of this._sharedTradeSiblingItems(item)) {
+          existingPricedKeys.add(sibling.itemKey)
+        }
+      }
+
+      // 国服通货/碎片（如统御宝珠、冲突石等）主要在游戏内通货交易所流通：
+      // 单行点击「核价」时优先刷新并回填价格库通货快照，绝不错查普通网页市集将原有效价覆盖成无挂单。
+      if (!isBossBatch && isLikelyCurrencyExchangeItem(item, this.server.id) && existingCatalog) {
+        const { icon, fallbackIcon } = this.resolveItemIcons(item, catalog, existingCatalog.icon)
+        prices[item.itemKey] = {
+          ...existingCatalog,
+          icon,
+          fallbackIcon,
+          refreshedFromCatalog: true
+        }
+        skippedCatalogCount += 1
+        continue
+      }
+
       if (!force && cached) {
         const { icon, fallbackIcon } = this.resolveItemIcons(item, catalog, cached.icon)
         prices[item.itemKey] = {
@@ -1904,6 +1969,8 @@ export class BossProfitService {
           fallbackIcon: fallbackIcon || String(cached.fallbackIcon || ''),
           listingCount: cached.listingCount ?? null,
           totalListings: cached.totalListings ?? null,
+          minChaos: positiveNumber(cached.minChaos),
+          maxChaos: positiveNumber(cached.maxChaos),
           tradeUrl: cached.tradeUrl || '',
           updatedAt: cached.updatedAt || '',
           fromCache: true
@@ -1915,8 +1982,6 @@ export class BossProfitService {
       // 整 Boss 非强制核价：已有价格库/众包价的通货/碎片项（如国服浮士德通货快照已收录的知识碎片、统御宝珠等）
       // 直接复用快照价，避免无意义请求网页市集（网页市集通货/碎片几乎无挂单且白耗限流配额）。
       if (isBossBatch && !force && item.pricingPolicy === 'catalog_exact' && !item.tradeFilter?.kind) {
-        const existingCrowd = matchCrowdsourcedPriceForItem(item, crowdsourcedByKey, { serverId: this.server.id })
-        const existingCatalog = existingCrowd || matchCatalogPriceForItem(item, catalog, { serverId: this.server.id })
         if (existingCatalog) {
           skippedCatalogCount += 1
           continue
@@ -1990,6 +2055,7 @@ export class BossProfitService {
               accountName: auth.accountName,
               chaosPerDivine: effectiveRate,
               catalog,
+              existingPricedKeys,
               signal: batchController?.signal,
               isBatchTimedOut: () => batchTimedOut
             })
@@ -2124,6 +2190,7 @@ export class BossProfitService {
     accountName,
     chaosPerDivine,
     catalog,
+    existingPricedKeys = new Set(),
     signal = undefined,
     isBatchTimedOut = () => false
   }) {
@@ -2213,6 +2280,7 @@ export class BossProfitService {
               accountName,
               chaosPerDivine,
               catalog,
+              hasExistingPrice: existingPricedKeys.has(item.itemKey),
               signal: itemSignal,
               skipPreSearchWait: true,
               onRateLimitWait: (waitSeconds) => {
@@ -2284,15 +2352,22 @@ export class BossProfitService {
             break
           }
 
+          const preservedExistingPrice = error?.details?.reason === 'no_listings' && existingPricedKeys.has(item.itemKey)
           errors[item.itemKey] = {
             code: String(error?.code || 'CHECK_FAILED'),
-            message: String(error?.message || '市集核价失败'),
-            details: error?.details || {}
+            message: preservedExistingPrice
+              ? '当前网页市集暂无在售挂单，已保留原有有效价格'
+              : String(error?.message || '市集核价失败'),
+            details: {
+              ...(error?.details || {}),
+              ...(preservedExistingPrice ? { preservedExistingPrice: true } : {})
+            }
           }
 
           let lastNoListing = null
           if (error?.details?.reason === 'no_listings') {
             for (const target of [item, ...this._sharedTradeSiblingItems(item)]) {
+              if (existingPricedKeys.has(target.itemKey)) continue
               const noListingRec = this._getFreshNoListingEntry(league, target.itemKey)
               if (noListingRec) {
                 const entry = this._buildNoListingPriceEntry(target, noListingRec, catalog)
@@ -2361,6 +2436,7 @@ export class BossProfitService {
     accountName,
     chaosPerDivine,
     catalog,
+    hasExistingPrice = false,
     signal = undefined,
     background = false,
     skipPreSearchWait = false,
@@ -2395,27 +2471,29 @@ export class BossProfitService {
       const checkedAt = new Date(nowMs).toISOString()
       const expiresAt = new Date(nowMs + Math.max(this.emptyResultTtlMs, 30 * 60 * 1000)).toISOString()
       const targets = [item, ...this._sharedTradeSiblingItems(item)]
-      for (const target of targets) {
-        this._setNoListingEntry(league, target.itemKey, {
-          message,
-          likelyCurrencyExchange,
-          checkedAt,
-          expiresAt,
-          emptyCount: 1,
-          provider: `${this.server.id}-trade`
-        })
-        if (this.crowdsourcedPriceProvider?.mergeLocalEmptyObservation) {
-          this.crowdsourcedPriceProvider.mergeLocalEmptyObservation(league, {
-            itemKey: target.itemKey,
-            nameZh: target.nameCn || '',
-            nameEn: target.nameEn || '',
-            status: 'no_listings',
+      if (!hasExistingPrice) {
+        for (const target of targets) {
+          this._setNoListingEntry(league, target.itemKey, {
+            message,
+            likelyCurrencyExchange,
             checkedAt,
             expiresAt,
             emptyCount: 1,
-            likelyCurrencyExchange,
-            message
+            provider: `${this.server.id}-trade`
           })
+          if (this.crowdsourcedPriceProvider?.mergeLocalEmptyObservation) {
+            this.crowdsourcedPriceProvider.mergeLocalEmptyObservation(league, {
+              itemKey: target.itemKey,
+              nameZh: target.nameCn || '',
+              nameEn: target.nameEn || '',
+              status: 'no_listings',
+              checkedAt,
+              expiresAt,
+              emptyCount: 1,
+              likelyCurrencyExchange,
+              message
+            })
+          }
         }
       }
       throw new ChaosRecipeError(CHAOS_ERROR_CODES.INVALID_REQUEST, message, {
@@ -2435,11 +2513,13 @@ export class BossProfitService {
     const fetched = await this.tradeClient.fetch(searchResult.id, ids, { signal, league, background })
     const rawEntries = (fetched?.result || []).filter(Boolean)
 
+    const pricingMode = resolveTradeStatusOption(this.server.id) === 'securable' ? 'securable' : 'non_instant'
     const summary = summarizeMarketListings(rawEntries, {
       accountName,
       chaosPerDivine,
       total: Number(searchResult.total) || rawIds.length,
-      tradeUrl
+      tradeUrl,
+      pricingMode
     })
 
     const rate = positiveNumber(chaosPerDivine)
@@ -2554,6 +2634,9 @@ export class BossProfitService {
       chaosValue: Number(chaosValue.toFixed(2)),
       listingCount: summary.sampleCount,
       totalListings: summary.totalListings,
+      minChaos: positiveNumber(summary.minChaos),
+      maxChaos: positiveNumber(summary.maxChaos),
+      pricingMode,
       tradeUrl,
       icon,
       fallbackIcon,

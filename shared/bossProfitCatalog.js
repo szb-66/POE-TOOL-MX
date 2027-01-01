@@ -323,7 +323,8 @@ export const BOSS_PROFIT_CATALOG = Object.freeze([
             baseTypeCn: '翠绿珠宝',
             baseTypeEn: 'Viridian Jewel',
             highValue: true,
-            priceNote: '已鉴定冷门天赋点地板价极低，必须按未鉴定盲盒核价'
+            priceNote: '天生已腐化未鉴定盲盒（已鉴定冷门天赋点地板价极低），核价限定未鉴定+已腐化',
+            tradeFilter: { corrupted: true }
           }),
           drop('unid:sublime-vision', '崇高愿景', 'Sublime Vision', 1.5, 'trade_unidentified', {
             baseTypeCn: '三相珠宝',
@@ -335,9 +336,7 @@ export const BOSS_PROFIT_CATALOG = Object.freeze([
           drop('gem1:awakened-empower-support', '赋予（强辅）', 'Awakened Empower Support', 1.2, 'catalog_gem_lv1', { highValue: true, rateApprox: '~', priceNote: '仅按 1 级未腐化强辅计价' }),
           drop('gem1:awakened-enlighten-support', '启蒙（强辅）', 'Awakened Enlighten Support', 1.2, 'catalog_gem_lv1', { highValue: true, rateApprox: '~', priceNote: '仅按 1 级未腐化强辅计价' }),
           drop('gem1:awakened-enhance-support', '增幅（强辅）', 'Awakened Enhance Support', 1.2, 'catalog_gem_lv1', { highValue: true, rateApprox: '~', priceNote: '仅按 1 级未腐化强辅计价' }),
-          drop('gem1:awakened-multistrike-support', '多重打击（强辅）', 'Awakened Multistrike Support', 1.5, 'catalog_gem_lv1', { highValue: true, rateApprox: '~', priceNote: '仅按 1 级未腐化强辅计价' }),
-          drop('gem1:awakened-spell-echo-support', '施法回响（强辅）', 'Awakened Spell Echo Support', 1.5, 'catalog_gem_lv1', { highValue: true, rateApprox: '~', priceNote: '仅按 1 级未腐化强辅计价' }),
-          drop('gem1:awakened-gmp-support', '高阶多重投射（强辅）', 'Awakened Greater Multiple Projectiles Support', 1.5, 'catalog_gem_lv1', { highValue: true, rateApprox: '~', priceNote: '仅按 1 级未腐化强辅计价' }),
+          drop('gem1:eclipse-support', '月蚀（辅）', 'Eclipse Support', 2, 'catalog_gem_lv1', { highValue: true, rateApprox: '~', priceNote: '3.30 终极贤主专属卓越辅助（已移除旧版非三赋能强辅），仅按 1 级未腐化计价，社区掉率约 2%' }),
           drop('exact:orb-of-conflict', '冲突石', 'Orb of Conflict', 40, 'catalog_exact', { highValue: true }),
           drop('exact:orb-of-dominance', '统御宝珠', 'Orb of Dominance', 30, 'catalog_exact', { highValue: true }),
           drop('unique:legacy-of-fury', '愤恨遗产', 'Legacy of Fury', 25, 'catalog_unique', { baseTypeCn: '地蝮鳞长靴', baseTypeEn: 'Wyrmscale Boots' })
@@ -378,6 +377,7 @@ export const BOSS_PROFIT_CATALOG = Object.freeze([
           drop('unique:crown-of-the-inward-eye', '内省之冠', 'Crown of the Inward Eye', 35, 'catalog_unique', { baseTypeCn: '箴言战冠', baseTypeEn: 'Prophet Crown' }),
           drop('unique:hands-of-the-high-templar', '神主之手', 'Hands of the High Templar', 22, 'catalog_unique', { baseTypeCn: '圣战手套', baseTypeEn: 'Crusader Gloves' }),
           drop('unique:the-saviour', '救世者', 'The Saviour', 2, 'catalog_unique', { baseTypeCn: '军团长剑', baseTypeEn: 'Legion Sword', highValue: true, rateApprox: '~' }),
+          drop('gem1:annihilation-support', '抹灭（辅）', 'Annihilation Support', 1, 'catalog_gem_lv1', { highValue: true, rateApprox: '~', priceNote: '3.30 希鲁斯专属卓越辅助，仅按 1 级未腐化计价（掉率暂按 ~1% 估算，可手动微调）' }),
           drop('exact:orb-of-dominance', '统御宝珠', 'Orb of Dominance', 2, 'catalog_exact', { highValue: true, rateApprox: '~' })
         ]
       }),
@@ -404,8 +404,7 @@ export const BOSS_PROFIT_CATALOG = Object.freeze([
           drop('unique:the-burden-of-truth', '真相之担', 'The Burden of Truth', 16, 'catalog_unique', { baseTypeCn: '水晶腰带', baseTypeEn: 'Crystal Belt' }),
           drop('exact:awakeners-orb', '觉醒者之石', "Awakener's Orb", 25, 'catalog_exact', { highValue: true }),
           drop('unique:the-saviour', '救世者', 'The Saviour', 3, 'catalog_unique', { baseTypeCn: '军团长剑', baseTypeEn: 'Legion Sword', highValue: true, rateApprox: '~' }),
-          drop('gem1:awakened-multistrike-support', '多重打击（强辅）', 'Awakened Multistrike Support', 0.8, 'catalog_gem_lv1', { highValue: true, rateApprox: '<', priceNote: '仅按 1 级未腐化强辅计价' }),
-          drop('gem1:awakened-spell-echo-support', '施法回响（强辅）', 'Awakened Spell Echo Support', 0.8, 'catalog_gem_lv1', { highValue: true, rateApprox: '<', priceNote: '仅按 1 级未腐化强辅计价' }),
+          drop('gem1:annihilation-support', '抹灭（辅）', 'Annihilation Support', 2, 'catalog_gem_lv1', { highValue: true, rateApprox: '~', priceNote: '3.30 终极希鲁斯专属卓越辅助（已移除旧版强辅），仅按 1 级未腐化计价（掉率暂按 ~2% 估算，可手动微调）' }),
           drop('exact:orb-of-dominance', '统御宝珠', 'Orb of Dominance', 4, 'catalog_exact', { highValue: true, rateApprox: '~' })
         ]
       })
@@ -434,7 +433,8 @@ export const BOSS_PROFIT_CATALOG = Object.freeze([
             baseTypeCn: '钴蓝珠宝',
             baseTypeEn: 'Cobalt Jewel',
             highValue: true,
-            priceNote: '已鉴定冷门升华地板价极低，必须按未鉴定盲盒核价'
+            priceNote: '天生已腐化未鉴定盲盒（已鉴定冷门升华地板价极低），核价限定未鉴定+已腐化',
+            tradeFilter: { corrupted: true }
           }),
           drop('unique:ashes-of-the-stars', '群星之灰', 'Ashes of the Stars', 2, 'catalog_unique', { baseTypeCn: '黑曜护身符', baseTypeEn: 'Onyx Amulet', highValue: true, rateApprox: '~' }),
           drop('unique:melding-of-the-flesh', '血肉融合', 'Melding of the Flesh', 8, 'catalog_unique', { baseTypeCn: '钴蓝珠宝', baseTypeEn: 'Cobalt Jewel', highValue: true }),
@@ -464,7 +464,8 @@ export const BOSS_PROFIT_CATALOG = Object.freeze([
             baseTypeCn: '钴蓝珠宝',
             baseTypeEn: 'Cobalt Jewel',
             highValue: true,
-            priceNote: '必须按未鉴定盲盒核价'
+            priceNote: '天生已腐化未鉴定盲盒，核价限定未鉴定+已腐化',
+            tradeFilter: { corrupted: true }
           }),
           drop('unique:ashes-of-the-stars', '群星之灰', 'Ashes of the Stars', 4, 'catalog_unique', { baseTypeCn: '黑曜护身符', baseTypeEn: 'Onyx Amulet', highValue: true, rateApprox: '~' }),
           drop('unique:melding-of-the-flesh', '血肉融合', 'Melding of the Flesh', 10, 'catalog_unique', { baseTypeCn: '钴蓝珠宝', baseTypeEn: 'Cobalt Jewel', highValue: true }),
@@ -500,7 +501,8 @@ export const BOSS_PROFIT_CATALOG = Object.freeze([
             baseTypeCn: '赤红珠宝',
             baseTypeEn: 'Crimson Jewel',
             highValue: true,
-            priceNote: '已鉴定冷门升华地板价极低，必须按未鉴定盲盒核价'
+            priceNote: '天生已腐化未鉴定盲盒（已鉴定冷门升华地板价极低），核价限定未鉴定+已腐化',
+            tradeFilter: { corrupted: true }
           }),
           drop('unique:crystallised-omniscience', '结晶全知', 'Crystallised Omniscience', 2, 'catalog_unique', { baseTypeCn: '黑曜护身符', baseTypeEn: 'Onyx Amulet', highValue: true, rateApprox: '~' }),
           drop('unique:dawnbreaker', '破晓者', 'Dawnbreaker', 30, 'catalog_unique', { baseTypeCn: '巨型塔盾', baseTypeEn: 'Colossal Tower Shield' }),
@@ -528,7 +530,8 @@ export const BOSS_PROFIT_CATALOG = Object.freeze([
             baseTypeCn: '赤红珠宝',
             baseTypeEn: 'Crimson Jewel',
             highValue: true,
-            priceNote: '必须按未鉴定盲盒核价'
+            priceNote: '天生已腐化未鉴定盲盒，核价限定未鉴定+已腐化',
+            tradeFilter: { corrupted: true }
           }),
           drop('unique:crystallised-omniscience', '结晶全知', 'Crystallised Omniscience', 4, 'catalog_unique', { baseTypeCn: '黑曜护身符', baseTypeEn: 'Onyx Amulet', highValue: true, rateApprox: '~' }),
           drop('unique:dawnbreaker', '破晓者', 'Dawnbreaker', 28, 'catalog_unique', { baseTypeCn: '巨型塔盾', baseTypeEn: 'Colossal Tower Shield' }),
@@ -625,7 +628,14 @@ export const BOSS_PROFIT_CATALOG = Object.freeze([
           drop('exact:blazing-fragment', '焚焰碎片', 'Blazing Fragment', 75, 'catalog_exact', { highValue: true }),
           drop('exact:devouring-fragment', '灭界碎片', 'Devouring Fragment', 75, 'catalog_exact', { highValue: true }),
           drop('unique:ravenous-passion', '吞灭之情', 'Ravenous Passion', 12, 'catalog_unique', { baseTypeCn: '热战之盔', baseTypeEn: 'Zealot Helmet' }),
-          drop('unique:the-utmost', '临峰', 'The Utmost', 2, 'catalog_unique', { baseTypeCn: '帝金护身符', baseTypeEn: 'Gold Amulet', highValue: true, rateApprox: '~' })
+          drop('unique:the-utmost', '临峰', 'The Utmost', 2, 'catalog_unique', {
+            baseTypeCn: '帝金护身符',
+            baseTypeEn: 'Gold Amulet',
+            highValue: true,
+            rateApprox: '~',
+            priceNote: '4 奇珍拼合天生已腐化，核价限定已腐化',
+            tradeFilter: { corrupted: true }
+          })
         ]
       })
     ])
@@ -1108,6 +1118,7 @@ export const BOSS_PROFIT_CATALOG = Object.freeze([
         ],
         drops: [
           drop('unique:atziris-acuity', '阿兹里的捷思', "Atziri's Acuity", 8, 'catalog_unique', { baseTypeCn: '瓦尔护手', baseTypeEn: 'Vaal Gauntlets', highValue: true }),
+          drop('gem1:greater-spell-echo-support', '高阶施法回响（辅）', 'Greater Spell Echo Support', 2, 'catalog_gem_lv1', { highValue: true, rateApprox: '~', priceNote: '3.30 终极阿兹里专属卓越辅助，仅按 1 级未腐化计价（掉率暂按 ~2% 估算，可手动微调）' }),
           drop('unique:atziris-disfavour', '阿兹里的刑刃', "Atziri's Disfavour", 15, 'catalog_unique', { baseTypeCn: '瓦尔巨斧', baseTypeEn: 'Vaal Axe', highValue: true }),
           drop('unique:atziris-splendour', '阿兹里的威权', "Atziri's Splendour", 25, 'catalog_unique', { baseTypeCn: '祭礼束衣', baseTypeEn: 'Sacrificial Garb' }),
           drop('unique:atziris-rule', '阿兹里的统治', "Atziri's Rule", 18, 'catalog_unique', { baseTypeCn: '审判长杖', baseTypeEn: 'Judgement Staff' }),
@@ -1164,7 +1175,8 @@ export const BOSS_PROFIT_CATALOG = Object.freeze([
             baseTypeCn: '简易之袍',
             baseTypeEn: 'Simple Robe',
             highValue: true,
-            priceNote: '核心天赋与孔色组合价差大，须按未鉴定或手动估价'
+            priceNote: '天生已腐化未鉴定盲盒（核心天赋与孔色组合价差大），核价限定未鉴定+已腐化',
+            tradeFilter: { corrupted: true }
           }),
           drop('unique:united-in-dream', '合流梦寐', 'United in Dream', 25, 'catalog_unique', { baseTypeCn: '军用长刃', baseTypeEn: 'Cutlass' }),
           drop('unique:the-green-nightmare', '青影梦魇', 'The Green Nightmare', 8, 'catalog_unique', { baseTypeCn: '翠绿珠宝', baseTypeEn: 'Viridian Jewel' }),

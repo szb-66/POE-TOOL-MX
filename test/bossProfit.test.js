@@ -27,6 +27,8 @@ import {
 import {
   BOSS_PROFIT_TRADE_CACHE_TTL_MS,
   BossProfitService,
+  INHERENTLY_CORRUPTED_UNID_KEYS,
+  INHERENTLY_CORRUPTED_UNIQUE_KEYS,
   buildBossItemTradeQuery,
   buildLookupNameCandidates,
   buildUniqueItemIconIndex,
@@ -34,6 +36,7 @@ import {
   matchCrowdsourcedPriceForItem,
   pickUniqueSnapshotIcon
 } from '../electron/modules/bossProfit/service.js'
+import { computeMarketAnchorPrice, summarizeMarketListings } from '../electron/modules/valuableBases/marketPricing.js'
 import { CrowdsourcedPriceProvider } from '../electron/modules/cnPriceDb/crowdsourcedPriceProvider.js'
 import {
   BOSS_PROFIT_LOCAL_ICON_MAP,
@@ -1568,12 +1571,12 @@ test('双服共享众包快照接入：国服 crowdsourcedByKeyByLeague 与国�
           confidence: 'crowdsourced',
           updatedAt: '2026-12-30T08:26:00.000Z'
         },
-        'gem1:awakened-multistrike-support': {
-          itemKey: 'gem1:awakened-multistrike-support',
+        'gem1:eclipse-support': {
+          itemKey: 'gem1:eclipse-support',
           kind: 'gem',
           category: 'gem',
-          nameZh: '多重打击（强辅）',
-          nameEn: 'Awakened Multistrike Support',
+          nameZh: '月蚀（辅）',
+          nameEn: 'Eclipse Support',
           chaosValue: 16500,
           divineValue: 50,
           sellerCount: 8,
@@ -1617,8 +1620,8 @@ test('双服共享众包快照接入：国服 crowdsourcedByKeyByLeague 与国�
   assert.equal(cnSnap.priceMap['special:thread-of-hope:massive']?.source, 'crowdsourced')
   assert.equal(cnSnap.priceMap['special:thread-of-hope:massive']?.chaosValue, 2640)
   assert.equal(cnSnap.priceMap['special:thread-of-hope:non-massive']?.chaosValue ?? null, null)
-  assert.equal(cnSnap.priceMap['gem1:awakened-multistrike-support']?.source, 'crowdsourced')
-  assert.equal(cnSnap.priceMap['gem1:awakened-multistrike-support']?.chaosValue, 16500)
+  assert.equal(cnSnap.priceMap['gem1:eclipse-support']?.source, 'crowdsourced')
+  assert.equal(cnSnap.priceMap['gem1:eclipse-support']?.chaosValue, 16500)
   // 常规通货走 catalog
   assert.equal(cnSnap.priceMap['exact:reality-fragment']?.source, 'catalog')
   assert.equal(cnSnap.priceMap['exact:reality-fragment']?.chaosValue, 340)
@@ -1631,11 +1634,11 @@ test('双服共享众包快照接入：国服 crowdsourcedByKeyByLeague 与国�
     overrides: { itemPrices: { 'unid:sublime-vision': 22000 } }
   })
   const sublimeRow = calc.drops.find((d) => d.itemKey === 'unid:sublime-vision')
-  const multiRow = calc.drops.find((d) => d.itemKey === 'gem1:awakened-multistrike-support')
+  const eclipseRow = calc.drops.find((d) => d.itemKey === 'gem1:eclipse-support')
   assert.equal(sublimeRow.priceSource, 'manual')
   assert.equal(sublimeRow.unitChaos, 22000)
-  assert.equal(multiRow.priceSource, 'crowdsourced')
-  assert.equal(multiRow.unitChaos, 16500)
+  assert.equal(eclipseRow.priceSource, 'crowdsourced')
+  assert.equal(eclipseRow.unitChaos, 16500)
 
   // 2. 国际服通用众包快照 GET /resources/market-prices/v1/crowdsourced.json?realm=international
   const intlCatalog = buildPriceCatalog({
@@ -1782,7 +1785,7 @@ test('刷新行情冷启动自动补齐兜底：非阻塞返回快照、后台�
   assert.equal(pushedEvents[0].source, 'auto-backfill')
   assert.ok(reportedBackfills.length >= 2)
   assert.equal(reportedBackfills[0].sellerCount, 4)
-  assert.equal(reportedBackfills[0].priceChaos, 26.5)
+  assert.equal(reportedBackfills[0].priceChaos, 26)
 
   // IPC / Preload / electronApi 增量推送事件对称性
   const ipcSrc = readFileSync(new URL('../electron/modules/ipc/bossProfit.js', import.meta.url), 'utf8')
@@ -2480,4 +2483,219 @@ test('Boss 利润图标零缺失回归：price-check-image 协议须在主窗口
   assert.match(panelSrc, /:key="activeItemIcon\(row\)"/)
   assert.match(panelSrc, /:key="activeBossTicketIcon\(row\)"/)
   assert.match(panelSrc, /@error="onItemIconError\(\$event, activeItemIcon\(row\)\)"/)
+})
+
+test('定价统计口径升级：国服 securable 取前 2~3 单低位中位，国际服 available 按主查价器防钓鱼前排窗口，默认契约不回归', async () => {
+  // 1. 纯函数边界测试：securable（1单/2单/3单/10单）
+  assert.equal(computeMarketAnchorPrice([150], { pricingMode: 'securable' }), 150)
+  assert.equal(computeMarketAnchorPrice([150, 160], { pricingMode: 'securable' }), 155)
+  assert.equal(computeMarketAnchorPrice([150, 155, 160], { pricingMode: 'securable' }), 155)
+  // 模拟茁育助长仅 28 挂单、前 10 跨入高 Roll：第 5~6 名均值 182.5，但直购前 3 单低位中位取第 2 名 155
+  const progenesis10 = [150, 155, 160, 175, 180, 185, 190, 200, 210, 220]
+  assert.equal(computeMarketAnchorPrice(progenesis10, { pricingMode: 'securable' }), 155)
+  assert.equal(computeMarketAnchorPrice(progenesis10, { pricingMode: 'median' }), 182.5)
+
+  // 2. non_instant（国际服 available）：剔除断崖低价钓鱼单（< 次低 60%，最多连剔 2 单），再取 <= 首单 2 倍的前 4 单中位
+  assert.equal(computeMarketAnchorPrice([10, 100, 105, 110, 120, 500], { pricingMode: 'non_instant' }), 107.5)
+  assert.equal(computeMarketAnchorPrice([10, 40, 100, 105, 110, 120, 500], { pricingMode: 'non_instant' }), 107.5)
+  assert.equal(computeMarketAnchorPrice([100, 105, 110, 120, 250, 300], { pricingMode: 'non_instant' }), 107.5)
+
+  // 3. summarizeMarketListings 默认模式保持全量中位数，显式模式切换并输出 minChaos/maxChaos
+  const rawListings = progenesis10.map((amount, idx) => ({
+    id: `p${idx}`,
+    listing: { price: { amount, currency: 'divine' }, account: { name: `seller_${idx}` } }
+  }))
+  const defaultSum = summarizeMarketListings(rawListings, { chaosPerDivine: 297, total: 28 })
+  assert.equal(defaultSum.medianChaos, Number((182.5 * 297).toFixed(1)))
+  const securableSum = summarizeMarketListings(rawListings, { chaosPerDivine: 297, total: 28, pricingMode: 'securable' })
+  assert.equal(securableSum.medianChaos, Number((155 * 297).toFixed(1)))
+  assert.equal(securableSum.minChaos, Number((150 * 297).toFixed(1)))
+  assert.equal(securableSum.maxChaos, Number((220 * 297).toFixed(1)))
+
+  // 4. BossProfitService 国服（securable）与国际服（non_instant）端到端透传 minChaos/maxChaos
+  const cnService = new BossProfitService({
+    server: { id: 'cn' },
+    tradeClient: {
+      getRecommendedDelayMs: () => 0,
+      search: async () => ({ id: 'q-prog', total: 28, result: rawListings.map((r) => r.id) }),
+      fetch: async () => ({ result: rawListings })
+    },
+    auth: { getStatus: () => ({ authenticated: true, league: 'S31赛季', accountName: 'Me' }) },
+    getLeague: () => 'S31赛季',
+    waitImpl: async () => {}
+  })
+  const cnRes = await cnService.checkMarketPrices({ itemKeys: ['unique:progenesis'], force: true, chaosPerDivine: 297 })
+  assert.equal(cnRes.prices['unique:progenesis']?.chaosValue, 46035) // 155 * 297
+  assert.equal(cnRes.prices['unique:progenesis']?.minChaos, 44550)   // 150 * 297
+  assert.equal(cnRes.prices['unique:progenesis']?.maxChaos, 65340)   // 220 * 297
+
+  const intlListings = [10, 100, 105, 110, 120, 500].map((amount, idx) => ({
+    id: `i${idx}`,
+    listing: { price: { amount, currency: 'divine' }, account: { name: `intl_${idx}` } }
+  }))
+  const intlService = new BossProfitService({
+    server: { id: 'international' },
+    tradeClient: {
+      getRecommendedDelayMs: () => 0,
+      search: async () => ({ id: 'q-intl', total: 60, result: intlListings.map((r) => r.id) }),
+      fetch: async () => ({ result: intlListings })
+    },
+    auth: { getStatus: () => ({ authenticated: true, league: 'Covens', accountName: 'Me' }) },
+    getLeague: () => 'Covens',
+    waitImpl: async () => {}
+  })
+  const intlRes = await intlService.checkMarketPrices({ itemKeys: ['unique:progenesis'], force: true, chaosPerDivine: 200 })
+  assert.equal(intlRes.prices['unique:progenesis']?.chaosValue, 21500) // 107.5 * 200
+})
+
+test('核价防覆盖与通货单行刷价格库：no_listings 永不覆盖已有有效价，国服通货单行核价不走网页市集', async () => {
+  let forceRefreshCalls = 0
+  let searchCalls = 0
+  let dominanceChaos = 2301.75
+
+  const makeCatalog = () => buildCnPriceCatalogFromSnapshot({
+    schemaVersion: 1,
+    generatedAt: '2027-01-01T15:00:00.000Z',
+    currency: {
+      scope: 'current_challenge',
+      divineChaosRate: 297,
+      items: [
+        { name: '神圣石', engname: 'Divine Orb', chaos: 297 },
+        { name: '统御宝珠', engname: 'Orb of Dominance', chaos: dominanceChaos }
+      ]
+    },
+    itemsByLeague: {
+      'S31赛季': { entries: [] }
+    },
+    crowdsourcedByKeyByLeague: {
+      'S31赛季': {
+        'unique:progenesis': {
+          itemKey: 'unique:progenesis',
+          kind: 'unique',
+          category: 'unique',
+          nameZh: '茁育助长',
+          nameEn: 'Progenesis',
+          chaosValue: 48421.01,
+          sellerCount: 10,
+          updatedAt: '2027-01-01T15:05:00.000Z'
+        }
+      }
+    }
+  }, { league: 'S31赛季' })
+
+  const service = new BossProfitService({
+    server: { id: 'cn' },
+    cnPriceDbProvider: {
+      getCachedCatalogSync: () => makeCatalog(),
+      fetchLeaguePrices: async ({ force } = {}) => {
+        if (force) {
+          forceRefreshCalls += 1
+          dominanceChaos = 2400
+        }
+        return makeCatalog()
+      }
+    },
+    tradeClient: {
+      getRecommendedDelayMs: () => 0,
+      search: async () => {
+        searchCalls += 1
+        return { id: 'q-empty', total: 0, result: [] }
+      },
+      fetch: async () => ({ result: [] })
+    },
+    auth: { getStatus: () => ({ authenticated: true, league: 'S31赛季', accountName: 'Me' }) },
+    getLeague: () => 'S31赛季',
+    waitImpl: async () => {}
+  })
+
+  // 1. 单行点击国服通货（统御宝珠）核价：走价格库刷新而不发 trade/search，绝不覆盖成无挂单
+  const domRes = await service.checkMarketPrices({
+    itemKeys: ['exact:orb-of-dominance'],
+    force: true,
+    chaosPerDivine: 297
+  })
+  assert.equal(forceRefreshCalls, 1, '单行通货核价必须触发价格库刷新')
+  assert.equal(searchCalls, 0, '单行通货核价在价格库有价时不得请求普通网页市集')
+  assert.equal(domRes.prices['exact:orb-of-dominance']?.source, 'catalog')
+  assert.equal(domRes.prices['exact:orb-of-dominance']?.chaosValue, 2400)
+  assert.equal(domRes.prices['exact:orb-of-dominance']?.refreshedFromCatalog, true)
+  assert.equal(domRes.noListings['exact:orb-of-dominance'], undefined)
+
+  // 2. 已有 crowdsourced 有效价的物品（茁育助长）在强制核价查空时：不得写入 noListings 或污染本地无挂单缓存
+  const progEmptyRes = await service.checkMarketPrices({
+    itemKeys: ['unique:progenesis'],
+    force: true,
+    chaosPerDivine: 297
+  })
+  assert.equal(searchCalls, 1)
+  assert.equal(progEmptyRes.noListings['unique:progenesis'], undefined, '已有有效价时严禁下发 noListings 覆盖')
+  assert.equal(progEmptyRes.errors['unique:progenesis']?.details?.preservedExistingPrice, true)
+  assert.equal(service._getFreshNoListingEntry('S31赛季', 'unique:progenesis'), null)
+
+  // 3. ingestExternalEmptyResult 收到已有价格库/众包价物品的外部空单时必须静默忽略且不广播
+  const pushed = []
+  service.onPricesUpdated((ev) => pushed.push(ev))
+  const ingestedDom = await service.ingestExternalEmptyResult({ league: 'S31赛季', itemKey: 'exact:orb-of-dominance' })
+  const ingestedProg = await service.ingestExternalEmptyResult({ league: 'S31赛季', itemKey: 'unique:progenesis' })
+  assert.equal(ingestedDom, false)
+  assert.equal(ingestedProg, false)
+  assert.equal(pushed.length, 0)
+
+  // 4. 前端 BossProfitPanel.vue 契约校验：统一 applyNoListingEntry 守卫 + 对齐 Toast 格式化 + 悬停区间 tooltip
+  const panelSrc = readFileSync(new URL('../src/domains/valuableBases/BossProfitPanel.vue', import.meta.url), 'utf8')
+  assert.match(panelSrc, /function applyNoListingEntry\(/)
+  assert.match(panelSrc, /if \(isPricedBossQuoteEntry\(priceMap\[key\]\)\) return false/)
+  assert.match(panelSrc, /function formatToastPrice\(/)
+  assert.match(panelSrc, /function priceSourceTooltip\(/)
+})
+
+test('天生腐化未鉴定盲盒与 3.30 Boss 掉落目录校验：8 项天生腐化盲盒传 corrupted=true，移除旧强辅并接入 3.30 卓越辅助', () => {
+  const itemsByKey = new Map(collectCatalogPricingItems(BOSS_PROFIT_CATALOG).map((item) => [item.itemKey, item]))
+
+  // 1. Boss 目录中的 4 项天生腐化盲盒 + 1 项天生腐化传奇均输出 corrupted: 'true'
+  for (const key of ['unid:impossible-escape', 'unid:forbidden-flesh', 'unid:forbidden-flame', 'unid:skin-of-the-lords']) {
+    const item = itemsByKey.get(key)
+    assert.ok(item, `目录应包含 ${key}`)
+    const qCn = buildBossItemTradeQuery(item, { serverId: 'cn' }).query
+    const qIntl = buildBossItemTradeQuery(item, { serverId: 'international' }).query
+    assert.equal(qCn.filters.misc_filters.filters.identified.option, 'false', `${key} 必须限定未鉴定`)
+    assert.equal(qCn.filters.misc_filters.filters.corrupted.option, 'true', `${key} 国服必须限定已腐化`)
+    assert.equal(qIntl.filters.misc_filters.filters.corrupted.option, 'true', `${key} 国际服必须限定已腐化`)
+  }
+  const utmostQ = buildBossItemTradeQuery(itemsByKey.get('unique:the-utmost'), { serverId: 'cn' }).query
+  assert.equal(utmostQ.filters.misc_filters.filters.corrupted.option, 'true', '临峰天生已腐化，必须限定 corrupted=true')
+
+  // 2. 天生未腐化盲盒保持 corrupted: 'false'
+  for (const key of ['unid:sublime-vision', 'unid:watchers-eye-ilvl85', 'unid:watchers-eye-ilvl86', 'unid:bound-by-destiny', 'unid:the-light-of-meaning', 'unid:forbidden-shako', 'unid:reclaimed-malevolence']) {
+    const item = itemsByKey.get(key)
+    assert.ok(item, `目录应包含 ${key}`)
+    const q = buildBossItemTradeQuery(item, { serverId: 'cn' }).query
+    assert.equal(q.filters.misc_filters.filters.identified.option, 'false')
+    assert.equal(q.filters.misc_filters.filters.corrupted.option, 'false', `${key} 为未腐化掉落，应保持 corrupted=false`)
+  }
+
+  // 3. 确认 8 项天生腐化盲盒兜底集合完整
+  assert.equal(INHERENTLY_CORRUPTED_UNID_KEYS.size, 8)
+  assert.ok(INHERENTLY_CORRUPTED_UNIQUE_KEYS.has('unique:the-utmost'))
+
+  // 4. 3.30 掉落目录：终极贤主 / 终极希鲁斯移除已下线旧强辅，新增 3.30 卓越辅助宝石
+  const uberMaven = findBossVariantById('maven:uber')
+  const uberMavenKeys = new Set(uberMaven.drops.map((d) => d.itemKey))
+  assert.equal(uberMavenKeys.has('gem1:awakened-multistrike-support'), false)
+  assert.equal(uberMavenKeys.has('gem1:awakened-spell-echo-support'), false)
+  assert.equal(uberMavenKeys.has('gem1:awakened-gmp-support'), false)
+  assert.equal(uberMavenKeys.has('gem1:awakened-empower-support'), true)
+  assert.equal(uberMavenKeys.has('gem1:awakened-enlighten-support'), true)
+  assert.equal(uberMavenKeys.has('gem1:awakened-enhance-support'), true)
+  assert.equal(uberMavenKeys.has('gem1:eclipse-support'), true)
+
+  const normalSirus = findBossVariantById('sirus:normal')
+  const uberSirus = findBossVariantById('sirus:uber')
+  assert.equal(uberSirus.drops.some((d) => d.itemKey === 'gem1:awakened-multistrike-support'), false)
+  assert.equal(uberSirus.drops.some((d) => d.itemKey === 'gem1:awakened-spell-echo-support'), false)
+  assert.equal(normalSirus.drops.some((d) => d.itemKey === 'gem1:annihilation-support'), true)
+  assert.equal(uberSirus.drops.some((d) => d.itemKey === 'gem1:annihilation-support'), true)
+
+  const uberAtziri = findBossVariantById('atziri:uber')
+  assert.equal(uberAtziri.drops.some((d) => d.itemKey === 'gem1:greater-spell-echo-support'), true)
 })

@@ -529,8 +529,8 @@
             <template #default="{ row }">
               <div class="bp-source-actions">
                 <el-tooltip
-                  :disabled="row.priceSource !== 'no_listings'"
-                  :content="noListingsTooltip(row)"
+                  :disabled="!priceSourceTooltip(row)"
+                  :content="priceSourceTooltip(row)"
                   placement="top"
                 >
                   <el-tag
@@ -642,8 +642,8 @@
             <template #default="{ row }">
               <div class="bp-source-actions">
                 <el-tooltip
-                  :disabled="row.priceSource !== 'no_listings'"
-                  :content="noListingsTooltip(row)"
+                  :disabled="!priceSourceTooltip(row)"
+                  :content="priceSourceTooltip(row)"
                   placement="top"
                 >
                   <el-tag
@@ -851,6 +851,7 @@ import {
   evaluateBossSnapshotUpdate,
   formatDurationCompact,
   hasPricedBossEntries,
+  isPricedBossQuoteEntry,
   overrideEntryKey,
   parseDurationToSeconds,
   parsePriceInputToChaos
@@ -1425,6 +1426,65 @@ function noListingsTooltip(row) {
   return `价格库${checkedText}核查暂无在售挂单${extra}，可点击「核价」重查或直接手动填价`
 }
 
+function formatToastPrice(chaos) {
+  const num = Number(chaos)
+  if (!Number.isFinite(num) || num <= 0) return '--'
+  const rate = activeChaosPerDivine.value
+  if (props.priceUnit === 'divine' && rate > 0) {
+    return `${Number((num / rate).toFixed(2))} D`
+  }
+  if (props.priceUnit === 'chaos') {
+    return num >= 100 ? `${Math.round(num)} C` : `${Number(num.toFixed(2))} C`
+  }
+  if (rate > 0 && num >= rate * 2) {
+    return `${Number((num / rate).toFixed(2))} D`
+  }
+  return formatPriceCell(num)
+}
+
+function priceSourceTooltip(row) {
+  if (!row) return ''
+  if (row.priceSource === 'no_listings') {
+    return noListingsTooltip(row)
+  }
+  if (row.priceSource === 'trade') {
+    const parts = [isInternational.value ? '本服市集核价' : '本服直购核价']
+    const sampleCount = Number(row.listingCount)
+    const totalCount = Number(row.totalListings)
+    if (Number.isFinite(sampleCount) && sampleCount > 0) {
+      parts.push(
+        Number.isFinite(totalCount) && totalCount >= sampleCount
+          ? `样本 ${sampleCount}/${totalCount} 单`
+          : `样本 ${sampleCount} 单`
+      )
+    }
+    const minChaos = Number(row.minChaos)
+    const unitChaos = Number(row.unitChaos)
+    if (Number.isFinite(minChaos) && minChaos > 0 && Number.isFinite(unitChaos) && unitChaos > 0) {
+      const minLabel = formatToastPrice(minChaos)
+      const valLabel = formatToastPrice(unitChaos)
+      parts.push(minLabel === valLabel ? `最低即核价 ${valLabel}` : `最低 ${minLabel} / 核价 ${valLabel}`)
+    }
+    return parts.join(' · ')
+  }
+  if (row.priceSource === 'crowdsourced') {
+    const sampleCount = Number(row.listingCount)
+    return Number.isFinite(sampleCount) && sampleCount > 0
+      ? `本服众包实价 · ${sampleCount} 卖家样本`
+      : '本服众包实价'
+  }
+  return ''
+}
+
+function applyNoListingEntry(key, entry) {
+  if (!key || !entry || typeof entry !== 'object') return false
+  if (isPricedBossQuoteEntry(priceMap[key])) return false
+  priceMap[key] = entry
+  syncIconMapEntry(key, entry)
+  delete priceDrafts[key]
+  return true
+}
+
 function bossHighValueTooltip(row) {
   const unpriced = Number(row?.unpricedHighValueCount) || 0
   const noListings = Number(row?.noListingHighValueCount) || 0
@@ -1763,9 +1823,7 @@ async function checkBossMarketPrices(boss) {
     }
     for (const [key, entry] of Object.entries(updatedNoListings)) {
       if (!Object.hasOwn(updatedPrices, key)) {
-        priceMap[key] = entry
-        syncIconMapEntry(key, entry)
-        delete priceDrafts[key]
+        applyNoListingEntry(key, entry)
       }
     }
     const bossItemKeys = new Set([...(boss.tickets || []), ...(boss.drops || [])].map((i) => i.itemKey))
@@ -1888,9 +1946,7 @@ async function checkSingleItem(item) {
     }
     for (const [key, entry] of Object.entries(updatedNoListings)) {
       if (!Object.hasOwn(updatedPrices, key)) {
-        priceMap[key] = entry
-        syncIconMapEntry(key, entry)
-        delete priceDrafts[key]
+        applyNoListingEntry(key, entry)
       }
     }
     const entry = updatedPrices[item.itemKey]
@@ -1899,7 +1955,11 @@ async function checkSingleItem(item) {
         delete overrides.itemPrices[item.itemKey]
         persistOverrides()
       }
-      ElMessage.success(`${item.nameCn} 本服实价：${formatPriceCell(entry.chaosValue)}`)
+      const priceLabel = formatToastPrice(entry.chaosValue)
+      const sourceLabel = entry.refreshedFromCatalog || entry.source === 'catalog'
+        ? '价格库最新价'
+        : '本服实价'
+      ElMessage.success(`${item.nameCn} ${sourceLabel}：${priceLabel}`)
     } else if (data.rateLimited) {
       lastCheckMessage.value = {
         variantId: activeVariantId,
@@ -1948,6 +2008,10 @@ onMounted(() => {
       const updated = payload.prices && typeof payload.prices === 'object' ? payload.prices : {}
       for (const [key, entry] of Object.entries(updated)) {
         if (!entry || typeof entry !== 'object') continue
+        if (entry.source === 'no_listings') {
+          applyNoListingEntry(key, entry)
+          continue
+        }
         priceMap[key] = entry
         syncIconMapEntry(key, entry)
         delete priceDrafts[key]
@@ -1959,9 +2023,7 @@ onMounted(() => {
       if (isUnmounted || !payload || typeof payload !== 'object') return
       if (payload.serverId && payload.serverId !== props.serverId) return
       if (payload.lastNoListing?.itemKey && payload.lastNoListing?.entry) {
-        priceMap[payload.lastNoListing.itemKey] = payload.lastNoListing.entry
-        syncIconMapEntry(payload.lastNoListing.itemKey, payload.lastNoListing.entry)
-        delete priceDrafts[payload.lastNoListing.itemKey]
+        applyNoListingEntry(payload.lastNoListing.itemKey, payload.lastNoListing.entry)
       }
       if (!payload.running) {
         if (!checkingVariantId.value || payload.variantId === checkingVariantId.value) {

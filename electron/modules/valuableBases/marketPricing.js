@@ -502,7 +502,48 @@ function medianOf(sorted = []) {
   return sorted.length % 2 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2
 }
 
-export function summarizeMarketListings(entries = [], { accountName = '', chaosPerDivine = 0, total = 0, tradeUrl = '' } = {}) {
+/**
+ * 按市集交易模式计算代表性参考价：
+ * - `securable`（立即一口价直购，无私聊摆拍钓鱼）：1 单取第 1 单；2 单取前 2 单均值；>=3 单取前 3 单中位数（第 2 名 sorted[1]）；
+ * - `non_instant`（国际服 available 等含私聊模式，与主查价器 computeNonInstantAnchorPrice 同口径）：
+ *   仅剔除明显断崖式低价钓鱼单（< 次低价 60%，最多剔除 2 单），再取 <= 首单 2 倍的前 4 单窗口中位数；
+ * - `median`（默认，保持 valuableBases 既有调用方全量中位数契约不变）。
+ */
+export function computeMarketAnchorPrice(sortedValues = [], { pricingMode = 'median' } = {}) {
+  const values = Array.isArray(sortedValues) ? sortedValues : []
+  const count = values.length
+  if (!count) return null
+  if (count === 1) return values[0]
+
+  if (pricingMode === 'securable') {
+    if (count === 2) return (values[0] + values[1]) / 2
+    return values[1]
+  }
+
+  if (pricingMode === 'non_instant') {
+    let startIdx = 0
+    const maxDrop = Math.min(2, count - 2)
+    while (startIdx < maxDrop && values[startIdx] < values[startIdx + 1] * 0.6) {
+      startIdx += 1
+    }
+    const trimmed = values.slice(startIdx)
+    const baseLow = trimmed[0]
+    const frontWindow = trimmed.filter((v) => v <= baseLow * 2.0).slice(0, 4)
+    const pool = frontWindow.length >= 2 ? frontWindow : trimmed.slice(0, Math.min(3, trimmed.length))
+    const med = medianOf(pool)
+    return med !== null && med > 0 ? med : baseLow
+  }
+
+  return medianOf(values)
+}
+
+export function summarizeMarketListings(entries = [], {
+  accountName = '',
+  chaosPerDivine = 0,
+  total = 0,
+  tradeUrl = '',
+  pricingMode = 'median'
+} = {}) {
   const seenSellers = new Set()
   const samples = []
   const currencyCounts = new Map()
@@ -541,7 +582,7 @@ export function summarizeMarketListings(entries = [], { accountName = '', chaosP
     .filter((v) => v !== null)
     .sort((a, b) => a - b)
 
-  const medianChaos = medianOf(chaosValues)
+  const medianChaos = computeMarketAnchorPrice(chaosValues, { pricingMode })
   const minChaos = chaosValues.length ? chaosValues[0] : null
   const maxChaos = chaosValues.length ? chaosValues[chaosValues.length - 1] : null
   const medianDivine = medianChaos !== null && chaosPerDivine > 0
@@ -561,6 +602,7 @@ export function summarizeMarketListings(entries = [], { accountName = '', chaosP
     .filter((s) => s.currency === dominantCurrency)
     .map((s) => s.amount)
     .sort((a, b) => a - b)
+  const dominantAnchor = computeMarketAnchorPrice(dominantAmounts, { pricingMode })
 
   return {
     totalListings: Number(total) || samples.length,
@@ -570,7 +612,8 @@ export function summarizeMarketListings(entries = [], { accountName = '', chaosP
     maxChaos: maxChaos !== null ? Number(maxChaos.toFixed(1)) : null,
     medianDivine,
     dominantCurrency,
-    dominantMedian: dominantAmounts.length ? Number(medianOf(dominantAmounts).toFixed(2)) : null,
+    dominantMedian: dominantAnchor !== null ? Number(dominantAnchor.toFixed(2)) : null,
+    pricingMode,
     icon: itemIcon,
     tradeUrl,
     checkedAt: new Date().toISOString(),
