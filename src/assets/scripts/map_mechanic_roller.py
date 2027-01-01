@@ -2159,7 +2159,7 @@ def _validate_currency_click_target(
     # 3. 必须位于卡片水平宽度的合法通货栏范围内（真实视觉结果均携带 region/iconSize，严格校验防横向漂移；兼容无 region/iconSize 的纯逻辑单测替身）
     has_visual_box = reg is not None or target.get("iconSize") is not None
     if has_visual_box:
-        pad_x = max(24.0, card_w * 0.14)
+        pad_x = max(24.0, icon_h * 0.85, card_w * 0.16)
         if cx < card_l - pad_x or cx > card_r + pad_x:
             return False, "click_outside_card_x"
 
@@ -3438,7 +3438,7 @@ class MapMechanicRollerSession:
         # 同时硬性要求卡片内有效底边实测宽度 >= max(64, 2.2*icon)，确保孤立粘贴图标（含单槽框）仍 100% 拒认！
         half_icon = max(36, int(round(expected_sz * 1.05)))
         half_w = max(half_icon, int(round(expected_sz * 1.65)))
-        top_pad = max(16, int(round(expected_sz * 0.55)))
+        top_pad = max(24, int(round(expected_sz * 0.72)))
         half_h = min(max(half_icon, int(round(dy_target)) + top_pad), max(half_icon, int(round(win_h * 0.14))))
         left = max(win_l, int(click_abs_x) - half_w)
         right = min(win_r, int(click_abs_x) + half_w)
@@ -3535,16 +3535,64 @@ class MapMechanicRollerSession:
         bot_band_gy = gy_abs[b_lo:b_hi, b_x1:b_x2]
         row_med_gy = np.median(bot_band_gy, axis=1)
         row_cov_gy = np.mean(bot_band_gy >= 14.0, axis=1)
-        best_r = int(np.argmax(row_med_gy))
-        if float(row_med_gy[best_r]) < 14.0 or float(row_cov_gy[best_r]) < 0.55:
-            return False
-        actual_bot_local = b_lo + best_r
-        above_y1 = max(0, actual_bot_local - max(8, int(round(expected_sz * 0.30))))
-        above_y2 = max(above_y1 + 2, actual_bot_local - 1)
-        above_max = np.max(strip[above_y1:above_y2, b_x1:b_x2], axis=2)
-        if above_max.size == 0 or float(np.mean(above_max <= 64)) < 0.45:
-            return False
-        return True
+        above_span = max(8, int(round(expected_sz * 0.30)))
+
+        # 严禁盲取单一 argmax(row_med_gy) 后一票否决：国服密集中文末行词缀梯度（200~300+）常远高于
+        # 暗地图上无亮边框卡片真实底边或单槽金属顶边（14~65），盲取 argmax 会跳入末行文字导致上方暗底占比 <0.45 误判 card_lost！
+        # 遍历全部满足水平梯度门槛的候选行，优先贴近 card_bottom 且位于 card_bottom - 3 以下的真实底边行，
+        # 只要存在合法底边行且其紧上方为暗底正文即放行。
+        cand_rows = [
+            idx
+            for idx in range(len(row_med_gy))
+            if float(row_med_gy[idx]) >= 14.0 and float(row_cov_gy[idx]) >= 0.55
+        ]
+        cand_rows.sort(
+            key=lambda idx: (
+                0 if (b_lo + idx) >= (local_bot_y - 3) else 1,
+                abs((b_lo + idx) - local_bot_y),
+                -float(row_med_gy[idx]),
+            )
+        )
+        for cand_r in cand_rows:
+            actual_bot_local = b_lo + cand_r
+            above_y1 = max(0, actual_bot_local - above_span)
+            above_y2 = max(above_y1 + 2, actual_bot_local - 1)
+            above_max = np.max(strip[above_y1:above_y2, b_x1:b_x2], axis=2)
+            if above_max.size > 0 and float(np.mean(above_max <= 64)) >= 0.45:
+                return True
+
+        # 暗地图无亮边兜底（仅常规底边梯度全部未通过时触发，正常亮地/常规卡 0ms 零触达）：
+        # PoE1 保险箱正文为无亮底框的纯黑半透明矩形，极暗石板/阴影单槽场景下底边跃变可能弱于 14；
+        # 同时要求卡底紧上方宽带为纯黑正文留白 + 其正上方严格位于槽顶之上存在宽幅高对比度词缀/状态文字笔画，
+        # 确保纯黑背景孤立图标（带或不带单槽框、即使伪造 card_region）仍 100% 返回 False！
+        border_w = b_x2 - b_x1
+        if border_w >= min_border_span and 4 <= local_bot_y <= slot_top_local + 2:
+            pad_bot_y1 = max(0, local_bot_y - max(6, int(round(expected_sz * 0.18))))
+            pad_bot_y2 = min(rh, max(pad_bot_y1 + 2, local_bot_y))
+            bot_pad_max = np.max(strip[pad_bot_y1:pad_bot_y2, b_x1:b_x2], axis=2)
+            if bot_pad_max.size > 0 and float(np.mean(bot_pad_max <= 24)) >= 0.65:
+                text_y2 = min(local_bot_y - 2, slot_top_local - max(6, int(round(expected_sz * 0.20))))
+                text_y1 = max(0, local_bot_y - max(22, int(round(expected_sz * 0.72))))
+                if text_y2 - text_y1 >= 6:
+                    text_max = np.max(strip[text_y1:text_y2, b_x1:b_x2], axis=2)
+                    text_gy = gy_abs[text_y1:text_y2, b_x1:b_x2]
+                    bright_cols = np.any(text_max >= 85, axis=0)
+                    bright_col_idxs = np.flatnonzero(bright_cols)
+                    bright_span = (
+                        int(bright_col_idxs[-1] - bright_col_idxs[0] + 1)
+                        if bright_col_idxs.size >= 2
+                        else 0
+                    )
+                    max_p75_gy = float(np.max(np.percentile(text_gy, 75, axis=1)))
+                    dark_in_text = float(np.mean(text_max <= 36))
+                    if (
+                        max_p75_gy >= 40.0
+                        and int(bright_col_idxs.size) >= max(16, int(round(border_w * 0.14)))
+                        and bright_span >= max(32, int(round(border_w * 0.32)))
+                        and dark_in_text >= 0.35
+                    ):
+                        return True
+        return False
 
     def _rescan_tray_full_scale(
         self,
@@ -5674,6 +5722,7 @@ class MapMechanicRollerSession:
                     if not valid_target:
                         invalid_click_guard_streak += 1
                         tracked_card_region = None
+                        steady_prior = None
                         self._prefetched_roi_frame = None
                         park_x_g, park_y_g = compute_safe_park_point(cr, bounds)
                         pk_ok, pk_c, pk_m = _move_park_or_abort(park_x_g, park_y_g)
@@ -5794,6 +5843,7 @@ class MapMechanicRollerSession:
                         if click_code == "card_lost":
                             invalid_click_guard_streak += 1
                             tracked_card_region = None
+                            steady_prior = None
                             self._prefetched_roi_frame = None
                             park_x_v, park_y_v = compute_safe_park_point(cr, bounds)
                             pk_ok, pk_c, pk_m = _move_park_or_abort(park_x_v, park_y_v)

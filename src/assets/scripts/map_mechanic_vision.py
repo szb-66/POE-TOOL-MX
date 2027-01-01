@@ -2116,7 +2116,7 @@ def _extract_body_box(
 
     ui_ref_w = _ui_ref_width(img_w, img_h)
     equiv_16_9_w = _ui_equiv_16_9_width(img_h)
-    min_valid_w = max(90, int(round(ui_ref_w * 0.10)))
+    min_valid_w = max(72, int(round(ui_ref_w * 0.075)))
     max_valid_w = max(min_valid_w + 16, min(int(round(img_w * 0.82)), int(round(equiv_16_9_w * 0.42))))
 
     def _anchor_body_via_header_band() -> tuple[int, int, int, int] | None:
@@ -2206,14 +2206,58 @@ def _extract_body_box(
         best_tol = max(6, int(round(best_w * 0.035)))
         return [row for row in pool if abs(row[3] - best_w) <= best_tol]
 
+    # 2D 高大实心亮块掩膜（提前计算并在后文底边精修中直接复用，0ms 额外开销）：
+    # 1080p 真实文字行高仅 10~18px，在 (k_icon_w, k_icon_h) 开运算下严格为 0；
+    # 30~44px 通货图标保留实心核心，既防止 5 槽宽通货栏在 1 行极窄保险箱下方抢占宽度簇，又在底边精修中隔离通货图标。
+    k_icon_w = max(8, int(round(img_h * 0.008)))
+    k_icon_h = max(20, int(round(img_h * 0.019)))
+    nt_bright_thr = max(55, dark_thr + 14)
+    bright_solid_u8 = cv2.morphologyEx(
+        np.uint8((max_ch >= nt_bright_thr) & (~bar_dil)) * 255,
+        cv2.MORPH_CLOSE,
+        cv2.getStructuringElement(cv2.MORPH_RECT, (3, 3)),
+    )
+    icon_block_mask = (
+        cv2.morphologyEx(
+            bright_solid_u8,
+            cv2.MORPH_OPEN,
+            cv2.getStructuringElement(cv2.MORPH_RECT, (k_icon_w, k_icon_h)),
+        )
+        > 0
+    )
+    icon_block_dil = (
+        cv2.dilate(
+            np.uint8(icon_block_mask) * 255,
+            cv2.getStructuringElement(cv2.MORPH_RECT, (9, 9)),
+        )
+        > 0
+    )
+    icon_in_filled = icon_block_mask & filled
+    icon_row_counts = np.count_nonzero(icon_in_filled, axis=1)
+    icon_row_raw = icon_row_counts >= max(24, k_icon_w * 3)
+    if np.any(icon_row_raw):
+        pad_icon_r = max(6, k_icon_h // 3)
+        icon_row_flag = (
+            cv2.dilate(
+                np.uint8(icon_row_raw).reshape(-1, 1) * 255,
+                cv2.getStructuringElement(cv2.MORPH_RECT, (1, pad_icon_r * 2 + 1)),
+            ).ravel()
+            > 0
+        )
+    else:
+        icon_row_flag = icon_row_raw
+
     used_header_anchor = False
     sl = sr = st = sb = 0
     if len(valid_rows) >= 14:
-        # 正文盒宽度在绝大多数行里高度一致：优先锁定包含暗底内纯净蓝/红词缀文字的主垂直带与水平重叠行，
-        # 彻底隔绝正文下方暗色树根/掉落物标签或上方地形建筑抢占宽度簇导致卡片左右削边！
-        cluster_pool = valid_rows
+        # 正文盒宽度在绝大多数行里高度一致：优先排除下方高大通货图标槽行，并锁定包含暗底内纯净蓝/红词缀文字的主垂直带与水平重叠行，
+        # 彻底隔绝极窄 1 行保险箱下方的宽通货栏、暗色树根/掉落物标签或上方地形建筑抢占宽度簇导致卡片被吞并或左右削边！
+        non_icon_valid_rows = [row for row in valid_rows if not bool(icon_row_flag[row[0]])]
+        base_valid_rows = non_icon_valid_rows if len(non_icon_valid_rows) >= 14 else valid_rows
+        cluster_pool = base_valid_rows
         band_pad = max(20, int(round(img_h * 0.024)))
-        chroma_rows = np.flatnonzero(np.count_nonzero(strict_chroma_text, axis=1) >= 3)
+        chroma_no_icon = strict_chroma_text & (~icon_block_dil) & (~icon_row_flag[:, None])
+        chroma_rows = np.flatnonzero(np.count_nonzero(chroma_no_icon, axis=1) >= 3)
         selected_chroma_band = False
         if chroma_rows.size > 0:
             chroma_gap = max(24, int(round(img_h * 0.032)))
@@ -2226,7 +2270,7 @@ def _extract_body_box(
 
             def _chroma_seg_score(seg: list[int]) -> tuple[int, int, int]:
                 s0, s1 = seg[0], seg[-1] + 1
-                px_cnt = int(np.count_nonzero(strict_chroma_text[s0:s1, :]))
+                px_cnt = int(np.count_nonzero(chroma_no_icon[s0:s1, :]))
                 if anchor_y is not None and len(c_segs) > 1:
                     ay_local = anchor_y - float(ry1)
                     est_top = float(s0) - max(36.0, img_h * 0.052)
@@ -2239,32 +2283,34 @@ def _extract_body_box(
 
             best_c_seg = max(c_segs, key=_chroma_seg_score)
             c_s0, c_s1 = best_c_seg[0], best_c_seg[-1] + 1
-            c_cols = np.flatnonzero(np.count_nonzero(strict_chroma_text[c_s0:c_s1, :], axis=0) >= 1)
+            c_cols = np.flatnonzero(np.count_nonzero(chroma_no_icon[c_s0:c_s1, :], axis=0) >= 1)
             c_lo = max(0, c_s0 - band_pad)
             c_hi = min(filled.shape[0] - 1, (c_s1 - 1) + band_pad)
             if c_cols.size > 0:
                 cx_lo, cx_hi = int(c_cols[0]), int(c_cols[-1])
                 chroma_band_rows = [
-                    row for row in valid_rows
+                    row for row in base_valid_rows
                     if c_lo <= row[0] <= c_hi and row[2] >= cx_lo and row[1] <= cx_hi
                 ]
             else:
-                chroma_band_rows = [row for row in valid_rows if c_lo <= row[0] <= c_hi]
+                chroma_band_rows = [row for row in base_valid_rows if c_lo <= row[0] <= c_hi]
             if len(chroma_band_rows) >= 14:
                 cluster_pool = chroma_band_rows
                 selected_chroma_band = True
 
         if not selected_chroma_band:
-            roi_text_rows = np.flatnonzero(np.count_nonzero(text_in_dark, axis=1) >= 3)
+            roi_text_rows = np.flatnonzero(np.count_nonzero(text_in_dark & (~icon_block_dil), axis=1) >= 3)
             if roi_text_rows.size > 0:
                 t_lo = max(0, int(roi_text_rows[0]) - band_pad)
                 t_hi = min(filled.shape[0] - 1, int(roi_text_rows[-1]) + band_pad)
-                text_band_rows = [row for row in valid_rows if t_lo <= row[0] <= t_hi]
+                text_band_rows = [row for row in base_valid_rows if t_lo <= row[0] <= t_hi]
                 if len(text_band_rows) >= 14:
                     cluster_pool = text_band_rows
 
         best_cluster = _find_best_width_cluster(cluster_pool)
-        if len(best_cluster) < 14 and cluster_pool is not valid_rows:
+        if len(best_cluster) < 14 and cluster_pool is not base_valid_rows:
+            best_cluster = _find_best_width_cluster(base_valid_rows)
+        if len(best_cluster) < 14 and base_valid_rows is not valid_rows:
             best_cluster = _find_best_width_cluster(valid_rows)
 
         if len(best_cluster) >= 14:
@@ -2476,8 +2522,26 @@ def _extract_body_box(
         max_gap = max(16, int(round(img_h * 0.022)))
         min_seg_h = max(22, int(round(img_h * 0.024)))
 
+        # 仅在 [sl:sr] 宽度内检查高大通货图标行（绝不受卡外左右两侧远处技能/物品图标干扰），
+        # 避免紧邻矮卡片下方 4px 的通货槽黑底被 max_gap 合并进卡片正文段！
+        seg_icon_raw = np.count_nonzero(icon_block_mask[:, sl:sr], axis=1) >= max(24, k_icon_w * 3)
+        if np.any(seg_icon_raw):
+            seg_icon_pad = max(4, k_icon_h // 4)
+            seg_icon_rows = (
+                cv2.dilate(
+                    np.uint8(seg_icon_raw).reshape(-1, 1) * 255,
+                    cv2.getStructuringElement(cv2.MORPH_RECT, (1, seg_icon_pad * 2 + 1)),
+                ).ravel()
+                > 0
+            )
+        else:
+            seg_icon_rows = seg_icon_raw
+
         def _extract_best_segment(r_thr: float) -> tuple[int, int] | None:
-            c_rows = np.flatnonzero((filled_cov >= filled_thr) & (real_cov >= r_thr)).tolist()
+            row_ok = (filled_cov >= filled_thr) & (real_cov >= r_thr)
+            c_rows = np.flatnonzero(row_ok & (~seg_icon_rows)).tolist()
+            if len(c_rows) < 14:
+                c_rows = np.flatnonzero(row_ok).tolist()
             if len(c_rows) < 14:
                 return None
             segs: list[list[int]] = []
@@ -2778,34 +2842,8 @@ def _extract_body_box(
     bot_inner_l = sl + bot_pad_x
     bot_inner_r = max(bot_inner_l + 4, sr - bot_pad_x)
 
-    # 2D 高大实心亮块掩膜：1080p 真实文字与合成矩形文字行高仅 10~18px，在 (k_icon_w, k_icon_h) 开运算下严格为 0；
-    # 而 30~44px 通货图标与亮底托盘块保留数百至数千像素实心核心，彻底隔离金色/彩色通货图标！
-    k_icon_w = max(8, int(round(img_h * 0.008)))
-    k_icon_h = max(20, int(round(img_h * 0.019)))
-    nt_bright_thr = max(55, dark_thr + 14)
+    # 复用于前文已计算的 2D 高大实心亮块掩膜（icon_block_mask / icon_block_dil），零重复计算开销
     all_dark_thr = max(18, eff_dark_thr + 2) if used_tight_dark else max(42, dark_thr - 2)
-    # 先以 3×3 闭运算填平通货图标内部 1~2px 暗色雕纹（单行文字行高 10~18px 仍远小于 k_icon_h 严格为 0）
-    bright_solid_u8 = cv2.morphologyEx(
-        np.uint8((max_ch >= nt_bright_thr) & (~bar_dil)) * 255,
-        cv2.MORPH_CLOSE,
-        cv2.getStructuringElement(cv2.MORPH_RECT, (3, 3)),
-    )
-    icon_block_mask = (
-        cv2.morphologyEx(
-            bright_solid_u8,
-            cv2.MORPH_OPEN,
-            cv2.getStructuringElement(cv2.MORPH_RECT, (k_icon_w, k_icon_h)),
-        )
-        > 0
-    )
-    # 轻微膨胀实心图标核心以覆盖圆角/边缘抗锯齿像素，防止暗黑背景下孤立通货图标（如知识卷轴）被误当正文末行
-    icon_block_dil = (
-        cv2.dilate(
-            np.uint8(icon_block_mask) * 255,
-            cv2.getStructuringElement(cv2.MORPH_RECT, (9, 9)),
-        )
-        > 0
-    )
 
     # 检测正文下方的卡片底水平边框线 / 托盘顶边作为底界硬上限（严禁把宽词缀行或内部分隔线误判为底边框）
     text_no_icon = body_text_union & (~icon_block_dil)
@@ -3015,6 +3053,14 @@ def _extract_body_box(
         return None
 
     t_cnt = int(np.count_nonzero(body_text_union[st:sb, sl:sr]))
+    icon_slice_body = icon_block_mask[st:sb, sl:sr]
+    icon_core_rows = int(np.count_nonzero(np.count_nonzero(icon_slice_body, axis=1) >= max(24, k_icon_w * 3)))
+    icon_core_px_body = int(np.count_nonzero(icon_slice_body))
+    if icon_core_rows >= max(16, int(round((sb - st) * 0.50))) and (
+        int(np.count_nonzero(text_no_icon[st:sb, sl:sr])) < 24
+        or icon_core_px_body >= max(300, int(round(t_cnt * 0.45)))
+    ):
+        return None
     dark_slice = max_ch[st:sb, sl:sr] <= max(48, dark_thr + 4)
     bar_slice = health_bar_pix[st:sb, sl:sr]
     dark_ratio = float(np.mean(dark_slice))
@@ -3075,7 +3121,7 @@ def _build_located_card_dict(
     title_region = {"x": ox + x1, "y": oy + y1, "width": x2 - x1, "height": header_h}
     body_region = {"x": ox + x1, "y": oy + body_top, "width": x2 - x1, "height": max(1, y2 - body_top)}
 
-    tray_pad_x = max(18, int(round((x2 - x1) * 0.10)))
+    tray_pad_x = max(int(round(full_h * 0.068)), int(round((x2 - x1) * 0.18)))
     tray_x1 = max(0, x1 - tray_pad_x)
     tray_x2 = min(roi_w, x2 + tray_pad_x)
     tray_y1 = max(0, y2 - max(6, int(round(full_h * 0.006))))
@@ -3187,7 +3233,7 @@ def locate_mechanic_cards(
         fx2 = min(roi_w, int(round(bx2 / scale)))
         fy2 = min(roi_h, int(round(by2 / scale)))
         fw = fx2 - fx1
-        if fw < int(round(ui_ref_full_w * 0.10)):
+        if fw < max(72, int(round(ui_ref_full_w * 0.075))):
             return None
 
         single_h = max(20, int(round(full_h * 0.0295)))
@@ -3517,7 +3563,7 @@ def locate_mechanic_cards(
 
     for cnt in contours:
         x, y, w, h = cv2.boundingRect(cnt)
-        if w < ui_ref_ww * 0.095 or h < full_wh * 0.024:
+        if w < ui_ref_ww * 0.072 or h < full_wh * 0.024:
             continue
         if w > full_ww * 0.72 or h > full_wh * 0.85:
             # 暗黑地图导致整片地面连成超大暗轮廓：仅保留紧邻暗底的亮标题框/边框做局部聚类提取卡片候选子框
@@ -3646,7 +3692,7 @@ def locate_mechanic_cards(
         cb_w, cb_h = cb_x2 - cb_x1, cb_y2 - cb_y1
         card_shape_bonus = (
             1200.0
-            if (ui_ref_ww * 0.10 <= cb_w <= min(full_ww * 0.82, equiv_ww * 0.44) and full_wh * 0.025 <= cb_h <= full_wh * 0.45)
+            if (ui_ref_ww * 0.075 <= cb_w <= min(full_ww * 0.82, equiv_ww * 0.44) and full_wh * 0.025 <= cb_h <= full_wh * 0.45)
             else 0.0
         )
         # 桶 A 纯结构分：按暗底紧实度 + 亮边框 + 卡片几何比例排序，纯白卡(br_px==0)与蓝/黄卡完全平等竞争
@@ -5143,7 +5189,7 @@ def _refine_card_above_tray_seed(
             if -int(icon_est * 0.4) <= gap_y <= max(80, int(round(full_h * 0.09))) and abs(c_cx - seed_point[0]) <= max(
                 135.0, float(cr["width"]) * 0.52
             ):
-                tray_pad_x = max(36, int(round(int(cr["width"]) * 0.14)))
+                tray_pad_x = max(int(round(full_h * 0.068)), int(round(int(cr["width"]) * 0.18)))
                 tx1 = max(0, int(cr["x"]) - tray_pad_x)
                 tx2 = min(full_w, int(cr["x"]) + int(cr["width"]) + tray_pad_x)
                 ty1 = max(0, c_bot - max(4, int(round(full_h * 0.005))))
@@ -5240,14 +5286,23 @@ _NON_MECHANIC_TITLE_BLACKLIST_RE = re.compile(
     re.IGNORECASE,
 )
 
+# 严格无歧义玩法核心名词（用于豁免装备词黑名单：例如「药剂师的保险箱」「暗影魔杖 保险箱」包含「药剂/魔杖」但明确是保险箱，
+# 而「奥术魔杖」「命运戒指」不含核心玩法名词仍被装备黑名单 100% 拦截）
+_STRONG_MECHANIC_TITLE_NOUN_RE = re.compile(
+    r"(?:保[险險]箱|[宝寶]箱|锁箱|鎖箱|藏[宝寶]|箱子|根[须鬚]|神[圣聖]植物|庄园|莊園|花园|花園|精髓|神[龛龕]|"
+    r"祭[坛壇]|圣[坛壇]|聖[壇坛]|遗物|遺物|strongbox|lockbox|harvest|sacred\s+flora|essence|shrine|altar)",
+    re.IGNORECASE,
+)
+
 _MECHANIC_TITLE_POSITIVE_RE = re.compile(
     r"(?:保[险險]箱|[宝寶]箱|根[须鬚]|原始|[鲜鮮]活|活性|野性|荒野|灌木|[丛叢]|[种種]子|花园|花園|精髓|神[龛龕]|"
     r"神[圣聖]植物|命能|花[苞蕾]|藤蔓|"
-    r"强盗|强[盜盗]|藏[宝寶]|箱子|祭[坛壇]|异界|異界|[战戰]利品|遗物|遺物|圣[坛壇]|聖[壇坛]|"
+    r"强盗|强[盜盗]|藏[宝寶]|箱子|锁箱|鎖箱|祭[坛壇]|异界|異界|[战戰]利品|遗物|遺物|圣[坛壇]|聖[壇坛]|"
     r"扭曲|植株|枯萎|凋零|[远遠]征|庄园|莊園|奥术|奧術|制图|製圖|珠宝|珠寶|命运|命運|"
+    r"药剂师|藥劑師|特工|研究者|铁匠|鐵匠|护甲匠|護甲匠|宝石匠|寶石匠|工匠|占卜师|占卜師|"
     r"strongbox|chest|cache|coffer|vault|roots?|primal|vivid|wild|brambles?|harvest|plot|seed|pod|bulb|"
     r"grain|maw|vine|crop|grove|flora|essence|shrine|altar|relic|lockbox|arcanist|artisan|cartographer|diviner|"
-    r"gemcutter|jeweller|ornate|armourer|blacksmith|remnant|runic|monolith)",
+    r"gemcutter|jeweller|ornate|armourer|blacksmith|chemist|operative|researcher|remnant|runic|monolith)",
     re.IGNORECASE,
 )
 
@@ -5546,9 +5601,10 @@ def _verify_mechanic_card_identity(
     joined_title = " ".join(title_texts).strip()
     if not joined_title and not uncertain_mode:
         return False, "empty_title_ocr", []
+    has_strong_mechanic_noun = bool(joined_title and _STRONG_MECHANIC_TITLE_NOUN_RE.search(joined_title))
     if joined_title and (
-        _NON_MECHANIC_TITLE_BLACKLIST_RE.search(joined_title)
-        or _NON_MECHANIC_HUD_TITLE_RE.search(joined_title)
+        _NON_MECHANIC_HUD_TITLE_RE.search(joined_title)
+        or (not has_strong_mechanic_noun and _NON_MECHANIC_TITLE_BLACKLIST_RE.search(joined_title))
     ):
         return False, f"non_mechanic_title:{joined_title}", title_texts
 
@@ -5733,7 +5789,8 @@ def _verify_card_candidate_joint(
         if gap_y < min_gap_y or gap_y > max_gap_y:
             continue
         ic_cx = abs_x + iw_i / 2.0
-        if ic_cx < int(cr["x"]) - iw_i * 0.45 or ic_cx > int(cr["x"]) + int(cr["width"]) + iw_i * 0.45:
+        slot_pad_x = max(iw_i * 0.85, float(cr["width"]) * 0.16)
+        if ic_cx < int(cr["x"]) - slot_pad_x or ic_cx > int(cr["x"]) + int(cr["width"]) + slot_pad_x:
             continue
         valid_icons.append(
             {
@@ -6656,10 +6713,10 @@ def predict_and_verify_steady_card(
     gy_abs = np.abs(cv2.Sobel(gray, cv2.CV_32F, 0, 1, ksize=3))
     gx_abs = np.abs(cv2.Sobel(gray, cv2.CV_32F, 1, 0, ksize=3))
 
-    # 1. 多列核对卡片正文底边 card_bottom（避免被单条竖线干扰；按 16:9 等效宽度缩放以防 21:9 带鱼屏窄卡越界）
+    # 1. 多列核对卡片正文底边 card_bottom（避免被单条竖线或末行密集中文文字劫持；按 16:9 等效宽度缩放兼容极窄白卡与 21:9 带鱼屏）
     ui_ref_steady_w = _ui_ref_width(full_w, full_h)
     equiv_steady_w = _ui_equiv_16_9_width(full_h)
-    core_hw = max(24, int(round(ui_ref_steady_w * 0.045)))
+    core_hw = max(24, int(round(ui_ref_steady_w * 0.036)))
     c_x1 = max(0, loc_cx - core_hw)
     c_x2 = min(sw_c, loc_cx + core_hw)
     if c_x2 - c_x1 < 24:
@@ -6670,12 +6727,39 @@ def predict_and_verify_steady_card(
     if bot_search_hi <= bot_search_lo:
         return None
     bot_strip_gy = np.median(gy_abs[bot_search_lo : bot_search_hi + 1, c_x1:c_x2], axis=1)
-    best_bot_off = int(np.argmax(bot_strip_gy))
-    if float(bot_strip_gy[best_bot_off]) < 14.0:
-        return None
-    refined_bot = bot_search_lo + best_bot_off
-    above_bot_patch = max_ch[max(0, refined_bot - 16) : refined_bot, c_x1:c_x2]
-    if above_bot_patch.size == 0 or float(np.mean(above_bot_patch <= 64)) < 0.45:
+    # 严禁盲取单一 argmax(bot_strip_gy) 跳入末行密集中文词缀：先筛出梯度达标且上方为暗底正文的合法底边行，
+    # 优先选最靠近 loc_bot 且在 loc_bot - 3 以下的真实底边行，防止切掉最后一行词缀或因上方文字过密误退 None。
+    bot_cands = [
+        idx for idx in range(len(bot_strip_gy)) if float(bot_strip_gy[idx]) >= 14.0
+    ]
+    bot_cands.sort(
+        key=lambda idx: (
+            0 if (bot_search_lo + idx) >= (loc_bot - 3) else 1,
+            abs((bot_search_lo + idx) - loc_bot),
+            -float(bot_strip_gy[idx]),
+        )
+    )
+    refined_bot: int | None = None
+    for cand_off in bot_cands:
+        cand_bot = bot_search_lo + cand_off
+        above_bot_patch = max_ch[max(0, cand_bot - 16) : cand_bot, c_x1:c_x2]
+        if above_bot_patch.size > 0 and float(np.mean(above_bot_patch <= 64)) >= 0.45:
+            refined_bot = cand_bot
+            break
+    if refined_bot is None:
+        # 暗地图无亮底边补充：若 loc_bot 附近存在弱底边过渡 (>=8.0) 且紧上方纯黑正文占比极高，
+        # 允许沿该底边继续接受后续标题顶/底双边与左右边框 5 重联合核验。
+        weak_lo = max(bot_search_lo, loc_bot - 4)
+        weak_hi = min(bot_search_hi, loc_bot + 6)
+        if weak_hi >= weak_lo:
+            w_slice = bot_strip_gy[weak_lo - bot_search_lo : weak_hi - bot_search_lo + 1]
+            w_off = int(np.argmax(w_slice))
+            if float(w_slice[w_off]) >= 8.0:
+                w_bot = weak_lo + w_off
+                above_dark_patch = max_ch[max(0, w_bot - 12) : w_bot, c_x1:c_x2]
+                if above_dark_patch.size > 0 and float(np.mean(above_dark_patch <= 36)) >= 0.65:
+                    refined_bot = w_bot
+    if refined_bot is None:
         return None
 
     # 2. 向上多列核对标题底线 body_y1（跳过短卡内部分隔线：上方须符合单/双行标题边框，下方须暗底）
@@ -6719,13 +6803,18 @@ def predict_and_verify_steady_card(
             hdr_bright = float(np.mean(max_ch[top_y:cand_y, c_x1:c_x2] >= 65))
             if hdr_bright < 0.12:
                 continue
-            # 核对真实标题栏在横向更宽处仍具顶/底边框线（守卫行内部分隔线通常仅居中短线且上方两翼全黑无饰边）
-            wide_hw = max(core_hw + 24, int(round(ui_ref_steady_w * 0.075)))
+            # 核对真实标题栏在横向更宽处仍具顶/底边框线（守卫行内部分隔线通常仅居中短线且上方两翼全黑无饰边；
+            # 宽窗按 0.048 16:9 等效半宽对齐窄白保险箱，避免 155~190px 窄白卡因宽窗越出卡外导致中位数塌缩）
+            wide_hw = max(core_hw + 12, int(round(ui_ref_steady_w * 0.048)))
             wx1 = max(0, loc_cx - wide_hw)
             wx2 = min(sw_c, loc_cx + wide_hw)
-            top_wide_gy = float(np.max(np.median(gy_abs[max(0, top_y - 3) : min(sh_c, top_y + 4), wx1:wx2], axis=1)))
-            bot_wide_gy = float(np.max(np.median(gy_abs[max(0, cand_y - 3) : min(sh_c, cand_y + 4), wx1:wx2], axis=1)))
-            if top_wide_gy < 14.0 or bot_wide_gy < 14.0:
+            top_wide_band = gy_abs[max(0, top_y - 3) : min(sh_c, top_y + 4), wx1:wx2]
+            bot_wide_band = gy_abs[max(0, cand_y - 3) : min(sh_c, cand_y + 4), wx1:wx2]
+            top_wide_gy = float(np.max(np.median(top_wide_band, axis=1)))
+            bot_wide_gy = float(np.max(np.median(bot_wide_band, axis=1)))
+            top_wide_ok = top_wide_gy >= 14.0 or float(np.max(np.mean(top_wide_band >= 14.0, axis=1))) >= 0.42
+            bot_wide_ok = bot_wide_gy >= 14.0 or float(np.max(np.mean(bot_wide_band >= 14.0, axis=1))) >= 0.42
+            if not (top_wide_ok and bot_wide_ok):
                 continue
             above_top_y1 = max(0, top_y - 16)
             above_top_y2 = max(above_top_y1 + 1, top_y - 2)
@@ -6755,7 +6844,7 @@ def predict_and_verify_steady_card(
     core_p25 = float(np.percentile(core_body_luma, 25)) if core_body_luma.size else 18.0
     adaptive_dark_thr = max(26, min(62, int(round(core_p25 + 14))))
     col_dark_cov = np.mean(max_ch[best_body_y1:refined_bot, :] <= adaptive_dark_thr, axis=0)
-    min_hw = max(60, int(round(ui_ref_steady_w * 0.048)))
+    min_hw = max(48, int(round(ui_ref_steady_w * 0.036)))
     max_hw = min(sw_c // 2 - 2, max(220, int(round(equiv_steady_w * 0.28))))
 
     def _find_side_edge(direction: int) -> tuple[int | None, float]:
@@ -6874,7 +6963,7 @@ def predict_and_verify_steady_card(
         }
 
     # 6. 托盘残差核对
-    tray_pad_x = max(36, int(round(card_w * 0.14)))
+    tray_pad_x = max(int(round(full_h * 0.068)), int(round(card_w * 0.18)))
     tray_x = max(sub_ox, card_x - tray_pad_x)
     tray_r = min(sub_ox + sw_c, card_x + card_w + tray_pad_x)
     tray_y = max(sub_oy, sub_oy + refined_bot - max(4, int(round(full_h * 0.005))))

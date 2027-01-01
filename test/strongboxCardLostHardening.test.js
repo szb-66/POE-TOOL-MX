@@ -386,3 +386,248 @@ print(json.dumps({'ok': True, 'recoveryStopCode': res_a['stopCode'], 'permanentS
   assert.equal(parsed.recoveryStopCode, 'matched')
   assert.equal(parsed.permanentShiftStopCode, 'card_lost')
 })
+
+test('Strongbox card_lost #3: 无亮底边+密集中文末行词缀+暗地面单槽微块复验与稳态底边不被末行文字劫持，且孤立图标仍 100% 拒认', () => {
+  const out = runPy(`
+import json, threading, cv2, numpy as np
+import map_mechanic_vision as v
+import map_mechanic_roller as mmr
+
+W, H = 1920, 1080
+bounds = {'left': 0, 'top': 0, 'right': W, 'bottom': H}
+templates = {k: art for k, _n, art in v.load_currency_templates()}
+
+def paste_icon(img, key, cx, cy, icon_h, with_slot_box=True):
+    art = templates[key]
+    iw = int(round(icon_h * art.shape[1] / art.shape[0]))
+    scaled = cv2.resize(art, (iw, icon_h), interpolation=cv2.INTER_AREA)
+    x1 = cx - iw // 2
+    y1 = cy - icon_h // 2
+    if with_slot_box:
+        cv2.rectangle(img, (x1 - 4, y1 - 4), (x1 + iw + 4, y1 + icon_h + 4), (14, 14, 16), -1)
+        cv2.rectangle(img, (x1 - 4, y1 - 4), (x1 + iw + 4, y1 + icon_h + 4), (66, 72, 74), 1)
+    alpha = scaled[:, :, 3:4].astype(np.float32) / 255.0
+    roi = img[y1:y1 + icon_h, x1:x1 + iw].astype(np.float32)
+    img[y1:y1 + icon_h, x1:x1 + iw] = np.uint8(scaled[:, :, :3] * alpha + roi * (1.0 - alpha))
+
+# 构造逼近真实 PoE1 国服保险箱的卡片：无正文底边框线（纯黑半透明底直接贴暗石板背景），
+# 倒数 2 行高密度亮蓝词缀紧邻卡底上方 8px（其行梯度 ~260 远高于卡底或单槽顶边 16~25），仅 1 枚单槽通货（如未鉴定知识卷轴/混沌石）
+for bg_bgr in ((20, 22, 18), (12, 13, 12), (6, 6, 6)):
+    img = np.full((H, W, 3), bg_bgr, dtype=np.uint8)
+    cx, bot = 960, 520
+    cw, bh = 340, 120
+    hdr_h = int(round(H * 0.0505))
+    x1, x2 = cx - cw // 2, cx + cw // 2
+    by1, ty1 = bot - bh, bot - bh - hdr_h
+    # 标题栏（稀有金色双行）
+    cv2.rectangle(img, (x1, ty1), (x2, by1), (32, 54, 68), -1)
+    cv2.rectangle(img, (x1, ty1), (x2, by1), (110, 200, 235), 2)
+    cv2.putText(img, 'Strongbox', (x1 + 88, by1 - 14), cv2.FONT_HERSHEY_SIMPLEX, 0.72, (120, 220, 250), 2, cv2.LINE_AA)
+    # 正文盒：纯黑底，无任何亮色底边框线！
+    cv2.rectangle(img, (x1, by1), (x2, bot), (3, 3, 3), -1)
+    # 模拟国服高密度蓝色词缀行，末行落在 bot - 9 处（水平密集亮笔画覆盖正文宽度，产生极高垂直梯度）
+    for row_y in (bot - 42, bot - 26, bot - 11):
+        for gx in range(x1 + 20, x2 - 20, 10):
+            cv2.rectangle(img, (gx, row_y - 6), (gx + 7, row_y + 2), (245, 165, 125), -1)
+    icon_h = int(round(H * 0.0355))
+    tray_y = bot + int(round(icon_h * 0.74))
+    paste_icon(img, 'chaos', cx, tray_y, icon_h, with_slot_box=True)
+    cr = {'x': x1, 'y': ty1, 'width': cw, 'height': bot - ty1}
+
+    sess = mmr.MapMechanicRollerSession(
+        {'preset': {'strategy': 'chaos', 'targetGroups': []}, 'playSoundOnStop': False},
+        stop_event=threading.Event(),
+        frame_capturer=lambda rect, grabber=None, im=img: im[rect['top']:rect['top']+rect['height'], rect['left']:rect['left']+rect['width']].copy(),
+    )
+    ok_pre = sess._verify_target_still_present_before_click(
+        click_abs_x=cx,
+        click_abs_y=tray_y,
+        currency_key='chaos',
+        icon_size=icon_h,
+        bounds=bounds,
+        card_bottom=bot,
+        card_region=cr,
+    )
+    assert ok_pre is True, f'dark floor {bg_bgr} single-slot dense-text strongbox must pass pre-click check'
+
+    # 非极黑地面下稳态预测也必须锁定在真实底边附近（不跳进 bot-11 截断末行词缀）
+    if bg_bgr[0] >= 12:
+        st = v.predict_and_verify_steady_card(
+            img,
+            {'cardCx': float(cx), 'cardBottom': float(bot), 'trayY': float(tray_y), 'iconSize': icon_h},
+            roi_offset=(0, 0),
+            full_frame_size=(W, H),
+        )
+        assert isinstance(st, dict) and st.get('status') == 'ok', (bg_bgr, st)
+        got_bot = st['card']['cardRegion']['y'] + st['card']['cardRegion']['height']
+        assert abs(got_bot - bot) <= 4, f'steady cardBottom drifted into affix text: got={got_bot}, true={bot}'
+
+# 对抗安全复验：纯黑背景 (6,6,6) / (22,22,22) 孤立图标（带/不带单槽框 + 伪造 card_region）仍必须 100% 返回 False！
+for bg_bgr in ((6, 6, 6), (22, 22, 22)):
+    for with_box in (False, True):
+        iso = np.full((H, W, 3), bg_bgr, dtype=np.uint8)
+        paste_icon(iso, 'chaos', 960, 548, 38, with_slot_box=with_box)
+        sess_iso = mmr.MapMechanicRollerSession(
+            {'preset': {'strategy': 'chaos', 'targetGroups': []}, 'playSoundOnStop': False},
+            stop_event=threading.Event(),
+            frame_capturer=lambda rect, grabber=None, im=iso: im[rect['top']:rect['top']+rect['height'], rect['left']:rect['left']+rect['width']].copy(),
+        )
+        assert sess_iso._verify_target_still_present_before_click(
+            click_abs_x=960,
+            click_abs_y=548,
+            currency_key='chaos',
+            icon_size=38,
+            bounds=bounds,
+            card_bottom=520,
+            card_region={'x': 790, 'y': 360, 'width': 340, 'height': 160},
+        ) is False, f'isolated icon on {bg_bgr} with_box={with_box} must be rejected'
+
+print(json.dumps({'ok': True}))
+`)
+  const parsed = JSON.parse(out.trim().split(/\r?\n/).at(-1))
+  assert.equal(parsed.ok, true)
+})
+
+test('Strongbox card_lost #4: 药剂师的保险箱与稀有随机装备词保险箱不被装备标题黑名单误杀，普通装备/通货/HUD 与无标题普通词缀仍严格拦截', () => {
+  const out = runPy(`
+import json, cv2, numpy as np
+import map_mechanic_vision as v
+
+H, W = 1080, 1920
+img = np.full((H, W, 3), (30, 32, 34), dtype=np.uint8)
+cv2.rectangle(img, (760, 360), (1160, 415), (42, 60, 74), -1)
+cv2.rectangle(img, (760, 360), (1160, 415), (120, 200, 235), 2)
+cv2.putText(img, 'TITLE TEXT', (840, 396), cv2.FONT_HERSHEY_SIMPLEX, 0.85, (235, 235, 235), 2, cv2.LINE_AA)
+cv2.rectangle(img, (760, 415), (1160, 520), (12, 12, 14), -1)
+cv2.putText(img, 'BODY TEXT', (850, 470), cv2.FONT_HERSHEY_SIMPLEX, 0.75, (220, 175, 130), 2, cv2.LINE_AA)
+card = {
+    'cardRegion': {'x': 760, 'y': 360, 'width': 400, 'height': 160},
+    'titleRegion': {'x': 760, 'y': 360, 'width': 400, 'height': 55},
+    'bodyRegion': {'x': 760, 'y': 415, 'width': 400, 'height': 105},
+    'rarity': 'rare',
+}
+
+orig_fast_t = v._fast_ocr_title_texts
+orig_fast_b = v._fast_ocr_body_lines
+orig_ocr_lines = v._ocr_region_lines
+
+try:
+    v._ocr_region_lines = lambda *a, **kw: []
+    # 1. 含装备词根的真实保险箱标题必须 100% 放行
+    for title in (
+        '药剂师的保险箱',
+        '藥劑師的保險箱',
+        '暗影魔杖 制图师的保险箱',
+        '血腥利爪 奥术师的保险箱',
+        '远古戒指 命运卡保险箱',
+        '重锤 保险箱',
+    ):
+        v._fast_ocr_title_texts = lambda _e, _im, frame_height=1080, t=title: [t]
+        v._fast_ocr_body_lines = lambda *a, **kw: []
+        ok, reason, _ = v._verify_mechanic_card_identity(img, card, full_h=H, engine=lambda _x: None)
+        assert ok is True, f'strongbox title {title!r} wrongly rejected: {reason}'
+
+    # 2. 不含玩法核心名词的普通装备、通货与 HUD 仍必须 100% 拦截
+    for non_mech in ('奥术魔杖', '命运戒指', '帝国长弓', '混沌石', '剩余超过 50 只怪物'):
+        v._fast_ocr_title_texts = lambda _e, _im, frame_height=1080, t=non_mech: [t]
+        v._fast_ocr_body_lines = lambda *a, **kw: []
+        ok, reason, _ = v._verify_mechanic_card_identity(img, card, full_h=H, engine=lambda _x: None)
+        assert ok is False, f'non-mechanic title {non_mech!r} wrongly accepted: {reason}'
+
+    # 3. 未知标题仅靠普通词缀（如「开启后将你冰冻」「物品数量提高 35%」）仍严守 fail-closed 拒认点击授权
+    v._fast_ocr_title_texts = lambda _e, _im, frame_height=1080: ['绝望之箱']
+    for affix in ('开启后将你冰冻', '物品数量提高 35%'):
+        v._fast_ocr_body_lines = lambda *a, line=affix, **kw: [{'text': line, 'confidence': 0.95}]
+        ok, reason, _ = v._verify_mechanic_card_identity(img, card, full_h=H, engine=lambda _x: None)
+        assert ok is False, (affix, ok, reason)
+finally:
+    v._fast_ocr_title_texts = orig_fast_t
+    v._fast_ocr_body_lines = orig_fast_b
+    v._ocr_region_lines = orig_ocr_lines
+
+print(json.dumps({'ok': True}))
+`)
+  const parsed = JSON.parse(out.trim().split(/\r?\n/).at(-1))
+  assert.equal(parsed.ok, true)
+})
+
+test('Strongbox card_lost #5: 重铸黄->白后的极窄白/蓝保险箱（155~185px）在稳态预测、重定位与 5 槽外侧通货几何校验全链路稳定通过', () => {
+  const out = runPy(`
+import json, cv2, numpy as np
+import map_mechanic_vision as v
+import map_mechanic_roller as mmr
+
+W, H = 1920, 1080
+templates = {k: art for k, _n, art in v.load_currency_templates()}
+
+def paste_icon(img, key, cx, cy, icon_h):
+    art = templates[key]
+    iw = int(round(icon_h * art.shape[1] / art.shape[0]))
+    scaled = cv2.resize(art, (iw, icon_h), interpolation=cv2.INTER_AREA)
+    x1 = cx - iw // 2
+    y1 = cy - icon_h // 2
+    cv2.rectangle(img, (x1 - 4, y1 - 4), (x1 + iw + 4, y1 + icon_h + 4), (16, 16, 18), -1)
+    cv2.rectangle(img, (x1 - 4, y1 - 4), (x1 + iw + 4, y1 + icon_h + 4), (72, 74, 78), 1)
+    alpha = scaled[:, :, 3:4].astype(np.float32) / 255.0
+    roi = img[y1:y1 + icon_h, x1:x1 + iw].astype(np.float32)
+    img[y1:y1 + icon_h, x1:x1 + iw] = np.uint8(scaled[:, :, :3] * alpha + roi * (1.0 - alpha))
+
+for cw in (156, 172, 185):
+    img = np.full((H, W, 3), (85, 92, 88), dtype=np.uint8)
+    cx, bot = 960, 540
+    bh = 38
+    hdr_h = int(round(H * 0.0295))
+    x1, x2 = cx - cw // 2, cx + cw // 2
+    by1, ty1 = bot - bh, bot - bh - hdr_h
+    cv2.rectangle(img, (x1, ty1), (x2, by1), (60, 62, 66), -1)
+    cv2.rectangle(img, (x1, ty1), (x2, by1), (175, 178, 182), 2)
+    cv2.putText(img, 'Strongbox', (x1 + 12, by1 - 8), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (235, 235, 235), 2, cv2.LINE_AA)
+    cv2.rectangle(img, (x1, by1), (x2, bot), (12, 12, 14), -1)
+    cv2.putText(img, 'Guarded', (x1 + 18, bot - 12), cv2.FONT_HERSHEY_SIMPLEX, 0.50, (215, 215, 215), 1, cv2.LINE_AA)
+    icon_h = int(round(H * 0.0355))
+    step = int(round(icon_h * 1.26))
+    tray_y = bot + int(round(icon_h * 0.72))
+    currs = ['alteration', 'augmentation', 'regal', 'scouring', 'vaal']
+    start_x = cx - int(round((len(currs) - 1) * step / 2.0))
+    for i, k in enumerate(currs):
+        paste_icon(img, k, start_x + i * step, tray_y, icon_h)
+
+    st = v.predict_and_verify_steady_card(
+        img,
+        {'cardCx': float(cx), 'cardBottom': float(bot), 'trayY': float(tray_y), 'iconSize': icon_h},
+        roi_offset=(0, 0),
+        full_frame_size=(W, H),
+    )
+    assert isinstance(st, dict) and st.get('status') == 'ok', (cw, st)
+
+    cards = v.locate_mechanic_cards(img, anchor=(float(cx), float(bot - 20)), max_cards=2, exclude_hud=False)
+    assert len(cards) >= 1, f'cw={cw} locate_mechanic_cards missed narrow strongbox'
+
+    # 5 槽最左 alteration / 最右 vaal 在窄卡下均须通过几何合法性校验，且 trayRegion 必须完整包含全部 5 槽！
+    cr = cards[0]['cardRegion']
+    tr = cards[0]['trayRegion']
+    assert abs((cr['y'] + cr['height']) - bot) <= 6, (cw, cr, bot)
+    assert tr['x'] <= start_x - icon_h // 2 and (tr['x'] + tr['width']) >= (start_x + 4 * step + icon_h // 2), (cw, tr, start_x)
+    for k, px in (('alteration', start_x), ('vaal', start_x + 4 * step)):
+        valid, reason = mmr._validate_currency_click_target(
+            {'center': {'x': px, 'y': tray_y}, 'iconSize': icon_h, 'region': {'x': px - icon_h // 2, 'y': tray_y - icon_h // 2, 'width': icon_h, 'height': icon_h}},
+            cr,
+            win_w=W,
+            win_h=H,
+            currency_key=k,
+            tray_count=5,
+        )
+        assert valid is True, (cw, k, reason, cr, px)
+
+    # 进一步验证最窄 156px 卡经全屏联合精验能完整检出最左 alteration 与最右 vaal（不被 trayRegion 裁切）
+    if cw == 156:
+        loc_near = v.locate_mechanic_card_near_cursor(img, (float(cx), float(bot - 20)))
+        assert loc_near['status'] == 'unique', loc_near
+        near_keys = set(loc_near['card'].get('currencyKeys') or [])
+        assert {'alteration', 'augmentation', 'regal', 'scouring', 'vaal'}.issubset(near_keys), near_keys
+
+print(json.dumps({'ok': True}))
+`)
+  const parsed = JSON.parse(out.trim().split(/\r?\n/).at(-1))
+  assert.equal(parsed.ok, true)
+})
