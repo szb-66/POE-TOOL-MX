@@ -1,4 +1,5 @@
 import { ipcMain } from 'electron'
+import { normalizeGameActivationErrorCode } from '../window/activation.js'
 import {
   normalizeFaustusBatchPriceCheckRequest,
   normalizeFaustusBatchScanRequest,
@@ -41,7 +42,10 @@ export function registerFaustusHandlers(manager, window, getMainWindow) {
       captureImage: false
     })
     if (result?.canceled) return result
-    if (result?.success === false) throw Object.assign(new Error(result.error?.message || '框选失败'), { code: result.error?.code })
+    if (result?.success === false) {
+      const code = normalizeGameActivationErrorCode(result.error?.code || result.code)
+      throw Object.assign(new Error(result.error?.message || '框选失败'), code ? { code } : {})
+    }
     const region = result.selectedRegion || result.region
     let relative = null
     try {

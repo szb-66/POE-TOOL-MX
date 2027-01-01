@@ -1,3 +1,5 @@
+import { createGameActivationError } from '../window/activation.js'
+
 // Keep the taskbar entry available while capturing, and use the same activation
 // service as the existing screen picker instead of waiting for incidental focus.
 export async function withCalibrationGameWindow({ getMainWindow, minimizeMainWindow, activation }, operation) {
@@ -6,7 +8,7 @@ export async function withCalibrationGameWindow({ getMainWindow, minimizeMainWin
   try {
     if (!await minimizeMainWindow()) throw new Error('无法最小化助手窗口，请重试')
     const result = await activation.activateGame({ source: 'sanctum-calibration' })
-    if (!result?.success) throw new Error(activation.gameFailureMessage(result?.code))
+    if (!result?.success) throw createGameActivationError(result, codeOrRes => activation.gameFailureMessage?.(codeOrRes))
     return await operation()
   } finally {
     if (!main.isDestroyed()) {

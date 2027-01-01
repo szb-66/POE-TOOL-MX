@@ -123,8 +123,13 @@ export class ChaosRecipeAutomationManager {
     const activation = await this.windowActivation?.activateGame({ source: 'chaos-recipe-pickup' })
     if (!activation?.success) {
       this.automationLock?.release('混沌配方取件')
-      throw new ChaosRecipeError(CHAOS_ERROR_CODES.GAME_NOT_FOREGROUND,
-        this.windowActivation?.gameFailureMessage?.(activation?.code) || `无法激活游戏窗口（${activation?.code || 'activation-unavailable'}）`)
+      const activationCode = activation?.code === 'poe2-unsupported' || activation?.code === 'POE2_UNSUPPORTED'
+        ? 'POE2_UNSUPPORTED'
+        : CHAOS_ERROR_CODES.GAME_NOT_FOREGROUND
+      throw new ChaosRecipeError(
+        activationCode,
+        activation?.message || this.windowActivation?.gameFailureMessage?.(activation?.code) || `无法激活游戏窗口（${activation?.code || 'activation-unavailable'}）`
+      )
     }
     this.plan = structuredClone(plan)
     this.config = structuredClone(config)
@@ -289,8 +294,10 @@ export class ChaosRecipeAutomationManager {
     if (this.status !== 'paused') return { success: false, status: this.status }
     const activation = await this.windowActivation?.activateGame({ source: 'chaos-recipe-resume' })
     if (!activation?.success) {
-      this.code = CHAOS_ERROR_CODES.GAME_NOT_FOREGROUND
-      this.reason = this.windowActivation?.gameFailureMessage?.(activation?.code) || `无法激活游戏窗口（${activation?.code || 'activation-unavailable'}）`
+      this.code = activation?.code === 'poe2-unsupported' || activation?.code === 'POE2_UNSUPPORTED'
+        ? 'POE2_UNSUPPORTED'
+        : CHAOS_ERROR_CODES.GAME_NOT_FOREGROUND
+      this.reason = activation?.message || this.windowActivation?.gameFailureMessage?.(activation?.code) || `无法激活游戏窗口（${activation?.code || 'activation-unavailable'}）`
       this.overlayCurrent(this.reason)
       return { success: false, status: this.status, code: this.code, reason: this.reason }
     }

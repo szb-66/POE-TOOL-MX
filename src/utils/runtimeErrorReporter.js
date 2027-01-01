@@ -37,6 +37,10 @@ const IGNORED_CODES = new Set([
   'GUIDE_OVERLAY_UNAVAILABLE',
   'GAME_WINDOW_MINIMIZED',
   'POE2_UNSUPPORTED',
+  'UNSUPPORTED_POE2_GAME',
+  'POE2_NOT_SUPPORTED',
+  'UNSUPPORTED_POE2_ITEM',
+  'POE2_ITEM_UNSUPPORTED',
   'AI_NOT_CONFIGURED',
   'AI_REQUEST_FAILED',
   'BUILD_NOT_LOADED',
@@ -79,7 +83,11 @@ export function extractRuntimeErrorPayload({
   stage = ''
 } = {}) {
   if (error?.name === 'AbortError') return null
-  const rawCode = String(errorCode || error?.code || (error?.name && error.name !== 'Error' ? error.name : '') || '').trim().toUpperCase()
+  const rawCode = String(errorCode || error?.code || (error?.name && error.name !== 'Error' ? error.name : '') || '')
+    .trim()
+    .toUpperCase()
+    .replace(/[^A-Z0-9_.]+/g, '_')
+    .replace(/^_+|_+$/g, '')
   if (rawCode && IGNORED_CODES.has(rawCode)) return null
   const rawMessage = String(
     message

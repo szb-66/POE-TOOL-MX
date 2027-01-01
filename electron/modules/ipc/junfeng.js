@@ -1,4 +1,5 @@
 import { ipcMain } from 'electron'
+import { normalizeGameActivationErrorCode } from '../window/activation.js'
 
 const ok = data => ({ success: true, data })
 const invoke = handler => async (_event, ...args) => {
@@ -62,7 +63,10 @@ export function registerJunfengHandlers(manager, window, { interfaceDetection, f
       captureImage: false
     })
     if (result?.canceled) return result
-    if (result?.success === false) throw Object.assign(new Error(result.error?.message || '框选失败'), { code: result.error?.code })
+    if (result?.success === false) {
+      const code = normalizeGameActivationErrorCode(result.error?.code || result.code)
+      throw Object.assign(new Error(result.error?.message || '框选失败'), code ? { code } : {})
+    }
     return { canceled: false, region: result.selectedRegion, displayId: result.displayId, scaleFactor: result.scaleFactor,
       displayPhysicalBounds: result.displayPhysicalBounds, capturedAt: new Date().toISOString() }
   }))

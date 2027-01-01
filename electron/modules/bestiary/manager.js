@@ -18,6 +18,7 @@ import { sharedAutomationSpeedProfileService } from '../automation/speedProfileS
 import { resolveSlotHighlightWeightsPath } from '../stashPickup/slotHighlightWeights.js'
 import { createEventLineParser, stopManagedChild } from '../python/pythonEventProcess.js'
 import { writeTempJsonSync } from '../watcher/tempJsonFile.js'
+import { createGameActivationError } from '../window/activation.js'
 
 const moduleDir = path.dirname(fileURLToPath(import.meta.url))
 const nodeRequire = createRequire(import.meta.url)
@@ -371,7 +372,7 @@ export class BestiaryWithdrawManager {
         this.starting = false
         this.finishPreparation()
         this.automationLock?.release(OWNER)
-        throw new Error(this.windowActivation?.gameFailureMessage?.(activation.code) || `无法激活游戏窗口（${activation.code || 'activation-unavailable'}）`)
+        throw createGameActivationError(activation, codeOrRes => this.windowActivation?.gameFailureMessage?.(codeOrRes))
       }
       this.status = { ...this.initialStatus(), status: 'running', mode }
       this.emitStatus(this.status)

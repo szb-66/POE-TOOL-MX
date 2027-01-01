@@ -16,6 +16,7 @@ import { resolveSanctumCatalogText, sanctumRule } from './catalog.js'
 import { recognizeRoomTexts } from './textRecognition.js'
 import { SanctumEvidenceStore } from './evidence.js'
 import { normalizeSanctumEvidence, normalizeSanctumText, isUnconfirmedSanctumReward } from './localization.js'
+import { createGameActivationError } from '../window/activation.js'
 
 function textBlocks(lines, catalog) {
   const compact = text => text.replace(/\s/g, '')
@@ -312,7 +313,7 @@ export class SanctumLiveDriver {
       progress('正在切回游戏并校验圣所区域')
       const activation = await measure('activationMs',()=>this.windowActivation?.activateGame({ source: 'sanctum-start' }))
       signal.throwIfAborted()
-      if (!activation?.success) throw new Error(this.windowActivation?.gameFailureMessage(activation?.code) || '游戏窗口激活服务不可用')
+      if (!activation?.success) throw createGameActivationError(activation, codeOrRes => this.windowActivation?.gameFailureMessage?.(codeOrRes))
       const current = await measure('environmentMs',()=>this.awaitGame(signal))
       this.recoveryEnvironment = structuredClone(current)
       signal.throwIfAborted()

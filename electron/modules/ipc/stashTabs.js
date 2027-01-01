@@ -1,6 +1,7 @@
 import { ipcMain } from 'electron'
 import { shouldRecordStashTabOcrFailure } from '../onboardingTelemetry/ocrFailure.js'
 import { runStashTabSelector } from '../stashTabs/service.js'
+import { normalizeGameActivationErrorCode } from '../window/activation.js'
 
 export function registerStashTabHandlers(python, window, fileWatcher, { onboardingTelemetry = null } = {}) {
   ipcMain.handle('stash-tabs-pick-root-region', async () => {
@@ -13,7 +14,14 @@ export function registerStashTabHandlers(python, window, fileWatcher, { onboardi
         captureImage: false
       })
       if (picked?.canceled) return { success: true, canceled: true }
-      if (picked?.success === false) return { success: false, error: picked.error?.message || '框选仓库列表失败' }
+      if (picked?.success === false) {
+        const code = normalizeGameActivationErrorCode(picked.error?.code || picked.code)
+        return {
+          success: false,
+          ...(code ? { code } : {}),
+          error: picked.error?.message || (typeof picked.error === 'string' ? picked.error : '') || '框选仓库列表失败'
+        }
+      }
       return {
         success: true,
         canceled: false,
@@ -26,7 +34,8 @@ export function registerStashTabHandlers(python, window, fileWatcher, { onboardi
         }
       }
     } catch (error) {
-      return { success: false, error: error.message || String(error) }
+      const code = normalizeGameActivationErrorCode(error?.code || error?.errorCode)
+      return { success: false, ...(code ? { code } : {}), error: error.message || String(error) }
     }
   })
 

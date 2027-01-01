@@ -9,6 +9,7 @@ import { sharedAutomationSpeedProfileService } from '../automation/speedProfileS
 import { normalizeJunfengRegion, validateJunfengGridEnvironment } from '../../../shared/junfengConfig.js'
 import { validateTemplateCaptureEnvironment } from '../../../shared/bagConfig.js'
 import { getDisplayPhysicalBounds } from '../window/coordinates.js'
+import { createGameActivationError } from '../window/activation.js'
 import { normalizeJunfengProgress } from './progress.js'
 import { itemFootprintRegistry } from '../items/footprintRegistry.js'
 import { resolveSlotHighlightWeightsPath } from '../stashPickup/slotHighlightWeights.js'
@@ -260,7 +261,7 @@ export class JunfengHighlightManager {
     let token = null
     try {
       const activation = await this.windowActivation?.activateGame({ source: 'junfeng-preview' })
-      if (!activation?.success) throw new Error(this.windowActivation?.gameFailureMessage?.(activation?.code) || `无法激活游戏窗口（${activation?.code || 'activation-unavailable'}）`)
+      if (!activation?.success) throw createGameActivationError(activation, codeOrRes => this.windowActivation?.gameFailureMessage?.(codeOrRes))
       token = this.loadingFeedback?.begin('junfeng.preview', { owner: 'junfeng-preview' }) || null
       this.loadingFeedback?.update(token, { stage: 'model' })
       const configPath = this.writeConfig()
@@ -292,7 +293,7 @@ export class JunfengHighlightManager {
     const activation = await this.windowActivation?.activateGame({ source: 'junfeng-pickup-start' })
     if (!activation?.success) {
       this.automationLock?.release(OWNER)
-      throw new Error(this.windowActivation?.gameFailureMessage?.(activation?.code) || `无法激活游戏窗口（${activation?.code || 'activation-unavailable'}）`)
+      throw createGameActivationError(activation, codeOrRes => this.windowActivation?.gameFailureMessage?.(codeOrRes))
     }
     this.preparationToken = this.loadingFeedback?.begin('junfeng.start', { owner: OWNER }) || null
     this.status = { ...this.initialStatus(), status: 'running' }

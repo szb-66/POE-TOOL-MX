@@ -10,6 +10,7 @@ import { itemFootprintRegistry } from '../items/footprintRegistry.js'
 import { resolveSlotHighlightWeightsPath } from './slotHighlightWeights.js'
 import { createEventLineParser, stopManagedChild } from '../python/pythonEventProcess.js'
 import { writeTempJsonSync } from '../watcher/tempJsonFile.js'
+import { createGameActivationError } from '../window/activation.js'
 
 const moduleDir = path.dirname(fileURLToPath(import.meta.url))
 const OWNER = '仓库自动取件'
@@ -176,7 +177,7 @@ export class StashPickupManager {
     let token = null
     try {
       const activation = await this.windowActivation?.activateGame({ source: 'stash-pickup-preview' })
-      if (!activation?.success) throw new Error(this.windowActivation?.gameFailureMessage?.(activation?.code) || `无法激活游戏窗口（${activation?.code || 'activation-unavailable'}）`)
+      if (!activation?.success) throw createGameActivationError(activation, codeOrRes => this.windowActivation?.gameFailureMessage?.(codeOrRes))
       token = this.loadingFeedback?.begin('stash-pickup.preview', { owner: 'stash-pickup-preview' }) || null
       this.loadingFeedback?.update(token, { stage: 'model' })
       const configPath = this.writeConfig()
@@ -210,7 +211,7 @@ export class StashPickupManager {
     const activation = await this.windowActivation?.activateGame({ source: 'stash-pickup-start' })
     if (!activation?.success) {
       this.automationLock?.release(OWNER)
-      throw new Error(this.windowActivation?.gameFailureMessage?.(activation?.code) || `无法激活游戏窗口（${activation?.code || 'activation-unavailable'}）`)
+      throw createGameActivationError(activation, codeOrRes => this.windowActivation?.gameFailureMessage?.(codeOrRes))
     }
     this.preparationToken = this.loadingFeedback?.begin('stash-pickup.start', { owner: OWNER }) || null
     this.status = {

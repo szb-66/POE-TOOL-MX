@@ -73,6 +73,30 @@ export function gameActivationFailureMessage(codeOrResult) {
   return GAME_FAILURE_MESSAGES[codeOrResult] || `无法激活游戏窗口（${codeOrResult || 'unknown'}）`
 }
 
+// Purpose: 将窗口激活/前置拦截错误码统一规范为大写下划线结构化错误码（如 poe2-unsupported -> POE2_UNSUPPORTED）。
+export function normalizeGameActivationErrorCode(code, fallback = '') {
+  const raw = String(code ?? '').trim()
+  if (!raw) return fallback
+  const normalized = raw
+    .toUpperCase()
+    .replace(/[^A-Z0-9_.]+/g, '_')
+    .replace(/^_+|_+$/g, '')
+    .slice(0, 64)
+  return normalized || fallback
+}
+
+// Purpose: 构造附带规范化结构化错误码的游戏窗口激活失败异常，避免各业务出口丢失 POE2_UNSUPPORTED / GAME_NOT_FOUND 等前置码。
+export function createGameActivationError(activation, describeFailure = gameActivationFailureMessage, fallbackCode = '') {
+  const code = normalizeGameActivationErrorCode(activation?.code, fallbackCode)
+  const described = typeof describeFailure === 'function'
+    ? (describeFailure(activation) || describeFailure(activation?.code))
+    : ''
+  const message = String(activation?.message || described || `无法激活游戏窗口（${activation?.code || 'activation-unavailable'}）`).trim()
+  const error = new Error(message)
+  if (code) error.code = code
+  return error
+}
+
 function parseJsonObject(text) {
   const raw = String(text || '').trim()
   if (!raw) return null

@@ -109,7 +109,20 @@ function templateKeys(entry) {
     return { kind: 'single', table: 'ringRadius', name: 0, allowEllipsis: true, render: name => `Only affects Passives in ${name} Ring`, extra: ['Only affects Passives in {0} Ring', '只影响{0}环内的天赋', '僅影響{0}環內的天賦', '只會影響{0}範圍內的天賦', '只会影响{0}范围内的天赋'] }
   }
   if (entry.id === 'maximum_number_of_X_minion_type_doubled' && /^minion_doubling_type 1\b/.test(handlers)) {
-    return { kind: 'single', table: 'minionDoubling', name: 0, allowEllipsis: true, render: name => `Maximum number of ${name} is Doubled\nCannot have Minions other than ${name}`, extra: ['Maximum number of {0} is Doubled\nCannot have Minions other than {0}'] }
+    return {
+      kind: 'single',
+      table: 'minionDoubling',
+      name: 0,
+      allowEllipsis: true,
+      render: name => `Maximum number of ${name} is Doubled\nCannot have Minions other than ${name}`,
+      extra: [
+        'Maximum number of {0} is Doubled\nCannot have Minions other than {0}',
+        '{0}的最大數量加倍\n無法擁有{0}以外的召喚物',
+        '{0}的最大数量加倍\n无法拥有{0}以外的召唤物',
+        '{0} 的最大数量翻倍\n不能拥有除 {0} 之外的其他召唤生物',
+        '{0}的最大数量翻倍\n不能拥有除{0}之外的其他召唤生物'
+      ]
+    }
   }
   return null
 }

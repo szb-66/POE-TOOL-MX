@@ -18,6 +18,7 @@ import { createFaustusRuntimeLanguage } from './runtimeLanguage.js'
 import { FaustusBatchListingService } from './batchListingService.js'
 import { createEventLineParser, stopManagedChild } from '../python/pythonEventProcess.js'
 import { writeTempJsonSync } from '../watcher/tempJsonFile.js'
+import { createGameActivationError } from '../window/activation.js'
 import {
   normalizeGameClientRect,
   normalizeHudRelativeMeta,
@@ -624,7 +625,7 @@ export class FaustusManager {
       this.setStage('activating')
       const activation = await this.windowActivation?.activateGame({ source: 'faustus-start' })
       if (this.startAttempt !== attempt) return this.getStatus()
-      if (!activation?.success) throw new Error(this.windowActivation?.gameFailureMessage?.(activation?.code) || `无法激活游戏窗口（${activation?.code || 'activation-unavailable'}）`)
+      if (!activation?.success) throw createGameActivationError(activation, codeOrRes => this.windowActivation?.gameFailureMessage?.(codeOrRes))
       let effectiveConfig = config
       if (normalizeHudRelativeMeta(config?.gridCalibration?.relative, { requireSize: true })) {
         const clientBounds = await this.resolveGameClientBounds()

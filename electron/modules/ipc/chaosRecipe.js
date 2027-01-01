@@ -1,5 +1,6 @@
 import { ipcMain } from 'electron'
 import { CHAOS_ERROR_CODES, ChaosRecipeError, serializeChaosError } from '../chaosRecipe/errors.js'
+import { normalizeGameActivationErrorCode } from '../window/activation.js'
 import { resolveStashGridLayout } from '../chaosRecipe/layout.js'
 import { selectAllSingleRecipeItems } from '../chaosRecipe/engine.js'
 
@@ -53,7 +54,11 @@ export function registerChaosRecipeHandlers(service, window, shared = {}) {
       captureImage: false
     })
     if (result?.canceled) return result
-    if (result?.success === false) throw Object.assign(new Error(result.error?.message || '框选失败'), { code: result.error?.code })
+    if (result?.success === false) {
+      const code = normalizeGameActivationErrorCode(result.error?.code || result.code)
+      const message = result.error?.message || (typeof result.error === 'string' ? result.error : '') || '框选失败'
+      throw new ChaosRecipeError(code || 'SCREEN_CAPTURE_FAILED', message)
+    }
     return {
       canceled: false,
       region: result.selectedRegion,

@@ -1,4 +1,5 @@
 import { ipcMain } from 'electron'
+import { normalizeGameActivationErrorCode } from '../window/activation.js'
 
 const SANCTUM_USAGE_ACTIONS = new Set([
   'startLive',
@@ -82,7 +83,10 @@ export function registerSanctumHandlers(service, { getMainWindow, emergencyStop,
       }
       return { success: true, data }
     }
-    catch (error) { return { success: false, error: String(error.message || '圣所操作失败').slice(0, 240) } }
+    catch (error) {
+      const code = normalizeGameActivationErrorCode(error?.code || error?.errorCode)
+      return { success: false, ...(code ? { code } : {}), error: String(error.message || '圣所操作失败').slice(0, 240) }
+    }
   })
   return () => { unsubscribe(); for (const name of Object.keys(actions)) ipcMain.removeHandler(`sanctum:${name}`) }
 }

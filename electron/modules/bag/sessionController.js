@@ -25,6 +25,7 @@ import { createTailBuffer } from '../python/pythonEventProcess.js'
 import { buildLocalMediaUrl } from '../window/localMediaProtocol.js'
 import { expandSearchRegion, getDisplayPhysicalBounds } from '../window/coordinates.js'
 import { getGameClientPhysicalBounds } from '../system/gameDpi.js'
+import { normalizeGameActivationErrorCode } from '../window/activation.js'
 import { estimatePanelTitleRegions } from '../../../shared/poeHudGeometry.js'
 import { OverlayDragSession } from '../window/overlayDrag.js'
 import { getBagOverlayDragBounds } from '../window/bagOverlay.js'
@@ -1192,7 +1193,9 @@ export class BagRuntimeController {
       if (!windowPrepared) throw new Error('无法为背包扫描准备应用窗口')
       const activation = await this.bagWindowApi.activateGameWindow('batch-inventory-scan')
       if (!activation.success) {
-        throw Object.assign(new Error(this.bagWindowApi.describeGameActivationFailure(activation.code)), { code: activation.code })
+        const activationCode = normalizeGameActivationErrorCode(activation.code)
+        const activationMessage = activation.message || this.bagWindowApi.describeGameActivationFailure(activation)
+        throw Object.assign(new Error(activationMessage), activationCode ? { code: activationCode } : {})
       }
       this.batchScanPreparationToken = this.loadingFeedback?.begin('batch-inventory.scan', { owner: '批量背包扫描' }) || null
       configPath = writeConfig(fileWatcher, `batch_inventory_scan_${Date.now()}.json`, frozenConfig)
@@ -1204,7 +1207,8 @@ export class BagRuntimeController {
       this.automationLock?.release('批量背包扫描')
       if (configPath) fs.rmSync(configPath, { force: true })
       if (windowPrepared) await this.bagWindowApi.restoreMainWindowToForeground()
-      return { success: false, error: error.message, errorCode: 'SCAN_START_FAILED' }
+      const errorCode = normalizeGameActivationErrorCode(error?.code || error?.errorCode) || 'SCAN_START_FAILED'
+      return { success: false, error: error.message, code: errorCode, errorCode }
     }
     return new Promise((resolve) => {
       let terminal = null
@@ -1528,7 +1532,14 @@ export class BagRuntimeController {
         hint: TEMPLATE_PICKER_HINTS[type] || `拖动框选游戏内对应的完整${label}文字，按 Esc 取消`
       })
       if (result?.canceled) return { success: false, canceled: true, error: result.error || '' }
-      if (result?.success === false) return { success: false, error: result.error?.message || '框选失败' }
+      if (result?.success === false) {
+        const code = normalizeGameActivationErrorCode(result.error?.code || result.code)
+        return {
+          success: false,
+          ...(code ? { code } : {}),
+          error: result.error?.message || (typeof result.error === 'string' ? result.error : '') || '框选失败'
+        }
+      }
       this.pendingTitle = null
       let gameBounds = this.latestDetectionState?.gameBounds || null
       const effectivePython = python || this.activePython
@@ -1575,7 +1586,8 @@ export class BagRuntimeController {
         time: Date.now()
       })
     } catch (error) {
-      return { success: false, error: error.message }
+      const code = normalizeGameActivationErrorCode(error?.code || error?.errorCode)
+      return { success: false, ...(code ? { code } : {}), error: error.message }
     }
   }
 
@@ -1612,7 +1624,7 @@ export class BagRuntimeController {
       if (!boundsResult?.success || !boundsResult.clientRect) {
         return {
           success: false,
-          code: boundsResult?.code || 'GAME_NOT_FOUND',
+          code: normalizeGameActivationErrorCode(boundsResult?.code) || 'GAME_NOT_FOUND',
           error: boundsResult?.error || '请先启动《流放之路 1》并置于桌面可见状态'
         }
       }
@@ -1625,7 +1637,7 @@ export class BagRuntimeController {
       if (!capturedRaw?.success) {
         return {
           success: false,
-          code: capturedRaw?.code || 'AUTO_CAPTURE_FAILED',
+          code: normalizeGameActivationErrorCode(capturedRaw?.code) || 'AUTO_CAPTURE_FAILED',
           error: capturedRaw?.error || '一键截取标题模板失败'
         }
       }
@@ -1636,7 +1648,8 @@ export class BagRuntimeController {
       this.pendingTitle = pending
       return { success: true, token: pending.token, previewUrl: 'data:image/png;base64,' + item.png.toString('base64') }
     } catch (error) {
-      return { success: false, error: error.message }
+      const code = normalizeGameActivationErrorCode(error?.code || error?.errorCode)
+      return { success: false, ...(code ? { code } : {}), error: error.message }
     }
   }
 
