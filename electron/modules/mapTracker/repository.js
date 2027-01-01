@@ -182,8 +182,8 @@ async function writeFileAndSync(filePath, content) {
   }
 }
 
-async function atomicWrite(filePath, value, { replace = rename, sleep } = {}) {
-  const content = JSON.stringify(value, null, 2)
+async function atomicWrite(filePath, value, { replace = rename, sleep, compact = false } = {}) {
+  const content = compact ? JSON.stringify(value) : JSON.stringify(value, null, 2)
   if (typeof content !== 'string') {
     throw new TypeError('JSON 写入内容无法序列化')
   }
@@ -335,9 +335,62 @@ export class MapTrackerRepository {
       const existing = shard.events.find((item) => item.id === frozen.id)
       if (existing) return existing
       shard.events.push(frozen)
-      await atomicWrite(filePath, shard)
+      await atomicWrite(filePath, shard, { compact: true })
       return frozen
     })
+  }
+
+  async saveStashEvents(events = []) {
+    if (!Array.isArray(events) || events.length === 0) return []
+    const prepared = events.map((event, index) => {
+      const frozen = structuredClone(event)
+      if (!frozen?.id || !Number.isFinite(Date.parse(frozen.recordedAt))) {
+        throw new Error('入库事件标识或时间无效')
+      }
+      return {
+        index,
+        frozen,
+        filePath: path.join(this.root, 'stash-events', `${monthOf(frozen.recordedAt)}.json`)
+      }
+    })
+    const byFile = new Map()
+    for (const entry of prepared) {
+      let group = byFile.get(entry.filePath)
+      if (!group) {
+        group = []
+        byFile.set(entry.filePath, group)
+      }
+      group.push(entry)
+    }
+    const results = new Array(prepared.length)
+    for (const [filePath, group] of byFile) {
+      await serializeMutation(filePath, async () => {
+        const shard = await readJson(filePath, { schemaVersion: SCHEMA_VERSION, events: [] })
+        if (shard.schemaVersion !== SCHEMA_VERSION || !Array.isArray(shard.events)) {
+          throw new Error('入库记录分片损坏')
+        }
+        const byId = new Map()
+        for (const item of shard.events) {
+          if (item?.id) byId.set(item.id, item)
+        }
+        let added = false
+        for (const entry of group) {
+          const existing = byId.get(entry.frozen.id)
+          if (existing) {
+            results[entry.index] = existing
+          } else {
+            shard.events.push(entry.frozen)
+            byId.set(entry.frozen.id, entry.frozen)
+            results[entry.index] = entry.frozen
+            added = true
+          }
+        }
+        if (added) {
+          await atomicWrite(filePath, shard, { compact: true })
+        }
+      })
+    }
+    return results
   }
 
   async getStashEventsForRange(fromMs, toMs) {

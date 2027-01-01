@@ -559,3 +559,122 @@ test('前端刷图设置抽屉 SSR 渲染与 moduleDiagnosticReason / 源码契�
   assert.doesNotMatch(startedHtml, /当前路径暂不可访问/)
   assert.doesNotMatch(startedHtml, /自动检测需先启动游戏/)
 })
+
+test('useMapTrackerStore：rAF 帧级合批连续快照、shallowRef 与 windowsUnchanged 引用复用', async (t) => {
+  const vite = await createServer({
+    configFile: false,
+    plugins: [vue()],
+    optimizeDeps: { noDiscovery: true, include: [] },
+    resolve: { alias: { '@': fileURLToPath(new URL('../src', import.meta.url)) } },
+    server: { middlewareMode: true },
+    appType: 'custom',
+    logLevel: 'silent'
+  })
+  t.after(() => vite.close())
+
+  const [{ useMapTrackerStore }, { electronApi }] = await Promise.all([
+    vite.ssrLoadModule('/src/stores/mapTracker.js'),
+    vite.ssrLoadModule('/src/api/electron.js')
+  ])
+
+  const origOnSnapshot = electronApi.mapTracker.onSnapshot
+  const origOnClientSnapshot = electronApi.clientEvents.onSnapshot
+  const origGetStatus = electronApi.mapTracker.getStatus
+  const origRaf = globalThis.requestAnimationFrame
+  const origCancelRaf = globalThis.cancelAnimationFrame
+
+  let pushSnapshot = null
+  const rafQueue = new Map()
+  let nextRafId = 1
+  globalThis.requestAnimationFrame = (cb) => {
+    const id = nextRafId++
+    rafQueue.set(id, cb)
+    return id
+  }
+  globalThis.cancelAnimationFrame = (id) => {
+    rafQueue.delete(id)
+  }
+  electronApi.mapTracker.onSnapshot = (cb) => {
+    pushSnapshot = cb
+    return () => { pushSnapshot = null }
+  }
+  electronApi.clientEvents.onSnapshot = () => () => {}
+
+  t.after(() => {
+    electronApi.mapTracker.onSnapshot = origOnSnapshot
+    electronApi.clientEvents.onSnapshot = origOnClientSnapshot
+    electronApi.mapTracker.getStatus = origGetStatus
+    if (origRaf === undefined) delete globalThis.requestAnimationFrame
+    else globalThis.requestAnimationFrame = origRaf
+    if (origCancelRaf === undefined) delete globalThis.cancelAnimationFrame
+    else globalThis.cancelAnimationFrame = origCancelRaf
+  })
+
+  const pinia = createPinia()
+  setActivePinia(pinia)
+  const store = useMapTrackerStore()
+  const dispose = store.listen()
+  t.after(() => dispose())
+
+  const windowsV1 = { today: { count: 12, runs: [{ id: 'r1' }], items: [{ valuationKey: 'exact:chaos orb' }] } }
+
+  // 1. 同帧连续涌入 58 条快照，应合批为 1 次 rAF 仅应用最后一条
+  for (let i = 1; i <= 58; i++) {
+    pushSnapshot({
+      settings: { enabled: true, valuation: {} },
+      activeRun: null,
+      priceStatus: { chaosPerDivine: 180 },
+      summary: { summaryVersion: i, todayLoot: i * 10, windows: i === 58 ? windowsV1 : { today: { count: i } } },
+      errors: []
+    })
+  }
+  assert.equal(rafQueue.size, 1, '58 条同帧快照只应调度 1 个 rAF')
+  for (const [id, cb] of [...rafQueue.entries()]) {
+    rafQueue.delete(id)
+    cb()
+  }
+  assert.equal(store.snapshot.summary.summaryVersion, 58)
+  assert.equal(store.snapshot.summary.todayLoot, 580)
+  const preservedWindows = store.snapshot.summary.windows
+  assert.strictEqual(preservedWindows, windowsV1, 'shallowRef 应直接保留原始 windows 引用，避免深层响应式代理')
+
+  // 2. 收到 windowsUnchanged 轻量计时快照时，保留原 windows 引用且更新 activeRunSummary
+  pushSnapshot({
+    settings: { enabled: true, valuation: {} },
+    activeRun: { id: 'r-active', activeDurationMs: 4000 },
+    priceStatus: { chaosPerDivine: 180 },
+    summary: {
+      summaryVersion: 58,
+      todayLoot: 580,
+      windowsUnchanged: true,
+      activeRunSummary: { id: 'r-active', activeDurationMs: 4000 }
+    },
+    errors: []
+  })
+  for (const [id, cb] of [...rafQueue.entries()]) {
+    rafQueue.delete(id)
+    cb()
+  }
+  assert.strictEqual(store.snapshot.summary.windows, preservedWindows, 'windowsUnchanged 必须复用原有 windows 引用')
+  assert.equal(store.snapshot.summary.windowsUnchanged, undefined)
+  assert.equal(store.snapshot.summary.activeRunSummary.activeDurationMs, 4000)
+
+  // 3. 显式 refresh() 应取消旧的挂起 rAF 快照，防止过期推送覆盖新状态
+  pushSnapshot({
+    settings: { enabled: true, valuation: {} },
+    summary: { summaryVersion: 59, todayLoot: 590, windows: { today: { count: 13 } } },
+    errors: []
+  })
+  assert.equal(rafQueue.size, 1)
+  electronApi.mapTracker.getStatus = async () => ({
+    success: true,
+    data: {
+      settings: { enabled: true, valuation: {} },
+      summary: { summaryVersion: 60, todayLoot: 600, windows: { today: { count: 14 } } },
+      errors: []
+    }
+  })
+  await store.refresh()
+  assert.equal(rafQueue.size, 0, 'refresh() 应取消尚未执行的旧 rAF 推送')
+  assert.equal(store.snapshot.summary.todayLoot, 600)
+})

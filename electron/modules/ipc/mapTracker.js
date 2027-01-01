@@ -33,6 +33,12 @@ export function registerMapTrackerHandlers(service, { getMainWindow = () => null
 
   let routeSummaryVisible = true
   let observedMainWindow = null
+  let lastSentSummaryVersion = -1
+  let lastSentWebContentsId = -1
+  const resetSummaryDelivery = () => {
+    lastSentSummaryVersion = -1
+    lastSentWebContentsId = -1
+  }
   const isMainWindowVisible = (win) => Boolean(
     win && !win.isDestroyed() && (typeof win.isVisible !== 'function' || win.isVisible()) && (typeof win.isMinimized !== 'function' || !win.isMinimized())
   )
@@ -40,12 +46,17 @@ export function registerMapTrackerHandlers(service, { getMainWindow = () => null
     const win = getMainWindow?.()
     if (win && !win.isDestroyed() && win !== observedMainWindow) {
       observedMainWindow = win
+      resetSummaryDelivery()
       const onVisibilityChange = () => syncSummaryVisibility()
       for (const eventName of ['show', 'restore', 'hide', 'minimize']) {
         win.on?.(eventName, onVisibilityChange)
       }
+      win.webContents?.on?.('did-start-navigation', (details) => {
+        if (details?.isMainFrame && !details?.isSameDocument) resetSummaryDelivery()
+      })
       win.once?.('closed', () => {
         if (observedMainWindow === win) observedMainWindow = null
+        resetSummaryDelivery()
         service.setSummaryVisible?.(false)
       })
     }
@@ -56,7 +67,30 @@ export function registerMapTrackerHandlers(service, { getMainWindow = () => null
   service.onSnapshot((snapshot) => {
     const mainWindow = getMainWindow?.()
     if (mainWindow && !mainWindow.isDestroyed()) {
-      mainWindow.webContents.send('map-tracker:snapshot', snapshot)
+      const contents = mainWindow.webContents
+      const contentsId = contents?.id ?? 0
+      const summaryVersion = Number(snapshot?.summary?.summaryVersion) || 0
+      if (
+        summaryVersion > 0
+        && lastSentSummaryVersion === summaryVersion
+        && lastSentWebContentsId === contentsId
+        && snapshot?.summary?.windows
+      ) {
+        const { windows: _omitWindows, ...lightSummary } = snapshot.summary
+        contents.send('map-tracker:snapshot', {
+          ...snapshot,
+          summary: {
+            ...lightSummary,
+            windowsUnchanged: true
+          }
+        })
+        return
+      }
+      if (summaryVersion > 0 && snapshot?.summary?.windows) {
+        lastSentSummaryVersion = summaryVersion
+        lastSentWebContentsId = contentsId
+      }
+      contents.send('map-tracker:snapshot', snapshot)
     }
   })
 
@@ -70,7 +104,14 @@ export function registerMapTrackerHandlers(service, { getMainWindow = () => null
   ipcMain.handle('map-tracker:status', invoke(async (options) => {
     syncSummaryVisibility()
     if (options?.waitForReady === true) await service.whenReady()
-    return service.snapshot()
+    const snapshot = service.snapshot()
+    const mainWindow = getMainWindow?.()
+    const summaryVersion = Number(snapshot?.summary?.summaryVersion) || 0
+    if (mainWindow && !mainWindow.isDestroyed() && summaryVersion > 0 && snapshot?.summary?.windows) {
+      lastSentSummaryVersion = summaryVersion
+      lastSentWebContentsId = mainWindow.webContents?.id ?? 0
+    }
+    return snapshot
   }))
   ipcMain.handle('map-tracker:settings', invoke((patch) => service.updateSettings(sanitizeMapTrackerPatch(patch))))
   ipcMain.handle('map-tracker:query', ready((filters) => service.query(sanitizeMapTrackerQuery(filters))))

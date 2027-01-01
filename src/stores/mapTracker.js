@@ -1,4 +1,4 @@
-import { computed, ref } from 'vue'
+import { computed, ref, shallowRef } from 'vue'
 import { defineStore } from 'pinia'
 import { electronApi } from '@/api/electron.js'
 import { currentServer } from '@/utils/serverContext.js'
@@ -58,8 +58,8 @@ const unwrap = (result) => {
 }
 
 export const useMapTrackerStore = defineStore('mapTracker', () => {
-  const snapshot = ref(initial())
-  const history = ref({ items: [], total: 0, page: 1, pageSize: 25, errors: [], summary: null })
+  const snapshot = shallowRef(initial())
+  const history = shallowRef({ items: [], total: 0, page: 1, pageSize: 25, errors: [], summary: null })
   const clientStatus = ref({ enabled: false, state: 'stopped', logPath: '', error: '' })
   const leagues = ref([])
   const busy = ref(false)
@@ -68,6 +68,8 @@ export const useMapTrackerStore = defineStore('mapTracker', () => {
 
   let unsubscribe = null
   let unsubscribeClient = null
+  let pendingSnapshot = null
+  let snapshotRafId = null
 
   const isInternational = computed(() => currentServer.id === 'international')
   const activeRun = computed(() => snapshot.value.activeRun)
@@ -81,16 +83,67 @@ export const useMapTrackerStore = defineStore('mapTracker', () => {
     Number(snapshot.value.summary?.chaosPerDivine || priceStatus.value.chaosPerDivine || 0)
   )
 
+  function cancelPendingSnapshot() {
+    pendingSnapshot = null
+    if (snapshotRafId !== null && typeof globalThis.cancelAnimationFrame === 'function') {
+      globalThis.cancelAnimationFrame(snapshotRafId)
+    }
+    snapshotRafId = null
+  }
+
   function apply(value) {
     if (!value) return
-    snapshot.value = value
+    cancelPendingSnapshot()
+    let nextValue = value
+    const prevSummary = snapshot.value?.summary
+    const nextSummary = value.summary
+    if (nextSummary && prevSummary?.windows) {
+      const sameVersion = Number(nextSummary.summaryVersion) > 0
+        && nextSummary.summaryVersion === prevSummary.summaryVersion
+      if (nextSummary.windowsUnchanged === true || sameVersion) {
+        const { windowsUnchanged: _ignored, ...restSummary } = nextSummary
+        nextValue = {
+          ...value,
+          summary: {
+            ...restSummary,
+            windows: prevSummary.windows
+          }
+        }
+      }
+    } else if (nextSummary?.windowsUnchanged === true) {
+      const { windowsUnchanged: _ignored, ...restSummary } = nextSummary
+      nextValue = {
+        ...value,
+        summary: {
+          ...restSummary,
+          windows: prevSummary?.windows || {}
+        }
+      }
+    }
+    snapshot.value = nextValue
     if (
-      value.initializationState === 'ready'
-      && (!Array.isArray(value.errors) || value.errors.length === 0)
+      nextValue.initializationState === 'ready'
+      && (!Array.isArray(nextValue.errors) || nextValue.errors.length === 0)
       && (error.value === '地图跟踪初始化失败' || error.value === '日志初始化失败')
     ) {
       error.value = ''
     }
+  }
+
+  function enqueueIncomingSnapshot(value) {
+    if (!value) return
+    if (typeof globalThis.requestAnimationFrame !== 'function') {
+      apply(value)
+      return
+    }
+    pendingSnapshot = value
+    if (snapshotRafId !== null) return
+    snapshotRafId = globalThis.requestAnimationFrame(() => {
+      snapshotRafId = null
+      const latest = pendingSnapshot
+      pendingSnapshot = null
+      if (latest) apply(latest)
+    })
   }
 
   async function refresh(options = undefined) {
@@ -111,9 +164,11 @@ export const useMapTrackerStore = defineStore('mapTracker', () => {
   function listen() {
     unsubscribe?.()
     unsubscribeClient?.()
-    unsubscribe = electronApi.mapTracker.onSnapshot(apply)
+    cancelPendingSnapshot()
+    unsubscribe = electronApi.mapTracker.onSnapshot(enqueueIncomingSnapshot)
     unsubscribeClient = electronApi.clientEvents.onSnapshot((value) => { clientStatus.value = value })
     return () => {
+      cancelPendingSnapshot()
       unsubscribe?.()
       unsubscribeClient?.()
       unsubscribe = null

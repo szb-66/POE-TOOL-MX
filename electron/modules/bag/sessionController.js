@@ -1001,7 +1001,10 @@ export class BagRuntimeController {
         sharedAutomationSpeedProfileService?.broadcastUpdate?.(overview)
       }
       void statistics.finish()
-        .then(result => this.send(channel, { ...payload, ...result }))
+        .then(result => {
+          this.mapTracker?.flushPendingPublish?.()
+          this.send(channel, { ...payload, ...result })
+        })
         .catch(error => this.mapTracker?.report(error))
     }
     const handleStashEvent = (event) => {

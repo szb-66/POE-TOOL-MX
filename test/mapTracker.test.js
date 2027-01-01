@@ -1235,13 +1235,151 @@ test('IPC 广播仅投递主窗口且浮窗剥离重型 summary，首页生命�
   const ipcSource = source('electron/modules/ipc/mapTracker.js')
   const overlaySource = source('electron/modules/mapTracker/overlay.js')
   const dashboardSource = source('src/domains/dashboard/useDashboard.js')
+  const bagSessionSource = source('electron/modules/bag/sessionController.js')
 
   assert.equal(/BrowserWindow\.getAllWindows\(\)/.test(ipcSource), false)
   assert.match(ipcSource, /map-tracker:summary-visible/)
   assert.match(ipcSource, /setSummaryVisible/)
+  assert.match(ipcSource, /windowsUnchanged:\s*true/)
   assert.match(overlaySource, /buildOverlaySnapshot/)
   assert.equal(/summary:\s*snapshot\.summary/.test(overlaySource), false)
   assert.match(dashboardSource, /onActivated/)
   assert.match(dashboardSource, /onDeactivated/)
   assert.match(dashboardSource, /setSummaryVisible/)
+  assert.match(bagSessionSource, /flushPendingPublish/)
+})
+
+test('2034 行规模下 58 件连续存包批量落盘并防抖合批发布，消除 map=stash 重算与 IPC 风暴', async (t) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'map-tracker-stash-storm-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+
+  const now = Date.parse('2027-01-01T09:55:29Z')
+  const repo = new MapTrackerRepository(root)
+  const saveEventsSpy = t.mock.method(repo, 'saveStashEvents')
+
+  const runs = Array.from({ length: 60 }, (_, i) => ({
+    id: `run-${i}`,
+    league: 'S31',
+    areaId: 'MapWorldsStrand',
+    areaName: '海滩地图',
+    mapTier: 16,
+    startedAt: new Date(now - (60 - i) * 300_000 - 180_000).toISOString(),
+    endedAt: new Date(now - (60 - i) * 300_000).toISOString(),
+    activeDurationMs: 150_000,
+    deaths: 0,
+    portalsUsed: 1,
+    costChaos: 5,
+    manualAdjustments: []
+  }))
+  const baseEvents = Array.from({ length: 1976 }, (_, i) => ({
+    id: `base-${i}`,
+    runId: runs[i % runs.length].id,
+    recordedAt: runs[i % runs.length].endedAt,
+    quantity: 1 + (i % 4),
+    name: i % 3 === 0 ? 'Chaos Orb' : `通货${i % 80}`,
+    baseType: i % 3 === 0 ? 'Chaos Orb' : `通货${i % 80}`,
+    rarity: 'Currency',
+    category: 'currency'
+  }))
+  await atomicWrite(path.join(repo.root, 'stash-events', '2027-01.json'), { schemaVersion: 1, events: baseEvents }, { compact: true })
+
+  const service = new MapTrackerService({
+    repository: repo,
+    now: () => now,
+    stashPublishDebounceMs: 80,
+    stashPublishMaxWaitMs: 300
+  })
+  t.after(() => service.shutdown({ normal: false }))
+  service.settings.enabled = true
+  service.machine = new MapTrackerStateMachine({ now: () => now })
+  service.machine.setEnabled(true, now)
+  service.machine.lastSettledRun = runs.at(-1)
+  service.dashboardRuns = runs
+  service.stashEvents = [...baseEvents]
+  service.stashEventIds = new Set(baseEvents.map((entry) => entry.id))
+
+  // 预热初始快照
+  const initialSnap = service.snapshot()
+  const initialVersion = initialSnap.summary.summaryVersion
+  assert.ok(initialVersion > 0)
+
+  const rebuildSpy = t.mock.method(service, 'rebuildSummary')
+  const published = []
+  service.onSnapshot((snap) => published.push(snap))
+
+  // 1. 并发 58 件存包：应合并为 1 次批量落盘 + 0 次即时同步发布，flushPendingPublish 立即收口 1 次
+  const t0 = performance.now()
+  await Promise.all(Array.from({ length: 58 }, (_, i) => service.recordStashedItem({
+    name: 'Chaos Orb',
+    baseType: 'Chaos Orb',
+    rarity: 'Currency',
+    category: 'currency',
+    quantity: 2
+  }, `storm:${i}`)))
+  assert.equal(service.stashEvents.length, 2034)
+  assert.equal(saveEventsSpy.mock.callCount(), 1, '同批 58 件入库应合并为单次分片写盘')
+  assert.equal(published.length, 0, '防抖窗口内不得逐件同步广播快照')
+  assert.equal(rebuildSpy.mock.callCount(), 0, '防抖窗口内不得逐件触发 58 次全量重算')
+
+  const flushedSnap = service.flushPendingPublish()
+  const elapsedMs = performance.now() - t0
+  assert.ok(flushedSnap)
+  assert.equal(rebuildSpy.mock.callCount(), 1, '批次收口仅重建 1 次 summary')
+  assert.equal(published.length, 1, '批次收口仅推送 1 次快照')
+  assert.ok(flushedSnap.summary.summaryVersion > initialVersion)
+  assert.equal(flushedSnap.summary.todayLoot, initialSnap.summary.todayLoot + 58 * 2)
+  assert.ok(elapsedMs < 500, `2034 行 + 58 件合批耗时应远低于 500ms，实际 ${elapsedMs.toFixed(2)}ms`)
+
+  // 验证磁盘数据完整落盘（2034 条）
+  const persisted = await repo.getStashEvents(now)
+  assert.equal(persisted.events.length, 2034)
+
+  // 2. 单次零星入库在防抖到期后自动推送 1 次；离开首页会取消挂起定时器
+  await service.recordStashedItem({ name: 'Chaos Orb', baseType: 'Chaos Orb', quantity: 5 }, 'single:1')
+  assert.equal(published.length, 1)
+  await new Promise((resolve) => setTimeout(resolve, 130))
+  assert.equal(published.length, 2)
+  assert.equal(rebuildSpy.mock.callCount(), 2)
+  assert.equal(published.at(-1).summary.todayLoot, initialSnap.summary.todayLoot + 58 * 2 + 5)
+
+  await service.recordStashedItem({ name: 'Chaos Orb', baseType: 'Chaos Orb', quantity: 3 }, 'hidden:1')
+  service.setSummaryVisible(false)
+  await new Promise((resolve) => setTimeout(resolve, 130))
+  assert.equal(published.length, 2, '切离首页后不得触发已取消的防抖发布')
+  assert.equal(service.setSummaryVisible(true), true, '切回首页立即补算一次最新摘要')
+  assert.equal(published.length, 3)
+  assert.equal(published.at(-1).summary.todayLoot, initialSnap.summary.todayLoot + 58 * 2 + 8)
+})
+
+test('进行中刷图每秒仅耗时变化时保持 summaryVersion 稳定，避免重复重建 summary', async (t) => {
+  let now = Date.parse('2027-01-01T10:00:00Z')
+  const service = new MapTrackerService({
+    now: () => now,
+    repository: {
+      saveRun: async (run) => run,
+      saveActiveRun: async (run) => run,
+      clearActiveRun: async () => {},
+      recentRuns: async () => ({ runs: [], errors: [] }),
+      getStashEvents: async () => ({ events: [], errors: [] })
+    }
+  })
+  t.after(() => service.shutdown({ normal: false }))
+  service.settings.enabled = true
+  service.summaryDate = new Date(now).toDateString()
+  service.machine = new MapTrackerStateMachine({ now: () => now })
+  service.machine.setEnabled(true, now)
+  service.machine.setForeground(true, now)
+
+  await service.handleEvent({ type: 'area-entered', areaId: 'MapWorldsStrand', seed: 'v1', loading: false })
+  const snap1 = service.snapshot()
+  const v1 = snap1.summary.summaryVersion
+  assert.ok(v1 > 0)
+
+  const rebuildSpy = t.mock.method(service, 'rebuildSummary')
+  now += 1000
+  await service.processTick()
+  const snap2 = service.snapshot()
+  assert.equal(rebuildSpy.mock.callCount(), 0)
+  assert.equal(snap2.summary.summaryVersion, v1, '仅 activeDurationMs 增长时 summaryVersion 必须保持不变')
+  assert.equal(snap2.summary.activeRunSummary.activeDurationMs, 1000)
 })

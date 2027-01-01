@@ -18,9 +18,12 @@ import { redactDiagnosticText } from '../system/diagnostics.js'
 
 const HOUR = 3_600_000
 const ACTIVE_RUN_PERSIST_INTERVAL_MS = 10_000
+const STASH_PUBLISH_DEBOUNCE_MS = 350
+const STASH_PUBLISH_MAX_WAIT_MS = 1500
 const ERROR_SLOT_ORDER = Object.freeze(['init', 'clientLog', 'legacyLoot', 'summary', 'stash', 'runtime'])
 const SAFE_SHORT_CODE_PATTERN = /^[A-Za-z0-9._:-]{1,64}$/
 const clean = (value, max = 120) => String(value || '').trim().slice(0, max)
+let nextSummaryVersion = 0
 
 function sanitizeErrorCode(value, fallback = 'INIT_FAILED') {
   const normalized = String(value || '').trim().replace(/[^A-Za-z0-9._:-]+/g, '_').slice(0, 64)
@@ -108,7 +111,9 @@ export class MapTrackerService {
     diagnosticEvents = null,
     logger = null,
     onFeatureUsed = null,
-    activePersistIntervalMs = ACTIVE_RUN_PERSIST_INTERVAL_MS
+    activePersistIntervalMs = ACTIVE_RUN_PERSIST_INTERVAL_MS,
+    stashPublishDebounceMs = STASH_PUBLISH_DEBOUNCE_MS,
+    stashPublishMaxWaitMs = STASH_PUBLISH_MAX_WAIT_MS
   } = {}) {
     this.repository = repository
     this.clientEvents = clientEvents
@@ -118,6 +123,8 @@ export class MapTrackerService {
     this.logger = logger
     this.onFeatureUsed = typeof onFeatureUsed === 'function' ? onFeatureUsed : null
     this.activePersistIntervalMs = Math.max(0, Number(activePersistIntervalMs) || 0)
+    this.stashPublishDebounceMs = Math.max(0, Number(stashPublishDebounceMs) || 0)
+    this.stashPublishMaxWaitMs = Math.max(0, Number(stashPublishMaxWaitMs) || 0)
     this.settings = normalizeMapTrackerSettings()
     this.machine = null
     this.foreground = false
@@ -144,7 +151,10 @@ export class MapTrackerService {
     }
     this.dashboardRuns = []
     this.stashEvents = []
+    this.stashEventIds = new Set()
     this.pendingStashEvents = new Map()
+    this.pendingStashWriteQueue = []
+    this.stashWriteFlushScheduled = false
     this.inFlight = new Set()
     this.tickPending = null
     this.stopping = false
@@ -156,7 +166,7 @@ export class MapTrackerService {
     this.initializationPromise = null
     this.initializationState = 'pending'
 
-    // 性能优化：active-run 节流写盘 + 看板 summary 脏标记缓存 + 非看板页按需延迟重算
+    // 性能优化：active-run 节流写盘 + 看板 summary 脏标记缓存 + 入库合批防抖发布 + 非看板页按需延迟重算
     this.lastActivePersistAt = 0
     this.lastActivePersistKey = ''
     this.lastActivePersistFailed = false
@@ -166,6 +176,9 @@ export class MapTrackerService {
     this.lastBuiltSummary = null
     this.summaryVisible = true
     this.summaryDirty = false
+    this.stashPublishTimer = null
+    this.stashPublishFirstAt = 0
+    this.stashPublishPending = false
 
     if (this.repository && typeof this.repository.setCorruptHandler === 'function' && !this.repository.onCorrupt) {
       this.repository.setCorruptHandler((event) => {
@@ -206,10 +219,59 @@ export class MapTrackerService {
     if (!this.summaryVisible) this.summaryDirty = true
   }
 
+  clearStashPublishTimer() {
+    if (this.stashPublishTimer) {
+      clearTimeout(this.stashPublishTimer)
+      this.stashPublishTimer = null
+    }
+    this.stashPublishFirstAt = 0
+    this.stashPublishPending = false
+  }
+
+  scheduleStashPublish() {
+    if (this.stopping || !this.summaryVisible) return
+    if (this.stashPublishDebounceMs <= 0) {
+      this.publish()
+      return
+    }
+    const nowWall = Date.now()
+    this.stashPublishPending = true
+    if (!this.stashPublishFirstAt) this.stashPublishFirstAt = nowWall
+    if (this.stashPublishTimer) {
+      clearTimeout(this.stashPublishTimer)
+      this.stashPublishTimer = null
+    }
+    const elapsed = Math.max(0, nowWall - this.stashPublishFirstAt)
+    const maxRemaining = this.stashPublishMaxWaitMs > 0
+      ? Math.max(0, this.stashPublishMaxWaitMs - elapsed)
+      : this.stashPublishDebounceMs
+    const delay = Math.min(this.stashPublishDebounceMs, maxRemaining)
+    if (delay <= 0) {
+      this.flushPendingPublish()
+      return
+    }
+    this.stashPublishTimer = setTimeout(() => {
+      this.stashPublishTimer = null
+      this.flushPendingPublish()
+    }, delay)
+    this.stashPublishTimer.unref?.()
+  }
+
+  flushPendingPublish() {
+    const hadPending = this.stashPublishPending
+    this.clearStashPublishTimer()
+    if (!hadPending || this.stopping || !this.summaryVisible) return null
+    return this.publish()
+  }
+
   setSummaryVisible(visible) {
     const next = visible === true
     if (this.summaryVisible === next) return false
     this.summaryVisible = next
+    if (!next) {
+      this.clearStashPublishTimer()
+      return false
+    }
     if (next && !this.stopping && this.machine) {
       const now = this.now()
       const minuteStale = !this.cachedSummaryMeta
@@ -488,6 +550,7 @@ export class MapTrackerService {
       sessionStartedAt: this.settings.sessionStartedAt,
       now
     })
+    summary.summaryVersion = ++nextSummaryVersion
     this.cachedSummary = summary
     this.lastBuiltSummary = summary
     this.summaryDirty = false
@@ -520,6 +583,7 @@ export class MapTrackerService {
   }
 
   publish({ forceSummary = false } = {}) {
+    this.clearStashPublishTimer()
     const allowStaleSummary = !forceSummary && !this.summaryVisible
     const value = this.snapshot({ allowStaleSummary })
     for (const listener of this.listeners) listener(value)
@@ -623,6 +687,7 @@ export class MapTrackerService {
     const fromMs = this.summaryWindowStartMs(now)
     const { events, errors } = await this.repository.getStashEvents(now, { fromMs })
     this.stashEvents = events
+    this.stashEventIds = new Set(events.map((entry) => entry?.id).filter(Boolean))
     this.setErrorSlot('stash', errors, { publish: false })
     this.invalidateSummary()
   }
@@ -805,9 +870,48 @@ export class MapTrackerService {
     return null
   }
 
+  canBatchStashWrites() {
+    return Boolean(
+      typeof this.repository?.saveStashEvents === 'function'
+      && !Object.hasOwn(this.repository, 'saveStashEvent')
+    )
+  }
+
+  appendTrackedStashEvent(saved) {
+    if (!saved?.id) return false
+    if (this.stashEventIds.has(saved.id)) return false
+    if (this.stashEvents.length !== this.stashEventIds.size && this.stashEvents.some((entry) => entry.id === saved.id)) {
+      this.stashEventIds.add(saved.id)
+      return false
+    }
+    this.stashEvents.push(saved)
+    this.stashEventIds.add(saved.id)
+    return true
+  }
+
+  async flushPendingStashWrites() {
+    this.stashWriteFlushScheduled = false
+    const batch = this.pendingStashWriteQueue.splice(0)
+    if (batch.length === 0) return
+    try {
+      const savedList = await this.repository.saveStashEvents(batch.map((entry) => entry.event))
+      for (const saved of savedList) {
+        this.appendTrackedStashEvent(saved)
+      }
+      this.invalidateSummary('stash')
+      if (this.summaryVisible) this.scheduleStashPublish()
+      for (const entry of batch) entry.resolve(true)
+    } catch (error) {
+      for (const entry of batch) entry.reject(error)
+    }
+  }
+
   recordStashedItem(item, eventId) {
     if (!this.isStashCollectionActive()) return Promise.resolve(false)
-    if (this.stashEvents.some((entry) => entry.id === eventId)) return Promise.resolve(true)
+    if (this.stashEventIds.has(eventId) || this.stashEvents.some((entry) => entry.id === eventId)) {
+      this.stashEventIds.add(eventId)
+      return Promise.resolve(true)
+    }
     if (this.pendingStashEvents.has(eventId)) return this.pendingStashEvents.get(eventId)
     const at = this.now()
     const runId = this.resolveLootRunId(at)
@@ -816,13 +920,24 @@ export class MapTrackerService {
       runId,
       recordedAt: new Date(at).toISOString()
     })
-    const pending = this.enqueue(async () => {
-      const saved = await this.repository.saveStashEvent(event)
-      if (!this.stashEvents.some((entry) => entry.id === saved.id)) this.stashEvents.push(saved)
-      this.invalidateSummary('stash')
-      if (this.summaryVisible) this.publish()
-      return true
-    })
+    let pending
+    if (this.canBatchStashWrites()) {
+      pending = new Promise((resolve, reject) => {
+        this.pendingStashWriteQueue.push({ event, resolve, reject })
+      })
+      if (!this.stashWriteFlushScheduled) {
+        this.stashWriteFlushScheduled = true
+        void this.enqueue(() => this.flushPendingStashWrites())
+      }
+    } else {
+      pending = this.enqueue(async () => {
+        const saved = await this.repository.saveStashEvent(event)
+        this.appendTrackedStashEvent(saved)
+        this.invalidateSummary('stash')
+        if (this.summaryVisible) this.scheduleStashPublish()
+        return true
+      })
+    }
     this.pendingStashEvents.set(eventId, pending)
     pending.then(() => this.pendingStashEvents.delete(eventId), () => this.pendingStashEvents.delete(eventId))
     return pending
@@ -1095,6 +1210,7 @@ export class MapTrackerService {
   async shutdown({ normal = true } = {}) {
     this.stopping = true
     this.initializationState = 'stopped'
+    this.clearStashPublishTimer()
     this.unsubscribeEvents?.()
     this.unsubscribeEvents = null
     this.unsubscribeClientSnapshot?.()
