@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { LocalizationDownloader } from '../electron/modules/localization/downloader.js'
 import { createLocalizationDictionary } from '../electron/modules/localization/text.js'
 import { PriceCheckService } from '../electron/modules/priceCheck/service.js'
 import { bundleAnalysisEngine } from '../scripts/rules/packAndSign.js'
@@ -56,7 +57,7 @@ const ticketConvokingWandText = `物品类别: 法杖
 你使用技能时触发一个插入的法术，它有 8 秒冷却时间
 通过这种方式触发的法术消耗总增 150%`
 
-function createIntlPriceCheckService(customEntries = entries) {
+function createIntlPriceCheckService(customEntries = entries, analysisRules = null) {
   const searches = []
   const client = {
     server: { id: 'international', label: '国际服' },
@@ -87,6 +88,7 @@ function createIntlPriceCheckService(customEntries = entries) {
     auth: { getStatus: () => ({ authenticated: true }) },
     client,
     catalog: intlCatalog,
+    analysisRules,
     localizationProvider: () => customEntries
   })
   service.runtime.enabled = true
@@ -136,6 +138,60 @@ test('官方触发工艺按完整双行匹配，简繁英逐行混排与英文�
     await service.check({ text: head + body, league: 'Covens', options: { initialSelection: 'all' } })
     assert.ok(!searches.at(-1).query.query.stats.flatMap(group => group.filters).some(f => f.id.endsWith('3079007202')))
   }
+})
+
+async function verifyTriggerSelection(dictionary, analysisRules = null) {
+  const { service, searches } = createIntlPriceCheckService(dictionary, analysisRules)
+  const reports = []
+  service.errorDiagnostics = { recordUnmatchedCnLines: data => reports.push(data) }
+  const row = dictionary.find(entry => entry.id === 'trigger_socketed_spell_on_skill_use_%' && entry.field === 'variant:1')
+  const rows = ['en', 'cn', 'tw'].map(locale => row[locale].split('\\n'))
+  const head = ticketConvokingWandText.split('\n').slice(0, -2)
+  const triggerFilters = () => searches.at(-1).query.query.stats.flatMap(group => group.filters)
+    .filter(f => /\.(?:stat_3079007202|stat_1582781759)$/.test(f.id)).map(f => [f.id, f.value.min])
+  for (const [first] of rows) for (const [, second] of rows) {
+    const text = [...head, first, second].join('\n')
+    const { model } = await service.check({ text, league: 'Covens' })
+    assert.deepEqual(model.unknownStats, [], text)
+    const trigger = model.stats.find(stat => stat.id === 'crafted.stat_3079007202')
+    assert.equal(trigger?.min, 100, text)
+    assert.equal(trigger.enabled, false)
+    assert.deepEqual(triggerFilters(), [])
+    trigger.enabled = true
+    await service.check({ model, league: 'Covens' })
+    assert.deepEqual(triggerFilters(), [['crafted.stat_3079007202', 100]], text)
+  }
+  assert.equal(searches.length, 18)
+  assert.deepEqual(reports, [])
+
+  const cooldown = dictionary.find(entry => entry.id === 'local_weapon_trigger_socketed_spell_on_skill_use_display_cooldown_ms')
+  const explicitHead = [...head.slice(0, -1), '{ Suffix Modifier "of Test" }']
+  for (const [locale, seconds] of [['tw', 4], ['en', 8]]) {
+    const first = cooldown[locale].split('\\n')[0].replace('{0}', seconds)
+    const text = [...explicitHead, first, rows[1][1]].join('\n')
+    await service.check({ text, league: 'Covens', options: { initialSelection: 'all' } })
+    assert.deepEqual(triggerFilters(), [['explicit.stat_1582781759', seconds]], text)
+  }
+  const altered = [...head, rows[2][0], rows[0][1].replace('150%', '151%')].join('\n')
+  const { model } = await service.check({ text: altered, league: 'Covens', options: { initialSelection: 'all' } })
+  assert.ok(model.unknownStats.length > 0)
+  assert.deepEqual(triggerFilters(), [])
+}
+
+test('同首行冷却候选参与时，完整工单九种语言组合默认关闭，手选发 100%，显式冷却保持原值', async () => {
+  await verifyTriggerSelection(entries)
+})
+
+test('签名 ready.json 全词库在内置及沙箱引擎下核对召集法杖九种混排的默认和手选请求', async t => {
+  const storageRoot = path.join(process.env.APPDATA || '', '流放助手/servers/international/localization')
+  if (!fs.existsSync(path.join(storageRoot, 'ready.json'))) return t.skip('未安装签名 ready.json')
+  const { entries: live } = new LocalizationDownloader({
+    storageRoot, publicKeyFile: path.join(repoRoot, 'electron/assets/localization-public-key.pem')
+  }).load('ready.json')
+  await verifyTriggerSelection(live)
+  const { code } = await bundleAnalysisEngine()
+  const engine = loadSandboxedAnalysisEngine({ code, timeoutMs: 1500 })
+  await verifyTriggerSelection(live, { call: (name, ...args) => engine[name](...args) })
 })
 
 test('召集法杖在仅具备单一确定性特征（基底/物理面板/纯品质物理/需求下界/高额智慧/前缀/魔法）时均精准消歧', () => {

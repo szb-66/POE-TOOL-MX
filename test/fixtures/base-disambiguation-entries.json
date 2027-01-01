@@ -746,6 +746,31 @@
     "tw": "技能寶石"
   },
   {
+    "table": "metadata/statdescriptions/stat_descriptions.csd",
+    "id": "local_weapon_trigger_socketed_spell_on_skill_use_display_cooldown_ms",
+    "field": "variant:0",
+    "en": "Trigger a Socketed Spell on Using a Skill, with a {0} second Cooldown\\nSpells Triggered this way have 150% more Cost",
+    "kind": "stat",
+    "sourceHash": "1ad55acbd53cfb032d09bd9b9f1034590f6691466323ceab6c7587601046a3c7",
+    "tw": "使用技能時觸發插槽中的 1 個法術，有 {0} 秒冷卻時間\\n以此方式觸發的法術有 150% 更多消耗",
+    "cn": "使用技能时触发一个插入的法术，它有 {0} 秒冷却时间\\n通过这种方式触发的法术消耗总增 150%",
+    "stats": {
+      "ids": [
+        "local_weapon_trigger_socketed_spell_on_skill_use_display_cooldown_ms"
+      ],
+      "variants": [
+        {
+          "condition": "1|#",
+          "handlers": "milliseconds_to_seconds 1",
+          "placeholders": [
+            "%",
+            "{0}"
+          ]
+        }
+      ]
+    }
+  },
+  {
     "cn": "你使用技能时触发一个插入的法术，它有 8 秒冷却时间\\n通过这种方式触发的法术消耗总增 150%",
     "en": "Trigger a Socketed Spell when you Use a Skill, with a 8 second Cooldown\\nSpells Triggered this way have 150% more Cost",
     "field": "variant:1",

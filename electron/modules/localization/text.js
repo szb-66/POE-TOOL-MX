@@ -1113,13 +1113,11 @@ export function createLocalizationDictionaryBuilder(entries = []) {
     if (candidates.size > 1) throw failure('LOCALIZATION_AMBIGUOUS', '魔法物品名称含多个底材候选，已停止解析', [value])
     return candidates.values().next().value || (hasUnifiedMapBaseToken ? 'Map' : value)
   }
-  function fragmentApplies(entry, context) {
-    if (!entry.fragmentOf) return true
-    if (!context) return false
+  function matchFragmentContext(entry, context) {
     const parent = entry.fragmentOf
     const count = parent.en.split('\n').length
     const start = context.index - entry.fragmentIndex
-    if (start < 0 || start + count > context.lines.length) return false
+    if (start < 0 || start + count > context.lines.length) return null
     const alternatives = withSimplifiedTw(parent, parent.en, parent.cn, parent.tw).map(value => value.split('\n')).filter(lines => lines.length === count)
     const captured = new Map()
     for (let offset = 0; offset < count; offset++) {
@@ -1136,16 +1134,16 @@ export function createLocalizationDictionaryBuilder(entries = []) {
         matched = true
         break
       }
-      if (!matched) return false
+      if (!matched) return null
     }
-    return statVariantApplies(parent, captured) !== false
+    return statVariantApplies(parent, captured) !== false ? captured : null
   }
   const APPROXIMATE_RESOLVE_BUDGET_MS = 80
   const approximateMatches = new Set()
   const approximateStats = () => approximateIndex
   function translate(value, tables = null, identities = null, selectCandidate = null, allowEntry = () => true, context = null, { preferItemStats = false, approximate = false, approximateBudget = null, allowFragmentWithoutContext = false } = {}) {
     const text = compact(displayText(value))
-    const applicable = entry => (entry.fragmentOf ? (context ? fragmentApplies(entry, context) : allowFragmentWithoutContext) : true) && allowEntry(entry) && (!tables || tables.includes(String(entry.table).replace(/^.*[/\\]/, '').replace(/\.[^.]+$/, '').toLowerCase())) && statVariantApplies(entry) !== false
+    const applicable = entry => (entry.fragmentOf ? (context ? matchFragmentContext(entry, context) : allowFragmentWithoutContext) : true) && allowEntry(entry) && (!tables || tables.includes(String(entry.table).replace(/^.*[/\\]/, '').replace(/\.[^.]+$/, '').toLowerCase())) && statVariantApplies(entry) !== false
     const collect = (query) => {
       const contextual = new Set()
       const candidates = new Set()
@@ -1299,6 +1297,31 @@ export function createLocalizationDictionaryBuilder(entries = []) {
       }
     }
     if (candidates.size > 1 && selectCandidate) {
+      // 混排时整块不能直接命中单一语种模板。只有上下文逐行验证过的完整父词缀
+      // 才能参与目录消歧，避免把不同来源的相同首行当成独立词缀。
+      if (context && contextual.size) {
+        const blocks = new Map()
+        for (const candidate of candidates) {
+          for (const entry of candidateEntries.get(candidate) || []) {
+            if (!entry.fragmentOf) continue
+            const values = matchFragmentContext(entry, context)
+            if (!values) continue
+            let rendered
+            try {
+              rendered = render(entry.fragmentOf.en, values)
+            } catch (error) {
+              if (error?.code === 'LOCALIZATION_TEMPLATE_INCOMPATIBLE') continue
+              throw error
+            }
+            if (compact(rendered.split('\n')[entry.fragmentIndex]) !== compact(candidate)) continue
+            const block = compact(rendered)
+            if (!blocks.has(block)) blocks.set(block, new Set())
+            blocks.get(block).add(candidate)
+          }
+        }
+        const selected = blocks.size > 1 && blocks.get(selectCandidate([...blocks.keys()]))
+        if (selected?.size === 1) return selected.values().next().value
+      }
       const selected = selectCandidate([...candidates])
       if (candidates.has(selected)) return selected
     }
