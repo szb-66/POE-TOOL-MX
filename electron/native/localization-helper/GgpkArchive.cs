@@ -135,7 +135,12 @@ internal static class GgpkArchive {
                 if (!bundles2.TryFindNode(relativeBundlePath, out node) || node is not GgpkFileRecord file) {
                     throw new InvalidDataException($"GGPK bundle not found: {relativeBundlePath}");
                 }
-                var slice = new SubReadStream(stream, file.DataOffset, file.DataLength, ownsInner: true);
+                SubReadStream slice;
+                try {
+                    slice = new SubReadStream(stream, file.DataOffset, file.DataLength, ownsInner: true);
+                } catch (ArgumentOutOfRangeException error) {
+                    throw new InvalidDataException($"GGPK file read truncated for {relativeBundlePath}", error);
+                }
                 try {
                     NativeBundleValidation.ValidateEnvelope(slice);
                     slice.Position = 0;
@@ -144,7 +149,7 @@ internal static class GgpkArchive {
                     slice.Dispose();
                     throw;
                 }
-            } catch (Exception error) when (error is GGPKBrokenException or EndOfStreamException or InvalidCastException) {
+            } catch (Exception error) when (error is GGPKBrokenException or EndOfStreamException or InvalidCastException or OverflowException) {
                 throw new InvalidDataException($"GGPK failed to locate bundle {relativeBundlePath}", error);
             }
         } catch {
@@ -296,7 +301,20 @@ internal static class GgpkArchive {
         string expectedIndexHash,
         IReadOnlyDictionary<string, byte[]>? expectedOutputs = null) {
         using var stream = OpenReadShared(ggpkPath);
-        using var bundled = new BundledGGPK(stream, leaveOpen: true, parsePathsInIndex: false);
+        if (!stream.CanSeek || stream.Length < 28) {
+            throw new InvalidDataException("GGPK file is truncated");
+        }
+        BundledGGPK bundled;
+        try {
+            bundled = new BundledGGPK(stream, leaveOpen: true, parsePathsInIndex: false);
+        } catch (DirectoryNotFoundException error) {
+            throw new InvalidDataException("GGPK missing Bundles2 directory", error);
+        } catch (FileNotFoundException error) {
+            throw new InvalidDataException("GGPK missing Bundles2/_.index.bin", error);
+        } catch (Exception error) when (error is GGPKBrokenException or EndOfStreamException or InvalidCastException or ArgumentOutOfRangeException or OverflowException) {
+            throw new InvalidDataException("GGPK container header or root directory is invalid", error);
+        }
+        using var _ = bundled;
         if (bundled.Version != SupportedVersion) {
             throw new InvalidDataException($"GGPK version {bundled.Version} is not supported");
         }
@@ -466,13 +484,34 @@ internal static class GgpkArchive {
                 if (bundleStream.Length <= 60) throw new InvalidDataException("GGPK bundle stream invalid");
             }
 
+            // Reject truncated GGPK (< 28 bytes).
+            string truncatedPath = Path.Combine(root, "truncated.ggpk");
+            File.WriteAllBytes(truncatedPath, ggpkBytes[..12]);
+            bool rejected = false;
+            try { ReadIndexBytes(truncatedPath); } catch (InvalidDataException err) when (err.Message == "GGPK file is truncated") { rejected = true; }
+            if (!rejected) throw new InvalidDataException("GGPK accepted truncated file");
+
+            // Reject invalid GGPK magic header.
+            string badHeaderPath = Path.Combine(root, "bad-header.ggpk");
+            byte[] badHeaderBytes = (byte[])ggpkBytes.Clone();
+            badHeaderBytes[4] ^= 0xFF;
+            File.WriteAllBytes(badHeaderPath, badHeaderBytes);
+            rejected = false;
+            try { ReadIndexBytes(badHeaderPath); } catch (InvalidDataException err) when (err.Message.StartsWith("GGPK container header", StringComparison.Ordinal)) { rejected = true; }
+            if (!rejected) throw new InvalidDataException("GGPK accepted corrupted header");
+
+            // Reject missing bundle referenced by path.
+            rejected = false;
+            try { using var _ = OpenBundleStream(ggpkPath, "missing.bundle.bin"); } catch (InvalidDataException err) when (err.Message.StartsWith("GGPK bundle not found:", StringComparison.Ordinal)) { rejected = true; }
+            if (!rejected) throw new InvalidDataException("GGPK accepted missing bundle path");
+
             // Reject unsupported version != 3.
             string badVer = Path.Combine(root, "bad-ver.ggpk");
             byte[] badVerBytes = (byte[])ggpkBytes.Clone();
             BinaryPrimitives.WriteUInt32LittleEndian(badVerBytes.AsSpan(8, 4), 4);
             File.WriteAllBytes(badVer, badVerBytes);
-            bool rejected = false;
-            try { ReadIndexBytes(badVer); } catch (InvalidDataException) { rejected = true; }
+            rejected = false;
+            try { ReadIndexBytes(badVer); } catch (InvalidDataException err) when (err.Message.StartsWith("GGPK version ", StringComparison.Ordinal)) { rejected = true; }
             if (!rejected) throw new InvalidDataException("GGPK accepted version 4");
 
             // Reject tampered _.index.bin data (FILE SHA-256 mismatch).
@@ -525,7 +564,7 @@ internal static class GgpkArchive {
                     throw new InvalidDataException("LibGGPK3 RestoreIndex lost ggdh");
             }
 
-            return 7;
+            return 10;
         } finally {
             if (Directory.Exists(root) && Path.GetFileName(root).StartsWith("ggpk-validation-", StringComparison.Ordinal)) {
                 if (OperatingSystem.IsWindows()) Microsoft.VisualBasic.FileIO.FileSystem.DeleteDirectory(root, Microsoft.VisualBasic.FileIO.UIOption.OnlyErrorDialogs, Microsoft.VisualBasic.FileIO.RecycleOption.SendToRecycleBin);

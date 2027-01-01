@@ -92,7 +92,13 @@ public static class Program {
                 return new("LOCALIZATION_FAILED", "汉化补丁生成后回读校验失败，未修改游戏文件；请重试或查看本机诊断", "candidate_readback_mismatch", safePhase, errorType);
             }
             if (msg.StartsWith("GGPK ", StringComparison.Ordinal)) {
-                return new("LOCALIZATION_FAILED", "官网版 Content.ggpk 资源容器校验失败（文件可能损坏、版本变更或被第三方修改），请先运行游戏目录内的 PackCheck.exe 修复后重试", "ggpk_format_invalid", safePhase, errorType);
+                string subReason = ClassifyGgpkSubReason(msg);
+                return new(
+                    "LOCALIZATION_FAILED",
+                    $"官网版 Content.ggpk 资源容器校验失败 [{subReason}]（文件可能损坏、版本变更或被第三方修改），请先运行游戏目录内的 PackCheck.exe 修复后重试",
+                    $"ggpk_format_invalid:{subReason}",
+                    safePhase,
+                    errorType);
             }
             if (msg.Contains("bundle", StringComparison.OrdinalIgnoreCase) || msg.Contains("index", StringComparison.OrdinalIgnoreCase) || msg.StartsWith("Directory path", StringComparison.Ordinal)) {
                 return new("LOCALIZATION_FAILED", "游戏资源索引或资源包格式校验失败（文件可能损坏或被第三方修改），请先在 Steam 验证游戏文件完整性或运行官网版 PackCheck.exe 修复后重试", "bundle_format_invalid", safePhase, errorType);
@@ -100,6 +106,21 @@ public static class Program {
             return new("LOCALIZATION_FAILED", "游戏资源读取或格式校验失败，请查看本机诊断并验证游戏文件", "data_invalid", safePhase, errorType);
         }
         return new("LOCALIZATION_FAILED", "游戏资源读取或格式校验失败，请查看本机诊断并验证游戏文件", "unexpected_error", safePhase, errorType);
+    }
+    internal static string ClassifyGgpkSubReason(string message) {
+        if (message == "GGPK file is truncated") return "truncated";
+        if (message.StartsWith("GGPK container header", StringComparison.Ordinal)) return "bad_header";
+        if (message.StartsWith("GGPK version ", StringComparison.Ordinal)) return "unsupported_version";
+        if (message == "GGPK missing Bundles2 directory") return "missing_bundles_dir";
+        if (message == "GGPK failed to read Bundles2 directory") return "bad_bundles_dir";
+        if (message == "GGPK missing Bundles2/_.index.bin") return "missing_index";
+        if (message == "GGPK failed to read Bundles2/_.index.bin") return "bad_index";
+        if (message == "GGPK _.index.bin exceeds supported size") return "index_too_large";
+        if (message.StartsWith("GGPK file read truncated", StringComparison.Ordinal)) return "file_truncated";
+        if (message.StartsWith("GGPK SHA-256 mismatch", StringComparison.Ordinal)) return "hash_mismatch";
+        if (message.StartsWith("GGPK bundle not found:", StringComparison.Ordinal)) return "missing_bundle";
+        if (message.StartsWith("GGPK failed to locate bundle ", StringComparison.Ordinal)) return "bad_bundle_node";
+        return "unknown_format";
     }
     internal static string Hash(ReadOnlySpan<byte> bytes) => Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
     internal static string HashFile(string file) {
@@ -345,7 +366,19 @@ public static class Program {
             (new InvalidDataException("DAT full-string probe mismatch"), "scan", "LOCALIZATION_FAILED", "dat_probe_mismatch"),
             (new InvalidDataException("DAT schema row size does not match file"), "scan", "LOCALIZATION_FAILED", "dat_schema_mismatch"),
             (new InvalidDataException("Truncated bundle header"), "scan", "LOCALIZATION_FAILED", "bundle_format_invalid"),
-            (new InvalidDataException("GGPK version 4 is not supported"), "scan", "LOCALIZATION_FAILED", "ggpk_format_invalid"),
+            (new InvalidDataException("GGPK file is truncated"), "scan", "LOCALIZATION_FAILED", "ggpk_format_invalid:truncated"),
+            (new InvalidDataException("GGPK container header or root directory is invalid"), "scan", "LOCALIZATION_FAILED", "ggpk_format_invalid:bad_header"),
+            (new InvalidDataException("GGPK version 4 is not supported"), "scan", "LOCALIZATION_FAILED", "ggpk_format_invalid:unsupported_version"),
+            (new InvalidDataException("GGPK missing Bundles2 directory"), "scan", "LOCALIZATION_FAILED", "ggpk_format_invalid:missing_bundles_dir"),
+            (new InvalidDataException("GGPK failed to read Bundles2 directory"), "scan", "LOCALIZATION_FAILED", "ggpk_format_invalid:bad_bundles_dir"),
+            (new InvalidDataException("GGPK missing Bundles2/_.index.bin"), "scan", "LOCALIZATION_FAILED", "ggpk_format_invalid:missing_index"),
+            (new InvalidDataException("GGPK failed to read Bundles2/_.index.bin"), "scan", "LOCALIZATION_FAILED", "ggpk_format_invalid:bad_index"),
+            (new InvalidDataException("GGPK _.index.bin exceeds supported size"), "scan", "LOCALIZATION_FAILED", "ggpk_format_invalid:index_too_large"),
+            (new InvalidDataException(@"GGPK file read truncated for C:\SecretUser\_.index.bin"), "scan", "LOCALIZATION_FAILED", "ggpk_format_invalid:file_truncated"),
+            (new InvalidDataException(@"GGPK SHA-256 mismatch for C:\SecretUser\_.index.bin"), "apply", "LOCALIZATION_FAILED", "ggpk_format_invalid:hash_mismatch"),
+            (new InvalidDataException(@"GGPK bundle not found: C:\SecretUser\LibGGPK3/0.bundle.bin"), "apply", "LOCALIZATION_FAILED", "ggpk_format_invalid:missing_bundle"),
+            (new InvalidDataException(@"GGPK failed to locate bundle C:\SecretUser\0.bundle.bin"), "apply", "LOCALIZATION_FAILED", "ggpk_format_invalid:bad_bundle_node"),
+            (new InvalidDataException(@"GGPK unexpected secret C:\SecretUser\test"), "scan", "LOCALIZATION_FAILED", "ggpk_format_invalid:unknown_format"),
             (new InvalidDataException("Candidate readback mismatch"), "apply", "LOCALIZATION_FAILED", "candidate_readback_mismatch"),
             (new InvalidOperationException(@"C:\Users\Sensitive\path"), "restore", "LOCALIZATION_FAILED", "unexpected_error")
         };
@@ -355,6 +388,11 @@ public static class Program {
                 throw new InvalidDataException($"Error classification mismatch for {item.ExpectedReason}");
             if (classified.Message.Contains("SecretUser", StringComparison.Ordinal) || classified.Message.Contains("Sensitive", StringComparison.Ordinal))
                 throw new InvalidDataException("Error classification leaked local path");
+            if (classified.ReasonCode.StartsWith("ggpk_format_invalid:", StringComparison.Ordinal)) {
+                string sub = classified.ReasonCode["ggpk_format_invalid:".Length..];
+                if (!Regex.IsMatch(sub, @"^[a-z_]+$", RegexOptions.CultureInvariant) || !classified.Message.Contains($"[{sub}]", StringComparison.Ordinal))
+                    throw new InvalidDataException($"Invalid GGPK sub-reason format: {classified.ReasonCode}");
+            }
         }
         return cases.Length;
     }
@@ -531,9 +569,11 @@ public static class Program {
                 : Array.Empty<string>();
         } catch (Exception error) {
             var classified = ClassifyError(error, "scan");
-            string signal = classified.ReasonCode is "ggpk_format_invalid" or "bundle_format_invalid" or "dat_probe_mismatch" or "dat_schema_mismatch"
-                ? classified.ReasonCode
-                : "data_invalid";
+            string signal = classified.ReasonCode.StartsWith("ggpk_format_invalid", StringComparison.Ordinal)
+                ? "ggpk_format_invalid"
+                : classified.ReasonCode is "bundle_format_invalid" or "dat_probe_mismatch" or "dat_schema_mismatch"
+                    ? classified.ReasonCode
+                    : "data_invalid";
             remainingSignals = [signal];
             scanNode = new JsonObject {
                 ["clientKind"] = transaction.ClientKind,

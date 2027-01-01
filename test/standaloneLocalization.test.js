@@ -1343,6 +1343,62 @@ test('GameLocalizationSettings 分段切换并发时忽略非目标端旧推送�
   assert.ok(selectCalls.length >= 4)
 })
 
+test('GGPK 容器校验细化子因（ggpk_format_invalid:<subReason>）正确透传到 helperClient、service 状态与诊断事件', async t => {
+  const root = temporary(t)
+
+  const { parseHelperStderrMeta, classifyHelperPreconditionError } = await import('../electron/modules/localization/helperClient.js')
+  const stderrMeta = parseHelperStderrMeta('[scan] InvalidDataException reasonCode=ggpk_format_invalid:hash_mismatch hresult=0x80131501')
+  assert.equal(stderrMeta.phase, 'scan')
+  assert.equal(stderrMeta.reasonCode, 'ggpk_format_invalid:hash_mismatch')
+  assert.equal(stderrMeta.errorType, 'InvalidDataException')
+
+  // 绝不能被误降级为前置条件（必须维持 LOCALIZATION_FAILED）
+  assert.equal(classifyHelperPreconditionError({
+    code: 'LOCALIZATION_FAILED',
+    reasonCode: 'ggpk_format_invalid:hash_mismatch',
+    errorType: 'InvalidDataException',
+    message: '官网版 Content.ggpk 资源容器校验失败 [hash_mismatch]（文件可能损坏、版本变更或被第三方修改），请先运行游戏目录内的 PackCheck.exe 修复后重试'
+  }), null)
+
+  const recordedDiagnostics = []
+  const fixture = createStandaloneGameFixture(path.join(root, 'standalone'))
+  const service = new LocalizationService({
+    storageRoot: path.join(root, 'storage'),
+    configPath: path.join(root, 'My Games', 'Path of Exile', 'production_Config.ini'),
+    serverId: 'international',
+    discover: async () => [{ clientKind: 'standalone', gameDirectory: fixture.gameDirectory, ggpkPath: fixture.ggpkPath }],
+    assertWritable: async () => ({ clientKind: 'standalone', gameDirectory: fixture.gameDirectory, ggpkPath: fixture.ggpkPath }),
+    helper: {
+      available: () => true,
+      waitForIdle: async () => {},
+      run: async () => {
+        throw Object.assign(
+          new Error('官网版 Content.ggpk 资源容器校验失败 [hash_mismatch]（文件可能损坏、版本变更或被第三方修改），请先运行游戏目录内的 PackCheck.exe 修复后重试'),
+          {
+            code: 'LOCALIZATION_FAILED',
+            reasonCode: 'ggpk_format_invalid:hash_mismatch',
+            phase: 'scan',
+            errorType: 'InvalidDataException'
+          }
+        )
+      }
+    },
+    diagnosticEvents: {
+      record: event => recordedDiagnostics.push(event)
+    }
+  })
+
+  await assert.rejects(
+    () => service.scan({ clientKind: 'standalone', gameDirectory: fixture.gameDirectory }),
+    err => err?.code === 'LOCALIZATION_FAILED' && err?.reasonCode === 'ggpk_format_invalid:hash_mismatch'
+  )
+  const status = service.getStatus()
+  assert.equal(status.lastErrorReasonCode, 'ggpk_format_invalid:hash_mismatch')
+  assert.equal(recordedDiagnostics.length, 1)
+  assert.equal(recordedDiagnostics[0].reasonCode, 'data_invalid')
+  assert.equal(recordedDiagnostics[0].metadata.errorCode, 'ggpk_format_invalid:hash_mismatch')
+})
+
 test('原生 LocalizationHelper.exe 在隔离合成 GGPK 夹具上完成 LibGGPK3/LibBundledGGPK3 全链路验收（无需常驻官网安装）', async t => {
   const executable = path.resolve('.runtime', 'localization-helper', 'LocalizationHelper.exe')
   if (!fs.existsSync(executable)) {
@@ -1353,6 +1409,74 @@ test('原生 LocalizationHelper.exe 在隔离合成 GGPK 夹具上完成 LibGGPK
   const client = new LocalizationHelperClient({ executable, timeoutMs: 120000 })
   const selfTest = await client.run('self-test', {})
   assert.equal(selfTest.passed, true)
-  assert.ok(selfTest.ggpkCases >= 7, `expected ggpkCases >= 7, got ${selfTest.ggpkCases}`)
+  assert.ok(selfTest.errorCases >= 27, `expected errorCases >= 27, got ${selfTest.errorCases}`)
+  assert.ok(selfTest.ggpkCases >= 10, `expected ggpkCases >= 10, got ${selfTest.ggpkCases}`)
   assert.ok(selfTest.transaction.standaloneCases >= 14, `expected standaloneCases >= 14, got ${selfTest.transaction.standaloneCases}`)
+
+  // 端到端验证真实 LocalizationHelper.exe 针对不同损坏形态返回精确的 GGPK 细化子因
+  const tmpRoot = temporary(t)
+  const cfgPath = path.join(tmpRoot, 'My Games', 'Path of Exile', 'production_Config.ini')
+  fs.mkdirSync(path.dirname(cfgPath), { recursive: true })
+  fs.writeFileSync(cfgPath, '[LANGUAGE]\r\nlanguage=en\r\n')
+
+  const makeStandaloneDir = (name, mutate) => {
+    const sub = path.join(tmpRoot, name)
+    const fx = createStandaloneGameFixture(sub)
+    const loc = hashGgpkIndex(fx.ggpkPath).location
+    const raw = fs.readFileSync(fx.ggpkPath)
+    fs.writeFileSync(fx.ggpkPath, mutate(raw, loc))
+    return fx.gameDirectory
+  }
+
+  const cases = [
+    {
+      name: 'truncated',
+      dir: makeStandaloneDir('truncated', raw => raw.subarray(0, 12)),
+      expectedReason: 'ggpk_format_invalid:truncated',
+      expectedTag: '[truncated]'
+    },
+    {
+      name: 'bad-header',
+      dir: makeStandaloneDir('bad-header', raw => {
+        const copy = Buffer.from(raw)
+        copy[4] ^= 0xff
+        return copy
+      }),
+      expectedReason: 'ggpk_format_invalid:bad_header',
+      expectedTag: '[bad_header]'
+    },
+    {
+      name: 'bad-version',
+      dir: makeStandaloneDir('bad-version', raw => {
+        const copy = Buffer.from(raw)
+        copy.writeUInt32LE(4, 8)
+        return copy
+      }),
+      expectedReason: 'ggpk_format_invalid:unsupported_version',
+      expectedTag: '[unsupported_version]'
+    },
+    {
+      name: 'hash-mismatch',
+      dir: makeStandaloneDir('hash-mismatch', (raw, loc) => {
+        const copy = Buffer.from(raw)
+        copy[loc.indexDataOffset] ^= 0xff
+        return copy
+      }),
+      expectedReason: 'ggpk_format_invalid:hash_mismatch',
+      expectedTag: '[hash_mismatch]'
+    }
+  ]
+
+  for (const item of cases) {
+    await assert.rejects(
+      () => client.run('scan', { gameDirectory: item.dir, configPath: cfgPath }),
+      err => {
+        assert.equal(err?.code, 'LOCALIZATION_FAILED', `${item.name} code mismatch`)
+        assert.equal(err?.reasonCode, item.expectedReason, `${item.name} reasonCode mismatch`)
+        assert.ok(String(err?.message || '').includes(item.expectedTag), `${item.name} message missing ${item.expectedTag}`)
+        assert.ok(String(err?.stderrSummary || '').includes(`reasonCode=${item.expectedReason}`), `${item.name} stderr missing ${item.expectedReason}`)
+        return true
+      }
+    )
+  }
 })

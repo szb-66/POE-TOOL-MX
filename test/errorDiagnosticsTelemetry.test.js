@@ -3105,3 +3105,32 @@ test('未设置 Windows 默认浏览器 (0x800401F5) 归类为 DEFAULT_BROWSER_N
   const unknownShellErr = createDefaultBrowserNotFoundError(new Error('0x800401F5'))
   assert.equal(unknownShellErr.code, 'DEFAULT_BROWSER_NOT_FOUND')
 })
+
+test('GGPK 容器校验细化子因在 runtime_error 脱敏与去重中无隐私误拦且各自独立聚合', () => {
+  const subReasons = [
+    'truncated',
+    'bad_header',
+    'unsupported_version',
+    'missing_bundles_dir',
+    'bad_bundles_dir',
+    'missing_index',
+    'bad_index',
+    'index_too_large',
+    'file_truncated',
+    'hash_mismatch',
+    'missing_bundle',
+    'bad_bundle_node',
+    'unknown_format'
+  ]
+  const normalizedSet = new Set()
+  for (const sub of subReasons) {
+    const msg = `官网版 Content.ggpk 资源容器校验失败 [${sub}]（文件可能损坏、版本变更或被第三方修改），请先运行游戏目录内的 PackCheck.exe 修复后重试`
+    const sanitized = sanitizeRuntimeErrorMessage(msg)
+    assert.ok(sanitized, `sub-reason ${sub} should pass sanitization`)
+    assert.equal(sanitized.normalizedMessage, msg, `sub-reason ${sub} should not be altered by digit normalization`)
+    assert.equal(sanitized.sampleMessage, msg)
+    assert.equal(shouldIgnoreRuntimeError({ errorCode: 'LOCALIZATION_FAILED', message: msg }), false)
+    normalizedSet.add(sanitized.normalizedMessage)
+  }
+  assert.equal(normalizedSet.size, subReasons.length, '每个 GGPK 校验细化子因都应聚合为独立 runtime_error 键')
+})

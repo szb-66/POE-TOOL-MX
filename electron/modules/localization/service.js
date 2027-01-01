@@ -142,6 +142,9 @@ function inferLocalizationReasonCode(errorCode) {
 }
 
 function mapLocalizationDiagnosticReason(reasonCode, errorCode) {
+  if (typeof reasonCode === 'string' && reasonCode.startsWith('ggpk_format_invalid:')) {
+    return 'data_invalid'
+  }
   switch (reasonCode) {
     case 'access_denied': return 'permission_denied'
     case 'read_only_filesystem':
