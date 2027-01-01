@@ -2083,7 +2083,8 @@ function compileWaveExecutionGuide({ draft, mapSetup, rulesIndex, mergedByIndex 
       const mergedNotes = []
       if (baseNote && baseNote !== (isEn ? textEn : textCn)) mergedNotes.push(baseNote)
       for (const on of optNotes) {
-        if (!baseNote || !baseNote.includes(on.replace(/^可选道具：|^Optional cheese\/guarantee:\s*/, '').split('（')[0])) {
+        const keyword = on.replace(/^可选道具：|^Optional cheese\/guarantee:\s*/, '').split(/[（(]/)[0].trim()
+        if (!baseNote || !keyword || !baseNote.includes(keyword)) {
           mergedNotes.push(on)
         }
       }
@@ -2337,15 +2338,20 @@ function compileWaveExecutionGuide({ draft, mapSetup, rulesIndex, mergedByIndex 
       return a.key.localeCompare(b.key)
     })
 
-  // 5. 生成兼容的 mapSetup.mapHint（无硬门槛重复前缀，直接派生自编译后的精炼动作并保留关键 #33 重叠提醒）
-  if (draft?.waveKind === 'mapping' && actions.length > 0) {
-    const hintActions = actions.slice(0, 3)
-    for (const act of actions) {
-      if (act.key.startsWith('atlas_overlap_') && !hintActions.includes(act)) {
-        hintActions.push(act)
+  // 5. 生成兼容的 mapSetup.mapHint（无硬门槛重复前缀，直接派生自编译后的精炼动作并保留关键 #33 重叠提醒；
+  //    若刷图波次过滤自然发生动作后 actions 为空，必须显式置空 mapHint，避免界面回退展示过时硬编码文案）
+  if (draft?.waveKind === 'mapping') {
+    if (actions.length > 0) {
+      const hintActions = actions.slice(0, 3)
+      for (const act of actions) {
+        if (act.key.startsWith('atlas_overlap_') && !hintActions.includes(act)) {
+          hintActions.push(act)
+        }
       }
+      nextMapSetup.mapHint = hintActions.map((a) => a.text).join(' · ')
+    } else {
+      nextMapSetup.mapHint = ''
     }
-    nextMapSetup.mapHint = hintActions.map((a) => a.text).join(' · ')
   }
 
   const executionGuide = {

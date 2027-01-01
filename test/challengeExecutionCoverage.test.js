@@ -915,4 +915,109 @@ test('极简悬停版回归：精炼短语、结构化悬停 details、可选逃
   assert.equal(hasExplicitMapTier({ mapPool: 'guardian_conqueror', minTier: 16 }), true)
   assert.equal(hasExplicitMapTier({ mapPool: 'uber_pinnacle', minTier: 17 }), false)
   assert.equal(hasExplicitMapTier({ mapPool: 'side_area', minTier: 1 }), false)
+
+  // 5. P1-2 回归：39/40 仅剩纯被动刷图目标（#36 / #31 / #24 / #40.4 / #40.5）时，
+  //    actions 为空且 mapSetup.mapHint 必须显式置空，绝不泄漏过时的「命运/异象」或明面 # 编号文案
+  const passiveOnlyCases = [
+    {
+      label: 'only-#36',
+      challenges: makeBaseDoneExcept([36]),
+      subItems: {}
+    },
+    {
+      label: 'only-#31',
+      challenges: makeBaseDoneExcept([31]),
+      subItems: {}
+    },
+    {
+      label: 'only-#24',
+      challenges: makeBaseDoneExcept([24]),
+      subItems: {}
+    },
+    {
+      label: 'only-#40.4',
+      challenges: makeBaseDoneExcept([40]),
+      subItems: {
+        '40.1': { completed: true, current: 100, target: 100 },
+        '40.2': { completed: true, current: 50, target: 50 },
+        '40.3': { completed: true, current: 50, target: 50 },
+        '40.4': { completed: false, current: 90, target: 150 },
+        '40.5': { completed: false, current: 0, target: 100 },
+        '40.6': { completed: false, current: 0, target: 100 }
+      }
+    },
+    {
+      label: 'only-#40.5',
+      challenges: makeBaseDoneExcept([40]),
+      subItems: {
+        '40.1': { completed: true, current: 100, target: 100 },
+        '40.2': { completed: true, current: 50, target: 50 },
+        '40.3': { completed: true, current: 50, target: 50 },
+        '40.4': { completed: false, current: 0, target: 150 },
+        '40.5': { completed: false, current: 80, target: 100 },
+        '40.6': { completed: false, current: 0, target: 100 }
+      }
+    },
+    {
+      label: 'only-#36+#31+#24+#40.4+#40.5',
+      challenges: makeBaseDoneExcept([24, 31, 36, 40]),
+      subItems: {
+        '40.3': { completed: true, current: 50, target: 50 },
+        '40.4': { completed: false, current: 100, target: 150 },
+        '40.5': { completed: false, current: 60, target: 100 },
+        '40.6': { completed: true, current: 100, target: 100 }
+      }
+    }
+  ]
+
+  for (const tc of passiveOnlyCases) {
+    const p = buildChallengeGuidePlan({
+      catalog: CATALOG,
+      rules: RULES,
+      progressState: {
+        synced: {
+          challenges: tc.challenges,
+          subItems: tc.subItems,
+          atlasPoints: 150
+        }
+      },
+      atlasGraph: ATLAS_GRAPH,
+      itemPrices: SAMPLE_PRICES,
+      lang: 'zh'
+    })
+    assertFullExecutionCoverage(p, tc.label)
+    const mappingWaves = p.waves.filter((w) => w.waveKind === 'mapping')
+    assert.ok(mappingWaves.length >= 1, `${tc.label}: 应至少包含 1 个刷图波次`)
+    for (const w of mappingWaves) {
+      assert.equal(w.executionGuide.actions.length, 0, `${tc.label} ${w.id}: 纯被动目标过滤后 actions 应为空`)
+      assert.equal(w.mapSetup.mapHint, '', `${tc.label} ${w.id}: actions 为空时 mapSetup.mapHint 必须显式置空`)
+      assert.doesNotMatch(w.mapSetup.mapHint, /命运|异象|#\d+/, `${tc.label} ${w.id}: 不得残留过时文案或 # 编号`)
+    }
+  }
+
+  // 6. P2 回归：英文模式下可选逃课道具（#27.5 Delirium Orb / #27.10 Mercenary Warrant）悬停 note 不重复拼接
+  const plan0En = buildChallengeGuidePlan({
+    catalog: CATALOG,
+    rules: RULES,
+    progressState: {},
+    atlasGraph: ATLAS_GRAPH,
+    itemPrices: SAMPLE_PRICES,
+    lang: 'en'
+  })
+  const enWave = plan0En.waves.find((w) =>
+    w.executionGuide.actions.some((a) => a.key === 'cc_breach_delirium') &&
+    w.executionGuide.actions.some((a) => a.key === 'cc_abyss_chaplain')
+  )
+  assert.ok(enWave)
+  for (const key of ['cc_breach_delirium', 'cc_abyss_chaplain']) {
+    const act = enWave.executionGuide.actions.find((a) => a.key === key)
+    assert.ok(act)
+    for (const d of act.details) {
+      assert.doesNotMatch(
+        d.note || '',
+        /Optional cheese\/guarantee:/,
+        `英文模式 ${key} 的 note 已含道具提示，不应重复拼接 Optional cheese/guarantee:`
+      )
+    }
+  }
 })

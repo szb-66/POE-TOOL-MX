@@ -1261,8 +1261,14 @@ test('#33 异界天赋与贤主之邀重叠规划：0/40、17/40 全吸收移除
   assert.deepEqual(g17?.atlasOverlap?.mavenGroupIds, ['formed', 'twisted', 'elderslayers', 'forgotten'])
   assert.equal(g17?.atlasOverlap?.kiracReminder, true)
   assert.deepEqual(o17?.atlasOverlap?.mavenGroupIds, ['remembered'])
-  assert.match(o17?.mapSetup?.mapHint || '', /回忆链终点图切换贤主见证/)
-  assert.match(o17?.mapSetup?.mapHint || '', /回响/)
+  assert.match(o17?.mapSetup?.mapHint || '', /3 张回忆终点图开贤主见证/)
+  const rememberedAct = o17?.executionGuide?.actions?.find((a) => a.key === 'atlas_overlap_remembered_maven')
+  assert.ok(rememberedAct, 'o17.executionGuide.actions 应包含 atlas_overlap_remembered_maven')
+  assert.match(rememberedAct.note || '', /回响/)
+  assert.ok(
+    (rememberedAct.details || []).some((d) => /回响/.test(d.note || '')),
+    'atlas_overlap_remembered_maven 的悬停 details 应保留勿错买回响提醒'
+  )
   assert.deepEqual(p17?.atlasOverlap?.mavenGroupIds, ['feared'])
   assert.match(p17?.mapSetup?.mapHint || '', /贤主见证/)
   assert.match(p17?.mapSetup?.mapHint || '', /终极裂界者/)
