@@ -4717,3 +4717,144 @@ print(json.dumps({
   assert.deepEqual(result.cFastSleeps, [0.015, 0.012, 0.01, 0.01])
   assert.deepEqual(result.cRetrySleeps, [0.032, 0.036, 0.02, 0.02])
 })
+
+test('Item 817 盲审 P1-1 回归：_cursor_currency_uncertain 探活未确认清理时绝不清标志且零二次右键/左键，仅 cursor-clean/cursor-cleared 放行', () => {
+  const result = runPython(`
+import json
+import crafting_template as mod
+
+orig = {k: getattr(mod, k) for k in (
+    "right_click_currency", "move_mouse", "click_mouse", "release_all_keys",
+    "emit_crafting_operation", "record_currency_usage", "wait_after_currency_apply",
+    "require_game_foreground", "_probe_and_clear_stuck_currency_cursor",
+)}
+orig_sleep = mod.time.sleep
+
+def reset_env():
+    mod.is_running = True
+    mod.fatal_error_reason = None
+    mod.last_currency_error = None
+    mod.is_shift_held = False
+    mod.item_position = {"x": 500, "y": 600}
+    mod.currency_positions = {"alteration": {"x": 120, "y": 220}, "fusing": {"x": 150, "y": 220}}
+    mod.verified_currency_types = {"alteration", "fusing"}
+    mod.currency_remaining_counts = {"alteration": 50, "fusing": 50}
+    mod.last_applied_currency_pos = {"x": 120, "y": 220, "currency": "alteration"}
+    mod._cursor_currency_uncertain = True
+    mod.time.sleep = lambda _s: None
+    mod.require_game_foreground = lambda: True
+    mod.release_all_keys = lambda: None
+    mod.emit_crafting_operation = lambda *_a, **_kw: None
+    mod.record_currency_usage = lambda *_a, **_kw: True
+    mod.wait_after_currency_apply = lambda: None
+
+cases = {}
+try:
+    # 1. apply_currency 遇到各类未确认探活状态（含抛异常）：保持 _cursor_currency_uncertain=True，返回 False，零右键/零左键
+    for status in ("move-failed", "clipboard-locked", "clipboard-empty", "probe-uncertain", "aborted", "raise_exc"):
+        reset_env()
+        picks = []
+        clicks = []
+        moves = []
+        if status == "raise_exc":
+            mod._probe_and_clear_stuck_currency_cursor = lambda _pos: (_ for _ in ()).throw(RuntimeError("probe boom"))
+        else:
+            mod._probe_and_clear_stuck_currency_cursor = lambda _pos, st=status: st
+        mod.right_click_currency = lambda c: (picks.append(c), True)[1]
+        mod.move_mouse = lambda x, y, force_hover=False: (moves.append((x, y)), True)[1]
+        mod.click_mouse = lambda b="left": (clicks.append(b), True)[1]
+        ok = mod.apply_currency("alteration")
+        cases[f"apply_{status}"] = {
+            "ok": ok,
+            "uncertain": bool(mod._cursor_currency_uncertain),
+            "picks": picks,
+            "moves": moves,
+            "clicks": clicks,
+        }
+
+    # 2. right_click_currency（插槽循环直调）遇到 clipboard-locked / move-failed：保持 _cursor_currency_uncertain=True，返回 False，零移鼠/零右键
+    mod.right_click_currency = orig["right_click_currency"]
+    for status in ("clipboard-locked", "move-failed", "clipboard-empty"):
+        reset_env()
+        mod.last_applied_currency_pos = {"x": 150, "y": 220, "currency": "fusing"}
+        moves = []
+        clicks = []
+        mod._probe_and_clear_stuck_currency_cursor = lambda _pos, st=status: st
+        mod.move_mouse = lambda x, y, force_hover=False: (moves.append((x, y)), True)[1]
+        mod.click_mouse = lambda b="left": (clicks.append(b), True)[1]
+        ok = mod.right_click_currency("fusing")
+        cases[f"rc_{status}"] = {
+            "ok": ok,
+            "uncertain": bool(mod._cursor_currency_uncertain),
+            "moves": moves,
+            "clicks": clicks,
+        }
+
+    # 3. 仅当探活返回 cursor-clean 或 cursor-cleared 时，才清零 _cursor_currency_uncertain 并放行后续右键与左键
+    for status in ("cursor-clean", "cursor-cleared"):
+        reset_env()
+        clicks = []
+        mod.right_click_currency = orig["right_click_currency"]
+        mod._probe_and_clear_stuck_currency_cursor = lambda _pos, st=status: st
+        mod.move_mouse = lambda _x, _y, force_hover=False: True
+        mod.click_mouse = lambda b="left": (clicks.append(b), True)[1]
+        ok = mod.apply_currency("alteration")
+        cases[f"apply_{status}"] = {
+            "ok": ok,
+            "uncertain": bool(mod._cursor_currency_uncertain),
+            "clicks": clicks,
+        }
+
+    # 4. 无可用 last_applied_currency_pos 时（如坐标缺失）安全重置标志并放行
+    reset_env()
+    mod.last_applied_currency_pos = None
+    clicks = []
+    probe_called = []
+    mod.right_click_currency = orig["right_click_currency"]
+    mod._probe_and_clear_stuck_currency_cursor = lambda pos: (probe_called.append(pos), "cursor-clean")[1]
+    mod.move_mouse = lambda _x, _y, force_hover=False: True
+    mod.click_mouse = lambda b="left": (clicks.append(b), True)[1]
+    ok_no_pos = mod.apply_currency("alteration")
+    cases["apply_no_prev_pos"] = {
+        "ok": ok_no_pos,
+        "uncertain": bool(mod._cursor_currency_uncertain),
+        "probeCalled": len(probe_called),
+        "clicks": clicks,
+    }
+finally:
+    for k, v in orig.items():
+        setattr(mod, k, v)
+    mod.time.sleep = orig_sleep
+
+print(json.dumps(cases, ensure_ascii=False))
+`)
+
+  for (const status of ['move-failed', 'clipboard-locked', 'clipboard-empty', 'probe-uncertain', 'aborted', 'raise_exc']) {
+    const c = result[`apply_${status}`]
+    assert.equal(c.ok, false, `apply_currency 在探活返回 ${status} 时必须返回 False`)
+    assert.equal(c.uncertain, true, `apply_currency 在探活返回 ${status} 时必须保持 _cursor_currency_uncertain=True`)
+    assert.deepEqual(c.picks, [], `apply_currency 在探活返回 ${status} 时绝不得二次右键取通货`)
+    assert.deepEqual(c.moves, [], `apply_currency 在探活返回 ${status} 时绝不得继续移往目标装备`)
+    assert.deepEqual(c.clicks, [], `apply_currency 在探活返回 ${status} 时绝不得左键误抓装备`)
+  }
+
+  for (const status of ['clipboard-locked', 'move-failed', 'clipboard-empty']) {
+    const c = result[`rc_${status}`]
+    assert.equal(c.ok, false, `right_click_currency 在探活返回 ${status} 时必须返回 False`)
+    assert.equal(c.uncertain, true, `right_click_currency 在探活返回 ${status} 时必须保持 _cursor_currency_uncertain=True`)
+    assert.deepEqual(c.moves, [], `right_click_currency 在探活返回 ${status} 时绝不得移鼠`)
+    assert.deepEqual(c.clicks, [], `right_click_currency 在探活返回 ${status} 时绝不得二次右键取消挂载`)
+  }
+
+  for (const status of ['cursor-clean', 'cursor-cleared']) {
+    const c = result[`apply_${status}`]
+    assert.equal(c.ok, true, `探活返回 ${status} 时应正常放行`)
+    assert.equal(c.uncertain, false, `探活返回 ${status} 时应清零 _cursor_currency_uncertain`)
+    assert.deepEqual(c.clicks, ['right', 'left'])
+  }
+
+  assert.equal(result.apply_no_prev_pos.ok, true)
+  assert.equal(result.apply_no_prev_pos.uncertain, false)
+  assert.equal(result.apply_no_prev_pos.probeCalled, 0)
+  assert.deepEqual(result.apply_no_prev_pos.clicks, ['right', 'left'])
+})

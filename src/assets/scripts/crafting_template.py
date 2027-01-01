@@ -1729,8 +1729,16 @@ def craft_affixes(initial_result=None):
                 print(f"[操作] 第 {iteration} 次 - 使用点金石")
                 if not apply_currency("alchemy"):
                     if used_scouring:
-                        # 重铸石已成功将物品洗为普通，点金失败重试时绝不得对普通物品重复使用重铸石（会导致重铸石粘滞光标）。
-                        result = {**result, "rarity": "普通"}
+                        # 重铸石已成功将物品洗为普通，点金失败重试时绝不得对普通物品重复使用重铸石（会导致重铸石粘滞光标），并清空旧词缀态。
+                        result = {
+                            **result,
+                            "rarity": "普通",
+                            "affixMatch": False,
+                            "explicitMods": [],
+                            "detailedMods": [],
+                            "modifiers": [],
+                            "exaltedPlan": None,
+                        }
                     if not handle_action_failure("[错误] 使用点金石失败，跳过本次循环"):
                         return False
                     continue
@@ -3050,6 +3058,32 @@ def wait_before_action_retry(attempt=1):
     if delay > 0:
         time.sleep(delay)
 
+def _resolve_uncertain_currency_cursor():
+    """在光标可能粘滞通货时探活安全脱困：仅确认 cursor-clean / cursor-cleared 才清标志并放行；未确认时保留标志并拦截后续点击。"""
+    if not globals().get("_cursor_currency_uncertain"):
+        return True
+    prev_pos = globals().get("last_applied_currency_pos")
+    probe_fn = globals().get("_probe_and_clear_stuck_currency_cursor")
+    has_valid_pos = (
+        isinstance(prev_pos, dict)
+        and (int(prev_pos.get("x", 0)) != 0 or int(prev_pos.get("y", 0)) != 0)
+    )
+    if not has_valid_pos or not callable(probe_fn):
+        globals()["_cursor_currency_uncertain"] = False
+        return True
+    try:
+        probe_status = probe_fn(prev_pos)
+    except Exception as err:
+        print(f"[保护] 探活粘滞通货光标发生异常（{type(err).__name__}），保持拦截不执行后续点击")
+        return False
+    if not globals().get("is_running"):
+        return False
+    if probe_status in ("cursor-clean", "cursor-cleared"):
+        globals()["_cursor_currency_uncertain"] = False
+        return True
+    print(f"[保护] 光标粘滞通货尚未确认清理（{probe_status or 'unknown'}），保持拦截并交由退避重试")
+    return False
+
 def apply_currency(currency_type):
     # 应用通货到物品上（每次重新获取通货，不使用Shift）
     currency_name = CURRENCY_NAMES.get(currency_type, currency_type)
@@ -3064,15 +3098,14 @@ def apply_currency(currency_type):
             emit_crafting_operation("input", currency_type, "failed", "ITEM_POSITION_MISSING", f"{currency_name}未使用：物品位置未配置")
             return False
 
-        # 若上一轮在右键取到通货后因目标移鼠失败而中止，先探活清理可能粘滞的光标通货，避免再次右键取消通货后误点抓起装备。
+        # 若上一轮在右键取到通货后因目标移鼠/左键失败而中止，仅当探活明确返回 cursor-clean/cursor-cleared 才清除不确定标志并放行。
         if globals().get("_cursor_currency_uncertain"):
-            globals()["_cursor_currency_uncertain"] = False
-            prev_pos = globals().get("last_applied_currency_pos")
-            probe_fn = globals().get("_probe_and_clear_stuck_currency_cursor")
-            if isinstance(prev_pos, dict) and callable(probe_fn):
-                probe_fn(prev_pos)
-                if not globals().get("is_running"):
-                    return False
+            resolver = globals().get("_resolve_uncertain_currency_cursor")
+            cleared = resolver() if callable(resolver) else False
+            if not cleared:
+                if globals().get("is_running") and not globals().get("last_currency_error"):
+                    emit_crafting_operation("input", currency_type, "failed", "CURRENCY_CURSOR_UNCERTAIN", f"{currency_name}未使用：光标粘滞状态尚未确认清理")
+                return False
 
         # 0. 仅当曾按下 Shift 时释放，避免每次点通货都执行 9 次无用按键释放与等待
         if globals().get("is_shift_held"):
@@ -3299,13 +3332,9 @@ def right_click_currency(currency):
     target_y = int(pos['y'])
 
     if globals().get("_cursor_currency_uncertain"):
-        globals()["_cursor_currency_uncertain"] = False
-        prev_pos = globals().get("last_applied_currency_pos")
-        probe_fn = globals().get("_probe_and_clear_stuck_currency_cursor")
-        if isinstance(prev_pos, dict) and callable(probe_fn):
-            probe_fn(prev_pos)
-            if not globals().get("is_running"):
-                return False
+        resolver = globals().get("_resolve_uncertain_currency_cursor")
+        if not (callable(resolver) and resolver()):
+            return False
 
     if not move_mouse(target_x, target_y):
         print(f"[错误] 移动到 {currency_name} 失败")
