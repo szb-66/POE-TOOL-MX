@@ -1879,6 +1879,17 @@ def craft_specialized(initial_result=None):
     if check_initial and result.get("affixMatch", False):
         print(f"[完成] 首次识别已满足词缀目标，未执行{label}")
         return True
+    def _is_unchanged_read(res, before_text, before_identical):
+        if isinstance(res, dict) and res.get("unchanged"):
+            return True
+        if (
+            before_text is not None
+            and globals().get("_last_accepted_item_text") == before_text
+            and int(globals().get("_consecutive_identical_item_reads", 0)) > before_identical
+        ):
+            return True
+        return False
+
     iteration = 0
     unchanged_streak = 0
     unchanged_limit = max(1, int(globals().get("SPECIALIZED_MAX_CONSECUTIVE_UNCHANGED_READS", 2)))
@@ -1947,27 +1958,27 @@ def craft_specialized(initial_result=None):
         wait_fn = globals().get("wait_after_currency_apply")
         if wait_fn:
             wait_fn()
+        prev_item_text = globals().get("_last_accepted_item_text")
+        prev_identical_reads = int(globals().get("_consecutive_identical_item_reads", 0))
         read_result = read_current_item(verify_freshness=True)
         if not isinstance(read_result, dict) or read_result.get("error"):
             reason = read_result.get("error") if isinstance(read_result, dict) else "无效解析结果"
             error_code = read_result.get("errorCode") if isinstance(read_result, dict) else None
             return fail_item_runtime(f"{label}后无法读取物品：{reason}", error_code or "ITEM_READ_FAILED")
-        if read_result.get("unchanged"):
-            if is_essence:
-                detect_essence = globals().get("detect_depleted_specialized_essence")
-                if callable(detect_essence) and detect_essence():
-                    return False
+        if _is_unchanged_read(read_result, prev_item_text, prev_identical_reads):
             bump = globals().get("record_stale_copy_recheck_update")
             if callable(bump):
                 bump()
-            unchanged_streak += 1
-            if unchanged_streak < unchanged_limit:
-                # 先退避复读 1 次：若服务端 RTT 偏慢导致工艺结果刚回包，则直接采用新文本，绝不重复消耗命能/精华。
+            if unchanged_streak + 1 < unchanged_limit:
+                # 先在物品格退避复读 1 次（此时剪贴板未被精华格覆盖）：若慢 RTT 回包即直接采用新文本，
+                # 既不重复消耗命能/精华，也不会在最后一颗精华慢回包时误报 CURRENCY_DEPLETED。
                 backoff = float(globals().get("STALE_COPY_BACKOFF_SECONDS", 0.2))
                 if backoff > 0 and "time" in globals():
                     time.sleep(backoff)
                 if not is_running:
                     return False
+                recheck_prev_text = globals().get("_last_accepted_item_text")
+                recheck_prev_identical = int(globals().get("_consecutive_identical_item_reads", 0))
                 try:
                     rechecked = read_current_item(verify_freshness=False, allow_unchanged_text=False)
                 except TypeError:
@@ -1976,14 +1987,22 @@ def craft_specialized(initial_result=None):
                     reason = rechecked.get("error") if isinstance(rechecked, dict) else "无效解析结果"
                     error_code = rechecked.get("errorCode") if isinstance(rechecked, dict) else None
                     return fail_item_runtime(f"{label}后无法读取物品：{reason}", error_code or "ITEM_READ_FAILED")
-                if not rechecked.get("unchanged"):
+                if not _is_unchanged_read(rechecked, recheck_prev_text, recheck_prev_identical):
                     unchanged_streak = 0
                     read_result = rechecked
                 else:
+                    if is_essence:
+                        detect_essence = globals().get("detect_depleted_specialized_essence")
+                        if callable(detect_essence) and detect_essence():
+                            return False
+                    unchanged_streak += 1
                     print(f"[重试] {label}后物品文本未变化 ({unchanged_streak}/{unchanged_limit})，跨帧重悬停重试点击")
                     continue
             else:
                 if is_essence:
+                    detect_essence = globals().get("detect_depleted_specialized_essence")
+                    if callable(detect_essence) and detect_essence():
+                        return False
                     return fail_item_runtime("使用精华后物品文本未变化，请检查物品/精华坐标与精华堆叠数量", "SPECIALIZED_ITEM_UNCHANGED")
                 return fail_item_runtime("点击工艺按钮后物品文本未变化，请检查物品/按钮坐标与工艺可用性", "SPECIALIZED_ITEM_UNCHANGED")
         else:

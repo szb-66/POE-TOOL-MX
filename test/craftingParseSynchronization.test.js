@@ -5338,3 +5338,250 @@ print(json.dumps({
   assert.equal(result.clicks4.length, 2, '连续 2 次点击仍未变化即安全停止，不过度点击')
   assert.equal(result.failures4[0].code, 'SPECIALIZED_ITEM_UNCHANGED')
 })
+
+test('P1-1 精华模式真实链路回归（不 mock read_current_item / verify_specialized_essence_available）与 P2-1 先测卡键后释放', () => {
+  const result = runPython(`
+import json
+import crafting_template as mod
+import map_rolling_template as map_mod
+import poe_runtime_common as common
+
+ITEM_OLD = "物品类别: 胸甲\\n稀 有 度: 稀有\\n星辰战甲\\n--------\\n物品等级: 85\\n--------\\n+30 最大生命"
+ITEM_NEW = "物品类别: 胸甲\\n稀 有 度: 稀有\\n星辰战甲\\n--------\\n物品等级: 85\\n--------\\n+120 最大生命"
+ESSENCE_5 = "物品类别: 可堆叠通货\\n稀 有 度: 通货\\n贪婪的咆哮精华\\n--------\\n堆叠数量: 5/9"
+ESSENCE_1 = "物品类别: 可堆叠通货\\n稀 有 度: 通货\\n贪婪的咆哮精华\\n--------\\n堆叠数量: 1/9"
+
+orig = {k: getattr(mod, k, None) for k in (
+    "is_running", "fatal_error_reason", "crafting_kind", "crafting_options",
+    "action_position", "item_position", "use_windows_api", "is_shift_held",
+    "STALE_COPY_BACKOFF_SECONDS", "SPECIALIZED_MAX_CONSECUTIVE_UNCHANGED_READS",
+    "_post_currency_settle_seconds", "_recovery_click_min_hold_seconds",
+    "_last_accepted_item_text", "_consecutive_identical_item_reads",
+    "specialized_essence_remaining", "specialized_essence_name",
+    "last_applied_currency_pos", "seen_item_texts", "localization_snapshot",
+    "move_mouse", "click_mouse", "wait_after_currency_apply", "read_current_item",
+    "read_clipboard_to_file", "_dispatch_clipboard_parse", "wait_for_parse_result",
+    "send_copy_command", "GetClipboardSequenceNumber", "pyperclip",
+    "fail_item_runtime", "release_all_keys", "get_win32_api",
+    "get_cursor_pos_windows_api", "require_game_foreground",
+    "preflight_specialized_action", "verify_specialized_essence_available",
+    "detect_depleted_specialized_essence", "ensure_specialized_essence_available",
+    "record_specialized_essence_usage", "evaluate_essence_clipboard",
+    "emit_crafting_operation", "record_stale_copy_recheck_update",
+)}
+orig_sleep = mod.time.sleep
+orig_env_pipe = mod.os.environ.get("POE_PARSE_TRANSPORT")
+
+def run_essence_scenario(mode):
+    mod.is_running = True
+    mod.fatal_error_reason = None
+    mod.crafting_kind = "essence"
+    mod.crafting_options = {"checkInitialItem": False, "affix": {"enabled": True}, "eldritch": {"enabled": False}}
+    mod.action_position = {"x": 300, "y": 400}
+    mod.item_position = {"x": 100, "y": 200}
+    mod.use_windows_api = True
+    mod.is_shift_held = False
+    mod.STALE_COPY_BACKOFF_SECONDS = 0.05
+    mod.SPECIALIZED_MAX_CONSECUTIVE_UNCHANGED_READS = 2
+    mod._post_currency_settle_seconds = 0.08
+    mod._recovery_click_min_hold_seconds = None
+    mod._last_accepted_item_text = None
+    mod._consecutive_identical_item_reads = 0
+    mod.specialized_essence_remaining = None
+    mod.specialized_essence_name = ""
+    mod.last_applied_currency_pos = None
+    mod.seen_item_texts.clear()
+    mod.localization_snapshot = {"essenceNames": ["贪婪的咆哮精华"], "canonicalEssenceNames": ["贪婪的咆哮精华"]}
+    mod.os.environ["POE_PARSE_TRANSPORT"] = "pipe"
+    mod._ensure_pipe_reader = lambda: None
+    mod.require_game_foreground = lambda: True
+    mod.emit_crafting_operation = lambda *_a, **_kw: None
+    mod.release_all_keys = lambda: None
+    mod.get_win32_api = lambda: type("Api", (), {"user32": type("U", (), {"GetAsyncKeyState": staticmethod(lambda _vk: 0)})()})()
+    mod.wait_after_currency_apply = lambda: None
+    mod.read_current_item = orig["read_current_item"]
+    mod.read_clipboard_to_file = orig["read_clipboard_to_file"]
+    mod._dispatch_clipboard_parse = orig["_dispatch_clipboard_parse"]
+    mod.preflight_specialized_action = orig["preflight_specialized_action"]
+    mod.verify_specialized_essence_available = orig["verify_specialized_essence_available"]
+    mod.detect_depleted_specialized_essence = orig["detect_depleted_specialized_essence"]
+    mod.ensure_specialized_essence_available = orig["ensure_specialized_essence_available"]
+    mod.record_specialized_essence_usage = orig["record_specialized_essence_usage"]
+    mod.record_stale_copy_recheck_update = orig["record_stale_copy_recheck_update"]
+    mod.evaluate_essence_clipboard = lambda txt, expected_name="": {
+        "matched": "贪婪的咆哮精华" in txt and (not expected_name or expected_name in txt),
+        "rawName": "贪婪的咆哮精华" if "贪婪的咆哮精华" in txt else "",
+        "normalizedName": "贪婪的咆哮精华" if "贪婪的咆哮精华" in txt else "",
+        "stackSize": common.parse_currency_stack_size(txt),
+    }
+
+    cursor = [100, 200]
+    clip = {"seq": 10, "text": ""}
+    state = {
+        "itemText": ITEM_OLD,
+        "essenceText": ESSENCE_1 if mode == "last_essence_slow_rtt" else ESSENCE_5,
+        "itemReads": 0,
+        "dispatched": {},
+        "clicks": [],
+        "moves": [],
+        "failures": [],
+    }
+    mod.get_cursor_pos_windows_api = lambda: tuple(cursor)
+    mod.GetClipboardSequenceNumber = lambda: clip["seq"]
+    mod.pyperclip = type("Clip", (), {"paste": staticmethod(lambda: clip["text"])})
+    mod.time.sleep = lambda _s: None
+
+    def fake_move(x, y, force_hover=False):
+        cursor[0], cursor[1] = int(x), int(y)
+        state["moves"].append((int(x), int(y), bool(force_hover)))
+        return True
+    mod.move_mouse = fake_move
+
+    def fake_click(btn):
+        state["clicks"].append((btn, tuple(cursor), mod._recovery_click_min_hold_seconds))
+        if btn == "left" and tuple(cursor) == (100, 200):
+            if mode == "depleted_midway":
+                state["essenceText"] = ""
+            elif mode == "last_essence_slow_rtt":
+                state["essenceText"] = ""
+        # 防止死循环回归时单测卡死
+        if len(state["clicks"]) >= 12:
+            mod.is_running = False
+        return True
+    mod.click_mouse = fake_click
+
+    def fake_send_copy(before_seq=None, before_text="", allow_unchanged_text=False):
+        pos = tuple(cursor)
+        if pos == (300, 400):
+            txt = state["essenceText"]
+            if not txt:
+                mod._last_clipboard_failure_info = {"reason": "sequence-unchanged"}
+                return False
+            clip["seq"] += 1
+            clip["text"] = txt
+            return common.check_clipboard_changed(
+                before_seq, before_text, mod.pyperclip,
+                get_seq_fn=mod.GetClipboardSequenceNumber,
+                allow_unchanged_text=allow_unchanged_text,
+            )
+        if pos == (100, 200):
+            state["itemReads"] += 1
+            if mode == "last_essence_slow_rtt" and state["itemReads"] >= 3:
+                # 第 1 轮首读与 freshness 复核仍为旧文本，进入退避复读时服务端已回包新词缀
+                state["itemText"] = ITEM_NEW
+            clip["seq"] += 1
+            clip["text"] = state["itemText"]
+            return common.check_clipboard_changed(
+                before_seq, before_text, mod.pyperclip,
+                get_seq_fn=mod.GetClipboardSequenceNumber,
+                allow_unchanged_text=allow_unchanged_text,
+            )
+        return False
+    mod.send_copy_command = fake_send_copy
+
+    orig_dispatch = orig["_dispatch_clipboard_parse"]
+    def tracked_dispatch(clipboard_text):
+        req_id = orig_dispatch(clipboard_text)
+        state["dispatched"][req_id] = clipboard_text
+        return req_id
+    mod._dispatch_clipboard_parse = tracked_dispatch
+    mod.wait_for_parse_result = lambda req_id=None: {
+        "rarity": "稀有",
+        "affixMatch": state["dispatched"].get(req_id) == ITEM_NEW,
+        "matchedGroupName": "最大生命" if state["dispatched"].get(req_id) == ITEM_NEW else "",
+    }
+    def fake_fail(reason, code="ITEM_READ_FAILED"):
+        mod.is_running = False
+        state["failures"].append({"reason": reason, "code": code})
+        return False
+    mod.fail_item_runtime = fake_fail
+
+    # 模拟 prepare_item_for_crafting 已先读取过初始装备文本
+    mod._dispatch_clipboard_parse(ITEM_OLD)
+    clip["seq"] += 1
+    clip["text"] = ITEM_OLD
+
+    ok = mod.craft_specialized({"rarity": "稀有", "affixMatch": False})
+    return {
+        "ok": ok,
+        "clicks": state["clicks"],
+        "moves": state["moves"],
+        "failures": state["failures"],
+    }
+
+try:
+    res_persistent = run_essence_scenario("persistent_unchanged")
+    res_depleted = run_essence_scenario("depleted_midway")
+    res_last_rtt = run_essence_scenario("last_essence_slow_rtt")
+
+    # P2-1: clear_stuck_currency_cursor 先测 was_stuck 再 release_all_keys()，即使 release 立刻清零异步按键态仍等待 22ms
+    m_orig = {k: getattr(map_mod, k) for k in (
+        "is_running", "use_windows_api", "require_game_foreground", "click_mouse",
+        "release_all_keys", "get_win32_api", "move_mouse", "_resolve_hover_excursion_pos",
+    )}
+    m_orig_sleep = map_mod.time.sleep
+    try:
+        map_mod.is_running = True
+        map_mod.use_windows_api = True
+        map_mod.require_game_foreground = lambda: True
+        map_mod.click_mouse = lambda _btn="right": True
+        map_mod.move_mouse = lambda *_a, **_kw: True
+        map_mod._resolve_hover_excursion_pos = lambda *_a, **_kw: None
+        key_down = {"ctrl": True}
+        p2_sleeps = []
+        map_mod.time.sleep = lambda s: p2_sleeps.append(round(float(s), 4))
+        map_mod.get_win32_api = lambda: type("Api", (), {
+            "user32": type("U", (), {
+                "GetAsyncKeyState": staticmethod(lambda vk: -32768 if (vk == 0x11 and key_down["ctrl"]) else 0)
+            })()
+        })()
+        map_mod.release_all_keys = lambda: key_down.__setitem__("ctrl", False)
+        p2_ok = map_mod.clear_stuck_currency_cursor(500, 600)
+    finally:
+        for k, v in m_orig.items():
+            setattr(map_mod, k, v)
+        map_mod.time.sleep = m_orig_sleep
+finally:
+    for k, v in orig.items():
+        if v is None and k == "_recovery_click_min_hold_seconds":
+            mod.__dict__.pop(k, None)
+        else:
+            setattr(mod, k, v)
+    mod.time.sleep = orig_sleep
+    if orig_env_pipe is None:
+        mod.os.environ.pop("POE_PARSE_TRANSPORT", None)
+    else:
+        mod.os.environ["POE_PARSE_TRANSPORT"] = orig_env_pipe
+
+print(json.dumps({
+    "persistent": res_persistent,
+    "depleted": res_depleted,
+    "lastRtt": res_last_rtt,
+    "p2Ok": p2_ok,
+    "p2Sleeps": p2_sleeps,
+}, ensure_ascii=False))
+`)
+
+  // 1. 精华未耗尽但物品持续未变：第 2 轮触发 force_hover=True + >=36ms 重试，并于第 2 轮后安全停机报 SPECIALIZED_ITEM_UNCHANGED（共 4 次点击=2 轮）
+  assert.equal(result.persistent.ok, false)
+  assert.equal(result.persistent.clicks.length, 4, `应精确执行 2 轮（右键+左键共 4 次点击）即安全停机，绝不死循环，实际 ${JSON.stringify(result.persistent.clicks)}`)
+  assert.equal(result.persistent.clicks[0][2], null, '第 1 轮快路径不拉长点击脉宽')
+  assert.ok(result.persistent.clicks[2][2] >= 0.036 && result.persistent.clicks[3][2] >= 0.036, `第 2 轮重试应启用 >=36ms 跨帧脉宽，实际 ${JSON.stringify(result.persistent.clicks)}`)
+  assert.equal(result.persistent.moves.some((m) => m[0] === 300 && m[1] === 400 && m[2] === true), true, '第 2 轮重试取精华应启用 force_hover=True')
+  assert.equal(result.persistent.failures[0].code, 'SPECIALIZED_ITEM_UNCHANGED')
+
+  // 2. 精华中途耗尽：首轮退避复读仍未变后真实探查精华格为空，立刻报 CURRENCY_DEPLETED 停机不重试（仅 1 轮=2 次点击）
+  assert.equal(result.depleted.ok, false)
+  assert.equal(result.depleted.clicks.length, 2, `精华耗尽后绝不应进入第 2 轮重试，实际 ${JSON.stringify(result.depleted.clicks)}`)
+  assert.equal(result.depleted.failures[0].code, 'CURRENCY_DEPLETED')
+  assert.match(result.depleted.failures[0].reason, /贪婪的咆哮精华已用完/)
+
+  // 3. 最后 1 颗精华慢 RTT：先退避复读物品格拿到命中结果，成功完结不误报 CURRENCY_DEPLETED（仅 1 轮=2 次点击）
+  assert.equal(result.lastRtt.ok, true)
+  assert.equal(result.lastRtt.clicks.length, 2)
+  assert.deepEqual(result.lastRtt.failures, [])
+
+  // 4. P2-1: clear_stuck_currency_cursor 先测卡键再释放，确保 release 清零按键态后仍等待 22ms 跨帧结算
+  assert.equal(result.p2Ok, true)
+  assert.equal(result.p2Sleeps[0], 0.022, `检测到残留 Ctrl 后应先等待 22ms 跨帧结算，实际 ${JSON.stringify(result.p2Sleeps)}`)
+})

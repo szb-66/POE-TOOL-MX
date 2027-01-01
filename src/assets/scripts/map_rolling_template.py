@@ -1839,9 +1839,10 @@ def clear_stuck_currency_cursor(x, y, excursion_currencies=None, hold_seconds=0.
         return False
     release_fn = globals().get("release_all_keys")
     if callable(release_fn):
-        release_fn()
         stuck_fn = globals().get("_has_stuck_modifier_keys")
-        if callable(stuck_fn) and stuck_fn():
+        was_stuck = bool(stuck_fn()) if callable(stuck_fn) else False
+        release_fn()
+        if was_stuck:
             time.sleep(0.022)
     if not move_mouse(x, y):
         return False
@@ -2167,6 +2168,7 @@ def read_current_rolling_target(x, y, attempts=4, allow_unchanged_text=False, em
                             probe_confirmed_alive = bool(globals().get("_last_depletion_probe_clipboard_alive"))
             if (
                 probe_confirmed_alive
+                and not last_error_code
                 and last_copy_failure_reason == "sequence-unchanged"
                 and is_running
                 and not fatal_error_reason
@@ -2224,11 +2226,12 @@ def read_current_rolling_target(x, y, attempts=4, allow_unchanged_text=False, em
                         if operation_logger:
                             operation_logger("confirmation", "read-current-item", "confirmed", summary=f"当前{rolling_target_label()}读取并解析成功")
                         return final_res
-            if last_copy_failure_reason == "clipboard-empty":
-                last_error_code = "CLIPBOARD_COPY_FAILED"
-                last_error = "复制当前目标失败（剪贴板写入为空，请确认游戏未卡顿或关闭剪贴板监控工具后重试）"
-            elif last_copy_failure_reason == "sequence-unchanged":
-                last_error = "复制当前目标失败（多次重试后游戏仍未响应 Ctrl+C，请检查目标位置、背包/仓库界面是否关闭或通货是否粘滞）"
+            if not last_error_code:
+                if last_copy_failure_reason == "clipboard-empty":
+                    last_error_code = "CLIPBOARD_COPY_FAILED"
+                    last_error = "复制当前目标失败（剪贴板写入为空，请确认游戏未卡顿或关闭剪贴板监控工具后重试）"
+                elif last_copy_failure_reason == "sequence-unchanged":
+                    last_error = "复制当前目标失败（多次重试后游戏仍未响应 Ctrl+C，请检查目标位置、背包/仓库界面是否关闭或通货是否粘滞）"
     if operation_logger:
         operation_logger("confirmation", "read-current-item", "failed", last_error_code or "ROLLING_TARGET_READ_FAILED", last_error)
     return {"error": last_error, **({"errorCode": last_error_code} if last_error_code else {})}
