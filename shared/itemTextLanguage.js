@@ -26,13 +26,13 @@ const rarities = Object.freeze({ Normal: '普通', Magic: '魔法', Rare: '稀�
 const labels = Object.freeze({
   Quality: '品质', 'Item Level': '物品等级', 'Item Tier': '物品阶级', 'Map Tier': '地图阶级', 'Area Level': '区域等级',
   'Monster Level': '怪物等级', 'Memory Strands': '回忆束丝', 'Talisman Tier': '魔符阶级',
-  Limit: '限制', Radius: '范围', 'Corpse Level': '灵柩等级', 'Monster Category': '怪物类型',
+  Limit: '限制', 'Limited to': '限制', Radius: '范围', 'Corpse Level': '灵柩等级', 'Monster Category': '怪物类型',
   Sockets: '插槽', 'Item Quantity': '物品数量', 'Item Rarity': '物品稀有度', 'Monster Pack Size': '怪物群大小',
   Armour: '护甲', Evasion: '闪避值', 'Evasion Rating': '闪避值', 'Energy Shield': '能量护盾', Ward: '结界',
   'Physical Damage': '物理伤害', 'Elemental Damage': '元素伤害', 'Chaos Damage': '混沌伤害',
   'Critical Strike Chance': '攻击暴击率', 'Attacks per Second': '每秒攻击次数', 'Chance to Block': '格挡几率',
   'Block Chance': '格挡几率', 'Stack Size': '堆叠数量', Requirements: '需求', Level: '等级',
-  Str: '力量', Dex: '敏捷', Int: '智慧', 'More Maps': '更多地图', 'More Scarabs': '更多圣甲虫',
+  Class: '职业', Str: '力量', Dex: '敏捷', Int: '智慧', 'More Maps': '更多地图', 'More Scarabs': '更多圣甲虫',
   'More Threads': '更多丝线', 'More Currency': '更多通货', 'More Divination Cards': '更多命运卡',
   'Atlas Drops': '异界掉落', 'Gold Found': '获得黄金', 'Map Drop Chance': '地图掉落几率',
   'Corrupted Item Chance': '腐化物品几率',
@@ -104,7 +104,7 @@ export function normalizeItemTextLanguage(text) {
       return line
     }
     const marked = value.replace(/^##\s+/, '')
-    const match = marked.match(/^([^:]+):\s*(.*)$/)
+    const match = marked.match(/^([^:]+):+\s*(.*)$/)
     if (match) {
       if (match[1] === 'Item Class') return `物品类别: ${classes[match[2]] || match[2]}`
       if (match[1] === 'Rarity') return `稀有度: ${rarities[match[2]] || match[2]}`

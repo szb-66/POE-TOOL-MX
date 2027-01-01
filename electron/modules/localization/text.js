@@ -139,6 +139,7 @@ const labels = new Map(Object.entries({
   '物品类别': 'Item Class', '物品種類': 'Item Class', '物品种类': 'Item Class', '物品類別': 'Item Class', '物品类型': 'Item Class', '物品類型': 'Item Class',
   '稀有度': 'Rarity', '品质': 'Quality', '品質': 'Quality', '物品等级': 'Item Level', '物品等級': 'Item Level',
   '需求': 'Requirements', '需求條件': 'Requirements', '等级': 'Level', '等級': 'Level', '等级需求': 'Level', '等級需求': 'Level',
+  '职业': 'Class', '職業': 'Class',
   '力量': 'Str', '敏捷': 'Dex', '智慧': 'Int', '护甲': 'Armour', '護甲': 'Armour',
   '闪避值': 'Evasion Rating', '閃避值': 'Evasion Rating', '能量护盾': 'Energy Shield', '能量護盾': 'Energy Shield',
   '结界': 'Ward', '結界': 'Ward', '保護': 'Ward', '插槽': 'Sockets', '物理伤害': 'Physical Damage', '物理傷害': 'Physical Damage',
@@ -183,6 +184,15 @@ for (const [canonical, aliases] of Object.entries({
   'Original Unique': ['原初传奇物品', '原初傳奇物品', '原始傳奇', '原始传奇']
 })) for (const alias of aliases) labels.set(alias, canonical)
 const rarities = new Map(Object.entries({ 普通: 'Normal', 魔法: 'Magic', 稀有: 'Rare', 传奇: 'Unique', 傳奇: 'Unique', 通货: 'Currency', 通貨: 'Currency', 宝石: 'Gem', 寶石: 'Gem', 命运卡: 'Divination Card', 命運卡: 'Divination Card', 任务: 'Quest', 任務: 'Quest', 使命: 'Quest' }))
+const CHARACTER_CLASSES = new Map(Object.entries({
+  野蛮人: 'Marauder', 野蠻人: 'Marauder',
+  游侠: 'Ranger', 遊俠: 'Ranger',
+  女巫: 'Witch',
+  决斗者: 'Duelist', 決鬥者: 'Duelist',
+  圣堂武僧: 'Templar', 聖堂武僧: 'Templar',
+  暗影: 'Shadow', 暗影刺客: 'Shadow',
+  贵族: 'Scion', 貴族: 'Scion'
+}))
 const categories = new Map(Object.entries({
   戒指: 'Rings', 护身符: 'Amulets', 護身符: 'Amulets', 护符: 'Amulets', 護符: 'Amulets', 項鍊: 'Amulets', 项链: 'Amulets', 腰带: 'Belts', 腰帶: 'Belts',
   头部: 'Helmets', 頭部: 'Helmets', 头盔: 'Helmets', 頭盔: 'Helmets', 胸甲: 'Body Armours', 手套: 'Gloves', 鞋子: 'Boots', 鞋: 'Boots',
@@ -2257,8 +2267,8 @@ export function createLocalizationDictionaryBuilder(entries = []) {
         const suffixAliases = { '固定': 'implicit', '隐式': 'implicit', '隱式': 'implicit', '工艺': 'crafted', '工藝': 'crafted', '附魔': 'enchant', '破碎': 'fractured', '破裂': 'fractured', '增幅': 'augmented', '未满足': 'unmet', '未滿足': 'unmet', '宝石': 'gem', '寶石': 'gem', '珠宝': 'jewel', '珠寶': 'jewel', 'gem': 'gem', 'jewel': 'jewel' }
         const suffix = line.match(/\s*([（(](implicit|crafted|enchant|fractured|augmented|unmet|gem|jewel|固定|隐式|隱式|工艺|工藝|附魔|破碎|破裂|增幅|未满足|未滿足|宝石|寶石|珠宝|珠寶)[）)])$/i)
         const body = suffix ? stripFixedValue(line.slice(0, suffix.index)) : line
-        const tail = suffix ? ` (${suffixAliases[suffix[2]] || suffix[2]})` : ''
-        const label = body.match(/^([^:：]+)[:：]\s*(.*)$/u)
+        const tail = suffix ? ` (${suffixAliases[suffix[2]] || suffix[2].toLowerCase()})` : ''
+        const label = body.match(/^([^:：]+?)\s*[:：](?:\s*[:：])?\s*(.*)$/u)
         if (label) {
           const staticName = lookupLabel(label[1])
           const structureName = structure.label(label[1])
@@ -2285,6 +2295,16 @@ export function createLocalizationDictionaryBuilder(entries = []) {
               normalizedValue.match(/^(\d+(?:\.\d+)?)((?:\s*\((?:augmented|unmet|gem|jewel)\))*)\s*(?:米|公尺|metres?|meters?)$/iu)
             const value = name === 'Rarity' ? lookupRarity(normalizedValue) || normalizedValue
               : name === 'Item Class' ? resolveItemClassName(normalizedValue, input.slice(0, headerEnd))
+                : name === 'Class' ? (() => {
+                    if (!cjk.test(normalizedValue)) return normalizedValue
+                    try {
+                      const fromDict = translate(normalizedValue, ['characters', 'ascendancy'], null, null,
+                        entry => entry.sourceHash && entry.field === 'Name')
+                      if (fromDict && !cjk.test(fromDict)) return fromDict
+                    } catch { /* fall through to static character class table */ }
+                    const key = compact(normalizedValue)
+                    return CHARACTER_CLASSES.get(key) || CHARACTER_CLASSES.get(fastSimplify(key)) || normalizedValue
+                  })()
                 : name === 'Original Unique' ? (() => {
                     try {
                       const direct = translate(normalizedValue, ['words'])
