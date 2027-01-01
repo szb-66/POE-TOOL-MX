@@ -2313,7 +2313,7 @@ def read_current_rolling_target(x, y, attempts=4, allow_unchanged_text=False, em
                 return result
             if empty_on_copy_failure and not result.get("error") and map_config.get("targetKind") == "heist" and result.get("category") and not item_matches_rolling_target(result):
                 return {"skip": True, "category": result.get("category")}
-            if result.get("isLegendary"):
+            if empty_on_copy_failure and result.get("error") and result.get("isLegendary"):
                 if operation_logger:
                     operation_logger("confirmation", "read-current-item", "confirmed", summary="当前目标为传奇物品")
                 return result
@@ -2480,7 +2480,7 @@ def read_current_rolling_target(x, y, attempts=4, allow_unchanged_text=False, em
                             if isinstance(retry_clear_res, dict) and retry_clear_res.get("error") and str(retry_clear_res.get("errorCode") or "").startswith("LOCALIZATION_"):
                                 last_error_code = str(retry_clear_res.get("errorCode") or "")
                                 last_error = f"当前{rolling_target_label()}汉化解析失败：{retry_clear_res.get('error')}"
-                            elif isinstance(retry_clear_res, dict) and not retry_clear_res.get("error") and (item_matches_rolling_target(retry_clear_res) or retry_clear_res.get("isLegendary")):
+                            elif isinstance(retry_clear_res, dict) and not retry_clear_res.get("error") and item_matches_rolling_target(retry_clear_res):
                                 bump = globals().get("record_stale_copy_recheck_update")
                                 if callable(bump):
                                     try:
@@ -2561,7 +2561,7 @@ def read_current_rolling_target(x, y, attempts=4, allow_unchanged_text=False, em
                             if isinstance(placed_res, dict) and placed_res.get("error") and str(placed_res.get("errorCode") or "").startswith("LOCALIZATION_"):
                                 last_error_code = str(placed_res.get("errorCode") or "")
                                 last_error = f"当前{rolling_target_label()}汉化解析失败：{placed_res.get('error')}"
-                            elif isinstance(placed_res, dict) and not placed_res.get("error") and (item_matches_rolling_target(placed_res) or placed_res.get("isLegendary")):
+                            elif isinstance(placed_res, dict) and not placed_res.get("error") and item_matches_rolling_target(placed_res):
                                 bump = globals().get("record_stale_copy_recheck_update")
                                 if callable(bump):
                                     try:
@@ -2621,7 +2621,7 @@ def read_current_rolling_target(x, y, attempts=4, allow_unchanged_text=False, em
                     if isinstance(final_res, dict) and final_res.get("error") and str(final_res.get("errorCode") or "").startswith("LOCALIZATION_"):
                         last_error_code = str(final_res.get("errorCode") or "")
                         last_error = f"当前{rolling_target_label()}汉化解析失败：{final_res.get('error')}"
-                    elif isinstance(final_res, dict) and not final_res.get("error") and (item_matches_rolling_target(final_res) or final_res.get("isLegendary")):
+                    elif isinstance(final_res, dict) and not final_res.get("error") and item_matches_rolling_target(final_res):
                         if currencies_to_verify:
                             bump = globals().get("record_stale_copy_recheck_update")
                             if callable(bump):

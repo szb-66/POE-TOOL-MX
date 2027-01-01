@@ -387,6 +387,9 @@ async function startSpecializedCrafting(craftingKind, {
       requiresStashTabOcr: false
     })
     if (!isSuccessfulScriptStart(result)) {
+      if (result?.cancelled || result?.code === 'USER_STOPPED' || result?.errorCode === 'USER_STOPPED') {
+        return { ...(result || {}), success: false, cancelled: true, error: result?.error || '已手动停止脚本' }
+      }
       const error = result?.error || '后台进程未返回有效进程标识'
       ElMessage.error('脚本执行失败: ' + error)
       if (triggeredByHotkey) {
@@ -687,6 +690,8 @@ async function startGeneralCrafting({
       ElMessage.success('脚本执行成功')
       void reportDiagnosticRecovery('items', 'script_start')
       return { ...result, success: true, craftingKind }
+    } else if (result?.cancelled || result?.code === 'USER_STOPPED' || result?.errorCode === 'USER_STOPPED') {
+      return { ...(result || {}), success: false, cancelled: true, error: result?.error || '已手动停止脚本' }
     } else {
       const error = result?.error || '后台进程未返回有效进程标识'
       ElMessage.error('脚本执行失败: ' + error)
@@ -945,6 +950,8 @@ export async function startMapRolling({
       ElMessage.success('地图洗练脚本执行成功')
       void reportDiagnosticRecovery('map', 'script_start')
       return { ...result, success: true }
+    } else if (result?.cancelled || result?.code === 'USER_STOPPED' || result?.errorCode === 'USER_STOPPED') {
+      return { ...(result || {}), success: false, cancelled: true, error: result?.error || '已手动停止脚本' }
     } else {
       const error = result?.error || '后台进程未返回有效进程标识'
       ElMessage.error('脚本执行失败: ' + error)

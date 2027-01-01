@@ -52,8 +52,18 @@ export function waitForScriptStartup(child, {
           finish(null, event)
           return
         }
+        if (event?.event === 'crafting-manual-stopped') {
+          const err = new Error(event.reason || '已手动停止脚本')
+          err.code = 'USER_STOPPED'
+          err.cancelled = true
+          finish(err)
+          return
+        }
         if (STARTUP_FAILURE_EVENTS.has(event?.event)) {
-          finish(new Error(event.reason || '制作脚本启动门禁失败'))
+          const err = new Error(event.reason || '制作脚本启动门禁失败')
+          const eventCode = String(event.code || event.failureCode || '').trim()
+          if (eventCode) err.code = eventCode
+          finish(err)
           return
         }
       }

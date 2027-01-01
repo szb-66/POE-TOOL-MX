@@ -4275,6 +4275,8 @@ def prepare_item_for_crafting(identify_unidentified=True):
         if callable(detector) and detector(["wisdom"]):
             return None
     if result.get("error"):
+        if not is_running or fatal_error_reason:
+            return None
         return fail_item_preparation(
             f"鉴定后无法重新读取物品：{result.get('error')}",
             result.get("errorCode") or "ITEM_IDENTIFY_READ_FAILED"

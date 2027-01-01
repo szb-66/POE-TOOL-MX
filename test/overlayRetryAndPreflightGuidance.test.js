@@ -150,6 +150,7 @@ function createPythonIpcHarness(t, { errorDiagnostics = null, wrapIpcDiagnostics
     },
     {
       getFilePaths: () => files,
+      getCurrentConfig: () => null,
       startFileWatcher: () => {},
       stopFileWatcher: () => {}
     },
@@ -1172,4 +1173,77 @@ test('Item 742 端到端：python.js + ErrorDiagnosticsReporter 对通货耗尽�
   const stoppedEvents = manualHarness.overlayWin.sent.filter((entry) => entry.channel === 'script-stopped')
   assert.equal(stoppedEvents.length, 1, '手动停止后不应再重复发送异常 script-stopped')
   assert.equal(stoppedEvents[0].payload.termination, 'manual')
+
+  // 6) 启动门禁完成前手动停止（crafting-manual-stopped 或 stop-script）与尾随 crafting-startup-failed / 非零退出竞态，
+  //    绝不得被 on('close') 污染为 SCRIPT_EXIT_FAILED 并通过 ipc:generate-and-execute-script 误报遥测
+  const startupManualReporter = new ErrorDiagnosticsReporter({
+    appVersion: '2.13.5',
+    runtimeMode: 'packaged',
+    getServerMode: () => 'cn',
+    debounceMs: 60_000
+  })
+  t.after(() => startupManualReporter.stop())
+  const startupManualHarness = createPythonIpcHarness(t, { errorDiagnostics: startupManualReporter, wrapIpcDiagnostics: true })
+  const startupManualPending = startupManualHarness.handlers.get('generate-and-execute-script')(
+    { sender: startupManualHarness.overlayWin.webContents },
+    buildItemRequest()
+  )
+  const startupManualChild = await startupManualHarness.childReady
+  await new Promise((resolve) => setImmediate(resolve))
+  startupManualChild.stdout.emit('data', Buffer.from(`EVENT ${JSON.stringify({
+    event: 'crafting-manual-stopped',
+    mode: 'items',
+    termination: 'manual',
+    reason: '用户主动停止制作'
+  })}\nEVENT ${JSON.stringify({
+    event: 'crafting-startup-failed',
+    mode: 'items',
+    termination: 'abnormal',
+    code: 'ITEM_READ_FAILED',
+    reason: '无法读取待制作物品：读取物品信息失败（多次重试后游戏仍未响应 Ctrl+C，请检查物品位置、窗口遮挡或通货是否粘滞）'
+  })}\n`, 'utf8'))
+  startupManualChild.exitCode = 2
+  startupManualChild.emit('close', 2)
+  const startupManualRes = await startupManualPending
+  assert.equal(startupManualRes.success, false)
+  assert.equal(startupManualRes.cancelled, true)
+  assert.equal(startupManualRes.code, 'USER_STOPPED')
+  assert.equal(startupManualRes.errorCode, 'USER_STOPPED')
+  assert.equal(startupManualReporter.runtimeErrorPending.size, 0, '启动期手动停止后尾随 startup-failed + exitCode=2 不得误报 SCRIPT_EXIT_FAILED')
+  const startupManualStopped = startupManualHarness.overlayWin.sent.filter((entry) => entry.channel === 'script-stopped')
+  assert.equal(startupManualStopped.length, 1)
+  assert.equal(startupManualStopped[0].payload.termination, 'manual')
+
+  // 7) 启动门禁期间通过 stop-script 主动停止并竞态收到 crafting-startup-failed + exitCode=2，同样不得误报 SCRIPT_EXIT_FAILED
+  const startupStopScriptReporter = new ErrorDiagnosticsReporter({
+    appVersion: '2.13.5',
+    runtimeMode: 'packaged',
+    getServerMode: () => 'cn',
+    debounceMs: 60_000
+  })
+  t.after(() => startupStopScriptReporter.stop())
+  const startupStopHarness = createPythonIpcHarness(t, { errorDiagnostics: startupStopScriptReporter, wrapIpcDiagnostics: true })
+  const startupStopPending = startupStopHarness.handlers.get('generate-and-execute-script')(
+    { sender: startupStopHarness.overlayWin.webContents },
+    buildItemRequest()
+  )
+  const startupStopChild = await startupStopHarness.childReady
+  await new Promise((resolve) => setImmediate(resolve))
+  const stopCallPending = startupStopHarness.handlers.get('stop-script')({ sender: startupStopHarness.overlayWin.webContents })
+  startupStopChild.stdout.emit('data', Buffer.from(`EVENT ${JSON.stringify({
+    event: 'crafting-startup-failed',
+    mode: 'items',
+    termination: 'abnormal',
+    code: 'ITEM_READ_FAILED',
+    reason: '无法读取待制作物品：读取物品信息失败（多次重试后游戏仍未响应 Ctrl+C，请检查物品位置、窗口遮挡或通货是否粘滞）'
+  })}\n`, 'utf8'))
+  startupStopChild.exitCode = 2
+  startupStopChild.emit('close', 2)
+  await stopCallPending
+  const startupStopRes = await startupStopPending
+  assert.equal(startupStopRes.success, false)
+  assert.equal(startupStopRes.cancelled, true)
+  assert.equal(startupStopRes.code, 'USER_STOPPED')
+  assert.equal(startupStopRes.errorCode, 'USER_STOPPED')
+  assert.equal(startupStopScriptReporter.runtimeErrorPending.size, 0, 'stop-script 期间尾随 startup-failed + exitCode=2 不得误报 SCRIPT_EXIT_FAILED')
 })

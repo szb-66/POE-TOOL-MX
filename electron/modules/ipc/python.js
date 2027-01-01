@@ -808,7 +808,7 @@ export function registerPythonHandlers(python, window, fileWatcher, { server, lo
         const wasCurrent = getCurrentScriptProcess() === pythonProcess
         const wasIntentionallyStopped = intentionallyStopped.has(pythonProcess) || scriptTermination === 'manual'
         const termination = scriptTermination === 'completed' && code === 0 ? 'completed' : 'abnormal'
-        if (termination === 'abnormal' && !runtimeError) {
+        if (!wasIntentionallyStopped && termination === 'abnormal' && !runtimeError) {
           runtimeErrorCode = runtimeErrorCode || (code !== 0 ? 'SCRIPT_EXIT_FAILED' : 'SCRIPT_INCOMPLETE')
           runtimeError = stderr.trim() || (code !== 0
             ? `脚本异常退出，退出代码: ${code}`
@@ -940,8 +940,18 @@ export function registerPythonHandlers(python, window, fileWatcher, { server, lo
         await Promise.all([launch.started, startupPromise, overlayDispatcher.readyPromise])
       } catch (error) {
         cleanupLocalConfig()
-        const startupError = error?.message || '制作脚本启动失败'
-        if (mode === 'items') batchRecoveryStore.markAbnormal({ reason: startupError, code: 'SCRIPT_START_FAILED' })
+        const wasStoppedByUser = scriptTermination === 'manual' ||
+          intentionallyStopped.has(pythonProcess) ||
+          error?.cancelled === true ||
+          error?.code === 'USER_STOPPED'
+        const startupError = wasStoppedByUser
+          ? '已手动停止脚本'
+          : (error?.message || '制作脚本启动失败')
+        if (wasStoppedByUser) {
+          if (mode === 'items') batchRecoveryStore.clear()
+        } else if (mode === 'items') {
+          batchRecoveryStore.markAbnormal({ reason: startupError, code: 'SCRIPT_START_FAILED' })
+        }
         if (getCurrentScriptProcess() === pythonProcess) {
           intentionallyStopped.add(pythonProcess)
           try {
@@ -953,6 +963,43 @@ export function registerPythonHandlers(python, window, fileWatcher, { server, lo
         }
         releaseScriptLock(myLockToken)
         fileWatcher.stopFileWatcher()
+        if (wasStoppedByUser) {
+          if (!errorStatusSent) {
+            sendScriptStatus({
+              status: 'stopped',
+              mode,
+              craftingKind,
+              processId: pythonProcess.pid ?? null,
+              exitCode: pythonProcess.exitCode ?? null,
+              error: undefined
+            })
+          }
+          const ownLocalizationApplied = readOwnLocalizationApplied()
+          if (!manualStopNotified) {
+            manualStopNotified = true
+            overlayDispatcher.send('script-stopped', {
+              code: pythonProcess.exitCode ?? null,
+              mode,
+              craftingKind,
+              batchMode,
+              termination: 'manual',
+              errorCode: null,
+              error: null,
+              ownLocalizationApplied,
+              recovery: latestRecovery,
+              ...currencyUsageLedger.snapshot(),
+              mapStats: null
+            })
+          }
+          return {
+            success: false,
+            cancelled: true,
+            code: 'USER_STOPPED',
+            errorCode: 'USER_STOPPED',
+            error: startupError,
+            ownLocalizationApplied
+          }
+        }
         const abnormalFailureFields = buildAbnormalFailureFields()
         const resolvedStartupErrorCode = runtimeErrorCode || abnormalFailureFields.failureCode || ''
         const finalStartupErrorCode = resolvedStartupErrorCode || error?.code || 'PROCESS_START_FAILED'

@@ -6305,3 +6305,116 @@ print(json.dumps({
   assert.deepEqual(result.negClicks, [], '非空槽绿框场景绝不得盲目左键')
   assert.match(result.failedRes.error, /通货\/地图是否粘在鼠标上/)
 })
+
+test('洗图读取不放行非地图类别的未腐化传奇物品避免触发 MAP_TARGET_MISMATCH，同时保留传奇地图与腐化传奇跳过语义', () => {
+  const result = runPython(`
+import json
+import map_rolling_template as mod
+import crafting_template as craft_mod
+
+orig_map = {
+    "is_running": mod.is_running,
+    "fatal_error_reason": mod.fatal_error_reason,
+    "map_config": mod.map_config,
+    "currency_positions": mod.currency_positions,
+    "read_and_parse": mod.read_and_parse,
+    "wait_for_parse_result": mod.wait_for_parse_result,
+    "move_mouse": mod.move_mouse,
+    "release_all_keys": mod.release_all_keys,
+    "emit_crafting_operation": mod.emit_crafting_operation,
+    "record_stale_copy_recheck_update": mod.record_stale_copy_recheck_update,
+}
+orig_map_sleep = mod.time.sleep
+orig_craft = {
+    "is_running": craft_mod.is_running,
+    "fatal_error_reason": craft_mod.fatal_error_reason,
+    "item_position": craft_mod.item_position,
+    "_retry_move_mouse": craft_mod._retry_move_mouse,
+    "read_current_item": craft_mod.read_current_item,
+    "apply_currency": craft_mod.apply_currency,
+    "fail_item_preparation": craft_mod.fail_item_preparation,
+}
+
+try:
+    mod.is_running = True
+    mod.fatal_error_reason = None
+    mod.map_config = {"targetKind": "atlas", "method": "alchemy"}
+    mod.currency_positions = {"alchemy": {"x": 200, "y": 300}, "scouring": {"x": 240, "y": 300}}
+    mod.time.sleep = lambda _s: None
+    mod.release_all_keys = lambda: None
+    mod.emit_crafting_operation = lambda *_a, **_kw: None
+    mod.record_stale_copy_recheck_update = lambda **_kw: None
+
+    # 1. 初始扫描遇到未腐化非地图传奇物品（如传奇戒指）：不得直接放行给 process_single_map 触发 MAP_TARGET_MISMATCH
+    mod.read_and_parse = lambda *_a, **_kw: 101
+    mod.wait_for_parse_result = lambda _rid=None: {"category": "戒指", "rarity": "传奇", "isLegendary": True, "name": "猎首"}
+    initial_unique_non_map = mod.read_current_rolling_target(1000, 800, attempts=2, allow_unchanged_text=True, empty_on_copy_failure=True)
+
+    # 2. 通货后重读遇到未腐化非地图传奇物品：触发 last_target_mismatch 跨格离入刷新并恢复读回真实地图
+    excursion_moves = []
+    mod.move_mouse = lambda x, y, **_kw: (excursion_moves.append((int(x), int(y))), True)[1]
+    reread_calls = {"n": 0}
+    def fake_reread_parse(*_a, **_kw):
+        reread_calls["n"] += 1
+        return 200 + reread_calls["n"]
+    def fake_reread_wait(rid=None):
+        if rid in (201, 202):
+            return {"category": "戒指", "rarity": "传奇", "isLegendary": True, "name": "误悬停传奇"}
+        return {"category": "异界地图", "rarity": "稀有", "isLegendary": False, "name": "恢复的地图", "itemTier": 16}
+    mod.read_and_parse = fake_reread_parse
+    mod.wait_for_parse_result = fake_reread_wait
+    reread_recovered = mod.read_current_rolling_target(1000, 800, attempts=4, currencies_to_verify=("alchemy",))
+
+    # 3. 初始扫描遇到未腐化传奇地图与腐化传奇（带 error 且缺 category）：均保留跳过能力
+    mod.read_and_parse = lambda *_a, **_kw: 301
+    mod.wait_for_parse_result = lambda _rid=None: {"category": "异界地图", "rarity": "传奇", "isLegendary": True, "name": "传奇地图"}
+    initial_unique_map = mod.read_current_rolling_target(1000, 800, attempts=2, allow_unchanged_text=True, empty_on_copy_failure=True)
+
+    mod.wait_for_parse_result = lambda _rid=None: {"rarity": "传奇", "isLegendary": True, "isCorrupted": True, "error": "腐化的传奇物品无法制作"}
+    initial_corrupted_unique = mod.read_current_rolling_target(1000, 800, attempts=2, allow_unchanged_text=True, empty_on_copy_failure=True)
+
+    # 4. crafting_template.prepare_item_for_crafting 鉴定后重读失败但已手动停止（is_running=False）时不得补发 fail_item_preparation
+    craft_fail_calls = []
+    craft_mod.is_running = True
+    craft_mod.fatal_error_reason = None
+    craft_mod.item_position = {"x": 500, "y": 500}
+    craft_mod._retry_move_mouse = lambda *_a, **_kw: True
+    craft_mod.apply_currency = lambda _cur: True
+    craft_mod.fail_item_preparation = lambda reason, code="ITEM_PREPARATION_FAILED": (craft_fail_calls.append((code, reason)), None)[1]
+    read_seq = {"n": 0}
+    def fake_craft_read(*_a, **_kw):
+        read_seq["n"] += 1
+        if read_seq["n"] == 1:
+            return {"isUnidentified": True, "category": "戒指"}
+        craft_mod.is_running = False
+        return {"error": "读取物品信息失败"}
+    craft_mod.read_current_item = fake_craft_read
+    prep_stopped_res = craft_mod.prepare_item_for_crafting(identify_unidentified=True)
+finally:
+    for k, v in orig_map.items():
+        setattr(mod, k, v)
+    mod.time.sleep = orig_map_sleep
+    for k, v in orig_craft.items():
+        setattr(craft_mod, k, v)
+
+print(json.dumps({
+    "initialUniqueNonMap": initial_unique_non_map,
+    "rereadRecovered": reread_recovered,
+    "excursionMoves": excursion_moves,
+    "initialUniqueMap": initial_unique_map,
+    "initialCorruptedUnique": initial_corrupted_unique,
+    "prepStoppedRes": prep_stopped_res,
+    "craftFailCalls": craft_fail_calls,
+}, ensure_ascii=False))
+`)
+
+  assert.equal(result.initialUniqueNonMap.error, '解析类别不是当前目标 地图')
+  assert.equal(result.rereadRecovered.name, '恢复的地图')
+  assert.ok(result.excursionMoves.length >= 1, '重读命中非地图传奇应触发跨格悬停离入刷新')
+  assert.equal(result.initialUniqueMap.isLegendary, true)
+  assert.equal(result.initialUniqueMap.category, '异界地图')
+  assert.equal(result.initialCorruptedUnique.isLegendary, true)
+  assert.equal(result.initialCorruptedUnique.error, '腐化的传奇物品无法制作')
+  assert.equal(result.prepStoppedRes, null)
+  assert.deepEqual(result.craftFailCalls, [], '鉴定后重读期间用户已停止不得补发 fail_item_preparation')
+})
