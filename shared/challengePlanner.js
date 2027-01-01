@@ -3158,6 +3158,7 @@ export function applyLockedPlanProgress({
     const coveredSubs = coveredUndoneSubsByChallenge.get(ch.index) || new Set()
     const totalSubs = ch.subItems || []
     let neededSubIds = null
+    let parentOnlyResidual = false
 
     if (totalSubs.length === 0) {
       neededSubIds = null
@@ -3168,41 +3169,64 @@ export function applyLockedPlanProgress({
       const doneCount = totalSubs.filter((s) => s.completed).length
       const needCount = Math.max(0, ch.target - doneCount)
       const deficit = needCount - coveredSubs.size
-      if (deficit <= 0) continue
-
-      const lockedList = Array.isArray(lockedChoices[ch.index] ?? lockedChoices[String(ch.index)])
-        ? (lockedChoices[ch.index] ?? lockedChoices[String(ch.index)])
-        : []
-      const preferredLocked = lockedList.filter((sid) => {
-        if (coveredSubs.has(sid)) return false
-        const sub = totalSubs.find((s) => s.id === sid)
-        return Boolean(sub && !sub.completed)
-      })
-      const preferredSet = new Set(preferredLocked)
-      const remainingCandidates = totalSubs
-        .filter((s) => !s.completed && !coveredSubs.has(s.id) && !preferredSet.has(s.id))
-        .sort((a, b) => {
-          const progA = a.current > 0 ? 0 : 1
-          const progB = b.current > 0 ? 0 : 1
-          if (progA !== progB) return progA - progB
-          const diffA = Number(rulesIndex.subById.get(a.id)?.difficulty || 2)
-          const diffB = Number(rulesIndex.subById.get(b.id)?.difficulty || 2)
-          if (diffA !== diffB) return diffA - diffB
-          return a.index - b.index
+      if (needCount === 0) {
+        if (coveredSubs.size > 0) continue
+        // 父项被显式覆写为未完成但已完成子项已达标，且右栏无活跃入口：
+        // 保留不带待做子项的大项收尾入口，绝不替用户反勾子项，也不改动锁定波次与天赋盘
+        neededSubIds = null
+        parentOnlyResidual = true
+      } else if (deficit <= 0) {
+        continue
+      } else {
+        const lockedList = Array.isArray(lockedChoices[ch.index] ?? lockedChoices[String(ch.index)])
+          ? (lockedChoices[ch.index] ?? lockedChoices[String(ch.index)])
+          : []
+        const preferredLocked = lockedList.filter((sid) => {
+          if (coveredSubs.has(sid)) return false
+          const sub = totalSubs.find((s) => s.id === sid)
+          return Boolean(sub && !sub.completed)
         })
-        .map((s) => s.id)
-      neededSubIds = [...preferredLocked, ...remainingCandidates].slice(0, deficit)
-      if (neededSubIds.length === 0) continue
+        const preferredSet = new Set(preferredLocked)
+        const remainingCandidates = totalSubs
+          .filter((s) => !s.completed && !coveredSubs.has(s.id) && !preferredSet.has(s.id))
+          .sort((a, b) => {
+            const progA = a.current > 0 ? 0 : 1
+            const progB = b.current > 0 ? 0 : 1
+            if (progA !== progB) return progA - progB
+            const diffA = Number(rulesIndex.subById.get(a.id)?.difficulty || 2)
+            const diffB = Number(rulesIndex.subById.get(b.id)?.difficulty || 2)
+            if (diffA !== diffB) return diffA - diffB
+            return a.index - b.index
+          })
+          .map((s) => s.id)
+        neededSubIds = [...preferredLocked, ...remainingCandidates].slice(0, deficit)
+        if (neededSubIds.length === 0) {
+          if (coveredSubs.size > 0) continue
+          neededSubIds = null
+          parentOnlyResidual = true
+        }
+      }
     } else {
       const missingSubs = totalSubs
         .filter((s) => !s.completed && !coveredSubs.has(s.id))
         .map((s) => s.id)
-      if (missingSubs.length === 0) continue
-      neededSubIds = missingSubs
+      if (missingSubs.length === 0) {
+        if (coveredSubs.size > 0) continue
+        neededSubIds = null
+        parentOnlyResidual = true
+      } else {
+        neededSubIds = missingSubs
+      }
     }
 
+    const residualEntry = buildTargetEntry(ch, rule, { subIds: neededSubIds, role: 'primary', rulesIndex, lang })
+    if (parentOnlyResidual) {
+      residualEntry.tipCn = '子项已达标，可直接勾选恢复完成或修正对应子项'
+      residualEntry.tipEn = 'Sub-items already meet requirement; check to restore completion or adjust sub-items'
+      residualEntry.tip = isEn ? residualEntry.tipEn : residualEntry.tipCn
+    }
     uncoveredTargets.push({
-      ...buildTargetEntry(ch, rule, { subIds: neededSubIds, role: 'primary', rulesIndex, lang }),
+      ...residualEntry,
       difficulty: rule?.difficulty || 3,
       phaseGroup: rule?.phaseGroup || 'mapping_mechanic',
       synergyLinks: rule?.synergyLinks || []

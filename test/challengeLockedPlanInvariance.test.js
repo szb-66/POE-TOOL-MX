@@ -900,3 +900,107 @@ test('盲审 P2 回归：0/40 立即投影估图完全一致、resetAtlasBudget 
   assert.equal(store.hasPendingBudgetChange, false)
   assert.equal(store.summary.lockedAtlasBudget, 150)
 })
+
+test('第二轮盲审 P1 回归：手勾或官网同步 37.2/37.3/37.4 -> 确认重排 -> 左栏取消 #37 大项，右栏不漏项且往返无重复不改盘', async () => {
+  for (const mode of ['manual_subs', 'synced_subs']) {
+    setActivePinia(createPinia())
+    const atlasStore = useAtlasTreeStore()
+    await atlasStore.ensureLoaded({
+      graphOverride: ATLAS_GRAPH,
+      storageOverride: createMemoryStorage(),
+      skipAutoMarketLoad: true
+    })
+
+    const store = useChallengesStore()
+    await store.ensureLoaded({
+      catalogOverride: CATALOG,
+      rulesOverride: RULES,
+      graphOverride: ATLAS_GRAPH,
+      storageOverride: createMemoryStorage(),
+      skipAutoMarketLoad: true
+    })
+
+    if (mode === 'manual_subs') {
+      store.toggleSubItem(37, '37.2', true)
+      store.toggleSubItem(37, '37.3', true)
+      store.toggleSubItem(37, '37.4', true)
+    } else {
+      await store.syncFromOfficial({
+        syncImpl: async () => ({
+          ok: true,
+          syncedAt: '2027-01-02T01:05:00.000Z',
+          accountName: 'ReviewTester#0001',
+          season: { value: '%E5%B7%AB%E4%BC%9A', label: '巫会' },
+          completedCount: 1,
+          totalCount: 40,
+          atlasPoints: 150,
+          synced: {
+            challenges: {
+              '37': { completed: true, current: 3, target: 3 }
+            },
+            subItems: {
+              '37.2': { completed: true, current: 5, target: 5 },
+              '37.3': { completed: true, current: 5, target: 5 },
+              '37.4': { completed: true, current: 5, target: 5 }
+            },
+            atlasPoints: 150
+          }
+        })
+      })
+    }
+
+    assert.equal(store.challenges.find((c) => c.index === 37)?.completed, true, `${mode}: #37 应已达 3/3 完成`)
+    const replanRes = await store.requestReplanOrder({ confirmImpl: async () => true })
+    assert.equal(replanRes.ok, true)
+    assert.equal(
+      store.waves.some((w) => w.targets.some((t) => t.challengeIndex === 37)),
+      false,
+      `${mode}: 重排后锁定波次不应包含已完成的 #37`
+    )
+    const fpLocked = capturePlanFingerprint(store)
+
+    // 1. 左栏取消 #37 大项 -> 父项强制未完成而 3 个子项保持 true，右栏 uncoveredTargets 必须出现唯一 #37 大项收尾条目
+    store.toggleChallenge(37, false)
+    const ch37AfterUncheck = store.challenges.find((c) => c.index === 37)
+    assert.equal(ch37AfterUncheck?.completed, false)
+    for (const sid of ['37.2', '37.3', '37.4']) {
+      assert.equal(
+        ch37AfterUncheck?.subItems.find((s) => s.id === sid)?.completed,
+        true,
+        `${mode}: 绝不可替用户反勾子项 ${sid}`
+      )
+    }
+    const hitsAfterParentUncheck = store.uncoveredTargets.filter((u) => u.challengeIndex === 37)
+    assert.equal(hitsAfterParentUncheck.length, 1, `${mode}: 右栏待收尾清单必须出现唯一 #37 大项入口`)
+    assert.deepEqual(hitsAfterParentUncheck[0].subItems, [], `${mode}: 子项已达标时大项收尾条目应不带待做子项列表`)
+    assert.match(hitsAfterParentUncheck[0].tip, /子项已达标/, `${mode}: 应提示可直接勾选恢复完成或修正对应子项`)
+    assert.deepEqual(capturePlanFingerprint(store), fpLocked, `${mode}: 取消 #37 大项严禁改动锁定波次与天赋盘`)
+
+    // 2. 直接勾选右栏 #37 大项恢复完成 -> 立即消退且不改盘
+    store.toggleChallenge(37, true)
+    assert.equal(store.challenges.find((c) => c.index === 37)?.completed, true)
+    assert.equal(store.uncoveredTargets.some((u) => u.challengeIndex === 37), false)
+    assert.deepEqual(capturePlanFingerprint(store), fpLocked)
+
+    // 3. 再次取消 #37 大项后取消其中一个子项 37.2 -> 右栏转为唯一含 1 个待做子项的 #37 收尾入口
+    store.toggleChallenge(37, false)
+    store.toggleSubItem(37, '37.2', false)
+    const hitsAfterSubUncheck = store.uncoveredTargets.filter((u) => u.challengeIndex === 37)
+    assert.equal(hitsAfterSubUncheck.length, 1, `${mode}: 取消子项 37.2 后右栏仍应仅 1 条 #37 收尾条目`)
+    assert.equal(hitsAfterSubUncheck[0].subItems.length, 1, `${mode}: 此时差 1 项应展示 1 个待做子项`)
+    assert.deepEqual(capturePlanFingerprint(store), fpLocked)
+
+    // 4. 恢复同步态 (resetAllManualOverrides) -> manual_subs 恢复未完成(3子项)，synced_subs 恢复完成(消退)，均无重复无漏项且不改盘
+    store.resetAllManualOverrides()
+    const hitsAfterReset = store.uncoveredTargets.filter((u) => u.challengeIndex === 37)
+    if (mode === 'manual_subs') {
+      assert.equal(store.challenges.find((c) => c.index === 37)?.completed, false)
+      assert.equal(hitsAfterReset.length, 1)
+      assert.equal(hitsAfterReset[0].subItems.length, 3)
+    } else {
+      assert.equal(store.challenges.find((c) => c.index === 37)?.completed, true)
+      assert.equal(hitsAfterReset.length, 0)
+    }
+    assert.deepEqual(capturePlanFingerprint(store), fpLocked)
+  }
+})
