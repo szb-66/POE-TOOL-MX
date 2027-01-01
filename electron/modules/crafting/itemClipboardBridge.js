@@ -8,6 +8,8 @@ import { BENCH_META_CRAFTS, rebuildMetaState, renderRolledText } from './actionP
 import { CATALYST_LABELS, catalysedValue, inferCatalystDisplayTags } from './catalystRules.js'
 import {
   compactEffectKey,
+  getCrossServerBaseAliasEntries,
+  lookupAllCrossServerBaseSourceIds,
   lookupCrossServerBaseSourceIds,
   translateAffixPattern
 } from './crossServerMap.js'
@@ -22,6 +24,7 @@ import {
 } from './equipmentPropertyRules.js'
 import { computeItemDisplayStats } from './localStatCalculator.js'
 import { createSeededRng, normalizeVariant } from './manual/sessionState.js'
+import { createCraftingValidationError } from './manual/itemEditor.js'
 import { normalizeCraftState } from './model.js'
 import { modifierMatchesBase, craftedOptionMatchesBase } from './variantRules.js'
 
@@ -30,25 +33,34 @@ const CLASSIC_INFLUENCES = new Set(['shaper', 'elder', 'crusader', 'redeemer', '
 const CATEGORY_TO_ITEM_CLASSES = Object.freeze({
   胸甲: ['BodyArmour'],
   头部: ['Helmet'],
+  头盔: ['Helmet'],
   手套: ['Gloves'],
   鞋子: ['Boots'],
+  鞋: ['Boots'],
   盾牌: ['Shield'],
+  盾: ['Shield'],
   戒指: ['Ring'],
   护身符: ['Amulet'],
+  护符: ['Amulet'],
+  项链: ['Amulet'],
   腰带: ['Belt'],
   箭袋: ['Quiver'],
   爪: ['Claw'],
   匕首: ['Dagger', 'RuneDagger'],
   符文匕首: ['RuneDagger', 'Dagger'],
+  符纹匕首: ['RuneDagger', 'Dagger'],
   法杖: ['Wand'],
   单手剑: ['OneHandSword', 'ThrustingOneHandSword'],
   细剑: ['ThrustingOneHandSword', 'OneHandSword'],
+  单手细剑: ['ThrustingOneHandSword', 'OneHandSword'],
   单手斧: ['OneHandAxe'],
   单手锤: ['OneHandMace'],
   权杖: ['Sceptre'],
+  短杖: ['Sceptre'],
   弓: ['Bow'],
   长杖: ['Staff', 'Warstaff'],
   战杖: ['Warstaff', 'Staff'],
+  征战长杖: ['Warstaff', 'Staff'],
   双手剑: ['TwoHandSword'],
   双手斧: ['TwoHandAxe'],
   双手锤: ['TwoHandMace'],
@@ -56,6 +68,42 @@ const CATEGORY_TO_ITEM_CLASSES = Object.freeze({
   深渊珠宝: ['AbyssJewel'],
   星团珠宝: ['Jewel']
 })
+
+const NON_CRAFTABLE_CATEGORIES = new Set([
+  '异界地图', '地图', '地图碎片', '契约', '契约书', '蓝图',
+  '赏金猎人装备', '赏金猎人工具', '赏金猎人披风', '赏金猎人胸针',
+  '劫盗装备', '劫盗工具', '劫盗披风', '劫盗胸针', '饰品',
+  '探险日志', '远征日志', '先祖秘藏日志', '裂隙之石', '裂隙石', '裂痕石',
+  '酊剂', '萃取物', '海图', '圣物', '大型圣物', '遗物', '禁域研究',
+  '灵柩', '雕像', '神像', '回忆', '孕育赠礼', '雾隐物品', '笼罩物品',
+  '移植物', '孕育石', '共振器', '内脏', '脏器', '钓竿', '鱼竿', '钓鱼竿',
+  '通货', '可堆叠通货', '技能宝石', '辅助宝石', '命运卡', '任务物品',
+  '传奇碎片', '赛季石', '其它地图物品', '其他地图物品', '杂项地图物品',
+  '一般地图物品', '穿越物品'
+])
+
+function resolveAllowedItemClasses(category) {
+  const raw = String(category || '').trim()
+  if (!raw) return null
+  if (CATEGORY_TO_ITEM_CLASSES[raw]) return CATEGORY_TO_ITEM_CLASSES[raw]
+  if (CJK_RE.test(raw)) {
+    const simplified = toSimplifiedChinese(raw, { from: 'tw', to: 'cn' }).trim()
+    if (CATEGORY_TO_ITEM_CLASSES[simplified]) return CATEGORY_TO_ITEM_CLASSES[simplified]
+  }
+  return null
+}
+
+function assertCraftableCategory(parsed) {
+  const raw = String(parsed?.category || '').trim()
+  if (!raw || raw.toLowerCase() === 'unknown') return
+  const simplified = CJK_RE.test(raw) ? toSimplifiedChinese(raw, { from: 'tw', to: 'cn' }).trim() : raw
+  if (/(?:药剂|Flasks?)$/i.test(simplified)) {
+    throw createCraftingValidationError('暂不支持在装备做装模拟器中导入药剂底材（仅支持装备、珠宝与星团珠宝）')
+  }
+  if (NON_CRAFTABLE_CATEGORIES.has(simplified)) {
+    throw createCraftingValidationError(`暂不支持在装备做装模拟器中导入「${raw}」类别物品（仅支持装备、珠宝与星团珠宝）`)
+  }
+}
 
 const ITEM_CLASS_EXPORT_NAMES = Object.freeze({
   BodyArmour: 'Body Armours',
@@ -222,11 +270,32 @@ function getBridgeIndex(dataset) {
   const basesByAlias = new Map()
   const basesBySourceId = new Map()
   const basesSortedByLength = []
+  const magicBaseEntries = []
+  const magicBaseSeen = new Set()
   const pushUnique = (map, key, base) => {
     if (!key) return
     let bucket = map.get(key)
     if (!bucket) { bucket = []; map.set(key, bucket) }
     if (!bucket.includes(base)) bucket.push(base)
+  }
+  const pushMagicEntry = (base, rawName) => {
+    const trimmed = String(rawName || '').trim()
+    if (!trimmed || trimmed.length < 2) return
+    const lower = trimmed.toLowerCase()
+    const isAscii = /^[a-z0-9\s'’-]+$/i.test(lower)
+    const matchKey = isAscii ? normalizeBaseAliasKey(lower) : lower
+    if (!matchKey || matchKey.length < 2) return
+    const dedupeKey = `${base.id}\u0000${matchKey}`
+    if (magicBaseSeen.has(dedupeKey)) return
+    magicBaseSeen.add(dedupeKey)
+    magicBaseEntries.push({
+      base,
+      name: trimmed,
+      lower,
+      matchKey,
+      length: matchKey.length,
+      isAscii
+    })
   }
 
   for (const base of dataset?.bases ?? []) {
@@ -237,15 +306,24 @@ function getBridgeIndex(dataset) {
       pushUnique(basesByLower, key, base)
       pushUnique(basesByAlias, normalizeBaseAliasKey(name), base)
       basesSortedByLength.push({ base, name, lower: key, length: name.length })
+      pushMagicEntry(base, name)
     }
     if (base.sourceId) {
       const enFromSource = sourceIdToEnglishName(base.sourceId)
       if (enFromSource) {
         pushUnique(basesByAlias, normalizeBaseAliasKey(enFromSource), base)
+        pushMagicEntry(base, enFromSource)
       }
     }
   }
+  for (const aliasEntry of getCrossServerBaseAliasEntries()) {
+    for (const sid of aliasEntry.sourceIds) {
+      const base = basesBySourceId.get(sid)
+      if (base) pushMagicEntry(base, aliasEntry.name)
+    }
+  }
   basesSortedByLength.sort((a, b) => b.length - a.length)
+  magicBaseEntries.sort((a, b) => b.length - a.length)
 
   const tierByTemplate = new Map()
   const tierByCompact = new Map()
@@ -306,6 +384,7 @@ function getBridgeIndex(dataset) {
     basesByAlias,
     basesBySourceId,
     basesSortedByLength,
+    magicBaseEntries,
     tierByTemplate,
     tierByCompact,
     craftedByTemplate,
@@ -772,11 +851,53 @@ function disambiguateBaseCandidates(candidates, features, targetLang) {
   return scored[0].base
 }
 
+function extractMagicAffixStrippedCandidates(text) {
+  const s = String(text || '').trim()
+  if (!s) return []
+  const out = new Set()
+  const withoutEnSuffix = s.replace(/\s+of\s+.+$/i, '').trim()
+  if (withoutEnSuffix && withoutEnSuffix !== s) out.add(withoutEnSuffix)
+
+  if (CJK_RE.test(s)) {
+    const withoutCnSuffix = s.replace(/\s+[^\s]+之$/u, '').trim()
+    if (withoutCnSuffix && withoutCnSuffix !== s) out.add(withoutCnSuffix)
+    const seeds = [s, ...(withoutCnSuffix && withoutCnSuffix !== s ? [withoutCnSuffix] : [])]
+    for (const seed of seeds) {
+      const withoutCnPrefix = seed.replace(/^[^\s]+[的之]\s+/u, '').trim()
+      if (withoutCnPrefix && withoutCnPrefix !== seed) out.add(withoutCnPrefix)
+    }
+  }
+  return [...out]
+}
+
+function hasCleanCjkMagicBoundaries(text, needle) {
+  let best = 0
+  for (let start = text.indexOf(needle); start >= 0; start = text.indexOf(needle, start + 1)) {
+    const end = start + needle.length
+    const prev = start > 0 ? text[start - 1] : ''
+    const next = end < text.length ? text[end] : ''
+    const leftOk = !prev || /\s|[的之]/u.test(prev)
+    const rightOk = !next || /\s/u.test(next)
+    const score = (leftOk ? 1 : 0) + (rightOk ? 1 : 0)
+    if (score > best) best = score
+    if (best === 2) break
+  }
+  return best
+}
+
 function resolveBaseItem(dataset, parsed, normalizedText = '') {
   const index = getBridgeIndex(dataset)
   const targetLang = dataset?.manifest?.locale || 'zh-CN'
-  const allowedClasses = CATEGORY_TO_ITEM_CLASSES[parsed.category] || null
+  const allowedClasses = resolveAllowedItemClasses(parsed.category)
   const features = normalizedText ? extractClipboardBaseFeatures(normalizedText, parsed) : null
+  const isMagic = mapRarity(parsed.rarity) === 'magic'
+  const hasDisambiguatingSignals = Boolean(
+    features && (
+      features.reqs.present
+      || features.weaponPhysical
+      || features.candidateImplicitLines.length > 0
+    )
+  )
 
   const pickPreferred = (candidates) => {
     if (!candidates?.length) return null
@@ -787,20 +908,62 @@ function resolveBaseItem(dataset, parsed, normalizedText = '') {
     return disambiguateBaseCandidates(pool, features, targetLang)
   }
 
-  const rawCandidates = [parsed.baseName, parsed.name]
-    .filter(Boolean)
-    .flatMap((text) => {
-      const trimmed = String(text).trim()
-      const simplified = CJK_RE.test(trimmed) ? toSimplifiedChinese(trimmed, { from: 'tw', to: 'cn' }).trim() : trimmed
-      const stripped = stripItemNameBasePrefixes(trimmed)
-      const strippedSimplified = CJK_RE.test(stripped) ? toSimplifiedChinese(stripped, { from: 'tw', to: 'cn' }).trim() : stripped
-      return [...new Set([trimmed, simplified, stripped, strippedSimplified].filter(Boolean))]
-    })
+  const rawInputs = [parsed.baseName, parsed.name].filter(Boolean).map((text) => String(text).trim()).filter(Boolean)
 
-  // 1. Exact lower-case match in current dataset
-  for (const candidate of rawCandidates) {
-    const exact = pickPreferred(index.basesByLower.get(candidate.toLowerCase()))
-    if (exact) return exact
+  const buildVariants = (text) => {
+    const trimmed = String(text || '').trim()
+    if (!trimmed) return []
+    const simplified = CJK_RE.test(trimmed) ? toSimplifiedChinese(trimmed, { from: 'tw', to: 'cn' }).trim() : trimmed
+    const stripped = stripItemNameBasePrefixes(trimmed)
+    const strippedSimplified = CJK_RE.test(stripped) ? toSimplifiedChinese(stripped, { from: 'tw', to: 'cn' }).trim() : stripped
+    const baseSet = [trimmed, simplified, stripped, strippedSimplified].filter(Boolean)
+    if (isMagic) {
+      const magicStripped = baseSet.flatMap((entry) => extractMagicAffixStrippedCandidates(entry))
+      for (const entry of magicStripped) {
+        baseSet.push(entry)
+        if (CJK_RE.test(entry)) {
+          baseSet.push(toSimplifiedChinese(entry, { from: 'tw', to: 'cn' }).trim())
+        }
+      }
+    }
+    return [...new Set(baseSet.filter(Boolean))]
+  }
+
+  const candidateGroups = rawInputs.map((rawOrigin) => ({
+    rawOrigin,
+    isTraditionalOrigin: CJK_RE.test(rawOrigin) && toSimplifiedChinese(rawOrigin, { from: 'tw', to: 'cn' }).trim() !== rawOrigin,
+    variants: buildVariants(rawOrigin)
+  }))
+  const rawCandidates = [...new Set(candidateGroups.flatMap((group) => group.variants))]
+  const mapSourceIdsToBases = (sourceIds) => sourceIds.map((id) => index.basesBySourceId.get(id)).filter(Boolean)
+  const mergeUniqueBases = (...lists) => {
+    const out = []
+    for (const list of lists) {
+      for (const base of list || []) {
+        if (base && !out.includes(base)) out.push(base)
+      }
+    }
+    return out
+  }
+
+  // 1. Exact lower-case match in current dataset (with TW/CN homonym disambiguation when traditional script or disambiguating features exist)
+  for (const group of candidateGroups) {
+    for (const candidate of group.variants) {
+      const exactList = index.basesByLower.get(candidate.toLowerCase())
+      if (!exactList?.length) continue
+      if (group.isTraditionalOrigin || hasDisambiguatingSignals) {
+        const originCrossIds = group.isTraditionalOrigin ? lookupAllCrossServerBaseSourceIds(group.rawOrigin) : []
+        const candidateCrossIds = lookupAllCrossServerBaseSourceIds(candidate)
+        const crossBases = mapSourceIdsToBases([...new Set([...originCrossIds, ...candidateCrossIds])])
+        const merged = group.isTraditionalOrigin
+          ? mergeUniqueBases(crossBases, exactList)
+          : mergeUniqueBases(exactList, crossBases)
+        const exact = pickPreferred(merged)
+        if (exact) return exact
+      }
+      const exact = pickPreferred(exactList)
+      if (exact) return exact
+    }
   }
 
   // 2. Normalized English / sourceId alias match (enables EN/PoB clipboard on CN dataset & apostrophe normalization)
@@ -809,41 +972,68 @@ function resolveBaseItem(dataset, parsed, normalizedText = '') {
     if (aliased) return aliased
   }
 
-  // 3. Cross-server CN base name -> sourceId lookup (enables CN clipboard directly on EN dataset even without localization dictionary)
+  // 3. Cross-server CN & TW base name -> sourceId lookup (enables CN/TW clipboard directly on EN/CN datasets even without localization dictionary)
   for (const candidate of rawCandidates) {
-    const sourceIds = lookupCrossServerBaseSourceIds(candidate)
+    const sourceIds = hasDisambiguatingSignals
+      ? lookupAllCrossServerBaseSourceIds(candidate)
+      : lookupCrossServerBaseSourceIds(candidate)
     if (!sourceIds.length) continue
-    const mapped = sourceIds.map((id) => index.basesBySourceId.get(id)).filter(Boolean)
+    const mapped = mapSourceIdsToBases(sourceIds)
     const preferred = pickPreferred(mapped)
     if (preferred) return preferred
   }
 
-  // 4. Fallback for magic items where name contains prefix/suffix around base name
+  // 4. Fallback for magic items where name contains prefix/suffix around base name across EN / CN / TW
   // Cross all searchStrings (including TW->CN simplified candidates) before choosing the globally longest base,
   // so 2-char generic bases like "戒指" in an earlier raw TW string never preempt a 4-char simplified base like "齿轮戒指".
+  if (!isMagic) return null
+
   const searchStrings = rawCandidates.map((text) => text.toLowerCase())
-  const matchedEntries = []
-  const seenBaseIds = new Set()
+  const matchedByBaseId = new Map()
   for (const text of searchStrings) {
     const isAscii = /^[a-z0-9\s'’-]+$/i.test(text)
-    for (const item of index.basesSortedByLength) {
+    const asciiNormalized = isAscii ? normalizeBaseAliasKey(text) : ''
+    for (const item of index.magicBaseEntries) {
       if (item.length < 2) continue
-      const matched = isAscii
-        ? new RegExp(`(?:^|\\s)${item.lower.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?:$|\\s)`).test(text)
-        : text.includes(item.lower)
-      if (matched && !seenBaseIds.has(item.base.id)) {
-        seenBaseIds.add(item.base.id)
-        matchedEntries.push(item)
+      let boundaryScore = 0
+      let matched = false
+      if (item.isAscii) {
+        if (!isAscii) continue
+        matched = new RegExp(`(?:^|\\s)${item.matchKey.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?:$|\\s)`).test(asciiNormalized)
+        boundaryScore = matched ? 2 : 0
+      } else {
+        if (isAscii) continue
+        if (!text.includes(item.matchKey)) continue
+        matched = true
+        boundaryScore = hasCleanCjkMagicBoundaries(text, item.matchKey)
+      }
+      if (!matched) continue
+      const prev = matchedByBaseId.get(item.base.id)
+      const rank = { base: item.base, length: item.length, boundaryScore, hasBoundary: boundaryScore > 0 ? 1 : 0 }
+      if (
+        !prev
+        || rank.hasBoundary > prev.hasBoundary
+        || (rank.hasBoundary === prev.hasBoundary && rank.length > prev.length)
+        || (rank.hasBoundary === prev.hasBoundary && rank.length === prev.length && rank.boundaryScore > prev.boundaryScore)
+      ) {
+        matchedByBaseId.set(item.base.id, rank)
       }
     }
   }
+  const matchedEntries = [...matchedByBaseId.values()]
   if (matchedEntries.length) {
     const classFiltered = allowedClasses
       ? matchedEntries.filter((entry) => allowedClasses.includes(entry.base.itemClass))
       : matchedEntries
     const scoped = classFiltered.length ? classFiltered : matchedEntries
-    const maxLen = Math.max(...scoped.map((entry) => entry.length))
-    const longestBases = scoped.filter((entry) => entry.length === maxLen).map((entry) => entry.base)
+    const bestHasBoundary = Math.max(...scoped.map((entry) => entry.hasBoundary))
+    const boundaryScoped = scoped.filter((entry) => entry.hasBoundary === bestHasBoundary)
+    const maxLen = Math.max(...boundaryScoped.map((entry) => entry.length))
+    const maxLenScoped = boundaryScoped.filter((entry) => entry.length === maxLen)
+    const bestBoundaryScore = Math.max(...maxLenScoped.map((entry) => entry.boundaryScore))
+    const longestBases = maxLenScoped
+      .filter((entry) => entry.boundaryScore === bestBoundaryScore)
+      .map((entry) => entry.base)
     const preferred = pickPreferred(longestBases)
     if (preferred) return preferred
   }
@@ -1663,20 +1853,22 @@ export function parseClipboardToManualSession(dataset, rawText, options = {}) {
   const { normalizedText, pobHints } = preprocessClipboardText(sourceText)
   const parsed = parseItemInfo(normalizedText)
   if (!parsed) {
-    throw new Error('无法解析剪贴板文本：请粘贴完整的流放之路装备 Ctrl+C 文本或 PoB 物品文本')
+    throw createCraftingValidationError('无法解析剪贴板文本：请粘贴完整的流放之路装备 Ctrl+C 文本或 PoB 物品文本')
   }
 
   const rarity = mapRarity(parsed.rarity)
   if (!rarity) {
-    throw new Error(`暂不支持导入「${parsed.rarity || '未知'}」稀有度物品，请粘贴普通、魔法或稀有装备`)
+    throw createCraftingValidationError(`暂不支持导入「${parsed.rarity || '未知'}」稀有度物品，请粘贴普通、魔法或稀有装备`)
   }
+
+  assertCraftableCategory(parsed)
 
   const base = resolveBaseItem(dataset, parsed, normalizedText)
   if (!base) {
-    throw new Error(`未在当前数据集中找到底材「${parsed.baseName || parsed.name || '未知'}」`)
+    throw createCraftingValidationError(`未在当前数据集中找到底材「${parsed.baseName || parsed.name || '未知'}」`)
   }
   if (/Flask$/i.test(base.itemClass || '') || base.category === '药剂') {
-    throw new Error('暂不支持在装备做装模拟器中导入药剂底材（仅支持装备、珠宝与星团珠宝）')
+    throw createCraftingValidationError('暂不支持在装备做装模拟器中导入药剂底材（仅支持装备、珠宝与星团珠宝）')
   }
 
   const warnings = []

@@ -4,6 +4,7 @@ import { gunzipSync } from 'node:zlib'
 import { load } from 'cheerio'
 import { normalizeCraftingDataset } from '../electron/modules/crafting/model.js'
 import { parsePoedbEldritchImplicits } from '../electron/modules/crafting/poedbParser.js'
+import { toSimplifiedChinese } from '../electron/modules/localization/opencc.js'
 
 function cleanEffectPattern(text = '') {
   return String(text)
@@ -198,6 +199,39 @@ async function main() {
     if (!sourceIdToCn.has(base.sourceId)) sourceIdToCn.set(base.sourceId, cnName)
   }
 
+  // 3b. Supplement TW official base aliases (both raw TW and OpenCC-simplified TW) where lexical differences prevent OpenCC from matching CN names
+  const twToSourceIds = new Map()
+  try {
+    const mlCatalog = JSON.parse(await readFile(new URL('../electron/assets/market-localization/catalog.json', import.meta.url), 'utf8'))
+    const cnLowerMap = new Map([...cnToSourceIds.entries()].map(([k, v]) => [k.toLowerCase(), { cn: k, sids: v }]))
+    const addTwAlias = (alias, sids) => {
+      if (!alias) return
+      let list = twToSourceIds.get(alias)
+      if (!list) {
+        list = []
+        twToSourceIds.set(alias, list)
+      }
+      for (const sid of sids) {
+        if (!list.includes(sid)) list.push(sid)
+      }
+    }
+    for (const rule of mlCatalog?.rules || []) {
+      if (rule?.section !== 'items' || rule?.field !== 'type') continue
+      const cnName = String(rule.cn || '').trim()
+      const twName = String(rule.tw || '').trim()
+      if (!cnName || !twName) continue
+      const hit = cnLowerMap.get(cnName.toLowerCase())
+      if (!hit) continue
+      const twSimp = toSimplifiedChinese(twName, { from: 'tw', to: 'cn' }).trim()
+      if (twSimp.toLowerCase() !== hit.cn.toLowerCase()) {
+        addTwAlias(twName, hit.sids)
+        if (twSimp !== twName) addTwAlias(twSimp, hit.sids)
+      }
+    }
+  } catch {
+    // market-localization catalog optional
+  }
+
   const payload = {
     schemaVersion: 1,
     patch,
@@ -208,6 +242,7 @@ async function main() {
     },
     bases: {
       cnToSourceIds: Object.fromEntries([...cnToSourceIds.entries()].sort((a, b) => a[0].localeCompare(b[0], 'zh-CN'))),
+      twToSourceIds: Object.fromEntries([...twToSourceIds.entries()].sort((a, b) => a[0].localeCompare(b[0], 'zh-TW'))),
       sourceIdToCn: Object.fromEntries([...sourceIdToCn.entries()].sort((a, b) => a[0].localeCompare(b[0], 'en')))
     },
     eldritch: eldritchPairs

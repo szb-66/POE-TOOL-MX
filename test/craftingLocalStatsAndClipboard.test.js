@@ -1522,4 +1522,138 @@ describe('ManualSessionManager 会话托管与按需目录', () => {
     assert.equal(twSapphire.session.base.name, '蓝玉戒指')
     assert.equal(twSapphire.session.state.rarity, 'magic')
   })
+
+  test('Item 814：跨服中英繁魔法装前后缀底材提取、239 个台服异名底材全量对齐、CN/TW 同名消歧与非装备/未知底材业务错误码', async () => {
+    const { CRAFTING_VALIDATION_ERROR_CODE } = await import('../electron/modules/crafting/manual/itemEditor.js')
+    const sourceIdOf = (ds, session) => ds.bases.find((b) => b.id === session.baseId)?.sourceId
+
+    // 1) 国际服英文数据集（无汉化词典兜底路径）直接导入中文魔法头盔「巫妖之冠 北极熊之」及带前缀/显示前缀变体
+    const cnMagicLichVariants = [
+      '巫妖之冠 北极熊之',
+      '精良的 闪耀的 巫妖之冠 北极熊之',
+      '闪耀的巫妖之冠 北极熊之'
+    ]
+    for (const magicLine of cnMagicLichVariants) {
+      const res = parseClipboardToManualSession(enDataset, [
+        '物品类别: 头部',
+        '稀 有 度: 魔法',
+        magicLine,
+        '--------',
+        '能量护盾: 158',
+        '--------',
+        '需求:',
+        '等级: 84',
+        '智慧: 224',
+        '--------',
+        '物品等级: 86',
+        '--------',
+        '+41% 冰霜抗性'
+      ].join('\n'), { seed: 8141 })
+      assert.equal(sourceIdOf(enDataset, res.session), 'Lichs_Circlet', `国际服应准确解析中文魔法装: ${magicLine}`)
+      assert.equal(res.session.state.rarity, 'magic')
+      assert.equal(res.session.state.suffixes.length, 1)
+      assert.equal(res.diagnostics.unmappedCount, 0)
+    }
+
+    // 2) 国服中文数据集直接导入英文魔法装（含撇号底材 Lich's Circlet）
+    const enMagicOnCn = parseClipboardToManualSession(cnDataset, [
+      'Item Class: Helmets',
+      'Rarity: Magic',
+      "Superior Lich's Circlet of the Polar Bear",
+      '--------',
+      'Energy Shield: 158',
+      '--------',
+      'Requirements:',
+      'Level: 84',
+      'Int: 224',
+      '--------',
+      'Item Level: 86',
+      '--------',
+      '+41% to Cold Resistance'
+    ].join('\n'), { seed: 8142 })
+    assert.equal(sourceIdOf(cnDataset, enMagicOnCn.session), 'Lichs_Circlet')
+    assert.equal(enMagicOnCn.session.state.rarity, 'magic')
+    assert.equal(enMagicOnCn.session.state.suffixes.length, 1)
+    assert.equal(enMagicOnCn.diagnostics.unmappedCount, 0)
+
+    // 3) 台服官繁异名底材（OpenCC 无法映射的词汇差异）在双服数据集中均支持稀有与魔法装导入
+    const twCases = [
+      { category: '戒指', rarity: '魔法', name: '精良的 鋼鑄戒指 北極熊之', expectedSourceId: 'Steel_Ring' },
+      { category: '護身符', rarity: '普通', name: '簡純護身符', expectedSourceId: 'Simplex_Amulet' },
+      { category: '胸甲', rarity: '普通', name: '亡者護甲', expectedSourceId: 'Necrotic_Armour' },
+      { category: '頭部', rarity: '普通', name: '鬧鬼戰盔', expectedSourceId: 'Haunted_Bascinet' }
+    ]
+    for (const tc of twCases) {
+      const text = [
+        `物品種類: ${tc.category}`,
+        `稀有度: ${tc.rarity}`,
+        tc.name,
+        '--------',
+        '物品等級: 85'
+      ].join('\n')
+      const onIntl = parseClipboardToManualSession(enDataset, text, { seed: 8143 })
+      const onCn = parseClipboardToManualSession(cnDataset, text, { seed: 8143 })
+      assert.equal(sourceIdOf(enDataset, onIntl.session), tc.expectedSourceId, `国际服应识别台服底材 ${tc.name}`)
+      assert.equal(sourceIdOf(cnDataset, onCn.session), tc.expectedSourceId, `国服应识别台服底材 ${tc.name}`)
+    }
+
+    // 4) CN/TW 跨服同形异义底材精准消歧：TW 術士長靴 (Warlock Boots, lv84/Int177) vs CN 术士长靴 (Sorcerer Boots, lv67/Int123)
+    const twWarlockBoots = [
+      '物品種類: 鞋子',
+      '稀有度: 稀有',
+      '測試 戰靴',
+      '術士長靴',
+      '--------',
+      '能量護盾: 90',
+      '--------',
+      '需求:',
+      '等級: 84',
+      '智慧: 177',
+      '--------',
+      '物品等級: 86'
+    ].join('\n')
+    assert.equal(sourceIdOf(enDataset, parseClipboardToManualSession(enDataset, twWarlockBoots).session), 'Warlock_Boots')
+    assert.equal(sourceIdOf(cnDataset, parseClipboardToManualSession(cnDataset, twWarlockBoots).session), 'Warlock_Boots')
+
+    const cnSorcererBoots = [
+      '物品类别: 鞋子',
+      '稀有度: 稀有',
+      '测试 战靴',
+      '术士长靴',
+      '--------',
+      '能量护盾: 55',
+      '--------',
+      '需求:',
+      '等级: 67',
+      '智慧: 123',
+      '--------',
+      '物品等级: 86'
+    ].join('\n')
+    assert.equal(sourceIdOf(cnDataset, parseClipboardToManualSession(cnDataset, cnSorcererBoots).session), 'Sorcerer_Boots')
+    assert.equal(sourceIdOf(enDataset, parseClipboardToManualSession(enDataset, cnSorcererBoots).session), 'Sorcerer_Boots')
+
+    // 无需求行的国服简约「术士长靴」仍归属国服本义 Sorcerer_Boots
+    const cnMinimalSorcererBoots = ['物品类别: 鞋子', '稀有度: 普通', '术士长靴', '--------', '能量护盾: 55', '--------', '物品等级: 86'].join('\n')
+    assert.equal(sourceIdOf(cnDataset, parseClipboardToManualSession(cnDataset, cnMinimalSorcererBoots).session), 'Sorcerer_Boots')
+
+    // 5) 非魔法未知底材不得误命中短底材子串（如「未知皮帽」不得误判为「皮帽」），且抛出 CRAFTING_VALIDATION_ERROR
+    assert.throws(
+      () => parseClipboardToManualSession(enDataset, ['物品类别: 头部', '稀有度: 稀有', '测试盔', '未知皮帽', '--------', '物品等级: 84'].join('\n')),
+      (err) => err?.code === CRAFTING_VALIDATION_ERROR_CODE && /未在当前数据集中找到底材/.test(err?.message)
+    )
+
+    // 6) 非可做装物品类别（传奇 / 地图 / 药剂 / 非法剪贴板）全部返回 CRAFTING_VALIDATION_ERROR 清晰业务错误
+    assert.throws(
+      () => parseClipboardToManualSession(cnDataset, ['物品类别: 异界地图', '稀有度: 稀有', '污染之地', '海滩地图', '--------', '物品等级: 83'].join('\n')),
+      (err) => err?.code === CRAFTING_VALIDATION_ERROR_CODE && /不支持.*异界地图/.test(err?.message)
+    )
+    assert.throws(
+      () => parseClipboardToManualSession(cnDataset, ['物品类别: 生命药剂', '稀有度: 魔法', '永恒生命药剂', '--------', '物品等级: 84'].join('\n')),
+      (err) => err?.code === CRAFTING_VALIDATION_ERROR_CODE && /不支持.*药剂/.test(err?.message)
+    )
+    assert.throws(
+      () => parseClipboardToManualSession(enDataset, ['Item Class: Helmets', 'Rarity: Unique', 'Crown of Eyes', 'Hubris Circlet', '--------', 'Item Level: 84'].join('\n')),
+      (err) => err?.code === CRAFTING_VALIDATION_ERROR_CODE && /暂不支持导入.*稀有度/.test(err?.message)
+    )
+  })
 })

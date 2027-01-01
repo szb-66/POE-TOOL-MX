@@ -243,15 +243,46 @@ export function loadCraftingCrossServerMap() {
   }
 
   const baseCnToSourceIds = new Map()
+  const baseTwToSourceIds = new Map()
   const baseSourceIdToCn = new Map()
   for (const [cnName, sourceIds] of Object.entries(raw.bases?.cnToSourceIds || {})) {
     const key = String(cnName || '').trim().toLowerCase()
     if (!key || !Array.isArray(sourceIds) || !sourceIds.length) continue
     baseCnToSourceIds.set(key, [...sourceIds])
   }
+  for (const [twName, sourceIds] of Object.entries(raw.bases?.twToSourceIds || {})) {
+    const key = String(twName || '').trim().toLowerCase()
+    if (!key || !Array.isArray(sourceIds) || !sourceIds.length) continue
+    baseTwToSourceIds.set(key, [...sourceIds])
+  }
   for (const [sourceId, cnName] of Object.entries(raw.bases?.sourceIdToCn || {})) {
     if (sourceId && cnName) baseSourceIdToCn.set(sourceId, cnName)
   }
+
+  const baseAliasEntries = []
+  const aliasEntryByLower = new Map()
+  const pushAliasEntry = (rawName, sourceIds) => {
+    const name = String(rawName || '').trim()
+    if (!name || !Array.isArray(sourceIds) || !sourceIds.length) return
+    const lower = name.toLowerCase()
+    const existing = aliasEntryByLower.get(lower)
+    if (existing) {
+      for (const sid of sourceIds) {
+        if (!existing.sourceIds.includes(sid)) existing.sourceIds.push(sid)
+      }
+      return
+    }
+    const entry = { name, lower, length: name.length, sourceIds: [...sourceIds] }
+    aliasEntryByLower.set(lower, entry)
+    baseAliasEntries.push(entry)
+  }
+  for (const [cnName, sourceIds] of Object.entries(raw.bases?.cnToSourceIds || {})) {
+    pushAliasEntry(cnName, sourceIds)
+  }
+  for (const [twName, sourceIds] of Object.entries(raw.bases?.twToSourceIds || {})) {
+    pushAliasEntry(twName, sourceIds)
+  }
+  baseAliasEntries.sort((a, b) => b.length - a.length)
 
   const eldritchByCanonicalKey = new Map()
   const eldritchByCnFamilyId = new Map()
@@ -277,7 +308,9 @@ export function loadCraftingCrossServerMap() {
     cnToEnCompact,
     enToCnCompact,
     baseCnToSourceIds,
+    baseTwToSourceIds,
     baseSourceIdToCn,
+    baseAliasEntries,
     eldritchByCanonicalKey,
     eldritchByCnFamilyId,
     eldritchByEnFamilyId,
@@ -291,16 +324,62 @@ export function lookupCrossServerBaseSourceIds(name) {
   const raw = String(name || '').trim()
   if (!raw) return []
   const map = loadCraftingCrossServerMap()
-  const direct = map.baseCnToSourceIds.get(raw.toLowerCase())
+  const lower = raw.toLowerCase()
+  const simplified = CJK_RE.test(raw)
+    ? toSimplifiedChinese(raw, { from: 'tw', to: 'cn' }).trim().toLowerCase()
+    : lower
+  const isTraditional = simplified !== lower
+
+  if (isTraditional) {
+    const twDirect = map.baseTwToSourceIds.get(lower)
+    if (twDirect?.length) return twDirect
+  }
+  const direct = map.baseCnToSourceIds.get(lower)
   if (direct?.length) return direct
-  if (CJK_RE.test(raw)) {
-    const simplified = toSimplifiedChinese(raw, { from: 'tw', to: 'cn' }).trim().toLowerCase()
-    if (simplified && simplified !== raw.toLowerCase()) {
-      const hit = map.baseCnToSourceIds.get(simplified)
-      if (hit?.length) return hit
+  if (isTraditional) {
+    const simpCn = map.baseCnToSourceIds.get(simplified)
+    if (simpCn?.length) return simpCn
+    const simpTw = map.baseTwToSourceIds.get(simplified)
+    if (simpTw?.length) return simpTw
+  }
+  const twFallback = map.baseTwToSourceIds.get(lower)
+  if (twFallback?.length) return twFallback
+  return []
+}
+
+export function lookupAllCrossServerBaseSourceIds(name) {
+  const raw = String(name || '').trim()
+  if (!raw) return []
+  const map = loadCraftingCrossServerMap()
+  const lower = raw.toLowerCase()
+  const simplified = CJK_RE.test(raw)
+    ? toSimplifiedChinese(raw, { from: 'tw', to: 'cn' }).trim().toLowerCase()
+    : lower
+  const isTraditional = simplified !== lower
+  const seen = new Set()
+  const out = []
+  const add = (list) => {
+    for (const id of list || []) {
+      if (!seen.has(id)) {
+        seen.add(id)
+        out.push(id)
+      }
     }
   }
-  return []
+  if (isTraditional) {
+    add(map.baseTwToSourceIds.get(lower))
+    add(map.baseCnToSourceIds.get(simplified))
+    add(map.baseTwToSourceIds.get(simplified))
+    add(map.baseCnToSourceIds.get(lower))
+  } else {
+    add(map.baseCnToSourceIds.get(lower))
+    add(map.baseTwToSourceIds.get(lower))
+  }
+  return out
+}
+
+export function getCrossServerBaseAliasEntries() {
+  return loadCraftingCrossServerMap().baseAliasEntries
 }
 
 export function lookupCrossServerBaseCnName(sourceId) {

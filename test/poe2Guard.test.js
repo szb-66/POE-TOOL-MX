@@ -430,3 +430,146 @@ test('PoE 2 拦截错误在前端诊断与查价浮层中的归类正确且不�
   const overlay = readFileSync(new URL('../src/domains/priceCheck/PriceCheckOverlayView.vue', import.meta.url), 'utf8')
   assert.match(overlay, /NON_REPORTABLE_ERROR_CODES[\s\S]*UNSUPPORTED_POE2_ITEM/)
 })
+
+test('Item 814：PoE 2 常规头盔/防具（先祖冠冕/冠冕/劫掠者之帽 北极熊之、单行需求、符文插槽 S、符文结界、符文/亵渎词缀与专属类别）全部精准拦截，PoE 1 零误伤', () => {
+  const poe2Samples = [
+    // 1) PoE 2 中文先祖冠冕（单行需求）
+    [
+      '物品类别: 头盔',
+      '稀有度: 稀有',
+      '风暴之冠',
+      '先祖冠冕',
+      '--------',
+      '能量护盾: 109',
+      '--------',
+      '需求: 等级 80, 115 智慧',
+      '--------',
+      '物品等级: 82',
+      '--------',
+      '+85 最大生命'
+    ].join('\n'),
+    // 2) PoE 2 中文魔法劫掠者之帽 北极熊之（单行需求 + 符文插槽 S）
+    [
+      '物品类别: 头盔',
+      '稀有度: 魔法',
+      '劫掠者之帽 北极熊之',
+      '--------',
+      '闪避值: 340',
+      '--------',
+      '需求: 等级 80, 115 敏捷',
+      '--------',
+      '插槽: S',
+      '--------',
+      '物品等级: 82',
+      '--------',
+      '+38% 冰霜抗性'
+    ].join('\n'),
+    // 3) PoE 2 冠冕 + 符文词缀尾标
+    [
+      '物品类别: 头盔',
+      '稀有度: 稀有',
+      '星辉头冠',
+      '冠冕',
+      '--------',
+      '物品等级: 55',
+      '--------',
+      '+12% 火焰抗性 (符文)'
+    ].join('\n'),
+    // 4) PoE 2 符文锻造头盔（符文结界）
+    [
+      '物品类别: 头盔',
+      '稀有度: 普通',
+      '符文先祖冠冕',
+      '--------',
+      '能量护盾: 47',
+      '符文结界: 240',
+      '--------',
+      '物品等级: 82'
+    ].join('\n'),
+    // 5) PoE 2 英文头盔（单行 Requires + Sockets: S S + (desecrated)）
+    [
+      'Item Class: Helmets',
+      'Rarity: Rare',
+      'Gale Peak',
+      'Ancestral Tiara',
+      '--------',
+      'Energy Shield: 109',
+      '--------',
+      'Requires: Level 80, 115 Int',
+      '--------',
+      'Sockets: S S',
+      '--------',
+      'Item Level: 82',
+      '--------',
+      '+35 to Strength (desecrated)'
+    ].join('\n'),
+    // 6) PoE 2 新增专属类别（轻盾 / 长矛 / 连枷 / 先驱碑牌）
+    ['Item Class: Bucklers', 'Rarity: Rare', 'Test', 'Wooden Buckler', '--------', 'Item Level: 50'].join('\n'),
+    ['物品类别: 轻盾', '稀有度: 稀有', '测试', '木轻盾', '--------', '物品等级: 50'].join('\n'),
+    ['Item Class: Spears', 'Rarity: Normal', 'Hunting Spear', '--------', 'Item Level: 30'].join('\n'),
+    ['物品类别: 先驱碑牌', '稀有度: 魔法', '裂隙先驱碑牌', '--------', '物品等级: 78'].join('\n')
+  ]
+
+  for (const sample of poe2Samples) {
+    assert.equal(detectPoe2ItemText(sample)?.matched, true, `应识别为 PoE 2 物品:\n${sample}`)
+    assert.throws(
+      () => parseClipboardToManualSession({}, sample),
+      (err) => err?.code === UNSUPPORTED_POE2_ITEM_CODE && err?.message === UNSUPPORTED_POE2_ITEM_MESSAGE
+    )
+  }
+
+  // PoE 1 合法样本零误伤：轻盾底材（物品类别为盾牌）、巫妖之冠、劫盗契约 Requires Demolition、仪式浸血法器
+  const poe1SafeSamples = [
+    [
+      '物品类别: 盾牌',
+      '稀有度: 稀有',
+      '守护者',
+      '帝国轻盾',
+      '--------',
+      '需求:',
+      '等级: 65',
+      '敏捷: 159',
+      '--------',
+      '插槽: G-G-G',
+      '--------',
+      '物品等级: 84'
+    ].join('\n'),
+    [
+      '物品类别: 头部',
+      '稀有度: 魔法',
+      '巫妖之冠 北极熊之',
+      '--------',
+      '能量护盾: 158',
+      '--------',
+      '需求:',
+      '等级: 84',
+      '智慧: 224',
+      '--------',
+      '插槽: B-B-B-B',
+      '--------',
+      '物品等级: 86',
+      '--------',
+      '+41% 冰霜抗性'
+    ].join('\n'),
+    [
+      'Item Class: Contracts',
+      'Rarity: Rare',
+      'Contract: Bunker',
+      '--------',
+      'Requires Demolition (Level 3)',
+      '--------',
+      'Item Level: 83'
+    ].join('\n'),
+    [
+      'Item Class: Stackable Currency',
+      'Rarity: Currency',
+      'Blood-filled Vessel',
+      '--------',
+      'Stack Size: 1/10'
+    ].join('\n')
+  ]
+
+  for (const sample of poe1SafeSamples) {
+    assert.equal(detectPoe2ItemText(sample), null, `绝不得误判 PoE 1 样本:\n${sample}`)
+  }
+})

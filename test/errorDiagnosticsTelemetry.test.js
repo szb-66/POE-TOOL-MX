@@ -3241,3 +3241,159 @@ test('Item 812：update-check 接入真实 ApplicationUpdateService 与 installI
 
   service.dispose()
 })
+
+test('Item 814：国际服 crafting-import-clipboard-session 与 crafting-parse-optimizer-target 主链路对 PoE 2 头盔/非装备/未知底材返回结构化错误码且 0 遥测上报，PoE 1 魔法装与台服底材成功导入，真实内部异常仍报 IPC_EXCEPTION', async (t) => {
+  const { registerCraftingHandlers } = await import('../electron/modules/ipc/crafting.js')
+  const { CraftingService } = await import('../electron/modules/crafting/service.js')
+  const { getServer } = await import('../shared/serverMode.js')
+  const { UNSUPPORTED_POE2_ITEM_CODE } = await import('../shared/poe2ItemDetection.js')
+  const { CRAFTING_VALIDATION_ERROR_CODE } = await import('../electron/modules/crafting/manual/itemEditor.js')
+
+  const tempRoot = await makeTempDir('poe-item814-craft-ipc-')
+  t.after(() => fsp.rm(tempRoot, { recursive: true, force: true }))
+
+  const service = new CraftingService({
+    storageRoot: tempRoot,
+    server: getServer('international'),
+    protocol: { handle() {} },
+    net: {}
+  })
+  t.after(() => service.cleanup?.())
+  await service.initialize()
+
+  const captured = []
+  const fakeReporter = {
+    async recordRuntimeError(payload) {
+      captured.push(payload)
+      return { queued: true }
+    }
+  }
+  const handlers = new Map()
+  const fakeIpcMain = {
+    handle(channel, fn) {
+      handlers.set(channel, fn)
+    }
+  }
+  installIpcErrorDiagnostics(fakeIpcMain, () => fakeReporter)
+
+  let injectInternalCrash = null
+  const wrappedService = new Proxy(service, {
+    get(target, prop, receiver) {
+      if ((prop === 'importClipboardSession' || prop === 'parseOptimizerTarget') && injectInternalCrash) {
+        return (..._args) => {
+          const err = injectInternalCrash
+          injectInternalCrash = null
+          throw err
+        }
+      }
+      const val = Reflect.get(target, prop, receiver)
+      return typeof val === 'function' ? val.bind(target) : val
+    }
+  })
+  registerCraftingHandlers(wrappedService, { ipcMain: fakeIpcMain })
+
+  const importHandler = handlers.get('crafting-import-clipboard-session')
+  const parseTargetHandler = handlers.get('crafting-parse-optimizer-target')
+
+  // 1) 3 条真实线上同类 PoE 2 样本：先祖冠冕 / 冠冕 / 劫掠者之帽 北极熊之 -> 精准识别 UNSUPPORTED_POE2_ITEM 或业务校验码，0 遥测上报
+  const poe2AncestralTiara = [
+    '物品类别: 头盔',
+    '稀有度: 稀有',
+    '风暴之冠',
+    '先祖冠冕',
+    '--------',
+    '能量护盾: 109',
+    '--------',
+    '需求: 等级 80, 115 智慧',
+    '--------',
+    '物品等级: 82'
+  ].join('\n')
+  await assert.rejects(
+    () => importHandler({}, poe2AncestralTiara),
+    (err) => err?.code === UNSUPPORTED_POE2_ITEM_CODE
+  )
+
+  const poe2FreebooterMagic = [
+    '物品类别: 头盔',
+    '稀有度: 魔法',
+    '劫掠者之帽 北极熊之',
+    '--------',
+    '闪避值: 340',
+    '--------',
+    '需求: 等级 80, 115 敏捷',
+    '--------',
+    '插槽: S',
+    '--------',
+    '物品等级: 82',
+    '--------',
+    '+38% 冰霜抗性'
+  ].join('\n')
+  await assert.rejects(
+    () => importHandler({}, poe2FreebooterMagic),
+    (err) => err?.code === UNSUPPORTED_POE2_ITEM_CODE
+  )
+
+  const poe2TiaraBare = [
+    '物品类别: 头盔',
+    '稀有度: 普通',
+    '冠冕',
+    '--------',
+    '物品等级: 45'
+  ].join('\n')
+  await assert.rejects(
+    () => parseTargetHandler({}, poe2TiaraBare),
+    (err) => err?.code === CRAFTING_VALIDATION_ERROR_CODE && /未在当前数据集中找到底材「冠冕」/.test(err?.message)
+  )
+
+  // 非装备（传奇/地图）同样归类 CRAFTING_VALIDATION_ERROR，0 遥测上报
+  await assert.rejects(
+    () => importHandler({}, ['物品类别: 异界地图', '稀有度: 稀有', '污染之地', '海滩地图', '--------', '物品等级: 83'].join('\n')),
+    (err) => err?.code === CRAFTING_VALIDATION_ERROR_CODE
+  )
+  assert.equal(captured.length, 0, 'PoE 2 头盔与业务输入校验绝不得上报 IPC_EXCEPTION')
+
+  // 2) 真实 PoE 1 国际服中文魔法头盔「巫妖之冠 北极熊之」与台服异名底材「簡純護身符」主链路均 100% 导入成功
+  const poe1MagicLich = [
+    '物品类别: 头部',
+    '稀 有 度: 魔法',
+    '巫妖之冠 北极熊之',
+    '--------',
+    '能量护盾: 158',
+    '--------',
+    '需求:',
+    '等级: 84',
+    '智慧: 224',
+    '--------',
+    '物品等级: 86',
+    '--------',
+    '+41% 冰霜抗性'
+  ].join('\n')
+  const importedMagic = await importHandler({}, poe1MagicLich, { seed: 8149 })
+  assert.equal(importedMagic.base.name, "Lich's Circlet")
+  assert.equal(importedMagic.state.rarity, 'magic')
+  assert.equal(importedMagic.state.suffixes.length, 1)
+
+  const parsedTarget = await parseTargetHandler({}, [
+    '物品種類: 護身符',
+    '稀有度: 稀有',
+    '星辰墜飾',
+    '簡純護身符',
+    '--------',
+    '物品等級: 85',
+    '--------',
+    '+75 最大生命'
+  ].join('\n'))
+  assert.equal(parsedTarget.baseName, 'Simplex Amulet')
+  assert.equal(captured.length, 0)
+
+  // 3) 反向守卫：真实内部异常仍须上报 IPC_EXCEPTION
+  injectInternalCrash = new TypeError("Cannot read properties of null (reading 'bases')")
+  await assert.rejects(
+    () => importHandler({}, poe1MagicLich),
+    /Cannot read properties of null/
+  )
+  assert.equal(captured.length, 1)
+  assert.equal(captured[0].moduleKey, 'item_craft')
+  assert.equal(captured[0].errorCode, 'IPC_EXCEPTION')
+  assert.equal(captured[0].stage, 'ipc:crafting-import-clipboard-session')
+})

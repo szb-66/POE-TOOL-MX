@@ -4982,6 +4982,1286 @@
         "Sinner_Tricorne"
       ]
     },
+    "twToSourceIds": {
+      "乙太之风手套": [
+        "Aetherwind_Gloves"
+      ],
+      "乙太之風手套": [
+        "Aetherwind_Gloves"
+      ],
+      "万能长杆": [
+        "Eventuality_Rod"
+      ],
+      "亡命之戒": [
+        "Fugitive_Ring"
+      ],
+      "亡者护甲": [
+        "Necrotic_Armour"
+      ],
+      "亡者護甲": [
+        "Necrotic_Armour"
+      ],
+      "夕暮护身符": [
+        "Unset_Amulet"
+      ],
+      "夕暮護身符": [
+        "Unset_Amulet"
+      ],
+      "大地戒指": [
+        "Geodesic_Ring"
+      ],
+      "小丑面具": [
+        "Jester_Mask"
+      ],
+      "山猫魔符": [
+        "Lynx_Talisman"
+      ],
+      "山貓魔符": [
+        "Lynx_Talisman"
+      ],
+      "飞龙鳞长靴": [
+        "Wyvernscale_Boots"
+      ],
+      "飞龙鳞护手": [
+        "Wyvernscale_Gauntlets"
+      ],
+      "专注护身符": [
+        "Focused_Amulet"
+      ],
+      "乌木权杖": [
+        "Darkwood_Sceptre"
+      ],
+      "云语短靴": [
+        "Cloudwhisper_Boots"
+      ],
+      "元帅铠甲": [
+        "Marshalls_Brigandine"
+      ],
+      "元帥鎧甲": [
+        "Marshalls_Brigandine"
+      ],
+      "孔洞戒指": [
+        "Manifold_Ring"
+      ],
+      "幻梦之寻便鞋": [
+        "Dreamquest_Slippers"
+      ],
+      "幻夢之尋便鞋": [
+        "Dreamquest_Slippers"
+      ],
+      "无形之戒": [
+        "Formless_Ring"
+      ],
+      "日耀之弓": [
+        "Solarine_Bow"
+      ],
+      "月光之冠": [
+        "Moonlit_Circlet"
+      ],
+      "水晶权杖": [
+        "Crystal_Sceptre"
+      ],
+      "水晶權杖": [
+        "Crystal_Sceptre"
+      ],
+      "风帐短靴": [
+        "Windbreak_Boots"
+      ],
+      "风暴者短靴": [
+        "Stormrider_Boots"
+      ],
+      "丝绒长靴": [
+        "Velour_Boots"
+      ],
+      "乐观之衣": [
+        "Sanguine_Raiment"
+      ],
+      "半影戒指": [
+        "Penumbra_Ring"
+      ],
+      "卡鲁权杖": [
+        "Karui_Sceptre"
+      ],
+      "卡魯權杖": [
+        "Karui_Sceptre"
+      ],
+      "召唤法杖": [
+        "Convening_Wand",
+        "Convoking_Wand"
+      ],
+      "召喚法杖": [
+        "Convening_Wand",
+        "Convoking_Wand"
+      ],
+      "圣骑士之冠": [
+        "Paladin_Crown"
+      ],
+      "圣骑士长甲": [
+        "Paladins_Hauberk"
+      ],
+      "巨人杀手头盔": [
+        "Giantslayer_Helmet"
+      ],
+      "巨人殺手頭盔": [
+        "Giantslayer_Helmet"
+      ],
+      "巨口魔符": [
+        "Great_Maw_Talisman"
+      ],
+      "巨型星团珠宝": [
+        "Large_Cluster_Jewel"
+      ],
+      "巨型星團珠寶": [
+        "Large_Cluster_Jewel"
+      ],
+      "巨腭魔符": [
+        "Mandible_Talisman"
+      ],
+      "巨顎魔符": [
+        "Mandible_Talisman"
+      ],
+      "术士手套": [
+        "Warlock_Gloves"
+      ],
+      "术士长靴": [
+        "Warlock_Boots"
+      ],
+      "术者手套": [
+        "Sorcerer_Gloves"
+      ],
+      "汇能法杖": [
+        "Congregator_Wand"
+      ],
+      "瓦尔权杖": [
+        "Vaal_Sceptre"
+      ],
+      "瓦爾權杖": [
+        "Vaal_Sceptre"
+      ],
+      "白金权杖": [
+        "Platinum_Sceptre"
+      ],
+      "白金權杖": [
+        "Platinum_Sceptre"
+      ],
+      "石英权杖": [
+        "Quartz_Sceptre"
+      ],
+      "石英權杖": [
+        "Quartz_Sceptre"
+      ],
+      "龙蜥鳞长靴": [
+        "Chimerascale_Boots"
+      ],
+      "龙蜥鳞护手": [
+        "Chimerascale_Gauntlets"
+      ],
+      "先行者护手": [
+        "Precursor_Gauntlets"
+      ],
+      "先行者胫甲": [
+        "Precursor_Greaves"
+      ],
+      "先行者脛甲": [
+        "Precursor_Greaves"
+      ],
+      "先行者護手": [
+        "Precursor_Gauntlets"
+      ],
+      "全套龙鳞甲": [
+        "Full_Wyvernscale"
+      ],
+      "全套龍鱗甲": [
+        "Full_Wyvernscale"
+      ],
+      "冰霜犬魔符": [
+        "Frost_Hellion_Talisman"
+      ],
+      "冲击力扩散锤": [
+        "Impact_Force_Propagator"
+      ],
+      "刑求束衣": [
+        "Torturer_Garb"
+      ],
+      "刑求面具": [
+        "Torturers_Mask"
+      ],
+      "动能魔杖": [
+        "Kinetic_Wand"
+      ],
+      "华丽箭袋": [
+        "Ornate_Quiver"
+      ],
+      "安定权杖": [
+        "Stabilising_Sceptre"
+      ],
+      "安定權杖": [
+        "Stabilising_Sceptre"
+      ],
+      "庄严皮盔": [
+        "Majestic_Pelt"
+      ],
+      "有机之戒": [
+        "Organic_Ring"
+      ],
+      "有機之戒": [
+        "Organic_Ring"
+      ],
+      "朱红戒指": [
+        "Vermillion_Ring"
+      ],
+      "朱紅戒指": [
+        "Vermillion_Ring"
+      ],
+      "朽木权杖": [
+        "Driftwood_Sceptre"
+      ],
+      "朽木權杖": [
+        "Driftwood_Sceptre"
+      ],
+      "杀戮之眼珠宝": [
+        "Murderous_Eye_Jewel"
+      ],
+      "杀戮巨剑": [
+        "Butcher_Sword"
+      ],
+      "羽翼箭袋": [
+        "Feathered_Arrow_Quiver"
+      ],
+      "至高皮甲": [
+        "Supreme_Leather"
+      ],
+      "艾兹麦短匕": [
+        "Ezomyte_Dagger"
+      ],
+      "艾茲麥短匕": [
+        "Ezomyte_Dagger"
+      ],
+      "血色权杖": [
+        "Blood_Sceptre"
+      ],
+      "血色權杖": [
+        "Blood_Sceptre"
+      ],
+      "血蛇魔符": [
+        "Blood_Viper_Talisman"
+      ],
+      "观察者魔符": [
+        "Watcher_Talisman"
+      ],
+      "设陷者手套": [
+        "Trapsetter_Gloves"
+      ],
+      "低温之戒": [
+        "Cryonic_Ring"
+      ],
+      "低溫之戒": [
+        "Cryonic_Ring"
+      ],
+      "冷调轻盾": [
+        "Cold-attuned_Buckler"
+      ],
+      "冷铁权杖": [
+        "Iron_Sceptre"
+      ],
+      "冷調輕盾": [
+        "Cold-attuned_Buckler"
+      ],
+      "冷鐵權杖": [
+        "Iron_Sceptre"
+      ],
+      "妖羽皮手套": [
+        "Harpyskin_Gloves"
+      ],
+      "妖羽皮短靴": [
+        "Harpyskin_Boots"
+      ],
+      "妖邪短匕": [
+        "Imp_Dagger"
+      ],
+      "妖怪邪冠": [
+        "Imp_Crown"
+      ],
+      "妖魔短匕": [
+        "Fiend_Dagger"
+      ],
+      "宏伟环甲": [
+        "Grand_Ringmail"
+      ],
+      "宏偉環甲": [
+        "Grand_Ringmail"
+      ],
+      "庇护手套": [
+        "Preserving_Gauntlets"
+      ],
+      "庇護手套": [
+        "Preserving_Gauntlets"
+      ],
+      "极惧之眼珠宝": [
+        "Ghastly_Eye_Jewel"
+      ],
+      "沉顿箭袋": [
+        "Heavy_Arrow_Quiver"
+      ],
+      "沉頓箭袋": [
+        "Heavy_Arrow_Quiver"
+      ],
+      "灵石权杖": [
+        "Opal_Sceptre"
+      ],
+      "灵吸魔盾": [
+        "Subsuming_Spirit_Shield"
+      ],
+      "灵药手套": [
+        "Apothecarys_Gloves"
+      ],
+      "灵鹿权杖": [
+        "Stag_Sceptre"
+      ],
+      "灵猴魔符": [
+        "Ape_Talisman"
+      ],
+      "犹疑权杖": [
+        "Oscillating_Sceptre"
+      ],
+      "禿鷹魔符": [
+        "Vulture_Talisman"
+      ],
+      "秃鹰魔符": [
+        "Vulture_Talisman"
+      ],
+      "赤色权杖": [
+        "Ochre_Sceptre"
+      ],
+      "赤色權杖": [
+        "Ochre_Sceptre"
+      ],
+      "邪恶獠牙": [
+        "Malign_Fangs"
+      ],
+      "邪恶箭袋": [
+        "Vile_Arrow_Quiver"
+      ],
+      "邪惡獠牙": [
+        "Malign_Fangs"
+      ],
+      "邪惡箭袋": [
+        "Vile_Arrow_Quiver"
+      ],
+      "驳斥之斧": [
+        "Disapprobation_Axe"
+      ],
+      "刺杀者之装": [
+        "Assassins_Garb"
+      ],
+      "刺杀者之靴": [
+        "Assassins_Boots"
+      ],
+      "刺杀者护手": [
+        "Assassins_Mitts"
+      ],
+      "刺殺者之裝": [
+        "Assassins_Garb"
+      ],
+      "刺殺者之靴": [
+        "Assassins_Boots"
+      ],
+      "刺殺者護手": [
+        "Assassins_Mitts"
+      ],
+      "呼唤法杖": [
+        "Calling_Wand"
+      ],
+      "呼喚法杖": [
+        "Calling_Wand"
+      ],
+      "夜织之袍": [
+        "Nightweave_Robe"
+      ],
+      "夜織之袍": [
+        "Nightweave_Robe"
+      ],
+      "始祖箭袋": [
+        "Primal_Arrow_Quiver"
+      ],
+      "庞然魔符": [
+        "Gargantuan_Talisman"
+      ],
+      "征服者的头盔": [
+        "Conquerors_Helmet"
+      ],
+      "征服者的頭盔": [
+        "Conquerors_Helmet"
+      ],
+      "征战头盔": [
+        "Conquest_Helmet"
+      ],
+      "征战薄甲": [
+        "Conquest_Lamellar"
+      ],
+      "征戰頭盔": [
+        "Conquest_Helmet"
+      ],
+      "征戰薄甲": [
+        "Conquest_Lamellar"
+      ],
+      "怪谈魂刃": [
+        "Capricious_Spiritblade"
+      ],
+      "怪談魂刃": [
+        "Capricious_Spiritblade"
+      ],
+      "放逐之刃": [
+        "Banishing_Blade"
+      ],
+      "狙杀弓": [
+        "Sniper_Bow"
+      ],
+      "狙殺弓": [
+        "Sniper_Bow"
+      ],
+      "贪婪铠甲": [
+        "Grasping_Mail"
+      ],
+      "轮回权杖": [
+        "Alternating_Sceptre"
+      ],
+      "远古面具": [
+        "Ancient_Mask"
+      ],
+      "金牛人魔符": [
+        "Taurus_Talisman"
+      ],
+      "金属铁靴": [
+        "Basemetal_Treads"
+      ],
+      "金耀波刃": [
+        "Golden_Kris"
+      ],
+      "金屬鐵靴": [
+        "Basemetal_Treads"
+      ],
+      "闹鬼战盔": [
+        "Haunted_Bascinet"
+      ],
+      "阻扰手套": [
+        "Thwarting_Gauntlets"
+      ],
+      "阻擾手套": [
+        "Thwarting_Gauntlets"
+      ],
+      "青焰利刃": [
+        "Ghostflame_Blade"
+      ],
+      "保卫手套": [
+        "Guarding_Gauntlets"
+      ],
+      "保衛手套": [
+        "Guarding_Gauntlets"
+      ],
+      "信仰头盔": [
+        "Faithful_Helmet"
+      ],
+      "信仰頭盔": [
+        "Faithful_Helmet"
+      ],
+      "奎尔珊魔符": [
+        "Craicic_Talisman"
+      ],
+      "奎爾珊魔符": [
+        "Craicic_Talisman"
+      ],
+      "威能权杖": [
+        "Sekhem"
+      ],
+      "威能權杖": [
+        "Sekhem"
+      ],
+      "将军的头盔": [
+        "Generals_Helmet"
+      ],
+      "帝国双刃匕": [
+        "Imperial_Skean"
+      ],
+      "帝國雙刃匕": [
+        "Imperial_Skean"
+      ],
+      "幽暗戒指": [
+        "Dusk_Ring"
+      ],
+      "战乱刀": [
+        "Boot_Knife"
+      ],
+      "战乱之铠": [
+        "Legion_Plate"
+      ],
+      "战乱剑": [
+        "Boot_Blade"
+      ],
+      "拼凑之眼珠宝": [
+        "Assembled_Eye_Jewel"
+      ],
+      "拼湊之眼珠寶": [
+        "Assembled_Eye_Jewel"
+      ],
+      "星际皮甲": [
+        "Astral_Leather"
+      ],
+      "星盘护身符": [
+        "Astrolabe_Amulet"
+      ],
+      "星際皮甲": [
+        "Astral_Leather"
+      ],
+      "星盤護身符": [
+        "Astrolabe_Amulet"
+      ],
+      "炼狱之刃": [
+        "Infernal_Blade"
+      ],
+      "炽热箭袋": [
+        "Blazing_Arrow_Quiver"
+      ],
+      "皇家之铠": [
+        "Royal_Plate"
+      ],
+      "皇家之鎧": [
+        "Royal_Plate"
+      ],
+      "皇家双刃匕": [
+        "Royal_Skean"
+      ],
+      "皇家权杖": [
+        "Royal_Sceptre"
+      ],
+      "皇家雙刃匕": [
+        "Royal_Skean"
+      ],
+      "皇家權杖": [
+        "Royal_Sceptre"
+      ],
+      "盾螯魔符": [
+        "Shield_Crab_Talisman"
+      ],
+      "突触之戒": [
+        "Synaptic_Ring"
+      ],
+      "突觸之戒": [
+        "Synaptic_Ring"
+      ],
+      "费尔罗魔符": [
+        "Farric_Talisman"
+      ],
+      "钟摆长杖": [
+        "Reciprocation_Staff"
+      ],
+      "钢铸戒指": [
+        "Steel_Ring"
+      ],
+      "風帳短靴": [
+        "Windbreak_Boots"
+      ],
+      "風暴者短靴": [
+        "Stormrider_Boots"
+      ],
+      "飛龍鱗長靴": [
+        "Wyvernscale_Boots"
+      ],
+      "飛龍鱗護手": [
+        "Wyvernscale_Gauntlets"
+      ],
+      "修补匠手套": [
+        "Tinker_Gloves"
+      ],
+      "修補匠手套": [
+        "Tinker_Gloves"
+      ],
+      "冥河腰带": [
+        "Stygian_Vise"
+      ],
+      "冥河腰帶": [
+        "Stygian_Vise"
+      ],
+      "哲人手套": [
+        "Sage_Gloves"
+      ],
+      "哲人便鞋": [
+        "Sage_Slippers"
+      ],
+      "恐惧皮盔": [
+        "Dire_Pelt"
+      ],
+      "恐懼皮盔": [
+        "Dire_Pelt"
+      ],
+      "恶魔权杖": [
+        "Sambar_Sceptre"
+      ],
+      "恶魔邪冠": [
+        "Demon_Crown"
+      ],
+      "恶魔短匕": [
+        "Demon_Dagger"
+      ],
+      "捣乱者魔符": [
+        "Scrabbler_Talisman"
+      ],
+      "核心手套": [
+        "Nexus_Gloves"
+      ],
+      "残杀者之装": [
+        "Cutthroats_Garb"
+      ],
+      "残暴短匕": [
+        "Slaughter_Knife"
+      ],
+      "残暴蟹魔符": [
+        "Savage_Crab_Talisman"
+      ],
+      "泰坦之铠": [
+        "Titan_Plate"
+      ],
+      "泰坦之鎧": [
+        "Titan_Plate"
+      ],
+      "海兽护手": [
+        "Leviathan_Gauntlets"
+      ],
+      "海兽胫甲": [
+        "Leviathan_Greaves"
+      ],
+      "海镜项链": [
+        "Seaglass_Amulet"
+      ],
+      "海獸脛甲": [
+        "Leviathan_Greaves"
+      ],
+      "海獸護手": [
+        "Leviathan_Gauntlets"
+      ],
+      "海鏡項鍊": [
+        "Seaglass_Amulet"
+      ],
+      "烈士手套": [
+        "Martyr_Gloves"
+      ],
+      "烈士长靴": [
+        "Martyr_Boots"
+      ],
+      "烈士長靴": [
+        "Martyr_Boots"
+      ],
+      "烏木權杖": [
+        "Darkwood_Sceptre"
+      ],
+      "热调塔盾": [
+        "Heat-attuned_Tower_Shield"
+      ],
+      "狼王魔符": [
+        "Wolf_Alpha_Talisman"
+      ],
+      "珩磨砍斧": [
+        "Honed_Cleaver"
+      ],
+      "神圣之冠": [
+        "Divine_Crown"
+      ],
+      "神乱之斧": [
+        "Psychotic_Axe"
+      ],
+      "神亂之斧": [
+        "Psychotic_Axe"
+      ],
+      "神聖之冠": [
+        "Divine_Crown"
+      ],
+      "粉碎力增幅锤": [
+        "Crushing_Force_Magnifier"
+      ],
+      "粉碎力增幅錘": [
+        "Crushing_Force_Magnifier"
+      ],
+      "能量之剑": [
+        "Energy_Blade"
+      ],
+      "能量之劍": [
+        "Energy_Blade"
+      ],
+      "荊棘戒指": [
+        "Ratcheting_Ring"
+      ],
+      "荒野手套": [
+        "Leyline_Gloves"
+      ],
+      "调和魔盾": [
+        "Transfer-attuned_Spirit_Shield"
+      ],
+      "逃难短靴": [
+        "Fugitive_Boots"
+      ],
+      "逃難短靴": [
+        "Fugitive_Boots"
+      ],
+      "铅铸权杖": [
+        "Lead_Sceptre"
+      ],
+      "高压短匕": [
+        "Pressurised_Dagger"
+      ],
+      "高壓短匕": [
+        "Pressurised_Dagger"
+      ],
+      "動能魔杖": [
+        "Kinetic_Wand"
+      ],
+      "勘查之眼珠宝": [
+        "Searching_Eye_Jewel"
+      ],
+      "勘查之眼珠寶": [
+        "Searching_Eye_Jewel"
+      ],
+      "堕落之爪魔符": [
+        "Ursa_Talisman"
+      ],
+      "密教束衣": [
+        "Syndicates_Garb"
+      ],
+      "將軍的頭盔": [
+        "Generals_Helmet"
+      ],
+      "專注護身符": [
+        "Focused_Amulet"
+      ],
+      "屠夫刀": [
+        "Butcher_Knife"
+      ],
+      "殺戮之眼珠寶": [
+        "Murderous_Eye_Jewel"
+      ],
+      "殺戮巨劍": [
+        "Butcher_Sword"
+      ],
+      "深淵權杖": [
+        "Abyssal_Sceptre"
+      ],
+      "深渊权杖": [
+        "Abyssal_Sceptre"
+      ],
+      "混血蜘蛛魔符": [
+        "Hybrid_Arachnid_Talisman"
+      ],
+      "混青石戒指": [
+        "Iolite_Ring"
+      ],
+      "焓能之戒": [
+        "Enthalpic_Ring"
+      ],
+      "理石护身符": [
+        "Marble_Amulet"
+      ],
+      "理石護身符": [
+        "Marble_Amulet"
+      ],
+      "祭仪权杖": [
+        "Ritual_Sceptre"
+      ],
+      "祭儀權杖": [
+        "Ritual_Sceptre"
+      ],
+      "绳带": [
+        "Cord_Belt"
+      ],
+      "莊嚴皮盔": [
+        "Majestic_Pelt"
+      ],
+      "虚空獠牙": [
+        "Void_Fangs"
+      ],
+      "虚影权杖": [
+        "Void_Sceptre"
+      ],
+      "術士手套": [
+        "Warlock_Gloves"
+      ],
+      "術士長靴": [
+        "Warlock_Boots"
+      ],
+      "術者手套": [
+        "Sorcerer_Gloves"
+      ],
+      "設陷者手套": [
+        "Trapsetter_Gloves"
+      ],
+      "貪婪鎧甲": [
+        "Grasping_Mail"
+      ],
+      "躯体魔杖": [
+        "Somatic_Wand"
+      ],
+      "野性皮甲": [
+        "Wild_Leather"
+      ],
+      "铜锻权杖": [
+        "Bronze_Sceptre"
+      ],
+      "铜器波刃": [
+        "Copper_Kris"
+      ],
+      "奥术长衣": [
+        "Arcane_Vestment"
+      ],
+      "悲鸣面具": [
+        "Sorrow_Mask"
+      ],
+      "悲鳴面具": [
+        "Sorrow_Mask"
+      ],
+      "惡魔邪冠": [
+        "Demon_Crown"
+      ],
+      "惡魔短匕": [
+        "Demon_Dagger"
+      ],
+      "惡魔權杖": [
+        "Sambar_Sceptre"
+      ],
+      "斯卡沃魔符": [
+        "Saqawine_Talisman"
+      ],
+      "殘殺者之裝": [
+        "Cutthroats_Garb"
+      ],
+      "殘暴短匕": [
+        "Slaughter_Knife"
+      ],
+      "殘暴蟹魔符": [
+        "Savage_Crab_Talisman"
+      ],
+      "無形之戒": [
+        "Formless_Ring"
+      ],
+      "犄角权杖": [
+        "Horned_Sceptre"
+      ],
+      "犄角權杖": [
+        "Horned_Sceptre"
+      ],
+      "猶疑權杖": [
+        "Oscillating_Sceptre"
+      ],
+      "硫磺铁靴": [
+        "Brimstone_Treads"
+      ],
+      "硫磺鐵靴": [
+        "Brimstone_Treads"
+      ],
+      "絲絨長靴": [
+        "Velour_Boots"
+      ],
+      "荆棘戒指": [
+        "Ratcheting_Ring"
+      ],
+      "菌潮核心": [
+        "Mycelium_Core"
+      ],
+      "華麗箭袋": [
+        "Ornate_Quiver"
+      ],
+      "菲恩丝魔符": [
+        "Fenumal_Talisman"
+      ],
+      "菲恩絲魔符": [
+        "Fenumal_Talisman"
+      ],
+      "虛空獠牙": [
+        "Void_Fangs"
+      ],
+      "虛影權杖": [
+        "Void_Sceptre"
+      ],
+      "蛛蛛蟹魔符": [
+        "Spider_Crab_Talisman"
+      ],
+      "裂痕戒指": [
+        "Breach_Ring"
+      ],
+      "費爾羅魔符": [
+        "Farric_Talisman"
+      ],
+      "铸造之弓": [
+        "Foundry_Bow"
+      ],
+      "雲語短靴": [
+        "Cloudwhisper_Boots"
+      ],
+      "黃昏戒指": [
+        "Gloam_Ring"
+      ],
+      "黃金之刃": [
+        "Golden_Blade"
+      ],
+      "黃金頭飾": [
+        "Golden_Visage"
+      ],
+      "黄昏戒指": [
+        "Gloam_Ring"
+      ],
+      "黄金之刃": [
+        "Golden_Blade"
+      ],
+      "黄金头饰": [
+        "Golden_Visage"
+      ],
+      "黑夜之风便鞋": [
+        "Nightwind_Slippers"
+      ],
+      "黑夜之風便鞋": [
+        "Nightwind_Slippers"
+      ],
+      "黑暗戒指": [
+        "Tenebrous_Ring"
+      ],
+      "催眠之眼珠宝": [
+        "Hypnotic_Eye_Jewel"
+      ],
+      "催眠之眼珠寶": [
+        "Hypnotic_Eye_Jewel"
+      ],
+      "匯能法杖": [
+        "Congregator_Wand"
+      ],
+      "奧術長衣": [
+        "Arcane_Vestment"
+      ],
+      "微酿腰带": [
+        "Micro-Distillery_Belt"
+      ],
+      "微釀腰帶": [
+        "Micro-Distillery_Belt"
+      ],
+      "搗亂者魔符": [
+        "Scrabbler_Talisman"
+      ],
+      "暗杀弓": [
+        "Assassin_Bow"
+      ],
+      "暗杀者长靴": [
+        "Murder_Boots"
+      ],
+      "暗杀者护手": [
+        "Murder_Mitts"
+      ],
+      "暗钢铁靴": [
+        "Darksteel_Treads"
+      ],
+      "暗殺弓": [
+        "Assassin_Bow"
+      ],
+      "暗殺者長靴": [
+        "Murder_Boots"
+      ],
+      "暗殺者護手": [
+        "Murder_Mitts"
+      ],
+      "暗影戒指": [
+        "Shadowed_Ring"
+      ],
+      "暗鋼鐵靴": [
+        "Darksteel_Treads"
+      ],
+      "極懼之眼珠寶": [
+        "Ghastly_Eye_Jewel"
+      ],
+      "煉獄之刃": [
+        "Infernal_Blade"
+      ],
+      "碎裂之锤": [
+        "Crack_Mace"
+      ],
+      "碎裂之錘": [
+        "Crack_Mace"
+      ],
+      "禁礼权杖": [
+        "Carnal_Sceptre"
+      ],
+      "禁禮權杖": [
+        "Carnal_Sceptre"
+      ],
+      "萬能長桿": [
+        "Eventuality_Rod"
+      ],
+      "简纯护身符": [
+        "Simplex_Amulet"
+      ],
+      "缠绕法杖": [
+        "Coiled_Wand"
+      ],
+      "罪魔邪冠": [
+        "Archdemon_Crown"
+      ],
+      "聖騎士之冠": [
+        "Paladin_Crown"
+      ],
+      "聖騎士長甲": [
+        "Paladins_Hauberk"
+      ],
+      "腰带外观：机械庞克": [
+        "Mechanical_Belt"
+      ],
+      "腰帶外觀：機械龐克": [
+        "Mechanical_Belt"
+      ],
+      "萨模柰坚盔": [
+        "Samnite_Helmet"
+      ],
+      "鉛鑄權杖": [
+        "Lead_Sceptre"
+      ],
+      "雏鸟魔符": [
+        "Rhex_Talisman"
+      ],
+      "漫游之弓": [
+        "Ranger_Bow"
+      ],
+      "漫遊之弓": [
+        "Ranger_Bow"
+      ],
+      "熔犬魔符": [
+        "Magma_Hound_Talisman"
+      ],
+      "碧蓝戒指": [
+        "Cerulean_Ring"
+      ],
+      "碧藍戒指": [
+        "Cerulean_Ring"
+      ],
+      "遠古面具": [
+        "Ancient_Mask"
+      ],
+      "銅器波刃": [
+        "Copper_Kris"
+      ],
+      "銅鍛權杖": [
+        "Bronze_Sceptre"
+      ],
+      "駁斥之斧": [
+        "Disapprobation_Axe"
+      ],
+      "魂灵短匕": [
+        "Pneumatic_Dagger"
+      ],
+      "魂靈短匕": [
+        "Pneumatic_Dagger"
+      ],
+      "凛冬之冠": [
+        "Winter_Crown"
+      ],
+      "凜冬之冠": [
+        "Winter_Crown"
+      ],
+      "墮落之爪魔符": [
+        "Ursa_Talisman"
+      ],
+      "影语权杖": [
+        "Shadow_Sceptre"
+      ],
+      "影語權杖": [
+        "Shadow_Sceptre"
+      ],
+      "暮色之行便鞋": [
+        "Duskwalk_Slippers"
+      ],
+      "樂觀之衣": [
+        "Sanguine_Raiment"
+      ],
+      "潛能長桿": [
+        "Potentiality_Rod"
+      ],
+      "潜能长杆": [
+        "Potentiality_Rod"
+      ],
+      "熱調塔盾": [
+        "Heat-attuned_Tower_Shield"
+      ],
+      "瘟疫毒蛛魔符": [
+        "Plagued_Arachnid_Talisman"
+      ],
+      "衝擊力擴散錘": [
+        "Impact_Force_Propagator"
+      ],
+      "調和魔盾": [
+        "Transfer-attuned_Spirit_Shield"
+      ],
+      "輪迴權杖": [
+        "Alternating_Sceptre"
+      ],
+      "鬧鬼戰盔": [
+        "Haunted_Bascinet"
+      ],
+      "魅影长靴": [
+        "Phantom_Boots"
+      ],
+      "魅影护手": [
+        "Phantom_Mitts"
+      ],
+      "魅影長靴": [
+        "Phantom_Boots"
+      ],
+      "魅影護手": [
+        "Phantom_Mitts"
+      ],
+      "鲨腭爪": [
+        "Sharktooth_Claw"
+      ],
+      "戰亂刀": [
+        "Boot_Knife"
+      ],
+      "戰亂之鎧": [
+        "Legion_Plate"
+      ],
+      "戰亂劍": [
+        "Boot_Blade"
+      ],
+      "熾熱箭袋": [
+        "Blazing_Arrow_Quiver"
+      ],
+      "鋼鑄戒指": [
+        "Steel_Ring"
+      ],
+      "雕刻刀": [
+        "Carving_Knife"
+      ],
+      "骸骨之戒": [
+        "Bone_Ring"
+      ],
+      "龍蜥鱗長靴": [
+        "Chimerascale_Boots"
+      ],
+      "龍蜥鱗護手": [
+        "Chimerascale_Gauntlets"
+      ],
+      "瞬炎之刃": [
+        "Flashfire_Blade"
+      ],
+      "螺旋戒指": [
+        "Helical_Ring"
+      ],
+      "簡純護身符": [
+        "Simplex_Amulet"
+      ],
+      "翻天魂刃": [
+        "Anarchic_Spiritblade"
+      ],
+      "薩模柰堅盔": [
+        "Samnite_Helmet"
+      ],
+      "軀體魔杖": [
+        "Somatic_Wand"
+      ],
+      "雛鳥魔符": [
+        "Rhex_Talisman"
+      ],
+      "鯊顎爪": [
+        "Sharktooth_Claw"
+      ],
+      "巅峰砍斧": [
+        "Apex_Cleaver"
+      ],
+      "龐然魔符": [
+        "Gargantuan_Talisman"
+      ],
+      "爆破之刃": [
+        "Blasting_Blade"
+      ],
+      "爆裂之锤": [
+        "Boom_Mace"
+      ],
+      "爆裂之錘": [
+        "Boom_Mace"
+      ],
+      "爆裂魔杖": [
+        "Blasting_Wand"
+      ],
+      "繩帶": [
+        "Cord_Belt"
+      ],
+      "鐘擺長杖": [
+        "Reciprocation_Staff"
+      ],
+      "纏繞法杖": [
+        "Coiled_Wand"
+      ],
+      "魔指手套": [
+        "Silk_Gloves",
+        "Fingerless_Silk_Gloves"
+      ],
+      "魔符之冠": [
+        "Runic_Crest"
+      ],
+      "魔符手环": [
+        "Runic_Gages"
+      ],
+      "魔符手套": [
+        "Runic_Gloves"
+      ],
+      "魔符手環": [
+        "Runic_Gages"
+      ],
+      "魔符头饰": [
+        "Runic_Helm"
+      ],
+      "魔符长靴": [
+        "Runic_Sollerets"
+      ],
+      "魔符护手": [
+        "Runic_Gauntlets"
+      ],
+      "魔符長靴": [
+        "Runic_Sollerets"
+      ],
+      "魔符皇冠": [
+        "Runic_Crown"
+      ],
+      "魔符胫甲": [
+        "Runic_Greaves"
+      ],
+      "魔符脛甲": [
+        "Runic_Greaves"
+      ],
+      "魔符短靴": [
+        "Runic_Sabatons"
+      ],
+      "魔符頭飾": [
+        "Runic_Helm"
+      ],
+      "魔符護手": [
+        "Runic_Gauntlets"
+      ],
+      "巔峰砍斧": [
+        "Apex_Cleaver"
+      ],
+      "鑄造之弓": [
+        "Foundry_Bow"
+      ],
+      "靈石權杖": [
+        "Opal_Sceptre"
+      ],
+      "靈吸魔盾": [
+        "Subsuming_Spirit_Shield"
+      ],
+      "靈鹿權杖": [
+        "Stag_Sceptre"
+      ],
+      "靈猴魔符": [
+        "Ape_Talisman"
+      ],
+      "靈藥手套": [
+        "Apothecarys_Gloves"
+      ],
+      "觀察者魔符": [
+        "Watcher_Talisman"
+      ]
+    },
     "sourceIdToCn": {
       "Abyssal_Axe": "深渊巨斧",
       "Abyssal_Sceptre": "深渊短杖",
