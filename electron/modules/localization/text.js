@@ -163,7 +163,7 @@ for (const [canonical, aliases] of Object.entries({
   'Wings Revealed': ['已揭露的侧厅', '已揭露的側廳'],
   'Escape Routes Revealed': ['已揭露的逃生路线', '已揭露的逃生路線'],
   'Reward Rooms Revealed': ['已揭露的奖励房间', '已揭露的獎勵房間'],
-  'Weapon Range': ['武器范围', '武器範圍', '武器距離'],
+  'Weapon Range': ['武器范围', '武器範圍', '武器距离', '武器距離', '攻击距离', '攻擊距離'],
   'Talisman Tier': ['魔符阶级', '魔符階級', '魔符等级'],
   'Limit': ['限制', '上限', '仅限'],
   'Radius': ['范围', '範圍'],
@@ -2136,7 +2136,8 @@ export function createLocalizationDictionaryBuilder(entries = []) {
               ? label[2].replace(/\s*[（(](augmented|unmet|gem|jewel|增幅|未满足|未滿足|宝石|寶石|珠宝|珠寶)[）)]/gi,
                   (_, token) => ` (${suffixAliases[token] || token.toLowerCase()})`)
               : label[2]
-            const range = name === 'Weapon Range' && normalizedValue.match(/^(\d+(?:\.\d+)?)\s*米$/u)
+            const range = name === 'Weapon Range' &&
+              normalizedValue.match(/^(\d+(?:\.\d+)?)((?:\s*\((?:augmented|unmet|gem|jewel)\))*)\s*(?:米|公尺|metres?|meters?)$/iu)
             const value = name === 'Rarity' ? lookupRarity(normalizedValue) || normalizedValue
               : name === 'Item Class' ? resolveItemClassName(normalizedValue, input.slice(0, headerEnd))
                 : name === 'Original Unique' ? (() => {
@@ -2160,7 +2161,7 @@ export function createLocalizationDictionaryBuilder(entries = []) {
                     entry => entry.sourceHash && /^JewelRadius(?:Small|Medium|Large|VeryLarge|Massive|Variable)$/.test(entry.id))
                   : name === 'Map Area' ? translate(normalizedValue, ['worldareas'], null, null,
                       entry => entry.sourceHash && /^Map/.test(entry.id))
-                    : range ? `${range[1]} ${Number(range[1]) === 1 ? 'metre' : 'metres'}` : translate(normalizedValue)
+                    : range ? `${range[1]}${range[2]} ${Number(range[1]) === 1 ? 'metre' : 'metres'}` : translate(normalizedValue)
             return `${name}: ${value}${tail}`
           }
         }

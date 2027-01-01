@@ -491,7 +491,7 @@ const CLIPBOARD_METADATA_LINE_PATTERNS = [
   /^出售获得通货\s*[:：]/i,
   /^(?:仅限|限制|上限|范围|魔符阶级|魔符等级|灵柩等级|怪物类型|回忆束丝|Memory Strands|Talisman Tier|Limit|Radius|Item Level|物品等级|物品等級|Quality|品质|品質|Requirements|需求|需求條件|Sockets|插槽|Stack Size|堆叠数量|堆疊數量)\s*[:：]/i,
   /^(?:Item Class|物品类别|物品种类|物品種類|物品類別|Rarity|稀\s*有\s*度)\s*[:：]/i,
-  /^(?:Physical Damage|Elemental Damage|Chaos Damage|Critical Strike Chance|Attacks per Second|Weapon Range|Armour|Evasion Rating|Evasion|Energy Shield|Ward|Chance to Block|Block Chance|物理伤害|物理傷害|元素伤害|元素傷害|火焰伤害|冰霜伤害|闪电伤害|混沌伤害|混沌傷害|攻击暴击率|攻擊暴擊率|暴击率|暴擊率|每秒攻击次数|每秒攻擊次數|武器范围|武器範圍|护甲|護甲|闪避值|閃避值|能量护盾|能量護盾|结界|結界|格挡几率|格擋率|虚化|虛化)\s*[:：]/i,
+  /^(?:Physical Damage|Elemental Damage|Chaos Damage|Critical Strike Chance|Attacks per Second|Weapon Range|Armour|Evasion Rating|Evasion|Energy Shield|Ward|Chance to Block|Block Chance|物理伤害|物理傷害|元素伤害|元素傷害|火焰伤害|冰霜伤害|闪电伤害|混沌伤害|混沌傷害|攻击暴击率|攻擊暴擊率|暴击率|暴擊率|每秒攻击次数|每秒攻擊次數|武器范围|武器範圍|武器距离|武器距離|攻击距离|攻擊距離|护甲|護甲|闪避值|閃避值|能量护盾|能量護盾|结界|結界|格挡几率|格擋率|虚化|虛化)\s*[:：]/i,
   /^(?:Level|Str|Dex|Int|等级|等級|力量|敏捷|智慧)\s*[:：]/i,
   /^你近期为此物品指派过价格|^暂时无法变更或移除该物品|^你最近剛為此物品設定過價格|^暫時無法修改或移除該物品|^You assigned a price to this item recently|^and cannot modify or remove the item yet/i,
   /^(?:点击右键|點擊右鍵|右键点击|右鍵點擊|放入天赋树上配置好的|放入天賦樹上配置好的|Place into an allocated|Right[- ]click|Shift[- ]click|仅能使用|僅能使用|可通过限定通货调整|可透過限定通貨調整|无法被交易或修改属性|無法被交易或修改屬性|Cannot be traded or modified|Can only be modified|Modifiable (?:with limited currency|only with ))/i

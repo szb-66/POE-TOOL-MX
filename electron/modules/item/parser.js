@@ -418,6 +418,7 @@ export function parseItemInfo(clipboardText) {
       isItemNoteLine(body) ||
       isClusterJewelDescriptionLine(body) ||
       /^(?:Quality|品质|品質)\s*[（(][^（）()]+[）)]\s*[:：]/u.test(body) ||
+      /^(?:Weapon Range|武器范围|武器範圍|武器距离|武器距離|攻击距离|攻擊距離)\s*[:：]/i.test(body) ||
       /^(?:仅能使用|僅能使用|可通过限定通货调整|可透過限定通貨調整|无法被交易或修改属性|無法被交易或修改屬性)/.test(body) ||
       /^(?:Right click (?:to|this)|Shift click to|Place (?:this|into)|Travel to this Map|Can only (?:be used|be modified|hold)|Modifiable (?:with limited currency|only with )|Cannot be traded or modified|You can only have|This item can be used)/.test(body)
   }
