@@ -439,7 +439,22 @@
               </div>
 
               <div class="part-row__ops">
-                <span class="part-row__price">{{ formatPickItemPrice(item) }}</span>
+                <el-tooltip
+                  :disabled="!item.currencyExchangeFallback"
+                  :content="currencyExchangeTooltip"
+                  placement="top"
+                  :show-after="160"
+                >
+                  <span
+                    class="part-row__price"
+                    :class="{
+                      'is-exchange-ref': Boolean(item.currencyExchangeFallback),
+                      'is-missing': Boolean(item.noListings)
+                    }"
+                  >
+                    {{ formatPickItemPrice(item) }}
+                  </span>
+                </el-tooltip>
 
                 <el-button
                   v-if="pickPrimaryListing(item.listings)"
@@ -493,11 +508,22 @@
                   {{ isEn ? (t.nameEn || t.nameCn) : (t.nameCn || t.nameEn) }}
                   <em v-if="t.quantity > 1" class="ticket-row__qty">×{{ t.quantity }}</em>
                 </span>
-                <span class="ticket-row__price">
-                  {{ t.totalChaos != null
-                    ? `${formatChaos(t.totalChaos)} C`
-                    : (t.l1TotalChaos != null ? `~${formatChaos(t.l1TotalChaos)} C` : '') }}
-                </span>
+                <el-tooltip
+                  :disabled="!t.currencyExchangeFallback"
+                  :content="currencyExchangeTooltip"
+                  placement="top"
+                  :show-after="160"
+                >
+                  <span
+                    class="ticket-row__price"
+                    :class="{
+                      'is-exchange-ref': Boolean(t.currencyExchangeFallback),
+                      'is-missing': Boolean(t.noListings)
+                    }"
+                  >
+                    {{ formatBossTicketPrice(t, item) }}
+                  </span>
+                </el-tooltip>
                 <el-button
                   v-if="pickPrimaryListing(t.listings)"
                   type="primary"
@@ -614,8 +640,10 @@ import {
   CLASSIC_INFLUENCES,
   CHALLENGE_STRATEGY_SPECS,
   formatChallengePickItemPrice,
+  formatChallengeBossTicketPrice,
   formatChallengePickItemMeta,
-  formatCorruptedCardSummaryLine
+  formatCorruptedCardSummaryLine,
+  getCurrencyExchangeFallbackTooltip
 } from '../../../../shared/challengeMarketSpecs.js'
 import { useChallengesStore } from '@/stores/challenges.js'
 
@@ -921,10 +949,21 @@ function formatPartPrice(part) {
   return isEn.value ? 'N/A' : '暂无'
 }
 
+const currencyExchangeTooltip = computed(() => (
+  getCurrencyExchangeFallbackTooltip({ isEn: isEn.value })
+))
+
 function formatPickItemPrice(item) {
   return formatChallengePickItemPrice(item, {
     isEn: isEn.value,
     resultTier: displayResult.value?.tier || ''
+  })
+}
+
+function formatBossTicketPrice(ticket, parentItem) {
+  return formatChallengeBossTicketPrice(ticket, {
+    parentVerified: Boolean(parentItem?.verified),
+    isEn: isEn.value
   })
 }
 
@@ -1386,6 +1425,19 @@ function handleClose() {
   color: var(--text-primary);
   min-width: 44px;
   text-align: right;
+
+  &.is-exchange-ref {
+    font-weight: 500;
+    color: var(--text-regular);
+    cursor: help;
+    text-decoration: underline dotted var(--border-base);
+    text-underline-offset: 2px;
+  }
+
+  &.is-missing {
+    font-weight: 500;
+    color: var(--text-secondary);
+  }
 }
 
 .market-tp-btn {
@@ -1585,6 +1637,16 @@ function handleClose() {
   color: var(--text-secondary);
   min-width: 48px;
   text-align: right;
+
+  &.is-exchange-ref {
+    cursor: help;
+    text-decoration: underline dotted var(--border-base);
+    text-underline-offset: 2px;
+  }
+
+  &.is-missing {
+    color: var(--text-secondary);
+  }
 }
 
 .single-summary {

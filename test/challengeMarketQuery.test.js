@@ -25,6 +25,7 @@ import {
   getMarketSpecForSubItem,
   getMarketSpecForThread,
   buildTradeQueryPayload,
+  buildBossTicketQueryPayload,
   buildInfluencedSlotQueryPayload,
   buildDirectTradeUrl,
   summarizePurchaseListings,
@@ -1457,21 +1458,12 @@ test('双服官方交易目录静态交叉校验：全部策略与单品 100% �
     }
   }
 
-  // 7. #28 / #34 / #39 Boss 门票
+  // 7. #28 / #34 / #39 Boss 门票（含 #28.6 欧罗什基底词缀 implicit.stat_3159649981|4 与全部浮士德通货交易所 exchangeSlug）
   for (const boss of [...CH28_LEAGUE_BOSSES, ...CH34_PINNACLE_BOSSES, ...CH39_UBER_BOSSES]) {
     for (const ticket of boss.tickets || []) {
       checkSlug(`BOSS[${boss.subId}.${ticket.itemKey}]`, ticket.exchangeSlug)
       for (const serverId of ['cn', 'international']) {
-        const payload = buildTradeQueryPayload({
-          serverId,
-          spec: {
-            typeCn: ticket.baseTypeCn || ticket.nameCn,
-            typeEn: ticket.baseTypeEn || ticket.nameEn,
-            category: ticket.category,
-            areaLevelMin: ticket.areaLevelMin,
-            ilvlMin: ticket.ilvlMin
-          }
-        })
+        const payload = buildBossTicketQueryPayload({ serverId, ticket })
         checkPayload(`BOSS[${boss.subId}.${ticket.itemKey}]`, serverId, payload)
       }
     }

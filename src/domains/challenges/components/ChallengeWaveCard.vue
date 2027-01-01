@@ -290,7 +290,7 @@
               {{ target.title }}
             </span>
           </el-tooltip>
-          <span v-if="target.subItems.length === 0" class="wave-target-group__progress">
+          <span v-if="target.subItems.length === 0 || target.target > 1" class="wave-target-group__progress">
             {{ target.current }}/{{ target.target }}
           </span>
 
@@ -379,6 +379,87 @@
               @open-login="emit('open-login')"
             />
           </div>
+
+          <template v-if="optionalSubItemsForTarget(target).length > 0">
+            <div class="wave-optional-toggle-row">
+              <el-button
+                link
+                size="small"
+                class="wave-optional-toggle"
+                @click="toggleOptionalSubItems(target.challengeIndex)"
+              >
+                <el-icon
+                  class="wave-optional-toggle__caret"
+                  :class="{ 'is-open': isOptionalExpanded(target.challengeIndex) }"
+                >
+                  <ArrowDown />
+                </el-icon>
+                <span>{{ optionalToggleLabel(target) }}</span>
+              </el-button>
+            </div>
+
+            <div
+              v-if="isOptionalExpanded(target.challengeIndex)"
+              class="wave-optional-list"
+            >
+              <div
+                v-for="sub in optionalSubItemsForTarget(target)"
+                :key="`opt-${sub.id}`"
+                class="wave-subitem-wrap"
+              >
+                <div
+                  class="wave-subitem wave-subitem--optional"
+                  :class="{ 'is-completed': sub.completed }"
+                >
+                  <el-checkbox
+                    size="small"
+                    :model-value="sub.completed"
+                    @update:model-value="(val) => handleToggleOptionalSubItem(target.challengeIndex, sub.id, Boolean(val))"
+                  />
+                  <span class="wave-subitem__text">{{ sub.text }}</span>
+                  <span v-if="sub.l1Chaos != null" class="wave-subitem__l1">
+                    ~{{ formatCompactChaos(sub.l1Chaos) }} C
+                  </span>
+                  <span v-if="sub.target > 1" class="wave-subitem__count">
+                    {{ sub.current }}/{{ sub.target }}
+                    <em v-if="!sub.completed && sub.current > 0" class="wave-subitem__remain">
+                      {{ isEn ? `(${sub.remaining} left)` : `差 ${sub.remaining}` }}
+                    </em>
+                  </span>
+
+                  <div v-if="!sub.completed && subAction(sub.id)" class="wave-subitem__actions">
+                    <el-button
+                      v-if="!subAction(sub.id).directOnly"
+                      size="small"
+                      plain
+                      class="wave-market-btn"
+                      :loading="isQueryLoading(subAction(sub.id).queryKey)"
+                      @click="triggerAction(subAction(sub.id))"
+                    >
+                      {{ subAction(sub.id).label }}
+                    </el-button>
+                    <el-button
+                      v-if="subAction(sub.id).hasDirectUrl"
+                      link
+                      size="small"
+                      class="wave-market-link"
+                      @click="openDirect(subAction(sub.id).specId)"
+                    >
+                      {{ isEn ? 'Trade ↗' : '市集 ↗' }}
+                    </el-button>
+                  </div>
+                </div>
+
+                <ChallengeMarketResultPanel
+                  v-if="subAction(sub.id) && store.isMarketPanelOpen(subAction(sub.id).queryKey)"
+                  :query-key="subAction(sub.id).queryKey"
+                  :strategy-id="subAction(sub.id).strategyId"
+                  :spec-id="subAction(sub.id).specId"
+                  @open-login="emit('open-login')"
+                />
+              </div>
+            </div>
+          </template>
         </div>
       </div>
 
@@ -485,8 +566,9 @@
 
 <script setup>
 import { computed, ref, watch } from 'vue'
+import { ArrowDown } from '@element-plus/icons-vue'
 import { formatCompactChaos } from '../../../../shared/atlasTreeVariantPricing.js'
-import { hasExplicitMapTier } from '../../../../shared/challengePlanner.js'
+import { hasExplicitMapTier, resolveExpandableOptionalSubItems } from '../../../../shared/challengePlanner.js'
 import { useChallengesStore } from '@/stores/challenges.js'
 import {
   getChallengeHeaderMarketAction,
@@ -530,6 +612,76 @@ function handleToggleCollapse() {
 const activeSetupAction = ref(null)
 const activeSetupKey = computed(() => activeSetupAction.value?.queryKey || '')
 const waveScope = computed(() => `wave:${props.wave.id}`)
+const expandedOptionalByChallenge = ref({})
+const sessionToggledOptionalByChallenge = ref({})
+
+const challengeByIndex = computed(() => {
+  const map = new Map()
+  for (const ch of store.challenges || []) {
+    map.set(Number(ch.index), ch)
+  }
+  return map
+})
+
+function isOptionalExpanded(challengeIndex) {
+  return Boolean(expandedOptionalByChallenge.value[Number(challengeIndex)])
+}
+
+function toggleOptionalSubItems(challengeIndex) {
+  const key = Number(challengeIndex)
+  const nextOpen = !expandedOptionalByChallenge.value[key]
+  expandedOptionalByChallenge.value = {
+    ...expandedOptionalByChallenge.value,
+    [key]: nextOpen
+  }
+  if (!nextOpen && sessionToggledOptionalByChallenge.value[key]) {
+    const nextSession = { ...sessionToggledOptionalByChallenge.value }
+    delete nextSession[key]
+    sessionToggledOptionalByChallenge.value = nextSession
+  }
+}
+
+function handleToggleOptionalSubItem(challengeIndex, subId, nextCompleted) {
+  const key = Number(challengeIndex)
+  const prevIds = sessionToggledOptionalByChallenge.value[key] || []
+  if (!prevIds.includes(subId)) {
+    sessionToggledOptionalByChallenge.value = {
+      ...sessionToggledOptionalByChallenge.value,
+      [key]: [...prevIds, subId]
+    }
+  }
+  store.toggleSubItem(challengeIndex, subId, nextCompleted)
+}
+
+function optionalSubItemsForTarget(target) {
+  const chIdx = Number(target?.challengeIndex)
+  const challenge = challengeByIndex.value.get(chIdx)
+  if (!challenge) return []
+  const keepSubIds = isOptionalExpanded(chIdx)
+    ? (sessionToggledOptionalByChallenge.value[chIdx] || [])
+    : []
+  return resolveExpandableOptionalSubItems({
+    challenge,
+    target,
+    currentWave: props.wave,
+    allWaves: store.waves,
+    subItemPrices: store.subItemL1Prices,
+    rules: store.rules,
+    keepSubIds,
+    lang: store.lang
+  })
+}
+
+function optionalToggleLabel(target) {
+  const chIdx = Number(target?.challengeIndex)
+  if (isOptionalExpanded(chIdx)) {
+    return isEn.value ? 'Hide extra options' : '收起其余可选'
+  }
+  const count = optionalSubItemsForTarget(target).filter((s) => !s.completed).length
+  return isEn.value
+    ? `Show ${count} more options`
+    : `展开其余 ${count} 个可选`
+}
 
 function threadAction(threadId) {
   return getThreadMarketAction(threadId, { scope: waveScope.value, isEn: isEn.value })
@@ -1297,6 +1449,48 @@ const activeMechanicSummary = computed(() => {
 .wave-subitem-wrap {
   display: flex;
   flex-direction: column;
+}
+
+.wave-subitem__l1 {
+  flex: 0 0 auto;
+  font-family: var(--font-numeric);
+  font-variant-numeric: tabular-nums;
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
+.wave-optional-toggle-row {
+  padding-top: 2px;
+}
+
+.wave-optional-toggle {
+  padding: 0;
+  height: 22px;
+  font-size: 11.5px;
+  color: var(--text-secondary) !important;
+  margin-left: 0 !important;
+
+  &:hover {
+    color: var(--text-primary) !important;
+  }
+}
+
+.wave-optional-toggle__caret {
+  margin-right: 4px;
+  font-size: 11px;
+  transition: transform 0.14s ease;
+
+  &.is-open {
+    transform: rotate(180deg);
+  }
+}
+
+.wave-optional-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding-top: 4px;
+  border-top: 1px dashed var(--border-lighter);
 }
 
 .wave-subitem__actions {

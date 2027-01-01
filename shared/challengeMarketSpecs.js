@@ -600,20 +600,79 @@ export const CH22_VISCERA_ITEMS = Object.freeze([
   Object.freeze({ subId: '22.17', textCn: '卡塔莉娜之梦魇羽翼', textEn: 'Nightmarish Wings of Catarina', tradeNameCn: '卡塔莉娜之梦魇羽翼', tradeNameEn: 'Nightmarish Wings of Catarina', category: 'viscera' })
 ])
 
+/**
+ * 双服均经 catalog.json / catalog.international.json `currencyLabels` 核实的浮士德通货交易所 Boss 门票碎片映射。
+ * 排除需要词缀/物等/传奇图筛选的非通货交易所门票（如 81+ 欧罗什先祖秘藏日志、禁域典籍、81+ 大地巨虎、脑层传奇图）。
+ */
+export const BOSS_TICKET_EXCHANGE_SLUGS = Object.freeze({
+  // #28 赛季机制首领碎片/门票
+  'exact:an-audience-with-the-king': 'an-audience-with-the-king',
+  'exact:sacred-blossom': 'sacred-blossom',
+  'map:syndicate-medallion': 'syndicate-medallion',
+  'exact:simulacrum': 'simulacrum',
+  'exact:hivebrain-gland': 'hivebrain-gland',
+  'fragment:the-black-barya': 'the-black-barya',
+  'exact:eye-of-zorath-inevitable': 'zoraths-eye-of-the-inevitable',
+  'exact:eye-of-zorath-ominous': 'zoraths-eye-of-malevolence',
+  'exact:eye-of-zorath-grasping': 'zoraths-eye-of-authority',
+  'exact:eye-of-zorath-endless': 'zoraths-eye-of-the-endless',
+  // #34 普通巅峰首领碎片/邀请
+  'exact:al-hezmins-crest': 'al-hezmins-crest',
+  'exact:barans-crest': 'barans-crest',
+  'exact:droxs-crest': 'droxs-crest',
+  'exact:veritanias-crest': 'veritanias-crest',
+  'exact:fragment-of-constriction': 'fragment-of-constriction',
+  'exact:fragment-of-enslavement': 'fragment-of-enslavement',
+  'exact:fragment-of-eradication': 'fragment-of-eradication',
+  'exact:fragment-of-purification': 'fragment-of-purification',
+  'exact:the-mavens-writ': 'the-mavens-writ',
+  'exact:incandescent-invitation': 'incandescent-invitation',
+  'exact:screaming-invitation': 'screaming-invitation',
+  'exact:fragment-of-the-phoenix': 'phoenix',
+  'exact:fragment-of-the-hydra': 'hydra',
+  'exact:fragment-of-the-minotaur': 'minot',
+  'exact:fragment-of-the-chimera': 'chimer',
+  'exact:echo-of-reverence': 'echo-of-reverence',
+  'exact:echo-of-trauma': 'echo-of-trauma',
+  'exact:echo-of-loneliness': 'echo-of-loneliness',
+  // 终极裂界者普通碎片（#33 恐惧双吃）
+  'exact:fragment-of-knowledge': 'fragment-of-knowledge',
+  'exact:fragment-of-shape': 'fragment-of-shape',
+  'exact:fragment-of-emptiness': 'fragment-of-emptiness',
+  'exact:fragment-of-terror': 'fragment-of-terror',
+  // #39 85 级终极巅峰碎片
+  'exact:awakening-fragment': 'awakening-fragment',
+  'exact:decaying-fragment': 'decaying-fragment',
+  'exact:reality-fragment': 'reality-fragment',
+  'exact:blazing-fragment': 'blazing-fragment',
+  'exact:devouring-fragment': 'devouring-fragment',
+  'exact:synthesising-fragment': 'synthesising-fragment',
+  'exact:cosmic-fragment': 'cosmic-fragment',
+  'exact:reverent-fragment': 'reverent-fragment',
+  'exact:traumatic-fragment': 'traumatic-fragment',
+  'exact:lonely-fragment': 'lonely-fragment'
+})
+
+export const OLROTH_LOGBOOK_BOSS_STAT_ID = 'implicit.stat_3159649981|4'
+
 function ticketsFromBossVariant(variantId) {
   const v = findBossVariantById(variantId)
   if (!v || !Array.isArray(v.tickets)) return Object.freeze([])
-  return Object.freeze(v.tickets.map((t) => Object.freeze({
-    itemKey: t.itemKey,
-    nameCn: t.nameCn,
-    nameEn: t.nameEn,
-    quantity: Math.max(1, Number(t.amount) || 1),
-    baseTypeCn: t.baseTypeCn || '',
-    baseTypeEn: t.baseTypeEn || '',
-    aliasesCn: t.aliasesCn || [],
-    aliasesEn: t.aliasesEn || [],
-    tradeFilter: t.tradeFilter || null
-  })))
+  return Object.freeze(v.tickets.map((t) => {
+    const exchangeSlug = BOSS_TICKET_EXCHANGE_SLUGS[t.itemKey] || ''
+    return Object.freeze({
+      itemKey: t.itemKey,
+      nameCn: t.nameCn,
+      nameEn: t.nameEn,
+      quantity: Math.max(1, Number(t.amount) || 1),
+      baseTypeCn: t.baseTypeCn || '',
+      baseTypeEn: t.baseTypeEn || '',
+      aliasesCn: t.aliasesCn || [],
+      aliasesEn: t.aliasesEn || [],
+      tradeFilter: t.tradeFilter || null,
+      ...(exchangeSlug ? { exchangeSlug, isCurrencyExchange: true } : {})
+    })
+  }))
 }
 
 /**
@@ -651,7 +710,14 @@ export const CH28_LEAGUE_BOSSES = Object.freeze([
     nameEn: 'Catarina',
     tradeable: true,
     tickets: Object.freeze([
-      Object.freeze({ itemKey: 'map:syndicate-medallion', nameCn: '辛迪加徽章', nameEn: 'Syndicate Medallion', quantity: 1 })
+      Object.freeze({
+        itemKey: 'map:syndicate-medallion',
+        nameCn: '辛迪加徽章',
+        nameEn: 'Syndicate Medallion',
+        quantity: 1,
+        exchangeSlug: 'syndicate-medallion',
+        isCurrencyExchange: true
+      })
     ])
   }),
   Object.freeze({
@@ -668,10 +734,24 @@ export const CH28_LEAGUE_BOSSES = Object.freeze([
     nameCn: '欧罗什',
     nameEn: 'Olroth',
     tradeable: true,
-    noteCn: '需带「包含首领：骑士之主欧罗什」词缀的先祖秘藏日志',
-    noteEn: 'Expedition Logbook with Knights of the Sun boss (Olroth)',
+    noteCn: '需带 81+ 区域等级且含「区域内有堕落之源欧罗什」基底词缀的先祖秘藏日志',
+    noteEn: 'Expedition Logbook (Area Lv 81+) with implicit "Area contains Olroth, Origin of the Fall"',
     tickets: Object.freeze([
-      Object.freeze({ itemKey: 'logbook:olroth', nameCn: '先祖秘藏日志', nameEn: 'Expedition Logbook', quantity: 1, areaLevelMin: 81 })
+      Object.freeze({
+        itemKey: 'logbook:olroth',
+        nameCn: '先祖秘藏日志',
+        nameEn: 'Expedition Logbook',
+        quantity: 1,
+        areaLevelMin: 81,
+        statGroups: Object.freeze([
+          Object.freeze({
+            type: 'and',
+            filters: Object.freeze([
+              Object.freeze({ id: OLROTH_LOGBOOK_BOSS_STAT_ID })
+            ])
+          })
+        ])
+      })
     ])
   }),
   Object.freeze({
@@ -707,7 +787,14 @@ export const CH28_LEAGUE_BOSSES = Object.freeze([
     nameEn: 'Simulacrum',
     tradeable: true,
     tickets: Object.freeze([
-      Object.freeze({ itemKey: 'exact:simulacrum', nameCn: '梦魇拟像', nameEn: 'Simulacrum', quantity: 1, exchangeSlug: 'simulacrum' })
+      Object.freeze({
+        itemKey: 'exact:simulacrum',
+        nameCn: '梦魇拟像',
+        nameEn: 'Simulacrum',
+        quantity: 1,
+        exchangeSlug: 'simulacrum',
+        isCurrencyExchange: true
+      })
     ])
   }),
   Object.freeze({
@@ -732,7 +819,8 @@ export const CH28_LEAGUE_BOSSES = Object.freeze([
         nameEn: 'The Black Barya',
         quantity: 1,
         category: 'map',
-        exchangeSlug: 'the-black-barya'
+        exchangeSlug: 'the-black-barya',
+        isCurrencyExchange: true
       })
     ])
   }),
@@ -1820,6 +1908,27 @@ export function buildTradeQueryPayload({ serverId = 'cn', spec = {}, overrides =
 }
 
 /**
+ * 统一构造 #28 / #34 / #39 / 恐惧首领门票的官方 Trade search 查询 payload（含唯一图、区域等级、物等与基底词缀过滤）。
+ */
+export function buildBossTicketQueryPayload({ serverId = 'cn', ticket = {} } = {}) {
+  const isUniqueMap = ticket?.tradeFilter?.kind === 'unique_map'
+  return buildTradeQueryPayload({
+    serverId,
+    spec: {
+      nameCn: isUniqueMap ? ticket.nameCn : undefined,
+      nameEn: isUniqueMap ? ticket.nameEn : undefined,
+      typeCn: isUniqueMap ? undefined : (ticket.baseTypeCn || ticket.nameCn),
+      typeEn: isUniqueMap ? undefined : (ticket.baseTypeEn || ticket.nameEn),
+      rarity: isUniqueMap ? 'unique' : undefined,
+      category: ticket.category || undefined,
+      ilvlMin: ticket.ilvlMin || undefined,
+      areaLevelMin: ticket.areaLevelMin || undefined,
+      statGroups: Array.isArray(ticket.statGroups) && ticket.statGroups.length > 0 ? ticket.statGroups : undefined
+    }
+  })
+}
+
+/**
  * 构造双服官方 PoE Trade exchange 查询 payload（纯函数）。
  */
 export function buildExchangeQueryPayload({
@@ -2093,8 +2202,17 @@ function formatChaosBrief(val) {
 }
 
 /**
+ * 浮士德通货交易所参考价说明提示文本（悬停 tooltip）。
+ */
+export function getCurrencyExchangeFallbackTooltip({ isEn = false } = {}) {
+  return isEn
+    ? 'Primarily traded via in-game Currency Exchange; no web instant-buyout listings found.'
+    : '主要在游戏内通货交易所交易，网页直购暂无挂单'
+}
+
+/**
  * 挑战比价 N 选 K 列表单行价格标签纯函数：
- * 实查价 > 不可交易(无门票) > 实查无货(noListings/已核验空) > L1 参考估价 > 待查。
+ * 实查价 > 不可交易(无门票) > 浮士德通货市集参考价 > 实查无货(noListings/已核验空) > L1 参考估价 > 待查。
  * 严禁 L1 估价覆盖已实查确认无货（noListings: true）的条目。
  */
 export function formatChallengePickItemPrice(item, { isEn = false, resultTier = '' } = {}) {
@@ -2103,6 +2221,11 @@ export function formatChallengePickItemPrice(item, { isEn = false, resultTier = 
   if (item.totalChaos != null) return `${formatChaosBrief(item.totalChaos)} C`
   if (item.robustChaos != null) return `${formatChaosBrief(item.robustChaos)} C`
   if (item.tradeable === false) return isEn ? 'Self-farm' : '无门票'
+  if (item.currencyExchangeFallback === true && item.currencyExchangeChaos != null) {
+    return isEn
+      ? `Currency Exch ~${formatChaosBrief(item.currencyExchangeChaos)} C`
+      : `通货市集 ~${formatChaosBrief(item.currencyExchangeChaos)} C`
+  }
   if (item.noListings === true || item.verified === true) {
     return isEn ? 'No listings' : '暂无挂单'
   }
@@ -2113,6 +2236,29 @@ export function formatChallengePickItemPrice(item, { isEn = false, resultTier = 
     return isEn ? 'No listings' : '暂无挂单'
   }
   return isEn ? 'N/A' : '待查'
+}
+
+/**
+ * Boss 多门票子行价格标签纯函数（与父行 formatChallengePickItemPrice 保持 100% 口径一致）：
+ * 实查价 > 浮士德通货市集参考价 > 已实查无货(noListings / parentVerified) > 未核验 L1 估价。
+ */
+export function formatChallengeBossTicketPrice(ticket, { parentVerified = false, isEn = false } = {}) {
+  if (!ticket || typeof ticket !== 'object') return ''
+  if (ticket.totalChaos != null) {
+    return `${formatChaosBrief(ticket.totalChaos)} C`
+  }
+  if (ticket.currencyExchangeFallback === true && ticket.l1TotalChaos != null) {
+    return isEn
+      ? `Currency Exch ~${formatChaosBrief(ticket.l1TotalChaos)} C`
+      : `通货市集 ~${formatChaosBrief(ticket.l1TotalChaos)} C`
+  }
+  if (ticket.noListings === true || parentVerified === true) {
+    return isEn ? 'No listings' : '暂无挂单'
+  }
+  if (ticket.l1TotalChaos != null) {
+    return `~${formatChaosBrief(ticket.l1TotalChaos)} C`
+  }
+  return ''
 }
 
 /**

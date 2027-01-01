@@ -49,6 +49,7 @@ import {
   getMavenUberElderComboTickets,
   findChallengeItemSpec,
   buildTradeQueryPayload,
+  buildBossTicketQueryPayload,
   buildDirectTradeUrl,
   buildInfluencedSlotQueryPayload,
   buildThreeForOneUniqueQueryPayload,
@@ -557,6 +558,7 @@ export class ChallengeMarketQueryService {
     strategyId = '',
     specId = '',
     specIds = null,
+    plannerSubItemPrices = false,
     completedSubItemIds = [],
     league = '',
     lang = 'zh'
@@ -566,6 +568,25 @@ export class ChallengeMarketQueryService {
     const catalog = await this.loadL1Catalog(targetLeague)
     const chaosPerDivine = this.resolveChaosPerDivine(targetLeague, catalog)
     const completedSet = new Set(Array.isArray(completedSubItemIds) ? completedSubItemIds.map(String) : [])
+
+    // 规划器 L1 子项成本汇总（0 官服请求，仅读本地 L1 价格库）
+    if (plannerSubItemPrices) {
+      const subItemPrices = this._buildPlannerSubItemPrices({
+        serverId,
+        league: targetLeague,
+        catalog,
+        lang
+      })
+      return {
+        ok: true,
+        tier: 'L1',
+        serverId,
+        league: targetLeague,
+        chaosPerDivine,
+        updatedAt: catalog?.updatedAt || '',
+        subItemPrices
+      }
+    }
 
     // 批量查 B 类单品/丝线/耗材 L0+L1
     if (Array.isArray(specIds) && specIds.length > 0) {
@@ -618,6 +639,38 @@ export class ChallengeMarketQueryService {
       updatedAt: catalog?.updatedAt || '',
       ...data
     }
+  }
+
+  _buildPlannerSubItemPrices({ serverId, league, catalog, lang = 'zh' }) {
+    const prices = {}
+    const emptyCompleted = new Set()
+
+    for (const strategyId of ['ch28_league_boss', 'ch34_pinnacle_boss', 'ch39_uber_boss']) {
+      const res = this._buildStrategyL1(strategyId, { serverId, league, catalog, completedSet: emptyCompleted, lang })
+      for (const boss of res?.items || []) {
+        if (boss?.subId && boss.tradeable !== false && boss.l1TotalChaos != null) {
+          prices[boss.subId] = boss.l1TotalChaos
+        }
+      }
+    }
+
+    if (prices['28.11'] != null) {
+      prices['21.6'] = prices['28.11']
+    } else {
+      const s216 = this._buildSingleSpecL1('sub:21.6', { serverId, league, catalog, lang })
+      if (s216?.l1TotalChaos != null) prices['21.6'] = s216.l1TotalChaos
+    }
+
+    for (const strategyId of ['ch23_unique_maps', 'ch22_viscera', 'ch15_currency']) {
+      const res = this._buildStrategyL1(strategyId, { serverId, league, catalog, completedSet: emptyCompleted, lang })
+      for (const item of res?.items || []) {
+        if (item?.subId && item.l1Chaos != null) {
+          prices[item.subId] = item.l1Chaos
+        }
+      }
+    }
+
+    return prices
   }
 
   _buildSingleSpecL1(specId, { serverId, league, catalog, lang = 'zh' }) {
@@ -912,34 +965,29 @@ export class ChallengeMarketQueryService {
         let sum = 0
         let allPriced = boss.tickets.length > 0
         const tickets = boss.tickets.map((t) => {
-          const l1 = lookupCatalogPrice(catalog, [t.nameCn, t.nameEn, ...(t.aliasesCn || []), ...(t.aliasesEn || [])], {
-            kind: t.tradeFilter?.kind === 'unique_map' ? 'uniqueMap' : 'any'
-          })
+          const hasSpecificStatFilter = Array.isArray(t.statGroups) && t.statGroups.length > 0
+          const l1 = hasSpecificStatFilter
+            ? null
+            : lookupCatalogPrice(catalog, [t.nameCn, t.nameEn, ...(t.aliasesCn || []), ...(t.aliasesEn || [])], {
+                kind: t.tradeFilter?.kind === 'unique_map' ? 'uniqueMap' : 'any'
+              })
           const unitChaos = l1?.chaosValue ?? null
           if (unitChaos != null) sum += unitChaos * (t.quantity || 1)
           else allPriced = false
-          const payload = buildTradeQueryPayload({
-            serverId,
-            spec: {
-              nameCn: t.tradeFilter?.kind === 'unique_map' ? t.nameCn : undefined,
-              nameEn: t.tradeFilter?.kind === 'unique_map' ? t.nameEn : undefined,
-              typeCn: t.tradeFilter?.kind === 'unique_map' ? undefined : t.nameCn,
-              typeEn: t.tradeFilter?.kind === 'unique_map' ? undefined : t.nameEn,
-              rarity: t.tradeFilter?.kind === 'unique_map' ? 'unique' : undefined,
-              category: t.category || undefined,
-              ilvlMin: t.ilvlMin || undefined,
-              areaLevelMin: t.areaLevelMin || undefined
-            }
-          })
+          const payload = buildBossTicketQueryPayload({ serverId, ticket: t })
+          const exchangeSlug = String(t.exchangeSlug || '').trim()
+          const isCurrencyExchange = Boolean(t.isCurrencyExchange || exchangeSlug)
           return {
             itemKey: t.itemKey,
             nameCn: t.nameCn,
             nameEn: t.nameEn,
             quantity: t.quantity || 1,
+            exchangeSlug,
+            isCurrencyExchange,
             l1UnitChaos: unitChaos,
             l1TotalChaos: unitChaos != null ? roundChaos(unitChaos * (t.quantity || 1)) : null,
-            tradeUrl: t.exchangeSlug
-              ? buildDirectTradeUrl({ serverId, league, exchangeSlug: t.exchangeSlug, exchangeMinimum: t.quantity || 1 })
+            tradeUrl: exchangeSlug
+              ? buildDirectTradeUrl({ serverId, league, exchangeSlug, exchangeMinimum: t.quantity || 1 })
               : buildDirectTradeUrl({ serverId, league, queryPayload: payload }),
             queryPayload: payload
           }
@@ -2458,19 +2506,28 @@ export class ChallengeMarketQueryService {
         const v = verifiedBySub.get(b.subId)
         return v ? { ...b, ...v, verified: true } : { ...b, verified: false }
       })
+      const effectiveSortPrice = (item) => {
+        if (!item.verified) return item.l1TotalChaos ?? Infinity
+        if (item.totalChaos != null) return item.totalChaos
+        if (item.currencyExchangeFallback && item.currencyExchangeChaos != null) {
+          return item.currencyExchangeChaos
+        }
+        return Infinity
+      }
       merged.sort((a, b) => {
         if (a.tradeable !== b.tradeable) return a.tradeable ? -1 : 1
-        const pa = a.verified ? (a.totalChaos ?? Infinity) : (a.l1TotalChaos ?? Infinity)
-        const pb = b.verified ? (b.totalChaos ?? Infinity) : (b.l1TotalChaos ?? Infinity)
-        return pa - pb
+        return effectiveSortPrice(a) - effectiveSortPrice(b)
       })
       return merged
     }
 
     try {
       for (const boss of targets) {
-        let sum = 0
-        let allAvailable = true
+        let liveSum = 0
+        let mixedSum = 0
+        let allLive = true
+        let allLiveOrExchange = true
+        let anyExchangeFallback = false
         const verifiedTickets = []
         for (const t of boss.tickets) {
           let summary = ticketCache.get(t.itemKey)
@@ -2507,19 +2564,58 @@ export class ChallengeMarketQueryService {
             doneQueries += 1
             ticketCache.set(t.itemKey, summary)
           }
-          const lineChaos = summary.unitChaos != null ? roundChaos(summary.unitChaos * (t.quantity || 1)) : null
-          if (lineChaos != null) sum += lineChaos
-          else allAvailable = false
+          const hasLiveListing = summary.unitChaos != null && Number(summary.sampleCount) > 0
+          const lineChaos = hasLiveListing ? roundChaos(summary.unitChaos * (t.quantity || 1)) : null
+          const isExchangeFallback = !hasLiveListing && Boolean(t.isCurrencyExchange || t.exchangeSlug) && t.l1TotalChaos != null
+          const ticketNoListings = !hasLiveListing && !isExchangeFallback
+
+          if (lineChaos != null) {
+            liveSum += lineChaos
+            mixedSum += lineChaos
+          } else if (isExchangeFallback) {
+            allLive = false
+            anyExchangeFallback = true
+            mixedSum += t.l1TotalChaos
+          } else {
+            allLive = false
+            allLiveOrExchange = false
+          }
+
           verifiedTickets.push({
             ...t,
             ...summary,
-            totalChaos: lineChaos
+            tradeUrl: isExchangeFallback ? (t.tradeUrl || summary.tradeUrl) : (summary.tradeUrl || t.tradeUrl),
+            totalChaos: lineChaos,
+            currencyExchangeFallback: isExchangeFallback,
+            noListings: ticketNoListings
           })
         }
-        verifiedBySub.set(boss.subId, {
-          totalChaos: allAvailable ? roundChaos(sum) : null,
-          tickets: verifiedTickets
-        })
+
+        if (allLive && verifiedTickets.length > 0) {
+          verifiedBySub.set(boss.subId, {
+            totalChaos: roundChaos(liveSum),
+            currencyExchangeFallback: false,
+            currencyExchangeChaos: null,
+            noListings: false,
+            tickets: verifiedTickets
+          })
+        } else if (allLiveOrExchange && anyExchangeFallback && verifiedTickets.length > 0) {
+          verifiedBySub.set(boss.subId, {
+            totalChaos: null,
+            currencyExchangeFallback: true,
+            currencyExchangeChaos: roundChaos(mixedSum),
+            noListings: false,
+            tickets: verifiedTickets
+          })
+        } else {
+          verifiedBySub.set(boss.subId, {
+            totalChaos: null,
+            currencyExchangeFallback: false,
+            currencyExchangeChaos: null,
+            noListings: true,
+            tickets: verifiedTickets
+          })
+        }
       }
       const items = mergeBosses()
       emitProgress({

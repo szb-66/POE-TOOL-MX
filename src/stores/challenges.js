@@ -378,6 +378,9 @@ export const useChallengesStore = defineStore('challenges', () => {
   const openMarketKeys = ref({})
   const teleportingListingId = ref('')
   const activeMarketServerId = ref(getActiveServerContext()?.id || 'cn')
+  const subItemL1Prices = shallowRef({})
+  let subItemL1LoadedServerId = ''
+  let subItemL1LoadPromise = null
   const backendKeyToUiKey = new Map()
   let unsubscribeMarketProgress = null
   let unsubscribeLeagueChange = null
@@ -769,13 +772,70 @@ export const useChallengesStore = defineStore('challenges', () => {
     }
   }
 
+  /**
+   * 仅从本地 L1 行情库读取 N 选 M 可买门票/地图/内脏/通货估算成本（0 官服请求，离线/失败优雅回退静态默认权重）。
+   * 注意：刷新本地 L1 价格绝不触发重排或改写已锁定计划（lockedPlan）。
+   */
+  async function loadSubItemL1Prices({ force = false, l1Impl = null } = {}) {
+    const serverId = getActiveServerContext()?.id || 'cn'
+    if (
+      !force &&
+      !l1Impl &&
+      subItemL1LoadedServerId === serverId &&
+      Object.keys(subItemL1Prices.value || {}).length > 0
+    ) {
+      return subItemL1Prices.value
+    }
+    if (subItemL1LoadPromise && !force && !l1Impl) {
+      return subItemL1LoadPromise
+    }
+
+    const run = (async () => {
+      try {
+        const invokeL1 = typeof l1Impl === 'function'
+          ? l1Impl
+          : (opts) => electronApi.challenges?.getMarketL1?.(opts)
+        if (typeof invokeL1 !== 'function') return subItemL1Prices.value
+        const res = await invokeL1({
+          plannerSubItemPrices: true,
+          league: resolveCurrentMarketLeague(),
+          lang: lang.value
+        })
+        // 若期间已切服则丢弃过期回调
+        if ((getActiveServerContext()?.id || 'cn') !== serverId) {
+          return subItemL1Prices.value
+        }
+        if (res?.ok && res.subItemPrices && typeof res.subItemPrices === 'object') {
+          const clean = {}
+          for (const [k, v] of Object.entries(res.subItemPrices)) {
+            const num = Number(v)
+            if (Number.isFinite(num) && num > 0) clean[String(k)] = num
+          }
+          subItemL1Prices.value = clean
+          subItemL1LoadedServerId = serverId
+        }
+      } catch {
+        // 离线或无本地行情库时静默回退静态默认权重，绝不阻断页面加载
+      }
+      return subItemL1Prices.value
+    })()
+
+    if (!l1Impl) subItemL1LoadPromise = run
+    try {
+      return await run
+    } finally {
+      if (subItemL1LoadPromise === run) subItemL1LoadPromise = null
+    }
+  }
+
   async function ensureLoaded({
     catalogOverride = null,
     rulesOverride = null,
     graphOverride = null,
     storageOverride = null,
     stateApiOverride = null,
-    skipAutoMarketLoad = false
+    skipAutoMarketLoad = false,
+    l1Impl = null
   } = {}) {
     if (storageOverride) storageRef = storageOverride
     if (stateApiOverride) stateApiRef = stateApiOverride
@@ -785,6 +845,14 @@ export const useChallengesStore = defineStore('challenges', () => {
         await atlasTreeStore.ensureLoaded({ graphOverride, skipAutoMarketLoad })
       } else if (!skipAutoMarketLoad && !atlasTreeStore.variantMarket?.ready) {
         void atlasTreeStore.loadVariantMarketPrices({ force: false })
+      }
+      const hasLocked = isValidLockedPlanSnapshot(lockedPlan.value, catalog.value)
+      if (!skipAutoMarketLoad) {
+        if (hasLocked) {
+          void loadSubItemL1Prices({ force: false, l1Impl })
+        } else {
+          await loadSubItemL1Prices({ force: false, l1Impl })
+        }
       }
       ensureLockedPlanInitialized({ persist: true })
       return true
@@ -806,6 +874,14 @@ export const useChallengesStore = defineStore('challenges', () => {
       catalog.value = catMod?.default || catMod
       rules.value = rulesMod?.default || rulesMod
       loaded.value = true
+      const hasLocked = isValidLockedPlanSnapshot(lockedPlan.value, catalog.value)
+      if (!skipAutoMarketLoad) {
+        if (hasLocked) {
+          void loadSubItemL1Prices({ force: false, l1Impl })
+        } else {
+          await loadSubItemL1Prices({ force: false, l1Impl })
+        }
+      }
       ensureLockedPlanInitialized({ persist: true })
       return true
     } catch (error) {
@@ -833,6 +909,7 @@ export const useChallengesStore = defineStore('challenges', () => {
       },
       atlasGraph: atlasTreeStore.graph,
       itemPrices: itemPrices.value,
+      subItemPrices: subItemL1Prices.value,
       atlasBudget: atlasBudgetOverride.value,
       atlasProgress: hasEffectiveAtlasProgress(atlasProgress.value) ? atlasProgress.value : null,
       preferredMechanics: preferredMechanics.value,
@@ -899,6 +976,7 @@ export const useChallengesStore = defineStore('challenges', () => {
       },
       atlasGraph: atlasTreeStore.graph,
       itemPrices: itemPrices.value,
+      subItemPrices: subItemL1Prices.value,
       atlasBudget: atlasBudgetOverride.value,
       atlasProgress: hasEffectiveAtlasProgress(atlasProgress.value) ? atlasProgress.value : null,
       preferredMechanics: preferredMechanics.value,
@@ -1628,12 +1706,15 @@ export const useChallengesStore = defineStore('challenges', () => {
     return [...pinnedWaveOrder.value]
   }
 
-  async function requestReplanOrder({ confirmImpl = null } = {}) {
+  async function requestReplanOrder({ confirmImpl = null, l1Impl = null, skipAutoMarketLoad = false } = {}) {
     if (typeof confirmImpl === 'function') {
       const confirmed = await confirmImpl()
       if (!confirmed) {
         return { ok: false, cancelled: true, replanned: false }
       }
+    }
+    if (!skipAutoMarketLoad && (typeof l1Impl === 'function' || Object.keys(subItemL1Prices.value || {}).length === 0)) {
+      await loadSubItemL1Prices({ force: Boolean(l1Impl), l1Impl })
     }
     const waveOrder = replanWaveOrder()
     return { ok: true, cancelled: false, replanned: true, waveOrder }
@@ -1942,6 +2023,8 @@ export const useChallengesStore = defineStore('challenges', () => {
     expandedKey.value = ''
     teleportingListingId.value = ''
     backendKeyToUiKey.clear()
+    subItemL1Prices.value = {}
+    subItemL1LoadedServerId = ''
     activeMarketServerId.value = getActiveServerContext()?.id || 'cn'
   }
 
@@ -2319,6 +2402,7 @@ export const useChallengesStore = defineStore('challenges', () => {
     openMarketKeys,
     teleportingListingId,
     activeMarketServerId,
+    subItemL1Prices,
     lang,
     itemPrices,
     plan,
@@ -2342,6 +2426,7 @@ export const useChallengesStore = defineStore('challenges', () => {
     hydratePersistedState,
     flushPendingPersist,
     ensureLoaded,
+    loadSubItemL1Prices,
     toggleChallenge,
     toggleSubItem,
     resetChallengeOverride,

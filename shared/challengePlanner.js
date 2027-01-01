@@ -177,6 +177,180 @@ function readThreadPrice(itemPrices, threadId) {
   return positiveFinite(entry)
 }
 
+function readSubItemPrice(subItemPrices, itemPrices, subId) {
+  const id = String(subId || '').trim()
+  if (!id) return null
+  const raw = (subItemPrices && typeof subItemPrices === 'object' ? subItemPrices[id] : null)
+    ?? (itemPrices?.subItems && typeof itemPrices.subItems === 'object' ? itemPrices.subItems[id] : null)
+  if (raw && typeof raw === 'object') {
+    return positiveFinite(raw.chaosValue ?? raw.chaos ?? raw.totalChaos ?? raw.l1TotalChaos)
+  }
+  return positiveFinite(raw)
+}
+
+function computeDirectPricePenalty(chaos, weight = 36) {
+  const c = positiveFinite(chaos)
+  if (c === null) return 0
+  return Math.log1p(c) * weight
+}
+
+/**
+ * 为同类可买门票/物品 N 选 M 挑战构建相对基准价的连续对数价格调权函数：
+ * - 相对基准取候选已定价下四分位~中位数（40% 分位）并与默认参考价夹逼，避免极端天价单品（如 4945 C 漆黑巴雅、50000 C 魔镜）拉高基准；
+ * - 低于基准的便宜选项得正分、高于基准的高价选项得强负分；无 L1 价的条目得 0 分并优雅回退静态难度兜底。
+ */
+function buildChallengePriceAdjuster(ch, { subItemPrices, itemPrices, defaultRefChaos = 30, weight = 55 } = {}) {
+  const prices = []
+  for (const sub of ch?.subItems || []) {
+    if (sub.completed) continue
+    const p = readSubItemPrice(subItemPrices, itemPrices, sub.id)
+    if (p !== null) prices.push(p)
+  }
+  if (prices.length === 0) {
+    return { hasAnyPrice: false, refChaos: defaultRefChaos, scoreFor: () => 0 }
+  }
+  prices.sort((a, b) => a - b)
+  let refChaos = defaultRefChaos
+  if (prices.length >= 3) {
+    const p40Idx = Math.min(prices.length - 1, Math.floor((prices.length - 1) * 0.4))
+    const rawRef = prices[p40Idx]
+    refChaos = Math.max(defaultRefChaos * 0.2, Math.min(defaultRefChaos * 4, rawRef))
+  }
+  const refLog = Math.log1p(refChaos)
+  return {
+    hasAnyPrice: true,
+    refChaos,
+    scoreFor: (subId) => {
+      const p = readSubItemPrice(subItemPrices, itemPrices, subId)
+      if (p === null) return 0
+      return -weight * (Math.log1p(p) - refLog)
+    }
+  }
+}
+
+export const EXPANDABLE_OPTIONAL_CHALLENGE_INDICES = Object.freeze(new Set([
+  15, // 玩转通货（17 选 12）
+  21, // 神秘幻境（6 选 3）
+  22, // 狼心狗肺（17 选 8）
+  23, // 无双传奇（18 选 15）
+  28, // 血脉传承（12 选 7）
+  34, // 卜可思议（10 选 5）
+  39  // 终极使命（10 选 3）
+]))
+
+const NON_TRADEABLE_OPTIONAL_SUB_IDS = Object.freeze(new Set(['28.1', '28.5']))
+const FREE_IN_MAP_OPTIONAL_SUB_IDS = Object.freeze(new Set(['21.1', '21.2', '21.3', '21.4', '21.5']))
+
+/**
+ * 解析卡片内 N 选 M 可买门票/物品挑战的「其余未完成可选子项」（纯函数）：
+ * - 严格排除当前卡片已展示的推荐子项，以及已分配到其他未完成波次的子项（如贪婪丝线波次的 28.1），避免重复冲突；
+ * - 支持按本地 L1 价格从低到高排序（免费图内项置前，无门票自刷项置后）；
+ * - 允许通过 keepSubIds 在当前展开会话内保留刚刚勾选的条目方便误点撤销。
+ */
+export function resolveExpandableOptionalSubItems({
+  challenge,
+  target,
+  currentWave = null,
+  allWaves = [],
+  subItemPrices = null,
+  rules = null,
+  keepSubIds = null,
+  lang = 'zh'
+} = {}) {
+  if (!challenge || challenge.completed || target?.completed) return []
+  const chIdx = Number(challenge.index)
+  if (!EXPANDABLE_OPTIONAL_CHALLENGE_INDICES.has(chIdx)) return []
+
+  const wavesList = Array.isArray(allWaves) ? allWaves : []
+  if (currentWave) {
+    if (target?.role === 'synergy') {
+      const hasPrimaryWave = wavesList.some((w) =>
+        w &&
+        w.id !== currentWave.id &&
+        !w.completed &&
+        (w.targets || []).some((t) => Number(t.challengeIndex) === chIdx && t.role !== 'synergy')
+      )
+      if (hasPrimaryWave) return []
+    }
+    if (chIdx === 28 && currentWave.waveKind === 'mapping') {
+      const hasTargeted28 = wavesList.some((w) =>
+        w &&
+        w.id !== currentWave.id &&
+        !w.completed &&
+        w.waveKind === 'targeted' &&
+        (w.targets || []).some((t) => Number(t.challengeIndex) === 28)
+      )
+      if (hasTargeted28) return []
+    }
+  }
+
+  const shownIds = new Set((target?.subItems || []).map((s) => String(s.id)))
+  const assignedElsewhereIds = new Set()
+  for (const w of wavesList) {
+    if (!w || (currentWave && w.id === currentWave.id) || w.completed) continue
+    for (const t of w.targets || []) {
+      if (Number(t.challengeIndex) !== chIdx) continue
+      for (const s of t.subItems || []) {
+        assignedElsewhereIds.add(String(s.id))
+      }
+    }
+  }
+
+  const keepSet = keepSubIds instanceof Set
+    ? keepSubIds
+    : new Set(Array.isArray(keepSubIds) ? keepSubIds.map(String) : [])
+
+  const subRuleById = new Map()
+  if (rules?.rules) {
+    const r = rules.rules.find((entry) => Number(entry.index) === chIdx)
+    for (const sr of r?.subRules || []) {
+      subRuleById.set(sr.subId, sr)
+    }
+  }
+
+  const isEn = lang === 'en'
+  const items = []
+  for (const sub of challenge.subItems || []) {
+    const sid = String(sub.id)
+    if (shownIds.has(sid) || assignedElsewhereIds.has(sid)) continue
+    if (sub.completed && !keepSet.has(sid)) continue
+    const l1Chaos = readSubItemPrice(subItemPrices, null, sid)
+    const sr = subRuleById.get(sid) || null
+    items.push({
+      id: sid,
+      index: sub.index,
+      textCn: sub.textCn,
+      textEn: sub.textEn,
+      text: isEn ? sub.textEn : sub.textCn,
+      current: sub.current,
+      target: sub.target,
+      remaining: sub.remaining,
+      completed: Boolean(sub.completed),
+      l1Chaos,
+      tipCn: sr?.tipCn || '',
+      tipEn: sr?.tipEn || '',
+      tip: isEn ? (sr?.tipEn || sr?.tipCn || '') : (sr?.tipCn || '')
+    })
+  }
+
+  const sortBucketAndCost = (item) => {
+    if (FREE_IN_MAP_OPTIONAL_SUB_IDS.has(item.id)) return { bucket: 0, cost: 0 }
+    if (item.l1Chaos !== null) return { bucket: 1, cost: item.l1Chaos }
+    if (NON_TRADEABLE_OPTIONAL_SUB_IDS.has(item.id)) return { bucket: 3, cost: Infinity }
+    return { bucket: 2, cost: Infinity }
+  }
+
+  items.sort((a, b) => {
+    const ka = sortBucketAndCost(a)
+    const kb = sortBucketAndCost(b)
+    if (ka.bucket !== kb.bucket) return ka.bucket - kb.bucket
+    if (ka.cost !== kb.cost) return ka.cost - kb.cost
+    return a.index - b.index
+  })
+
+  return items
+}
+
 function mechanicLabel(id, lang = 'zh') {
   const entry = MECHANIC_LABELS[id]
   if (!entry) return String(id || '')
@@ -616,6 +790,7 @@ function selectMultiChoiceTargets({
   mergedByIndex,
   rulesIndex,
   itemPrices,
+  subItemPrices = null,
   preferredSet,
   excludedSet,
   atlasProgress = null
@@ -870,16 +1045,22 @@ function selectMultiChoiceTargets({
     selectedByChallenge.set(40, pickTopK(ch40, scored40))
   }
 
-  // 5. #39（85 级巅峰 10 选 3）先选，再反馈覆盖 #34（普通巅峰 10 选 5）
-  // 当 #33 未完成且「恐惧 (feared)」未完成时，为尚未见证的恐惧 5 位首领施加适度正向加权（不硬锁，兼顾已有进度与难度平衡）
+  // 5. #39（85 级巅峰 10 选 3）先选，再反馈覆盖 #34（普通巅峰 10 选 5），均接入本地 L1 门票价格感知打分
+  // 当 #33 未完成且「恐惧 (feared)」未完成时，为尚未见证的恐惧 5 位首领施加适度正向加权（不硬锁，兼顾已有进度、门票价与难度平衡）
   const ch39 = getCh(39)
   const ch34 = getCh(34)
   const fearedPending = atlas33State.active && pendingMavenSet.has('feared')
   if (ch39 && !ch39.completed) {
+    const price39 = buildChallengePriceAdjuster(ch39, {
+      subItemPrices,
+      itemPrices,
+      defaultRefChaos: 120,
+      weight: 55
+    })
     const scored39 = ch39.subItems.map((sub) => {
       const sr = getSubRule(sub.id)
       const sub34 = ch34?.subItems[sub.index - 1]
-      let score = progressBonus(sub) * 1.2 - (sr?.difficulty || 4) * 30
+      let score = progressBonus(sub) * 1.2 - (sr?.difficulty || 4) * 30 + price39.scoreFor(sub.id)
       if (ch34 && !ch34.completed && sub34 && !sub34.completed) score += 40
       const fearedTargetId = FEARED_SUB_INDEX_TO_TARGET_ID[sub.index]
       if (fearedPending && fearedTargetId && !witnessedTargets[fearedTargetId]) {
@@ -893,9 +1074,15 @@ function selectMultiChoiceTargets({
     (selectedByChallenge.get(39) || []).map((id) => Number(id.split('.')[1]))
   )
   if (ch34 && !ch34.completed) {
+    const price34 = buildChallengePriceAdjuster(ch34, {
+      subItemPrices,
+      itemPrices,
+      defaultRefChaos: 80,
+      weight: 55
+    })
     const scored34 = ch34.subItems.map((sub) => {
       const sr = getSubRule(sub.id)
-      let score = progressBonus(sub) * 1.2 - (sr?.difficulty || 3) * 25
+      let score = progressBonus(sub) * 1.2 - (sr?.difficulty || 3) * 25 + price34.scoreFor(sub.id)
       if (chosen39Indexes.has(sub.index)) score += 240 // 被 #39 免费覆盖
       const fearedTargetId = FEARED_SUB_INDEX_TO_TARGET_ID[sub.index]
       if (fearedPending && fearedTargetId && !witnessedTargets[fearedTargetId]) {
@@ -940,22 +1127,51 @@ function selectMultiChoiceTargets({
   }
 
   // 7. 其余通用 pick_k 挑战（#15 / #18 / #21 / #22 / #23 / #25 / #26 / #28 / #38）
+  // 对可买门票/物品类挑战（#15 / #22 / #23 / #28 与 #21.6）接入本地 L1 连续价格惩罚，彻底取消 #21.6 <-> #28.11 不合理双向硬绑与 #23 盲跳 23.16
   const ch19 = getCh(19)
+  const PRICE_AWARE_REF_BY_CHALLENGE = Object.freeze({
+    15: 5,
+    22: 10,
+    23: 15,
+    28: 45
+  })
   for (const idx of [15, 18, 21, 22, 23, 25, 26, 28, 38]) {
     const ch = getCh(idx)
     if (!ch || ch.completed) continue
+    const priceAdjuster = PRICE_AWARE_REF_BY_CHALLENGE[idx]
+      ? buildChallengePriceAdjuster(ch, {
+          subItemPrices,
+          itemPrices,
+          defaultRefChaos: PRICE_AWARE_REF_BY_CHALLENGE[idx],
+          weight: 55
+        })
+      : null
     const scored = ch.subItems.map((sub) => {
       const sr = getSubRule(sub.id)
       let score = progressBonus(sub) * 1.2 - (sr?.difficulty || 2) * 20
       if (sr?.mechanicId && preferredSet.has(sr.mechanicId)) score += 1000
       if (sr?.mechanicId && excludedSet.has(sr.mechanicId)) score -= 1200
+      if (priceAdjuster) {
+        score += priceAdjuster.scoreFor(sub.id)
+      }
       if (idx === 25 && sub.id === '25.5' && ch19 && !ch19.completed) score += 80
-      if (idx === 21 && sub.id === '21.6' && !getCh(28)?.completed) score += 50
-      if (idx === 28 && sub.id === '28.11' && !getCh(21)?.completed) score += 60
-      if (idx === 28 && sub.id === '28.8' && sel13.includes('13.9')) score += 60
+      // #21.6 萨瑞斯需门票「漆黑巴雅」：相对 21.1~21.5 零门票免费沙海项施加直接连续价格惩罚，取消无条件联动硬加分
+      if (idx === 21 && sub.id === '21.6') {
+        const p216 = readSubItemPrice(subItemPrices, itemPrices, '21.6')
+          ?? readSubItemPrice(subItemPrices, itemPrices, '28.11')
+        if (p216 !== null) {
+          score -= computeDirectPricePenalty(p216, 36)
+        }
+      }
+      if (idx === 28 && sub.id === '28.8' && sel13.includes('13.9')) score += 45
       if (idx === 28 && sub.id === '28.1' && chosenThreadMechs.has('ultimatum')) score += 90
-      // #23 避开宗师大厅/多里亚尼迷城等最后 3 项高难高价图
-      if (idx === 23 && sub.index >= 16) score -= 40
+      // #23 无 L1 价格兜底时按经典高价传奇图（多里亚尼迷城 23.17 / 宗师大厅 23.18 / 暮光古庙 23.15 / 维克塔广场 23.11）降权，
+      // 彻底取消 sub.index >= 16 盲目跳过便宜的阿尔伦神柱(23.16)
+      if (idx === 23 && readSubItemPrice(subItemPrices, itemPrices, sub.id) === null) {
+        if (sub.id === '23.17' || sub.id === '23.18') score -= 60
+        else if (sub.id === '23.15') score -= 25
+        else if (sub.id === '23.11') score -= 20
+      }
       return { sub, score }
     })
     selectedByChallenge.set(idx, pickTopK(ch, scored))
@@ -3318,6 +3534,7 @@ export function buildChallengeGuidePlan({
   progressState = {},
   atlasGraph = null,
   itemPrices = {},
+  subItemPrices = null,
   atlasBudget = null,
   atlasProgress = null,
   preferredMechanics = [],
@@ -3363,11 +3580,12 @@ export function buildChallengeGuidePlan({
   const preferredSet = new Set((preferredMechanics || []).filter(Boolean).map(String))
   const excludedSet = new Set((excludedMechanics || []).filter(Boolean).map(String))
 
-  // Step 1: 锁定所有未完成 N 选 K 挑战的最优子项（感知 #33 异界与贤主进度）
+  // Step 1: 锁定所有未完成 N 选 K 挑战的最优子项（感知 #33 异界与贤主进度及本地 L1 门票/物品价格）
   const selectedByChallenge = selectMultiChoiceTargets({
     mergedByIndex,
     rulesIndex,
     itemPrices,
+    subItemPrices,
     preferredSet,
     excludedSet,
     atlasProgress
@@ -4329,8 +4547,12 @@ export function buildChallengeGuidePlan({
       threadSpecs: [],
       influence: 'any',
       mapFilter: { minTier: 14, minAtlasDrops: 0, mapPool: 'side_area' },
-      mapHintCn: '无需改盘 · 跳过宗师大厅/多里亚尼迷城，法瑞尔与萨瑞斯一杀双吃',
-      mapHintEn: 'No Atlas changes · Skip HoGM/Machinarium; Farrul & Saresh double-dip',
+      mapHintCn: has21_6
+        ? '无需改盘 · 优先挑便宜传奇图与门票首领（法瑞尔可同步 #13.9，萨瑞斯可同步 #21.6）'
+        : '无需改盘 · 优先按市集价挑最便宜的传奇图与赛季首领门票（法瑞尔可同步 #13.9）',
+      mapHintEn: has21_6
+        ? 'No Atlas changes · Pick cheapest Unique Maps & boss tickets (Farrul feeds #13.9; Saresh feeds #21.6)'
+        : 'No Atlas changes · Pick cheapest Unique Maps & boss tickets by market price (Farrul feeds #13.9)',
       atlasOverlap: uniqueOverlap
     })
   }

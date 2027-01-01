@@ -1222,10 +1222,10 @@
       "atlasBinding": { "strategyId": null, "secondaryModuleIds": ["mirage"], "extraNodeIds": [], "variants": { "712": 8618 } },
       "ratePerMap": 0.8,
       "synergyLinks": [
-        { "targetIndex": 28, "targetSubId": "28.11", "relation": "feeds", "noteCn": "击败萨瑞斯同步完成 #21.6 与 #28.11", "noteEn": "Defeating Saresh completes both #21.6 and #28.11" }
+        { "targetIndex": 28, "targetSubId": "28.11", "relation": "feeds", "noteCn": "若本赛季漆黑巴雅便宜或顺路击败萨瑞斯，可同步完成 #21.6 与 #28.11", "noteEn": "Defeating Saresh via The Black Barya also completes #28.11 if ticket prices are reasonable" }
       ],
-      "tipCn": "异界盘勾选「沙海幻境」副模块（含外来实体 712 偏向沙海）或直买带「区域内有一个沙海幻境」词缀地图，选愿景 x30 + 单印记 x10 + 买「漆黑巴雅」击败萨瑞斯(同步 #28.11)最快。",
-      "tipEn": "Add the Mirage secondary module (712 -> Mirage) or buy maps with 'Area contains a Mirage'; pick Wishes x30 + one Sigil x10 + Saresh via The Black Barya (also clears #28.11).",
+      "tipCn": "异界盘勾选「沙海幻境」副模块（含外来实体 712 偏向沙海）或直买带「区域内有一个沙海幻境」词缀地图，优先完成零门票成本的选愿景 x30 + 任意 2 种印记 x10（或击杀幻境地图首领）；「漆黑巴雅」价格常偏高，建议先比价再决定是否打萨瑞斯。",
+      "tipEn": "Add the Mirage secondary module (712 -> Mirage) or buy maps with 'Area contains a Mirage'; prioritize zero-ticket Wishes x30 + two Sigil types x10 (or Miraged Map Boss). Check The Black Barya price before picking Saresh (#21.6).",
       "subRules": [
         {
           "subId": "21.1",
@@ -1285,14 +1285,14 @@
         {
           "subId": "21.6",
           "mechanicId": "mirage",
-          "difficulty": 3,
+          "difficulty": 4,
           "phaseGroup": "boss_unique",
           "ratePerMap": 1,
           "prepItems": [
             { "id": "black_barya", "labelCn": "漆黑巴雅（萨瑞斯门票）", "labelEn": "The Black Barya (Saresh)", "mode": "ticket", "marketSpecId": "sub:21.6" }
           ],
           "inMapActions": [
-            { "key": "kill_saresh", "textCn": "开漆黑巴雅杀萨瑞斯", "textEn": "Run Black Barya for Saresh", "noteCn": "开启「漆黑巴雅」击败萨瑞斯，同步完成 #21.6 与 #28.11", "noteEn": "Run The Black Barya and defeat Saresh (completes both #21.6 and #28.11)", "priority": 80 }
+            { "key": "kill_saresh", "textCn": "开漆黑巴雅杀萨瑞斯", "textEn": "Run Black Barya for Saresh", "noteCn": "开启「漆黑巴雅」击败萨瑞斯，同步完成 #21.6 与 #28.11（门票常较贵，建议先比价）", "noteEn": "Run The Black Barya and defeat Saresh (completes #21.6 & #28.11; often expensive, check price first)", "priority": 80 }
           ],
           "atlasBinding": { "strategyId": null, "secondaryModuleIds": ["mirage"], "extraNodeIds": [], "variants": { "712": 8618 } },
           "synergyLinks": [{ "targetIndex": 28, "targetSubId": "28.11", "relation": "exact_overlap" }]
@@ -1619,8 +1619,8 @@
         { "targetIndex": 13, "targetSubId": "13.9", "relation": "shares_goal", "noteCn": "打法瑞尔同步计入 #13.9 猎魔首领", "noteEn": "Farrul also counts for #13.9 Bestiary Bosses" },
         { "targetIndex": 21, "targetSubId": "21.6", "relation": "shares_goal", "noteCn": "打萨瑞斯同步完成 #21.6", "noteEn": "Saresh also completes #21.6" }
       ],
-      "tipCn": "12 选 7 优先选门票便宜、无需漫长前置的：法瑞尔、欧莱娜、卡塔莉娜、迷雾之王、萨瑞斯（可交易碎片「漆黑巴雅」）、欧罗什或莉西娅；试炼使者由地图 10 轮致命贪婪刷出（贪婪战书不出首领）。",
-      "tipEn": "Pick the 7 fastest/cheapest bosses: Farrul, Oshabi, Catarina, King in the Mists, Saresh (tradeable The Black Barya), Olroth/Lycia; Trialmaster spawns from map 10-round Ultimatums (Inscribed Ultimatums do not spawn him).",
+      "tipCn": "12 选 7 优先按当前市集行情选门票最便宜、无需漫长前置的 7 位首领（如秽生托沃与秽生艾许、欧莱娜、法瑞尔、卡塔莉娜、梦魇拟像、迷雾之王、莉西娅/欧罗什）；「漆黑巴雅」价格常偏高，建议先比价；试炼使者由地图 10 轮致命贪婪刷出（贪婪战书不出首领）。",
+      "tipEn": "Pick the 7 cheapest tradeable bosses by current market prices (e.g., Tul & Esh, Oshabi, Farrul, Catarina, Simulacrum, King in the Mists, Lycia/Olroth). The Black Barya is often expensive—check prices first. Trialmaster spawns from map 10-round Ultimatums (Inscribed Ultimatums do not spawn him).",
       "subRules": [
         {
           "subId": "28.1",
@@ -1652,22 +1652,22 @@
           "tipCn": "买 81+「大地巨虎」在鲜血祭坛开法瑞尔巢穴（同步计入 #13.9；勿买「大地初子 法瑞尔」本体野兽）",
           "tipEn": "Buy ilvl 81+ Farric Tiger Alpha to open Farrul's Den at Menagerie (also credits #13.9; do not buy Farrul, First of the Plains)"
         },
-        { "subId": "28.9", "mechanicId": "delirium", "difficulty": 4, "ratePerMap": 1 },
-        { "subId": "28.10", "mechanicId": "breach", "difficulty": 3, "ratePerMap": 1 },
+        { "subId": "28.9", "mechanicId": "delirium", "difficulty": 3, "ratePerMap": 1 },
+        { "subId": "28.10", "mechanicId": "breach", "difficulty": 2, "ratePerMap": 1 },
         {
           "subId": "28.11",
           "mechanicId": "mirage",
-          "difficulty": 2,
+          "difficulty": 4,
           "ratePerMap": 1,
           "prepItems": [
             { "id": "black_barya", "labelCn": "漆黑巴雅（萨瑞斯门票）", "labelEn": "The Black Barya (Saresh)", "mode": "ticket", "marketSpecId": "sub:21.6" }
           ],
           "inMapActions": [
-            { "key": "kill_saresh", "textCn": "开漆黑巴雅杀萨瑞斯", "textEn": "Run Black Barya for Saresh", "noteCn": "开启「漆黑巴雅」击败萨瑞斯，同步完成 #21.6 与 #28.11", "noteEn": "Run The Black Barya and defeat Saresh (completes both #21.6 and #28.11)", "priority": 80 }
+            { "key": "kill_saresh", "textCn": "开漆黑巴雅杀萨瑞斯", "textEn": "Run Black Barya for Saresh", "noteCn": "开启「漆黑巴雅」击败萨瑞斯，同步完成 #21.6 与 #28.11（门票常偏贵，建议先比价）", "noteEn": "Run The Black Barya and defeat Saresh (completes #21.6 & #28.11; often expensive, check price first)", "priority": 80 }
           ],
           "synergyLinks": [{ "targetIndex": 21, "targetSubId": "21.6", "relation": "exact_overlap" }],
-          "tipCn": "市集直买可交易碎片「漆黑巴雅」开启，一杀同步完成 #21.6",
-          "tipEn": "Buy tradeable fragment The Black Barya to open directly (also completes #21.6)"
+          "tipCn": "门票「漆黑巴雅」价格常偏高，建议先比价或改选其他低价首领（若击杀可同步完成 #21.6）",
+          "tipEn": "The Black Barya is often expensive—check prices or pick cheaper bosses first (also completes #21.6 if run)"
         },
         { "subId": "28.12", "mechanicId": null, "difficulty": 4, "ratePerMap": 1 }
       ]
