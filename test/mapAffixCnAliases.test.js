@@ -232,7 +232,8 @@ test('模拟 v2.8.0/v2.9.0 存量客户端 Python map_rolling_template.py（旧�
 
   const rawOut = execFileSync(pythonPath, ['-c', pyCode], {
     input: JSON.stringify(payload),
-    encoding: 'utf8'
+    encoding: 'utf8',
+    env: { ...process.env, PYTHONUTF8: '1', PYTHONIOENCODING: 'utf-8' }
   })
   const results = JSON.parse(rawOut.trim())
   assert.equal(results.length, 5)

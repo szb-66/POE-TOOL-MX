@@ -1621,12 +1621,47 @@ test('航海海图运行时仅匹配四项奖励并支持亡者硫磺', () => {
 
 test('地图运行模板按活动目标隔离物品类别并使用区域等级日志', () => {
   assert.match(template, /map_config\.get\("targetKind"\) == "chart"/)
-  assert.match(template, /return category == "海图"/)
+  assert.match(template, /return category in \("海图", "海圖"\)/)
   assert.match(template, /不是当前目标/)
   assert.match(template, /区域等级/)
   assert.match(template, /apply_currency_and_read\("vaal"/)
   assert.match(template, /MAP_VAAL_READ_FAILED/)
   assert.match(template, /if current_result\.get\("isUnidentified", False\):\s*\n\s*continue/)
   assert.match(template, /MAP_RARITY_UNSUPPORTED/)
+
+  const targetHelpers = functionBlock('def rolling_target_label():', 'def completed_map_result(')
+  const probe = spawnSync(pythonPath, ['-c', `
+import json
+${targetHelpers}
+localization_snapshot = {}
+results = {}
+map_config = {"targetKind": "chart"}
+results["chartCn"] = item_matches_rolling_target({"category": "海图"})
+results["chartTw"] = item_matches_rolling_target({"category": "海圖"})
+results["chartRejectsMap"] = item_matches_rolling_target({"category": "异界地图"})
+results["chartRejectsHeist"] = item_matches_rolling_target({"category": "契约"})
+results["chartAreaLevel"] = rolling_item_level_label({"category": "海图", "areaLevel": 83})
+map_config = {"targetKind": "atlas"}
+results["atlasRejectsChartCn"] = item_matches_rolling_target({"category": "海图"})
+results["atlasRejectsChartTw"] = item_matches_rolling_target({"category": "海圖"})
+results["atlasAcceptsMap"] = item_matches_rolling_target({"category": "异界地图"})
+map_config = {"targetKind": "heist"}
+results["heistRejectsChart"] = item_matches_rolling_target({"category": "海图"})
+results["heistAreaLevel"] = rolling_item_level_label({"category": "契约", "areaLevel": 81})
+print(json.dumps(results, ensure_ascii=False))
+`], { encoding: 'utf8', env: { ...process.env, PYTHONUTF8: '1', PYTHONIOENCODING: 'utf-8' } })
+  assert.equal(probe.status, 0, probe.stderr)
+  assert.deepEqual(JSON.parse(probe.stdout.trim().split(/\r?\n/).at(-1)), {
+    chartCn: true,
+    chartTw: true,
+    chartRejectsMap: false,
+    chartRejectsHeist: false,
+    chartAreaLevel: '区域等级 83',
+    atlasRejectsChartCn: false,
+    atlasRejectsChartTw: false,
+    atlasAcceptsMap: true,
+    heistRejectsChart: false,
+    heistAreaLevel: '区域等级 81'
+  })
 })
 })()

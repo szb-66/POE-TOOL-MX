@@ -479,6 +479,9 @@ def run(initial, queue):
         stopped_codes.append(code)
         return None
     mod.apply_currency = apply
+    mod.move_mouse = lambda x, y, force_hover=False: True
+    mod.release_all_keys = lambda: None
+    mod.play_error_sound = lambda: None
     mod.read_clipboard_to_file = read
     mod.wait_for_parse_result = wait
     mod.fail_item_runtime = fail
@@ -523,11 +526,12 @@ print(json.dumps([run(entry["initial"], entry["queue"]) for entry in scenarios],
     queue: [
       { error: '等待超时' },
       { error: '等待超时' },
+      { error: '等待超时' },
       { error: '等待超时' }
     ]
   }])
   assert.deepEqual(failed, [
-    { success: false, applied: ['alteration'], reads: 3, stopped: ['读取当前物品失败：等待超时'], stoppedCodes: ['ITEM_READ_FAILED'] }
+    { success: false, applied: ['alteration'], reads: 4, stopped: ['读取当前物品失败：等待超时'], stoppedCodes: ['ITEM_READ_FAILED'] }
   ])
   const localizedFailure = runReadRetry([{
     initial: plainSingle,
@@ -593,6 +597,9 @@ def run(initial, parsed_results):
     def wait(_request_id=None):
         return queue.pop(0)
     mod.apply_currency = apply
+    mod.move_mouse = lambda x, y, force_hover=False: True
+    mod.release_all_keys = lambda: None
+    mod.play_error_sound = lambda: None
     mod.read_clipboard_to_file = read
     mod.wait_for_parse_result = wait
     success = mod.craft_affixes(initial)
@@ -653,7 +660,7 @@ print(json.dumps([run(entry["initial"], entry["queue"]) for entry in scenarios],
     { initial: ambiguousPlainMultiline, queue: [] },
     { initial: doubleAffix, queue: [] },
     { initial: fracturedDoubleAffix, queue: [doubleAffix] },
-    { initial: multilineSingleUnmatched, queue: [{ error: '增幅后解析失败' }, { error: '增幅后解析失败' }, { error: '增幅后解析失败' }] }
+    { initial: multilineSingleUnmatched, queue: [{ error: '增幅后解析失败' }, { error: '增幅后解析失败' }, { error: '增幅后解析失败' }, { error: '增幅后解析失败' }] }
   ])
   assert.deepEqual(enabledInitial, [
     { success: true, applied: ['augmentation'], reads: 1, remaining: 0 },
@@ -662,7 +669,7 @@ print(json.dumps([run(entry["initial"], entry["queue"]) for entry in scenarios],
     { success: false, applied: [], reads: 0, remaining: 0 },
     { success: true, applied: [], reads: 0, remaining: 0 },
     { success: true, applied: [], reads: 0, remaining: 1 },
-    { success: false, applied: ['augmentation'], reads: 3, remaining: 0 }
+    { success: false, applied: ['augmentation'], reads: 4, remaining: 0 }
   ])
 
   assert.deepEqual(runAffixes(makeCfg(true, false), [{
@@ -1259,12 +1266,83 @@ test('孔连颜色在左键成功后计数，点击后解析失败与三次补�
         : itemTemplate.indexOf('# 辅助函数', start)
     assert.ok(start >= 0 && end > start)
     const body = itemTemplate.slice(start, end)
-    assert.match(body, new RegExp(`if not left_click_item\\(\\):[\\s\\S]*record_currency_usage\\("${currency}"\\)[\\s\\S]*read_current_item`))
+    assert.match(
+      body,
+      new RegExp(`clicked_item = left_click_item\\(\\)[\\s\\S]*if not clicked_item:[\\s\\S]*continue[\\s\\S]*record_currency_usage\\("${currency}"\\)[\\s\\S]*read_current_item`)
+    )
     assert.equal((body.match(/record_currency_usage\(/g) || []).length, 1)
   }
   const readBlock = block(itemTemplate, 'def read_current_item(', 'def prepare_item_for_crafting(')
   assert.doesNotMatch(readBlock, /record_currency_usage/)
   assert.match(block(itemTemplate, 'def apply_currency(', 'def move_mouse('), /record_currency_usage\(currency_type\)[\s\S]*return True/)
+
+  const probeScript = `
+import json, sys
+sys.path.insert(0, ${JSON.stringify(_SHARED_SCRIPTS_DIR)})
+import crafting_template as mod
+mod.item_position = {"x": 30, "y": 40}
+mod.time.sleep = lambda _s: None
+mod.move_mouse = lambda x, y, force_hover=False: True
+mod.release_all_keys = lambda: None
+mod.play_error_sound = lambda: None
+
+def run_case(fn_name, args):
+    mod.is_running = True
+    mod.fatal_error_reason = None
+    mod.last_currency_error = None
+    right_clicks = []
+    left_clicks = 0
+    used = []
+    reads = 0
+    stopped = []
+    def rc(currency):
+        right_clicks.append(currency)
+        return True
+    def lc():
+        nonlocal left_clicks
+        left_clicks += 1
+        return left_clicks >= 2
+    def record(currency):
+        used.append(currency)
+    def read_clip(allow_unchanged_text=False, **_kw):
+        nonlocal reads
+        reads += 1
+        return True
+    def wait(_req_id=None):
+        return {"error": "解析超时"}
+    def fail(reason, code="ITEM_READ_FAILED", **_kw):
+        mod.is_running = False
+        stopped.append((reason, code))
+        return False
+    mod.right_click_currency = rc
+    mod.left_click_item = lc
+    mod.record_currency_usage = record
+    mod.read_clipboard_to_file = read_clip
+    mod.wait_for_parse_result = wait
+    mod.fail_item_runtime = fail
+    ok = getattr(mod, fn_name)(*args)
+    return {"ok": bool(ok), "rightClicks": right_clicks, "leftClicks": left_clicks, "used": used, "reads": reads, "stopped": stopped}
+
+print(json.dumps({
+    "sockets": run_case("craft_socket_count", [6]),
+    "links": run_case("craft_links", [6]),
+    "colors": run_case("craft_colors", [2, 2, 2]),
+}, ensure_ascii=False))
+`
+  const probe = spawnSync(pythonPath, ['-c', probeScript], {
+    encoding: 'utf8',
+    env: { ...process.env, PYTHONUTF8: '1', PYTHONIOENCODING: 'utf-8' }
+  })
+  assert.equal(probe.status, 0, probe.stderr)
+  const outcome = JSON.parse(probe.stdout.trim().split(/\r?\n/).at(-1))
+  for (const [key, currency] of [['sockets', 'jewellers'], ['links', 'fusing'], ['colors', 'chromic']]) {
+    assert.equal(outcome[key].ok, false)
+    assert.deepEqual(outcome[key].rightClicks, [currency])
+    assert.equal(outcome[key].leftClicks, 2)
+    assert.deepEqual(outcome[key].used, [currency])
+    assert.equal(outcome[key].reads, 4)
+    assert.equal(outcome[key].stopped.length, 1)
+  }
 })
 
 test('主进程账本校验事件并按逻辑会话续算或清零', () => {
@@ -1605,7 +1683,7 @@ test('制作浮窗渲染英简繁原文、数值范围并继续按规范词缀�
         modifiers: detailed ? [{ ...canonical.modifiers[0], displayText: display.displayExplicitMods[0] }] : [] }
       const $ = await render(item)
       assert.equal($('.item-header > span').text(), display.displayName)
-      assert.equal($('.item-base').text().trim(), `${display.displayBaseName}-84`)
+      assert.equal($('.item-base').text().trim(), `${display.displayBaseName} · 物等 84`)
       assert.equal($('.implicit-section .mod-text').text(), display.displayImplicitMods[0])
       const explicit = $('.mod-line').filter((_, node) => $(node).find('.mod-text').text() === display.displayExplicitMods[0])
       assert.equal(explicit.length, 1)
@@ -1616,7 +1694,7 @@ test('制作浮窗渲染英简繁原文、数值范围并继续按规范词缀�
   }
   const legacy = await render(canonical)
   assert.equal(legacy('.item-header > span').text(), canonical.name)
-  assert.equal(legacy('.item-base').text().trim(), `${canonical.baseName}-84`)
+  assert.equal(legacy('.item-base').text().trim(), `${canonical.baseName} · 物等 84`)
   assert.equal(legacy('.implicit-section .mod-text').text(), canonical.implicitMods[0])
   assert.equal(legacy('.mod-line .mod-text').last().text(), canonical.explicitMods[0])
 })

@@ -32,9 +32,13 @@ import _m2_vm from 'node:vm'
 import { spawnSync as _m2_spawnSync } from 'node:child_process'
 import { LocalizationRuntime as _m2_LocalizationRuntime } from '../electron/modules/localization/runtime.js'
 import { parseItemInfo as _m2_parseItemInfo } from '../electron/modules/item/parser.js'
+import { recoverGbkSignedCharMojibake as _m2_recoverGbkSignedCharMojibake } from '../shared/gbkMojibake.js'
 import { assertSupportedPoe1ItemText as _m2_assertSupportedPoe1ItemText } from '../shared/poe2ItemDetection.js'
 import * as _m2_matcher from '../electron/modules/item/matcher.js'
 import { buildCraftingAffixPayload as _m2_buildCraftingAffixPayload } from '../electron/modules/item/craftingAffixPayload.js'
+import { evaluateSmartExaltedPlan as _m2_evaluateSmartExaltedPlan } from '../electron/modules/crafting/exaltedAdvisor.js'
+import { isSmartExaltedEnabled as _m2_isSmartExaltedEnabled } from '../shared/affixConfig.js'
+import { extractClipboardItemCategory as _m2_extractClipboardItemCategory, isKeywordOnlyCraftingRules as _m2_isKeywordOnlyCraftingRules } from '../electron/modules/item/evaluateClipboardItem.js'
 import { ItemFootprintRegistry as _m2_ItemFootprintRegistry, loadServerFootprintCatalog as _m2_loadServerFootprintCatalog } from '../electron/modules/items/footprintRegistry.js'
 import { mapStatVariants as _m2_mapStatVariants } from './fixtures/internationalMapStatVariants.js'
 import { ATLAS_MAP_BANDS as _m2_ATLAS_MAP_BANDS } from '../shared/mapItemClasses.js'
@@ -323,8 +327,13 @@ test('主进程和浮窗接入同一失败原因并保持完成状态互斥', ()
   const ipc = source('../electron/modules/ipc/python.js')
   assert.match(ipc, /currency-preflight-failed/)
   assert.match(ipc, /runtimeError = scriptEvent\.reason/)
-  assert.match(ipc, /if \(failed\)\s*\{\s*sendErrorStatusOnce\(\{[\s\S]*?status: 'error'/)
-  assert.match(ipc, /\}\s*else\s*\{\s*sendScriptStatus\(\{[\s\S]*?status: 'stopped'/)
+  const closeBranchMatch = ipc.match(/const failed = termination === 'abnormal'\s*if \(failed\)\s*\{([\s\S]*?)\}\s*else\s*\{([\s\S]*?)\n\s*\}/)
+  assert.ok(closeBranchMatch, '应存在 termination === abnormal 的互斥完成状态分支')
+  const [, failedBranch, stoppedBranch] = closeBranchMatch
+  assert.match(failedBranch, /sendErrorStatusOnce\(\{[\s\S]*?status: 'error'/)
+  assert.doesNotMatch(failedBranch, /status: 'stopped'/)
+  assert.match(stoppedBranch, /sendScriptStatus\(\{[\s\S]*?status: 'stopped'/)
+  assert.doesNotMatch(stoppedBranch, /status: 'error'/)
 
   const overlay = source('../src/domains/overlay/OverlayView.vue')
   const content = [
@@ -617,6 +626,7 @@ mod.is_running = True
 mod.fatal_error_reason = None
 mod.item_info_result_file = os.devnull
 apply_count = [0]
+mod.move_mouse = lambda x, y, force_hover=False: True
 mod.release_all_keys = lambda: None
 mod.play_error_sound = lambda: None
 def fake_apply(currency):
@@ -652,9 +662,14 @@ await (async () => {
   const spawnSync = _m2_spawnSync
   const LocalizationRuntime = _m2_LocalizationRuntime
   const parseItemInfo = _m2_parseItemInfo
+  const recoverGbkSignedCharMojibake = _m2_recoverGbkSignedCharMojibake
   const assertSupportedPoe1ItemText = _m2_assertSupportedPoe1ItemText
   const matcher = _m2_matcher
   const buildCraftingAffixPayload = _m2_buildCraftingAffixPayload
+  const evaluateSmartExaltedPlan = _m2_evaluateSmartExaltedPlan
+  const isSmartExaltedEnabled = _m2_isSmartExaltedEnabled
+  const extractClipboardItemCategory = _m2_extractClipboardItemCategory
+  const isKeywordOnlyCraftingRules = _m2_isKeywordOnlyCraftingRules
   const ItemFootprintRegistry = _m2_ItemFootprintRegistry
   const loadServerFootprintCatalog = _m2_loadServerFootprintCatalog
   const mapStatVariants = _m2_mapStatVariants
@@ -673,7 +688,9 @@ function replayHarness(watcher = new EventEmitter()) {
   const watcherSource = source('electron/modules/watcher/fileWatcher.js')
   const attach = vm.runInNewContext(watcherSource.slice(watcherSource.indexOf('export function attachParseRequestId'), watcherSource.indexOf('export class FileWatcher')).replace('export ', '') + '\nattachParseRequestId')
   const context = {
-    ...matcher, parseItemInfo, assertSupportedPoe1ItemText, buildCraftingAffixPayload, attachParseRequestId: attach,
+    ...matcher, parseItemInfo, recoverGbkSignedCharMojibake, assertSupportedPoe1ItemText, buildCraftingAffixPayload,
+    evaluateSmartExaltedPlan, isSmartExaltedEnabled, extractClipboardItemCategory, isKeywordOnlyCraftingRules,
+    attachParseRequestId: attach,
     ipcMain: { handle: (channel, handler) => handlers.set(channel, handler) },
     fs: { existsSync: () => false, writeFileSync: (_, content) => { result = JSON.parse(content) } },
     itemFootprintRegistry: registry
@@ -1362,12 +1379,12 @@ print(json.dumps({
   "identified": run([identified]),
   "unidentified": run([unidentified, identified]),
   "retryRead": run([unidentified, identified], [True, False, True]),
-  "identifyReadFailed": run([unidentified], [True, False, False, False]),
+  "identifyReadFailed": run([unidentified], [True, False, False, False, False]),
   "eldritchUnidentified": run([unidentified], identify_unidentified=False),
   "identifyFailed": run([unidentified], apply_success=False),
   "still": run([unidentified, unidentified]),
-  "parseFailed": run([{"error": "无法解析"}, {"error": "无法解析"}, {"error": "无法解析"}]),
-  "readFailed": run([identified], [False, False, False])
+  "parseFailed": run([{"error": "无法解析"}, {"error": "无法解析"}, {"error": "无法解析"}, {"error": "无法解析"}]),
+  "readFailed": run([identified], [False, False, False, False])
 }, ensure_ascii=False))
 `)
 
@@ -1456,6 +1473,9 @@ mod.is_running = True
 mod.item_info_result_file = os.devnull
 applied = []
 queue = [{"rarity":"魔法", "affixMatch":True, "matchedGroupName":"目标", "explicitMods":[]}]
+mod.move_mouse = lambda x, y, force_hover=False: True
+mod.release_all_keys = lambda: None
+mod.play_error_sound = lambda: None
 mod.apply_currency = lambda currency: (applied.append(currency), True)[1]
 mod.read_clipboard_to_file = lambda allow_unchanged_text=False, **_kwargs: True
 mod.wait_for_parse_result = lambda _request_id=None: queue.pop(0)
@@ -1505,6 +1525,9 @@ mod.is_running = True
 mod.item_info_result_file = os.devnull
 currencies = []
 used = []
+mod.move_mouse = lambda x, y, force_hover=False: True
+mod.release_all_keys = lambda: None
+mod.play_error_sound = lambda: None
 mod.right_click_currency = lambda currency: (currencies.append(currency), True)[1]
 mod.left_click_item = lambda: True
 mod.record_currency_usage = lambda currency: used.append(currency)

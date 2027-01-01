@@ -51,6 +51,7 @@ import _m5_fs from 'node:fs/promises'
 import _m5_vm from 'node:vm'
 import { EventEmitter as _m5_EventEmitter } from 'node:events'
 import { errorMessage as _m5_errorMessage, isNetworkError as _m5_isNetworkError, diagnostic as _m5_diagnostic, resolvePobLauncherErrorCode as _m5_resolvePobLauncherErrorCode } from '../electron/modules/pobLauncher/errors.js'
+import { withStallMonitorPaused as _m5_withStallMonitorPaused } from '../electron/modules/telemetry/stallMonitor.js'
 import _m6_test from 'node:test'
 import _m6_assert from 'node:assert/strict'
 import { readFileSync as _m6_readFileSync } from 'node:fs'
@@ -2290,6 +2291,7 @@ await (async () => {
   const EventEmitter = _m5_EventEmitter
   const errorMessage = _m5_errorMessage
   const resolvePobLauncherErrorCode = _m5_resolvePobLauncherErrorCode
+  const withStallMonitorPaused = _m5_withStallMonitorPaused
 test('启动助手 IPC 只允许主窗口主 frame，并固定分派安装更新', async () => {
   const source = (await fs.readFile(new URL('../electron/modules/ipc/pobLauncher.js', import.meta.url), 'utf8'))
     .replace(/^import .*$/gm, '').replace('export function', 'function')
@@ -2299,7 +2301,7 @@ test('启动助手 IPC 只允许主窗口主 frame，并固定分派安装更新
   for (const method of ['getState', 'setDirectory', 'pickDirectory', 'install', 'start', 'stop']) {
     service[method] = async (...args) => { calls.push([method, ...args]); return { success: true } }
   }
-  const context = { errorMessage, resolvePobLauncherErrorCode, ipcMain: { handle: (channel, fn) => handlers.set(channel, fn) }, dialog: { showOpenDialog: async () => ({ canceled: true }) } }
+  const context = { errorMessage, resolvePobLauncherErrorCode, withStallMonitorPaused, ipcMain: { handle: (channel, fn) => handlers.set(channel, fn) }, dialog: { showOpenDialog: async () => ({ canceled: true }) } }
   vm.runInNewContext(`${source}\nregisterPobLauncherHandlers`, context)(service, () => owner)
   const trusted = { sender: owner.webContents, senderFrame: owner.webContents.mainFrame }
   assert.equal(handlers.size, 7)

@@ -62,6 +62,7 @@ import { EventEmitter as _m1__m3_EventEmitter } from 'node:events'
 import { runPython as _m1__m3_runPython } from './helpers/python.js'
 import { createEventLineParser as _m1__m3_createEventLineParser, waitForDetectionStartup as _m1__m3_waitForDetectionStartup, describeDetectionExit as _m1__m3_describeDetectionExit } from '../electron/modules/bag/orchestrator.js'
 import { createDetectionProcessDiagnostics as _m1__m3_createDetectionProcessDiagnostics } from '../electron/modules/interfaceDetection/processDiagnostics.js'
+import { bagDisplay as _m1__m3_bagDisplay } from '../electron/modules/telemetry/stallMonitor.js'
 import _m1__m4_test from 'node:test'
 import _m1__m4_assert from 'node:assert/strict'
 import { createServer as _m1__m4_createServer } from 'vite'
@@ -664,6 +665,7 @@ await (async () => {
   const _m3_waitForDetectionStartup = _m1__m3_waitForDetectionStartup
   const _m3_describeDetectionExit = _m1__m3_describeDetectionExit
   const _m3_createDetectionProcessDiagnostics = _m1__m3_createDetectionProcessDiagnostics
+  const _m3_bagDisplay = _m1__m3_bagDisplay
   const _m4_test = _m1__m4_test
   const _m4_assert = _m1__m4_assert
   const _m4_createServer = _m1__m4_createServer
@@ -1153,6 +1155,7 @@ test('背包窗口重复同步无原生显隐，截图隐藏后可恢复', () =>
   const window = { webContents: { isLoadingMainFrame: () => false }, isVisible: () => visible, isDestroyed: () => false,
     showInactive() { shows++; visible = true }, hide() { hides++; visible = false } }
   const sync = vm.runInNewContext(`${source}\nupdateBagStashOverlay`, {
+    bagDisplay: _m3_bagDisplay,
     bagStashOverlayWindow: window, bagStashOverlaySnapshot: null, latestGameBounds: null,
     createBagStashOverlayWindow: () => window, syncWindowPosition: () => {}, publishBagStashOverlayState: () => sends++
   })
