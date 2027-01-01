@@ -1020,7 +1020,7 @@ test('P1-2 回归：persistState 在 saveState resolve 微任务间隙连续写�
     loadState: async () => ({ ok: true, exists: false, state: null }),
     saveState: (payload) => {
       writtenBudgets.push(payload.atlasBudgetOverride)
-      if (writtenBudgets.length === 1) {
+      if (payload.atlasBudgetOverride === 110 && !firstResolve) {
         return new Promise((resolve) => { firstResolve = () => resolve({ ok: true }) })
       }
       return Promise.resolve({ ok: true })
@@ -1036,6 +1036,9 @@ test('P1-2 回归：persistState 在 saveState resolve 微任务间隙连续写�
     storageOverride: { getItem: () => null, setItem: () => {} },
     stateApiOverride: stateApi
   })
+  // 先等待首次冷启动锁定快照落盘完成，再测试连续修改预算的微任务队列无丢写
+  await store.flushPendingPersist()
+  writtenBudgets.length = 0
 
   // P1 开始落盘
   store.setAtlasBudget(110)
@@ -1483,15 +1486,21 @@ test('Pinia Store 边界修复：hasData=false 时手动勾选邀约组/见证�
     ['twisted', 'elderslayers', 'forgotten']
   )
 
-  // 手动勾选恐惧组完成 -> 巅峰波次立即清空 feared，且 #34 多选立即取消恐惧加权
+  // 手动勾选恐惧组完成 -> 巅峰波次原地隐藏 feared 邀约提示，但不私自改写已锁定的 #34 多选波次内容；
+  // 仅当用户显式确认重排顺序（replanWaveOrder）后才按最新贤主进度重算 #34 多选
   store.toggleMavenGroupCompleted('feared', true)
   assert.deepEqual(store.waves.find((w) => w.id === 'wave_pinnacle_finale')?.atlasOverlap?.mavenGroupIds, [])
-  assert.equal(store.plan?.selectedChoices?.[34]?.includes('34.1'), false)
+  assert.equal(store.plan?.selectedChoices?.[34]?.includes('34.1'), true, '勾选贤主组不得私自改写已锁定的 #34 内容')
+  store.replanWaveOrder()
+  assert.equal(store.plan?.selectedChoices?.[34]?.includes('34.1'), false, '显式重排后应按已完成恐惧取消 34.1 加权')
 
-  // 取消恐惧组完成并仅勾选 feared:sirus 已见证 -> 实时影响 #34 选择
+  // 取消恐惧组完成并仅勾选 feared:sirus 已见证 -> 显式重排后实时生效
   store.toggleMavenGroupCompleted('feared', false)
+  store.replanWaveOrder()
   assert.equal(store.plan?.selectedChoices?.[34]?.includes('34.1'), true)
   store.toggleMavenTargetWitnessed('feared:sirus', true)
+  assert.equal(store.plan?.selectedChoices?.[34]?.includes('34.1'), true, '勾选见证不得私自改写已锁定波次内容')
+  store.replanWaveOrder()
   assert.equal(store.plan?.selectedChoices?.[34]?.includes('34.1'), false)
 })
 

@@ -1,11 +1,24 @@
 <template>
-  <section class="board-group">
-    <header class="board-group__head">
+  <section
+    class="board-group"
+    :class="{
+      'board-group--completed': isCompleted,
+      'board-group--collapsed': collapsed
+    }"
+  >
+    <header
+      class="board-group__head"
+      :class="{ 'is-toggleable': isCompleted }"
+      @click="handleToggleCollapse"
+    >
       <div class="board-group__title-row">
         <span class="board-group__seq">
           {{ isEn ? `Board ${group.order}` : `天赋方案 ${group.order}` }}
         </span>
         <h3 class="board-group__title">{{ group.title }}</h3>
+        <span v-if="isCompleted" class="board-group__done">
+          {{ isEn ? 'Done' : '已完成' }}
+        </span>
         <span v-if="atlasPlan" class="board-group__points">
           {{ atlasPlan.usedPoints }}/{{ atlasPlan.budget }} {{ isEn ? 'pts' : '点' }}
         </span>
@@ -29,7 +42,7 @@
         </span>
       </div>
 
-      <div v-if="atlasPlan" class="board-group__actions">
+      <div v-if="atlasPlan && !collapsed" class="board-group__actions" @click.stop>
         <el-button
           type="primary"
           size="small"
@@ -56,9 +69,12 @@
           {{ isEn ? 'Copy URL' : '复制链接' }}
         </el-button>
       </div>
+      <span v-else-if="isCompleted" class="board-group__collapse-hint">
+        {{ collapsed ? (isEn ? 'Expand' : '展开') : (isEn ? 'Collapse' : '收起') }}
+      </span>
     </header>
 
-    <div class="board-group__waves">
+    <div v-if="!collapsed" class="board-group__waves">
       <ChallengeWaveCard
         v-for="wave in group.waves"
         :key="wave.id"
@@ -71,7 +87,7 @@
 </template>
 
 <script setup>
-import { computed } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { useChallengesStore } from '@/stores/challenges.js'
 import ChallengeWaveCard from './ChallengeWaveCard.vue'
 
@@ -91,6 +107,17 @@ const emit = defineEmits(['load-board', 'open-overlay', 'copy-url', 'open-login'
 const store = useChallengesStore()
 const isEn = computed(() => store.lang === 'en')
 const atlasPlan = computed(() => props.group.atlasPlan || props.group.atlasTree || null)
+const isCompleted = computed(() => Boolean(props.group.completed))
+const collapsed = ref(Boolean(props.group.completed))
+
+watch(isCompleted, (done) => {
+  collapsed.value = done
+})
+
+function handleToggleCollapse() {
+  if (!isCompleted.value) return
+  collapsed.value = !collapsed.value
+}
 const isInitialBoard = computed(() => (
   props.group.order === 1
   || !props.group.fromBoardGroupId
@@ -129,6 +156,14 @@ const respecTooltipText = computed(() => {
   border-radius: var(--border-radius-md);
   background: var(--surface-1, var(--bg-primary));
   overflow: hidden;
+
+  &--completed {
+    opacity: 0.78;
+  }
+
+  &--collapsed .board-group__head {
+    border-bottom: none;
+  }
 }
 
 .board-group__head {
@@ -140,6 +175,31 @@ const respecTooltipText = computed(() => {
   padding: 7px 12px;
   background: var(--surface-2, var(--el-fill-color-lighter));
   border-bottom: 1px solid var(--border-base);
+
+  &.is-toggleable {
+    cursor: pointer;
+    user-select: none;
+  }
+}
+
+.board-group__done {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  padding: 0 5px;
+  border-radius: var(--status-radius, 4px);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.5;
+  background: var(--wave-respec-init-bg, rgba(103, 194, 58, 0.13));
+  border: 1px solid var(--wave-respec-init-border, rgba(103, 194, 58, 0.32));
+  color: var(--wave-respec-init-text, #95D475);
+}
+
+.board-group__collapse-hint {
+  flex: 0 0 auto;
+  font-size: 11px;
+  color: var(--text-secondary);
 }
 
 .board-group__title-row {

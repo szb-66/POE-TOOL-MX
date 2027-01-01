@@ -992,6 +992,9 @@ function buildTargetEntry(ch, rule, { subIds = null, role = 'primary', rulesInde
         }
       })
   }
+  const targetCompleted = subItems.length > 0
+    ? (Boolean(ch.completed) || subItems.every((s) => s.completed))
+    : Boolean(ch.completed)
   return {
     challengeIndex: ch.index,
     slug: ch.slug,
@@ -1005,6 +1008,7 @@ function buildTargetEntry(ch, rule, { subIds = null, role = 'primary', rulesInde
     current: ch.current,
     target: ch.target,
     remaining: ch.remaining,
+    completed: targetCompleted,
     subItems,
     tipCn: rule?.tipCn || '',
     tipEn: rule?.tipEn || '',
@@ -1706,69 +1710,90 @@ export function hasExplicitMapTier(mapSetup) {
  * - 地图硬门槛在已有显式等阶时关闭冗余区域等级胶囊（showAreaLevelChip）；
  * - 动作短语彻底过滤自然发生的纯废话动作，将同主题动作合并为 1~2 行精炼短语，并为每条短语提供完整悬停 details。
  */
-function compileWaveExecutionGuide({ draft, mapSetup, rulesIndex, mergedByIndex = null, lang = 'zh' }) {
+function compileWaveExecutionGuide({
+  draft,
+  mapSetup,
+  rulesIndex,
+  mergedByIndex = null,
+  lang = 'zh',
+  preserveLockedWave = false
+}) {
   const isEn = lang === 'en'
   const targets = Array.isArray(draft?.targets) ? draft.targets : []
 
-  // 1. 收集波次内所有未完成目标（primary + synergy）对应的规则项、目标对象与溯源标签
-  const ruleEntries = []
-
-  for (const target of targets) {
-    const parentRule = rulesIndex.byIndex.get(target.challengeIndex)
-    const activeSubs = Array.isArray(target.subItems)
-      ? target.subItems.filter((s) => !s.completed)
-      : []
-
-    if (activeSubs.length > 0) {
-      for (const sub of activeSubs) {
-        const sr = rulesIndex.subById.get(sub.id)
-        const ref = `#${sub.id}`
-        if (sr) {
-          ruleEntries.push({
-            ref,
-            challengeIndex: target.challengeIndex,
-            subId: sub.id,
-            role: target.role,
-            rule: sr,
-            parentRule,
-            targetObj: target,
-            subObj: sub
-          })
-        } else if (parentRule) {
-          ruleEntries.push({
-            ref,
-            challengeIndex: target.challengeIndex,
-            subId: sub.id,
-            role: target.role,
-            rule: parentRule,
-            parentRule: null,
-            targetObj: target,
-            subObj: sub
-          })
+  // 1. 收集波次内目标对应的规则项：
+  //    - activeRuleEntries 仅包含未完成项（用于当前仍需执行的局内动作与必带耗材）；
+  //    - allRuleEntries 在锁定波次模式下包含本波全部锁定目标（用于保持丝线溯源详情与地图硬门槛稳定，绝不因某子项完成而变孤儿丝线）。
+  const collectRuleEntries = ({ includeCompleted = false } = {}) => {
+    const entries = []
+    for (const target of targets) {
+      const parentRule = rulesIndex.byIndex.get(target.challengeIndex)
+      const allSubs = Array.isArray(target.subItems) ? target.subItems : []
+      if (allSubs.length > 0) {
+        const pickedSubs = includeCompleted
+          ? allSubs
+          : (target.completed ? [] : allSubs.filter((s) => !s.completed))
+        for (const sub of pickedSubs) {
+          const sr = rulesIndex.subById.get(sub.id)
+          const ref = `#${sub.id}`
+          if (sr) {
+            entries.push({
+              ref,
+              challengeIndex: target.challengeIndex,
+              subId: sub.id,
+              role: target.role,
+              rule: sr,
+              parentRule,
+              targetObj: target,
+              subObj: sub
+            })
+          } else if (parentRule) {
+            entries.push({
+              ref,
+              challengeIndex: target.challengeIndex,
+              subId: sub.id,
+              role: target.role,
+              rule: parentRule,
+              parentRule: null,
+              targetObj: target,
+              subObj: sub
+            })
+          }
         }
+      } else if (parentRule && (includeCompleted || !target.completed)) {
+        entries.push({
+          ref: `#${target.challengeIndex}`,
+          challengeIndex: target.challengeIndex,
+          subId: null,
+          role: target.role,
+          rule: parentRule,
+          parentRule: null,
+          targetObj: target,
+          subObj: null
+        })
       }
-    } else if (parentRule) {
-      ruleEntries.push({
-        ref: `#${target.challengeIndex}`,
-        challengeIndex: target.challengeIndex,
-        subId: null,
-        role: target.role,
-        rule: parentRule,
-        parentRule: null,
-        targetObj: target,
-        subObj: null
-      })
     }
+    return entries
   }
+
+  const ruleEntries = collectRuleEntries({ includeCompleted: false })
+  const structuralRuleEntries = preserveLockedWave
+    ? collectRuleEntries({ includeCompleted: true })
+    : ruleEntries
 
   const pushUniqueRef = (arr, ref) => {
     if (ref && !arr.includes(ref)) arr.push(ref)
   }
 
-  const formatProgressText = (current, target, remaining) => {
+  const formatProgressText = (current, target, remaining, completed = false) => {
     const t = Number(target || 0)
     const c = Number(current || 0)
     const r = Number(remaining ?? Math.max(0, t - c))
+    if (completed || (t > 0 && r <= 0)) {
+      return t > 1
+        ? (isEn ? `${c}/${t} (Done)` : `${c}/${t}（已完成）`)
+        : (isEn ? 'Done' : '已完成')
+    }
     if (t > 1) {
       return isEn ? `${c}/${t} (${r} left)` : `${c}/${t}，差 ${r}`
     }
@@ -1782,6 +1807,7 @@ function compileWaveExecutionGuide({ draft, mapSetup, rulesIndex, mergedByIndex 
     const current = sObj ? sObj.current : (tObj ? tObj.current : null)
     const target = sObj ? sObj.target : (tObj ? tObj.target : null)
     const remaining = sObj ? sObj.remaining : (tObj ? tObj.remaining : null)
+    const completed = Boolean(sObj ? (sObj.completed || tObj?.completed) : tObj?.completed)
     return {
       ref: entry.ref,
       challengeIndex: entry.challengeIndex,
@@ -1791,7 +1817,8 @@ function compileWaveExecutionGuide({ draft, mapSetup, rulesIndex, mergedByIndex 
       current,
       target,
       remaining,
-      progressText: target ? formatProgressText(current, target, remaining) : '',
+      completed,
+      progressText: target ? formatProgressText(current, target, remaining, completed) : '',
       note: String(note || '').trim()
     }
   }
@@ -1917,7 +1944,7 @@ function compileWaveExecutionGuide({ draft, mapSetup, rulesIndex, mergedByIndex 
     }
   }
 
-  for (const entry of ruleEntries) {
+  for (const entry of structuralRuleEntries) {
     // 子规则优先，同时继承父规则的通用地图约束（例如 #36、#30、#37）
     if (entry.parentRule?.mapConstraints) {
       applyConstraint(entry.parentRule.mapConstraints, entry.ref)
@@ -1951,7 +1978,7 @@ function compileWaveExecutionGuide({ draft, mapSetup, rulesIndex, mergedByIndex 
   const threadEntriesById = new Map()
   const anyThreadSources = []
   const anyThreadEntries = []
-  for (const entry of ruleEntries) {
+  for (const entry of structuralRuleEntries) {
     const req = entry.rule?.threadReq || entry.parentRule?.threadReq
     if (!req) continue
     if (req.id === 'any') {
@@ -2378,8 +2405,714 @@ function compileWaveExecutionGuide({ draft, mapSetup, rulesIndex, mergedByIndex 
   return { executionGuide, mapSetup: nextMapSetup }
 }
 
+export const LOCKED_PLAN_SCHEMA_VERSION = 1
+
+function deepCloneJson(value) {
+  return value === undefined ? undefined : JSON.parse(JSON.stringify(value))
+}
+
+function serializeLockedAtlasPlan(ap) {
+  if (!ap || !Array.isArray(ap.allocatedNodeIds) || ap.allocatedNodeIds.length === 0) return null
+  const allocatedNodeIds = ap.allocatedNodeIds.map(String)
+  const usedPoints = Number.isFinite(Number(ap.usedPoints)) ? Number(ap.usedPoints) : allocatedNodeIds.length
+  const budget = Number.isFinite(Number(ap.budget)) ? Number(ap.budget) : Math.max(usedPoints, 150)
+  return {
+    allocatedNodeIds,
+    variants: ap.variants && typeof ap.variants === 'object' ? { ...ap.variants } : {},
+    usedPoints,
+    budget,
+    remainingPoints: Number.isFinite(Number(ap.remainingPoints))
+      ? Number(ap.remainingPoints)
+      : Math.max(0, budget - usedPoints),
+    officialUrl: String(ap.officialUrl || ''),
+    cnUrl: String(ap.cnUrl || ''),
+    intlUrl: String(ap.intlUrl || ''),
+    hash: String(ap.hash || ''),
+    activeMechanics: Array.isArray(ap.activeMechanics) ? deepCloneJson(ap.activeMechanics) : [],
+    activeModules: Array.isArray(ap.activeModules) ? deepCloneJson(ap.activeModules) : [],
+    conflictNotes: Array.isArray(ap.conflictNotes) ? ap.conflictNotes.map(String) : [],
+    riskWarnings: Array.isArray(ap.riskWarnings) ? ap.riskWarnings.map(String) : [],
+    statsSummary: ap.statsSummary ? deepCloneJson(ap.statsSummary) : null
+  }
+}
+
+function hydrateLockedAtlasPlan(rawAp, serverId = 'cn') {
+  if (!rawAp || !Array.isArray(rawAp.allocatedNodeIds) || rawAp.allocatedNodeIds.length === 0) return null
+  const cloned = deepCloneJson(rawAp)
+  const url = serverId === 'intl'
+    ? (cloned.intlUrl || cloned.officialUrl || cloned.cnUrl || '')
+    : (cloned.cnUrl || cloned.officialUrl || cloned.intlUrl || '')
+  return {
+    ...cloned,
+    allocatedNodeIds: cloned.allocatedNodeIds.map(String),
+    officialUrl: url,
+    solveMs: 0
+  }
+}
+
+/**
+ * 校验持久化锁定规划快照是否结构合法且与当前赛季目录一致。
+ */
+export function isValidLockedPlanSnapshot(snapshot, catalog = null) {
+  if (!snapshot || typeof snapshot !== 'object') return false
+  if (Number(snapshot.version) !== LOCKED_PLAN_SCHEMA_VERSION) return false
+  if (!Array.isArray(snapshot.boardGroups) || !Array.isArray(snapshot.waves)) return false
+  if (catalog && typeof catalog === 'object') {
+    const catPatch = String(catalog.patch || '3.30')
+    const catLeague = String(catalog.leagueId || 'Covens')
+    if (String(snapshot.patch || '') !== catPatch || String(snapshot.leagueId || '') !== catLeague) {
+      return false
+    }
+  }
+  for (const g of snapshot.boardGroups) {
+    if (!g || typeof g !== 'object' || !g.id || !Array.isArray(g.waveIds)) return false
+    if (g.atlasPlan && !Array.isArray(g.atlasPlan.allocatedNodeIds)) return false
+  }
+  for (const w of snapshot.waves) {
+    if (!w || typeof w !== 'object' || !w.id || !Array.isArray(w.targets)) return false
+  }
+  return true
+}
+
+/**
+ * 从一次完整规划结果中提取不可变、可 JSON 序列化的锁定快照（固定波次序列、波次编号、
+ * 每波挑战归属与全部异界天赋盘完整节点求解结果）。
+ */
+export function createLockedPlanSnapshot(plan, { createdAt = new Date().toISOString() } = {}) {
+  if (!plan || typeof plan !== 'object') return null
+
+  const boardGroups = (plan.boardGroups || []).map((g, idx) => ({
+    id: String(g.id),
+    order: Number(g.order || idx + 1),
+    titleCn: String(g.titleCn || g.title || ''),
+    titleEn: String(g.titleEn || g.title || ''),
+    influence: String(g.influence || 'any'),
+    compactMode: Boolean(g.compactMode),
+    respecFromPrev: Number(g.respecFromPrev || 0),
+    reusedFromPrev: Number(g.reusedFromPrev || 0),
+    fromBoardGroupId: g.fromBoardGroupId ? String(g.fromBoardGroupId) : null,
+    waveIds: Array.isArray(g.waveIds)
+      ? g.waveIds.map(String)
+      : (g.waves || []).map((w) => String(w.id)),
+    atlasPlan: serializeLockedAtlasPlan(g.atlasPlan || g.atlasTree)
+  }))
+
+  const boardGroupIdSet = new Set(boardGroups.map((g) => g.id))
+
+  const waves = (plan.waves || []).map((w, idx) => {
+    const frozenThreads = (w.mapSetup?.threads || [])
+      .filter((t) => t && t.id)
+      .map((t) => ({
+        kind: 'fixed',
+        id: String(t.id),
+        count: Math.max(1, Number(t.count || 1))
+      }))
+    const frozenExtras = (w.mapSetup?.extras || [])
+      .filter((e) => e && e.id)
+      .map((e) => ({
+        id: String(e.id),
+        count: Math.max(1, Number(e.count || 1)),
+        optional: Boolean(e.optional)
+      }))
+    const hasGroupBoard = Boolean(w.boardGroupId && boardGroupIdSet.has(String(w.boardGroupId)))
+    const mf = w.mapFilter || {}
+    return {
+      id: String(w.id),
+      order: Number(w.order || idx + 1),
+      stageType: String(w.stageType || ''),
+      waveKind: String(w.waveKind || 'targeted'),
+      mappingOrder: w.mappingOrder ?? null,
+      targetedOrder: w.targetedOrder ?? null,
+      boardGroupId: w.boardGroupId ? String(w.boardGroupId) : null,
+      boardOrder: w.boardOrder ?? null,
+      indexInBoard: w.indexInBoard ?? null,
+      sharedAtlasBoard: Boolean(w.sharedAtlasBoard),
+      sameBoardAsPrev: Boolean(w.sameBoardAsPrev),
+      difficulty: Number(w.difficulty || 3),
+      titleCn: String(w.titleCn || w.title || ''),
+      titleEn: String(w.titleEn || w.title || ''),
+      subtitleCn: String(w.subtitleCn || w.subtitle || ''),
+      subtitleEn: String(w.subtitleEn || w.subtitle || ''),
+      respecFromPrev: w.respecFromPrev ?? null,
+      reusedFromPrev: w.reusedFromPrev ?? null,
+      prevMappingWaveId: w.prevMappingWaveId ? String(w.prevMappingWaveId) : null,
+      targets: (w.targets || []).map((t) => ({
+        challengeIndex: Number(t.challengeIndex),
+        role: String(t.role || 'primary'),
+        subIds: Array.isArray(t.subItems) && t.subItems.length > 0
+          ? t.subItems.map((s) => String(s.id))
+          : null
+      })),
+      threadSpecs: frozenThreads,
+      extras: frozenExtras,
+      influence: String(w.mapSetup?.influenceId || 'any'),
+      mapFilter: {
+        minTier: Number(w.mapSetup?.minTier ?? mf.minTier ?? 1),
+        minAreaLevel: Number(w.mapSetup?.minAreaLevel ?? mf.minAreaLevel ?? 0),
+        rarity: String(w.mapSetup?.rarity || mf.rarity || 'any'),
+        minAtlasDrops: Number(w.mapSetup?.minAtlasDrops ?? mf.minAtlasDrops ?? 0),
+        minExplicitMods: Number(w.mapSetup?.minExplicitMods ?? mf.minExplicitMods ?? 0),
+        mapPool: String(w.mapSetup?.mapPool || mf.mapPool || 'any'),
+        customPoolLabelCn: String(mf.customPoolLabelCn || ''),
+        customPoolLabelEn: String(mf.customPoolLabelEn || '')
+      },
+      mapHintCn: String(w.mapHintCn ?? w.mapSetup?.mapHint ?? ''),
+      mapHintEn: String(w.mapHintEn ?? w.mapSetup?.mapHint ?? ''),
+      atlasOverlap: w.atlasOverlap ? deepCloneJson(w.atlasOverlap) : null,
+      atlasPlan: hasGroupBoard ? null : serializeLockedAtlasPlan(w.atlasPlan)
+    }
+  })
+
+  return {
+    version: LOCKED_PLAN_SCHEMA_VERSION,
+    patch: String(plan.patch || '3.30'),
+    leagueId: String(plan.leagueId || 'Covens'),
+    seasonCn: String(plan.seasonCn || '巫会'),
+    seasonEn: String(plan.seasonEn || 'Covens'),
+    createdAt: String(createdAt || new Date().toISOString()),
+    resolvedAtlasBudget: Number(plan.summary?.resolvedAtlasBudget || 150),
+    budgetSource: String(plan.summary?.budgetSource || 'default'),
+    selectedChoices: plan.selectedChoices ? deepCloneJson(plan.selectedChoices) : {},
+    boardGroups,
+    waves
+  }
+}
+
+/**
+ * 仅调整已锁定快照中的刷图波次顺序：
+ * - 绝不改动任何波次的挑战内容、丝线配套或已锁定的异界天赋盘节点集合；
+ * - 仅更新波次顺序编号、方案组顺次，并按已锁定节点集合的纯集合交集更新相邻洗点数。
+ */
+export function reorderLockedPlanWaves(lockedPlan, nextMappingWaveIds = []) {
+  if (!isValidLockedPlanSnapshot(lockedPlan)) return lockedPlan
+  const cloned = deepCloneJson(lockedPlan)
+  const mappingWaves = cloned.waves.filter((w) => w.waveKind === 'mapping')
+  const targetedWaves = cloned.waves.filter((w) => w.waveKind !== 'mapping')
+  if (mappingWaves.length <= 1) return cloned
+
+  const cleanIds = Array.isArray(nextMappingWaveIds)
+    ? [...new Set(nextMappingWaveIds.map((id) => String(id || '').trim()).filter(Boolean))]
+    : []
+  if (cleanIds.length === 0) return cloned
+
+  const rank = new Map(cleanIds.map((id, idx) => [id, idx]))
+  const origIdx = new Map(mappingWaves.map((w, idx) => [w.id, idx]))
+  const reorderedMapping = [...mappingWaves].sort((a, b) => {
+    const ra = rank.has(a.id) ? rank.get(a.id) : Number.MAX_SAFE_INTEGER
+    const rb = rank.has(b.id) ? rank.get(b.id) : Number.MAX_SAFE_INTEGER
+    if (ra !== rb) return ra - rb
+    return (origIdx.get(a.id) ?? 0) - (origIdx.get(b.id) ?? 0)
+  })
+
+  const origGroupById = new Map(cloned.boardGroups.map((g) => [g.id, g]))
+  const segments = []
+  for (const w of reorderedMapping) {
+    const origGroupId = w.boardGroupId || `standalone_${w.id}`
+    const prevSeg = segments[segments.length - 1]
+    if (prevSeg && prevSeg.origGroupId === origGroupId) {
+      prevSeg.waves.push(w)
+    } else {
+      segments.push({ origGroupId, waves: [w] })
+    }
+  }
+
+  const seenGroupIds = new Map()
+  const nextBoardGroups = []
+  let prevGroupAllocated = null
+  let prevGroupId = null
+  let prevWaveAllocated = null
+  let prevWaveId = null
+  let mappingCounter = 0
+
+  for (let i = 0; i < segments.length; i += 1) {
+    const seg = segments[i]
+    const origGroup = origGroupById.get(seg.origGroupId) || null
+    const baseId = origGroup ? origGroup.id : seg.origGroupId
+    const occ = (seenGroupIds.get(baseId) || 0) + 1
+    seenGroupIds.set(baseId, occ)
+    const groupId = occ === 1 ? baseId : `${baseId}__part${occ}`
+    const groupAtlasPlan = origGroup?.atlasPlan
+      ? deepCloneJson(origGroup.atlasPlan)
+      : (seg.waves[0]?.atlasPlan ? deepCloneJson(seg.waves[0].atlasPlan) : null)
+
+    let groupRespecFromPrev = 0
+    let groupReusedFromPrev = 0
+    let fromBoardGroupId = null
+    if (groupAtlasPlan?.allocatedNodeIds?.length) {
+      if (prevGroupAllocated) {
+        const currSet = new Set(groupAtlasPlan.allocatedNodeIds)
+        const reused = prevGroupAllocated.filter((nid) => currSet.has(nid)).length
+        groupReusedFromPrev = reused
+        groupRespecFromPrev = prevGroupAllocated.length - reused
+        fromBoardGroupId = prevGroupId
+      }
+      prevGroupAllocated = groupAtlasPlan.allocatedNodeIds
+    }
+    prevGroupId = groupId
+
+    nextBoardGroups.push({
+      id: groupId,
+      order: i + 1,
+      titleCn: origGroup?.titleCn || seg.waves[0]?.titleCn || '',
+      titleEn: origGroup?.titleEn || seg.waves[0]?.titleEn || '',
+      influence: origGroup?.influence || seg.waves[0]?.influence || 'any',
+      compactMode: Boolean(origGroup?.compactMode),
+      respecFromPrev: groupRespecFromPrev,
+      reusedFromPrev: groupReusedFromPrev,
+      fromBoardGroupId,
+      waveIds: seg.waves.map((w) => w.id),
+      atlasPlan: groupAtlasPlan
+    })
+
+    for (let wi = 0; wi < seg.waves.length; wi += 1) {
+      const w = seg.waves[wi]
+      mappingCounter += 1
+      w.mappingOrder = mappingCounter
+      w.boardGroupId = groupId
+      w.boardOrder = i + 1
+      w.indexInBoard = wi
+      w.sharedAtlasBoard = seg.waves.length > 1
+      w.sameBoardAsPrev = wi > 0
+      w.atlasPlan = null
+
+      if (groupAtlasPlan?.allocatedNodeIds?.length) {
+        if (prevWaveAllocated) {
+          const currSet = new Set(groupAtlasPlan.allocatedNodeIds)
+          const reused = prevWaveAllocated.filter((nid) => currSet.has(nid)).length
+          w.reusedFromPrev = reused
+          w.respecFromPrev = prevWaveAllocated.length - reused
+          w.prevMappingWaveId = prevWaveId
+        } else {
+          w.reusedFromPrev = null
+          w.respecFromPrev = null
+          w.prevMappingWaveId = null
+        }
+        prevWaveAllocated = groupAtlasPlan.allocatedNodeIds
+        prevWaveId = w.id
+      }
+    }
+  }
+
+  let leadingEarlyMappingCount = 0
+  while (
+    leadingEarlyMappingCount < reorderedMapping.length &&
+    (reorderedMapping[leadingEarlyMappingCount].difficulty || 3) <= 2
+  ) {
+    leadingEarlyMappingCount += 1
+  }
+  const earlyTargeted = targetedWaves.filter((w) => (w.difficulty || 3) <= 2)
+  const endgameTargeted = targetedWaves.filter((w) => (w.difficulty || 3) >= 3)
+  const combinedWaves = [
+    ...reorderedMapping.slice(0, leadingEarlyMappingCount),
+    ...earlyTargeted,
+    ...reorderedMapping.slice(leadingEarlyMappingCount),
+    ...endgameTargeted
+  ]
+  combinedWaves.forEach((w, idx) => {
+    w.order = idx + 1
+  })
+
+  cloned.boardGroups = nextBoardGroups
+  cloned.waves = combinedWaves
+  return cloned
+}
+
+function estimateLockedWaveRemainingMaps(lw, targets, mergedByIndex, rulesIndex, waveCompleted) {
+  if (waveCompleted) return 0
+  const primary = targets.filter((t) => t.role !== 'synergy')
+  const activeTargets = (primary.length > 0 ? primary : targets).filter((t) => !t.completed)
+  if (activeTargets.length === 0) return 0
+
+  const isSumStage =
+    lw.stageType === 'boss_unique' ||
+    lw.stageType === 'nightmare_t17' ||
+    lw.stageType === 'endgame_pinnacle'
+
+  let est = 0
+  for (const t of activeTargets) {
+    const ch = mergedByIndex.get(t.challengeIndex)
+    const rule = rulesIndex.byIndex.get(t.challengeIndex)
+    if (!ch || ch.completed) continue
+    if (t.subItems.length > 0) {
+      const undoneSubs = t.subItems.filter((s) => !s.completed)
+      if (isSumStage) {
+        for (const s of undoneSubs) {
+          est += Math.max(1, Number(s.estimatedMaps || s.remaining || 1))
+        }
+      } else {
+        for (const s of undoneSubs) {
+          est = Math.max(est, Math.max(1, Number(s.estimatedMaps || s.remaining || 1)))
+        }
+      }
+    } else if (t.challengeIndex === 33) {
+      est = Math.max(est, Math.max(1, Math.ceil((ch.remaining || 1) / 2)))
+    } else {
+      const chMaps = Math.max(1, estimateChallengeMaps(ch, rule))
+      est = isSumStage ? est + chMaps : Math.max(est, chMaps)
+    }
+  }
+  return Math.max(1, Math.round(est))
+}
+
+/**
+ * 锁定规划的纯投影函数：
+ * 严格保持锁定快照中的波次顺序、波次编号、各波次挑战归属及全部异界天赋盘节点 100% 纹丝不动，
+ * 仅原地刷新实时完成态、进度数字、已完成折叠状态与丝线实时市价展示，零重排、零重新求解。
+ */
+export function applyLockedPlanProgress({
+  lockedPlan,
+  catalog,
+  rules,
+  progressState = {},
+  atlasBudget = null,
+  atlasProgress = null,
+  itemPrices = {},
+  lang = 'zh',
+  serverId = 'cn'
+} = {}) {
+  const isEn = lang === 'en'
+  const rulesIndex = buildRulesIndex(rules)
+  const mergedResult = mergeChallengeProgress(catalog, progressState)
+  const mergedByIndex = new Map(mergedResult.challenges.map((c) => [c.index, c]))
+
+  const lockedChoices = lockedPlan.selectedChoices && typeof lockedPlan.selectedChoices === 'object'
+    ? deepCloneJson(lockedPlan.selectedChoices)
+    : {}
+
+  const maxTotalPoints = 150
+  const atlasProgressTotal = atlasProgress?.hasData ? positiveFinite(atlasProgress?.totalPoints) : null
+  let resolvedAtlasBudget = Number(lockedPlan.resolvedAtlasBudget || maxTotalPoints)
+  let budgetSource = String(lockedPlan.budgetSource || 'default')
+  if (positiveFinite(atlasBudget) !== null) {
+    resolvedAtlasBudget = Math.max(10, Math.min(maxTotalPoints, Math.floor(Number(atlasBudget))))
+    budgetSource = 'user'
+  } else if (mergedResult.syncedAtlasPoints !== null || atlasProgressTotal !== null) {
+    const bestPts = Math.max(Number(mergedResult.syncedAtlasPoints || 0), Number(atlasProgressTotal || 0))
+    resolvedAtlasBudget = Math.max(10, Math.min(maxTotalPoints, Math.floor(bestPts)))
+    budgetSource = atlasProgressTotal !== null && (mergedResult.syncedAtlasPoints === null || atlasProgressTotal >= mergedResult.syncedAtlasPoints)
+      ? 'atlas_passives_log'
+      : 'synced_challenge_33'
+  }
+
+  // 1. 随手速通清单（quick_misc，无异界天赋盘）：优先沿用锁定多选子项并按实时进度过滤已完成项
+  const quickSteps = []
+  for (const ch of mergedResult.challenges) {
+    if (ch.completed) continue
+    const rule = rulesIndex.byIndex.get(ch.index)
+    if (!rule || rule.phaseGroup !== 'quick_misc') continue
+    let selIds = null
+    if (rule.selectableMode === 'pick_k' && ch.subItems.length > 0) {
+      const lockedSubIds = Array.isArray(lockedChoices[ch.index] ?? lockedChoices[String(ch.index)])
+        ? (lockedChoices[ch.index] ?? lockedChoices[String(ch.index)])
+        : []
+      const remainingLocked = lockedSubIds.filter((sid) => {
+        const sub = ch.subItems.find((s) => s.id === sid)
+        return sub && !sub.completed
+      })
+      const needCount = Math.max(0, ch.target - ch.subItems.filter((s) => s.completed).length)
+      if (remainingLocked.length >= needCount && remainingLocked.length > 0) {
+        selIds = remainingLocked.slice(0, needCount)
+      } else {
+        const undoneAll = ch.subItems.filter((s) => !s.completed).map((s) => s.id)
+        selIds = [...new Set([...remainingLocked, ...undoneAll])].slice(0, Math.max(1, needCount))
+      }
+    } else {
+      selIds = ch.subItems.filter((s) => !s.completed).map((s) => s.id)
+    }
+    quickSteps.push({
+      ...buildTargetEntry(ch, rule, { subIds: selIds, role: 'primary', rulesIndex, lang }),
+      difficulty: rule.difficulty,
+      phaseGroup: rule.phaseGroup,
+      synergyLinks: rule.synergyLinks || []
+    })
+  }
+  quickSteps.sort((a, b) => a.difficulty - b.difficulty || a.challengeIndex - b.challengeIndex)
+
+  // 2. 按锁定顺序还原全部天赋方案组与已写死的异界天赋盘节点（零求解）
+  const boardGroups = []
+  const boardGroupById = new Map()
+  for (let i = 0; i < lockedPlan.boardGroups.length; i += 1) {
+    const lg = lockedPlan.boardGroups[i]
+    const atlasPlan = hydrateLockedAtlasPlan(lg.atlasPlan, serverId)
+    const groupObj = {
+      id: lg.id,
+      order: Number(lg.order || i + 1),
+      titleCn: lg.titleCn,
+      titleEn: lg.titleEn,
+      title: isEn ? (lg.titleEn || lg.titleCn) : (lg.titleCn || lg.titleEn),
+      influence: lg.influence || 'any',
+      compactMode: Boolean(lg.compactMode),
+      respecFromPrev: Number(lg.respecFromPrev || 0),
+      reusedFromPrev: Number(lg.reusedFromPrev || 0),
+      fromBoardGroupId: lg.fromBoardGroupId || null,
+      atlasTree: atlasPlan,
+      atlasPlan,
+      waveIds: Array.isArray(lg.waveIds) ? [...lg.waveIds] : [],
+      waves: [],
+      completed: false,
+      completedWaveCount: 0,
+      totalWaveCount: 0,
+      isCurrentActive: false
+    }
+    boardGroups.push(groupObj)
+    boardGroupById.set(groupObj.id, groupObj)
+  }
+
+  // 3. 按锁定顺序还原每个波次，原地更新挑战/子项进度与完成标记
+  const ch33 = mergedByIndex.get(33)
+  const completedMavenGroups =
+    atlasProgress?.completedMavenGroups && typeof atlasProgress.completedMavenGroups === 'object'
+      ? atlasProgress.completedMavenGroups
+      : {}
+
+  const waves = []
+  let mappingCounter = 0
+  let targetedCounter = 0
+  let completedMappingWaveCount = 0
+  let completedTargetedWaveCount = 0
+
+  for (let idx = 0; idx < lockedPlan.waves.length; idx += 1) {
+    const lw = lockedPlan.waves[idx]
+    const isMapping = lw.waveKind === 'mapping'
+    if (isMapping) mappingCounter += 1
+    else targetedCounter += 1
+
+    const groupObj = lw.boardGroupId ? (boardGroupById.get(lw.boardGroupId) || null) : null
+    const atlasPlan = groupObj?.atlasPlan || hydrateLockedAtlasPlan(lw.atlasPlan, serverId)
+
+    const targets = []
+    for (const lt of lw.targets || []) {
+      const ch = mergedByIndex.get(Number(lt.challengeIndex))
+      if (!ch) continue
+      const rule = rulesIndex.byIndex.get(ch.index)
+      targets.push(buildTargetEntry(ch, rule, {
+        subIds: Array.isArray(lt.subIds) && lt.subIds.length > 0 ? lt.subIds : null,
+        role: lt.role || 'primary',
+        rulesIndex,
+        lang
+      }))
+    }
+
+    const primaryTargets = targets.filter((t) => t.role !== 'synergy')
+    const completionTargets = primaryTargets.length > 0 ? primaryTargets : targets
+    const waveCompleted = completionTargets.length > 0 && completionTargets.every((t) => t.completed)
+    if (waveCompleted) {
+      if (isMapping) completedMappingWaveCount += 1
+      else completedTargetedWaveCount += 1
+    }
+
+    const estimatedMaps = estimateLockedWaveRemainingMaps(
+      lw,
+      targets,
+      mergedByIndex,
+      rulesIndex,
+      waveCompleted
+    )
+
+    // #33 重叠提醒随 #33 完成态与贤主完成勾选项原地刷新，不改变波次结构与天赋盘
+    let atlasOverlap = null
+    if (lw.atlasOverlap && ch33 && !ch33.completed) {
+      const origOverlap = lw.atlasOverlap
+      const activeMavenGroupIds = Array.isArray(origOverlap.mavenGroupIds)
+        ? origOverlap.mavenGroupIds.filter((gid) => completedMavenGroups[gid] !== true)
+        : []
+      const categories = Array.isArray(origOverlap.categories) ? [...origOverlap.categories] : []
+      if (activeMavenGroupIds.length > 0 || categories.length > 0) {
+        atlasOverlap = {
+          ...deepCloneJson(origOverlap),
+          mavenGroupIds: activeMavenGroupIds,
+          summaryText: isEn
+            ? (origOverlap.summaryTextEn || origOverlap.summaryTextCn || '')
+            : (origOverlap.summaryTextCn || origOverlap.summaryTextEn || ''),
+          kiracReminder: Boolean(origOverlap.kiracReminder && activeMavenGroupIds.length > 0)
+        }
+      }
+    }
+
+    const resolvedSetup = resolveAtlasMapSetup({
+      customMapSetup: {
+        threads: Array.isArray(lw.threadSpecs) ? lw.threadSpecs : [],
+        extras: Array.isArray(lw.extras) ? lw.extras : [],
+        influence: lw.influence || 'any',
+        mapHint: lw.mapHintCn || '',
+        mapHintEn: lw.mapHintEn || lw.mapHintCn || ''
+      },
+      allocatedNodeIds: atlasPlan?.allocatedNodeIds || [],
+      itemPrices,
+      lang
+    })
+
+    const mf = lw.mapFilter || {}
+    const suppressEldritchOnLowTier =
+      Number(mf.minTier ?? 1) < 14 &&
+      (lw.influence || 'any') === 'any' &&
+      (resolvedSetup.influenceId === 'eater' || resolvedSetup.influenceId === 'exarch')
+
+    const baseMapSetup = {
+      ...resolvedSetup,
+      ...(suppressEldritchOnLowTier
+        ? {
+            influenceId: 'any',
+            influenceLabel: isEn ? 'Any Influence' : '任意势力'
+          }
+        : {}),
+      minTier: Number(mf.minTier ?? 1),
+      minAreaLevel: Number(mf.minAreaLevel ?? 0),
+      rarity: mf.rarity || 'any',
+      minAtlasDrops: Number(mf.minAtlasDrops ?? 0),
+      minExplicitMods: Number(mf.minExplicitMods ?? 0),
+      mapPool: mf.mapPool || 'any',
+      mapPoolLabel:
+        (isEn ? mf.customPoolLabelEn : mf.customPoolLabelCn) ||
+        mapPoolLabel(mf.mapPool || 'any', lang)
+    }
+
+    const { executionGuide, mapSetup } = compileWaveExecutionGuide({
+      draft: {
+        id: lw.id,
+        waveKind: isMapping ? 'mapping' : 'targeted',
+        targets,
+        mapFilter: mf,
+        atlasOverlap
+      },
+      mapSetup: baseMapSetup,
+      rulesIndex,
+      mergedByIndex,
+      lang,
+      preserveLockedWave: true
+    })
+
+    const perMapChaos = positiveFinite(mapSetup.totalChaos)
+    const waveEstimatedChaos = perMapChaos !== null && estimatedMaps > 0
+      ? Number((perMapChaos * estimatedMaps).toFixed(2))
+      : null
+
+    const waveObj = {
+      id: lw.id,
+      order: Number(lw.order || idx + 1),
+      stageType: lw.stageType,
+      waveKind: isMapping ? 'mapping' : 'targeted',
+      mappingOrder: isMapping ? Number(lw.mappingOrder || mappingCounter) : null,
+      targetedOrder: !isMapping ? Number(lw.targetedOrder || targetedCounter) : null,
+      boardGroupId: groupObj ? groupObj.id : null,
+      boardOrder: groupObj ? groupObj.order : null,
+      indexInBoard: lw.indexInBoard ?? null,
+      sharedAtlasBoard: Boolean(lw.sharedAtlasBoard),
+      sameBoardAsPrev: Boolean(lw.sameBoardAsPrev),
+      difficulty: Number(lw.difficulty || 3),
+      titleCn: lw.titleCn,
+      titleEn: lw.titleEn,
+      title: isEn ? (lw.titleEn || lw.titleCn) : (lw.titleCn || lw.titleEn),
+      subtitleCn: lw.subtitleCn,
+      subtitleEn: lw.subtitleEn,
+      subtitle: isEn ? (lw.subtitleEn || lw.subtitleCn) : (lw.subtitleCn || lw.subtitleEn),
+      estimatedMaps,
+      perMapChaos,
+      waveEstimatedChaos,
+      respecFromPrev: lw.respecFromPrev ?? null,
+      reusedFromPrev: lw.reusedFromPrev ?? null,
+      prevMappingWaveId: lw.prevMappingWaveId || null,
+      completed: waveCompleted,
+      isCurrentActive: false,
+      targets,
+      atlasOverlap,
+      atlasPlan,
+      mapFilter: deepCloneJson(mf),
+      mapHintCn: lw.mapHintCn || '',
+      mapHintEn: lw.mapHintEn || '',
+      mapSetup,
+      executionGuide
+    }
+
+    waves.push(waveObj)
+    if (groupObj) {
+      groupObj.waves.push(waveObj)
+    }
+  }
+
+  let firstActiveMappingWave = null
+  for (const w of waves) {
+    if (w.waveKind === 'mapping' && !w.completed) {
+      firstActiveMappingWave = w
+      break
+    }
+  }
+  const activeWave = firstActiveMappingWave || waves.find((w) => !w.completed) || null
+  if (activeWave) activeWave.isCurrentActive = true
+
+  let completedBoardGroupCount = 0
+  let totalRespecPoints = 0
+  for (const g of boardGroups) {
+    g.totalWaveCount = g.waves.length
+    g.completedWaveCount = g.waves.filter((w) => w.completed).length
+    g.completed = g.waves.length > 0 && g.completedWaveCount === g.waves.length
+    if (g.completed) completedBoardGroupCount += 1
+    if (activeWave && g.id === activeWave.boardGroupId) {
+      g.isCurrentActive = true
+    }
+    totalRespecPoints += Number(g.respecFromPrev || 0)
+  }
+
+  let estimatedSoloMaps = 0
+  for (const ch of mergedResult.challenges) {
+    if (ch.completed) continue
+    const rule = rulesIndex.byIndex.get(ch.index)
+    if (!rule || rule.phaseGroup === 'quick_misc') continue
+    if (rule.selectableMode === 'pick_k' && ch.subItems.length > 0) {
+      const selIds = lockedChoices[ch.index] ?? lockedChoices[String(ch.index)] ?? []
+      for (const sid of selIds) {
+        const sub = ch.subItems.find((s) => s.id === sid)
+        const sr = rulesIndex.subById.get(sid)
+        estimatedSoloMaps += estimateSubMaps(sub, sr, rule)
+      }
+    } else if (ch.index !== 33 && ch.index !== 16) {
+      estimatedSoloMaps += estimateChallengeMaps(ch, rule)
+    }
+  }
+
+  const estimatedTotalMaps = waves.reduce((sum, w) => sum + (w.estimatedMaps || 0), 0)
+  const pricedWaves = waves.filter((w) => positiveFinite(w.waveEstimatedChaos) !== null)
+  const totalEstimatedThreadChaos = pricedWaves.length > 0
+    ? Number(pricedWaves.reduce((sum, w) => sum + w.waveEstimatedChaos, 0).toFixed(2))
+    : null
+
+  return {
+    patch: catalog?.patch || lockedPlan.patch || '3.30',
+    leagueId: catalog?.leagueId || lockedPlan.leagueId || 'Covens',
+    seasonCn: catalog?.seasonCn || lockedPlan.seasonCn || '巫会',
+    seasonEn: catalog?.seasonEn || lockedPlan.seasonEn || 'Covens',
+    isLockedSnapshot: true,
+    summary: {
+      totalChallenges: mergedResult.totalChallenges,
+      completedChallenges: mergedResult.completedChallenges,
+      remainingChallenges: Math.max(0, mergedResult.totalChallenges - mergedResult.completedChallenges),
+      resolvedAtlasBudget,
+      budgetSource,
+      quickStepCount: quickSteps.length,
+      waveCount: waves.length,
+      boardGroupCount: boardGroups.length,
+      completedBoardGroupCount,
+      mappingWaveCount: mappingCounter,
+      completedMappingWaveCount,
+      targetedWaveCount: targetedCounter,
+      completedTargetedWaveCount,
+      totalRespecPoints,
+      estimatedTotalMaps,
+      estimatedSoloMaps,
+      savedMaps: Math.max(0, estimatedSoloMaps - estimatedTotalMaps),
+      totalEstimatedThreadChaos
+    },
+    challenges: mergedResult.challenges,
+    selectedChoices: lockedChoices,
+    quickSteps,
+    boardGroups,
+    waves
+  }
+}
+
 /**
  * 构建 3.30 赛季成就动态跟跑规划（纯函数，无副作用）。
+ * 若传入有效且同赛季的 `lockedPlan` 快照，则直接原地投影实时进度，严格零重排、零改内容、零重新求解天赋盘。
  */
 export function buildChallengeGuidePlan({
   catalog,
@@ -2392,9 +3125,23 @@ export function buildChallengeGuidePlan({
   preferredMechanics = [],
   excludedMechanics = [],
   preferredWaveOrder = [],
+  lockedPlan = null,
   lang = 'zh',
   serverId = 'cn'
 } = {}) {
+  if (isValidLockedPlanSnapshot(lockedPlan, catalog)) {
+    return applyLockedPlanProgress({
+      lockedPlan,
+      catalog,
+      rules,
+      progressState,
+      atlasBudget,
+      atlasProgress,
+      itemPrices,
+      lang,
+      serverId
+    })
+  }
   const isEn = lang === 'en'
   const rulesIndex = buildRulesIndex(rules)
   const mergedResult = mergeChallengeProgress(catalog, progressState)
@@ -4390,9 +5137,14 @@ export function buildChallengeGuidePlan({
       respecFromPrev,
       reusedFromPrev,
       prevMappingWaveId: fromWaveId,
+      completed: false,
+      isCurrentActive: false,
       targets: draft.targets,
       atlasOverlap: draft.atlasOverlap || null,
       atlasPlan,
+      mapFilter: draft.mapFilter ? deepCloneJson(draft.mapFilter) : null,
+      mapHintCn: draft.mapHintCn || '',
+      mapHintEn: draft.mapHintEn || '',
       mapSetup,
       executionGuide
     }
@@ -4401,6 +5153,15 @@ export function buildChallengeGuidePlan({
     if (groupMeta?.groupObj) {
       groupMeta.groupObj.waves.push(waveObj)
     }
+  }
+
+  const firstActiveFreshWave = waves.find((w) => w.waveKind === 'mapping') || waves[0] || null
+  if (firstActiveFreshWave) firstActiveFreshWave.isCurrentActive = true
+  for (const g of boardGroups) {
+    g.completed = false
+    g.completedWaveCount = 0
+    g.totalWaveCount = g.waves.length
+    g.isCurrentActive = Boolean(firstActiveFreshWave && g.id === firstActiveFreshWave.boardGroupId)
   }
 
   const estimatedTotalMaps = waves.reduce((sum, w) => sum + (w.estimatedMaps || 0), 0)
@@ -4416,6 +5177,7 @@ export function buildChallengeGuidePlan({
     leagueId: catalog?.leagueId || rules?.leagueId || 'Covens',
     seasonCn: catalog?.seasonCn || '巫会',
     seasonEn: catalog?.seasonEn || 'Covens',
+    isLockedSnapshot: false,
     summary: {
       totalChallenges: mergedResult.totalChallenges,
       completedChallenges: mergedResult.completedChallenges,
@@ -4425,8 +5187,11 @@ export function buildChallengeGuidePlan({
       quickStepCount: quickSteps.length,
       waveCount: waves.length,
       boardGroupCount: boardGroups.length,
+      completedBoardGroupCount: 0,
       mappingWaveCount: mappingCounter,
+      completedMappingWaveCount: 0,
       targetedWaveCount: targetedCounter,
+      completedTargetedWaveCount: 0,
       totalRespecPoints,
       estimatedTotalMaps,
       estimatedSoloMaps,

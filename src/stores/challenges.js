@@ -10,7 +10,12 @@ import { computed, ref, shallowRef, watch } from 'vue'
 import { defineStore } from 'pinia'
 import { CRAFTING_SEASON_BASELINE } from '../../shared/seasonBaseline.js'
 import { serverStorage } from '../../shared/serverStorage.js'
-import { buildChallengeGuidePlan } from '../../shared/challengePlanner.js'
+import {
+  buildChallengeGuidePlan,
+  createLockedPlanSnapshot,
+  isValidLockedPlanSnapshot,
+  reorderLockedPlanWaves
+} from '../../shared/challengePlanner.js'
 import {
   CHALLENGE_STRATEGY_SPECS,
   MAVEN_INVITATION_GROUPS,
@@ -364,6 +369,8 @@ export const useChallengesStore = defineStore('challenges', () => {
   const preferredMechanics = ref([])
   const excludedMechanics = ref([])
   const pinnedWaveOrder = ref([])
+  const lockedPlan = shallowRef(null)
+  let isInternalOrderSync = false
 
   // 按需市集比价/查价状态（绝对手动点击触发，按 queryKey 索引）
   const marketQueries = ref({})
@@ -391,6 +398,42 @@ export const useChallengesStore = defineStore('challenges', () => {
   const dirtyDomainsBeforeHydrate = new Set()
   const dirtyAtlasCategoriesBeforeHydrate = new Set()
 
+  function normalizeSeasonTag(raw) {
+    const str = String(raw || '').trim()
+    if (!str) return ''
+    let decoded = str
+    try {
+      decoded = decodeURIComponent(str)
+    } catch {
+      decoded = str
+    }
+    return decoded
+      .trim()
+      .replace(/^S\d+/i, '')
+      .replace(/赛季$|League$/i, '')
+      .trim()
+      .toLowerCase()
+  }
+
+  function extractMappingWaveIds(snapshot) {
+    if (!snapshot || !Array.isArray(snapshot.waves)) return []
+    return snapshot.waves
+      .filter((w) => w && w.waveKind === 'mapping')
+      .map((w) => String(w.id))
+  }
+
+  function setPinnedWaveOrderSilently(nextOrder) {
+    const clean = Array.isArray(nextOrder)
+      ? [...new Set(nextOrder.map(String).filter(Boolean))]
+      : []
+    isInternalOrderSync = true
+    try {
+      pinnedWaveOrder.value = clean
+    } finally {
+      isInternalOrderSync = false
+    }
+  }
+
   function buildPersistedPayload() {
     return {
       schemaVersion: CHALLENGES_SCHEMA_VERSION,
@@ -403,7 +446,8 @@ export const useChallengesStore = defineStore('challenges', () => {
       atlasProgress: atlasProgress.value,
       preferredMechanics: preferredMechanics.value,
       excludedMechanics: excludedMechanics.value,
-      pinnedWaveOrder: pinnedWaveOrder.value
+      pinnedWaveOrder: pinnedWaveOrder.value,
+      lockedPlan: lockedPlan.value
     }
   }
 
@@ -446,9 +490,15 @@ export const useChallengesStore = defineStore('challenges', () => {
     excludedMechanics.value = Array.isArray(parsed.excludedMechanics)
       ? [...new Set(parsed.excludedMechanics.map(String).filter(Boolean))]
       : []
-    pinnedWaveOrder.value = Array.isArray(parsed.pinnedWaveOrder)
-      ? [...new Set(parsed.pinnedWaveOrder.map(String).filter(Boolean))]
-      : []
+    if (isValidLockedPlanSnapshot(parsed.lockedPlan)) {
+      lockedPlan.value = safeClone(parsed.lockedPlan)
+      setPinnedWaveOrderSilently(extractMappingWaveIds(lockedPlan.value))
+    } else {
+      lockedPlan.value = null
+      setPinnedWaveOrderSilently(
+        Array.isArray(parsed.pinnedWaveOrder) ? parsed.pinnedWaveOrder : []
+      )
+    }
     return true
   }
 
@@ -631,10 +681,19 @@ export const useChallengesStore = defineStore('challenges', () => {
       preferredMechanics.value = preHydrate.preferredMechanics
       excludedMechanics.value = preHydrate.excludedMechanics
     }
-    if (dirtyDomains.has('waveOrder')) {
-      pinnedWaveOrder.value = Array.isArray(preHydrate.pinnedWaveOrder)
+    if (dirtyDomains.has('lockedPlan') && isValidLockedPlanSnapshot(preHydrate.lockedPlan)) {
+      lockedPlan.value = safeClone(preHydrate.lockedPlan)
+      setPinnedWaveOrderSilently(extractMappingWaveIds(lockedPlan.value))
+    } else if (dirtyDomains.has('waveOrder')) {
+      const nextOrder = Array.isArray(preHydrate.pinnedWaveOrder)
         ? [...new Set(preHydrate.pinnedWaveOrder.map(String).filter(Boolean))]
         : []
+      if (isValidLockedPlanSnapshot(lockedPlan.value) && nextOrder.length > 0) {
+        lockedPlan.value = reorderLockedPlanWaves(lockedPlan.value, nextOrder)
+        setPinnedWaveOrderSilently(extractMappingWaveIds(lockedPlan.value))
+      } else {
+        setPinnedWaveOrderSilently(nextOrder)
+      }
     }
   }
 
@@ -727,7 +786,7 @@ export const useChallengesStore = defineStore('challenges', () => {
       } else if (!skipAutoMarketLoad && !atlasTreeStore.variantMarket?.ready) {
         void atlasTreeStore.loadVariantMarketPrices({ force: false })
       }
-      syncPinnedWaveOrderFromPlan({ pruneCompleted: false, replaceAll: false, persist: false })
+      ensureLockedPlanInitialized({ persist: true })
       return true
     }
 
@@ -747,7 +806,7 @@ export const useChallengesStore = defineStore('challenges', () => {
       catalog.value = catMod?.default || catMod
       rules.value = rulesMod?.default || rulesMod
       loaded.value = true
-      syncPinnedWaveOrderFromPlan({ pruneCompleted: false, replaceAll: false, persist: false })
+      ensureLockedPlanInitialized({ persist: true })
       return true
     } catch (error) {
       loadError.value = error?.message || '加载 3.30 赛季挑战数据失败'
@@ -762,6 +821,9 @@ export const useChallengesStore = defineStore('challenges', () => {
 
   const plan = computed(() => {
     if (!catalog.value || !rules.value) return null
+    const activeLocked = isValidLockedPlanSnapshot(lockedPlan.value, catalog.value)
+      ? lockedPlan.value
+      : null
     return buildChallengeGuidePlan({
       catalog: catalog.value,
       rules: rules.value,
@@ -776,6 +838,7 @@ export const useChallengesStore = defineStore('challenges', () => {
       preferredMechanics: preferredMechanics.value,
       excludedMechanics: excludedMechanics.value,
       preferredWaveOrder: pinnedWaveOrder.value,
+      lockedPlan: activeLocked,
       lang: lang.value,
       serverId: resolveAtlasServerId()
     })
@@ -795,8 +858,11 @@ export const useChallengesStore = defineStore('challenges', () => {
     quickStepCount: 0,
     waveCount: 0,
     boardGroupCount: 0,
+    completedBoardGroupCount: 0,
     mappingWaveCount: 0,
+    completedMappingWaveCount: 0,
     targetedWaveCount: 0,
+    completedTargetedWaveCount: 0,
     totalRespecPoints: 0,
     estimatedTotalMaps: 0,
     estimatedSoloMaps: 0,
@@ -812,58 +878,74 @@ export const useChallengesStore = defineStore('challenges', () => {
     return true
   }
 
-  function syncPinnedWaveOrderFromPlan({ pruneCompleted = false, replaceAll = false, persist = true } = {}) {
-    if (!loaded.value || !stateHydrated || !plan.value) return
-    const activeMappingIds = (plan.value.waves || [])
-      .filter((w) => w.waveKind === 'mapping')
-      .map((w) => String(w.id))
-
-    if (replaceAll || pinnedWaveOrder.value.length === 0) {
-      if (!sameStringArray(pinnedWaveOrder.value, activeMappingIds)) {
-        pinnedWaveOrder.value = [...activeMappingIds]
-        if (persist) persistState('waveOrder')
-      }
-      return
-    }
-
-    if (pruneCompleted) {
-      if (!sameStringArray(pinnedWaveOrder.value, activeMappingIds)) {
-        pinnedWaveOrder.value = [...activeMappingIds]
-        if (persist) persistState('waveOrder')
-      }
-      return
-    }
-
-    // 增量同步：保留所有历史锁定顺序（防止临时手勾再取消时顺序错位），仅把新冒出的波次 ID 合入对应位置
-    const activeSet = new Set(activeMappingIds)
-    const knownSet = new Set(pinnedWaveOrder.value)
-    const newlyAdded = activeMappingIds.filter((id) => !knownSet.has(id))
-    if (newlyAdded.length === 0) return
-
-    const nextPinned = [...pinnedWaveOrder.value]
-    for (const newId of newlyAdded) {
-      const idxInActive = activeMappingIds.indexOf(newId)
-      let insertAt = nextPinned.length
-      for (let j = idxInActive - 1; j >= 0; j -= 1) {
-        const prevId = activeMappingIds[j]
-        const pos = nextPinned.indexOf(prevId)
-        if (pos >= 0 && activeSet.has(prevId)) {
-          insertAt = pos + 1
-          break
-        }
-      }
-      nextPinned.splice(insertAt, 0, newId)
-    }
-    if (!sameStringArray(pinnedWaveOrder.value, nextPinned)) {
-      pinnedWaveOrder.value = nextPinned
-      if (persist) persistState('waveOrder')
-    }
+  function regenerateAndLockPlan({ persist = true } = {}) {
+    if (!catalog.value || !rules.value) return null
+    const freshPlan = buildChallengeGuidePlan({
+      catalog: catalog.value,
+      rules: rules.value,
+      progressState: {
+        synced: syncedData.value,
+        manualOverrides: manualOverrides.value
+      },
+      atlasGraph: atlasTreeStore.graph,
+      itemPrices: itemPrices.value,
+      atlasBudget: atlasBudgetOverride.value,
+      atlasProgress: hasEffectiveAtlasProgress(atlasProgress.value) ? atlasProgress.value : null,
+      preferredMechanics: preferredMechanics.value,
+      excludedMechanics: excludedMechanics.value,
+      preferredWaveOrder: [],
+      lockedPlan: null,
+      lang: lang.value,
+      serverId: resolveAtlasServerId()
+    })
+    const snapshot = createLockedPlanSnapshot(freshPlan)
+    lockedPlan.value = snapshot
+    setPinnedWaveOrderSilently(extractMappingWaveIds(snapshot))
+    if (persist) persistState('lockedPlan')
+    return snapshot
   }
 
+  function ensureLockedPlanInitialized({ persist = true } = {}) {
+    if (!loaded.value || !stateHydrated || !catalog.value || !rules.value) return false
+    if (isValidLockedPlanSnapshot(lockedPlan.value, catalog.value)) {
+      const lockedOrder = extractMappingWaveIds(lockedPlan.value)
+      if (!sameStringArray(pinnedWaveOrder.value, lockedOrder)) {
+        setPinnedWaveOrderSilently(lockedOrder)
+      }
+      return true
+    }
+    regenerateAndLockPlan({ persist })
+    return Boolean(lockedPlan.value)
+  }
+
+  function reorderWaves(nextMappingWaveIds = []) {
+    const cleanIds = Array.isArray(nextMappingWaveIds)
+      ? [...new Set(nextMappingWaveIds.map((id) => String(id || '').trim()).filter(Boolean))]
+      : []
+    if (!isValidLockedPlanSnapshot(lockedPlan.value, catalog.value)) {
+      setPinnedWaveOrderSilently(cleanIds)
+      persistState('waveOrder')
+      return [...pinnedWaveOrder.value]
+    }
+    const reordered = reorderLockedPlanWaves(lockedPlan.value, cleanIds)
+    lockedPlan.value = reordered
+    const nextOrder = extractMappingWaveIds(reordered)
+    setPinnedWaveOrderSilently(nextOrder)
+    persistState('lockedPlan')
+    return [...nextOrder]
+  }
+
+  // 兼容直接赋值给 store.pinnedWaveOrder 的顺序微调入口：仅更新锁定快照中的波次顺序，绝不重算内容与天赋盘
   watch(
-    () => (plan.value?.waves || []).filter((w) => w.waveKind === 'mapping').map((w) => w.id),
-    () => {
-      syncPinnedWaveOrderFromPlan({ pruneCompleted: false, replaceAll: false })
+    pinnedWaveOrder,
+    (nextOrder) => {
+      if (isInternalOrderSync) return
+      if (!loaded.value || !stateHydrated) return
+      if (!isValidLockedPlanSnapshot(lockedPlan.value, catalog.value)) return
+      if (!Array.isArray(nextOrder) || nextOrder.length === 0) return
+      const currentOrder = extractMappingWaveIds(lockedPlan.value)
+      if (sameStringArray(currentOrder, nextOrder)) return
+      reorderWaves(nextOrder)
     },
     { flush: 'sync' }
   )
@@ -1503,25 +1585,30 @@ export const useChallengesStore = defineStore('challenges', () => {
     else if (mode === 'excluded') nextExcl.push(id)
     preferredMechanics.value = nextPref
     excludedMechanics.value = nextExcl
-    // 玩法偏好变更时解除旧顺序锁定并按新组合重新规划省洗点顺序
-    pinnedWaveOrder.value = []
+    // 仅保存偏好本身，严禁私自改写已锁定的波次与异界天赋盘；需应用新偏好时由用户点击「重排顺序」并确认
     persistState('preferences')
-    syncPinnedWaveOrderFromPlan({ replaceAll: true })
   }
 
   function clearMechanicPreferences() {
     preferredMechanics.value = []
     excludedMechanics.value = []
-    pinnedWaveOrder.value = []
     persistState('preferences')
-    syncPinnedWaveOrderFromPlan({ replaceAll: true })
   }
 
   function replanWaveOrder() {
-    pinnedWaveOrder.value = []
-    persistState('waveOrder')
-    syncPinnedWaveOrderFromPlan({ replaceAll: true })
+    regenerateAndLockPlan({ persist: true })
     return [...pinnedWaveOrder.value]
+  }
+
+  async function requestReplanOrder({ confirmImpl = null } = {}) {
+    if (typeof confirmImpl === 'function') {
+      const confirmed = await confirmImpl()
+      if (!confirmed) {
+        return { ok: false, cancelled: true, replanned: false }
+      }
+    }
+    const waveOrder = replanWaveOrder()
+    return { ok: true, cancelled: false, replanned: true, waveOrder }
   }
 
   async function syncFromOfficial({ interactive = true, syncImpl = null } = {}) {
@@ -1544,9 +1631,14 @@ export const useChallengesStore = defineStore('challenges', () => {
       })
 
       if (res?.ok) {
+        const prevSeasonTag = normalizeSeasonTag(syncedSeason.value?.label || syncedSeason.value?.value)
+        const nextSeasonObj = res.season ? { value: res.season.value || '', label: res.season.label || '' } : null
+        const nextSeasonTag = normalizeSeasonTag(nextSeasonObj?.label || nextSeasonObj?.value)
+        const seasonChanged = Boolean(prevSeasonTag && nextSeasonTag && prevSeasonTag !== nextSeasonTag)
+
         syncedAt.value = String(res.syncedAt || new Date().toISOString())
         syncedAccountName.value = String(res.accountName || '')
-        syncedSeason.value = res.season ? { value: res.season.value || '', label: res.season.label || '' } : null
+        syncedSeason.value = nextSeasonObj
         syncedData.value = {
           challenges: res.synced?.challenges ? safeClone(res.synced.challenges) : {},
           subItems: res.synced?.subItems ? safeClone(res.synced.subItems) : {},
@@ -1556,8 +1648,11 @@ export const useChallengesStore = defineStore('challenges', () => {
                 ? Number(res.synced.atlasPoints)
                 : null)
         }
+        // 仅在赛季切换或尚无有效锁定快照时重新生成并锁定；正常同步进度严格保留原锁定方案，零重排、零改内容、零换天赋盘
+        if (seasonChanged || !isValidLockedPlanSnapshot(lockedPlan.value, catalog.value)) {
+          regenerateAndLockPlan({ persist: false })
+        }
         persistState('synced')
-        syncPinnedWaveOrderFromPlan({ pruneCompleted: true, replaceAll: false })
         return res
       }
 
@@ -2190,6 +2285,7 @@ export const useChallengesStore = defineStore('challenges', () => {
     preferredMechanics,
     excludedMechanics,
     pinnedWaveOrder,
+    lockedPlan,
     marketQueries,
     expandedKey,
     openMarketKeys,
@@ -2236,7 +2332,9 @@ export const useChallengesStore = defineStore('challenges', () => {
     getMechanicPreference,
     setMechanicPreference,
     clearMechanicPreferences,
+    reorderWaves,
     replanWaveOrder,
+    requestReplanOrder,
     syncFromOfficial,
     loadBoardGroupIntoAtlasTree,
     openBoardGroupInAtlasOverlay,

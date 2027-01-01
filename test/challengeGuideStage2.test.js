@@ -403,25 +403,29 @@ test('Challenges Store：双服同步、#33 点数自动提取、手动勾选即
   store.resetSubItemOverride('9.9')
   assert.equal(store.challenges.find((c) => c.index === 9).subItems.find((s) => s.id === '9.9').completed, false)
 
-  // 6. 玩法偏好：排除致命贪婪与深渊，锁定裂隙 -> 即时重算且不含被排除丝线
+  // 6. 玩法偏好：排除致命贪婪与深渊，锁定裂隙 -> 仅保存偏好不私自改盘；确认重排后生效且不含被排除丝线
+  const lockedBeforePref = JSON.stringify(store.lockedPlan)
   store.setMechanicPreference('ultimatum', 'excluded')
   store.setMechanicPreference('abyss', 'excluded')
   store.setMechanicPreference('breach', 'preferred')
   assert.equal(store.getMechanicPreference('ultimatum'), 'excluded')
   assert.equal(store.getMechanicPreference('breach'), 'preferred')
   assert.equal(store.preferenceCount, 3)
+  assert.equal(JSON.stringify(store.lockedPlan), lockedBeforePref, '修改玩法偏好不应自动改写已锁定方案')
+  store.replanWaveOrder()
   assert.ok(
     store.waves.every((w) => !(w.mapSetup?.threads || []).some((t) => t.id === 'ultimatum')),
-    '排除致命贪婪后，推荐波次丝线不应再包含致命贪婪'
+    '确认重排后，排除致命贪婪的推荐波次丝线不应再包含致命贪婪'
   )
 
-  // 7. 自定义点数覆盖 & 还原
+  // 7. 自定义点数覆盖 & 还原（同样在显式重排后应用到天赋盘求解）
   store.setAtlasBudget(95)
   assert.equal(store.effectiveAtlasBudget, 95)
   assert.equal(store.summary.budgetSource, 'user')
+  store.replanWaveOrder()
   assert.ok(
     store.waves.every((w) => !w.atlasPlan || w.atlasPlan.usedPoints <= 95),
-    '95 点预算下所有波次联合天赋盘点数不得超过 95'
+    '95 点预算下显式重排后所有波次联合天赋盘点数不得超过 95'
   )
   store.resetAtlasBudget()
   assert.equal(store.effectiveAtlasBudget, 132)
@@ -502,7 +506,7 @@ test('Challenges Store 实机 16/40 回归: #6/#16 完成态保留、#33 136/150
   assert.equal(store.summary.remainingChallenges, 24)
   assert.equal(store.effectiveAtlasBudget, 136)
 
-  // #6 与 #16 处于已完成态且不出现在未完成跟跑波次
+  // #6 与 #16 处于已完成态；同步进度原地标记完成态而不私自销毁已锁定波次，显式重排后移除已完成项
   const ch6 = store.challenges.find((c) => c.index === 6)
   const ch16 = store.challenges.find((c) => c.index === 16)
   assert.equal(ch6.completed, true)
@@ -512,6 +516,9 @@ test('Challenges Store 实机 16/40 回归: #6/#16 完成态保留、#33 136/150
   assert.equal(ch16.current, 1)
   assert.equal(ch16.target, 1)
   assert.equal(store.quickSteps.some((s) => s.challengeIndex === 6 || s.challengeIndex === 16), false)
+  const target16BeforeReplan = store.waves.flatMap((w) => w.targets).find((t) => t.challengeIndex === 16)
+  assert.equal(target16BeforeReplan?.completed, true, '同步后已锁定波次内的 #16 应原地标为已完成')
+  store.replanWaveOrder()
   assert.equal(
     store.waves.some((w) => w.targets.some((t) => t.challengeIndex === 6 || t.challengeIndex === 16)),
     false
@@ -709,9 +716,16 @@ test('Challenges Store Item 671 回归：含 #12.2 波次抬升 T16 且点出 40
   // 0/40 @150
   assertStoreWaves('0/40@150', 150)
 
-  // 16/40 @132
+  // 16/40 @132：同步进度严禁私自改写已锁定的 150 点天赋盘，显式重排后按 132 点预算重算并保持核心节点
+  const lockedNodesBefore132 = store.boardGroups.map((g) => [...g.atlasPlan.allocatedNodeIds])
   await store.syncFromOfficial({ syncImpl: async () => createSampleSyncedPayload() })
   assert.equal(store.effectiveAtlasBudget, 132)
+  assert.deepEqual(
+    store.boardGroups.map((g) => g.atlasPlan.allocatedNodeIds),
+    lockedNodesBefore132,
+    '同步点数变化绝不可私自改写已锁定天赋盘'
+  )
+  store.replanWaveOrder()
   assertStoreWaves('16/40@132', 132)
 })
 

@@ -3,10 +3,17 @@
     class="wave-card"
     :class="{
       'wave-card--targeted': isTargeted,
-      'wave-card--in-group': inBoardGroup
+      'wave-card--in-group': inBoardGroup,
+      'wave-card--completed': isCompleted,
+      'wave-card--collapsed': collapsed,
+      'wave-card--active': Boolean(wave.isCurrentActive) && !isCompleted
     }"
   >
-    <header class="wave-card__head">
+    <header
+      class="wave-card__head"
+      :class="{ 'is-toggleable': isCompleted }"
+      @click="handleToggleCollapse"
+    >
       <div class="wave-card__title-group">
         <span
           class="diff-dot"
@@ -21,6 +28,9 @@
           {{ isEn ? `Mapping Wave ${mappingSeq}` : `刷图波次 ${mappingSeq}` }}
         </span>
         <h3 class="wave-card__title">{{ wave.title }}</h3>
+        <span v-if="isCompleted" class="wave-card__done-tag">
+          {{ isEn ? 'Done' : '已完成' }}
+        </span>
         <span v-if="isTargeted" class="wave-card__no-respec">
           {{ isEn ? 'No Atlas respec' : '无需改异界盘' }}
         </span>
@@ -31,7 +41,7 @@
 
       <div class="wave-card__stats">
         <el-tooltip
-          v-if="wave.estimatedMaps > 0"
+          v-if="!isCompleted && wave.estimatedMaps > 0"
           :disabled="synergyTargets.length === 0"
           :content="mapsTooltipText"
           placement="top"
@@ -44,12 +54,16 @@
             {{ isEn ? `~${wave.estimatedMaps} maps` : `约 ${wave.estimatedMaps} 图` }}
           </span>
         </el-tooltip>
-        <span v-if="waveCostText" class="wave-card__cost">
+        <span v-if="!isCompleted && waveCostText" class="wave-card__cost">
           {{ waveCostText }}
+        </span>
+        <span v-if="isCompleted" class="wave-card__collapse-hint">
+          {{ collapsed ? (isEn ? 'Expand' : '展开') : (isEn ? 'Collapse' : '收起') }}
         </span>
       </div>
     </header>
 
+    <template v-if="!collapsed">
     <!-- 顶部丝线与必备耗材横排（悬停查看所服务挑战详情，点击查实时挂单） -->
     <div v-if="hasPrepItems" class="wave-setup">
       <div class="wave-setup__items">
@@ -248,12 +262,15 @@
         :key="`${wave.id}-${target.challengeIndex}`"
         class="wave-target-group"
       >
-        <div class="wave-target-group__head">
+        <div
+          class="wave-target-group__head"
+          :class="{ 'is-completed': Boolean(target.completed) }"
+        >
           <el-checkbox
             v-if="target.subItems.length === 0"
             size="small"
-            :model-value="false"
-            @update:model-value="() => store.toggleChallenge(target.challengeIndex, true)"
+            :model-value="Boolean(target.completed)"
+            @update:model-value="(val) => store.toggleChallenge(target.challengeIndex, Boolean(val))"
           />
           <span class="wave-target-group__index">#{{ target.challengeIndex }}</span>
           <el-tooltip
@@ -274,7 +291,7 @@
             {{ target.current }}/{{ target.target }}
           </span>
 
-          <div v-if="targetAction(target.challengeIndex)" class="wave-target-group__actions">
+          <div v-if="!target.completed && targetAction(target.challengeIndex)" class="wave-target-group__actions">
             <el-button
               size="small"
               :type="targetAction(target.challengeIndex).kind === 'strategy' ? 'primary' : ''"
@@ -383,11 +400,12 @@
             v-for="target in synergyTargets"
             :key="`${wave.id}-syn-${target.challengeIndex}`"
             class="wave-synergy-item"
+            :class="{ 'is-completed': Boolean(target.completed) }"
           >
             <el-checkbox
               size="small"
-              :model-value="false"
-              @update:model-value="() => store.toggleChallenge(target.challengeIndex, true)"
+              :model-value="Boolean(target.completed)"
+              @update:model-value="(val) => store.toggleChallenge(target.challengeIndex, Boolean(val))"
             />
             <el-tooltip
               :disabled="!target.description"
@@ -458,11 +476,12 @@
         </el-button>
       </div>
     </footer>
+    </template>
   </article>
 </template>
 
 <script setup>
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { formatCompactChaos } from '../../../../shared/atlasTreeVariantPricing.js'
 import { hasExplicitMapTier } from '../../../../shared/challengePlanner.js'
 import { useChallengesStore } from '@/stores/challenges.js'
@@ -495,6 +514,15 @@ const emit = defineEmits(['load-atlas', 'open-overlay', 'copy-url', 'open-login'
 
 const store = useChallengesStore()
 const isEn = computed(() => store.lang === 'en')
+const isCompleted = computed(() => Boolean(props.wave.completed))
+const collapsed = ref(Boolean(props.wave.completed))
+watch(isCompleted, (done) => {
+  collapsed.value = done
+})
+function handleToggleCollapse() {
+  if (!isCompleted.value) return
+  collapsed.value = !collapsed.value
+}
 const activeSetupAction = ref(null)
 const activeSetupKey = computed(() => activeSetupAction.value?.queryKey || '')
 const waveScope = computed(() => `wave:${props.wave.id}`)
@@ -852,6 +880,20 @@ const activeMechanicSummary = computed(() => {
       border-bottom: none;
     }
   }
+
+  &--completed {
+    opacity: 0.72;
+  }
+
+  &--collapsed {
+    padding-top: 10px;
+    padding-bottom: 10px;
+    gap: 0;
+  }
+
+  &--active {
+    box-shadow: inset 3px 0 0 var(--brand-color);
+  }
 }
 
 .wave-card__head {
@@ -860,6 +902,30 @@ const activeMechanicSummary = computed(() => {
   justify-content: space-between;
   gap: 12px;
   flex-wrap: wrap;
+
+  &.is-toggleable {
+    cursor: pointer;
+    user-select: none;
+  }
+}
+
+.wave-card__done-tag {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  padding: 0 6px;
+  border-radius: var(--status-radius, 4px);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.5;
+  background: var(--wave-respec-init-bg, rgba(103, 194, 58, 0.13));
+  border: 1px solid var(--wave-respec-init-border, rgba(103, 194, 58, 0.32));
+  color: var(--wave-respec-init-text, #95D475);
+}
+
+.wave-card__collapse-hint {
+  font-size: 11.5px;
+  color: var(--text-secondary);
 }
 
 .wave-card__title-group {
@@ -1021,6 +1087,15 @@ const activeMechanicSummary = computed(() => {
   align-items: center;
   gap: 6px;
   font-size: 13px;
+
+  &.is-completed {
+    opacity: 0.65;
+
+    .wave-target-group__name {
+      text-decoration: line-through;
+      color: var(--text-secondary);
+    }
+  }
 }
 
 .wave-target-group__index {
@@ -1140,6 +1215,12 @@ const activeMechanicSummary = computed(() => {
   gap: 5px;
   color: var(--text-regular);
   line-height: 22px;
+
+  &.is-completed {
+    opacity: 0.6;
+    color: var(--text-secondary);
+    text-decoration: line-through;
+  }
 }
 
 .wave-synergy-item__text {

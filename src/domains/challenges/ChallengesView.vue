@@ -45,8 +45,8 @@
 
           <el-tooltip
             :content="isEn
-              ? 'Re-optimize mapping board & wave order from current progress'
-              : '按当前进度重新计算最省洗点方案与波次顺序'"
+              ? 'Recalculate wave order, wave targets, and Atlas boards from current remaining progress & preferences (requires confirmation)'
+              : '按当前剩余挑战与玩法偏好重新计算波次顺序、波次内容与异界天赋盘（需二次确认）'"
             placement="bottom"
             :show-after="200"
           >
@@ -222,7 +222,7 @@
 <script setup>
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
-import { ElMessage } from 'element-plus'
+import { ElMessage, ElMessageBox } from 'element-plus'
 import PrimaryPageShell from '@/components/Layout/PrimaryPageShell.vue'
 import { useChallengesStore } from '@/stores/challenges.js'
 import { usePoeAccountStore } from '@/stores/poeAccount.js'
@@ -336,12 +336,32 @@ function handleToggleChallenge(challengeIndex, completed) {
   store.toggleChallenge(challengeIndex, completed)
 }
 
-function handleReplanOrder() {
-  store.replanWaveOrder()
+async function handleReplanOrder() {
+  const res = await store.requestReplanOrder({
+    confirmImpl: async () => {
+      try {
+        await ElMessageBox.confirm(
+          isEn.value
+            ? 'This will recalculate wave order, wave contents, and all Atlas passive boards from your current remaining challenges and preferences, replacing the currently locked guide plan (your challenge completion progress will not be affected).'
+            : '确认后将按当前剩余未完成挑战与玩法偏好，重新计算波次顺序、波次内容和对应异界天赋盘，并覆盖当前已锁定的跟跑方案（不影响挑战完成进度）。',
+          isEn.value ? 'Confirm Re-order & Replan' : '确认重排顺序',
+          {
+            type: 'warning',
+            confirmButtonText: isEn.value ? 'Confirm' : '确认',
+            cancelButtonText: isEn.value ? 'Cancel' : '取消'
+          }
+        )
+        return true
+      } catch {
+        return false
+      }
+    }
+  })
+  if (res?.cancelled || !res?.ok) return
   ElMessage.success(
     isEn.value
-      ? 'Re-optimized board & wave order for minimal respecs'
-      : '已按当前进度重新排定最省洗点方案顺序'
+      ? 'Recalculated and locked new wave order & Atlas boards'
+      : '已按当前进度重新计算并锁定新的波次顺序与异界天赋盘'
   )
 }
 

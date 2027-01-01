@@ -593,7 +593,7 @@ test('Store 顺序持久化、偏好自动重排、replanWaveOrder 手动重排�
   const keptSecond = secondOrder.filter((id) => firstOrder.includes(id))
   assert.deepEqual(keptSecond, keptFirst, '二次同步刷新进度后 Store 存量波次顺序不得跳变')
 
-  // 3. 手动调换 pinnedWaveOrder 模拟历史自定义顺序，调用 replanWaveOrder() 恢复确定性最优顺序
+  // 3. 手动调换 pinnedWaveOrder 仅调整波次顺序（不篡改天赋盘），调用 replanWaveOrder() 后恢复确定性最优顺序
   const reversed = [...secondOrder].reverse()
   store.pinnedWaveOrder = reversed
   assert.equal(store.waves.filter((w) => w.waveKind === 'mapping')[0].id, reversed[0])
@@ -601,8 +601,15 @@ test('Store 顺序持久化、偏好自动重排、replanWaveOrder 手动重排�
   assert.notDeepEqual(replanned, reversed)
   assert.deepEqual(store.pinnedWaveOrder, replanned)
 
-  // 4. 修改玩法偏好自动解锁重排
+  // 4. 修改玩法偏好仅保存偏好本身，不私自改写已锁定波次与天赋盘；仅点击重排顺序并二次确认后生效
+  const lockedBeforePref = JSON.stringify(store.lockedPlan)
   store.setMechanicPreference('ultimatum', 'preferred')
+  assert.equal(JSON.stringify(store.lockedPlan), lockedBeforePref, '修改玩法偏好严禁私自改写已锁定快照')
+  const cancelRes = await store.requestReplanOrder({ confirmImpl: async () => false })
+  assert.equal(cancelRes.cancelled, true)
+  assert.equal(JSON.stringify(store.lockedPlan), lockedBeforePref, '重排顺序取消确认后不得改动已锁定快照')
+  const confirmRes = await store.requestReplanOrder({ confirmImpl: async () => true })
+  assert.equal(confirmRes.ok, true)
   assert.ok(store.pinnedWaveOrder.some((id) => id.includes('ultimatum')))
 
   // 5. UI 组件文案严禁出现「预设槽」表述，英文模式单位与 guideSections 不二次倒置方案组校验
