@@ -89,7 +89,10 @@ const store = useChallengesStore()
 const isEn = computed(() => store.lang === 'en')
 const atlasPlan = computed(() => props.group.atlasPlan || props.group.atlasTree || null)
 const isInitialBoard = computed(() => (
-  props.group.respecFromPrev === null || props.group.respecFromPrev === undefined
+  props.group.order === 1
+  || !props.group.fromBoardGroupId
+  || props.group.respecFromPrev === null
+  || props.group.respecFromPrev === undefined
 ))
 
 const respecBadgeText = computed(() => {

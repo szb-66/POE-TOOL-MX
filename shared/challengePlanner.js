@@ -1616,8 +1616,8 @@ function packAndSolveAtlasBoardGroups({
       }
     }
 
-    let respecFromPrev = null
-    let reusedFromPrev = null
+    let respecFromPrev = 0
+    let reusedFromPrev = 0
     let fromBoardGroupId = null
     if (atlasPlan) {
       if (prevAllocated) {
@@ -1813,12 +1813,13 @@ function compileWaveExecutionGuide({ draft, mapSetup, rulesIndex, lang = 'zh' })
     }
   }
 
+  const hasMultiplying = Boolean(nextMapSetup.hasMultiplying)
   const prepThreads = (nextMapSetup.threads || []).map((t) => {
     const refs = [...(threadSourcesById.get(t.id) || [])]
     if ((t.count || 0) >= 8 || refs.length === 0) {
       for (const r of anyThreadSources) pushUniqueRef(refs, r)
     }
-    if (refs.length === 0 && t.autoPicked) {
+    if (refs.length === 0 && hasMultiplying) {
       pushUniqueRef(refs, isEn ? '30266 Multiplying' : '30266 倍增词缀')
     }
     return {
@@ -1914,23 +1915,34 @@ function compileWaveExecutionGuide({ draft, mapSetup, rulesIndex, lang = 'zh' })
     }
   }
 
-  // 补充 #33 异界点数 / 贤主之邀重叠顺带动作，确保「怎么去打」与 mapHint 均不丢失见证与回忆链提醒
+  // 补充 #33 异界点数 / 贤主之邀重叠顺带动作，按实际邀约组精准区分守卫(4次)/回忆(3次)/恐惧(5位)，绝不张冠李戴
   const overlap = draft?.atlasOverlap
   if (overlap && typeof overlap === 'object') {
     const mavenGroups = Array.isArray(overlap.mavenGroupIds) ? overlap.mavenGroupIds : []
+    const guardianMavenGroups = mavenGroups.filter((g) =>
+      g === 'formed' || g === 'twisted' || g === 'elderslayers' || g === 'forgotten'
+    )
     if (mavenGroups.includes('remembered')) {
       registerAction({
         key: 'atlas_overlap_remembered_maven',
-        textCn: '回忆链终点图切换贤主见证（买「回忆」通货开链勿错买成「回响」门票）',
-        textEn: 'Switch to Maven Witness on final Memory map (buy Memory currency, NOT Echo tickets)',
+        textCn: '3 张回忆链终点图切换贤主见证（买「回忆」通货开链勿错买成「回响」门票），凑齐找奇拉克领「回忆」邀约',
+        textEn: 'Switch to Maven Witness on all 3 final Memory maps (buy Memory currency, NOT Echo tickets), then claim The Remembered from Kirac',
         priority: 82
       }, '#33')
     }
-    if (overlap.kiracReminder) {
+    if (mavenGroups.includes('feared')) {
+      registerAction({
+        key: 'atlas_overlap_feared_maven',
+        textCn: '恐惧相关首领同开贤主见证 + 凶险命运（终极裂界者可一趟双吃塑界+裂界，凑齐 5 位找奇拉克领恐惧邀约）',
+        textEn: 'Enable Maven Witness + Grim Fate on Feared bosses (Uber Elder witnesses both Shaper & Elder at once; claim The Feared from Kirac at 5/5)',
+        priority: 86
+      }, '#33')
+    }
+    if (guardianMavenGroups.length > 0) {
       registerAction({
         key: 'atlas_overlap_kirac_witness',
-        textCn: '每组守卫凑齐 4 次贤主见证后立刻打邀约拿 #33 天赋点',
-        textEn: 'Run each Guardian Maven Invitation right after 4 witnesses for #33 points',
+        textCn: '每组守卫/虚空忆境凑齐 4 次贤主见证后找奇拉克领邀约拿 #33 天赋点',
+        textEn: 'Claim each 4-boss Guardian/Synthesis Maven Invitation from Kirac after 4 witnesses for #33 points',
         priority: 78
       }, '#33')
     }
@@ -3120,7 +3132,7 @@ export function buildChallengeGuidePlan({
       estimatedMaps: wave7Maps,
       targets,
       objectives: nightmareObjectives,
-      threadSpecs: has40_5InNightmare ? [{ kind: 'cheapest', slots: 3, count: 1 }] : [],
+      threadSpecs: has40_5InNightmare ? [{ kind: 'cheapest', slots: 3, count: 1, whenMultiplying: true }] : [],
       influence: wave7Inf,
       mapFilter: { minTier: 17, minAtlasDrops: has40_5InNightmare ? 100 : 0, mapPool: 'nightmare' },
       mapHintCn: needExtra2NightmareHint
@@ -3890,15 +3902,22 @@ export function buildChallengeGuidePlan({
     lang
   })
 
-  const earlyMapping = orderedMapping.filter((w) => (w.difficulty || 3) <= 2)
-  const endgameMapping = orderedMapping.filter((w) => (w.difficulty || 3) >= 3)
+  // 以 orderedMapping / boardGroups 顺序为唯一真相（绝不在合盘后再按 difficulty 倒置方案组）；
+  // earlyTargeted 仅插入在头部连续前期刷图波次之后，确保方案组序号 1,2,3... 单调递增且总洗点恒等。
+  let leadingEarlyMappingCount = 0
+  while (
+    leadingEarlyMappingCount < orderedMapping.length &&
+    (orderedMapping[leadingEarlyMappingCount].difficulty || 3) <= 2
+  ) {
+    leadingEarlyMappingCount += 1
+  }
   const earlyTargeted = targetedDrafts.filter((w) => (w.difficulty || 3) <= 2)
   const endgameTargeted = targetedDrafts.filter((w) => (w.difficulty || 3) >= 3)
 
   const orderedDrafts = [
-    ...earlyMapping,
+    ...orderedMapping.slice(0, leadingEarlyMappingCount),
     ...earlyTargeted,
-    ...endgameMapping,
+    ...orderedMapping.slice(leadingEarlyMappingCount),
     ...endgameTargeted
   ]
 
@@ -3929,8 +3948,20 @@ export function buildChallengeGuidePlan({
       lang
     })
 
+    // 白/黄图（minTier < 14）且本波次本身不要求势力时，并入共享盘不强行展示红/蓝王古灵势力（T1-T13 无法开古灵）
+    const suppressEldritchOnLowTier =
+      Number(draft.mapFilter?.minTier ?? 1) < 14 &&
+      (draft.influence || 'any') === 'any' &&
+      (resolvedSetup.influenceId === 'eater' || resolvedSetup.influenceId === 'exarch')
+
     const baseMapSetup = {
       ...resolvedSetup,
+      ...(suppressEldritchOnLowTier
+        ? {
+            influenceId: 'any',
+            influenceLabel: isEn ? 'Any Influence' : '任意势力'
+          }
+        : {}),
       minTier: draft.mapFilter?.minTier ?? 1,
       minAtlasDrops: draft.mapFilter?.minAtlasDrops ?? 0,
       mapPool: draft.mapFilter?.mapPool || 'any',

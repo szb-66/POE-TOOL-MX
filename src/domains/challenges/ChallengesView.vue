@@ -263,20 +263,32 @@ const stageCount = computed(() => (
 
 const guideSections = computed(() => {
   const sections = []
-  const earlyBoards = []
-  const endgameBoards = []
-  for (const g of store.boardGroups) {
-    const isEarly = (g.waves || []).every((w) => (w.difficulty || 3) <= 2)
-    if (isEarly) earlyBoards.push(g)
-    else endgameBoards.push(g)
+  const groups = store.boardGroups || []
+  // 严格按 boardGroups 顺序（1, 2, 3...）渲染，绝不二次倒置方案组；
+  // earlyTargeted 仅插入在头部连续前期方案组之后
+  let leadingEarlyGroups = 0
+  while (
+    leadingEarlyGroups < groups.length &&
+    (groups[leadingEarlyGroups].waves || []).length > 0 &&
+    (groups[leadingEarlyGroups].waves || []).every((w) => (w.difficulty || 3) <= 2)
+  ) {
+    leadingEarlyGroups += 1
   }
   const earlyTargeted = store.targetedWaves.filter((w) => (w.difficulty || 3) <= 2)
   const endgameTargeted = store.targetedWaves.filter((w) => (w.difficulty || 3) >= 3)
 
-  for (const g of earlyBoards) sections.push({ kind: 'board_group', key: g.id, group: g })
-  for (const w of earlyTargeted) sections.push({ kind: 'targeted_wave', key: w.id, wave: w })
-  for (const g of endgameBoards) sections.push({ kind: 'board_group', key: g.id, group: g })
-  for (const w of endgameTargeted) sections.push({ kind: 'targeted_wave', key: w.id, wave: w })
+  for (const g of groups.slice(0, leadingEarlyGroups)) {
+    sections.push({ kind: 'board_group', key: g.id, group: g })
+  }
+  for (const w of earlyTargeted) {
+    sections.push({ kind: 'targeted_wave', key: w.id, wave: w })
+  }
+  for (const g of groups.slice(leadingEarlyGroups)) {
+    sections.push({ kind: 'board_group', key: g.id, group: g })
+  }
+  for (const w of endgameTargeted) {
+    sections.push({ kind: 'targeted_wave', key: w.id, wave: w })
+  }
   return sections
 })
 

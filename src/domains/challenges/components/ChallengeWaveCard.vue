@@ -112,7 +112,7 @@
                 alt=""
               />
               <span class="setup-item__label">
-                {{ extra.label }}<template v-if="extra.countPerMap > 1"> ×{{ extra.countPerMap }}</template><template v-else-if="extra.countPerMap === 1 && extra.mode === 'per_map'"> ×1/图</template>
+                {{ extra.label }}<template v-if="extra.countPerMap > 1"> ×{{ extra.countPerMap }}</template><template v-else-if="extra.countPerMap === 1 && extra.mode === 'per_map'"> {{ isEn ? '×1/map' : '×1/图' }}</template>
               </span>
               <span v-if="extra.priceText" class="setup-item__price">{{ extra.priceText }}</span>
               <span v-if="extra.sourceRefs?.length" class="exec-ref">{{ formatRefs(extra.sourceRefs) }}</span>

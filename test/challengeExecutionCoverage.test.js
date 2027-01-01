@@ -373,7 +373,8 @@ test('甜点合盘硬断言：0/40 <= 4 套盘、27/40 <= 2 套盘、盘内 0 �
       assert.equal(g.respecFromPrev, respec)
       groupSumRespec += respec
     } else {
-      assert.equal(g.respecFromPrev, null)
+      assert.equal(g.respecFromPrev, 0)
+      assert.equal(g.fromBoardGroupId, null)
     }
     prevGroupIds = g.atlasPlan.allocatedNodeIds
 
@@ -534,7 +535,7 @@ test('Store 顺序持久化、偏好自动重排、replanWaveOrder 手动重排�
   store.setMechanicPreference('ultimatum', 'preferred')
   assert.ok(store.pinnedWaveOrder.some((id) => id.includes('ultimatum')))
 
-  // 5. UI 组件文案严禁出现「预设槽」表述
+  // 5. UI 组件文案严禁出现「预设槽」表述，英文模式单位与 guideSections 不二次倒置方案组校验
   const uiFiles = [
     path.join(ROOT_DIR, 'src/domains/challenges/ChallengesView.vue'),
     path.join(ROOT_DIR, 'src/domains/challenges/components/ChallengeBoardGroup.vue'),
@@ -544,4 +545,184 @@ test('Store 顺序持久化、偏好自动重排、replanWaveOrder 手动重排�
     const src = fs.readFileSync(file, 'utf8')
     assert.doesNotMatch(src, /预设槽/, `${path.basename(file)} 不得包含「预设槽」文案`)
   }
+  const waveCardSrc = fs.readFileSync(path.join(ROOT_DIR, 'src/domains/challenges/components/ChallengeWaveCard.vue'), 'utf8')
+  assert.match(waveCardSrc, /×1\/map/, 'ChallengeWaveCard 英文模式应显示 ×1/map')
+  const viewSrc = fs.readFileSync(path.join(ROOT_DIR, 'src/domains/challenges/ChallengesView.vue'), 'utf8')
+  assert.doesNotMatch(viewSrc, /earlyBoards/, 'ChallengesView.guideSections 严禁二次拆分倒置 boardGroups 顺序')
+})
+
+test('盲审 P1/P2 回归：巅峰凶险命运与恐惧/回忆邀约文案、T17 无 30266 零孤儿丝线、锁序反勾 #11 洗点恒等及白黄图禁显古灵', async () => {
+  // P1-1: wave_pinnacle_finale 必须展示 #34/#39 凶险命运与双吃提示，恐惧/回忆组绝不误写「每组守卫凑齐 4 次」
+  const plan0 = buildChallengeGuidePlan({
+    catalog: CATALOG,
+    rules: RULES,
+    progressState: {},
+    atlasGraph: ATLAS_GRAPH,
+    itemPrices: SAMPLE_PRICES,
+    lang: 'zh'
+  })
+  const pinnacleWave = plan0.waves.find((w) => w.id === 'wave_pinnacle_finale')
+  assert.ok(pinnacleWave, '0/40 应包含 wave_pinnacle_finale')
+  const pinnacleActions = pinnacleWave.executionGuide?.actions || []
+  assert.ok(
+    pinnacleActions.some((a) => a.key === 'invoke_grim_fate_pinnacle' && /凶险命运/.test(a.text)),
+    'wave_pinnacle_finale 必须明确提示激活「凶险命运」'
+  )
+  assert.ok(
+    pinnacleActions.some((a) => a.key === 'uber_covers_ch34' && /#34/.test(a.text)),
+    'wave_pinnacle_finale 必须明确提示先打 85 级终极首领同步计入 #34'
+  )
+  assert.ok(
+    pinnacleActions.some((a) => a.key === 'atlas_overlap_feared_maven' && /恐惧邀约/.test(a.text) && /终极裂界/.test(a.text)),
+    '含恐惧邀约的巅峰波次应精准提示恐惧 5 首领与终极裂界双吃'
+  )
+  assert.equal(
+    pinnacleActions.some((a) => /每组守卫/.test(a.text)),
+    false,
+    '恐惧邀约波次绝不得误写「每组守卫凑齐 4 次」'
+  )
+
+  const origWave = plan0.waves.find((w) => w.id === 'wave_originator_mirage')
+  assert.ok(origWave, '0/40 应包含 wave_originator_mirage')
+  const origActions = origWave.executionGuide?.actions || []
+  assert.ok(
+    origActions.some((a) => a.key === 'atlas_overlap_remembered_maven' && /3 张回忆链终点图/.test(a.text)),
+    '含回忆邀约的起源者波次应精准提示 3 张回忆链终点图见证'
+  )
+  assert.equal(
+    origActions.some((a) => /每组守卫/.test(a.text)),
+    false,
+    '仅含回忆邀约的波次绝不得误写「每组守卫凑齐 4 次」'
+  )
+
+  // P2-2: wave_atlas_progression 白/黄图（minTier < 14, influence='any'）绝不强行展示红/蓝王古灵势力
+  const atlasProgWave = plan0.waves.find((w) => w.id === 'wave_atlas_progression')
+  assert.ok(atlasProgWave)
+  assert.notEqual(atlasProgWave.mapSetup?.influenceId, 'eater', '白/黄图开图波次不应展示蓝王古灵势力')
+  assert.notEqual(atlasProgWave.mapSetup?.influenceId, 'exarch', '白/黄图开图波次不应展示红王古灵势力')
+
+  // P1-2: 27/40 下 wave_nightmare_t17 未点出 30266 时（含 itemPrices = {}）不得凭空塞入孤儿丝线或虚标 30266
+  for (const [priceLabel, prices] of [['withPrices', SAMPLE_PRICES], ['emptyPrices', {}]]) {
+    const plan27 = buildChallengeGuidePlan({
+      catalog: CATALOG,
+      rules: RULES,
+      progressState: build27Progress({ ch21_1: 25 }),
+      atlasGraph: ATLAS_GRAPH,
+      itemPrices: prices,
+      lang: 'zh'
+    })
+    assertFullExecutionCoverage(plan27, `27/40-${priceLabel}`)
+    const nmWave = plan27.waves.find((w) => w.id === 'wave_nightmare_t17')
+    assert.ok(nmWave, `[${priceLabel}] 27/40 应包含 wave_nightmare_t17`)
+    const has30266 = Boolean(nmWave.atlasPlan?.allocatedNodeIds?.includes('30266'))
+    if (!has30266) {
+      assert.equal(
+        nmWave.mapSetup?.threads?.length || 0,
+        0,
+        `[${priceLabel}] wave_nightmare_t17 未点 30266 且无丝线目标时 mapSetup.threads 必须为空`
+      )
+      assert.equal(
+        nmWave.executionGuide?.prep?.threads?.length || 0,
+        0,
+        `[${priceLabel}] wave_nightmare_t17 未点 30266 且无丝线目标时 executionGuide.prep.threads 必须为空`
+      )
+    } else {
+      for (const t of nmWave.executionGuide?.prep?.threads || []) {
+        assert.ok(t.sourceRefs.length > 0, `[${priceLabel}] 点出 30266 时倍增丝线也必须保留溯源标签`)
+      }
+    }
+  }
+
+  // P1-3: 携带 27/40 的 pinnedWaveOrder 取消勾选前期挑战 #11 后，boardGroups 序号 1,2,3... 单调递增、
+  // 首组 respecFromPrev === 0 且 summary.totalRespecPoints === sum(boardGroups.respecFromPrev)
+  const base27 = buildChallengeGuidePlan({
+    catalog: CATALOG,
+    rules: RULES,
+    progressState: build27Progress({ ch21_1: 25 }),
+    atlasGraph: ATLAS_GRAPH,
+    itemPrices: SAMPLE_PRICES,
+    lang: 'zh'
+  })
+  const pinned27 = base27.waves.filter((w) => w.waveKind === 'mapping').map((w) => w.id)
+
+  const progressUncheck11 = build27Progress({ ch21_1: 25 })
+  progressUncheck11.manualOverrides = { challenges: { '11': false }, subItems: {} }
+  const afterUncheck11 = buildChallengeGuidePlan({
+    catalog: CATALOG,
+    rules: RULES,
+    progressState: progressUncheck11,
+    atlasGraph: ATLAS_GRAPH,
+    itemPrices: SAMPLE_PRICES,
+    preferredWaveOrder: pinned27,
+    lang: 'zh'
+  })
+
+  assert.ok(afterUncheck11.boardGroups.length >= 2, '取消勾选 #11 后应生成至少 2 套方案组')
+  assert.equal(afterUncheck11.boardGroups[0].order, 1)
+  assert.equal(afterUncheck11.boardGroups[0].respecFromPrev, 0, '首套天赋方案 respecFromPrev 必须为 0')
+  assert.equal(afterUncheck11.boardGroups[0].fromBoardGroupId, null)
+
+  let sumGroupRespec = 0
+  for (let i = 0; i < afterUncheck11.boardGroups.length; i += 1) {
+    const g = afterUncheck11.boardGroups[i]
+    assert.equal(g.order, i + 1, `方案组序号必须严格 1,2,3... 单调递增，实际 ${g.order}`)
+    if (i > 0) {
+      assert.equal(g.fromBoardGroupId, afterUncheck11.boardGroups[i - 1].id)
+      assert.ok(Number.isFinite(g.respecFromPrev) && g.respecFromPrev >= 0)
+    }
+    sumGroupRespec += g.respecFromPrev
+  }
+  assert.equal(
+    afterUncheck11.summary.totalRespecPoints,
+    sumGroupRespec,
+    `顶部预计总洗点(${afterUncheck11.summary.totalRespecPoints})必须恒等于各方案组洗点之和(${sumGroupRespec})`
+  )
+
+  // 确认 plan.waves 中刷图波次的 boardOrder 同样单调不减，绝不出现方案 3 倒置在方案 1 之前
+  const mappingBoardOrders = afterUncheck11.waves
+    .filter((w) => w.waveKind === 'mapping')
+    .map((w) => w.boardOrder)
+  for (let i = 1; i < mappingBoardOrders.length; i += 1) {
+    assert.ok(
+      mappingBoardOrders[i] >= mappingBoardOrders[i - 1],
+      `plan.waves 中刷图波次方案组序号不得倒置: ${mappingBoardOrders.join(',')}`
+    )
+  }
+
+  // 同时通过 Pinia Store 端到端验证：同步 27/40 锁序后反勾 #11，总洗点与方案组列表严格一致
+  setActivePinia(createPinia())
+  const atlasStore = useAtlasTreeStore()
+  await atlasStore.ensureLoaded({
+    graphOverride: ATLAS_GRAPH,
+    storageOverride: createMemoryStorage(),
+    skipAutoMarketLoad: true
+  })
+  const store = useChallengesStore()
+  await store.ensureLoaded({
+    catalogOverride: CATALOG,
+    rulesOverride: RULES,
+    graphOverride: ATLAS_GRAPH,
+    storageOverride: createMemoryStorage(),
+    skipAutoMarketLoad: true
+  })
+  await store.syncFromOfficial({
+    syncImpl: async () => ({
+      ok: true,
+      syncedAt: '2026-12-30T10:00:00.000Z',
+      completedCount: 27,
+      totalCount: 40,
+      atlasPoints: 150,
+      synced: build27Progress({ ch21_1: 25 }).synced
+    })
+  })
+  store.toggleChallenge(11, false)
+  assert.deepEqual(
+    store.boardGroups.map((g) => g.order),
+    store.boardGroups.map((_, idx) => idx + 1)
+  )
+  assert.equal(store.boardGroups[0].respecFromPrev, 0)
+  assert.equal(
+    store.summary.totalRespecPoints,
+    store.boardGroups.reduce((s, g) => s + g.respecFromPrev, 0)
+  )
 })

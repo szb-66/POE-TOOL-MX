@@ -1351,6 +1351,9 @@
       "threadReq": null,
       "influenceReq": null,
       "mapFilter": { "minTier": 1, "minAtlasDrops": 0, "mapPool": "unique_map" },
+      "inMapActions": [
+        { "key": "clear_unique_maps_15", "textCn": "刷最便宜的 15 张传奇图（跳过宗师大厅与多里亚尼迷城）", "textEn": "Clear the 15 cheapest Unique Maps (skip HoGM & Machinarium)", "priority": 74 }
+      ],
       "atlasBinding": null,
       "ratePerMap": 1,
       "synergyLinks": [
@@ -1847,6 +1850,9 @@
       "threadReq": null,
       "influenceReq": null,
       "mapFilter": { "minTier": 16, "minAtlasDrops": 0, "mapPool": "pinnacle" },
+      "inMapActions": [
+        { "key": "invoke_grim_fate_pinnacle", "textCn": "开战前务必激活对应「凶险命运」（勿忘开命运白打）", "textEn": "Always invoke the matching Grim Fate before starting the Pinnacle fight", "priority": 94 }
+      ],
       "atlasBinding": null,
       "ratePerMap": 1,
       "synergyLinks": [
@@ -1999,6 +2005,10 @@
       "threadReq": null,
       "influenceReq": null,
       "mapFilter": { "minTier": 17, "minAtlasDrops": 0, "mapPool": "uber_pinnacle" },
+      "inMapActions": [
+        { "key": "invoke_grim_fate_pinnacle", "textCn": "开战前务必激活对应「凶险命运」（勿忘开命运白打）", "textEn": "Always invoke the matching Grim Fate before starting the Pinnacle fight", "priority": 94 },
+        { "key": "uber_covers_ch34", "textCn": "优先击杀 3 位 85 级终极首领，将免费同步计入 #34（切勿重复打普通）", "textEn": "Kill 3 lvl-85 Uber Pinnacles first to auto-credit #34 (do not double-run normal)", "priority": 92 }
+      ],
       "atlasBinding": null,
       "ratePerMap": 1,
       "synergyLinks": [
@@ -2054,6 +2064,9 @@
           "difficulty": 4,
           "phaseGroup": "boss_unique",
           "mapFilter": { "minTier": 1, "minAtlasDrops": 0, "mapPool": "labyrinth" },
+          "inMapActions": [
+            { "key": "lab_divine_font_gift", "textCn": "使用「女神之礼」跑终极迷宫（单趟 8 次神圣泉，仅需 6~7 趟）", "textEn": "Run Gift to the Goddess Lab (8 Divine Fonts/run, ~6-7 runs total)", "priority": 80 }
+          ],
           "atlasBinding": { "strategyId": null, "secondaryModuleIds": ["labyrinth"], "extraNodeIds": [], "variants": {} },
           "ratePerMap": 8,
           "tipCn": "普通终极迷宫 2 次泉，使用「女神之礼」单趟高达 8 次泉（双倍暗影神龛可达 9 次），仅需 6~7 趟即可完工。"
