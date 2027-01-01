@@ -2156,10 +2156,11 @@ def _validate_currency_click_target(
     if dy > max_dy:
         return False, "click_below_tray_band"
 
-    # 3. 必须位于卡片水平宽度的合法通货栏范围内（真实视觉结果均携带 region/iconSize，严格校验防横向漂移；兼容无 region/iconSize 的纯逻辑单测替身）
+    # 3. 必须位于卡片水平宽度的合法通货栏范围内（真实视觉结果均携带 region/iconSize，严格校验防横向漂移；
+    #    仅对窄于 5 槽居中通货栏固定物理半宽的卡片按缺口定向补偿，正常/宽卡保持紧凑容差防双卡紧邻串槽；兼容无 region/iconSize 的纯逻辑单测替身）
     has_visual_box = reg is not None or target.get("iconSize") is not None
     if has_visual_box:
-        pad_x = max(24.0, icon_h * 0.85, card_w * 0.16)
+        pad_x = max(24.0, icon_h * 0.45, min(icon_h * 0.95, max(0.0, icon_h * 2.95 - card_w / 2.0)))
         if cx < card_l - pad_x or cx > card_r + pad_x:
             return False, "click_outside_card_x"
 

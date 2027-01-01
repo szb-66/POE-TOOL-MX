@@ -2232,9 +2232,24 @@ def _extract_body_box(
         )
         > 0
     )
+    icon_slot_dil = (
+        cv2.dilate(
+            np.uint8(icon_block_mask) * 255,
+            cv2.getStructuringElement(cv2.MORPH_RECT, (15, 15)),
+        )
+        > 0
+    )
     icon_in_filled = icon_block_mask & filled
     icon_row_counts = np.count_nonzero(icon_in_filled, axis=1)
-    icon_row_raw = icon_row_counts >= max(24, k_icon_w * 3)
+    filled_row_counts = np.count_nonzero(filled, axis=1)
+    # 5 槽居中通货栏各图标经 (k_icon_w, k_icon_h) 开运算后核心占托盘宽约 20%~28%（1080p 243px 托盘约 49~69px），
+    # 而 320~450px 正常卡片正文内的 32~48px 局部透底光斑仅占 ~8%~13%，按 20% 比例门槛即可精准分离两者；
+    # 同时若某行在图标外存在大量高纯度词缀文字（占比显著高于单图标边缘残渣），绝不判为通货图标行。
+    row_icon_min_px = np.maximum(max(24, k_icon_w * 3), np.rint(filled_row_counts * 0.20).astype(np.int32))
+    row_non_icon_chroma = np.count_nonzero(strict_chroma_text & (~icon_slot_dil), axis=1)
+    icon_row_raw = (icon_row_counts >= row_icon_min_px) & (
+        (row_non_icon_chroma < 4) | (row_non_icon_chroma < np.maximum(8, icon_row_counts // 2))
+    )
     if np.any(icon_row_raw):
         pad_icon_r = max(6, k_icon_h // 3)
         icon_row_flag = (
@@ -2522,9 +2537,15 @@ def _extract_body_box(
         max_gap = max(16, int(round(img_h * 0.022)))
         min_seg_h = max(22, int(round(img_h * 0.024)))
 
-        # 仅在 [sl:sr] 宽度内检查高大通货图标行（绝不受卡外左右两侧远处技能/物品图标干扰），
-        # 避免紧邻矮卡片下方 4px 的通货槽黑底被 max_gap 合并进卡片正文段！
-        seg_icon_raw = np.count_nonzero(icon_block_mask[:, sl:sr], axis=1) >= max(24, k_icon_w * 3)
+        # 仅在 [sl:sr] 宽度内检查高占比通货图标行（按卡宽 20% 比例门槛且排除含大量非图标正文词缀文字的行），
+        # 既避免紧邻 1 行极窄卡下方 4px 的 5 槽通货栏被 max_gap 合并进正文，又防止 2~4 行卡片正文遇局部光斑透底被腰斩！
+        seg_body_w = max(1, sr - sl)
+        seg_icon_min_px = max(24, k_icon_w * 3, int(round(seg_body_w * 0.20)))
+        seg_icon_counts = np.count_nonzero(icon_block_mask[:, sl:sr], axis=1)
+        seg_non_icon_text = np.count_nonzero((body_text_union & (~icon_slot_dil))[:, sl:sr], axis=1)
+        seg_icon_raw = (seg_icon_counts >= seg_icon_min_px) & (
+            (seg_non_icon_text < 4) | (seg_non_icon_text < np.maximum(8, seg_icon_counts // 2))
+        )
         if np.any(seg_icon_raw):
             seg_icon_pad = max(4, k_icon_h // 4)
             seg_icon_rows = (
@@ -3054,7 +3075,8 @@ def _extract_body_box(
 
     t_cnt = int(np.count_nonzero(body_text_union[st:sb, sl:sr]))
     icon_slice_body = icon_block_mask[st:sb, sl:sr]
-    icon_core_rows = int(np.count_nonzero(np.count_nonzero(icon_slice_body, axis=1) >= max(24, k_icon_w * 3)))
+    body_icon_min_px = max(24, k_icon_w * 3, int(round((sr - sl) * 0.20)))
+    icon_core_rows = int(np.count_nonzero(np.count_nonzero(icon_slice_body, axis=1) >= body_icon_min_px))
     icon_core_px_body = int(np.count_nonzero(icon_slice_body))
     if icon_core_rows >= max(16, int(round((sb - st) * 0.50))) and (
         int(np.count_nonzero(text_no_icon[st:sb, sl:sr])) < 24
@@ -3121,7 +3143,8 @@ def _build_located_card_dict(
     title_region = {"x": ox + x1, "y": oy + y1, "width": x2 - x1, "height": header_h}
     body_region = {"x": ox + x1, "y": oy + body_top, "width": x2 - x1, "height": max(1, y2 - body_top)}
 
-    tray_pad_x = max(int(round(full_h * 0.068)), int(round((x2 - x1) * 0.18)))
+    min_tray_half = int(round(full_h * 0.132))
+    tray_pad_x = max(18, int(round(full_h * 0.022)), min_tray_half - (x2 - x1) // 2)
     tray_x1 = max(0, x1 - tray_pad_x)
     tray_x2 = min(roi_w, x2 + tray_pad_x)
     tray_y1 = max(0, y2 - max(6, int(round(full_h * 0.006))))
@@ -5189,7 +5212,8 @@ def _refine_card_above_tray_seed(
             if -int(icon_est * 0.4) <= gap_y <= max(80, int(round(full_h * 0.09))) and abs(c_cx - seed_point[0]) <= max(
                 135.0, float(cr["width"]) * 0.52
             ):
-                tray_pad_x = max(int(round(full_h * 0.068)), int(round(int(cr["width"]) * 0.18)))
+                min_tray_half = int(round(full_h * 0.132))
+                tray_pad_x = max(18, int(round(full_h * 0.022)), min_tray_half - int(cr["width"]) // 2)
                 tx1 = max(0, int(cr["x"]) - tray_pad_x)
                 tx2 = min(full_w, int(cr["x"]) + int(cr["width"]) + tray_pad_x)
                 ty1 = max(0, c_bot - max(4, int(round(full_h * 0.005))))
@@ -5789,7 +5813,7 @@ def _verify_card_candidate_joint(
         if gap_y < min_gap_y or gap_y > max_gap_y:
             continue
         ic_cx = abs_x + iw_i / 2.0
-        slot_pad_x = max(iw_i * 0.85, float(cr["width"]) * 0.16)
+        slot_pad_x = max(iw_i * 0.45, min(iw_i * 0.95, max(0.0, iw_i * 2.95 - float(cr["width"]) / 2.0)))
         if ic_cx < int(cr["x"]) - slot_pad_x or ic_cx > int(cr["x"]) + int(cr["width"]) + slot_pad_x:
             continue
         valid_icons.append(
@@ -6963,7 +6987,8 @@ def predict_and_verify_steady_card(
         }
 
     # 6. 托盘残差核对
-    tray_pad_x = max(int(round(full_h * 0.068)), int(round(card_w * 0.18)))
+    min_tray_half = int(round(full_h * 0.132))
+    tray_pad_x = max(18, int(round(full_h * 0.022)), min_tray_half - card_w // 2)
     tray_x = max(sub_ox, card_x - tray_pad_x)
     tray_r = min(sub_ox + sw_c, card_x + card_w + tray_pad_x)
     tray_y = max(sub_oy, sub_oy + refined_bot - max(4, int(round(full_h * 0.005))))

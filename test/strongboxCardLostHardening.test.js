@@ -631,3 +631,148 @@ print(json.dumps({'ok': True}))
   const parsed = JSON.parse(out.trim().split(/\r?\n/).at(-1))
   assert.equal(parsed.ok, true)
 })
+
+test('Strongbox card_lost #6 (P1-1 盲审回归): 双卡并排紧邻（gap=40~60px，宽卡+窄5槽卡）不误吸邻卡通货槽、不静默换卡、不产生重复通货键', () => {
+  const out = runPy(`
+import json, cv2, numpy as np
+import map_mechanic_vision as v
+import map_mechanic_roller as mmr
+
+W, H = 1920, 1080
+templates = {k: art for k, _n, art in v.load_currency_templates()}
+icon_h = int(round(H * 0.0355))
+step = int(round(icon_h * 1.26))
+
+def paste_icon(img, key, cx, cy):
+    art = templates[key]
+    iw = int(round(icon_h * art.shape[1] / art.shape[0]))
+    scaled = cv2.resize(art, (iw, icon_h), interpolation=cv2.INTER_AREA)
+    x1, y1 = cx - iw // 2, cy - icon_h // 2
+    cv2.rectangle(img, (x1 - 4, y1 - 4), (x1 + iw + 4, y1 + icon_h + 4), (16, 16, 18), -1)
+    cv2.rectangle(img, (x1 - 4, y1 - 4), (x1 + iw + 4, y1 + icon_h + 4), (72, 74, 78), 1)
+    alpha = scaled[:, :, 3:4].astype(np.float32) / 255.0
+    roi = img[y1:y1 + icon_h, x1:x1 + iw].astype(np.float32)
+    img[y1:y1 + icon_h, x1:x1 + iw] = np.uint8(scaled[:, :, :3] * alpha + roi * (1.0 - alpha))
+
+def draw_card(img, cx, bot, cw, bh, rarity, currs, title='Strongbox'):
+    hdr_h = int(round(H * (0.0505 if rarity == 'rare' else 0.0295)))
+    x1, x2 = cx - cw // 2, cx + cw // 2
+    by1, ty1 = bot - bh, bot - bh - hdr_h
+    if rarity == 'rare':
+        hdr_fill, hdr_bdr = (36, 62, 74), (105, 200, 235)
+    else:
+        hdr_fill, hdr_bdr = (76, 48, 34), (195, 145, 105)
+    cv2.rectangle(img, (x1, ty1), (x2, by1), hdr_fill, -1)
+    cv2.rectangle(img, (x1, ty1), (x2, by1), hdr_bdr, 2)
+    cv2.putText(img, title, (x1 + 16, by1 - 10), cv2.FONT_HERSHEY_SIMPLEX, 0.58, (235, 235, 235), 2, cv2.LINE_AA)
+    cv2.rectangle(img, (x1, by1), (x2, bot), (12, 12, 14), -1)
+    for row_y in range(by1 + 22, bot - 8, 22):
+        cv2.putText(img, 'Contains extra items', (x1 + 14, row_y), cv2.FONT_HERSHEY_SIMPLEX, 0.45, (230, 165, 130), 1, cv2.LINE_AA)
+    tray_y = bot + int(round(icon_h * 0.72))
+    start_x = cx - int(round((len(currs) - 1) * step / 2.0))
+    pts = {}
+    for i, k in enumerate(currs):
+        px = start_x + i * step
+        paste_icon(img, k, px, tray_y)
+        pts[k] = (px, tray_y)
+    return {'x': x1, 'y': ty1, 'width': cw, 'height': bot - ty1}, pts
+
+eng = v.get_ocr_engine()
+
+# 场景 A：左卡 rare(440px, cx=520) + 右卡 magic(170px, 5槽, cx=885)，边缘间距 gap=60px，光标指左卡 (520, 500)
+# 绝不可因误吸右卡最左 alteration 触发 conflicting_rarity_currencies 而拒认左卡静默跳去选右卡！
+img_a = np.full((H, W, 3), (48, 52, 50), dtype=np.uint8)
+cr_a_left, pts_a_left = draw_card(img_a, 520, 560, 440, 110, 'rare', ['chaos', 'scouring', 'vaal'])
+cr_a_right, pts_a_right = draw_card(img_a, 885, 560, 170, 56, 'magic', ['alteration', 'augmentation', 'regal', 'scouring', 'vaal'])
+loc_a = v.locate_mechanic_card_near_cursor(img_a, (520.0, 500.0), engine=eng)
+assert loc_a['status'] == 'unique', loc_a
+picked_a = loc_a['card']
+picked_a_cx = picked_a['cardRegion']['x'] + picked_a['cardRegion']['width'] / 2.0
+assert abs(picked_a_cx - 520.0) <= 30.0, f'Scene A switched to neighbor card! picked_cx={picked_a_cx}, keys={picked_a.get("currencyKeys")}'
+assert set(picked_a.get('currencyKeys') or []) == {'chaos', 'scouring', 'vaal'}, picked_a.get('currencyKeys')
+
+# 校验宽卡几何校验拒绝隔壁右卡的最左 alteration（距左卡右边 49px > 宽卡紧凑容差 24px）
+alt_ax, alt_ay = pts_a_right['alteration']
+ok_cross_a, reason_a = mmr._validate_currency_click_target(
+    {'center': {'x': alt_ax, 'y': alt_ay}, 'iconSize': icon_h, 'region': {'x': alt_ax - icon_h // 2, 'y': alt_ay - icon_h // 2, 'width': icon_h, 'height': icon_h}},
+    cr_a_left,
+    win_w=W,
+    win_h=H,
+    currency_key='alteration',
+    tray_count=3,
+)
+assert ok_cross_a is False and reason_a == 'click_outside_card_x', (ok_cross_a, reason_a)
+
+# 场景 B：左卡 magic(170px, 5槽, cx=600) + 右卡 rare(260px, 3槽, cx=855)，边缘间距 gap=40px，光标指右卡 (855, 500)
+# 绝不可误吸左卡最右 vaal 导致右卡出现重复 vaal 或错点邻卡坐标！
+img_b = np.full((H, W, 3), (48, 52, 50), dtype=np.uint8)
+cr_b_left, pts_b_left = draw_card(img_b, 600, 560, 170, 56, 'magic', ['alteration', 'augmentation', 'regal', 'scouring', 'vaal'])
+cr_b_right, pts_b_right = draw_card(img_b, 855, 560, 260, 110, 'rare', ['chaos', 'scouring', 'vaal'])
+loc_b = v.locate_mechanic_card_near_cursor(img_b, (855.0, 500.0), engine=eng)
+assert loc_b['status'] == 'unique', loc_b
+picked_b = loc_b['card']
+picked_b_cx = picked_b['cardRegion']['x'] + picked_b['cardRegion']['width'] / 2.0
+assert abs(picked_b_cx - 855.0) <= 30.0, f'Scene B switched to neighbor card! picked_cx={picked_b_cx}'
+b_keys = list(picked_b.get('currencyKeys') or [])
+assert len(b_keys) == 3 and set(b_keys) == {'chaos', 'scouring', 'vaal'}, [(c['key'], c['center']['x']) for c in picked_b.get('currencies') or []]
+vaal_b = next(c for c in picked_b['currencies'] if c['key'] == 'vaal')
+assert abs(vaal_b['center']['x'] - pts_b_right['vaal'][0]) <= 6, (vaal_b, pts_b_right['vaal'])
+
+print(json.dumps({'ok': True}))
+`)
+  const parsed = JSON.parse(out.trim().split(/\r?\n/).at(-1))
+  assert.equal(parsed.ok, true)
+})
+
+test('Strongbox card_lost #7 (P1-2 盲审回归): 2~4 行保险箱/亮透底庄园卡正文中央叠加局部地面/技能光斑不被腰斩或整卡丢失', () => {
+  const out = runPy(`
+import json, cv2, numpy as np
+import map_mechanic_vision as v
+
+W, H = 1920, 1080
+
+def build_card_with_glow(cw, n_lines, body_fill, glow_w, glow_h, glow_val):
+    img = np.full((H, W, 3), (78, 86, 82), dtype=np.uint8)
+    cx, bot = 960, 580
+    hdr_h = int(round(H * 0.0505))
+    bh = n_lines * 24 + 18
+    x1, x2 = cx - cw // 2, cx + cw // 2
+    by1, ty1 = bot - bh, bot - bh - hdr_h
+    cv2.rectangle(img, (x1, ty1), (x2, by1), (36, 62, 74), -1)
+    cv2.rectangle(img, (x1, ty1), (x2, by1), (110, 200, 235), 2)
+    cv2.putText(img, 'Arcanist Strongbox', (x1 + 36, by1 - 14), cv2.FONT_HERSHEY_SIMPLEX, 0.65, (140, 225, 250), 2, cv2.LINE_AA)
+    cv2.rectangle(img, (x1, by1), (x2, bot), body_fill, -1)
+    # 局部透底光斑置于正文中央（先画光斑再叠词缀，模拟 PoE1 半透明正文框下地面光效/神殿光柱透底）
+    g_cx, g_cy = cx, by1 + bh // 2
+    cv2.rectangle(img, (g_cx - glow_w // 2, g_cy - glow_h // 2), (g_cx + glow_w // 2, g_cy + glow_h // 2), (glow_val, glow_val, glow_val), -1)
+    for i in range(n_lines):
+        ry = by1 + 22 + i * 24
+        cv2.putText(img, f'Contains {i + 2} additional Items', (x1 + 28, ry), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (235, 165, 130), 2, cv2.LINE_AA)
+    return img, cx, bot, bh, hdr_h
+
+# 1. 4 行纯黑底保险箱（360px 宽）正文中央叠加 32x24 亮度 65 局部光斑 -> 必须完整保留全部 4 行（不腰斩！）
+img4, cx4, bot4, bh4, hdr4 = build_card_with_glow(360, 4, (12, 12, 14), 32, 24, 65)
+cards4 = v.locate_mechanic_cards(img4, anchor=(float(cx4), float(bot4 - 40)), max_cards=2, exclude_hud=False)
+assert len(cards4) >= 1, '4-line strongbox with central glow missed'
+cr4 = cards4[0]['cardRegion']
+assert cr4['height'] >= (bh4 + hdr4 - 20) and abs((cr4['y'] + cr4['height']) - bot4) <= 12, f'4-line card chopped by glow: {cr4}, expected_h={bh4+hdr4}, bot={bot4}'
+
+# 2. 2 行纯黑底保险箱（360px 宽）正文中央叠加 32x24 亮度 65 局部光斑 -> 不得丢卡！
+img2, cx2, bot2, bh2, hdr2 = build_card_with_glow(360, 2, (12, 12, 14), 32, 24, 65)
+cards2 = v.locate_mechanic_cards(img2, anchor=(float(cx2), float(bot2 - 20)), max_cards=2, exclude_hud=False)
+assert len(cards2) >= 1, '2-line strongbox with central glow lost!'
+cr2 = cards2[0]['cardRegion']
+assert cr2['height'] >= (bh2 + hdr2 - 18) and abs((cr2['y'] + cr2['height']) - bot2) <= 12, f'2-line card chopped by glow: {cr2}, expected_h={bh2+hdr2}, bot={bot2}'
+
+# 3. 4 行亮透底庄园卡（380px 宽）正文中央叠加 40x30 亮度 90 局部光斑 -> 必须完整保留全部 4 行！
+img_h4, cxh, both, bhh, hdrh = build_card_with_glow(380, 4, (36, 40, 38), 40, 30, 90)
+cards_h4 = v.locate_mechanic_cards(img_h4, anchor=(float(cxh), float(both - 40)), max_cards=2, exclude_hud=False)
+assert len(cards_h4) >= 1, '4-line bright harvest card with central glow missed'
+cr_h4 = cards_h4[0]['cardRegion']
+assert cr_h4['height'] >= (bhh + hdrh - 20) and abs((cr_h4['y'] + cr_h4['height']) - both) <= 12, f'4-line harvest card chopped by glow: {cr_h4}, expected_h={bhh+hdrh}, bot={both}'
+
+print(json.dumps({'ok': True}))
+`)
+  const parsed = JSON.parse(out.trim().split(/\r?\n/).at(-1))
+  assert.equal(parsed.ok, true)
+})
