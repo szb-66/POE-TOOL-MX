@@ -383,6 +383,10 @@ def click_mouse(button="left"):
             )
     else:
         btn_hold, rel_settle = BUTTON_HOLD_SECONDS, RELEASE_SETTLE_SECONDS
+    recovery_hold = globals().get("_recovery_click_min_hold_seconds")
+    if isinstance(recovery_hold, (int, float)) and recovery_hold > 0:
+        btn_hold = max(btn_hold, float(recovery_hold))
+        rel_settle = max(rel_settle, 0.022)
     if button == "left":
         mouse_controller.press(Button.left)
         time.sleep(btn_hold)
@@ -523,6 +527,7 @@ def detect_depleted_currency(currencies, require_clipboard_liveness=False):
     若目标格与所有被探查通货格均为空复制/超时/异常，则视为全局复制链路故障，返回 None 且不污染库存。
     """
     global last_currency_error
+    globals()["_last_depletion_probe_clipboard_alive"] = False
     verifier = globals().get("verify_currency_available")
     if not callable(verifier):
         return None
@@ -628,6 +633,8 @@ def detect_depleted_currency(currencies, require_clipboard_liveness=False):
     if isinstance(counts_map, dict):
         for cur, rem in observed_remaining.items():
             counts_map[cur] = rem
+
+    globals()["_last_depletion_probe_clipboard_alive"] = bool(clipboard_alive)
 
     depleted_currency = None
     if confirmed_depleted:
@@ -1287,6 +1294,11 @@ def send_copy_command(before_seq=None, before_text="", result_timeout=None, allo
                 )
         else:
             mod_settle, key_hold, rel_settle = MODIFIER_SETTLE_SECONDS, KEY_HOLD_SECONDS, RELEASE_SETTLE_SECONDS
+        # 仅在重试分支放宽按键脉宽至跨 30fps 单帧边界，正常首读（_clipboard_copy_had_retry=False）零额外等待。
+        if globals().get("_clipboard_copy_had_retry"):
+            mod_settle = max(mod_settle, 0.032)
+            key_hold = max(key_hold, 0.036)
+            rel_settle = max(rel_settle, 0.020)
         keyboard_controller.press(Key.ctrl)
         ctrl_pressed = True
         time.sleep(mod_settle)
@@ -1681,8 +1693,34 @@ def fail_map_runtime(reason, code="MAP_PROCESSING_FAILED", configuration_issue_i
     play_error_sound()
     return False
 
-def clear_stuck_currency_cursor(x, y):
-    """在已校验的目标格上发送右键取消可能残留的光标通货，恢复 Ctrl+C 复制能力。
+def _resolve_hover_excursion_pos(x, y, currencies_to_verify=None):
+    """寻找一个远离当前目标格（>40px）的已配置通货格坐标，用于无点击跨面板移出再移回以强制触发 MouseLeave->MouseEnter。"""
+    positions = globals().get("currency_positions")
+    if not isinstance(positions, dict) or not positions:
+        return None
+    tx, ty = int(x), int(y)
+    ordered = []
+    for source in (
+        currencies_to_verify or (),
+        globals().get("required_currency_types") or (),
+        positions.keys(),
+    ):
+        for cur in source:
+            if cur and cur not in ordered:
+                ordered.append(cur)
+    for cur in ordered:
+        pos = positions.get(cur)
+        if not isinstance(pos, dict):
+            continue
+        cx, cy = int(pos.get("x", 0)), int(pos.get("y", 0))
+        if cx == 0 and cy == 0:
+            continue
+        if abs(cx - tx) > 40 or abs(cy - ty) > 40:
+            return (cx, cy)
+    return None
+
+def clear_stuck_currency_cursor(x, y, excursion_currencies=None):
+    """在已校验的目标格上发送跨帧右键取消可能残留的光标通货，并通过无点击跨面板移出触发真实 MouseLeave->MouseEnter。
 
     仅在刚对已确认目标（地图/裂隙石/契约蓝图）使用过通货且连续复制无响应时调用；
     对这些目标物品本身右键无任何消耗或副作用，若有通货粘在光标上则会立即取消挂载。
@@ -1697,8 +1735,14 @@ def clear_stuck_currency_cursor(x, y):
         release_fn()
     if not move_mouse(x, y):
         return False
-    print("  > [恢复] 连续复制无响应，尝试右键取消可能残留的光标通货并重新悬停")
-    if not click_fn("right"):
+    print("  > [恢复] 连续复制无响应，尝试右键取消可能残留的光标通货并跨格刷新悬停")
+    _prev_recovery_hold = globals().get("_recovery_click_min_hold_seconds")
+    globals()["_recovery_click_min_hold_seconds"] = 0.036
+    try:
+        clicked = click_fn("right")
+    finally:
+        globals()["_recovery_click_min_hold_seconds"] = _prev_recovery_hold
+    if not clicked:
         return False
     settle = float(globals().get("RELEASE_SETTLE_SECONDS", 0.01) or 0.01)
     adaptive_ctrl = globals().get("_adaptive_hover_controller")
@@ -1708,6 +1752,13 @@ def clear_stuck_currency_cursor(x, y):
         else float(globals().get("mouse_move_delay", 0.04) or 0.0)
     )
     time.sleep(max(0.045, settle, min(float(hover_wait or 0.0), 0.08)))
+    if not is_running or not require_game_foreground():
+        return False
+    excursion_resolver = globals().get("_resolve_hover_excursion_pos")
+    excursion_pos = excursion_resolver(x, y, excursion_currencies) if callable(excursion_resolver) else None
+    if excursion_pos is not None:
+        # 仅移至远处已校验通货格而不点击，让 PoE 收到真实 MouseLeave；随后 read_and_parse(x, y, force_hover=True) 再完整移回触发 MouseEnter。
+        move_mouse(excursion_pos[0], excursion_pos[1])
     return True
 
 def read_current_rolling_target(x, y, attempts=4, allow_unchanged_text=False, empty_on_copy_failure=False, verify_freshness=None, currencies_to_verify=None):
@@ -1760,7 +1811,10 @@ def read_current_rolling_target(x, y, attempts=4, allow_unchanged_text=False, em
                 cursor_cleared_once = True
                 clear_fn = globals().get("clear_stuck_currency_cursor")
                 if callable(clear_fn):
-                    clear_fn(x, y)
+                    try:
+                        clear_fn(x, y, excursion_currencies=currencies_to_verify)
+                    except TypeError:
+                        clear_fn(x, y)
                     if not is_running:
                         break
         # 同文本重发仅用于解析分发后的补发；复制未取得新文本时不得接受旧 tooltip。
@@ -1872,6 +1926,7 @@ def read_current_rolling_target(x, y, attempts=4, allow_unchanged_text=False, em
             last_error = "复制当前目标失败（系统剪贴板持续被其他软件占用，请暂时关闭剪贴板同步/历史工具后重试）"
         else:
             detector = globals().get("detect_depleted_currency")
+            probe_confirmed_alive = False
             if callable(detector):
                 if currencies_to_verify:
                     candidate_currencies = tuple(c for c in currencies_to_verify if c)
@@ -1887,6 +1942,7 @@ def read_current_rolling_target(x, y, attempts=4, allow_unchanged_text=False, em
                             ordered.append(cur)
                     candidate_currencies = tuple(ordered)
                 if candidate_currencies:
+                    globals()["_last_depletion_probe_clipboard_alive"] = False
                     try:
                         depleted = detector(candidate_currencies, require_clipboard_liveness=True)
                     except TypeError:
@@ -1901,6 +1957,66 @@ def read_current_rolling_target(x, y, attempts=4, allow_unchanged_text=False, em
                                 depleted["error"],
                             )
                         return depleted
+                    probe_confirmed_alive = bool(globals().get("_last_depletion_probe_clipboard_alive"))
+            if (
+                probe_confirmed_alive
+                and last_copy_failure_reason == "sequence-unchanged"
+                and is_running
+                and not fatal_error_reason
+            ):
+                # 刚从通货仓库格探活证实剪贴板与游戏响应正常且鼠标已离格，回跳目标格做最后 1 次兜底读取，拦截长卡顿刚恢复/悬停失步。
+                _prev_expected = globals().get("_clipboard_copy_expected_non_empty", True)
+                _prev_min_timeout = globals().get("_clipboard_copy_min_timeout_seconds")
+                _prev_had_retry = globals().get("_clipboard_copy_had_retry", False)
+                globals()["_clipboard_copy_expected_non_empty"] = True
+                globals()["_clipboard_copy_min_timeout_seconds"] = 0.60
+                globals()["_clipboard_copy_had_retry"] = True
+                globals()["_last_clipboard_failure_info"] = None
+                try:
+                    try:
+                        final_req_id = read_and_parse(
+                            x, y,
+                            allow_unchanged_text=allow_unchanged_text,
+                            verify_freshness=verify_freshness,
+                            force_hover=True,
+                        )
+                    except TypeError:
+                        final_req_id = read_and_parse(
+                            x, y,
+                            allow_unchanged_text=allow_unchanged_text,
+                            verify_freshness=verify_freshness,
+                        )
+                finally:
+                    globals()["_clipboard_copy_expected_non_empty"] = _prev_expected
+                    globals()["_clipboard_copy_min_timeout_seconds"] = _prev_min_timeout
+                    globals()["_clipboard_copy_had_retry"] = _prev_had_retry
+                if final_req_id == "unchanged":
+                    if currencies_to_verify:
+                        bump = globals().get("record_stale_copy_recheck_update")
+                        if callable(bump):
+                            try:
+                                bump(notify_hover_anomaly=False)
+                            except TypeError:
+                                bump()
+                    if operation_logger:
+                        operation_logger("confirmation", "read-current-item", "confirmed", summary=f"当前{rolling_target_label()}状态未变化")
+                    return {"unchanged": True}
+                if final_req_id:
+                    final_res = wait_for_parse_result(final_req_id)
+                    if isinstance(final_res, dict) and final_res.get("error") and str(final_res.get("errorCode") or "").startswith("LOCALIZATION_"):
+                        last_error_code = str(final_res.get("errorCode") or "")
+                        last_error = f"当前{rolling_target_label()}汉化解析失败：{final_res.get('error')}"
+                    elif isinstance(final_res, dict) and not final_res.get("error") and (item_matches_rolling_target(final_res) or final_res.get("isLegendary")):
+                        if currencies_to_verify:
+                            bump = globals().get("record_stale_copy_recheck_update")
+                            if callable(bump):
+                                try:
+                                    bump(notify_hover_anomaly=False)
+                                except TypeError:
+                                    bump()
+                        if operation_logger:
+                            operation_logger("confirmation", "read-current-item", "confirmed", summary=f"当前{rolling_target_label()}读取并解析成功")
+                        return final_res
             if last_copy_failure_reason == "clipboard-empty":
                 last_error_code = "CLIPBOARD_COPY_FAILED"
                 last_error = "复制当前目标失败（剪贴板写入为空，请确认游戏未卡顿或关闭剪贴板监控工具后重试）"
@@ -2322,13 +2438,13 @@ def fill_rare_map_affixes(result, slot_x, slot_y):
                     bump()
                 try:
                     rechecked = reader(
-                        slot_x, slot_y, attempts=2,
+                        slot_x, slot_y, attempts=4,
                         allow_unchanged_text=True, verify_freshness=False,
                         currencies_to_verify=("exalted",)
                     )
                 except TypeError:
                     rechecked = reader(
-                        slot_x, slot_y, attempts=2,
+                        slot_x, slot_y, attempts=4,
                         allow_unchanged_text=True, verify_freshness=False
                     )
                 if isinstance(rechecked, dict) and not rechecked.get("unchanged"):
@@ -2409,7 +2525,14 @@ def process_single_map(initial_result, slot_x, slot_y):
                 bump = globals().get("record_stale_copy_recheck_update")
                 if bump:
                     bump()
-                rechecked = reader(slot_x, slot_y, attempts=2, allow_unchanged_text=True, verify_freshness=False)
+                try:
+                    rechecked = reader(
+                        slot_x, slot_y, attempts=4,
+                        allow_unchanged_text=True, verify_freshness=False,
+                        currencies_to_verify=used_currencies or None
+                    )
+                except TypeError:
+                    rechecked = reader(slot_x, slot_y, attempts=4, allow_unchanged_text=True, verify_freshness=False)
                 if isinstance(rechecked, dict) and not rechecked.get("unchanged") and not rechecked.get("error"):
                     unchanged_streak = 0
                     return rechecked

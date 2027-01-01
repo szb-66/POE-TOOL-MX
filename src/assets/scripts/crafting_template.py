@@ -155,6 +155,7 @@ INTL_POST_CURRENCY_SETTLE_MIN_SECONDS = 0.11
 INTL_POST_CURRENCY_SETTLE_MAX_SECONDS = 0.32
 POST_CURRENCY_SETTLE_STEP_SECONDS = 0.03
 ACTION_RETRY_BACKOFF_SECONDS = 0.12
+CRAFT_APPLY_MOVE_MAX_ATTEMPTS = 3
 MAX_CONSECUTIVE_ACTION_FAILURES = 5
 MAX_CONSECUTIVE_UNCHANGED_READS = 3
 _post_currency_settle_seconds = None
@@ -186,6 +187,7 @@ currency_remaining_counts = {}
 smart_exalted_unavailable_reason = ""
 last_currency_error = None
 last_applied_currency_pos = None
+_cursor_currency_uncertain = False
 _last_clipboard_failure_info = None
 _last_accepted_item_text = None
 _consecutive_identical_item_reads = 0
@@ -237,7 +239,7 @@ def apply_runtime_config(config):
     global currency_positions, required_currency_types, localization_snapshot, python_rules, currency_expected_names
     global stash_tab_selection, batch_config, affix_item_level_requirements, batch_completed_ids, batch_skipped_ids
     global item_position, action_position, crafting_kind, crafting_options, smart_exalted_unavailable_reason
-    global last_applied_currency_pos, _last_clipboard_failure_info
+    global last_applied_currency_pos, _cursor_currency_uncertain, _last_clipboard_failure_info
 
     cfg = config if isinstance(config, dict) else {}
     server_id = str(cfg.get("serverId") or "cn")
@@ -273,6 +275,7 @@ def apply_runtime_config(config):
     else:
         _adaptive_hover_controller = None
     last_applied_currency_pos = None
+    _cursor_currency_uncertain = False
     _last_clipboard_failure_info = None
 
     shortcuts = cfg.get("shortcuts") or {}
@@ -627,8 +630,9 @@ def batch_target_identity_issue(target, result, prefix):
     return None
 
 def read_batch_preflight_target(target, prefix):
-    global last_applied_currency_pos
+    global last_applied_currency_pos, _cursor_currency_uncertain
     last_applied_currency_pos = None
+    _cursor_currency_uncertain = False
     position = dict(target.get("position") or {})
     if not move_mouse(position.get("x", 0), position.get("y", 0)):
         return None, {"reason": f"{prefix} 无法定位", "code": "BATCH_POSITION_FAILED"}
@@ -702,7 +706,7 @@ def prepare_batch_target_just_in_time(target, eldritch_enabled=False):
 
 def run_auto_scan_batch(affix_enabled, socket_enabled, eldritch_enabled):
     """免切回直跑模式：在游戏内按列扫描原生 12x5 背包，命中预设类别当场制作并标记占格。"""
-    global item_position, batch_current_target, batch_auto_scan_total, last_item_skip_info, last_applied_currency_pos
+    global item_position, batch_current_target, batch_auto_scan_total, last_item_skip_info, last_applied_currency_pos, _cursor_currency_uncertain
     inventory = batch_config.get("inventory") or {}
     start = inventory.get("startPos") or {}
     slot = inventory.get("slotSize") or {}
@@ -736,6 +740,7 @@ def run_auto_scan_batch(affix_enabled, socket_enabled, eldritch_enabled):
             if (col, row) in occupied:
                 continue
             last_applied_currency_pos = None
+            _cursor_currency_uncertain = False
             if region_box is not None:
                 r_left, r_top, r_right, r_bottom = region_box
                 pos_x = int(round(r_left + (col + 0.5) * (r_right - r_left) / 12.0))
@@ -902,11 +907,12 @@ def start_crafting():
 
 def _run_crafting():
     # 开始制作
-    global is_running, fatal_error_reason, item_position, batch_current_target, last_item_skip_info, _post_currency_settle_seconds, last_currency_error, _last_accepted_item_text, _consecutive_identical_item_reads, specialized_essence_remaining, specialized_essence_name, smart_exalted_unavailable_reason, last_applied_currency_pos, _last_clipboard_failure_info
+    global is_running, fatal_error_reason, item_position, batch_current_target, last_item_skip_info, _post_currency_settle_seconds, last_currency_error, _last_accepted_item_text, _consecutive_identical_item_reads, specialized_essence_remaining, specialized_essence_name, smart_exalted_unavailable_reason, last_applied_currency_pos, _cursor_currency_uncertain, _last_clipboard_failure_info
     is_running = True
     _post_currency_settle_seconds = None
     last_currency_error = None
     last_applied_currency_pos = None
+    _cursor_currency_uncertain = False
     _last_clipboard_failure_info = None
     smart_exalted_unavailable_reason = ""
     _last_accepted_item_text = None
@@ -1579,7 +1585,10 @@ def craft_affixes(initial_result=None):
                 )
             retry_wait = globals().get("wait_before_action_retry")
             if retry_wait:
-                retry_wait()
+                try:
+                    retry_wait(consecutive_action_failures)
+                except TypeError:
+                    retry_wait()
             return True
 
         def handle_unchanged_read(checked_currencies, action_label):
@@ -1719,6 +1728,9 @@ def craft_affixes(initial_result=None):
 
                 print(f"[操作] 第 {iteration} 次 - 使用点金石")
                 if not apply_currency("alchemy"):
+                    if used_scouring:
+                        # 重铸石已成功将物品洗为普通，点金失败重试时绝不得对普通物品重复使用重铸石（会导致重铸石粘滞光标）。
+                        result = {**result, "rarity": "普通"}
                     if not handle_action_failure("[错误] 使用点金石失败，跳过本次循环"):
                         return False
                     continue
@@ -2058,16 +2070,40 @@ def craft_socket_count(target_count):
                 return fail_item_runtime(f"连续 {consecutive_action_failures} 次使用工匠石失败，请检查鼠标移动或游戏窗口状态", "ACTION_RETRY_LIMIT_EXCEEDED")
             retry_wait = globals().get("wait_before_action_retry")
             if retry_wait:
-                retry_wait()
+                try:
+                    retry_wait(consecutive_action_failures)
+                except TypeError:
+                    retry_wait()
             continue
-        if not left_click_item():
+        clicked_item = left_click_item()
+        if not clicked_item and is_running:
+            # 工匠石已右键挂在光标上，先在原地仅重试左键目标物品，避免回到循环头二次右键取消挂载。
+            extra_tries = max(0, int(globals().get("CRAFT_APPLY_MOVE_MAX_ATTEMPTS", 3) or 1) - 1)
+            backoff = max(0.0, float(globals().get("ACTION_RETRY_BACKOFF_SECONDS", 0.12) or 0.0))
+            for retry_idx in range(extra_tries):
+                if not is_running or globals().get("fatal_error_reason"):
+                    break
+                if backoff > 0:
+                    time.sleep(backoff * (retry_idx + 1))
+                if not is_running or globals().get("fatal_error_reason"):
+                    break
+                if left_click_item():
+                    clicked_item = True
+                    break
+        if not clicked_item:
+            if not is_running or globals().get("last_currency_error"):
+                return False
+            globals()["_cursor_currency_uncertain"] = True
             consecutive_action_failures += 1
             print("[错误] 左键点击物品失败，重试...")
             if consecutive_action_failures >= int(globals().get("MAX_CONSECUTIVE_ACTION_FAILURES", 5)):
                 return fail_item_runtime(f"连续 {consecutive_action_failures} 次点击物品失败，请检查鼠标移动或游戏窗口状态", "ACTION_RETRY_LIMIT_EXCEEDED")
             retry_wait = globals().get("wait_before_action_retry")
             if retry_wait:
-                retry_wait()
+                try:
+                    retry_wait(consecutive_action_failures)
+                except TypeError:
+                    retry_wait()
             continue
         consecutive_action_failures = 0
         record_currency_usage("jewellers")
@@ -2117,16 +2153,39 @@ def craft_links(target_links):
                 return fail_item_runtime(f"连续 {consecutive_action_failures} 次使用链结石失败，请检查鼠标移动或游戏窗口状态", "ACTION_RETRY_LIMIT_EXCEEDED")
             retry_wait = globals().get("wait_before_action_retry")
             if retry_wait:
-                retry_wait()
+                try:
+                    retry_wait(consecutive_action_failures)
+                except TypeError:
+                    retry_wait()
             continue
-        if not left_click_item():
+        clicked_item = left_click_item()
+        if not clicked_item and is_running:
+            extra_tries = max(0, int(globals().get("CRAFT_APPLY_MOVE_MAX_ATTEMPTS", 3) or 1) - 1)
+            backoff = max(0.0, float(globals().get("ACTION_RETRY_BACKOFF_SECONDS", 0.12) or 0.0))
+            for retry_idx in range(extra_tries):
+                if not is_running or globals().get("fatal_error_reason"):
+                    break
+                if backoff > 0:
+                    time.sleep(backoff * (retry_idx + 1))
+                if not is_running or globals().get("fatal_error_reason"):
+                    break
+                if left_click_item():
+                    clicked_item = True
+                    break
+        if not clicked_item:
+            if not is_running or globals().get("last_currency_error"):
+                return False
+            globals()["_cursor_currency_uncertain"] = True
             consecutive_action_failures += 1
             print("[错误] 左键点击物品失败，重试...")
             if consecutive_action_failures >= int(globals().get("MAX_CONSECUTIVE_ACTION_FAILURES", 5)):
                 return fail_item_runtime(f"连续 {consecutive_action_failures} 次点击物品失败，请检查鼠标移动或游戏窗口状态", "ACTION_RETRY_LIMIT_EXCEEDED")
             retry_wait = globals().get("wait_before_action_retry")
             if retry_wait:
-                retry_wait()
+                try:
+                    retry_wait(consecutive_action_failures)
+                except TypeError:
+                    retry_wait()
             continue
         consecutive_action_failures = 0
         record_currency_usage("fusing")
@@ -2176,16 +2235,39 @@ def craft_colors(target_red, target_green, target_blue):
                 return fail_item_runtime(f"连续 {consecutive_action_failures} 次使用幻色石失败，请检查鼠标移动或游戏窗口状态", "ACTION_RETRY_LIMIT_EXCEEDED")
             retry_wait = globals().get("wait_before_action_retry")
             if retry_wait:
-                retry_wait()
+                try:
+                    retry_wait(consecutive_action_failures)
+                except TypeError:
+                    retry_wait()
             continue
-        if not left_click_item():
+        clicked_item = left_click_item()
+        if not clicked_item and is_running:
+            extra_tries = max(0, int(globals().get("CRAFT_APPLY_MOVE_MAX_ATTEMPTS", 3) or 1) - 1)
+            backoff = max(0.0, float(globals().get("ACTION_RETRY_BACKOFF_SECONDS", 0.12) or 0.0))
+            for retry_idx in range(extra_tries):
+                if not is_running or globals().get("fatal_error_reason"):
+                    break
+                if backoff > 0:
+                    time.sleep(backoff * (retry_idx + 1))
+                if not is_running or globals().get("fatal_error_reason"):
+                    break
+                if left_click_item():
+                    clicked_item = True
+                    break
+        if not clicked_item:
+            if not is_running or globals().get("last_currency_error"):
+                return False
+            globals()["_cursor_currency_uncertain"] = True
             consecutive_action_failures += 1
             print("[错误] 左键点击物品失败，重试...")
             if consecutive_action_failures >= int(globals().get("MAX_CONSECUTIVE_ACTION_FAILURES", 5)):
                 return fail_item_runtime(f"连续 {consecutive_action_failures} 次点击物品失败，请检查鼠标移动或游戏窗口状态", "ACTION_RETRY_LIMIT_EXCEEDED")
             retry_wait = globals().get("wait_before_action_retry")
             if retry_wait:
-                retry_wait()
+                try:
+                    retry_wait(consecutive_action_failures)
+                except TypeError:
+                    retry_wait()
             continue
         consecutive_action_failures = 0
         record_currency_usage("chromic")
@@ -2951,12 +3033,20 @@ def record_stale_copy_recheck_update(notify_hover_anomaly=True):
         print(f"[节拍] 检测到通货刷新慢于当前等待，已将生效等待稳定调整至 {int(round(updated * 1000))}ms")
     return _post_currency_settle_seconds
 
-def wait_before_action_retry():
-    """鼠标移动或点击失败重试前做短退避，避免 0 等待空转狂飙。"""
-    delay = max(
+def wait_before_action_retry(attempt=1):
+    """鼠标移动或点击失败重试前释放残留修饰键、通知自适应控制器并递增退避，避免瞬态抖动快速打满连续失败上限。"""
+    release_fn = globals().get("release_all_keys")
+    if callable(release_fn):
+        release_fn()
+    adaptive_ctrl = globals().get("_adaptive_hover_controller")
+    if adaptive_ctrl is not None and is_running:
+        adaptive_ctrl.record_anomaly("action-retry")
+    step = max(1, int(attempt or 1))
+    base = max(
         float(globals().get("ACTION_RETRY_BACKOFF_SECONDS", 0.12)),
         current_post_currency_settle_seconds()
     )
+    delay = min(0.50, round(base * step, 3))
     if delay > 0:
         time.sleep(delay)
 
@@ -2964,20 +3054,53 @@ def apply_currency(currency_type):
     # 应用通货到物品上（每次重新获取通货，不使用Shift）
     currency_name = CURRENCY_NAMES.get(currency_type, currency_type)
     emit_crafting_operation("input", currency_type, "started", summary=f"准备使用{currency_name}")
+    max_attempts = max(1, int(globals().get("CRAFT_APPLY_MOVE_MAX_ATTEMPTS", 3) or 1))
+    retry_backoff = max(0.0, float(globals().get("ACTION_RETRY_BACKOFF_SECONDS", 0.12) or 0.0))
+    _time_mod = globals().get("time")
     try:
         # 验证物品位置
         if item_position['x'] == 0 and item_position['y'] == 0:
             print("[错误] 物品位置未配置")
             emit_crafting_operation("input", currency_type, "failed", "ITEM_POSITION_MISSING", f"{currency_name}未使用：物品位置未配置")
             return False
-            
+
+        # 若上一轮在右键取到通货后因目标移鼠失败而中止，先探活清理可能粘滞的光标通货，避免再次右键取消通货后误点抓起装备。
+        if globals().get("_cursor_currency_uncertain"):
+            globals()["_cursor_currency_uncertain"] = False
+            prev_pos = globals().get("last_applied_currency_pos")
+            probe_fn = globals().get("_probe_and_clear_stuck_currency_cursor")
+            if isinstance(prev_pos, dict) and callable(probe_fn):
+                probe_fn(prev_pos)
+                if not globals().get("is_running"):
+                    return False
+
         # 0. 仅当曾按下 Shift 时释放，避免每次点通货都执行 9 次无用按键释放与等待
         if globals().get("is_shift_held"):
             release_shift_if_held()
-        
-        # 1. 移动到通货位置并右键点击 (Pick)
-        # print(f"[操作] 获取通货: {currency_type}")
-        if not right_click_currency(currency_type):
+
+        # 1. 移动到通货位置并右键点击 (Pick)；仅失败时短退避重试，正常首中零额外开销
+        picked = False
+        for attempt in range(max_attempts):
+            if right_click_currency(currency_type):
+                picked = True
+                break
+            if (
+                not globals().get("is_running")
+                or globals().get("fatal_error_reason")
+                or globals().get("last_currency_error")
+                or (_is_optional_smart_exalted_currency(currency_type) and globals().get("smart_exalted_unavailable_reason"))
+            ):
+                break
+            if attempt + 1 < max_attempts:
+                release_fn = globals().get("release_all_keys")
+                if callable(release_fn):
+                    release_fn()
+                print(f"[重试] 未能移动到{currency_name}位置 ({attempt + 1}/{max_attempts})，短退避后重试")
+                if _time_mod is not None and retry_backoff > 0:
+                    _time_mod.sleep(retry_backoff * (attempt + 1))
+                if not globals().get("is_running") or globals().get("fatal_error_reason"):
+                    break
+        if not picked:
             if not globals().get("last_currency_error"):
                 emit_crafting_operation("input", currency_type, "failed", "CURRENCY_PICK_FAILED", f"未能取得{currency_name}")
             return False
@@ -2988,27 +3111,46 @@ def apply_currency(currency_type):
                 "y": int(cur_pos["y"]),
                 "currency": currency_type,
             }
-            
-        # 2. 移动到物品位置
+
+        # 2. 右键取通货已成功（通货已在光标上），移往目标物品若瞬态失败仅重试 move_mouse，绝不重复右键通货以免取消挂载
         target_x = int(item_position['x'])
         target_y = int(item_position['y'])
-        
-        # 移动鼠标
-        if not move_mouse(target_x, target_y):
+        moved_to_target = False
+        for attempt in range(max_attempts):
+            if attempt == 0:
+                moved_to_target = bool(move_mouse(target_x, target_y))
+            else:
+                try:
+                    moved_to_target = bool(move_mouse(target_x, target_y, force_hover=True))
+                except TypeError:
+                    moved_to_target = bool(move_mouse(target_x, target_y))
+            if moved_to_target:
+                break
+            if not globals().get("is_running") or globals().get("fatal_error_reason"):
+                break
+            if attempt + 1 < max_attempts:
+                print(f"[重试] 使用{currency_name}时未能移动到目标物品 ({attempt + 1}/{max_attempts})，短退避后重试")
+                if _time_mod is not None and retry_backoff > 0:
+                    _time_mod.sleep(retry_backoff * (attempt + 1))
+                if not globals().get("is_running") or globals().get("fatal_error_reason"):
+                    break
+        if not moved_to_target:
+            globals()["_cursor_currency_uncertain"] = True
             emit_crafting_operation("input", currency_type, "failed", "ITEM_MOVE_FAILED", "未能移动到目标物品")
             return False
-        
+
         # 3. 左键点击应用 (Apply)
-        # 不需要按下Shift
         if not click_mouse("left"):
+            globals()["_cursor_currency_uncertain"] = True
             emit_crafting_operation("input", currency_type, "failed", "ITEM_CLICK_FAILED", f"{currency_name}目标点击失败")
             return False
+        globals()["_cursor_currency_uncertain"] = False
         record_currency_usage(currency_type)
         wait_fn = globals().get("wait_after_currency_apply")
         if wait_fn:
             wait_fn()
         return True
-        
+
     except Exception as e:
         print(f"[错误] 应用通货失败: {e}")
         emit_crafting_operation("input", currency_type, "failed", "CURRENCY_APPLY_FAILED", f"使用{currency_name}时发生异常")
@@ -3029,6 +3171,8 @@ def move_mouse(x, y, force_hover=False):
             print(f"[警告] 坐标值异常大: ({x}, {y})，可能配置错误")
 
         def _perform_move(apply_force_hover):
+            adaptive_ctrl = globals().get("_adaptive_hover_controller")
+            hover_wait = adaptive_ctrl.move_delay_seconds() if adaptive_ctrl is not None else mouse_move_delay
             # 执行移动（优先使用Windows API）
             if use_windows_api:
                 current_pos = get_cursor_pos_windows_api()
@@ -3037,7 +3181,8 @@ def move_mouse(x, y, force_hover=False):
                     return True
                 if apply_force_hover and in_target_vicinity:
                     # 光标已在目标格原位时，零位移 SetCursorPos/nudge 可能被 PoE 忽略；
-                    # 在格内先微移 2px 再回中心，保证产生真实非零像素位移以重新触发 UI 悬停命中。
+                    # 在格内先微移 2px 并跨过 60Hz 单帧边界（>=22ms，随 hover_wait 自适应拉长至最多 45ms）再回中心，
+                    # 防止同帧合并导致 PoE 看不到真实像素位移而未唤醒悬停；正常快路径（force_hover=False）零额外开销。
                     jiggle_x = x - 2 if x >= 2 else x + 2
                     if set_cursor_pos_windows_api(jiggle_x, y):
                         nudge_fn = globals().get("nudge_mouse_hover")
@@ -3046,7 +3191,8 @@ def move_mouse(x, y, force_hover=False):
                                 nudge_fn(jiggle_x, y)
                             except Exception:
                                 pass
-                        time.sleep(0.012)
+                        jiggle_wait = max(0.022, min(float(hover_wait or 0.0), 0.045))
+                        time.sleep(jiggle_wait)
                 success = set_cursor_pos_windows_api(x, y)
                 if success:
                     nudge_fn = globals().get("nudge_mouse_hover")
@@ -3060,8 +3206,6 @@ def move_mouse(x, y, force_hover=False):
             else:
                 mouse_controller.position = (int(x / dpi_scale_factor), int(y / dpi_scale_factor))
 
-            adaptive_ctrl = globals().get("_adaptive_hover_controller")
-            hover_wait = adaptive_ctrl.move_delay_seconds() if adaptive_ctrl is not None else mouse_move_delay
             time.sleep(hover_wait)
 
             # 验证鼠标位置（使用Windows API和pynput对比）
@@ -3110,6 +3254,10 @@ def click_mouse(button="left"):
             )
     else:
         btn_hold, rel_settle = BUTTON_HOLD_SECONDS, RELEASE_SETTLE_SECONDS
+    recovery_hold = globals().get("_recovery_click_min_hold_seconds")
+    if isinstance(recovery_hold, (int, float)) and recovery_hold > 0:
+        btn_hold = max(btn_hold, float(recovery_hold))
+        rel_settle = max(rel_settle, 0.022)
     if button == "left":
         mouse_controller.press(Button.left)
         time.sleep(btn_hold)
@@ -3150,6 +3298,15 @@ def right_click_currency(currency):
     target_x = int(pos['x'])
     target_y = int(pos['y'])
 
+    if globals().get("_cursor_currency_uncertain"):
+        globals()["_cursor_currency_uncertain"] = False
+        prev_pos = globals().get("last_applied_currency_pos")
+        probe_fn = globals().get("_probe_and_clear_stuck_currency_cursor")
+        if isinstance(prev_pos, dict) and callable(probe_fn):
+            probe_fn(prev_pos)
+            if not globals().get("is_running"):
+                return False
+
     if not move_mouse(target_x, target_y):
         print(f"[错误] 移动到 {currency_name} 失败")
         return False
@@ -3184,7 +3341,10 @@ def left_click_item():
     if not move_mouse(target_x, target_y):
         print("[错误] 移动到物品位置失败")
         return False
-    return click_mouse("left")
+    clicked = click_mouse("left")
+    if clicked:
+        globals()["_cursor_currency_uncertain"] = False
+    return clicked
 
 def send_copy_command(before_seq=None, before_text="", allow_unchanged_text=False):
     # 发送 Ctrl+C 并返回本次复制确认过的文本；固定与自动适配模式都不得按等待时间猜测成功。
@@ -3203,6 +3363,11 @@ def send_copy_command(before_seq=None, before_text="", allow_unchanged_text=Fals
                 )
         else:
             mod_settle, key_hold, rel_settle = MODIFIER_SETTLE_SECONDS, KEY_HOLD_SECONDS, RELEASE_SETTLE_SECONDS
+        # 仅在重试分支放宽按键脉宽至跨 30fps 单帧边界，正常首读（_clipboard_copy_had_retry=False）零额外等待。
+        if globals().get("_clipboard_copy_had_retry"):
+            mod_settle = max(mod_settle, 0.032)
+            key_hold = max(key_hold, 0.036)
+            rel_settle = max(rel_settle, 0.020)
         keyboard_controller.press(Key.ctrl)
         ctrl_pressed = True
         time.sleep(mod_settle)
@@ -3547,7 +3712,13 @@ def _probe_and_clear_stuck_currency_cursor(currency_pos):
     if not callable(click_fn):
         return "skipped"
     print("[恢复] 探活通货格亦无剪贴板响应，疑似光标粘滞通货，在通货格原位右键安全取消")
-    if not click_fn("right"):
+    _prev_recovery_hold = globals().get("_recovery_click_min_hold_seconds")
+    globals()["_recovery_click_min_hold_seconds"] = 0.036
+    try:
+        clicked = click_fn("right")
+    finally:
+        globals()["_recovery_click_min_hold_seconds"] = _prev_recovery_hold
+    if not clicked:
         return "aborted"
     settle = max(0.04, float(globals().get("RELEASE_SETTLE_SECONDS", 0.01) or 0.01))
     time.sleep(settle)
@@ -3620,6 +3791,10 @@ def read_current_item(attempts=4, allow_unchanged_text=False, verify_freshness=N
             time.sleep(retry_backoff)
             if not is_running:
                 return {"error": "循环已停止"}
+            if last_copy_failed and last_copy_failure_reason in ("", "sequence-unchanged"):
+                release_fn = globals().get("release_all_keys")
+                if callable(release_fn):
+                    release_fn()
             if last_copy_failed and attempt == 2 and not copied_any and not cursor_probe_done:
                 cursor_probe_done = True
                 currency_pos = globals().get("last_applied_currency_pos")
@@ -3770,8 +3945,9 @@ def fail_item_preparation(reason, code="ITEM_PREPARATION_FAILED"):
 
 def prepare_item_for_crafting(identify_unidentified=True):
     """读取目标物品；需要时鉴定一次，并返回最终解析结果。"""
-    global last_applied_currency_pos
+    global last_applied_currency_pos, _cursor_currency_uncertain
     last_applied_currency_pos = None
+    _cursor_currency_uncertain = False
     if not move_mouse(item_position['x'], item_position['y']):
         return fail_item_preparation("无法移动到待制作物品位置", "ITEM_POSITION_FAILED")
     # 剪贴板可能残留用户手动复制的同一物品文本；最多读取三次且不使用通货。

@@ -4236,3 +4236,484 @@ print(json.dumps({
   assert.equal(result.failed4.errorCode, 'ITEM_MOVE_FAILED')
   assert.equal(result.copyCalls4, 0, '移鼠全部失败时全程不得在错误位置执行 Ctrl+C')
 })
+
+test('Item 817 回归：洗图粘滞清光标跨帧右键+跨格悬停刷新、重试按键脉宽下限、探活存活兜底回读与崇高/未变复读 4 级恢复（正常快路径零开销）', () => {
+  const result = runPython(`
+import json
+import map_rolling_template as mod
+import poe_runtime_common as common
+
+orig = {k: getattr(mod, k) for k in (
+    "move_mouse", "click_mouse", "release_all_keys", "read_clipboard_to_file",
+    "wait_for_parse_result", "detect_depleted_currency", "clear_stuck_currency_cursor",
+    "apply_currency", "require_game_foreground", "emit_crafting_operation",
+    "get_cursor_pos_windows_api", "set_cursor_pos_windows_api", "nudge_mouse_hover",
+    "GetClipboardSequenceNumber", "pyperclip", "send_copy_command", "wait_for_clipboard_change",
+    "evaluate_currency_clipboard", "wait_for_clipboard_sequence_change",
+    "keyboard_controller", "mouse_controller", "Key", "Button",
+    "read_current_rolling_target", "apply_currency_and_read", "record_stale_copy_recheck_update",
+)}
+orig_sleep = mod.time.sleep
+orig_monotonic = mod.time.monotonic
+orig_ensure_pipe = mod._ensure_pipe_reader
+orig_pipe_env = mod.os.environ.get("POE_PARSE_TRANSPORT")
+
+def make_key():
+    return type("K", (), {
+        "ctrl": "ctrl", "shift": "shift", "alt": "alt",
+        "shift_l": "shift_l", "shift_r": "shift_r",
+        "ctrl_l": "ctrl_l", "ctrl_r": "ctrl_r",
+        "alt_l": "alt_l", "alt_r": "alt_r",
+    })
+
+def make_btn():
+    return type("B", (), {"left": "left", "right": "right"})
+
+def reset_base():
+    mod.is_running = True
+    mod.fatal_error_reason = None
+    mod.manual_stopped = False
+    mod.last_currency_error = None
+    mod._last_clipboard_failure_info = None
+    mod._last_depletion_probe_clipboard_alive = False
+    mod._recovery_click_min_hold_seconds = None
+    mod._clipboard_copy_had_retry = False
+    mod._clipboard_copy_min_timeout_seconds = None
+    mod._post_currency_settle_seconds = None
+    mod.use_windows_api = True
+    mod._adaptive_hover_controller = None
+    mod.mouse_move_delay = 0.03
+    mod.MODIFIER_SETTLE_SECONDS = 0.015
+    mod.KEY_HOLD_SECONDS = 0.012
+    mod.BUTTON_HOLD_SECONDS = 0.012
+    mod.RELEASE_SETTLE_SECONDS = 0.010
+    mod.CLIPBOARD_RESPONSE_MIN_SECONDS = 0.010
+    mod.verified_currency_types = {"chaos", "alchemy", "scouring", "exalted"}
+    mod.required_currency_types = ["chaos", "exalted"]
+    mod.currency_positions = {
+        "chaos": {"x": 130, "y": 230},
+        "exalted": {"x": 160, "y": 230},
+    }
+    mod.currency_expected_names = {"chaos": ["混沌石"], "exalted": ["崇高石"]}
+    mod.currency_remaining_counts = {"chaos": 50, "exalted": 20}
+    mod.map_config = {"targetKind": "atlas", "method": "chaos", "exalted": {"enabled": True}}
+    mod.require_game_foreground = lambda: True
+    mod.emit_crafting_operation = lambda *_a, **_kw: None
+
+try:
+    # 1. clear_stuck_currency_cursor：在目标格发送 >=36ms 跨帧右键，随后无点击移至远处通货格触发 MouseLeave，
+    #    紧接着 read_and_parse(force_hover=True) 完整移回目标格触发 MouseEnter 并恢复读回
+    reset_base()
+    cursor_1 = [500, 600]
+    visited_1 = []
+    click_events_1 = []
+    sleeps_1 = []
+    click_holds_1 = []
+    exited_slot_1 = {"ok": False}
+    stuck_1 = {"active": True}
+    mod.Key = make_key()
+    mod.Button = make_btn()
+    mod.release_all_keys = lambda: None
+    mod.get_cursor_pos_windows_api = lambda: tuple(cursor_1)
+    def fake_set_1(x, y):
+        cursor_1[0], cursor_1[1] = int(x), int(y)
+        visited_1.append((int(x), int(y)))
+        if abs(int(x) - 500) > 40 or abs(int(y) - 600) > 40:
+            exited_slot_1["ok"] = True
+        return True
+    mod.set_cursor_pos_windows_api = fake_set_1
+    mod.nudge_mouse_hover = lambda *_a, **_kw: True
+    class RecMouse:
+        def __init__(self):
+            self._pressed = False
+        def press(self, btn):
+            click_events_1.append(("press", btn, tuple(cursor_1)))
+            self._pressed = True
+            if btn == "right" and tuple(cursor_1) == (500, 600):
+                stuck_1["active"] = False
+        def release(self, btn):
+            click_events_1.append(("release", btn, tuple(cursor_1)))
+            self._pressed = False
+    rec_mouse_1 = RecMouse()
+    mod.mouse_controller = rec_mouse_1
+    def rec_sleep_1(s):
+        val = round(float(s), 4)
+        sleeps_1.append(val)
+        if rec_mouse_1._pressed:
+            click_holds_1.append(val)
+    mod.time.sleep = rec_sleep_1
+    mod.move_mouse = orig["move_mouse"]
+    mod.click_mouse = orig["click_mouse"]
+    mod.clear_stuck_currency_cursor = orig["clear_stuck_currency_cursor"]
+    def fake_read_1(*_a, **_kw):
+        # 必须既解除粘滞光标，又经历过跨格 MouseLeave 再回到 (500, 600) 才成功
+        if not stuck_1["active"] and exited_slot_1["ok"] and tuple(cursor_1) == (500, 600):
+            return 817
+        mod._last_clipboard_failure_info = {"reason": "sequence-unchanged"}
+        return False
+    mod.read_clipboard_to_file = fake_read_1
+    mod.wait_for_parse_result = lambda _id=None: {"category": "异界地图", "rarity": "稀有", "name": "跨格恢复图", "itemTier": 16}
+    excursion_recovered = mod.read_current_rolling_target(500, 600, attempts=4, currencies_to_verify=("chaos",))
+
+    # 2. send_copy_command：正常首读（had_retry=False）保持原始低脉宽零增加；重试分支（had_retry=True）放宽至 >=32/36/20ms
+    reset_base()
+    mod.Key = make_key()
+    mod.keyboard_controller = type("KB", (), {"press": lambda self, k: None, "release": lambda self, k: None})()
+    def measure_send_copy(had_retry):
+        ksleeps = []
+        mod._clipboard_copy_had_retry = had_retry
+        mod.time.sleep = lambda s: ksleeps.append(round(float(s), 4))
+        mod.wait_for_clipboard_change = lambda *_a, **_kw: "OK"
+        mod.send_copy_command(1, "OLD")
+        return ksleeps
+    fast_copy_sleeps = measure_send_copy(False)
+    retry_copy_sleeps = measure_send_copy(True)
+    mod.wait_for_clipboard_change = orig["wait_for_clipboard_change"]
+
+    # 3. 真实 detect_depleted_currency 探活证实剪贴板存活后，自动回跳目标格兜底恢复（非全局故障不轻易报 MAP_REREAD_FAILED）
+    reset_base()
+    mod.os.environ["POE_PARSE_TRANSPORT"] = "pipe"
+    mod._ensure_pipe_reader = lambda: None
+    clock_3 = {"t": 0.0}
+    seq_3 = {"n": 50}
+    clip_3 = {"v": "OLD"}
+    cursor_3 = [500, 600]
+    probe_visited_3 = {"ok": False}
+    mod.time.sleep = lambda s: clock_3.__setitem__("t", clock_3["t"] + max(0.0, float(s)))
+    mod.time.monotonic = lambda: clock_3["t"]
+    mod.GetClipboardSequenceNumber = lambda: seq_3["n"]
+    mod.pyperclip = type("C3", (), {"paste": staticmethod(lambda: clip_3["v"])})
+    mod.Key = make_key()
+    mod.Button = make_btn()
+    mod.release_all_keys = lambda: None
+    mod.mouse_controller = type("M3", (), {"press": lambda self, b: None, "release": lambda self, b: None})()
+    mod.move_mouse = orig["move_mouse"]
+    mod.click_mouse = orig["click_mouse"]
+    mod.send_copy_command = orig["send_copy_command"]
+    mod.clear_stuck_currency_cursor = orig["clear_stuck_currency_cursor"]
+    mod.detect_depleted_currency = orig["detect_depleted_currency"]
+    mod.read_clipboard_to_file = orig["read_clipboard_to_file"]
+    mod.get_cursor_pos_windows_api = lambda: tuple(cursor_3)
+    mod.set_cursor_pos_windows_api = lambda x, y: (cursor_3.__setitem__(0, int(x)), cursor_3.__setitem__(1, int(y)), True)[2]
+    mod.nudge_mouse_hover = lambda *_a, **_kw: True
+    mod.evaluate_currency_clipboard = lambda cur, txt: common.evaluate_currency_identity_local(
+        txt, cur, currency_expected_names=mod.currency_expected_names, currency_names=mod.CURRENCY_NAMES
+    )
+    mod.wait_for_clipboard_sequence_change = lambda *a, **kw: common.wait_for_clipboard_sequence_change(
+        *a, **{**kw, "sleep_fn": mod.time.sleep, "clock_fn": mod.time.monotonic}
+    )
+    mod.wait_for_parse_result = lambda _id=None: {"category": "异界地图", "rarity": "稀有", "name": "探活后兜底恢复图", "itemTier": 16}
+    class LagUnfreezeKb:
+        def press(self, k):
+            if k == "c":
+                pos = tuple(cursor_3)
+                # 模拟前 4 轮地图格持续无响应，进入 detect_depleted_currency 时通货格正常响应（证明游戏解冻），随后回跳地图格恢复
+                if pos == (130, 230):
+                    probe_visited_3["ok"] = True
+                    seq_3["n"] += 1
+                    clip_3["v"] = "物品类别: 可堆叠通货\\n混沌石\\n堆叠数量: 50/20"
+                elif pos == (500, 600) and probe_visited_3["ok"]:
+                    seq_3["n"] += 1
+                    clip_3["v"] = "物品类别: 异界地图\\n稀 有 度: 稀有\\n探活后兜底恢复图"
+        def release(self, _k): pass
+    mod.keyboard_controller = LagUnfreezeKb()
+    settle_before_3 = mod.current_post_currency_settle_seconds()
+    bounce_recovered = mod.read_current_rolling_target(500, 600, attempts=4, currencies_to_verify=("chaos",))
+    settle_after_3 = mod.current_post_currency_settle_seconds()
+
+    # 4. fill_rare_map_affixes（MAP_EXALTED_READ_FAILED）unchanged 复读使用 attempts=4，能触发第 3 轮清光标并成功恢复 6 词
+    reset_base()
+    mod.time.sleep = lambda _s: None
+    exalt_reader_calls = []
+    mod.apply_currency_and_read = lambda _cur, _x, _y: {"unchanged": True}
+    mod.record_stale_copy_recheck_update = lambda **_kw: None
+    def fake_exalt_reader(x, y, attempts=4, allow_unchanged_text=False, verify_freshness=None, currencies_to_verify=None):
+        exalt_reader_calls.append({"attempts": attempts, "currencies": list(currencies_to_verify or ())})
+        return {
+            "category": "异界地图", "rarity": "稀有", "name": "崇高补满恢复图",
+            "detailedMods": [{"type": "prefix"}] * 3 + [{"type": "suffix"}] * 3,
+        }
+    mod.read_current_rolling_target = fake_exalt_reader
+    exalt_filled = mod.fill_rare_map_affixes(
+        {"category": "异界地图", "rarity": "稀有", "detailedMods": [{"type": "prefix"}] * 3 + [{"type": "suffix"}] * 2},
+        500, 600,
+    )
+finally:
+    for k, v in orig.items():
+        setattr(mod, k, v)
+    mod.time.sleep = orig_sleep
+    mod.time.monotonic = orig_monotonic
+    mod._ensure_pipe_reader = orig_ensure_pipe
+    if orig_pipe_env is None:
+        mod.os.environ.pop("POE_PARSE_TRANSPORT", None)
+    else:
+        mod.os.environ["POE_PARSE_TRANSPORT"] = orig_pipe_env
+
+print(json.dumps({
+    "excursionRecovered": excursion_recovered,
+    "visited1": visited_1,
+    "clickEvents1": click_events_1,
+    "clickHolds1": click_holds_1,
+    "fastCopySleeps": fast_copy_sleeps,
+    "retryCopySleeps": retry_copy_sleeps,
+    "bounceRecovered": bounce_recovered,
+    "settleBefore3Ms": round(settle_before_3 * 1000, 1),
+    "settleAfter3Ms": round(settle_after_3 * 1000, 1),
+    "exaltFilled": exalt_filled,
+    "exaltReaderCalls": exalt_reader_calls,
+}, ensure_ascii=False))
+`)
+
+  // 1. 跨帧右键 + 跨面板无点击移出再移回恢复
+  assert.equal(result.excursionRecovered.name, '跨格恢复图')
+  assert.ok(result.visited1.some(([x, y]) => x === 130 && y === 230), '粘滞清理后应无点击移至远处通货格触发真实 MouseLeave')
+  assert.ok(result.clickHolds1.some((h) => h >= 0.036), `恢复右键按住脉宽应 >=36ms，实际 ${JSON.stringify(result.clickHolds1)}`)
+  assert.ok(
+    result.clickEvents1.every(([, btn, pos]) => btn === 'right' && pos[0] === 500 && pos[1] === 600),
+    `绝不得在通货格执行任何点击，实际点击记录: ${JSON.stringify(result.clickEvents1)}`
+  )
+
+  // 2. 重试按键脉宽下限（快路径零增加）
+  assert.deepEqual(result.fastCopySleeps, [0.015, 0.012, 0.01, 0.01], '正常首读必须保持原低延迟零额外等待')
+  assert.deepEqual(result.retryCopySleeps, [0.032, 0.036, 0.02, 0.02], '重试分支必须放宽至跨 30fps 单帧安全脉宽')
+
+  // 3. 探活证实剪贴板存活后回跳目标格兜底恢复
+  assert.equal(result.bounceRecovered.name, '探活后兜底恢复图')
+  assert.ok(result.settleAfter3Ms > result.settleBefore3Ms, '兜底恢复后应单调上调本会话通货生效等待')
+
+  // 4. 崇高补满 unchanged 复读使用 attempts=4 且透传 ("exalted",)
+  assert.equal(result.exaltFilled.ok, true)
+  assert.equal(result.exaltReaderCalls.length, 1)
+  assert.equal(result.exaltReaderCalls[0].attempts, 4, '崇高 unchanged 复读必须传 attempts=4 才能触发第 3 轮粘滞脱困')
+  assert.deepEqual(result.exaltReaderCalls[0].currencies, ['exalted'])
+})
+
+test('Item 817 回归：做装 apply_currency 目标移鼠不二次右键、粘滞探活清理、递增退避、防重复重铸与跨帧微移/重试按键脉宽', () => {
+  const result = runPython(`
+import json
+import crafting_template as mod
+import poe_runtime_common as common
+
+orig = {k: getattr(mod, k) for k in (
+    "right_click_currency", "move_mouse", "click_mouse", "left_click_item",
+    "release_all_keys", "emit_crafting_operation", "record_currency_usage",
+    "wait_after_currency_apply", "wait_before_action_retry", "apply_currency",
+    "read_current_item", "fail_item_runtime", "require_game_foreground",
+    "_probe_and_clear_stuck_currency_cursor", "get_cursor_pos_windows_api",
+    "set_cursor_pos_windows_api", "nudge_mouse_hover",
+    "keyboard_controller", "Key", "wait_for_clipboard_change",
+)}
+orig_sleep = mod.time.sleep
+
+def reset_base():
+    mod.is_running = True
+    mod.fatal_error_reason = None
+    mod.last_currency_error = None
+    mod.last_applied_currency_pos = None
+    mod._cursor_currency_uncertain = False
+    mod.is_shift_held = False
+    mod.use_windows_api = True
+    mod._adaptive_hover_controller = None
+    mod.mouse_move_delay = 0.03
+    mod.MODIFIER_SETTLE_SECONDS = 0.015
+    mod.KEY_HOLD_SECONDS = 0.012
+    mod.BUTTON_HOLD_SECONDS = 0.012
+    mod.RELEASE_SETTLE_SECONDS = 0.010
+    mod.ACTION_RETRY_BACKOFF_SECONDS = 0.12
+    mod.CRAFT_APPLY_MOVE_MAX_ATTEMPTS = 3
+    mod.item_position = {"x": 500, "y": 600}
+    mod.currency_positions = {
+        "alteration": {"x": 120, "y": 220},
+        "scouring": {"x": 130, "y": 220},
+        "alchemy": {"x": 140, "y": 220},
+        "fusing": {"x": 150, "y": 220},
+    }
+    mod.verified_currency_types = {"alteration", "scouring", "alchemy", "fusing"}
+    mod.currency_remaining_counts = {"alteration": 50, "scouring": 50, "alchemy": 50, "fusing": 50}
+    mod.require_game_foreground = lambda: True
+    mod.emit_crafting_operation = lambda *_a, **_kw: None
+    mod.record_currency_usage = lambda *_a, **_kw: True
+    mod.wait_after_currency_apply = lambda: None
+    mod.release_all_keys = lambda: None
+
+try:
+    # 1. 正常快路径零额外等待与零多余调用
+    reset_base()
+    fast_sleeps = []
+    mod.time.sleep = lambda s: fast_sleeps.append(round(float(s), 4))
+    mod.right_click_currency = lambda _c: True
+    mod.move_mouse = lambda _x, _y, force_hover=False: True
+    mod.click_mouse = lambda _b="left": True
+    fast_ok = mod.apply_currency("alteration")
+
+    # 2. 右键取通货已成功后移往装备格瞬态失败 1 次：仅重试 move_mouse(force_hover=True)，绝不二次右键取消通货
+    reset_base()
+    t_sleeps = []
+    t_picks = []
+    t_moves = []
+    mod.time.sleep = lambda s: t_sleeps.append(round(float(s), 4))
+    mod.right_click_currency = lambda c: (t_picks.append(c), True)[1]
+    def flaky_target_move(x, y, force_hover=False):
+        t_moves.append((x, y, bool(force_hover)))
+        return len(t_moves) >= 2
+    mod.move_mouse = flaky_target_move
+    mod.click_mouse = lambda _b="left": True
+    target_move_recover_ok = mod.apply_currency("alteration")
+
+    # 3. 移往装备格 3 次全失败 -> 标记 _cursor_currency_uncertain=True；下次重试前必须先探活清理粘滞光标
+    reset_base()
+    mod.time.sleep = lambda _s: None
+    probe_calls = []
+    mod._probe_and_clear_stuck_currency_cursor = lambda pos: (probe_calls.append(dict(pos)), "cursor-cleared")[1]
+    mod.right_click_currency = lambda _c: True
+    mod.move_mouse = lambda _x, _y, force_hover=False: False
+    mod.click_mouse = lambda _b="left": True
+    first_fail = mod.apply_currency("alteration")
+    uncertain_after_fail = bool(mod._cursor_currency_uncertain)
+    mod.move_mouse = lambda _x, _y, force_hover=False: True
+    second_ok = mod.apply_currency("alteration")
+    uncertain_after_ok = bool(mod._cursor_currency_uncertain)
+
+    # 4. wait_before_action_retry 释放卡键 + 通知自适应控制器 + 递增退避
+    reset_base()
+    ctrl = common.AdaptiveHoverController(operation_delay_ms=40.0, min_move_delay_ms=22.0, default_start_move_delay_ms=28.0)
+    mod._adaptive_hover_controller = ctrl
+    retry_sleeps = []
+    retry_releases = []
+    mod.time.sleep = lambda s: retry_sleeps.append(round(float(s), 4))
+    mod.release_all_keys = lambda: retry_releases.append(1)
+    for step in (1, 2, 3, 4):
+        mod.wait_before_action_retry(step)
+    retry_anomalies = ctrl.anomaly_count
+
+    # 5. 点金模式重铸成功后若点金失败：重试绝不再对已洗白的物品重复使用重铸石
+    reset_base()
+    mod.time.sleep = lambda _s: None
+    mod.crafting_kind = "general"
+    mod.crafting_options["affix"] = {
+        "enabled": True, "mode": "alchemy",
+        "enableAugmentation": False, "enableRegal": False, "enableExalted": False,
+        "enableAlterationExalted": False, "enableAlchemyExalted": False,
+    }
+    mod.crafting_options["checkInitialItem"] = False
+    mod.wait_before_action_retry = lambda *_a: None
+    alch_seq = []
+    alch_fail_once = {"done": False}
+    def fake_alch_apply(cur):
+        alch_seq.append(cur)
+        if cur == "alchemy" and "scouring" in alch_seq and not alch_fail_once["done"]:
+            alch_fail_once["done"] = True
+            return False
+        return True
+    alch_reads = [
+        {"rarity": "稀有", "affixMatch": False, "explicitMods": []},
+        {"rarity": "稀有", "affixMatch": True, "explicitMods": []},
+    ]
+    mod.apply_currency = fake_alch_apply
+    mod.read_current_item = lambda **_kw: alch_reads.pop(0) if alch_reads else {"rarity": "稀有", "affixMatch": True, "explicitMods": []}
+    alch_recover_ok = mod.craft_affixes({"rarity": "普通", "affixMatch": False})
+
+    # 6. 插槽制作右键链结石后 left_click_item 瞬态失败 1 次：仅原地重试左键，绝不二次右键取消挂载
+    reset_base()
+    mod.time.sleep = lambda _s: None
+    mod.wait_before_action_retry = lambda *_a: None
+    sock_picks = []
+    sock_lefts = []
+    mod.right_click_currency = lambda c: (sock_picks.append(c), True)[1]
+    def flaky_left():
+        sock_lefts.append(1)
+        return len(sock_lefts) >= 2
+    mod.left_click_item = flaky_left
+    mod.read_current_item = lambda **_kw: {"links": 6}
+    sock_ok = mod.craft_links(6)
+
+    # 7. move_mouse(force_hover=True) 跨 60Hz 单帧微移 (>=22ms) 与 send_copy_command 仅重试放宽脉宽
+    reset_base()
+    jiggle_sleeps = []
+    cursor_7 = [500, 600]
+    mod.time.sleep = lambda s: jiggle_sleeps.append(round(float(s), 4))
+    mod.move_mouse = orig["move_mouse"]
+    mod.get_cursor_pos_windows_api = lambda: tuple(cursor_7)
+    mod.set_cursor_pos_windows_api = lambda x, y: (cursor_7.__setitem__(0, int(x)), cursor_7.__setitem__(1, int(y)), True)[2]
+    mod.nudge_mouse_hover = lambda *_a, **_kw: True
+    mod.move_mouse(500, 600, force_hover=True)
+
+    mod.Key = type("K7", (), {"ctrl": "ctrl"})
+    mod.keyboard_controller = type("KB7", (), {"press": lambda self, k: None, "release": lambda self, k: None})()
+    mod.wait_for_clipboard_change = lambda *_a, **_kw: "OK"
+    c_fast_sleeps = []
+    mod._clipboard_copy_had_retry = False
+    mod.time.sleep = lambda s: c_fast_sleeps.append(round(float(s), 4))
+    mod.send_copy_command(1, "OLD")
+    c_retry_sleeps = []
+    mod._clipboard_copy_had_retry = True
+    mod.time.sleep = lambda s: c_retry_sleeps.append(round(float(s), 4))
+    mod.send_copy_command(1, "OLD")
+finally:
+    for k, v in orig.items():
+        setattr(mod, k, v)
+    mod.time.sleep = orig_sleep
+
+print(json.dumps({
+    "fastOk": fast_ok,
+    "fastSleeps": fast_sleeps,
+    "targetMoveRecoverOk": target_move_recover_ok,
+    "tPicks": t_picks,
+    "tMoves": t_moves,
+    "tSleeps": t_sleeps,
+    "firstFail": first_fail,
+    "uncertainAfterFail": uncertain_after_fail,
+    "secondOk": second_ok,
+    "uncertainAfterOk": uncertain_after_ok,
+    "probeCalls": probe_calls,
+    "retrySleeps": retry_sleeps,
+    "retryReleases": len(retry_releases),
+    "retryAnomalies": retry_anomalies,
+    "alchRecoverOk": alch_recover_ok,
+    "alchSeq": alch_seq,
+    "sockOk": sock_ok,
+    "sockPicks": sock_picks,
+    "sockLefts": len(sock_lefts),
+    "jiggleSleeps": jiggle_sleeps,
+    "cFastSleeps": c_fast_sleeps,
+    "cRetrySleeps": c_retry_sleeps,
+}, ensure_ascii=False))
+`)
+
+  // 1. 快路径零额外开销
+  assert.equal(result.fastOk, true)
+  assert.deepEqual(result.fastSleeps, [])
+
+  // 2. 已右键取通货后仅重试目标格移鼠
+  assert.equal(result.targetMoveRecoverOk, true)
+  assert.deepEqual(result.tPicks, ['alteration'], '移往目标格瞬态失败绝不得重复右键通货')
+  assert.equal(result.tMoves.length, 2)
+  assert.equal(result.tMoves[1][2], true, '重试移往目标格应启用 force_hover=True')
+  assert.deepEqual(result.tSleeps, [0.12])
+
+  // 3. 持续移鼠失败标记不确定状态，下次重试先探活清理再取通货
+  assert.equal(result.firstFail, false)
+  assert.equal(result.uncertainAfterFail, true)
+  assert.equal(result.secondOk, true)
+  assert.equal(result.uncertainAfterOk, false)
+  assert.deepEqual(result.probeCalls, [{ x: 120, y: 220, currency: 'alteration' }])
+
+  // 4. 递增退避 + 释放卡键 + 上报自适应异常
+  assert.deepEqual(result.retrySleeps, [0.12, 0.24, 0.36, 0.48])
+  assert.equal(result.retryReleases, 4)
+  assert.equal(result.retryAnomalies, 4)
+
+  // 5. 点金模式重铸成功后点金失败不重复重铸（首轮普通->点金->稀有未命中 -> 次轮重铸->点金失败->直接重试点金，不二次重铸）
+  assert.equal(result.alchRecoverOk, true)
+  assert.deepEqual(result.alchSeq, ['alchemy', 'scouring', 'alchemy', 'alchemy'], '重铸成功后点金失败重试不得再次重铸普通物品')
+
+  // 6. 插槽模式左键瞬态失败仅重试左键
+  assert.equal(result.sockOk, true)
+  assert.deepEqual(result.sockPicks, ['fusing'], '插槽右键链结石后左键瞬态失败不得二次右键取消挂载')
+  assert.equal(result.sockLefts, 2)
+
+  // 7. 做装跨帧微移与重试按键脉宽下限
+  assert.ok(result.jiggleSleeps[0] >= 0.022 && result.jiggleSleeps[0] <= 0.045, `做装 force_hover 微移等待应跨 60Hz 单帧 (>=22ms)，实际 ${JSON.stringify(result.jiggleSleeps)}`)
+  assert.deepEqual(result.cFastSleeps, [0.015, 0.012, 0.01, 0.01])
+  assert.deepEqual(result.cRetrySleeps, [0.032, 0.036, 0.02, 0.02])
+})
