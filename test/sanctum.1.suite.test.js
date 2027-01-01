@@ -11,6 +11,7 @@ import { rewardDetail as _m0_rewardDetail } from '../shared/sanctumPresentation.
 import _m1_test from 'node:test'
 import _m1_assert from 'node:assert/strict'
 import { withCalibrationGameWindow as _m1_withCalibrationGameWindow } from '../electron/modules/sanctum/calibrationWindow.js'
+import { normalizeGameActivationErrorCode as _sanctum_normalizeGameActivationErrorCode } from '../electron/modules/window/activation.js'
 import _m2_test from 'node:test'
 import _m2_assert from 'node:assert/strict'
 import { SanctumCapture as _m2_SanctumCapture, validateSanctumEnvironment as _m2_validateSanctumEnvironment } from '../electron/modules/sanctum/capture.js'
@@ -1859,8 +1860,14 @@ test('页面三个同级页签，旧 IPC 与预加载入口已删除', () => {
   assert.match(source,/function openCalibration\(\) \{ tab.value = 'calibration' \}/)
   const actions = []
   const script = fs.readFileSync('electron/modules/ipc/sanctum.js','utf8')
-    .replace("import { ipcMain } from 'electron'",'').replace('export function','function')
-  const context = vm.createContext({ipcMain:{handle:name=>actions.push(name)},service:{subscribe:()=>()=>{}},options:{}})
+    .replace(/^import [\s\S]*? from ['"][^'"]+['"]\r?\n/gm,'')
+    .replace('export function','function')
+  const context = vm.createContext({
+    ipcMain:{handle:name=>actions.push(name)},
+    normalizeGameActivationErrorCode:_sanctum_normalizeGameActivationErrorCode,
+    service:{subscribe:()=>()=>{}},
+    options:{}
+  })
   vm.runInContext(`${script}\nregisterSanctumHandlers(service,options)`,context)
   const preload = fs.readFileSync('electron/preload.cjs','utf8')
   for (const name of ['correctRewardLedger','scanRelics','highlightRelic','solveLoadout','cancelSolve','previewLoadout','saveLoadoutPreferences','saveGridCells','selectSampleCell']) {
