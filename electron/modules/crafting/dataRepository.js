@@ -588,6 +588,7 @@ export class CraftingDataRepository {
     const sharedImagePreload = path.resolve(this.builtinRoot) !== path.resolve(DEFAULT_BUILTIN_ROOT)
       ? loadSharedBuiltinImageIndexAsync(DEFAULT_BUILTIN_ROOT)
       : Promise.resolve(null)
+    const localizationPreload = this.ensureLocalizationReady().catch(() => null)
     try {
       if (this.userDataRoot) {
         try {
@@ -603,7 +604,7 @@ export class CraftingDataRepository {
       this.active = await this.load(this.builtinRoot)
       return this.getStatus()
     } finally {
-      await Promise.allSettled([referencePreload, sharedImagePreload])
+      await Promise.allSettled([referencePreload, sharedImagePreload, localizationPreload])
     }
   }
 
@@ -620,10 +621,98 @@ export class CraftingDataRepository {
     return this.localizedDictionary || null
   }
 
+  _readLocalizationRuntimeState() {
+    const runtime = this.localizationRuntime
+    if (this.server.id !== 'international' || !runtime) {
+      return {
+        active: false,
+        revision: '',
+        status: null,
+        hasStatus: false,
+        effectiveLanguage: 'en',
+        supportsAsyncReady: false,
+        isReady: false
+      }
+    }
+    const status = typeof runtime.statusProvider === 'function'
+      ? runtime.statusProvider()
+      : (runtime.statusProvider || null)
+    const hasStatus = Boolean(status && typeof status === 'object')
+    const supportsAsyncReady = typeof runtime.ensureReadyAsync === 'function'
+      && typeof runtime.revisionProvider === 'function'
+    const revision = supportsAsyncReady
+      ? String(runtime.revisionProvider() || '')
+      : ''
+    const isReady = supportsAsyncReady
+      ? Boolean(revision && runtime.cachedRevision === revision && runtime.dictionary)
+      : Boolean(runtime.dictionary)
+    const effectiveLanguage = hasStatus
+      ? resolveEffectiveGameLanguage({
+          serverId: this.server.id,
+          localizationStatus: status
+        })
+      : ((revision || isReady) ? 'zh-CN' : 'en')
+    return {
+      active: true,
+      revision,
+      status,
+      hasStatus,
+      effectiveLanguage,
+      supportsAsyncReady,
+      isReady
+    }
+  }
+
+  _resolveReadyRuntimeDictionary({ triggerAsyncWarmup = true } = {}) {
+    const runtime = this.localizationRuntime
+    if (this.server.id !== 'international' || !runtime) return null
+    const supportsAsyncReady = typeof runtime.ensureReadyAsync === 'function'
+      && typeof runtime.revisionProvider === 'function'
+    if (supportsAsyncReady) {
+      const revision = String(runtime.revisionProvider() || '')
+      if (!revision) return null
+      if (runtime.cachedRevision === revision && runtime.dictionary) {
+        return runtime.dictionary
+      }
+      const rawEntries = typeof runtime.entriesProvider === 'function'
+        ? (runtime.entriesProvider() || [])
+        : []
+      // 大规模词库（>= 200 条，如正式 177k 词库）严禁在同步路径触发 createLocalizationDictionary，
+      // 避免阻塞 Electron 主进程事件循环；改为触发后台时间片异步构建并由调用方优雅退化。
+      if (Array.isArray(rawEntries) && rawEntries.length >= 200) {
+        if (triggerAsyncWarmup) {
+          void runtime.ensureReadyAsync().catch(() => null)
+        }
+        return null
+      }
+      const localized = runtime.current()
+      return localized?.revision && runtime.dictionary ? runtime.dictionary : null
+    }
+    const localized = runtime.current()
+    return localized?.revision && runtime.dictionary ? runtime.dictionary : null
+  }
+
+  async ensureLocalizationReady({ forClipboard = false } = {}) {
+    if (this.server.id !== 'international' || !this.localizationRuntime) {
+      return this.refreshLocalization()
+    }
+    const state = this._readLocalizationRuntimeState()
+    // 纯英文国际服不因本地存在只读缓存而构建重型词典；仅剪贴板遇到中文文本（forClipboard=true）时按需异步构建。
+    if (!forClipboard && state.effectiveLanguage === 'en') {
+      this.localizedDictionary = null
+      this.localizationEnabled = false
+      this.localizationLocale = null
+      return null
+    }
+    if (state.supportsAsyncReady && state.revision && !state.isReady) {
+      await this.localizationRuntime.ensureReadyAsync()
+    }
+    return forClipboard ? this.getClipboardDictionary() : this.refreshLocalization()
+  }
+
   getClipboardDictionary() {
     if (this.server.id !== 'international' || !this.localizationRuntime) return null
-    const localized = this.localizationRuntime.current()
-    return localized?.revision && this.localizationRuntime.dictionary ? this.localizationRuntime.dictionary : null
+    return this._resolveReadyRuntimeDictionary({ triggerAsyncWarmup: true })
   }
 
   isLocalizationActive() {
@@ -637,29 +726,29 @@ export class CraftingDataRepository {
       this.localizationLocale = null
       return null
     }
-    const localized = this.localizationRuntime.current()
-    const status = typeof this.localizationRuntime.statusProvider === 'function'
-      ? this.localizationRuntime.statusProvider()
-      : (this.localizationRuntime.statusProvider || null)
-    const hasDictionary = Boolean(localized?.revision && this.localizationRuntime.dictionary)
-    const hasStatus = Boolean(status && typeof status === 'object')
-    const effectiveLanguage = hasStatus
-      ? resolveEffectiveGameLanguage({
-          serverId: this.server.id,
-          localizationStatus: status
-        })
-      : (hasDictionary ? 'zh-CN' : 'en')
-    // 纯英文国际服保持模拟器纯英文展示与搜索，不主动拉取只读词库，也不因本地存在只读缓存而强切中文。
+    const state = this._readLocalizationRuntimeState()
+    // 纯英文国际服保持模拟器纯英文展示与搜索，不主动拉取只读词库，也不因本地存在只读缓存而强切中文或同步建库。
+    if (state.effectiveLanguage === 'en' && (state.hasStatus || state.supportsAsyncReady)) {
+      this.localizedDictionary = null
+      this.localizationEnabled = false
+      this.localizationLocale = null
+      return null
+    }
+    const dictionary = this._resolveReadyRuntimeDictionary({ triggerAsyncWarmup: true })
+    const hasDictionary = Boolean(dictionary)
+    const effectiveLanguage = state.hasStatus
+      ? state.effectiveLanguage
+      : ((hasDictionary || state.revision) ? 'zh-CN' : 'en')
     if (effectiveLanguage === 'en') {
       this.localizedDictionary = null
       this.localizationEnabled = false
       this.localizationLocale = null
       return null
     }
-    if (!hasDictionary && typeof this.localizationRuntime.ensureDictionary === 'function') {
+    if (!hasDictionary && !state.revision && typeof this.localizationRuntime.ensureDictionary === 'function') {
       void this.localizationRuntime.ensureDictionary().catch(() => null)
     }
-    this.localizedDictionary = hasDictionary ? this.localizationRuntime.dictionary : null
+    this.localizedDictionary = dictionary
     this.localizationEnabled = true
     this.localizationLocale = effectiveLanguage === 'zh-TW' ? 'tw' : 'cn'
     return this.localizedDictionary
@@ -1400,6 +1489,7 @@ export class CraftingDataRepository {
   }
 
   async _getAffixSuggestionsRows() {
+    await this.ensureLocalizationReady().catch(() => null)
     this.refreshLocalization()
     const dataset = this.getDataset()
     const dictionary = this.getDictionary()
@@ -1591,6 +1681,7 @@ export class CraftingDataRepository {
   }
 
   async searchEldritchImplicitSuggestions({ query = '', source = 'exarch', tier = 1, itemClass = '', limit = 50 } = {}) {
+    await this.ensureLocalizationReady().catch(() => null)
     this.refreshLocalization()
     const dataset = this.getDataset()
     const dictionary = this.getDictionary()
@@ -1692,6 +1783,7 @@ export class CraftingDataRepository {
   }
 
   async resolveCrossServerConditionsWithVariants({ affixConditions = [], eldritchTargets = [] } = {}) {
+    await this.ensureLocalizationReady().catch(() => null)
     const resolved = this.resolveCrossServerConditions({ affixConditions, eldritchTargets })
     const hasCatalog = resolved.affixConditions.some((condition) => condition?.kind === 'catalog' && condition?.effectPattern)
     if (!hasCatalog) {

@@ -2,6 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import fs from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { performance } from 'node:perf_hooks'
@@ -10,6 +11,10 @@ import { loadSandboxedAnalysisEngine } from '../electron/modules/analysisRules/s
 import { AnalysisRulesManager } from '../electron/modules/analysisRules/manager.js'
 import { LocalizationRuntime } from '../electron/modules/localization/runtime.js'
 import { PriceCheckService } from '../electron/modules/priceCheck/service.js'
+import { CraftingDataRepository } from '../electron/modules/crafting/dataRepository.js'
+import { CraftingService } from '../electron/modules/crafting/service.js'
+import { registerCraftingHandlers } from '../electron/modules/ipc/crafting.js'
+import { getServer } from '../shared/serverMode.js'
 import { evaluatePatchInspection, evaluatePatchInspectionAsync } from '../electron/modules/affixPatch/evaluator.js'
 import { bundleAnalysisEngine } from '../scripts/rules/packAndSign.js'
 
@@ -483,4 +488,133 @@ test('affixPatch/evaluator: not-found 短路避免 5x 冗余跨 VM 调用，type
   assert.deepEqual(asyncResult, syncResult)
   assert.ok(yieldCount >= 2, `期望异步评估多次让出事件循环，实际 ${yieldCount}`)
   assert.ok(maxSliceMs < 200, `单次时间片不应长阻塞主线程，实际 ${maxSliceMs.toFixed(1)}ms`)
+})
+
+test('CraftingDataRepository / CraftingService: 国际服做装模拟器严禁同步构建大词库，纯英文免建库，IPC/热更后全程异步分片', async (t) => {
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'poe-craft-loc-stall-'))
+  t.after(() => fs.rmSync(tmpRoot, { recursive: true, force: true }))
+  const entries = buildLargeEntries(1200)
+  let builderCalls = 0
+  let syncCalls = 0
+
+  const manager = new AnalysisRulesManager({
+    userDataDir: path.join(tmpRoot, 'rules'),
+    appVersion: '2.13.5',
+    builtinEngine: {
+      ...builtinEngine,
+      createLocalizationDictionaryBuilder(list) {
+        builderCalls += 1
+        return builtinEngine.createLocalizationDictionaryBuilder(list)
+      },
+      createLocalizationDictionary(list) {
+        syncCalls += 1
+        return builtinEngine.createLocalizationDictionary(list)
+      }
+    }
+  })
+
+  // 1) 纯英文国际服：即使本地有只读词库缓存，refreshLocalization 与 ensureLocalizationReady 也绝不触发建库
+  const enRuntime = new LocalizationRuntime({
+    serverId: 'international',
+    entries: () => entries,
+    revision: () => 'rev-en-ro',
+    status: () => ({ mode: null, mappingState: 'none', configLanguage: 'en', thirdPartyPatchSignals: [] }),
+    analysisRules: manager
+  })
+  const enRepo = new CraftingDataRepository({
+    server: getServer('international'),
+    localizationRuntime: enRuntime
+  })
+  enRepo.refreshLocalization()
+  assert.equal(enRepo.isLocalizationActive(), false)
+  assert.equal(enRepo.getDictionary(), null)
+  assert.equal(syncCalls, 0, '纯英文 refreshLocalization 不得触发同步 createLocalizationDictionary')
+  assert.equal(builderCalls, 0, '纯英文 refreshLocalization 不得触发任何词典构建')
+
+  await enRepo.ensureLocalizationReady()
+  assert.equal(enRepo.isLocalizationActive(), false)
+  assert.equal(syncCalls, 0)
+  assert.equal(builderCalls, 0)
+
+  // 纯英文下剪贴板遇到中文文本（forClipboard=true）：走异步 builder 构建，绝不同步卡顿
+  const clipDict = await enRepo.ensureLocalizationReady({ forClipboard: true })
+  assert.ok(clipDict, '剪贴板中文文本应异步就绪只读词典')
+  assert.equal(syncCalls, 0, '剪贴板按需建库不得退化为同步构建')
+  assert.equal(builderCalls, 1)
+
+  // 2) 汉化国际服：同步调用 refreshLocalization/getClipboardDictionary 不得阻塞同步建库，异步 initialize/IPC 完成后立即可用
+  const zhEntries = buildLargeEntries(1200)
+  const zhRuntime = new LocalizationRuntime({
+    serverId: 'international',
+    entries: () => zhEntries,
+    revision: () => 'rev-zh-1',
+    status: () => ({ mode: 'managed', mappingState: 'applied', configLanguage: 'zh-CN', thirdPartyPatchSignals: [] }),
+    analysisRules: manager
+  })
+  const zhRepo = new CraftingDataRepository({
+    server: getServer('international'),
+    localizationRuntime: zhRuntime
+  })
+
+  // 未预热时直接同步调用：触发后台异步预热，绝不走同步 createLocalizationDictionary
+  const coldSyncDict = zhRepo.refreshLocalization()
+  assert.equal(coldSyncDict, null, '大词库未就绪时同步 refreshLocalization 应优雅退化并触发异步构建')
+  assert.equal(zhRepo.isLocalizationActive(), true)
+  assert.equal(syncCalls, 0, '同步 refreshLocalization 绝不得同步建库阻塞主线程')
+
+  // 等待后台异步建库完成后，再次同步调用立即可用
+  await zhRepo.ensureLocalizationReady()
+  assert.ok(zhRepo.getDictionary(), '异步就绪后词典应立即可用')
+  assert.equal(syncCalls, 0)
+  assert.equal(builderCalls, 2)
+
+  // 3) 通过 CraftingService + registerCraftingHandlers 调用，且模拟规则热更重置 cachedRevision 后仍全程异步
+  const service = new CraftingService({
+    storageRoot: path.join(tmpRoot, 'svc-zh'),
+    protocol: { handle() {} },
+    net: {},
+    server: getServer('international'),
+    localizationRuntime: zhRuntime
+  })
+  const handlers = new Map()
+  registerCraftingHandlers(service, {
+    ipcMain: { handle: (ch, fn) => handlers.set(ch, fn) }
+  })
+
+  // 模拟规则热更/重置清空词典缓存
+  manager.resetToBuiltin()
+  zhRuntime.cachedRevision = null
+  zhRuntime.dictionary = null
+
+  const searchBases = handlers.get('crafting-search-bases')
+  const baseResult = await searchBases({}, { query: '紫晶戒指', pageSize: 10 })
+  assert.ok(baseResult.items.some((item) => item.name === 'Amethyst Ring'), 'IPC 调用应在异步建库后返回已汉化底材搜索结果')
+  assert.equal(syncCalls, 0, '规则热更后再次进入做装规划器 IPC 绝不得触发同步 createLocalizationDictionary')
+  assert.equal(builderCalls, 3)
+
+  // 剪贴板导入含中文文本的 IPC 路径在纯英文态下亦应异步就绪而不走同步构建
+  const enService = new CraftingService({
+    storageRoot: path.join(tmpRoot, 'svc-en'),
+    protocol: { handle() {} },
+    net: {},
+    server: getServer('international'),
+    localizationRuntime: new LocalizationRuntime({
+      serverId: 'international',
+      entries: () => buildLargeEntries(1200),
+      revision: () => 'rev-en-clip',
+      status: () => ({ mode: null, mappingState: 'none', configLanguage: 'en', thirdPartyPatchSignals: [] }),
+      analysisRules: manager
+    })
+  })
+  const enHandlers = new Map()
+  registerCraftingHandlers(enService, {
+    ipcMain: { handle: (ch, fn) => enHandlers.set(ch, fn) }
+  })
+  await enService.initialize()
+  assert.equal(builderCalls, 3, '纯英文 service.initialize 不应触发建库')
+  assert.equal(syncCalls, 0)
+  const importHandler = enHandlers.get('crafting-import-clipboard-session')
+  await importHandler({}, '物品类别: 戒指\n稀 有 度: 普通\n紫晶戒指\n--------\n物品等级: 84').catch(() => null)
+  assert.equal(syncCalls, 0, '纯英文剪贴板中文导入 IPC 绝不得走同步建库')
+  assert.equal(builderCalls, 4)
 })

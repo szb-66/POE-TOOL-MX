@@ -168,6 +168,10 @@ CRAFT_AUTO_MIN_MODIFIER_SETTLE_SECONDS = 0.018
 CRAFT_AUTO_MIN_KEY_HOLD_SECONDS = 0.018
 CRAFT_AUTO_MIN_BUTTON_HOLD_SECONDS = 0.018
 CRAFT_AUTO_MIN_CLICK_RELEASE_SETTLE_SECONDS = 0.018
+# 右键拾取通货一旦在 4K 帧抖动中被吞，后续左键会以空光标直接把目标装备拾起到鼠标上；
+# 为右键保持/释放结算设置略高于单帧的保护底线（可覆盖至 ~41fps），兼顾流畅度与不漏拾。
+CRAFT_AUTO_MIN_RIGHT_CLICK_HOLD_SECONDS = 0.024
+CRAFT_AUTO_MIN_RIGHT_CLICK_SETTLE_SECONDS = 0.022
 CRAFT_AUTO_MIN_KEY_RELEASE_SETTLE_SECONDS = 0.012
 FOCUS_ACTIVATION_MIN_SECONDS = 0.2
 FOREGROUND_POLL_INTERVAL_SECONDS = 0.05
@@ -1245,6 +1249,8 @@ def augment_single_affix_if_needed(result):
 
     refreshed_result = read_current_item()
     if not isinstance(refreshed_result, dict) or refreshed_result.get("error"):
+        if not is_running or fatal_error_reason:
+            return False, result
         error_msg = refreshed_result.get("error") if isinstance(refreshed_result, dict) else "无效结果"
         error_code = refreshed_result.get("errorCode") if isinstance(refreshed_result, dict) else None
         fail_item_runtime(f"增幅后读取物品信息失败：{error_msg}", error_code or "ITEM_READ_FAILED")
@@ -1301,6 +1307,8 @@ def regal_magic_item_if_needed(result):
 
     refreshed_result = read_current_item()
     if not isinstance(refreshed_result, dict) or refreshed_result.get("error"):
+        if not is_running or fatal_error_reason:
+            return False, result
         error_msg = refreshed_result.get("error") if isinstance(refreshed_result, dict) else "无效结果"
         error_code = refreshed_result.get("errorCode") if isinstance(refreshed_result, dict) else None
         fail_item_runtime(f"富豪后读取物品信息失败：{error_msg}", error_code or "ITEM_READ_FAILED")
@@ -1389,6 +1397,8 @@ def exalted_rare_item_if_needed(result):
 
         refreshed_result = read_current_item()
         if not isinstance(refreshed_result, dict) or refreshed_result.get("error"):
+            if not is_running or fatal_error_reason:
+                return False, result
             error_msg = refreshed_result.get("error") if isinstance(refreshed_result, dict) else "无效结果"
             error_code = refreshed_result.get("errorCode") if isinstance(refreshed_result, dict) else None
             fail_item_runtime(f"崇高后读取物品信息失败：{error_msg}", error_code or "ITEM_READ_FAILED")
@@ -3500,6 +3510,9 @@ def click_mouse(button="left"):
             )
     else:
         btn_hold, rel_settle = BUTTON_HOLD_SECONDS, RELEASE_SETTLE_SECONDS
+    if adaptive_ctrl is not None and button == "right":
+        btn_hold = max(btn_hold, float(globals().get("CRAFT_AUTO_MIN_RIGHT_CLICK_HOLD_SECONDS", 0.024)))
+        rel_settle = max(rel_settle, float(globals().get("CRAFT_AUTO_MIN_RIGHT_CLICK_SETTLE_SECONDS", 0.022)))
     recovery_hold = globals().get("_recovery_click_min_hold_seconds")
     if isinstance(recovery_hold, (int, float)) and recovery_hold > 0:
         btn_hold = max(btn_hold, float(recovery_hold))

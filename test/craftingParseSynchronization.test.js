@@ -6418,3 +6418,101 @@ print(json.dumps({
   assert.equal(result.prepStoppedRes, null)
   assert.deepEqual(result.craftFailCalls, [], '鉴定后重读期间用户已停止不得补发 fail_item_preparation')
 })
+
+test('装备制作防误拾与防重复停机：右键拾取通货执行 24ms/22ms 跨帧保底，左键保持快路径；增幅/富豪/崇高重读期间已停机时不重复 fail_item_runtime', () => {
+  const result = runPython(`
+import json
+import types
+import crafting_template as mod
+import poe_runtime_common as common
+
+orig = {k: getattr(mod, k, None) for k in (
+    "require_game_foreground", "mouse_controller", "Button", "_adaptive_hover_controller",
+    "_recovery_click_min_hold_seconds", "apply_currency", "read_current_item",
+    "fail_item_runtime", "crafting_options", "is_running", "fatal_error_reason",
+    "_smart_exalted_enabled", "_check_smart_exalted_stock_before_apply",
+)}
+orig_sleep = mod.time.sleep
+
+try:
+    # 1. 自动模式下右键拾取通货保底 24ms/22ms，左键保持 18ms/18ms
+    sleeps = []
+    class DummyMouse:
+        def press(self, _btn): pass
+        def release(self, _btn): pass
+
+    mod.require_game_foreground = lambda: True
+    mod.mouse_controller = DummyMouse()
+    mod.Button = types.SimpleNamespace(left="left", right="right")
+    mod._recovery_click_min_hold_seconds = None
+    mod._adaptive_hover_controller = common.AdaptiveHoverController(
+        operation_delay_ms=40.0,
+        min_move_delay_ms=22.0,
+        default_start_move_delay_ms=28.0,
+    )
+    mod.time.sleep = lambda s: sleeps.append(round(float(s), 4))
+
+    sleeps.clear()
+    mod.click_mouse("right")
+    right_sleeps = list(sleeps)
+
+    sleeps.clear()
+    mod.click_mouse("left")
+    left_sleeps = list(sleeps)
+
+    # 2. 增幅/富豪/崇高在 read_current_item 返回错误但 is_running 已为 False 时不重复 fail_item_runtime
+    fail_calls = []
+    mod.fail_item_runtime = lambda reason, code="ITEM_READ_FAILED": (fail_calls.append((code, reason)), False)[1]
+    mod.apply_currency = lambda _cur: True
+
+    def stop_during_read(*_a, **_kw):
+        mod.is_running = False
+        return {"error": "循环已停止"}
+
+    mod.read_current_item = stop_during_read
+    mod.crafting_options = {"affix": {"mode": "alteration", "enableAugmentation": True, "enableRegal": True, "enableAlterationExalted": False}}
+
+    mod.is_running = True
+    mod.fatal_error_reason = None
+    aug_ok, _ = mod.augment_single_affix_if_needed({
+        "rarity": "魔法", "affixMatch": False, "alterationPlan": {"shouldAugment": True},
+        "explicitMods": ["+50 最大生命"],
+    })
+
+    mod.is_running = True
+    mod.fatal_error_reason = None
+    regal_ok, _ = mod.regal_magic_item_if_needed({
+        "rarity": "魔法", "affixMatch": False, "alterationPlan": {"shouldRegal": True},
+    })
+
+    mod.is_running = True
+    mod.fatal_error_reason = None
+    mod._smart_exalted_enabled = lambda: True
+    mod._check_smart_exalted_stock_before_apply = lambda: True
+    ex_ok, _ = mod.exalted_rare_item_if_needed({
+        "rarity": "稀有", "affixMatch": False, "exaltedPlan": {"shouldExalted": True},
+    })
+finally:
+    for k, v in orig.items():
+        setattr(mod, k, v)
+    mod.time.sleep = orig_sleep
+
+print(json.dumps({
+    "rightSleeps": right_sleeps,
+    "leftSleeps": left_sleeps,
+    "augOk": aug_ok,
+    "regalOk": regal_ok,
+    "exOk": ex_ok,
+    "failCalls": fail_calls,
+}, ensure_ascii=False))
+`)
+
+  assert.ok(result.rightSleeps[0] >= 0.024, `右键按住时长应 >= 24ms，实际 ${result.rightSleeps[0]}`)
+  assert.ok(result.rightSleeps[1] >= 0.022, `右键释放结算应 >= 22ms，实际 ${result.rightSleeps[1]}`)
+  assert.equal(result.leftSleeps[0], 0.018, '左键按住应保持 18ms 快路径')
+  assert.equal(result.leftSleeps[1], 0.018, '左键释放结算应保持 18ms 快路径')
+  assert.equal(result.augOk, false)
+  assert.equal(result.regalOk, false)
+  assert.equal(result.exOk, false)
+  assert.deepEqual(result.failCalls, [], '重读期间已停机或已有 fatal_error_reason 时绝不得重复调用 fail_item_runtime')
+})

@@ -89,9 +89,15 @@ export class CraftingService {
     }
   }
 
-  initialize() {
+  async initialize() {
     if (!this.ready) this.ready = this.repository.initialize()
-    return this.ready
+    const status = await this.ready
+    await this.repository.ensureLocalizationReady().catch(() => null)
+    return status
+  }
+
+  ensureLocalizationReady(options = {}) {
+    return this.repository.ensureLocalizationReady(options)
   }
 
   initializePrices() {
@@ -296,6 +302,9 @@ export class CraftingService {
 
   async parseOptimizerTarget(rawText) {
     await this.initialize()
+    if (this.repository.server?.id === 'international' && /[\u3400-\u9fff]/u.test(String(rawText ?? ''))) {
+      await this.repository.ensureLocalizationReady({ forClipboard: true }).catch(() => null)
+    }
     const resolvedText = this._resolveInternationalClipboardText(rawText)
     const { parseFinishedItemTarget } = await import('./planner/targetParser.js')
     return parseFinishedItemTarget(this.repository.getDataset(), resolvedText, this._localizationContext())

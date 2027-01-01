@@ -210,7 +210,11 @@ export function registerCraftingHandlers(service, { ipcMain: injectedIpcMain } =
   })
   ipcMain.handle('crafting-import-clipboard-session', async (_event, rawText, options = {}) => {
     await service.initialize()
-    return service.importClipboardSession(String(rawText ?? '').slice(0, 64_000), {
+    const text = String(rawText ?? '').slice(0, 64_000)
+    if (/[\u3400-\u9fff]/u.test(text) && typeof service.ensureLocalizationReady === 'function') {
+      await service.ensureLocalizationReady({ forClipboard: true }).catch(() => null)
+    }
+    return service.importClipboardSession(text, {
       ...safeTabOptions(options),
       ...(options?.seed !== undefined ? { seed: options.seed } : {}),
       ...(options?.fallbackItemLevel !== undefined ? { fallbackItemLevel: options.fallbackItemLevel } : {})
@@ -245,10 +249,20 @@ export function registerCraftingHandlers(service, { ipcMain: injectedIpcMain } =
     await service.initialize()
     const domain = safeId(input?.domain)
     const actionId = safeOptionalId(input?.actionId)
+    const payload = safeActionPayload(domain, input?.payload)
+    if (
+      (domain.toLowerCase() === 'recombinator' || domain.toLowerCase() === 'recombine')
+      && actionId === 'recombinator:import-partner-clipboard'
+      && typeof payload.rawText === 'string'
+      && /[\u3400-\u9fff]/u.test(payload.rawText)
+      && typeof service.ensureLocalizationReady === 'function'
+    ) {
+      await service.ensureLocalizationReady({ forClipboard: true }).catch(() => null)
+    }
     return service.applyManualAction(safeId(sessionId), {
       domain,
       actionId,
-      payload: safeActionPayload(domain, input?.payload),
+      payload,
       ...(input?.activeTab ? { activeTab: safeId(input.activeTab) } : {})
     })
   })
