@@ -965,10 +965,10 @@
           "mapFilter": { "minTier": 14, "minAtlasDrops": 0, "mapPool": "side_area" },
           "mapConstraints": { "minAreaLevel": 81, "rarity": "any", "mapPool": "side_area" },
           "prepItems": [
-            { "id": "bestiary_boss_beast", "labelCn": "81+ 猎魔首领野兽", "labelEn": "ilvl 81+ Bestiary Boss Beast", "mode": "ticket", "marketSpecId": "sub:13.9" }
+            { "id": "bestiary_boss_beast", "labelCn": "81+ 大地巨虎（开法瑞尔门票）", "labelEn": "ilvl 81+ Farric Tiger Alpha (Farrul Portal)", "mode": "ticket", "marketSpecId": "sub:13.9" }
           ],
           "inMapActions": [
-            { "key": "run_menagerie_boss", "textCn": "鲜血祭坛开猎魔首领", "textEn": "Run Menagerie bosses", "noteCn": "鲜血祭坛开 81+ 猎魔首领，打法瑞尔同步计入 #28.8", "noteEn": "Run ilvl 81+ Menagerie boss portals (Farrul also credits #28.8)", "priority": 74 }
+            { "key": "run_menagerie_boss", "textCn": "鲜血祭坛开猎魔首领", "textEn": "Run Menagerie bosses", "noteCn": "鲜血祭坛用 81+ 开门野兽（如大地巨虎）开猎魔首领，打法瑞尔同步计入 #28.8", "noteEn": "Run ilvl 81+ Menagerie boss portals using portal beasts (e.g. Farric Tiger Alpha for Farrul, also credits #28.8)", "priority": 74 }
           ],
           "atlasBinding": { "strategyId": "bestiary", "secondaryModuleIds": [], "extraNodeIds": [], "variants": {} },
           "ratePerMap": 1,
@@ -976,8 +976,8 @@
             { "targetIndex": 36, "targetSubId": "36.9", "relation": "shares_mechanic" },
             { "targetIndex": 28, "targetSubId": "28.8", "relation": "feeds" }
           ],
-          "tipCn": "鲜血祭坛开 3 次 81+ 苍空/深海/暗夜/大地初子（打 1 次法瑞尔顺带完成 #28.8）。",
-          "tipEn": "Run 3 ilvl 81+ Spirit Beast portals at Menagerie (Farrul also completes #28.8)."
+          "tipCn": "鲜血祭坛用 81+ 开门野兽开 3 次首领门（大地巨虎→法瑞尔、苍空凶鸟→萨奇沃、暗夜混毒魔蛛→费努姆斯、深海蜘蛛蟹→克林斯昂；打 1 次法瑞尔顺带完成 #28.8，勿买初子本体野兽）。",
+          "tipEn": "Run 3 ilvl 81+ Spirit Beast portals at Menagerie using portal beasts (Farric Tiger Alpha for Farrul, Saqawine Rhex, Fenumal Hybrid Arachnid, Craicic Spider Crab; Farrul also completes #28.8 — do not buy the Spirit Beast itself)."
         },
         {
           "subId": "13.10",
@@ -1643,7 +1643,15 @@
         { "subId": "28.5", "mechanicId": null, "difficulty": 4, "ratePerMap": 1 },
         { "subId": "28.6", "mechanicId": "expedition", "difficulty": 3, "ratePerMap": 1 },
         { "subId": "28.7", "mechanicId": null, "difficulty": 3, "ratePerMap": 1 },
-        { "subId": "28.8", "mechanicId": "bestiary", "difficulty": 2, "ratePerMap": 1, "synergyLinks": [{ "targetIndex": 13, "targetSubId": "13.9", "relation": "feeds" }] },
+        {
+          "subId": "28.8",
+          "mechanicId": "bestiary",
+          "difficulty": 2,
+          "ratePerMap": 1,
+          "synergyLinks": [{ "targetIndex": 13, "targetSubId": "13.9", "relation": "feeds" }],
+          "tipCn": "买 81+「大地巨虎」在鲜血祭坛开法瑞尔巢穴（同步计入 #13.9；勿买「大地初子 法瑞尔」本体野兽）",
+          "tipEn": "Buy ilvl 81+ Farric Tiger Alpha to open Farrul's Den at Menagerie (also credits #13.9; do not buy Farrul, First of the Plains)"
+        },
         { "subId": "28.9", "mechanicId": "delirium", "difficulty": 4, "ratePerMap": 1 },
         { "subId": "28.10", "mechanicId": "breach", "difficulty": 3, "ratePerMap": 1 },
         {

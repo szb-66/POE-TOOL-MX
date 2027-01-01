@@ -1268,6 +1268,68 @@ test('双服官方交易目录静态交叉校验：全部策略与单品 100% �
   assert.equal(boss281?.tradeable, false, '#28.1 试炼使者不再误绑贪婪战书')
   assert.equal(boss281?.tickets.length, 0)
 
+  // #28.8 法瑞尔与 #13.9 猎魔首领：开门门票必须为「大地巨虎 / Farric Tiger Alpha」，严禁误配首领本体野兽
+  const SPIRIT_BEAST_BOSS_BODIES = new Set([
+    '大地初子 法瑞尔',
+    'Farrul, First of the Plains',
+    '苍空初子 萨奇沃',
+    'Saqawal, First of the Sky',
+    '暗夜初子 费努姆斯',
+    'Fenumus, First of the Night',
+    '深海初子 克林斯昂',
+    'Craiceann, First of the Deep'
+  ])
+  const boss288 = CH28_LEAGUE_BOSSES.find((b) => b.subId === '28.8')
+  assert.equal(boss288?.tradeable, true)
+  assert.equal(boss288?.tickets.length, 1)
+  assert.equal(boss288?.tickets[0]?.itemKey, 'beast:farric-tiger-alpha')
+  assert.equal(boss288?.tickets[0]?.nameCn, '大地巨虎')
+  assert.equal(boss288?.tickets[0]?.nameEn, 'Farric Tiger Alpha')
+  assert.equal(boss288?.tickets[0]?.category, 'monster.beast')
+  assert.equal(boss288?.tickets[0]?.ilvlMin, 81)
+
+  const spec139 = findChallengeItemSpec('sub:13.9')
+  assert.equal(spec139?.nameCn, '大地巨虎')
+  assert.equal(spec139?.nameEn, 'Farric Tiger Alpha')
+  assert.equal(spec139?.typeCn, '大地巨虎')
+  assert.equal(spec139?.typeEn, 'Farric Tiger Alpha')
+  assert.equal(spec139?.category, 'monster.beast')
+  assert.equal(spec139?.ilvlMin, 81)
+
+  for (const [serverId, expectedStatus, expectedType] of [
+    ['cn', 'securable', '大地巨虎'],
+    ['international', 'available', 'Farric Tiger Alpha']
+  ]) {
+    const p139 = buildTradeQueryPayload({ serverId, spec: spec139 })
+    assert.equal(p139.query.status.option, expectedStatus)
+    assert.equal(p139.query.name, undefined, '已捕获野兽查价绝不可发送 query.name')
+    assert.equal(p139.query.type, expectedType)
+    assert.equal(p139.query.filters.type_filters.filters.category.option, 'monster.beast')
+    assert.equal(p139.query.filters.misc_filters.filters.ilvl.min, 81)
+
+    const p288 = buildTradeQueryPayload({
+      serverId,
+      spec: {
+        typeCn: boss288.tickets[0].nameCn,
+        typeEn: boss288.tickets[0].nameEn,
+        category: boss288.tickets[0].category,
+        ilvlMin: boss288.tickets[0].ilvlMin
+      }
+    })
+    assert.deepEqual(p288, p139, `#28.8 与 #13.9 在 ${serverId} 应生成完全一致的 81+ 大地巨虎市集直购载荷`)
+  }
+
+  for (const boss of CH28_LEAGUE_BOSSES) {
+    for (const ticket of boss.tickets || []) {
+      assert.equal(SPIRIT_BEAST_BOSS_BODIES.has(ticket.nameCn), false, `${boss.subId} 不可将魔物园首领本体 ${ticket.nameCn} 误作门票`)
+      assert.equal(SPIRIT_BEAST_BOSS_BODIES.has(ticket.nameEn), false, `${boss.subId} 不可将魔物园首领本体 ${ticket.nameEn} 误作门票`)
+    }
+  }
+  for (const spec of Object.values(CHALLENGE_ITEM_SPECS)) {
+    assert.equal(SPIRIT_BEAST_BOSS_BODIES.has(spec.typeCn), false, `${spec.id} 不可将魔物园首领本体 ${spec.typeCn} 误作门票`)
+    assert.equal(SPIRIT_BEAST_BOSS_BODIES.has(spec.typeEn), false, `${spec.id} 不可将魔物园首领本体 ${spec.typeEn} 误作门票`)
+  }
+
   const boss2811 = CH28_LEAGUE_BOSSES.find((b) => b.subId === '28.11')
   assert.equal(boss2811?.tradeable, true, '#28.11 萨瑞斯应启用可交易门票漆黑巴雅')
   assert.equal(boss2811?.tickets[0]?.nameCn, '漆黑巴雅')
@@ -1847,4 +1909,110 @@ test('#19.2/#25.5 腐化命运卡 P1 回归：首项/中途 429 与取消不误�
     ['The Explorer', 'The Warden', 'The Gentleman']
   )
   assert.ok(!intlL1.items.some((c) => c.nameEn === 'The Fiend'))
+})
+
+test('#28.8 法瑞尔与 #13.9 猎魔首领双服端到端查询：L0/L1/L2 均命中大地巨虎 / Farric Tiger Alpha（81+）', async () => {
+  const makeBeastCatalog = (exactByName) => ({
+    provider: 'test',
+    chaosPerDivine: 150,
+    indexes: {
+      exactByName,
+      uniques: {},
+      uniqueMaps: {},
+      maps: {},
+      gems: {}
+    }
+  })
+  const cnBeastCatalog = makeBeastCatalog({
+    '大地巨虎': { chaosValue: 18 },
+    '大地初子 法瑞尔': { chaosValue: 99 }
+  })
+  const intlBeastCatalog = makeBeastCatalog({
+    'farric tiger alpha': { chaosValue: 22 },
+    'farrul, first of the plains': { chaosValue: 99 }
+  })
+  const other28SubIds = CH28_LEAGUE_BOSSES.filter((b) => b.subId !== '28.8').map((b) => b.subId)
+
+  for (const cfg of [
+    {
+      server: { id: 'cn', label: '国服', origin: 'https://poe.game.qq.com' },
+      league: 'S31赛季',
+      catalog: cnBeastCatalog,
+      expectedStatus: 'securable',
+      expectedType: '大地巨虎',
+      expectedL1Chaos: 18
+    },
+    {
+      server: { id: 'international', label: '国际服', origin: 'https://www.pathofexile.com' },
+      league: 'Covens',
+      catalog: intlBeastCatalog,
+      expectedStatus: 'available',
+      expectedType: 'Farric Tiger Alpha',
+      expectedL1Chaos: 22
+    }
+  ]) {
+    const sentPayloads = []
+    const tradeClient = createMockTradeClient({
+      search({ query, seq }) {
+        sentPayloads.push(query)
+        return { id: `qfarrul_${cfg.server.id}_${seq}`, total: 5, result: ['b1', 'b2', 'b3', 'b4', 'b5'] }
+      },
+      fetch() {
+        return {
+          result: [1, 2, 3, 4, 5].map((n) => makeListingEntry(`b${n}`, 15 + n, 'chaos', {
+            itemName: cfg.expectedType,
+            hideoutToken: `ht_beast_${n}`
+          }))
+        }
+      }
+    })
+    const svc = new ChallengeMarketQueryService({
+      server: cfg.server,
+      tradeClient,
+      auth: { getStatus: () => ({ authenticated: true, league: cfg.league, accountName: '' }) },
+      cnPriceDbProvider: cfg.server.id === 'cn' ? { getCachedCatalogSync: () => cfg.catalog } : null,
+      poeNinjaPriceProvider: cfg.server.id === 'international' ? { getCachedCatalogSync: () => cfg.catalog } : null,
+      waitImpl: async () => {}
+    })
+
+    // 1. #28.8 ch28_league_boss L1 + L2
+    const l1Boss = await svc.getL1Overview({ strategyId: 'ch28_league_boss', completedSubItemIds: other28SubIds })
+    assert.equal(l1Boss.ok, true)
+    assert.equal(l1Boss.items.length, 1)
+    assert.equal(l1Boss.items[0].subId, '28.8')
+    assert.equal(l1Boss.items[0].l1TotalChaos, cfg.expectedL1Chaos)
+    assert.equal(l1Boss.items[0].tickets[0].nameCn, '大地巨虎')
+    assert.equal(l1Boss.items[0].tickets[0].nameEn, 'Farric Tiger Alpha')
+    const decoded288Url = decodeURIComponent(l1Boss.items[0].tickets[0].tradeUrl)
+    assert.ok(decoded288Url.includes(cfg.expectedType), `${cfg.server.id} #28.8 直达链接应包含 ${cfg.expectedType}`)
+    assert.ok(!decoded288Url.includes('大地初子') && !decoded288Url.includes('First of the Plains'))
+
+    const l2Boss = await svc.runMarketQuery({
+      strategyId: 'ch28_league_boss',
+      completedSubItemIds: other28SubIds,
+      topK: 1,
+      forceRefresh: true
+    })
+    assert.equal(l2Boss.ok, true)
+    assert.equal(l2Boss.items[0].tickets[0].itemKey, 'beast:farric-tiger-alpha')
+
+    // 2. #13.9 sub:13.9 L1 + L2
+    const l1Sub = await svc.getL1Overview({ specId: 'sub:13.9' })
+    assert.equal(l1Sub.ok, true)
+    assert.equal(l1Sub.item.l1UnitChaos, cfg.expectedL1Chaos)
+    const decoded139Url = decodeURIComponent(l1Sub.item.tradeUrl)
+    assert.ok(decoded139Url.includes(cfg.expectedType), `${cfg.server.id} #13.9 直达链接应包含 ${cfg.expectedType}`)
+    assert.ok(!decoded139Url.includes('大地初子') && !decoded139Url.includes('First of the Plains'))
+
+    const l2Sub = await svc.runMarketQuery({ specId: 'sub:13.9', forceRefresh: true })
+    assert.equal(l2Sub.ok, true)
+    assert.equal(sentPayloads.length, 2)
+    for (const payload of sentPayloads) {
+      assert.equal(payload.query.status.option, cfg.expectedStatus)
+      assert.equal(payload.query.name, undefined)
+      assert.equal(payload.query.type, cfg.expectedType)
+      assert.equal(payload.query.filters.type_filters.filters.category.option, 'monster.beast')
+      assert.equal(payload.query.filters.misc_filters.filters.ilvl.min, 81)
+    }
+  }
 })
