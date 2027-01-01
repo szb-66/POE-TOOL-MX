@@ -3175,21 +3175,11 @@ export class PriceCheckService {
       if (!this.callRule('isMercenaryWarrantText', input)) {
         let resolved
         try {
-          resolved = this.localizationResolver.resolve(input, { normalizeStatSigns: true, catalog: this.catalog, allowUnresolvedModifiers: true,
-            resolveStatAmbiguity: (candidates, { type }) => {
-              const matched = []
-              for (const candidate of candidates) {
-                const text = stripDetailedNumericAnnotation(candidate)
-                const resolved = this.callRule('resolveCatalogStat', this.catalog, text, type)
-                if (resolved.candidates.length > 0) matched.push({ candidate, ids: resolved.candidates.map(item => item.id) })
-              }
-              if (matched.length === 1) return matched[0].candidate
-              if (matched.length > 1) {
-                const uniqueIds = new Set(matched.flatMap(item => item.ids))
-                if (uniqueIds.size === 1) return matched[0].candidate
-              }
-              return null
-            }
+          resolved = this.localizationResolver.resolve(input, {
+            normalizeStatSigns: true,
+            catalog: this.catalog,
+            allowUnresolvedModifiers: true,
+            resolveStatAmbiguity: (candidates, ctx) => this._resolveStatAmbiguity(candidates, ctx)
           })
         } catch (error) {
           if (
@@ -3265,10 +3255,16 @@ export class PriceCheckService {
         }
       }
       this.callRule('applyOriginalModifierText', model, lineMappings)
-      if (ambiguousLines.length) this.attachAmbiguousCandidates(model, ambiguousLines)
+      const matchedAmbiguousKeys = ambiguousLines.length
+        ? this.attachAmbiguousCandidates(model, ambiguousLines)
+        : new Set()
       if (this.client.server?.id === 'international' && typeof this.errorDiagnostics?.recordUnmatchedCnLines === 'function') {
         // 只采集剪贴板解析时的未知行，手动调整筛选不重复上报。英文仅保留脱敏模板。
-        const lines = new Set(this.lastUnresolvedLines)
+        // 繁简译文对应多条官方词缀且已挂载官方候选的行属于合法歧义（非规则漏配），不误报 unmatched_cn_line。
+        const normalizeAmbiguousKey = value => stripDetailedNumericAnnotation(value).replace(/\s+/g, '')
+        const lines = new Set(
+          (this.lastUnresolvedLines || []).filter(line => !matchedAmbiguousKeys.has(normalizeAmbiguousKey(line)))
+        )
         const englishUnknowns = localized ? [] : (model.unknownStats || [])
         for (const { text, type, candidates } of englishUnknowns) {
           if (type === 'unresolved' || candidates?.length || !/[a-z]/i.test(text) || /[\u3400-\u9fff]/u.test(text)) continue
@@ -3363,17 +3359,40 @@ export class PriceCheckService {
     return null
   }
 
+  _resolveStatAmbiguity(candidates, { type } = {}) {
+    const matched = []
+    for (const candidate of candidates || []) {
+      const text = stripDetailedNumericAnnotation(candidate)
+      const resolved = this.callRule('resolveCatalogStat', this.catalog, text, type)
+      if (resolved.candidates.length > 0) matched.push({ candidate, ids: resolved.candidates.map(item => item.id) })
+    }
+    if (matched.length === 1) return matched[0].candidate
+    if (matched.length > 1) {
+      const uniqueIds = new Set(matched.flatMap(item => item.ids))
+      if (uniqueIds.size === 1) return matched[0].candidate
+    }
+    return null
+  }
+
   // 繁体/简体译文一句对应多条英文时，把各英文候选映射到官方过滤项，交给界面“使用 …”按钮由用户选择。
   attachAmbiguousCandidates(model, ambiguousLines) {
     const normalize = value => stripDetailedNumericAnnotation(value).replace(/\s+/g, '')
+    const matchedKeys = new Set()
     for (const unknown of model.unknownStats || []) {
-      if (unknown.candidates?.length) continue
-      const line = ambiguousLines.find(item => normalize(item.text) === normalize(unknown.text))
+      const unknownKey = normalize(unknown.text)
+      if (unknown.candidates?.length) {
+        if (ambiguousLines.some(item => normalize(item.text) === unknownKey)) {
+          matchedKeys.add(unknownKey)
+        }
+        continue
+      }
+      const line = ambiguousLines.find(item => normalize(item.text) === unknownKey)
       if (!line) continue
       const seen = new Set()
       const candidates = []
       for (const english of line.candidates) {
-        const match = this.callRule('resolveCatalogStat', this.catalog, english, unknown.type).match
+        const cleanEnglish = stripDetailedNumericAnnotation(english)
+        const match = this.callRule('resolveCatalogStat', this.catalog, cleanEnglish, unknown.type).match
         if (!match?.id || seen.has(match.id)) continue
         seen.add(match.id)
         candidates.push({
@@ -3386,8 +3405,10 @@ export class PriceCheckService {
       if (candidates.length) {
         unknown.candidates = candidates
         unknown.reason = '该译文对应多条官方词缀，请选择正确词缀'
+        matchedKeys.add(unknownKey)
       }
     }
+    return matchedKeys
   }
 
   syncLocalizationRevision({ resetActiveSession = true } = {}) {
@@ -4623,6 +4644,8 @@ export class PriceCheckService {
 
     let input = inputRaw
     let lineMappings = []
+    let resolvedUnresolvedLines = []
+    let resolvedAmbiguousLines = []
     if (this.client?.server?.id === 'international') {
       const revision = String(this.localizationRevisionProvider?.() || '')
       if (revision !== this.localizationRevision) {
@@ -4646,7 +4669,8 @@ export class PriceCheckService {
             resolved = this.localizationResolver.resolve(input, {
               normalizeStatSigns: true,
               catalog: this.catalog,
-              allowUnresolvedModifiers: true
+              allowUnresolvedModifiers: true,
+              resolveStatAmbiguity: (candidates, ctx) => this._resolveStatAmbiguity(candidates, ctx)
             })
           } catch (error) {
             if (
@@ -4681,16 +4705,8 @@ export class PriceCheckService {
             input = resolved.text
             lineMappings = resolved.lineMappings || []
           }
-          if (Array.isArray(resolved?.unresolvedModifierLines) && resolved.unresolvedModifierLines.length) {
-            try {
-              void this.errorDiagnostics?.recordUnmatchedCnLines?.({
-                lines: resolved.unresolvedModifierLines,
-                featureKey: 'price_check',
-                itemCategory: extractQuickItemPreview(input)?.itemClass || '',
-                errorCode: 'LOCALIZATION_STATS_PARTIAL'
-              })
-            } catch { /* ignore telemetry failure */ }
-          }
+          resolvedUnresolvedLines = Array.isArray(resolved?.unresolvedModifierLines) ? resolved.unresolvedModifierLines : []
+          resolvedAmbiguousLines = Array.isArray(resolved?.ambiguousLines) ? resolved.ambiguousLines : []
         }
       }
     }
@@ -4713,6 +4729,23 @@ export class PriceCheckService {
     )
     if (lineMappings.length) {
       this.callRule('applyOriginalModifierText', model, lineMappings)
+    }
+    const matchedAmbiguousKeys = resolvedAmbiguousLines.length
+      ? this.attachAmbiguousCandidates(model, resolvedAmbiguousLines)
+      : new Set()
+    if (resolvedUnresolvedLines.length && typeof this.errorDiagnostics?.recordUnmatchedCnLines === 'function') {
+      const normalizeAmbiguousKey = value => stripDetailedNumericAnnotation(value).replace(/\s+/g, '')
+      const filteredLines = resolvedUnresolvedLines.filter(line => !matchedAmbiguousKeys.has(normalizeAmbiguousKey(line)))
+      if (filteredLines.length) {
+        try {
+          void this.errorDiagnostics.recordUnmatchedCnLines({
+            lines: filteredLines,
+            featureKey: 'price_check',
+            itemCategory: item.category || extractQuickItemPreview(inputRaw)?.itemClass || '',
+            errorCode: 'LOCALIZATION_STATS_PARTIAL'
+          })
+        } catch { /* ignore telemetry failure */ }
+      }
     }
     if (!model.identity?.category && item.category) {
       const resolvedCat = resolvePriceCheckCategory(item.category)

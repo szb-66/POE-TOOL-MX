@@ -12,7 +12,7 @@ export function registerLocalizationHandlers(service, getMainWindow, runtime = n
   const fsApi = deps?.fs || (typeof fs !== 'undefined' ? fs : null)
   const pathApi = deps?.path || (typeof path !== 'undefined' ? path : null)
   const operations = {
-    status: () => service.getStatus(),
+    status: () => (typeof service.getStatusAsync === 'function' ? service.getStatusAsync() : service.getStatus()),
     'select-client': value => service.selectClient(value),
     scan: value => service.scan(value),
     check: () => service.check(),
@@ -52,7 +52,9 @@ export function registerLocalizationHandlers(service, getMainWindow, runtime = n
     catalog: async input => {
       if (!Array.isArray(input?.texts) || input.texts.length > 2000 || input.texts.some(text => typeof text !== 'string' || text.length > 8192)) throw new Error('词库查询格式无效')
       if (input.match != null && !['exact', 'contains'].includes(input.match)) throw new Error('词库匹配方式无效')
-      const initialStatus = service.getStatus()
+      const initialStatus = typeof service.getStatusAsync === 'function'
+        ? await service.getStatusAsync()
+        : service.getStatus()
       const effectiveLanguage = resolveEffectiveGameLanguage({
         serverId: 'international',
         localizationStatus: initialStatus
@@ -90,7 +92,9 @@ export function registerLocalizationHandlers(service, getMainWindow, runtime = n
       }
       const finalCurrent = await ensureRuntimeReady()
       const revision = finalCurrent?.revision || ''
-      const status = service.getStatus()
+      const status = typeof service.getStatusAsync === 'function'
+        ? await service.getStatusAsync()
+        : service.getStatus()
       const effectiveMappingState = revision
         ? (status.mappingState === 'active' ? 'active' : 'readonly')
         : (status.mappingState === 'unavailable' ? 'none' : (status.mappingState || 'none'))
@@ -142,13 +146,17 @@ export function registerLocalizationHandlers(service, getMainWindow, runtime = n
         if (error?.code === 'LOCALIZATION_UNAVAILABLE') {
           try { onboardingTelemetry?.recordError?.('LOCALIZATION_UNAVAILABLE') } catch { /* ignore telemetry failure */ }
         }
+        const safeErrorType = typeof error?.errorType === 'string' && /^[A-Za-z0-9._:-]{1,64}$/.test(error.errorType.trim())
+          ? error.errorType.trim()
+          : null
         return {
           success: false,
           error: {
             code: error.code || 'LOCALIZATION_FAILED',
             message: error.message,
             ...(error?.reasonCode ? { reasonCode: error.reasonCode } : {}),
-            ...(error?.phase ? { phase: error.phase } : {})
+            ...(error?.phase ? { phase: error.phase } : {}),
+            ...(safeErrorType ? { errorType: safeErrorType } : {})
           }
         }
       }

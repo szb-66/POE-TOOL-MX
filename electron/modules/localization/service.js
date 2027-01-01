@@ -17,7 +17,11 @@ import {
 import { STEAM_POE_APP_ID } from './steam.js'
 import { isExcludedPoe2ProcessName } from '../../../shared/gameWindowTitles.js'
 import { isExcludedPoe2Path } from '../../../shared/gameServerMismatch.js'
-import { createInstalledLocalizationVerifier, resolveInstalledLocalizationRoot } from './installedState.js'
+import {
+  createInstalledLocalizationVerifier,
+  resolveInstalledLocalizationRoot,
+  resolveInstalledLocalizationRootAsync
+} from './installedState.js'
 import { readConfigLanguage } from './configLanguage.js'
 import {
   CLIENT_DICTIONARY_ALIGNER_VERSION,
@@ -414,6 +418,45 @@ export class LocalizationService extends EventEmitter {
       return Boolean(verified?.ready && verified.mode === 'simplified')
     } catch { return false }
   }
+  async resolveVerificationCandidateAsync(directory = this.state.gameDirectory) {
+    if (directory) {
+      try {
+        const installationRoot = await resolveInstalledLocalizationRootAsync(this.storageRoot, directory)
+        const activeFile = path.join(installationRoot, 'transaction-active.json')
+        if (fs.existsSync(activeFile)) {
+          const active = JSON.parse(await fs.promises.readFile(activeFile, 'utf8'))
+          const releaseId = typeof active?.releaseId === 'string' ? active.releaseId : ''
+          if (releaseId) {
+            if (this.active?.manifest?.releaseId === releaseId) return this.active
+            if (this.activeCandidate?.manifest?.releaseId === releaseId) return this.activeCandidate
+            if (this.ready?.manifest?.releaseId === releaseId) return this.ready
+            if (this.revisionCandidates.has(releaseId)) return this.revisionCandidates.get(releaseId)
+            const loaded = typeof this.downloader.loadRevisionAsync === 'function'
+              ? await this.downloader.loadRevisionAsync(releaseId)
+              : (this.downloader.loadRevision?.(releaseId) || null)
+            if (loaded) {
+              this.revisionCandidates.set(releaseId, loaded)
+              return loaded
+            }
+            return null
+          }
+        }
+      } catch {
+        return this.activeCandidate || null
+      }
+    }
+    return this.activeCandidate || null
+  }
+  async standaloneVerificationCandidateAsync() {
+    const candidate = (await this.resolveVerificationCandidateAsync())
+      || this.activeCandidate
+      || this.ready
+    if (candidate) return candidate
+    if (typeof this.downloader?.loadCachedHistoryAsync === 'function') {
+      return (await this.downloader.loadCachedHistoryAsync()) || null
+    }
+    return this.downloader?.loadCachedHistory?.() || null
+  }
   standaloneVerificationCandidate() {
     return this.resolveVerificationCandidate()
       || this.activeCandidate
@@ -427,19 +470,20 @@ export class LocalizationService extends EventEmitter {
     if (typeof this.helper?.run !== 'function' || !this.helper.available?.()) return
     const directory = this.state.gameDirectory
     if (!directory) return
-    const candidate = this.standaloneVerificationCandidate()
-    const attemptKey = `${directoryCacheKey(directory)}|${verification.currentIndexHash || ''}|${candidate?.manifest?.releaseId || ''}`
+    const attemptKey = `${directoryCacheKey(directory)}|${verification.currentIndexHash || ''}|${this.activeCandidate?.manifest?.releaseId || this.ready?.manifest?.releaseId || ''}`
     if (this.reconcileAttempted.has(attemptKey)) return
     this.reconcileAttempted.add(attemptKey)
     const run = (async () => {
       try {
+        const candidate = await this.standaloneVerificationCandidateAsync()
+        if (this.state.closing || this.state.busy) return
         const result = await this.helper.run('reconcile-standalone', this.helperInput({ gameDirectory: directory }, candidate), () => {})
         if (this.state.closing || this.state.busy) return
         if (result?.adopted === true && result?.scan?.applied === true &&
           directoryCacheKey(this.state.gameDirectory) === directoryCacheKey(directory)) {
           this.rememberScan(directory, result.scan)
-          this.reconcileApplied(result.scan)
-          this.publish({ scan: result.scan })
+          await this.reconcileAppliedAsync(result.scan)
+          await this.publishAsync({ scan: result.scan })
         }
       } catch { /* 安全校验未通过或辅助进程暂不可用时绝不盲目接管，保持未就绪状态 */ }
     })()
@@ -448,23 +492,7 @@ export class LocalizationService extends EventEmitter {
       if (this.reconcilePending === run) this.reconcilePending = null
     })
   }
-  refreshActiveValidation() {
-    if (this.serverId !== 'international') { this.active = null; return }
-    const currentKind = normalizeClientKind(this.state.clientKind)
-    const otherKind = otherClientKind(currentKind)
-    const hasOtherConfigured = Boolean(otherKind && this.gameDirectories[otherKind])
-    if (!this.state.gameDirectory && hasOtherConfigured) {
-      this.active = null
-      Object.assign(this.state, { mode: null, mappingState: 'none', mappingWarning: '' })
-      return
-    }
-    const candidate = this.resolveVerificationCandidate()
-    const verification = this.verifyInstalled({
-      storageRoot: this.storageRoot,
-      gameDirectory: this.state.gameDirectory,
-      releaseId: candidate?.manifest.releaseId,
-      allowTraditional: true
-    })
+  _applyActiveValidationResult(candidate, verification) {
     const externalReverted = Boolean(verification.externalRevertDetected)
     if (!verification.ready && (this.state.scan?.applied || externalReverted)) {
       const nextScan = {
@@ -504,6 +532,49 @@ export class LocalizationService extends EventEmitter {
       this.scheduleStandaloneReconcile(verification)
     }
   }
+  refreshActiveValidation() {
+    if (this.serverId !== 'international') { this.active = null; return }
+    const currentKind = normalizeClientKind(this.state.clientKind)
+    const otherKind = otherClientKind(currentKind)
+    const hasOtherConfigured = Boolean(otherKind && this.gameDirectories[otherKind])
+    if (!this.state.gameDirectory && hasOtherConfigured) {
+      this.active = null
+      Object.assign(this.state, { mode: null, mappingState: 'none', mappingWarning: '' })
+      return
+    }
+    const candidate = this.resolveVerificationCandidate()
+    const verification = this.verifyInstalled({
+      storageRoot: this.storageRoot,
+      gameDirectory: this.state.gameDirectory,
+      releaseId: candidate?.manifest.releaseId,
+      allowTraditional: true
+    })
+    this._applyActiveValidationResult(candidate, verification)
+  }
+  async refreshActiveValidationAsync() {
+    if (this.serverId !== 'international') { this.active = null; return }
+    const currentKind = normalizeClientKind(this.state.clientKind)
+    const otherKind = otherClientKind(currentKind)
+    const hasOtherConfigured = Boolean(otherKind && this.gameDirectories[otherKind])
+    if (!this.state.gameDirectory && hasOtherConfigured) {
+      this.active = null
+      Object.assign(this.state, { mode: null, mappingState: 'none', mappingWarning: '' })
+      return
+    }
+    const targetDir = this.state.gameDirectory
+    const candidate = await this.resolveVerificationCandidateAsync(targetDir)
+    const verifyParams = {
+      storageRoot: this.storageRoot,
+      gameDirectory: targetDir,
+      releaseId: candidate?.manifest.releaseId,
+      allowTraditional: true
+    }
+    const verification = typeof this.verifyInstalled?.verifyAsync === 'function'
+      ? await this.verifyInstalled.verifyAsync(verifyParams)
+      : this.verifyInstalled(verifyParams)
+    if (this.state.gameDirectory !== targetDir) return
+    this._applyActiveValidationResult(candidate, verification)
+  }
   getActiveEntries() { this.refreshActiveValidation(); return this.active?.entries || [] }
   getActiveRevision() { this.refreshActiveValidation(); return this.active?.manifest.releaseId || '' }
   /**
@@ -521,6 +592,18 @@ export class LocalizationService extends EventEmitter {
     }
     return this.priceCheckHistoryBundle?.entries?.length ? this.priceCheckHistoryBundle : null
   }
+  async readOnlyDictionaryBundleAsync() {
+    if (this.serverId !== 'international') return null
+    if (this.active?.entries?.length) return this.active
+    if (this.activeCandidate?.entries?.length) return this.activeCandidate
+    if (this.ready?.entries?.length) return this.ready
+    if (this.priceCheckHistoryBundle === undefined) {
+      this.priceCheckHistoryBundle = typeof this.downloader?.loadCachedHistoryAsync === 'function'
+        ? ((await this.downloader.loadCachedHistoryAsync()) || null)
+        : (this.downloader?.loadCachedHistory?.() || null)
+    }
+    return this.priceCheckHistoryBundle?.entries?.length ? this.priceCheckHistoryBundle : null
+  }
   tryHydrateCachedClientOverlaySync(directory = this.state?.gameDirectory) {
     if (this.serverId !== 'international') return false
     const targetDir = normalizeDirectory(directory)
@@ -533,6 +616,24 @@ export class LocalizationService extends EventEmitter {
         gameDirectory: targetDir,
         readyReleaseId
       })
+      if (!cached?.ok) return false
+      this._applyClientOverlayResult(cached)
+      return true
+    } catch {
+      return false
+    }
+  }
+  async tryHydrateCachedClientOverlayAsync(directory = this.state?.gameDirectory) {
+    if (this.serverId !== 'international') return false
+    const targetDir = normalizeDirectory(directory)
+    if (!targetDir) return false
+    if (this.active && this.state?.mappingState === 'active' && this.state?.mode === 'simplified') return false
+    const readyBundle = await this.readOnlyDictionaryBundleAsync()
+    const readyReleaseId = String(readyBundle?.manifest?.releaseId || '')
+    try {
+      const cached = typeof this.clientOverlayController?.tryLoadCachedAsync === 'function'
+        ? await this.clientOverlayController.tryLoadCachedAsync({ gameDirectory: targetDir, readyReleaseId })
+        : this.clientOverlayController?.tryLoadCachedSync?.({ gameDirectory: targetDir, readyReleaseId })
       if (!cached?.ok) return false
       this._applyClientOverlayResult(cached)
       return true
@@ -1088,23 +1189,48 @@ export class LocalizationService extends EventEmitter {
     }
     return { active: false, clientKind: null }
   }
-  getStatus() {
-    this.refreshActiveValidation()
+  async getOtherActiveClientInfoAsync() {
+    const currentKind = normalizeClientKind(this.state.clientKind)
+    const otherKind = otherClientKind(currentKind)
+    const otherDir = otherKind ? this.gameDirectories[otherKind] : ''
+    if (otherDir) {
+      const otherCandidate = await this.resolveVerificationCandidateAsync(otherDir)
+      try {
+        const verifyParams = {
+          storageRoot: this.storageRoot,
+          gameDirectory: otherDir,
+          releaseId: otherCandidate?.manifest?.releaseId,
+          allowTraditional: true
+        }
+        const verified = typeof this.verifyInstalled?.verifyAsync === 'function'
+          ? await this.verifyInstalled.verifyAsync(verifyParams)
+          : this.verifyInstalled(verifyParams)
+        if (verified?.ready) {
+          return { active: true, clientKind: otherKind }
+        }
+      } catch { /* ignore sibling verify failure */ }
+    }
+    if (this.state.scan?.otherClientActive === true) {
+      return { active: true, clientKind: otherKind }
+    }
+    return { active: false, clientKind: null }
+  }
+  _buildStatusPayload(otherActive) {
     const liveConfigLanguage = readConfigLanguage(this.configPath)
     const configLanguage = liveConfigLanguage ?? (typeof this.state.scan?.configLanguage === 'string' ? this.state.scan.configLanguage : null)
     const thirdPartyPatchSignals = Array.isArray(this.state.scan?.thirdPartyPatchSignals)
       ? this.state.scan.thirdPartyPatchSignals.filter(item => typeof item === 'string' && item.trim())
       : []
-    const otherActive = this.getOtherActiveClientInfo()
+    const readOnlyBundle = this.readOnlyDictionaryBundle()
     return structuredClone({
       ...this.state,
       gameDirectories: { ...this.gameDirectories },
       serverId: this.serverId,
       helperAvailable: this.helper.available(),
-      resourceVersion: this.getActiveRevision(),
+      resourceVersion: this.active?.manifest.releaseId || '',
       readyVersion: this.ready?.manifest.releaseId || '',
       readOnlyRevision: this.getReadOnlyRevision(),
-      readOnlyEntryCount: this.readOnlyDictionaryBundle()?.entries?.length || 0,
+      readOnlyEntryCount: readOnlyBundle?.entries?.length || 0,
       sourceGameVersion: this.active?.manifest.gameVersion || this.ready?.manifest.gameVersion || '',
       entryCount: this.active?.entries.length || 0,
       configLanguage,
@@ -1114,9 +1240,27 @@ export class LocalizationService extends EventEmitter {
       otherActiveClientKind: otherActive.clientKind
     })
   }
-  publish(patch = {}) { Object.assign(this.state, patch); const state = this.getStatus(); this.emit('state', state); return state }
+  getStatus({ skipValidation = false } = {}) {
+    if (!skipValidation) {
+      this.refreshActiveValidation()
+    }
+    const otherActive = skipValidation
+      ? { active: this.state.scan?.otherClientActive === true, clientKind: this.state.scan?.otherClientActive === true ? otherClientKind(normalizeClientKind(this.state.clientKind)) : null }
+      : this.getOtherActiveClientInfo()
+    return this._buildStatusPayload(otherActive)
+  }
+  async getStatusAsync() {
+    await this.refreshActiveValidationAsync()
+    const [otherActive] = await Promise.all([
+      this.getOtherActiveClientInfoAsync(),
+      this.readOnlyDictionaryBundleAsync()
+    ])
+    return this._buildStatusPayload(otherActive)
+  }
+  publish(patch = {}, options = {}) { Object.assign(this.state, patch); const state = this.getStatus(options); this.emit('state', state); return state }
+  async publishAsync(patch = {}) { Object.assign(this.state, patch); const state = await this.getStatusAsync(); this.emit('state', state); return state }
   requireInternational() { if (this.serverId !== 'international') throw new Error('游戏汉化仅适用于国际服客户端') }
-  recordOperationSuccess(completedPhase) {
+  recordOperationSuccess(completedPhase, { skipValidation = false } = {}) {
     const safePhase = safeDiagnosticToken(completedPhase)
     this.publish({
       lastPhase: safePhase,
@@ -1124,7 +1268,7 @@ export class LocalizationService extends EventEmitter {
       lastErrorReasonCode: null,
       lastErrorType: null,
       lastErrorAt: null
-    })
+    }, { skipValidation })
     if (this.diagnosticEvents?.record) {
       void Promise.resolve(this.diagnosticEvents.record({
         area: 'localization',
@@ -1140,7 +1284,7 @@ export class LocalizationService extends EventEmitter {
       void Promise.resolve(this.onVersionEvent(payload)).catch(() => { /* 版本上报异常不影响汉化主流程 */ })
     } catch { /* 版本上报异常不影响汉化主流程 */ }
   }
-  recordOperationFailure(fallbackPhase, error) {
+  recordOperationFailure(fallbackPhase, error, { skipValidation = false } = {}) {
     const failedPhase = safeDiagnosticToken(error?.phase) || safeDiagnosticToken(this.state.phase) || safeDiagnosticToken(fallbackPhase) || 'unknown'
     const errorCode = safeDiagnosticToken(error?.code) || 'LOCALIZATION_FAILED'
     const reasonCode = safeDiagnosticToken(error?.reasonCode) || inferLocalizationReasonCode(errorCode)
@@ -1153,7 +1297,7 @@ export class LocalizationService extends EventEmitter {
       lastErrorReasonCode: reasonCode,
       lastErrorType: errorType,
       lastErrorAt: timestamp
-    })
+    }, { skipValidation })
     const summary = `[${failedPhase}] code=${errorCode} reasonCode=${reasonCode} errorType=${errorType}${error?.stderrSummary ? ` stderr=${error.stderrSummary}` : ''}`
     try {
       this.logger?.error?.('localization', summary, error)
@@ -1190,12 +1334,17 @@ export class LocalizationService extends EventEmitter {
         if (this.reconcilePending) {
           await this.reconcilePending.catch(() => { /* 等待只读核验结束再执行写事务 */ })
         }
-        this.publish({ phase, progress: null, error: '' })
+        await this.publishAsync({ phase, progress: null, error: '' })
         await action()
-        this.recordOperationSuccess(this.state.phase || phase)
-      } catch (error) { this.recordOperationFailure(phase, error); throw error }
-      finally { this.publish({ busy: false, phase: '', targetMode: null }) }
-      return this.getStatus()
+        await this.refreshActiveValidationAsync()
+        this.recordOperationSuccess(this.state.phase || phase, { skipValidation: true })
+      } catch (error) {
+        await this.refreshActiveValidationAsync().catch(() => {})
+        this.recordOperationFailure(phase, error, { skipValidation: true })
+        throw error
+      }
+      finally { await this.publishAsync({ busy: false, phase: '', targetMode: null }) }
+      return this.getStatusAsync()
     })
     this.pending = pending
     try { return await pending }
@@ -1211,7 +1360,7 @@ export class LocalizationService extends EventEmitter {
     await this.pending?.catch(() => { /* 等待前序任务收尾，原异常已由触发方处理 */ })
     await this.helper.waitForIdle?.()
   }
-  progress = value => this.publish({ progress: value })
+  progress = value => this.publish({ progress: value }, { skipValidation: true })
   saveSettings() {
     writeJsonAtomic(path.join(this.storageRoot, 'settings.json'), {
       gameDirectory: this.state.gameDirectory,
@@ -1280,13 +1429,15 @@ export class LocalizationService extends EventEmitter {
       mappingWarning: ''
     })
     this._clearClientOverlayState()
-    this.refreshActiveValidation()
-    this.tryHydrateCachedClientOverlaySync(nextDirectory)
+    await this.refreshActiveValidationAsync()
+    if (seq !== this.selectionSeq || this.state.busy || this.state.closing) return this.getStatus()
+    await this.tryHydrateCachedClientOverlayAsync(nextDirectory)
+    if (seq !== this.selectionSeq || this.state.busy || this.state.closing) return this.getStatus()
     this.saveSettings()
     if (clientKind) {
       try { this.onClientKindDetected?.(clientKind) } catch { /* ignore telemetry failure */ }
     }
-    return this.publish()
+    return this.publishAsync()
   }
   selectedGame(input = {}) {
     const requestedKind = normalizeClientKind(input?.clientKind) || this.state.clientKind
@@ -1360,6 +1511,43 @@ export class LocalizationService extends EventEmitter {
     this.active = bundle
     Object.assign(this.state, { mappingState: 'active', mappingWarning: '' })
   }
+  async reconcileAppliedAsync(scan) {
+    if (scan?.clientKind && !this.state.clientKind) this.state.clientKind = scan.clientKind
+    if (scan?.applied === false) {
+      this.clearActive({ keepSharedIfOtherActive: true })
+      Object.assign(this.state, {
+        mappingState: 'none',
+        mappingWarning: '',
+        ...(scan.externalRevertDetected && scan.externalRevertMessage ? { resourceWarning: scan.externalRevertMessage } : {})
+      })
+      return
+    }
+    if (scan?.applied !== true) return
+    this.state.mode = scan.mode || 'simplified'
+    const revision = scan.resourceVersion
+    let bundle = [this.active, this.activeCandidate, this.ready].find(value => value && value.manifest.releaseId === revision)
+      || this.revisionCandidates.get(revision)
+    if (!bundle) {
+      bundle = typeof this.downloader.loadRevisionAsync === 'function'
+        ? await this.downloader.loadRevisionAsync(revision)
+        : this.downloader.loadRevision?.(revision)
+    }
+    if (!bundle) {
+      this.clearActive({ keepSharedIfOtherActive: true })
+      if (scan.mode === 'traditional') Object.assign(this.state, { mode: 'traditional', mappingState: 'none', mappingWarning: '' })
+      else Object.assign(this.state, { mappingState: 'unavailable', mappingWarning: '已应用汉化与本地可验证词库不匹配，中文物品查价暂不可用；请重新切简体' })
+      return
+    }
+    if (typeof this.downloader.activateAsync === 'function') {
+      await this.downloader.activateAsync(bundle.envelope)
+    } else {
+      this.downloader.activate(bundle.envelope)
+    }
+    this.revisionCandidates.set(bundle.manifest.releaseId, bundle)
+    this.activeCandidate = bundle
+    this.active = bundle
+    Object.assign(this.state, { mappingState: 'active', mappingWarning: '' })
+  }
   async scanGame(input = {}, writable = false) {
     this.state.games = await this.discover()
     this.discoveredOnce = true
@@ -1409,7 +1597,7 @@ export class LocalizationService extends EventEmitter {
     }
     const scan = await this.helper.run('scan', scanPayload, this.progress)
     this.rememberScan(game.gameDirectory, scan)
-    this.reconcileApplied(scan)
+    await this.reconcileAppliedAsync(scan)
     const patch = { scan }
     if (this.state.lastResetResult && !writable) {
       const latestSignals = Array.isArray(scan?.thirdPartyPatchSignals) ? scan.thirdPartyPatchSignals : []
@@ -1419,7 +1607,7 @@ export class LocalizationService extends EventEmitter {
         remainingThirdPartySignals: latestSignals
       }
     }
-    this.publish(patch)
+    await this.publishAsync(patch)
     this.notifyVersionEvent({
       gameDirectory: game.gameDirectory,
       clientKind: game.clientKind,
@@ -1434,7 +1622,7 @@ export class LocalizationService extends EventEmitter {
   async check() {
     return this.perform('check', async () => {
       const update = await this.enqueueDownloaderTask(() => this.downloader.check())
-      const status = this.publish({ update })
+      const status = await this.publishAsync({ update })
       if (this.state.gameDirectory) {
         this.notifyVersionEvent({
           gameDirectory: this.state.gameDirectory,
@@ -1456,7 +1644,7 @@ export class LocalizationService extends EventEmitter {
         if (!this.ready) throw new Error('下载的翻译资源校验失败，未更改活动资源')
         return downloaded
       })
-      return this.publish({ download: result, update: { ...(this.state.update || {}), downloadBytes: 0, missingObjects: 0 } })
+      return await this.publishAsync({ download: result, update: { ...(this.state.update || {}), downloadBytes: 0, missingObjects: 0 } })
     })
   }
   async apply(input = {}) {
@@ -1466,27 +1654,27 @@ export class LocalizationService extends EventEmitter {
     if (!['simplified', 'traditional'].includes(mode)) throw new Error('请选择简体或繁体模式')
     return this.perform('scan', async () => {
       const cachedReleaseIds = [...new Set([this.ready, this.activeCandidate].filter(Boolean).map(value => value.manifest.releaseId))]
-      this.publish({ targetMode: mode, resourceWarning: '' })
+      this.publish({ targetMode: mode, resourceWarning: '' }, { skipValidation: true })
       let game = await this.scanGame(input, true)
       if (this.state.scan?.recoveryNeeded) {
-        this.publish({ phase: 'restore', progress: null })
+        this.publish({ phase: 'restore', progress: null }, { skipValidation: true })
         const restored = await this.helper.run('restore', this.helperInput(game, null), this.progress)
         if (restored?.applied !== false || restored.recoveryNeeded) throw new Error('上次汉化尚未恢复完成，未检查或下载新资源；请点击恢复原版后重试')
-        this.reconcileApplied(restored)
-        this.publish({ scan: restored })
+        await this.reconcileAppliedAsync(restored)
+        await this.publishAsync({ scan: restored })
       }
       // Clear any pre-apply scan notice (such as prior external restore) before checking/applying fresh resources.
       this.state.resourceWarning = ''
       const gameVersion = this.state.scan?.gameVersion
       let bundle = gameVersion && !['unknown', 'unverified'].includes(gameVersion) ? [this.ready, this.active].find(value => value && value.manifest.gameVersion === gameVersion) || null : null
       if (mode === 'simplified') {
-        this.publish({ phase: 'check', progress: null })
+        this.publish({ phase: 'check', progress: null }, { skipValidation: true })
         await this.enqueueDownloaderTask(async () => {
           try {
             const update = await this.downloader.check()
             const checkedEnvelope = this.downloader.lastCheckedEnvelope || null
-            this.publish({ update })
-            if (update.missingObjects > 0) this.publish({ phase: 'download', progress: null })
+            this.publish({ update }, { skipValidation: true })
+            if (update.missingObjects > 0) this.publish({ phase: 'download', progress: null }, { skipValidation: true })
             // A fully cached release still needs signature/object checks and a ready.json commit.
             const download = await this.downloader.download(this.progress, checkedEnvelope ? { envelope: checkedEnvelope } : undefined)
             this.ready = typeof this.downloader.loadAsync === 'function'
@@ -1494,7 +1682,7 @@ export class LocalizationService extends EventEmitter {
               : this.downloader.load('ready.json')
             if (!this.ready || this.ready.manifest.releaseId !== update.releaseId) throw new Error('下载的翻译资源校验失败，未应用汉化')
             bundle = this.ready
-            this.publish({ download, update: { ...update, downloadBytes: 0, missingObjects: 0 } })
+            this.publish({ download, update: { ...update, downloadBytes: 0, missingObjects: 0 } }, { skipValidation: true })
           } catch (error) {
             if (error.code !== 'LOCALIZATION_RESOURCE_UNAVAILABLE') throw error
             // Reload signed data from disk; a remembered in-memory bundle is not proof that its cache is intact.
@@ -1515,26 +1703,26 @@ export class LocalizationService extends EventEmitter {
               : (this.downloader.loadCachedHistory?.() || null)
             if (!bundle) throw error
             this.ready = bundle
-            this.publish({ resourceWarning: `资源服务暂不可用，已复用本地 ${bundle.manifest.gameVersion} 词库；仅应用与当前游戏匹配的译文，未匹配内容保留繁体或英文。`, download: { releaseId: bundle.manifest.releaseId, downloadedBytes: 0, downloadedObjects: 0 }, update: null })
+            this.publish({ resourceWarning: `资源服务暂不可用，已复用本地 ${bundle.manifest.gameVersion} 词库；仅应用与当前游戏匹配的译文，未匹配内容保留繁体或英文。`, download: { releaseId: bundle.manifest.releaseId, downloadedBytes: 0, downloadedObjects: 0 }, update: null }, { skipValidation: true })
           }
         })
         if (!this.state.resourceWarning && gameVersion && !['unknown', 'unverified', bundle.manifest.gameVersion].includes(gameVersion)) {
-          this.publish({ resourceWarning: `已复用 ${bundle.manifest.gameVersion} 词库；仅应用与当前游戏匹配的译文，未匹配内容保留繁体或英文。` })
+          this.publish({ resourceWarning: `已复用 ${bundle.manifest.gameVersion} 词库；仅应用与当前游戏匹配的译文，未匹配内容保留繁体或英文。` }, { skipValidation: true })
         }
       }
-      this.publish({ phase: 'apply', progress: null })
+      this.publish({ phase: 'apply', progress: null }, { skipValidation: true })
       // Steam or the game may have started while resources were downloading.
       game = await this.assertWritable(game.gameDirectory)
       const scan = await this.helper.run('apply', { ...this.helperInput(game, bundle), mode, ...(mode === 'traditional' ? { entries: [] } : {}) }, this.progress)
       if (scan?.applied !== true) throw new Error('汉化组件未确认应用完成，请重试切换游戏语言以确认状态')
       // The helper journal is authoritative after a crash between native commit and cache activation.
       if ((scan.mode || 'simplified') !== mode || (bundle && scan.resourceVersion !== bundle.manifest.releaseId)) {
-        this.reconcileApplied(scan)
-        this.publish({ scan })
+        await this.reconcileAppliedAsync(scan)
+        await this.publishAsync({ scan })
         throw new Error('游戏已应用的语言模式或资源版本与本次请求不一致，请重试切换游戏语言以确认状态')
       }
       this.rememberScan(game.gameDirectory, scan)
-      this.reconcileApplied(scan)
+      await this.reconcileAppliedAsync(scan)
       this._clearClientOverlayState()
       const resolvedKind = normalizeClientKind(game.clientKind) || this.state.clientKind
       if (resolvedKind) this.preferredModes[resolvedKind] = mode
@@ -1548,14 +1736,14 @@ export class LocalizationService extends EventEmitter {
         detectionSource: 'apply_scan'
       })
       try { this.featureUsage?.record?.({ featureId: 'game_localization' }) } catch { /* ignore telemetry failure */ }
-      return this.publish({ scan })
+      return await this.publishAsync({ scan })
     })
   }
   async restore(input = {}) {
     return this.perform('restore', async () => {
       const selected = this.selectedGame(input)
       const game = await this.assertWritable(selected.gameDirectory)
-      const verifyBundle = game.clientKind === 'standalone' ? this.standaloneVerificationCandidate() : null
+      const verifyBundle = game.clientKind === 'standalone' ? await this.standaloneVerificationCandidateAsync() : null
       const scan = await this.helper.run('restore', this.helperInput(game, verifyBundle), this.progress)
       if (scan?.restored !== true && scan?.applied !== false) throw new Error('汉化组件未确认原版恢复完成，请重试恢复原版以确认状态')
       this.rememberScan(game.gameDirectory, scan)
@@ -1566,7 +1754,7 @@ export class LocalizationService extends EventEmitter {
       this.state.preferredMode = null
       this.saveSettings()
       Object.assign(this.state, { mappingState: 'none', mappingWarning: '', resourceWarning: '', lastResetResult: null })
-      return this.publish({ scan })
+      return await this.publishAsync({ scan })
     })
   }
   archiveSharedActiveFile() {
@@ -1639,8 +1827,8 @@ export class LocalizationService extends EventEmitter {
         }
         throw error
       }
-      const otherActiveBefore = this.getOtherActiveClientInfo()
-      const verifyBundle = game.clientKind === 'standalone' ? this.standaloneVerificationCandidate() : null
+      const otherActiveBefore = await this.getOtherActiveClientInfoAsync()
+      const verifyBundle = game.clientKind === 'standalone' ? await this.standaloneVerificationCandidateAsync() : null
       const result = await this.helper.run('reset-to-english', this.helperInput(game, verifyBundle), this.progress)
       if (result?.reset !== true) {
         throw new Error('汉化组件未确认重置完成，请重试以确认状态')
@@ -1701,7 +1889,7 @@ export class LocalizationService extends EventEmitter {
         resourceWarning: '',
         lastResetResult
       })
-      return this.publish({ scan: nextScan, lastResetResult })
+      return await this.publishAsync({ scan: nextScan, lastResetResult })
     })
   }
 }

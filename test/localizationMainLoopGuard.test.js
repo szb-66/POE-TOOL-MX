@@ -15,8 +15,10 @@ import { LocalizationService } from '../electron/modules/localization/service.js
 import { LocalizationVersionMonitor } from '../electron/modules/localization/versionMonitor.js'
 import {
   ClientDictionaryOverlayController,
+  readClientIndexFingerprint,
   readClientIndexFingerprintAsync
 } from '../electron/modules/localization/clientDictionaryAligner.js'
+import { createInstalledLocalizationVerifier } from '../electron/modules/localization/installedState.js'
 import { buildRelease } from '../shared/localizationProtocol.js'
 
 function sha256Buf(buf) {
@@ -276,4 +278,211 @@ test('LocalizationVersionMonitor 与 ClientDictionaryOverlayController 默认走
   const checkRes = await monitor.checkGameDirectory({ gameDirectory: gameDir, clientKind: 'standalone' })
   assert.equal(checkRes.reported, false)
   assert.equal(checkRes.reason, 'up_to_date')
+})
+
+test('installedState verifyAsync 与同步校验共享 memo 且对损坏 GGPK 缓存失败结果，修复后自动失效', async t => {
+  const dir = await fsp.mkdtemp(path.join(os.tmpdir(), 'loc-installed-async-'))
+  t.after(() => fsp.rm(dir, { recursive: true, force: true }))
+
+  const gameDir = path.join(dir, 'standalone-game')
+  const storageRoot = path.join(dir, 'storage')
+  await fsp.mkdir(gameDir, { recursive: true })
+  await fsp.mkdir(storageRoot, { recursive: true })
+  const exePath = path.join(gameDir, 'PathOfExile_x64.exe')
+  const ggpkPath = path.join(gameDir, 'Content.ggpk')
+  await fsp.writeFile(exePath, 'exe')
+
+  const payload = Buffer.from('standalone-index-payload')
+  const expectedHash = createSyntheticGgpk(ggpkPath, payload, { tamperHash: true })
+
+  // 写入 transaction-active.json 触发 standalone GGPK 哈希核验
+  const { localizationInstallationRoot } = await import('../electron/modules/localization/installedState.js')
+  const installRoot = localizationInstallationRoot(storageRoot, gameDir)
+  await fsp.mkdir(installRoot, { recursive: true })
+  await fsp.writeFile(path.join(installRoot, 'transaction-active.json'), JSON.stringify({
+    version: 1,
+    clientKind: 'standalone',
+    buildId: 'ggpk-1234',
+    outputHash: expectedHash,
+    releaseId: 'rel-2027',
+    mode: 'simplified'
+  }))
+
+  let openSyncCalls = 0
+  const origOpenSync = fs.openSync
+  fs.openSync = function wrappedOpenSync(target, ...rest) {
+    if (String(target || '').toLowerCase() === ggpkPath.toLowerCase()) openSyncCalls += 1
+    return origOpenSync.call(fs, target, ...rest)
+  }
+  t.after(() => { fs.openSync = origOpenSync })
+
+  const verifier = createInstalledLocalizationVerifier({
+    inspect: () => ({
+      clientKind: 'standalone',
+      gameDirectory: gameDir,
+      ggpkPath,
+      executablePath: exePath
+    })
+  })
+
+  // 1) verifyAsync 异步处理损坏 GGPK（hash_mismatch），零 openSync 阻塞，并写入共享 memo
+  const asyncBad = await verifier.verifyAsync({ storageRoot, gameDirectory: gameDir, releaseId: 'rel-2027', allowTraditional: true })
+  assert.equal(asyncBad.ready, false)
+  assert.equal(openSyncCalls, 0, 'verifyAsync 不得同步打开 Content.ggpk')
+
+  // 2) 后续同步校验直接命中共享 memo，同样不再同步重读 Content.ggpk
+  const syncCachedBad = verifier({ storageRoot, gameDirectory: gameDir, releaseId: 'rel-2027', allowTraditional: true })
+  assert.deepEqual(syncCachedBad, asyncBad)
+  assert.equal(openSyncCalls, 0, '命中失败结果 memo 后不得重复同步读取损坏 Content.ggpk')
+
+  // 3) readClientIndexFingerprint / Async 对同一未变损坏文件同样命中失败缓存
+  const fpAsync = await readClientIndexFingerprintAsync(gameDir)
+  assert.equal(fpAsync, null)
+  assert.equal(openSyncCalls, 0)
+  const fpSync = readClientIndexFingerprint(gameDir)
+  assert.equal(fpSync, null)
+  assert.equal(openSyncCalls, 0, 'readClientIndexFingerprint 命中损坏文件 statKey 缓存后不得同步重读')
+
+  // 4) 模拟 PackCheck 修复 Content.ggpk（文件大小/mtime 变化）：缓存自动失效并校验通过
+  const repairedPayload = Buffer.from('standalone-index-payload-repaired-v2')
+  const repairedHash = createSyntheticGgpk(ggpkPath, repairedPayload)
+  openSyncCalls = 0
+  await fsp.writeFile(path.join(installRoot, 'transaction-active.json'), JSON.stringify({
+    version: 1,
+    clientKind: 'standalone',
+    buildId: 'ggpk-1234',
+    outputHash: repairedHash,
+    releaseId: 'rel-2027',
+    mode: 'simplified'
+  }))
+
+  const asyncGood = await verifier.verifyAsync({ storageRoot, gameDirectory: gameDir, releaseId: 'rel-2027', allowTraditional: true })
+  assert.equal(asyncGood.ready, true)
+  assert.equal(asyncGood.indexHash, repairedHash)
+  assert.equal(openSyncCalls, 0)
+
+  const fpRepaired = await readClientIndexFingerprintAsync(gameDir)
+  assert.deepEqual(fpRepaired, { clientType: 'standalone', indexHash: repairedHash })
+})
+
+test('LocalizationService.getStatusAsync / selectClient / scan / apply / restore 全链路走异步校验与单次核验', async t => {
+  const dir = await fsp.mkdtemp(path.join(os.tmpdir(), 'loc-svc-full-async-'))
+  t.after(() => fsp.rm(dir, { recursive: true, force: true }))
+
+  const gameDir = path.join(dir, 'poe-standalone')
+  await fsp.mkdir(gameDir, { recursive: true })
+  const exePath = path.join(gameDir, 'PathOfExile_x64.exe')
+  const ggpkPath = path.join(gameDir, 'Content.ggpk')
+  await fsp.writeFile(exePath, 'exe')
+  createSyntheticGgpk(ggpkPath, Buffer.from('standalone-index-data'))
+
+  const fakeBundle = {
+    envelope: { manifest: { releaseId: 'rel-2027' }, signature: 'sig', keyId: 'kid' },
+    manifest: { releaseId: 'rel-2027', gameVersion: '3.30.0', entryCount: 1 },
+    entries: [{ table: 'ClientStrings', id: 'A', field: 'Text', en: 'A', cn: '甲', kind: 'dat' }]
+  }
+
+  let syncVerifyCalls = 0
+  let asyncVerifyCalls = 0
+  let syncHistoryCalls = 0
+  let asyncHistoryCalls = 0
+  let syncRevisionCalls = 0
+  let asyncRevisionCalls = 0
+  let syncActivateCalls = 0
+  let asyncActivateCalls = 0
+  let constructed = false
+
+  const verifyInstalled = () => {
+    if (constructed) syncVerifyCalls += 1
+    return { ready: true, mode: 'simplified', clientKind: 'standalone', resourceVersion: 'rel-2027' }
+  }
+  verifyInstalled.verifyAsync = async () => {
+    if (constructed) asyncVerifyCalls += 1
+    return { ready: true, mode: 'simplified', clientKind: 'standalone', resourceVersion: 'rel-2027' }
+  }
+
+  const downloader = {
+    load() { return null },
+    async loadAsync(file) { return file === 'ready.json' ? fakeBundle : null },
+    loadRevision() {
+      if (constructed) syncRevisionCalls += 1
+      return fakeBundle
+    },
+    async loadRevisionAsync(id) {
+      if (constructed) asyncRevisionCalls += 1
+      return id === 'rel-2027' ? fakeBundle : null
+    },
+    loadCachedHistory() {
+      if (constructed) syncHistoryCalls += 1
+      return fakeBundle
+    },
+    async loadCachedHistoryAsync() {
+      if (constructed) asyncHistoryCalls += 1
+      return fakeBundle
+    },
+    async check() {
+      this.lastCheckedEnvelope = fakeBundle.envelope
+      return { releaseId: 'rel-2027', gameVersion: '3.30.0', entryCount: 1, missingObjects: 0, totalObjects: 1, downloadBytes: 0 }
+    },
+    async download() {
+      return { releaseId: 'rel-2027', downloadedBytes: 0, downloadedObjects: 0, totalObjects: 1 }
+    },
+    activate() {
+      if (constructed) syncActivateCalls += 1
+      return 'hash'
+    },
+    async activateAsync() {
+      if (constructed) asyncActivateCalls += 1
+      return 'hash'
+    }
+  }
+  const helper = {
+    available: () => true,
+    async run(op, _input, onProgress) {
+      onProgress?.({ phase: op, completed: 1, total: 2 })
+      onProgress?.({ phase: op, completed: 2, total: 2 })
+      if (op === 'scan') return { clientKind: 'standalone', applied: true, mode: 'simplified', resourceVersion: 'rel-2027', gameVersion: '3.30.0' }
+      if (op === 'apply') return { clientKind: 'standalone', applied: true, mode: 'simplified', resourceVersion: 'rel-2027', gameVersion: '3.30.0' }
+      if (op === 'restore') return { clientKind: 'standalone', restored: true, applied: false, gameVersion: '3.30.0' }
+      return {}
+    }
+  }
+  const game = { clientKind: 'standalone', gameDirectory: gameDir, ggpkPath, executablePath: exePath }
+  const service = new LocalizationService({
+    serverId: 'international',
+    storageRoot: dir,
+    downloader,
+    helper,
+    discover: async () => [game],
+    inspect: () => game,
+    assertWritable: async () => game,
+    verifyInstalled
+  })
+  constructed = true
+
+  // 1) getStatusAsync / selectClient / scan / apply / restore 全链路优先异步，不触发同步验证/词库读盘
+  service.state.clientKind = 'standalone'
+  service.state.gameDirectory = gameDir
+  syncVerifyCalls = 0
+  syncHistoryCalls = 0
+  syncRevisionCalls = 0
+  syncActivateCalls = 0
+  await service.getStatusAsync()
+  await service.selectClient({ clientKind: 'standalone', gameDirectory: gameDir })
+  await service.scan({ clientKind: 'standalone', gameDirectory: gameDir })
+  await service.apply({ clientKind: 'standalone', gameDirectory: gameDir, mode: 'simplified' })
+  await service.restore({ clientKind: 'standalone', gameDirectory: gameDir })
+
+  assert.equal(syncVerifyCalls, 0, '异步状态/选目录/扫描/应用/恢复流程中不得退回同步 verifyInstalled')
+  assert.ok(asyncVerifyCalls > 0, '应走 verifyInstalled.verifyAsync')
+  assert.equal(syncHistoryCalls, 0, '不得同步调用 loadCachedHistory')
+  assert.equal(syncRevisionCalls, 0, '不得同步调用 loadRevision')
+  assert.equal(syncActivateCalls, 0, '不得同步调用 activate')
+  assert.ok(asyncHistoryCalls > 0, '应走 loadCachedHistoryAsync')
+  assert.ok(asyncActivateCalls > 0, '应走 activateAsync')
+
+  // 2) 单次同步 getStatus() 仅调用 1 次 verifyInstalled（不再因 getActiveRevision 重复二次调用）
+  syncVerifyCalls = 0
+  service.getStatus()
+  assert.equal(syncVerifyCalls, 1, 'getStatus() 不得重复调用两次 verifyInstalled')
 })

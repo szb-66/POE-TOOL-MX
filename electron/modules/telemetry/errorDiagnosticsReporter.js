@@ -364,8 +364,19 @@ export function installIpcErrorDiagnostics(ipcMain, getReporter) {
       if (value.success !== false && value.ok !== false) return
       const errObj = value.error && typeof value.error === 'object' ? value.error : null
       const code = errObj?.code || value.errorCode || value.code || value.failureCode || ''
-      const message = errObj?.message || (typeof value.error === 'string' ? value.error : '') || value.message || ''
+      let message = errObj?.message || (typeof value.error === 'string' ? value.error : '') || value.message || ''
       if (!message) return
+      const moduleKey = resolveModuleKeyForIpcChannel(channel, args)
+      if (moduleKey === 'localization' && errObj && !message.includes('[')) {
+        const safeToken = raw => (typeof raw === 'string' && /^[A-Za-z0-9._:-]{1,64}$/.test(raw.trim()) ? raw.trim() : '')
+        const reasonCode = safeToken(errObj.reasonCode)
+        if (reasonCode === 'data_invalid' || reasonCode === 'unexpected_error') {
+          const errorType = safeToken(errObj.errorType)
+          const phase = safeToken(errObj.phase)
+          const detailTag = `${reasonCode}${errorType ? `:${errorType}` : ''}${phase ? `@${phase}` : ''}`
+          message = `${message} [${detailTag}]`
+        }
+      }
       reportFailure({ errorCode: code || 'IPC_FAILED', message, result: value })
     }
     try {

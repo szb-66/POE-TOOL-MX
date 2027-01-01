@@ -3670,3 +3670,209 @@ test('PROCESS_NOT_WHITELISTED 主/渲染双端遥测去噪与默认白名单安�
   assert.equal(captured[1].errorCode, DETECTION_STARTUP_TIMEOUT_CODE)
   assert.equal(captured[1].stage, 'ipc:start-bag-detection')
 })
+
+test('繁体官方多义撞车词缀（如 增加 24(20-29)% 魔力恢復率）挂载官方候选后不再误报 unmatched_cn_line，真正未知行仍保留上报', async () => {
+  const { createLocalizationDictionary } = await import('../electron/modules/localization/text.js')
+  const catalog = JSON.parse(fs.readFileSync(new URL('../electron/modules/priceCheck/catalog.international.json', import.meta.url), 'utf8'))
+  const entries = [
+    { kind: 'dat', table: 'baseitemtypes', id: 'Metadata/Items/Amulets/Amulet1', field: 'Name', en: 'Paua Amulet', cn: '海灵护身符', tw: '海靈護身符' },
+    {
+      kind: 'stat',
+      table: 'metadata/statdescriptions/stat_descriptions.csd',
+      id: 'mana_regeneration_rate_+%',
+      field: 'variant:0',
+      en: '{0}% increased Mana Regeneration Rate',
+      cn: '魔力再生速度提高 {0}%',
+      tw: '增加 {0}% 魔力恢復率',
+      meta: { ids: ['mana_regeneration_rate_+%'], variants: [{ condition: '1|#', handlers: '', placeholders: ['%', '{0}'] }] }
+    },
+    {
+      kind: 'stat',
+      table: 'metadata/statdescriptions/stat_descriptions.csd',
+      id: 'mana_recovery_rate_+%',
+      field: 'variant:0',
+      en: '{0}% increased Mana Recovery rate',
+      cn: '魔力回复率提高 {0}%',
+      tw: '增加 {0}% 魔力恢復率',
+      meta: { ids: ['mana_recovery_rate_+%'], variants: [{ condition: '1|#', handlers: '', placeholders: ['%', '{0}'] }] }
+    },
+    {
+      kind: 'stat',
+      table: 'metadata/statdescriptions/stat_descriptions.csd',
+      id: 'base_fire_damage_resistance_%',
+      field: 'variant:0',
+      en: '{0:+d}% to Fire Resistance',
+      cn: '{0:+d}% 火焰抗性',
+      tw: '{0:+d}% 火焰抗性',
+      meta: { ids: ['base_fire_damage_resistance_%'], variants: [{ condition: '#', handlers: '', placeholders: ['{0:+d}'] }] }
+    }
+  ]
+
+  const recordedUnmatched = []
+  const service = new PriceCheckService({
+    auth: { getStatus: () => ({ authenticated: true, accountName: 'tester' }) },
+    client: { server: { id: 'international', label: '国际服' } },
+    catalog,
+    catalogStatus: { loaded: true, stale: false },
+    localizationProvider: () => entries,
+    localizationRevisionProvider: () => 'rev-tw-collision',
+    errorDiagnostics: {
+      recordUnmatchedCnLines: payload => recordedUnmatched.push(payload),
+      recordRuntimeError: () => {}
+    }
+  })
+  service.localizationResolver = createLocalizationDictionary(entries)
+
+  const twAmbiguousOnly = [
+    '物品種類: 護身符',
+    '稀有度: 稀有',
+    '測試護符',
+    '海靈護身符',
+    '--------',
+    '物品等級: 85',
+    '--------',
+    '{ 後綴屬性 "測試" (階級: 5) }',
+    '增加 24(20-29)% 魔力恢復率',
+    '{ 後綴屬性 "測試" (階級: 2) }',
+    '+36% 火焰抗性'
+  ].join('\n')
+
+  // 1) parse() 仍把两条官方候选挂到 unknownStats 供用户点击，但不误报 unmatched_cn_line
+  const parsedModel = service.parse(twAmbiguousOnly, {})
+  assert.equal(parsedModel.unknownStats.length, 1)
+  assert.deepEqual(
+    parsedModel.unknownStats[0].candidates.map(item => item.id).sort(),
+    ['explicit.stat_3513180117', 'explicit.stat_789117908']
+  )
+  assert.equal(recordedUnmatched.length, 0, '已挂载官方候选的繁中撞车词缀不得误报 unmatched_cn_line')
+
+  // 2) _parseHeadless() 同样不误报
+  const headlessModel = service._parseHeadless(twAmbiguousOnly, {})
+  assert.equal(headlessModel.unknownStats.length, 1)
+  assert.deepEqual(
+    headlessModel.unknownStats[0].candidates.map(item => item.id).sort(),
+    ['explicit.stat_3513180117', 'explicit.stat_789117908']
+  )
+  assert.equal(recordedUnmatched.length, 0, '_parseHeadless 对已挂载官方候选的撞车词缀亦不得误报')
+
+  // 3) 反向守卫：同一件装备上混有真正未匹配词缀行时，仍只上报真正未匹配行
+  const twMixed = `${twAmbiguousOnly}\n{ 前綴屬性 "測試" (階級: 1) }\n增加 15% 未知測試詞綴`
+  service.parse(twMixed, {})
+  assert.equal(recordedUnmatched.length, 1)
+  assert.deepEqual(recordedUnmatched[0].lines, ['增加 15% 未知測試詞綴'])
+  assert.equal(recordedUnmatched[0].errorCode, 'LOCALIZATION_STATS_PARTIAL')
+
+  // 4) 反向守卫：若歧义候选全部无法命中官方目录（candidates 为空），仍正常上报
+  service.localizationResolver = {
+    resolve() {
+      return {
+        text: 'Item Class: Amulets\nRarity: Rare\nTest\nPaua Amulet\n--------\nItem Level: 85\n--------\n增加 10% 無目錄候選詞綴',
+        localized: true,
+        lineMappings: [],
+        unresolvedModifierLines: ['增加 10% 無目錄候選詞綴'],
+        ambiguousLines: [{ text: '增加 10% 無目錄候選詞綴', candidates: ['10% nonexistent stat A', '10% nonexistent stat B'] }]
+      }
+    },
+    localize: text => text
+  }
+  service.parse('物品種類: 護身符\n稀有度: 稀有\n測試\n海靈護身符\n--------\n物品等級: 85\n--------\n增加 10% 無目錄候選詞綴', {})
+  assert.equal(recordedUnmatched.length, 2)
+  assert.deepEqual(recordedUnmatched[1].lines, ['增加 10% 無目錄候選詞綴'])
+})
+
+test('ipc:localization 兜底 data_invalid / unexpected_error 透传 errorType 并在遥测中附加无路径诊断标签，且 status 走 getStatusAsync', async () => {
+  const handlers = new Map()
+  const fakeIpcMain = {
+    handle(channel, fn) { handlers.set(channel, fn) }
+  }
+  const captured = []
+  installIpcErrorDiagnostics(fakeIpcMain, () => ({
+    async recordRuntimeError(payload) {
+      captured.push(payload)
+      return { queued: true }
+    }
+  }))
+
+  const locIpcSource = fs.readFileSync(new URL('../electron/modules/ipc/localization.js', import.meta.url), 'utf8')
+    .replace(/^import .*$/gm, '')
+    .replace('export function registerLocalizationHandlers', 'function registerLocalizationHandlers')
+  const register = vm.runInNewContext(`${locIpcSource}\nregisterLocalizationHandlers`, {
+    fs,
+    path,
+    ipcMain: fakeIpcMain,
+    dialog: { showOpenDialog: async () => ({ canceled: true, filePaths: [] }) },
+    shell: {},
+    withStallMonitorPaused: async (_reason, fn) => fn(),
+    localizedSearchExpression: () => '',
+    resolveEffectiveGameLanguage: () => 'en'
+  })
+
+  let nextError = null
+  let statusAsyncCalls = 0
+  let statusSyncCalls = 0
+  const fakeService = Object.assign(new EventEmitter(), {
+    requireInternational() {},
+    getStatus: () => { statusSyncCalls += 1; return { supported: true, via: 'sync' } },
+    getStatusAsync: async () => { statusAsyncCalls += 1; return { supported: true, via: 'async' } },
+    async apply() { throw nextError }
+  })
+  const fakeWebContents = { mainFrame: { id: 1 }, isDestroyed: () => false, send() {} }
+  const fakeWindow = { isDestroyed: () => false, webContents: fakeWebContents }
+  register(fakeService, () => fakeWindow)
+
+  // 0) localization:status 优先调用异步 getStatusAsync
+  const statusRes = await handlers.get('localization:status')({ sender: fakeWebContents, senderFrame: fakeWebContents.mainFrame })
+  assert.equal(statusRes.success, true)
+  assert.equal(statusRes.data.via, 'async')
+  assert.equal(statusAsyncCalls, 1)
+  assert.equal(statusSyncCalls, 0)
+
+  // 1) unexpected_error：前端保留原友好文案，遥测附加无路径 [unexpected_error:GGPKBrokenException@apply]
+  nextError = Object.assign(new Error('游戏资源读取或格式校验失败，请查看本机诊断并验证游戏文件'), {
+    code: 'LOCALIZATION_FAILED',
+    reasonCode: 'unexpected_error',
+    phase: 'apply',
+    errorType: 'GGPKBrokenException'
+  })
+  const res1 = await handlers.get('localization:apply')({ sender: fakeWebContents, senderFrame: fakeWebContents.mainFrame })
+  assert.equal(res1.success, false)
+  assert.equal(res1.error.message, '游戏资源读取或格式校验失败，请查看本机诊断并验证游戏文件')
+  assert.equal(res1.error.errorType, 'GGPKBrokenException')
+  assert.equal(captured.length, 1)
+  assert.equal(captured[0].moduleKey, 'localization')
+  assert.equal(captured[0].stage, 'ipc:localization:apply')
+  assert.equal(
+    captured[0].message,
+    '游戏资源读取或格式校验失败，请查看本机诊断并验证游戏文件 [unexpected_error:GGPKBrokenException@apply]'
+  )
+  const sanitized1 = sanitizeRuntimeErrorMessage(captured[0].message)
+  assert.ok(sanitized1, '附加无路径标签后的消息必须通过脱敏校验')
+  assert.equal(sanitized1.normalizedMessage, captured[0].message)
+
+  // 2) data_invalid 与 unexpected_error 独立聚合
+  nextError = Object.assign(new Error('游戏资源读取或格式校验失败，请查看本机诊断并验证游戏文件'), {
+    code: 'LOCALIZATION_FAILED',
+    reasonCode: 'data_invalid',
+    phase: 'apply',
+    errorType: 'InvalidDataException'
+  })
+  await handlers.get('localization:apply')({ sender: fakeWebContents, senderFrame: fakeWebContents.mainFrame })
+  assert.equal(captured.length, 2)
+  assert.equal(
+    captured[1].message,
+    '游戏资源读取或格式校验失败，请查看本机诊断并验证游戏文件 [data_invalid:InvalidDataException@apply]'
+  )
+  assert.notEqual(captured[1].message, captured[0].message)
+
+  // 3) 已有 [hash_mismatch] 子因标签时不重复附加，非法路径 errorType 被过滤
+  nextError = Object.assign(new Error('官网版 Content.ggpk 资源容器校验失败 [hash_mismatch]（文件可能损坏、版本变更或被第三方修改），请先运行游戏目录内的 PackCheck.exe 修复后重试'), {
+    code: 'LOCALIZATION_FAILED',
+    reasonCode: 'ggpk_format_invalid:hash_mismatch',
+    phase: 'apply',
+    errorType: 'C:\\Users\\secret\\bad'
+  })
+  const res3 = await handlers.get('localization:apply')({ sender: fakeWebContents, senderFrame: fakeWebContents.mainFrame })
+  assert.equal(res3.error.errorType, undefined)
+  assert.equal(captured.length, 3)
+  assert.equal(captured[2].message, nextError.message)
+})

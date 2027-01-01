@@ -127,18 +127,23 @@ export function readClientIndexFingerprint(gameDirectory) {
     const memoKey = normalizeDirectoryKey(targetPath)
     const cached = indexHashMemo.get(memoKey)
     if (cached && cached.statKey === statKey) {
-      return { clientType, indexHash: cached.indexHash }
+      return cached.indexHash ? { clientType, indexHash: cached.indexHash } : null
     }
 
-    const indexHash = clientType === 'standalone'
-      ? hashGgpkIndex(targetPath).indexHash
-      : hashFileSync(targetPath)
+    let indexHash = null
+    try {
+      indexHash = clientType === 'standalone'
+        ? hashGgpkIndex(targetPath).indexHash
+        : hashFileSync(targetPath)
+    } catch {
+      indexHash = null
+    }
 
     if (indexHashMemo.size >= 32) {
       indexHashMemo.delete(indexHashMemo.keys().next().value)
     }
     indexHashMemo.set(memoKey, { statKey, indexHash })
-    return { clientType, indexHash }
+    return indexHash ? { clientType, indexHash } : null
   } catch {
     return null
   }
@@ -177,18 +182,23 @@ export async function readClientIndexFingerprintAsync(gameDirectory) {
     const memoKey = normalizeDirectoryKey(targetPath)
     const cached = indexHashMemo.get(memoKey)
     if (cached && cached.statKey === statKey) {
-      return { clientType, indexHash: cached.indexHash }
+      return cached.indexHash ? { clientType, indexHash: cached.indexHash } : null
     }
 
-    const indexHash = clientType === 'standalone'
-      ? (await hashGgpkIndexAsync(targetPath)).indexHash
-      : await hashFileAsync(targetPath)
+    let indexHash = null
+    try {
+      indexHash = clientType === 'standalone'
+        ? (await hashGgpkIndexAsync(targetPath)).indexHash
+        : await hashFileAsync(targetPath)
+    } catch {
+      indexHash = null
+    }
 
     if (indexHashMemo.size >= 32) {
       indexHashMemo.delete(indexHashMemo.keys().next().value)
     }
     indexHashMemo.set(memoKey, { statKey, indexHash })
-    return { clientType, indexHash }
+    return indexHash ? { clientType, indexHash } : null
   } catch {
     return null
   }
@@ -830,6 +840,55 @@ export class ClientDictionaryOverlayController {
         readyReleaseId: ''
       })
       const probeCached = loadCachedClientOverlay({ storageRoot: this.storageRoot, fingerprint: probeFp })
+      if (probeCached?.isEnglishOriginal === true) {
+        cached = probeCached
+        resolvedFingerprint = probeFp
+      }
+    }
+    if (!cached) return null
+    return {
+      ok: true,
+      fromCache: true,
+      fingerprint: resolvedFingerprint,
+      overlay: cached,
+      isEnglishOriginal: Boolean(cached.isEnglishOriginal),
+      detectedSlot: cached.detectedSlot || 'English',
+      detectedGameLanguage: cached.detectedGameLanguage || (cached.isEnglishOriginal ? 'en' : 'zh-CN'),
+      englishSlotHasCjk: Boolean(cached.englishSlotHasCjk),
+      indexHash: cached.indexHash || idx.indexHash,
+      configLanguage: cached.configLanguage || configLanguage,
+      entryCount: Number(cached.entryCount) || 0,
+      skippedTables: Array.isArray(cached.skippedTables) ? cached.skippedTables : [],
+      stats: cached.stats || null
+    }
+  }
+
+  /**
+   * 异步检查磁盘指纹缓存（避免在事件循环主线程同步读取 Content.ggpk / 大缓存 JSON）。未命中时返回 null。
+   */
+  async tryLoadCachedAsync({ gameDirectory, readyReleaseId = '' } = {}) {
+    if (!this.storageRoot || !gameDirectory) return null
+    const dir = overlayCacheDir(this.storageRoot)
+    if (!fs.existsSync(dir)) return null
+    const idx = await this.readIndexFingerprintAsync(gameDirectory)
+    if (!idx?.indexHash) return null
+    const configLanguage = this.readConfigLang(this.configPath) || 'missing'
+    const fingerprint = computeClientOverlayFingerprint({
+      gameDirectory,
+      indexHash: idx.indexHash,
+      configLanguage,
+      readyReleaseId
+    })
+    let cached = await loadCachedClientOverlayAsync({ storageRoot: this.storageRoot, fingerprint })
+    let resolvedFingerprint = fingerprint
+    if (!cached && readyReleaseId) {
+      const probeFp = computeClientOverlayFingerprint({
+        gameDirectory,
+        indexHash: idx.indexHash,
+        configLanguage,
+        readyReleaseId: ''
+      })
+      const probeCached = await loadCachedClientOverlayAsync({ storageRoot: this.storageRoot, fingerprint: probeFp })
       if (probeCached?.isEnglishOriginal === true) {
         cached = probeCached
         resolvedFingerprint = probeFp
