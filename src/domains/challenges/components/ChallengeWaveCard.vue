@@ -31,6 +31,9 @@
         <span v-if="isCompleted" class="wave-card__done-tag">
           {{ isEn ? 'Done' : '已完成' }}
         </span>
+        <span v-if="isCompleted && pendingSynergyCount > 0" class="wave-card__pending-synergy">
+          {{ isEn ? `${pendingSynergyCount} synergy left` : `含 ${pendingSynergyCount} 项顺带待收尾` }}
+        </span>
         <span v-if="isTargeted" class="wave-card__no-respec">
           {{ isEn ? 'No Atlas respec' : '无需改异界盘' }}
         </span>
@@ -515,6 +518,7 @@ const emit = defineEmits(['load-atlas', 'open-overlay', 'copy-url', 'open-login'
 const store = useChallengesStore()
 const isEn = computed(() => store.lang === 'en')
 const isCompleted = computed(() => Boolean(props.wave.completed))
+const pendingSynergyCount = computed(() => Number(props.wave.pendingSynergyCount || 0))
 const collapsed = ref(Boolean(props.wave.completed))
 watch(isCompleted, (done) => {
   collapsed.value = done
@@ -921,6 +925,13 @@ const activeMechanicSummary = computed(() => {
   background: var(--wave-respec-init-bg, rgba(103, 194, 58, 0.13));
   border: 1px solid var(--wave-respec-init-border, rgba(103, 194, 58, 0.32));
   color: var(--wave-respec-init-text, #95D475);
+}
+
+.wave-card__pending-synergy {
+  flex: 0 0 auto;
+  font-size: 11px;
+  color: var(--brand-color);
+  white-space: nowrap;
 }
 
 .wave-card__collapse-hint {

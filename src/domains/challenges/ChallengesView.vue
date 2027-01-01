@@ -184,6 +184,16 @@
                 @open-login="handleOpenWebLogin"
               />
 
+              <ChallengeQuickStepList
+                v-if="store.uncoveredTargets.length > 0"
+                :steps="store.uncoveredTargets"
+                scope="residual"
+                variant="residual"
+                @toggle-sub="handleToggleSub"
+                @toggle-challenge="handleToggleChallenge"
+                @open-login="handleOpenWebLogin"
+              />
+
               <template v-for="section in guideSections" :key="section.key">
                 <ChallengeBoardGroup
                   v-if="section.kind === 'board_group'"
@@ -307,20 +317,27 @@ const syncButtonText = computed(() => {
 })
 
 const budgetTooltip = computed(() => {
+  if (store.hasPendingBudgetChange) {
+    return isEn.value
+      ? 'Atlas point budget changed; click Re-order and confirm to apply (locked boards unchanged)'
+      : '异界点数已调整，重排顺序后生效（当前已锁定天赋盘不变）'
+  }
   if (store.summary.budgetSource === 'atlas_passives_log') {
     return isEn.value
-      ? 'Auto-filled from /atlaspassives log (editable)'
-      : '已自动读取游戏日志 /atlaspassives 异界点数，可手动调整'
+      ? 'Auto-filled from /atlaspassives log (editable; click Re-order to re-solve)'
+      : '已自动读取游戏日志 /atlaspassives 异界点数（修改后点重排顺序生效）'
   }
   if (store.summary.budgetSource === 'synced_challenge_33') {
     return isEn.value
-      ? 'Auto-filled from #33 synced Atlas points (editable)'
-      : '已自动读取 #33 异界圆满同步点数，可手动调整'
+      ? 'Auto-filled from #33 synced Atlas points (editable; click Re-order to re-solve)'
+      : '已自动读取 #33 异界圆满同步点数（修改后点重排顺序生效）'
   }
   if (store.summary.budgetSource === 'user') {
-    return isEn.value ? 'Custom Atlas point budget' : '已按自定义异界点数规划波次'
+    return isEn.value
+      ? 'Custom Atlas point budget applied to current locked boards'
+      : '已按自定义异界点数规划当前方案（修改后点重排顺序生效）'
   }
-  return isEn.value ? 'Default 150 Atlas points (editable)' : '默认按 150 满点规划，可按当前进度调节'
+  return isEn.value ? 'Default 150 Atlas points (editable; click Re-order to re-solve)' : '默认按 150 满点规划（修改后点重排顺序生效）'
 })
 
 function handleBudgetChange(val) {
@@ -342,8 +359,8 @@ async function handleReplanOrder() {
       try {
         await ElMessageBox.confirm(
           isEn.value
-            ? 'This will recalculate wave order, wave contents, and all Atlas passive boards from your current remaining challenges and preferences, replacing the currently locked guide plan (your challenge completion progress will not be affected).'
-            : '确认后将按当前剩余未完成挑战与玩法偏好，重新计算波次顺序、波次内容和对应异界天赋盘，并覆盖当前已锁定的跟跑方案（不影响挑战完成进度）。',
+            ? 'This will recalculate wave order, wave contents, and all Atlas passive boards from your current remaining challenges, preferences, and Atlas points, replacing the currently locked guide plan (your challenge completion progress will not be affected).'
+            : '确认后将按当前剩余未完成挑战、玩法偏好与异界点数，重新计算波次顺序、波次内容和对应异界天赋盘，并覆盖当前已锁定的跟跑方案（不影响挑战完成进度）。',
           isEn.value ? 'Confirm Re-order & Replan' : '确认重排顺序',
           {
             type: 'warning',

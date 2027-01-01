@@ -2478,11 +2478,19 @@ export function isValidLockedPlanSnapshot(snapshot, catalog = null) {
  * 从一次完整规划结果中提取不可变、可 JSON 序列化的锁定快照（固定波次序列、波次编号、
  * 每波挑战归属与全部异界天赋盘完整节点求解结果）。
  */
-export function createLockedPlanSnapshot(plan, { createdAt = new Date().toISOString() } = {}) {
+export function createLockedPlanSnapshot(
+  plan,
+  {
+    createdAt = new Date().toISOString(),
+    preferredMechanics = [],
+    excludedMechanics = []
+  } = {}
+) {
   if (!plan || typeof plan !== 'object') return null
 
   const boardGroups = (plan.boardGroups || []).map((g, idx) => ({
     id: String(g.id),
+    sourceGroupId: String(g.sourceGroupId || g.id),
     order: Number(g.order || idx + 1),
     titleCn: String(g.titleCn || g.title || ''),
     titleEn: String(g.titleEn || g.title || ''),
@@ -2533,16 +2541,23 @@ export function createLockedPlanSnapshot(plan, { createdAt = new Date().toISOStr
       titleEn: String(w.titleEn || w.title || ''),
       subtitleCn: String(w.subtitleCn || w.subtitle || ''),
       subtitleEn: String(w.subtitleEn || w.subtitle || ''),
+      initialEstimatedMaps: Math.max(0, Math.round(Number(w.estimatedMaps || 0))),
       respecFromPrev: w.respecFromPrev ?? null,
       reusedFromPrev: w.reusedFromPrev ?? null,
       prevMappingWaveId: w.prevMappingWaveId ? String(w.prevMappingWaveId) : null,
-      targets: (w.targets || []).map((t) => ({
-        challengeIndex: Number(t.challengeIndex),
-        role: String(t.role || 'primary'),
-        subIds: Array.isArray(t.subItems) && t.subItems.length > 0
-          ? t.subItems.map((s) => String(s.id))
+      targets: (w.targets || []).map((t) => {
+        const hasSubs = Array.isArray(t.subItems) && t.subItems.length > 0
+        const subInitialRemaining = hasSubs
+          ? Object.fromEntries(t.subItems.map((s) => [String(s.id), Math.max(0, Number(s.remaining || 0))]))
           : null
-      })),
+        return {
+          challengeIndex: Number(t.challengeIndex),
+          role: String(t.role || 'primary'),
+          subIds: hasSubs ? t.subItems.map((s) => String(s.id)) : null,
+          initialRemaining: Math.max(0, Number(t.remaining || 0)),
+          subInitialRemaining
+        }
+      }),
       threadSpecs: frozenThreads,
       extras: frozenExtras,
       influence: String(w.mapSetup?.influenceId || 'any'),
@@ -2572,6 +2587,10 @@ export function createLockedPlanSnapshot(plan, { createdAt = new Date().toISOStr
     createdAt: String(createdAt || new Date().toISOString()),
     resolvedAtlasBudget: Number(plan.summary?.resolvedAtlasBudget || 150),
     budgetSource: String(plan.summary?.budgetSource || 'default'),
+    appliedPreferences: {
+      preferred: [...new Set((preferredMechanics || []).map(String).filter(Boolean))].sort(),
+      excluded: [...new Set((excludedMechanics || []).map(String).filter(Boolean))].sort()
+    },
     selectedChoices: plan.selectedChoices ? deepCloneJson(plan.selectedChoices) : {},
     boardGroups,
     waves
@@ -2581,7 +2600,7 @@ export function createLockedPlanSnapshot(plan, { createdAt = new Date().toISOStr
 /**
  * 仅调整已锁定快照中的刷图波次顺序：
  * - 绝不改动任何波次的挑战内容、丝线配套或已锁定的异界天赋盘节点集合；
- * - 仅更新波次顺序编号、方案组顺次，并按已锁定节点集合的纯集合交集更新相邻洗点数。
+ * - 仅更新波次顺序编号、方案组顺次，保留原组 sourceGroupId 以支持拆分后再相邻重并，并按纯集合交集更新相邻洗点数。
  */
 export function reorderLockedPlanWaves(lockedPlan, nextMappingWaveIds = []) {
   if (!isValidLockedPlanSnapshot(lockedPlan)) return lockedPlan
@@ -2605,14 +2624,21 @@ export function reorderLockedPlanWaves(lockedPlan, nextMappingWaveIds = []) {
   })
 
   const origGroupById = new Map(cloned.boardGroups.map((g) => [g.id, g]))
+  const origGroupBySourceId = new Map()
+  for (const g of cloned.boardGroups) {
+    const srcId = String(g.sourceGroupId || g.id)
+    if (!origGroupBySourceId.has(srcId)) origGroupBySourceId.set(srcId, g)
+  }
+
   const segments = []
   for (const w of reorderedMapping) {
-    const origGroupId = w.boardGroupId || `standalone_${w.id}`
+    const directGroup = w.boardGroupId ? origGroupById.get(w.boardGroupId) : null
+    const sourceGroupId = String(directGroup?.sourceGroupId || directGroup?.id || w.boardGroupId || `standalone_${w.id}`)
     const prevSeg = segments[segments.length - 1]
-    if (prevSeg && prevSeg.origGroupId === origGroupId) {
+    if (prevSeg && prevSeg.sourceGroupId === sourceGroupId) {
       prevSeg.waves.push(w)
     } else {
-      segments.push({ origGroupId, waves: [w] })
+      segments.push({ sourceGroupId, origGroup: directGroup || origGroupBySourceId.get(sourceGroupId) || null, waves: [w] })
     }
   }
 
@@ -2626,8 +2652,8 @@ export function reorderLockedPlanWaves(lockedPlan, nextMappingWaveIds = []) {
 
   for (let i = 0; i < segments.length; i += 1) {
     const seg = segments[i]
-    const origGroup = origGroupById.get(seg.origGroupId) || null
-    const baseId = origGroup ? origGroup.id : seg.origGroupId
+    const origGroup = seg.origGroup
+    const baseId = seg.sourceGroupId
     const occ = (seenGroupIds.get(baseId) || 0) + 1
     seenGroupIds.set(baseId, occ)
     const groupId = occ === 1 ? baseId : `${baseId}__part${occ}`
@@ -2652,6 +2678,7 @@ export function reorderLockedPlanWaves(lockedPlan, nextMappingWaveIds = []) {
 
     nextBoardGroups.push({
       id: groupId,
+      sourceGroupId: baseId,
       order: i + 1,
       titleCn: origGroup?.titleCn || seg.waves[0]?.titleCn || '',
       titleEn: origGroup?.titleEn || seg.waves[0]?.titleEn || '',
@@ -2720,7 +2747,8 @@ export function reorderLockedPlanWaves(lockedPlan, nextMappingWaveIds = []) {
 function estimateLockedWaveRemainingMaps(lw, targets, mergedByIndex, rulesIndex, waveCompleted) {
   if (waveCompleted) return 0
   const primary = targets.filter((t) => t.role !== 'synergy')
-  const activeTargets = (primary.length > 0 ? primary : targets).filter((t) => !t.completed)
+  const checkTargets = primary.length > 0 ? primary : targets
+  const activeTargets = checkTargets.filter((t) => !t.completed)
   if (activeTargets.length === 0) return 0
 
   const isSumStage =
@@ -2728,36 +2756,60 @@ function estimateLockedWaveRemainingMaps(lw, targets, mergedByIndex, rulesIndex,
     lw.stageType === 'nightmare_t17' ||
     lw.stageType === 'endgame_pinnacle'
 
-  let est = 0
-  for (const t of activeTargets) {
-    const ch = mergedByIndex.get(t.challengeIndex)
-    const rule = rulesIndex.byIndex.get(t.challengeIndex)
-    if (!ch || ch.completed) continue
-    if (t.subItems.length > 0) {
-      const undoneSubs = t.subItems.filter((s) => !s.completed)
-      if (isSumStage) {
-        for (const s of undoneSubs) {
-          est += Math.max(1, Number(s.estimatedMaps || s.remaining || 1))
+  const lockedTargetByIdx = new Map((lw.targets || []).map((lt) => [Number(lt.challengeIndex), lt]))
+
+  const computeRawMaps = ({ useInitial = false } = {}) => {
+    let est = 0
+    const list = useInitial ? checkTargets : activeTargets
+    for (const t of list) {
+      const ch = mergedByIndex.get(t.challengeIndex)
+      const rule = rulesIndex.byIndex.get(t.challengeIndex)
+      const lt = lockedTargetByIdx.get(t.challengeIndex)
+      if (!ch || (!useInitial && ch.completed)) continue
+      if (t.subItems.length > 0) {
+        const subs = useInitial ? t.subItems : t.subItems.filter((s) => !s.completed)
+        for (const s of subs) {
+          const sr = rulesIndex.subById.get(s.id)
+          const rate = positiveFinite(sr?.ratePerMap) || positiveFinite(rule?.ratePerMap) || 1
+          const rem = useInitial
+            ? Number(lt?.subInitialRemaining?.[s.id] ?? s.remaining ?? 0)
+            : Number(s.remaining || 0)
+          if (rem <= 0) continue
+          const maps = Math.max(1, Math.ceil(rem / rate))
+          est = isSumStage ? est + maps : Math.max(est, maps)
         }
       } else {
-        for (const s of undoneSubs) {
-          est = Math.max(est, Math.max(1, Number(s.estimatedMaps || s.remaining || 1)))
-        }
+        const rem = useInitial
+          ? Number(lt?.initialRemaining ?? ch.remaining ?? 0)
+          : Number(ch.remaining || 0)
+        if (rem <= 0) continue
+        const maps = t.challengeIndex === 33
+          ? Math.max(1, Math.ceil(rem / 2))
+          : Math.max(1, Math.ceil(rem / (positiveFinite(rule?.ratePerMap) || 1)))
+        est = isSumStage ? est + maps : Math.max(est, maps)
       }
-    } else if (t.challengeIndex === 33) {
-      est = Math.max(est, Math.max(1, Math.ceil((ch.remaining || 1) / 2)))
-    } else {
-      const chMaps = Math.max(1, estimateChallengeMaps(ch, rule))
-      est = isSumStage ? est + chMaps : Math.max(est, chMaps)
     }
+    return est
   }
-  return Math.max(1, Math.round(est))
+
+  const rawCurrent = computeRawMaps({ useInitial: false })
+  const baseEst = Number(lw.initialEstimatedMaps || 0)
+  if (baseEst > 0) {
+    const rawInitial = computeRawMaps({ useInitial: true })
+    if (rawInitial > 0) {
+      if (rawCurrent === rawInitial) return baseEst
+      return Math.max(1, Math.round(baseEst * (rawCurrent / rawInitial)))
+    }
+    return baseEst
+  }
+  return Math.max(1, Math.round(rawCurrent))
 }
 
 /**
  * 锁定规划的纯投影函数：
  * 严格保持锁定快照中的波次顺序、波次编号、各波次挑战归属及全部异界天赋盘节点 100% 纹丝不动，
- * 仅原地刷新实时完成态、进度数字、已完成折叠状态与丝线实时市价展示，零重排、零重新求解。
+ * 仅原地刷新实时完成态、进度数字、已完成折叠状态与丝线实时市价展示，零重排、零重新求解；
+ * 同时动态核对全部未完成挑战的右栏可见覆盖，将未出现在任何活跃波次/速通清单中的剩余项去重汇总到 uncoveredTargets。
  */
 export function applyLockedPlanProgress({
   lockedPlan,
@@ -2780,9 +2832,11 @@ export function applyLockedPlanProgress({
     : {}
 
   const maxTotalPoints = 150
+  const lockedAtlasBudget = Number(lockedPlan.resolvedAtlasBudget || maxTotalPoints)
+  const lockedBudgetSource = String(lockedPlan.budgetSource || 'default')
   const atlasProgressTotal = atlasProgress?.hasData ? positiveFinite(atlasProgress?.totalPoints) : null
-  let resolvedAtlasBudget = Number(lockedPlan.resolvedAtlasBudget || maxTotalPoints)
-  let budgetSource = String(lockedPlan.budgetSource || 'default')
+  let resolvedAtlasBudget = maxTotalPoints
+  let budgetSource = 'default'
   if (positiveFinite(atlasBudget) !== null) {
     resolvedAtlasBudget = Math.max(10, Math.min(maxTotalPoints, Math.floor(Number(atlasBudget))))
     budgetSource = 'user'
@@ -2836,6 +2890,7 @@ export function applyLockedPlanProgress({
     const atlasPlan = hydrateLockedAtlasPlan(lg.atlasPlan, serverId)
     const groupObj = {
       id: lg.id,
+      sourceGroupId: String(lg.sourceGroupId || lg.id),
       order: Number(lg.order || i + 1),
       titleCn: lg.titleCn,
       titleEn: lg.titleEn,
@@ -3014,6 +3069,7 @@ export function applyLockedPlanProgress({
       prevMappingWaveId: lw.prevMappingWaveId || null,
       completed: waveCompleted,
       isCurrentActive: false,
+      pendingSynergyCount: 0,
       targets,
       atlasOverlap,
       atlasPlan,
@@ -3039,6 +3095,120 @@ export function applyLockedPlanProgress({
   }
   const activeWave = firstActiveMappingWave || waves.find((w) => !w.completed) || null
   if (activeWave) activeWave.isCurrentActive = true
+
+  // 4. 核对右栏活跃可见覆盖（速通清单 + 未完成波次）：
+  //    将所有仍未完成且未在任何活跃波次/速通清单中覆盖的挑战/必要子项去重汇入 uncoveredTargets，
+  //    严禁改动已锁定波次顺序、内容与异界天赋盘，确保右栏 100% 零漏项。
+  const coveredWholeChallenges = new Set()
+  const coveredUndoneSubsByChallenge = new Map()
+  const registerCoveredTarget = (entry) => {
+    if (!entry) return
+    const chIdx = Number(entry.challengeIndex)
+    const subs = Array.isArray(entry.subItems) ? entry.subItems : []
+    if (subs.length === 0) {
+      coveredWholeChallenges.add(chIdx)
+      return
+    }
+    if (!coveredUndoneSubsByChallenge.has(chIdx)) {
+      coveredUndoneSubsByChallenge.set(chIdx, new Set())
+    }
+    const set = coveredUndoneSubsByChallenge.get(chIdx)
+    for (const s of subs) {
+      if (!s.completed) set.add(String(s.id))
+    }
+  }
+
+  for (const qs of quickSteps) {
+    coveredWholeChallenges.add(Number(qs.challengeIndex))
+    registerCoveredTarget(qs)
+  }
+  for (const w of waves) {
+    if (w.completed) continue
+    for (const t of w.targets || []) {
+      registerCoveredTarget(t)
+    }
+  }
+
+  // 为已完成的折叠波次标注「仅落在该波且未被后续活跃波次承接」的未完成顺带项数，方便折叠头轻量提示
+  for (const w of waves) {
+    if (!w.completed) {
+      w.pendingSynergyCount = 0
+      continue
+    }
+    const seenPending = new Set()
+    for (const t of w.targets || []) {
+      if (t.role !== 'synergy' || t.completed) continue
+      const ch = mergedByIndex.get(t.challengeIndex)
+      if (!ch || ch.completed) continue
+      const chIdx = Number(t.challengeIndex)
+      const coveredElsewhere = coveredWholeChallenges.has(chIdx)
+        || (coveredUndoneSubsByChallenge.get(chIdx)?.size || 0) > 0
+      if (!coveredElsewhere) seenPending.add(chIdx)
+    }
+    w.pendingSynergyCount = seenPending.size
+  }
+
+  const uncoveredTargets = []
+  for (const ch of mergedResult.challenges) {
+    if (ch.completed) continue
+    const rule = rulesIndex.byIndex.get(ch.index)
+    if (rule?.phaseGroup === 'quick_misc') continue
+    if (coveredWholeChallenges.has(ch.index)) continue
+
+    const coveredSubs = coveredUndoneSubsByChallenge.get(ch.index) || new Set()
+    const totalSubs = ch.subItems || []
+    let neededSubIds = null
+
+    if (totalSubs.length === 0) {
+      neededSubIds = null
+    } else if (totalSubs.length === 1) {
+      if (coveredSubs.has(totalSubs[0].id)) continue
+      neededSubIds = [totalSubs[0].id]
+    } else if (rule?.selectableMode === 'pick_k') {
+      const doneCount = totalSubs.filter((s) => s.completed).length
+      const needCount = Math.max(0, ch.target - doneCount)
+      const deficit = needCount - coveredSubs.size
+      if (deficit <= 0) continue
+
+      const lockedList = Array.isArray(lockedChoices[ch.index] ?? lockedChoices[String(ch.index)])
+        ? (lockedChoices[ch.index] ?? lockedChoices[String(ch.index)])
+        : []
+      const preferredLocked = lockedList.filter((sid) => {
+        if (coveredSubs.has(sid)) return false
+        const sub = totalSubs.find((s) => s.id === sid)
+        return Boolean(sub && !sub.completed)
+      })
+      const preferredSet = new Set(preferredLocked)
+      const remainingCandidates = totalSubs
+        .filter((s) => !s.completed && !coveredSubs.has(s.id) && !preferredSet.has(s.id))
+        .sort((a, b) => {
+          const progA = a.current > 0 ? 0 : 1
+          const progB = b.current > 0 ? 0 : 1
+          if (progA !== progB) return progA - progB
+          const diffA = Number(rulesIndex.subById.get(a.id)?.difficulty || 2)
+          const diffB = Number(rulesIndex.subById.get(b.id)?.difficulty || 2)
+          if (diffA !== diffB) return diffA - diffB
+          return a.index - b.index
+        })
+        .map((s) => s.id)
+      neededSubIds = [...preferredLocked, ...remainingCandidates].slice(0, deficit)
+      if (neededSubIds.length === 0) continue
+    } else {
+      const missingSubs = totalSubs
+        .filter((s) => !s.completed && !coveredSubs.has(s.id))
+        .map((s) => s.id)
+      if (missingSubs.length === 0) continue
+      neededSubIds = missingSubs
+    }
+
+    uncoveredTargets.push({
+      ...buildTargetEntry(ch, rule, { subIds: neededSubIds, role: 'primary', rulesIndex, lang }),
+      difficulty: rule?.difficulty || 3,
+      phaseGroup: rule?.phaseGroup || 'mapping_mechanic',
+      synergyLinks: rule?.synergyLinks || []
+    })
+  }
+  uncoveredTargets.sort((a, b) => (a.difficulty || 3) - (b.difficulty || 3) || a.challengeIndex - b.challengeIndex)
 
   let completedBoardGroupCount = 0
   let totalRespecPoints = 0
@@ -3088,7 +3258,10 @@ export function applyLockedPlanProgress({
       remainingChallenges: Math.max(0, mergedResult.totalChallenges - mergedResult.completedChallenges),
       resolvedAtlasBudget,
       budgetSource,
+      lockedAtlasBudget,
+      lockedBudgetSource,
       quickStepCount: quickSteps.length,
+      uncoveredCount: uncoveredTargets.length,
       waveCount: waves.length,
       boardGroupCount: boardGroups.length,
       completedBoardGroupCount,
@@ -3105,6 +3278,7 @@ export function applyLockedPlanProgress({
     challenges: mergedResult.challenges,
     selectedChoices: lockedChoices,
     quickSteps,
+    uncoveredTargets,
     boardGroups,
     waves
   }
@@ -5139,6 +5313,7 @@ export function buildChallengeGuidePlan({
       prevMappingWaveId: fromWaveId,
       completed: false,
       isCurrentActive: false,
+      pendingSynergyCount: 0,
       targets: draft.targets,
       atlasOverlap: draft.atlasOverlap || null,
       atlasPlan,
@@ -5184,7 +5359,10 @@ export function buildChallengeGuidePlan({
       remainingChallenges: Math.max(0, mergedResult.totalChallenges - mergedResult.completedChallenges),
       resolvedAtlasBudget,
       budgetSource,
+      lockedAtlasBudget: resolvedAtlasBudget,
+      lockedBudgetSource: budgetSource,
       quickStepCount: quickSteps.length,
+      uncoveredCount: 0,
       waveCount: waves.length,
       boardGroupCount: boardGroups.length,
       completedBoardGroupCount: 0,
@@ -5201,6 +5379,7 @@ export function buildChallengeGuidePlan({
     challenges: mergedResult.challenges,
     selectedChoices,
     quickSteps,
+    uncoveredTargets: [],
     boardGroups,
     waves
   }

@@ -846,6 +846,7 @@ export const useChallengesStore = defineStore('challenges', () => {
 
   const challenges = computed(() => plan.value?.challenges || [])
   const quickSteps = computed(() => plan.value?.quickSteps || [])
+  const uncoveredTargets = computed(() => plan.value?.uncoveredTargets || [])
   const boardGroups = computed(() => plan.value?.boardGroups || [])
   const waves = computed(() => plan.value?.waves || [])
   const targetedWaves = computed(() => waves.value.filter((w) => w.waveKind === 'targeted'))
@@ -855,7 +856,10 @@ export const useChallengesStore = defineStore('challenges', () => {
     remainingChallenges: 40,
     resolvedAtlasBudget: atlasBudgetOverride.value ?? 150,
     budgetSource: 'default',
+    lockedAtlasBudget: atlasBudgetOverride.value ?? 150,
+    lockedBudgetSource: 'default',
     quickStepCount: 0,
+    uncoveredCount: 0,
     waveCount: 0,
     boardGroupCount: 0,
     completedBoardGroupCount: 0,
@@ -878,6 +882,12 @@ export const useChallengesStore = defineStore('challenges', () => {
     return true
   }
 
+  function sortedUniqueStrings(list) {
+    return Array.isArray(list)
+      ? [...new Set(list.map(String).filter(Boolean))].sort()
+      : []
+  }
+
   function regenerateAndLockPlan({ persist = true } = {}) {
     if (!catalog.value || !rules.value) return null
     const freshPlan = buildChallengeGuidePlan({
@@ -898,7 +908,10 @@ export const useChallengesStore = defineStore('challenges', () => {
       lang: lang.value,
       serverId: resolveAtlasServerId()
     })
-    const snapshot = createLockedPlanSnapshot(freshPlan)
+    const snapshot = createLockedPlanSnapshot(freshPlan, {
+      preferredMechanics: preferredMechanics.value,
+      excludedMechanics: excludedMechanics.value
+    })
     lockedPlan.value = snapshot
     setPinnedWaveOrderSilently(extractMappingWaveIds(snapshot))
     if (persist) persistState('lockedPlan')
@@ -978,6 +991,21 @@ export const useChallengesStore = defineStore('challenges', () => {
   const preferenceCount = computed(() => (
     preferredMechanics.value.length + excludedMechanics.value.length
   ))
+  const hasPendingPreferenceChanges = computed(() => {
+    if (!lockedPlan.value) return false
+    const appliedPref = sortedUniqueStrings(lockedPlan.value.appliedPreferences?.preferred || [])
+    const appliedExcl = sortedUniqueStrings(lockedPlan.value.appliedPreferences?.excluded || [])
+    const curPref = sortedUniqueStrings(preferredMechanics.value)
+    const curExcl = sortedUniqueStrings(excludedMechanics.value)
+    return !sameStringArray(appliedPref, curPref) || !sameStringArray(appliedExcl, curExcl)
+  })
+  const hasPendingBudgetChange = computed(() => {
+    if (!lockedPlan.value) return false
+    const lockedBudget = Number(lockedPlan.value.resolvedAtlasBudget || 150)
+    const targetBudget = Number(effectiveAtlasBudget.value || 150)
+    if (targetBudget === lockedBudget) return false
+    return atlasBudgetOverride.value !== null || lockedPlan.value.budgetSource === 'user'
+  })
 
   function toggleChallenge(index, nextCompleted = null) {
     const idxKey = String(index)
@@ -2296,6 +2324,7 @@ export const useChallengesStore = defineStore('challenges', () => {
     plan,
     challenges,
     quickSteps,
+    uncoveredTargets,
     boardGroups,
     waves,
     targetedWaves,
@@ -2308,6 +2337,8 @@ export const useChallengesStore = defineStore('challenges', () => {
     atlasProgressNeedsRefresh,
     manualOverrideCount,
     preferenceCount,
+    hasPendingPreferenceChanges,
+    hasPendingBudgetChange,
     hydratePersistedState,
     flushPendingPersist,
     ensureLoaded,

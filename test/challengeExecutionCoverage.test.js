@@ -539,7 +539,7 @@ test('顺序稳定性硬断言：27/40 刷新 #21.1(18->25)、推进 #9.9(40->50
   assert.deepEqual(commonAfterPrice, commonBeforePrice, '市价波动时存量刷图波次顺序不得跳变')
 })
 
-test('Store 顺序持久化、偏好自动重排、replanWaveOrder 手动重排及 UI 文案禁含「预设槽」校验', async () => {
+test('Store 锁定快照持久化、修改偏好不自动改盘、二次确认重排及 UI 文案禁含「预设槽」校验', async () => {
   setActivePinia(createPinia())
   const challengeStorage = createMemoryStorage()
   const atlasStore = useAtlasTreeStore()

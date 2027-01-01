@@ -1,10 +1,18 @@
 <template>
-  <article v-if="steps.length > 0" class="quick-card">
+  <article
+    v-if="steps.length > 0"
+    class="quick-card"
+    :class="{ 'quick-card--residual': variant === 'residual' }"
+  >
     <header class="quick-card__head">
       <div class="quick-card__title-wrap">
-        <span class="diff-dot diff-dot--1" aria-hidden="true" />
-        <h3 class="quick-card__title">{{ isEn ? 'Quick Zero-Respec Tasks' : '随手速通阶段' }}</h3>
-        <span class="quick-card__sub">{{ isEn ? `${steps.length} items · No Atlas respec` : `${steps.length} 项 · 无需改异界盘` }}</span>
+        <span
+          class="diff-dot"
+          :class="variant === 'residual' ? 'diff-dot--3' : 'diff-dot--1'"
+          aria-hidden="true"
+        />
+        <h3 class="quick-card__title">{{ resolvedTitle }}</h3>
+        <span class="quick-card__sub">{{ resolvedSubtitle }}</span>
       </div>
     </header>
 
@@ -18,8 +26,8 @@
           <el-checkbox
             v-if="!hasSubItems(step)"
             size="small"
-            :model-value="false"
-            @update:model-value="() => emit('toggle-challenge', step.challengeIndex, true)"
+            :model-value="Boolean(step.completed)"
+            @update:model-value="(val) => emit('toggle-challenge', step.challengeIndex, Boolean(val))"
           />
           <span class="quick-target-group__index">#{{ step.challengeIndex }}</span>
           <span class="quick-target-group__name">{{ step.title }}</span>
@@ -134,10 +142,26 @@ import { useChallengesStore } from '@/stores/challenges.js'
 import { getChallengeHeaderMarketAction, getSubItemMarketAction } from '../marketActions.js'
 import ChallengeMarketResultPanel from './ChallengeMarketResultPanel.vue'
 
-defineProps({
+const props = defineProps({
   steps: {
     type: Array,
     default: () => []
+  },
+  scope: {
+    type: String,
+    default: 'quick'
+  },
+  variant: {
+    type: String,
+    default: 'quick'
+  },
+  title: {
+    type: String,
+    default: ''
+  },
+  subtitle: {
+    type: String,
+    default: ''
   }
 })
 
@@ -146,12 +170,32 @@ const emit = defineEmits(['toggle-sub', 'toggle-challenge', 'open-login'])
 const store = useChallengesStore()
 const isEn = computed(() => store.lang === 'en')
 
+const resolvedTitle = computed(() => {
+  if (props.title) return props.title
+  if (props.variant === 'residual') {
+    return isEn.value ? 'Remaining Uncovered Challenges' : '未覆盖待收尾挑战'
+  }
+  return isEn.value ? 'Quick Zero-Respec Tasks' : '随手速通阶段'
+})
+
+const resolvedSubtitle = computed(() => {
+  if (props.subtitle) return props.subtitle
+  if (props.variant === 'residual') {
+    return isEn.value
+      ? `${props.steps.length} items · Locked waves & Atlas boards unchanged`
+      : `${props.steps.length} 项 · 不改动已锁定波次与天赋盘`
+  }
+  return isEn.value
+    ? `${props.steps.length} items · No Atlas respec`
+    : `${props.steps.length} 项 · 无需改异界盘`
+})
+
 function headerAction(challengeIndex) {
-  return getChallengeHeaderMarketAction(challengeIndex, { scope: 'quick', isEn: isEn.value })
+  return getChallengeHeaderMarketAction(challengeIndex, { scope: props.scope, isEn: isEn.value })
 }
 
 function subAction(subId) {
-  return getSubItemMarketAction(subId, { scope: 'quick', isEn: isEn.value })
+  return getSubItemMarketAction(subId, { scope: props.scope, isEn: isEn.value })
 }
 
 function isQueryLoading(queryKey) {
@@ -202,6 +246,10 @@ function synergyLabel(step) {
   background: var(--surface-1, var(--bg-primary));
   border: 1px solid var(--border-base);
   border-radius: var(--border-radius-md);
+
+  &--residual {
+    border-left: 3px solid var(--brand-color);
+  }
 }
 
 .quick-card__head {
@@ -227,6 +275,10 @@ function synergyLabel(step) {
 
   &--1 {
     background: var(--success-color);
+  }
+
+  &--3 {
+    background: var(--brand-color);
   }
 }
 

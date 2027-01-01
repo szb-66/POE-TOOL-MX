@@ -15,7 +15,12 @@
 
     <div class="pref-panel">
       <div class="pref-panel__head">
-        <span class="pref-panel__title">{{ isEn ? 'Mechanic Preferences' : '多选玩法锁定 / 排除' }}</span>
+        <div class="pref-panel__title-wrap">
+          <span class="pref-panel__title">{{ isEn ? 'Mechanic Preferences' : '多选玩法锁定 / 排除' }}</span>
+          <span v-if="store.hasPendingPreferenceChanges" class="pref-panel__pending">
+            {{ isEn ? 'Apply via Re-order' : '重排顺序后生效' }}
+          </span>
+        </div>
         <el-button
           v-if="store.preferenceCount > 0"
           link
@@ -92,10 +97,23 @@ const isEn = computed(() => store.lang === 'en')
   border-bottom: 1px solid var(--border-lighter);
 }
 
+.pref-panel__title-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
 .pref-panel__title {
   font-size: 13px;
   font-weight: 600;
   color: var(--text-primary);
+}
+
+.pref-panel__pending {
+  font-size: 11px;
+  color: var(--brand-color);
+  white-space: nowrap;
 }
 
 .pref-groups {

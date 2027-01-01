@@ -666,4 +666,237 @@ test('赛季切换自动刷新锁定快照；同赛季 URL 编码差异绝不误
   const waveCardSrc = fs.readFileSync(path.join(ROOT_DIR, 'src/domains/challenges/components/ChallengeWaveCard.vue'), 'utf8')
   assert.match(waveCardSrc, /wave-card--completed/, 'ChallengeWaveCard 应支持已完成波次原地收起样式')
   assert.match(waveCardSrc, /:model-value="Boolean\(target\.completed\)"/, 'ChallengeWaveCard 目标勾选框必须绑定真实 target.completed 状态')
+  assert.match(waveCardSrc, /pendingSynergyCount/, 'ChallengeWaveCard 折叠头应支持未承接顺带项轻量提示')
+
+  const prefPopoverSrc = fs.readFileSync(path.join(ROOT_DIR, 'src/domains/challenges/components/ChallengePreferencePopover.vue'), 'utf8')
+  assert.match(prefPopoverSrc, /hasPendingPreferenceChanges/, '玩法偏好面板应展示重排顺序后生效提示')
+})
+
+test('盲审 P1-1 回归：0/40 勾完 #11 后 #10 仍在右栏持续可见，且全主攻完成后右栏 100% 覆盖全部未完成挑战（0 漏项）', async () => {
+  setActivePinia(createPinia())
+  const atlasStore = useAtlasTreeStore()
+  await atlasStore.ensureLoaded({
+    graphOverride: ATLAS_GRAPH,
+    storageOverride: createMemoryStorage(),
+    skipAutoMarketLoad: true
+  })
+
+  const store = useChallengesStore()
+  await store.ensureLoaded({
+    catalogOverride: CATALOG,
+    rulesOverride: RULES,
+    graphOverride: ATLAS_GRAPH,
+    storageOverride: createMemoryStorage(),
+    skipAutoMarketLoad: true
+  })
+
+  const baseline = capturePlanFingerprint(store)
+  assert.equal(store.uncoveredTargets.length, 0, '0/40 初始完整规划不应有多余未覆盖项')
+
+  // 1. 0/40 仅勾选 #11 完成 -> 第 1 波主攻全部完成被标完成并折叠，但 #10 仍为 0/50 且仅在该波出现
+  store.toggleChallenge(11, true)
+  assert.deepEqual(capturePlanFingerprint(store), baseline, '勾选 #11 不得改动任何锁定波次与天赋盘')
+
+  const wave1 = store.waves.find((w) => w.id === 'wave_atlas_progression')
+  assert.equal(wave1.completed, true, '第 1 波主攻 #11 完成后应标完成以顺延到第 2 波')
+  assert.equal(wave1.pendingSynergyCount, 1, '第 1 波折叠头应标注 1 项未被后续活跃波次承接的顺带项 (#10)')
+
+  const ch10Uncovered = store.uncoveredTargets.find((u) => u.challengeIndex === 10)
+  assert.ok(ch10Uncovered, '#10 预言之敌必须立刻出现在右栏未覆盖待收尾清单中')
+  assert.equal(ch10Uncovered.current, 0)
+  assert.equal(ch10Uncovered.target, 50)
+  assert.ok(ch10Uncovered.description, '#10 待收尾条目应保留完整挑战说明')
+  assert.equal(
+    store.uncoveredTargets.some((u) => u.challengeIndex === 33),
+    false,
+    '#33 仍由后续未完成波次承接，不应在待收尾清单中重复出现'
+  )
+
+  // 完成 #10 后自动从待收尾清单消退，且第 1 波 pendingSynergyCount 归零
+  store.toggleChallenge(10, true)
+  assert.equal(store.uncoveredTargets.some((u) => u.challengeIndex === 10), false)
+  assert.equal(store.waves.find((w) => w.id === 'wave_atlas_progression')?.pendingSynergyCount, 0)
+  store.toggleChallenge(10, false)
+
+  // 2. 进一步完成所有 10 波的全部主攻挑战 -> 全部波次标为已完成，但剩余所有未完成挑战在右栏必须 100% 可见（0 漏项、0 重复）
+  const allPrimaryIndices = new Set(
+    store.waves.flatMap((w) => w.targets.filter((t) => t.role !== 'synergy').map((t) => t.challengeIndex))
+  )
+  for (const idx of allPrimaryIndices) {
+    store.toggleChallenge(idx, true)
+  }
+  assert.deepEqual(capturePlanFingerprint(store), baseline, '全主攻完成后锁定波次、顺序、内容与天赋盘仍 100% 不变')
+  assert.ok(store.waves.every((w) => w.completed), '所有波次主攻完成后应均处于已完成态')
+
+  const remainingIncomplete = store.challenges.filter((c) => !c.completed)
+  assert.ok(remainingIncomplete.length > 0)
+  const visibleRightIndices = new Set([
+    ...store.quickSteps.map((s) => s.challengeIndex),
+    ...store.uncoveredTargets.map((u) => u.challengeIndex),
+    ...store.waves.filter((w) => !w.completed).flatMap((w) => w.targets.map((t) => t.challengeIndex))
+  ])
+  for (const ch of remainingIncomplete) {
+    assert.ok(
+      visibleRightIndices.has(ch.index),
+      `右栏活跃可见指引漏掉未完成挑战 #${ch.index} ${ch.titleCn}`
+    )
+  }
+  // 校验 uncoveredTargets 无重复项
+  assert.equal(
+    new Set(store.uncoveredTargets.map((u) => u.challengeIndex)).size,
+    store.uncoveredTargets.length,
+    'uncoveredTargets 必须严格去重'
+  )
+})
+
+test('盲审 P1-2 回归：手勾 #37 -> 确认重排 -> 取消手勾/恢复同步态 -> 右栏立刻恢复 #37 指引且不改锁定盘 -> 再勾选自动消退', async () => {
+  setActivePinia(createPinia())
+  const atlasStore = useAtlasTreeStore()
+  await atlasStore.ensureLoaded({
+    graphOverride: ATLAS_GRAPH,
+    storageOverride: createMemoryStorage(),
+    skipAutoMarketLoad: true
+  })
+
+  const store = useChallengesStore()
+  await store.ensureLoaded({
+    catalogOverride: CATALOG,
+    rulesOverride: RULES,
+    graphOverride: ATLAS_GRAPH,
+    storageOverride: createMemoryStorage(),
+    skipAutoMarketLoad: true
+  })
+
+  // 1. 手勾 #37 完成并确认重排 -> 新锁定快照不包含 #37
+  store.toggleChallenge(37, true)
+  const res = await store.requestReplanOrder({ confirmImpl: async () => true })
+  assert.equal(res.ok, true)
+  assert.equal(
+    store.waves.some((w) => w.targets.some((t) => t.challengeIndex === 37)),
+    false,
+    '重排后新锁定波次不应包含已完成的 #37'
+  )
+  assert.equal(store.uncoveredTargets.some((u) => u.challengeIndex === 37), false)
+
+  const fpAfterReplan = capturePlanFingerprint(store)
+
+  // 2. 取消勾选 #37 -> 左栏未完成，右栏 uncoveredTargets 立刻出现 #37（带 3 个子项与说明），且原锁定波次和天赋盘 100% 不动
+  store.toggleChallenge(37, false)
+  assert.equal(store.challenges.find((c) => c.index === 37)?.completed, false)
+  assert.deepEqual(capturePlanFingerprint(store), fpAfterReplan, '取消勾选 #37 严禁改动已锁定波次与天赋盘')
+  const residual37 = store.uncoveredTargets.find((u) => u.challengeIndex === 37)
+  assert.ok(residual37, '取消勾选 #37 后必须在右栏待收尾清单中立即可见')
+  assert.equal(residual37.subItems.length, 3, '#37 为 5 选 3，应列出 3 个待完成子项')
+  assert.ok(residual37.description)
+
+  // 3. 逐个勾完其 3 个子项 -> #37 完成并从待收尾清单消退
+  for (const sub of residual37.subItems) {
+    store.toggleSubItem(37, sub.id, true)
+  }
+  assert.equal(store.challenges.find((c) => c.index === 37)?.completed, true)
+  assert.equal(store.uncoveredTargets.some((u) => u.challengeIndex === 37), false, '完成 #37 后应从待收尾清单消退')
+  assert.deepEqual(capturePlanFingerprint(store), fpAfterReplan)
+
+  // 4. 点击「恢复同步态」(resetAllManualOverrides) -> #37 恢复未完成，右栏再次立刻补回 #37，且锁定波次和天赋盘纹丝不动
+  store.resetAllManualOverrides()
+  assert.equal(store.challenges.find((c) => c.index === 37)?.completed, false)
+  assert.ok(store.uncoveredTargets.some((u) => u.challengeIndex === 37), '恢复同步态后 #37 应再次出现在待收尾清单')
+  assert.deepEqual(capturePlanFingerprint(store), fpAfterReplan)
+})
+
+test('盲审 P2 回归：0/40 立即投影估图完全一致、resetAtlasBudget 状态分离、待生效提示与拆组后再合并还原', async () => {
+  // 1. 0/40 刚生成立刻投影：总图数与各波次 estimatedMaps 必须 100% 一致
+  const fresh0 = buildChallengeGuidePlan({
+    catalog: CATALOG,
+    rules: RULES,
+    progressState: {},
+    atlasGraph: ATLAS_GRAPH,
+    itemPrices: BASE_PRICES,
+    lang: 'zh'
+  })
+  const snap0 = createLockedPlanSnapshot(fresh0)
+  const projected0 = buildChallengeGuidePlan({
+    catalog: CATALOG,
+    rules: RULES,
+    progressState: {},
+    atlasGraph: ATLAS_GRAPH,
+    itemPrices: BASE_PRICES,
+    lockedPlan: snap0,
+    lang: 'zh'
+  })
+  assert.equal(
+    projected0.summary.estimatedTotalMaps,
+    fresh0.summary.estimatedTotalMaps,
+    `无进度变化时锁定投影总图数(${projected0.summary.estimatedTotalMaps})必须等于原规划(${fresh0.summary.estimatedTotalMaps})`
+  )
+  for (let i = 0; i < fresh0.waves.length; i += 1) {
+    assert.equal(
+      projected0.waves[i].estimatedMaps,
+      fresh0.waves[i].estimatedMaps,
+      `波次 ${fresh0.waves[i].id} 无进度变化时 estimatedMaps 必须保持一致`
+    )
+  }
+
+  // 2. 拆组后再调回原序：boardGroups 应干净重并回原方案组数与原组 ID
+  const mappingIds0 = snap0.waves.filter((w) => w.waveKind === 'mapping').map((w) => w.id)
+  assert.ok(mappingIds0.length >= 4)
+  const swapped = [...mappingIds0]
+  ;[swapped[1], swapped[2]] = [swapped[2], swapped[1]]
+  const afterSplit = reorderLockedPlanWaves(snap0, swapped)
+  const afterRestore = reorderLockedPlanWaves(afterSplit, mappingIds0)
+  assert.equal(
+    afterRestore.boardGroups.length,
+    snap0.boardGroups.length,
+    '拆组后再恢复原波次顺序应重并回原方案组数量'
+  )
+  assert.deepEqual(
+    afterRestore.boardGroups.map((g) => g.id),
+    snap0.boardGroups.map((g) => g.id),
+    '恢复原顺序后方案组 ID 应完整还原'
+  )
+
+  // 3. resetAtlasBudget 状态分离 & hasPendingBudgetChange / hasPendingPreferenceChanges 精准状态机
+  setActivePinia(createPinia())
+  const atlasStore = useAtlasTreeStore()
+  await atlasStore.ensureLoaded({
+    graphOverride: ATLAS_GRAPH,
+    storageOverride: createMemoryStorage(),
+    skipAutoMarketLoad: true
+  })
+  const store = useChallengesStore()
+  await store.ensureLoaded({
+    catalogOverride: CATALOG,
+    rulesOverride: RULES,
+    graphOverride: ATLAS_GRAPH,
+    storageOverride: createMemoryStorage(),
+    skipAutoMarketLoad: true
+  })
+
+  assert.equal(store.hasPendingBudgetChange, false)
+  assert.equal(store.hasPendingPreferenceChanges, false)
+
+  // 无同步点数时设 95 -> 待生效 -> 确认重排生效 -> resetAtlasBudget 恢复 150/default 且标记待生效
+  store.setAtlasBudget(95)
+  assert.equal(store.effectiveAtlasBudget, 95)
+  assert.equal(store.summary.budgetSource, 'user')
+  assert.equal(store.summary.lockedAtlasBudget, 150)
+  assert.equal(store.hasPendingBudgetChange, true)
+
+  await store.requestReplanOrder({ confirmImpl: async () => true })
+  assert.equal(store.summary.lockedAtlasBudget, 95)
+  assert.equal(store.hasPendingBudgetChange, false)
+
+  store.resetAtlasBudget()
+  assert.equal(store.atlasBudgetOverride, null)
+  assert.equal(store.effectiveAtlasBudget, 150, '清空预算覆盖后待用预算应恢复默认 150，不得残留旧 95')
+  assert.equal(store.summary.budgetSource, 'default', '清空预算覆盖后 budgetSource 应恢复 default，不得残留 user')
+  assert.equal(store.summary.lockedAtlasBudget, 95, '未重新规划前已锁定天赋盘预算仍为 95')
+  assert.equal(store.hasPendingBudgetChange, true)
+
+  store.setMechanicPreference('ultimatum', 'preferred')
+  assert.equal(store.hasPendingPreferenceChanges, true)
+  await store.requestReplanOrder({ confirmImpl: async () => true })
+  assert.equal(store.hasPendingPreferenceChanges, false)
+  assert.equal(store.hasPendingBudgetChange, false)
+  assert.equal(store.summary.lockedAtlasBudget, 150)
 })
