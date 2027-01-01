@@ -93,15 +93,18 @@ import { SETTINGS_TABS, resolveSettingsTab } from '@/router/settingsNavigation'
 import { resetApplicationSettings } from './settingsReset.js'
 import { resetInterfaceTemplatesAndReconcile } from '@/utils/interfaceDetectionReconcile.js'
 import { SETTINGS_SEARCH_ITEMS, resolveSettingsSectionTarget, searchSettingsItems } from './settingsSearchIndex.js'
+import { createResilientAsyncLoader } from '@/utils/resilientAsyncComponent'
 import GeneralSettingsPanel from './panels/GeneralSettingsPanel.vue'
-const InterfaceDetectionSettings = defineAsyncComponent(() => import('./InterfaceDetectionSettings.vue'))
-const StashTabSelectionSettings = defineAsyncComponent(() => import('./StashTabSelectionSettings.vue'))
-const FeedbackSettings = defineAsyncComponent(() => import('./FeedbackSettings.vue'))
-const AutomationSettingsPanel = defineAsyncComponent(() => import('./panels/AutomationSettingsPanel.vue'))
-const SystemSettingsPanel = defineAsyncComponent(() => import('./panels/SystemSettingsPanel.vue'))
-const OverlaySettingsPanel = defineAsyncComponent(() => import('./panels/OverlaySettingsPanel.vue'))
 import packageConfig from '../../../package.json'
 import { isPrereleaseVersion } from '../../../shared/semver.js'
+
+const retrySettingsTab = (tab) => { visitedTabs.delete(tab); void nextTick(() => visitedTabs.add(tab)) }
+const InterfaceDetectionSettings = defineAsyncComponent(createResilientAsyncLoader(() => import('./InterfaceDetectionSettings.vue'), { label: '界面识别设置', onRetry: () => retrySettingsTab('detection') }))
+const StashTabSelectionSettings = defineAsyncComponent(createResilientAsyncLoader(() => import('./StashTabSelectionSettings.vue'), { label: '仓库页识别设置', onRetry: () => retrySettingsTab('detection') }))
+const FeedbackSettings = defineAsyncComponent(createResilientAsyncLoader(() => import('./FeedbackSettings.vue'), { label: '问题反馈', onRetry: () => retrySettingsTab('feedback') }))
+const AutomationSettingsPanel = defineAsyncComponent(createResilientAsyncLoader(() => import('./panels/AutomationSettingsPanel.vue'), { label: '自动操作设置', onRetry: () => retrySettingsTab('automation') }))
+const SystemSettingsPanel = defineAsyncComponent(createResilientAsyncLoader(() => import('./panels/SystemSettingsPanel.vue'), { label: '系统设置', onRetry: () => retrySettingsTab('system') }))
+const OverlaySettingsPanel = defineAsyncComponent(createResilientAsyncLoader(() => import('./panels/OverlaySettingsPanel.vue'), { label: '覆盖层设置', onRetry: () => retrySettingsTab('overlay') }))
 
 const PROJECT_URL = 'https://github.com/szb-66/POE-TOOL-MX'
 const isPrereleaseBuild = isPrereleaseVersion(packageConfig.version)
@@ -123,13 +126,7 @@ const settingsTabs = computed(() => [
   { name: 'detection', label: '界面识别' },
   { name: 'overlay', label: '覆盖层' },
   { name: 'system', label: '系统' },
-  {
-    name: 'feedback',
-    label: '问题反馈',
-    dot: feedbackRepliesStore.unreadCount > 0,
-    dotTone: 'danger',
-    dotLabel: '反馈有新回复'
-  },
+  { name: 'feedback', label: '问题反馈', dot: feedbackRepliesStore.unreadCount > 0, dotTone: 'danger', dotLabel: '反馈有新回复' },
   { name: 'about', label: '关于' }
 ])
 const activeTab = ref(readPersistentTab(SETTINGS_TAB_STORAGE_KEY, SETTINGS_TABS, 'general'))

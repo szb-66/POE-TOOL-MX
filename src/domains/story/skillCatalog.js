@@ -66,14 +66,24 @@ function indexCatalog(serverId, data) {
   }
 }
 
+function importSkillCatalogModule(serverId) {
+  // Vite 开发态将 JSON 转为 ESM JS（text/javascript），带 { with: { type: 'json' } } 会触发浏览器严格 MIME 报错；
+  // 纯 Node 环境（单测等）则仍需 JSON import attribute。
+  if (typeof import.meta.env !== 'undefined') {
+    return serverId === 'international'
+      ? import('./skillCatalog.international.json')
+      : import('./skillCatalog.json')
+  }
+  return serverId === 'international'
+    ? import('./skillCatalog.international.json', { with: { type: 'json' } })
+    : import('./skillCatalog.json', { with: { type: 'json' } })
+}
+
 function loadRawSkillCatalog(serverId = 'cn') {
   const normalized = serverId === 'international' ? 'international' : 'cn'
   if (loadedCatalogs.has(normalized)) return Promise.resolve(loadedCatalogs.get(normalized))
   if (!catalogPromises.has(normalized)) {
-    const task = (normalized === 'international'
-      ? import('./skillCatalog.international.json', { with: { type: 'json' } })
-      : import('./skillCatalog.json', { with: { type: 'json' } })
-    ).then(module => {
+    const task = importSkillCatalogModule(normalized).then(module => {
       const data = module?.default || module || { skills: [] }
       indexCatalog(normalized, data)
       loadedCatalogs.set(normalized, data)
