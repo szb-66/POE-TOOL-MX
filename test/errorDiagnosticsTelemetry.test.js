@@ -3535,3 +3535,138 @@ test('Item 818：stash-valuation:query-item-market-price 无在线挂单与无�
   assert.equal(captured[0].stage, 'ipc:stash-valuation:query-item-market-price')
   assert.equal(captured[1].errorCode, 'INVALID_REQUEST')
 })
+
+test('PROCESS_NOT_WHITELISTED 主/渲染双端遥测去噪与默认白名单安全边界，以及 start-bag-detection 超时结构化错误码分类', async () => {
+  const { DEFAULT_GAME_WINDOW_PROCESS_NAMES } = await import('../shared/gameWindowTitles.js')
+  const {
+    WINDOW_ACTIVATION_CODES,
+    gameActivationFailureMessage
+  } = await import('../electron/modules/window/activation.js')
+  const {
+    DETECTION_STARTUP_TIMEOUT_CODE,
+    waitForDetectionStartup
+  } = await import('../electron/modules/bag/orchestrator.js')
+  const { formatProcessNotWhitelistedMessage } = await import('../shared/gameWindowDiagnostics.js')
+
+  // 1) 安全边界：绝不将未知第三方进程加入默认游戏进程白名单
+  assert.equal(
+    DEFAULT_GAME_WINDOW_PROCESS_NAMES.some(name => String(name).toLowerCase() === 'game.yozi.exe'),
+    false,
+    '默认白名单不得包含来历不明的第三方进程名 Game.yozi.exe'
+  )
+
+  // 2) 主进程与渲染进程双端均豁免 PROCESS_NOT_WHITELISTED
+  const guideMessage = formatProcessNotWhitelistedMessage('Game.yozi.exe')
+  assert.match(guideMessage, /Game\.yozi\.exe/)
+  assert.equal(shouldIgnoreRuntimeError({
+    errorCode: WINDOW_ACTIVATION_CODES.PROCESS_NOT_WHITELISTED,
+    message: guideMessage
+  }), true)
+  assert.equal(shouldIgnoreRuntimeError({
+    errorCode: 'PROCESS_NOT_WHITELISTED',
+    message: guideMessage
+  }), true)
+
+  const reporter = new ErrorDiagnosticsReporter({ runtimeMode: 'development' })
+  const rec = await reporter.recordRuntimeError({
+    moduleKey: 'ipc_main',
+    errorCode: WINDOW_ACTIVATION_CODES.PROCESS_NOT_WHITELISTED,
+    message: guideMessage,
+    stage: 'ipc:pick-screen-coordinate'
+  })
+  assert.equal(rec.queued, false)
+  assert.equal(rec.reason, 'ignored')
+  reporter.stop()
+
+  assert.equal(
+    extractRuntimeErrorPayload({
+      moduleKey: 'ipc_main',
+      errorCode: 'process-not-whitelisted',
+      message: guideMessage,
+      stage: 'ipc:screen-picker-region'
+    }),
+    null,
+    '渲染进程同样应豁免 PROCESS_NOT_WHITELISTED'
+  )
+
+  // 3) 端到端 IPC 包装器：pick-screen-coordinate / screen-picker-region 返回 process-not-whitelisted 0 上报，真实失败仍上报
+  const captured = []
+  const handlers = new Map()
+  const fakeIpcMain = {
+    handle(channel, fn) {
+      handlers.set(channel, fn)
+    }
+  }
+  installIpcErrorDiagnostics(fakeIpcMain, () => ({
+    async recordRuntimeError(payload) {
+      captured.push(payload)
+      return { queued: true }
+    }
+  }))
+
+  let pickerMode = 'not-whitelisted'
+  fakeIpcMain.handle('pick-screen-coordinate', async () => (
+    pickerMode === 'not-whitelisted'
+      ? {
+          success: false,
+          canceled: false,
+          error: { code: WINDOW_ACTIVATION_CODES.PROCESS_NOT_WHITELISTED, message: guideMessage }
+        }
+      : {
+          success: false,
+          canceled: false,
+          error: { code: 'SCREEN_CAPTURE_FAILED', message: '截屏句柄初始化失败' }
+        }
+  ))
+  fakeIpcMain.handle('screen-picker-region', async () => ({
+    success: false,
+    canceled: false,
+    error: {
+      code: WINDOW_ACTIVATION_CODES.PROCESS_NOT_WHITELISTED,
+      message: gameActivationFailureMessage({
+        code: WINDOW_ACTIVATION_CODES.PROCESS_NOT_WHITELISTED,
+        message: guideMessage
+      })
+    }
+  }))
+
+  const coordRes = await handlers.get('pick-screen-coordinate')({})
+  const regionRes = await handlers.get('screen-picker-region')({})
+  assert.equal(coordRes.success, false)
+  assert.equal(regionRes.success, false)
+  assert.equal(captured.length, 0, 'pick-screen-coordinate 与 screen-picker-region 的 PROCESS_NOT_WHITELISTED 不得上报遥测')
+
+  // 反向守卫：真实截屏故障仍正常上报
+  pickerMode = 'capture-failed'
+  await handlers.get('pick-screen-coordinate')({})
+  assert.equal(captured.length, 1)
+  assert.equal(captured[0].errorCode, 'SCREEN_CAPTURE_FAILED')
+  assert.equal(captured[0].stage, 'ipc:pick-screen-coordinate')
+
+  // 4) start-bag-detection 启动超时走结构化 DETECTION_STARTUP_TIMEOUT 而非裸 IPC_FAILED
+  fakeIpcMain.handle('start-bag-detection', async () => {
+    const hung = Object.assign(new EventEmitter(), {
+      exitCode: null,
+      signalCode: null,
+      stdout: new EventEmitter()
+    })
+    try {
+      await waitForDetectionStartup(hung, { timeoutMs: 25 })
+      return { success: true }
+    } catch (error) {
+      return {
+        success: false,
+        error: error.message,
+        ...(error?.code ? { code: String(error.code) } : {})
+      }
+    }
+  })
+
+  const bagTimeoutRes = await handlers.get('start-bag-detection')({})
+  assert.equal(bagTimeoutRes.success, false)
+  assert.equal(bagTimeoutRes.code, DETECTION_STARTUP_TIMEOUT_CODE)
+  assert.equal(captured.length, 2)
+  assert.equal(captured[1].moduleKey, 'stash_trade')
+  assert.equal(captured[1].errorCode, DETECTION_STARTUP_TIMEOUT_CODE)
+  assert.equal(captured[1].stage, 'ipc:start-bag-detection')
+})

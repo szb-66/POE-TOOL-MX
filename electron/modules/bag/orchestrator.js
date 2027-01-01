@@ -41,10 +41,12 @@ export const describeDetectionExit = ({ code, terminalReason = '', stderr = '', 
   return Number.isInteger(code) ? `检测进程异常退出（退出码 ${code}）` : '检测进程异常退出'
 }
 
+export const DETECTION_STARTUP_TIMEOUT_CODE = 'DETECTION_STARTUP_TIMEOUT'
+
 export const waitForDetectionStartup = (
   child,
   {
-    timeoutMs = 5000,
+    timeoutMs = 8000,
     progressTimeoutMs = null,
     getFailureReason = () => ''
   } = {}
@@ -54,7 +56,7 @@ export const waitForDetectionStartup = (
       reject(new Error(getFailureReason(child.exitCode) || describeDetectionExit({ code: child.exitCode })))
       return
     }
-    const baseTimeoutMs = Math.max(1, Number(timeoutMs) || 5000)
+    const baseTimeoutMs = Math.max(1, Number(timeoutMs) || 8000)
     const effectiveProgressTimeoutMs = (
       progressTimeoutMs !== null && Number.isFinite(Number(progressTimeoutMs))
     )
@@ -108,15 +110,25 @@ export const waitForDetectionStartup = (
             armTimer(grantMs)
             return
           }
-          finish(new Error('检测进程启动超时，未收到运行状态'))
+          finish(Object.assign(
+            new Error('检测进程启动超时，未收到运行状态'),
+            { code: DETECTION_STARTUP_TIMEOUT_CODE }
+          ))
         })
       }, waitMs)
     }
 
     const parser = createEventLineParser((event) => {
       if (event.event === 'detection-state') finish()
-      else if (event.event === 'detection-error') finish(new Error(event.reason || '检测器启动失败'))
-      else if (event.event === 'detection-starting' && !progressExtended) {
+      else if (event.event === 'detection-error') {
+        const failureCode = String(event.failureCode || event.code || '').trim()
+        const configurationIssueId = String(event.configurationIssueId || '').trim()
+        finish(Object.assign(
+          new Error(event.reason || '检测器启动失败'),
+          failureCode ? { code: failureCode, failureCode } : {},
+          configurationIssueId ? { configurationIssueId } : {}
+        ))
+      } else if (event.event === 'detection-starting' && !progressExtended) {
         progressExtended = true
         if (effectiveProgressTimeoutMs > baseTimeoutMs) {
           armTimer(effectiveProgressTimeoutMs)

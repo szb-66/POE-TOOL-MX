@@ -8,6 +8,7 @@ import path from 'node:path'
 import vm from 'node:vm'
 import { fileURLToPath } from 'node:url'
 import {
+  DETECTION_STARTUP_TIMEOUT_CODE,
   createEventLineParser,
   describeDetectionExit,
   waitForDetectionStartup
@@ -131,9 +132,12 @@ test('waitForDetectionStartup: 收到 detection-starting 后给予有界视觉�
   })
   const hungPromise = waitForDetectionStartup(hungAfterProgress, { timeoutMs: 60, progressTimeoutMs: 140 })
   hungAfterProgress.stdout.emit('data', 'EVENT {"event":"detection-starting","stage":"loading-vision"}\n')
-  await assert.rejects(hungPromise, /检测进程启动超时，未收到运行状态/)
+  await assert.rejects(
+    hungPromise,
+    (error) => error?.code === DETECTION_STARTUP_TIMEOUT_CODE && /检测进程启动超时，未收到运行状态/.test(error?.message)
+  )
 
-  // 收到 detection-starting 后若随后发生真实错误，应立即失败而不等待超时
+  // 收到 detection-starting 后若随后发生真实错误，应立即失败并保留结构化 failureCode / configurationIssueId
   const failedAfterProgress = Object.assign(new EventEmitter(), {
     exitCode: null,
     signalCode: null,
@@ -142,8 +146,14 @@ test('waitForDetectionStartup: 收到 detection-starting 后给予有界视觉�
   const failPromise = waitForDetectionStartup(failedAfterProgress, { timeoutMs: 500, progressTimeoutMs: 2000 })
   const startedAt = Date.now()
   failedAfterProgress.stdout.emit('data', 'EVENT {"event":"detection-starting","stage":"loading-vision"}\n')
-  failedAfterProgress.stdout.emit('data', 'EVENT {"event":"detection-error","reason":"界面标题模板无法加载"}\n')
-  await assert.rejects(failPromise, /界面标题模板无法加载/)
+  failedAfterProgress.stdout.emit('data', 'EVENT {"event":"detection-error","reason":"界面标题模板无法加载","failureCode":"TEMPLATE_INVALID","configurationIssueId":"template.stash-title"}\n')
+  await assert.rejects(
+    failPromise,
+    (error) => error?.code === 'TEMPLATE_INVALID'
+      && error?.failureCode === 'TEMPLATE_INVALID'
+      && error?.configurationIssueId === 'template.stash-title'
+      && /界面标题模板无法加载/.test(error?.message)
+  )
   assert.ok(Date.now() - startedAt < 300, '真实错误应立即拒绝，不得拖延到超时')
 })
 
