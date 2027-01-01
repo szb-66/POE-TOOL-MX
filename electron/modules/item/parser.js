@@ -3,7 +3,7 @@ import { recoverGbkSignedCharMojibake } from '../../../shared/gbkMojibake.js'
 import { stripItemNameBasePrefixesWithMeta } from '../../../shared/itemNamePrefixes.js'
 import { stripItemNameDecorations } from '../../../shared/itemNameDecoration.js'
 import { findVaalGemBodySection, hasVaalSkillPrefix, isTrarthusGemName } from '../../../shared/vaalGemRules.js'
-import { stripFixedValueAnnotation } from '../../../shared/itemModifierText.js'
+import { stripFixedValueAnnotation, UNRESOLVED_MODIFIER_HEADER } from '../../../shared/itemModifierText.js'
 import { enrichMapItemModTextAliases } from '../../../shared/mapAffixCnAliases.js'
 import { parseHeistMetadata } from './heist.js'
 import { parseLogbookMetadata } from './logbook.js'
@@ -570,7 +570,7 @@ export function parseItemInfo(clipboardText) {
       const fallbackExplicitType = /[仅僅]限稀有|稀有限定|\bRare-only\b|[亵褻][渎瀆]的|已[亵褻][渎瀆]|\bDesecrated\b/i.test(semanticHeader)
         ? 'explicit'
         : null
-      const type = semanticType || affixType || fallbackExplicitType
+      const type = line === UNRESOLVED_MODIFIER_HEADER ? 'unresolved' : semanticType || affixType || fallbackExplicitType
       if (type) {
         try {
           const nameMatch = line.match(/"([^"]+)"/);

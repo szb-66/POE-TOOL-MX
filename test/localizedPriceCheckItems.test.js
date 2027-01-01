@@ -1874,7 +1874,15 @@ test('繁体中文官方阶级地图（地圖（階級 16）含空格及前后�
   assert.ok(res2.model.stats.some((s) => s.id === 'implicit.stat_2696470877'))
   assert.ok(res2.model.stats.some((s) => s.id === 'pseudo.pseudo_map_more_map_drops' && s.values[0] === 35))
   assert.ok(res2.model.stats.some((s) => s.id === 'pseudo.pseudo_map_more_currency_drops' && s.values[0] === 47))
-  assert.ok(res2.model.information.some((info) => info.id === 'moreThreads' && info.value === 36))
+  const threads = res2.model.stats.find(stat => stat.id === 'pseudo.pseudo_map_more_scarab_drops')
+  assert.deepEqual(threads.values, [36])
+  assert.equal(threads.enabled, false)
+  assert.ok(!requests[1].query.query.stats.flatMap(group => group.filters).some(filter => filter.id === threads.id))
+
+  threads.enabled = true
+  await service.check({ model: res2.model, league: 'Covens' })
+  const selected = requests.at(-1).query.query.stats.flatMap(group => group.filters).filter(filter => filter.id === threads.id)
+  assert.deepEqual(selected.map(filter => filter.value.min), [36])
 
   const res3 = await service.check({ text: rareTwMapWithEnfeeble, league: 'Covens', options: { initialSelection: 'all' } })
   assert.deepEqual(res3.model.unknownStats, [])

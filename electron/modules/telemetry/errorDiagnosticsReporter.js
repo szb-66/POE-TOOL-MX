@@ -80,7 +80,7 @@ const HARD_BLOCKED_SECRET_OR_NOTE_PATTERNS = [
   /(?:^|[\s;,])(?:Set-)?Cookie\s*[:=]/i,
   /(?:^|[\s;,])Authorization\s*:\s*\S+/i,
   /\bBearer\s+[A-Za-z0-9._~+/=-]{8,}/i,
-  /\b(?:access_token|refresh_token|id_token|session_id|session_token|auth_token|api_key|secret_key|password|passwd|cookie)\s*[:=]\s*[^\s,;'"&]{4,}/i,
+  /\b(?:token|access_token|refresh_token|id_token|session_id|session_token|auth_token|api_key|secret_key|password|passwd|cookie)\s*[:=]\s*[^\s,;'"&]{4,}/i,
   /[?&](?:token|access_token|refresh_token|session|session_id|key|secret|password|auth|code)=[^&\s]{4,}/i,
   /\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/
 ]

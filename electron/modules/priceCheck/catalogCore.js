@@ -1233,7 +1233,13 @@ function matchesResolver(entry, normalized, context) {
 }
 
 export function resolveCatalogStat(catalog, text, type = 'explicit', context = {}) {
-  const normalized = compact(text)
+  const original = compact(text)
+  // 官方 100|# 变体省略概率。仅还原完整旧句，仍由当前目录按来源、冷却和消耗精确匹配。
+  const guaranteedTrigger = catalog.locale === 'en' &&
+    original === 'Trigger a Socketed Spell when you Use a Skill, with a 8 second Cooldown Spells Triggered this way have 150% more Cost'
+  const normalized = guaranteedTrigger
+    ? '100% chance to Trigger a Socketed Spell on Using a Skill, with a 8 second Cooldown Spells Triggered this way have 150% more Cost'
+    : original
   const index = buildMatcherIndex(catalog)
   const key = matcherIndexKey(normalized)
   const candidates = []
@@ -1265,6 +1271,7 @@ export function resolveCatalogStat(catalog, text, type = 'explicit', context = {
       : match.slice(1).map(Number).filter(Number.isFinite).map((value) => value * multiplier)
     const primaryArity = placeholderSignature(entry.matchers?.[0])
     for (const id of Array.isArray(rawIds) ? rawIds : [rawIds]) {
+      if (guaranteedTrigger && (id !== type + '.stat_3079007202' || !entry.refs?.includes(original))) continue
       if (shieldBlockAlias && id !== `${type}.${SHIELD_BLOCK_STAT}`) continue
       if (staffBlockAlias && id !== `${type}.${STAFF_BLOCK_STAT}`) continue
       // 非盾牌/非长杖物品不允许通过裸别名误配盾牌/长杖专属局部格挡词缀

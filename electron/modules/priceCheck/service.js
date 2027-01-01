@@ -1,5 +1,6 @@
 import fs from 'node:fs'
 import path from 'node:path'
+import { sanitizeUnmatchedCnLine } from '../telemetry/errorDiagnosticsReporter.js'
 import { isMercenaryWarrantText, parseItemInfo } from '../item/parser.js'
 import {
   CHAOS_ERROR_CODES,
@@ -3228,19 +3229,18 @@ export class PriceCheckService {
     }
     const item = this.callRule('parseItemInfo', input)
     if (!item) throw new ChaosRecipeError(CHAOS_ERROR_CODES.INVALID_REQUEST, '剪贴板中没有可识别的物品')
-    if (this.lastUnresolvedLines.length && typeof this.errorDiagnostics?.recordUnmatchedCnLines === 'function') {
-      try {
-        void this.errorDiagnostics.recordUnmatchedCnLines({
-          lines: this.lastUnresolvedLines,
-          featureKey: 'price_check',
-          itemCategory: item.category || extractQuickItemPreview(recoveredInput)?.itemClass || '',
-          errorCode: 'LOCALIZATION_STATS_PARTIAL'
-        })
-      } catch { /* ignore telemetry failure */ }
-    }
     try {
       const model = this.modelFromItem(item, options)
-      // Viscera already requires an exact category-scoped catalog base after removing a display grade.
+      // 英文魔法装备名包含前后缀，校验解析出的交易底材。中文仍需防止未知译名被后缀匹配降级。
+      if (!localized && this.client.server?.id === 'international' && !model.identityResolution?.required &&
+          /^(?:weapon|armour|accessory|jewel|flask)(?:\.|$)/.test(model.identity.category)) {
+        const { type, name, category } = model.identity
+        const family = category.split('.')[0]
+        if (!(this.catalog.items || []).some(entry => (entry.baseType || entry.type) === type &&
+          (!entry.category || entry.category === family) && (!name || entry.name === name))) {
+          throw new Error('英文物品底材未匹配国际服交易目录，已阻止查询')
+        }
+      }
       if (localized && model.identity.category !== 'viscera') {
         const identity = model.identity
         // Do not let the generic model's suffix fallback reduce an unknown translated base to "Ring".
@@ -3264,6 +3264,25 @@ export class PriceCheckService {
       }
       this.callRule('applyOriginalModifierText', model, lineMappings)
       if (ambiguousLines.length) this.attachAmbiguousCandidates(model, ambiguousLines)
+      if (this.client.server?.id === 'international' && typeof this.errorDiagnostics?.recordUnmatchedCnLines === 'function') {
+        // 只采集剪贴板解析时的未知行，手动调整筛选不重复上报。英文仅保留脱敏模板。
+        const lines = new Set(this.lastUnresolvedLines)
+        const englishUnknowns = localized ? [] : (model.unknownStats || [])
+        for (const { text, type, candidates } of englishUnknowns) {
+          if (type === 'unresolved' || candidates?.length || !/[a-z]/i.test(text) || /[\u3400-\u9fff]/u.test(text)) continue
+          const sample = sanitizeUnmatchedCnLine(text)
+          if (sample) lines.add(sample.normalizedLine)
+        }
+        if (lines.size) {
+          try {
+            void Promise.resolve(this.errorDiagnostics.recordUnmatchedCnLines({
+              lines: [...lines].slice(0, 24), featureKey: 'price_check',
+              itemCategory: item.category || extractQuickItemPreview(recoveredInput)?.itemClass || '',
+              errorCode: 'LOCALIZATION_STATS_PARTIAL'
+            })).catch(() => {})
+          } catch { /* ignore telemetry failure */ }
+        }
+      }
       const runtimePatchHint = this.detectRuntimeAffixPatchHint({ itemText: recoveredInput, item, model })
       if (runtimePatchHint) {
         model.affixPatchHint = runtimePatchHint

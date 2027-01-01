@@ -902,6 +902,26 @@ function fixture() {
   return { service, searches }
 }
 
+test('国际服纯英文底材校验，未知词缀脱敏去重上报，保留可查条件', async () => {
+  const { service, searches } = fixture()
+  const reports = []
+  const failures = []
+  service.onPriceCheckFailure = event => failures.push(event)
+  service.errorDiagnostics = { recordUnmatchedCnLines: data => reports.push(data) }
+  const check = text => service.check({ text, league: 'Covens', options: { initialSelection: 'all' } })
+  await check(english.replace('Coral Ring', 'Coral Ring【T1】'))
+  assert.equal(searches[0].query.query.type, 'Coral Ring')
+  await assert.rejects(check(english.replace('Coral Ring', 'Coral Ring【bad】')), /未匹配国际服交易目录/)
+  assert.equal(searches.length, 1)
+  await check(english.replace('maximum Life', 'maximum Liffe\n+92 to maximum Liffe\n+12 to Token=private'))
+  assert.equal(reports.length, 1)
+  assert.equal(failures.length, 1)
+  assert.equal(failures[0].stage, 'parse')
+  assert.equal(reports[0].errorCode, 'LOCALIZATION_STATS_PARTIAL')
+  assert.deepEqual(reports[0].lines, ['+# to maximum Liffe'])
+  assert.deepEqual(searches.at(-1).query.query.stats.flatMap(group => group.filters).map(f => f.value.min), [23])
+})
+
 test('中文详细词缀按原文显示，分开的效果保留数值范围，国际服查询与英文等价', () => {
   const { service } = fixture()
   const localized = service.parse(original, { initialSelection: 'all' })

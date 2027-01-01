@@ -1,3 +1,6 @@
+// 保留无法确认来源的详细词缀块边界，禁止其正文降级为显式词缀。
+export const UNRESOLVED_MODIFIER_HEADER = '{ Unresolved Modifier }'
+
 // This clipboard display annotation is not part of a trade stat condition.
 const FIXED_VALUE_ANNOTATION_LABELS = Object.freeze([
   '数值不可调整',

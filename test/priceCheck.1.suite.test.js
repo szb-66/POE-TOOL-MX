@@ -869,6 +869,30 @@ test('丝绒手套按护甲防御属性消歧为 Velour Gloves 或 Velvet Gloves
   ])
   assert.equal(cnCheck.searches[0].query.stats.flatMap(group => group.filters).length, 6)
 
+  for (const fire of ['【T1】+44(42-45)% 火焰抗性', '<rgb(255,0,0)>{<size:32>{+44(42-45)% 火焰抗性}}', '+44(42-45)% 火焰\n抗性']) {
+    const { service, searches } = fixture(bundled, velourEntries)
+    const reports = []
+    service.errorDiagnostics = { recordUnmatchedCnLines: data => reports.push(data) }
+    const text = velourGlovesText.replace('+44(42-45)% 火焰抗性', fire)
+    const result = await service.check({ text, league: 'Covens', options: { initialSelection: 'all' } })
+    assert.deepEqual(result.model.unknownStats, [], fire)
+    assert.deepEqual(reports, [])
+    assert.ok(searches[0].query.stats.flatMap(group => group.filters).some(f => f.id === 'explicit.stat_3372524247' && f.value.min === 44))
+  }
+  const broken = fixture(bundled, velourEntries)
+  const stages = []
+  const record = broken.service.recordFailure.bind(broken.service)
+  broken.service.recordFailure = (stage, ...args) => {
+    stages.push(stage)
+    return record(stage, ...args)
+  }
+  const damaged = await broken.service.check({ text: velourGlovesText.replace('大师级 前缀属性', '上级词条'), league: 'Covens', options: { initialSelection: 'all' } })
+  assert.ok(damaged.model.unknownStats.some(stat => stat.text.includes('57') && stat.type === 'unresolved'))
+  assert.deepEqual(stages, ['stat-match'])
+  const safeFilters = broken.searches[0].query.stats.flatMap(group => group.filters)
+  assert.equal(safeFilters.length, 5)
+  assert.ok(!safeFilters.some(f => f.id.endsWith('124859000')))
+
   const autoCheck = fixture(bundled, velourEntries)
   await autoCheck.service.check({ text: velourGlovesText, league: 'Covens', options: { initialSelection: 'auto' } })
   assert.equal(autoCheck.searches[0].query.filters.type_filters.filters.category.option, 'armour.gloves')

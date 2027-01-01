@@ -293,6 +293,9 @@ export function createPriceCheckModel(item, catalog, options = {}, mercenaryReso
     const resolutionText = rawType === 'veiled' && modifier.name ? modifier.name : text
     const preferSanctumNamespace = isSanctumRelic && rawType === 'explicit'
     const resolveModifierWithType = (candidateType) => {
+      if (candidateType === 'unresolved') {
+        return [{ text, resolution: { match: null, candidates: [], reason: 'unknown-header' } }]
+      }
       const combined = modifier.standaloneGroup
         ? { match: null, candidates: [], reason: 'not-found' }
         : resolveCatalogStat(catalog, tradeStatText(resolutionText), candidateType, context)
@@ -341,6 +344,7 @@ export function createPriceCheckModel(item, catalog, options = {}, mercenaryReso
           tier: Number(modifier.tier) || null,
           tags: Array.isArray(modifier.tags) ? modifier.tags.map((tag) => safeText(tag, 40)).filter(Boolean) : [],
           reason: ({
+            'unknown-header': '词缀头无法识别，已跳过该条件',
             ambiguous: '存在多个官方候选，请选择正确词缀',
             'type-mismatch': '官方目录只有其他词缀类型，已阻止错查',
             'not-found': '官方交易目录没有对应过滤项'
@@ -568,9 +572,13 @@ export function createPriceCheckModel(item, catalog, options = {}, mercenaryReso
       suffix: ''
     })
   }
-  for (const [field, label, id] of MAP_REWARD_STATS) {
+  for (const [field, label, defaultId] of MAP_REWARD_STATS) {
     const value = Number(item[field])
     if (!Number.isFinite(value) || value <= 0) continue
+    // 国际目录沿用旧圣甲虫 ID，国服同 ID 仍指圣甲虫，按实际目录文案确认。
+    const id = field === 'moreThreads' && catalog?.locale === 'en' &&
+      resolveCatalogStat(catalog, `More Threads: ${value}%`, 'pseudo').match?.id === 'pseudo.pseudo_map_more_scarab_drops'
+      ? 'pseudo.pseudo_map_more_scarab_drops' : defaultId
     if (officialCategory?.category !== 'map' || !catalog || !catalogHasStat(catalog, id, 'pseudo')) {
       model.information.push({ id: field, label, value, suffix: '%' })
       continue

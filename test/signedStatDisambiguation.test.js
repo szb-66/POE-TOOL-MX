@@ -54,6 +54,7 @@ const FIXTURE_ENTRIES = [
 
 function createIntlService(entries = FIXTURE_ENTRIES) {
   const unmatchedReports = []
+  const searches = []
   const service = new PriceCheckService({
     catalog,
     localizationProvider: () => entries,
@@ -67,12 +68,15 @@ function createIntlService(entries = FIXTURE_ENTRIES) {
     client: {
       server: { id: 'international', label: '国际服' },
       clearCache() {},
-      search: async () => ({ id: 'test-search', total: 0, result: [] }),
+      search: async (_league, request) => {
+        searches.push(request.query)
+        return { id: 'test-search', total: 0, result: [] }
+      },
       fetch: async () => ({ result: [] })
     }
   })
   service.runtime.enabled = true
-  return { service, unmatchedReports }
+  return { service, unmatchedReports, searches }
 }
 
 test('线上回归 unmatched_cn_line:01cabf1b：占位符强制符号 {0:+d} 与无符号 {0} 按输入符号精确消歧', () => {
@@ -134,7 +138,7 @@ test('沙箱规则引擎回归：盾牌 5(4-5)% 法術傷害格擋率 随 analys
   assert.match(resolved.text, /^\+12\(10-12\)% Chance to Block Spell Damage$/m)
 })
 
-test('真实 ready.json 回归：官繁盾牌 5(4-5)% 法術傷害格擋率（Ctrl+Alt+C 与 Ctrl+C）零未匹配并精确对应各自官方 stat ID', (t) => {
+test('真实 ready.json 回归：官繁盾牌 5(4-5)% 法術傷害格擋率（Ctrl+Alt+C 与 Ctrl+C）零未匹配并精确对应各自官方 stat ID', async (t) => {
   const storageRoot = path.join(
     process.env.APPDATA || path.join(os.homedir(), 'AppData/Roaming'),
     '流放助手/servers/international/localization'
@@ -148,7 +152,7 @@ test('真实 ready.json 回归：官繁盾牌 5(4-5)% 法術傷害格擋率（Ct
     publicKeyFile: path.resolve('electron/assets/localization-public-key.pem')
   })
   const bundle = downloader.load('ready.json')
-  const { service, unmatchedReports } = createIntlService(bundle.entries)
+  const { service, unmatchedReports, searches } = createIntlService(bundle.entries)
 
   const shieldAdv = [
     '物品種類: 盾牌',
@@ -200,5 +204,10 @@ test('真实 ready.json 回归：官繁盾牌 5(4-5)% 法術傷害格擋率（Ct
   assert.equal(modelPlain.stats.some((s) => s.id === 'implicit.stat_561307714' && s.min === 5), true)
   assert.equal(modelPlain.stats.some((s) => s.id === 'explicit.stat_19803471' && s.min === 12), true)
 
+  for (const text of [shieldAdv, shieldPlain]) {
+    await service.check({ text, league: 'Covens', options: { initialSelection: 'all' } })
+    const filters = searches.at(-1).stats.flatMap(group => group.filters)
+    assert.deepEqual(filters.map(f => [f.id, f.value.min]).sort(), [['explicit.stat_19803471', 12], ['implicit.stat_561307714', 5]])
+  }
   assert.deepEqual(unmatchedReports, [])
 })

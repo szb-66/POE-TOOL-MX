@@ -96,6 +96,7 @@ const FIXTURE_ENTRIES = [
 
 function createIntlService(entries = FIXTURE_ENTRIES) {
   const unmatchedReports = []
+  const searches = []
   const service = new PriceCheckService({
     catalog,
     localizationProvider: () => entries,
@@ -109,12 +110,15 @@ function createIntlService(entries = FIXTURE_ENTRIES) {
     client: {
       server: { id: 'international', label: '国际服' },
       clearCache() {},
-      search: async () => ({ id: 'test-search', total: 0, result: [] }),
+      search: async (_league, request) => {
+        searches.push(request.query)
+        return { id: 'test-search', total: 0, result: [] }
+      },
       fetch: async () => ({ result: [] })
     }
   })
   service.runtime.enabled = true
-  return { service, unmatchedReports }
+  return { service, unmatchedReports, searches }
 }
 
 test('线上回归 unmatched_cn_line:11339edb：国际服繁中幻像異界 Simulacrum 完整还原且零 unmatched_cn_line', () => {
@@ -841,7 +845,7 @@ test('线上回归 Item 819：全部 10 个官方终极首领碎片（EN/官繁/
   assert.deepEqual(unmatchedReports, [])
 })
 
-test('真实 ready.json 回归 Item 819：全部 10 个官方终极首领碎片（EN/官繁/简中）零未匹配且零 unknownStats', (t) => {
+test('真实 ready.json 回归 Item 819：全部 10 个官方终极首领碎片（EN/官繁/简中）零未匹配且零 unknownStats', async (t) => {
   const storageRoot = path.join(
     process.env.APPDATA || path.join(os.homedir(), 'AppData/Roaming'),
     '流放助手/servers/international/localization'
@@ -855,7 +859,7 @@ test('真实 ready.json 回归 Item 819：全部 10 个官方终极首领碎片�
     publicKeyFile: path.resolve('electron/assets/localization-public-key.pem')
   })
   const bundle = downloader.load('ready.json')
-  const { service, unmatchedReports } = createIntlService(bundle.entries)
+  const { service, unmatchedReports, searches } = createIntlService(bundle.entries)
 
   for (const item of UBER_BOSS_FRAGMENT_FIXTURES) {
     for (const [lang, clip] of [
@@ -863,10 +867,13 @@ test('真实 ready.json 回归 Item 819：全部 10 个官方终极首领碎片�
       ['CN', ['物品类别: 地图碎片', '稀 有 度: 普通', item.cnName, '--------', ...item.cnLines, '--------', item.cnUsage].join('\n')],
       ['EN', ['Item Class: Map Fragments', 'Rarity: Normal', item.enName, '--------', ...item.enLines, '--------', item.enUsage].join('\n')]
     ]) {
-      const model = service.parse(clip, { initialSelection: 'none' })
+      const { model } = await service.check({ text: clip, league: 'Covens', options: { initialSelection: 'all' } })
+      assert.equal(searches.at(-1).type, item.enName)
+      assert.deepEqual(searches.at(-1).stats.flatMap(group => group.filters), [])
       assert.equal(model.identity.type, item.enName, `${item.enName} (${lang}) 识别异常`)
       assert.deepEqual(model.unknownStats, [], `${item.enName} (${lang}) 不应产生 unknownStats`)
     }
   }
+  assert.equal(searches.length, 30)
   assert.deepEqual(unmatchedReports, [])
 })

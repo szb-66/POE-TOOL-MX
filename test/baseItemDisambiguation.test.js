@@ -109,6 +109,8 @@ test('FB-20261223-F10AABDD 真实国际服召集法杖端到端精确解析为 C
   })
 
   assert.equal(model.identity.type, 'Convoking Wand')
+  const trigger = searches[0].query.query.stats.flatMap(group => group.filters).find(f => f.id === 'crafted.stat_3079007202')
+  assert.equal(trigger?.value.min, 100)
   assert.equal(model.identity.category, 'weapon.wand')
   assert.equal(searches.length, 1)
   assert.equal(searches[0].query.query.filters.type_filters.filters.category.option, 'weapon.wand')
@@ -116,6 +118,24 @@ test('FB-20261223-F10AABDD 真实国际服召集法杖端到端精确解析为 C
   assert.ok(model.stats.some(stat => stat.id === 'explicit.stat_1589917703' && stat.values[0] === 81))
   assert.ok(model.stats.some(stat => stat.id === 'explicit.stat_2162097452' && stat.values[0] === 1))
   assert.ok(model.stats.some(stat => stat.id === 'explicit.stat_3091578504' && stat.values[0] === 23))
+})
+
+test('官方触发工艺按完整双行匹配，简繁英逐行混排与英文剪贴板发相同概率', async () => {
+  const { service, searches } = createIntlPriceCheckService()
+  const row = entries.find(entry => entry.id === 'trigger_socketed_spell_on_skill_use_%' && entry.field === 'variant:1')
+  const rows = ['en', 'cn', 'tw'].map(locale => row[locale].split('\\n'))
+  const head = 'Item Class: Wands\nRarity: Rare\nTest Wand\nConvoking Wand\n--------\nItem Level: 85\n--------\n{ Master Crafted Suffix Modifier "of Craft" }\n'
+  for (const [first] of rows) for (const [, second] of rows) {
+    const text = head + first + '\n' + second
+    const { model } = await service.check({ text, league: 'Covens', options: { initialSelection: 'all' } })
+    assert.deepEqual(model.unknownStats, [], text)
+    assert.deepEqual(searches.at(-1).query.query.stats.flatMap(group => group.filters).map(f => [f.id, f.value.min]),
+      [['crafted.stat_3079007202', 100]], text)
+  }
+  for (const body of [rows[0][0], rows[0].join('\n').replace('150%', '151%'), rows[0].join('\n').replace('Spell when', 'Spell whenever')]) {
+    await service.check({ text: head + body, league: 'Covens', options: { initialSelection: 'all' } })
+    assert.ok(!searches.at(-1).query.query.stats.flatMap(group => group.filters).some(f => f.id.endsWith('3079007202')))
+  }
 })
 
 test('召集法杖在仅具备单一确定性特征（基底/物理面板/纯品质物理/需求下界/高额智慧/前缀/魔法）时均精准消歧', () => {

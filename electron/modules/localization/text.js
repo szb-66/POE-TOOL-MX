@@ -5,6 +5,7 @@ import { isItemNoteLine, parseUnidentifiedTier } from '../../../shared/itemTextL
 import { createItemStructureResolver } from './itemStructure.js'
 import { sameGuaranteedChanceFamily, sameStatPluralFamily, sameStatPresenceFamily, signedVariantMultiplier, statNumber, statVariantApplies } from './statVariants.js'
 import {
+  UNRESOLVED_MODIFIER_HEADER,
   createFixedValueAnnotationStripper,
   extractFixedValueAnnotationLabel,
   stripFixedValueAnnotation
@@ -396,6 +397,20 @@ function extractBilingualPairs(rawLine, { allowSpaceJuxtaposed = true } = {}) {
     if (match) push(match[2], match[1])
   }
   return pairs
+}
+
+// 只消费游戏显示标签和独立阶级标记，保留未知括号内容、数值及详细头。
+function cleanTradeFormatting(line) {
+  const style = /<\/?(?:rgba?\([\d.,\s]+\)|size:\d+|#[\da-f]{3,8}|color=#[\da-f]{3,8}|color|size)>/gi
+  let text = line
+  for (let pass = 0; pass < 4 && text.includes('<'); pass++) {
+    const next = text.replace(/<(?:rgba?\([\d.,\s]+\)|size:\d+|#[\da-f]{3,8})>\{([^{}]*)\}/gi,
+      (whole, body) => whole === text.trim() && /["—]|\bModifier\b|[属屬]性|[词詞][缀綴]/.test(body) && !/[+%]/.test(body)
+        ? '{' + body + '}' : body)
+    if (next === text) break
+    text = next
+  }
+  return text.replace(style, '').replace(/【\s*T\d{1,2}\s*】/gi, '').trim()
 }
 
 function normalizeHeader(line) {
@@ -1578,6 +1593,9 @@ export function createLocalizationDictionaryBuilder(entries = []) {
       const original = String(source || '')
       let statType = 'explicit'
       const projected = original.split(/\r?\n/)
+      if (allowUnresolvedModifiers) {
+        for (let i = 0; i < projected.length; i++) projected[i] = cleanTradeFormatting(projected[i])
+      }
       {
         let start = 0
         for (let index = 0; index <= projected.length; index++) {
@@ -1689,7 +1707,7 @@ export function createLocalizationDictionaryBuilder(entries = []) {
           && heistClasses.includes(resolveItemClassName(field[2], rawHeaderLines))
       })
       if (!localized) {
-        const englishLines = original.split(/\r?\n/)
+        const englishLines = [...projected]
         const englishSep = englishLines.findIndex(line => /^-{3,}$/.test(line.trim()))
         for (let idx = 0; idx < englishLines.length; idx++) {
           const line = englishLines[idx].trim()
@@ -1699,12 +1717,12 @@ export function createLocalizationDictionaryBuilder(entries = []) {
             headerOk = Boolean(normalizeHeader(line))
           } catch (error) {
             if (!(allowUnresolvedModifiers && englishSep >= 0 && idx > englishSep && error?.code === 'LOCALIZATION_HEADER_UNRESOLVED')) throw error
-            projected[idx] = ''
+            projected[idx] = UNRESOLVED_MODIFIER_HEADER
             continue
           }
           if (!headerOk) {
             if (allowUnresolvedModifiers && englishSep >= 0 && idx > englishSep) {
-              projected[idx] = ''
+              projected[idx] = UNRESOLVED_MODIFIER_HEADER
               continue
             }
             throw failure('LOCALIZATION_HEADER_UNRESOLVED', '详细词缀头不完整，已停止解析', [line])
@@ -1713,7 +1731,8 @@ export function createLocalizationDictionaryBuilder(entries = []) {
         if (!heistMetadata) {
           const lineMappings = englishLines.map((line, index) => {
             const metadata = projected[index].trim()
-            if (metadata.startsWith('{')) statType = /Fractured/.test(metadata) ? 'fractured' : /Crafted/.test(metadata) ? 'crafted' : /Enchant/.test(metadata) ? 'enchant' : /Implicit|Base|Corruption/.test(metadata) ? 'implicit' : 'explicit'
+            if (metadata === UNRESOLVED_MODIFIER_HEADER) statType = 'unresolved'
+            else if (metadata.startsWith('{')) statType = /Fractured/.test(metadata) ? 'fractured' : /Crafted/.test(metadata) ? 'crafted' : /Enchant/.test(metadata) ? 'enchant' : /Implicit|Base|Corruption/.test(metadata) ? 'implicit' : 'explicit'
             return { original: line, canonical: canonical(projected[index]) }
           })
           return { text: lineMappings.map(line => line.canonical).join('\n'), localized: false,
@@ -2324,9 +2343,14 @@ export function createLocalizationDictionaryBuilder(entries = []) {
           if (!cjk.test(block)) continue
           let resolvedBlock
           try {
+            const joined = block.replace(/(?<=[\u3400-\u9fff])[ \t]*\n[ \t]*(?=[\u3400-\u9fff])/gu, '')
             resolvedBlock = supportGem.resolve(block, { catalog, type: statType }) ||
               (itemClass === 'Jewels' ? resolveTimelessJewelModifier(block, { simplify: fastSimplify, alternateTreeVersions }) : null) ||
               translate(block, null, null, chooseStat, statScope(statType), lineContext(index), { preferItemStats: true })
+            if (joined !== block && resolvedBlock === compact(block)) {
+              const unwrapped = translate(joined, null, null, chooseStat, statScope(statType), lineContext(index), { preferItemStats: true })
+              if (unwrapped !== compact(joined) && !cjk.test(unwrapped)) resolvedBlock = unwrapped
+            }
             if (resolvedBlock === compact(block) && isTimelessEmblem()) {
               resolvedBlock = resolveTimelessEmblemModifier(block, fastSimplify) || resolvedBlock
             }
@@ -2350,9 +2374,10 @@ export function createLocalizationDictionaryBuilder(entries = []) {
             resolved = canonical(translateLine(input[index], index))
           } catch (error) {
             // 身份区之后的单条歧义或未识别词缀头只影响该行：
-            // 歧义词缀保留原文交由查价层提示；未识别词缀头安全跳过，不阻断后续词缀正文解析。
+            // 未识别头也要划分词缀块，防止正文沿用上一条来源或降级成显式词缀。
             if (allowUnresolvedModifiers && index > headerEnd && headerEnd >= 0 && error?.code === 'LOCALIZATION_HEADER_UNRESOLVED') {
-              resolved = ''
+              statType = 'unresolved'
+              resolved = UNRESOLVED_MODIFIER_HEADER
             } else if (allowUnresolvedModifiers && index > headerEnd && headerEnd >= 0 && error?.code === 'LOCALIZATION_AMBIGUOUS') {
               resolved = compact(input[index])
               if (error.candidates?.length) ambiguousLines.push({ text: resolved, candidates: error.candidates })
