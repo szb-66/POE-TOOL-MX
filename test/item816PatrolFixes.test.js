@@ -67,6 +67,9 @@ const { FaustusManager } = await import('../electron/modules/faustus/manager.js'
 const { createDefaultFaustusConfig } = await import('../shared/faustusPricing.js')
 const { StashPickupManager } = await import('../electron/modules/stashPickup/manager.js')
 const { withCalibrationGameWindow } = await import('../electron/modules/sanctum/calibrationWindow.js')
+const { SanctumLiveDriver } = await import('../electron/modules/sanctum/liveDriver.js')
+const { AutomationLock } = await import('../electron/modules/automation/lock.js')
+const { liveProfile } = await import('../shared/sanctumLive.js')
 const { registerStashTabHandlers } = await import('../electron/modules/ipc/stashTabs.js')
 const { registerChaosRecipeHandlers } = await import('../electron/modules/ipc/chaosRecipe.js')
 const { registerStashPickupHandlers } = await import('../electron/modules/ipc/stashPickup.js')
@@ -153,6 +156,34 @@ test('线上回归 runtime_error:685cae8a：captureBagTemplate 与 startBatchInv
   assert.equal(actErr.code, 'POE2_UNSUPPORTED')
   assert.equal(actErr.message, POE2_UNSUPPORTED_MESSAGE)
 
+  // 回归守卫：无 activation.message 且回调仅认字符串 code（如 SanctumLiveDriver / bag 既有契约）时，必须传入字符串 code，绝不产出 [object Object]
+  const receivedArgs = []
+  const stringOnlyDescriber = (code) => {
+    receivedArgs.push(code)
+    return `激活失败：${code}`
+  }
+  const focusErr = createGameActivationError(
+    { success: false, code: WINDOW_ACTIVATION_CODES.FOCUS_REFUSED },
+    stringOnlyDescriber
+  )
+  assert.equal(focusErr.code, 'FOCUS_REFUSED')
+  assert.equal(focusErr.message, '激活失败：focus-refused')
+  assert.doesNotMatch(focusErr.message, /\[object Object\]/)
+  assert.deepEqual(receivedArgs, ['focus-refused'])
+
+  // 若 activation.message 已存在，直接优先使用该动态消息，不把对象误传给字符串回调
+  const directMsgArgs = []
+  const directErr = createGameActivationError(
+    { success: false, code: WINDOW_ACTIVATION_CODES.POE2_UNSUPPORTED, message: POE2_UNSUPPORTED_MESSAGE },
+    (code) => {
+      directMsgArgs.push(code)
+      return `激活失败：${code}`
+    }
+  )
+  assert.equal(directErr.code, 'POE2_UNSUPPORTED')
+  assert.equal(directErr.message, POE2_UNSUPPORTED_MESSAGE)
+  assert.deepEqual(directMsgArgs, [])
+
   const controller = new BagRuntimeController({
     app: { getPath: () => os.tmpdir(), isPackaged: false },
     nativeImage: {},
@@ -229,6 +260,34 @@ test('线上回归 runtime_error:685cae8a：captureBagTemplate 与 startBatchInv
   assert.equal(scanPoe2Res.errorCode, 'POE2_UNSUPPORTED')
   assert.equal(scanPoe2Res.error, POE2_UNSUPPORTED_MESSAGE)
   assert.equal(captured.length, 1, 'startBatchInventoryScan 遇 PoE 2 不应触发遥测上报')
+
+  // startBatchInventoryScan 遇无 message 激活失败时，向仅认字符串 code 的 describeGameActivationFailure 传入 activation.code，绝不产出 [object Object]
+  const scanDescriberArgs = []
+  controller.bindDependencies({
+    window: {
+      getMainWindow: () => null,
+      minimizeMainWindowForAutomation: async () => true,
+      restoreMainWindowToForeground: async () => true,
+      activateGameWindow: async () => ({
+        success: false,
+        code: WINDOW_ACTIVATION_CODES.FOCUS_REFUSED
+      }),
+      describeGameActivationFailure: (code) => {
+        scanDescriberArgs.push(code)
+        return `激活失败:${code}`
+      }
+    },
+    shared: {}
+  })
+  const scanFocusRes = await controller.startBatchInventoryScan(null, null, {
+    inventory: { region: { left: 100, top: 100, right: 700, bottom: 350 } }
+  })
+  assert.equal(scanFocusRes.success, false)
+  assert.equal(scanFocusRes.code, 'FOCUS_REFUSED')
+  assert.equal(scanFocusRes.errorCode, 'FOCUS_REFUSED')
+  assert.equal(scanFocusRes.error, '激活失败:focus-refused')
+  assert.doesNotMatch(scanFocusRes.error, /\[object Object\]/)
+  assert.deepEqual(scanDescriberArgs, ['focus-refused'])
 })
 
 test('全仓 pickScreenRegion IPC 与业务自动化入口遇 PoE 2 统一透传 POE2_UNSUPPORTED 且零上报，双端遥测均豁免连字符与大蛇形码', async () => {
@@ -380,7 +439,7 @@ test('全仓 pickScreenRegion IPC 与业务自动化入口遇 PoE 2 统一透传
     (err) => err?.code === 'POE2_UNSUPPORTED' && err?.message === POE2_UNSUPPORTED_MESSAGE
   )
 
-  // 6) Sanctum withCalibrationGameWindow
+  // 6) Sanctum withCalibrationGameWindow + SanctumLiveDriver.prepare（含字符串 code 回调防 [object Object] 回归）
   await assert.rejects(
     () => withCalibrationGameWindow(
       { getMainWindow: () => fakeMainWindow, minimizeMainWindow: async () => true, activation: poe2Activation },
@@ -388,6 +447,70 @@ test('全仓 pickScreenRegion IPC 与业务自动化入口遇 PoE 2 统一透传
     ),
     (err) => err?.code === 'POE2_UNSUPPORTED' && err?.message === POE2_UNSUPPORTED_MESSAGE
   )
+  await assert.rejects(
+    () => withCalibrationGameWindow(
+      {
+        getMainWindow: () => fakeMainWindow,
+        minimizeMainWindow: async () => true,
+        activation: {
+          activateGame: async () => ({ success: false, code: 'focus-refused' }),
+          activateMain: async () => ({ success: true }),
+          gameFailureMessage: (code) => `激活失败：${code}`
+        }
+      },
+      async () => ({ ok: true })
+    ),
+    (err) => err?.code === 'FOCUS_REFUSED' && err?.message === '激活失败：focus-refused'
+  )
+
+  const tinyPng = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/l9sAAAAASUVORK5CYII='
+  const env = { windowId: 'game', processId: 123, width: 1920, height: 1080, dpi: 96 }
+  const rect = { x: 0, y: 0, width: 1000, height: 700 }
+  const sanctumProfile = liveProfile({
+    version: 2,
+    environment: env,
+    mapRegion: rect,
+    effectIconsRegion: rect,
+    captures: {
+      mapRegion: { png: tinyPng, environment: env, region: rect },
+      effectIconsRegion: { png: tinyPng, environment: env, region: rect }
+    }
+  })
+  const sanctumDriver = new SanctumLiveDriver({
+    catalog: { entries: [] },
+    clientEvents: { ensureStarted: async () => {}, ensureCurrentContext: async () => {}, onEvent: () => () => {} },
+    windowActivation: {
+      async activateGame() { return { success: false, code: 'focus-refused' } },
+      gameFailureMessage: (code) => `激活失败：${code}`
+    },
+    detection: {
+      getTitleConfig: () => ({
+        templates: {
+          'sanctum-hud': { png: tinyPng, environment: env },
+          'sanctum-map': { png: tinyPng, environment: env }
+        },
+        threshold: 0.8
+      }),
+      registerConsumer: async () => {},
+      unregisterConsumer() {},
+      subscribe: () => () => {},
+      getState: () => ({ running: true, foreground: true, receivedAt: Date.now(), interfaces: {} })
+    },
+    makeClient: () => ({ abort() {}, shutdown: async () => {}, request: async () => ({}) })
+  })
+  try {
+    await assert.rejects(
+      () => sanctumDriver.prepare(sanctumProfile, new AbortController().signal, new AutomationLock()),
+      (err) => err?.code === 'FOCUS_REFUSED' && err?.message === '激活失败：focus-refused'
+    )
+    sanctumDriver.windowActivation = poe2Activation
+    await assert.rejects(
+      () => sanctumDriver.prepare(sanctumProfile, new AbortController().signal, new AutomationLock()),
+      (err) => err?.code === 'POE2_UNSUPPORTED' && err?.message === POE2_UNSUPPORTED_MESSAGE
+    )
+  } finally {
+    await sanctumDriver.close()
+  }
 
   // 7) 双端遥测豁免（含连字符 poe2-unsupported 与所有 PoE 2 前置码）及反向守卫
   for (const code of [

@@ -1194,7 +1194,7 @@ export class BagRuntimeController {
       const activation = await this.bagWindowApi.activateGameWindow('batch-inventory-scan')
       if (!activation.success) {
         const activationCode = normalizeGameActivationErrorCode(activation.code)
-        const activationMessage = activation.message || this.bagWindowApi.describeGameActivationFailure(activation)
+        const activationMessage = activation.message || this.bagWindowApi.describeGameActivationFailure(activation.code)
         throw Object.assign(new Error(activationMessage), activationCode ? { code: activationCode } : {})
       }
       this.batchScanPreparationToken = this.loadingFeedback?.begin('batch-inventory.scan', { owner: '批量背包扫描' }) || null

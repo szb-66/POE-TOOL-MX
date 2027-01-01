@@ -88,10 +88,15 @@ export function normalizeGameActivationErrorCode(code, fallback = '') {
 // Purpose: 构造附带规范化结构化错误码的游戏窗口激活失败异常，避免各业务出口丢失 POE2_UNSUPPORTED / GAME_NOT_FOUND 等前置码。
 export function createGameActivationError(activation, describeFailure = gameActivationFailureMessage, fallbackCode = '') {
   const code = normalizeGameActivationErrorCode(activation?.code, fallbackCode)
-  const described = typeof describeFailure === 'function'
-    ? (describeFailure(activation) || describeFailure(activation?.code))
-    : ''
-  const message = String(activation?.message || described || `无法激活游戏窗口（${activation?.code || 'activation-unavailable'}）`).trim()
+  const directMessage = String(activation?.message || '').trim()
+  let described = ''
+  if (!directMessage && typeof describeFailure === 'function') {
+    const rawCode = typeof activation?.code === 'string' ? activation.code.trim() : ''
+    described = rawCode
+      ? (describeFailure(rawCode) || describeFailure(activation))
+      : describeFailure(activation)
+  }
+  const message = String(directMessage || described || `无法激活游戏窗口（${activation?.code || 'activation-unavailable'}）`).trim()
   const error = new Error(message)
   if (code) error.code = code
   return error

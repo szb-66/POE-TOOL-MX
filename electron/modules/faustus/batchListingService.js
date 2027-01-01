@@ -14,6 +14,7 @@ import { itemFootprintRegistry } from '../items/footprintRegistry.js'
 import { resolveSlotHighlightWeightsPath } from '../stashPickup/slotHighlightWeights.js'
 import { createEventLineParser, createTailBuffer, stopManagedChild } from '../python/pythonEventProcess.js'
 import { writeTempJsonSync } from '../watcher/tempJsonFile.js'
+import { createGameActivationError } from '../window/activation.js'
 import {
   buildBatchListingPreviewItem,
   computeAutoListingPrice,
@@ -417,7 +418,7 @@ export class FaustusBatchListingService {
 
       const activation = await this.manager?.windowActivation?.activateGame?.({ source: 'faustus-batch-scan' })
       if (activation && activation.success === false) {
-        throw new Error(this.manager?.windowActivation?.gameFailureMessage?.(activation?.code) || '无法激活游戏窗口')
+        throw createGameActivationError(activation, codeOrRes => this.manager?.windowActivation?.gameFailureMessage?.(codeOrRes))
       }
 
       const weightsPath = resolveSlotHighlightWeightsPath({
@@ -687,7 +688,7 @@ export class FaustusBatchListingService {
 
       const activation = await this.manager?.windowActivation?.activateGame?.({ source: 'faustus-batch-list-start' })
       if (activation && activation.success === false) {
-        throw new Error(this.manager?.windowActivation?.gameFailureMessage?.(activation?.code) || '无法激活游戏窗口')
+        throw createGameActivationError(activation, codeOrRes => this.manager?.windowActivation?.gameFailureMessage?.(codeOrRes))
       }
 
       const footprints = itemFootprintRegistry.snapshot()
