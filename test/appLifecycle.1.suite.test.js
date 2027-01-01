@@ -268,6 +268,7 @@ test('cleanupApplicationResources 统一且幂等清理 affixPatchService、loca
     .replace(/import\.meta\.url/g, JSON.stringify(lifecycleUrl.href))
     .replace(/\bexport function /g, 'function ')
 
+  let stallMonitorDisposes = 0
   const createApplicationLifecycle = vm.runInNewContext(`${executableSrc}\ncreateApplicationLifecycle`, {
     fs,
     os,
@@ -328,6 +329,8 @@ test('cleanupApplicationResources 统一且幂等清理 affixPatchService、loca
       record: () => {},
       windowCloseSource: () => 'window_close'
     }),
+    disposeStallMonitor: () => { stallMonitorDisposes += 1 },
+    observeStallWindow: () => {},
     createCrashGuard: () => ({
       install: () => {},
       dispose: () => {},
@@ -433,9 +436,11 @@ test('cleanupApplicationResources 统一且幂等清理 affixPatchService、loca
   assert.equal(feedbackEventStream.disposed, true)
   assert.equal(feedbackEventStream.active, false)
   assert.equal(clearedTimers, 1)
+  assert.equal(stallMonitorDisposes, 1)
 
   // 重复调用（含二次 cleanupApplicationResourcesOnce 与直接复调各清理方法模拟 before-quit/will-quit）均幂等不抛异常
   await assert.doesNotReject(() => lifecycle.cleanupApplicationResourcesOnce())
+  assert.equal(stallMonitorDisposes, 1)
   assert.doesNotThrow(() => affixPatchService.dispose())
   assert.doesNotThrow(() => localizationVersionMonitor.dispose())
   assert.doesNotThrow(() => feedbackEventStream.stop())
