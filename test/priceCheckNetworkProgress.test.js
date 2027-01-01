@@ -53,6 +53,39 @@ function createSampleCatalog() {
   }
 }
 
+test('国际服腰带目录允许大类和精确子类，错误子类、底材或传奇名不发请求', async () => {
+  const searches = []
+  for (const category of ['accessory', 'accessory.belt', 'accessory.ring', 'armour']) {
+    const catalog = createSampleCatalog()
+    catalog.items[0].category = category
+    catalog.items.push({ category, type: 'Heavy Belt', baseType: 'Heavy Belt', unique: false })
+    const service = new PriceCheckService({
+      auth: { getStatus: () => ({ authenticated: true }) },
+      client: {
+        server: getServer('international'),
+        async search(league, payload) {
+          searches.push(payload.query.type)
+          return { id: 'belt', total: 0, result: [] }
+        }
+      },
+      catalog,
+      catalogStatus: { ready: true }
+    })
+    service.runtime.enabled = true
+    const check = text => service.check({ text, league: 'Covens' })
+    const text = createSampleUniqueText()
+    if (category === 'accessory' || category === 'accessory.belt') {
+      await check(text)
+      await assert.rejects(check(text.replace('Leather Belt', 'Heavy Belt')), /未匹配国际服交易目录/)
+      await assert.rejects(check(text.replace('Unique\nHeadhunter\nLeather Belt', 'Normal\nInvalid Belt')), /未匹配国际服交易目录/)
+      await assert.rejects(check(text.replace('Headhunter', 'Invalid Unique')), /未匹配国际服交易目录/)
+    } else {
+      await assert.rejects(check(text), /未匹配国际服交易目录/)
+    }
+  }
+  assert.deepEqual(searches, ['Leather Belt', 'Leather Belt'])
+})
+
 function makeListing(id, amount = 10) {
   return {
     id,

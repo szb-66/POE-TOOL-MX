@@ -3237,7 +3237,8 @@ export class PriceCheckService {
         const { type, name, category } = model.identity
         const family = category.split('.')[0]
         if (!(this.catalog.items || []).some(entry => (entry.baseType || entry.type) === type &&
-          (!entry.category || entry.category === family) && (!name || entry.name === name))) {
+          (!entry.category || entry.category === family || entry.category === category) &&
+          (!name || entry.name === name))) {
           throw new Error('英文物品底材未匹配国际服交易目录，已阻止查询')
         }
       }

@@ -31,7 +31,7 @@ import {
   createOverlayWindowOptions,
   lockWindowTitle
 } from '../electron/modules/window/createAppWindow.js'
-import { loadTradeCatalog } from '../electron/modules/priceCheck/catalog.js'
+import { loadInternationalTradeCatalog } from '../electron/modules/priceCheck/catalog.js'
 
 const readRepoFile = (rel) => readFileSync(new URL(`../${rel}`, import.meta.url), 'utf8').replace(/\r\n/g, '\n')
 
@@ -154,7 +154,8 @@ function buildSampleDictionaryEntries() {
 
 test('问题一回归：重启冷态首次直驱查价期间后台 refreshCatalog 完成，绝不中止查询或将浮窗清空变黑', async () => {
   const { manager, instances } = createOverlayHarness()
-  const { catalog, status } = await loadTradeCatalog()
+  const { catalog, status } = await loadInternationalTradeCatalog({})
+  assert.equal(catalog.locale, 'en')
   let resolveRefresh
   let resolveSearch
   let searchAborted = false

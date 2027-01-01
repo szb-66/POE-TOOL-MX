@@ -1906,28 +1906,41 @@ test('用户完整汉化地图保留15阶、腐化状态和全部七条词缀', 
   assert.ok(filters.some(filter => filter.id === life.id))
 })
 
-test('国际服汉化地图含品质（丝线）、品质（命运卡）及更多命运卡时正常解析并保留源语言展示', () => {
+test('国际服汉化地图保留丝线和命运卡品质原文，更多丝线仅手选后发送官方筛选', async () => {
   const altEntries = [
     ...entries,
     { table: 'alternatequalitytypes', id: 'MapScarabQuality', field: 'Description', kind: 'dat', en: 'Quality ([Thread|Threads])', cn: '品质（[Thread|丝线]）', tw: '品質([Thread|綢帶])', sourceHash: '0cb5124190070ca4bd552a732130ab7275ff544140b6b415ff87be82be746f3c' },
     { table: 'alternatequalitytypes', id: 'MapDivinationCardQuality', field: 'Description', kind: 'dat', en: 'Quality (Divination Cards)', cn: '品质（命运卡）', tw: '品質(命運卡)', sourceHash: 'aafc2b0f24307c25ca8bead08450198857e3e2b814dae78fbe2b169724281b0c' }
   ]
+  const searches = []
   const service = new PriceCheckService({
     catalog,
     localizationProvider: () => altEntries,
     auth: { getStatus: () => ({ authenticated: true }) },
-    client: { server: { id: 'international', label: '国际服' } }
+    client: {
+      server: { id: 'international', label: '国际服' },
+      async search(league, payload) {
+        searches.push(payload.query.stats.flatMap(group => group.filters))
+        return { id: 'threads', total: 0, result: [] }
+      }
+    }
   })
   service.runtime.enabled = true
   const threadsMap = userRareMap.replace(
     '怪物群大小: +20%',
     '怪物群大小: +20%\n更多丝线: +86% (augmented)\n品质（丝线）: +20% (augmented)'
   )
-  const threadsModel = service.parse(threadsMap)
+  const { model: threadsModel } = await service.check({ text: threadsMap, league: 'Covens' })
   assert.deepEqual(threadsModel.unknownStats, [])
-  assert.deepEqual(threadsModel.information, [
-    { id: 'moreThreads', label: '更多丝线', value: 86, suffix: '%' }
-  ])
+  assert.deepEqual(threadsModel.information, [])
+  const threads = threadsModel.stats.find(stat => stat.id === 'pseudo.pseudo_map_more_scarab_drops')
+  assert.equal(threads.label, '更多丝线')
+  assert.deepEqual(threads.values, [86])
+  assert.equal(threads.enabled, false)
+  assert.ok(!searches[0].some(filter => filter.id === threads.id))
+  threads.enabled = true
+  await service.check({ model: threadsModel, league: 'Covens' })
+  assert.deepEqual(searches[1].filter(filter => filter.id === threads.id).map(filter => filter.value.min), [86])
   const threadsQual = threadsModel.stats.find(stat => stat.id === 'pseudo.pseudo_map_quality_scarabs')
   assert.ok(threadsQual)
   assert.equal(threadsQual.min, 20)
