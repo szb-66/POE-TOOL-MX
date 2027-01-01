@@ -908,7 +908,10 @@ export class MapTrackerService {
 
   recordStashedItem(item, eventId) {
     if (!this.isStashCollectionActive()) return Promise.resolve(false)
-    if (this.stashEventIds.has(eventId) || this.stashEvents.some((entry) => entry.id === eventId)) {
+    if (
+      this.stashEventIds.has(eventId)
+      || (this.stashEvents.length !== this.stashEventIds.size && this.stashEvents.some((entry) => entry.id === eventId))
+    ) {
       this.stashEventIds.add(eventId)
       return Promise.resolve(true)
     }

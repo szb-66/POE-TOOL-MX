@@ -4,7 +4,10 @@ import { mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from 'node:f
 import os from 'node:os'
 import path from 'node:path'
 import { readFileSync } from 'node:fs'
+import { EventEmitter } from 'node:events'
+import vm from 'node:vm'
 import { performance } from 'node:perf_hooks'
+import * as mapTrackerValidation from '../electron/modules/ipc/mapTrackerValidation.js'
 import { classifyArea } from '../electron/modules/mapTracker/areaCatalog.js'
 import { sanitizeMapTrackerPatch, sanitizeMapTrackerQuery } from '../electron/modules/ipc/mapTrackerValidation.js'
 import { createMapRun, normalizeMapTrackerSettings } from '../electron/modules/mapTracker/model.js'
@@ -1382,4 +1385,155 @@ test('进行中刷图每秒仅耗时变化时保持 summaryVersion 稳定，避�
   assert.equal(rebuildSpy.mock.callCount(), 0)
   assert.equal(snap2.summary.summaryVersion, v1, '仅 activeDurationMs 增长时 summaryVersion 必须保持不变')
   assert.equal(snap2.summary.activeRunSummary.activeDurationMs, 1000)
+})
+
+function loadRegisterMapTrackerHandlersForTest() {
+  const raw = source('electron/modules/ipc/mapTracker.js')
+    .replace(/^import[\s\S]*?from\s+['"][^'"]+['"]\s*\r?\n/gm, '')
+    .replace(/export\s+function\s+registerMapTrackerHandlers/, 'function registerMapTrackerHandlers')
+  const handlers = new Map()
+  const listeners = new Map()
+  const ipcMain = {
+    handle: (channel, fn) => handlers.set(channel, fn),
+    on: (channel, fn) => listeners.set(channel, fn)
+  }
+  const sandbox = {
+    ipcMain,
+    dialog: { showSaveDialog: async () => ({ canceled: true }) },
+    screen: { getDisplayNearestPoint: () => ({ workArea: { x: 0, y: 0, width: 1920, height: 1080 } }) },
+    withStallMonitorPaused: async (_reason, fn) => fn(),
+    getFixedOverlayDragBounds: (point) => ({ x: point.x, y: point.y, width: 320, height: 64 }),
+    MAP_TRACKER_OVERLAY_SIZE: { width: 320, height: 64 },
+    object: mapTrackerValidation.mapTrackerIpcObject,
+    text: mapTrackerValidation.mapTrackerIpcText,
+    sanitizeMapTrackerManualLoot: mapTrackerValidation.sanitizeMapTrackerManualLoot,
+    sanitizeMapTrackerPatch: mapTrackerValidation.sanitizeMapTrackerPatch,
+    sanitizeMapTrackerQuery: mapTrackerValidation.sanitizeMapTrackerQuery,
+    sanitizeMapTrackerRunPatch: mapTrackerValidation.sanitizeMapTrackerRunPatch,
+    Number,
+    Boolean,
+    String
+  }
+  vm.runInNewContext(`${raw}\nthis.registerMapTrackerHandlers = registerMapTrackerHandlers;`, sandbox, {
+    filename: 'electron/modules/ipc/mapTracker.js'
+  })
+  return {
+    registerMapTrackerHandlers: sandbox.registerMapTrackerHandlers,
+    handlers,
+    listeners
+  }
+}
+
+function createMockMainWindow(id = 101) {
+  const win = new EventEmitter()
+  const webContents = new EventEmitter()
+  const sent = []
+  let loadingMainFrame = false
+  let visible = true
+  let minimized = false
+  webContents.id = id
+  webContents.send = (channel, payload) => sent.push({ channel, payload })
+  webContents.isLoadingMainFrame = () => loadingMainFrame
+  win.webContents = webContents
+  win.isDestroyed = () => false
+  win.isVisible = () => visible
+  win.isMinimized = () => minimized
+  return {
+    win,
+    webContents,
+    sent,
+    setLoadingMainFrame: (value) => { loadingMainFrame = value },
+    setVisible: (value) => { visible = value },
+    setMinimized: (value) => { minimized = value }
+  }
+}
+
+test('P1-2a/P1-2b：浮窗 getStatus 走 allowStaleSummary 且不污染主窗口游标，主窗口预热与加载期不提前置位 lastSentSummaryVersion', async (t) => {
+  let now = Date.parse('2027-01-01T10:00:00Z')
+  const savedEvents = []
+  const service = new MapTrackerService({
+    now: () => now,
+    repository: {
+      saveStashEvent: async (event) => { savedEvents.push(event); return event },
+      saveRun: async (run) => run,
+      saveActiveRun: async (run) => run,
+      clearActiveRun: async () => {},
+      recentRuns: async () => ({ runs: [], errors: [] }),
+      getStashEvents: async () => ({ events: [...savedEvents], errors: [] })
+    }
+  })
+  t.after(() => service.shutdown({ normal: false }))
+  service.settings.enabled = true
+  service.summaryDate = new Date(now).toDateString()
+  service.machine = new MapTrackerStateMachine({ now: () => now })
+  service.machine.setEnabled(true, now)
+  service.machine.setForeground(true, now)
+
+  const { registerMapTrackerHandlers, handlers, listeners } = loadRegisterMapTrackerHandlersForTest()
+  const mockWin = createMockMainWindow(77)
+  const overlayWebContents = { id: 88 }
+  registerMapTrackerHandlers(service, { getMainWindow: () => mockWin.win })
+
+  const statusHandler = handlers.get('map-tracker:status')
+  const summaryVisibleListener = listeners.get('map-tracker:summary-visible')
+  assert.equal(typeof statusHandler, 'function')
+  assert.equal(typeof summaryVisibleListener, 'function')
+
+  // 1. P1-2b: 主窗口启动预热调用 map-tracker:status（如 mainRuntime.js 丢弃返回值）不得提前置位 lastSentSummaryVersion
+  const warmupRes = await statusHandler({ sender: mockWin.webContents }, {})
+  assert.equal(warmupRes.success, true)
+  const v1 = warmupRes.data.summary.summaryVersion
+  assert.ok(v1 > 0)
+
+  service.publish()
+  assert.equal(mockWin.sent.length, 1)
+  assert.ok(mockWin.sent[0].payload.summary.windows, '预热 getStatus 后的首次主窗口 onSnapshot 必须下发完整 windows')
+  assert.equal(mockWin.sent[0].payload.summary.windowsUnchanged, undefined)
+
+  // 同版本二次推送才切入 windowsUnchanged 轻量通道
+  service.publish()
+  assert.equal(mockWin.sent.length, 2)
+  assert.equal(mockWin.sent[1].payload.summary.windows, undefined)
+  assert.equal(mockWin.sent[1].payload.summary.windowsUnchanged, true)
+
+  // 2. P1-2a: 主窗口切离首页 -> 后台入库产生 summaryDirty -> 浮窗调用 map-tracker:status 不触发重算、不误清 summaryDirty、不污染主窗口游标
+  summaryVisibleListener({ sender: mockWin.webContents }, false)
+  assert.equal(service.summaryVisible, false)
+  await service.recordStashedItem({ name: 'Chaos Orb', quantity: 15 }, 'overlay-race:1')
+  assert.equal(service.summaryDirty, true)
+
+  const rebuildSpy = t.mock.method(service, 'rebuildSummary')
+  const overlayRes = await statusHandler({ sender: overlayWebContents }, {})
+  assert.equal(overlayRes.success, true)
+  assert.equal(rebuildSpy.mock.callCount(), 0, '浮窗 getStatus 必须传 allowStaleSummary: true，不得触发全量重建')
+  assert.equal(service.summaryDirty, true, '浮窗 getStatus 不得误清主窗口的 summaryDirty')
+  assert.equal(overlayRes.data.summary.summaryVersion, v1)
+
+  // 主窗口切回首页：立即触发补算并向主窗口下发完整新版 windows
+  summaryVisibleListener({ sender: mockWin.webContents }, true)
+  assert.equal(rebuildSpy.mock.callCount(), 1)
+  const afterReturn = mockWin.sent.at(-1).payload
+  assert.ok(afterReturn.summary.summaryVersion > v1)
+  assert.ok(afterReturn.summary.windows, '切回首页必须向主窗口发送完整新版 windows')
+  assert.equal(afterReturn.summary.windowsUnchanged, undefined)
+  assert.equal(afterReturn.summary.todayLoot, 15)
+
+  // 3. P1-2b: 主窗口重载/加载期间（isLoadingMainFrame=true 与 did-finish-load）不得置位或残留 lastSentSummaryVersion
+  mockWin.setLoadingMainFrame(true)
+  service.publish()
+  const duringLoad = mockWin.sent.at(-1).payload
+  assert.ok(duringLoad.summary.windows, '加载期间推送不得剥离 windows')
+  assert.equal(duringLoad.summary.windowsUnchanged, undefined)
+
+  mockWin.setLoadingMainFrame(false)
+  mockWin.webContents.emit('did-finish-load')
+  service.publish()
+  const firstAfterLoad = mockWin.sent.at(-1).payload
+  assert.ok(firstAfterLoad.summary.windows, 'did-finish-load 后的首次推送必须下发完整 windows')
+  assert.equal(firstAfterLoad.summary.windowsUnchanged, undefined)
+
+  service.publish()
+  const secondAfterLoad = mockWin.sent.at(-1).payload
+  assert.equal(secondAfterLoad.summary.windows, undefined)
+  assert.equal(secondAfterLoad.summary.windowsUnchanged, true)
 })

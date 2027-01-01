@@ -25,6 +25,20 @@ const invoke = (handler) => async (_event, ...args) => {
   }
 }
 
+const invokeWithEvent = (handler) => async (event, ...args) => {
+  try {
+    return { success: true, data: await handler(event, ...args) }
+  } catch (error) {
+    return {
+      success: false,
+      error: {
+        ...(error?.code ? { code: String(error.code) } : {}),
+        message: String(error?.message || '地图跟踪操作失败').slice(0, 240)
+      }
+    }
+  }
+}
+
 export function registerMapTrackerHandlers(service, { getMainWindow = () => null, overlay = null } = {}) {
   const ready = (handler) => invoke(async (...args) => {
     await service.whenReady()
@@ -42,24 +56,29 @@ export function registerMapTrackerHandlers(service, { getMainWindow = () => null
   const isMainWindowVisible = (win) => Boolean(
     win && !win.isDestroyed() && (typeof win.isVisible !== 'function' || win.isVisible()) && (typeof win.isMinimized !== 'function' || !win.isMinimized())
   )
+  const ensureObservedMainWindow = (win) => {
+    if (!win || win.isDestroyed() || win === observedMainWindow) return
+    observedMainWindow = win
+    resetSummaryDelivery()
+    const onVisibilityChange = () => syncSummaryVisibility()
+    for (const eventName of ['show', 'restore', 'hide', 'minimize']) {
+      win.on?.(eventName, onVisibilityChange)
+    }
+    win.webContents?.on?.('did-start-navigation', (details) => {
+      if (details?.isMainFrame && !details?.isSameDocument) resetSummaryDelivery()
+    })
+    win.webContents?.on?.('did-finish-load', () => {
+      resetSummaryDelivery()
+    })
+    win.once?.('closed', () => {
+      if (observedMainWindow === win) observedMainWindow = null
+      resetSummaryDelivery()
+      service.setSummaryVisible?.(false)
+    })
+  }
   const syncSummaryVisibility = () => {
     const win = getMainWindow?.()
-    if (win && !win.isDestroyed() && win !== observedMainWindow) {
-      observedMainWindow = win
-      resetSummaryDelivery()
-      const onVisibilityChange = () => syncSummaryVisibility()
-      for (const eventName of ['show', 'restore', 'hide', 'minimize']) {
-        win.on?.(eventName, onVisibilityChange)
-      }
-      win.webContents?.on?.('did-start-navigation', (details) => {
-        if (details?.isMainFrame && !details?.isSameDocument) resetSummaryDelivery()
-      })
-      win.once?.('closed', () => {
-        if (observedMainWindow === win) observedMainWindow = null
-        resetSummaryDelivery()
-        service.setSummaryVisible?.(false)
-      })
-    }
+    ensureObservedMainWindow(win)
     const visible = Boolean(routeSummaryVisible && (!win || isMainWindowVisible(win)))
     service.setSummaryVisible?.(visible)
   }
@@ -67,11 +86,16 @@ export function registerMapTrackerHandlers(service, { getMainWindow = () => null
   service.onSnapshot((snapshot) => {
     const mainWindow = getMainWindow?.()
     if (mainWindow && !mainWindow.isDestroyed()) {
+      ensureObservedMainWindow(mainWindow)
       const contents = mainWindow.webContents
       const contentsId = contents?.id ?? 0
       const summaryVersion = Number(snapshot?.summary?.summaryVersion) || 0
+      const loadingMainFrame = typeof contents?.isLoadingMainFrame === 'function'
+        ? Boolean(contents.isLoadingMainFrame())
+        : false
       if (
-        summaryVersion > 0
+        !loadingMainFrame
+        && summaryVersion > 0
         && lastSentSummaryVersion === summaryVersion
         && lastSentWebContentsId === contentsId
         && snapshot?.summary?.windows
@@ -86,7 +110,7 @@ export function registerMapTrackerHandlers(service, { getMainWindow = () => null
         })
         return
       }
-      if (summaryVersion > 0 && snapshot?.summary?.windows) {
+      if (!loadingMainFrame && summaryVersion > 0 && snapshot?.summary?.windows) {
         lastSentSummaryVersion = summaryVersion
         lastSentWebContentsId = contentsId
       }
@@ -101,17 +125,18 @@ export function registerMapTrackerHandlers(service, { getMainWindow = () => null
     syncSummaryVisibility()
   })
 
-  ipcMain.handle('map-tracker:status', invoke(async (options) => {
-    syncSummaryVisibility()
-    if (options?.waitForReady === true) await service.whenReady()
-    const snapshot = service.snapshot()
+  ipcMain.handle('map-tracker:status', invokeWithEvent(async (event, options) => {
     const mainWindow = getMainWindow?.()
-    const summaryVersion = Number(snapshot?.summary?.summaryVersion) || 0
-    if (mainWindow && !mainWindow.isDestroyed() && summaryVersion > 0 && snapshot?.summary?.windows) {
-      lastSentSummaryVersion = summaryVersion
-      lastSentWebContentsId = mainWindow.webContents?.id ?? 0
+    const fromMainWindow = Boolean(
+      mainWindow && !mainWindow.isDestroyed() && event?.sender === mainWindow.webContents
+    )
+    if (fromMainWindow) {
+      syncSummaryVisibility()
     }
-    return snapshot
+    if (options?.waitForReady === true) await service.whenReady()
+    // 浮窗或非主窗口仅读取 activeRun/基础状态，不触发重型 summary 重算也不误清 summaryDirty；
+    // 主窗口投递游标 lastSentSummaryVersion 仅由实际发往主窗口的 service.onSnapshot 维护。
+    return service.snapshot({ allowStaleSummary: !fromMainWindow })
   }))
   ipcMain.handle('map-tracker:settings', invoke((patch) => service.updateSettings(sanitizeMapTrackerPatch(patch))))
   ipcMain.handle('map-tracker:query', ready((filters) => service.query(sanitizeMapTrackerQuery(filters))))

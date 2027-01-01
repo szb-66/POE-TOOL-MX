@@ -69,7 +69,11 @@ export const useMapTrackerStore = defineStore('mapTracker', () => {
   let unsubscribe = null
   let unsubscribeClient = null
   let pendingSnapshot = null
+  let pendingNeedsWindowsRecovery = false
   let snapshotRafId = null
+  let staleWindowsRecoveryPromise = null
+
+  const hasNonEmptyWindows = (windows) => Boolean(windows && typeof windows === 'object' && Object.keys(windows).length > 0)
 
   const isInternational = computed(() => currentServer.id === 'international')
   const activeRun = computed(() => snapshot.value.activeRun)
@@ -85,22 +89,61 @@ export const useMapTrackerStore = defineStore('mapTracker', () => {
 
   function cancelPendingSnapshot() {
     pendingSnapshot = null
+    pendingNeedsWindowsRecovery = false
     if (snapshotRafId !== null && typeof globalThis.cancelAnimationFrame === 'function') {
       globalThis.cancelAnimationFrame(snapshotRafId)
     }
     snapshotRafId = null
   }
 
-  function apply(value) {
+  function recoverMissingWindows() {
+    if (staleWindowsRecoveryPromise || typeof electronApi?.mapTracker?.getStatus !== 'function') return
+    const pending = refresh()
+      .catch(() => {})
+      .finally(() => {
+        if (staleWindowsRecoveryPromise === pending) staleWindowsRecoveryPromise = null
+      })
+    staleWindowsRecoveryPromise = pending
+  }
+
+  function apply(value, { allowRecovery = true } = {}) {
     if (!value) return
+    const queuedNeedsRecovery = allowRecovery && pendingNeedsWindowsRecovery
     cancelPendingSnapshot()
     let nextValue = value
+    let triggerRecovery = queuedNeedsRecovery
     const prevSummary = snapshot.value?.summary
     const nextSummary = value.summary
-    if (nextSummary && prevSummary?.windows) {
-      const sameVersion = Number(nextSummary.summaryVersion) > 0
-        && nextSummary.summaryVersion === prevSummary.summaryVersion
-      if (nextSummary.windowsUnchanged === true || sameVersion) {
+    const prevHasWindows = hasNonEmptyWindows(prevSummary?.windows)
+    const nextHasWindows = hasNonEmptyWindows(nextSummary?.windows)
+    const prevVersion = Number(prevSummary?.summaryVersion) || 0
+    const nextVersion = Number(nextSummary?.summaryVersion) || 0
+    const sameVersion = nextVersion > 0 && nextVersion === prevVersion
+
+    if (nextSummary) {
+      if (nextSummary.windowsUnchanged === true && !nextHasWindows) {
+        const { windowsUnchanged: _ignored, ...restSummary } = nextSummary
+        if (prevHasWindows && sameVersion) {
+          nextValue = {
+            ...value,
+            summary: {
+              ...restSummary,
+              windows: prevSummary.windows
+            }
+          }
+        } else {
+          // 版本失配或本地无有效 windows：不得将旧数据/空对象标记为新版本号，保留旧版本号并触发防重入全量自愈
+          nextValue = {
+            ...value,
+            summary: {
+              ...restSummary,
+              summaryVersion: prevVersion,
+              windows: prevHasWindows ? prevSummary.windows : {}
+            }
+          }
+          triggerRecovery = true
+        }
+      } else if (sameVersion && prevHasWindows) {
         const { windowsUnchanged: _ignored, ...restSummary } = nextSummary
         nextValue = {
           ...value,
@@ -109,17 +152,15 @@ export const useMapTrackerStore = defineStore('mapTracker', () => {
             windows: prevSummary.windows
           }
         }
-      }
-    } else if (nextSummary?.windowsUnchanged === true) {
-      const { windowsUnchanged: _ignored, ...restSummary } = nextSummary
-      nextValue = {
-        ...value,
-        summary: {
-          ...restSummary,
-          windows: prevSummary?.windows || {}
+      } else if (nextSummary.windowsUnchanged === true) {
+        const { windowsUnchanged: _ignored, ...restSummary } = nextSummary
+        nextValue = {
+          ...value,
+          summary: restSummary
         }
       }
     }
+
     snapshot.value = nextValue
     if (
       nextValue.initializationState === 'ready'
@@ -128,6 +169,48 @@ export const useMapTrackerStore = defineStore('mapTracker', () => {
     ) {
       error.value = ''
     }
+    if (triggerRecovery && allowRecovery) {
+      recoverMissingWindows()
+    }
+  }
+
+  function mergePendingSnapshot(previous, incoming) {
+    if (!previous) return { next: incoming, needsRecovery: false }
+    const incomingSummary = incoming.summary
+    const prevSummary = previous.summary
+    const incomingMissingWindows = Boolean(
+      incomingSummary?.windowsUnchanged === true && !hasNonEmptyWindows(incomingSummary?.windows)
+    )
+    if (incomingMissingWindows && hasNonEmptyWindows(prevSummary?.windows)) {
+      const prevVersion = Number(prevSummary?.summaryVersion) || 0
+      const incomingVersion = Number(incomingSummary?.summaryVersion) || 0
+      const { windowsUnchanged: _ignored, ...restSummary } = incomingSummary
+      if (incomingVersion > 0 && incomingVersion === prevVersion) {
+        return {
+          next: {
+            ...incoming,
+            summary: {
+              ...restSummary,
+              windows: prevSummary.windows
+            }
+          },
+          needsRecovery: false
+        }
+      }
+      // 跨版本缺失 windows：保留已到位的上一版 windows 与版本号，并标记在落盘后触发一次全量自愈
+      return {
+        next: {
+          ...incoming,
+          summary: {
+            ...restSummary,
+            summaryVersion: prevVersion,
+            windows: prevSummary.windows
+          }
+        },
+        needsRecovery: true
+      }
+    }
+    return { next: incoming, needsRecovery: false }
   }
 
   function enqueueIncomingSnapshot(value) {
@@ -136,19 +219,30 @@ export const useMapTrackerStore = defineStore('mapTracker', () => {
       apply(value)
       return
     }
-    pendingSnapshot = value
+    const merged = mergePendingSnapshot(pendingSnapshot, value)
+    pendingSnapshot = merged.next
+    if (merged.needsRecovery) {
+      pendingNeedsWindowsRecovery = true
+    } else if (hasNonEmptyWindows(merged.next?.summary?.windows)) {
+      pendingNeedsWindowsRecovery = false
+    }
     if (snapshotRafId !== null) return
     snapshotRafId = globalThis.requestAnimationFrame(() => {
       snapshotRafId = null
       const latest = pendingSnapshot
+      const needsRecovery = pendingNeedsWindowsRecovery
       pendingSnapshot = null
-      if (latest) apply(latest)
+      pendingNeedsWindowsRecovery = false
+      if (latest) {
+        pendingNeedsWindowsRecovery = needsRecovery
+        apply(latest)
+      }
     })
   }
 
   async function refresh(options = undefined) {
     try {
-      apply(unwrap(await electronApi.mapTracker.getStatus(options)))
+      apply(unwrap(await electronApi.mapTracker.getStatus(options)), { allowRecovery: false })
       error.value = ''
     } catch (reason) {
       error.value = reason.message

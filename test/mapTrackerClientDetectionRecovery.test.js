@@ -677,4 +677,130 @@ test('useMapTrackerStore：rAF 帧级合批连续快照、shallowRef 与 windows
   await store.refresh()
   assert.equal(rafQueue.size, 0, 'refresh() 应取消尚未执行的旧 rAF 推送')
   assert.equal(store.snapshot.summary.todayLoot, 600)
+
+  // 4. P1-1a: 同帧/挂起 rAF 连续收到 [v61 full W61, v61 windowsUnchanged]，帧刷新后必须完整呈现 W61 而非旧 W60
+  let recoveryCalls = 0
+  electronApi.mapTracker.getStatus = async () => {
+    recoveryCalls += 1
+    return {
+      success: true,
+      data: {
+        settings: { enabled: true, valuation: {} },
+        summary: { summaryVersion: 99, todayLoot: 990, windows: { today: { count: 99, grossChaos: 999 } } },
+        errors: []
+      }
+    }
+  }
+  const windowsV61 = { today: { count: 21, grossChaos: 250, runs: [{ id: 'r61' }] } }
+  pushSnapshot({
+    settings: { enabled: true, valuation: {} },
+    activeRun: { id: 'r-active', activeDurationMs: 1000 },
+    summary: {
+      summaryVersion: 61,
+      todayLoot: 610,
+      windows: windowsV61,
+      activeRunSummary: { id: 'r-active', activeDurationMs: 1000 }
+    },
+    errors: []
+  })
+  pushSnapshot({
+    settings: { enabled: true, valuation: {} },
+    activeRun: { id: 'r-active', activeDurationMs: 2000 },
+    summary: {
+      summaryVersion: 61,
+      todayLoot: 610,
+      windowsUnchanged: true,
+      activeRunSummary: { id: 'r-active', activeDurationMs: 2000 }
+    },
+    errors: []
+  })
+  assert.equal(rafQueue.size, 1, '同帧 [full, windowsUnchanged] 仍只调度 1 个 rAF')
+  for (const [id, cb] of [...rafQueue.entries()]) {
+    rafQueue.delete(id)
+    cb()
+  }
+  assert.equal(store.snapshot.summary.summaryVersion, 61)
+  assert.strictEqual(store.snapshot.summary.windows, windowsV61, '同帧合批必须保留完整 W61 而非退回旧 W60')
+  assert.equal(store.snapshot.summary.windowsUnchanged, undefined)
+  assert.equal(store.snapshot.summary.activeRunSummary.activeDurationMs, 2000)
+  assert.equal(recoveryCalls, 0, '同帧已合并完整 W61 不应误触发全量自愈')
+
+  // 5. P1-1b: 版本失配（本地 v61/W61 直接收到 v62 windowsUnchanged）不得把 W61 贴上 v62，并触发防重入全量自愈
+  let resolveHeal = null
+  const windowsV62 = { today: { count: 22, grossChaos: 320, runs: [{ id: 'r62' }] } }
+  electronApi.mapTracker.getStatus = () => {
+    recoveryCalls += 1
+    return new Promise((resolve) => {
+      resolveHeal = () => resolve({
+        success: true,
+        data: {
+          settings: { enabled: true, valuation: {} },
+          summary: { summaryVersion: 62, todayLoot: 620, windows: windowsV62 },
+          errors: []
+        }
+      })
+    })
+  }
+  pushSnapshot({
+    settings: { enabled: true, valuation: {} },
+    summary: { summaryVersion: 62, todayLoot: 620, windowsUnchanged: true },
+    errors: []
+  })
+  for (const [id, cb] of [...rafQueue.entries()]) {
+    rafQueue.delete(id)
+    cb()
+  }
+  assert.equal(store.snapshot.summary.summaryVersion, 61, '版本失配时不得将旧 W61 误标记为新版 summaryVersion=62')
+  assert.strictEqual(store.snapshot.summary.windows, windowsV61)
+  assert.equal(recoveryCalls, 1, '版本失配应触发 1 次全量自愈')
+
+  // 自愈进行中再次收到失配 delta 应防重入，不重复触发 getStatus
+  pushSnapshot({
+    settings: { enabled: true, valuation: {} },
+    summary: { summaryVersion: 62, todayLoot: 620, windowsUnchanged: true },
+    errors: []
+  })
+  for (const [id, cb] of [...rafQueue.entries()]) {
+    rafQueue.delete(id)
+    cb()
+  }
+  assert.equal(recoveryCalls, 1, '自愈请求在途时必须防重入')
+  resolveHeal()
+  await new Promise((resolve) => setTimeout(resolve, 10))
+  assert.equal(store.snapshot.summary.summaryVersion, 62)
+  assert.strictEqual(store.snapshot.summary.windows, windowsV62, '自愈完成后必须恢复为完整 W62')
+
+  // 6. P1-1b(空态): 本地无有效 windows（初始空对象 {}）收到 windowsUnchanged 时不得推进版本号并触发自愈
+  const freshPinia = createPinia()
+  setActivePinia(freshPinia)
+  const freshStore = useMapTrackerStore()
+  const freshDispose = freshStore.listen()
+  t.after(() => freshDispose())
+  let emptyHealCalls = 0
+  const windowsFresh = { today: { count: 3, grossChaos: 45 } }
+  electronApi.mapTracker.getStatus = async () => {
+    emptyHealCalls += 1
+    return {
+      success: true,
+      data: {
+        settings: { enabled: true, valuation: {} },
+        summary: { summaryVersion: 70, todayLoot: 70, windows: windowsFresh },
+        errors: []
+      }
+    }
+  }
+  pushSnapshot({
+    settings: { enabled: true, valuation: {} },
+    summary: { summaryVersion: 70, todayLoot: 70, windowsUnchanged: true },
+    errors: []
+  })
+  for (const [id, cb] of [...rafQueue.entries()]) {
+    rafQueue.delete(id)
+    cb()
+  }
+  assert.equal(freshStore.snapshot.summary.summaryVersion, 0, '空态收到 windowsUnchanged 不得将空 windows 标记为 v70')
+  assert.equal(emptyHealCalls, 1)
+  await new Promise((resolve) => setTimeout(resolve, 10))
+  assert.equal(freshStore.snapshot.summary.summaryVersion, 70)
+  assert.strictEqual(freshStore.snapshot.summary.windows, windowsFresh)
 })
