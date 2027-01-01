@@ -3397,3 +3397,141 @@ test('Item 814：国际服 crafting-import-clipboard-session 与 crafting-parse-
   assert.equal(captured[0].errorCode, 'IPC_EXCEPTION')
   assert.equal(captured[0].stage, 'ipc:crafting-import-clipboard-session')
 })
+
+test('Item 818：stash-valuation:query-item-market-price 无在线挂单与无有效标价均 0 遥测上报，真正非法参数仍报 INVALID_REQUEST；复核 crafting-parse-optimizer-target 传奇物品 0 遥测', async (t) => {
+  const { StashValuationRepository } = await import('../electron/modules/stashValuation/repository.js')
+  const { registerCraftingHandlers } = await import('../electron/modules/ipc/crafting.js')
+  const { CraftingService } = await import('../electron/modules/crafting/service.js')
+  const { CRAFTING_VALIDATION_ERROR_CODE } = await import('../electron/modules/crafting/manual/itemEditor.js')
+
+  const tempRoot = await makeTempDir('poe-item818-stash-telemetry-')
+  t.after(() => fsp.rm(tempRoot, { recursive: true, force: true }))
+
+  const captured = []
+  const fakeReporter = {
+    async recordRuntimeError(payload) {
+      captured.push(payload)
+      return { queued: true }
+    }
+  }
+  const handlers = new Map()
+  const fakeIpcMain = {
+    handle(channel, fn) {
+      handlers.set(channel, fn)
+    }
+  }
+  installIpcErrorDiagnostics(fakeIpcMain, () => fakeReporter)
+
+  const repo = new StashValuationRepository(path.join(tempRoot, 'stash'))
+  const valuationKey = 'unpriced:unique:猎首:0l:c0'
+  await repo.saveSnapshot('永久', {
+    id: 'snap-perm-telemetry',
+    league: '永久',
+    chaosPerDivine: 0,
+    items: [
+      {
+        valuationKey,
+        name: '猎首',
+        category: 'unique',
+        confidence: 'unpriced',
+        marketQuery: { kind: 'unique', category: 'unique', name: '猎首', baseType: '皮革腰带', links: 0, corrupted: false }
+      }
+    ]
+  })
+
+  let mode = 'empty'
+  const svService = new StashValuationService({
+    server: getServer('cn'),
+    auth: { getStatus: () => ({ authenticated: true, accountName: 'CnExile' }), registerCacheClearer() {} },
+    stashClient: { getCachedTabs: () => [] },
+    priceProvider: { loadCachedCatalog: async () => null },
+    priceCheckService: { currentDcRate: () => null },
+    repository: repo,
+    tradeClient: {
+      getRecommendedDelayMs: () => 0,
+      search: async () => (mode === 'empty'
+        ? { id: 'q-empty', total: 0, result: [] }
+        : { id: 'q-div', total: 2, result: ['d1', 'd2'] }),
+      fetch: async () => ({
+        result: [
+          { id: 'd1', listing: { account: { name: 'S1' }, price: { amount: 5, currency: 'divine' } } },
+          { id: 'd2', listing: { account: { name: 'S2' }, price: { amount: 6, currency: 'divine' } } }
+        ]
+      })
+    },
+    waitImpl: async () => {}
+  })
+
+  fakeIpcMain.handle('stash-valuation:query-item-market-price', async (_event, payload) => {
+    try {
+      return { success: true, data: await svService.queryItemMarketPrice(payload) }
+    } catch (error) {
+      return { success: false, error: serializeChaosError(error) }
+    }
+  })
+
+  const queryHandler = handlers.get('stash-valuation:query-item-market-price')
+
+  // 1) 无在线挂单（a94846d5 线上原场景）：返回正常业务态，0 遥测上报
+  mode = 'empty'
+  const emptyRes = await queryHandler({}, { league: '永久', valuationKey })
+  assert.equal(emptyRes.success, true)
+  assert.equal(emptyRes.data.status, 'no_listings')
+  assert.equal(emptyRes.data.noListings, true)
+  assert.equal(emptyRes.data.message, '当前「永久」市集暂未查到该物品在线挂单')
+  assert.equal(captured.length, 0, '市集无在线挂单属于正常业务结果，绝不得上报运行报错')
+
+  // 2) 挂单均为神圣石但缺少 D:C 汇率：返回 MARKET_PRICE_UNAVAILABLE，主/渲染双端均豁免遥测
+  mode = 'divine'
+  const unavailableRes = await queryHandler({}, { league: '永久', valuationKey })
+  assert.equal(unavailableRes.success, false)
+  assert.equal(unavailableRes.error.code, CHAOS_ERROR_CODES.MARKET_PRICE_UNAVAILABLE)
+  assert.equal(captured.length, 0, 'MARKET_PRICE_UNAVAILABLE 不得触发运行期报错上报')
+  assert.equal(
+    extractRuntimeErrorPayload({
+      moduleKey: 'stash_trade',
+      errorCode: CHAOS_ERROR_CODES.MARKET_PRICE_UNAVAILABLE,
+      message: unavailableRes.error.message
+    }),
+    null,
+    '渲染进程上报助手同样豁免 MARKET_PRICE_UNAVAILABLE'
+  )
+
+  // 3) 复核 0dbb49ba：国服 crafting-parse-optimizer-target 粘贴传奇稀有度物品归类 CRAFTING_VALIDATION_ERROR 且 0 遥测
+  const craftService = new CraftingService({
+    storageRoot: path.join(tempRoot, 'craft'),
+    server: getServer('cn'),
+    protocol: { handle() {} },
+    net: {}
+  })
+  t.after(() => craftService.cleanup?.())
+  await craftService.initialize()
+  registerCraftingHandlers(craftService, { ipcMain: fakeIpcMain })
+  const parseTargetHandler = handlers.get('crafting-parse-optimizer-target')
+  const cnUniqueClipboard = [
+    '物品类别: 腰带',
+    '稀 有 度: 传奇',
+    '猎首',
+    '皮革腰带',
+    '--------',
+    '物品等级: 84'
+  ].join('\n')
+  await assert.rejects(
+    () => parseTargetHandler({}, cnUniqueClipboard),
+    (err) => err?.code === CRAFTING_VALIDATION_ERROR_CODE && /暂不支持导入「传奇」稀有度物品/.test(err?.message)
+  )
+  assert.equal(captured.length, 0, '传奇稀有度物品导入目标校验必须 0 遥测上报')
+
+  // 4) 反向守卫：真正非法参数调用仍保持 INVALID_REQUEST 并正常上报遥测
+  const invalidPayloadRes = await queryHandler({}, null)
+  assert.equal(invalidPayloadRes.success, false)
+  assert.equal(invalidPayloadRes.error.code, CHAOS_ERROR_CODES.INVALID_REQUEST)
+  const unknownKeyRes = await queryHandler({}, { league: '永久', valuationKey: 'unknown:item' })
+  assert.equal(unknownKeyRes.success, false)
+  assert.equal(unknownKeyRes.error.code, CHAOS_ERROR_CODES.INVALID_REQUEST)
+  assert.equal(captured.length, 2)
+  assert.equal(captured[0].moduleKey, 'stash_trade')
+  assert.equal(captured[0].errorCode, 'INVALID_REQUEST')
+  assert.equal(captured[0].stage, 'ipc:stash-valuation:query-item-market-price')
+  assert.equal(captured[1].errorCode, 'INVALID_REQUEST')
+})

@@ -2032,3 +2032,146 @@ test('技能宝石资产估价防向上错配：1/0c 瓦尔宝石与转质宝石
   assert.equal(trackerArc2020.unitChaos, 12)
   assert.equal(trackerArc2020.lowConfidence, true)
 })
+
+test('Item 818：资产页按需查实价无在线挂单返回正常 no_listings 结构、无有效标价返回 MARKET_PRICE_UNAVAILABLE，真实非法参数仍抛 INVALID_REQUEST', async () => {
+  const { CHAOS_ERROR_CODES, ChaosRecipeError } = await import('../electron/modules/chaosRecipe/errors.js')
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'stash-val-item818-'))
+  try {
+    const repo = new StashValuationRepository(tmpDir)
+    const valuationKey = 'unpriced:unique:猎首:0l:c0'
+    await repo.saveSnapshot('永久', {
+      id: 'snap-perm-818',
+      league: '永久',
+      chaosPerDivine: 0,
+      items: [
+        {
+          valuationKey,
+          name: '猎首',
+          zhName: '猎首',
+          category: 'unique',
+          confidence: 'unpriced',
+          marketQuery: {
+            kind: 'unique',
+            category: 'unique',
+            name: '猎首',
+            baseType: '皮革腰带',
+            links: 0,
+            corrupted: false
+          }
+        }
+      ]
+    })
+
+    let mode = 'empty_search'
+    const service = new StashValuationService({
+      server: { id: 'cn', label: '国服' },
+      auth: { getStatus: () => ({ authenticated: true, accountName: 'CnExile' }), registerCacheClearer() {} },
+      stashClient: { getCachedTabs: () => [] },
+      priceProvider: { loadCachedCatalog: async () => null },
+      priceCheckService: { currentDcRate: () => null },
+      repository: repo,
+      tradeClient: {
+        getRecommendedDelayMs: () => 0,
+        search: async () => {
+          if (mode === 'empty_search') return { id: 'q-empty', total: 0, result: [] }
+          if (mode === 'empty_fetch') return { id: 'q-expired', total: 2, result: ['id1', 'id2'] }
+          if (mode === 'unpriced_only') return { id: 'q-exotic', total: 2, result: ['e1', 'e2'] }
+          if (mode === 'divine_no_rate') return { id: 'q-div', total: 3, result: ['d1', 'd2', 'd3'] }
+          return { id: 'q-ok', total: 3, result: ['c1', 'c2', 'c3'] }
+        },
+        fetch: async () => {
+          if (mode === 'empty_fetch') return { result: [] }
+          if (mode === 'unpriced_only') {
+            return {
+              result: [
+                { id: 'e1', listing: { account: { name: 'S1' }, price: { amount: 1, currency: 'mirror' } } },
+                { id: 'e2', listing: { account: { name: 'S2' }, price: null } }
+              ]
+            }
+          }
+          if (mode === 'divine_no_rate') {
+            return {
+              result: [
+                { id: 'd1', listing: { account: { name: 'S1' }, price: { amount: 10, currency: 'divine' } } },
+                { id: 'd2', listing: { account: { name: 'S2' }, price: { amount: 11, currency: 'divine' } } },
+                { id: 'd3', listing: { account: { name: 'S3' }, price: { amount: 12, currency: 'divine' } } }
+              ]
+            }
+          }
+          return {
+            result: [
+              { id: 'c1', listing: { account: { name: 'S1' }, price: { amount: 100, currency: 'chaos' } } },
+              { id: 'c2', listing: { account: { name: 'S2' }, price: { amount: 110, currency: 'chaos' } } },
+              { id: 'c3', listing: { account: { name: 'S3' }, price: { amount: 120, currency: 'chaos' } } }
+            ]
+          }
+        }
+      },
+      waitImpl: async () => {}
+    })
+
+    // 1. 市集 search 返回 0 条挂单 -> 正常业务态返回，不抛 INVALID_REQUEST，不写 override
+    mode = 'empty_search'
+    const noListingRes = await service.queryItemMarketPrice({ league: '永久', valuationKey })
+    assert.equal(noListingRes.status, 'no_listings')
+    assert.equal(noListingRes.noListings, true)
+    assert.equal(noListingRes.valuationKey, valuationKey)
+    assert.equal(noListingRes.chaosValue, null)
+    assert.equal(noListingRes.listingCount, 0)
+    assert.equal(noListingRes.totalListings, 0)
+    assert.equal(noListingRes.reported, false)
+    assert.equal(noListingRes.message, '当前「永久」市集暂未查到该物品在线挂单')
+    assert.equal((await repo.getLeaguePreferences('永久')).overrides[valuationKey], undefined)
+
+    // 2. search 有 ID 但 fetch 全部已下架 -> 同样正常返回 no_listings
+    mode = 'empty_fetch'
+    const expiredRes = await service.queryItemMarketPrice({ league: '永久', valuationKey })
+    assert.equal(expiredRes.status, 'no_listings')
+    assert.equal(expiredRes.noListings, true)
+    assert.equal((await repo.getLeaguePreferences('永久')).overrides[valuationKey], undefined)
+
+    // 3. 挂单均为异币/无标价 -> 抛 MARKET_PRICE_UNAVAILABLE 而非 INVALID_REQUEST
+    mode = 'unpriced_only'
+    await assert.rejects(
+      () => service.queryItemMarketPrice({ league: '永久', valuationKey }),
+      (err) => err instanceof ChaosRecipeError && err.code === CHAOS_ERROR_CODES.MARKET_PRICE_UNAVAILABLE
+    )
+
+    // 4. 挂单以神圣石标价但缺 D:C 汇率 -> 抛 MARKET_PRICE_UNAVAILABLE 而非 INVALID_REQUEST
+    mode = 'divine_no_rate'
+    await assert.rejects(
+      () => service.queryItemMarketPrice({ league: '永久', valuationKey }),
+      (err) => err instanceof ChaosRecipeError && err.code === CHAOS_ERROR_CODES.MARKET_PRICE_UNAVAILABLE && /神圣石标价/.test(err.message)
+    )
+
+    // 5. 有正常混沌石挂单 -> 正常返回 status: 'priced' 并写入 override
+    mode = 'priced'
+    const pricedRes = await service.queryItemMarketPrice({ league: '永久', valuationKey })
+    assert.equal(pricedRes.status, 'priced')
+    assert.equal(pricedRes.noListings, false)
+    assert.equal(pricedRes.chaosValue, 110)
+    assert.equal(pricedRes.listingCount, 3)
+
+    // 6. 真正非法参数仍严格抛 INVALID_REQUEST
+    await assert.rejects(
+      () => service.queryItemMarketPrice(null),
+      (err) => err instanceof ChaosRecipeError && err.code === CHAOS_ERROR_CODES.INVALID_REQUEST
+    )
+    await assert.rejects(
+      () => service.queryItemMarketPrice({ league: '永久', valuationKey: '' }),
+      (err) => err instanceof ChaosRecipeError && err.code === CHAOS_ERROR_CODES.INVALID_REQUEST
+    )
+    await assert.rejects(
+      () => service.queryItemMarketPrice({ league: '永久', valuationKey: 'nonexistent:key' }),
+      (err) => err instanceof ChaosRecipeError && err.code === CHAOS_ERROR_CODES.INVALID_REQUEST
+    )
+
+    // 7. 前端资产页表格消费契约：无挂单走 ElMessage.info，MARKET_PRICE_UNAVAILABLE 走 ElMessage.warning
+    const tableSrc = await fs.readFile(path.resolve('src/domains/stashValuation/components/ValuationItemTable.vue'), 'utf8')
+    assert.match(tableSrc, /res\.status === 'no_listings' \|\| res\.noListings/)
+    assert.match(tableSrc, /ElMessage\.info\(/)
+    assert.match(tableSrc, /caught\?\.code === 'MARKET_PRICE_UNAVAILABLE'/)
+  } finally {
+    await fs.rm(tmpDir, { recursive: true, force: true })
+  }
+})

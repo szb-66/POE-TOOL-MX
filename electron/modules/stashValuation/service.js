@@ -957,7 +957,17 @@ export class StashValuationService {
       : (search?.result && typeof search.result === 'object' ? Object.keys(search.result) : [])
     const allIds = rawIds.slice(0, 20)
     if (!allIds.length) {
-      throw new ChaosRecipeError(CHAOS_ERROR_CODES.INVALID_REQUEST, `当前「${resolvedLeague}」市集暂未查到该物品在线挂单`)
+      return {
+        valuationKey: key,
+        status: 'no_listings',
+        noListings: true,
+        chaosValue: null,
+        listingCount: 0,
+        totalListings: Number(search?.total) || 0,
+        lowConfidence: false,
+        reported: false,
+        message: `当前「${resolvedLeague}」市集暂未查到该物品在线挂单`
+      }
     }
 
     const rawEntries = []
@@ -969,6 +979,20 @@ export class StashValuationService {
       if (fetchWait > 400) await this.waitImpl(fetchWait)
       const fetched = await this.tradeClient.fetch(search.id, batch)
       rawEntries.push(...(fetched?.result || []).filter(Boolean))
+    }
+
+    if (!rawEntries.length) {
+      return {
+        valuationKey: key,
+        status: 'no_listings',
+        noListings: true,
+        chaosValue: null,
+        listingCount: 0,
+        totalListings: Number(search?.total) || 0,
+        lowConfidence: false,
+        reported: false,
+        message: `当前「${resolvedLeague}」市集暂未查到该物品在线挂单`
+      }
     }
 
     const isolatedLeague = this.server.id === 'cn' && isChallengeCurrencyIsolatedLeague(resolvedLeague)
@@ -1006,14 +1030,19 @@ export class StashValuationService {
     })
     if (!strictStats && relaxedStats?.missingDcRateForDivine) {
       throw new ChaosRecipeError(
-        CHAOS_ERROR_CODES.INVALID_REQUEST,
-        '该物品主要以神圣石标价，当前赛季暂未自动获取到 D:C 汇率，请确认已登录官网账号并稍后重试'
+        CHAOS_ERROR_CODES.MARKET_PRICE_UNAVAILABLE,
+        '该物品主要以神圣石标价，当前赛季暂未自动获取到 D:C 汇率，请确认已登录官网账号并稍后重试',
+        { reason: 'missing_dc_rate' }
       )
     }
     const displayStats = strictStats || relaxedStats
 
     if (!displayStats || !(displayStats.chaosValue > 0)) {
-      throw new ChaosRecipeError(CHAOS_ERROR_CODES.INVALID_REQUEST, '未能从市集挂单中换算出有效的混沌石参考价（可能缺少 D:C 汇率或均为异币标价）')
+      throw new ChaosRecipeError(
+        CHAOS_ERROR_CODES.MARKET_PRICE_UNAVAILABLE,
+        '未能从市集挂单中换算出有效的混沌石参考价（可能缺少 D:C 汇率或均为异币标价）',
+        { reason: 'unconvertible_listings' }
+      )
     }
 
     const preferences = await this.repository.setOverride(resolvedLeague, key, displayStats.chaosValue)
@@ -1113,6 +1142,8 @@ export class StashValuationService {
 
     return {
       valuationKey: key,
+      status: 'priced',
+      noListings: false,
       chaosValue: displayStats.chaosValue,
       listingCount: displayStats.listingCount,
       totalListings: Number(search.total) || rawIds.length,

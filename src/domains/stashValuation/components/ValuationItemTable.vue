@@ -568,8 +568,16 @@ async function onQueryLivePrice(row) {
     const res = await store.queryItemMarketPrice(row.valuationKey)
     if (!res) return
     const label = row.zhName || row.name
+    if (res.status === 'no_listings' || res.noListings) {
+      ElMessage.info(`「${label}」：${res.message || '当前市集暂未查到该物品在线挂单'}`)
+      return
+    }
     ElMessage.success(`已获取「${label}」本服参考价：${res.chaosValue} C（${res.listingCount} 个独立卖家）`)
   } catch (caught) {
+    if (caught?.code === 'MARKET_PRICE_UNAVAILABLE') {
+      ElMessage.warning(caught?.message || '未能从市集挂单中换算出有效的混沌石参考价')
+      return
+    }
     ElMessage.error(caught?.message || '查询本服实价失败')
   }
 }
