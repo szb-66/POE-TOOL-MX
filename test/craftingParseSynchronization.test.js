@@ -5980,3 +5980,328 @@ print(json.dumps({
   // 4. 真实非地图物品仍精准报错停机
   assert.equal(result.failed4.error, '解析类别不是当前目标 地图')
 })
+
+test('洗图防误拾回归：重铸+点金仅重叠单程移鼠并原位右键清残留、右键独立保护脉宽、_cursor_currency_uncertain 清理与存仓自适应修饰键', () => {
+  const result = runPython(`
+import json, sys, types
+sys.path.insert(0, "src/assets/scripts")
+import map_rolling_template as mod
+
+orig_keys = [
+    "is_running", "fatal_error_reason", "last_currency_error", "_cursor_currency_uncertain",
+    "verified_currency_types", "currency_positions", "currency_remaining_counts",
+    "map_config", "server_id", "_post_currency_settle_seconds", "_adaptive_hover_controller",
+    "mouse_move_delay", "MODIFIER_SETTLE_SECONDS", "KEY_HOLD_SECONDS", "BUTTON_HOLD_SECONDS",
+    "RELEASE_SETTLE_SECONDS", "use_windows_api", "mouse_controller", "keyboard_controller",
+    "Button", "Key", "require_game_foreground", "move_mouse", "click_mouse",
+    "get_cursor_pos_windows_api", "ensure_currency_available", "emit_crafting_operation",
+    "record_currency_usage", "read_current_rolling_target", "stash_item", "send_copy_command",
+    "GetClipboardSequenceNumber", "pyperclip",
+]
+orig = {k: getattr(mod, k) for k in orig_keys}
+orig_sleep = mod.time.sleep
+
+try:
+    # 1. click_mouse 在 auto 模式下对右键单独守住 >=24ms hold / >=22ms settle，左键保持 18ms/18ms 快路径
+    mod.apply_runtime_config({
+        "serverId": "international",
+        "language": "en",
+        "timing": {
+            "timingMode": "auto",
+            "operationDelayMs": 40,
+            "adaptiveProfile": {"stableMoveDelayMs": 86.4, "emaCopyMs": 2.1, "lastRunHadAnomaly": True},
+        },
+    })
+    mod.is_running = True
+    mod.fatal_error_reason = None
+    mod.require_game_foreground = lambda: True
+    click_sleeps = []
+    mod.time.sleep = lambda s: click_sleeps.append(round(float(s), 4))
+    mod.Button = types.SimpleNamespace(left="L", right="R")
+    btn_ops = []
+    mod.mouse_controller = types.SimpleNamespace(
+        press=lambda b: btn_ops.append(("down", b)),
+        release=lambda b: btn_ops.append(("up", b)),
+    )
+    mod.click_mouse("left")
+    left_sleeps = list(click_sleeps)
+    click_sleeps.clear()
+    mod.click_mouse("right")
+    right_sleeps = list(click_sleeps)
+
+    # 2. 重铸+点金流水线（高移鼠基线 86.4ms + 国际服）：
+    #    - 即使 eff_move 较高，extra_wait 绝不归零（>= 35ms），且在重铸与点金之间原位对目标格执行 1 次安全右键清理残留重铸石
+    #    - 模拟「重铸左键被吞 -> 重铸石仍粘在光标」场景：若无原位清理，点金格右键会取消重铸导致左键拾起地图；有原位清理后，点金可正常拾起且地图不被拾起
+    mod.verified_currency_types = {"scouring", "alchemy"}
+    mod.currency_positions = {"scouring": {"x": 120, "y": 220}, "alchemy": {"x": 160, "y": 220}}
+    mod.currency_remaining_counts = {"scouring": 500, "alchemy": 500}
+    mod.map_config = {
+        "targetKind": "atlas",
+        "serverId": "international",
+        "method": "alchemy",
+        "autoStash": False,
+        "vaal": {"enabled": False},
+        "exalted": {"enabled": False},
+        "match": {"blacklist": ["Reflect"], "whitelist": [], "mandatoryStats": {}, "optionalStats": {}},
+    }
+    mod._post_currency_settle_seconds = None
+    mod._cursor_currency_uncertain = False
+    mod.use_windows_api = True
+    cur_pos = [500, 600]
+    cursor_currency = [None]
+    picked_up_map = [False]
+    scour_left_drop_once = [True]
+    pipeline_events = []
+    pipeline_sleeps = []
+
+    mod.time.sleep = lambda s: pipeline_sleeps.append(round(float(s), 4))
+    mod.get_cursor_pos_windows_api = lambda: tuple(cur_pos)
+    def sim_move(x, y, force_hover=False):
+        cur_pos[0], cur_pos[1] = int(x), int(y)
+        pipeline_events.append(("move", int(x), int(y)))
+        return True
+    def sim_click(button="left"):
+        x, y = cur_pos
+        pipeline_events.append(("click", button, x, y, cursor_currency[0]))
+        if button == "right":
+            if cursor_currency[0] is not None:
+                # PoE 行为：光标已有通货时，任意位置的右键都会取消当前通货（而非拾取新通货）
+                cursor_currency[0] = None
+            elif (x, y) == (120, 220):
+                cursor_currency[0] = "scouring"
+            elif (x, y) == (160, 220):
+                cursor_currency[0] = "alchemy"
+        elif button == "left" and (x, y) == (500, 600):
+            if cursor_currency[0] is None:
+                picked_up_map[0] = True
+            elif cursor_currency[0] == "scouring" and scour_left_drop_once[0]:
+                # 模拟 4K 帧抖动导致重铸左键被吞：重铸石残留在光标上
+                scour_left_drop_once[0] = False
+            else:
+                cursor_currency[0] = None
+        return True
+    mod.move_mouse = sim_move
+    mod.click_mouse = sim_click
+    mod.emit_crafting_operation = lambda *a, **kw: None
+    mod.record_currency_usage = lambda c: pipeline_events.append(("used", c))
+    mod.read_current_rolling_target = lambda _x, _y, **kw: {
+        "category": "异界地图", "rarity": "稀有", "name": "达标图",
+        "explicitMods": [], "implicitMods": [], "itemQuantity": 90,
+    }
+    bad_rare = {
+        "category": "异界地图", "rarity": "稀有", "name": "黑名单图",
+        "explicitMods": ["Reflect"], "implicitMods": [], "itemQuantity": 80,
+    }
+    pipe_outcome = mod.process_single_map(dict(bad_rare), 500, 600)
+
+    # 3. _cursor_currency_uncertain 保护：首次移往目标失败留下未知光标态 -> 下一次 apply_currency 先原位右键清理再拾取通货
+    mod._cursor_currency_uncertain = True
+    uncertain_events = []
+    cur_pos[0], cur_pos[1] = 500, 600
+    mod.move_mouse = lambda x, y, force_hover=False: (cur_pos.__setitem__(0, int(x)), cur_pos.__setitem__(1, int(y)), uncertain_events.append(("move", int(x), int(y))), True)[3]
+    mod.click_mouse = lambda button="left": (uncertain_events.append(("click", button, cur_pos[0], cur_pos[1])), True)[1]
+    mod.time.sleep = lambda _s: None
+    uncertain_ok = mod.apply_currency("alchemy", 500, 600, wait_after_apply=False)
+    uncertain_flag_after = mod._cursor_currency_uncertain
+
+    # 4. stash_item 在 auto 模式异常阶梯下同步拉长 Ctrl 修饰键稳定时长（避免退化为裸左键拾起地图）
+    mod._adaptive_hover_controller.anomaly_count = 2
+    stash_sleeps = []
+    mod.time.sleep = lambda s: stash_sleeps.append(round(float(s), 4))
+    mod.Key = types.SimpleNamespace(ctrl="CTRL")
+    mod.keyboard_controller = types.SimpleNamespace(press=lambda _k: None, release=lambda _k: None)
+    mod.move_mouse = lambda *_a, **_kw: True
+    mod.click_mouse = lambda _btn="left": True
+    mod.GetClipboardSequenceNumber = lambda: 1
+    mod.pyperclip = types.SimpleNamespace(paste=lambda: "")
+    mod.send_copy_command = lambda *_a, **_kw: False
+    stash_ok = mod.stash_item(500, 600)
+finally:
+    for k, v in orig.items():
+        setattr(mod, k, v)
+    mod.time.sleep = orig_sleep
+
+print(json.dumps({
+    "leftSleeps": left_sleeps,
+    "rightSleeps": right_sleeps,
+    "pipeOutcome": pipe_outcome,
+    "pickedUpMap": picked_up_map[0],
+    "pipelineEvents": pipeline_events,
+    "pipelineSleeps": pipeline_sleeps,
+    "uncertainOk": uncertain_ok,
+    "uncertainFlagAfter": uncertain_flag_after,
+    "uncertainEvents": uncertain_events,
+    "stashOk": stash_ok,
+    "stashSleeps": stash_sleeps,
+}, ensure_ascii=False))
+`)
+
+  assert.deepEqual(result.leftSleeps, [0.018, 0.018], '正常左键应保持 18ms/18ms 快路径')
+  assert.deepEqual(result.rightSleeps, [0.024, 0.022], 'auto 模式右键拾取通货应守住 24ms hold / 22ms settle 底线')
+
+  assert.equal(result.pipeOutcome.status, 'completed-qualified')
+  assert.equal(result.pickedUpMap, false, '重铸左键被吞时，原位安全右键应先取消残留重铸石，绝不可把地图拾起到鼠标上')
+  assert.ok(
+    result.pipelineEvents.some((e) => e[0] === 'click' && e[1] === 'right' && e[2] === 500 && e[3] === 600 && e[4] === 'scouring'),
+    `重铸与点金之间应在目标格原位右键取消残留重铸石，实际事件：${JSON.stringify(result.pipelineEvents)}`
+  )
+  assert.ok(
+    result.pipelineSleeps.some((s) => s >= 0.035),
+    `高移鼠基线下重铸后仍须保留 >=35ms 帧结算等待，绝不归零，实际 sleeps=${JSON.stringify(result.pipelineSleeps)}`
+  )
+
+  assert.equal(result.uncertainOk, true)
+  assert.equal(result.uncertainFlagAfter, false)
+  assert.deepEqual(result.uncertainEvents[0], ['click', 'right', 500, 600], '残留未知光标态时应先在目标格原位右键清理再移往通货')
+
+  assert.equal(result.stashOk, true)
+  assert.ok(result.stashSleeps[0] >= 0.032, `异常阶梯下 stash_item 的 Ctrl 稳定时长应自动拉长至 >=32ms，实际 ${result.stashSleeps}`)
+})
+
+test('洗图误拾自愈回归：双帧差分五重判据严格识别空槽绿框+图标并安全放回，静态地图/绿物品/冻结/空槽绝不误左键', () => {
+  const result = runPython(`
+import json, sys
+sys.path.insert(0, "src/assets/scripts")
+import map_rolling_template as mod
+
+def make_slot_bgra(w, h, ring_rgb, core_rgb):
+    buf = bytearray(w * h * 4)
+    cx = (w - 1) * 0.5
+    cy = (h - 1) * 0.5
+    for py in range(h):
+        ny = abs(py - cy) / max(1.0, cy)
+        for px in range(w):
+            nx = abs(px - cx) / max(1.0, cx)
+            d = nx if nx >= ny else ny
+            r, g, b = ring_rgb if d >= 0.55 else core_rgb
+            idx = (py * w + px) * 4
+            buf[idx] = b
+            buf[idx + 1] = g
+            buf[idx + 2] = r
+            buf[idx + 3] = 255
+    return bytes(buf)
+
+W, H = 64, 64
+empty_slot = make_slot_bgra(W, H, (12, 12, 14), (12, 12, 14))
+picked_hover_slot = make_slot_bgra(W, H, (32, 62, 34), (72, 66, 60))
+normal_map_slot = make_slot_bgra(W, H, (28, 30, 38), (68, 62, 58))
+static_green_item = make_slot_bgra(W, H, (32, 68, 36), (48, 86, 52))
+
+# 1. 五重判据单元测试
+a_picked = mod._analyze_picked_up_slot_pair(empty_slot, picked_hover_slot, W, H)
+a_normal = mod._analyze_picked_up_slot_pair(normal_map_slot, normal_map_slot, W, H)
+a_static_green = mod._analyze_picked_up_slot_pair(static_green_item, static_green_item, W, H)
+a_empty_no_item = mod._analyze_picked_up_slot_pair(empty_slot, empty_slot, W, H)
+a_green_without_icon = mod._analyze_picked_up_slot_pair(empty_slot, make_slot_bgra(W, H, (32, 62, 34), (14, 14, 16)), W, H)
+
+# 2. 端到端 read_current_rolling_target 自愈：
+#    全部常规 4 轮 + 2 次右键清光标 + 通货探活均无响应后，双帧差分确认地图被拾起 -> 原位左键放回 -> 立即重读恢复并上报自适应异常
+orig_keys = [
+    "is_running", "fatal_error_reason", "grid_config", "currency_positions",
+    "required_currency_types", "map_config", "use_windows_api", "_adaptive_hover_controller",
+    "require_game_foreground", "move_mouse", "get_cursor_pos_windows_api", "click_mouse",
+    "clear_stuck_currency_cursor", "detect_depleted_currency", "_capture_slot_bgra",
+    "read_and_parse", "wait_for_parse_result", "emit_crafting_operation", "release_all_keys",
+]
+orig = {k: getattr(mod, k) for k in orig_keys}
+orig_sleep = mod.time.sleep
+
+try:
+    mod.apply_runtime_config({
+        "serverId": "international",
+        "language": "en",
+        "timing": {"timingMode": "auto", "operationDelayMs": 40},
+    })
+    mod.is_running = True
+    mod.fatal_error_reason = None
+    mod.grid_config = {"rows": 5, "cols": 12, "startX": 2600, "startY": 1100, "offsetX": 96, "offsetY": 96}
+    mod.currency_positions = {"alchemy": {"x": 300, "y": 400}, "scouring": {"x": 380, "y": 400}}
+    mod.required_currency_types = ["scouring", "alchemy"]
+    mod.map_config = {"targetKind": "atlas", "method": "alchemy"}
+    mod.use_windows_api = True
+    mod.time.sleep = lambda _s: None
+    mod.require_game_foreground = lambda: True
+    mod.release_all_keys = lambda: None
+    cur_pos = [2900, 1200]
+    mod.get_cursor_pos_windows_api = lambda: tuple(cur_pos)
+    mod.move_mouse = lambda x, y, force_hover=False: (cur_pos.__setitem__(0, int(x)), cur_pos.__setitem__(1, int(y)), True)[2]
+
+    placed_back = [False]
+    recovery_clicks = []
+    op_events = []
+    mod.emit_crafting_operation = lambda phase, action, outcome, code="", summary="": op_events.append((phase, action, outcome))
+    mod.clear_stuck_currency_cursor = lambda *_a, **_kw: True
+    def fake_detect(*_a, **_kw):
+        mod._last_depletion_probe_clipboard_alive = False
+        return None
+    mod.detect_depleted_currency = fake_detect
+    def fake_click(button="left"):
+        recovery_clicks.append((button, cur_pos[0], cur_pos[1], mod._recovery_click_min_hold_seconds))
+        if button == "left" and (cur_pos[0], cur_pos[1]) == (2900, 1200):
+            placed_back[0] = True
+        return True
+    mod.click_mouse = fake_click
+    def fake_capture(_rect):
+        if abs(cur_pos[0] - 2900) > 30:
+            return (empty_slot, W, H)
+        return (picked_hover_slot, W, H)
+    mod._capture_slot_bgra = fake_capture
+    def fake_read_and_parse(_x, _y, **kw):
+        if placed_back[0]:
+            return 901
+        mod._last_clipboard_failure_info = {"reason": "sequence-unchanged"}
+        return False
+    mod.read_and_parse = fake_read_and_parse
+    mod.wait_for_parse_result = lambda _rid=None: {
+        "category": "异界地图", "rarity": "稀有", "name": "自愈恢复图", "explicitMods": []
+    }
+
+    anomalies_before = mod._adaptive_hover_controller.anomaly_count
+    recovered_map = mod.read_current_rolling_target(2900, 1200, attempts=4, currencies_to_verify=("scouring", "alchemy"))
+    anomalies_after = mod._adaptive_hover_controller.anomaly_count
+
+    # 3. 负向安全验证：当目标格并非空槽绿框（如地图仍在格内 / 背包已关 / 画面卡死）时，绝不发送左键并明确提示排查地图是否粘滞
+    placed_back[0] = False
+    neg_clicks = []
+    mod.click_mouse = lambda button="left": (neg_clicks.append((button, cur_pos[0], cur_pos[1])), True)[1]
+    mod._capture_slot_bgra = lambda _rect: (normal_map_slot, W, H)
+    failed_res = mod.read_current_rolling_target(2900, 1200, attempts=4, currencies_to_verify=("scouring", "alchemy"))
+finally:
+    for k, v in orig.items():
+        setattr(mod, k, v)
+    mod.time.sleep = orig_sleep
+
+print(json.dumps({
+    "aPicked": a_picked,
+    "aNormal": a_normal,
+    "aStaticGreen": a_static_green,
+    "aEmptyNoItem": a_empty_no_item,
+    "aGreenWithoutIcon": a_green_without_icon,
+    "recoveredMap": recovered_map,
+    "recoveryClicks": recovery_clicks,
+    "anomaliesBefore": anomalies_before,
+    "anomaliesAfter": anomalies_after,
+    "opEvents": op_events,
+    "negClicks": neg_clicks,
+    "failedRes": failed_res,
+}, ensure_ascii=False))
+`)
+
+  assert.equal(result.aPicked.confirmed, true, `空槽->绿框+图标应确认拾起：${JSON.stringify(result.aPicked)}`)
+  assert.equal(result.aNormal.confirmed, false, '正常静止地图绝不得误判为已拾起')
+  assert.equal(result.aStaticGreen.confirmed, false, '静态绿色物品绝不得误判为已拾起')
+  assert.equal(result.aEmptyNoItem.confirmed, false, '无物品空槽绝不得误判为已拾起')
+  assert.equal(result.aGreenWithoutIcon.confirmed, false, '仅绿框无中心图标跳变不得误判为已拾起')
+
+  assert.equal(result.recoveredMap.name, '自愈恢复图')
+  assert.equal(result.recoveryClicks.length, 1, '确认地图被拾起后应仅在原位发送 1 次跨帧左键放回')
+  assert.deepEqual(result.recoveryClicks[0], ['left', 2900, 1200, 0.045])
+  assert.ok(result.anomaliesAfter > result.anomaliesBefore, '触发误拾自愈后应通知自适应控制器记录异常以自动放慢')
+  assert.ok(
+    result.opEvents.some((e) => e[0] === 'recovery' && e[1] === 'place-back-target' && e[2] === 'recovered'),
+    `应发出 place-back-target 恢复日志，实际 ${JSON.stringify(result.opEvents)}`
+  )
+
+  assert.deepEqual(result.negClicks, [], '非空槽绿框场景绝不得盲目左键')
+  assert.match(result.failedRes.error, /通货\/地图是否粘在鼠标上/)
+})

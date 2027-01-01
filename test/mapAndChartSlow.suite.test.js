@@ -1059,7 +1059,7 @@ ok_far = move_mouse(300, 400)
 far_sleeps = list(sleeps)
 far_sets = list(set_calls)
 
-# 2. 点金模式重铸+点金流水线：仅触发一次 read_current_rolling_target，且 40ms 行程重叠使重铸零额外等待
+# 2. 点金模式重铸+点金流水线：仅触发一次 read_current_rolling_target，仅重叠点金右键前的单程移鼠并保留重铸帧结算底线
 ${processBlock}
 ${modHelpers}
 is_running = True
@@ -1120,9 +1120,10 @@ print(json.dumps({
     ['read', '稀有'],
     ['stash']
   ])
-  assert.deepEqual(result.sleepsDefault, [])
+  assert.equal(result.sleepsDefault.length, 1)
+  assert.ok(Math.abs(result.sleepsDefault[0] - 0.065) < 1e-6, `40ms 移鼠仅应重叠点金右键前 15ms（40-25），剩余等待 65ms，实际 ${result.sleepsDefault}`)
   assert.equal(result.outcomeZero.qualified, true)
-  assert.ok(result.sleepsZero.length === 1 && result.sleepsZero[0] > 0.04)
+  assert.ok(result.sleepsZero.length === 1 && Math.abs(result.sleepsZero[0] - 0.08) < 1e-6 && result.sleepsZero[0] > result.sleepsDefault[0])
 })
 
 test('通货耗尽智能停止：库存归零前置核验、点金耗尽防误重铸、unchanged 实时反查耗尽立即停机', () => {

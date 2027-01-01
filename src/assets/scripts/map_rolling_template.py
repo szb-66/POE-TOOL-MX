@@ -25,6 +25,7 @@ from poe_runtime_common import (  # noqa: E402
     AdaptiveHoverController,
     ParentWatchdog,
     PipeParseReader,
+    Win32SrcCopyCapturer,
     check_clipboard_changed,
     copied_item_header,
     currency_expected_label as _common_currency_expected_label,
@@ -148,6 +149,7 @@ INTL_POST_CURRENCY_SETTLE_MIN_SECONDS = 0.11
 INTL_POST_CURRENCY_SETTLE_MAX_SECONDS = 0.32
 POST_CURRENCY_SETTLE_STEP_SECONDS = 0.03
 SCOUR_FRAME_DISPATCH_RESERVE_SECONDS = 0.025
+SCOUR_MIN_POST_CLICK_SETTLE_SECONDS = 0.035
 ACTION_RETRY_BACKOFF_SECONDS = 0.12
 MAP_APPLY_MOVE_MAX_ATTEMPTS = 3
 _post_currency_settle_seconds = None
@@ -159,6 +161,10 @@ MAP_AUTO_MIN_MODIFIER_SETTLE_SECONDS = 0.018
 MAP_AUTO_MIN_KEY_HOLD_SECONDS = 0.018
 MAP_AUTO_MIN_BUTTON_HOLD_SECONDS = 0.018
 MAP_AUTO_MIN_CLICK_RELEASE_SETTLE_SECONDS = 0.018
+# 右键拾取通货一旦在 4K 帧抖动中被吞，后续左键会以空光标直接把地图拾起到鼠标上；
+# 为右键保持/释放结算设置略高于单帧的保护底线（可覆盖至 ~41fps），兼顾流畅度与不漏拾。
+MAP_AUTO_MIN_RIGHT_CLICK_HOLD_SECONDS = 0.024
+MAP_AUTO_MIN_RIGHT_CLICK_SETTLE_SECONDS = 0.022
 MAP_AUTO_MIN_KEY_RELEASE_SETTLE_SECONDS = 0.012
 FILE_SYNC_POLL_INTERVAL_SECONDS = 0.01
 FOCUS_ACTIVATION_MIN_SECONDS = 0.2
@@ -195,6 +201,7 @@ mouse_controller = mouse.Controller() if mouse is not None else None
 keyboard_controller = keyboard.Controller() if keyboard is not None else None
 current_currency_type = None
 is_shift_held = False
+_cursor_currency_uncertain = False
 
 
 def apply_runtime_config(config):
@@ -412,6 +419,9 @@ def click_mouse(button="left"):
             )
     else:
         btn_hold, rel_settle = BUTTON_HOLD_SECONDS, RELEASE_SETTLE_SECONDS
+    if adaptive_ctrl is not None and button == "right":
+        btn_hold = max(btn_hold, float(globals().get("MAP_AUTO_MIN_RIGHT_CLICK_HOLD_SECONDS", 0.024)))
+        rel_settle = max(rel_settle, float(globals().get("MAP_AUTO_MIN_RIGHT_CLICK_SETTLE_SECONDS", 0.022)))
     recovery_hold = globals().get("_recovery_click_min_hold_seconds")
     if isinstance(recovery_hold, (int, float)) and recovery_hold > 0:
         btn_hold = max(btn_hold, float(recovery_hold))
@@ -426,6 +436,8 @@ def click_mouse(button="left"):
         mouse_controller.release(Button.right)
     time.sleep(rel_settle)
     return True
+
+_DEFAULT_CLICK_MOUSE = click_mouse
 
 def release_all_keys():
     if keyboard_controller is None or Key is None:
@@ -1269,6 +1281,36 @@ def record_stale_copy_recheck_update(notify_hover_anomaly=True):
         print(f"[节拍] 检测到通货刷新慢于当前等待，已将生效等待稳定调整至 {int(round(updated * 1000))}ms")
     return _post_currency_settle_seconds
 
+def _clear_residual_currency_on_target(target_x, target_y):
+    """在已校验的目标格上原位右键清理可能未消费的残留通货，防止随后在下一通货格上的右键把残留通货「取消」成空光标并拾起地图。
+
+    对地图/裂隙石/契约蓝图/海图本身右键无任何消耗或副作用；若光标已偏离目标格，先安全归位，绝不对随机坐标发送右键。
+    """
+    if not globals().get("is_running"):
+        return False
+    fg_fn = globals().get("require_game_foreground")
+    if callable(fg_fn) and not fg_fn():
+        return False
+    click_fn = globals().get("click_mouse")
+    if not callable(click_fn):
+        return True
+    if click_fn is globals().get("_DEFAULT_CLICK_MOUSE") and globals().get("mouse_controller") is None:
+        return True
+    tx, ty = int(target_x), int(target_y)
+    need_move = False
+    if globals().get("use_windows_api"):
+        get_pos_fn = globals().get("get_cursor_pos_windows_api")
+        cur_pos = get_pos_fn() if callable(get_pos_fn) else None
+        if cur_pos is None or abs(cur_pos[0] - tx) > 5 or abs(cur_pos[1] - ty) > 5:
+            need_move = True
+    if need_move:
+        move_fn = globals().get("move_mouse")
+        if callable(move_fn) and not move_fn(tx, ty):
+            return False
+    return bool(click_fn("right"))
+
+_DEFAULT_CLEAR_RESIDUAL_CURRENCY_ON_TARGET = _clear_residual_currency_on_target
+
 def apply_currency(currency_type, target_x, target_y, wait_after_apply=True):
     global last_currency_error
     last_currency_error = None
@@ -1286,6 +1328,18 @@ def apply_currency(currency_type, target_x, target_y, wait_after_apply=True):
             guard_fn()
         elif globals().get("is_shift_held"):
             release_shift_if_held()
+        if globals().get("_cursor_currency_uncertain"):
+            clear_residual_fn = globals().get("_clear_residual_currency_on_target")
+            if not (callable(clear_residual_fn) and clear_residual_fn(target_x, target_y)):
+                emit_crafting_operation("input", currency_type, "failed", "CURRENCY_CURSOR_UNCERTAIN", f"{currency_name}未使用：未能安全清理残留光标状态")
+                if globals().get("is_running") and not globals().get("fatal_error_reason") and not last_currency_error:
+                    last_currency_error = {
+                        "code": "CURRENCY_CURSOR_UNCERTAIN",
+                        "reason": f"使用{currency_name}前未能安全清理残留光标状态，已停止避免误拾目标",
+                        "currency": currency_type,
+                    }
+                return False
+            globals()["_cursor_currency_uncertain"] = False
         picked = False
         for attempt in range(max_attempts):
             globals()["_last_move_drift_after_set_ok"] = False
@@ -1340,6 +1394,7 @@ def apply_currency(currency_type, target_x, target_y, wait_after_apply=True):
                 if not globals().get("is_running") or globals().get("fatal_error_reason"):
                     break
         if not moved_to_target:
+            globals()["_cursor_currency_uncertain"] = True
             user_moved_target = _is_sustained_user_mouse_move(target_x, target_y)
             move_code = "USER_MOUSE_MOVED" if user_moved_target else "ITEM_MOVE_FAILED"
             emit_crafting_operation("input", currency_type, "failed", move_code, "未能移动到当前格")
@@ -1355,6 +1410,7 @@ def apply_currency(currency_type, target_x, target_y, wait_after_apply=True):
                 }
             return False
         if not click_mouse("left"):
+            globals()["_cursor_currency_uncertain"] = True
             emit_crafting_operation("input", currency_type, "failed", "ITEM_CLICK_FAILED", f"{currency_name}目标点击失败")
             if globals().get("is_running") and not globals().get("fatal_error_reason") and not last_currency_error:
                 last_currency_error = {
@@ -1363,6 +1419,7 @@ def apply_currency(currency_type, target_x, target_y, wait_after_apply=True):
                     "currency": currency_type,
                 }
             return False
+        globals()["_cursor_currency_uncertain"] = False
         record_currency_usage(currency_type)
         counts = globals().get("currency_remaining_counts")
         if isinstance(counts, dict) and counts.get(currency_type) is not None:
@@ -1383,6 +1440,8 @@ def apply_currency(currency_type, target_x, target_y, wait_after_apply=True):
             }
         release_shift_if_held()
         return False
+
+_DEFAULT_APPLY_CURRENCY = apply_currency
 
 def send_copy_command(before_seq=None, before_text="", result_timeout=None, allow_unchanged_text=False):
     # 返回本次复制确认过的文本；False=超时未变化，None=复制指令执行失败。
@@ -1656,14 +1715,25 @@ def stash_item(x, y):
                 return False
             if not require_game_foreground():
                 return False
+            adaptive_ctrl = globals().get("_adaptive_hover_controller")
+            if adaptive_ctrl is not None:
+                timing_fn = globals().get("_map_auto_physical_timings")
+                if callable(timing_fn):
+                    mod_settle, _, _, _, key_rel = timing_fn(adaptive_ctrl)
+                else:
+                    mod_settle, _, _, key_rel = adaptive_ctrl.physical_timing_seconds(
+                        MODIFIER_SETTLE_SECONDS, KEY_HOLD_SECONDS, BUTTON_HOLD_SECONDS, RELEASE_SETTLE_SECONDS
+                    )
+            else:
+                mod_settle, key_rel = MODIFIER_SETTLE_SECONDS, RELEASE_SETTLE_SECONDS
             keyboard_controller.press(Key.ctrl)
             ctrl_pressed = True
-            time.sleep(MODIFIER_SETTLE_SECONDS)
+            time.sleep(mod_settle)
             click_mouse("left")
-            time.sleep(RELEASE_SETTLE_SECONDS)
+            time.sleep(key_rel)
             keyboard_controller.release(Key.ctrl)
             ctrl_pressed = False
-            time.sleep(RELEASE_SETTLE_SECONDS)
+            time.sleep(key_rel)
             before_seq = GetClipboardSequenceNumber() if GetClipboardSequenceNumber is not None else None
             before_text = str(pyperclip.paste() or "")
             _prev_expected = globals().get("_clipboard_copy_expected_non_empty", True)
@@ -1873,6 +1943,225 @@ def clear_stuck_currency_cursor(x, y, excursion_currencies=None, hold_seconds=0.
         move_mouse(excursion_pos[0], excursion_pos[1])
     return True
 
+def _resolve_target_slot_capture_rect(x, y):
+    """基于当前 grid_config 计算目标格 1x1 物理截图矩形；网格尺寸未知或越界时返回 None（安全拒判）。"""
+    cfg = globals().get("grid_config")
+    if not isinstance(cfg, dict):
+        return None
+    slot_w = 0.0
+    slot_h = 0.0
+    region = cfg.get("region")
+    cols = max(1, int(cfg.get("cols", 12) or 12))
+    rows = max(1, int(cfg.get("rows", 5) or 5))
+    if isinstance(region, dict):
+        try:
+            left = float(region["left"])
+            top = float(region["top"])
+            right = float(region["right"])
+            bottom = float(region["bottom"])
+            if right > left and bottom > top:
+                slot_w = (right - left) / cols
+                slot_h = (bottom - top) / rows
+        except (KeyError, TypeError, ValueError):
+            slot_w = 0.0
+            slot_h = 0.0
+    if slot_w <= 0.0 or slot_h <= 0.0:
+        try:
+            slot_w = abs(float(cfg.get("offsetX", 0) or 0))
+            slot_h = abs(float(cfg.get("offsetY", 0) or 0))
+        except (TypeError, ValueError):
+            slot_w = 0.0
+            slot_h = 0.0
+    if not (24.0 <= slot_w <= 220.0 and 24.0 <= slot_h <= 220.0):
+        return None
+    w = max(24, int(round(slot_w * 0.92)))
+    h = max(24, int(round(slot_h * 0.92)))
+    return {
+        "left": int(x) - (w // 2),
+        "top": int(y) - (h // 2),
+        "width": w,
+        "height": h,
+    }
+
+def _capture_slot_bgra(rect):
+    """使用纯 SRCCOPY（不含 CAPTUREBLT，无光标闪烁）抓取单格 BGRA 像素；仅在兜底自愈分支调用。"""
+    if sys.platform != "win32" or not isinstance(rect, dict):
+        return None
+    capturer_cls = globals().get("Win32SrcCopyCapturer")
+    if capturer_cls is None:
+        return None
+    try:
+        with capturer_cls() as cap:
+            shot = cap.grab(rect)
+            return bytes(shot.bgra), int(shot.width), int(shot.height)
+    except Exception:
+        return None
+
+def _analyze_picked_up_slot_pair(away_bgra, hover_bgra, width, height):
+    """严格五重差分判据：确认「光标移离时目标格为空暗槽、移回时四角亮起 PoE 放置绿框且中心重新出现跟随图标」。
+
+    仅当五项条件同时成立时返回 confirmed=True；任何静止物品、未拾起、关闭背包或画面卡死均严格拒判。
+    """
+    w = int(width)
+    h = int(height)
+    expected_len = w * h * 4
+    if w < 16 or h < 16 or len(away_bgra) < expected_len or len(hover_bgra) < expected_len:
+        return {"confirmed": False, "reason": "invalid-buffer"}
+    cx = (w - 1) * 0.5
+    cy = (h - 1) * 0.5
+    stride = 2 if (w >= 40 and h >= 40) else 1
+    ring_total = 0
+    away_green = 0
+    hover_green = 0
+    core_total = 0
+    away_lum_sum = 0.0
+    hover_lum_sum = 0.0
+    core_diff_sum = 0.0
+    for py in range(0, h, stride):
+        ny = abs(py - cy) / max(1.0, cy)
+        row_off = py * w * 4
+        for px in range(0, w, stride):
+            nx = abs(px - cx) / max(1.0, cx)
+            d = nx if nx >= ny else ny
+            idx = row_off + px * 4
+            ab, ag, ar = away_bgra[idx], away_bgra[idx + 1], away_bgra[idx + 2]
+            hb, hg, hr = hover_bgra[idx], hover_bgra[idx + 1], hover_bgra[idx + 2]
+            if 0.58 <= d <= 0.96:
+                ring_total += 1
+                if ag >= 28 and (ag - (ar if ar >= ab else ab)) >= 6:
+                    away_green += 1
+                if hg >= 28 and (hg - (hr if hr >= hb else hb)) >= 6:
+                    hover_green += 1
+            elif d <= 0.52:
+                core_total += 1
+                away_lum_sum += 0.299 * ar + 0.587 * ag + 0.114 * ab
+                hover_lum_sum += 0.299 * hr + 0.587 * hg + 0.114 * hb
+                core_diff_sum += (abs(hr - ar) + abs(hg - ag) + abs(hb - ab)) / 3.0
+    if ring_total <= 0 or core_total <= 0:
+        return {"confirmed": False, "reason": "empty-region"}
+    away_green_ratio = away_green / float(ring_total)
+    hover_green_ratio = hover_green / float(ring_total)
+    green_delta = hover_green_ratio - away_green_ratio
+    away_core_lum = away_lum_sum / float(core_total)
+    hover_core_lum = hover_lum_sum / float(core_total)
+    core_lum_delta = hover_core_lum - away_core_lum
+    core_mean_abs_diff = core_diff_sum / float(core_total)
+    confirmed = bool(
+        away_green_ratio <= 0.06
+        and hover_green_ratio >= 0.12
+        and green_delta >= 0.10
+        and away_core_lum <= 34.0
+        and core_mean_abs_diff >= 12.0
+        and core_lum_delta >= 10.0
+    )
+    return {
+        "confirmed": confirmed,
+        "awayGreenRatio": round(away_green_ratio, 4),
+        "hoverGreenRatio": round(hover_green_ratio, 4),
+        "greenDelta": round(green_delta, 4),
+        "awayCoreLum": round(away_core_lum, 2),
+        "hoverCoreLum": round(hover_core_lum, 2),
+        "coreLumDelta": round(core_lum_delta, 2),
+        "coreMeanAbsDiff": round(core_mean_abs_diff, 2),
+    }
+
+def recover_picked_up_rolling_target(x, y, excursion_currencies=None):
+    """兜底自愈：仅在全部常规读取、2 次右键清通货与通货格探活均无响应后，通过双帧差分严格证实目标被拾起到鼠标上，
+    方才在目标原位执行 1 次跨帧左键安全放回；任何不确定场景一律返回 False（绝不盲目左键）。
+    """
+    if not globals().get("is_running") or globals().get("fatal_error_reason"):
+        return False
+    fg_fn = globals().get("require_game_foreground")
+    if callable(fg_fn) and not fg_fn():
+        return False
+    rect_resolver = globals().get("_resolve_target_slot_capture_rect")
+    rect = rect_resolver(x, y) if callable(rect_resolver) else None
+    if not isinstance(rect, dict):
+        return False
+    excursion_resolver = globals().get("_resolve_hover_excursion_pos")
+    excursion_pos = excursion_resolver(x, y, excursion_currencies) if callable(excursion_resolver) else None
+    if excursion_pos is None:
+        return False
+    capture_fn = globals().get("_capture_slot_bgra")
+    if not callable(capture_fn):
+        return False
+    tx, ty = int(x), int(y)
+    # 1. 先移离到远处通货格抓空槽参考帧（此时若目标粘在鼠标上，目标格为空暗槽且无绿框）
+    if not move_mouse(excursion_pos[0], excursion_pos[1]):
+        return False
+    time.sleep(0.055)
+    if not globals().get("is_running") or (callable(fg_fn) and not fg_fn()):
+        return False
+    if globals().get("use_windows_api"):
+        get_pos_fn = globals().get("get_cursor_pos_windows_api")
+        away_pos = get_pos_fn() if callable(get_pos_fn) else None
+        if away_pos is None or (abs(away_pos[0] - tx) <= 30 and abs(away_pos[1] - ty) <= 30):
+            return False
+    away_snap = capture_fn(rect)
+    if not away_snap:
+        return False
+    away_bgra, away_w, away_h = away_snap
+    # 2. 移回目标格原位抓悬停帧（若目标粘在鼠标上，目标格亮起放置绿框且中心出现跟随图标）
+    try:
+        moved_back = move_mouse(tx, ty, force_hover=True)
+    except TypeError:
+        moved_back = move_mouse(tx, ty)
+    if not moved_back:
+        return False
+    time.sleep(0.065)
+    if not globals().get("is_running") or (callable(fg_fn) and not fg_fn()):
+        return False
+    if globals().get("use_windows_api"):
+        get_pos_fn = globals().get("get_cursor_pos_windows_api")
+        back_pos = get_pos_fn() if callable(get_pos_fn) else None
+        if back_pos is None or abs(back_pos[0] - tx) > 5 or abs(back_pos[1] - ty) > 5:
+            return False
+    hover_snap = capture_fn(rect)
+    if not hover_snap:
+        return False
+    hover_bgra, hover_w, hover_h = hover_snap
+    if hover_w != away_w or hover_h != away_h:
+        return False
+    analyzer = globals().get("_analyze_picked_up_slot_pair")
+    analysis = analyzer(away_bgra, hover_bgra, hover_w, hover_h) if callable(analyzer) else {"confirmed": False}
+    if not (isinstance(analysis, dict) and analysis.get("confirmed")):
+        return False
+    # 3. 临点击前再次确认无残留修饰键、游戏仍在前景且光标仍在目标格 5px 内，执行 1 次跨帧左键放回原格
+    guard_fn = globals().get("_ensure_modifiers_released_before_currency")
+    if callable(guard_fn):
+        guard_fn()
+    if not globals().get("is_running") or (callable(fg_fn) and not fg_fn()):
+        return False
+    if globals().get("use_windows_api"):
+        get_pos_fn = globals().get("get_cursor_pos_windows_api")
+        click_pos = get_pos_fn() if callable(get_pos_fn) else None
+        if click_pos is None or abs(click_pos[0] - tx) > 5 or abs(click_pos[1] - ty) > 5:
+            return False
+    click_fn = globals().get("click_mouse")
+    if not callable(click_fn):
+        return False
+    print(
+        f"  > [恢复] 检测到当前{rolling_target_label()}被拾起到鼠标光标上"
+        f"（空槽绿框={analysis.get('awayGreenRatio')}->{analysis.get('hoverGreenRatio')}，"
+        f"中心亮度={analysis.get('awayCoreLum')}->{analysis.get('hoverCoreLum')}），原位左键安全放回"
+    )
+    op_logger = globals().get("emit_crafting_operation")
+    if callable(op_logger):
+        op_logger("recovery", "place-back-target", "started", summary=f"检测到当前{rolling_target_label()}粘在鼠标上，尝试原位放回")
+    _prev_recovery_hold = globals().get("_recovery_click_min_hold_seconds")
+    globals()["_recovery_click_min_hold_seconds"] = 0.045
+    try:
+        placed = bool(click_fn("left"))
+    finally:
+        globals()["_recovery_click_min_hold_seconds"] = _prev_recovery_hold
+    if not placed:
+        return False
+    time.sleep(0.080)
+    adaptive_ctrl = globals().get("_adaptive_hover_controller")
+    if adaptive_ctrl is not None:
+        adaptive_ctrl.record_anomaly("map-picked-up-recovered")
+    return True
+
 def read_current_rolling_target(x, y, attempts=4, allow_unchanged_text=False, empty_on_copy_failure=False, verify_freshness=None, currencies_to_verify=None):
     operation_logger = globals().get("emit_crafting_operation")
     if operation_logger:
@@ -1987,6 +2276,7 @@ def read_current_rolling_target(x, y, attempts=4, allow_unchanged_text=False, em
             globals()["_clipboard_copy_min_timeout_seconds"] = _prev_min_timeout
             globals()["_clipboard_copy_had_retry"] = _prev_had_retry
         if request_id == "unchanged":
+            globals()["_cursor_currency_uncertain"] = False
             last_dispatched = False
             last_copy_failed = False
             if last_target_mismatch and not empty_on_copy_failure:
@@ -1998,6 +2288,7 @@ def read_current_rolling_target(x, y, attempts=4, allow_unchanged_text=False, em
                 last_error = "剪贴板文本未变化"
                 last_error_code = ""
         elif request_id:
+            globals()["_cursor_currency_uncertain"] = False
             copied_any = True
             last_dispatched = True
             last_copy_failed = False
@@ -2217,6 +2508,71 @@ def read_current_rolling_target(x, y, attempts=4, allow_unchanged_text=False, em
                                 return depleted_after_clear
                             probe_confirmed_alive = bool(globals().get("_last_depletion_probe_clipboard_alive"))
             if (
+                not probe_confirmed_alive
+                and not last_error_code
+                and currencies_to_verify
+                and last_copy_failure_reason == "sequence-unchanged"
+                and is_running
+                and not fatal_error_reason
+            ):
+                # 两次加长右键清通货与通货格探活均无响应时，可能是右键拾取通货在帧抖动中被吞导致左键将目标拾起到鼠标上；
+                # 仅在双帧差分严格证实目标格呈现「移离为空暗槽、移回为放置绿框+图标」时原位左键安全放回并重读。
+                recover_picked_fn = globals().get("recover_picked_up_rolling_target")
+                if callable(recover_picked_fn) and recover_picked_fn(x, y, excursion_currencies=currencies_to_verify):
+                    if is_running and not fatal_error_reason:
+                        _prev_expected = globals().get("_clipboard_copy_expected_non_empty", True)
+                        _prev_min_timeout = globals().get("_clipboard_copy_min_timeout_seconds")
+                        _prev_had_retry = globals().get("_clipboard_copy_had_retry", False)
+                        globals()["_clipboard_copy_expected_non_empty"] = True
+                        globals()["_clipboard_copy_min_timeout_seconds"] = 0.60
+                        globals()["_clipboard_copy_had_retry"] = True
+                        globals()["_last_clipboard_failure_info"] = None
+                        try:
+                            try:
+                                placed_req_id = read_and_parse(
+                                    x, y,
+                                    allow_unchanged_text=allow_unchanged_text,
+                                    verify_freshness=verify_freshness,
+                                    force_hover=True,
+                                )
+                            except TypeError:
+                                placed_req_id = read_and_parse(
+                                    x, y,
+                                    allow_unchanged_text=allow_unchanged_text,
+                                    verify_freshness=verify_freshness,
+                                )
+                        finally:
+                            globals()["_clipboard_copy_expected_non_empty"] = _prev_expected
+                            globals()["_clipboard_copy_min_timeout_seconds"] = _prev_min_timeout
+                            globals()["_clipboard_copy_had_retry"] = _prev_had_retry
+                        if placed_req_id == "unchanged":
+                            bump = globals().get("record_stale_copy_recheck_update")
+                            if callable(bump):
+                                try:
+                                    bump(notify_hover_anomaly=False)
+                                except TypeError:
+                                    bump()
+                            if operation_logger:
+                                operation_logger("recovery", "place-back-target", "recovered", summary=f"已将粘在鼠标上的{rolling_target_label()}安全放回原格")
+                                operation_logger("confirmation", "read-current-item", "confirmed", summary=f"当前{rolling_target_label()}状态未变化")
+                            return {"unchanged": True}
+                        if placed_req_id:
+                            placed_res = wait_for_parse_result(placed_req_id)
+                            if isinstance(placed_res, dict) and placed_res.get("error") and str(placed_res.get("errorCode") or "").startswith("LOCALIZATION_"):
+                                last_error_code = str(placed_res.get("errorCode") or "")
+                                last_error = f"当前{rolling_target_label()}汉化解析失败：{placed_res.get('error')}"
+                            elif isinstance(placed_res, dict) and not placed_res.get("error") and (item_matches_rolling_target(placed_res) or placed_res.get("isLegendary")):
+                                bump = globals().get("record_stale_copy_recheck_update")
+                                if callable(bump):
+                                    try:
+                                        bump(notify_hover_anomaly=False)
+                                    except TypeError:
+                                        bump()
+                                if operation_logger:
+                                    operation_logger("recovery", "place-back-target", "recovered", summary=f"已将粘在鼠标上的{rolling_target_label()}安全放回原格并恢复读取")
+                                    operation_logger("confirmation", "read-current-item", "confirmed", summary=f"当前{rolling_target_label()}读取并解析成功")
+                                return placed_res
+            if (
                 probe_confirmed_alive
                 and not last_error_code
                 and last_copy_failure_reason == "sequence-unchanged"
@@ -2281,7 +2637,7 @@ def read_current_rolling_target(x, y, attempts=4, allow_unchanged_text=False, em
                     last_error_code = "CLIPBOARD_COPY_FAILED"
                     last_error = "复制当前目标失败（剪贴板写入为空，请确认游戏未卡顿或关闭剪贴板监控工具后重试）"
                 elif last_copy_failure_reason == "sequence-unchanged":
-                    last_error = "复制当前目标失败（多次重试后游戏仍未响应 Ctrl+C，请检查目标位置、背包/仓库界面是否关闭或通货是否粘滞）"
+                    last_error = "复制当前目标失败（多次重试后游戏仍未响应 Ctrl+C，请检查目标位置、背包/仓库界面是否关闭，或通货/地图是否粘在鼠标上）"
     if operation_logger:
         operation_logger("confirmation", "read-current-item", "failed", last_error_code or "ROLLING_TARGET_READ_FAILED", last_error)
     return {"error": last_error, **({"errorCode": last_error_code} if last_error_code else {})}
@@ -2363,11 +2719,12 @@ def _run_map_rolling():
     Preconditions: 游戏窗口前置且坐标正确；前端文件监听正常；pynput 可用。
     Edge cases: 剪贴板序列号不可用时拒绝同文本补读；快捷键注册失败仅告警；读取/解析三次失败后安全停止。
     """
-    global is_running, fatal_error_reason, manual_stopped, _post_currency_settle_seconds, last_currency_error
+    global is_running, fatal_error_reason, manual_stopped, _post_currency_settle_seconds, last_currency_error, _cursor_currency_uncertain
     is_running = True
     manual_stopped = False
     _post_currency_settle_seconds = None
     last_currency_error = None
+    _cursor_currency_uncertain = False
     if "verified_currency_types" in globals():
         verified_currency_types.clear()
     if "currency_remaining_counts" in globals():
@@ -2751,6 +3108,7 @@ def process_single_map(initial_result, slot_x, slot_y):
     if config_error:
         return failed_map_result(config_error, "MAP_SELECTION_COUNT_INVALID")
 
+    globals()["_cursor_currency_uncertain"] = False
     current_result = initial_result
     def invalid_affix_count(candidate):
         # 3.30 九词仅限瓦尔后的地图；普通洗练和崇高补满仍为六词。
@@ -2879,8 +3237,11 @@ def process_single_map(initial_result, slot_x, slot_y):
             return _currency_failure_payload("使用重铸石失败", "MAP_CURRENCY_FAILED")
         settle_fn = globals().get("current_post_currency_settle_seconds")
         needed_settle = float(settle_fn()) if callable(settle_fn) else float(globals().get("POST_CURRENCY_SETTLE_MIN_SECONDS", 0.08))
-        # 下一步点金石会经历：移向点金石 + 右键点击 + 移回地图格，天然覆盖绝大部分服务端重铸回包时间，
-        # 但需预留帧派发余量（25ms），避免重铸左键尚未在游戏帧内结算就抢先点金导致通货粘在光标。
+        # 下一步在「点金石右键」到达前仅经历移向点金石的单程悬停（不能把右键后回跳地图也算进提前重叠）：
+        # 1) 若重铸左键尚未在客户端/服务端结算就移去右键点金，PoE 会把点金格右键当成「取消重铸」而非拾取点金，
+        #    使光标变空并在随后左键点击目标时直接把地图拾起到鼠标上；
+        # 2) 在移离目标格前先满足最小帧结算底线，并在目标格原位补发 1 次安全右键清理可能未消费的残留重铸石
+        #    （对已校验地图/契约/蓝图/裂隙石无任何副作用），其耗时完全重叠在 needed_settle 等待窗口内。
         adaptive_ctrl = globals().get("_adaptive_hover_controller")
         if adaptive_ctrl is not None:
             eff_move = float(adaptive_ctrl.move_delay_seconds())
@@ -2894,18 +3255,37 @@ def process_single_map(initial_result, slot_x, slot_y):
                     float(globals().get("BUTTON_HOLD_SECONDS", 0.015) or 0.0),
                     float(globals().get("RELEASE_SETTLE_SECONDS", 0.01) or 0.0),
                 )
-            travel_overlap = 2.0 * eff_move + eff_btn + eff_rel
+            eff_rbtn = max(eff_btn, float(globals().get("MAP_AUTO_MIN_RIGHT_CLICK_HOLD_SECONDS", 0.024)))
+            eff_rrel = max(eff_rel, float(globals().get("MAP_AUTO_MIN_RIGHT_CLICK_SETTLE_SECONDS", 0.022)))
         else:
-            travel_overlap = (
-                2.0 * float(globals().get("mouse_move_delay", 0.04) or 0.0)
-                + float(globals().get("BUTTON_HOLD_SECONDS", 0.015) or 0.0)
-                + float(globals().get("RELEASE_SETTLE_SECONDS", 0.01) or 0.0)
+            eff_move = float(globals().get("mouse_move_delay", 0.04) or 0.0)
+            eff_rbtn = float(globals().get("BUTTON_HOLD_SECONDS", 0.015) or 0.0)
+            eff_rrel = float(globals().get("RELEASE_SETTLE_SECONDS", 0.01) or 0.0)
+        guard_fn = globals().get("_clear_residual_currency_on_target")
+        default_apply = globals().get("_DEFAULT_APPLY_CURRENCY")
+        default_guard = globals().get("_DEFAULT_CLEAR_RESIDUAL_CURRENCY_ON_TARGET")
+        use_guard = callable(guard_fn) and (
+            guard_fn is not default_guard
+            or (
+                apply_fn is default_apply
+                and (
+                    globals().get("click_mouse") is not globals().get("_DEFAULT_CLICK_MOUSE")
+                    or globals().get("mouse_controller") is not None
+                )
             )
+        )
         frame_reserve = float(globals().get("SCOUR_FRAME_DISPATCH_RESERVE_SECONDS", 0.025))
-        effective_overlap = max(0.0, travel_overlap - frame_reserve)
-        extra_wait = max(0.0, round(needed_settle - effective_overlap, 6))
+        min_post_click_settle = float(globals().get("SCOUR_MIN_POST_CLICK_SETTLE_SECONDS", 0.035))
+        guard_cost = (eff_rbtn + eff_rrel) if use_guard else 0.0
+        effective_overlap = max(0.0, eff_move - frame_reserve)
+        extra_wait = max(
+            min_post_click_settle,
+            round(needed_settle - guard_cost - effective_overlap, 6),
+        )
         if extra_wait > 0 and "time" in globals():
             time.sleep(extra_wait)
+        if use_guard and not guard_fn(slot_x, slot_y):
+            return _currency_failure_payload("使用重铸石后清理光标状态失败", "MAP_CURRENCY_FAILED")
         if not apply_fn(target_alchemy_currency, slot_x, slot_y, wait_after_apply=True):
             cname = CURRENCY_NAMES.get(target_alchemy_currency, target_alchemy_currency) if "CURRENCY_NAMES" in globals() else target_alchemy_currency
             return _currency_failure_payload(f"使用{cname}失败", "MAP_CURRENCY_FAILED")
