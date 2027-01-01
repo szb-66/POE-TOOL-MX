@@ -252,3 +252,111 @@ test('[Item 804 #5/#6] openWebLogin 早关窗 ERR_FAILED(-2) 不误报，真实�
   )
   assert.equal(challengesVue.includes("stage: 'open_web_login'"), false)
 })
+
+test('openWebLogin 还原真实 Electron 关闭时序（close/webContents.destroyed 先于 closed 触发）不误报 ERR_FAILED(-2)', async () => {
+  let mode = 'electron-close-order'
+  const createdWindows = []
+  class ElectronLifecycleMockWindow extends EventEmitter {
+    constructor() {
+      super()
+      this.destroyed = false
+      this.wcDestroyed = false
+      this.shown = false
+      this.focused = false
+      this.webContents = new EventEmitter()
+      this.webContents.setWindowOpenHandler = () => {}
+      this.webContents.getURL = () => ''
+      this.webContents.isDestroyed = () => this.wcDestroyed
+      createdWindows.push(this)
+    }
+    removeMenu() {}
+    show() { this.shown = true }
+    focus() { this.focused = true }
+    isDestroyed() { return this.destroyed }
+    close() {
+      if (this.destroyed) return
+      // 真实 Electron 43 顺序：先 emit('close') -> webContents 销毁 -> loadURL 以 ERR_FAILED(-2) reject -> 下一个宏任务才 emit('closed') & isDestroyed=true
+      this.emit('close')
+      this.wcDestroyed = true
+      this.webContents.emit('destroyed')
+      setImmediate(() => {
+        if (this.destroyed) return
+        this.destroyed = true
+        this.emit('closed')
+      })
+    }
+    async loadURL(url) {
+      if (mode === 'electron-close-order') {
+        this.close()
+        assert.equal(this.isDestroyed(), false, 'reject 瞬间 window.isDestroyed() 在真实 Electron 中仍为 false')
+        throw Object.assign(new Error(`ERR_FAILED (-2) loading '${url}'`), { code: 'ERR_FAILED', errno: -2 })
+      }
+      if (mode === 'wc-destroyed-only') {
+        // 极端时序：尚未收到 window close，但 webContents 已销毁
+        this.wcDestroyed = true
+        throw Object.assign(new Error(`ERR_FAILED (-2) loading '${url}'`), { code: 'ERR_FAILED', errno: -2 })
+      }
+      if (mode === 'live-err-failed') {
+        throw Object.assign(new Error(`ERR_FAILED (-2) loading '${url}'`), { code: 'ERR_FAILED', errno: -2 })
+      }
+      if (mode === 'ok') {
+        return
+      }
+    }
+  }
+
+  const fakeSession = {
+    cookies: Object.assign(new EventEmitter(), {
+      get: async () => [],
+      set: async () => {},
+      remove: async () => {}
+    }),
+    fetch: async () => new Response('{}', { status: 200 }),
+    clearStorageData: async () => {},
+    clearCache: async () => {}
+  }
+  const auth = new PoeCnAuthService({
+    session: fakeSession,
+    server: getServer('cn'),
+    BrowserWindow: ElectronLifecycleMockWindow,
+    webLoginDebounceMs: 0
+  })
+
+  // 1) 真实 Electron 关闭时序：close + webContents destroyed 在 closed 之前，catch 时 window.isDestroyed() 仍为 false，仍应按早关窗静默返回
+  mode = 'electron-close-order'
+  const res1 = await auth.openWebLogin()
+  assert.deepEqual(res1, { opened: false, existing: false, aborted: true })
+  const win1 = createdWindows.at(-1)
+  // 正在关闭期间收到迟到的 ready-to-show 也不得重新 show
+  win1.emit('ready-to-show')
+  assert.equal(win1.shown, false)
+
+  // 2) 上一窗口处于 closing（未触发 closed）时用户立即再次点击打开：应创建新窗口而非 focus 正在关闭的旧窗口
+  mode = 'ok'
+  const res2 = await auth.openWebLogin()
+  assert.deepEqual(res2, { opened: true, existing: false })
+  assert.equal(win1.focused, false)
+  const win2 = createdWindows.at(-1)
+  assert.notEqual(win2, win1)
+
+  // 等待 win1 的延迟 closed 回调落地：不得误清当前新窗口 win2
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(auth.loginWindow, win2)
+  assert.equal(win1.isDestroyed(), true)
+  win2.close()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(auth.loginWindow, null)
+
+  // 3) 仅 webContents 已销毁的竞态触发 ERR_FAILED (-2)：同样按已关闭处理不抛错
+  mode = 'wc-destroyed-only'
+  const res3 = await auth.openWebLogin()
+  assert.deepEqual(res3, { opened: false, existing: false, aborted: true })
+  createdWindows.at(-1).close()
+  await new Promise(resolve => setImmediate(resolve))
+
+  // 4) 窗口与 webContents 均真实存活时的 ERR_FAILED (-2)：必须继续抛出并关闭窗口，不误吞真实故障
+  mode = 'live-err-failed'
+  await assert.rejects(() => auth.openWebLogin(), /ERR_FAILED/)
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(auth.loginWindow, null)
+})

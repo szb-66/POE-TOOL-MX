@@ -39,6 +39,14 @@ export function isLoadUrlAbortedError(error) {
   return /\bERR_ABORTED\b/i.test(message)
 }
 
+function isWebContentsDestroyed(window) {
+  try {
+    return Boolean(window?.webContents?.isDestroyed?.())
+  } catch {
+    return true
+  }
+}
+
 function profileSummary(payload, mode, serverLabel = '官网') {
   const profile = payload?.profile || payload
   const uuid = String(profile?.uuid || '').trim()
@@ -64,6 +72,7 @@ export class PoeCnAuthService {
     this.webLoginDebounceMs = webLoginDebounceMs
     this.status = { authenticated: false, mode: null, accountName: '' }
     this.loginWindow = null
+    this.loginWindowClosing = false
     this.loginCookieListener = null
     this.loginWebContentsListeners = []
     this.loginValidationTimer = null
@@ -179,7 +188,7 @@ export class PoeCnAuthService {
   }
 
   scheduleWebLoginValidation(window) {
-    if (this.loginWindow !== window || window.isDestroyed()) return
+    if (this.loginWindow !== window || this.loginWindowClosing || window.isDestroyed()) return
     if (this.loginValidation?.generation === this.webLoginGeneration) {
       this.loginValidationRetrigger = true
       return
@@ -259,7 +268,12 @@ export class PoeCnAuthService {
   }
 
   async openWebLogin() {
-    if (this.loginWindow && !this.loginWindow.isDestroyed()) {
+    if (
+      this.loginWindow &&
+      !this.loginWindowClosing &&
+      !this.loginWindow.isDestroyed() &&
+      !isWebContentsDestroyed(this.loginWindow)
+    ) {
       this.loginWindow.focus()
       return { opened: true, existing: true }
     }
@@ -281,7 +295,23 @@ export class PoeCnAuthService {
     })
     lockWindowTitle(window, loginTitle)
     this.loginWindow = window
-    this.webLoginGeneration += 1
+    this.loginWindowClosing = false
+    const generation = this.webLoginGeneration + 1
+    this.webLoginGeneration = generation
+    let closing = false
+    const markClosing = () => {
+      closing = true
+      if (this.loginWindow === window) {
+        this.loginWindowClosing = true
+      }
+    }
+    const isWindowClosedOrClosing = () => (
+      closing ||
+      window.isDestroyed() ||
+      isWebContentsDestroyed(window) ||
+      this.loginWindow !== window ||
+      this.webLoginGeneration !== generation
+    )
     this.watchWebLoginCookies(window)
     window.removeMenu?.()
     window.webContents.setWindowOpenHandler(({ url }) => (
@@ -290,9 +320,15 @@ export class PoeCnAuthService {
     window.webContents.on('will-navigate', (event, url) => {
       if (!isPoeCnAllowedUrl(url, this.server)) event.preventDefault()
     })
-    window.once('ready-to-show', () => window.show())
+    window.once('ready-to-show', () => {
+      if (!isWindowClosedOrClosing()) window.show()
+    })
+    window.once('close', markClosing)
+    window.webContents.once?.('destroyed', markClosing)
     window.once('closed', () => {
+      closing = true
       if (this.loginWindow === window) {
+        this.loginWindowClosing = false
         this.webLoginGeneration += 1
         this.cleanupWebLoginWatcher()
         this.loginWindow = null
@@ -301,14 +337,14 @@ export class PoeCnAuthService {
     try {
       await window.loadURL(`${this.server.origin}/login`)
     } catch (error) {
-      const closed = window.isDestroyed() || this.loginWindow !== window
+      const closed = isWindowClosedOrClosing()
       if (isLoadUrlAbortedError(error) || closed) {
         return { opened: !closed, existing: false, aborted: true }
       }
       if (!window.isDestroyed()) window.close()
       throw error
     }
-    return { opened: true, existing: false }
+    return { opened: !isWindowClosedOrClosing(), existing: false }
   }
 
   async completeWebLogin() {
