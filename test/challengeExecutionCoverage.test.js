@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url'
 import { createPinia, setActivePinia } from 'pinia'
 
 import { buildAtlasGraph, isConnectedToStart } from '../src/utils/atlasTree/index.js'
-import { buildChallengeGuidePlan } from '../shared/challengePlanner.js'
+import { buildChallengeGuidePlan, hasExplicitMapTier } from '../shared/challengePlanner.js'
 import { useAtlasTreeStore } from '../src/stores/atlasTree.js'
 import { CHALLENGES_STORAGE_KEY, useChallengesStore } from '../src/stores/challenges.js'
 
@@ -104,33 +104,92 @@ function build27Progress({ ch21_1 = 18, ch9_9 = 80, ch24 = 370, ch40_4 = 90 } = 
 }
 
 /**
- * 自动化 100% 规则覆盖率硬断言：
- * 校验波次内每一个未完成挂载目标（含 primary 与全部 synergy）的
- * threadReq / prepItems / mapConstraints / influenceReq / inMapActions 全部被 executionGuide 覆盖，
- * 且 executionGuide.prep 不存在无主孤儿丝线或耗材。
+ * 自动化 100% 规则覆盖率 + 极简悬停详情硬断言：
+ * 1. 校验波次内每一个未完成挂载目标（含 primary 与全部 synergy）的
+ *    threadReq / 必带 prepItems / mapConstraints / influenceReq / 主动 inMapActions 全部被 executionGuide 覆盖；
+ * 2. 校验顶部 prep 不存在孤儿丝线/耗材，且严禁将可选逃课道具（optional: true）混入顶部必带耗材；
+ * 3. 校验刷图自然发生的纯废话动作（passive: true）被彻底过滤，每条主动短语、丝线与耗材都携带结构化悬停 details；
+ * 4. 校验已有地图等阶时 showAreaLevelChip 必为 false，不输出冗余区域等级胶囊。
  */
 function assertFullExecutionCoverage(plan, label) {
   const mappingWaves = plan.waves.filter((w) => w.waveKind === 'mapping')
+  const PASSIVE_ACTION_KEYS = new Set([
+    'kill_map_boss_threads',
+    'complete_high_drops_map',
+    'kill_6mod_rares'
+  ])
+
   for (const wave of mappingWaves) {
     const guide = wave.executionGuide
     assert.ok(guide, `${label} ${wave.id}: 必须产出 executionGuide`)
 
     const prepThreadById = new Map((guide.prep?.threads || []).map((t) => [t.id, t]))
     const prepConsumableById = new Map((guide.prep?.consumables || []).map((c) => [c.id, c]))
-    const actionByKey = new Map((guide.actions || []).map((a) => [a.key, a]))
+    const actionByKey = new Map()
+    for (const a of guide.actions || []) {
+      actionByKey.set(a.key, a)
+      for (const mk of a.mergedKeys || []) {
+        actionByKey.set(mk, a)
+      }
+    }
     const mapSpec = guide.map || {}
 
-    // 1. 杜绝孤儿丝线/耗材：每条准备项必须至少有 1 条有效 sourceRefs
+    // 1. 杜绝孤儿丝线/耗材，并校验每项都有结构化悬停 details；严禁可选逃课道具混入顶部必带耗材
     for (const t of guide.prep?.threads || []) {
       assert.ok(
         Array.isArray(t.sourceRefs) && t.sourceRefs.length > 0,
         `${label} ${wave.id}: 推荐丝线 ${t.id} 缺少 sourceRefs（疑似孤儿丝线）`
       )
+      assert.ok(
+        Array.isArray(t.details) && t.details.length > 0,
+        `${label} ${wave.id}: 推荐丝线 ${t.id} 缺少结构化悬停 details`
+      )
+      for (const d of t.details) {
+        assert.ok(d.ref && d.challengeTitle, `${label} ${wave.id}: 丝线 ${t.id} 悬停 detail 缺少编号或名称`)
+      }
     }
     for (const c of guide.prep?.consumables || []) {
+      assert.equal(
+        Boolean(c.optional),
+        false,
+        `${label} ${wave.id}: 可选逃课道具 ${c.id} 不得混入顶部必带耗材`
+      )
       assert.ok(
         Array.isArray(c.sourceRefs) && c.sourceRefs.length > 0,
         `${label} ${wave.id}: 推荐耗材 ${c.id} 缺少 sourceRefs`
+      )
+      assert.ok(
+        Array.isArray(c.details) && c.details.length > 0,
+        `${label} ${wave.id}: 推荐耗材 ${c.id} 缺少结构化悬停 details`
+      )
+    }
+
+    // 1b. 严禁输出刷图自然发生的纯废话动作；每条动作短语精炼且必须携带结构化悬停 details
+    for (const a of guide.actions || []) {
+      assert.equal(
+        PASSIVE_ACTION_KEYS.has(a.key),
+        false,
+        `${label} ${wave.id}: 自然发生废话动作 ${a.key} 必须被过滤`
+      )
+      assert.ok(
+        a.text && a.text.length <= 22,
+        `${label} ${wave.id}: 动作短语过长(${a.text.length}字): ${a.text}`
+      )
+      assert.ok(
+        Array.isArray(a.details) && a.details.length > 0,
+        `${label} ${wave.id}: 动作短语 ${a.key} 缺少结构化悬停 details`
+      )
+      for (const d of a.details) {
+        assert.ok(d.ref && d.challengeTitle, `${label} ${wave.id}: 动作 ${a.key} 悬停 detail 缺少编号或挑战名`)
+      }
+    }
+
+    // 1c. 已有地图等阶时严禁输出冗余区域等级胶囊
+    if (hasExplicitMapTier(mapSpec)) {
+      assert.equal(
+        mapSpec.showAreaLevelChip,
+        false,
+        `${label} ${wave.id}: 已有地图等阶(pool=${mapSpec.mapPool}, T${mapSpec.minTier})时不得显示区等胶囊`
       )
     }
 
@@ -159,9 +218,17 @@ function assertFullExecutionCoverage(plan, label) {
           assert.ok(totalThreads > 0, `${ctx}: 需要丝线但波次未配置丝线`)
         }
 
-        // 2b. prepItems 校验
+        // 2b. prepItems 校验（仅必带项出现在顶部横排；可选逃课道具严禁混入顶部，应收入动作悬停说明）
         for (const p of [...(u.parentRule?.prepItems || []), ...(u.rule?.prepItems || [])]) {
-          assert.ok(prepConsumableById.has(p.id), `${ctx}: 缺少必备耗材/门票 ${p.id}`)
+          if (p.optional) {
+            assert.equal(
+              prepConsumableById.has(p.id),
+              false,
+              `${ctx}: 可选逃课道具 ${p.id} 不得放入顶部必带耗材横排`
+            )
+          } else {
+            assert.ok(prepConsumableById.has(p.id), `${ctx}: 缺少必备耗材/门票 ${p.id}`)
+          }
         }
 
         // 2c. mapConstraints 校验
@@ -201,13 +268,16 @@ function assertFullExecutionCoverage(plan, label) {
           assert.equal(mapSpec.influenceId, infReq, `${ctx}: 势力要求 ${infReq} 与波次 ${mapSpec.influenceId} 不一致`)
         }
 
-        // 2e. inMapActions 校验（主攻与顺带目标必须 100% 覆盖局内动作 + 溯源）
+        // 2e. 主动 inMapActions 校验（主攻与顺带目标必须 100% 覆盖主动动作、溯源及悬停 details；passive 自然动作跳过）
         for (const act of [...(u.parentRule?.inMapActions || []), ...(u.rule?.inMapActions || [])]) {
+          if (act.passive) continue
           const compiled = actionByKey.get(act.key)
-          assert.ok(compiled, `${ctx}: 缺失局内动作 ${act.key} (${act.textCn})`)
+          assert.ok(compiled, `${ctx}: 缺失主动局内动作 ${act.key} (${act.textCn})`)
           const parentRef = `#${target.challengeIndex}`
           const hasRef = compiled.sourceRefs.includes(u.ref) || compiled.sourceRefs.includes(parentRef)
           assert.ok(hasRef, `${ctx}: 局内动作 ${act.key} 缺少溯源编号 ${u.ref} / ${parentRef}`)
+          const hasDetail = compiled.details.some((d) => d.ref === u.ref || d.ref === parentRef)
+          assert.ok(hasDetail, `${ctx}: 局内动作 ${act.key} 缺少悬停详情 ${u.ref} / ${parentRef}`)
         }
       }
     }
@@ -573,8 +643,14 @@ test('盲审 P1/P2 回归：巅峰凶险命运与恐惧/回忆邀约文案、T17
     'wave_pinnacle_finale 必须明确提示先打 85 级终极首领同步计入 #34'
   )
   assert.ok(
-    pinnacleActions.some((a) => a.key === 'atlas_overlap_feared_maven' && /恐惧邀约/.test(a.text) && /终极裂界/.test(a.text)),
-    '含恐惧邀约的巅峰波次应精准提示恐惧 5 首领与终极裂界双吃'
+    pinnacleActions.some((a) =>
+      a.key === 'atlas_overlap_feared_maven' &&
+      /恐惧/.test(a.text) &&
+      /终极裂界双吃/.test(a.text) &&
+      /恐惧邀约/.test(a.note || '') &&
+      a.details.some((d) => d.challengeIndex === 33)
+    ),
+    '含恐惧邀约的巅峰波次应精准提示恐惧同开贤主见证与终极裂界双吃，且悬停详情含 #33 恐惧邀约说明'
   )
   assert.equal(
     pinnacleActions.some((a) => /每组守卫/.test(a.text)),
@@ -586,8 +662,13 @@ test('盲审 P1/P2 回归：巅峰凶险命运与恐惧/回忆邀约文案、T17
   assert.ok(origWave, '0/40 应包含 wave_originator_mirage')
   const origActions = origWave.executionGuide?.actions || []
   assert.ok(
-    origActions.some((a) => a.key === 'atlas_overlap_remembered_maven' && /3 张回忆链终点图/.test(a.text)),
-    '含回忆邀约的起源者波次应精准提示 3 张回忆链终点图见证'
+    origActions.some((a) =>
+      a.key === 'atlas_overlap_remembered_maven' &&
+      /3 张回忆终点图开贤主见证/.test(a.text) &&
+      /回响/.test(a.note || '') &&
+      a.details.some((d) => d.challengeIndex === 33)
+    ),
+    '含回忆邀约的起源者波次应精准提示 3 张回忆终点图开贤主见证且悬停提示勿错买回响'
   )
   assert.equal(
     origActions.some((a) => /每组守卫/.test(a.text)),
@@ -725,4 +806,113 @@ test('盲审 P1/P2 回归：巅峰凶险命运与恐惧/回忆邀约文案、T17
     store.summary.totalRespecPoints,
     store.boardGroups.reduce((s, g) => s + g.respecFromPrev, 0)
   )
+})
+
+test('极简悬停版回归：精炼短语、结构化悬停 details、可选逃课道具隔离、命运/印记合并与冗余区等胶囊过滤', () => {
+  const plan0 = buildChallengeGuidePlan({
+    catalog: CATALOG,
+    rules: RULES,
+    progressState: {},
+    atlasGraph: ATLAS_GRAPH,
+    itemPrices: SAMPLE_PRICES,
+    lang: 'zh'
+  })
+
+  // 1. 8 丝线波次（含裂隙+深渊+菌潮）：
+  //    - 可选逃课道具（雾魇宝珠、佣兵凭证）绝不出现在顶部 prep.consumables
+  //    - 动作短语精炼、不含自然发生废话，且「迷雾亢奋杀裂隙元帅」「深渊杀魂井牧师」悬停 details 含逃课提示
+  //    - 「同种命运升 3 阶」自动合并 #26 / #18 / #40.6 并携带对应悬停 details 与额外说明
+  const breachAbyssWave = plan0.waves.find((w) =>
+    w.stageType === 'thread_combo' &&
+    w.executionGuide.prep.threads.some((t) => t.id === 'breach') &&
+    w.executionGuide.prep.threads.some((t) => t.id === 'abyss')
+  )
+  assert.ok(breachAbyssWave, '0/40 应包含裂隙+深渊 8 丝线波次')
+  assert.equal(
+    breachAbyssWave.executionGuide.prep.consumables.some(
+      (c) => c.id === 'delirium_orb' || c.id === 'chaplain_warrant'
+    ),
+    false,
+    '雾魇宝珠与佣兵凭证属于可选逃课道具，绝不得放入顶部必带耗材横排'
+  )
+  assert.equal(
+    breachAbyssWave.executionGuide.map.showAreaLevelChip,
+    false,
+    'T16 丝线波次已有地图等阶，不得输出冗余区域等级胶囊'
+  )
+  assert.ok(
+    breachAbyssWave.executionGuide.actions.length <= 10,
+    `8 丝线波次动作条应精简(<=10条)，实际 ${breachAbyssWave.executionGuide.actions.length}`
+  )
+
+  const fateAct = breachAbyssWave.executionGuide.actions.find((a) => a.key === 'invoke_fate_tier3')
+  assert.ok(fateAct && fateAct.text === '同种命运升 3 阶', '命运短语应精简为「同种命运升 3 阶」')
+  assert.ok(fateAct.details.some((d) => d.challengeIndex === 26 && /3 阶命运/.test(d.note || '')), '命运悬停详情应包含 #26 挑未点亮种类')
+  assert.ok(fateAct.details.some((d) => d.challengeIndex === 18 && /30 次/.test(d.note || '')), '命运悬停详情应包含 #18 挑未满 30 次奖励')
+  assert.ok(fateAct.details.some((d) => d.ref === '#40.6'), '命运悬停详情应包含 #40.6')
+
+  const breachDelAct = breachAbyssWave.executionGuide.actions.find((a) => a.key === 'cc_breach_delirium')
+  assert.ok(breachDelAct && breachDelAct.text === '迷雾亢奋杀裂隙元帅')
+  assert.ok(
+    breachDelAct.details.some((d) => d.ref === '#27.5' && /雾魇宝珠/.test(d.note || '')),
+    '迷雾亢奋杀裂隙元帅悬停详情应提示可贴雾魇宝珠保底迷雾'
+  )
+
+  const chaplainAct = breachAbyssWave.executionGuide.actions.find((a) => a.key === 'cc_abyss_chaplain')
+  assert.ok(chaplainAct && chaplainAct.text === '深渊杀魂井牧师')
+  assert.ok(
+    chaplainAct.details.some((d) => d.ref === '#27.10' && /佣兵凭证/.test(d.note || '')),
+    '深渊杀魂井牧师悬停详情应提示可用佣兵凭证逃课'
+  )
+
+  // 2. 顶部丝线自带结构化悬停 details，且反映实时进度
+  const plan27 = buildChallengeGuidePlan({
+    catalog: CATALOG,
+    rules: RULES,
+    progressState: build27Progress({ ch21_1: 18, ch9_9: 80 }),
+    atlasGraph: ATLAS_GRAPH,
+    itemPrices: SAMPLE_PRICES,
+    lang: 'zh'
+  })
+  const altarWave = plan27.waves.find((w) =>
+    w.executionGuide.actions.some((a) => a.key === 'click_eater_altars')
+  )
+  assert.ok(altarWave)
+  const altarAct = altarWave.executionGuide.actions.find((a) => a.key === 'click_eater_altars')
+  assert.equal(altarAct.text, '全开蓝王祭坛')
+  const altarDetail = altarAct.details.find((d) => d.ref === '#32.1')
+  assert.ok(altarDetail, '全开蓝王祭坛悬停详情应包含 #32.1')
+  assert.equal(altarDetail.current, 111)
+  assert.equal(altarDetail.target, 250)
+  assert.equal(altarDetail.remaining, 139)
+  assert.match(altarDetail.progressText, /111\/250.*139/)
+
+  // 3. 沙海幻境动态带出未满印记名与实时进度
+  const progressMirage = build27Progress({ ch21_1: 18, ch9_9: 80 })
+  progressMirage.synced.subItems['21.2'] = { completed: false, current: 7, target: 10 }
+  progressMirage.synced.subItems['21.4'] = { completed: false, current: 0, target: 10 }
+  const planMirage = buildChallengeGuidePlan({
+    catalog: CATALOG,
+    rules: RULES,
+    progressState: progressMirage,
+    atlasGraph: ATLAS_GRAPH,
+    itemPrices: SAMPLE_PRICES,
+    lang: 'zh'
+  })
+  const mirageWave27 = planMirage.waves.find((w) => w.id === 'wave_originator_mirage')
+  assert.ok(mirageWave27)
+  const mirageAct = mirageWave27.executionGuide.actions.find((a) => a.text.includes('进沙海选愿景'))
+  assert.ok(mirageAct, '沙海幻境波次应输出合并后的「进沙海选愿景（优先纳薇拉印记）」短语')
+  assert.match(mirageAct.text, /纳薇拉印记/)
+  assert.ok(mirageAct.details.some((d) => d.ref === '#21.1' && d.current === 18))
+  assert.ok(mirageAct.details.some((d) => d.ref === '#21.2' && d.current === 7))
+
+  // 4. 区域等级胶囊过滤函数单测：有地图等阶 -> false；无地图等阶（如 85 级终极巅峰 / 无 T 阶边区）-> 允许显示
+  assert.equal(hasExplicitMapTier({ mapPool: 't16', minTier: 16 }), true)
+  assert.equal(hasExplicitMapTier({ mapPool: 'red', minTier: 14 }), true)
+  assert.equal(hasExplicitMapTier({ mapPool: 'nightmare', minTier: 17 }), true)
+  assert.equal(hasExplicitMapTier({ mapPool: 'originator', minTier: 16 }), true)
+  assert.equal(hasExplicitMapTier({ mapPool: 'guardian_conqueror', minTier: 16 }), true)
+  assert.equal(hasExplicitMapTier({ mapPool: 'uber_pinnacle', minTier: 17 }), false)
+  assert.equal(hasExplicitMapTier({ mapPool: 'side_area', minTier: 1 }), false)
 })

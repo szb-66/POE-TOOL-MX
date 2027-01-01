@@ -1677,17 +1677,41 @@ function packAndSolveAtlasBoardGroups({
   return { boardGroups, atlasPlanByWaveId, groupMetaByWaveId }
 }
 
+const TIERED_MAP_POOLS = new Set([
+  't16',
+  'guardian_conqueror',
+  'originator',
+  'nightmare',
+  'red'
+])
+
 /**
- * 从波次实际挂载的全部未完成目标（含主攻与所有顺带目标）自动编译三段式执行指引（准备什么 / 打什么图 / 怎么去打），
- * 并带每条来源的挑战编号溯源（sourceRefs），确保 100% 覆盖主攻与顺带目标的局内动作与进图前提。
+ * 判断波次地图配置是否已携带显式地图等阶（如 T16+/T14+/T17）。
+ * 只要已显示地图等阶，就不再重复输出冗余的 [区域等级 ≥81/83] 胶囊；
+ * 仅在无地图等阶概念的条目（如 85 级终极巅峰首领、81+ 门票边区）才保留等级胶囊。
  */
-function compileWaveExecutionGuide({ draft, mapSetup, rulesIndex, lang = 'zh' }) {
+export function hasExplicitMapTier(mapSetup) {
+  if (!mapSetup) return false
+  const pool = mapSetup.mapPool || 'any'
+  const minTier = Number(mapSetup.minTier || 0)
+  if (TIERED_MAP_POOLS.has(pool)) return true
+  if (pool === 'side_area' && minTier >= 14) return true
+  if (pool === 'any' && minTier > 1) return true
+  return false
+}
+
+/**
+ * 从波次实际挂载的全部未完成目标（含主攻与所有顺带目标）自动编译极简悬停执行指引：
+ * - 顶部准备横排仅放真正必放的丝线与必备耗材（过滤可选逃课道具），且每项自带结构化悬停详情 details；
+ * - 地图硬门槛在已有显式等阶时关闭冗余区域等级胶囊（showAreaLevelChip）；
+ * - 动作短语彻底过滤自然发生的纯废话动作，将同主题动作合并为 1~2 行精炼短语，并为每条短语提供完整悬停 details。
+ */
+function compileWaveExecutionGuide({ draft, mapSetup, rulesIndex, mergedByIndex = null, lang = 'zh' }) {
   const isEn = lang === 'en'
   const targets = Array.isArray(draft?.targets) ? draft.targets : []
 
-  // 1. 收集波次内所有未完成目标（primary + synergy）对应的规则项与溯源标签
+  // 1. 收集波次内所有未完成目标（primary + synergy）对应的规则项、目标对象与溯源标签
   const ruleEntries = []
-  const waveHasCoreMechanicClear = targets.some((t) => [9, 13].includes(t.challengeIndex))
 
   for (const target of targets) {
     const parentRule = rulesIndex.byIndex.get(target.challengeIndex)
@@ -1706,7 +1730,9 @@ function compileWaveExecutionGuide({ draft, mapSetup, rulesIndex, lang = 'zh' })
             subId: sub.id,
             role: target.role,
             rule: sr,
-            parentRule
+            parentRule,
+            targetObj: target,
+            subObj: sub
           })
         } else if (parentRule) {
           ruleEntries.push({
@@ -1715,7 +1741,9 @@ function compileWaveExecutionGuide({ draft, mapSetup, rulesIndex, lang = 'zh' })
             subId: sub.id,
             role: target.role,
             rule: parentRule,
-            parentRule: null
+            parentRule: null,
+            targetObj: target,
+            subObj: sub
           })
         }
       }
@@ -1726,13 +1754,127 @@ function compileWaveExecutionGuide({ draft, mapSetup, rulesIndex, lang = 'zh' })
         subId: null,
         role: target.role,
         rule: parentRule,
-        parentRule: null
+        parentRule: null,
+        targetObj: target,
+        subObj: null
       })
     }
   }
 
   const pushUniqueRef = (arr, ref) => {
     if (ref && !arr.includes(ref)) arr.push(ref)
+  }
+
+  const formatProgressText = (current, target, remaining) => {
+    const t = Number(target || 0)
+    const c = Number(current || 0)
+    const r = Number(remaining ?? Math.max(0, t - c))
+    if (t > 1) {
+      return isEn ? `${c}/${t} (${r} left)` : `${c}/${t}，差 ${r}`
+    }
+    return isEn ? 'Incomplete' : '未完成'
+  }
+
+  const makeDetailFromEntry = (entry, note = '') => {
+    if (!entry) return null
+    const tObj = entry.targetObj
+    const sObj = entry.subObj
+    const current = sObj ? sObj.current : (tObj ? tObj.current : null)
+    const target = sObj ? sObj.target : (tObj ? tObj.target : null)
+    const remaining = sObj ? sObj.remaining : (tObj ? tObj.remaining : null)
+    return {
+      ref: entry.ref,
+      challengeIndex: entry.challengeIndex,
+      challengeTitle: tObj?.title || `#${entry.challengeIndex}`,
+      subId: entry.subId || null,
+      subText: sObj ? (sObj.text || '') : (tObj?.description || ''),
+      current,
+      target,
+      remaining,
+      progressText: target ? formatProgressText(current, target, remaining) : '',
+      note: String(note || '').trim()
+    }
+  }
+
+  const mergeDetailIntoList = (list, detail) => {
+    if (!detail) return
+    const key = detail.ref || `${detail.challengeIndex ?? 'x'}:${detail.subId ?? ''}`
+    const existing = list.find(
+      (d) => (d.ref || `${d.challengeIndex ?? 'x'}:${d.subId ?? ''}`) === key
+    )
+    if (!existing) {
+      list.push({ ...detail })
+      return
+    }
+    if (detail.note) {
+      if (!existing.note) {
+        existing.note = detail.note
+      } else if (!existing.note.includes(detail.note)) {
+        existing.note = `${existing.note}${isEn ? '; ' : '；'}${detail.note}`
+      }
+    }
+  }
+
+  const targetByIndex = new Map(targets.map((t) => [t.challengeIndex, t]))
+
+  const sortAndCompactDetails = (list) => {
+    const byChallenge = new Map()
+    for (const d of list) {
+      if (d.challengeIndex !== null && d.challengeIndex !== undefined && d.subId) {
+        if (!byChallenge.has(d.challengeIndex)) byChallenge.set(d.challengeIndex, [])
+        byChallenge.get(d.challengeIndex).push(d)
+      }
+    }
+
+    const collapsedIndices = new Set()
+    for (const [chIdx, items] of byChallenge.entries()) {
+      if (items.length >= 3) collapsedIndices.add(chIdx)
+    }
+
+    const compacted = []
+    const emittedCollapsed = new Set()
+    for (const d of list) {
+      if (d.challengeIndex !== null && collapsedIndices.has(d.challengeIndex)) {
+        if (emittedCollapsed.has(d.challengeIndex)) continue
+        emittedCollapsed.add(d.challengeIndex)
+        const groupItems = byChallenge.get(d.challengeIndex) || [d]
+        const tObj = targetByIndex.get(d.challengeIndex) || null
+        const chMerged = mergedByIndex?.get(d.challengeIndex) || null
+        const current = tObj?.current ?? chMerged?.current ?? null
+        const target = tObj?.target ?? chMerged?.target ?? groupItems.length
+        const remaining = tObj?.remaining ?? chMerged?.remaining ?? (current !== null ? Math.max(0, target - current) : null)
+        const uniqueNotes = []
+        for (const gi of groupItems) {
+          if (gi.note && !uniqueNotes.includes(gi.note)) uniqueNotes.push(gi.note)
+        }
+        compacted.push({
+          ref: `#${d.challengeIndex}`,
+          challengeIndex: d.challengeIndex,
+          challengeTitle: d.challengeTitle || tObj?.title || `#${d.challengeIndex}`,
+          subId: null,
+          subText: tObj?.description || (chMerged ? (isEn ? chMerged.descEn : chMerged.descCn) : ''),
+          current,
+          target,
+          remaining,
+          progressText: target ? formatProgressText(current, target, remaining) : '',
+          note: uniqueNotes.join(isEn ? '; ' : '；')
+        })
+      } else {
+        compacted.push(d)
+      }
+    }
+
+    const parseSubOrder = (subId) => {
+      if (!subId) return 0
+      const parts = String(subId).split('.')
+      return Number(parts[1] || 0)
+    }
+    return compacted.sort((a, b) => {
+      const ca = a.challengeIndex ?? 999
+      const cb = b.challengeIndex ?? 999
+      if (ca !== cb) return ca - cb
+      return parseSubOrder(a.subId) - parseSubOrder(b.subId)
+    })
   }
 
   // 2. 合并地图硬约束（取所有挂载目标的最严交集）
@@ -1789,50 +1931,99 @@ function compileWaveExecutionGuide({ draft, mapSetup, rulesIndex, lang = 'zh' })
     }
   }
 
+  const showAreaLevelChip = Boolean(
+    minAreaLevel > 0 && !hasExplicitMapTier({ ...mapSetup, minTier, mapPool })
+  )
+
   // 同步回写最严地图硬门槛到 mapSetup（保证卡片胶囊与单测一致）
   const nextMapSetup = {
     ...mapSetup,
     minTier,
     minAreaLevel,
+    showAreaLevelChip,
     rarity,
     minAtlasDrops,
     minExplicitMods
   }
 
-  // 3. 合并「准备什么」：丝线（附溯源）+ 非丝线必备耗材/门票（按 id 去重）
+  // 3. 合并顶部准备横排：丝线（附溯源 + 结构化悬停详情）+ 真正必带耗材/门票（彻底排除可选逃课道具）
   const threadSourcesById = new Map()
+  const threadEntriesById = new Map()
   const anyThreadSources = []
+  const anyThreadEntries = []
   for (const entry of ruleEntries) {
     const req = entry.rule?.threadReq || entry.parentRule?.threadReq
     if (!req) continue
     if (req.id === 'any') {
       pushUniqueRef(anyThreadSources, entry.ref)
+      anyThreadEntries.push(entry)
     } else if (req.id) {
       if (!threadSourcesById.has(req.id)) threadSourcesById.set(req.id, [])
+      if (!threadEntriesById.has(req.id)) threadEntriesById.set(req.id, [])
       pushUniqueRef(threadSourcesById.get(req.id), entry.ref)
+      threadEntriesById.get(req.id).push(entry)
     }
   }
 
   const hasMultiplying = Boolean(nextMapSetup.hasMultiplying)
   const prepThreads = (nextMapSetup.threads || []).map((t) => {
     const refs = [...(threadSourcesById.get(t.id) || [])]
+    const details = []
+    for (const entry of threadEntriesById.get(t.id) || []) {
+      mergeDetailIntoList(details, makeDetailFromEntry(entry))
+    }
     if ((t.count || 0) >= 8 || refs.length === 0) {
       for (const r of anyThreadSources) pushUniqueRef(refs, r)
+      for (const entry of anyThreadEntries) {
+        mergeDetailIntoList(details, makeDetailFromEntry(entry))
+      }
     }
     if (refs.length === 0 && hasMultiplying) {
-      pushUniqueRef(refs, isEn ? '30266 Multiplying' : '30266 倍增词缀')
+      const refLabel = isEn ? '30266 Multiplying' : '30266 倍增词缀'
+      pushUniqueRef(refs, refLabel)
+      mergeDetailIntoList(details, {
+        ref: refLabel,
+        challengeIndex: null,
+        challengeTitle: isEn ? 'Atlas Passive: Multiplying (30266)' : '异界天赋：倍增词缀（30266）',
+        subId: null,
+        subText: isEn
+          ? 'Cheap Threads slotted to trigger explicit modifier scaling'
+          : '用于触发倍增词缀节点增幅的廉价凑数丝线',
+        current: null,
+        target: null,
+        remaining: null,
+        progressText: '',
+        note: ''
+      })
     }
     return {
       ...t,
-      sourceRefs: refs
+      sourceRefs: refs,
+      details: sortAndCompactDetails(details)
     }
   })
 
   const consumableMap = new Map()
-  const registerConsumable = (item, ref) => {
+  const optionalPrepNotesByRef = new Map()
+  const registerConsumable = (item, entry = null) => {
     if (!item || !item.id) return
+    const ref = entry?.ref || null
+    // 非必需的可选逃课道具（如雾魇宝珠、佣兵凭证）不放入顶部必带耗材横排，转而收进对应动作的悬停详情中
+    if (item.optional) {
+      if (ref) {
+        const label = isEn ? (item.labelEn || item.labelCn || item.id) : (item.labelCn || item.labelEn || item.id)
+        const noteText = isEn ? `Optional cheese/guarantee: ${label}` : `可选道具：${label}`
+        if (!optionalPrepNotesByRef.has(ref)) optionalPrepNotesByRef.set(ref, [])
+        if (!optionalPrepNotesByRef.get(ref).includes(noteText)) {
+          optionalPrepNotesByRef.get(ref).push(noteText)
+        }
+      }
+      return
+    }
     const existing = consumableMap.get(item.id)
     if (!existing) {
+      const details = []
+      if (entry) mergeDetailIntoList(details, makeDetailFromEntry(entry))
       consumableMap.set(item.id, {
         id: item.id,
         labelCn: item.labelCn || item.shortLabel || item.name || item.id,
@@ -1842,18 +2033,19 @@ function compileWaveExecutionGuide({ draft, mapSetup, rulesIndex, lang = 'zh' })
           : (item.labelCn || item.shortLabel || item.name || item.id),
         countPerMap: item.countPerMap ?? item.count ?? null,
         mode: item.mode || 'carry',
-        optional: Boolean(item.optional),
+        optional: false,
         marketSpecId: item.marketSpecId || null,
         priceText: item.priceText || '',
-        sourceRefs: ref ? [ref] : []
+        sourceRefs: ref ? [ref] : [],
+        details
       })
     } else {
       if (item.countPerMap && (!existing.countPerMap || item.countPerMap > existing.countPerMap)) {
         existing.countPerMap = item.countPerMap
       }
-      if (!item.optional) existing.optional = false
       if (!existing.marketSpecId && item.marketSpecId) existing.marketSpecId = item.marketSpecId
       if (ref) pushUniqueRef(existing.sourceRefs, ref)
+      if (entry) mergeDetailIntoList(existing.details, makeDetailFromEntry(entry))
     }
   }
 
@@ -1862,37 +2054,58 @@ function compileWaveExecutionGuide({ draft, mapSetup, rulesIndex, lang = 'zh' })
   }
   for (const entry of ruleEntries) {
     for (const p of entry.parentRule?.prepItems || []) {
-      registerConsumable(p, entry.ref)
+      registerConsumable(p, entry)
     }
     for (const p of entry.rule?.prepItems || []) {
-      registerConsumable(p, entry.ref)
+      registerConsumable(p, entry)
     }
   }
 
-  const prepConsumables = [...consumableMap.values()].sort((a, b) => {
-    if (Boolean(a.optional) !== Boolean(b.optional)) return a.optional ? 1 : -1
-    return a.id.localeCompare(b.id)
-  })
+  const prepConsumables = [...consumableMap.values()]
+    .map((c) => ({ ...c, details: sortAndCompactDetails(c.details) }))
+    .sort((a, b) => a.id.localeCompare(b.id))
 
-  // 4. 合并「怎么去打」：100% 涵盖主攻与全部顺带目标的局内动作，按 key 去重合并溯源编号，绝不截断
+  // 4. 合并极简动作短语：过滤自然发生的纯废话动作，保留不做就会漏的主动动作并附完整悬停 details
   const actionMap = new Map()
-  const registerAction = (act, ref) => {
-    if (!act || !act.key) return
-    let textCn = act.textCn || ''
-    let textEn = act.textEn || textCn
-    if (act.key === 'kill_map_boss_threads' && waveHasCoreMechanicClear) {
-      textCn = '击杀地图首领完成地图（仅冲 #36/#24/#40.4 时机制可跳过）'
-      textEn = 'Kill Map Boss to complete map (mechanics skippable once #9/#13 are done)'
+  const registerAction = (act, entry = null, customDetail = null) => {
+    if (!act || !act.key || act.passive) return
+    const textCn = act.textCn || ''
+    const textEn = act.textEn || textCn
+    const noteCn = act.noteCn || ''
+    const noteEn = act.noteEn || noteCn
+    const ref = customDetail?.ref || entry?.ref || null
+
+    let detailItem = customDetail
+    if (!detailItem && entry) {
+      const optNotes = optionalPrepNotesByRef.get(entry.ref) || []
+      const baseNote = isEn ? noteEn : noteCn
+      // 仅当 note 与短语本身不同时才作为额外补充说明，避免悬停里无意义复读短语
+      const mergedNotes = []
+      if (baseNote && baseNote !== (isEn ? textEn : textCn)) mergedNotes.push(baseNote)
+      for (const on of optNotes) {
+        if (!baseNote || !baseNote.includes(on.replace(/^可选道具：|^Optional cheese\/guarantee:\s*/, '').split('（')[0])) {
+          mergedNotes.push(on)
+        }
+      }
+      detailItem = makeDetailFromEntry(entry, mergedNotes.join(isEn ? '; ' : '；'))
     }
+
     const existing = actionMap.get(act.key)
     if (!existing) {
+      const details = []
+      if (detailItem) mergeDetailIntoList(details, detailItem)
       actionMap.set(act.key, {
         key: act.key,
         textCn,
         textEn,
         text: isEn ? textEn : textCn,
+        noteCn,
+        noteEn,
+        note: isEn ? noteEn : noteCn,
         priority: Number(act.priority || 50),
-        sourceRefs: ref ? [ref] : []
+        sourceRefs: ref ? [ref] : [],
+        mergedKeys: [act.key],
+        details
       })
     } else {
       if (Number(act.priority || 50) > existing.priority) {
@@ -1900,24 +2113,48 @@ function compileWaveExecutionGuide({ draft, mapSetup, rulesIndex, lang = 'zh' })
         existing.textCn = textCn
         existing.textEn = textEn
         existing.text = isEn ? textEn : textCn
+        if (noteCn) existing.noteCn = noteCn
+        if (noteEn) existing.noteEn = noteEn
+        existing.note = isEn ? existing.noteEn : existing.noteCn
       }
       if (ref) pushUniqueRef(existing.sourceRefs, ref)
+      if (!existing.mergedKeys.includes(act.key)) existing.mergedKeys.push(act.key)
+      if (detailItem) mergeDetailIntoList(existing.details, detailItem)
     }
   }
 
   for (const entry of ruleEntries) {
-    // 子规则有专属动作时，连同父规则的通用局内动作一并收集（按 key 自动去重，绝不漏掉 #36/#30/#37 等父级要求）
     for (const act of entry.parentRule?.inMapActions || []) {
-      registerAction(act, entry.ref)
+      registerAction(act, entry)
     }
     for (const act of entry.rule?.inMapActions || []) {
-      registerAction(act, entry.ref)
+      registerAction(act, entry)
     }
   }
 
   // 补充 #33 异界点数 / 贤主之邀重叠顺带动作，按实际邀约组精准区分守卫(4次)/回忆(3次)/恐惧(5位)，绝不张冠李戴
   const overlap = draft?.atlasOverlap
   if (overlap && typeof overlap === 'object') {
+    const ch33Target = targets.find((t) => t.challengeIndex === 33) || null
+    const ch33Merged = mergedByIndex?.get(33) || null
+    const ch33Title = ch33Target?.title
+      || (ch33Merged ? (isEn ? ch33Merged.titleEn : ch33Merged.titleCn) : (isEn ? 'Amazingly Accomplished Atlas' : '异界圆满'))
+    const ch33Current = ch33Target?.current ?? ch33Merged?.current ?? null
+    const ch33TargetNum = ch33Target?.target ?? ch33Merged?.target ?? 150
+    const ch33Remaining = ch33Target?.remaining ?? ch33Merged?.remaining ?? (ch33Current !== null ? Math.max(0, ch33TargetNum - ch33Current) : null)
+    const makeDetail33 = (subTextCn, subTextEn, noteCn, noteEn) => ({
+      ref: '#33',
+      challengeIndex: 33,
+      challengeTitle: ch33Title,
+      subId: '33.1',
+      subText: isEn ? subTextEn : subTextCn,
+      current: ch33Current,
+      target: ch33TargetNum,
+      remaining: ch33Remaining,
+      progressText: ch33Current !== null ? formatProgressText(ch33Current, ch33TargetNum, ch33Remaining) : '',
+      note: isEn ? noteEn : noteCn
+    })
+
     const mavenGroups = Array.isArray(overlap.mavenGroupIds) ? overlap.mavenGroupIds : []
     const guardianMavenGroups = mavenGroups.filter((g) =>
       g === 'formed' || g === 'twisted' || g === 'elderslayers' || g === 'forgotten'
@@ -1925,34 +2162,142 @@ function compileWaveExecutionGuide({ draft, mapSetup, rulesIndex, lang = 'zh' })
     if (mavenGroups.includes('remembered')) {
       registerAction({
         key: 'atlas_overlap_remembered_maven',
-        textCn: '3 张回忆链终点图切换贤主见证（买「回忆」通货开链勿错买成「回响」门票），凑齐找奇拉克领「回忆」邀约',
-        textEn: 'Switch to Maven Witness on all 3 final Memory maps (buy Memory currency, NOT Echo tickets), then claim The Remembered from Kirac',
+        textCn: '3 张回忆终点图开贤主见证',
+        textEn: 'Maven Witness 3 Memory finales',
+        noteCn: '3 张回忆链终点图切换贤主见证（买「回忆」通货开链勿错买成「回响」门票），凑齐找奇拉克领「回忆」邀约',
+        noteEn: 'Switch to Maven Witness on all 3 final Memory maps (buy Memory currency, NOT Echo tickets), then claim The Remembered from Kirac',
         priority: 82
-      }, '#33')
+      }, null, makeDetail33(
+        '「回忆」贤主之邀（+2 异界天赋点）',
+        'The Remembered Maven Invitation (+2 Atlas pts)',
+        '3 张回忆链终点图切换贤主见证（买「回忆」通货开链勿错买成「回响」门票），凑齐找奇拉克领「回忆」邀约',
+        'Switch to Maven Witness on all 3 final Memory maps (buy Memory currency, NOT Echo tickets), then claim The Remembered from Kirac'
+      ))
     }
     if (mavenGroups.includes('feared')) {
       registerAction({
         key: 'atlas_overlap_feared_maven',
-        textCn: '恐惧相关首领同开贤主见证 + 凶险命运（终极裂界者可一趟双吃塑界+裂界，凑齐 5 位找奇拉克领恐惧邀约）',
-        textEn: 'Enable Maven Witness + Grim Fate on Feared bosses (Uber Elder witnesses both Shaper & Elder at once; claim The Feared from Kirac at 5/5)',
+        textCn: '恐惧同开贤主见证（终极裂界双吃）',
+        textEn: 'Maven Witness Feared (Uber Elder x2)',
+        noteCn: '恐惧相关首领同开贤主见证 + 凶险命运；终极裂界者可一趟双吃塑界+裂界，凑齐 5 位找奇拉克领恐惧邀约',
+        noteEn: 'Enable Maven Witness + Grim Fate on Feared bosses (Uber Elder witnesses both Shaper & Elder at once; claim The Feared from Kirac at 5/5)',
         priority: 86
-      }, '#33')
+      }, null, makeDetail33(
+        '「恐惧」贤主之邀（+2 异界天赋点）',
+        'The Feared Maven Invitation (+2 Atlas pts)',
+        '恐惧相关首领同开贤主见证 + 凶险命运；终极裂界者可一趟双吃塑界+裂界，凑齐 5 位找奇拉克领恐惧邀约',
+        'Enable Maven Witness + Grim Fate on Feared bosses (Uber Elder witnesses both Shaper & Elder at once; claim The Feared from Kirac at 5/5)'
+      ))
     }
     if (guardianMavenGroups.length > 0) {
       registerAction({
         key: 'atlas_overlap_kirac_witness',
-        textCn: '每组守卫/虚空忆境凑齐 4 次贤主见证后找奇拉克领邀约拿 #33 天赋点',
-        textEn: 'Claim each 4-boss Guardian/Synthesis Maven Invitation from Kirac after 4 witnesses for #33 points',
+        textCn: '满 4 次见证找奇拉克领邀约',
+        textEn: 'Claim 4-witness invites from Kirac',
+        noteCn: '每组守卫/虚空忆境凑齐 4 次贤主见证后找奇拉克领邀约拿 #33 天赋点',
+        noteEn: 'Claim each 4-boss Guardian/Synthesis Maven Invitation from Kirac after 4 witnesses for #33 points',
         priority: 78
-      }, '#33')
+      }, null, makeDetail33(
+        '特殊贤主之邀（每组 4 次见证领邀约）',
+        'Special Maven Invitations (4 witnesses per group)',
+        '每组守卫/虚空忆境凑齐 4 次贤主见证后找奇拉克领邀约拿 #33 天赋点',
+        'Claim each 4-boss Guardian/Synthesis Maven Invitation from Kirac after 4 witnesses for #33 points'
+      ))
     }
     if (Array.isArray(overlap.categories) && overlap.categories.includes('nightmareMaps') && /另\s*\d+\s*种/.test(overlap.summaryTextCn || '')) {
       registerAction({
         key: 'atlas_overlap_nightmare_extra',
-        textCn: '另 2 种 T17 梦魇图各补通 1 次拿满梦魇 5 点',
-        textEn: 'Clear the other 2 T17 Nightmare maps once each for 5/5 Nightmare pts',
+        textCn: '补通另 2 种梦魇图拿满 5 点',
+        textEn: 'Clear other 2 T17s for 5/5 pts',
+        noteCn: '另 2 种 T17 梦魇图各补通 1 次拿满梦魇 5 点',
+        noteEn: 'Clear the other 2 T17 Nightmare maps once each for 5/5 Nightmare pts',
         priority: 76
-      }, '#33')
+      }, null, makeDetail33(
+        '梦魇地图异界天赋点（5/5）',
+        'Nightmare Map Atlas Points (5/5)',
+        '另 2 种 T17 梦魇图各补通 1 次拿满梦魇 5 点',
+        'Clear the other 2 T17 Nightmare maps once each for 5/5 Nightmare pts'
+      ))
+    }
+  }
+
+  // 4b. 智能合并同主题动作（压缩成 1~2 行极简短语，全部细节与补充说明完整收进悬停 details）
+  const absorbAction = (targetKey, sourceKey) => {
+    const targetAct = actionMap.get(targetKey)
+    const sourceAct = actionMap.get(sourceKey)
+    if (!targetAct || !sourceAct || targetKey === sourceKey) return
+    for (const r of sourceAct.sourceRefs) pushUniqueRef(targetAct.sourceRefs, r)
+    for (const mk of sourceAct.mergedKeys) {
+      if (!targetAct.mergedKeys.includes(mk)) targetAct.mergedKeys.push(mk)
+    }
+    for (const d of sourceAct.details) mergeDetailIntoList(targetAct.details, d)
+    if (sourceAct.priority > targetAct.priority) targetAct.priority = sourceAct.priority
+    actionMap.delete(sourceKey)
+  }
+
+  // (1) 命运类合并：同种命运升 3 阶吸收 #26 挑未点亮种类、#18 挑未满 30 次奖励、#10 开命运
+  if (actionMap.has('invoke_fate_tier3')) {
+    absorbAction('invoke_fate_tier3', 'pick_new_tier3_fate')
+    absorbAction('invoke_fate_tier3', 'pick_needed_fate_reward')
+    absorbAction('invoke_fate_tier3', 'invoke_fate_any')
+  } else if (actionMap.has('invoke_fate_any')) {
+    absorbAction('invoke_fate_any', 'pick_needed_fate_reward')
+  }
+
+  // (2) 沙海幻境类合并：按实际未满印记动态带出印记名，如「进沙海选愿景（优先纳薇拉印记）」
+  const MIRAGE_SIGIL_KEYS = [
+    { key: 'mirage_sigil_navira', cn: '纳薇拉', en: 'Navira' },
+    { key: 'mirage_sigil_ruzhan', cn: '鲁詹', en: 'Ruzhan' },
+    { key: 'mirage_sigil_kelari', cn: '凯拉里', en: 'Kelari' }
+  ]
+  const allMirageKeys = [
+    'mirage_choose_wish',
+    'mirage_sigil_navira',
+    'mirage_sigil_ruzhan',
+    'mirage_sigil_kelari',
+    'mirage_kill_boss'
+  ].filter((k) => actionMap.has(k))
+  if (allMirageKeys.length >= 2) {
+    const activeSigils = MIRAGE_SIGIL_KEYS.filter((s) => actionMap.has(s.key))
+    const hasBoss = actionMap.has('mirage_kill_boss')
+    const primaryKey = activeSigils.length === 1
+      ? activeSigils[0].key
+      : (actionMap.has('mirage_choose_wish') ? 'mirage_choose_wish' : allMirageKeys[0])
+    for (const k of allMirageKeys) {
+      if (k !== primaryKey) absorbAction(primaryKey, k)
+    }
+    const mergedMirage = actionMap.get(primaryKey)
+    if (mergedMirage) {
+      if (activeSigils.length > 0) {
+        const cnNames = activeSigils.map((s) => s.cn).join('/')
+        const enNames = activeSigils.map((s) => s.en).join('/')
+        mergedMirage.textCn = `进沙海选愿景（优先${cnNames}印记）`
+        mergedMirage.textEn = `Enter Mirage (${enNames} Sigils)`
+      } else if (hasBoss) {
+        mergedMirage.textCn = '进沙海选愿景并杀首领'
+        mergedMirage.textEn = 'Enter Mirage: Wish & Boss'
+      } else {
+        mergedMirage.textCn = '进沙海选愿景'
+        mergedMirage.textEn = 'Enter Mirage & pick Wish'
+      }
+      mergedMirage.text = isEn ? mergedMirage.textEn : mergedMirage.textCn
+    }
+  }
+
+  // (3) 保险箱、精华、致命贪婪与试炼使者同主题合并
+  if (actionMap.has('open_unique_strongboxes') && actionMap.has('open_strongboxes')) {
+    absorbAction('open_unique_strongboxes', 'open_strongboxes')
+  }
+  if (actionMap.has('corrupt_meds_essence') && actionMap.has('kill_essences')) {
+    absorbAction('corrupt_meds_essence', 'kill_essences')
+  }
+  if (actionMap.has('kill_trialmaster_map') && actionMap.has('finish_ultimatum_10')) {
+    absorbAction('kill_trialmaster_map', 'finish_ultimatum_10')
+    const tm = actionMap.get('kill_trialmaster_map')
+    if (tm) {
+      tm.textCn = '打满 10 轮贪婪刷试炼使者'
+      tm.textEn = '10-wave Ultimatum Trialmaster'
+      tm.text = isEn ? tm.textEn : tm.textCn
     }
   }
 
@@ -1984,14 +2329,15 @@ function compileWaveExecutionGuide({ draft, mapSetup, rulesIndex, lang = 'zh' })
   const actions = [...actionMap.values()]
     .map((act) => ({
       ...act,
-      sourceRefs: compactSourceRefs(act.sourceRefs)
+      sourceRefs: compactSourceRefs(act.sourceRefs),
+      details: sortAndCompactDetails(act.details)
     }))
     .sort((a, b) => {
       if (b.priority !== a.priority) return b.priority - a.priority
       return a.key.localeCompare(b.key)
     })
 
-  // 5. 生成兼容的 mapSetup.mapHint（无硬门槛重复前缀，直接派生自编译后的局内动作并保留关键 #33 重叠提醒）
+  // 5. 生成兼容的 mapSetup.mapHint（无硬门槛重复前缀，直接派生自编译后的精炼动作并保留关键 #33 重叠提醒）
   if (draft?.waveKind === 'mapping' && actions.length > 0) {
     const hintActions = actions.slice(0, 3)
     for (const act of actions) {
@@ -2012,6 +2358,7 @@ function compileWaveExecutionGuide({ draft, mapSetup, rulesIndex, lang = 'zh' })
       influenceLabel: nextMapSetup.influenceLabel || '',
       minTier,
       minAreaLevel,
+      showAreaLevelChip,
       rarity,
       minAtlasDrops,
       minExplicitMods,
@@ -3974,6 +4321,7 @@ export function buildChallengeGuidePlan({
       draft,
       mapSetup: baseMapSetup,
       rulesIndex,
+      mergedByIndex,
       lang
     })
 

@@ -7,7 +7,7 @@
         </span>
         <h3 class="board-group__title">{{ group.title }}</h3>
         <span v-if="atlasPlan" class="board-group__points">
-          {{ atlasPlan.usedPoints }} / {{ atlasPlan.budget }} {{ isEn ? 'pts' : '点' }}
+          {{ atlasPlan.usedPoints }}/{{ atlasPlan.budget }} {{ isEn ? 'pts' : '点' }}
         </span>
         <el-tooltip
           v-if="respecBadgeText"
@@ -24,8 +24,8 @@
         </el-tooltip>
         <span v-if="group.waves.length > 1" class="board-group__shared">
           {{ isEn
-            ? `${group.waves.length} waves · 0 respec inside`
-            : `涵盖 ${group.waves.length} 个波次 · 盘内 0 洗点` }}
+            ? `${group.waves.length} waves·0 respec`
+            : `${group.waves.length} 波共用·0 洗点` }}
         </span>
       </div>
 
@@ -33,21 +33,24 @@
         <el-button
           type="primary"
           size="small"
+          class="board-group__btn"
           :loading="busyAction === 'board'"
           @click="emit('load-board', group)"
         >
-          {{ isEn ? 'Load Atlas Board' : '载入天赋大盘' }}
+          {{ isEn ? 'Load Board' : '载入天赋大盘' }}
         </el-button>
         <el-button
           size="small"
+          class="board-group__btn"
           :loading="busyAction === 'overlay'"
           @click="emit('open-overlay', group)"
         >
-          {{ isEn ? 'In-Game Overlay' : '游戏内天赋窗' }}
+          {{ isEn ? 'Overlay' : '游戏内天赋窗' }}
         </el-button>
         <el-button
           text
           size="small"
+          class="board-group__btn board-group__btn--text"
           @click="emit('copy-url', group)"
         >
           {{ isEn ? 'Copy URL' : '复制链接' }}
@@ -101,11 +104,7 @@ const respecBadgeText = computed(() => {
     return isEn.value ? 'Initial Tree' : '初始异界盘'
   }
   const respec = Number(props.group.respecFromPrev || 0)
-  const reused = Number(props.group.reusedFromPrev || 0)
-  if (isEn.value) {
-    return reused > 0 ? `Respec ${respec} pts · Keep ${reused}` : `Respec ${respec} pts`
-  }
-  return reused > 0 ? `较上套需洗 ${respec} 点 · 复用 ${reused} 点` : `较上套需洗 ${respec} 点`
+  return isEn.value ? `Respec ${respec} pts` : `较上套洗 ${respec} 点`
 })
 
 const respecTooltipText = computed(() => {
@@ -136,9 +135,9 @@ const respecTooltipText = computed(() => {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px 14px;
+  gap: 6px 8px;
   flex-wrap: wrap;
-  padding: 11px 16px;
+  padding: 7px 12px;
   background: var(--surface-2, var(--el-fill-color-lighter));
   border-bottom: 1px solid var(--border-base);
 }
@@ -147,53 +146,57 @@ const respecTooltipText = computed(() => {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 8px;
+  gap: 5px;
   min-width: 0;
-  flex: 1 1 260px;
+  flex: 1 1 auto;
 }
 
 .board-group__seq {
   flex: 0 0 auto;
   display: inline-flex;
   align-items: center;
-  padding: 1px 7px;
+  padding: 1px 5px;
   border-radius: var(--status-radius, 4px);
-  font-size: 11.5px;
+  font-size: 11px;
   font-weight: 700;
   background: var(--board-seq-bg, rgba(217, 161, 74, 0.16));
   border: 1px solid var(--board-seq-border, rgba(217, 161, 74, 0.36));
   color: var(--board-seq-text, var(--brand-color));
+  white-space: nowrap;
 }
 
 .board-group__title {
   margin: 0;
-  font-size: 14px;
+  font-size: 13px;
   font-weight: 600;
   color: var(--text-primary);
-  line-height: 1.35;
+  line-height: 1.3;
+  white-space: nowrap;
 }
 
 .board-group__points {
   flex: 0 0 auto;
   font-family: var(--font-numeric);
   font-variant-numeric: tabular-nums;
-  font-size: 12px;
+  font-size: 11.5px;
   font-weight: 600;
   color: var(--text-primary);
+  white-space: nowrap;
 }
 
 .board-group__respec {
   flex: 0 0 auto;
   display: inline-flex;
   align-items: center;
-  padding: 1px 7px;
+  padding: 0 5px;
   border-radius: var(--status-radius, 4px);
   font-family: var(--font-numeric);
   font-variant-numeric: tabular-nums;
-  font-size: 11.5px;
+  font-size: 11px;
   font-weight: 500;
   line-height: 1.5;
   cursor: default;
+  white-space: nowrap;
   background: var(--wave-respec-bg, rgba(217, 161, 74, 0.14));
   border: 1px solid var(--wave-respec-border, rgba(217, 161, 74, 0.34));
   color: var(--wave-respec-text, #EBC57F);
@@ -207,16 +210,28 @@ const respecTooltipText = computed(() => {
 
 .board-group__shared {
   flex: 0 0 auto;
-  font-size: 11.5px;
+  font-size: 11px;
   color: var(--text-secondary);
+  white-space: nowrap;
 }
 
 .board-group__actions {
   flex: 0 0 auto;
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 4px;
   flex-wrap: wrap;
+}
+
+.board-group__btn {
+  margin-left: 0 !important;
+  padding: 3px 7px !important;
+  height: 24px !important;
+  font-size: 11px !important;
+
+  &--text {
+    padding: 3px 5px !important;
+  }
 }
 
 .board-group__waves {

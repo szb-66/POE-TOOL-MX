@@ -173,8 +173,8 @@ test('挑战页 Vue 组件严格遵守设计红线：无原生表单控件、使
   assert.match(mainView, /<ChallengeBoardGroup/, 'ChallengesView 应按异界天赋方案组渲染刷图波次')
 
   const boardGroupSrc = fs.readFileSync(path.join(challengesDir, 'components/ChallengeBoardGroup.vue'), 'utf8')
-  assert.match(boardGroupSrc, /盘内 0 洗点/, 'ChallengeBoardGroup 应展示同盘多波次 0 洗点提示')
-  assert.match(boardGroupSrc, /较上套需洗/, 'ChallengeBoardGroup 应展示相邻方案组洗点数')
+  assert.match(boardGroupSrc, /波共用·0 洗点/, 'ChallengeBoardGroup 应展示紧凑同盘 0 洗点提示')
+  assert.match(boardGroupSrc, /较上套洗/, 'ChallengeBoardGroup 应展示紧凑相邻方案组洗点数')
   assert.match(boardGroupSrc, /app-light-theme/, 'ChallengeBoardGroup 应适配浅色主题配色')
 
   const waveCardSrc = fs.readFileSync(path.join(challengesDir, 'components/ChallengeWaveCard.vue'), 'utf8')
@@ -182,11 +182,16 @@ test('挑战页 Vue 组件严格遵守设计红线：无原生表单控件、使
   assert.match(waveCardSrc, /wave-card__kind-tag--targeted/, 'ChallengeWaveCard 应展示特定地图/首领分类标识')
   assert.match(waveCardSrc, /无需改异界盘/, 'ChallengeWaveCard 应对特定地图/首领展示无需改异界盘提示')
   assert.match(waveCardSrc, /wave-atlas__respec/, 'ChallengeWaveCard 应在独立波次异界盘栏展示较上波洗点提示')
-  assert.match(waveCardSrc, /class="wave-exec-row\b/, 'ChallengeWaveCard 应渲染三段式准备什么行')
-  assert.match(waveCardSrc, /class="wave-prereq"/, 'ChallengeWaveCard 应渲染高亮打什么图容器')
+  assert.match(waveCardSrc, /class="wave-setup"/, 'ChallengeWaveCard 应渲染干净横排准备区')
+  assert.match(waveCardSrc, /class="wave-prereq"/, 'ChallengeWaveCard 应渲染高亮条件与动作容器')
   assert.match(waveCardSrc, /class="wave-prereq__chips"/, 'ChallengeWaveCard 应以胶囊结构渲染硬性前置条件')
   assert.match(waveCardSrc, /class="wave-prereq__note"/, 'ChallengeWaveCard 应渲染去重后的核心前置动作要点')
-  assert.match(waveCardSrc, /class="wave-actions"/, 'ChallengeWaveCard 应渲染怎么去打行动清单')
+  assert.match(waveCardSrc, /class="wave-actions"/, 'ChallengeWaveCard 应渲染紧凑短语动作条')
+  assert.match(waveCardSrc, /class="wave-action-phrase"/, 'ChallengeWaveCard 每个动作短语应支持独立悬停提示')
+  assert.match(waveCardSrc, /popper-class="wave-detail-tooltip"/, 'ChallengeWaveCard 丝线/耗材/动作短语应展示结构化悬停详情')
+  assert.match(waveCardSrc, /html\.app-light-theme\s+\.wave-detail-tooltip/, 'ChallengeWaveCard 悬停详情浮层应适配浅色主题高对比度配色')
+  assert.doesNotMatch(waveCardSrc, /准备什么|打什么图|怎么去打/, 'ChallengeWaveCard 不得再硬写「准备什么/打什么图/怎么去打」三个字面标题')
+  assert.doesNotMatch(waveCardSrc, /class="exec-ref"/, 'ChallengeWaveCard 不得在顶部丝线/耗材或动作右侧输出明面 #编号 尾巴')
   assert.match(waveCardSrc, /app-light-theme/, 'ChallengeWaveCard 进图前提条应适配浅色主题高对比度配色')
   assert.match(
     waveCardSrc,

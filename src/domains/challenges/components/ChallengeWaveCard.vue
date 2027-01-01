@@ -50,75 +50,119 @@
       </div>
     </header>
 
-    <!-- 三段式执行指引：准备什么 / 打什么图 / 怎么去打（由波次挂载的主攻与全部顺带目标自动编译） -->
-    <div v-if="hasPrepItems" class="wave-exec-row wave-setup">
-      <div class="wave-exec-row__line">
-        <span class="wave-exec-label">{{ isEn ? 'Prep' : '准备什么' }}</span>
-        <div class="wave-setup__items">
-          <el-tooltip
-            v-for="item in prepThreads"
-            :key="`t-${item.id}`"
-            :content="threadTooltip(item)"
-            placement="top"
-            :show-after="200"
+    <!-- 顶部丝线与必备耗材横排（悬停查看所服务挑战详情，点击查实时挂单） -->
+    <div v-if="hasPrepItems" class="wave-setup">
+      <div class="wave-setup__items">
+        <el-tooltip
+          v-for="item in prepThreads"
+          :key="`t-${item.id}`"
+          placement="top"
+          :show-after="150"
+          popper-class="wave-detail-tooltip"
+        >
+          <template #content>
+            <div class="detail-tip">
+              <div class="detail-tip__head">
+                <span class="detail-tip__title">{{ item.name || item.shortLabel }} ×{{ item.count }}</span>
+                <span class="detail-tip__hint">{{ isEn ? 'Click for trade listings' : '点击查挂单与去藏身处' }}</span>
+              </div>
+              <div v-if="item.details?.length" class="detail-tip__list">
+                <div
+                  v-for="d in item.details"
+                  :key="`${item.id}-${d.ref}`"
+                  class="detail-tip__row"
+                >
+                  <div class="detail-tip__row-head">
+                    <span class="detail-tip__ref">{{ d.ref }}</span>
+                    <span class="detail-tip__name">{{ d.challengeTitle }}</span>
+                    <span v-if="d.progressText" class="detail-tip__progress">{{ d.progressText }}</span>
+                  </div>
+                  <div v-if="d.subText" class="detail-tip__sub">{{ d.subText }}</div>
+                  <div v-if="d.note" class="detail-tip__note">{{ d.note }}</div>
+                </div>
+              </div>
+            </div>
+          </template>
+          <span
+            class="setup-item is-clickable"
+            :class="{ 'is-active': activeSetupKey === threadAction(item.id)?.queryKey && store.isMarketPanelOpen(activeSetupKey) }"
+            role="button"
+            tabindex="0"
+            @click="handleClickThread(item.id)"
+            @keydown.enter.prevent="handleClickThread(item.id)"
           >
-            <span
-              class="setup-item is-clickable"
-              :class="{ 'is-active': activeSetupKey === threadAction(item.id)?.queryKey && store.isMarketPanelOpen(activeSetupKey) }"
-              role="button"
-              tabindex="0"
-              @click="handleClickThread(item.id)"
-              @keydown.enter.prevent="handleClickThread(item.id)"
-            >
-              <img
-                v-if="resolveThreadIcon(item.id)"
-                :src="resolveThreadIcon(item.id)"
-                class="setup-item__icon"
-                width="20"
-                height="20"
-                alt=""
-              />
-              <span class="setup-item__label">{{ item.shortLabel }} ×{{ item.count }}</span>
-              <span v-if="item.priceText" class="setup-item__price">{{ item.priceText }}</span>
-              <span v-if="item.sourceRefs?.length" class="exec-ref">{{ formatRefs(item.sourceRefs) }}</span>
-            </span>
-          </el-tooltip>
+            <img
+              v-if="resolveThreadIcon(item.id)"
+              :src="resolveThreadIcon(item.id)"
+              class="setup-item__icon"
+              width="20"
+              height="20"
+              alt=""
+            />
+            <span class="setup-item__label">{{ item.shortLabel }} ×{{ item.count }}</span>
+            <span v-if="item.priceText" class="setup-item__price">{{ item.priceText }}</span>
+          </span>
+        </el-tooltip>
 
-          <el-tooltip
-            v-for="extra in prepConsumables"
-            :key="`c-${extra.id}`"
-            :content="consumableTooltip(extra)"
-            placement="top"
-            :show-after="200"
+        <el-tooltip
+          v-for="extra in prepConsumables"
+          :key="`c-${extra.id}`"
+          placement="top"
+          :show-after="150"
+          popper-class="wave-detail-tooltip"
+        >
+          <template #content>
+            <div class="detail-tip">
+              <div class="detail-tip__head">
+                <span class="detail-tip__title">
+                  {{ extra.label }}<template v-if="extra.countPerMap > 1"> ×{{ extra.countPerMap }}</template><template v-else-if="extra.countPerMap === 1 && extra.mode === 'per_map'"> {{ isEn ? '×1/map' : '×1/图' }}</template>
+                </span>
+                <span v-if="resolvePrepConsumableAction(extra)" class="detail-tip__hint">
+                  {{ isEn ? 'Click for trade listings' : '点击查挂单与去藏身处' }}
+                </span>
+              </div>
+              <div v-if="extra.details?.length" class="detail-tip__list">
+                <div
+                  v-for="d in extra.details"
+                  :key="`${extra.id}-${d.ref}`"
+                  class="detail-tip__row"
+                >
+                  <div class="detail-tip__row-head">
+                    <span class="detail-tip__ref">{{ d.ref }}</span>
+                    <span class="detail-tip__name">{{ d.challengeTitle }}</span>
+                    <span v-if="d.progressText" class="detail-tip__progress">{{ d.progressText }}</span>
+                  </div>
+                  <div v-if="d.subText" class="detail-tip__sub">{{ d.subText }}</div>
+                  <div v-if="d.note" class="detail-tip__note">{{ d.note }}</div>
+                </div>
+              </div>
+            </div>
+          </template>
+          <span
+            class="setup-item setup-item--consumable"
+            :class="{
+              'is-clickable': Boolean(resolvePrepConsumableAction(extra)),
+              'is-active': activeSetupKey === resolvePrepConsumableAction(extra)?.queryKey && store.isMarketPanelOpen(activeSetupKey)
+            }"
+            :role="resolvePrepConsumableAction(extra) ? 'button' : undefined"
+            :tabindex="resolvePrepConsumableAction(extra) ? 0 : undefined"
+            @click="handleClickPrepConsumable(extra)"
+            @keydown.enter.prevent="handleClickPrepConsumable(extra)"
           >
-            <span
-              class="setup-item setup-item--consumable"
-              :class="{
-                'is-clickable': Boolean(resolvePrepConsumableAction(extra)),
-                'is-optional': extra.optional,
-                'is-active': activeSetupKey === resolvePrepConsumableAction(extra)?.queryKey && store.isMarketPanelOpen(activeSetupKey)
-              }"
-              :role="resolvePrepConsumableAction(extra) ? 'button' : undefined"
-              :tabindex="resolvePrepConsumableAction(extra) ? 0 : undefined"
-              @click="handleClickPrepConsumable(extra)"
-              @keydown.enter.prevent="handleClickPrepConsumable(extra)"
-            >
-              <img
-                v-if="resolveConsumableIcon(extra.id)"
-                :src="resolveConsumableIcon(extra.id)"
-                class="setup-item__icon"
-                width="20"
-                height="20"
-                alt=""
-              />
-              <span class="setup-item__label">
-                {{ extra.label }}<template v-if="extra.countPerMap > 1"> ×{{ extra.countPerMap }}</template><template v-else-if="extra.countPerMap === 1 && extra.mode === 'per_map'"> {{ isEn ? '×1/map' : '×1/图' }}</template>
-              </span>
-              <span v-if="extra.priceText" class="setup-item__price">{{ extra.priceText }}</span>
-              <span v-if="extra.sourceRefs?.length" class="exec-ref">{{ formatRefs(extra.sourceRefs) }}</span>
+            <img
+              v-if="resolveConsumableIcon(extra.id)"
+              :src="resolveConsumableIcon(extra.id)"
+              class="setup-item__icon"
+              width="20"
+              height="20"
+              alt=""
+            />
+            <span class="setup-item__label">
+              {{ extra.label }}<template v-if="extra.countPerMap > 1"> ×{{ extra.countPerMap }}</template><template v-else-if="extra.countPerMap === 1 && extra.mode === 'per_map'"> {{ isEn ? '×1/map' : '×1/图' }}</template>
             </span>
-          </el-tooltip>
-        </div>
+            <span v-if="extra.priceText" class="setup-item__price">{{ extra.priceText }}</span>
+          </span>
+        </el-tooltip>
       </div>
 
       <ChallengeMarketResultPanel
@@ -130,44 +174,71 @@
       />
     </div>
 
-    <!-- 打什么图：结构化地图硬门槛胶囊 -->
-    <div v-if="hasPrerequisites" class="wave-prereq" role="note" :aria-label="isEn ? 'Map requirements' : '打什么图'">
-      <div class="wave-prereq__head">
-        <span class="wave-prereq__badge">
-          <el-icon class="wave-prereq__icon" aria-hidden="true"><Warning /></el-icon>
-          <span>{{ isEn ? 'Map' : '打什么图' }}</span>
+    <!-- 地图条件胶囊 + 1~2 行极简关键动作短语（悬停单个短语查看对应挑战详情） -->
+    <div
+      v-if="hasPrerequisites || executionActions.length > 0"
+      class="wave-prereq"
+      role="note"
+      :aria-label="isEn ? 'Map requirements & key actions' : '地图条件与关键动作'"
+    >
+      <div v-if="prerequisiteChips.length > 0" class="wave-prereq__chips">
+        <span
+          v-for="chip in prerequisiteChips"
+          :key="chip.key"
+          class="prereq-chip"
+          :class="`prereq-chip--${chip.kind}`"
+        >
+          <template v-if="chip.prefix">
+            <span class="prereq-chip__prefix">{{ chip.prefix }}</span>
+            <strong class="prereq-chip__strong">{{ chip.text }}</strong>
+          </template>
+          <template v-else>{{ chip.text }}</template>
         </span>
-
-        <div v-if="prerequisiteChips.length > 0" class="wave-prereq__chips">
-          <span
-            v-for="chip in prerequisiteChips"
-            :key="chip.key"
-            class="prereq-chip"
-            :class="`prereq-chip--${chip.kind}`"
-          >
-            <template v-if="chip.prefix">
-              <span class="prereq-chip__prefix">{{ chip.prefix }}</span>
-              <strong class="prereq-chip__strong">{{ chip.text }}</strong>
-            </template>
-            <template v-else>{{ chip.text }}</template>
-          </span>
-        </div>
       </div>
 
-      <p v-if="showPrereqNote" class="wave-prereq__note">
+      <div v-if="executionActions.length > 0" class="wave-actions">
+        <template v-for="(act, idx) in executionActions" :key="act.key">
+          <span v-if="idx > 0" class="wave-actions__sep" aria-hidden="true">·</span>
+          <el-tooltip
+            placement="top"
+            :show-after="140"
+            popper-class="wave-detail-tooltip"
+          >
+            <template #content>
+              <div class="detail-tip">
+                <div class="detail-tip__head">
+                  <span class="detail-tip__title">{{ act.text }}</span>
+                </div>
+                <div v-if="actionHeaderNote(act)" class="detail-tip__summary">
+                  {{ actionHeaderNote(act) }}
+                </div>
+                <div v-if="act.details?.length" class="detail-tip__list">
+                  <div
+                    v-for="d in act.details"
+                    :key="`${act.key}-${d.ref}`"
+                    class="detail-tip__row"
+                  >
+                    <div class="detail-tip__row-head">
+                      <span class="detail-tip__ref">{{ d.ref }}</span>
+                      <span class="detail-tip__name">{{ d.challengeTitle }}</span>
+                      <span v-if="d.progressText" class="detail-tip__progress">{{ d.progressText }}</span>
+                    </div>
+                    <div v-if="d.subText" class="detail-tip__sub">{{ d.subText }}</div>
+                    <div v-if="actionDetailNote(act, d)" class="detail-tip__note">
+                      {{ actionDetailNote(act, d) }}
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </template>
+            <span class="wave-action-phrase" tabindex="0">{{ act.text }}</span>
+          </el-tooltip>
+        </template>
+      </div>
+
+      <p v-else-if="showPrereqNote" class="wave-prereq__note">
         {{ prerequisiteNote }}
       </p>
-    </div>
-
-    <!-- 怎么去打：全量涵盖主攻与全部顺带目标的局内动作清单（绝不截断） -->
-    <div v-if="executionActions.length > 0" class="wave-actions" role="region" :aria-label="isEn ? 'In-map actions' : '怎么去打'">
-      <span class="wave-exec-label wave-actions__label">{{ isEn ? 'How to run' : '怎么去打' }}</span>
-      <ul class="wave-actions__list">
-        <li v-for="act in executionActions" :key="act.key" class="wave-actions__item">
-          <span class="wave-actions__text">{{ act.text }}</span>
-          <span v-if="act.sourceRefs?.length" class="exec-ref">{{ formatRefs(act.sourceRefs) }}</span>
-        </li>
-      </ul>
     </div>
 
     <!-- 默认展开的精简挑战明细（上方照做、下方随手核对与勾选） -->
@@ -392,8 +463,8 @@
 
 <script setup>
 import { computed, ref } from 'vue'
-import { Warning } from '@element-plus/icons-vue'
 import { formatCompactChaos } from '../../../../shared/atlasTreeVariantPricing.js'
+import { hasExplicitMapTier } from '../../../../shared/challengePlanner.js'
 import { useChallengesStore } from '@/stores/challenges.js'
 import {
   getChallengeHeaderMarketAction,
@@ -436,12 +507,6 @@ function consumableAction(consumableId) {
   return getConsumableMarketAction(consumableId, { scope: waveScope.value, isEn: isEn.value })
 }
 
-function threadTooltip(item) {
-  const base = item.tooltip || item.shortLabel || ''
-  const hint = isEn.value ? 'Click for live listings & Hideout teleport' : '点击查实时挂单与去藏身处'
-  return base ? `${base} · ${hint}` : hint
-}
-
 function resolvePrepConsumableAction(item) {
   if (!item) return null
   if (item.marketSpecId) {
@@ -455,13 +520,6 @@ function resolvePrepConsumableAction(item) {
     }
   }
   return consumableAction(item.id)
-}
-
-function consumableTooltip(extra) {
-  const base = extra.label || extra.name || extra.shortLabel || ''
-  if (!resolvePrepConsumableAction(extra)) return base
-  const hint = isEn.value ? 'Click for live listings & Hideout teleport' : '点击查实时挂单与去藏身处'
-  return base ? `${base} · ${hint}` : hint
 }
 
 function handleClickThread(threadId) {
@@ -478,9 +536,24 @@ function handleClickPrepConsumable(item) {
   triggerAction(action)
 }
 
-function formatRefs(refs) {
-  if (!Array.isArray(refs) || refs.length === 0) return ''
-  return refs.join(' ')
+function actionHeaderNote(act) {
+  const note = String(act?.note || '').trim()
+  if (!note || note === String(act?.text || '').trim()) return ''
+  return note
+}
+
+function actionDetailNote(act, detail) {
+  const raw = String(detail?.note || '').trim()
+  if (!raw) return ''
+  const head = actionHeaderNote(act)
+  if (!head) return raw
+  if (raw === head) return ''
+  const sep = isEn.value ? '; ' : '；'
+  const parts = raw
+    .split(sep)
+    .map((p) => p.trim())
+    .filter((p) => p && p !== head)
+  return parts.join(sep)
 }
 
 function targetAction(challengeIndex) {
@@ -532,9 +605,10 @@ const executionGuide = computed(() => props.wave.executionGuide || null)
 const prepThreads = computed(() => (
   executionGuide.value?.prep?.threads || props.wave.mapSetup?.threads || []
 ))
-const prepConsumables = computed(() => (
-  executionGuide.value?.prep?.consumables || props.wave.mapSetup?.extras || []
-))
+const prepConsumables = computed(() => {
+  const list = executionGuide.value?.prep?.consumables || props.wave.mapSetup?.extras || []
+  return list.filter((item) => !item?.optional)
+})
 const hasPrepItems = computed(() => (
   prepThreads.value.length > 0 || prepConsumables.value.length > 0
 ))
@@ -606,7 +680,11 @@ const prerequisiteChips = computed(() => {
     })
   }
 
-  if (Number(s.minAreaLevel || 0) > 0) {
+  const showAreaLv = executionGuide.value?.map?.showAreaLevelChip !== undefined
+    ? Boolean(executionGuide.value.map.showAreaLevelChip)
+    : Boolean(Number(s.minAreaLevel || 0) > 0 && !hasExplicitMapTier(s))
+
+  if (showAreaLv && Number(s.minAreaLevel || 0) > 0) {
     chips.push({
       key: 'area-level',
       kind: 'metric',
@@ -847,93 +925,42 @@ const activeMechanicSummary = computed(() => {
   border: 1px solid var(--wave-respec-init-border, rgba(103, 194, 58, 0.28));
 }
 
-.wave-exec-row {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.wave-exec-row__line {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 8px 12px;
-}
-
-.wave-exec-label {
-  flex: 0 0 auto;
-  min-width: 54px;
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--text-secondary);
-}
-
-.exec-ref {
-  font-family: var(--font-numeric);
-  font-size: 11px;
-  color: var(--text-secondary);
-  opacity: 0.78;
-  white-space: nowrap;
-}
-
 .setup-item--consumable {
   padding: 2px 7px;
   border-radius: var(--status-radius, 4px);
   background: var(--surface-2, var(--el-fill-color-lighter));
   border: 1px solid var(--border-lighter);
   font-size: 12px;
-
-  &.is-optional {
-    border-style: dashed;
-    opacity: 0.88;
-  }
 }
 
 .wave-actions {
   display: flex;
-  align-items: flex-start;
-  gap: 10px;
-  padding: 8px 11px;
-  border-radius: var(--border-radius-sm);
-  background: var(--surface-2, var(--el-fill-color-lighter));
-}
-
-.wave-actions__label {
-  line-height: 20px;
-}
-
-.wave-actions__list {
-  flex: 1 1 auto;
-  min-width: 0;
-  margin: 0;
-  padding: 0;
-  list-style: none;
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-
-.wave-actions__item {
-  display: flex;
+  flex-wrap: wrap;
   align-items: baseline;
-  justify-content: space-between;
-  gap: 10px;
+  gap: 2px 6px;
   font-size: 12.5px;
-  line-height: 1.45;
-  color: var(--text-primary);
-
-  &::before {
-    content: '·';
-    flex: 0 0 auto;
-    color: var(--brand-color);
-    font-weight: 700;
-    margin-right: -4px;
-  }
+  line-height: 1.6;
+  color: var(--wave-action-text, var(--text-primary));
 }
 
-.wave-actions__text {
-  flex: 1 1 auto;
-  min-width: 0;
+.wave-actions__sep {
+  color: var(--text-secondary);
+  opacity: 0.48;
+  user-select: none;
+}
+
+.wave-action-phrase {
+  cursor: help;
+  border-bottom: 1px dashed var(--wave-action-underline, rgba(235, 224, 200, 0.30));
+  padding-bottom: 1px;
+  transition: color 0.14s ease, border-color 0.14s ease;
+
+  &:hover,
+  &:focus-visible {
+    color: var(--brand-color);
+    border-bottom-color: var(--brand-color);
+    outline: none;
+  }
 }
 
 .wave-card__title {
@@ -1223,35 +1250,11 @@ const activeMechanicSummary = computed(() => {
   display: flex;
   flex-direction: column;
   gap: 6px;
-  padding: 9px 12px;
+  padding: 8px 11px;
   border-radius: var(--border-radius-sm);
-  border: 1px solid var(--wave-prereq-border, rgba(217, 161, 74, 0.28));
+  border: 1px solid var(--wave-prereq-border, rgba(217, 161, 74, 0.24));
   border-left: 3px solid var(--wave-prereq-accent, #D9A14A);
-  background: var(--wave-prereq-bg, linear-gradient(90deg, rgba(217, 161, 74, 0.13) 0%, rgba(217, 161, 74, 0.05) 100%));
-}
-
-.wave-prereq__head {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 6px 8px;
-}
-
-.wave-prereq__badge {
-  flex: 0 0 auto;
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  font-size: 12px;
-  font-weight: 700;
-  letter-spacing: 0.01em;
-  color: var(--wave-prereq-badge, #E7BC72);
-  line-height: 20px;
-}
-
-.wave-prereq__icon {
-  font-size: 14px;
-  color: var(--wave-prereq-icon, #E0AB54);
+  background: var(--wave-prereq-bg, linear-gradient(90deg, rgba(217, 161, 74, 0.11) 0%, rgba(217, 161, 74, 0.03) 100%));
 }
 
 .wave-prereq__chips {
@@ -1383,12 +1386,128 @@ const activeMechanicSummary = computed(() => {
 </style>
 
 <style lang="less">
+.wave-detail-tooltip {
+  max-width: 380px !important;
+  padding: 9px 12px !important;
+  line-height: 1.48 !important;
+
+  .detail-tip {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+
+  .detail-tip__head {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 10px;
+  }
+
+  .detail-tip__title {
+    font-size: 12.5px;
+    font-weight: 600;
+    color: #F5F2EB;
+  }
+
+  .detail-tip__hint {
+    font-size: 11px;
+    color: #D9A14A;
+    white-space: nowrap;
+  }
+
+  .detail-tip__summary {
+    font-size: 11.5px;
+    color: rgba(242, 238, 228, 0.84);
+    line-height: 1.45;
+  }
+
+  .detail-tip__list {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding-top: 5px;
+    border-top: 1px solid rgba(255, 255, 255, 0.12);
+  }
+
+  .detail-tip__row {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+
+  .detail-tip__row-head {
+    display: flex;
+    align-items: baseline;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+
+  .detail-tip__ref {
+    font-family: var(--font-numeric);
+    font-size: 11.5px;
+    font-weight: 700;
+    color: #EBC57F;
+  }
+
+  .detail-tip__name {
+    font-size: 12px;
+    font-weight: 600;
+    color: #F5F2EB;
+  }
+
+  .detail-tip__progress {
+    margin-left: auto;
+    font-family: var(--font-numeric);
+    font-variant-numeric: tabular-nums;
+    font-size: 11px;
+    color: #EBC57F;
+    white-space: nowrap;
+  }
+
+  .detail-tip__sub {
+    font-size: 11.5px;
+    color: rgba(236, 232, 224, 0.82);
+    line-height: 1.45;
+  }
+
+  .detail-tip__note {
+    font-size: 11px;
+    color: #B8D4F2;
+    line-height: 1.4;
+  }
+}
+
+html.app-light-theme .wave-detail-tooltip {
+  .detail-tip__title,
+  .detail-tip__name {
+    color: #2B2418;
+  }
+
+  .detail-tip__hint,
+  .detail-tip__ref,
+  .detail-tip__progress {
+    color: #8F5608;
+  }
+
+  .detail-tip__summary,
+  .detail-tip__sub {
+    color: #4A3F30;
+  }
+
+  .detail-tip__note {
+    color: #1F5B99;
+  }
+
+  .detail-tip__list {
+    border-top-color: rgba(43, 36, 24, 0.14);
+  }
+}
+
 html.app-light-theme .wave-card {
   --wave-prereq-border: rgba(180, 116, 20, 0.28);
   --wave-prereq-accent: #C4811A;
-  --wave-prereq-bg: linear-gradient(90deg, rgba(217, 148, 36, 0.12) 0%, rgba(217, 148, 36, 0.04) 100%);
-  --wave-prereq-badge: #8F5608;
-  --wave-prereq-icon: #B46E0D;
+  --wave-prereq-bg: linear-gradient(90deg, rgba(217, 148, 36, 0.10) 0%, rgba(217, 148, 36, 0.03) 100%);
   --wave-prereq-inf-bg: rgba(196, 129, 26, 0.16);
   --wave-prereq-inf-border: rgba(168, 102, 12, 0.38);
   --wave-prereq-inf-text: #6E3F04;
@@ -1400,6 +1519,8 @@ html.app-light-theme .wave-card {
   --wave-prereq-metric-border: rgba(168, 102, 12, 0.34);
   --wave-prereq-metric-text: #7C4806;
   --wave-prereq-note: #3A3022;
+  --wave-action-text: #2B2418;
+  --wave-action-underline: rgba(122, 72, 6, 0.34);
   --wave-targeted-accent: #7A91AD;
   --wave-targeted-bg: var(--surface-1, var(--bg-primary));
   --wave-targeted-tag-bg: rgba(71, 98, 130, 0.10);
