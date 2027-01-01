@@ -654,3 +654,187 @@ print(json.dumps({"ok": True, "cap1": capture_sizes_1, "cap2": capture_sizes_2})
   const parsed = JSON.parse(out.trim().split(/\r?\n/).at(-1))
   assert.equal(parsed.ok, true)
 })
+
+test('玩法洗词 titleLinesVerified 零开销透传、跨轮锁卡标题保留与国际服英/繁保险箱归因（消除 card_lost mechanic=unknown 盲区）', async () => {
+  const { MapMechanicRollerManager } = await import('../electron/modules/combat/mechanicRollerManager.js')
+
+  // 1. 国际服英文/繁体保险箱词缀（含数字量词与「被...守護」等）在无标题行时也能准确归因 strongbox
+  const strongboxCases = [
+    { observation: { titleLines: [], guardLines: [], affixLines: ['Contains 5 additional Items'] } },
+    { observation: { titleLines: [], guardLines: [], affixLines: ['Contains 2 extra Vaal Gems'] } },
+    { observation: { titleLines: [], guardLines: ['Guarded by 3 Rare Monsters'], affixLines: ['Freezes you when activated'] } },
+    { observation: { titleLines: [], guardLines: ['Guarded by 1 Rogue Exiles'], affixLines: ['Explodes'] } },
+    { observation: { titleLines: [], guardLines: [], affixLines: ['Casts Firestorm', 'Summons Skeletons'] } },
+    { observation: { titleLines: [], guardLines: [], affixLines: ['Spreads Caustic Ground', 'Ignites you when activated'] } },
+    { observation: { titleLines: [], guardLines: [], affixLines: ['Revives nearby dead Monsters with Onslaught'] } },
+    { observation: { titleLines: [], guardLines: ['被 3 個稀有怪物守護'], affixLines: ['開啟後將你冰凍'] } },
+    { observation: { titleLines: [], guardLines: [], affixLines: ['施放冰霜新星', '引爆附近的靈柩'] } },
+    { observation: { titleLines: [], guardLines: [], affixLines: ['召喚魔侍', '啟動時施放一種隨機魔蠱'] } },
+    { observation: { titleLines: ["Chemist's Strongbox"], guardLines: [], affixLines: [] } },
+    { observation: { titleLines: ["Operative's Strongbox"], guardLines: [], affixLines: [] } }
+  ]
+  for (const sample of strongboxCases) {
+    assert.equal(
+      inferMechanicKindFromStatus(sample),
+      'strongbox',
+      `应归因 strongbox: ${JSON.stringify(sample)}`
+    )
+  }
+
+  // 2. MapMechanicRollerManager 在 progress 收到 { found: false } 时不得抹除已锁卡 observation
+  const fakeWorker = { pid: 99999, killed: false, exitCode: null }
+  const mgr = new MapMechanicRollerManager({ python: {} })
+  mgr.worker = fakeWorker
+  mgr.status = 'running'
+  mgr.rollCommandSent = true
+  mgr._handleWorkerEvent(fakeWorker, {
+    event: 'progress',
+    observation: { found: true, titleLines: ["Arcanist's Strongbox"], affixLines: ['Explodes'] }
+  })
+  assert.deepEqual(mgr.lastObservation?.titleLines, ["Arcanist's Strongbox"])
+  mgr._handleWorkerEvent(fakeWorker, {
+    event: 'progress',
+    observation: { found: false, metrics: {} }
+  })
+  assert.equal(mgr.lastObservation?.found, true)
+  assert.deepEqual(mgr.lastObservation?.titleLines, ["Arcanist's Strongbox"])
+
+  // 3. Python 视觉分析与主循环：include_title_ocr=False + fast_skip_body_ocr=True（白卡/未鉴定卡）零额外 OCR 透传 titleLinesVerified，
+  //    并在后续稳态轮次及中途 card_lost 停机时持续保留锁定标题
+  const out = runPy(`
+import json
+import threading
+import numpy as np
+import map_mechanic_vision as mmv
+import map_mechanic_roller as mmr
+
+# 3a. analyze_mechanic_frame 在 include_title_ocr=False + fast_skip_body_ocr=True（普通白卡零正文 OCR）时透传 prelocated_card.titleLinesVerified
+img = np.full((1080, 1920, 3), 18, dtype=np.uint8)
+pre_card = {
+    "cardRegion": {"x": 720, "y": 320, "width": 380, "height": 140},
+    "titleRegion": {"x": 720, "y": 320, "width": 380, "height": 42},
+    "bodyRegion": {"x": 720, "y": 362, "width": 380, "height": 98},
+    "trayRegion": {"x": 700, "y": 462, "width": 420, "height": 76},
+    "rarity": "normal",
+    "rarityScores": {"normal": 0.9},
+    "score": 12.5,
+    "titleLinesVerified": ["Arcanist's Strongbox"],
+}
+pre_currs = [
+    {"key": "alchemy", "name": "点金石", "confidence": 0.96, "iconSize": 38, "center": {"x": 880, "y": 495}, "region": {"x": 861, "y": 476, "width": 38, "height": 38}},
+]
+ocr_called = {"n": 0}
+def fail_if_ocr_called(*_a, **_kw):
+    ocr_called["n"] += 1
+    raise AssertionError("fast_skip_body_ocr white card must not run OCR")
+
+obs_white = mmv.analyze_mechanic_frame(
+    img,
+    engine=fail_if_ocr_called,
+    include_title_ocr=False,
+    fast_skip_body_ocr=True,
+    prelocated_card=pre_card,
+    preverified_currencies=pre_currs,
+)
+assert obs_white["found"] is True
+assert obs_white["skippedBodyOcr"] is True
+assert ocr_called["n"] == 0, f"expected 0 OCR calls, got {ocr_called['n']}"
+assert obs_white["titleLines"] == ["Arcanist's Strongbox"], obs_white
+
+# 3b. MapMechanicRollerSession 首轮拿到 titleLines 后，次轮白卡（titleLines/affixLines 为空）随后 card_lost，停机 observation 仍保留锁定标题
+bounds = {"left": 0, "top": 0, "right": 1920, "bottom": 1080, "width": 1920, "height": 1080}
+preset = {
+    "strategy": "chaos",
+    "targetGroups": [
+        {"name": "目标", "enabled": True, "matchMode": "all", "rules": [{"enabled": True, "keyword": "Contained Items", "operator": ">=", "value": 999}]}
+    ],
+    "blacklist": [],
+}
+orig_analyze = mmr.analyze_mechanic_frame
+calls = {"n": 0}
+emitted = []
+try:
+    def fake_analyze(frame, **kwargs):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            return {
+                "found": True,
+                "rarity": "rare",
+                "unidentified": False,
+                "corrupted": False,
+                "detectedLanguage": "en",
+                "titleLines": ["Arcanist's Strongbox"],
+                "guardLines": [],
+                "statusLines": [],
+                "affixLines": ["Explodes"],
+                "affixLineItems": [],
+                "cardRegion": {"x": 720, "y": 320, "width": 420, "height": 200},
+                "titleRegion": {"x": 720, "y": 320, "width": 420, "height": 42},
+                "bodyRegion": {"x": 720, "y": 362, "width": 420, "height": 158},
+                "trayRegion": {"x": 700, "y": 518, "width": 460, "height": 80},
+                "currencies": [
+                    {"key": "chaos", "name": "混沌石", "confidence": 0.96, "iconSize": 38, "center": {"x": 880, "y": 546}, "region": {"x": 861, "y": 527, "width": 38, "height": 38}},
+                ],
+                "currencyKeys": ["chaos"],
+            }
+        if calls["n"] == 2:
+            return {
+                "found": True,
+                "rarity": "normal",
+                "unidentified": False,
+                "corrupted": False,
+                "detectedLanguage": "unknown",
+                "titleLines": [],
+                "guardLines": [],
+                "statusLines": [],
+                "affixLines": [],
+                "affixLineItems": [],
+                "cardRegion": {"x": 720, "y": 320, "width": 420, "height": 200},
+                "titleRegion": {"x": 720, "y": 320, "width": 420, "height": 42},
+                "bodyRegion": {"x": 720, "y": 362, "width": 420, "height": 158},
+                "trayRegion": {"x": 700, "y": 518, "width": 460, "height": 80},
+                "currencies": [
+                    {"key": "alchemy", "name": "点金石", "confidence": 0.96, "iconSize": 38, "center": {"x": 880, "y": 546}, "region": {"x": 861, "y": 527, "width": 38, "height": 38}},
+                ],
+                "currencyKeys": ["alchemy"],
+            }
+        return {"found": False, "metrics": {}}
+
+    class OkExecutor:
+        def execute_step(self, req):
+            import time as _t
+            now = _t.monotonic()
+            return mmr.ActionStepReceipt(seq=req.seq, state=mmr.STEP_STATE_PARKED, pressed_at=now, released_at=now, parked_at=now)
+
+    mmr.analyze_mechanic_frame = fake_analyze
+    sess = mmr.MapMechanicRollerSession(
+        {"preset": preset, "playSoundOnStop": False, "stopOnMouseMove": False, "afterClickDelayMs": 10, "inFlightRttGuardMs": 0, "matchSteadyVerifyMs": 0, "maxNotFoundRounds": 2},
+        stop_event=threading.Event(),
+        engine=object(),
+        emit_fn=lambda ev, **kw: emitted.append((ev, kw)),
+        foreground_reader=lambda: (True, "Path of Exile", "ok", "PathOfExile.exe", bounds),
+        poe2_checker=lambda: (False, ""),
+        cursor_getter=lambda: (400, 400),
+        cursor_setter=lambda x, y: True,
+        click_sender=lambda h, r: True,
+        frame_capturer=lambda rect, grabber=None: np.full((rect["height"], rect["width"], 3), 24, dtype=np.uint8),
+        step_executor=OkExecutor(),
+    )
+    sess._wait_after_click = lambda **kw: (True, None, None)
+    sess._verify_target_still_present_before_click = lambda **kw: True
+    sess._interruptible_sleep = lambda _s: (True, None, None)
+    res = sess.run_roll()
+finally:
+    mmr.analyze_mechanic_frame = orig_analyze
+
+assert res["stopCode"] == "card_lost", res
+assert res["observation"]["titleLines"] == ["Arcanist's Strongbox"], res["observation"]
+print(json.dumps({"ok": True, "stopObs": res["observation"]}, ensure_ascii=False))
+`)
+  const parsed = JSON.parse(out.trim().split(/\r?\n/).at(-1))
+  assert.equal(parsed.ok, true)
+  assert.equal(
+    buildMechanicStopTelemetryPayload({ event: 'stopped', stopCode: 'card_lost', observation: parsed.stopObs }).message,
+    '玩法洗词异常停机 [stopCode=card_lost, mechanic=strongbox]'
+  )
+})

@@ -1372,7 +1372,9 @@ export class MapMechanicRollerManager {
       if (Number.isFinite(Number(event.targetBeatMs))) this.targetBeatMs = Number(event.targetBeatMs)
       if (Number.isFinite(Number(event.measuredBeatMs))) this.measuredBeatMs = Number(event.measuredBeatMs)
       if (event.observation) {
-        this.lastObservation = event.observation
+        if (event.observation.found !== false || !this.lastObservation?.found) {
+          this.lastObservation = event.observation
+        }
         this.observationSeq += 1
       }
       if (event.decision) this.lastDecision = event.decision
@@ -1446,7 +1448,9 @@ export class MapMechanicRollerManager {
       this.lastStopCode = String(event.stopCode || 'matched')
       this.lastStopReason = String(event.reason || '')
       if (event.observation) {
-        this.lastObservation = event.observation
+        if (event.observation.found !== false || !this.lastObservation?.found) {
+          this.lastObservation = event.observation
+        }
         this.observationSeq += 1
       }
       if (event.decision) this.lastDecision = event.decision
@@ -1482,7 +1486,9 @@ export class MapMechanicRollerManager {
       if (Number.isFinite(Number(event.rollsPerSecond))) this.rollsPerSecond = Number(event.rollsPerSecond)
       if (Number.isFinite(Number(event.avgRoundMs))) this.avgRoundMs = Number(event.avgRoundMs)
       if (event.observation) {
-        this.lastObservation = event.observation
+        if (event.observation.found !== false || !this.lastObservation?.found) {
+          this.lastObservation = event.observation
+        }
         this.observationSeq += 1
       }
       if (event.decision) this.lastDecision = event.decision
@@ -1551,7 +1557,9 @@ export class MapMechanicRollerManager {
       this.lastStopCode = String(event.stopCode || '')
       this.lastStopReason = String(event.reason || '')
       if (event.observation) {
-        this.lastObservation = event.observation
+        if (event.observation.found !== false || !this.lastObservation?.found) {
+          this.lastObservation = event.observation
+        }
         this.observationSeq += 1
       }
       if (event.decision) this.lastDecision = event.decision
@@ -1933,6 +1941,8 @@ export class MapMechanicRollerManager {
     this.lastStopCode = ''
     this.lastStopReason = ''
     this.lastError = ''
+    this.lastObservation = null
+    this.lastDecision = null
     // 每次开洗第一时间确保反馈浮窗已预加载热备，杜绝首次命中时才冷加载浏览器窗口带来 0.2~2s 延迟
     try {
       this.feedbackOverlay?.prime?.()

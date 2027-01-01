@@ -304,7 +304,30 @@ def _map_auto_physical_timings(adaptive_ctrl):
     )
 
 
+def _is_sustained_user_mouse_move(x, y):
+    """仅在全部移鼠重试耗尽且曾发生「SetCursorPos 返回成功但悬停后坐标偏离」时做 1 次瞬时落位复核：
+    若立即 SetCursorPos 能落位到目标 5px 内，证明进程具备完整移鼠权限，系持续手动移鼠/外部抢鼠；
+    否则为系统权限/UIPI/窗口裁剪拦截，归类 ITEM_MOVE_FAILED。"""
+    if not globals().get("_last_move_drift_after_set_ok"):
+        return False
+    if not globals().get("use_windows_api") or not globals().get("is_running"):
+        return False
+    set_fn = globals().get("set_cursor_pos_windows_api")
+    get_fn = globals().get("get_cursor_pos_windows_api")
+    if not (callable(set_fn) and callable(get_fn)):
+        return False
+    try:
+        tx, ty = int(x), int(y)
+        if not set_fn(tx, ty):
+            return False
+        pos = get_fn()
+        return bool(pos and abs(pos[0] - tx) <= 5 and abs(pos[1] - ty) <= 5)
+    except Exception:
+        return False
+
+
 def move_mouse(x, y, force_hover=False):
+    globals()["_last_move_drift_after_set_ok"] = False
     try:
         if not require_game_foreground():
             return False
@@ -313,11 +336,13 @@ def move_mouse(x, y, force_hover=False):
         def _perform_move(apply_force_hover):
             adaptive_ctrl = globals().get("_adaptive_hover_controller")
             hover_wait = adaptive_ctrl.move_delay_seconds() if adaptive_ctrl is not None else mouse_move_delay
+            set_succeeded = False
             if use_windows_api:
                 # 光标已在目标格（误差 <= 2px）且未要求强制刷新悬停时免除冗余移动与悬停空等，避免每步重复白等 mouse_move_delay。
                 current_pos = get_cursor_pos_windows_api()
                 in_target_vicinity = bool(current_pos and abs(current_pos[0] - x) <= 2 and abs(current_pos[1] - y) <= 2)
                 if not apply_force_hover and in_target_vicinity:
+                    globals()["_last_move_drift_after_set_ok"] = False
                     return True
                 if apply_force_hover and in_target_vicinity:
                     # 光标已在目标格原位时，零位移 SetCursorPos/nudge 可能被 PoE 忽略；
@@ -334,6 +359,7 @@ def move_mouse(x, y, force_hover=False):
                         jiggle_wait = max(0.022, min(float(hover_wait or 0.0), 0.045))
                         time.sleep(jiggle_wait)
                 success = set_cursor_pos_windows_api(x, y)
+                set_succeeded = bool(success)
                 if success:
                     nudge_fn = globals().get("nudge_mouse_hover")
                     if callable(nudge_fn):
@@ -349,12 +375,15 @@ def move_mouse(x, y, force_hover=False):
             if use_windows_api:
                 actual_pos = get_cursor_pos_windows_api()
                 if actual_pos and (abs(actual_pos[0] - x) > 5 or abs(actual_pos[1] - y) > 5):
+                    if set_succeeded:
+                        globals()["_last_move_drift_after_set_ok"] = True
                     return False
             else:
                 actual_pos_raw = mouse_controller.position
                 actual_pos = (int(actual_pos_raw[0] * dpi_scale_factor), int(actual_pos_raw[1] * dpi_scale_factor))
                 if abs(actual_pos[0] - x) > 10 or abs(actual_pos[1] - y) > 10:
                     return False
+            globals()["_last_move_drift_after_set_ok"] = False
             return True
 
         if _perform_move(force_hover):
@@ -1198,6 +1227,7 @@ def apply_currency(currency_type, target_x, target_y, wait_after_apply=True):
             release_shift_if_held()
         picked = False
         for attempt in range(max_attempts):
+            globals()["_last_move_drift_after_set_ok"] = False
             if right_click_currency(currency_type):
                 picked = True
                 break
@@ -1210,17 +1240,27 @@ def apply_currency(currency_type, target_x, target_y, wait_after_apply=True):
                 if not globals().get("is_running") or globals().get("fatal_error_reason"):
                     break
         if not picked:
-            emit_crafting_operation("input", currency_type, "failed", "CURRENCY_PICK_FAILED", f"未能取得{currency_name}")
+            cur_pos = (globals().get("currency_positions") or {}).get(currency_type) or {}
+            user_moved_pick = bool(
+                cur_pos and _is_sustained_user_mouse_move(cur_pos.get("x", 0), cur_pos.get("y", 0))
+            )
+            pick_code = "USER_MOUSE_MOVED" if user_moved_pick else "CURRENCY_PICK_FAILED"
+            emit_crafting_operation("input", currency_type, "failed", pick_code, f"未能取得{currency_name}")
             if globals().get("is_running") and not globals().get("fatal_error_reason") and not last_currency_error:
                 last_currency_error = {
-                    "code": "CURRENCY_PICK_FAILED",
-                    "reason": f"未能移动到{currency_name}位置（请勿在洗图时移动鼠标，或检查窗口权限与坐标）",
+                    "code": pick_code,
+                    "reason": (
+                        f"检测到洗图过程中鼠标持续移动，未能移动到{currency_name}位置，已安全停止（如需继续请勿移动鼠标）"
+                        if user_moved_pick
+                        else f"未能移动到{currency_name}位置（请勿在洗图时移动鼠标，或检查窗口权限与坐标）"
+                    ),
                     "currency": currency_type,
                 }
             return False
         # 右键取通货已成功（通货已在光标上），若移往目标格因瞬态鼠标偏移失败，仅重试移往目标格，绝不重复右键通货以免取消挂载。
         moved_to_target = False
         for attempt in range(max_attempts):
+            globals()["_last_move_drift_after_set_ok"] = False
             if attempt == 0:
                 moved_to_target = bool(move_mouse(target_x, target_y))
             else:
@@ -1239,11 +1279,17 @@ def apply_currency(currency_type, target_x, target_y, wait_after_apply=True):
                 if not globals().get("is_running") or globals().get("fatal_error_reason"):
                     break
         if not moved_to_target:
-            emit_crafting_operation("input", currency_type, "failed", "ITEM_MOVE_FAILED", "未能移动到当前格")
+            user_moved_target = _is_sustained_user_mouse_move(target_x, target_y)
+            move_code = "USER_MOUSE_MOVED" if user_moved_target else "ITEM_MOVE_FAILED"
+            emit_crafting_operation("input", currency_type, "failed", move_code, "未能移动到当前格")
             if globals().get("is_running") and not globals().get("fatal_error_reason") and not last_currency_error:
                 last_currency_error = {
-                    "code": "ITEM_MOVE_FAILED",
-                    "reason": f"使用{currency_name}时未能移动到当前目标格（请勿在洗图时移动鼠标，或检查窗口权限）",
+                    "code": move_code,
+                    "reason": (
+                        f"检测到洗图过程中鼠标持续移动，使用{currency_name}时未能移动到当前目标格，已安全停止（如需继续请勿移动鼠标）"
+                        if user_moved_target
+                        else f"使用{currency_name}时未能移动到当前目标格（请勿在洗图时移动鼠标，或检查窗口权限）"
+                    ),
                     "currency": currency_type,
                 }
             return False
@@ -1919,8 +1965,12 @@ def read_current_rolling_target(x, y, attempts=4, allow_unchanged_text=False, em
         return {"empty": True}
     if not empty_on_copy_failure and not copied_any and is_running and not fatal_error_reason and not last_error_code:
         if last_copy_failure_reason == "move-failed":
-            last_error_code = "ITEM_MOVE_FAILED"
-            last_error = "重新读取当前目标时未能移动到当前目标格（请勿在洗图时移动鼠标，或检查窗口权限）"
+            if _is_sustained_user_mouse_move(x, y):
+                last_error_code = "USER_MOUSE_MOVED"
+                last_error = "检测到洗图过程中鼠标持续移动，已安全停止（如需继续请勿移动鼠标）"
+            else:
+                last_error_code = "ITEM_MOVE_FAILED"
+                last_error = "重新读取当前目标时未能移动到当前目标格（请勿在洗图时移动鼠标，或检查窗口权限）"
         elif saw_clipboard_locked or last_copy_failure_reason == "clipboard-locked":
             last_error_code = "CLIPBOARD_LOCKED"
             last_error = "复制当前目标失败（系统剪贴板持续被其他软件占用，请暂时关闭剪贴板同步/历史工具后重试）"
@@ -2898,6 +2948,7 @@ def process_single_map(initial_result, slot_x, slot_y):
 
 def read_and_parse(x, y, allow_unchanged_text=False, verify_freshness=None, force_hover=False):
     # 辅助函数：移动鼠标，复制，等待解析
+    globals()["_last_move_drift_after_set_ok"] = False
     if force_hover:
         try:
             moved = move_mouse(x, y, force_hover=True)

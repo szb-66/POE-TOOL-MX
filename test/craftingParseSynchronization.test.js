@@ -4858,3 +4858,169 @@ print(json.dumps(cases, ensure_ascii=False))
   assert.equal(result.apply_no_prev_pos.probeCalled, 0)
   assert.deepEqual(result.apply_no_prev_pos.clicks, ['right', 'left'])
 })
+
+test('洗图与做装移鼠失败精准区分用户持续移鼠（USER_MOUSE_MOVED 豁免遥测）与系统/权限拦截（ITEM_MOVE_FAILED），且正常快路径零额外开销', async () => {
+  const fs = await import('node:fs')
+  const os = await import('node:os')
+  const path = await import('node:path')
+  const { ErrorDiagnosticsReporter } = await import('../electron/modules/telemetry/errorDiagnosticsReporter.js')
+  const { extractRuntimeErrorPayload } = await import('../src/utils/runtimeErrorReporter.js')
+
+  const result = runPython(`
+import json
+import map_rolling_template as map_mod
+import crafting_template as craft_mod
+
+# ---------- 1. map_rolling_template ----------
+m_orig = {k: getattr(map_mod, k) for k in (
+    "use_windows_api", "is_running", "fatal_error_reason", "last_currency_error",
+    "require_game_foreground", "get_cursor_pos_windows_api", "set_cursor_pos_windows_api",
+    "nudge_mouse_hover", "emit_crafting_operation", "clear_stuck_currency_cursor",
+    "detect_depleted_currency", "read_clipboard_to_file", "click_mouse", "right_click_currency",
+    "apply_currency", "move_mouse", "_adaptive_hover_controller", "mouse_move_delay",
+)}
+m_orig_sleep = map_mod.time.sleep
+try:
+    def reset_map():
+        map_mod.use_windows_api = True
+        map_mod.is_running = True
+        map_mod.fatal_error_reason = ""
+        map_mod.last_currency_error = None
+        map_mod._last_move_drift_after_set_ok = False
+        map_mod._adaptive_hover_controller = None
+        map_mod.mouse_move_delay = 0.04
+        map_mod.require_game_foreground = lambda: True
+        map_mod.nudge_mouse_hover = lambda *_a, **_kw: True
+        map_mod.emit_crafting_operation = lambda *_a, **_kw: None
+        map_mod.move_mouse = m_orig["move_mouse"]
+        map_mod.read_clipboard_to_file = lambda *_a, **_kw: (_ for _ in ()).throw(AssertionError("should not copy on move fail"))
+
+    # 1a. 快路径成功：SetCursorPos 后鼠标在目标内，零探测二次 SetCursorPos
+    reset_map()
+    set_calls_fast = []
+    cur_fast = [100, 100]
+    map_mod.time.sleep = lambda _s: None
+    map_mod.get_cursor_pos_windows_api = lambda: tuple(cur_fast)
+    def set_fast(x, y):
+        set_calls_fast.append((x, y))
+        cur_fast[0], cur_fast[1] = x, y
+        return True
+    map_mod.set_cursor_pos_windows_api = set_fast
+    fast_ok = map_mod.move_mouse(500, 600)
+
+    # 1b. 用户持续移鼠：SetCursorPos 立即落位 (500, 600)，但 sleep(hover_wait) 期间被用户拖走 -> USER_MOUSE_MOVED（跳过清光标与耗尽探针）
+    reset_map()
+    cur_user = [100, 100]
+    clear_calls_u = []
+    depleted_calls_u = []
+    map_mod.clear_stuck_currency_cursor = lambda *a, **kw: (clear_calls_u.append(1), True)[1]
+    map_mod.detect_depleted_currency = lambda *a, **kw: (depleted_calls_u.append(1), None)[1]
+    def sleep_user_drag(_s):
+        cur_user[0], cur_user[1] = 900, 900
+    map_mod.time.sleep = sleep_user_drag
+    map_mod.get_cursor_pos_windows_api = lambda: tuple(cur_user)
+    def set_user(x, y):
+        cur_user[0], cur_user[1] = x, y
+        return True
+    map_mod.set_cursor_pos_windows_api = set_user
+    user_reread_res = map_mod.read_current_rolling_target(500, 600, attempts=4, currencies_to_verify=("chaos",))
+
+    # 1c. 系统/UIPI 拦截：SetCursorPos 立即被拒/无法落位 -> 仍报 ITEM_MOVE_FAILED
+    reset_map()
+    cur_blk = [100, 100]
+    map_mod.time.sleep = lambda _s: None
+    map_mod.get_cursor_pos_windows_api = lambda: tuple(cur_blk)
+    map_mod.set_cursor_pos_windows_api = lambda _x, _y: False
+    map_mod.mouse_controller = type("M", (), {"position": property(lambda self: (100, 100), lambda self, v: None)})()
+    blocked_reread_res = map_mod.read_current_rolling_target(500, 600, attempts=2, currencies_to_verify=("chaos",))
+finally:
+    for k, v in m_orig.items():
+        setattr(map_mod, k, v)
+    map_mod.time.sleep = m_orig_sleep
+
+# ---------- 2. crafting_template ----------
+c_orig = {k: getattr(craft_mod, k) for k in (
+    "use_windows_api", "is_running", "fatal_error_reason", "item_position",
+    "require_game_foreground", "get_cursor_pos_windows_api", "set_cursor_pos_windows_api",
+    "nudge_mouse_hover", "emit_crafting_operation", "read_clipboard_to_file",
+    "move_mouse", "_adaptive_hover_controller", "mouse_move_delay",
+)}
+c_orig_sleep = craft_mod.time.sleep
+try:
+    craft_mod.use_windows_api = True
+    craft_mod.is_running = True
+    craft_mod.fatal_error_reason = ""
+    craft_mod.item_position = {"x": 500, "y": 600}
+    craft_mod._adaptive_hover_controller = None
+    craft_mod.mouse_move_delay = 0.04
+    craft_mod.require_game_foreground = lambda: True
+    craft_mod.nudge_mouse_hover = lambda *_a, **_kw: True
+    craft_mod.emit_crafting_operation = lambda *_a, **_kw: None
+    craft_mod.move_mouse = c_orig["move_mouse"]
+    cur_c = [120, 220]
+    def sleep_c_drag(_s):
+        cur_c[0], cur_c[1] = 880, 880
+    craft_mod.time.sleep = sleep_c_drag
+    craft_mod.get_cursor_pos_windows_api = lambda: tuple(cur_c)
+    def set_c(x, y):
+        cur_c[0], cur_c[1] = x, y
+        return True
+    craft_mod.set_cursor_pos_windows_api = set_c
+    craft_mod.read_clipboard_to_file = lambda *_a, **_kw: (_ for _ in ()).throw(AssertionError("should not copy"))
+    craft_user_res = craft_mod.read_current_item(attempts=2)
+finally:
+    for k, v in c_orig.items():
+        setattr(craft_mod, k, v)
+    craft_mod.time.sleep = c_orig_sleep
+
+print(json.dumps({
+    "fastOk": fast_ok,
+    "fastSetCalls": len(set_calls_fast),
+    "userReread": user_reread_res,
+    "clearCallsU": len(clear_calls_u),
+    "depletedCallsU": len(depleted_calls_u),
+    "blockedReread": blocked_reread_res,
+    "craftUser": craft_user_res,
+}, ensure_ascii=False))
+`)
+
+  assert.equal(result.fastOk, true)
+  assert.equal(result.fastSetCalls, 1, '正常快路径仅调用 1 次 SetCursorPos，零额外探测开销')
+  assert.equal(result.userReread.errorCode, 'USER_MOUSE_MOVED')
+  assert.match(result.userReread.error, /鼠标持续移动/)
+  assert.equal(result.clearCallsU, 0)
+  assert.equal(result.depletedCallsU, 0)
+  assert.equal(result.blockedReread.errorCode, 'ITEM_MOVE_FAILED')
+  assert.equal(result.craftUser.errorCode, 'USER_MOUSE_MOVED')
+
+  // 验证遥测过滤：USER_MOUSE_MOVED 豁免不上报，ITEM_MOVE_FAILED 仍保留上报
+  assert.equal(extractRuntimeErrorPayload({ moduleKey: 'map_roll', errorCode: 'USER_MOUSE_MOVED', message: '用户移鼠' }), null)
+  assert.ok(extractRuntimeErrorPayload({ moduleKey: 'map_roll', errorCode: 'ITEM_MOVE_FAILED', message: '系统拦截' }))
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'user-mouse-moved-diag-'))
+  try {
+    const reporter = new ErrorDiagnosticsReporter({
+      storageDir: tmpDir,
+      runtimeMode: 'packaged',
+      clientVersion: '2.13.5',
+      getServerMode: () => 'cn'
+    })
+    const ignoredRes = await reporter.recordRuntimeError({
+      moduleKey: 'map_roll',
+      errorCode: 'USER_MOUSE_MOVED',
+      message: '检测到洗图过程中鼠标持续移动，已安全停止（如需继续请勿移动鼠标）',
+      stage: 'crafting-runtime-stopped'
+    })
+    assert.equal(ignoredRes.queued, false)
+    const keptRes = await reporter.recordRuntimeError({
+      moduleKey: 'map_roll',
+      errorCode: 'ITEM_MOVE_FAILED',
+      message: '重新读取当前目标时未能移动到当前目标格（请勿在洗图时移动鼠标，或检查窗口权限）',
+      stage: 'crafting-runtime-stopped'
+    })
+    assert.equal(keptRes.queued, true)
+    reporter.stop()
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true })
+  }
+})

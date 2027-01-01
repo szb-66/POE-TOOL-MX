@@ -3192,8 +3192,29 @@ def apply_currency(currency_type):
         release_shift_if_held() # 发生错误时释放
         return False
 
+def _is_sustained_user_mouse_move(x, y):
+    """仅在全部移鼠重试耗尽且曾发生「SetCursorPos 返回成功但悬停后坐标偏离」时做 1 次瞬时落位复核。"""
+    if not globals().get("_last_move_drift_after_set_ok"):
+        return False
+    if not globals().get("use_windows_api") or not globals().get("is_running"):
+        return False
+    set_fn = globals().get("set_cursor_pos_windows_api")
+    get_fn = globals().get("get_cursor_pos_windows_api")
+    if not (callable(set_fn) and callable(get_fn)):
+        return False
+    try:
+        tx, ty = int(x), int(y)
+        if not set_fn(tx, ty):
+            return False
+        pos = get_fn()
+        return bool(pos and abs(pos[0] - tx) <= 5 and abs(pos[1] - ty) <= 5)
+    except Exception:
+        return False
+
+
 def move_mouse(x, y, force_hover=False):
     # 移动鼠标（支持 force_hover 格内 2px 微移唤醒悬停；非 force_hover 且已在目标 2px 内零等待短路）
+    globals()["_last_move_drift_after_set_ok"] = False
     try:
         if not require_game_foreground():
             return False
@@ -3206,11 +3227,13 @@ def move_mouse(x, y, force_hover=False):
         def _perform_move(apply_force_hover):
             adaptive_ctrl = globals().get("_adaptive_hover_controller")
             hover_wait = adaptive_ctrl.move_delay_seconds() if adaptive_ctrl is not None else mouse_move_delay
+            set_succeeded = False
             # 执行移动（优先使用Windows API）
             if use_windows_api:
                 current_pos = get_cursor_pos_windows_api()
                 in_target_vicinity = bool(current_pos and abs(current_pos[0] - x) <= 2 and abs(current_pos[1] - y) <= 2)
                 if not apply_force_hover and in_target_vicinity:
+                    globals()["_last_move_drift_after_set_ok"] = False
                     return True
                 if apply_force_hover and in_target_vicinity:
                     # 光标已在目标格原位时，零位移 SetCursorPos/nudge 可能被 PoE 忽略；
@@ -3227,6 +3250,7 @@ def move_mouse(x, y, force_hover=False):
                         jiggle_wait = max(0.022, min(float(hover_wait or 0.0), 0.045))
                         time.sleep(jiggle_wait)
                 success = set_cursor_pos_windows_api(x, y)
+                set_succeeded = bool(success)
                 if success:
                     nudge_fn = globals().get("nudge_mouse_hover")
                     if callable(nudge_fn):
@@ -3249,6 +3273,8 @@ def move_mouse(x, y, force_hover=False):
                     dx = abs(actual_pos[0] - x)
                     dy = abs(actual_pos[1] - y)
                     if dx > 5 or dy > 5:
+                        if set_succeeded:
+                            globals()["_last_move_drift_after_set_ok"] = True
                         return False
             else:
                 actual_pos_raw = mouse_controller.position
@@ -3258,6 +3284,7 @@ def move_mouse(x, y, force_hover=False):
                 if dx > 10 or dy > 10:
                     return False
 
+            globals()["_last_move_drift_after_set_ok"] = False
             return True
 
         if _perform_move(force_hover):
@@ -3792,6 +3819,7 @@ def read_current_item(attempts=4, allow_unchanged_text=False, verify_freshness=N
                 if current_pos is not None and (
                     abs(current_pos[0] - target_x) > 2 or abs(current_pos[1] - target_y) > 2
                 ):
+                    globals()["_last_move_drift_after_set_ok"] = False
                     moved = _move_mouse_compat(target_x, target_y, force_hover=False)
                     if not is_running:
                         return {"error": "循环已停止"}
@@ -3839,6 +3867,7 @@ def read_current_item(attempts=4, allow_unchanged_text=False, verify_freshness=N
                     if not is_running:
                         return {"error": "循环已停止"}
             if has_valid_target:
+                globals()["_last_move_drift_after_set_ok"] = False
                 moved = _move_mouse_compat(target_x, target_y, force_hover=True)
                 if not is_running:
                     return {"error": "循环已停止"}
@@ -3942,8 +3971,12 @@ def read_current_item(attempts=4, allow_unchanged_text=False, verify_freshness=N
 
     if not copied_any and not fatal_error_reason and not last_error_code:
         if last_copy_failure_reason == "move-failed":
-            last_error = "无法移动到目标物品位置，请检查游戏窗口与鼠标状态"
-            last_error_code = "ITEM_MOVE_FAILED"
+            if has_valid_target and _is_sustained_user_mouse_move(target_x, target_y):
+                last_error = "检测到制作过程中鼠标持续移动，已安全停止（如需继续请勿移动鼠标）"
+                last_error_code = "USER_MOUSE_MOVED"
+            else:
+                last_error = "无法移动到目标物品位置，请检查游戏窗口与鼠标状态"
+                last_error_code = "ITEM_MOVE_FAILED"
         elif saw_clipboard_locked or last_copy_failure_reason == "clipboard-locked":
             last_error = "读取物品信息失败（系统剪贴板持续被其他软件占用，请暂时关闭剪贴板同步/历史工具后重试）"
         elif last_copy_failure_reason == "clipboard-empty":

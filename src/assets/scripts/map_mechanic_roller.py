@@ -4111,6 +4111,7 @@ class MapMechanicRollerSession:
         locked_currency_centers: dict[tuple[str, str, int], dict[str, Any]] = {}
         locked_rarity_centers: dict[tuple[str, str], dict[str, Any]] = {}
         locked_card_identity: dict[str, Any] | None = None
+        locked_title_lines: list[str] = []
         steady_prior: dict[str, Any] | None = None
         last_clicked_text_key = ""
         last_clicked_obs: dict[str, Any] | None = None
@@ -4179,7 +4180,7 @@ class MapMechanicRollerSession:
         def _reset_geometry_locks() -> None:
             nonlocal locked_icon_size, locked_win_h, locked_card_cx, locked_card_bottom
             nonlocal locked_tray_y, locked_tray_dy, tracked_card_region, last_known_card_region
-            nonlocal locked_card_identity, steady_prior
+            nonlocal locked_card_identity, locked_title_lines, steady_prior
             locked_icon_size = None
             locked_win_h = 0
             locked_card_cx = None
@@ -4192,6 +4193,7 @@ class MapMechanicRollerSession:
             tracked_card_region = None
             last_known_card_region = None
             locked_card_identity = None
+            locked_title_lines = []
             steady_prior = None
             self._prefetched_roi_frame = None
 
@@ -4825,6 +4827,11 @@ class MapMechanicRollerSession:
                         continue
 
                     not_found_streak = 0
+                    obs_titles = [str(t).strip() for t in (obs.get("titleLines") or []) if str(t or "").strip()]
+                    if obs_titles:
+                        locked_title_lines = obs_titles
+                    elif locked_title_lines:
+                        obs["titleLines"] = list(locked_title_lines)
                     cr = obs["cardRegion"]
                     tracked_card_region = cr
                     last_known_card_region = dict(cr)

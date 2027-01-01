@@ -8730,6 +8730,10 @@ def analyze_mechanic_frame(
     ocr_ms = (time.perf_counter() - t_ocr) * 1000.0
 
     title_lines = [line["text"] for line in title_ocr]
+    if not title_lines and isinstance(prelocated_card, dict):
+        verified_titles = prelocated_card.get("titleLinesVerified")
+        if isinstance(verified_titles, (list, tuple)):
+            title_lines = [str(t).strip() for t in verified_titles if str(t or "").strip()]
     if skipped_body_ocr:
         guard_lines: list[str] = []
         status_lines: list[str] = ["未鉴定"] if fast_unidentified else []
