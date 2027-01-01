@@ -838,3 +838,31 @@ print(json.dumps({"ok": True, "stopObs": res["observation"]}, ensure_ascii=False
     '玩法洗词异常停机 [stopCode=card_lost, mechanic=strongbox]'
   )
 })
+
+test('玩法洗词无标题 OCR 国服/繁中归因补齐：荒林鬼灵、盗贼流放者与繁中冰冻/点燃全量覆盖零盲区', () => {
+  const catalog = JSON.parse(fs.readFileSync(path.join(ROOT, 'shared', 'mapMechanicAffixCatalog.json'), 'utf8'))
+  const cnTwSamples = [
+    ['harvest', { observation: { titleLines: [], guardLines: [], affixLines: ['遭遇战完成时释放的荒林鬼灵提高 (25—50)%'] } }],
+    ['harvest', { observation: { titleLines: [], guardLines: [], affixLines: ['遭遇戰完成時釋放的荒林鬼靈提高 (25—50)%'] } }],
+    ['strongbox', { observation: { titleLines: [], guardLines: [], affixLines: ['被 1 个盗贼流放者守护'] } }],
+    ['strongbox', { observation: { titleLines: [], guardLines: [], affixLines: ['被 1 個盜賊流放者守護'] } }],
+    ['strongbox', { observation: { titleLines: [], guardLines: [], affixLines: ['開啟後將你冰凍'] } }],
+    ['strongbox', { observation: { titleLines: [], guardLines: [], affixLines: ['開啟後將你點燃'] } }]
+  ]
+  for (const [expected, sample] of cnTwSamples) {
+    assert.equal(inferMechanicKindFromStatus(sample), expected)
+  }
+
+  // 全量校验 shared/mapMechanicAffixCatalog.json 全部 63 条词缀的国服/繁中示例行无任何 unknown 盲区
+  const misses = []
+  for (const entry of catalog.entries || []) {
+    const expected = entry.category === 'harvest_roots' ? 'harvest' : entry.category
+    for (const field of ['exampleCn', 'exampleTw']) {
+      const text = entry[field]
+      if (!text) continue
+      const actual = inferMechanicKindFromStatus({ observation: { titleLines: [], guardLines: [], affixLines: [text] } })
+      if (actual !== expected) misses.push({ id: entry.id, field, expected, actual, text })
+    }
+  }
+  assert.deepEqual(misses, [], `国服/繁中玩法词缀无标题归因存在盲区: ${JSON.stringify(misses)}`)
+})

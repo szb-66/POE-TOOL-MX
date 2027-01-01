@@ -4074,7 +4074,7 @@ print(json.dumps({
   assert.equal(result.identifySeq.code, 'MAP_IDENTIFY_READ_FAILED')
   assert.match(result.identifySeq.reason, /^鉴定后读取失败：复制当前目标失败（多次重试后游戏仍未响应 Ctrl\+C/)
   assert.ok(result.releaseCalls5 >= 3, `重试与清光标通货前应释放可能卡住的修饰键，实际 ${result.releaseCalls5}`)
-  assert.deepEqual(result.rightClicks5, ['right'])
+  assert.deepEqual(result.rightClicks5, ['right', 'right'], '第 3 轮跨帧右键与探活全无响应后的加长跨帧右键兜底均应发送右键')
   assert.ok(result.sleeps5.some((s) => s >= 0.022 && s <= 0.045), `force_hover 微移等待应跨过 60Hz 单帧边界 (>=22ms)，实际 ${JSON.stringify(result.sleeps5)}`)
   assert.ok(result.sleeps5.some((s) => s >= 0.045 && s < 0.08), `clear_stuck_currency_cursor 右键后应等待 >=45ms，实际 ${JSON.stringify(result.sleeps5)}`)
 
@@ -5023,4 +5023,318 @@ print(json.dumps({
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true })
   }
+})
+
+test('洗图崇高补满防回归：点击通货前拦截残留 Ctrl 修饰键、二次加长跨帧右键解粘滞并兼容探活耗尽归因（快路径零额外等待）', () => {
+  const result = runPython(`
+import json
+import map_rolling_template as mod
+
+orig = {k: getattr(mod, k) for k in (
+    "is_running", "fatal_error_reason", "use_windows_api", "is_shift_held",
+    "mouse_move_delay", "MODIFIER_SETTLE_SECONDS", "KEY_HOLD_SECONDS",
+    "BUTTON_HOLD_SECONDS", "RELEASE_SETTLE_SECONDS", "CLIPBOARD_RESPONSE_MIN_SECONDS",
+    "STALE_COPY_BACKOFF_SECONDS", "currency_positions", "required_currency_types",
+    "verified_currency_types", "currency_remaining_counts", "currency_expected_names",
+    "map_config", "_adaptive_hover_controller", "_post_currency_settle_seconds",
+    "require_game_foreground", "emit_crafting_operation", "release_all_keys",
+    "get_win32_api", "get_cursor_pos_windows_api", "set_cursor_pos_windows_api",
+    "nudge_mouse_hover", "mouse_controller", "Button", "move_mouse", "click_mouse",
+    "clear_stuck_currency_cursor", "read_clipboard_to_file", "wait_for_parse_result",
+    "detect_depleted_currency", "verify_currency_available", "send_copy_command",
+    "GetClipboardSequenceNumber", "pyperclip",
+)}
+orig_sleep = mod.time.sleep
+
+def make_btn():
+    return type("Btn", (), {"left": "left", "right": "right"})
+
+def reset_base():
+    mod.is_running = True
+    mod.fatal_error_reason = None
+    mod.use_windows_api = True
+    mod.is_shift_held = False
+    mod._adaptive_hover_controller = None
+    mod._post_currency_settle_seconds = None
+    mod.mouse_move_delay = 0.02
+    mod.RELEASE_SETTLE_SECONDS = 0.01
+    mod.BUTTON_HOLD_SECONDS = 0.015
+    mod.STALE_COPY_BACKOFF_SECONDS = 0.0
+    mod.currency_positions = {"chaos": {"x": 130, "y": 230}, "exalted": {"x": 160, "y": 230}}
+    mod.required_currency_types = ["chaos", "exalted"]
+    mod.verified_currency_types = {"chaos", "exalted"}
+    mod.currency_remaining_counts = {"chaos": 50, "exalted": 10}
+    mod.currency_expected_names = {"chaos": ["混沌石"], "exalted": ["崇高石"]}
+    mod.map_config = {"targetKind": "atlas", "method": "chaos", "exalted": {"enabled": True}}
+    mod.require_game_foreground = lambda: True
+    mod.emit_crafting_operation = lambda *_a, **_kw: None
+
+try:
+    # 1. _ensure_modifiers_released_before_currency: 无卡键零等待；检测到 Ctrl 卡键自动释放并跨帧等待 >=22ms
+    reset_base()
+    fast_sleeps = []
+    fast_releases = []
+    mod.time.sleep = lambda s: fast_sleeps.append(round(float(s), 4))
+    mod.release_all_keys = lambda: fast_releases.append(1)
+    mod.get_win32_api = lambda: type("Api", (), {"user32": type("U", (), {"GetAsyncKeyState": staticmethod(lambda _vk: 0)})()})()
+    fast_cleared = mod._ensure_modifiers_released_before_currency()
+
+    stuck_sleeps = []
+    stuck_releases = []
+    mod.time.sleep = lambda s: stuck_sleeps.append(round(float(s), 4))
+    mod.release_all_keys = lambda: stuck_releases.append(1)
+    mod.get_win32_api = lambda: type("Api", (), {"user32": type("U", (), {"GetAsyncKeyState": staticmethod(lambda vk: -32768 if vk == 0x11 else 0)})()})()
+    stuck_cleared = mod._ensure_modifiers_released_before_currency()
+
+    # 2. 第 3 轮 36ms 右键被卡顿吞掉导致崇高仍粘滞 -> 探活全无响应 -> 补发最后 1 次 >=50ms 加长跨帧右键后成功解粘滞并恢复 6 词地图
+    reset_base()
+    mod.get_win32_api = lambda: type("Api", (), {"user32": type("U", (), {"GetAsyncKeyState": staticmethod(lambda _vk: 0)})()})()
+    cursor_2 = [500, 600]
+    right_holds_2 = []
+    post_click_sleeps_2 = []
+    stuck_2 = {"active": True, "rightCount": 0}
+    mod.Button = make_btn()
+    mod.release_all_keys = lambda: None
+    mod.get_cursor_pos_windows_api = lambda: tuple(cursor_2)
+    mod.set_cursor_pos_windows_api = lambda x, y: (cursor_2.__setitem__(0, int(x)), cursor_2.__setitem__(1, int(y)), True)[2]
+    mod.nudge_mouse_hover = lambda *_a, **_kw: True
+    class LagMouse:
+        def __init__(self):
+            self._pressed = False
+        def press(self, btn):
+            self._pressed = True
+            if btn == "right" and tuple(cursor_2) == (500, 600):
+                stuck_2["rightCount"] += 1
+        def release(self, btn):
+            self._pressed = False
+    lm = LagMouse()
+    mod.mouse_controller = lm
+    def rec_sleep_2(s):
+        val = round(float(s), 4)
+        if lm._pressed:
+            right_holds_2.append(val)
+            if val >= 0.05:
+                stuck_2["active"] = False
+        else:
+            post_click_sleeps_2.append(val)
+    mod.time.sleep = rec_sleep_2
+    mod.move_mouse = orig["move_mouse"]
+    mod.click_mouse = orig["click_mouse"]
+    mod.clear_stuck_currency_cursor = orig["clear_stuck_currency_cursor"]
+    probe_retry_flags = []
+    def fake_verify_2(currency, update_counts=True, retry_profile=False):
+        probe_retry_flags.append(bool(retry_profile))
+        if stuck_2["active"]:
+            return {"available": False, "depleted": True, "remaining": 0, "clipboardAlive": False, "emptyCopy": True}
+        return {"available": True, "depleted": False, "remaining": 9, "clipboardAlive": True}
+    mod.verify_currency_available = fake_verify_2
+    mod.detect_depleted_currency = orig["detect_depleted_currency"]
+    def fake_read_2(*_a, **_kw):
+        if not stuck_2["active"] and tuple(cursor_2) == (500, 600):
+            return 901
+        mod._last_clipboard_failure_info = {"reason": "sequence-unchanged"}
+        return False
+    mod.read_clipboard_to_file = fake_read_2
+    mod.wait_for_parse_result = lambda _id=None: {
+        "category": "异界地图", "rarity": "稀有", "name": "崇高加长右键恢复图", "itemTier": 16,
+        "detailedMods": [{"type": "prefix"}] * 3 + [{"type": "suffix"}] * 3,
+    }
+    recovered_after_long_right = mod.read_current_rolling_target(500, 600, attempts=4, currencies_to_verify=("exalted",))
+
+    # 3. 加长右键解开粘滞后目标格仍不可读，但二次探活证实崇高已耗尽且混沌格剪贴板存活 -> 精准报 CURRENCY_DEPLETED（不误报 MAP_EXALTED_READ_FAILED）
+    reset_base()
+    mod.get_win32_api = lambda: type("Api", (), {"user32": type("U", (), {"GetAsyncKeyState": staticmethod(lambda _vk: 0)})()})()
+    mod.time.sleep = lambda _s: None
+    mod.release_all_keys = lambda: None
+    mod.move_mouse = lambda *_a, **_kw: True
+    stuck_3 = {"active": True}
+    def fake_clear_3(_x, _y, excursion_currencies=None, hold_seconds=0.036, post_click_min_settle=0.045):
+        if hold_seconds >= 0.05:
+            stuck_3["active"] = False
+        return True
+    mod.clear_stuck_currency_cursor = fake_clear_3
+    def fake_read_3(*_a, **_kw):
+        mod._last_clipboard_failure_info = {"reason": "sequence-unchanged"}
+        return False
+    mod.read_clipboard_to_file = fake_read_3
+    def fake_verify_3(currency, update_counts=True, retry_profile=False):
+        if stuck_3["active"]:
+            return {"available": False, "depleted": True, "remaining": 0, "clipboardAlive": False, "emptyCopy": True}
+        if currency == "exalted":
+            return {"available": False, "depleted": True, "remaining": 0, "clipboardAlive": False, "emptyCopy": True}
+        return {"available": True, "depleted": False, "remaining": 50, "clipboardAlive": True}
+    mod.verify_currency_available = fake_verify_3
+    mod.detect_depleted_currency = orig["detect_depleted_currency"]
+    depleted_after_second_clear = mod.read_current_rolling_target(500, 600, attempts=4, currencies_to_verify=("exalted",))
+finally:
+    for k, v in orig.items():
+        setattr(mod, k, v)
+    mod.time.sleep = orig_sleep
+
+print(json.dumps({
+    "fastCleared": fast_cleared,
+    "fastSleeps": fast_sleeps,
+    "fastReleases": len(fast_releases),
+    "stuckCleared": stuck_cleared,
+    "stuckSleeps": stuck_sleeps,
+    "stuckReleases": len(stuck_releases),
+    "recovered": recovered_after_long_right,
+    "rightHolds2": right_holds_2,
+    "postClickSleeps2": post_click_sleeps_2,
+    "probeRetryFlags": probe_retry_flags,
+    "depletedAfterClear": depleted_after_second_clear,
+}, ensure_ascii=False))
+`)
+
+  assert.equal(result.fastCleared, false)
+  assert.deepEqual(result.fastSleeps, [], '无残留修饰键时快路径必须零等待')
+  assert.equal(result.fastReleases, 0)
+  assert.equal(result.stuckCleared, true)
+  assert.equal(result.stuckReleases, 1)
+  assert.ok(result.stuckSleeps.length === 1 && result.stuckSleeps[0] >= 0.022, `检测到残留 Ctrl 时应释放并跨帧等待 >=22ms，实际 ${JSON.stringify(result.stuckSleeps)}`)
+
+  assert.equal(result.recovered.name, '崇高加长右键恢复图')
+  assert.ok(result.rightHolds2.some((h) => h >= 0.036 && h < 0.05), `第 3 轮应先发 36ms 跨帧右键，实际 ${JSON.stringify(result.rightHolds2)}`)
+  assert.ok(result.rightHolds2.some((h) => h >= 0.05), `探活全无响应后应补发 >=50ms 加长跨帧右键，实际 ${JSON.stringify(result.rightHolds2)}`)
+  assert.ok(result.postClickSleeps2.some((s) => s >= 0.08), `加长右键后应留足 >=80ms 结算等待，实际 ${JSON.stringify(result.postClickSleeps2)}`)
+  assert.ok(result.probeRetryFlags.length >= 1 && result.probeRetryFlags.every(Boolean), 'require_clipboard_liveness 探活必须开启 retry_profile 防止低帧丢键')
+
+  assert.equal(result.depletedAfterClear.errorCode, 'CURRENCY_DEPLETED')
+  assert.match(result.depletedAfterClear.error, /崇高石已用完/)
+})
+
+test('专精制作（花园工艺/精华）防 SPECIALIZED_ITEM_UNCHANGED 误停：慢 RTT 退避复读零重复点击、单帧吞点击跨帧重试恢复、真实未变 2 次上限停机', () => {
+  const result = runPython(`
+import json
+import crafting_template as mod
+
+orig = {k: getattr(mod, k, None) for k in (
+    "is_running", "fatal_error_reason", "crafting_kind", "crafting_options",
+    "action_position", "item_position", "use_windows_api", "is_shift_held",
+    "STALE_COPY_BACKOFF_SECONDS", "SPECIALIZED_MAX_CONSECUTIVE_UNCHANGED_READS",
+    "_post_currency_settle_seconds", "_recovery_click_min_hold_seconds",
+    "move_mouse", "click_mouse", "wait_after_currency_apply", "read_current_item",
+    "fail_item_runtime", "release_all_keys", "get_win32_api",
+    "preflight_specialized_action", "ensure_specialized_essence_available",
+    "record_specialized_essence_usage", "detect_depleted_specialized_essence",
+    "record_stale_copy_recheck_update",
+)}
+orig_sleep = mod.time.sleep
+
+def setup_harvest():
+    mod.is_running = True
+    mod.fatal_error_reason = None
+    mod.crafting_kind = "harvest"
+    mod.crafting_options = {"checkInitialItem": False}
+    mod.action_position = {"x": 300, "y": 400}
+    mod.item_position = {"x": 100, "y": 200}
+    mod.use_windows_api = True
+    mod.is_shift_held = False
+    mod.STALE_COPY_BACKOFF_SECONDS = 0.2
+    mod.SPECIALIZED_MAX_CONSECUTIVE_UNCHANGED_READS = 2
+    mod._post_currency_settle_seconds = 0.08
+    mod._recovery_click_min_hold_seconds = None
+    mod.get_win32_api = lambda: type("Api", (), {"user32": type("U", (), {"GetAsyncKeyState": staticmethod(lambda _vk: 0)})()})()
+    mod.preflight_specialized_action = lambda: True
+    mod.wait_after_currency_apply = lambda: None
+
+try:
+    # 1. 正常快路径：首读即命中，零退避、零 force_hover、零额外点击
+    setup_harvest()
+    sleeps_1 = []
+    moves_1 = []
+    clicks_1 = []
+    mod.time.sleep = lambda s: sleeps_1.append(round(float(s), 4))
+    mod.move_mouse = lambda x, y, force_hover=False: (moves_1.append((x, y, force_hover)), True)[1]
+    mod.click_mouse = lambda btn: (clicks_1.append((btn, mod._recovery_click_min_hold_seconds)), True)[1]
+    mod.read_current_item = lambda **_kw: {"rarity": "稀有", "affixMatch": True, "matchedGroupName": "快路径"}
+    ok_fast = mod.craft_specialized({"rarity": "稀有", "affixMatch": False})
+
+    # 2. 服务端 RTT 偏慢：首次 unchanged，退避 0.2s 复读即读出命中结果 -> 绝不重复点工艺按钮，且会话等待单调抬升
+    setup_harvest()
+    sleeps_2 = []
+    clicks_2 = []
+    mod.time.sleep = lambda s: sleeps_2.append(round(float(s), 4))
+    mod.move_mouse = lambda x, y, force_hover=False: True
+    mod.click_mouse = lambda btn: (clicks_2.append(btn), True)[1]
+    reads_2 = [{"unchanged": True}, {"rarity": "稀有", "affixMatch": True, "matchedGroupName": "慢RTT恢复"}]
+    mod.read_current_item = lambda **_kw: reads_2.pop(0)
+    mod.record_stale_copy_recheck_update = orig["record_stale_copy_recheck_update"]
+    ok_rtt = mod.craft_specialized({"rarity": "稀有", "affixMatch": False})
+    settle_after_rtt = mod._post_currency_settle_seconds
+
+    # 3. 单帧掉帧吞点击：首次+退避复读均 unchanged -> 第 2 轮以 force_hover=True + >=36ms 脉宽重试点击并命中
+    setup_harvest()
+    moves_3 = []
+    clicks_3 = []
+    mod.time.sleep = lambda _s: None
+    mod.release_all_keys = lambda: None
+    mod.move_mouse = lambda x, y, force_hover=False: (moves_3.append((x, y, force_hover)), True)[1]
+    mod.click_mouse = lambda btn: (clicks_3.append((btn, mod._recovery_click_min_hold_seconds)), True)[1]
+    reads_3 = [
+        {"unchanged": True},
+        {"unchanged": True},
+        {"rarity": "稀有", "affixMatch": True, "matchedGroupName": "重试点击恢复"},
+    ]
+    mod.read_current_item = lambda **_kw: reads_3.pop(0)
+    ok_retry_click = mod.craft_specialized({"rarity": "稀有", "affixMatch": False})
+
+    # 4. 真实命能耗尽/坐标配错：连续 2 次点击仍 unchanged -> 安全停机报 SPECIALIZED_ITEM_UNCHANGED
+    setup_harvest()
+    clicks_4 = []
+    failures_4 = []
+    mod.time.sleep = lambda _s: None
+    mod.release_all_keys = lambda: None
+    mod.move_mouse = lambda x, y, force_hover=False: True
+    mod.click_mouse = lambda btn: (clicks_4.append(btn), True)[1]
+    mod.read_current_item = lambda **_kw: {"unchanged": True}
+    def fake_fail_4(reason, code="ITEM_READ_FAILED"):
+        mod.is_running = False
+        failures_4.append({"reason": reason, "code": code})
+        return False
+    mod.fail_item_runtime = fake_fail_4
+    ok_exhausted = mod.craft_specialized({"rarity": "稀有", "affixMatch": False})
+finally:
+    for k, v in orig.items():
+        setattr(mod, k, v)
+    mod.time.sleep = orig_sleep
+
+print(json.dumps({
+    "okFast": ok_fast,
+    "sleeps1": sleeps_1,
+    "moves1": moves_1,
+    "clicks1": clicks_1,
+    "okRtt": ok_rtt,
+    "sleeps2": sleeps_2,
+    "clicks2": clicks_2,
+    "settleAfterRtt": round(float(settle_after_rtt or 0), 4),
+    "okRetryClick": ok_retry_click,
+    "moves3": moves_3,
+    "clicks3": clicks_3,
+    "okExhausted": ok_exhausted,
+    "clicks4": clicks_4,
+    "failures4": failures_4,
+}, ensure_ascii=False))
+`)
+
+  assert.equal(result.okFast, true)
+  assert.deepEqual(result.sleeps1, [], '正常快路径零额外等待')
+  assert.equal(result.clicks1.length, 1)
+  assert.equal(result.clicks1[0][1], null, '正常快路径不拉长点击脉宽')
+  assert.equal(result.moves1.every((m) => m[2] === false), true)
+
+  assert.equal(result.okRtt, true)
+  assert.deepEqual(result.clicks2, ['left'], '服务端慢回包仅退避复读即可采纳结果，绝不重复点击消耗额外命能')
+  assert.deepEqual(result.sleeps2, [0.2])
+  assert.ok(result.settleAfterRtt > 0.08, `慢 RTT 应单调抬升会话等待，实际 ${result.settleAfterRtt}`)
+
+  assert.equal(result.okRetryClick, true)
+  assert.equal(result.clicks3.length, 2)
+  assert.equal(result.clicks3[0][1], null)
+  assert.ok(result.clicks3[1][1] >= 0.036, `重试点击工艺按钮应启用 >=36ms 跨帧脉宽，实际 ${JSON.stringify(result.clicks3)}`)
+  assert.equal(result.moves3.some((m) => m[0] === 300 && m[1] === 400 && m[2] === true), true, '重试点击工艺按钮应启用 force_hover=True')
+
+  assert.equal(result.okExhausted, false)
+  assert.equal(result.clicks4.length, 2, '连续 2 次点击仍未变化即安全停止，不过度点击')
+  assert.equal(result.failures4[0].code, 'SPECIALIZED_ITEM_UNCHANGED')
 })

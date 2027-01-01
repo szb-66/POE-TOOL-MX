@@ -158,6 +158,7 @@ ACTION_RETRY_BACKOFF_SECONDS = 0.12
 CRAFT_APPLY_MOVE_MAX_ATTEMPTS = 3
 MAX_CONSECUTIVE_ACTION_FAILURES = 5
 MAX_CONSECUTIVE_UNCHANGED_READS = 3
+SPECIALIZED_MAX_CONSECUTIVE_UNCHANGED_READS = 2
 _post_currency_settle_seconds = None
 # 自动模式单帧边界保护底线（60Hz 单帧 ~16.7ms，4K/低帧场景偶发 20~33ms 帧抖动）：
 # 防止悬停/按键保持/点击释放后移鼠压穿单帧边界导致点击延迟结算、通货粘在光标或 Ctrl+C 丢键。
@@ -1879,33 +1880,70 @@ def craft_specialized(initial_result=None):
         print(f"[完成] 首次识别已满足词缀目标，未执行{label}")
         return True
     iteration = 0
+    unchanged_streak = 0
+    unchanged_limit = max(1, int(globals().get("SPECIALIZED_MAX_CONSECUTIVE_UNCHANGED_READS", 2)))
     while is_running:
         iteration += 1
         if not is_running:
             return False
         print(f"[操作] {label}第 {iteration} 次")
-        if is_essence:
-            ensure_essence = globals().get("ensure_specialized_essence_available")
-            if callable(ensure_essence) and not ensure_essence():
-                return False
-            if not move_mouse(int(action_position["x"]), int(action_position["y"])) or not click_mouse("right"):
-                return fail_item_runtime("无法取得目标精华", "SPECIALIZED_ACTION_FAILED")
-            globals()["last_applied_currency_pos"] = {
-                "x": int(action_position["x"]),
-                "y": int(action_position["y"]),
-                "currency": "essence",
-            }
-            if not move_mouse(int(item_position["x"]), int(item_position["y"])) or not click_mouse("left"):
-                return fail_item_runtime("无法将精华用于目标物品", "SPECIALIZED_ACTION_FAILED")
-            record_essence = globals().get("record_specialized_essence_usage")
-            if callable(record_essence):
-                record_essence()
-        else:
-            globals()["last_applied_currency_pos"] = None
-            if not move_mouse(int(action_position["x"]), int(action_position["y"])) or not click_mouse("left"):
-                return fail_item_runtime("无法点击花园工艺按钮", "SPECIALIZED_ACTION_FAILED")
-            if not move_mouse(int(item_position["x"]), int(item_position["y"])):
-                return fail_item_runtime("无法移动到花园工艺物品", "ITEM_POSITION_FAILED")
+        guard_fn = globals().get("_ensure_modifiers_released_before_currency")
+        if callable(guard_fn):
+            guard_fn()
+        retry_click = unchanged_streak > 0
+        if retry_click:
+            release_fn = globals().get("release_all_keys")
+            if callable(release_fn):
+                release_fn()
+        _prev_recovery_hold = globals().get("_recovery_click_min_hold_seconds")
+        if retry_click:
+            globals()["_recovery_click_min_hold_seconds"] = 0.036
+        try:
+            if is_essence:
+                ensure_essence = globals().get("ensure_specialized_essence_available")
+                if callable(ensure_essence) and not ensure_essence():
+                    return False
+                moved_action = (
+                    _move_mouse_compat(int(action_position["x"]), int(action_position["y"]), force_hover=True)
+                    if retry_click
+                    else move_mouse(int(action_position["x"]), int(action_position["y"]))
+                )
+                if not moved_action or not click_mouse("right"):
+                    return fail_item_runtime("无法取得目标精华", "SPECIALIZED_ACTION_FAILED")
+                globals()["last_applied_currency_pos"] = {
+                    "x": int(action_position["x"]),
+                    "y": int(action_position["y"]),
+                    "currency": "essence",
+                }
+                moved_item = (
+                    _move_mouse_compat(int(item_position["x"]), int(item_position["y"]), force_hover=True)
+                    if retry_click
+                    else move_mouse(int(item_position["x"]), int(item_position["y"]))
+                )
+                if not moved_item or not click_mouse("left"):
+                    return fail_item_runtime("无法将精华用于目标物品", "SPECIALIZED_ACTION_FAILED")
+                record_essence = globals().get("record_specialized_essence_usage")
+                if callable(record_essence):
+                    record_essence()
+            else:
+                globals()["last_applied_currency_pos"] = None
+                moved_action = (
+                    _move_mouse_compat(int(action_position["x"]), int(action_position["y"]), force_hover=True)
+                    if retry_click
+                    else move_mouse(int(action_position["x"]), int(action_position["y"]))
+                )
+                if not moved_action or not click_mouse("left"):
+                    return fail_item_runtime("无法点击花园工艺按钮", "SPECIALIZED_ACTION_FAILED")
+                moved_item = (
+                    _move_mouse_compat(int(item_position["x"]), int(item_position["y"]), force_hover=True)
+                    if retry_click
+                    else move_mouse(int(item_position["x"]), int(item_position["y"]))
+                )
+                if not moved_item:
+                    return fail_item_runtime("无法移动到花园工艺物品", "ITEM_POSITION_FAILED")
+        finally:
+            if retry_click:
+                globals()["_recovery_click_min_hold_seconds"] = _prev_recovery_hold
         wait_fn = globals().get("wait_after_currency_apply")
         if wait_fn:
             wait_fn()
@@ -1919,8 +1957,37 @@ def craft_specialized(initial_result=None):
                 detect_essence = globals().get("detect_depleted_specialized_essence")
                 if callable(detect_essence) and detect_essence():
                     return False
-                return fail_item_runtime("使用精华后物品文本未变化，请检查物品/精华坐标与精华堆叠数量", "SPECIALIZED_ITEM_UNCHANGED")
-            return fail_item_runtime("点击工艺按钮后物品文本未变化，请检查物品/按钮坐标与工艺可用性", "SPECIALIZED_ITEM_UNCHANGED")
+            bump = globals().get("record_stale_copy_recheck_update")
+            if callable(bump):
+                bump()
+            unchanged_streak += 1
+            if unchanged_streak < unchanged_limit:
+                # 先退避复读 1 次：若服务端 RTT 偏慢导致工艺结果刚回包，则直接采用新文本，绝不重复消耗命能/精华。
+                backoff = float(globals().get("STALE_COPY_BACKOFF_SECONDS", 0.2))
+                if backoff > 0 and "time" in globals():
+                    time.sleep(backoff)
+                if not is_running:
+                    return False
+                try:
+                    rechecked = read_current_item(verify_freshness=False, allow_unchanged_text=False)
+                except TypeError:
+                    rechecked = read_current_item(verify_freshness=False)
+                if not isinstance(rechecked, dict) or rechecked.get("error"):
+                    reason = rechecked.get("error") if isinstance(rechecked, dict) else "无效解析结果"
+                    error_code = rechecked.get("errorCode") if isinstance(rechecked, dict) else None
+                    return fail_item_runtime(f"{label}后无法读取物品：{reason}", error_code or "ITEM_READ_FAILED")
+                if not rechecked.get("unchanged"):
+                    unchanged_streak = 0
+                    read_result = rechecked
+                else:
+                    print(f"[重试] {label}后物品文本未变化 ({unchanged_streak}/{unchanged_limit})，跨帧重悬停重试点击")
+                    continue
+            else:
+                if is_essence:
+                    return fail_item_runtime("使用精华后物品文本未变化，请检查物品/精华坐标与精华堆叠数量", "SPECIALIZED_ITEM_UNCHANGED")
+                return fail_item_runtime("点击工艺按钮后物品文本未变化，请检查物品/按钮坐标与工艺可用性", "SPECIALIZED_ITEM_UNCHANGED")
+        else:
+            unchanged_streak = 0
         result = read_result
         if result.get("affixMatch", False):
             group_name = result.get("matchedGroupName") or "目标组合"
@@ -3084,6 +3151,47 @@ def _resolve_uncertain_currency_cursor():
     print(f"[保护] 光标粘滞通货尚未确认清理（{probe_status or 'unknown'}），保持拦截并交由退避重试")
     return False
 
+_MODIFIER_VK_CODES = (0x11, 0xA2, 0xA3, 0x10, 0xA0, 0xA1, 0x12, 0xA4, 0xA5)
+
+
+def _has_stuck_modifier_keys():
+    """通过 Win32 GetAsyncKeyState 瞬时检测 Ctrl/Shift/Alt 是否处于按下态（快路径约 2us、零 sleep）。"""
+    if not globals().get("use_windows_api"):
+        return False
+    api_getter = globals().get("get_win32_api")
+    if not callable(api_getter):
+        return False
+    try:
+        api = api_getter()
+        if api is None:
+            return False
+        get_state = api.user32.GetAsyncKeyState
+        for vk in _MODIFIER_VK_CODES:
+            if int(get_state(vk)) & 0x8000:
+                return True
+    except Exception:
+        return False
+    return False
+
+
+def _ensure_modifiers_released_before_currency():
+    """点击通货或目标装备前确保无残留 Ctrl/Shift/Alt；正常无卡键零等待，仅异常卡键时释放并跨帧结算。"""
+    global is_shift_held
+    stuck_fn = globals().get("_has_stuck_modifier_keys")
+    has_stuck = bool(stuck_fn()) if callable(stuck_fn) else False
+    if not globals().get("is_shift_held") and not has_stuck:
+        return False
+    release_fn = globals().get("release_all_keys")
+    if callable(release_fn):
+        release_fn()
+    is_shift_held = False
+    settle = max(0.022, float(globals().get("RELEASE_SETTLE_SECONDS", 0.01) or 0.01))
+    _time_mod = globals().get("time")
+    if _time_mod is not None and settle > 0:
+        _time_mod.sleep(settle)
+    return True
+
+
 def apply_currency(currency_type):
     # 应用通货到物品上（每次重新获取通货，不使用Shift）
     currency_name = CURRENCY_NAMES.get(currency_type, currency_type)
@@ -3107,8 +3215,11 @@ def apply_currency(currency_type):
                     emit_crafting_operation("input", currency_type, "failed", "CURRENCY_CURSOR_UNCERTAIN", f"{currency_name}未使用：光标粘滞状态尚未确认清理")
                 return False
 
-        # 0. 仅当曾按下 Shift 时释放，避免每次点通货都执行 9 次无用按键释放与等待
-        if globals().get("is_shift_held"):
+        # 0. 点击通货前确认无残留 Ctrl/Shift/Alt（正常无卡键零等待，仅异常卡键/曾按 Shift 时释放）
+        guard_fn = globals().get("_ensure_modifiers_released_before_currency")
+        if callable(guard_fn):
+            guard_fn()
+        elif globals().get("is_shift_held"):
             release_shift_if_held()
 
         # 1. 移动到通货位置并右键点击 (Pick)；仅失败时短退避重试，正常首中零额外开销
