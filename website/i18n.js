@@ -240,6 +240,13 @@
       "changelog.kind.fixed": "修复",
       "changelog.kind.hardened": "加固",
 
+      "changelog.v2135.summary": "防卡顿、更新备用镜像切换、洗图/做装加固与国际服查价及 PoE2 兼容提示修复",
+      "changelog.v2135.i1": "消除国际服汉化读取游戏资源、战斗辅助与窗口状态检测以及地图/装备搜索词压缩导致的界面卡顿，日常操作响应更流畅。",
+      "changelog.v2135.i2": "应用检查更新在主线路网络异常或服务端繁忙时自动切换备用镜像重试，提升版本更新成功率。",
+      "changelog.v2135.i3": "改善仓库估价与异常场景提示：市集暂无挂单时改为温和提示而非报错，本地 PoB 版本过旧不支持当前构筑天赋树时明确引导升级，并细化游戏文件校验与市集波动提示。",
+      "changelog.v2135.i4": "加固自动洗图与装备制作执行稳定性：增加防遮挡移开重悬停、按键/点击保底重试、崇高石词缀重读恢复与通货状态异常保护，减少漏读、卡住或误停。",
+      "changelog.v2135.i5": "国际服悬停查价与词缀解析：过滤 3.30 丝线与全部 10 种终极首领碎片说明行，修复双行工艺触发、正负号、中英混排、格式标签、武器范围词缀及繁体地图「更多綢帶」识别，补齐「黑暗君主」召唤物翻倍模板，并补齐国际服英文装备底材与精确子类校验及英文异常上报。",
+      "changelog.v2135.i6": "跨服/繁体中文做装与《流放之路 2》兼容提示：修复国际服及繁体中文魔法装备底材识别问题，并在检测到《流放之路 2》游戏窗口或装备文本时于各自动化入口统一提示暂不支持。",
       "changelog.v2134.summary": "刷图与汉化防卡顿、编年史/瓦尔宝石查价、古灵分裂装做装与洗词洗图稳定性修复",
       "changelog.v2134.i1": "消除刷图统计高负载估值、国际服汉化词典构建及词缀检测导致的界面卡顿，连续刷图与悬停查价响应更流畅。",
       "changelog.v2134.i2": "悬停查价与国际服汉化支持「阿佐亚特编年史」全部 87 种神庙房间、双技能瓦尔宝石及国服主动技能别名，并过滤 3.30 地图碎片说明行避免误报。",
@@ -300,13 +307,6 @@
       "changelog.v2100.i3": "完成刷图计时、剧情攻略、制作状态及 8 组信息反馈与悬浮按钮在内的全量游戏内浮窗 PoE 原生风格改造；悬停查价新增 0ms 本地参考价、负值词缀筛选与繁体中文全链路支持。",
       "changelog.v2100.i4": "窗口相对坐标自适应推广至做装、洗图、浮士德与背包全链路并校准 12×12 仓库网格；做装词缀 T 级与物等对齐编年史；玩法洗词大幅提速并增强多卡同屏选卡；PoB 支持双模式单目录兼容、大包停滞超时修复与多图腾/分阶段诊断。",
       "changelog.v2100.i5": "国际服市集翻译彻底消除周期性 PowerShell 轮询降耗；修复一键入库自适应速度棘轮漂移与多项查价/PoB 边界问题；精简首页与今日刷图顶栏，平滑下线过期 S30 海图模块，主应用协议切换为 PolyForm-NC-1.0。",
-
-      "changelog.v291.summary": "玩法洗词高分屏防误触与多地形识别提速修复、地图追踪计时统一收口及国服 3.30 地图双文案兼容",
-      "changelog.v291.i1": "玩法洗词加固高分屏与自动延迟下的通货点击及悬停唤起时序，修复点击过快误触角色移动，并强化急停与失焦防卡键保护。",
-      "changelog.v291.i2": "修复玩法洗词在暗色调地图下的粘连丢卡、反复全图回退与识别超时问题，显著提升启动及连续洗词速度；同步修复亮白雪地与暗树根背景下的魔法/未鉴定/稀有卡片截断、粘连误判与假字符干扰。",
-      "changelog.v291.i3": "取消单独的刷图计时暂停开关，统一由「地图追踪」控制计时与掉落记录；全局急停不再误暂停计时，隐藏浮窗不影响后台统计，老配置升级后自动平滑恢复。",
-      "changelog.v291.i4": "补齐国服 3.30 官方地图词缀 4 组双文案兼容（含「怪物生命总增 / 怪物的生命总增」等）并优化对应仓库过滤正则，杜绝洗图黑白名单漏判。",
-
 
       "faq.kicker": "FAQ",
       "faq.title": "常见问题",
@@ -532,6 +532,13 @@
       "changelog.kind.fixed": "Fixed",
       "changelog.kind.hardened": "Hardened",
 
+      "changelog.v2135.summary": "Stall fixes, update mirror fallback, Map Rolling/Crafting hardening, Global Price Check fixes, and PoE 2 notices",
+      "changelog.v2135.i1": "Eliminated UI stalls from Global localization asset reads, Combat Assist window checks, and map/gear search regex compression for smoother everyday responsiveness.",
+      "changelog.v2135.i2": "Added automatic fallback mirror retries when the primary app update route encounters network errors or server busy responses, improving update reliability.",
+      "changelog.v2135.i3": "Improved Stash Valuation and error hints: show gentle notices instead of errors when trade has no listings, guide PoB upgrades when local PoB does not support a build's passive tree, and clarify game file verification and trade volatility hints.",
+      "changelog.v2135.i4": "Hardened Map Rolling and Item Crafting stability with anti-occlusion hover-reset retries, fallback key/click retries, Exalted Orb mod reread recovery, and currency-state guards to reduce missed reads, hangs, and false stops.",
+      "changelog.v2135.i5": "Fixed Global hover Price Check and affix parsing: filtered 3.30 Thread and all 10 Uber Boss fragment usage lines, fixed two-line crafted triggers, signed/bilingual/formatted mods, weapon range affixes, Traditional Chinese More Threads map mods, added The Dark Monarch minion-doubling templates, and completed English base/subcategory validation and telemetry.",
+      "changelog.v2135.i6": "Fixed Global and Traditional Chinese magic item base recognition in cross-realm Crafting, and unified unsupported notices across automation entry points when a Path of Exile 2 client window or item text is detected.",
       "changelog.v2134.summary": "Stall fixes for Map Tracker & localization, Chronicle/Vaal gem Price Check, fractured Eldritch crafting, and rolling stability",
       "changelog.v2134.i1": "Eliminated UI stalls caused by high-load Map Tracker valuation, Global localization dictionary builds, and affix-patch checks for smoother mapping and hover Price Check.",
       "changelog.v2134.i2": "Added full 87-room Chronicle of Atzoatl support, dual-skill Vaal gem and CN active skill alias Price Check, and 3.30 map fragment usage-line filtering.",
@@ -592,13 +599,6 @@
       "changelog.v2100.i3": "Completed the native Path of Exile visual redesign and adaptive sizing across all remaining overlays (Map Tracker, Campaign, Crafting status, and 8 feedback/action button overlays); added 0ms local price quotes, negative stat filters, and full Traditional Chinese Price Check parity.",
       "changelog.v2100.i4": "Rolled out window-relative coordinate scaling across Crafting, Map Rolling, Faustus, and Inventory workflows with recalibrated 12x12 stash grids; aligned crafting tiers/iLvls with PoEDB; accelerated multi-card Mechanic Rolling; added dual-mode PoB compatibility, stall-aware downloads, and multi-totem/Skill Part diagnostics.",
       "changelog.v2100.i5": "Eliminated periodic PowerShell polling in Global Trade Translation, fixed Inventory Dumping adaptive speed ratchet drift and Price Check/PoB edge cases, streamlined the Home and Map Tracker headers, cleanly retired the expired S30 puzzle module, and switched the main app license to PolyForm-NC-1.0.",
-
-      "changelog.v291.summary": "HiDPI mechanic-rolling safeguards, multi-terrain OCR speedup, unified Map Tracker timing, and CN 3.30 map mod parity",
-      "changelog.v291.i1": "Hardened currency click and hover trigger timing under HiDPI scaling and auto-delay in Mechanic Rolling, preventing accidental character movement from rapid clicks and strengthening emergency-stop and focus-loss key-release guards.",
-      "changelog.v291.i2": "Fixed card merging, dropped detections, repeated full-screen fallbacks, and OCR timeouts on dark maps for dramatically faster startup and rolling; also resolved Magic, Unidentified, and Rare card clipping and false characters over bright snow or dark root terrain.",
-      "changelog.v291.i3": "Removed the standalone map timer pause toggle so Map Tracker serves as the single control for timing and loot tracking; global emergency stop no longer pauses map timers, hiding the overlay keeps background tracking running, and legacy configs migrate cleanly.",
-      "changelog.v291.i4": "Added dual-wording compatibility for 4 CN 3.30 official map modifier pairs and tuned stash filter regexes so whitelist and blacklist rolling rules never miss.",
-
 
       "faq.kicker": "FAQ",
       "faq.title": "Frequently Asked Questions",
